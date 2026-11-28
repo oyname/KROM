@@ -1387,6 +1387,8 @@
   "surface_cache.check": "Check GPU against CPU",
   "surface_cache.check_tip": "Traces 256 camera rays on the GPU and compares them with the CPU BVH.",
   "surface_cache.status": "Instances %u, triangles %llu, pending BLAS %u, version %llu, uploads %u",
+  "surface_cache.final_gather": "GI: final gather",
+  "surface_cache.final_gather_tip": "On: screen probes trace rays of their own and read the cache's light where they hit; filtered per direction like Lumen and smoothed over several frames. Off: the cache is read at the pixel itself (the earlier way, for comparing).",
   "surface_cache.apply": "GI: apply to scene",
   "surface_cache.apply_tip": "The PBR shaders take the irradiance of the cache instead of the diffuse probe/IBL irradiance and dim the environment reflection where the cache is darker (enclosed rooms). Off: the image as without GI (for comparing). SSR stays as it is.",
   "surface_cache.strength": "GI: strength",

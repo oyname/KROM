@@ -1,6 +1,6 @@
 # Plan: Surface Cache GI (dynamische diffuse GI ohne Bake)
 
-Stand: 2026-11-26, Paket 4 (Resolve und Anbindung) gebaut auf `feature/gi-resolve`, Abnahme im Editor offen; Paket 3 (Radiance-Cache) abgenommen auf `feature/gi-cache`; Paket 0 (Vorprüfung) auf `feature/gi-vorpruefung`, abgezweigt von
+Stand: 2026-11-28, Paket 5 (Final Gather) gebaut auf `feature/gi-resolve` (uncommittet), Abnahme im Editor offen; Paket 4 (Resolve und Anbindung) auf `feature/gi-resolve`; Paket 3 (Radiance-Cache) abgenommen auf `feature/gi-cache`; Paket 0 (Vorprüfung) auf `feature/gi-vorpruefung`, abgezweigt von
 `feature/multi-select-editing` (`ebcd932`). Jede Sitzung der GI-Reihe liest diese Datei zuerst
 und trägt am Ende ein, was erledigt ist, was offen bleibt und was vom Plan abweicht.
 
@@ -413,7 +413,7 @@ Neues Addon `addons/surface_cache`:
 | 2 Trace-Kern | erledigt und im Editor abgenommen (2026-11-25, DX11 und Vulkan); Empfehlung: Paket 3 bauen |
 | 3 Radiance-Cache | erledigt und im Editor abgenommen (2026-11-26, DX11 und Vulkan); Empfehlung: Paket 4 bauen |
 | 4 Resolve und Anbindung | gebaut und gemessen (2026-11-26, DX11 und Vulkan), Abnahme im Editor offen |
-| 5 Abstimmung | offen |
+| 5 Abstimmung | Final Gather gebaut und gemessen (2026-11-28, DX11 und Vulkan), Abnahme im Editor offen; übrige Abstimmung offen |
 
 ### Paket 0 (2026-11-25)
 
@@ -1105,3 +1105,567 @@ Kosten des Trace-Passes (DX11, GTX 1660, x64-Release):
 Schwankung zwischen zwei Läufen einige Hundertstel. Im Raum gibt es mit unbegrenzten Strahlen
 mehr Zellen aus Treffern (252 → 795 aktive). Vulkan: Bilder im Raum geprüft
 (`KROM_VALIDATION=1` ohne Meldung), Zeiten nicht gemessen.
+
+Sechster Nachtrag (2026-11-27/28, uncommittet): Stufen-Überblendung, Wände, bewegte Objekte
+
+Nach der Abnahme im Editor blieben Bildfehler des direkten Auslesens. Gebaut (alles im alten
+Auslese-Weg `surface_cache_apply.hlsl` und im Resolve-Kernel; mit Paket 5 nur noch der
+Vergleichsweg):
+
+- Stufen-Überblendung `SC_LEVEL_BLEND`: Im äußeren Viertel einer Zellstufe existiert auch die
+  nächste Stufe (der Register-Kernel hält beide am Leben), das Auslesen blendet über. Vorher lag
+  an den Stufengrenzen (8, 16, 32 m) ein Bogen auf jeder Wand, der mit der Kamera wanderte.
+- Wände pro Zelle in `gCellB.w` (`SC_WALL_*`, 4 Bit pro Nachbar in der Flächenebene): Der
+  Resolve-Kernel prüft die Linie zwischen den Ankerpunkten zweier Nachbarzellen; steht etwas
+  dazwischen, nimmt das Auslesen jenseits davon nichts. Eine Wand zählt nur, wenn sie die Zelle
+  über die ganze Breite trennt (zwei weitere Prüfstrahlen entlang der Zellränder) – sonst lagen
+  Rechtecke am Fuß von Kisten.
+- Anker „im Zweifel“ (`ScAnchorInDoubt`, negativ gespeicherte Ankerdistanz): Zellen in
+  geänderten Bereichen liefern keine Wände und keine Nachbar-Mittel, bis ein Kamerastrahl den
+  Anker bestätigt oder ersetzt – sonst Blöcke auf dem bewegten Spieler.
+- Dirty-Boxen tragen in `w` die Verschiebung des Objekts pro Frame (`CollectDirtyBoxes`); der
+  Verlauf dirty gewordener Zellen richtet sich danach (`SC_DIRTY_HISTORY_MIN`/`_MAX`, 4 bis
+  48 Frames). Langsam drehende Maske, Anteil Bildpunkte mit Änderung ≥ 6/255 über 90 Frames:
+  8,4 % → 4,3 % (2,7 % davon nicht GI).
+- Kosten: Die Prüfstrahlen machen den Resolve-Kernel teuer (Room 2: 1,2 ms statt 0,45 ms, car
+  0,6–0,7 statt 0,3 ms).
+
+Befund danach (Nutzer, Play-Modus Room 2): Maske flimmert nur noch leicht, dafür flimmert die
+Wand am Point Light. Daraus Paket 5.
+
+### Paket 5 (2026-11-28, `feature/gi-resolve`, uncommittet): Final Gather
+
+Auftrag des Nutzers: eine grundsätzliche Lösung für die Bildfehler des direkten Auslesens, kein
+weiteres Flickwerk an Zell-Sonderfällen. Plan vorher abgestimmt (zeitliche Glättung im Bildraum,
+Final Gather, erst messen).
+
+Messwerkzeug (nur `tests/test_editor_loading_runtime.cpp`):
+
+- `KROM_GI_FLICKER_PLAY=1`: die Flimmer-Fälle laufen im Play-Modus. Der Lauf lädt dafür die
+  gebaute Script-DLL (`ReloadProjectScriptModule`; `BeginEditorPlay` allein lädt keine Scripts)
+  und greift die Game-Ansicht ab (die Szenenansicht steht im Play-Modus still). Die DLL ist an
+  den Projektpfad gebunden: gemessen wird am echten `projects/DemoProject`, nie an einer Kopie.
+  Vor dem Lauf `krom_scripts_DemoProject` bauen.
+- `KROM_GI_FLICKER_WALK="A:60,W:90"`: hält Tasten in der Game-Ansicht (Spieler läuft). Eine von
+  außen gesetzte Position überschreibt der Character-Controller.
+- Neues Maß „Jitter“ (`GIJITTER`, `<Fall>_jitter.ppm`, Rohwerte `<Fall>_stats.bin`): Abweichung
+  eines Bildpunkts vom Mittel seiner beiden Nachbarframes, gemittelt über das Fenster.
+  Gleichmäßige echte Änderung (wanderndes Licht) fällt heraus. Die bisherige Spanne („range“)
+  zählt jede Änderung.
+- `KROM_GI_FINAL_GATHER=0`: der alte Auslese-Weg (Vergleich im selben Build).
+- Achtung: Der erste Fall eines Laufs misst noch während des Einschwingens (Verlauf 256 Frames,
+  Vorlauf 180 Frames); langsames Driften im ersten Fall ist das Einschwingen.
+
+Ursachen, gemessen in Room 2 im Play-Modus (Spieler steht am Start, Sammelobjekte hüpfen mit
+Point Light):
+
+- Ohne GI-Anwendung sind Wand West, Rampe und Boden ruhig (Spanne 0); mit GI schwankten Wand
+  und Rampe um 12–14, die Plattform am Sammelobjekt um 66–77 von 255 (Jitter 1,6).
+- Nicht die Ursache: gleichverteilte Lichtauswahl (nach Beitrag gewählt: Jitter 1,56 → 1,59),
+  kurzer Verlauf durch Dirty-Boxen (ohne Kürzung 1,16–1,36), Anker im Inneren des Würfels
+  (Zellen im Zweifel ohne Strahlen: unverändert).
+- Die Ursache war das direkte Auslesen selbst: Mit Final Gather ist dieselbe Fläche ruhig
+  (Jitter 0,02–0,05).
+- Nebenbefund: Der alte Weg wird im Play-Modus heller (mittlere Bildhelligkeit 29,9 gegen 22
+  ruhend); Final Gather bleibt bei der Helligkeit der ruhenden Szene (23–26), und ruhend stimmen
+  beide Wege überein (63,9 gegen 64,1; car 24,1 gegen 24,4).
+
+Aufbau:
+
+- **Direktlicht pro Zelle** (`SC_ACCUM_DIRECT`, RGB9E5): Der Resolve-Kernel rechnet es für jede
+  aktive Zelle an `SC_DIRECT_POINTS` = 2 gestreuten Punkten um den Anker (nur mit freier Linie
+  vom Anker, sonst der Anker selbst), Schattenstrahl zu jedem Licht, gemittelt über
+  `SC_DIRECT_FRAMES` = 4 Frames. Strahlen, die die Zelle treffen (Cache und Final Gather), nehmen
+  diesen Wert; nur Zellen ohne Wert bekommen einen eigenen Schattenstrahl
+  (`ScLocalLightsSampled`: ein lokales Licht nach Beitrag gewählt). Verworfen: Mittel aus den
+  Treffern der Cache-Strahlen (eine Bodenzelle unter einer Wand trüge Sonnenlicht in einen
+  geschlossenen Raum; der Anker liegt auf der Seite des Betrachters).
+- **Fernes und nahes Licht getrennt.** Jede Zelle führt den fernen Anteil ihrer Irradiance
+  (`SC_ACCUM_FAR`): Treffer jenseits des Nahradius (`ScNearRadius` = `SC_NEAR_CELLS` × Zellgröße
+  der Stufe 0 = 1 m, für alle Stufen; weicher Übergang ab dem halben Radius, `ScFarWeight`),
+  Fehlschüsse ganz. Von näheren Treffern gehört der Zelle außerdem, was heller ist als
+  `SC_NEAR_CAP` = 4 × die mittlere Strahldichte der Zelle (`ScNearShare`). Der Bildpunkt nimmt
+  den fernen Anteil einer Zelle und sammelt den Rest mit einem kurzen Strahl selbst ein. Beide
+  Seiten rechnen mit derselben Zelle, es zählt nichts doppelt.
+  - Erster Versuch war ein Strahl voller Länge pro Bildpunkt: Plattform ruhig, aber Funken auf
+    allen Wänden (Jitter 0,22 → 0,7; ein kleiner heller Fleck wie der Boden unter einem Licht
+    wird selten getroffen). Die Zelle kennt solches Licht aus tausenden Strahlen.
+  - Nahradius mit der Zellstufe wachsend (2 m ab 8 m Abstand): die kurzen Strahlen einer fernen
+    Wand erreichten wieder den hellen Fleck. Deshalb fest 1 m.
+- **Zellwahl pro Probe** (`ScGatherCell`): eine Zelle um den Bildpunkt, gewählt mit dem Gewicht
+  eines trilinearen Auslesens (Verschiebung um bis zu eine halbe Zelle in der Flächenebene),
+  auf einer Normalenachse nach n², im Band vor einer Stufengrenze auf einer der zwei Stufen.
+  Bedingungen: die Zelle hat eigene Strahlen, ihr Anker zeigt wie die Fläche, **die Linie vom
+  Bildpunkt zum Anker ist frei** (ein Verdeckungsstrahl; ersetzt `SC_WALL_*`). Sonst die eigene
+  Zelle, dann zwei Nachbarn in der Flächenebene, zuletzt ein Strahl voller Länge.
+  Fehlfarben-Lauf vorher: rund um Kisten lag der Anker auf einer anderen Ebene (Bedingung
+  gestrichen: eine Zelle hat einen Anker für alles Gleichgerichtete in ihr), an Kanten fehlte die
+  Zelle, neben Bewegtem war die Linie verdeckt.
+- **Abfolge statt Zufall:** Strahlrichtung und Zellwahl folgen pro Block einer gleichmäßig
+  füllenden Folge (R2/R3 mit eigenem Start pro Block); reiner Zufall ließ das Mittel von 48
+  Frames fleckig.
+- **Zellrasterung** (`ScCellOf`, betrifft den ganzen Cache): Die Zellkoordinate eines
+  Flächenpunkts ist die des Punkts eine Viertelzelle vor der Fläche (entlang der Bucket-Achse).
+  Eine Fläche auf einer Zellgrenze (Wand West bei x = −8, Zellen 0,5 m) hatte ihre Zellen sonst
+  in zwei Schichten, je nach Rundung des Treffers; die Position aus dem Tiefenpuffer fand
+  streifenweise keine oder die schlechtere. Aktive Zellen in Room 2: 1030 → 810–870. Ruhende
+  Szene, Bildpunkte mit Spanne ≥ 3: 7,9 % → 1,9 %. Der alte Auslese-Weg ist darauf **nicht**
+  angepasst (findet die Zellen, gewichtet entlang der Normalen leicht verschoben).
+- **Passes** (`shaders/surface_cache_gather.hlsl`, vier Fullscreen-Pixel-Passes, je eine
+  Variante für MSAA-Tiefe):
+  1. Trace, 1/4 Auflösung (`SC_GATHER_BLOCK` = 4): pro Block ein Bildpunkt, in einem geordneten
+     4 × 4-Muster über 16 Frames jeder einmal. Ziel RGBA16F (Irradiance der Probe, Sichttiefe).
+  2. Temporal, volle Auflösung: die Proben des Frames um den Bildpunkt, die auf seiner Fläche
+     liegen (Abstand zur Tangentialebene < 1 cm + 1 % der Sichttiefe), eingemischt in den
+     Verlauf an der Stelle des Punkts im Vorframe (View-Projection des Vorframes, vier Taps,
+     gleiche Ebenenprüfung mit der Vorframe-Kamera). Verlauf bis `gatherMaxHistory` = 48 Frames.
+     Alpha: Sichttiefe (16 Bit logarithmisch) und Verlaufslänge (6 Bit) in einer ganzen Zahl.
+  3. Filter, volle Auflösung: 3 × 3 mit Schrittweite 2–4 (kurzer Verlauf greift weiter), nur
+     Nachbarn auf derselben Ebene, längerer Verlauf zählt mehr. Das Ergebnis ist der Verlauf des
+     nächsten Frames.
+  4. Ausgabe in `SurfaceCacheGI` (RGBA32F, Format wie bisher, `gi_texel.hlsl`): die PBR-Shader
+     und `pbr_gi.hlsl` sind unverändert (Pfad „volle Auflösung“).
+- **Kein Umbau an RenderGraph und Frame-Parameterblock.** Die Vorframe-Ansicht steht im eigenen
+  Konstantenblock (`SurfaceCacheConstants`, jetzt 288 Byte, Dispatch-Puffer 512 Byte); der
+  Frame-Constants-Contributor merkt sich die View-Projection des Frames pro Ansicht
+  (`SurfaceCacheViewState`, Schlüssel Welt + Szenenziel). Die Verlaufstexturen gehören dem Addon
+  (`CreateRenderTarget`); die Passes 1–3 laufen im `preRenderPassExecutor` des Graph-Passes
+  `SurfaceCacheApply` mit eigenem `BeginRenderPass` (Vorbild Outline), Pass 4 ist der Graph-Pass.
+  Abweichung vom Vorschlag `ImportHistoryPair`: Der Graph wird nach Struktur zwischengespeichert,
+  importierte Handles ließen sich nicht pro Frame tauschen.
+  Texturen werden vor dem Öffnen des Passes gebunden (Vulkan bringt sie dort ins Sample-Layout)
+  und danach noch einmal (DX11 löst beim Öffnen alle).
+- Keine Bewegungsvektoren: Ein Bildpunkt auf etwas Bewegtem findet an seiner alten Stelle eine
+  andere Fläche und beginnt seinen Verlauf neu.
+- Zelle jetzt `SC_ACCUM_WORDS` = 22 Worte (vorher 12): 12 Direktlicht, 13–15 ferne Summen,
+  16–18 ferner Anteil, 19 Gewicht des fernen Anteils, 20–21 offener Anteil (Nachtrag unten).
+  Cache pro Welt 25 MB statt 15 MB. Texturen pro Ansicht bei 1080p:
+  3 × RGBA32F volle Auflösung (99 MB) + die GI-Textur wie bisher.
+- Solange Final Gather an ist (`SC_FLAG_FINAL_GATHER`), rechnet der Resolve-Kernel weder Wände
+  noch Nachbar-Mittel.
+- Einstellungen: `SurfaceCacheSettings::finalGather` (Standard an), `gatherMaxHistory`;
+  Editor: Viewport → „GI: Final Gather“ (gespeichert in `editor.settings`,
+  `surfaceCacheGI.finalGather`). Aus: der alte Auslese-Weg.
+
+Messwerte (GTX 1660, Editor-Viewport 1181 × 720, Debug-Build – GPU-Zeiten sind davon
+unabhängig; „alt“ = Auslese-Weg mit den Änderungen vom 27./28.11.):
+
+Flimmern Room 2, Play-Modus, Spieler steht, 300 Frames, Endbild (Jitter, ein Bildpunkt je
+Fläche):
+
+| Bildpunkt | alt (Vulkan) | Final Gather Vulkan | Final Gather DX11 |
+|---|---|---|---|
+| Plattform am Sammelobjekt | 1,56 | 0,04 | 0,06 |
+| Rampe | 0,10 | 0,00 | 0,02 |
+| Wand West (zwei Punkte) | 0,22 / 0,22 | 0,11 / 0,11 | 0,19 / 0,16 |
+| Rückwand | 0,08 | 0,07 | 0,05 |
+| Boden vorn | 0,00 | 0,00 | 0,00 |
+
+Spanne über die Fläche (Mittel, Stufen von 255), Endbild / nur GI: Wand West 12,3 / 17,2 →
+2,7 / 7,7; Rampe 10,6 / 11,8 → 1,4 / 2,9; Plattform West 76,7 / 71,5 → 5,7 / 9,5 (der Rest auf
+der Plattform ist das wandernde Direktlicht: ohne GI-Anwendung 3,4).
+
+Ruhende Szene (Editor, 300 Frames, Vulkan):
+
+| | Room 2 alt | Room 2 Final Gather | car alt | car Final Gather |
+|---|---|---|---|---|
+| mittlere Helligkeit | 64,1 | 63,9 | 24,4 | 24,1 |
+| Bildpunkte mit Spanne ≥ 3 | 0,3–0,5 % | 1,9 % | 0,05 % | 1,3 % |
+| Bildpunkte mit Spanne ≥ 6 | 0,01 % | 0,05 % | 0,00 % | 0,22 % |
+| Spanne, 99. Perzentil | 2,9 | 3,7 | 2,0 | 3,0 |
+
+GPU-Zeit pro Frame in ms:
+
+| Szene, Backend | Register | Trace | Resolve | Auslesen / Final Gather | Summe |
+|---|---|---|---|---|---|
+| Room 2, Vulkan, alt | 0,25 | 0,35 | 1,22 | 0,76 | 2,58 |
+| Room 2, Vulkan, Final Gather | 0,27 | 0,34 | 0,46 | 1,42 | 2,48 |
+| Room 2, DX11, alt | 0,18 | 0,61 | 1,29 | 0,78 | 2,85 |
+| Room 2, DX11, Final Gather | 0,18 | 0,60 | 0,40 | 1,43 | 2,61 |
+| car, Vulkan, alt | 0,19 | 0,29 | 0,68 | 0,84 | 2,00 |
+| car, Vulkan, Final Gather | 0,20 | 0,30 | 0,32 | 1,22 | 2,03 |
+| car, DX11, alt | 0,16 | 0,57 | 0,61 | 0,90 | 2,23 |
+| car, DX11, Final Gather | 0,16 | 0,59 | 0,27 | 1,23 | 2,25 |
+
+Einordnung: Final Gather selbst kostet 0,4–0,7 ms mehr als das Auslesen, der Resolve-Kernel
+0,3–0,9 ms weniger (keine Wand-Prüfstrahlen); in der Summe gleich. Aufteilung von Final Gather
+(Room 2, Vulkan): die drei Passes in voller Auflösung 0,55 ms, der Trace-Pass der Rest. Mit
+einer Probe pro 2 × 2 Bildpunkte kostete der Trace-Pass allein 1,5 ms (zusammen 2,08 ms), bei
+gleichem Flimmern – deshalb 4 × 4. Die Abschätzung „520 000 Strahlen, 1–3 ms zusätzlich“ aus
+dem Auftrag traf für 2 × 2 zu (bei 1080p hochgerechnet etwa 5 ms).
+
+Prüfung:
+
+- `krom_tests --gi` x64-Debug: 24/24 (alle Furnace- und Dunkelraum-Tests mit Direktlicht,
+  fernem Anteil und neuer Zellrasterung; Übersetzung der acht Final-Gather-Shader mit FXC und
+  DXC).
+- Vulkan mit `KROM_VALIDATION=1` (Room 2, Play): keine Meldung (Stand vor Nahdeckel und
+  Zellrasterung; danach nur Shader-Logik geändert).
+- Messläufe am echten Projekt: Szenen, `editor.settings` und `krom-project.json` danach
+  unverändert (Prüfsumme).
+
+Nachtrag nach dem ersten Test im Release-Editor (2026-11-28): laufender Spieler
+
+Befund des Nutzers: Geht der Spieler, ziehen hinter ihm dunkle Flecken am Boden nach, insgesamt
+alles unruhig. Die Messung mit stehendem Spieler hatte das nicht gezeigt. Nachgestellt mit
+`KROM_GI_FLICKER_WALK` und `KROM_GI_FLICKER_DUMP=<n>` (jedes n-te Bild eines Falls als
+`<Fall>_f<Frame>.ppm`): in der GI-Ansicht zellgroße dunkle Flecken neben und hinter dem
+Spieler, körniger Boden.
+
+- **Ursache:** Der ferne Anteil einer Zelle enthielt die Verdeckung am Ankerpunkt. Strahlen,
+  die im Nahbereich etwas treffen, zählen im fernen Anteil 0; eine Zelle, deren Anker unter oder
+  neben dem Spieler lag, war deshalb dunkel, für alle Bildpunkte der Zelle und (langer Verlauf)
+  noch lange nach dem Weitergehen.
+- **Offener Anteil** (`SC_ACCUM_OPEN`): Die Zelle führt den Anteil ihrer Strahlen, den nichts
+  Nahes aufhält (Mittel von `ScFarWeight`, Fehlschuss = 1). Der Bildpunkt nimmt
+  ferner Anteil / offener Anteil (Licht aus der Ferne pro freie Richtung) und zählt es so weit,
+  wie sein eigener kurzer Strahl frei bleibt (`ScFarWeight` des Treffers, Fehlschuss = 1).
+  Zellen mit offenem Anteil unter `SC_GATHER_MIN_OPEN` = 0,25 nimmt er nicht (Nachbarn).
+  Näherung dabei: Licht aus der Ferne und Verdeckung in der Nähe gelten als unabhängig (wie bei
+  Ambient Occlusion); der zu helle Rest naher Treffer (`SC_NEAR_CAP`) wird mit durch den offenen
+  Anteil geteilt.
+- **Eigener Verlauf des fernen Anteils** (`SC_ACCUM_FAR_WEIGHT`): wie der der Zelle, vom
+  Änderungsdetektor genauso gekürzt, aber nicht von Dirty-Boxen. Was sich neben einer Zelle
+  bewegt, liegt im Nahbereich. Allein (ohne den offenen Anteil) hat das die Flecken verlängert.
+- **Kurzer Bild-Verlauf neben Bewegtem** (`ScGatherMoverHistory`): Der Temporal-Pass bekommt
+  die Dirty-Boxen des Frames (`SurfaceCacheGrid::frameDirtyBoxes`). Bildpunkte im Umkreis des
+  Nahradius behalten so viele Frames, wie das Objekt für drei Zehntel des Nahradius braucht,
+  mindestens 4 (laufender Spieler etwa 6, langsam hüpfendes Sammelobjekt fast alle). Mit einem
+  Zehntel wurde die Plattform am Sammelobjekt wieder unruhig (Jitter über die Fläche 0,14 →
+  0,25, nur GI 0,12 → 0,82; mit drei Zehnteln 0,17 bzw. 0,48 – im Debug-Lauf ist die
+  Verschiebung pro Frame etwa dreimal so groß wie bei 60 Bildern).
+- **Eingeschwungene Zellen zuerst:** Die vier Versuche der Zellwahl nehmen nur Zellen mit
+  mindestens `SC_GATHER_SETTLED_FRAMES` = 16 Frames eigener Strahlen im fernen Anteil; erst
+  danach die eigene Zelle in jedem Alter.
+- Ergebnis in den Einzelbildern (Debug, Vulkan): dunkle Flecken weg, Boden glatt. Es bleiben
+  Rauschen direkt am Spieler (kurzer Verlauf) und kurz blockige Stellen auf Flächen, die neu
+  ins Bild kommen (Zellen noch nicht eingeschwungen).
+- Nachmessung: `krom_tests --gi` 24/24. Room 2 ruhend: Bildpunkte mit Spanne ≥ 3: 2,15 %,
+  99. Perzentil 3,9 (wie vorher). Play, Spieler steht (Vulkan / DX11): Wand West 0,13 / 0,12,
+  Rampe 0,03 / 0,01, Rückwand 0,09 / 0,13, Plattform-Punkt 0,10 / 0,08.
+- Kosten danach (Room 2, während Blender und Chrome liefen; der Opaque-Pass lag in diesen Läufen
+  bei 1,8–2,3 statt 1,1 ms, die Werte sind nur untereinander vergleichbar): Vulkan Final Gather
+  2,28 ms (Apply 1,43, Resolve 0,35) gegen alt 2,21 ms (Apply 0,82, Resolve 0,89); DX11 2,52 ms
+  (1,49 / 0,31) gegen 2,39 ms (0,90 / 0,79). Der alte Resolve ist durch die Zellrasterung
+  (weniger doppelte Zellen) billiger als in der Tabelle oben.
+
+Nicht geprüft / offen:
+
+- **Abnahme im Release-Editor durch den Nutzer** (Room 2 im Play-Modus: Spieler läuft,
+  Sammelobjekte, Maske) – nach dem Nachtrag oben erneut.
+- Bewegte Objekte ohne Bewegungsvektoren: nur an Einzelbildern im Debug-Lauf beurteilt, nicht
+  in Bewegung bei 60 Bildern. Danach entscheiden, ob Bewegungsvektoren nötig sind.
+- Kosten bei 1920 × 1080 (nur 1181 × 720 gemessen) und x64-Release-Lauf.
+- Kein eigener WARP-Test für Final Gather (nur Übersetzung); sinnvoll: Furnace über nah + fern
+  (Summe muss 2π ergeben) und „geschlossener Raum bleibt schwarz“ durch die Gather-Passes.
+- Geskinnte Meshes haben keine Zellen (nicht in der BVH): dort immer der Strahl voller Länge.
+- Der Messlauf-Check „sunlit share agrees“ greift nur noch ab 500 Sonnenstrahlen (Treffer auf
+  Zellen mit gespeichertem Direktlicht schießen keine).
+- Aufräumen nach der Abnahme: alter Auslese-Weg (`surface_cache_apply.hlsl`), `SC_WALL_*`,
+  Nachbar-Mittel (`SC_ACCUM_DISPLAY`), `applyHalfResolution`, Test „GI resolve and upsampling“
+  auf den neuen Weg umstellen.
+- Weiter offen aus Paket 4: GTAO gegen die Verdeckung im Cache, Graph-Materialien,
+  Projekteinstellung/Runtime/`krom.h`, transparente Flächen, Normal-Maps.
+
+Nachtrag nach dem zweiten Test im Release-Editor (2026-11-28): Entscheidung für Screen Probes
+
+Befund des Nutzers (Stand vor dem Patch mit Mover-Schritt und `anyFacing`): „katastrophal“,
+die Spielfigur rauscht in Bewegung stark, helle Punkte an der Wand um die Lampen-Würfel.
+
+Bewertung: Der Final Gather schießt pro Frame einen Strahl je 16 Bildpunkte und wird erst durch
+bis zu 48 Frames Verlauf ruhig. Alles ohne Verlauf (der bewegte Spieler, frei werdende Flächen
+hinter ihm, neu ins Bild kommende Flächen) zeigt das rohe Rauschen von etwa einem Strahl pro
+Bildpunkt; das ist die Bauart, kein Einzelfehler. Die hellen Punkte sind seltene Nahstrahl-Treffer
+auf sehr hellen Stellen, deren Deckel (`SC_NEAR_CAP`) am Zellmittel hängt, das neben einer Lampe
+selbst hoch ist. Die Flimmer-Kennzahlen mit stehendem Spieler haben das zweimal nicht gezeigt.
+
+Entscheidung (mit dem Nutzer, 2026-11-28): **Screen Probes** statt Strahlen pro Bildpunkt, ohne
+Bewegungsvektoren. Verworfen: Final Gather mit Bewegungsvektoren (Umbau der ganzen Engine,
+frei werdende Flächen rauschen trotzdem) und zurück zum direkten Auslesen (harte
+Ja/Nein-Entscheidungen an Wänden, Ankern und Bewegtem, mehrfach abgelehnt).
+
+Umsetzung Screen Probes (2026-11-28, uncommittet, `shaders/surface_cache_gather.hlsl`):
+
+- **Probes:** eine je Kachel von 8 × 8 Bildpunkten (`SC_PROBE_SPACING`), auf einem Bildpunkt der
+  Kachel, der jedes Frame wechselt (nach 64 Frames jeder einmal). 16 Strahlen pro Probe und Frame,
+  geschichtet über die kosinusgewichtete Halbkugel (4 × 4 Felder, verschoben nach einer gleichmäßig
+  füllenden Folge pro Probe). Gleiche Strahlzahl wie ein Strahl je 2 × 2 Bildpunkte.
+- **Strahlen voller Länge**, am Treffer das Licht der Zelle (`ScGatherHitRadiance`: Emission +
+  Albedo/π · (gespeichertes Direktlicht + Irradiance der Zelle)). Die Zelle wird nur noch am
+  Treffer gelesen, nie am Bildpunkt.
+  - Verworfen: Aufteilung in fernes Licht aus einer Zelle um die Probe und kurze Nahstrahlen
+    (Paket 5). Bei laufendem Spieler lagen zellgroße, scharfkantige Flecken auf den Wänden: Der
+    ferne Anteil (`SC_ACCUM_FAR` / `SC_ACCUM_OPEN`) unterscheidet sich von Zelle zu Zelle um bis zu
+    Faktor 2, und Zellen, die eine Probe nicht nehmen darf, schneiden das Auslesen ab. Auch
+    bilinear über vier Zellen statt zufälliger Zellwahl blieben die Kanten.
+- **Ausreißer ohne Lichtverlust:** Pro Probe darf ein Strahl höchstens 4 × das Mittel der anderen
+  15 bringen (`SC_PROBE_RAY_CAP`). Was darüber liegt (der Boden direkt unter einem Point Light, ein
+  Lampen-Würfel), wird nicht verworfen, sondern über die Probes im Umkreis von 7 × 7 auf derselben
+  Fläche gemittelt und wieder addiert (Passes `PROBE_EXCESS`, `PROBE_BLEND`).
+  Messung Room 2, Play, Spieler läuft (mittlere Bildhelligkeit, alter Auslese-Weg 27,9):
+  Deckel 6 ohne Verteilung 24,2 (ein Achtel Licht fehlt), ohne Deckel 27,5 (überall helle
+  Sprenkel in Probe-Größe), Deckel 4 mit Verteilung 28,0 (keine Sprenkel).
+  Die Obergrenze `scGatherRadianceCap` (8 × mittlere Strahldichte) gilt für Probe-Strahlen nicht
+  mehr; sie allein kostete ein Achtel des Lichts (23,4).
+- **Temporal-Pass:** statt der Strahlen des Frames die 3 × 3 Probes um den Bildpunkt, die auf
+  seiner Fläche liegen (Ebene und Normale; Probe-Normale oktaedrisch 4 Bit je Achse in Alpha),
+  Gewicht nach Bildabstand (σ = eine Kachel). Verlauf, Mover-Behandlung, Filter und Ausgabe wie
+  in Paket 5.
+- Passes jetzt: Rays (Probes × 16), Probe-Mittel, Überschuss, Verteilung (je Probe-Auflösung),
+  Temporal, Filter, Ausgabe (volle Auflösung). Ziele pro Ansicht: Strahlen RGBA16F, drei
+  Probe-Texturen RGBA32F, wie bisher Temporal + zwei Verlaufstexturen.
+
+Messwerte (GTX 1660, Viewport 1181 × 720, Debug-Build):
+
+| Vulkan, Room 2 | Final Gather Paket 5 | Screen Probes (mit Zellwahl-Pass) | Screen Probes |
+|---|---|---|---|
+| Gather | 1,42 ms | 2,72 ms | 1,76 ms |
+| Cache + Gather gesamt | 2,48 ms | 3,99 ms | 2,91 ms |
+
+Bei 1920 × 1080 hochgerechnet etwa 4 ms für den Gather (nicht gemessen); bei Bedarf Probes je
+16 × 16 Bildpunkte mit 64 Strahlen (gleiche Strahlzahl je Fläche, weniger Probe-Passes) oder
+weniger Strahlen pro Probe.
+
+Bild in Bewegung (Einzelbilder, Debug, Room 2 Play, A:60 D:60 W:60, DX11 und Vulkan gleich):
+Spielfigur ohne Rauschen, keine Zellblöcke, keine Sprenkel. Es bleibt: eine Fläche, die frisch
+ins Bild kommt, ist einige Frames leicht wolkig; vereinzelt sehr schwache Pünktchen an der
+Rückwand.
+
+Prüfung: `krom_tests --gi` x64-Debug 24/24 (alle Gather-Shader mit FXC und DXC). Messläufe am
+echten Projekt: Szenen, `editor.settings`, `krom-project.json` unverändert (Prüfsumme).
+
+Offen:
+
+- **Abnahme im Release-Editor durch den Nutzer** (Room 2 Play: Spieler läuft, Sammelobjekte,
+  Maske; geschlossener Raum bleibt schwarz).
+- Aufräumen nach der Abnahme: im Cache nicht mehr gelesen werden ferner Anteil, offener Anteil und
+  ihr Verlauf (`SC_ACCUM_FAR*`, `SC_ACCUM_OPEN*`, `ScNearShare`, `SC_NEAR_CAP`), Mover-Schritt der
+  Dirty-Boxen im Temporal-Pass prüfen, `gatherRadianceCap`, dazu die Punkte aus Paket 5 (alter
+  Auslese-Weg, `SC_WALL_*`, `SC_ACCUM_DISPLAY`, `applyHalfResolution`).
+- WARP-Test für die Gather-Passes (Furnace 2π, geschlossener Raum schwarz).
+- Kosten bei 1080p und im Release-Lauf.
+
+### Nachtrag: erster Release-Test der Screen Probes (2026-11-28)
+
+Befund des Nutzers: „viel besser, aber nicht perfekt“. Kommt der Spieler an eine Wand, reagiert
+das Licht nicht sofort (Video 16-59-26: die nahe Wand bleibt einige Zehntelsekunden wolkig, am
+Rand der Spielfigur zieht ein weicher Saum); in `car` verdunkelt der dunkle Raum richtig, aber
+langsam.
+
+Ursache: Der Temporal-Pass mischte den Verlauf (bis 48 Frames) ohne Begrenzung ein; Licht, das es
+nicht mehr gab, hielt sich für die ganze Verlaufslänge.
+
+Änderungen:
+
+- **Verlauf geklemmt** wie bei TAA: auf Mittel ± 2 Standardabweichungen der Probes um das Pixel
+  in diesem Frame (gleiche Gewichte wie die Interpolation), mindestens ± 10 % des Mittels
+  (`SC_GATHER_CLAMP_SIGMA`, `SC_GATHER_CLAMP_MIN`).
+- **Überschuss weich verteilt**: Gauss mit σ = 2 Probes über ± 4 Probes statt σ = 3 über ± 3.
+  Der alte Kern (Gewicht am Rand 0,6) zeigte den Überschuss eines hellen Strahls als Rechteck von
+  7 × 7 Probes, an der Rückwand in Room 2 deutlich als flackernde Rechtecke in Zellgröße.
+
+Messung (Debug, Vulkan, Room 2 Play, A:60 D:60 W:60, Szene im Stand des Nutzers nach seinem
+Test; die alten Werte oben stammen von einem älteren Szenenstand):
+
+| | Bild-Flimmern mean / p90 | GI-Flimmern mean / p90 | Bild-Helligkeit | GI-Helligkeit |
+|---|---|---|---|---|
+| ohne Klemmung | 3,99 / 6,61 | 7,45 / 10,52 | 25,6 | 72,5 |
+| Klemmung | 3,98 / 6,74 | 5,86 / 7,93 | 25,3 | 66,1 |
+| Klemmung + weicher Kern | 4,16 / 7,91 | 6,94 / 9,68 | 26,0 | 72,4 |
+
+Im Bild: mit Klemmung im GI-Bild keine nachhängenden Blöcke mehr; mit dem weichen Kern werden aus
+den Rechtecken an der Rückwand runde, weiche Flecken. Die Flecken selbst bleiben im dunklen, nur
+indirekt beleuchteten Teil (einzelne helle Strahlen pro Frame). Versuch ohne die Verlaufskürzung
+neben Movern: praktisch gleich (4,19 / 6,96), daher beibehalten.
+
+Offen: das Fleckenrauschen in nur indirekt beleuchteten Bereichen (Überschuss über die Zeit
+statt nur über den Raum verteilen oder mehr Strahlen je Probe); das langsame Dunkelwerden im
+Cache selbst (Weltraum-Zellen), falls die Klemmung es in `car` nicht genug beschleunigt.
+
+**Zurückgenommen (2026-11-28, Release-Test des Nutzers):** Klemmung und weicher Kern zusammen
+waren „viel schlechter“: der Raum in `car` flimmert am Eingang extrem, die Reaktion war nicht
+schneller. Vermutete Ursache: am Eingang liegen nur ein bis zwei Probes auf der Fläche des Pixels;
+ihre Streuung ist dann nahe null und die Klemmung zwingt den Verlauf auf den verrauschten Wert
+dieses Frames. Der Shader steht wieder auf dem Stand des ersten Release-Tests (ohne Klemmung,
+Kern σ = 3 über ± 3). Lehre: jede Änderung am Temporal-Pass auch in `car` (Eingang des dunklen
+Raums) messen, nicht nur in Room 2. Die Messwerte oben gelten nur für Room 2.
+
+## Plan: Flimmern entfernen – Vergleich mit Lumen (UE 5.3), 2026-11-28
+
+Befund (Video `KROM Editor (Vulkan) 2026-11-28 17-44-24.mp4`, Release, zurückgesetzter Stand):
+auf Wänden, die nur indirekt beleuchtet sind (Room 2, „Wand Ost“), kochen weiche helle Flecken
+von etwa 5–7 Probes Größe, jedes Bild an anderer Stelle. In `car` am Eingang des dunklen Raums
+dasselbe, dazu reagiert das Licht langsam.
+
+### Wie Lumen es macht (gelesen in `E:\Program Files\Epic Games\UE_5.3`)
+
+Quellen: `Engine/Shaders/Private/Lumen/LumenScreenProbe{Tracing,Filtering,Gather,ImportanceSampling}.usf`,
+Standardwerte aus `Engine/Source/Runtime/Renderer/Private/Lumen/LumenScreenProbe*.cpp`,
+`LumenRadiosity.cpp`.
+
+| | Lumen | wir (Stand jetzt) |
+|---|---|---|
+| Probe-Abstand | 16 × 16 px (`DownsampleFactor` 16) + adaptive Probes bis 4 px, wo die gleichmäßigen nicht passen (Kanten, Eingänge) | 8 × 8 px, nur gleichmäßig |
+| Strahlen | 8 × 8 = 64 je Probe, **Importance Sampling** nach BRDF × Probe-Radiance des letzten Frames (`ImportanceSampleProbeRadianceHistory` 1) | 16 je Probe, Kosinus-geschichtet, ohne Wissen, wo es hell ist |
+| Strahlen je Pixel | 64 / 256 = 0,25 | 16 / 64 = 0,25 (gleiches Budget) |
+| Gespeichert je Probe | **Radiance je Richtung** (Oktaeder 8 × 8) | nur Irradiance (ein Wert) |
+| Räumlicher Filter | **je Richtung** über die Nachbar-Probes, 3 Durchgänge × 3 × 3 (`SpatialFilterNumPasses` 3, `HalfKernelSize` 1), Gewicht Tiefe + Winkel zum Treffer des Nachbarn (Kontaktschatten bleiben) | Irradiance über 3 × 3 Probes mit Ebenen-/Normalentest; Überschuss heller Strahlen als Kasten über 7 × 7 |
+| Helle Einzelstrahlen | harte Kappung je Strahl (`MaxRayIntensity` 40, auf Belichtung bezogen), Energie geht verloren | Kappung auf 4 × Mittel der anderen, Überschuss räumlich verteilt (→ die Flecken) |
+| Irradiance | aus der gefilterten Radiance je Probe (SH), Pixel interpolieren 4 Probes mit Ebenengewicht, Probe-Position jittert | 3 × 3 Probes, Gauss + Ebene + Normale |
+| Verlauf (Bild) | höchstens **10 Frames** (`MaxFramesAccumulated`), **keine Nachbarschafts-Klemmung** (`FastUpdateModeUseNeighborhoodClamp` 0) | 48 Frames |
+| Schnelles Nachführen | nur wo Strahlen auf **Bewegtes** treffen („traces moving“: Anteil der Strahlen einer Probe, deren Treffer sich bewegt) → Verlauf wird dort gekürzt | Kürzung um Dirty-Boxen herum |
+| Licht am Treffer | Surface Cache, selbst gefiltert: Radiosity-Probes alle 4 Texel, räumlicher Filter, 4 Frames Verlauf, Kappung 40 | Zellen; für Bounces seit fb9041b ein Kurzzeitwert |
+
+Kern des Unterschieds: Lumen mittelt **gleiche Richtungen** benachbarter Probes, bevor integriert
+wird. Ein heller Fleck, den nur einer von 16 Strahlen einer Probe trifft, trifft im Nachbarn
+dieselbe Richtung ebenfalls oder nicht – über 3 × 3 × 3 Durchgänge wird daraus ein glatter Wert
+statt eines Flecks. Dazu schickt Importance Sampling die Strahlen dorthin, wo es hell ist. Damit
+ist das Einzelbild ruhig genug für 10 Frames Verlauf, und kurzer Verlauf heißt schnelle Reaktion.
+Wir dagegen glätten erst nach der Integration (Irradiance) und brauchen deshalb 48 Frames – und
+die Klemmung, die das abkürzen sollte, hat das Rauschen durchgelassen (zurückgenommen).
+
+### Schritte (jeder einzeln gemessen: Room 2 Play **und** `car` am Eingang, Einzelbilder + Kennzahlen, DX11 + Vulkan)
+
+0. **Mess-Szenario `car`**: Bench-Fall mit fester Kamera am Eingang des dunklen Raums (aus der
+   Editor-Kamera der Szene) und einem „Licht aus“-Ereignis, um die Reaktionszeit in Frames zu
+   messen. Außerdem eine Diagnose: Zell-Radiance am Treffer einfrieren (Langzeitwert) – zeigt, ob
+   ein Teil des Kochens aus den Zellen selbst kommt.
+1. **Radiance je Richtung behalten**: `probeRays` (je Probe 4 × 4 Texel = 16 Richtungen) bleibt
+   die Ablage; die Richtung je Texel ist schon geschichtet. Statt RESOLVE/EXCESS/BLEND ein
+   räumlicher Filter **je Richtungstexel** über 3 × 3 Probes, 2–3 Durchgänge, Gewichte wie Lumen
+   (Ebene/Tiefe; Winkel zum Treffer des Nachbarn, dafür die Trefferdistanz im Alpha). Danach
+   Integration zur Irradiance je Probe. Die Richtungen müssen dafür in **Weltraum-Halbkugel um
+   die Probe-Normale** gleich gemeint sein (gleiche Schichtung für alle Probes, nur der
+   Zufallsversatz innerhalb der Zelle variiert).
+2. **Kappung wie Lumen**: harte Kappung je Strahl, bezogen auf die Belichtung (Auto-Exposure
+   liefert sie) statt Überschuss-Verteilung. Helligkeitsverlust gegen die Furnace-Probe und den
+   alten Mittelwert messen.
+3. **Verlauf kürzen**: `gatherMaxHistory` 48 → 10–16, sobald Schritt 1 das Einzelbild beruhigt
+   hat. Schnelles Nachführen über „Strahlen treffen Bewegtes“ (Treffer in einer Dirty-Box) statt
+   der Kürzung um Dirty-Boxen; keine Nachbarschafts-Klemmung.
+4. **Importance Sampling** (größerer Schritt, nur wenn 1–3 nicht reichen): Strahlrichtungen nach
+   der reprojizierten Probe-Radiance des letzten Frames verteilen, Gewicht 1/pdf.
+5. **Adaptive Probes** an Kanten/Eingängen (wo ein Pixel keine passende Probe findet), falls
+   der Eingang in `car` nach 1–3 noch auffällt.
+
+Kosten: Schritt 1 ersetzt drei Passes durch 2–3 Filterpässe in Probe-Auflösung × 16 Texel;
+erwartet in der Größenordnung des heutigen EXCESS/BLEND. Wird gemessen.
+
+### Umsetzung Schritt 0 und 1 (2026-11-28)
+
+**Schritt 0 – Messfälle.**
+- Neu im Bench: `KROM_GI_FLICKER_STRAFE="dx,dy,dz"` bewegt die Editor-Kamera (nicht in Play)
+  in jedem aufgenommenen Frame um diesen Versatz; mit `KROM_GI_BENCH_CAMERA` nah an eine Wand
+  gesetzt, ist das der Fall „Kamera fährt durch den Raum“ aus dem Video. Mit fester Kamera
+  flimmert Room 2 kaum (Bereich p90 0,9) – das Kochen entsteht erst in Bewegung.
+- `car`: die gespeicherte Editor-Kamera steht im geschlossenen Raum, das Bild ist dort
+  vollständig schwarz (richtig). Die Garage ist von außen rundum geschlossen; was „Eingang“
+  meint (vermutlich das Hineinfahren der Kamera), ist noch mit dem Nutzer zu klären, danach
+  ein Strafe-Lauf durch die Wand.
+- Achtung: der Bench speichert beim Szenenwechsel die Szenen (`editor scene saved`); bei `car`
+  änderte sich dabei der Inhalt. Projektdateien vor jedem Lauf sichern und danach zurückspielen.
+
+**Schritt 1 – Filter je Richtung (wie Lumen).**
+- `SC_GATHER_RAYS` schreibt in Alpha die Trefferdistanz (`SC_PROBE_NO_HIT` = 30000 ohne
+  Treffer, −1 für eine Probe auf dem Himmel).
+- Neu `SC_GATHER_RAY_FILTER`, 3 Durchgänge (Ping-Pong `probeRays`/`probeRaysB`, RGBA16F): je
+  Richtungstexel das Mittel mit demselben Texel der 3 × 3 Nachbar-Probes auf derselben Fläche
+  (Ebene, Normale ≥ 0,8) und mit Winkelgewicht wie Lumen (Treffer des Nachbarn, Distanz auf die
+  eigene begrenzt, aus Sicht dieser Probe höchstens 10° neben der Richtung).
+- Neu `SC_GATHER_PROBE_INTEGRATE`: Mittel der 16 gefilterten Texel = Irradiance der Probe.
+- Entfallen: `SC_GATHER_PROBE_RESOLVE/EXCESS/BLEND`, `SC_PROBE_RAY_CAP`, Ziele
+  `probeCalm`/`probeExcess`. Temporal, Filter, Ausgabe unverändert (Verlauf weiter 48).
+
+Messung (Debug, Room 2 Play, A:60 D:60 W:60, gleicher Szenenstand):
+
+| | Bild-Flimmern mean / p90 | GI-Flimmern mean / p90 | Bild-Helligkeit |
+|---|---|---|---|
+| vorher (Vulkan) | 3,99 / 6,61 | 7,45 / 10,52 | 25,6 |
+| Schritt 1 (Vulkan) | 3,69 / 5,96 | 4,47 / 6,23 | 25,5 |
+| vorher (DX11, älterer Szenenstand) | 3,84 / 6,14 | – | 27,4 |
+| Schritt 1 (DX11) | 3,68 / 6,14 | 5,32 / 7,08 | 26,2 |
+
+Im Bild (Vulkan): die Rückwand, auf der vorher Rechtecke in 7 × 7-Probe-Größe kochten, ist
+glatt; Kontaktschatten an Kisten/Treppe bleiben, kein Licht durch Wände. DX11: deutlich ruhiger
+als vorher, an der rechten Wand in einzelnen Frames noch weiche Flecken. Restflecken = einzelne
+sehr helle Strahlen ohne Kappung → Schritt 2 (harte Kappung je Strahl).
+
+Kosten (Vulkan, Debug-Build, Room 2): Gather 2,22 ms statt 1,76 ms (+0,46 ms). Der Filter
+rechnet für jede Nachbar-Probe Position und Normale aus der Tiefe neu (je 5 Tiefenwerte);
+eine Probe-Info-Textur (Position/Normale einmal je Probe) würde das sparen.
+
+Prüfung: `krom_tests --gi` x64-Debug 24/24 (alle Gather-Shader mit FXC und DXC).
+
+### Flecken durch bewegtes Licht (Room 2 Play), nach Lumen behoben (2026-11-28)
+
+Befund (Video `KROM Editor (Vulkan) 2026-11-28 19-30-25.mp4`): runde helle Flecken auf der Wand,
+sobald ein hüpfendes Sammelobjekt mit Punktlicht in der Nähe ist. Zwei Abweichungen von Lumen:
+
+1. **Licht am Treffer.** Ein Gather-Strahl, dessen Zelle noch kein gespeichertes Direktlicht hat,
+   würfelte selbst ein Licht aus (`ScLocalLightsSampled`) – an Bewegtem ständig, dicht am
+   Punktlicht sehr hell. Lumens Screen Probes lesen nur den Surface Cache (Direktlicht je Card für
+   alle Lichter); jetzt nimmt der Strahl nur das gespeicherte Direktlicht der Zelle, ohne eines 0.
+2. **Verlauf.** Eigene Kürzung auf ~4 Frames neben Movern entfernt (ließ jeden hellen Strahl an
+   den Sammelobjekten ungedämpft durch). `gatherMaxHistory` 48 → 10 wie Lumen
+   (`r.Lumen.ScreenProbeGather.Temporal.MaxFramesAccumulated` 10). Lumens „Fast Update“ (Verlauf
+   kürzen, wo Strahlen bewegte Geometrie treffen, `IsTraceMoving`) ist noch nicht übernommen.
+
+Nicht umgesetzt: harte Kappung je Strahl (`MaxRayIntensity` 40, auf die Belichtung bezogen) –
+die Belichtung liegt nur auf der GPU im Forward-Add-on (`ForwardAutoExposure`), der GI-Teil hat
+keinen Zugriff; braucht eine Schnittstelle zwischen den Add-ons.
+
+Prüfung: `krom_tests --gi` x64-Debug 24/24; Debug-Ladetests (Vulkan, DX11) gebaut. Kein
+Messlauf (auf Wunsch des Nutzers), Abnahme im Release-Editor offen.
+
+### Room 2: Albedo nach Lumen, Verlauf wieder 48 (2026-11-28)
+
+Befund: Nach „Verlauf 10“ flimmerte Room 2 auch ohne Play stärker. Room 2 ist fast nur indirekt
+beleuchtet (Sonne 0,1, IBL 0,05; aktiv ein Punktlicht im Sammelobjekt, Reichweite 3 m, und ein
+Spot) – kleine helle Lichtflecken auf weißem Boden (`Wand.mat`: Grundfarbe 1,0). car dagegen:
+Sonne 10, IBL 1. Unreal-Doku: es gibt eine Grenze, wie klein und hell Lichtquellen sein können,
+bevor Rauschen entsteht (Gegenmittel dort: Final Gather Quality). Nutzer: Metall/Rauheit 0,5 an
+der Wand viel besser, aber noch leicht da.
+
+Änderungen:
+
+- **Cache-Albedo wie Lumens Surface Cache**: `Grundfarbe × (1 − Metall) + Glanzfarbe × 0,45`
+  (`LumenCardPixelShader.usf`, `EnvBRDFApproxFullyRough` in `BRDF.ush`; Glanzfarbe =
+  lerp(0,08 × specularFactor, Grundfarbe, Metall)), höchstens 0,99
+  (`DecodeSurfaceCacheAlbedo` in `LumenSurfaceCache.ush`: sonst explodiert Mehrfach-Bounce).
+  Vorher nahm der Cache nur die Grundfarbe; eine weiße Wand gab bei jedem Bounce alles zurück.
+  `metallicFactor`/`specularFactor` gehen über die frei gewordenen Konstanten
+  (`materialMetallic`/`materialSpecular`, vorher `gatherRadianceCap`/Pad) an den Material-Kernel.
+  Metall-Texturen werden (wie Albedo nur als Mittel) noch nicht berücksichtigt.
+- **Verlauf wieder 48 Frames.** Lumens 10 Frames setzen TSR danach voraus, das nochmals über
+  viele Frames mittelt; die Engine hat kein TAA/TSR (nur FXAA/SMAA/MSAA). Bewusste Abweichung.
+
+Prüfung: `krom_tests --gi` x64-Debug 24/24, Debug-Ladetests (Vulkan, DX11) gebaut. Kein
+Messlauf; Abnahme im Release-Editor offen.
+
+Nächster Lumen-Schritt bei Restflimmern: Importance Sampling der Probe-Strahlen nach der
+Radiance des letzten Frames (`LumenScreenProbeImportanceSampling.usf`) – unser Gegenstück zur
+„Final Gather Quality“.
+
+**Release-Test des Nutzers (2026-11-28):** „viel besser“ – Artefakte nur noch bei sehr schneller
+Kamerabewegung (frisch sichtbare Flächen ohne Verlauf). Lumen hat dieselbe Grenze (Doku:
+schnelle Kamerabewegung lässt indirektes Licht „einploppen“), dort zusätzlich von TSR gedämpft.
+
+### Kappung je Strahl nach Lumen (2026-11-28)
+
+Wie Lumen (`LumenScreenProbeFiltering.usf`, `r.Lumen.ScreenProbeGather.MaxRayIntensity` = 40 in
+vorbelichteten Einheiten): im Strahl-Pass wird die hellste Farbkomponente der Radiance eines
+Strahls auf `40 / 2^EV` begrenzt (Farbe bleibt), auch für Strahlen in den Himmel.
+
+Belichtung: die App reicht die angewandte Belichtung jedes Frame in
+`SurfaceCacheSettings::exposureEv` (gemessene inkl. Korrektur aus `AutoExposureStatus`, solange die
+Automatik einen Wert hat, sonst die feste aus den Tonemap-Einstellungen); über
+`SurfaceCacheConstants::gatherMaxRayRadiance` an den Shader (Konstanten 288 → 304 Byte).
+Abweichung: der gemessene Wert kommt per Rücklesung 2–3 Frames spät (Lumen: Vorbelichtung des
+letzten Frames) – für eine Kappung ohne Bedeutung. Ohne Editor-Kontext (Spiel-Export) bleibt
+EV 0, also Kappung 40.
+
+Prüfung: `krom_tests --gi` x64-Debug 24/24; Debug-Ladetests und Editor gebaut. Kein Messlauf.
+
+**Release-Test nach der Kappung (2026-11-28):** „alles sauber, sehr gut“. Beobachtung des Nutzers:
+es scheint wieder mehr Licht in den Raum hinein – bleibt vorerst so. Sicherung dieses Stands der
+GI-Dateien im Notizordner der Sitzung (`stand-2026-11-28-sauber`).

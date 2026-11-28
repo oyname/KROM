@@ -34,8 +34,8 @@ void DestroyWorldGpu(IDevice& device, SurfaceCacheWorldState& state)
 
 bool AnythingAllocated(const SurfaceCacheGpuResources& res) noexcept
 {
-    return res.programsReady || res.programsFailed || !res.worlds.empty() || res.primary.IsValid() ||
-           res.materials.buffer.IsValid();
+    return res.programsReady || res.programsFailed || !res.worlds.empty() || !res.views.empty() ||
+           res.primary.IsValid() || res.materials.buffer.IsValid();
 }
 
 // Uploads the scene BVH when its versions changed (BLAS pool: new or removed
@@ -97,40 +97,72 @@ void UploadScene(IDevice& device, SurfaceCacheWorldState& state, SurfaceCacheMat
 // Regions the radiance cache should settle again in: old and new bounds of
 // every instance that moved, came or went (SceneBvh change list), grown a
 // little. More boxes than the GPU takes are merged into one.
+// The fourth value of a box's first corner is how far the instance moved this
+// frame in metres (the largest shift of a side of its bounds; huge when it
+// came or went). The age kernel keeps the more history the smaller that is
+// against a cell: a slowly turning mesh or a bobbing pickup leaves the light
+// around it almost as it was, a running character does not.
+// A box is three float4 (kDirtyBoxFloats): min and that shift, max and 1 if these
+// are the bounds the instance has now (0: the ones it left), then the step of
+// the bounds' centre this frame and the margin the box was grown by. The final
+// gather follows a mover's surface by that step (it has no motion vectors).
 void CollectDirtyBoxes(SurfaceCacheWorldState& state)
 {
+    constexpr size_t kFloats = SurfaceCacheGrid::kDirtyBoxFloats;
     const auto& changes = state.bvh.Scene().Changes();
     if (changes.empty())
         return;
     std::vector<float>& boxes = state.grid.pendingBoxes;
-    const auto push = [&](const collision::AABB& box)
+    const auto valid = [](const collision::AABB& box)
     {
-        if (box.min.x > box.max.x || box.min.y > box.max.y || box.min.z > box.max.z)
+        return box.min.x <= box.max.x && box.min.y <= box.max.y && box.min.z <= box.max.z;
+    };
+    const auto push = [&](const collision::AABB& box, float shift, bool current, const float step[3])
+    {
+        if (!valid(box))
             return;
         const float sx = box.max.x - box.min.x;
         const float sy = box.max.y - box.min.y;
         const float sz = box.max.z - box.min.z;
         const float margin = 0.5f + 0.1f * std::max(sx, std::max(sy, sz));
-        const float b[8] = { box.min.x - margin, box.min.y - margin, box.min.z - margin, 0.0f,
-                             box.max.x + margin, box.max.y + margin, box.max.z + margin, 0.0f };
-        boxes.insert(boxes.end(), b, b + 8);
+        const float values[kFloats] = { box.min.x - margin, box.min.y - margin, box.min.z - margin, shift,
+                                        box.max.x + margin, box.max.y + margin, box.max.z + margin, current ? 1.0f : 0.0f,
+                                        step[0], step[1], step[2], margin };
+        boxes.insert(boxes.end(), values, values + kFloats);
     };
     for (const collision::SceneBvhChange& c : changes)
     {
-        push(c.oldBounds);
-        push(c.newBounds);
+        float shift = 1e9f;
+        float step[3] = { 0.0f, 0.0f, 0.0f };
+        const bool moved = valid(c.oldBounds) && valid(c.newBounds);
+        if (moved)
+        {
+            shift = std::max({ std::fabs(c.newBounds.min.x - c.oldBounds.min.x), std::fabs(c.newBounds.min.y - c.oldBounds.min.y),
+                               std::fabs(c.newBounds.min.z - c.oldBounds.min.z), std::fabs(c.newBounds.max.x - c.oldBounds.max.x),
+                               std::fabs(c.newBounds.max.y - c.oldBounds.max.y), std::fabs(c.newBounds.max.z - c.oldBounds.max.z) });
+            step[0] = 0.5f * ((c.newBounds.min.x + c.newBounds.max.x) - (c.oldBounds.min.x + c.oldBounds.max.x));
+            step[1] = 0.5f * ((c.newBounds.min.y + c.newBounds.max.y) - (c.oldBounds.min.y + c.oldBounds.max.y));
+            step[2] = 0.5f * ((c.newBounds.min.z + c.newBounds.max.z) - (c.oldBounds.min.z + c.oldBounds.max.z));
+        }
+        push(c.oldBounds, shift, false, step);
+        push(c.newBounds, shift, moved, step);
     }
-    const size_t count = boxes.size() / 8u;
+    const size_t count = boxes.size() / kFloats;
     if (count > SurfaceCacheGrid::kMaxDirtyBoxes)
     {
-        float merged[8] = { boxes[0], boxes[1], boxes[2], 0.0f, boxes[4], boxes[5], boxes[6], 0.0f };
+        // One box around all of them: nothing to follow.
+        float merged[kFloats] = { boxes[0], boxes[1], boxes[2], boxes[3], boxes[4], boxes[5], boxes[6], 0.0f,
+                                  0.0f, 0.0f, 0.0f, 0.0f };
         for (size_t i = 1u; i < count; ++i)
+        {
+            merged[3] = std::max(merged[3], boxes[i * kFloats + 3u]);
             for (size_t k = 0u; k < 3u; ++k)
             {
-                merged[k] = std::min(merged[k], boxes[i * 8u + k]);
-                merged[4u + k] = std::max(merged[4u + k], boxes[i * 8u + 4u + k]);
+                merged[k] = std::min(merged[k], boxes[i * kFloats + k]);
+                merged[4u + k] = std::max(merged[4u + k], boxes[i * kFloats + 4u + k]);
             }
-        boxes.assign(merged, merged + 8);
+        }
+        boxes.assign(merged, merged + kFloats);
     }
 }
 
@@ -177,6 +209,13 @@ public:
         CollectDirtyBoxes(*slot);
         UploadScene(device, *slot, res->materials, m_scratch);
         frame.world = slot;
+        // Final gather: the state of this view (history textures, last frame's view).
+        std::shared_ptr<SurfaceCacheViewState>& viewSlot =
+            res->views[SurfaceCacheGpuResources::ViewKey{ &ctx.world, ctx.view->sceneOutputRT.value }];
+        if (!viewSlot)
+            viewSlot = std::make_shared<SurfaceCacheViewState>();
+        viewSlot->idleExtractions = 0u;
+        frame.view = viewSlot;
 
         res->lastInstances = slot->gpu.instanceCount;
         res->lastTriangles = slot->gpu.triangleCount;
@@ -212,6 +251,20 @@ public:
                 params.debugView = static_cast<uint32_t>(s.debugView) -
                                    static_cast<uint32_t>(SurfaceCacheDebugView::ShadedIrradiance) + 1u;
             const auto* frame = ctx.GetFrameData<SurfaceCacheFrameData>();
+            // The view of this frame for the final gather (next frame's "last view").
+            if (frame && frame->view)
+            {
+                SurfaceCacheViewState::View& view = frame->view->current;
+                std::memcpy(view.viewProj, fc.viewProjMatrix, sizeof(view.viewProj));
+                std::memcpy(view.invViewProj, fc.invViewProjMatrix, sizeof(view.invViewProj));
+                std::memcpy(view.camera, fc.cameraPosition, sizeof(view.camera));
+                const math::Vec3 forward = ctx.view.cameraForward.Normalized();
+                view.forward[0] = forward.x;
+                view.forward[1] = forward.y;
+                view.forward[2] = forward.z;
+                view.forward[3] = 0.0f;
+                frame->view->currentKnown = true;
+            }
             if (s.apply && res->programsReady && frame && frame->world && frame->world->grid.ready)
             {
                 params.flags = kSurfaceCacheShadeFlagEnabled;
@@ -530,6 +583,19 @@ void TickSurfaceCache(SurfaceCacheGpuResources& res, const GpuPassTimingReport& 
             {
                 DestroyWorldGpu(*res.device, *it->second);
                 it = res.worlds.erase(it);
+            }
+            else
+                ++it;
+        }
+    // The same for the final gather state of views that are gone (a resized
+    // view keeps its key and gets new targets).
+    if (res.device)
+        for (auto it = res.views.begin(); it != res.views.end();)
+        {
+            if (it->second && ++it->second->idleExtractions > kWorldIdleTicks)
+            {
+                ReleaseSurfaceCacheView(*res.device, *it->second);
+                it = res.views.erase(it);
             }
             else
                 ++it;

@@ -1,0 +1,722 @@
+// =============================================================================
+// KROM Engine - shaders/surface_cache_gather.hlsl
+// Final gather of the surface cache GI (doc/PLAN_GI.md, package 5): the indirect
+// diffuse light of the image, gathered through screen probes instead of read
+// from the cache at the pixel itself.
+//
+// Read at the visible point, every weakness of a cell showed in the image: its
+// edges, the cuts where a wall parts two cells, cells a mover left behind, and
+// the noise of single cells next to a bright lamp. Now the image traces rays
+// of its own and reads the cache only where they hit: what a cell gets wrong is
+// one of many hits and averages out.
+//
+// One ray per pixel every 16 frames (the first version) was calm only after a
+// long history: on a mover, behind it and on everything new in the image it was
+// raw noise. A screen probe takes 16 rays per frame for its tile of 8 x 8
+// pixels and every pixel mixes the probes around it that lie on its surface:
+// about 64 fresh rays per pixel and frame, the ray count of one per 2 x 2
+// pixels.
+//
+// The probes keep the light of each of their rays (one direction each) and
+// filter it per direction over the probes around them before they sum it up, as
+// Lumen does (UE 5.3, LumenScreenProbeFiltering.usf): a bright place that only
+// some of a probe's rays meet is met in the same direction by the neighbours or
+// not, and their mean is smooth. Summed up first and smoothed afterwards (the
+// version before), every bright ray left a blotch the size of the smoothing.
+//
+// Six fullscreen passes, the includer defines exactly one:
+//
+//   SC_GATHER_RAYS      SC_PROBE_RAYS_SIDE^2 texels per probe, one ray each
+//                       (stratified over the hemisphere, full length). The
+//                       probe sits on one pixel of its tile of SC_PROBE_SPACING^2
+//                       pixels (a different one every frame, after 64 frames on
+//                       each). Radiance at the hit: emission + albedo / pi *
+//                       (direct + indirect light of the hit cell).
+//                       Out: rgb = irradiance of this one ray, a = hit distance
+//                       (SC_PROBE_NO_HIT without a hit, -1 for a probe on the sky).
+//   SC_GATHER_RAY_FILTER  the same texels, run SC_GATHER_RAY_FILTER_PASSES times.
+//                       The mean of the texel and the texels of the same
+//                       direction of the 3 x 3 probes around that lie on its
+//                       surface and whose hit it sees in about the same
+//                       direction (SC_PROBE_FILTER_MAX_ANGLE: keeps contact
+//                       shadows). Out: as the ray pass.
+//   SC_GATHER_PROBE_INTEGRATE  probe resolution. The mean of the probe's texels.
+//                       Out: rgb = irradiance, a = view depth and normal.
+//   SC_GATHER_TEMPORAL  full resolution. The probes around the pixel that lie on
+//                       its surface, blended into the history found at the
+//                       pixel's position in the last frame (reprojected with
+//                       last frame's view projection; taken only where it lies on
+//                       the pixel's surface).
+//                       Out: rgb = irradiance, a = view depth and history length.
+//   SC_GATHER_FILTER    full resolution. Averages with the neighbours on the
+//                       same surface; the result is next frame's history.
+//   SC_GATHER_OUTPUT    full resolution. The texture the PBR shaders read
+//                       (TexSlots::GlobalIllumination, shaders/pbr_gi.hlsl).
+//
+// No motion vectors: a pixel on something that moved finds another surface at
+// its old place; the probes on the mover give it fresh light every frame.
+// =============================================================================
+
+#if defined(SC_GATHER_RAYS)
+#define SC_GATHER_TRACES 1
+#define SC_WITH_ENVIRONMENT 1
+#include "surface_cache_trace.hlsl"
+#endif
+#include "surface_cache_common.hlsl"
+#if defined(SC_GATHER_TRACES)
+#include "surface_cache_lighting.hlsl"
+#endif
+#include "gi_texel.hlsl"
+
+#ifdef SC_APPLY_MSAA
+Texture2DMS<float> tGatherDepth : register(t8);
+#else
+Texture2D<float>   tGatherDepth : register(t8);
+#endif
+
+static int2 gDepthSize;
+
+void ScGatherInit()
+{
+#ifdef SC_APPLY_MSAA
+    uint w, h, samples;
+    tGatherDepth.GetDimensions(w, h, samples);
+#else
+    uint w, h;
+    tGatherDepth.GetDimensions(w, h);
+#endif
+    gDepthSize = int2(w, h);
+}
+
+float ScGatherLoadDepth(int2 pixel)
+{
+    const int2 p = clamp(pixel, int2(0, 0), gDepthSize - 1);
+#ifdef SC_APPLY_MSAA
+    return tGatherDepth.Load(p, 0);
+#else
+    return tGatherDepth.Load(int3(p, 0));
+#endif
+}
+
+float3 ScGatherWorldPosition(int2 pixel, float depth)
+{
+    const float2 uv = (float2(pixel) + 0.5f) / float2(gDepthSize);
+    const float2 ndc = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
+    const float4 h = mul(invViewProjMatrix, float4(ndc, depth, 1.0f));
+    return h.xyz / h.w;
+}
+
+float3 ScGatherPositionAt(int2 pixel)
+{
+    const int2 p = clamp(pixel, int2(0, 0), gDepthSize - 1);
+    return ScGatherWorldPosition(p, ScGatherLoadDepth(p));
+}
+
+// Normal from the depth: per axis the neighbour with the smaller depth step
+// (keeps silhouettes from bending the normal), facing the camera.
+float3 ScGatherNormal(int2 pixel, float3 P)
+{
+    const float3 toCamera = cameraPositionWS.xyz - P;
+    const float3 pl = ScGatherPositionAt(pixel + int2(-1,  0));
+    const float3 pr = ScGatherPositionAt(pixel + int2( 1,  0));
+    const float3 pu = ScGatherPositionAt(pixel + int2( 0, -1));
+    const float3 pd = ScGatherPositionAt(pixel + int2( 0,  1));
+    const float3 viewDir = normalize(toCamera);
+    const bool hasL = pixel.x > 0, hasR = pixel.x + 1 < gDepthSize.x;
+    const bool hasU = pixel.y > 0, hasD = pixel.y + 1 < gDepthSize.y;
+    const float3 dx = (!hasL || (hasR && abs(dot(pr - P, viewDir)) < abs(dot(P - pl, viewDir)))) ? (pr - P) : (P - pl);
+    const float3 dy = (!hasU || (hasD && abs(dot(pd - P, viewDir)) < abs(dot(P - pu, viewDir)))) ? (pd - P) : (P - pu);
+    float3 n = cross(dx, dy);
+    const float len = length(n);
+    n = len > 1e-12f ? n / len : viewDir;
+    return dot(n, toCamera) < 0.0f ? -n : n;
+}
+
+float ScGatherViewDepth(float3 P)
+{
+    return max(dot(P - cameraPositionWS.xyz, normalize(cameraForwardWS.xyz)), 1e-4f);
+}
+
+// World position of a pixel of this frame from its linear view depth.
+float3 ScGatherPositionFromViewDepth(int2 pixel, float viewDepth)
+{
+    const float3 ray = normalize(ScGatherWorldPosition(pixel, 0.5f) - cameraPositionWS.xyz);
+    return cameraPositionWS.xyz + ray * (viewDepth / max(dot(ray, normalize(cameraForwardWS.xyz)), 1e-4f));
+}
+
+// The same for a pixel of the last frame (its camera and view projection).
+float3 ScGatherPreviousPosition(int2 pixel, float viewDepth)
+{
+    const float2 uv = (float2(pixel) + 0.5f) / float2(gDepthSize);
+    const float2 ndc = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
+    const float4 h = mul(scPrevInvViewProj, float4(ndc, 0.5f, 1.0f));
+    const float3 ray = normalize(h.xyz / h.w - scPrevCamera.xyz);
+    return scPrevCamera.xyz + ray * (viewDepth / max(dot(ray, scPrevForward.xyz), 1e-4f));
+}
+
+// How far off the pixel's tangent plane another point may lie and still count
+// as the same surface (m).
+float ScGatherPlaneTolerance(float viewDepth)
+{
+    return 0.01f + 0.01f * viewDepth;
+}
+
+// Alpha of the history: the linear view depth (16 bit, logarithmic, steps of
+// 0.02 %) and the history length in frames (0..63) in one whole number; 0 for
+// the sky.
+static const float SC_GATHER_DEPTH_MIN_LOG2 = -7.0f;            // 0.0078 m
+static const float SC_GATHER_DEPTH_STEPS_PER_OCTAVE = 3120.0f;   // 65535 steps over 21 octaves
+
+// Screen probes: one per tile of SC_PROBE_SPACING^2 pixels, each with
+// SC_PROBE_RAYS_SIDE^2 rays per frame. 16 rays per 64 pixels is the ray count
+// of one ray per 2 x 2 pixels (GTX 1660, Vulkan, Room 2, 1181 x 720: 1.5 ms for
+// that trace pass with full-length rays).
+static const int SC_PROBE_SPACING = 8;
+static const int SC_PROBE_RAYS_SIDE = 4;
+static const uint SC_PROBE_RAYS = 16u;
+
+// The pixel of its tile a probe sits on this frame (the same for all probes):
+// over 64 frames each pixel of the tile once, consecutive frames far apart.
+uint ScGatherReverse3(uint v)
+{
+    return ((v & 1u) << 2u) | (v & 2u) | ((v >> 2u) & 1u);
+}
+
+int2 ScProbeOffset()
+{
+    const uint k = scGatherFrame & 63u;
+    return int2(ScGatherReverse3(k & 7u), (ScGatherReverse3(k >> 3u) + 5u * (k & 7u)) & 7u);
+}
+
+int2 ScProbePixel(int2 probe)
+{
+    return min(probe * SC_PROBE_SPACING + ScProbeOffset(), gDepthSize - 1);
+}
+
+// Alpha of a probe: the view depth as in the history (16 bit) and its normal
+// (octahedral, 4 bit per axis) in one whole number below 2^24; 0 for the sky.
+float ScProbeEncode(float viewDepth, float3 n)
+{
+    const float depthCode = clamp(floor((log2(max(viewDepth, 1e-6f)) - SC_GATHER_DEPTH_MIN_LOG2) *
+                                        SC_GATHER_DEPTH_STEPS_PER_OCTAVE + 0.5f), 0.0f, 65535.0f);
+    const float3 a = n / (abs(n.x) + abs(n.y) + abs(n.z));
+    float2 o = a.xy;
+    if (a.z < 0.0f)
+        o = (1.0f - abs(a.yx)) * float2(a.x >= 0.0f ? 1.0f : -1.0f, a.y >= 0.0f ? 1.0f : -1.0f);
+    const float2 q = clamp(floor((o * 0.5f + 0.5f) * 15.0f + 0.5f), 0.0f, 15.0f);
+    return 1.0f + depthCode + 65536.0f * (q.x + 16.0f * q.y);
+}
+
+void ScProbeDecode(float alpha, out float viewDepth, out float3 n)
+{
+    const uint code = (uint)(alpha + 0.5f) - 1u;
+    viewDepth = exp2((float)(code & 65535u) / SC_GATHER_DEPTH_STEPS_PER_OCTAVE + SC_GATHER_DEPTH_MIN_LOG2);
+    const uint q = code >> 16u;
+    const float2 o = float2((float)(q & 15u), (float)(q >> 4u)) / 15.0f * 2.0f - 1.0f;
+    float3 v = float3(o.x, o.y, 1.0f - abs(o.x) - abs(o.y));
+    if (v.z < 0.0f)
+        v.xy = (1.0f - abs(v.yx)) * float2(v.x >= 0.0f ? 1.0f : -1.0f, v.y >= 0.0f ? 1.0f : -1.0f);
+    n = normalize(v);
+}
+
+float ScGatherEncode(float viewDepth, float historyLength)
+{
+    const float depthCode = clamp(floor((log2(max(viewDepth, 1e-6f)) - SC_GATHER_DEPTH_MIN_LOG2) *
+                                        SC_GATHER_DEPTH_STEPS_PER_OCTAVE + 0.5f), 0.0f, 65535.0f);
+    return 1.0f + depthCode + 65536.0f * clamp(floor(historyLength + 0.5f), 0.0f, 63.0f);
+}
+
+void ScGatherDecode(float alpha, out float viewDepth, out float historyLength)
+{
+    const uint code = (uint)(alpha + 0.5f) - 1u;
+    viewDepth = exp2((float)(code & 65535u) / SC_GATHER_DEPTH_STEPS_PER_OCTAVE + SC_GATHER_DEPTH_MIN_LOG2);
+    historyLength = (float)(code >> 16u);
+}
+
+// The probe of a probe texel: its pixel, position, normal, view depth and
+// the point its rays start from. False for the sky.
+bool ScProbeSurface(int2 probe, out int2 pixel, out float3 P, out float3 n, out float viewDepth, out float3 o)
+{
+    pixel = ScProbePixel(probe);
+    const float depth = ScGatherLoadDepth(pixel);
+    P = float3(0.0f, 0.0f, 0.0f);
+    n = float3(0.0f, 0.0f, 1.0f);
+    viewDepth = 0.0f;
+    o = P;
+    if (depth >= 1.0f)
+        return false;
+    P = ScGatherWorldPosition(pixel, depth);
+    n = ScGatherNormal(pixel, P);
+    viewDepth = ScGatherViewDepth(P);
+    // The position comes from the depth buffer: lifted further than a cache
+    // ray, which starts from an exact hit.
+    o = P + n * (4e-3f + 2e-3f * viewDepth);
+    return true;
+}
+
+// A direction of the cosine-weighted hemisphere around n for u in [0, 1)^2
+// (u.x: the share of the cosine, u.y: the turn around n).
+float3 ScProbeDirection(float3 n, float2 u)
+{
+    const float r = sqrt(u.x);
+    const float phi = 6.28318530718f * u.y;
+    const float3 t = normalize(abs(n.x) > 0.5f ? cross(n, float3(0.0f, 1.0f, 0.0f)) : cross(n, float3(1.0f, 0.0f, 0.0f)));
+    const float3 b = cross(n, t);
+    return normalize(t * (r * cos(phi)) + b * (r * sin(phi)) + n * sqrt(max(0.0f, 1.0f - u.x)));
+}
+
+// Hit distance of a ray without a hit (fits RGBA16F).
+static const float SC_PROBE_NO_HIT = 30000.0f;
+
+#if defined(SC_GATHER_TRACES)
+
+// ─── Helpers of the ray pass ───────────────────────────────────────────────
+
+KROM_BUFFER_SRV(StructuredBuffer<float4>, gMaterials,   10);   // 2 per material
+KROM_BUFFER_SRV(StructuredBuffer<uint>,   gGatherKeys,  12);
+KROM_BUFFER_SRV(StructuredBuffer<uint4>,  gGatherCellA, 13);
+KROM_BUFFER_SRV(StructuredBuffer<uint4>,  gGatherCellB, 14);
+KROM_BUFFER_SRV(StructuredBuffer<uint>,   gGatherAccum, 15);   // SC_ACCUM_WORDS per slot
+
+SC_DEFINE_FIND(ScFindGather, gGatherKeys)
+
+// Radiance a ray sees at its hit: emission and what the surface reflects of the
+// light its cell holds (the stored direct light and the long mean of the
+// indirect light). A surface the cache does not know (or a cell without rays
+// of its own yet) reflects no indirect light, like in the cache itself: dark
+// rather than sky in an enclosed room. Like Lumen's screen probes, which only
+// read the surface cache (its direct lighting is computed per card for all
+// lights), a ray takes no light sample of its own: a cell without stored direct
+// light yet gives none. One light picked per ray (the version before) made the
+// rays that hit near a moving point light the bright spots on the walls.
+float3 ScGatherHitRadiance(float3 o, float3 dir, TraceHit hit, inout uint seed, inout TraceStats stats)
+{
+    const BvhInstance inst = gInstances[hit.instance];
+    float3 albedo = float3(0.5f, 0.5f, 0.5f);
+    float3 emission = float3(0.0f, 0.0f, 0.0f);
+    if (inst.materialId < scMaterialCount)
+    {
+        albedo = gMaterials[inst.materialId * 2u + 0u].rgb;
+        emission = gMaterials[inst.materialId * 2u + 1u].rgb;
+    }
+    float3 hn = hit.normalWS;
+    if (dot(hn, dir) > 0.0f)
+        hn = -hn;
+    const float3 hp = o + dir * hit.t;
+    float3 indirect = float3(0.0f, 0.0f, 0.0f);
+    uint storedDirect = 0u;
+    const uint slot = ScFindGather(ScMakeKey(hp, hn));
+    if (slot != SC_NONE)
+    {
+        const uint4 cell = gGatherCellA[slot];
+        if (cell.w > 0u)
+            indirect = asfloat(cell.xyz);
+        storedDirect = gGatherAccum[slot * SC_ACCUM_WORDS + SC_ACCUM_DIRECT];
+    }
+    const float3 direct = storedDirect != 0u ? ScUnpackRgb9e5(storedDirect) : float3(0.0f, 0.0f, 0.0f);
+    return min(max(emission + albedo * (1.0f / SC_PI) * (direct + indirect), 0.0f), SC_MAX_RADIANCE);
+}
+
+// Per probe a sequence that fills its range evenly over the frames of the
+// history, each probe with its own start. Plain random numbers left the mean of
+// 48 frames visibly uneven: slow blotches the size of a cell on a wall next to
+// a lamp.
+uint ScProbeSeed(int2 probe)
+{
+    return ScPcg((uint)probe.x + ScPcg((uint)probe.y));
+}
+
+#endif
+
+#if defined(SC_GATHER_RAYS)
+
+// ─── One ray per texel, SC_PROBE_RAYS per probe ────────────────────────────
+
+float4 main(float4 pos : SV_POSITION) : SV_Target
+{
+    ScGatherInit();
+    const int2 texel = int2(pos.xy);
+    const int2 probe = texel / SC_PROBE_RAYS_SIDE;
+    const int2 stratum = texel - probe * SC_PROBE_RAYS_SIDE;
+    int2 pixel;
+    float3 P, n, o;
+    float viewDepth;
+    if (!ScProbeSurface(probe, pixel, P, n, viewDepth, o))
+        return float4(0.0f, 0.0f, 0.0f, -1.0f);   // sky
+
+    uint seed = ScPcg((uint)texel.x + ScPcg((uint)texel.y + ScPcg(scGatherFrame * 0x9E3779B9u)));
+    // Stratified: each ray of the probe in its own cell of a 4 x 4 grid over
+    // the cosine-mapped hemisphere, the grid shifted by the probe's sequence.
+    uint probeSeed = ScProbeSeed(probe) ^ 0x68E31DA4u;
+    const float2 start2 = float2(ScRandom(probeSeed), ScRandom(probeSeed));
+    const float index = (float)(scGatherFrame & 4095u);
+    const float2 even2 = frac(start2 + index * float2(0.7548777f, 0.5698403f));
+    const float2 u = (float2(stratum) + even2) / (float)SC_PROBE_RAYS_SIDE;
+    const float3 dir = ScProbeDirection(n, u);
+    TraceStats stats = TraceStatsZero();
+
+    // A ray of full length; at its hit the light the cache knows there
+    // (ScGatherHitRadiance). A split into the far part of a cell around the
+    // probe and short rays for what is near (the first version) showed the
+    // cells: the far part differed from cell to cell by up to a factor of two,
+    // and cells a probe could not take cut the lookup.
+    TraceHit hit;
+    const float tMax = scRayLength > 0.0f ? scRayLength : 1e30f;
+    float3 radiance;
+    float hitDistance = SC_PROBE_NO_HIT;
+    if (TraceClosest(o, dir, 0.0f, tMax, scTlasNodeCount, hit, stats))
+    {
+        radiance = ScGatherHitRadiance(o, dir, hit, seed, stats);
+        hitDistance = clamp(hit.t, 1e-3f, SC_PROBE_NO_HIT);
+    }
+    else
+    {
+        // Only a ray that is free all the way sees the sky.
+        bool seesSky = true;
+        if (scRayLength > 0.0f)
+            seesSky = !TraceAny(o, dir, tMax, 1e30f, scTlasNodeCount, stats);
+        radiance = min(ScFarFieldIrradiance(o + dir * min(tMax, 1e4f), dir, seesSky) * (1.0f / SC_PI), SC_MAX_RADIANCE);
+    }
+    // Bounded like Lumen bounds its screen probe rays (LumenScreenProbeFiltering.usf,
+    // MaxRayIntensity 40 in pre-exposed units): the brightest component of the
+    // radiance at most scGatherMaxRayRadiance, the colour kept.
+    const float brightest = max(radiance.r, max(radiance.g, radiance.b));
+    if (brightest > scGatherMaxRayRadiance)
+        radiance *= scGatherMaxRayRadiance / brightest;
+    // Cosine-weighted: E = pi * radiance.
+    const float3 irradiance = radiance * SC_PI;
+    return float4(max(irradiance, 0.0f), hitDistance);
+}
+
+#elif defined(SC_GATHER_RAY_FILTER)
+
+// ─── Per probe texel: the same direction of the probes around ──────────────
+
+Texture2D<float4> tGatherRays : register(t9);
+
+// A neighbour's ray counts if its hit, seen from this probe, lies within this
+// angle of the direction (Lumen: r.Lumen.ScreenProbeGather.
+// SpatialFilterMaxRadianceHitAngle, 10 degrees). Its hit distance is bounded
+// by the own one first, so a near occluder of this probe is not averaged away.
+static const float SC_PROBE_FILTER_MAX_ANGLE = 0.1745f;
+
+float4 main(float4 pos : SV_POSITION) : SV_Target
+{
+    ScGatherInit();
+    const int2 texel = int2(pos.xy);
+    const int2 probe = texel / SC_PROBE_RAYS_SIDE;
+    const int2 stratum = texel - probe * SC_PROBE_RAYS_SIDE;
+    const float4 centre = tGatherRays.Load(int3(texel, 0));
+    if (centre.a < 0.0f)
+        return centre;   // sky
+    int2 pixel;
+    float3 P, n, o;
+    float viewDepth;
+    if (!ScProbeSurface(probe, pixel, P, n, viewDepth, o))
+        return float4(0.0f, 0.0f, 0.0f, -1.0f);
+    const float tolerance = 0.02f + 0.02f * viewDepth;
+    // The middle of the texel's stratum (the rays vary within it).
+    const float3 d = ScProbeDirection(n, (float2(stratum) + 0.5f) / (float)SC_PROBE_RAYS_SIDE);
+    uint raysW, raysH;
+    tGatherRays.GetDimensions(raysW, raysH);
+    const int2 probeSize = int2(raysW, raysH) / SC_PROBE_RAYS_SIDE;
+    float3 sum = centre.rgb;
+    float weight = 1.0f;
+    [unroll] for (int i = 0; i < 9; ++i)
+    {
+        if (i == 4)
+            continue;
+        const int2 other = probe + int2(i % 3 - 1, i / 3 - 1);
+        if (any(other < 0) || any(other >= probeSize))
+            continue;
+        const float4 t = tGatherRays.Load(int3(other * SC_PROBE_RAYS_SIDE + stratum, 0));
+        if (t.a < 0.0f)
+            continue;
+        int2 otherPixel;
+        float3 otherP, otherN, otherO;
+        float otherDepth;
+        if (!ScProbeSurface(other, otherPixel, otherP, otherN, otherDepth, otherO))
+            continue;
+        const float plane = abs(dot(otherP - P, n));
+        const float facing = dot(otherN, n);
+        if (plane >= tolerance || facing < 0.8f)
+            continue;
+        const float hitDistance = min(t.a, centre.a);
+        const float3 toHit = otherP + d * hitDistance - P;
+        const float angle = acos(saturate(dot(toHit, d) * rsqrt(max(dot(toHit, toHit), 1e-12f))));
+        const float w = (1.0f - plane / tolerance) * saturate((facing - 0.8f) * 10.0f) *
+                        (1.0f - saturate(angle / SC_PROBE_FILTER_MAX_ANGLE));
+        sum += t.rgb * w;
+        weight += w;
+    }
+    return float4(sum / weight, centre.a);
+}
+
+#elif defined(SC_GATHER_PROBE_INTEGRATE)
+
+// ─── Per probe: the mean of its filtered rays ──────────────────────────────
+
+Texture2D<float4> tGatherRays : register(t9);
+
+float4 main(float4 pos : SV_POSITION) : SV_Target
+{
+    ScGatherInit();
+    const int2 probe = int2(pos.xy);
+    const int2 pixel = ScProbePixel(probe);
+    const float depth = ScGatherLoadDepth(pixel);
+    if (depth >= 1.0f)
+        return float4(0.0f, 0.0f, 0.0f, 0.0f);
+    float3 sum = float3(0.0f, 0.0f, 0.0f);
+    [unroll] for (uint i = 0u; i < SC_PROBE_RAYS; ++i)
+    {
+        const int2 texel = probe * SC_PROBE_RAYS_SIDE + int2(i % (uint)SC_PROBE_RAYS_SIDE, i / (uint)SC_PROBE_RAYS_SIDE);
+        sum += tGatherRays.Load(int3(texel, 0)).rgb;
+    }
+    const float3 P = ScGatherWorldPosition(pixel, depth);
+    const float3 n = ScGatherNormal(pixel, P);
+    // Cosine-weighted rays: the mean is the irradiance.
+    return float4(max(sum / (float)SC_PROBE_RAYS, 0.0f), ScProbeEncode(ScGatherViewDepth(P), n));
+}
+
+#elif defined(SC_GATHER_TEMPORAL)
+
+// ─── This frame's rays blended into the reprojected history ────────────────
+
+Texture2D<float4> tGatherProbes  : register(t9);
+Texture2D<float4> tGatherHistory : register(t10);
+KROM_BUFFER_SRV(StructuredBuffer<float4>, gGatherMovers, 11);   // 3 per box: min (w: shift per frame in m), max (w: 1 = the
+                                                                // bounds it has now), step of the centre (w: margin)
+
+// What moved this frame (the dirty boxes of the cache). On a mover itself the
+// history is looked up where its surface was (the step of its bounds: there are
+// no motion vectors). The history next to a mover is no longer cut short (that
+// let every bright ray near a bobbing light through as a spot): like Lumen the
+// history is at most gatherMaxHistory (10) frames everywhere. `frames` below
+// is not used for now.
+static const float SC_GATHER_MOVER_FRAMES = 4.0f;
+
+// True if P lies in the bounds a mover has now; step: how far it came this frame.
+bool ScGatherMover(float3 P, out float3 step, out float frames)
+{
+    step = float3(0.0f, 0.0f, 0.0f);
+    frames = 1e9f;
+    bool onMover = false;
+    const float reach = ScNearRadius();
+    [loop] for (uint i = 0u; i < scDirtyBoxCount; ++i)
+    {
+        const float4 lo = gGatherMovers[i * 3u + 0u];
+        const float4 hi = gGatherMovers[i * 3u + 1u];
+        const float4 stepAndMargin = gGatherMovers[i * 3u + 2u];
+        const float tight = stepAndMargin.w - 0.03f;
+        if (hi.w > 0.5f && all(P >= lo.xyz + tight) && all(P <= hi.xyz - tight))
+        {
+            onMover = true;
+            step = stepAndMargin.xyz;
+        }
+        if (all(P >= lo.xyz - reach) && all(P <= hi.xyz + reach))
+            frames = min(frames, max(0.3f * reach / max(lo.w, 1e-6f), SC_GATHER_MOVER_FRAMES));
+    }
+    return onMover;
+}
+
+// The history at the place the point `at` had in the last frame; false if what
+// lay there is not on the surface (normal n) through `at`.
+bool ScGatherHistory(float3 at, float3 n, float tolerance, out float3 history, out float historyLength)
+{
+    history = float3(0.0f, 0.0f, 0.0f);
+    historyLength = 0.0f;
+    const float4 clip = mul(scPrevViewProj, float4(at, 1.0f));
+    if (clip.w <= 1e-4f)
+        return false;
+    const float2 uv = float2(clip.x / clip.w * 0.5f + 0.5f, 0.5f - clip.y / clip.w * 0.5f);
+    const float2 where = uv * float2(gDepthSize) - 0.5f;
+    const float2 baseF = floor(where);
+    const float2 f = where - baseF;
+    float3 historySum = float3(0.0f, 0.0f, 0.0f);
+    float lengthSum = 0.0f, historyWeight = 0.0f;
+    [unroll] for (int k = 0; k < 4; ++k)
+    {
+        const int2 o = int2(k & 1, k >> 1);
+        const int2 tap = int2(baseF) + o;
+        if (any(tap < 0) || any(tap >= gDepthSize))
+            continue;
+        const float4 h = tGatherHistory.Load(int3(tap, 0));
+        if (h.a <= 0.0f)
+            continue;
+        float tapDepth, tapLength;
+        ScGatherDecode(h.a, tapDepth, tapLength);
+        const float plane = abs(dot(ScGatherPreviousPosition(tap, tapDepth) - at, n));
+        if (plane >= tolerance)
+            continue;
+        const float2 b = lerp(1.0f - f, f, float2(o));
+        const float w = max(b.x * b.y, 1e-3f) * (1.0f - plane / tolerance);
+        historySum += h.rgb * w;
+        lengthSum += tapLength * w;
+        historyWeight += w;
+    }
+    if (historyWeight <= 1e-4f)
+        return false;
+    history = historySum / historyWeight;
+    historyLength = lengthSum / historyWeight;
+    return true;
+}
+
+float4 main(float4 pos : SV_POSITION) : SV_Target
+{
+    ScGatherInit();
+    const int2 pixel = int2(pos.xy);
+    const float depth = ScGatherLoadDepth(pixel);
+    if (depth >= 1.0f)
+        return float4(0.0f, 0.0f, 0.0f, 0.0f);
+
+    const float3 P = ScGatherWorldPosition(pixel, depth);
+    const float3 n = ScGatherNormal(pixel, P);
+    const float viewDepth = ScGatherViewDepth(P);
+    const float tolerance = ScGatherPlaneTolerance(viewDepth);
+
+    // The probes of this frame around the pixel: those on the pixel's surface
+    // (plane and normal), the nearer the more.
+    uint probeW, probeH;
+    tGatherProbes.GetDimensions(probeW, probeH);
+    const int2 probeSize = int2(probeW, probeH);
+    const int2 tile = pixel / SC_PROBE_SPACING;
+    float3 sum = float3(0.0f, 0.0f, 0.0f);
+    float weight = 0.0f;
+    float3 nearest = float3(0.0f, 0.0f, 0.0f);
+    float nearestDistance = 1e30f;
+    [unroll] for (int i = 0; i < 9; ++i)
+    {
+        const int2 probe = tile + int2(i % 3 - 1, i / 3 - 1);
+        if (any(probe < 0) || any(probe >= probeSize))
+            continue;
+        const float4 value = tGatherProbes.Load(int3(probe, 0));
+        if (value.a <= 0.0f)
+            continue;
+        float probeDepth;
+        float3 probeNormal;
+        ScProbeDecode(value.a, probeDepth, probeNormal);
+        const int2 source = ScProbePixel(probe);
+        const float plane = abs(dot(ScGatherPositionFromViewDepth(source, probeDepth) - P, n));
+        const float2 d = float2(source - pixel);
+        const float distance2 = dot(d, d);
+        const float facing = dot(probeNormal, n);
+        const float fit = plane + 0.001f * distance2 + (1.0f - facing);
+        if (fit < nearestDistance)
+        {
+            nearestDistance = fit;
+            nearest = value.rgb;
+        }
+        // The normal of a probe is stored with 4 bit per axis (about 6 degrees).
+        if (plane >= tolerance || facing < 0.8f)
+            continue;
+        // Reach of a probe: its tile (standard deviation of SC_PROBE_SPACING).
+        const float w = exp(-0.5f * distance2 / (float)(SC_PROBE_SPACING * SC_PROBE_SPACING)) *
+                        (1.0f - plane / tolerance) * saturate((facing - 0.8f) * 10.0f);
+        sum += value.rgb * w;
+        weight += w;
+    }
+
+    // The history at the place the pixel's point had in the last frame. If
+    // nothing of this surface lay there and the pixel is on a mover: where the
+    // mover was. A pixel that is not on a mover keeps less next to one.
+    float3 history = float3(0.0f, 0.0f, 0.0f);
+    float historyLength = 0.0f;
+    [branch] if (scPrevCamera.w > 0.5f)
+    {
+        float3 step;
+        float moverFrames;
+        const bool onMover = ScGatherMover(P, step, moverFrames);
+        bool found = ScGatherHistory(P, n, tolerance, history, historyLength);
+        if (!found && onMover)
+            found = ScGatherHistory(P - step, n, tolerance, history, historyLength);
+    }
+
+    float3 irradiance = history;
+    float newLength = historyLength;
+    if (weight > 1e-3f)
+    {
+        newLength = min(historyLength + 1.0f, (float)max(scGatherMaxHistory, 1u));
+        irradiance = lerp(history, sum / weight, 1.0f / newLength);
+    }
+    else if (historyLength < 0.5f)
+    {
+        // Neither a probe on this surface nor a history (thin geometry): the
+        // probe that fits best, not counted as history.
+        irradiance = nearest;
+    }
+    return float4(max(irradiance, 0.0f), ScGatherEncode(viewDepth, newLength));
+}
+
+#elif defined(SC_GATHER_FILTER)
+
+// ─── Average with the neighbours on the same surface ───────────────────────
+
+Texture2D<float4> tGatherTemporal : register(t9);
+
+float4 main(float4 pos : SV_POSITION) : SV_Target
+{
+    ScGatherInit();
+    const int2 pixel = int2(pos.xy);
+    const float4 centre = tGatherTemporal.Load(int3(pixel, 0));
+    if (centre.a <= 0.0f)
+        return float4(0.0f, 0.0f, 0.0f, 0.0f);
+    float centreDepth, centreLength;
+    ScGatherDecode(centre.a, centreDepth, centreLength);
+
+    const float depth = ScGatherLoadDepth(pixel);
+    const float3 P = ScGatherWorldPosition(pixel, depth);
+    const float3 n = ScGatherNormal(pixel, P);
+    const float tolerance = ScGatherPlaneTolerance(centreDepth);
+
+    // A pixel with little history reaches further: its own value is a mean of
+    // a few rays only.
+    const int step = centreLength < 4.0f ? 4 : (centreLength < 16.0f ? 3 : 2);
+    float3 sum = centre.rgb;
+    float weight = 1.0f;
+    [unroll] for (int i = 0; i < 9; ++i)
+    {
+        if (i == 4)
+            continue;
+        const int2 o = int2(i % 3 - 1, i / 3 - 1);
+        const int2 tap = pixel + o * step;
+        if (any(tap < 0) || any(tap >= gDepthSize))
+            continue;
+        const float4 t = tGatherTemporal.Load(int3(tap, 0));
+        if (t.a <= 0.0f)
+            continue;
+        float tapDepth, tapLength;
+        ScGatherDecode(t.a, tapDepth, tapLength);
+        const float plane = abs(dot(ScGatherPositionFromViewDepth(tap, tapDepth) - P, n));
+        if (plane >= tolerance)
+            continue;
+        // A neighbour with a longer history counts more.
+        const float w = ((o.x != 0 && o.y != 0) ? 0.5f : 0.75f) * (1.0f - plane / tolerance) *
+                        clamp((tapLength + 1.0f) / (centreLength + 1.0f), 0.25f, 4.0f);
+        sum += t.rgb * w;
+        weight += w;
+    }
+    return float4(sum / weight, centre.a);
+}
+
+#elif defined(SC_GATHER_OUTPUT)
+
+// ─── The texture the PBR shaders read ──────────────────────────────────────
+
+Texture2D<float4> tGatherResult : register(t9);
+
+float4 main(float4 pos : SV_POSITION) : SV_Target
+{
+    ScGatherInit();
+    const int2 pixel = int2(pos.xy);
+    const float depth = ScGatherLoadDepth(pixel);
+    if (depth >= 1.0f)
+        return float4(0.0f, 0.0f, 0.0f, 0.0f);   // sky
+    const float4 result = tGatherResult.Load(int3(pixel, 0));
+    if (result.a <= 0.0f)
+        return float4(0.0f, 0.0f, 0.0f, 0.0f);
+    const float3 P = ScGatherWorldPosition(pixel, depth);
+    const float3 n = ScGatherNormal(pixel, P);
+    return float4(max(result.rgb, 0.0f), GiTexelEncode(ScGatherViewDepth(P), n));
+}
+
+#endif

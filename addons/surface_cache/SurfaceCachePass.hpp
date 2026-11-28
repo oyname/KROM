@@ -32,7 +32,10 @@ extern const char* const kOverlayPsHlsl;
 extern const char* const kFullscreenVsHlsl;
 // Resolve for shading (shaders/surface_cache_apply.hlsl): [0] depth, [1] MSAA depth.
 extern const char* const kApplyPsHlsl[2];
-// Render-graph resource of the resolve for shading (RGBA16F, half resolution).
+// Final gather (shaders/surface_cache_gather.hlsl), GatherPass * 2 + (MSAA depth ? 1 : 0).
+extern const char* const kGatherPsHlsl[SurfaceCacheGpuResources::kGatherPassCount * 2u];
+extern const char* const kGatherNames[SurfaceCacheGpuResources::kGatherPassCount * 2u];
+// Render-graph resource of the GI texture the PBR shaders read (RGBA32F).
 inline constexpr std::string_view kSurfaceCacheGiResource = "SurfaceCacheGI";
 // Radiance cache kernels (shaders/surface_cache_update.hlsl), CacheKernel order.
 extern const char* const kCacheKernelHlsl[SurfaceCacheGpuResources::kCacheKernelCount];
@@ -60,6 +63,8 @@ std::vector<SurfaceCacheBenchPass> MakeBenchPasses();
 bool EnsureSurfaceCachePrograms(IDevice& device, SurfaceCacheGpuResources& res);
 // Destroys the radiance cache buffers of one world.
 void ReleaseSurfaceCacheGrid(IDevice& device, SurfaceCacheGrid& grid);
+// Destroys the final gather targets of one view.
+void ReleaseSurfaceCacheView(IDevice& device, SurfaceCacheViewState& view);
 // Destroys programs, buffers and the per-world BVH data.
 void ReleaseSurfaceCacheGpu(IDevice& device, SurfaceCacheGpuResources& res);
 // Makes sure a structured buffer holds `count` elements; grows with reserve.
@@ -80,6 +85,7 @@ public:
 
 private:
     void BuildApplyPass(const PassBuildContext& ctx, const std::string& resolveToken) const;
+    void BuildGatherPass(const PassBuildContext& ctx, const std::string& resolveToken) const;
 
     std::shared_ptr<SurfaceCacheGpuResources> m_resources;
 };

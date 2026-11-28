@@ -2694,6 +2694,9 @@ static void DrawEditorViewportSettings(EditorFrameContext& ctx)
                                       0.f, 2.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("%s", Translate("surface_cache.strength_tip"));
+                value_ui::Checkbox(LocalizedLabel("surface_cache.final_gather").c_str(), &ctx.state.surfaceCacheFinalGather);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s", Translate("surface_cache.final_gather_tip"));
             }
             const char* giViews[] = { Translate("surface_cache.view_none"), Translate("surface_cache.view_normal"),
                                       Translate("surface_cache.view_distance"), Translate("surface_cache.view_instance"),

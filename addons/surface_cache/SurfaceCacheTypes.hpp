@@ -74,6 +74,17 @@ struct SurfaceCacheSettings
     // upsampling assigns 2 x 2 pixel blocks to the wrong surface along edges
     // (frayed silhouettes, steps in room corners).
     bool     applyHalfResolution = false;
+
+    // Final gather (package 5, shaders/surface_cache_gather.hlsl): the image
+    // takes the light from far away from a cell and gathers what is close with a
+    // short ray of its own (one per 4 x 4 pixels and frame, spread over time)
+    // that reads the cache where it hits, instead of reading the cache at the
+    // visible point. Off: the resolve of package 4 (for comparison).
+    bool     finalGather = true;
+    uint32_t gatherMaxHistory = 48u;    // frames a pixel averages over (at most 63). Lumen takes 10
+                                        // (MaxFramesAccumulated) because TSR averages again afterwards;
+                                        // the engine has no TAA/TSR, so the history here is longer.
+    float    exposureEv = 0.0f;         // exposure of the image (HDR colour *= 2^EV) for the bound per ray
 };
 
 // The debug views the PBR shaders draw themselves (giDebugView, pbr_gi.hlsl).
@@ -121,13 +132,25 @@ struct SurfaceCacheConstants
     float    viewScale = 50.0f;   // overlay: distance range or irradiance exposure
     float    albedoFactor[4] = { 1.0f, 1.0f, 1.0f, 0.0f };    // w: albedo texture bound
     float    emissionFactor[4] = { 0.0f, 0.0f, 0.0f, 0.0f };  // w: emission texture bound
+    // Final gather: the view of the last frame (layout as FrameConstants).
+    float    prevViewProj[16] = {};
+    float    prevInvViewProj[16] = {};
+    float    prevCamera[4] = {};    // w: 1 if the last frame has a history
+    float    prevForward[4] = {};
+    uint32_t gatherFrame = 0u;
+    uint32_t gatherMaxHistory = 32u;
+    float    materialMetallic = 0.0f;    // material kernel: metallicFactor
+    float    materialSpecular = 0.5f;    // material kernel: specularFactor (0.5 = dielectric F0 0.04)
+    float    gatherMaxRayRadiance = 1e30f;   // final gather: bound of a ray's radiance (Lumen MaxRayIntensity / exposure)
+    float    gatherPad[3] = {};
 };
-static_assert(sizeof(SurfaceCacheConstants) == 112u, "SurfaceCacheConstants layout");
+static_assert(sizeof(SurfaceCacheConstants) == 304u, "SurfaceCacheConstants layout");
 
 inline constexpr uint32_t kSurfaceCacheFlagIbl       = 1u << 0u;
 inline constexpr uint32_t kSurfaceCacheFlagShadowMap = 1u << 1u;
 inline constexpr uint32_t kSurfaceCacheFlagProbes    = 1u << 2u;
 inline constexpr uint32_t kSurfaceCacheFlagApplyHalf = 1u << 3u;   // resolve for shading in half resolution
+inline constexpr uint32_t kSurfaceCacheFlagFinalGather = 1u << 4u; // the image gathers its light (package 5)
 
 // Counters of the cache kernels (SC_COUNTER_*, shaders/surface_cache_update.hlsl).
 struct SurfaceCacheCounters
@@ -193,7 +216,9 @@ struct SurfaceCacheGrid
 {
     static constexpr uint32_t kCapacity = 1u << 18u;   // slots (power of two)
     static constexpr uint32_t kMaxDirtyBoxes = 64u;
+    static constexpr uint32_t kDirtyBoxFloats = 12u;   // three float4 per box (CollectDirtyBoxes)
     static constexpr uint32_t kCounterWords = 32u;
+    static constexpr uint32_t kAccumWords = 22u;   // SC_ACCUM_WORDS (surface_cache_common.hlsl)
     static constexpr uint32_t kReadbackInterval = 16u;   // frames between counter readbacks
     static constexpr uint32_t kReadbackFrames = 4u;
 
@@ -201,17 +226,23 @@ struct SurfaceCacheGrid
     BufferHandle cellA;       // uint4 per slot: irradiance, weight
     BufferHandle cellB;       // uint4 per slot: position, normal
     BufferHandle cellFrame;   // uint per slot
-    BufferHandle accum;       // 12 uint per slot: this frame's sums and count, the change detector, the display value
+    BufferHandle accum;       // kAccumWords uint per slot: this frame's sums and count, the change detector, the display
+                              // value, the anchor distance, the direct light, the far part
     BufferHandle activeList;  // uint per slot
     BufferHandle pending;     // uint per slot: cells hit by cache rays, active next frame
     BufferHandle counters;    // kCounterWords uint
     BufferHandle readback;    // CPU copy of the counters
-    FrameRingBuffer dirtyBoxes;   // 2 float4 per box
+    FrameRingBuffer dirtyBoxes;   // 3 float4 per box
     uint32_t frame = 0u;      // 1-based, advanced per update
     bool     ready = false;
 
+    // The dirty boxes the resolve step uploaded this frame (0: nothing moved); the
+    // final gather shortens the history of the pixels around them.
+    BufferHandle frameDirtyBoxes;
+    uint32_t     frameDirtyBoxCount = 0u;
+
     // Changed regions (SceneBvh change list) waiting for the next update.
-    std::vector<float> pendingBoxes;   // 8 floats per box: min xyz, pad, max xyz, pad
+    std::vector<float> pendingBoxes;   // kDirtyBoxFloats per box
 
     uint32_t readbackWait = 0u;        // frames until the copied counters can be read
     uint32_t readbackFrameOfCopy = 0u;
@@ -258,10 +289,41 @@ struct SurfaceCacheMaterialTable
     }
 };
 
+// Final gather of one view (package 5, screen probes): the textures that outlive the frame
+// and the view of the last frame. The add-on owns the targets and renders into
+// them itself; the frame graph only sees the finished GI texture.
+struct SurfaceCacheViewState
+{
+    RenderTargetHandle probeRays;    // 4 x 4 texels per screen probe: the irradiance of each of its rays
+    RenderTargetHandle probeRaysB;   // the same, the other side of the ray filter's ping-pong
+    RenderTargetHandle probes;       // one texel per screen probe: its irradiance, view depth and normal
+    RenderTargetHandle temporal;   // this frame's rays blended into the history
+    std::array<RenderTargetHandle, 2> history{};   // filtered result, [parity] is the last frame's
+    uint32_t width = 0u;
+    uint32_t height = 0u;
+    uint32_t parity = 0u;
+    uint32_t frame = 0u;
+    bool     historyValid = false;
+
+    // The view the frame constants of this frame were built for.
+    struct View
+    {
+        float viewProj[16] = {};
+        float invViewProj[16] = {};
+        float camera[4] = {};
+        float forward[4] = {};
+    };
+    View current;                  // set by the frame constants contributor
+    View previous;                 // the view of the frame history[parity] was gathered in
+    bool currentKnown = false;
+    uint32_t idleExtractions = 0u;
+};
+
 // What the extraction step hands to the passes of this view.
 struct SurfaceCacheFrameData
 {
     std::shared_ptr<SurfaceCacheWorldState> world;   // null: nothing to trace in this view
+    std::shared_ptr<SurfaceCacheViewState>  view;    // final gather state of this view
 };
 
 // Measuring mode: averages the GPU time of the bench passes over kFrames frames.
@@ -331,6 +393,11 @@ struct SurfaceCacheGpuResources
     // Resolve for shading (shaders/surface_cache_apply.hlsl): [0] depth, [1] MSAA depth.
     std::array<ShaderHandle, 2>   psApply{};
     std::array<PipelineHandle, 2> applyPipelines{};
+    // Final gather (shaders/surface_cache_gather.hlsl): GatherPass * 2 + (MSAA depth ? 1 : 0).
+    enum GatherPass : uint32_t { kGatherRays = 0, kGatherRayFilter, kGatherProbeIntegrate,
+                                 kGatherTemporal, kGatherFilter, kGatherOutput, kGatherPassCount };
+    std::array<ShaderHandle, kGatherPassCount * 2u>   psGather{};
+    std::array<PipelineHandle, kGatherPassCount * 2u> gatherPipelines{};
     // Radiance cache kernels (shaders/surface_cache_update.hlsl).
     enum CacheKernel : uint32_t { kBegin = 0, kRegister, kTrace, kResolve, kAge, kMaterial, kPending, kCacheKernelCount };
     std::array<ShaderHandle, kCacheKernelCount>   cacheShaders{};
@@ -356,6 +423,21 @@ struct SurfaceCacheGpuResources
     uint32_t     constantIndex = 0u;
 
     std::unordered_map<const ecs::World*, std::shared_ptr<SurfaceCacheWorldState>> worlds;
+    // Final gather state per view: world and scene output target (0: the backbuffer).
+    struct ViewKey
+    {
+        const ecs::World* world = nullptr;
+        uint32_t target = 0u;
+        bool operator==(const ViewKey& o) const noexcept { return world == o.world && target == o.target; }
+    };
+    struct ViewKeyHash
+    {
+        size_t operator()(const ViewKey& k) const noexcept
+        {
+            return std::hash<const void*>()(k.world) ^ (std::hash<uint32_t>()(k.target) * 0x9E3779B97F4A7C15ull);
+        }
+    };
+    std::unordered_map<ViewKey, std::shared_ptr<SurfaceCacheViewState>, ViewKeyHash> views;
     uint32_t frameCounter = 0u;
 
     SurfaceCacheBench      bench;
