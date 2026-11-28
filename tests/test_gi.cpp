@@ -1126,6 +1126,8 @@ void TestSurfaceCacheShadersCompile(test::TestContext& ctx)
     // Final gather (package 5, screen probes): every pass, plain and MSAA depth.
     for (uint32_t i = 0u; i < sc::SurfaceCacheGpuResources::kGatherPassCount * 2u; ++i)
         shaders.push_back({ sc::kGatherNames[i], sc::kGatherPsHlsl[i], assets::ShaderStage::Fragment });
+    for (uint32_t i = 0u; i < 2u; ++i)
+        shaders.push_back({ sc::kGatherGenerateNames[i], sc::kGatherGenerateHlsl[i], assets::ShaderStage::Compute });
     for (const auto& entry : shaders)
     {
         assets::ShaderAsset shader{};

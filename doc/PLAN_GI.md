@@ -1725,3 +1725,26 @@ Abnahme je Phase: Nutzer im Release-Editor (Room 2 ohne/mit Play, car), Tests DX
 **Release-Test Phase A (2026-11-28):** „super“. Offen für später: das Licht reagiert sehr träge
 (Verlauf 48 Frames ohne Lumens Fast Update; Lumen: 10 Frames + TSR, Fast Update bei bewegten
 Treffern).
+
+### Phase B umgesetzt (2026-11-28, uncommittet)
+
+- `SC_GATHER_GENERATE` (Compute, eine Gruppe à 8 × 8 Threads je Probe) wie Lumens
+  `ScreenProbeGenerateRaysCS`: PDF = BRDF (Kosinus zur Probe-Normale; Lumens Variante ohne SH,
+  mit der Probe-Normale statt aller Kachel-Normalen) × Licht-PDF (Luminanz der gefilterten
+  Radiance der 2 × 2 Probes des letzten Frames an der reprojizierten Stelle, Ebenentest wie Lumen;
+  ohne alle 4: gleichmäßig, wie Lumen ohne Radiance Cache), normiert × 64; `MinPDFToTrace` 0,1;
+  Sortierung und Teilung je 3 schwacher Strahlen in eine Viertelung des nächststärksten.
+  Ausgabe `probeRayInfo` (Texel + Ebene je Strahl).
+- `SC_GATHER_RAYS` folgt der Strahlinfo (8 × 8 oder geteilt 16 × 16), Ziel `probeTraces`.
+- Neu `SC_GATHER_COMPOSITE` wie `ScreenProbeCompositeTracesWithScatterCS` (ohne das Dithern in
+  Nachbar-Texel): geteilte Richtung = Summe ihrer 4 Strahlen × ¼.
+- Danach Filter je Richtung, SH3, Temporal unverändert. Der Licht-Verlauf ist das gefilterte
+  Ergebnis des letzten Frames (`probeRaysB`) und dessen Probe-Atlas.
+- Prüfung: `krom_tests --gi` 24/24 inkl. Generate-Compute (FXC/DXC), ein Kontrolllauf Room 2
+  Play (Vulkan, Debug): Bild unverändert plausibel, keine Fehler; Kennzahlen praktisch gleich
+  wie Phase A (GI-Flimmern p99 12,2 statt 11,9) – Wirkung auf die hellen Flecken muss der
+  Release-Test zeigen.
+
+**Release-Test Phase B (2026-11-28):** „ok, Bild schön und sauber“. Offen für später: der
+geschlossene Raum in Room 0 (Raum mit dem Drachen) wird nicht dunkel und wird manchmal von selbst
+dunkel, ohne Zutun des Nutzers.

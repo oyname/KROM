@@ -27,15 +27,26 @@
 // not, and their mean is smooth. Summed up first and smoothed afterwards (the
 // version before), every bright ray left a blotch the size of the smoothing.
 //
-// Six fullscreen passes, the includer defines exactly one:
+// The passes, the includer defines exactly one:
 //
-//   SC_GATHER_RAYS      SC_PROBE_RAYS_SIDE^2 texels per probe, one direction of
-//                       the sphere each (full-length ray; none below the
-//                       probe's plane). Radiance at the hit: emission +
-//                       albedo / pi * (direct + indirect light of the hit cell).
-//                       Out: rgb = radiance, a = hit distance (SC_PROBE_NO_HIT
-//                       without a hit, -1 for a probe on the sky, -2 for a
-//                       direction below the probe's plane).
+//   SC_GATHER_GENERATE  compute, one group per probe (Lumen:
+//                       ScreenProbeGenerateRaysCS, structured importance
+//                       sampling). PDF of each of the 8 x 8 directions = BRDF
+//                       (cosine to the probe's normal) x incoming light (the
+//                       probes of the last frame at this place); directions
+//                       below SC_PROBE_MIN_PDF_TO_TRACE give their rays to the
+//                       directions with the highest PDF, each split in 4.
+//                       Out: gRayInfo, per ray its texel and level.
+//   SC_GATHER_RAYS      SC_PROBE_RAYS_SIDE^2 texels per probe, one ray each in
+//                       the direction gRayInfo gives (full length). Radiance at
+//                       the hit: emission + albedo / pi * (direct + indirect
+//                       light of the hit cell). Out: rgb = radiance, a = hit
+//                       distance (SC_PROBE_NO_HIT without a hit, -1 for a probe
+//                       on the sky, -2 for a direction below the probe's plane).
+//   SC_GATHER_COMPOSITE the rays back into the 8 x 8 directions (Lumen:
+//                       ScreenProbeCompositeTracesWithScatterCS): a split
+//                       direction is the sum of its 4 rays with weight 1/4.
+//                       Out: as the ray pass.
 //   SC_GATHER_RAY_FILTER  the same texels, run SC_GATHER_RAY_FILTER_PASSES times.
 //                       The mean of the texel and the texels of the same
 //                       direction of the 3 x 3 probes around that lie on its
@@ -188,10 +199,15 @@ uint ScGatherReverse3(uint v)
     return ((v & 1u) << 2u) | (v & 2u) | ((v >> 2u) & 1u);
 }
 
+int2 ScProbeOffsetOf(uint frame)
+{
+    const uint k = frame & 7u;
+    return int2(k * (uint)(SC_PROBE_SPACING / 8), ScGatherReverse3(k) * (uint)(SC_PROBE_SPACING / 8));
+}
+
 int2 ScProbeOffset()
 {
-    const uint k = scGatherFrame & 7u;
-    return int2(k * (uint)(SC_PROBE_SPACING / 8), ScGatherReverse3(k) * (uint)(SC_PROBE_SPACING / 8));
+    return ScProbeOffsetOf(scGatherFrame);
 }
 
 int2 ScProbePixel(int2 probe)
@@ -291,6 +307,25 @@ bool ScProbeSurface(int2 probe, out int2 pixel, out float3 P, out float3 n, out 
 // Hit distance of a ray without a hit (fits RGBA16F).
 static const float SC_PROBE_NO_HIT = 30000.0f;
 
+// Structured importance sampling (Lumen, LumenScreenProbeImportanceSampling.usf):
+// a direction of the 8 x 8 map is traced at level 1 (one ray) or split into
+// 4 rays at level 0 (the 16 x 16 map). r.Lumen.ScreenProbeGather.
+// ImportanceSample.MinPDFToTrace = 0.1.
+static const float SC_PROBE_MIN_PDF_TO_TRACE = 0.1f;
+static const uint SC_PROBE_IS_RESOLUTION = 16u;   // MaxImportanceSamplingOctahedronResolution
+
+// Rays of a row of the trace target (probesX * SC_PROBE_RAYS_SIDE).
+uint ScProbeTraceWidth()
+{
+    return (uint)((gDepthSize.x + SC_PROBE_SPACING - 1) / SC_PROBE_SPACING) * (uint)SC_PROBE_RAYS_SIDE;
+}
+
+void ScUnpackRayInfo(uint info, out uint2 coord, out uint level)
+{
+    coord = uint2(info & 0xFFu, (info >> 8u) & 0xFFu);
+    level = (info >> 16u) & 0xFFu;
+}
+
 #if defined(SC_GATHER_TRACES)
 
 // ─── Helpers of the ray pass ───────────────────────────────────────────────
@@ -355,27 +390,33 @@ uint ScProbeSeed(int2 probe)
 
 // ─── One ray per texel, SC_PROBE_RAYS per probe ────────────────────────────
 
+KROM_BUFFER_SRV(StructuredBuffer<uint>, gGatherRayInfo, 9);   // SC_GATHER_GENERATE
+
 float4 main(float4 pos : SV_POSITION) : SV_Target
 {
     ScGatherInit();
     const int2 texel = int2(pos.xy);
     const int2 probe = texel / SC_PROBE_RAYS_SIDE;
-    const int2 direction = texel - probe * SC_PROBE_RAYS_SIDE;
     int2 pixel;
     float3 P, n, o;
     float viewDepth;
     if (!ScProbeSurface(probe, pixel, P, n, viewDepth, o))
         return float4(0.0f, 0.0f, 0.0f, -1.0f);   // sky
+    uint2 rayCoord;
+    uint rayLevel;
+    ScUnpackRayInfo(gGatherRayInfo[(uint)texel.y * ScProbeTraceWidth() + (uint)texel.x], rayCoord, rayLevel);
+    const float mipSize = (float)(SC_PROBE_IS_RESOLUTION >> rayLevel);
 
     uint seed = ScPcg((uint)texel.x + ScPcg((uint)texel.y + ScPcg(scGatherFrame * 0x9E3779B9u)));
-    // The direction within its texel of the 8 x 8 map, the same for all texels
-    // of a probe and new every frame (Lumen: GetProbeTexelCenter, blue noise per
-    // tile; here the R2 sequence from a start per probe).
+    // The direction within its texel (of the 8 x 8 or, split, the 16 x 16 map),
+    // the same for all texels of a probe and new every frame (Lumen:
+    // GetProbeTexelCenter, blue noise per tile; here the R2 sequence from a
+    // start per probe).
     uint probeSeed = ScProbeSeed(probe) ^ 0x68E31DA4u;
     const float2 start2 = float2(ScRandom(probeSeed), ScRandom(probeSeed));
     const float index = (float)(scGatherFrame & 4095u);
     const float2 even2 = frac(start2 + index * float2(0.7548777f, 0.5698403f));
-    const float3 dir = ScEquiAreaDirection((float2(direction) + even2) / (float)SC_PROBE_RAYS_SIDE);
+    const float3 dir = ScEquiAreaDirection((float2(rayCoord) + even2) / mipSize);
     // Below the probe's plane: no ray (Lumen's BRDF PDF culls these directions).
     if (dot(dir, n) <= 0.0f)
         return float4(0.0f, 0.0f, 0.0f, -2.0f);
@@ -410,6 +451,217 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
     if (brightest > scGatherMaxRayRadiance)
         radiance *= scGatherMaxRayRadiance / brightest;
     return float4(max(radiance, 0.0f), hitDistance);
+}
+
+#elif defined(SC_GATHER_GENERATE)
+
+// ─── Per probe: the directions to trace (structured importance sampling) ───
+
+Texture2D<float4> tGatherHistoryRadiance : register(t9);    // last frame: filtered radiance per direction
+Texture2D<float4> tGatherHistoryProbes   : register(t10);   // last frame: SH3 atlas (alpha: depth, normal)
+RWStructuredBuffer<uint> gRayInfo : register(u0);
+
+groupshared uint2 gsRays[SC_PROBE_RAYS * 2u];
+groupshared float gsLighting[SC_PROBE_RAYS];
+groupshared uint gsNumToSubdivide;
+
+uint2 ScPackRaySort(uint2 coord, uint level, float pdf)
+{
+    return uint2((coord.x & 0xFFu) | ((coord.y & 0xFFu) << 8u) | ((level & 0xFFu) << 16u), asuint(pdf));
+}
+
+void ScUnpackRaySort(uint2 v, out uint2 coord, out uint level, out float pdf)
+{
+    ScUnpackRayInfo(v.x, coord, level);
+    pdf = asfloat(v.y);
+}
+
+// Luminance of the light that came from this direction last frame at the
+// probe's place (Lumen: ScreenProbeComputeLightingProbabilityDensityFunctionCS):
+// the 2 x 2 probes of the last frame around the reprojected position that lie
+// on the probe's plane. Fewer than all 4 (and no radiance cache): 1, every
+// direction alike.
+float ScHistoryLighting(float3 P, float3 n, float viewDepth, uint2 direction)
+{
+    if (scPrevCamera.w < 0.5f)
+        return 1.0f;
+    const float4 clip = mul(scPrevViewProj, float4(P, 1.0f));
+    if (clip.w <= 1e-4f)
+        return 1.0f;
+    const float2 uv = float2(clip.x / clip.w * 0.5f + 0.5f, 0.5f - clip.y / clip.w * 0.5f);
+    if (any(uv < 0.0f) || any(uv > 1.0f))
+        return 1.0f;
+    const int2 prevOffset = ScProbeOffsetOf(scGatherFrame - 1u);
+    const float2 grid = (uv * float2(gDepthSize) - 0.5f - float2(prevOffset)) / (float)SC_PROBE_SPACING;
+    const int2 base = int2(floor(grid));
+    uint w, h;
+    tGatherHistoryProbes.GetDimensions(w, h);
+    const int2 probeSize = int2(w, h) / SC_PROBE_SH_SIDE;
+    const float3 luma = float3(0.2126f, 0.7152f, 0.0722f);
+    float sum = 0.0f;
+    float count = 0.0f;
+    [unroll] for (int k = 0; k < 4; ++k)
+    {
+        const int2 probe = base + int2(k & 1, k >> 1);
+        if (any(probe < 0) || any(probe >= probeSize))
+            continue;
+        const float alpha = tGatherHistoryProbes.Load(int3(probe * SC_PROBE_SH_SIDE, 0)).a;
+        if (alpha <= 0.0f)
+            continue;
+        float prevDepth;
+        float3 prevNormal;
+        ScProbeDecode(alpha, prevDepth, prevNormal);
+        const float3 prevP = ScGatherPreviousPosition(min(probe * SC_PROBE_SPACING + prevOffset, gDepthSize - 1), prevDepth);
+        const float relative = abs(dot(prevP - P, n)) / max(viewDepth, 1e-4f);
+        if (exp2(-10000.0f * relative * relative) <= 0.1f)
+            continue;
+        const float4 r = tGatherHistoryRadiance.Load(int3(probe * SC_PROBE_RAYS_SIDE + int2(direction), 0));
+        sum += r.a >= 0.0f ? dot(r.rgb, luma) : 0.0f;
+        count += 1.0f;
+    }
+    return count >= 4.0f ? sum / count : 1.0f;
+}
+
+[numthreads(8, 8, 1)]
+void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
+{
+    ScGatherInit();
+    const int2 probe = int2(gid.xy);
+    const uint2 direction = gtid.xy;
+    const uint thread = direction.y * (uint)SC_PROBE_RAYS_SIDE + direction.x;
+    int2 pixel;
+    float3 P, n, o;
+    float viewDepth;
+    const bool onSurface = ScProbeSurface(probe, pixel, P, n, viewDepth, o);
+
+    // PDF of the direction: Lumen's BRDF PDF (the largest cosine of the
+    // tile's normals on the probe's plane; here the probe's normal) times the
+    // lighting PDF (normalised over the probe, times the number of directions).
+    const float3 centre = ScEquiAreaDirection((float2(direction) + 0.5f) / (float)SC_PROBE_RAYS_SIDE);
+    const float brdf = onSurface ? max(dot(centre, n), 0.0f) : 1.0f;
+    const float lighting = onSurface ? ScHistoryLighting(P, n, viewDepth, direction) : 1.0f;
+    gsLighting[thread] = lighting;
+    if (thread == 0u)
+        gsNumToSubdivide = 0u;
+    GroupMemoryBarrierWithGroupSync();
+    float lightingSum = 0.0f;
+    [loop] for (uint i = 0u; i < SC_PROBE_RAYS; ++i)
+        lightingSum += gsLighting[i];
+    const float lightingPdf = lighting / max(lightingSum, 1e-4f);
+    float pdf = brdf;
+    const bool notCulledByBrdf = pdf >= SC_PROBE_MIN_PDF_TO_TRACE;
+    pdf *= lightingPdf * (float)SC_PROBE_RAYS;
+    if (notCulledByBrdf)
+        pdf = max(pdf, SC_PROBE_MIN_PDF_TO_TRACE);
+    gsRays[thread] = ScPackRaySort(direction, 1u, pdf);
+    GroupMemoryBarrierWithGroupSync();
+
+    // Sort by ascending PDF (each ray counts the smaller ones).
+    {
+        uint2 coord;
+        uint level;
+        float key;
+        ScUnpackRaySort(gsRays[thread], coord, level, key);
+        uint smaller = 0u;
+        [loop] for (uint j = 0u; j < SC_PROBE_RAYS; ++j)
+        {
+            uint2 otherCoord;
+            uint otherLevel;
+            float otherKey;
+            ScUnpackRaySort(gsRays[j], otherCoord, otherLevel, otherKey);
+            if (otherKey < key || (otherKey == key && j > thread))
+                ++smaller;
+        }
+        gsRays[SC_PROBE_RAYS + smaller] = gsRays[thread];
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    // For each 3 rays below the threshold, split the ray with the next highest
+    // PDF in 4: the 3 rays take 3 of its quarters.
+    {
+        const uint mergeThread = thread % 3u;
+        const uint mergeIndex = thread / 3u;
+        const uint toRefine = (uint)max((int)SC_PROBE_RAYS - (int)mergeIndex - 1, 0);
+        const uint toMerge2 = mergeIndex * 3u + 2u;
+        if (toMerge2 < toRefine)
+        {
+            uint2 coord2;
+            uint level2;
+            float pdf2;
+            ScUnpackRaySort(gsRays[SC_PROBE_RAYS + toMerge2], coord2, level2, pdf2);
+            if (pdf2 < SC_PROBE_MIN_PDF_TO_TRACE)
+            {
+                uint2 coord;
+                uint level;
+                float refinePdf;
+                ScUnpackRaySort(gsRays[SC_PROBE_RAYS + toRefine], coord, level, refinePdf);
+                gsRays[SC_PROBE_RAYS + thread] =
+                    ScPackRaySort(coord * 2u + uint2((mergeThread + 1u) % 2u, (mergeThread + 1u) / 2u), level - 1u, 0.0f);
+                if (mergeThread == 0u)
+                {
+                    uint previous;
+                    InterlockedAdd(gsNumToSubdivide, 1u, previous);
+                }
+            }
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (thread < gsNumToSubdivide)
+    {
+        const uint toSubdivide = SC_PROBE_RAYS - thread - 1u;
+        uint2 coord;
+        uint level;
+        float refinePdf;
+        ScUnpackRaySort(gsRays[SC_PROBE_RAYS + toSubdivide], coord, level, refinePdf);
+        gsRays[SC_PROBE_RAYS + toSubdivide] = ScPackRaySort(coord * 2u, level - 1u, 0.0f);
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    const uint2 trace = uint2(probe) * (uint)SC_PROBE_RAYS_SIDE + uint2(thread % (uint)SC_PROBE_RAYS_SIDE, thread / (uint)SC_PROBE_RAYS_SIDE);
+    if ((int)trace.x < (int)ScProbeTraceWidth())
+        gRayInfo[trace.y * ScProbeTraceWidth() + trace.x] = gsRays[SC_PROBE_RAYS + thread].x & 0xFFFFFFu;
+}
+
+#elif defined(SC_GATHER_COMPOSITE)
+
+// ─── The rays back into the 8 x 8 directions ───────────────────────────────
+
+Texture2D<float4> tGatherTraces : register(t9);
+KROM_BUFFER_SRV(StructuredBuffer<uint>, gGatherRayInfo, 11);
+
+float4 main(float4 pos : SV_POSITION) : SV_Target
+{
+    ScGatherInit();
+    const int2 texel = int2(pos.xy);
+    const int2 probe = texel / SC_PROBE_RAYS_SIDE;
+    const uint2 direction = uint2(texel - probe * SC_PROBE_RAYS_SIDE);
+    const uint width = ScProbeTraceWidth();
+    float3 sum = float3(0.0f, 0.0f, 0.0f);
+    float weight = 0.0f;
+    float hitDistance = SC_PROBE_NO_HIT;
+    [loop] for (uint i = 0u; i < SC_PROBE_RAYS; ++i)
+    {
+        const int2 trace = probe * SC_PROBE_RAYS_SIDE + int2(i % (uint)SC_PROBE_RAYS_SIDE, i / (uint)SC_PROBE_RAYS_SIDE);
+        const float4 r = tGatherTraces.Load(int3(trace, 0));
+        if (r.a == -1.0f)
+            return r;   // a probe on the sky
+        uint2 coord;
+        uint level;
+        ScUnpackRayInfo(gGatherRayInfo[(uint)trace.y * width + (uint)trace.x], coord, level);
+        const uint2 target = level == 0u ? coord / 2u : coord;
+        if (any(target != direction))
+            continue;
+        // Lumen: SampleWeight = (gather resolution / ray map resolution)^2.
+        const float w = level == 0u ? 0.25f : 1.0f;
+        weight += w;
+        if (r.a < 0.0f)
+            continue;   // that part of the direction lies below the plane
+        sum += r.rgb * w;
+        hitDistance = min(hitDistance, r.a);
+    }
+    if (weight <= 0.0f)
+        return float4(0.0f, 0.0f, 0.0f, -2.0f);
+    return float4(sum, hitDistance);
 }
 
 #elif defined(SC_GATHER_RAY_FILTER)

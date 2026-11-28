@@ -35,6 +35,8 @@ extern const char* const kApplyPsHlsl[2];
 // Final gather (shaders/surface_cache_gather.hlsl), GatherPass * 2 + (MSAA depth ? 1 : 0).
 extern const char* const kGatherPsHlsl[SurfaceCacheGpuResources::kGatherPassCount * 2u];
 extern const char* const kGatherNames[SurfaceCacheGpuResources::kGatherPassCount * 2u];
+extern const char* const kGatherGenerateHlsl[2];   // compute: ray generation of the final gather
+extern const char* const kGatherGenerateNames[2];
 // Render-graph resource of the GI texture the PBR shaders read (RGBA32F).
 inline constexpr std::string_view kSurfaceCacheGiResource = "SurfaceCacheGI";
 // Radiance cache kernels (shaders/surface_cache_update.hlsl), CacheKernel order.

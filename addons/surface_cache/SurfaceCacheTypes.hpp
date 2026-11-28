@@ -294,6 +294,8 @@ struct SurfaceCacheMaterialTable
 // them itself; the frame graph only sees the finished GI texture.
 struct SurfaceCacheViewState
 {
+    RenderTargetHandle probeTraces;  // 8 x 8 texels per screen probe: the radiance of each of its rays
+    BufferHandle       probeRayInfo; // per ray of probeTraces: its texel and level (importance sampling)
     RenderTargetHandle probeRays;    // 8 x 8 texels per screen probe: the radiance of each of its directions
     RenderTargetHandle probeRaysB;   // the same, the other side of the ray filter's ping-pong
     RenderTargetHandle probes;       // 3 x 3 texels per screen probe: its SH3, view depth and normal
@@ -394,8 +396,11 @@ struct SurfaceCacheGpuResources
     std::array<ShaderHandle, 2>   psApply{};
     std::array<PipelineHandle, 2> applyPipelines{};
     // Final gather (shaders/surface_cache_gather.hlsl): GatherPass * 2 + (MSAA depth ? 1 : 0).
-    enum GatherPass : uint32_t { kGatherRays = 0, kGatherRayFilter, kGatherProbeIntegrate,
+    enum GatherPass : uint32_t { kGatherRays = 0, kGatherComposite, kGatherRayFilter, kGatherProbeIntegrate,
                                  kGatherTemporal, kGatherFilter, kGatherOutput, kGatherPassCount };
+    // Ray generation of the final gather (compute): [0] depth, [1] MSAA depth.
+    std::array<ShaderHandle, 2>   csGatherGenerate{};
+    std::array<PipelineHandle, 2> gatherGeneratePipelines{};
     std::array<ShaderHandle, kGatherPassCount * 2u>   psGather{};
     std::array<PipelineHandle, kGatherPassCount * 2u> gatherPipelines{};
     // Radiance cache kernels (shaders/surface_cache_update.hlsl).
