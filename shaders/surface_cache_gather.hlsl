@@ -29,6 +29,11 @@
 //
 // The passes, the includer defines exactly one:
 //
+//   SC_GATHER_PLACE     compute (Lumen: ScreenProbeAdaptivePlacementCS), run with
+//                       a spacing of 0 (clears the lists), 8 and 4 pixels: where
+//                       a pixel on that grid gets (almost) no weight from the
+//                       probes there are, an adaptive probe is placed. They follow
+//                       the uniform probes in every probe target (extra rows).
 //   SC_GATHER_GENERATE  compute, one group per probe (Lumen:
 //                       ScreenProbeGenerateRaysCS, structured importance
 //                       sampling). PDF of each of the 8 x 8 directions = BRDF
@@ -210,9 +215,71 @@ int2 ScProbeOffset()
     return ScProbeOffsetOf(scGatherFrame);
 }
 
+// Uniform probes of the image (one per tile) and the rows of adaptive probes
+// below them in every probe target: at most half as many adaptive probes as
+// uniform ones (r.Lumen.ScreenProbeGather.AdaptiveProbeAllocationFraction 0.5).
+int2 ScUniformProbes()
+{
+    return (gDepthSize + SC_PROBE_SPACING - 1) / SC_PROBE_SPACING;
+}
+
+uint ScAdaptiveCapacity()
+{
+    const int2 uniformProbes = ScUniformProbes();
+    return (uint)(uniformProbes.x * ((uniformProbes.y + 1) / 2));
+}
+
+// Adaptive probes per tile at most (r.Lumen.ScreenProbeGather.AdaptiveProbeMinDownsampleFactor 4:
+// 3 at the spacing of 8 and 12 at 4 within a tile of 16 x 16).
+static const uint SC_PROBE_ADAPTIVE_PER_TILE = 16u;
+
+// The adaptive probes: [0] their count, [1 + i] the pixel of probe i (x | y << 16).
+// The lists per tile: [tile] count, [tiles * (1 + k) + tile] adaptive probe k.
+#if defined(SC_GATHER_PLACE)
+RWStructuredBuffer<uint> gGatherAdaptiveRW  : register(u0);
+RWStructuredBuffer<uint> gGatherTileListsRW : register(u1);
+uint ScAdaptiveData(uint i) { return gGatherAdaptiveRW[i]; }
+uint ScTileListData(uint i) { return gGatherTileListsRW[i]; }
+#elif !defined(SC_GATHER_OUTPUT) && !defined(SC_GATHER_FILTER) && !defined(SC_GATHER_COMPOSITE)
+KROM_BUFFER_SRV(StructuredBuffer<uint>, gGatherAdaptive,  6);
+KROM_BUFFER_SRV(StructuredBuffer<uint>, gGatherTileLists, 7);
+uint ScAdaptiveData(uint i) { return gGatherAdaptive[i]; }
+uint ScTileListData(uint i) { return gGatherTileLists[i]; }
+#else
+uint ScAdaptiveData(uint i) { return 0u; }
+uint ScTileListData(uint i) { return 0u; }
+#endif
+
+// Atlas coordinate of adaptive probe i.
+int2 ScAdaptiveProbeAtlas(uint i)
+{
+    const int2 uniformProbes = ScUniformProbes();
+    return int2((int)(i % (uint)uniformProbes.x), uniformProbes.y + (int)(i / (uint)uniformProbes.x));
+}
+
+// The pixel of a probe (uniform or adaptive); false for an unused adaptive slot.
+bool ScProbePixelOf(int2 probe, out int2 pixel)
+{
+    const int2 uniformProbes = ScUniformProbes();
+    if (probe.y < uniformProbes.y)
+    {
+        pixel = min(probe * SC_PROBE_SPACING + ScProbeOffset(), gDepthSize - 1);
+        return true;
+    }
+    const uint index = (uint)((probe.y - uniformProbes.y) * uniformProbes.x + probe.x);
+    pixel = int2(0, 0);
+    if (index >= min(ScAdaptiveData(0u), ScAdaptiveCapacity()))
+        return false;
+    const uint v = ScAdaptiveData(1u + index);
+    pixel = int2((int)(v & 0xFFFFu), (int)(v >> 16u));
+    return true;
+}
+
 int2 ScProbePixel(int2 probe)
 {
-    return min(probe * SC_PROBE_SPACING + ScProbeOffset(), gDepthSize - 1);
+    int2 pixel;
+    ScProbePixelOf(probe, pixel);
+    return pixel;
 }
 
 // Equal-area mapping of [0, 1]^2 onto the sphere (Lumen: MonteCarlo.ush
@@ -287,12 +354,13 @@ void ScGatherDecode(float alpha, out float viewDepth, out float historyLength)
 // the point its rays start from. False for the sky.
 bool ScProbeSurface(int2 probe, out int2 pixel, out float3 P, out float3 n, out float viewDepth, out float3 o)
 {
-    pixel = ScProbePixel(probe);
-    const float depth = ScGatherLoadDepth(pixel);
     P = float3(0.0f, 0.0f, 0.0f);
     n = float3(0.0f, 0.0f, 1.0f);
     viewDepth = 0.0f;
     o = P;
+    if (!ScProbePixelOf(probe, pixel))
+        return false;
+    const float depth = ScGatherLoadDepth(pixel);
     if (depth >= 1.0f)
         return false;
     P = ScGatherWorldPosition(pixel, depth);
@@ -302,6 +370,63 @@ bool ScProbeSurface(int2 probe, out int2 pixel, out float3 P, out float3 n, out 
     // ray, which starts from an exact hit.
     o = P + n * (4e-3f + 2e-3f * viewDepth);
     return true;
+}
+
+// The probes a pixel interpolates, as Lumen's CalculateUpsampleInterpolationWeights:
+// the 4 uniform probes of its cell (bilinear, widened by one pixel, times the
+// plane weight exp2(-10000 * (plane distance / depth)^2)); a corner with weight
+// <= 0.01 takes the adaptive probe of that tile with the highest weight
+// (plane weight x (1 - nearer axis distance / tile)).
+void ScUpsampleWeights(int2 pixel, float3 P, float3 n, float viewDepth, out int2 atlas[4], out float4 weights)
+{
+    const int2 uniformProbes = ScUniformProbes();
+    const int2 offset = ScProbeOffset();
+    const int2 fromProbes = clamp(pixel - offset, int2(0, 0), gDepthSize - 1);
+    const int2 tile00 = min(fromProbes / SC_PROBE_SPACING, max(uniformProbes - 2, int2(0, 0)));
+    const float2 bilinear = (float2(fromProbes - tile00 * SC_PROBE_SPACING) + 1.0f) / (float)(SC_PROBE_SPACING + 2);
+    float w4[4] = { (1.0f - bilinear.y) * (1.0f - bilinear.x), (1.0f - bilinear.y) * bilinear.x,
+                    bilinear.y * (1.0f - bilinear.x), bilinear.y * bilinear.x };
+    const uint tiles = (uint)(uniformProbes.x * uniformProbes.y);
+    // Arrays, not a float4: FXC cannot write a vector component by a variable index.
+    [loop] for (uint c = 0u; c < 4u; ++c)
+    {
+        const int2 tile = min(tile00 + int2(c % 2u, c / 2u), uniformProbes - 1);
+        atlas[c] = tile;
+        const int2 cornerPixel = min(tile * SC_PROBE_SPACING + offset, gDepthSize - 1);
+        const float cornerDepth = ScGatherLoadDepth(cornerPixel);
+        float w = 0.0f;
+        if (cornerDepth < 1.0f)
+        {
+            const float relative = abs(dot(ScGatherWorldPosition(cornerPixel, cornerDepth) - P, n)) / max(viewDepth, 1e-4f);
+            w = exp2(-10000.0f * relative * relative);
+        }
+        w4[c] *= w;
+        if (w4[c] > 0.01f)
+            continue;
+        const uint tileIndex = (uint)(tile.y * uniformProbes.x + tile.x);
+        const uint count = min(ScTileListData(tileIndex), SC_PROBE_ADAPTIVE_PER_TILE);
+        [loop] for (uint k = 0u; k < count; ++k)
+        {
+            const uint index = ScTileListData(tiles * (1u + k) + tileIndex);
+            if (index >= min(ScAdaptiveData(0u), ScAdaptiveCapacity()))
+                continue;
+            const uint v = ScAdaptiveData(1u + index);
+            const int2 probePixel = int2((int)(v & 0xFFFFu), (int)(v >> 16u));
+            const float probeDepth = ScGatherLoadDepth(probePixel);
+            if (probeDepth >= 1.0f)
+                continue;
+            const float relative = abs(dot(ScGatherWorldPosition(probePixel, probeDepth) - P, n)) / max(viewDepth, 1e-4f);
+            const float2 distance = abs(float2(probePixel - pixel));
+            const float corner = 1.0f - saturate(min(distance.x, distance.y) / (float)SC_PROBE_SPACING);
+            const float nw = exp2(-10000.0f * relative * relative) * corner;
+            if (nw > w4[c])
+            {
+                w4[c] = nw;
+                atlas[c] = ScAdaptiveProbeAtlas(index);
+            }
+        }
+    }
+    weights = float4(w4[0], w4[1], w4[2], w4[3]);
 }
 
 // Hit distance of a ray without a hit (fits RGBA16F).
@@ -453,6 +578,56 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
     return float4(max(radiance, 0.0f), hitDistance);
 }
 
+#elif defined(SC_GATHER_PLACE)
+
+// ─── Adaptive probes where the uniform ones do not reach ───────────────────
+
+[numthreads(8, 8, 1)]
+void main(uint3 dtid : SV_DispatchThreadID)
+{
+    ScGatherInit();
+    const int spacing = (int)(scGatherPad.x + 0.5f);
+    const int2 uniformProbes = ScUniformProbes();
+    if (spacing <= 0)
+    {
+        // Clear: the count and the list length of every tile.
+        const uint i = dtid.y * 256u + dtid.x;
+        if (i < (uint)(uniformProbes.x * uniformProbes.y))
+            gGatherTileListsRW[i] = 0u;
+        if (i == 0u)
+            gGatherAdaptiveRW[0] = 0u;
+        return;
+    }
+    // Only the pixels of this grid that are not on the coarser one.
+    if (all((dtid.xy & 1u) == 0u))
+        return;
+    const int2 pixel = int2(dtid.xy) * spacing + ScProbeOffset();
+    if (any(pixel >= gDepthSize))
+        return;
+    const float depth = ScGatherLoadDepth(pixel);
+    if (depth >= 1.0f)
+        return;
+    const float3 P = ScGatherWorldPosition(pixel, depth);
+    const float3 n = ScGatherNormal(pixel, P);
+    int2 atlas[4];
+    float4 weights;
+    ScUpsampleWeights(pixel, P, n, ScGatherViewDepth(P), atlas, weights);
+    // Lumen: valid if the weights, normalised by max(sum, 0.01), sum to 1.
+    if (dot(weights, 1.0f) >= 0.01f)
+        return;
+    uint index;
+    InterlockedAdd(gGatherAdaptiveRW[0], 1u, index);
+    if (index >= ScAdaptiveCapacity())
+        return;
+    gGatherAdaptiveRW[1u + index] = (uint)pixel.x | ((uint)pixel.y << 16u);
+    const int2 tile = min((pixel - ScProbeOffset()) / SC_PROBE_SPACING, uniformProbes - 1);
+    const uint tileIndex = (uint)(tile.y * uniformProbes.x + tile.x);
+    uint k;
+    InterlockedAdd(gGatherTileListsRW[tileIndex], 1u, k);
+    if (k < SC_PROBE_ADAPTIVE_PER_TILE)
+        gGatherTileListsRW[(uint)(uniformProbes.x * uniformProbes.y) * (1u + k) + tileIndex] = index;
+}
+
 #elif defined(SC_GATHER_GENERATE)
 
 // ─── Per probe: the directions to trace (structured importance sampling) ───
@@ -494,9 +669,7 @@ float ScHistoryLighting(float3 P, float3 n, float viewDepth, uint2 direction)
     const int2 prevOffset = ScProbeOffsetOf(scGatherFrame - 1u);
     const float2 grid = (uv * float2(gDepthSize) - 0.5f - float2(prevOffset)) / (float)SC_PROBE_SPACING;
     const int2 base = int2(floor(grid));
-    uint w, h;
-    tGatherHistoryProbes.GetDimensions(w, h);
-    const int2 probeSize = int2(w, h) / SC_PROBE_SH_SIDE;
+    const int2 probeSize = ScUniformProbes();
     const float3 luma = float3(0.2126f, 0.7152f, 0.0722f);
     float sum = 0.0f;
     float count = 0.0f;
@@ -694,17 +867,17 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
     // The middle of the texel (the rays vary within it); a texel is the same
     // direction for every probe.
     const float3 d = ScEquiAreaDirection((float2(direction) + 0.5f) / (float)SC_PROBE_RAYS_SIDE);
-    uint raysW, raysH;
-    tGatherRays.GetDimensions(raysW, raysH);
-    const int2 probeSize = int2(raysW, raysH) / SC_PROBE_RAYS_SIDE;
+    // The uniform probes of the tiles around this probe's tile (an adaptive probe
+    // filters with them too; Lumen's GatherNeighborRadiance without
+    // FILTER_SEARCH_ADAPTIVE_PROBES).
+    const int2 probeSize = ScUniformProbes();
+    const int2 tile = (pixel - ScProbeOffset()) / SC_PROBE_SPACING;
     float3 sum = centre.rgb;
     float weight = 1.0f;
     [unroll] for (int i = 0; i < 9; ++i)
     {
-        if (i == 4)
-            continue;
-        const int2 other = probe + int2(i % 3 - 1, i / 3 - 1);
-        if (any(other < 0) || any(other >= probeSize))
+        const int2 other = tile + int2(i % 3 - 1, i / 3 - 1);
+        if (all(other == probe) || any(other < 0) || any(other >= probeSize))
             continue;
         const float4 t = tGatherRays.Load(int3(other * SC_PROBE_RAYS_SIDE + direction, 0));
         if (t.a < 0.0f)
@@ -742,7 +915,9 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
     const int2 probe = texel / SC_PROBE_SH_SIDE;
     const int2 within = texel - probe * SC_PROBE_SH_SIDE;
     const uint k = (uint)(within.x + within.y * SC_PROBE_SH_SIDE);
-    const int2 pixel = ScProbePixel(probe);
+    int2 pixel;
+    if (!ScProbePixelOf(probe, pixel))
+        return float4(0.0f, 0.0f, 0.0f, 0.0f);
     const float depth = ScGatherLoadDepth(pixel);
     if (depth >= 1.0f)
         return float4(0.0f, 0.0f, 0.0f, 0.0f);
@@ -874,56 +1049,62 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
     const float viewDepth = ScGatherViewDepth(P);
     const float tolerance = ScGatherPlaneTolerance(viewDepth);
 
-    // The 4 probes of this frame around the pixel on the grid of the tiles
-    // (bilinear), those on the pixel's surface (plane and normal); Lumen's
-    // CalculateUpsampleInterpolationWeights. If none fits (thin geometry): the
-    // probe of the 3 x 3 around that fits best.
-    uint probeW, probeH;
-    tGatherProbes.GetDimensions(probeW, probeH);
-    const int2 probeSize = int2(probeW, probeH) / SC_PROBE_SH_SIDE;
-    const float2 grid = (float2(pixel - ScProbeOffset())) / (float)SC_PROBE_SPACING;
-    const int2 base = int2(floor(grid));
-    const float2 f = grid - float2(base);
+    // The probes of this frame the pixel interpolates (ScUpsampleWeights, with
+    // the adaptive probes), their SH3 evaluated with the pixel's normal. A probe
+    // whose normal differs (stored with 4 bit per axis) does not count. If none
+    // fits (thin geometry): the uniform probe of the 3 x 3 around that fits best.
+    int2 atlas[4];
+    float4 weights;
+    ScUpsampleWeights(pixel, P, n, viewDepth, atlas, weights);
     float3 sum = float3(0.0f, 0.0f, 0.0f);
     float weight = 0.0f;
-    int2 nearest = int2(-1, -1);
-    float nearestFit = 1e30f;
-    [unroll] for (int i = 0; i < 9; ++i)
+    [unroll] for (uint c = 0u; c < 4u; ++c)
     {
-        const int2 o = int2(i % 3 - 1, i / 3 - 1);
-        const int2 probe = base + o;
-        if (any(probe < 0) || any(probe >= probeSize))
+        if (weights[c] <= 1e-4f)
             continue;
-        const float alpha = tGatherProbes.Load(int3(probe * SC_PROBE_SH_SIDE, 0)).a;
+        const float alpha = tGatherProbes.Load(int3(atlas[c] * SC_PROBE_SH_SIDE, 0)).a;
         if (alpha <= 0.0f)
             continue;
         float probeDepth;
         float3 probeNormal;
         ScProbeDecode(alpha, probeDepth, probeNormal);
-        const int2 source = ScProbePixel(probe);
-        const float plane = abs(dot(ScGatherPositionFromViewDepth(source, probeDepth) - P, n));
-        const float facing = dot(probeNormal, n);
-        const float2 dd = float2(source - pixel);
-        const float fit = plane + 0.001f * dot(dd, dd) + (1.0f - facing);
-        if (fit < nearestFit)
-        {
-            nearestFit = fit;
-            nearest = probe;
-        }
-        // Only the 4 corners of the pixel's cell take part in the interpolation.
-        if (o.x < 0 || o.y < 0)
+        const float w = weights[c] * saturate((dot(probeNormal, n) - 0.8f) * 10.0f);
+        if (w <= 1e-4f)
             continue;
-        // The normal of a probe is stored with 4 bit per axis (about 6 degrees).
-        if (plane >= tolerance || facing < 0.8f)
-            continue;
-        const float2 bilinear = lerp(1.0f - f, f, float2(o));
-        const float w = max(bilinear.x * bilinear.y, 1e-3f) * (1.0f - plane / tolerance) * saturate((facing - 0.8f) * 10.0f);
-        sum += ScProbeIrradiance(probe, n) * w;
+        sum += ScProbeIrradiance(atlas[c], n) * w;
         weight += w;
     }
     float3 nearestValue = float3(0.0f, 0.0f, 0.0f);
-    if (weight <= 1e-3f && nearest.x >= 0)
-        nearestValue = ScProbeIrradiance(nearest, n);
+    if (weight <= 1e-3f)
+    {
+        const int2 probeSize = ScUniformProbes();
+        const int2 tile = (pixel - ScProbeOffset()) / SC_PROBE_SPACING;
+        int2 nearest = int2(-1, -1);
+        float nearestFit = 1e30f;
+        [unroll] for (int i = 0; i < 9; ++i)
+        {
+            const int2 probe = tile + int2(i % 3 - 1, i / 3 - 1);
+            if (any(probe < 0) || any(probe >= probeSize))
+                continue;
+            const float alpha = tGatherProbes.Load(int3(probe * SC_PROBE_SH_SIDE, 0)).a;
+            if (alpha <= 0.0f)
+                continue;
+            float probeDepth;
+            float3 probeNormal;
+            ScProbeDecode(alpha, probeDepth, probeNormal);
+            const int2 source = ScProbePixel(probe);
+            const float plane = abs(dot(ScGatherPositionFromViewDepth(source, probeDepth) - P, n));
+            const float2 dd = float2(source - pixel);
+            const float fit = plane + 0.001f * dot(dd, dd) + (1.0f - dot(probeNormal, n));
+            if (fit < nearestFit)
+            {
+                nearestFit = fit;
+                nearest = probe;
+            }
+        }
+        if (nearest.x >= 0)
+            nearestValue = ScProbeIrradiance(nearest, n);
+    }
 
     // The history at the place the pixel's point had in the last frame. If
     // nothing of this surface lay there and the pixel is on a mover: where the

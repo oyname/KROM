@@ -296,6 +296,8 @@ struct SurfaceCacheViewState
 {
     RenderTargetHandle probeTraces;  // 8 x 8 texels per screen probe: the radiance of each of its rays
     BufferHandle       probeRayInfo; // per ray of probeTraces: its texel and level (importance sampling)
+    BufferHandle       probeAdaptive;  // adaptive probes: [0] count, [1 + i] pixel
+    BufferHandle       probeTileLists; // adaptive probes per tile: count, then the indices
     RenderTargetHandle probeRays;    // 8 x 8 texels per screen probe: the radiance of each of its directions
     RenderTargetHandle probeRaysB;   // the same, the other side of the ray filter's ping-pong
     RenderTargetHandle probes;       // 3 x 3 texels per screen probe: its SH3, view depth and normal
@@ -401,6 +403,9 @@ struct SurfaceCacheGpuResources
     // Ray generation of the final gather (compute): [0] depth, [1] MSAA depth.
     std::array<ShaderHandle, 2>   csGatherGenerate{};
     std::array<PipelineHandle, 2> gatherGeneratePipelines{};
+    // Placement of the adaptive probes (compute): [0] depth, [1] MSAA depth.
+    std::array<ShaderHandle, 2>   csGatherPlace{};
+    std::array<PipelineHandle, 2> gatherPlacePipelines{};
     std::array<ShaderHandle, kGatherPassCount * 2u>   psGather{};
     std::array<PipelineHandle, kGatherPassCount * 2u> gatherPipelines{};
     // Radiance cache kernels (shaders/surface_cache_update.hlsl).

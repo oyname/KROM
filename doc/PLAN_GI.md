@@ -1748,3 +1748,26 @@ Treffern).
 **Release-Test Phase B (2026-11-28):** „ok, Bild schön und sauber“. Offen für später: der
 geschlossene Raum in Room 0 (Raum mit dem Drachen) wird nicht dunkel und wird manchmal von selbst
 dunkel, ohne Zutun des Nutzers.
+
+### Phase C umgesetzt (2026-11-28, uncommittet)
+
+- `SC_GATHER_PLACE` (Compute) wie Lumens `ScreenProbeAdaptivePlacementCS`: Durchgang 0 leert die
+  Listen, dann auf dem Raster 8 und 4 px (nur Punkte, die nicht auf dem gröberen liegen): bekommt
+  der Pixel von den vorhandenen Probes zusammen < 0,01 Gewicht, entsteht dort eine adaptive Probe.
+  Höchstens halb so viele wie gleichmäßige (`AdaptiveProbeAllocationFraction` 0,5), bis 16 je
+  Kachel. Ablage: Puffer `probeAdaptive` (Anzahl, Pixel) und `probeTileLists` (je Kachel Anzahl +
+  Indizes); im Atlas als zusätzliche Zeilen unter den gleichmäßigen Probes.
+- Alle Probe-Passes (Generate, Rays, Composite, Filter, Integrate) laufen über den ganzen Atlas;
+  `ScProbePixelOf` liefert die Position auch für adaptive Probes (Puffer auf t6/t7).
+- Filter: Nachbarn sind die gleichmäßigen Probes der Kacheln um die Kachel der Probe (wie Lumen
+  ohne `FILTER_SEARCH_ADAPTIVE_PROBES`).
+- Pixel-Interpolation jetzt genau wie `CalculateUpsampleInterpolationWeights`: bilinear (um 1 px
+  erweitert) × exp2(−10000·(Ebenenabstand/Tiefe)²); Ecken ≤ 0,01 nehmen die beste adaptive
+  Probe ihrer Kachel (Ebenengewicht × (1 − kleinerer Achsabstand/16)). Beibehalten: Normalentest
+  (≥ 0,8) und der Rückfall auf die beste der 3 × 3 Probes.
+- Prüfung: `krom_tests --gi` 24/24 (inkl. Place- und Generate-Compute, FXC/DXC), Kontrolllauf
+  Room 2 Play ohne Fehler, Bild wie Phase B; ob/wie viele adaptive Probes entstehen, ist nicht
+  gesondert ausgelesen.
+
+**Release-Test Phase C (2026-11-28):** car mit geöffneter Garage, Sonne fällt durch zwei
+Öffnungen: „sieht sehr realistisch aus“.

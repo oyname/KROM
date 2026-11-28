@@ -322,6 +322,8 @@ const char* const kGatherPsHlsl[SurfaceCacheGpuResources::kGatherPassCount * 2u]
 };
 const char* const kGatherGenerateHlsl[2] = { KROM_SC_GATHER("SC_GATHER_GENERATE") };
 const char* const kGatherGenerateNames[2] = { "surface_cache_gather_generate.cs", "surface_cache_gather_generate_ms.cs" };
+const char* const kGatherPlaceHlsl[2] = { KROM_SC_GATHER("SC_GATHER_PLACE") };
+const char* const kGatherPlaceNames[2] = { "surface_cache_gather_place.cs", "surface_cache_gather_place_ms.cs" };
 #undef KROM_SC_GATHER
 const char* const kGatherNames[SurfaceCacheGpuResources::kGatherPassCount * 2u] = {
     "surface_cache_gather_rays.ps", "surface_cache_gather_rays_ms.ps",
@@ -1029,7 +1031,9 @@ bool EnsureSurfaceCachePrograms(IDevice& device, SurfaceCacheGpuResources& res)
     {
         res.csGatherGenerate[i] = CompileShader(device, target, assets::ShaderStage::Compute, kGatherGenerateHlsl[i], kGatherGenerateNames[i]);
         res.gatherGeneratePipelines[i] = CreateComputePipeline(device, res.csGatherGenerate[i], kGatherGenerateNames[i]);
-        cacheReady = cacheReady && res.gatherGeneratePipelines[i].IsValid();
+        res.csGatherPlace[i] = CompileShader(device, target, assets::ShaderStage::Compute, kGatherPlaceHlsl[i], kGatherPlaceNames[i]);
+        res.gatherPlacePipelines[i] = CreateComputePipeline(device, res.csGatherPlace[i], kGatherPlaceNames[i]);
+        cacheReady = cacheReady && res.gatherGeneratePipelines[i].IsValid() && res.gatherPlacePipelines[i].IsValid();
     }
     for (uint32_t k = 0u; k < SurfaceCacheGpuResources::kCacheKernelCount; ++k)
     {
@@ -1092,11 +1096,12 @@ void ReleaseSurfaceCacheGrid(IDevice& device, SurfaceCacheGrid& g)
 
 void ReleaseSurfaceCacheView(IDevice& device, SurfaceCacheViewState& view)
 {
-    if (view.probeRayInfo.IsValid())
-    {
-        device.DestroyBuffer(view.probeRayInfo);
-        view.probeRayInfo = {};
-    }
+    for (BufferHandle* buffer : { &view.probeRayInfo, &view.probeAdaptive, &view.probeTileLists })
+        if (buffer->IsValid())
+        {
+            device.DestroyBuffer(*buffer);
+            *buffer = {};
+        }
     for (RenderTargetHandle* rt : { &view.probeTraces, &view.probeRays, &view.probeRaysB, &view.probes,
                                     &view.temporal,
                                     &view.history[0], &view.history[1] })
@@ -1125,6 +1130,8 @@ void ReleaseSurfaceCacheGpu(IDevice& device, SurfaceCacheGpuResources& res)
     {
         if (res.gatherGeneratePipelines[i].IsValid()) { device.DestroyPipeline(res.gatherGeneratePipelines[i]); res.gatherGeneratePipelines[i] = {}; }
         if (res.csGatherGenerate[i].IsValid())        { device.DestroyShader(res.csGatherGenerate[i]);          res.csGatherGenerate[i] = {}; }
+        if (res.gatherPlacePipelines[i].IsValid())    { device.DestroyPipeline(res.gatherPlacePipelines[i]);    res.gatherPlacePipelines[i] = {}; }
+        if (res.csGatherPlace[i].IsValid())           { device.DestroyShader(res.csGatherPlace[i]);             res.csGatherPlace[i] = {}; }
     }
     for (auto& [world, state] : res.worlds)
     {
@@ -1346,11 +1353,16 @@ constexpr float kLumenMaxRayIntensity = 40.0f;
 // (free there; t10 holds the materials), t11 in the composite pass.
 constexpr uint32_t kRayInfoRaysSlot = 9u;
 constexpr uint32_t kRayInfoCompositeSlot = 11u;
+// Adaptive probes (SC_GATHER_PLACE): buffer slots t6/t7 in the probe passes.
+constexpr uint32_t kAdaptiveSlot = 6u;
+constexpr uint32_t kTileListsSlot = 7u;
+constexpr uint32_t kAdaptivePerTile = 16u;   // SC_PROBE_ADAPTIVE_PER_TILE
 
 // The final gather targets of a view in the size of its image.
 bool EnsureViewTargets(IDevice& device, SurfaceCacheViewState& view, uint32_t width, uint32_t height)
 {
     if (view.width == width && view.height == height && view.probeTraces.IsValid() && view.probeRayInfo.IsValid() &&
+        view.probeAdaptive.IsValid() && view.probeTileLists.IsValid() &&
         view.probeRays.IsValid() && view.probeRaysB.IsValid() &&
         view.probes.IsValid() && view.temporal.IsValid() && view.history[0].IsValid() && view.history[1].IsValid())
         return true;
@@ -1367,7 +1379,13 @@ bool EnsureViewTargets(IDevice& device, SurfaceCacheViewState& view, uint32_t wi
         return device.CreateRenderTarget(desc);
     };
     const uint32_t probesX = (width + kProbeSpacing - 1u) / kProbeSpacing;
-    const uint32_t probesY = (height + kProbeSpacing - 1u) / kProbeSpacing;
+    const uint32_t uniformY = (height + kProbeSpacing - 1u) / kProbeSpacing;
+    // Rows of adaptive probes below the uniform ones (ScAdaptiveCapacity).
+    const uint32_t probesY = uniformY + (uniformY + 1u) / 2u;
+    CreateGridBuffer(device, view.probeAdaptive, 1u + static_cast<uint64_t>(probesX) * ((uniformY + 1u) / 2u),
+                     sizeof(uint32_t), "SurfaceCache_GatherAdaptiveProbes");
+    CreateGridBuffer(device, view.probeTileLists, static_cast<uint64_t>(probesX) * uniformY * (1u + kAdaptivePerTile),
+                     sizeof(uint32_t), "SurfaceCache_GatherAdaptiveTileLists");
     view.probeRays = create(probesX * kProbeRaysSide, probesY * kProbeRaysSide, Format::RGBA16_FLOAT,
                             "SurfaceCache_GatherProbeRays");
     view.probeRaysB = create(probesX * kProbeRaysSide, probesY * kProbeRaysSide, Format::RGBA16_FLOAT,
@@ -1380,7 +1398,7 @@ bool EnsureViewTargets(IDevice& device, SurfaceCacheViewState& view, uint32_t wi
     view.temporal = create(width, height, Format::RGBA32_FLOAT, "SurfaceCache_GatherTemporal");
     view.history[0] = create(width, height, Format::RGBA32_FLOAT, "SurfaceCache_GatherHistory0");
     view.history[1] = create(width, height, Format::RGBA32_FLOAT, "SurfaceCache_GatherHistory1");
-    if (!view.probeTraces.IsValid() || !view.probeRayInfo.IsValid() ||
+    if (!view.probeTraces.IsValid() || !view.probeRayInfo.IsValid() || !view.probeAdaptive.IsValid() || !view.probeTileLists.IsValid() ||
         !view.probeRays.IsValid() || !view.probeRaysB.IsValid() || !view.probes.IsValid() || !view.temporal.IsValid() ||
         !view.history[0].IsValid() || !view.history[1].IsValid())
     {
@@ -1446,6 +1464,7 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
             const PipelineHandle raysPipeline = res->gatherPipelines[SurfaceCacheGpuResources::kGatherRays * 2u + variant];
             const PipelineHandle compositePipeline = res->gatherPipelines[SurfaceCacheGpuResources::kGatherComposite * 2u + variant];
             const PipelineHandle generatePipeline = res->gatherGeneratePipelines[variant];
+            const PipelineHandle placePipeline = res->gatherPlacePipelines[variant];
             const PipelineHandle rayFilterPipeline = res->gatherPipelines[SurfaceCacheGpuResources::kGatherRayFilter * 2u + variant];
             const PipelineHandle integratePipeline =
                 res->gatherPipelines[SurfaceCacheGpuResources::kGatherProbeIntegrate * 2u + variant];
@@ -1514,6 +1533,8 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
                     cmd.SetShaderResource(kDirtyBoxesSlot, world.grid.frameDirtyBoxes, ShaderStageMask::Fragment);
                 if (buffer.IsValid())
                     cmd.SetShaderResource(bufferSlot, buffer, ShaderStageMask::Fragment);
+                cmd.SetShaderResource(kAdaptiveSlot, view.probeAdaptive, ShaderStageMask::Fragment);
+                cmd.SetShaderResource(kTileListsSlot, view.probeTileLists, ShaderStageMask::Fragment);
                 if (trace)
                 {
                     const SurfaceCacheGrid& g = world.grid;
@@ -1532,6 +1553,8 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
                     cmd.SetShaderResource(kDirtyBoxesSlot, BufferHandle::Invalid(), ShaderStageMask::Fragment);
                 if (buffer.IsValid())
                     cmd.SetShaderResource(bufferSlot, BufferHandle::Invalid(), ShaderStageMask::Fragment);
+                cmd.SetShaderResource(kAdaptiveSlot, BufferHandle::Invalid(), ShaderStageMask::Fragment);
+                cmd.SetShaderResource(kTileListsSlot, BufferHandle::Invalid(), ShaderStageMask::Fragment);
                 if (trace)
                     for (uint32_t slot : { 0u, 1u, 2u, 3u, kMaterialsSlot, kApplyKeysSlot, kApplyCellASlot, kApplyCellBSlot, kApplyAccumSlot })
                         cmd.SetShaderResource(slot, BufferHandle::Invalid(), ShaderStageMask::Fragment);
@@ -1544,7 +1567,43 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
             // The ray pass binds the materials buffer on t10 under DX11 (buffers
             // and textures share the t registers), so it takes no texture there.
             const uint32_t probesX = (w + kProbeSpacing - 1u) / kProbeSpacing;
-            const uint32_t probesY = (h + kProbeSpacing - 1u) / kProbeSpacing;
+            const uint32_t uniformY = (h + kProbeSpacing - 1u) / kProbeSpacing;
+            const uint32_t probesY = uniformY + (uniformY + 1u) / 2u;   // incl. the rows of adaptive probes
+            // Adaptive probes (Lumen: ScreenProbeAdaptivePlacementCS): clear the
+            // lists, then place them on the grids of 8 and 4 pixels.
+            {
+                cmd.TransitionResource(view.probeAdaptive, ResourceState::ShaderRead, ResourceState::UnorderedAccess);
+                cmd.TransitionResource(view.probeTileLists, ResourceState::ShaderRead, ResourceState::UnorderedAccess);
+                cmd.SetPipeline(placePipeline);
+                cmd.SetConstantBuffer(CBSlots::PerFrame, bindings->resources.perFrameCB, ShaderStageMask::Compute);
+                cmd.SetShaderResource(TexSlots::PassSRV0, depth, ShaderStageMask::Compute);
+                cmd.SetUnorderedAccess(0u, view.probeAdaptive, ShaderStageMask::Compute);
+                cmd.SetUnorderedAccess(1u, view.probeTileLists, ShaderStageMask::Compute);
+                for (const uint32_t spacing : { 0u, 8u, 4u })
+                {
+                    SurfaceCacheConstants pc = c;
+                    pc.gatherPad[0] = static_cast<float>(spacing);
+                    const BufferHandle placeCb = NextConstants(device, *res, &pc, sizeof(pc));
+                    if (!placeCb.IsValid())
+                        continue;
+                    cmd.SetConstantBuffer(CBSlots::PerPass, placeCb, ShaderStageMask::Compute);
+                    if (spacing == 0u)
+                        cmd.Dispatch(32u, (probesX * uniformY + 2047u) / 2048u, 1u);   // i = y * 256 + x
+                    else
+                    {
+                        const uint32_t gx = (w + spacing - 1u) / spacing;
+                        const uint32_t gy = (h + spacing - 1u) / spacing;
+                        cmd.Dispatch((gx + 7u) / 8u, (gy + 7u) / 8u, 1u);
+                    }
+                    // The next spacing sees the probes this one placed (the
+                    // backends put a UAV barrier after every dispatch).
+                }
+                cmd.SetUnorderedAccess(0u, BufferHandle::Invalid(), ShaderStageMask::Compute);
+                cmd.SetUnorderedAccess(1u, BufferHandle::Invalid(), ShaderStageMask::Compute);
+                cmd.SetShaderResource(TexSlots::PassSRV0, TextureHandle::Invalid(), ShaderStageMask::Compute);
+                cmd.TransitionResource(view.probeAdaptive, ResourceState::UnorderedAccess, ResourceState::ShaderRead);
+                cmd.TransitionResource(view.probeTileLists, ResourceState::UnorderedAccess, ResourceState::ShaderRead);
+            }
             // Ray generation (Lumen's structured importance sampling): reads the
             // last frame's filtered radiance (probeRaysB) and probes before this
             // frame's passes write them.
@@ -1561,7 +1620,11 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
                 cmd.SetShaderResource(TexSlots::PassSRV1, lastRadiance, ShaderStageMask::Compute);
                 cmd.SetShaderResource(TexSlots::PassSRV2, lastProbes, ShaderStageMask::Compute);
                 cmd.SetUnorderedAccess(0u, view.probeRayInfo, ShaderStageMask::Compute);
+                cmd.SetShaderResource(kAdaptiveSlot, view.probeAdaptive, ShaderStageMask::Compute);
+                cmd.SetShaderResource(kTileListsSlot, view.probeTileLists, ShaderStageMask::Compute);
                 cmd.Dispatch(probesX, probesY, 1u);
+                cmd.SetShaderResource(kAdaptiveSlot, BufferHandle::Invalid(), ShaderStageMask::Compute);
+                cmd.SetShaderResource(kTileListsSlot, BufferHandle::Invalid(), ShaderStageMask::Compute);
                 cmd.SetUnorderedAccess(0u, BufferHandle::Invalid(), ShaderStageMask::Compute);
                 for (uint32_t slot : { TexSlots::PassSRV0, TexSlots::PassSRV1, TexSlots::PassSRV2 })
                     cmd.SetShaderResource(slot, TextureHandle::Invalid(), ShaderStageMask::Compute);
