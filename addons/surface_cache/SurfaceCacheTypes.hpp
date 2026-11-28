@@ -294,9 +294,9 @@ struct SurfaceCacheMaterialTable
 // them itself; the frame graph only sees the finished GI texture.
 struct SurfaceCacheViewState
 {
-    RenderTargetHandle probeRays;    // 4 x 4 texels per screen probe: the irradiance of each of its rays
+    RenderTargetHandle probeRays;    // 8 x 8 texels per screen probe: the radiance of each of its directions
     RenderTargetHandle probeRaysB;   // the same, the other side of the ray filter's ping-pong
-    RenderTargetHandle probes;       // one texel per screen probe: its irradiance, view depth and normal
+    RenderTargetHandle probes;       // 3 x 3 texels per screen probe: its SH3, view depth and normal
     RenderTargetHandle temporal;   // this frame's rays blended into the history
     std::array<RenderTargetHandle, 2> history{};   // filtered result, [parity] is the last frame's
     uint32_t width = 0u;

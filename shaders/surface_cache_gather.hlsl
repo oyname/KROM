@@ -12,10 +12,13 @@
 //
 // One ray per pixel every 16 frames (the first version) was calm only after a
 // long history: on a mover, behind it and on everything new in the image it was
-// raw noise. A screen probe takes 16 rays per frame for its tile of 8 x 8
-// pixels and every pixel mixes the probes around it that lie on its surface:
-// about 64 fresh rays per pixel and frame, the ray count of one per 2 x 2
-// pixels.
+// raw noise. The screen probes follow Lumen's layout (UE 5.3,
+// LumenScreenProbeGather / LumenScreenProbeTracingCommon): one probe per tile
+// of 16 x 16 pixels (r.Lumen.ScreenProbeGather.DownsampleFactor), its pixel
+// jittered over 8 frames, 8 x 8 directions over the whole sphere
+// (equal-area octahedral map, TracingOctahedronResolution 8): the ray count of
+// one per 2 x 2 pixels. Every pixel interpolates the 4 probes around it and
+// evaluates their SH3 with its own normal.
 //
 // The probes keep the light of each of their rays (one direction each) and
 // filter it per direction over the probes around them before they sum it up, as
@@ -26,24 +29,25 @@
 //
 // Six fullscreen passes, the includer defines exactly one:
 //
-//   SC_GATHER_RAYS      SC_PROBE_RAYS_SIDE^2 texels per probe, one ray each
-//                       (stratified over the hemisphere, full length). The
-//                       probe sits on one pixel of its tile of SC_PROBE_SPACING^2
-//                       pixels (a different one every frame, after 64 frames on
-//                       each). Radiance at the hit: emission + albedo / pi *
-//                       (direct + indirect light of the hit cell).
-//                       Out: rgb = irradiance of this one ray, a = hit distance
-//                       (SC_PROBE_NO_HIT without a hit, -1 for a probe on the sky).
+//   SC_GATHER_RAYS      SC_PROBE_RAYS_SIDE^2 texels per probe, one direction of
+//                       the sphere each (full-length ray; none below the
+//                       probe's plane). Radiance at the hit: emission +
+//                       albedo / pi * (direct + indirect light of the hit cell).
+//                       Out: rgb = radiance, a = hit distance (SC_PROBE_NO_HIT
+//                       without a hit, -1 for a probe on the sky, -2 for a
+//                       direction below the probe's plane).
 //   SC_GATHER_RAY_FILTER  the same texels, run SC_GATHER_RAY_FILTER_PASSES times.
 //                       The mean of the texel and the texels of the same
 //                       direction of the 3 x 3 probes around that lie on its
 //                       surface and whose hit it sees in about the same
 //                       direction (SC_PROBE_FILTER_MAX_ANGLE: keeps contact
 //                       shadows). Out: as the ray pass.
-//   SC_GATHER_PROBE_INTEGRATE  probe resolution. The mean of the probe's texels.
-//                       Out: rgb = irradiance, a = view depth and normal.
-//   SC_GATHER_TEMPORAL  full resolution. The probes around the pixel that lie on
-//                       its surface, blended into the history found at the
+//   SC_GATHER_PROBE_INTEGRATE  3 x 3 texels per probe: the SH3 of the probe's
+//                       radiance (Lumen: ScreenProbeConvertToIrradianceCS).
+//                       Out: rgb = one coefficient, a = view depth and normal.
+//   SC_GATHER_TEMPORAL  full resolution. The 4 probes around the pixel that lie
+//                       on its surface (SH3 evaluated with the pixel's normal),
+//                       blended into the history found at the
 //                       pixel's position in the last frame (reprojected with
 //                       last frame's view projection; taken only where it lies on
 //                       the pixel's surface).
@@ -167,16 +171,18 @@ float ScGatherPlaneTolerance(float viewDepth)
 static const float SC_GATHER_DEPTH_MIN_LOG2 = -7.0f;            // 0.0078 m
 static const float SC_GATHER_DEPTH_STEPS_PER_OCTAVE = 3120.0f;   // 65535 steps over 21 octaves
 
-// Screen probes: one per tile of SC_PROBE_SPACING^2 pixels, each with
-// SC_PROBE_RAYS_SIDE^2 rays per frame. 16 rays per 64 pixels is the ray count
-// of one ray per 2 x 2 pixels (GTX 1660, Vulkan, Room 2, 1181 x 720: 1.5 ms for
-// that trace pass with full-length rays).
-static const int SC_PROBE_SPACING = 8;
-static const int SC_PROBE_RAYS_SIDE = 4;
-static const uint SC_PROBE_RAYS = 16u;
+// Screen probes as Lumen places them: one per tile of SC_PROBE_SPACING^2
+// pixels with SC_PROBE_RAYS_SIDE^2 directions, 64 rays per 256 pixels (the ray
+// count of one per 2 x 2 pixels; GTX 1660, Vulkan, Room 2, 1181 x 720: 1.5 ms
+// for the trace pass with full-length rays).
+static const int SC_PROBE_SPACING = 16;
+static const int SC_PROBE_RAYS_SIDE = 8;
+static const uint SC_PROBE_RAYS = 64u;
+// SH3 of a probe: 9 coefficients in 3 x 3 texels.
+static const int SC_PROBE_SH_SIDE = 3;
 
 // The pixel of its tile a probe sits on this frame (the same for all probes):
-// over 64 frames each pixel of the tile once, consecutive frames far apart.
+// Lumen's GetScreenTileJitter, Hammersley over 8 frames.
 uint ScGatherReverse3(uint v)
 {
     return ((v & 1u) << 2u) | (v & 2u) | ((v >> 2u) & 1u);
@@ -184,13 +190,41 @@ uint ScGatherReverse3(uint v)
 
 int2 ScProbeOffset()
 {
-    const uint k = scGatherFrame & 63u;
-    return int2(ScGatherReverse3(k & 7u), (ScGatherReverse3(k >> 3u) + 5u * (k & 7u)) & 7u);
+    const uint k = scGatherFrame & 7u;
+    return int2(k * (uint)(SC_PROBE_SPACING / 8), ScGatherReverse3(k) * (uint)(SC_PROBE_SPACING / 8));
 }
 
 int2 ScProbePixel(int2 probe)
 {
     return min(probe * SC_PROBE_SPACING + ScProbeOffset(), gDepthSize - 1);
+}
+
+// Equal-area mapping of [0, 1]^2 onto the sphere (Lumen: MonteCarlo.ush
+// EquiAreaSphericalMapping, Clarberg 2008).
+float3 ScEquiAreaDirection(float2 uv)
+{
+    uv = 2.0f * uv - 1.0f;
+    const float d = 1.0f - (abs(uv.x) + abs(uv.y));
+    const float r = 1.0f - abs(d);
+    const float phi = r == 0.0f ? 0.0f : (SC_PI / 4.0f) * ((abs(uv.y) - abs(uv.x)) / r + 1.0f);
+    const float f = r * sqrt(2.0f - r * r);
+    return float3(f * (uv.x >= 0.0f ? 1.0f : -1.0f) * abs(cos(phi)),
+                  f * (uv.y >= 0.0f ? 1.0f : -1.0f) * abs(sin(phi)),
+                  (d >= 0.0f ? 1.0f : -1.0f) * (1.0f - r * r));
+}
+
+// Real SH3 basis (Sloan's order) for a unit direction.
+void ScSh3Basis(float3 v, out float b[9])
+{
+    b[0] = 0.282095f;
+    b[1] = 0.488603f * v.y;
+    b[2] = 0.488603f * v.z;
+    b[3] = 0.488603f * v.x;
+    b[4] = 1.092548f * v.x * v.y;
+    b[5] = 1.092548f * v.y * v.z;
+    b[6] = 0.315392f * (3.0f * v.z * v.z - 1.0f);
+    b[7] = 1.092548f * v.x * v.z;
+    b[8] = 0.546274f * (v.x * v.x - v.y * v.y);
 }
 
 // Alpha of a probe: the view depth as in the history (16 bit) and its normal
@@ -252,17 +286,6 @@ bool ScProbeSurface(int2 probe, out int2 pixel, out float3 P, out float3 n, out 
     // ray, which starts from an exact hit.
     o = P + n * (4e-3f + 2e-3f * viewDepth);
     return true;
-}
-
-// A direction of the cosine-weighted hemisphere around n for u in [0, 1)^2
-// (u.x: the share of the cosine, u.y: the turn around n).
-float3 ScProbeDirection(float3 n, float2 u)
-{
-    const float r = sqrt(u.x);
-    const float phi = 6.28318530718f * u.y;
-    const float3 t = normalize(abs(n.x) > 0.5f ? cross(n, float3(0.0f, 1.0f, 0.0f)) : cross(n, float3(1.0f, 0.0f, 0.0f)));
-    const float3 b = cross(n, t);
-    return normalize(t * (r * cos(phi)) + b * (r * sin(phi)) + n * sqrt(max(0.0f, 1.0f - u.x)));
 }
 
 // Hit distance of a ray without a hit (fits RGBA16F).
@@ -337,7 +360,7 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
     ScGatherInit();
     const int2 texel = int2(pos.xy);
     const int2 probe = texel / SC_PROBE_RAYS_SIDE;
-    const int2 stratum = texel - probe * SC_PROBE_RAYS_SIDE;
+    const int2 direction = texel - probe * SC_PROBE_RAYS_SIDE;
     int2 pixel;
     float3 P, n, o;
     float viewDepth;
@@ -345,14 +368,17 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
         return float4(0.0f, 0.0f, 0.0f, -1.0f);   // sky
 
     uint seed = ScPcg((uint)texel.x + ScPcg((uint)texel.y + ScPcg(scGatherFrame * 0x9E3779B9u)));
-    // Stratified: each ray of the probe in its own cell of a 4 x 4 grid over
-    // the cosine-mapped hemisphere, the grid shifted by the probe's sequence.
+    // The direction within its texel of the 8 x 8 map, the same for all texels
+    // of a probe and new every frame (Lumen: GetProbeTexelCenter, blue noise per
+    // tile; here the R2 sequence from a start per probe).
     uint probeSeed = ScProbeSeed(probe) ^ 0x68E31DA4u;
     const float2 start2 = float2(ScRandom(probeSeed), ScRandom(probeSeed));
     const float index = (float)(scGatherFrame & 4095u);
     const float2 even2 = frac(start2 + index * float2(0.7548777f, 0.5698403f));
-    const float2 u = (float2(stratum) + even2) / (float)SC_PROBE_RAYS_SIDE;
-    const float3 dir = ScProbeDirection(n, u);
+    const float3 dir = ScEquiAreaDirection((float2(direction) + even2) / (float)SC_PROBE_RAYS_SIDE);
+    // Below the probe's plane: no ray (Lumen's BRDF PDF culls these directions).
+    if (dot(dir, n) <= 0.0f)
+        return float4(0.0f, 0.0f, 0.0f, -2.0f);
     TraceStats stats = TraceStatsZero();
 
     // A ray of full length; at its hit the light the cache knows there
@@ -383,9 +409,7 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
     const float brightest = max(radiance.r, max(radiance.g, radiance.b));
     if (brightest > scGatherMaxRayRadiance)
         radiance *= scGatherMaxRayRadiance / brightest;
-    // Cosine-weighted: E = pi * radiance.
-    const float3 irradiance = radiance * SC_PI;
-    return float4(max(irradiance, 0.0f), hitDistance);
+    return float4(max(radiance, 0.0f), hitDistance);
 }
 
 #elif defined(SC_GATHER_RAY_FILTER)
@@ -405,18 +429,19 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
     ScGatherInit();
     const int2 texel = int2(pos.xy);
     const int2 probe = texel / SC_PROBE_RAYS_SIDE;
-    const int2 stratum = texel - probe * SC_PROBE_RAYS_SIDE;
+    const int2 direction = texel - probe * SC_PROBE_RAYS_SIDE;
     const float4 centre = tGatherRays.Load(int3(texel, 0));
     if (centre.a < 0.0f)
-        return centre;   // sky
+        return centre;   // sky, or a direction below the probe's plane
     int2 pixel;
     float3 P, n, o;
     float viewDepth;
     if (!ScProbeSurface(probe, pixel, P, n, viewDepth, o))
         return float4(0.0f, 0.0f, 0.0f, -1.0f);
     const float tolerance = 0.02f + 0.02f * viewDepth;
-    // The middle of the texel's stratum (the rays vary within it).
-    const float3 d = ScProbeDirection(n, (float2(stratum) + 0.5f) / (float)SC_PROBE_RAYS_SIDE);
+    // The middle of the texel (the rays vary within it); a texel is the same
+    // direction for every probe.
+    const float3 d = ScEquiAreaDirection((float2(direction) + 0.5f) / (float)SC_PROBE_RAYS_SIDE);
     uint raysW, raysH;
     tGatherRays.GetDimensions(raysW, raysH);
     const int2 probeSize = int2(raysW, raysH) / SC_PROBE_RAYS_SIDE;
@@ -429,7 +454,7 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
         const int2 other = probe + int2(i % 3 - 1, i / 3 - 1);
         if (any(other < 0) || any(other >= probeSize))
             continue;
-        const float4 t = tGatherRays.Load(int3(other * SC_PROBE_RAYS_SIDE + stratum, 0));
+        const float4 t = tGatherRays.Load(int3(other * SC_PROBE_RAYS_SIDE + direction, 0));
         if (t.a < 0.0f)
             continue;
         int2 otherPixel;
@@ -454,36 +479,59 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
 
 #elif defined(SC_GATHER_PROBE_INTEGRATE)
 
-// ─── Per probe: the mean of its filtered rays ──────────────────────────────
+// ─── Per probe: the SH3 of its filtered radiance ───────────────────────────
 
 Texture2D<float4> tGatherRays : register(t9);
 
 float4 main(float4 pos : SV_POSITION) : SV_Target
 {
     ScGatherInit();
-    const int2 probe = int2(pos.xy);
+    const int2 texel = int2(pos.xy);
+    const int2 probe = texel / SC_PROBE_SH_SIDE;
+    const int2 within = texel - probe * SC_PROBE_SH_SIDE;
+    const uint k = (uint)(within.x + within.y * SC_PROBE_SH_SIDE);
     const int2 pixel = ScProbePixel(probe);
     const float depth = ScGatherLoadDepth(pixel);
     if (depth >= 1.0f)
         return float4(0.0f, 0.0f, 0.0f, 0.0f);
+    // Projection of the radiance: c_k = 4 pi / N * sum L(w) Y_k(w) over the
+    // equal-area texels (their centres, as Lumen's ScreenProbeConvertToIrradianceCS).
+    // Directions below the plane hold no light.
     float3 sum = float3(0.0f, 0.0f, 0.0f);
-    [unroll] for (uint i = 0u; i < SC_PROBE_RAYS; ++i)
+    [loop] for (uint i = 0u; i < SC_PROBE_RAYS; ++i)
     {
-        const int2 texel = probe * SC_PROBE_RAYS_SIDE + int2(i % (uint)SC_PROBE_RAYS_SIDE, i / (uint)SC_PROBE_RAYS_SIDE);
-        sum += tGatherRays.Load(int3(texel, 0)).rgb;
+        const int2 direction = int2(i % (uint)SC_PROBE_RAYS_SIDE, i / (uint)SC_PROBE_RAYS_SIDE);
+        const float4 r = tGatherRays.Load(int3(probe * SC_PROBE_RAYS_SIDE + direction, 0));
+        if (r.a < 0.0f)
+            continue;
+        float b[9];
+        ScSh3Basis(ScEquiAreaDirection((float2(direction) + 0.5f) / (float)SC_PROBE_RAYS_SIDE), b);
+        sum += r.rgb * b[k];
     }
     const float3 P = ScGatherWorldPosition(pixel, depth);
     const float3 n = ScGatherNormal(pixel, P);
-    // Cosine-weighted rays: the mean is the irradiance.
-    return float4(max(sum / (float)SC_PROBE_RAYS, 0.0f), ScProbeEncode(ScGatherViewDepth(P), n));
+    return float4(sum * (4.0f * SC_PI / (float)SC_PROBE_RAYS), ScProbeEncode(ScGatherViewDepth(P), n));
 }
 
 #elif defined(SC_GATHER_TEMPORAL)
 
 // ─── This frame's rays blended into the reprojected history ────────────────
 
-Texture2D<float4> tGatherProbes  : register(t9);
+Texture2D<float4> tGatherProbes  : register(t9);   // SH3 per probe, 3 x 3 texels
 Texture2D<float4> tGatherHistory : register(t10);
+
+// Irradiance of a probe for the normal n: its SH3 convolved with the clamped
+// cosine (A0 = pi, A1 = 2 pi / 3, A2 = pi / 4).
+float3 ScProbeIrradiance(int2 probe, float3 n)
+{
+    float b[9];
+    ScSh3Basis(n, b);
+    const float a[9] = { SC_PI, 2.0943951f, 2.0943951f, 2.0943951f, 0.7853982f, 0.7853982f, 0.7853982f, 0.7853982f, 0.7853982f };
+    float3 e = float3(0.0f, 0.0f, 0.0f);
+    [unroll] for (uint k = 0u; k < 9u; ++k)
+        e += tGatherProbes.Load(int3(probe * SC_PROBE_SH_SIDE + int2(k % 3u, k / 3u), 0)).rgb * (a[k] * b[k]);
+    return max(e, 0.0f);
+}
 KROM_BUFFER_SRV(StructuredBuffer<float4>, gGatherMovers, 11);   // 3 per box: min (w: shift per frame in m), max (w: 1 = the
                                                                 // bounds it has now), step of the centre (w: margin)
 
@@ -574,47 +622,56 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
     const float viewDepth = ScGatherViewDepth(P);
     const float tolerance = ScGatherPlaneTolerance(viewDepth);
 
-    // The probes of this frame around the pixel: those on the pixel's surface
-    // (plane and normal), the nearer the more.
+    // The 4 probes of this frame around the pixel on the grid of the tiles
+    // (bilinear), those on the pixel's surface (plane and normal); Lumen's
+    // CalculateUpsampleInterpolationWeights. If none fits (thin geometry): the
+    // probe of the 3 x 3 around that fits best.
     uint probeW, probeH;
     tGatherProbes.GetDimensions(probeW, probeH);
-    const int2 probeSize = int2(probeW, probeH);
-    const int2 tile = pixel / SC_PROBE_SPACING;
+    const int2 probeSize = int2(probeW, probeH) / SC_PROBE_SH_SIDE;
+    const float2 grid = (float2(pixel - ScProbeOffset())) / (float)SC_PROBE_SPACING;
+    const int2 base = int2(floor(grid));
+    const float2 f = grid - float2(base);
     float3 sum = float3(0.0f, 0.0f, 0.0f);
     float weight = 0.0f;
-    float3 nearest = float3(0.0f, 0.0f, 0.0f);
-    float nearestDistance = 1e30f;
+    int2 nearest = int2(-1, -1);
+    float nearestFit = 1e30f;
     [unroll] for (int i = 0; i < 9; ++i)
     {
-        const int2 probe = tile + int2(i % 3 - 1, i / 3 - 1);
+        const int2 o = int2(i % 3 - 1, i / 3 - 1);
+        const int2 probe = base + o;
         if (any(probe < 0) || any(probe >= probeSize))
             continue;
-        const float4 value = tGatherProbes.Load(int3(probe, 0));
-        if (value.a <= 0.0f)
+        const float alpha = tGatherProbes.Load(int3(probe * SC_PROBE_SH_SIDE, 0)).a;
+        if (alpha <= 0.0f)
             continue;
         float probeDepth;
         float3 probeNormal;
-        ScProbeDecode(value.a, probeDepth, probeNormal);
+        ScProbeDecode(alpha, probeDepth, probeNormal);
         const int2 source = ScProbePixel(probe);
         const float plane = abs(dot(ScGatherPositionFromViewDepth(source, probeDepth) - P, n));
-        const float2 d = float2(source - pixel);
-        const float distance2 = dot(d, d);
         const float facing = dot(probeNormal, n);
-        const float fit = plane + 0.001f * distance2 + (1.0f - facing);
-        if (fit < nearestDistance)
+        const float2 dd = float2(source - pixel);
+        const float fit = plane + 0.001f * dot(dd, dd) + (1.0f - facing);
+        if (fit < nearestFit)
         {
-            nearestDistance = fit;
-            nearest = value.rgb;
+            nearestFit = fit;
+            nearest = probe;
         }
+        // Only the 4 corners of the pixel's cell take part in the interpolation.
+        if (o.x < 0 || o.y < 0)
+            continue;
         // The normal of a probe is stored with 4 bit per axis (about 6 degrees).
         if (plane >= tolerance || facing < 0.8f)
             continue;
-        // Reach of a probe: its tile (standard deviation of SC_PROBE_SPACING).
-        const float w = exp(-0.5f * distance2 / (float)(SC_PROBE_SPACING * SC_PROBE_SPACING)) *
-                        (1.0f - plane / tolerance) * saturate((facing - 0.8f) * 10.0f);
-        sum += value.rgb * w;
+        const float2 bilinear = lerp(1.0f - f, f, float2(o));
+        const float w = max(bilinear.x * bilinear.y, 1e-3f) * (1.0f - plane / tolerance) * saturate((facing - 0.8f) * 10.0f);
+        sum += ScProbeIrradiance(probe, n) * w;
         weight += w;
     }
+    float3 nearestValue = float3(0.0f, 0.0f, 0.0f);
+    if (weight <= 1e-3f && nearest.x >= 0)
+        nearestValue = ScProbeIrradiance(nearest, n);
 
     // The history at the place the pixel's point had in the last frame. If
     // nothing of this surface lay there and the pixel is on a mover: where the
@@ -642,7 +699,7 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
     {
         // Neither a probe on this surface nor a history (thin geometry): the
         // probe that fits best, not counted as history.
-        irradiance = nearest;
+        irradiance = nearestValue;
     }
     return float4(max(irradiance, 0.0f), ScGatherEncode(viewDepth, newLength));
 }

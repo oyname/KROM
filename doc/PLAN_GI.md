@@ -1669,3 +1669,59 @@ Prüfung: `krom_tests --gi` x64-Debug 24/24; Debug-Ladetests und Editor gebaut. 
 **Release-Test nach der Kappung (2026-11-28):** „alles sauber, sehr gut“. Beobachtung des Nutzers:
 es scheint wieder mehr Licht in den Raum hinein – bleibt vorerst so. Sicherung dieses Stands der
 GI-Dateien im Notizordner der Sitzung (`stand-2026-11-28-sauber`).
+
+## Plan: Screen Probes im Aufbau von Lumen (nach 30f966e)
+
+Quellen (UE 5.3): `LumenScreenProbeGather.usf/.cpp`, `LumenScreenProbeTracingCommon.ush`,
+`LumenScreenProbeImportanceSampling.usf/.cpp`, `LumenScreenProbeFiltering.usf/.cpp`.
+
+Lumen gegen uns:
+
+| | Lumen | wir (30f966e) |
+|---|---|---|
+| Probe-Abstand | 16 × 16 px (`DownsampleFactor` 16), Position je Frame in der Kachel gejittert (8 Stellungen) + **adaptive Probes** bis 4 px, wo die Kachel-Probe nicht passt (`AdaptiveProbeMinDownsampleFactor` 4, `AllocationFraction` 0,5) | 8 × 8 px, 64 Stellungen, keine adaptiven |
+| Richtungen | 8 × 8 Oktaeder, **ganze Kugel**, flächentreu (`EquiAreaSphericalMapping`), Texelmitte je Kachel und Frame gejittert | 4 × 4 geschichtet, Halbkugel um die Probe-Normale |
+| Strahlwahl | **Strukturiertes Importance Sampling**: PDF = BRDF (SH der Kosinuskeulen aller Pixel der Kachel auf der Probe-Ebene) × Licht (Radiance der Probes des letzten Frames, reprojiziert); Texel unter `MinPDFToTrace` 0,1 bekommen keinen Strahl, die frei gewordenen Strahlen teilen die Texel mit der höchsten PDF in 4 feinere | gleichmäßig |
+| Ablage | Radiance je Richtungstexel (Gewicht nach Teilungsebene) | Irradiance je Strahl |
+| Filter | je Richtung über 3 × 3 Probes, 3 Durchgänge | gleich (seit 30f966e) |
+| Integration | SH3 der Radiance je Probe; jeder Pixel interpoliert 4 Probes (Kachelgitter, Ebenengewicht) und wertet die SH mit **seiner** Normale aus | Mittel der Strahlen je Probe (Probe-Normale), Pixel nimmt 3 × 3 Probes mit Normalentest |
+
+### Phasen (jede einzeln baubar, getestet, committet)
+
+**A – Probe-Aufbau wie Lumen (ohne Importance Sampling).** 16 × 16-Kacheln mit Jitter, 8 × 8
+Oktaeder-Richtungen über die Kugel, Strahlen unter der Probe-Ebene nicht verfolgen, Filter je
+Richtung (bleibt), Integration zu SH3, Pixel-Interpolation über 4 Probes mit SH-Auswertung.
+Gleiche Strahlzahl je Pixel wie heute. Allein bringt A wenig gegen das Rauschen; es ist die
+Voraussetzung für B. Ohne C sind Kanten/Eingänge mit 16-px-Probes gröber als heute.
+
+**B – Importance Sampling.** BRDF-PDF und Licht-PDF wie Lumen, Strahlerzeugung mit Sortierung
+und Teilung (Compute mit groupshared, wie `ScreenProbeGenerateRaysCS`), Zusammenführen mit
+Gewicht nach Teilungsebene (`ScreenProbeCompositeTracesWithScatterCS`). Das ist der Schritt, der
+in Room 2 die Strahlen auf die hellen Flecken lenkt.
+
+**C – Adaptive Probes** an Kanten und Eingängen, wo die Kachel-Probe nicht auf der Fläche des
+Pixels liegt.
+
+Abnahme je Phase: Nutzer im Release-Editor (Room 2 ohne/mit Play, car), Tests DX11/Vulkan grün.
+
+### Phase A umgesetzt (2026-11-28, uncommittet)
+
+- Probes je 16 × 16 px, Position je Frame per Hammersley über 8 Stellungen (Lumen
+  `GetScreenTileJitter`).
+- 8 × 8 Richtungen über die ganze Kugel (`EquiAreaSphericalMapping` übernommen), Texel-Jitter
+  je Probe und Frame (R2 statt Lumens Blue Noise). Richtungen unter der Probe-Ebene: kein Strahl
+  (Alpha −2), wie Lumens BRDF-Culling. Ray-Pass schreibt jetzt Radiance, nicht Irradiance.
+- Filter je Richtung unverändert; ein Texel ist jetzt für alle Probes dieselbe Weltrichtung.
+- `SC_GATHER_PROBE_INTEGRATE`: SH3 der Radiance (3 × 3 Texel je Probe, c = 4π/N · Σ L·Y).
+- Temporal: die 4 Probes der Zelle im Kachelgitter (bilinear × Ebenen-/Normalengewicht), SH
+  mit der Normale des Pixels ausgewertet (A0 = π, A1 = 2π/3, A2 = π/4); Rückfall: beste der
+  3 × 3 Probes.
+- Prüfung: `krom_tests --gi` 24/24 (FXC/DXC), ein Kontrolllauf Room 2 Play (Vulkan, Debug):
+  Bild plausibel und glatt; Bild-Helligkeit 21,6, Flimmern GI p90 0,34 / p99 11,9.
+- Panne beim Lauf: das alte Wiederherstellungsskript spielte eine Sicherung von 18:20 über sechs
+  Projektdateien (Editor-Daten des Nutzers überschrieben, Spielinhalte laut .kscene-Export
+  unverändert). Ersetzt durch `guard.sh before|after` (Sicherung direkt vor dem Lauf).
+
+**Release-Test Phase A (2026-11-28):** „super“. Offen für später: das Licht reagiert sehr träge
+(Verlauf 48 Frames ohne Lumens Fast Update; Lumen: 10 Frames + TSR, Fast Update bei bewegten
+Treffern).
