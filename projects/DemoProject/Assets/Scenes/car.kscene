@@ -1,4 +1,3 @@
-
 {
   "scene": "car",
   "entityCount": 54,
@@ -53,15 +52,36 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [0, 2.074, 1.44],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
+          "localPosition": [
+            0,
+            2.074,
+            1.44
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
           "inheritParentScale": true
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [0, 0, 0],
-          "extentsLocal": [5, 0.5, 5]
+          "centerLocal": [
+            0,
+            0,
+            0
+          ],
+          "extentsLocal": [
+            5,
+            0.5,
+            5
+          ]
         },
         {
           "type": "MeshComponent",
@@ -105,15 +125,32 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [100.236, 78.4303, 96.8255],
-          "localRotation": [-0.411452, 0.389398, 0.200446, 0.799311],
-          "localScale": [1.00063, 1.00067, 1.00036],
+          "localPosition": [
+            100.236,
+            78.4303,
+            96.8255
+          ],
+          "localRotation": [
+            -0.411452,
+            0.389398,
+            0.200446,
+            0.799311
+          ],
+          "localScale": [
+            1.00063,
+            1.00067,
+            1.00036
+          ],
           "inheritParentScale": true
         },
         {
           "type": "LightComponent",
           "lightType": 0,
-          "color": [1, 0.98, 0.92],
+          "color": [
+            1,
+            0.98,
+            0.92
+          ],
           "intensity": 2,
           "range": 100,
           "spotInnerDeg": 18,
@@ -157,9 +194,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [0.8132, 0.175374, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
+          "localPosition": [
+            0.8132,
+            0.175374,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
           "inheritParentScale": true
         },
         {
@@ -168,12 +218,20 @@
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [0.0175893, -0.0112658, -7.19987e-05],
-          "extentsLocal": [0.180839, 0.0346303, 0.0727065]
+          "centerLocal": [
+            0.0175893,
+            -0.0112658,
+            -7.19987e-05
+          ],
+          "extentsLocal": [
+            0.180839,
+            0.0346303,
+            0.0727065
+          ]
         },
         {
           "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15.glb#mesh/12",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/12",
           "visible": true,
           "castShadows": true,
           "layerMask": 1
@@ -181,7 +239,7 @@
         {
           "type": "MaterialComponent",
           "submeshIndex": 0,
-          "materialAssetPath": "Models/apache15.glb#material/0"
+          "materialAssetPath": "Materials/apache15_engine/apache15_05.mat"
         },
         {
           "type": "PrefabSourceComponent",
@@ -208,9 +266,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [14.4885, 1.69, 13.5173],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
+          "localPosition": [
+            14.4885,
+            1.69,
+            13.5173
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
           "inheritParentScale": true
         },
         {
@@ -261,9 +332,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [84.36, 74.375, -0.559993],
-          "localRotation": [0, 0.707107, 0, 0.707107],
-          "localScale": [0.999946, 0.999986, 1.00459],
+          "localPosition": [
+            84.36,
+            74.375,
+            -0.559993
+          ],
+          "localRotation": [
+            0,
+            0.707107,
+            0,
+            0.707107
+          ],
+          "localScale": [
+            0.999946,
+            0.999986,
+            1.00459
+          ],
           "inheritParentScale": true
         },
         {
@@ -323,9 +407,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-0.372596, 0.194308, 0.0351],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
+          "localPosition": [
+            -0.372596,
+            0.194308,
+            0.0351
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
           "inheritParentScale": true
         },
         {
@@ -334,12 +431,20 @@
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [0.105658, -0.00283501, -0.000233707],
-          "extentsLocal": [0.0261533, 0.0594087, 0.0116456]
+          "centerLocal": [
+            0.105658,
+            -0.00283501,
+            -0.000233707
+          ],
+          "extentsLocal": [
+            0.0261533,
+            0.0594087,
+            0.0116456
+          ]
         },
         {
           "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15.glb#mesh/25",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/25",
           "visible": true,
           "castShadows": true,
           "layerMask": 1
@@ -347,7 +452,7 @@
         {
           "type": "MaterialComponent",
           "submeshIndex": 0,
-          "materialAssetPath": "Models/apache15.glb#material/0"
+          "materialAssetPath": "Materials/apache15_engine/apache15_04.mat"
         },
         {
           "type": "PrefabSourceComponent",
@@ -378,15 +483,36 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [1.16575, -2.05646, 5.92],
-          "localRotation": [0.707107, 0, 0, 0.707107],
-          "localScale": [1.23, 0.999736, 0.749909],
+          "localPosition": [
+            1.16575,
+            -2.05646,
+            5.92
+          ],
+          "localRotation": [
+            0.707107,
+            0,
+            0,
+            0.707107
+          ],
+          "localScale": [
+            1.23,
+            0.999736,
+            0.749909
+          ],
           "inheritParentScale": true
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [0, 0, 0],
-          "extentsLocal": [5, 0.5, 5]
+          "centerLocal": [
+            0,
+            0,
+            0
+          ],
+          "extentsLocal": [
+            5,
+            0.5,
+            5
+          ]
         },
         {
           "type": "MeshComponent",
@@ -434,9 +560,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-0.658841, 0.0437158, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
+          "localPosition": [
+            -0.658841,
+            0.0437158,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
           "inheritParentScale": true
         },
         {
@@ -445,12 +584,20 @@
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [1.27705, 0.40799, 0],
-          "extentsLocal": [0.100879, 0.0813792, 0.280979]
+          "centerLocal": [
+            1.27705,
+            0.40799,
+            0
+          ],
+          "extentsLocal": [
+            0.100879,
+            0.0813792,
+            0.280979
+          ]
         },
         {
           "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15.glb#mesh/5",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/5",
           "visible": true,
           "castShadows": true,
           "layerMask": 1
@@ -458,7 +605,7 @@
         {
           "type": "MaterialComponent",
           "submeshIndex": 0,
-          "materialAssetPath": "Models/apache15.glb#material/0"
+          "materialAssetPath": "Materials/apache15_engine/apache15_07.mat"
         },
         {
           "type": "PrefabSourceComponent",
@@ -511,9 +658,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-0.693852, 0.0198589, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
+          "localPosition": [
+            -0.693852,
+            0.0198589,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
           "inheritParentScale": true
         },
         {
@@ -522,12 +682,20 @@
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [0.711202, 0.440241, 0.112861],
-          "extentsLocal": [0.079594, 0.0526412, 0.0174481]
+          "centerLocal": [
+            0.711202,
+            0.440241,
+            0.112861
+          ],
+          "extentsLocal": [
+            0.079594,
+            0.0526412,
+            0.0174481
+          ]
         },
         {
           "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15.glb#mesh/6",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/6",
           "visible": true,
           "castShadows": true,
           "layerMask": 1
@@ -535,7 +703,7 @@
         {
           "type": "MaterialComponent",
           "submeshIndex": 0,
-          "materialAssetPath": "Models/apache15.glb#material/0"
+          "materialAssetPath": "Materials/apache15_engine/apache15_05.mat"
         },
         {
           "type": "PrefabSourceComponent",
@@ -566,9 +734,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-17.2677, 12.9, 8.74531],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [2.5, 2.5, 2.5],
+          "localPosition": [
+            -17.2677,
+            12.9,
+            8.74531
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            2.5,
+            2.5,
+            2.5
+          ],
           "inheritParentScale": true
         },
         {
@@ -642,9 +823,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-4.11895, 3.03, 11.847],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [2.75, 2.75, 2.75],
+          "localPosition": [
+            -4.11895,
+            3.03,
+            11.847
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            2.75,
+            2.75,
+            2.75
+          ],
           "inheritParentScale": true
         },
         {
@@ -676,9 +870,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-0.372596, 0.194308, 0.0365256],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
+          "localPosition": [
+            -0.372596,
+            0.194308,
+            0.0365256
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
           "inheritParentScale": true
         },
         {
@@ -687,12 +894,20 @@
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [0.103399, -0.00383283, -0.00171217],
-          "extentsLocal": [0.023389, 0.0541312, 0.0068448]
+          "centerLocal": [
+            0.103399,
+            -0.00383283,
+            -0.00171217
+          ],
+          "extentsLocal": [
+            0.023389,
+            0.0541312,
+            0.0068448
+          ]
         },
         {
           "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15.glb#mesh/26",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/26",
           "visible": true,
           "castShadows": true,
           "layerMask": 1
@@ -700,7 +915,7 @@
         {
           "type": "MaterialComponent",
           "submeshIndex": 0,
-          "materialAssetPath": "Models/apache15.glb#material/0"
+          "materialAssetPath": "Materials/apache15_engine/apache15_04.mat"
         },
         {
           "type": "PrefabSourceComponent",
@@ -731,15 +946,36 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-2.08, -0.335, -6.9822],
-          "localRotation": [0.5, 0.5, 0.5, 0.5],
-          "localScale": [5.25, 5.25, 5.25005],
+          "localPosition": [
+            -2.08,
+            -0.335,
+            -6.9822
+          ],
+          "localRotation": [
+            0.5,
+            0.5,
+            0.5,
+            0.5
+          ],
+          "localScale": [
+            5.25,
+            5.25,
+            5.25005
+          ],
           "inheritParentScale": true
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [0, 0, 0],
-          "extentsLocal": [1, 1, 1]
+          "centerLocal": [
+            0,
+            0,
+            0
+          ],
+          "extentsLocal": [
+            1,
+            1,
+            1
+          ]
         },
         {
           "type": "MeshComponent",
@@ -765,8 +1001,7 @@
         },
         {
           "type": "ScriptList",
-          "scripts": [
-          ]
+          "scripts": []
         }
       ]
     },
@@ -793,9 +1028,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-0.691415, 0.325197, -0.0081681],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
+          "localPosition": [
+            -0.691415,
+            0.325197,
+            -0.0081681
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
           "inheritParentScale": true
         },
         {
@@ -804,12 +1052,20 @@
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [-0.038226, -0.000819295, -0.0446258],
-          "extentsLocal": [0.00717781, 0.0279386, 0.017193]
+          "centerLocal": [
+            -0.038226,
+            -0.000819295,
+            -0.0446258
+          ],
+          "extentsLocal": [
+            0.00717781,
+            0.0279386,
+            0.017193
+          ]
         },
         {
           "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15.glb#mesh/9",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/9",
           "visible": true,
           "castShadows": true,
           "layerMask": 1
@@ -817,7 +1073,7 @@
         {
           "type": "MaterialComponent",
           "submeshIndex": 0,
-          "materialAssetPath": "Models/apache15.glb#material/0"
+          "materialAssetPath": "Materials/apache15_engine/apache15_08.mat"
         },
         {
           "type": "PrefabSourceComponent",
@@ -844,9 +1100,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-11.7849, 3.45905, 12.8113],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
+          "localPosition": [
+            -11.7849,
+            3.45905,
+            12.8113
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
           "inheritParentScale": true
         },
         {
@@ -878,9 +1147,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-0.639045, 0.0353173, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
+          "localPosition": [
+            -0.639045,
+            0.0353173,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
           "inheritParentScale": true
         },
         {
@@ -889,12 +1171,20 @@
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [0.523435, 0.163032, 0],
-          "extentsLocal": [0.170022, 0.200322, 0.215966]
+          "centerLocal": [
+            0.523435,
+            0.163032,
+            0
+          ],
+          "extentsLocal": [
+            0.170022,
+            0.200322,
+            0.215966
+          ]
         },
         {
           "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15.glb#mesh/29",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/29",
           "visible": true,
           "castShadows": true,
           "layerMask": 1
@@ -902,7 +1192,21 @@
         {
           "type": "MaterialComponent",
           "submeshIndex": 0,
-          "materialAssetPath": "Models/apache15.glb#material/0"
+          "materialAssetPath": "Materials/apache15_engine/apache15_02.mat",
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/apache15_engine/apache15_02.mat"
+            },
+            {
+              "submeshIndex": 1,
+              "materialAssetPath": "Materials/apache15_engine/apache15_03.mat"
+            },
+            {
+              "submeshIndex": 2,
+              "materialAssetPath": "Materials/apache15_engine/apache15_04.mat"
+            }
+          ]
         },
         {
           "type": "PrefabSourceComponent",
@@ -933,15 +1237,36 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [1.16575, -2.03636, -3.04],
-          "localRotation": [0.707107, 0, 0, 0.707107],
-          "localScale": [1.23, 0.999653, 0.753928],
+          "localPosition": [
+            1.16575,
+            -2.03636,
+            -3.04
+          ],
+          "localRotation": [
+            0.707107,
+            0,
+            0,
+            0.707107
+          ],
+          "localScale": [
+            1.23,
+            0.999653,
+            0.753928
+          ],
           "inheritParentScale": true
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [0, 0, 0],
-          "extentsLocal": [5, 0.5, 5]
+          "centerLocal": [
+            0,
+            0,
+            0
+          ],
+          "extentsLocal": [
+            5,
+            0.5,
+            5
+          ]
         },
         {
           "type": "MeshComponent",
@@ -989,9 +1314,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-0.639045, 0, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
+          "localPosition": [
+            -0.639045,
+            0,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
           "inheritParentScale": true
         },
         {
@@ -1000,12 +1338,20 @@
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [0.855195, 0.260831, 0],
-          "extentsLocal": [0.153404, 0.0367159, 0.492849]
+          "centerLocal": [
+            0.855195,
+            0.260831,
+            0
+          ],
+          "extentsLocal": [
+            0.153404,
+            0.0367159,
+            0.492849
+          ]
         },
         {
           "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15.glb#mesh/17",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/17",
           "visible": true,
           "castShadows": true,
           "layerMask": 1
@@ -1013,7 +1359,7 @@
         {
           "type": "MaterialComponent",
           "submeshIndex": 0,
-          "materialAssetPath": "Models/apache15.glb#material/0"
+          "materialAssetPath": "Materials/apache15_engine/apache15_02.mat"
         },
         {
           "type": "PrefabSourceComponent",
@@ -1044,9 +1390,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [0.238043, 0.659396, 0.00249738],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
+          "localPosition": [
+            0.238043,
+            0.659396,
+            0.00249738
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
           "inheritParentScale": true
         },
         {
@@ -1055,12 +1414,20 @@
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [-2.93739e-05, 0.0444058, 0],
-          "extentsLocal": [0.108991, 0.0608397, 0.109088]
+          "centerLocal": [
+            -2.93739e-05,
+            0.0444058,
+            0
+          ],
+          "extentsLocal": [
+            0.108991,
+            0.0608397,
+            0.109088
+          ]
         },
         {
           "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15.glb#mesh/19",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/19",
           "visible": true,
           "castShadows": true,
           "layerMask": 1
@@ -1068,7 +1435,7 @@
         {
           "type": "MaterialComponent",
           "submeshIndex": 0,
-          "materialAssetPath": "Models/apache15.glb#material/0"
+          "materialAssetPath": "Materials/apache15_engine/apache15_04.mat"
         },
         {
           "type": "PrefabSourceComponent",
@@ -1099,15 +1466,36 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [11.8215, -0.52906, -20.0573],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [2.77594, 2.77594, 2.77594],
+          "localPosition": [
+            11.8215,
+            -0.52906,
+            -20.0573
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            2.77594,
+            2.77594,
+            2.77594
+          ],
           "inheritParentScale": true
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [0, 0, 0],
-          "extentsLocal": [1, 1, 1]
+          "centerLocal": [
+            0,
+            0,
+            0
+          ],
+          "extentsLocal": [
+            1,
+            1,
+            1
+          ]
         },
         {
           "type": "MeshComponent",
@@ -1155,9 +1543,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-0.639045, 0.0353173, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
+          "localPosition": [
+            -0.639045,
+            0.0353173,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
           "inheritParentScale": true
         },
         {
@@ -1166,12 +1567,20 @@
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [-0.0286777, 0.361589, 0],
-          "extentsLocal": [0.0833546, 0.0297672, 0.0815452]
+          "centerLocal": [
+            -0.0286777,
+            0.361589,
+            0
+          ],
+          "extentsLocal": [
+            0.0833546,
+            0.0297672,
+            0.0815452
+          ]
         },
         {
           "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15.glb#mesh/7",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/7",
           "visible": true,
           "castShadows": true,
           "layerMask": 1
@@ -1179,7 +1588,7 @@
         {
           "type": "MaterialComponent",
           "submeshIndex": 0,
-          "materialAssetPath": "Models/apache15.glb#material/0"
+          "materialAssetPath": "Materials/apache15_engine/apache15_05.mat"
         },
         {
           "type": "PrefabSourceComponent",
@@ -1210,9 +1619,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [0.279771, 0.196398, -0.000821441],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [0.251259, 0.251259, 0.251259],
+          "localPosition": [
+            0.279771,
+            0.196398,
+            -0.000821441
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            0.251259,
+            0.251259,
+            0.251259
+          ],
           "inheritParentScale": true
         },
         {
@@ -1221,12 +1643,20 @@
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [-1.30362, 0.299555, 0],
-          "extentsLocal": [2.27499, 0.416451, 0.810463]
+          "centerLocal": [
+            -1.30362,
+            0.299555,
+            0
+          ],
+          "extentsLocal": [
+            2.27499,
+            0.416451,
+            0.810463
+          ]
         },
         {
           "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15.glb#mesh/31",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/31",
           "visible": true,
           "castShadows": true,
           "layerMask": 1
@@ -1234,7 +1664,7 @@
         {
           "type": "MaterialComponent",
           "submeshIndex": 0,
-          "materialAssetPath": "Models/apache15.glb#material/0"
+          "materialAssetPath": "Materials/apache15_engine/apache15_00.mat"
         },
         {
           "type": "PrefabSourceComponent",
@@ -1265,9 +1695,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-0.701061, 0.311718, -0.00688517],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
+          "localPosition": [
+            -0.701061,
+            0.311718,
+            -0.00688517
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
           "inheritParentScale": true
         },
         {
@@ -1276,12 +1719,20 @@
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [0.0148685, 0.0134797, 0],
-          "extentsLocal": [0.0686831, 0.0492485, 0.0895821]
+          "centerLocal": [
+            0.0148685,
+            0.0134797,
+            0
+          ],
+          "extentsLocal": [
+            0.0686831,
+            0.0492485,
+            0.0895821
+          ]
         },
         {
           "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15.glb#mesh/8",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/8",
           "visible": true,
           "castShadows": true,
           "layerMask": 1
@@ -1289,7 +1740,7 @@
         {
           "type": "MaterialComponent",
           "submeshIndex": 0,
-          "materialAssetPath": "Models/apache15.glb#material/0"
+          "materialAssetPath": "Materials/apache15_engine/apache15_05.mat"
         },
         {
           "type": "PrefabSourceComponent",
@@ -1320,9 +1771,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-0.639045, 0.0353173, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
+          "localPosition": [
+            -0.639045,
+            0.0353173,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
           "inheritParentScale": true
         },
         {
@@ -1331,12 +1795,20 @@
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [1.40977, 0.374709, 0],
-          "extentsLocal": [1.40728, 0.292716, 0.111889]
+          "centerLocal": [
+            1.40977,
+            0.374709,
+            0
+          ],
+          "extentsLocal": [
+            1.40728,
+            0.292716,
+            0.111889
+          ]
         },
         {
           "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15.glb#mesh/0",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/0",
           "visible": true,
           "castShadows": true,
           "layerMask": 1
@@ -1344,7 +1816,7 @@
         {
           "type": "MaterialComponent",
           "submeshIndex": 0,
-          "materialAssetPath": "Models/apache15.glb#material/0"
+          "materialAssetPath": "Materials/apache15_engine/apache15_00.mat"
         },
         {
           "type": "PrefabSourceComponent",
@@ -1375,9 +1847,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [0.244589, 0.659396, 0.0026143],
-          "localRotation": [-0, -0.760406, 0, -0.649448],
-          "localScale": [1.00003, 1, 1.00003],
+          "localPosition": [
+            0.244589,
+            0.659396,
+            0.0026143
+          ],
+          "localRotation": [
+            0,
+            -0.760406,
+            0,
+            -0.649448
+          ],
+          "localScale": [
+            1.00003,
+            1,
+            1.00003
+          ],
           "inheritParentScale": true
         },
         {
@@ -1386,12 +1871,20 @@
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [0, 0.125201, 0],
-          "extentsLocal": [1.2742, 0.0211114, 1.2811]
+          "centerLocal": [
+            0,
+            0.125201,
+            0
+          ],
+          "extentsLocal": [
+            1.2742,
+            0.0211114,
+            1.2811
+          ]
         },
         {
           "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15.glb#mesh/20",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/20",
           "visible": true,
           "castShadows": true,
           "layerMask": 1
@@ -1399,7 +1892,17 @@
         {
           "type": "MaterialComponent",
           "submeshIndex": 0,
-          "materialAssetPath": "Models/apache15.glb#material/0"
+          "materialAssetPath": "Materials/apache15_engine/apache15_04.mat",
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/apache15_engine/apache15_04.mat"
+            },
+            {
+              "submeshIndex": 1,
+              "materialAssetPath": "Materials/apache15_engine/apache15_06.mat"
+            }
+          ]
         },
         {
           "type": "PrefabSourceComponent",
@@ -1412,7 +1915,11 @@
               "class": "RotorSpin",
               "fields": {
                 "speedDegPerSecond": 1080,
-                "axis": [0, 1, 0]
+                "axis": [
+                  0,
+                  1,
+                  0
+                ]
               }
             }
           ]
@@ -1442,9 +1949,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-0.637866, 0.0473445, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
+          "localPosition": [
+            -0.637866,
+            0.0473445,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
           "inheritParentScale": true
         },
         {
@@ -1453,12 +1973,20 @@
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [0.86213, 0.423943, 0.1211],
-          "extentsLocal": [0.0274616, 0.0217025, 0.0547674]
+          "centerLocal": [
+            0.86213,
+            0.423943,
+            0.1211
+          ],
+          "extentsLocal": [
+            0.0274616,
+            0.0217025,
+            0.0547674
+          ]
         },
         {
           "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15.glb#mesh/4",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/4",
           "visible": true,
           "castShadows": true,
           "layerMask": 1
@@ -1466,7 +1994,7 @@
         {
           "type": "MaterialComponent",
           "submeshIndex": 0,
-          "materialAssetPath": "Models/apache15.glb#material/0"
+          "materialAssetPath": "Materials/apache15_engine/apache15_05.mat"
         },
         {
           "type": "PrefabSourceComponent",
@@ -1497,9 +2025,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [2.01318, 0.0633541, 0.010697],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
+          "localPosition": [
+            2.01318,
+            0.0633541,
+            0.010697
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
           "inheritParentScale": true
         },
         {
@@ -1508,12 +2049,20 @@
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [-0.0480742, 0.0412789, -0.00440847],
-          "extentsLocal": [0.104958, 0.107186, 0.0228472]
+          "centerLocal": [
+            -0.0480742,
+            0.0412789,
+            -0.00440847
+          ],
+          "extentsLocal": [
+            0.104958,
+            0.107186,
+            0.0228472
+          ]
         },
         {
           "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15.glb#mesh/14",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/14",
           "visible": true,
           "castShadows": true,
           "layerMask": 1
@@ -1521,7 +2070,17 @@
         {
           "type": "MaterialComponent",
           "submeshIndex": 0,
-          "materialAssetPath": "Models/apache15.glb#material/0"
+          "materialAssetPath": "Materials/apache15_engine/apache15_03.mat",
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/apache15_engine/apache15_03.mat"
+            },
+            {
+              "submeshIndex": 1,
+              "materialAssetPath": "Materials/apache15_engine/apache15_04.mat"
+            }
+          ]
         },
         {
           "type": "PrefabSourceComponent",
@@ -1552,15 +2111,36 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-4.52001, -2.05433, 1.23577],
-          "localRotation": [0.499928, -0.499923, 0.500111, 0.500039],
-          "localScale": [1.00009, 0.999838, 0.750028],
+          "localPosition": [
+            -4.52001,
+            -2.05433,
+            1.23577
+          ],
+          "localRotation": [
+            0.499928,
+            -0.499923,
+            0.500111,
+            0.500039
+          ],
+          "localScale": [
+            1.00009,
+            0.999838,
+            0.750028
+          ],
           "inheritParentScale": true
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [0, 0, 0],
-          "extentsLocal": [5, 0.5, 5]
+          "centerLocal": [
+            0,
+            0,
+            0
+          ],
+          "extentsLocal": [
+            5,
+            0.5,
+            5
+          ]
         },
         {
           "type": "MeshComponent",
@@ -1608,15 +2188,36 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-21.9703, 3.12464, -29.8641],
-          "localRotation": [0.707107, 0, 0, 0.707107],
-          "localScale": [5.24993, 5.24917, 5.24987],
+          "localPosition": [
+            -21.9703,
+            3.12464,
+            -29.8641
+          ],
+          "localRotation": [
+            0.707107,
+            0,
+            0,
+            0.707107
+          ],
+          "localScale": [
+            5.24993,
+            5.24917,
+            5.24987
+          ],
           "inheritParentScale": true
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [0, 0, 0],
-          "extentsLocal": [1, 1, 1]
+          "centerLocal": [
+            0,
+            0,
+            0
+          ],
+          "extentsLocal": [
+            1,
+            1,
+            1
+          ]
         },
         {
           "type": "MeshComponent",
@@ -1661,9 +2262,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [11.7465, 3.97, -6.1278],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
+          "localPosition": [
+            11.7465,
+            3.97,
+            -6.1278
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
           "inheritParentScale": true
         },
         {
@@ -1719,9 +2333,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-0.658841, 0.0437158, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
+          "localPosition": [
+            -0.658841,
+            0.0437158,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
           "inheritParentScale": true
         },
         {
@@ -1730,12 +2357,20 @@
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [1.01601, 0.421016, 0],
-          "extentsLocal": [0.17009, 0.0828436, 0.279399]
+          "centerLocal": [
+            1.01601,
+            0.421016,
+            0
+          ],
+          "extentsLocal": [
+            0.17009,
+            0.0828436,
+            0.279399
+          ]
         },
         {
           "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15.glb#mesh/2",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/2",
           "visible": true,
           "castShadows": true,
           "layerMask": 1
@@ -1743,7 +2378,7 @@
         {
           "type": "MaterialComponent",
           "submeshIndex": 0,
-          "materialAssetPath": "Models/apache15.glb#material/0"
+          "materialAssetPath": "Materials/apache15_engine/apache15_00.mat"
         },
         {
           "type": "PrefabSourceComponent",
@@ -1774,9 +2409,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-0.639045, 0.0353173, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
+          "localPosition": [
+            -0.639045,
+            0.0353173,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
           "inheritParentScale": true
         },
         {
@@ -1785,12 +2433,20 @@
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [2.6082, 0.197591, 0],
-          "extentsLocal": [0.126805, 0.0217089, 0.326954]
+          "centerLocal": [
+            2.6082,
+            0.197591,
+            0
+          ],
+          "extentsLocal": [
+            0.126805,
+            0.0217089,
+            0.326954
+          ]
         },
         {
           "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15.glb#mesh/3",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/3",
           "visible": true,
           "castShadows": true,
           "layerMask": 1
@@ -1798,7 +2454,7 @@
         {
           "type": "MaterialComponent",
           "submeshIndex": 0,
-          "materialAssetPath": "Models/apache15.glb#material/0"
+          "materialAssetPath": "Materials/apache15_engine/apache15_05.mat"
         },
         {
           "type": "PrefabSourceComponent",
@@ -1829,9 +2485,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [0, 0, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
+          "localPosition": [
+            0,
+            0,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
           "inheritParentScale": true
         },
         {
@@ -1840,12 +2509,20 @@
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [0.209224, 0.329777, 0],
-          "extentsLocal": [0.128364, 0.0386899, 0.475097]
+          "centerLocal": [
+            0.209224,
+            0.329777,
+            0
+          ],
+          "extentsLocal": [
+            0.128364,
+            0.0386899,
+            0.475097
+          ]
         },
         {
           "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15.glb#mesh/24",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/24",
           "visible": true,
           "castShadows": true,
           "layerMask": 1
@@ -1853,7 +2530,7 @@
         {
           "type": "MaterialComponent",
           "submeshIndex": 0,
-          "materialAssetPath": "Models/apache15.glb#material/0"
+          "materialAssetPath": "Materials/apache15_engine/apache15_05.mat"
         },
         {
           "type": "PrefabSourceComponent",
@@ -1884,9 +2561,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [0, 0, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
+          "localPosition": [
+            0,
+            0,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
           "inheritParentScale": true
         },
         {
@@ -1895,12 +2585,20 @@
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [0.202178, 0.243435, 0],
-          "extentsLocal": [0.139188, 0.0471222, 0.390632]
+          "centerLocal": [
+            0.202178,
+            0.243435,
+            0
+          ],
+          "extentsLocal": [
+            0.139188,
+            0.0471222,
+            0.390632
+          ]
         },
         {
           "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15.glb#mesh/18",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/18",
           "visible": true,
           "castShadows": true,
           "layerMask": 1
@@ -1908,7 +2606,7 @@
         {
           "type": "MaterialComponent",
           "submeshIndex": 0,
-          "materialAssetPath": "Models/apache15.glb#material/0"
+          "materialAssetPath": "Materials/apache15_engine/apache15_02.mat"
         },
         {
           "type": "PrefabSourceComponent",
@@ -1939,9 +2637,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-0.312154, 0.24424, 0.00135389],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
+          "localPosition": [
+            -0.312154,
+            0.24424,
+            0.00135389
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
           "inheritParentScale": true
         },
         {
@@ -1950,12 +2661,20 @@
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [-0.0124553, -0.0670709, 0.000114616],
-          "extentsLocal": [0.0847653, 0.0795834, 0.0726022]
+          "centerLocal": [
+            -0.0124553,
+            -0.0670709,
+            0.000114616
+          ],
+          "extentsLocal": [
+            0.0847653,
+            0.0795834,
+            0.0726022
+          ]
         },
         {
           "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15.glb#mesh/16",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/16",
           "visible": true,
           "castShadows": true,
           "layerMask": 1
@@ -1963,7 +2682,7 @@
         {
           "type": "MaterialComponent",
           "submeshIndex": 0,
-          "materialAssetPath": "Models/apache15.glb#material/0"
+          "materialAssetPath": "Materials/apache15_engine/apache15_04.mat"
         },
         {
           "type": "PrefabSourceComponent",
@@ -1990,9 +2709,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [12.7293, 0.51, 9.9528],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [0.999956, 1, 0.999956],
+          "localPosition": [
+            12.7293,
+            0.51,
+            9.9528
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            0.999956,
+            1,
+            0.999956
+          ],
           "inheritParentScale": true
         },
         {
@@ -2044,9 +2776,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [0, -2, 4],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [3, 1, 3],
+          "localPosition": [
+            0,
+            -2,
+            4
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            3,
+            1,
+            3
+          ],
           "inheritParentScale": true
         },
         {
@@ -2103,9 +2848,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-0.639045, 0.0167756, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
+          "localPosition": [
+            -0.639045,
+            0.0167756,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
           "inheritParentScale": true
         },
         {
@@ -2114,12 +2872,20 @@
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [0.423112, 0.381832, 0],
-          "extentsLocal": [0.0229502, 0.0229502, 0.154433]
+          "centerLocal": [
+            0.423112,
+            0.381832,
+            0
+          ],
+          "extentsLocal": [
+            0.0229502,
+            0.0229502,
+            0.154433
+          ]
         },
         {
           "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15.glb#mesh/13",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/13",
           "visible": true,
           "castShadows": true,
           "layerMask": 1
@@ -2127,7 +2893,7 @@
         {
           "type": "MaterialComponent",
           "submeshIndex": 0,
-          "materialAssetPath": "Models/apache15.glb#material/0"
+          "materialAssetPath": "Materials/apache15_engine/apache15_04.mat"
         },
         {
           "type": "PrefabSourceComponent",
@@ -2158,15 +2924,36 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-1.27, 6.64, 12.3212],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
+          "localPosition": [
+            -1.27,
+            6.64,
+            12.3212
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
           "inheritParentScale": true
         },
         {
           "type": "ReflectionProbeComponent",
-          "extents": [27.031, 9.3075, 9.93024],
-          "boxOffset": [1.4381, 1.9825, 0.0240536],
+          "extents": [
+            27.031,
+            9.3075,
+            9.93024
+          ],
+          "boxOffset": [
+            1.4381,
+            1.9825,
+            0.0240536
+          ],
           "intensity": 2,
           "blendDistance": 2.51,
           "priority": 1,
@@ -2202,9 +2989,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [1.89815, 0.543747, 0.104413],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
+          "localPosition": [
+            1.89815,
+            0.543747,
+            0.104413
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
           "inheritParentScale": true
         },
         {
@@ -2213,12 +3013,20 @@
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [0, -9.31323e-10, -0.0149847],
-          "extentsLocal": [0.0143477, 0.0143477, 0.0348451]
+          "centerLocal": [
+            0,
+            -9.31323e-10,
+            -0.0149847
+          ],
+          "extentsLocal": [
+            0.0143477,
+            0.0143477,
+            0.0348451
+          ]
         },
         {
           "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15.glb#mesh/30",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/30",
           "visible": true,
           "castShadows": true,
           "layerMask": 1
@@ -2226,7 +3034,7 @@
         {
           "type": "MaterialComponent",
           "submeshIndex": 0,
-          "materialAssetPath": "Models/apache15.glb#material/0"
+          "materialAssetPath": "Materials/apache15_engine/apache15_04.mat"
         },
         {
           "type": "PrefabSourceComponent",
@@ -2257,9 +3065,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [0.238043, 0.659396, 0.00249738],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
+          "localPosition": [
+            0.238043,
+            0.659396,
+            0.00249738
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
           "inheritParentScale": true
         },
         {
@@ -2268,12 +3089,20 @@
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [0, 0.0706366, -1.86265e-09],
-          "extentsLocal": [0.060919, 0.163598, 0.060919]
+          "centerLocal": [
+            0,
+            0.0706366,
+            -1.86265e-09
+          ],
+          "extentsLocal": [
+            0.060919,
+            0.163598,
+            0.060919
+          ]
         },
         {
           "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15.glb#mesh/21",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/21",
           "visible": true,
           "castShadows": true,
           "layerMask": 1
@@ -2281,7 +3110,7 @@
         {
           "type": "MaterialComponent",
           "submeshIndex": 0,
-          "materialAssetPath": "Models/apache15.glb#material/0"
+          "materialAssetPath": "Materials/apache15_engine/apache15_04.mat"
         },
         {
           "type": "PrefabSourceComponent",
@@ -2312,9 +3141,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [0.24219, 0.790893, 0.000451443],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
+          "localPosition": [
+            0.24219,
+            0.790893,
+            0.000451443
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
           "inheritParentScale": true
         },
         {
@@ -2323,12 +3165,20 @@
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [0, 0.00532938, 0],
-          "extentsLocal": [0.0614769, 0.0257562, 0.0612237]
+          "centerLocal": [
+            0,
+            0.00532938,
+            0
+          ],
+          "extentsLocal": [
+            0.0614769,
+            0.0257562,
+            0.0612237
+          ]
         },
         {
           "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15.glb#mesh/22",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/22",
           "visible": true,
           "castShadows": true,
           "layerMask": 1
@@ -2336,7 +3186,7 @@
         {
           "type": "MaterialComponent",
           "submeshIndex": 0,
-          "materialAssetPath": "Models/apache15.glb#material/0"
+          "materialAssetPath": "Materials/apache15_engine/apache15_04.mat"
         },
         {
           "type": "PrefabSourceComponent",
@@ -2367,15 +3217,36 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [30.4349, -2.47976, -0.9513],
-          "localRotation": [0, 0.725374, 0, 0.688355],
-          "localScale": [1.6875, 1.6875, 1.6875],
+          "localPosition": [
+            30.4349,
+            -2.47976,
+            -0.9513
+          ],
+          "localRotation": [
+            0,
+            0.725374,
+            0,
+            0.688355
+          ],
+          "localScale": [
+            1.6875,
+            1.6875,
+            1.6875
+          ],
           "inheritParentScale": true
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [0, 0.1827, 0.417559],
-          "extentsLocal": [3.00486, 1.72006, 5.96111]
+          "centerLocal": [
+            0,
+            0.1827,
+            0.417559
+          ],
+          "extentsLocal": [
+            3.00486,
+            1.72006,
+            5.96111
+          ]
         },
         {
           "type": "MeshComponent",
@@ -2424,15 +3295,36 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [0, -0.81, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [15.1182, 2.39, 15.1182],
+          "localPosition": [
+            0,
+            -0.81,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            15.1182,
+            2.39,
+            15.1182
+          ],
           "inheritParentScale": true
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [0, 0, 0],
-          "extentsLocal": [5, 0.5, 5]
+          "centerLocal": [
+            0,
+            0,
+            0
+          ],
+          "extentsLocal": [
+            5,
+            0.5,
+            5
+          ]
         },
         {
           "type": "ColliderComponent",
@@ -2440,9 +3332,22 @@
           "shapes": [
             {
               "shape": 0,
-              "centerOffset": [0, 0, 0],
-              "orientation": [0, 0, 0, 1],
-              "halfExtents": [5, 0.5, 5]
+              "centerOffset": [
+                0,
+                0,
+                0
+              ],
+              "orientation": [
+                0,
+                0,
+                0,
+                1
+              ],
+              "halfExtents": [
+                5,
+                0.5,
+                5
+              ]
             }
           ]
         },
@@ -2492,9 +3397,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [0, 0, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
+          "localPosition": [
+            0,
+            0,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
           "inheritParentScale": true
         },
         {
@@ -2503,12 +3421,20 @@
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [0.209224, 0.329777, 0],
-          "extentsLocal": [0.128364, 0.0386899, 0.341864]
+          "centerLocal": [
+            0.209224,
+            0.329777,
+            0
+          ],
+          "extentsLocal": [
+            0.128364,
+            0.0386899,
+            0.341864
+          ]
         },
         {
           "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15.glb#mesh/11",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/11",
           "visible": true,
           "castShadows": true,
           "layerMask": 1
@@ -2516,7 +3442,7 @@
         {
           "type": "MaterialComponent",
           "submeshIndex": 0,
-          "materialAssetPath": "Models/apache15.glb#material/0"
+          "materialAssetPath": "Materials/apache15_engine/apache15_05.mat"
         },
         {
           "type": "PrefabSourceComponent",
@@ -2543,9 +3469,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [0, 52.15, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [20, 20, 20],
+          "localPosition": [
+            0,
+            52.15,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            20,
+            20,
+            20
+          ],
           "inheritParentScale": true
         },
         {
@@ -2558,8 +3497,17 @@
           "shapes": [
             {
               "shape": 2,
-              "centerOffset": [0.75, 0.33, 0],
-              "orientation": [0, 0, 0, 1],
+              "centerOffset": [
+                0.75,
+                0.33,
+                0
+              ],
+              "orientation": [
+                0,
+                0,
+                0,
+                1
+              ],
               "radius": 0.36,
               "height": 3.052,
               "axis": 0
@@ -2588,7 +3536,11 @@
                 "climbSpeed": 30,
                 "turnSpeedDegPerSecond": 120,
                 "maxTiltDeg": 15,
-                "noseAxis": [-1, 0, 0]
+                "noseAxis": [
+                  -1,
+                  0,
+                  0
+                ]
               }
             }
           ]
@@ -2632,9 +3584,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-0.329824, 0.149394, 4.63636e-05],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
+          "localPosition": [
+            -0.329824,
+            0.149394,
+            4.63636e-05
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
           "inheritParentScale": true
         },
         {
@@ -2643,12 +3608,20 @@
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [-0.0433584, 0.00271455, 0.00156495],
-          "extentsLocal": [0.158644, 0.0352513, 0.0173506]
+          "centerLocal": [
+            -0.0433584,
+            0.00271455,
+            0.00156495
+          ],
+          "extentsLocal": [
+            0.158644,
+            0.0352513,
+            0.0173506
+          ]
         },
         {
           "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15.glb#mesh/27",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/27",
           "visible": true,
           "castShadows": true,
           "layerMask": 1
@@ -2656,7 +3629,7 @@
         {
           "type": "MaterialComponent",
           "submeshIndex": 0,
-          "materialAssetPath": "Models/apache15.glb#material/0"
+          "materialAssetPath": "Materials/apache15_engine/apache15_04.mat"
         },
         {
           "type": "PrefabSourceComponent",
@@ -2687,9 +3660,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-0.745118, 0.315633, 0.035322],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
+          "localPosition": [
+            -0.745118,
+            0.315633,
+            0.035322
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
           "inheritParentScale": true
         },
         {
@@ -2698,12 +3684,20 @@
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [0.0138094, 0.00670099, 0.00437537],
-          "extentsLocal": [0.0074284, 0.0235115, 0.0113832]
+          "centerLocal": [
+            0.0138094,
+            0.00670099,
+            0.00437537
+          ],
+          "extentsLocal": [
+            0.0074284,
+            0.0235115,
+            0.0113832
+          ]
         },
         {
           "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15.glb#mesh/10",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/10",
           "visible": true,
           "castShadows": true,
           "layerMask": 1
@@ -2711,7 +3705,7 @@
         {
           "type": "MaterialComponent",
           "submeshIndex": 0,
-          "materialAssetPath": "Models/apache15.glb#material/0"
+          "materialAssetPath": "Materials/apache15_engine/apache15_08.mat"
         },
         {
           "type": "PrefabSourceComponent",
@@ -2742,9 +3736,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-0.312154, 0.24424, 0.00135389],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
+          "localPosition": [
+            -0.312154,
+            0.24424,
+            0.00135389
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
           "inheritParentScale": true
         },
         {
@@ -2753,12 +3760,20 @@
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [-0.00775099, -0.0950458, -0.0326047],
-          "extentsLocal": [0.0051852, 0.00513313, 0.0314413]
+          "centerLocal": [
+            -0.00775099,
+            -0.0950458,
+            -0.0326047
+          ],
+          "extentsLocal": [
+            0.0051852,
+            0.00513313,
+            0.0314413
+          ]
         },
         {
           "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15.glb#mesh/28",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/28",
           "visible": true,
           "castShadows": true,
           "layerMask": 1
@@ -2766,7 +3781,7 @@
         {
           "type": "MaterialComponent",
           "submeshIndex": 0,
-          "materialAssetPath": "Models/apache15.glb#material/0"
+          "materialAssetPath": "Materials/apache15_engine/apache15_04.mat"
         },
         {
           "type": "PrefabSourceComponent",
@@ -2797,9 +3812,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [1.95719, 0.544087, -0.0130823],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
+          "localPosition": [
+            1.95719,
+            0.544087,
+            -0.0130823
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
           "inheritParentScale": true
         },
         {
@@ -2808,12 +3836,20 @@
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [-0.00862725, 0.000579542, 0.0401655],
-          "extentsLocal": [0.103854, 0.0499066, 0.0474899]
+          "centerLocal": [
+            -0.00862725,
+            0.000579542,
+            0.0401655
+          ],
+          "extentsLocal": [
+            0.103854,
+            0.0499066,
+            0.0474899
+          ]
         },
         {
           "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15.glb#mesh/15",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/15",
           "visible": true,
           "castShadows": true,
           "layerMask": 1
@@ -2821,7 +3857,7 @@
         {
           "type": "MaterialComponent",
           "submeshIndex": 0,
-          "materialAssetPath": "Models/apache15.glb#material/0"
+          "materialAssetPath": "Materials/apache15_engine/apache15_05.mat"
         },
         {
           "type": "PrefabSourceComponent",
@@ -2852,9 +3888,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [1.89815, 0.543747, 0.104413],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
+          "localPosition": [
+            1.89815,
+            0.543747,
+            0.104413
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
           "inheritParentScale": true
         },
         {
@@ -2863,12 +3912,20 @@
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [0, -0.00105864, -0.0140717],
-          "extentsLocal": [0.207613, 0.0194811, 0.0354802]
+          "centerLocal": [
+            0,
+            -0.00105864,
+            -0.0140717
+          ],
+          "extentsLocal": [
+            0.207613,
+            0.0194811,
+            0.0354802
+          ]
         },
         {
           "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15.glb#mesh/23",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/23",
           "visible": true,
           "castShadows": true,
           "layerMask": 1
@@ -2876,7 +3933,7 @@
         {
           "type": "MaterialComponent",
           "submeshIndex": 0,
-          "materialAssetPath": "Models/apache15.glb#material/0"
+          "materialAssetPath": "Materials/apache15_engine/apache15_06.mat"
         },
         {
           "type": "PrefabSourceComponent",
@@ -2889,7 +3946,11 @@
               "class": "RotorSpin",
               "fields": {
                 "speedDegPerSecond": 1080,
-                "axis": [0, 0, 1]
+                "axis": [
+                  0,
+                  0,
+                  1
+                ]
               }
             }
           ]
@@ -2919,9 +3980,22 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-0.639045, 0.0353173, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
+          "localPosition": [
+            -0.639045,
+            0.0353173,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
           "inheritParentScale": true
         },
         {
@@ -2930,12 +4004,20 @@
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [0.900696, 0.317963, 0],
-          "extentsLocal": [0.109195, 0.0436775, 0.50429]
+          "centerLocal": [
+            0.900696,
+            0.317963,
+            0
+          ],
+          "extentsLocal": [
+            0.109195,
+            0.0436775,
+            0.50429
+          ]
         },
         {
           "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15.glb#mesh/1",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/1",
           "visible": true,
           "castShadows": true,
           "layerMask": 1
@@ -2943,7 +4025,7 @@
         {
           "type": "MaterialComponent",
           "submeshIndex": 0,
-          "materialAssetPath": "Models/apache15.glb#material/0"
+          "materialAssetPath": "Materials/apache15_engine/apache15_05.mat"
         },
         {
           "type": "PrefabSourceComponent",

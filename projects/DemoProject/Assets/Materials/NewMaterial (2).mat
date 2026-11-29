@@ -1,0 +1,28 @@
+template pbr-lit
+doubleSided false
+castShadows true
+instanced false
+transparent false
+alphaMode opaque
+alphaCutoff 0.5
+baseColorFactor 1 1 1 1
+emissiveFactor 0 0 0
+metallicFactor 0
+roughnessFactor 0.649999976
+specularFactor 0.5
+normalScale 2.3499999
+occlusionStrength 1
+emissiveStrength 1
+uvScale 1 1
+uvOffset 0 0
+uvProjection mesh
+boxTileSize 1
+baseColorTexture 
+metallicRoughnessTexture 
+normalTexture 
+occlusionTexture 
+emissiveTexture 
+graphOutputs 1 0 2 0 0 3 0 0 0 1 0 0 0
+graphNode 1 0 0 0 1 1 1 -240 80 "Textures/apache15_military/apache15_service_basecolor.png" 0 1 1 0 0 0 0 0 0 0
+graphNode 2 0 0 0 1 1 1 -360 240 "Textures/apache15_military/apache15_service_normal.png" 0 1 1 0 0 0 0 0 0 0
+graphNode 3 0 0 0 1 1 1 -160 360 "Textures/apache15_military/apache15_service_roughness.png" 0 1 1 0 0 0 0 0 0 0
