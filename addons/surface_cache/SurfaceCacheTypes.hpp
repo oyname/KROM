@@ -81,9 +81,10 @@ struct SurfaceCacheSettings
     // that reads the cache where it hits, instead of reading the cache at the
     // visible point. Off: the resolve of package 4 (for comparison).
     bool     finalGather = true;
-    uint32_t gatherMaxHistory = 48u;    // frames a pixel averages over (at most 63). Lumen takes 10
-                                        // (MaxFramesAccumulated) because TSR averages again afterwards;
-                                        // the engine has no TAA/TSR, so the history here is longer.
+    uint32_t gatherMaxHistory = 20u;    // frames a pixel averages over (at most 63). Lumen takes 10
+                                        // (Temporal.MaxFramesAccumulated) because TSR averages again
+                                        // afterwards; without TSR 10 flickered in Room 2 and 48 followed
+                                        // a change of the light for 70 frames. Editor: "GI: history (frames)".
     float    exposureEv = 0.0f;         // exposure of the image (HDR colour *= 2^EV) for the bound per ray
 };
 

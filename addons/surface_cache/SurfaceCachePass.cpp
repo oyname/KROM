@@ -1579,8 +1579,12 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
                 cmd.SetShaderResource(TexSlots::PassSRV0, depth, ShaderStageMask::Compute);
                 cmd.SetUnorderedAccess(0u, view.probeAdaptive, ShaderStageMask::Compute);
                 cmd.SetUnorderedAccess(1u, view.probeTileLists, ShaderStageMask::Compute);
-                for (const uint32_t spacing : { 0u, 8u, 4u })
+                // Lumen places from half the probe spacing down to 4 pixels
+                // (AdaptiveProbeMinDownsampleFactor 4).
+                for (const uint32_t spacing : { 0u, kProbeSpacing / 2u, kProbeSpacing / 4u })
                 {
+                    if (spacing != 0u && spacing < 4u)
+                        continue;
                     SurfaceCacheConstants pc = c;
                     pc.gatherPad[0] = static_cast<float>(spacing);
                     const BufferHandle placeCb = NextConstants(device, *res, &pc, sizeof(pc));
@@ -1631,7 +1635,7 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
                 cmd.TransitionResource(view.probeRayInfo, ResourceState::UnorderedAccess, ResourceState::ShaderRead);
             }
             drawPass(view.probeTraces, probesX * kProbeRaysSide, probesY * kProbeRaysSide, raysPipeline,
-                     TextureHandle::Invalid(), TextureHandle::Invalid(), true, false, view.probeRayInfo, kRayInfoRaysSlot);
+                     TextureHandle::Invalid(), TextureHandle::Invalid(), true, true, view.probeRayInfo, kRayInfoRaysSlot);
             drawPass(view.probeRays, probesX * kProbeRaysSide, probesY * kProbeRaysSide, compositePipeline,
                      probeTracesTex, TextureHandle::Invalid(), false, false, view.probeRayInfo, kRayInfoCompositeSlot);
             // The filter per direction, ping-pong between the two ray targets.
@@ -1643,7 +1647,7 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
                 inB = !inB;
             }
             drawPass(view.probes, probesX * kProbeShSide, probesY * kProbeShSide, integratePipeline, inB ? probeRaysBTex : probeRaysTex,
-                     TextureHandle::Invalid(), false, false);
+                     probeTracesTex, false, false);
             drawPass(view.temporal, w, h, temporalPipeline, probesTex, lastTex, false, true);
             drawPass(view.history[next], w, h, filterPipeline, temporalTex, TextureHandle::Invalid(), false, false);
 

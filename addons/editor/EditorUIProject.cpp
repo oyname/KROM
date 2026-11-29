@@ -2697,6 +2697,13 @@ static void DrawEditorViewportSettings(EditorFrameContext& ctx)
                 value_ui::Checkbox(LocalizedLabel("surface_cache.final_gather").c_str(), &ctx.state.surfaceCacheFinalGather);
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("%s", Translate("surface_cache.final_gather_tip"));
+                if (ctx.state.surfaceCacheFinalGather)
+                {
+                    value_ui::SliderInt(LocalizedLabel("surface_cache.gather_history").c_str(),
+                                        &ctx.state.surfaceCacheGatherHistory, 4, 63, "%d", ImGuiSliderFlags_AlwaysClamp);
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("%s", Translate("surface_cache.gather_history_tip"));
+                }
             }
             const char* giViews[] = { Translate("surface_cache.view_none"), Translate("surface_cache.view_normal"),
                                       Translate("surface_cache.view_distance"), Translate("surface_cache.view_instance"),

@@ -1771,3 +1771,52 @@ dunkel, ohne Zutun des Nutzers.
 
 **Release-Test Phase C (2026-11-28):** car mit geöffneter Garage, Sonne fällt durch zwei
 Öffnungen: „sieht sehr realistisch aus“.
+
+### Träge Lichtreaktion (2026-11-28, uncommittet)
+
+Messung (car, Kamera vor der Garage, `light_step_gi`: Lichter × 3, Anteil des Sprungs nach n
+Frames; Debug, Vulkan):
+
+| | 8 | 16 | 32 | 64 | ≥ 90 % ab Frame |
+|---|---|---|---|---|---|
+| Verlauf 48, Treffer liest Langzeit-Mittel | 12 % | 28 % | 56 % | 87 % | 69 |
+| Verlauf 48, Treffer liest Kurzzeitwert | 12 % | 28 % | 56 % | 87 % | 69 |
+| Verlauf 10, Treffer liest Kurzzeitwert | 34 % | 63 % | 86 % | 98 % | 39 |
+
+Die Trägheit lag fast ganz am Verlauf im Bild. Änderungen, alle nach Lumen:
+
+- **Verlauf 10 Frames** (`Temporal.MaxFramesAccumulated` 10). Mit Phase A–C ist das Einzelbild
+  ruhig genug: Room 2 Play GI-Flimmern p90 0,36 → 0,70 (p99 unverändert), in den Einzelbildern
+  kein sichtbarer Unterschied.
+- **Treffer liest den Kurzzeitwert des Caches** (`SC_ACCUM_BOUNCE`, 2 Frames) statt des
+  Langzeit-Mittels – wie Lumens Screen Probes die Radiosity des Surface Cache (4 Frames) lesen.
+- **Fast Update**: Strahlen, deren Treffer auf einem Mover liegt (Verschiebung je Frame / Tiefe
+  > 0,005, `IsTraceMoving`), werden markiert; je Probe der Anteil (Alpha des 2. SH-Texels, wie
+  `ScreenProbeCalculateMovingCS`); der Pixel kürzt seinen Verlauf auf (1 − fast) · 10 mit
+  fast = sat(min((sat(anteil/0,1) − 0,2)/0,8, 0,9)). Ohne Lumens Fast-Update-Verlauf.
+- Der Rest der Verzögerung (90 % erst nach 39 statt ~20 Frames) liegt im Cache selbst
+  (Direktlicht 4 Frames, Bounces 2 Frames, Strahlbudget je Zelle).
+- Prüfung: `krom_tests --gi` 24/24, Kontrollläufe ohne Fehler.
+
+**Release-Test Verlauf 10:** schneller, aber in Room 2 wieder leichtes Flackern (ohne TSR).
+**Entscheidung:** Standard 20 Frames, im Editor einstellbar („GI: Verlauf (Bilder)“, 4–63,
+gespeichert in `editor.settings` → `surfaceCacheGI.gatherHistory`). Bewusste Abweichung von
+Lumens 10, solange die Engine kein TSR hat. car-Lichtsprung: 90 % nach 51 Frames
+(48: 69, 10: 39).
+
+### Rücknahme Kurzzeitwert + Qualitätsstufe (2026-11-29, uncommittet)
+
+- Treffer liest wieder das Langzeit-Mittel: der Kurzzeitwert brachte keine schnellere Reaktion
+  (car-Lichtsprung identisch), nur mehr Unruhe.
+- Neue Einstellung „GI: Qualität“ (Editor, `editor.settings` → `gatherQuality`): Standard =
+  Probe je 16 px, Hoch = je 8 px (4 × Strahlen) – Lumens `DownsampleFactor`, ab Final Gather
+  Quality 6 halbiert. Lumens zweite Stufe (16 × 16 Richtungen je Probe ab Quality 4) nicht
+  umgesetzt (Strahlerzeugung ist auf 64 Strahlen je Gruppe gebaut). Bench: `KROM_GI_GATHER_QUALITY`.
+- Messung Room 2 (Debug, Vulkan, GTX 1660): Gather 3,9 ms (Standard) gegen 10,6 ms (Hoch).
+  Play-Flimmern GI p90 0,48 → 0,41, mean 0,88 → 0,86; in den Einzelbildern kein sichtbarer
+  Unterschied. Das Restflimmern in Room 2 hängt also kaum an der Strahlzahl; der Unreal-Weg für
+  das letzte Stück ist TSR/TAA.
+
+**Release-Test Qualitätsstufe:** „0 Unterschied“ → wieder entfernt (Probe-Abstand fest 16 px).
+Bleibt: Verlauf-Regler „GI: Verlauf (Bilder)“, Standard 20; Treffer liest das Langzeit-Mittel;
+Fast Update. Das letzte Stück Ruhe in Room 2 braucht TSR/TAA.

@@ -432,6 +432,11 @@ void ScUpsampleWeights(int2 pixel, float3 P, float3 n, float viewDepth, out int2
 // Hit distance of a ray without a hit (fits RGBA16F).
 static const float SC_PROBE_NO_HIT = 30000.0f;
 
+// A ray whose hit moved this frame (Lumen: IsTraceMoving) is stored with the
+// alpha -(SC_PROBE_MOVING_ALPHA + hit distance); -1 and -2 stay sky and below
+// the plane.
+static const float SC_PROBE_MOVING_ALPHA = 10.0f;
+
 // Structured importance sampling (Lumen, LumenScreenProbeImportanceSampling.usf):
 // a direction of the 8 x 8 map is traced at level 1 (one ray) or split into
 // 4 rays at level 0 (the 16 x 16 map). r.Lumen.ScreenProbeGather.
@@ -465,7 +470,9 @@ SC_DEFINE_FIND(ScFindGather, gGatherKeys)
 
 // Radiance a ray sees at its hit: emission and what the surface reflects of the
 // light its cell holds (the stored direct light and the long mean of the
-// indirect light). A surface the cache does not know (or a cell without rays
+// indirect light). The short-term value (SC_ACCUM_BOUNCE, 2 frames) was tried:
+// the image followed a change of the light exactly as fast (the history of the
+// image sets the pace), only less calm. A surface the cache does not know (or a cell without rays
 // of its own yet) reflects no indirect light, like in the cache itself: dark
 // rather than sky in an enclosed room. Like Lumen's screen probes, which only
 // read the surface cache (its direct lighting is computed per card for all
@@ -516,6 +523,24 @@ uint ScProbeSeed(int2 probe)
 // ─── One ray per texel, SC_PROBE_RAYS per probe ────────────────────────────
 
 KROM_BUFFER_SRV(StructuredBuffer<uint>, gGatherRayInfo, 9);   // SC_GATHER_GENERATE
+KROM_BUFFER_SRV(StructuredBuffer<float4>, gGatherRayMovers, 11);   // the dirty boxes, as in SC_GATHER_TEMPORAL
+
+// Lumen's IsTraceMoving (without accurate velocities): the hit moves if its
+// speed relative to the probe's, over the probe's depth (at least 1 m), is above
+// r.Lumen.ScreenProbeGather.Temporal.RelativeSpeedDifferenceToConsiderLightingMoving
+// (0.005). The hit's speed: the shift per frame of the mover whose bounds hold it.
+bool ScGatherHitMoving(float3 hp, float viewDepth)
+{
+    [loop] for (uint i = 0u; i < scDirtyBoxCount; ++i)
+    {
+        const float4 lo = gGatherRayMovers[i * 3u + 0u];
+        const float4 hi = gGatherRayMovers[i * 3u + 1u];
+        if (hi.w > 0.5f && all(hp >= lo.xyz) && all(hp <= hi.xyz) &&
+            lo.w / max(viewDepth, 1.0f) > 0.005f)
+            return true;
+    }
+    return false;
+}
 
 float4 main(float4 pos : SV_POSITION) : SV_Target
 {
@@ -560,6 +585,8 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
     {
         radiance = ScGatherHitRadiance(o, dir, hit, seed, stats);
         hitDistance = clamp(hit.t, 1e-3f, SC_PROBE_NO_HIT);
+        if (ScGatherHitMoving(o + dir * hit.t, viewDepth))
+            hitDistance = -(SC_PROBE_MOVING_ALPHA + hitDistance);
     }
     else
     {
@@ -827,10 +854,10 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
         // Lumen: SampleWeight = (gather resolution / ray map resolution)^2.
         const float w = level == 0u ? 0.25f : 1.0f;
         weight += w;
-        if (r.a < 0.0f)
+        if (r.a < 0.0f && r.a > -SC_PROBE_MOVING_ALPHA)
             continue;   // that part of the direction lies below the plane
         sum += r.rgb * w;
-        hitDistance = min(hitDistance, r.a);
+        hitDistance = min(hitDistance, r.a >= 0.0f ? r.a : -r.a - SC_PROBE_MOVING_ALPHA);
     }
     if (weight <= 0.0f)
         return float4(0.0f, 0.0f, 0.0f, -2.0f);
@@ -906,7 +933,8 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
 
 // ─── Per probe: the SH3 of its filtered radiance ───────────────────────────
 
-Texture2D<float4> tGatherRays : register(t9);
+Texture2D<float4> tGatherRays   : register(t9);
+Texture2D<float4> tGatherTraces : register(t10);   // the probe's rays this frame (moving: SC_PROBE_MOVING_ALPHA)
 
 float4 main(float4 pos : SV_POSITION) : SV_Target
 {
@@ -937,7 +965,25 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
     }
     const float3 P = ScGatherWorldPosition(pixel, depth);
     const float3 n = ScGatherNormal(pixel, P);
-    return float4(sum * (4.0f * SC_PI / (float)SC_PROBE_RAYS), ScProbeEncode(ScGatherViewDepth(P), n));
+    float alpha = ScProbeEncode(ScGatherViewDepth(P), n);
+    if (k == 1u)
+    {
+        // Alpha of the second texel: the share of the probe's rays whose hit moved
+        // (Lumen: ScreenProbeCalculateMovingCS). The others keep depth and normal.
+        float moving = 0.0f;
+        float traced = 0.0f;
+        [loop] for (uint j = 0u; j < SC_PROBE_RAYS; ++j)
+        {
+            const float a = tGatherTraces.Load(int3(probe * SC_PROBE_RAYS_SIDE +
+                                                    int2(j % (uint)SC_PROBE_RAYS_SIDE, j / (uint)SC_PROBE_RAYS_SIDE), 0)).a;
+            if (a < 0.0f && a > -SC_PROBE_MOVING_ALPHA)
+                continue;
+            traced += 1.0f;
+            moving += a <= -SC_PROBE_MOVING_ALPHA ? 1.0f : 0.0f;
+        }
+        alpha = moving / max(traced, 1.0f);
+    }
+    return float4(sum * (4.0f * SC_PI / (float)SC_PROBE_RAYS), alpha);
 }
 
 #elif defined(SC_GATHER_TEMPORAL)
@@ -1058,6 +1104,7 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
     ScUpsampleWeights(pixel, P, n, viewDepth, atlas, weights);
     float3 sum = float3(0.0f, 0.0f, 0.0f);
     float weight = 0.0f;
+    float lightingMoving = 0.0f;
     [unroll] for (uint c = 0u; c < 4u; ++c)
     {
         if (weights[c] <= 1e-4f)
@@ -1073,6 +1120,7 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
             continue;
         sum += ScProbeIrradiance(atlas[c], n) * w;
         weight += w;
+        lightingMoving += tGatherProbes.Load(int3(atlas[c] * SC_PROBE_SH_SIDE + int2(1, 0), 0)).a * w;
     }
     float3 nearestValue = float3(0.0f, 0.0f, 0.0f);
     if (weight <= 1e-3f)
@@ -1126,6 +1174,13 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
     if (weight > 1e-3f)
     {
         newLength = min(historyLength + 1.0f, (float)max(scGatherMaxHistory, 1u));
+        // Lumen's fast update mode: where the probes' rays hit something that
+        // moves, the history is cut (FractionOfLightingMovingForFastUpdateMode
+        // 0.1, MaxFastUpdateModeAmount 0.9). Lumen also keeps the amount of the
+        // last frame (FastUpdateModeHistory); not here.
+        float fast = saturate(lightingMoving / weight / 0.1f);
+        fast = saturate(min((fast - 0.2f) / 0.8f, 0.9f));
+        newLength = min(newLength, max((1.0f - fast) * (float)max(scGatherMaxHistory, 1u), 1.0f));
         irradiance = lerp(history, sum / weight, 1.0f / newLength);
     }
     else if (historyLength < 0.5f)
