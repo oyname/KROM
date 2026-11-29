@@ -5,13 +5,14 @@ instanced false
 transparent false
 alphaMode opaque
 alphaCutoff 0.5
-baseColorFactor 0.779999971 0.75999999 0.720000029 1
+baseColorFactor 1 1 1 1
 emissiveFactor 0 0 0
-metallicFactor 0
-roughnessFactor 1
-normalScale 1
-occlusionStrength 1
-emissiveStrength 1
+metallicFactor 0.5
+roughnessFactor 0.5
+specularFactor 0
+normalScale 0
+occlusionStrength 0
+emissiveStrength 0
 uvScale 1 1
 uvOffset 0 0
 uvProjection mesh

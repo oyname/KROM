@@ -90,6 +90,17 @@ cbuffer SurfaceCacheParams : register(b3)
     float  scViewScale;       // overlay: metres shown white (distance) or exposure (irradiance)
     float4 scAlbedoFactor;    // material kernel: w = 1 if an albedo texture is bound
     float4 scEmissionFactor;  // material kernel: w = 1 if an emission texture is bound
+    // Final gather (surface_cache_gather.hlsl): the view of the last frame.
+    float4x4 scPrevViewProj;
+    float4x4 scPrevInvViewProj;
+    float4 scPrevCamera;      // xyz position, w = 1 if the last frame has a history
+    float4 scPrevForward;     // xyz view direction, normalised
+    uint   scGatherFrame;     // frame counter of the view
+    uint   scGatherMaxHistory;   // frames a pixel averages over
+    float  scMaterialMetallic;    // material kernel: metallicFactor
+    float  scMaterialSpecular;    // material kernel: specularFactor (0.5 = dielectric F0 0.04)
+    float  scGatherMaxRayRadiance;   // final gather: bound of a ray's radiance
+    float3 scGatherPad;
 };
 
 static const uint SC_FLAG_IBL        = 1u << 0;   // tIBLIrradiance is bound
@@ -97,6 +108,7 @@ static const uint SC_FLAG_SHADOW_MAP = 1u << 1;   // shadowMap holds this frame'
 static const bool SC_SUN_FROM_CASCADES = false;   // see ScDirectIrradiance (surface_cache_update.hlsl)
 static const uint SC_FLAG_PROBES     = 1u << 2;   // tFeatureTexture holds the local probes
 static const uint SC_FLAG_APPLY_HALF = 1u << 3;   // resolve for shading in half resolution
+static const uint SC_FLAG_FINAL_GATHER = 1u << 4; // the image gathers (surface_cache_gather.hlsl): no walls, no display average needed
 
 static const uint  SC_NONE        = 0xFFFFFFFFu;
 static const uint  SC_MAX_PROBE   = 16u;          // linear probing steps
@@ -118,13 +130,25 @@ static const uint  SC_START_WEIGHT = 0u;
 // SC_LONG_HISTORY_FRAMES (the flicker of a resting image falls with the square
 // root of it: measured in Room 2, 16 -> 64 frames halves it). A cell whose
 // light changed (resolve kernel: its short mean leaves the long one by more
-// than the noise) or whose surroundings moved (dirty boxes) falls back to
-// SC_SHORT_HISTORY_FRAMES and settles within that time.
+// than the noise) falls back to SC_SHORT_HISTORY_FRAMES and settles within
+// that time.
 static const uint  SC_LONG_HISTORY_FRAMES  = 256u;
 static const uint  SC_SHORT_HISTORY_FRAMES = 8u;
+// History left to a cell whose surroundings moved (dirty boxes), every frame
+// they do: the frames the mover takes to cross a quarter of the cell, between
+// SC_DIRTY_HISTORY_MIN and _MAX. Something that keeps moving holds the cells on
+// and around it at that length for good. With a fixed 4 frames a slowly turning
+// mask flickered all over next to bright point lights (share of pixels changing
+// by 6 or more of 255: 8.4 %, 16 frames 5.5 %, 48 frames 4.2 %, no limit 4.3 %,
+// of which 2.7 % are not GI); with a fixed 32 frames a character that had run
+// kept a dark top and old light on its side for more than a second.
+static const uint  SC_DIRTY_HISTORY_MIN = 4u;
+static const uint  SC_DIRTY_HISTORY_MAX = 48u;
 static const float SC_CHANGE_EVIDENCE = 10.0f;     // cumulative sum of the change detector from which the history shortens
-static const uint  SC_ACCUM_WORDS = 12u;          // gAccum words per slot: 0-2 sums, 3 count, 4-5 change sums, 6 bounce value, 7 noise power,
-                                                  // 8-10 display value (irradiance averaged with the neighbours)
+static const uint  SC_ACCUM_WORDS = 22u;          // gAccum words per slot: 0-2 sums, 3 count, 4-5 change sums, 6 bounce value, 7 noise power,
+                                                  // 8-10 display value (irradiance averaged with the neighbours), 11 anchor, 12 direct light,
+                                                  // 13-15 far sums, 16-18 far irradiance, 19 far weight,
+                                                  // 20 open sum, 21 open share
 static const uint  SC_ACCUM_DISPLAY = 8u;
 // Word 6: the irradiance the cache rays read as the next bounce (RGB9E5), a mean
 // over SC_BOUNCE_FRAMES frames only. The bounces feed each other: with the long
@@ -137,6 +161,67 @@ static const uint  SC_BOUNCE_FRAMES = 2u;
 // centre of the cell, SC_ANCHOR_FREE while any camera ray may replace it.
 static const uint  SC_ACCUM_ANCHOR = 11u;
 static const float SC_ANCHOR_FREE = 1e30f;
+// Word 12: the direct irradiance of the cell's surface (RGB9E5; 0: not known
+// yet), set by the resolve kernel from occlusion rays to every light. Rays
+// that hit the cell (cache rays, the final gather) take it as the direct light
+// of their hit. One shadow ray of their own to one light picked at random was
+// the noisiest part of a ray: next to a bright lamp a cell saw that lamp's
+// light on a neighbouring surface in a few of its rays only, many times over.
+static const uint  SC_ACCUM_DIRECT = 12u;
+// Words 13 to 15 and 16 to 18: the far part of the cell's irradiance, this
+// frame's sums and the long mean (float). It is what the cell's rays bring in
+// from beyond the near radius, and of closer hits what is too bright for a
+// single ray (ScNearShare; a ray that hits nothing counts in full). The final gather takes it for a pixel as it is: light from
+// far away changes little within a cell, and the cell knows it from thousands
+// of rays. What is closer the pixel gathers itself with a short ray (the crate
+// next to it, the corner it lies in), where a cell's single point of view is
+// wrong. One full-length ray per pixel instead showed every small bright spot
+// in the room (the floor under a lamp) as sparks on all walls.
+static const uint  SC_ACCUM_FAR_SUM = 13u;
+static const uint  SC_ACCUM_FAR = 16u;
+// Word 19: sample weight of the far part, like the cell's own (gCellA.w) but
+// not shortened where something moved (dirty boxes). What moves next to a cell
+// is closer than the near radius and no part of its far field; with the
+// shortened history the far field of every cell around a walking character
+// was a mean of a few frames, and the image (which takes it as it is) showed
+// that as restless patches following the character.
+static const uint  SC_ACCUM_FAR_WEIGHT = 19u;
+// Words 20 and 21: the open share of the cell, this frame's sum (fixed point,
+// SC_OPEN_SCALE) and the long mean (float): the share of the cell's rays that
+// nothing close by stopped (the mean of ScFarWeight; a ray that hits nothing
+// counts 1). The far part divided by it is the light from far away per open
+// direction. That is what a pixel takes, times the share of its own short rays
+// that stay free. Taken as it is, the far part carried the shadow of whatever
+// stood next to the cell's anchor to every pixel of the cell: a cell whose
+// anchor lay under a character was dark, around its feet and for seconds after
+// it had walked on.
+static const uint  SC_ACCUM_OPEN_SUM = 20u;
+static const uint  SC_ACCUM_OPEN = 21u;
+static const float SC_OPEN_SCALE = 256.0f;
+// The near radius in cells of level 0, for cells of every level. With the
+// radius growing with the cell (2 m for the 1 m cells from 8 m on) the short
+// rays of a far wall reached the bright floor under a lamp a metre from it and
+// the wall sparkled; that light belongs to the cells, which know it well.
+static const float SC_NEAR_CELLS = 2.0f;
+static const uint  SC_DIRECT_POINTS = 2u;         // points per cell and frame
+static const uint  SC_DIRECT_FRAMES = 4u;         // frames the stored value averages over
+static const float SC_MAX_DIRECT = 4096.0f;
+// Geometry moved, came or went around the cell (the age kernel): its anchor may
+// lie on a surface that is gone, in the air or inside what stands there now.
+// The distance is then stored negative: the anchor is in doubt. Until a camera
+// ray finds the surface still there (it then stays where it is) or sets a new
+// one, nobody may conclude anything from the position (no wall towards it, no
+// neighbour average with it). A character that walked left such cells behind;
+// the lines from the cells on its surface to them ended in the character
+// itself, and the walls taken from that cut its faces into hard blocks until
+// the cells behind it aged out.
+// Not simply SC_ANCHOR_FREE: on something that keeps moving (a turning mesh, a
+// bobbing pickup and the floor under it) every frame's jittered hit then became
+// the anchor, the weights jumped with it and the surface flickered.
+bool ScAnchorInDoubt(float stored)
+{
+    return stored < 0.0f;
+}
 // Sample weight from which a cell counts in full, in the display average and in
 // the resolve for shading.
 static const float SC_CONFIDENT_SAMPLES = 1024.0f;
@@ -176,17 +261,44 @@ float3 ScUnpackRgb9e5(uint v)
     return float3((float)(v & 511u), (float)((v >> 9u) & 511u), (float)((v >> 18u) & 511u)) * scale;
 }
 
+// gCellB.w: the octahedral normal in the low 16 bits (2 x 8, about half a
+// degree), above it the walls of the cell: 4 bits per in-plane neighbour
+// i = 0..3 (in-plane axis (normal axis + 1 + (i >> 1)) % 3, towards - for an
+// even i, towards + for an odd one). 0: the line from this cell's anchor to
+// that neighbour's is free. Otherwise something stands between them, at the
+// coordinate ScWallDecode along that axis inside this cell (0..1). The resolve
+// kernel sets them; the resolve for shading takes from beyond a wall nothing
+// for a pixel in front of it. Without that a cell behind a wall on the same
+// plane (the outer part of a wall that runs past a room, lit by the sky) put
+// its light into the corner of the room.
+static const uint SC_NORMAL_MASK = 0x0000FFFFu;
+static const uint SC_WALL_SHIFT  = 16u;
+static const uint SC_WALL_MASK   = 0xFFFF0000u;
+
+// towardsPlus: the neighbour lies towards +. The coordinate is rounded away
+// from the anchor, so a pixel just in front of the wall stays in front of it.
+uint ScWallEncode(float coordinate, bool towardsPlus)
+{
+    const float c = saturate(coordinate) * 14.0f;
+    return 1u + (uint)(towardsPlus ? ceil(c) : floor(c));
+}
+
+float ScWallDecode(uint wall)
+{
+    return (float)(wall - 1u) / 14.0f;
+}
+
 uint ScOctEncode(float3 n)
 {
     n /= max(abs(n.x) + abs(n.y) + abs(n.z), 1e-6f);
     float2 e = n.z >= 0.0f ? n.xy : (1.0f - abs(n.yx)) * float2(n.x >= 0.0f ? 1.0f : -1.0f, n.y >= 0.0f ? 1.0f : -1.0f);
-    const uint2 q = (uint2)round(saturate(e * 0.5f + 0.5f) * 65535.0f);
-    return q.x | (q.y << 16u);
+    const uint2 q = (uint2)round(saturate(e * 0.5f + 0.5f) * 255.0f);
+    return q.x | (q.y << 8u);
 }
 
 float3 ScOctDecode(uint packed)
 {
-    const float2 e = float2(packed & 0xFFFFu, packed >> 16u) / 65535.0f * 2.0f - 1.0f;
+    const float2 e = float2(packed & 0xFFu, (packed >> 8u) & 0xFFu) / 255.0f * 2.0f - 1.0f;
     float3 n = float3(e, 1.0f - abs(e.x) - abs(e.y));
     if (n.z < 0.0f)
         n.xy = (1.0f - abs(n.yx)) * float2(n.x >= 0.0f ? 1.0f : -1.0f, n.y >= 0.0f ? 1.0f : -1.0f);
@@ -217,10 +329,62 @@ float ScCellSizeOfLevel(uint level)
     return scCellSize * exp2((float)level);
 }
 
-// Squared distance of p to the centre of its cell.
-float ScAnchorDistance(float3 p)
+// The levels meet on spheres around the camera. Shown as they are, the step in
+// cell size there was an arc on every wall that moved with the camera. So over
+// the outer SC_LEVEL_BLEND of a level's radius the next level exists as well
+// (the register kernel keeps both alive) and the resolve for shading fades
+// from one to the other.
+static const float SC_LEVEL_BLEND = 0.25f;
+
+// Weight of level + 1 at p, for the level ScLevel(p): 0 up to the band, 1 at
+// the outer radius of the level.
+float ScNextLevelWeight(float3 p, uint level)
 {
-    const float size = ScCellSizeOfLevel(ScLevel(p));
+    if (level >= SC_MAX_LEVEL)
+        return 0.0f;
+    const float outer = max(scLevelDistance, 1e-3f) * exp2((float)level);
+    const float d = length(p - cameraPositionWS.xyz) / outer;
+    const float t = saturate((d - (1.0f - SC_LEVEL_BLEND)) / SC_LEVEL_BLEND);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+float ScNearRadius()
+{
+    return SC_NEAR_CELLS * scCellSize;
+}
+
+// Share of a hit at distance t that belongs to the far part of a cell: 0 up to
+// half the near radius, 1 from the near radius on. The final gather counts the
+// rest (1 - this) of its own short ray.
+float ScFarWeight(float t)
+{
+    const float radius = ScNearRadius();
+    const float x = saturate((t - 0.5f * radius) / (0.5f * radius));
+    return x * x * (3.0f - 2.0f * x);
+}
+
+// Share of a hit (distance t, radiance seen there) that the final gather takes
+// from its own short ray; the rest belongs to the far part of the cell. Beyond
+// the near radius nothing. And of a hit that is much brighter than the cell's
+// surroundings on average (SC_NEAR_CAP times the mean radiance the cell
+// receives) only that much: a small bright thing next to a wall (a glowing
+// pickup, the floor right under a lamp) is hit by a pixel's rays once in a
+// while and showed as sparks; the cell knows it from thousands of rays. Both
+// sides use the irradiance of the same cell, so nothing counts twice.
+static const float SC_NEAR_CAP = 4.0f;
+
+float ScNearShare(float t, float3 radiance, float3 cellIrradiance)
+{
+    const float3 luma = float3(0.2126f, 0.7152f, 0.0722f);
+    const float cap = SC_NEAR_CAP * dot(cellIrradiance, luma) * (1.0f / SC_PI);
+    const float lum = dot(radiance, luma);
+    return (1.0f - ScFarWeight(t)) * (lum > cap ? cap / max(lum, 1e-9f) : 1.0f);
+}
+
+// Squared distance of p to the centre of its cell of a level.
+float ScAnchorDistance(float3 p, uint level)
+{
+    const float size = ScCellSizeOfLevel(level);
     const float3 d = p - (floor(p / size) + 0.5f) * size;
     return dot(d, d);
 }
@@ -257,10 +421,25 @@ ScKey ScMakeKeyAt(int3 q, uint level, uint bucket)
     return k;
 }
 
+// Cell coordinate of a surface point for a normal bucket: of the point a
+// quarter of a cell in front of the surface along the bucket's axis. A surface
+// that lies on a cell boundary (a wall at x = -8 with 0.5 m cells) otherwise
+// has its points on either side of it by rounding: its cells came in two
+// layers that shared the registrations, and a lookup from a position with
+// another rounding (the depth buffer) found the poorer one or none.
+int3 ScCellOf(float3 p, uint bucket, float size)
+{
+    const float lift = ((bucket & 1u) != 0u ? -0.25f : 0.25f) * size;
+    const uint axis = bucket / 2u;
+    p += float3(axis == 0u ? lift : 0.0f, axis == 1u ? lift : 0.0f, axis == 2u ? lift : 0.0f);
+    return (int3)floor(p / size);
+}
+
 ScKey ScMakeKey(float3 p, float3 n)
 {
     const uint level = ScLevel(p);
-    return ScMakeKeyAt((int3)floor(p / ScCellSizeOfLevel(level)), level, ScNormalBucket(n));
+    const uint bucket = ScNormalBucket(n);
+    return ScMakeKeyAt(ScCellOf(p, bucket, ScCellSizeOfLevel(level)), level, bucket);
 }
 
 // Slot of an existing cell or SC_NONE. Works on RW and read-only key buffers.

@@ -24,7 +24,8 @@
 //                       the smallest mips of its textures
 //
 // UAVs of the cache kernels: u0 keys, u1 cellA, u2 cellB, u3 cellFrame,
-// u4 accum (12 uint per slot: rgb sums, sample count, change detector, display value, anchor distance), u5 active list,
+// u4 accum (22 uint per slot: rgb sums, sample count, change detector, display value, anchor distance, direct light,
+// far part), u5 active list,
 // u6 counters (SC_COUNTER_*; 16..31 hold the previous frame's values),
 // u7 pending list (cells hit by cache rays, registered next frame).
 // =============================================================================
@@ -91,7 +92,17 @@ void main(uint3 gtid : SV_GroupThreadID, uint gi : SV_GroupIndex)
     // Both means always (barriers in uniform flow); unbound textures are ignored.
     const float3 albedoMean = MeanOfSmallestMip(tMaterialAlbedo, gtid.xy, gi).rgb;
     const float3 emissionMean = MeanOfSmallestMip(tMaterialEmission, gtid.xy, gi).rgb;
-    const float3 albedo = scAlbedoFactor.rgb * (scAlbedoFactor.w > 0.5f ? albedoMean : float3(1.0f, 1.0f, 1.0f));
+    const float3 baseColor = scAlbedoFactor.rgb * (scAlbedoFactor.w > 0.5f ? albedoMean : float3(1.0f, 1.0f, 1.0f));
+    // The diffuse reflectance of the surface as Lumen stores it in its surface
+    // cache (UE 5.3, LumenCardPixelShader.usf and BRDF.ush EnvBRDFApproxFullyRough):
+    // base colour without the metallic share plus the specular colour of a fully
+    // rough surface, at most 0.99 (LumenSurfaceCache.ush DecodeSurfaceCacheAlbedo:
+    // "don't allow it to reach 1 as multi-bounce would explode"). The base colour
+    // alone (the version before) let a white wall (1.0) give back all its light at
+    // every bounce, metallic or not.
+    const float metallic = saturate(scMaterialMetallic);
+    const float3 specularColor = lerp((0.08f * saturate(scMaterialSpecular)).xxx, saturate(baseColor), metallic);
+    const float3 albedo = min(saturate(baseColor) * (1.0f - metallic) + specularColor * 0.45f, 0.99f);
     const float3 emission = scEmissionFactor.rgb * (scEmissionFactor.w > 0.5f ? emissionMean : float3(1.0f, 1.0f, 1.0f));
     if (gi == 0u)
     {
@@ -107,6 +118,7 @@ void main(uint3 gtid : SV_GroupThreadID, uint gi : SV_GroupIndex)
 #define SC_WITH_ENVIRONMENT 1
 #include "surface_cache_trace.hlsl"
 #include "surface_cache_common.hlsl"
+#include "surface_cache_lighting.hlsl"
 
 RWStructuredBuffer<uint>  gCellKeys   : register(u0);
 RWStructuredBuffer<uint4> gCellA      : register(u1);
@@ -118,7 +130,7 @@ RWStructuredBuffer<uint>  gCounters   : register(u6);
 RWStructuredBuffer<uint>  gPending    : register(u7);
 
 KROM_BUFFER_SRV(StructuredBuffer<float4>, gMaterials,  10);   // 2 per material
-KROM_BUFFER_SRV(StructuredBuffer<float4>, gDirtyBoxes, 11);   // 2 per box: min, max
+KROM_BUFFER_SRV(StructuredBuffer<float4>, gDirtyBoxes, 11);   // 3 per box: min (w: shift), max, step and margin
 
 SC_DEFINE_FIND(ScFind, gCellKeys)
 
@@ -143,6 +155,21 @@ uint ScFindOrInsert(ScKey k, out bool inserted)
     return SC_NONE;
 }
 
+// Level of the cell in a slot whose anchor is p. In the band before a level
+// boundary (SC_LEVEL_BLEND) a point has a cell of its own level and one of the
+// next; the stored key tells which of the two this is.
+uint ScLevelOfCell(uint slot, float3 p, uint bucket)
+{
+    const uint level = ScLevel(p);
+    if (level >= SC_MAX_LEVEL)
+        return level;
+    const uint stored = gCellKeys[slot];
+    if (ScMakeKeyAt(ScCellOf(p, bucket, ScCellSizeOfLevel(level)), level, bucket).key == stored)
+        return level;
+    const uint next = level + 1u;
+    return ScMakeKeyAt(ScCellOf(p, bucket, ScCellSizeOfLevel(next)), next, bucket).key == stored ? next : level;
+}
+
 #if defined(SC_KERNEL_BEGIN)
 
 [numthreads(1, 1, 1)]
@@ -156,6 +183,68 @@ void main()
 }
 
 #elif defined(SC_KERNEL_REGISTER)
+
+// Registers the cell of a level at the camera hit p (normal n): alive and
+// active this frame, created if missing.
+void ScRegisterCell(float3 p, float3 n, uint level)
+{
+    bool inserted;
+    const ScKey key = ScMakeKeyAt(ScCellOf(p, ScNormalBucket(n), ScCellSizeOfLevel(level)), level, ScNormalBucket(n));
+    const uint slot = ScFindOrInsert(key, inserted);
+    uint previous;
+    if (slot == SC_NONE)
+    {
+        InterlockedAdd(gCounters[SC_COUNTER_FULL], 1u, previous);
+        return;
+    }
+    uint lastFrame;
+    InterlockedExchange(gCellFrame[slot], scFrame, lastFrame);
+    if (lastFrame == scFrame)
+        return;   // another ray registered this cell already
+    uint index;
+    InterlockedAdd(gCounters[SC_COUNTER_ACTIVE], 1u, index);
+    gActiveList[index] = slot;
+    // The anchor (the point the cell's rays start from and the resolve and
+    // the neighbour average weight the cell by) stays where it is: only a
+    // hit clearly closer to the centre of the cell replaces it, so it comes
+    // to rest after a few frames. Taking this frame's jittered hit every
+    // time moved it every frame; where a cell holds more than one surface
+    // or a curved one (a ramp over the floor, a small box, a detailed mesh)
+    // those weights then jumped from frame to frame and the image flickered.
+    const uint anchor = slot * SC_ACCUM_WORDS + SC_ACCUM_ANCHOR;
+    const float anchorDistance = ScAnchorDistance(p, level);
+    float stored = asfloat(gAccum[anchor]);
+    bool replace = lastFrame == 0u;
+    if (!replace && ScAnchorInDoubt(stored))
+    {
+        // An anchor in doubt (geometry moved around it): the surface is still
+        // there when this hit lies on the anchor's plane and faces alike. It
+        // then stays; otherwise this hit is the new one.
+        const uint4 old = gCellB[slot];
+        const float3 oldNormal = ScOctDecode(old.w);
+        if (abs(dot(p - asfloat(old.xyz), oldNormal)) < 0.05f * ScCellSizeOfLevel(level) && dot(oldNormal, n) > 0.9f)
+        {
+            stored = -stored;
+            gAccum[anchor] = asuint(stored);
+        }
+        else
+            replace = true;
+    }
+    if (replace || anchorDistance < 0.8f * stored)
+    {
+        // The walls stay until the resolve kernel sets them anew.
+        const uint walls = lastFrame == 0u ? 0u : (gCellB[slot].w & SC_WALL_MASK);
+        gCellB[slot] = uint4(asuint(p), ScOctEncode(n) | walls);
+        gAccum[anchor] = asuint(anchorDistance);
+    }
+    if (lastFrame == 0u)
+    {
+        gCellA[slot] = uint4(asuint(ScFarFieldIrradiance(p, n)), SC_START_WEIGHT);
+        gAccum[slot * SC_ACCUM_WORDS + SC_ACCUM_DIRECT] = 0u;
+        gAccum[slot * SC_ACCUM_WORDS + SC_ACCUM_FAR_WEIGHT] = 0u;
+        InterlockedAdd(gCounters[SC_COUNTER_NEW], 1u, previous);
+    }
+}
 
 [numthreads(8, 8, 1)]
 void main(uint3 dtid : SV_DispatchThreadID)
@@ -186,40 +275,12 @@ void main(uint3 dtid : SV_DispatchThreadID)
         n = -n;
     const float3 p = origin + dir * hit.t;
 
-    bool inserted;
-    const uint slot = ScFindOrInsert(ScMakeKey(p, n), inserted);
-    uint previous;
-    if (slot == SC_NONE)
-    {
-        InterlockedAdd(gCounters[SC_COUNTER_FULL], 1u, previous);
-        return;
-    }
-    uint lastFrame;
-    InterlockedExchange(gCellFrame[slot], scFrame, lastFrame);
-    if (lastFrame == scFrame)
-        return;   // another ray registered this cell already
-    uint index;
-    InterlockedAdd(gCounters[SC_COUNTER_ACTIVE], 1u, index);
-    gActiveList[index] = slot;
-    // The anchor (the point the cell's rays start from and the resolve and
-    // the neighbour average weight the cell by) stays where it is: only a
-    // hit clearly closer to the centre of the cell replaces it, so it comes
-    // to rest after a few frames. Taking this frame's jittered hit every
-    // time moved it every frame; where a cell holds more than one surface
-    // or a curved one (a ramp over the floor, a small box, a detailed mesh)
-    // those weights then jumped from frame to frame and the image flickered.
-    const uint anchor = slot * SC_ACCUM_WORDS + SC_ACCUM_ANCHOR;
-    const float anchorDistance = ScAnchorDistance(p);
-    if (lastFrame == 0u || anchorDistance < 0.8f * asfloat(gAccum[anchor]))
-    {
-        gCellB[slot] = uint4(asuint(p), ScOctEncode(n));
-        gAccum[anchor] = asuint(anchorDistance);
-    }
-    if (lastFrame == 0u)
-    {
-        gCellA[slot] = uint4(asuint(ScFarFieldIrradiance(p, n)), SC_START_WEIGHT);
-        InterlockedAdd(gCounters[SC_COUNTER_NEW], 1u, previous);
-    }
+    // In the band before a level boundary the next level is kept alive as
+    // well: the resolve for shading fades between the two (SC_LEVEL_BLEND).
+    const uint level = ScLevel(p);
+    ScRegisterCell(p, n, level);
+    if (ScNextLevelWeight(p, level) > 0.0f)
+        ScRegisterCell(p, n, level + 1u);
 }
 
 #elif defined(SC_KERNEL_PENDING)
@@ -251,88 +312,46 @@ void main(uint3 dtid : SV_DispatchThreadID)
 Texture2D<float> shadowMap : register(t4);
 #include "shadow_csm_lookup.hlsl"
 
-float ScCalcAttenuation(float dist, float range)
-{
-    const float ratio = saturate(1.0f - dist / max(range, 0.001f));
-    return (ratio * ratio) / max(dist * dist, 1e-4f);
-}
-
 // Direct irradiance at p (normal n): every directional light (an occlusion
-// ray), one local light picked at random (occlusion ray, weighted
-// by the number of local lights).
+// ray) and one local light with an occlusion ray, picked in proportion to its
+// share (ScLocalLightsSampled).
 float3 ScDirectIrradiance(float3 p, float3 n, inout uint seed, inout TraceStats stats)
 {
     float3 e = float3(0.0f, 0.0f, 0.0f);
-    uint localCount = 0u;
     const uint count = min(lightCount, 7u);
     [loop] for (uint i = 0u; i < count; ++i)
     {
-        if (lights[i].params.w < 0.5f)
+        if (lights[i].params.w >= 0.5f)
+            continue;
+        const float3 L = normalize(-lights[i].positionWS.xyz);
+        const float NoL = dot(n, L);
+        if (NoL <= 0.0f)
+            continue;
+        // The sun's visibility comes from an occlusion ray, never from the
+        // shadow cascades (SC_SUN_FROM_CASCADES). In Room 0 the cascade
+        // lookup called points inside a sealed niche between solid blocks
+        // lit: the sun (and everything it bounced off) filled a room that
+        // no ray can leave. A ray is exact for the geometry the cache
+        // traces anyway, and costs little (Room 0: cache total 1.38 ms
+        // Vulkan, 1.68 ms DX11 on a GTX 1660).
+        float visibility = 1.0f;
+        bool inside = false;
+        if (SC_SUN_FROM_CASCADES && (scFlags & SC_FLAG_SHADOW_MAP) != 0u)
+            visibility = KromCsmVisibilityLoad(p, n, L, i, inside);
+        uint previous;
+        if (!inside)
         {
-            const float3 L = normalize(-lights[i].positionWS.xyz);
-            const float NoL = dot(n, L);
-            if (NoL <= 0.0f)
-                continue;
-            // The sun's visibility comes from an occlusion ray, never from the
-            // shadow cascades (SC_SUN_FROM_CASCADES). In Room 0 the cascade
-            // lookup called points inside a sealed niche between solid blocks
-            // lit: the sun (and everything it bounced off) filled a room that
-            // no ray can leave. A ray is exact for the geometry the cache
-            // traces anyway, and costs little (Room 0: cache total 1.38 ms
-            // Vulkan, 1.68 ms DX11 on a GTX 1660).
-            float visibility = 1.0f;
-            bool inside = false;
-            if (SC_SUN_FROM_CASCADES && (scFlags & SC_FLAG_SHADOW_MAP) != 0u)
-                visibility = KromCsmVisibilityLoad(p, n, L, i, inside);
-            uint previous;
-            if (!inside)
-            {
-                visibility = TraceAny(p, L, 0.0f, 1e30f, scTlasNodeCount, stats) ? 0.0f : 1.0f;
-                InterlockedAdd(gCounters[SC_COUNTER_SUN_RAYS], 1u, previous);
-            }
-            else
-            {
-                InterlockedAdd(gCounters[SC_COUNTER_SUN_CSM], 1u, previous);
-            }
-            InterlockedAdd(gCounters[SC_COUNTER_SUN_LIT], (uint)(visibility * 1000.0f + 0.5f), previous);
-            e += lights[i].colorIntensity.rgb * lights[i].colorIntensity.w * NoL * visibility;
+            visibility = TraceAny(p, L, 0.0f, 1e30f, scTlasNodeCount, stats) ? 0.0f : 1.0f;
+            InterlockedAdd(gCounters[SC_COUNTER_SUN_RAYS], 1u, previous);
         }
         else
         {
-            ++localCount;
+            InterlockedAdd(gCounters[SC_COUNTER_SUN_CSM], 1u, previous);
         }
+        InterlockedAdd(gCounters[SC_COUNTER_SUN_LIT], (uint)(visibility * 1000.0f + 0.5f), previous);
+        e += lights[i].colorIntensity.rgb * lights[i].colorIntensity.w * NoL * visibility;
     }
-    if (localCount == 0u)
-        return e;
-    uint pick = min((uint)(ScRandom(seed) * localCount), localCount - 1u);
-    [loop] for (uint j = 0u; j < count; ++j)
-    {
-        if (lights[j].params.w < 0.5f)
-            continue;
-        if (pick-- != 0u)
-            continue;
-        const float3 toL = lights[j].positionWS.xyz - p;
-        const float dist = length(toL);
-        if (dist < 1e-4f)
-            break;
-        const float3 L = toL / dist;
-        const float NoL = dot(n, L);
-        float atten = ScCalcAttenuation(dist, lights[j].params.z);
-        if (lights[j].params.w > 1.5f)
-        {
-            const float cosAngle = dot(-L, normalize(lights[j].directionWS.xyz));
-            atten *= saturate((cosAngle - lights[j].params.y) / max(lights[j].params.x - lights[j].params.y, 1e-4f));
-        }
-        if (NoL <= 0.0f || atten <= 0.0f)
-            break;
-        gBvhIgnoreFrontFaces = true;
-        const bool occluded = TraceAny(p, L, 0.0f, dist - 1e-3f, scTlasNodeCount, stats);
-        gBvhIgnoreFrontFaces = false;
-        if (!occluded)
-            e += lights[j].colorIntensity.rgb * lights[j].colorIntensity.w * atten * NoL * (float)localCount;
-        break;
-    }
-    return e;
+    return e + ScLocalLightsSampled(p, n, seed, stats);
 }
 
 [numthreads(64, 1, 1)]
@@ -369,8 +388,10 @@ void main(uint3 dtid : SV_DispatchThreadID)
     TraceStats stats = TraceStatsZero();
     TraceHit hit;
     float3 radiance;
+    float hitDistance = -1.0f;
     if (TraceClosest(o, dir, 0.0f, tMax, scTlasNodeCount, hit, stats))
     {
+        hitDistance = hit.t;
         const BvhInstance inst = gInstances[hit.instance];
         float3 albedo = float3(0.5f, 0.5f, 0.5f);
         float3 emission = float3(0.0f, 0.0f, 0.0f);
@@ -396,6 +417,9 @@ void main(uint3 dtid : SV_DispatchThreadID)
         const ScKey hitKey = ScMakeKey(hp, hn);
         const uint hitSlot = fromScreen ? ScFindOrInsert(hitKey, inserted) : ScFind(hitKey);
         float3 indirect;
+        // The direct light of the hit: what its cell has stored (SC_ACCUM_DIRECT),
+        // else this ray's own sample.
+        uint storedDirect = 0u;
         if (hitSlot == SC_NONE)
         {
             // A surface the cache does not know: only its emission and direct
@@ -423,6 +447,8 @@ void main(uint3 dtid : SV_DispatchThreadID)
                 gCellB[hitSlot] = uint4(asuint(hp), ScOctEncode(hn));
                 // A point the camera may not see: the first camera ray replaces it.
                 gAccum[hitSlot * SC_ACCUM_WORDS + SC_ACCUM_ANCHOR] = asuint(SC_ANCHOR_FREE);
+                gAccum[hitSlot * SC_ACCUM_WORDS + SC_ACCUM_DIRECT] = 0u;
+                gAccum[hitSlot * SC_ACCUM_WORDS + SC_ACCUM_FAR_WEIGHT] = 0u;
                 uint created;
                 InterlockedAdd(gCounters[SC_COUNTER_NEW], 1u, created);
             }
@@ -434,6 +460,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
                 indirect = gCellA[hitSlot].w > 0u
                     ? ScUnpackRgb9e5(gAccum[hitSlot * SC_ACCUM_WORDS + SC_ACCUM_BOUNCE])
                     : float3(0.0f, 0.0f, 0.0f);
+                storedDirect = gAccum[hitSlot * SC_ACCUM_WORDS + SC_ACCUM_DIRECT];
             }
             // Stamped with this frame: stays alive while rays from the screen
             // hit it, and is queued once per frame.
@@ -450,7 +477,12 @@ void main(uint3 dtid : SV_DispatchThreadID)
                 }
             }
         }
-        radiance = emission + albedo * (1.0f / SC_PI) * (ScDirectIrradiance(hpo, hn, seed, stats) + indirect);
+        float3 direct;
+        [branch] if (storedDirect != 0u)
+            direct = ScUnpackRgb9e5(storedDirect);
+        else
+            direct = ScDirectIrradiance(hpo, hn, seed, stats);
+        radiance = emission + albedo * (1.0f / SC_PI) * (direct + indirect);
     }
     else
     {
@@ -466,12 +498,25 @@ void main(uint3 dtid : SV_DispatchThreadID)
         radiance = ScFarFieldIrradiance(o + dir * min(tMax, 1e4f), dir, seesSky) * (1.0f / SC_PI);
     }
     radiance = min(max(radiance, 0.0f), SC_MAX_RADIANCE);
+    // Share of this ray in the far part of the cell (ScNearShare is the rest).
+    const float farWeight = hitDistance >= 0.0f ? 1.0f - ScNearShare(hitDistance, radiance, asfloat(gCellA[slot].xyz)) : 1.0f;
     const uint3 fixedPoint = (uint3)(radiance * SC_ACCUM_SCALE + ScRandom(seed));   // dithered: unbiased
     uint previous;
     InterlockedAdd(gAccum[slot * SC_ACCUM_WORDS + 0u], fixedPoint.x, previous);
     InterlockedAdd(gAccum[slot * SC_ACCUM_WORDS + 1u], fixedPoint.y, previous);
     InterlockedAdd(gAccum[slot * SC_ACCUM_WORDS + 2u], fixedPoint.z, previous);
     InterlockedAdd(gAccum[slot * SC_ACCUM_WORDS + 3u], 1u, previous);
+    // The open share: how much of this ray nothing close by stopped.
+    const float open = hitDistance >= 0.0f ? ScFarWeight(hitDistance) : 1.0f;
+    if (open > 0.0f)
+        InterlockedAdd(gAccum[slot * SC_ACCUM_WORDS + SC_ACCUM_OPEN_SUM], (uint)(open * SC_OPEN_SCALE + ScRandom(seed)), previous);
+    if (farWeight > 0.0f)
+    {
+        const uint3 farPoint = (uint3)(radiance * (farWeight * SC_ACCUM_SCALE) + ScRandom(seed));
+        InterlockedAdd(gAccum[slot * SC_ACCUM_WORDS + SC_ACCUM_FAR_SUM + 0u], farPoint.x, previous);
+        InterlockedAdd(gAccum[slot * SC_ACCUM_WORDS + SC_ACCUM_FAR_SUM + 1u], farPoint.y, previous);
+        InterlockedAdd(gAccum[slot * SC_ACCUM_WORDS + SC_ACCUM_FAR_SUM + 2u], farPoint.z, previous);
+    }
     InterlockedAdd(gCounters[SC_COUNTER_RAYS], 1u, previous);
 }
 
@@ -494,6 +539,14 @@ void main(uint3 dtid : SV_DispatchThreadID)
     gAccum[a + 1u] = 0u;
     gAccum[a + 2u] = 0u;
     gAccum[a + 3u] = 0u;
+    // The far part of the same rays (the others count as 0 in it).
+    const float3 farMean = float3(gAccum[a + SC_ACCUM_FAR_SUM + 0u], gAccum[a + SC_ACCUM_FAR_SUM + 1u], gAccum[a + SC_ACCUM_FAR_SUM + 2u]) *
+                           (SC_PI / (SC_ACCUM_SCALE * (float)samples));
+    gAccum[a + SC_ACCUM_FAR_SUM + 0u] = 0u;
+    gAccum[a + SC_ACCUM_FAR_SUM + 1u] = 0u;
+    gAccum[a + SC_ACCUM_FAR_SUM + 2u] = 0u;
+    const float openNow = (float)gAccum[a + SC_ACCUM_OPEN_SUM] / (SC_OPEN_SCALE * (float)samples);
+    gAccum[a + SC_ACCUM_OPEN_SUM] = 0u;
     const uint4 cell = gCellA[slot];
     const float3 old = asfloat(cell.xyz);
     const float3 luma = float3(0.2126f, 0.7152f, 0.0722f);
@@ -524,6 +577,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
     // change raised the noise estimate with it and was then read as noise: a
     // lamp switched off faded over the whole long history, and in a bright
     // enclosed room over one long history per bounce (minutes).
+    float changedShare = 0.0f;                 // 0..1: the change detector says the light has changed
     float power = 0.25f * lumMean * lumMean;   // a new cell: half its value, until it has learned
     float sumAbove = 0.0f;
     float sumBelow = 0.0f;
@@ -545,6 +599,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
         {
             const float changed = saturate((evidence - SC_CHANGE_EVIDENCE) / SC_CHANGE_EVIDENCE);
             weight = (uint)lerp((float)weight, (float)min(weight, shortCap), changed);
+            changedShare = changed;
         }
     }
     // What the cache rays read as the next bounce: a mean over a few frames.
@@ -559,6 +614,21 @@ void main(uint3 dtid : SV_DispatchThreadID)
     const float alpha = min((float)samples / (float)max(weight, 1u), 1.0f);
     const float3 e = lerp(old, mean, alpha);
     gCellA[slot] = uint4(asuint(e), weight);
+    // The far part with a history of its own (SC_ACCUM_FAR_WEIGHT): as long as
+    // the cell's, shortened by the change detector alike, but not by movers.
+    {
+        const uint oldFarWeight = gAccum[a + SC_ACCUM_FAR_WEIGHT];
+        uint farWeight = min(oldFarWeight + samples, longCap);
+        farWeight = (uint)lerp((float)farWeight, (float)min(farWeight, max(shortCap, samples)), changedShare);
+        gAccum[a + SC_ACCUM_FAR_WEIGHT] = farWeight;
+        const float3 oldFar = asfloat(uint3(gAccum[a + SC_ACCUM_FAR + 0u], gAccum[a + SC_ACCUM_FAR + 1u], gAccum[a + SC_ACCUM_FAR + 2u]));
+        const float farAlpha = min((float)samples / (float)max(farWeight, 1u), 1.0f);
+        const float3 eFar = oldFarWeight > 0u ? lerp(oldFar, farMean, farAlpha) : farMean;
+        gAccum[a + SC_ACCUM_OPEN] = asuint(oldFarWeight > 0u ? lerp(asfloat(gAccum[a + SC_ACCUM_OPEN]), openNow, farAlpha) : openNow);
+        gAccum[a + SC_ACCUM_FAR + 0u] = asuint(eFar.x);
+        gAccum[a + SC_ACCUM_FAR + 1u] = asuint(eFar.y);
+        gAccum[a + SC_ACCUM_FAR + 2u] = asuint(eFar.z);
+    }
 
     // Display value (read by the resolve for shading, not by the cache rays):
     // this cell averaged with its four neighbours in the plane of the surface,
@@ -571,18 +641,25 @@ void main(uint3 dtid : SV_DispatchThreadID)
         const uint4 cellB = gCellB[slot];
         const float3 p = asfloat(cellB.xyz);
         const float3 n = ScOctDecode(cellB.w);
-        const uint level = ScLevel(p);
-        const float size = ScCellSizeOfLevel(level);
         const uint bucket = ScNormalBucket(n);
-        const int3 q = (int3)floor(p / size);
+        const uint level = ScLevelOfCell(slot, p, bucket);
+        const float size = ScCellSizeOfLevel(level);
+        const int3 q = ScCellOf(p, bucket, size);
         const uint axis = bucket / 2u;
         const float lift = 2e-3f + 2e-4f * length(p - cameraPositionWS.xyz);
         const float3 po = p + n * lift;
         const float self = min((float)weight, SC_CONFIDENT_SAMPLES);
         float3 sum = e * self;
         float total = self;
+        uint walls = 0u;
         TraceStats stats = TraceStatsZero();
-        [loop] for (uint i = 0u; i < 4u; ++i)
+        // An anchor in doubt says nothing about walls or neighbours, this
+        // cell's or the other's.
+        // Neither is needed while the image gathers its light (the final gather
+        // asks a ray whether it may take a cell): the rays here cost more than
+        // the rest of the kernel.
+        const uint sides = (ScAnchorInDoubt(asfloat(gAccum[a + SC_ACCUM_ANCHOR])) || (scFlags & SC_FLAG_FINAL_GATHER) != 0u) ? 0u : 4u;
+        [loop] for (uint i = 0u; i < sides; ++i)
         {
             const uint inPlane = (axis + 1u + (i >> 1u)) % 3u;
             const int3 step = int3(inPlane == 0u ? 1 : 0, inPlane == 1u ? 1 : 0, inPlane == 2u ? 1 : 0) * ((i & 1u) != 0u ? 1 : -1);
@@ -592,22 +669,109 @@ void main(uint3 dtid : SV_DispatchThreadID)
             const uint4 otherA = gCellA[other];
             if (otherA.w == 0u)
                 continue;
+            if (ScAnchorInDoubt(asfloat(gAccum[other * SC_ACCUM_WORDS + SC_ACCUM_ANCHOR])))
+                continue;
             const uint4 otherB = gCellB[other];
             const float3 op = asfloat(otherB.xyz);
-            if (abs(dot(op - p, n)) > 0.25f * size || dot(ScOctDecode(otherB.w), n) < 0.9f)
+            // The line to the neighbour, for every neighbour the resolve for
+            // shading may take (off the plane by less than a cell): where it is
+            // not free, that resolve needs to know where the wall stands
+            // (SC_WALL_*).
+            const float plane = abs(dot(op - p, n));
+            if (plane >= size)
                 continue;
-            const float3 toOther = op + n * lift - po;
+            // A quarter of a cell above the surface: a step or a ledge lower
+            // than that is no wall (the same surface goes on behind it).
+            const float3 from = p + n * (0.25f * size);
+            const float3 toOther = op + n * (0.25f * size) - from;
             const float dist = length(toOther);
-            if (dist > 1e-4f && TraceAny(po, toOther / dist, 0.0f, dist, scTlasNodeCount, stats))
+            TraceHit wall;
+            if (dist > 1e-4f && TraceClosest(from, toOther / dist, 0.0f, dist, scTlasNodeCount, wall, stats))
+            {
+                // A wall is only what parts the cell over its whole width. The
+                // resolve for shading cuts the cell along a line at the wall's
+                // coordinate; a crate on the floor, a character or the side
+                // of a ramp stands in the line between two anchors as well but
+                // leaves the floor beside it open, and the cut then showed as
+                // hard rectangles on the floor around its foot. So the way to
+                // the neighbour has to be blocked along both edges of the cell
+                // too, straight along the axis the cut is made on. Where an
+                // edge cannot be reached from the anchor (a side wall in the
+                // cell) the open part of the cell ends there, and the line
+                // runs just in front of that.
+                const uint across = 3u - axis - inPlane;
+                // (No write to a component picked at run time: FXC then wants to unroll the loop.)
+                const float3 acrossDir = float3(across == 0u ? 1.0f : 0.0f, across == 1u ? 1.0f : 0.0f, across == 2u ? 1.0f : 0.0f);
+                const float3 along = toOther * (1.0f - acrossDir);
+                const float alongDist = length(along);
+                bool parts = alongDist > 1e-4f;
+                [loop] for (uint side = 0u; side < 2u && parts; ++side)
+                {
+                    const float edge = (dot((float3)q, acrossDir) + (side != 0u ? 0.98f : 0.02f)) * size;
+                    const float shift = edge - dot(from, acrossDir);
+                    const float3 sideways = acrossDir * (shift >= 0.0f ? 1.0f : -1.0f);
+                    TraceHit sideHit;
+                    float reach = abs(shift);
+                    if (reach > 1e-4f && TraceClosest(from, sideways, 0.0f, reach, scTlasNodeCount, sideHit, stats))
+                        reach = max(sideHit.t - 0.02f * size, 0.0f);
+                    parts = TraceClosest(from + sideways * reach, along / alongDist, 0.0f, alongDist, scTlasNodeCount, sideHit, stats);
+                }
+                if (parts)
+                {
+                    const float coordinate = (from + toOther * (wall.t / dist))[inPlane] / size - (float)q[inPlane];
+                    walls |= ScWallEncode(coordinate, (i & 1u) != 0u) << (SC_WALL_SHIFT + 4u * i);
+                }
+                continue;
+            }
+            if (plane > 0.25f * size || dot(ScOctDecode(otherB.w), n) < 0.9f)
                 continue;
             const float w = 0.5f * min((float)otherA.w, SC_CONFIDENT_SAMPLES);
             sum += asfloat(otherA.xyz) * w;
             total += w;
         }
+        gCellB[slot] = uint4(cellB.xyz, (cellB.w & SC_NORMAL_MASK) | walls);
         const float3 display = sum / max(total, 1e-6f);
         gAccum[a + SC_ACCUM_DISPLAY + 0u] = asuint(display.x);
         gAccum[a + SC_ACCUM_DISPLAY + 1u] = asuint(display.y);
         gAccum[a + SC_ACCUM_DISPLAY + 2u] = asuint(display.z);
+    }
+
+    // Direct light of the cell (SC_ACCUM_DIRECT): what rays that hit this cell
+    // take as its direct light, instead of a shadow ray of their own. Every
+    // light with its own occlusion ray, at SC_DIRECT_POINTS points a frame
+    // spread over the cell around its anchor and averaged over a few frames:
+    // the mean over the cell's surface, without the noise of picking one light.
+    // A point counts only with a free line from the anchor (not the floor on
+    // the other side of a wall that crosses the cell); otherwise the anchor
+    // itself stands in.
+    {
+        const uint4 cellB = gCellB[slot];
+        const float3 p = asfloat(cellB.xyz);
+        const float3 n = ScOctDecode(cellB.w);
+        const float size = ScCellSizeOfLevel(ScLevelOfCell(slot, p, ScNormalBucket(n)));
+        const float lift = 2e-3f + 2e-4f * length(p - cameraPositionWS.xyz) + 0.02f * size;
+        const float3 t = normalize(abs(n.x) > 0.5f ? cross(n, float3(0.0f, 1.0f, 0.0f)) : cross(n, float3(1.0f, 0.0f, 0.0f)));
+        const float3 b = cross(n, t);
+        const float3 from = p + n * lift;
+        uint seed = ScPcg(slot ^ ScPcg(scFrame * 0x51ED270Bu));
+        TraceStats stats = TraceStatsZero();
+        float3 sum = float3(0.0f, 0.0f, 0.0f);
+        [loop] for (uint k = 0u; k < SC_DIRECT_POINTS; ++k)
+        {
+            const float u = (ScRandom(seed) - 0.5f) * size;
+            const float v = (ScRandom(seed) - 0.5f) * size;
+            float3 at = from + t * u + b * v;
+            const float3 way = at - from;
+            const float dist = length(way);
+            if (dist > 1e-4f && TraceAny(from, way / dist, 0.0f, dist, scTlasNodeCount, stats))
+                at = from;
+            sum += ScSunIrradiance(at, n, stats) + ScLocalLightsAll(at, n, stats);
+        }
+        const float3 now = sum * (1.0f / (float)SC_DIRECT_POINTS);
+        const uint stored = gAccum[a + SC_ACCUM_DIRECT];
+        const float3 direct = stored != 0u ? lerp(ScUnpackRgb9e5(stored), now, 1.0f / (float)SC_DIRECT_FRAMES) : now;
+        // Never 0: that means "not known yet" (exponent 1 with no mantissa is black).
+        gAccum[a + SC_ACCUM_DIRECT] = max(ScPackRgb9e5(min(direct, SC_MAX_DIRECT)), 1u << 27u);
     }
 
     const float lumNew = dot(e, luma);
@@ -646,16 +810,19 @@ void main(uint3 dtid : SV_DispatchThreadID)
     const float3 p = asfloat(gCellB[slot].xyz);
     [loop] for (uint i = 0u; i < scDirtyBoxCount; ++i)
     {
-        const float3 lo = gDirtyBoxes[i * 2u + 0u].xyz;
-        const float3 hi = gDirtyBoxes[i * 2u + 1u].xyz;
+        const float3 lo = gDirtyBoxes[i * 3u + 0u].xyz;
+        const float3 hi = gDirtyBoxes[i * 3u + 1u].xyz;
         if (all(p >= lo) && all(p <= hi))
         {
-            // The anchor may lie on a surface that is gone: the next camera ray sets it anew.
-            gAccum[slot * SC_ACCUM_WORDS + SC_ACCUM_ANCHOR] = asuint(SC_ANCHOR_FREE);
+            // The anchor may lie on a surface that is gone: in doubt until a camera ray confirms or replaces it.
+            const uint anchor = slot * SC_ACCUM_WORDS + SC_ACCUM_ANCHOR;
+            gAccum[anchor] = asuint(-abs(asfloat(gAccum[anchor])));
             const uint4 cell = gCellA[slot];
-            // The short history, not none: while something keeps moving the
-            // cells around it would otherwise show the raw noise of one frame.
-            const uint dirtyWeight = max(scMaxRaysPerCell, 1u) * SC_SHORT_HISTORY_FRAMES / 2u;
+            // A shorter history, not none: the slower the mover against the
+            // cell, the more stays (SC_DIRTY_HISTORY_*).
+            const float cross = 0.25f * ScCellSizeOfLevel(ScLevel(p)) / max(gDirtyBoxes[i * 3u + 0u].w, 1e-6f);
+            const uint dirtyFrames = (uint)clamp(cross, (float)SC_DIRTY_HISTORY_MIN, (float)SC_DIRTY_HISTORY_MAX);
+            const uint dirtyWeight = max(scMaxRaysPerCell, 1u) * dirtyFrames;
             if (cell.w > dirtyWeight)
                 gCellA[slot] = uint4(cell.xyz, dirtyWeight);
             break;

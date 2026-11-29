@@ -1283,6 +1283,8 @@ std::string EditorSettingsJson(const renderer::addons::editor::EditorState& stat
       << "  \"surfaceCacheGI\":{\n"
       << "    \"enabled\":" << (state.surfaceCacheEnabled ? "true" : "false") << ",\n"
       << "    \"apply\":" << (state.surfaceCacheApply ? "true" : "false") << ",\n"
+      << "    \"finalGather\":" << (state.surfaceCacheFinalGather ? "true" : "false") << ",\n"
+      << "    \"gatherHistory\":" << state.surfaceCacheGatherHistory << ",\n"
       << "    \"strength\":" << FloatJson(state.surfaceCacheStrength) << ",\n"
       << "    \"rayBudgetK\":" << state.surfaceCacheRayBudgetK << ",\n"
       << "    \"rayLength\":" << FloatJson(state.surfaceCacheRayLength) << ",\n"
@@ -1429,6 +1431,10 @@ void LoadEditorSettings(const std::filesystem::path& projectRoot,
             state.surfaceCacheEnabled = v->AsBool();
         if (const auto* v = gi->Get("apply"); v && v->IsBool())
             state.surfaceCacheApply = v->AsBool();
+        if (const auto* v = gi->Get("finalGather"); v && v->IsBool())
+            state.surfaceCacheFinalGather = v->AsBool();
+        if (const auto* v = gi->Get("gatherHistory"); v && v->IsNumber())
+            state.surfaceCacheGatherHistory = std::clamp(v->AsInt(), 4, 63);
         if (const auto* v = gi->Get("strength"); v && v->IsNumber())
             state.surfaceCacheStrength = std::clamp(v->AsFloat(), 0.f, 2.f);
         if (const auto* v = gi->Get("rayBudgetK"); v && v->IsNumber())
@@ -4558,7 +4564,15 @@ void KromEditorApp::UpdateSurfaceCache()
     res.settings.cellSize = std::clamp(m_editorState.surfaceCacheCellSize, 0.05f, 16.0f);
     res.settings.maxSamples = static_cast<uint32_t>(std::clamp(m_editorState.surfaceCacheHistory, 1, 65536));
     res.settings.apply = m_editorState.surfaceCacheApply;
+    res.settings.finalGather = m_editorState.surfaceCacheFinalGather;
+    res.settings.gatherMaxHistory = static_cast<uint32_t>(std::clamp(m_editorState.surfaceCacheGatherHistory, 4, 63));
     res.settings.strength = std::clamp(m_editorState.surfaceCacheStrength, 0.0f, 2.0f);
+    // The exposure the image is shown with (bound per gather ray): the measured
+    // one incl. correction while auto exposure has a value, else the fixed one.
+    if (m_autoExposureStatus && m_autoExposureStatus->valid.load(std::memory_order_relaxed))
+        res.settings.exposureEv = m_autoExposureStatus->currentEv.load(std::memory_order_relaxed);
+    else
+        res.settings.exposureEv = m_tonemapSettings ? m_tonemapSettings->exposureEv : 0.0f;
     sc::TickSurfaceCache(res, m_renderLoop.GetRenderSystem().GetGpuPassTimings());
 
     if (!ctx->startSurfaceCacheBench)

@@ -96,6 +96,98 @@ float3 ScApplyReconstructNormal(int2 pixel, float3 P)
     return dot(n, toCamera) < 0.0f ? -n : n;
 }
 
+// One in-plane axis of the cell P lies in: its walls towards - and + (4 bits
+// each, SC_WALL_*) and P's coordinate inside the cell. Returns which cells lie
+// beyond a wall as seen from P: bit 0 the cell one step towards -, bit 1 the
+// cells at P's own step, bit 2 the cell one step towards +. The cell's anchor
+// lies between its two walls; a pixel outside them is on the neighbour's side.
+uint ScApplyCuts(uint walls, float x)
+{
+    const uint minus = walls & 15u, plus = (walls >> 4u) & 15u;
+    uint cuts = 0u;
+    if (plus != 0u)
+        cuts |= x <= ScWallDecode(plus) ? 4u : 3u;
+    if (minus != 0u)
+        cuts |= x >= ScWallDecode(minus) ? 1u : 6u;
+    return cuts;
+}
+
+// Cells of one level around P: rgb = weighted irradiance sum, a = its weight.
+// found: trilinear weight of the cells found, young or not.
+float4 ScApplyGather(float3 P, float3 n, uint level, out float found)
+{
+    const float size = ScCellSizeOfLevel(level);
+    const float3 g = P / size - 0.5f;
+    const float3 baseF = floor(g);
+    const int3 base = (int3)baseF;
+    const float3 f = g - baseF;
+    const float3 axisWeight = n * n;
+
+    float3 sum = float3(0.0f, 0.0f, 0.0f), beyondSum = float3(0.0f, 0.0f, 0.0f);
+    float weight = 0.0f, beyondWeight = 0.0f, beyondFound = 0.0f;
+    found = 0.0f;
+    [unroll] for (uint axis = 0u; axis < 3u; ++axis)
+    {
+        const float wa = axisWeight[axis];
+        if (wa < SC_APPLY_MIN_AXIS_WEIGHT)
+            continue;
+        const uint bucket = axis * 2u + (n[axis] >= 0.0f ? 0u : 1u);
+        // The cell P lies in knows the walls between it and its in-plane
+        // neighbours (SC_WALL_*). Per in-plane axis, which of the cells one
+        // step towards -, at P's own step and one step towards + (bits 0, 1,
+        // 2) lie beyond a wall as seen from P.
+        const int3 home = int3(f.x >= 0.5f ? 1 : 0, f.y >= 0.5f ? 1 : 0, f.z >= 0.5f ? 1 : 0);
+        const uint homeSlot = ScFindApply(ScMakeKeyAt(base + home, level, bucket));
+        const uint walls = homeSlot != SC_NONE ? (gApplyCellB[homeSlot].w >> SC_WALL_SHIFT) : 0u;
+        const uint u = (axis + 1u) % 3u, v = (axis + 2u) % 3u;
+        const float3 local = f + 0.5f - float3(home);   // P inside its cell, 0..1
+        const uint cutU = ScApplyCuts(walls, local[u]);
+        const uint cutV = ScApplyCuts(walls >> 8u, local[v]);
+        [unroll] for (uint c = 0u; c < 8u; ++c)
+        {
+            const int3 o = int3(c & 1u, (c >> 1u) & 1u, (c >> 2u) & 1u);
+            const float3 t = lerp(1.0f - f, f, float3(o));
+            float wc = wa * t.x * t.y * t.z;
+            if (wc < 1e-4f)
+                continue;
+            const int3 d = o - home;
+            const bool beyondWall = ((cutU >> (uint)(d[u] + 1)) & 1u) != 0u || ((cutV >> (uint)(d[v] + 1)) & 1u) != 0u;
+            const uint slot = ScFindApply(ScMakeKeyAt(base + o, level, bucket));
+            if (slot == SC_NONE)
+                continue;
+            const uint4 cell = gApplyCellA[slot];
+            if (cell.w == 0u)
+                continue;   // only its start value (the far field), no rays of its own yet
+            const float plane = abs(dot(asfloat(gApplyCellB[slot].xyz) - P, n));
+            wc *= saturate(1.0f - plane / size);
+            // Young cells count little while older ones are around; alone they
+            // still fill the pixel (the sum is normalised).
+            const float wv = wc * max(saturate((float)cell.w / SC_CONFIDENT_SAMPLES), 0.02f);
+            // The display value: the cell averaged with its neighbours on the surface.
+            const uint word = slot * SC_ACCUM_WORDS + SC_ACCUM_DISPLAY;
+            const float3 value = asfloat(uint3(gApplyAccum[word], gApplyAccum[word + 1u], gApplyAccum[word + 2u]));
+            if (beyondWall)
+            {
+                beyondSum += value * wv;
+                beyondWeight += wv;
+                beyondFound += wc;
+                continue;
+            }
+            found += wc;
+            sum += value * wv;
+            weight += wv;
+        }
+    }
+    // Nothing on P's side of the walls: the cells beyond them are still closer
+    // to the truth than the far field (the sky).
+    if (weight <= 1e-7f)
+    {
+        found = beyondFound;
+        return float4(beyondSum, beyondWeight);
+    }
+    return float4(sum, weight);
+}
+
 float4 main(float4 pos : SV_POSITION) : SV_Target
 {
 #ifdef SC_APPLY_MSAA
@@ -140,45 +232,22 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
     const float viewDepth = max(dot(P - cameraPositionWS.xyz, normalize(cameraForwardWS.xyz)), 1e-4f);
 
     const uint level = ScLevel(P);
-    const float size = ScCellSizeOfLevel(level);
-    const float3 g = P / size - 0.5f;
-    const float3 baseF = floor(g);
-    const int3 base = (int3)baseF;
-    const float3 f = g - baseF;
-    const float3 axisWeight = n * n;
+    float found;
+    float4 gathered = ScApplyGather(P, n, level, found);
 
-    float3 sum = float3(0.0f, 0.0f, 0.0f);
-    float weight = 0.0f;
-    float found = 0.0f;   // trilinear weight of the cells found, young or not
-    [unroll] for (uint axis = 0u; axis < 3u; ++axis)
+    // In the band before a level boundary: fade to the next level, each level
+    // normalised on its own (SC_LEVEL_BLEND). A level without cells there
+    // leaves the pixel to the other one.
+    const float nextWeight = ScNextLevelWeight(P, level);
+    [branch] if (nextWeight > 0.0f)
     {
-        const float wa = axisWeight[axis];
-        if (wa < SC_APPLY_MIN_AXIS_WEIGHT)
-            continue;
-        const uint bucket = axis * 2u + (n[axis] >= 0.0f ? 0u : 1u);
-        [unroll] for (uint c = 0u; c < 8u; ++c)
+        float nextFound;
+        const float4 next = ScApplyGather(P, n, level + 1u, nextFound);
+        if (next.a > 1e-7f)
         {
-            const int3 o = int3(c & 1u, (c >> 1u) & 1u, (c >> 2u) & 1u);
-            const float3 t = lerp(1.0f - f, f, float3(o));
-            float wc = wa * t.x * t.y * t.z;
-            if (wc < 1e-4f)
-                continue;
-            const uint slot = ScFindApply(ScMakeKeyAt(base + o, level, bucket));
-            if (slot == SC_NONE)
-                continue;
-            const uint4 cell = gApplyCellA[slot];
-            if (cell.w == 0u)
-                continue;   // only its start value (the far field), no rays of its own yet
-            const float plane = abs(dot(asfloat(gApplyCellB[slot].xyz) - P, n));
-            wc *= saturate(1.0f - plane / size);
-            found += wc;
-            // Young cells count little while older ones are around; alone they
-            // still fill the pixel (the sum is normalised).
-            wc *= max(saturate((float)cell.w / SC_CONFIDENT_SAMPLES), 0.02f);
-            // The display value: the cell averaged with its neighbours on the surface.
-            const uint d = slot * SC_ACCUM_WORDS + SC_ACCUM_DISPLAY;
-            sum += asfloat(uint3(gApplyAccum[d], gApplyAccum[d + 1u], gApplyAccum[d + 2u])) * wc;
-            weight += wc;
+            const float t = gathered.a > 1e-7f ? nextWeight : 1.0f;
+            gathered = float4(lerp(gathered.a > 1e-7f ? gathered.rgb / gathered.a : float3(0.0f, 0.0f, 0.0f), next.rgb / next.a, t), 1.0f);
+            found = lerp(found, nextFound, t);
         }
     }
 
@@ -186,7 +255,7 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
     // where no cell was found at all. Blending it in by the missing share put
     // sky light into the corners and edges of enclosed rooms.
     const float coverage = saturate(found / SC_APPLY_FULL_WEIGHT);
-    const float3 irradiance = weight > 1e-7f ? sum / weight : ScFarFieldIrradiance(P, n);
+    const float3 irradiance = gathered.a > 1e-7f ? gathered.rgb / gathered.a : ScFarFieldIrradiance(P, n);
     const float texel = GiTexelEncode(viewDepth, n);
     return float4(max(irradiance, 0.0f), coverage >= 0.5f ? texel : -texel);
 }

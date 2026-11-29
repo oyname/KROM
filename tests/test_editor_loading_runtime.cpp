@@ -2406,6 +2406,10 @@ struct EditorLoadingSmokeTest final : IAppScene
     int flickerCaptured = 0;
     uint32_t flickerWidth = 0u, flickerHeight = 0u;
     std::vector<float> flickerMin, flickerMax, flickerSum, flickerSumSq, flickerRgb;
+    // KROM_GI_FLICKER_TAIL=<n>: mean image of the last n frames of a case as
+    // <case>_tail.ppm (what is left once a change has settled).
+    std::vector<float> flickerTailRgb;
+    int flickerTailFrames = 0;
     uint32_t flickerCreated = 0u, flickerEvicted = 0u, flickerActiveMin = 0u, flickerActiveMax = 0u, flickerUploads = 0u;
     bool flickerGtao = true, flickerSsr = true;
     // Case "light_step": after kFlickerStepAt frames every light gets three times its
@@ -2415,6 +2419,13 @@ struct EditorLoadingSmokeTest final : IAppScene
     // Case "cache_reset": after kFlickerStepAt frames the cache is cleared; the mean
     // difference per pixel to the image before shows how fast it comes back.
     std::vector<float> flickerReference;
+    // Jitter: how far a pixel's luma lies off the mean of the frame before and the
+    // frame after, averaged over the window. A change that runs evenly (a light
+    // that moves, a camera that pans over a gradient) cancels out; what is left is
+    // what the eye reads as flicker. The range above counts every change.
+    std::vector<float> flickerPrev1, flickerPrev2, flickerJitter;
+    std::vector<float> flickerJitterTimeline;   // mean jitter of the image per frame
+    bool flickerPlaying = false;
 
     void FinishFlickerCase(const FlickerCase& fc, uint32_t uploadsNow)
     {
@@ -2449,7 +2460,60 @@ struct EditorLoadingSmokeTest final : IAppScene
             Check(static_cast<bool>(out), "GI flicker: image written");
         };
         write("_range.ppm", heat);
+        if (flickerCaptured > 2 && flickerJitter.size() == pixels)
+        {
+            std::vector<float> jitter(pixels);
+            std::vector<char> jitterHeat(pixels * 3u);
+            double sumJitter = 0.0;
+            size_t overHalf = 0u, overOne = 0u, overTwo = 0u;
+            for (size_t i = 0; i < pixels; ++i)
+            {
+                jitter[i] = flickerJitter[i] / static_cast<float>(flickerCaptured - 2);
+                sumJitter += jitter[i];
+                overHalf += jitter[i] >= 0.5f ? 1u : 0u;
+                overOne += jitter[i] >= 1.f ? 1u : 0u;
+                overTwo += jitter[i] >= 2.f ? 1u : 0u;
+                const char h = static_cast<char>(static_cast<uint8_t>(std::min(jitter[i] * 60.f, 255.f)));
+                jitterHeat[i * 3u] = jitterHeat[i * 3u + 1u] = jitterHeat[i * 3u + 2u] = h;
+            }
+            write("_jitter.ppm", jitterHeat);
+            {
+                // Raw values for a look at single regions: width, height, then range
+                // and jitter per pixel as float.
+                std::ofstream raw(giCaptureDir / (std::string(fc.name) + "_stats.bin"), std::ios::binary);
+                const uint32_t size[2] = { flickerWidth, flickerHeight };
+                std::vector<float> rawRange(pixels);
+                for (size_t i = 0; i < pixels; ++i)
+                    rawRange[i] = flickerMax[i] - flickerMin[i];
+                raw.write(reinterpret_cast<const char*>(size), sizeof(size));
+                raw.write(reinterpret_cast<const char*>(rawRange.data()), static_cast<std::streamsize>(pixels * sizeof(float)));
+                raw.write(reinterpret_cast<const char*>(jitter.data()), static_cast<std::streamsize>(pixels * sizeof(float)));
+            }
+            // Mean jitter of the image over time, in steps of 20 frames.
+            std::printf("GIJITTER case=%s per 20 frames:", fc.name);
+            for (size_t first = 2u; first + 20u <= flickerJitterTimeline.size(); first += 20u)
+            {
+                double sum = 0.0;
+                for (size_t k = first; k < first + 20u; ++k)
+                    sum += flickerJitterTimeline[k];
+                std::printf(" %.2f", sum / 20.0);
+            }
+            std::printf("\n");
+            std::sort(jitter.begin(), jitter.end());
+            const auto at = [&](double q) { return jitter[std::min(pixels - 1u, static_cast<size_t>(q * static_cast<double>(pixels)))]; };
+            const double share = 100.0 / static_cast<double>(pixels);
+            std::printf("GIJITTER case=%s mean=%.3f p50=%.2f p90=%.2f p99=%.2f max=%.1f share>=0.5=%.2f%% share>=1=%.2f%% share>=2=%.2f%%\n",
+                        fc.name, sumJitter / static_cast<double>(pixels), at(0.5), at(0.9), at(0.99), jitter.back(),
+                        share * static_cast<double>(overHalf), share * static_cast<double>(overOne), share * static_cast<double>(overTwo));
+        }
         write("_mean.ppm", mean);
+        if (flickerTailFrames > 0 && flickerTailRgb.size() == pixels * 3u)
+        {
+            std::vector<char> tail(pixels * 3u);
+            for (size_t i = 0; i < pixels * 3u; ++i)
+                tail[i] = static_cast<char>(static_cast<uint8_t>(std::min(flickerTailRgb[i] / static_cast<float>(flickerTailFrames) + 0.5f, 255.f)));
+            write("_tail.ppm", tail);
+        }
         std::sort(range.begin(), range.end());
         const auto pct = [&](double q) { return range[std::min(pixels - 1u, static_cast<size_t>(q * static_cast<double>(pixels)))]; };
         std::printf("GIFLICKER case=%s frames=%d meanLuma=%.1f range p50=%.1f p90=%.1f p99=%.1f max=%.1f meanStd=%.3f "
@@ -2593,6 +2657,9 @@ struct EditorLoadingSmokeTest final : IAppScene
             state.surfaceCacheOverlay = 0.f;
             if (const char* budget = std::getenv("KROM_GI_BUDGET_K"))
                 state.surfaceCacheRayBudgetK = std::max(1, std::atoi(budget));
+            // KROM_GI_FINAL_GATHER=0: the resolve of package 4 instead of the final gather.
+            if (const char* gather = std::getenv("KROM_GI_FINAL_GATHER"))
+                state.surfaceCacheFinalGather = std::atoi(gather) != 0;
             if (const char* history = std::getenv("KROM_GI_HISTORY"))
                 state.surfaceCacheHistory = std::max(1, std::atoi(history));
             giStage = 1;
@@ -2803,7 +2870,11 @@ struct EditorLoadingSmokeTest final : IAppScene
                             giLitCascades, rayCounters.sunLit);
                 // Far away the coarse cascades lose fine self-shadowing (as in the PBR
                 // shader); a gross error (wrong mapping, all shadowed) is far larger.
-                Check(std::fabs(giLitCascades - rayCounters.sunLit) < 0.15f, "GI bench: sunlit share agrees");
+                // Only with enough shadow rays of the cache rays themselves: hits on cells
+                // that hold their direct light (SC_ACCUM_DIRECT) send none, and a few
+                // dozen rays a frame give no share to compare.
+                Check(rayCounters.sunRays < 500u || std::fabs(giLitCascades - rayCounters.sunLit) < 0.15f,
+                      "GI bench: sunlit share agrees");
                 res.settings.useCascades = true;
                 std::fflush(stdout);
                 // The same run without GI in the PBR shaders: cost of the opaque pass.
@@ -2872,6 +2943,8 @@ struct EditorLoadingSmokeTest final : IAppScene
                 // kFlickerStepAt frames and on again KROM_GI_FLICKER_OPEN frames later (a
                 // wall of a sealed room: light comes in, then the room is shut again).
                 { "open_close",      false, true,  true,  true,  true,  0u, 8u, 0.f },
+                // The same with the final image and the exposure of the project.
+                { "open_close_final", true, true,  true,  true,  true,  0u, 1u, 0.f },
             };
             const auto wanted = [](const char* name) {
                 const char* filter = std::getenv("KROM_GI_FLICKER_CASES");
@@ -2896,8 +2969,24 @@ struct EditorLoadingSmokeTest final : IAppScene
                 giWait = 0;
                 if (flickerCase >= count)
                 {
+                    if (flickerPlaying)
+                        app.StopEditorPlay();
+                    flickerPlaying = false;
                     close();
                     break;
+                }
+                // KROM_GI_FLICKER_PLAY=1: the cases run in Play (scripts, the game's
+                // camera, physics), started once before the first case.
+                if (std::getenv("KROM_GI_FLICKER_PLAY") && !flickerPlaying)
+                {
+                    // BeginEditorPlay does not load the project's scripts (StartEditorPlay
+                    // builds them first); take the library that is already built.
+                    const bool scripts = app.ReloadProjectScriptModule(true);
+                    if (!scripts)
+                        std::printf("GIFLICKER scripts: %s\n", app.m_editorFrameCtx->lastFileMessage.c_str());
+                    Check(scripts, "GI flicker: project scripts loaded");
+                    flickerPlaying = app.BeginEditorPlay();
+                    Check(flickerPlaying, "GI flicker: Play started");
                 }
                 // A new cache per case: every case settles from the same start.
                 sc::RequestSurfaceCacheReset(res);
@@ -2924,7 +3013,9 @@ struct EditorLoadingSmokeTest final : IAppScene
                 break;
             }
             auto* device = context.renderLoop.GetRenderSystem().GetDevice();
-            const TextureHandle texture = device->GetRenderTargetColorTexture(app.m_sceneView.rt);
+            // In Play the game view shows the scene; the scene view stands still.
+            const TextureHandle texture = device->GetRenderTargetColorTexture(
+                flickerPlaying && app.m_gameView.rt.IsValid() ? app.m_gameView.rt : app.m_sceneView.rt);
             std::vector<uint8_t> rgba;
             uint32_t width = 0u, height = 0u;
             if (!device->ReadTexturePixels(texture, rgba, width, height) ||
@@ -2934,6 +3025,22 @@ struct EditorLoadingSmokeTest final : IAppScene
                 break;
             }
             const size_t pixels = static_cast<size_t>(width) * height;
+            // KROM_GI_FLICKER_DUMP=<n>: every n-th frame of a case as <case>_f<frame>.ppm
+            // (what a moving camera or player looks like; the mean image blurs it).
+            if (const char* dump = std::getenv("KROM_GI_FLICKER_DUMP"))
+                if (const int every = std::max(1, std::atoi(dump)); flickerCaptured % every == 0)
+                {
+                    std::vector<char> rgb;
+                    rgb.reserve(pixels * 3u);
+                    for (size_t i = 0; i < rgba.size(); i += 4u)
+                        rgb.insert(rgb.end(), { static_cast<char>(rgba[i]), static_cast<char>(rgba[i + 1]),
+                                                static_cast<char>(rgba[i + 2]) });
+                    char name[96];
+                    std::snprintf(name, sizeof(name), "%s_f%03d.ppm", fc.name, flickerCaptured);
+                    std::ofstream out(giCaptureDir / name, std::ios::binary);
+                    out << "P6\n" << width << ' ' << height << "\n255\n";
+                    out.write(rgb.data(), static_cast<std::streamsize>(rgb.size()));
+                }
             const sc::SurfaceCacheCounters counters = sc::SurfaceCacheLastCounters(res);
             if (flickerCaptured == 0 || width != flickerWidth || height != flickerHeight)
             {
@@ -2945,6 +3052,12 @@ struct EditorLoadingSmokeTest final : IAppScene
                 flickerSum.assign(pixels, 0.f);
                 flickerSumSq.assign(pixels, 0.f);
                 flickerRgb.assign(pixels * 3u, 0.f);
+                flickerPrev1.assign(pixels, 0.f);
+                flickerPrev2.assign(pixels, 0.f);
+                flickerJitter.assign(pixels, 0.f);
+                flickerJitterTimeline.clear();
+                flickerTailRgb.assign(pixels * 3u, 0.f);
+                flickerTailFrames = 0;
                 flickerCreated = flickerEvicted = flickerActiveMax = 0u;
                 flickerActiveMin = counters.active;
                 flickerUploads = res.lastUploads;
@@ -2955,7 +3068,7 @@ struct EditorLoadingSmokeTest final : IAppScene
                 app.m_world->View<LightComponent>([](EntityID, LightComponent& light) {
                     light.intensity *= 3.f;
                 });
-            if (std::string_view(fc.name) == "open_close")
+            if (std::string_view(fc.name).substr(0, 10) == "open_close")
             {
                 const char* toggle = std::getenv("KROM_GI_FLICKER_TOGGLE");
                 const char* openEnv = std::getenv("KROM_GI_FLICKER_OPEN");
@@ -2977,6 +3090,84 @@ struct EditorLoadingSmokeTest final : IAppScene
                     Check(found, "GI flicker: entity to toggle found");
                 }
             }
+            // KROM_GI_FLICKER_MOVE="<entity name>,dx,dy,dz,frames": from kFlickerStepAt on
+            // that entity moves by d (local) in equal steps over that many frames, like a
+            // drag with the gizmo. KROM_GI_FLICKER_MOVE_RESET=1 clears the cache once it
+            // has arrived (the reference: the same scene settled from nothing).
+            if (const char* move = std::getenv("KROM_GI_FLICKER_MOVE"))
+            {
+                const std::string spec = move;
+                const size_t comma = spec.find(',');
+                float d[3] = {};
+                int frames = 0;
+                if (comma != std::string::npos &&
+                    std::sscanf(spec.c_str() + comma + 1u, "%f,%f,%f,%d", &d[0], &d[1], &d[2], &frames) == 4 && frames > 0)
+                {
+                    const std::string name = spec.substr(0u, comma);
+                    const int step = flickerCaptured - kFlickerStepAt;
+                    if (step >= 0 && step < frames)
+                    {
+                        bool found = false;
+                        app.m_world->ForEachAlive([&](EntityID e) {
+                            const auto* entityName = app.m_world->Get<NameComponent>(e);
+                            auto* transform = app.m_world->Get<TransformComponent>(e);
+                            if (entityName && transform && entityName->name == name)
+                            {
+                                const float f = 1.f / static_cast<float>(frames);
+                                transform->localPosition = transform->localPosition + math::Vec3{ d[0] * f, d[1] * f, d[2] * f };
+                                transform->dirty = true;
+                                ++transform->localVersion;
+                                found = true;
+                            }
+                        });
+                        Check(found, "GI flicker: entity to move found");
+                    }
+                    if (step == frames && std::getenv("KROM_GI_FLICKER_MOVE_RESET"))
+                        sc::RequestSurfaceCacheReset(res);
+                }
+            }
+            // KROM_GI_FLICKER_WALK="W:90,A:60" (with KROM_GI_FLICKER_PLAY): from
+            // kFlickerStepAt on these keys are held one after the other for that many
+            // frames each, as if typed into the focused game view (the player walks).
+            if (const char* walk = flickerPlaying ? std::getenv("KROM_GI_FLICKER_WALK") : nullptr)
+            {
+                // The game panel takes the focus itself (the UI clears the flag every frame).
+                app.m_editorFrameCtx->focusGamePanel = true;
+                if (auto* input = context.renderLoop.GetInput())
+                {
+                    int start = kFlickerStepAt;
+                    for (const char* p = walk; *p;)
+                    {
+                        const char letter = *p;
+                        int held = 0;
+                        if (p[1] != ':' || std::sscanf(p + 2, "%d", &held) != 1 || letter < 'A' || letter > 'Z')
+                            break;
+                        const auto key = static_cast<platform::Key>(static_cast<int>(platform::Key::A) + (letter - 'A'));
+                        if (flickerCaptured == start)
+                            input->OnKeyEvent(platform::InputKeyEvent{ key, true, false });
+                        if (flickerCaptured == start + held)
+                            input->OnKeyEvent(platform::InputKeyEvent{ key, false, false });
+                        if (flickerCaptured == start + held / 2)
+                            std::printf("GIWALK frame %d key %c down=%d focused=%d playActive=%d paused=%d\n", flickerCaptured, letter,
+                                        input->KeyDown(key) ? 1 : 0, app.m_editorFrameCtx->gameViewFocused ? 1 : 0,
+                                        app.m_editorFrameCtx->playActive ? 1 : 0, app.m_editorFrameCtx->playPaused ? 1 : 0);
+                        start += held;
+                        while (*p && *p != ',')
+                            ++p;
+                        if (*p == ',')
+                            ++p;
+                    }
+                }
+            }
+            // KROM_GI_FLICKER_STRAFE="dx,dy,dz" (editor camera, not in Play): the
+            // camera moves by this many metres every captured frame, as when the
+            // view is flown through a room (the case where the image boils).
+            if (const char* strafe = flickerPlaying ? nullptr : std::getenv("KROM_GI_FLICKER_STRAFE"))
+            {
+                float d[3] = {};
+                if (std::sscanf(strafe, "%f,%f,%f", &d[0], &d[1], &d[2]) == 3)
+                    app.m_editorFrameCtx->state.editorCamera.position += math::Vec3{ d[0], d[1], d[2] };
+            }
             const bool resetCase = std::string_view(fc.name) == "cache_reset";
             if (resetCase && flickerCaptured == kFlickerStepAt)
             {
@@ -2987,6 +3178,11 @@ struct EditorLoadingSmokeTest final : IAppScene
             }
             const bool compare = resetCase && flickerReference.size() == pixels && flickerCaptured >= kFlickerStepAt;
             double frameLuma = 0.0;
+            double frameJitter = 0.0;
+            const char* tailEnv = std::getenv("KROM_GI_FLICKER_TAIL");
+            const bool tailFrame = tailEnv && flickerCaptured > flickerFrames - std::max(1, std::atoi(tailEnv));
+            if (tailFrame)
+                ++flickerTailFrames;
             for (size_t i = 0; i < pixels; ++i)
             {
                 const float r = rgba[i * 4u], g = rgba[i * 4u + 1u], b = rgba[i * 4u + 2u];
@@ -2995,9 +3191,23 @@ struct EditorLoadingSmokeTest final : IAppScene
                 flickerMax[i] = std::max(flickerMax[i], luma);
                 flickerSum[i] += luma;
                 flickerSumSq[i] += luma * luma;
+                if (flickerCaptured >= 2)
+                {
+                    const float jitter = std::fabs(flickerPrev1[i] - 0.5f * (flickerPrev2[i] + luma));
+                    flickerJitter[i] += jitter;
+                    frameJitter += jitter;
+                }
+                flickerPrev2[i] = flickerPrev1[i];
+                flickerPrev1[i] = luma;
                 flickerRgb[i * 3u] += r;
                 flickerRgb[i * 3u + 1u] += g;
                 flickerRgb[i * 3u + 2u] += b;
+                if (tailFrame)
+                {
+                    flickerTailRgb[i * 3u] += r;
+                    flickerTailRgb[i * 3u + 1u] += g;
+                    flickerTailRgb[i * 3u + 2u] += b;
+                }
                 frameLuma += compare ? std::fabs(luma - flickerReference[i]) : luma;
             }
             // KROM_GI_FLICKER_PROBE="u,v;u,v;...": luma of these pixels (0..1 of
@@ -3024,6 +3234,7 @@ struct EditorLoadingSmokeTest final : IAppScene
                 std::printf("\n");
             }
             flickerTimeline.push_back(static_cast<float>(frameLuma / static_cast<double>(pixels)));
+            flickerJitterTimeline.push_back(static_cast<float>(frameJitter / static_cast<double>(pixels)));
             flickerCreated = std::max(flickerCreated, counters.created);
             flickerEvicted = std::max(flickerEvicted, counters.evicted);
             flickerActiveMin = std::min(flickerActiveMin, counters.active);

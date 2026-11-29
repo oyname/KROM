@@ -1108,7 +1108,8 @@ void TestSurfaceCacheShadersCompile(test::TestContext& ctx)
 {
     namespace sc = engine::renderer::addons::surface_cache;
     const bool haveDxc = !FindShaderTool(ShaderTool::Dxc).path.empty();
-    const struct { const char* name; const char* source; assets::ShaderStage stage; } shaders[] = {
+    struct ShaderEntry { const char* name; const char* source; assets::ShaderStage stage; };
+    std::vector<ShaderEntry> shaders = {
         { "surface_cache_trace.cs", sc::kTraceCsHlsl, assets::ShaderStage::Compute },
         { "surface_cache_overlay.ps", sc::kOverlayPsHlsl, assets::ShaderStage::Fragment },
         { "surface_cache_fullscreen.vs", sc::kFullscreenVsHlsl, assets::ShaderStage::Vertex },
@@ -1122,6 +1123,14 @@ void TestSurfaceCacheShadersCompile(test::TestContext& ctx)
         { "surface_cache_apply.ps", sc::kApplyPsHlsl[0], assets::ShaderStage::Fragment },
         { "surface_cache_apply_ms.ps", sc::kApplyPsHlsl[1], assets::ShaderStage::Fragment },
     };
+    // Final gather (package 5, screen probes): every pass, plain and MSAA depth.
+    for (uint32_t i = 0u; i < sc::SurfaceCacheGpuResources::kGatherPassCount * 2u; ++i)
+        shaders.push_back({ sc::kGatherNames[i], sc::kGatherPsHlsl[i], assets::ShaderStage::Fragment });
+    for (uint32_t i = 0u; i < 2u; ++i)
+    {
+        shaders.push_back({ sc::kGatherGenerateNames[i], sc::kGatherGenerateHlsl[i], assets::ShaderStage::Compute });
+        shaders.push_back({ sc::kGatherPlaceNames[i], sc::kGatherPlaceHlsl[i], assets::ShaderStage::Compute });
+    }
     for (const auto& entry : shaders)
     {
         assets::ShaderAsset shader{};
@@ -1457,7 +1466,7 @@ void RunSurfaceCacheFurnace(test::TestContext& ctx, uint32_t rayBudget, uint32_t
 
     constexpr uint32_t kCapacity = 1u << 14u;
     const float materials[8] = { 0.5f, 0.5f, 0.5f, 1.f, emission, emission, emission, 0.f };   // albedo, emission
-    const float dirtyBox[8] = {};
+    const float dirtyBox[12] = {};   // one box: three float4
     // As the add-on uploads them: material id = index into the material table.
     std::vector<collision::GpuBvhInstance> instances = scene.Instances();
     for (collision::GpuBvhInstance& instance : instances)
@@ -1469,10 +1478,10 @@ void RunSurfaceCacheFurnace(test::TestContext& ctx, uint32_t rayBudget, uint32_t
               makeBuffer(scene.BlasTriangles().data(), static_cast<uint32_t>(scene.BlasTriangles().size()), sizeof(collision::BvhTriangle), false, sceneBuffers[2], &sceneViews[2], nullptr) &&
               makeBuffer(instances.data(), static_cast<uint32_t>(instances.size()), sizeof(collision::GpuBvhInstance), false, sceneBuffers[3], &sceneViews[3], nullptr) &&
               makeBuffer(materials, 2u, 16u, false, sceneBuffers[4], &sceneViews[4], nullptr) &&
-              makeBuffer(dirtyBox, 2u, 16u, false, sceneBuffers[5], &sceneViews[5], nullptr);
+              makeBuffer(dirtyBox, 3u, 16u, false, sceneBuffers[5], &sceneViews[5], nullptr);
     // u0 keys, u1 cellA, u2 cellB, u3 cellFrame, u4 accum, u5 active list, u6 counters, u7 pending
-    // (sizes as EnsureGrid in SurfaceCachePass.cpp: accum holds SC_ACCUM_WORDS = 12 words per slot)
-    const uint32_t gridCounts[8] = { kCapacity, kCapacity, kCapacity, kCapacity, kCapacity * 12u, kCapacity,
+    // (sizes as EnsureGrid in SurfaceCachePass.cpp: accum holds SC_ACCUM_WORDS = 22 words per slot)
+    const uint32_t gridCounts[8] = { kCapacity, kCapacity, kCapacity, kCapacity, kCapacity * 22u, kCapacity,
                                      sc::SurfaceCacheGrid::kCounterWords, kCapacity };
     const uint32_t gridStrides[8] = { 4u, 16u, 16u, 4u, 4u, 4u, 4u, 4u };
     ComPtr<ID3D11Buffer> grid[8];
@@ -1869,14 +1878,14 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
 
     // Cells of the floor (+Y bucket, q.y = 0) on four levels; hole: no cells with
     // a centre |x| < 1.5 (second run).
-    // accum: SC_ACCUM_WORDS = 12 words per slot, the display value the resolve reads in words 8 to 10.
+    // accum: SC_ACCUM_WORDS = 22 words per slot, the display value the resolve reads in words 8 to 10.
     const auto fillGrid = [&](bool hole, std::vector<uint32_t>& keys, std::vector<uint32_t>& cellA, std::vector<uint32_t>& cellB,
                               std::vector<uint32_t>& accum)
     {
         keys.assign(kCapacity, 0u);
         cellA.assign(kCapacity * 4u, 0u);
         cellB.assign(kCapacity * 4u, 0u);
-        accum.assign(kCapacity * 12u, 0u);
+        accum.assign(kCapacity * 22u, 0u);
         uint32_t full = 0u;
         for (uint32_t level = 0u; level < 4u; ++level)
         {
@@ -1902,9 +1911,9 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
                     std::memcpy(&cellA[slot * 4u + 1u], &e.y, 4u);
                     std::memcpy(&cellA[slot * 4u + 2u], &e.z, 4u);
                     cellA[slot * 4u + 3u] = 64u;
-                    std::memcpy(&accum[slot * 12u + 8u], &e.x, 4u);
-                    std::memcpy(&accum[slot * 12u + 9u], &e.y, 4u);
-                    std::memcpy(&accum[slot * 12u + 10u], &e.z, 4u);
+                    std::memcpy(&accum[slot * 22u + 8u], &e.x, 4u);
+                    std::memcpy(&accum[slot * 22u + 9u], &e.y, 4u);
+                    std::memcpy(&accum[slot * 22u + 10u], &e.z, 4u);
                     // Registered surface point: on the floor somewhere in the cell.
                     const Vec3 surface{ centre.x + 0.2f * size, 0.f, centre.z - 0.1f * size };
                     std::memcpy(&cellB[slot * 4u + 0u], &surface.x, 4u);
@@ -2156,7 +2165,11 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
                     continue;
                 const Vec3 e = linearE(p);
                 const uint32_t level = ScLevelCpu(p, camera, levelDistance);
-                const bool inHole = hole && std::fabs(p.x) < 0.4f && level <= 2u;
+                // The hole has no cells on levels 0 to 2. In the band before level 3
+                // (SC_LEVEL_BLEND, the outer quarter of level 2) the resolve fades to
+                // level 3, whose 4 m cells reach across the hole: no far field there.
+                const bool fadesToLevel3 = level == 2u && (p - camera).Length() > 0.75f * 4.f * levelDistance;
+                const bool inHole = hole && std::fabs(p.x) < 0.4f && level <= 2u && !fadesToLevel3;
                 if (a < 0.f)
                     ++farFieldTexels;
                 else

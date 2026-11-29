@@ -5,7 +5,7 @@
   "backend": "vulkan",
   "assetRoot": "Assets",
   "shaderCache": "shader-bin",
-  "editorScene": "Assets/Scenes/car.json",
+  "editorScene": "Assets/Scenes/Room 2.json",
   "sceneOrder": [
     "car",
     "Room 2",
@@ -87,6 +87,9 @@
       "contactShadowThickness": 0.061,
       "contactShadowIntensity": 1,
       "contactShadowSteps": 12,
+      "bloomEnabled": true,
+      "bloomIntensity": 0.01,
+      "bloomThreshold": 0.02,
       "shadowSunResolution": 2048,
       "shadowLocalResolution": 2048,
       "shadowFilter": 2
