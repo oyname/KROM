@@ -2858,6 +2858,20 @@ static void DrawEditorBuildToolSettings(EditorFrameContext& ctx)
     });
 }
 
+static void DrawEditorMcpSettings(EditorFrameContext& ctx)
+{
+    auto& preferences = ctx.state.editorPreferences;
+    SettingsCard("##settings_mcp", "settings.mcp", ICON_LC_SPARKLES, [&] {
+        value_ui::Checkbox(LocalizedLabel("settings.mcp_enabled").c_str(), &preferences.mcpServer);
+        int port = preferences.mcpPort;
+        if (value_ui::InputInt(LocalizedLabel("settings.mcp_port").c_str(), &port))
+            preferences.mcpPort = std::clamp(port, 1024, 65535);
+        value_ui::RowLabel("", nullptr, false);
+        ImGui::TextDisabled("http://127.0.0.1:%d/mcp", preferences.mcpPort);
+        SettingsTip("settings.mcp_tip");
+    });
+}
+
 static void DrawEditorExternalTools(EditorFrameContext& ctx)
 {
     SettingsCard("##settings_code_editor", "settings.code_editor", ICON_LC_CODE, [&] {
@@ -2886,6 +2900,7 @@ static void DrawEditorExternalTools(EditorFrameContext& ctx)
         SettingsTip("settings.code_editor_tip");
     });
     DrawEditorBuildToolSettings(ctx);
+    DrawEditorMcpSettings(ctx);
 }
 
 static void DrawEditorSettingsDialog(EditorFrameContext& ctx)

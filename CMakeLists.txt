@@ -431,6 +431,7 @@ add_subdirectory(addons/audio)
 add_subdirectory(addons/gameplay)
 if(KROM_BUILD_EDITOR)
     add_subdirectory(addons/editor)
+    add_subdirectory(addons/mcp)
 endif()
 
 if(TARGET engine_platform_win32)
@@ -649,6 +650,7 @@ function(krom_add_editor target platform_target backend_addon backend_define)
     endif()
     add_executable(${target}
         app/KromEditorApp.cpp
+        app/KromEditorAppMcp.cpp
         ${_editor_main}
         app/editor/EditorScene.cpp
         app/editor/ScriptModuleHost.cpp
@@ -684,6 +686,7 @@ function(krom_add_editor target platform_target backend_addon backend_define)
         engine_animation
         engine_prefab
         engine_editor
+        engine_mcp
         engine_script
         engine_gameplay
         ${platform_target}
@@ -902,7 +905,8 @@ add_executable(krom_tests
     tests/test_postprocess.cpp
     tests/test_editor_commands.cpp
     tests/test_editor_close.cpp
-    tests/test_gi.cpp)
+    tests/test_gi.cpp
+    tests/test_mcp.cpp)
 target_include_directories(krom_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/tests
     ${CMAKE_CURRENT_SOURCE_DIR}/addons/forward
@@ -939,6 +943,7 @@ target_link_libraries(krom_tests PRIVATE
     engine_outline
     engine_particles
     engine_editor
+    engine_mcp
     engine_debug_draw
 )
 if(WIN32)

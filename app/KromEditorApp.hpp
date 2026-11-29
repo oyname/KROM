@@ -23,6 +23,7 @@
 #include "core/ProjectSettings.hpp"
 #include "app/editor/BuildProcess.hpp"
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -38,6 +39,7 @@
 #include "addons/editor/EditorAssetBrowser.hpp"
 #include "addons/animation/AnimationSystem.hpp"
 #include "addons/animation/SkinningSystem.hpp"
+#include "addons/mcp/McpServer.hpp"
 #include "addons/gameplay/GameSimulation.hpp"
 #endif
 #include "addons/script/IRenderSettingsService.hpp"
@@ -270,9 +272,16 @@ private:
     void UploadSkinning();
     [[nodiscard]] engine::gameplay::GameSimulationHooks MakeEditorPlayHooks();
     void ApplyProjectRenderSettings();
+    // Live render options (not saved): scripts during play and the MCP tools.
+    // ApplyProjectRenderSettings brings back the project values.
+    [[nodiscard]] engine::script::IRenderSettingsService& LiveRenderSettings();
     EntityID InstantiatePrefabForPlay(std::string_view prefabAssetPath, const math::Vec3& position,
                                       const math::Quat& rotation, const math::Vec3& scale);
     void LoadSceneForPlay(const engine::script::SceneLoadRequest& request);
+    // Editor MCP server (KromEditorAppMcp.cpp): starts/stops it from the editor
+    // preferences and runs queued tool calls on the main thread.
+    void UpdateMcpServer(bool sceneLoading);
+    void RegisterMcpTools(engine::mcp::McpServer& server);
 #endif
     KromEditorAppConfig m_config{};
     renderer::DeviceFactory::Registry m_deviceFactoryRegistry;
@@ -416,6 +425,11 @@ private:
     engine::script::PrefabInstantiateFn         m_playInstantiatePrefab;
     bool                                        m_playActive = false;
     bool                                        m_playPaused = false;
+    std::unique_ptr<engine::mcp::McpServer>     m_mcpServer;
+    uint16_t                                    m_mcpPort = 0u;       // port of the running server
+    bool                                        m_mcpStartFailed = false;
+    std::atomic<uint32_t>                       m_mcpGpuTimingUsers{0u}; // frame_stats calls measuring GPU passes
+    uint64_t                                    m_mcpFrameIndex = 0u;
 #endif
 };
 

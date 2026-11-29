@@ -225,7 +225,9 @@ static void RestoreEditorSelection(EditorFrameContext& ctx, const EditorSelectio
     ctx.state.deleteConfirmOpen = false;
 }
 
-static bool IsEditorRuntimeEntity(EditorFrameContext& ctx, EntityID id)
+} // namespace
+
+bool IsEditorRuntimeEntity(EditorFrameContext& ctx, EntityID id)
 {
     if (ctx.world.Has<EditorRuntimeGizmoTag>(id))
         return true;
@@ -243,6 +245,8 @@ static bool IsEditorRuntimeEntity(EditorFrameContext& ctx, EntityID id)
     return false;
 }
 
+namespace {
+
 static void DestroyEditorRuntimeEntities(EditorFrameContext& ctx)
 {
     std::vector<EntityID> runtimeEntities;
@@ -254,7 +258,9 @@ static void DestroyEditorRuntimeEntities(EditorFrameContext& ctx)
         ctx.world.DestroyEntity(id);
 }
 
-static serialization::SceneSerializer MakeEditorSceneSerializer(EditorFrameContext& ctx)
+} // namespace
+
+serialization::SceneSerializer MakeEditorSceneSerializer(EditorFrameContext& ctx)
 {
     serialization::SceneSerializer serializer(ctx.world);
     serializer.RegisterDefaultHandlers();
@@ -271,6 +277,8 @@ static serialization::SceneSerializer MakeEditorSceneSerializer(EditorFrameConte
     RegisterEditorSerializationHandlers(serializer);
     return serializer;
 }
+
+namespace {
 
 static serialization::SceneDeserializer MakeEditorSceneDeserializer(EditorFrameContext& ctx)
 {

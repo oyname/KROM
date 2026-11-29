@@ -385,6 +385,7 @@ struct EditorShaderCompileStatus
 struct EditorFrameContext
 {
     std::array<double, 6> appCpuTimings{};
+    double                 editorUiMs = 0.0;   // CPU time of the editor UI panels in the last frame
     ecs::World&            world;
     MaterialSystem&        materials;
     assets::AssetRegistry& registry;

@@ -3284,6 +3284,8 @@ int KromEditorApp::Run(IAppScene& scene)
 #endif
 
 #ifdef KROM_EDITOR_HAS_IMGUI
+        // Before the frame is built: tools read the views of the previous frame.
+        UpdateMcpServer(sceneLoading);
         measureAppCpu(0);
 #endif
         if (!sceneLoading)
@@ -3806,7 +3808,7 @@ int KromEditorApp::Run(IAppScene& scene)
             m_editorFrameCtx->renderStats = &m_renderLoop.GetRenderSystem().GetStats();
             UpdateSurfaceCache();
             m_renderLoop.GetRenderSystem().SetGpuPassTimingEnabled(
-                m_editorState.profilerGpuTiming ||
+                m_editorState.profilerGpuTiming || m_mcpGpuTimingUsers.load() > 0u ||
                 (m_surfaceCacheResources && renderer::addons::surface_cache::SurfaceCacheWantsGpuTimings(*m_surfaceCacheResources)));
             // Post-process volumes over the scene cards and project values. The
             // stored values (m_editorState, project settings) stay unchanged.
@@ -6419,13 +6421,18 @@ private:
 
 } // namespace
 
-engine::gameplay::GameSimulationHooks KromEditorApp::MakeEditorPlayHooks()
+engine::script::IRenderSettingsService& KromEditorApp::LiveRenderSettings()
 {
-    engine::gameplay::GameSimulationHooks hooks{};
     if (!m_playRenderSettings)
         m_playRenderSettings = std::make_unique<EditorRenderSettingsService>(m_editorState, m_contactShadowResources,
                                                                              m_shadowQuality);
-    hooks.renderSettings = m_playRenderSettings.get();
+    return *m_playRenderSettings;
+}
+
+engine::gameplay::GameSimulationHooks KromEditorApp::MakeEditorPlayHooks()
+{
+    engine::gameplay::GameSimulationHooks hooks{};
+    hooks.renderSettings = &LiveRenderSettings();
     hooks.instantiatePrefab = &m_playInstantiatePrefab;
     hooks.materials = &m_materialSystem;
     hooks.jobs = &m_jobSystem;
@@ -8550,6 +8557,10 @@ bool KromEditorApp::DeleteEditorScene(const std::string& sceneName)
 
 void KromEditorApp::Shutdown()
 {
+#ifdef KROM_EDITOR_HAS_IMGUI
+    // Pending MCP calls fail; nothing may run against the editor while it closes.
+    m_mcpServer.reset();
+#endif
     // Let queued jobs finish while everything they may use (world, script module,
     // assets) still exists.
     m_jobSystem.WaitIdle();

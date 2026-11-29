@@ -33,6 +33,7 @@ int RunPostProcessTests();
 int RunEditorCommandTests();
 int RunEditorCloseTests();
 int RunGiTests();
+int RunMcpTests();
 #if defined(KROM_TESTS_HAVE_PHYSICS)
 int RunPhysicsTests();
 #endif
@@ -84,6 +85,7 @@ int main(int argc, char** argv)
     failures += RunEditorCommandTests();
     failures += RunEditorCloseTests();
     failures += RunGiTests();
+    failures += RunMcpTests();
 #if defined(KROM_TESTS_HAVE_PHYSICS)
     failures += RunPhysicsTests();
 #endif

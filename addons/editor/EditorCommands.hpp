@@ -3,6 +3,7 @@
 #include "addons/editor/EditorFeature.hpp"
 #include "addons/editor/EditorComponents.hpp"
 #include "addons/lighting/LightingComponents.hpp"
+#include "serialization/SceneSerializer.hpp"
 #include <filesystem>
 #include <functional>
 #include <optional>
@@ -20,6 +21,10 @@ bool RedoEditorHistory(EditorFrameContext& ctx);
 
 [[nodiscard]] EditorEntityId GetStableEditorEntityId(EditorFrameContext& ctx, EntityID entity);
 [[nodiscard]] EntityID ResolveEditorEntity(const EditorFrameContext& ctx, EditorEntityId id);
+// Gizmos, previews, thumbnails and other helper entities the hierarchy never shows.
+[[nodiscard]] bool IsEditorRuntimeEntity(EditorFrameContext& ctx, EntityID id);
+// Serializer with every component handler the editor writes into scenes.
+[[nodiscard]] serialization::SceneSerializer MakeEditorSceneSerializer(EditorFrameContext& ctx);
 
 struct EditorHistoryOperation
 {
