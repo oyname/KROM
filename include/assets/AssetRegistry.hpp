@@ -80,21 +80,56 @@ struct MeshAsset : AssetBase
         return false;
     }
 
-    // Berechnet AABB aller Vertices
+    // AABB of all vertices. The editor asks for it every frame for every mesh
+    // entity, so the result is cached. The cache is rebuilt when the geometry
+    // revision, the submesh count or a position array (size or storage) changed.
+    // Code that edits existing positions in place must call InvalidateBounds().
     void ComputeBounds(math::Vec3& outMin, math::Vec3& outMax) const
     {
-        outMin = math::Vec3( FLT_MAX,  FLT_MAX,  FLT_MAX);
-        outMax = math::Vec3(-FLT_MAX, -FLT_MAX, -FLT_MAX);
+        const size_t signature = BoundsSignature();
+        if (!boundsCache.valid || boundsCache.revision != geometryRevision || boundsCache.signature != signature)
+        {
+            math::Vec3 lo( FLT_MAX,  FLT_MAX,  FLT_MAX);
+            math::Vec3 hi(-FLT_MAX, -FLT_MAX, -FLT_MAX);
+            for (const auto& sub : submeshes)
+            {
+                const float* p = sub.positions.data();
+                for (size_t i = 0; i + 2 < sub.positions.size(); i += 3)
+                {
+                    lo.x = std::min(lo.x, p[i]);     hi.x = std::max(hi.x, p[i]);
+                    lo.y = std::min(lo.y, p[i + 1]); hi.y = std::max(hi.y, p[i + 1]);
+                    lo.z = std::min(lo.z, p[i + 2]); hi.z = std::max(hi.z, p[i + 2]);
+                }
+            }
+            boundsCache = {true, geometryRevision, signature, lo, hi};
+        }
+        outMin = boundsCache.min;
+        outMax = boundsCache.max;
+    }
+
+    void InvalidateBounds() const noexcept { boundsCache.valid = false; }
+
+    // Cache of ComputeBounds (main thread only, like every caller).
+    struct BoundsCache
+    {
+        bool       valid = false;
+        uint64_t   revision = 0u;
+        size_t     signature = 0u;
+        math::Vec3 min{};
+        math::Vec3 max{};
+    };
+    mutable BoundsCache boundsCache{};
+
+private:
+    [[nodiscard]] size_t BoundsSignature() const noexcept
+    {
+        size_t h = submeshes.size();
         for (const auto& sub : submeshes)
         {
-            for (size_t i = 0; i + 2 < sub.positions.size(); i += 3)
-            {
-                math::Vec3 p{ sub.positions[i], sub.positions[i+1], sub.positions[i+2] };
-                outMin.x = std::min(outMin.x, p.x); outMax.x = std::max(outMax.x, p.x);
-                outMin.y = std::min(outMin.y, p.y); outMax.y = std::max(outMax.y, p.y);
-                outMin.z = std::min(outMin.z, p.z); outMax.z = std::max(outMax.z, p.z);
-            }
+            h = h * 1000003u ^ reinterpret_cast<uintptr_t>(sub.positions.data());
+            h = h * 1000003u ^ sub.positions.size();
         }
+        return h;
     }
 };
 

@@ -38,6 +38,7 @@ void TouchSurface(const SurfaceContext& ctx, RuntimeMaterialCache& runtimeMateri
     submesh.rawVertexStride = 0u;
     mesh->gpuStatus.dirty = true;
     mesh->gpuStatus.uploaded = false;
+    mesh->InvalidateBounds();
     std::erase_if(runtimeMaterialCache, [&](const auto& item) {
         return static_cast<uint32_t>(item.first & 0xFFFFFFFFull) == record->mesh.value;
     });
