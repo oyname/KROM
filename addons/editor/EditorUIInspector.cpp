@@ -5099,17 +5099,16 @@ void DrawInspector(EditorFrameContext& ctx)
         if (ImGui::IsItemDeactivatedAfterEdit())
             CommitPendingComponentEdit(ctx, "multisel.pivot.rot");
 
-        // ── Scale — zeigt den Wert der ersten Entity; Änderungen werden als
-        //           absoluter Delta auf alle Objekte angewendet. So verhält
-        //           sich die Eingabe konsistent mit der Einzelauswahl:
-        //           "5 eingeben" setzt alle auf 5, Drag-Bewegungen sind relativ.
+        // Scale: shows the first object that is scaled itself (not only through
+        // a selected parent). A changed axis is set to the entered value on all.
         {
-            // Anzeigewert: Scale der ersten Entity in der Auswahl
             math::Vec3 displayScale{1.f, 1.f, 1.f};
-            const EntityID first = ctx.state.multiSelection.empty()
-                ? NULL_ENTITY : ctx.state.multiSelection[0];
-            if (first.IsValid() && ctx.world.IsAlive(first))
-                displayScale = WorldScale(ctx, first);
+            for (EntityID e : ctx.state.multiSelection)
+                if (IsMultiTransformTarget(ctx, e) && ctx.world.Has<TransformComponent>(e))
+                {
+                    displayScale = WorldScale(ctx, e);
+                    break;
+                }
 
             const math::Vec3 displayScaleBefore = displayScale;
             auto mSclResult = InspectorDragFloat3(Translate("transform.scale"), "##mscl", &displayScale.x, 0.01f,
@@ -5119,26 +5118,23 @@ void DrawInspector(EditorFrameContext& ctx)
             {
                 BeginPendingSelectionComponentEdit<TransformComponent>(ctx, "multisel.pivot.scl", "Gruppe skaliert");
 
-                // Delta = Differenz zwischen neuem und altem Anzeigewert
-                const math::Vec3 delta{
-                    displayScale.x - displayScaleBefore.x,
-                    displayScale.y - displayScaleBefore.y,
-                    displayScale.z - displayScaleBefore.z };
+                // A changed axis gets the entered value on every object (absolute,
+                // like the other shared fields). Adding only the difference left
+                // objects with another scale at a value nobody typed.
+                const bool changedX = displayScale.x != displayScaleBefore.x;
+                const bool changedY = displayScale.y != displayScaleBefore.y;
+                const bool changedZ = displayScale.z != displayScaleBefore.z;
 
                 for (EntityID e : ctx.state.multiSelection)
                 {
                     if (!IsMultiTransformTarget(ctx, e)) continue;
-                    if (!e.IsValid() || !ctx.world.IsAlive(e)) continue;
                     auto* tc = ctx.world.Get<TransformComponent>(e);
                     if (!tc) continue;
-                    const math::Vec3 oldScale = WorldScale(ctx, e);
-                    const math::Vec3 newScale{
-                        std::max(0.0001f, oldScale.x + delta.x),
-                        std::max(0.0001f, oldScale.y + delta.y),
-                        std::max(0.0001f, oldScale.z + delta.z) };
-                    const math::Mat4 world = math::Mat4::TRS(
-                        WorldPosition(ctx, e), WorldRotation(ctx, e), newScale);
-                    SetWorldTransform(ctx, e, *tc, world);
+                    math::Vec3 newScale = WorldScale(ctx, e);
+                    if (changedX) newScale.x = std::max(0.0001f, displayScale.x);
+                    if (changedY) newScale.y = std::max(0.0001f, displayScale.y);
+                    if (changedZ) newScale.z = std::max(0.0001f, displayScale.z);
+                    SetWorldScale(ctx, e, *tc, newScale);
                 }
             }
             if (ImGui::IsItemDeactivatedAfterEdit())
