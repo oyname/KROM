@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/Math.hpp"
 #include "core/Types.hpp"
 
 #include <chrono>
@@ -138,6 +139,12 @@ struct AssetBrowserState
 };
 
 void DrawAssetBrowser(EditorFrameContext& ctx, AssetBrowserState& browser);
+// Puts a model (.glb/.gltf) or prefab into the scene like a drop from the asset
+// browser: one undo step, the new root becomes the selection. Without a
+// position the model appears in front of the editor camera. NULL_ENTITY when
+// the file type is not supported or loading failed.
+EntityID PlaceAssetInScene(EditorFrameContext& ctx, const std::filesystem::path& path,
+                           const math::Vec3* worldPosition = nullptr);
 void DrawEditorConsole(EditorFrameContext& ctx);
 #ifdef KROM_EDITOR_HAS_IMGUI
 // Accept a model from the Asset Browser on the last drawn ImGui item.

@@ -12,6 +12,7 @@
 #include "core/Types.hpp"
 #include "core/Math.hpp"
 #include "core/ProjectSettings.hpp"
+#include "addons/editor/EditorAssistant.hpp"
 #include "addons/editor/EditorPreferences.hpp"
 #include "jobs/JobSystem.hpp"
 #include "addons/script/ScriptRegistry.hpp"
@@ -368,6 +369,10 @@ struct EditorState
     bool     profilerGpuTiming = false;
     // Open sections and options of the window (bits in EditorProfilerWindow.cpp).
     uint32_t profilerSections  = 0x0Fu;
+    // Window "Assistant" (EditorAssistantWindow.cpp): chat with Claude Code.
+    bool                  showAssistant = false;
+    AssistantChatState    assistant;
+    EditorWindowPlacement assistantWindowPlacement;
 };
 
 // Background shader compiles of the renderer (ShaderCompileProgress), copied
@@ -439,6 +444,17 @@ struct EditorFrameContext
     std::function<void()> bakeAllReflectionProbes;
     std::function<void(uint32_t)> setEditorDebugFlags;
     // Partikel-Vorschau eines Emitters von vorn starten (Burst erneut).
+    // Assistant window. assistantUnavailable returns why a message cannot be sent
+    // (empty = ready); assistantSend starts Claude Code on first use.
+    std::function<std::string()>          assistantUnavailable;
+    std::function<void(const std::string&)> assistantSend;
+    std::function<void()>                 assistantStop;
+    std::function<void()>                 assistantNewChat;
+    std::function<void()>                 assistantEnableMcp;
+    // Starts `claude auth login` (opens the browser) and waits for the sign-in.
+    std::function<void()>                 assistantLogin;
+    // `claude auth logout`: signs Claude Code out on this computer (all uses).
+    std::function<void()>                 assistantLogout;
     std::function<void(EntityID)> restartParticleEmitter;
     // Lebende Partikel eines Emitters in der Editor-Vorschau (Viewport-Leiste).
     std::function<uint32_t(EntityID)> particleCount;

@@ -21,12 +21,15 @@
 #include "renderer/IDevice.hpp"
 #include "platform/IWindow.hpp"
 #include "core/ProjectSettings.hpp"
+#include "app/editor/AssistantProcess.hpp"
 #include "app/editor/BuildProcess.hpp"
 #include <array>
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <chrono>
+#include <future>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -258,6 +261,11 @@ private:
     // der Editor-Welt. Start legt Szene und Rueckgaengig-Liste beiseite, Stop
     // stellt beides wieder her.
     bool StartEditorPlay();
+    // Builds the project's script module when it is out of date (the first half
+    // of Play). UpToDate: loaded and current, onBuilt is not called. Building:
+    // onBuilt(ok) runs in the main thread when the background build ends.
+    enum class ScriptBuildStart { Failed, UpToDate, Building };
+    ScriptBuildStart StartProjectScriptBuild(std::function<void(bool ok)> onBuilt);
     bool BeginEditorPlay();
     bool ReloadProjectScriptModule(bool reportMissing = false);
     bool CheckScriptEngineLibraries(std::string& error) const;
@@ -282,6 +290,14 @@ private:
     // preferences and runs queued tool calls on the main thread.
     void UpdateMcpServer(bool sceneLoading);
     void RegisterMcpTools(engine::mcp::McpServer& server);
+    // Assistant window (KromEditorAppAssistant.cpp): Claude Code as a child
+    // process that talks to this editor through the MCP server.
+    void SetupAssistantCallbacks();
+    void UpdateAssistant();
+    void UpdateAssistantLogin();
+    // Commits the undo transaction that collects one assistant answer's changes.
+    void FinishAssistantTransaction();
+    bool StartAssistantProcess(std::string& outError);
 #endif
     KromEditorAppConfig m_config{};
     renderer::DeviceFactory::Registry m_deviceFactoryRegistry;
@@ -430,6 +446,12 @@ private:
     bool                                        m_mcpStartFailed = false;
     std::atomic<uint32_t>                       m_mcpGpuTimingUsers{0u}; // frame_stats calls measuring GPU passes
     uint64_t                                    m_mcpFrameIndex = 0u;
+    std::unique_ptr<AssistantProcess>           m_assistantProcess;
+    std::unique_ptr<AssistantProcess>           m_assistantLogin;     // `claude auth login`
+    std::future<int>                            m_assistantAuthCheck; // `claude auth status`: 1, 0, -1
+    std::chrono::steady_clock::time_point       m_assistantAuthPollAt{};
+    bool                                        m_assistantLoggingOut = false;
+    bool                                        m_assistantTransactionOpen = false;
 #endif
 };
 

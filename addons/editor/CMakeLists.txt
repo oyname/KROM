@@ -29,6 +29,8 @@ add_library(engine_editor STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/EditorMaterialLibrary.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/EditorMaterialGraph.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/EditorAnimationWindow.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/EditorAssistant.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/EditorAssistantWindow.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/EditorModelClips.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/EditorAnimationControllers.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/EditorControllerGraph.cpp

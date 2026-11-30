@@ -194,6 +194,7 @@ void DrawSceneSettingsPanel(EditorFrameContext& ctx);
 // CPU time of the editor UI parts in this frame, in milliseconds.
 struct EditorUiTimings { double materials = 0, menus = 0, gizmos = 0, assets = 0, hierarchy = 0, inspector = 0, preview = 0; };
 void DrawProfilerWindow(EditorFrameContext& ctx, const EditorUiTimings& ui);
+void DrawAssistantWindow(EditorFrameContext& ctx);
 void DrawPerfMiniOverlay(const EditorFrameContext& ctx);
 
 // ── EditorUIInspector.cpp ─────────────────────────────────────────────────

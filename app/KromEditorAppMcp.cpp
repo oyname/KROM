@@ -10,7 +10,11 @@
 
 #ifdef KROM_EDITOR_HAS_IMGUI
 
+#include "addons/editor/EditorAssetBrowser.hpp"
 #include "addons/editor/EditorCommands.hpp"
+#include "app/editor/EnginePaths.hpp"
+#include "addons/script/ScriptList.hpp"
+#include "addons/editor/EditorScriptAssets.hpp"
 #include "addons/editor/EditorComponents.hpp"
 #include "addons/editor/EditorPreferences.hpp"
 #include "addons/mcp/McpImage.hpp"
@@ -20,6 +24,7 @@
 #include "renderer/RenderFrameConstants.hpp"
 
 #include <algorithm>
+#include <fstream>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -925,6 +930,706 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 return false;
             call.Finish(JsonResult("{\"live\":" + RenderSettingsJson(LiveRenderSettings().Get()) + "}"));
             return true;
+        }});
+
+    // ===================================================================
+    // Phase 3: scene changes. Only with "Allow Scene Changes" in the editor
+    // settings, never during play. Every change is one undo step and goes
+    // through the same editor commands as the UI; nothing is saved.
+    // ===================================================================
+
+    // Resolves {"id":..} or {"name":..} (exact, then case-insensitive).
+    const auto resolveEntity = [this](const McpCall& call, const char* idKey, const char* nameKey) -> EntityID {
+        auto& ctx = *m_editorFrameCtx;
+        const double idArg = call.ArgNumber(idKey, -1.0);
+        if (idArg >= 0.0)
+            return renderer::addons::editor::ResolveEditorEntity(ctx, static_cast<EditorEntityId>(idArg));
+        const std::string name = call.ArgString(nameKey);
+        if (name.empty())
+            return NULL_ENTITY;
+        EntityID exact = NULL_ENTITY, loose = NULL_ENTITY;
+        const std::string lower = LowerAscii(name);
+        ctx.world.ForEachAlive([&](EntityID id) {
+            if (exact.IsValid() || renderer::addons::editor::IsEditorRuntimeEntity(ctx, id)) return;
+            const std::string entityName = EntityName(ctx.world, id);
+            if (entityName == name) exact = id;
+            else if (!loose.IsValid() && LowerAscii(entityName) == lower) loose = id;
+        });
+        return exact.IsValid() ? exact : loose;
+    };
+    // Why a scene change is not possible now; empty = allowed.
+    const auto sceneEditBlocked = [this]() -> std::string {
+        if (!renderer::addons::editor::GetEditorPreferences().mcpAllowSceneEdits)
+            return "Scene changes are switched off. The user can allow them in Editor Settings > External Tools > "
+                   "MCP Server > Allow Scene Changes.";
+        if (m_playActive)
+            return "The editor is in play mode; changes would be lost when play stops. Ask the user to stop play.";
+        if (m_projectRoot.empty())
+            return "No project is open.";
+        return {};
+    };
+    const auto entitySummary = [this](EntityID entity) {
+        auto& ctx = *m_editorFrameCtx;
+        std::string json = "{\"id\":" + std::to_string(renderer::addons::editor::GetStableEditorEntityId(ctx, entity)) +
+                           ",\"name\":" + JsonQuote(EntityName(ctx.world, entity));
+        if (const auto* world = ctx.world.Get<WorldTransformComponent>(entity))
+            json += ",\"worldPosition\":" + Vec3Json(world->position);
+        return json + "}";
+    };
+
+    // -------------------------------------------------------------- asset_list
+    server.AddTool({"asset_list",
+        "Files in the project's Assets folder that can be used in the scene, with their path relative to "
+        "Assets (use it for entity_create). Read only.",
+        R"j({"type":"object","properties":{)j"
+        R"j("type":{"type":"string","enum":["all","model","prefab","material","script","scene","texture","audio"],"description":"Default all"},)j"
+        R"j("filter":{"type":"string","description":"Case-insensitive part of the path"},)j"
+        R"j("limit":{"type":"integer","description":"Default 200"}}})j",
+        [this](McpCall& call) {
+            const std::filesystem::path root = GetCurrentAssetRoot();
+            std::error_code error;
+            if (root.empty() || !std::filesystem::is_directory(root, error))
+            {
+                call.Fail("no project asset folder");
+                return true;
+            }
+            const std::string wanted = call.ArgString("type", "all");
+            const std::string filter = LowerAscii(call.ArgString("filter"));
+            const size_t limit = static_cast<size_t>(std::clamp(call.ArgNumber("limit", 200.0), 1.0, 5000.0));
+            const auto kindOf = [](const std::string& ext, const std::string& relLower) -> const char* {
+                if (ext == ".glb" || ext == ".gltf") return "model";
+                if (ext == ".prefab") return "prefab";
+                if (ext == ".mat") return "material";
+                if (ext == ".cpp" || ext == ".hpp" || ext == ".h") return "script";
+                if (ext == ".kscene" || (ext == ".json" && relLower.rfind("scenes/", 0) == 0)) return "scene";
+                if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga" || ext == ".hdr" || ext == ".dds" || ext == ".ktx2") return "texture";
+                if (ext == ".wav" || ext == ".ogg" || ext == ".mp3" || ext == ".flac") return "audio";
+                return nullptr;
+            };
+            std::string items;
+            size_t count = 0u, matched = 0u;
+            for (auto it = std::filesystem::recursive_directory_iterator(root, std::filesystem::directory_options::skip_permission_denied, error);
+                 !error && it != std::filesystem::recursive_directory_iterator(); it.increment(error))
+            {
+                if (!it->is_regular_file(error)) continue;
+                const std::string rel = PathToGenericUtf8(std::filesystem::relative(it->path(), root, error));
+                if (error || rel.empty() || rel.find(".bak") != std::string::npos) continue;
+                const std::string relLower = LowerAscii(rel);
+                const char* kind = kindOf(LowerAscii(PathToUtf8(it->path().extension())), relLower);
+                if (!kind || (wanted != "all" && wanted != kind)) continue;
+                if (!filter.empty() && relLower.find(filter) == std::string::npos) continue;
+                ++matched;
+                if (count >= limit) continue;
+                ++count;
+                if (!items.empty()) items += ",\n";
+                items += "{\"path\":" + JsonQuote(rel) + ",\"type\":" + JsonQuote(kind) + "}";
+            }
+            call.Finish(JsonResult("{\"count\":" + std::to_string(count) + ",\"matched\":" + std::to_string(matched) +
+                                   ",\"truncated\":" + (matched > count ? "true" : "false") + ",\"assets\":[\n" + items + "\n]}"));
+            return true;
+        }});
+
+    // ----------------------------------------------------------- entity_create
+    server.AddTool({"entity_create",
+        "Creates an object in the open scene (one undo step; name and position may add one more). "
+        "kind 'asset' places a model (.glb/.gltf) or prefab from asset_list like a drop from the asset "
+        "browser; without position it appears in front of the editor camera. kind 'empty', 'light' "
+        "(lightType directional/point/spot) or 'camera' creates that object, optionally under a parent. "
+        "The new object becomes the selection. Needs 'Allow Scene Changes'.",
+        R"j({"type":"object","required":["kind"],"properties":{)j"
+        R"j("kind":{"type":"string","enum":["asset","empty","light","camera"]},)j"
+        R"j("path":{"type":"string","description":"kind asset: path relative to Assets (from asset_list)"},)j"
+        R"j("lightType":{"type":"string","enum":["directional","point","spot"],"description":"kind light, default point"},)j"
+        R"j("name":{"type":"string"},)j"
+        R"j("position":{"type":"array","items":{"type":"number"},"description":"[x,y,z]; local position when a parent is given"},)j"
+        R"j("parent":{"type":"integer","description":"Stable id of the parent (not for kind asset)"}}})j",
+        [this, sceneEditBlocked, entitySummary](McpCall& call) {
+            if (call.state)
+            {
+                if (call.FramesWaited() < kSettleFrames) return false;
+                call.Finish(JsonResult(*static_cast<std::string*>(call.state.get())));
+                return true;
+            }
+            if (const std::string blocked = sceneEditBlocked(); !blocked.empty())
+            {
+                call.Fail(blocked);
+                return true;
+            }
+            auto& ctx = *m_editorFrameCtx;
+            const std::string kind = call.ArgString("kind");
+            math::Vec3 position{};
+            const auto* positionArg = call.Args().Get("position");
+            const bool hasPosition = positionArg && positionArg->IsArray() && positionArg->arrayVal.size() == 3u;
+            if (hasPosition) position = positionArg->AsVec3();
+            EntityID parent = NULL_ENTITY;
+            if (const double parentId = call.ArgNumber("parent", -1.0); parentId >= 0.0)
+            {
+                parent = renderer::addons::editor::ResolveEditorEntity(ctx, static_cast<EditorEntityId>(parentId));
+                if (!parent.IsValid())
+                {
+                    call.Fail("parent not found");
+                    return true;
+                }
+            }
+
+            EntityID created = NULL_ENTITY;
+            if (kind == "asset")
+            {
+                const std::string relative = call.ArgString("path");
+                const std::filesystem::path root = GetCurrentAssetRoot();
+                std::filesystem::path path = PathFromUtf8(relative);
+                if (path.is_relative()) path = root / path;
+                std::error_code error;
+                const auto canonical = std::filesystem::weakly_canonical(path, error);
+                const auto canonicalRoot = std::filesystem::weakly_canonical(root, error);
+                const auto inside = std::filesystem::relative(canonical, canonicalRoot, error);
+                if (relative.empty() || error || inside.empty() || *inside.begin() == ".." ||
+                    !std::filesystem::is_regular_file(canonical, error))
+                {
+                    call.Fail("asset not found in the project's Assets folder: " + relative);
+                    return true;
+                }
+                created = renderer::addons::editor::PlaceAssetInScene(ctx, canonical, hasPosition ? &position : nullptr);
+                if (!created.IsValid())
+                {
+                    call.Fail("could not place the asset (only .glb, .gltf and .prefab; see log_tail)");
+                    return true;
+                }
+            }
+            else if (kind == "empty")
+                created = renderer::addons::editor::CreateEmptyEntity(ctx, "Entity", parent);
+            else if (kind == "light")
+            {
+                const std::string type = call.ArgString("lightType", "point");
+                const LightType lightType = type == "directional" ? LightType::Directional
+                                          : type == "spot" ? LightType::Spot : LightType::Point;
+                created = renderer::addons::editor::CreateLightEntity(ctx, lightType, parent);
+            }
+            else if (kind == "camera")
+                created = renderer::addons::editor::CreateCameraEntity(ctx, parent);
+            else
+            {
+                call.Fail("unknown kind: " + kind);
+                return true;
+            }
+            if (!created.IsValid())
+            {
+                call.Fail("the editor could not create the object");
+                return true;
+            }
+
+            std::string notes;
+            const auto setFields = [&](const char* component, const std::string& json) {
+                std::string parseError, error;
+                std::vector<std::string> ignored;
+                const auto fields = serialization::JsonParser::Parse(json, parseError);
+                const uint32_t typeId = renderer::addons::editor::FindComponentTypeId(ctx.world, component);
+                if (typeId == UINT32_MAX ||
+                    !renderer::addons::editor::SetEditorComponentFields(ctx, created, typeId, fields, error, ignored))
+                    notes += std::string(component) + ": " + error + "; ";
+            };
+            if (const std::string name = call.ArgString("name"); !name.empty())
+                setFields("NameComponent", "{\"name\":" + JsonQuote(name) + "}");
+            if (hasPosition && kind != "asset")
+                setFields("TransformComponent", "{\"localPosition\":" + Vec3Json(position) + "}");
+
+            std::string json = "{\"created\":" + entitySummary(created);
+            if (!notes.empty()) json += ",\"notes\":" + JsonQuote(notes);
+            json += "}";
+            call.state = std::make_shared<std::string>(std::move(json));
+            return false;
+        }});
+
+    // -------------------------------------------------------------- entity_set
+    server.AddTool({"entity_set",
+        "Changes fields of one component of an entity, one undo step, like editing in the inspector. "
+        "Use the field names and formats that entity_get shows (vectors are arrays, e.g. "
+        "\"localPosition\":[0,1,0]). Only the given fields change; nested objects are merged. Returns "
+        "the component afterwards and the fields that were unknown or not taken. Needs 'Allow Scene "
+        "Changes'.",
+        R"j({"type":"object","required":["component","fields"],"properties":{)j"
+        R"j("id":{"type":"integer","description":"Stable id from scene_tree"},)j"
+        R"j("name":{"type":"string","description":"Entity name, used when id is missing"},)j"
+        R"j("component":{"type":"string","description":"Component type, e.g. LightComponent, TransformComponent"},)j"
+        R"j("fields":{"type":"object","description":"Fields to change, e.g. {\"intensity\":80}"}}})j",
+        [this, sceneEditBlocked, resolveEntity](McpCall& call) {
+            if (call.state)
+            {
+                if (call.FramesWaited() < kSettleFrames) return false;
+                call.Finish(JsonResult(*static_cast<std::string*>(call.state.get())));
+                return true;
+            }
+            if (const std::string blocked = sceneEditBlocked(); !blocked.empty())
+            {
+                call.Fail(blocked);
+                return true;
+            }
+            auto& ctx = *m_editorFrameCtx;
+            const EntityID entity = resolveEntity(call, "id", "name");
+            if (!entity.IsValid())
+            {
+                call.Fail("entity not found (use scene_tree for ids)");
+                return true;
+            }
+            const std::string component = call.ArgString("component");
+            const uint32_t typeId = renderer::addons::editor::FindComponentTypeId(ctx.world, component);
+            if (typeId == UINT32_MAX)
+            {
+                call.Fail("unknown component type: " + component);
+                return true;
+            }
+            const auto* fields = call.Args().Get("fields");
+            std::string error;
+            std::vector<std::string> ignored;
+            if (!fields || !renderer::addons::editor::SetEditorComponentFields(ctx, entity, typeId, *fields, error, ignored))
+            {
+                call.Fail(error.empty() ? std::string("fields must be an object") : error);
+                return true;
+            }
+            const auto serializer = renderer::addons::editor::MakeEditorSceneSerializer(ctx);
+            std::string parseError;
+            const auto after = serialization::JsonParser::Parse(serializer.SerializeComponent(entity, typeId), parseError);
+            std::string ignoredJson;
+            for (const auto& key : ignored)
+                ignoredJson += (ignoredJson.empty() ? "" : ",") + JsonQuote(key);
+            call.state = std::make_shared<std::string>(
+                "{\"id\":" + std::to_string(renderer::addons::editor::GetStableEditorEntityId(ctx, entity)) +
+                ",\"component\":" + (parseError.empty() ? engine::mcp::JsonDump(after) : std::string("null")) +
+                ",\"notTaken\":[" + ignoredJson + "]}");
+            return false;
+        }});
+
+    // ----------------------------------------------------------- entity_delete
+    server.AddTool({"entity_delete",
+        "Deletes an entity with its children, one undo step (the user can restore it with Ctrl+Z). "
+        "Needs 'Allow Scene Changes'.",
+        R"j({"type":"object","properties":{)j"
+        R"j("id":{"type":"integer","description":"Stable id from scene_tree"},)j"
+        R"j("name":{"type":"string","description":"Entity name, used when id is missing"}}})j",
+        [this, sceneEditBlocked, resolveEntity](McpCall& call) {
+            if (call.state)
+            {
+                if (call.FramesWaited() < kSettleFrames) return false;
+                call.Finish(JsonResult(*static_cast<std::string*>(call.state.get())));
+                return true;
+            }
+            if (const std::string blocked = sceneEditBlocked(); !blocked.empty())
+            {
+                call.Fail(blocked);
+                return true;
+            }
+            auto& ctx = *m_editorFrameCtx;
+            const EntityID entity = resolveEntity(call, "id", "name");
+            if (!entity.IsValid())
+            {
+                call.Fail("entity not found (use scene_tree for ids)");
+                return true;
+            }
+            const std::string name = EntityName(ctx.world, entity);
+            const EntityID targets[] = {entity};
+            renderer::addons::editor::SetMultiSelection(ctx, targets, entity);
+            if (!renderer::addons::editor::DestroySelectedEntityHierarchies(ctx))
+            {
+                call.Fail("the editor could not delete the entity");
+                return true;
+            }
+            call.state = std::make_shared<std::string>("{\"deleted\":" + JsonQuote(name) + "}");
+            return false;
+        }});
+
+    // ------------------------------------------------------------------ select
+    server.AddTool({"select",
+        "Selects entities in the editor (hierarchy and inspector show them); an empty list clears the "
+        "selection. Does not change the scene, so it works without 'Allow Scene Changes'.",
+        R"j({"type":"object","required":["ids"],"properties":{)j"
+        R"j("ids":{"type":"array","items":{"type":"integer"},"description":"Stable ids; the first becomes the inspector's entity"}}})j",
+        [this, entitySummary](McpCall& call) {
+            auto& ctx = *m_editorFrameCtx;
+            std::vector<EntityID> entities;
+            if (const auto* ids = call.Args().Get("ids"); ids && ids->IsArray())
+                for (const auto& id : ids->arrayVal)
+                    if (id.IsNumber())
+                        if (const EntityID e = renderer::addons::editor::ResolveEditorEntity(ctx, static_cast<EditorEntityId>(id.numVal)); e.IsValid())
+                            entities.push_back(e);
+            if (entities.empty())
+            {
+                renderer::addons::editor::ClearMultiSelection(ctx);
+                ctx.state.selectedEntity = NULL_ENTITY;
+            }
+            else
+                renderer::addons::editor::SetMultiSelection(ctx, entities, entities.front());
+            std::string items;
+            for (const EntityID e : entities)
+                items += (items.empty() ? "" : ",") + entitySummary(e);
+            call.Finish(JsonResult("{\"selected\":[" + items + "]}"));
+            return true;
+        }});
+
+    // ===================================================================
+    // Scripts: read the script API, create a script from the editor's
+    // template, attach it (undo step) and build the project's script module.
+    // The user starts Play; these tools never do.
+    // ===================================================================
+
+    // ------------------------------------------------------------- script_api
+    server.AddTool({"script_api",
+        "The C++ script API of KROM: the ComponentScript base class (OnStart, OnUpdate, ...) and "
+        "IScriptContext (transform, input, physics, spawning, ...). Public member variables of a script "
+        "class become inspector fields. Read this before writing a script; the project's Assets/Scripts "
+        "folder has working examples. Read only.",
+        R"j({"type":"object","properties":{}})j",
+        [](McpCall& call) {
+            const auto& paths = GetEnginePaths();
+            std::vector<std::filesystem::path> roots;
+            if (!paths.engineSourceDir.empty()) roots.push_back(paths.engineSourceDir / "addons" / "script");
+            if (!paths.sdkRoot.empty()) roots.push_back(paths.sdkRoot / "include" / "addons" / "script");
+            std::string text;
+            for (const char* file : {"ComponentScript.hpp", "IScriptContext.hpp"})
+                for (const auto& root : roots)
+                {
+                    std::ifstream in(root / file, std::ios::binary);
+                    if (!in) continue;
+                    text += "// ===== " + std::string(file) + " =====\n";
+                    text.append(std::istreambuf_iterator<char>(in), {});
+                    text += "\n";
+                    break;
+                }
+            if (text.empty())
+            {
+                call.Fail("the script API headers were not found next to the editor");
+                return true;
+            }
+            call.Finish({false, std::move(text), {}});
+            return true;
+        }});
+
+    // ---------------------------------------------------------- script_create
+    server.AddTool({"script_create",
+        "Creates a new C++ script (Name.hpp and Name.cpp) from the editor's template in Assets/Scripts "
+        "or a subfolder, exactly like Create > Script in the asset browser. Then edit the two files with "
+        "your file tools. Fails when the class or files already exist. Needs 'Allow Scene Changes'.",
+        R"j({"type":"object","required":["className"],"properties":{)j"
+        R"j("className":{"type":"string","description":"C++ class name, e.g. TankController"},)j"
+        R"j("folder":{"type":"string","description":"Subfolder of Assets/Scripts, optional"}}})j",
+        [this, sceneEditBlocked](McpCall& call) {
+            if (const std::string blocked = sceneEditBlocked(); !blocked.empty())
+            {
+                call.Fail(blocked);
+                return true;
+            }
+            auto& ctx = *m_editorFrameCtx;
+            const std::string className = call.ArgString("className");
+            if (!renderer::addons::editor::IsValidCppScriptClassName(className))
+            {
+                call.Fail("not a valid C++ class name: " + className);
+                return true;
+            }
+            const auto existing = renderer::addons::editor::FindCppScriptClassNames(ctx);
+            if (std::find(existing.begin(), existing.end(), className) != existing.end())
+            {
+                call.Fail("a script class with this name already exists: " +
+                          PathToGenericUtf8(renderer::addons::editor::FindCppScriptAssetPath(ctx, className)));
+                return true;
+            }
+            const std::filesystem::path scripts = GetCurrentAssetRoot() / "Scripts";
+            std::filesystem::path directory = scripts;
+            if (const std::string folder = call.ArgString("folder"); !folder.empty())
+            {
+                directory = scripts / PathFromUtf8(folder);
+                std::error_code error;
+                const auto inside = std::filesystem::relative(std::filesystem::weakly_canonical(directory, error),
+                                                              std::filesystem::weakly_canonical(scripts, error), error);
+                if (error || inside.empty() || *inside.begin() == "..")
+                {
+                    call.Fail("folder must be inside Assets/Scripts");
+                    return true;
+                }
+            }
+            std::error_code error;
+            std::filesystem::create_directories(directory, error);
+            const auto result = renderer::addons::editor::CreateCppScriptAsset(ctx, directory, className);
+            if (!result.ok)
+            {
+                call.Fail(result.message.empty() ? std::string("the script could not be created") : result.message);
+                return true;
+            }
+            const std::string created = result.scriptClassNames.empty() ? className : result.scriptClassNames.front();
+            const auto rel = [&](const char* extension) {
+                return JsonQuote(PathToGenericUtf8(std::filesystem::relative(directory / PathFromUtf8(created + extension),
+                                                                            m_projectRoot, error)));
+            };
+            call.Finish(JsonResult("{\"className\":" + JsonQuote(created) + ",\"header\":" + rel(".hpp") +
+                                   ",\"source\":" + rel(".cpp") + "}"));
+            return true;
+        }});
+
+    // ---------------------------------------------------------- script_attach
+    server.AddTool({"script_attach",
+        "Attaches a script class to an entity, one undo step, like dropping the script on it. Works "
+        "before the script is built (the inspector then shows its fields from the header). Set field "
+        "values afterwards with entity_set on the ScriptList component (see entity_get). Needs 'Allow "
+        "Scene Changes'.",
+        R"j({"type":"object","required":["className"],"properties":{)j"
+        R"j("id":{"type":"integer","description":"Stable id from scene_tree"},)j"
+        R"j("name":{"type":"string","description":"Entity name, used when id is missing"},)j"
+        R"j("className":{"type":"string","description":"Script class, e.g. TankController"}}})j",
+        [this, sceneEditBlocked, resolveEntity, entitySummary](McpCall& call) {
+            if (call.state)
+            {
+                if (call.FramesWaited() < kSettleFrames) return false;
+                call.Finish(JsonResult(*static_cast<std::string*>(call.state.get())));
+                return true;
+            }
+            if (const std::string blocked = sceneEditBlocked(); !blocked.empty())
+            {
+                call.Fail(blocked);
+                return true;
+            }
+            auto& ctx = *m_editorFrameCtx;
+            const EntityID entity = resolveEntity(call, "id", "name");
+            if (!entity.IsValid())
+            {
+                call.Fail("entity not found (use scene_tree for ids)");
+                return true;
+            }
+            const std::string className = call.ArgString("className");
+            const auto classes = renderer::addons::editor::FindCppScriptClassNames(ctx);
+            if (std::find(classes.begin(), classes.end(), className) == classes.end())
+            {
+                call.Fail("unknown script class '" + className + "'. Create it with script_create (or write "
+                          "the .hpp/.cpp under Assets/Scripts) first.");
+                return true;
+            }
+            if (const auto* list = ctx.world.Get<engine::script::ScriptList>(entity))
+                for (const auto& instance : list->Instances())
+                    if (instance.className == className)
+                    {
+                        call.Fail("the entity already has this script");
+                        return true;
+                    }
+            renderer::addons::editor::AddScriptClassToEntity(ctx, entity, className);
+            const bool built = ctx.scriptRegistry && ctx.scriptRegistry->Has(className);
+            call.state = std::make_shared<std::string>(
+                "{\"entity\":" + entitySummary(entity) + ",\"className\":" + JsonQuote(className) +
+                ",\"built\":" + (built ? "true" : "false") + "}");
+            return false;
+        }});
+
+    // ----------------------------------------------------------- script_build
+    server.AddTool({"script_build",
+        "Builds the project's script module (the same build Play runs first) and loads it, so compile "
+        "errors show up before the user presses Play. Takes up to a few minutes on the first build. "
+        "Returns ok and, on failure, the error lines of the build log. Does not start Play. Needs "
+        "'Allow Scene Changes'.",
+        R"j({"type":"object","properties":{}})j",
+        [this, sceneEditBlocked](McpCall& call) {
+            struct BuildState { bool done = false; bool ok = false; };
+            const auto errorLines = [this]() {
+                std::string lines;
+                size_t count = 0u;
+                const auto& logs = m_editorState.consoleLogs;
+                for (auto it = logs.rbegin(); it != logs.rend() && count < 40u; ++it)
+                    if (it->level >= LogLevel::Warning)
+                    {
+                        lines = JsonQuote(it->message) + (lines.empty() ? "" : ",\n") + lines;
+                        ++count;
+                    }
+                return "[" + lines + "]";
+            };
+            if (!call.state)
+            {
+                if (const std::string blocked = sceneEditBlocked(); !blocked.empty())
+                {
+                    call.Fail(blocked);
+                    return true;
+                }
+                if (m_runtimeBuildJob)
+                {
+                    call.Fail("a build is already running; try again when it has finished");
+                    return true;
+                }
+                auto state = std::make_shared<BuildState>();
+                switch (StartProjectScriptBuild([state](bool ok) { state->done = true; state->ok = ok; }))
+                {
+                    case ScriptBuildStart::Failed:
+                        call.Finish({true, "{\"ok\":false,\"messages\":" + errorLines() + "}", {}});
+                        return true;
+                    case ScriptBuildStart::UpToDate:
+                        call.Finish(JsonResult("{\"ok\":true,\"upToDate\":true}"));
+                        return true;
+                    case ScriptBuildStart::Building:
+                        break;
+                }
+                call.state = state;
+                return false;
+            }
+            const auto& state = *static_cast<BuildState*>(call.state.get());
+            if (!state.done)
+                return false;
+            if (state.ok)
+                call.Finish(JsonResult("{\"ok\":true,\"upToDate\":false}"));
+            else
+                call.Finish({true, "{\"ok\":false,\"messages\":" + errorLines() + "}", {}});
+            return true;
+        }});
+
+    // ===================================================================
+    // Components and materials, like the inspector's "Add component" menu and
+    // a material drop. Need "Allow Scene Changes"; one undo step each.
+    // ===================================================================
+
+    // ----------------------------------------------------------- component_add
+    server.AddTool({"component_add",
+        "Adds a component to an entity the way the inspector's Add Component menu does, one undo step. "
+        "Defaults are fitted to the object (collider and character capsule from the mesh bounds; "
+        "RigidBodyComponent also adds a box collider when there is none). ColliderComponent adds one "
+        "more shape (colliderShape box/sphere/capsule). Change values afterwards with entity_set. "
+        "Needs 'Allow Scene Changes'.",
+        R"j({"type":"object","required":["component"],"properties":{)j"
+        R"j("id":{"type":"integer","description":"Stable id from scene_tree"},)j"
+        R"j("name":{"type":"string","description":"Entity name, used when id is missing"},)j"
+        R"j("component":{"type":"string","enum":["ColliderComponent","MeshComponent","AnimationPlayerComponent",)j"
+        R"j("RigidBodyComponent","OBBComponent","CharacterControllerComponent","AudioSourceComponent",)j"
+        R"j("AudioListenerComponent","ParticleEmitterComponent","ReflectionProbeComponent",)j"
+        R"j("PostProcessVolumeComponent","MaterialComponent"]},)j"
+        R"j("colliderShape":{"type":"string","enum":["box","sphere","capsule"],"description":"For ColliderComponent, default box"}}})j",
+        [this, sceneEditBlocked, resolveEntity, entitySummary](McpCall& call) {
+            if (call.state)
+            {
+                if (call.FramesWaited() < kSettleFrames) return false;
+                call.Finish(JsonResult(*static_cast<std::string*>(call.state.get())));
+                return true;
+            }
+            if (const std::string blocked = sceneEditBlocked(); !blocked.empty())
+            {
+                call.Fail(blocked);
+                return true;
+            }
+            auto& ctx = *m_editorFrameCtx;
+            const EntityID entity = resolveEntity(call, "id", "name");
+            if (!entity.IsValid())
+            {
+                call.Fail("entity not found (use scene_tree for ids)");
+                return true;
+            }
+            const std::string component = call.ArgString("component");
+            std::string error;
+            if (!renderer::addons::editor::AddEditorComponent(ctx, entity, component, call.ArgString("colliderShape"), error))
+            {
+                call.Fail(error);
+                return true;
+            }
+            const auto serializer = renderer::addons::editor::MakeEditorSceneSerializer(ctx);
+            const uint32_t typeId = renderer::addons::editor::FindComponentTypeId(ctx.world, component);
+            std::string parseError;
+            const auto value = serialization::JsonParser::Parse(serializer.SerializeComponent(entity, typeId), parseError);
+            call.state = std::make_shared<std::string>(
+                "{\"entity\":" + entitySummary(entity) + ",\"component\":" +
+                (parseError.empty() ? engine::mcp::JsonDump(value) : std::string("null")) + "}");
+            return false;
+        }});
+
+    // -------------------------------------------------------- component_remove
+    server.AddTool({"component_remove",
+        "Removes a component from an entity, one undo step: the addable components, LightComponent, "
+        "CameraComponent or ScriptList (all scripts). Transform, name and hierarchy stay. Needs 'Allow "
+        "Scene Changes'.",
+        R"j({"type":"object","required":["component"],"properties":{)j"
+        R"j("id":{"type":"integer","description":"Stable id from scene_tree"},)j"
+        R"j("name":{"type":"string","description":"Entity name, used when id is missing"},)j"
+        R"j("component":{"type":"string","description":"Component type, e.g. RigidBodyComponent"}}})j",
+        [this, sceneEditBlocked, resolveEntity, entitySummary](McpCall& call) {
+            if (call.state)
+            {
+                if (call.FramesWaited() < kSettleFrames) return false;
+                call.Finish(JsonResult(*static_cast<std::string*>(call.state.get())));
+                return true;
+            }
+            if (const std::string blocked = sceneEditBlocked(); !blocked.empty())
+            {
+                call.Fail(blocked);
+                return true;
+            }
+            auto& ctx = *m_editorFrameCtx;
+            const EntityID entity = resolveEntity(call, "id", "name");
+            if (!entity.IsValid())
+            {
+                call.Fail("entity not found (use scene_tree for ids)");
+                return true;
+            }
+            const std::string component = call.ArgString("component");
+            std::string error;
+            if (!renderer::addons::editor::RemoveEditorComponent(ctx, entity, component, error))
+            {
+                call.Fail(error);
+                return true;
+            }
+            call.state = std::make_shared<std::string>("{\"entity\":" + entitySummary(entity) +
+                                                       ",\"removed\":" + JsonQuote(component) + "}");
+            return false;
+        }});
+
+    // ---------------------------------------------------------- material_assign
+    server.AddTool({"material_assign",
+        "Gives entities a material asset (.mat from asset_list), like dropping the material on them in "
+        "the editor: replaces all their materials, one undo step. Materials themselves are edited only "
+        "in the material editor; to get a variant, the user copies the material there. Needs 'Allow "
+        "Scene Changes'.",
+        R"j({"type":"object","required":["path"],"properties":{)j"
+        R"j("ids":{"type":"array","items":{"type":"integer"},"description":"Stable ids of the entities"},)j"
+        R"j("name":{"type":"string","description":"One entity by name, used when ids is missing"},)j"
+        R"j("path":{"type":"string","description":"Material path relative to Assets, e.g. Materials/Rot.mat"}}})j",
+        [this, sceneEditBlocked, resolveEntity, entitySummary](McpCall& call) {
+            if (call.state)
+            {
+                if (call.FramesWaited() < kSettleFrames) return false;
+                call.Finish(JsonResult(*static_cast<std::string*>(call.state.get())));
+                return true;
+            }
+            if (const std::string blocked = sceneEditBlocked(); !blocked.empty())
+            {
+                call.Fail(blocked);
+                return true;
+            }
+            auto& ctx = *m_editorFrameCtx;
+            std::vector<EntityID> entities;
+            if (const auto* ids = call.Args().Get("ids"); ids && ids->IsArray())
+                for (const auto& id : ids->arrayVal)
+                    if (id.IsNumber())
+                        if (const EntityID e = renderer::addons::editor::ResolveEditorEntity(ctx, static_cast<EditorEntityId>(id.numVal)); e.IsValid())
+                            entities.push_back(e);
+            if (entities.empty())
+                if (const EntityID e = resolveEntity(call, "id", "name"); e.IsValid())
+                    entities.push_back(e);
+            if (entities.empty())
+            {
+                call.Fail("no entity found (use scene_tree for ids)");
+                return true;
+            }
+            const std::string relative = call.ArgString("path");
+            const std::filesystem::path root = GetCurrentAssetRoot();
+            std::error_code error;
+            std::filesystem::path path = PathFromUtf8(relative);
+            if (path.is_relative()) path = root / path;
+            const auto canonical = std::filesystem::weakly_canonical(path, error);
+            const auto inside = std::filesystem::relative(canonical, std::filesystem::weakly_canonical(root, error), error);
+            if (relative.empty() || error || inside.empty() || *inside.begin() == ".." ||
+                LowerAscii(PathToUtf8(canonical.extension())) != ".mat" || !std::filesystem::is_regular_file(canonical, error))
+            {
+                call.Fail("material not found in the project's Assets folder (a .mat file): " + relative);
+                return true;
+            }
+            if (!renderer::addons::editor::AssignMaterialAssetToEntities(ctx, entities, canonical))
+            {
+                call.Fail("the material could not be assigned (see log_tail)");
+                return true;
+            }
+            std::string items;
+            for (const EntityID e : entities)
+                items += (items.empty() ? "" : ",") + entitySummary(e);
+            call.state = std::make_shared<std::string>("{\"material\":" + JsonQuote(relative) +
+                                                       ",\"entities\":[" + items + "]}");
+            return false;
         }});
 }
 

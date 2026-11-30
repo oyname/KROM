@@ -43,6 +43,7 @@ EditorPreferences LoadPreferences()
     if (const auto* value = root.Get("autoSaveEditors"); value && value->IsBool())
         result.autoSaveEditors = value->AsBool();
     result.mcpServer = flag("mcpServer");
+    result.mcpAllowSceneEdits = flag("mcpAllowSceneEdits");
     result.mcpPort = static_cast<int>(number("mcpPort", 47811, 1024, 65535));
     const auto text = [&](const char* key, std::string& target) {
         if (const auto* value = root.Get(key); value && value->IsString())
@@ -54,6 +55,7 @@ EditorPreferences LoadPreferences()
     text("toolNinja", result.toolNinja);
     text("toolDxc", result.toolDxc);
     text("toolGlslang", result.toolGlslang);
+    text("toolClaude", result.toolClaude);
     if (const auto* keys = root.Get("shortcuts"); keys && keys->IsArray())
         for (size_t i = 0; i < result.shortcutKeys.size(); ++i)
             if (const auto& key = keys->At(i); key.IsNumber() && key.numVal >= 0 && key.numVal <= 10000)
@@ -103,6 +105,7 @@ bool SaveEditorPreferences(const EditorPreferences& preferences)
     out.WriteInt("backupMinutes", preferences.backupMinutes);
     out.WriteBool("autoSaveEditors", preferences.autoSaveEditors);
     out.WriteBool("mcpServer", preferences.mcpServer);
+    out.WriteBool("mcpAllowSceneEdits", preferences.mcpAllowSceneEdits);
     out.WriteInt("mcpPort", preferences.mcpPort);
     out.WriteString("lastProject", preferences.lastProject);
     out.WriteString("toolVisualStudio", preferences.toolVisualStudio);
@@ -110,6 +113,7 @@ bool SaveEditorPreferences(const EditorPreferences& preferences)
     out.WriteString("toolNinja", preferences.toolNinja);
     out.WriteString("toolDxc", preferences.toolDxc);
     out.WriteString("toolGlslang", preferences.toolGlslang);
+    out.WriteString("toolClaude", preferences.toolClaude);
     out.BeginArray("shortcuts");
     for (int key : preferences.shortcutKeys) out.WriteInt("", key);
     out.EndArray();

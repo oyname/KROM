@@ -1,6 +1,7 @@
 #include "addons/editor/EditorScriptAssets.hpp"
 #include "addons/editor/EditorLocalization.hpp"
 #include "core/PathUtf8.hpp"
+#include "addons/editor/EditorCommands.hpp"
 #include "addons/editor/EditorFeature.hpp"
 #include "addons/script/ScriptList.hpp"
 #include "ecs/Components.hpp"
@@ -1019,6 +1020,43 @@ std::vector<EditorScriptFieldMarker> FindCppScriptFields(
     }
     cache.fieldsByClass.emplace(className, result);
     return result;
+}
+
+// Adds one script class to the entity (one undo step). Without a built factory
+// only the name and the header's field defaults are stored until the next build.
+void AddScriptClassToEntity(EditorFrameContext& ctx, EntityID entity, const std::string& name)
+{
+    using namespace engine::script;
+
+    EditComponents<ScriptList>(ctx, "history.add_script", entity, [&] {
+        auto* sl = ctx.world.Get<ScriptList>(entity);
+        if (!sl)
+        {
+            ScriptList newList;
+            newList.SetOwnerEntity(entity);
+            ctx.world.Add<ScriptList>(entity, std::move(newList));
+            sl = ctx.world.Get<ScriptList>(entity);
+        }
+        if (!sl)
+            return;
+
+        if (ctx.scriptRegistry && ctx.scriptRegistry->Has(name))
+        {
+            sl->Add(name, entity, *ctx.scriptRegistry);
+            return;
+        }
+        sl->AddNameOnly(name);
+        ScriptInstance& inst = sl->Instances_Mutable().back();
+        for (const EditorScriptFieldMarker& field : FindCppScriptFields(ctx, name))
+        {
+            ScriptFieldValue value{};
+            value.type = field.type;
+            if (field.hasDefaultValue)
+                value = field.defaultValue;
+            inst.fieldValues[field.name] = std::move(value);
+        }
+        ctx.lastFileMessage = TranslateWithValue("script.added_build_needed", name);
+    });
 }
 
 } // namespace engine::renderer::addons::editor

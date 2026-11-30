@@ -131,6 +131,11 @@ ProcessResult RunWindowsProcess(const ProcessCommand& command, std::wstring comm
     return result;
 }
 } // namespace
+
+std::wstring QuoteWindowsArgument(const std::wstring& argument)
+{
+    return QuoteArgument(argument);
+}
 #endif
 
 ProcessResult RunProcess(const ProcessCommand& command, const ProcessOutput& output,

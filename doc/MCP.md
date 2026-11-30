@@ -8,8 +8,9 @@ what you see without screenshots being passed around or the editor being
 restarted.
 
 Phase 1 tools only read. Phase 2 tools change only what the editor shows (the
-editor camera, the debug view, live render options). No tool changes the
-scene, records undo steps or writes project files.
+editor camera, the debug view, live render options). Phase 3 tools change the
+open scene, but only when the user allows it (**Allow Scene Changes**), and
+each change is one undo step. No tool saves scenes or writes project files.
 
 ## Turning it on
 
@@ -40,6 +41,18 @@ only the first one gets the port; the second logs a warning.
 | `debug_view` | Phase 2: reports or sets the debug view (`view`: `shadow_cascades`, `normals`, `gtao`, ... — the F-key views) |
 | `render_settings_get` | Phase 2: live render options and the project's values |
 | `render_settings_set` | Phase 2: changes live render options (shadow resolution/filter, GTAO, SSR, MSAA, ...); `reset` brings back the project's values |
+| `asset_list` | Phase 3, read only: models, prefabs, materials, scripts, scenes, textures, audio in `Assets` (`type`, `filter`) |
+| `entity_create` | Phase 3: `kind` `asset` (model/prefab from `asset_list`, like a drop from the asset browser), `empty`, `light`, `camera`; optional `name`, `position`, `parent` |
+| `entity_set` | Phase 3: changes fields of one component (`component`, `fields` as `entity_get` shows them), merged like an inspector edit; reports fields that were not taken |
+| `entity_delete` | Phase 3: deletes an entity with its children |
+| `select` | Selects entities (`ids`); works without the scene switch |
+| `component_add` | Phase 3: adds a component like the inspector's Add Component menu (fitted defaults; a rigidbody brings a box collider; `ColliderComponent` adds a shape, `colliderShape` box/sphere/capsule) |
+| `component_remove` | Phase 3: removes an addable component, a light, camera or the script list |
+| `material_assign` | Phase 3: gives entities a `.mat` like a material drop (replaces their materials) |
+| `script_api` | Read only: `ComponentScript.hpp` and `IScriptContext.hpp`, the C++ script API |
+| `script_create` | Phase 3: new script (`className`, optional `folder` under `Assets/Scripts`) from the editor's template, like Create > Script |
+| `script_attach` | Phase 3: attaches a script class to an entity, one undo step, also before it is built |
+| `script_build` | Phase 3: builds and loads the script module (the first half of Play) and returns error lines on failure; never starts Play |
 
 Entity ids are the editor's stable ids. They stay the same while the editor
 runs, including across undo/redo, but not across editor restarts.
@@ -73,8 +86,68 @@ runs, including across undo/redo, but not across editor restarts.
   play stops. Exposure and colour grading come from the scene and are not
   part of these tools.
 
-## Later phases
+## AI Assistant window
 
+**View > AI Assistant** opens a dockable chat with Claude Code inside the
+editor. The editor starts `claude.exe` (from PATH, `~/.local/bin`, the newest
+copy bundled with the Claude desktop app, or the path under External Tools) in
+the project folder:
+
+    claude -p --input-format stream-json --output-format stream-json
+           --include-partial-messages --verbose --restricted
+           --tools Read,Glob,Grep,Edit,Write
+           --strict-mcp-config --mcp-config <krom-editor on the current port>
+           --allowedTools mcp__krom-editor --permission-mode acceptEdits
+           --permission-prompts none --append-system-prompt <KROM context>
+
+- `--restricted`: no shell or code-running tools; file tools only in the
+  project folder. Anything that would ask for permission is refused.
+- Only the `krom-editor` MCP server, so the assistant needs the MCP server on;
+  the window offers to switch it on.
+- One process per chat. Stop ends the process; the next message continues
+  the same conversation with `--resume`. New Chat starts over.
+- Login: the window checks `claude auth status --json` when it is first
+  shown. When Claude Code is not logged in, **Log In to Claude** runs
+  `claude auth login --claudeai`, which opens the sign-in page in the browser;
+  the window polls the status until the sign-in is done.
+- Code: `addons/editor/EditorAssistant.*` (chat state, stream-json parser),
+  `addons/editor/EditorAssistantWindow.cpp` (window),
+  `app/editor/AssistantProcess.*` (child process with pipes),
+  `app/KromEditorAppAssistant.cpp` (glue).
+
+## Scene changes (phase 3)
+
+- Switch: **Editor Settings > External Tools > MCP Server > Allow Scene
+  Changes** (`mcpAllowSceneEdits` in `editor-preferences.json`, off by
+  default). Without it the tools answer with an error that says where to turn
+  it on. During play they refuse, because Stop would throw the change away.
+- `entity_create` with an asset uses `PlaceAssetInScene`, the same code as a
+  drop from the asset browser. Empty objects, lights and cameras use the
+  editor's create commands. A name or position given with it is applied as a
+  second undo step.
+- `entity_set` uses `SetEditorComponentFields`: the component's scene JSON is
+  merged with the given fields and written back through its scene handler
+  (`ApplyComponentRewrites`, shared with `RewriteEditorComponents`). The answer
+  lists fields the component does not have or did not take.
+- The scene becomes "modified" like after any edit; saving stays with the user.
+- `component_add` uses `AddEditorComponent`, the same functions the inspector's
+  Add Component menu calls (`EditorUIInspector.cpp`), so both create the same
+  defaults.
+- The AI Assistant window opens an undo transaction when a message is sent and
+  commits it when the answer ends (or on Stop, New Chat, Play). Everything
+  Claude changes for one message is therefore one undo step. While the answer
+  runs, Ctrl+Z waits; changes the user makes meanwhile join that step. MCP
+  clients outside the window (Claude Code in a terminal) still get one step
+  per tool call.
+
+## Scripts
+
+The assistant writes behaviour as normal project scripts the user can read
+and change: `script_api` for the API, `script_create` for the files, its own
+file tools for the code, `script_build` until it compiles, `script_attach`,
+then `entity_set` on the `ScriptList` for field values. `script_build` shares
+`StartProjectScriptBuild` with Play, so both build exactly the same way. Play
+stays with the user.
+
+## Later
 - Phase 2, still open: reload shaders, one-call measurements.
-- Phase 3, scene edits behind a second switch: through `ExecuteSceneMutation`,
-  so every change is one undo step. Saving stays manual.

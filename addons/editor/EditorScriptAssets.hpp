@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "addons/script/ScriptRegistry.hpp"
+#include "core/Types.hpp"
 namespace engine::script { struct ScriptInstance; }
 
 namespace engine::renderer::addons::editor {
@@ -63,5 +64,10 @@ struct EditorScriptFieldMarker
 [[nodiscard]] std::vector<EditorScriptFieldMarker> FindCppScriptFields(
     const EditorFrameContext& ctx,
     const std::string& className);
+
+// Adds one script class to the entity (one undo step), as the inspector does.
+// Without a built factory only the name and the header's field defaults are
+// stored until the next build.
+void AddScriptClassToEntity(EditorFrameContext& ctx, EntityID entity, const std::string& name);
 
 } // namespace engine::renderer::addons::editor

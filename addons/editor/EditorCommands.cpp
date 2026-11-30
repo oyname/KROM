@@ -400,6 +400,16 @@ static bool RestoreSceneSnapshot(EditorFrameContext& ctx, const SceneSnapshot& s
 
 static void PushHistoryEntry(EditorHistoryState& history, EditorHistoryEntry entry)
 {
+    // An open transaction collects every change made meanwhile (scene snapshots,
+    // value changes, component edits), so they undo as one step.
+    if (history.openTransaction)
+    {
+        auto& transaction = *history.openTransaction;
+        for (auto& operation : entry.operations)
+            transaction.operations.push_back(std::move(operation));
+        transaction.probeIds.insert(transaction.probeIds.end(), entry.probeIds.begin(), entry.probeIds.end());
+        return;
+    }
     history.redoStack.clear();
     history.undoStack.push_back(std::move(entry));
     if (history.undoStack.size() > kMaxHistoryEntries)
@@ -439,7 +449,7 @@ static void PushSnapshotOperation(EditorHistoryState& history, std::string label
                                   SceneSnapshot before, SceneSnapshot after)
 {
     // Field pastes can also pass through a pending component edit.
-    if (!history.undoStack.empty() && history.undoStack.back().operations.size() == 1)
+    if (!history.openTransaction && !history.undoStack.empty() && history.undoStack.back().operations.size() == 1)
     {
         const auto* previous = std::get_if<SnapshotOperation>(&history.undoStack.back().operations.front());
         if (previous && SameSnapshotData(previous->before, before) && SameSnapshotData(previous->after, after))
@@ -1940,34 +1950,19 @@ bool EditComponents(EditorFrameContext& ctx, const char* label,
     return FinishComponentEdit(ctx, std::move(edit));
 }
 
-size_t RewriteEditorComponents(EditorFrameContext& ctx, const char* label,
-                               const std::function<std::optional<std::string>(const std::string&)>& rewrite)
+namespace {
+
+struct ComponentRewrite
 {
-    struct Rewrite
-    {
-        EntityID entity;
-        uint32_t typeId;
-        std::string json;
-    };
-    std::vector<Rewrite> rewrites;
-    {
-        const auto serializer = MakeEditorSceneSerializer(ctx);
-        const size_t typeCount = ctx.world.GetComponentMetaRegistry().Count();
-        ctx.world.ForEachAlive([&](EntityID entity) {
-            if (IsEditorRuntimeEntity(ctx, entity))
-                return;
-            for (uint32_t typeId = 0; typeId < typeCount; ++typeId)
-            {
-                if (!serializer.HasComponentHandler(typeId) || !ctx.world.Get(entity, typeId))
-                    continue;
-                const std::string data = serializer.SerializeComponent(entity, typeId);
-                if (data.empty())
-                    continue;
-                if (auto updated = rewrite(data); updated && *updated != data)
-                    rewrites.push_back({entity, typeId, std::move(*updated)});
-            }
-        });
-    }
+    EntityID entity;
+    uint32_t typeId;
+    std::string json;
+};
+
+// Writes new component JSON through the scene handlers as one undo step and
+// binds mesh, material, animation and script references again.
+size_t ApplyComponentRewrites(EditorFrameContext& ctx, const char* label, const std::vector<ComponentRewrite>& rewrites)
+{
     if (rewrites.empty())
         return 0;
 
@@ -2009,6 +2004,145 @@ size_t RewriteEditorComponents(EditorFrameContext& ctx, const char* label,
         UpdateHistoryAssetBindings(ctx, bindings);
     });
     return changed;
+}
+
+} // namespace
+
+size_t RewriteEditorComponents(EditorFrameContext& ctx, const char* label,
+                               const std::function<std::optional<std::string>(const std::string&)>& rewrite)
+{
+    std::vector<ComponentRewrite> rewrites;
+    {
+        const auto serializer = MakeEditorSceneSerializer(ctx);
+        const size_t typeCount = ctx.world.GetComponentMetaRegistry().Count();
+        ctx.world.ForEachAlive([&](EntityID entity) {
+            if (IsEditorRuntimeEntity(ctx, entity))
+                return;
+            for (uint32_t typeId = 0; typeId < typeCount; ++typeId)
+            {
+                if (!serializer.HasComponentHandler(typeId) || !ctx.world.Get(entity, typeId))
+                    continue;
+                const std::string data = serializer.SerializeComponent(entity, typeId);
+                if (data.empty())
+                    continue;
+                if (auto updated = rewrite(data); updated && *updated != data)
+                    rewrites.push_back({entity, typeId, std::move(*updated)});
+            }
+        });
+    }
+    return ApplyComponentRewrites(ctx, label, rewrites);
+}
+
+namespace {
+
+void MergeJson(serialization::JsonValue& target, const serialization::JsonValue& patch)
+{
+    if (!target.IsObject() || !patch.IsObject())
+    {
+        target = patch;
+        return;
+    }
+    for (const auto& [key, value] : patch.objectVal)
+    {
+        if (key == "type")
+            continue;
+        auto it = std::find_if(target.objectVal.begin(), target.objectVal.end(),
+                               [&](const auto& entry) { return entry.first == key; });
+        if (it == target.objectVal.end())
+            target.objectVal.emplace_back(key, value);
+        else
+            MergeJson(it->second, value);
+    }
+}
+
+// Float fields come back with float precision; compare numbers loosely.
+bool JsonNearlyEqual(const serialization::JsonValue& a, const serialization::JsonValue& b)
+{
+    if (a.IsNumber() && b.IsNumber())
+        return std::abs(a.numVal - b.numVal) <= 1e-4 * std::max(1.0, std::abs(b.numVal));
+    if (a.type != b.type)
+        return false;
+    if (a.IsArray())
+    {
+        if (a.arrayVal.size() != b.arrayVal.size()) return false;
+        for (size_t i = 0; i < a.arrayVal.size(); ++i)
+            if (!JsonNearlyEqual(a.arrayVal[i], b.arrayVal[i])) return false;
+        return true;
+    }
+    if (a.IsObject())
+    {
+        for (const auto& [key, value] : b.objectVal)
+        {
+            const auto* other = a.Get(key);
+            if (!other || !JsonNearlyEqual(*other, value)) return false;
+        }
+        return true;
+    }
+    return serialization::JsonValueToString(a) == serialization::JsonValueToString(b);
+}
+
+} // namespace
+
+uint32_t FindComponentTypeId(const ecs::World& world, std::string_view name)
+{
+    const auto& registry = world.GetComponentMetaRegistry();
+    for (uint32_t typeId = 0; typeId < registry.Count(); ++typeId)
+        if (const auto* meta = registry.Get(typeId); meta && meta->name && name == meta->name)
+            return typeId;
+    return UINT32_MAX;
+}
+
+bool SetEditorComponentFields(EditorFrameContext& ctx, EntityID entity, uint32_t typeId,
+                              const serialization::JsonValue& fields, std::string& outError,
+                              std::vector<std::string>& outIgnored)
+{
+    outIgnored.clear();
+    if (!ctx.world.IsAlive(entity) || !ctx.world.Get(entity, typeId))
+    {
+        outError = "the entity has no such component";
+        return false;
+    }
+    if (!fields.IsObject())
+    {
+        outError = "fields must be a JSON object";
+        return false;
+    }
+    std::string before;
+    {
+        const auto serializer = MakeEditorSceneSerializer(ctx);
+        before = serializer.SerializeComponent(entity, typeId);
+    }
+    std::string error;
+    serialization::JsonValue merged = serialization::JsonParser::Parse(before, error);
+    if (before.empty() || !error.empty() || !merged.IsObject())
+    {
+        outError = "this component cannot be edited (no scene serializer)";
+        return false;
+    }
+    for (const auto& [key, value] : fields.objectVal)
+        if (key != "type" && !merged.Get(key))
+            outIgnored.push_back(key);
+    MergeJson(merged, fields);
+    const std::string json = serialization::JsonValueToString(merged);
+
+    const std::vector<ComponentRewrite> rewrites{{entity, typeId, json}};
+    if (ApplyComponentRewrites(ctx, "history.ai_edit", rewrites) != 1u)
+    {
+        outError = "the component handler rejected the values";
+        return false;
+    }
+    // Report fields that did not end up in the component (unknown or clamped away).
+    const auto serializer = MakeEditorSceneSerializer(ctx);
+    const auto after = serialization::JsonParser::Parse(serializer.SerializeComponent(entity, typeId), error);
+    for (const auto& [key, value] : fields.objectVal)
+    {
+        if (key == "type" || std::find(outIgnored.begin(), outIgnored.end(), key) != outIgnored.end())
+            continue;
+        const auto* stored = after.Get(key);
+        if (!stored || !JsonNearlyEqual(*stored, value))
+            outIgnored.push_back(key);
+    }
+    return true;
 }
 
 void BeginPendingComponentEdit(EditorFrameContext& ctx, const std::string& key, const char* label,

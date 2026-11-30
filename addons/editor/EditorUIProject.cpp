@@ -2836,6 +2836,7 @@ static void DrawEditorBuildToolSettings(EditorFrameContext& ctx)
         DrawToolPathRow(ctx, "settings.tool_ninja", "tool_ninja", preferences.toolNinja, false);
         DrawToolPathRow(ctx, "settings.tool_dxc", "tool_dxc", preferences.toolDxc, false);
         DrawToolPathRow(ctx, "settings.tool_glslang", "tool_glslang", preferences.toolGlslang, false);
+        DrawToolPathRow(ctx, "settings.tool_claude", "tool_claude", preferences.toolClaude, false);
 
         if (!ctx.startBuildToolsCheck || !ctx.buildToolsCheckResult)
             return;
@@ -2863,6 +2864,8 @@ static void DrawEditorMcpSettings(EditorFrameContext& ctx)
     auto& preferences = ctx.state.editorPreferences;
     SettingsCard("##settings_mcp", "settings.mcp", ICON_LC_SPARKLES, [&] {
         value_ui::Checkbox(LocalizedLabel("settings.mcp_enabled").c_str(), &preferences.mcpServer);
+        value_ui::Checkbox(LocalizedLabel("settings.mcp_scene_edits").c_str(), &preferences.mcpAllowSceneEdits);
+        SettingsTip("settings.mcp_scene_edits_tip");
         int port = preferences.mcpPort;
         if (value_ui::InputInt(LocalizedLabel("settings.mcp_port").c_str(), &port))
             preferences.mcpPort = std::clamp(port, 1024, 65535);
@@ -3071,6 +3074,7 @@ void DrawFileMenuBar(EditorFrameContext& ctx)
             ImGui::MenuItem(LocalizedLabel("menu.animation", ICON_LC_PLAY "  ").c_str(), nullptr, &ctx.state.animationWindowOpen);
             ImGui::MenuItem(LocalizedLabel("menu.controller", ICON_LC_LIST_TREE "  ").c_str(), nullptr, &ctx.state.controllerWindowOpen);
             ImGui::MenuItem(LocalizedLabel("profiler.title", ICON_LC_ACTIVITY "  ").c_str(), nullptr, &ctx.state.showProfiler);
+            ImGui::MenuItem(LocalizedLabel("assistant.title", ICON_LC_SPARKLES "  ").c_str(), nullptr, &ctx.state.showAssistant);
             if (ImGui::MenuItem(LocalizedLabel("menu.reset_layout", ICON_LC_LAYOUT_TEMPLATE "  ").c_str()))
                 requestResetLayout = true;
             ImGui::Separator();
