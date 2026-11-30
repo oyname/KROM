@@ -2875,6 +2875,47 @@ static void DrawEditorMcpSettings(EditorFrameContext& ctx)
     });
 }
 
+static void DrawEditorAssistantSettings(EditorFrameContext& ctx)
+{
+    auto& preferences = ctx.state.editorPreferences;
+    SettingsCard("##settings_assistant", "settings.assistant", ICON_LC_SPARKLES, [&] {
+        const char* backends[] = {Translate("settings.assistant_claude"), Translate("settings.assistant_openai")};
+        value_ui::Combo(LocalizedLabel("settings.assistant_backend").c_str(), &preferences.assistantBackend,
+                        backends, IM_ARRAYSIZE(backends));
+        if (preferences.assistantBackend != 1)
+        {
+            SettingsTip("settings.assistant_claude_tip");
+            return;
+        }
+        static std::array<char, 512> url{};
+        static std::array<char, 256> model{};
+        static std::array<char, 512> key{};
+        const auto edit = [](const char* label, std::array<char, 512>& buffer, std::string& value, ImGuiInputTextFlags flags) {
+            if (value != buffer.data())
+                std::snprintf(buffer.data(), buffer.size(), "%s", value.c_str());
+            if (value_ui::InputText(label, buffer.data(), buffer.size(), flags))
+                value = buffer.data();
+        };
+        edit(LocalizedLabel("settings.assistant_url").c_str(), url, preferences.assistantBaseUrl, 0);
+        if (preferences.assistantModel != model.data())
+            std::snprintf(model.data(), model.size(), "%s", preferences.assistantModel.c_str());
+        if (value_ui::InputText(LocalizedLabel("settings.assistant_model").c_str(), model.data(), model.size()))
+            preferences.assistantModel = model.data();
+        edit(LocalizedLabel("settings.assistant_key").c_str(), key, preferences.assistantApiKey, ImGuiInputTextFlags_Password);
+        value_ui::Checkbox(LocalizedLabel("settings.assistant_images").c_str(), &preferences.assistantSendImages);
+        value_ui::RowLabel(Translate("settings.assistant_presets"), nullptr, false);
+        if (ImGui::Button("OpenAI"))
+            preferences.assistantBaseUrl = "https://api.openai.com/v1";
+        ImGui::SameLine();
+        if (ImGui::Button("Ollama"))
+            preferences.assistantBaseUrl = "http://localhost:11434/v1";
+        ImGui::SameLine();
+        if (ImGui::Button("LM Studio"))
+            preferences.assistantBaseUrl = "http://localhost:1234/v1";
+        SettingsTip("settings.assistant_openai_tip");
+    });
+}
+
 static void DrawEditorExternalTools(EditorFrameContext& ctx)
 {
     SettingsCard("##settings_code_editor", "settings.code_editor", ICON_LC_CODE, [&] {
@@ -2904,6 +2945,7 @@ static void DrawEditorExternalTools(EditorFrameContext& ctx)
     });
     DrawEditorBuildToolSettings(ctx);
     DrawEditorMcpSettings(ctx);
+    DrawEditorAssistantSettings(ctx);
 }
 
 static void DrawEditorSettingsDialog(EditorFrameContext& ctx)

@@ -432,6 +432,7 @@ add_subdirectory(addons/gameplay)
 if(KROM_BUILD_EDITOR)
     add_subdirectory(addons/editor)
     add_subdirectory(addons/mcp)
+    add_subdirectory(addons/ai_agent)
 endif()
 
 if(TARGET engine_platform_win32)
@@ -689,6 +690,7 @@ function(krom_add_editor target platform_target backend_addon backend_define)
         engine_prefab
         engine_editor
         engine_mcp
+        engine_ai_agent
         engine_script
         engine_gameplay
         ${platform_target}
@@ -909,7 +911,8 @@ add_executable(krom_tests
     tests/test_editor_close.cpp
     tests/test_gi.cpp
     tests/test_mcp.cpp
-    tests/test_editor_assistant.cpp)
+    tests/test_editor_assistant.cpp
+    tests/test_ai_agent.cpp)
 target_include_directories(krom_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/tests
     ${CMAKE_CURRENT_SOURCE_DIR}/addons/forward
@@ -947,6 +950,7 @@ target_link_libraries(krom_tests PRIVATE
     engine_particles
     engine_editor
     engine_mcp
+    engine_ai_agent
     engine_debug_draw
 )
 if(WIN32)

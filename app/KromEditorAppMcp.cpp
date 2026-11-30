@@ -245,6 +245,8 @@ void KromEditorApp::UpdateMcpServer(bool sceneLoading)
 
     if (m_mcpServer && (!wanted || port != m_mcpPort))
     {
+        // The OpenAI backend calls the server in process; end it first.
+        m_assistantProcess.reset();
         m_mcpServer->Stop();
         m_mcpServer.reset();
     }

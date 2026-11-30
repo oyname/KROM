@@ -44,6 +44,8 @@ enum class AssistantAuth : uint8_t
 struct AssistantChatState
 {
     AssistantAuth auth = AssistantAuth::Unknown;
+    // Shown above the assistant's messages ("Claude" or the model name).
+    std::string assistantName = "Claude";
     std::vector<AssistantMessage> messages;
     // A request is running: from sending until the "result" line arrives.
     bool        busy = false;

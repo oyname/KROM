@@ -446,12 +446,13 @@ private:
     bool                                        m_mcpStartFailed = false;
     std::atomic<uint32_t>                       m_mcpGpuTimingUsers{0u}; // frame_stats calls measuring GPU passes
     uint64_t                                    m_mcpFrameIndex = 0u;
-    std::unique_ptr<AssistantProcess>           m_assistantProcess;
+    std::unique_ptr<IAssistantBackend>          m_assistantProcess;   // Claude Code or OpenAI-compatible
     std::unique_ptr<AssistantProcess>           m_assistantLogin;     // `claude auth login`
     std::future<int>                            m_assistantAuthCheck; // `claude auth status`: 1, 0, -1
     std::chrono::steady_clock::time_point       m_assistantAuthPollAt{};
     bool                                        m_assistantLoggingOut = false;
     bool                                        m_assistantTransactionOpen = false;
+    int                                         m_assistantBackendKind = 0; // backend of m_assistantProcess
 #endif
 };
 

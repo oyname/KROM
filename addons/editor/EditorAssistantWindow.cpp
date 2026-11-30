@@ -90,7 +90,7 @@ void DrawMarkdownLite(const std::string& text)
     }
 }
 
-void DrawMessage(const AssistantMessage& message)
+void DrawMessage(const AssistantMessage& message, const std::string& assistantName)
 {
     const ImVec4 accent = ImGui::GetStyleColorVec4(ImGuiCol_CheckMark);
     switch (message.role)
@@ -103,7 +103,7 @@ void DrawMessage(const AssistantMessage& message)
             break;
         case AssistantMessageRole::Assistant:
             ImGui::PushStyleColor(ImGuiCol_Text, accent);
-            ImGui::TextUnformatted("Claude");
+            ImGui::TextUnformatted(assistantName.c_str());
             ImGui::PopStyleColor();
             DrawMarkdownLite(message.text);
             break;
@@ -175,7 +175,7 @@ void DrawAssistantWindow(EditorFrameContext& ctx)
                 const AssistantMessage& message = chat.messages[i];
                 ImGui::PushID(static_cast<int>(i));
                 ImGui::BeginGroup();
-                DrawMessage(message);
+                DrawMessage(message, chat.assistantName);
                 ImGui::EndGroup();
                 if (ImGui::BeginPopupContextItem("##assistant_copy"))
                 {

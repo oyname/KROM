@@ -230,7 +230,7 @@ std::string McpServer::ToolsListJson() const
     return out + "]}";
 }
 
-std::string McpServer::HandleMessage(const std::string& body)
+std::string McpServer::HandleMessage(const std::string& body, const std::atomic<bool>* cancel)
 {
     std::string error;
     const JsonValue message = JsonParser::Parse(body, error);
@@ -276,11 +276,12 @@ std::string McpServer::HandleMessage(const std::string& body)
     if (name == "tools/list")
         return RpcResult(idJson, ToolsListJson());
     if (name == "tools/call")
-        return HandleToolsCall(params ? *params : JsonValue::Null(), idJson);
+        return HandleToolsCall(params ? *params : JsonValue::Null(), idJson, cancel);
     return RpcError(idJson, -32601, "method not found: " + name);
 }
 
-std::string McpServer::HandleToolsCall(const JsonValue& params, const std::string& idJson)
+std::string McpServer::HandleToolsCall(const JsonValue& params, const std::string& idJson,
+                                       const std::atomic<bool>* cancel)
 {
     const auto* nameValue = params.Get("name");
     if (!nameValue || !nameValue->IsString())
@@ -306,14 +307,23 @@ std::string McpServer::HandleToolsCall(const JsonValue& params, const std::strin
     McpToolResult result;
     {
         std::unique_lock lock(call->m_mutex);
-        const bool done = call->m_cv.wait_for(lock, std::chrono::milliseconds(m_callTimeoutMs),
-                                              [&] { return call->m_done; });
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(m_callTimeoutMs);
+        bool done = false, cancelled = false;
+        while (!done)
+        {
+            // Short slices so a cancel is noticed quickly.
+            done = call->m_cv.wait_for(lock, std::chrono::milliseconds(50), [&] { return call->m_done; });
+            if (done) break;
+            if (cancel && cancel->load()) { cancelled = true; break; }
+            if (std::chrono::steady_clock::now() >= deadline) break;
+        }
         if (done)
             result = call->m_result;
         else
         {
             call->m_abandoned = true;
-            result = {true, "timed out waiting for the editor (is it loading a scene or blocked by a dialog?)", {}};
+            result = {true, cancelled ? std::string("cancelled")
+                                      : std::string("timed out waiting for the editor (is it loading a scene or blocked by a dialog?)"), {}};
         }
     }
     return RpcResult(idJson, ToolResultJson(result));
