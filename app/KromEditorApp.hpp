@@ -443,6 +443,7 @@ private:
     std::unique_ptr<AssistantProcess>           m_assistantLogin;     // `claude auth login`
     std::future<int>                            m_assistantAuthCheck; // `claude auth status`: 1, 0, -1
     std::chrono::steady_clock::time_point       m_assistantAuthPollAt{};
+    bool                                        m_assistantLoggingOut = false;
 #endif
 };
 

@@ -140,9 +140,12 @@ std::string Trimmed(const char* text)
 
 void DrawAssistantWindow(EditorFrameContext& ctx)
 {
-    if (!ctx.state.showAssistant)
-        return;
     auto& chat = ctx.state.assistant;
+    if (!ctx.state.showAssistant)
+    {
+        chat.focusInput = true; // next time the window opens
+        return;
+    }
     const float scale = ImGui::GetStyle().FontScaleMain;
     ImGui::SetNextWindowSize(ImVec2(440.f * scale, 560.f * scale), ImGuiCond_FirstUseEver);
     const std::string title = std::string(Translate("assistant.title")) + "###assistant";
@@ -214,6 +217,12 @@ void DrawAssistantWindow(EditorFrameContext& ctx)
 
         const bool ready = unavailable.empty() && !chat.busy;
         ImGui::BeginDisabled(!unavailable.empty());
+        // Enter deactivates the field; take the focus back so the next message can be typed at once.
+        if (chat.focusInput && unavailable.empty())
+        {
+            ImGui::SetKeyboardFocusHere();
+            chat.focusInput = false;
+        }
         const bool submitted = ImGui::InputTextMultiline("##assistant_input", chat.input.data(), chat.input.size(),
                                                          ImVec2(-FLT_MIN, inputHeight),
                                                          ImGuiInputTextFlags_CtrlEnterForNewLine |
@@ -227,8 +236,10 @@ void DrawAssistantWindow(EditorFrameContext& ctx)
         {
             ctx.assistantSend(text);
             chat.input[0] = '\0';
-            ImGui::SetKeyboardFocusHere(-1);
         }
+        // Also after Enter while Claude is still working: the text stays, the focus too.
+        if (submitted || sendClicked)
+            chat.focusInput = true;
         ImGui::SameLine();
         ImGui::BeginDisabled(!chat.busy);
         if (ImGui::Button(LocalizedLabel("assistant.stop").c_str()) && ctx.assistantStop)
@@ -236,9 +247,36 @@ void DrawAssistantWindow(EditorFrameContext& ctx)
         ImGui::EndDisabled();
         ImGui::SameLine();
         if (ImGui::Button(LocalizedLabel("assistant.new_chat", ICON_LC_TRASH_2 "  ").c_str()) && ctx.assistantNewChat)
+        {
             ctx.assistantNewChat();
+            chat.focusInput = true;
+        }
+        if (chat.auth == AssistantAuth::LoggedIn && ctx.assistantLogout)
+        {
+            ImGui::SameLine();
+            if (ImGui::Button(LocalizedLabel("assistant.logout").c_str()))
+                ImGui::OpenPopup("##assistant_logout");
+        }
         ImGui::SameLine();
         ImGui::TextDisabled("%s", Translate("assistant.input_hint"));
+
+        // Logging out affects every use of Claude Code on this computer, so ask first.
+        if (ImGui::BeginPopupModal("##assistant_logout", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar))
+        {
+            ImGui::PushTextWrapPos(ImGui::GetFontSize() * 26.f);
+            ImGui::TextWrapped("%s", Translate("assistant.logout_confirm"));
+            ImGui::PopTextWrapPos();
+            ImGui::Spacing();
+            if (ImGui::Button(LocalizedLabel("assistant.logout").c_str()))
+            {
+                ctx.assistantLogout();
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button(LocalizedLabel("assistant.cancel").c_str()) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+                ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
     }
     ImGui::End();
 }

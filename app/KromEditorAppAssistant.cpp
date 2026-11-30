@@ -54,6 +54,26 @@ const std::filesystem::path& CachedClaudePath(const std::string& overridePath)
     return cached;
 }
 
+// `claude auth status --json`: 1 logged in, 0 not, -1 unknown. Runs on a worker thread.
+int QueryClaudeLogin(const std::filesystem::path& claude)
+{
+    build::ProcessCommand command;
+    command.executable = claude;
+    command.arguments = {"auth", "status", "--json"};
+    std::string output;
+    if (!build::CaptureProcessOutput(command, output).error.empty())
+        return -1;
+    const size_t start = output.find('{');
+    if (start == std::string::npos)
+        return -1;
+    std::string error;
+    const auto status = serialization::JsonParser::Parse(output.substr(start), error);
+    const auto* loggedIn = status.Get("loggedIn");
+    if (!error.empty() || !loggedIn || !loggedIn->IsBool())
+        return -1;
+    return loggedIn->AsBool() ? 1 : 0;
+}
+
 std::string Tail(const std::string& text, size_t maxBytes)
 {
     if (text.size() <= maxBytes) return text;
@@ -127,6 +147,27 @@ void KromEditorApp::SetupAssistantCallbacks()
         }
         return {};
 #endif
+    };
+    m_editorFrameCtx->assistantLogout = [this]() {
+        auto& chat = m_editorState.assistant;
+        const auto claude = CachedClaudePath(GetEditorPreferences().toolClaude);
+        if (claude.empty())
+            return;
+        m_assistantProcess.reset();
+        m_assistantLogin.reset();
+        if (chat.busy)
+            AbortAssistantRequest(chat, AssistantMessageRole::Info, Translate("assistant.stopped"));
+        chat.auth = AssistantAuth::Checking;
+        m_assistantLoggingOut = true;
+        // Log out, then read the status back; the window waits in "Checking" meanwhile.
+        m_assistantAuthCheck = std::async(std::launch::async, [claude]() {
+            build::ProcessCommand command;
+            command.executable = claude;
+            command.arguments = {"auth", "logout"};
+            std::string output;
+            (void)build::CaptureProcessOutput(command, output);
+            return QueryClaudeLogin(claude);
+        });
     };
     m_editorFrameCtx->assistantLogin = [this]() {
         auto& chat = m_editorState.assistant;
@@ -219,8 +260,13 @@ void KromEditorApp::UpdateAssistantLogin()
             }
         }
         else if (chat.auth == AssistantAuth::Checking)
+        {
             // Unknown result: let the user try; a real login error shows the button again.
             chat.auth = loggedIn == 0 ? AssistantAuth::LoggedOut : AssistantAuth::LoggedIn;
+            if (m_assistantLoggingOut && loggedIn == 0)
+                pushInfo(AssistantMessageRole::Info, "assistant.logged_out");
+            m_assistantLoggingOut = false;
+        }
     }
 
     // Some versions print the sign-in address instead of opening the browser.
@@ -246,23 +292,7 @@ void KromEditorApp::UpdateAssistantLogin()
     if (firstCheck)
         chat.auth = AssistantAuth::Checking;
     m_assistantAuthPollAt = now + std::chrono::seconds(3);
-    m_assistantAuthCheck = std::async(std::launch::async, [claude]() {
-        build::ProcessCommand command;
-        command.executable = claude;
-        command.arguments = {"auth", "status", "--json"};
-        std::string output;
-        if (!build::CaptureProcessOutput(command, output).error.empty())
-            return -1;
-        const size_t start = output.find('{');
-        if (start == std::string::npos)
-            return -1;
-        std::string error;
-        const auto status = serialization::JsonParser::Parse(output.substr(start), error);
-        const auto* loggedIn = status.Get("loggedIn");
-        if (!error.empty() || !loggedIn || !loggedIn->IsBool())
-            return -1;
-        return loggedIn->AsBool() ? 1 : 0;
-    });
+    m_assistantAuthCheck = std::async(std::launch::async, [claude]() { return QueryClaudeLogin(claude); });
 }
 
 void KromEditorApp::UpdateAssistant()

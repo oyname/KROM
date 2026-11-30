@@ -453,6 +453,8 @@ struct EditorFrameContext
     std::function<void()>                 assistantEnableMcp;
     // Starts `claude auth login` (opens the browser) and waits for the sign-in.
     std::function<void()>                 assistantLogin;
+    // `claude auth logout`: signs Claude Code out on this computer (all uses).
+    std::function<void()>                 assistantLogout;
     std::function<void(EntityID)> restartParticleEmitter;
     // Lebende Partikel eines Emitters in der Editor-Vorschau (Viewport-Leiste).
     std::function<uint32_t(EntityID)> particleCount;

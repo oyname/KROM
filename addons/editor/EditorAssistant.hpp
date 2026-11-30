@@ -52,6 +52,9 @@ struct AssistantChatState
     // Text streamed for the current assistant message (partial messages).
     bool        streamingText = false;
     bool        scrollToBottom = false;
+    // Put the keyboard focus into the input field in the next frame (after
+    // sending, and when the window opens).
+    bool        focusInput = true;
     std::array<char, 4096> input{};
 };
 
