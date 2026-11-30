@@ -42,6 +42,8 @@ EditorPreferences LoadPreferences()
     result.backupMinutes = static_cast<int>(number("backupMinutes", 0, 0, 120));
     if (const auto* value = root.Get("autoSaveEditors"); value && value->IsBool())
         result.autoSaveEditors = value->AsBool();
+    result.mcpServer = flag("mcpServer");
+    result.mcpPort = static_cast<int>(number("mcpPort", 47811, 1024, 65535));
     const auto text = [&](const char* key, std::string& target) {
         if (const auto* value = root.Get(key); value && value->IsString())
             target = value->AsString();
@@ -100,6 +102,8 @@ bool SaveEditorPreferences(const EditorPreferences& preferences)
     out.WriteFloat("assetIconScale", preferences.assetIconScale);
     out.WriteInt("backupMinutes", preferences.backupMinutes);
     out.WriteBool("autoSaveEditors", preferences.autoSaveEditors);
+    out.WriteBool("mcpServer", preferences.mcpServer);
+    out.WriteInt("mcpPort", preferences.mcpPort);
     out.WriteString("lastProject", preferences.lastProject);
     out.WriteString("toolVisualStudio", preferences.toolVisualStudio);
     out.WriteString("toolCMake", preferences.toolCMake);

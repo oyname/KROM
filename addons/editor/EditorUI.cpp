@@ -1709,6 +1709,8 @@ void DrawEditorPanels(EditorFrameContext& ctx)
     measureUi(g_uiTimings.inspector);
     DrawCameraPreviewWindow(ctx);
     measureUi(g_uiTimings.preview);
+    ctx.editorUiMs = g_uiTimings.materials + g_uiTimings.menus + g_uiTimings.gizmos + g_uiTimings.assets +
+                     g_uiTimings.hierarchy + g_uiTimings.inspector + g_uiTimings.preview;
     // KROM_PERF_UI=1: print the UI split every 120 frames (perf runs without a visible window).
     {
         static const bool print = std::getenv("KROM_PERF_UI") != nullptr;

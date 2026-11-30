@@ -25,6 +25,10 @@ struct EditorPreferences
     // Material and animation editor write every change at once. Off: only the
     // Save button writes, and leaving unsaved changes asks first.
     bool autoSaveEditors = true;
+    // Local MCP server (http://127.0.0.1:<mcpPort>/mcp) for Claude Code and other
+    // MCP clients; tools read the editor or change only the view. Off by default, per machine.
+    bool mcpServer = false;
+    int mcpPort = 47811;
     std::array<int, 6> shortcutKeys{};
     std::array<std::array<float, 3>, 2> snapPresets{{{.05f, 1.f, .1f}, {1.f, 45.f, .5f}}};
     std::string lastProject;

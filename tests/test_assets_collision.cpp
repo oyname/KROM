@@ -1096,6 +1096,46 @@ static void TestAssetPipelineGltfMaterialHandlesRegistered(test::TestContext& ct
     fs::remove_all(root);
 }
 
+// ComputeBounds caches its result and still sees every kind of geometry change.
+static void TestMeshBoundsCacheFollowsGeometryChanges(test::TestContext& ctx)
+{
+    MeshAsset mesh;
+    SubMeshData sm;
+    sm.positions = { 0.f,0.f,0.f, 1.f,2.f,3.f };
+    mesh.submeshes.push_back(sm);
+
+    math::Vec3 lo{}, hi{};
+    mesh.ComputeBounds(lo, hi);
+    CHECK(ctx, hi.x == 1.f && hi.y == 2.f && hi.z == 3.f);
+
+    // Appended vertex (krom.h AddVertex): the array size changes.
+    mesh.submeshes[0].positions.insert(mesh.submeshes[0].positions.end(), { 5.f, 0.f, 0.f });
+    mesh.ComputeBounds(lo, hi);
+    CHECK(ctx, hi.x == 5.f);
+
+    // In-place edit: only seen after InvalidateBounds().
+    mesh.submeshes[0].positions[0] = -4.f;
+    mesh.InvalidateBounds();
+    mesh.ComputeBounds(lo, hi);
+    CHECK(ctx, lo.x == -4.f);
+
+    // New submesh and new revision (reload).
+    SubMeshData extra;
+    extra.positions = { 0.f, 9.f, 0.f };
+    mesh.submeshes.push_back(extra);
+    mesh.ComputeBounds(lo, hi);
+    CHECK(ctx, hi.y == 9.f);
+    mesh.submeshes[1].positions[1] = 7.f;
+    ++mesh.geometryRevision;
+    mesh.ComputeBounds(lo, hi);
+    CHECK(ctx, hi.y == 7.f);
+
+    // Unchanged geometry: same result from the cache.
+    math::Vec3 lo2{}, hi2{};
+    mesh.ComputeBounds(lo2, hi2);
+    CHECK(ctx, lo2 == lo && hi2 == hi);
+}
+
 int RunAssetsCollisionTests()
 {
     test::TestSuite suite("AssetsCollision");
@@ -1116,6 +1156,7 @@ int RunAssetsCollisionTests()
         .Add("MeshCollisionPipeline bounds fallback does not hide precise hit", TestMeshCollisionPipelineBoundsFallbackDoesNotHidePreciseHit)
         .Add("Ray-triangle hits tiny triangle", TestRayTriangleHitsTinyTriangle)
         .Add("MeshBounds dirty flag preserves world rebuild", TestMeshBoundsDirtyFlagPreservesWorldRebuild)
+        .Add("Mesh bounds cache follows geometry changes", TestMeshBoundsCacheFollowsGeometryChanges)
         .Add("ComputeCurrentWorldBounds matches the transform and bounds systems", TestComputeCurrentWorldBoundsMatchesSystems)
         .Add("Scene directive registry supports multiple handlers", TestSceneDirectiveRegistrySupportsMultipleHandlers)
         .Add("AssetPipeline glTF materialHandles registered", TestAssetPipelineGltfMaterialHandlesRegistered);

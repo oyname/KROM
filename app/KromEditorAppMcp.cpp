@@ -1,0 +1,933 @@
+// =============================================================================
+// KROM Engine - app/KromEditorAppMcp.cpp
+//
+// Editor MCP server (doc/MCP.md): phase 1 tools read the running editor, phase 2
+// tools change only the view (camera, debug view, live render options). Every
+// tool runs on the main thread inside the editor loop via McpServer::Pump; none
+// of them changes the scene or writes project files.
+// =============================================================================
+#include "app/KromEditorApp.hpp"
+
+#ifdef KROM_EDITOR_HAS_IMGUI
+
+#include "addons/editor/EditorCommands.hpp"
+#include "addons/editor/EditorComponents.hpp"
+#include "addons/editor/EditorPreferences.hpp"
+#include "addons/mcp/McpImage.hpp"
+#include "core/Debug.hpp"
+#include "core/PathUtf8.hpp"
+#include "ecs/Components.hpp"
+#include "renderer/RenderFrameConstants.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <map>
+#include <unordered_map>
+
+namespace engine::app {
+
+namespace {
+
+using engine::mcp::JsonQuote;
+using engine::mcp::McpCall;
+using engine::mcp::McpTool;
+using engine::mcp::McpToolResult;
+using renderer::addons::editor::EditorEntityId;
+using renderer::addons::editor::EditorFrameContext;
+
+constexpr const char* kMcpVersion = "1";
+
+std::string Num(double value)
+{
+    if (!std::isfinite(value)) return "null";
+    char buf[48];
+    std::snprintf(buf, sizeof(buf), "%.6g", value);
+    return buf;
+}
+
+std::string Vec3Json(const math::Vec3& v)
+{
+    return "[" + Num(v.x) + "," + Num(v.y) + "," + Num(v.z) + "]";
+}
+
+std::string LowerAscii(std::string text)
+{
+    for (char& c : text)
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    return text;
+}
+
+std::string EntityName(const ecs::World& world, EntityID entity)
+{
+    const auto* name = world.Get<NameComponent>(entity);
+    return name ? name->name : std::string{};
+}
+
+// Names of all components on an entity, from the component meta registry.
+std::vector<std::pair<uint32_t, std::string>> EntityComponents(const ecs::World& world, EntityID entity)
+{
+    std::vector<std::pair<uint32_t, std::string>> result;
+    const auto& registry = world.GetComponentMetaRegistry();
+    for (uint32_t typeId = 0; typeId < registry.Count(); ++typeId)
+    {
+        const auto* meta = registry.Get(typeId);
+        if (meta && world.Get(entity, typeId) != nullptr)
+            result.emplace_back(typeId, meta->name ? meta->name : "");
+    }
+    return result;
+}
+
+const char* LevelName(LogLevel level)
+{
+    switch (level)
+    {
+        case LogLevel::Verbose: return "verbose";
+        case LogLevel::Info:    return "info";
+        case LogLevel::Warning: return "warning";
+        case LogLevel::Error:   return "error";
+        case LogLevel::Fatal:   return "fatal";
+    }
+    return "info";
+}
+
+McpToolResult JsonResult(std::string json)
+{
+    return {false, std::move(json), {}};
+}
+
+struct FrameStatsState
+{
+    // Keeps GPU pass timing on while the measurement runs; released when the
+    // call ends, also when it was abandoned (timeout) or the server stopped.
+    std::atomic<uint32_t>*   gpuUsers = nullptr;
+    ~FrameStatsState() { Release(); }
+    void Release()
+    {
+        if (gpuUsers) gpuUsers->fetch_sub(1u);
+        gpuUsers = nullptr;
+    }
+
+    uint32_t                 frames = 60u;
+    uint32_t                 warmup = 0u;
+    std::vector<double>      cpuMs;
+    std::map<std::string, double> gpuSum;
+    std::vector<std::string> gpuOrder;
+    double                   gpuTotalSum = 0.0;
+    uint32_t                 gpuSamples = 0u;
+    bool                     gpuSupported = false;
+    // CPU split and render counters, summed over the measured frames (same
+    // order every frame, see CpuSample).
+    std::vector<std::pair<const char*, double>> cpuSum;
+    std::vector<std::pair<const char*, double>> countSum;
+    std::map<std::string, std::pair<double, uint32_t>> slowPassSum; // name -> (ms sum, frames)
+};
+
+// Sums `sample` into `sum` (both in the same fixed order).
+void AddSample(std::vector<std::pair<const char*, double>>& sum, const std::vector<std::pair<const char*, double>>& sample)
+{
+    if (sum.empty())
+    {
+        sum = sample;
+        return;
+    }
+    for (size_t i = 0u; i < sum.size() && i < sample.size(); ++i)
+        sum[i].second += sample[i].second;
+}
+
+std::string AveragesJson(const std::vector<std::pair<const char*, double>>& sum, size_t frames)
+{
+    std::string json;
+    for (const auto& [name, value] : sum)
+    {
+        if (!json.empty()) json += ',';
+        json += JsonQuote(name) + ":" + Num(frames ? value / static_cast<double>(frames) : 0.0);
+    }
+    return "{" + json + "}";
+}
+
+// Editor debug views (DebugFlags), the same as the F-keys in the scene view.
+struct DebugViewName { const char* name; uint32_t flags; const char* key; };
+constexpr DebugViewName kDebugViews[] = {
+    {"none",                0u,                                    "F1"},
+    {"depth",               renderer::DBG_VIEW_LINEAR_DEPTH,       "F2"},
+    {"gtao",                renderer::DBG_VIEW_GTAO,               "F3"},
+    {"contact_shadow",      renderer::DBG_VIEW_CONTACT_SHADOW,     "Shift+F3"},
+    {"gtao_off",            renderer::DBG_DISABLE_GTAO,            "F4"},
+    {"contact_shadow_off",  renderer::DBG_DISABLE_CONTACT_SHADOW,  "Shift+F4"},
+    {"normals",             renderer::DBG_VIEW_NORMALS,            "F5"},
+    {"ao",                  renderer::DBG_VIEW_AO,                 "F6"},
+    {"roughness",           renderer::DBG_VIEW_ROUGHNESS,          "F7"},
+    {"metallic",            renderer::DBG_VIEW_METALLIC,           "F8"},
+    {"shadow",              renderer::DBG_VIEW_SHADOW,             "F9"},
+    {"shadow_cascades",     renderer::DBG_VIEW_SHADOW_CASCADE,     "Shift+F9"},
+    {"nol",                 renderer::DBG_VIEW_NOL,                "F10"},
+    {"direct_diffuse",      renderer::DBG_VIEW_DIRECT_DIFF,        "F11"},
+    {"direct_specular",     renderer::DBG_VIEW_DIRECT_SPEC,        "Shift+F11"},
+    {"ibl_diffuse",         renderer::DBG_VIEW_IBL_DIFF,           ""},
+    {"ibl_specular",        renderer::DBG_VIEW_IBL_SPEC,           ""},
+    {"fresnel_f0",          renderer::DBG_VIEW_FRESNEL_F0,         ""},
+};
+
+std::string DebugViewNameOf(uint32_t flags)
+{
+    for (const auto& view : kDebugViews)
+        if (view.flags == flags) return view.name;
+    return "custom";
+}
+
+const char* const kTonemapNames[] = {"reinhard", "aces", "agx", "pbrNeutral"};
+const char* const kPostAANames[]  = {"off", "fxaa", "smaa"};
+const char* const kFilterNames[]  = {"none", "pcf3x3", "pcf5x5", "poisson", "pcss", "pcf7x7"};
+
+template <size_t N>
+int IndexOfName(const char* const (&names)[N], const std::string& value)
+{
+    for (size_t i = 0u; i < N; ++i)
+        if (value == names[i]) return static_cast<int>(i);
+    return -1;
+}
+
+std::string RenderSettingsJson(const engine::script::RenderSettings& r)
+{
+    const auto b = [](bool v) { return std::string(v ? "true" : "false"); };
+    const auto pick = [](const char* const* names, size_t count, size_t index) {
+        return JsonQuote(index < count ? names[index] : "unknown");
+    };
+    std::string json = "{";
+    json += "\"tonemap\":" + pick(kTonemapNames, 4u, static_cast<size_t>(r.tonemap));
+    json += ",\"msaaSamples\":" + std::to_string(r.msaaSamples);
+    json += ",\"postAA\":" + pick(kPostAANames, 3u, static_cast<size_t>(r.postAA));
+    json += ",\"gtao\":" + b(r.gtaoEnabled);
+    json += ",\"ssr\":" + b(r.ssrEnabled);
+    json += ",\"contactShadows\":" + b(r.contactShadowsEnabled);
+    json += ",\"sunShadowResolution\":" + std::to_string(r.sunShadowResolution);
+    json += ",\"localShadowResolution\":" + std::to_string(r.localShadowResolution);
+    json += ",\"shadowFilter\":" + pick(kFilterNames, 6u, r.shadowFilter);
+    json += ",\"specularOcclusion\":" + b(r.specularOcclusion);
+    json += ",\"heightCorrelatedVisibility\":" + b(r.heightCorrelatedVisibility);
+    json += ",\"perLightDiffuseFresnel\":" + b(r.perLightDiffuseFresnel);
+    json += ",\"multiScatterCompensation\":" + b(r.multiScatterCompensation);
+    json += ",\"specularAntiAliasing\":" + b(r.specularAntiAliasing);
+    json += ",\"burleyDiffuse\":" + b(r.burleyDiffuse);
+    json += ",\"exposureEv\":" + Num(r.exposureEv);
+    json += ",\"autoExposure\":" + b(r.autoExposure);
+    const char* const levels[] = {"low", "medium", "high", "custom"};
+    json += ",\"qualityLevel\":" + pick(levels, 4u, static_cast<size_t>(engine::DetectRenderQualityLevel(engine::script::QualityOptionsOf(r))));
+    return json + "}";
+}
+
+std::string CameraJson(const renderer::addons::editor::EditorCameraState& cam)
+{
+    return "{\"position\":" + Vec3Json(cam.position) + ",\"pitchDeg\":" + Num(cam.pitchDeg) +
+           ",\"yawDeg\":" + Num(cam.yawDeg) + ",\"fovDeg\":" + Num(cam.fovDeg) +
+           ",\"nearPlane\":" + Num(cam.nearPlane) + ",\"farPlane\":" + Num(cam.farPlane) +
+           ",\"moveSpeed\":" + Num(cam.moveSpeed) + "}";
+}
+
+// Calls that change the view finish after this many frames, so a following
+// screenshot or frame_stats already sees the change.
+constexpr uint32_t kSettleFrames = 2u;
+
+} // namespace
+
+void KromEditorApp::UpdateMcpServer(bool sceneLoading)
+{
+    const auto& preferences = renderer::addons::editor::GetEditorPreferences();
+    const bool wanted = preferences.mcpServer && m_editorFrameCtx != nullptr;
+    const uint16_t port = static_cast<uint16_t>(preferences.mcpPort);
+
+    if (m_mcpServer && (!wanted || port != m_mcpPort))
+    {
+        m_mcpServer->Stop();
+        m_mcpServer.reset();
+    }
+    if (!wanted)
+    {
+        m_mcpStartFailed = false;
+        return;
+    }
+    if (!m_mcpServer && !(m_mcpStartFailed && port == m_mcpPort))
+    {
+        auto server = std::make_unique<engine::mcp::McpServer>("krom-editor", kMcpVersion);
+        RegisterMcpTools(*server);
+        // frame_stats may need many frames in a slow Debug editor.
+        server->SetCallTimeoutMs(180000u);
+        std::string error;
+        m_mcpPort = port;
+        if (server->Start(port, error))
+        {
+            m_mcpServer = std::move(server);
+            m_mcpStartFailed = false;
+        }
+        else
+        {
+            m_mcpStartFailed = true;
+            Debug::LogWarning("KromEditorAppMcp.cpp: MCP server not started: %s", error.c_str());
+        }
+    }
+    ++m_mcpFrameIndex;
+    // Scene loads swap the world; calls wait (up to their timeout) until it is done.
+    if (m_mcpServer && !sceneLoading)
+        m_mcpServer->Pump();
+}
+
+void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
+{
+    // ------------------------------------------------------------------ status
+    server.AddTool({"editor_status",
+        "Project, open scene, render backend, play state, scene view size, debug view flags and "
+        "the editor frame number. Call this first to see whether a project is loaded.",
+        R"j({"type":"object","properties":{}})j",
+        [this](McpCall& call) {
+            auto& ctx = *m_editorFrameCtx;
+            size_t entities = 0u;
+            ctx.world.ForEachAlive([&](EntityID id) {
+                if (!renderer::addons::editor::IsEditorRuntimeEntity(ctx, id)) ++entities;
+            });
+            // The editor picks the backend at runtime (project setting); ask the device.
+            const auto* device = m_renderLoop.GetRenderSystem().GetDevice();
+            const std::string backend = device ? LowerAscii(device->GetBackendName()) : std::string("none");
+#ifdef NDEBUG
+            const char* build = "release";
+#else
+            const char* build = "debug";
+#endif
+            std::string json = "{";
+            json += "\"project\":" + JsonQuote(PathToUtf8(m_projectRoot));
+            json += ",\"projectLoaded\":" + std::string(m_projectRoot.empty() ? "false" : "true");
+            json += ",\"scene\":" + JsonQuote(m_currentSceneName);
+            json += ",\"backend\":" + JsonQuote(backend);
+            json += ",\"build\":" + JsonQuote(build);
+            json += ",\"playing\":" + std::string(m_playActive ? "true" : "false");
+            json += ",\"paused\":" + std::string(m_playPaused ? "true" : "false");
+            json += ",\"sceneEntities\":" + std::to_string(entities);
+            json += ",\"sceneView\":{\"width\":" + std::to_string(m_sceneView.width) +
+                    ",\"height\":" + std::to_string(m_sceneView.height) + "}";
+            json += ",\"gameView\":{\"width\":" + std::to_string(m_gameView.width) +
+                    ",\"height\":" + std::to_string(m_gameView.height) + "}";
+            json += ",\"debugViewFlags\":" + std::to_string(m_editorState.editorDebugFlags);
+            json += ",\"frame\":" + std::to_string(m_mcpFrameIndex);
+            json += "}";
+            call.Finish(JsonResult(std::move(json)));
+            return true;
+        }});
+
+    // -------------------------------------------------------------- scene_tree
+    server.AddTool({"scene_tree",
+        "Entities of the open scene in hierarchy order (depth first), with stable editor id, "
+        "name, parent id, depth and component type names. Editor helper entities (gizmos, "
+        "previews) are left out. Optional case-insensitive name filter.",
+        R"j({"type":"object","properties":{)j"
+        R"j("filter":{"type":"string","description":"Only entities whose name contains this text"},)j"
+        R"j("limit":{"type":"integer","description":"Maximum number of entities (default 300)"}}})j",
+        [this](McpCall& call) {
+            auto& ctx = *m_editorFrameCtx;
+            const std::string filter = LowerAscii(call.ArgString("filter"));
+            const size_t limit = static_cast<size_t>(std::clamp(call.ArgNumber("limit", 300.0), 1.0, 5000.0));
+
+            std::unordered_map<uint64_t, std::vector<EntityID>> children; // key: parent EntityID value
+            std::vector<EntityID> roots;
+            ctx.world.ForEachAlive([&](EntityID id) {
+                if (renderer::addons::editor::IsEditorRuntimeEntity(ctx, id)) return;
+                const EntityID parent = renderer::addons::editor::GetEntityParent(ctx, id);
+                if (parent.IsValid() && ctx.world.IsAlive(parent))
+                    children[parent.value].push_back(id);
+                else
+                    roots.push_back(id);
+            });
+            const auto order = [&](EntityID id) {
+                const auto* h = ctx.world.Get<renderer::addons::editor::EditorHierarchyComponent>(id);
+                return h ? h->order : UINT32_MAX;
+            };
+            const auto sortByOrder = [&](std::vector<EntityID>& list) {
+                std::stable_sort(list.begin(), list.end(), [&](EntityID a, EntityID b) { return order(a) < order(b); });
+            };
+            sortByOrder(roots);
+            for (auto& [parent, list] : children) sortByOrder(list);
+
+            std::string items;
+            size_t count = 0u, matched = 0u;
+            std::vector<std::pair<EntityID, uint32_t>> stack;
+            for (auto it = roots.rbegin(); it != roots.rend(); ++it) stack.emplace_back(*it, 0u);
+            while (!stack.empty())
+            {
+                const auto [id, depth] = stack.back();
+                stack.pop_back();
+                if (const auto found = children.find(id.value); found != children.end())
+                    for (auto it = found->second.rbegin(); it != found->second.rend(); ++it)
+                        stack.emplace_back(*it, depth + 1u);
+                const std::string name = EntityName(ctx.world, id);
+                if (!filter.empty() && LowerAscii(name).find(filter) == std::string::npos)
+                    continue;
+                ++matched;
+                if (count >= limit)
+                    continue;
+                ++count;
+                const EntityID parent = renderer::addons::editor::GetEntityParent(ctx, id);
+                std::string components;
+                for (const auto& [typeId, typeName] : EntityComponents(ctx.world, id))
+                {
+                    if (typeName.rfind("Editor", 0) == 0) continue; // editor bookkeeping
+                    if (!components.empty()) components += ',';
+                    components += JsonQuote(typeName);
+                }
+                if (!items.empty()) items += ",\n";
+                items += "{\"id\":" + std::to_string(renderer::addons::editor::GetStableEditorEntityId(ctx, id)) +
+                         ",\"name\":" + JsonQuote(name) +
+                         ",\"parent\":" + (parent.IsValid() ? std::to_string(renderer::addons::editor::GetStableEditorEntityId(ctx, parent)) : std::string("null")) +
+                         ",\"depth\":" + std::to_string(depth) +
+                         ",\"components\":[" + components + "]}";
+            }
+            call.Finish(JsonResult("{\"count\":" + std::to_string(count) + ",\"matched\":" + std::to_string(matched) +
+                                   ",\"truncated\":" + (matched > count ? "true" : "false") +
+                                   ",\"entities\":[\n" + items + "\n]}"));
+            return true;
+        }});
+
+    // -------------------------------------------------------------- entity_get
+    server.AddTool({"entity_get",
+        "All components of one entity as JSON, in the same format the editor writes into scene "
+        "files. Pass the id from scene_tree, or a name (first exact match, then case-insensitive).",
+        R"j({"type":"object","properties":{)j"
+        R"j("id":{"type":"integer","description":"Stable editor id from scene_tree"},)j"
+        R"j("name":{"type":"string","description":"Entity name, used when id is missing"}}})j",
+        [this](McpCall& call) {
+            auto& ctx = *m_editorFrameCtx;
+            EntityID entity = NULL_ENTITY;
+            const double idArg = call.ArgNumber("id", -1.0);
+            if (idArg >= 0.0)
+                entity = renderer::addons::editor::ResolveEditorEntity(ctx, static_cast<EditorEntityId>(idArg));
+            else if (const std::string name = call.ArgString("name"); !name.empty())
+            {
+                EntityID loose = NULL_ENTITY;
+                const std::string lower = LowerAscii(name);
+                ctx.world.ForEachAlive([&](EntityID id) {
+                    if (entity.IsValid() || renderer::addons::editor::IsEditorRuntimeEntity(ctx, id)) return;
+                    const std::string entityName = EntityName(ctx.world, id);
+                    if (entityName == name) entity = id;
+                    else if (!loose.IsValid() && LowerAscii(entityName) == lower) loose = id;
+                });
+                if (!entity.IsValid()) entity = loose;
+            }
+            if (!entity.IsValid())
+            {
+                call.Fail("entity not found (use scene_tree for ids)");
+                return true;
+            }
+            const auto serializer = renderer::addons::editor::MakeEditorSceneSerializer(ctx);
+            std::string components, unserialized, children;
+            for (const auto& [typeId, typeName] : EntityComponents(ctx.world, entity))
+            {
+                const std::string data = serializer.SerializeComponent(entity, typeId);
+                if (data.empty())
+                {
+                    if (!unserialized.empty()) unserialized += ',';
+                    unserialized += JsonQuote(typeName);
+                    continue;
+                }
+                std::string error;
+                const auto parsed = serialization::JsonParser::Parse(data, error);
+                if (!components.empty()) components += ",\n";
+                components += JsonQuote(typeName) + ":" + (error.empty() ? engine::mcp::JsonDump(parsed) : JsonQuote(data));
+            }
+            ctx.world.ForEachAlive([&](EntityID id) {
+                if (renderer::addons::editor::IsEditorRuntimeEntity(ctx, id)) return;
+                if (renderer::addons::editor::GetEntityParent(ctx, id) != entity) return;
+                if (!children.empty()) children += ',';
+                children += std::to_string(renderer::addons::editor::GetStableEditorEntityId(ctx, id));
+            });
+            const EntityID parent = renderer::addons::editor::GetEntityParent(ctx, entity);
+            std::string json = "{\"id\":" + std::to_string(renderer::addons::editor::GetStableEditorEntityId(ctx, entity));
+            json += ",\"name\":" + JsonQuote(EntityName(ctx.world, entity));
+            json += ",\"parent\":" + (parent.IsValid() ? std::to_string(renderer::addons::editor::GetStableEditorEntityId(ctx, parent)) : std::string("null"));
+            json += ",\"children\":[" + children + "]";
+            if (const auto* world = ctx.world.Get<WorldTransformComponent>(entity))
+                json += ",\"worldPosition\":" + Vec3Json(world->position);
+            json += ",\"components\":{\n" + components + "\n}";
+            json += ",\"componentsWithoutSerializer\":[" + unserialized + "]}";
+            call.Finish(JsonResult(std::move(json)));
+            return true;
+        }});
+
+    // ----------------------------------------------------------- selection_get
+    server.AddTool({"selection_get",
+        "The entities currently selected in the editor (primary first), with id and name.",
+        R"j({"type":"object","properties":{}})j",
+        [this](McpCall& call) {
+            auto& ctx = *m_editorFrameCtx;
+            std::vector<EntityID> selection;
+            if (ctx.state.selectedEntity.IsValid() && ctx.world.IsAlive(ctx.state.selectedEntity))
+                selection.push_back(ctx.state.selectedEntity);
+            for (const EntityID id : ctx.state.multiSelection)
+                if (ctx.world.IsAlive(id) && std::find(selection.begin(), selection.end(), id) == selection.end())
+                    selection.push_back(id);
+            std::string items;
+            for (const EntityID id : selection)
+            {
+                if (!items.empty()) items += ',';
+                items += "{\"id\":" + std::to_string(renderer::addons::editor::GetStableEditorEntityId(ctx, id)) +
+                         ",\"name\":" + JsonQuote(EntityName(ctx.world, id)) + "}";
+            }
+            call.Finish(JsonResult("{\"selected\":[" + items + "]}"));
+            return true;
+        }});
+
+    // -------------------------------------------------------------- camera_get
+    server.AddTool({"camera_get",
+        "The editor camera of the scene view: position, pitch/yaw in degrees, field of view, "
+        "near/far planes and fly speed. Same values the scene file stores as editorCamera.",
+        R"j({"type":"object","properties":{}})j",
+        [this](McpCall& call) {
+            call.Finish(JsonResult(CameraJson(m_editorState.editorCamera)));
+            return true;
+        }});
+
+    // -------------------------------------------------------------- screenshot
+    server.AddTool({"screenshot",
+        "PNG of the scene view (editor camera, as last rendered) or the game view. The image is "
+        "scaled down to maxWidth. The view must be visible in the editor.",
+        R"j({"type":"object","properties":{)j"
+        R"j("view":{"type":"string","enum":["scene","game"],"description":"Default scene"},)j"
+        R"j("maxWidth":{"type":"integer","description":"Default 1280, 64 to 4096"}}})j",
+        [this](McpCall& call) {
+            const bool game = call.ArgString("view", "scene") == "game";
+            const PanelTarget& target = game ? m_gameView : m_sceneView;
+            auto* device = m_renderLoop.GetRenderSystem().GetDevice();
+            if (!device || !target.rt.IsValid() || target.width == 0u || target.height == 0u)
+            {
+                call.Fail(std::string("the ") + (game ? "game" : "scene") + " view is not visible in the editor");
+                return true;
+            }
+            std::vector<uint8_t> pixels;
+            uint32_t width = 0u, height = 0u;
+            if (!device->ReadTexturePixels(device->GetRenderTargetColorTexture(target.rt), pixels, width, height) ||
+                pixels.size() != size_t(width) * height * 4u)
+            {
+                call.Fail("reading the view back from the GPU failed");
+                return true;
+            }
+            const uint32_t maxWidth = static_cast<uint32_t>(std::clamp(call.ArgNumber("maxWidth", 1280.0), 64.0, 4096.0));
+            std::vector<uint8_t> scaled;
+            uint32_t outWidth = 0u, outHeight = 0u;
+            engine::mcp::DownscaleRgba(pixels, width, height, maxWidth, scaled, outWidth, outHeight);
+            const auto png = engine::mcp::EncodePngRgb(scaled, outWidth, outHeight);
+            McpToolResult result;
+            result.text = "{\"view\":" + JsonQuote(game ? "game" : "scene") + ",\"width\":" + std::to_string(outWidth) +
+                          ",\"height\":" + std::to_string(outHeight) + ",\"sourceWidth\":" + std::to_string(width) +
+                          ",\"sourceHeight\":" + std::to_string(height) + ",\"frame\":" + std::to_string(m_mcpFrameIndex) + "}";
+            result.imagePngBase64 = engine::mcp::Base64Encode(png);
+            call.Finish(std::move(result));
+            return true;
+        }});
+
+    // ---------------------------------------------------------------- log_tail
+    server.AddTool({"log_tail",
+        "The latest lines of the editor console (up to 512 are kept), oldest first.",
+        R"j({"type":"object","properties":{)j"
+        R"j("lines":{"type":"integer","description":"Default 50"},)j"
+        R"j("level":{"type":"string","enum":["info","warning","error"],"description":"Minimum level, default info"},)j"
+        R"j("contains":{"type":"string","description":"Case-insensitive text filter"}}})j",
+        [this](McpCall& call) {
+            const size_t lines = static_cast<size_t>(std::clamp(call.ArgNumber("lines", 50.0), 1.0, 512.0));
+            const std::string levelArg = call.ArgString("level", "info");
+            const LogLevel minLevel = levelArg == "error" ? LogLevel::Error
+                                    : levelArg == "warning" ? LogLevel::Warning : LogLevel::Info;
+            const std::string contains = LowerAscii(call.ArgString("contains"));
+            std::vector<const renderer::addons::editor::EditorState::LogEntry*> picked;
+            const auto& logs = m_editorState.consoleLogs;
+            for (auto it = logs.rbegin(); it != logs.rend() && picked.size() < lines; ++it)
+            {
+                if (it->level < minLevel) continue;
+                if (!contains.empty() && LowerAscii(it->message).find(contains) == std::string::npos) continue;
+                picked.push_back(&*it);
+            }
+            std::string items;
+            for (auto it = picked.rbegin(); it != picked.rend(); ++it)
+            {
+                if (!items.empty()) items += ",\n";
+                items += "{\"level\":" + JsonQuote(LevelName((*it)->level)) + ",\"message\":" + JsonQuote((*it)->message) + "}";
+            }
+            call.Finish(JsonResult("{\"lines\":[\n" + items + "\n]}"));
+            return true;
+        }});
+
+    // ------------------------------------------------------------- frame_stats
+    server.AddTool({"frame_stats",
+        "Measures the next N editor frames: CPU frame time (avg/min/max/p95), the CPU split into "
+        "stages (scene update, assets, views, gizmos, particles, editor UI, render prepare/record/"
+        "submit/present, notMeasured = waiting, e.g. VSync or GPU; entries with a dot are parts of "
+        "a stage), the passes that took longest to record, average render counters (proxies, "
+        "draws, shadow views and casters, material binds) and GPU time per render pass. GPU pass "
+        "timing is switched on for the measurement if needed; the first frames after that are "
+        "skipped. GPU values are the profiler's smoothed values (0.5 s).",
+        R"j({"type":"object","properties":{)j"
+        R"j("frames":{"type":"integer","description":"Frames to measure, default 60, 5 to 1200"}}})j",
+        [this](McpCall& call) {
+            if (!call.state)
+            {
+                auto state = std::make_shared<FrameStatsState>();
+                state->frames = static_cast<uint32_t>(std::clamp(call.ArgNumber("frames", 60.0), 5.0, 1200.0));
+                const bool alreadyOn = m_renderLoop.GetRenderSystem().GetGpuPassTimings().enabled;
+                state->warmup = alreadyOn ? 1u : 40u;
+                m_mcpGpuTimingUsers.fetch_add(1u);
+                state->gpuUsers = &m_mcpGpuTimingUsers;
+                call.state = state;
+                return false;
+            }
+            auto& state = *static_cast<FrameStatsState*>(call.state.get());
+            if (state.warmup > 0u)
+            {
+                --state.warmup;
+                return false;
+            }
+            const double frameMs = m_editorFrameCtx->deltaSeconds * 1000.0;
+            state.cpuMs.push_back(frameMs);
+            {
+                // The previous frame, split like the editor profiler: app stages,
+                // then the render tick (editor UI, prepare, record, submit, present).
+                const auto& app = m_editorFrameCtx->appCpuTimings;
+                const renderer::RenderStats& rs = m_renderLoop.GetRenderSystem().GetStats();
+                const double ui = m_editorFrameCtx->editorUiMs;
+                const double renderOther = std::max(0.0, app[5] - ui - rs.prepareFrameMs - rs.executeRecordMs -
+                                                         rs.executeSubmitMs - rs.executePresentMs);
+                const double measured = app[0] + app[1] + app[2] + app[3] + app[4] + app[5];
+                AddSample(state.cpuSum, {
+                    {"sceneUpdate", app[0]}, {"assets", app[1]}, {"views", app[2]}, {"gizmos", app[3]},
+                    {"particles", app[4]}, {"editorUi", ui}, {"renderPrepare", rs.prepareFrameMs},
+                    {"renderRecord", rs.executeRecordMs}, {"renderSubmit", rs.executeSubmitMs},
+                    {"renderPresent", rs.executePresentMs}, {"renderOther", renderOther},
+                    {"notMeasured", std::max(0.0, frameMs - measured)},
+                    // Parts of the stages above (not added to the sum).
+                    {"prepare.collectShaders", rs.collectShadersMs}, {"prepare.collectMaterials", rs.collectMaterialsMs},
+                    {"buildGraph", rs.buildGraphMs}, {"uploads", rs.collectUploadsMs + rs.commitUploadsMs},
+                    {"parallelSection", rs.parallelSectionMs},
+                    {"opaque.setup", rs.opaqueCpu.setupMs}, {"opaque.materials", rs.opaqueCpu.materialMs},
+                    {"opaque.draws", rs.opaqueCpu.drawMs},
+                    {"backend.beginFrame", rs.backendBeginFrameMs}, {"backend.acquire", rs.backendAcquireMs},
+                });
+                AddSample(state.countSum, {
+                    {"proxies", rs.totalProxyCount}, {"visibleProxies", rs.visibleProxyCount},
+                    {"opaqueDraws", rs.opaqueDraws}, {"transparentDraws", rs.transparentDraws},
+                    {"shadowDraws", rs.shadowDraws}, {"shadowViews", rs.shadowPass.views},
+                    {"shadowCasterDrawn", rs.shadowPass.drawn}, {"shadowCasterCulled", rs.shadowPass.culled},
+                    {"instancedDraws", rs.instancedDraws}, {"instancedObjects", rs.instancedObjects},
+                    {"materialBinds", rs.opaqueCpu.materialBinds}, {"graphPasses", rs.graphPassCount},
+                    {"uploadedKB", static_cast<double>(rs.uploadedBytes) / 1024.0},
+                });
+                for (const auto& pass : rs.slowestPasses)
+                {
+                    if (pass.name.front() == 0) continue;
+                    auto& entry = state.slowPassSum[pass.name.data()];
+                    entry.first += pass.cpuMs;
+                    ++entry.second;
+                }
+            }
+            const auto report = m_renderLoop.GetRenderSystem().GetGpuPassTimings();
+            state.gpuSupported = report.supported;
+            if (report.enabled && !report.passes.empty())
+            {
+                ++state.gpuSamples;
+                state.gpuTotalSum += report.totalMs;
+                for (const auto& pass : report.passes)
+                {
+                    if (!state.gpuSum.contains(pass.name)) state.gpuOrder.push_back(pass.name);
+                    state.gpuSum[pass.name] += pass.ms;
+                }
+            }
+            if (state.cpuMs.size() < state.frames)
+                return false;
+
+            state.Release();
+            std::vector<double> sorted = state.cpuMs;
+            std::sort(sorted.begin(), sorted.end());
+            double sum = 0.0;
+            for (const double ms : sorted) sum += ms;
+            const double p95 = sorted[std::min(sorted.size() - 1u, static_cast<size_t>(std::ceil(sorted.size() * 0.95)) - 1u)];
+            std::vector<std::pair<std::string, double>> passes;
+            for (const auto& name : state.gpuOrder)
+                passes.emplace_back(name, state.gpuSamples ? state.gpuSum[name] / state.gpuSamples : 0.0);
+            std::string passJson;
+            for (const auto& [name, ms] : passes)
+            {
+                if (!passJson.empty()) passJson += ",\n";
+                passJson += "{\"name\":" + JsonQuote(name) + ",\"ms\":" + Num(ms) + "}";
+            }
+            std::string json = "{\"frames\":" + std::to_string(sorted.size());
+            std::vector<std::pair<std::string, std::pair<double, uint32_t>>> slow(state.slowPassSum.begin(), state.slowPassSum.end());
+            std::sort(slow.begin(), slow.end(), [](const auto& a, const auto& b) { return a.second.first > b.second.first; });
+            std::string slowJson;
+            for (const auto& [name, entry] : slow)
+            {
+                if (!slowJson.empty()) slowJson += ',';
+                slowJson += "{\"name\":" + JsonQuote(name) + ",\"ms\":" + Num(entry.first / entry.second) +
+                            ",\"framesInTop3\":" + std::to_string(entry.second) + "}";
+            }
+            json += ",\"cpu\":{\"avgMs\":" + Num(sum / sorted.size()) + ",\"minMs\":" + Num(sorted.front()) +
+                    ",\"maxMs\":" + Num(sorted.back()) + ",\"p95Ms\":" + Num(p95) +
+                    ",\"stagesMs\":" + AveragesJson(state.cpuSum, sorted.size()) +
+                    ",\"slowestRecordPasses\":[" + slowJson + "]}";
+            json += ",\"counts\":" + AveragesJson(state.countSum, sorted.size());
+            json += ",\"gpu\":{\"supported\":" + std::string(state.gpuSupported ? "true" : "false") +
+                    ",\"samples\":" + std::to_string(state.gpuSamples) +
+                    ",\"totalMs\":" + Num(state.gpuSamples ? state.gpuTotalSum / state.gpuSamples : 0.0) +
+                    ",\"passes\":[\n" + passJson + "\n]}";
+            json += ",\"playing\":" + std::string(m_playActive ? "true" : "false") + "}";
+            call.Finish(JsonResult(std::move(json)));
+            return true;
+        }});
+
+    // ===================================================================
+    // Phase 2: change only what the editor shows. Nothing is saved, nothing
+    // goes into the undo history.
+    // ===================================================================
+
+    // -------------------------------------------------------------- camera_set
+    server.AddTool({"camera_set",
+        "Moves the editor camera of the scene view. Every argument is optional; missing values "
+        "stay. lookAt turns the camera towards a world point (overrides pitchDeg/yawDeg). Returns "
+        "the camera before and after, so it can be put back. Finishes after the view was rendered "
+        "with the new camera, so a following screenshot shows it. Not saved by itself, but the "
+        "scene file stores the editor camera when the scene is saved.",
+        R"j({"type":"object","properties":{)j"
+        R"j("position":{"type":"array","items":{"type":"number"},"description":"[x,y,z] world position"},)j"
+        R"j("lookAt":{"type":"array","items":{"type":"number"},"description":"[x,y,z] world point to look at"},)j"
+        R"j("pitchDeg":{"type":"number"},"yawDeg":{"type":"number"},"fovDeg":{"type":"number"},)j"
+        R"j("nearPlane":{"type":"number"},"farPlane":{"type":"number"},"moveSpeed":{"type":"number"}}})j",
+        [this](McpCall& call) {
+            if (!call.state)
+            {
+                const auto vec3Arg = [&](const char* key, math::Vec3& out) {
+                    const auto* value = call.Args().Get(key);
+                    if (!value || !value->IsArray() || value->arrayVal.size() != 3u) return false;
+                    out = value->AsVec3();
+                    return std::isfinite(out.x) && std::isfinite(out.y) && std::isfinite(out.z);
+                };
+                auto& cam = m_editorState.editorCamera;
+                auto previous = std::make_shared<std::string>(CameraJson(cam));
+                math::Vec3 position{};
+                if (vec3Arg("position", position)) cam.position = position;
+                const auto setFloat = [&](const char* key, float& out, float lo, float hi) {
+                    const double value = call.ArgNumber(key, std::nan(""));
+                    if (std::isfinite(value)) out = std::clamp(static_cast<float>(value), lo, hi);
+                };
+                setFloat("pitchDeg", cam.pitchDeg, -89.9f, 89.9f);
+                setFloat("yawDeg", cam.yawDeg, -100000.f, 100000.f);
+                setFloat("fovDeg", cam.fovDeg, 1.f, 170.f);
+                setFloat("nearPlane", cam.nearPlane, 0.001f, 100.f);
+                setFloat("farPlane", cam.farPlane, cam.nearPlane + 0.1f, 1000000.f);
+                setFloat("moveSpeed", cam.moveSpeed, 0.01f, 10000.f);
+                math::Vec3 target{};
+                if (vec3Arg("lookAt", target))
+                {
+                    const math::Vec3 d = target - cam.position;
+                    const float len = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+                    if (len < 1e-4f)
+                    {
+                        call.Fail("lookAt is the camera position");
+                        return true;
+                    }
+                    const math::Vec3 dir = d * (1.f / len);
+                    // The editor's forward is FromEulerDeg(pitch, yaw, 0) * (0,0,-1). Pick
+                    // the sign convention that reproduces dir instead of assuming one.
+                    const float pitch = std::asin(std::clamp(dir.y, -1.f, 1.f)) * 57.2957795f;
+                    const float yaw = std::atan2(dir.x, dir.z) * 57.2957795f;
+                    float bestDot = -2.f;
+                    for (const float p : {pitch, -pitch})
+                        for (const float y : {yaw, -yaw, yaw + 180.f, 180.f - yaw})
+                        {
+                            const math::Vec3 f = math::Quat::FromEulerDeg(p, y, 0.f).Rotate({0.f, 0.f, -1.f});
+                            const float dot = f.x * dir.x + f.y * dir.y + f.z * dir.z;
+                            if (dot > bestDot)
+                            {
+                                bestDot = dot;
+                                cam.pitchDeg = std::clamp(p, -89.9f, 89.9f);
+                                cam.yawDeg = y;
+                            }
+                        }
+                }
+                call.state = previous;
+                return false;
+            }
+            if (call.FramesWaited() < kSettleFrames)
+                return false;
+            call.Finish(JsonResult("{\"before\":" + *static_cast<std::string*>(call.state.get()) +
+                                   ",\"after\":" + CameraJson(m_editorState.editorCamera) + "}"));
+            return true;
+        }});
+
+    // -------------------------------------------------------------- debug_view
+    server.AddTool({"debug_view",
+        "Shows or sets the debug view of the editor views (the same views as the F-keys in the "
+        "scene view; e.g. shadow_cascades colours the sun cascades and shows the shadow-map "
+        "texels). Without 'view' it only reports the current one and the list. Not saved.",
+        R"j({"type":"object","properties":{)j"
+        R"j("view":{"type":"string","enum":["none","depth","gtao","contact_shadow","gtao_off","contact_shadow_off",)j"
+        R"j("normals","ao","roughness","metallic","shadow","shadow_cascades","nol","direct_diffuse",)j"
+        R"j("direct_specular","ibl_diffuse","ibl_specular","fresnel_f0"]}}})j",
+        [this](McpCall& call) {
+            const auto result = [this]() {
+                std::string list;
+                for (const auto& view : kDebugViews)
+                {
+                    if (!list.empty()) list += ',';
+                    list += "{\"name\":" + JsonQuote(view.name) + ",\"key\":" + JsonQuote(view.key) + "}";
+                }
+                return "{\"view\":" + JsonQuote(DebugViewNameOf(m_editorState.editorDebugFlags)) +
+                       ",\"flags\":" + std::to_string(m_editorState.editorDebugFlags) + ",\"views\":[" + list + "]}";
+            };
+            if (!call.state)
+            {
+                const std::string name = call.ArgString("view");
+                if (name.empty())
+                {
+                    call.Finish(JsonResult(result()));
+                    return true;
+                }
+                const auto found = std::find_if(std::begin(kDebugViews), std::end(kDebugViews),
+                                                [&](const DebugViewName& v) { return name == v.name; });
+                if (found == std::end(kDebugViews))
+                {
+                    call.Fail("unknown view '" + name + "'");
+                    return true;
+                }
+                m_editorState.editorDebugFlags = found->flags;
+                if (m_editorFrameCtx->setEditorDebugFlags)
+                    m_editorFrameCtx->setEditorDebugFlags(found->flags);
+                call.state = std::make_shared<int>(0);
+                return false;
+            }
+            if (call.FramesWaited() < kSettleFrames)
+                return false;
+            call.Finish(JsonResult(result()));
+            return true;
+        }});
+
+    // ----------------------------------------------------- render_settings_get
+    server.AddTool({"render_settings_get",
+        "The live render options (what the editor renders with right now) and the project's "
+        "values from krom-project.json. They differ after render_settings_set, or while a "
+        "script changed them during play.",
+        R"j({"type":"object","properties":{}})j",
+        [this](McpCall& call) {
+            const auto& project = m_projectSettings.rendering;
+            engine::script::RenderSettings stored = LiveRenderSettings().Get();
+            stored.msaaSamples = project.msaaSamples;
+            const int postAA = IndexOfName(kPostAANames, project.postAA);
+            stored.postAA = static_cast<engine::script::PostAAMode>(postAA < 0 ? 0 : postAA);
+            const int tonemap = IndexOfName(kTonemapNames, project.tonemapOperator);
+            stored.tonemap = static_cast<engine::script::TonemapMode>(tonemap < 0 ? 2 : tonemap);
+            stored.gtaoEnabled = project.gtaoEnabled;
+            stored.ssrEnabled = project.ssrEnabled;
+            stored.contactShadowsEnabled = project.contactShadowsEnabled;
+            stored.sunShadowResolution = project.shadowSunResolution;
+            stored.localShadowResolution = project.shadowLocalResolution;
+            stored.shadowFilter = project.shadowFilter;
+            stored.specularOcclusion = project.specularOcclusion;
+            stored.heightCorrelatedVisibility = project.brdfHeightCorrelated;
+            stored.perLightDiffuseFresnel = project.brdfPerLightFresnel;
+            stored.multiScatterCompensation = project.brdfMultiScatter;
+            stored.specularAntiAliasing = project.specularAntiAliasing;
+            stored.burleyDiffuse = project.brdfBurleyDiffuse;
+            call.Finish(JsonResult("{\"live\":" + RenderSettingsJson(LiveRenderSettings().Get()) +
+                                   ",\"project\":" + RenderSettingsJson(stored) +
+                                   ",\"note\":\"exposure and auto exposure come from the scene\"}"));
+            return true;
+        }});
+
+    // ----------------------------------------------------- render_settings_set
+    server.AddTool({"render_settings_set",
+        "Changes live render options for A/B tests (shadow resolution and filter, GTAO, SSR, "
+        "contact shadows, MSAA, post AA, tonemapper, BRDF options). Only the given values change. "
+        "Nothing is written to the project: 'reset': true brings back the project's values, and "
+        "so do loading a project, saving the project settings and stopping play. Finishes after "
+        "two rendered frames.",
+        R"j({"type":"object","properties":{)j"
+        R"j("reset":{"type":"boolean","description":"Back to the project's values (other arguments are ignored)"},)j"
+        R"j("sunShadowResolution":{"type":"integer","enum":[256,512,1024,2048,4096]},)j"
+        R"j("localShadowResolution":{"type":"integer","enum":[256,512,1024,2048,4096]},)j"
+        R"j("shadowFilter":{"type":"string","enum":["none","pcf3x3","pcf5x5","poisson","pcss","pcf7x7"]},)j"
+        R"j("msaaSamples":{"type":"integer","enum":[1,2,4]},)j"
+        R"j("postAA":{"type":"string","enum":["off","fxaa","smaa"]},)j"
+        R"j("tonemap":{"type":"string","enum":["reinhard","aces","agx","pbrNeutral"]},)j"
+        R"j("gtao":{"type":"boolean"},"ssr":{"type":"boolean"},"contactShadows":{"type":"boolean"},)j"
+        R"j("specularOcclusion":{"type":"boolean"},"heightCorrelatedVisibility":{"type":"boolean"},)j"
+        R"j("perLightDiffuseFresnel":{"type":"boolean"},"multiScatterCompensation":{"type":"boolean"},)j"
+        R"j("specularAntiAliasing":{"type":"boolean"},"burleyDiffuse":{"type":"boolean"}}})j",
+        [this](McpCall& call) {
+            if (!call.state)
+            {
+                auto& live = LiveRenderSettings();
+                if (call.ArgBool("reset", false))
+                {
+                    ApplyProjectRenderSettings();
+                }
+                else
+                {
+                    engine::script::RenderSettings r = live.Get();
+                    std::string error;
+                    const auto addError = [&](const std::string& text) {
+                        if (!error.empty()) error += "; ";
+                        error += text;
+                    };
+                    const auto setResolution = [&](const char* key, uint32_t& out) {
+                        const double value = call.ArgNumber(key, -1.0);
+                        if (value < 0.0) return;
+                        const uint32_t v = static_cast<uint32_t>(value);
+                        if (v < 256u || v > 4096u || (v & (v - 1u)) != 0u)
+                            addError(std::string(key) + " must be 256..4096 and a power of two");
+                        else
+                            out = v;
+                    };
+                    const auto enumArg = [&](const char* key, int& out, int index) {
+                        const std::string value = call.ArgString(key);
+                        if (value.empty()) return false;
+                        if (index < 0)
+                        {
+                            addError(std::string("unknown ") + key + " '" + value + "'");
+                            return false;
+                        }
+                        out = index;
+                        return true;
+                    };
+                    setResolution("sunShadowResolution", r.sunShadowResolution);
+                    setResolution("localShadowResolution", r.localShadowResolution);
+                    int index = 0;
+                    if (enumArg("shadowFilter", index, IndexOfName(kFilterNames, call.ArgString("shadowFilter"))))
+                        r.shadowFilter = static_cast<uint8_t>(index);
+                    if (enumArg("postAA", index, IndexOfName(kPostAANames, call.ArgString("postAA"))))
+                        r.postAA = static_cast<engine::script::PostAAMode>(index);
+                    if (enumArg("tonemap", index, IndexOfName(kTonemapNames, call.ArgString("tonemap"))))
+                        r.tonemap = static_cast<engine::script::TonemapMode>(index);
+                    if (const double msaa = call.ArgNumber("msaaSamples", -1.0); msaa >= 0.0)
+                        r.msaaSamples = static_cast<uint32_t>(msaa);
+                    r.gtaoEnabled = call.ArgBool("gtao", r.gtaoEnabled);
+                    r.ssrEnabled = call.ArgBool("ssr", r.ssrEnabled);
+                    r.contactShadowsEnabled = call.ArgBool("contactShadows", r.contactShadowsEnabled);
+                    r.specularOcclusion = call.ArgBool("specularOcclusion", r.specularOcclusion);
+                    r.heightCorrelatedVisibility = call.ArgBool("heightCorrelatedVisibility", r.heightCorrelatedVisibility);
+                    r.perLightDiffuseFresnel = call.ArgBool("perLightDiffuseFresnel", r.perLightDiffuseFresnel);
+                    r.multiScatterCompensation = call.ArgBool("multiScatterCompensation", r.multiScatterCompensation);
+                    r.specularAntiAliasing = call.ArgBool("specularAntiAliasing", r.specularAntiAliasing);
+                    r.burleyDiffuse = call.ArgBool("burleyDiffuse", r.burleyDiffuse);
+                    if (!error.empty())
+                    {
+                        call.Fail(error);
+                        return true;
+                    }
+                    live.Set(r);
+                }
+                call.state = std::make_shared<int>(0);
+                return false;
+            }
+            if (call.FramesWaited() < kSettleFrames)
+                return false;
+            call.Finish(JsonResult("{\"live\":" + RenderSettingsJson(LiveRenderSettings().Get()) + "}"));
+            return true;
+        }});
+}
+
+} // namespace engine::app
+
+#endif // KROM_EDITOR_HAS_IMGUI

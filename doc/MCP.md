@@ -1,0 +1,80 @@
+# Editor MCP server
+
+The editor can run a small [Model Context Protocol](https://modelcontextprotocol.io)
+server so Claude Code (or any other MCP client on the same computer) can look
+into the running editor: the open scene, the editor camera, the console, frame
+timings and screenshots of the views. It is meant for debugging: the client sees
+what you see without screenshots being passed around or the editor being
+restarted.
+
+Phase 1 tools only read. Phase 2 tools change only what the editor shows (the
+editor camera, the debug view, live render options). No tool changes the
+scene, records undo steps or writes project files.
+
+## Turning it on
+
+1. Editor: **Editor Settings > External Tools > MCP Server (Claude Code)**,
+   tick **Enable MCP Server**. The port defaults to 47811. The setting is
+   stored per user (`editor-preferences.json`), not in the project.
+2. Claude Code: the repository's `.mcp.json` points to
+   `http://127.0.0.1:47811/mcp`. Approve the `krom-editor` server once when
+   Claude Code asks. If you change the port, change it there too.
+
+The server only listens on 127.0.0.1. Requests whose `Origin` header names
+another host are refused. When two editors run with the server switched on,
+only the first one gets the port; the second logs a warning.
+
+## Tools
+
+| Tool | Result |
+|---|---|
+| `editor_status` | Project, scene, backend, Debug/Release build, play state, view sizes, debug view flags, frame number |
+| `scene_tree` | Entities in hierarchy order with stable editor id, name, parent, depth and component types; optional `filter`, `limit` |
+| `entity_get` | All components of one entity (`id` or `name`) in the scene file format, plus world position and children |
+| `selection_get` | Selected entities |
+| `camera_get` | Editor camera (position, pitch/yaw, FOV, near/far, speed) |
+| `screenshot` | PNG of the scene or game view (`view`), scaled to `maxWidth` (default 1280) |
+| `log_tail` | Latest console lines; `lines`, minimum `level`, `contains` |
+| `frame_stats` | Measures `frames` frames (default 60): CPU frame time, CPU split into stages, slowest recorded passes, render counters (draws, shadow views/casters, proxies), GPU time per pass |
+| `camera_set` | Phase 2: moves the editor camera (`position`, `lookAt`, `pitchDeg`, `yawDeg`, `fovDeg`, ...); returns the camera before and after |
+| `debug_view` | Phase 2: reports or sets the debug view (`view`: `shadow_cascades`, `normals`, `gtao`, ... — the F-key views) |
+| `render_settings_get` | Phase 2: live render options and the project's values |
+| `render_settings_set` | Phase 2: changes live render options (shadow resolution/filter, GTAO, SSR, MSAA, ...); `reset` brings back the project's values |
+
+Entity ids are the editor's stable ids. They stay the same while the editor
+runs, including across undo/redo, but not across editor restarts.
+
+## How it works
+
+- `addons/mcp` (`engine_mcp`): HTTP on a background thread (Winsock, one short
+  connection per request), JSON-RPC (`initialize`, `ping`, `tools/list`,
+  `tools/call`), a queue for tool calls and a small PNG encoder. The transport
+  is MCP "Streamable HTTP" with plain JSON responses; GET returns 405 because
+  the server never pushes messages.
+- `app/KromEditorAppMcp.cpp`: the tools. `KromEditorApp::UpdateMcpServer` runs
+  once per frame before the frame is built, starts or stops the server from
+  the preferences and pumps the queue. Tools therefore run on the main thread
+  and read the views as rendered in the previous frame. While a scene loads,
+  calls wait.
+- A tool can span several frames (`frame_stats`): its handler returns false
+  until it calls `McpCall::Finish`. A call that takes longer than 180 s returns
+  an error to the client.
+- `frame_stats` switches GPU pass timing on for its measurement (and skips the
+  first 40 frames while the smoothed values settle) and releases it afterwards.
+  `cpu.stagesMs` uses the same split as the editor profiler. `notMeasured` is
+  the part of the frame no stage covers, mostly waiting (VSync, GPU). Entries
+  with a dot (`opaque.draws`) and `buildGraph`, `uploads`, `parallelSection`
+  are parts of the stages, not extra time.
+- Phase 2 tools finish two frames after their change, so a following
+  `screenshot` or `frame_stats` already sees it. The camera is not saved by
+  itself, but saving the scene stores the editor camera as always. Live render
+  options go back to the project's values with `render_settings_set`
+  `reset`, when the project settings are saved or a project is loaded, and when
+  play stops. Exposure and colour grading come from the scene and are not
+  part of these tools.
+
+## Later phases
+
+- Phase 2, still open: reload shaders, one-call measurements.
+- Phase 3, scene edits behind a second switch: through `ExecuteSceneMutation`,
+  so every change is one undo step. Saving stays manual.
