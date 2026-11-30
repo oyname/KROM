@@ -341,6 +341,46 @@ static EntityID FindByName(World& world, const char* name)
 
 
 
+// MCP entity_set: merge fields into a component, one undo step, unknown fields reported.
+static void TestSetComponentFields(test::TestContext& ctx)
+{
+    auto meta = CreateEditorCommandsRegistry();
+    World world(meta);
+    MaterialSystem materials;
+    assets::AssetRegistry registry;
+    EditorState state;
+    auto editor = CreateEditorContext(world, materials, registry, state);
+
+    const auto light = CreateLightEntity(editor, LightType::Point);
+    CHECK(ctx, light.IsValid());
+    const float before = world.Get<LightComponent>(light)->intensity;
+    const math::Vec3 colorBefore = world.Get<LightComponent>(light)->color;
+    ClearEditorHistory(state);
+
+    const uint32_t lightType = FindComponentTypeId(world, "LightComponent");
+    CHECK(ctx, lightType == ComponentTypeID<LightComponent>::Get());
+    CHECK_EQ(ctx, FindComponentTypeId(world, "NoSuchComponent"), UINT32_MAX);
+
+    std::string parseError, error;
+    std::vector<std::string> ignored;
+    const auto fields = serialization::JsonParser::Parse(R"({"intensity":80.5,"bogus":1,"type":"Other"})", parseError);
+    CHECK(ctx, SetEditorComponentFields(editor, light, lightType, fields, error, ignored));
+    CHECK_EQ(ctx, world.Get<LightComponent>(light)->intensity, 80.5f);
+    CHECK(ctx, world.Get<LightComponent>(light)->color == colorBefore); // untouched fields stay
+    CHECK_EQ(ctx, ignored, (std::vector<std::string>{"bogus"}));
+    CHECK_EQ(ctx, GetUndoEditorHistoryLabel(state), std::string(Translate("history.ai_edit")));
+
+    CHECK(ctx, UndoEditorHistory(editor));
+    CHECK_EQ(ctx, world.Get<LightComponent>(light)->intensity, before);
+    CHECK(ctx, RedoEditorHistory(editor));
+    CHECK_EQ(ctx, world.Get<LightComponent>(light)->intensity, 80.5f);
+
+    // A component the entity does not have.
+    const uint32_t cameraType = ComponentTypeID<CameraComponent>::Get();
+    CHECK(ctx, !SetEditorComponentFields(editor, light, cameraType, fields, error, ignored));
+    CHECK(ctx, !error.empty());
+}
+
 static void TestDuplicateSelectionHierarchies(test::TestContext& ctx)
 {
     auto meta = CreateEditorCommandsRegistry();
@@ -6367,6 +6407,7 @@ int RunEditorCommandTests()
     suite.Add("Inspector entity reference reveals target and preserves dropdown assignment", TestInspectorRevealsEntityReference);
     suite.Add("Camera deletion requires confirmation", TestInspectorCameraDeleteConfirmation);
     suite.Add("Delete shortcut removes the whole selection in one undo step", TestDeleteSelectionShortcut);
+    suite.Add("Component fields are set in one undo step (MCP entity_set)", TestSetComponentFields);
     suite.Add("Inspector multi-edit copies only changed fields in one undo step", TestInspectorMultiEditCopiesChangedFields);
     suite.Add("Material drop replaces slot materials on all targets", TestMaterialDropReplacesSlotMaterials);
     suite.Add("Viewport move, box drags and snap undo in one step", TestViewportDragUndo);

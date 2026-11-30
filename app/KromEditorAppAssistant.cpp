@@ -33,7 +33,11 @@ constexpr const char* kAssistantPrompt =
     "blocks). Use the krom-editor MCP tools to look at the running editor before answering questions "
     "about it: editor_status, scene_tree, entity_get, selection_get, camera_get, screenshot, log_tail, "
     "frame_stats, and for views camera_set, debug_view and render_settings_get/set. Measure instead of "
-    "guessing. Answer in the user's language and keep answers short. Never save scenes or project "
+    "guessing. To change the scene use asset_list, entity_create, entity_set (field names as entity_get "
+    "shows them), entity_delete and select; each change is one undo step the user can revert with Ctrl+Z. "
+    "Read the current values before changing them, change only what was asked, and say briefly what you "
+    "changed. If a tool reports that scene changes are switched off, tell the user where to allow them. "
+    "Answer in the user's language and keep answers short. Never save scenes or project "
     "settings; the user saves. Your working directory is the open project; gameplay scripts belong "
     "under Assets/Scripts. You cannot run commands or programs.";
 

@@ -93,6 +93,9 @@ struct JsonValue
     static const JsonValue& Null() noexcept;
 };
 
+// Compact JSON text of a parsed value (numbers with 9 significant digits).
+[[nodiscard]] std::string JsonValueToString(const JsonValue& value);
+
 // =============================================================================
 // JsonParser
 // =============================================================================

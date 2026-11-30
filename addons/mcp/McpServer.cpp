@@ -266,8 +266,10 @@ std::string McpServer::HandleMessage(const std::string& body)
             ",\"serverInfo\":{\"name\":" + JsonQuote(m_name) + ",\"version\":" + JsonQuote(m_version) + "}"
             ",\"instructions\":" + JsonQuote(
                 "Live view into a running KROM editor. Tools read the open scene, the editor camera, "
-                "the console log, frame timings and screenshots of the scene view. Phase 1 tools never "
-                "change the scene or write project files.") + "}");
+                "the console log, frame timings and screenshots of the scene view; view tools move the "
+                "editor camera or switch debug views. When the user allows scene changes, entity_create, "
+                "entity_set and entity_delete change the open scene, each change one undo step. No tool "
+                "saves scenes or writes project files.") + "}");
     }
     if (name == "ping")
         return RpcResult(idJson, "{}");

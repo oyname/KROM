@@ -80,6 +80,18 @@ bool EditComponents(EditorFrameContext& ctx, const char* label,
 size_t RewriteEditorComponents(EditorFrameContext& ctx, const char* label,
                                const std::function<std::optional<std::string>(const std::string&)>& rewrite);
 
+// Changes fields of one existing component as one undo step, the way the
+// inspector does: the component's scene JSON is merged with `fields` (objects
+// recursively, everything else replaced) and written back through its scene
+// handler. "type" is ignored. Fields the component does not have, or that the
+// handler did not take, are listed in outIgnored. false with outError when the
+// entity lacks the component or nothing could be written.
+bool SetEditorComponentFields(EditorFrameContext& ctx, EntityID entity, uint32_t typeId,
+                              const serialization::JsonValue& fields, std::string& outError,
+                              std::vector<std::string>& outIgnored);
+// Component type id from its registered name ("LightComponent"); UINT32_MAX if unknown.
+[[nodiscard]] uint32_t FindComponentTypeId(const ecs::World& world, std::string_view name);
+
 // The callback completes placement, selection and asset binding before returning its new root.
 EntityID CreateEntityTree(EditorFrameContext& ctx, const char* label,
                           const std::function<EntityID()>& create);

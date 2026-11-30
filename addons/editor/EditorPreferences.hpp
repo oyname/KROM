@@ -29,6 +29,9 @@ struct EditorPreferences
     // MCP clients; tools read the editor or change only the view. Off by default, per machine.
     bool mcpServer = false;
     int mcpPort = 47811;
+    // Lets MCP clients (and the assistant window) change the open scene: create,
+    // edit and delete entities, each change one undo step. Never saves. Off by default.
+    bool mcpAllowSceneEdits = false;
     std::array<int, 6> shortcutKeys{};
     std::array<std::array<float, 3>, 2> snapPresets{{{.05f, 1.f, .1f}, {1.f, 45.f, .5f}}};
     std::string lastProject;

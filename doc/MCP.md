@@ -8,8 +8,9 @@ what you see without screenshots being passed around or the editor being
 restarted.
 
 Phase 1 tools only read. Phase 2 tools change only what the editor shows (the
-editor camera, the debug view, live render options). No tool changes the
-scene, records undo steps or writes project files.
+editor camera, the debug view, live render options). Phase 3 tools change the
+open scene, but only when the user allows it (**Allow Scene Changes**), and
+each change is one undo step. No tool saves scenes or writes project files.
 
 ## Turning it on
 
@@ -40,6 +41,11 @@ only the first one gets the port; the second logs a warning.
 | `debug_view` | Phase 2: reports or sets the debug view (`view`: `shadow_cascades`, `normals`, `gtao`, ... — the F-key views) |
 | `render_settings_get` | Phase 2: live render options and the project's values |
 | `render_settings_set` | Phase 2: changes live render options (shadow resolution/filter, GTAO, SSR, MSAA, ...); `reset` brings back the project's values |
+| `asset_list` | Phase 3, read only: models, prefabs, materials, scripts, scenes, textures, audio in `Assets` (`type`, `filter`) |
+| `entity_create` | Phase 3: `kind` `asset` (model/prefab from `asset_list`, like a drop from the asset browser), `empty`, `light`, `camera`; optional `name`, `position`, `parent` |
+| `entity_set` | Phase 3: changes fields of one component (`component`, `fields` as `entity_get` shows them), merged like an inspector edit; reports fields that were not taken |
+| `entity_delete` | Phase 3: deletes an entity with its children |
+| `select` | Selects entities (`ids`); works without the scene switch |
 
 Entity ids are the editor's stable ids. They stay the same while the editor
 runs, including across undo/redo, but not across editor restarts.
@@ -102,8 +108,23 @@ the project folder:
   `app/editor/AssistantProcess.*` (child process with pipes),
   `app/KromEditorAppAssistant.cpp` (glue).
 
-## Later phases
+## Scene changes (phase 3)
 
+- Switch: **Editor Settings > External Tools > MCP Server > Allow Scene
+  Changes** (`mcpAllowSceneEdits` in `editor-preferences.json`, off by
+  default). Without it the tools answer with an error that says where to turn
+  it on. During play they refuse, because Stop would throw the change away.
+- `entity_create` with an asset uses `PlaceAssetInScene`, the same code as a
+  drop from the asset browser. Empty objects, lights and cameras use the
+  editor's create commands. A name or position given with it is applied as a
+  second undo step.
+- `entity_set` uses `SetEditorComponentFields`: the component's scene JSON is
+  merged with the given fields and written back through its scene handler
+  (`ApplyComponentRewrites`, shared with `RewriteEditorComponents`). The answer
+  lists fields the component does not have or did not take.
+- The scene becomes "modified" like after any edit; saving stays with the user.
+
+## Later
+
+- Scripts: attach and build, play start/stop.
 - Phase 2, still open: reload shaders, one-call measurements.
-- Phase 3, scene edits behind a second switch: through `ExecuteSceneMutation`,
-  so every change is one undo step. Saving stays manual.

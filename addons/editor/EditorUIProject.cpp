@@ -2864,6 +2864,8 @@ static void DrawEditorMcpSettings(EditorFrameContext& ctx)
     auto& preferences = ctx.state.editorPreferences;
     SettingsCard("##settings_mcp", "settings.mcp", ICON_LC_SPARKLES, [&] {
         value_ui::Checkbox(LocalizedLabel("settings.mcp_enabled").c_str(), &preferences.mcpServer);
+        value_ui::Checkbox(LocalizedLabel("settings.mcp_scene_edits").c_str(), &preferences.mcpAllowSceneEdits);
+        SettingsTip("settings.mcp_scene_edits_tip");
         int port = preferences.mcpPort;
         if (value_ui::InputInt(LocalizedLabel("settings.mcp_port").c_str(), &port))
             preferences.mcpPort = std::clamp(port, 1024, 65535);

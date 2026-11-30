@@ -6,6 +6,7 @@
 #include "serialization/SceneSerializer.hpp"
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -129,6 +130,56 @@ void JsonParser::SkipWs()
 {
     while (m_src[m_pos]==' '||m_src[m_pos]=='\t'||m_src[m_pos]=='\n'||m_src[m_pos]=='\r')
         ++m_pos;
+}
+
+std::string JsonValueToString(const JsonValue& value)
+{
+    const auto quote = [](const std::string& text) {
+        std::string out = "\"";
+        for (const char ch : text)
+        {
+            const auto c = static_cast<unsigned char>(ch);
+            if (c == '"') out += "\\\"";
+            else if (c == '\\') out += "\\\\";
+            else if (c == '\n') out += "\\n";
+            else if (c == '\r') out += "\\r";
+            else if (c == '\t') out += "\\t";
+            else if (c < 0x20u) { char buf[8]; std::snprintf(buf, sizeof(buf), "\\u%04x", c); out += buf; }
+            else out += ch;
+        }
+        return out + "\"";
+    };
+    switch (value.type)
+    {
+        case JsonType::Null:   return "null";
+        case JsonType::Bool:   return value.boolVal ? "true" : "false";
+        case JsonType::Number:
+        {
+            if (!std::isfinite(value.numVal)) return "null";
+            char buf[64];
+            if (value.numVal == std::floor(value.numVal) && std::abs(value.numVal) < 9.0e15)
+                std::snprintf(buf, sizeof(buf), "%.0f", value.numVal);
+            else
+                std::snprintf(buf, sizeof(buf), "%.9g", value.numVal);
+            return buf;
+        }
+        case JsonType::String: return quote(value.strVal);
+        case JsonType::Array:
+        {
+            std::string out = "[";
+            for (size_t i = 0; i < value.arrayVal.size(); ++i)
+                out += (i ? "," : "") + JsonValueToString(value.arrayVal[i]);
+            return out + "]";
+        }
+        case JsonType::Object:
+        {
+            std::string out = "{";
+            for (size_t i = 0; i < value.objectVal.size(); ++i)
+                out += (i ? "," : "") + quote(value.objectVal[i].first) + ":" + JsonValueToString(value.objectVal[i].second);
+            return out + "}";
+        }
+    }
+    return "null";
 }
 
 JsonValue JsonParser::ParseString()

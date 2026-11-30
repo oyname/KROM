@@ -1167,14 +1167,14 @@ void OpenModelView(EditorFrameContext& ctx, const std::filesystem::path& path)
     EnterModelView(ctx, path, prefab);
 }
 
-void SpawnModel(EditorFrameContext& ctx,
+EntityID SpawnModel(EditorFrameContext& ctx,
                 const std::filesystem::path& path,
                 const math::Vec3* worldPosition = nullptr)
 {
     if (!ctx.assetPipeline)
     {
         engine::Debug::LogError("Asset-Browser: kein AssetPipeline-Kontext fuer Model-Spawn");
-        return;
+        return NULL_ENTITY;
     }
 
     engine::addons::gltf::GltfImporter importer;
@@ -1182,7 +1182,7 @@ void SpawnModel(EditorFrameContext& ctx,
     if (!bundle.Ok())
     {
         engine::Debug::LogError("Asset-Browser: Import fehlgeschlagen: %s", bundle.error.c_str());
-        return;
+        return NULL_ENTITY;
     }
     UseAssetRelativeBundlePaths(ctx, bundle, path);
 
@@ -1199,13 +1199,13 @@ void SpawnModel(EditorFrameContext& ctx,
     if (prefab.Empty())
     {
         engine::Debug::LogError("Asset-Browser: Prefab leer nach Import: %s", PathToUtf8(path).c_str());
-        return;
+        return NULL_ENTITY;
     }
     std::unordered_map<uint32_t, std::vector<RuntimeMaterialResult>> runtimeResults;
     AssignRuntimeMaterials(ctx, prefab, runtimeResults);
     prefab.records[prefab.rootIndex].name = prefab.name;
 
-    CreateEntityTree(ctx, "history.instantiate_model", [&](std::vector<EntityID>& created) {
+    return CreateEntityTree(ctx, "history.instantiate_model", [&](std::vector<EntityID>& created) {
         engine::addons::prefab::PrefabInstantiateOptions instantiateOptions{};
         instantiateOptions.scriptRegistry = ctx.scriptRegistry;
         if (worldPosition)
@@ -3643,6 +3643,24 @@ void PreloadAllTextures(EditorFrameContext& ctx, AssetBrowserState& browser)
         Debug::LogVerbose("AssetBrowser: %u Texturen vorgeladen.", count);
 }
 
+namespace detail {
+// EditorUIProject.cpp (declared in EditorUIInternal.hpp with defaults).
+bool SpawnPrefabAsset(EditorFrameContext& ctx, const std::filesystem::path& path,
+                      const math::Vec3* worldPosition, EntityID parent);
+} // namespace detail
+
+EntityID PlaceAssetInScene(EditorFrameContext& ctx, const std::filesystem::path& path, const math::Vec3* worldPosition)
+{
+    std::string extension = PathToUtf8(path.extension());
+    std::transform(extension.begin(), extension.end(), extension.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (extension == ".glb" || extension == ".gltf")
+        return SpawnModel(ctx, path, worldPosition);
+    if (extension == ".prefab")
+        return detail::SpawnPrefabAsset(ctx, path, worldPosition, NULL_ENTITY) ? ctx.state.selectedEntity : NULL_ENTITY;
+    return NULL_ENTITY;
+}
+
 } // namespace engine::renderer::addons::editor
 
 #else // KROM_EDITOR_HAS_IMGUI
@@ -3651,6 +3669,7 @@ namespace engine::renderer::addons::editor {
 void DrawAssetBrowser(EditorFrameContext&, AssetBrowserState&) {}
 void DrawEditorConsole(EditorFrameContext&) {}
 void ImportExternalFilesToAssetBrowser(EditorFrameContext&, AssetBrowserState&, const std::vector<std::filesystem::path>&) {}
+EntityID PlaceAssetInScene(EditorFrameContext&, const std::filesystem::path&, const math::Vec3*) { return NULL_ENTITY; }
 } // namespace engine::renderer::addons::editor
 
 #endif // KROM_EDITOR_HAS_IMGUI
