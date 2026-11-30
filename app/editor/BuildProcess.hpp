@@ -32,6 +32,10 @@ ProcessResult RunProcess(const ProcessCommand& command, const ProcessOutput& out
 ProcessResult CaptureProcessOutput(const ProcessCommand& command, std::string& output);
 // Launch a game without waiting or retaining a kill-on-close build job.
 ProcessResult LaunchProcess(const ProcessCommand& command);
+#ifdef _WIN32
+// Quotes one argument for a Windows command line (CommandLineToArgvW rules).
+std::wstring QuoteWindowsArgument(const std::wstring& argument);
+#endif
 
 // Windows toolchain bootstrap only. Builds themselves never run through a shell.
 // toolset ("14.44.35207", digits and dots only) is passed as -vcvars_ver; empty

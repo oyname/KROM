@@ -2643,6 +2643,7 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
             return 0;
         return baked == engine::addons::probes::ComputeProbeInputHash(*m_world, entity) ? 1 : 2;
     };
+    SetupAssistantCallbacks();
     m_editorFrameCtx->restartParticleEmitter = [this](EntityID entity) {
         m_particles.Restart(entity);
         // Pausierte Emitter (z. B. Vorlagen fuer Scripts) zeigen ihren Burst als Vorschau.
@@ -3286,6 +3287,7 @@ int KromEditorApp::Run(IAppScene& scene)
 #ifdef KROM_EDITOR_HAS_IMGUI
         // Before the frame is built: tools read the views of the previous frame.
         UpdateMcpServer(sceneLoading);
+        UpdateAssistant();
         measureAppCpu(0);
 #endif
         if (!sceneLoading)
@@ -8559,6 +8561,9 @@ void KromEditorApp::Shutdown()
 {
 #ifdef KROM_EDITOR_HAS_IMGUI
     // Pending MCP calls fail; nothing may run against the editor while it closes.
+    // Claude Code first: it may still be waiting on an MCP call.
+    m_assistantProcess.reset();
+    m_assistantLogin.reset();
     m_mcpServer.reset();
 #endif
     // Let queued jobs finish while everything they may use (world, script module,

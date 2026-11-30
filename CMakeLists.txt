@@ -651,6 +651,8 @@ function(krom_add_editor target platform_target backend_addon backend_define)
     add_executable(${target}
         app/KromEditorApp.cpp
         app/KromEditorAppMcp.cpp
+        app/KromEditorAppAssistant.cpp
+        app/editor/AssistantProcess.cpp
         ${_editor_main}
         app/editor/EditorScene.cpp
         app/editor/ScriptModuleHost.cpp
@@ -906,7 +908,8 @@ add_executable(krom_tests
     tests/test_editor_commands.cpp
     tests/test_editor_close.cpp
     tests/test_gi.cpp
-    tests/test_mcp.cpp)
+    tests/test_mcp.cpp
+    tests/test_editor_assistant.cpp)
 target_include_directories(krom_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/tests
     ${CMAKE_CURRENT_SOURCE_DIR}/addons/forward

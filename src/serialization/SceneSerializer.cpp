@@ -139,10 +139,44 @@ JsonValue JsonParser::ParseString()
     while (m_src[m_pos] && m_src[m_pos]!='"') {
         if (m_src[m_pos]=='\\') {
             ++m_pos;
+            if (!m_src[m_pos]) break; // backslash at the end of the input
             switch(m_src[m_pos]) {
             case '"': s+='"';  break; case '\\': s+='\\'; break;
             case '/': s+='/';  break; case 'n':  s+='\n'; break;
             case 'r': s+='\r'; break; case 't':  s+='\t'; break;
+            case 'b': s+='\b'; break; case 'f':  s+='\f'; break;
+            case 'u': {
+                // \uXXXX (surrogate pairs included) to UTF-8.
+                const auto hex4 = [&](size_t at, uint32_t& out) {
+                    out = 0u;
+                    for (size_t i = 0; i < 4u; ++i) {
+                        const char c = m_src[at + i];
+                        uint32_t digit = 0u;
+                        if (c >= '0' && c <= '9') digit = uint32_t(c - '0');
+                        else if (c >= 'a' && c <= 'f') digit = uint32_t(c - 'a' + 10);
+                        else if (c >= 'A' && c <= 'F') digit = uint32_t(c - 'A' + 10);
+                        else return false;
+                        out = (out << 4) | digit;
+                    }
+                    return true;
+                };
+                uint32_t code = 0u;
+                if (!hex4(m_pos + 1u, code)) { s+='u'; break; }
+                m_pos += 4u;
+                if (code >= 0xD800u && code <= 0xDBFFu && m_src[m_pos + 1u] == '\\' && m_src[m_pos + 2u] == 'u') {
+                    uint32_t low = 0u;
+                    if (hex4(m_pos + 3u, low) && low >= 0xDC00u && low <= 0xDFFFu) {
+                        code = 0x10000u + ((code - 0xD800u) << 10) + (low - 0xDC00u);
+                        m_pos += 6u;
+                    }
+                }
+                if (code >= 0xD800u && code <= 0xDFFFu) code = 0xFFFDu; // lone surrogate
+                if (code < 0x80u) s += char(code);
+                else if (code < 0x800u) { s += char(0xC0u | (code >> 6)); s += char(0x80u | (code & 0x3Fu)); }
+                else if (code < 0x10000u) { s += char(0xE0u | (code >> 12)); s += char(0x80u | ((code >> 6) & 0x3Fu)); s += char(0x80u | (code & 0x3Fu)); }
+                else { s += char(0xF0u | (code >> 18)); s += char(0x80u | ((code >> 12) & 0x3Fu)); s += char(0x80u | ((code >> 6) & 0x3Fu)); s += char(0x80u | (code & 0x3Fu)); }
+                break;
+            }
             default:  s+=m_src[m_pos]; break;
             }
         } else s+=m_src[m_pos];

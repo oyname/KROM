@@ -54,6 +54,7 @@ EditorPreferences LoadPreferences()
     text("toolNinja", result.toolNinja);
     text("toolDxc", result.toolDxc);
     text("toolGlslang", result.toolGlslang);
+    text("toolClaude", result.toolClaude);
     if (const auto* keys = root.Get("shortcuts"); keys && keys->IsArray())
         for (size_t i = 0; i < result.shortcutKeys.size(); ++i)
             if (const auto& key = keys->At(i); key.IsNumber() && key.numVal >= 0 && key.numVal <= 10000)
@@ -110,6 +111,7 @@ bool SaveEditorPreferences(const EditorPreferences& preferences)
     out.WriteString("toolNinja", preferences.toolNinja);
     out.WriteString("toolDxc", preferences.toolDxc);
     out.WriteString("toolGlslang", preferences.toolGlslang);
+    out.WriteString("toolClaude", preferences.toolClaude);
     out.BeginArray("shortcuts");
     for (int key : preferences.shortcutKeys) out.WriteInt("", key);
     out.EndArray();

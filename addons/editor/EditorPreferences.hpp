@@ -39,6 +39,8 @@ struct EditorPreferences
     std::string toolNinja;
     std::string toolDxc;
     std::string toolGlslang;
+    // claude.exe for the assistant window; empty = PATH, ~/.local/bin or the Claude app.
+    std::string toolClaude;
 };
 
 std::filesystem::path EditorPreferencesDirectory();

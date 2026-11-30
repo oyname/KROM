@@ -1721,6 +1721,7 @@ void DrawEditorPanels(EditorFrameContext& ctx)
                         g_uiTimings.hierarchy, g_uiTimings.inspector, g_uiTimings.preview);
     }
     DrawProfilerWindow(ctx, g_uiTimings);
+    DrawAssistantWindow(ctx);
     DrawPerfMiniOverlay(ctx);
     DrawEditorStatusBar(ctx);
 

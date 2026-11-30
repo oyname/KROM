@@ -73,6 +73,35 @@ runs, including across undo/redo, but not across editor restarts.
   play stops. Exposure and colour grading come from the scene and are not
   part of these tools.
 
+## AI Assistant window
+
+**View > AI Assistant** opens a dockable chat with Claude Code inside the
+editor. The editor starts `claude.exe` (from PATH, `~/.local/bin`, the newest
+copy bundled with the Claude desktop app, or the path under External Tools) in
+the project folder:
+
+    claude -p --input-format stream-json --output-format stream-json
+           --include-partial-messages --verbose --restricted
+           --tools Read,Glob,Grep,Edit,Write
+           --strict-mcp-config --mcp-config <krom-editor on the current port>
+           --allowedTools mcp__krom-editor --permission-mode acceptEdits
+           --permission-prompts none --append-system-prompt <KROM context>
+
+- `--restricted`: no shell or code-running tools; file tools only in the
+  project folder. Anything that would ask for permission is refused.
+- Only the `krom-editor` MCP server, so the assistant needs the MCP server on;
+  the window offers to switch it on.
+- One process per chat. Stop ends the process; the next message continues
+  the same conversation with `--resume`. New Chat starts over.
+- Login: the window checks `claude auth status --json` when it is first
+  shown. When Claude Code is not logged in, **Log In to Claude** runs
+  `claude auth login --claudeai`, which opens the sign-in page in the browser;
+  the window polls the status until the sign-in is done.
+- Code: `addons/editor/EditorAssistant.*` (chat state, stream-json parser),
+  `addons/editor/EditorAssistantWindow.cpp` (window),
+  `app/editor/AssistantProcess.*` (child process with pipes),
+  `app/KromEditorAppAssistant.cpp` (glue).
+
 ## Later phases
 
 - Phase 2, still open: reload shaders, one-call measurements.
