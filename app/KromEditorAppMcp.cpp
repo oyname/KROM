@@ -12,6 +12,9 @@
 
 #include "addons/editor/EditorAssetBrowser.hpp"
 #include "addons/editor/EditorCommands.hpp"
+#include "app/editor/EnginePaths.hpp"
+#include "addons/script/ScriptList.hpp"
+#include "addons/editor/EditorScriptAssets.hpp"
 #include "addons/editor/EditorComponents.hpp"
 #include "addons/editor/EditorPreferences.hpp"
 #include "addons/mcp/McpImage.hpp"
@@ -21,6 +24,7 @@
 #include "renderer/RenderFrameConstants.hpp"
 
 #include <algorithm>
+#include <fstream>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -1258,6 +1262,214 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             for (const EntityID e : entities)
                 items += (items.empty() ? "" : ",") + entitySummary(e);
             call.Finish(JsonResult("{\"selected\":[" + items + "]}"));
+            return true;
+        }});
+
+    // ===================================================================
+    // Scripts: read the script API, create a script from the editor's
+    // template, attach it (undo step) and build the project's script module.
+    // The user starts Play; these tools never do.
+    // ===================================================================
+
+    // ------------------------------------------------------------- script_api
+    server.AddTool({"script_api",
+        "The C++ script API of KROM: the ComponentScript base class (OnStart, OnUpdate, ...) and "
+        "IScriptContext (transform, input, physics, spawning, ...). Public member variables of a script "
+        "class become inspector fields. Read this before writing a script; the project's Assets/Scripts "
+        "folder has working examples. Read only.",
+        R"j({"type":"object","properties":{}})j",
+        [](McpCall& call) {
+            const auto& paths = GetEnginePaths();
+            std::vector<std::filesystem::path> roots;
+            if (!paths.engineSourceDir.empty()) roots.push_back(paths.engineSourceDir / "addons" / "script");
+            if (!paths.sdkRoot.empty()) roots.push_back(paths.sdkRoot / "include" / "addons" / "script");
+            std::string text;
+            for (const char* file : {"ComponentScript.hpp", "IScriptContext.hpp"})
+                for (const auto& root : roots)
+                {
+                    std::ifstream in(root / file, std::ios::binary);
+                    if (!in) continue;
+                    text += "// ===== " + std::string(file) + " =====\n";
+                    text.append(std::istreambuf_iterator<char>(in), {});
+                    text += "\n";
+                    break;
+                }
+            if (text.empty())
+            {
+                call.Fail("the script API headers were not found next to the editor");
+                return true;
+            }
+            call.Finish({false, std::move(text), {}});
+            return true;
+        }});
+
+    // ---------------------------------------------------------- script_create
+    server.AddTool({"script_create",
+        "Creates a new C++ script (Name.hpp and Name.cpp) from the editor's template in Assets/Scripts "
+        "or a subfolder, exactly like Create > Script in the asset browser. Then edit the two files with "
+        "your file tools. Fails when the class or files already exist. Needs 'Allow Scene Changes'.",
+        R"j({"type":"object","required":["className"],"properties":{)j"
+        R"j("className":{"type":"string","description":"C++ class name, e.g. TankController"},)j"
+        R"j("folder":{"type":"string","description":"Subfolder of Assets/Scripts, optional"}}})j",
+        [this, sceneEditBlocked](McpCall& call) {
+            if (const std::string blocked = sceneEditBlocked(); !blocked.empty())
+            {
+                call.Fail(blocked);
+                return true;
+            }
+            auto& ctx = *m_editorFrameCtx;
+            const std::string className = call.ArgString("className");
+            if (!renderer::addons::editor::IsValidCppScriptClassName(className))
+            {
+                call.Fail("not a valid C++ class name: " + className);
+                return true;
+            }
+            const auto existing = renderer::addons::editor::FindCppScriptClassNames(ctx);
+            if (std::find(existing.begin(), existing.end(), className) != existing.end())
+            {
+                call.Fail("a script class with this name already exists: " +
+                          PathToGenericUtf8(renderer::addons::editor::FindCppScriptAssetPath(ctx, className)));
+                return true;
+            }
+            const std::filesystem::path scripts = GetCurrentAssetRoot() / "Scripts";
+            std::filesystem::path directory = scripts;
+            if (const std::string folder = call.ArgString("folder"); !folder.empty())
+            {
+                directory = scripts / PathFromUtf8(folder);
+                std::error_code error;
+                const auto inside = std::filesystem::relative(std::filesystem::weakly_canonical(directory, error),
+                                                              std::filesystem::weakly_canonical(scripts, error), error);
+                if (error || inside.empty() || *inside.begin() == "..")
+                {
+                    call.Fail("folder must be inside Assets/Scripts");
+                    return true;
+                }
+            }
+            std::error_code error;
+            std::filesystem::create_directories(directory, error);
+            const auto result = renderer::addons::editor::CreateCppScriptAsset(ctx, directory, className);
+            if (!result.ok)
+            {
+                call.Fail(result.message.empty() ? std::string("the script could not be created") : result.message);
+                return true;
+            }
+            const std::string created = result.scriptClassNames.empty() ? className : result.scriptClassNames.front();
+            const auto rel = [&](const char* extension) {
+                return JsonQuote(PathToGenericUtf8(std::filesystem::relative(directory / PathFromUtf8(created + extension),
+                                                                            m_projectRoot, error)));
+            };
+            call.Finish(JsonResult("{\"className\":" + JsonQuote(created) + ",\"header\":" + rel(".hpp") +
+                                   ",\"source\":" + rel(".cpp") + "}"));
+            return true;
+        }});
+
+    // ---------------------------------------------------------- script_attach
+    server.AddTool({"script_attach",
+        "Attaches a script class to an entity, one undo step, like dropping the script on it. Works "
+        "before the script is built (the inspector then shows its fields from the header). Set field "
+        "values afterwards with entity_set on the ScriptList component (see entity_get). Needs 'Allow "
+        "Scene Changes'.",
+        R"j({"type":"object","required":["className"],"properties":{)j"
+        R"j("id":{"type":"integer","description":"Stable id from scene_tree"},)j"
+        R"j("name":{"type":"string","description":"Entity name, used when id is missing"},)j"
+        R"j("className":{"type":"string","description":"Script class, e.g. TankController"}}})j",
+        [this, sceneEditBlocked, resolveEntity, entitySummary](McpCall& call) {
+            if (call.state)
+            {
+                if (call.FramesWaited() < kSettleFrames) return false;
+                call.Finish(JsonResult(*static_cast<std::string*>(call.state.get())));
+                return true;
+            }
+            if (const std::string blocked = sceneEditBlocked(); !blocked.empty())
+            {
+                call.Fail(blocked);
+                return true;
+            }
+            auto& ctx = *m_editorFrameCtx;
+            const EntityID entity = resolveEntity(call, "id", "name");
+            if (!entity.IsValid())
+            {
+                call.Fail("entity not found (use scene_tree for ids)");
+                return true;
+            }
+            const std::string className = call.ArgString("className");
+            const auto classes = renderer::addons::editor::FindCppScriptClassNames(ctx);
+            if (std::find(classes.begin(), classes.end(), className) == classes.end())
+            {
+                call.Fail("unknown script class '" + className + "'. Create it with script_create (or write "
+                          "the .hpp/.cpp under Assets/Scripts) first.");
+                return true;
+            }
+            if (const auto* list = ctx.world.Get<engine::script::ScriptList>(entity))
+                for (const auto& instance : list->Instances())
+                    if (instance.className == className)
+                    {
+                        call.Fail("the entity already has this script");
+                        return true;
+                    }
+            renderer::addons::editor::AddScriptClassToEntity(ctx, entity, className);
+            const bool built = ctx.scriptRegistry && ctx.scriptRegistry->Has(className);
+            call.state = std::make_shared<std::string>(
+                "{\"entity\":" + entitySummary(entity) + ",\"className\":" + JsonQuote(className) +
+                ",\"built\":" + (built ? "true" : "false") + "}");
+            return false;
+        }});
+
+    // ----------------------------------------------------------- script_build
+    server.AddTool({"script_build",
+        "Builds the project's script module (the same build Play runs first) and loads it, so compile "
+        "errors show up before the user presses Play. Takes up to a few minutes on the first build. "
+        "Returns ok and, on failure, the error lines of the build log. Does not start Play. Needs "
+        "'Allow Scene Changes'.",
+        R"j({"type":"object","properties":{}})j",
+        [this, sceneEditBlocked](McpCall& call) {
+            struct BuildState { bool done = false; bool ok = false; };
+            const auto errorLines = [this]() {
+                std::string lines;
+                size_t count = 0u;
+                const auto& logs = m_editorState.consoleLogs;
+                for (auto it = logs.rbegin(); it != logs.rend() && count < 40u; ++it)
+                    if (it->level >= LogLevel::Warning)
+                    {
+                        lines = JsonQuote(it->message) + (lines.empty() ? "" : ",\n") + lines;
+                        ++count;
+                    }
+                return "[" + lines + "]";
+            };
+            if (!call.state)
+            {
+                if (const std::string blocked = sceneEditBlocked(); !blocked.empty())
+                {
+                    call.Fail(blocked);
+                    return true;
+                }
+                if (m_runtimeBuildJob)
+                {
+                    call.Fail("a build is already running; try again when it has finished");
+                    return true;
+                }
+                auto state = std::make_shared<BuildState>();
+                switch (StartProjectScriptBuild([state](bool ok) { state->done = true; state->ok = ok; }))
+                {
+                    case ScriptBuildStart::Failed:
+                        call.Finish({true, "{\"ok\":false,\"messages\":" + errorLines() + "}", {}});
+                        return true;
+                    case ScriptBuildStart::UpToDate:
+                        call.Finish(JsonResult("{\"ok\":true,\"upToDate\":true}"));
+                        return true;
+                    case ScriptBuildStart::Building:
+                        break;
+                }
+                call.state = state;
+                return false;
+            }
+            const auto& state = *static_cast<BuildState*>(call.state.get());
+            if (!state.done)
+                return false;
+            if (state.ok)
+                call.Finish(JsonResult("{\"ok\":true,\"upToDate\":false}"));
+            else
+                call.Finish({true, "{\"ok\":false,\"messages\":" + errorLines() + "}", {}});
             return true;
         }});
 }

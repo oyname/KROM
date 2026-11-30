@@ -261,6 +261,11 @@ private:
     // der Editor-Welt. Start legt Szene und Rueckgaengig-Liste beiseite, Stop
     // stellt beides wieder her.
     bool StartEditorPlay();
+    // Builds the project's script module when it is out of date (the first half
+    // of Play). UpToDate: loaded and current, onBuilt is not called. Building:
+    // onBuilt(ok) runs in the main thread when the background build ends.
+    enum class ScriptBuildStart { Failed, UpToDate, Building };
+    ScriptBuildStart StartProjectScriptBuild(std::function<void(bool ok)> onBuilt);
     bool BeginEditorPlay();
     bool ReloadProjectScriptModule(bool reportMissing = false);
     bool CheckScriptEngineLibraries(std::string& error) const;

@@ -723,43 +723,6 @@ static void RevealScriptAsset(EditorFrameContext& ctx, const std::string& classN
     ctx.state.consoleFocusRequest = false;
 }
 
-// Adds one script class to the entity (one undo step). Without a built factory
-// only the name and the header's field defaults are stored until the next build.
-static void AddScriptClassToEntity(EditorFrameContext& ctx, EntityID entity, const std::string& name)
-{
-    using namespace engine::script;
-
-    EditComponents<ScriptList>(ctx, "history.add_script", entity, [&] {
-        auto* sl = ctx.world.Get<ScriptList>(entity);
-        if (!sl)
-        {
-            ScriptList newList;
-            newList.SetOwnerEntity(entity);
-            ctx.world.Add<ScriptList>(entity, std::move(newList));
-            sl = ctx.world.Get<ScriptList>(entity);
-        }
-        if (!sl)
-            return;
-
-        if (ctx.scriptRegistry && ctx.scriptRegistry->Has(name))
-        {
-            sl->Add(name, entity, *ctx.scriptRegistry);
-            return;
-        }
-        sl->AddNameOnly(name);
-        ScriptInstance& inst = sl->Instances_Mutable().back();
-        for (const EditorScriptFieldMarker& field : FindCppScriptFields(ctx, name))
-        {
-            ScriptFieldValue value{};
-            value.type = field.type;
-            if (field.hasDefaultValue)
-                value = field.defaultValue;
-            inst.fieldValues[field.name] = std::move(value);
-        }
-        ctx.lastFileMessage = TranslateWithValue("script.added_build_needed", name);
-    });
-}
-
 static void DrawScriptSection(EditorFrameContext& ctx, EntityID entity)
 {
     using namespace engine::script;

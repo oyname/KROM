@@ -46,6 +46,10 @@ only the first one gets the port; the second logs a warning.
 | `entity_set` | Phase 3: changes fields of one component (`component`, `fields` as `entity_get` shows them), merged like an inspector edit; reports fields that were not taken |
 | `entity_delete` | Phase 3: deletes an entity with its children |
 | `select` | Selects entities (`ids`); works without the scene switch |
+| `script_api` | Read only: `ComponentScript.hpp` and `IScriptContext.hpp`, the C++ script API |
+| `script_create` | Phase 3: new script (`className`, optional `folder` under `Assets/Scripts`) from the editor's template, like Create > Script |
+| `script_attach` | Phase 3: attaches a script class to an entity, one undo step, also before it is built |
+| `script_build` | Phase 3: builds and loads the script module (the first half of Play) and returns error lines on failure; never starts Play |
 
 Entity ids are the editor's stable ids. They stay the same while the editor
 runs, including across undo/redo, but not across editor restarts.
@@ -124,7 +128,14 @@ the project folder:
   lists fields the component does not have or did not take.
 - The scene becomes "modified" like after any edit; saving stays with the user.
 
-## Later
+## Scripts
 
-- Scripts: attach and build, play start/stop.
+The assistant writes behaviour as normal project scripts the user can read
+and change: `script_api` for the API, `script_create` for the files, its own
+file tools for the code, `script_build` until it compiles, `script_attach`,
+then `entity_set` on the `ScriptList` for field values. `script_build` shares
+`StartProjectScriptBuild` with Play, so both build exactly the same way. Play
+stays with the user.
+
+## Later
 - Phase 2, still open: reload shaders, one-call measurements.

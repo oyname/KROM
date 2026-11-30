@@ -6171,29 +6171,27 @@ bool KromEditorApp::ReloadProjectScriptModule(bool reportMissing)
 #endif
 }
 
-bool KromEditorApp::StartEditorPlay()
+KromEditorApp::ScriptBuildStart KromEditorApp::StartProjectScriptBuild(std::function<void(bool ok)> onBuilt)
 {
-    if (RejectUnavailableSdkBuild()) return false;
+    if (RejectUnavailableSdkBuild()) return ScriptBuildStart::Failed;
 #ifdef _WIN32
-    if (m_playActive) return true;
     if (!m_editorFrameCtx || !m_world || m_editorFrameCtx->sceneLoadActive || m_runtimeBuildJob)
-        return false;
-    if (m_projectRoot.empty()) { ReportScriptBuildError(Translate("project.no_project")); return false; }
-    if (!LeavePrefabMode()) return false;
+        return ScriptBuildStart::Failed;
+    if (m_projectRoot.empty()) { ReportScriptBuildError(Translate("project.no_project")); return ScriptBuildStart::Failed; }
     std::string error;
-    if (!CheckScriptEngineLibraries(error)) { ReportScriptBuildError(error); return false; }
+    if (!CheckScriptEngineLibraries(error)) { ReportScriptBuildError(error); return ScriptBuildStart::Failed; }
     const auto bindings = renderer::addons::editor::GenerateCppScriptBindings(*m_editorFrameCtx);
-    if (!bindings.ok) { ReportScriptBuildError(bindings.message); return false; }
+    if (!bindings.ok) { ReportScriptBuildError(bindings.message); return ScriptBuildStart::Failed; }
     if (GetEnginePaths().sdk)
     {
         const auto buildStart = std::filesystem::file_time_type::clock::now();
-        return StartRuntimeBuild({}, [this, buildStart](bool ok) {
-            if (!ok) { ReportScriptBuildError(Translate("play.script_build_failed")); return; }
+        return StartRuntimeBuild({}, [this, buildStart, onBuilt](bool ok) {
+            if (!ok) { ReportScriptBuildError(Translate("play.script_build_failed")); onBuilt(false); return; }
             const auto library = ScriptModuleHost::LibraryPath(m_lastRuntimeBuildDir, m_projectRuntimeTarget);
-            if (m_scriptModule.SourceLibraryChanged(library) && !ReloadProjectScriptModule(true)) return;
+            if (m_scriptModule.SourceLibraryChanged(library) && !ReloadProjectScriptModule(true)) { onBuilt(false); return; }
             m_scriptModule.MarkBuilt(m_projectRoot, library, buildStart);
-            (void)BeginEditorPlay();
-        }, "krom_scripts_" + m_projectRuntimeTarget);
+            onBuilt(true);
+        }, "krom_scripts_" + m_projectRuntimeTarget) ? ScriptBuildStart::Building : ScriptBuildStart::Failed;
     }
     try
     {
@@ -6203,21 +6201,43 @@ bool KromEditorApp::StartEditorPlay()
         {
             // Vor dem Build erfassen: waehrend des Builds gespeicherte Quellen bleiben neuer.
             const auto buildStart = std::filesystem::file_time_type::clock::now();
-            return StartRuntimeBuild(buildDir, [this, library, buildStart](bool ok) {
+            return StartRuntimeBuild(buildDir, [this, library, buildStart, onBuilt](bool ok) {
                 if (!ok)
                 {
                     ReportScriptBuildError(Translate("play.script_build_failed"));
+                    onBuilt(false);
                     return;
                 }
                 // Ohne Neu-Link (nichts zu tun fuer Ninja) die geladene DLL behalten.
-                if (m_scriptModule.SourceLibraryChanged(library) && !ReloadProjectScriptModule(true)) return;
+                if (m_scriptModule.SourceLibraryChanged(library) && !ReloadProjectScriptModule(true)) { onBuilt(false); return; }
                 m_scriptModule.MarkBuilt(m_projectRoot, library, buildStart);
-                (void)BeginEditorPlay();
-            }, "krom_scripts_" + m_projectRuntimeTarget);
+                onBuilt(true);
+            }, "krom_scripts_" + m_projectRuntimeTarget) ? ScriptBuildStart::Building : ScriptBuildStart::Failed;
         }
-        if (m_scriptModule.SourceLibraryChanged(library) && !ReloadProjectScriptModule(true)) return false;
+        if (m_scriptModule.SourceLibraryChanged(library) && !ReloadProjectScriptModule(true)) return ScriptBuildStart::Failed;
     }
-    catch (const std::exception& exception) { ReportScriptBuildError(exception.what()); return false; }
+    catch (const std::exception& exception) { ReportScriptBuildError(exception.what()); return ScriptBuildStart::Failed; }
+#else
+    (void)onBuilt;
+#endif
+    return ScriptBuildStart::UpToDate;
+}
+
+bool KromEditorApp::StartEditorPlay()
+{
+    if (RejectUnavailableSdkBuild()) return false;
+#ifdef _WIN32
+    if (m_playActive) return true;
+    if (!m_editorFrameCtx || !m_world || m_editorFrameCtx->sceneLoadActive || m_runtimeBuildJob)
+        return false;
+    if (m_projectRoot.empty()) { ReportScriptBuildError(Translate("project.no_project")); return false; }
+    if (!LeavePrefabMode()) return false;
+    switch (StartProjectScriptBuild([this](bool ok) { if (ok) (void)BeginEditorPlay(); }))
+    {
+        case ScriptBuildStart::Failed:   return false;
+        case ScriptBuildStart::Building: return true;
+        case ScriptBuildStart::UpToDate: break;
+    }
 #endif
     return BeginEditorPlay();
 }

@@ -37,6 +37,10 @@ constexpr const char* kAssistantPrompt =
     "shows them), entity_delete and select; each change is one undo step the user can revert with Ctrl+Z. "
     "Read the current values before changing them, change only what was asked, and say briefly what you "
     "changed. If a tool reports that scene changes are switched off, tell the user where to allow them. "
+    "For behaviour (\"make it drivable with the mouse\"): read script_api and an example under "
+    "Assets/Scripts, create the script with script_create, write its .hpp/.cpp with your file tools, "
+    "run script_build until it compiles, then script_attach it and set its fields with entity_set. "
+    "Never start Play; tell the user to press Play to try it. "
     "Answer in the user's language and keep answers short. Never save scenes or project "
     "settings; the user saves. Your working directory is the open project; gameplay scripts belong "
     "under Assets/Scripts. You cannot run commands or programs.";
