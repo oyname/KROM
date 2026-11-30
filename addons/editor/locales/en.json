@@ -1108,6 +1108,7 @@
   "script.bindings_generated": "Generated script bindings for {value} script(s).",
   "history.create_entity": "Created entity",
   "history.instantiate_prefab": "Instantiated prefab",
+  "history.ai_request": "AI answer",
   "history.ai_edit": "AI edit",
   "history.instantiate_model": "Instantiated model",
   "history.create_folder": "Created folder",

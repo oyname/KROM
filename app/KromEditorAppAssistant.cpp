@@ -10,6 +10,7 @@
 
 #ifdef KROM_EDITOR_HAS_IMGUI
 
+#include "addons/editor/EditorCommands.hpp"
 #include "addons/editor/EditorLocalization.hpp"
 #include "addons/editor/EditorPreferences.hpp"
 #include "core/Debug.hpp"
@@ -34,7 +35,9 @@ constexpr const char* kAssistantPrompt =
     "about it: editor_status, scene_tree, entity_get, selection_get, camera_get, screenshot, log_tail, "
     "frame_stats, and for views camera_set, debug_view and render_settings_get/set. Measure instead of "
     "guessing. To change the scene use asset_list, entity_create, entity_set (field names as entity_get "
-    "shows them), entity_delete and select; each change is one undo step the user can revert with Ctrl+Z. "
+    "shows them), component_add/component_remove (physics, audio, particles, ...), material_assign, "
+    "entity_delete and select. Everything you change while answering one message is one undo step, so "
+    "the user can revert your whole answer with Ctrl+Z. "
     "Read the current values before changing them, change only what was asked, and say briefly what you "
     "changed. If a tool reports that scene changes are switched off, tell the user where to allow them. "
     "For behaviour (\"make it drivable with the mouse\"): read script_api and an example under "
@@ -211,7 +214,14 @@ void KromEditorApp::SetupAssistantCallbacks()
             }
         }
         if (!m_assistantProcess->WriteLine(line))
+        {
             AbortAssistantRequest(chat, AssistantMessageRole::Error, Translate("assistant.process_ended"));
+            return;
+        }
+        // Everything changed while Claude answers this message becomes one undo
+        // step; UpdateAssistant commits it when the answer ends.
+        if (!m_assistantTransactionOpen && !m_playActive)
+            m_assistantTransactionOpen = BeginEditorTransaction(*m_editorFrameCtx, "history.ai_request");
     };
     m_editorFrameCtx->assistantStop = [this]() {
         // Ending the process is the reliable way to stop; the next message resumes the session.
@@ -303,12 +313,25 @@ void KromEditorApp::UpdateAssistantLogin()
     m_assistantAuthCheck = std::async(std::launch::async, [claude]() { return QueryClaudeLogin(claude); });
 }
 
+void KromEditorApp::FinishAssistantTransaction()
+{
+    if (!m_assistantTransactionOpen)
+        return;
+    m_assistantTransactionOpen = false;
+    if (m_editorFrameCtx)
+        (void)renderer::addons::editor::CommitEditorTransaction(*m_editorFrameCtx);
+}
+
 void KromEditorApp::UpdateAssistant()
 {
     UpdateAssistantLogin();
+    auto& chat = m_editorState.assistant;
+    // The answer ended (result, Stop, New Chat, logout, process gone) or Play
+    // started: close the undo step of this message.
+    if (m_assistantTransactionOpen && (!chat.busy || m_playActive))
+        FinishAssistantTransaction();
     if (!m_assistantProcess)
         return;
-    auto& chat = m_editorState.assistant;
     for (const std::string& line : m_assistantProcess->TakeLines())
         renderer::addons::editor::ApplyAssistantLine(chat, line);
     // The MCP server went away (switched off, port changed): Claude Code cannot work on.

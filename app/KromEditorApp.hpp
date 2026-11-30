@@ -295,6 +295,8 @@ private:
     void SetupAssistantCallbacks();
     void UpdateAssistant();
     void UpdateAssistantLogin();
+    // Commits the undo transaction that collects one assistant answer's changes.
+    void FinishAssistantTransaction();
     bool StartAssistantProcess(std::string& outError);
 #endif
     KromEditorAppConfig m_config{};
@@ -449,6 +451,7 @@ private:
     std::future<int>                            m_assistantAuthCheck; // `claude auth status`: 1, 0, -1
     std::chrono::steady_clock::time_point       m_assistantAuthPollAt{};
     bool                                        m_assistantLoggingOut = false;
+    bool                                        m_assistantTransactionOpen = false;
 #endif
 };
 

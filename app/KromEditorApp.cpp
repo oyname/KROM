@@ -6248,6 +6248,8 @@ bool KromEditorApp::BeginEditorPlay()
         return true;
     if (!m_editorFrameCtx || !m_world || m_editorFrameCtx->sceneLoadActive)
         return false;
+    // Play keeps the undo history aside; close an assistant answer's step first.
+    FinishAssistantTransaction();
     // Szenenwechsel und Neustarts im Spiel lesen die Szenendatei erneut.
     if (!SaveEditorScene())
         return false;

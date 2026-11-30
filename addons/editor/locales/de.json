@@ -1108,6 +1108,7 @@
   "script.bindings_generated": "Skript-Bindings für {value} Skript(e) generiert.",
   "history.create_entity": "Objekt erstellt",
   "history.instantiate_prefab": "Prefab instanziiert",
+  "history.ai_request": "KI-Antwort",
   "history.ai_edit": "KI-Änderung",
   "history.instantiate_model": "Modell instanziiert",
   "history.create_folder": "Ordner erstellt",

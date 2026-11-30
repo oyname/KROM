@@ -1472,6 +1472,165 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 call.Finish({true, "{\"ok\":false,\"messages\":" + errorLines() + "}", {}});
             return true;
         }});
+
+    // ===================================================================
+    // Components and materials, like the inspector's "Add component" menu and
+    // a material drop. Need "Allow Scene Changes"; one undo step each.
+    // ===================================================================
+
+    // ----------------------------------------------------------- component_add
+    server.AddTool({"component_add",
+        "Adds a component to an entity the way the inspector's Add Component menu does, one undo step. "
+        "Defaults are fitted to the object (collider and character capsule from the mesh bounds; "
+        "RigidBodyComponent also adds a box collider when there is none). ColliderComponent adds one "
+        "more shape (colliderShape box/sphere/capsule). Change values afterwards with entity_set. "
+        "Needs 'Allow Scene Changes'.",
+        R"j({"type":"object","required":["component"],"properties":{)j"
+        R"j("id":{"type":"integer","description":"Stable id from scene_tree"},)j"
+        R"j("name":{"type":"string","description":"Entity name, used when id is missing"},)j"
+        R"j("component":{"type":"string","enum":["ColliderComponent","MeshComponent","AnimationPlayerComponent",)j"
+        R"j("RigidBodyComponent","OBBComponent","CharacterControllerComponent","AudioSourceComponent",)j"
+        R"j("AudioListenerComponent","ParticleEmitterComponent","ReflectionProbeComponent",)j"
+        R"j("PostProcessVolumeComponent","MaterialComponent"]},)j"
+        R"j("colliderShape":{"type":"string","enum":["box","sphere","capsule"],"description":"For ColliderComponent, default box"}}})j",
+        [this, sceneEditBlocked, resolveEntity, entitySummary](McpCall& call) {
+            if (call.state)
+            {
+                if (call.FramesWaited() < kSettleFrames) return false;
+                call.Finish(JsonResult(*static_cast<std::string*>(call.state.get())));
+                return true;
+            }
+            if (const std::string blocked = sceneEditBlocked(); !blocked.empty())
+            {
+                call.Fail(blocked);
+                return true;
+            }
+            auto& ctx = *m_editorFrameCtx;
+            const EntityID entity = resolveEntity(call, "id", "name");
+            if (!entity.IsValid())
+            {
+                call.Fail("entity not found (use scene_tree for ids)");
+                return true;
+            }
+            const std::string component = call.ArgString("component");
+            std::string error;
+            if (!renderer::addons::editor::AddEditorComponent(ctx, entity, component, call.ArgString("colliderShape"), error))
+            {
+                call.Fail(error);
+                return true;
+            }
+            const auto serializer = renderer::addons::editor::MakeEditorSceneSerializer(ctx);
+            const uint32_t typeId = renderer::addons::editor::FindComponentTypeId(ctx.world, component);
+            std::string parseError;
+            const auto value = serialization::JsonParser::Parse(serializer.SerializeComponent(entity, typeId), parseError);
+            call.state = std::make_shared<std::string>(
+                "{\"entity\":" + entitySummary(entity) + ",\"component\":" +
+                (parseError.empty() ? engine::mcp::JsonDump(value) : std::string("null")) + "}");
+            return false;
+        }});
+
+    // -------------------------------------------------------- component_remove
+    server.AddTool({"component_remove",
+        "Removes a component from an entity, one undo step: the addable components, LightComponent, "
+        "CameraComponent or ScriptList (all scripts). Transform, name and hierarchy stay. Needs 'Allow "
+        "Scene Changes'.",
+        R"j({"type":"object","required":["component"],"properties":{)j"
+        R"j("id":{"type":"integer","description":"Stable id from scene_tree"},)j"
+        R"j("name":{"type":"string","description":"Entity name, used when id is missing"},)j"
+        R"j("component":{"type":"string","description":"Component type, e.g. RigidBodyComponent"}}})j",
+        [this, sceneEditBlocked, resolveEntity, entitySummary](McpCall& call) {
+            if (call.state)
+            {
+                if (call.FramesWaited() < kSettleFrames) return false;
+                call.Finish(JsonResult(*static_cast<std::string*>(call.state.get())));
+                return true;
+            }
+            if (const std::string blocked = sceneEditBlocked(); !blocked.empty())
+            {
+                call.Fail(blocked);
+                return true;
+            }
+            auto& ctx = *m_editorFrameCtx;
+            const EntityID entity = resolveEntity(call, "id", "name");
+            if (!entity.IsValid())
+            {
+                call.Fail("entity not found (use scene_tree for ids)");
+                return true;
+            }
+            const std::string component = call.ArgString("component");
+            std::string error;
+            if (!renderer::addons::editor::RemoveEditorComponent(ctx, entity, component, error))
+            {
+                call.Fail(error);
+                return true;
+            }
+            call.state = std::make_shared<std::string>("{\"entity\":" + entitySummary(entity) +
+                                                       ",\"removed\":" + JsonQuote(component) + "}");
+            return false;
+        }});
+
+    // ---------------------------------------------------------- material_assign
+    server.AddTool({"material_assign",
+        "Gives entities a material asset (.mat from asset_list), like dropping the material on them in "
+        "the editor: replaces all their materials, one undo step. Materials themselves are edited only "
+        "in the material editor; to get a variant, the user copies the material there. Needs 'Allow "
+        "Scene Changes'.",
+        R"j({"type":"object","required":["path"],"properties":{)j"
+        R"j("ids":{"type":"array","items":{"type":"integer"},"description":"Stable ids of the entities"},)j"
+        R"j("name":{"type":"string","description":"One entity by name, used when ids is missing"},)j"
+        R"j("path":{"type":"string","description":"Material path relative to Assets, e.g. Materials/Rot.mat"}}})j",
+        [this, sceneEditBlocked, resolveEntity, entitySummary](McpCall& call) {
+            if (call.state)
+            {
+                if (call.FramesWaited() < kSettleFrames) return false;
+                call.Finish(JsonResult(*static_cast<std::string*>(call.state.get())));
+                return true;
+            }
+            if (const std::string blocked = sceneEditBlocked(); !blocked.empty())
+            {
+                call.Fail(blocked);
+                return true;
+            }
+            auto& ctx = *m_editorFrameCtx;
+            std::vector<EntityID> entities;
+            if (const auto* ids = call.Args().Get("ids"); ids && ids->IsArray())
+                for (const auto& id : ids->arrayVal)
+                    if (id.IsNumber())
+                        if (const EntityID e = renderer::addons::editor::ResolveEditorEntity(ctx, static_cast<EditorEntityId>(id.numVal)); e.IsValid())
+                            entities.push_back(e);
+            if (entities.empty())
+                if (const EntityID e = resolveEntity(call, "id", "name"); e.IsValid())
+                    entities.push_back(e);
+            if (entities.empty())
+            {
+                call.Fail("no entity found (use scene_tree for ids)");
+                return true;
+            }
+            const std::string relative = call.ArgString("path");
+            const std::filesystem::path root = GetCurrentAssetRoot();
+            std::error_code error;
+            std::filesystem::path path = PathFromUtf8(relative);
+            if (path.is_relative()) path = root / path;
+            const auto canonical = std::filesystem::weakly_canonical(path, error);
+            const auto inside = std::filesystem::relative(canonical, std::filesystem::weakly_canonical(root, error), error);
+            if (relative.empty() || error || inside.empty() || *inside.begin() == ".." ||
+                LowerAscii(PathToUtf8(canonical.extension())) != ".mat" || !std::filesystem::is_regular_file(canonical, error))
+            {
+                call.Fail("material not found in the project's Assets folder (a .mat file): " + relative);
+                return true;
+            }
+            if (!renderer::addons::editor::AssignMaterialAssetToEntities(ctx, entities, canonical))
+            {
+                call.Fail("the material could not be assigned (see log_tail)");
+                return true;
+            }
+            std::string items;
+            for (const EntityID e : entities)
+                items += (items.empty() ? "" : ",") + entitySummary(e);
+            call.state = std::make_shared<std::string>("{\"material\":" + JsonQuote(relative) +
+                                                       ",\"entities\":[" + items + "]}");
+            return false;
+        }});
 }
 
 } // namespace engine::app

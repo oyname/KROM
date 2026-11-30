@@ -400,6 +400,16 @@ static bool RestoreSceneSnapshot(EditorFrameContext& ctx, const SceneSnapshot& s
 
 static void PushHistoryEntry(EditorHistoryState& history, EditorHistoryEntry entry)
 {
+    // An open transaction collects every change made meanwhile (scene snapshots,
+    // value changes, component edits), so they undo as one step.
+    if (history.openTransaction)
+    {
+        auto& transaction = *history.openTransaction;
+        for (auto& operation : entry.operations)
+            transaction.operations.push_back(std::move(operation));
+        transaction.probeIds.insert(transaction.probeIds.end(), entry.probeIds.begin(), entry.probeIds.end());
+        return;
+    }
     history.redoStack.clear();
     history.undoStack.push_back(std::move(entry));
     if (history.undoStack.size() > kMaxHistoryEntries)
@@ -439,7 +449,7 @@ static void PushSnapshotOperation(EditorHistoryState& history, std::string label
                                   SceneSnapshot before, SceneSnapshot after)
 {
     // Field pastes can also pass through a pending component edit.
-    if (!history.undoStack.empty() && history.undoStack.back().operations.size() == 1)
+    if (!history.openTransaction && !history.undoStack.empty() && history.undoStack.back().operations.size() == 1)
     {
         const auto* previous = std::get_if<SnapshotOperation>(&history.undoStack.back().operations.front());
         if (previous && SameSnapshotData(previous->before, before) && SameSnapshotData(previous->after, after))

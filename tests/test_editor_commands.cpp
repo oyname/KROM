@@ -381,6 +381,82 @@ static void TestSetComponentFields(test::TestContext& ctx)
     CHECK(ctx, !error.empty());
 }
 
+// MCP component_add / component_remove: menu defaults, one undo step each.
+static void TestAddRemoveEditorComponents(test::TestContext& ctx)
+{
+    auto meta = CreateEditorCommandsRegistry();
+    RegisterPhysicsComponents(meta);
+    RegisterAudioComponents(meta);
+    World world(meta);
+    MaterialSystem materials;
+    assets::AssetRegistry registry;
+    EditorState state;
+    auto editor = CreateEditorContext(world, materials, registry, state);
+    const auto box = CreateEmptyEntity(editor, "Box");
+    ClearEditorHistory(state);
+
+    std::string error;
+    CHECK(ctx, AddEditorComponent(editor, box, "RigidBodyComponent", "", error));
+    CHECK(ctx, world.Has<RigidBodyComponent>(box));
+    CHECK(ctx, world.Has<ColliderComponent>(box)); // like the menu: a box collider comes with it
+    CHECK(ctx, !AddEditorComponent(editor, box, "RigidBodyComponent", "", error));
+    CHECK(ctx, AddEditorComponent(editor, box, "ColliderComponent", "sphere", error));
+    CHECK_EQ(ctx, world.Get<ColliderComponent>(box)->shapes.size(), size_t(2));
+    CHECK(ctx, !AddEditorComponent(editor, box, "ColliderComponent", "cone", error));
+    CHECK(ctx, !AddEditorComponent(editor, box, "TransformComponent", "", error));
+
+    CHECK(ctx, UndoEditorHistory(editor)); // the sphere shape
+    CHECK_EQ(ctx, world.Get<ColliderComponent>(box)->shapes.size(), size_t(1));
+    CHECK(ctx, UndoEditorHistory(editor)); // rigidbody and its collider
+    CHECK(ctx, !world.Has<RigidBodyComponent>(box) && !world.Has<ColliderComponent>(box));
+
+    CHECK(ctx, AddEditorComponent(editor, box, "AudioSourceComponent", "", error));
+    CHECK(ctx, RemoveEditorComponent(editor, box, "AudioSourceComponent", error));
+    CHECK(ctx, !world.Has<AudioSourceComponent>(box));
+    CHECK(ctx, !RemoveEditorComponent(editor, box, "TransformComponent", error));
+    CHECK(ctx, world.Has<TransformComponent>(box));
+    CHECK(ctx, UndoEditorHistory(editor));
+    CHECK(ctx, world.Has<AudioSourceComponent>(box));
+}
+
+// The assistant wraps one answer in a transaction: creating, editing and
+// scene-snapshot changes in between undo as one step.
+static void TestTransactionCollectsAllChanges(test::TestContext& ctx)
+{
+    auto meta = CreateEditorCommandsRegistry();
+    World world(meta);
+    MaterialSystem materials;
+    assets::AssetRegistry registry;
+    EditorState state;
+    auto editor = CreateEditorContext(world, materials, registry, state);
+    const auto existing = CreateEmptyEntity(editor, "Existing");
+    ClearEditorHistory(state);
+
+    CHECK(ctx, BeginEditorTransaction(editor, "history.ai_request"));
+    const auto light = CreateLightEntity(editor, LightType::Point);
+    std::string parseError, error;
+    std::vector<std::string> ignored;
+    const auto fields = serialization::JsonParser::Parse(R"({"intensity":42})", parseError);
+    CHECK(ctx, SetEditorComponentFields(editor, light, ComponentTypeID<LightComponent>::Get(), fields, error, ignored));
+    auto* transform = world.Get<TransformComponent>(existing);
+    CHECK(ctx, ExecuteSceneMutation(editor, "history.position", [&] { transform->localPosition.x = 7.f; }));
+    CHECK(ctx, !CanUndoEditorHistory(state)); // nothing undoable while the answer runs
+    CHECK(ctx, CommitEditorTransaction(editor));
+
+    CHECK(ctx, CanUndoEditorHistory(state));
+    CHECK(ctx, UndoEditorHistory(editor));
+    CHECK(ctx, !CanUndoEditorHistory(state)); // one step for everything
+    // A scene snapshot undo rebuilds entities; look them up again by name.
+    size_t lights = 0u;
+    world.ForEachAlive([&](EntityID id) { if (world.Has<LightComponent>(id)) ++lights; });
+    CHECK_EQ(ctx, lights, size_t(0));
+    const auto restored = FindByName(world, "Existing");
+    CHECK(ctx, restored.IsValid() && world.Get<TransformComponent>(restored)->localPosition.x == 0.f);
+    CHECK(ctx, RedoEditorHistory(editor));
+    const auto redone = FindByName(world, "Existing");
+    CHECK(ctx, redone.IsValid() && world.Get<TransformComponent>(redone)->localPosition.x == 7.f);
+}
+
 static void TestDuplicateSelectionHierarchies(test::TestContext& ctx)
 {
     auto meta = CreateEditorCommandsRegistry();
@@ -6408,6 +6484,8 @@ int RunEditorCommandTests()
     suite.Add("Camera deletion requires confirmation", TestInspectorCameraDeleteConfirmation);
     suite.Add("Delete shortcut removes the whole selection in one undo step", TestDeleteSelectionShortcut);
     suite.Add("Component fields are set in one undo step (MCP entity_set)", TestSetComponentFields);
+    suite.Add("Components are added and removed like the inspector menu (MCP)", TestAddRemoveEditorComponents);
+    suite.Add("A transaction collects every change as one undo step", TestTransactionCollectsAllChanges);
     suite.Add("Inspector multi-edit copies only changed fields in one undo step", TestInspectorMultiEditCopiesChangedFields);
     suite.Add("Material drop replaces slot materials on all targets", TestMaterialDropReplacesSlotMaterials);
     suite.Add("Viewport move, box drags and snap undo in one step", TestViewportDragUndo);

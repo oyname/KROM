@@ -4634,6 +4634,102 @@ static bool AllTargetsHave(EditorFrameContext& ctx, std::span<const EntityID> ta
     return std::all_of(targets.begin(), targets.end(), [&](EntityID e) { return ctx.world.Has<T>(e); });
 }
 
+// What the "Add component" menu does for one entity, one undo step each.
+// Shared with AddEditorComponent (MCP), so both create the same defaults.
+static void AddMeshComponentTo(EditorFrameContext& ctx, EntityID e)
+{
+    // Empty component; the model is dropped onto the Mesh section afterwards.
+    EditComponents<MeshComponent, BoundsComponent>(ctx, "history.add_component", e, [&] {
+        ctx.world.Add<MeshComponent>(e, MeshComponent{});
+        if (!ctx.world.Has<BoundsComponent>(e))
+            ctx.world.Add<BoundsComponent>(e);
+    });
+}
+
+static void AddAnimatorTo(EditorFrameContext& ctx, EntityID e)
+{
+    EditComponents<AnimationPlayerComponent>(ctx, "history.add_component", e, [&] {
+        AnimationPlayerComponent player;
+        player.playing = true;
+        player.looping = true;
+        ctx.world.Add<AnimationPlayerComponent>(e, player);
+    });
+}
+
+static void AddTriggerZoneTo(EditorFrameContext& ctx, EntityID e)
+{
+    // Trigger zone (OBB with isTrigger), also without a mesh.
+    OBBComponent fresh;
+    fresh.isTrigger = true;
+    fresh.showInEditor = true;
+    if (const auto* b = ctx.world.Get<BoundsComponent>(e))
+    {
+        fresh.centerOffset = b->centerLocal;
+        fresh.halfExtents  = b->extentsLocal;
+    }
+    EditComponents<OBBComponent>(ctx, "history.add_component", e, [&] { ctx.world.Add<OBBComponent>(e, fresh); });
+}
+
+static void AddCharacterControllerTo(EditorFrameContext& ctx, EntityID e)
+{
+    // Capsule around the mesh bounds, origin at the feet.
+    CharacterControllerComponent fresh;
+    if (const auto* bounds = ctx.world.Get<BoundsComponent>(e))
+    {
+        const math::Vec3 ext = bounds->extentsLocal;
+        fresh.radius = std::max(0.05f, std::max(ext.x, ext.z));
+        fresh.height = std::max(fresh.radius * 2.f, ext.y * 2.f);
+    }
+    EditComponents<CharacterControllerComponent>(ctx, "history.add_component", e,
+        [&] { ctx.world.Add<CharacterControllerComponent>(e, fresh); });
+}
+
+template<typename T>
+static void AddDefaultComponentTo(EditorFrameContext& ctx, EntityID e)
+{
+    EditComponents<T>(ctx, "history.add_component", e, [&] { ctx.world.Add<T>(e, T{}); });
+}
+
+static void AddReflectionProbeTo(EditorFrameContext& ctx, EntityID e)
+{
+    EditComponents<ReflectionProbeComponent>(ctx, "history.add_component", e, [&] {
+        ReflectionProbeComponent fresh;
+        fresh.probeId = engine::addons::probes::GenerateProbeId();
+        ctx.world.Add<ReflectionProbeComponent>(e, fresh);
+    });
+}
+
+static void AddRigidBodyTo(EditorFrameContext& ctx, EntityID e)
+{
+    // Adds a box collider from the mesh bounds when the object has none yet.
+    EditComponents<ColliderComponent, RigidBodyComponent>(ctx, "history.add_rigidbody", e, [&] {
+        uint32_t childColliders = 0u;
+        CountChildColliders(ctx.world, e, childColliders);
+        if (!HasPhysicsCollider(ctx.world, e) && childColliders == 0u)
+        {
+            const ColliderShape box = MakeFittedColliderShape(ColliderShapeType::Box,
+                                                              ctx.world.Get<BoundsComponent>(e));
+            if (auto* collider = ctx.world.Get<ColliderComponent>(e))
+            {
+                collider->shapes.push_back(box);
+            }
+            else
+            {
+                ColliderComponent fresh;
+                fresh.shapes.push_back(box);
+                ctx.world.Add<ColliderComponent>(e, std::move(fresh));
+            }
+            ctx.state.colliderEditShape = 0;
+        }
+        ctx.world.Add<RigidBodyComponent>(e, RigidBodyComponent{});
+    });
+}
+
+static void AddDefaultMaterialTo(EditorFrameContext& ctx, EntityID e)
+{
+    EditComponents<MaterialComponent>(ctx, "history.assign_material", e, [&] { AssignDefaultMaterialToEntity(ctx, e); });
+}
+
 // "Add component" popup (right click or "+" button) for one or several entities.
 static void DrawAddComponentPopup(EditorFrameContext& ctx, std::span<const EntityID> targets)
 {
@@ -4654,13 +4750,7 @@ static void DrawAddComponentPopup(EditorFrameContext& ctx, std::span<const Entit
     if (ImGui::MenuItem("Mesh"))
         AddComponentToTargets(ctx, targets, addLabel,
             [&](EntityID e) { return !ctx.world.Has<MeshComponent>(e); },
-            [&](EntityID e) {
-                EditComponents<MeshComponent, BoundsComponent>(ctx, addLabel, e, [&] {
-                    ctx.world.Add<MeshComponent>(e, MeshComponent{});
-                    if (!ctx.world.Has<BoundsComponent>(e))
-                        ctx.world.Add<BoundsComponent>(e);
-                });
-            });
+            [&](EntityID e) { AddMeshComponentTo(ctx, e); });
     if (hasMeshComponent) ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("%s", Translate(hasMeshComponent ? "mesh.exists" : "mesh.add_tip"));
@@ -4670,14 +4760,7 @@ static void DrawAddComponentPopup(EditorFrameContext& ctx, std::span<const Entit
     if (ImGui::MenuItem(TranslateLabel("component.animator", "Animator##animator_hdr").c_str()))
         AddComponentToTargets(ctx, targets, addLabel,
             [&](EntityID e) { return !ctx.world.Has<AnimationPlayerComponent>(e); },
-            [&](EntityID e) {
-                EditComponents<AnimationPlayerComponent>(ctx, addLabel, e, [&] {
-                    AnimationPlayerComponent player;
-                    player.playing = true;
-                    player.looping = true;
-                    ctx.world.Add<AnimationPlayerComponent>(e, player);
-                });
-            });
+            [&](EntityID e) { AddAnimatorTo(ctx, e); });
     if (hasAnimator) ImGui::EndDisabled();
 
     auto hasMaterialAsset = [&](EntityID e) {
@@ -4706,17 +4789,7 @@ static void DrawAddComponentPopup(EditorFrameContext& ctx, std::span<const Entit
     if (ImGui::MenuItem(TranslateLabel("physics.trigger_zone", "add_trigger_zone").c_str()))
         AddComponentToTargets(ctx, targets, addLabel,
             [&](EntityID e) { return !ctx.world.Has<OBBComponent>(e); },
-            [&](EntityID e) {
-                OBBComponent fresh;
-                fresh.isTrigger = true;
-                fresh.showInEditor = true;
-                if (const auto* b = ctx.world.Get<BoundsComponent>(e))
-                {
-                    fresh.centerOffset = b->centerLocal;
-                    fresh.halfExtents  = b->extentsLocal;
-                }
-                EditComponents<OBBComponent>(ctx, addLabel, e, [&] { ctx.world.Add<OBBComponent>(e, fresh); });
-            });
+            [&](EntityID e) { AddTriggerZoneTo(ctx, e); });
     if (hasOBB) ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("%s", Translate(hasOBB ? "physics.trigger_zone_exists" : "physics.trigger_zone_tip"));
@@ -4727,17 +4800,7 @@ static void DrawAddComponentPopup(EditorFrameContext& ctx, std::span<const Entit
     if (ImGui::MenuItem(TranslateLabel("component.character", "Spielfigur (Character Controller)").c_str()))
         AddComponentToTargets(ctx, targets, addLabel,
             [&](EntityID e) { return !ctx.world.Has<CharacterControllerComponent>(e); },
-            [&](EntityID e) {
-                CharacterControllerComponent fresh;
-                if (const auto* bounds = ctx.world.Get<BoundsComponent>(e))
-                {
-                    const math::Vec3 ext = bounds->extentsLocal;
-                    fresh.radius = std::max(0.05f, std::max(ext.x, ext.z));
-                    fresh.height = std::max(fresh.radius * 2.f, ext.y * 2.f);
-                }
-                EditComponents<CharacterControllerComponent>(ctx, addLabel, e,
-                    [&] { ctx.world.Add<CharacterControllerComponent>(e, fresh); });
-            });
+            [&](EntityID e) { AddCharacterControllerTo(ctx, e); });
     if (hasCharacter) ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip(hasCharacter ? Translate("physics.character_exists")
@@ -4750,20 +4813,14 @@ static void DrawAddComponentPopup(EditorFrameContext& ctx, std::span<const Entit
     if (ImGui::MenuItem(TranslateLabel("component.audio_source", "Audio-Quelle").c_str()))
         AddComponentToTargets(ctx, targets, addLabel,
             [&](EntityID e) { return !ctx.world.Has<AudioSourceComponent>(e); },
-            [&](EntityID e) {
-                EditComponents<AudioSourceComponent>(ctx, addLabel, e,
-                    [&] { ctx.world.Add<AudioSourceComponent>(e, AudioSourceComponent{}); });
-            });
+            [&](EntityID e) { AddDefaultComponentTo<AudioSourceComponent>(ctx, e); });
     if (hasAudioSource) ImGui::EndDisabled();
     const bool hasAudioListener = AllTargetsHave<AudioListenerComponent>(ctx, targets);
     if (hasAudioListener) ImGui::BeginDisabled();
     if (ImGui::MenuItem(TranslateLabel("component.audio_listener", "Audio-Listener").c_str()))
         AddComponentToTargets(ctx, targets, addLabel,
             [&](EntityID e) { return !ctx.world.Has<AudioListenerComponent>(e); },
-            [&](EntityID e) {
-                EditComponents<AudioListenerComponent>(ctx, addLabel, e,
-                    [&] { ctx.world.Add<AudioListenerComponent>(e, AudioListenerComponent{}); });
-            });
+            [&](EntityID e) { AddDefaultComponentTo<AudioListenerComponent>(ctx, e); });
     if (hasAudioListener) ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip(Translate("audio.listener_tip"));
@@ -4775,10 +4832,7 @@ static void DrawAddComponentPopup(EditorFrameContext& ctx, std::span<const Entit
     if (ImGui::MenuItem(TranslateLabel("component.particles", "Partikel-Emitter").c_str()))
         AddComponentToTargets(ctx, targets, addLabel,
             [&](EntityID e) { return !ctx.world.Has<ParticleEmitterComponent>(e); },
-            [&](EntityID e) {
-                EditComponents<ParticleEmitterComponent>(ctx, addLabel, e,
-                    [&] { ctx.world.Add<ParticleEmitterComponent>(e, ParticleEmitterComponent{}); });
-            });
+            [&](EntityID e) { AddDefaultComponentTo<ParticleEmitterComponent>(ctx, e); });
     if (hasEmitter) ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip(hasEmitter ? Translate("particles.exists")
@@ -4788,13 +4842,7 @@ static void DrawAddComponentPopup(EditorFrameContext& ctx, std::span<const Entit
     if (ImGui::MenuItem(TranslateLabel("component.reflection_probe", "Reflection Probe").c_str()))
         AddComponentToTargets(ctx, targets, addLabel,
             [&](EntityID e) { return !ctx.world.Has<ReflectionProbeComponent>(e); },
-            [&](EntityID e) {
-                EditComponents<ReflectionProbeComponent>(ctx, addLabel, e, [&] {
-                    ReflectionProbeComponent fresh;
-                    fresh.probeId = engine::addons::probes::GenerateProbeId();
-                    ctx.world.Add<ReflectionProbeComponent>(e, fresh);
-                });
-            });
+            [&](EntityID e) { AddReflectionProbeTo(ctx, e); });
     if (hasProbe) ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("%s", Translate("probe.help"));
@@ -4803,10 +4851,7 @@ static void DrawAddComponentPopup(EditorFrameContext& ctx, std::span<const Entit
     if (ImGui::MenuItem(TranslateLabel("component.post_process", "Post Process").c_str()))
         AddComponentToTargets(ctx, targets, addLabel,
             [&](EntityID e) { return !ctx.world.Has<PostProcessVolumeComponent>(e); },
-            [&](EntityID e) {
-                EditComponents<PostProcessVolumeComponent>(ctx, addLabel, e,
-                    [&] { ctx.world.Add<PostProcessVolumeComponent>(e, PostProcessVolumeComponent{}); });
-            });
+            [&](EntityID e) { AddDefaultComponentTo<PostProcessVolumeComponent>(ctx, e); });
     if (hasVolume) ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("%s", Translate("ppv.help"));
@@ -4818,29 +4863,7 @@ static void DrawAddComponentPopup(EditorFrameContext& ctx, std::span<const Entit
     if (ImGui::MenuItem(TranslateLabel("component.rigidbody", "Rigidbody").c_str()))
         AddComponentToTargets(ctx, targets, "history.add_rigidbody",
             [&](EntityID e) { return !ctx.world.Has<RigidBodyComponent>(e); },
-            [&](EntityID e) {
-                EditComponents<ColliderComponent, RigidBodyComponent>(ctx, "history.add_rigidbody", e, [&] {
-                    uint32_t childColliders = 0u;
-                    CountChildColliders(ctx.world, e, childColliders);
-                    if (!HasPhysicsCollider(ctx.world, e) && childColliders == 0u)
-                    {
-                        const ColliderShape box = MakeFittedColliderShape(ColliderShapeType::Box,
-                                                                          ctx.world.Get<BoundsComponent>(e));
-                        if (auto* collider = ctx.world.Get<ColliderComponent>(e))
-                        {
-                            collider->shapes.push_back(box);
-                        }
-                        else
-                        {
-                            ColliderComponent fresh;
-                            fresh.shapes.push_back(box);
-                            ctx.world.Add<ColliderComponent>(e, std::move(fresh));
-                        }
-                        ctx.state.colliderEditShape = 0;
-                    }
-                    ctx.world.Add<RigidBodyComponent>(e, RigidBodyComponent{});
-                });
-            });
+            [&](EntityID e) { AddRigidBodyTo(ctx, e); });
     if (hasRigidBody) ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
     {
@@ -4855,10 +4878,7 @@ static void DrawAddComponentPopup(EditorFrameContext& ctx, std::span<const Entit
     if (ImGui::MenuItem("Material"))
         AddComponentToTargets(ctx, targets, "history.assign_material",
             [&](EntityID e) { return !hasMaterialAsset(e); },
-            [&](EntityID e) {
-                EditComponents<MaterialComponent>(ctx, "history.assign_material", e,
-                                                 [&] { AssignDefaultMaterialToEntity(ctx, e); });
-            });
+            [&](EntityID e) { AddDefaultMaterialTo(ctx, e); });
     if (hasMaterial) ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && hasMaterial)
         ImGui::SetTooltip(Translate("material.assigned_tip"));
@@ -5624,6 +5644,110 @@ void DrawInspector(EditorFrameContext& ctx)
 }
 
 } // namespace detail
+
+namespace {
+
+struct AddableComponent
+{
+    const char* name;
+    uint32_t (*typeId)();
+    void (*add)(EditorFrameContext&, EntityID);
+};
+
+template<typename T> uint32_t TypeIdOf() { return ComponentTypeID<T>::Get(); }
+
+const AddableComponent kAddableComponents[] = {
+    {"MeshComponent",                TypeIdOf<MeshComponent>,                detail::AddMeshComponentTo},
+    {"AnimationPlayerComponent",     TypeIdOf<AnimationPlayerComponent>,     detail::AddAnimatorTo},
+    {"RigidBodyComponent",           TypeIdOf<RigidBodyComponent>,           detail::AddRigidBodyTo},
+    {"OBBComponent",                 TypeIdOf<OBBComponent>,                 detail::AddTriggerZoneTo},
+    {"CharacterControllerComponent", TypeIdOf<CharacterControllerComponent>, detail::AddCharacterControllerTo},
+    {"AudioSourceComponent",         TypeIdOf<AudioSourceComponent>,         detail::AddDefaultComponentTo<AudioSourceComponent>},
+    {"AudioListenerComponent",       TypeIdOf<AudioListenerComponent>,       detail::AddDefaultComponentTo<AudioListenerComponent>},
+    {"ParticleEmitterComponent",     TypeIdOf<ParticleEmitterComponent>,     detail::AddDefaultComponentTo<ParticleEmitterComponent>},
+    {"ReflectionProbeComponent",     TypeIdOf<ReflectionProbeComponent>,     detail::AddReflectionProbeTo},
+    {"PostProcessVolumeComponent",   TypeIdOf<PostProcessVolumeComponent>,   detail::AddDefaultComponentTo<PostProcessVolumeComponent>},
+    {"MaterialComponent",            TypeIdOf<MaterialComponent>,            detail::AddDefaultMaterialTo},
+};
+
+} // namespace
+
+std::vector<std::string> AddableEditorComponents()
+{
+    std::vector<std::string> names{"ColliderComponent"};
+    for (const auto& entry : kAddableComponents)
+        names.emplace_back(entry.name);
+    return names;
+}
+
+bool AddEditorComponent(EditorFrameContext& ctx, EntityID entity, std::string_view name,
+                        std::string_view colliderShape, std::string& outError)
+{
+    if (!ctx.world.IsAlive(entity))
+    {
+        outError = "entity not found";
+        return false;
+    }
+    if (name == "ColliderComponent")
+    {
+        // A further shape is always possible, like the menu's Collider entries.
+        ColliderShapeType type = ColliderShapeType::Box;
+        if (colliderShape == "sphere") type = ColliderShapeType::Sphere;
+        else if (colliderShape == "capsule") type = ColliderShapeType::Capsule;
+        else if (!colliderShape.empty() && colliderShape != "box")
+        {
+            outError = "colliderShape must be box, sphere or capsule";
+            return false;
+        }
+        AddColliderShape(ctx, entity, type);
+        return true;
+    }
+    for (const auto& entry : kAddableComponents)
+    {
+        if (name != entry.name)
+            continue;
+        if (!ctx.world.GetComponentMetaRegistry().Get(entry.typeId()))
+        {
+            outError = std::string(name) + " is not available in this editor build";
+            return false;
+        }
+        if (ctx.world.Get(entity, entry.typeId()) != nullptr)
+        {
+            outError = "the entity already has " + std::string(name);
+            return false;
+        }
+        entry.add(ctx, entity);
+        if (ctx.world.Get(entity, entry.typeId()) == nullptr)
+        {
+            outError = "the editor could not add " + std::string(name);
+            return false;
+        }
+        return true;
+    }
+    outError = "not an addable component: " + std::string(name);
+    return false;
+}
+
+bool RemoveEditorComponent(EditorFrameContext& ctx, EntityID entity, std::string_view name, std::string& outError)
+{
+    std::vector<std::string> removable = AddableEditorComponents();
+    for (const char* extra : {"LightComponent", "CameraComponent", "ScriptList"})
+        removable.emplace_back(extra);
+    if (std::find(removable.begin(), removable.end(), name) == removable.end())
+    {
+        outError = "this component cannot be removed this way: " + std::string(name);
+        return false;
+    }
+    const uint32_t typeId = FindComponentTypeId(ctx.world, name);
+    if (typeId == UINT32_MAX || !ctx.world.IsAlive(entity) || ctx.world.Get(entity, typeId) == nullptr)
+    {
+        outError = "the entity has no " + std::string(name);
+        return false;
+    }
+    const EditorComponentTarget targets[] = {{entity, typeId}};
+    EditComponents(ctx, "history.remove_component", targets, [&] { ctx.world.Remove(entity, typeId); });
+    return ctx.world.Get(entity, typeId) == nullptr;
+}
 
 } // namespace engine::renderer::addons::editor
 

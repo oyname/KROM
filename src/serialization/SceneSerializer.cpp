@@ -677,6 +677,13 @@ bool SceneDeserializer::DeserializeComponent(EntityID entity, const JsonValue& c
     const auto handler = m_handlers.find(type->AsString());
     if (handler == m_handlers.end())
         return false;
+    // Applying one whole component (editor undo/redo, inspector rewrites) sets
+    // its state. The collider handler appends shapes so a scene file's legacy
+    // sphere/capsule components merge into one collider; here that would
+    // duplicate every shape, so start from an empty collider.
+    if (type->AsString() == "ColliderComponent")
+        if (auto* collider = m_world.Get<ColliderComponent>(entity))
+            collider->shapes.clear();
     handler->second(component, m_world, entity, remap);
     return true;
 }

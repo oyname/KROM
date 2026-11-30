@@ -46,6 +46,9 @@ only the first one gets the port; the second logs a warning.
 | `entity_set` | Phase 3: changes fields of one component (`component`, `fields` as `entity_get` shows them), merged like an inspector edit; reports fields that were not taken |
 | `entity_delete` | Phase 3: deletes an entity with its children |
 | `select` | Selects entities (`ids`); works without the scene switch |
+| `component_add` | Phase 3: adds a component like the inspector's Add Component menu (fitted defaults; a rigidbody brings a box collider; `ColliderComponent` adds a shape, `colliderShape` box/sphere/capsule) |
+| `component_remove` | Phase 3: removes an addable component, a light, camera or the script list |
+| `material_assign` | Phase 3: gives entities a `.mat` like a material drop (replaces their materials) |
 | `script_api` | Read only: `ComponentScript.hpp` and `IScriptContext.hpp`, the C++ script API |
 | `script_create` | Phase 3: new script (`className`, optional `folder` under `Assets/Scripts`) from the editor's template, like Create > Script |
 | `script_attach` | Phase 3: attaches a script class to an entity, one undo step, also before it is built |
@@ -127,6 +130,15 @@ the project folder:
   (`ApplyComponentRewrites`, shared with `RewriteEditorComponents`). The answer
   lists fields the component does not have or did not take.
 - The scene becomes "modified" like after any edit; saving stays with the user.
+- `component_add` uses `AddEditorComponent`, the same functions the inspector's
+  Add Component menu calls (`EditorUIInspector.cpp`), so both create the same
+  defaults.
+- The AI Assistant window opens an undo transaction when a message is sent and
+  commits it when the answer ends (or on Stop, New Chat, Play). Everything
+  Claude changes for one message is therefore one undo step. While the answer
+  runs, Ctrl+Z waits; changes the user makes meanwhile join that step. MCP
+  clients outside the window (Claude Code in a terminal) still get one step
+  per tool call.
 
 ## Scripts
 

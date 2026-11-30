@@ -9,6 +9,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace engine::addons::prefab { struct PrefabAsset; }
@@ -89,6 +90,17 @@ size_t RewriteEditorComponents(EditorFrameContext& ctx, const char* label,
 bool SetEditorComponentFields(EditorFrameContext& ctx, EntityID entity, uint32_t typeId,
                               const serialization::JsonValue& fields, std::string& outError,
                               std::vector<std::string>& outIgnored);
+// Components that AddEditorComponent can add, by type name.
+[[nodiscard]] std::vector<std::string> AddableEditorComponents();
+// Adds a component the way the inspector's "Add component" menu does (defaults
+// fitted to the mesh bounds; RigidBodyComponent also adds a box collider when
+// there is none), one undo step. ColliderComponent adds one more shape
+// (colliderShape box, sphere or capsule) and also works when colliders exist.
+bool AddEditorComponent(EditorFrameContext& ctx, EntityID entity, std::string_view name,
+                        std::string_view colliderShape, std::string& outError);
+// Removes one of the addable components, a light, camera or the script list;
+// one undo step. Core components (transform, name, hierarchy) stay.
+bool RemoveEditorComponent(EditorFrameContext& ctx, EntityID entity, std::string_view name, std::string& outError);
 // Component type id from its registered name ("LightComponent"); UINT32_MAX if unknown.
 [[nodiscard]] uint32_t FindComponentTypeId(const ecs::World& world, std::string_view name);
 
