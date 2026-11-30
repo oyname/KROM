@@ -286,13 +286,9 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             ctx.world.ForEachAlive([&](EntityID id) {
                 if (!renderer::addons::editor::IsEditorRuntimeEntity(ctx, id)) ++entities;
             });
-#if defined(KROM_APP_BACKEND_DX11)
-            const char* backend = "dx11";
-#elif defined(KROM_APP_BACKEND_VULKAN)
-            const char* backend = "vulkan";
-#else
-            const char* backend = "unknown";
-#endif
+            // The editor picks the backend at runtime (project setting); ask the device.
+            const auto* device = m_renderLoop.GetRenderSystem().GetDevice();
+            const std::string backend = device ? LowerAscii(device->GetBackendName()) : std::string("none");
 #ifdef NDEBUG
             const char* build = "release";
 #else
