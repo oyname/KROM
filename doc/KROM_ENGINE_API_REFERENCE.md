@@ -5,11 +5,11 @@ This reference describes how to use the KROM ENGINE API.
 The focus is on the direct engine path:
 - engine initialization and the frame loop
 - platform window and input
-- backend selection (DX11 / DX12 / Vulkan)
+- backend selection (DX11 / Vulkan)
 - render features / AddOns
 - ECS usage
 - mesh and material setup
-- gameplay: scripts (§15), physics (§16), scenes and prefabs (§17)
+- gameplay: scripts (§15), physics (§16), scenes and prefabs (§17), audio (§18)
 
 For architecture and high-level usage flow, see the API Overview.
 
@@ -17,11 +17,14 @@ For architecture and high-level usage flow, see the API Overview.
 > the types live in `engine::platform` (window/input), `engine::renderer`
 > (`PlatformRenderLoop`, `RenderSystem`, `MaterialSystem`, `RenderView`,
 > `DeviceFactory`), `engine::ecs` (`World`, `ComponentMetaRegistry`), `engine`
-> (core components, `Scene`), and the AddOns under `engine::addons::*` /
-> `engine::renderer::addons::*`.
+> (core components, `Scene`), `engine::math` (`Vec3`, `Mat4`, ...), and the AddOns under
+> `engine::addons::*` / `engine::renderer::addons::*`. AddOn component types and their
+> `Register…Components` functions live directly in `engine`; only feature factories
+> and AddOn helpers sit in the AddOn namespaces.
 >
-> All signatures below are taken from the current headers. Where a subsystem is only
-> summarized (asset loading), that is called out explicitly rather than invented.
+> All signatures below are taken from the current headers; listings are shortened to the
+> members you normally use. Where a subsystem is only summarized (asset loading), that is
+> called out explicitly rather than invented.
 
 ---
 
@@ -29,7 +32,8 @@ For architecture and high-level usage flow, see the API Overview.
 
 KROM does not expose a single Win32 window class. Windowing goes through a
 platform-neutral abstraction (`IPlatform` creates an `IWindow`); concrete platforms
-are Win32, GLFW/Linux, and a headless platform for tests.
+are Win32 (`platform::win32::Win32Platform`), GLFW (`platform::GLFWPlatform`), and a
+headless platform for tests (`NullPlatform`).
 
 ### `platform::WindowDesc`
 
@@ -42,12 +46,13 @@ struct WindowDesc
     uint32_t    height            = 720u;
     bool        visible           = true;
     bool        resizable         = true;
+    bool        decorated         = true;   // false: no OS frame/title bar (app draws its own)
     WindowMode  windowMode        = WindowMode::Windowed;
     uint32_t    framebufferWidth  = 1280u;
     uint32_t    framebufferHeight = 720u;
     std::string title             = "KROM Engine";
-
-    bool vsync = true;
+    MonitorRect monitor{};                  // invalid (default): the platform decides
+    bool        vsync             = true;
 };
 
 enum class WindowMode { Windowed, Maximized, BorderlessWindowed, Fullscreen };
@@ -55,7 +60,7 @@ enum class WindowMode { Windowed, Maximized, BorderlessWindowed, Fullscreen };
 
 ### `platform::IWindow`
 
-Platform-neutral window interface.
+Platform-neutral window interface (shortened).
 
 ```cpp
 class IWindow
@@ -71,12 +76,23 @@ public:
     virtual void        Resize(uint32_t width, uint32_t height) = 0;
     virtual void        SetTitle(const char* title);
 
-    virtual void*       GetNativeHandle() const = 0; // HWND / GLFWwindow*
+    // Window state (defaults are no-ops on platforms without support):
+    virtual void SetResizable(bool resizable);
+    virtual void Maximize();
+    virtual void Minimize();
+    virtual void Restore();
+    virtual bool IsWindowMaximized() const;
+    virtual void SetDecorated(bool decorated);
+    virtual bool IsDecorated() const;
+    virtual void SetCaptionArea(int32_t x, int32_t y, int32_t width, int32_t height); // drag region for undecorated windows
+
+    virtual NativeWindowHandle GetNativeWindowHandle() const = 0; // typed: Win32 HWND / GLFW window
     virtual uint32_t    GetWidth() const = 0;
     virtual uint32_t    GetHeight() const = 0;
     virtual uint32_t    GetFramebufferWidth() const;
     virtual uint32_t    GetFramebufferHeight() const;
     virtual float       GetDPIScale() const;
+    virtual double      GetRefreshRateHz() const;   // 0 if unknown
     virtual const char* GetBackendName() const = 0;
     virtual std::vector<std::filesystem::path> ConsumeDroppedFiles();
 };
@@ -102,12 +118,13 @@ public:
     virtual IWindow*         CreateWindow(const WindowDesc& desc) = 0;
     virtual IInput*          GetInput() = 0;
     virtual IThreadFactory*  GetThreadFactory() = 0;
-    virtual void             GetPrimaryMonitorSize(uint32_t& w, uint32_t& h) const;
+    virtual void             GetPrimaryMonitorSize(uint32_t& w, uint32_t& h) const; // 0/0 if unknown
+    virtual bool             GetStartupMonitor(MonitorRect& out) const;            // monitor under the cursor
 };
 ```
 
-You pass an `IPlatform&` into `PlatformRenderLoop::Initialize`; the loop creates the
-window through it.
+You call `Initialize()` yourself, then pass the `IPlatform&` into
+`PlatformRenderLoop::Initialize`; the loop creates the window through it.
 
 ---
 
@@ -116,7 +133,7 @@ window through it.
 KROM input is **instance-based** (no global/static input state). You obtain the active
 `IInput` from the platform, or via `loop.GetInput()`.
 
-### `platform::Key` / `platform::MouseButton`
+### `platform::Key` / `platform::MouseButton` / `platform::GamepadButton`
 
 ```cpp
 enum class Key : uint16_t {
@@ -132,6 +149,11 @@ enum class Key : uint16_t {
 };
 
 enum class MouseButton : uint8_t { Left, Right, Middle, X1, X2, Count };
+
+enum class GamepadButton : uint8_t {
+    None, South, East, West, North, LeftBumper, RightBumper, Back, Start,
+    LeftStick, RightStick, DpadUp, DpadRight, DpadDown, DpadLeft, Count
+};
 ```
 
 ### `platform::IInput`
@@ -162,9 +184,16 @@ public:
     virtual int32_t MouseDeltaX() const = 0;
     virtual int32_t MouseDeltaY() const = 0;
     virtual float   MouseScrollDelta() const = 0;
+    virtual MousePosition GetMousePosition() const;
     virtual void    SetCursorMode(bool captured, bool hidden);
+
+    // Event queue and gamepad (default: nothing):
+    virtual bool PollEvent(InputEvent& outEvent);
+    virtual bool GamepadDown(GamepadButton) const;
 };
 ```
+
+`IsKeyPressed` / `IsMouseButtonPressed` are aliases for `KeyDown` / `MouseButtonDown`.
 
 ### Example
 
@@ -175,14 +204,13 @@ if (input->KeyDown(platform::Key::Left))   { /* continuous movement */ }
 if (input->KeyHit(platform::Key::Space))   { /* one-shot action     */ }
 ```
 
-> `BeginFrame()` is invoked by the platform/loop each frame; you normally only query.
+> `BeginFrame()` is invoked by the platform layer each frame; you normally only query.
 
 ---
 
 ## 3. Backend Selection
 
-KROM has no per-app DX11 adapter-enumeration API. Backends are registered as factories
-and selected by an enum at initialization time.
+Backends are registered as factories and selected by an enum at initialization time.
 
 ```cpp
 // engine::renderer::DeviceFactory
@@ -190,10 +218,25 @@ enum class BackendType { Null, DirectX11, DirectX12, Vulkan };
 ```
 
 - `Null` — headless/no-op device (tests, CI).
-- `DirectX11`, `DirectX12`, `Vulkan` — modern HLSL path backends.
+- `DirectX11`, `Vulkan` — the two shipped rendering backends (HLSL shaders for both).
+- `DirectX12` — reserved in the enum; no backend is registered for it.
 
-You pass the chosen `BackendType` into `PlatformRenderLoop::Initialize`. Adapter/device
-details are described by `IDevice::DeviceDesc` (optional debug layer, app name, etc.).
+You pass the chosen `BackendType` into `PlatformRenderLoop::Initialize`. Device details
+are described by `IDevice::DeviceDesc`:
+
+```cpp
+struct DeviceDesc
+{
+    bool        enableDebugLayer    = false;
+    bool        enableGpuValidation = false;
+    uint32_t    adapterIndex        = 0u;   // which adapter to use
+    std::string appName;
+};
+```
+
+Available adapters for a backend can be listed without creating a device via the
+`DeviceFactory` registry (`EnumerateAdapters(backend)` → `std::vector<AdapterInfo>`);
+the index then goes into `DeviceDesc::adapterIndex`.
 
 ---
 
@@ -229,23 +272,27 @@ public:
 
     void SetPreRenderCallback(std::function<void(float dt)> cb); // animation/physics/AI
 
-    bool             ShouldExit() const noexcept;
+    bool               ShouldExit() const noexcept;
     platform::IWindow* GetWindow() const noexcept;
     platform::IInput*  GetInput()  const noexcept;
-    RenderSystem&    GetRenderSystem() noexcept;
+    RenderSystem&      GetRenderSystem() noexcept;
 };
 ```
 
 ### Functions
 
 - `Initialize(...)` — creates window + device + swapchain and brings the renderer up.
-  Register your render features **before** calling this (see §5).
+  The platform must already be initialized. Register your render features **before**
+  calling this (see §5).
 - `Tick(world, materials, view, timing)` — pumps events and renders one frame from the
-  current ECS state. Returns `false` when the window has been closed.
+  current ECS state. Returns `false` when the window has been closed (nothing is
+  rendered in that call), when the frame could not be rendered, or when
+  platform/window/input are missing. Use `ShouldExit()` to tell "window closed" apart
+  from a failed frame.
 - `SetPreRenderCallback(cb)` — runs once per frame after event pumping and before
   rendering; this is where game-side systems (animation, physics, AI) advance.
 - `GetRenderSystem()` — access point for feature registration and stats.
-- `Shutdown()` — clean teardown (safe at end of run).
+- `Shutdown()` — clean teardown (safe at end of run). It does not shut down the platform.
 
 ---
 
@@ -258,8 +305,24 @@ describe. Register them on the loop's `RenderSystem` before `Initialize`.
 auto& rs = loop.GetRenderSystem();
 rs.RegisterFeature(addons::mesh_renderer::CreateMeshRendererFeature());
 rs.RegisterFeature(addons::lighting::CreateLightingFeature());
-rs.RegisterFeature(renderer::addons::forward::CreateForwardFeature());   // or Forward+
+rs.RegisterFeature(renderer::addons::forward::CreateForwardFeature());   // or Forward+ via config
 ```
+
+`RegisterFeature` returns `bool` (`false` for a null feature or after `Initialize`).
+
+Forward+ and bloom are options of the forward feature:
+
+```cpp
+renderer::addons::forward::ForwardFeatureConfig cfg{};
+cfg.mode        = renderer::addons::forward::ForwardRendererMode::ForwardPlus;
+cfg.enableBloom = true;     // default false
+rs.RegisterFeature(renderer::addons::forward::CreateForwardFeature(cfg));
+```
+
+`ForwardFeatureConfig` also carries the clear color, `enableEnvironmentBackground`,
+the bloom parameters, and shared settings objects (`tonemapSettings`,
+`autoExposureStatus`, `msaaSettings`, `postAASettings`, `shadingSettings`) that the
+owner can change at runtime.
 
 Verified feature factories and their namespaces:
 
@@ -268,21 +331,34 @@ Verified feature factories and their namespaces:
 | `CreateMeshRendererFeature()` | `engine::addons::mesh_renderer` | mesh extraction/draw |
 | `CreateLightingFeature()` | `engine::addons::lighting` | light extraction |
 | `CreateForwardFeature(config = {})` | `engine::renderer::addons::forward` | forward render pipeline (Forward+ via config) |
-| `CreateShadowFeature()` | `engine::addons::shadow` | shadow maps / CSM |
+| `CreateShadowFeature(config = {})` | `engine::addons::shadow` | cached shadow maps / CSM (`ShadowFeatureConfig`: `maxShadowLights`, `maxShadowViews`, `maxShadowAtlasResolution`, `quality`) |
 | `CreateGtaoFeature(outResources = nullptr)` | `engine::renderer::addons::gtao` | GTAO ambient occlusion |
-| `CreateOutlineFeature(getSelected, shouldOutline)` | `engine::renderer::addons::outline` | screen-space selection outline (HLSL only) |
+| `CreateContactShadowFeature(outResources = nullptr)` | `engine::renderer::addons::contact_shadow` | screen-space contact shadows for one directional light |
+| `CreateSsrFeature(outResources = nullptr)` | `engine::renderer::addons::ssr` | screen-space reflections |
+| `CreateProbeFeature(outRuntime = nullptr)` | `engine::addons::probes` | local reflection probes |
+| `CreateSurfaceCacheFeature(outResources)` | `engine::renderer::addons::surface_cache` | global illumination (surface cache) |
+| `CreateOutlineFeature(getSelected, shouldOutlineEntity)` | `engine::renderer::addons::outline` | screen-space selection outline |
+| `CreateEditorFeature(callbacks)` | `engine::renderer::addons::editor` | ImGui editor integration |
 
 Registration order matters only in that all features must be registered **before**
-`Initialize`. The editor is a render feature as well. Other AddOns are plain libraries
-used directly, not registered as features: camera-view building, debug draw, particles,
-the material AddOns, and the gameplay systems — animation, scripts (§15), physics (§16)
-and prefabs (§17), which the runtime calls once per frame. After a frame, read back
-stats via `loop.GetRenderSystem().GetStats()`.
+`Initialize`; `RegisterFeature` after `Initialize` is rejected with an error. After a
+frame, read back stats via `loop.GetRenderSystem().GetStats()`.
+
+The remaining shipped AddOns are **not** render features. They contribute component
+metas (`RegisterAnimationComponents`, `RegisterParticleComponents`,
+`RegisterPrefabInstanceComponent`, `RegisterPhysicsComponents`,
+`RegisterAudioComponents`, `RegisterProbeComponents`, `RegisterPostProcessComponents`,
+…) and/or helper functions and services — e.g. the camera AddOn provides
+`addons::camera::BuildPrimaryRenderView(...)` / `BuildRenderViewFromCamera(...)`
+instead of a feature.
 
 > Bloom and tonemapping are **not** separate user features — they are stages of the
-> standard forward frame, toggled per view through `RenderView::enableBloom` and driven
-> by the tonemap material (see §12). GTAO ambient occlusion is gated by
-> `RenderView::enableAmbientOcclusion`; shadows by `RenderView::enableShadows`.
+> standard forward frame. Bloom requires **both** `ForwardFeatureConfig::enableBloom = true`
+> (default `false`) and `RenderView::enableBloom` (default `true`) for that view.
+> Tonemapping uses the default tonemap material (see §12). The per-view toggles only
+> switch features that are registered: `RenderView::enableAmbientOcclusion` needs the
+> GTAO feature, `enableShadows` the shadow feature, `enableScreenSpaceReflections` the
+> SSR feature, and `enableSelectionOutline` the outline feature.
 
 ---
 
@@ -295,10 +371,10 @@ Declares which component types exist and how they are reflected. The `World` is 
 
 ```cpp
 ecs::ComponentMetaRegistry registry;
-RegisterCoreComponents(registry);                          // engine
-addons::mesh_renderer::RegisterMeshRendererComponents(registry);
-addons::camera::RegisterCameraComponents(registry);        // engine
-addons::lighting::RegisterLightingComponents(registry);    // engine
+RegisterCoreComponents(registry);           // all in namespace engine
+RegisterMeshRendererComponents(registry);
+RegisterCameraComponents(registry);
+RegisterLightingComponents(registry);
 ```
 
 ### `ecs::World`
@@ -307,7 +383,7 @@ addons::lighting::RegisterLightingComponents(registry);    // engine
 class World
 {
 public:
-    explicit World(ComponentMetaRegistry& registry);   // no default ctor
+    explicit World(ComponentMetaRegistry& registry);   // no default ctor, not copyable
 
     EntityID CreateEntity();
     void     DestroyEntity(EntityID id);
@@ -315,12 +391,15 @@ public:
     size_t   EntityCount() const noexcept;
 
     template<typename T, typename... Args> T& Add(EntityID id, Args&&...);
-    template<typename T> void   Remove(EntityID id);
-    template<typename T> T*      Get(EntityID id) noexcept;
+    template<typename T> void    Remove(EntityID id);
+    template<typename T> void    SetComponent(EntityID id, T component);
+    template<typename T> T*      Get(EntityID id) noexcept;          // const overload too
     template<typename T> bool    Has(EntityID id) const noexcept;
 
-    template<typename... Ts, typename Func> void View(Func&& func);   // iterate matches
+    template<typename... Ts, typename Func> void View(Func&& func);   // iterate matches (const overload too)
     template<typename Func> void ForEachAlive(Func&& func) const;
+
+    void SetEntityDestroyedCallback(std::function<void(EntityID)> callback);
 };
 ```
 
@@ -362,7 +441,7 @@ struct TransformComponent
     Vec3 localScale{1,1,1};
     bool inheritParentScale = true;
     bool dirty = true;
-    uint32_t localVersion, worldVersion, parentWorldVersion;
+    uint32_t localVersion = 1u, worldVersion = 0u, parentWorldVersion = 0u;
 
     void SetEulerDeg(float pitch, float yaw, float roll) noexcept;
     void RotateLocalEulerDeg(float pitch, float yaw, float roll) noexcept;
@@ -399,8 +478,9 @@ struct BoundsComponent
 ```
 
 Other core components: `ParentComponent`, `ChildrenComponent`, `NameComponent`,
-`GuidComponent`, `OBBComponent`, `ColliderComponent` (see section 16), `ActiveComponent`,
-`TagComponent`.
+`GuidComponent`, `OBBComponent`, `ColliderComponent` (list of collider shapes, see §16),
+`ActiveComponent`, `VisibilityComponent`, `TagComponent`, `FolderComponent` (hierarchy
+folder without transform).
 
 ---
 
@@ -417,6 +497,9 @@ struct MeshComponent
     bool        receiveShadows = true;
     uint32_t    layerMask      = renderer::LAYER_DEFAULT;
     std::string meshAssetPath;   // "model.glb#mesh/<i>" or "mesh.kmesh"
+
+    MeshComponent() = default;
+    explicit MeshComponent(MeshHandle m);
 };
 ```
 
@@ -427,15 +510,24 @@ Supports an entity-wide material plus per-submesh slot overrides.
 ```cpp
 struct MaterialComponent
 {
-    struct SlotOverride { uint32_t submeshIndex; MaterialHandle material; std::string materialAssetPath; };
+    struct SlotOverride
+    {
+        uint32_t       submeshIndex = 0u;
+        MaterialHandle material;
+        std::string    materialAssetPath;
+        std::string    materialOverrideSource;
+    };
 
     MaterialHandle material;            // entity-wide
     uint32_t       submeshIndex = 0u;
     std::string    materialAssetPath;
+    std::string    materialOverrideSource;   // persistent, entity-local material parameters
     std::string    baseColorTexturePath;
     std::vector<SlotOverride> slotOverrides;
 
-    const SlotOverride* FindSlotOverride(uint32_t index) const noexcept;
+    MaterialComponent() = default;
+    explicit MaterialComponent(MaterialHandle m);
+    const SlotOverride* FindSlotOverride(uint32_t index) const noexcept;   // non-const overload too
 };
 ```
 
@@ -447,6 +539,7 @@ struct CameraComponent
     ProjectionType projection   = ProjectionType::Perspective; // or Orthographic
     float fovYDeg   = 60.f, nearPlane = 0.1f, farPlane = 1000.f;
     float orthoSize = 10.f, aspectRatio = 16.f/9.f;
+    uint32_t renderLayer = 0u;
     uint32_t cullingMask = /* all except editor-gizmo layers */;
     bool isMainCamera = false;
     BackgroundMode backgroundMode = BackgroundMode::ClearColor;
@@ -493,14 +586,23 @@ struct RenderView
     float ambientIntensity = 1.f;
     float nearPlane = 0.1f, farPlane = 1000.f;
     uint32_t debugFlags = 0u;
-    uint32_t visibilityLayerMask = LAYER_ALL;
-    uint32_t lightLayerMask      = LAYER_ALL & ~LAYER_EDITOR_PREVIEW_MASK;
-    uint32_t lightLayerExcludeMask = LAYER_NONE; // lights sharing a bit with it are rejected
+    uint32_t visibilityLayerMask   = LAYER_ALL;
+    uint32_t lightLayerMask        = LAYER_ALL & ~LAYER_EDITOR_PREVIEW_MASK;
+    uint32_t lightLayerExcludeMask = LAYER_NONE;
     BackgroundMode backgroundMode = BackgroundMode::ClearColor;
     bool enableBloom = true;
     bool enableShadows = true;
     bool enableAmbientOcclusion = true;
+    bool enableDepthPrepass = false;        // main views opt in; runs only if an AddOn needs it
     std::array<float,4> clearColor{0.3f,0.3f,0.3f,1.f};
+
+    // Optional (editor viewport): render the scene into this target at its own size.
+    RenderTargetHandle sceneOutputRT;
+    TextureHandle      sceneOutputTex;
+    uint32_t sceneOutputWidth = 0u, sceneOutputHeight = 0u;
+
+    bool enableSelectionOutline = true;
+    bool enableScreenSpaceReflections = true;
 };
 ```
 
@@ -532,6 +634,10 @@ struct MeshAsset : AssetBase
     std::vector<SubMeshData>    submeshes;
     std::vector<MaterialHandle> materialHandles; // index == SubMeshData::materialIndex
     GpuUploadStatus gpuStatus{};
+    uint64_t geometryRevision = 0u;
+    bool generateMissingNormals = true;
+
+    bool HasSkinning() const noexcept;
     void ComputeBounds(Vec3& outMin, Vec3& outMax) const;
 };
 ```
@@ -552,19 +658,23 @@ class AssetPipeline
 public:
     AssetPipeline(AssetRegistry& registry,
                   renderer::IDevice* device = nullptr,
-                  platform::IFilesystem* fs = nullptr);
+                  platform::IFilesystem* fs = nullptr);   // nullptr: StdFilesystem
 
+    void SetJobSystem(jobs::JobSystem* jobSystem) noexcept;  // optional worker pool for shader caches
     void SetAssetRoot(const std::filesystem::path& root);
 
     // Importers are format-agnostic; ImportBundle() picks by extension.
     void RegisterMeshImporter(std::unique_ptr<IAssetImporter> importer);
-    ImportedAssetBundle ImportBundle(const std::string& path);   // .glb/.fbx/.obj/.usd...
+    ImportedAssetBundle ImportBundle(const std::string& path);
+    bool HasMeshImporterFor(const std::string& path) const;
 
     MeshHandle     LoadMesh(const std::string& path);
-    TextureHandle  LoadTexture(const std::string& path);
+    TextureHandle  LoadTexture(const std::string& path,
+                               TextureLoadRole role = TextureLoadRole::Auto); // Auto, LinearData, NormalMap
     ShaderHandle   LoadShader(const std::string& path,
                               ShaderStage fallbackStage = ShaderStage::Vertex);
     MaterialHandle LoadMaterial(const std::string& path);
+    MaterialHandle LoadMaterialSource(const std::string& source);
     bool           LoadScene(const std::string& path, Scene& scene);
 
     void PollHotReload();             // re-import changed source files
@@ -575,6 +685,8 @@ public:
     ShaderHandle  GetGpuShader(ShaderHandle) const noexcept;
 };
 ```
+
+The load functions are `[[nodiscard]]`.
 
 ### Typical asset setup
 
@@ -592,51 +704,59 @@ pipeline.UploadPendingGpuAssets();   // before the first frame that uses them
 ```
 
 > Hand the registry to the renderer with `loop.GetRenderSystem().SetAssetRegistry(&registry)`
-> so shader and environment resolution can see it. `glTF`/`.glb` import is provided by the
-> `engine::addons::gltf::GltfImporter` AddOn.
+> so shader and environment resolution can see it. The only shipped mesh importer is
+> `engine::addons::gltf::GltfImporter` (`.gltf` / `.glb`); other formats need their own
+> `IAssetImporter`.
 
 ---
 
 ## 11. Materials (`engine::renderer` + material AddOns)
 
 Materials live in a `MaterialSystem`. The ergonomic path is the material AddOns
-(Unlit / Lit / PBR); the low-level path is `MaterialRuntimeBridge::RegisterMaterial`.
+(`renderer::unlit` / `renderer::lit` / `renderer::pbr`); the low-level path is
+`MaterialRuntimeBridge::RegisterMaterial`. In the editor and in projects, materials
+normally come from `.mat` files via `AssetPipeline::LoadMaterial`.
 
 ### Unlit
 
 ```cpp
 MaterialSystem ms;
-unlit::UnlitMaterialCreateInfo info{};
+renderer::unlit::UnlitMaterialCreateInfo info{};
 info.name = "UnlitTest";
 info.vertexShader   = vs;
 info.fragmentShader = fs;
 info.enableEmissiveMap = true;
 info.alphaTest = true;
 
-unlit::UnlitMaterial mat = unlit::UnlitMaterial::Create(ms, info);
-mat.SetBaseColorFactor({0.8f, 0.7f, 0.6f, 1.f});
-mat.SetAlbedo(albedoTexture);
+renderer::unlit::UnlitMaterial mat = renderer::unlit::UnlitMaterial::Create(ms, info);
+bool ok = mat.SetBaseColorFactor({0.8f, 0.7f, 0.6f, 1.f});
+ok &= mat.SetAlbedo(albedoTexture);
 MaterialHandle handle = mat.Handle();
 ```
+
+> The setters (`SetBaseColorFactor`, `SetEmissiveFactor`, `SetOpacityFactor`,
+> `SetAlphaCutoff`, `SetAlbedo`, `SetEmissive`) return `[[nodiscard]] bool`; check the
+> result. `UnlitMaterial::Register(ms, info)` returns just the `MaterialHandle`.
 
 ### Lit
 
 ```cpp
-lit::LitMaterialCreateInfo info{};
+renderer::lit::LitMaterialCreateInfo info{};
 info.name = "LitTest";
 info.vertexShader = vs; info.fragmentShader = fs; info.shadowShader = shadowVs;
-info.specularStrength = 0.6f; info.roughnessFactor = 0.2f;
-lit::LitMaterial mat = lit::LitMaterial::Create(ms, info);
+info.specularStrength = 0.6f; info.roughnessFactor = 0.2f;   // defaults 0.25 / 0.65
+renderer::lit::LitMaterial mat = renderer::lit::LitMaterial::Create(ms, info);
 ```
 
 ### PBR (master + cached instance permutations)
 
 ```cpp
-pbr::PbrMasterMaterial::Config config{};
+renderer::pbr::PbrMasterMaterial::Config config{};
 config.vs = vs; config.fs = fs; config.shadow = shadowVs;
+config.shadowFs = shadowPs;        // optional: alpha-tested shadows
 config.vertexLayout = layout;
 
-pbr::PbrMasterMaterial master = pbr::PbrMasterMaterial::Create(ms, config);
+renderer::pbr::PbrMasterMaterial master = renderer::pbr::PbrMasterMaterial::Create(ms, config);
 
 MaterialHandle inst = master.CreateInstance("Inst")
     .BaseColor(albedoTex)
@@ -648,10 +768,14 @@ MaterialHandle inst = master.CreateInstance("Inst")
     .Build();
 ```
 
+The builder also offers `Specular`, `Occlusion`, `Opacity`, `DoubleSided`, `AlphaTest`,
+and texture/value overloads for the channels. `Build()` derives the permutation flags.
+
 Material descriptors carry feature flags (`MaterialFeatureFlags::PbrMetalRough`,
-`BaseColorMap`, `NormalMap`, `EmissiveMap`, `IblMap`, `AlphaTest`, `Unlit`, …) and a
-render policy (cull mode, double-sided). `doubleSided = true` overrides the cull mode to
-`None`.
+`BaseColorMap`, `NormalMap`, `MetallicMap`, `RoughnessMap`, `OcclusionMap`, `OrmMap`,
+`EmissiveMap`, `OpacityMap`, `IblMap`, `AlphaTest`, `DoubleSided`, `Unlit`,
+`MaterialGraph`, …) and a render policy (cull mode, double-sided).
+`renderPolicy.cull.doubleSided = true` overrides the cull mode to `None`.
 
 ### Low-level registration
 
@@ -669,14 +793,18 @@ MaterialHandle h = MaterialRuntimeBridge::RegisterMaterial(ms, std::move(desc), 
 ## 12. Post-Processing, Offscreen Rendering, and Environment
 
 KROM has **no** generic "create post-process pass" API. Post effects are either stages
-of the standard forward frame (bloom, tonemap) or dedicated AddOns (GTAO, outline),
-toggled per view.
+of the standard forward frame (bloom, auto exposure, tonemap, post-AA) or dedicated
+AddOns (GTAO, contact shadows, SSR, outline), toggled per view. Per-scene post-process
+values (exposure, color grading, bloom) come from the post-process volume components
+(`RegisterPostProcessComponents`), which the hosts blend each frame.
 
 ### Bloom / Tonemap
 
 Built into the standard forward recipe.
 
-- `RenderView::enableBloom` turns bloom on/off for that view.
+- Bloom must be enabled on the forward feature (`ForwardFeatureConfig::enableBloom = true`,
+  plus `bloomThreshold` / `bloomIntensity` / `bloomBlurRadius`); `RenderView::enableBloom`
+  then turns it on/off per view.
 - Tonemapping runs as the final fullscreen pass. Supply a passthrough tonemap material
   once before the first frame:
 
@@ -684,30 +812,33 @@ Built into the standard forward recipe.
 loop.GetRenderSystem().SetDefaultTonemapMaterial(tonemapMat, materials);
 ```
 
-  (A fullscreen passthrough shader: no vertex buffer, no depth test. If you instead set
-  an `onTonemap` frame callback, that takes precedence.)
+  (A fullscreen passthrough shader: no vertex buffer, no depth test.) Operator and
+  exposure come from `ForwardFeatureConfig::tonemapSettings`. Auto exposure and post-AA
+  (FXAA / SMAA) only run with this built-in tonemap pass. If you instead register your
+  own callback under `StandardFrameExecutors::Tonemap` in the `FramePipelineCallbacks`,
+  that takes precedence.
 
 ### GTAO ambient occlusion
 
 ```cpp
-std::shared_ptr<gtao::GtaoGpuResources> gtaoResources;
+std::shared_ptr<renderer::addons::gtao::GtaoGpuResources> gtaoResources;
 rs.RegisterFeature(renderer::addons::gtao::CreateGtaoFeature(&gtaoResources));
 // gtaoResources lets you tweak GTAO settings at runtime
 ```
 
-Set `RenderView::enableDepthPrepass` on views that use GTAO. The view also
-needs `enableAmbientOcclusion`, and the feature must be enabled. The opaque
-pass samples the AO computed from that view's depth in the same frame.
+Gated per view by `RenderView::enableAmbientOcclusion`. Contact shadows and SSR follow
+the same pattern (`CreateContactShadowFeature(&res)`, `CreateSsrFeature(&res)`).
 
 ### Outline (editor selection)
 
 ```cpp
 rs.RegisterFeature(renderer::addons::outline::CreateOutlineFeature(
-    /* getSelected      */ [&]{ return selectedEntity; },
-    /* shouldOutline    */ [&](EntityID e){ return IsSelectable(e); }));
+    /* getSelected         */ [&]{ return selectedEntity; },
+    /* shouldOutlineEntity */ [&](EntityID e){ return IsSelectable(e); }));
 ```
 
-Renders nothing when no entity is selected.
+Renders nothing when no entity is selected. Gated per view by
+`RenderView::enableSelectionOutline`.
 
 ### Offscreen rendering (render-to-texture)
 
@@ -742,7 +873,7 @@ loop.Tick(world, materials, mainView, timing, callbacks, requests);
 Image-based lighting is managed by the render system, not a per-frame view field.
 
 ```cpp
-EnvironmentHandle env = rs.CreateEnvironment(envDesc);
+EnvironmentHandle env = rs.CreateEnvironment(envDesc);   // EnvironmentDesc: mode, intensity, enableIBL, ...
 rs.SetActiveEnvironment(env);
 // ...
 rs.DestroyEnvironment(env);
@@ -754,7 +885,8 @@ Materials opt into IBL through their feature flags (e.g. PBR `.IBL(true)`, §11)
 
 ## 13. Minimal Initialization Example
 
-This mirrors the engine's own end-to-end path (see `tests/test_renderer.cpp`).
+This follows the engine's own end-to-end test (`TestPlatformRenderLoop` in
+`tests/test_renderer.cpp`, which uses the `Null` backend).
 
 ```cpp
 using namespace engine;
@@ -762,9 +894,9 @@ using namespace engine;
 // 1. Components.
 ecs::ComponentMetaRegistry registry;
 RegisterCoreComponents(registry);
-addons::mesh_renderer::RegisterMeshRendererComponents(registry);
-addons::camera::RegisterCameraComponents(registry);
-addons::lighting::RegisterLightingComponents(registry);
+RegisterMeshRendererComponents(registry);
+RegisterCameraComponents(registry);
+RegisterLightingComponents(registry);
 
 // 2. Loop + render features (before Initialize).
 renderer::PlatformRenderLoop loop;
@@ -773,18 +905,26 @@ rs.RegisterFeature(addons::mesh_renderer::CreateMeshRendererFeature());
 rs.RegisterFeature(addons::lighting::CreateLightingFeature());
 rs.RegisterFeature(renderer::addons::forward::CreateForwardFeature());
 
-// 3. Window + device, then initialize.
+// 3. Platform, window + device, then initialize.
+platform::win32::Win32Platform platform;
+if (!platform.Initialize())
+    return;
+
 platform::WindowDesc desc{};
 desc.width = 1280u; desc.height = 720u; desc.title = "KROM";
 
+events::EventBus bus;                       // optional
 renderer::IDevice::DeviceDesc deviceDesc{};
 deviceDesc.enableDebugLayer = true;
-loop.Initialize(renderer::DeviceFactory::BackendType::DirectX11, platform, desc, &bus, deviceDesc);
+if (!loop.Initialize(renderer::DeviceFactory::BackendType::DirectX11, platform, desc, &bus, deviceDesc))
+    return;
 
 // 4. World + material.
 ecs::World world(registry);
 renderer::MaterialSystem materials;
-// ... register/create a material, obtain MaterialHandle `mat` ...
+// ... register/create a material, obtain MaterialHandle `mat` (§11)
+// ... load a mesh, obtain MeshHandle `meshHandle` (§10.1)
+// ... and for tonemapping: rs.SetDefaultTonemapMaterial(tonemapMat, materials) (§12)
 
 // 5. A renderable entity.
 EntityID e = world.CreateEntity();
@@ -800,12 +940,17 @@ renderer::RenderView view{};
 view.view           = Mat4::LookAtRH({0,0,-5}, {0,0,0}, Vec3::Up());
 view.projection     = Mat4::PerspectiveFovRH(60.f * math::DEG_TO_RAD, 16.f/9.f, 0.1f, 100.f);
 view.cameraPosition = {0,0,-5};
+view.cameraForward  = {0,0,1};
 
 platform::StdTiming timing;
 while (!loop.ShouldExit())
-    loop.Tick(world, materials, view, timing);
+{
+    if (!loop.Tick(world, materials, view, timing))
+        break;
+}
 
 loop.Shutdown();
+platform.Shutdown();
 ```
 
 ---
