@@ -261,7 +261,10 @@ private:
                                            desc.width,
                                            desc.height,
                                            desc.format,
-                                           desc.externalOutput);
+                                           desc.externalOutput,
+                                           desc.kind != RGResourceKind::Unknown
+                                               ? desc.kind
+                                               : RGResourceKind::RenderTarget);
             }
             else if (!desc.depthAttachmentOf.empty())
             {

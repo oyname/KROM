@@ -80,6 +80,7 @@ struct ShadowDrawStats
     uint32_t views = 0u;
     uint32_t drawn = 0u;
     uint32_t culled = 0u;
+    uint32_t cachedViews = 0u;   // views whose cached atlas tile was kept
 };
 
 struct RenderStats

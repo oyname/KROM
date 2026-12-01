@@ -190,7 +190,8 @@ public:
                                      const char* name,
                                      uint32_t w = 0u, uint32_t h = 0u,
                                      Format fmt = Format::Unknown,
-                                     bool externalOutput = false);
+                                     bool externalOutput = false,
+                                     RGResourceKind kind = RGResourceKind::RenderTarget);
     RGResourceID ImportTexture(TextureHandle tex, const char* name,
                                 uint32_t w = 0u, uint32_t h = 0u,
                                 Format fmt = Format::Unknown);

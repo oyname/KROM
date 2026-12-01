@@ -17,6 +17,7 @@
 #include "addons/mesh_renderer/MeshRendererComponents.hpp"
 #include "addons/mesh_renderer/MeshRendererExtraction.hpp"
 #include "addons/mesh_renderer/MeshRendererFeature.hpp"
+#include "addons/shadow/ShadowAtlasCache.hpp"
 #include "addons/shadow/ShadowAtlasLayout.hpp"
 #include "addons/shadow/ShadowCasterCulling.hpp"
 #include "addons/shadow/ShadowFeature.hpp"
@@ -5515,6 +5516,69 @@ static void TestShadowCasterCullingFiltersItemsPerShadowView(test::TestContext& 
     CHECK_EQ(ctx, filtered.Size(), size_t(0));
 }
 
+static void TestShadowAtlasCacheKeepsTilesUntilCastersChange(test::TestContext& ctx)
+{
+    using engine::addons::shadow::ComputeShadowTileSignature;
+    using engine::addons::shadow::ShadowAtlasCache;
+
+    RenderQueue queue;
+    queue.objectConstants.resize(2u);
+    queue.objectConstants[0].worldMatrix[12] = 1.0f;
+    queue.objectConstants[1].worldMatrix[12] = 2.0f;
+
+    DrawList casters;
+    casters.passId = StandardRenderPasses::Shadow();
+    DrawItem item{};
+    item.entity = EntityID::Make(1u, 1u);
+    item.mesh = MeshHandle::Make(1u, 1u);
+    item.cbOffset = 0u;
+    casters.Add(DrawItem(item));
+
+    const math::Mat4 viewProj = math::Mat4::OrthoRH(-5.f, 5.f, -5.f, 5.f, 0.1f, 20.f);
+    const auto base = ComputeShadowTileSignature(viewProj, 0u, 0u, 512u, casters, queue, nullptr, false);
+    CHECK(ctx, base.cacheable);
+    CHECK_EQ(ctx, base.value,
+             ComputeShadowTileSignature(viewProj, 0u, 0u, 512u, casters, queue, nullptr, false).value);
+
+    // A moved caster, another light view or another tile: a different signature.
+    queue.objectConstants[0].worldMatrix[12] = 1.5f;
+    const auto moved = ComputeShadowTileSignature(viewProj, 0u, 0u, 512u, casters, queue, nullptr, false);
+    CHECK(ctx, moved.value != base.value);
+    queue.objectConstants[0].worldMatrix[12] = 1.0f;
+    const math::Mat4 otherView = math::Mat4::OrthoRH(-6.f, 6.f, -6.f, 6.f, 0.1f, 20.f);
+    CHECK(ctx, ComputeShadowTileSignature(otherView, 0u, 0u, 512u, casters, queue, nullptr, false).value != base.value);
+    CHECK(ctx, ComputeShadowTileSignature(viewProj, 512u, 0u, 512u, casters, queue, nullptr, false).value != base.value);
+
+    // A caster entering the view changes it too.
+    DrawItem second = item;
+    second.entity = EntityID::Make(2u, 1u);
+    second.cbOffset = 1u;
+    casters.Add(DrawItem(second));
+    CHECK(ctx, ComputeShadowTileSignature(viewProj, 0u, 0u, 512u, casters, queue, nullptr, false).value != base.value);
+
+    // Skinned casters and compiling shaders are never kept.
+    CHECK(ctx, !ComputeShadowTileSignature(viewProj, 0u, 0u, 512u, casters, queue, nullptr, true).cacheable);
+    casters.items[1].boneBuffer = BufferHandle::Make(7u, 1u);
+    CHECK(ctx, !ComputeShadowTileSignature(viewProj, 0u, 0u, 512u, casters, queue, nullptr, false).cacheable);
+
+    // Tiles: a stored tile stays valid until something is drawn over it.
+    ShadowAtlasCache::Atlas atlas{};
+    CHECK(ctx, !atlas.IsTileValid(0u, 0u, 512u, 42u));
+    atlas.StoreTile(0u, 0u, 512u, 42u, true);
+    atlas.StoreTile(512u, 0u, 512u, 43u, true);
+    CHECK(ctx, atlas.IsTileValid(0u, 0u, 512u, 42u));
+    CHECK(ctx, !atlas.IsTileValid(0u, 0u, 512u, 41u));
+    CHECK(ctx, !atlas.IsTileValid(0u, 0u, 1024u, 42u));
+    // A larger tile drawn over both drops them.
+    atlas.StoreTile(0u, 0u, 1024u, 44u, true);
+    CHECK(ctx, !atlas.IsTileValid(0u, 0u, 512u, 42u));
+    CHECK(ctx, !atlas.IsTileValid(512u, 0u, 512u, 43u));
+    CHECK(ctx, atlas.IsTileValid(0u, 0u, 1024u, 44u));
+    // A tile that is not cacheable only removes what it covered.
+    atlas.StoreTile(0u, 0u, 1024u, 44u, false);
+    CHECK(ctx, !atlas.IsTileValid(0u, 0u, 1024u, 44u));
+}
+
 static void TestShadowExtractionSkipsDirectionalWithoutVisibleReceiver(test::TestContext& ctx)
 {
     RegisterRendererTestComponents();
@@ -7424,6 +7488,7 @@ int RunRendererTests()
         .Add("Shadow extraction culls local shadow outside receiver bounds", TestShadowExtractionCullsLocalShadowOutsideReceiverBounds)
         .Add("Shadow extraction culls local shadow behind camera frustum", TestShadowExtractionCullsLocalShadowBehindCameraFrustum)
         .Add("Shadow caster culling filters items per shadow view", TestShadowCasterCullingFiltersItemsPerShadowView)
+        .Add("Shadow atlas cache keeps tiles until casters change", TestShadowAtlasCacheKeepsTilesUntilCastersChange)
         .Add("Shadow extraction skips directional without visible receiver", TestShadowExtractionSkipsDirectionalWithoutVisibleReceiver)
         .Add("Shadow extraction filters directional caster outliers", TestShadowExtractionFiltersDirectionalCasterOutliers)
         .Add("Directional shadow slices match camera depth", TestDirectionalShadowSlicesMatchCameraDepth)

@@ -1,6 +1,7 @@
 #include "addons/shadow/ShadowFeature.hpp"
 
 #include "addons/lighting/LightingFrameData.hpp"
+#include "addons/shadow/ShadowAtlasCache.hpp"
 #include "addons/shadow/ShadowCasterCulling.hpp"
 #include "addons/shadow/ShadowExtraction.hpp"
 #include "addons/shadow/ShadowFrameData.hpp"
@@ -120,6 +121,11 @@ private:
 class ShadowFrameConstantsContributor final : public renderer::IFrameConstantsContributor
 {
 public:
+    explicit ShadowFrameConstantsContributor(std::shared_ptr<ShadowAtlasCache> atlasCache)
+        : m_atlasCache(std::move(atlasCache))
+    {
+    }
+
     ~ShadowFrameConstantsContributor() override
     {
         // GPU resources must be released explicitly while the device is still alive.
@@ -133,6 +139,8 @@ public:
     void OnDeviceShutdown() noexcept override
     {
         ReleaseBuffers();
+        if (m_atlasCache)
+            m_atlasCache->Release();
         m_device = nullptr;
     }
 
@@ -350,6 +358,7 @@ private:
         m_shadowViewBuffers.Release(m_device);
     }
 
+    std::shared_ptr<ShadowAtlasCache> m_atlasCache;
     mutable renderer::IDevice* m_device = nullptr;
     mutable renderer::FrameRingBuffer m_shadowLightBuffers;
     mutable renderer::FrameRingBuffer m_shadowViewBuffers;
@@ -363,6 +372,11 @@ class ShadowPassContributor final : public renderer::IPassContributor
 public:
     // FNV-32-Konstante für "krom-shadow-pass" – stabil über alle Builds.
     static constexpr uint32_t kId = 0xD4B5A3C1u;
+
+    explicit ShadowPassContributor(std::shared_ptr<ShadowAtlasCache> atlasCache)
+        : m_atlasCache(std::move(atlasCache))
+    {
+    }
 
     uint32_t  GetContributorId() const noexcept override { return kId; }
     renderer::PassPhase GetPhase() const noexcept override { return renderer::PassPhase::BeforeOpaque; }
@@ -378,15 +392,36 @@ public:
         if (atlasSize == 0u)
             return;
 
-        // Shadow-Atlas-Ressource (D32, atlasSize×atlasSize).
-        ctx.recipe.resources.push_back(renderer::FrameRecipeResourceDesc{
+        auto runtime = ctx.frame.runtimeBindings;
+
+        // Cached shadow maps: the atlas outlives the frame, so unchanged tiles
+        // keep their depth. Without a device or clear pipeline: transient atlas,
+        // cleared and drawn completely every frame.
+        renderer::IDevice* device = runtime && runtime->resources.gpuRuntime
+            ? runtime->resources.gpuRuntime->GetDevice()
+            : nullptr;
+        ShadowAtlasCache::Atlas* atlas = nullptr;
+        if (device && m_atlasCache && m_atlasCache->IsEnabled() &&
+            m_atlasCache->EnsureClearPipeline(*device))
+        {
+            atlas = m_atlasCache->Acquire(*device, atlasSize);
+        }
+
+        // Shadow atlas resource (D32, atlasSize x atlasSize).
+        renderer::FrameRecipeResourceDesc atlasResource{
             "ShadowMap",
             false,
             atlasSize,
             atlasSize,
             renderer::Format::D32_FLOAT,
             rendergraph::RGResourceKind::ShadowMap
-        });
+        };
+        if (atlas)
+        {
+            atlasResource.importedRenderTarget = atlas->renderTarget;
+            atlasResource.importedTexture      = atlas->depthTexture;
+        }
+        ctx.recipe.resources.push_back(std::move(atlasResource));
 
         // Shadow-Pass: schreibt in den Atlas, Executor = "frame.shadow".
         renderer::FrameRecipePassDesc shadowPass{};
@@ -397,17 +432,18 @@ public:
         shadowPass.renderPass.targetResourceName  = "ShadowMap";
         shadowPass.renderPass.viewportWidth       = atlasSize;
         shadowPass.renderPass.viewportHeight      = atlasSize;
-        shadowPass.renderPass.clearDepth          = true;
+        // The cached atlas keeps its content; each redrawn tile is cleared alone.
+        shadowPass.renderPass.clearDepth          = atlas == nullptr;
         ctx.recipe.passes.push_back(std::move(shadowPass));
 
         // Executor – Atlas-Layout, Per-View VP-Matrix, Draw.
         // drawObjects kapselt die per-Objekt Material-Bind+Draw-Logik der Pipeline.
-        auto runtime     = ctx.frame.runtimeBindings;
         auto drawObjects = ctx.drawObjects;
+        auto atlasCache  = atlas ? m_atlasCache : nullptr;
         // Reused per view so culling does not allocate every frame.
         auto viewCasters = std::make_shared<renderer::DrawList>();
         ctx.callbacks.Register("frame.shadow",
-            [runtime, drawObjects, viewCasters](const rendergraph::RGExecContext& execCtx)
+            [runtime, drawObjects, viewCasters, atlasCache, atlas](const rendergraph::RGExecContext& execCtx)
             {
                 if (!runtime || !runtime->scene.renderQueue)
                     return;
@@ -420,6 +456,9 @@ public:
                     runtime->scene.frameData.GetFrameData<ShadowFrameData>();
                 if (!shadowData || !shadowData->HasCurrentRenderPathRequests())
                 {
+                    // Draws over the whole atlas: no cached tile survives.
+                    if (atlas)
+                        atlas->tiles.clear();
                     if (drawObjects && list) drawObjects(*list, execCtx);
                     return;
                 }
@@ -461,9 +500,38 @@ public:
                     for (uint32_t vi = 0u; vi < requestViewCount; ++vi, ++atlasViewIndex)
                     {
                         const auto& view = request.views[vi];
-                        renderer::FrameConstants shadowFrame = *runtime->scene.perFrameConstantsData;
+                        const uint32_t tileSize = ShadowTileSize(request);
                         const math::Mat4 adjustedVP =
                             execCtx.device->GetShadowClipSpaceAdjustment() * view.viewProj;
+                        auto& shadowStats = runtime->shadowPass;
+                        ++shadowStats.views;
+
+                        // Only casters that intersect this shadow view can write
+                        // depth into its tile (near plane excluded: depth is clamped).
+                        const size_t culled = FilterShadowCastersForView(*list, view.viewProj, *viewCasters);
+                        const renderer::DrawList& casters = culled == 0u ? *list : *viewCasters;
+                        shadowStats.culled += static_cast<uint32_t>(culled);
+
+                        // Cached tile: same light view and the same casters as
+                        // when it was drawn, so its depth is still right.
+                        ShadowTileSignature signature{};
+                        if (atlas)
+                        {
+                            const auto* shaderRuntime = runtime->material.shaderRuntime;
+                            signature = ComputeShadowTileSignature(
+                                adjustedVP, view.atlasX, view.atlasY, tileSize, casters,
+                                *runtime->scene.renderQueue, runtime->material.materials,
+                                shaderRuntime && shaderRuntime->HasPendingShaderCompiles());
+                            if (signature.cacheable &&
+                                atlas->IsTileValid(view.atlasX, view.atlasY, tileSize, signature.value))
+                            {
+                                ++shadowStats.cachedViews;
+                                continue;
+                            }
+                        }
+                        shadowStats.drawn += static_cast<uint32_t>(casters.items.size());
+
+                        renderer::FrameConstants shadowFrame = *runtime->scene.perFrameConstantsData;
                         // Im Shadow-Pass ist das Licht die Kamera: die Shadow-VSs
                         // transformieren mit viewProjMatrix dieser Pro-View-Konstanten.
                         std::memcpy(shadowFrame.viewProjMatrix,
@@ -492,7 +560,6 @@ public:
                         }
 
                         // Tile placed by ShadowAtlasLayout.
-                        const uint32_t tileSize = ShadowTileSize(request);
                         execCtx.cmd->SetViewport(static_cast<float>(view.atlasX),
                                                  static_cast<float>(view.atlasY),
                                                  static_cast<float>(tileSize),
@@ -501,19 +568,14 @@ public:
                         execCtx.cmd->SetScissor(static_cast<int32_t>(view.atlasX),
                                                 static_cast<int32_t>(view.atlasY),
                                                 tileSize, tileSize);
-                        if (!drawObjects)
-                            continue;
-                        // Only casters that intersect this shadow view can write
-                        // depth into its tile (near plane excluded: depth is clamped).
-                        const size_t culled = FilterShadowCastersForView(*list, view.viewProj, *viewCasters);
-                        auto& shadowStats = runtime->shadowPass;
-                        ++shadowStats.views;
-                        shadowStats.culled += static_cast<uint32_t>(culled);
-                        shadowStats.drawn += static_cast<uint32_t>(list->items.size() - culled);
-                        if (culled == 0u)
-                            drawObjects(*list, execCtx);
-                        else if (!viewCasters->items.empty())
-                            drawObjects(*viewCasters, execCtx);
+                        if (atlas)
+                        {
+                            atlasCache->ClearViewport(*execCtx.cmd);
+                            atlas->StoreTile(view.atlasX, view.atlasY, tileSize,
+                                             signature.value, signature.cacheable && drawObjects);
+                        }
+                        if (drawObjects && !casters.items.empty())
+                            drawObjects(casters, execCtx);
                     }
                 }
 
@@ -526,6 +588,9 @@ public:
                 }
             });
     }
+
+private:
+    std::shared_ptr<ShadowAtlasCache> m_atlasCache;
 };
 
 class ShadowFeature final : public renderer::IEngineFeature
@@ -539,8 +604,9 @@ public:
                   .maxShadowAtlasResolution = config.maxShadowAtlasResolution,
                   .quality = config.quality
               }))
-        , m_frameContributor(std::make_shared<ShadowFrameConstantsContributor>())
-        , m_passContributor(std::make_shared<ShadowPassContributor>())
+        , m_atlasCache(std::make_shared<ShadowAtlasCache>())
+        , m_frameContributor(std::make_shared<ShadowFrameConstantsContributor>(m_atlasCache))
+        , m_passContributor(std::make_shared<ShadowPassContributor>(m_atlasCache))
     {
     }
 
@@ -581,6 +647,7 @@ public:
 
 private:
     renderer::SceneExtractionStepPtr       m_extractionStep;
+    std::shared_ptr<ShadowAtlasCache>      m_atlasCache;
     renderer::FrameConstantsContributorPtr m_frameContributor;
     renderer::PassContributorPtr           m_passContributor;
 };
