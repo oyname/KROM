@@ -1,15 +1,19 @@
 // =============================================================================
 // KROM Engine - app/KromEditorAppAssistant.cpp
 //
-// The assistant window's backend: Claude Code runs as a child process in print
-// mode (stream-json in and out) in the project folder and reaches this editor
-// through the editor MCP server. Restricted: no shell tools, file tools only in
-// the project, no permission prompts (anything that would ask is refused).
+// The assistant window's backend, chosen in the editor settings:
+// - Claude Code runs as a child process in print mode (stream-json in and out)
+//   in the project folder and reaches this editor through the editor MCP
+//   server. Restricted: no shell tools, file tools only in the project, no
+//   permission prompts (anything that would ask is refused).
+// - OpenAI-compatible servers (OpenAI, Ollama, LM Studio) through the
+//   engine_ai_agent addon; its tools are the same MCP tools, called in process.
 // =============================================================================
 #include "app/KromEditorApp.hpp"
 
 #ifdef KROM_EDITOR_HAS_IMGUI
 
+#include "addons/ai_agent/OpenAiAgent.hpp"
 #include "addons/editor/EditorCommands.hpp"
 #include "addons/editor/EditorLocalization.hpp"
 #include "addons/editor/EditorPreferences.hpp"
@@ -18,6 +22,7 @@
 #include "serialization/SceneSerializer.hpp"
 
 #include <chrono>
+#include <cstdlib>
 #include <future>
 
 namespace engine::app {
@@ -28,7 +33,7 @@ using renderer::addons::editor::AssistantAuth;
 using renderer::addons::editor::AssistantMessageRole;
 using renderer::addons::editor::Translate;
 
-constexpr const char* kAssistantPrompt =
+constexpr const char* kAssistantPromptTemplate =
     "You are the built-in assistant of the KROM game engine editor. The user writes to you from the "
     "editor's AI Assistant window, which shows plain text with simple Markdown (headings, bullets, code "
     "blocks). Use the krom-editor MCP tools to look at the running editor before answering questions "
@@ -41,12 +46,46 @@ constexpr const char* kAssistantPrompt =
     "Read the current values before changing them, change only what was asked, and say briefly what you "
     "changed. If a tool reports that scene changes are switched off, tell the user where to allow them. "
     "For behaviour (\"make it drivable with the mouse\"): read script_api and an example under "
-    "Assets/Scripts, create the script with script_create, write its .hpp/.cpp with your file tools, "
+    "Assets/Scripts, create the script with script_create, write its .hpp/.cpp with your file tools%s, "
     "run script_build until it compiles, then script_attach it and set its fields with entity_set. "
     "Never start Play; tell the user to press Play to try it. "
     "Answer in the user's language and keep answers short. Never save scenes or project "
     "settings; the user saves. Your working directory is the open project; gameplay scripts belong "
     "under Assets/Scripts. You cannot run commands or programs.";
+
+std::string AssistantPrompt(bool openAi)
+{
+    // The OpenAI backend brings its own three file tools; Claude Code has Read/Write/Edit.
+    const char* fileTools = openAi ? " (file_list, file_read, file_write)" : "";
+    char buffer[4096];
+    std::snprintf(buffer, sizeof(buffer), kAssistantPromptTemplate, fileTools);
+    return buffer;
+}
+
+// Adapter: the OpenAI-compatible agent behind the backend interface.
+class OpenAiBackend final : public IAssistantBackend
+{
+public:
+    OpenAiBackend(engine::ai::AgentConfig config, engine::ai::ToolRpc tools)
+        : m_agent(std::move(config), std::move(tools)) {}
+
+    bool WriteLine(const std::string& line) override
+    {
+        std::string error;
+        const auto value = serialization::JsonParser::Parse(line, error);
+        const auto* message = value.Get("message");
+        const auto* content = message ? message->Get("content") : nullptr;
+        return error.empty() && content && content->IsString() && m_agent.Send(content->AsString());
+    }
+    [[nodiscard]] bool IsRunning() const override { return true; }
+    [[nodiscard]] std::vector<std::string> TakeLines() override { return m_agent.TakeLines(); }
+    [[nodiscard]] std::string StderrTail() const override { return {}; }
+    // Stops the running answer but keeps the conversation.
+    void Cancel() { m_agent.Cancel(); }
+
+private:
+    engine::ai::OpenAiAgent m_agent;
+};
 
 // claude.exe lookup is a directory scan; cache it per override value.
 const std::filesystem::path& CachedClaudePath(const std::string& overridePath)
@@ -97,6 +136,34 @@ std::string Tail(const std::string& text, size_t maxBytes)
 
 bool KromEditorApp::StartAssistantProcess(std::string& outError)
 {
+    const auto& preferences = renderer::addons::editor::GetEditorPreferences();
+    m_assistantBackendKind = preferences.assistantBackend;
+    if (preferences.assistantBackend == 1)
+    {
+        engine::ai::AgentConfig config;
+        config.baseUrl = preferences.assistantBaseUrl;
+        config.model = preferences.assistantModel;
+        config.apiKey = preferences.assistantApiKey;
+        if (config.apiKey.empty() && config.baseUrl.find("api.openai.com") != std::string::npos)
+            if (const char* key = std::getenv("OPENAI_API_KEY"))
+                config.apiKey = key;
+        config.systemPrompt = AssistantPrompt(true);
+        config.projectRoot = m_projectRoot;
+        config.writeRoot = GetCurrentAssetRoot();
+        config.sendImages = preferences.assistantSendImages;
+        // Tools run in process through the MCP server; the server outlives the
+        // backend (both are reset together in UpdateMcpServer and Shutdown).
+        engine::mcp::McpServer* server = m_mcpServer.get();
+        m_assistantProcess = std::make_unique<OpenAiBackend>(std::move(config),
+            [server](const std::string& request, const std::atomic<bool>& cancel) {
+                return server ? server->HandleMessage(request, &cancel) : std::string{};
+            });
+        m_editorState.assistant.assistantName = preferences.assistantModel;
+        Debug::Log("KromEditorAppAssistant.cpp: OpenAI-compatible backend %s (%s)",
+                   preferences.assistantBaseUrl.c_str(), preferences.assistantModel.c_str());
+        return true;
+    }
+    m_editorState.assistant.assistantName = "Claude";
     const auto& claude = CachedClaudePath(renderer::addons::editor::GetEditorPreferences().toolClaude);
     if (claude.empty())
     {
@@ -119,7 +186,7 @@ bool KromEditorApp::StartAssistantProcess(std::string& outError)
         "--allowedTools", "mcp__krom-editor",
         "--permission-mode", "acceptEdits",
         "--permission-prompts", "none",
-        "--append-system-prompt", kAssistantPrompt,
+        "--append-system-prompt", AssistantPrompt(false),
     };
     // After Stop the conversation continues where it was.
     if (!m_editorState.assistant.sessionId.empty())
@@ -146,6 +213,8 @@ void KromEditorApp::SetupAssistantCallbacks()
             return "assistant.no_project";
         if (!m_mcpServer || !m_mcpServer->IsRunning())
             return "assistant.mcp_off";
+        if (GetEditorPreferences().assistantBackend == 1)
+            return GetEditorPreferences().assistantModel.empty() ? std::string("assistant.model_missing") : std::string{};
         if (CachedClaudePath(GetEditorPreferences().toolClaude).empty())
             return "assistant.no_claude";
         switch (m_editorState.assistant.auth)
@@ -201,6 +270,12 @@ void KromEditorApp::SetupAssistantCallbacks()
     };
     m_editorFrameCtx->assistantSend = [this](const std::string& text) {
         auto& chat = m_editorState.assistant;
+        // A different backend than the running one: start over (sessions do not carry over).
+        if (m_assistantProcess && m_assistantBackendKind != GetEditorPreferences().assistantBackend)
+        {
+            m_assistantProcess.reset();
+            chat.sessionId.clear();
+        }
         const std::string line = BeginAssistantRequest(chat, text);
         if (!m_assistantProcess || !m_assistantProcess->IsRunning())
         {
@@ -224,8 +299,12 @@ void KromEditorApp::SetupAssistantCallbacks()
             m_assistantTransactionOpen = BeginEditorTransaction(*m_editorFrameCtx, "history.ai_request");
     };
     m_editorFrameCtx->assistantStop = [this]() {
-        // Ending the process is the reliable way to stop; the next message resumes the session.
-        m_assistantProcess.reset();
+        // OpenAI backend: cancel in place, the conversation stays. Claude Code:
+        // ending the process is the reliable way; the next message resumes the session.
+        if (auto* openAi = dynamic_cast<OpenAiBackend*>(m_assistantProcess.get()))
+            openAi->Cancel();
+        else
+            m_assistantProcess.reset();
         AbortAssistantRequest(m_editorState.assistant, AssistantMessageRole::Info, Translate("assistant.stopped"));
     };
     m_editorFrameCtx->assistantNewChat = [this]() {
@@ -246,6 +325,9 @@ void KromEditorApp::SetupAssistantCallbacks()
 
 void KromEditorApp::UpdateAssistantLogin()
 {
+    // Logging in concerns Claude Code only.
+    if (renderer::addons::editor::GetEditorPreferences().assistantBackend != 0)
+        return;
     using renderer::addons::editor::AssistantAuth;
     auto& chat = m_editorState.assistant;
     const auto pushInfo = [&](AssistantMessageRole role, const char* key) {

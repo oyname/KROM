@@ -32,6 +32,14 @@ struct EditorPreferences
     // Lets MCP clients (and the assistant window) change the open scene: create,
     // edit and delete entities, each change one undo step. Never saves. Off by default.
     bool mcpAllowSceneEdits = false;
+    // Assistant window backend: 0 = Claude Code, 1 = OpenAI-compatible server
+    // (OpenAI, Ollama, LM Studio, ...). The API key is stored encrypted for this
+    // Windows user (DPAPI) and kept in memory as plain text.
+    int assistantBackend = 0;
+    std::string assistantBaseUrl = "https://api.openai.com/v1";
+    std::string assistantModel;
+    std::string assistantApiKey;
+    bool assistantSendImages = true;
     std::array<int, 6> shortcutKeys{};
     std::array<std::array<float, 3>, 2> snapPresets{{{.05f, 1.f, .1f}, {1.f, 45.f, .5f}}};
     std::string lastProject;

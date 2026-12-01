@@ -16,7 +16,7 @@ krom_collect_sdk_targets("${CMAKE_SOURCE_DIR}" _krom_all_targets)
 set(_krom_libraries)
 # Editor-only libraries are linked into the editor executables and are not part
 # of the SDK's game libraries.
-set(_krom_editor_only_libraries engine_editor engine_mcp)
+set(_krom_editor_only_libraries engine_editor engine_mcp engine_ai_agent)
 foreach(_target IN LISTS _krom_all_targets)
     if((_target MATCHES "^engine_" AND NOT _target IN_LIST _krom_editor_only_libraries) OR _target STREQUAL "Jolt")
         get_target_property(_kind "${_target}" TYPE)
@@ -52,7 +52,7 @@ endforeach()
 install(EXPORT KromTargets NAMESPACE Krom:: DESTINATION cmake CONFIGURATIONS Release)
 install(DIRECTORY include/ DESTINATION include FILES_MATCHING PATTERN "*.hpp" PATTERN "*.h")
 install(DIRECTORY addons/ DESTINATION include/addons FILES_MATCHING PATTERN "*.hpp"
-        PATTERN "editor" EXCLUDE PATTERN "mcp" EXCLUDE)
+        PATTERN "editor" EXCLUDE PATTERN "mcp" EXCLUDE PATTERN "ai_agent" EXCLUDE)
 if(TARGET Jolt)
     install(DIRECTORY "${joltphysics_SOURCE_DIR}/Jolt/" DESTINATION include/Jolt FILES_MATCHING PATTERN "*.h" PATTERN "*.inl")
 endif()

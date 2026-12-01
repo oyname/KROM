@@ -99,8 +99,9 @@ public:
     // Handles one JSON-RPC message (body of a POST). Returns the response body,
     // or an empty string for notifications (HTTP 202). Used by the network
     // thread and by tests; tools/call blocks until Pump() finished the call or
-    // the timeout ran out.
-    [[nodiscard]] std::string HandleMessage(const std::string& body);
+    // the timeout ran out. In-process clients (the assistant's OpenAI backend)
+    // pass cancel to give up on a waiting call; the call is then abandoned.
+    [[nodiscard]] std::string HandleMessage(const std::string& body, const std::atomic<bool>* cancel = nullptr);
 
     // Timeout for one tools/call in milliseconds.
     void SetCallTimeoutMs(uint32_t ms) noexcept { m_callTimeoutMs = ms; }
@@ -114,7 +115,8 @@ private:
 
     void AcceptLoop();
     void HandleConnection(uintptr_t socket);
-    [[nodiscard]] std::string HandleToolsCall(const serialization::JsonValue& params, const std::string& idJson);
+    [[nodiscard]] std::string HandleToolsCall(const serialization::JsonValue& params, const std::string& idJson,
+                                              const std::atomic<bool>* cancel);
     [[nodiscard]] std::string ToolsListJson() const;
 
     std::string               m_name;

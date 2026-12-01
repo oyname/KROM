@@ -54,6 +54,10 @@ target_compile_definitions(engine_editor
         KROM_BUILD_DIR="${CMAKE_BINARY_DIR}"
         KROM_CMAKE_COMMAND="${CMAKE_COMMAND}"
 )
+if(WIN32)
+    # DPAPI for the assistant's API key in the editor preferences.
+    target_link_libraries(engine_editor PRIVATE crypt32)
+endif()
 target_link_libraries(engine_editor
     PUBLIC
         engine_core

@@ -115,6 +115,39 @@ the project folder:
   `app/editor/AssistantProcess.*` (child process with pipes),
   `app/KromEditorAppAssistant.cpp` (glue).
 
+## OpenAI-compatible backend (ChatGPT, Ollama, LM Studio)
+
+**Editor Settings > External Tools > AI Assistant > Backend** switches the
+window between Claude Code and any server with the OpenAI chat completions
+API and tool calls: OpenAI (API key), Ollama (`http://localhost:11434/v1`),
+LM Studio (`http://localhost:1234/v1`), llama.cpp and others. The model must
+support tool calls; for models without image input turn off "Send
+Screenshots as Images".
+
+- Addon `addons/ai_agent` (`engine_ai_agent`), editor only like `engine_mcp`
+  and left out of the SDK. It depends on `engine_core` only: no editor, no MCP.
+  - `HttpClient`: blocking POST over WinHTTP with a cancel token.
+  - `OpenAiAgent`: one user message on a worker thread: ask the model, run
+    the tools it calls, send the results back, until it answers in text (at
+    most 40 model calls). Tools come from a JSON-RPC callback (MCP `tools/list`
+    and `tools/call`); the editor passes `McpServer::HandleMessage`, so the
+    model gets exactly the same tools, run on the main thread. Three file
+    tools of its own replace Claude Code's: `file_list`, `file_read` (project
+    folder) and `file_write` (only below `Assets`).
+  - Output is written as Claude Code stream-json lines, so the window's
+    parser, tool lines and undo-per-answer work unchanged.
+  - Screenshots go back as a user message with an image, since tool messages
+    carry text only.
+- The API key is stored in `editor-preferences.json` encrypted with DPAPI for
+  this Windows user (`assistantApiKeyProtected`); without one, the
+  `OPENAI_API_KEY` environment variable is used for api.openai.com.
+- Stop cancels the running HTTP request and any waiting tool call
+  (`HandleMessage` takes a cancel flag) and keeps the conversation; New Chat
+  starts over. Changing the backend starts a new conversation.
+- Local models are much weaker at long tool chains (reading, writing a
+  script, building, fixing): fine for "make the light brighter", often not
+  enough for a whole script without help.
+
 ## Scene changes (phase 3)
 
 - Switch: **Editor Settings > External Tools > MCP Server > Allow Scene
