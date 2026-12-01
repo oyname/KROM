@@ -5579,6 +5579,172 @@ static void TestShadowAtlasCacheKeepsTilesUntilCastersChange(test::TestContext& 
     CHECK(ctx, !atlas.IsTileValid(0u, 0u, 1024u, 44u));
 }
 
+static void TestShadowCasterMotionTrackerSplitsStaticAndDynamic(test::TestContext& ctx)
+{
+    using engine::addons::shadow::ShadowCasterMotionTracker;
+
+    RenderQueue queue;
+    queue.objectConstants.resize(3u);
+    for (uint32_t i = 0u; i < 3u; ++i)
+        queue.objectConstants[i].worldMatrix[12] = static_cast<float>(i);
+
+    DrawList list;
+    list.passId = StandardRenderPasses::Shadow();
+    for (uint32_t i = 0u; i < 3u; ++i)
+    {
+        DrawItem item{};
+        item.entity = EntityID::Make(i + 1u, 1u);
+        item.mesh = MeshHandle::Make(1u, 1u);
+        item.cbOffset = i;
+        list.items.push_back(item);
+    }
+    list.items[2].boneBuffer = BufferHandle::Make(9u, 1u);   // skinned
+
+    ShadowCasterMotionTracker tracker;
+    DrawList statics;
+    DrawList dynamics;
+    uint64_t frame = 1u;
+    tracker.Classify(list, queue, nullptr, frame, statics, dynamics);
+    // New casters start dynamic.
+    CHECK_EQ(ctx, statics.Size(), size_t(0));
+    CHECK_EQ(ctx, dynamics.Size(), size_t(3));
+
+    uint64_t signature = 0u;
+    for (; frame <= ShadowCasterMotionTracker::kStillFrames + 1u; ++frame)
+        signature = tracker.Classify(list, queue, nullptr, frame, statics, dynamics);
+    // Still long enough: static; the skinned one never.
+    CHECK_EQ(ctx, statics.Size(), size_t(2));
+    CHECK_EQ(ctx, dynamics.Size(), size_t(1));
+    CHECK_EQ(ctx, signature, tracker.Classify(list, queue, nullptr, frame++, statics, dynamics));
+
+    // A moved caster is dynamic again and leaves the static set.
+    queue.objectConstants[1].worldMatrix[12] = 5.0f;
+    const uint64_t moved = tracker.Classify(list, queue, nullptr, frame++, statics, dynamics);
+    CHECK_EQ(ctx, statics.Size(), size_t(1));
+    CHECK_EQ(ctx, dynamics.Size(), size_t(2));
+    CHECK(ctx, moved != signature);
+
+    // Regrouping (the list is sorted by camera distance, merged instanced
+    // draws change): same instances, same static set, nothing turns dynamic.
+    RenderQueue grouped;
+    grouped.objectConstants.resize(2u);
+    grouped.objectConstants[0].worldMatrix[12] = 10.0f;
+    grouped.objectConstants[1].worldMatrix[12] = 11.0f;
+    grouped.instanceObjectConstants = grouped.objectConstants;
+    grouped.instanceEntities = { EntityID::Make(20u, 1u), EntityID::Make(21u, 1u) };
+
+    DrawItem first{};
+    first.entity = EntityID::Make(20u, 1u);
+    first.mesh = MeshHandle::Make(2u, 1u);
+    first.cbOffset = 0u;
+    DrawItem second = first;
+    second.entity = EntityID::Make(21u, 1u);
+    second.cbOffset = 1u;
+    DrawItem merged = first;
+    merged.instanceCount = 2u;
+    merged.firstInstance = 0u;
+
+    DrawList separate;
+    separate.items = { first, second };
+    DrawList together;
+    together.items = { merged };
+
+    ShadowCasterMotionTracker regroup;
+    uint64_t separateSignature = 0u;
+    uint64_t togetherSignature = 0u;
+    for (uint64_t f = 1u; f <= 2u * ShadowCasterMotionTracker::kStillFrames; ++f)
+    {
+        separateSignature = regroup.Classify(separate, grouped, nullptr, f * 2u, statics, dynamics);
+        togetherSignature = regroup.Classify(together, grouped, nullptr, f * 2u + 1u, statics, dynamics);
+    }
+    CHECK_EQ(ctx, statics.Size(), size_t(1));
+    CHECK_EQ(ctx, dynamics.Size(), size_t(0));
+    CHECK_EQ(ctx, separateSignature, togetherSignature);
+}
+
+static void TestShadowCascadeScrollMath(test::TestContext& ctx)
+{
+    using namespace engine::addons::shadow;
+    constexpr uint32_t n = 8u;
+    const float r = 4.0f;               // texel = 2r/n = 1 world unit
+    const math::Mat4 view = math::Mat4::LookAtRH({ 0.f, 10.f, 0.f }, { 0.f, 0.f, 0.f }, { 0.f, 0.f, -1.f });
+    const auto ortho = [&](float ox, float oy, float nearZ, float farZ)
+    {
+        return math::Mat4::OrthoRH(-r + ox, r + ox, -r + oy, r + oy, nearZ, farZ) * view;
+    };
+    const math::Mat4 reference = ortho(0.f, 0.f, 0.1f, 20.f);
+
+    // Window one texel right: new pixel p shows old p + 1.
+    ShadowScroll scroll = ComputeShadowScroll(reference, ortho(1.f, 0.f, 0.1f, 20.f), n);
+    CHECK(ctx, scroll.compatible);
+    CHECK_EQ(ctx, scroll.dx, 1);
+    CHECK_EQ(ctx, scroll.dy, 0);
+    // Window two texels up: rows move down on screen (y down), new rows at the top.
+    scroll = ComputeShadowScroll(reference, ortho(0.f, 2.f, 0.1f, 20.f), n);
+    CHECK(ctx, scroll.compatible);
+    CHECK_EQ(ctx, scroll.dy, -2);
+    // Another depth range alone is fine (remapped), half a texel or a turn is not.
+    CHECK(ctx, ComputeShadowScroll(reference, ortho(0.f, 0.f, 0.5f, 40.f), n).compatible);
+    CHECK(ctx, !ComputeShadowScroll(reference, ortho(0.5f, 0.f, 0.1f, 20.f), n).compatible);
+    const math::Mat4 turned = math::Mat4::OrthoRH(-r, r, -r, r, 0.1f, 20.f) *
+        math::Mat4::LookAtRH({ 0.f, 10.f, 0.f }, { 0.f, 0.f, 0.f }, { 1.f, 0.f, 0.f });
+    CHECK(ctx, !ComputeShadowScroll(reference, turned, n).compatible);
+    CHECK(ctx, !ComputeShadowScroll(reference, ortho(9.f, 0.f, 0.1f, 20.f), n).compatible);
+    // Perspective views: only unchanged.
+    const math::Mat4 persp = math::Mat4::PerspectiveFovRH(1.0f, 1.0f, 0.1f, 20.f) * view;
+    CHECK(ctx, ComputeShadowScroll(persp, persp, n).compatible);
+    CHECK(ctx, !ComputeShadowScroll(persp, math::Mat4::PerspectiveFovRH(1.1f, 1.0f, 0.1f, 20.f) * view, n).compatible);
+
+    // Exposed strips: x band full height, y band without the x band.
+    std::vector<ShadowTileRect> strips;
+    ComputeExposedShadowStrips(2, -3, n, strips);
+    CHECK_EQ(ctx, strips.size(), size_t(2));
+    if (strips.size() == 2u)
+    {
+        CHECK(ctx, strips[0].x0 == 6u && strips[0].y0 == 0u && strips[0].x1 == 8u && strips[0].y1 == 8u);
+        CHECK(ctx, strips[1].x0 == 0u && strips[1].y0 == 0u && strips[1].x1 == 6u && strips[1].y1 == 3u);
+    }
+
+    // Wrap-around: window pixel p is stored at (p + wrap) mod n.
+    std::vector<ShadowWrappedPiece> pieces;
+    SplitShadowRectAtWrap({ 0u, 0u, 8u, 2u }, 3u, 7u, n, pieces);
+    CHECK_EQ(ctx, pieces.size(), size_t(4));
+    if (pieces.size() == 4u)
+    {
+        CHECK(ctx, pieces[0].window.x1 == 5u && pieces[0].dstX == 3u && pieces[0].window.y1 == 1u && pieces[0].dstY == 7u);
+        CHECK(ctx, pieces[1].window.x0 == 5u && pieces[1].dstX == 0u);
+        CHECK(ctx, pieces[2].window.y0 == 1u && pieces[2].dstY == 0u);
+    }
+
+    // Crop: the top-left quarter fills the viewport.
+    const math::Mat4 crop = MakeShadowCropMatrix({ 0u, 0u, 4u, 4u }, n);
+    const math::Vec4 centre = crop * math::Vec4{ -0.5f, 0.5f, 0.3f, 1.0f };
+    CHECK(ctx, std::fabs(centre.x) < 1e-5f && std::fabs(centre.y) < 1e-5f && std::fabs(centre.z - 0.3f) < 1e-6f);
+    const math::Vec4 corner = crop * math::Vec4{ -1.0f, 1.0f, 0.0f, 1.0f };
+    CHECK(ctx, std::fabs(corner.x + 1.0f) < 1e-5f && std::fabs(corner.y - 1.0f) < 1e-5f);
+
+    // Static depth range covers a caster far behind the view; the remap gives
+    // back the view's depth, also after the view's range changed.
+    DrawList statics;
+    DrawItem farCaster{};
+    farCaster.hasBounds = true;
+    farCaster.boundsCenter = { 0.f, -100.f, 0.f };
+    farCaster.boundsExtents = { 1.f, 1.f, 1.f };
+    statics.items.push_back(farCaster);
+    const math::Vec4 staticRow = ComputeStaticDepthRow(reference, statics);
+    const math::Vec4 point{ 1.f, -3.f, 2.f, 1.f };
+    const auto depthOf = [&](const math::Vec4& row) { return row.x * point.x + row.y * point.y + row.z * point.z + row.w; };
+    const float farDepth = staticRow.x * 0.f + staticRow.y * -101.f + staticRow.z * 0.f + staticRow.w;
+    CHECK(ctx, farDepth > 0.0f && farDepth < 1.0f);
+    const math::Mat4 later = ortho(0.f, 0.f, 0.5f, 40.f);
+    for (const math::Mat4* current : { &reference, &later })
+    {
+        const ShadowDepthRemap remap = ComputeShadowDepthRemap(staticRow, GetDepthRow(*current));
+        const float expected = depthOf(GetDepthRow(*current));
+        CHECK(ctx, std::fabs(depthOf(staticRow) * remap.scale + remap.bias - expected) < 1e-4f);
+    }
+}
+
 static void TestShadowExtractionSkipsDirectionalWithoutVisibleReceiver(test::TestContext& ctx)
 {
     RegisterRendererTestComponents();
@@ -7489,6 +7655,8 @@ int RunRendererTests()
         .Add("Shadow extraction culls local shadow behind camera frustum", TestShadowExtractionCullsLocalShadowBehindCameraFrustum)
         .Add("Shadow caster culling filters items per shadow view", TestShadowCasterCullingFiltersItemsPerShadowView)
         .Add("Shadow atlas cache keeps tiles until casters change", TestShadowAtlasCacheKeepsTilesUntilCastersChange)
+        .Add("Shadow caster motion tracker splits static and dynamic", TestShadowCasterMotionTrackerSplitsStaticAndDynamic)
+        .Add("Shadow cascade scroll math", TestShadowCascadeScrollMath)
         .Add("Shadow extraction skips directional without visible receiver", TestShadowExtractionSkipsDirectionalWithoutVisibleReceiver)
         .Add("Shadow extraction filters directional caster outliers", TestShadowExtractionFiltersDirectionalCasterOutliers)
         .Add("Directional shadow slices match camera depth", TestDirectionalShadowSlicesMatchCameraDepth)

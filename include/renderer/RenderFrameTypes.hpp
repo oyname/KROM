@@ -81,6 +81,9 @@ struct ShadowDrawStats
     uint32_t drawn = 0u;
     uint32_t culled = 0u;
     uint32_t cachedViews = 0u;   // views whose cached atlas tile was kept
+    uint32_t staticDrawn = 0u;    // static casters drawn into the static atlas
+    uint32_t staticRebuilds = 0u; // static tiles drawn completely
+    uint32_t staticScrolls = 0u;  // static tiles of moved cascades (border strips only)
 };
 
 struct RenderStats
