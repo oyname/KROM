@@ -1,6 +1,7 @@
 #include "app/KromEditorApp.hpp"
 #include "app/editor/EditorScene.hpp"
 #include "core/Debug.hpp"
+#include "core/LogFile.hpp"
 
 #include <cstdlib>
 
@@ -9,6 +10,8 @@ int main()
     using namespace engine;
 
     Debug::ResetMinLevelForBuild();
+    // No console window: the log goes to logs/<exe name>.log next to the EXE.
+    InstallLogFileNextToExecutable();
 
     app::KromEditorAppConfig config{};
     config.backend     = app::SelectAppBackend();

@@ -1,12 +1,12 @@
 #include "krom.h"
 #include "core/PathUtf8.hpp"
 #include "core/Debug.hpp"
+#include "core/LogFile.hpp"
 
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
-#include <mutex>
 #include <string>
 #include <vector>
 
@@ -128,31 +128,6 @@ SceneLaunchConfig ResolveSceneLaunchConfig(int argc, char** argv)
     return launch;
 }
 
-#if !defined(NDEBUG)
-void InstallLogFile(const std::filesystem::path&) {}
-#else
-// Release-Runtimes haben kein Konsolenfenster: Warnungen und Fehler landen in
-// krom.log neben der EXE, damit z. B. fehlende Shader nachvollziehbar bleiben.
-void InstallLogFile(const std::filesystem::path& exeDir)
-{
-    static std::mutex mutex;
-#if defined(_WIN32)
-    static FILE* file = _wfopen((exeDir / "krom.log").c_str(), L"w");
-#else
-    static FILE* file = std::fopen((exeDir / "krom.log").c_str(), "w");
-#endif
-    if (!file)
-        return;
-    engine::Debug::onLog = [](engine::LogLevel level, const char* message) {
-        if (level < engine::LogLevel::Warning)
-            return;
-        std::lock_guard<std::mutex> lock(mutex);
-        std::fprintf(file, "%s %s\n", level >= engine::LogLevel::Error ? "[ERR ]" : "[WARN]", message);
-        std::fflush(file);
-    };
-}
-#endif
-
 } // namespace
 
 int main(int argc, char** argv)
@@ -160,7 +135,8 @@ int main(int argc, char** argv)
     engine::Debug::ResetMinLevelForBuild();
 
     const SceneLaunchConfig launch = ResolveSceneLaunchConfig(argc, argv);
-    InstallLogFile(launch.exeDir);
+    // No console window: the log goes to logs/<exe name>.log next to the EXE.
+    engine::InstallLogFileNextToExecutable();
     if (launch.warmupShaders)
     {
         // Relative Caches (.krom/ibl) sollen im Spielordner landen, nicht im

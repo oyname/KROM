@@ -100,6 +100,12 @@ public:
         s_observer.store(observer);
     }
 
+    // Log file (core/LogFile.hpp): receives every printed line.
+    static void SetLogFileSink(LogObserver sink) noexcept
+    {
+        s_fileSink.store(sink);
+    }
+
     static void NotifyLog(LogLevel level, const char* message)
     {
         if (onLog) onLog(level, message);
@@ -109,6 +115,7 @@ public:
 
 private:
     static inline std::atomic<LogObserver> s_observer{nullptr};
+    static inline std::atomic<LogObserver> s_fileSink{nullptr};
 
     // Log text is UTF-8 (paths, arrows, umlauts). The Windows console defaults to
     // the OEM code page and would show it garbled ("→" as "ÔåÆ"); switch it to
@@ -138,6 +145,8 @@ private:
         char buf[2048];
         std::vsnprintf(buf, sizeof(buf), fmt, args);
         std::fprintf(level >= LogLevel::Warning ? stderr : stdout, "%s%s\n", prefix, buf);
+        if (const auto sink = s_fileSink.load())
+            sink(level, buf);
         NotifyLog(level, buf);
     }
 };

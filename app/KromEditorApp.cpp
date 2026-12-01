@@ -61,6 +61,7 @@
 #include "addons/postprocess/PostProcessSerialization.hpp"
 #include "addons/outline/OutlineFeature.hpp"
 #include "core/Debug.hpp"
+#include "core/LogFile.hpp"
 #include "serialization/SceneSerializer.hpp"
 #include <array>
 #include <atomic>
@@ -653,8 +654,8 @@ bool RunRuntimeBuildCommands(const std::vector<engine::app::build::ProcessComman
     return true;
 }
 
-// After the export warm-up: errors and warnings of the run are in krom.log next
-// to the EXE (Release runtimes have no console). Shows the first errors.
+// After the export warm-up: errors of the run are in the log file next to the
+// EXE (core/LogFile.hpp; runtimes have no console). Shows the first errors.
 void ReportShaderWarmupLog(const std::filesystem::path& logPath,
                            engine::renderer::addons::editor::EditorState* editorState)
 {
@@ -7846,7 +7847,7 @@ bool KromEditorApp::FinishProjectExport(const ProjectExportPlan& plan)
     // noch geladen — dort gibt es in der Regel kein dxc.exe aus dem Vulkan-SDK.
     std::filesystem::remove_all(exportDir / "shader-bin", ec);
     std::filesystem::remove_all(exportDir / ".krom", ec);
-    std::filesystem::remove(exportDir / "krom.log", ec);
+    std::filesystem::remove_all(exportDir / "logs", ec);
     ec.clear();
     if (m_editorFrameCtx)
         AddEditorConsoleLog(&m_editorFrameCtx->state, engine::LogLevel::Info,
@@ -7859,7 +7860,7 @@ bool KromEditorApp::FinishProjectExport(const ProjectExportPlan& plan)
         {PathToUtf8(exportDir / "krom-project.json"), "--warmup-shaders"}, exportDir, {}};
     return StartBuildJob(Translate("export.warmup_target"), {std::move(warmup)},
         [this, exportDir, warmupExe](bool ok) {
-            ReportShaderWarmupLog(warmupExe.parent_path() / "krom.log",
+            ReportShaderWarmupLog(engine::LogFilePathForExecutable(warmupExe),
                                   m_editorFrameCtx ? &m_editorFrameCtx->state : nullptr);
             if (!m_editorFrameCtx)
                 return;
