@@ -753,13 +753,21 @@ void main(uint3 dtid : SV_DispatchThreadID)
         const float3 t = normalize(abs(n.x) > 0.5f ? cross(n, float3(0.0f, 1.0f, 0.0f)) : cross(n, float3(1.0f, 0.0f, 0.0f)));
         const float3 b = cross(n, t);
         const float3 from = p + n * lift;
-        uint seed = ScPcg(slot ^ ScPcg(scFrame * 0x51ED270Bu));
+        // The points follow the R2 sequence from a start per cell, so the points of
+        // the frames the value averages over cover the cell evenly. Plain random
+        // points made a cell on the edge of a sunlit patch jump from frame to
+        // frame (both points in the sun, then none), and every gather ray that
+        // hit it carried the jump: the ceiling over a sunlit floor flickered.
+        uint seed = ScPcg(slot ^ 0x51ED270Bu);
+        const float2 start2 = float2(ScRandom(seed), ScRandom(seed));
         TraceStats stats = TraceStatsZero();
         float3 sum = float3(0.0f, 0.0f, 0.0f);
         [loop] for (uint k = 0u; k < SC_DIRECT_POINTS; ++k)
         {
-            const float u = (ScRandom(seed) - 0.5f) * size;
-            const float v = (ScRandom(seed) - 0.5f) * size;
+            const float index = (float)((scFrame * SC_DIRECT_POINTS + k) & 65535u);
+            const float2 even2 = frac(start2 + index * float2(0.7548777f, 0.5698403f));
+            const float u = (even2.x - 0.5f) * size;
+            const float v = (even2.y - 0.5f) * size;
             float3 at = from + t * u + b * v;
             const float3 way = at - from;
             const float dist = length(way);
