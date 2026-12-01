@@ -79,25 +79,47 @@ struct FrameGraphStageContext
 class FrameGraphStage
 {
 public:
+    // Compiled graphs kept at once. The editor renders the scene view and the
+    // game view through one stage every frame; with a single cached graph the
+    // two views alternated structure keys and rebuilt the graph every frame.
+    static constexpr size_t kMaxCachedGraphs = 4u;
+    // A graph not used for this many Execute calls is dropped (view closed).
+    // Must stay below ShadowAtlasCache::kStaleUses (one atlas use per
+    // execution of a view), so a cached graph never outlives its shadow atlas.
+    static constexpr uint64_t kStaleExecutes = 120u;
+
     FrameGraphStage();
 
     [[nodiscard]] bool Execute(const FrameGraphStageContext& context,
                                FrameGraphStageResult& result);
 
+    [[nodiscard]] size_t CachedGraphCount() const noexcept { return m_cache.size(); }
+
 private:
     struct StructuralCache
     {
         uint64_t structureKey                              = 0ull;
+        uint64_t lastUse                                   = 0ull;
+        // Per graph, not per stage: executors capture these bindings at build
+        // time, and persistent per-view state in pass contributors (shadow
+        // atlases) is owned by them, so it lives exactly as long as the graph.
+        std::shared_ptr<FrameGraphRuntimeBindings> runtimeBindings;
         rendergraph::RenderGraph renderGraph;
         rendergraph::RGResourceID backbufferResource       = rendergraph::RG_INVALID_RESOURCE;
         bool compileValid                                  = false;
     };
 
     [[nodiscard]] uint64_t ComputeStructureKey(const FrameGraphStageContext& context) const noexcept;
-    void UpdateRuntimeBindings(const FrameGraphStageContext& context);
+    static void UpdateRuntimeBindings(const FrameGraphStageContext& context,
+                                      FrameGraphRuntimeBindings& bindings);
+    // Drops graphs unused for kStaleExecutes calls.
+    void EvictStale() noexcept;
+    // Entry for a new structure key; evicts the least recently used one when full.
+    [[nodiscard]] StructuralCache& AddEntry(uint64_t structureKey);
 
-    std::shared_ptr<FrameGraphRuntimeBindings> m_runtimeBindings;
-    StructuralCache m_cache;
+    // unique_ptr: result.renderGraph points into an entry, so entries never move.
+    std::vector<std::unique_ptr<StructuralCache>> m_cache;
+    uint64_t m_executeCounter = 0ull;
 };
 
 } // namespace engine::renderer

@@ -6759,9 +6759,84 @@ static void TestSelectionOutlinePerViewAndCache(test::TestContext& ctx)
     context.enableSelectionOutline = false;
     CHECK(ctx, stage.Execute(context, result));
     CHECK(ctx, pipeline.modes.size() == 2 && !pipeline.modes.back());
+    // Back to the first structure: its graph is still cached, no rebuild.
     context.enableSelectionOutline = true;
     CHECK(ctx, stage.Execute(context, result));
-    CHECK(ctx, pipeline.modes.size() == 3 && pipeline.modes.back());
+    CHECK_EQ(ctx, pipeline.modes.size(), size_t{2});
+    gpu.Shutdown();
+    shaders.Shutdown();
+    device.Shutdown();
+}
+
+// Two views through one stage (editor scene + game view): each keeps its own
+// compiled graph and runtime bindings, so alternating views does not rebuild.
+static void TestFrameGraphStageCachesGraphPerView(test::TestContext& ctx)
+{
+    struct CountingPipeline final : IRenderPipelineFeature
+    {
+        mutable uint32_t builds = 0u;
+        mutable std::vector<std::shared_ptr<FrameGraphRuntimeBindings>> captured;
+        std::string_view GetName() const noexcept override { return "PerViewCacheProbe"; }
+        bool Build(const RenderPipelineBuildContext& context, RenderPipelineBuildResult&) const override
+        {
+            ++builds;
+            captured.push_back(context.runtimeBindings);
+            context.renderGraph.AddPass("base").Execute([](const rendergraph::RGExecContext&){});
+            return true;
+        }
+    } pipeline;
+    renderer::null_backend::NullDevice device;
+    CHECK(ctx, device.Initialize(IDevice::DeviceDesc{}));
+    ShaderRuntime shaders;
+    CHECK(ctx, shaders.Initialize(device));
+    GpuResourceRuntime gpu;
+    CHECK(ctx, gpu.Initialize(device, 1u));
+    MaterialSystem materials;
+    RenderQueue queueA;
+    RenderQueue queueB;
+    FramePipelineCallbacks callbacks;
+    FrameGraphStageContext viewA{device,64u,64u,{}, {},true,{},queueA,&pipeline,shaders,materials,callbacks,nullptr,gpu};
+    FrameGraphStageContext viewB{device,32u,48u,{}, {},false,{},queueB,&pipeline,shaders,materials,callbacks,nullptr,gpu};
+    FrameGraphStage stage;
+    FrameGraphStageResult resultA;
+    FrameGraphStageResult resultB;
+    for (int frame = 0; frame < 3; ++frame)
+    {
+        CHECK(ctx, stage.Execute(viewB, resultB));
+        CHECK(ctx, stage.Execute(viewA, resultA));
+    }
+    CHECK_EQ(ctx, pipeline.builds, 2u);
+    CHECK_EQ(ctx, stage.CachedGraphCount(), size_t{2});
+    // Each graph sees its own view's data through the bindings it captured.
+    CHECK(ctx, pipeline.captured.size() == 2u && pipeline.captured[0] != pipeline.captured[1]);
+    CHECK(ctx, resultA.runtimeBindings && resultA.runtimeBindings->scene.renderQueue == &queueA);
+    CHECK(ctx, resultB.runtimeBindings && resultB.runtimeBindings->scene.renderQueue == &queueB);
+    CHECK(ctx, resultA.runtimeBindings == pipeline.captured[1]);
+    CHECK(ctx, resultB.runtimeBindings == pipeline.captured[0]);
+    CHECK(ctx, resultA.renderGraph != resultB.renderGraph);
+
+    // At most kMaxCachedGraphs graphs; the least recently used one goes first.
+    for (uint32_t size = 100u; size < 100u + FrameGraphStage::kMaxCachedGraphs; ++size)
+    {
+        FrameGraphStageContext other = viewA;
+        other.viewportWidth = size;
+        CHECK(ctx, stage.Execute(other, resultA));
+    }
+    CHECK_EQ(ctx, stage.CachedGraphCount(), FrameGraphStage::kMaxCachedGraphs);
+    const uint32_t buildsBefore = pipeline.builds;
+    CHECK(ctx, stage.Execute(viewB, resultB));
+    CHECK_EQ(ctx, pipeline.builds, buildsBefore + 1u);
+
+    // A graph unused for kStaleExecutes calls is dropped with its bindings.
+    std::weak_ptr<FrameGraphRuntimeBindings> bindingsB = resultB.runtimeBindings;
+    resultB = {};
+    pipeline.captured.clear();
+    for (uint64_t i = 0u; i <= FrameGraphStage::kStaleExecutes; ++i)
+        CHECK(ctx, stage.Execute(viewA, resultA));
+    CHECK_EQ(ctx, stage.CachedGraphCount(), size_t{1});
+    CHECK(ctx, bindingsB.expired());
+
+    resultA = {};
     gpu.Shutdown();
     shaders.Shutdown();
     device.Shutdown();
@@ -7438,6 +7513,7 @@ int RunRendererTests()
     suite
         .Add("Skinning uploads only changed palettes", TestSkinningUploadsOnlyChangedPalettes)
         .Add("Selection outline respects view and graph cache", TestSelectionOutlinePerViewAndCache)
+        .Add("Frame graph stage caches one graph per view", TestFrameGraphStageCachesGraphPerView)
         .Add("PipelineKey determinism",     TestPipelineKeyDeterminism)
         .Add("Cached editor pass uses current queue", TestCachedEditorPassUsesCurrentQueue)
         .Add("PipelineKey no padding",      TestPipelineKeyNoPadding)

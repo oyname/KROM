@@ -5,6 +5,7 @@
 #include "renderer/RenderPipelineInterfaces.hpp"
 #include "renderer/RenderPipelineTypes.hpp"
 #include "renderer/RenderRuntimeFrameBindings.hpp"
+#include <algorithm>
 
 namespace engine::renderer {
 namespace {
@@ -16,10 +17,7 @@ static inline void HashCombine(uint64_t& seed, uint64_t value) noexcept
 
 } // namespace
 
-FrameGraphStage::FrameGraphStage()
-    : m_runtimeBindings(std::make_shared<FrameGraphRuntimeBindings>())
-{
-}
+FrameGraphStage::FrameGraphStage() = default;
 
 uint64_t FrameGraphStage::ComputeStructureKey(const FrameGraphStageContext& context) const noexcept
 {
@@ -58,21 +56,51 @@ uint64_t FrameGraphStage::ComputeStructureKey(const FrameGraphStageContext& cont
     return key;
 }
 
-void FrameGraphStage::UpdateRuntimeBindings(const FrameGraphStageContext& context)
+void FrameGraphStage::UpdateRuntimeBindings(const FrameGraphStageContext& context,
+                                            FrameGraphRuntimeBindings& bindings)
 {
-    m_runtimeBindings->scene.renderQueue = &context.renderQueue;
-    m_runtimeBindings->scene.frameData = context.frameData;
-    m_runtimeBindings->scene.perFrameConstantsData = context.perFrameConstantsData;
-    m_runtimeBindings->resources.gpuRuntime = &context.gpuRuntime;
-    m_runtimeBindings->resources.perFrameCB = context.perFrameCB;
-    m_runtimeBindings->resources.perFrameBinding = {};
-    m_runtimeBindings->resources.perObjectArena = context.perObjectArena;
-    m_runtimeBindings->resources.perObjectStride = context.perObjectStride;
-    m_runtimeBindings->resources.perObjectStructured = context.perObjectStructured;
-    m_runtimeBindings->material.shaderRuntime = &context.shaderRuntime;
-    m_runtimeBindings->material.materials = &context.materials;
-    m_runtimeBindings->material.defaultTonemapMaterial = context.defaultTonemapMaterial;
-    m_runtimeBindings->material.tonemapMaterialSystem = context.tonemapMaterialSystem;
+    bindings.scene.renderQueue = &context.renderQueue;
+    bindings.scene.frameData = context.frameData;
+    bindings.scene.perFrameConstantsData = context.perFrameConstantsData;
+    bindings.resources.gpuRuntime = &context.gpuRuntime;
+    bindings.resources.perFrameCB = context.perFrameCB;
+    bindings.resources.perFrameBinding = {};
+    bindings.resources.perObjectArena = context.perObjectArena;
+    bindings.resources.perObjectStride = context.perObjectStride;
+    bindings.resources.perObjectStructured = context.perObjectStructured;
+    bindings.material.shaderRuntime = &context.shaderRuntime;
+    bindings.material.materials = &context.materials;
+    bindings.material.defaultTonemapMaterial = context.defaultTonemapMaterial;
+    bindings.material.tonemapMaterialSystem = context.tonemapMaterialSystem;
+}
+
+void FrameGraphStage::EvictStale() noexcept
+{
+    m_cache.erase(std::remove_if(m_cache.begin(), m_cache.end(),
+        [this](const std::unique_ptr<StructuralCache>& entry)
+        {
+            return entry->lastUse + kStaleExecutes < m_executeCounter;
+        }),
+        m_cache.end());
+}
+
+FrameGraphStage::StructuralCache& FrameGraphStage::AddEntry(uint64_t structureKey)
+{
+    if (m_cache.size() >= kMaxCachedGraphs)
+    {
+        auto oldest = std::min_element(m_cache.begin(), m_cache.end(),
+            [](const std::unique_ptr<StructuralCache>& a, const std::unique_ptr<StructuralCache>& b)
+            {
+                return a->lastUse < b->lastUse;
+            });
+        m_cache.erase(oldest);
+    }
+
+    auto entry = std::make_unique<StructuralCache>();
+    entry->structureKey = structureKey;
+    entry->runtimeBindings = std::make_shared<FrameGraphRuntimeBindings>();
+    m_cache.push_back(std::move(entry));
+    return *m_cache.back();
 }
 
 bool FrameGraphStage::Execute(const FrameGraphStageContext& context,
@@ -88,18 +116,36 @@ bool FrameGraphStage::Execute(const FrameGraphStageContext& context,
         return false;
     }
 
-    UpdateRuntimeBindings(context);
+    ++m_executeCounter;
+    EvictStale();
 
     const uint64_t structureKey = ComputeStructureKey(context);
-    const bool needsRebuild = !m_cache.compileValid || m_cache.structureKey != structureKey;
-
-    if (needsRebuild)
+    StructuralCache* cached = nullptr;
+    for (const std::unique_ptr<StructuralCache>& entry : m_cache)
     {
-        m_cache = {};
-        m_cache.structureKey = structureKey;
+        if (entry->compileValid && entry->structureKey == structureKey)
+        {
+            cached = entry.get();
+            break;
+        }
+    }
+
+    if (!cached)
+    {
+        // Drop a failed entry with this key, so a retry starts clean.
+        m_cache.erase(std::remove_if(m_cache.begin(), m_cache.end(),
+            [structureKey](const std::unique_ptr<StructuralCache>& entry)
+            {
+                return entry->structureKey == structureKey;
+            }),
+            m_cache.end());
+
+        StructuralCache& entry = AddEntry(structureKey);
+        entry.lastUse = m_executeCounter;
+        UpdateRuntimeBindings(context, *entry.runtimeBindings);
 
         RenderPipelineBuildContext pipelineContext{
-            m_cache.renderGraph,
+            entry.renderGraph,
             context.viewportWidth,
             context.viewportHeight,
             context.backbufferRT,
@@ -113,7 +159,7 @@ bool FrameGraphStage::Execute(const FrameGraphStageContext& context,
             context.tonemapMaterialSystem,
             context.eventBus,
             context.callbacks,
-            m_runtimeBindings,
+            entry.runtimeBindings,
             context.backgroundMode,
             context.enableBloom,
             context.clearColor,
@@ -135,31 +181,36 @@ bool FrameGraphStage::Execute(const FrameGraphStageContext& context,
             return false;
         }
 
-        m_cache.backbufferResource = pipelineResult.backbuffer;
-        context.gpuRuntime.AllocateTransientTargets(m_cache.renderGraph);
-        m_cache.renderGraph.SyncImportedResourceStates(context.device);
-        if (!m_cache.renderGraph.Compile(result.compiledFrame))
+        entry.backbufferResource = pipelineResult.backbuffer;
+        context.gpuRuntime.AllocateTransientTargets(entry.renderGraph);
+        entry.renderGraph.SyncImportedResourceStates(context.device);
+        if (!entry.renderGraph.Compile(result.compiledFrame))
             return false;
 
-        m_cache.compileValid = true;
-        Debug::LogVerbose("FrameGraphStage: Build - structureKey=0x%llx",
-                   static_cast<unsigned long long>(structureKey));
+        entry.compileValid = true;
+        cached = &entry;
+        Debug::LogVerbose("FrameGraphStage: Build - structureKey=0x%llx cached=%zu",
+                   static_cast<unsigned long long>(structureKey), m_cache.size());
     }
     else
     {
-        if (m_cache.backbufferResource != rendergraph::RG_INVALID_RESOURCE)
-            m_cache.renderGraph.SetResourceBinding(m_cache.backbufferResource, context.backbufferRT, context.backbufferTex);
-        m_cache.renderGraph.ClearTransientResourceBindings();
-        context.gpuRuntime.AllocateTransientTargets(m_cache.renderGraph);
-        m_cache.renderGraph.SyncImportedResourceStates(context.device);
-        if (!m_cache.renderGraph.ResolveCompiledFrame(result.compiledFrame))
+        // The shared per-frame data (queue, frame buffers) of this view; the
+        // graph's executors read it through the bindings they captured.
+        cached->lastUse = m_executeCounter;
+        UpdateRuntimeBindings(context, *cached->runtimeBindings);
+        if (cached->backbufferResource != rendergraph::RG_INVALID_RESOURCE)
+            cached->renderGraph.SetResourceBinding(cached->backbufferResource, context.backbufferRT, context.backbufferTex);
+        cached->renderGraph.ClearTransientResourceBindings();
+        context.gpuRuntime.AllocateTransientTargets(cached->renderGraph);
+        cached->renderGraph.SyncImportedResourceStates(context.device);
+        if (!cached->renderGraph.ResolveCompiledFrame(result.compiledFrame))
             return false;
         Debug::LogVerbose("FrameGraphStage: Reuse - structureKey=0x%llx",
                    static_cast<unsigned long long>(structureKey));
     }
 
-    result.renderGraph = &m_cache.renderGraph;
-    result.runtimeBindings = m_runtimeBindings;
+    result.renderGraph = &cached->renderGraph;
+    result.runtimeBindings = cached->runtimeBindings;
     return true;
 }
 
