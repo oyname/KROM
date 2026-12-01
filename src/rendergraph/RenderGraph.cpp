@@ -117,10 +117,11 @@ namespace engine::rendergraph {
         const char* name,
         uint32_t w, uint32_t h,
         renderer::Format fmt,
-        bool externalOutput)
+        bool externalOutput,
+        RGResourceKind kind)
     {
         return AddResource(name, RGResourceLifetime::Imported,
-            RGResourceKind::RenderTarget,
+            kind,
             tex, rt, BufferHandle::Invalid(),
             w, h, fmt, externalOutput);
     }

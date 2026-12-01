@@ -1,5 +1,6 @@
 add_library(engine_shadow STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/ShadowFeature.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/ShadowAtlasCache.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ShadowExtraction.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ShadowAtlasLayout.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ShadowViewBuilder.cpp

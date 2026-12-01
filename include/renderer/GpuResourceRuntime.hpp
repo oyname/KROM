@@ -70,6 +70,7 @@ public:
     };
 
     bool Initialize(IDevice& device, uint32_t framesInFlight = 3u);
+    [[nodiscard]] IDevice* GetDevice() const noexcept { return m_device; }
     void Shutdown();
 
     void BeginFrame(uint64_t completedFenceValue, IFence* frameFence = nullptr);

@@ -32,7 +32,7 @@ option(KROM_WITH_PARTICLES "Build particle rendering (engine_particles); simulat
 if(KROM_BUILD_EDITOR AND NOT KROM_WITH_PARTICLES)
     message(FATAL_ERROR "The editor draws particles: KROM_BUILD_EDITOR needs KROM_WITH_PARTICLES=ON")
 endif()
-option(KROM_SHOW_CONSOLE "Show a console window alongside the engine window (useful for debug logs)" ON)
+option(KROM_SHOW_CONSOLE "Show a console window alongside the engine window (logs always go to logs/<exe>.log)" OFF)
 
 function(krom_apply_console_option target)
     if(WIN32 AND NOT KROM_SHOW_CONSOLE)
@@ -169,6 +169,7 @@ target_link_libraries(engine_environment_layer PUBLIC engine_renderer_api engine
 add_library(engine_core STATIC
     # Core
     src/core/Logger.cpp
+    src/core/LogFile.cpp
     src/core/ComponentTypeRegistry.cpp
     src/core/InternedString.cpp
     src/core/ModuleSystem.cpp

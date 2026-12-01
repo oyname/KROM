@@ -695,8 +695,9 @@ once with `--warmup-shaders`, hidden and without an audio device, renders every 
 scene order for a few frames and quits. This fills `shader-bin/` (and the IBL cache) in the
 export folder, so the player's PC only loads artifacts and needs no `dxc.exe` from the Vulkan
 SDK. Shader cache keys hash paths relative to the engine asset folder or the folder holding the
-cache, so the cache stays valid when the game folder is moved. Release runtimes write warnings
-and errors to `krom.log` next to the executable; the export reports errors from the warm-up run.
+cache, so the cache stays valid when the game folder is moved. Editor and runtimes have no console window:
+the log goes to `logs/<exe name>.log` next to the executable (`core/LogFile.hpp`, previous run
+kept as `.previous.log`); the export reports errors from the warm-up run.
 
 ---
 

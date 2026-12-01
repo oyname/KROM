@@ -83,7 +83,7 @@ Hinweise vorab:
 ## Bei Fehlern bitte festhalten
 - Nummer des fehlgeschlagenen Schritts.
 - Die letzten ~30 Zeilen der Editor-Konsole.
-- Falls vorhanden: `krom.log` neben der gestarteten EXE und
+- Falls vorhanden: `logs/<exe-name>.log` neben der gestarteten EXE und
   `out\build\x64-Release\_krom_play_build.cmd`.
 
 Danach in `KOORDINATION.md` eintragen oder an Claude geben.

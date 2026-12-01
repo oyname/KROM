@@ -619,6 +619,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                     {"opaqueDraws", rs.opaqueDraws}, {"transparentDraws", rs.transparentDraws},
                     {"shadowDraws", rs.shadowDraws}, {"shadowViews", rs.shadowPass.views},
                     {"shadowCasterDrawn", rs.shadowPass.drawn}, {"shadowCasterCulled", rs.shadowPass.culled},
+                    {"shadowViewsCached", rs.shadowPass.cachedViews},
                     {"instancedDraws", rs.instancedDraws}, {"instancedObjects", rs.instancedObjects},
                     {"materialBinds", rs.opaqueCpu.materialBinds}, {"graphPasses", rs.graphPassCount},
                     {"uploadedKB", static_cast<double>(rs.uploadedBytes) / 1024.0},
