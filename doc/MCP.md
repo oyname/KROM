@@ -29,7 +29,9 @@ only the first one gets the port; the second logs a warning.
 
 | Tool | Result |
 |---|---|
-| `editor_status` | Project, scene, backend, Debug/Release build, play state, view sizes, debug view flags, frame number |
+| `editor_status` | Project, scene, backend, Debug/Release build, play state, view sizes, debug view flags, frame number, the project's scenes and whether the open scene has unsaved changes |
+| `project_open` | Opens a project while none is open (`path`, default the last project) and waits until its start scene is loaded; refused while another project is open. Writes nothing |
+| `scene_open` | Opens a scene by name (`editor_status` lists them) and waits until it is loaded. Only when the open scene has no unsaved changes; it is then left without saving. Camera moves are not changes |
 | `scene_tree` | Entities in hierarchy order with stable editor id, name, parent, depth and component types; optional `filter`, `limit` |
 | `entity_get` | All components of one entity (`id` or `name`) in the scene file format, plus world position and children |
 | `selection_get` | Selected entities |
