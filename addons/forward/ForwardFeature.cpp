@@ -2120,7 +2120,8 @@ float4 main(PSInput IN) : SV_TARGET
                         context.defaultTonemapMaterial.IsValid() && context.tonemapMaterialSystem &&
                             MaterialRuntimeBridge::GetRuntimeDesc(*context.tonemapMaterialSystem, context.defaultTonemapMaterial)
                             ? MaterialRuntimeBridge::GetRuntimeDesc(*context.tonemapMaterialSystem, context.defaultTonemapMaterial)->colorFormat
-                            : Format::RGBA8_UNORM_SRGB
+                            : Format::RGBA8_UNORM_SRGB,
+                        static_cast<uint64_t>(context.sceneOutputRT.value)
                     };
                     const auto buildPhase = [&](PassPhase phase, FrameRecipe& recipe)
                     {

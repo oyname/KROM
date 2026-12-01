@@ -1255,6 +1255,7 @@
   "perf.shadow_requests": "Schatten angefordert:%u  sichtbar:%u  Ansichten:%u",
   "perf.shadow_culled": "Schatten verworfen  Empfänger:%u  Budget:%u",
   "perf.shadow_draws": "Schattenwerfer  Ansichten:%u (zwischengespeichert:%u)  gezeichnet:%u  verworfen:%u",
+  "perf.shadow_static": "Statischer Schattenatlas  neu:%u  verschoben:%u  gezeichnet:%u",
   "perf.passes": "Pässe:%u  Übergänge:%u",
   "perf.render": "Rendering gesamt %.1f | Beginn %.1f | Acquire %.1f ms",
   "perf.prepare": "Vorbereitung %.1f | Shader %.1f | Materialien %.1f ms",

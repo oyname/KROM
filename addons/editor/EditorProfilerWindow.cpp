@@ -442,6 +442,7 @@ void DrawSceneSection(const EditorFrameContext& ctx)
         ImGui::Text(Translate("perf.shadow_culled"), shadow->culledReceiverCount, shadow->culledBudgetCount);
     }
     ImGui::Text(Translate("perf.shadow_draws"), s.shadowPass.views, s.shadowPass.cachedViews, s.shadowPass.drawn, s.shadowPass.culled);
+    ImGui::Text(Translate("perf.shadow_static"), s.shadowPass.staticRebuilds, s.shadowPass.staticScrolls, s.shadowPass.staticDrawn);
     ImGui::Text(Translate("perf.passes"), s.graphPassCount, s.graphTransitionCount);
 }
 

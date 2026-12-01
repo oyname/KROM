@@ -1255,6 +1255,7 @@
   "perf.shadow_requests": "Shadows requested:%u  visible:%u  views:%u",
   "perf.shadow_culled": "Shadows culled  receiver:%u  budget:%u",
   "perf.shadow_draws": "Shadow casters  views:%u (cached:%u)  drawn:%u  culled:%u",
+  "perf.shadow_static": "Static shadow atlas  rebuilt:%u  scrolled:%u  drawn:%u",
   "perf.passes": "Passes:%u  Transitions:%u",
   "perf.render": "Render total %.1f | Begin %.1f | Acquire %.1f ms",
   "perf.prepare": "Prepare %.1f | Shaders %.1f | Materials %.1f ms",

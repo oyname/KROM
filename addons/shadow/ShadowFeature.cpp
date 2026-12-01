@@ -17,7 +17,10 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <memory>
+#include <string>
+#include <string_view>
 
 namespace {
 
@@ -394,17 +397,18 @@ public:
 
         auto runtime = ctx.frame.runtimeBindings;
 
-        // Cached shadow maps: the atlas outlives the frame, so unchanged tiles
-        // keep their depth. Without a device or clear pipeline: transient atlas,
-        // cleared and drawn completely every frame.
+        // Cached shadow maps (ShadowAtlasCache.hpp): this frame graph's own
+        // persistent main and static atlases. Without a device, pipelines or a
+        // free slot: transient atlas, cleared and drawn completely every frame.
         renderer::IDevice* device = runtime && runtime->resources.gpuRuntime
             ? runtime->resources.gpuRuntime->GetDevice()
             : nullptr;
         ShadowAtlasCache::Atlas* atlas = nullptr;
-        if (device && m_atlasCache && m_atlasCache->IsEnabled() &&
-            m_atlasCache->EnsureClearPipeline(*device))
+        if (device && runtime && m_atlasCache && m_atlasCache->IsEnabled() &&
+            m_atlasCache->EnsurePipelines(*device))
         {
-            atlas = m_atlasCache->Acquire(*device, atlasSize);
+            atlas = m_atlasCache->Acquire(*device, atlasSize, std::static_pointer_cast<const void>(runtime),
+                                          ctx.frame.viewKey);
         }
 
         // Shadow atlas resource (D32, atlasSize x atlasSize).
@@ -423,11 +427,53 @@ public:
         }
         ctx.recipe.resources.push_back(std::move(atlasResource));
 
+        auto drawObjects = ctx.drawObjects;
+        auto atlasCache  = atlas ? m_atlasCache : nullptr;
+        // Reused per view so culling does not allocate every frame.
+        auto viewCasters = std::make_shared<renderer::DrawList>();
+
+        if (atlas)
+        {
+            // Static atlas: same tile layout, only static casters.
+            renderer::FrameRecipeResourceDesc staticResource{
+                std::string(kStaticAtlasResource),
+                false,
+                atlasSize,
+                atlasSize,
+                renderer::Format::D32_FLOAT,
+                rendergraph::RGResourceKind::ShadowMap
+            };
+            staticResource.importedRenderTarget = atlas->staticRenderTarget;
+            staticResource.importedTexture      = atlas->staticDepthTexture;
+            ctx.recipe.resources.push_back(std::move(staticResource));
+
+            renderer::FrameRecipePassDesc staticPass{};
+            staticPass.name         = "ShadowStaticPass";
+            staticPass.executorName = "frame.shadow.static";
+            staticPass.accesses.push_back({std::string(kStaticAtlasResource),
+                                           renderer::FrameRecipeAccessKind::WriteDepthStencil});
+            staticPass.renderPass.enabled            = true;
+            staticPass.renderPass.targetResourceName = std::string(kStaticAtlasResource);
+            staticPass.renderPass.viewportWidth      = atlasSize;
+            staticPass.renderPass.viewportHeight     = atlasSize;
+            staticPass.renderPass.clearDepth         = false;
+            ctx.recipe.passes.push_back(std::move(staticPass));
+
+            ctx.callbacks.Register("frame.shadow.static",
+                [runtime, drawObjects, viewCasters, atlasCache, atlas](const rendergraph::RGExecContext& execCtx)
+                {
+                    ExecuteStaticPass(*runtime, drawObjects, *viewCasters, *atlasCache, *atlas, execCtx);
+                });
+        }
+
         // Shadow-Pass: schreibt in den Atlas, Executor = "frame.shadow".
         renderer::FrameRecipePassDesc shadowPass{};
         shadowPass.name         = "ShadowPass";
         shadowPass.executorName = "frame.shadow";
         shadowPass.accesses.push_back({"ShadowMap", renderer::FrameRecipeAccessKind::WriteDepthStencil});
+        if (atlas)
+            shadowPass.accesses.push_back({std::string(kStaticAtlasResource),
+                                           renderer::FrameRecipeAccessKind::ReadDepthStencil});
         shadowPass.renderPass.enabled             = true;
         shadowPass.renderPass.targetResourceName  = "ShadowMap";
         shadowPass.renderPass.viewportWidth       = atlasSize;
@@ -438,158 +484,337 @@ public:
 
         // Executor – Atlas-Layout, Per-View VP-Matrix, Draw.
         // drawObjects kapselt die per-Objekt Material-Bind+Draw-Logik der Pipeline.
-        auto drawObjects = ctx.drawObjects;
-        auto atlasCache  = atlas ? m_atlasCache : nullptr;
-        // Reused per view so culling does not allocate every frame.
-        auto viewCasters = std::make_shared<renderer::DrawList>();
         ctx.callbacks.Register("frame.shadow",
             [runtime, drawObjects, viewCasters, atlasCache, atlas](const rendergraph::RGExecContext& execCtx)
             {
-                if (!runtime || !runtime->scene.renderQueue)
-                    return;
-                const renderer::DrawList* list =
-                    runtime->scene.renderQueue->FindList(renderer::StandardRenderPasses::Shadow());
-                if (!list || !runtime->scene.perFrameConstantsData || !runtime->resources.perFrameCB.IsValid())
-                    return;
-
-                const auto* shadowData =
-                    runtime->scene.frameData.GetFrameData<ShadowFrameData>();
-                if (!shadowData || !shadowData->HasCurrentRenderPathRequests())
-                {
-                    // Draws over the whole atlas: no cached tile survives.
-                    if (atlas)
-                        atlas->tiles.clear();
-                    if (drawObjects && list) drawObjects(*list, execCtx);
-                    return;
-                }
-
-                const uint32_t shadowCount = static_cast<uint32_t>(
-                    std::min<size_t>(shadowData->currentRenderPath.requestIndices.size(), UINT32_MAX));
-
-                uint32_t shadowViewCount = 0u;
-                for (uint32_t i = 0u; i < shadowCount; ++i)
-                {
-                    const size_t requestIndex = shadowData->currentRenderPath.requestIndices[i];
-                    if (requestIndex >= shadowData->requests.size())
-                        continue;
-                    shadowViewCount += static_cast<uint32_t>(
-                        std::min<size_t>(shadowData->requests[requestIndex].views.size(),
-                                         static_cast<size_t>(UINT32_MAX - shadowViewCount)));
-                }
-
-                const renderer::BufferBinding previousBinding = runtime->resources.perFrameBinding;
-                const auto arena =
-                    runtime->resources.gpuRuntime
-                        ? runtime->resources.gpuRuntime->AllocateConstantArena(
-                              sizeof(renderer::FrameConstants), shadowViewCount, "ShadowPerFrameArena")
-                        : renderer::GpuResourceRuntime::ConstantArenaResult{};
-
-                uint32_t atlasViewIndex = 0u;
-                for (uint32_t shadowIndex = 0u; shadowIndex < shadowCount; ++shadowIndex)
-                {
-                    const size_t requestIndex =
-                        shadowData->currentRenderPath.requestIndices[shadowIndex];
-                    if (requestIndex >= shadowData->requests.size())
-                        continue;
-                    const auto& request = shadowData->requests[requestIndex];
-                    if (request.views.empty())
-                        continue;
-
-                    const uint32_t requestViewCount = static_cast<uint32_t>(request.views.size());
-
-                    for (uint32_t vi = 0u; vi < requestViewCount; ++vi, ++atlasViewIndex)
-                    {
-                        const auto& view = request.views[vi];
-                        const uint32_t tileSize = ShadowTileSize(request);
-                        const math::Mat4 adjustedVP =
-                            execCtx.device->GetShadowClipSpaceAdjustment() * view.viewProj;
-                        auto& shadowStats = runtime->shadowPass;
-                        ++shadowStats.views;
-
-                        // Only casters that intersect this shadow view can write
-                        // depth into its tile (near plane excluded: depth is clamped).
-                        const size_t culled = FilterShadowCastersForView(*list, view.viewProj, *viewCasters);
-                        const renderer::DrawList& casters = culled == 0u ? *list : *viewCasters;
-                        shadowStats.culled += static_cast<uint32_t>(culled);
-
-                        // Cached tile: same light view and the same casters as
-                        // when it was drawn, so its depth is still right.
-                        ShadowTileSignature signature{};
-                        if (atlas)
-                        {
-                            const auto* shaderRuntime = runtime->material.shaderRuntime;
-                            signature = ComputeShadowTileSignature(
-                                adjustedVP, view.atlasX, view.atlasY, tileSize, casters,
-                                *runtime->scene.renderQueue, runtime->material.materials,
-                                shaderRuntime && shaderRuntime->HasPendingShaderCompiles());
-                            if (signature.cacheable &&
-                                atlas->IsTileValid(view.atlasX, view.atlasY, tileSize, signature.value))
-                            {
-                                ++shadowStats.cachedViews;
-                                continue;
-                            }
-                        }
-                        shadowStats.drawn += static_cast<uint32_t>(casters.items.size());
-
-                        renderer::FrameConstants shadowFrame = *runtime->scene.perFrameConstantsData;
-                        // Im Shadow-Pass ist das Licht die Kamera: die Shadow-VSs
-                        // transformieren mit viewProjMatrix dieser Pro-View-Konstanten.
-                        std::memcpy(shadowFrame.viewProjMatrix,
-                                    adjustedVP.Data(),
-                                    sizeof(shadowFrame.viewProjMatrix));
-
-                        if (arena.buffer.IsValid() && arena.alignedStride > 0u)
-                        {
-                            const uint32_t offset = atlasViewIndex * arena.alignedStride;
-                            runtime->resources.gpuRuntime->UploadBuffer(arena.buffer,
-                                                                        &shadowFrame,
-                                                                        sizeof(renderer::FrameConstants),
-                                                                        offset);
-                            runtime->resources.perFrameBinding = renderer::BufferBinding{
-                                arena.buffer,
-                                offset,
-                                static_cast<uint32_t>(sizeof(renderer::FrameConstants))
-                            };
-                        }
-                        else
-                        {
-                            runtime->resources.perFrameBinding = {};
-                            execCtx.device->UploadBufferData(runtime->resources.perFrameCB,
-                                                             &shadowFrame,
-                                                             sizeof(renderer::FrameConstants));
-                        }
-
-                        // Tile placed by ShadowAtlasLayout.
-                        execCtx.cmd->SetViewport(static_cast<float>(view.atlasX),
-                                                 static_cast<float>(view.atlasY),
-                                                 static_cast<float>(tileSize),
-                                                 static_cast<float>(tileSize),
-                                                 0.f, 1.f);
-                        execCtx.cmd->SetScissor(static_cast<int32_t>(view.atlasX),
-                                                static_cast<int32_t>(view.atlasY),
-                                                tileSize, tileSize);
-                        if (atlas)
-                        {
-                            atlasCache->ClearViewport(*execCtx.cmd);
-                            atlas->StoreTile(view.atlasX, view.atlasY, tileSize,
-                                             signature.value, signature.cacheable && drawObjects);
-                        }
-                        if (drawObjects && !casters.items.empty())
-                            drawObjects(casters, execCtx);
-                    }
-                }
-
-                runtime->resources.perFrameBinding = previousBinding;
-                if (!arena.buffer.IsValid())
-                {
-                    execCtx.device->UploadBufferData(runtime->resources.perFrameCB,
-                                                     runtime->scene.perFrameConstantsData,
-                                                     sizeof(renderer::FrameConstants));
-                }
+                ExecuteMainPass(*runtime, drawObjects, *viewCasters, atlasCache.get(), atlas, execCtx);
             });
     }
 
 private:
+    static constexpr std::string_view kStaticAtlasResource = "ShadowStaticAtlas";
+
+    using DrawObjectsFn = std::function<void(const renderer::DrawList&, const rendergraph::RGExecContext&)>;
+
+    // Shadow views of this frame in atlas order.
+    template <typename Fn>
+    static uint32_t ForEachShadowView(const ShadowFrameData& shadowData, Fn&& fn)
+    {
+        uint32_t atlasViewIndex = 0u;
+        for (const size_t requestIndex : shadowData.currentRenderPath.requestIndices)
+        {
+            if (requestIndex >= shadowData.requests.size())
+                continue;
+            const ShadowRequest& request = shadowData.requests[requestIndex];
+            for (const ShadowView& view : request.views)
+            {
+                fn(request, view, atlasViewIndex);
+                ++atlasViewIndex;
+            }
+        }
+        return atlasViewIndex;
+    }
+
+    [[nodiscard]] static uint32_t CountShadowViews(const ShadowFrameData& shadowData)
+    {
+        return ForEachShadowView(shadowData, [](const ShadowRequest&, const ShadowView&, uint32_t) {});
+    }
+
+    // Per-frame constants with the light as camera, bound for the shadow VS.
+    static void BindShadowFrameConstants(renderer::FrameGraphRuntimeBindings& runtime,
+                                         const rendergraph::RGExecContext& execCtx,
+                                         const renderer::GpuResourceRuntime::ConstantArenaResult& arena,
+                                         uint32_t slot,
+                                         const math::Mat4& adjustedViewProj)
+    {
+        renderer::FrameConstants shadowFrame = *runtime.scene.perFrameConstantsData;
+        // Im Shadow-Pass ist das Licht die Kamera: die Shadow-VSs
+        // transformieren mit viewProjMatrix dieser Pro-View-Konstanten.
+        std::memcpy(shadowFrame.viewProjMatrix, adjustedViewProj.Data(), sizeof(shadowFrame.viewProjMatrix));
+
+        if (arena.buffer.IsValid() && arena.alignedStride > 0u)
+        {
+            const uint32_t offset = slot * arena.alignedStride;
+            runtime.resources.gpuRuntime->UploadBuffer(arena.buffer, &shadowFrame,
+                                                       sizeof(renderer::FrameConstants), offset);
+            runtime.resources.perFrameBinding = renderer::BufferBinding{
+                arena.buffer, offset, static_cast<uint32_t>(sizeof(renderer::FrameConstants)) };
+        }
+        else
+        {
+            runtime.resources.perFrameBinding = {};
+            execCtx.device->UploadBufferData(runtime.resources.perFrameCB, &shadowFrame,
+                                             sizeof(renderer::FrameConstants));
+        }
+    }
+
+    static void RestoreFrameConstants(renderer::FrameGraphRuntimeBindings& runtime,
+                                      const rendergraph::RGExecContext& execCtx,
+                                      const renderer::BufferBinding& previousBinding,
+                                      const renderer::GpuResourceRuntime::ConstantArenaResult& arena)
+    {
+        runtime.resources.perFrameBinding = previousBinding;
+        if (!arena.buffer.IsValid())
+            execCtx.device->UploadBufferData(runtime.resources.perFrameCB, runtime.scene.perFrameConstantsData,
+                                             sizeof(renderer::FrameConstants));
+    }
+
+    static void SetTileViewport(const rendergraph::RGExecContext& execCtx,
+                                uint32_t x, uint32_t y, uint32_t width, uint32_t height)
+    {
+        execCtx.cmd->SetViewport(static_cast<float>(x), static_cast<float>(y),
+                                 static_cast<float>(width), static_cast<float>(height), 0.f, 1.f);
+        execCtx.cmd->SetScissor(static_cast<int32_t>(x), static_cast<int32_t>(y), width, height);
+    }
+
+    // Static atlas: rebuilds a static tile when the static casters changed or
+    // the view turned; sun cascades that only moved draw the exposed strips.
+    static void ExecuteStaticPass(renderer::FrameGraphRuntimeBindings& runtime,
+                                  const DrawObjectsFn& drawObjects,
+                                  renderer::DrawList& scratch,
+                                  ShadowAtlasCache& cache,
+                                  ShadowAtlasCache::Atlas& atlas,
+                                  const rendergraph::RGExecContext& execCtx)
+    {
+        atlas.plans.clear();
+        cache.Touch(atlas);
+        if (!runtime.scene.renderQueue || !runtime.scene.perFrameConstantsData ||
+            !runtime.resources.perFrameCB.IsValid())
+            return;
+        const renderer::DrawList* list =
+            runtime.scene.renderQueue->FindList(renderer::StandardRenderPasses::Shadow());
+        const auto* shadowData = runtime.scene.frameData.GetFrameData<ShadowFrameData>();
+        if (!list || !shadowData || !shadowData->HasCurrentRenderPathRequests())
+            return;
+
+        const auto* shaderRuntime = runtime.material.shaderRuntime;
+        const bool staticCacheable = !(shaderRuntime && shaderRuntime->HasPendingShaderCompiles()) &&
+                                     static_cast<bool>(drawObjects);
+        ++atlas.frame;
+        const uint64_t staticSignature = atlas.motion.Classify(
+            *list, *runtime.scene.renderQueue, runtime.material.materials, atlas.frame,
+            atlas.staticCasters, atlas.dynamicCasters);
+
+        const uint32_t viewCount = CountShadowViews(*shadowData);
+        atlas.plans.assign(viewCount, {});
+
+        // A rebuild draws one tile, a move at most 8 wrapped strip pieces.
+        const auto arena = runtime.resources.gpuRuntime
+            ? runtime.resources.gpuRuntime->AllocateConstantArena(
+                  sizeof(renderer::FrameConstants), viewCount * 8u, "ShadowStaticFrameArena")
+            : renderer::GpuResourceRuntime::ConstantArenaResult{};
+        const renderer::BufferBinding previousBinding = runtime.resources.perFrameBinding;
+        const math::Mat4 adjust = execCtx.device->GetShadowClipSpaceAdjustment();
+        const math::Mat4 adjustInverse = adjust.Inverse();
+        auto& stats = runtime.shadowPass;
+        uint32_t arenaSlot = 0u;
+
+        // Clears the viewport and draws the static casters that reach it.
+        const auto drawStatic = [&](const math::Mat4& adjustedViewProj,
+                                    uint32_t x, uint32_t y, uint32_t width, uint32_t height)
+        {
+            BindShadowFrameConstants(runtime, execCtx, arena, arenaSlot++, adjustedViewProj);
+            SetTileViewport(execCtx, x, y, width, height);
+            cache.ClearViewport(*execCtx.cmd);
+            const size_t culled = FilterShadowCastersForView(atlas.staticCasters,
+                                                             adjustInverse * adjustedViewProj, scratch);
+            const renderer::DrawList& casters = culled == 0u ? atlas.staticCasters : scratch;
+            stats.staticDrawn += static_cast<uint32_t>(casters.items.size());
+            if (drawObjects && !casters.items.empty())
+                drawObjects(casters, execCtx);
+        };
+
+        std::vector<ShadowTileRect> strips;
+        std::vector<ShadowWrappedPiece> pieces;
+        ForEachShadowView(*shadowData, [&](const ShadowRequest& request, const ShadowView& view, uint32_t index)
+        {
+            const uint32_t tileSize = ShadowTileSize(request);
+            const math::Mat4 viewProj = adjust * view.viewProj;
+            ShadowAtlasCache::StaticTile& tile = atlas.FindOrAddStaticTile(view.atlasX, view.atlasY, tileSize);
+
+            bool rebuild = !tile.valid || tile.staticSignature != staticSignature;
+            ShadowScroll scroll{};
+            if (!rebuild)
+            {
+                scroll = ComputeShadowScroll(tile.referenceViewProj, viewProj, tileSize);
+                rebuild = !scroll.compatible;
+            }
+
+            if (rebuild)
+            {
+                tile.depthRow = ComputeStaticDepthRow(viewProj, atlas.staticCasters);
+                tile.wrapX = 0u;
+                tile.wrapY = 0u;
+                drawStatic(ReplaceDepthRow(viewProj, tile.depthRow), view.atlasX, view.atlasY, tileSize, tileSize);
+                tile.version = ++atlas.staticVersionCounter;
+                ++stats.staticRebuilds;
+            }
+            else if (scroll.dx != 0 || scroll.dy != 0)
+            {
+                const int32_t n = static_cast<int32_t>(tileSize);
+                const auto wrapAdd = [n](uint32_t wrap, int32_t delta)
+                {
+                    return static_cast<uint32_t>(((static_cast<int32_t>(wrap) + delta) % n + n) % n);
+                };
+                tile.wrapX = wrapAdd(tile.wrapX, scroll.dx);
+                tile.wrapY = wrapAdd(tile.wrapY, scroll.dy);
+
+                const math::Mat4 staticViewProj = ReplaceDepthRow(viewProj, tile.depthRow);
+                ComputeExposedShadowStrips(scroll.dx, scroll.dy, tileSize, strips);
+                for (const ShadowTileRect& strip : strips)
+                {
+                    SplitShadowRectAtWrap(strip, tile.wrapX, tile.wrapY, tileSize, pieces);
+                    for (const ShadowWrappedPiece& piece : pieces)
+                    {
+                        drawStatic(MakeShadowCropMatrix(piece.window, tileSize) * staticViewProj,
+                                   view.atlasX + piece.dstX, view.atlasY + piece.dstY,
+                                   piece.window.x1 - piece.window.x0, piece.window.y1 - piece.window.y0);
+                    }
+                }
+                tile.version = ++atlas.staticVersionCounter;
+                ++stats.staticScrolls;
+            }
+
+            tile.referenceViewProj = viewProj;
+            tile.staticSignature = staticSignature;
+            // Incomplete (shaders compiling): rebuilt next frame.
+            tile.valid = staticCacheable;
+
+            ShadowAtlasCache::ViewPlan& plan = atlas.plans[index];
+            plan.hasStatic = true;
+            plan.cacheable = staticCacheable;
+            plan.wrapX = tile.wrapX;
+            plan.wrapY = tile.wrapY;
+            plan.remap = ComputeShadowDepthRemap(tile.depthRow, GetDepthRow(viewProj));
+            plan.staticVersion = tile.version;
+        });
+
+        RestoreFrameConstants(runtime, execCtx, previousBinding, arena);
+    }
+
+    // Main atlas: tiles whose light view, static tile and dynamic casters are
+    // unchanged are kept; the others are filled from the static tile and the
+    // dynamic casters drawn on top.
+    static void ExecuteMainPass(renderer::FrameGraphRuntimeBindings& runtime,
+                                const DrawObjectsFn& drawObjects,
+                                renderer::DrawList& scratch,
+                                ShadowAtlasCache* cache,
+                                ShadowAtlasCache::Atlas* atlas,
+                                const rendergraph::RGExecContext& execCtx)
+    {
+        if (!runtime.scene.renderQueue)
+            return;
+        const renderer::DrawList* list =
+            runtime.scene.renderQueue->FindList(renderer::StandardRenderPasses::Shadow());
+        if (!list || !runtime.scene.perFrameConstantsData || !runtime.resources.perFrameCB.IsValid())
+            return;
+
+        const auto* shadowData = runtime.scene.frameData.GetFrameData<ShadowFrameData>();
+        if (!shadowData || !shadowData->HasCurrentRenderPathRequests())
+        {
+            // Draws over the whole atlas: no cached tile survives.
+            if (atlas)
+                atlas->tiles.clear();
+            if (drawObjects)
+                drawObjects(*list, execCtx);
+            return;
+        }
+
+        const uint32_t viewCount = CountShadowViews(*shadowData);
+        const renderer::BufferBinding previousBinding = runtime.resources.perFrameBinding;
+        const auto arena = runtime.resources.gpuRuntime
+            ? runtime.resources.gpuRuntime->AllocateConstantArena(
+                  sizeof(renderer::FrameConstants), viewCount, "ShadowPerFrameArena")
+            : renderer::GpuResourceRuntime::ConstantArenaResult{};
+        const auto copyArena = atlas && runtime.resources.gpuRuntime
+            ? runtime.resources.gpuRuntime->AllocateConstantArena(
+                  sizeof(ShadowCopyConstants), viewCount, "ShadowCopyArena")
+            : renderer::GpuResourceRuntime::ConstantArenaResult{};
+
+        // Without copy constants the static atlas cannot be used: all casters.
+        const bool canCopy = copyArena.buffer.IsValid() && copyArena.alignedStride > 0u;
+        const auto* shaderRuntime = runtime.material.shaderRuntime;
+        const bool shadersCompiling = shaderRuntime && shaderRuntime->HasPendingShaderCompiles();
+        const math::Mat4 adjust = execCtx.device->GetShadowClipSpaceAdjustment();
+        auto& stats = runtime.shadowPass;
+
+        ForEachShadowView(*shadowData, [&](const ShadowRequest& request, const ShadowView& view, uint32_t index)
+        {
+            const uint32_t tileSize = ShadowTileSize(request);
+            const math::Mat4 adjustedVP = adjust * view.viewProj;
+            ++stats.views;
+
+            // With the static atlas only the dynamic casters are drawn here.
+            const ShadowAtlasCache::ViewPlan* plan =
+                atlas && canCopy && index < atlas->plans.size() && atlas->plans[index].hasStatic
+                    ? &atlas->plans[index]
+                    : nullptr;
+            const renderer::DrawList& source = plan ? atlas->dynamicCasters : *list;
+
+            // Only casters that intersect this shadow view can write
+            // depth into its tile (near plane excluded: depth is clamped).
+            const size_t culled = FilterShadowCastersForView(source, view.viewProj, scratch);
+            const renderer::DrawList& casters = culled == 0u ? source : scratch;
+            stats.culled += static_cast<uint32_t>(culled);
+
+            // Cached tile: same light view, static tile and dynamic casters as
+            // when it was drawn, so its depth is still right.
+            ShadowTileSignature signature{};
+            if (atlas)
+            {
+                signature = ComputeShadowTileSignature(
+                    adjustedVP, view.atlasX, view.atlasY, tileSize, casters,
+                    *runtime.scene.renderQueue, runtime.material.materials, shadersCompiling,
+                    plan ? plan->staticVersion : 0u);
+                if (plan && !plan->cacheable)
+                    signature.cacheable = false;
+                if (signature.cacheable &&
+                    atlas->IsTileValid(view.atlasX, view.atlasY, tileSize, signature.value))
+                {
+                    ++stats.cachedViews;
+                    return;
+                }
+            }
+            stats.drawn += static_cast<uint32_t>(casters.items.size());
+
+            BindShadowFrameConstants(runtime, execCtx, arena, index, adjustedVP);
+            SetTileViewport(execCtx, view.atlasX, view.atlasY, tileSize, tileSize);
+
+            if (atlas && cache)
+            {
+                if (plan)
+                {
+                    ShadowCopyConstants constants{};
+                    constants.tile[0] = static_cast<float>(view.atlasX);
+                    constants.tile[1] = static_cast<float>(view.atlasY);
+                    constants.tile[2] = static_cast<float>(tileSize);
+                    constants.wrap[0] = static_cast<float>(plan->wrapX);
+                    constants.wrap[1] = static_cast<float>(plan->wrapY);
+                    constants.depth[0] = plan->remap.scale;
+                    constants.depth[1] = plan->remap.bias;
+                    const uint32_t offset = index * copyArena.alignedStride;
+                    runtime.resources.gpuRuntime->UploadBuffer(copyArena.buffer, &constants,
+                                                               sizeof(constants), offset);
+                    execCtx.cmd->SetConstantBufferRange(
+                        renderer::CBSlots::PerMaterial,
+                        renderer::BufferBinding{ copyArena.buffer, offset, static_cast<uint32_t>(sizeof(constants)) },
+                        renderer::ShaderStageMask::Fragment);
+                    cache->CopyStaticIntoViewport(*execCtx.cmd, atlas->staticDepthTexture);
+                }
+                else
+                {
+                    cache->ClearViewport(*execCtx.cmd);
+                }
+                atlas->StoreTile(view.atlasX, view.atlasY, tileSize,
+                                 signature.value, signature.cacheable && static_cast<bool>(drawObjects));
+            }
+            if (drawObjects && !casters.items.empty())
+                drawObjects(casters, execCtx);
+        });
+
+        RestoreFrameConstants(runtime, execCtx, previousBinding, arena);
+    }
+
     std::shared_ptr<ShadowAtlasCache> m_atlasCache;
 };
 
