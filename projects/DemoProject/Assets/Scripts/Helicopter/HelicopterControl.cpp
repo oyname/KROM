@@ -34,6 +34,9 @@ void HelicopterControl::OnUpdate(engine::script::IScriptContext& ctx)
     using engine::math::Quat;
     using engine::math::Vec3;
 
+    if (simulatorActive)
+        return;
+
     // Capped so a long frame (e.g. a loading hitch) cannot blow up the spring.
     const float dt = std::min(ctx.DeltaTime(), 0.05f);
     if (dt <= 0.0f)
@@ -82,6 +85,9 @@ void HelicopterControl::OnUpdate(engine::script::IScriptContext& ctx)
 
 void HelicopterControl::OnFixedUpdate(engine::script::IScriptContext& ctx)
 {
+    if (simulatorActive)
+        return;
+
     const auto* body = ctx.Get<engine::RigidBodyComponent>();
     if (!body || !body->enabled || body->type != engine::RigidBodyType::Dynamic)
         return;
@@ -102,4 +108,39 @@ void HelicopterControl::OnFixedUpdate(engine::script::IScriptContext& ctx)
     const float lift = std::clamp(weight + extraLift, 0.0f, weight * std::max(maxLiftFactor, 1.0f));
 
     ctx.AddForce(engine::math::Vec3{ 0.f, lift, 0.f });
+}
+
+void HelicopterControl::OnEvent(engine::script::IScriptContext& ctx, const engine::script::ScriptEvent& event)
+{
+    using engine::math::Vec3;
+
+    if (event.name != "HeliSimulator")
+        return;
+    simulatorActive = event.value > 0.5f;
+    if (simulatorActive)
+        return;
+
+    // Take over from the pose the simulator left: heading, lean and speed.
+    Vec3 nose{ noseAxis.x, 0.f, noseAxis.z };
+    nose = nose.LengthSq() > 1e-6f ? nose.Normalized() : Vec3{ -1.f, 0.f, 0.f };
+    const Vec3 side = Vec3::Cross(nose, Vec3::Up());
+
+    const engine::math::Quat rotation = ctx.GetRotation();
+    const Vec3 noseWorld = rotation.Rotate(nose);
+    const Vec3 sideWorld = rotation.Rotate(side);
+
+    const Vec3 startNose = startRotation.Rotate(nose);
+    const Vec3 flatNose{ noseWorld.x, 0.f, noseWorld.z };
+    if (flatNose.LengthSq() > 1e-6f)
+    {
+        const float cross = Vec3::Cross(startNose, flatNose).y;
+        const float dot = startNose.x * flatNose.x + startNose.z * flatNose.z;
+        yawDeg = engine::math::RAD_TO_DEG * std::atan2(cross, dot);
+    }
+    pitchDeg = -engine::math::RAD_TO_DEG * std::asin(std::clamp(noseWorld.y, -1.0f, 1.0f));
+    bankDeg = engine::math::RAD_TO_DEG * std::asin(std::clamp(-sideWorld.y, -1.0f, 1.0f));
+    pitchRate = bankRate = turnRate = 0.0f;
+
+    velocity = ctx.GetVelocity();
+    velocity.y = 0.0f;
 }

@@ -41,8 +41,12 @@ public:
     void OnStart(engine::script::IScriptContext& ctx) override;
     void OnUpdate(engine::script::IScriptContext& ctx) override;
     void OnFixedUpdate(engine::script::IScriptContext& ctx) override;
+    // "HeliSimulator" from HelicopterSimulator: value 1 = simulator flies,
+    // this script pauses; 0 = this script takes over from the current pose.
+    void OnEvent(engine::script::IScriptContext& ctx, const engine::script::ScriptEvent& event) override;
 
 private:
+    bool simulatorActive = false;
     [[nodiscard]] bool HasDynamicBody(engine::script::IScriptContext& ctx);
 
     engine::math::Quat startRotation{};

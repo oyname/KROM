@@ -5,7 +5,7 @@
   "backend": "vulkan",
   "assetRoot": "Assets",
   "shaderCache": "shader-bin",
-  "editorScene": "Assets/Scenes/Room 2.json",
+  "editorScene": "Assets/Scenes/car.json",
   "sceneOrder": [
     "car",
     "Room 2",
@@ -90,7 +90,7 @@
       "bloomEnabled": true,
       "bloomIntensity": 0.01,
       "bloomThreshold": 0.02,
-      "shadowSunResolution": 2048,
+      "shadowSunResolution": 1024,
       "shadowLocalResolution": 2048,
       "shadowFilter": 2
     }
