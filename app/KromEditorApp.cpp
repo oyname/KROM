@@ -6921,14 +6921,26 @@ void KromEditorApp::ProcessPendingSceneSwitch()
         if (job->openingProject)
         {
             if (m_assetPipeline && !processAssets(job->assetEntities.size(), [&](size_t index) {
+                    const auto meshStart = std::chrono::steady_clock::now();
                     addons::mesh_renderer::ResolveMeshAssetBindings(
                         *m_assetPipeline, m_assetRegistry, *m_world, {&job->assetEntities[index], 1});
+                    const double ms = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - meshStart).count();
+                    if (ms >= 50.0)
+                    {
+                        const auto* mesh = m_world->Get<MeshComponent>(job->assetEntities[index]);
+                        Debug::Log("KromEditorApp: project load: mesh %s %.0f ms",
+                            mesh ? mesh->meshAssetPath.c_str() : "?", ms);
+                    }
                 }))
                 return;
+            stageDone("meshes: resolve entities");
             EnsureCameraGizmos();
+            stageDone("meshes: camera gizmos");
             // Prefab synchronization compares against resolved materials; this full
             // pass used to run inside EnsureCameraGizmos.
             renderer::addons::editor::ResolveMaterialAssetBindings(*m_editorFrameCtx);
+            stageDone("meshes: material pass");
             collectAssetEntities();
         }
         else

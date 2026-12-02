@@ -304,23 +304,35 @@ void ResolveMeshAssetBindings(assets::AssetPipeline&  pipeline,
                 return;
             }
 
-            auto meshAsset = std::make_unique<assets::MeshAsset>(
-                std::move(bundle.meshes[meshIndex]));
-            meshAsset->path             = assetPath;
-            meshAsset->state            = assets::AssetState::Loaded;
-            meshAsset->gpuStatus.dirty  = true;
-            meshAsset->gpuStatus.uploaded = false;
-            // materialHandles aus dem ImportedBundle sind CPU-AssetRegistry-Handles
-            // des Importers, KEINE GPU-Runtime-Handles. Wenn EmitSubmeshProxies sie
-            // als Fallback verwendet (weil MaterialComponent::material noch Invalid
-            // ist), landet ein falscher Handle im GPU-Draw-Call → VK_ERROR_DEVICE_LOST.
-            // Die korrekte GPU-Material-Zuweisung erfolgt danach durch
-            // ResolveMaterialAssetBindings → AcquireSharedRuntimeMaterial.
-            meshAsset->materialHandles.clear();
+            const auto registerMesh = [&](const std::string& key, assets::MeshAsset&& source) {
+                auto meshAsset = std::make_unique<assets::MeshAsset>(std::move(source));
+                meshAsset->path             = key;
+                meshAsset->state            = assets::AssetState::Loaded;
+                meshAsset->gpuStatus.dirty  = true;
+                meshAsset->gpuStatus.uploaded = false;
+                // materialHandles aus dem ImportedBundle sind CPU-AssetRegistry-Handles
+                // des Importers, KEINE GPU-Runtime-Handles. Wenn EmitSubmeshProxies sie
+                // als Fallback verwendet (weil MaterialComponent::material noch Invalid
+                // ist), landet ein falscher Handle im GPU-Draw-Call → VK_ERROR_DEVICE_LOST.
+                // Die korrekte GPU-Material-Zuweisung erfolgt danach durch
+                // ResolveMaterialAssetBindings → AcquireSharedRuntimeMaterial.
+                meshAsset->materialHandles.clear();
+                return registry.GetOrAddMesh(key, std::move(meshAsset));
+            };
 
-            const MeshHandle handle =
-                registry.GetOrAddMesh(assetPath, std::move(meshAsset));
-            mc->mesh = handle;
+            mc->mesh = registerMesh(assetPath, std::move(bundle.meshes[meshIndex]));
+            // A model's parts are usually all in the scene, one entity each. Register
+            // the other meshes of the file too, so their entities find them by path
+            // above instead of importing the whole file again (a 32-part model was
+            // parsed 32 times when a project opened).
+            for (size_t i = 0; i < bundle.meshes.size(); ++i)
+            {
+                if (i == meshIndex)
+                    continue;
+                const std::string key = basePath + "#mesh/" + std::to_string(i);
+                if (!registry.FindMeshByPath(key).IsValid())
+                    (void)registerMesh(key, std::move(bundle.meshes[i]));
+            }
             anyResolved = true;
         }
         else

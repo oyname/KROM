@@ -3262,6 +3262,15 @@ void ResolveMaterialAssetBindings(EditorFrameContext& ctx, std::span<const Entit
     if (!ctx.assetPipeline)
         return;
 
+    // Logs single material applications that are slow, so a slow scene load can
+    // be traced to the material (and its textures) behind it.
+    const auto timedApply = [&](EntityID id, const std::string& path, const uint32_t* slot) {
+        const auto start = std::chrono::steady_clock::now();
+        ApplyMaterialAssetToMeshEntity(ctx, id, path, slot);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        if (ms >= 100.0)
+            Debug::Log("ResolveMaterialAssetBindings: %s %.0f ms", path.c_str(), ms);
+    };
     const auto resolve = [&](EntityID id)
     {
         auto* meshComp = ctx.world.Get<MeshComponent>(id);
@@ -3274,7 +3283,7 @@ void ResolveMaterialAssetBindings(EditorFrameContext& ctx, std::span<const Entit
             if (!material->materialAssetPath.empty())
             {
                 material->materialAssetPath = NormalizeMaterialAssetPath(ctx, PathFromUtf8(material->materialAssetPath));
-                ApplyMaterialAssetToMeshEntity(ctx, id, material->materialAssetPath);
+                timedApply(id, material->materialAssetPath, nullptr);
             }
 
             for (MaterialComponent::SlotOverride& slot : material->slotOverrides)
@@ -3282,7 +3291,7 @@ void ResolveMaterialAssetBindings(EditorFrameContext& ctx, std::span<const Entit
                 if (slot.materialAssetPath.empty())
                     continue;
                 slot.materialAssetPath = NormalizeMaterialAssetPath(ctx, PathFromUtf8(slot.materialAssetPath));
-                ApplyMaterialAssetToMeshEntity(ctx, id, slot.materialAssetPath, &slot.submeshIndex);
+                timedApply(id, slot.materialAssetPath, &slot.submeshIndex);
             }
         }
 

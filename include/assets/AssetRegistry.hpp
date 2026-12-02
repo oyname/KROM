@@ -585,6 +585,12 @@ public:
         const auto it = m_meshByPath.find(path);
         return it != m_meshByPath.end() ? it->second : MeshHandle{};
     }
+    // Key as AssetPipeline::LoadTexture builds it (file path, plus the role).
+    [[nodiscard]] TextureHandle FindTextureByPath(const std::string& path) const
+    {
+        const auto it = m_texByPath.find(path);
+        return it != m_texByPath.end() ? it->second : TextureHandle{};
+    }
     [[nodiscard]] MaterialHandle FindMaterialByPath(const std::string& path) const
     {
         const auto it = m_materialByPath.find(path);
