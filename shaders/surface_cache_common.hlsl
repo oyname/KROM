@@ -203,7 +203,11 @@ static const float SC_OPEN_SCALE = 256.0f;
 // rays of a far wall reached the bright floor under a lamp a metre from it and
 // the wall sparkled; that light belongs to the cells, which know it well.
 static const float SC_NEAR_CELLS = 2.0f;
-static const uint  SC_DIRECT_POINTS = 2u;         // points per cell and frame
+// Points per cell and frame. With 2 the ceiling over a sunlit floor (car)
+// flickered: the gather rays read the cells on the edge of the sunlit patch.
+// 4 halved that part (8 gave no more); about 0.13 ms more in the resolve
+// pass (Debug, Vulkan, GTX 1660).
+static const uint  SC_DIRECT_POINTS = 4u;
 static const uint  SC_DIRECT_FRAMES = 4u;         // frames the stored value averages over
 static const float SC_MAX_DIRECT = 4096.0f;
 // Geometry moved, came or went around the cell (the age kernel): its anchor may

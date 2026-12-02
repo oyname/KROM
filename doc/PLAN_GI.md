@@ -1820,3 +1820,26 @@ Lumens 10, solange die Engine kein TSR hat. car-Lichtsprung: 90 % nach 51 Frames
 **Release-Test Qualitätsstufe:** „0 Unterschied“ → wieder entfernt (Probe-Abstand fest 16 px).
 Bleibt: Verlauf-Regler „GI: Verlauf (Bilder)“, Standard 20; Treffer liest das Langzeit-Mittel;
 Fast Update. Das letzte Stück Ruhe in Room 2 braucht TSR/TAA.
+
+### Decke über sonnigem Boden flackert (car, 2026-12-01)
+
+Befund: in `car` flackert die Decke über den Fensteröffnungen (helle und dunkle Flächen von
+Probe-Größe, jedes Bild anders). Direktlicht und Schatten sind Bild für Bild exakt gleich; ohne
+indirektes Licht steht die Decke still. Gemessen im Debug-Editor (Vulkan) per MCP: 20 Screenshots,
+mittlere Streuung je Pixel im Deckenstreifen.
+
+| Versuch | Streuung | |
+|---|---|---|
+| Ausgangslage (4 Läufe) | 0,51–0,60 | |
+| Verlauf 63 statt 20 | deutlich ruhiger | Rauschen im Einzelbild, kein Fehler im Verlauf |
+| ohne Importance Sampling / ohne Probe-Jitter | 0,55 / 0,61 | keine Ursache |
+| Filterwinkel 40° statt 10° | 0,48 | verworfen (Kontaktschatten) |
+| Zell-Direktlicht 2 → 4 Punkte je Bild | **0,365** | 8 Punkte: 0,367 |
+
+Ursache (Teil): die Gather-Strahlen lesen am Treffer das Direktlicht der Zelle
+(`SC_ACCUM_DIRECT`). Zellen auf der Kante des Sonnenflecks schätzen es aus zu wenigen Punkten.
+Entscheidend sind die Punkte je Bild, nicht die Mittelung (2 Punkte über 16 Bilder: 0,45).
+Umgesetzt: `SC_DIRECT_POINTS` 4, Punkte als R2-Folge je Zelle über die Bilder; Resolve
+0,17 → 0,31 ms (Debug, Vulkan). Der Rest ist Probe-Rauschen ohne TSR/TAA.
+Achtung: der Editor aus dem Quellbaum kompiliert die Shader aus `shaders/` im Repo, nicht aus
+`bin/shaders`.
