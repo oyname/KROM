@@ -2,9 +2,10 @@
 // KROM Engine - app/KromEditorAppMcp.cpp
 //
 // Editor MCP server (doc/MCP.md): phase 1 tools read the running editor, phase 2
-// tools change only the view (camera, debug view, live render options). Every
-// tool runs on the main thread inside the editor loop via McpServer::Pump; none
-// of them changes the scene or writes project files.
+// tools change only the view (camera, debug view, live render options) or open
+// a project/scene without writing files; phase 3 tools change the scene with
+// undo. Every tool runs on the main thread inside the editor loop via
+// McpServer::Pump; none of them saves scenes or project files.
 // =============================================================================
 #include "app/KromEditorApp.hpp"
 
@@ -316,8 +317,174 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                     ",\"height\":" + std::to_string(m_gameView.height) + "}";
             json += ",\"debugViewFlags\":" + std::to_string(m_editorState.editorDebugFlags);
             json += ",\"frame\":" + std::to_string(m_mcpFrameIndex);
+            std::string scenes;
+            if (!m_projectRoot.empty())
+                for (const std::string& scene : ListEditorScenes())
+                    scenes += (scenes.empty() ? "" : ",") + JsonQuote(scene);
+            json += ",\"scenes\":[" + scenes + "]";
+            json += ",\"sceneModified\":" + std::string(!m_projectRoot.empty() && IsEditorSceneModified() ? "true" : "false");
             json += "}";
             call.Finish(JsonResult(std::move(json)));
+            return true;
+        }});
+
+    // ------------------------------------------------------------ project_open
+    // Opening only reads files. A project is only opened while none is open:
+    // switching projects would save the open scene, and saving is the user's.
+    server.AddTool({"project_open",
+        "Opens a KROM project while the editor has none open (e.g. right after starting it). "
+        "Without 'path' it opens the project the editor had open last. Finishes when the project "
+        "and its start scene are loaded. Refused while another project is open: the user switches "
+        "projects in the editor. Writes no project or scene file.",
+        R"j({"type":"object","properties":{)j"
+        R"j("path":{"type":"string","description":"Project folder or its krom-project.json; default the last project"}}})j",
+        [this](McpCall& call) {
+            if (!call.state)
+            {
+                if (m_playActive)
+                {
+                    call.Fail("Play is running; the user stops it first");
+                    return true;
+                }
+                std::string path = call.ArgString("path", "");
+                if (path.empty())
+                    path = renderer::addons::editor::GetEditorPreferences().lastProject;
+                if (path.empty())
+                {
+                    call.Fail("no path given and no last project known");
+                    return true;
+                }
+                std::filesystem::path file = PathFromUtf8(path);
+                std::error_code ec;
+                if (std::filesystem::is_directory(file, ec))
+                    file /= "krom-project.json";
+                if (!std::filesystem::is_regular_file(file, ec))
+                {
+                    call.Fail("no krom-project.json at " + PathToUtf8(file));
+                    return true;
+                }
+                if (!m_projectRoot.empty())
+                {
+                    if (std::filesystem::equivalent(file.parent_path(), m_projectRoot, ec))
+                    {
+                        call.Finish(JsonResult("{\"project\":" + JsonQuote(PathToUtf8(m_projectRoot)) +
+                                               ",\"scene\":" + JsonQuote(m_currentSceneName) +
+                                               ",\"alreadyOpen\":true}"));
+                        return true;
+                    }
+                    call.Fail("another project is open (" + PathToUtf8(m_projectRoot) +
+                              "); the user switches projects in the editor");
+                    return true;
+                }
+                if (m_sceneLoadJob || !m_editorState.pendingStartProjectFile.empty())
+                {
+                    call.Fail("the editor is already loading a project");
+                    return true;
+                }
+                // Same path as the launcher: the editor loop loads it.
+                m_editorState.pendingStartProjectFile = PathToUtf8(file);
+                call.state = std::make_shared<std::string>(PathToUtf8(file));
+                return false;
+            }
+            if (m_sceneLoadJob || !m_editorState.pendingStartProjectFile.empty())
+                return false;
+            if (m_projectRoot.empty())
+            {
+                const std::string message = m_editorFrameCtx ? m_editorFrameCtx->lastFileMessage : std::string{};
+                call.Fail("project not loaded" + (message.empty() ? std::string{} : ": " + message));
+                return true;
+            }
+            if (call.FramesWaited() < kSettleFrames)
+                return false;
+            call.Finish(JsonResult("{\"project\":" + JsonQuote(PathToUtf8(m_projectRoot)) +
+                                   ",\"scene\":" + JsonQuote(m_currentSceneName) + "}"));
+            return true;
+        }});
+
+    // -------------------------------------------------------------- scene_open
+    // The editor saves the open scene when it switches; here it switches only
+    // when there is nothing unsaved, and then without writing the file.
+    server.AddTool({"scene_open",
+        "Opens another scene of the project (names: editor_status 'scenes'). Only when the open "
+        "scene has no unsaved changes; it is then left without saving (camera moves are not "
+        "changes). With unsaved changes the call is refused: the user saves or discards them. "
+        "Finishes when the scene is loaded.",
+        R"j({"type":"object","properties":{)j"
+        R"j("name":{"type":"string","description":"Scene name as in editor_status 'scenes'"}},"required":["name"]})j",
+        [this](McpCall& call) {
+            if (!call.state)
+            {
+                if (m_projectRoot.empty() || !m_editorFrameCtx)
+                {
+                    call.Fail("no project open (project_open)");
+                    return true;
+                }
+                if (m_playActive)
+                {
+                    call.Fail("Play is running; the user stops it first");
+                    return true;
+                }
+                std::string wanted = call.ArgString("name", "");
+                for (const char* ext : {".json", ".kscene"})
+                {
+                    const std::string e = ext;
+                    const std::string lower = LowerAscii(wanted);
+                    if (lower.size() > e.size() && lower.compare(lower.size() - e.size(), e.size(), e) == 0)
+                        wanted.resize(wanted.size() - e.size());
+                }
+                const std::vector<std::string> scenes = ListEditorScenes();
+                std::string match;
+                for (const std::string& scene : scenes)
+                    if (scene == wanted) match = scene;
+                if (match.empty())
+                    for (const std::string& scene : scenes)
+                        if (LowerAscii(scene) == LowerAscii(wanted)) match = scene;
+                if (match.empty())
+                {
+                    std::string list;
+                    for (const std::string& scene : scenes)
+                        list += (list.empty() ? "" : ", ") + scene;
+                    call.Fail("no scene '" + wanted + "'; scenes: " + list);
+                    return true;
+                }
+                if (match == m_currentSceneName)
+                {
+                    call.Finish(JsonResult("{\"scene\":" + JsonQuote(match) + ",\"alreadyOpen\":true}"));
+                    return true;
+                }
+                if (renderer::addons::editor::IsInPrefabMode(m_editorFrameCtx->state))
+                {
+                    call.Fail("a prefab is open; the user leaves the prefab mode first");
+                    return true;
+                }
+                if (IsEditorSceneModified())
+                {
+                    call.Fail("scene '" + m_currentSceneName +
+                              "' has unsaved changes; the user saves or discards them first");
+                    return true;
+                }
+                // Nothing to save: leave the scene without writing it.
+                m_editorFrameCtx->discardSceneChangesOnce = true;
+                if (!m_editorFrameCtx->switchEditorScene || !m_editorFrameCtx->switchEditorScene(match, false))
+                {
+                    m_editorFrameCtx->discardSceneChangesOnce = false;
+                    call.Fail("the editor is busy loading a scene");
+                    return true;
+                }
+                call.state = std::make_shared<std::string>(match);
+                return false;
+            }
+            const std::string& wantedScene = *static_cast<std::string*>(call.state.get());
+            if (!m_pendingSceneSwitch.empty() || m_sceneLoadJob)
+                return false;
+            if (m_currentSceneName != wantedScene)
+            {
+                call.Fail("scene '" + wantedScene + "' was not loaded (see log_tail)");
+                return true;
+            }
+            if (call.FramesWaited() < kSettleFrames)
+                return false;
+            call.Finish(JsonResult("{\"scene\":" + JsonQuote(m_currentSceneName) + "}"));
             return true;
         }});
 

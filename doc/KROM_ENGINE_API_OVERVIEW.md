@@ -11,8 +11,15 @@ For exact types, methods, fields, and function behavior, see the API Reference.
 > **Note on namespaces.** The code samples below assume `using namespace engine;` for
 > readability. Fully qualified, the main objects live in `engine::renderer`
 > (`PlatformRenderLoop`, `MaterialSystem`, `RenderView`), `engine::ecs` (`World`,
-> `ComponentMetaRegistry`), and `engine` (`Scene`). AddOn factories live under
-> `engine::addons::*` and `engine::renderer::addons::*`.
+> `ComponentMetaRegistry`), `engine::platform` (`WindowDesc`, `StdTiming`, the platform
+> classes), and `engine` (`Scene`).
+>
+> Component registration functions (`RegisterCoreComponents`,
+> `RegisterMeshRendererComponents`, `RegisterCameraComponents`,
+> `RegisterLightingComponents`) live directly in `engine`.
+> Feature factories and AddOn helpers live under `engine::addons::*`
+> (mesh renderer, lighting, shadow, camera view builder) and `engine::renderer::addons::*`
+> (forward pipeline, GTAO, SSR, contact shadows).
 
 ---
 
@@ -23,30 +30,32 @@ The following diagram shows the practical user-facing path from initialization t
 ```text
 Register Components (ComponentMetaRegistry)
   -> Register Render Features / AddOns (RenderSystem)
-      -> Initialize PlatformRenderLoop
-          -> Create ecs::World (with the registry)
-              -> Create Scene
-                  -> Create MaterialSystem
-                      -> Create Camera + Renderable Entities
-                          -> Build a RenderView (by hand or via the camera AddOn)
-                              -> Update ECS State
-                                  -> loop.Tick(world, materials, view, timing)
-                                      -> Update ECS State
-                                      -> loop.Tick(...)
+      -> Initialize Platform
+          -> Initialize PlatformRenderLoop
+              -> Create ecs::World (with the registry)
+                  -> Create Scene
+                      -> Create MaterialSystem
+                          -> Create Camera + Renderable Entities
+                              -> Build a RenderView (by hand or via the camera AddOn)
+                                  -> Update ECS State
+                                      -> loop.Tick(world, materials, view, timing)
+                                          -> Update ECS State
+                                          -> loop.Tick(...)
 ```
 
 The short version is:
 
 1. register the component metas you will use
 2. register the render features / AddOns you need
-3. initialize the runtime
+3. initialize the platform and the runtime loop
 4. create the ECS world (passing the registry) and scene
 5. set up materials, camera and renderable entities
 6. produce a `RenderView` and call `Tick(...)` every frame
 
 > **Why steps 1 and 2 come first.** KROM is AddOn-based. The renderer extracts and
 > renders **only** what registered features and component metas describe. Skip them and
-> `Tick(...)` runs successfully but produces an empty frame.
+> `Tick(...)` runs successfully but produces an empty frame. Features must be registered
+> before `Initialize`; registering one afterwards fails (see Section 11).
 
 ---
 
@@ -65,10 +74,11 @@ KROM can be approached in two ways:
    - intended for real engine usage, custom setup and advanced work
 
 2. **Simplified entry path**
-   - the `Krom::` wrapper (see `KromWrapper`) wraps common setup steps,
-     including component and feature registration
+   - the `Krom::` wrapper (`include/krom.h`, implemented in `src/app/KromWrapper.cpp`)
+     wraps common setup steps, including component and feature registration
+     (`Krom::Graphics(...)` opens the window and sets up the full feature set)
    - reduces boilerplate
-   - intended for quick demos and onboarding
+   - intended for quick demos and onboarding; the samples in `examples/` use it
 
 This overview focuses on the **direct engine path**, because that is the path you use when working with the engine itself.
 
@@ -90,13 +100,21 @@ You use it to:
 
 The world is constructed **from** a registry — it has no default constructor.
 
+### Platform (`platform::IPlatform`)
+
+This provides window creation, input and event pumping.
+
+You create the platform for your OS (`platform::win32::Win32Platform` on Windows,
+`platform::GLFWPlatform` where GLFW is used), call its `Initialize()`, and hand it to the
+render loop. The render loop does **not** initialize the platform for you.
+
 ### `PlatformRenderLoop`
 
 This is the outer runtime entry point.
 
 You use it to:
 
-- initialize the runtime (platform, window, device, renderer)
+- create the window and initialize device and renderer (`Initialize`)
 - register render features / AddOns through its `RenderSystem`
 - run one frame at a time (`Tick`)
 - shut the runtime down cleanly
@@ -107,7 +125,7 @@ This is where rendering features / AddOns are registered.
 
 You use it to:
 
-- register features such as the mesh renderer, lighting, and a render pipeline
+- register features such as the mesh renderer, lighting, shadows and a render pipeline
   (Forward or Forward+)
 - read back per-frame statistics
 
@@ -157,6 +175,11 @@ You either:
 `RenderView` is **not** itself a camera entity — it is the per-frame snapshot the
 renderer consumes.
 
+### Timing (`platform::IPlatformTiming`)
+
+`Tick(...)` takes a timing object that measures the frame delta. `platform::StdTiming`
+is the standard implementation.
+
 ---
 
 ## 3. Basic Usage Flow
@@ -164,8 +187,8 @@ renderer consumes.
 The direct usage flow is:
 
 1. build a `ComponentMetaRegistry` and register the component metas
-2. create the platform and window description
-3. register render features / AddOns on the render system
+2. register render features / AddOns on the render system
+3. create and initialize the platform, define the window description
 4. initialize `PlatformRenderLoop`
 5. create the `ecs::World` (passing the registry)
 6. create scene entities (camera + renderables)
@@ -184,7 +207,7 @@ A typical startup sequence looks like this:
 
 1. register components into a `ComponentMetaRegistry`
 2. register render features / AddOns
-3. define a window description
+3. initialize the platform and define a window description
 4. initialize the runtime loop
 5. create `ecs::World` from the registry
 6. create `Scene`
@@ -204,7 +227,7 @@ In short:
 
 ## 5. Minimal Initialization Example
 
-A minimal direct initialization flow looks like this:
+A minimal direct initialization flow looks like this (Windows):
 
 ```cpp
 using namespace engine;
@@ -212,28 +235,38 @@ using namespace engine;
 // 1. Component metas: the renderer only sees what is registered here.
 ecs::ComponentMetaRegistry registry;
 RegisterCoreComponents(registry);
-addons::mesh_renderer::RegisterMeshRendererComponents(registry);
-addons::camera::RegisterCameraComponents(registry);
-addons::lighting::RegisterLightingComponents(registry);
+RegisterMeshRendererComponents(registry);
+RegisterCameraComponents(registry);
+RegisterLightingComponents(registry);
 
-// 2. Runtime loop + render features / AddOns.
+// 2. Runtime loop + render features / AddOns (must happen before Initialize).
+//    RegisterFeature returns false if the feature was rejected.
 renderer::PlatformRenderLoop loop;
-loop.GetRenderSystem().RegisterFeature(addons::mesh_renderer::CreateMeshRendererFeature());
-loop.GetRenderSystem().RegisterFeature(addons::lighting::CreateLightingFeature());
-loop.GetRenderSystem().RegisterFeature(renderer::addons::forward::CreateForwardFeature());
+renderer::RenderSystem& rs = loop.GetRenderSystem();
+if (!rs.RegisterFeature(addons::mesh_renderer::CreateMeshRendererFeature()) ||
+    !rs.RegisterFeature(addons::lighting::CreateLightingFeature()) ||
+    !rs.RegisterFeature(renderer::addons::forward::CreateForwardFeature()))
+    return;
 
-// 3. Platform + device, then initialize.
+// 3. Platform, window and backend, then initialize.
+platform::win32::Win32Platform platform;
+if (!platform.Initialize())
+    return;
+
 platform::WindowDesc windowDesc{};
 windowDesc.width  = 1280u;
 windowDesc.height = 720u;
 windowDesc.title  = "KROM";
 
-loop.Initialize(backendType, platform, windowDesc);   // eventBus / deviceDesc optional
+const auto backend = renderer::DeviceFactory::BackendType::DirectX11;   // or Vulkan
+if (!loop.Initialize(backend, platform, windowDesc))   // eventBus / deviceDesc optional
+    return;
 
 // 4. World (built from the registry) + scene-side systems.
-ecs::World     world(registry);
-Scene          scene(world);
-MaterialSystem materials;
+ecs::World               world(registry);
+Scene                    scene(world);
+renderer::MaterialSystem materials;
+platform::StdTiming      timing;
 
 // 5. Per-frame view (filled by hand here; the camera AddOn can build it instead).
 renderer::RenderView view{};
@@ -242,20 +275,37 @@ view.projection     = /* projection matrix */;
 view.cameraPosition = { 0.f, 0.f, -5.f };
 view.cameraForward  = { 0.f, 0.f,  1.f };
 
-while (running)
+// Optional: game-side systems (animation, physics, AI) once per frame,
+// after event pumping and before rendering. dt is in seconds.
+loop.SetPreRenderCallback([&](float dt) { /* update ECS state */ });
+
+while (!loop.ShouldExit())
 {
-    // update ECS / camera state here
-    loop.Tick(world, materials, view, timing);
+    if (!loop.Tick(world, materials, view, timing))
+        break;   // window closed or frame failed
 }
 
 loop.Shutdown();
+platform.Shutdown();
 ```
 
 This is the basic pattern you will follow in most applications using the direct path.
 
-> The exact feature set you register depends on what you render: swap
-> `CreateForwardFeature()` for the Forward+ pipeline when you need many dynamic lights,
-> and add the shadow / post-processing AddOns as required.
+> The exact feature set you register depends on what you render. Forward+ is not a
+> separate factory; it is a mode of the forward feature:
+>
+> ```cpp
+> renderer::addons::forward::ForwardFeatureConfig cfg{};
+> cfg.mode = renderer::addons::forward::ForwardRendererMode::ForwardPlus;
+> rs.RegisterFeature(renderer::addons::forward::CreateForwardFeature(cfg));
+> ```
+>
+> The same config also controls clear color, environment background and bloom
+> (`enableBloom`, `bloomThreshold`, ...), plus shared tonemap, MSAA, post-AA and shading
+> settings. Further AddOns are registered the same way, for example
+> `addons::shadow::CreateShadowFeature(...)` for shadows and
+> `renderer::addons::gtao::CreateGtaoFeature(...)` for ambient occlusion.
+> The supported backends are DirectX 11 and Vulkan.
 
 ---
 
@@ -267,7 +317,7 @@ Typical steps are:
 
 1. create an entity
 2. add transform data (`TransformComponent` + `WorldTransformComponent`)
-3. add render-related components (mesh, material, bounds)
+3. add render-related components (`MeshComponent`, `MaterialComponent`, `BoundsComponent`)
 4. assign mesh and material references (meshes/textures come from the asset pipeline)
 5. ensure the object is visible to the active view
 
@@ -287,7 +337,20 @@ There are two ways to obtain it:
 - **By hand:** fill `view.view`, `view.projection`, `view.cameraPosition`, and
   `view.cameraForward` yourself (as in Section 5).
 - **Via the camera AddOn:** create a camera entity (transform + camera components),
-  then let the camera view builder produce a `RenderView` from it each frame.
+  then let the camera view builder produce a `RenderView` from it each frame:
+
+  ```cpp
+  // Uses the primary camera entity in the world.
+  if (!addons::camera::BuildPrimaryRenderView(world, width, height, view))
+      { /* no usable camera */ }
+
+  // Or a specific camera entity.
+  if (!addons::camera::BuildRenderViewFromCamera(world, cameraEntity, width, height, view))
+      { /* no usable camera */ }
+  ```
+
+  Both return `false` if no usable camera was found. An optional `CameraBuildOptions`
+  argument sets the ambient color and intensity.
 
 Either way, the `RenderView` is what `Tick(...)` consumes. If no valid view exists, the
 renderer has no meaningful point of view and the scene will not render as expected.
@@ -327,8 +390,17 @@ From the user side, one frame usually means one call to:
 loop.Tick(world, materials, view, timing);
 ```
 
-That single call drives the full renderer frame for the current world state, using the
-features you registered before `Initialize`.
+That single call pumps window events, runs the pre-render callback, and drives the full
+renderer frame for the current world state, using the features you registered before
+`Initialize`.
+
+`Tick(...)` returns `false` in two cases: the window was closed (then
+`loop.ShouldExit()` is also `true`, and nothing is rendered in that call), or the frame
+could not be rendered.
+
+Game-side systems can either run before `Tick(...)` in your own loop, or be hooked in
+via `loop.SetPreRenderCallback(...)`, which runs once per frame after event pumping and
+before rendering.
 
 From a practical usage perspective, the frame loop normally looks like this:
 
@@ -373,11 +445,18 @@ To get a visible result on screen, you generally need **four** pieces:
 
 The component metas and the render features / AddOns (mesh renderer, lighting, a render
 pipeline) must be registered before initialization. Without them, frames run but render
-nothing.
+nothing. Registering a feature after `Initialize` is rejected: `RegisterFeature` logs an
+error and returns `false`.
+
+Note: the `RenderView` toggles only switch features that are actually registered.
+`RenderView::enableBloom` defaults to `true`, but bloom only appears if the forward
+feature was also created with `ForwardFeatureConfig::enableBloom = true` (default
+`false`). Likewise `enableShadows` and `enableAmbientOcclusion` default to `true`, but
+need the shadow and GTAO features.
 
 ### A working runtime
 
-The platform loop and renderer must initialize successfully.
+The platform and the render loop must initialize successfully.
 
 ### A valid view
 
@@ -399,7 +478,7 @@ A first visible scene usually follows this path:
 
 1. register component metas
 2. register render features / AddOns
-3. initialize the runtime
+3. initialize the platform and the runtime
 4. create the ECS world from the registry
 5. create the scene helper
 6. create a camera (or build a `RenderView` by hand)
@@ -438,6 +517,8 @@ propagation, and finally renders the result (see *Gameplay Systems* in the archi
 document).
 
 ---
+---
+
 
 ## 14. Summary
 
@@ -445,7 +526,7 @@ The practical usage path is:
 
 1. register components (`ComponentMetaRegistry`)
 2. register render features / AddOns (`loop.GetRenderSystem().RegisterFeature(...)`)
-3. initialize `PlatformRenderLoop`
+3. initialize the platform and `PlatformRenderLoop`
 4. create `ecs::World` (from the registry)
 5. create `Scene`
 6. create `MaterialSystem`
@@ -458,4 +539,3 @@ The important point is simple:
 **You use KROM by registering your components and features, building scene state, and running the frame loop.**
 
 You do not work in an immediate-mode rendering style.
-You create and update world data, and the engine renders that world for you.

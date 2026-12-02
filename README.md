@@ -35,16 +35,12 @@ The editor includes:
 
 The included **DemoProject** provides a playable scene to explore the editor and engine features.
 
-![KROM Editor with game view, scene viewport, inspector, and asset browser](doc/editor.png)
-
 ### Editor and demo project
 
 Start `krom_editor_vulkan` (or `krom_editor_dx11`). On the start screen open `projects/DemoProject`.
 The demo project contains all textures, models, sounds and scripts it needs. The scene **Testraum** is a small playable level (character controller, physics, trigger, sounds, particles, custom shaders); press **Start** in the toolbar to play it directly in the editor.
 
 ## Code-only examples
-
-![KROM Engine code-only examples](doc/example.png)
 
 These examples use the engine from plain C++ without the editor. Each one is built for every enabled backend (`_dx11`, `_vulkan`); their assets live in `assets/` and are copied next to the executables. The engine shaders live in `shaders/` (copied to `bin/shaders`, shipped with exported games); editor-only files live in `editor/`.
 
