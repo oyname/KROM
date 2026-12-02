@@ -43,7 +43,7 @@
     "showGrid":false
   },
   "gizmo":{
-    "mode":0,
+    "mode":2,
     "space":0
   },
   "viewport":{
