@@ -271,22 +271,31 @@ namespace engine::assets {
 
     TextureHandle AssetPipeline::LoadTexture(const std::string& path, TextureLoadRole role)
     {
+        // One entry per file and role, whatever form the caller uses: the asset
+        // browser passes absolute paths, materials paths relative to the asset
+        // root. With the path as given, opening a project decoded every texture a
+        // material uses twice (seconds per 4K texture).
+        const std::string fileKey = ToAssetRelative(PathFromUtf8(path));
+        // A file can be sampled as color and as linear data in the same material.
+        const auto keyFor = [&](TextureLoadRole r) {
+            std::string key = fileKey;
+            if (r != TextureLoadRole::Auto)
+            {
+                key.push_back('\0');
+                key.push_back(r == TextureLoadRole::NormalMap ? 'n' : 'd');
+            }
+            return key;
+        };
+
         auto asset = std::make_unique<TextureAsset>();
         asset->loadRole = role;
-        // A file can be sampled as color and as linear data in the same material.
-        std::string key = path;
-        if (role != TextureLoadRole::Auto)
-        {
-            key.push_back('\0');
-            key.push_back(role == TextureLoadRole::NormalMap ? 'n' : 'd');
-        }
-        const TextureHandle h = m_registry.GetOrAddTexture(key, std::move(asset));
+        const TextureHandle h = m_registry.GetOrAddTexture(keyFor(role), std::move(asset));
         const auto resolved = Resolve(path);
+        const auto stats = m_fs->GetFileStats(PathToUtf8(resolved).c_str());
         if (auto* existing = m_registry.textures.Get(h))
         {
             if (existing->path != path)
                 existing->path = path;
-            const auto stats = m_fs->GetFileStats(PathToUtf8(resolved).c_str());
             if (existing->state == AssetState::Loaded &&
                 stats.exists &&
                 existing->lastModifiedTimestamp != 0ull &&
@@ -295,6 +304,55 @@ namespace engine::assets {
                 return h;
             }
         }
+
+        // The same file already loaded for another role: its top mip level is the
+        // decoded image, so only the role's metadata and mip chain are built anew.
+        const auto reuseDecoded = [&](TextureHandle from) {
+            const TextureAsset* source = m_registry.textures.Get(from);
+            if (!source || !stats.exists || resolved.extension() == ".tex" ||
+                source->state != AssetState::Loaded ||
+                source->format != TextureFormat::RGBA8_UNORM ||
+                source->lastModifiedTimestamp == 0ull ||
+                source->lastModifiedTimestamp != stats.lastModifiedTimestamp)
+                return false;
+            const size_t baseBytes = static_cast<size_t>(source->width) * source->height * 4u;
+            if (baseBytes == 0u || source->pixelData.size() < baseBytes)
+                return false;
+
+            DecodedImage image;
+            image.width = source->width;
+            image.height = source->height;
+            image.format = DecodedImageFormat::RGBA8;
+            image.bytes.assign(source->pixelData.begin(), source->pixelData.begin() + static_cast<std::ptrdiff_t>(baseBytes));
+
+            TextureAsset* target = m_registry.textures.Get(h);
+            if (!target)
+                return false;
+            TextureImportRequest request{};
+            request.sourcePath = resolved;
+            request.role = target->loadRole;
+            TextureAsset loaded;
+            if (!TextureImporter::ImportDecodedImage(request, image, loaded))
+                return false;
+            loaded.path = target->path;
+            loaded.loadRole = target->loadRole;
+            loaded.debugName = PathToUtf8(resolved.filename());
+            loaded.state = AssetState::Loaded;
+            loaded.lastModifiedTimestamp = stats.lastModifiedTimestamp;
+            loaded.gpuStatus.dirty = true;
+            loaded.gpuStatus.uploaded = false;
+            *target = std::move(loaded);
+            return true;
+        };
+        for (const TextureLoadRole other : {TextureLoadRole::Auto, TextureLoadRole::NormalMap, TextureLoadRole::LinearData})
+        {
+            if (other == role)
+                continue;
+            if (const TextureHandle sibling = m_registry.FindTextureByPath(keyFor(other));
+                sibling.IsValid() && reuseDecoded(sibling))
+                return h;
+        }
+
         if (!ReloadTexture(h, resolved))
             return TextureHandle::Invalid();
         return h;

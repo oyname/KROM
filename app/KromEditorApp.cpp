@@ -925,6 +925,10 @@ struct SceneLoadJob
     std::atomic<bool> readFinished{false};
     serialization::JsonValue root;
     std::string error;
+    // Wall time per stage for the log, so slow project and scene loads can be
+    // traced to a stage (and to single textures) without a profiler.
+    std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
+    std::chrono::steady_clock::time_point stageStarted = started;
 };
 
 namespace {
@@ -4163,7 +4167,12 @@ bool KromEditorApp::LoadProjectFile(const std::string& projectPath, bool stageIn
     // Without the block the first scene loaded below replaces these (LoadEditorScene).
     ApplyProjectRenderSettings();
 
-    (void)ReloadProjectScriptModule();
+    {
+        const auto scriptStart = std::chrono::steady_clock::now();
+        (void)ReloadProjectScriptModule();
+        Debug::Log("KromEditorApp: project load: script module %.0f ms",
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - scriptStart).count());
+    }
 
     // Editor preferences are restored after the initial scene has been loaded.
 
@@ -6819,6 +6828,14 @@ void KromEditorApp::ProcessPendingSceneSwitch()
         job->nextAsset = 0;
         return true;
     };
+    // Logs the time since the previous stage ended; call it when a stage is done.
+    const auto stageDone = [&](const char* label) {
+        const auto now = std::chrono::steady_clock::now();
+        Debug::Log("KromEditorApp: %s '%s': %s %.0f ms",
+            job->openingProject ? "project load" : "scene load", job->name.c_str(), label,
+            std::chrono::duration<double, std::milli>(now - job->stageStarted).count());
+        job->stageStarted = now;
+    };
     const auto collectAssetEntities = [&] {
         job->assetEntities.clear();
         m_world->ForEachAlive([&](EntityID id) {
@@ -6837,6 +6854,7 @@ void KromEditorApp::ProcessPendingSceneSwitch()
             return;
         }
         const auto path = GetEditorScenePath(job->name);
+        stageDone("save");
         job->stage = Stage::Read;
         ShowSceneLoadProgress(0.15f, Translate("scene.phase.reading"));
         m_editorFrameCtx->sceneLoadIndeterminate = true;
@@ -6845,9 +6863,19 @@ void KromEditorApp::ProcessPendingSceneSwitch()
     }
     case Stage::Textures:
         if (!processAssets(job->textures.size(), [&](size_t index) {
+                const auto textureStart = std::chrono::steady_clock::now();
                 renderer::addons::editor::PreloadEditorTexture(*m_editorFrameCtx, m_assetBrowserState, job->textures[index]);
+                const double ms = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - textureStart).count();
+                if (ms >= 100.0)
+                    Debug::Log("KromEditorApp: project load: texture %s %.0f ms",
+                        PathToUtf8(job->textures[index]).c_str(), ms);
             }))
             return;
+        {
+            const std::string label = std::to_string(job->textures.size()) + " textures";
+            stageDone(label.c_str());
+        }
         if (job->hasSceneFile)
         {
             StartSceneRead(job, GetCurrentEditorScenePath());
@@ -6864,6 +6892,7 @@ void KromEditorApp::ProcessPendingSceneSwitch()
             fail(job->error);
             return;
         }
+        stageDone("read scene file");
         job->stage = Stage::Apply;
         ShowSceneLoadProgress(0.35f, Translate("scene.phase.objects"));
         return;
@@ -6876,6 +6905,7 @@ void KromEditorApp::ProcessPendingSceneSwitch()
             fail(job->name);
             return;
         }
+        stageDone("create objects");
         job->stage = Stage::Hierarchy;
         ShowSceneLoadProgress(0.50f, Translate("scene.phase.hierarchy"));
         return;
@@ -6883,6 +6913,7 @@ void KromEditorApp::ProcessPendingSceneSwitch()
         SyncEditorSceneState(SceneSyncStep::Hierarchy);
         if (job->openingProject)
             collectAssetEntities();
+        stageDone("hierarchy");
         job->stage = Stage::Meshes;
         ShowSceneLoadProgress(0.62f, Translate("scene.phase.meshes"));
         return;
@@ -6890,18 +6921,31 @@ void KromEditorApp::ProcessPendingSceneSwitch()
         if (job->openingProject)
         {
             if (m_assetPipeline && !processAssets(job->assetEntities.size(), [&](size_t index) {
+                    const auto meshStart = std::chrono::steady_clock::now();
                     addons::mesh_renderer::ResolveMeshAssetBindings(
                         *m_assetPipeline, m_assetRegistry, *m_world, {&job->assetEntities[index], 1});
+                    const double ms = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - meshStart).count();
+                    if (ms >= 50.0)
+                    {
+                        const auto* mesh = m_world->Get<MeshComponent>(job->assetEntities[index]);
+                        Debug::Log("KromEditorApp: project load: mesh %s %.0f ms",
+                            mesh ? mesh->meshAssetPath.c_str() : "?", ms);
+                    }
                 }))
                 return;
+            stageDone("meshes: resolve entities");
             EnsureCameraGizmos();
+            stageDone("meshes: camera gizmos");
             // Prefab synchronization compares against resolved materials; this full
             // pass used to run inside EnsureCameraGizmos.
             renderer::addons::editor::ResolveMaterialAssetBindings(*m_editorFrameCtx);
+            stageDone("meshes: material pass");
             collectAssetEntities();
         }
         else
             SyncEditorSceneState(SceneSyncStep::Meshes);
+        stageDone("meshes");
         job->stage = Stage::Materials;
         ShowSceneLoadProgress(0.75f, Translate("scene.phase.materials"));
         return;
@@ -6916,16 +6960,19 @@ void KromEditorApp::ProcessPendingSceneSwitch()
         }
         else
             SyncEditorSceneState(SceneSyncStep::Materials);
+        stageDone("materials");
         job->stage = Stage::Prefabs;
         ShowSceneLoadProgress(0.85f, Translate("scene.phase.prefabs"));
         return;
     case Stage::Prefabs:
         SyncEditorSceneState(SceneSyncStep::Prefabs);
+        stageDone("prefabs");
         job->stage = Stage::Finalize;
         ShowSceneLoadProgress(0.95f, Translate("scene.phase.finishing"));
         return;
     case Stage::Finalize:
         SyncEditorSceneState(SceneSyncStep::Finalize);
+        stageDone("finalize");
         if (job->openingProject)
         {
             job->stage = Stage::Done;
@@ -6939,6 +6986,9 @@ void KromEditorApp::ProcessPendingSceneSwitch()
         ShowSceneLoadProgress(1.f, Translate("scene.phase.ready"));
         return;
     case Stage::Done:
+        Debug::Log("KromEditorApp: %s '%s': total %.0f ms",
+            job->openingProject ? "project load" : "scene load", job->name.c_str(),
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - job->started).count());
         if (job->openingProject)
         {
             FinishProjectLoad(true);
