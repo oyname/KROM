@@ -17,7 +17,7 @@ namespace
 
 void HelicopterHover::OnUpdate(engine::script::IScriptContext& ctx)
 {
-    if (DynamicBody(ctx))
+    if (simulatorActive || DynamicBody(ctx))
         return;   // OnFixedUpdate pushes the body instead
 
     // DeltaTime is scaled, so the helicopter holds still while the game is paused.
@@ -37,7 +37,7 @@ void HelicopterHover::OnUpdate(engine::script::IScriptContext& ctx)
 void HelicopterHover::OnFixedUpdate(engine::script::IScriptContext& ctx)
 {
     const auto* body = DynamicBody(ctx);
-    if (!body)
+    if (!body || simulatorActive)
         return;
 
     phase += ctx.FixedDeltaTime() * cyclesPerSecond * kTwoPi;
@@ -48,4 +48,10 @@ void HelicopterHover::OnFixedUpdate(engine::script::IScriptContext& ctx)
     const float acceleration = -height * omega * omega *
         (0.8f * std::sin(phase) + 0.2f * kSlowWave * kSlowWave * std::sin(phase * kSlowWave));
     ctx.AddForce(engine::math::Vec3{ 0.f, body->mass * acceleration, 0.f });
+}
+
+void HelicopterHover::OnEvent(engine::script::IScriptContext&, const engine::script::ScriptEvent& event)
+{
+    if (event.name == "HeliSimulator")
+        simulatorActive = event.value > 0.5f;
 }

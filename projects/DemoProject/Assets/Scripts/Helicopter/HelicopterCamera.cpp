@@ -16,7 +16,7 @@ void HelicopterCamera::OnLateUpdate(engine::script::IScriptContext& ctx)
     using engine::math::Quat;
     using engine::math::Vec3;
 
-    if (!target.IsValid())
+    if (cockpitActive || !target.IsValid())
         return;
 
     const Vec3 targetPosition = ctx.GetWorldPosition(target);
@@ -37,6 +37,12 @@ void HelicopterCamera::OnLateUpdate(engine::script::IScriptContext& ctx)
     const float yawDeg = engine::math::RAD_TO_DEG * std::atan2(-dir.x, -dir.z);
     const float pitchDeg = engine::math::RAD_TO_DEG * std::asin(std::clamp(dir.y, -1.0f, 1.0f));
     ctx.SetRotationEulerDeg(pitchDeg, yawDeg, 0.0f);
+}
+
+void HelicopterCamera::OnEvent(engine::script::IScriptContext&, const engine::script::ScriptEvent& event)
+{
+    if (event.name == "CockpitView")
+        cockpitActive = event.value > 0.5f;
 }
 
 float HelicopterCamera::TargetHeadingDeg(engine::script::IScriptContext& ctx)

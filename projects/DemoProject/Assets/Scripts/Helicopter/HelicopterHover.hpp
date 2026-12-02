@@ -18,8 +18,11 @@ public:
 
     void OnUpdate(engine::script::IScriptContext& ctx) override;
     void OnFixedUpdate(engine::script::IScriptContext& ctx) override;
+    // Pauses while HelicopterSimulator flies ("HeliSimulator" event, value 1).
+    void OnEvent(engine::script::IScriptContext& ctx, const engine::script::ScriptEvent& event) override;
 
 private:
+    bool simulatorActive = false;
     float phase = 0.0f;
     float lastOffset = 0.0f;
 };

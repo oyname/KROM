@@ -16,8 +16,11 @@ public:
     void OnStart(engine::script::IScriptContext& ctx) override;
     // Late: after physics, so it follows the helicopter's pose of this frame.
     void OnLateUpdate(engine::script::IScriptContext& ctx) override;
+    // Pauses while CockpitCamera shows the cockpit ("CockpitView", value 1).
+    void OnEvent(engine::script::IScriptContext& ctx, const engine::script::ScriptEvent& event) override;
 
 private:
+    bool cockpitActive = false;
     [[nodiscard]] float TargetHeadingDeg(engine::script::IScriptContext& ctx);
 
     engine::math::Vec3 startOffset{};

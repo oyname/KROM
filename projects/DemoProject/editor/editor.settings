@@ -1,5 +1,5 @@
 {
-  "lastScene":"Room 2",
+  "lastScene":"car",
   "hierarchy":
 {
   "Room 0": {
@@ -26,7 +26,7 @@
     "fovDeg":60,
     "nearPlane":0.0500000007,
     "farPlane":3000,
-    "moveSpeed":2
+    "moveSpeed":14
   },
   "layers":["Default","EditorGizmo","Transparent","UI","User0","User1","User2","User3","","","","","","","","","","","","","","","","","","","","","","","",""],
   "codeEditor":{
@@ -44,7 +44,7 @@
   },
   "gizmo":{
     "mode":0,
-    "space":1
+    "space":0
   },
   "viewport":{
     "playAllParticles":false,
@@ -59,11 +59,10 @@
     "enabled":true,
     "apply":true,
     "finalGather":true,
-    "gatherHistory":20,
-    "gatherQuality":0,
+    "gatherHistory":23,
     "strength":1,
     "rayBudgetK":128,
-    "rayLength":15,
+    "rayLength":10,
     "cellSize":0.5,
     "history":256
   }

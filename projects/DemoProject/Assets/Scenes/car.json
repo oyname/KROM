@@ -1,883 +1,12 @@
 
 {
   "scene": "EditorScene",
-  "entityCount": 64,
+  "entityCount": 67,
   "entities": [
     {
-      "entityId": 2,
-      "entityIndex": 0,
-      "entityGeneration": 2,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Entity"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "fc266373-bc86-8faf-c56b-127ddcb9a872"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 5377
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-6.33, 0, 8.54],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "ReflectionProbeComponent",
-          "extents": [12.6897, 8.975, 9.75906],
-          "boxOffset": [-8.27726, 7.38, 3.63394],
-          "intensity": 1,
-          "blendDistance": 1,
-          "priority": 0,
-          "boxProjection": true,
-          "bakeLocked": false,
-          "autoSizeLocked": false,
-          "resolution": 128,
-          "probeId": "0dfb3c93a5b4e121",
-          "bakedData": "Baked/car/0dfb3c93a5b4e121.kprobe"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 1
-        }
-      ]
-    },
-    {
-      "entityId": 257,
-      "entityIndex": 1,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Cube Kopie"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-1219236775500-4"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 14081
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-32.3107, 25.0642, 3.27734],
-          "localRotation": [0.707107, 0, 0, 0.707107],
-          "localScale": [5.24993, 5.24871, 5.24941],
-          "inheritParentScale": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0, 0, 0],
-          "extentsLocal": [1, 1, 1]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/edge.glb#mesh/0",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "materialAssetPath": "Models/cubue.glb#material/0",
-          "slots": [
-            {
-              "submeshIndex": 0,
-              "materialAssetPath": "Materials/Testraum/Schalter.mat"
-            }
-          ]
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-1"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 513,
-      "entityIndex": 2,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Wand Hinten"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-51008682747000-9"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 1793
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-4.52001, -2.05433, -2.73012],
-          "localRotation": [0.499928, -0.499923, 0.500111, 0.500037],
-          "localScale": [2.12, 0.99984, 0.750003],
-          "inheritParentScale": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0, 0, 0],
-          "extentsLocal": [5, 0.5, 5]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/plate.glb#mesh/0",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "slots": [
-            {
-              "submeshIndex": 0,
-              "materialAssetPath": "Materials/NewMaterial.mat"
-            }
-          ]
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-1"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 3
-        }
-      ]
-    },
-    {
-      "entityId": 769,
-      "entityIndex": 3,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "apache15"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-33399249515600-68"
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [0, 52.15, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [20, 20, 20],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "ColliderComponent",
-          "showInEditor": true,
-          "shapes": [
-            {
-              "shape": 2,
-              "centerOffset": [0.75, 0.33, 0],
-              "orientation": [0, 0, 0, 1],
-              "radius": 0.36,
-              "height": 3.052,
-              "axis": 0
-            }
-          ]
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-0"
-        },
-        {
-          "type": "ScriptList",
-          "scripts": [
-            {
-              "class": "HelicopterHover",
-              "fields": {
-                "height": 0.6,
-                "cyclesPerSecond": 0.25
-              }
-            },
-            {
-              "class": "HelicopterControl",
-              "fields": {
-                "speed": 60,
-                "acceleration": 1.5,
-                "climbSpeed": 30,
-                "turnSpeedDegPerSecond": 120,
-                "maxTiltDeg": 15,
-                "noseAxis": [-1, 0, 0],
-                "liftResponse": 3,
-                "maxLiftFactor": 4
-              }
-            }
-          ]
-        },
-        {
-          "type": "RigidBodyComponent",
-          "bodyType": 1,
-          "enabled": true,
-          "mass": 1500,
-          "friction": 0.5,
-          "restitution": 0,
-          "linearDamping": 0.05,
-          "angularDamping": 0.05,
-          "gravityScale": 1,
-          "lockRotationX": false,
-          "lockRotationY": false,
-          "lockRotationZ": false
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 10
-        }
-      ]
-    },
-    {
-      "entityId": 1025,
-      "entityIndex": 4,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Camera"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "2ff9be30-a736-1498-7fe8-a4635dd73749"
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-21.1791, 64.0607, 29.0531],
-          "localRotation": [-0.0579217, -0.334827, -0.0206257, 0.940272],
-          "localScale": [0.999948, 0.999986, 1.00459],
-          "inheritParentScale": true
-        },
-        {
-          "type": "CameraComponent",
-          "projection": 0,
-          "fovYDeg": 60,
-          "nearPlane": 0.05,
-          "farPlane": 1000,
-          "orthoSize": 10,
-          "aspectRatio": 1.77778,
-          "renderLayer": 0,
-          "cullingMask": 4294967037,
-          "isMain": true,
-          "backgroundMode": 1,
-          "clearColor": [
-            0,
-            0,
-            0,
-            1
-          ]
-        },
-        {
-          "type": "ScriptList",
-          "scripts": [
-            {
-              "class": "HelicopterCamera",
-              "fields": {
-                "target": "prefab-33399249515600-68",
-                "followSpeed": 4,
-                "lookHeight": 0
-              }
-            }
-          ]
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 1281,
-      "entityIndex": 5,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Cube"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-1219236775500-2"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 8705
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-25.7985, 21.4109, -28.0473],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [2.77594, 2.77594, 2.77594],
-          "inheritParentScale": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0, 0, 0],
-          "extentsLocal": [1, 1, 1]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/cubue2.glb#mesh/0",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "slots": [
-            {
-              "submeshIndex": 0,
-              "materialAssetPath": "Materials/Testraum/Rampe.mat"
-            }
-          ]
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-1"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 1537,
-      "entityIndex": 6,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Circle.010"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-33399249515600-75"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 769
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-0.693852, 0.0198589, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0.711202, 0.440241, 0.112861],
-          "extentsLocal": [0.079594, 0.0526412, 0.0174481]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15_textured.glb#mesh/6",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "materialAssetPath": "Materials/apache15_engine/apache15_05.mat"
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-7"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 26
-        }
-      ]
-    },
-    {
-      "entityId": 1793,
-      "entityIndex": 7,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "plate"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-51008682747000-1"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 5377
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-17.2677, 12.9, 8.74531],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [2.5, 2.5, 2.5],
-          "inheritParentScale": true
-        },
-        {
-          "type": "PrefabInstanceComponent",
-          "prefabAssetPath": "Prefabs/plate.prefab",
-          "overrideTransform": true,
-          "baselinePrefabJson": "\n{\n  \"type\": \"KromPrefab\",\n  \"version\": 2,\n  \"name\": \"plate\",\n  \"rootIndex\": 0,\n  \"records\": [\n    {\n      \"id\": \"legacy-0\",\n      \"sourceGuid\": \"prefab-98153419941200-54\",\n      \"name\": \"plate\",\n      \"parentIndex\": -1,\n      \"localPosition\": [0, 0, 0],\n      \"localRotation\": [0, 0, 0, 1],\n      \"localScale\": [1, 1, 1],\n      \"inheritParentScale\": true,\n      \"meshVisible\": true,\n      \"castShadows\": true,\n      \"receiveShadows\": true,\n      \"layerMask\": 1,\n      \"materialSubmeshIndex\": 0,\n      \"active\": true,\n      \"visible\": true,\n      \"addBounds\": false,\n      \"addObb\": false,\n      \"playAnimation\": false,\n      \"loopAnimation\": true\n    },\n    {\n      \"id\": \"legacy-1\",\n      \"sourceGuid\": \"prefab-98153419941200-55\",\n      \"name\": \"Cube\",\n      \"parentIndex\": 0,\n      \"localPosition\": [0, 0, 0],\n      \"localRotation\": [0, 0, 0, 1],\n      \"localScale\": [1, 1, 1],\n      \"inheritParentScale\": true,\n      \"meshVisible\": true,\n      \"castShadows\": true,\n      \"receiveShadows\": true,\n      \"layerMask\": 1,\n      \"materialSubmeshIndex\": 0,\n      \"meshAssetPath\": \"Models/plate.glb#mesh/0\",\n      \"slotOverrides\": [\n        {\n          \"submeshIndex\": 0,\n          \"materialAssetPath\": \"Materials/NewMaterial.mat\"\n        }\n      ],\n      \"active\": true,\n      \"visible\": true,\n      \"addBounds\": true,\n      \"boundsCenterLocal\": [0, 0, 0],\n      \"boundsExtentsLocal\": [5, 0.5, 5],\n      \"addObb\": false,\n      \"playAnimation\": false,\n      \"loopAnimation\": true\n    }\n  ]\n}",
-          "bindings": [
-            {
-              "recordId": "legacy-0",
-              "entityGuid": "prefab-51008682747000-1",
-              "overrides": [
-                "/localPosition",
-                "/localScale"
-              ]
-            },
-            {
-              "recordId": "legacy-1",
-              "entityGuid": "prefab-51008682747000-2",
-              "overrides": [
-                "/localPosition",
-                "/localScale",
-                "/name"
-              ]
-            }
-          ]
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-0"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 2049,
+      "entityId": 2050,
       "entityIndex": 8,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Circle.011"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-33399249515600-88"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 769
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [0.238043, 0.659396, 0.00249738],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [-2.93739e-05, 0.0444058, 0],
-          "extentsLocal": [0.108991, 0.0608397, 0.109088]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15_textured.glb#mesh/19",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "materialAssetPath": "Materials/apache15_engine/apache15_04.mat"
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-20"
-        },
-        {
-          "type": "ScriptList",
-          "scripts": [
-            {
-              "class": "RotorSpin"
-            }
-          ]
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 18
-        }
-      ]
-    },
-    {
-      "entityId": 2305,
-      "entityIndex": 9,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Circle.001"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-33399249515600-98"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 769
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-0.639045, 0.0353173, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0.523435, 0.163032, 0],
-          "extentsLocal": [0.170022, 0.200322, 0.215966]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15_textured.glb#mesh/29",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "materialAssetPath": "Materials/apache15_engine/apache15_02.mat",
-          "slots": [
-            {
-              "submeshIndex": 0,
-              "materialAssetPath": "Materials/apache15_engine/apache15_02.mat"
-            },
-            {
-              "submeshIndex": 1,
-              "materialAssetPath": "Materials/apache15_engine/apache15_03.mat"
-            },
-            {
-              "submeshIndex": 2,
-              "materialAssetPath": "Materials/apache15_engine/apache15_04.mat"
-            }
-          ]
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-30"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 9
-        }
-      ]
-    },
-    {
-      "entityId": 2561,
-      "entityIndex": 10,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Circle.013"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-33399249515600-93"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 769
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [0, 0, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0.209224, 0.329777, 0],
-          "extentsLocal": [0.128364, 0.0386899, 0.475097]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15_textured.glb#mesh/24",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "materialAssetPath": "Materials/apache15_engine/apache15_05.mat"
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-25"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 10
-        }
-      ]
-    },
-    {
-      "entityId": 2817,
-      "entityIndex": 11,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Circle.005"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-8837162749800-7"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 7937
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [0.0549002, -2.47976, -26.3213],
-          "localRotation": [0, 0.725374, 0, 0.688355],
-          "localScale": [1.6875, 1.6875, 1.6875],
-          "inheritParentScale": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0, 0.1827, 0.417559],
-          "extentsLocal": [3.00486, 1.72006, 5.96111]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/car.glb#mesh/0",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "materialAssetPath": "Materials/Schwarz.mat",
-          "slots": [
-            {
-              "submeshIndex": 0,
-              "materialAssetPath": "Materials/Rot.mat"
-            }
-          ]
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-1"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 3073,
-      "entityIndex": 12,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Entity 2"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "792befad-4d02-cf86-14ff-cb63c66f5b27"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 7937
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [0, 0, -23.6513],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "ReflectionProbeComponent",
-          "extents": [17.4412, 8.78003, 23.8258],
-          "boxOffset": [9.18373, 3.72598, 12.6951],
-          "intensity": 1,
-          "blendDistance": 1,
-          "priority": 0,
-          "boxProjection": true,
-          "bakeLocked": true,
-          "autoSizeLocked": false,
-          "resolution": 128,
-          "probeId": "2bf7c4a7075d8fa9",
-          "bakedData": "Baked/car/2bf7c4a7075d8fa9.kprobe"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 1
-        }
-      ]
-    },
-    {
-      "entityId": 3329,
-      "entityIndex": 13,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Cylinder.008"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-33399249515600-99"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 769
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [1.89815, 0.543747, 0.104413],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0, -9.31323e-10, -0.0149847],
-          "extentsLocal": [0.0143477, 0.0143477, 0.0348451]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15_textured.glb#mesh/30",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "materialAssetPath": "Materials/apache15_engine/apache15_04.mat"
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-31"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 15
-        }
-      ]
-    },
-    {
-      "entityId": 3585,
-      "entityIndex": 14,
-      "entityGeneration": 1,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -889,7 +18,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 769
+          "parentId": 17666
         },
         {
           "type": "ActiveComponent",
@@ -934,9 +63,247 @@
       ]
     },
     {
-      "entityId": 3841,
-      "entityIndex": 15,
-      "entityGeneration": 1,
+      "entityId": 2306,
+      "entityIndex": 9,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Decke Kopie Kopie Kopie"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-1960695456600-3"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 9986
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-9.72092, 1.784, -16.6021],
+          "localRotation": [0, -0.707107, 0, 0.707107],
+          "localScale": [1.03995, 2.7966, 1.30996],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [5, 0.5, 5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/plate.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/NewMaterial.mat"
+            }
+          ]
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-1"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 12
+        }
+      ]
+    },
+    {
+      "entityId": 2562,
+      "entityIndex": 10,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Wand links Kopie 2 Kopie"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-15988067244200-8"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 9986
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [5.52708, -1.80612, 17.2939],
+          "localRotation": [0.707107, 0, 0, 0.707107],
+          "localScale": [0.32, 0.999962, 0.799976],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [5, 0.5, 5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/plate.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/NewMaterial.mat"
+            }
+          ]
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-1"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 6
+        }
+      ]
+    },
+    {
+      "entityId": 2818,
+      "entityIndex": 11,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Cylinder.004"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-33399249515600-97"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 17666
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-0.312154, 0.24424, 0.00135389],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [-0.00775099, -0.0950458, -0.0326047],
+          "extentsLocal": [0.0051852, 0.00513313, 0.0314413]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/28",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "materialAssetPath": "Materials/apache15_engine/apache15_04.mat"
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-29"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 7
+        }
+      ]
+    },
+    {
+      "entityId": 3074,
+      "entityIndex": 12,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Cylinder.018"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-33399249515600-85"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 17666
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-0.312154, 0.24424, 0.00135389],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [-0.0124553, -0.0670709, 0.000114616],
+          "extentsLocal": [0.0847653, 0.0795834, 0.0726022]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/16",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "materialAssetPath": "Materials/apache15_engine/apache15_04.mat"
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-17"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 24
+        }
+      ]
+    },
+    {
+      "entityId": 3330,
+      "entityIndex": 13,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -948,7 +315,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 769
+          "parentId": 17666
         },
         {
           "type": "ActiveComponent",
@@ -1015,68 +382,9 @@
       ]
     },
     {
-      "entityId": 4097,
-      "entityIndex": 16,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Cube.002"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-33399249515600-74"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 769
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-0.658841, 0.0437158, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [1.27705, 0.40799, 0],
-          "extentsLocal": [0.100879, 0.0813792, 0.280979]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15_textured.glb#mesh/5",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "materialAssetPath": "Materials/apache15_engine/apache15_07.mat"
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-6"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 13
-        }
-      ]
-    },
-    {
-      "entityId": 4353,
-      "entityIndex": 17,
-      "entityGeneration": 1,
+      "entityId": 3586,
+      "entityIndex": 14,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -1088,7 +396,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 769
+          "parentId": 17666
         },
         {
           "type": "ActiveComponent",
@@ -1143,21 +451,21 @@
       ]
     },
     {
-      "entityId": 4609,
-      "entityIndex": 18,
-      "entityGeneration": 1,
+      "entityId": 3842,
+      "entityIndex": 15,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
-          "name": "INNENROHR"
+          "name": "Decke Kopie"
         },
         {
           "type": "GuidComponent",
-          "guid": "prefab-33399249515600-95"
+          "guid": "prefab-1960695456600-1"
         },
         {
           "type": "ParentComponent",
-          "parentId": 769
+          "parentId": 9986
         },
         {
           "type": "ActiveComponent",
@@ -1165,7 +473,187 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-0.372596, 0.194308, 0.0365256],
+          "localPosition": [2.29108, 2.18, -24.5541],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [2.6019, 2.7966, 1.31],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [5, 0.5, 5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/plate.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/NewMaterial.mat"
+            }
+          ]
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-1"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 10
+        }
+      ]
+    },
+    {
+      "entityId": 4098,
+      "entityIndex": 16,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Wand links Kopie 2"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-15988067244200-7"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 9986
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0.29908, -1.80637, 17.2099],
+          "localRotation": [0.707107, 0, 0, 0.707107],
+          "localScale": [0.32, 0.999076, 0.799926],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [5, 0.5, 5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/plate.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/NewMaterial.mat"
+            }
+          ]
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-1"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 5
+        }
+      ]
+    },
+    {
+      "entityId": 4354,
+      "entityIndex": 17,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Wand links Kopie 2 Kopie Kopie"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-15988067244200-9"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 9986
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [11.6671, -2.05806, 17.3779],
+          "localRotation": [0.707107, 0, 0, 0.707107],
+          "localScale": [0.41, 0.999093, 0.749588],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [5, 0.5, 5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/plate.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/NewMaterial.mat"
+            }
+          ]
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-1"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 7
+        }
+      ]
+    },
+    {
+      "entityId": 4610,
+      "entityIndex": 18,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Circle.004"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-33399249515600-70"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 17666
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-0.639045, 0.0353173, 0],
           "localRotation": [0, 0, 0, 1],
           "localScale": [1, 1, 1],
           "inheritParentScale": true
@@ -1176,12 +664,71 @@
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [0.103399, -0.00383283, -0.00171217],
-          "extentsLocal": [0.023389, 0.0541312, 0.0068448]
+          "centerLocal": [0.900696, 0.317963, 0],
+          "extentsLocal": [0.109195, 0.0436775, 0.50429]
         },
         {
           "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15_textured.glb#mesh/26",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/1",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "materialAssetPath": "Materials/apache15_engine/apache15_05.mat"
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-2"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 19
+        }
+      ]
+    },
+    {
+      "entityId": 4866,
+      "entityIndex": 19,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Cylinder.007"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-33399249515600-82"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 17666
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-0.639045, 0.0167756, 0],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0.423112, 0.381832, 0],
+          "extentsLocal": [0.0229502, 0.0229502, 0.154433]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/13",
           "visible": true,
           "castShadows": true,
           "layerMask": 1
@@ -1193,30 +740,26 @@
         },
         {
           "type": "PrefabSourceComponent",
-          "recordId": "legacy-27"
+          "recordId": "legacy-14"
         },
         {
           "type": "EditorHierarchyComponent",
-          "order": 2
+          "order": 8
         }
       ]
     },
     {
-      "entityId": 4865,
-      "entityIndex": 19,
-      "entityGeneration": 1,
+      "entityId": 5122,
+      "entityIndex": 20,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
-          "name": "Cylinder.006"
+          "name": "cubue Kopie"
         },
         {
           "type": "GuidComponent",
-          "guid": "prefab-33399249515600-78"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 769
+          "guid": "prefab-1219236775500-3"
         },
         {
           "type": "ActiveComponent",
@@ -1224,7 +767,69 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-0.691415, 0.325197, -0.0081681],
+          "localPosition": [12.7293, 0.51, 9.9528],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [0.999956, 1, 0.999956],
+          "inheritParentScale": true
+        },
+        {
+          "type": "PrefabInstanceComponent",
+          "prefabAssetPath": "Prefabs/cubue_Kopie.prefab",
+          "overrideTransform": true,
+          "baselinePrefabJson": "\n{\n  \"type\": \"KromPrefab\",\n  \"version\": 2,\n  \"name\": \"cubue Kopie\",\n  \"rootIndex\": 0,\n  \"records\": [\n    {\n      \"id\": \"legacy-0\",\n      \"sourceGuid\": \"prefab-195640949920900-35\",\n      \"name\": \"cubue Kopie\",\n      \"parentIndex\": -1,\n      \"localPosition\": [0, 0, 0],\n      \"localRotation\": [0, 0, 0, 1],\n      \"localScale\": [0.999956, 1, 0.999956],\n      \"inheritParentScale\": true,\n      \"meshVisible\": true,\n      \"castShadows\": true,\n      \"receiveShadows\": true,\n      \"layerMask\": 1,\n      \"materialSubmeshIndex\": 0,\n      \"active\": true,\n      \"visible\": true,\n      \"addBounds\": false,\n      \"addObb\": false,\n      \"playAnimation\": false,\n      \"loopAnimation\": true\n    },\n    {\n      \"id\": \"legacy-1\",\n      \"sourceGuid\": \"prefab-195640949920900-36\",\n      \"name\": \"Cube Kopie\",\n      \"parentIndex\": 0,\n      \"localPosition\": [8.94109e-08, 0, 0],\n      \"localRotation\": [0, 0, 0, 1],\n      \"localScale\": [0.399995, 0.4, 0.399995],\n      \"inheritParentScale\": true,\n      \"meshVisible\": true,\n      \"castShadows\": true,\n      \"receiveShadows\": true,\n      \"layerMask\": 1,\n      \"materialSubmeshIndex\": 0,\n      \"meshAssetPath\": \"Models/edge.glb#mesh/0\",\n      \"materialAssetPath\": \"Models/cubue.glb#material/0\",\n      \"slotOverrides\": [\n        {\n          \"submeshIndex\": 0,\n          \"materialAssetPath\": \"Materials/Testraum/Schalter.mat\"\n        }\n      ],\n      \"active\": true,\n      \"visible\": true,\n      \"addBounds\": true,\n      \"boundsCenterLocal\": [0, 0, 0],\n      \"boundsExtentsLocal\": [1, 1, 1],\n      \"addObb\": false,\n      \"playAnimation\": false,\n      \"loopAnimation\": true\n    }\n  ]\n}",
+          "bindings": [
+            {
+              "recordId": "legacy-0",
+              "entityGuid": "prefab-1219236775500-3",
+              "overrides": [
+                "/localPosition"
+              ]
+            },
+            {
+              "recordId": "legacy-1",
+              "entityGuid": "prefab-1219236775500-4",
+              "overrides": [
+                "/localPosition",
+                "/localRotation",
+                "/localScale"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-0"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 8
+        }
+      ]
+    },
+    {
+      "entityId": 5378,
+      "entityIndex": 21,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Cylinder.014"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-33399249515600-87"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 17666
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0, 0, 0],
           "localRotation": [0, 0, 0, 1],
           "localScale": [1, 1, 1],
           "inheritParentScale": true
@@ -1235,12 +840,12 @@
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [-0.038226, -0.000819295, -0.0446258],
-          "extentsLocal": [0.00717781, 0.0279386, 0.017193]
+          "centerLocal": [0.202178, 0.243435, 0],
+          "extentsLocal": [0.139188, 0.0471222, 0.390632]
         },
         {
           "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15_textured.glb#mesh/9",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/18",
           "visible": true,
           "castShadows": true,
           "layerMask": 1
@@ -1248,22 +853,22 @@
         {
           "type": "MaterialComponent",
           "submeshIndex": 0,
-          "materialAssetPath": "Materials/apache15_engine/apache15_08.mat"
+          "materialAssetPath": "Materials/apache15_engine/apache15_02.mat"
         },
         {
           "type": "PrefabSourceComponent",
-          "recordId": "legacy-10"
+          "recordId": "legacy-19"
         },
         {
           "type": "EditorHierarchyComponent",
-          "order": 27
+          "order": 25
         }
       ]
     },
     {
-      "entityId": 5121,
-      "entityIndex": 20,
-      "entityGeneration": 1,
+      "entityId": 5634,
+      "entityIndex": 22,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -1275,7 +880,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 9473
+          "parentId": 15106
         },
         {
           "type": "ActiveComponent",
@@ -1327,47 +932,21 @@
       ]
     },
     {
-      "entityId": 5377,
-      "entityIndex": 21,
-      "entityGeneration": 1,
+      "entityId": 5890,
+      "entityIndex": 23,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
-          "name": "Garage"
+          "name": "Cube.004"
         },
         {
           "type": "GuidComponent",
-          "guid": "7e5887fe-0c6e-687c-865f-2660d35099fa"
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "FolderComponent"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 6
-        }
-      ]
-    },
-    {
-      "entityId": 5633,
-      "entityIndex": 22,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Circle.005"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-33399249515600-72"
+          "guid": "prefab-33399249515600-84"
         },
         {
           "type": "ParentComponent",
-          "parentId": 769
+          "parentId": 17666
         },
         {
           "type": "ActiveComponent",
@@ -1375,7 +954,7 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-0.639045, 0.0353173, 0],
+          "localPosition": [1.95719, 0.544087, -0.0130823],
           "localRotation": [0, 0, 0, 1],
           "localScale": [1, 1, 1],
           "inheritParentScale": true
@@ -1386,12 +965,12 @@
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [2.6082, 0.197591, 0],
-          "extentsLocal": [0.126805, 0.0217089, 0.326954]
+          "centerLocal": [-0.00862725, 0.000579542, 0.0401655],
+          "extentsLocal": [0.103854, 0.0499066, 0.0474899]
         },
         {
           "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15_textured.glb#mesh/3",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/15",
           "visible": true,
           "castShadows": true,
           "layerMask": 1
@@ -1403,30 +982,30 @@
         },
         {
           "type": "PrefabSourceComponent",
-          "recordId": "legacy-4"
+          "recordId": "legacy-16"
         },
         {
           "type": "EditorHierarchyComponent",
-          "order": 22
+          "order": 0
         }
       ]
     },
     {
-      "entityId": 5889,
-      "entityIndex": 23,
-      "entityGeneration": 1,
+      "entityId": 6146,
+      "entityIndex": 24,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
-          "name": "Decke"
+          "name": "Cube.002"
         },
         {
           "type": "GuidComponent",
-          "guid": "prefab-51008682747000-2"
+          "guid": "prefab-33399249515600-74"
         },
         {
           "type": "ParentComponent",
-          "parentId": 1793
+          "parentId": 17666
         },
         {
           "type": "ActiveComponent",
@@ -1434,9 +1013,220 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [2.29108, 2.18, -4.97012],
+          "localPosition": [-0.658841, 0.0437158, 0],
           "localRotation": [0, 0, 0, 1],
-          "localScale": [1.47, 1.58, 2.58],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [1.27705, 0.40799, 0],
+          "extentsLocal": [0.100879, 0.0813792, 0.280979]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/5",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "materialAssetPath": "Materials/apache15_engine/apache15_07.mat"
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-6"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 13
+        }
+      ]
+    },
+    {
+      "entityId": 6402,
+      "entityIndex": 25,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Cylinder.008"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-33399249515600-99"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 17666
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [1.89815, 0.543747, 0.104413],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, -9.31323e-10, -0.0149847],
+          "extentsLocal": [0.0143477, 0.0143477, 0.0348451]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/30",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "materialAssetPath": "Materials/apache15_engine/apache15_04.mat"
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-31"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 15
+        }
+      ]
+    },
+    {
+      "entityId": 6658,
+      "entityIndex": 26,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Cylinder.003"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-33399249515600-77"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 17666
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-0.701061, 0.311718, -0.00688517],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0.0148685, 0.0134797, 0],
+          "extentsLocal": [0.0686831, 0.0492485, 0.0895821]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/8",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "materialAssetPath": "Materials/apache15_engine/apache15_05.mat"
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-9"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 28
+        }
+      ]
+    },
+    {
+      "entityId": 6914,
+      "entityIndex": 27,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "car"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-8837162749800-6"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-11.7849, 3.45905, 12.8113],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-0"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 3
+        }
+      ]
+    },
+    {
+      "entityId": 7170,
+      "entityIndex": 28,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Wand links Kopie 2 Kopie Kopie Kopie"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-15988067244200-10"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 9986
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [10.4631, 1.124, -8.81812],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [0.41, 0.999199, 1.08],
           "inheritParentScale": true
         },
         {
@@ -1467,14 +1257,14 @@
         },
         {
           "type": "EditorHierarchyComponent",
-          "order": 0
+          "order": 8
         }
       ]
     },
     {
-      "entityId": 6145,
-      "entityIndex": 24,
-      "entityGeneration": 1,
+      "entityId": 7426,
+      "entityIndex": 29,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -1486,7 +1276,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 769
+          "parentId": 17666
         },
         {
           "type": "ActiveComponent",
@@ -1531,21 +1321,21 @@
       ]
     },
     {
-      "entityId": 6401,
-      "entityIndex": 25,
-      "entityGeneration": 1,
+      "entityId": 7682,
+      "entityIndex": 30,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
-          "name": "Wand links Kopie"
+          "name": "Decke"
         },
         {
           "type": "GuidComponent",
-          "guid": "prefab-51008682747000-4"
+          "guid": "prefab-51008682747000-2"
         },
         {
           "type": "ParentComponent",
-          "parentId": 1793
+          "parentId": 9986
         },
         {
           "type": "ActiveComponent",
@@ -1553,9 +1343,9 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [3.95508, -1.984, -12.7941],
-          "localRotation": [0.707107, 0, 0, 0.707107],
-          "localScale": [1.71, 0.999445, 0.753824],
+          "localPosition": [2.29108, 2.18, 1.55788],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [2.6019, 2.7966, 3.29],
           "inheritParentScale": true
         },
         {
@@ -1586,26 +1376,26 @@
         },
         {
           "type": "EditorHierarchyComponent",
-          "order": 2
+          "order": 0
         }
       ]
     },
     {
-      "entityId": 6657,
-      "entityIndex": 26,
-      "entityGeneration": 1,
+      "entityId": 7938,
+      "entityIndex": 31,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
-          "name": "Cube.001"
+          "name": "Cylinder.013"
         },
         {
           "type": "GuidComponent",
-          "guid": "prefab-33399249515600-71"
+          "guid": "prefab-33399249515600-91"
         },
         {
           "type": "ParentComponent",
-          "parentId": 769
+          "parentId": 17666
         },
         {
           "type": "ActiveComponent",
@@ -1613,7 +1403,7 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-0.658841, 0.0437158, 0],
+          "localPosition": [0.24219, 0.790893, 0.000451443],
           "localRotation": [0, 0, 0, 1],
           "localScale": [1, 1, 1],
           "inheritParentScale": true
@@ -1624,130 +1414,12 @@
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [1.01601, 0.421016, 0],
-          "extentsLocal": [0.17009, 0.0828436, 0.279399]
+          "centerLocal": [0, 0.00532938, 0],
+          "extentsLocal": [0.0614769, 0.0257562, 0.0612237]
         },
         {
           "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15_textured.glb#mesh/2",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "materialAssetPath": "Materials/apache15_engine/apache15_00.mat"
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-3"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 17
-        }
-      ]
-    },
-    {
-      "entityId": 6913,
-      "entityIndex": 27,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Circle.007"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-33399249515600-80"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 769
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [0, 0, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0.209224, 0.329777, 0],
-          "extentsLocal": [0.128364, 0.0386899, 0.341864]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15_textured.glb#mesh/11",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "materialAssetPath": "Materials/apache15_engine/apache15_05.mat"
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-12"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 23
-        }
-      ]
-    },
-    {
-      "entityId": 7169,
-      "entityIndex": 28,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Cylinder.001"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-33399249515600-96"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 769
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-0.329824, 0.149394, 4.63636e-05],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [-0.0433584, 0.00271455, 0.00156495],
-          "extentsLocal": [0.158644, 0.0352513, 0.0173506]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15_textured.glb#mesh/27",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/22",
           "visible": true,
           "castShadows": true,
           "layerMask": 1
@@ -1759,18 +1431,462 @@
         },
         {
           "type": "PrefabSourceComponent",
-          "recordId": "legacy-28"
+          "recordId": "legacy-23"
         },
         {
           "type": "EditorHierarchyComponent",
-          "order": 4
+          "order": 5
         }
       ]
     },
     {
-      "entityId": 7425,
-      "entityIndex": 29,
-      "entityGeneration": 1,
+      "entityId": 8194,
+      "entityIndex": 32,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Cylinder.006"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-33399249515600-78"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 17666
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-0.691415, 0.325197, -0.0081681],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [-0.038226, -0.000819295, -0.0446258],
+          "extentsLocal": [0.00717781, 0.0279386, 0.017193]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/9",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "materialAssetPath": "Materials/apache15_engine/apache15_08.mat"
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-10"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 27
+        }
+      ]
+    },
+    {
+      "entityId": 8450,
+      "entityIndex": 33,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Wand links Kopie 2 Kopie Kopie Kopie 2"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-15988067244200-11"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 9986
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [8.51431, -2.14937, -21.1064],
+          "localRotation": [0.26484, 0.655733, -0.655516, 0.264902],
+          "localScale": [2.45, 5.18, 1.14709],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [5, 0.5, 5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/plate.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/NewMaterial.mat"
+            }
+          ]
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-1"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 9
+        }
+      ]
+    },
+    {
+      "entityId": 8706,
+      "entityIndex": 34,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Circle.010"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-33399249515600-75"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 17666
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-0.693852, 0.0198589, 0],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0.711202, 0.440241, 0.112861],
+          "extentsLocal": [0.079594, 0.0526412, 0.0174481]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/6",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "materialAssetPath": "Materials/apache15_engine/apache15_05.mat"
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-7"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 26
+        }
+      ]
+    },
+    {
+      "entityId": 8962,
+      "entityIndex": 35,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Circle.005"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-33399249515600-72"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 17666
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-0.639045, 0.0353173, 0],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [2.6082, 0.197591, 0],
+          "extentsLocal": [0.126805, 0.0217089, 0.326954]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/3",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "materialAssetPath": "Materials/apache15_engine/apache15_05.mat"
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-4"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 22
+        }
+      ]
+    },
+    {
+      "entityId": 9218,
+      "entityIndex": 36,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Garage"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "7e5887fe-0c6e-687c-865f-2660d35099fa"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "FolderComponent"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 6
+        }
+      ]
+    },
+    {
+      "entityId": 9474,
+      "entityIndex": 37,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Cylinder.010"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-33399249515600-86"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 17666
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-0.639045, 0, 0],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0.855195, 0.260831, 0],
+          "extentsLocal": [0.153404, 0.0367159, 0.492849]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/17",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "materialAssetPath": "Materials/apache15_engine/apache15_02.mat"
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-18"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 31
+        }
+      ]
+    },
+    {
+      "entityId": 9730,
+      "entityIndex": 38,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Cylinder.016"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-33399249515600-94"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 17666
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-0.372596, 0.194308, 0.0351],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0.105658, -0.00283501, -0.000233707],
+          "extentsLocal": [0.0261533, 0.0594087, 0.0116456]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/25",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "materialAssetPath": "Materials/apache15_engine/apache15_04.mat"
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-26"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 3
+        }
+      ]
+    },
+    {
+      "entityId": 9986,
+      "entityIndex": 39,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "plate"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-51008682747000-1"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 9218
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-17.2677, 12.9, 8.74531],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [2.5, 2.5, 2.5],
+          "inheritParentScale": true
+        },
+        {
+          "type": "PrefabInstanceComponent",
+          "prefabAssetPath": "Prefabs/plate.prefab",
+          "overrideTransform": true,
+          "baselinePrefabJson": "\n{\n  \"type\": \"KromPrefab\",\n  \"version\": 2,\n  \"name\": \"plate\",\n  \"rootIndex\": 0,\n  \"records\": [\n    {\n      \"id\": \"legacy-0\",\n      \"sourceGuid\": \"prefab-98153419941200-54\",\n      \"name\": \"plate\",\n      \"parentIndex\": -1,\n      \"localPosition\": [0, 0, 0],\n      \"localRotation\": [0, 0, 0, 1],\n      \"localScale\": [1, 1, 1],\n      \"inheritParentScale\": true,\n      \"meshVisible\": true,\n      \"castShadows\": true,\n      \"receiveShadows\": true,\n      \"layerMask\": 1,\n      \"materialSubmeshIndex\": 0,\n      \"active\": true,\n      \"visible\": true,\n      \"addBounds\": false,\n      \"addObb\": false,\n      \"playAnimation\": false,\n      \"loopAnimation\": true\n    },\n    {\n      \"id\": \"legacy-1\",\n      \"sourceGuid\": \"prefab-98153419941200-55\",\n      \"name\": \"Cube\",\n      \"parentIndex\": 0,\n      \"localPosition\": [0, 0, 0],\n      \"localRotation\": [0, 0, 0, 1],\n      \"localScale\": [1, 1, 1],\n      \"inheritParentScale\": true,\n      \"meshVisible\": true,\n      \"castShadows\": true,\n      \"receiveShadows\": true,\n      \"layerMask\": 1,\n      \"materialSubmeshIndex\": 0,\n      \"meshAssetPath\": \"Models/plate.glb#mesh/0\",\n      \"slotOverrides\": [\n        {\n          \"submeshIndex\": 0,\n          \"materialAssetPath\": \"Materials/NewMaterial.mat\"\n        }\n      ],\n      \"active\": true,\n      \"visible\": true,\n      \"addBounds\": true,\n      \"boundsCenterLocal\": [0, 0, 0],\n      \"boundsExtentsLocal\": [5, 0.5, 5],\n      \"addObb\": false,\n      \"playAnimation\": false,\n      \"loopAnimation\": true\n    }\n  ]\n}",
+          "bindings": [
+            {
+              "recordId": "legacy-0",
+              "entityGuid": "prefab-51008682747000-1",
+              "overrides": [
+                "/localPosition",
+                "/localScale"
+              ]
+            },
+            {
+              "recordId": "legacy-1",
+              "entityGuid": "prefab-51008682747000-2",
+              "overrides": [
+                "/localPosition",
+                "/localScale",
+                "/name"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-0"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 10242,
+      "entityIndex": 40,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -1782,7 +1898,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 769
+          "parentId": 17666
         },
         {
           "type": "ActiveComponent",
@@ -1827,17 +1943,21 @@
       ]
     },
     {
-      "entityId": 7681,
-      "entityIndex": 30,
-      "entityGeneration": 1,
+      "entityId": 10498,
+      "entityIndex": 41,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
-          "name": "plate"
+          "name": "INNENROHR"
         },
         {
           "type": "GuidComponent",
-          "guid": "prefab-181548400935600-10"
+          "guid": "prefab-33399249515600-95"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 17666
         },
         {
           "type": "ActiveComponent",
@@ -1845,96 +1965,476 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [0, -2, 4],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [3, 1, 3],
-          "inheritParentScale": true
-        },
-        {
-          "type": "PrefabInstanceComponent",
-          "prefabAssetPath": "Prefabs/plate.prefab",
-          "overrideTransform": true,
-          "baselinePrefabJson": "\n{\n  \"type\": \"KromPrefab\",\n  \"version\": 2,\n  \"name\": \"plate\",\n  \"rootIndex\": 0,\n  \"records\": [\n    {\n      \"id\": \"legacy-0\",\n      \"sourceGuid\": \"prefab-98153419941200-54\",\n      \"name\": \"plate\",\n      \"parentIndex\": -1,\n      \"localPosition\": [0, 0, 0],\n      \"localRotation\": [0, 0, 0, 1],\n      \"localScale\": [1, 1, 1],\n      \"inheritParentScale\": true,\n      \"meshVisible\": true,\n      \"castShadows\": true,\n      \"receiveShadows\": true,\n      \"layerMask\": 1,\n      \"materialSubmeshIndex\": 0,\n      \"active\": true,\n      \"visible\": true,\n      \"addBounds\": false,\n      \"addObb\": false,\n      \"playAnimation\": false,\n      \"loopAnimation\": true\n    },\n    {\n      \"id\": \"legacy-1\",\n      \"sourceGuid\": \"prefab-98153419941200-55\",\n      \"name\": \"Cube\",\n      \"parentIndex\": 0,\n      \"localPosition\": [0, 0, 0],\n      \"localRotation\": [0, 0, 0, 1],\n      \"localScale\": [1, 1, 1],\n      \"inheritParentScale\": true,\n      \"meshVisible\": true,\n      \"castShadows\": true,\n      \"receiveShadows\": true,\n      \"layerMask\": 1,\n      \"materialSubmeshIndex\": 0,\n      \"meshAssetPath\": \"Models/plate.glb#mesh/0\",\n      \"slotOverrides\": [\n        {\n          \"submeshIndex\": 0,\n          \"materialAssetPath\": \"Materials/NewMaterial.mat\"\n        }\n      ],\n      \"active\": true,\n      \"visible\": true,\n      \"addBounds\": true,\n      \"boundsCenterLocal\": [0, 0, 0],\n      \"boundsExtentsLocal\": [5, 0.5, 5],\n      \"addObb\": false,\n      \"playAnimation\": false,\n      \"loopAnimation\": true\n    }\n  ]\n}",
-          "bindings": [
-            {
-              "recordId": "legacy-0",
-              "entityGuid": "prefab-181548400935600-10",
-              "overrides": [
-                "/localPosition",
-                "/localScale"
-              ]
-            },
-            {
-              "recordId": "legacy-1",
-              "entityGuid": "prefab-181548400935600-11",
-              "overrides": [
-                "/collider",
-                "/localPosition",
-                "/localScale"
-              ]
-            }
-          ]
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-0"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 4
-        }
-      ]
-    },
-    {
-      "entityId": 7937,
-      "entityIndex": 31,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "car"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-8837162749800-6"
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-11.7849, 3.45905, 12.8113],
+          "localPosition": [-0.372596, 0.194308, 0.0365256],
           "localRotation": [0, 0, 0, 1],
           "localScale": [1, 1, 1],
           "inheritParentScale": true
         },
         {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0.103399, -0.00383283, -0.00171217],
+          "extentsLocal": [0.023389, 0.0541312, 0.0068448]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/26",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "materialAssetPath": "Materials/apache15_engine/apache15_04.mat"
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-27"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 2
+        }
+      ]
+    },
+    {
+      "entityId": 10754,
+      "entityIndex": 42,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Cylinder.015"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-33399249515600-92"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 17666
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [1.89815, 0.543747, 0.104413],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, -0.00105864, -0.0140717],
+          "extentsLocal": [0.207613, 0.0194811, 0.0354802]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/23",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "materialAssetPath": "Materials/apache15_engine/apache15_06.mat"
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-24"
+        },
+        {
+          "type": "ScriptList",
+          "scripts": [
+            {
+              "class": "RotorSpin",
+              "fields": {
+                "speedDegPerSecond": 5000,
+                "axis": [0, 0, 1]
+              }
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 1
+        }
+      ]
+    },
+    {
+      "entityId": 11010,
+      "entityIndex": 43,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Decke Kopie Kopie"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-1960695456600-2"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 9986
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [6.30708, 1.904, -16.6021],
+          "localRotation": [0, -0.707107, 0, 0.707107],
+          "localScale": [1.03998, 2.7966, 1.30997],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [5, 0.5, 5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/plate.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/NewMaterial.mat"
+            }
+          ]
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-1"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 11
+        }
+      ]
+    },
+    {
+      "entityId": 11266,
+      "entityIndex": 44,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Cube"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-1219236775500-2"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 15362
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-42.8908, 3.55683, -55.0473],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [3.13183, 3.13183, 3.13183],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [1, 1, 1]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/cubue2.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/Testraum/Rampe.mat"
+            }
+          ]
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-1"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 11522,
+      "entityIndex": 45,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Circle.002"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-33399249515600-69"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 17666
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-0.639045, 0.0353173, 0],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [1.40977, 0.374709, 0],
+          "extentsLocal": [1.40728, 0.292716, 0.111889]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "materialAssetPath": "Materials/apache15_engine/apache15_00.mat"
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-1"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 20
+        }
+      ]
+    },
+    {
+      "entityId": 11778,
+      "entityIndex": 46,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Cube"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-1219236775500-6"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 18434
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-14.7665, 21.605, 16.9178],
+          "localRotation": [0.5, 0.5, 0.5, 0.5],
+          "localScale": [5.25, 5.25, 5.25005],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [1, 1, 1]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/edge (2).glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "materialAssetPath": "Models/edge (2).glb#material/0",
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/Testraum/Spieler.mat"
+            }
+          ]
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-1"
+        },
+        {
+          "type": "ScriptList",
+          "scripts": [
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 12034,
+      "entityIndex": 47,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Camera"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "2ff9be30-a736-1498-7fe8-a4635dd73749"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-21.1791, 64.0607, 29.0531],
+          "localRotation": [-0.0579217, -0.334827, -0.0206257, 0.940272],
+          "localScale": [0.999948, 0.999986, 1.00459],
+          "inheritParentScale": true
+        },
+        {
+          "type": "CameraComponent",
+          "projection": 0,
+          "fovYDeg": 60,
+          "nearPlane": 0.05,
+          "farPlane": 1000,
+          "orthoSize": 10,
+          "aspectRatio": 1.77778,
+          "renderLayer": 0,
+          "cullingMask": 4294967037,
+          "isMain": true,
+          "backgroundMode": 1,
+          "clearColor": [
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        {
+          "type": "ScriptList",
+          "scripts": [
+            {
+              "class": "HelicopterCamera",
+              "fields": {
+                "target": "prefab-33399249515600-68",
+                "followSpeed": 4,
+                "lookHeight": 0
+              }
+            },
+            {
+              "class": "CockpitCamera",
+              "fields": {
+                "target": "prefab-33399249515600-68"
+              }
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 12290,
+      "entityIndex": 48,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "sphere"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-51008682747000-10"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-4.11895, 3.03, 11.847],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [2.75, 2.75, 2.75],
+          "inheritParentScale": true
+        },
+        {
           "type": "PrefabSourceComponent",
           "recordId": "legacy-0"
         },
         {
           "type": "EditorHierarchyComponent",
-          "order": 3
+          "order": 1
         }
       ]
     },
     {
-      "entityId": 8193,
-      "entityIndex": 32,
-      "entityGeneration": 1,
+      "entityId": 12546,
+      "entityIndex": 49,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
-          "name": "Cylinder.014"
+          "name": "Circle.013"
         },
         {
           "type": "GuidComponent",
-          "guid": "prefab-33399249515600-87"
+          "guid": "prefab-33399249515600-93"
         },
         {
           "type": "ParentComponent",
-          "parentId": 769
+          "parentId": 17666
         },
         {
           "type": "ActiveComponent",
@@ -1953,12 +2453,12 @@
         },
         {
           "type": "BoundsComponent",
-          "centerLocal": [0.202178, 0.243435, 0],
-          "extentsLocal": [0.139188, 0.0471222, 0.390632]
+          "centerLocal": [0.209224, 0.329777, 0],
+          "extentsLocal": [0.128364, 0.0386899, 0.475097]
         },
         {
           "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15_textured.glb#mesh/18",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/24",
           "visible": true,
           "castShadows": true,
           "layerMask": 1
@@ -1966,22 +2466,502 @@
         {
           "type": "MaterialComponent",
           "submeshIndex": 0,
-          "materialAssetPath": "Materials/apache15_engine/apache15_02.mat"
+          "materialAssetPath": "Materials/apache15_engine/apache15_05.mat"
         },
         {
           "type": "PrefabSourceComponent",
-          "recordId": "legacy-19"
+          "recordId": "legacy-25"
         },
         {
           "type": "EditorHierarchyComponent",
-          "order": 25
+          "order": 10
         }
       ]
     },
     {
-      "entityId": 8449,
-      "entityIndex": 33,
-      "entityGeneration": 1,
+      "entityId": 12802,
+      "entityIndex": 50,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Wand Hinten Kopie"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-221104813905800-1"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 9986
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [13.2911, -2.052, -0.810124],
+          "localRotation": [-0.5, -0.5, 0.5, -0.5],
+          "localScale": [3.66, 0.999838, 0.750028],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [5, 0.5, 5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/plate.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/NewMaterial.mat"
+            }
+          ]
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-1"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 4
+        }
+      ]
+    },
+    {
+      "entityId": 13058,
+      "entityIndex": 51,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Entity 2"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "792befad-4d02-cf86-14ff-cb63c66f5b27"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 6914
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0, 0, -23.6513],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "ReflectionProbeComponent",
+          "extents": [17.4412, 8.78003, 23.8258],
+          "boxOffset": [9.18373, 3.72598, 12.6951],
+          "intensity": 1,
+          "blendDistance": 1,
+          "priority": 0,
+          "boxProjection": true,
+          "bakeLocked": true,
+          "autoSizeLocked": false,
+          "resolution": 128,
+          "probeId": "2bf7c4a7075d8fa9",
+          "bakedData": "Baked/car/2bf7c4a7075d8fa9.kprobe"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 1
+        }
+      ]
+    },
+    {
+      "entityId": 13314,
+      "entityIndex": 52,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Cube Kopie"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-1219236775500-4"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 5122
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-32.3107, 25.0642, 3.27734],
+          "localRotation": [0.707107, 0, 0, 0.707107],
+          "localScale": [5.24993, 5.24871, 5.24941],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [1, 1, 1]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/edge.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "materialAssetPath": "Models/cubue.glb#material/0",
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/Testraum/Schalter.mat"
+            }
+          ]
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-1"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 13570,
+      "entityIndex": 53,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Cylinder.001"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-33399249515600-96"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 17666
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-0.329824, 0.149394, 4.63636e-05],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [-0.0433584, 0.00271455, 0.00156495],
+          "extentsLocal": [0.158644, 0.0352513, 0.0173506]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/27",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "materialAssetPath": "Materials/apache15_engine/apache15_04.mat"
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-28"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 4
+        }
+      ]
+    },
+    {
+      "entityId": 13826,
+      "entityIndex": 54,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Circle.001"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-33399249515600-98"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 17666
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-0.639045, 0.0353173, 0],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0.523435, 0.163032, 0],
+          "extentsLocal": [0.170022, 0.200322, 0.215966]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/29",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "materialAssetPath": "Materials/apache15_engine/apache15_02.mat",
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/apache15_engine/apache15_02.mat"
+            },
+            {
+              "submeshIndex": 1,
+              "materialAssetPath": "Materials/apache15_engine/apache15_03.mat"
+            },
+            {
+              "submeshIndex": 2,
+              "materialAssetPath": "Materials/apache15_engine/apache15_04.mat"
+            }
+          ]
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-30"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 9
+        }
+      ]
+    },
+    {
+      "entityId": 14082,
+      "entityIndex": 55,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Circle.005"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-8837162749800-7"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 6914
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-21.0101, -2.47976, 10.2286],
+          "localRotation": [0, 0.0348991, 0, 0.999391],
+          "localScale": [1.68758, 1.6875, 1.68758],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0.1827, 0.417559],
+          "extentsLocal": [3.00486, 1.72006, 5.96111]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/car.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "materialAssetPath": "Materials/Schwarz.mat",
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/Rot.mat"
+            }
+          ]
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-1"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 14338,
+      "entityIndex": 56,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Circle.006"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-33399249515600-73"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 17666
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-0.637866, 0.0473445, 0],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0.86213, 0.423943, 0.1211],
+          "extentsLocal": [0.0274616, 0.0217025, 0.0547674]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/4",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "materialAssetPath": "Materials/apache15_engine/apache15_05.mat"
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-5"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 21
+        }
+      ]
+    },
+    {
+      "entityId": 14594,
+      "entityIndex": 57,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "low"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-33399249515600-100"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 17666
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0.279771, 0.196398, -0.000821441],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [0.251259, 0.251259, 0.251259],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [-1.30362, 0.299555, 0],
+          "extentsLocal": [2.27499, 0.416451, 0.810463]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/31",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "materialAssetPath": "Materials/apache15_engine/apache15_00.mat"
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-32"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 29
+        }
+      ]
+    },
+    {
+      "entityId": 14850,
+      "entityIndex": 58,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -1993,7 +2973,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 769
+          "parentId": 17666
         },
         {
           "type": "ActiveComponent",
@@ -2038,198 +3018,9 @@
       ]
     },
     {
-      "entityId": 8705,
-      "entityIndex": 34,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "cubue2"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-1219236775500-1"
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [14.4885, 1.69, 13.5173],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "PrefabInstanceComponent",
-          "prefabAssetPath": "Prefabs/cubue2.prefab",
-          "overrideTransform": true,
-          "baselinePrefabJson": "\n{\n  \"type\": \"KromPrefab\",\n  \"version\": 2,\n  \"name\": \"cubue2\",\n  \"rootIndex\": 0,\n  \"records\": [\n    {\n      \"id\": \"legacy-0\",\n      \"sourceGuid\": \"prefab-77565446168100-27\",\n      \"name\": \"cubue2\",\n      \"parentIndex\": -1,\n      \"localPosition\": [0, 0, 0],\n      \"localRotation\": [0, 0, 0, 1],\n      \"localScale\": [1, 1, 1],\n      \"inheritParentScale\": true,\n      \"meshVisible\": true,\n      \"castShadows\": true,\n      \"receiveShadows\": true,\n      \"layerMask\": 1,\n      \"materialSubmeshIndex\": 0,\n      \"active\": true,\n      \"visible\": true,\n      \"addBounds\": false,\n      \"addObb\": false,\n      \"playAnimation\": false,\n      \"loopAnimation\": true\n    },\n    {\n      \"id\": \"legacy-1\",\n      \"sourceGuid\": \"prefab-77565446168100-28\",\n      \"name\": \"Cube\",\n      \"parentIndex\": 0,\n      \"localPosition\": [0, 0, 0],\n      \"localRotation\": [0, 0, 0, 1],\n      \"localScale\": [0.4, 0.4, 0.4],\n      \"inheritParentScale\": true,\n      \"meshVisible\": true,\n      \"castShadows\": true,\n      \"receiveShadows\": true,\n      \"layerMask\": 1,\n      \"materialSubmeshIndex\": 0,\n      \"meshAssetPath\": \"Models/cubue2.glb#mesh/0\",\n      \"slotOverrides\": [\n        {\n          \"submeshIndex\": 0,\n          \"materialAssetPath\": \"Materials/Testraum/Rampe.mat\"\n        }\n      ],\n      \"active\": true,\n      \"visible\": true,\n      \"addBounds\": true,\n      \"boundsCenterLocal\": [0, 0, 0],\n      \"boundsExtentsLocal\": [1, 1, 1],\n      \"addObb\": false,\n      \"playAnimation\": false,\n      \"loopAnimation\": true\n    }\n  ]\n}",
-          "bindings": [
-            {
-              "recordId": "legacy-0",
-              "entityGuid": "prefab-1219236775500-1",
-              "overrides": [
-                "/localPosition"
-              ]
-            },
-            {
-              "recordId": "legacy-1",
-              "entityGuid": "prefab-1219236775500-2",
-              "overrides": [
-                "/localPosition",
-                "/localScale"
-              ]
-            }
-          ]
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-0"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 7
-        }
-      ]
-    },
-    {
-      "entityId": 8961,
-      "entityIndex": 35,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Cube"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-181548400935600-11"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 7681
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [0, -0.81, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [15.1182, 2.39, 15.1182],
-          "inheritParentScale": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0, 0, 0],
-          "extentsLocal": [5, 0.5, 5]
-        },
-        {
-          "type": "ColliderComponent",
-          "showInEditor": true,
-          "shapes": [
-            {
-              "shape": 0,
-              "centerOffset": [0, 0, 0],
-              "orientation": [0, 0, 0, 1],
-              "halfExtents": [5, 0.5, 5]
-            }
-          ]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/plate.glb#mesh/0",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "slots": [
-            {
-              "submeshIndex": 0,
-              "materialAssetPath": "Materials/NewMaterial.mat"
-            }
-          ]
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-1"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 9217,
-      "entityIndex": 36,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Wand links"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-51008682747000-3"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 1793
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-2.13692, -2.148, 7.28188],
-          "localRotation": [0.707107, 0, 0, 0.707107],
-          "localScale": [0.26, 0.999295, 0.749991],
-          "inheritParentScale": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0, 0, 0],
-          "extentsLocal": [5, 0.5, 5]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/plate.glb#mesh/0",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "slots": [
-            {
-              "submeshIndex": 0,
-              "materialAssetPath": "Materials/NewMaterial.mat"
-            }
-          ]
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-1"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 1
-        }
-      ]
-    },
-    {
-      "entityId": 9473,
-      "entityIndex": 37,
-      "entityGeneration": 1,
+      "entityId": 15106,
+      "entityIndex": 59,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -2288,21 +3079,17 @@
       ]
     },
     {
-      "entityId": 9729,
-      "entityIndex": 38,
-      "entityGeneration": 1,
+      "entityId": 15362,
+      "entityIndex": 60,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
-          "name": "Wand links Kopie 2"
+          "name": "cubue2"
         },
         {
           "type": "GuidComponent",
-          "guid": "prefab-15988067244200-7"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 1793
+          "guid": "prefab-1219236775500-1"
         },
         {
           "type": "ActiveComponent",
@@ -2310,1027 +3097,29 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [1.39508, -2.148, 7.28188],
-          "localRotation": [0.707107, 0, 0, 0.707107],
-          "localScale": [0.14, 0.999279, 0.749979],
-          "inheritParentScale": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0, 0, 0],
-          "extentsLocal": [5, 0.5, 5]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/plate.glb#mesh/0",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "slots": [
-            {
-              "submeshIndex": 0,
-              "materialAssetPath": "Materials/NewMaterial.mat"
-            }
-          ]
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-1"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 13830
-        }
-      ]
-    },
-    {
-      "entityId": 9985,
-      "entityIndex": 39,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Wand links Kopie 2 Kopie"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-15988067244200-8"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 1793
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [4.67108, -2.05605, 7.28188],
-          "localRotation": [0.707107, 0, 0, 0.707107],
-          "localScale": [0.3, 0.999265, 0.749986],
-          "inheritParentScale": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0, 0, 0],
-          "extentsLocal": [5, 0.5, 5]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/plate.glb#mesh/0",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "slots": [
-            {
-              "submeshIndex": 0,
-              "materialAssetPath": "Materials/NewMaterial.mat"
-            }
-          ]
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-1"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 13831
-        }
-      ]
-    },
-    {
-      "entityId": 10241,
-      "entityIndex": 40,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "sphere"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-51008682747000-10"
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-4.11895, 3.03, 11.847],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [2.75, 2.75, 2.75],
-          "inheritParentScale": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-0"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 1
-        }
-      ]
-    },
-    {
-      "entityId": 10497,
-      "entityIndex": 41,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Wand links Kopie 2 Kopie Kopie"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-15988067244200-9"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 1793
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [10.441, -2.148, -4.87812],
-          "localRotation": [0.707107, 0, 0, 0.707107],
-          "localScale": [0.41, 0.999195, 0.749638],
-          "inheritParentScale": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0, 0, 0],
-          "extentsLocal": [5, 0.5, 5]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/plate.glb#mesh/0",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "slots": [
-            {
-              "submeshIndex": 0,
-              "materialAssetPath": "Materials/NewMaterial.mat"
-            }
-          ]
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-1"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 13832
-        }
-      ]
-    },
-    {
-      "entityId": 10753,
-      "entityIndex": 42,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Cylinder.003"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-33399249515600-77"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 769
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-0.701061, 0.311718, -0.00688517],
+          "localPosition": [14.4885, 1.69, 13.5173],
           "localRotation": [0, 0, 0, 1],
           "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0.0148685, 0.0134797, 0],
-          "extentsLocal": [0.0686831, 0.0492485, 0.0895821]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15_textured.glb#mesh/8",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "materialAssetPath": "Materials/apache15_engine/apache15_05.mat"
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-9"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 28
-        }
-      ]
-    },
-    {
-      "entityId": 11009,
-      "entityIndex": 43,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Cube"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-1219236775500-6"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 15617
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-14.7665, 21.605, 16.9178],
-          "localRotation": [0.5, 0.5, 0.5, 0.5],
-          "localScale": [5.25, 5.25, 5.25005],
-          "inheritParentScale": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0, 0, 0],
-          "extentsLocal": [1, 1, 1]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/edge (2).glb#mesh/0",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "materialAssetPath": "Models/edge (2).glb#material/0",
-          "slots": [
-            {
-              "submeshIndex": 0,
-              "materialAssetPath": "Materials/Testraum/Spieler.mat"
-            }
-          ]
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-1"
-        },
-        {
-          "type": "ScriptList",
-          "scripts": [
-          ]
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 11265,
-      "entityIndex": 44,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Cylinder.015"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-33399249515600-92"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 769
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [1.89815, 0.543747, 0.104413],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0, -0.00105864, -0.0140717],
-          "extentsLocal": [0.207613, 0.0194811, 0.0354802]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15_textured.glb#mesh/23",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "materialAssetPath": "Materials/apache15_engine/apache15_06.mat"
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-24"
-        },
-        {
-          "type": "ScriptList",
-          "scripts": [
-            {
-              "class": "RotorSpin",
-              "fields": {
-                "speedDegPerSecond": 5000,
-                "axis": [0, 0, 1]
-              }
-            }
-          ]
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 1
-        }
-      ]
-    },
-    {
-      "entityId": 11521,
-      "entityIndex": 45,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Cube.004"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-33399249515600-84"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 769
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [1.95719, 0.544087, -0.0130823],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [-0.00862725, 0.000579542, 0.0401655],
-          "extentsLocal": [0.103854, 0.0499066, 0.0474899]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15_textured.glb#mesh/15",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "materialAssetPath": "Materials/apache15_engine/apache15_05.mat"
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-16"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 11777,
-      "entityIndex": 46,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Circle.002"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-33399249515600-69"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 769
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-0.639045, 0.0353173, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [1.40977, 0.374709, 0],
-          "extentsLocal": [1.40728, 0.292716, 0.111889]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15_textured.glb#mesh/0",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "materialAssetPath": "Materials/apache15_engine/apache15_00.mat"
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-1"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 20
-        }
-      ]
-    },
-    {
-      "entityId": 12033,
-      "entityIndex": 47,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Cylinder.013"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-33399249515600-91"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 769
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [0.24219, 0.790893, 0.000451443],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0, 0.00532938, 0],
-          "extentsLocal": [0.0614769, 0.0257562, 0.0612237]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15_textured.glb#mesh/22",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "materialAssetPath": "Materials/apache15_engine/apache15_04.mat"
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-23"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 5
-        }
-      ]
-    },
-    {
-      "entityId": 12289,
-      "entityIndex": 48,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Cylinder.010"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-33399249515600-86"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 769
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-0.639045, 0, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0.855195, 0.260831, 0],
-          "extentsLocal": [0.153404, 0.0367159, 0.492849]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15_textured.glb#mesh/17",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "materialAssetPath": "Materials/apache15_engine/apache15_02.mat"
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-18"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 31
-        }
-      ]
-    },
-    {
-      "entityId": 12545,
-      "entityIndex": 49,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Wand links Kopie 2 Kopie Kopie Kopie"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-15988067244200-10"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 1793
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [10.4631, 1.124, -8.81812],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [0.41, 0.999199, 1.08],
-          "inheritParentScale": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0, 0, 0],
-          "extentsLocal": [5, 0.5, 5]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/plate.glb#mesh/0",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "slots": [
-            {
-              "submeshIndex": 0,
-              "materialAssetPath": "Materials/NewMaterial.mat"
-            }
-          ]
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-1"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 13833
-        }
-      ]
-    },
-    {
-      "entityId": 12801,
-      "entityIndex": 50,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Cylinder.016"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-33399249515600-94"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 769
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-0.372596, 0.194308, 0.0351],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0.105658, -0.00283501, -0.000233707],
-          "extentsLocal": [0.0261533, 0.0594087, 0.0116456]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15_textured.glb#mesh/25",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "materialAssetPath": "Materials/apache15_engine/apache15_04.mat"
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-26"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 3
-        }
-      ]
-    },
-    {
-      "entityId": 13057,
-      "entityIndex": 51,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Cylinder.018"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-33399249515600-85"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 769
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-0.312154, 0.24424, 0.00135389],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [-0.0124553, -0.0670709, 0.000114616],
-          "extentsLocal": [0.0847653, 0.0795834, 0.0726022]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15_textured.glb#mesh/16",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "materialAssetPath": "Materials/apache15_engine/apache15_04.mat"
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-17"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 24
-        }
-      ]
-    },
-    {
-      "entityId": 13313,
-      "entityIndex": 52,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Cylinder.004"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-33399249515600-97"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 769
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-0.312154, 0.24424, 0.00135389],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [-0.00775099, -0.0950458, -0.0326047],
-          "extentsLocal": [0.0051852, 0.00513313, 0.0314413]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15_textured.glb#mesh/28",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "materialAssetPath": "Materials/apache15_engine/apache15_04.mat"
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-29"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 7
-        }
-      ]
-    },
-    {
-      "entityId": 13569,
-      "entityIndex": 53,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "low"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-33399249515600-100"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 769
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [0.279771, 0.196398, -0.000821441],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [0.251259, 0.251259, 0.251259],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [-1.30362, 0.299555, 0],
-          "extentsLocal": [2.27499, 0.416451, 0.810463]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15_textured.glb#mesh/31",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "materialAssetPath": "Materials/apache15_engine/apache15_00.mat"
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-32"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 29
-        }
-      ]
-    },
-    {
-      "entityId": 13825,
-      "entityIndex": 54,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Cylinder.007"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-33399249515600-82"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 769
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-0.639045, 0.0167756, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0.423112, 0.381832, 0],
-          "extentsLocal": [0.0229502, 0.0229502, 0.154433]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15_textured.glb#mesh/13",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "materialAssetPath": "Materials/apache15_engine/apache15_04.mat"
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-14"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 8
-        }
-      ]
-    },
-    {
-      "entityId": 14081,
-      "entityIndex": 55,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "cubue Kopie"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-1219236775500-3"
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [12.7293, 0.51, 9.9528],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [0.999956, 1, 0.999956],
           "inheritParentScale": true
         },
         {
           "type": "PrefabInstanceComponent",
-          "prefabAssetPath": "Prefabs/cubue_Kopie.prefab",
+          "prefabAssetPath": "Prefabs/cubue2.prefab",
           "overrideTransform": true,
-          "baselinePrefabJson": "\n{\n  \"type\": \"KromPrefab\",\n  \"version\": 2,\n  \"name\": \"cubue Kopie\",\n  \"rootIndex\": 0,\n  \"records\": [\n    {\n      \"id\": \"legacy-0\",\n      \"sourceGuid\": \"prefab-195640949920900-35\",\n      \"name\": \"cubue Kopie\",\n      \"parentIndex\": -1,\n      \"localPosition\": [0, 0, 0],\n      \"localRotation\": [0, 0, 0, 1],\n      \"localScale\": [0.999956, 1, 0.999956],\n      \"inheritParentScale\": true,\n      \"meshVisible\": true,\n      \"castShadows\": true,\n      \"receiveShadows\": true,\n      \"layerMask\": 1,\n      \"materialSubmeshIndex\": 0,\n      \"active\": true,\n      \"visible\": true,\n      \"addBounds\": false,\n      \"addObb\": false,\n      \"playAnimation\": false,\n      \"loopAnimation\": true\n    },\n    {\n      \"id\": \"legacy-1\",\n      \"sourceGuid\": \"prefab-195640949920900-36\",\n      \"name\": \"Cube Kopie\",\n      \"parentIndex\": 0,\n      \"localPosition\": [8.94109e-08, 0, 0],\n      \"localRotation\": [0, 0, 0, 1],\n      \"localScale\": [0.399995, 0.4, 0.399995],\n      \"inheritParentScale\": true,\n      \"meshVisible\": true,\n      \"castShadows\": true,\n      \"receiveShadows\": true,\n      \"layerMask\": 1,\n      \"materialSubmeshIndex\": 0,\n      \"meshAssetPath\": \"Models/edge.glb#mesh/0\",\n      \"materialAssetPath\": \"Models/cubue.glb#material/0\",\n      \"slotOverrides\": [\n        {\n          \"submeshIndex\": 0,\n          \"materialAssetPath\": \"Materials/Testraum/Schalter.mat\"\n        }\n      ],\n      \"active\": true,\n      \"visible\": true,\n      \"addBounds\": true,\n      \"boundsCenterLocal\": [0, 0, 0],\n      \"boundsExtentsLocal\": [1, 1, 1],\n      \"addObb\": false,\n      \"playAnimation\": false,\n      \"loopAnimation\": true\n    }\n  ]\n}",
+          "baselinePrefabJson": "\n{\n  \"type\": \"KromPrefab\",\n  \"version\": 2,\n  \"name\": \"cubue2\",\n  \"rootIndex\": 0,\n  \"records\": [\n    {\n      \"id\": \"legacy-0\",\n      \"sourceGuid\": \"prefab-77565446168100-27\",\n      \"name\": \"cubue2\",\n      \"parentIndex\": -1,\n      \"localPosition\": [0, 0, 0],\n      \"localRotation\": [0, 0, 0, 1],\n      \"localScale\": [1, 1, 1],\n      \"inheritParentScale\": true,\n      \"meshVisible\": true,\n      \"castShadows\": true,\n      \"receiveShadows\": true,\n      \"layerMask\": 1,\n      \"materialSubmeshIndex\": 0,\n      \"active\": true,\n      \"visible\": true,\n      \"addBounds\": false,\n      \"addObb\": false,\n      \"playAnimation\": false,\n      \"loopAnimation\": true\n    },\n    {\n      \"id\": \"legacy-1\",\n      \"sourceGuid\": \"prefab-77565446168100-28\",\n      \"name\": \"Cube\",\n      \"parentIndex\": 0,\n      \"localPosition\": [0, 0, 0],\n      \"localRotation\": [0, 0, 0, 1],\n      \"localScale\": [0.4, 0.4, 0.4],\n      \"inheritParentScale\": true,\n      \"meshVisible\": true,\n      \"castShadows\": true,\n      \"receiveShadows\": true,\n      \"layerMask\": 1,\n      \"materialSubmeshIndex\": 0,\n      \"meshAssetPath\": \"Models/cubue2.glb#mesh/0\",\n      \"slotOverrides\": [\n        {\n          \"submeshIndex\": 0,\n          \"materialAssetPath\": \"Materials/Testraum/Rampe.mat\"\n        }\n      ],\n      \"active\": true,\n      \"visible\": true,\n      \"addBounds\": true,\n      \"boundsCenterLocal\": [0, 0, 0],\n      \"boundsExtentsLocal\": [1, 1, 1],\n      \"addObb\": false,\n      \"playAnimation\": false,\n      \"loopAnimation\": true\n    }\n  ]\n}",
           "bindings": [
             {
               "recordId": "legacy-0",
-              "entityGuid": "prefab-1219236775500-3",
+              "entityGuid": "prefab-1219236775500-1",
               "overrides": [
                 "/localPosition"
               ]
             },
             {
               "recordId": "legacy-1",
-              "entityGuid": "prefab-1219236775500-4",
+              "entityGuid": "prefab-1219236775500-2",
               "overrides": [
                 "/localPosition",
-                "/localRotation",
                 "/localScale"
               ]
             }
@@ -3342,193 +3131,14 @@
         },
         {
           "type": "EditorHierarchyComponent",
-          "order": 8
+          "order": 7
         }
       ]
     },
     {
-      "entityId": 14337,
-      "entityIndex": 56,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Wand links Kopie 2 Kopie Kopie Kopie 2"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-15988067244200-11"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 1793
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [13.4311, -2.148, -8.81012],
-          "localRotation": [0.390212, 0.589756, -0.589556, 0.390316],
-          "localScale": [0.740032, 0.999229, 0.749712],
-          "inheritParentScale": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0, 0, 0],
-          "extentsLocal": [5, 0.5, 5]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/plate.glb#mesh/0",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "slots": [
-            {
-              "submeshIndex": 0,
-              "materialAssetPath": "Materials/NewMaterial.mat"
-            }
-          ]
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-1"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 21510
-        }
-      ]
-    },
-    {
-      "entityId": 14593,
-      "entityIndex": 57,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Wand Hinten Kopie"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-221104813905800-1"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 1793
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [7.89108, -2.052, 1.19388],
-          "localRotation": [-0.5, -0.5, 0.5, -0.5],
-          "localScale": [1.32, 0.999838, 0.750028],
-          "inheritParentScale": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0, 0, 0],
-          "extentsLocal": [5, 0.5, 5]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/plate.glb#mesh/0",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "slots": [
-            {
-              "submeshIndex": 0,
-              "materialAssetPath": "Materials/NewMaterial.mat"
-            }
-          ]
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-1"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 4
-        }
-      ]
-    },
-    {
-      "entityId": 14849,
-      "entityIndex": 58,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Circle.006"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-33399249515600-73"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 769
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-0.637866, 0.0473445, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0.86213, 0.423943, 0.1211],
-          "extentsLocal": [0.0274616, 0.0217025, 0.0547674]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15_textured.glb#mesh/4",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "materialAssetPath": "Materials/apache15_engine/apache15_05.mat"
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-5"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 21
-        }
-      ]
-    },
-    {
-      "entityId": 15105,
-      "entityIndex": 59,
-      "entityGeneration": 1,
+      "entityId": 15618,
+      "entityIndex": 61,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -3544,7 +3154,7 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [118.058, 43.6668, 169.352],
+          "localPosition": [0, 0, 0],
           "localRotation": [-0.0839829, 0.319782, 0.0284696, 0.943332],
           "localScale": [1.00063, 1.00068, 1.00035],
           "inheritParentScale": true
@@ -3553,7 +3163,7 @@
           "type": "LightComponent",
           "lightType": 0,
           "color": [0.921147, 0.734607, 0.174985],
-          "intensity": 25,
+          "intensity": 50,
           "range": 100,
           "spotInnerDeg": 18,
           "spotOuterDeg": 35,
@@ -3564,10 +3174,10 @@
           "shadowResolution": 4096,
           "shadowBias": 0.0005,
           "shadowNormalBiasTexels": 1,
-          "shadowMaxDistance": 1000,
+          "shadowMaxDistance": 600,
           "shadowStrength": 1,
           "shadowCascadeCount": 4,
-          "shadowCascadeLambda": 0.58,
+          "shadowCascadeLambda": 0.65,
           "shadowLightSize": 0.1,
           "contactShadows": true
         },
@@ -3578,9 +3188,307 @@
       ]
     },
     {
-      "entityId": 15361,
-      "entityIndex": 60,
-      "entityGeneration": 1,
+      "entityId": 15874,
+      "entityIndex": 62,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Wand links"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-51008682747000-3"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 9986
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-5.12092, -1.80609, 17.2459],
+          "localRotation": [0.707107, 0, 0, 0.707107],
+          "localScale": [0.32, 0.999962, 0.799981],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [5, 0.5, 5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/plate.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/NewMaterial.mat"
+            }
+          ]
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-1"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 1
+        }
+      ]
+    },
+    {
+      "entityId": 16130,
+      "entityIndex": 63,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Cube.001"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-33399249515600-71"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 17666
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-0.658841, 0.0437158, 0],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [1.01601, 0.421016, 0],
+          "extentsLocal": [0.17009, 0.0828436, 0.279399]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/2",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "materialAssetPath": "Materials/apache15_engine/apache15_00.mat"
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-3"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 17
+        }
+      ]
+    },
+    {
+      "entityId": 16386,
+      "entityIndex": 64,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Cube"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-181548400935600-11"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 16642
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0, -0.81, 0],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [15.1182, 2.39, 15.1182],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [5, 0.5, 5]
+        },
+        {
+          "type": "ColliderComponent",
+          "showInEditor": true,
+          "shapes": [
+            {
+              "shape": 0,
+              "centerOffset": [0, 0, 0],
+              "orientation": [0, 0, 0, 1],
+              "halfExtents": [5, 0.5, 5]
+            }
+          ]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/plate.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/NewMaterial.mat"
+            }
+          ]
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-1"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 16642,
+      "entityIndex": 65,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "plate"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-181548400935600-10"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0, -2, 4],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [3, 1, 3],
+          "inheritParentScale": true
+        },
+        {
+          "type": "PrefabInstanceComponent",
+          "prefabAssetPath": "Prefabs/plate.prefab",
+          "overrideTransform": true,
+          "baselinePrefabJson": "\n{\n  \"type\": \"KromPrefab\",\n  \"version\": 2,\n  \"name\": \"plate\",\n  \"rootIndex\": 0,\n  \"records\": [\n    {\n      \"id\": \"legacy-0\",\n      \"sourceGuid\": \"prefab-98153419941200-54\",\n      \"name\": \"plate\",\n      \"parentIndex\": -1,\n      \"localPosition\": [0, 0, 0],\n      \"localRotation\": [0, 0, 0, 1],\n      \"localScale\": [1, 1, 1],\n      \"inheritParentScale\": true,\n      \"meshVisible\": true,\n      \"castShadows\": true,\n      \"receiveShadows\": true,\n      \"layerMask\": 1,\n      \"materialSubmeshIndex\": 0,\n      \"active\": true,\n      \"visible\": true,\n      \"addBounds\": false,\n      \"addObb\": false,\n      \"playAnimation\": false,\n      \"loopAnimation\": true\n    },\n    {\n      \"id\": \"legacy-1\",\n      \"sourceGuid\": \"prefab-98153419941200-55\",\n      \"name\": \"Cube\",\n      \"parentIndex\": 0,\n      \"localPosition\": [0, 0, 0],\n      \"localRotation\": [0, 0, 0, 1],\n      \"localScale\": [1, 1, 1],\n      \"inheritParentScale\": true,\n      \"meshVisible\": true,\n      \"castShadows\": true,\n      \"receiveShadows\": true,\n      \"layerMask\": 1,\n      \"materialSubmeshIndex\": 0,\n      \"meshAssetPath\": \"Models/plate.glb#mesh/0\",\n      \"slotOverrides\": [\n        {\n          \"submeshIndex\": 0,\n          \"materialAssetPath\": \"Materials/NewMaterial.mat\"\n        }\n      ],\n      \"active\": true,\n      \"visible\": true,\n      \"addBounds\": true,\n      \"boundsCenterLocal\": [0, 0, 0],\n      \"boundsExtentsLocal\": [5, 0.5, 5],\n      \"addObb\": false,\n      \"playAnimation\": false,\n      \"loopAnimation\": true\n    }\n  ]\n}",
+          "bindings": [
+            {
+              "recordId": "legacy-0",
+              "entityGuid": "prefab-181548400935600-10",
+              "overrides": [
+                "/localPosition",
+                "/localScale"
+              ]
+            },
+            {
+              "recordId": "legacy-1",
+              "entityGuid": "prefab-181548400935600-11",
+              "overrides": [
+                "/collider",
+                "/localPosition",
+                "/localScale"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-0"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 4
+        }
+      ]
+    },
+    {
+      "entityId": 16898,
+      "entityIndex": 66,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Entity"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "fc266373-bc86-8faf-c56b-127ddcb9a872"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 9218
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-6.33, 0, 8.54],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "ReflectionProbeComponent",
+          "extents": [12.6897, 8.975, 9.75906],
+          "boxOffset": [-8.27726, 7.38, 3.63394],
+          "intensity": 1,
+          "blendDistance": 1,
+          "priority": 0,
+          "boxProjection": true,
+          "bakeLocked": false,
+          "autoSizeLocked": false,
+          "resolution": 128,
+          "probeId": "0dfb3c93a5b4e121",
+          "bakedData": "Baked/car/0dfb3c93a5b4e121.kprobe"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 1
+        }
+      ]
+    },
+    {
+      "entityId": 17154,
+      "entityIndex": 67,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -3588,11 +3496,11 @@
         },
         {
           "type": "GuidComponent",
-          "guid": "e4a7af8f-5175-2e99-b32a-12e499372d3b"
+          "guid": "07e08c19-359a-bc13-777c-a857e597a49d"
         },
         {
           "type": "ParentComponent",
-          "parentId": 15105
+          "parentId": 11266
         },
         {
           "type": "ActiveComponent",
@@ -3600,19 +3508,19 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [1.71614, 80.8652, -139.109],
-          "localRotation": [-0.240049, 0.0875794, -0.210272, 0.943659],
-          "localScale": [1, 1.00005, 1.00002],
+          "localPosition": [-3.55435, -0.154903, -6.35428],
+          "localRotation": [0.483381, 0.516084, 0.516085, -0.483381],
+          "localScale": [1.00005, 1.00001, 1.00005],
           "inheritParentScale": true
         },
         {
           "type": "LightComponent",
           "lightType": 2,
-          "color": [0.774194, 0.591618, 0.188692],
-          "intensity": 500,
-          "range": 55.9,
-          "spotInnerDeg": 18,
-          "spotOuterDeg": 35,
+          "color": [0.706429, 0.849462, 0.0669828],
+          "intensity": 10000,
+          "range": 30.1,
+          "spotInnerDeg": 16,
+          "spotOuterDeg": 46.75,
           "castShadows": true,
           "layerMask": 4294967295,
           "shadowEnabled": true,
@@ -3620,7 +3528,7 @@
           "shadowResolution": 1024,
           "shadowBias": 0.0015,
           "shadowNormalBiasTexels": 1,
-          "shadowMaxDistance": 55.9,
+          "shadowMaxDistance": 30.1,
           "shadowStrength": 1,
           "shadowCascadeCount": 1,
           "shadowCascadeLambda": 0.75,
@@ -3634,9 +3542,312 @@
       ]
     },
     {
-      "entityId": 15617,
-      "entityIndex": 61,
-      "entityGeneration": 1,
+      "entityId": 17410,
+      "entityIndex": 68,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Wand links Kopie"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-51008682747000-4"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 9986
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-2.00892, -1.984, -26.8461],
+          "localRotation": [0.707107, 0, 0, 0.707107],
+          "localScale": [1.71, 1.88994, 0.753744],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [5, 0.5, 5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/plate.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/NewMaterial.mat"
+            }
+          ]
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-1"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 2
+        }
+      ]
+    },
+    {
+      "entityId": 17666,
+      "entityIndex": 69,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "apache15"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-33399249515600-68"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0, 52.15, 0],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [20, 20, 20],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "ColliderComponent",
+          "showInEditor": true,
+          "shapes": [
+            {
+              "shape": 2,
+              "centerOffset": [0.75, 0.33, 0],
+              "orientation": [0, 0, 0, 1],
+              "radius": 0.36,
+              "height": 3.052,
+              "axis": 0
+            }
+          ]
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-0"
+        },
+        {
+          "type": "ScriptList",
+          "scripts": [
+            {
+              "class": "HelicopterHover",
+              "fields": {
+                "height": 0.6,
+                "cyclesPerSecond": 0.25
+              }
+            },
+            {
+              "class": "HelicopterControl",
+              "fields": {
+                "speed": 60,
+                "gravity": 9.81,
+                "acceleration": 1.5,
+                "climbSpeed": 30,
+                "turnSpeedDegPerSecond": 120,
+                "maxTiltDeg": 15,
+                "noseAxis": [-1, 0, 0],
+                "maxLiftFactor": 4,
+                "liftResponse": 3
+              }
+            },
+            {
+              "class": "HelicopterSimulator",
+              "fields": {
+                "noseAxis": [-1, 0, 0],
+                "pitchRateDeg": 45,
+                "gravity": 9.81,
+                "maxLiftFactor": 2,
+                "rollRateDeg": 60,
+                "collectivePerSecond": 0.35,
+                "torqueYawDeg": 25,
+                "yawRateDeg": 60,
+                "rateResponse": 3,
+                "stability": 1.5,
+                "drag": 0.06,
+                "verticalDrag": 0.4,
+                "weathervane": 0.6,
+                "showHud": true,
+                "startInSimulator": false
+              }
+            }
+          ]
+        },
+        {
+          "type": "RigidBodyComponent",
+          "bodyType": 1,
+          "enabled": true,
+          "mass": 1500,
+          "friction": 0.5,
+          "restitution": 0,
+          "linearDamping": 0.05,
+          "angularDamping": 0.05,
+          "gravityScale": 1,
+          "lockRotationX": false,
+          "lockRotationY": false,
+          "lockRotationZ": false
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 10
+        }
+      ]
+    },
+    {
+      "entityId": 17922,
+      "entityIndex": 70,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Circle.011"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-33399249515600-88"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 17666
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0.238043, 0.659396, 0.00249738],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [-2.93739e-05, 0.0444058, 0],
+          "extentsLocal": [0.108991, 0.0608397, 0.109088]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/19",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "materialAssetPath": "Materials/apache15_engine/apache15_04.mat"
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-20"
+        },
+        {
+          "type": "ScriptList",
+          "scripts": [
+            {
+              "class": "RotorSpin",
+              "fields": {
+                "speedDegPerSecond": 1080,
+                "axis": [0, 1, 0]
+              }
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 18
+        }
+      ]
+    },
+    {
+      "entityId": 18178,
+      "entityIndex": 71,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Wand Hinten"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-51008682747000-9"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 9986
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-10.0929, -2.05433, 1.11388],
+          "localRotation": [0.499929, -0.499924, 0.500112, 0.500034],
+          "localScale": [5.72, 0.999844, 0.750008],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [5, 0.5, 5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/plate.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/NewMaterial.mat"
+            }
+          ]
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-1"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 3
+        }
+      ]
+    },
+    {
+      "entityId": 18434,
+      "entityIndex": 72,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -3692,68 +3903,9 @@
       ]
     },
     {
-      "entityId": 15873,
-      "entityIndex": 62,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Circle.004"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-33399249515600-70"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 769
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-0.639045, 0.0353173, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0.900696, 0.317963, 0],
-          "extentsLocal": [0.109195, 0.0436775, 0.50429]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/apache15_textured.glb#mesh/1",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "materialAssetPath": "Materials/apache15_engine/apache15_05.mat"
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-2"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 19
-        }
-      ]
-    },
-    {
-      "entityId": 16129,
-      "entityIndex": 63,
-      "entityGeneration": 1,
+      "entityId": 18690,
+      "entityIndex": 73,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -3775,13 +3927,72 @@
           "order": 5
         }
       ]
+    },
+    {
+      "entityId": 18946,
+      "entityIndex": 74,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Circle.007"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-33399249515600-80"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 17666
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0, 0, 0],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0.209224, 0.329777, 0],
+          "extentsLocal": [0.128364, 0.0386899, 0.341864]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/apache15_textured.glb#mesh/11",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "materialAssetPath": "Materials/apache15_engine/apache15_05.mat"
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-12"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 23
+        }
+      ]
     }
   ]
 ,
   "editorCamera":{
-    "position":[-12.9906578, 8.93434906, 10.4089603],
-    "pitchDeg":-9.90005207,
-    "yawDeg":2085.74561,
+    "position":[-21.7083511, 2.54808164, 32.1736221],
+    "pitchDeg":12.7886534,
+    "yawDeg":815.81897,
     "moveSpeed":14,
     "fovDeg":60,
     "nearPlane":0.0500000007,
@@ -3790,9 +4001,9 @@
   "environment":{
     "texturePath":"Textures\\puresky.hdr",
     "enableIBL":true,
-    "removeSunFromLighting":true,
+    "removeSunFromLighting":false,
     "showSkybox":true,
-    "iblIntensity":1,
+    "iblIntensity":0.5,
     "backgroundColor":[0, 0, 0, 1],
     "ambientColor":[0.852597475, 0.862068951, 0.763971448],
     "ambientIntensity":0.300000012,
