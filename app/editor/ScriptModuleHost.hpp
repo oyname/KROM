@@ -1,6 +1,7 @@
 #pragma once
 #include "addons/script/ScriptModuleApi.hpp"
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -42,6 +43,18 @@ public:
         const std::filesystem::path& buildDir, const std::filesystem::path& sourceDir,
         std::filesystem::file_time_type editorTime,
         const std::filesystem::path& projectRoot = {});
+    // Engine headers (canonical, sorted) shared by the script DLL and editor objects,
+    // before any timestamp comparison.
+    static std::vector<std::filesystem::path> FindSharedEngineHeaders(
+        std::string_view editorInputs, std::string_view deps, const std::string& scriptTarget,
+        const std::filesystem::path& buildDir, const std::filesystem::path& sourceDir,
+        const std::filesystem::path& projectRoot = {});
+    // Headers from the list that are newer than the editor EXE.
+    static std::vector<std::filesystem::path> StaleHeaders(
+        const std::vector<std::filesystem::path>& headers, std::filesystem::file_time_type editorTime);
+    // File that caches FindSharedEngineHeaders for one script target in the build folder.
+    static std::filesystem::path SharedHeaderCachePath(const std::filesystem::path& buildDir,
+                                                       const std::string& scriptTarget);
     // Fragt Ninja ab (ohne Compiler-Umgebung). Fehlt Ninja, wird nicht geprueft.
     static bool CheckSharedEngineHeaders(const std::filesystem::path& ninja,
                                          const std::filesystem::path& buildDir,
@@ -49,6 +62,20 @@ public:
                                          const std::filesystem::path& editorExe,
                                          const std::string& scriptTarget, std::string& error,
                                          const std::filesystem::path& projectRoot = {});
+    // Fills `inputs` (`ninja -t inputs <exe>`, exe relative to the build folder) and
+    // `deps` (`ninja -t deps`); false when the query failed.
+    using NinjaDependencyQuery = std::function<bool(const std::filesystem::path& exe,
+                                                    std::string& inputs, std::string& deps)>;
+    // CheckSharedEngineHeaders with an exchangeable query. The shared header list is
+    // cached (SharedHeaderCachePath) and reused while .ninja_deps, build.ninja, the EXE,
+    // target, source folder and project are unchanged; the query then does not run.
+    // Header timestamps are always compared against the EXE.
+    static bool CheckSharedEngineHeadersWith(const NinjaDependencyQuery& query,
+                                             const std::filesystem::path& buildDir,
+                                             const std::filesystem::path& sourceDir,
+                                             const std::filesystem::path& editorExe,
+                                             const std::string& scriptTarget, std::string& error,
+                                             const std::filesystem::path& projectRoot = {});
 private:
     void* m_module = nullptr;
     std::filesystem::path m_copyDirectory;

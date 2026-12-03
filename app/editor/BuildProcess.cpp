@@ -49,7 +49,12 @@ ProcessResult RunWindowsProcess(const ProcessCommand& command, std::wstring comm
     }
     Handle readPipe, writePipe, job, processHandle, threadHandle;
     SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
-    if (!CreatePipe(&readPipe.value, &writePipe.value, &security, 0) ||
+    // The loop below sleeps up to 25 ms whenever the pipe is empty. With the default
+    // (about 4 KB) buffer a child with megabytes of output blocks on every chunk and
+    // each chunk costs one sleep (`ninja -t deps`: 9 s instead of 0.8 s). A large
+    // buffer lets the child keep writing while the reader waits.
+    constexpr DWORD kPipeBufferSize = 1u << 20;
+    if (!CreatePipe(&readPipe.value, &writePipe.value, &security, kPipeBufferSize) ||
         !SetHandleInformation(readPipe.value, HANDLE_FLAG_INHERIT, 0))
         return fail("CreatePipe");
     job.value = CreateJobObjectW(nullptr, nullptr);
@@ -96,6 +101,7 @@ ProcessResult RunWindowsProcess(const ProcessCommand& command, std::wstring comm
     CloseHandle(writePipe.value);
     writePipe.value = nullptr;
     const auto started = std::chrono::steady_clock::now();
+    std::vector<char> buffer(64u * 1024u);
     for (;;)
     {
         if ((cancel && cancel->load(std::memory_order_acquire)) ||
@@ -110,11 +116,10 @@ ProcessResult RunWindowsProcess(const ProcessCommand& command, std::wstring comm
         DWORD available = 0;
         if (PeekNamedPipe(readPipe.value, nullptr, 0, nullptr, &available, nullptr) && available)
         {
-            char buffer[4096];
             DWORD count = 0;
-            if (ReadFile(readPipe.value, buffer, (std::min)(available, DWORD(sizeof(buffer))), &count, nullptr) && count)
+            if (ReadFile(readPipe.value, buffer.data(), (std::min)(available, DWORD(buffer.size())), &count, nullptr) && count)
             {
-                if (output) output(std::string(buffer, count));
+                if (output) output(std::string(buffer.data(), count));
                 continue;
             }
         }
