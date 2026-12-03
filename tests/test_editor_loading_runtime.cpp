@@ -1581,6 +1581,9 @@ struct EditorLoadingSmokeTest final : IAppScene
             Check(ed::ControllerGraphScreenPosition(graphBlend + "#sample0", x0, y0) &&
                   ed::ControllerGraphScreenPosition(graphBlend + "#sample1", x1, y1) && x0 < x1,
                   "the card draws the clips on the axis in order");
+            float mx = 0.f, my = 0.f;
+            Check(ed::ControllerGraphScreenPosition(graphBlend + "#axis", mx, my) && std::fabs(mx - x0) < 2.f,
+                  "without a preview the marker shows the default value");
             float nx = 0.f, ny = 0.f;
             Check(ed::ControllerGraphScreenPosition(graphBlend, nx, ny), "the blend space node is drawn");
             Check(ed::SaveOpenControllerIfChanged(ui), "controller with blend space saved");
@@ -1617,15 +1620,23 @@ struct EditorLoadingSmokeTest final : IAppScene
                   ed::ControllerGraphScreenPosition(graphBlend + "#sample1", x1, y1) &&
                   ed::ControllerGraphScreenPosition(graphBlend + "#axis", ax, ay) && std::fabs(ax - (x0 + x1) * 0.5f) < 2.f,
                   "the live marker sits half way on the axis");
-            const int32_t speed = c.FindParameter("speed");
-            ed::ControllerLivePlayer(ui, graphPath)->SetParameter(speed, 1.f);
+            // The axis is a slider: a click on the last clip's tick sets speed there.
+            ImGui::GetIO().AddMousePosEvent(x1, y1);
         }
+        if (frames == 122)
+            ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        if (frames == 123)
+            ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, false);
         if (frames == 124)
         {
             namespace ac = engine::addons::animation;
             const auto* player = ed::ControllerLivePlayer(ui, graphPath);
             const auto& c = *player->controllerState.controller;
             const auto w = ac::BlendSpaceWeightsOf(c, PreviewState(ui), player->controllerState.instance);
+            Check(std::fabs(player->GetParameter(c.FindParameter("speed")) - 1.f) < 1e-3f,
+                  "a click on the axis sets the preview's speed");
+            Check(ed::ControllerGraphAsset()->FindParameter(graphSpeed)->defaultValue == 0.f,
+                  "the default in the file stays untouched while the preview runs");
             Check(w.a >= 0 && w.a == w.b && c.blendSamples[static_cast<size_t>(w.a)].position == 1.f,
                   "at the last clip only that clip plays");
             float x1 = 0.f, y1 = 0.f, ax = 0.f, ay = 0.f;

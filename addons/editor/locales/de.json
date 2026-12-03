@@ -1372,6 +1372,8 @@
   "controller.blend_position_tip": "Position des Clips auf der Achse (Wert des Parameters, bei dem nur dieser Clip spielt).",
   "controller.blend_add_sample": "+ Clip",
   "controller.blend_drop_hint": "Fügt eine leere Zeile an. Ein Clip aus dem Asset-Browser, hierher oder auf den Knoten gezogen, kommt direkt dazu.",
+  "controller.blend_axis_default_hint": "Ohne Vorschau setzt die Achse den Standardwert. Mit „Vorschau“ läuft die Figur mit.",
+  "controller.blend_axis_tip": "Auf die Achse klicken oder ziehen, um den Parameter zu setzen.",
   "animation.add_event": "Event hinzufügen",
   "animation.events_band": "Events – Rechtsklick fügt eins hinzu",
   "animation.events_tip": "Events: Rechtsklick fügt an dieser Stelle eins hinzu. Marker anklicken wählt, ziehen verschiebt, Entf löscht.",

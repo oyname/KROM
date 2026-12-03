@@ -1372,6 +1372,8 @@
   "controller.blend_position_tip": "Position of the clip on the axis (the parameter value at which only this clip plays).",
   "controller.blend_add_sample": "+ Clip",
   "controller.blend_drop_hint": "Adds an empty row. A clip from the asset browser dropped here or on the node is added directly.",
+  "controller.blend_axis_default_hint": "Without a preview the axis sets the default value. Press Preview to see the figure follow.",
+  "controller.blend_axis_tip": "Click or drag on the axis to set the parameter.",
   "animation.add_event": "Add Event",
   "animation.events_band": "Events - right-click to add one",
   "animation.events_tip": "Events: right-click adds one here. Click a marker to select it, drag to move, Del deletes.",

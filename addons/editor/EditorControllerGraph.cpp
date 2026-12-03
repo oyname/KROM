@@ -1361,93 +1361,146 @@ void DrawClipChoice(EditorFrameContext& ctx, std::string& clipAssetPath, const c
     }
 }
 
-// The axis of a blend space: a tick per clip, and while a preview or game runs
-// the parameter value and the weights of the two clips that play.
+// The axis of a blend space, a slider for its parameter: a tick per clip, a
+// marker at the value and the weights of the two clips that play. While a
+// preview or game runs, clicking or dragging sets the value it uses; otherwise
+// it sets the parameter's default (the marker is drawn muted then). The axis
+// always spans the first to the last clip; values beyond show at its ends.
 void DrawBlendAxis(EditorFrameContext& ctx, const anim::AnimationStateDesc& state)
 {
     if (state.samples.empty())
         return;
+    GraphState& g = G();
     float lo = state.samples.front().position, hi = state.samples.back().position;
-    const LiveView live = Live(ctx);
-    int32_t liveState = -1;
-    float liveValue = 0.f;
-    anim::BlendSpaceWeights weights;
-    if (live)
-    {
-        liveState = live.compiled->FindState(state.name);
-        if (liveState >= 0 && live.compiled->states[static_cast<size_t>(liveState)].kind == anim::AnimationStateKind::BlendSpace1D)
-        {
-            const int32_t parameter = live.compiled->states[static_cast<size_t>(liveState)].blendParameter;
-            liveValue = live.player->GetParameter(parameter);
-            weights = anim::BlendSpaceWeightsOf(*live.compiled, liveState, live.player->controllerState.instance);
-            lo = std::min(lo, liveValue);
-            hi = std::max(hi, liveValue);
-        }
-        else
-            liveState = -1;
-    }
     if (hi - lo < 1e-4f)
     {
         lo -= 0.5f;
         hi += 0.5f;
     }
+
+    // Where the value comes from: the running preview/game, else the default in the file.
+    const LiveView live = Live(ctx);
+    const anim::CompiledAnimationController* compiled = nullptr;
+    int32_t compiledState = -1;
+    int32_t liveParameter = -1;
+    if (live)
+    {
+        const int32_t index = live.compiled->FindState(state.name);
+        if (index >= 0 && live.compiled->states[static_cast<size_t>(index)].kind == anim::AnimationStateKind::BlendSpace1D)
+        {
+            compiled = live.compiled;
+            compiledState = index;
+            liveParameter = live.compiled->states[static_cast<size_t>(index)].blendParameter;
+        }
+    }
+    const bool liveMode = compiled != nullptr;
+    if (!liveMode)
+    {
+        compiled = &Compiled(ctx);
+        for (size_t i = 0; i < g.asset.states.size() && i < compiled->states.size(); ++i)
+            if (g.asset.states[i].id == state.id)
+                compiledState = static_cast<int32_t>(i);
+    }
+    anim::AnimationParameterDesc* parameter = FindParameter(state.blendParameterId);
+    if (parameter && !IsAxisParameter(*parameter))
+        parameter = nullptr;
+    const bool hasValue = liveMode ? liveParameter >= 0 : parameter != nullptr;
+    float value = liveMode ? live.player->GetParameter(liveParameter) : parameter ? parameter->defaultValue : 0.f;
+
     ImDrawList& dl = *ImGui::GetWindowDrawList();
     const float width = ImGui::GetContentRegionAvail().x;
     const float height = ImGui::GetFontSize() * 2.2f;
     const ImVec2 min = ImGui::GetCursorScreenPos();
     const ImVec2 max(min.x + width, min.y + height);
-    ImGui::Dummy(ImVec2(width, height));
     const float inset = 8.f;
-    const auto xOf = [&](float v) { return min.x + inset + (width - 2.f * inset) * (v - lo) / (hi - lo); };
+    const auto xOf = [&](float v) {
+        return min.x + inset + (width - 2.f * inset) * std::clamp((v - lo) / (hi - lo), 0.f, 1.f);
+    };
+    ImGui::InvisibleButton("##blend_axis", ImVec2(width, height));
+    if (hasValue && ImGui::IsItemHovered())
+    {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+        if (!ImGui::IsItemActive())
+            ImGui::SetTooltip("%s", Translate("controller.blend_axis_tip"));
+    }
+    if (hasValue && ImGui::IsItemActive())
+    {
+        const float t = std::clamp((ImGui::GetIO().MousePos.x - min.x - inset) / std::max(1.f, width - 2.f * inset), 0.f, 1.f);
+        float next = lo + (hi - lo) * t;
+        const bool isInt = liveMode ? live.compiled->parameters[static_cast<size_t>(liveParameter)].type == AnimationParameterType::Int
+                                    : parameter->type == AnimationParameterType::Int;
+        if (isInt)
+            next = std::round(next);
+        if (next != value)
+        {
+            if (liveMode)
+                live.player->SetParameter(liveParameter, next);
+            else
+            {
+                BeginEdit();   // one undo step once the mouse is released
+                parameter->defaultValue = next;
+            }
+            value = next;
+        }
+    }
+    const anim::BlendSpaceWeights weights =
+        hasValue && compiledState >= 0 ? anim::EvaluateBlendSpace1D(*compiled, compiledState, value) : anim::BlendSpaceWeights{};
+
     const float lineY = min.y + height * 0.35f;
     dl.AddRectFilled(min, max, theme::U32(theme::kField), 4.f);
     dl.AddLine(ImVec2(min.x + inset, lineY), ImVec2(max.x - inset, lineY), theme::U32(theme::kBorder), 2.f);
-    // Live weights: by index into the compiled samples (same order as the file, both sorted).
+    // Weights by index into the compiled samples (same order as the file, both sorted).
     const auto weightOf = [&](size_t i) {
-        if (liveState < 0)
+        if (compiledState < 0 || i >= compiled->states[static_cast<size_t>(compiledState)].sampleCount)
             return 0.f;
-        const int32_t index = static_cast<int32_t>(live.compiled->states[static_cast<size_t>(liveState)].firstSample + i);
+        const int32_t index = static_cast<int32_t>(compiled->states[static_cast<size_t>(compiledState)].firstSample + i);
         float w = 0.f;
-        if (index == weights.a) w += 1.f - weights.weightB;
-        if (index == weights.b) w += weights.weightB;
+        if (index == weights.a) w += weights.a == weights.b ? 1.f : 1.f - weights.weightB;
+        else if (index == weights.b) w += weights.weightB;
         return w;
     };
+    const ImU32 activeColor = theme::U32(liveMode ? theme::kAccent : theme::kTextSecondary);
     for (size_t i = 0; i < state.samples.size(); ++i)
     {
         const float x = xOf(state.samples[i].position);
         const float w = weightOf(i);
-        const ImU32 color = w > 0.f ? theme::U32(theme::kAccent) : theme::U32(theme::kTextSecondary);
+        const ImU32 color = w > 0.f ? activeColor : theme::U32(theme::kTextDisabled);
         dl.AddLine(ImVec2(x, lineY - 6.f), ImVec2(x, lineY + 6.f), color, w > 0.f ? 1.f + 2.f * w : 1.5f);
-        G().drawnAt.emplace_back(state.id + "#sample" + std::to_string(i), ImVec2(x, lineY));
+        g.drawnAt.emplace_back(state.id + "#sample" + std::to_string(i), ImVec2(x, lineY));
         char text[24];
         std::snprintf(text, sizeof(text), "%g", state.samples[i].position);
         const ImVec2 size = ImGui::CalcTextSize(text);
         dl.AddText(ImVec2(std::clamp(x - size.x * 0.5f, min.x + 2.f, max.x - size.x - 2.f), lineY + 7.f),
                    theme::U32(theme::kTextDisabled), text);
     }
-    if (liveState >= 0)
-    {
-        const float x = xOf(liveValue);
-        dl.AddTriangleFilled(ImVec2(x - 5.f, min.y + 2.f), ImVec2(x + 5.f, min.y + 2.f), ImVec2(x, lineY - 2.f),
-                             theme::U32(theme::kAccentHover));
-        G().drawnAt.emplace_back(state.id + "#axis", ImVec2(x, lineY));
-        // "speed = 2.30   Walk 64%  Jog 36%"
-        const auto* p = G().asset.FindParameter(state.blendParameterId);
-        std::string text = (p ? p->name : std::string("?")) + " = ";
-        char value[32];
-        std::snprintf(value, sizeof(value), "%.2f", liveValue);
-        text += value;
-        const auto weightText = [&](int32_t sample, float w) {
-            if (sample < 0 || w <= 0.f)
-                return;
-            char percent[16];
-            std::snprintf(percent, sizeof(percent), " %d%%", static_cast<int>(std::lround(w * 100.f)));
-            text += "   " + EditorClipLabel(ctx, live.compiled->blendSamples[static_cast<size_t>(sample)].clipAssetPath) + percent;
-        };
-        weightText(weights.a, weights.a == weights.b ? 1.f : 1.f - weights.weightB);
-        if (weights.b != weights.a)
-            weightText(weights.b, weights.weightB);
+    if (!hasValue)
+        return;
+    const float x = xOf(value);
+    dl.AddTriangleFilled(ImVec2(x - 5.f, min.y + 2.f), ImVec2(x + 5.f, min.y + 2.f), ImVec2(x, lineY - 2.f),
+                         theme::U32(liveMode ? theme::kAccentHover : theme::kTextSecondary));
+    g.drawnAt.emplace_back(state.id + "#axis", ImVec2(x, lineY));
+
+    // "speed = 2.30   Walk 64%  Jog 36%"
+    std::string text = (parameter ? parameter->name : live.compiled->parameters[static_cast<size_t>(liveParameter)].name) + " = ";
+    char number[32];
+    std::snprintf(number, sizeof(number), "%.2f", value);
+    text += number;
+    const auto weightText = [&](int32_t sample, float w) {
+        if (sample < 0 || w <= 0.f)
+            return;
+        char percent[16];
+        std::snprintf(percent, sizeof(percent), " %d%%", static_cast<int>(std::lround(w * 100.f)));
+        text += "   " + EditorClipLabel(ctx, compiled->blendSamples[static_cast<size_t>(sample)].clipAssetPath) + percent;
+    };
+    weightText(weights.a, weights.a == weights.b ? 1.f : 1.f - weights.weightB);
+    if (weights.b != weights.a)
+        weightText(weights.b, weights.weightB);
+    if (liveMode)
         ImGui::TextColored(theme::kAccentHover, "%s", text.c_str());
+    else
+    {
+        value_ui::TextDisabled("%s", text.c_str());
+        value_ui::TextDisabled("%s", Translate("controller.blend_axis_default_hint"));
     }
 }
 
