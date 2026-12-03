@@ -290,6 +290,8 @@ private:
     // preferences and runs queued tool calls on the main thread.
     void UpdateMcpServer(bool sceneLoading);
     void RegisterMcpTools(engine::mcp::McpServer& server);
+    void RegisterMcpAnimationTools(engine::mcp::McpServer& server);
+    bool CaptureEditorWindow(std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height, std::string& error) const;
     // Assistant window (KromEditorAppAssistant.cpp): Claude Code as a child
     // process that talks to this editor through the MCP server.
     void SetupAssistantCallbacks();

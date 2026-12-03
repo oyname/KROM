@@ -1,0 +1,803 @@
+// =============================================================================
+// KROM Engine - app/KromEditorAppMcpAnimation.cpp
+//
+// Editor MCP tools for animation controllers (doc/MCP.md): controller_get reads
+// the controller open in the graph window (working copy, problems, selection,
+// shown layer, the figure's bones), controller_preview starts/stops the
+// controller preview, sets its parameters and reports what plays (per layer),
+// controller_edit changes the window's working copy like the user does (one
+// undo step each; needs "Allow Scene Changes"; saves only on action 'save').
+// model_clips lists the clips of a model file and changes their settings
+// ("<model>.clips": name, loop, frame range, root motion), like the animation window.
+// =============================================================================
+#include "app/KromEditorApp.hpp"
+
+#ifdef KROM_EDITOR_HAS_IMGUI
+
+#include "addons/animation/AnimationComponents.hpp"
+#include "addons/animation/AnimationController.hpp"
+#include "addons/editor/EditorAnimationControllers.hpp"
+#include "addons/editor/EditorAnimationWindow.hpp"
+#include "addons/editor/EditorCommands.hpp"
+#include "addons/editor/EditorControllerGraph.hpp"
+#include "addons/editor/EditorModelClips.hpp"
+#include "assets/AnimationClip.hpp"
+#include "assets/AssetPipeline.hpp"
+#include "assets/AssetRegistry.hpp"
+#include "addons/editor/EditorPreferences.hpp"
+#include "assets/SkeletonAsset.hpp"
+#include "core/PathUtf8.hpp"
+#include "addons/mcp/McpServer.hpp"
+#include "ecs/Components.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+
+namespace engine::app {
+
+namespace {
+
+namespace anim = engine::addons::animation;
+namespace ed = engine::renderer::addons::editor;
+using engine::mcp::JsonQuote;
+using engine::mcp::McpCall;
+using engine::mcp::McpToolResult;
+
+std::string Num(double value)
+{
+    if (!std::isfinite(value)) return "null";
+    char buf[48];
+    std::snprintf(buf, sizeof(buf), "%.6g", value);
+    return buf;
+}
+
+const char* ParameterTypeName(anim::AnimationParameterType type)
+{
+    switch (type)
+    {
+        case anim::AnimationParameterType::Float:   return "float";
+        case anim::AnimationParameterType::Int:     return "int";
+        case anim::AnimationParameterType::Bool:    return "bool";
+        case anim::AnimationParameterType::Trigger: return "trigger";
+    }
+    return "float";
+}
+
+std::string StateName(const anim::CompiledAnimationController& c, int32_t state)
+{
+    return state >= 0 && static_cast<size_t>(state) < c.states.size() ? c.states[static_cast<size_t>(state)].name : std::string{};
+}
+
+// What a controller instance plays right now: state, times, cross-fade,
+// parameters and the clip shares of a blend space.
+std::string LiveJson(const anim::CompiledAnimationController& c, const anim::AnimationControllerInstance& in)
+{
+    std::string json = "{\"state\":" + JsonQuote(StateName(c, in.current));
+    if (in.current >= 0 && static_cast<size_t>(in.current) < c.states.size())
+    {
+        const auto& state = c.states[static_cast<size_t>(in.current)];
+        const bool blend = state.kind == anim::AnimationStateKind::BlendSpace1D;
+        json += ",\"kind\":" + JsonQuote(blend ? "blend1d" : "clip");
+        json += ",\"timeSeconds\":" + Num(in.currentTime);
+        json += ",\"normalizedTime\":" + Num(anim::NormalizedStateTime(c, in.current, in.currentTime));
+        if (blend)
+        {
+            const auto weights = anim::BlendSpaceWeightsOf(c, in.current, in);
+            json += ",\"cycleSeconds\":" + Num(anim::BlendSpaceCycleDuration(c, weights));
+            std::string clips;
+            for (uint32_t i = 0; i < state.sampleCount; ++i)
+            {
+                const int32_t index = static_cast<int32_t>(state.firstSample + i);
+                const auto& sample = c.blendSamples[static_cast<size_t>(index)];
+                float weight = 0.f;
+                if (index == weights.a) weight += weights.a == weights.b ? 1.f : 1.f - weights.weightB;
+                if (index == weights.b && weights.b != weights.a) weight += weights.weightB;
+                if (!clips.empty()) clips += ',';
+                clips += "{\"clip\":" + JsonQuote(sample.clipAssetPath) + ",\"at\":" + Num(sample.position) +
+                         ",\"share\":" + Num(weight) + ",\"durationSeconds\":" + Num(sample.duration) +
+                         ",\"clipTime\":" + Num(anim::BlendSampleTime(c, in.current, index, in.currentTime)) +
+                         ",\"found\":" + (sample.found ? "true" : "false") + "}";
+            }
+            json += ",\"clips\":[" + clips + "]";
+        }
+        else
+        {
+            json += ",\"clip\":" + JsonQuote(state.clipAssetPath) + ",\"clipTime\":" +
+                    Num(anim::StateSampleTime(c, in.current, in.currentTime));
+        }
+    }
+    if (in.Blending())
+        json += ",\"fadingOut\":" + JsonQuote(in.previousFrozen ? std::string("(frozen pose)") : StateName(c, in.previous)) +
+                ",\"fadeProgress\":" + Num(in.blendDuration > 0.f ? in.blendElapsed / in.blendDuration : 1.f);
+    std::string params;
+    for (size_t i = 0; i < c.parameters.size(); ++i)
+    {
+        if (!params.empty()) params += ',';
+        const float value = i < in.parameters.size() ? in.parameters[i] : c.parameters[i].defaultValue;
+        params += JsonQuote(c.parameters[i].name) + ":" + Num(value);
+    }
+    json += ",\"parameters\":{" + params + "}}";
+    return json;
+}
+
+// Layer of the open controller by id or name; "" or "base" = the base layer.
+// False when there is no such layer.
+bool ResolveLayer(const std::string& key, std::string& id)
+{
+    id.clear();
+    if (key.empty() || key == "base")
+        return true;
+    const auto* asset = ed::ControllerGraphAsset();
+    if (!asset)
+        return false;
+    for (const auto& layer : asset->layers)
+        if (layer.id == key || layer.name == key)
+        {
+            id = layer.id;
+            return true;
+        }
+    return false;
+}
+
+// A state of the shown graph by id or name.
+std::string ResolveState(const std::string& key)
+{
+    const auto* asset = ed::ControllerGraphAsset();
+    if (!asset || key.empty())
+        return {};
+    if (key == anim::kAnyStateId)
+        return key;
+    const std::vector<anim::AnimationStateDesc>* states = &asset->states;
+    for (const auto& layer : asset->layers)
+        if (layer.id == ed::ControllerGraphShownLayer())
+            states = &layer.graph.states;
+    for (const auto& state : *states)
+        if (state.id == key)
+            return state.id;
+    for (const auto& state : *states)
+        if (state.name == key)
+            return state.id;
+    return {};
+}
+
+} // namespace
+
+void KromEditorApp::RegisterMcpAnimationTools(engine::mcp::McpServer& server)
+{
+    // ---------------------------------------------------------- controller_get
+    server.AddTool({"controller_get",
+        "The animation controller (*.animctrl) open in the Controller window: the editor's working "
+        "copy as the file would be written (states, blend space clips with their axis positions, "
+        "transitions, parameters), whether it has unsaved changes, the selected state/transition/"
+        "parameter/layer, the layer whose graph the window shows (shownLayer, \"\" = base), the "
+        "bones of the figure it plays on (skeletonBones, for layer masks) and the problems the "
+        "editor shows. With path, a controller file as saved "
+        "(not the window's working copy) when it is not the open one.",
+        R"j({"type":"object","properties":{)j"
+        R"j("path":{"type":"string","description":"Controller path relative to Assets; default the open one"}}})j",
+        [this](McpCall& call) {
+            auto& ctx = *m_editorFrameCtx;
+            const std::string open = ed::ControllerGraphPath();
+            const std::string path = call.ArgString("path", open);
+            if (path.empty())
+            {
+                call.Fail("no controller is open in the Controller window; pass path");
+                return true;
+            }
+            const bool isOpen = path == open && ed::ControllerGraphAsset() != nullptr;
+            std::string json = "{\"path\":" + JsonQuote(path) + ",\"openInWindow\":" + (isOpen ? "true" : "false");
+            const anim::AnimationControllerAsset* asset = nullptr;
+            const auto& saved = ed::GetEditorAnimationController(ctx, path);
+            anim::CompiledAnimationController compiled;
+            if (isOpen)
+            {
+                asset = ed::ControllerGraphAsset();
+                compiled = anim::CompileAnimationController(*asset, ed::MakeEditorClipResolver(ctx));
+                json += ",\"unsavedChanges\":" + std::string(ed::ControllerGraphDirty() ? "true" : "false") +
+                        ",\"selection\":" + JsonQuote(ed::ControllerGraphSelection()) +
+                        ",\"shownLayer\":" + JsonQuote(ed::ControllerGraphShownLayer());
+                // Bone names for layer masks: the figure the controller plays on.
+                if (const auto* skeleton = ed::ControllerGraphSkeleton(ctx))
+                {
+                    std::string bones;
+                    for (const auto& bone : skeleton->bones)
+                    {
+                        if (!bones.empty()) bones += ',';
+                        bones += "{\"name\":" + JsonQuote(bone.name) + ",\"parent\":" +
+                                 (bone.parentIndex >= 0 && static_cast<size_t>(bone.parentIndex) < skeleton->bones.size()
+                                      ? JsonQuote(skeleton->bones[static_cast<size_t>(bone.parentIndex)].name)
+                                      : std::string("null")) + "}";
+                    }
+                    json += ",\"skeletonBones\":[" + bones + "]";
+                }
+            }
+            else
+            {
+                if (!saved.fileFound || !saved.error.empty())
+                {
+                    call.Fail("controller '" + path + "' could not be read" + (saved.error.empty() ? "" : ": " + saved.error));
+                    return true;
+                }
+                asset = &saved.asset;
+                compiled = saved.compiled;
+            }
+            std::string problems;
+            for (const auto& problem : compiled.problems)
+                problems += (problems.empty() ? "" : ",") + JsonQuote(problem);
+            json += ",\"problems\":[" + problems + "]";
+            json += ",\"controller\":" + anim::SerializeAnimationController(*asset) + "}";
+            call.Finish({false, std::move(json), {}});
+            return true;
+        }});
+
+    // ------------------------------------------------------ controller_preview
+    server.AddTool({"controller_preview",
+        "Controller preview of the animation window and live controller values. action 'start' "
+        "opens the selected animated object's controller in the Controller window (like its Open "
+        "button) and previews it on that object (outside Play), 'stop' ends it, 'restart' resets parameters and the start "
+        "state, 'status' (default) only reports. set changes parameters of the playing controller "
+        "(preview copy, or in Play the object), e.g. {\"speed\":0.5}; the file and the defaults stay "
+        "untouched. With entity (id or name) the values of that object in Play. Reports the "
+        "playing state, its time, a running cross-fade, all parameter values, the clip shares of a "
+        "blend space, per layer what it plays (layers; showsOwnPose false while its empty state "
+        "lets the layers below through) and the last fired event. Use screenshot view 'animation' "
+        "with frames to see it.",
+        R"j({"type":"object","properties":{)j"
+        R"j("action":{"type":"string","enum":["status","start","stop","restart"],"description":"Default status"},)j"
+        R"j("set":{"type":"object","description":"Parameter name -> value (bool/trigger: 1 or 0)"},)j"
+        R"j("entity":{"type":"integer","description":"Stable editor id of an animated object (Play)"},)j"
+        R"j("name":{"type":"string","description":"Name of an animated object, used when entity is missing"}}})j",
+        [this](McpCall& call) {
+            auto& ctx = *m_editorFrameCtx;
+            std::string path = ed::ControllerGraphPath();
+            const std::string action = call.ArgString("action", "status");
+            if (action != "status" && action != "start" && action != "stop" && action != "restart")
+            {
+                call.Fail("unknown action '" + action + "' (status, start, stop, restart)");
+                return true;
+            }
+            // Starting takes a frame: the window binds the copy while it draws.
+            if (!call.state)
+            {
+                // Start shows the selected animator's controller in the window, like
+                // its Open button (not over unsaved changes: switching saves them).
+                if (action == "start" && !m_playActive && ctx.state.selectedEntity.IsValid())
+                    if (const auto* selected = ctx.world.Get<AnimationPlayerComponent>(ctx.state.selectedEntity);
+                        selected && !selected->controllerAssetPath.empty() && selected->controllerAssetPath != path)
+                    {
+                        if (ed::ControllerGraphDirty())
+                        {
+                            call.Fail("the Controller window has unsaved changes in '" + path + "'; save them first");
+                            return true;
+                        }
+                        if (!ed::OpenControllerGraph(ctx, selected->controllerAssetPath))
+                        {
+                            call.Fail("controller '" + selected->controllerAssetPath + "' could not be opened");
+                            return true;
+                        }
+                        path = ed::ControllerGraphPath();
+                    }
+                if (action == "start" || action == "restart")
+                {
+                    if (path.empty())
+                    {
+                        call.Fail("no controller is open in the Controller window");
+                        return true;
+                    }
+                    if (!m_playActive && !ed::ControllerPreviewCandidate(ctx, path).IsValid())
+                    {
+                        call.Fail("select an object whose animator uses '" + path + "' to preview it");
+                        return true;
+                    }
+                    if (action == "start")
+                        ed::StartControllerPreview(ctx);
+                    else
+                        ed::RestartControllerPreview(ctx);
+                }
+                else if (action == "stop")
+                    ed::StopControllerPreview(ctx);
+                call.state = std::make_shared<int>(0);
+                if (action != "status")
+                    return false;
+            }
+            else if (call.FramesWaited() < 3u && action == "start" && !ed::ControllerPreviewRunning(path))
+                return false;
+
+            // The animator to read: an object of the scene in Play, else the live one.
+            AnimationPlayerComponent* player = nullptr;
+            EntityID target = NULL_ENTITY;
+            const auto& args = call.Args();
+            if (const double id = call.ArgNumber("entity", -1.0); id >= 0.0)
+                target = ed::ResolveEditorEntity(ctx, static_cast<ed::EditorEntityId>(id));
+            else if (const std::string name = call.ArgString("name"); !name.empty())
+                ctx.world.ForEachAlive([&](EntityID e) {
+                    if (target.IsValid() || ed::IsEditorRuntimeEntity(ctx, e)) return;
+                    const auto* n = ctx.world.Get<NameComponent>(e);
+                    if (n && n->name == name) target = e;
+                });
+            if ((args.Get("entity") || !call.ArgString("name").empty()) && !target.IsValid())
+            {
+                call.Fail("no such object");
+                return true;
+            }
+            if (target.IsValid())
+            {
+                player = ctx.world.Get<AnimationPlayerComponent>(target);
+                if (!player)
+                {
+                    call.Fail("the object has no animator");
+                    return true;
+                }
+            }
+            else if (!path.empty())
+                player = ed::ControllerLivePlayer(ctx, path);
+
+            const bool running = !path.empty() && ed::ControllerPreviewRunning(path);
+            std::string json = "{\"controller\":" + JsonQuote(target.IsValid() && player ? player->controllerAssetPath : path) +
+                               ",\"previewRunning\":" + (running ? "true" : "false") +
+                               ",\"paused\":" + (ed::ControllerPreviewPaused() ? "true" : "false") +
+                               ",\"playing\":" + (m_playActive ? "true" : "false");
+            const auto* controller = player ? player->controllerState.controller.get() : nullptr;
+            if (!controller)
+            {
+                if (action == "start")
+                {
+                    call.Fail("the preview did not start (is the animation window blocked by an open clip?)");
+                    return true;
+                }
+                json += ",\"live\":null}";
+                call.Finish({false, std::move(json), {}});
+                return true;
+            }
+            std::string notTaken;
+            if (const auto* set = args.Get("set"); set && set->IsObject())
+                for (const auto& [name, value] : set->objectVal)
+                {
+                    const int32_t index = controller->FindParameter(name);
+                    const float v = value.IsBool() ? (value.boolVal ? 1.f : 0.f) : value.IsNumber() ? static_cast<float>(value.numVal) : 0.f;
+                    if (index < 0 || (!value.IsNumber() && !value.IsBool()) || !player->SetParameter(index, v))
+                        notTaken += (notTaken.empty() ? "" : ",") + JsonQuote(name);
+                }
+            json += ",\"live\":" + LiveJson(*controller, player->controllerState.instance);
+            {
+                const auto& rt = player->controllerState;
+                std::string layers;
+                for (size_t k = 0; k < controller->layers.size(); ++k)
+                {
+                    const auto& layer = controller->layers[k];
+                    if (!layers.empty()) layers += ',';
+                    layers += "{\"name\":" + JsonQuote(layer.name) + ",\"weight\":" + Num(layer.weight);
+                    std::string mask;
+                    for (const auto& bone : layer.maskBones)
+                        mask += (mask.empty() ? "" : ",") + JsonQuote(bone);
+                    layers += ",\"mask\":[" + mask + "]";
+                    if (k < rt.layers.size() && layer.machine)
+                    {
+                        const auto& in = rt.layers[k].instance;
+                        const bool empty = in.current < 0 || layer.machine->states[static_cast<size_t>(in.current)].empty;
+                        layers += ",\"showsOwnPose\":" + std::string(empty && !in.Blending() ? "false" : "true");
+                        layers += ",\"live\":" + LiveJson(*layer.machine, in);
+                    }
+                    else
+                        layers += ",\"live\":null";
+                    layers += "}";
+                }
+                if (!layers.empty())
+                    json += ",\"layers\":[" + layers + "]";
+            }
+            std::string eventName;
+            float eventAge = 0.f;
+            if (!target.IsValid() && ed::ControllerPreviewLastEvent(eventName, eventAge))
+                json += ",\"lastEvent\":{\"name\":" + JsonQuote(eventName) + ",\"secondsAgo\":" + Num(eventAge) + "}";
+            if (!notTaken.empty())
+                json += ",\"notTaken\":[" + notTaken + "]";
+            json += "}";
+            call.Finish({false, std::move(json), {}});
+            return true;
+        }});
+    // --------------------------------------------------------- controller_edit
+    server.AddTool({"controller_edit",
+        "Changes the controller open in the Controller window like the user does there: one undo "
+        "step each, unsaved until action 'save' (or the editor's auto save). Needs 'Allow Scene "
+        "Changes', not in Play. Actions: 'open' path (saves the open one first); 'show_layer' layer "
+        "(id or name, \"\"/\"base\" = base layer) - the graph then shows it and state/transition "
+        "actions work on it; 'add_layer' name? (above the others, whole skeleton, weight 1, an empty "
+        "start state; shown afterwards); 'set_layer' layer, name?, weight? (0..1), mask? (bone names: "
+        "each with all bones below; [] = whole skeleton; see controller_get skeletonBones); "
+        "'add_state' clip? (Assets path, none = empty state: lets the layers below through), "
+        "blendSpace?, name?, x?, y?; 'add_transition' from (state id/name or \"any\"), to, "
+        "conditions? [{param (name), op (greater, less, equals, notEquals, isTrue, isFalse, "
+        "triggered), value?}], blend? (s), exitTime? (normalized; sets 'has exit time'), priority?; "
+        "'add_parameter' type (float, int, bool, trigger), name?, default?; 'set_entry' state; "
+        "'select' id; 'delete' id (state, transition, parameter or layer); 'replace' controller "
+        "(the whole working copy as .animctrl JSON text, e.g. from controller_get); 'save'. "
+        "Returns the ids created, the shown layer, the selection and the problems.",
+        R"j({"type":"object","properties":{)j"
+        R"j("action":{"type":"string","enum":["open","show_layer","add_layer","set_layer","add_state","add_transition","add_parameter","set_entry","select","delete","replace","save"]},)j"
+        R"j("path":{"type":"string"},"layer":{"type":"string"},"name":{"type":"string"},)j"
+        R"j("weight":{"type":"number"},"mask":{"type":"array","items":{"type":"string"}},)j"
+        R"j("clip":{"type":"string"},"blendSpace":{"type":"boolean"},"x":{"type":"number"},"y":{"type":"number"},)j"
+        R"j("from":{"type":"string"},"to":{"type":"string"},"conditions":{"type":"array","items":{"type":"object"}},)j"
+        R"j("blend":{"type":"number"},"exitTime":{"type":"number"},"priority":{"type":"integer"},)j"
+        R"j("type":{"type":"string"},"default":{"type":"number"},"state":{"type":"string"},"id":{"type":"string"},)j"
+        R"j("controller":{"type":"string"}},"required":["action"]})j",
+        [this](McpCall& call) {
+            auto& ctx = *m_editorFrameCtx;
+            if (!ed::GetEditorPreferences().mcpAllowSceneEdits)
+            {
+                call.Fail("Changes are switched off. The user can allow them in Editor Settings > External Tools > "
+                          "MCP Server > Allow Scene Changes.");
+                return true;
+            }
+            if (m_playActive)
+            {
+                call.Fail("The editor is in play mode; ask the user to stop play.");
+                return true;
+            }
+            const std::string action = call.ArgString("action");
+            if (action == "open")
+            {
+                const std::string path = call.ArgString("path");
+                if (path.empty() || !ed::OpenControllerGraph(ctx, path))
+                {
+                    call.Fail("controller '" + path + "' could not be opened");
+                    return true;
+                }
+            }
+            else if (!ed::ControllerGraphAsset())
+            {
+                call.Fail("no controller is open in the Controller window (action 'open')");
+                return true;
+            }
+            std::string created;
+            const auto fail = [&](const std::string& message) { call.Fail(message); return true; };
+            if (action == "open")
+            {
+            }
+            else if (action == "show_layer")
+            {
+                std::string id;
+                if (!ResolveLayer(call.ArgString("layer"), id))
+                    return fail("no layer '" + call.ArgString("layer") + "'");
+                ed::ControllerGraphShowLayer(id);
+                ed::ControllerGraphSelect(id);
+            }
+            else if (action == "add_layer")
+            {
+                created = ed::ControllerGraphAddLayer(ctx);
+                if (const std::string name = call.ArgString("name"); !name.empty())
+                    ed::ControllerGraphEdit(ctx, [&](anim::AnimationControllerAsset& a) {
+                        for (auto& layer : a.layers)
+                            if (layer.id == created)
+                                layer.name = name;
+                    });
+            }
+            else if (action == "set_layer")
+            {
+                std::string id;
+                if (!ResolveLayer(call.ArgString("layer"), id) || id.empty())
+                    return fail("no layer '" + call.ArgString("layer") + "' (the base layer has no settings)");
+                const auto& args = call.Args();
+                std::vector<std::string> mask;
+                const auto* maskArg = args.Get("mask");
+                if (maskArg && maskArg->IsArray())
+                    for (const auto& bone : maskArg->arrayVal)
+                        if (bone.IsString() && !bone.AsString().empty())
+                            mask.push_back(bone.AsString());
+                std::string unknown;
+                if (maskArg && maskArg->IsArray())
+                    if (const auto* skeleton = ed::ControllerGraphSkeleton(ctx))
+                        for (const auto& bone : mask)
+                            if (std::none_of(skeleton->bones.begin(), skeleton->bones.end(), [&](const auto& b) { return b.name == bone; }))
+                                unknown += (unknown.empty() ? "" : ", ") + bone;
+                if (!unknown.empty())
+                    return fail("the figure has no bones " + unknown + " (see controller_get skeletonBones)");
+                ed::ControllerGraphEdit(ctx, [&](anim::AnimationControllerAsset& a) {
+                    for (auto& layer : a.layers)
+                        if (layer.id == id)
+                        {
+                            if (const std::string name = call.ArgString("name"); !name.empty())
+                                layer.name = name;
+                            if (args.Get("weight"))
+                                layer.weight = std::clamp(static_cast<float>(call.ArgNumber("weight", 1.0)), 0.f, 1.f);
+                            if (maskArg && maskArg->IsArray())
+                                layer.maskBones = mask;
+                        }
+                });
+            }
+            else if (action == "add_state")
+            {
+                const float x = static_cast<float>(call.ArgNumber("x", 200.0));
+                const float y = static_cast<float>(call.ArgNumber("y", 100.0));
+                created = call.ArgBool("blendSpace", false) ? ed::ControllerGraphAddBlendSpace(ctx, x, y)
+                                                            : ed::ControllerGraphAddState(ctx, call.ArgString("clip"), x, y);
+                if (created.empty())
+                    return fail("the state could not be added");
+                if (call.ArgBool("blendSpace", false) && !call.ArgString("clip").empty())
+                    ed::ControllerGraphAddBlendSample(ctx, created, call.ArgString("clip"));
+                if (const std::string name = call.ArgString("name"); !name.empty())
+                    ed::ControllerGraphEdit(ctx, [&](anim::AnimationControllerAsset& a) {
+                        const auto rename = [&](std::vector<anim::AnimationStateDesc>& states) {
+                            for (auto& state : states)
+                                if (state.id == created)
+                                    state.name = name;
+                        };
+                        rename(a.states);
+                        for (auto& layer : a.layers)
+                            rename(layer.graph.states);
+                    });
+            }
+            else if (action == "add_transition")
+            {
+                const std::string from = ResolveState(call.ArgString("from"));
+                const std::string to = ResolveState(call.ArgString("to"));
+                if (from.empty() || to.empty() || to == anim::kAnyStateId)
+                    return fail("from/to must name states of the shown graph (from may be \"any\")");
+                const auto* asset = ed::ControllerGraphAsset();
+                std::vector<anim::AnimationConditionDesc> conditions;
+                if (const auto* list = call.Args().Get("conditions"); list && list->IsArray())
+                    for (const auto& item : list->arrayVal)
+                    {
+                        if (!item.IsObject())
+                            continue;
+                        const auto* param = item.Get("param");
+                        const auto* op = item.Get("op");
+                        const auto* value = item.Get("value");
+                        anim::AnimationConditionDesc condition;
+                        const std::string paramName = param && param->IsString() ? param->AsString() : std::string{};
+                        for (const auto& p : asset->parameters)
+                            if (p.name == paramName || p.id == paramName)
+                                condition.parameterId = p.id;
+                        if (condition.parameterId.empty())
+                            return fail("no parameter '" + paramName + "'");
+                        static const std::pair<const char*, anim::AnimationConditionOp> ops[] = {
+                            {"greater", anim::AnimationConditionOp::Greater}, {"less", anim::AnimationConditionOp::Less},
+                            {"equals", anim::AnimationConditionOp::Equals}, {"notEquals", anim::AnimationConditionOp::NotEquals},
+                            {"isTrue", anim::AnimationConditionOp::IsTrue}, {"isFalse", anim::AnimationConditionOp::IsFalse},
+                            {"triggered", anim::AnimationConditionOp::Triggered}};
+                        const std::string opName = op && op->IsString() ? op->AsString() : std::string{};
+                        bool known = false;
+                        for (const auto& [n, o] : ops)
+                            if (opName == n)
+                            {
+                                condition.op = o;
+                                known = true;
+                            }
+                        if (!known)
+                            return fail("unknown op '" + opName + "'");
+                        condition.value = value && value->IsNumber() ? static_cast<float>(value->numVal) : 0.f;
+                        conditions.push_back(condition);
+                    }
+                created = ed::ControllerGraphAddTransition(ctx, from, to);
+                if (created.empty())
+                    return fail("the transition could not be added");
+                const auto& args = call.Args();
+                ed::ControllerGraphEdit(ctx, [&](anim::AnimationControllerAsset& a) {
+                    const auto set = [&](std::vector<anim::AnimationTransitionDesc>& transitions) {
+                        for (auto& t : transitions)
+                            if (t.id == created)
+                            {
+                                t.conditions = conditions;
+                                if (args.Get("blend"))
+                                    t.blendDuration = std::max(0.f, static_cast<float>(call.ArgNumber("blend", 0.25)));
+                                if (args.Get("exitTime"))
+                                {
+                                    t.hasExitTime = true;
+                                    t.exitTime = std::max(0.f, static_cast<float>(call.ArgNumber("exitTime", 1.0)));
+                                }
+                                if (args.Get("priority"))
+                                    t.priority = static_cast<int32_t>(call.ArgNumber("priority", 0.0));
+                            }
+                    };
+                    set(a.transitions);
+                    for (auto& layer : a.layers)
+                        set(layer.graph.transitions);
+                });
+            }
+            else if (action == "add_parameter")
+            {
+                const std::string typeName = call.ArgString("type", "float");
+                const anim::AnimationParameterType type = typeName == "int"     ? anim::AnimationParameterType::Int
+                                                        : typeName == "bool"    ? anim::AnimationParameterType::Bool
+                                                        : typeName == "trigger" ? anim::AnimationParameterType::Trigger
+                                                                                : anim::AnimationParameterType::Float;
+                created = ed::ControllerGraphAddParameter(ctx, type);
+                const std::string name = call.ArgString("name");
+                const bool hasDefault = call.Args().Get("default") != nullptr;
+                if (!created.empty() && (!name.empty() || hasDefault))
+                    ed::ControllerGraphEdit(ctx, [&](anim::AnimationControllerAsset& a) {
+                        for (auto& p : a.parameters)
+                            if (p.id == created)
+                            {
+                                if (!name.empty() && std::none_of(a.parameters.begin(), a.parameters.end(),
+                                                                  [&](const auto& o) { return o.name == name; }))
+                                    p.name = name;
+                                if (hasDefault && type != anim::AnimationParameterType::Trigger)
+                                    p.defaultValue = static_cast<float>(call.ArgNumber("default", 0.0));
+                            }
+                    });
+            }
+            else if (action == "set_entry")
+            {
+                const std::string state = ResolveState(call.ArgString("state"));
+                if (state.empty() || state == anim::kAnyStateId)
+                    return fail("no state '" + call.ArgString("state") + "' in the shown graph");
+                ed::ControllerGraphSetEntry(ctx, state);
+            }
+            else if (action == "select")
+                ed::ControllerGraphSelect(call.ArgString("id"));
+            else if (action == "delete")
+            {
+                const std::string id = call.ArgString("id");
+                std::string layerId;
+                const std::string state = ResolveState(id);
+                ed::ControllerGraphSelect(!state.empty() ? state : ResolveLayer(id, layerId) && !layerId.empty() ? layerId : id);
+                if (!ed::ControllerGraphDeleteSelection(ctx))
+                    return fail("nothing with id '" + id + "' in the shown graph, the parameters or the layers");
+            }
+            else if (action == "replace")
+            {
+                anim::AnimationControllerAsset parsed;
+                std::string error;
+                if (!anim::ParseAnimationController(call.ArgString("controller"), parsed, &error))
+                    return fail("controller JSON could not be read" + (error.empty() ? std::string{} : ": " + error));
+                ed::ControllerGraphEdit(ctx, [&](anim::AnimationControllerAsset& a) { a = std::move(parsed); });
+            }
+            else if (action == "save")
+            {
+                if (ed::ControllerGraphDirty() && !ed::SaveOpenControllerIfChanged(ctx))
+                    return fail("saving failed");
+            }
+            else
+                return fail("unknown action '" + action + "'");
+
+            const auto compiled = anim::CompileAnimationController(*ed::ControllerGraphAsset(), ed::MakeEditorClipResolver(ctx));
+            std::string problems;
+            for (const auto& problem : compiled.problems)
+                problems += (problems.empty() ? "" : ",") + JsonQuote(problem);
+            std::string json = "{\"path\":" + JsonQuote(ed::ControllerGraphPath());
+            if (!created.empty())
+                json += ",\"created\":" + JsonQuote(created);
+            json += ",\"shownLayer\":" + JsonQuote(ed::ControllerGraphShownLayer()) +
+                    ",\"selection\":" + JsonQuote(ed::ControllerGraphSelection()) +
+                    ",\"unsavedChanges\":" + (ed::ControllerGraphDirty() ? "true" : "false") +
+                    ",\"problems\":[" + problems + "]}";
+            call.Finish({false, std::move(json), {}});
+            return true;
+        }});
+
+    // ------------------------------------------------------------- model_clips
+    server.AddTool({"model_clips",
+        "Clips of a model file (*.glb/*.gltf) and their settings in \"<model>.clips\", as the asset "
+        "browser and animation window show them: id, name, source animation, loop, frame range, root "
+        "motion, events, length in seconds and the path to use in controllers and animators "
+        "(\"<model>#clip/<id>\"). action 'get' (default) only reads; 'set' changes one clip (clip = id "
+        "or name; name?, loop?, startFrame?/endFrame? (both, at the file's fps; endFrame < 0 = whole "
+        "animation), rootMotion? (bool)) and writes the .clips file at once (not an undo step); "
+        "'replace' writes the whole settings (settings = .clips JSON text, as 'get' returns it). "
+        "Writing needs 'Allow Scene Changes', not in Play.",
+        R"j({"type":"object","required":["model"],"properties":{)j"
+        R"j("model":{"type":"string","description":"Model path relative to Assets, e.g. Models/hero.glb"},)j"
+        R"j("action":{"type":"string","enum":["get","set","replace"]},"clip":{"type":"string"},)j"
+        R"j("name":{"type":"string"},"loop":{"type":"boolean"},"startFrame":{"type":"integer"},"endFrame":{"type":"integer"},)j"
+        R"j("rootMotion":{"type":"boolean"},"settings":{"type":"string"}}})j",
+        [this](McpCall& call) {
+            auto& ctx = *m_editorFrameCtx;
+            if (!ctx.assetPipeline)
+            {
+                call.Fail("no project is open");
+                return true;
+            }
+            const std::filesystem::path root = ctx.assetPipeline->GetAssetRoot();
+            const std::string model = call.ArgString("model");
+            const std::string action = call.ArgString("action", "get");
+            if (!animation::IsModelFilePath(model) || !std::filesystem::exists(root / PathFromUtf8(model)))
+            {
+                call.Fail("no model file '" + model + "' (path relative to Assets, *.glb or *.gltf)");
+                return true;
+            }
+            if (action != "get")
+            {
+                if (!ed::GetEditorPreferences().mcpAllowSceneEdits)
+                {
+                    call.Fail("Changes are switched off. The user can allow them in Editor Settings > External Tools > "
+                              "MCP Server > Allow Scene Changes.");
+                    return true;
+                }
+                if (m_playActive)
+                {
+                    call.Fail("The editor is in play mode; ask the user to stop play.");
+                    return true;
+                }
+                animation::ModelClipSettings settings = ed::GetModelClips(root, model).settings;
+                if (action == "replace")
+                {
+                    std::string error;
+                    animation::ModelClipSettings parsed;
+                    if (!animation::ParseModelClipSettings(call.ArgString("settings"), parsed, &error))
+                    {
+                        call.Fail("settings could not be read" + (error.empty() ? std::string{} : ": " + error));
+                        return true;
+                    }
+                    settings = std::move(parsed);
+                }
+                else if (action == "set")
+                {
+                    const std::string key = call.ArgString("clip");
+                    animation::ModelClipEntry* entry = settings.Find(key);
+                    if (!entry)
+                        for (auto& candidate : settings.clips)
+                            if (candidate.name == key)
+                                entry = &candidate;
+                    if (!entry)
+                    {
+                        call.Fail("no clip '" + key + "' in " + model + " (see action 'get')");
+                        return true;
+                    }
+                    const auto& args = call.Args();
+                    if (const std::string name = call.ArgString("name"); !name.empty() && name != entry->name)
+                        entry->name = settings.HasName(name) ? settings.UniqueName(name) : name;
+                    if (args.Get("loop"))
+                        entry->looping = call.ArgBool("loop", entry->looping);
+                    if (args.Get("rootMotion"))
+                        entry->rootMotion.enabled = call.ArgBool("rootMotion", entry->rootMotion.enabled);
+                    if (args.Get("startFrame") || args.Get("endFrame"))
+                    {
+                        const int start = static_cast<int>(call.ArgNumber("startFrame", 0.0));
+                        const int end = static_cast<int>(call.ArgNumber("endFrame", -1.0));
+                        entry->hasRange = end >= 0;
+                        entry->startFrame = entry->hasRange ? std::max(0, start) : 0;
+                        entry->endFrame = entry->hasRange ? std::max(entry->startFrame + 1, end) : 0;
+                    }
+                }
+                else
+                {
+                    call.Fail("unknown action '" + action + "' (get, set, replace)");
+                    return true;
+                }
+                if (!ed::SaveModelClipSettings(root, model, settings))
+                {
+                    call.Fail("the .clips file could not be written");
+                    return true;
+                }
+                ed::RefreshModelClipAssets(*ctx.assetPipeline, ctx.registry, model, settings);
+            }
+
+            const ed::ModelClipList& list = ed::GetModelClips(root, model);
+            std::string clips;
+            for (const auto& entry : list.settings.clips)
+            {
+                const std::string assetPath = animation::ModelClipAssetPath(model, entry.id);
+                float duration = -1.f;
+                if (const auto* clip = ctx.registry.animations.Get(ctx.registry.FindAnimationByPath(assetPath)))
+                    duration = clip->duration;
+                if (!clips.empty()) clips += ',';
+                clips += "{\"id\":" + JsonQuote(entry.id) + ",\"name\":" + JsonQuote(entry.name) +
+                         ",\"source\":" + JsonQuote(entry.source) + ",\"sourceFound\":" + (list.SourceExists(entry.source) ? "true" : "false") +
+                         ",\"loop\":" + (entry.looping ? "true" : "false") +
+                         ",\"rootMotion\":" + (entry.rootMotion.enabled ? "true" : "false") +
+                         ",\"assetPath\":" + JsonQuote(assetPath) +
+                         (entry.hasRange ? ",\"startFrame\":" + std::to_string(entry.startFrame) + ",\"endFrame\":" + std::to_string(entry.endFrame) : std::string{}) +
+                         ",\"events\":" + std::to_string(entry.events.size()) +
+                         ",\"durationSeconds\":" + (duration >= 0.f ? Num(duration) : std::string("null")) + "}";
+            }
+            std::string sources;
+            for (const auto& source : list.sources)
+                sources += (sources.empty() ? "" : ",") + JsonQuote(source);
+            std::string json = "{\"model\":" + JsonQuote(model) + ",\"fps\":" + Num(list.settings.fps) +
+                               ",\"settingsFile\":" + (list.unsaved ? "false" : "true") +
+                               ",\"sources\":[" + sources + "],\"clips\":[" + clips + "]" +
+                               ",\"settings\":" + JsonQuote(animation::SerializeModelClipSettings(list.settings));
+            if (!list.error.empty())
+                json += ",\"error\":" + JsonQuote(list.error);
+            json += "}";
+            call.Finish({false, std::move(json), {}});
+            return true;
+        }});
+}
+
+} // namespace engine::app
+
+#endif // KROM_EDITOR_HAS_IMGUI
