@@ -1418,6 +1418,7 @@ void DrawBlendAxis(EditorFrameContext& ctx, const anim::AnimationStateDesc& stat
         const float w = weightOf(i);
         const ImU32 color = w > 0.f ? theme::U32(theme::kAccent) : theme::U32(theme::kTextSecondary);
         dl.AddLine(ImVec2(x, lineY - 6.f), ImVec2(x, lineY + 6.f), color, w > 0.f ? 1.f + 2.f * w : 1.5f);
+        G().drawnAt.emplace_back(state.id + "#sample" + std::to_string(i), ImVec2(x, lineY));
         char text[24];
         std::snprintf(text, sizeof(text), "%g", state.samples[i].position);
         const ImVec2 size = ImGui::CalcTextSize(text);

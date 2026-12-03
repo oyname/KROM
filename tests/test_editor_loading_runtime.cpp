@@ -1092,6 +1092,7 @@ struct EditorLoadingSmokeTest final : IAppScene
     std::string graphPath;
     std::string graphStateA, graphStateB, graphTransition;
     std::string graphTrigger, graphFade;
+    std::string graphSpeed, graphBlend, graphConverted;
     float previewCopyX = 0.f;
     int32_t PreviewState(renderer::addons::editor::EditorFrameContext& ui) const
     {
@@ -1527,12 +1528,120 @@ struct EditorLoadingSmokeTest final : IAppScene
             Check(ed::ControllerGraphScreenPosition(graphFade + "#fill", x, y), "the arrow shows the transition's progress");
             app.StopEditorPlay();
         }
+        // Step 7: a blend space (1D) in the graph, its inspector card and the preview.
         if (frames == 110)
         {
+            namespace ac = engine::addons::animation;
             Check(!ui.playActive, "Play stopped");
+            graphSpeed = ed::ControllerGraphAddParameter(ui, ac::AnimationParameterType::Float);
+            ed::ControllerGraphEdit(ui, [&](ac::AnimationControllerAsset& a) {
+                for (auto& p : a.parameters)
+                    if (p.id == graphSpeed)
+                        p.name = "speed";
+            });
+            graphBlend = ed::ControllerGraphAddBlendSpace(ui, 0.f, 280.f);
+            const auto* asset = ed::ControllerGraphAsset();
+            const auto* blend = asset ? asset->FindState(graphBlend) : nullptr;
+            Check(blend && blend->kind == ac::AnimationStateKind::BlendSpace1D && blend->samples.empty() &&
+                  blend->blendParameterId == graphSpeed, "a new blend space takes the float parameter");
+            const std::string clipA = asset->FindState(graphStateA)->clipAssetPath;
+            const std::string clipB = asset->FindState(graphStateB)->clipAssetPath;
+            Check(ed::ControllerGraphAddBlendSample(ui, graphBlend, clipA) && ed::ControllerGraphAddBlendSample(ui, graphBlend, clipB),
+                  "clips are added to the blend space");
+            blend = ed::ControllerGraphAsset()->FindState(graphBlend);
+            Check(blend->samples.size() == 2u && blend->samples[0].position == 0.f && blend->samples[1].position == 1.f &&
+                  blend->samples[1].clipAssetPath == clipB, "each added clip sits one unit after the last");
+            graphConverted = ed::ControllerGraphAddState(ui, clipA, 200.f, 280.f);
+        }
+        if (frames == 111)
+        {
+            namespace ac = engine::addons::animation;
+            Check(ed::ControllerGraphConvertToBlendSpace(ui, graphConverted), "a clip state converts");
+            const auto* converted = ed::ControllerGraphAsset()->FindState(graphConverted);
+            Check(converted && converted->kind == ac::AnimationStateKind::BlendSpace1D && converted->clipAssetPath.empty() &&
+                  converted->samples.size() == 1u && converted->samples[0].position == 0.f && converted->blendParameterId == graphSpeed,
+                  "its clip becomes the sample at 0");
+        }
+        if (frames == 113)
+        {
+            namespace ac = engine::addons::animation;
+            Check(ed::UndoEditorHistory(ui), "undo the conversion");
+            const auto* converted = ed::ControllerGraphAsset()->FindState(graphConverted);
+            Check(converted && converted->kind == ac::AnimationStateKind::Clip && !converted->clipAssetPath.empty() &&
+                  converted->samples.empty(), "undo turns it back into a clip state");
+            ed::ControllerGraphSelect(graphConverted);
+            Check(ed::ControllerGraphDeleteSelection(ui), "the extra state is deleted");
+            ed::ControllerGraphSelect(graphBlend); // the inspector draws the blend space card
+            // Stopping Play leaves the Game/Scene tab in front; the graph shares its dock.
+            ImGui::SetWindowFocus(ed::TranslateLabel("controller.title", "Controller##editor").c_str());
+        }
+        if (frames == 115)
+        {
+            float x0 = 0.f, y0 = 0.f, x1 = 0.f, y1 = 0.f;
+            Check(ed::ControllerGraphScreenPosition(graphBlend + "#sample0", x0, y0) &&
+                  ed::ControllerGraphScreenPosition(graphBlend + "#sample1", x1, y1) && x0 < x1,
+                  "the card draws the clips on the axis in order");
+            float nx = 0.f, ny = 0.f;
+            Check(ed::ControllerGraphScreenPosition(graphBlend, nx, ny), "the blend space node is drawn");
+            Check(ed::SaveOpenControllerIfChanged(ui), "controller with blend space saved");
+            std::ifstream in(app.m_projectRoot / "Assets" / graphPath, std::ios::binary);
+            const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            Check(text.find("blend1d") != std::string::npos && text.find("\"kromanimctrl\": 2") != std::string::npos,
+                  "the file holds the blend space as version 2");
+            const auto& saved = ed::GetEditorAnimationController(ui, graphPath);
+            Check(saved.fileFound && saved.error.empty() && saved.compiled.problems.empty() &&
+                  saved.compiled.FindState("Blend Space") >= 0, "the saved controller loads without problems");
+            Check(ed::ControllerGraphSetEntry(ui, graphBlend), "the blend space becomes the start state");
+            ui.state.selectedEntity = FindPlayUiEntity("ClipBox");
+            ui.state.animationWindowOpen = true;
+            ed::StartControllerPreview(ui);
+        }
+        if (frames == 118)
+        {
+            auto* player = ed::ControllerLivePlayer(ui, graphPath);
+            Check(ed::ControllerPreviewRunning(graphPath) && player &&
+                  PreviewState(ui) == player->controllerState.controller->FindState("Blend Space"),
+                  "the preview starts in the blend space");
+            const int32_t speed = player ? player->controllerState.controller->FindParameter("speed") : -1;
+            Check(speed >= 0 && player->SetParameter(speed, 0.5f), "speed is set on the preview");
+        }
+        if (frames == 121)
+        {
+            namespace ac = engine::addons::animation;
+            const auto* player = ed::ControllerLivePlayer(ui, graphPath);
+            const auto& c = *player->controllerState.controller;
+            const auto w = ac::BlendSpaceWeightsOf(c, PreviewState(ui), player->controllerState.instance);
+            Check(w.a >= 0 && w.b != w.a && std::fabs(w.weightB - 0.5f) < 1e-4f, "half way both clips weigh 0.5");
+            float x0 = 0.f, y0 = 0.f, x1 = 0.f, y1 = 0.f, ax = 0.f, ay = 0.f;
+            Check(ed::ControllerGraphScreenPosition(graphBlend + "#sample0", x0, y0) &&
+                  ed::ControllerGraphScreenPosition(graphBlend + "#sample1", x1, y1) &&
+                  ed::ControllerGraphScreenPosition(graphBlend + "#axis", ax, ay) && std::fabs(ax - (x0 + x1) * 0.5f) < 2.f,
+                  "the live marker sits half way on the axis");
+            const int32_t speed = c.FindParameter("speed");
+            ed::ControllerLivePlayer(ui, graphPath)->SetParameter(speed, 1.f);
+        }
+        if (frames == 124)
+        {
+            namespace ac = engine::addons::animation;
+            const auto* player = ed::ControllerLivePlayer(ui, graphPath);
+            const auto& c = *player->controllerState.controller;
+            const auto w = ac::BlendSpaceWeightsOf(c, PreviewState(ui), player->controllerState.instance);
+            Check(w.a >= 0 && w.a == w.b && c.blendSamples[static_cast<size_t>(w.a)].position == 1.f,
+                  "at the last clip only that clip plays");
+            float x1 = 0.f, y1 = 0.f, ax = 0.f, ay = 0.f;
+            Check(ed::ControllerGraphScreenPosition(graphBlend + "#sample1", x1, y1) &&
+                  ed::ControllerGraphScreenPosition(graphBlend + "#axis", ax, ay) && std::fabs(ax - x1) < 2.f,
+                  "the live marker follows the parameter");
+            Check(AnimationCopyX() >= 1.f - 1e-3f && AnimationCopyX() <= 2.f + 1e-3f, "the copy shows the second clip's pose");
+            ed::StopControllerPreview(ui);
+        }
+        if (frames == 126)
+        {
+            Check(!ed::ControllerPreviewRunning(graphPath), "blend space preview stopped");
+            ui.state.animationWindowOpen = false;
             ui.state.controllerWindowOpen = false;
         }
-        if (frames == 112)
+        if (frames == 128)
             context.renderLoop.GetWindow()->RequestClose();
         return true;
     }
