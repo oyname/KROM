@@ -61,6 +61,10 @@ struct AnimationControllerRuntime
     // Pose slots: the bones of the driven skeleton, or for objects without one
     // the animated nodes (an object alone is a skeleton with one bone).
     EntityID                                 skinEntity = NULL_ENTITY;
+    // Skeleton mode: the object of each bone in the animator's hierarchy (by name,
+    // NULL_ENTITY without one). They follow the pose, so whatever hangs below a
+    // bone object (a weapon in the hand, a muzzle point) moves with the bone.
+    std::vector<EntityID>                    boneNodes;
     std::vector<EntityID>                    nodes;          // node mode: entity per slot
     std::vector<std::string>                 nodeNames;
     // Node mode: slot per channel of each clip source, the states first (empty

@@ -1028,7 +1028,8 @@ values.
 | Frame | `DeltaTime()` (scaled frame delta; the fixed step inside `OnFixedUpdate`), `IsFixedStep()`, `GetEntity()` |
 | Time | `Time()`, `UnscaledTime()`, `UnscaledDeltaTime()`, `FixedDeltaTime()`, `FrameCount()`, `GetTimeScale()`, `SetTimeScale(scale)` — 0 pauses (OnUpdate keeps running with delta 0, physics and `OnFixedUpdate` stop), 0.5 is slow motion; clamped to [0, 100], applies from the next frame; `Get/SetPhysicsInterpolation(enabled)` (see §16) |
 | Components | `Get<T>(e)`, `Has<T>(e)`, `Add<T>(e, args...)`, `FindEntity(name)`, `GetRoot(e)` |
-| Transform (local space, marks dirty) | `Get/SetPosition`, `Translate(delta, Space)`, `Get/SetRotation`, `SetRotationEulerDeg`, `RotateEulerDeg(..., Space)`, `Get/SetScale`, `Forward/Right/Up` (forward = −Z), `GetWorldPosition` |
+| Transform (local space, marks dirty) | `Get/SetPosition`, `Translate(delta, Space)`, `Get/SetRotation`, `SetRotationEulerDeg`, `RotateEulerDeg(..., Space)`, `Get/SetScale`, `Forward/Right/Up` (forward = −Z), `GetWorldPosition`, `GetWorldRotation` |
+| Hierarchy | `SetParent(parent, keepWorldTransform, e)` (`NULL_ENTITY` as parent: root again), `GetParent(e)`, `FindChild(name, parent)` — see "Attaching objects to bones" |
 | Input | `KeyDown/KeyHit/KeyReleased`, `MouseButtonDown/MouseButtonHit`, `MouseDelta`, `MouseScroll`, `Axis(negative, positive)` |
 | Queries | `Raycast(origin, dir, maxDist, outHit, ignoreSelf)`, `OverlapSphere`, `OverlapBox` — box colliders and mesh bounds (axis-aligned approximation); results are hierarchy roots |
 | Physics query | `PhysicsRaycast(origin, dir, maxDist, outHit, ignoreSelf)` — exact collider shapes via the physics AddOn (rotated boxes, spheres, capsules, compound bodies, characters); hits only objects with collision; `outHit.entity` is the body entity |
@@ -1059,6 +1060,35 @@ void OnFixedUpdate(engine::script::IScriptContext& ctx) override
 
 `OnFixedUpdate` sees the true physics pose; `OnUpdate` sees the pose interpolated for
 display (see §16, *Interpolation*).
+
+### Attaching objects to bones
+
+An imported figure has one object per bone in the hierarchy (named like the bone). An
+animator with a controller moves these objects with the pose, so everything below a bone
+object follows the bone: a weapon below the hand, an empty object at the muzzle as a
+named point. In the editor this is a drag in the hierarchy; a script does the same:
+
+```cpp
+void OnStart(engine::script::IScriptContext& ctx) override
+{
+    hand   = ctx.FindChild("mixamorig:RightHand");   // bone object of this figure
+    weapon = ctx.InstantiatePrefab("Prefabs/Rifle.prefab");
+    ctx.SetParent(hand, false, weapon);              // local values stay: zero sits on the bone
+    muzzle = ctx.FindChild("Muzzle", weapon);        // empty object in the prefab
+}
+
+void OnLateUpdate(engine::script::IScriptContext& ctx) override
+{
+    // After the animation of this frame: where the muzzle is and where it points.
+    const auto origin    = ctx.GetWorldPosition(muzzle);
+    const auto direction = ctx.GetWorldRotation(muzzle).Rotate({0.f, 0.f, -1.f});
+}
+```
+
+`SetParent(parent, true, e)` keeps the object where it is in the world,
+`SetParent(NULL_ENTITY, true, e)` drops it. Bone objects are written by the animation
+every frame while it plays, so move the attached object, not the bone object. A figure
+without bone objects in the scene (only the skinned mesh) has nothing to attach to.
 
 ### Events between scripts
 

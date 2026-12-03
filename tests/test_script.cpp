@@ -1130,6 +1130,65 @@ void TestContextWorldPositionAfterSetter(test::TestContext& ctx)
     CHECK(ctx, Near(sc.GetWorldPosition(loose), {4.f, 5.f, 6.f}));
 }
 
+// SetParent hangs an object below another one (a weapon below a hand bone object)
+// and takes it off again, keeping its world pose or its local values.
+void TestContextSetParent(test::TestContext& ctx)
+{
+    ecs::ComponentMetaRegistry reg;
+    RegisterCoreComponents(reg);
+    ecs::World world(reg);
+    const auto add = [&](const math::Vec3& position) {
+        const EntityID e = world.CreateEntity();
+        world.Add<engine::TransformComponent>(e).localPosition = position;
+        world.Add<engine::WorldTransformComponent>(e);
+        return e;
+    };
+    const EntityID hand = add({1.f, 0.f, 0.f});
+    const EntityID weapon = add({5.f, 6.f, 7.f});
+    const EntityID sight = add({0.f, 1.f, 0.f});
+    TransformSystem transforms;
+    transforms.Update(world);
+
+    ScriptServices services{};
+    services.world = &world;
+    ScriptFrameContext sc{0.016f, weapon, services};
+    sc.SetRotationEulerDeg(0.f, 90.f, 0.f, hand);   // +X of the hand points to world -Z
+    sc.SetScale({2.f, 2.f, 2.f}, hand);
+    CHECK(ctx, !sc.GetParent().IsValid());
+    CHECK(ctx, sc.SetParent(weapon, false, sight));   // the sight rides on the weapon, 1 above it
+
+    // Keep the world pose: the same place and size, now expressed below the hand.
+    CHECK(ctx, sc.SetParent(hand));
+    CHECK(ctx, sc.GetParent() == hand && sc.GetRoot(sight) == hand);
+    CHECK(ctx, world.Get<engine::ChildrenComponent>(hand)->children.size() == 1u);
+    CHECK(ctx, Near(sc.GetWorldPosition(), {5.f, 6.f, 7.f}));
+    CHECK(ctx, Near(sc.GetWorldPosition(sight), {5.f, 7.f, 7.f}));
+    CHECK(ctx, Near(sc.GetScale(), {0.5f, 0.5f, 0.5f}));
+    transforms.Update(world);
+    CHECK(ctx, Near(world.Get<engine::WorldTransformComponent>(weapon)->position, {5.f, 6.f, 7.f}));
+    // It follows the parent from now on, with the parent's rotation.
+    sc.Translate({0.f, 10.f, 0.f}, Space::World, hand);
+    CHECK(ctx, Near(sc.GetWorldPosition(), {5.f, 16.f, 7.f}));
+    CHECK(ctx, Near(sc.GetWorldRotation().Rotate({1.f, 0.f, 0.f}), {1.f, 0.f, 0.f}));   // world rotation unchanged
+    CHECK(ctx, Near(sc.GetWorldRotation(hand).Rotate({1.f, 0.f, 0.f}), {0.f, 0.f, -1.f}));
+
+    // Never below itself or its own children; a dead parent is refused.
+    CHECK(ctx, !sc.SetParent(weapon) && !sc.SetParent(sight));
+    const EntityID gone = add({});
+    world.DestroyEntity(gone);
+    CHECK(ctx, !sc.SetParent(gone) && sc.GetParent() == hand);
+
+    // Without keeping the world pose the local values stay: zero sits on the parent.
+    CHECK(ctx, sc.SetParent(NULL_ENTITY));
+    CHECK(ctx, !sc.GetParent().IsValid() && world.Get<engine::ChildrenComponent>(hand)->children.empty());
+    CHECK(ctx, Near(sc.GetWorldPosition(), {5.f, 16.f, 7.f}) && Near(sc.GetScale(), {1.f, 1.f, 1.f}));
+    sc.SetPosition({0.f, 0.f, 0.f});
+    CHECK(ctx, sc.SetParent(hand, false));
+    CHECK(ctx, Near(sc.GetPosition(), {0.f, 0.f, 0.f}) && Near(sc.GetWorldPosition(), sc.GetWorldPosition(hand)));
+    transforms.Update(world);
+    CHECK(ctx, Near(world.Get<engine::WorldTransformComponent>(weapon)->position, {1.f, 10.f, 0.f}));
+}
+
 void TestContextComponentAccess(test::TestContext& ctx)
 {
     auto reg = MakeGameplayRegistry();
@@ -2014,6 +2073,7 @@ int RunScriptTests()
         .Add("Context: transform marks dirty",   TestContextTransformMarksDirty)
         .Add("Context: local translate",         TestContextTranslateLocalFollowsRotation)
         .Add("Context: world position after setter", TestContextWorldPositionAfterSetter)
+        .Add("Context: SetParent, GetParent, world rotation", TestContextSetParent)
         .Add("Context: component access",        TestContextComponentAccess)
         .Add("Context: destroy is deferred",     TestContextDestroyIsDeferred)
         .Add("Context: input",                   TestContextInput)

@@ -1610,6 +1610,58 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             return false;
         }});
 
+    // ------------------------------------------------------- entity_set_parent
+    server.AddTool({"entity_set_parent",
+        "Moves an entity below another one in the hierarchy, like a drag in the hierarchy panel (one "
+        "undo step); it keeps its place in the world. Without parent and parentName it becomes a root. "
+        "To attach something to an animated figure, use the object of the bone as parent (e.g. the hand "
+        "bone from scene_tree): bone objects follow the animation in play and in the animation preview. "
+        "Needs 'Allow Scene Changes'.",
+        R"j({"type":"object","properties":{)j"
+        R"j("id":{"type":"integer","description":"Stable id from scene_tree"},)j"
+        R"j("name":{"type":"string","description":"Entity name, used when id is missing"},)j"
+        R"j("parent":{"type":"integer","description":"Stable id of the new parent"},)j"
+        R"j("parentName":{"type":"string","description":"Name of the new parent, used when parent is missing"}}})j",
+        [this, sceneEditBlocked, resolveEntity, entitySummary](McpCall& call) {
+            if (call.state)
+            {
+                if (call.FramesWaited() < kSettleFrames) return false;
+                call.Finish(JsonResult(*static_cast<std::string*>(call.state.get())));
+                return true;
+            }
+            if (const std::string blocked = sceneEditBlocked(); !blocked.empty())
+            {
+                call.Fail(blocked);
+                return true;
+            }
+            auto& ctx = *m_editorFrameCtx;
+            const EntityID entity = resolveEntity(call, "id", "name");
+            if (!entity.IsValid())
+            {
+                call.Fail("entity not found (use scene_tree for ids)");
+                return true;
+            }
+            const bool toRoot = call.ArgNumber("parent", -1.0) < 0.0 && call.ArgString("parentName").empty();
+            const EntityID parent = toRoot ? NULL_ENTITY : resolveEntity(call, "parent", "parentName");
+            if (!toRoot && !parent.IsValid())
+            {
+                call.Fail("parent not found (use scene_tree for ids)");
+                return true;
+            }
+            const auto* current = ctx.world.Get<ParentComponent>(entity);
+            const EntityID before = current && ctx.world.IsAlive(current->parent) ? current->parent : NULL_ENTITY;
+            if (before != parent && !renderer::addons::editor::ReparentEntity(ctx, entity, parent))
+            {
+                call.Fail("the editor could not move the entity there (an entity cannot go below itself or its "
+                          "own children, a folder only below a folder)");
+                return true;
+            }
+            call.state = std::make_shared<std::string>(
+                "{\"entity\":" + entitySummary(entity) +
+                ",\"parent\":" + (parent.IsValid() ? entitySummary(parent) : std::string("null")) + "}");
+            return false;
+        }});
+
     // ------------------------------------------------------------------ select
     server.AddTool({"select",
         "Selects entities in the editor (hierarchy and inspector show them); an empty list clears the "

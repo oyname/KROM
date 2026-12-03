@@ -19,6 +19,7 @@
 #include "assets/AnimationClip.hpp"
 #include "ecs/Components.hpp"
 #include "ecs/World.hpp"
+#include "scene/TransformSystem.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -1924,6 +1925,116 @@ static void TestLayerMasksBonesInAnimationSystem(test::TestContext& ctx)
     fs::remove_all(root);
 }
 
+// Sockets: the bone objects of a model follow the controller's pose, so an object
+// hung below one is carried by the bone, exactly where the skinned mesh draws it.
+static void TestControllerPosesBoneObjects(test::TestContext& ctx)
+{
+    namespace fs = std::filesystem;
+    namespace ac = engine::addons::animation;
+    const fs::path root = fs::temp_directory_path() / "krom_bone_objects";
+    fs::remove_all(root);
+    fs::create_directories(root);
+
+    assets::AssetRegistry assets;
+    const auto addClip = [&](const char* path, const math::Vec3& offset, float duration, bool looping) {
+        auto clip = std::make_unique<AnimationClip>();
+        clip->duration = duration;
+        clip->looping = looping;
+        for (uint32_t bone = 0; bone < 4u; ++bone)
+        {
+            AnimationChannel channel;
+            channel.targetIndex = bone;
+            channel.property = AnimationTargetProperty::Translation;
+            SetKey(channel, 0.f, offset, {});
+            SetKey(channel, duration, offset, {});
+            clip->channels.push_back(channel);
+        }
+        (void)assets.GetOrAddAnimation(path, std::move(clip));
+    };
+    addClip("Clips/walk.anim#Walk", {1.f, 0.f, 0.f}, 1.f, true);
+    addClip("Clips/shoot.anim#Shoot", {0.f, 2.f, 0.f}, 0.5f, false);
+    const SkeletonHandle skeletonHandle =
+        assets.GetOrAddSkeleton("Models/soldier.glb#skeleton/0", std::make_unique<SkeletonAsset>(MakeLayerSkeleton()));
+    std::ofstream(root / "Full.animctrl") << ac::SerializeAnimationController(MakeLayeredAsset(1.f));
+
+    ecs::ComponentMetaRegistry componentRegistry;
+    RegisterCoreComponents(componentRegistry);
+    RegisterAnimationComponents(componentRegistry);
+    ecs::World world(componentRegistry);
+    const auto addObject = [&](const char* name, EntityID parent, const math::Vec3& position = {}) {
+        const EntityID e = world.CreateEntity();
+        world.Add<NameComponent>(e, NameComponent{name});
+        world.Add<TransformComponent>(e).localPosition = position;
+        world.Add<WorldTransformComponent>(e);
+        if (parent.IsValid())
+        {
+            world.Add<ParentComponent>(e, ParentComponent{parent});
+            if (!world.Has<ChildrenComponent>(parent))
+                world.Add<ChildrenComponent>(parent);
+            world.Get<ChildrenComponent>(parent)->Add(e);
+        }
+        return e;
+    };
+    // The model: animator and skin on the root, one object per bone below it, a
+    // weapon in the hand. An object of the same name elsewhere is not a bone.
+    const EntityID soldier = addObject("Soldier", NULL_ENTITY, {10.f, 0.f, 0.f});
+    const EntityID hips = addObject("Hips", soldier);
+    const EntityID spine = addObject("Spine", hips);
+    const EntityID arm = addObject("Arm", spine);
+    const EntityID leg = addObject("Leg", hips);
+    const EntityID weapon = addObject("Weapon", arm, {0.f, 0.f, 1.f});
+    const EntityID stranger = addObject("Arm", NULL_ENTITY, {7.f, 7.f, 7.f});
+    SkinComponent skin;
+    skin.skeleton = skeletonHandle;
+    world.Add<SkinComponent>(soldier, skin);
+    AnimationPlayerComponent player;
+    player.controllerAssetPath = "Full.animctrl";
+    player.Play();
+    world.Add<AnimationPlayerComponent>(soldier, player);
+
+    ac::AnimationSystem system(assets);
+    system.SetAssetSources(root, nullptr);
+    TransformSystem transforms;
+    const auto local = [&](EntityID e) { return world.Get<TransformComponent>(e)->localPosition; };
+    const auto worldOf = [&](EntityID e) { return world.Get<WorldTransformComponent>(e)->position; };
+    // Where the skinned mesh draws a point of the arm bone (inverse bind = identity).
+    const auto skinned = [&](const math::Vec3& point) {
+        return math::Vec3{10.f, 0.f, 0.f} + world.Get<SkinComponent>(soldier)->bonePalette[2].TransformPoint(point);
+    };
+
+    // Walk: every bone at x = 1 below its parent; the weapon rides on the arm.
+    system.Update(world, 0.1f);
+    transforms.Update(world);
+    const auto& bound = world.Get<AnimationPlayerComponent>(soldier)->controllerState.boneNodes;
+    CHECK(ctx, bound.size() == 4u && bound[0] == hips && bound[1] == spine && bound[2] == arm && bound[3] == leg);
+    for (const EntityID bone : {hips, spine, arm, leg})
+        CHECK(ctx, NearVec3(local(bone), {1.f, 0.f, 0.f}));
+    CHECK(ctx, NearVec3(worldOf(weapon), {13.f, 0.f, 1.f}));
+    CHECK(ctx, NearVec3(worldOf(weapon), skinned({0.f, 0.f, 1.f})));
+    CHECK(ctx, NearVec3(local(weapon), {0.f, 0.f, 1.f}));        // the attached object keeps its offset
+    CHECK(ctx, NearVec3(local(stranger), {7.f, 7.f, 7.f}));      // outside the model: untouched
+
+    // A pose that stands still writes nothing (no dirty transforms every frame).
+    const auto versionBefore = world.Get<TransformComponent>(leg)->localVersion;
+    system.Update(world, 0.1f);
+    CHECK(ctx, world.Get<TransformComponent>(leg)->localVersion == versionBefore);
+
+    // The upper body layer shoots: spine and arm move, the weapon goes with them.
+    CHECK(ctx, world.Get<AnimationPlayerComponent>(soldier)->SetParameter(1, 1.f));
+    system.Update(world, 0.1f);
+    transforms.Update(world);
+    CHECK(ctx, NearVec3(local(hips), {1.f, 0.f, 0.f}) && NearVec3(local(leg), {1.f, 0.f, 0.f}));
+    CHECK(ctx, NearVec3(local(spine), {0.f, 2.f, 0.f}) && NearVec3(local(arm), {0.f, 2.f, 0.f}));
+    CHECK(ctx, NearVec3(worldOf(weapon), {11.f, 4.f, 1.f}));
+    CHECK(ctx, NearVec3(worldOf(weapon), skinned({0.f, 0.f, 1.f})));
+
+    // A bone object deleted while playing is skipped.
+    world.DestroyEntity(leg);
+    system.Update(world, 0.1f);
+    CHECK(ctx, NearVec3(local(arm), {0.f, 2.f, 0.f}));
+    fs::remove_all(root);
+}
+
 int RunAnimationTests()
 {
     test::TestSuite suite("Animation");
@@ -1954,6 +2065,7 @@ int RunAnimationTests()
     suite.Add("Root animator poses all skins of its skeleton", TestRootAnimatorPosesAllSkinsOfItsSkeleton);
     suite.Add("Layer file round trip, compile", TestLayerFileRoundTrip);
     suite.Add("Layer masks bones in AnimationSystem", TestLayerMasksBonesInAnimationSystem);
+    suite.Add("Controller poses bone objects (sockets)", TestControllerPosesBoneObjects);
 
     suite.Add("Linear interpolation",           TestLinearInterpolation);
     suite.Add("Looping and clamping",           TestLoopingAndClamping);
