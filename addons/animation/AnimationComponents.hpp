@@ -44,11 +44,14 @@ struct AnimationControllerRuntime
     EntityID                                 skinEntity = NULL_ENTITY;
     std::vector<EntityID>                    nodes;          // node mode: entity per slot
     std::vector<std::string>                 nodeNames;
-    std::vector<std::vector<int32_t>>        stateSlots;     // node mode: per state, slot per channel
+    // Node mode: slot per channel of each clip source, the states first (empty
+    // for a blend space), then every blend sample (states.size() + sample index).
+    std::vector<std::vector<int32_t>>        stateSlots;
     std::vector<animation::BonePose>         rest;
     std::vector<animation::BonePose>         current;
     std::vector<animation::BonePose>         previous;
     std::vector<animation::BonePose>         frozen;
+    std::vector<animation::BonePose>         blendScratch;   // second clip of a blend space
     std::vector<animation::BonePose>         output;
     std::vector<math::Mat4>                  worldScratch;
     bool                                     bound = false;

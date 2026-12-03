@@ -2479,9 +2479,12 @@ static void DrawAnimatorControllerRows(EditorFrameContext& ctx, AnimationPlayerC
         for (size_t i = 0; i < c.states.size(); ++i)
         {
             const auto& state = c.states[i];
-            const bool hasClip = !state.clipAssetPath.empty();
-            std::string clipLabel = hasClip ? state.clipAssetPath : Translate("controller.no_clip");
-            if (hasClip)
+            const bool blendSpace = state.kind == anim::AnimationStateKind::BlendSpace1D;
+            const bool hasClip = blendSpace ? state.sampleCount > 0u : !state.clipAssetPath.empty();
+            std::string clipLabel = blendSpace ? std::string(Translate("controller.blend_space")) + " (" +
+                                                     std::to_string(state.sampleCount) + ")"
+                                  : hasClip ? state.clipAssetPath : Translate("controller.no_clip");
+            if (hasClip && !blendSpace)
                 if (std::string name = ModelClipDisplayName(ctx.assetPipeline->GetAssetRoot(), state.clipAssetPath); !name.empty())
                     clipLabel = std::move(name);
             const ImVec4 color = hasClip && !state.clipFound ? theme::kDanger : ImGui::GetStyleColorVec4(ImGuiCol_Text);

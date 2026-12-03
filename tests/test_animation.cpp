@@ -924,7 +924,7 @@ static void TestControllerFileRoundTrip(test::TestContext& ctx)
     const auto compiled = ac::CompileAnimationController(renamed, FakeClips());
     CHECK(ctx, compiled.FindState("Trot") == 1 && compiled.transitions[0].to == 1);
 
-    CHECK(ctx, !ac::ParseAnimationController(R"({"kromanimctrl":2})", parsed, &error));
+    CHECK(ctx, !ac::ParseAnimationController(R"({"kromanimctrl":3})", parsed, &error));
     CHECK(ctx, ac::ParseAnimationController(R"({"kromanimctrl":1,"states":[{"id":"a","clip":"x"},{"id":"a"}],)"
                                             R"("transitions":[{"id":"t","from":"any","to":"a","conditions":[{"param":"p","op":"bogus"}]}]})",
                                             parsed));
@@ -1376,6 +1376,247 @@ static void TestControllerScriptApi(test::TestContext& ctx)
     fs::remove_all(root);
 }
 
+// =============================================================================
+// Blend space (1D)
+// =============================================================================
+
+namespace {
+
+// Idle 0 (2 s), Walk 1.5 (1 s), Run 7 (0.5 s) on "speed"; a Jump state left at
+// the end of a cycle (exit time 1).
+engine::addons::animation::AnimationControllerAsset MakeBlendSpaceAsset()
+{
+    namespace ac = engine::addons::animation;
+    ac::AnimationControllerAsset a;
+    a.parameters = {{"p1", "speed", ac::AnimationParameterType::Float, 0.f},
+                    {"p2", "jump", ac::AnimationParameterType::Bool, 0.f}};
+    ac::AnimationStateDesc move;
+    move.id = "s1";
+    move.name = "Move";
+    move.kind = ac::AnimationStateKind::BlendSpace1D;
+    move.blendParameterId = "p1";
+    move.samples = {{"run", 7.f}, {"idle", 0.f}, {"walk", 1.5f}};   // unsorted on purpose
+    a.states = {move, {"s2", "Jump", ac::AnimationStateKind::Clip, "jump", 1.f, 10.f, 0.f}};
+    a.entryState = "s1";
+    ac::AnimationTransitionDesc toJump;
+    toJump.id = "t1";
+    toJump.from = "s1";
+    toJump.to = "s2";
+    toJump.conditions = {{"p2", ac::AnimationConditionOp::IsTrue, 0.f}};
+    toJump.hasExitTime = true;
+    toJump.exitTime = 1.f;
+    toJump.blendDuration = 0.f;
+    ac::AnimationTransitionDesc back;
+    back.id = "t2";
+    back.from = "s2";
+    back.to = "s1";
+    back.hasExitTime = true;
+    a.transitions = {toJump, back};
+    return a;
+}
+
+engine::addons::animation::AnimationClipResolver FakeBlendClips()
+{
+    namespace ac = engine::addons::animation;
+    return [](const std::string& path) {
+        ac::AnimationClipInfo info;
+        info.found = path == "idle" || path == "walk" || path == "run" || path == "jump";
+        info.duration = path == "idle" ? 2.f : path == "run" ? 0.5f : 1.f;
+        info.looping = path != "jump";
+        return info;
+    };
+}
+
+} // namespace
+
+static void TestBlendSpaceFileRoundTrip(test::TestContext& ctx)
+{
+    namespace ac = engine::addons::animation;
+    const ac::AnimationControllerAsset asset = MakeBlendSpaceAsset();
+    const std::string json = ac::SerializeAnimationController(asset);
+    CHECK(ctx, json.find("\"kromanimctrl\": 2") != std::string::npos || json.find("\"kromanimctrl\":2") != std::string::npos);
+    CHECK(ctx, json.find("blend1d") != std::string::npos);
+    ac::AnimationControllerAsset parsed;
+    std::string error;
+    CHECK(ctx, ac::ParseAnimationController(json, parsed, &error));
+    ac::AnimationControllerAsset sorted = asset;
+    ac::SortBlendSamples(sorted.states[0]);
+    CHECK(ctx, parsed == sorted);
+    CHECK(ctx, parsed.states[0].samples.size() == 3u && parsed.states[0].samples[0].clipAssetPath == "idle" &&
+                   parsed.states[0].samples[2].clipAssetPath == "run");
+    CHECK(ctx, ac::SerializeAnimationController(parsed) == json);
+
+    // Without a blend space the file stays at version 1 (older builds read it).
+    ac::AnimationControllerAsset plain = asset;
+    plain.states.erase(plain.states.begin());
+    const std::string plainJson = ac::SerializeAnimationController(plain);
+    CHECK(ctx, plainJson.find("blend1d") == std::string::npos &&
+                   (plainJson.find("\"kromanimctrl\": 1") != std::string::npos ||
+                    plainJson.find("\"kromanimctrl\":1") != std::string::npos));
+
+    // An old file (no kind) still loads as clip states.
+    CHECK(ctx, ac::ParseAnimationController(
+                   R"({"kromanimctrl":1,"entry":"a","states":[{"id":"a","name":"A","clip":"idle","speed":1,"pos":[0,0]}]})", parsed, &error));
+    CHECK(ctx, parsed.states.size() == 1u && parsed.states[0].kind == ac::AnimationStateKind::Clip &&
+                   parsed.states[0].clipAssetPath == "idle" && parsed.states[0].samples.empty());
+}
+
+static void TestBlendSpaceWeightsAndPhase(test::TestContext& ctx)
+{
+    namespace ac = engine::addons::animation;
+    const auto c = ac::CompileAnimationController(MakeBlendSpaceAsset(), FakeBlendClips());
+    CHECK(ctx, c.problems.empty());
+    CHECK(ctx, c.states[0].kind == ac::AnimationStateKind::BlendSpace1D && c.states[0].sampleCount == 3u &&
+                   c.states[0].blendParameter == 0 && c.states[0].looping && Near(c.states[0].duration, 2.f));
+    const auto check = [&](float value, int32_t a, int32_t b, float weightB) {
+        const auto w = ac::EvaluateBlendSpace1D(c, 0, value);
+        CHECK(ctx, w.a == a && w.b == b && Near(w.weightB, weightB, 1e-5f));
+    };
+    check(-3.f, 0, 0, 0.f);    // clamped below: Idle alone
+    check(0.f, 0, 0, 0.f);
+    check(0.75f, 0, 1, 0.5f);  // half way Idle -> Walk
+    check(1.5f, 1, 2, 0.f);    // on Walk exactly
+    check(4.25f, 1, 2, 0.5f);
+    check(9.f, 2, 2, 0.f);     // clamped above: Run alone
+    CHECK(ctx, ac::EvaluateBlendSpace1D(c, 0, 1.2f).Dominant() == 1 && ac::EvaluateBlendSpace1D(c, 0, 0.5f).Dominant() == 0);
+
+    // Phase sync: the cycle lasts the weighted durations (2 s and 1 s at 0.5 -> 1.5 s),
+    // every clip samples at the same normalized time.
+    ac::AnimationControllerInstance in;
+    ac::ResetAnimationController(c, in);
+    in.parameters[0] = 0.75f;
+    CHECK(ctx, Near(ac::BlendSpaceCycleDuration(c, ac::BlendSpaceWeightsOf(c, 0, in)), 1.5f));
+    CHECK(ctx, !ac::StepAnimationController(c, in, 0.75f));
+    CHECK(ctx, Near(ac::NormalizedStateTime(c, 0, in.currentTime), 0.5f));
+    CHECK(ctx, Near(ac::BlendSampleTime(c, 0, 0, in.currentTime), 1.f) && Near(ac::BlendSampleTime(c, 0, 1, in.currentTime), 0.5f));
+    // Looping: wrapped per clip, unwrapped on request.
+    in.currentTime = 1.25f;
+    CHECK(ctx, Near(ac::BlendSampleTime(c, 0, 2, in.currentTime), 0.125f) &&
+                   Near(ac::BlendSampleTime(c, 0, 2, in.currentTime, true), 0.625f));
+
+    // Exit time counts in cycles: Jump only once the phase reaches 1.
+    ac::ResetAnimationController(c, in);
+    in.parameters[0] = 7.f;    // Run: 0.5 s cycle
+    in.parameters[1] = 1.f;
+    CHECK(ctx, !ac::StepAnimationController(c, in, 0.3f) && in.current == 0);
+    CHECK(ctx, ac::StepAnimationController(c, in, 0.3f) && in.current == 1);
+
+    // Problems: no parameter, wrong type, missing clip.
+    auto asset = MakeBlendSpaceAsset();
+    asset.states[0].blendParameterId = "p2";
+    asset.states[0].samples.push_back({"nope", 3.f});
+    const auto bad = ac::CompileAnimationController(asset, FakeBlendClips());
+    CHECK(ctx, bad.problems.size() == 2u && bad.states[0].blendParameter == -1);
+    ac::ResetAnimationController(bad, in);
+    CHECK(ctx, ac::BlendSpaceWeightsOf(bad, 0, in).a == 0);   // without parameter the first clip plays
+}
+
+static void TestBlendSpaceInAnimationSystem(test::TestContext& ctx)
+{
+    namespace fs = std::filesystem;
+    namespace ac = engine::addons::animation;
+    const fs::path root = fs::temp_directory_path() / "krom_blend_space_system";
+    fs::remove_all(root);
+    fs::create_directories(root);
+
+    assets::AssetRegistry assets;
+    // Node clips holding the object at x; one event in the middle of each.
+    const auto addClip = [&](const char* path, float x, float duration, const char* event) {
+        auto clip = std::make_unique<AnimationClip>();
+        clip->duration = duration;
+        clip->looping = true;
+        clip->events = {{duration * 0.5f, event, 0.f, {}}};
+        AnimationChannel channel;
+        channel.targetName = "Box";
+        channel.targetIndex = 0;
+        channel.property = AnimationTargetProperty::Translation;
+        SetKey(channel, 0.f, math::Vec3{x, 0.f, 0.f}, {});
+        SetKey(channel, duration, math::Vec3{x, 0.f, 0.f}, {});
+        clip->channels.push_back(channel);
+        (void)assets.GetOrAddAnimation(path, std::move(clip));
+    };
+    addClip("Clips/idle.anim#Idle", 0.f, 1.f, "IdleStep");
+    addClip("Clips/run.anim#Run", 10.f, 2.f, "RunStep");
+    const SkeletonHandle skeletonHandle =
+        assets.GetOrAddSkeleton("Models/walker.glb#skeleton/0", std::make_unique<SkeletonAsset>(MakeOneBoneSkeleton()));
+    (void)assets.GetOrAddAnimation("Models/walker.glb#clip/fwd", std::make_unique<AnimationClip>(MakeRootMotionClip({0.f, 0.f, 1.f})));
+    (void)assets.GetOrAddAnimation("Models/walker.glb#clip/side", std::make_unique<AnimationClip>(MakeRootMotionClip({1.f, 0.f, 0.f})));
+
+    const auto writeController = [&](const char* file, const char* a, const char* b, float atB) {
+        ac::AnimationControllerAsset asset;
+        asset.parameters = {{"p1", "speed", ac::AnimationParameterType::Float, 0.f}};
+        ac::AnimationStateDesc move;
+        move.id = "s1";
+        move.name = "Move";
+        move.kind = ac::AnimationStateKind::BlendSpace1D;
+        move.blendParameterId = "p1";
+        move.samples = {{a, 0.f}, {b, atB}};
+        asset.states = {move};
+        asset.entryState = "s1";
+        std::ofstream(root / file) << ac::SerializeAnimationController(asset);
+    };
+    writeController("Box.animctrl", "Clips/idle.anim#Idle", "Clips/run.anim#Run", 10.f);
+    writeController("Walker.animctrl", "Models/walker.glb#clip/fwd", "Models/walker.glb#clip/side", 1.f);
+
+    ecs::ComponentMetaRegistry componentRegistry;
+    RegisterCoreComponents(componentRegistry);
+    RegisterAnimationComponents(componentRegistry);
+    ecs::World world(componentRegistry);
+    const EntityID box = world.CreateEntity();
+    world.Add<TransformComponent>(box);
+    AnimationPlayerComponent player;
+    player.controllerAssetPath = "Box.animctrl";
+    player.Play();
+    world.Add<AnimationPlayerComponent>(box, player);
+    ac::AnimationSystem system(assets);
+    system.SetAssetSources(root, nullptr);
+    const auto names = [&] {
+        std::string joined;
+        for (const auto& fired : system.FiredEvents())
+            joined += fired.event->name + " ";
+        return joined;
+    };
+
+    // Pose: the mix of both clips by weight.
+    system.Update(world, 0.f);
+    auto* live = world.Get<AnimationPlayerComponent>(box);
+    CHECK(ctx, live->SetParameter(0, 2.5f));
+    system.Update(world, 0.f);
+    CHECK(ctx, Near(world.Get<TransformComponent>(box)->localPosition.x, 2.5f, 1e-4f));
+    // Events from the clip with the highest weight only: Idle (0.75) at phase 0.5.
+    system.Update(world, 0.75f);   // cycle 1.25 s -> phase 0.6
+    CHECK(ctx, names() == "IdleStep ");
+    // Run takes over (weight 0.75): its step in the next cycle, Idle stays silent.
+    live->SetParameter(0, 7.5f);
+    system.Update(world, 1.6f);    // cycle 1.75 s -> phase 0.6 -> 1.514
+    CHECK(ctx, names() == "RunStep ");
+    live->SetParameter(0, 20.f);   // clamped: Run alone
+    system.Update(world, 0.f);
+    CHECK(ctx, Near(world.Get<TransformComponent>(box)->localPosition.x, 10.f, 1e-4f));
+
+    // Root motion: the deltas of both clips mixed by weight, removed from the pose.
+    const EntityID walker = world.CreateEntity();
+    world.Add<TransformComponent>(walker);
+    SkinComponent skin;
+    skin.skeleton = skeletonHandle;
+    world.Add<SkinComponent>(walker, skin);
+    AnimationPlayerComponent animator;
+    animator.controllerAssetPath = "Walker.animctrl";
+    animator.applyRootMotion = true;
+    animator.Play();
+    world.Add<AnimationPlayerComponent>(walker, animator);
+    system.Update(world, 0.f);
+    auto* walking = world.Get<AnimationPlayerComponent>(walker);
+    CHECK(ctx, walking->SetParameter(0, 0.5f));
+    system.Update(world, 0.1f);    // both 1 s clips: phase 0.1, 0.2 m each
+    CHECK(ctx, walking->hasRootMotion && NearVec3(walking->rootMotionPosition, {0.1f, 0.f, 0.1f}, 1e-4f));
+    CHECK(ctx, NearVec3(world.Get<SkinComponent>(walker)->bonePalette[0].TransformPoint({0.f, 0.f, 0.f}), {0.f, 0.f, 0.f}, 1e-4f));
+    walking->SetParameter(0, 1.f);
+    system.Update(world, 0.25f);
+    CHECK(ctx, NearVec3(walking->rootMotionPosition, {0.5f, 0.f, 0.f}, 1e-4f));
+    fs::remove_all(root);
+}
+
 int RunAnimationTests()
 {
     test::TestSuite suite("Animation");
@@ -1399,6 +1640,9 @@ int RunAnimationTests()
     suite.Add("Root motion across the loop", TestRootMotionAcrossLoop);
     suite.Add("Root motion axes, space, yaw, blend", TestRootMotionAxesAndSpace);
     suite.Add("AnimationSystem root motion", TestAnimationSystemRootMotion);
+    suite.Add("Blend space file round trip", TestBlendSpaceFileRoundTrip);
+    suite.Add("Blend space weights and phase sync", TestBlendSpaceWeightsAndPhase);
+    suite.Add("Blend space pose, events, root motion", TestBlendSpaceInAnimationSystem);
 
     suite.Add("Linear interpolation",           TestLinearInterpolation);
     suite.Add("Looping and clamping",           TestLoopingAndClamping);

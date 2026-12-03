@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <random>
 
 namespace engine::addons::animation {
@@ -202,11 +203,22 @@ std::string AnimationControllerAsset::NewId(char prefix) const
     }
 }
 
+void SortBlendSamples(AnimationStateDesc& state)
+{
+    std::stable_sort(state.samples.begin(), state.samples.end(),
+                     [](const AnimationBlendSampleDesc& a, const AnimationBlendSampleDesc& b) { return a.position < b.position; });
+}
+
 std::string SerializeAnimationController(const AnimationControllerAsset& asset)
 {
+    // Version 2 only when needed: older builds then refuse the file instead of
+    // reading a blend space as an empty clip state (and losing it on save).
+    const bool hasBlendSpace = std::any_of(asset.states.begin(), asset.states.end(), [](const AnimationStateDesc& s) {
+        return s.kind == AnimationStateKind::BlendSpace1D;
+    });
     serialization::JsonWriter w;
     w.BeginObject();
-    w.WriteInt("kromanimctrl", 1);
+    w.WriteInt("kromanimctrl", hasBlendSpace ? 2 : 1);
     w.WriteString("entry", asset.entryState);
     w.BeginArray("parameters");
     for (const auto& p : asset.parameters)
@@ -230,10 +242,31 @@ std::string SerializeAnimationController(const AnimationControllerAsset& asset)
         w.BeginObject();
         w.WriteString("id", s.id);
         w.WriteString("name", s.name);
-        w.WriteString("kind", "clip");
-        w.WriteString("clip", s.clipAssetPath);
-        w.WriteFloat("speed", s.speed);
-        WritePos(w, "pos", s.posX, s.posY);
+        if (s.kind == AnimationStateKind::BlendSpace1D)
+        {
+            w.WriteString("kind", "blend1d");
+            w.WriteString("param", s.blendParameterId);
+            w.WriteFloat("speed", s.speed);
+            WritePos(w, "pos", s.posX, s.posY);
+            AnimationStateDesc sorted = s;
+            SortBlendSamples(sorted);
+            w.BeginArray("samples");
+            for (const auto& sample : sorted.samples)
+            {
+                w.BeginObject();
+                w.WriteString("clip", sample.clipAssetPath);
+                w.WriteFloat("at", sample.position);
+                w.EndObject();
+            }
+            w.EndArray();
+        }
+        else
+        {
+            w.WriteString("kind", "clip");
+            w.WriteString("clip", s.clipAssetPath);
+            w.WriteFloat("speed", s.speed);
+            WritePos(w, "pos", s.posX, s.posY);
+        }
         w.EndObject();
     }
     w.EndArray();
@@ -288,7 +321,7 @@ bool ParseAnimationController(const std::string& json, AnimationControllerAsset&
     const auto* version = root.Get("kromanimctrl");
     if (!version || !version->IsNumber())
         return fail("missing \"kromanimctrl\"");
-    if (version->AsInt() != 1)
+    if (version->AsInt() != 1 && version->AsInt() != 2)
         return fail("unsupported version " + std::to_string(version->AsInt()));
 
     AnimationControllerAsset asset;
@@ -316,7 +349,25 @@ bool ParseAnimationController(const std::string& json, AnimationControllerAsset&
             if (s.id.empty() || s.id == kAnyStateId || asset.FindState(s.id))
                 continue;
             s.name = StringField(item, "name");
-            s.clipAssetPath = StringField(item, "clip");
+            const std::string kind = StringField(item, "kind");
+            if (kind == "blend1d")
+            {
+                s.kind = AnimationStateKind::BlendSpace1D;
+                s.blendParameterId = StringField(item, "param");
+                if (const auto* samples = item.Get("samples"); samples && samples->IsArray())
+                    for (const auto& entry : samples->arrayVal)
+                        if (entry.IsObject())
+                            s.samples.push_back({StringField(entry, "clip"), FloatField(entry, "at", 0.f)});
+                SortBlendSamples(s);
+            }
+            else
+            {
+                // Unknown kinds (a newer file) are read as clip states.
+                if (!kind.empty() && kind != "clip")
+                    Debug::LogWarning("AnimationController: state '%s' has unknown kind '%s'; read as a clip state",
+                                      s.name.c_str(), kind.c_str());
+                s.clipAssetPath = StringField(item, "clip");
+            }
             s.speed = FloatField(item, "speed", 1.f);
             ReadPos(item.Get("pos"), s.posX, s.posY);
             asset.states.push_back(std::move(s));
@@ -399,8 +450,57 @@ CompiledAnimationController CompileAnimationController(const AnimationController
         stateIndex[s.id] = static_cast<int32_t>(c.states.size());
         CompiledAnimationController::State state;
         state.name = s.name;
-        state.clipAssetPath = s.clipAssetPath;
+        state.kind = s.kind;
         state.speed = s.speed;
+        if (s.kind == AnimationStateKind::BlendSpace1D)
+        {
+            AnimationStateDesc sorted = s;
+            SortBlendSamples(sorted);
+            state.firstSample = static_cast<uint32_t>(c.blendSamples.size());
+            bool allLoop = true;
+            for (const auto& sample : sorted.samples)
+            {
+                CompiledAnimationController::BlendSample compiled;
+                compiled.clipAssetPath = sample.clipAssetPath;
+                compiled.position = sample.position;
+                if (resolveClip && !sample.clipAssetPath.empty())
+                {
+                    const AnimationClipInfo info = resolveClip(sample.clipAssetPath);
+                    compiled.clip = info.handle;
+                    compiled.duration = info.duration;
+                    compiled.looping = info.looping;
+                    compiled.found = info.found;
+                }
+                if (!compiled.found)
+                    c.problems.push_back("blend space '" + s.name + "': clip '" + sample.clipAssetPath + "' is missing");
+                else
+                {
+                    state.duration = std::max(state.duration, compiled.duration);
+                    allLoop = allLoop && compiled.looping;
+                    state.clipFound = true;
+                }
+                c.blendSamples.push_back(std::move(compiled));
+            }
+            state.sampleCount = static_cast<uint32_t>(c.blendSamples.size()) - state.firstSample;
+            state.looping = state.clipFound && allLoop;
+            if (state.sampleCount == 0u)
+                c.problems.push_back("blend space '" + s.name + "' has no clips");
+            if (s.blendParameterId.empty())
+            {
+                if (state.sampleCount > 1u)
+                    c.problems.push_back("blend space '" + s.name + "' has no parameter");
+            }
+            else if (const auto parameter = parameterIndex.find(s.blendParameterId); parameter == parameterIndex.end())
+                c.problems.push_back("blend space '" + s.name + "' uses a deleted parameter");
+            else if (const auto type = c.parameters[static_cast<size_t>(parameter->second)].type;
+                     type != AnimationParameterType::Float && type != AnimationParameterType::Int)
+                c.problems.push_back("blend space '" + s.name + "' needs a float or int parameter");
+            else
+                state.blendParameter = parameter->second;
+            c.states.push_back(std::move(state));
+            continue;
+        }
+        state.clipAssetPath = s.clipAssetPath;
         if (resolveClip && !s.clipAssetPath.empty())
         {
             const AnimationClipInfo info = resolveClip(s.clipAssetPath);
@@ -492,7 +592,7 @@ CompiledAnimationController CompileAnimationController(const AnimationController
             c.problems.push_back("entry state is missing; the first state is used");
     }
     for (size_t s = 0; s < c.states.size(); ++s)
-        if (!c.states[s].clipAssetPath.empty() && !hasExit[s] && c.anyTransitions.empty() &&
+        if ((!c.states[s].clipAssetPath.empty() || c.states[s].sampleCount > 0u) && !hasExit[s] && c.anyTransitions.empty() &&
             !c.states[s].looping && c.states.size() > 1u)
             c.problems.push_back("state '" + c.states[s].name + "' has no way out");
     return c;
@@ -530,8 +630,10 @@ float NormalizedStateTime(const CompiledAnimationController& controller, int32_t
 {
     if (state < 0 || static_cast<size_t>(state) >= controller.states.size())
         return 0.f;
-    const float duration = controller.states[static_cast<size_t>(state)].duration;
-    return duration > 0.f ? time / duration : 1.f;
+    const auto& s = controller.states[static_cast<size_t>(state)];
+    if (s.duration <= 0.f)
+        return 1.f;
+    return s.kind == AnimationStateKind::BlendSpace1D ? time : time / s.duration;
 }
 
 float StateSampleTime(const CompiledAnimationController& controller, int32_t state, float time) noexcept
@@ -549,20 +651,104 @@ float StateSampleTime(const CompiledAnimationController& controller, int32_t sta
     return std::clamp(time, 0.f, s.duration);
 }
 
+BlendSpaceWeights EvaluateBlendSpace1D(const CompiledAnimationController& controller, int32_t state, float value) noexcept
+{
+    BlendSpaceWeights w;
+    if (state < 0 || static_cast<size_t>(state) >= controller.states.size())
+        return w;
+    const auto& s = controller.states[static_cast<size_t>(state)];
+    if (s.kind != AnimationStateKind::BlendSpace1D || s.sampleCount == 0u)
+        return w;
+    const int32_t first = static_cast<int32_t>(s.firstSample);
+    const int32_t last = first + static_cast<int32_t>(s.sampleCount) - 1;
+    const auto at = [&](int32_t i) { return controller.blendSamples[static_cast<size_t>(i)].position; };
+    if (!std::isfinite(value) || value <= at(first))
+    {
+        w.a = w.b = first;
+        return w;
+    }
+    if (value >= at(last))
+    {
+        w.a = w.b = last;
+        return w;
+    }
+    int32_t b = first + 1;
+    while (b < last && at(b) <= value)
+        ++b;
+    w.a = b - 1;
+    w.b = b;
+    const float span = at(b) - at(w.a);   // > 0: at(a) <= value < at(b)
+    w.weightB = span > 0.f ? std::clamp((value - at(w.a)) / span, 0.f, 1.f) : 1.f;
+    return w;
+}
+
+BlendSpaceWeights BlendSpaceWeightsOf(const CompiledAnimationController& controller, int32_t state,
+                                      const AnimationControllerInstance& instance) noexcept
+{
+    if (state < 0 || static_cast<size_t>(state) >= controller.states.size())
+        return {};
+    const int32_t parameter = controller.states[static_cast<size_t>(state)].blendParameter;
+    const float value = parameter >= 0 && static_cast<size_t>(parameter) < instance.parameters.size()
+                            ? instance.parameters[static_cast<size_t>(parameter)]
+                            : -std::numeric_limits<float>::infinity();
+    return EvaluateBlendSpace1D(controller, state, value);
+}
+
+float BlendSpaceCycleDuration(const CompiledAnimationController& controller, const BlendSpaceWeights& weights) noexcept
+{
+    if (weights.a < 0)
+        return 0.f;
+    const float da = controller.blendSamples[static_cast<size_t>(weights.a)].duration;
+    const float db = controller.blendSamples[static_cast<size_t>(weights.b)].duration;
+    // A sample without clip (duration 0) does not shorten the cycle.
+    if (da <= 0.f) return db;
+    if (db <= 0.f) return da;
+    return da + (db - da) * weights.weightB;
+}
+
+float BlendSampleTime(const CompiledAnimationController& controller, int32_t state, int32_t sample, float phase,
+                      bool unwrapped) noexcept
+{
+    if (state < 0 || static_cast<size_t>(state) >= controller.states.size() || sample < 0 ||
+        static_cast<size_t>(sample) >= controller.blendSamples.size())
+        return 0.f;
+    const float duration = controller.blendSamples[static_cast<size_t>(sample)].duration;
+    if (duration <= 0.f)
+        return 0.f;
+    const float time = phase * duration;
+    if (unwrapped)
+        return time;
+    if (controller.states[static_cast<size_t>(state)].looping)
+    {
+        const float wrapped = std::fmod(time, duration);
+        return wrapped < 0.f ? wrapped + duration : wrapped;
+    }
+    return std::clamp(time, 0.f, duration);
+}
+
+float StateTimeStep(const CompiledAnimationController& controller, const AnimationControllerInstance& instance,
+                    int32_t state, float dt) noexcept
+{
+    if (state < 0 || static_cast<size_t>(state) >= controller.states.size())
+        return 0.f;
+    const auto& s = controller.states[static_cast<size_t>(state)];
+    if (s.kind != AnimationStateKind::BlendSpace1D || s.duration <= 0.f)
+        return dt * s.speed;
+    const float cycle = BlendSpaceCycleDuration(controller, BlendSpaceWeightsOf(controller, state, instance));
+    return cycle > 0.f ? dt * s.speed / cycle : 0.f;
+}
+
 bool StepAnimationController(const CompiledAnimationController& controller, AnimationControllerInstance& instance, float dt)
 {
     instance.lastTransition = -1;
     if (instance.current < 0 || static_cast<size_t>(instance.current) >= controller.states.size())
         return false;
 
-    const auto speedOf = [&](int32_t state) {
-        return controller.states[static_cast<size_t>(state)].speed;
-    };
-    instance.currentTime += dt * speedOf(instance.current);
+    instance.currentTime += StateTimeStep(controller, instance, instance.current, dt);
     if (instance.Blending())
     {
         if (instance.previous >= 0)
-            instance.previousTime += dt * speedOf(instance.previous);
+            instance.previousTime += StateTimeStep(controller, instance, instance.previous, dt);
         instance.blendElapsed += dt;
         if (instance.blendElapsed >= instance.blendDuration)
         {
