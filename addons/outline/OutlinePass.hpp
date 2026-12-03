@@ -14,12 +14,14 @@ namespace engine::renderer::addons::outline {
 struct OutlineGpuResources
 {
     ShaderHandle   vsMask;
+    ShaderHandle   vsMaskSkinned;  // same mask, positions skinned with the bone palette
     ShaderHandle   psMask;
     ShaderHandle   vsFullscreen;
     ShaderHandle   psDilate;
     PipelineHandle pipelineDilate;
-    // Per-vertex-stride mask pipeline cache (POSITION always at offset 0, but stride varies)
-    std::unordered_map<uint32_t, PipelineHandle> maskPipelines;
+    // Mask pipeline cache keyed by vertex stride, bit 32 = skinned
+    // (POSITION always at offset 0, but stride varies)
+    std::unordered_map<uint64_t, PipelineHandle> maskPipelines;
     // Small CPU-writable CB for per-object data — used on backends that don't have a
     // persistent perObjectArena (e.g. Vulkan which uses Push Constants instead).
     BufferHandle   perObjectCB;

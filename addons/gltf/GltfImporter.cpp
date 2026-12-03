@@ -204,6 +204,19 @@ void DecomposeTRS(const math::Mat4& m,
     outRotation = QuatFromRotationMatrix(r).Normalized();
 }
 
+// Local transform of a node (matrix or TRS form).
+void NodeLocalTRS(const cgltf_node& node, math::Vec3& translation, math::Quat& rotation, math::Vec3& scale) noexcept
+{
+    if (node.has_matrix)
+    {
+        DecomposeTRS(Mat4FromColumnMajor(node.matrix), translation, rotation, scale);
+        return;
+    }
+    translation = { node.translation[0], node.translation[1], node.translation[2] };
+    rotation = math::Quat{ node.rotation[0], node.rotation[1], node.rotation[2], node.rotation[3] }.Normalized();
+    scale = { node.scale[0], node.scale[1], node.scale[2] };
+}
+
 assets::ImportedSceneNode ImportNode(const cgltf_data& data,
                                      const cgltf_node& node,
                                      bool hasSkeleton) noexcept
@@ -218,18 +231,7 @@ assets::ImportedSceneNode ImportNode(const cgltf_data& data,
     if (node.skin && hasSkeleton)
         imported.skinIndex = 0;
 
-    if (node.has_matrix)
-    {
-        const math::Mat4 local = Mat4FromColumnMajor(node.matrix);
-        DecomposeTRS(local, imported.translation, imported.rotation, imported.scale);
-        return imported;
-    }
-
-    imported.translation = { node.translation[0], node.translation[1], node.translation[2] };
-    imported.rotation = math::Quat{
-        node.rotation[0], node.rotation[1], node.rotation[2], node.rotation[3]
-    }.Normalized();
-    imported.scale = { node.scale[0], node.scale[1], node.scale[2] };
+    NodeLocalTRS(node, imported.translation, imported.rotation, imported.scale);
     return imported;
 }
 
@@ -368,6 +370,7 @@ assets::SkeletonAsset ImportSkeleton(
         bone.inverseBindMatrix = skin.inverse_bind_matrices
             ? ReadMat4(skin.inverse_bind_matrices, sourceIndex)
             : math::Mat4::Identity();
+        NodeLocalTRS(*joint, bone.restPosition, bone.restRotation, bone.restScale);
 
         outJointMap[joint] = static_cast<int32_t>(skel.bones.size());
         skel.bones.push_back(std::move(bone));

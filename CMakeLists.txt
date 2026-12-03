@@ -653,6 +653,7 @@ function(krom_add_editor target platform_target backend_addon backend_define)
     add_executable(${target}
         app/KromEditorApp.cpp
         app/KromEditorAppMcp.cpp
+        app/KromEditorAppMcpAnimation.cpp
         app/KromEditorAppAssistant.cpp
         app/editor/AssistantProcess.cpp
         ${_editor_main}

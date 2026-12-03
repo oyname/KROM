@@ -191,8 +191,14 @@ std::string AnimationControllerAsset::NewId(char prefix) const
 {
     static std::mt19937 generator{std::random_device{}()};
     const auto taken = [&](const std::string& id) {
-        return id == kAnyStateId || FindState(id) || FindParameter(id) ||
-               std::any_of(transitions.begin(), transitions.end(), [&](const auto& t) { return t.id == id; });
+        const auto inGraph = [&](const auto& states, const auto& transitionList) {
+            return std::any_of(states.begin(), states.end(), [&](const auto& st) { return st.id == id; }) ||
+                   std::any_of(transitionList.begin(), transitionList.end(), [&](const auto& t) { return t.id == id; });
+        };
+        return id == kAnyStateId || FindParameter(id) || inGraph(states, transitions) ||
+               std::any_of(layers.begin(), layers.end(), [&](const AnimationLayerDesc& layer) {
+                   return layer.id == id || inGraph(layer.graph.states, layer.graph.transitions);
+               });
     };
     for (;;)
     {
@@ -209,35 +215,11 @@ void SortBlendSamples(AnimationStateDesc& state)
                      [](const AnimationBlendSampleDesc& a, const AnimationBlendSampleDesc& b) { return a.position < b.position; });
 }
 
-std::string SerializeAnimationController(const AnimationControllerAsset& asset)
+static void WriteStatesAndTransitions(serialization::JsonWriter& w, const std::vector<AnimationStateDesc>& states,
+                               const std::vector<AnimationTransitionDesc>& transitions)
 {
-    // Version 2 only when needed: older builds then refuse the file instead of
-    // reading a blend space as an empty clip state (and losing it on save).
-    const bool hasBlendSpace = std::any_of(asset.states.begin(), asset.states.end(), [](const AnimationStateDesc& s) {
-        return s.kind == AnimationStateKind::BlendSpace1D;
-    });
-    serialization::JsonWriter w;
-    w.BeginObject();
-    w.WriteInt("kromanimctrl", hasBlendSpace ? 2 : 1);
-    w.WriteString("entry", asset.entryState);
-    w.BeginArray("parameters");
-    for (const auto& p : asset.parameters)
-    {
-        w.BeginObject();
-        w.WriteString("id", p.id);
-        w.WriteString("name", p.name);
-        w.WriteString("type", TypeName(p.type));
-        if (p.type == AnimationParameterType::Bool)
-            w.WriteBool("default", p.defaultValue != 0.f);
-        else if (p.type == AnimationParameterType::Int)
-            w.WriteInt("default", static_cast<int32_t>(std::lround(p.defaultValue)));
-        else if (p.type == AnimationParameterType::Float)
-            w.WriteFloat("default", p.defaultValue);
-        w.EndObject();
-    }
-    w.EndArray();
     w.BeginArray("states");
-    for (const auto& s : asset.states)
+    for (const auto& s : states)
     {
         w.BeginObject();
         w.WriteString("id", s.id);
@@ -248,10 +230,9 @@ std::string SerializeAnimationController(const AnimationControllerAsset& asset)
             w.WriteString("param", s.blendParameterId);
             w.WriteFloat("speed", s.speed);
             WritePos(w, "pos", s.posX, s.posY);
-            AnimationStateDesc sorted = s;
-            SortBlendSamples(sorted);
+            // Written in the user's row order; the runtime sorts when compiling.
             w.BeginArray("samples");
-            for (const auto& sample : sorted.samples)
+            for (const auto& sample : s.samples)
             {
                 w.BeginObject();
                 w.WriteString("clip", sample.clipAssetPath);
@@ -271,7 +252,7 @@ std::string SerializeAnimationController(const AnimationControllerAsset& asset)
     }
     w.EndArray();
     w.BeginArray("transitions");
-    for (const auto& t : asset.transitions)
+    for (const auto& t : transitions)
     {
         w.BeginObject();
         w.WriteString("id", t.id);
@@ -299,54 +280,83 @@ std::string SerializeAnimationController(const AnimationControllerAsset& asset)
         w.EndObject();
     }
     w.EndArray();
+}
+
+template <class Graph>
+static void WriteGraphEditor(serialization::JsonWriter& w, const Graph& graph)
+{
     w.BeginObject("editor");
-    WritePos(w, "entryPos", asset.entryPosX, asset.entryPosY);
-    WritePos(w, "anyPos", asset.anyPosX, asset.anyPosY);
+    WritePos(w, "entryPos", graph.entryPosX, graph.entryPosY);
+    WritePos(w, "anyPos", graph.anyPosX, graph.anyPosY);
     w.EndObject();
+}
+
+std::string SerializeAnimationController(const AnimationControllerAsset& asset)
+{
+    // Version 2 only when needed: older builds then refuse the file instead of
+    // reading a blend space as an empty clip state (and losing it on save).
+    const auto anyBlendSpace = [](const std::vector<AnimationStateDesc>& states) {
+        return std::any_of(states.begin(), states.end(), [](const AnimationStateDesc& s) {
+            return s.kind == AnimationStateKind::BlendSpace1D;
+        });
+    };
+    const bool hasBlendSpace = anyBlendSpace(asset.states);
+    serialization::JsonWriter w;
+    w.BeginObject();
+    // Version 3 only with layers, for the same reason.
+    w.WriteInt("kromanimctrl", !asset.layers.empty() ? 3 : hasBlendSpace ? 2 : 1);
+    w.WriteString("entry", asset.entryState);
+    w.BeginArray("parameters");
+    for (const auto& p : asset.parameters)
+    {
+        w.BeginObject();
+        w.WriteString("id", p.id);
+        w.WriteString("name", p.name);
+        w.WriteString("type", TypeName(p.type));
+        if (p.type == AnimationParameterType::Bool)
+            w.WriteBool("default", p.defaultValue != 0.f);
+        else if (p.type == AnimationParameterType::Int)
+            w.WriteInt("default", static_cast<int32_t>(std::lround(p.defaultValue)));
+        else if (p.type == AnimationParameterType::Float)
+            w.WriteFloat("default", p.defaultValue);
+        w.EndObject();
+    }
+    w.EndArray();
+    WriteStatesAndTransitions(w, asset.states, asset.transitions);
+    WriteGraphEditor(w, asset);
+    if (!asset.layers.empty())
+    {
+        w.BeginArray("layers");
+        for (const auto& layer : asset.layers)
+        {
+            w.BeginObject();
+            w.WriteString("id", layer.id);
+            w.WriteString("name", layer.name);
+            w.WriteFloat("weight", layer.weight);
+            w.BeginArray("mask");
+            for (const auto& bone : layer.maskBones)
+                w.WriteString("", bone);
+            w.EndArray();
+            w.WriteString("entry", layer.graph.entryState);
+            WriteStatesAndTransitions(w, layer.graph.states, layer.graph.transitions);
+            WriteGraphEditor(w, layer.graph);
+            w.EndObject();
+        }
+        w.EndArray();
+    }
     w.EndObject();
     return w.GetString();
 }
 
-bool ParseAnimationController(const std::string& json, AnimationControllerAsset& out, std::string* error)
+static void ReadStatesAndTransitions(const serialization::JsonValue& root, std::vector<AnimationStateDesc>& states,
+                                     std::vector<AnimationTransitionDesc>& transitions)
 {
-    std::string parseError;
-    const serialization::JsonValue root = serialization::JsonParser::Parse(json, parseError);
-    const auto fail = [&](const std::string& message) {
-        if (error)
-            *error = message;
-        return false;
-    };
-    if (!parseError.empty() || !root.IsObject())
-        return fail(parseError.empty() ? "not a JSON object" : parseError);
-    const auto* version = root.Get("kromanimctrl");
-    if (!version || !version->IsNumber())
-        return fail("missing \"kromanimctrl\"");
-    if (version->AsInt() != 1 && version->AsInt() != 2)
-        return fail("unsupported version " + std::to_string(version->AsInt()));
-
-    AnimationControllerAsset asset;
-    asset.entryState = StringField(root, "entry");
-    if (const auto* parameters = root.Get("parameters"); parameters && parameters->IsArray())
-        for (const auto& item : parameters->arrayVal)
-        {
-            AnimationParameterDesc p;
-            p.id = StringField(item, "id");
-            p.name = StringField(item, "name");
-            if (p.id.empty() || asset.FindParameter(p.id) || !ParseType(StringField(item, "type"), p.type))
-                continue;
-            if (const auto* value = item.Get("default"))
-                p.defaultValue = value->IsBool() ? (value->AsBool() ? 1.f : 0.f)
-                               : value->IsNumber() ? value->AsFloat() : 0.f;
-            if (p.type == AnimationParameterType::Trigger)
-                p.defaultValue = 0.f;
-            asset.parameters.push_back(std::move(p));
-        }
-    if (const auto* states = root.Get("states"); states && states->IsArray())
-        for (const auto& item : states->arrayVal)
+    if (const auto* list = root.Get("states"); list && list->IsArray())
+        for (const auto& item : list->arrayVal)
         {
             AnimationStateDesc s;
             s.id = StringField(item, "id");
-            if (s.id.empty() || s.id == kAnyStateId || asset.FindState(s.id))
+            if (s.id.empty() || s.id == kAnyStateId || std::any_of(states.begin(), states.end(), [&](const AnimationStateDesc& o) { return o.id == s.id; }))
                 continue;
             s.name = StringField(item, "name");
             const std::string kind = StringField(item, "kind");
@@ -358,7 +368,6 @@ bool ParseAnimationController(const std::string& json, AnimationControllerAsset&
                     for (const auto& entry : samples->arrayVal)
                         if (entry.IsObject())
                             s.samples.push_back({StringField(entry, "clip"), FloatField(entry, "at", 0.f)});
-                SortBlendSamples(s);
             }
             else
             {
@@ -370,10 +379,10 @@ bool ParseAnimationController(const std::string& json, AnimationControllerAsset&
             }
             s.speed = FloatField(item, "speed", 1.f);
             ReadPos(item.Get("pos"), s.posX, s.posY);
-            asset.states.push_back(std::move(s));
+            states.push_back(std::move(s));
         }
-    if (const auto* transitions = root.Get("transitions"); transitions && transitions->IsArray())
-        for (const auto& item : transitions->arrayVal)
+    if (const auto* list = root.Get("transitions"); list && list->IsArray())
+        for (const auto& item : list->arrayVal)
         {
             AnimationTransitionDesc t;
             t.id = StringField(item, "id");
@@ -402,13 +411,77 @@ bool ParseAnimationController(const std::string& json, AnimationControllerAsset&
                     condition.value = FloatField(c, "value", 0.f);
                     t.conditions.push_back(std::move(condition));
                 }
-            asset.transitions.push_back(std::move(t));
+            transitions.push_back(std::move(t));
         }
+}
+
+template <class Graph>
+static void ReadGraphEditor(const serialization::JsonValue& root, Graph& graph)
+{
     if (const auto* editor = root.Get("editor"); editor && editor->IsObject())
     {
-        ReadPos(editor->Get("entryPos"), asset.entryPosX, asset.entryPosY);
-        ReadPos(editor->Get("anyPos"), asset.anyPosX, asset.anyPosY);
+        ReadPos(editor->Get("entryPos"), graph.entryPosX, graph.entryPosY);
+        ReadPos(editor->Get("anyPos"), graph.anyPosX, graph.anyPosY);
     }
+}
+
+bool ParseAnimationController(const std::string& json, AnimationControllerAsset& out, std::string* error)
+{
+    std::string parseError;
+    const serialization::JsonValue root = serialization::JsonParser::Parse(json, parseError);
+    const auto fail = [&](const std::string& message) {
+        if (error)
+            *error = message;
+        return false;
+    };
+    if (!parseError.empty() || !root.IsObject())
+        return fail(parseError.empty() ? "not a JSON object" : parseError);
+    const auto* version = root.Get("kromanimctrl");
+    if (!version || !version->IsNumber())
+        return fail("missing \"kromanimctrl\"");
+    if (version->AsInt() < 1 || version->AsInt() > 3)
+        return fail("unsupported version " + std::to_string(version->AsInt()));
+
+    AnimationControllerAsset asset;
+    asset.entryState = StringField(root, "entry");
+    if (const auto* parameters = root.Get("parameters"); parameters && parameters->IsArray())
+        for (const auto& item : parameters->arrayVal)
+        {
+            AnimationParameterDesc p;
+            p.id = StringField(item, "id");
+            p.name = StringField(item, "name");
+            if (p.id.empty() || asset.FindParameter(p.id) || !ParseType(StringField(item, "type"), p.type))
+                continue;
+            if (const auto* value = item.Get("default"))
+                p.defaultValue = value->IsBool() ? (value->AsBool() ? 1.f : 0.f)
+                               : value->IsNumber() ? value->AsFloat() : 0.f;
+            if (p.type == AnimationParameterType::Trigger)
+                p.defaultValue = 0.f;
+            asset.parameters.push_back(std::move(p));
+        }
+    ReadStatesAndTransitions(root, asset.states, asset.transitions);
+    ReadGraphEditor(root, asset);
+    if (const auto* layers = root.Get("layers"); layers && layers->IsArray())
+        for (const auto& item : layers->arrayVal)
+        {
+            if (!item.IsObject())
+                continue;
+            AnimationLayerDesc layer;
+            layer.id = StringField(item, "id");
+            if (layer.id.empty() ||
+                std::any_of(asset.layers.begin(), asset.layers.end(), [&](const AnimationLayerDesc& o) { return o.id == layer.id; }))
+                continue;
+            layer.name = StringField(item, "name");
+            layer.weight = std::clamp(FloatField(item, "weight", 1.f), 0.f, 1.f);
+            if (const auto* mask = item.Get("mask"); mask && mask->IsArray())
+                for (const auto& bone : mask->arrayVal)
+                    if (bone.IsString() && !bone.AsString().empty())
+                        layer.maskBones.push_back(bone.AsString());
+            layer.graph.entryState = StringField(item, "entry");
+            ReadStatesAndTransitions(item, layer.graph.states, layer.graph.transitions);
+            ReadGraphEditor(item, layer.graph);
+            asset.layers.push_back(std::move(layer));
+        }
     out = std::move(asset);
     return true;
 }
@@ -517,6 +590,7 @@ CompiledAnimationController CompileAnimationController(const AnimationController
         }
         if (!s.clipAssetPath.empty() && !state.clipFound)
             c.problems.push_back("state '" + s.name + "': clip '" + s.clipAssetPath + "' is missing");
+        state.empty = s.clipAssetPath.empty();
         c.states.push_back(std::move(state));
     }
 
@@ -601,6 +675,56 @@ CompiledAnimationController CompileAnimationController(const AnimationController
         if ((!c.states[s].clipAssetPath.empty() || c.states[s].sampleCount > 0u) && !hasExit[s] && c.anyTransitions.empty() &&
             !c.states[s].looping && c.states.size() > 1u)
             c.problems.push_back("state '" + c.states[s].name + "' has no way out");
+
+    // Layers: each its own state machine over the same parameters.
+    for (const auto& layer : asset.layers)
+    {
+        AnimationControllerAsset sub;
+        sub.parameters = asset.parameters;
+        sub.entryState = layer.graph.entryState;
+        sub.states = layer.graph.states;
+        sub.transitions = layer.graph.transitions;
+        auto machine = std::make_shared<CompiledAnimationController>(CompileAnimationController(sub, resolveClip));
+        const std::string name = layer.name.empty() ? layer.id : layer.name;
+        for (const std::string& problem : machine->problems)
+            c.problems.push_back("layer '" + name + "': " + problem);
+        machine->problems.clear();
+        CompiledAnimationController::Layer compiled;
+        compiled.name = name;
+        compiled.weight = std::clamp(layer.weight, 0.f, 1.f);
+        compiled.maskBones = layer.maskBones;
+        compiled.machine = std::move(machine);
+        c.layers.push_back(std::move(compiled));
+    }
+
+    // A trigger used by several layers is taken by the first that reacts (the base
+    // first, then the layers from the bottom up): the others never see it.
+    if (!asset.layers.empty())
+        for (const auto& p : asset.parameters)
+        {
+            if (p.type != AnimationParameterType::Trigger)
+                continue;
+            const auto uses = [&](const std::vector<AnimationTransitionDesc>& transitions) {
+                return std::any_of(transitions.begin(), transitions.end(), [&](const AnimationTransitionDesc& t) {
+                    return std::any_of(t.conditions.begin(), t.conditions.end(), [&](const AnimationConditionDesc& cd) {
+                        return cd.parameterId == p.id && cd.op == AnimationConditionOp::Triggered;
+                    });
+                });
+            };
+            std::vector<std::string> users;
+            if (uses(asset.transitions))
+                users.push_back("the base layer");
+            for (const auto& layer : asset.layers)
+                if (uses(layer.graph.transitions))
+                    users.push_back("layer '" + (layer.name.empty() ? layer.id : layer.name) + "'");
+            if (users.size() < 2u)
+                continue;
+            std::string list;
+            for (size_t i = 0; i < users.size(); ++i)
+                list += (i == 0 ? "" : i + 1 == users.size() ? " and " : ", ") + users[i];
+            c.problems.push_back("trigger '" + p.name + "' is used by " + list + ": only " + users.front() +
+                                 " reacts to it, it uses the trigger up");
+        }
     return c;
 }
 

@@ -185,6 +185,66 @@ static void TestEmptyChannelReturnsRestPose(test::TestContext& ctx)
 }
 
 // =============================================================================
+// Rest pose of an imported rig whose root transform sits in the inverse bind
+// matrices (Blender/Mixamo: armature scaled 0.01 and rotated): without a clip the
+// palette must cancel it exactly like a clip holding the rest pose, and bones a
+// clip does not animate keep their rest pose.
+// =============================================================================
+
+static void TestRestPoseOfScaledRig(test::TestContext& ctx)
+{
+    using engine::assets::SkeletonAsset;
+    using engine::math::Mat4;
+    using engine::math::Quat;
+    using engine::math::Vec3;
+    // Armature node (not a joint): scale 0.01, 90 degrees about X.
+    const Mat4 armature = Mat4::TRS(Vec3::Zero(), Quat::FromAxisAngleDeg({1.f, 0.f, 0.f}, 90.f), {0.01f, 0.01f, 0.01f});
+    SkeletonAsset skeleton;
+    skeleton.bones.resize(2);
+    skeleton.bones[0].name = "Hips";
+    skeleton.bones[0].restPosition = {0.f, 0.f, 99.f};   // centimetres
+    skeleton.bones[0].restRotation = Quat::FromAxisAngleDeg({1.f, 0.f, 0.f}, -90.f);
+    skeleton.bones[1].name = "Spine";
+    skeleton.bones[1].parentIndex = 0;
+    skeleton.bones[1].restPosition = {0.f, 10.f, 0.f};
+    // Inverse bind = inverse of the joint's world matrix including the armature.
+    const Mat4 hipsLocal = Mat4::TRS(skeleton.bones[0].restPosition, skeleton.bones[0].restRotation, Vec3::One());
+    const Mat4 spineLocal = Mat4::TRS(skeleton.bones[1].restPosition, Quat::Identity(), Vec3::One());
+    skeleton.bones[0].inverseBindMatrix = (armature * hipsLocal).Inverse();
+    skeleton.bones[1].inverseBindMatrix = (armature * hipsLocal * spineLocal).Inverse();
+
+    const auto rest = SkeletonPoseEvaluator::RestPose(skeleton);
+    CHECK(ctx, rest.size() == 2u && Near(rest[0].position.z, 99.f) && Near(rest[1].position.y, 10.f));
+    const auto palette = SkeletonPoseEvaluator::Evaluate(skeleton, rest);
+    // Each matrix is the inverse armature: with the mesh's world (armature) it
+    // gives the mesh as modelled, 1:1.
+    const Mat4 expected = armature.Inverse();
+    bool cancels = palette.size() == 2u;
+    for (const Mat4& m : palette)
+        for (int c = 0; c < 4; ++c)
+            for (int r = 0; r < 4; ++r)
+                cancels = cancels && std::fabs(m.m[c][r] - expected.m[c][r]) < 1e-2f;
+    CHECK(ctx, cancels);
+    const Mat4 drawn = armature * palette[1];
+    CHECK(ctx, Near(drawn.m[0][0], 1.f, 1e-3f) && Near(drawn.m[1][1], 1.f, 1e-3f) && Near(drawn.m[2][2], 1.f, 1e-3f) &&
+                   Near(drawn.m[3][1], 0.f, 1e-3f));
+
+    // A clip that only moves the hips keeps the spine at rest.
+    AnimationClip clip;
+    clip.duration = 1.f;
+    AnimationChannel ch;
+    ch.targetIndex = 0;
+    ch.property = AnimationTargetProperty::Translation;
+    ch.interpolation = AnimationInterpolation::Linear;
+    ch.times = {0.f, 1.f};
+    ch.vec3Values = {{0.f, 0.f, 99.f}, {0.f, 0.f, 99.f}};
+    clip.channels.push_back(ch);
+    const auto sampled = AnimationSampler::SampleForSkeleton(clip, 0.5f, 2u, &rest);
+    CHECK(ctx, Near(sampled[1].position.y, 10.f));
+    CHECK(ctx, Near(sampled[0].rotation.x, rest[0].rotation.x) && Near(sampled[0].rotation.w, rest[0].rotation.w));
+}
+
+// =============================================================================
 // STEP-Interpolation
 // =============================================================================
 
@@ -598,6 +658,62 @@ static void TestAnimationSystemRootMotion(test::TestContext& ctx)
     fs::remove_all(root);
 }
 
+// One animator on a model's root poses every skinned mesh of its skeleton below
+// it (a body and its separate joints), so they cannot run apart. A mesh with an
+// animator of its own (older scenes) keeps following that one.
+static void TestRootAnimatorPosesAllSkinsOfItsSkeleton(test::TestContext& ctx)
+{
+    assets::AssetRegistry assets;
+    const SkeletonHandle skeletonHandle =
+        assets.GetOrAddSkeleton("Models/bot.glb#skeleton/0", std::make_unique<SkeletonAsset>(MakeOneBoneSkeleton()));
+    AnimationClip walk = MakeRootMotionClip({0.f, 0.f, 1.f});
+    walk.rootMotion.enabled = false;
+    const AnimationHandle walkHandle =
+        assets.GetOrAddAnimation("Models/bot.glb#animation/0", std::make_unique<AnimationClip>(walk));
+
+    ecs::ComponentMetaRegistry componentRegistry;
+    RegisterCoreComponents(componentRegistry);
+    RegisterAnimationComponents(componentRegistry);
+    ecs::World world(componentRegistry);
+    engine::addons::animation::AnimationSystem system(assets);
+
+    const EntityID model = world.CreateEntity();
+    world.Add<TransformComponent>(model);
+    auto addSkin = [&]() {
+        const EntityID mesh = world.CreateEntity();
+        world.Add<TransformComponent>(mesh);
+        world.Add<ParentComponent>(mesh, ParentComponent{model});
+        SkinComponent skin;
+        skin.skeleton = skeletonHandle;
+        world.Add<SkinComponent>(mesh, skin);
+        return mesh;
+    };
+    const EntityID body = addSkin();
+    const EntityID joints = addSkin();
+    const EntityID ownAnimator = addSkin();
+    AnimationPlayerComponent stopped;
+    stopped.SetClip(walkHandle);
+    world.Add<AnimationPlayerComponent>(ownAnimator, stopped);   // not playing
+
+    AnimationPlayerComponent player;
+    player.SetClip(walkHandle);
+    player.looping = true;
+    player.Play();
+    world.Add<AnimationPlayerComponent>(model, player);
+    system.Update(world, 0.25f);
+
+    const auto& bodyPalette = world.Get<SkinComponent>(body)->bonePalette;
+    const auto& jointPalette = world.Get<SkinComponent>(joints)->bonePalette;
+    CHECK(ctx, bodyPalette.size() == 1u && jointPalette.size() == 1u);
+    if (bodyPalette.size() == 1u && jointPalette.size() == 1u)
+    {
+        CHECK(ctx, bodyPalette[0].TransformPoint({0.f, 0.f, 0.f}).z > 0.1f);
+        CHECK(ctx, NearVec3(jointPalette[0].TransformPoint({0.f, 0.f, 0.f}),
+                            bodyPalette[0].TransformPoint({0.f, 0.f, 0.f}), 1e-6f));
+    }
+    CHECK(ctx, world.Get<SkinComponent>(ownAnimator)->bonePalette.empty());
+}
+
 // =============================================================================
 // Test-Suite
 // =============================================================================
@@ -924,7 +1040,7 @@ static void TestControllerFileRoundTrip(test::TestContext& ctx)
     const auto compiled = ac::CompileAnimationController(renamed, FakeClips());
     CHECK(ctx, compiled.FindState("Trot") == 1 && compiled.transitions[0].to == 1);
 
-    CHECK(ctx, !ac::ParseAnimationController(R"({"kromanimctrl":3})", parsed, &error));
+    CHECK(ctx, !ac::ParseAnimationController(R"({"kromanimctrl":4})", parsed, &error));
     CHECK(ctx, ac::ParseAnimationController(R"({"kromanimctrl":1,"states":[{"id":"a","clip":"x"},{"id":"a"}],)"
                                             R"("transitions":[{"id":"t","from":"any","to":"a","conditions":[{"param":"p","op":"bogus"}]}]})",
                                             parsed));
@@ -1439,11 +1555,10 @@ static void TestBlendSpaceFileRoundTrip(test::TestContext& ctx)
     ac::AnimationControllerAsset parsed;
     std::string error;
     CHECK(ctx, ac::ParseAnimationController(json, parsed, &error));
-    ac::AnimationControllerAsset sorted = asset;
-    ac::SortBlendSamples(sorted.states[0]);
-    CHECK(ctx, parsed == sorted);
-    CHECK(ctx, parsed.states[0].samples.size() == 3u && parsed.states[0].samples[0].clipAssetPath == "idle" &&
-                   parsed.states[0].samples[2].clipAssetPath == "run");
+    // The file keeps the user's row order (the editor rows must not jump); compiling sorts.
+    CHECK(ctx, parsed == asset);
+    CHECK(ctx, parsed.states[0].samples.size() == 3u && parsed.states[0].samples[0].clipAssetPath == "run" &&
+                   parsed.states[0].samples[1].clipAssetPath == "idle");
     CHECK(ctx, ac::SerializeAnimationController(parsed) == json);
 
     // Without a blend space the file stays at version 1 (older builds read it).
@@ -1621,6 +1736,194 @@ static void TestBlendSpaceInAnimationSystem(test::TestContext& ctx)
     fs::remove_all(root);
 }
 
+namespace {
+
+// Base: Walk (all bones x = 1). Layer "Upper Body" on Spine (and Arm below it):
+// Empty until the trigger "fire", then Shoot (all bones y = 2, 0.5 s) and back.
+engine::addons::animation::AnimationControllerAsset MakeLayeredAsset(float layerWeight)
+{
+    namespace ac = engine::addons::animation;
+    ac::AnimationControllerAsset a;
+    a.parameters = {{"p1", "speed", ac::AnimationParameterType::Float, 0.f},
+                    {"p2", "fire", ac::AnimationParameterType::Trigger, 0.f}};
+    a.states = {{"s1", "Walk", ac::AnimationStateKind::Clip, "Clips/walk.anim#Walk", 1.f, 0.f, 0.f}};
+    a.entryState = "s1";
+    ac::AnimationLayerDesc layer;
+    layer.id = "l1";
+    layer.name = "Upper Body";
+    layer.weight = layerWeight;
+    layer.maskBones = {"Spine"};
+    layer.graph.states = {{"s2", "Empty", ac::AnimationStateKind::Clip, "", 1.f, 0.f, 0.f},
+                          {"s3", "Shoot", ac::AnimationStateKind::Clip, "Clips/shoot.anim#Shoot", 1.f, 10.f, 0.f}};
+    layer.graph.entryState = "s2";
+    ac::AnimationTransitionDesc fire;
+    fire.id = "t1";
+    fire.from = ac::kAnyStateId;
+    fire.to = "s3";
+    fire.conditions = {{"p2", ac::AnimationConditionOp::Triggered, 0.f}};
+    fire.blendDuration = 0.f;
+    ac::AnimationTransitionDesc back;
+    back.id = "t2";
+    back.from = "s3";
+    back.to = "s2";
+    back.hasExitTime = true;
+    back.exitTime = 1.f;
+    back.blendDuration = 0.f;
+    layer.graph.transitions = {fire, back};
+    layer.graph.anyPosY = 300.f;
+    a.layers = {layer};
+    return a;
+}
+
+// Hips (0) -> Spine (1) -> Arm (2); Hips -> Leg (3).
+[[nodiscard]] SkeletonAsset MakeLayerSkeleton()
+{
+    SkeletonAsset skeleton;
+    skeleton.bones.push_back({"Hips", -1, math::Mat4::Identity()});
+    skeleton.bones.push_back({"Spine", 0, math::Mat4::Identity()});
+    skeleton.bones.push_back({"Arm", 1, math::Mat4::Identity()});
+    skeleton.bones.push_back({"Leg", 0, math::Mat4::Identity()});
+    return skeleton;
+}
+
+} // namespace
+
+static void TestLayerFileRoundTrip(test::TestContext& ctx)
+{
+    namespace ac = engine::addons::animation;
+    const ac::AnimationControllerAsset asset = MakeLayeredAsset(0.75f);
+    const std::string json = ac::SerializeAnimationController(asset);
+    CHECK(ctx, json.find("\"kromanimctrl\": 3") != std::string::npos || json.find("\"kromanimctrl\":3") != std::string::npos);
+    ac::AnimationControllerAsset parsed;
+    std::string error;
+    CHECK(ctx, ac::ParseAnimationController(json, parsed, &error));
+    CHECK(ctx, parsed == asset);
+    CHECK(ctx, ac::SerializeAnimationController(parsed) == json);
+
+    // Without layers nothing changes: an old file writes back byte for byte.
+    ac::AnimationControllerAsset plain = asset;
+    plain.layers.clear();
+    const std::string plainJson = ac::SerializeAnimationController(plain);
+    CHECK(ctx, plainJson.find("layers") == std::string::npos && plainJson.find("\"kromanimctrl\": 3") == std::string::npos &&
+                   plainJson.find("\"kromanimctrl\":3") == std::string::npos);
+    ac::AnimationControllerAsset plainParsed;
+    CHECK(ctx, ac::ParseAnimationController(plainJson, plainParsed, &error) && plainParsed == plain);
+
+    // New ids are unique over the layers too.
+    for (int i = 0; i < 50; ++i)
+    {
+        const std::string id = asset.NewId('s');
+        CHECK(ctx, id != "s2" && id != "s3" && id != "l1");
+    }
+
+    // Compiling: the layer is its own machine over the same parameters; problems name it.
+    const auto clips = [](const std::string& path) {
+        ac::AnimationClipInfo info;
+        info.found = path == "Clips/walk.anim#Walk";
+        info.duration = 1.f;
+        info.looping = true;
+        return info;
+    };
+    const auto c = ac::CompileAnimationController(asset, clips);
+    CHECK(ctx, c.layers.size() == 1u && c.layers[0].machine && c.layers[0].machine->parameters.size() == 2u &&
+                   c.layers[0].machine->states.size() == 2u && c.layers[0].machine->states[0].empty &&
+                   !c.layers[0].machine->states[1].empty && Near(c.layers[0].weight, 0.75f));
+    CHECK(ctx, c.problems.size() == 1u && c.problems[0].find("layer 'Upper Body'") == 0u &&
+                   c.problems[0].find("Shoot") != std::string::npos);
+
+    // The same trigger in the base layer as well: only the base would react.
+    ac::AnimationControllerAsset shared = asset;
+    ac::AnimationTransitionDesc baseFire = shared.layers[0].graph.transitions[0];
+    baseFire.id = "t9";
+    baseFire.to = "s1";
+    shared.transitions.push_back(baseFire);
+    const auto sharedCompiled = ac::CompileAnimationController(shared, clips);
+    CHECK(ctx, std::any_of(sharedCompiled.problems.begin(), sharedCompiled.problems.end(), [](const std::string& p) {
+        return p.find("trigger 'fire' is used by the base layer and layer 'Upper Body'") == 0u;
+    }));
+}
+
+static void TestLayerMasksBonesInAnimationSystem(test::TestContext& ctx)
+{
+    namespace fs = std::filesystem;
+    namespace ac = engine::addons::animation;
+    const fs::path root = fs::temp_directory_path() / "krom_layer_system";
+    fs::remove_all(root);
+    fs::create_directories(root);
+
+    assets::AssetRegistry assets;
+    const auto addClip = [&](const char* path, const math::Vec3& offset, float duration, bool looping) {
+        auto clip = std::make_unique<AnimationClip>();
+        clip->duration = duration;
+        clip->looping = looping;
+        for (uint32_t bone = 0; bone < 4u; ++bone)
+        {
+            AnimationChannel channel;
+            channel.targetIndex = bone;
+            channel.property = AnimationTargetProperty::Translation;
+            SetKey(channel, 0.f, offset, {});
+            SetKey(channel, duration, offset, {});
+            clip->channels.push_back(channel);
+        }
+        (void)assets.GetOrAddAnimation(path, std::move(clip));
+    };
+    addClip("Clips/walk.anim#Walk", {1.f, 0.f, 0.f}, 1.f, true);
+    addClip("Clips/shoot.anim#Shoot", {0.f, 2.f, 0.f}, 0.5f, false);
+    const SkeletonHandle skeletonHandle =
+        assets.GetOrAddSkeleton("Models/soldier.glb#skeleton/0", std::make_unique<SkeletonAsset>(MakeLayerSkeleton()));
+    std::ofstream(root / "Full.animctrl") << ac::SerializeAnimationController(MakeLayeredAsset(1.f));
+    std::ofstream(root / "Half.animctrl") << ac::SerializeAnimationController(MakeLayeredAsset(0.5f));
+
+    ecs::ComponentMetaRegistry componentRegistry;
+    RegisterCoreComponents(componentRegistry);
+    RegisterAnimationComponents(componentRegistry);
+    ecs::World world(componentRegistry);
+    ac::AnimationSystem system(assets);
+    system.SetAssetSources(root, nullptr);
+    const auto addSoldier = [&](const char* controller) {
+        const EntityID e = world.CreateEntity();
+        world.Add<TransformComponent>(e);
+        SkinComponent skin;
+        skin.skeleton = skeletonHandle;
+        world.Add<SkinComponent>(e, skin);
+        AnimationPlayerComponent player;
+        player.controllerAssetPath = controller;
+        player.Play();
+        world.Add<AnimationPlayerComponent>(e, player);
+        return e;
+    };
+    const EntityID soldier = addSoldier("Full.animctrl");
+    const EntityID half = addSoldier("Half.animctrl");
+    const auto pose = [&](EntityID e, size_t bone) {
+        const auto& output = world.Get<AnimationPlayerComponent>(e)->controllerState.output;
+        return bone < output.size() ? output[bone].position : math::Vec3{-99.f, -99.f, -99.f};
+    };
+
+    // Empty layer state: no influence, every bone walks.
+    system.Update(world, 0.1f);
+    for (size_t bone = 0; bone < 4u; ++bone)
+        CHECK(ctx, NearVec3(pose(soldier, bone), {1.f, 0.f, 0.f}, 1e-5f));
+
+    // Fire: Spine and Arm shoot, Hips and Leg keep walking; the trigger is used up.
+    auto* live = world.Get<AnimationPlayerComponent>(soldier);
+    CHECK(ctx, live->SetParameter(1, 1.f));
+    world.Get<AnimationPlayerComponent>(half)->SetParameter(1, 1.f);
+    system.Update(world, 0.1f);
+    CHECK(ctx, NearVec3(pose(soldier, 0), {1.f, 0.f, 0.f}, 1e-5f) && NearVec3(pose(soldier, 3), {1.f, 0.f, 0.f}, 1e-5f));
+    CHECK(ctx, NearVec3(pose(soldier, 1), {0.f, 2.f, 0.f}, 1e-5f) && NearVec3(pose(soldier, 2), {0.f, 2.f, 0.f}, 1e-5f));
+    CHECK(ctx, live->controllerState.instance.parameters[1] == 0.f);
+    CHECK(ctx, live->controllerState.instance.current == 0);   // the base never left Walk
+    // Half weight: the masked bones halfway between walking and shooting.
+    CHECK(ctx, NearVec3(pose(half, 1), {0.5f, 1.f, 0.f}, 1e-5f) && NearVec3(pose(half, 3), {1.f, 0.f, 0.f}, 1e-5f));
+
+    // The shot ends (exit time): the layer is empty again, everything walks.
+    system.Update(world, 0.6f);
+    for (size_t bone = 0; bone < 4u; ++bone)
+        CHECK(ctx, NearVec3(pose(soldier, bone), {1.f, 0.f, 0.f}, 1e-5f));
+    CHECK(ctx, live->controllerState.layers.size() == 1u && live->controllerState.layers[0].instance.current == 0);
+    fs::remove_all(root);
+}
+
 int RunAnimationTests()
 {
     test::TestSuite suite("Animation");
@@ -1647,6 +1950,10 @@ int RunAnimationTests()
     suite.Add("Blend space file round trip", TestBlendSpaceFileRoundTrip);
     suite.Add("Blend space weights and phase sync", TestBlendSpaceWeightsAndPhase);
     suite.Add("Blend space pose, events, root motion", TestBlendSpaceInAnimationSystem);
+    suite.Add("Rest pose of a scaled, rotated rig", TestRestPoseOfScaledRig);
+    suite.Add("Root animator poses all skins of its skeleton", TestRootAnimatorPosesAllSkinsOfItsSkeleton);
+    suite.Add("Layer file round trip, compile", TestLayerFileRoundTrip);
+    suite.Add("Layer masks bones in AnimationSystem", TestLayerMasksBonesInAnimationSystem);
 
     suite.Add("Linear interpolation",           TestLinearInterpolation);
     suite.Add("Looping and clamping",           TestLoopingAndClamping);

@@ -115,6 +115,11 @@ struct BoundsComponent
     Vec3     centerWorld{ 0.f, 0.f, 0.f };
     Vec3     extentsWorld{ 1.f, 1.f, 1.f };
     float    boundingSphere = 1.f;
+    // Maps the local box (the mesh as authored) to where the mesh is drawn, before
+    // the world transform. Identity for static meshes; a skinned mesh sets its root
+    // bone's skinning matrix, so the box follows the pose (Unity/Unreal root-bone
+    // bounds). Runtime only, not saved; set localDirty when it changes.
+    math::Mat4 meshToLocal = math::Mat4::Identity();
     uint32_t lastTransformVersion = 0u;
     bool     localDirty = true;
 };

@@ -16,6 +16,7 @@
 #include "addons/editor/EditorUIInternal.hpp"
 #include "addons/editor/EditorValueClipboard.hpp"
 #include "animation/ModelClipSettings.hpp"
+#include "assets/SkeletonAsset.hpp"
 #include "assets/AssetPipeline.hpp"
 #include "core/AtomicTextFile.hpp"
 #include "core/PathUtf8.hpp"
@@ -51,7 +52,8 @@ struct GraphState
     anim::AnimationControllerAsset asset;     // working copy
     bool dirty = false;
     uint64_t version = 0;                     // bumped by every change (compile cache)
-    std::string selection;                    // state, transition or parameter id
+    std::string selection;                    // state, transition, parameter or layer id
+    std::string layer;                        // layer whose graph is shown, "" = base layer
 
     // View
     ImVec2 pan{40.f, 40.f};
@@ -90,6 +92,69 @@ GraphState& G()
 {
     static GraphState state;
     return state;
+}
+
+// The layer whose graph is shown; nullptr for the base layer (also when the
+// layer was deleted, e.g. by undo).
+anim::AnimationLayerDesc* ActiveLayer()
+{
+    GraphState& g = G();
+    if (g.layer.empty())
+        return nullptr;
+    for (auto& layer : g.asset.layers)
+        if (layer.id == g.layer)
+            return &layer;
+    return nullptr;
+}
+
+int32_t ActiveLayerIndex()
+{
+    const anim::AnimationLayerDesc* layer = ActiveLayer();
+    return layer ? static_cast<int32_t>(layer - G().asset.layers.data()) : -1;
+}
+
+anim::AnimationLayerDesc* FindLayer(const std::string& id)
+{
+    for (auto& layer : G().asset.layers)
+        if (layer.id == id)
+            return &layer;
+    return nullptr;
+}
+
+std::string LayerLabel(const anim::AnimationLayerDesc& layer)
+{
+    return layer.name.empty() ? layer.id : layer.name;
+}
+
+// The state machine being edited: the base graph or the active layer's.
+struct GraphView
+{
+    std::string&                               entryState;
+    std::vector<anim::AnimationStateDesc>&     states;
+    std::vector<anim::AnimationTransitionDesc>& transitions;
+    float& entryPosX;
+    float& entryPosY;
+    float& anyPosX;
+    float& anyPosY;
+
+    [[nodiscard]] const anim::AnimationStateDesc* FindState(const std::string& id) const
+    {
+        for (const auto& state : states)
+            if (state.id == id)
+                return &state;
+        return nullptr;
+    }
+};
+
+GraphView Graph()
+{
+    if (anim::AnimationLayerDesc* layer = ActiveLayer())
+    {
+        auto& l = layer->graph;
+        return {l.entryState, l.states, l.transitions, l.entryPosX, l.entryPosY, l.anyPosX, l.anyPosY};
+    }
+    auto& a = G().asset;
+    return {a.entryState, a.states, a.transitions, a.entryPosX, a.entryPosY, a.anyPosX, a.anyPosY};
 }
 
 // ---------------------------------------------------------------------------
@@ -152,7 +217,7 @@ void CommitEdit(EditorFrameContext& ctx)
 
 anim::AnimationStateDesc* FindState(const std::string& id)
 {
-    for (auto& state : G().asset.states)
+    for (auto& state : Graph().states)
         if (state.id == id)
             return &state;
     return nullptr;
@@ -160,7 +225,7 @@ anim::AnimationStateDesc* FindState(const std::string& id)
 
 anim::AnimationTransitionDesc* FindTransition(const std::string& id)
 {
-    for (auto& transition : G().asset.transitions)
+    for (auto& transition : Graph().transitions)
         if (transition.id == id)
             return &transition;
     return nullptr;
@@ -177,7 +242,7 @@ anim::AnimationParameterDesc* FindParameter(const std::string& id)
 std::string UniqueStateName(const std::string& base)
 {
     const auto taken = [](const std::string& name) {
-        const auto& states = G().asset.states;
+        const auto& states = Graph().states;
         return std::any_of(states.begin(), states.end(), [&](const auto& s) { return s.name == name; });
     };
     if (!taken(base))
@@ -283,7 +348,7 @@ std::string ConditionText(const anim::AnimationTransitionDesc& t)
     return text;
 }
 
-const anim::CompiledAnimationController& Compiled(EditorFrameContext& ctx)
+const anim::CompiledAnimationController& CompiledAll(EditorFrameContext& ctx)
 {
     GraphState& g = G();
     if (g.compiledVersion != g.version)
@@ -294,10 +359,20 @@ const anim::CompiledAnimationController& Compiled(EditorFrameContext& ctx)
     return g.compiled;
 }
 
+// The compiled state machine of the graph shown (base or active layer).
+const anim::CompiledAnimationController& Compiled(EditorFrameContext& ctx)
+{
+    const auto& all = CompiledAll(ctx);
+    const int32_t layer = ActiveLayerIndex();
+    if (layer >= 0 && static_cast<size_t>(layer) < all.layers.size() && all.layers[static_cast<size_t>(layer)].machine)
+        return *all.layers[static_cast<size_t>(layer)].machine;
+    return all;
+}
+
 bool StateClipFound(EditorFrameContext& ctx, const std::string& stateId)
 {
     const auto& c = Compiled(ctx);
-    const auto& states = G().asset.states;
+    const auto& states = Graph().states;
     for (size_t i = 0; i < states.size() && i < c.states.size(); ++i)
         if (states[i].id == stateId)
             return c.states[i].clipFound;
@@ -309,13 +384,24 @@ bool IsBlendSpace(const anim::AnimationStateDesc& state)
     return state.kind == anim::AnimationStateKind::BlendSpace1D;
 }
 
+// A new clip goes one step past the highest one on the axis; rows keep the user's order.
+float NextBlendPosition(const anim::AnimationStateDesc& state)
+{
+    if (state.samples.empty())
+        return 0.f;
+    float hi = state.samples.front().position;
+    for (const auto& sample : state.samples)
+        hi = std::max(hi, sample.position);
+    return hi + 1.f;
+}
+
 // A clip of the state (or of one of its blend samples) is set but cannot be found.
 bool StateMissingClip(EditorFrameContext& ctx, const anim::AnimationStateDesc& state)
 {
     if (!IsBlendSpace(state))
         return !state.clipAssetPath.empty() && !StateClipFound(ctx, state.id);
     const auto& c = Compiled(ctx);
-    const auto& states = G().asset.states;
+    const auto& states = Graph().states;
     for (size_t i = 0; i < states.size() && i < c.states.size(); ++i)
         if (states[i].id == state.id)
             for (uint32_t k = 0; k < c.states[i].sampleCount; ++k)
@@ -338,14 +424,14 @@ bool IsAxisParameter(const anim::AnimationParameterDesc& p)
 bool StateHasExit(EditorFrameContext& ctx, const anim::AnimationStateDesc& state)
 {
     const auto& g = G();
-    if (!StateHasClips(state) || g.asset.states.size() < 2u)
+    if (!StateHasClips(state) || Graph().states.size() < 2u)
         return true;
-    for (const auto& t : g.asset.transitions)
+    for (const auto& t : Graph().transitions)
         if (t.from == state.id || t.from == anim::kAnyStateId)
             return true;
     const auto& c = Compiled(ctx);
-    for (size_t i = 0; i < g.asset.states.size() && i < c.states.size(); ++i)
-        if (g.asset.states[i].id == state.id)
+    for (size_t i = 0; i < Graph().states.size() && i < c.states.size(); ++i)
+        if (Graph().states[i].id == state.id)
             return c.states[i].looping;
     return true;
 }
@@ -380,9 +466,9 @@ std::string ControllerGraphAddState(EditorFrameContext& ctx, const std::string& 
     state.clipAssetPath = clipAssetPath;
     state.posX = x;
     state.posY = y;
-    if (g.asset.states.empty() || !g.asset.FindState(g.asset.entryState))
-        g.asset.entryState = state.id;
-    g.asset.states.push_back(state);
+    if (Graph().states.empty() || !Graph().FindState(Graph().entryState))
+        Graph().entryState = state.id;
+    Graph().states.push_back(state);
     g.selection = state.id;
     return state.id;
 }
@@ -405,9 +491,9 @@ std::string ControllerGraphAddBlendSpace(EditorFrameContext&, float x, float y)
         }
     state.posX = x;
     state.posY = y;
-    if (g.asset.states.empty() || !g.asset.FindState(g.asset.entryState))
-        g.asset.entryState = state.id;
-    g.asset.states.push_back(state);
+    if (Graph().states.empty() || !Graph().FindState(Graph().entryState))
+        Graph().entryState = state.id;
+    Graph().states.push_back(state);
     g.selection = state.id;
     return state.id;
 }
@@ -418,9 +504,7 @@ bool ControllerGraphAddBlendSample(EditorFrameContext&, const std::string& state
     if (!state || !IsBlendSpace(*state) || clipAssetPath.empty())
         return false;
     BeginEdit();
-    const float position = state->samples.empty() ? 0.f : state->samples.back().position + 1.f;
-    state->samples.push_back({clipAssetPath, position});
-    anim::SortBlendSamples(*state);
+    state->samples.push_back({clipAssetPath, NextBlendPosition(*state)});
     return true;
 }
 
@@ -448,14 +532,14 @@ bool ControllerGraphConvertToBlendSpace(EditorFrameContext& ctx, const std::stri
 std::string ControllerGraphAddTransition(EditorFrameContext&, const std::string& fromId, const std::string& toId)
 {
     GraphState& g = G();
-    if (g.path.empty() || !g.asset.FindState(toId) || (fromId != anim::kAnyStateId && !g.asset.FindState(fromId)))
+    if (g.path.empty() || !Graph().FindState(toId) || (fromId != anim::kAnyStateId && !Graph().FindState(fromId)))
         return {};
     BeginEdit();
     anim::AnimationTransitionDesc transition;
     transition.id = g.asset.NewId('t');
     transition.from = fromId;
     transition.to = toId;
-    g.asset.transitions.push_back(transition);
+    Graph().transitions.push_back(transition);
     g.selection = transition.id;
     return transition.id;
 }
@@ -480,11 +564,64 @@ std::string ControllerGraphAddParameter(EditorFrameContext&, AnimationParameterT
 bool ControllerGraphSetEntry(EditorFrameContext&, const std::string& stateId)
 {
     GraphState& g = G();
-    if (!g.asset.FindState(stateId) || g.asset.entryState == stateId)
+    if (!Graph().FindState(stateId) || Graph().entryState == stateId)
         return false;
     BeginEdit();
-    g.asset.entryState = stateId;
+    Graph().entryState = stateId;
     return true;
+}
+
+std::string ControllerGraphAddLayer(EditorFrameContext&)
+{
+    GraphState& g = G();
+    if (g.path.empty())
+        return {};
+    BeginEdit();
+    anim::AnimationLayerDesc layer;
+    layer.id = g.asset.NewId('l');
+    for (int i = static_cast<int>(g.asset.layers.size()) + 1;; ++i)
+    {
+        const std::string name = "Layer " + std::to_string(i);
+        if (std::none_of(g.asset.layers.begin(), g.asset.layers.end(), [&](const auto& l) { return l.name == name; }))
+        {
+            layer.name = name;
+            break;
+        }
+    }
+    // Starts empty: the layer shows the ones below until a transition leaves it.
+    anim::AnimationStateDesc empty;
+    empty.id = g.asset.NewId('s');
+    empty.name = "Empty";
+    empty.posX = Snap(200.f);
+    empty.posY = Snap(100.f);
+    layer.graph.states.push_back(empty);
+    layer.graph.entryState = empty.id;
+    layer.graph.entryPosY = 20.f;
+    layer.graph.anyPosY = 200.f;
+    g.asset.layers.push_back(std::move(layer));
+    g.layer = g.asset.layers.back().id;
+    g.selection = g.layer;
+    return g.layer;
+}
+
+void ControllerGraphShowLayer(const std::string& layerId)
+{
+    GraphState& g = G();
+    if (!layerId.empty() && !FindLayer(layerId))
+        return;
+    if (g.layer != layerId)
+    {
+        g.dragNode.clear();
+        g.linkFrom.clear();
+        g.blendDragState.clear();
+        g.blendDragSample = -1;
+    }
+    g.layer = layerId;
+}
+
+const std::string& ControllerGraphShownLayer()
+{
+    return G().layer;
 }
 
 bool ControllerGraphEdit(EditorFrameContext&, const std::function<void(anim::AnimationControllerAsset&)>& edit)
@@ -510,11 +647,19 @@ const std::string& ControllerGraphSelection()
 bool ControllerGraphDeleteSelection(EditorFrameContext&)
 {
     GraphState& g = G();
-    auto& a = g.asset;
+    const GraphView a = Graph();
     const std::string id = g.selection;
     if (id.empty())
         return false;
-    if (a.FindState(id))
+    if (FindLayer(id))
+    {
+        BeginEdit();
+        auto& layers = g.asset.layers;
+        layers.erase(std::remove_if(layers.begin(), layers.end(), [&](const auto& l) { return l.id == id; }), layers.end());
+        if (g.layer == id)
+            g.layer.clear();
+    }
+    else if (a.FindState(id))
     {
         BeginEdit();
         a.states.erase(std::remove_if(a.states.begin(), a.states.end(), [&](const auto& s) { return s.id == id; }), a.states.end());
@@ -533,8 +678,9 @@ bool ControllerGraphDeleteSelection(EditorFrameContext&)
     {
         // Conditions keep the id: they show up red instead of disappearing silently.
         BeginEdit();
-        a.parameters.erase(std::remove_if(a.parameters.begin(), a.parameters.end(), [&](const auto& p) { return p.id == id; }),
-                           a.parameters.end());
+        auto& parameters = g.asset.parameters;
+        parameters.erase(std::remove_if(parameters.begin(), parameters.end(), [&](const auto& p) { return p.id == id; }),
+                         parameters.end());
     }
     else
         return false;
@@ -599,7 +745,7 @@ struct NodeView
 
 ImVec2 NodeWorldPos(const std::string& id)
 {
-    auto& a = G().asset;
+    const GraphView a = Graph();
     if (id == kEntryNode)
         return {a.entryPosX, a.entryPosY};
     if (id == anim::kAnyStateId)
@@ -611,7 +757,7 @@ ImVec2 NodeWorldPos(const std::string& id)
 
 void SetNodeWorldPos(const std::string& id, ImVec2 pos)
 {
-    auto& a = G().asset;
+    const GraphView a = Graph();
     if (id == kEntryNode)       { a.entryPosX = pos.x; a.entryPosY = pos.y; }
     else if (id == anim::kAnyStateId) { a.anyPosX = pos.x; a.anyPosY = pos.y; }
     else if (auto* s = FindState(id)) { s->posX = pos.x; s->posY = pos.y; }
@@ -667,7 +813,8 @@ constexpr float kEventShowSeconds = 1.2f;   // a fired clip event stays visible 
 struct LiveView
 {
     AnimationPlayerComponent* player = nullptr;
-    const anim::CompiledAnimationController* compiled = nullptr;
+    const anim::CompiledAnimationController* compiled = nullptr;   // of the graph shown (base or layer)
+    bool statesLive = true;       // false: the shown layer does not run yet (parameters only)
     std::string currentState;     // state ids in the working copy, "" when unknown
     std::string previousState;
     std::string transition;       // transition of the running cross-fade
@@ -684,7 +831,7 @@ std::string LiveStateId(const anim::CompiledAnimationController& c, int32_t inde
 {
     if (index < 0 || static_cast<size_t>(index) >= c.states.size())
         return {};
-    const auto& states = G().asset.states;
+    const auto& states = Graph().states;
     const std::string& name = c.states[static_cast<size_t>(index)].name;
     if (static_cast<size_t>(index) < states.size() && states[static_cast<size_t>(index)].name == name)
         return states[static_cast<size_t>(index)].id;
@@ -699,7 +846,7 @@ std::string LiveTransitionId(const anim::CompiledAnimationController& c, int32_t
     if (index < 0 || static_cast<size_t>(index) >= c.transitions.size())
         return {};
     const auto& compiled = c.transitions[static_cast<size_t>(index)];
-    const auto& transitions = G().asset.transitions;
+    const auto& transitions = Graph().transitions;
     if (compiled.order >= transitions.size())
         return {};
     const auto& t = transitions[compiled.order];
@@ -723,8 +870,30 @@ LiveView Live(EditorFrameContext& ctx)
     if (!live.player)
         return live;
     const auto& rt = live.player->controllerState;
+    if (!rt.controller)
+    {
+        live.player = nullptr;
+        return live;
+    }
     live.compiled = rt.controller.get();
-    const auto& in = rt.instance;
+    const anim::AnimationControllerInstance* instance = &rt.instance;
+    // A layer: its machine and instance in the running copy, matched by name.
+    if (const anim::AnimationLayerDesc* layer = ActiveLayer())
+    {
+        const std::string name = LayerLabel(*layer);
+        size_t k = 0;
+        while (k < rt.controller->layers.size() && rt.controller->layers[k].name != name)
+            ++k;
+        if (k >= rt.controller->layers.size() || k >= rt.layers.size() || !rt.controller->layers[k].machine)
+        {
+            // Not running (yet): parameters still show live values, states nothing.
+            live.statesLive = false;
+            return live;
+        }
+        live.compiled = rt.controller->layers[k].machine.get();
+        instance = &rt.layers[k].instance;
+    }
+    const auto& in = *instance;
     live.currentState = LiveStateId(*live.compiled, in.current);
     live.currentFraction = StateFraction(*live.compiled, in.current, in.currentTime);
     if (in.Blending())
@@ -788,10 +957,67 @@ bool DrawLiveParameter(const LiveView& live, const anim::AnimationParameterDesc&
     return true;
 }
 
+// Layers, lowest first: a click shows its graph and its card in the inspector.
+void DrawLayerList(EditorFrameContext& ctx)
+{
+    GraphState& g = G();
+    ImGui::TextUnformatted(Translate("controller.layers"));
+    ImGui::SameLine(ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight() + ImGui::GetCursorPosX() - 4.f);
+    if (ImGui::Button("+##ctrl_add_layer", ImVec2(ImGui::GetFrameHeight(), 0.f)))
+        ControllerGraphAddLayer(ctx);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", Translate("controller.add_layer_tip"));
+    ImGui::Separator();
+    const std::string shown = ActiveLayer() ? g.layer : std::string{};
+    if (ImGui::Selectable((std::string(Translate("controller.base_layer")) + "##ctrl_base_layer").c_str(), shown.empty()))
+    {
+        ControllerGraphShowLayer({});
+        g.selection.clear();
+    }
+    std::string remove;
+    int moveFrom = -1, moveTo = -1;
+    for (size_t i = 0; i < g.asset.layers.size(); ++i)
+    {
+        const auto& layer = g.asset.layers[i];
+        ImGui::PushID(layer.id.c_str());
+        char label[96];
+        std::snprintf(label, sizeof(label), "%s   %.0f %%", LayerLabel(layer).c_str(), layer.weight * 100.f);
+        if (ImGui::Selectable(label, shown == layer.id))
+        {
+            ControllerGraphShowLayer(layer.id);
+            g.selection = layer.id;
+        }
+        if (ImGui::BeginPopupContextItem("##layer_ctx"))
+        {
+            if (i > 0 && ImGui::MenuItem(Translate("controller.move_up")))
+                moveFrom = static_cast<int>(i), moveTo = static_cast<int>(i) - 1;
+            if (i + 1 < g.asset.layers.size() && ImGui::MenuItem(Translate("controller.move_down")))
+                moveFrom = static_cast<int>(i), moveTo = static_cast<int>(i) + 1;
+            if (ImGui::MenuItem(TranslateLabel("common.delete", "Delete").c_str()))
+                remove = layer.id;
+            ImGui::EndPopup();
+        }
+        ImGui::PopID();
+    }
+    if (moveFrom >= 0)
+    {
+        BeginEdit();
+        std::swap(g.asset.layers[static_cast<size_t>(moveFrom)], g.asset.layers[static_cast<size_t>(moveTo)]);
+    }
+    if (!remove.empty())
+    {
+        g.selection = remove;
+        ControllerGraphDeleteSelection(ctx);
+    }
+}
+
 void DrawParameterPanel(EditorFrameContext& ctx)
 {
     GraphState& g = G();
     const LiveView live = Live(ctx);
+    DrawLayerList(ctx);
+    ImGui::Spacing();
+    ImGui::Spacing();
     ImGui::TextUnformatted(Translate("animation.parameters"));
     ImGui::SameLine(ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight() + ImGui::GetCursorPosX() - 4.f);
     if (ImGui::Button("+##ctrl_add_param", ImVec2(ImGui::GetFrameHeight(), 0.f)))
@@ -920,6 +1146,12 @@ void DrawCanvas(EditorFrameContext& ctx)
     const graph_canvas::View view = graph_canvas::Update(dl, origin, size, g.pan, g.zoom, hovered);
     const auto toScreen = [&](ImVec2 w) { return view.ToScreen(w); };
     const auto toWorld = [&](ImVec2 s) { return view.ToWorld(s); };
+    {
+        const anim::AnimationLayerDesc* shownLayer = ActiveLayer();
+        const std::string label = shownLayer ? LayerLabel(*shownLayer) : std::string(Translate("controller.base_layer"));
+        dl.AddText(ImVec2(origin.x + 8.f, origin.y + 6.f), theme::U32(shownLayer ? theme::kAccentHover : theme::kTextDisabled),
+                   label.c_str());
+    }
 
     // Nodes
     std::vector<NodeView> nodes;
@@ -929,7 +1161,7 @@ void DrawCanvas(EditorFrameContext& ctx)
     };
     addNode(kEntryNode, kSpecialWidth);
     addNode(anim::kAnyStateId, kSpecialWidth);
-    for (const auto& s : g.asset.states)
+    for (const auto& s : Graph().states)
         addNode(s.id, kNodeWidth);
     const auto findNode = [&](const std::string& id) -> const NodeView* {
         for (const auto& n : nodes)
@@ -959,9 +1191,9 @@ void DrawCanvas(EditorFrameContext& ctx)
     // Geometry and hover first, drawing second: the arrow under the mouse is highlighted.
     struct Arrow { size_t index; ImVec2 a, b; bool loop; ImVec2 loopCenter; float loopRadius; };
     std::vector<Arrow> arrows;
-    for (size_t i = 0; i < g.asset.transitions.size(); ++i)
+    for (size_t i = 0; i < Graph().transitions.size(); ++i)
     {
-        const auto& t = g.asset.transitions[i];
+        const auto& t = Graph().transitions[i];
         const NodeView* from = findNode(t.from);
         const NodeView* to = findNode(t.to);
         if (!from || !to)
@@ -981,9 +1213,9 @@ void DrawCanvas(EditorFrameContext& ctx)
         // Offset among the arrows of this pair, perpendicular to the canonical direction.
         int index = 0, count = 0;
         const std::string key = pairKey(t.from, t.to);
-        for (size_t j = 0; j < g.asset.transitions.size(); ++j)
+        for (size_t j = 0; j < Graph().transitions.size(); ++j)
         {
-            const auto& o = g.asset.transitions[j];
+            const auto& o = Graph().transitions[j];
             if (o.from == o.to || pairKey(o.from, o.to) != key)
                 continue;
             if (j < i)
@@ -1007,7 +1239,7 @@ void DrawCanvas(EditorFrameContext& ctx)
     }
     for (const Arrow& arrow : arrows)
     {
-        const auto& t = g.asset.transitions[arrow.index];
+        const auto& t = Graph().transitions[arrow.index];
         const bool valid = TransitionValid(t);
         const bool selected = g.selection == t.id;
         const bool hot = hoveredTransition == t.id;
@@ -1058,7 +1290,7 @@ void DrawCanvas(EditorFrameContext& ctx)
 
     // Entry arrow (not a transition).
     if (const NodeView* entry = findNode(kEntryNode))
-        if (const NodeView* target = findNode(g.asset.entryState))
+        if (const NodeView* target = findNode(Graph().entryState))
         {
             const ImVec2 a = ClipToRect(center(*entry), center(*target), half(*entry));
             const ImVec2 b = ClipToRect(center(*target), center(*entry), half(*target));
@@ -1076,7 +1308,7 @@ void DrawCanvas(EditorFrameContext& ctx)
     for (const auto& n : nodes)
     {
         const bool isEntry = n.id == kEntryNode, isAny = n.id == anim::kAnyStateId;
-        const anim::AnimationStateDesc* state = (isEntry || isAny) ? nullptr : g.asset.FindState(n.id);
+        const anim::AnimationStateDesc* state = (isEntry || isAny) ? nullptr : Graph().FindState(n.id);
         const bool selected = g.selection == n.id;
         const float rounding = 6.f * g.zoom;
         // Dark fills with light text; Entry and Any State are told apart by a colored edge.
@@ -1090,7 +1322,7 @@ void DrawCanvas(EditorFrameContext& ctx)
         if (isAny)   border = theme::U32(theme::Hex(0x3FA7B0));
         if (missingClip) border = dangerColor;
         if (selected)    border = selectedColor;
-        if (state && state->id == g.asset.entryState && !selected && !missingClip)
+        if (state && state->id == Graph().entryState && !selected && !missingClip)
             border = theme::U32(theme::kSuccess);
         // Live: the active state is outlined, a bar shows its normalized time.
         const bool active = live && state && state->id == live.currentState;
@@ -1242,13 +1474,13 @@ void DrawCanvas(EditorFrameContext& ctx)
         if (onState)
         {
             if (ImGui::MenuItem(TranslateLabel("controller.set_entry", "Set as Start State").c_str(), nullptr, false,
-                                g.asset.entryState != g.popupNode))
+                                Graph().entryState != g.popupNode))
                 ControllerGraphSetEntry(ctx, g.popupNode);
-            if (const auto* s = g.asset.FindState(g.popupNode); s && !IsBlendSpace(*s))
+            if (const auto* s = Graph().FindState(g.popupNode); s && !IsBlendSpace(*s))
                 if (ImGui::MenuItem(TranslateLabel("controller.convert_blend_space", "Convert to Blend Space").c_str()))
                     ControllerGraphConvertToBlendSpace(ctx, g.popupNode);
             if (ImGui::MenuItem(TranslateLabel("controller.duplicate", "Duplicate").c_str()))
-                if (const auto* s = g.asset.FindState(g.popupNode))
+                if (const auto* s = Graph().FindState(g.popupNode))
                 {
                     const anim::AnimationStateDesc copy = *s;
                     const std::string id = ControllerGraphAddState(ctx, copy.clipAssetPath, copy.posX + 2.f * kGrid, copy.posY + 2.f * kGrid);
@@ -1286,7 +1518,7 @@ void DrawCanvas(EditorFrameContext& ctx)
                 std::string blendTarget;
                 for (const auto& n : nodes)
                     if (ImGui::IsMouseHoveringRect(n.min, n.max))
-                        if (const auto* s = g.asset.FindState(n.id); s && IsBlendSpace(*s))
+                        if (const auto* s = Graph().FindState(n.id); s && IsBlendSpace(*s))
                             blendTarget = n.id;
                 if (!blendTarget.empty())
                     ControllerGraphAddBlendSample(ctx, blendTarget, dropped);
@@ -1404,7 +1636,7 @@ void DrawBlendAxis(EditorFrameContext& ctx, anim::AnimationStateDesc& state, std
     const anim::CompiledAnimationController* compiled = nullptr;
     int32_t compiledState = -1;
     int32_t liveParameter = -1;
-    if (live)
+    if (live && live.statesLive)
     {
         const int32_t index = live.compiled->FindState(state.name);
         if (index >= 0 && live.compiled->states[static_cast<size_t>(index)].kind == anim::AnimationStateKind::BlendSpace1D)
@@ -1418,8 +1650,8 @@ void DrawBlendAxis(EditorFrameContext& ctx, anim::AnimationStateDesc& state, std
     if (!liveMode)
     {
         compiled = &Compiled(ctx);
-        for (size_t i = 0; i < g.asset.states.size() && i < compiled->states.size(); ++i)
-            if (g.asset.states[i].id == state.id)
+        for (size_t i = 0; i < Graph().states.size() && i < compiled->states.size(); ++i)
+            if (Graph().states[i].id == state.id)
                 compiledState = static_cast<int32_t>(i);
     }
     anim::AnimationParameterDesc* parameter = FindParameter(state.blendParameterId);
@@ -1503,8 +1735,6 @@ void DrawBlendAxis(EditorFrameContext& ctx, anim::AnimationStateDesc& state, std
     }
     if (ImGui::IsItemDeactivated())
     {
-        if (g.blendDragState == state.id && g.blendDragSample >= 0)
-            anim::SortBlendSamples(state);   // the rows follow the new order
         g.blendDragState.clear();
         g.blendDragSample = -1;
     }
@@ -1615,11 +1845,10 @@ void DrawBlendSpaceSection(EditorFrameContext& ctx, anim::AnimationStateDesc& st
     bool anySame = false;
     const auto& c = Compiled(ctx);
     int32_t compiledState = -1;
-    for (size_t i = 0; i < g.asset.states.size() && i < c.states.size(); ++i)
-        if (g.asset.states[i].id == state.id)
+    for (size_t i = 0; i < Graph().states.size() && i < c.states.size(); ++i)
+        if (Graph().states[i].id == state.id)
             compiledState = static_cast<int32_t>(i);
     int remove = -1;
-    bool resort = false;
     const float spacing = ImGui::GetStyle().ItemSpacing.x;
     const float percentWidth = ImGui::CalcTextSize("100 %").x;
     const auto columns = [&](float& clipWidth, float& atWidth) {
@@ -1670,9 +1899,6 @@ void DrawBlendSpaceSection(EditorFrameContext& ctx, anim::AnimationStateDesc& st
             ImGui::PopStyleColor();
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", Translate(same ? "controller.blend_same_position" : "controller.blend_position_tip"));
-        // Sorted once the value is set, so the row does not jump while dragging.
-        if (ImGui::IsItemDeactivatedAfterEdit())
-            resort = true;
         // Share of this clip right now (preview/game value, else the default).
         ImGui::SameLine();
         char share[16];
@@ -1692,13 +1918,11 @@ void DrawBlendSpaceSection(EditorFrameContext& ctx, anim::AnimationStateDesc& st
         BeginEdit();
         state.samples.erase(state.samples.begin() + remove);
     }
-    if (resort)
-        anim::SortBlendSamples(state);
     // "+ Clip" adds an empty row; a clip dropped on it adds that clip.
     if (ImGui::Button(TranslateLabel("controller.blend_add_sample", "+ Clip").c_str(), ImVec2(-FLT_MIN, 0.f)))
     {
         BeginEdit();
-        state.samples.push_back({std::string{}, state.samples.empty() ? 0.f : state.samples.back().position + 1.f});
+        state.samples.push_back({std::string{}, NextBlendPosition(state)});
     }
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("%s", Translate("controller.blend_drop_hint"));
@@ -1747,7 +1971,7 @@ void DrawStateCard(EditorFrameContext& ctx, anim::AnimationStateDesc& state)
         BeginEdit();
         state.speed = speed;
     }
-    if (g.asset.entryState != state.id)
+    if (Graph().entryState != state.id)
     {
         if (ImGui::Button(TranslateLabel("controller.set_entry", "Set as Start State").c_str(), ImVec2(-FLT_MIN, 0.f)))
             ControllerGraphSetEntry(ctx, state.id);
@@ -1757,16 +1981,16 @@ void DrawStateCard(EditorFrameContext& ctx, anim::AnimationStateDesc& state)
 
     // Outgoing transitions in the order they are checked (Any State ones also apply).
     std::vector<const anim::AnimationTransitionDesc*> outgoing;
-    for (size_t i = 0; i < g.asset.transitions.size(); ++i)
-        if (g.asset.transitions[i].from == state.id || g.asset.transitions[i].from == anim::kAnyStateId)
-            outgoing.push_back(&g.asset.transitions[i]);
+    for (size_t i = 0; i < Graph().transitions.size(); ++i)
+        if (Graph().transitions[i].from == state.id || Graph().transitions[i].from == anim::kAnyStateId)
+            outgoing.push_back(&Graph().transitions[i]);
     std::stable_sort(outgoing.begin(), outgoing.end(), [](const auto* a, const auto* b) { return a->priority > b->priority; });
     ImGui::Spacing();
     value_ui::TextDisabled("%s", Translate("controller.outgoing"));
     std::string select;
     for (const auto* t : outgoing)
     {
-        const auto* to = g.asset.FindState(t->to);
+        const auto* to = Graph().FindState(t->to);
         std::string row = std::string(t->from == anim::kAnyStateId ? "(Any) " : "") + "-> " + (to ? to->name : "?") +
                           "   P" + std::to_string(t->priority);
         const std::string condition = ConditionText(*t);
@@ -1793,7 +2017,7 @@ void DrawTransitionCard(EditorFrameContext&, anim::AnimationTransitionDesc& t)
     const auto stateName = [&](const std::string& id) -> std::string {
         if (id == anim::kAnyStateId)
             return Translate("controller.any_state");
-        const auto* s = g.asset.FindState(id);
+        const auto* s = Graph().FindState(id);
         return s ? s->name : std::string("?");
     };
     // From and To
@@ -1805,7 +2029,7 @@ void DrawTransitionCard(EditorFrameContext&, anim::AnimationTransitionDesc& t)
             BeginEdit();
             t.from = anim::kAnyStateId;
         }
-        for (const auto& s : g.asset.states)
+        for (const auto& s : Graph().states)
             if (ImGui::Selectable((s.name + "##" + s.id).c_str(), t.from == s.id) && t.from != s.id)
             {
                 BeginEdit();
@@ -1816,7 +2040,7 @@ void DrawTransitionCard(EditorFrameContext&, anim::AnimationTransitionDesc& t)
     value_ui::RowLabel(Translate("controller.to"));
     if (ImGui::BeginCombo("##t_to", stateName(t.to).c_str()))
     {
-        for (const auto& s : g.asset.states)
+        for (const auto& s : Graph().states)
             if (ImGui::Selectable((s.name + "##" + s.id).c_str(), t.to == s.id) && t.to != s.id)
             {
                 BeginEdit();
@@ -1956,6 +2180,160 @@ void DrawTransitionCard(EditorFrameContext&, anim::AnimationTransitionDesc& t)
         ImGui::SetTooltip("%s", Translate("controller.add_parameter_first"));
 }
 
+// The skeleton of the figure the controller plays on: the running preview or
+// game, else the selected animator; nullptr when none is known.
+const ::engine::assets::SkeletonAsset* ShownSkeleton(EditorFrameContext& ctx)
+{
+    const auto skeletonOf = [&](EntityID id) -> const ::engine::assets::SkeletonAsset* {
+        const auto* skin = id.IsValid() && ctx.world.IsAlive(id) ? ctx.world.Get<SkinComponent>(id) : nullptr;
+        return skin ? ctx.registry.skeletons.Get(skin->skeleton) : nullptr;
+    };
+    if (const AnimationPlayerComponent* player = ControllerLivePlayer(ctx, G().path))
+        if (const auto* skeleton = skeletonOf(player->controllerState.skinEntity))
+            return skeleton;
+    const EntityID candidate = ControllerPreviewCandidate(ctx, G().path);
+    if (const auto* skeleton = skeletonOf(candidate))
+        return skeleton;
+    // The animator sits on the model root: its first skinned child.
+    const ::engine::assets::SkeletonAsset* found = nullptr;
+    if (candidate.IsValid())
+        ctx.world.View<SkinComponent>([&](EntityID id, const SkinComponent& skin) {
+            if (found)
+                return;
+            for (EntityID up = id; up.IsValid();)
+            {
+                if (up == candidate)
+                {
+                    found = ctx.registry.skeletons.Get(skin.skeleton);
+                    return;
+                }
+                const auto* parent = ctx.world.Get<ParentComponent>(up);
+                up = parent ? parent->parent : NULL_ENTITY;
+            }
+        });
+    return found;
+}
+
+// Bone mask as a tree: a ticked bone takes everything below it along (shown
+// ticked and greyed); nothing ticked = the whole skeleton.
+void DrawBoneMask(EditorFrameContext& ctx, anim::AnimationLayerDesc& layer)
+{
+    ImGui::Spacing();
+    value_ui::TextDisabled("%s", Translate("controller.bone_mask"));
+    const ::engine::assets::SkeletonAsset* skeleton = ShownSkeleton(ctx);
+    const auto inMask = [&](const std::string& name) {
+        return std::find(layer.maskBones.begin(), layer.maskBones.end(), name) != layer.maskBones.end();
+    };
+    if (layer.maskBones.empty())
+        ImGui::TextWrapped("%s", Translate("controller.mask_whole"));
+    else if (ImGui::SmallButton(Translate("controller.mask_clear")))
+    {
+        BeginEdit();
+        layer.maskBones.clear();
+    }
+    if (!skeleton)
+    {
+        for (const std::string& bone : layer.maskBones)
+            ImGui::BulletText("%s", bone.c_str());
+        value_ui::TextDisabled("%s", Translate("controller.mask_no_skeleton"));
+        return;
+    }
+    const auto& bones = skeleton->bones;
+    const size_t count = bones.size();
+    // Children per bone, roots first, in file order.
+    std::vector<std::vector<int32_t>> children(count);
+    std::vector<int32_t> roots;
+    for (size_t b = 0; b < count; ++b)
+    {
+        const int32_t parent = bones[b].parentIndex;
+        if (parent >= 0 && static_cast<size_t>(parent) < count && static_cast<size_t>(parent) != b)
+            children[static_cast<size_t>(parent)].push_back(static_cast<int32_t>(b));
+        else
+            roots.push_back(static_cast<int32_t>(b));
+    }
+    std::string toggle;
+    const float height = std::min(320.f, ImGui::GetTextLineHeightWithSpacing() * static_cast<float>(count) + 8.f);
+    if (ImGui::BeginChild("##bone_mask", ImVec2(0.f, height), ImGuiChildFlags_Borders))
+    {
+        const auto draw = [&](auto& self, int32_t bone, bool inherited, int depth) -> void {
+            if (depth > 256)
+                return;
+            const auto& name = bones[static_cast<size_t>(bone)].name;
+            const bool own = inMask(name);
+            ImGui::PushID(bone);
+            const auto& kids = children[static_cast<size_t>(bone)];
+            ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_SpanAvailWidth |
+                                       ImGuiTreeNodeFlags_AllowOverlap;
+            if (kids.empty())
+                flags |= ImGuiTreeNodeFlags_Leaf;
+            const bool open = ImGui::TreeNodeEx("##bone", flags);
+            ImGui::SameLine();
+            bool ticked = own || inherited;
+            ImGui::BeginDisabled(inherited);
+            if (ImGui::Checkbox(name.c_str(), &ticked))
+                toggle = name;
+            ImGui::EndDisabled();
+            if (open)
+            {
+                for (const int32_t child : kids)
+                    self(self, child, inherited || own, depth + 1);
+                ImGui::TreePop();
+            }
+            ImGui::PopID();
+        };
+        for (const int32_t root : roots)
+            draw(draw, root, false, 0);
+    }
+    ImGui::EndChild();
+    if (!toggle.empty())
+    {
+        BeginEdit();
+        if (inMask(toggle))
+            layer.maskBones.erase(std::remove(layer.maskBones.begin(), layer.maskBones.end(), toggle), layer.maskBones.end());
+        else
+        {
+            // Bones below the new one are covered by it now: drop them.
+            const auto below = [&](const std::string& name) {
+                for (size_t b = 0; b < count; ++b)
+                    if (bones[b].name == name)
+                    {
+                        int32_t guard = 0;
+                        for (int32_t up = bones[b].parentIndex; up >= 0 && static_cast<size_t>(up) < count && guard++ < 1024;
+                             up = bones[static_cast<size_t>(up)].parentIndex)
+                            if (bones[static_cast<size_t>(up)].name == toggle)
+                                return true;
+                    }
+                return false;
+            };
+            layer.maskBones.erase(std::remove_if(layer.maskBones.begin(), layer.maskBones.end(), below), layer.maskBones.end());
+            layer.maskBones.push_back(toggle);
+        }
+    }
+}
+
+void DrawLayerCard(EditorFrameContext& ctx, anim::AnimationLayerDesc& layer)
+{
+    value_ui::RowLabel(Translate("common.name"));
+    char name[64];
+    std::snprintf(name, sizeof(name), "%s", layer.name.c_str());
+    ImGui::InputText("##layer_name", name, sizeof(name));
+    if (ImGui::IsItemDeactivatedAfterEdit() && name[0] != '\0' && layer.name != name)
+    {
+        BeginEdit();
+        layer.name = name;
+    }
+    float weight = layer.weight;
+    if (value_ui::SliderFloat(TranslateLabel("controller.layer_weight", "Weight##layer_weight").c_str(), &weight, 0.f, 1.f, "%.2f",
+                              ImGuiSliderFlags_AlwaysClamp) && weight != layer.weight)
+    {
+        BeginEdit();
+        layer.weight = weight;
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", Translate("controller.layer_weight_tip"));
+    DrawBoneMask(ctx, layer);
+}
+
 } // namespace
 
 namespace {
@@ -2010,22 +2388,32 @@ void DrawPreviewButton(EditorFrameContext& ctx)
 
 } // namespace
 
+const ::engine::assets::SkeletonAsset* ControllerGraphSkeleton(EditorFrameContext& ctx)
+{
+    return G().path.empty() ? nullptr : ShownSkeleton(ctx);
+}
+
 bool DrawControllerGraphCard(EditorFrameContext& ctx)
 {
     GraphState& g = G();
     if (!ctx.state.controllerWindowOpen || g.path.empty() || g.selection.empty())
         return false;
-    auto* state = FindState(g.selection);
-    auto* transition = state ? nullptr : FindTransition(g.selection);
-    if (!state && !transition)
+    auto* layer = FindLayer(g.selection);
+    auto* state = layer ? nullptr : FindState(g.selection);
+    auto* transition = layer || state ? nullptr : FindTransition(g.selection);
+    if (!layer && !state && !transition)
         return false;
     value_ui::InlineLabelScope rows;
     card::Card c;
-    const char* title = !state ? "Transition" : IsBlendSpace(*state) ? Translate("controller.blend_space") : "State";
-    if (card::Begin(c, "##controller_card", title, ICON_LC_LIST_TREE, IM_COL32(110, 190, 235, 255)))
+    const char* title = layer   ? Translate("controller.layer")
+                        : !state ? "Transition"
+                        : IsBlendSpace(*state) ? Translate("controller.blend_space") : "State";
+    if (card::Begin(c, "##controller_card", title, layer ? ICON_LC_LAYERS : ICON_LC_LIST_TREE, IM_COL32(110, 190, 235, 255)))
     {
         ImGui::PushID(g.selection.c_str());
-        if (state)
+        if (layer)
+            DrawLayerCard(ctx, *layer);
+        else if (state)
             DrawStateCard(ctx, *state);
         else
             DrawTransitionCard(ctx, *transition);
@@ -2083,7 +2471,7 @@ void DrawControllerGraphWindow(EditorFrameContext& ctx)
             DrawPreviewButton(ctx);
             ImGui::SameLine();
             value_ui::TextDisabled("   %s", g.path.c_str());
-            for (const std::string& problem : Compiled(ctx).problems)
+            for (const std::string& problem : CompiledAll(ctx).problems)
                 if (problem.find("no way out") == std::string::npos && problem.find("is missing") == std::string::npos)
                     ImGui::TextColored(theme::kWarning, "%s", problem.c_str());
             ImGui::Separator();
@@ -2146,6 +2534,10 @@ bool OpenControllerGraph(EditorFrameContext&, const std::string&) { return false
 bool DrawControllerGraphCard(EditorFrameContext&) { return false; }
 bool SaveOpenControllerIfChanged(EditorFrameContext&) { return false; }
 const std::string& ControllerGraphPath() { static const std::string empty; return empty; }
+const engine::assets::SkeletonAsset* ControllerGraphSkeleton(EditorFrameContext&) { return nullptr; }
+std::string ControllerGraphAddLayer(EditorFrameContext&) { return {}; }
+void ControllerGraphShowLayer(const std::string&) {}
+const std::string& ControllerGraphShownLayer() { static const std::string empty; return empty; }
 const engine::addons::animation::AnimationControllerAsset* ControllerGraphAsset() { return nullptr; }
 bool ControllerGraphDirty() { return false; }
 uint64_t ControllerGraphVersion() { return 0; }

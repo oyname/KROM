@@ -19,6 +19,11 @@ struct Bone
     std::string name;
     int32_t     parentIndex = -1; // -1 = root
     Mat4        inverseBindMatrix = Mat4::Identity();
+    // Local transform of the joint in the model (rest pose): the pose without a
+    // clip, and the value of bones a clip does not animate.
+    math::Vec3  restPosition = math::Vec3::Zero();
+    math::Quat  restRotation = math::Quat::Identity();
+    math::Vec3  restScale    = math::Vec3::One();
 };
 
 struct SkeletonAsset : AssetBase

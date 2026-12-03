@@ -18,6 +18,8 @@
 #include "addons/editor/EditorScriptAssets.hpp"
 #include "addons/editor/EditorComponents.hpp"
 #include "addons/editor/EditorPreferences.hpp"
+#include "addons/editor/EditorLocalization.hpp"
+#include "imgui.h"
 #include "addons/mcp/McpImage.hpp"
 #include "core/Debug.hpp"
 #include "core/PathUtf8.hpp"
@@ -27,10 +29,24 @@
 #include <algorithm>
 #include <fstream>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <map>
 #include <unordered_map>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#ifdef CreateWindow
+#undef CreateWindow
+#endif
+#endif
 
 namespace engine::app {
 
@@ -236,7 +252,93 @@ std::string CameraJson(const renderer::addons::editor::EditorCameraState& cam)
 // screenshot or frame_stats already sees the change.
 constexpr uint32_t kSettleFrames = 2u;
 
+struct ScreenshotState
+{
+    struct Image
+    {
+        std::vector<uint8_t> rgba;
+        uint32_t width = 0u, height = 0u;
+        double ms = 0.0;
+    };
+    std::string view;
+    uint32_t frames = 1u;
+    uint32_t columns = 1u;
+    double intervalMs = 100.0;
+    uint32_t settleFrames = 0u;
+    std::chrono::steady_clock::time_point start;
+    std::vector<Image> images;
+    std::vector<std::pair<uint32_t, uint32_t>> tileSizes;
+};
+
 } // namespace
+
+// The editor window's client area with all panels (ImGui included). Windows
+// renders the window itself (PrintWindow), so other windows covering it do not
+// show up.
+bool KromEditorApp::CaptureEditorWindow(std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height,
+                                        std::string& error) const
+{
+#ifdef _WIN32
+    auto* window = m_renderLoop.GetWindow();
+    const platform::NativeWindowHandle handle = window ? window->GetNativeWindowHandle() : platform::NativeWindowHandle{};
+    HWND hwnd = static_cast<HWND>(handle.native);
+    if (!hwnd || !IsWindow(hwnd))
+    {
+        error = "the editor window has no native handle";
+        return false;
+    }
+    if (IsIconic(hwnd))
+    {
+        error = "the editor window is minimized";
+        return false;
+    }
+    RECT client{};
+    GetClientRect(hwnd, &client);
+    const int w = client.right - client.left;
+    const int h = client.bottom - client.top;
+    if (w <= 0 || h <= 0)
+    {
+        error = "the editor window has no visible area";
+        return false;
+    }
+    HDC windowDc = GetDC(hwnd);
+    HDC memory = CreateCompatibleDC(windowDc);
+    HBITMAP bitmap = CreateCompatibleBitmap(windowDc, w, h);
+    HGDIOBJ old = SelectObject(memory, bitmap);
+    // PW_CLIENTONLY | PW_RENDERFULLCONTENT (also GPU-presented content).
+    const BOOL copied = PrintWindow(hwnd, memory, 0x1u | 0x2u);
+    SelectObject(memory, old);
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = w;
+    info.bmiHeader.biHeight = -h;   // top-down
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    rgba.assign(size_t(w) * h * 4u, 0u);
+    const int lines = copied ? GetDIBits(memory, bitmap, 0, static_cast<UINT>(h), rgba.data(), &info, DIB_RGB_COLORS) : 0;
+    DeleteObject(bitmap);
+    DeleteDC(memory);
+    ReleaseDC(hwnd, windowDc);
+    if (lines != h)
+    {
+        error = "reading the editor window failed";
+        return false;
+    }
+    for (size_t i = 0; i < rgba.size(); i += 4u)
+    {
+        std::swap(rgba[i], rgba[i + 2u]);   // BGRA -> RGBA
+        rgba[i + 3u] = 255u;
+    }
+    width = static_cast<uint32_t>(w);
+    height = static_cast<uint32_t>(h);
+    return true;
+#else
+    (void)rgba; (void)width; (void)height;
+    error = "the window view is only available on Windows";
+    return false;
+#endif
+}
 
 void KromEditorApp::UpdateMcpServer(bool sceneLoading)
 {
@@ -260,6 +362,7 @@ void KromEditorApp::UpdateMcpServer(bool sceneLoading)
     {
         auto server = std::make_unique<engine::mcp::McpServer>("krom-editor", kMcpVersion);
         RegisterMcpTools(*server);
+        RegisterMcpAnimationTools(*server);
         // frame_stats may need many frames in a slow Debug editor.
         server->SetCallTimeoutMs(180000u);
         std::string error;
@@ -660,37 +763,134 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
 
     // -------------------------------------------------------------- screenshot
     server.AddTool({"screenshot",
-        "PNG of the scene view (editor camera, as last rendered) or the game view. The image is "
-        "scaled down to maxWidth. The view must be visible in the editor.",
+        "PNG of an editor view: the scene view (editor camera, as last rendered), the game view, the "
+        "animation window's preview (clip or controller preview) or the whole editor window with all "
+        "panels (inspector cards, graphs, timeline). With frames > 1 the view is taken that many times, intervalMs "
+        "apart, and the images come as one grid (row by row, oldest first) to see motion; the "
+        "result lists the time of each image. maxWidth is the width of the whole image.",
         R"j({"type":"object","properties":{)j"
-        R"j("view":{"type":"string","enum":["scene","game"],"description":"Default scene"},)j"
-        R"j("maxWidth":{"type":"integer","description":"Default 1280, 64 to 4096"}}})j",
+        R"j("view":{"type":"string","enum":["scene","game","animation","window"],"description":"Default scene"},)j"
+        R"j("maxWidth":{"type":"integer","description":"Default 1280, 64 to 4096"},)j"
+        R"j("frames":{"type":"integer","description":"Images to take, default 1, 1 to 32"},)j"
+        R"j("intervalMs":{"type":"integer","description":"Time between images, default 100, 16 to 2000"},)j"
+        R"j("columns":{"type":"integer","description":"Images per row of the grid, default up to 8"}}})j",
         [this](McpCall& call) {
-            const bool game = call.ArgString("view", "scene") == "game";
-            const PanelTarget& target = game ? m_gameView : m_sceneView;
-            auto* device = m_renderLoop.GetRenderSystem().GetDevice();
-            if (!device || !target.rt.IsValid() || target.width == 0u || target.height == 0u)
+            if (!call.state)
             {
-                call.Fail(std::string("the ") + (game ? "game" : "scene") + " view is not visible in the editor");
-                return true;
+                auto state = std::make_shared<ScreenshotState>();
+                state->view = call.ArgString("view", "scene");
+                if (state->view != "scene" && state->view != "game" && state->view != "animation" && state->view != "window")
+                {
+                    call.Fail("unknown view '" + state->view + "' (scene, game, animation, window)");
+                    return true;
+                }
+                state->frames = static_cast<uint32_t>(std::clamp(call.ArgNumber("frames", 1.0), 1.0, 32.0));
+                state->intervalMs = std::clamp(call.ArgNumber("intervalMs", 100.0), 16.0, 2000.0);
+                state->columns = static_cast<uint32_t>(std::clamp(call.ArgNumber("columns", std::min(8.0, double(state->frames))),
+                                                                  1.0, double(state->frames)));
+                state->start = std::chrono::steady_clock::now();
+                call.state = state;
+                // A docked animation window behind another tab draws no preview:
+                // bring it to the front and give it a few frames.
+                if (state->view == "animation" && m_editorState.animationWindowOpen && !m_editorState.animationPreviewActive)
+                {
+                    ImGui::SetWindowFocus(renderer::addons::editor::TranslateLabel("animation.title", "Animation##editor").c_str());
+                    state->settleFrames = 4u;
+                }
             }
-            std::vector<uint8_t> pixels;
-            uint32_t width = 0u, height = 0u;
-            if (!device->ReadTexturePixels(device->GetRenderTargetColorTexture(target.rt), pixels, width, height) ||
-                pixels.size() != size_t(width) * height * 4u)
+            auto& state = *static_cast<ScreenshotState*>(call.state.get());
+            if (state.settleFrames > 0u)
             {
-                call.Fail("reading the view back from the GPU failed");
-                return true;
+                --state.settleFrames;
+                state.start = std::chrono::steady_clock::now();
+                return false;
             }
+            const double elapsedMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - state.start).count();
+            if (elapsedMs + 1.0 < state.intervalMs * static_cast<double>(state.images.size()))
+                return false;   // wait for the next image
+
+            ScreenshotState::Image image;
+            image.ms = elapsedMs;
+            std::string error;
+            if (state.view == "window")
+            {
+                if (!CaptureEditorWindow(image.rgba, image.width, image.height, error))
+                {
+                    call.Fail(error);
+                    return true;
+                }
+            }
+            else
+            {
+                RenderTargetHandle rt;
+                if (state.view == "game")
+                    rt = m_gameView.width && m_gameView.height ? m_gameView.rt : RenderTargetHandle::Invalid();
+                else if (state.view == "scene")
+                    rt = m_sceneView.width && m_sceneView.height ? m_sceneView.rt : RenderTargetHandle::Invalid();
+                else
+                    rt = m_editorState.animationWindowOpen && m_editorState.animationPreviewActive
+                       ? m_animationPreviewRT : RenderTargetHandle::Invalid();
+                auto* device = m_renderLoop.GetRenderSystem().GetDevice();
+                if (!device || !rt.IsValid())
+                {
+                    call.Fail(state.view == "animation" ? std::string("the animation window shows no preview (open it with an animated object, "
+                                                                        "or start one with controller_preview)")
+                                                        : "the " + state.view + " view is not visible in the editor");
+                    return true;
+                }
+                if (!device->ReadTexturePixels(device->GetRenderTargetColorTexture(rt), image.rgba, image.width, image.height) ||
+                    image.rgba.size() != size_t(image.width) * image.height * 4u)
+                {
+                    call.Fail("reading the view back from the GPU failed");
+                    return true;
+                }
+            }
+            state.images.push_back(std::move(image));
+            if (state.images.size() < state.frames)
+                return false;
+
+            // One image or a grid of all of them, scaled to maxWidth in total.
             const uint32_t maxWidth = static_cast<uint32_t>(std::clamp(call.ArgNumber("maxWidth", 1280.0), 64.0, 4096.0));
-            std::vector<uint8_t> scaled;
-            uint32_t outWidth = 0u, outHeight = 0u;
-            engine::mcp::DownscaleRgba(pixels, width, height, maxWidth, scaled, outWidth, outHeight);
-            const auto png = engine::mcp::EncodePngRgb(scaled, outWidth, outHeight);
+            const uint32_t columns = state.columns;
+            const uint32_t rows = (static_cast<uint32_t>(state.images.size()) + columns - 1u) / columns;
+            const uint32_t tileMax = std::max(16u, maxWidth / columns);
+            std::vector<std::vector<uint8_t>> tiles;
+            uint32_t tileW = 0u, tileH = 0u;
+            for (const auto& img : state.images)
+            {
+                std::vector<uint8_t> scaled;
+                uint32_t w = 0u, h = 0u;
+                engine::mcp::DownscaleRgba(img.rgba, img.width, img.height, tileMax, scaled, w, h);
+                tileW = std::max(tileW, w);
+                tileH = std::max(tileH, h);
+                tiles.push_back(std::move(scaled));
+                state.tileSizes.emplace_back(w, h);
+            }
+            const uint32_t gap = columns > 1u || rows > 1u ? 2u : 0u;
+            const uint32_t outWidth = columns * tileW + (columns - 1u) * gap;
+            const uint32_t outHeight = rows * tileH + (rows - 1u) * gap;
+            std::vector<uint8_t> sheet(size_t(outWidth) * outHeight * 4u, 0u);
+            for (size_t i = 0; i < tiles.size(); ++i)
+            {
+                const uint32_t ox = static_cast<uint32_t>(i % columns) * (tileW + gap);
+                const uint32_t oy = static_cast<uint32_t>(i / columns) * (tileH + gap);
+                const auto [w, h] = state.tileSizes[i];
+                for (uint32_t y = 0; y < h; ++y)
+                    std::copy_n(&tiles[i][size_t(y) * w * 4u], size_t(w) * 4u, &sheet[(size_t(oy + y) * outWidth + ox) * 4u]);
+            }
+            std::string times;
+            for (const auto& img : state.images)
+            {
+                if (!times.empty()) times += ',';
+                times += Num(std::round(img.ms));
+            }
+            const auto png = engine::mcp::EncodePngRgb(sheet, outWidth, outHeight);
             McpToolResult result;
-            result.text = "{\"view\":" + JsonQuote(game ? "game" : "scene") + ",\"width\":" + std::to_string(outWidth) +
-                          ",\"height\":" + std::to_string(outHeight) + ",\"sourceWidth\":" + std::to_string(width) +
-                          ",\"sourceHeight\":" + std::to_string(height) + ",\"frame\":" + std::to_string(m_mcpFrameIndex) + "}";
+            result.text = "{\"view\":" + JsonQuote(state.view) + ",\"width\":" + std::to_string(outWidth) +
+                          ",\"height\":" + std::to_string(outHeight) + ",\"sourceWidth\":" + std::to_string(state.images.front().width) +
+                          ",\"sourceHeight\":" + std::to_string(state.images.front().height) +
+                          ",\"frames\":" + std::to_string(state.images.size()) + ",\"columns\":" + std::to_string(columns) +
+                          ",\"timesMs\":[" + times + "],\"frame\":" + std::to_string(m_mcpFrameIndex) + "}";
             result.imagePngBase64 = engine::mcp::Base64Encode(png);
             call.Finish(std::move(result));
             return true;

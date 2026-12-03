@@ -133,9 +133,10 @@ static void UpdateSkeletalAnimation(
     int32_t                      rootMotionBone,
     const engine::animation::RootMotionSpace* rootMotionSpace)
 {
+    const std::vector<engine::animation::BonePose> rest = engine::animation::SkeletonPoseEvaluator::RestPose(skeleton);
     std::vector<engine::animation::BonePose> localPoses =
         engine::animation::AnimationSampler::SampleForSkeleton(
-            clip, sampleTime, skeleton.bones.size());
+            clip, sampleTime, skeleton.bones.size(), &rest);
     if (rootMotionSpace && rootMotionBone >= 0 && static_cast<size_t>(rootMotionBone) < localPoses.size())
         engine::animation::RemoveRootMotion(clip, rootMotionBone, *rootMotionSpace,
                                             localPoses[static_cast<size_t>(rootMotionBone)]);
@@ -182,17 +183,43 @@ void SampleClipInto(const assets::AnimationClip& clip, float time, const std::ve
     }
 }
 
-// The skin driven by a player: its own, else the first one below it.
+// A skin below an animator that has an animator of its own follows that one
+// (older scenes gave every skinned mesh its own animator).
+bool HasOwnAnimator(const ecs::World& world, EntityID skin, EntityID owner)
+{
+    return skin != owner && world.Has<AnimationPlayerComponent>(skin);
+}
+
+// The skin driven by a player: its own, else the first one below it. Further
+// skins of the same skeleton show its pose (ShareSkinPose).
 EntityID FindDrivenSkin(const ecs::World& world, EntityID owner, const assets::AssetRegistry& registry)
 {
     if (const auto* skin = world.Get<SkinComponent>(owner); skin && registry.skeletons.Get(skin->skeleton))
         return owner;
     EntityID found = NULL_ENTITY;
     world.View<SkinComponent>([&](EntityID id, const SkinComponent& skin) {
-        if (!found.IsValid() && registry.skeletons.Get(skin.skeleton) && IsSelfOrDescendant(world, id, owner))
+        if (!found.IsValid() && registry.skeletons.Get(skin.skeleton) && !HasOwnAnimator(world, id, owner) &&
+            IsSelfOrDescendant(world, id, owner))
             found = id;
     });
     return found;
+}
+
+// One animator poses a whole model, like Unity's Animator with several skinned
+// mesh renderers or Unreal's leader pose: every skin below it on the same
+// skeleton (a body and its separate joints, clothes) gets the palette of the
+// driven skin, so the parts can never run apart.
+void ShareSkinPose(ecs::World& world, EntityID owner, EntityID driven)
+{
+    const auto* source = world.Get<SkinComponent>(driven);
+    if (!source)
+        return;
+    world.View<SkinComponent>([&](EntityID id, SkinComponent& skin) {
+        if (id == driven || skin.skeleton != source->skeleton || HasOwnAnimator(world, id, owner) ||
+            !IsSelfOrDescendant(world, id, owner))
+            return;
+        skin.bonePalette = source->bonePalette;
+    });
 }
 
 // Calls fire(event) for every event the clip time passed while running from
@@ -336,6 +363,31 @@ AnimationClipInfo AnimationSystem::ResolveClip(const std::string& clipAssetPath)
     return info;
 }
 
+namespace {
+
+// 1 for the named bones and every bone below them, 0 elsewhere; no names: all 1.
+std::vector<float> LayerBoneMask(const assets::SkeletonAsset* skeleton, const std::vector<std::string>& maskBones)
+{
+    if (!skeleton)
+        return {};
+    const size_t count = skeleton->bones.size();
+    std::vector<float> mask(count, maskBones.empty() ? 1.f : 0.f);
+    if (maskBones.empty())
+        return mask;
+    // Bones come parent first in most files, but do not rely on it: walk up.
+    for (size_t b = 0; b < count; ++b)
+        for (int32_t i = static_cast<int32_t>(b), guard = 0; i >= 0 && static_cast<size_t>(i) < count && guard <= static_cast<int32_t>(count);
+             i = skeleton->bones[static_cast<size_t>(i)].parentIndex, ++guard)
+            if (std::find(maskBones.begin(), maskBones.end(), skeleton->bones[static_cast<size_t>(i)].name) != maskBones.end())
+            {
+                mask[b] = 1.f;
+                break;
+            }
+    return mask;
+}
+
+} // namespace
+
 bool AnimationSystem::EnsureControllerBound(ecs::World& world, EntityID entity, AnimationPlayerComponent& player)
 {
     AnimationControllerRuntime& rt = player.controllerState;
@@ -367,7 +419,8 @@ bool AnimationSystem::EnsureControllerBound(ecs::World& world, EntityID entity, 
         {
             const auto* skeleton = m_registry.skeletons.Get(world.Get<SkinComponent>(rt.skinEntity)->skeleton);
             slotCount = skeleton ? skeleton->bones.size() : 0u;
-            rt.rest.assign(slotCount, BonePose{});
+            // Bones a clip does not animate keep the model's rest pose.
+            rt.rest = skeleton ? engine::animation::SkeletonPoseEvaluator::RestPose(*skeleton) : std::vector<BonePose>{};
         }
         else
         {
@@ -422,6 +475,25 @@ bool AnimationSystem::EnsureControllerBound(ecs::World& world, EntityID entity, 
         rt.frozen.assign(slotCount, BonePose{});
         rt.blendScratch.assign(slotCount, BonePose{});
         rt.output = rt.rest;
+
+        // Layers (skeletons only): their own state machines, their bone masks.
+        rt.layers.clear();
+        if (rt.skinEntity.IsValid())
+        {
+            const auto* skeleton = m_registry.skeletons.Get(world.Get<SkinComponent>(rt.skinEntity)->skeleton);
+            rt.layers.resize(controller->layers.size());
+            for (size_t l = 0; l < controller->layers.size(); ++l)
+            {
+                const auto& layer = controller->layers[l];
+                AnimationLayerRuntime& lr = rt.layers[l];
+                ResetAnimationController(*layer.machine, lr.instance);
+                lr.mask = LayerBoneMask(skeleton, layer.maskBones);
+                lr.current.assign(slotCount, BonePose{});
+                lr.previous.assign(slotCount, BonePose{});
+                lr.frozen.assign(slotCount, BonePose{});
+                lr.output.assign(slotCount, BonePose{});
+            }
+        }
         rt.bound = true;
     }
     return true;
@@ -446,25 +518,53 @@ void AnimationSystem::UpdateController(ecs::World& world, EntityID entity, Anima
                                                                 : timeBefore + StateTimeStep(c, in, stateBefore, dt * player.speed);
     // Events of the state that played during this step (up to a transition); a
     // blend space fires those of its clip with the highest weight.
-    if (stateBefore >= 0 && static_cast<size_t>(stateBefore) < c.states.size())
-    {
-        const auto& state = c.states[static_cast<size_t>(stateBefore)];
+    const auto fireEvents = [&](const CompiledAnimationController& m, const AnimationControllerInstance& inst,
+                                int32_t stateBefore, float timeBefore, float timeAfter) {
+        if (stateBefore < 0 || static_cast<size_t>(stateBefore) >= m.states.size())
+            return;
+        const auto& state = m.states[static_cast<size_t>(stateBefore)];
         const auto fire = [&](const assets::AnimationEvent& event) { m_fired.push_back({entity, &event}); };
         if (state.kind == AnimationStateKind::BlendSpace1D)
         {
-            const int32_t sample = BlendSpaceWeightsOf(c, stateBefore, in).Dominant();
+            const int32_t sample = BlendSpaceWeightsOf(m, stateBefore, inst).Dominant();
             if (sample >= 0)
             {
-                const auto& blend = c.blendSamples[static_cast<size_t>(sample)];
+                const auto& blend = m.blendSamples[static_cast<size_t>(sample)];
                 if (const auto* clip = m_registry.animations.Get(blend.clip))
                     ForEachPassedEvent(*clip, blend.duration, state.looping,
-                                       BlendSampleTime(c, stateBefore, sample, timeBefore, true),
-                                       BlendSampleTime(c, stateBefore, sample, timeAfter, true), fire);
+                                       BlendSampleTime(m, stateBefore, sample, timeBefore, true),
+                                       BlendSampleTime(m, stateBefore, sample, timeAfter, true), fire);
             }
         }
         else if (const auto* clip = m_registry.animations.Get(state.clip))
             ForEachPassedEvent(*clip, state.duration, state.looping, timeBefore, timeAfter, fire);
+    };
+    fireEvents(c, in, stateBefore, timeBefore, timeAfter);
+
+    // Layers step after the base on the same parameters; a trigger one of them
+    // used is cleared for all.
+    for (size_t l = 0; l < rt.layers.size() && l < c.layers.size(); ++l)
+    {
+        const CompiledAnimationController& m = *c.layers[l].machine;
+        AnimationLayerRuntime& lr = rt.layers[l];
+        AnimationControllerInstance& li = lr.instance;
+        for (size_t p = 0; p < li.parameters.size() && p < in.parameters.size(); ++p)
+            li.parameters[p] = in.parameters[p];
+        const bool layerWasBlending = li.Blending();
+        const int32_t layerStateBefore = li.current;
+        const float layerTimeBefore = li.currentTime;
+        const bool layerFired = StepAnimationController(m, li, dt * player.speed);
+        const float layerTimeAfter = !layerFired && li.current == layerStateBefore
+                                         ? li.currentTime
+                                         : layerTimeBefore + StateTimeStep(m, li, layerStateBefore, dt * player.speed);
+        fireEvents(m, li, layerStateBefore, layerTimeBefore, layerTimeAfter);
+        for (size_t p = 0; p < li.parameters.size() && p < in.parameters.size(); ++p)
+            if (c.parameters[p].type == AnimationParameterType::Trigger && li.parameters[p] == 0.f)
+                in.parameters[p] = 0.f;
+        if (layerFired && li.previousFrozen && layerWasBlending)
+            lr.frozen = lr.output;
     }
+
     // An interrupted cross-fade fades out from the pose shown last frame.
     if (fired && in.previousFrozen && wasBlending)
         rt.frozen = rt.output;
@@ -568,27 +668,32 @@ void AnimationSystem::UpdateController(ecs::World& world, EntityID entity, Anima
         if (player.applyRootMotion && rootMotionOf(handle, setup) && static_cast<size_t>(setup.bone) < pose.size())
             engine::animation::RemoveRootMotion(*clip, setup.bone, setup.space, pose[static_cast<size_t>(setup.bone)]);
     };
-    const auto sampleState = [&](int32_t state, float time, std::vector<BonePose>& pose) {
+    // A state of machine m into a pose; an empty clip state (layers) shows `below`.
+    const auto sampleState = [&](const CompiledAnimationController& m, const AnimationControllerInstance& inst, size_t sourceBase,
+                                 int32_t state, float time, std::vector<BonePose>& pose, const std::vector<BonePose>& below) {
         if (state < 0)
         {
-            pose = rt.rest;
+            pose = below;
             return;
         }
-        const auto& st = c.states[static_cast<size_t>(state)];
+        const auto& st = m.states[static_cast<size_t>(state)];
         if (st.kind != AnimationStateKind::BlendSpace1D)
         {
-            sampleClip(st.clip, static_cast<size_t>(state), StateSampleTime(c, state, time), pose);
+            if (st.empty)
+                pose = below; // the base's `below` is the rest pose
+            else
+                sampleClip(st.clip, sourceBase + static_cast<size_t>(state), StateSampleTime(m, state, time), pose);
             return;
         }
-        const BlendSpaceWeights weights = BlendSpaceWeightsOf(c, state, in);
+        const BlendSpaceWeights weights = BlendSpaceWeightsOf(m, state, inst);
         if (weights.a < 0)
         {
-            pose = rt.rest;
+            pose = below;
             return;
         }
         const auto sample = [&](int32_t index, std::vector<BonePose>& into) {
-            sampleClip(c.blendSamples[static_cast<size_t>(index)].clip, c.states.size() + static_cast<size_t>(index),
-                       BlendSampleTime(c, state, index, time), into);
+            sampleClip(m.blendSamples[static_cast<size_t>(index)].clip, sourceBase + m.states.size() + static_cast<size_t>(index),
+                       BlendSampleTime(m, state, index, time), into);
         };
         sample(weights.a, pose);
         if (weights.b == weights.a || weights.weightB <= 0.f)
@@ -597,22 +702,48 @@ void AnimationSystem::UpdateController(ecs::World& world, EntityID entity, Anima
         for (size_t i = 0; i < pose.size(); ++i)
             pose[i] = MixPose(pose[i], rt.blendScratch[i], weights.weightB);
     };
-    sampleState(in.current, in.currentTime, rt.current);
-    if (in.Blending())
-    {
-        const std::vector<BonePose>* from = &rt.frozen;
-        if (!in.previousFrozen)
+    // The pose of a machine: its current state, cross-faded from the previous one.
+    const auto poseMachine = [&](const CompiledAnimationController& m, const AnimationControllerInstance& inst, size_t sourceBase,
+                                 std::vector<BonePose>& current, std::vector<BonePose>& previous,
+                                 const std::vector<BonePose>& frozen, const std::vector<BonePose>& below,
+                                 std::vector<BonePose>& output) {
+        sampleState(m, inst, sourceBase, inst.current, inst.currentTime, current, below);
+        if (inst.Blending())
         {
-            sampleState(in.previous, in.previousTime, rt.previous);
-            from = &rt.previous;
+            const std::vector<BonePose>* from = &frozen;
+            if (!inst.previousFrozen)
+            {
+                sampleState(m, inst, sourceBase, inst.previous, inst.previousTime, previous, below);
+                from = &previous;
+            }
+            const float weight = inst.CurrentWeight();
+            for (size_t i = 0; i < output.size(); ++i)
+                output[i] = MixPose((*from)[i], current[i], weight);
         }
-        const float weight = in.CurrentWeight();
-        for (size_t i = 0; i < rt.output.size(); ++i)
-            rt.output[i] = MixPose((*from)[i], rt.current[i], weight);
-    }
-    else
+        else
+        {
+            output = current;
+        }
+    };
+    poseMachine(c, in, 0u, rt.current, rt.previous, rt.frozen, rt.rest, rt.output);
+
+    // Layers, lowest first: each replaces its masked bones by its own pose, by its weight.
+    for (size_t l = 0; l < rt.layers.size() && l < c.layers.size(); ++l)
     {
-        rt.output = rt.current;
+        const auto& layer = c.layers[l];
+        AnimationLayerRuntime& lr = rt.layers[l];
+        if (lr.output.size() != rt.output.size() || lr.mask.size() != rt.output.size())
+            continue;
+        const AnimationControllerInstance& li = lr.instance;
+        const auto isEmpty = [&](int32_t state) {
+            return state < 0 || layer.machine->states[static_cast<size_t>(state)].empty;
+        };
+        if (isEmpty(li.current) && (!li.Blending() || (!li.previousFrozen && isEmpty(li.previous))))
+            continue; // nothing of its own to show
+        poseMachine(*layer.machine, lr.instance, 0u, lr.current, lr.previous, lr.frozen, rt.output, lr.output);
+        for (size_t i = 0; i < rt.output.size(); ++i)
+            if (const float w = layer.weight * lr.mask[i]; w > 0.f)
+                rt.output[i] = w >= 1.f ? lr.output[i] : MixPose(rt.output[i], lr.output[i], w);
     }
 
     if (rt.skinEntity.IsValid())
@@ -620,7 +751,10 @@ void AnimationSystem::UpdateController(ecs::World& world, EntityID entity, Anima
         auto* skin = world.Get<SkinComponent>(rt.skinEntity);
         const auto* skeleton = skin ? m_registry.skeletons.Get(skin->skeleton) : nullptr;
         if (skeleton)
+        {
             engine::animation::SkeletonPoseEvaluator::EvaluateInto(*skeleton, rt.output, rt.worldScratch, skin->bonePalette);
+            ShareSkinPose(world, entity, rt.skinEntity);
+        }
         return;
     }
     for (size_t i = 0; i < rt.nodes.size(); ++i)
@@ -699,16 +833,20 @@ void AnimationSystem::Update(ecs::World& world, float dt)
             if (player.bindingsDirty)
                 RebuildBindings(world, entity, *clip, player);
 
-            // --- Skelett-Pfad: AnimationPlayerComponent + SkinComponent ---
-            if (auto* skin = world.Get<SkinComponent>(entity))
+            // --- Skeleton path: the animator's skin, else the skins of the model below it ---
+            const EntityID skinEntity = FindDrivenSkin(world, entity, m_registry);
+            if (auto* skin = skinEntity.IsValid() ? world.Get<SkinComponent>(skinEntity) : nullptr)
             {
                 const assets::SkeletonAsset* skeleton =
                     m_registry.skeletons.Get(skin->skeleton);
                 if (skeleton)
                 {
+                    math::Mat4 skinToAnimator = math::Mat4::Identity();
+                    math::Quat skinToAnimatorRotation = math::Quat::Identity();
+                    SkinToAnimator(world, skinEntity, entity, skinToAnimator, skinToAnimatorRotation);
                     RootMotionSetup setup;
                     const bool rootMotion = clip->rootMotion.enabled &&
-                                            PrepareRootMotion(*clip, *skeleton, math::Mat4::Identity(), math::Quat::Identity(),
+                                            PrepareRootMotion(*clip, *skeleton, skinToAnimator, skinToAnimatorRotation,
                                                               AnimatorUp(world, entity), setup);
                     StoreRootMotion(player,
                                     rootMotion ? engine::animation::ComputeRootMotion(*clip, setup.bone, setup.space, clip->duration,
@@ -717,6 +855,11 @@ void AnimationSystem::Update(ecs::World& world, float dt)
                                     rootMotion);
                     UpdateSkeletalAnimation(*skin, *clip, *skeleton, sampleTime, setup.bone,
                                             rootMotion && player.applyRootMotion ? &setup.space : nullptr);
+                    ShareSkinPose(world, entity, skinEntity);
+                    // An animator above the skins also moves the objects of its
+                    // hierarchy the clip names (bone objects, attached parts).
+                    if (skinEntity != entity)
+                        UpdateNodeAnimation(world, player, *clip, sampleTime);
                     return;
                 }
             }

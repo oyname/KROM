@@ -1116,11 +1116,21 @@ void ApplyPose(EditorFrameContext& ctx, const TargetNodes& nodes)
     {
         const bool looping = w.clip.looping;
         w.clip.looping = false;
+        const std::vector<anim::BonePose> rest = anim::SkeletonPoseEvaluator::RestPose(*nodes.skeleton);
         const std::vector<anim::BonePose> poses = anim::AnimationSampler::SampleForSkeleton(
-            w.clip, sampleTime, nodes.skeleton->bones.size());
+            w.clip, sampleTime, nodes.skeleton->bones.size(), &rest);
         w.clip.looping = looping;
         if (auto* skin = ctx.world.Get<SkinComponent>(nodes.skinEntity))
+        {
             skin->bonePalette = anim::SkeletonPoseEvaluator::Evaluate(*nodes.skeleton, poses);
+            // Every mesh of the rig shows the pose (a body and its separate joints).
+            const SkeletonHandle skeleton = skin->skeleton;
+            const std::vector<math::Mat4>& palette = skin->bonePalette;
+            for (const EntityID id : nodes.all)
+                if (auto* other = id != nodes.skinEntity ? ctx.world.Get<SkinComponent>(id) : nullptr;
+                    other && other->skeleton == skeleton)
+                    other->bonePalette = palette;
+        }
         for (size_t i = 0; i < poses.size(); ++i)
             if (const auto it = nodes.byName.find(nodes.skeleton->bones[i].name); it != nodes.byName.end())
                 WritePose(ctx, it->second, {poses[i].position, poses[i].rotation, poses[i].scale});
@@ -1286,6 +1296,12 @@ void TickControllerPreview(EditorFrameContext& ctx, const TargetNodes& nodes)
         for (ac::AnimationStateDesc& state : logic.states)
             state.posX = state.posY = 0.f;
         logic.entryPosX = logic.entryPosY = logic.anyPosX = logic.anyPosY = 0.f;
+        for (ac::AnimationLayerDesc& layer : logic.layers)
+        {
+            for (ac::AnimationStateDesc& state : layer.graph.states)
+                state.posX = state.posY = 0.f;
+            layer.graph.entryPosX = layer.graph.entryPosY = layer.graph.anyPosX = layer.graph.anyPosY = 0.f;
+        }
         if (!w.controllerHasBound || !(logic == w.controllerBound))
         {
             // The runtime takes the node pose it finds when binding as rest pose.

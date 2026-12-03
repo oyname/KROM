@@ -27,12 +27,31 @@ struct SkinComponent
     SkeletonHandle skeleton;
     // "<model>#skeleton/<n>", relative to Assets: saved in scenes, resolved on load.
     std::string skeletonAssetPath;
-    std::vector<math::Mat4> bonePalette;
+    std::vector<math::Mat4> bonePalette;   // skeleton space (see skeletonToMesh)
     BufferHandle gpuBuffer;
+    // The mesh is drawn around its skeleton, not around this object (glTF, Unity):
+    // moving the mesh object alone does not move the body away from the bones.
+    // Maps the skeleton's space (the parent of its root bone object) into this
+    // object's space; identity when the model has no bone objects. Kept by
+    // SkinningSystem::Upload; the GPU palette, bounds and picking include it.
+    math::Mat4 skeletonToMesh = math::Mat4::Identity();
+    EntityID   rootBoneEntity = NULL_ENTITY;   // cache of the root bone object
+    uint32_t   rootBoneRetry = 0;              // frames until a missing root bone object is searched again
 };
 
 // Runtime of the controller mode, rebuilt by the AnimationSystem whenever the
 // controller (pointer) changes. Pose buffers are sized once when bound.
+// One layer above the base state machine (skeletons only).
+struct AnimationLayerRuntime
+{
+    addons::animation::AnimationControllerInstance instance;   // parameters mirror the base
+    std::vector<float>                       mask;           // per bone: 1 inside the layer's bone mask
+    std::vector<animation::BonePose>         current;
+    std::vector<animation::BonePose>         previous;
+    std::vector<animation::BonePose>         frozen;
+    std::vector<animation::BonePose>         output;         // the layer's own pose, before masking
+};
+
 struct AnimationControllerRuntime
 {
     std::shared_ptr<const addons::animation::CompiledAnimationController> controller;
@@ -54,6 +73,7 @@ struct AnimationControllerRuntime
     std::vector<animation::BonePose>         blendScratch;   // second clip of a blend space
     std::vector<animation::BonePose>         output;
     std::vector<math::Mat4>                  worldScratch;
+    std::vector<AnimationLayerRuntime>       layers;         // per compiled layer; empty in node mode
     bool                                     bound = false;
 
     void Reset() noexcept

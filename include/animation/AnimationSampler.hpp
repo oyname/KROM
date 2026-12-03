@@ -44,17 +44,18 @@ struct BonePose
 class AnimationSampler
 {
 public:
-    // Gibt pro Bone (index = channel.targetIndex) eine BonePose zurück.
-    // Bones ohne Channel erhalten Identitätsposen.
-    // boneCount: Größe der Ausgabe (entspricht SkeletonAsset::bones.size()).
+    // One BonePose per bone (index = channel.targetIndex). Bones without a channel
+    // keep their rest pose (`rest`, see SkeletonPoseEvaluator::RestPose), or the
+    // identity without one. boneCount: size of the result (SkeletonAsset::bones.size()).
     [[nodiscard]] static std::vector<BonePose> SampleForSkeleton(
-        const AnimationClip& clip,
-        float                time,
-        size_t               boneCount)
+        const AnimationClip&         clip,
+        float                        time,
+        size_t                       boneCount,
+        const std::vector<BonePose>* rest = nullptr)
     {
         const float t = NormalizeTime(clip.duration, time, clip.looping);
 
-        std::vector<BonePose> poses(boneCount);  // rest-pose (T=0, R=Identity, S=1)
+        std::vector<BonePose> poses = rest && rest->size() == boneCount ? *rest : std::vector<BonePose>(boneCount);
 
         for (const AnimationChannel& ch : clip.channels)
         {
