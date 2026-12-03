@@ -10,7 +10,8 @@ namespace engine::script {
 // 6: script::RenderSettings gained burleyDiffuse.
 // 7: explicit compiler/architecture identity and immutable SDK build ID.
 // 8: ComponentScript gained OnLateUpdate (vtable change).
-inline constexpr uint32_t ScriptModuleAbiVersion = 8;
+// 9: IAnimationService gained root motion calls (vtable change), AnimationPlayerComponent root motion fields.
+inline constexpr uint32_t ScriptModuleAbiVersion = 9;
 
 struct ScriptModuleAbi
 {

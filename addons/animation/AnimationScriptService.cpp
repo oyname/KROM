@@ -134,4 +134,27 @@ bool AnimationScriptService::CrossFade(EntityID entity, std::string_view state, 
     return false;
 }
 
+bool AnimationScriptService::GetRootMotion(EntityID entity, math::Vec3& position, math::Quat& rotation)
+{
+    const auto* player = m_world.Get<AnimationPlayerComponent>(entity);
+    position = player && player->hasRootMotion ? player->rootMotionPosition : math::Vec3{};
+    rotation = player && player->hasRootMotion ? player->rootMotionRotation : math::Quat::Identity();
+    return player && player->hasRootMotion;
+}
+
+bool AnimationScriptService::SetApplyRootMotion(EntityID entity, bool apply)
+{
+    auto* player = m_world.Get<AnimationPlayerComponent>(entity);
+    if (!player)
+        return false;
+    player->applyRootMotion = apply;
+    return true;
+}
+
+bool AnimationScriptService::GetApplyRootMotion(EntityID entity)
+{
+    const auto* player = m_world.Get<AnimationPlayerComponent>(entity);
+    return player && player->applyRootMotion;
+}
+
 } // namespace engine::addons::animation

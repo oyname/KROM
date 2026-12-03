@@ -1759,6 +1759,66 @@ void TestRunFrameAnimationEvents(test::TestContext& ctx)
     }
 }
 
+// Root motion of an animator moves its object in RunFrame, along its heading.
+void TestRunFrameRootMotion(test::TestContext& ctx)
+{
+    ecs::ComponentMetaRegistry registry;
+    RegisterCoreComponents(registry);
+    RegisterAnimationComponents(registry);
+    ecs::RegisterComponent<ScriptList>(registry, "ScriptList");
+    ecs::World world(registry);
+    assets::AssetRegistry assets;
+    auto skeleton = std::make_unique<assets::SkeletonAsset>();
+    skeleton->bones.push_back({"Root", -1, math::Mat4::Identity()});
+    const SkeletonHandle skeletonHandle = assets.GetOrAddSkeleton("Models/w.glb#skeleton/0", std::move(skeleton));
+    auto clip = std::make_unique<assets::AnimationClip>();
+    clip->duration = 1.f;
+    clip->looping = true;
+    clip->rootMotion.enabled = true;
+    assets::AnimationChannel channel;
+    channel.targetIndex = 0;
+    channel.targetName = "Root";
+    channel.property = assets::AnimationTargetProperty::Translation;
+    channel.times = {0.f, 1.f};
+    channel.vec3Values = {{0.f, 0.f, 0.f}, {0.f, 0.f, 2.f}};
+    clip->channels.push_back(channel);
+    const AnimationHandle handle = assets.GetOrAddAnimation("Models/w.glb#clip/walk", std::move(clip));
+
+    const EntityID walker = world.CreateEntity();
+    TransformComponent tf{};
+    tf.localRotation = math::Quat::FromAxisAngleDeg({0.f, 1.f, 0.f}, 90.f); // facing +X
+    world.Add<TransformComponent>(walker, tf);
+    SkinComponent skin;
+    skin.skeleton = skeletonHandle;
+    world.Add<SkinComponent>(walker, skin);
+    AnimationPlayerComponent player;
+    player.SetClip(handle);
+    player.looping = true;
+    player.applyRootMotion = true;
+    player.Play();
+    world.Add<AnimationPlayerComponent>(walker, player);
+
+    gameplay::GameSimulation game;
+    game.SetAudioDevice(false);
+    addons::animation::AnimationSystem animation(assets);
+    TransformSystem transforms;
+    BoundsSystem bounds;
+    gameplay::GameFrameSteps steps{};
+    steps.animation = &animation;
+    steps.transforms = &transforms;
+    steps.bounds = &bounds;
+    float total = 0.f;
+    for (int i = 0; i < 30; ++i) // crosses the loop point twice
+        total += game.RunFrame(world, 0.1f, nullptr, {}, steps);
+    const math::Vec3 p = world.Get<TransformComponent>(walker)->localPosition;
+    CHECK(ctx, std::fabs(p.x - 2.f * total) < 1e-2f && std::fabs(p.z) < 1e-3f && std::fabs(p.y) < 1e-4f);
+
+    // Switched off: the object stays where it is.
+    world.Get<AnimationPlayerComponent>(walker)->applyRootMotion = false;
+    game.RunFrame(world, 0.1f, nullptr, {}, steps);
+    CHECK(ctx, std::fabs(world.Get<TransformComponent>(walker)->localPosition.x - p.x) < 1e-5f);
+}
+
 void TestScriptEventsTargetAndBroadcast(test::TestContext& ctx)
 {
     auto reg = MakeCollisionRegistry();
@@ -1963,6 +2023,7 @@ int RunScriptTests()
         .Add("Game frame: delta locks to display", TestFrameDeltaClockLocksToDisplay)
         .Add("Game frame: late update sees physics pose", TestLateUpdateSeesPhysicsPoseOfFrame)
         .Add("Game frame: animation events",     TestRunFrameAnimationEvents)
+        .Add("Game frame: root motion",          TestRunFrameRootMotion)
         .Add("Script reaches the job system",    TestScriptReachesJobSystem)
         .Add("Context: no services is neutral",  TestContextWithoutServicesIsNeutral)
         .Add("Context: physics forwards",        TestContextPhysicsForwardsToService)

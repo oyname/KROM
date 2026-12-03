@@ -8,8 +8,13 @@
 #include "scene/BoundsSystem.hpp"
 #include "scene/TransformSystem.hpp"
 #include "addons/particles/ParticleScriptService.hpp"
+#include "addons/physics/PhysicsComponents.hpp"
+#include "ecs/Components.hpp"
 #include "addons/script/ITextService.hpp"
 #include "ecs/World.hpp"
+
+#include <algorithm>
+#include <cmath>
 
 #ifndef KROM_GAMEPLAY_HAS_PHYSICS
 #define KROM_GAMEPLAY_HAS_PHYSICS 0
@@ -195,6 +200,7 @@ float GameSimulation::RunFrame(ecs::World& world, float unscaledDeltaSeconds,
         for (const addons::animation::FiredAnimationEvent& fired : steps.animation->FiredEvents())
             m_pendingEvents.push_back({fired.event->name, fired.entity, fired.entity, fired.event->value,
                                        math::Vec3{0.f, 0.f, 0.f}, fired.event->text});
+        ApplyRootMotion(world, deltaSeconds);
     }
 
     // Nach Physik und Animation: Kameras folgen der Pose dieses Frames.
@@ -210,6 +216,119 @@ float GameSimulation::RunFrame(ecs::World& world, float unscaledDeltaSeconds,
 
     UpdateLate(world, hooks);
     return deltaSeconds;
+}
+
+void GameSimulation::ApplyRootMotion(ecs::World& world, float deltaSeconds)
+{
+    m_rootMotionBodiesNow.clear();
+    world.View<AnimationPlayerComponent>([&](EntityID entity, AnimationPlayerComponent& player) {
+        if (!player.applyRootMotion || !player.hasRootMotion)
+            return;
+        auto* tf = world.Get<TransformComponent>(entity);
+        if (!tf)
+            return;
+        const math::Vec3 scaled{player.rootMotionPosition.x * tf->localScale.x, player.rootMotionPosition.y * tf->localScale.y,
+                                player.rootMotionPosition.z * tf->localScale.z};
+        const math::Quat turn = player.rootMotionRotation;
+        // World rotation from the local transforms (current this frame).
+        const auto worldRotation = [&](EntityID id) {
+            math::Quat rotation = math::Quat::Identity();
+            for (uint32_t depth = 0u; id.IsValid() && depth < 1024u; ++depth)
+            {
+                if (const auto* t = world.Get<TransformComponent>(id))
+                    rotation = t->localRotation * rotation;
+                const auto* parent = world.Get<ParentComponent>(id);
+                id = parent ? parent->parent : NULL_ENTITY;
+            }
+            return rotation.Normalized();
+        };
+        // The turn is about the animator's up axis; `target` is the animator or a body above it.
+        const auto rotate = [&](EntityID target) {
+            auto* targetTf = world.Get<TransformComponent>(target);
+            if (!targetTf || std::abs(turn.w) >= 1.f - 1e-7f)
+                return;
+            if (target == entity)
+                targetTf->localRotation = (targetTf->localRotation * turn).Normalized();
+            else
+            {
+                const math::Quat animatorWorld = worldRotation(entity);
+                const math::Quat worldTurn = animatorWorld * turn * animatorWorld.Conjugate();
+                const auto* parent = world.Get<ParentComponent>(target);
+                const math::Quat parentWorld = parent ? worldRotation(parent->parent) : math::Quat::Identity();
+                targetTf->localRotation =
+                    (parentWorld.Conjugate() * worldTurn * parentWorld * targetTf->localRotation).Normalized();
+            }
+            targetTf->dirty = true;
+            ++targetTf->localVersion;
+        };
+
+#if KROM_GAMEPLAY_HAS_PHYSICS
+        // A character or dynamic body on the object or above it is moved by the
+        // physics: the motion becomes its velocity for the next physics step.
+        EntityID body = NULL_ENTITY;
+        bool character = false;
+        for (EntityID current = entity; current.IsValid() && !body.IsValid();)
+        {
+            if (const auto* cc = world.Get<CharacterControllerComponent>(current); cc && cc->enabled)
+            {
+                body = current;
+                character = true;
+            }
+            else if (const auto* rb = world.Get<RigidBodyComponent>(current);
+                     rb && rb->enabled && rb->type == RigidBodyType::Dynamic)
+                body = current;
+            const auto* parent = world.Get<ParentComponent>(current);
+            current = parent ? parent->parent : NULL_ENTITY;
+        }
+        physics::PhysicsWorld& physicsWorld = m_backends->physics;
+        if (body.IsValid() && physicsWorld.IsInitialized())
+        {
+            if (!(deltaSeconds > 0.f))
+                return;
+            // World-space motion: the animator's world rotation/scale of the last transform update.
+            math::Vec3 move = tf->localRotation.Rotate(scaled);
+            if (const auto* parent = world.Get<ParentComponent>(entity); parent && parent->parent.IsValid())
+                if (const auto* parentWorld = world.Get<WorldTransformComponent>(parent->parent))
+                    move = parentWorld->matrix.TransformDirection(move);
+            const math::Vec3 velocity = move * (1.f / deltaSeconds);
+            if (character)
+                (void)physicsWorld.SetCharacterMove(body, velocity);
+            else
+            {
+                math::Vec3 current{};
+                (void)physicsWorld.GetLinearVelocity(body, current);
+                (void)physicsWorld.SetLinearVelocity(body, {velocity.x, current.y, velocity.z});
+            }
+            rotate(body);
+            m_rootMotionBodiesNow.push_back(body);
+            return;
+        }
+#endif
+        tf->localPosition += tf->localRotation.Rotate(scaled);
+        tf->dirty = true;
+        ++tf->localVersion;
+        rotate(entity);
+    });
+
+#if KROM_GAMEPLAY_HAS_PHYSICS
+    // Root motion ended (clip without it, animator off): stop the horizontal move once.
+    physics::PhysicsWorld& physicsWorld = m_backends->physics;
+    for (const EntityID body : m_rootMotionBodies)
+    {
+        if (std::find(m_rootMotionBodiesNow.begin(), m_rootMotionBodiesNow.end(), body) != m_rootMotionBodiesNow.end() ||
+            !world.IsAlive(body) || !physicsWorld.IsInitialized())
+            continue;
+        if (physicsWorld.HasCharacter(body))
+            (void)physicsWorld.SetCharacterMove(body, {});
+        else
+        {
+            math::Vec3 current{};
+            if (physicsWorld.GetLinearVelocity(body, current))
+                (void)physicsWorld.SetLinearVelocity(body, {0.f, current.y, 0.f});
+        }
+    }
+#endif
+    m_rootMotionBodies.swap(m_rootMotionBodiesNow);
 }
 
 template<typename Fn>
@@ -433,6 +552,7 @@ void GameSimulation::ApplyScriptRequests(ecs::World& world, const GameSimulation
 
 void GameSimulation::ResetForSceneChange()
 {
+    m_rootMotionBodies.clear();
     m_materialInstances.Release();
     // Trigger-Kontakte der alten Szene ohne Exit-Callbacks verwerfen.
     m_triggers.Reset();
@@ -450,6 +570,7 @@ void GameSimulation::ResetForSceneChange()
 
 void GameSimulation::Shutdown()
 {
+    m_rootMotionBodies.clear();
     m_materialInstances.Release();
     m_triggers.Reset();
     m_pendingEvents.clear();

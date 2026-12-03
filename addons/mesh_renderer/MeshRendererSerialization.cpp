@@ -113,6 +113,8 @@ void RegisterSkinnedMeshSerializationHandlers(serialization::SceneSerializer& se
         w.WriteBool("playing", c.playing);
         w.WriteBool("looping", c.looping);
         w.WriteFloat("speed", c.speed);
+        if (c.applyRootMotion) // only when set: older scenes stay unchanged
+            w.WriteBool("applyRootMotion", true);
         w.EndObject();
     });
 }
@@ -131,6 +133,7 @@ void RegisterSkinnedMeshDeserializationHandlers(serialization::SceneDeserializer
         if (const auto* p = v.Get("playing")) player.playing = p->AsBool();
         if (const auto* p = v.Get("looping")) player.looping = p->AsBool();
         if (const auto* p = v.Get("speed"))   player.speed   = p->AsFloat();
+        if (const auto* p = v.Get("applyRootMotion"); p && p->IsBool()) player.applyRootMotion = p->AsBool();
         if (auto* existing = w.Get<AnimationPlayerComponent>(id);
             existing && existing->clipAssetPath == player.clipAssetPath &&
             existing->controllerAssetPath == player.controllerAssetPath)
@@ -138,6 +141,7 @@ void RegisterSkinnedMeshDeserializationHandlers(serialization::SceneDeserializer
             existing->playing = player.playing;
             existing->looping = player.looping;
             existing->speed = player.speed;
+            existing->applyRootMotion = player.applyRootMotion;
         }
         else
             w.SetComponent(id, std::move(player));

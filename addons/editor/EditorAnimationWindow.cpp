@@ -1706,12 +1706,55 @@ void DrawModelClipRows(EditorFrameContext& ctx)
         BeginModelEdit();
         entry.looping = looping;
     }
-    bool rootMotion = entry.rootMotion;
+    // Root motion: which bone and which parts move the object (see RootMotionSettings).
+    bool rootMotion = entry.rootMotion.enabled;
     if (value_ui::Checkbox(TranslateLabel("animation.root_motion", "Root Motion##anim_model_root").c_str(), &rootMotion))
     {
         BeginModelEdit();
-        entry.rootMotion = rootMotion;
+        entry.rootMotion.enabled = rootMotion;
     }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", Translate("animation.root_motion_hint"));
+    if (!entry.rootMotion.enabled)
+        return;
+    const assets::SkeletonAsset* skeleton = w.copyRoot.IsValid() ? CollectNodes(ctx, w.copyRoot).skeleton : nullptr;
+    const std::string autoLabel = Translate("animation.root_motion_auto");
+    std::string boneRowId;
+    if (ImGui::BeginCombo(value_ui::RowId(TranslateLabel("animation.root_motion_bone", "Root Bone##anim_model_root_bone").c_str(), boneRowId),
+                          entry.rootMotion.bone.empty() ? autoLabel.c_str() : entry.rootMotion.bone.c_str()))
+    {
+        if (ImGui::Selectable(autoLabel.c_str(), entry.rootMotion.bone.empty()) && !entry.rootMotion.bone.empty())
+        {
+            BeginModelEdit();
+            entry.rootMotion.bone.clear();
+        }
+        if (skeleton)
+            for (size_t i = 0; i < skeleton->bones.size(); ++i)
+            {
+                const std::string& bone = skeleton->bones[i].name;
+                if (bone.empty())
+                    continue;
+                ImGui::PushID(static_cast<int>(i));
+                if (ImGui::Selectable(bone.c_str(), bone == entry.rootMotion.bone) && bone != entry.rootMotion.bone)
+                {
+                    BeginModelEdit();
+                    entry.rootMotion.bone = bone;
+                }
+                ImGui::PopID();
+            }
+        ImGui::EndCombo();
+    }
+    const auto part = [&](const char* key, const char* fallback, bool& value) {
+        bool edited = value;
+        if (value_ui::Checkbox(TranslateLabel(key, fallback).c_str(), &edited))
+        {
+            BeginModelEdit();
+            value = edited;
+        }
+    };
+    part("animation.root_motion_xz", "Motion X/Z##anim_model_root_xz", entry.rootMotion.horizontal);
+    part("animation.root_motion_y", "Motion Y##anim_model_root_y", entry.rootMotion.vertical);
+    part("animation.root_motion_yaw", "Rotation (Y)##anim_model_root_yaw", entry.rootMotion.yaw);
 }
 
 // Clip choice, length and loop: label-left rows under the playback buttons.

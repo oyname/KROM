@@ -214,6 +214,7 @@ void ApplyRecordComponents(ecs::World& world,
         player.controllerAssetPath = record.animationControllerPath;
         player.looping = record.loopAnimation;
         player.playing = record.playAnimation;
+        player.applyRootMotion = record.applyRootMotion;
         world.Add<AnimationPlayerComponent>(entity, player);
     }
 
@@ -513,6 +514,8 @@ void WriteRecord(serialization::JsonWriter& w, const PrefabEntityRecord& record)
     }
     w.WriteBool("playAnimation", record.playAnimation);
     w.WriteBool("loopAnimation", record.loopAnimation);
+    if (record.applyRootMotion) // only when set: older prefabs stay unchanged
+        w.WriteBool("applyRootMotion", true);
     if (record.camera) { w.BeginObject("camera"); camera::WriteCameraFields(w, *record.camera); w.EndObject(); }
     if (record.light) { w.BeginObject("light"); lighting::WriteLightingFields(w, *record.light); w.EndObject(); }
     if (record.rigidBody)
@@ -682,6 +685,7 @@ void WriteRecord(serialization::JsonWriter& w, const PrefabEntityRecord& record)
     if (const auto* v = OptionalObjectField(value, "obbIsTrigger")) record.obbIsTrigger = v->AsBool();
     if (const auto* v = OptionalObjectField(value, "playAnimation")) record.playAnimation = v->AsBool();
     if (const auto* v = OptionalObjectField(value, "loopAnimation")) record.loopAnimation = v->AsBool();
+    if (const auto* v = OptionalObjectField(value, "applyRootMotion"); v && v->IsBool()) record.applyRootMotion = v->AsBool();
     if (const auto* v = value.Get("rigidBody"); v && v->IsObject())
         physics::ReadRigidBodyFields(*v, record.rigidBody.emplace());
     if (const auto* v = value.Get("collider"); v && v->IsObject())
@@ -1166,6 +1170,7 @@ PrefabAsset BuildPrefabFromWorldEntity(
             record.animationControllerPath = player->controllerAssetPath;
             record.playAnimation = player->playing;
             record.loopAnimation = player->looping;
+            record.applyRootMotion = player->applyRootMotion;
         }
 
         if (const auto* scriptList = world.Get<script::ScriptList>(entity))
@@ -1366,6 +1371,7 @@ void ResetPrefabInstance(
             player->bindingsDirty = true;
             player->looping = record.loopAnimation;
             player->playing = record.playAnimation;
+            player->applyRootMotion = record.applyRootMotion;
         }
     }
 

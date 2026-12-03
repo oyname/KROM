@@ -81,6 +81,18 @@ struct AnimationPlayerComponent
     std::vector<EntityID> nodeBindings;
     bool bindingsDirty = true;
 
+    // --- Root motion -----------------------------------------------------------
+    // Saved ("apply root motion"): clips with root motion (see the model's .clips)
+    // move this object instead of the pose. Off: the clips play as authored.
+    bool applyRootMotion = false;
+    // Root motion of the last update in this object's local space (heading at the
+    // start of the step, scale not applied); computed whether applied or not.
+    // GameSimulation applies it: position += rotation * (scale * position),
+    // rotation = rotation * rootMotionRotation.
+    math::Vec3 rootMotionPosition = math::Vec3::Zero();
+    math::Quat rootMotionRotation = math::Quat::Identity();
+    bool       hasRootMotion = false;   // a clip with root motion played in the last update
+
     [[nodiscard]] bool HasController() const noexcept { return !controllerAssetPath.empty(); }
 
     void Play() noexcept { playing = true; }
