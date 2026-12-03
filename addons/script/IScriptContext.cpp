@@ -357,6 +357,26 @@ bool IScriptContext::CrossFadeAnimation(std::string_view state, float blendSecon
     return animation && animation->CrossFade(Resolve(entity), state, blendSeconds);
 }
 
+bool IScriptContext::GetRootMotionDelta(math::Vec3& position, math::Quat& rotation, EntityID entity)
+{
+    position = {};
+    rotation = math::Quat::Identity();
+    IAnimationService* animation = GetAnimation();
+    return animation && animation->GetRootMotion(Resolve(entity), position, rotation);
+}
+
+bool IScriptContext::SetRootMotionEnabled(bool enabled, EntityID entity)
+{
+    IAnimationService* animation = GetAnimation();
+    return animation && animation->SetApplyRootMotion(Resolve(entity), enabled);
+}
+
+bool IScriptContext::IsRootMotionEnabled(EntityID entity)
+{
+    IAnimationService* animation = GetAnimation();
+    return animation && animation->GetApplyRootMotion(Resolve(entity));
+}
+
 // ── Partikel ─────────────────────────────────────────────────────────────────
 
 bool IScriptContext::SetMaterialParameter(std::string_view name, float value, EntityID entity)

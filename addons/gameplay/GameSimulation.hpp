@@ -12,6 +12,8 @@
 //   UpdateScripts(world, ...) OnUpdate, events, triggers, collisions,
 //                             OnFixedUpdate + physics, Destroy/LoadScene
 //   AnimationSystem           node/skeleton animation (optional)
+//   ApplyRootMotion           root motion of the animators moves their objects
+//                             (character/rigidbody: as velocity for the next step)
 //   LateUpdateScripts         OnLateUpdate (cameras: pose of this frame)
 //   steps.beforeTransforms    caller hook (local bounds, editor sync)
 //   TransformSystem, BoundsSystem
@@ -128,6 +130,10 @@ private:
     struct Backends;   // Physik/Audio (optional gebaut, siehe CMake)
 
     void ApplyScriptRequests(ecs::World& world, const GameSimulationHooks& hooks);
+    // Root motion of the last animation update (AnimationPlayerComponent with
+    // applyRootMotion): moves the transform, or drives a character controller /
+    // dynamic rigidbody on the object or above it as velocity.
+    void ApplyRootMotion(ecs::World& world, float deltaSeconds);
     // Baut die Dienste einer Script-Phase (Physik, Audio, Partikel, ...) und
     // ruft fn(services) auf; die Dienst-Adapter leben nur waehrenddessen.
     template<typename Fn>
@@ -156,6 +162,9 @@ private:
     MaterialParameterInstances            m_materialInstances;
     // Animation system of the current frame (RunFrame); scripts reach controllers through it.
     addons::animation::AnimationSystem*   m_animation = nullptr;
+    // Bodies root motion drove last frame (stopped once when it ends).
+    std::vector<EntityID>                 m_rootMotionBodies;
+    std::vector<EntityID>                 m_rootMotionBodiesNow;
 };
 
 } // namespace engine::gameplay

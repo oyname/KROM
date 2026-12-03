@@ -24,6 +24,9 @@ public:
     float   GetNormalizedTime(EntityID entity) override;
     bool    IsInTransition(EntityID entity) override;
     bool    CrossFade(EntityID entity, std::string_view state, float blendSeconds) override;
+    bool    GetRootMotion(EntityID entity, math::Vec3& position, math::Quat& rotation) override;
+    bool    SetApplyRootMotion(EntityID entity, bool apply) override;
+    bool    GetApplyRootMotion(EntityID entity) override;
 
 private:
     // The animator with a bound controller, or nullptr (reported once per entity).

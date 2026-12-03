@@ -13,6 +13,7 @@
 #include "animation/AnimationEvaluator.hpp"
 #include "animation/AnimationSampler.hpp"
 #include "animation/ModelClipSettings.hpp"
+#include "animation/RootMotion.hpp"
 #include "animation/SkeletonPoseEvaluator.hpp"
 #include "assets/AssetRegistry.hpp"
 #include "assets/AnimationClip.hpp"
@@ -396,6 +397,207 @@ static void TestAnimationSystemStopsReverseNonLoopingAtStart(test::TestContext& 
     CHECK(ctx, updated && !updated->playing);
 }
 
+
+// =============================================================================
+// Root motion
+// =============================================================================
+
+namespace {
+
+// One root bone walking +2 m/s along `axis` in its own space, optionally turning
+// `turnDeg` per second about `turnAxis`; one second, looping.
+[[nodiscard]] AnimationClip MakeRootMotionClip(const math::Vec3& axis, float turnDeg = 0.f,
+                                               const math::Vec3& turnAxis = {0.f, 1.f, 0.f})
+{
+    AnimationClip clip;
+    clip.name = "Walk";
+    clip.duration = 1.f;
+    clip.looping = true;
+    clip.rootMotion.enabled = true;
+    AnimationChannel translation;
+    translation.targetIndex = 0;
+    translation.targetName = "Root";
+    translation.property = AnimationTargetProperty::Translation;
+    SetKey(translation, 0.f, math::Vec3{0.f, 0.f, 0.f}, {});
+    SetKey(translation, 1.f, axis * 2.f, {});
+    clip.channels.push_back(translation);
+    if (turnDeg != 0.f)
+    {
+        AnimationChannel rotation;
+        rotation.targetIndex = 0;
+        rotation.targetName = "Root";
+        rotation.property = AnimationTargetProperty::Rotation;
+        for (int i = 0; i <= 4; ++i)
+            SetKey(rotation, i * 0.25f, {}, math::Quat::FromAxisAngleDeg(turnAxis, turnDeg * i * 0.25f));
+        clip.channels.push_back(rotation);
+    }
+    return clip;
+}
+
+[[nodiscard]] SkeletonAsset MakeOneBoneSkeleton()
+{
+    SkeletonAsset skeleton;
+    skeleton.bones.push_back({"Root", -1, math::Mat4::Identity()});
+    return skeleton;
+}
+
+} // namespace
+
+static void TestRootMotionAcrossLoop(test::TestContext& ctx)
+{
+    const AnimationClip clip = MakeRootMotionClip({0.f, 0.f, 1.f});
+    const SkeletonAsset skeleton = MakeOneBoneSkeleton();
+    const int32_t bone = FindRootMotionBone(clip, skeleton);
+    CHECK_EQ(ctx, bone, 0);
+    const RootMotionSpace space = MakeRootMotionSpace(clip, skeleton, bone, math::Mat4::Identity(), math::Quat::Identity());
+
+    // Inside one pass, across the loop point (no jump back), over several passes, backwards.
+    CHECK(ctx, NearVec3(ComputeRootMotion(clip, bone, space, 1.f, true, 0.2f, 0.4f).position, {0.f, 0.f, 0.4f}, 1e-4f));
+    CHECK(ctx, NearVec3(ComputeRootMotion(clip, bone, space, 1.f, true, 0.9f, 1.1f).position, {0.f, 0.f, 0.4f}, 1e-4f));
+    CHECK(ctx, NearVec3(ComputeRootMotion(clip, bone, space, 1.f, true, 0.f, 2.5f).position, {0.f, 0.f, 5.f}, 1e-4f));
+    CHECK(ctx, NearVec3(ComputeRootMotion(clip, bone, space, 1.f, true, 1.1f, 0.9f).position, {0.f, 0.f, -0.4f}, 1e-4f));
+    // Not looping: holds at the end.
+    CHECK(ctx, NearVec3(ComputeRootMotion(clip, bone, space, 1.f, false, 0.9f, 1.5f).position, {0.f, 0.f, 0.2f}, 1e-4f));
+
+    // Frame by frame over 3 s sums up to the whole way.
+    math::Vec3 sum{};
+    for (int i = 0; i < 180; ++i)
+        sum += ComputeRootMotion(clip, bone, space, 1.f, true, i / 60.f, (i + 1) / 60.f).position;
+    CHECK(ctx, NearVec3(sum, {0.f, 0.f, 6.f}, 1e-3f));
+
+    // The pose stays at the clip start.
+    BonePose pose = SampleBonePose(clip, bone, 0.5f);
+    CHECK(ctx, NearVec3(pose.position, {0.f, 0.f, 1.f}));
+    RemoveRootMotion(clip, bone, space, pose);
+    CHECK(ctx, NearVec3(pose.position, {0.f, 0.f, 0.f}));
+}
+
+static void TestRootMotionAxesAndSpace(test::TestContext& ctx)
+{
+    // A Z-up rig (glTF from Blender): the skin sits under a node turned -90 deg about X.
+    // Bone +Y is forward (animator -Z), bone +Z is up (animator +Y).
+    AnimationClip clip = MakeRootMotionClip(math::Vec3{0.f, 1.f, 1.f});
+    const SkeletonAsset skeleton = MakeOneBoneSkeleton();
+    const math::Quat zUp = math::Quat::FromAxisAngleDeg({1.f, 0.f, 0.f}, -90.f);
+    const RootMotionSpace space = MakeRootMotionSpace(clip, skeleton, 0, math::Mat4::Rotation(zUp), zUp);
+    RootMotionDelta d = ComputeRootMotion(clip, 0, space, 1.f, true, 0.f, 0.5f);
+    CHECK(ctx, NearVec3(d.position, {0.f, 0.f, -1.f}, 1e-4f)); // vertical not extracted
+    clip.rootMotion.vertical = true;
+    d = ComputeRootMotion(clip, 0, space, 1.f, true, 0.f, 0.5f);
+    CHECK(ctx, NearVec3(d.position, {0.f, 1.f, -1.f}, 1e-4f));
+    clip.rootMotion.horizontal = false;
+    d = ComputeRootMotion(clip, 0, space, 1.f, true, 0.f, 0.5f);
+    CHECK(ctx, NearVec3(d.position, {0.f, 1.f, 0.f}, 1e-4f));
+    // Vertical extracted, horizontal stays in the pose.
+    BonePose pose = SampleBonePose(clip, 0, 0.5f);
+    RemoveRootMotion(clip, 0, space, pose);
+    CHECK(ctx, NearVec3(pose.position, {0.f, 1.f, 0.f}, 1e-4f));
+
+    // Turning 90 deg per second while walking forward: yaw is extracted, the move
+    // follows the heading at the start of each step.
+    AnimationClip turning = MakeRootMotionClip({0.f, 0.f, 0.f}, 90.f);
+    const RootMotionSpace flat = MakeRootMotionSpace(turning, skeleton, 0, math::Mat4::Identity(), math::Quat::Identity());
+    d = ComputeRootMotion(turning, 0, flat, 1.f, true, 0.f, 1.f);
+    const math::Vec3 forward = d.rotation.Rotate({0.f, 0.f, 1.f});
+    CHECK(ctx, NearVec3(forward, {1.f, 0.f, 0.f}, 1e-3f));
+    // Across the loop the turn keeps going: two passes = 180 deg.
+    d = ComputeRootMotion(turning, 0, flat, 1.f, true, 0.5f, 2.5f);
+    CHECK(ctx, NearVec3(d.rotation.Rotate({0.f, 0.f, 1.f}), {0.f, 0.f, -1.f}, 1e-3f));
+    BonePose turned = SampleBonePose(turning, 0, 0.5f);
+    RemoveRootMotion(turning, 0, flat, turned);
+    CHECK(ctx, NearVec3(turned.rotation.Rotate({0.f, 0.f, 1.f}), {0.f, 0.f, 1.f}, 1e-3f));
+
+    // Blend: halfway between two moves.
+    const RootMotionDelta a{{0.f, 0.f, 1.f}, math::Quat::Identity()};
+    const RootMotionDelta b{{1.f, 0.f, 0.f}, math::Quat::Identity()};
+    CHECK(ctx, NearVec3(BlendRootMotion(a, b, 0.5f).position, {0.5f, 0.f, 0.5f}));
+}
+
+static void TestAnimationSystemRootMotion(test::TestContext& ctx)
+{
+    namespace fs = std::filesystem;
+    namespace ac = engine::addons::animation;
+    const fs::path root = fs::temp_directory_path() / "krom_root_motion_system";
+    fs::remove_all(root);
+    fs::create_directories(root);
+
+    assets::AssetRegistry assets;
+    const SkeletonHandle skeletonHandle =
+        assets.GetOrAddSkeleton("Models/walker.glb#skeleton/0", std::make_unique<SkeletonAsset>(MakeOneBoneSkeleton()));
+    (void)assets.GetOrAddAnimation("Models/walker.glb#clip/fwd", std::make_unique<AnimationClip>(MakeRootMotionClip({0.f, 0.f, 1.f})));
+    (void)assets.GetOrAddAnimation("Models/walker.glb#clip/side", std::make_unique<AnimationClip>(MakeRootMotionClip({1.f, 0.f, 0.f})));
+
+    ecs::ComponentMetaRegistry componentRegistry;
+    RegisterCoreComponents(componentRegistry);
+    RegisterAnimationComponents(componentRegistry);
+    ecs::World world(componentRegistry);
+    ac::AnimationSystem system(assets);
+    system.SetAssetSources(root, nullptr);
+
+    // Single clip: motion is reported, the pose stays in place while applied.
+    const EntityID walker = world.CreateEntity();
+    world.Add<TransformComponent>(walker);
+    SkinComponent skin;
+    skin.skeleton = skeletonHandle;
+    world.Add<SkinComponent>(walker, skin);
+    AnimationPlayerComponent player;
+    player.SetClip(assets.FindAnimationByPath("Models/walker.glb#clip/fwd"));
+    player.looping = true;
+    player.applyRootMotion = true;
+    player.Play();
+    world.Add<AnimationPlayerComponent>(walker, player);
+    math::Vec3 sum{};
+    for (int i = 0; i < 9; ++i) // 0.15 s steps, crosses the loop point
+    {
+        system.Update(world, 0.15f);
+        const auto* live = world.Get<AnimationPlayerComponent>(walker);
+        CHECK(ctx, live->hasRootMotion);
+        sum += live->rootMotionPosition;
+        CHECK(ctx, NearVec3(world.Get<SkinComponent>(walker)->bonePalette[0].TransformPoint({0.f, 0.f, 0.f}), {0.f, 0.f, 0.f}, 1e-4f));
+    }
+    CHECK(ctx, NearVec3(sum, {0.f, 0.f, 2.7f}, 1e-3f));
+    // Not applied: the clip plays as authored, the motion is still reported.
+    world.Get<AnimationPlayerComponent>(walker)->applyRootMotion = false;
+    system.Update(world, 0.1f);
+    CHECK(ctx, world.Get<AnimationPlayerComponent>(walker)->hasRootMotion);
+    CHECK(ctx, world.Get<SkinComponent>(walker)->bonePalette[0].TransformPoint({0.f, 0.f, 0.f}).z > 0.1f);
+
+    // Controller: a cross-fade blends the motion of both states by weight.
+    ac::AnimationControllerAsset asset;
+    asset.parameters = {{"p1", "side", ac::AnimationParameterType::Bool, 0.f}};
+    asset.states = {{"s1", "Fwd", ac::AnimationStateKind::Clip, "Models/walker.glb#clip/fwd"},
+                    {"s2", "Side", ac::AnimationStateKind::Clip, "Models/walker.glb#clip/side"}};
+    asset.entryState = "s1";
+    ac::AnimationTransitionDesc t;
+    t.id = "t1";
+    t.from = "s1";
+    t.to = "s2";
+    t.conditions = {{"p1", ac::AnimationConditionOp::IsTrue, 0.f}};
+    t.blendDuration = 1.f;
+    asset.transitions = {t};
+    std::ofstream(root / "Walker.animctrl") << ac::SerializeAnimationController(asset);
+
+    const EntityID figure = world.CreateEntity();
+    world.Add<TransformComponent>(figure);
+    world.Add<SkinComponent>(figure, skin);
+    AnimationPlayerComponent animator;
+    animator.controllerAssetPath = "Walker.animctrl";
+    animator.applyRootMotion = true;
+    animator.Play();
+    world.Add<AnimationPlayerComponent>(figure, animator);
+    system.Update(world, 0.1f);
+    auto* live = world.Get<AnimationPlayerComponent>(figure);
+    CHECK(ctx, live->hasRootMotion && NearVec3(live->rootMotionPosition, {0.f, 0.f, 0.2f}, 1e-4f));
+    CHECK(ctx, live->SetParameter(0, 1.f));
+    system.Update(world, 0.f);   // transition fires
+    system.Update(world, 0.5f);  // weight 0 -> 0.5: mixed at the weight after the step
+    CHECK(ctx, NearVec3(live->rootMotionPosition, {0.5f, 0.f, 0.5f}, 1e-3f));
+    system.Update(world, 0.6f);  // fade done
+    CHECK(ctx, NearVec3(live->rootMotionPosition, {1.2f, 0.f, 0.f}, 1e-3f));
+    CHECK(ctx, NearVec3(world.Get<SkinComponent>(figure)->bonePalette[0].TransformPoint({0.f, 0.f, 0.f}), {0.f, 0.f, 0.f}, 1e-4f));
+    fs::remove_all(root);
+}
+
 // =============================================================================
 // Test-Suite
 // =============================================================================
@@ -507,7 +709,9 @@ void TestModelClipSettingsRoundTrip(test::TestContext& ctx)
     cut.startFrame = 3;
     cut.endFrame = 12;
     cut.looping = false;
-    cut.rootMotion = true;
+    cut.rootMotion.enabled = true;
+    cut.rootMotion.bone = "Hips";
+    cut.rootMotion.vertical = true;
     settings.clips.push_back(cut);
     CHECK(ctx, cut.name == "Walk 2");
 
@@ -515,7 +719,18 @@ void TestModelClipSettingsRoundTrip(test::TestContext& ctx)
     std::string error;
     CHECK(ctx, ParseModelClipSettings(SerializeModelClipSettings(settings), parsed, &error));
     CHECK(ctx, parsed == settings);
-    CHECK(ctx, parsed.Find(cut.id) && parsed.Find(cut.id)->rootMotion);
+    CHECK(ctx, parsed.Find(cut.id) && parsed.Find(cut.id)->rootMotion.enabled &&
+               parsed.Find(cut.id)->rootMotion.bone == "Hips" && parsed.Find(cut.id)->rootMotion.vertical);
+    // Clips without root motion keep the old form "rootMotion": false.
+    CHECK(ctx, SerializeModelClipSettings(settings).find("\"rootMotion\": false") != std::string::npos ||
+               SerializeModelClipSettings(settings).find("\"rootMotion\":false") != std::string::npos);
+    // The old form "rootMotion": true reads as X/Z + yaw from the skeleton root.
+    CHECK(ctx, ParseModelClipSettings(R"({"kromclips":1,"clips":[{"id":"a","source":"Run","rootMotion":true}]})", parsed));
+    CHECK(ctx, parsed.clips[0].rootMotion.enabled && parsed.clips[0].rootMotion.bone.empty() &&
+               parsed.clips[0].rootMotion.horizontal && !parsed.clips[0].rootMotion.vertical && parsed.clips[0].rootMotion.yaw);
+    CHECK(ctx, ParseModelClipSettings(
+        R"({"kromclips":1,"clips":[{"id":"a","source":"Run","rootMotion":{"enabled":false,"bone":"Root","yaw":false}}]})", parsed));
+    CHECK(ctx, !parsed.clips[0].rootMotion.enabled && parsed.clips[0].rootMotion.bone == "Root" && !parsed.clips[0].rootMotion.yaw);
 
     // Missing fields get defaults; entries without id/source are dropped; duplicate ids are renewed.
     CHECK(ctx, ParseModelClipSettings(
@@ -523,7 +738,7 @@ void TestModelClipSettingsRoundTrip(test::TestContext& ctx)
         parsed));
     CHECK(ctx, Near(parsed.fps, kDefaultModelClipFps));
     CHECK_EQ(ctx, parsed.clips.size(), size_t{2});
-    CHECK(ctx, parsed.clips[0].name == "Run" && parsed.clips[0].looping && !parsed.clips[0].rootMotion);
+    CHECK(ctx, parsed.clips[0].name == "Run" && parsed.clips[0].looping && !parsed.clips[0].rootMotion.enabled);
     CHECK(ctx, parsed.clips[1].id != "a" && parsed.clips[1].hasRange && parsed.clips[1].endFrame == 5);
 
     CHECK(ctx, !ParseModelClipSettings(R"({"kromclips":2,"clips":[]})", parsed, &error));
@@ -573,11 +788,11 @@ void TestSliceAnimationClip(test::TestContext& ctx)
     entry.startFrame = 12;
     entry.endFrame = 36;
     entry.looping = false;
-    entry.rootMotion = true;
+    entry.rootMotion.enabled = true;
     std::string error;
     const auto built = BuildModelClip(entry, 24.f, {&source}, &error);
     CHECK(ctx, built.has_value());
-    CHECK(ctx, built && built->name == "Middle" && !built->looping && built->rootMotion && Near(built->duration, 1.f));
+    CHECK(ctx, built && built->name == "Middle" && !built->looping && built->rootMotion.enabled && Near(built->duration, 1.f));
     entry.source = "Gone";
     CHECK(ctx, !BuildModelClip(entry, 24.f, {&source}, &error).has_value());
     CHECK(ctx, error.find("Gone") != std::string::npos);
@@ -1181,6 +1396,9 @@ int RunAnimationTests()
     suite.Add("Controller script API", TestControllerScriptApi);
     suite.Add("Clip event files", TestClipEventFiles);
     suite.Add("Clip event firing", TestClipEventFiring);
+    suite.Add("Root motion across the loop", TestRootMotionAcrossLoop);
+    suite.Add("Root motion axes, space, yaw, blend", TestRootMotionAxesAndSpace);
+    suite.Add("AnimationSystem root motion", TestAnimationSystemRootMotion);
 
     suite.Add("Linear interpolation",           TestLinearInterpolation);
     suite.Add("Looping and clamping",           TestLoopingAndClamping);

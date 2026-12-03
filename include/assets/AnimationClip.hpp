@@ -83,6 +83,27 @@ struct AnimationEvent
 };
 
 // -----------------------------------------------------------------------------
+// RootMotionSettings: the motion of one bone moves the animated object instead
+// of the pose. Each extracted part is removed from the pose; a part that is not
+// extracted stays in the pose ("bake into pose"). Axes are those of the
+// animator object (Y up).
+// -----------------------------------------------------------------------------
+struct RootMotionSettings
+{
+    bool        enabled    = false;
+    std::string bone;               // empty: the skeleton root with a translation channel
+    bool        horizontal = true;  // X/Z
+    bool        vertical   = false; // Y
+    bool        yaw        = true;  // rotation about Y
+
+    [[nodiscard]] bool IsDefault() const noexcept
+    {
+        return !enabled && bone.empty() && horizontal && !vertical && yaw;
+    }
+    bool operator==(const RootMotionSettings&) const = default;
+};
+
+// -----------------------------------------------------------------------------
 // AnimationClip
 // -----------------------------------------------------------------------------
 struct AnimationClip : AssetBase
@@ -91,9 +112,8 @@ struct AnimationClip : AssetBase
     float                         duration = 0.f;   // Gesamtlänge in Sekunden
     std::vector<AnimationChannel> channels;
     bool                          looping  = false;
-    // Root bone motion (XZ + yaw) drives the entity instead of the pose.
-    // Set from a model's clip settings; the runtime part follows later.
-    bool                          rootMotion = false;
+    // Root bone motion drives the entity instead of the pose (model clip settings).
+    RootMotionSettings            rootMotion;
     std::vector<AnimationEvent>   events;           // sorted by time
 };
 

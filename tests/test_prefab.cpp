@@ -272,7 +272,7 @@ void TestModelClipSettingsImport(test::TestContext& ctx)
     const auto* cut = registry.animations.Get(cutHandle);
     CHECK(ctx, legacy && legacy->name == "Move");
     CHECK(ctx, whole && whole->name == "Move" && whole->looping);
-    CHECK(ctx, cut && cut->name == "Second half" && !cut->looping && cut->rootMotion);
+    CHECK(ctx, cut && cut->name == "Second half" && !cut->looping && cut->rootMotion.enabled);
     CHECK(ctx, cut && std::fabs(cut->duration - 0.5f) < 1e-4f);
     if (cut && !cut->channels.empty() && !cut->channels[0].vec3Values.empty())
         CHECK(ctx, std::fabs(cut->channels[0].vec3Values.front().y - 1.f) < 1e-4f); // halfway of 0 -> 2

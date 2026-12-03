@@ -6,6 +6,7 @@
 // that has a controller (*.animctrl). Scripts use the helpers in
 // IScriptContext (SetAnimationFloat, SetAnimationTrigger, ...).
 // =============================================================================
+#include "core/Math.hpp"
 #include "core/Types.hpp"
 
 #include <cstdint>
@@ -35,6 +36,16 @@ public:
     virtual bool  IsInTransition(EntityID entity) = 0;
     // Cross-fades into the named state now, without a transition. False if unknown.
     virtual bool  CrossFade(EntityID entity, std::string_view state, float blendSeconds) = 0;
+
+    // Root motion (any animator, with or without controller). Motion of the last
+    // animation update in the object's local space (heading at the start of the
+    // step, scale not applied); false without animator or when no clip with root
+    // motion played.
+    virtual bool GetRootMotion(EntityID entity, math::Vec3& position, math::Quat& rotation)
+    { (void)entity; position = {}; rotation = math::Quat::Identity(); return false; }
+    // "Apply root motion" of the animator; false without animator.
+    virtual bool SetApplyRootMotion(EntityID entity, bool apply) { (void)entity; (void)apply; return false; }
+    virtual bool GetApplyRootMotion(EntityID entity) { (void)entity; return false; }
 };
 
 } // namespace engine::script

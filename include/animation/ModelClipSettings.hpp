@@ -11,11 +11,15 @@
 //       { "id": "3f9a01c2", "name": "Gallop", "source": "Gallop",
 //         "loop": true, "rootMotion": true },
 //       { "id": "b71e4d08", "name": "Attack_End", "source": "Attack",
-//         "start": 30, "end": 55, "loop": false, "rootMotion": false,
+//         "start": 30, "end": 55, "loop": false,
+//         "rootMotion": { "enabled": true, "bone": "", "xz": true, "y": false, "yaw": true },
 //         "events": [ { "frame": 42, "name": "Hit", "value": 1, "text": "" } ] }
 //     ]
 //   }
 //
+// rootMotion  false, true (= XZ + yaw from the skeleton root) or an object:
+//             bone ("" = skeleton root), xz / y / yaw = parts that move the
+//             object; parts not extracted stay in the pose
 // events      optional; "frame" counts in source frames like start/end
 // source      name of the animation in the model (the Blender action name)
 // start/end   optional frame range (at "fps") cut from the source
@@ -66,7 +70,7 @@ struct ModelClipEntry
     int         startFrame = 0;
     int         endFrame   = 0;
     bool        looping    = true;
-    bool        rootMotion = false;
+    assets::RootMotionSettings rootMotion;
     std::vector<ModelClipEvent> events;   // sorted by frame
 
     bool operator==(const ModelClipEntry&) const = default;
@@ -176,7 +180,20 @@ struct ModelClipSettings
             out.WriteInt("end", entry.endFrame);
         }
         out.WriteBool("loop", entry.looping);
-        out.WriteBool("rootMotion", entry.rootMotion);
+        if (entry.rootMotion.IsDefault())
+        {
+            out.WriteBool("rootMotion", false);
+        }
+        else
+        {
+            out.BeginObject("rootMotion");
+            out.WriteBool("enabled", entry.rootMotion.enabled);
+            out.WriteString("bone", entry.rootMotion.bone);
+            out.WriteBool("xz", entry.rootMotion.horizontal);
+            out.WriteBool("y", entry.rootMotion.vertical);
+            out.WriteBool("yaw", entry.rootMotion.yaw);
+            out.EndObject();
+        }
         if (!entry.events.empty())
         {
             out.BeginArray("events");
@@ -246,8 +263,25 @@ struct ModelClipSettings
             }
             if (const auto* loop = item.Get("loop"); loop && loop->IsBool())
                 entry.looping = loop->AsBool();
-            if (const auto* rootMotion = item.Get("rootMotion"); rootMotion && rootMotion->IsBool())
-                entry.rootMotion = rootMotion->AsBool();
+            if (const auto* rootMotion = item.Get("rootMotion"))
+            {
+                if (rootMotion->IsBool())
+                    entry.rootMotion.enabled = rootMotion->AsBool();
+                else if (rootMotion->IsObject())
+                {
+                    const auto flag = [&](const char* key, bool& value) {
+                        if (const auto* v = rootMotion->Get(key); v && v->IsBool())
+                            value = v->AsBool();
+                    };
+                    entry.rootMotion.enabled = true;
+                    flag("enabled", entry.rootMotion.enabled);
+                    flag("xz", entry.rootMotion.horizontal);
+                    flag("y", entry.rootMotion.vertical);
+                    flag("yaw", entry.rootMotion.yaw);
+                    if (const auto* bone = rootMotion->Get("bone"); bone && bone->IsString())
+                        entry.rootMotion.bone = bone->AsString();
+                }
+            }
             if (const auto* events = item.Get("events"); events && events->IsArray())
             {
                 for (const serialization::JsonValue& e : events->arrayVal)

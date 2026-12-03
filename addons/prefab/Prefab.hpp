@@ -90,6 +90,7 @@ struct PrefabEntityRecord
     bool obbIsTrigger = false;
     bool playAnimation = false;
     bool loopAnimation = true;
+    bool applyRootMotion = false;          // animator: clips with root motion move the object
     std::vector<ScriptRecord> scripts;
 
     // Physics-Addon (nur Daten, keine Simulation)

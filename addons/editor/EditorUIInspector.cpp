@@ -2405,7 +2405,7 @@ struct AnimatorEqual
     bool operator()(const AnimationPlayerComponent& a, const AnimationPlayerComponent& b) const noexcept
     {
         return a.speed == b.speed && a.playing == b.playing && a.looping == b.looping && a.clipAssetPath == b.clipAssetPath &&
-               a.controllerAssetPath == b.controllerAssetPath;
+               a.controllerAssetPath == b.controllerAssetPath && a.applyRootMotion == b.applyRootMotion;
     }
 };
 
@@ -2636,6 +2636,10 @@ static void DrawAnimatorSection(EditorFrameContext& ctx, EntityID entity)
     value_ui::DragFloat(TranslateLabel("animation.speed", "Speed##animator_speed").c_str(), &player->speed, 0.01f, -10.f, 10.f, "%.2f");
     value_ui::Checkbox(TranslateLabel("animation.loop", "Loop##animator_loop").c_str(), &player->looping);
     value_ui::Checkbox(TranslateLabel("animation.play_on_start", "Play on Start##animator_play").c_str(), &player->playing);
+    value_ui::Checkbox(TranslateLabel("animation.apply_root_motion", "Apply Root Motion##animator_root_motion").c_str(),
+                       &player->applyRootMotion);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", Translate("animation.apply_root_motion_hint"));
 
     // Problems are shown, not skipped: a clip that is gone or does not fit the skeleton.
     if (!player->clipAssetPath.empty())

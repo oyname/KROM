@@ -4,6 +4,7 @@
 #include "AnimationSystem.hpp"
 #include "animation/AnimationEvaluator.hpp"
 #include "animation/AnimationSampler.hpp"
+#include "animation/RootMotion.hpp"
 #include "animation/SkeletonPoseEvaluator.hpp"
 #include "assets/AssetRegistry.hpp"
 #include "ecs/Components.hpp"
@@ -128,11 +129,16 @@ static void UpdateSkeletalAnimation(
     SkinComponent&               skin,
     const assets::AnimationClip& clip,
     const assets::SkeletonAsset& skeleton,
-    float                        sampleTime)
+    float                        sampleTime,
+    int32_t                      rootMotionBone,
+    const engine::animation::RootMotionSpace* rootMotionSpace)
 {
-    const std::vector<engine::animation::BonePose> localPoses =
+    std::vector<engine::animation::BonePose> localPoses =
         engine::animation::AnimationSampler::SampleForSkeleton(
             clip, sampleTime, skeleton.bones.size());
+    if (rootMotionSpace && rootMotionBone >= 0 && static_cast<size_t>(rootMotionBone) < localPoses.size())
+        engine::animation::RemoveRootMotion(clip, rootMotionBone, *rootMotionSpace,
+                                            localPoses[static_cast<size_t>(rootMotionBone)]);
 
     skin.bonePalette =
         engine::animation::SkeletonPoseEvaluator::Evaluate(skeleton, localPoses);
@@ -235,6 +241,67 @@ bool IsBelowController(const ecs::World& world, EntityID entity)
         current = next ? next->parent : NULL_ENTITY;
     }
     return false;
+}
+
+// Transform from the skin's space into the animator's local space (the local
+// transforms between them; identity when the animator carries the skin).
+void SkinToAnimator(const ecs::World& world, EntityID skin, EntityID animator, math::Mat4& matrix, math::Quat& rotation)
+{
+    matrix = math::Mat4::Identity();
+    rotation = math::Quat::Identity();
+    EntityID current = skin;
+    for (uint32_t depth = 0u; current.IsValid() && current != animator && depth < 1024u; ++depth)
+    {
+        if (const auto* tf = world.Get<TransformComponent>(current))
+        {
+            matrix = math::Mat4::TRS(tf->localPosition, tf->localRotation, tf->localScale) * matrix;
+            rotation = tf->localRotation * rotation;
+        }
+        const auto* parent = world.Get<ParentComponent>(current);
+        current = parent ? parent->parent : NULL_ENTITY;
+    }
+    rotation = rotation.Normalized();
+}
+
+// World up seen from the animator (its local space): root motion splits along it.
+math::Vec3 AnimatorUp(const ecs::World& world, EntityID animator)
+{
+    math::Quat rotation = math::Quat::Identity();
+    EntityID current = animator;
+    for (uint32_t depth = 0u; current.IsValid() && depth < 1024u; ++depth)
+    {
+        if (const auto* tf = world.Get<TransformComponent>(current))
+            rotation = tf->localRotation * rotation;
+        const auto* parent = world.Get<ParentComponent>(current);
+        current = parent ? parent->parent : NULL_ENTITY;
+    }
+    return rotation.Normalized().Conjugate().Rotate({0.f, 1.f, 0.f});
+}
+
+// Root motion setup of one clip on one skeleton; false when the clip has none.
+struct RootMotionSetup
+{
+    int32_t                           bone = -1;
+    engine::animation::RootMotionSpace space;
+};
+bool PrepareRootMotion(const assets::AnimationClip& clip, const assets::SkeletonAsset& skeleton,
+                       const math::Mat4& skinToAnimator, const math::Quat& skinToAnimatorRotation,
+                       const math::Vec3& up, RootMotionSetup& out)
+{
+    if (!clip.rootMotion.enabled)
+        return false;
+    out.bone = engine::animation::FindRootMotionBone(clip, skeleton);
+    if (out.bone < 0)
+        return false;
+    out.space = engine::animation::MakeRootMotionSpace(clip, skeleton, out.bone, skinToAnimator, skinToAnimatorRotation, up);
+    return true;
+}
+
+void StoreRootMotion(AnimationPlayerComponent& player, const engine::animation::RootMotionDelta& delta, bool has) noexcept
+{
+    player.rootMotionPosition = has ? delta.position : math::Vec3::Zero();
+    player.rootMotionRotation = has ? delta.rotation : math::Quat::Identity();
+    player.hasRootMotion = has;
 }
 
 } // namespace
@@ -366,6 +433,9 @@ void AnimationSystem::UpdateController(ecs::World& world, EntityID entity, Anima
     const bool wasBlending = in.Blending();
     const int32_t stateBefore = in.current;
     const float timeBefore = in.currentTime;
+    const int32_t previousBefore = in.previous;
+    const float previousTimeBefore = in.previousTime;
+    const float weightBefore = in.CurrentWeight();
     const bool fired = StepAnimationController(c, in, dt * player.speed);
     // Events of the state that played during this step (up to a transition).
     if (stateBefore >= 0 && static_cast<size_t>(stateBefore) < c.states.size())
@@ -384,6 +454,69 @@ void AnimationSystem::UpdateController(ecs::World& world, EntityID entity, Anima
     if (rt.output.empty())
         return;
 
+    // Root motion (skeletons only): per state, from the clip settings.
+    const assets::SkeletonAsset* skeleton = nullptr;
+    math::Mat4 skinToAnimator = math::Mat4::Identity();
+    math::Quat skinToAnimatorRotation = math::Quat::Identity();
+    math::Vec3 animatorUp{0.f, 1.f, 0.f};
+    if (rt.skinEntity.IsValid())
+        if (const auto* skin = world.Get<SkinComponent>(rt.skinEntity))
+        {
+            skeleton = m_registry.skeletons.Get(skin->skeleton);
+            if (skeleton)
+            {
+                SkinToAnimator(world, rt.skinEntity, entity, skinToAnimator, skinToAnimatorRotation);
+                animatorUp = AnimatorUp(world, entity);
+            }
+        }
+    const auto rootMotionOf = [&](int32_t state, RootMotionSetup& setup) -> const assets::AnimationClip* {
+        if (!skeleton || state < 0 || static_cast<size_t>(state) >= c.states.size())
+            return nullptr;
+        const auto* clip = m_registry.animations.Get(c.states[static_cast<size_t>(state)].clip);
+        return clip && PrepareRootMotion(*clip, *skeleton, skinToAnimator, skinToAnimatorRotation, animatorUp, setup) ? clip : nullptr;
+    };
+    // Motion of one state over [from, to] (unwrapped state time); false without root motion.
+    const auto stateMotion = [&](int32_t state, float from, float to, engine::animation::RootMotionDelta& out) {
+        RootMotionSetup setup;
+        const assets::AnimationClip* clip = rootMotionOf(state, setup);
+        if (!clip)
+            return false;
+        const auto& st = c.states[static_cast<size_t>(state)];
+        out = engine::animation::ComputeRootMotion(*clip, setup.bone, setup.space, st.duration, st.looping, from, to);
+        return true;
+    };
+    {
+        // The states that played during this step: before a transition fired, the
+        // state left and the one fading out; otherwise the current and previous.
+        const auto stateSpeed = [&](int32_t state) { return c.states[static_cast<size_t>(state)].speed; };
+        engine::animation::RootMotionDelta currentMotion, previousMotion;
+        bool has = false;
+        bool hasCurrent = false, hasPrevious = false;
+        if (stateBefore >= 0 && static_cast<size_t>(stateBefore) < c.states.size())
+        {
+            const float to = !fired && in.current == stateBefore ? in.currentTime
+                                                                 : timeBefore + dt * player.speed * stateSpeed(stateBefore);
+            hasCurrent = stateMotion(stateBefore, timeBefore, to, currentMotion);
+        }
+        if (previousBefore >= 0 && static_cast<size_t>(previousBefore) < c.states.size())
+            hasPrevious = stateMotion(previousBefore, previousTimeBefore,
+                                      previousTimeBefore + dt * player.speed * stateSpeed(previousBefore), previousMotion);
+        engine::animation::RootMotionDelta motion;
+        if (wasBlending)
+        {
+            // A frozen pose or a state without root motion contributes no motion.
+            const float weight = fired ? weightBefore : (in.Blending() ? in.CurrentWeight() : 1.f);
+            motion = engine::animation::BlendRootMotion(previousMotion, currentMotion, weight);
+            has = hasCurrent || hasPrevious;
+        }
+        else
+        {
+            motion = currentMotion;
+            has = hasCurrent;
+        }
+        StoreRootMotion(player, motion, has);
+    }
+
     const auto sampleState = [&](int32_t state, float time, std::vector<BonePose>& pose) {
         pose = rt.rest; // same size: copies, no allocation
         if (state < 0)
@@ -393,6 +526,9 @@ void AnimationSystem::UpdateController(ecs::World& world, EntityID entity, Anima
             return;
         const std::vector<int32_t>* slots = rt.skinEntity.IsValid() ? nullptr : &rt.stateSlots[static_cast<size_t>(state)];
         SampleClipInto(*clip, StateSampleTime(c, state, time), slots, pose);
+        RootMotionSetup setup;
+        if (player.applyRootMotion && rootMotionOf(state, setup) && static_cast<size_t>(setup.bone) < pose.size())
+            engine::animation::RemoveRootMotion(*clip, setup.bone, setup.space, pose[static_cast<size_t>(setup.bone)]);
     };
     sampleState(in.current, in.currentTime, rt.current);
     if (in.Blending())
@@ -443,6 +579,7 @@ void AnimationSystem::Update(ecs::World& world, float dt)
     m_fired.clear();
     bool anyController = false;
     world.View<AnimationPlayerComponent>([&](EntityID entity, AnimationPlayerComponent& player) {
+        StoreRootMotion(player, {}, false);
         if (!IsEntityActiveInHierarchy(world, entity)) return;
         if (!player.HasController())
             return;
@@ -468,6 +605,7 @@ void AnimationSystem::Update(ecs::World& world, float dt)
             // --- Zeit vorrücken ---
             const float timeBefore = player.currentTime;
             player.currentTime += dt * player.speed;
+            const float unwrappedTime = player.currentTime;
             ForEachPassedEvent(*clip, clip->duration, player.looping, timeBefore, player.currentTime,
                                [&](const assets::AnimationEvent& event) { m_fired.push_back({entity, &event}); });
 
@@ -501,10 +639,21 @@ void AnimationSystem::Update(ecs::World& world, float dt)
                     m_registry.skeletons.Get(skin->skeleton);
                 if (skeleton)
                 {
-                    UpdateSkeletalAnimation(*skin, *clip, *skeleton, sampleTime);
+                    RootMotionSetup setup;
+                    const bool rootMotion = clip->rootMotion.enabled &&
+                                            PrepareRootMotion(*clip, *skeleton, math::Mat4::Identity(), math::Quat::Identity(),
+                                                              AnimatorUp(world, entity), setup);
+                    StoreRootMotion(player,
+                                    rootMotion ? engine::animation::ComputeRootMotion(*clip, setup.bone, setup.space, clip->duration,
+                                                                                      player.looping, timeBefore, unwrappedTime)
+                                               : engine::animation::RootMotionDelta{},
+                                    rootMotion);
+                    UpdateSkeletalAnimation(*skin, *clip, *skeleton, sampleTime, setup.bone,
+                                            rootMotion && player.applyRootMotion ? &setup.space : nullptr);
                     return;
                 }
             }
+            StoreRootMotion(player, {}, false);
 
             // --- Node-Pfad: reine TransformComponent-Schreibweise ---
             UpdateNodeAnimation(world, player, *clip, sampleTime);

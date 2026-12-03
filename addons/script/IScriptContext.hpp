@@ -398,6 +398,17 @@ public:
     // Blendet sofort in den State ueber, ohne Transition (blendSeconds 0 = hart).
     bool CrossFadeAnimation(std::string_view state, float blendSeconds = 0.25f, EntityID entity = NULL_ENTITY);
 
+    // ── Root Motion ──────────────────────────────────────────────────────────
+    // Fuer jeden Animator (mit oder ohne Controller). Bewegung des Wurzelknochens
+    // im letzten Animations-Update, im lokalen Raum des Objekts (Blickrichtung zu
+    // Beginn des Schritts, ohne Skalierung). Selbst anwenden z. B. bei
+    // ausgeschaltetem "Root Motion anwenden": Translate(position, Space::Self).
+    // false ohne Animator oder wenn kein Clip mit Root Motion lief.
+    bool GetRootMotionDelta(math::Vec3& position, math::Quat& rotation, EntityID entity = NULL_ENTITY);
+    // Schalter "Root Motion anwenden" des Animators; false ohne Animator.
+    bool SetRootMotionEnabled(bool enabled, EntityID entity = NULL_ENTITY);
+    [[nodiscard]] bool IsRootMotionEnabled(EntityID entity = NULL_ENTITY);
+
     // ── Transform (lokaler Raum) ─────────────────────────────────────────────
     [[nodiscard]] math::Vec3 GetPosition(EntityID entity = NULL_ENTITY);
     void SetPosition(const math::Vec3& position, EntityID entity = NULL_ENTITY);
