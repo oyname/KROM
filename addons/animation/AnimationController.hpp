@@ -14,10 +14,12 @@
 //                                running cross-fade. Sized once when bound;
 //                                StepAnimationController allocates nothing.
 //
-// File format ("kromanimctrl": 1):
+// File format ("kromanimctrl": 1, or 2 when a blend space is in it):
 //   entry        state id entered on start (missing: first state)
 //   parameters   { id, name, type: float|int|bool|trigger, default }
 //   states       { id, name, kind: "clip", clip, speed, pos: [x, y] }
+//                { id, name, kind: "blend1d", param, speed, pos,
+//                  samples: [{ clip, at }] }   (version 2, sorted by "at")
 //   transitions  { id, from: state id | "any", to, priority, conditions,
 //                  blend (s), exitTime (normalized, absent = none),
 //                  interruptible }
@@ -31,6 +33,15 @@
 // and large steps). While a cross-fade runs, new transitions are checked only
 // if it is interruptible; an interruption freezes the blended pose. Triggers
 // stay set until a firing transition consumes them.
+//
+// Blend space (1D): the clips sit on one axis driven by a float or int
+// parameter; the two neighbours of the value mix by their distance (outside
+// the ends only the end clip plays). The state time is the normalized phase
+// (1 = one cycle) and the cycle lasts the weighted mix of the neighbours'
+// durations, so clips of different length stay in step (foot cycles). Every
+// clip samples at phase * its own duration. The phase loops when all clips
+// loop. Clip events fire from the clip with the highest weight only; root
+// motion mixes the neighbours' deltas by weight.
 // =============================================================================
 #include "core/Types.hpp"
 
@@ -84,17 +95,27 @@ struct AnimationConditionDesc
     bool operator==(const AnimationConditionDesc&) const = default;
 };
 
-enum class AnimationStateKind : uint8_t { Clip };
+enum class AnimationStateKind : uint8_t { Clip, BlendSpace1D };
+
+struct AnimationBlendSampleDesc
+{
+    std::string clipAssetPath;   // relative to Assets
+    float       position = 0.f;  // on the parameter axis ("at")
+
+    bool operator==(const AnimationBlendSampleDesc&) const = default;
+};
 
 struct AnimationStateDesc
 {
     std::string        id;
     std::string        name;
     AnimationStateKind kind = AnimationStateKind::Clip;
-    std::string        clipAssetPath;   // relative to Assets
+    std::string        clipAssetPath;   // relative to Assets (kind Clip)
     float              speed = 1.f;
     float              posX = 0.f;      // editor graph
     float              posY = 0.f;
+    std::string        blendParameterId;                  // kind BlendSpace1D: parameter id
+    std::vector<AnimationBlendSampleDesc> samples;        // kind BlendSpace1D: sorted by position
 
     bool operator==(const AnimationStateDesc&) const = default;
 };
@@ -130,6 +151,9 @@ struct AnimationControllerAsset
     // A new id not used by any state, parameter or transition.
     [[nodiscard]] std::string NewId(char prefix) const;
 };
+
+// Sorts the samples of a blend space by position (stable: equal positions keep their order).
+void SortBlendSamples(AnimationStateDesc& state);
 
 [[nodiscard]] std::string SerializeAnimationController(const AnimationControllerAsset& asset);
 bool ParseAnimationController(const std::string& json, AnimationControllerAsset& out, std::string* error = nullptr);
@@ -176,15 +200,31 @@ struct CompiledAnimationController
         bool     interruptible = true;
         bool     valid = true;                 // false: refers to a deleted parameter
     };
+    struct BlendSample
+    {
+        std::string     clipAssetPath;
+        AnimationHandle clip;
+        float           duration = 0.f;
+        bool            looping = false;
+        bool            found = false;
+        float           position = 0.f;
+    };
     struct State
     {
         std::string     name;
+        AnimationStateKind kind = AnimationStateKind::Clip;
         std::string     clipAssetPath;
         AnimationHandle clip;
         float           duration = 0.f;
         bool            looping = false;
         bool            clipFound = false;
         float           speed = 1.f;
+        // Blend space: its samples in blendSamples (sorted by position) and the
+        // parameter driving it (-1: none, the first sample plays). duration is the
+        // longest found clip (0: nothing to play), looping = every found clip loops.
+        int32_t         blendParameter = -1;
+        uint32_t        firstSample = 0;
+        uint32_t        sampleCount = 0;
         uint32_t        firstTransition = 0;   // into stateTransitions, sorted
         uint32_t        transitionCount = 0;
     };
@@ -193,6 +233,7 @@ struct CompiledAnimationController
     std::vector<State>      states;
     std::vector<Condition>  conditions;
     std::vector<Transition> transitions;       // file order
+    std::vector<BlendSample> blendSamples;     // of all blend spaces
     std::vector<uint32_t>   stateTransitions;  // per state, sorted by priority
     std::vector<uint32_t>   anyTransitions;    // Any State, sorted by priority
     int32_t                 entry = -1;
@@ -231,10 +272,39 @@ struct AnimationControllerInstance
 // Parameters to their defaults, the entry state at time 0.
 void ResetAnimationController(const CompiledAnimationController& controller, AnimationControllerInstance& instance);
 
-// Normalized time of a state (1 = one pass through its clip).
+// Normalized time of a state (1 = one pass through its clip; a blend space's
+// time already is its phase).
 [[nodiscard]] float NormalizedStateTime(const CompiledAnimationController& controller, int32_t state, float time) noexcept;
 // Clip time to sample: wrapped for looping clips, held at the end otherwise.
+// Clip states only (a blend space samples each clip, see BlendSampleTime).
 [[nodiscard]] float StateSampleTime(const CompiledAnimationController& controller, int32_t state, float time) noexcept;
+
+// The two samples of a blend space that play: `weightB` of b, the rest of a
+// (indices into blendSamples; b = a when one clip plays, a = -1 when none).
+struct BlendSpaceWeights
+{
+    int32_t a = -1;
+    int32_t b = -1;
+    float   weightB = 0.f;
+
+    // The sample with the higher weight (a on a tie); -1 when none.
+    [[nodiscard]] int32_t Dominant() const noexcept { return weightB > 0.5f ? b : a; }
+};
+[[nodiscard]] BlendSpaceWeights EvaluateBlendSpace1D(const CompiledAnimationController& controller, int32_t state,
+                                                     float parameterValue) noexcept;
+// Weights at the instance's current parameter value.
+[[nodiscard]] BlendSpaceWeights BlendSpaceWeightsOf(const CompiledAnimationController& controller, int32_t state,
+                                                    const AnimationControllerInstance& instance) noexcept;
+// Length of one cycle of a blend space for these weights (seconds, speed not applied).
+[[nodiscard]] float BlendSpaceCycleDuration(const CompiledAnimationController& controller, const BlendSpaceWeights& weights) noexcept;
+// Clip time of a sample at a blend-space phase (unwrapped when `unwrapped`, for
+// events and root motion; else wrapped or held like StateSampleTime).
+[[nodiscard]] float BlendSampleTime(const CompiledAnimationController& controller, int32_t state, int32_t sample,
+                                    float phase, bool unwrapped = false) noexcept;
+// How far a state's time moves in dt (state speed applied; a blend space moves
+// its phase by the cycle length at the current parameter value).
+[[nodiscard]] float StateTimeStep(const CompiledAnimationController& controller, const AnimationControllerInstance& instance,
+                                  int32_t state, float dt) noexcept;
 
 // Advances times and the cross-fade, then fires at most one transition.
 // Returns true when a transition fired (instance.lastTransition).

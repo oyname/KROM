@@ -298,10 +298,41 @@ bool StateClipFound(EditorFrameContext& ctx, const std::string& stateId)
     return false;
 }
 
+bool IsBlendSpace(const anim::AnimationStateDesc& state)
+{
+    return state.kind == anim::AnimationStateKind::BlendSpace1D;
+}
+
+// A clip of the state (or of one of its blend samples) is set but cannot be found.
+bool StateMissingClip(EditorFrameContext& ctx, const anim::AnimationStateDesc& state)
+{
+    if (!IsBlendSpace(state))
+        return !state.clipAssetPath.empty() && !StateClipFound(ctx, state.id);
+    const auto& c = Compiled(ctx);
+    const auto& states = G().asset.states;
+    for (size_t i = 0; i < states.size() && i < c.states.size(); ++i)
+        if (states[i].id == state.id)
+            for (uint32_t k = 0; k < c.states[i].sampleCount; ++k)
+                if (!c.blendSamples[c.states[i].firstSample + k].found)
+                    return true;
+    return false;
+}
+
+bool StateHasClips(const anim::AnimationStateDesc& state)
+{
+    return IsBlendSpace(state) ? !state.samples.empty() : !state.clipAssetPath.empty();
+}
+
+// Float and int parameters can drive a blend space.
+bool IsAxisParameter(const anim::AnimationParameterDesc& p)
+{
+    return p.type == AnimationParameterType::Float || p.type == AnimationParameterType::Int;
+}
+
 bool StateHasExit(EditorFrameContext& ctx, const anim::AnimationStateDesc& state)
 {
     const auto& g = G();
-    if (state.clipAssetPath.empty() || g.asset.states.size() < 2u)
+    if (!StateHasClips(state) || g.asset.states.size() < 2u)
         return true;
     for (const auto& t : g.asset.transitions)
         if (t.from == state.id || t.from == anim::kAnyStateId)
@@ -348,6 +379,64 @@ std::string ControllerGraphAddState(EditorFrameContext& ctx, const std::string& 
     g.asset.states.push_back(state);
     g.selection = state.id;
     return state.id;
+}
+
+std::string ControllerGraphAddBlendSpace(EditorFrameContext&, float x, float y)
+{
+    GraphState& g = G();
+    if (g.path.empty())
+        return {};
+    BeginEdit();
+    anim::AnimationStateDesc state;
+    state.id = g.asset.NewId('s');
+    state.kind = anim::AnimationStateKind::BlendSpace1D;
+    state.name = UniqueStateName("Blend Space");
+    for (const auto& p : g.asset.parameters)
+        if (IsAxisParameter(p))
+        {
+            state.blendParameterId = p.id;
+            break;
+        }
+    state.posX = x;
+    state.posY = y;
+    if (g.asset.states.empty() || !g.asset.FindState(g.asset.entryState))
+        g.asset.entryState = state.id;
+    g.asset.states.push_back(state);
+    g.selection = state.id;
+    return state.id;
+}
+
+bool ControllerGraphAddBlendSample(EditorFrameContext&, const std::string& stateId, const std::string& clipAssetPath)
+{
+    auto* state = FindState(stateId);
+    if (!state || !IsBlendSpace(*state) || clipAssetPath.empty())
+        return false;
+    BeginEdit();
+    const float position = state->samples.empty() ? 0.f : state->samples.back().position + 1.f;
+    state->samples.push_back({clipAssetPath, position});
+    anim::SortBlendSamples(*state);
+    return true;
+}
+
+bool ControllerGraphConvertToBlendSpace(EditorFrameContext& ctx, const std::string& stateId)
+{
+    auto* state = FindState(stateId);
+    if (!state || IsBlendSpace(*state))
+        return false;
+    BeginEdit();
+    state->kind = anim::AnimationStateKind::BlendSpace1D;
+    if (!state->clipAssetPath.empty())
+        state->samples.push_back({state->clipAssetPath, 0.f});
+    state->clipAssetPath.clear();
+    if (state->blendParameterId.empty())
+        for (const auto& p : G().asset.parameters)
+            if (IsAxisParameter(p))
+            {
+                state->blendParameterId = p.id;
+                break;
+            }
+    (void)ctx;
+    return true;
 }
 
 std::string ControllerGraphAddTransition(EditorFrameContext&, const std::string& fromId, const std::string& toId)
@@ -989,7 +1078,7 @@ void DrawCanvas(EditorFrameContext& ctx)
         if (isEntry) fill = theme::U32(theme::Hex(0x1F3F2E));
         if (isAny)   fill = theme::U32(theme::Hex(0x1C3A3F));
         dl.AddRectFilled(n.min, n.max, fill, rounding);
-        const bool missingClip = state && !state->clipAssetPath.empty() && !StateClipFound(ctx, state->id);
+        const bool missingClip = state && StateMissingClip(ctx, *state);
         ImU32 border = theme::U32(theme::kBorder);
         if (isEntry) border = theme::U32(theme::kSuccess);
         if (isAny)   border = theme::U32(theme::Hex(0x3FA7B0));
@@ -1032,9 +1121,22 @@ void DrawCanvas(EditorFrameContext& ctx)
         const float pad = 6.f * g.zoom;
         if (state)
         {
-            dl.AddText(ImVec2(n.min.x + pad, n.min.y + pad * 0.6f), theme::U32(theme::kText), title);
-            const std::string clip = state->clipAssetPath.empty() ? std::string(Translate("controller.no_clip"))
-                                                                  : EditorClipLabel(ctx, state->clipAssetPath);
+            std::string clip;
+            if (IsBlendSpace(*state))
+            {
+                // A blend space: icon before the name, "1D: <parameter>  (<clips>)" below.
+                const std::string named = std::string(ICON_LC_LAYERS " ") + title;
+                dl.AddText(ImVec2(n.min.x + pad, n.min.y + pad * 0.6f), theme::U32(theme::kText), named.c_str());
+                const auto* p = g.asset.FindParameter(state->blendParameterId);
+                clip = "1D: " + (p ? p->name : std::string(Translate("controller.blend_no_parameter"))) + "  (" +
+                       std::to_string(state->samples.size()) + ")";
+            }
+            else
+            {
+                dl.AddText(ImVec2(n.min.x + pad, n.min.y + pad * 0.6f), theme::U32(theme::kText), title);
+                clip = state->clipAssetPath.empty() ? std::string(Translate("controller.no_clip"))
+                                                    : EditorClipLabel(ctx, state->clipAssetPath);
+            }
             dl.AddText(ImVec2(n.min.x + pad, n.min.y + pad * 0.6f + ImGui::GetFontSize() + 2.f),
                        missingClip ? dangerColor : theme::U32(theme::kTextDisabled), clip.c_str());
         }
@@ -1125,6 +1227,8 @@ void DrawCanvas(EditorFrameContext& ctx)
         {
             if (ImGui::MenuItem(TranslateLabel("controller.new_state", "New State").c_str()))
                 ControllerGraphAddState(ctx, {}, Snap(g.popupWorld.x), Snap(g.popupWorld.y));
+            if (ImGui::MenuItem(TranslateLabel("controller.new_blend_space", "New Blend Space (1D)").c_str()))
+                ControllerGraphAddBlendSpace(ctx, Snap(g.popupWorld.x), Snap(g.popupWorld.y));
         }
         if (onState || g.popupNode == anim::kAnyStateId)
             if (ImGui::MenuItem(TranslateLabel("controller.make_transition", "Make Transition").c_str()))
@@ -1134,6 +1238,9 @@ void DrawCanvas(EditorFrameContext& ctx)
             if (ImGui::MenuItem(TranslateLabel("controller.set_entry", "Set as Start State").c_str(), nullptr, false,
                                 g.asset.entryState != g.popupNode))
                 ControllerGraphSetEntry(ctx, g.popupNode);
+            if (const auto* s = g.asset.FindState(g.popupNode); s && !IsBlendSpace(*s))
+                if (ImGui::MenuItem(TranslateLabel("controller.convert_blend_space", "Convert to Blend Space").c_str()))
+                    ControllerGraphConvertToBlendSpace(ctx, g.popupNode);
             if (ImGui::MenuItem(TranslateLabel("controller.duplicate", "Duplicate").c_str()))
                 if (const auto* s = g.asset.FindState(g.popupNode))
                 {
@@ -1141,7 +1248,13 @@ void DrawCanvas(EditorFrameContext& ctx)
                     const std::string id = ControllerGraphAddState(ctx, copy.clipAssetPath, copy.posX + 2.f * kGrid, copy.posY + 2.f * kGrid);
                     if (auto* added = FindState(id))
                     {
-                        added->speed = copy.speed;
+                        // Everything but id, name and place (blend spaces keep their clips).
+                        const std::string addedId = added->id;
+                        const float x = added->posX, y = added->posY;
+                        *added = copy;
+                        added->id = addedId;
+                        added->posX = x;
+                        added->posY = y;
                         added->name = UniqueStateName(copy.name);
                     }
                 }
@@ -1157,14 +1270,25 @@ void DrawCanvas(EditorFrameContext& ctx)
         ImGui::EndPopup();
     }
 
-    // A clip dropped from the asset browser becomes a state with that clip.
+    // A clip dropped from the asset browser becomes a state with that clip; dropped
+    // on a blend space it becomes one more clip of it.
     if (ImGui::BeginDragDropTarget())
     {
         if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("KROM_ASSET_ANIMATION"))
             if (const char* dropped = static_cast<const char*>(payload->Data); dropped && dropped[0] != '\0')
             {
-                const ImVec2 world = toWorld(io.MousePos);
-                ControllerGraphAddState(ctx, dropped, Snap(world.x), Snap(world.y));
+                std::string blendTarget;
+                for (const auto& n : nodes)
+                    if (ImGui::IsMouseHoveringRect(n.min, n.max))
+                        if (const auto* s = g.asset.FindState(n.id); s && IsBlendSpace(*s))
+                            blendTarget = n.id;
+                if (!blendTarget.empty())
+                    ControllerGraphAddBlendSample(ctx, blendTarget, dropped);
+                else
+                {
+                    const ImVec2 world = toWorld(io.MousePos);
+                    ControllerGraphAddState(ctx, dropped, Snap(world.x), Snap(world.y));
+                }
             }
         ImGui::EndDragDropTarget();
     }
@@ -1177,24 +1301,25 @@ void DrawCanvas(EditorFrameContext& ctx)
 // ---------------------------------------------------------------------------
 
 // A clip of the same file: model clips by name, .anim clips by name.
-void DrawClipChoice(EditorFrameContext& ctx, anim::AnimationStateDesc& state)
+void DrawClipChoice(EditorFrameContext& ctx, std::string& clipAssetPath, const char* comboId = "##state_clip", bool rowLabel = true)
 {
-    value_ui::RowLabel("Clip");
+    if (rowLabel)
+        value_ui::RowLabel("Clip");
     const char* noClip = Translate("controller.no_clip");
-    const std::string label = state.clipAssetPath.empty() ? std::string(noClip) : EditorClipLabel(ctx, state.clipAssetPath);
-    if (ImGui::BeginCombo("##state_clip", label.c_str()))
+    const std::string label = clipAssetPath.empty() ? std::string(noClip) : EditorClipLabel(ctx, clipAssetPath);
+    if (ImGui::BeginCombo(comboId, label.c_str()))
     {
-        const std::string file = state.clipAssetPath.substr(0, state.clipAssetPath.rfind('#'));
+        const std::string file = clipAssetPath.substr(0, clipAssetPath.rfind('#'));
         if (::engine::animation::IsModelFilePath(file) && ctx.assetPipeline)
         {
             for (const auto& entry : GetModelClips(ctx.assetPipeline->GetAssetRoot(), file).settings.clips)
             {
                 const std::string path = ::engine::animation::ModelClipAssetPath(file, entry.id);
-                if (ImGui::Selectable(entry.name.c_str(), path == state.clipAssetPath) && path != state.clipAssetPath)
+                if (ImGui::Selectable(entry.name.c_str(), path == clipAssetPath) && path != clipAssetPath)
                 {
                     (void)PersistModelClips(ctx.assetPipeline->GetAssetRoot(), file);
                     BeginEdit();
-                    state.clipAssetPath = path;
+                    clipAssetPath = path;
                 }
             }
         }
@@ -1205,35 +1330,223 @@ void DrawClipChoice(EditorFrameContext& ctx, anim::AnimationStateDesc& state)
             {
                 const std::string& name = names[i];
                 const std::string path = file + "#" + name;
-                const bool selected = path == state.clipAssetPath || (i == 0u && file == state.clipAssetPath);
+                const bool selected = path == clipAssetPath || (i == 0u && file == clipAssetPath);
                 if (ImGui::Selectable(name.c_str(), selected) && !selected)
                 {
                     BeginEdit();
-                    state.clipAssetPath = path;
+                    clipAssetPath = path;
                 }
             }
         }
         else
             value_ui::TextDisabled("%s", Translate("controller.drop_clip_hint"));
-        if (ImGui::Selectable(noClip, state.clipAssetPath.empty()) && !state.clipAssetPath.empty())
+        if (ImGui::Selectable(noClip, clipAssetPath.empty()) && !clipAssetPath.empty())
         {
             BeginEdit();
-            state.clipAssetPath.clear();
+            clipAssetPath.clear();
         }
         ImGui::EndCombo();
     }
-    if (ImGui::IsItemHovered() && !state.clipAssetPath.empty())
-        ImGui::SetTooltip("%s", state.clipAssetPath.c_str());
+    if (ImGui::IsItemHovered() && !clipAssetPath.empty())
+        ImGui::SetTooltip("%s", clipAssetPath.c_str());
     if (ImGui::BeginDragDropTarget())
     {
         if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("KROM_ASSET_ANIMATION"))
             if (const char* dropped = static_cast<const char*>(payload->Data); dropped && dropped[0] != '\0')
             {
                 BeginEdit();
-                state.clipAssetPath = dropped;
+                clipAssetPath = dropped;
             }
         ImGui::EndDragDropTarget();
     }
+}
+
+// The axis of a blend space: a tick per clip, and while a preview or game runs
+// the parameter value and the weights of the two clips that play.
+void DrawBlendAxis(EditorFrameContext& ctx, const anim::AnimationStateDesc& state)
+{
+    if (state.samples.empty())
+        return;
+    float lo = state.samples.front().position, hi = state.samples.back().position;
+    const LiveView live = Live(ctx);
+    int32_t liveState = -1;
+    float liveValue = 0.f;
+    anim::BlendSpaceWeights weights;
+    if (live)
+    {
+        liveState = live.compiled->FindState(state.name);
+        if (liveState >= 0 && live.compiled->states[static_cast<size_t>(liveState)].kind == anim::AnimationStateKind::BlendSpace1D)
+        {
+            const int32_t parameter = live.compiled->states[static_cast<size_t>(liveState)].blendParameter;
+            liveValue = live.player->GetParameter(parameter);
+            weights = anim::BlendSpaceWeightsOf(*live.compiled, liveState, live.player->controllerState.instance);
+            lo = std::min(lo, liveValue);
+            hi = std::max(hi, liveValue);
+        }
+        else
+            liveState = -1;
+    }
+    if (hi - lo < 1e-4f)
+    {
+        lo -= 0.5f;
+        hi += 0.5f;
+    }
+    ImDrawList& dl = *ImGui::GetWindowDrawList();
+    const float width = ImGui::GetContentRegionAvail().x;
+    const float height = ImGui::GetFontSize() * 2.2f;
+    const ImVec2 min = ImGui::GetCursorScreenPos();
+    const ImVec2 max(min.x + width, min.y + height);
+    ImGui::Dummy(ImVec2(width, height));
+    const float inset = 8.f;
+    const auto xOf = [&](float v) { return min.x + inset + (width - 2.f * inset) * (v - lo) / (hi - lo); };
+    const float lineY = min.y + height * 0.35f;
+    dl.AddRectFilled(min, max, theme::U32(theme::kField), 4.f);
+    dl.AddLine(ImVec2(min.x + inset, lineY), ImVec2(max.x - inset, lineY), theme::U32(theme::kBorder), 2.f);
+    // Live weights: by index into the compiled samples (same order as the file, both sorted).
+    const auto weightOf = [&](size_t i) {
+        if (liveState < 0)
+            return 0.f;
+        const int32_t index = static_cast<int32_t>(live.compiled->states[static_cast<size_t>(liveState)].firstSample + i);
+        float w = 0.f;
+        if (index == weights.a) w += 1.f - weights.weightB;
+        if (index == weights.b) w += weights.weightB;
+        return w;
+    };
+    for (size_t i = 0; i < state.samples.size(); ++i)
+    {
+        const float x = xOf(state.samples[i].position);
+        const float w = weightOf(i);
+        const ImU32 color = w > 0.f ? theme::U32(theme::kAccent) : theme::U32(theme::kTextSecondary);
+        dl.AddLine(ImVec2(x, lineY - 6.f), ImVec2(x, lineY + 6.f), color, w > 0.f ? 1.f + 2.f * w : 1.5f);
+        G().drawnAt.emplace_back(state.id + "#sample" + std::to_string(i), ImVec2(x, lineY));
+        char text[24];
+        std::snprintf(text, sizeof(text), "%g", state.samples[i].position);
+        const ImVec2 size = ImGui::CalcTextSize(text);
+        dl.AddText(ImVec2(std::clamp(x - size.x * 0.5f, min.x + 2.f, max.x - size.x - 2.f), lineY + 7.f),
+                   theme::U32(theme::kTextDisabled), text);
+    }
+    if (liveState >= 0)
+    {
+        const float x = xOf(liveValue);
+        dl.AddTriangleFilled(ImVec2(x - 5.f, min.y + 2.f), ImVec2(x + 5.f, min.y + 2.f), ImVec2(x, lineY - 2.f),
+                             theme::U32(theme::kAccentHover));
+        G().drawnAt.emplace_back(state.id + "#axis", ImVec2(x, lineY));
+        // "speed = 2.30   Walk 64%  Jog 36%"
+        const auto* p = G().asset.FindParameter(state.blendParameterId);
+        std::string text = (p ? p->name : std::string("?")) + " = ";
+        char value[32];
+        std::snprintf(value, sizeof(value), "%.2f", liveValue);
+        text += value;
+        const auto weightText = [&](int32_t sample, float w) {
+            if (sample < 0 || w <= 0.f)
+                return;
+            char percent[16];
+            std::snprintf(percent, sizeof(percent), " %d%%", static_cast<int>(std::lround(w * 100.f)));
+            text += "   " + EditorClipLabel(ctx, live.compiled->blendSamples[static_cast<size_t>(sample)].clipAssetPath) + percent;
+        };
+        weightText(weights.a, weights.a == weights.b ? 1.f : 1.f - weights.weightB);
+        if (weights.b != weights.a)
+            weightText(weights.b, weights.weightB);
+        ImGui::TextColored(theme::kAccentHover, "%s", text.c_str());
+    }
+}
+
+// Parameter, clips on the axis and the axis itself of a blend space.
+void DrawBlendSpaceSection(EditorFrameContext& ctx, anim::AnimationStateDesc& state)
+{
+    GraphState& g = G();
+    value_ui::RowLabel(Translate("controller.blend_parameter"));
+    const auto* current = g.asset.FindParameter(state.blendParameterId);
+    const bool badParameter = !state.blendParameterId.empty() && (!current || !IsAxisParameter(*current));
+    if (badParameter || state.blendParameterId.empty())
+        ImGui::PushStyleColor(ImGuiCol_Text, theme::kDanger);
+    const char* parameterLabel = current ? current->name.c_str()
+                               : state.blendParameterId.empty() ? Translate("controller.blend_no_parameter")
+                                                                : Translate("controller.deleted");
+    if (ImGui::BeginCombo("##blend_param", parameterLabel))
+    {
+        for (const auto& candidate : g.asset.parameters)
+            if (IsAxisParameter(candidate) &&
+                ImGui::Selectable((candidate.name + "##" + candidate.id).c_str(), candidate.id == state.blendParameterId) &&
+                candidate.id != state.blendParameterId)
+            {
+                BeginEdit();
+                state.blendParameterId = candidate.id;
+            }
+        ImGui::EndCombo();
+    }
+    if (badParameter || state.blendParameterId.empty())
+        ImGui::PopStyleColor();
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", Translate("controller.blend_parameter_tip"));
+    if (std::none_of(g.asset.parameters.begin(), g.asset.parameters.end(), IsAxisParameter))
+        value_ui::TextDisabled("%s", Translate("controller.blend_need_parameter"));
+
+    ImGui::Spacing();
+    value_ui::TextDisabled("%s", Translate("controller.blend_samples"));
+    DrawBlendAxis(ctx, state);
+    const auto& c = Compiled(ctx);
+    int32_t compiledState = -1;
+    for (size_t i = 0; i < g.asset.states.size() && i < c.states.size(); ++i)
+        if (g.asset.states[i].id == state.id)
+            compiledState = static_cast<int32_t>(i);
+    int remove = -1;
+    bool resort = false;
+    for (size_t i = 0; i < state.samples.size(); ++i)
+    {
+        auto& sample = state.samples[i];
+        ImGui::PushID(static_cast<int>(i));
+        const float rowWidth = ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight() - ImGui::GetStyle().ItemSpacing.x;
+        ImGui::SetNextItemWidth(rowWidth * 0.66f);
+        const bool missing = compiledState >= 0 && i < c.states[static_cast<size_t>(compiledState)].sampleCount &&
+                             !c.blendSamples[c.states[static_cast<size_t>(compiledState)].firstSample + i].found;
+        if (missing)
+            ImGui::PushStyleColor(ImGuiCol_Text, theme::kDanger);
+        DrawClipChoice(ctx, sample.clipAssetPath, "##sample_clip", false);
+        if (missing)
+            ImGui::PopStyleColor();
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(rowWidth * 0.34f - ImGui::GetStyle().ItemSpacing.x);
+        float position = sample.position;
+        if (ImGui::DragFloat("##sample_at", &position, 0.05f, 0.f, 0.f, "%.2f") && position != sample.position)
+        {
+            BeginEdit();
+            sample.position = position;
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", Translate("controller.blend_position_tip"));
+        // Sorted once the value is set, so the row does not jump while dragging.
+        if (ImGui::IsItemDeactivatedAfterEdit())
+            resort = true;
+        ImGui::SameLine(ImGui::GetContentRegionMax().x - ImGui::GetFrameHeight());
+        if (ImGui::Button("x##sample_remove", ImVec2(ImGui::GetFrameHeight(), 0.f)))
+            remove = static_cast<int>(i);
+        ImGui::PopID();
+    }
+    if (remove >= 0)
+    {
+        BeginEdit();
+        state.samples.erase(state.samples.begin() + remove);
+    }
+    if (resort)
+        anim::SortBlendSamples(state);
+    // "+ Clip" adds an empty row; a clip dropped on it adds that clip.
+    if (ImGui::Button(TranslateLabel("controller.blend_add_sample", "+ Clip").c_str(), ImVec2(-FLT_MIN, 0.f)))
+    {
+        BeginEdit();
+        state.samples.push_back({std::string{}, state.samples.empty() ? 0.f : state.samples.back().position + 1.f});
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", Translate("controller.blend_drop_hint"));
+    if (ImGui::BeginDragDropTarget())
+    {
+        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("KROM_ASSET_ANIMATION"))
+            if (const char* dropped = static_cast<const char*>(payload->Data); dropped && dropped[0] != '\0')
+                ControllerGraphAddBlendSample(ctx, state.id, dropped);
+        ImGui::EndDragDropTarget();
+    }
+    if (StateMissingClip(ctx, state))
+        ImGui::TextColored(theme::kDanger, "%s", Translate("controller.clip_missing"));
 }
 
 void DrawStateCard(EditorFrameContext& ctx, anim::AnimationStateDesc& state)
@@ -1248,9 +1561,14 @@ void DrawStateCard(EditorFrameContext& ctx, anim::AnimationStateDesc& state)
         BeginEdit();
         state.name = UniqueStateName(name);
     }
-    DrawClipChoice(ctx, state);
-    if (!state.clipAssetPath.empty() && !StateClipFound(ctx, state.id))
-        ImGui::TextColored(theme::kDanger, "%s", Translate("controller.clip_missing"));
+    if (IsBlendSpace(state))
+        DrawBlendSpaceSection(ctx, state);
+    else
+    {
+        DrawClipChoice(ctx, state.clipAssetPath);
+        if (!state.clipAssetPath.empty() && !StateClipFound(ctx, state.id))
+            ImGui::TextColored(theme::kDanger, "%s", Translate("controller.clip_missing"));
+    }
     float speed = state.speed;
     if (value_ui::DragFloat(TranslateLabel("animation.speed", "Speed##state_speed").c_str(), &speed, 0.01f, -10.f, 10.f, "%.2f") &&
         speed != state.speed)
@@ -1532,7 +1850,7 @@ bool DrawControllerGraphCard(EditorFrameContext& ctx)
         return false;
     value_ui::InlineLabelScope rows;
     card::Card c;
-    const char* title = state ? "State" : "Transition";
+    const char* title = !state ? "Transition" : IsBlendSpace(*state) ? Translate("controller.blend_space") : "State";
     if (card::Begin(c, "##controller_card", title, ICON_LC_LIST_TREE, IM_COL32(110, 190, 235, 255)))
     {
         ImGui::PushID(g.selection.c_str());

@@ -371,11 +371,14 @@ bool AnimationSystem::EnsureControllerBound(ecs::World& world, EntityID entity, 
         }
         else
         {
-            // Node mode: one slot per animated object name in any state's clip.
-            rt.stateSlots.resize(controller->states.size());
-            for (size_t s = 0; s < controller->states.size(); ++s)
+            // Node mode: one slot per animated object name in any state's or blend sample's clip.
+            const size_t stateCount = controller->states.size();
+            rt.stateSlots.resize(stateCount + controller->blendSamples.size());
+            for (size_t s = 0; s < rt.stateSlots.size(); ++s)
             {
-                const auto* clip = m_registry.animations.Get(controller->states[s].clip);
+                const AnimationHandle handle = s < stateCount ? controller->states[s].clip
+                                                              : controller->blendSamples[s - stateCount].clip;
+                const auto* clip = m_registry.animations.Get(handle);
                 if (!clip)
                     continue;
                 const bool singleTarget = !clip->channels.empty() &&
@@ -417,6 +420,7 @@ bool AnimationSystem::EnsureControllerBound(ecs::World& world, EntityID entity, 
         rt.current.assign(slotCount, BonePose{});
         rt.previous.assign(slotCount, BonePose{});
         rt.frozen.assign(slotCount, BonePose{});
+        rt.blendScratch.assign(slotCount, BonePose{});
         rt.output = rt.rest;
         rt.bound = true;
     }
@@ -437,15 +441,29 @@ void AnimationSystem::UpdateController(ecs::World& world, EntityID entity, Anima
     const float previousTimeBefore = in.previousTime;
     const float weightBefore = in.CurrentWeight();
     const bool fired = StepAnimationController(c, in, dt * player.speed);
-    // Events of the state that played during this step (up to a transition).
+    // State time of the state left (or still playing) at the end of this step.
+    const float timeAfter = !fired && in.current == stateBefore ? in.currentTime
+                                                                : timeBefore + StateTimeStep(c, in, stateBefore, dt * player.speed);
+    // Events of the state that played during this step (up to a transition); a
+    // blend space fires those of its clip with the highest weight.
     if (stateBefore >= 0 && static_cast<size_t>(stateBefore) < c.states.size())
     {
         const auto& state = c.states[static_cast<size_t>(stateBefore)];
-        const float timeAfter = !fired && in.current == stateBefore ? in.currentTime
-                                                                     : timeBefore + dt * player.speed * state.speed;
-        if (const auto* clip = m_registry.animations.Get(state.clip))
-            ForEachPassedEvent(*clip, state.duration, state.looping, timeBefore, timeAfter,
-                               [&](const assets::AnimationEvent& event) { m_fired.push_back({entity, &event}); });
+        const auto fire = [&](const assets::AnimationEvent& event) { m_fired.push_back({entity, &event}); };
+        if (state.kind == AnimationStateKind::BlendSpace1D)
+        {
+            const int32_t sample = BlendSpaceWeightsOf(c, stateBefore, in).Dominant();
+            if (sample >= 0)
+            {
+                const auto& blend = c.blendSamples[static_cast<size_t>(sample)];
+                if (const auto* clip = m_registry.animations.Get(blend.clip))
+                    ForEachPassedEvent(*clip, blend.duration, state.looping,
+                                       BlendSampleTime(c, stateBefore, sample, timeBefore, true),
+                                       BlendSampleTime(c, stateBefore, sample, timeAfter, true), fire);
+            }
+        }
+        else if (const auto* clip = m_registry.animations.Get(state.clip))
+            ForEachPassedEvent(*clip, state.duration, state.looping, timeBefore, timeAfter, fire);
     }
     // An interrupted cross-fade fades out from the pose shown last frame.
     if (fired && in.previousFrozen && wasBlending)
@@ -469,38 +487,59 @@ void AnimationSystem::UpdateController(ecs::World& world, EntityID entity, Anima
                 animatorUp = AnimatorUp(world, entity);
             }
         }
-    const auto rootMotionOf = [&](int32_t state, RootMotionSetup& setup) -> const assets::AnimationClip* {
-        if (!skeleton || state < 0 || static_cast<size_t>(state) >= c.states.size())
+    const auto rootMotionOf = [&](AnimationHandle handle, RootMotionSetup& setup) -> const assets::AnimationClip* {
+        if (!skeleton)
             return nullptr;
-        const auto* clip = m_registry.animations.Get(c.states[static_cast<size_t>(state)].clip);
+        const auto* clip = m_registry.animations.Get(handle);
         return clip && PrepareRootMotion(*clip, *skeleton, skinToAnimator, skinToAnimatorRotation, animatorUp, setup) ? clip : nullptr;
     };
-    // Motion of one state over [from, to] (unwrapped state time); false without root motion.
-    const auto stateMotion = [&](int32_t state, float from, float to, engine::animation::RootMotionDelta& out) {
+    // Motion of one clip over [from, to] (unwrapped clip time); false without root motion.
+    const auto clipMotion = [&](AnimationHandle handle, float duration, bool looping, float from, float to,
+                                engine::animation::RootMotionDelta& out) {
         RootMotionSetup setup;
-        const assets::AnimationClip* clip = rootMotionOf(state, setup);
+        const assets::AnimationClip* clip = rootMotionOf(handle, setup);
         if (!clip)
             return false;
-        const auto& st = c.states[static_cast<size_t>(state)];
-        out = engine::animation::ComputeRootMotion(*clip, setup.bone, setup.space, st.duration, st.looping, from, to);
+        out = engine::animation::ComputeRootMotion(*clip, setup.bone, setup.space, duration, looping, from, to);
         return true;
+    };
+    // Motion of one state over [from, to] (unwrapped state time); a blend space
+    // mixes the motion of its two clips by weight.
+    const auto stateMotion = [&](int32_t state, float from, float to, engine::animation::RootMotionDelta& out) {
+        const auto& st = c.states[static_cast<size_t>(state)];
+        if (st.kind != AnimationStateKind::BlendSpace1D)
+            return clipMotion(st.clip, st.duration, st.looping, from, to, out);
+        const BlendSpaceWeights weights = BlendSpaceWeightsOf(c, state, in);
+        if (weights.a < 0)
+            return false;
+        const auto sampleMotion = [&](int32_t sample, engine::animation::RootMotionDelta& motion) {
+            const auto& blend = c.blendSamples[static_cast<size_t>(sample)];
+            return clipMotion(blend.clip, blend.duration, st.looping, BlendSampleTime(c, state, sample, from, true),
+                              BlendSampleTime(c, state, sample, to, true), motion);
+        };
+        engine::animation::RootMotionDelta a, b;
+        const bool hasA = sampleMotion(weights.a, a);
+        const bool hasB = weights.b != weights.a && sampleMotion(weights.b, b);
+        if (weights.b == weights.a)
+        {
+            out = a;
+            return hasA;
+        }
+        // A clip without root motion contributes no motion.
+        out = engine::animation::BlendRootMotion(a, b, weights.weightB);
+        return hasA || hasB;
     };
     {
         // The states that played during this step: before a transition fired, the
         // state left and the one fading out; otherwise the current and previous.
-        const auto stateSpeed = [&](int32_t state) { return c.states[static_cast<size_t>(state)].speed; };
         engine::animation::RootMotionDelta currentMotion, previousMotion;
         bool has = false;
         bool hasCurrent = false, hasPrevious = false;
         if (stateBefore >= 0 && static_cast<size_t>(stateBefore) < c.states.size())
-        {
-            const float to = !fired && in.current == stateBefore ? in.currentTime
-                                                                 : timeBefore + dt * player.speed * stateSpeed(stateBefore);
-            hasCurrent = stateMotion(stateBefore, timeBefore, to, currentMotion);
-        }
+            hasCurrent = stateMotion(stateBefore, timeBefore, timeAfter, currentMotion);
         if (previousBefore >= 0 && static_cast<size_t>(previousBefore) < c.states.size())
             hasPrevious = stateMotion(previousBefore, previousTimeBefore,
-                                      previousTimeBefore + dt * player.speed * stateSpeed(previousBefore), previousMotion);
+                                      previousTimeBefore + StateTimeStep(c, in, previousBefore, dt * player.speed), previousMotion);
         engine::animation::RootMotionDelta motion;
         if (wasBlending)
         {
@@ -517,18 +556,46 @@ void AnimationSystem::UpdateController(ecs::World& world, EntityID entity, Anima
         StoreRootMotion(player, motion, has);
     }
 
-    const auto sampleState = [&](int32_t state, float time, std::vector<BonePose>& pose) {
+    // One clip source (state or blend sample, see stateSlots) into a pose.
+    const auto sampleClip = [&](AnimationHandle handle, size_t source, float clipTime, std::vector<BonePose>& pose) {
         pose = rt.rest; // same size: copies, no allocation
-        if (state < 0)
-            return;
-        const auto* clip = m_registry.animations.Get(c.states[static_cast<size_t>(state)].clip);
+        const auto* clip = m_registry.animations.Get(handle);
         if (!clip)
             return;
-        const std::vector<int32_t>* slots = rt.skinEntity.IsValid() ? nullptr : &rt.stateSlots[static_cast<size_t>(state)];
-        SampleClipInto(*clip, StateSampleTime(c, state, time), slots, pose);
+        const std::vector<int32_t>* slots = rt.skinEntity.IsValid() ? nullptr : &rt.stateSlots[source];
+        SampleClipInto(*clip, clipTime, slots, pose);
         RootMotionSetup setup;
-        if (player.applyRootMotion && rootMotionOf(state, setup) && static_cast<size_t>(setup.bone) < pose.size())
+        if (player.applyRootMotion && rootMotionOf(handle, setup) && static_cast<size_t>(setup.bone) < pose.size())
             engine::animation::RemoveRootMotion(*clip, setup.bone, setup.space, pose[static_cast<size_t>(setup.bone)]);
+    };
+    const auto sampleState = [&](int32_t state, float time, std::vector<BonePose>& pose) {
+        if (state < 0)
+        {
+            pose = rt.rest;
+            return;
+        }
+        const auto& st = c.states[static_cast<size_t>(state)];
+        if (st.kind != AnimationStateKind::BlendSpace1D)
+        {
+            sampleClip(st.clip, static_cast<size_t>(state), StateSampleTime(c, state, time), pose);
+            return;
+        }
+        const BlendSpaceWeights weights = BlendSpaceWeightsOf(c, state, in);
+        if (weights.a < 0)
+        {
+            pose = rt.rest;
+            return;
+        }
+        const auto sample = [&](int32_t index, std::vector<BonePose>& into) {
+            sampleClip(c.blendSamples[static_cast<size_t>(index)].clip, c.states.size() + static_cast<size_t>(index),
+                       BlendSampleTime(c, state, index, time), into);
+        };
+        sample(weights.a, pose);
+        if (weights.b == weights.a || weights.weightB <= 0.f)
+            return;
+        sample(weights.b, rt.blendScratch);
+        for (size_t i = 0; i < pose.size(); ++i)
+            pose[i] = MixPose(pose[i], rt.blendScratch[i], weights.weightB);
     };
     sampleState(in.current, in.currentTime, rt.current);
     if (in.Blending())
