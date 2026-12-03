@@ -2837,6 +2837,10 @@ static void DrawEditorBuildToolSettings(EditorFrameContext& ctx)
         DrawToolPathRow(ctx, "settings.tool_dxc", "tool_dxc", preferences.toolDxc, false);
         DrawToolPathRow(ctx, "settings.tool_glslang", "tool_glslang", preferences.toolGlslang, false);
         DrawToolPathRow(ctx, "settings.tool_claude", "tool_claude", preferences.toolClaude, false);
+        int jobs = preferences.buildJobs;
+        if (value_ui::InputInt(LocalizedLabel("settings.build_jobs").c_str(), &jobs))
+            preferences.buildJobs = std::clamp(jobs, 1, 64);
+        SettingsTip("settings.build_jobs_tip");
 
         if (!ctx.startBuildToolsCheck || !ctx.buildToolsCheckResult)
             return;

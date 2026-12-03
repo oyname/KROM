@@ -131,6 +131,7 @@ EditorPreferences LoadPreferences()
     if (const auto* value = root.Get("assistantSendImages"); value && value->IsBool())
         result.assistantSendImages = value->AsBool();
     result.mcpPort = static_cast<int>(number("mcpPort", 47811, 1024, 65535));
+    result.buildJobs = static_cast<int>(number("buildJobs", 2, 1, 64));
     const auto text = [&](const char* key, std::string& target) {
         if (const auto* value = root.Get(key); value && value->IsString())
             target = value->AsString();
@@ -210,6 +211,7 @@ bool SaveEditorPreferences(const EditorPreferences& preferences)
     out.WriteString("toolDxc", preferences.toolDxc);
     out.WriteString("toolGlslang", preferences.toolGlslang);
     out.WriteString("toolClaude", preferences.toolClaude);
+    out.WriteInt("buildJobs", preferences.buildJobs);
     out.BeginArray("shortcuts");
     for (int key : preferences.shortcutKeys) out.WriteInt("", key);
     out.EndArray();

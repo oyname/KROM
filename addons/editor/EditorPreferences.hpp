@@ -52,6 +52,10 @@ struct EditorPreferences
     std::string toolGlslang;
     // claude.exe for the assistant window; empty = PATH, ~/.local/bin or the Claude app.
     std::string toolClaude;
+    // Parallel compile jobs for builds the editor starts (Ninja -j): export, game
+    // start, script modules. Kept low by default because full parallelism has
+    // crashed machines; range 1..64.
+    int buildJobs = 2;
 };
 
 std::filesystem::path EditorPreferencesDirectory();

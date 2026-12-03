@@ -133,6 +133,15 @@ int wmain(int argc, wchar_t** argv)
     Check(CachedMakeProgram(scratch.path) == fallback, "Ninja read from an existing CMake cache without discovery");
     Check(CachedMakeProgram(scratch.path / "missing").empty(), "missing CMake cache yields no Ninja");
 
+    {
+        const auto args = NinjaBuildArguments(scratch.path, "krom_runtime", kDefaultBuildJobs);
+        const std::vector<std::string> expectedArgs{"-C", PathToUtf8(scratch.path), "-j", "2", "krom_runtime"};
+        Check(args == expectedArgs, "Ninja build command carries the job limit (-j 2 by default)");
+        Check(NinjaBuildArguments(scratch.path, "t", 0)[3] == "1", "job limit below 1 is clamped to 1");
+        Check(NinjaBuildArguments(scratch.path, "t", 1000)[3] == std::to_string(kMaxBuildJobs),
+              "job limit above the maximum is clamped");
+    }
+
     const auto projectA = scratch.path / "Projekt Größe A";
     const auto projectB = scratch.path / "Projekt B";
     std::filesystem::create_directory(projectA);
