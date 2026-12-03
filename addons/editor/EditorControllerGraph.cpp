@@ -309,6 +309,17 @@ bool IsBlendSpace(const anim::AnimationStateDesc& state)
     return state.kind == anim::AnimationStateKind::BlendSpace1D;
 }
 
+// A new clip goes one step past the highest one on the axis; rows keep the user's order.
+float NextBlendPosition(const anim::AnimationStateDesc& state)
+{
+    if (state.samples.empty())
+        return 0.f;
+    float hi = state.samples.front().position;
+    for (const auto& sample : state.samples)
+        hi = std::max(hi, sample.position);
+    return hi + 1.f;
+}
+
 // A clip of the state (or of one of its blend samples) is set but cannot be found.
 bool StateMissingClip(EditorFrameContext& ctx, const anim::AnimationStateDesc& state)
 {
@@ -418,9 +429,7 @@ bool ControllerGraphAddBlendSample(EditorFrameContext&, const std::string& state
     if (!state || !IsBlendSpace(*state) || clipAssetPath.empty())
         return false;
     BeginEdit();
-    const float position = state->samples.empty() ? 0.f : state->samples.back().position + 1.f;
-    state->samples.push_back({clipAssetPath, position});
-    anim::SortBlendSamples(*state);
+    state->samples.push_back({clipAssetPath, NextBlendPosition(*state)});
     return true;
 }
 
@@ -1503,8 +1512,6 @@ void DrawBlendAxis(EditorFrameContext& ctx, anim::AnimationStateDesc& state, std
     }
     if (ImGui::IsItemDeactivated())
     {
-        if (g.blendDragState == state.id && g.blendDragSample >= 0)
-            anim::SortBlendSamples(state);   // the rows follow the new order
         g.blendDragState.clear();
         g.blendDragSample = -1;
     }
@@ -1619,7 +1626,6 @@ void DrawBlendSpaceSection(EditorFrameContext& ctx, anim::AnimationStateDesc& st
         if (g.asset.states[i].id == state.id)
             compiledState = static_cast<int32_t>(i);
     int remove = -1;
-    bool resort = false;
     const float spacing = ImGui::GetStyle().ItemSpacing.x;
     const float percentWidth = ImGui::CalcTextSize("100 %").x;
     const auto columns = [&](float& clipWidth, float& atWidth) {
@@ -1670,9 +1676,6 @@ void DrawBlendSpaceSection(EditorFrameContext& ctx, anim::AnimationStateDesc& st
             ImGui::PopStyleColor();
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", Translate(same ? "controller.blend_same_position" : "controller.blend_position_tip"));
-        // Sorted once the value is set, so the row does not jump while dragging.
-        if (ImGui::IsItemDeactivatedAfterEdit())
-            resort = true;
         // Share of this clip right now (preview/game value, else the default).
         ImGui::SameLine();
         char share[16];
@@ -1692,13 +1695,11 @@ void DrawBlendSpaceSection(EditorFrameContext& ctx, anim::AnimationStateDesc& st
         BeginEdit();
         state.samples.erase(state.samples.begin() + remove);
     }
-    if (resort)
-        anim::SortBlendSamples(state);
     // "+ Clip" adds an empty row; a clip dropped on it adds that clip.
     if (ImGui::Button(TranslateLabel("controller.blend_add_sample", "+ Clip").c_str(), ImVec2(-FLT_MIN, 0.f)))
     {
         BeginEdit();
-        state.samples.push_back({std::string{}, state.samples.empty() ? 0.f : state.samples.back().position + 1.f});
+        state.samples.push_back({std::string{}, NextBlendPosition(state)});
     }
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("%s", Translate("controller.blend_drop_hint"));

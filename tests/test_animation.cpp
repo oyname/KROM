@@ -1439,11 +1439,10 @@ static void TestBlendSpaceFileRoundTrip(test::TestContext& ctx)
     ac::AnimationControllerAsset parsed;
     std::string error;
     CHECK(ctx, ac::ParseAnimationController(json, parsed, &error));
-    ac::AnimationControllerAsset sorted = asset;
-    ac::SortBlendSamples(sorted.states[0]);
-    CHECK(ctx, parsed == sorted);
-    CHECK(ctx, parsed.states[0].samples.size() == 3u && parsed.states[0].samples[0].clipAssetPath == "idle" &&
-                   parsed.states[0].samples[2].clipAssetPath == "run");
+    // The file keeps the user's row order (the editor rows must not jump); compiling sorts.
+    CHECK(ctx, parsed == asset);
+    CHECK(ctx, parsed.states[0].samples.size() == 3u && parsed.states[0].samples[0].clipAssetPath == "run" &&
+                   parsed.states[0].samples[1].clipAssetPath == "idle");
     CHECK(ctx, ac::SerializeAnimationController(parsed) == json);
 
     // Without a blend space the file stays at version 1 (older builds read it).

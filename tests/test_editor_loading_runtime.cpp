@@ -1652,12 +1652,13 @@ struct EditorLoadingSmokeTest final : IAppScene
         {
             Check(!ed::ControllerPreviewRunning(graphPath), "blend space preview stopped");
             ui.state.animationWindowOpen = false;
-            // Drag the second clip's tick half way: the clip moves on the axis.
+            // Drag the second clip's tick past the first one: the clip moves on the axis,
+            // the rows keep their order.
             float x0 = 0.f, y0 = 0.f, x1 = 0.f, y1 = 0.f;
             Check(ed::ControllerGraphScreenPosition(graphBlend + "#sample0", x0, y0) &&
                   ed::ControllerGraphScreenPosition(graphBlend + "#sample1", x1, y1), "the clip ticks are drawn");
             tickFromX = x1;
-            tickToX = (x0 + x1) * 0.5f;
+            tickToX = x0 - (x1 - x0) * 0.25f;
             ImGui::GetIO().AddMousePosEvent(x1, y1 + 5.f);
         }
         if (frames == 127)
@@ -1669,8 +1670,8 @@ struct EditorLoadingSmokeTest final : IAppScene
         if (frames == 131)
         {
             const auto* blend = ed::ControllerGraphAsset()->FindState(graphBlend);
-            Check(blend && blend->samples.size() == 2u && std::fabs(blend->samples[1].position - 0.5f) < 1e-4f &&
-                  blend->samples[0].position == 0.f, "dragging a tick moves its clip on the axis");
+            Check(blend && blend->samples.size() == 2u && std::fabs(blend->samples[1].position + 0.25f) < 1e-4f &&
+                  blend->samples[0].position == 0.f, "dragging a tick moves its clip on the axis, the rows keep their order");
             Check(ed::UndoEditorHistory(ui) && ed::ControllerGraphAsset()->FindState(graphBlend)->samples[1].position == 1.f,
                   "the move is one undo step");
             ed::ControllerGraphEdit(ui, [&](engine::addons::animation::AnimationControllerAsset& a) {

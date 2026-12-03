@@ -248,10 +248,9 @@ std::string SerializeAnimationController(const AnimationControllerAsset& asset)
             w.WriteString("param", s.blendParameterId);
             w.WriteFloat("speed", s.speed);
             WritePos(w, "pos", s.posX, s.posY);
-            AnimationStateDesc sorted = s;
-            SortBlendSamples(sorted);
+            // Written in the user's row order; the runtime sorts when compiling.
             w.BeginArray("samples");
-            for (const auto& sample : sorted.samples)
+            for (const auto& sample : s.samples)
             {
                 w.BeginObject();
                 w.WriteString("clip", sample.clipAssetPath);
@@ -358,7 +357,6 @@ bool ParseAnimationController(const std::string& json, AnimationControllerAsset&
                     for (const auto& entry : samples->arrayVal)
                         if (entry.IsObject())
                             s.samples.push_back({StringField(entry, "clip"), FloatField(entry, "at", 0.f)});
-                SortBlendSamples(s);
             }
             else
             {
