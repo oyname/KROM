@@ -353,6 +353,10 @@ static void TestTexturePrefetchFeedsLoadTexture(test::TestContext& ctx)
     std::error_code ec;
     fs::remove_all(root, ec);
     fs::create_directories(root);
+    // Every write gets its own time stamp, 10 s after the one before: two
+    // writes close together can otherwise end up with the same one.
+    const auto stampBase = fs::file_time_type::clock::now();
+    int writes = 0;
     const auto writeTex = [&](const std::string& name, int red) {
         {
             std::ofstream out(root / name);
@@ -360,9 +364,7 @@ static void TestTexturePrefetchFeedsLoadTexture(test::TestContext& ctx)
             for (int i = 0; i < 256; ++i)
                 out << red << ' ' << i << " 7 255\n";
         }
-        // A clearly newer time stamp, whatever the file system's resolution.
-        const fs::path path = root / name;
-        fs::last_write_time(path, fs::last_write_time(path) + std::chrono::seconds(2));
+        fs::last_write_time(root / name, stampBase + std::chrono::seconds(10 * ++writes));
     };
     std::vector<std::string> names;
     for (int i = 0; i < 6; ++i)
@@ -420,7 +422,9 @@ static void TestTexturePrefetchFeedsLoadTexture(test::TestContext& ctx)
         writeTex(names[0], 99);
         const TextureHandle changed = pipeline.LoadTexture(names[0]);
         const TextureAsset* changedTexture = registry.textures.Get(changed);
-        CHECK(ctx, changedTexture && !changedTexture->pixelData.empty() && changedTexture->pixelData[0] == 99u);
+        CHECK(ctx, changedTexture && !changedTexture->pixelData.empty());
+        if (changedTexture && !changedTexture->pixelData.empty())
+            CHECK_EQ(ctx, static_cast<int>(changedTexture->pixelData[0]), 99);
 
         // Cancelled prefetches are not pending; a pipeline destroyed with work in
         // flight waits for it.
