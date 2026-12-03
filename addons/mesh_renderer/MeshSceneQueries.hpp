@@ -1,10 +1,12 @@
 #pragma once
+#include "addons/animation/AnimationComponents.hpp"
 #include "addons/mesh_renderer/MeshRendererComponents.hpp"
 #include "assets/AssetRegistry.hpp"
 #include "collision/SceneQueries.hpp"
 #include "ecs/Components.hpp"
 #include <cstdint>
 #include <functional>
+#include <vector>
 
 namespace engine::mesh_renderer {
 
@@ -24,6 +26,34 @@ struct MeshCollisionRaycastStats
 class MeshSceneQueries
 {
 public:
+    // World position of vertex v as it is drawn: skinned with the palette the GPU
+    // uses (same rules as the skinning shaders: indices outside the palette keep
+    // the bind pose), placed like the skeleton (skeletonToMesh, see SkinComponent),
+    // then the entity's world matrix.
+    static math::Vec3 DrawnVertexWorld(const assets::SubMeshData& submesh,
+                                       uint32_t v,
+                                       const math::Mat4& world,
+                                       const std::vector<math::Mat4>* palette,
+                                       const math::Mat4& skeletonToMesh = math::Mat4::Identity()) noexcept
+    {
+        const math::Vec3 p{ submesh.positions[v * 3u], submesh.positions[v * 3u + 1u], submesh.positions[v * 3u + 2u] };
+        if (!palette || palette->empty() ||
+            submesh.boneWeights.size() < (static_cast<size_t>(v) + 1u) * 4u ||
+            submesh.boneIndices.size() < (static_cast<size_t>(v) + 1u) * 4u)
+            return world.TransformPoint(p);
+
+        const float*    w   = &submesh.boneWeights[v * 4u];
+        const uint32_t* idx = &submesh.boneIndices[v * 4u];
+        for (uint32_t k = 0u; k < 4u; ++k)
+            if (idx[k] >= palette->size())
+                return world.TransformPoint(p);
+
+        math::Vec3 skinned{ 0.f, 0.f, 0.f };
+        for (uint32_t k = 0u; k < 4u; ++k)
+            skinned = skinned + (*palette)[idx[k]].TransformPoint(p) * w[k];
+        return world.TransformPoint(skeletonToMesh.TransformPoint(skinned));
+    }
+
     static bool HasLoadedTriangleMeshForEntity(const ecs::World& world,
                                                const assets::AssetRegistry& registry,
                                                EntityID entity)
@@ -69,23 +99,36 @@ public:
         if (!asset || asset->state != assets::AssetState::Loaded)
             return false;
 
+        // A skinned mesh is tested where it is drawn, in its current pose.
+        const auto* skin = world.Get<SkinComponent>(entity);
+        const std::vector<math::Mat4>* palette =
+            (skin && !skin->bonePalette.empty()) ? &skin->bonePalette : nullptr;
+        std::vector<math::Vec3> drawn;
+
         for (const auto& submesh : asset->submeshes)
         {
             const size_t vertexCount = submesh.positions.size() / 3u;
+            const bool skinned = palette &&
+                submesh.boneWeights.size() >= vertexCount * 4u &&
+                submesh.boneIndices.size() >= vertexCount * 4u;
+            if (skinned)
+            {
+                drawn.resize(vertexCount);
+                for (uint32_t v = 0u; v < static_cast<uint32_t>(vertexCount); ++v)
+                    drawn[v] = DrawnVertexWorld(submesh, v, worldTransform->matrix, palette, skin->skeletonToMesh);
+            }
+
             auto testTriangle = [&](uint32_t v0, uint32_t v1, uint32_t v2)
             {
                 if (v0 >= vertexCount || v1 >= vertexCount || v2 >= vertexCount)
                     return;
 
-                const uint32_t i0 = v0 * 3u;
-                const uint32_t i1 = v1 * 3u;
-                const uint32_t i2 = v2 * 3u;
-
-                collision::Triangle triangle{
-                    worldTransform->matrix.TransformPoint({ submesh.positions[i0], submesh.positions[i0 + 1], submesh.positions[i0 + 2] }),
-                    worldTransform->matrix.TransformPoint({ submesh.positions[i1], submesh.positions[i1 + 1], submesh.positions[i1 + 2] }),
-                    worldTransform->matrix.TransformPoint({ submesh.positions[i2], submesh.positions[i2 + 1], submesh.positions[i2 + 2] })
-                };
+                collision::Triangle triangle = skinned
+                    ? collision::Triangle{ drawn[v0], drawn[v1], drawn[v2] }
+                    : collision::Triangle{
+                        DrawnVertexWorld(submesh, v0, worldTransform->matrix, nullptr),
+                        DrawnVertexWorld(submesh, v1, worldTransform->matrix, nullptr),
+                        DrawnVertexWorld(submesh, v2, worldTransform->matrix, nullptr) };
 
                 if (stats)
                     ++stats->triangleTests;

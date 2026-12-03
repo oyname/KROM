@@ -26,6 +26,15 @@ using math::Mat4;
 class SkeletonPoseEvaluator
 {
 public:
+    // Local pose of every bone as in the model (no clip playing).
+    [[nodiscard]] static std::vector<BonePose> RestPose(const SkeletonAsset& skeleton)
+    {
+        std::vector<BonePose> poses(skeleton.bones.size());
+        for (size_t i = 0; i < poses.size(); ++i)
+            poses[i] = {skeleton.bones[i].restPosition, skeleton.bones[i].restRotation, skeleton.bones[i].restScale};
+        return poses;
+    }
+
     // Berechnet die Bone-Palette aus lokalen Posen und Skelett-Hierarchie.
     // poses.size() muss gleich skeleton.bones.size() sein.
     // Rueckgabe: skinningMatrix[i] = worldMatrix[i] * bones[i].inverseBindMatrix

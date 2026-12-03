@@ -452,7 +452,7 @@ static void TestPrefabBuildsStableRecordRecipe(test::TestContext& ctx)
     CHECK(ctx, body.mesh.IsValid());
     CHECK(ctx, body.material.IsValid());
     CHECK(ctx, body.skeleton.IsValid());
-    CHECK(ctx, body.animation.IsValid());
+    CHECK(ctx, !body.animation.IsValid());   // the root's animator poses it
     CHECK(ctx, body.addBounds);
     CHECK_EQ(ctx, body.parentIndex, 1);
 }
@@ -482,7 +482,8 @@ static void TestPrefabInstantiateReturnsRootAndEntityList(test::TestContext& ctx
     CHECK(ctx, world.Has<MeshComponent>(body));
     CHECK(ctx, world.Has<MaterialComponent>(body));
     CHECK(ctx, world.Has<SkinComponent>(body));
-    CHECK(ctx, world.Has<AnimationPlayerComponent>(body));
+    CHECK(ctx, !world.Has<AnimationPlayerComponent>(body));   // one animator per model, on its root
+    CHECK(ctx, world.Has<AnimationPlayerComponent>(instance.root));
     CHECK(ctx, world.Has<BoundsComponent>(body));
 
     const auto* bodyParent = world.Get<ParentComponent>(body);
@@ -508,7 +509,7 @@ static void TestPrefabResetRestoresRuntimeState(test::TestContext& ctx)
 
     const EntityID body = instance.entities[static_cast<size_t>(prefab.FindEntity("Body"))];
     auto* bodyTransform = world.Get<TransformComponent>(body);
-    auto* player = world.Get<AnimationPlayerComponent>(body);
+    auto* player = world.Get<AnimationPlayerComponent>(instance.root);
     CHECK(ctx, bodyTransform != nullptr);
     CHECK(ctx, player != nullptr);
     if (!bodyTransform || !player)
@@ -740,11 +741,12 @@ static void TestPrefabJsonRoundTripPreservesPersistentRecipe(test::TestContext& 
     CHECK_EQ(ctx, body.meshAssetPath, std::string("prefab_test.gltf#mesh/0"));
     CHECK_EQ(ctx, body.materialAssetPath, std::string("prefab_test.gltf#material/0"));
     CHECK_EQ(ctx, body.skeletonAssetPath, std::string("prefab_test.gltf#skeleton/0"));
-    CHECK_EQ(ctx, body.animationAssetPath, std::string("prefab_test.gltf#animation/0"));
+    CHECK_EQ(ctx, loaded.records[loaded.rootIndex].animationAssetPath, std::string("prefab_test.gltf#animation/0"));
+    CHECK(ctx, body.animationAssetPath.empty());
     CHECK(ctx, body.mesh.IsValid());
     CHECK(ctx, body.material.IsValid());
     CHECK(ctx, body.skeleton.IsValid());
-    CHECK(ctx, body.animation.IsValid());
+    CHECK(ctx, loaded.records[loaded.rootIndex].animation.IsValid());
 }
 
 // Regression for mask2.prefab: an editor gizmo material path (absolute, into
@@ -1814,7 +1816,7 @@ static void TestPrefabImportedVariantsKeepAnimationPaths(test::TestContext& ctx)
             const auto mesh = std::find_if(loaded.records.begin(), loaded.records.end(), [](const auto& r) { return r.mesh.IsValid(); });
             CHECK(ctx, mesh != loaded.records.end());
             if (mesh != loaded.records.end())
-            { CHECK(ctx, !mesh->skeletonAssetPath.empty()); CHECK(ctx, !mesh->animationAssetPath.empty()); }
+            { CHECK(ctx, !mesh->skeletonAssetPath.empty()); CHECK(ctx, !loaded.records[loaded.rootIndex].animationAssetPath.empty()); }
         }
         prefab.records.back().active = false;
         CHECK(ctx, SynchronizePrefabInstance(world, instance.root, prefab, registry));

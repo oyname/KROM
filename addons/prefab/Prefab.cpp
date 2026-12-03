@@ -924,7 +924,10 @@ PrefabAsset BuildPrefabFromImportedBundle(
             }
         }
 
-        if (record.skeleton.IsValid() || (!needsSyntheticRoot && i == rootNodeIndex))
+        // One animator per model, on its root: it poses every skinned mesh below
+        // it (Unity's Animator, Unreal's leader pose), so the meshes of one rig
+        // cannot run apart.
+        if (!needsSyntheticRoot && i == rootNodeIndex)
         {
             record.animation = firstAnimation;
             record.animationAssetPath = PathForAnimation(registry, firstAnimation);
@@ -957,10 +960,7 @@ PrefabAsset BuildPrefabFromImportedBundle(
             {
                 record.skeleton = skeletonHandles[static_cast<size_t>(mappedSkin)];
                 record.skeletonAssetPath = PathForSkeleton(registry, record.skeleton);
-                record.animation = firstAnimation;
-                record.animationAssetPath = PathForAnimation(registry, record.animation);
-                record.playAnimation = firstAnimation.IsValid();
-                record.loopAnimation = options.loopAnimations;
+                // The root's animator poses it.
             }
 
             prefab.records.push_back(std::move(record));

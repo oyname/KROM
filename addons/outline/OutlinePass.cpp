@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <utility>
 
 namespace engine::renderer::addons::outline {
@@ -52,11 +53,41 @@ cbuffer PerFrame : register(b0)
 
 #include "per_object_binding.hlsl"
 
+#ifdef KROM_SKINNED
+// Same palette and rules as skinned_shadow.vs.hlsl, so the mask follows the drawn pose.
+KROM_BUFFER_SRV(StructuredBuffer<float4x4>, g_bonePalette, 13);
+
+float3 SkinPosition(float3 pos, uint4 idx, float4 w)
+{
+    uint count = 0u;
+    uint stride = 0u;
+    g_bonePalette.GetDimensions(count, stride);
+    if (!all(idx < uint4(count, count, count, count)))
+        return pos;
+    const float4 p = float4(pos, 1.0f);
+    return (w.x * mul(g_bonePalette[idx.x], p)
+          + w.y * mul(g_bonePalette[idx.y], p)
+          + w.z * mul(g_bonePalette[idx.z], p)
+          + w.w * mul(g_bonePalette[idx.w], p)).xyz;
+}
+
+float4 main(VK_LOC(0) float3 pos : POSITION,
+            VK_LOC(7) float4 boneWeight : BLENDWEIGHT,
+            VK_LOC(8) uint4  boneIndex  : BLENDINDICES) : SV_POSITION
+{
+    return mul(viewProjMatrix, KromObjectPositionWS(SkinPosition(pos, boneIndex, boneWeight)));
+}
+#else
 float4 main(VK_LOC(0) float3 pos : POSITION) : SV_POSITION
 {
     return mul(viewProjMatrix, KromObjectPositionWS(pos));
 }
+#endif
 )";
+
+// Skinned meshes are uploaded in the canonical vertex order, which ends with
+// BoneWeight (RGBA32F) and BoneIndex (RGBA32U): 32 bytes at the end of the vertex.
+static constexpr uint32_t kSkinStreamBytes = 32u;
 
 static constexpr const char* kMaskPsHlsl = R"(
 float main() : SV_TARGET
@@ -150,7 +181,8 @@ static ShaderHandle CompileOutlineShader(IDevice& device,
     assets::ShaderTargetProfile target,
     assets::ShaderStage stage,
     const char* hlslSource,
-    const char* debugName)
+    const char* debugName,
+    const char* define = nullptr)
 {
     const ShaderStageMask stageMask = (stage == assets::ShaderStage::Vertex)
         ? ShaderStageMask::Vertex
@@ -161,7 +193,8 @@ static ShaderHandle CompileOutlineShader(IDevice& device,
     asset.stage          = stage;
     asset.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
     asset.entryPoint     = "main";
-    asset.sourceCode     = hlslSource;
+    asset.sourceCode     = define ? std::string("#define ") + define + "\n" + hlslSource
+                                  : std::string(hlslSource);
 
     assets::CompiledShaderArtifact compiled{};
     std::string error;
@@ -175,7 +208,7 @@ static ShaderHandle CompileOutlineShader(IDevice& device,
         return device.CreateShaderFromBytecode(compiled.bytecode.data(), compiled.bytecode.size(), stageMask, debugName);
 
     return device.CreateShaderFromSource(
-        compiled.sourceText.empty() ? hlslSource : compiled.sourceText,
+        compiled.sourceText.empty() ? asset.sourceCode : compiled.sourceText,
         stageMask,
         compiled.entryPoint.empty() ? "main" : compiled.entryPoint.c_str(),
         debugName);
@@ -184,7 +217,8 @@ static ShaderHandle CompileOutlineShader(IDevice& device,
 static PipelineHandle MakeMaskPipeline(IDevice& device,
     ShaderHandle vs,
     ShaderHandle ps,
-    uint32_t vertexStride)
+    uint32_t vertexStride,
+    bool skinned)
 {
     PipelineDesc desc{};
     desc.shaderStages.push_back({ vs, ShaderStageMask::Vertex });
@@ -192,6 +226,13 @@ static PipelineHandle MakeMaskPipeline(IDevice& device,
     desc.vertexLayout.bindings.push_back(VertexBinding{ 0u, vertexStride, VertexInputRate::PerVertex });
     desc.vertexLayout.attributes.push_back(VertexAttribute{
         VertexSemantic::Position, Format::RGB32_FLOAT, 0u, 0u });
+    if (skinned)
+    {
+        desc.vertexLayout.attributes.push_back(VertexAttribute{
+            VertexSemantic::BoneWeight, Format::RGBA32_FLOAT, 0u, vertexStride - kSkinStreamBytes });
+        desc.vertexLayout.attributes.push_back(VertexAttribute{
+            VertexSemantic::BoneIndex, Format::RGBA32_UINT, 0u, vertexStride - kSkinStreamBytes + 16u });
+    }
     desc.topology                 = PrimitiveTopology::TriangleList;
     desc.colorFormat              = Format::R8_UNORM;
     desc.depthFormat              = Format::Unknown;
@@ -200,7 +241,7 @@ static PipelineHandle MakeMaskPipeline(IDevice& device,
     desc.depthStencil.depthEnable = false;
     desc.depthStencil.depthWrite  = false;
     char name[64];
-    std::snprintf(name, sizeof(name), "OutlineMaskPipeline_s%u", vertexStride);
+    std::snprintf(name, sizeof(name), skinned ? "OutlineMaskSkinnedPipeline_s%u" : "OutlineMaskPipeline_s%u", vertexStride);
     desc.debugName = name;
     return device.CreatePipeline(desc);
 }
@@ -238,11 +279,12 @@ bool InitializeOutlineResources(IDevice& device, OutlineGpuResources& res)
     const assets::ShaderTargetProfile target = ShaderCompiler::ResolveTargetProfile(device);
 
     res.vsMask       = CompileOutlineShader(device, target, assets::ShaderStage::Vertex,   kMaskVsHlsl,       "outline_mask.vs");
+    res.vsMaskSkinned = CompileOutlineShader(device, target, assets::ShaderStage::Vertex,  kMaskVsHlsl,       "outline_mask_skinned.vs", "KROM_SKINNED");
     res.psMask       = CompileOutlineShader(device, target, assets::ShaderStage::Fragment, kMaskPsHlsl,       "outline_mask.ps");
     res.vsFullscreen = CompileOutlineShader(device, target, assets::ShaderStage::Vertex,   kFullscreenVsHlsl, "outline_fullscreen.vs");
     res.psDilate     = CompileOutlineShader(device, target, assets::ShaderStage::Fragment, kDilatePsHlsl,     "outline_dilate.ps");
 
-    if (!res.vsMask.IsValid() || !res.psMask.IsValid() ||
+    if (!res.vsMask.IsValid() || !res.vsMaskSkinned.IsValid() || !res.psMask.IsValid() ||
         !res.vsFullscreen.IsValid() || !res.psDilate.IsValid())
     {
         Debug::LogError("OutlinePass: shader compilation failed");
@@ -291,6 +333,7 @@ void DestroyOutlineResources(IDevice& device, OutlineGpuResources& res)
     if (res.vsFullscreen.IsValid())   { device.DestroyShader(res.vsFullscreen);     res.vsFullscreen   = {}; }
     if (res.psMask.IsValid())         { device.DestroyShader(res.psMask);           res.psMask         = {}; }
     if (res.vsMask.IsValid())         { device.DestroyShader(res.vsMask);           res.vsMask         = {}; }
+    if (res.vsMaskSkinned.IsValid())  { device.DestroyShader(res.vsMaskSkinned);    res.vsMaskSkinned  = {}; }
     res.initialized = false;
 }
 
@@ -433,17 +476,24 @@ void OutlinePass::BuildPass(const PassBuildContext& ctx) const
                     {
                         if (!item.hasGpuData()) continue;
 
-                        // Lazy per-stride pipeline creation
+                        // Lazy pipeline creation per stride and skinning
                         const uint32_t stride = item.gpuVertexStride;
-                        auto it = res->maskPipelines.find(stride);
+                        const bool skinned = item.boneBuffer.IsValid() &&
+                                             stride >= 12u + kSkinStreamBytes;
+                        const uint64_t key = (static_cast<uint64_t>(skinned) << 32u) | stride;
+                        auto it = res->maskPipelines.find(key);
                         if (it == res->maskPipelines.end())
                         {
-                            PipelineHandle pipe = MakeMaskPipeline(*ec.device, res->vsMask, res->psMask, stride);
+                            PipelineHandle pipe = MakeMaskPipeline(*ec.device,
+                                skinned ? res->vsMaskSkinned : res->vsMask, res->psMask, stride, skinned);
                             if (!pipe.IsValid()) continue;
-                            it = res->maskPipelines.emplace(stride, pipe).first;
+                            it = res->maskPipelines.emplace(key, pipe).first;
                         }
 
                         ec.cmd->SetPipeline(it->second);
+                        if (skinned)
+                            ec.cmd->SetShaderResource(BufSRVSlots::BonePalette, item.boneBuffer,
+                                                      ShaderStageMask::Vertex);
 
                         // Instanced scene draws retain only the first entity on DrawItem.
                         // Draw selected instances separately in the mask pass, using the

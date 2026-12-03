@@ -30,6 +30,16 @@ void BoundsSystem::TransformAABB(const math::Vec3& localCenter,
         std::abs(m.m[2][2]) * localExtents.z;
 }
 
+namespace {
+
+// World transform of the local box: the entity's world matrix after meshToLocal.
+math::Mat4 BoxToWorld(const BoundsComponent& bounds, const math::Mat4& world) noexcept
+{
+    return world * bounds.meshToLocal;
+}
+
+} // namespace
+
 void BoundsSystem::Update(ecs::World& world)
 {
     world.View<WorldTransformComponent, BoundsComponent, TransformComponent>(
@@ -43,7 +53,7 @@ void BoundsSystem::Update(ecs::World& world)
 
             TransformAABB(bounds.centerLocal,
                           bounds.extentsLocal,
-                          worldTransform.matrix,
+                          BoxToWorld(bounds, worldTransform.matrix),
                           bounds.centerWorld,
                           bounds.extentsWorld);
 
@@ -78,7 +88,7 @@ void BoundsSystem::Update(ecs::World& world, jobs::JobSystem& js)
             if (tc->worldVersion == bounds->lastTransformVersion && !bounds->localDirty)
                 continue;
 
-            TransformAABB(bounds->centerLocal, bounds->extentsLocal, wt->matrix,
+            TransformAABB(bounds->centerLocal, bounds->extentsLocal, BoxToWorld(*bounds, wt->matrix),
                           bounds->centerWorld, bounds->extentsWorld);
 
             bounds->boundingSphere      = bounds->extentsWorld.Length();
@@ -154,12 +164,12 @@ bool BoundsSystem::ComputeCurrentWorldBounds(const ecs::World& world, EntityID i
             return true;
         }
         const WorldTransformComponent current = TransformSystem::ComputeCurrentWorldTransform(world, id);
-        TransformAABB(bounds->centerLocal, bounds->extentsLocal, current.matrix, outCenter, outExtents);
+        TransformAABB(bounds->centerLocal, bounds->extentsLocal, BoxToWorld(*bounds, current.matrix), outCenter, outExtents);
         return true;
     }
     if (worldTransform)
     {
-        TransformAABB(bounds->centerLocal, bounds->extentsLocal, worldTransform->matrix, outCenter, outExtents);
+        TransformAABB(bounds->centerLocal, bounds->extentsLocal, BoxToWorld(*bounds, worldTransform->matrix), outCenter, outExtents);
         return true;
     }
     outCenter = bounds->centerWorld;
@@ -181,7 +191,7 @@ void BoundsSystem::ComputeBoundsForEntity(ecs::World& world,
 
     TransformAABB(bounds->centerLocal,
                   bounds->extentsLocal,
-                  worldTransform->matrix,
+                  BoxToWorld(*bounds, worldTransform->matrix),
                   bounds->centerWorld,
                   bounds->extentsWorld);
 

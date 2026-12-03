@@ -17,6 +17,10 @@
 #include "addons/mesh_renderer/MeshRendererComponents.hpp"
 #include "addons/mesh_renderer/MeshRendererExtraction.hpp"
 #include "addons/mesh_renderer/MeshRendererFeature.hpp"
+#include "addons/mesh_renderer/MeshBounds.hpp"
+#include "addons/mesh_renderer/MeshSceneQueries.hpp"
+#include "scene/BoundsSystem.hpp"
+#include "scene/Scene.hpp"
 #include "addons/shadow/ShadowAtlasCache.hpp"
 #include "addons/shadow/ShadowAtlasLayout.hpp"
 #include "addons/shadow/ShadowCasterCulling.hpp"
@@ -7053,6 +7057,137 @@ static void TestSkinningUploadsOnlyChangedPalettes(test::TestContext& ctx)
     CHECK(ctx, record && record->uploadCount == 2u);
 }
 
+// A skinned mesh is found where it is drawn: its box follows the root bone and
+// picking tests the triangles in the current pose, not the authored bind pose.
+static bool NearVec3(const math::Vec3& a, const math::Vec3& b, float eps)
+{
+    return std::abs(a.x - b.x) <= eps && std::abs(a.y - b.y) <= eps && std::abs(a.z - b.z) <= eps;
+}
+
+static void TestSkinnedMeshBoundsAndPickingFollowPose(test::TestContext& ctx)
+{
+    RecordingComputeDevice device;
+    assets::AssetRegistry registry;
+    auto skeleton = std::make_unique<assets::SkeletonAsset>();
+    skeleton->bones.resize(1u);
+    skeleton->bones[0].name = "Hips";
+    const SkeletonHandle skeletonHandle = registry.GetOrAddSkeleton("Models/rig.glb#skeleton/0", std::move(skeleton));
+
+    // One triangle at z = 0 around the origin, fully weighted to bone 0.
+    auto mesh = std::make_unique<assets::MeshAsset>();
+    mesh->state = assets::AssetState::Loaded;
+    assets::SubMeshData sub;
+    sub.positions   = { -1.f,-1.f,0.f,  1.f,-1.f,0.f,  0.f,1.f,0.f };
+    sub.indices     = { 0u, 1u, 2u };
+    sub.boneWeights = { 1.f,0.f,0.f,0.f,  1.f,0.f,0.f,0.f,  1.f,0.f,0.f,0.f };
+    sub.boneIndices = { 0u,0u,0u,0u,  0u,0u,0u,0u,  0u,0u,0u,0u };
+    mesh->submeshes.push_back(sub);
+    const MeshHandle meshHandle = registry.GetOrAddMesh("Models/rig.glb#mesh/0", std::move(mesh));
+
+    ecs::ComponentMetaRegistry components;
+    RegisterCoreComponents(components);
+    RegisterMeshRendererComponents(components);
+    RegisterAnimationComponents(components);
+    ecs::World world(components);
+    Scene scene(world);
+    const EntityID body = scene.CreateEntity("Body");
+    world.Add<MeshComponent>(body, meshHandle);
+    world.Add<BoundsComponent>(body);
+    SkinComponent skin{};
+    skin.skeleton = skeletonHandle;
+    world.Add<SkinComponent>(body, skin);
+    scene.PropagateTransforms();
+    mesh_renderer::UpdateLocalBoundsFromMeshes(world, registry);
+    BoundsSystem bounds;
+    bounds.Update(world);
+
+    engine::addons::animation::SkinningSystem skinning(device, &registry);
+    skinning.Upload(world);   // rest pose: palette written to the component, box unchanged
+    CHECK(ctx, world.Get<SkinComponent>(body)->bonePalette.size() == 1u);
+    CHECK(ctx, NearVec3(world.Get<BoundsComponent>(body)->centerWorld, { 0.f, 0.f, 0.f }, 1e-4f));
+
+    // The bone moves the mesh up by 5.
+    auto& palette = world.Get<SkinComponent>(body)->bonePalette;
+    palette[0] = math::Mat4::Identity();
+    palette[0].m[3][1] = 5.f;
+    skinning.Upload(world);
+    const auto* box = world.Get<BoundsComponent>(body);
+    CHECK(ctx, NearVec3(box->centerWorld, { 0.f, 5.f, 0.f }, 1e-4f));
+    bounds.Update(world);   // a later bounds pass keeps the pose
+    CHECK(ctx, NearVec3(box->centerWorld, { 0.f, 5.f, 0.f }, 1e-4f));
+
+    collision::RaycastHit hit{};
+    CHECK(ctx, mesh_renderer::MeshSceneQueries::RaycastTrianglesForEntity(
+        world, registry, body, { { 0.f, 5.f, 3.f }, { 0.f, 0.f, -1.f } }, 10.f, hit));
+    CHECK(ctx, hit.entity == body);
+    CHECK(ctx, std::abs(hit.distance - 3.f) < 1e-3f);
+    CHECK(ctx, !mesh_renderer::MeshSceneQueries::RaycastTrianglesForEntity(
+        world, registry, body, { { 0.f, 0.f, 3.f }, { 0.f, 0.f, -1.f } }, 10.f, hit));
+}
+
+// glTF/Unity rule: a skinned mesh is drawn around its skeleton. Moving the mesh
+// object alone (here 2 down) does not move the body away from its bones.
+static void TestSkinnedMeshFollowsSkeletonNotItsObject(test::TestContext& ctx)
+{
+    RecordingComputeDevice device;
+    assets::AssetRegistry registry;
+    auto skeleton = std::make_unique<assets::SkeletonAsset>();
+    skeleton->bones.resize(1u);
+    skeleton->bones[0].name = "Hips";
+    const SkeletonHandle skeletonHandle = registry.GetOrAddSkeleton("Models/rig2.glb#skeleton/0", std::move(skeleton));
+    auto mesh = std::make_unique<assets::MeshAsset>();
+    mesh->state = assets::AssetState::Loaded;
+    assets::SubMeshData sub;
+    sub.positions   = { -1.f,-1.f,0.f,  1.f,-1.f,0.f,  0.f,1.f,0.f };
+    sub.indices     = { 0u, 1u, 2u };
+    sub.boneWeights = { 1.f,0.f,0.f,0.f,  1.f,0.f,0.f,0.f,  1.f,0.f,0.f,0.f };
+    sub.boneIndices = { 0u,0u,0u,0u,  0u,0u,0u,0u,  0u,0u,0u,0u };
+    mesh->submeshes.push_back(sub);
+    const MeshHandle meshHandle = registry.GetOrAddMesh("Models/rig2.glb#mesh/0", std::move(mesh));
+
+    ecs::ComponentMetaRegistry components;
+    RegisterCoreComponents(components);
+    RegisterMeshRendererComponents(components);
+    RegisterAnimationComponents(components);
+    ecs::World world(components);
+    Scene scene(world);
+    const EntityID model = scene.CreateEntity("Rig");
+    world.Get<TransformComponent>(model)->localPosition = math::Vec3(10.f, 0.f, 0.f);
+    const EntityID hips = scene.CreateEntity("Hips");
+    scene.SetParent(hips, model);
+    const EntityID body = scene.CreateEntity("Body");
+    scene.SetParent(body, model);
+    world.Get<TransformComponent>(body)->localPosition = math::Vec3(0.f, -2.f, 0.f);   // moved by hand
+    world.Add<MeshComponent>(body, meshHandle);
+    world.Add<BoundsComponent>(body);
+    SkinComponent skin{};
+    skin.skeleton = skeletonHandle;
+    world.Add<SkinComponent>(body, skin);
+    scene.PropagateTransforms();
+    mesh_renderer::UpdateLocalBoundsFromMeshes(world, registry);
+    BoundsSystem bounds;
+    bounds.Update(world);
+
+    engine::addons::animation::SkinningSystem skinning(device, &registry);
+    skinning.Upload(world);
+    const auto* liveSkin = world.Get<SkinComponent>(body);
+    CHECK(ctx, NearVec3(liveSkin->skeletonToMesh.TransformPoint({ 0.f, 0.f, 0.f }), { 0.f, 2.f, 0.f }, 1e-4f));
+    // Box and picking where the skeleton is (the model at x = 10), not 2 lower.
+    CHECK(ctx, NearVec3(world.Get<BoundsComponent>(body)->centerWorld, { 10.f, 0.f, 0.f }, 1e-4f));
+    collision::RaycastHit hit{};
+    CHECK(ctx, mesh_renderer::MeshSceneQueries::RaycastTrianglesForEntity(
+        world, registry, body, { { 10.f, 0.5f, 3.f }, { 0.f, 0.f, -1.f } }, 10.f, hit));
+    CHECK(ctx, !mesh_renderer::MeshSceneQueries::RaycastTrianglesForEntity(
+        world, registry, body, { { 10.f, -2.5f, 3.f }, { 0.f, 0.f, -1.f } }, 10.f, hit));
+
+    // Without bone objects the mesh object places the mesh, as before.
+    world.Get<NameComponent>(hips)->name = "NotABone";
+    world.Get<SkinComponent>(body)->rootBoneRetry = 0;
+    skinning.Upload(world);
+    CHECK(ctx, NearVec3(world.Get<SkinComponent>(body)->skeletonToMesh.TransformPoint({ 0.f, 0.f, 0.f }), { 0.f, 0.f, 0.f }, 1e-4f));
+    CHECK(ctx, NearVec3(world.Get<BoundsComponent>(body)->centerWorld, { 10.f, -2.f, 0.f }, 1e-4f));
+}
+
 // A recipe pass with extra colour targets binds them behind its main target
 // (MRT), with their own clear values; a pass without keeps a single target.
 static void TestRecipeExtraColorTargets(test::TestContext& ctx)
@@ -7678,6 +7813,8 @@ int RunRendererTests()
     suite.Add("Inherited mesh activation and visibility", TestInheritedMeshState);
     suite
         .Add("Skinning uploads only changed palettes", TestSkinningUploadsOnlyChangedPalettes)
+        .Add("Skinned mesh bounds and picking follow the pose", TestSkinnedMeshBoundsAndPickingFollowPose)
+        .Add("Skinned mesh follows its skeleton, not its object", TestSkinnedMeshFollowsSkeletonNotItsObject)
         .Add("Selection outline respects view and graph cache", TestSelectionOutlinePerViewAndCache)
         .Add("Frame graph stage caches one graph per view", TestFrameGraphStageCachesGraphPerView)
         .Add("PipelineKey determinism",     TestPipelineKeyDeterminism)

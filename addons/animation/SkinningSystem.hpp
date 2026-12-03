@@ -47,11 +47,11 @@ private:
         // Last uploaded palette: unchanged poses (edit mode, pause, bind pose) are
         // not written again, which would wait for the GPU to finish the last draw.
         std::vector<math::Mat4> uploaded;
+        std::vector<math::Mat4> drawn;   // palette with SkinComponent::skeletonToMesh applied
     };
 
     renderer::IDevice&                          m_device;
     const assets::AssetRegistry*                m_registry = nullptr;
-    std::vector<math::Mat4>                     m_bindPose;
     std::unordered_map<EntityID, BoneBufferEntry> m_buffers;
 
     void DestroyEntry(BoneBufferEntry& entry) noexcept;
