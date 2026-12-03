@@ -50,6 +50,7 @@ only the first one gets the port; the second logs a warning.
 | `asset_list` | Phase 3, read only: models, prefabs, materials, scripts, scenes, textures, audio in `Assets` (`type`, `filter`) |
 | `entity_create` | Phase 3: `kind` `asset` (model/prefab from `asset_list`, like a drop from the asset browser), `empty`, `light`, `camera`; optional `name`, `position`, `parent` |
 | `entity_set` | Phase 3: changes fields of one component (`component`, `fields` as `entity_get` shows them), merged like an inspector edit; reports fields that were not taken |
+| `entity_set_parent` | Phase 3: moves an entity below another one (`parent` id or `parentName`; neither: it becomes a root), like a drag in the hierarchy; it keeps its place in the world. With the object of a bone as parent it is attached to that bone |
 | `entity_delete` | Phase 3: deletes an entity with its children |
 | `select` | Selects entities (`ids`); works without the scene switch |
 | `component_add` | Phase 3: adds a component like the inspector's Add Component menu (fitted defaults; a rigidbody brings a box collider; `ColliderComponent` adds a shape, `colliderShape` box/sphere/capsule) |
@@ -168,6 +169,10 @@ Screenshots as Images".
   merged with the given fields and written back through its scene handler
   (`ApplyComponentRewrites`, shared with `RewriteEditorComponents`). The answer
   lists fields the component does not have or did not take.
+- `entity_set_parent` uses `ReparentEntity`, the command behind a drag in the
+  hierarchy panel. Imported figures bring one object per bone; in controller
+  mode these follow the pose (`AnimationSystem`), so an object placed below a
+  hand bone is carried by the hand.
 - The scene becomes "modified" like after any edit; saving stays with the user.
 - `component_add` uses `AddEditorComponent`, the same functions the inspector's
   Add Component menu calls (`EditorUIInspector.cpp`), so both create the same

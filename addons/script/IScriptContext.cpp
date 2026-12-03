@@ -678,7 +678,92 @@ math::Vec3 IScriptContext::GetWorldPosition(EntityID entity)
     return GetPosition(entity);
 }
 
-// ── Input ────────────────────────────────────────────────────────────────────
+math::Quat IScriptContext::GetWorldRotation(EntityID entity)
+{
+    if (const WorldTransformComponent* w = Get<WorldTransformComponent>(entity))
+    {
+        if (Has<TransformComponent>(entity))
+            return TransformSystem::ComputeCurrentWorldTransform(*GetWorld(), Resolve(entity)).rotation;
+        return w->rotation;
+    }
+    return GetRotation(entity);
+}
+
+// ── Hierarchy ────────────────────────────────────────────────────────────────
+
+EntityID IScriptContext::GetParent(EntityID entity)
+{
+    ecs::World* world = GetWorld();
+    const ParentComponent* parent = Get<ParentComponent>(entity);
+    return world && parent && world->IsAlive(parent->parent) ? parent->parent : NULL_ENTITY;
+}
+
+bool IScriptContext::SetParent(EntityID parent, bool keepWorldTransform, EntityID entity)
+{
+    ecs::World* world = GetWorld();
+    const EntityID child = Resolve(entity);
+    if (!world || !world->IsAlive(child) || (parent.IsValid() && !world->IsAlive(parent)) || parent == child)
+        return false;
+    // Never below itself: the hierarchy would become a ring.
+    EntityID cursor = parent;
+    for (uint32_t depth = 0; cursor.IsValid() && world->IsAlive(cursor) && depth < 1024u; ++depth)
+    {
+        if (cursor == child)
+            return false;
+        const auto* up = world->Get<ParentComponent>(cursor);
+        cursor = up ? up->parent : NULL_ENTITY;
+    }
+    if (GetParent(child) == parent)
+        return true;
+
+    const bool hasWorld = world->Has<TransformComponent>(child) && world->Has<WorldTransformComponent>(child);
+    const WorldTransformComponent before =
+        keepWorldTransform && hasWorld ? TransformSystem::ComputeCurrentWorldTransform(*world, child) : WorldTransformComponent{};
+
+    if (const auto* old = world->Get<ParentComponent>(child))
+    {
+        const EntityID oldParent = old->parent;
+        if (world->IsAlive(oldParent))
+            if (auto* siblings = world->Get<ChildrenComponent>(oldParent))
+                siblings->Remove(child);
+        world->Remove<ParentComponent>(child);
+    }
+    if (parent.IsValid())
+    {
+        world->Add<ParentComponent>(child, ParentComponent{parent});
+        if (!world->Has<ChildrenComponent>(parent))
+            world->Add<ChildrenComponent>(parent);
+        world->Get<ChildrenComponent>(parent)->Add(child);
+    }
+
+    TransformComponent* transform = EditTransform(child);
+    if (!transform || !keepWorldTransform || !hasWorld)
+        return true;
+    // Local values that give the same world pose below the new parent.
+    const bool parentCounts = parent.IsValid() && world->Has<TransformComponent>(parent) &&
+                              world->Has<WorldTransformComponent>(parent);
+    if (!parentCounts)
+    {
+        transform->localPosition = before.position;
+        transform->localRotation = before.rotation;
+        transform->localScale = before.scale;
+        return true;
+    }
+    const WorldTransformComponent above = TransformSystem::ComputeCurrentWorldTransform(*world, parent);
+    const auto divide = [](float value, float by) { return std::abs(by) > math::EPSILON ? value / by : value; };
+    const math::Quat inverseRotation = above.rotation.Conjugate().Normalized();
+    math::Vec3 position = inverseRotation.Rotate(before.position - above.position);
+    if (transform->inheritParentScale)
+        position = {divide(position.x, above.scale.x), divide(position.y, above.scale.y), divide(position.z, above.scale.z)};
+    transform->localPosition = position;
+    transform->localRotation = (inverseRotation * before.rotation).Normalized();
+    transform->localScale = transform->inheritParentScale
+        ? math::Vec3{divide(before.scale.x, above.scale.x), divide(before.scale.y, above.scale.y), divide(before.scale.z, above.scale.z)}
+        : before.scale;
+    return true;
+}
+
+// ── Input────────────────────────────────────────────────────────────────────
 
 bool IScriptContext::KeyDown(platform::Key key) const
 {

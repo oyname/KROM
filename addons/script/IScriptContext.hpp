@@ -434,8 +434,24 @@ public:
     // World position (including the parent chain), current also right after
     // SetPosition/Translate in the same frame (before the TransformSystem update).
     [[nodiscard]] math::Vec3 GetWorldPosition(EntityID entity = NULL_ENTITY);
+    // World rotation (including the parent chain), current like GetWorldPosition:
+    // e.g. the direction of a muzzle point below a hand bone,
+    // ctx.GetWorldRotation(muzzle).Rotate({0, 0, -1}).
+    [[nodiscard]] math::Quat GetWorldRotation(EntityID entity = NULL_ENTITY);
 
-    // ── Input ────────────────────────────────────────────────────────────────
+    // ── Hierarchy ────────────────────────────────────────────────────────────
+    // Hangs the entity below `parent`, e.g. a weapon below the bone object of a
+    // hand or below an empty object placed there (both found with FindChild); it
+    // then follows the animated bone. NULL_ENTITY as parent makes it a root again.
+    // keepWorldTransform: it stays where it is in the world. Otherwise its local
+    // position, rotation and scale stay as they are (zero / identity sits exactly
+    // on the parent). False if either entity is dead or the parent is the entity
+    // itself or one of its descendants.
+    bool SetParent(EntityID parent, bool keepWorldTransform = true, EntityID entity = NULL_ENTITY);
+    // The parent, NULL_ENTITY for a root.
+    [[nodiscard]] EntityID GetParent(EntityID entity = NULL_ENTITY);
+
+    // ── Input────────────────────────────────────────────────────────────────
     [[nodiscard]] bool KeyDown(platform::Key key) const;
     [[nodiscard]] bool KeyHit(platform::Key key) const;
     [[nodiscard]] bool KeyReleased(platform::Key key) const;

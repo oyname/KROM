@@ -13,6 +13,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string_view>
+#include <unordered_map>
 
 namespace engine::addons::animation {
 
@@ -386,6 +388,57 @@ std::vector<float> LayerBoneMask(const assets::SkeletonAsset* skeleton, const st
     return mask;
 }
 
+// The object of each bone below the animator: the entity that carries the bone's
+// name (imported models bring one per joint). NULL_ENTITY where there is none.
+// The animator itself only counts when nothing below it has the name (a model
+// root can share its filename-derived name with a bone).
+std::vector<EntityID> FindBoneObjects(const ecs::World& world, EntityID animator, const assets::SkeletonAsset& skeleton)
+{
+    std::vector<EntityID> nodes(skeleton.bones.size(), NULL_ENTITY);
+    std::unordered_map<std::string_view, size_t> boneByName;
+    boneByName.reserve(skeleton.bones.size());
+    for (size_t b = 0; b < skeleton.bones.size(); ++b)
+        if (!skeleton.bones[b].name.empty())
+            boneByName.emplace(skeleton.bones[b].name, b);
+    if (boneByName.empty())
+        return nodes;
+    world.View<NameComponent>([&](EntityID id, const NameComponent& name) {
+        const auto it = boneByName.find(std::string_view(name.name));
+        if (it == boneByName.end() || !IsSelfOrDescendant(world, id, animator))
+            return;
+        EntityID& slot = nodes[it->second];
+        if (!slot.IsValid() || slot == animator)
+            slot = id;
+    });
+    return nodes;
+}
+
+// Writes the local pose of the bones into their objects. Untouched while the
+// pose stands still, so a paused figure dirties no transform.
+void PoseBoneObjects(ecs::World& world, const std::vector<EntityID>& boneNodes, const std::vector<BonePose>& pose)
+{
+    const auto same = [](const math::Vec3& a, const math::Vec3& b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
+    for (size_t i = 0; i < boneNodes.size() && i < pose.size(); ++i)
+    {
+        const EntityID id = boneNodes[i];
+        if (!id.IsValid() || !world.IsAlive(id))
+            continue;
+        auto* tf = world.Get<TransformComponent>(id);
+        if (!tf)
+            continue;
+        const BonePose& p = pose[i];
+        if (same(tf->localPosition, p.position) && same(tf->localScale, p.scale) &&
+            tf->localRotation.x == p.rotation.x && tf->localRotation.y == p.rotation.y &&
+            tf->localRotation.z == p.rotation.z && tf->localRotation.w == p.rotation.w)
+            continue;
+        tf->localPosition = p.position;
+        tf->localRotation = p.rotation;
+        tf->localScale    = p.scale;
+        tf->dirty         = true;
+        ++tf->localVersion;
+    }
+}
+
 } // namespace
 
 bool AnimationSystem::EnsureControllerBound(ecs::World& world, EntityID entity, AnimationPlayerComponent& player)
@@ -414,6 +467,7 @@ bool AnimationSystem::EnsureControllerBound(ecs::World& world, EntityID entity, 
         rt.nodes.clear();
         rt.nodeNames.clear();
         rt.stateSlots.clear();
+        rt.boneNodes.clear();
         size_t slotCount = 0;
         if (rt.skinEntity.IsValid())
         {
@@ -421,6 +475,8 @@ bool AnimationSystem::EnsureControllerBound(ecs::World& world, EntityID entity, 
             slotCount = skeleton ? skeleton->bones.size() : 0u;
             // Bones a clip does not animate keep the model's rest pose.
             rt.rest = skeleton ? engine::animation::SkeletonPoseEvaluator::RestPose(*skeleton) : std::vector<BonePose>{};
+            if (skeleton)
+                rt.boneNodes = FindBoneObjects(world, entity, *skeleton);
         }
         else
         {
@@ -754,6 +810,8 @@ void AnimationSystem::UpdateController(ecs::World& world, EntityID entity, Anima
         {
             engine::animation::SkeletonPoseEvaluator::EvaluateInto(*skeleton, rt.output, rt.worldScratch, skin->bonePalette);
             ShareSkinPose(world, entity, rt.skinEntity);
+            // The bone objects of the model follow, and with them what is attached to them.
+            PoseBoneObjects(world, rt.boneNodes, rt.output);
         }
         return;
     }

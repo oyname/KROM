@@ -41,6 +41,7 @@ constexpr const char* kAssistantPromptTemplate =
     "frame_stats, and for views camera_set, debug_view and render_settings_get/set. Measure instead of "
     "guessing. To change the scene use asset_list, entity_create, entity_set (field names as entity_get "
     "shows them), component_add/component_remove (physics, audio, particles, ...), material_assign, "
+    "entity_set_parent (also to attach an object to a bone object of a figure), "
     "entity_delete and select. Everything you change while answering one message is one undo step, so "
     "the user can revert your whole answer with Ctrl+Z. "
     "Read the current values before changing them, change only what was asked, and say briefly what you "

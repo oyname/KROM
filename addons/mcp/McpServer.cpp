@@ -268,7 +268,7 @@ std::string McpServer::HandleMessage(const std::string& body, const std::atomic<
                 "Live view into a running KROM editor. Tools read the open scene, the editor camera, "
                 "the console log, frame timings and screenshots of the scene view; view tools move the "
                 "editor camera or switch debug views. When the user allows scene changes, entity_create, "
-                "entity_set and entity_delete change the open scene and controller_edit the open "
+                "entity_set, entity_set_parent and entity_delete change the open scene and controller_edit the open "
                 "animation controller, each change one undo step. No tool saves scenes; files are "
                 "written only by script_create, controller_edit's 'save' and model_clips' 'set'/'replace'.") + "}");
     }
