@@ -329,6 +329,113 @@ void TestSharedEngineHeaderCheck(test::TestContext& ctx)
     fs::remove_all(source, ignored);
 }
 
+void TestSharedEngineHeaderCache(test::TestContext& ctx)
+{
+    using namespace engine;
+    namespace fs = std::filesystem;
+    const auto source = fs::temp_directory_path() / ("krom-shared-header-cache-" +
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const auto build = source / "out/build";
+    const auto project = source / "projects/P";
+    for (const auto& dir : {source / "include/ecs", project, build / "bin"}) fs::create_directories(dir);
+    const auto shared = source / "include/ecs/Components.hpp";
+    const auto projectHeader = project / "Probe.hpp";
+    const auto exe = build / "bin/krom_editor.exe";
+    for (const auto& file : {shared, projectHeader, exe, build / ".ninja_deps", build / "build.ninja"})
+        std::ofstream(file) << "x";
+    const auto exeTime = fs::file_time_type::clock::now() - std::chrono::seconds(60);
+    fs::last_write_time(exe, exeTime);
+    for (const auto& file : {shared, projectHeader}) fs::last_write_time(file, exeTime - std::chrono::seconds(10));
+
+    int queries = 0;
+    const app::ScriptModuleHost::NinjaDependencyQuery query =
+        [&](const fs::path& relativeExe, std::string& inputs, std::string& deps) {
+            ++queries;
+            CHECK(ctx, relativeExe.generic_string() == "bin/krom_editor.exe");
+            inputs = "CMakeFiles\\engine_core.dir\\src\\World.cpp.obj\r\n";
+            deps =
+                "CMakeFiles/engine_core.dir/src/World.cpp.obj: #deps 1, deps mtime 1 (VALID)\n"
+                "    ../../include/ecs/Components.hpp\n"
+                "\n"
+                "CMakeFiles/krom_scripts_P.dir/projects/P/Probe.cpp.obj: #deps 2, deps mtime 1 (VALID)\n"
+                "    ../../include/ecs/Components.hpp\n"
+                "    ../../projects/P/Probe.hpp\n";
+            return true;
+        };
+    auto check = [&](std::string& error) {
+        error.clear();
+        return app::ScriptModuleHost::CheckSharedEngineHeadersWith(query, build, source, exe, "krom_scripts_P",
+                                                                    error, project);
+    };
+    const auto cacheFile = app::ScriptModuleHost::SharedHeaderCachePath(build, "krom_scripts_P");
+    std::string error;
+
+    // First check queries Ninja and writes the list.
+    CHECK(ctx, check(error));
+    CHECK_EQ(ctx, queries, 1);
+    CHECK(ctx, fs::exists(cacheFile));
+    // Unchanged build: cache hit, no Ninja query.
+    CHECK(ctx, check(error));
+    CHECK_EQ(ctx, queries, 1);
+
+    // A listed header changed after the EXE is still reported on a cache hit.
+    fs::last_write_time(shared, exeTime + std::chrono::seconds(5));
+    CHECK(ctx, !check(error));
+    CHECK_EQ(ctx, queries, 1);
+    CHECK(ctx, error.find("Components.hpp") != std::string::npos);
+    fs::last_write_time(shared, exeTime - std::chrono::seconds(10));
+    CHECK(ctx, check(error));
+
+    // A changed key (build graph, dependency log, EXE) queries Ninja again.
+    fs::last_write_time(build / "build.ninja", exeTime + std::chrono::seconds(1));
+    CHECK(ctx, check(error));
+    CHECK_EQ(ctx, queries, 2);
+    std::ofstream(build / ".ninja_deps", std::ios::app) << "more";
+    CHECK(ctx, check(error));
+    CHECK_EQ(ctx, queries, 3);
+    fs::last_write_time(exe, exeTime + std::chrono::seconds(1));
+    CHECK(ctx, check(error));
+    CHECK_EQ(ctx, queries, 4);
+    // Other script target or project: own key.
+    CHECK(ctx, app::ScriptModuleHost::CheckSharedEngineHeadersWith(query, build, source, exe, "krom_scripts_P",
+                                                                     error, source / "projects/Other"));
+    CHECK_EQ(ctx, queries, 5);
+    CHECK(ctx, check(error));
+    CHECK_EQ(ctx, queries, 6);
+    CHECK(ctx, check(error));
+    CHECK_EQ(ctx, queries, 6);
+
+    // Damaged cache files count as missing and are rewritten.
+    std::string valid;
+    {
+        std::ifstream in(cacheFile, std::ios::binary);
+        valid.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    for (const auto& damaged : {std::string("garbage"), valid.substr(0, valid.size() - 4),
+                                valid.substr(0, valid.find("headers ")) + "headers 7\nend\n",
+                                valid + "trailing\n"})
+    {
+        std::ofstream(cacheFile, std::ios::binary | std::ios::trunc) << damaged;
+        const int before = queries;
+        CHECK(ctx, check(error));
+        CHECK_EQ(ctx, queries, before + 1);
+        CHECK(ctx, check(error));
+        CHECK_EQ(ctx, queries, before + 1);
+    }
+
+    // A failing query reports an error and writes no cache.
+    fs::remove(cacheFile);
+    const app::ScriptModuleHost::NinjaDependencyQuery failing = [](const fs::path&, std::string&, std::string&) {
+        return false;
+    };
+    CHECK(ctx, !app::ScriptModuleHost::CheckSharedEngineHeadersWith(failing, build, source, exe, "krom_scripts_P",
+                                                                      error, project));
+    CHECK(ctx, !error.empty());
+    CHECK(ctx, !fs::exists(cacheFile));
+    std::error_code ignored;
+    fs::remove_all(source, ignored);
+}
+
 void TestModulePdbCopyAndCleanup(test::TestContext& ctx)
 {
     using namespace engine;
@@ -377,6 +484,7 @@ int RunScriptModuleTests()
     suite.Add("Camera follows target after DLL swaps and scene roundtrip", TestCameraTargetAcrossModuleSwaps);
     suite.Add("Script and engine timestamps gate builds and loading", TestModuleFileTimestamps);
     suite.Add("Swap copies only the DLL's PDB and removes stale link PDBs", TestModulePdbCopyAndCleanup);
+    suite.Add("Shared engine header list is cached, timestamps are always checked", TestSharedEngineHeaderCache);
     suite.Add("Only headers shared by editor and DLL block loading", TestSharedEngineHeaderCheck);
 #endif
     return suite.Run();

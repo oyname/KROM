@@ -257,6 +257,27 @@ std::vector<fs::path> ScriptModuleHost::FindStaleSharedHeaders(
     const fs::path& buildDir, const fs::path& sourceDir, fs::file_time_type editorTime,
     const fs::path& projectRoot)
 {
+    return StaleHeaders(FindSharedEngineHeaders(editorInputs, deps, scriptTarget, buildDir, sourceDir, projectRoot),
+                        editorTime);
+}
+
+std::vector<fs::path> ScriptModuleHost::StaleHeaders(const std::vector<fs::path>& headers,
+                                                     fs::file_time_type editorTime)
+{
+    std::vector<fs::path> stale;
+    for (const auto& path : headers)
+    {
+        std::error_code ec;
+        const auto time = fs::last_write_time(path, ec);
+        if (!ec && time > editorTime) stale.push_back(path);
+    }
+    return stale;
+}
+
+std::vector<fs::path> ScriptModuleHost::FindSharedEngineHeaders(
+    std::string_view editorInputs, std::string_view deps, const std::string& scriptTarget,
+    const fs::path& buildDir, const fs::path& sourceDir, const fs::path& projectRoot)
+{
     auto forEachLine = [](std::string_view text, auto&& visit) {
         while (!text.empty())
         {
@@ -302,7 +323,7 @@ std::vector<fs::path> ScriptModuleHost::FindStaleSharedHeaders(
         const auto relative = path.lexically_relative(base);
         return !relative.empty() && *relative.begin() != "..";
     };
-    std::vector<fs::path> stale;
+    std::vector<fs::path> shared;
     for (const auto& header : scriptHeaders)
     {
         if (!editorHeaders.count(header)) continue;
@@ -311,12 +332,105 @@ std::vector<fs::path> ScriptModuleHost::FindStaleSharedHeaders(
         path = canonical(path);
         if (!under(path, source) || under(path, projects) ||
             (!activeProject.empty() && under(path, activeProject))) continue;
-        std::error_code ec;
-        const auto time = fs::last_write_time(path, ec);
-        if (!ec && time > editorTime) stale.push_back(path);
+        shared.push_back(path);
     }
-    std::sort(stale.begin(), stale.end());
-    return stale;
+    std::sort(shared.begin(), shared.end());
+    shared.erase(std::unique(shared.begin(), shared.end()), shared.end());
+    return shared;
+}
+
+fs::path ScriptModuleHost::SharedHeaderCachePath(const fs::path& buildDir, const std::string& scriptTarget)
+{
+    return buildDir / "script_modules" / PathFromUtf8(scriptTarget + ".shared_headers");
+}
+
+namespace {
+constexpr std::string_view kSharedHeaderCacheMagic = "krom-shared-engine-headers 1\n";
+
+// Everything the cached header list depends on. Empty when a part cannot be read:
+// then the cache is neither used nor written.
+std::string SharedHeaderCacheKey(const fs::path& buildDir, const fs::path& sourceDir, const fs::path& editorExe,
+                                 const std::string& scriptTarget, const fs::path& projectRoot)
+{
+    std::string key(kSharedHeaderCacheMagic);
+    for (const char* name : {".ninja_deps", "build.ninja"})
+    {
+        std::error_code ec;
+        const auto time = fs::last_write_time(buildDir / name, ec);
+        if (ec) return {};
+        const auto size = fs::file_size(buildDir / name, ec);
+        if (ec) return {};
+        key += std::string(name) + " " + std::to_string(time.time_since_epoch().count()) + " " +
+            std::to_string(size) + "\n";
+    }
+    std::error_code ec;
+    const auto exeTime = fs::last_write_time(editorExe, ec);
+    if (ec) return {};
+    key += "exe " + std::to_string(exeTime.time_since_epoch().count()) + " " + PathToGenericUtf8(editorExe.lexically_normal()) + "\n";
+    key += "target " + scriptTarget + "\n";
+    key += "source " + PathToGenericUtf8(sourceDir.lexically_normal()) + "\n";
+    key += "project " + PathToGenericUtf8(projectRoot.lexically_normal()) + "\n";
+    return key;
+}
+
+// Format: key, "headers <n>", n UTF-8 paths, "end". Anything else counts as missing.
+bool ReadSharedHeaderCache(const fs::path& file, const std::string& key, std::vector<fs::path>& headers)
+{
+    std::ifstream in(file, std::ios::binary);
+    if (!in) return false;
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (text.size() < key.size() || text.compare(0, key.size(), key) != 0) return false;
+    std::string_view rest(text);
+    rest.remove_prefix(key.size());
+    auto nextLine = [&rest](std::string_view& line) {
+        const auto end = rest.find('\n');
+        if (end == std::string_view::npos) return false;
+        line = rest.substr(0, end);
+        rest.remove_prefix(end + 1);
+        return true;
+    };
+    std::string_view line;
+    constexpr std::string_view kHeaders = "headers ";
+    if (!nextLine(line) || line.substr(0, kHeaders.size()) != kHeaders) return false;
+    size_t count = 0;
+    const auto digits = line.substr(kHeaders.size());
+    const auto parsed = std::from_chars(digits.data(), digits.data() + digits.size(), count);
+    if (parsed.ec != std::errc{} || parsed.ptr != digits.data() + digits.size()) return false;
+    std::vector<fs::path> result;
+    for (size_t i = 0; i < count; ++i)
+    {
+        if (!nextLine(line) || line.empty()) return false;
+        result.push_back(PathFromUtf8(std::string(line)));
+    }
+    if (!nextLine(line) || line != "end" || !rest.empty()) return false;
+    headers = std::move(result);
+    return true;
+}
+
+void WriteSharedHeaderCache(const fs::path& file, const std::string& key, const std::vector<fs::path>& headers)
+{
+    std::error_code ec;
+    fs::create_directories(file.parent_path(), ec);
+    // Write beside the target and rename: editors sharing a build folder never read half a file.
+    auto temp = file;
+    temp += PathFromUtf8(".tmp" + std::to_string(
+#ifdef _WIN32
+        GetCurrentProcessId()
+#else
+        0
+#endif
+    ));
+    {
+        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+        if (!out) return;
+        out << key << "headers " << headers.size() << "\n";
+        for (const auto& header : headers) out << PathToGenericUtf8(header) << "\n";
+        out << "end\n";
+        if (!out) { out.close(); fs::remove(temp, ec); return; }
+    }
+    fs::rename(temp, file, ec);
+    if (ec) fs::remove(temp, ec);
+}
 }
 
 bool ScriptModuleHost::CheckSharedEngineHeaders(const fs::path& ninja, const fs::path& buildDir,
@@ -326,28 +440,62 @@ bool ScriptModuleHost::CheckSharedEngineHeaders(const fs::path& ninja, const fs:
 #ifdef _WIN32
     std::error_code ec;
     if (!fs::exists(ninja, ec)) return true;
+    const NinjaDependencyQuery query = [&](const fs::path& exe, std::string& inputs, std::string& deps) {
+        return build::CaptureProcessOutput({ninja, {"-C", PathToUtf8(buildDir), "-t", "inputs", PathToGenericUtf8(exe)}, buildDir}, inputs).Succeeded() &&
+            build::CaptureProcessOutput({ninja, {"-C", PathToUtf8(buildDir), "-t", "deps"}, buildDir}, deps).Succeeded();
+    };
+    return CheckSharedEngineHeadersWith(query, buildDir, sourceDir, editorExe, scriptTarget, error, projectRoot);
+#else
+    (void)ninja; (void)buildDir; (void)sourceDir; (void)editorExe; (void)scriptTarget; (void)error; (void)projectRoot;
+    return true;
+#endif
+}
+
+bool ScriptModuleHost::CheckSharedEngineHeadersWith(const NinjaDependencyQuery& query, const fs::path& buildDir,
+    const fs::path& sourceDir, const fs::path& editorExe, const std::string& scriptTarget, std::string& error,
+    const fs::path& projectRoot)
+{
+    std::error_code ec;
     const auto editorTime = fs::last_write_time(editorExe, ec);
     if (ec) { error = Translate("script.editor_timestamp_failed"); return false; }
     const auto exe = editorExe.lexically_normal().lexically_relative(buildDir.lexically_normal());
     if (exe.empty() || *exe.begin() == "..") return true; // EXE nicht aus diesem Buildverzeichnis
-    std::string inputs, deps;
-    if (!build::CaptureProcessOutput({ninja, {"-C", PathToUtf8(buildDir), "-t", "inputs", PathToGenericUtf8(exe)}, buildDir}, inputs).Succeeded() ||
-        !build::CaptureProcessOutput({ninja, {"-C", PathToUtf8(buildDir), "-t", "deps"}, buildDir}, deps).Succeeded())
+    using Clock = std::chrono::steady_clock;
+    const auto start = Clock::now();
+    auto elapsed = [&start] {
+        return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+    };
+    // The list of shared headers only changes with the build graph; cache it. Their
+    // timestamps are compared against the EXE on every check, cache hit or not.
+    const auto cacheFile = SharedHeaderCachePath(buildDir, scriptTarget);
+    const auto key = SharedHeaderCacheKey(buildDir, sourceDir, editorExe, scriptTarget, projectRoot);
+    std::vector<fs::path> shared;
+    if (!key.empty() && ReadSharedHeaderCache(cacheFile, key, shared))
     {
-        error = Translate("script.ninja_dependencies_failed");
-        return false;
+        Debug::Log("ScriptModuleHost: shared header check: cached list (%zu headers) %.0f ms",
+            shared.size(), elapsed());
     }
-    const auto stale = FindStaleSharedHeaders(inputs, deps, scriptTarget, buildDir, sourceDir, editorTime, projectRoot);
+    else
+    {
+        std::string inputs, deps;
+        if (!query(exe, inputs, deps))
+        {
+            error = Translate("script.ninja_dependencies_failed");
+            return false;
+        }
+        const double queried = elapsed();
+        shared = FindSharedEngineHeaders(inputs, deps, scriptTarget, buildDir, sourceDir, projectRoot);
+        if (!key.empty()) WriteSharedHeaderCache(cacheFile, key, shared);
+        Debug::Log("ScriptModuleHost: shared header check: ninja query %.0f ms (%zu + %zu bytes), evaluation %.0f ms (%zu headers)",
+            queried, inputs.size(), deps.size(), elapsed() - queried, shared.size());
+    }
+    const auto stale = StaleHeaders(shared, editorTime);
     if (stale.empty()) return true;
     std::string dependencies = PathToUtf8(stale.front().filename());
     if (stale.size() > 1)
         dependencies += TranslateWithValue("script.more_dependencies", std::to_string(stale.size() - 1));
     error = TranslateWithValue("script.engine_changed", dependencies);
     return false;
-#else
-    (void)ninja; (void)buildDir; (void)sourceDir; (void)editorExe; (void)scriptTarget; (void)error; (void)projectRoot;
-    return true;
-#endif
 }
 
 bool ScriptModuleHost::Swap(const fs::path& library, ecs::World& world,
