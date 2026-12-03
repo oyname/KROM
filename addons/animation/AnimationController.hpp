@@ -26,6 +26,8 @@
 //   conditions   { param, op: greater|less|equals|notEquals|isTrue|isFalse,
 //                  value }  (a trigger needs no op: it holds while set)
 //   editor       { entryPos, anyPos }
+//   layers       (version 3) { id, name, weight, mask: [bone names], entry,
+//                  states, transitions, editor }  laid over the graph above
 //
 // Rules: of all valid transitions the highest priority wins, ties go to the
 // order in the file. Any State never enters the current state. A transition
@@ -42,6 +44,16 @@
 // clip samples at phase * its own duration. The phase loops when all clips
 // loop. Clip events fire from the clip with the highest weight only; root
 // motion mixes the neighbours' deltas by weight.
+//
+// Layers (Unity: animator layers with an avatar mask, Unreal: layered blend per
+// bone): the graph at the top of the file is the base layer. Every further
+// layer is a state machine of its own over the same parameters; its pose is
+// laid over the layers below on the masked bones (a mask bone counts with all
+// bones below it; no mask: the whole skeleton), mixed by the layer's weight.
+// A clip state without a clip shows the layers below, so a layer resting in
+// such a state has no influence and fades in and out with its transitions.
+// Root motion comes from the base layer only; clip events from all layers. A
+// trigger consumed by any layer is cleared for all. Layers pose skeletons only.
 // =============================================================================
 #include "core/Types.hpp"
 
@@ -135,6 +147,29 @@ struct AnimationTransitionDesc
     bool operator==(const AnimationTransitionDesc&) const = default;
 };
 
+// The state machine of an extra layer: like the controller's own (base) graph.
+struct AnimationGraphDesc
+{
+    std::string                          entryState;
+    std::vector<AnimationStateDesc>      states;
+    std::vector<AnimationTransitionDesc> transitions;
+    float entryPosX = 0.f, entryPosY = 0.f;
+    float anyPosX = 0.f, anyPosY = 120.f;
+
+    bool operator==(const AnimationGraphDesc&) const = default;
+};
+
+struct AnimationLayerDesc
+{
+    std::string              id;
+    std::string              name;
+    float                    weight = 1.f;
+    std::vector<std::string> maskBones;   // these bones and all below them; empty: the whole skeleton
+    AnimationGraphDesc       graph;
+
+    bool operator==(const AnimationLayerDesc&) const = default;
+};
+
 struct AnimationControllerAsset
 {
     std::string                          entryState;
@@ -143,6 +178,7 @@ struct AnimationControllerAsset
     std::vector<AnimationTransitionDesc> transitions;
     float entryPosX = 0.f, entryPosY = 0.f;
     float anyPosX = 0.f, anyPosY = 120.f;
+    std::vector<AnimationLayerDesc>      layers;   // above the base graph, lowest first
 
     bool operator==(const AnimationControllerAsset&) const = default;
 
@@ -222,6 +258,7 @@ struct CompiledAnimationController
         // Blend space: its samples in blendSamples (sorted by position) and the
         // parameter driving it (-1: none, the first sample plays). duration is the
         // longest found clip (0: nothing to play), looping = every found clip loops.
+        bool            empty = false;     // clip state without clip: shows the layers below
         int32_t         blendParameter = -1;
         uint32_t        firstSample = 0;
         uint32_t        sampleCount = 0;
@@ -238,6 +275,17 @@ struct CompiledAnimationController
     std::vector<uint32_t>   anyTransitions;    // Any State, sorted by priority
     int32_t                 entry = -1;
     std::vector<std::string> problems;         // shown in the editor and logged
+
+    // Layers above this (base) state machine, lowest first. Each machine has the
+    // same parameters; its own layers list is empty.
+    struct Layer
+    {
+        std::string              name;
+        float                    weight = 1.f;
+        std::vector<std::string> maskBones;
+        std::shared_ptr<const CompiledAnimationController> machine;
+    };
+    std::vector<Layer>      layers;
 
     [[nodiscard]] int32_t FindParameter(const std::string& name) const noexcept;
     [[nodiscard]] int32_t FindState(const std::string& name) const noexcept;
