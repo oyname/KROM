@@ -12,6 +12,10 @@
 #include "scene/Scene.hpp"
 #include <sstream>
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
 #include <exception>
 #include <memory>
 #include <vector>
@@ -19,6 +23,66 @@
 namespace engine::assets {
     namespace fs = std::filesystem;
     using namespace engine::renderer;
+
+    namespace {
+        // Adds the time since construction to a TextureLoadTimings field.
+        struct StageTimer
+        {
+            double& target;
+            std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+            ~StageTimer()
+            {
+                target += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+            }
+        };
+
+        // Texture file -> TextureAsset (read, decode, conversion, mip chain).
+        // CPU only, so the prefetch workers run it as well.
+        bool ImportTextureFile(platform::IFilesystem& filesystem, const fs::path& path, TextureLoadRole role,
+                               TextureAsset& out, AssetPipeline::TextureLoadTimings& timings)
+        {
+            TextureImportRequest request{};
+            request.sourcePath = path;
+            request.role = role;
+            {
+                const StageTimer timer{timings.readMs};
+                bool read = false;
+                if (path.extension() == ".tex")
+                {
+                    std::string source;
+                    read = filesystem.ReadText(PathToUtf8(path).c_str(), source);
+                    request.fileBytes.assign(source.begin(), source.end());
+                }
+                else
+                {
+                    read = filesystem.ReadFile(PathToUtf8(path).c_str(), request.fileBytes);
+                }
+                if (!read)
+                {
+                    Debug::LogError("AssetPipeline: failed to read texture file '%s'", PathToUtf8(path).c_str());
+                    return false;
+                }
+            }
+
+            if (path.extension() == ".tex")
+            {
+                const StageTimer timer{timings.processMs};
+                return TextureImporter::Import(request, out);
+            }
+            // Decode and processing separately, only to time them apart.
+            DecodedImage decoded;
+            {
+                const StageTimer timer{timings.decodeMs};
+                if (!ImageDecoder::DecodeFromMemory(request.fileBytes.data(), request.fileBytes.size(), decoded))
+                {
+                    Debug::LogError("TextureImporter: image decode failed for '%s'", PathToUtf8(path.filename()).c_str());
+                    return false;
+                }
+            }
+            const StageTimer timer{timings.processMs};
+            return TextureImporter::ImportDecodedImage(request, decoded, out);
+        }
+    }
     using engine::math::Vec3;
     using engine::math::Vec4;
 
@@ -141,6 +205,89 @@ namespace engine::assets {
         return ShaderSourceLanguage::Unknown;
     }
 
+    // Prefetch state, shared with the worker jobs so a job that finishes after
+    // CancelTexturePrefetch() still has somewhere to drop its result.
+    struct AssetPipeline::TexturePrefetch
+    {
+        enum class State : uint8_t { Queued, Running, Done };
+        struct Entry
+        {
+            State state = State::Queued;
+            fs::path path;
+            TextureLoadRole role = TextureLoadRole::Auto;
+            uint64_t timestamp = 0ull;
+            bool imported = false;
+            TextureAsset texture;
+        };
+
+        mutable std::mutex mutex;
+        std::condition_variable changed;
+        std::unordered_map<std::string, Entry> entries;
+        std::deque<std::string> queue;
+        uint32_t workers = 0u;      // dispatched worker jobs not yet returned
+        bool shuttingDown = false;
+        TextureLoadTimings timings; // summed over the workers
+
+        [[nodiscard]] static std::string Key(const fs::path& resolved, TextureLoadRole role)
+        {
+            std::string key = PathToGenericUtf8(resolved.lexically_normal());
+            key.push_back('\0');
+            key.push_back(static_cast<char>('0' + static_cast<int>(role)));
+            return key;
+        }
+
+        // One worker job: takes queued files until none are left.
+        void Work(platform::IFilesystem& filesystem)
+        {
+            for (;;)
+            {
+                std::string key;
+                fs::path path;
+                TextureLoadRole role = TextureLoadRole::Auto;
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    while (!shuttingDown && key.empty() && !queue.empty())
+                    {
+                        std::string next = std::move(queue.front());
+                        queue.pop_front();
+                        const auto it = entries.find(next);
+                        if (it == entries.end() || it->second.state != State::Queued)
+                            continue; // taken by the main thread or cancelled
+                        it->second.state = State::Running;
+                        path = it->second.path;
+                        role = it->second.role;
+                        key = std::move(next);
+                    }
+                    if (key.empty())
+                    {
+                        --workers;
+                        changed.notify_all();
+                        return;
+                    }
+                }
+
+                const auto stats = filesystem.GetFileStats(PathToUtf8(path).c_str());
+                TextureAsset texture;
+                TextureLoadTimings jobTimings;
+                const bool imported = ImportTextureFile(filesystem, path, role, texture, jobTimings);
+
+                std::lock_guard<std::mutex> lock(mutex);
+                timings.readMs += jobTimings.readMs;
+                timings.decodeMs += jobTimings.decodeMs;
+                timings.processMs += jobTimings.processMs;
+                const auto it = entries.find(key);
+                if (it != entries.end() && it->second.state == State::Running)
+                {
+                    it->second.state = State::Done;
+                    it->second.imported = imported;
+                    it->second.timestamp = stats.exists ? stats.lastModifiedTimestamp : 0ull;
+                    it->second.texture = std::move(texture);
+                }
+                changed.notify_all();
+            }
+        }
+    };
+
     AssetPipeline::AssetPipeline(AssetRegistry& registry, IDevice* device, platform::IFilesystem* fs)
         : m_registry(registry), m_device(device)
     {
@@ -157,6 +304,15 @@ namespace engine::assets {
 
     AssetPipeline::~AssetPipeline()
     {
+        // Prefetch jobs read through m_fs: let the running ones finish first.
+        if (m_texturePrefetch)
+        {
+            std::unique_lock<std::mutex> lock(m_texturePrefetch->mutex);
+            m_texturePrefetch->shuttingDown = true;
+            m_texturePrefetch->queue.clear();
+            m_texturePrefetch->changed.wait(lock, [&] { return m_texturePrefetch->workers == 0u; });
+        }
+
         if (!m_device)
             return;
 
@@ -332,8 +488,11 @@ namespace engine::assets {
             request.sourcePath = resolved;
             request.role = target->loadRole;
             TextureAsset loaded;
-            if (!TextureImporter::ImportDecodedImage(request, image, loaded))
-                return false;
+            {
+                const StageTimer timer{m_textureLoadTimings.processMs};
+                if (!TextureImporter::ImportDecodedImage(request, image, loaded))
+                    return false;
+            }
             loaded.path = target->path;
             loaded.loadRole = target->loadRole;
             loaded.debugName = PathToUtf8(resolved.filename());
@@ -593,35 +752,11 @@ namespace engine::assets {
         auto* tex = m_registry.textures.Get(handle);
         if (!tex) return false;
 
-        TextureImportRequest request{};
-        request.sourcePath = path;
-        request.role = tex->loadRole;
-
-        if (path.extension() == ".tex")
-        {
-            std::string source;
-            if (!m_fs->ReadText(PathToUtf8(path).c_str(), source))
-            {
-                Debug::LogError("AssetPipeline: failed to read texture file '%s'",
-                    PathToUtf8(path).c_str());
-                tex->state = AssetState::Failed;
-                return false;
-            }
-            request.fileBytes.assign(source.begin(), source.end());
-        }
-        else
-        {
-            if (!m_fs->ReadFile(PathToUtf8(path).c_str(), request.fileBytes))
-            {
-                Debug::LogError("AssetPipeline: failed to read texture file '%s'",
-                    PathToUtf8(path).c_str());
-                tex->state = AssetState::Failed;
-                return false;
-            }
-        }
-
         TextureAsset loaded;
-        if (!TextureImporter::Import(request, loaded))
+        bool imported = false;
+        if (!TakePrefetchedTexture(path, tex->loadRole, loaded, imported))
+            imported = ImportTextureFile(*m_fs, path, tex->loadRole, loaded, m_textureLoadTimings);
+        if (!imported)
         {
             tex->state = AssetState::Failed;
             return false;
@@ -638,6 +773,125 @@ namespace engine::assets {
 
         *tex = std::move(loaded);
         return true;
+    }
+
+    void AssetPipeline::PrefetchTextures(const std::vector<std::string>& paths, TextureLoadRole role)
+    {
+        if (!m_jobSystem || !m_jobSystem->IsParallel() || paths.empty())
+            return;
+        if (!m_texturePrefetch)
+            m_texturePrefetch = std::make_shared<TexturePrefetch>();
+        const auto state = m_texturePrefetch;
+
+        // A few files at a time: each one in flight holds its file, the decoded
+        // image and the mip chain (about 160 MB for a 4K texture), and the rest of
+        // the pool stays free for frame work.
+        constexpr uint32_t kMaxWorkers = 4u;
+        uint32_t toDispatch = 0u;
+        {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            for (const std::string& path : paths)
+            {
+                const fs::path resolved = Resolve(path);
+                std::string key = TexturePrefetch::Key(resolved, role);
+                if (state->entries.count(key) != 0u)
+                    continue;
+                TexturePrefetch::Entry entry;
+                entry.path = resolved;
+                entry.role = role;
+                state->entries.emplace(key, std::move(entry));
+                state->queue.push_back(std::move(key));
+            }
+            const uint32_t limit = std::min(kMaxWorkers, m_jobSystem->WorkerCount());
+            const size_t wanted = std::min<size_t>(state->queue.size(), limit);
+            if (wanted > state->workers)
+                toDispatch = static_cast<uint32_t>(wanted) - state->workers;
+            state->workers += toDispatch;
+        }
+
+        platform::IFilesystem* filesystem = m_fs;
+        for (uint32_t i = 0u; i < toDispatch; ++i)
+        {
+            // The pipeline waits for these jobs in its destructor, so m_fs outlives them.
+            if (!m_jobSystem->Dispatch([state, filesystem] { state->Work(*filesystem); },
+                                       jobs::JobPriority::Background))
+            {
+                std::lock_guard<std::mutex> lock(state->mutex);
+                --state->workers;
+                state->changed.notify_all();
+            }
+        }
+    }
+
+    bool AssetPipeline::IsTexturePrefetchPending(const std::string& path, TextureLoadRole role) const
+    {
+        if (!m_texturePrefetch)
+            return false;
+        const std::string key = TexturePrefetch::Key(Resolve(path), role);
+        std::lock_guard<std::mutex> lock(m_texturePrefetch->mutex);
+        const auto it = m_texturePrefetch->entries.find(key);
+        if (it == m_texturePrefetch->entries.end())
+            return false;
+        // Queued with no worker left (a dispatch failed): nobody will get to it.
+        return it->second.state == TexturePrefetch::State::Running ||
+               (it->second.state == TexturePrefetch::State::Queued && m_texturePrefetch->workers > 0u);
+    }
+
+    void AssetPipeline::CancelTexturePrefetch()
+    {
+        if (!m_texturePrefetch)
+            return;
+        std::lock_guard<std::mutex> lock(m_texturePrefetch->mutex);
+        m_texturePrefetch->queue.clear();
+        m_texturePrefetch->entries.clear();
+        m_texturePrefetch->timings = {};
+    }
+
+    AssetPipeline::TextureLoadTimings AssetPipeline::GetTexturePrefetchTimings() const
+    {
+        if (!m_texturePrefetch)
+            return {};
+        std::lock_guard<std::mutex> lock(m_texturePrefetch->mutex);
+        return m_texturePrefetch->timings;
+    }
+
+    bool AssetPipeline::TakePrefetchedTexture(const fs::path& path, TextureLoadRole role,
+                                              TextureAsset& out, bool& imported)
+    {
+        if (!m_texturePrefetch)
+            return false;
+        TexturePrefetch& state = *m_texturePrefetch;
+        const std::string key = TexturePrefetch::Key(path, role);
+        const auto stats = m_fs->GetFileStats(PathToUtf8(path).c_str());
+
+        std::unique_lock<std::mutex> lock(state.mutex);
+        auto it = state.entries.find(key);
+        if (it == state.entries.end())
+            return false;
+        if (it->second.state == TexturePrefetch::State::Queued)
+        {
+            // Not started yet: load it here instead of waiting for a worker.
+            state.entries.erase(it);
+            return false;
+        }
+        if (it->second.state == TexturePrefetch::State::Running)
+        {
+            state.changed.wait(lock, [&] {
+                it = state.entries.find(key);
+                return it == state.entries.end() || it->second.state != TexturePrefetch::State::Running;
+            });
+            if (it == state.entries.end())
+                return false;
+        }
+
+        const bool current = stats.exists && it->second.timestamp == stats.lastModifiedTimestamp;
+        if (current)
+        {
+            imported = it->second.imported;
+            out = std::move(it->second.texture);
+        }
+        state.entries.erase(it);
+        return current;
     }
 
     bool AssetPipeline::ReloadShader(ShaderHandle handle, const fs::path& path, ShaderStage fallbackStage)
@@ -1019,6 +1273,7 @@ namespace engine::assets {
         BuildPendingShaderCaches();
         m_registry.textures.ForEach([&](TextureHandle h, TextureAsset& a) {
             if (a.state != AssetState::Loaded || (!a.gpuStatus.dirty && a.gpuStatus.uploaded)) return;
+            const StageTimer timer{m_textureLoadTimings.uploadMs};
             TextureDesc td{};
             td.width = a.width; td.height = a.height; td.depth = a.depth; td.mipLevels = a.mipLevels;
             td.arraySize = a.isCubemap ? 6u : a.arraySize;
