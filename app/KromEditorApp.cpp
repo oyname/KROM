@@ -449,6 +449,8 @@ struct RuntimeBuildRequest
     bool editorOwnedBuildDir = false;
     // Tool paths from the personal editor settings, copied on the main thread.
     engine::app::build::BuildToolOverrides toolOverrides;
+    // Ninja job limit from the personal editor settings (-j).
+    int buildJobs = engine::app::build::kDefaultBuildJobs;
 };
 
 engine::app::build::BuildToolOverrides BuildToolOverridesFrom(
@@ -501,6 +503,7 @@ bool PrepareRuntimeBuild(const std::string& runtimeTarget,
         buildDir.lexically_normal() != GetEnginePaths().engineBuildDir.lexically_normal();
     outRequest.toolOverrides =
         BuildToolOverridesFrom(engine::renderer::addons::editor::GetEditorPreferences());
+    outRequest.buildJobs = engine::renderer::addons::editor::GetEditorPreferences().buildJobs;
     engine::Debug::LogVerbose("%s", TranslateWithValue("build.start_target", outRequest.target).c_str());
     return true;
 }
@@ -599,7 +602,7 @@ bool ResolveRuntimeBuildCommands(RuntimeBuildRequest& request,
         if (paths.sdk) options.push_back("-DKrom_DIR=" + PathToGenericUtf8(paths.sdkCmakeDir));
         configure(std::move(options));
     }
-    commands.push_back({tools.ninja, {"-C", PathToUtf8(request.buildDir), request.target},
+    commands.push_back({tools.ninja, NinjaBuildArguments(request.buildDir, request.target, request.buildJobs),
         request.sourceDir, tools.environment});
     return true;
 }

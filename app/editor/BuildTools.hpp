@@ -61,6 +61,13 @@ bool CheckBuildCache(const std::filesystem::path& buildDirectory, const BuildToo
 // A failed configure may already have changed the cache while leaving old targets.
 bool ProjectNeedsConfigure(const std::filesystem::path& buildDirectory,
                            const std::filesystem::path& projectRoot);
+// Default for the editor's build job limit. Builds at full parallelism have crashed
+// development machines, so the editor never lets Ninja pick its own job count.
+inline constexpr int kDefaultBuildJobs = 2;
+inline constexpr int kMaxBuildJobs = 64;
+// Arguments for "ninja -C <buildDir> -j <jobs> <target>"; jobs is clamped to [1, kMaxBuildJobs].
+std::vector<std::string> NinjaBuildArguments(const std::filesystem::path& buildDirectory,
+                                             const std::string& target, int jobs);
 // Ninja recorded in an existing build folder's CMakeCache.txt (no discovery needed);
 // empty if the cache or the executable is missing.
 std::filesystem::path CachedMakeProgram(const std::filesystem::path& buildDirectory);

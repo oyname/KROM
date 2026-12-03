@@ -253,6 +253,8 @@
   "settings.tool_ninja": "Ninja (ninja.exe)",
   "settings.tool_dxc": "DXC (dxc.exe)",
   "settings.tool_glslang": "glslang (glslangValidator.exe)",
+  "settings.build_jobs": "Parallel build jobs",
+  "settings.build_jobs_tip": "How many files the editor compiles at once when it exports, starts the game or builds scripts (Ninja -j). Higher is faster but uses more CPU and memory; keep it low if builds make this computer unstable. Default 2.",
   "settings.mcp": "MCP Server (Claude Code)",
   "settings.mcp_enabled": "Enable MCP Server",
   "settings.mcp_port": "Port",

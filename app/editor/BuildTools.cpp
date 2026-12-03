@@ -368,6 +368,12 @@ bool ProjectNeedsConfigure(const std::filesystem::path& buildDirectory,
     return root.empty() || !SameFile(PathFromUtf8(root), projectRoot);
 }
 
+std::vector<std::string> NinjaBuildArguments(const std::filesystem::path& buildDirectory,
+                                             const std::string& target, int jobs)
+{
+    return {"-C", PathToUtf8(buildDirectory), "-j", std::to_string(std::clamp(jobs, 1, kMaxBuildJobs)), target};
+}
+
 std::filesystem::path CachedMakeProgram(const std::filesystem::path& buildDirectory)
 {
     std::ifstream cache(buildDirectory / "CMakeCache.txt");
