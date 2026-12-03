@@ -482,6 +482,12 @@ CompiledAnimationController CompileAnimationController(const AnimationController
                 c.blendSamples.push_back(std::move(compiled));
             }
             state.sampleCount = static_cast<uint32_t>(c.blendSamples.size()) - state.firstSample;
+            for (uint32_t k = 1; k < state.sampleCount; ++k)
+                if (c.blendSamples[state.firstSample + k].position == c.blendSamples[state.firstSample + k - 1].position)
+                {
+                    c.problems.push_back("blend space '" + s.name + "': two clips at the same position, nothing is mixed between them");
+                    break;
+                }
             state.looping = state.clipFound && allLoop;
             if (state.sampleCount == 0u)
                 c.problems.push_back("blend space '" + s.name + "' has no clips");

@@ -1093,6 +1093,7 @@ struct EditorLoadingSmokeTest final : IAppScene
     std::string graphStateA, graphStateB, graphTransition;
     std::string graphTrigger, graphFade;
     std::string graphSpeed, graphBlend, graphConverted;
+    float tickFromX = 0.f, tickToX = 0.f;
     float previewCopyX = 0.f;
     int32_t PreviewState(renderer::addons::editor::EditorFrameContext& ui) const
     {
@@ -1581,6 +1582,9 @@ struct EditorLoadingSmokeTest final : IAppScene
             Check(ed::ControllerGraphScreenPosition(graphBlend + "#sample0", x0, y0) &&
                   ed::ControllerGraphScreenPosition(graphBlend + "#sample1", x1, y1) && x0 < x1,
                   "the card draws the clips on the axis in order");
+            float mx = 0.f, my = 0.f;
+            Check(ed::ControllerGraphScreenPosition(graphBlend + "#axis", mx, my) && std::fabs(mx - x0) < 2.f,
+                  "without a preview the marker shows the default value");
             float nx = 0.f, ny = 0.f;
             Check(ed::ControllerGraphScreenPosition(graphBlend, nx, ny), "the blend space node is drawn");
             Check(ed::SaveOpenControllerIfChanged(ui), "controller with blend space saved");
@@ -1617,15 +1621,24 @@ struct EditorLoadingSmokeTest final : IAppScene
                   ed::ControllerGraphScreenPosition(graphBlend + "#sample1", x1, y1) &&
                   ed::ControllerGraphScreenPosition(graphBlend + "#axis", ax, ay) && std::fabs(ax - (x0 + x1) * 0.5f) < 2.f,
                   "the live marker sits half way on the axis");
-            const int32_t speed = c.FindParameter("speed");
-            ed::ControllerLivePlayer(ui, graphPath)->SetParameter(speed, 1.f);
+            // The axis is a slider: a click above the last clip's tick (the tick itself
+            // is a drag handle) sets speed there.
+            ImGui::GetIO().AddMousePosEvent(x1, y1 - 7.f);
         }
+        if (frames == 122)
+            ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        if (frames == 123)
+            ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, false);
         if (frames == 124)
         {
             namespace ac = engine::addons::animation;
             const auto* player = ed::ControllerLivePlayer(ui, graphPath);
             const auto& c = *player->controllerState.controller;
             const auto w = ac::BlendSpaceWeightsOf(c, PreviewState(ui), player->controllerState.instance);
+            Check(std::fabs(player->GetParameter(c.FindParameter("speed")) - 1.f) < 1e-3f,
+                  "a click on the axis sets the preview's speed");
+            Check(ed::ControllerGraphAsset()->FindParameter(graphSpeed)->defaultValue == 0.f,
+                  "the default in the file stays untouched while the preview runs");
             Check(w.a >= 0 && w.a == w.b && c.blendSamples[static_cast<size_t>(w.a)].position == 1.f,
                   "at the last clip only that clip plays");
             float x1 = 0.f, y1 = 0.f, ax = 0.f, ay = 0.f;
@@ -1639,9 +1652,42 @@ struct EditorLoadingSmokeTest final : IAppScene
         {
             Check(!ed::ControllerPreviewRunning(graphPath), "blend space preview stopped");
             ui.state.animationWindowOpen = false;
+            // Drag the second clip's tick half way: the clip moves on the axis.
+            float x0 = 0.f, y0 = 0.f, x1 = 0.f, y1 = 0.f;
+            Check(ed::ControllerGraphScreenPosition(graphBlend + "#sample0", x0, y0) &&
+                  ed::ControllerGraphScreenPosition(graphBlend + "#sample1", x1, y1), "the clip ticks are drawn");
+            tickFromX = x1;
+            tickToX = (x0 + x1) * 0.5f;
+            ImGui::GetIO().AddMousePosEvent(x1, y1 + 5.f);
+        }
+        if (frames == 127)
+            ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        if (frames == 128)
+            ImGui::GetIO().AddMousePosEvent(tickToX, ImGui::GetIO().MousePos.y);
+        if (frames == 129)
+            ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        if (frames == 131)
+        {
+            const auto* blend = ed::ControllerGraphAsset()->FindState(graphBlend);
+            Check(blend && blend->samples.size() == 2u && std::fabs(blend->samples[1].position - 0.5f) < 1e-4f &&
+                  blend->samples[0].position == 0.f, "dragging a tick moves its clip on the axis");
+            Check(ed::UndoEditorHistory(ui) && ed::ControllerGraphAsset()->FindState(graphBlend)->samples[1].position == 1.f,
+                  "the move is one undo step");
+            ed::ControllerGraphEdit(ui, [&](engine::addons::animation::AnimationControllerAsset& a) {
+                for (auto& state : a.states)
+                    if (state.id == graphBlend)
+                        state.samples[1].position = 0.f;
+            });
+        }
+        if (frames == 133)
+        {
+            float x = 0.f, y = 0.f;
+            Check(ed::ControllerGraphScreenPosition(graphBlend + "#samePosition", x, y),
+                  "two clips at the same value show a warning");
+            Check(ed::UndoEditorHistory(ui), "undo the same-value edit");
             ui.state.controllerWindowOpen = false;
         }
-        if (frames == 128)
+        if (frames == 135)
             context.renderLoop.GetWindow()->RequestClose();
         return true;
     }
