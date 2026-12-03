@@ -1509,6 +1509,10 @@ static void TestBlendSpaceWeightsAndPhase(test::TestContext& ctx)
     CHECK(ctx, bad.problems.size() == 2u && bad.states[0].blendParameter == -1);
     ac::ResetAnimationController(bad, in);
     CHECK(ctx, ac::BlendSpaceWeightsOf(bad, 0, in).a == 0);   // without parameter the first clip plays
+    auto same = MakeBlendSpaceAsset();
+    same.states[0].samples[1].position = 7.f;   // Idle onto Run
+    const auto sameCompiled = ac::CompileAnimationController(same, FakeBlendClips());
+    CHECK(ctx, sameCompiled.problems.size() == 1u && sameCompiled.problems[0].find("same position") != std::string::npos);
 }
 
 static void TestBlendSpaceInAnimationSystem(test::TestContext& ctx)
