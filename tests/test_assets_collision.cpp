@@ -4,6 +4,7 @@
 #include "assets/AssetPipeline.hpp"
 #include "assets/KMeshSerializer.hpp"
 #include "assets/KMeshFormat.hpp"
+#include "assets/TextureImporter.hpp"
 #include "assets/VertexLayoutBridge.hpp"
 #include "platform/StdFilesystem.hpp"
 #include "jobs/JobSystem.hpp"
@@ -18,6 +19,8 @@
 #include "scene/TransformSystem.hpp"
 #include "addons/mesh_renderer/MeshBounds.hpp"
 #include "ecs/Components.hpp"
+#include <algorithm>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -54,6 +57,220 @@ namespace {
             return &attr;
     }
     return nullptr;
+}
+
+
+// The mip chain as TextureImporter built it before it used lookup tables: every
+// channel through std::pow. The table version must give the same bytes.
+std::vector<uint8_t> ReferenceMipChainRGBA8(const std::vector<uint8_t>& base, uint32_t width, uint32_t height,
+                                            const TextureMetadata& metadata, uint32_t& outMipLevels)
+{
+    const auto srgbToLinear = [](float v) {
+        v = std::clamp(v, 0.0f, 1.0f);
+        return (v <= 0.04045f) ? (v / 12.92f) : std::pow((v + 0.055f) / 1.055f, 2.4f);
+    };
+    const auto linearToSrgb = [](float v) {
+        v = std::clamp(v, 0.0f, 1.0f);
+        return (v <= 0.0031308f) ? (v * 12.92f) : (1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f);
+    };
+    struct F3 { float x, y, z; };
+    const auto normalize = [](F3 v) -> F3 {
+        const float len2 = v.x * v.x + v.y * v.y + v.z * v.z;
+        if (len2 <= 1e-12f)
+            return { 0.0f, 0.0f, 1.0f };
+        const float invLen = 1.0f / std::sqrt(len2);
+        return { v.x * invLen, v.y * invLen, v.z * invLen };
+    };
+
+    outMipLevels = 1u;
+    if (!metadata.generateMipmaps || (width == 1u && height == 1u))
+        return base;
+    for (uint32_t w = width, h = height; w > 1u || h > 1u; w = std::max(1u, w >> 1u), h = std::max(1u, h >> 1u))
+        ++outMipLevels;
+
+    std::vector<uint8_t> packed = base;
+    std::vector<uint8_t> prev = base;
+    uint32_t pw = width, ph = height;
+    for (uint32_t mip = 1u; mip < outMipLevels; ++mip)
+    {
+        const uint32_t dw = std::max(1u, pw >> 1u), dh = std::max(1u, ph >> 1u);
+        std::vector<uint8_t> next(static_cast<size_t>(dw) * dh * 4u, 0u);
+        const auto at = [&](uint32_t x, uint32_t y) { return (static_cast<size_t>(y) * pw + x) * 4u; };
+        for (uint32_t y = 0u; y < dh; ++y)
+            for (uint32_t x = 0u; x < dw; ++x)
+            {
+                const uint32_t x0 = std::min(pw - 1u, x * 2u), x1 = std::min(pw - 1u, x * 2u + 1u);
+                const uint32_t y0 = std::min(ph - 1u, y * 2u), y1 = std::min(ph - 1u, y * 2u + 1u);
+                const size_t s[4] = { at(x0, y0), at(x1, y0), at(x0, y1), at(x1, y1) };
+                const size_t d = (static_cast<size_t>(y) * dw + x) * 4u;
+                if (metadata.semantic == TextureSemantic::Normal)
+                {
+                    F3 n[4];
+                    for (int i = 0; i < 4; ++i)
+                        n[i] = normalize({ prev[s[i]] / 255.0f * 2.0f - 1.0f,
+                                           prev[s[i] + 1u] / 255.0f * 2.0f - 1.0f,
+                                           prev[s[i] + 2u] / 255.0f * 2.0f - 1.0f });
+                    const F3 avg = normalize({ 0.25f * (n[0].x + n[1].x + n[2].x + n[3].x),
+                                               0.25f * (n[0].y + n[1].y + n[2].y + n[3].y),
+                                               0.25f * (n[0].z + n[1].z + n[2].z + n[3].z) });
+                    next[d + 0u] = static_cast<uint8_t>(std::clamp((avg.x * 0.5f + 0.5f) * 255.0f + 0.5f, 0.0f, 255.0f));
+                    next[d + 1u] = static_cast<uint8_t>(std::clamp((avg.y * 0.5f + 0.5f) * 255.0f + 0.5f, 0.0f, 255.0f));
+                    next[d + 2u] = static_cast<uint8_t>(std::clamp((avg.z * 0.5f + 0.5f) * 255.0f + 0.5f, 0.0f, 255.0f));
+                    next[d + 3u] = static_cast<uint8_t>((prev[s[0] + 3u] + prev[s[1] + 3u] + prev[s[2] + 3u] + prev[s[3] + 3u] + 2u) / 4u);
+                    continue;
+                }
+                for (uint32_t c = 0u; c < 4u; ++c)
+                {
+                    if (metadata.colorSpace == ColorSpace::SRGB && c < 3u)
+                    {
+                        const float avg = 0.25f * (srgbToLinear(prev[s[0] + c] / 255.0f) + srgbToLinear(prev[s[1] + c] / 255.0f)
+                                                 + srgbToLinear(prev[s[2] + c] / 255.0f) + srgbToLinear(prev[s[3] + c] / 255.0f));
+                        next[d + c] = static_cast<uint8_t>(std::clamp(linearToSrgb(avg) * 255.0f + 0.5f, 0.0f, 255.0f));
+                    }
+                    else
+                        next[d + c] = static_cast<uint8_t>((prev[s[0] + c] + prev[s[1] + c] + prev[s[2] + c] + prev[s[3] + c] + 2u) / 4u);
+                }
+            }
+        packed.insert(packed.end(), next.begin(), next.end());
+        prev = std::move(next);
+        pw = dw;
+        ph = dh;
+    }
+    return packed;
+}
+
+// Float32 -> Float16 as TextureImporter converted HDR values before it worked on
+// the bit pattern.
+uint16_t ReferenceFloat32ToFloat16(float value)
+{
+    if (std::isnan(value))
+        return 0x7E00u;
+    if (std::isinf(value))
+        return std::signbit(value) ? 0xFC00u : 0x7C00u;
+    const float clamped = std::clamp(value, -65504.0f, 65504.0f);
+    uint32_t bits = 0u;
+    std::memcpy(&bits, &clamped, sizeof(bits));
+    const uint32_t sign = (bits >> 16u) & 0x8000u;
+    const uint32_t exp32 = (bits >> 23u) & 0xFFu;
+    if (exp32 == 0u)
+        return static_cast<uint16_t>(sign);
+    const int32_t exp16 = static_cast<int32_t>(exp32) - 127 + 15;
+    if (exp16 <= 0)
+        return static_cast<uint16_t>(sign);
+    if (exp16 >= 31)
+        return static_cast<uint16_t>(sign | 0x7BFFu);
+    uint32_t halfExp = static_cast<uint32_t>(exp16);
+    uint32_t halfMant = ((bits & 0x7FFFFFu) + 0x00001000u) >> 13u;
+    if (halfMant == 0x0400u)
+    {
+        halfMant = 0u;
+        if (++halfExp >= 31u)
+            return static_cast<uint16_t>(sign | 0x7BFFu);
+    }
+    return static_cast<uint16_t>(sign | (halfExp << 10u) | (halfMant & 0x03FFu));
+}
+
+void TestHdrTextureHalfConversionMatchesReference(test::TestContext& ctx)
+{
+    std::vector<uint32_t> values = {
+        0x00000000u, 0x80000000u, 0x00000001u, 0x007FFFFFu, 0x00800000u, // zeros, denormals, smallest normal
+        0x387FFFFFu, 0x38800000u, 0x33800000u, 0x3F800000u, 0xBF800000u, // half range edges, +-1
+        0x3F7FF000u, 0x3F7FEFFFu, 0x477FE000u, 0x477FDFFFu, 0x477FF000u, // rounding carries, half max
+        0x47800000u, 0xC7800000u, 0x7F7FFFFFu, 0x7F800000u, 0xFF800000u, // above the range, infinities
+        0x7FC00000u, 0xFFC00000u, 0x7F800001u };                        // NaNs
+    uint32_t seed = 777u;
+    while (values.size() % 4u != 0u || values.size() < 4096u)
+    {
+        seed = seed * 1664525u + 1013904223u;
+        values.push_back(seed);
+    }
+
+    DecodedImage image;
+    image.width = static_cast<uint32_t>(values.size() / 4u);
+    image.height = 1u;
+    image.channelCount = 4u;
+    image.format = DecodedImageFormat::RGBA32F;
+    image.bytes.resize(values.size() * sizeof(float));
+    std::memcpy(image.bytes.data(), values.data(), image.bytes.size());
+
+    TextureImportRequest request{};
+    request.sourcePath = "sky.hdr";
+    TextureAsset texture;
+    CHECK(ctx, TextureImporter::ImportDecodedImage(request, image, texture));
+    CHECK_EQ(ctx, texture.pixelData.size(), values.size() * sizeof(uint16_t));
+    if (texture.pixelData.size() != values.size() * sizeof(uint16_t))
+        return;
+    size_t mismatches = 0u;
+    for (size_t i = 0u; i < values.size(); ++i)
+    {
+        float value = 0.0f;
+        std::memcpy(&value, &values[i], sizeof(value));
+        uint16_t half = 0u;
+        std::memcpy(&half, texture.pixelData.data() + i * sizeof(uint16_t), sizeof(half));
+        if (half != ReferenceFloat32ToFloat16(value) && mismatches++ < 5u)
+            std::printf("# half differs for 0x%08X: 0x%04X\n", values[i], half);
+    }
+    CHECK_EQ(ctx, mismatches, size_t{0});
+}
+
+void TestTextureMipChainMatchesPerChannelReference(test::TestContext& ctx)
+{
+    uint32_t seed = 12345u;
+    const auto random = [&] { seed = seed * 1664525u + 1013904223u; return static_cast<uint8_t>(seed >> 24u); };
+
+    // Color (sRGB), normal map and linear data, each by file name; even, odd and
+    // one-pixel-wide sizes.
+    const char* names[] = { "albedo.png", "brick_normal.png", "brick_rough.png" };
+    const uint32_t sizes[][2] = { { 512u, 512u }, { 37u, 19u }, { 1u, 7u }, { 6u, 1u } };
+    for (const char* name : names)
+    {
+        for (const auto& size : sizes)
+        {
+            DecodedImage image;
+            image.width = size[0];
+            image.height = size[1];
+            image.channelCount = 4u;
+            image.format = DecodedImageFormat::RGBA8;
+            image.bytes.resize(static_cast<size_t>(image.width) * image.height * 4u);
+            if (image.width == 512u)
+            {
+                // Every 2x2 block of the first level holds the pair (a, b) per
+                // channel, a and b over all 256 values: each average once.
+                for (uint32_t y = 0u; y < image.height; ++y)
+                    for (uint32_t x = 0u; x < image.width; ++x)
+                    {
+                        const uint32_t block = (y / 2u) * (image.width / 2u) + x / 2u;
+                        const uint8_t a = static_cast<uint8_t>(block & 0xFFu);
+                        const uint8_t b = static_cast<uint8_t>(block >> 8u);
+                        const uint8_t v = (x & 1u) ? b : a;
+                        uint8_t* p = image.bytes.data() + (static_cast<size_t>(y) * image.width + x) * 4u;
+                        p[0] = v;
+                        p[1] = static_cast<uint8_t>(255u - v);
+                        p[2] = (y & 1u) ? a : b;
+                        p[3] = random();
+                    }
+            }
+            else
+            {
+                for (uint8_t& byte : image.bytes)
+                    byte = random();
+            }
+
+            TextureImportRequest request{};
+            request.sourcePath = name;
+            TextureAsset texture;
+            CHECK(ctx, TextureImporter::ImportDecodedImage(request, image, texture));
+            uint32_t referenceLevels = 0u;
+            const std::vector<uint8_t> reference =
+                ReferenceMipChainRGBA8(image.bytes, image.width, image.height, texture.metadata, referenceLevels);
+            CHECK_EQ(ctx, texture.mipLevels, referenceLevels);
+            CHECK_EQ(ctx, texture.pixelData.size(), reference.size());
+            const bool same = texture.pixelData == reference;
+            if (!same)
+                std::printf("# mip chain differs: %s %ux%u\n", name, image.width, image.height);
+            CHECK(ctx, same);
+        }
+    }
 }
 
 } // namespace
@@ -129,6 +346,106 @@ static void TestAssetPipelineLoadAndReload(test::TestContext& ctx)
 // Shader caches are built through the worker pool of the engine. Per shader the
 // result (artifact, asset state) has to be what the former implementation
 // produced, which started one std::async per pending shader.
+static void TestTexturePrefetchFeedsLoadTexture(test::TestContext& ctx)
+{
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "krom_texture_prefetch_test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root);
+    // Every write gets its own time stamp, 10 s after the one before: two
+    // writes close together can otherwise end up with the same one.
+    const auto stampBase = fs::file_time_type::clock::now();
+    int writes = 0;
+    const auto writeTex = [&](const std::string& name, int red) {
+        {
+            std::ofstream out(root / name);
+            out << "16 16\n";
+            for (int i = 0; i < 256; ++i)
+                out << red << ' ' << i << " 7 255\n";
+        }
+        fs::last_write_time(root / name, stampBase + std::chrono::seconds(10 * ++writes));
+    };
+    std::vector<std::string> names;
+    for (int i = 0; i < 6; ++i)
+    {
+        names.push_back("t" + std::to_string(i) + ".tex");
+        writeTex(names.back(), 10 * i);
+    }
+    const auto waitDone = [](AssetPipeline& pipeline, const std::string& name, TextureLoadRole role) {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (pipeline.IsTexturePrefetchPending(name, role) && std::chrono::steady_clock::now() < until)
+            std::this_thread::yield();
+        return !pipeline.IsTexturePrefetchPending(name, role);
+    };
+
+    // Reference: the same files loaded without a pool.
+    AssetRegistry referenceRegistry;
+    AssetPipeline reference(referenceRegistry);
+    reference.SetAssetRoot(root);
+
+    jobs::JobSystem pool;
+    pool.Initialize(2u);
+    AssetRegistry registry;
+    {
+        AssetPipeline pipeline(registry);
+        pipeline.SetAssetRoot(root);
+        pipeline.SetJobSystem(&pool);
+
+        // Prefetched results are what LoadTexture hands out, without loading again.
+        pipeline.PrefetchTextures(names);
+        for (const std::string& name : names)
+        {
+            CHECK(ctx, waitDone(pipeline, name, TextureLoadRole::Auto));
+            pipeline.ResetTextureLoadTimings();
+            const TextureHandle handle = pipeline.LoadTexture(name);
+            const TextureHandle expected = reference.LoadTexture(name);
+            CHECK_VALID(ctx, handle);
+            CHECK_VALID(ctx, expected);
+            const TextureAsset* texture = registry.textures.Get(handle);
+            const TextureAsset* expectedTexture = referenceRegistry.textures.Get(expected);
+            CHECK(ctx, texture && expectedTexture);
+            if (!texture || !expectedTexture)
+                continue;
+            CHECK(ctx, texture->state == AssetState::Loaded);
+            CHECK_EQ(ctx, texture->mipLevels, expectedTexture->mipLevels);
+            CHECK(ctx, texture->pixelData == expectedTexture->pixelData);
+            CHECK_EQ(ctx, texture->lastModifiedTimestamp, expectedTexture->lastModifiedTimestamp);
+            CHECK_EQ(ctx, pipeline.GetTextureLoadTimings().readMs + pipeline.GetTextureLoadTimings().processMs, 0.0);
+        }
+        CHECK_GT(ctx, pipeline.GetTexturePrefetchTimings().readMs + pipeline.GetTexturePrefetchTimings().processMs, 0.0);
+
+        // A file changed after its prefetch: LoadTexture reads the new content.
+        writeTex(names[0], 200);
+        pipeline.PrefetchTextures({ names[0] });
+        CHECK(ctx, waitDone(pipeline, names[0], TextureLoadRole::Auto));
+        writeTex(names[0], 99);
+        const TextureHandle changed = pipeline.LoadTexture(names[0]);
+        const TextureAsset* changedTexture = registry.textures.Get(changed);
+        CHECK(ctx, changedTexture && !changedTexture->pixelData.empty());
+        if (changedTexture && !changedTexture->pixelData.empty())
+            CHECK_EQ(ctx, static_cast<int>(changedTexture->pixelData[0]), 99);
+
+        // Cancelled prefetches are not pending; a pipeline destroyed with work in
+        // flight waits for it.
+        pipeline.PrefetchTextures(names, TextureLoadRole::NormalMap);
+        pipeline.CancelTexturePrefetch();
+        for (const std::string& name : names)
+            CHECK(ctx, !pipeline.IsTexturePrefetchPending(name, TextureLoadRole::NormalMap));
+        pipeline.PrefetchTextures(names, TextureLoadRole::LinearData);
+    }
+
+    // Without a parallel pool nothing is queued.
+    AssetRegistry noPoolRegistry;
+    AssetPipeline noPool(noPoolRegistry);
+    noPool.SetAssetRoot(root);
+    noPool.PrefetchTextures(names);
+    CHECK(ctx, !noPool.IsTexturePrefetchPending(names[0], TextureLoadRole::Auto));
+
+    pool.Shutdown();
+    fs::remove_all(root, ec);
+}
+
 static void TestShaderCachesBuildThroughPool(test::TestContext& ctx)
 {
     namespace fs = std::filesystem;
@@ -1140,7 +1457,10 @@ int RunAssetsCollisionTests()
 {
     test::TestSuite suite("AssetsCollision");
     suite.Add("AssetPipelineLoadAndReload", TestAssetPipelineLoadAndReload)
+        .Add("Texture mip chain matches the per-channel reference", TestTextureMipChainMatchesPerChannelReference)
+        .Add("HDR texture half conversion matches the reference", TestHdrTextureHalfConversionMatchesReference)
         .Add("Shader caches build through the pool", TestShaderCachesBuildThroughPool)
+        .Add("Texture prefetch feeds LoadTexture", TestTexturePrefetchFeedsLoadTexture)
         .Add("UTF-8 paths round-trip to disk", TestUtf8PathsRoundTripToDisk)
         .Add("KMesh round-trip", TestKMeshRoundTrip)
         .Add("KMesh raw fast path fills interleaved bytes", TestKMeshRawFastPathFillsInterleavedBytes)

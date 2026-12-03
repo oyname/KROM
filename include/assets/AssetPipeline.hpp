@@ -92,6 +92,34 @@ public:
     void BuildPendingShaderCaches();
     void UploadPendingGpuAssets();
 
+    // Time spent loading textures since the last ResetTextureLoadTimings(), split
+    // by stage. Diagnostics only (e.g. the editor's project-load log).
+    struct TextureLoadTimings
+    {
+        double readMs = 0.0;    // file bytes from disk
+        double decodeMs = 0.0;  // PNG/JPG/HDR decode
+        double processMs = 0.0; // format conversion and mip chain
+        double uploadMs = 0.0;  // GPU texture creation and upload
+    };
+    [[nodiscard]] const TextureLoadTimings& GetTextureLoadTimings() const noexcept { return m_textureLoadTimings; }
+    void ResetTextureLoadTimings() noexcept { m_textureLoadTimings = {}; }
+
+    // Reads, decodes and processes texture files on the job pool, a few at a time,
+    // so that a later LoadTexture of the same file and role only takes the result
+    // and uploads it on the calling thread. The workers never touch the device.
+    // Does nothing without a parallel pool. Results nobody takes stay in memory
+    // until CancelTexturePrefetch().
+    void PrefetchTextures(const std::vector<std::string>& paths, TextureLoadRole role = TextureLoadRole::Auto);
+    // True while a prefetch of this file and role is queued or running.
+    [[nodiscard]] bool IsTexturePrefetchPending(const std::string& path,
+                                                TextureLoadRole role = TextureLoadRole::Auto) const;
+    // Drops queued prefetches and results not yet taken; running ones finish and
+    // are dropped too.
+    void CancelTexturePrefetch();
+    // Time the workers spent on prefetches (read, decode, process), summed over
+    // all workers since the last CancelTexturePrefetch().
+    [[nodiscard]] TextureLoadTimings GetTexturePrefetchTimings() const;
+
     [[nodiscard]] TextureHandle GetGpuTexture(TextureHandle handle) const noexcept;
     [[nodiscard]] ShaderHandle GetGpuShader(ShaderHandle handle) const noexcept;
 
@@ -107,6 +135,9 @@ private:
 
     std::unordered_map<TextureHandle, TextureHandle> m_gpuTextures;
     std::vector<TextureHandle>                      m_retiredGpuTextures;
+    TextureLoadTimings                              m_textureLoadTimings;
+    struct TexturePrefetch;
+    std::shared_ptr<TexturePrefetch>                m_texturePrefetch;
     std::unordered_map<ShaderHandle, ShaderHandle> m_gpuShaders;
 
     std::filesystem::path Resolve(const std::string& path) const;
@@ -115,6 +146,11 @@ private:
 
     bool ReloadMesh(MeshHandle handle, const std::filesystem::path& path);
     bool ReloadTexture(TextureHandle handle, const std::filesystem::path& path);
+    // Moves a finished prefetch of this file and role into out (waits if it is
+    // running). False if there is none or the file changed since; then the
+    // caller loads it itself. imported tells whether the prefetch succeeded.
+    [[nodiscard]] bool TakePrefetchedTexture(const std::filesystem::path& path, TextureLoadRole role,
+                                             TextureAsset& out, bool& imported);
     bool ReloadShader(ShaderHandle handle, const std::filesystem::path& path, ShaderStage fallbackStage);
     static ShaderSourceLanguage InferShaderLanguage(const std::filesystem::path& path, const std::string& source);
     bool ReloadMaterial(MaterialHandle handle, const std::filesystem::path& path);

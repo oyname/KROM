@@ -4287,6 +4287,16 @@ bool KromEditorApp::LoadProjectFile(const std::string& projectPath, bool stageIn
         job->hasSceneFile = hasSceneFile;
         job->textures = renderer::addons::editor::ListProjectTextures(*m_editorFrameCtx);
         job->stage = SceneLoadJob::Stage::Textures;
+        if (m_assetPipeline)
+        {
+            // Decode on the job pool; the Textures stage uploads them in order.
+            std::vector<std::string> paths;
+            paths.reserve(job->textures.size());
+            for (const auto& path : job->textures)
+                paths.push_back(PathToUtf8(path));
+            m_assetPipeline->CancelTexturePrefetch();
+            m_assetPipeline->PrefetchTextures(paths);
+        }
         m_sceneLoadJob = std::move(job);
         m_editorFrameCtx->sceneLoadActive = true;
         return true;
@@ -6812,13 +6822,18 @@ void KromEditorApp::ProcessPendingSceneSwitch()
         Debug::LogError("KromEditorApp: %s", m_editorFrameCtx->lastFileMessage.c_str());
         m_editorFrameCtx->sceneLoadActive = false;
         m_sceneLoadJob.reset();
+        if (m_assetPipeline)
+            m_assetPipeline->CancelTexturePrefetch();
     };
     // GPU resources stay on the editor thread. Yield after a short batch so
     // the launcher can draw and present between resource uploads.
-    const auto processAssets = [&](size_t count, auto&& load) {
+    // ready(index) false: that asset is not there yet; draw a frame and try again.
+    const auto processAssetsWhenReady = [&](size_t count, auto&& ready, auto&& load) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(6);
         while (job->nextAsset < count)
         {
+            if (!ready(job->nextAsset))
+                break;
             load(job->nextAsset++);
             if (std::chrono::steady_clock::now() >= deadline)
                 break;
@@ -6827,6 +6842,9 @@ void KromEditorApp::ProcessPendingSceneSwitch()
             return false;
         job->nextAsset = 0;
         return true;
+    };
+    const auto processAssets = [&](size_t count, auto&& load) {
+        return processAssetsWhenReady(count, [](size_t) { return true; }, load);
     };
     // Logs the time since the previous stage ended; call it when a stage is done.
     const auto stageDone = [&](const char* label) {
@@ -6862,19 +6880,40 @@ void KromEditorApp::ProcessPendingSceneSwitch()
         return;
     }
     case Stage::Textures:
-        if (!processAssets(job->textures.size(), [&](size_t index) {
+        if (!processAssetsWhenReady(job->textures.size(), [&](size_t index) {
+                // Still decoding on a worker (see PrefetchTextures).
+                return !m_assetPipeline ||
+                    !m_assetPipeline->IsTexturePrefetchPending(PathToUtf8(job->textures[index]));
+            }, [&](size_t index) {
+                if (m_assetPipeline)
+                    m_assetPipeline->ResetTextureLoadTimings();
                 const auto textureStart = std::chrono::steady_clock::now();
                 renderer::addons::editor::PreloadEditorTexture(*m_editorFrameCtx, m_assetBrowserState, job->textures[index]);
                 const double ms = std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - textureStart).count();
                 if (ms >= 100.0)
-                    Debug::Log("KromEditorApp: project load: texture %s %.0f ms",
-                        PathToUtf8(job->textures[index]).c_str(), ms);
+                {
+                    const assets::AssetPipeline::TextureLoadTimings parts =
+                        m_assetPipeline ? m_assetPipeline->GetTextureLoadTimings()
+                                        : assets::AssetPipeline::TextureLoadTimings{};
+                    Debug::Log("KromEditorApp: project load: texture %s %.0f ms "
+                               "(read %.0f, decode %.0f, process %.0f, upload %.0f, other %.0f)",
+                        PathToUtf8(job->textures[index]).c_str(), ms, parts.readMs, parts.decodeMs,
+                        parts.processMs, parts.uploadMs,
+                        ms - parts.readMs - parts.decodeMs - parts.processMs - parts.uploadMs);
+                }
             }))
             return;
         {
             const std::string label = std::to_string(job->textures.size()) + " textures";
             stageDone(label.c_str());
+            if (m_assetPipeline)
+            {
+                const assets::AssetPipeline::TextureLoadTimings workers = m_assetPipeline->GetTexturePrefetchTimings();
+                Debug::Log("KromEditorApp: project load: texture prefetch on workers: read %.0f, decode %.0f, process %.0f ms (summed)",
+                    workers.readMs, workers.decodeMs, workers.processMs);
+                m_assetPipeline->CancelTexturePrefetch();
+            }
         }
         if (job->hasSceneFile)
         {
