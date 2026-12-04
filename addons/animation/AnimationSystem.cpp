@@ -644,8 +644,10 @@ void AnimationSystem::UpdateController(ecs::World& world, EntityID entity, Anima
     const float weightBefore = in.CurrentWeight();
     const bool fired = StepAnimationController(c, in, dt * player.speed);
     // State time of the state left (or still playing) at the end of this step.
-    const float timeAfter = !fired && in.current == stateBefore ? in.currentTime
-                                                                : timeBefore + StateTimeStep(c, in, stateBefore, dt * player.speed);
+    // (The step itself tells how far it moved: in a sync group that is not the
+    // state's own pace.)
+    const float timeAfter = !fired && in.current == stateBefore ? in.currentTime : timeBefore + in.steppedCurrent;
+    const float previousTimeAfter = previousTimeBefore + in.steppedPrevious;
     // Events of the state that played during this step (up to a transition); a
     // blend space fires those of its clip with the highest weight.
     const auto fireEvents = [&](const CompiledAnimationController& m, const AnimationControllerInstance& inst,
@@ -684,9 +686,8 @@ void AnimationSystem::UpdateController(ecs::World& world, EntityID entity, Anima
         const int32_t layerStateBefore = li.current;
         const float layerTimeBefore = li.currentTime;
         const bool layerFired = StepAnimationController(m, li, dt * player.speed);
-        const float layerTimeAfter = !layerFired && li.current == layerStateBefore
-                                         ? li.currentTime
-                                         : layerTimeBefore + StateTimeStep(m, li, layerStateBefore, dt * player.speed);
+        const float layerTimeAfter = !layerFired && li.current == layerStateBefore ? li.currentTime
+                                                                                   : layerTimeBefore + li.steppedCurrent;
         fireEvents(m, li, layerStateBefore, layerTimeBefore, layerTimeAfter);
         for (size_t p = 0; p < li.parameters.size() && p < in.parameters.size(); ++p)
             if (c.parameters[p].type == AnimationParameterType::Trigger && li.parameters[p] == 0.f)
@@ -778,8 +779,7 @@ void AnimationSystem::UpdateController(ecs::World& world, EntityID entity, Anima
         if (stateBefore >= 0 && static_cast<size_t>(stateBefore) < c.states.size())
             hasCurrent = stateMotion(stateBefore, timeBefore, timeAfter, currentMotion);
         if (previousBefore >= 0 && static_cast<size_t>(previousBefore) < c.states.size())
-            hasPrevious = stateMotion(previousBefore, previousTimeBefore,
-                                      previousTimeBefore + StateTimeStep(c, in, previousBefore, dt * player.speed), previousMotion);
+            hasPrevious = stateMotion(previousBefore, previousTimeBefore, previousTimeAfter, previousMotion);
         engine::animation::RootMotionDelta motion;
         if (wasBlending)
         {

@@ -1044,7 +1044,7 @@ static void TestControllerFileRoundTrip(test::TestContext& ctx)
     const auto compiled = ac::CompileAnimationController(renamed, FakeClips());
     CHECK(ctx, compiled.FindState("Trot") == 1 && compiled.transitions[0].to == 1);
 
-    CHECK(ctx, !ac::ParseAnimationController(R"({"kromanimctrl":6})", parsed, &error));
+    CHECK(ctx, !ac::ParseAnimationController(R"({"kromanimctrl":7})", parsed, &error));
     CHECK(ctx, ac::ParseAnimationController(R"({"kromanimctrl":1,"states":[{"id":"a","clip":"x"},{"id":"a"}],)"
                                             R"("transitions":[{"id":"t","from":"any","to":"a","conditions":[{"param":"p","op":"bogus"}]}]})",
                                             parsed));
@@ -1800,7 +1800,7 @@ static void TestBlendSpace2DFileRoundTrip(test::TestContext& ctx)
     CHECK(ctx, hasVersion(layered, 5));
     CHECK(ctx, ac::ParseAnimationController(layered, parsed, &error) && parsed == plain);
     // A file of a newer version is refused.
-    CHECK(ctx, !ac::ParseAnimationController(R"({"kromanimctrl":6,"entry":"","states":[]})", parsed, &error));
+    CHECK(ctx, !ac::ParseAnimationController(R"({"kromanimctrl":7,"entry":"","states":[]})", parsed, &error));
 }
 
 static void TestBlendSpace2DWeights(test::TestContext& ctx)
@@ -2051,6 +2051,307 @@ static void TestBlendSpace2DInAnimationSystem(test::TestContext& ctx)
     walking->SetParameter(1, 1.f);
     system.Update(world, 0.25f);
     CHECK(ctx, NearVec3(walking->rootMotionPosition, {0.f, 0.f, 0.5f}, 1e-4f));
+    fs::remove_all(root);
+}
+
+namespace {
+
+// Walk (1 s) and Run (0.5 s) in sync group "Loco", switched by the bool "fast"
+// with a 0.5 s cross-fade; Jump (does not loop) outside.
+engine::addons::animation::AnimationControllerAsset MakeSyncGroupAsset(const char* group = "Loco")
+{
+    namespace ac = engine::addons::animation;
+    ac::AnimationControllerAsset a;
+    a.parameters = {{"p1", "fast", ac::AnimationParameterType::Bool, 0.f}};
+    a.states = {{"s1", "Walk", ac::AnimationStateKind::Clip, "walk", 1.f, 0.f, 0.f},
+                {"s2", "Run", ac::AnimationStateKind::Clip, "run", 1.f, 10.f, 0.f}};
+    a.states[0].syncGroup = group;
+    a.states[1].syncGroup = group;
+    a.entryState = "s1";
+    ac::AnimationTransitionDesc toRun;
+    toRun.id = "t1";
+    toRun.from = "s1";
+    toRun.to = "s2";
+    toRun.conditions = {{"p1", ac::AnimationConditionOp::IsTrue, 0.f}};
+    toRun.blendDuration = 0.5f;
+    ac::AnimationTransitionDesc toWalk = toRun;
+    toWalk.id = "t2";
+    toWalk.from = "s2";
+    toWalk.to = "s1";
+    toWalk.conditions = {{"p1", ac::AnimationConditionOp::IsFalse, 0.f}};
+    a.transitions = {toRun, toWalk};
+    return a;
+}
+
+} // namespace
+
+static void TestSyncGroupFileRoundTrip(test::TestContext& ctx)
+{
+    namespace ac = engine::addons::animation;
+    const auto hasVersion = [](const std::string& text, int version) {
+        return text.find("\"kromanimctrl\": " + std::to_string(version)) != std::string::npos ||
+               text.find("\"kromanimctrl\":" + std::to_string(version)) != std::string::npos;
+    };
+    const ac::AnimationControllerAsset asset = MakeSyncGroupAsset();
+    const std::string json = ac::SerializeAnimationController(asset);
+    CHECK(ctx, hasVersion(json, 6) && json.find("\"syncGroup\"") != std::string::npos);
+    ac::AnimationControllerAsset parsed;
+    std::string error;
+    CHECK(ctx, ac::ParseAnimationController(json, parsed, &error));
+    CHECK(ctx, parsed == asset && parsed.states[1].syncGroup == "Loco");
+    CHECK(ctx, ac::SerializeAnimationController(parsed) == json);
+
+    // Without a group nothing changes: no key, and every file keeps its version.
+    const std::string plain = ac::SerializeAnimationController(MakeSyncGroupAsset(""));
+    CHECK(ctx, hasVersion(plain, 1) && plain.find("syncGroup") == std::string::npos);
+    CHECK(ctx, hasVersion(ac::SerializeAnimationController(MakeBlendSpaceAsset()), 2));
+    CHECK(ctx, hasVersion(ac::SerializeAnimationController(MakeBlendSpace2DAsset()), 5));
+    // A group on a blend space, and one inside a layer, count as well.
+    ac::AnimationControllerAsset blend = MakeBlendSpace2DAsset();
+    blend.states[0].syncGroup = "Loco";
+    const std::string blendJson = ac::SerializeAnimationController(blend);
+    CHECK(ctx, hasVersion(blendJson, 6));
+    CHECK(ctx, ac::ParseAnimationController(blendJson, parsed, &error) && parsed == blend);
+    ac::AnimationControllerAsset layered = MakeSyncGroupAsset("");
+    ac::AnimationLayerDesc layer;
+    layer.id = "l1";
+    layer.name = "Upper";
+    layer.graph.states = asset.states;
+    layer.graph.entryState = "s1";
+    layered.layers = {layer};
+    const std::string layeredJson = ac::SerializeAnimationController(layered);
+    CHECK(ctx, hasVersion(layeredJson, 6));
+    CHECK(ctx, ac::ParseAnimationController(layeredJson, parsed, &error) && parsed == layered);
+}
+
+static void TestSyncGroupCrossFade(test::TestContext& ctx)
+{
+    namespace ac = engine::addons::animation;
+    const auto c = ac::CompileAnimationController(MakeSyncGroupAsset(), FakeBlendClips());
+    CHECK(ctx, c.problems.empty());
+    CHECK(ctx, c.syncGroups.size() == 1u && c.states[0].syncGroup == 0 && c.states[1].syncGroup == 0 && ac::StatesSync(c, 0, 1));
+    const auto phase = [&](const ac::CompiledAnimationController& m, int32_t state, float time) {
+        const float n = ac::NormalizedStateTime(m, state, time);
+        return n - std::floor(n);
+    };
+
+    ac::AnimationControllerInstance in;
+    ac::ResetAnimationController(c, in);
+    CHECK(ctx, !ac::StepAnimationController(c, in, 1.3f));   // Walk, second cycle: phase 0.3
+    in.parameters[0] = 1.f;
+    CHECK(ctx, ac::StepAnimationController(c, in, 0.f));
+    // Run starts where Walk's cycle is, not at 0.
+    CHECK(ctx, in.current == 1 && in.previous == 0 && in.synced);
+    CHECK(ctx, Near(in.currentTime, 0.15f, 1e-5f) && Near(phase(c, 1, in.currentTime), 0.3f, 1e-5f));
+    // Fade weight 0: the pace of Walk (1 s per cycle) for both.
+    CHECK(ctx, !ac::StepAnimationController(c, in, 0.1f));
+    CHECK(ctx, Near(phase(c, 1, in.currentTime), 0.4f, 1e-5f) && Near(phase(c, 0, in.previousTime), 0.4f, 1e-5f));
+    CHECK(ctx, Near(in.steppedCurrent, 0.05f, 1e-5f) && Near(in.steppedPrevious, 0.1f, 1e-5f));
+    // Weight 0.2: one cycle lasts 1 + (0.5 - 1) * 0.2 = 0.9 s.
+    CHECK(ctx, !ac::StepAnimationController(c, in, 0.15f));
+    CHECK(ctx, Near(phase(c, 1, in.currentTime), 0.4f + 0.15f / 0.9f, 1e-5f));
+    CHECK(ctx, Near(phase(c, 0, in.previousTime), phase(c, 1, in.currentTime), 1e-5f));
+    // Many small steps: both stay on one phase until the fade ends.
+    for (int i = 0; i < 4; ++i)
+    {
+        (void)ac::StepAnimationController(c, in, 0.05f);
+        if (in.Blending())
+            CHECK(ctx, in.synced && Near(phase(c, 0, in.previousTime), phase(c, 1, in.currentTime), 1e-4f));
+    }
+    (void)ac::StepAnimationController(c, in, 0.1f);
+    CHECK(ctx, !in.Blending() && !in.synced);
+    // Alone again: Run at its own pace.
+    const float before = in.currentTime;
+    CHECK(ctx, !ac::StepAnimationController(c, in, 0.1f));
+    CHECK(ctx, Near(in.currentTime - before, 0.1f, 1e-5f) && Near(in.steppedCurrent, 0.1f, 1e-5f));
+
+    // A fade that interrupts another takes the phase of the state left, then runs alone.
+    ac::ResetAnimationController(c, in);
+    (void)ac::StepAnimationController(c, in, 0.3f);
+    in.parameters[0] = 1.f;
+    (void)ac::StepAnimationController(c, in, 0.f);
+    (void)ac::StepAnimationController(c, in, 0.1f);          // both at phase 0.4, still fading
+    in.parameters[0] = 0.f;
+    CHECK(ctx, ac::StepAnimationController(c, in, 0.f));
+    CHECK(ctx, in.current == 0 && in.previousFrozen && in.previous < 0 && !in.synced);
+    CHECK(ctx, Near(in.currentTime, 0.4f, 1e-5f));
+    CHECK(ctx, !ac::StepAnimationController(c, in, 0.1f) && Near(in.currentTime, 0.5f, 1e-5f));
+
+    // A cut (no blend time) and a direct cross-fade keep the phase too.
+    ac::ResetAnimationController(c, in);
+    (void)ac::StepAnimationController(c, in, 0.6f);
+    ac::CrossFadeToState(c, in, 1, 0.f);
+    CHECK(ctx, !in.Blending() && !in.synced && Near(in.currentTime, 0.3f, 1e-5f));
+    ac::CrossFadeToState(c, in, 0, 0.25f);
+    CHECK(ctx, in.synced && Near(in.currentTime, 0.6f, 1e-5f));
+    // Entering the same state again starts it at 0.
+    ac::CrossFadeToState(c, in, 0, 0.f);
+    CHECK(ctx, Near(in.currentTime, 0.f));
+
+    // State speed counts: Run at double speed has a 0.25 s cycle.
+    ac::AnimationControllerAsset fast = MakeSyncGroupAsset();
+    fast.states[1].speed = 2.f;
+    const auto cf = ac::CompileAnimationController(fast, FakeBlendClips());
+    ac::ResetAnimationController(cf, in);
+    in.parameters[0] = 1.f;
+    (void)ac::StepAnimationController(cf, in, 0.f);
+    (void)ac::StepAnimationController(cf, in, 0.25f);         // weight 0: Walk's pace
+    (void)ac::StepAnimationController(cf, in, 0.0625f);       // weight 0.5: cycle 0.625 s -> 0.1
+    CHECK(ctx, Near(phase(cf, 1, in.currentTime), 0.35f, 1e-5f) && Near(phase(cf, 0, in.previousTime), 0.35f, 1e-5f));
+
+    // Without groups (or with different ones) nothing changes: the state entered starts at 0.
+    for (const bool different : {false, true})
+    {
+        ac::AnimationControllerAsset asset = MakeSyncGroupAsset(different ? "A" : "");
+        if (different)
+            asset.states[1].syncGroup = "B";
+        const auto plain = ac::CompileAnimationController(asset, FakeBlendClips());
+        ac::ResetAnimationController(plain, in);
+        (void)ac::StepAnimationController(plain, in, 0.3f);
+        in.parameters[0] = 1.f;
+        CHECK(ctx, ac::StepAnimationController(plain, in, 0.f));
+        CHECK(ctx, !in.synced && Near(in.currentTime, 0.f));
+        (void)ac::StepAnimationController(plain, in, 0.1f);
+        CHECK(ctx, Near(in.currentTime, 0.1f, 1e-5f) && Near(in.previousTime, 0.4f, 1e-5f));
+    }
+}
+
+static void TestSyncGroupBlendSpaceAndProblems(test::TestContext& ctx)
+{
+    namespace ac = engine::addons::animation;
+    // The blend space "Move" (Idle 2 s, Walk 1 s, Run 0.5 s on "speed") and the
+    // clip state "Stride" (Walk) in one group.
+    ac::AnimationControllerAsset asset = MakeBlendSpaceAsset();
+    asset.states[0].syncGroup = "Loco";
+    asset.states.push_back({"s3", "Stride", ac::AnimationStateKind::Clip, "walk", 1.f, 20.f, 0.f});
+    asset.states[2].syncGroup = "Loco";
+    const auto c = ac::CompileAnimationController(asset, FakeBlendClips());
+    CHECK(ctx, ac::StatesSync(c, 0, 2) && !ac::StatesSync(c, 0, 1));
+    ac::AnimationControllerInstance in;
+    ac::ResetAnimationController(c, in);
+    in.parameters[0] = 0.75f;                                   // Idle/Walk half each: cycle 1.5 s
+    (void)ac::StepAnimationController(c, in, 0.6f);             // phase 0.4
+    ac::CrossFadeToState(c, in, 2, 0.5f);
+    CHECK(ctx, in.synced && Near(in.currentTime, 0.4f, 1e-5f)); // clip time of the 1 s clip
+    (void)ac::StepAnimationController(c, in, 0.15f);            // weight 0: the blend space's pace
+    CHECK(ctx, Near(in.previousTime, 0.5f, 1e-5f) && Near(in.currentTime, 0.5f, 1e-5f));
+    (void)ac::StepAnimationController(c, in, 0.125f);           // weight 0.3: cycle 1.5 - 0.5 * 0.3 = 1.35 s
+    CHECK(ctx, Near(in.previousTime, 0.5f + 0.125f / 1.35f, 1e-5f) && Near(in.currentTime, in.previousTime, 1e-5f));
+    (void)ac::StepAnimationController(c, in, 1.f);
+    CHECK(ctx, !in.Blending());
+    // Back into the blend space: its phase is taken from the clip state.
+    const float n = ac::NormalizedStateTime(c, 2, in.currentTime);
+    ac::CrossFadeToState(c, in, 0, 0.5f);
+    CHECK(ctx, in.synced && Near(in.currentTime, n - std::floor(n), 1e-5f));
+
+    // A state that does not loop ignores its group; a group of one is reported.
+    ac::AnimationControllerAsset odd = MakeSyncGroupAsset();
+    odd.states[1].clipAssetPath = "jump";
+    const auto co = ac::CompileAnimationController(odd, FakeBlendClips());
+    CHECK(ctx, co.states[1].syncGroup < 0 && co.states[0].syncGroup == 0 && !ac::StatesSync(co, 0, 1));
+    const auto reported = [&](const char* text) {
+        return std::any_of(co.problems.begin(), co.problems.end(),
+                           [&](const std::string& problem) { return problem.find(text) != std::string::npos; });
+    };
+    CHECK(ctx, reported("does not loop") && reported("only one looping state"));
+    ac::ResetAnimationController(co, in);
+    (void)ac::StepAnimationController(co, in, 0.3f);
+    in.parameters[0] = 1.f;
+    CHECK(ctx, ac::StepAnimationController(co, in, 0.f));
+    CHECK(ctx, !in.synced && Near(in.currentTime, 0.f));
+}
+
+static void TestSyncGroupInAnimationSystem(test::TestContext& ctx)
+{
+    namespace fs = std::filesystem;
+    namespace ac = engine::addons::animation;
+    const fs::path root = fs::temp_directory_path() / "krom_sync_group_system";
+    fs::remove_all(root);
+    fs::create_directories(root);
+
+    assets::AssetRegistry assets;
+    const auto addClip = [&](const char* path, float duration, const char* event) {
+        auto clip = std::make_unique<AnimationClip>();
+        clip->duration = duration;
+        clip->looping = true;
+        clip->events = {{duration * 0.5f, event, 0.f, {}}};
+        AnimationChannel channel;
+        channel.targetName = "Box";
+        channel.targetIndex = 0;
+        channel.property = AnimationTargetProperty::Translation;
+        SetKey(channel, 0.f, math::Vec3{0.f, 0.f, 0.f}, {});
+        SetKey(channel, duration, math::Vec3{0.f, 0.f, 0.f}, {});
+        clip->channels.push_back(channel);
+        (void)assets.GetOrAddAnimation(path, std::move(clip));
+    };
+    addClip("Clips/walk.anim#Walk", 1.f, "WalkStep");
+    addClip("Clips/run.anim#Run", 0.5f, "RunStep");
+    const SkeletonHandle skeletonHandle =
+        assets.GetOrAddSkeleton("Models/walker.glb#skeleton/0", std::make_unique<SkeletonAsset>(MakeOneBoneSkeleton()));
+    (void)assets.GetOrAddAnimation("Models/walker.glb#clip/fwd", std::make_unique<AnimationClip>(MakeRootMotionClip({0.f, 0.f, 1.f})));
+    (void)assets.GetOrAddAnimation("Models/walker.glb#clip/side", std::make_unique<AnimationClip>(MakeRootMotionClip({1.f, 0.f, 0.f})));
+
+    const auto writeController = [&](const char* file, const char* walk, const char* run, float runSpeed) {
+        ac::AnimationControllerAsset asset = MakeSyncGroupAsset();
+        asset.states[0].clipAssetPath = walk;
+        asset.states[1].clipAssetPath = run;
+        asset.states[1].speed = runSpeed;
+        std::ofstream(root / file) << ac::SerializeAnimationController(asset);
+    };
+    writeController("Box.animctrl", "Clips/walk.anim#Walk", "Clips/run.anim#Run", 1.f);
+    // Walk moves forward, "Run" sideways at double speed (both 1 s clips, 2 m per cycle).
+    writeController("Walker.animctrl", "Models/walker.glb#clip/fwd", "Models/walker.glb#clip/side", 2.f);
+
+    ecs::ComponentMetaRegistry componentRegistry;
+    RegisterCoreComponents(componentRegistry);
+    RegisterAnimationComponents(componentRegistry);
+    ecs::World world(componentRegistry);
+    const EntityID box = world.CreateEntity();
+    world.Add<TransformComponent>(box);
+    AnimationPlayerComponent player;
+    player.controllerAssetPath = "Box.animctrl";
+    player.Play();
+    world.Add<AnimationPlayerComponent>(box, player);
+    ac::AnimationSystem system(assets);
+    system.SetAssetSources(root, nullptr);
+    const auto names = [&] {
+        std::string joined;
+        for (const auto& fired : system.FiredEvents())
+            joined += fired.event->name + " ";
+        return joined;
+    };
+
+    // Events follow the time really played: Run enters at phase 0.4 and passes
+    // its step (phase 0.5) in the next 0.2 s; from 0 it would not get there.
+    system.Update(world, 0.f);
+    system.Update(world, 0.4f);
+    auto* live = world.Get<AnimationPlayerComponent>(box);
+    CHECK(ctx, live->SetParameter(0, 1.f));
+    system.Update(world, 0.f);
+    CHECK(ctx, live->controllerState.instance.current == 1 && live->controllerState.instance.synced);
+    CHECK(ctx, names().empty());
+    system.Update(world, 0.2f);
+    CHECK(ctx, names() == "RunStep ");
+
+    // Root motion covers the shared phase step: 0.1 s at Walk's pace is a tenth
+    // of a cycle for both (0.2 m each), mixed by the fade weight 0.2.
+    const EntityID walker = world.CreateEntity();
+    world.Add<TransformComponent>(walker);
+    SkinComponent skin;
+    skin.skeleton = skeletonHandle;
+    world.Add<SkinComponent>(walker, skin);
+    AnimationPlayerComponent animator;
+    animator.controllerAssetPath = "Walker.animctrl";
+    animator.applyRootMotion = true;
+    animator.Play();
+    world.Add<AnimationPlayerComponent>(walker, animator);
+    system.Update(world, 0.f);
+    auto* walking = world.Get<AnimationPlayerComponent>(walker);
+    CHECK(ctx, walking->SetParameter(0, 1.f));
+    system.Update(world, 0.f);
+    CHECK(ctx, walking->controllerState.instance.synced);
+    system.Update(world, 0.1f);
+    CHECK(ctx, walking->hasRootMotion && NearVec3(walking->rootMotionPosition, {0.04f, 0.f, 0.16f}, 1e-4f));
     fs::remove_all(root);
 }
 
@@ -3345,6 +3646,10 @@ int RunAnimationTests()
     suite.Add("Blend space 2D file round trip", TestBlendSpace2DFileRoundTrip);
     suite.Add("Blend space 2D weights, border, special cases", TestBlendSpace2DWeights);
     suite.Add("Blend space 2D pose, events, root motion", TestBlendSpace2DInAnimationSystem);
+    suite.Add("Sync group file round trip", TestSyncGroupFileRoundTrip);
+    suite.Add("Sync group cross-fade keeps the phase", TestSyncGroupCrossFade);
+    suite.Add("Sync group with blend space, problems", TestSyncGroupBlendSpaceAndProblems);
+    suite.Add("Sync group events, root motion", TestSyncGroupInAnimationSystem);
     suite.Add("Rest pose of a scaled, rotated rig", TestRestPoseOfScaledRig);
     suite.Add("Root animator poses all skins of its skeleton", TestRootAnimatorPosesAllSkinsOfItsSkeleton);
     suite.Add("Layer file round trip, compile", TestLayerFileRoundTrip);

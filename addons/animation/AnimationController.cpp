@@ -143,8 +143,19 @@ bool Better(const CompiledAnimationController::Transition& a, const CompiledAnim
     return a.priority != b.priority ? a.priority > b.priority : a.order < b.order;
 }
 
-void BeginFade(AnimationControllerInstance& instance, int32_t state, float blendDuration, bool interruptible)
+void BeginFade(const CompiledAnimationController& controller, AnimationControllerInstance& instance, int32_t state,
+               float blendDuration, bool interruptible)
 {
+    // A state of the same sync group starts at the phase of the state left.
+    float startTime = 0.f;
+    const bool inStep = state != instance.current && StatesSync(controller, instance.current, state);
+    if (inStep)
+    {
+        float phase = NormalizedStateTime(controller, instance.current, instance.currentTime);
+        phase -= std::floor(phase);
+        const auto& entered = controller.states[static_cast<size_t>(state)];
+        startTime = IsBlendSpaceKind(entered.kind) ? phase : phase * entered.duration;
+    }
     if (blendDuration > 0.f && instance.current >= 0)
     {
         // A fade that is still running becomes a frozen pose to fade out from.
@@ -161,9 +172,10 @@ void BeginFade(AnimationControllerInstance& instance, int32_t state, float blend
         instance.blendElapsed = 0.f;
         instance.blendDuration = 0.f;
     }
+    instance.synced = inStep && instance.previous >= 0;
     instance.blendInterruptible = interruptible;
     instance.current = state;
-    instance.currentTime = 0.f;
+    instance.currentTime = startTime;
 }
 
 } // namespace
@@ -266,6 +278,8 @@ static void WriteStatesAndTransitions(serialization::JsonWriter& w, const std::v
             w.WriteFloat("speed", s.speed);
             WritePos(w, "pos", s.posX, s.posY);
         }
+        if (!s.syncGroup.empty())
+            w.WriteString("syncGroup", s.syncGroup);
         w.EndObject();
     }
     w.EndArray();
@@ -335,7 +349,15 @@ std::string SerializeAnimationController(const AnimationControllerAsset& asset)
                                  std::any_of(asset.layers.begin(), asset.layers.end(), [&](const AnimationLayerDesc& layer) {
                                      return anyBlendSpace2D(layer.graph.states);
                                  });
-    w.WriteInt("kromanimctrl", hasBlendSpace2D ? 5 : hasAdditive ? 4 : !asset.layers.empty() ? 3 : hasBlendSpace ? 2 : 1);
+    // Version 6 only with a sync group (in the base graph or a layer).
+    const auto anySyncGroup = [](const std::vector<AnimationStateDesc>& states) {
+        return std::any_of(states.begin(), states.end(), [](const AnimationStateDesc& s) { return !s.syncGroup.empty(); });
+    };
+    const bool hasSyncGroup = anySyncGroup(asset.states) ||
+                              std::any_of(asset.layers.begin(), asset.layers.end(), [&](const AnimationLayerDesc& layer) {
+                                  return anySyncGroup(layer.graph.states);
+                              });
+    w.WriteInt("kromanimctrl", hasSyncGroup ? 6 : hasBlendSpace2D ? 5 : hasAdditive ? 4 : !asset.layers.empty() ? 3 : hasBlendSpace ? 2 : 1);
     w.WriteString("entry", asset.entryState);
     w.BeginArray("parameters");
     for (const auto& p : asset.parameters)
@@ -426,6 +448,7 @@ static void ReadStatesAndTransitions(const serialization::JsonValue& root, std::
                 s.clipAssetPath = StringField(item, "clip");
             }
             s.speed = FloatField(item, "speed", 1.f);
+            s.syncGroup = StringField(item, "syncGroup");
             ReadPos(item.Get("pos"), s.posX, s.posY);
             states.push_back(std::move(s));
         }
@@ -487,7 +510,7 @@ bool ParseAnimationController(const std::string& json, AnimationControllerAsset&
     const auto* version = root.Get("kromanimctrl");
     if (!version || !version->IsNumber())
         return fail("missing \"kromanimctrl\"");
-    if (version->AsInt() < 1 || version->AsInt() > 5)
+    if (version->AsInt() < 1 || version->AsInt() > 6)
         return fail("unsupported version " + std::to_string(version->AsInt()));
 
     AnimationControllerAsset asset;
@@ -832,6 +855,36 @@ CompiledAnimationController CompileAnimationController(const AnimationController
         c.states.push_back(std::move(state));
     }
 
+    // Sync groups: looping states only (a clip that ends has no cycle to keep in step).
+    {
+        std::vector<uint32_t> members;
+        for (size_t i = 0; i < asset.states.size(); ++i)
+        {
+            const auto& s = asset.states[i];
+            if (s.syncGroup.empty())
+                continue;
+            auto& state = c.states[i];
+            if (state.duration <= 0.f)
+                continue; // nothing to play: reported above
+            if (!state.looping)
+            {
+                c.problems.push_back("state '" + s.name + "': sync group '" + s.syncGroup + "' is ignored, the state does not loop");
+                continue;
+            }
+            const auto found = std::find(c.syncGroups.begin(), c.syncGroups.end(), s.syncGroup);
+            state.syncGroup = static_cast<int32_t>(found - c.syncGroups.begin());
+            if (found == c.syncGroups.end())
+            {
+                c.syncGroups.push_back(s.syncGroup);
+                members.push_back(0u);
+            }
+            ++members[static_cast<size_t>(state.syncGroup)];
+        }
+        for (size_t g = 0; g < members.size(); ++g)
+            if (members[g] == 1u)
+                c.problems.push_back("sync group '" + c.syncGroups[g] + "' has only one looping state; nothing keeps in step with it");
+    }
+
     std::vector<bool> hasExit(c.states.size(), false);
     for (size_t i = 0; i < asset.transitions.size(); ++i)
     {
@@ -993,6 +1046,9 @@ void ResetAnimationController(const CompiledAnimationController& controller, Ani
     instance.blendInterruptible = true;
     instance.lastTransition = -1;
     instance.blendTransition = -1;
+    instance.synced = false;
+    instance.steppedCurrent = 0.f;
+    instance.steppedPrevious = 0.f;
 }
 
 float NormalizedStateTime(const CompiledAnimationController& controller, int32_t state, float time) noexcept
@@ -1222,17 +1278,60 @@ float StateTimeStep(const CompiledAnimationController& controller, const Animati
     return cycle > 0.f ? dt * s.speed / cycle : 0.f;
 }
 
+float StatePhaseRate(const CompiledAnimationController& controller, const AnimationControllerInstance& instance,
+                     int32_t state) noexcept
+{
+    if (state < 0 || static_cast<size_t>(state) >= controller.states.size())
+        return 0.f;
+    const auto& s = controller.states[static_cast<size_t>(state)];
+    if (s.duration <= 0.f)
+        return 0.f;
+    return IsBlendSpaceKind(s.kind) ? StateTimeStep(controller, instance, state, 1.f) : s.speed / s.duration;
+}
+
+bool StatesSync(const CompiledAnimationController& controller, int32_t a, int32_t b) noexcept
+{
+    if (a < 0 || b < 0 || static_cast<size_t>(a) >= controller.states.size() || static_cast<size_t>(b) >= controller.states.size())
+        return false;
+    const int32_t group = controller.states[static_cast<size_t>(a)].syncGroup;
+    return group >= 0 && group == controller.states[static_cast<size_t>(b)].syncGroup;
+}
+
 bool StepAnimationController(const CompiledAnimationController& controller, AnimationControllerInstance& instance, float dt)
 {
     instance.lastTransition = -1;
     if (instance.current < 0 || static_cast<size_t>(instance.current) >= controller.states.size())
         return false;
 
-    instance.currentTime += StateTimeStep(controller, instance, instance.current, dt);
+    instance.steppedPrevious = 0.f;
+    if (instance.synced && instance.previous >= 0)
+    {
+        // One phase step for both: the cycle lasts the mix of both cycle lengths
+        // by the fade weight (as in a blend space), so the pace changes smoothly.
+        const float rateCurrent = StatePhaseRate(controller, instance, instance.current);
+        const float ratePrevious = StatePhaseRate(controller, instance, instance.previous);
+        const float weight = instance.CurrentWeight();
+        const float rate = rateCurrent > 0.f && ratePrevious > 0.f
+                               ? 1.f / (1.f / ratePrevious + (1.f / rateCurrent - 1.f / ratePrevious) * weight)
+                               : ratePrevious + (rateCurrent - ratePrevious) * weight;
+        const auto timeOf = [&](int32_t state, float phase) {
+            const auto& s = controller.states[static_cast<size_t>(state)];
+            return IsBlendSpaceKind(s.kind) ? phase : phase * s.duration;
+        };
+        instance.steppedCurrent = timeOf(instance.current, dt * rate);
+        instance.steppedPrevious = timeOf(instance.previous, dt * rate);
+    }
+    else
+    {
+        instance.steppedCurrent = StateTimeStep(controller, instance, instance.current, dt);
+        if (instance.previous >= 0)
+            instance.steppedPrevious = StateTimeStep(controller, instance, instance.previous, dt);
+    }
+    instance.currentTime += instance.steppedCurrent;
     if (instance.Blending())
     {
         if (instance.previous >= 0)
-            instance.previousTime += StateTimeStep(controller, instance, instance.previous, dt);
+            instance.previousTime += instance.steppedPrevious;
         instance.blendElapsed += dt;
         if (instance.blendElapsed >= instance.blendDuration)
         {
@@ -1240,6 +1339,7 @@ bool StepAnimationController(const CompiledAnimationController& controller, Anim
             instance.previousFrozen = false;
             instance.blendElapsed = 0.f;
             instance.blendDuration = 0.f;
+            instance.synced = false;
         }
     }
     if (instance.Blending() && !instance.blendInterruptible)
@@ -1274,7 +1374,7 @@ bool StepAnimationController(const CompiledAnimationController& controller, Anim
             controller.parameters[static_cast<size_t>(condition.parameter)].type == AnimationParameterType::Trigger)
             instance.parameters[static_cast<size_t>(condition.parameter)] = 0.f;
     }
-    BeginFade(instance, best->to, best->blendDuration, best->interruptible);
+    BeginFade(controller, instance, best->to, best->blendDuration, best->interruptible);
     instance.lastTransition = bestIndex;
     instance.blendTransition = bestIndex;
     return true;
@@ -1285,7 +1385,7 @@ void CrossFadeToState(const CompiledAnimationController& controller, AnimationCo
 {
     if (state < 0 || static_cast<size_t>(state) >= controller.states.size())
         return;
-    BeginFade(instance, state, std::max(0.f, blendDuration), true);
+    BeginFade(controller, instance, state, std::max(0.f, blendDuration), true);
     instance.blendTransition = -1;
 }
 

@@ -31,6 +31,7 @@
 //   layers       (version 3) { id, name, weight, mask: [bone names], entry,
 //                  states, transitions, editor }  laid over the graph above
 //                (version 4) blend: "additive" on a layer; absent = replace
+//   syncGroup    (version 6) on a state: a name; absent = none
 //
 // Rules: of all valid transitions the highest priority wins, ties go to the
 // order in the file. Any State never enters the current state. A transition
@@ -74,6 +75,18 @@
 // bone's space, as Unreal's local-space additive), the scale multiplied, each
 // by weight x mask. An empty state adds nothing; cross-fades
 // inside the layer mix the changes.
+//
+// Sync groups (Unreal: sync groups, by length): looping states of one graph
+// that carry the same group name keep their cycles in step while they
+// cross-fade. The state entered starts at the phase (normalized time, 0..1) of
+// the state left instead of at 0, and during the fade both move by one shared
+// phase step: the cycle lasts the mix of both states' cycle lengths (state
+// speed applied) by the fade weight, as inside a blend space. A walk fading
+// into a run therefore keeps the feet in step. A clip state and a blend space
+// sync alike (a blend space's time already is its phase). A fade that
+// interrupts another takes the phase of the state left and then runs alone
+// (the frozen pose has no time). States that do not loop ignore the group.
+// Exit times of a state entered in step count from the phase taken over.
 // =============================================================================
 #include "core/Types.hpp"
 
@@ -154,6 +167,7 @@ struct AnimationStateDesc
     std::string        blendParameterId;                  // blend space: parameter id (2D: x axis)
     std::string        blendParameterIdY;                 // kind BlendSpace2D: parameter id of the y axis
     std::vector<AnimationBlendSampleDesc> samples;        // blend space: its clips, in the editor's row order
+    std::string        syncGroup;                         // states of one group cross-fade in step; empty: none
 
     bool operator==(const AnimationStateDesc&) const = default;
 };
@@ -287,6 +301,7 @@ struct CompiledAnimationController
         // parameter driving it (-1: none, the first sample plays). duration is the
         // longest found clip (0: nothing to play), looping = every found clip loops.
         bool            empty = false;     // clip state without clip: shows the layers below
+        int32_t         syncGroup = -1;    // into syncGroups; -1: none (also when the state does not loop)
         int32_t         blendParameter = -1;
         // 2D: samples in file order, the second parameter, the triangles
         // (blendTriangles, three sample indices each) and the border segments
@@ -313,6 +328,7 @@ struct CompiledAnimationController
     std::vector<int32_t>    blendEdges;        // 2D blend spaces: 2 indices into blendSamples per border segment
     std::vector<uint32_t>   stateTransitions;  // per state, sorted by priority
     std::vector<uint32_t>   anyTransitions;    // Any State, sorted by priority
+    std::vector<std::string> syncGroups;       // names of the sync groups in use
     int32_t                 entry = -1;
     std::vector<std::string> problems;         // shown in the editor and logged
 
@@ -352,6 +368,11 @@ struct AnimationControllerInstance
     bool    blendInterruptible = true;
     int32_t lastTransition = -1;     // fired in the last step, -1 when none
     int32_t blendTransition = -1;    // transition of the running cross-fade, -1 for CrossFadeToState
+    bool    synced = false;          // the running cross-fade keeps both states on one phase (sync group)
+    // How far the state that was current / fading out at the start of the last
+    // step moved in it (state time; events and root motion cover that span).
+    float   steppedCurrent = 0.f;
+    float   steppedPrevious = 0.f;
 
     [[nodiscard]] bool Blending() const noexcept { return previous >= 0 || previousFrozen; }
     // Weight of the current state in [0, 1]; the rest belongs to the previous pose.
@@ -415,6 +436,13 @@ struct BlendSpaceWeights
 // its phase by the cycle length at the current parameter value).
 [[nodiscard]] float StateTimeStep(const CompiledAnimationController& controller, const AnimationControllerInstance& instance,
                                   int32_t state, float dt) noexcept;
+
+// Phase a state moves per second (1 = one cycle; state speed applied; 0 when
+// it has nothing to play).
+[[nodiscard]] float StatePhaseRate(const CompiledAnimationController& controller, const AnimationControllerInstance& instance,
+                                   int32_t state) noexcept;
+// True when both states loop and carry the same sync group.
+[[nodiscard]] bool StatesSync(const CompiledAnimationController& controller, int32_t a, int32_t b) noexcept;
 
 // Advances times and the cross-fade, then fires at most one transition.
 // Returns true when a transition fired (instance.lastTransition).

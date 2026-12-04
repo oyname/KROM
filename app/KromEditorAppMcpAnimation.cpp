@@ -83,6 +83,8 @@ std::string LiveJson(const anim::CompiledAnimationController& c, const anim::Ani
         json += ",\"kind\":" + JsonQuote(planar ? "blend2d" : blend ? "blend1d" : "clip");
         json += ",\"timeSeconds\":" + Num(in.currentTime);
         json += ",\"normalizedTime\":" + Num(anim::NormalizedStateTime(c, in.current, in.currentTime));
+        if (state.syncGroup >= 0)
+            json += ",\"syncGroup\":" + JsonQuote(c.syncGroups[static_cast<size_t>(state.syncGroup)]);
         if (blend)
         {
             const auto weights = anim::BlendSpaceWeightsOf(c, in.current, in);
@@ -122,6 +124,10 @@ std::string LiveJson(const anim::CompiledAnimationController& c, const anim::Ani
     if (in.Blending())
         json += ",\"fadingOut\":" + JsonQuote(in.previousFrozen ? std::string("(frozen pose)") : StateName(c, in.previous)) +
                 ",\"fadeProgress\":" + Num(in.blendDuration > 0.f ? in.blendElapsed / in.blendDuration : 1.f);
+    // The state fading out: its time, and whether a sync group keeps both on one phase.
+    if (in.Blending() && in.previous >= 0)
+        json += ",\"fadingOutNormalizedTime\":" + Num(anim::NormalizedStateTime(c, in.previous, in.previousTime)) +
+                ",\"synced\":" + (in.synced ? "true" : "false");
     std::string params;
     for (size_t i = 0; i < c.parameters.size(); ++i)
     {
@@ -450,7 +456,9 @@ void KromEditorApp::RegisterMcpAnimationTools(engine::mcp::McpServer& server)
         "mask? (bone names: each with all bones below; [] = whole skeleton; see controller_get "
         "skeletonBones); "
         "'add_state' clip? (Assets path, none = empty state: lets the layers below through), "
-        "blendSpace? (true or \"1d\": on one axis, \"2d\": on a plane), name?, x?, y?; "
+        "blendSpace? (true or \"1d\": on one axis, \"2d\": on a plane), name?, x?, y?, syncGroup?; "
+        "'set_state' state (id/name of a state of the shown graph), syncGroup? (looping states of "
+        "one group cross-fade in step, \"\" = none), speed?; "
         "'set_blend_space' state (id/name of a blend space of the shown graph), axes? (1 or 2: "
         "switches between 1D and 2D), param? (1D) or paramX?/paramY? (2D; parameter names), "
         "samples? [{clip (Assets path), at (1D: number, 2D: [x, y])}] (replaces all its clips); "
@@ -462,7 +470,7 @@ void KromEditorApp::RegisterMcpAnimationTools(engine::mcp::McpServer& server)
         "(the whole working copy as .animctrl JSON text, e.g. from controller_get); 'save'. "
         "Returns the ids created, the shown layer, the selection and the problems.",
         R"j({"type":"object","properties":{)j"
-        R"j("action":{"type":"string","enum":["open","show_layer","add_layer","set_layer","add_state","set_blend_space","add_transition","add_parameter","set_entry","select","delete","replace","save"]},)j"
+        R"j("action":{"type":"string","enum":["open","show_layer","add_layer","set_layer","add_state","set_state","set_blend_space","add_transition","add_parameter","set_entry","select","delete","replace","save"]},)j"
         R"j("path":{"type":"string"},"layer":{"type":"string"},"name":{"type":"string"},)j"
         R"j("weight":{"type":"number"},"mask":{"type":"array","items":{"type":"string"}},)j"
         R"j("clip":{"type":"string"},"blendSpace":{"type":["boolean","string"],"description":"true/\"1d\" or \"2d\""},)j"
@@ -471,6 +479,7 @@ void KromEditorApp::RegisterMcpAnimationTools(engine::mcp::McpServer& server)
         R"j("from":{"type":"string"},"to":{"type":"string"},"conditions":{"type":"array","items":{"type":"object"}},)j"
         R"j("blend":{"type":["number","string"],"description":"add_transition: cross-fade seconds; set_layer: replace or additive"},)j"
         R"j("exitTime":{"type":"number"},"priority":{"type":"integer"},)j"
+        R"j("syncGroup":{"type":"string"},"speed":{"type":"number"},)j"
         R"j("type":{"type":"string"},"default":{"type":"number"},"state":{"type":"string"},"id":{"type":"string"},)j"
         R"j("controller":{"type":"string"}},"required":["action"]})j",
         [this](McpCall& call) {
@@ -591,6 +600,42 @@ void KromEditorApp::RegisterMcpAnimationTools(engine::mcp::McpServer& server)
                         for (auto& layer : a.layers)
                             rename(layer.graph.states);
                     });
+                if (const std::string group = call.ArgString("syncGroup"); !group.empty())
+                    ed::ControllerGraphEdit(ctx, [&](anim::AnimationControllerAsset& a) {
+                        const auto set = [&](std::vector<anim::AnimationStateDesc>& states) {
+                            for (auto& state : states)
+                                if (state.id == created)
+                                    state.syncGroup = group;
+                        };
+                        set(a.states);
+                        for (auto& layer : a.layers)
+                            set(layer.graph.states);
+                    });
+            }
+            else if (action == "set_state")
+            {
+                const std::string id = ResolveState(call.ArgString("state"));
+                if (id.empty() || id == anim::kAnyStateId)
+                    return fail("state must name a state of the shown graph");
+                const auto& args = call.Args();
+                const auto* groupArg = args.Get("syncGroup");
+                if (groupArg && !groupArg->IsString())
+                    return fail("syncGroup is a name (\"\" = none)");
+                ed::ControllerGraphEdit(ctx, [&](anim::AnimationControllerAsset& a) {
+                    const auto set = [&](std::vector<anim::AnimationStateDesc>& states) {
+                        for (auto& state : states)
+                            if (state.id == id)
+                            {
+                                if (groupArg)
+                                    state.syncGroup = groupArg->AsString();
+                                if (args.Get("speed"))
+                                    state.speed = std::clamp(static_cast<float>(call.ArgNumber("speed", 1.0)), -10.f, 10.f);
+                            }
+                    };
+                    set(a.states);
+                    for (auto& layer : a.layers)
+                        set(layer.graph.states);
+                });
             }
             else if (action == "set_blend_space")
             {
