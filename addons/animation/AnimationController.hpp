@@ -14,7 +14,7 @@
 //                                running cross-fade. Sized once when bound;
 //                                StepAnimationController allocates nothing.
 //
-// File format ("kromanimctrl": 1, or 2 when a blend space is in it):
+// File format ("kromanimctrl": 1, or the highest version a feature in it needs):
 //   entry        state id entered on start (missing: first state)
 //   parameters   { id, name, type: float|int|bool|trigger, default }
 //   states       { id, name, kind: "clip", clip, speed, pos: [x, y] }
@@ -28,6 +28,7 @@
 //   editor       { entryPos, anyPos }
 //   layers       (version 3) { id, name, weight, mask: [bone names], entry,
 //                  states, transitions, editor }  laid over the graph above
+//                (version 4) blend: "additive" on a layer; absent = replace
 //
 // Rules: of all valid transitions the highest priority wins, ties go to the
 // order in the file. Any State never enters the current state. A transition
@@ -54,6 +55,14 @@
 // such a state has no influence and fades in and out with its transitions.
 // Root motion comes from the base layer only; clip events from all layers. A
 // trigger consumed by any layer is cleared for all. Layers pose skeletons only.
+//
+// Additive layers (Unity: additive animator layer): the layer adds only what
+// its clips change against their own first frame, so the same motion (a
+// recoil, a flinch) lies on whatever the layers below show. Per bone: the
+// position is added, the turn applied on top of the pose below (in the parent
+// bone's space, as Unreal's local-space additive), the scale multiplied, each
+// by weight x mask. An empty state adds nothing; cross-fades
+// inside the layer mix the changes.
 // =============================================================================
 #include "core/Types.hpp"
 
@@ -108,6 +117,9 @@ struct AnimationConditionDesc
 };
 
 enum class AnimationStateKind : uint8_t { Clip, BlendSpace1D };
+
+// How a layer meets the pose below it.
+enum class AnimationLayerBlend : uint8_t { Replace, Additive };
 
 struct AnimationBlendSampleDesc
 {
@@ -164,6 +176,7 @@ struct AnimationLayerDesc
     std::string              id;
     std::string              name;
     float                    weight = 1.f;
+    AnimationLayerBlend      blend = AnimationLayerBlend::Replace;
     std::vector<std::string> maskBones;   // these bones and all below them; empty: the whole skeleton
     AnimationGraphDesc       graph;
 
@@ -281,7 +294,8 @@ struct CompiledAnimationController
     struct Layer
     {
         std::string              name;
-        float                    weight = 1.f;
+        float                    weight = 1.f;   // start value; figures change theirs at runtime
+        AnimationLayerBlend      blend = AnimationLayerBlend::Replace;
         std::vector<std::string> maskBones;
         std::shared_ptr<const CompiledAnimationController> machine;
     };

@@ -303,8 +303,11 @@ std::string SerializeAnimationController(const AnimationControllerAsset& asset)
     const bool hasBlendSpace = anyBlendSpace(asset.states);
     serialization::JsonWriter w;
     w.BeginObject();
-    // Version 3 only with layers, for the same reason.
-    w.WriteInt("kromanimctrl", !asset.layers.empty() ? 3 : hasBlendSpace ? 2 : 1);
+    // Version 3 only with layers, 4 only with an additive layer, for the same reason.
+    const bool hasAdditive = std::any_of(asset.layers.begin(), asset.layers.end(), [](const AnimationLayerDesc& layer) {
+        return layer.blend == AnimationLayerBlend::Additive;
+    });
+    w.WriteInt("kromanimctrl", hasAdditive ? 4 : !asset.layers.empty() ? 3 : hasBlendSpace ? 2 : 1);
     w.WriteString("entry", asset.entryState);
     w.BeginArray("parameters");
     for (const auto& p : asset.parameters)
@@ -333,6 +336,8 @@ std::string SerializeAnimationController(const AnimationControllerAsset& asset)
             w.WriteString("id", layer.id);
             w.WriteString("name", layer.name);
             w.WriteFloat("weight", layer.weight);
+            if (layer.blend == AnimationLayerBlend::Additive)
+                w.WriteString("blend", "additive");
             w.BeginArray("mask");
             for (const auto& bone : layer.maskBones)
                 w.WriteString("", bone);
@@ -439,7 +444,7 @@ bool ParseAnimationController(const std::string& json, AnimationControllerAsset&
     const auto* version = root.Get("kromanimctrl");
     if (!version || !version->IsNumber())
         return fail("missing \"kromanimctrl\"");
-    if (version->AsInt() < 1 || version->AsInt() > 3)
+    if (version->AsInt() < 1 || version->AsInt() > 4)
         return fail("unsupported version " + std::to_string(version->AsInt()));
 
     AnimationControllerAsset asset;
@@ -473,6 +478,8 @@ bool ParseAnimationController(const std::string& json, AnimationControllerAsset&
                 continue;
             layer.name = StringField(item, "name");
             layer.weight = std::clamp(FloatField(item, "weight", 1.f), 0.f, 1.f);
+            if (StringField(item, "blend") == "additive")
+                layer.blend = AnimationLayerBlend::Additive;
             if (const auto* mask = item.Get("mask"); mask && mask->IsArray())
                 for (const auto& bone : mask->arrayVal)
                     if (bone.IsString() && !bone.AsString().empty())
@@ -692,6 +699,7 @@ CompiledAnimationController CompileAnimationController(const AnimationController
         CompiledAnimationController::Layer compiled;
         compiled.name = name;
         compiled.weight = std::clamp(layer.weight, 0.f, 1.f);
+        compiled.blend = layer.blend;
         compiled.maskBones = layer.maskBones;
         compiled.machine = std::move(machine);
         c.layers.push_back(std::move(compiled));

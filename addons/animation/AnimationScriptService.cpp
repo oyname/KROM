@@ -280,4 +280,36 @@ bool AnimationScriptService::GetIkWeight(EntityID constrained, float& out)
     return ik != nullptr;
 }
 
+AnimationLayerRuntime* AnimationScriptService::Layer(EntityID entity, std::string_view layer)
+{
+    auto* player = Bound(entity);
+    if (!player)
+        return nullptr;
+    auto& rt = player->controllerState;
+    const auto& layers = rt.controller->layers;
+    for (size_t i = 0; i < layers.size() && i < rt.layers.size(); ++i)
+        if (layers[i].name == layer)
+            return &rt.layers[i];
+    const std::string text(layer);
+    WarnOnce("layer|" + player->controllerAssetPath + "|" + text,
+             "AnimationScriptService: controller '%s' has no layer '%s'", player->controllerAssetPath.c_str(), text.c_str());
+    return nullptr;
+}
+
+bool AnimationScriptService::SetLayerWeight(EntityID entity, std::string_view layer, float weight)
+{
+    AnimationLayerRuntime* runtime = Layer(entity, layer);
+    if (!runtime)
+        return false;
+    runtime->weight = std::clamp(weight, 0.f, 1.f);
+    return true;
+}
+
+bool AnimationScriptService::GetLayerWeight(EntityID entity, std::string_view layer, float& out)
+{
+    const AnimationLayerRuntime* runtime = Layer(entity, layer);
+    out = runtime ? runtime->weight : 0.f;
+    return runtime != nullptr;
+}
+
 } // namespace engine::addons::animation

@@ -427,6 +427,19 @@ float IScriptContext::GetIkWeight(EntityID constrained)
     return animation && animation->GetIkWeight(Resolve(constrained), weight) ? weight : 0.f;
 }
 
+bool IScriptContext::SetAnimationLayerWeight(std::string_view layer, float weight, EntityID entity)
+{
+    IAnimationService* animation = GetAnimation();
+    return animation && animation->SetLayerWeight(Resolve(entity), layer, weight);
+}
+
+float IScriptContext::GetAnimationLayerWeight(std::string_view layer, EntityID entity)
+{
+    IAnimationService* animation = GetAnimation();
+    float weight = 0.f;
+    return animation && animation->GetLayerWeight(Resolve(entity), layer, weight) ? weight : 0.f;
+}
+
 // ── Partikel ─────────────────────────────────────────────────────────────────
 
 bool IScriptContext::SetMaterialParameter(std::string_view name, float value, EntityID entity)

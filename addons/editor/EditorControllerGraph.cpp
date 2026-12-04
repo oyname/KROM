@@ -981,7 +981,9 @@ void DrawLayerList(EditorFrameContext& ctx)
         const auto& layer = g.asset.layers[i];
         ImGui::PushID(layer.id.c_str());
         char label[96];
-        std::snprintf(label, sizeof(label), "%s   %.0f %%", LayerLabel(layer).c_str(), layer.weight * 100.f);
+        // An additive layer carries a "+" before its name.
+        std::snprintf(label, sizeof(label), "%s%s   %.0f %%", layer.blend == anim::AnimationLayerBlend::Additive ? "+ " : "",
+                      LayerLabel(layer).c_str(), layer.weight * 100.f);
         if (ImGui::Selectable(label, shown == layer.id))
         {
             ControllerGraphShowLayer(layer.id);
@@ -2331,6 +2333,25 @@ void DrawLayerCard(EditorFrameContext& ctx, anim::AnimationLayerDesc& layer)
     }
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("%s", Translate("controller.layer_weight_tip"));
+    // Replace: the layer's pose takes the place of the one below. Add: only what
+    // its clips change against their first frame is laid on top.
+    value_ui::RowLabel(Translate("controller.layer_blend"));
+    const auto blendLabel = [](anim::AnimationLayerBlend blend) {
+        return Translate(blend == anim::AnimationLayerBlend::Additive ? "controller.layer_blend_additive"
+                                                                      : "controller.layer_blend_replace");
+    };
+    if (ImGui::BeginCombo("##layer_blend", blendLabel(layer.blend)))
+    {
+        for (const anim::AnimationLayerBlend blend : {anim::AnimationLayerBlend::Replace, anim::AnimationLayerBlend::Additive})
+            if (ImGui::Selectable(blendLabel(blend), blend == layer.blend) && blend != layer.blend)
+            {
+                BeginEdit();
+                layer.blend = blend;
+            }
+        ImGui::EndCombo();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", Translate("controller.layer_blend_tip"));
     DrawBoneMask(ctx, layer);
 }
 

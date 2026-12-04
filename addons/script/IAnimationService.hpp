@@ -65,6 +65,15 @@ public:
     virtual bool SetIkPoint(EntityID constrained, const math::Vec3& point) { (void)constrained; (void)point; return false; }
     virtual bool SetIkWeight(EntityID constrained, float weight) { (void)constrained; (void)weight; return false; }
     virtual bool GetIkWeight(EntityID constrained, float& out) { (void)constrained; out = 0.f; return false; }
+
+    // Weight (0..1) of a controller layer by name, for this figure only: how
+    // strongly the layer replaces the pose below, or for an additive layer how
+    // much of its motion is added. Starts at the controller's value. False
+    // without a controller or a layer of that name (the base layer has none).
+    virtual bool SetLayerWeight(EntityID entity, std::string_view layer, float weight)
+    { (void)entity; (void)layer; (void)weight; return false; }
+    virtual bool GetLayerWeight(EntityID entity, std::string_view layer, float& out)
+    { (void)entity; (void)layer; out = 0.f; return false; }
 };
 
 } // namespace engine::script
