@@ -35,6 +35,8 @@ public:
     bool    SetIkPoint(EntityID constrained, const math::Vec3& point) override;
     bool    SetIkWeight(EntityID constrained, float weight) override;
     bool    GetIkWeight(EntityID constrained, float& out) override;
+    bool    SetLayerWeight(EntityID entity, std::string_view layer, float weight) override;
+    bool    GetLayerWeight(EntityID entity, std::string_view layer, float& out) override;
 
 private:
     // The animator with a bound controller, or nullptr (reported once per entity).
@@ -43,6 +45,8 @@ private:
     AimConstraintComponent* Aim(EntityID entity);
     // The two-bone IK on the entity, else the first one below it.
     TwoBoneIkComponent* Ik(EntityID entity);
+    // The runtime of the named controller layer, or nullptr (reported once per name).
+    AnimationLayerRuntime* Layer(EntityID entity, std::string_view layer);
 
     AnimationSystem& m_system;
     ecs::World&      m_world;

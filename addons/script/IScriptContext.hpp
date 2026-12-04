@@ -397,6 +397,12 @@ public:
     [[nodiscard]] bool IsAnimationInTransition(EntityID entity = NULL_ENTITY);
     // Blendet sofort in den State ueber, ohne Transition (blendSeconds 0 = hart).
     bool CrossFadeAnimation(std::string_view state, float blendSeconds = 0.25f, EntityID entity = NULL_ENTITY);
+    // Weight 0..1 of a controller layer by name, for this figure only: how strongly
+    // the layer replaces the pose below, or for an additive layer how much of its
+    // motion is added. Starts at the controller's value. False (0) without a
+    // controller or a layer of that name; the base layer has no weight.
+    bool SetAnimationLayerWeight(std::string_view layer, float weight, EntityID entity = NULL_ENTITY);
+    [[nodiscard]] float GetAnimationLayerWeight(std::string_view layer, EntityID entity = NULL_ENTITY);
 
     // ── Root Motion ──────────────────────────────────────────────────────────
     // Fuer jeden Animator (mit oder ohne Controller). Bewegung des Wurzelknochens

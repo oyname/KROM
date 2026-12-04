@@ -1043,7 +1043,7 @@ static void TestControllerFileRoundTrip(test::TestContext& ctx)
     const auto compiled = ac::CompileAnimationController(renamed, FakeClips());
     CHECK(ctx, compiled.FindState("Trot") == 1 && compiled.transitions[0].to == 1);
 
-    CHECK(ctx, !ac::ParseAnimationController(R"({"kromanimctrl":4})", parsed, &error));
+    CHECK(ctx, !ac::ParseAnimationController(R"({"kromanimctrl":5})", parsed, &error));
     CHECK(ctx, ac::ParseAnimationController(R"({"kromanimctrl":1,"states":[{"id":"a","clip":"x"},{"id":"a"}],)"
                                             R"("transitions":[{"id":"t","from":"any","to":"a","conditions":[{"param":"p","op":"bogus"}]}]})",
                                             parsed));
@@ -1927,6 +1927,194 @@ static void TestLayerMasksBonesInAnimationSystem(test::TestContext& ctx)
     fs::remove_all(root);
 }
 
+// Additive layers: the file says so only when a layer is additive.
+static void TestAdditiveLayerFileRoundTrip(test::TestContext& ctx)
+{
+    namespace ac = engine::addons::animation;
+    const auto version = [](const std::string& json, int v) {
+        return json.find("\"kromanimctrl\": " + std::to_string(v)) != std::string::npos ||
+               json.find("\"kromanimctrl\":" + std::to_string(v)) != std::string::npos;
+    };
+    // A replacing layer writes what it wrote before: version 3, no "blend" key.
+    const ac::AnimationControllerAsset replacing = MakeLayeredAsset(0.75f);
+    const std::string replacingJson = ac::SerializeAnimationController(replacing);
+    CHECK(ctx, version(replacingJson, 3) && replacingJson.find("\"blend\": \"") == std::string::npos &&
+                   replacingJson.find("\"blend\":\"") == std::string::npos && replacingJson.find("additive") == std::string::npos);
+    ac::AnimationControllerAsset parsed;
+    std::string error;
+    CHECK(ctx, ac::ParseAnimationController(replacingJson, parsed, &error) &&
+                   parsed.layers[0].blend == ac::AnimationLayerBlend::Replace &&
+                   ac::SerializeAnimationController(parsed) == replacingJson);
+
+    // An additive layer: version 4, and it reads back as written.
+    ac::AnimationControllerAsset additive = replacing;
+    additive.layers[0].blend = ac::AnimationLayerBlend::Additive;
+    const std::string additiveJson = ac::SerializeAnimationController(additive);
+    CHECK(ctx, version(additiveJson, 4) && additiveJson.find("additive") != std::string::npos);
+    CHECK(ctx, ac::ParseAnimationController(additiveJson, parsed, &error) && parsed == additive);
+    CHECK(ctx, ac::SerializeAnimationController(parsed) == additiveJson);
+    const auto compiled = ac::CompileAnimationController(additive, [](const std::string&) { return ac::AnimationClipInfo{}; });
+    CHECK(ctx, compiled.layers.size() == 1u && compiled.layers[0].blend == ac::AnimationLayerBlend::Additive);
+
+    // Switching back gives the old file again, byte for byte.
+    additive.layers[0].blend = ac::AnimationLayerBlend::Replace;
+    CHECK(ctx, ac::SerializeAnimationController(additive) == replacingJson);
+}
+
+// An additive layer adds what its clip changes against its first frame: the
+// same on whatever the base shows, by weight and mask, nothing while empty.
+static void TestAdditiveLayerInAnimationSystem(test::TestContext& ctx)
+{
+    namespace fs = std::filesystem;
+    namespace ac = engine::addons::animation;
+    const fs::path root = fs::temp_directory_path() / "krom_additive_layer";
+    fs::remove_all(root);
+    fs::create_directories(root);
+
+    assets::AssetRegistry assets;
+    // Base poses: Stand (x = 1, unturned) and Lean (z = 3, turned 90 deg about Y).
+    // Recoil (0.5 s): y from 1 to 3, turning from 10 to 100 deg about X. Its
+    // first frame is not the rest pose: only the change against it may show.
+    const auto addClip = [&](const char* path, const math::Vec3& from, const math::Vec3& to, const math::Quat& rotFrom,
+                             const math::Quat& rotTo, float duration, bool looping) {
+        auto clip = std::make_unique<AnimationClip>();
+        clip->duration = duration;
+        clip->looping = looping;
+        for (uint32_t bone = 0; bone < 4u; ++bone)
+        {
+            AnimationChannel translation;
+            translation.targetIndex = bone;
+            translation.property = AnimationTargetProperty::Translation;
+            SetKey(translation, 0.f, from, {});
+            SetKey(translation, duration, to, {});
+            clip->channels.push_back(translation);
+            AnimationChannel rotation;
+            rotation.targetIndex = bone;
+            rotation.property = AnimationTargetProperty::Rotation;
+            SetKey(rotation, 0.f, {}, rotFrom);
+            SetKey(rotation, duration, {}, rotTo);
+            clip->channels.push_back(rotation);
+        }
+        (void)assets.GetOrAddAnimation(path, std::move(clip));
+    };
+    const math::Vec3 axisX{1.f, 0.f, 0.f}, axisY{0.f, 1.f, 0.f};
+    const math::Quat leanTurn = math::Quat::FromAxisAngleDeg(axisY, 90.f);
+    addClip("Clips/walk.anim#Walk", {1.f, 0.f, 0.f}, {1.f, 0.f, 0.f}, math::Quat::Identity(), math::Quat::Identity(), 1.f, true);
+    addClip("Clips/lean.anim#Lean", {0.f, 0.f, 3.f}, {0.f, 0.f, 3.f}, leanTurn, leanTurn, 1.f, true);
+    addClip("Clips/shoot.anim#Shoot", {0.f, 1.f, 0.f}, {0.f, 3.f, 0.f}, math::Quat::FromAxisAngleDeg(axisX, 10.f),
+            math::Quat::FromAxisAngleDeg(axisX, 100.f), 0.5f, false);
+    const SkeletonHandle skeletonHandle =
+        assets.GetOrAddSkeleton("Models/soldier.glb#skeleton/0", std::make_unique<SkeletonAsset>(MakeLayerSkeleton()));
+
+    // The layered controller of the tests above, its layer additive.
+    const auto makeAsset = [](float weight, const char* baseClip, float fade) {
+        ac::AnimationControllerAsset a = MakeLayeredAsset(weight);
+        a.states[0].clipAssetPath = baseClip;
+        a.layers[0].blend = ac::AnimationLayerBlend::Additive;
+        a.layers[0].graph.transitions[0].blendDuration = fade;
+        return a;
+    };
+    std::ofstream(root / "Stand.animctrl") << ac::SerializeAnimationController(makeAsset(1.f, "Clips/walk.anim#Walk", 0.f));
+    std::ofstream(root / "Lean.animctrl") << ac::SerializeAnimationController(makeAsset(1.f, "Clips/lean.anim#Lean", 0.f));
+    std::ofstream(root / "Half.animctrl") << ac::SerializeAnimationController(makeAsset(0.5f, "Clips/walk.anim#Walk", 0.f));
+    std::ofstream(root / "Fade.animctrl") << ac::SerializeAnimationController(makeAsset(1.f, "Clips/walk.anim#Walk", 0.4f));
+
+    ecs::ComponentMetaRegistry componentRegistry;
+    RegisterCoreComponents(componentRegistry);
+    RegisterAnimationComponents(componentRegistry);
+    ecs::World world(componentRegistry);
+    ac::AnimationSystem system(assets);
+    system.SetAssetSources(root, nullptr);
+    const auto addSoldier = [&](const char* controller) {
+        const EntityID e = world.CreateEntity();
+        world.Add<TransformComponent>(e);
+        SkinComponent skin;
+        skin.skeleton = skeletonHandle;
+        world.Add<SkinComponent>(e, skin);
+        AnimationPlayerComponent player;
+        player.controllerAssetPath = controller;
+        player.Play();
+        world.Add<AnimationPlayerComponent>(e, player);
+        return e;
+    };
+    const EntityID stand = addSoldier("Stand.animctrl");
+    const EntityID lean = addSoldier("Lean.animctrl");
+    const EntityID half = addSoldier("Half.animctrl");
+    const EntityID fade = addSoldier("Fade.animctrl");
+    const auto player = [&](EntityID e) { return world.Get<AnimationPlayerComponent>(e); };
+    const auto pose = [&](EntityID e, size_t bone) {
+        const auto& output = player(e)->controllerState.output;
+        return bone < output.size() ? output[bone] : engine::animation::BonePose{};
+    };
+    const auto sameTurn = [](const math::Quat& a, const math::Quat& b) {
+        return std::abs(a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w) > 1.f - 1e-5f;
+    };
+    // The recoil's change at layer time t: y = 4 t, a turn of 180 t deg about X.
+    const auto layerTime = [&](EntityID e) { return std::min(player(e)->controllerState.layers[0].instance.currentTime, 0.5f); };
+    const auto turnAt = [&](float t, float weight) { return math::Quat::FromAxisAngleDeg(axisX, 180.f * t * weight); };
+
+    // Empty layer state: the base pose, untouched.
+    system.Update(world, 0.1f);
+    for (size_t bone = 0; bone < 4u; ++bone)
+    {
+        CHECK(ctx, NearVec3(pose(stand, bone).position, {1.f, 0.f, 0.f}, 1e-5f) && sameTurn(pose(stand, bone).rotation, math::Quat::Identity()));
+        CHECK(ctx, NearVec3(pose(lean, bone).position, {0.f, 0.f, 3.f}, 1e-5f) && sameTurn(pose(lean, bone).rotation, leanTurn));
+    }
+
+    // Fire, then let the recoil run a little.
+    for (const EntityID e : {stand, lean, half, fade})
+        CHECK(ctx, player(e)->SetParameter(1, 1.f));
+    system.Update(world, 0.1f);
+    system.Update(world, 0.15f);
+    const float t = layerTime(stand);
+    CHECK(ctx, t > 0.1f && t < 0.5f && Near(layerTime(lean), t) && Near(layerTime(half), t));
+    // Standing: the change on top of the base (not the clip's own pose, y = 1 + 4 t).
+    CHECK(ctx, NearVec3(pose(stand, 1).position, {1.f, 4.f * t, 0.f}, 1e-4f) && sameTurn(pose(stand, 1).rotation, turnAt(t, 1.f)));
+    CHECK(ctx, NearVec3(pose(stand, 2).position, {1.f, 4.f * t, 0.f}, 1e-4f));
+    // Leaning: the same change on a different base, the turn on top of the base's own.
+    CHECK(ctx, NearVec3(pose(lean, 1).position, {0.f, 4.f * t, 3.f}, 1e-4f) && sameTurn(pose(lean, 1).rotation, turnAt(t, 1.f) * leanTurn));
+    const math::Quat changeStand = pose(stand, 1).rotation;   // the base is unturned
+    const math::Quat changeLean = pose(lean, 1).rotation * leanTurn.Conjugate();
+    CHECK(ctx, sameTurn(changeStand, changeLean) && !sameTurn(changeStand, math::Quat::Identity()));
+    // Mask: Hips and Leg keep the base pose.
+    for (const size_t bone : {size_t{0}, size_t{3}})
+    {
+        CHECK(ctx, NearVec3(pose(stand, bone).position, {1.f, 0.f, 0.f}, 1e-5f) && sameTurn(pose(stand, bone).rotation, math::Quat::Identity()));
+        CHECK(ctx, NearVec3(pose(lean, bone).position, {0.f, 0.f, 3.f}, 1e-5f) && sameTurn(pose(lean, bone).rotation, leanTurn));
+    }
+    // Weight 0.5: half the change.
+    CHECK(ctx, NearVec3(pose(half, 1).position, {1.f, 2.f * t, 0.f}, 1e-4f) && sameTurn(pose(half, 1).rotation, turnAt(t, 0.5f)));
+    // Fade inside the layer: from "no change" to the recoil's change by the fade's weight.
+    {
+        const auto& li = player(fade)->controllerState.layers[0].instance;
+        const float w = li.CurrentWeight();
+        const float ft = std::min(li.currentTime, 0.5f);
+        CHECK(ctx, li.Blending() && w > 0.f && w < 1.f);
+        CHECK(ctx, NearVec3(pose(fade, 1).position, {1.f, 4.f * ft * w, 0.f}, 1e-4f) && sameTurn(pose(fade, 1).rotation, turnAt(ft, w)));
+    }
+
+    // The layer weight of one figure at runtime (scripts): only that figure changes.
+    ac::AnimationScriptService service(system, world);
+    AnimationTestScriptContext script(world, stand, &service);
+    CHECK(ctx, Near(script.GetAnimationLayerWeight("Upper Body"), 1.f));
+    CHECK(ctx, script.SetAnimationLayerWeight("Upper Body", 0.25f) && Near(script.GetAnimationLayerWeight("Upper Body"), 0.25f));
+    CHECK(ctx, !script.SetAnimationLayerWeight("Missing", 1.f) && Near(script.GetAnimationLayerWeight("Missing"), 0.f));
+    CHECK(ctx, script.SetAnimationLayerWeight("Upper Body", 7.f, lean) && Near(script.GetAnimationLayerWeight("Upper Body", lean), 1.f));
+    system.Update(world, 0.f);
+    CHECK(ctx, NearVec3(pose(stand, 1).position, {1.f, 4.f * t * 0.25f, 0.f}, 1e-4f) && sameTurn(pose(stand, 1).rotation, turnAt(t, 0.25f)));
+    CHECK(ctx, NearVec3(pose(lean, 1).position, {0.f, 4.f * t, 3.f}, 1e-4f));
+    CHECK(ctx, script.SetAnimationLayerWeight("Upper Body", 0.f));
+    system.Update(world, 0.f);
+    CHECK(ctx, NearVec3(pose(stand, 1).position, {1.f, 0.f, 0.f}, 1e-5f) && sameTurn(pose(stand, 1).rotation, math::Quat::Identity()));
+
+    // The recoil ends (exit time): the layer is empty again, the base pose shows.
+    system.Update(world, 0.6f);
+    for (size_t bone = 0; bone < 4u; ++bone)
+        CHECK(ctx, NearVec3(pose(lean, bone).position, {0.f, 0.f, 3.f}, 1e-5f) && sameTurn(pose(lean, bone).rotation, leanTurn));
+    CHECK(ctx, player(lean)->controllerState.layers[0].instance.current == 0);
+    fs::remove_all(root);
+}
+
 // Sockets: the bone objects of a model follow the controller's pose, so an object
 // hung below one is carried by the bone, exactly where the skinned mesh draws it.
 static void TestControllerPosesBoneObjects(test::TestContext& ctx)
@@ -2772,6 +2960,8 @@ int RunAnimationTests()
     suite.Add("Root animator poses all skins of its skeleton", TestRootAnimatorPosesAllSkinsOfItsSkeleton);
     suite.Add("Layer file round trip, compile", TestLayerFileRoundTrip);
     suite.Add("Layer masks bones in AnimationSystem", TestLayerMasksBonesInAnimationSystem);
+    suite.Add("Additive layer file round trip", TestAdditiveLayerFileRoundTrip);
+    suite.Add("Additive layer in AnimationSystem", TestAdditiveLayerInAnimationSystem);
     suite.Add("Controller poses bone objects (sockets)", TestControllerPosesBoneObjects);
     suite.Add("Aim constraint reaches its target", TestAimReachesTarget);
     suite.Add("Aim constraint shares and limits", TestAimSharesAndLimits);

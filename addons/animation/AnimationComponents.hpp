@@ -48,10 +48,20 @@ struct AnimationLayerRuntime
 {
     addons::animation::AnimationControllerInstance instance;   // parameters mirror the base
     std::vector<float>                       mask;           // per bone: 1 inside the layer's bone mask
+    // How strongly the layer shows, 0..1: starts at the controller's value, scripts change it.
+    float                                    weight = 1.f;
     std::vector<animation::BonePose>         current;
     std::vector<animation::BonePose>         previous;
     std::vector<animation::BonePose>         frozen;
     std::vector<animation::BonePose>         output;         // the layer's own pose, before masking
+    // Additive layers work on changes instead of poses (current, previous, frozen
+    // and output then hold the change against the reference). The reference of a
+    // clip source (the states, then every blend sample) is its first frame,
+    // sampled once after binding and again when root motion handling changes.
+    std::vector<std::vector<animation::BonePose>> reference;
+    std::vector<animation::BonePose>         noChange;       // identity per bone: what an empty state adds
+    bool                                     referenceValid = false;
+    bool                                     referenceRootMotion = false;   // applyRootMotion when sampled
 };
 
 struct AnimationControllerRuntime

@@ -237,25 +237,31 @@ void KromEditorApp::RegisterMcpAnimationTools(engine::mcp::McpServer& server)
         "Controller preview of the animation window and live controller values. action 'start' "
         "opens the selected animated object's controller in the Controller window (like its Open "
         "button) and previews it on that object (outside Play), 'stop' ends it, 'restart' resets parameters and the start "
-        "state, 'status' (default) only reports. set changes parameters of the playing controller "
+        "state, 'pause' holds the preview's time (values set while paused still show, so two poses "
+        "can be compared at the same instant), 'resume' lets it run again, 'status' (default) only reports. set changes parameters of the playing controller "
         "(preview copy, or in Play the object), e.g. {\"speed\":0.5}; the file and the defaults stay "
-        "untouched. With entity (id or name) the values of that object in Play. Reports the "
+        "untouched. layerWeights sets the weight of layers of the playing figure the same way, e.g. "
+        "{\"Recoil\":0.5} (what a script does with SetAnimationLayerWeight). With entity (id or name) "
+        "the values of that object in Play. Reports the "
         "playing state, its time, a running cross-fade, all parameter values, the clip shares of a "
-        "blend space, per layer what it plays (layers; showsOwnPose false while its empty state "
+        "blend space, per layer what it plays (layers; blend replace/additive, weight = the figure's "
+        "current one, fileWeight = the controller's; showsOwnPose false while its empty state "
         "lets the layers below through) and the last fired event. Use screenshot view 'animation' "
         "with frames to see it.",
         R"j({"type":"object","properties":{)j"
-        R"j("action":{"type":"string","enum":["status","start","stop","restart"],"description":"Default status"},)j"
+        R"j("action":{"type":"string","enum":["status","start","stop","restart","pause","resume"],"description":"Default status"},)j"
         R"j("set":{"type":"object","description":"Parameter name -> value (bool/trigger: 1 or 0)"},)j"
+        R"j("layerWeights":{"type":"object","description":"Layer name -> weight 0..1 of the playing figure"},)j"
         R"j("entity":{"type":"integer","description":"Stable editor id of an animated object (Play)"},)j"
         R"j("name":{"type":"string","description":"Name of an animated object, used when entity is missing"}}})j",
         [this](McpCall& call) {
             auto& ctx = *m_editorFrameCtx;
             std::string path = ed::ControllerGraphPath();
             const std::string action = call.ArgString("action", "status");
-            if (action != "status" && action != "start" && action != "stop" && action != "restart")
+            if (action != "status" && action != "start" && action != "stop" && action != "restart" && action != "pause" &&
+                action != "resume")
             {
-                call.Fail("unknown action '" + action + "' (status, start, stop, restart)");
+                call.Fail("unknown action '" + action + "' (status, start, stop, restart, pause, resume)");
                 return true;
             }
             // Starting takes a frame: the window binds the copy while it draws.
@@ -298,6 +304,15 @@ void KromEditorApp::RegisterMcpAnimationTools(engine::mcp::McpServer& server)
                 }
                 else if (action == "stop")
                     ed::StopControllerPreview(ctx);
+                else if (action == "pause" || action == "resume")
+                {
+                    if (!ed::ControllerPreviewRunning(path))
+                    {
+                        call.Fail("the controller preview is not running (action 'start')");
+                        return true;
+                    }
+                    ed::SetControllerPreviewPaused(action == "pause");
+                }
                 call.state = std::make_shared<int>(0);
                 if (action != "status")
                     return false;
@@ -360,6 +375,18 @@ void KromEditorApp::RegisterMcpAnimationTools(engine::mcp::McpServer& server)
                     if (index < 0 || (!value.IsNumber() && !value.IsBool()) || !player->SetParameter(index, v))
                         notTaken += (notTaken.empty() ? "" : ",") + JsonQuote(name);
                 }
+            if (const auto* weights = args.Get("layerWeights"); weights && weights->IsObject())
+                for (const auto& [name, value] : weights->objectVal)
+                {
+                    auto& layers = player->controllerState.layers;
+                    size_t k = 0;
+                    while (k < controller->layers.size() && controller->layers[k].name != name)
+                        ++k;
+                    if (k < controller->layers.size() && k < layers.size() && value.IsNumber())
+                        layers[k].weight = std::clamp(static_cast<float>(value.numVal), 0.f, 1.f);
+                    else
+                        notTaken += (notTaken.empty() ? "" : ",") + JsonQuote(name);
+                }
             json += ",\"live\":" + LiveJson(*controller, player->controllerState.instance);
             {
                 const auto& rt = player->controllerState;
@@ -368,7 +395,10 @@ void KromEditorApp::RegisterMcpAnimationTools(engine::mcp::McpServer& server)
                 {
                     const auto& layer = controller->layers[k];
                     if (!layers.empty()) layers += ',';
-                    layers += "{\"name\":" + JsonQuote(layer.name) + ",\"weight\":" + Num(layer.weight);
+                    layers += "{\"name\":" + JsonQuote(layer.name) +
+                              ",\"blend\":" + (layer.blend == anim::AnimationLayerBlend::Additive ? "\"additive\"" : "\"replace\"") +
+                              ",\"weight\":" + Num(k < rt.layers.size() ? rt.layers[k].weight : layer.weight) +
+                              ",\"fileWeight\":" + Num(layer.weight);
                     std::string mask;
                     for (const auto& bone : layer.maskBones)
                         mask += (mask.empty() ? "" : ",") + JsonQuote(bone);
@@ -404,8 +434,10 @@ void KromEditorApp::RegisterMcpAnimationTools(engine::mcp::McpServer& server)
         "Changes', not in Play. Actions: 'open' path (saves the open one first); 'show_layer' layer "
         "(id or name, \"\"/\"base\" = base layer) - the graph then shows it and state/transition "
         "actions work on it; 'add_layer' name? (above the others, whole skeleton, weight 1, an empty "
-        "start state; shown afterwards); 'set_layer' layer, name?, weight? (0..1), mask? (bone names: "
-        "each with all bones below; [] = whole skeleton; see controller_get skeletonBones); "
+        "start state; shown afterwards); 'set_layer' layer, name?, weight? (0..1), blend? (\"replace\" "
+        "or \"additive\": the layer then adds only what its clips change against their first frame), "
+        "mask? (bone names: each with all bones below; [] = whole skeleton; see controller_get "
+        "skeletonBones); "
         "'add_state' clip? (Assets path, none = empty state: lets the layers below through), "
         "blendSpace?, name?, x?, y?; 'add_transition' from (state id/name or \"any\"), to, "
         "conditions? [{param (name), op (greater, less, equals, notEquals, isTrue, isFalse, "
@@ -420,7 +452,8 @@ void KromEditorApp::RegisterMcpAnimationTools(engine::mcp::McpServer& server)
         R"j("weight":{"type":"number"},"mask":{"type":"array","items":{"type":"string"}},)j"
         R"j("clip":{"type":"string"},"blendSpace":{"type":"boolean"},"x":{"type":"number"},"y":{"type":"number"},)j"
         R"j("from":{"type":"string"},"to":{"type":"string"},"conditions":{"type":"array","items":{"type":"object"}},)j"
-        R"j("blend":{"type":"number"},"exitTime":{"type":"number"},"priority":{"type":"integer"},)j"
+        R"j("blend":{"type":["number","string"],"description":"add_transition: cross-fade seconds; set_layer: replace or additive"},)j"
+        R"j("exitTime":{"type":"number"},"priority":{"type":"integer"},)j"
         R"j("type":{"type":"string"},"default":{"type":"number"},"state":{"type":"string"},"id":{"type":"string"},)j"
         R"j("controller":{"type":"string"}},"required":["action"]})j",
         [this](McpCall& call) {
@@ -494,6 +527,10 @@ void KromEditorApp::RegisterMcpAnimationTools(engine::mcp::McpServer& server)
                                 unknown += (unknown.empty() ? "" : ", ") + bone;
                 if (!unknown.empty())
                     return fail("the figure has no bones " + unknown + " (see controller_get skeletonBones)");
+                const auto* blendArg = args.Get("blend");
+                const std::string blend = blendArg && blendArg->IsString() ? blendArg->AsString() : std::string{};
+                if (blendArg && blend != "replace" && blend != "additive")
+                    return fail("blend of a layer is \"replace\" or \"additive\"");
                 ed::ControllerGraphEdit(ctx, [&](anim::AnimationControllerAsset& a) {
                     for (auto& layer : a.layers)
                         if (layer.id == id)
@@ -502,6 +539,9 @@ void KromEditorApp::RegisterMcpAnimationTools(engine::mcp::McpServer& server)
                                 layer.name = name;
                             if (args.Get("weight"))
                                 layer.weight = std::clamp(static_cast<float>(call.ArgNumber("weight", 1.0)), 0.f, 1.f);
+                            if (blendArg)
+                                layer.blend = blend == "additive" ? anim::AnimationLayerBlend::Additive
+                                                                  : anim::AnimationLayerBlend::Replace;
                             if (maskArg && maskArg->IsArray())
                                 layer.maskBones = mask;
                         }
@@ -801,7 +841,9 @@ void KromEditorApp::RegisterMcpAnimationTools(engine::mcp::McpServer& server)
     server.AddTool({"animation_pose",
         "Read only: where the bones of an animated figure are right now. Pass an object of the "
         "figure (entity = id from scene_tree, or name; default the selected object): the animator "
-        "with a controller on it or above it is used. bones lists bone names (default: none); each "
+        "with a controller on it or above it is used. preview true reads the figure of the running "
+        "controller preview instead (the animation window's copy, see controller_preview; outside "
+        "Play the scene object itself is not posed). bones lists bone names (default: none); each "
         "comes back with the world position and rotation (quaternion x,y,z,w) of its bone object. "
         "aimConstraints lists every Aim Constraint of the figure: object, target, weight, whether "
         "it was solved in the last frame (only in Play) and residualDegrees, the angle left between "
@@ -813,12 +855,23 @@ void KromEditorApp::RegisterMcpAnimationTools(engine::mcp::McpServer& server)
         R"j({"type":"object","properties":{)j"
         R"j("entity":{"type":"integer","description":"Stable id from scene_tree of the animator or an object below it"},)j"
         R"j("name":{"type":"string","description":"Entity name, used when entity is missing"},)j"
+        R"j("preview":{"type":"boolean","description":"Read the controller preview's figure instead of a scene object"},)j"
         R"j("bones":{"type":"array","items":{"type":"string"},"description":"Bone names to report"}}})j",
         [this](McpCall& call) {
             auto& ctx = *m_editorFrameCtx;
             const auto& args = call.Args();
             EntityID target = NULL_ENTITY;
-            if (const double id = call.ArgNumber("entity", -1.0); id >= 0.0)
+            const auto* previewArg = args.Get("preview");
+            if (previewArg && previewArg->IsBool() && previewArg->AsBool())
+            {
+                target = ed::ControllerPreviewRunning(ed::ControllerGraphPath()) ? ed::GetAnimationPreviewRoot() : NULL_ENTITY;
+                if (!target.IsValid() || !ctx.world.IsAlive(target))
+                {
+                    call.Fail("the controller preview is not running (controller_preview action 'start')");
+                    return true;
+                }
+            }
+            else if (const double id = call.ArgNumber("entity", -1.0); id >= 0.0)
                 target = ed::ResolveEditorEntity(ctx, static_cast<ed::EditorEntityId>(id));
             else if (const std::string name = call.ArgString("name"); !name.empty())
                 ctx.world.ForEachAlive([&](EntityID e) {

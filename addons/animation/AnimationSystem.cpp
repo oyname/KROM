@@ -168,6 +168,33 @@ BonePose MixPose(const BonePose& from, const BonePose& to, float t) noexcept
     return r;
 }
 
+// Additive layers: what `pose` changes against `reference`, so that
+// AddPoseChange(reference, change, 1) gives `pose` again. The turn is kept in
+// the parent's space (Unreal: ConvertTransformToAdditive, target * base^-1), so
+// it has the same direction on a bone the base holds differently.
+BonePose PoseChange(const BonePose& reference, const BonePose& pose) noexcept
+{
+    const auto ratio = [](float value, float by) { return std::abs(by) > 1e-6f ? value / by : 1.f; };
+    BonePose r;
+    r.position = pose.position - reference.position;
+    r.rotation = (pose.rotation * reference.rotation.Normalized().Conjugate()).Normalized();
+    r.scale    = {ratio(pose.scale.x, reference.scale.x), ratio(pose.scale.y, reference.scale.y),
+                  ratio(pose.scale.z, reference.scale.z)};
+    return r;
+}
+
+// `weight` of a change on top of a pose: position added, the turn applied on
+// top of the pose's own (in the parent's space), scale multiplied.
+BonePose AddPoseChange(const BonePose& below, const BonePose& change, float weight) noexcept
+{
+    const BonePose part = weight >= 1.f ? change : MixPose(BonePose{}, change, weight);
+    BonePose r;
+    r.position = below.position + part.position;
+    r.rotation = (part.rotation * below.rotation).Normalized();
+    r.scale    = {below.scale.x * part.scale.x, below.scale.y * part.scale.y, below.scale.z * part.scale.z};
+    return r;
+}
+
 // Writes the channels of a clip into the pose slots; slots without a channel keep
 // what is in `pose` (the rest pose). `slots` maps channel -> slot (node mode);
 // empty means the channel's targetIndex is the slot (bone index).
@@ -544,6 +571,16 @@ bool AnimationSystem::EnsureControllerBound(ecs::World& world, EntityID entity, 
                 AnimationLayerRuntime& lr = rt.layers[l];
                 ResetAnimationController(*layer.machine, lr.instance);
                 lr.mask = LayerBoneMask(skeleton, layer.maskBones);
+                lr.weight = layer.weight;
+                lr.reference.clear();
+                lr.noChange.clear();
+                lr.referenceValid = false;
+                if (layer.blend == AnimationLayerBlend::Additive)
+                {
+                    lr.reference.assign(layer.machine->states.size() + layer.machine->blendSamples.size(),
+                                        std::vector<BonePose>(slotCount));
+                    lr.noChange.assign(slotCount, BonePose{});
+                }
                 lr.current.assign(slotCount, BonePose{});
                 lr.previous.assign(slotCount, BonePose{});
                 lr.frozen.assign(slotCount, BonePose{});
@@ -712,21 +749,29 @@ void AnimationSystem::UpdateController(ecs::World& world, EntityID entity, Anima
         StoreRootMotion(player, motion, has);
     }
 
-    // One clip source (state or blend sample, see stateSlots) into a pose.
-    const auto sampleClip = [&](AnimationHandle handle, size_t source, float clipTime, std::vector<BonePose>& pose) {
+    // One clip source (state or blend sample, see stateSlots) into a pose. With
+    // `references` (additive layers) the result is the change against the
+    // source's reference pose instead.
+    using PoseList = std::vector<std::vector<BonePose>>;
+    const auto sampleClip = [&](AnimationHandle handle, size_t source, float clipTime, std::vector<BonePose>& pose,
+                                const PoseList* references) {
         pose = rt.rest; // same size: copies, no allocation
-        const auto* clip = m_registry.animations.Get(handle);
-        if (!clip)
-            return;
-        const std::vector<int32_t>* slots = rt.skinEntity.IsValid() ? nullptr : &rt.stateSlots[source];
-        SampleClipInto(*clip, clipTime, slots, pose);
-        RootMotionSetup setup;
-        if (player.applyRootMotion && rootMotionOf(handle, setup) && static_cast<size_t>(setup.bone) < pose.size())
-            engine::animation::RemoveRootMotion(*clip, setup.bone, setup.space, pose[static_cast<size_t>(setup.bone)]);
+        if (const auto* clip = m_registry.animations.Get(handle))
+        {
+            const std::vector<int32_t>* slots = rt.skinEntity.IsValid() ? nullptr : &rt.stateSlots[source];
+            SampleClipInto(*clip, clipTime, slots, pose);
+            RootMotionSetup setup;
+            if (player.applyRootMotion && rootMotionOf(handle, setup) && static_cast<size_t>(setup.bone) < pose.size())
+                engine::animation::RemoveRootMotion(*clip, setup.bone, setup.space, pose[static_cast<size_t>(setup.bone)]);
+        }
+        if (references && source < references->size() && (*references)[source].size() == pose.size())
+            for (size_t i = 0; i < pose.size(); ++i)
+                pose[i] = PoseChange((*references)[source][i], pose[i]);
     };
     // A state of machine m into a pose; an empty clip state (layers) shows `below`.
     const auto sampleState = [&](const CompiledAnimationController& m, const AnimationControllerInstance& inst, size_t sourceBase,
-                                 int32_t state, float time, std::vector<BonePose>& pose, const std::vector<BonePose>& below) {
+                                 int32_t state, float time, std::vector<BonePose>& pose, const std::vector<BonePose>& below,
+                                 const PoseList* references) {
         if (state < 0)
         {
             pose = below;
@@ -738,7 +783,7 @@ void AnimationSystem::UpdateController(ecs::World& world, EntityID entity, Anima
             if (st.empty)
                 pose = below; // the base's `below` is the rest pose
             else
-                sampleClip(st.clip, sourceBase + static_cast<size_t>(state), StateSampleTime(m, state, time), pose);
+                sampleClip(st.clip, sourceBase + static_cast<size_t>(state), StateSampleTime(m, state, time), pose, references);
             return;
         }
         const BlendSpaceWeights weights = BlendSpaceWeightsOf(m, state, inst);
@@ -749,7 +794,7 @@ void AnimationSystem::UpdateController(ecs::World& world, EntityID entity, Anima
         }
         const auto sample = [&](int32_t index, std::vector<BonePose>& into) {
             sampleClip(m.blendSamples[static_cast<size_t>(index)].clip, sourceBase + m.states.size() + static_cast<size_t>(index),
-                       BlendSampleTime(m, state, index, time), into);
+                       BlendSampleTime(m, state, index, time), into, references);
         };
         sample(weights.a, pose);
         if (weights.b == weights.a || weights.weightB <= 0.f)
@@ -762,14 +807,14 @@ void AnimationSystem::UpdateController(ecs::World& world, EntityID entity, Anima
     const auto poseMachine = [&](const CompiledAnimationController& m, const AnimationControllerInstance& inst, size_t sourceBase,
                                  std::vector<BonePose>& current, std::vector<BonePose>& previous,
                                  const std::vector<BonePose>& frozen, const std::vector<BonePose>& below,
-                                 std::vector<BonePose>& output) {
-        sampleState(m, inst, sourceBase, inst.current, inst.currentTime, current, below);
+                                 std::vector<BonePose>& output, const PoseList* references) {
+        sampleState(m, inst, sourceBase, inst.current, inst.currentTime, current, below, references);
         if (inst.Blending())
         {
             const std::vector<BonePose>* from = &frozen;
             if (!inst.previousFrozen)
             {
-                sampleState(m, inst, sourceBase, inst.previous, inst.previousTime, previous, below);
+                sampleState(m, inst, sourceBase, inst.previous, inst.previousTime, previous, below, references);
                 from = &previous;
             }
             const float weight = inst.CurrentWeight();
@@ -781,9 +826,10 @@ void AnimationSystem::UpdateController(ecs::World& world, EntityID entity, Anima
             output = current;
         }
     };
-    poseMachine(c, in, 0u, rt.current, rt.previous, rt.frozen, rt.rest, rt.output);
+    poseMachine(c, in, 0u, rt.current, rt.previous, rt.frozen, rt.rest, rt.output, nullptr);
 
-    // Layers, lowest first: each replaces its masked bones by its own pose, by its weight.
+    // Layers, lowest first: each replaces its masked bones by its own pose, by its
+    // weight; an additive layer adds what its clips change instead.
     for (size_t l = 0; l < rt.layers.size() && l < c.layers.size(); ++l)
     {
         const auto& layer = c.layers[l];
@@ -796,9 +842,29 @@ void AnimationSystem::UpdateController(ecs::World& world, EntityID entity, Anima
         };
         if (isEmpty(li.current) && (!li.Blending() || (!li.previousFrozen && isEmpty(li.previous))))
             continue; // nothing of its own to show
-        poseMachine(*layer.machine, lr.instance, 0u, lr.current, lr.previous, lr.frozen, rt.output, lr.output);
+        if (layer.blend == AnimationLayerBlend::Additive)
+        {
+            const auto& m = *layer.machine;
+            if (lr.noChange.size() != rt.output.size() || lr.reference.size() != m.states.size() + m.blendSamples.size())
+                continue;
+            // The first frame of every clip of the layer, as the clips are sampled now.
+            if (!lr.referenceValid || lr.referenceRootMotion != player.applyRootMotion)
+            {
+                for (size_t s = 0; s < lr.reference.size(); ++s)
+                    sampleClip(s < m.states.size() ? m.states[s].clip : m.blendSamples[s - m.states.size()].clip, s, 0.f,
+                               lr.reference[s], nullptr);
+                lr.referenceValid = true;
+                lr.referenceRootMotion = player.applyRootMotion;
+            }
+            poseMachine(m, lr.instance, 0u, lr.current, lr.previous, lr.frozen, lr.noChange, lr.output, &lr.reference);
+            for (size_t i = 0; i < rt.output.size(); ++i)
+                if (const float w = lr.weight * lr.mask[i]; w > 0.f)
+                    rt.output[i] = AddPoseChange(rt.output[i], lr.output[i], w);
+            continue;
+        }
+        poseMachine(*layer.machine, lr.instance, 0u, lr.current, lr.previous, lr.frozen, rt.output, lr.output, nullptr);
         for (size_t i = 0; i < rt.output.size(); ++i)
-            if (const float w = layer.weight * lr.mask[i]; w > 0.f)
+            if (const float w = lr.weight * lr.mask[i]; w > 0.f)
                 rt.output[i] = w >= 1.f ? lr.output[i] : MixPose(rt.output[i], lr.output[i], w);
     }
 
