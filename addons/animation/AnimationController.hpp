@@ -26,6 +26,8 @@
 //   conditions   { param, op: greater|less|equals|notEquals|isTrue|isFalse,
 //                  value }  (a trigger needs no op: it holds while set)
 //   editor       { entryPos, anyPos }
+//                { id, name, kind: "blend2d", paramX, paramY, speed, pos,
+//                  samples: [{ clip, at: [x, y] }] }   (version 5)
 //   layers       (version 3) { id, name, weight, mask: [bone names], entry,
 //                  states, transitions, editor }  laid over the graph above
 //                (version 4) blend: "additive" on a layer; absent = replace
@@ -45,6 +47,15 @@
 // clip samples at phase * its own duration. The phase loops when all clips
 // loop. Clip events fire from the clip with the highest weight only; root
 // motion mixes the neighbours' deltas by weight.
+//
+// Blend space (2D, Unreal: Blend Space): the clips are points on a plane
+// driven by two float or int parameters. The points are triangulated when the
+// controller is compiled (Delaunay, both axes scaled to the points' extent so
+// axes of different units count alike). Inside a triangle its three clips mix
+// by barycentric weight; outside the triangulated area the value is pulled to
+// the nearest point of its border (two clips, or one at a corner). One point
+// plays alone; two points, or all on one line, mix along that line. Time,
+// events and root motion work as in the 1D case with up to three clips.
 //
 // Layers (Unity: animator layers with an avatar mask, Unreal: layered blend per
 // bone): the graph at the top of the file is the base layer. Every further
@@ -116,7 +127,8 @@ struct AnimationConditionDesc
     bool operator==(const AnimationConditionDesc&) const = default;
 };
 
-enum class AnimationStateKind : uint8_t { Clip, BlendSpace1D };
+enum class AnimationStateKind : uint8_t { Clip, BlendSpace1D, BlendSpace2D };
+[[nodiscard]] constexpr bool IsBlendSpaceKind(AnimationStateKind kind) noexcept { return kind != AnimationStateKind::Clip; }
 
 // How a layer meets the pose below it.
 enum class AnimationLayerBlend : uint8_t { Replace, Additive };
@@ -124,7 +136,8 @@ enum class AnimationLayerBlend : uint8_t { Replace, Additive };
 struct AnimationBlendSampleDesc
 {
     std::string clipAssetPath;   // relative to Assets
-    float       position = 0.f;  // on the parameter axis ("at")
+    float       position = 0.f;  // on the parameter axis ("at"); 2D: x
+    float       positionY = 0.f; // 2D: y
 
     bool operator==(const AnimationBlendSampleDesc&) const = default;
 };
@@ -138,8 +151,9 @@ struct AnimationStateDesc
     float              speed = 1.f;
     float              posX = 0.f;      // editor graph
     float              posY = 0.f;
-    std::string        blendParameterId;                  // kind BlendSpace1D: parameter id
-    std::vector<AnimationBlendSampleDesc> samples;        // kind BlendSpace1D: sorted by position
+    std::string        blendParameterId;                  // blend space: parameter id (2D: x axis)
+    std::string        blendParameterIdY;                 // kind BlendSpace2D: parameter id of the y axis
+    std::vector<AnimationBlendSampleDesc> samples;        // blend space: its clips, in the editor's row order
 
     bool operator==(const AnimationStateDesc&) const = default;
 };
@@ -257,6 +271,7 @@ struct CompiledAnimationController
         bool            looping = false;
         bool            found = false;
         float           position = 0.f;
+        float           positionY = 0.f;       // 2D
     };
     struct State
     {
@@ -273,6 +288,16 @@ struct CompiledAnimationController
         // longest found clip (0: nothing to play), looping = every found clip loops.
         bool            empty = false;     // clip state without clip: shows the layers below
         int32_t         blendParameter = -1;
+        // 2D: samples in file order, the second parameter, the triangles
+        // (blendTriangles, three sample indices each) and the border segments
+        // (blendEdges, two each; with no triangle: the line through the points).
+        int32_t         blendParameterY = -1;
+        uint32_t        firstTriangle = 0;
+        uint32_t        triangleCount = 0;
+        uint32_t        firstEdge = 0;
+        uint32_t        edgeCount = 0;
+        float           blendOriginX = 0.f, blendOriginY = 0.f;   // axes scaled to the points' extent:
+        float           blendScaleX = 1.f, blendScaleY = 1.f;     // (value - origin) * scale
         uint32_t        firstSample = 0;
         uint32_t        sampleCount = 0;
         uint32_t        firstTransition = 0;   // into stateTransitions, sorted
@@ -284,6 +309,8 @@ struct CompiledAnimationController
     std::vector<Condition>  conditions;
     std::vector<Transition> transitions;       // file order
     std::vector<BlendSample> blendSamples;     // of all blend spaces
+    std::vector<int32_t>    blendTriangles;    // 2D blend spaces: 3 indices into blendSamples per triangle
+    std::vector<int32_t>    blendEdges;        // 2D blend spaces: 2 indices into blendSamples per border segment
     std::vector<uint32_t>   stateTransitions;  // per state, sorted by priority
     std::vector<uint32_t>   anyTransitions;    // Any State, sorted by priority
     int32_t                 entry = -1;
@@ -341,20 +368,41 @@ void ResetAnimationController(const CompiledAnimationController& controller, Ani
 // Clip states only (a blend space samples each clip, see BlendSampleTime).
 [[nodiscard]] float StateSampleTime(const CompiledAnimationController& controller, int32_t state, float time) noexcept;
 
-// The two samples of a blend space that play: `weightB` of b, the rest of a
-// (indices into blendSamples; b = a when one clip plays, a = -1 when none).
+// The samples of a blend space that play: `weightB` of b, `weightC` of c (2D
+// only), the rest of a (indices into blendSamples; b = a when one clip plays,
+// c = -1 when at most two play, a = -1 when none).
 struct BlendSpaceWeights
 {
     int32_t a = -1;
     int32_t b = -1;
     float   weightB = 0.f;
+    int32_t c = -1;
+    float   weightC = 0.f;
 
-    // The sample with the higher weight (a on a tie); -1 when none.
-    [[nodiscard]] int32_t Dominant() const noexcept { return weightB > 0.5f ? b : a; }
+    [[nodiscard]] float WeightA() const noexcept { return a < 0 ? 0.f : 1.f - weightB - weightC; }
+    // Weight of a sample (0 when it does not play).
+    [[nodiscard]] float WeightOf(int32_t sample) const noexcept
+    {
+        if (sample < 0 || a < 0)
+            return 0.f;
+        if (sample == a && a == b)
+            return 1.f;
+        return (sample == a ? WeightA() : 0.f) + (sample == b ? weightB : 0.f) + (sample == c ? weightC : 0.f);
+    }
+    // The sample with the highest weight (the earlier one on a tie); -1 when none.
+    [[nodiscard]] int32_t Dominant() const noexcept
+    {
+        const float wa = WeightA();
+        if (c >= 0 && weightC > wa && weightC > weightB)
+            return c;
+        return weightB > wa ? b : a;
+    }
 };
 [[nodiscard]] BlendSpaceWeights EvaluateBlendSpace1D(const CompiledAnimationController& controller, int32_t state,
                                                      float parameterValue) noexcept;
-// Weights at the instance's current parameter value.
+[[nodiscard]] BlendSpaceWeights EvaluateBlendSpace2D(const CompiledAnimationController& controller, int32_t state,
+                                                     float x, float y) noexcept;
+// Weights at the instance's current parameter value(s), for either kind.
 [[nodiscard]] BlendSpaceWeights BlendSpaceWeightsOf(const CompiledAnimationController& controller, int32_t state,
                                                     const AnimationControllerInstance& instance) noexcept;
 // Length of one cycle of a blend space for these weights (seconds, speed not applied).

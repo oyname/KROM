@@ -2479,9 +2479,9 @@ static void DrawAnimatorControllerRows(EditorFrameContext& ctx, AnimationPlayerC
         for (size_t i = 0; i < c.states.size(); ++i)
         {
             const auto& state = c.states[i];
-            const bool blendSpace = state.kind == anim::AnimationStateKind::BlendSpace1D;
+            const bool blendSpace = anim::IsBlendSpaceKind(state.kind);
             const bool hasClip = blendSpace ? state.sampleCount > 0u : !state.clipAssetPath.empty();
-            std::string clipLabel = blendSpace ? std::string(Translate("controller.blend_space")) + " (" +
+            std::string clipLabel = blendSpace ? std::string(Translate(state.kind == anim::AnimationStateKind::BlendSpace2D ? "controller.blend_space_2d" : "controller.blend_space")) + " (" +
                                                      std::to_string(state.sampleCount) + ")"
                                   : hasClip ? state.clipAssetPath : Translate("controller.no_clip");
             if (hasClip && !blendSpace)

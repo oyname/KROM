@@ -654,7 +654,7 @@ void AnimationSystem::UpdateController(ecs::World& world, EntityID entity, Anima
             return;
         const auto& state = m.states[static_cast<size_t>(stateBefore)];
         const auto fire = [&](const assets::AnimationEvent& event) { m_fired.push_back({entity, &event}); };
-        if (state.kind == AnimationStateKind::BlendSpace1D)
+        if (IsBlendSpaceKind(state.kind))
         {
             const int32_t sample = BlendSpaceWeightsOf(m, stateBefore, inst).Dominant();
             if (sample >= 0)
@@ -734,10 +734,10 @@ void AnimationSystem::UpdateController(ecs::World& world, EntityID entity, Anima
         return true;
     };
     // Motion of one state over [from, to] (unwrapped state time); a blend space
-    // mixes the motion of its two clips by weight.
+    // mixes the motion of its clips (two, or three in 2D) by weight.
     const auto stateMotion = [&](int32_t state, float from, float to, engine::animation::RootMotionDelta& out) {
         const auto& st = c.states[static_cast<size_t>(state)];
-        if (st.kind != AnimationStateKind::BlendSpace1D)
+        if (!IsBlendSpaceKind(st.kind))
             return clipMotion(st.clip, st.duration, st.looping, from, to, out);
         const BlendSpaceWeights weights = BlendSpaceWeightsOf(c, state, in);
         if (weights.a < 0)
@@ -756,8 +756,18 @@ void AnimationSystem::UpdateController(ecs::World& world, EntityID entity, Anima
             return hasA;
         }
         // A clip without root motion contributes no motion.
-        out = engine::animation::BlendRootMotion(a, b, weights.weightB);
-        return hasA || hasB;
+        if (weights.c < 0)
+        {
+            out = engine::animation::BlendRootMotion(a, b, weights.weightB);
+            return hasA || hasB;
+        }
+        // Three clips: a and b by their share of each other, then c on top.
+        engine::animation::RootMotionDelta ab, third;
+        const float pair = 1.f - weights.weightC;
+        ab = engine::animation::BlendRootMotion(a, b, pair > 0.f ? weights.weightB / pair : 0.f);
+        const bool hasC = sampleMotion(weights.c, third);
+        out = engine::animation::BlendRootMotion(ab, third, weights.weightC);
+        return hasA || hasB || hasC;
     };
     {
         // The states that played during this step: before a transition fired, the
@@ -816,7 +826,7 @@ void AnimationSystem::UpdateController(ecs::World& world, EntityID entity, Anima
             return;
         }
         const auto& st = m.states[static_cast<size_t>(state)];
-        if (st.kind != AnimationStateKind::BlendSpace1D)
+        if (!IsBlendSpaceKind(st.kind))
         {
             if (st.empty)
                 pose = below; // the base's `below` is the rest pose
@@ -837,9 +847,16 @@ void AnimationSystem::UpdateController(ecs::World& world, EntityID entity, Anima
         sample(weights.a, pose);
         if (weights.b == weights.a || weights.weightB <= 0.f)
             return;
+        // Two clips by weightB; a third (2D) is laid over that mix by its weight.
+        const float pair = 1.f - (weights.c >= 0 ? weights.weightC : 0.f);
         sample(weights.b, rt.blendScratch);
         for (size_t i = 0; i < pose.size(); ++i)
-            pose[i] = MixPose(pose[i], rt.blendScratch[i], weights.weightB);
+            pose[i] = MixPose(pose[i], rt.blendScratch[i], pair > 0.f ? weights.weightB / pair : 0.f);
+        if (weights.c < 0 || weights.weightC <= 0.f)
+            return;
+        sample(weights.c, rt.blendScratch);
+        for (size_t i = 0; i < pose.size(); ++i)
+            pose[i] = MixPose(pose[i], rt.blendScratch[i], weights.weightC);
     };
     // The pose of a machine: its current state, cross-faded from the previous one.
     const auto poseMachine = [&](const CompiledAnimationController& m, const AnimationControllerInstance& inst, size_t sourceBase,

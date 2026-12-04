@@ -38,8 +38,8 @@ bool SaveOpenControllerIfChanged(EditorFrameContext& ctx);
 
 // --- Edits (one undo step each) ---------------------------------------------
 std::string ControllerGraphAddState(EditorFrameContext& ctx, const std::string& clipAssetPath, float x, float y);
-// A blend space (1D) driven by the first float/int parameter, without clips yet.
-std::string ControllerGraphAddBlendSpace(EditorFrameContext& ctx, float x, float y);
+// A blend space driven by the first float/int parameter (`planar`: 2D, by the first two), without clips yet.
+std::string ControllerGraphAddBlendSpace(EditorFrameContext& ctx, float x, float y, bool planar = false);
 // Adds a clip to a blend space, one unit after the last one (0 for the first).
 bool ControllerGraphAddBlendSample(EditorFrameContext& ctx, const std::string& stateId, const std::string& clipAssetPath);
 // Turns a clip state into a blend space; its clip becomes the sample at 0.
