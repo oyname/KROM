@@ -8,6 +8,7 @@
 #include "addons/editor/EditorAnimationWindow.hpp"
 #include "addons/editor/EditorUIInternal.hpp"
 #include "core/PathUtf8.hpp"
+#include "addons/animation/AnimationComponents.hpp"
 #include "addons/particles/ParticleComponents.hpp"
 #include "addons/probes/ProbeComponents.hpp"
 #include "addons/postprocess/PostProcessVolumeComponent.hpp"
@@ -1426,6 +1427,75 @@ void DrawPostProcessVolumeLines(EditorFrameContext& ctx)
             }
         }
     }
+}
+
+// Aim constraint of the selected object: its axis, the line to the target and
+// the limits as two arcs around the animated direction.
+void DrawAimConstraintLines(EditorFrameContext& ctx)
+{
+    if (!ctx.debugDraw) return;
+    const EntityID selected = ctx.state.selectedEntity;
+    if (!selected.IsValid() || !ctx.world.IsAlive(selected)) return;
+    const auto* aim = ctx.world.Get<AimConstraintComponent>(selected);
+    const auto* wtc = ctx.world.Get<WorldTransformComponent>(selected);
+    if (!aim || !wtc) return;
+
+    engine::addons::debug_draw::DebugDrawRenderer& dd = *ctx.debugDraw;
+    const math::Vec3 origin = wtc->position;
+    const math::Vec3 axis = wtc->matrix.TransformDirection(AimAxisVector(aim->axis)).Normalized();
+    if (axis.LengthSq() < 0.5f) return;
+
+    // The target: while playing what the solver used, else the target object.
+    bool hasTarget = aim->solved;
+    math::Vec3 target = aim->targetWorld;
+    if (!hasTarget && ctx.world.IsAlive(aim->targetEntity))
+        if (const auto* targetWorld = ctx.world.Get<WorldTransformComponent>(aim->targetEntity))
+        {
+            target = targetWorld->position;
+            hasTarget = true;
+        }
+    const float distance = hasTarget ? (target - origin).Length() : 0.f;
+    const float radius = hasTarget ? std::clamp(distance * 0.5f, 0.05f, 0.4f) : 0.4f;
+
+    const math::Vec4 axisColor{0.35f, 0.9f, 1.f, 1.f};
+    const math::Vec4 targetColor{1.f, 0.85f, 0.3f, 1.f};
+    const math::Vec4 limitColor{1.f, 0.55f, 0.25f, 0.9f};
+    dd.Line(origin, origin + axis * (radius * 1.25f), axisColor);
+    if (hasTarget)
+    {
+        dd.Line(origin, target, targetColor);
+        const float cross = radius * 0.15f;
+        dd.Line(target - math::Vec3{cross, 0.f, 0.f}, target + math::Vec3{cross, 0.f, 0.f}, targetColor);
+        dd.Line(target - math::Vec3{0.f, cross, 0.f}, target + math::Vec3{0.f, cross, 0.f}, targetColor);
+        dd.Line(target - math::Vec3{0.f, 0.f, cross}, target + math::Vec3{0.f, 0.f, cross}, targetColor);
+    }
+
+    // Limits are measured against the animated direction (outside play: the axis as it stands).
+    const math::Vec3 forward = aim->solved ? aim->animatedDirectionWorld : axis;
+    math::Vec3 up{0.f, 1.f, 0.f};
+    if (const EntityID animator = engine::addons::animation::FindAimAnimator(ctx.world, selected); animator.IsValid())
+        if (const auto* animatorWorld = ctx.world.Get<WorldTransformComponent>(animator))
+            up = animatorWorld->matrix.TransformDirection({0.f, 1.f, 0.f}).Normalized();
+    math::Vec3 right = math::Vec3::Cross(up, forward);
+    if (right.Length() < 1e-4f)
+        right = math::Vec3::Cross(std::abs(forward.x) < 0.9f ? math::Vec3{1.f, 0.f, 0.f} : math::Vec3{0.f, 1.f, 0.f}, forward);
+    right = right.Normalized();
+    const math::Vec3 upward = math::Vec3::Cross(forward, right);
+    const auto arc = [&](const math::Vec3& side, float limitDeg) {
+        if (limitDeg <= 0.f)
+            return;
+        const int segments = std::max(2, static_cast<int>(limitDeg * 2.f / 6.f));
+        const auto point = [&](int i) {
+            const float angle = (-limitDeg + 2.f * limitDeg * static_cast<float>(i) / static_cast<float>(segments)) * math::DEG_TO_RAD;
+            return origin + (side * std::sin(angle) + forward * std::cos(angle)) * radius;
+        };
+        for (int i = 0; i < segments; ++i)
+            dd.Line(point(i), point(i + 1), limitColor);
+        dd.Line(origin, point(0), limitColor);
+        dd.Line(origin, point(segments), limitColor);
+    };
+    arc(right, std::min(aim->maxYaw, 180.f));
+    arc(upward, std::min(aim->maxPitch, 90.f));
 }
 
 void DrawPhysicsColliderLines(EditorFrameContext& ctx)

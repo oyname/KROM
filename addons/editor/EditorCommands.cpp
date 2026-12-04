@@ -1333,6 +1333,7 @@ static EntityID DuplicateEntitySelfRaw(EditorFrameContext& ctx, EntityID source)
         ctx.world.Add<ReflectionProbeComponent>(copy, probeCopy);
     }
     copyIf(std::type_identity<PostProcessVolumeComponent>{});
+    copyIf(std::type_identity<AimConstraintComponent>{});
     copyIf(std::type_identity<RigidBodyComponent>{});
     copyIf(std::type_identity<ColliderComponent>{});
     copyIf(std::type_identity<CharacterControllerComponent>{});

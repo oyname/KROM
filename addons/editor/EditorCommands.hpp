@@ -90,6 +90,9 @@ size_t RewriteEditorComponents(EditorFrameContext& ctx, const char* label,
 bool SetEditorComponentFields(EditorFrameContext& ctx, EntityID entity, uint32_t typeId,
                               const serialization::JsonValue& fields, std::string& outError,
                               std::vector<std::string>& outIgnored);
+// The GUID object fields refer to (script entity fields, an aim constraint's
+// target); gives the entity a GuidComponent when it has none. Empty for a dead entity.
+std::string EnsureEditorEntityGuid(EditorFrameContext& ctx, EntityID entity);
 // Components that AddEditorComponent can add, by type name.
 [[nodiscard]] std::vector<std::string> AddableEditorComponents();
 // Adds a component the way the inspector's "Add component" menu does (defaults

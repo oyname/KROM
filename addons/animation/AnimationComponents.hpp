@@ -10,6 +10,7 @@
 //   single clip  clip / looping / speed, as before
 // `playing` ("play on start") and `speed` apply to both.
 // =============================================================================
+#include "addons/animation/AimConstraint.hpp"
 #include "addons/animation/AnimationController.hpp"
 #include "animation/AnimationSampler.hpp"
 #include "core/Math.hpp"
@@ -75,7 +76,11 @@ struct AnimationControllerRuntime
     std::vector<animation::BonePose>         previous;
     std::vector<animation::BonePose>         frozen;
     std::vector<animation::BonePose>         blendScratch;   // second clip of a blend space
-    std::vector<animation::BonePose>         output;
+    std::vector<animation::BonePose>         output;         // the controller's pose
+    // Pose after the corrections of the frame (aim constraints): output stays the
+    // animated pose, so a correction never feeds back into the next frame.
+    std::vector<animation::BonePose>         corrected;
+    bool                                     correctionShown = false;   // skin and bone objects show `corrected`
     std::vector<math::Mat4>                  worldScratch;
     std::vector<AnimationLayerRuntime>       layers;         // per compiled layer; empty in node mode
     bool                                     bound = false;
@@ -159,6 +164,7 @@ inline void RegisterAnimationComponents(ecs::ComponentMetaRegistry& registry)
     using namespace ecs;
     RegisterComponent<SkinComponent>(registry, "SkinComponent");
     RegisterComponent<AnimationPlayerComponent>(registry, "AnimationPlayerComponent");
+    RegisterComponent<AimConstraintComponent>(registry, "AimConstraintComponent");
 }
 
 } // namespace engine

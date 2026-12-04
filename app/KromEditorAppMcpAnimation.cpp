@@ -796,6 +796,127 @@ void KromEditorApp::RegisterMcpAnimationTools(engine::mcp::McpServer& server)
             call.Finish({false, std::move(json), {}});
             return true;
         }});
+
+    // ---------------------------------------------------------- animation_pose
+    server.AddTool({"animation_pose",
+        "Read only: where the bones of an animated figure are right now. Pass an object of the "
+        "figure (entity = id from scene_tree, or name; default the selected object): the animator "
+        "with a controller on it or above it is used. bones lists bone names (default: none); each "
+        "comes back with the world position and rotation (quaternion x,y,z,w) of its bone object. "
+        "aimConstraints lists every Aim Constraint of the figure: object, target, weight, whether "
+        "it was solved in the last frame (only in Play) and residualDegrees, the angle left between "
+        "the object's axis and the target after limits and turn speed (near 0 = it points at the target).",
+        R"j({"type":"object","properties":{)j"
+        R"j("entity":{"type":"integer","description":"Stable id from scene_tree of the animator or an object below it"},)j"
+        R"j("name":{"type":"string","description":"Entity name, used when entity is missing"},)j"
+        R"j("bones":{"type":"array","items":{"type":"string"},"description":"Bone names to report"}}})j",
+        [this](McpCall& call) {
+            auto& ctx = *m_editorFrameCtx;
+            const auto& args = call.Args();
+            EntityID target = NULL_ENTITY;
+            if (const double id = call.ArgNumber("entity", -1.0); id >= 0.0)
+                target = ed::ResolveEditorEntity(ctx, static_cast<ed::EditorEntityId>(id));
+            else if (const std::string name = call.ArgString("name"); !name.empty())
+                ctx.world.ForEachAlive([&](EntityID e) {
+                    if (target.IsValid() || ed::IsEditorRuntimeEntity(ctx, e)) return;
+                    const auto* n = ctx.world.Get<NameComponent>(e);
+                    if (n && n->name == name) target = e;
+                });
+            else
+                target = ctx.state.selectedEntity;
+            if (!target.IsValid() || !ctx.world.IsAlive(target))
+            {
+                call.Fail("no such object (pass entity or name, or select an object of the figure)");
+                return true;
+            }
+            const EntityID animator = anim::FindAimAnimator(ctx.world, target);
+            if (!animator.IsValid())
+            {
+                call.Fail("no animator with a controller on this object or above it");
+                return true;
+            }
+            const auto isBelowAnimator = [&](EntityID e) {
+                for (uint32_t depth = 0u; e.IsValid() && depth < 1024u; ++depth)
+                {
+                    if (e == animator) return true;
+                    const auto* parent = ctx.world.Get<ParentComponent>(e);
+                    e = parent ? parent->parent : NULL_ENTITY;
+                }
+                return false;
+            };
+            const auto vec = [](const math::Vec3& v) { return "[" + Num(v.x) + "," + Num(v.y) + "," + Num(v.z) + "]"; };
+            const auto entityRef = [&](EntityID e) {
+                const auto* n = ctx.world.Get<NameComponent>(e);
+                return "{\"id\":" + std::to_string(ed::GetStableEditorEntityId(ctx, e)) + ",\"name\":" +
+                       JsonQuote(n ? n->name : std::string{}) + "}";
+            };
+
+            // Bone objects by name below the animator, as the runtime binds them.
+            std::string bones;
+            if (const auto* list = args.Get("bones"); list && list->IsArray())
+                for (const auto& item : list->arrayVal)
+                {
+                    if (!item.IsString()) continue;
+                    EntityID bone = NULL_ENTITY;
+                    ctx.world.View<NameComponent>([&](EntityID e, const NameComponent& n) {
+                        if (n.name != item.AsString() || !isBelowAnimator(e)) return;
+                        if (!bone.IsValid() || bone == animator) bone = e;
+                    });
+                    if (!bones.empty()) bones += ',';
+                    bones += "{\"name\":" + JsonQuote(item.AsString());
+                    const auto* world = bone.IsValid() ? ctx.world.Get<WorldTransformComponent>(bone) : nullptr;
+                    if (world)
+                        bones += ",\"found\":true,\"position\":" + vec(world->position) + ",\"rotation\":[" +
+                                 Num(world->rotation.x) + "," + Num(world->rotation.y) + "," + Num(world->rotation.z) + "," +
+                                 Num(world->rotation.w) + "]";
+                    else
+                        bones += ",\"found\":false";
+                    bones += "}";
+                }
+
+            // Outside play the constraint has not looked its target up yet: find it by GUID.
+            const auto findByGuid = [&](const std::string& guid) {
+                EntityID found = NULL_ENTITY;
+                ctx.world.View<GuidComponent>([&](EntityID candidate, const GuidComponent& id) {
+                    if (!found.IsValid() && id.guid == guid) found = candidate;
+                });
+                return found;
+            };
+            std::vector<EntityID> constrained;
+            ctx.world.View<AimConstraintComponent>([&](EntityID e, const AimConstraintComponent&) {
+                if (isBelowAnimator(e)) constrained.push_back(e);
+            });
+            std::string aims;
+            for (const EntityID e : constrained)
+            {
+                const AimConstraintComponent& aim = *ctx.world.Get<AimConstraintComponent>(e);
+                if (!aims.empty()) aims += ',';
+                aims += "{\"object\":" + entityRef(e) + ",\"axis\":" + JsonQuote(AimAxisName(aim.axis)) +
+                        ",\"weight\":" + Num(aim.weight) + ",\"target\":";
+                if (aim.hasTargetPoint)
+                    aims += "{\"point\":" + vec(aim.targetPoint) + "}";
+                else if (ctx.world.IsAlive(aim.targetEntity))
+                    aims += entityRef(aim.targetEntity);
+                else if (const EntityID byGuid = aim.targetGuid.empty() ? NULL_ENTITY : findByGuid(aim.targetGuid);
+                         byGuid.IsValid())
+                    aims += entityRef(byGuid);
+                else
+                    aims += aim.targetGuid.empty() ? std::string("null") : "{\"guid\":" + JsonQuote(aim.targetGuid) + "}";
+                aims += std::string(",\"solved\":") + (aim.solved ? "true" : "false");
+                if (aim.solved)
+                    aims += ",\"residualDegrees\":" + Num(aim.residualDegrees) + ",\"targetWorld\":" + vec(aim.targetWorld);
+                if (const auto* world = ctx.world.Get<WorldTransformComponent>(e))
+                    aims += ",\"position\":" + vec(world->position) + ",\"axisWorld\":" +
+                            vec(world->matrix.TransformDirection(AimAxisVector(aim.axis)).Normalized());
+                aims += "}";
+            }
+
+            std::string json = "{\"animator\":" + entityRef(animator) + ",\"playing\":" +
+                               (m_playActive ? "true" : "false") +
+                               ",\"bones\":[" + bones + "],\"aimConstraints\":[" + aims + "]}";
+            call.Finish({false, std::move(json), {}});
+            return true;
+        }});
 }
 
 } // namespace engine::app

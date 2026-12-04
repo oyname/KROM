@@ -409,6 +409,18 @@ public:
     bool SetRootMotionEnabled(bool enabled, EntityID entity = NULL_ENTITY);
     [[nodiscard]] bool IsRootMotionEnabled(EntityID entity = NULL_ENTITY);
 
+    // ── Aim Constraint ───────────────────────────────────────────────────────
+    // `constrained` is the object with the Aim Constraint, or an object above it
+    // (then its first constraint below is used); default: this object. False
+    // without a constraint.
+    // The object to point at; NULL_ENTITY clears the target.
+    bool SetAimTarget(EntityID target, EntityID constrained = NULL_ENTITY);
+    // A world point to point at, until SetAimTarget is called.
+    bool SetAimPoint(const math::Vec3& point, EntityID constrained = NULL_ENTITY);
+    // Weight 0..1 against the animated pose.
+    bool SetAimWeight(float weight, EntityID constrained = NULL_ENTITY);
+    [[nodiscard]] float GetAimWeight(EntityID constrained = NULL_ENTITY);
+
     // ── Transform (lokaler Raum) ─────────────────────────────────────────────
     [[nodiscard]] math::Vec3 GetPosition(EntityID entity = NULL_ENTITY);
     void SetPosition(const math::Vec3& position, EntityID entity = NULL_ENTITY);

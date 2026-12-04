@@ -27,10 +27,16 @@ public:
     bool    GetRootMotion(EntityID entity, math::Vec3& position, math::Quat& rotation) override;
     bool    SetApplyRootMotion(EntityID entity, bool apply) override;
     bool    GetApplyRootMotion(EntityID entity) override;
+    bool    SetAimTarget(EntityID constrained, EntityID target) override;
+    bool    SetAimPoint(EntityID constrained, const math::Vec3& point) override;
+    bool    SetAimWeight(EntityID constrained, float weight) override;
+    bool    GetAimWeight(EntityID constrained, float& out) override;
 
 private:
     // The animator with a bound controller, or nullptr (reported once per entity).
     AnimationPlayerComponent* Bound(EntityID entity);
+    // The aim constraint on the entity, else the first one below it.
+    AimConstraintComponent* Aim(EntityID entity);
 
     AnimationSystem& m_system;
     ecs::World&      m_world;

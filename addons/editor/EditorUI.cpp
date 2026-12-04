@@ -1599,6 +1599,7 @@ void DrawLightDebugLines(EditorFrameContext& ctx)
     DrawPhysicsColliderLines(ctx);
     DrawReflectionProbeLines(ctx);
     DrawPostProcessVolumeLines(ctx);
+    DrawAimConstraintLines(ctx);
     DrawTransformGizmo(ctx);
     DrawRotationGizmo(ctx);
     DrawScaleGizmo(ctx);

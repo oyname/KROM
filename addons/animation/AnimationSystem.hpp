@@ -60,6 +60,12 @@ public:
     // Advances one player's controller by dt whether it plays or not, with the
     // same evaluation as Update (editor preview of a hidden copy).
     void UpdatePlayer(ecs::World& world, EntityID entity, float dt);
+    // Pose corrections on top of the controller pose, after Update and after root
+    // motion moved the animators: aim constraints (AimConstraintComponent) now,
+    // further correction kinds run behind them in the same step. Reads the world
+    // places of targets and animators from local transforms (world matrices are
+    // still last frame's here). Animators without a correction cost nothing.
+    void ApplyPoseCorrections(ecs::World& world, float dt);
     // Events passed by the last Update or UpdatePlayer, in the order they occurred.
     // Controller: only the state faded into (or playing) fires, a state fading out
     // stays silent. Played backwards (negative speed) nothing fires.
@@ -71,6 +77,16 @@ private:
     std::function<bool(const std::string&)> m_importClip;
     std::unordered_map<std::string, bool> m_failedImports;
     std::vector<FiredAnimationEvent> m_fired;   // reused every frame
+    // Pose corrections of the frame, sorted by animator (reused every frame).
+    struct PoseCorrection
+    {
+        EntityID animator = NULL_ENTITY;
+        EntityID entity = NULL_ENTITY;
+        int32_t  tipBone = -1;
+    };
+    std::vector<PoseCorrection> m_corrections;
+    std::vector<AimChainBone>   m_aimChain;
+    AimScratch                  m_aimScratch;
 
     AnimationClipInfo ResolveClip(const std::string& clipAssetPath);
     void UpdateController(ecs::World& world, EntityID entity, AnimationPlayerComponent& player, float dt);

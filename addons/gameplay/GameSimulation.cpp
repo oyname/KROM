@@ -201,6 +201,9 @@ float GameSimulation::RunFrame(ecs::World& world, float unscaledDeltaSeconds,
             m_pendingEvents.push_back({fired.event->name, fired.entity, fired.entity, fired.event->value,
                                        math::Vec3{0.f, 0.f, 0.f}, fired.event->text});
         ApplyRootMotion(world, deltaSeconds);
+        // Aim constraints turn bones on top of the animated pose, once the
+        // figures stand where root motion put them.
+        steps.animation->ApplyPoseCorrections(world, deltaSeconds);
     }
 
     // Nach Physik und Animation: Kameras folgen der Pose dieses Frames.

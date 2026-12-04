@@ -46,6 +46,16 @@ public:
     // "Apply root motion" of the animator; false without animator.
     virtual bool SetApplyRootMotion(EntityID entity, bool apply) { (void)entity; (void)apply; return false; }
     virtual bool GetApplyRootMotion(EntityID entity) { (void)entity; return false; }
+
+    // Aim constraints (AimConstraintComponent). `constrained` is the object with
+    // the constraint, or an object above it (its first constraint below is used:
+    // a figure with one constraint is addressed by its root). False without one.
+    // The target object; NULL_ENTITY clears it. Ends a point set by SetAimPoint.
+    virtual bool SetAimTarget(EntityID constrained, EntityID target) { (void)constrained; (void)target; return false; }
+    // A world point instead of an object, until SetAimTarget is called.
+    virtual bool SetAimPoint(EntityID constrained, const math::Vec3& point) { (void)constrained; (void)point; return false; }
+    virtual bool SetAimWeight(EntityID constrained, float weight) { (void)constrained; (void)weight; return false; }
+    virtual bool GetAimWeight(EntityID constrained, float& out) { (void)constrained; out = 0.f; return false; }
 };
 
 } // namespace engine::script

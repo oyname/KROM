@@ -7,6 +7,7 @@
 #include "addons/animation/AnimationComponents.hpp"
 #include "addons/animation/AnimationSystem.hpp"
 #include "addons/animation/AnimationScriptService.hpp"
+#include "addons/mesh_renderer/MeshRendererSerialization.hpp"
 #include "addons/script/IScriptContext.hpp"
 #include "animation/AnimationClipEditing.hpp"
 #include "animation/AnimationClipFile.hpp"
@@ -20,6 +21,7 @@
 #include "ecs/Components.hpp"
 #include "ecs/World.hpp"
 #include "scene/TransformSystem.hpp"
+#include "serialization/SceneSerializer.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -2035,6 +2037,386 @@ static void TestControllerPosesBoneObjects(test::TestContext& ctx)
     fs::remove_all(root);
 }
 
+// =============================================================================
+// Aim constraint
+// =============================================================================
+namespace {
+
+// A figure for the aim tests: Soldier (animator, skin) at x = 10, below it the
+// rig object and one object per bone. The clip puts Hips, Spine and Arm one unit
+// above each other (skeleton space y) and the Leg one unit beside the Hips.
+struct AimFixture
+{
+    std::filesystem::path                                root;
+    assets::AssetRegistry                                assets;
+    ecs::ComponentMetaRegistry                           components;
+    std::unique_ptr<ecs::World>                          world;
+    std::unique_ptr<engine::addons::animation::AnimationSystem> system;
+    TransformSystem                                      transforms;
+    EntityID soldier, rig, hips, spine, arm, leg;
+
+    explicit AimFixture(const char* directory, const math::Vec3& rigScale = math::Vec3::One(),
+                        const math::Quat& rigRotation = math::Quat::Identity())
+    {
+        namespace ac = engine::addons::animation;
+        root = std::filesystem::temp_directory_path() / directory;
+        std::filesystem::remove_all(root);
+        std::filesystem::create_directories(root);
+
+        auto clip = std::make_unique<AnimationClip>();
+        clip->duration = 1.f;
+        clip->looping = true;
+        for (uint32_t bone = 0; bone < 4u; ++bone)
+        {
+            AnimationChannel channel;
+            channel.targetIndex = bone;
+            channel.property = AnimationTargetProperty::Translation;
+            const math::Vec3 offset = bone == 3u ? math::Vec3{1.f, 0.f, 0.f} : math::Vec3{0.f, 1.f, 0.f};
+            SetKey(channel, 0.f, offset, {});
+            SetKey(channel, 1.f, offset, {});
+            clip->channels.push_back(channel);
+        }
+        (void)assets.GetOrAddAnimation("Clips/stand.anim#Stand", std::move(clip));
+        const SkeletonHandle skeleton =
+            assets.GetOrAddSkeleton("Models/soldier.glb#skeleton/0", std::make_unique<SkeletonAsset>(MakeLayerSkeleton()));
+        ac::AnimationControllerAsset asset;
+        asset.parameters = {{"p1", "aim", ac::AnimationParameterType::Float, 1.f}};
+        asset.states = {{"s1", "Stand", ac::AnimationStateKind::Clip, "Clips/stand.anim#Stand", 1.f, 0.f, 0.f}};
+        asset.entryState = "s1";
+        std::ofstream(root / "Stand.animctrl") << ac::SerializeAnimationController(asset);
+
+        RegisterCoreComponents(components);
+        RegisterAnimationComponents(components);
+        world = std::make_unique<ecs::World>(components);
+        soldier = Add("Soldier", NULL_ENTITY, {10.f, 0.f, 0.f});
+        rig = Add("Rig", soldier);
+        auto* rigTransform = world->Get<TransformComponent>(rig);
+        rigTransform->localScale = rigScale;
+        rigTransform->localRotation = rigRotation;
+        hips = Add("Hips", rig);
+        spine = Add("Spine", hips);
+        arm = Add("Arm", spine);
+        leg = Add("Leg", hips);
+        SkinComponent skin;
+        skin.skeleton = skeleton;
+        world->Add<SkinComponent>(soldier, skin);
+        AnimationPlayerComponent player;
+        player.controllerAssetPath = "Stand.animctrl";
+        player.Play();
+        world->Add<AnimationPlayerComponent>(soldier, player);
+        system = std::make_unique<ac::AnimationSystem>(assets);
+        system->SetAssetSources(root, nullptr);
+    }
+    ~AimFixture() { std::filesystem::remove_all(root); }
+
+    EntityID Add(const char* name, EntityID parent, const math::Vec3& position = {})
+    {
+        const EntityID e = world->CreateEntity();
+        world->Add<NameComponent>(e, NameComponent{name});
+        world->Add<TransformComponent>(e).localPosition = position;
+        world->Add<WorldTransformComponent>(e);
+        if (parent.IsValid())
+        {
+            world->Add<ParentComponent>(e, ParentComponent{parent});
+            if (!world->Has<ChildrenComponent>(parent))
+                world->Add<ChildrenComponent>(parent);
+            world->Get<ChildrenComponent>(parent)->Add(e);
+        }
+        return e;
+    }
+
+    // An aim constraint on `entity` with open limits, turning at once.
+    AimConstraintComponent& Aim(EntityID entity, std::vector<AimConstraintComponent::Bone> bones)
+    {
+        AimConstraintComponent aim;
+        aim.bones = std::move(bones);
+        aim.maxYaw = 180.f;
+        aim.maxPitch = 90.f;
+        aim.turnSpeed = 0.f;
+        return world->Add<AimConstraintComponent>(entity, aim);
+    }
+
+    // One frame in the order of GameSimulation::RunFrame.
+    void Step(float dt)
+    {
+        system->Update(*world, dt);
+        system->ApplyPoseCorrections(*world, dt);
+        transforms.Update(*world);
+    }
+
+    [[nodiscard]] math::Vec3 Position(EntityID e) const { return world->Get<WorldTransformComponent>(e)->position; }
+    [[nodiscard]] math::Vec3 Axis(EntityID e, const math::Vec3& axis = {0.f, 0.f, 1.f}) const
+    {
+        return world->Get<WorldTransformComponent>(e)->matrix.TransformDirection(axis).Normalized();
+    }
+    // Degrees between the axis of `e` and the direction from `e` to the point.
+    [[nodiscard]] float Error(EntityID e, const math::Vec3& point, const math::Vec3& axis = {0.f, 0.f, 1.f}) const
+    {
+        const float dot = math::Vec3::Dot(Axis(e, axis), (point - Position(e)).Normalized());
+        return std::acos(std::clamp(dot, -1.f, 1.f)) * math::RAD_TO_DEG;
+    }
+    [[nodiscard]] static float AngleDeg(const math::Quat& q)
+    {
+        return 2.f * std::acos(std::clamp(std::fabs(q.Normalized().w), 0.f, 1.f)) * math::RAD_TO_DEG;
+    }
+    [[nodiscard]] float LocalAngle(EntityID e) const { return AngleDeg(world->Get<TransformComponent>(e)->localRotation); }
+};
+
+} // namespace
+
+static void TestAimReachesTarget(test::TestContext& ctx)
+{
+    AimFixture f("krom_aim_reach");
+    auto& aim = f.Aim(f.arm, {{"Hips", 0.2f}, {"Spine", 0.3f}, {"Arm", 0.5f}});
+    const math::Vec3 target{13.f, 4.5f, 2.f};
+    aim.hasTargetPoint = true;
+    aim.targetPoint = target;
+    f.Step(0.1f);
+    const auto* solved = f.world->Get<AimConstraintComponent>(f.arm);
+    CHECK(ctx, solved->solved && solved->residualDegrees < 0.05f);
+    CHECK(ctx, f.Error(f.arm, target) < 0.05f);
+    CHECK(ctx, NearVec3(solved->animatedDirectionWorld, {0.f, 0.f, 1.f}, 1e-4f));
+    // The skinned mesh shows the same pose as the bone objects (inverse bind = identity).
+    const math::Mat4& palette = f.world->Get<SkinComponent>(f.soldier)->bonePalette[2];
+    CHECK(ctx, NearVec3(palette.TransformPoint({0.f, 0.f, 0.f}) + math::Vec3{10.f, 0.f, 0.f}, f.Position(f.arm), 1e-4f));
+    CHECK(ctx, NearVec3(palette.TransformDirection({0.f, 0.f, 1.f}).Normalized(), f.Axis(f.arm), 1e-4f));
+    // The controller's own pose stays the animated one.
+    const auto& rt = f.world->Get<AnimationPlayerComponent>(f.soldier)->controllerState;
+    CHECK(ctx, rt.correctionShown && AimFixture::AngleDeg(rt.output[2].rotation) < 1e-3f);
+    // A bone that is not above the object is ignored; the leg stays as animated.
+    CHECK(ctx, f.LocalAngle(f.leg) < 1e-3f);
+
+    // A paused figure keeps the corrected pose without adding to it.
+    f.world->Get<AnimationPlayerComponent>(f.soldier)->Pause();
+    const math::Quat held = f.world->Get<TransformComponent>(f.arm)->localRotation;
+    for (int i = 0; i < 3; ++i)
+        f.Step(0.1f);
+    const math::Quat now = f.world->Get<TransformComponent>(f.arm)->localRotation;
+    CHECK(ctx, Near(held.x, now.x) && Near(held.y, now.y) && Near(held.z, now.z) && Near(held.w, now.w));
+    CHECK(ctx, f.Error(f.arm, target) < 0.05f);
+    // Without the constraint the figure shows the animated pose again, paused or not.
+    f.world->Remove<AimConstraintComponent>(f.arm);
+    f.Step(0.1f);
+    CHECK(ctx, f.LocalAngle(f.arm) < 1e-3f && f.LocalAngle(f.spine) < 1e-3f && f.LocalAngle(f.hips) < 1e-3f);
+    CHECK(ctx, !f.world->Get<AnimationPlayerComponent>(f.soldier)->controllerState.correctionShown);
+}
+
+static void TestAimSharesAndLimits(test::TestContext& ctx)
+{
+    // Shares: a far target 40 degrees to the side, Spine a quarter, Arm the rest.
+    {
+        AimFixture f("krom_aim_shares");
+        auto& aim = f.Aim(f.arm, {{"Arm", 0.75f}, {"Spine", 0.25f}});
+        const float angle = 40.f * math::DEG_TO_RAD;
+        aim.hasTargetPoint = true;
+        aim.targetPoint = {10.f + 5000.f * std::sin(angle), 3.f, 5000.f * std::cos(angle)};
+        f.Step(0.1f);
+        CHECK(ctx, f.Error(f.arm, aim.targetPoint) < 0.05f);
+        CHECK(ctx, Near(f.LocalAngle(f.spine), 10.f, 0.2f));
+        CHECK(ctx, Near(f.LocalAngle(f.arm), 30.f, 0.2f));
+        CHECK(ctx, f.LocalAngle(f.hips) < 1e-3f);
+    }
+    // Limits: the axis stops at the limit, the rest is reported.
+    {
+        AimFixture f("krom_aim_limits");
+        auto& aim = f.Aim(f.arm, {{"Arm", 1.f}});
+        aim.maxYaw = 30.f;
+        aim.maxPitch = 40.f;
+        aim.hasTargetPoint = true;
+        aim.targetPoint = {110.f, 3.f, 0.f};   // 90 degrees to the side
+        f.Step(0.1f);
+        math::Vec3 axis = f.Axis(f.arm);
+        CHECK(ctx, Near(axis.x, std::sin(30.f * math::DEG_TO_RAD), 1e-3f) && Near(axis.y, 0.f, 1e-3f) &&
+                       Near(axis.z, std::cos(30.f * math::DEG_TO_RAD), 1e-3f));
+        CHECK(ctx, Near(f.world->Get<AimConstraintComponent>(f.arm)->residualDegrees, 60.f, 0.1f));
+
+        auto* live = f.world->Get<AimConstraintComponent>(f.arm);
+        live->targetPoint = {10.f, 103.f, 0.01f};   // straight up
+        f.Step(0.1f);
+        axis = f.Axis(f.arm);
+        CHECK(ctx, Near(axis.y, std::sin(40.f * math::DEG_TO_RAD), 1e-3f) && Near(axis.x, 0.f, 1e-3f));
+
+        // Inside the limits nothing is held back.
+        live = f.world->Get<AimConstraintComponent>(f.arm);
+        live->targetPoint = {10.f + 3.f, 3.f + 2.f, 10.f};
+        f.Step(0.1f);
+        CHECK(ctx, f.Error(f.arm, live->targetPoint) < 0.05f);
+    }
+}
+
+static void TestAimWeightAndTurnSpeed(test::TestContext& ctx)
+{
+    AimFixture f("krom_aim_weight");
+    auto& added = f.Aim(f.arm, {{"Arm", 1.f}});
+    added.hasTargetPoint = true;
+    added.targetPoint = {110.f, 3.f, 0.f};   // 90 degrees to the side
+    added.weight = 0.f;
+    const auto aim = [&] { return f.world->Get<AimConstraintComponent>(f.arm); };
+    const auto& rt = f.world->Get<AnimationPlayerComponent>(f.soldier)->controllerState;
+
+    // Weight 0: the animated pose, untouched.
+    f.Step(0.1f);
+    CHECK(ctx, f.LocalAngle(f.arm) < 1e-4f && !aim()->solved && !rt.correctionShown);
+    // Half weight: half the way.
+    aim()->weight = 0.5f;
+    f.Step(0.1f);
+    CHECK(ctx, Near(f.LocalAngle(f.arm), 45.f, 0.05f));
+    // The controller parameter multiplies the weight.
+    aim()->weight = 1.f;
+    aim()->weightParameter = "aim";
+    auto* player = f.world->Get<AnimationPlayerComponent>(f.soldier);
+    CHECK(ctx, player->SetParameter(0, 0.f));
+    f.Step(0.1f);
+    CHECK(ctx, f.LocalAngle(f.arm) < 1e-4f && !rt.correctionShown);
+    player->SetParameter(0, 0.5f);
+    f.Step(0.1f);
+    CHECK(ctx, Near(f.LocalAngle(f.arm), 45.f, 0.05f));
+    player->SetParameter(0, 1.f);
+    f.Step(0.1f);
+    CHECK(ctx, Near(f.LocalAngle(f.arm), 90.f, 0.05f));
+
+    // Turn speed: 90 degrees per second, 0.1 s per frame. Starts at the animated pose.
+    aim()->weight = 0.f;
+    f.Step(0.1f);
+    aim()->weight = 1.f;
+    aim()->turnSpeed = 90.f;
+    f.Step(0.1f);
+    CHECK(ctx, Near(f.LocalAngle(f.arm), 9.f, 0.05f));
+    f.Step(0.1f);
+    CHECK(ctx, Near(f.LocalAngle(f.arm), 18.f, 0.05f));
+    // The target goes away: back at the same speed, then the constraint rests.
+    aim()->hasTargetPoint = false;
+    f.Step(0.1f);
+    CHECK(ctx, Near(f.LocalAngle(f.arm), 9.f, 0.05f) && !aim()->solved);
+    f.Step(0.1f);
+    CHECK(ctx, f.LocalAngle(f.arm) < 0.05f);
+    f.Step(0.1f);
+    CHECK(ctx, f.LocalAngle(f.arm) < 1e-4f && !aim()->hasSmoothed && !rt.correctionShown);
+}
+
+static void TestAimScaledRigAndAttachedObjects(test::TestContext& ctx)
+{
+    // A rig scaled to 0.01 and turned, as imported figures are; the constraint
+    // sits on an object below the bone (a muzzle) with its own offset and turn.
+    {
+        AimFixture f("krom_aim_scaled", {0.01f, 0.01f, 0.01f}, math::Quat::FromAxisAngleDeg({0.f, 1.f, 0.f}, 90.f));
+        const EntityID muzzle = f.Add("Muzzle", f.arm, {20.f, 5.f, 0.f});
+        f.world->Get<TransformComponent>(muzzle)->localRotation = math::Quat::FromAxisAngleDeg({1.f, 0.f, 0.f}, 25.f);
+        auto& aim = f.Aim(muzzle, {{"Arm", 0.6f}, {"Spine", 0.4f}});
+        aim.axis = AimAxis::MinusX;
+        aim.hasTargetPoint = true;
+        aim.targetPoint = {10.4f, 0.2f, 0.3f};
+        f.Step(0.1f);
+        CHECK(ctx, f.world->Get<AimConstraintComponent>(muzzle)->solved);
+        CHECK(ctx, f.Error(muzzle, aim.targetPoint, {-1.f, 0.f, 0.f}) < 0.05f);
+        CHECK(ctx, f.world->Get<AimConstraintComponent>(muzzle)->residualDegrees < 0.05f);
+        // The muzzle keeps its place on the bone.
+        CHECK(ctx, NearVec3(f.world->Get<TransformComponent>(muzzle)->localPosition, {20.f, 5.f, 0.f}));
+    }
+    // The target hangs on a bone object: its place this frame counts, although
+    // the world matrices are still last frame's while the constraint is solved.
+    {
+        AimFixture f("krom_aim_bone_target");
+        const EntityID target = f.Add("Target", f.leg, {0.f, 2.f, 5.f});
+        f.world->Add<GuidComponent>(target, GuidComponent{"target-guid"});
+        auto& aim = f.Aim(f.arm, {{"Arm", 1.f}});
+        aim.targetGuid = "target-guid";
+        f.Step(0.1f);   // first frame: the bone objects get their pose in this step
+        const auto* solved = f.world->Get<AimConstraintComponent>(f.arm);
+        CHECK(ctx, solved->solved && solved->targetEntity == target);
+        CHECK(ctx, NearVec3(f.Position(target), {11.f, 3.f, 5.f}, 1e-4f));
+        CHECK(ctx, NearVec3(solved->targetWorld, {11.f, 3.f, 5.f}, 1e-4f));
+        CHECK(ctx, f.Error(f.arm, f.Position(target)) < 0.05f);
+        // The target moves with its own transform.
+        f.world->Get<TransformComponent>(target)->localPosition = {0.f, 4.f, 5.f};
+        f.Step(0.1f);
+        CHECK(ctx, f.Error(f.arm, {11.f, 5.f, 5.f}) < 0.05f);
+        // Deleted target: no correction any more.
+        f.world->DestroyEntity(target);
+        f.Step(0.1f);
+        CHECK(ctx, f.LocalAngle(f.arm) < 1e-4f && !f.world->Get<AimConstraintComponent>(f.arm)->solved);
+    }
+    // The chain list for the editor: the object's bone and the bones above it, nearest first.
+    {
+        AimFixture f("krom_aim_chain");
+        const EntityID muzzle = f.Add("Muzzle", f.arm);
+        const auto names = engine::addons::animation::ListAimChainBones(*f.world, f.assets, muzzle);
+        CHECK(ctx, names.size() == 3u && names[0] == "Arm" && names[1] == "Spine" && names[2] == "Hips");
+        CHECK(ctx, engine::addons::animation::FindAimAnimator(*f.world, muzzle) == f.soldier);
+        const EntityID loose = f.Add("Loose", NULL_ENTITY);
+        CHECK(ctx, engine::addons::animation::ListAimChainBones(*f.world, f.assets, loose).empty());
+    }
+}
+
+static void TestAimSceneRoundTrip(test::TestContext& ctx)
+{
+    ecs::ComponentMetaRegistry components;
+    RegisterCoreComponents(components);
+    RegisterAnimationComponents(components);
+    ecs::World world(components);
+    const EntityID head = world.CreateEntity();
+    world.Add<NameComponent>(head, NameComponent{"Head"});
+    world.Add<TransformComponent>(head);
+    AimConstraintComponent aim;
+    aim.targetGuid = "entity-812-3";
+    aim.axis = AimAxis::MinusY;
+    aim.bones = {{"Head", 0.6f}, {"Neck", 0.4f}};
+    aim.maxYaw = 65.f;
+    aim.maxPitch = 35.f;
+    aim.turnSpeed = 240.f;
+    aim.weight = 0.8f;
+    aim.weightParameter = "look";
+    aim.hasTargetPoint = true;            // runtime state: never saved
+    aim.targetPoint = {1.f, 2.f, 3.f};
+    world.Add<AimConstraintComponent>(head, aim);
+    const EntityID plain = world.CreateEntity();
+    world.Add<NameComponent>(plain, NameComponent{"Plain"});
+    world.Add<TransformComponent>(plain);
+
+    serialization::SceneSerializer serializer(world);
+    serializer.RegisterDefaultHandlers();
+    engine::addons::mesh_renderer::RegisterMeshRendererSerializationHandlers(serializer);
+    const std::string json = serializer.SerializeToJson("aim");
+    CHECK(ctx, json.find("AimConstraintComponent") != std::string::npos);
+    CHECK(ctx, json.find("targetPoint") == std::string::npos && json.find("\"-Y\"") != std::string::npos);
+    // Objects without the component write nothing new.
+    {
+        ecs::World other(components);
+        const EntityID e = other.CreateEntity();
+        other.Add<NameComponent>(e, NameComponent{"Plain"});
+        other.Add<TransformComponent>(e);
+        serialization::SceneSerializer otherSerializer(other);
+        otherSerializer.RegisterDefaultHandlers();
+        engine::addons::mesh_renderer::RegisterMeshRendererSerializationHandlers(otherSerializer);
+        CHECK(ctx, otherSerializer.SerializeToJson("plain").find("Aim") == std::string::npos);
+    }
+
+    ecs::World loaded(components);
+    serialization::SceneDeserializer deserializer(loaded);
+    deserializer.RegisterDefaultHandlers();
+    engine::addons::mesh_renderer::RegisterMeshRendererDeserializationHandlers(deserializer);
+    const auto result = deserializer.DeserializeFromJson(json);
+    CHECK(ctx, result.error.empty() && result.entitiesRead == 2u);
+    const AimConstraintComponent* read = nullptr;
+    loaded.View<AimConstraintComponent>([&](EntityID, const AimConstraintComponent& c) { read = &c; });
+    CHECK(ctx, read != nullptr);
+    if (read)
+    {
+        CHECK(ctx, read->targetGuid == "entity-812-3" && read->axis == AimAxis::MinusY && read->bones == aim.bones);
+        CHECK(ctx, Near(read->maxYaw, 65.f) && Near(read->maxPitch, 35.f) && Near(read->turnSpeed, 240.f));
+        CHECK(ctx, Near(read->weight, 0.8f) && read->weightParameter == "look");
+        CHECK(ctx, !read->hasTargetPoint && !read->targetEntity.IsValid());
+    }
+
+    // Values out of range are clamped on load; missing fields keep the defaults.
+    std::string error;
+    const auto clamped = ReadAimConstraintFields(serialization::JsonParser::Parse(
+        R"({"axis":"?","maxYaw":400,"maxPitch":-5,"turnSpeed":-1,"weight":3,"bones":[{"name":"","weight":1},{"name":"Neck","weight":7}]})", error));
+    CHECK(ctx, error.empty() && clamped.axis == AimAxis::PlusZ && Near(clamped.maxYaw, 180.f) && Near(clamped.maxPitch, 0.f));
+    CHECK(ctx, Near(clamped.turnSpeed, 0.f) && Near(clamped.weight, 1.f) && clamped.targetGuid.empty());
+    CHECK(ctx, clamped.bones.size() == 1u && clamped.bones[0].name == "Neck" && Near(clamped.bones[0].weight, 1.f));
+}
+
 int RunAnimationTests()
 {
     test::TestSuite suite("Animation");
@@ -2066,6 +2448,11 @@ int RunAnimationTests()
     suite.Add("Layer file round trip, compile", TestLayerFileRoundTrip);
     suite.Add("Layer masks bones in AnimationSystem", TestLayerMasksBonesInAnimationSystem);
     suite.Add("Controller poses bone objects (sockets)", TestControllerPosesBoneObjects);
+    suite.Add("Aim constraint reaches its target", TestAimReachesTarget);
+    suite.Add("Aim constraint shares and limits", TestAimSharesAndLimits);
+    suite.Add("Aim constraint weight and turn speed", TestAimWeightAndTurnSpeed);
+    suite.Add("Aim constraint: scaled rig, attached objects", TestAimScaledRigAndAttachedObjects);
+    suite.Add("Aim constraint scene round trip", TestAimSceneRoundTrip);
 
     suite.Add("Linear interpolation",           TestLinearInterpolation);
     suite.Add("Looping and clamping",           TestLoopingAndClamping);
