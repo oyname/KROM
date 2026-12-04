@@ -1613,7 +1613,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
     // -------------------------------------------------------------- entity_guid
     server.AddTool({"entity_guid",
         "The GUID of an entity, for fields that refer to an object: script fields of type Entity and "
-        "the target of an AimConstraintComponent (set it with entity_set). An entity without a GUID "
+        "the target of an AimConstraintComponent, target and pole of a TwoBoneIkComponent (set them with entity_set). An entity without a GUID "
         "gets one, as when the user drags it into such a field. Needs 'Allow Scene Changes'.",
         R"j({"type":"object","properties":{)j"
         R"j("id":{"type":"integer","description":"Stable id from scene_tree"},)j"
@@ -1939,7 +1939,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         R"j({"type":"object","required":["component"],"properties":{)j"
         R"j("id":{"type":"integer","description":"Stable id from scene_tree"},)j"
         R"j("name":{"type":"string","description":"Entity name, used when id is missing"},)j"
-        R"j("component":{"type":"string","enum":["ColliderComponent","MeshComponent","AnimationPlayerComponent","AimConstraintComponent",)j"
+        R"j("component":{"type":"string","enum":["ColliderComponent","MeshComponent","AnimationPlayerComponent","AimConstraintComponent","TwoBoneIkComponent",)j"
         R"j("RigidBodyComponent","OBBComponent","CharacterControllerComponent","AudioSourceComponent",)j"
         R"j("AudioListenerComponent","ParticleEmitterComponent","ReflectionProbeComponent",)j"
         R"j("PostProcessVolumeComponent","MaterialComponent"]},)j"

@@ -197,6 +197,8 @@ void ApplyRecordComponents(ecs::World& world,
         world.Add<PostProcessVolumeComponent>(entity, *record.postProcessVolume);
     if (record.aimConstraint)
         world.Add<AimConstraintComponent>(entity, *record.aimConstraint);
+    if (record.twoBoneIk)
+        world.Add<TwoBoneIkComponent>(entity, *record.twoBoneIk);
 
     // A path without handle (model not importable right now) still creates the
     // component; ResolveMeshAssetBindings fills the handle once the model loads.
@@ -568,6 +570,12 @@ void WriteRecord(serialization::JsonWriter& w, const PrefabEntityRecord& record)
         WriteAimConstraintFields(w, *record.aimConstraint);
         w.EndObject();
     }
+    if (record.twoBoneIk)
+    {
+        w.BeginObject("twoBoneIk");
+        WriteTwoBoneIkFields(w, *record.twoBoneIk);
+        w.EndObject();
+    }
     if (!record.scripts.empty())
     {
         w.BeginArray("scripts");
@@ -725,6 +733,8 @@ void WriteRecord(serialization::JsonWriter& w, const PrefabEntityRecord& record)
         record.postProcessVolume = postprocess::ReadPostProcessVolumeFields(*v);
     if (const auto* v = value.Get("aimConstraint"); v && v->IsObject())
         record.aimConstraint = ReadAimConstraintFields(*v);
+    if (const auto* v = value.Get("twoBoneIk"); v && v->IsObject())
+        record.twoBoneIk = ReadTwoBoneIkFields(*v);
     if (const auto* scriptsVal = value.Get("scripts"))
     {
         if (scriptsVal->IsArray())
@@ -1169,6 +1179,11 @@ PrefabAsset BuildPrefabFromWorldEntity(
             record.aimConstraint = *aim;
             record.aimConstraint->ResetRuntime();
         }
+        if (const auto* ik = world.Get<TwoBoneIkComponent>(entity))
+        {
+            record.twoBoneIk = *ik;
+            record.twoBoneIk->ResetRuntime();
+        }
 
         if (const auto* skin = world.Get<SkinComponent>(entity))
         {
@@ -1314,6 +1329,11 @@ PrefabInstance InstantiatePrefab(
                         if (const auto it = guidRemap.find(value.stringValue); it != guidRemap.end()) value.stringValue = it->second;
         if (auto* aim = world.Get<AimConstraintComponent>(instance.entities[i]))
             if (const auto it = guidRemap.find(aim->targetGuid); it != guidRemap.end()) aim->targetGuid = it->second;
+        if (auto* ik = world.Get<TwoBoneIkComponent>(instance.entities[i]))
+        {
+            if (const auto it = guidRemap.find(ik->targetGuid); it != guidRemap.end()) ik->targetGuid = it->second;
+            if (const auto it = guidRemap.find(ik->poleGuid); it != guidRemap.end()) ik->poleGuid = it->second;
+        }
     }
     if (!options.prefabAssetPath.empty())
         LinkPrefabInstance(world, prefab, instance, options.prefabAssetPath);
@@ -1357,6 +1377,19 @@ void RebindDuplicatedPrefabEntities(ecs::World& world,
                 aim->targetGuid = it->second;
                 aim->targetEntity = NULL_ENTITY;
             }
+        if (auto* ik = world.Get<TwoBoneIkComponent>(copy))
+        {
+            if (const auto it = remap.find(ik->targetGuid); it != remap.end())
+            {
+                ik->targetGuid = it->second;
+                ik->targetEntity = NULL_ENTITY;
+            }
+            if (const auto it = remap.find(ik->poleGuid); it != remap.end())
+            {
+                ik->poleGuid = it->second;
+                ik->poleEntity = NULL_ENTITY;
+            }
+        }
     }
 }
 

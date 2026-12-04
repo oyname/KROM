@@ -805,7 +805,11 @@ void KromEditorApp::RegisterMcpAnimationTools(engine::mcp::McpServer& server)
         "comes back with the world position and rotation (quaternion x,y,z,w) of its bone object. "
         "aimConstraints lists every Aim Constraint of the figure: object, target, weight, whether "
         "it was solved in the last frame (only in Play) and residualDegrees, the angle left between "
-        "the object's axis and the target after limits and turn speed (near 0 = it points at the target).",
+        "the object's axis and the target after limits and turn speed (near 0 = it points at the target). "
+        "twoBoneIk lists every Two-Bone IK of the figure: object, target, pole, weight, whether it was "
+        "solved in the last frame (only in Play), reached (the object is at the target) and distanceLeft, "
+        "the world distance between the object and the target after the solve (large when the target is "
+        "out of the chain's reach or the weight is below 1).",
         R"j({"type":"object","properties":{)j"
         R"j("entity":{"type":"integer","description":"Stable id from scene_tree of the animator or an object below it"},)j"
         R"j("name":{"type":"string","description":"Entity name, used when entity is missing"},)j"
@@ -911,9 +915,41 @@ void KromEditorApp::RegisterMcpAnimationTools(engine::mcp::McpServer& server)
                 aims += "}";
             }
 
+            // Two-bone IK of the figure, with the result of the last solve.
+            const auto objectOrGuid = [&](EntityID cached, const std::string& guid) -> std::string {
+                if (ctx.world.IsAlive(cached))
+                    return entityRef(cached);
+                if (const EntityID byGuid = guid.empty() ? NULL_ENTITY : findByGuid(guid); byGuid.IsValid())
+                    return entityRef(byGuid);
+                return guid.empty() ? std::string("null") : "{\"guid\":" + JsonQuote(guid) + "}";
+            };
+            constrained.clear();
+            ctx.world.View<TwoBoneIkComponent>([&](EntityID e, const TwoBoneIkComponent&) {
+                if (isBelowAnimator(e)) constrained.push_back(e);
+            });
+            std::string iks;
+            for (const EntityID e : constrained)
+            {
+                const TwoBoneIkComponent& ik = *ctx.world.Get<TwoBoneIkComponent>(e);
+                if (!iks.empty()) iks += ',';
+                iks += "{\"object\":" + entityRef(e) + ",\"weight\":" + Num(ik.weight) + ",\"matchRotation\":" +
+                       (ik.matchRotation ? "true" : "false") + ",\"target\":" +
+                       (ik.hasTargetPoint ? "{\"point\":" + vec(ik.targetPoint) + "}" : objectOrGuid(ik.targetEntity, ik.targetGuid)) +
+                       ",\"pole\":" + objectOrGuid(ik.poleEntity, ik.poleGuid) +
+                       ",\"solved\":" + (ik.solved ? "true" : "false");
+                if (ik.solved)
+                    iks += std::string(",\"reached\":") + (ik.reached ? "true" : "false") +
+                           ",\"distanceLeft\":" + Num(ik.distanceLeft) + ",\"targetWorld\":" + vec(ik.targetWorld) +
+                           ",\"tipWorld\":" + vec(ik.tipWorld) + ",\"midWorld\":" + vec(ik.midWorld) +
+                           ",\"rootWorld\":" + vec(ik.rootWorld);
+                if (const auto* world = ctx.world.Get<WorldTransformComponent>(e))
+                    iks += ",\"position\":" + vec(world->position);
+                iks += "}";
+            }
+
             std::string json = "{\"animator\":" + entityRef(animator) + ",\"playing\":" +
                                (m_playActive ? "true" : "false") +
-                               ",\"bones\":[" + bones + "],\"aimConstraints\":[" + aims + "]}";
+                               ",\"bones\":[" + bones + "],\"aimConstraints\":[" + aims + "],\"twoBoneIk\":[" + iks + "]}";
             call.Finish({false, std::move(json), {}});
             return true;
         }});

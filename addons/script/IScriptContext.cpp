@@ -402,6 +402,31 @@ float IScriptContext::GetAimWeight(EntityID constrained)
     return animation && animation->GetAimWeight(Resolve(constrained), weight) ? weight : 0.f;
 }
 
+bool IScriptContext::SetIkTarget(EntityID target, EntityID constrained)
+{
+    IAnimationService* animation = GetAnimation();
+    return animation && animation->SetIkTarget(Resolve(constrained), target);
+}
+
+bool IScriptContext::SetIkPoint(const math::Vec3& point, EntityID constrained)
+{
+    IAnimationService* animation = GetAnimation();
+    return animation && animation->SetIkPoint(Resolve(constrained), point);
+}
+
+bool IScriptContext::SetIkWeight(float weight, EntityID constrained)
+{
+    IAnimationService* animation = GetAnimation();
+    return animation && animation->SetIkWeight(Resolve(constrained), weight);
+}
+
+float IScriptContext::GetIkWeight(EntityID constrained)
+{
+    IAnimationService* animation = GetAnimation();
+    float weight = 0.f;
+    return animation && animation->GetIkWeight(Resolve(constrained), weight) ? weight : 0.f;
+}
+
 // ── Partikel ─────────────────────────────────────────────────────────────────
 
 bool IScriptContext::SetMaterialParameter(std::string_view name, float value, EntityID entity)

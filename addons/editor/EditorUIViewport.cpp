@@ -1498,6 +1498,90 @@ void DrawAimConstraintLines(EditorFrameContext& ctx)
     arc(upward, std::min(aim->maxPitch, 90.f));
 }
 
+// Two-bone IK of the selected object: the chain root - mid - object, the line
+// to the target and the line from the mid joint to the pole.
+void DrawTwoBoneIkLines(EditorFrameContext& ctx)
+{
+    if (!ctx.debugDraw) return;
+    const EntityID selected = ctx.state.selectedEntity;
+    if (!selected.IsValid() || !ctx.world.IsAlive(selected)) return;
+    const auto* ik = ctx.world.Get<TwoBoneIkComponent>(selected);
+    const auto* wtc = ctx.world.Get<WorldTransformComponent>(selected);
+    if (!ik || !wtc) return;
+
+    // While playing what the solver left, else the bone objects as they stand.
+    math::Vec3 tip = wtc->position, mid = wtc->position, root = wtc->position;
+    bool hasChain = ik->solved;
+    if (ik->solved)
+    {
+        tip = ik->tipWorld;
+        mid = ik->midWorld;
+        root = ik->rootWorld;
+    }
+    else if (const auto chain = engine::addons::animation::ListAimChainBones(ctx.world, ctx.registry, selected); chain.size() >= 3)
+    {
+        const std::string midName = ik->midBone.empty() ? chain[1] : ik->midBone;
+        const auto midIt = std::find(chain.begin() + 1, chain.end(), midName);
+        std::string rootName = ik->rootBone;
+        if (rootName.empty() && midIt != chain.end() && midIt + 1 != chain.end())
+            rootName = *(midIt + 1);
+        const auto objectAbove = [&](const std::string& name, math::Vec3& out) {
+            const auto* parent = ctx.world.Get<ParentComponent>(selected);
+            EntityID current = parent ? parent->parent : NULL_ENTITY;
+            for (uint32_t depth = 0u; current.IsValid() && ctx.world.IsAlive(current) && depth < 1024u; ++depth)
+            {
+                const auto* label = ctx.world.Get<NameComponent>(current);
+                const auto* world = ctx.world.Get<WorldTransformComponent>(current);
+                if (label && world && label->name == name)
+                {
+                    out = world->position;
+                    return true;
+                }
+                const auto* next = ctx.world.Get<ParentComponent>(current);
+                current = next ? next->parent : NULL_ENTITY;
+            }
+            return false;
+        };
+        hasChain = !rootName.empty() && objectAbove(midName, mid) && objectAbove(rootName, root);
+    }
+
+    engine::addons::debug_draw::DebugDrawRenderer& dd = *ctx.debugDraw;
+    const math::Vec4 chainColor{0.35f, 0.9f, 1.f, 1.f};
+    const math::Vec4 targetColor{1.f, 0.85f, 0.3f, 1.f};
+    const math::Vec4 poleColor{1.f, 0.55f, 0.25f, 0.9f};
+    const float size = hasChain ? std::clamp(((mid - root).Length() + (tip - mid).Length()) * 0.06f, 0.01f, 0.1f) : 0.05f;
+    const auto cross = [&](const math::Vec3& at, const math::Vec4& color) {
+        dd.Line(at - math::Vec3{size, 0.f, 0.f}, at + math::Vec3{size, 0.f, 0.f}, color);
+        dd.Line(at - math::Vec3{0.f, size, 0.f}, at + math::Vec3{0.f, size, 0.f}, color);
+        dd.Line(at - math::Vec3{0.f, 0.f, size}, at + math::Vec3{0.f, 0.f, size}, color);
+    };
+    if (hasChain)
+    {
+        dd.Line(root, mid, chainColor);
+        dd.Line(mid, tip, chainColor);
+    }
+
+    bool hasTarget = ik->solved;
+    math::Vec3 target = ik->targetWorld;
+    if (!hasTarget && ctx.world.IsAlive(ik->targetEntity))
+        if (const auto* targetWorld = ctx.world.Get<WorldTransformComponent>(ik->targetEntity))
+        {
+            target = targetWorld->position;
+            hasTarget = true;
+        }
+    if (hasTarget)
+    {
+        dd.Line(tip, target, targetColor);
+        cross(target, targetColor);
+    }
+    if (ctx.world.IsAlive(ik->poleEntity))
+        if (const auto* poleWorld = ctx.world.Get<WorldTransformComponent>(ik->poleEntity))
+        {
+            dd.Line(hasChain ? mid : tip, poleWorld->position, poleColor);
+            cross(poleWorld->position, poleColor);
+        }
+}
+
 void DrawPhysicsColliderLines(EditorFrameContext& ctx)
 {
     if (!ctx.debugDraw) return;

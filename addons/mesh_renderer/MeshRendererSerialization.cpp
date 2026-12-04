@@ -123,6 +123,12 @@ void RegisterSkinnedMeshSerializationHandlers(serialization::SceneSerializer& se
         WriteAimConstraintFields(w, c);
         w.EndObject();
     });
+    serializer.RegisterSerializer<TwoBoneIkComponent>([](serialization::JsonWriter& w, const TwoBoneIkComponent& c) {
+        w.BeginObject();
+        w.WriteString("type", "TwoBoneIkComponent");
+        WriteTwoBoneIkFields(w, c);
+        w.EndObject();
+    });
 }
 
 void RegisterSkinnedMeshDeserializationHandlers(serialization::SceneDeserializer& deserializer)
@@ -154,6 +160,9 @@ void RegisterSkinnedMeshDeserializationHandlers(serialization::SceneDeserializer
     });
     deserializer.RegisterHandler<AimConstraintComponent>([](const serialization::JsonValue& v, ecs::World& w, EntityID id) {
         w.SetComponent<AimConstraintComponent>(id, ReadAimConstraintFields(v));
+    });
+    deserializer.RegisterHandler<TwoBoneIkComponent>([](const serialization::JsonValue& v, ecs::World& w, EntityID id) {
+        w.SetComponent<TwoBoneIkComponent>(id, ReadTwoBoneIkFields(v));
     });
 }
 
@@ -209,6 +218,7 @@ void UnregisterMeshRendererSerializationHandlers(serialization::SceneSerializer&
     serializer.UnregisterSerializer<SkinComponent>();
     serializer.UnregisterSerializer<AnimationPlayerComponent>();
     serializer.UnregisterSerializer<AimConstraintComponent>();
+    serializer.UnregisterSerializer<TwoBoneIkComponent>();
 }
 
 void UnregisterMeshRendererDeserializationHandlers(serialization::SceneDeserializer& deserializer)
@@ -218,6 +228,7 @@ void UnregisterMeshRendererDeserializationHandlers(serialization::SceneDeseriali
     deserializer.UnregisterHandler("SkinComponent");
     deserializer.UnregisterHandler("AnimationPlayerComponent");
     deserializer.UnregisterHandler("AimConstraintComponent");
+    deserializer.UnregisterHandler("TwoBoneIkComponent");
 }
 
 void RegisterMeshRendererAddon(ecs::ComponentMetaRegistry* components,

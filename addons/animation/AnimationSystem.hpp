@@ -61,8 +61,8 @@ public:
     // same evaluation as Update (editor preview of a hidden copy).
     void UpdatePlayer(ecs::World& world, EntityID entity, float dt);
     // Pose corrections on top of the controller pose, after Update and after root
-    // motion moved the animators: aim constraints (AimConstraintComponent) now,
-    // further correction kinds run behind them in the same step. Reads the world
+    // motion moved the animators: first the aim constraints (AimConstraintComponent),
+    // then two-bone IK (TwoBoneIkComponent), which sees what they turned. Reads the world
     // places of targets and animators from local transforms (world matrices are
     // still last frame's here). Animators without a correction cost nothing.
     void ApplyPoseCorrections(ecs::World& world, float dt);
@@ -83,10 +83,14 @@ private:
         EntityID animator = NULL_ENTITY;
         EntityID entity = NULL_ENTITY;
         int32_t  tipBone = -1;
+        bool     ik = false;      // TwoBoneIkComponent, else AimConstraintComponent
+        int32_t  midBone = -1;    // IK joints
+        int32_t  rootBone = -1;
     };
     std::vector<PoseCorrection> m_corrections;
     std::vector<AimChainBone>   m_aimChain;
     AimScratch                  m_aimScratch;
+    TwoBoneIkScratch            m_ikScratch;
 
     AnimationClipInfo ResolveClip(const std::string& clipAssetPath);
     void UpdateController(ecs::World& world, EntityID entity, AnimationPlayerComponent& player, float dt);

@@ -158,30 +158,46 @@ bool AnimationScriptService::GetApplyRootMotion(EntityID entity)
     return player && player->applyRootMotion;
 }
 
-AimConstraintComponent* AnimationScriptService::Aim(EntityID entity)
+namespace {
+
+// The component of type T on the entity, else the first one below it.
+template<typename T>
+T* FindOnOrBelow(ecs::World& world, EntityID entity)
 {
-    if (!entity.IsValid() || !m_world.IsAlive(entity))
+    if (!entity.IsValid() || !world.IsAlive(entity))
         return nullptr;
-    if (auto* aim = m_world.Get<AimConstraintComponent>(entity))
-        return aim;
-    AimConstraintComponent* found = nullptr;
-    m_world.View<AimConstraintComponent>([&](EntityID id, AimConstraintComponent& aim) {
+    if (auto* own = world.Get<T>(entity))
+        return own;
+    T* found = nullptr;
+    world.View<T>([&](EntityID id, T& component) {
         if (found)
             return;
-        const auto* parent = m_world.Get<ParentComponent>(id);
+        const auto* parent = world.Get<ParentComponent>(id);
         EntityID current = parent ? parent->parent : NULL_ENTITY;
         for (uint32_t depth = 0u; current.IsValid() && depth < 1024u; ++depth)
         {
             if (current == entity)
             {
-                found = &aim;
+                found = &component;
                 return;
             }
-            const auto* next = m_world.Get<ParentComponent>(current);
+            const auto* next = world.Get<ParentComponent>(current);
             current = next ? next->parent : NULL_ENTITY;
         }
     });
     return found;
+}
+
+} // namespace
+
+AimConstraintComponent* AnimationScriptService::Aim(EntityID entity)
+{
+    return FindOnOrBelow<AimConstraintComponent>(m_world, entity);
+}
+
+TwoBoneIkComponent* AnimationScriptService::Ik(EntityID entity)
+{
+    return FindOnOrBelow<TwoBoneIkComponent>(m_world, entity);
 }
 
 bool AnimationScriptService::SetAimTarget(EntityID constrained, EntityID target)
@@ -222,6 +238,46 @@ bool AnimationScriptService::GetAimWeight(EntityID constrained, float& out)
     const AimConstraintComponent* aim = Aim(constrained);
     out = aim ? aim->weight : 0.f;
     return aim != nullptr;
+}
+
+bool AnimationScriptService::SetIkTarget(EntityID constrained, EntityID target)
+{
+    TwoBoneIkComponent* ik = Ik(constrained);
+    if (!ik)
+        return false;
+    const bool alive = target.IsValid() && m_world.IsAlive(target);
+    const auto* guid = alive ? m_world.Get<GuidComponent>(target) : nullptr;
+    ik->targetEntity = alive ? target : NULL_ENTITY;
+    ik->targetGuid = guid ? guid->guid : std::string{};
+    ik->targetRetry = 0;
+    ik->hasTargetPoint = false;
+    return true;
+}
+
+bool AnimationScriptService::SetIkPoint(EntityID constrained, const math::Vec3& point)
+{
+    TwoBoneIkComponent* ik = Ik(constrained);
+    if (!ik)
+        return false;
+    ik->targetPoint = point;
+    ik->hasTargetPoint = true;
+    return true;
+}
+
+bool AnimationScriptService::SetIkWeight(EntityID constrained, float weight)
+{
+    TwoBoneIkComponent* ik = Ik(constrained);
+    if (!ik)
+        return false;
+    ik->weight = std::clamp(weight, 0.f, 1.f);
+    return true;
+}
+
+bool AnimationScriptService::GetIkWeight(EntityID constrained, float& out)
+{
+    const TwoBoneIkComponent* ik = Ik(constrained);
+    out = ik ? ik->weight : 0.f;
+    return ik != nullptr;
 }
 
 } // namespace engine::addons::animation

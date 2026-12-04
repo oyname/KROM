@@ -31,12 +31,18 @@ public:
     bool    SetAimPoint(EntityID constrained, const math::Vec3& point) override;
     bool    SetAimWeight(EntityID constrained, float weight) override;
     bool    GetAimWeight(EntityID constrained, float& out) override;
+    bool    SetIkTarget(EntityID constrained, EntityID target) override;
+    bool    SetIkPoint(EntityID constrained, const math::Vec3& point) override;
+    bool    SetIkWeight(EntityID constrained, float weight) override;
+    bool    GetIkWeight(EntityID constrained, float& out) override;
 
 private:
     // The animator with a bound controller, or nullptr (reported once per entity).
     AnimationPlayerComponent* Bound(EntityID entity);
     // The aim constraint on the entity, else the first one below it.
     AimConstraintComponent* Aim(EntityID entity);
+    // The two-bone IK on the entity, else the first one below it.
+    TwoBoneIkComponent* Ik(EntityID entity);
 
     AnimationSystem& m_system;
     ecs::World&      m_world;
