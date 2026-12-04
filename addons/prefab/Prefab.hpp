@@ -8,6 +8,7 @@
 #include "addons/lighting/LightingComponents.hpp"
 #include "addons/particles/ParticleComponents.hpp"
 #include "addons/physics/PhysicsComponents.hpp"
+#include "addons/animation/AimConstraint.hpp"
 #include "addons/postprocess/PostProcessVolumeComponent.hpp"
 #include "addons/script/ScriptRegistry.hpp"
 #include "assets/AssetImporter.hpp"
@@ -106,6 +107,7 @@ struct PrefabEntityRecord
     std::optional<ParticleEmitterComponent> particleEmitter;
     // Post-process add-on (data only)
     std::optional<PostProcessVolumeComponent> postProcessVolume;
+    std::optional<AimConstraintComponent> aimConstraint;   // target: GUID inside the prefab, remapped per instance
     std::optional<CameraComponent> camera;
     std::optional<LightComponent> light;
 };

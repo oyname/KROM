@@ -307,6 +307,8 @@ void RemapScriptReferences(PrefabEntityRecord& record, const std::unordered_map<
         for (auto& [name, value] : script.fieldValues)
             if (value.type == script::ScriptFieldType::Entity)
                 if (const auto it = remap.find(value.stringValue); it != remap.end()) value.stringValue = it->second;
+    if (record.aimConstraint)
+        if (const auto it = remap.find(record.aimConstraint->targetGuid); it != remap.end()) record.aimConstraint->targetGuid = it->second;
 }
 
 void ApplyScripts(ecs::World& world, EntityID entity, const PrefabEntityRecord& record,
@@ -435,6 +437,7 @@ void ApplyChanges(ecs::World& world, EntityID entity, const JsonValue& before,
     copy.template operator()<AudioListenerComponent>({"audioListener"});
     copy.template operator()<ParticleEmitterComponent>({"particleEmitter"});
     copy.template operator()<PostProcessVolumeComponent>({"postProcessVolume"});
+    copy.template operator()<AimConstraintComponent>({"aimConstraint"});
     copy.template operator()<CameraComponent>({"camera"});
     copy.template operator()<LightComponent>({"light"});
     copy.template operator()<SkinComponent>({"skeletonAssetPath"});
@@ -716,6 +719,13 @@ bool SynchronizePrefabInstance(ecs::World& world, EntityID root, const PrefabAss
                 for (auto& [name, value] : instance.fieldValues)
                     if (value.type == script::ScriptFieldType::Entity)
                         if (const auto it = references.find(value.stringValue); it != references.end()) value.stringValue = it->second;
+    for (const auto entity : resolved)
+        if (auto* aim = world.Get<AimConstraintComponent>(entity))
+            if (const auto it = references.find(aim->targetGuid); it != references.end())
+            {
+                aim->targetGuid = it->second;
+                aim->targetEntity = NULL_ENTITY;
+            }
     if (scripts) script::ResolveScriptEntityReferences(world, *scripts);
     return true;
 }

@@ -11,7 +11,8 @@ namespace engine::script {
 // 7: explicit compiler/architecture identity and immutable SDK build ID.
 // 8: ComponentScript gained OnLateUpdate (vtable change).
 // 9: IAnimationService gained root motion calls (vtable change), AnimationPlayerComponent root motion fields.
-inline constexpr uint32_t ScriptModuleAbiVersion = 9;
+// 10: IAnimationService gained aim constraint calls (vtable change), AimConstraintComponent.
+inline constexpr uint32_t ScriptModuleAbiVersion = 10;
 
 struct ScriptModuleAbi
 {

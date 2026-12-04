@@ -3184,6 +3184,250 @@ static void DrawCharacterControllerSection(EditorFrameContext& ctx, EntityID ent
     value_ui::DragFloat(TranslateLabel("physics.gravity_scale", "Schwerkraft-Faktor##cc_gravity").c_str(), &cc->gravityScale, 0.01f, -10.f, 10.f, "%.2f");
 }
 
+// Saved fields only: runtime state (target cache, last solve) is no edit.
+struct AimConstraintEqual
+{
+    bool operator()(const AimConstraintComponent& a, const AimConstraintComponent& b) const noexcept
+    {
+        return a.targetGuid == b.targetGuid && a.axis == b.axis && a.bones == b.bones && a.maxYaw == b.maxYaw &&
+               a.maxPitch == b.maxPitch && a.turnSpeed == b.turnSpeed && a.weight == b.weight &&
+               a.weightParameter == b.weightParameter;
+    }
+};
+
+// Aim constraint: the object points one axis at a target by turning the bones above it.
+static void DrawAimConstraintSection(EditorFrameContext& ctx, EntityID entity)
+{
+    auto* aim = ctx.world.Get<AimConstraintComponent>(entity);
+    if (!aim)
+        return;
+    const bool open = ComponentHeader(TranslateLabel("component.aim_constraint", "Aim Constraint##aim_hdr").c_str(),
+                                      ComponentIcon::Animator, ImGuiTreeNodeFlags_DefaultOpen);
+    if (BeginComponentContextMenu("##aim_hdr_ctx"))
+    {
+        DrawComponentClipboardMenuItems<AimConstraintComponent>(ctx, entity, "component.aim_constraint");
+        ImGui::Separator();
+        if (ImGui::MenuItem(TranslateLabel("component.remove_aim_constraint", "Remove Aim Constraint").c_str()))
+        {
+            EditComponents<AimConstraintComponent>(ctx, "history.remove_component", entity,
+                                                   [&] { ctx.world.Remove<AimConstraintComponent>(entity); });
+            ImGui::EndPopup();
+            return;
+        }
+        ImGui::EndPopup();
+    }
+    if (!open)
+        return;
+    ComponentUndoScope<AimConstraintComponent, AimConstraintEqual> undo(ctx, entity, "aim_constraint",
+                                                                         "history.edit_aim_constraint");
+    namespace anim = ::engine::addons::animation;
+    const ImGuiStyle& style = ImGui::GetStyle();
+
+    // The bones this object can turn: its own and the ones above it, nearest first.
+    const std::vector<std::string> chain = anim::ListAimChainBones(ctx.world, ctx.registry, entity);
+    const EntityID animator = anim::FindAimAnimator(ctx.world, entity);
+    if (chain.empty())
+        ImGui::TextColored(theme::kWarning, "%s", Translate("aim.no_animator"));
+
+    // Target: an object of the hierarchy, saved by its GUID like script object fields.
+    {
+        if (!ctx.world.IsAlive(aim->targetEntity))
+            aim->targetEntity = FindEntityByGuid(ctx.world, aim->targetGuid);
+        value_ui::RowLabel(Translate("aim.target"));
+        ImGui::PushID("aim_target");
+        const std::string preview = EntityLabel(ctx.world, aim->targetEntity);
+        const float clearWidth = ImGui::CalcTextSize("X").x + style.FramePadding.x * 2.f;
+        const float nameWidth = std::max(1.f, ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight() - clearWidth -
+                                                  style.ItemSpacing.x * 2.f);
+        const auto assign = [&](EntityID target) {
+            aim->targetEntity = target;
+            aim->targetGuid = target.IsValid() ? EnsureEntityGuid(ctx.world, target) : std::string{};
+            aim->targetRetry = 0;
+            undo.CommitOnExit();
+        };
+        ImGui::BeginGroup();
+        ImGui::BeginDisabled(!ctx.world.IsAlive(aim->targetEntity));
+        ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.f, 0.5f));
+        ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_FrameBg));
+        if (ImGui::Button((preview + "###reveal").c_str(), ImVec2(nameWidth, 0.f)))
+        {
+            ctx.state.hierarchyRevealEntity = aim->targetEntity;
+            ctx.state.hierarchyRevealFocus = true;
+            ctx.hierarchyPanelVisible = true;
+        }
+        ImGui::PopStyleColor();
+        ImGui::PopStyleVar();
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s", Translate("aim.target_tip"));
+        ImGui::SameLine();
+        if (ImGui::BeginCombo("##value", nullptr, ImGuiComboFlags_NoPreview))
+        {
+            if (ImGui::Selectable(TranslateLabel("inspector.none", "(None)").c_str(), !aim->targetEntity.IsValid()))
+                assign(NULL_ENTITY);
+            ctx.world.ForEachAlive([&](EntityID candidate) {
+                if (candidate == entity || !IsScenePickEntity(ctx.world, candidate))
+                    return;
+                if (ImGui::Selectable(EntityLabel(ctx.world, candidate).c_str(), candidate == aim->targetEntity))
+                    assign(candidate);
+            });
+            ImGui::EndCombo();
+        }
+        ImGui::EndGroup();
+        if (ImGui::BeginDragDropTarget())
+        {
+            if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("KROM_EDITOR_ENTITY");
+                payload && payload->DataSize == sizeof(EntityID))
+            {
+                const EntityID dropped = *static_cast<const EntityID*>(payload->Data);
+                if (dropped != entity && IsScenePickEntity(ctx.world, dropped))
+                    assign(dropped);
+            }
+            ImGui::EndDragDropTarget();
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("X"))
+            assign(NULL_ENTITY);
+        ImGui::PopID();
+    }
+
+    // Axis of this object that points at the target.
+    {
+        std::string rowId;
+        if (ImGui::BeginCombo(value_ui::RowId(TranslateLabel("aim.axis", "Axis##aim_axis").c_str(), rowId),
+                              AimAxisName(aim->axis)))
+        {
+            for (int i = 0; i < 6; ++i)
+            {
+                const AimAxis axis = static_cast<AimAxis>(i);
+                if (ImGui::Selectable(AimAxisName(axis), axis == aim->axis))
+                {
+                    aim->axis = axis;
+                    undo.CommitOnExit();
+                }
+            }
+            ImGui::EndCombo();
+        }
+    }
+
+    // Bones: tick the ones that turn, the slider is the bone's share of the rotation.
+    ImGui::SeparatorText(Translate("aim.bones"));
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", Translate("aim.bones_tip"));
+    const auto findBone = [&](const std::string& name) {
+        return std::find_if(aim->bones.begin(), aim->bones.end(),
+                            [&](const AimConstraintComponent::Bone& bone) { return bone.name == name; });
+    };
+    const float sliderWidth = std::max(60.f, ImGui::GetContentRegionAvail().x * 0.35f);
+    for (size_t i = 0; i < chain.size(); ++i)
+    {
+        const std::string& name = chain[i];
+        ImGui::PushID(static_cast<int>(i));
+        auto it = findBone(name);
+        bool enabled = it != aim->bones.end();
+        if (ImGui::Checkbox("##on", &enabled))
+        {
+            if (enabled)
+            {
+                // Keep the list in chain order (nearest first).
+                auto position = aim->bones.begin();
+                for (size_t before = 0; before < i; ++before)
+                    if (const auto found = findBone(chain[before]); found != aim->bones.end())
+                        position = std::max(position, found + 1);
+                aim->bones.insert(position, AimConstraintComponent::Bone{name, 1.f});
+            }
+            else
+                aim->bones.erase(it);
+            undo.CommitOnExit();
+            it = findBone(name);
+        }
+        ImGui::SameLine();
+        float share = it != aim->bones.end() ? it->weight : 0.f;
+        ImGui::BeginDisabled(it == aim->bones.end());
+        ImGui::SetNextItemWidth(sliderWidth);
+        if (ImGui::SliderFloat("##share", &share, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp) && it != aim->bones.end())
+            it->weight = share;
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(name.c_str());
+        ImGui::PopID();
+    }
+    // Saved bones that are not above this object (any more): shown so they can be removed.
+    for (size_t i = 0; i < aim->bones.size();)
+    {
+        if (std::find(chain.begin(), chain.end(), aim->bones[i].name) != chain.end())
+        {
+            ++i;
+            continue;
+        }
+        ImGui::PushID(static_cast<int>(1000 + i));
+        const bool remove = ImGui::SmallButton("x");
+        ImGui::SameLine();
+        ImGui::TextColored(theme::kWarning, "%s  %s", aim->bones[i].name.c_str(), Translate("aim.bone_not_in_chain"));
+        ImGui::PopID();
+        if (remove)
+        {
+            aim->bones.erase(aim->bones.begin() + static_cast<std::ptrdiff_t>(i));
+            undo.CommitOnExit();
+        }
+        else
+            ++i;
+    }
+    ImGui::Separator();
+
+    value_ui::DragFloat(TranslateLabel("aim.max_yaw", "Limit Sideways##aim_yaw").c_str(), &aim->maxYaw, 0.5f, 0.f, 180.f,
+                        "%.0f", ImGuiSliderFlags_AlwaysClamp);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", Translate("aim.limit_tip"));
+    value_ui::DragFloat(TranslateLabel("aim.max_pitch", "Limit Up/Down##aim_pitch").c_str(), &aim->maxPitch, 0.5f, 0.f, 90.f,
+                        "%.0f", ImGuiSliderFlags_AlwaysClamp);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", Translate("aim.limit_tip"));
+    value_ui::DragFloat(TranslateLabel("aim.turn_speed", "Turn Speed##aim_speed").c_str(), &aim->turnSpeed, 1.f, 0.f, 3600.f,
+                        "%.0f", ImGuiSliderFlags_AlwaysClamp);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", Translate("aim.turn_speed_tip"));
+    value_ui::SliderFloat(TranslateLabel("aim.weight", "Weight##aim_weight").c_str(), &aim->weight, 0.f, 1.f, "%.2f",
+                          ImGuiSliderFlags_AlwaysClamp);
+
+    // Optional controller parameter that multiplies the weight.
+    {
+        const auto* player = animator.IsValid() ? ctx.world.Get<AnimationPlayerComponent>(animator) : nullptr;
+        const auto* controller = player && player->HasController() ? &GetEditorAnimationController(ctx, player->controllerAssetPath)
+                                                                   : nullptr;
+        const std::string none = TranslateLabel("aim.no_parameter", "(none)");
+        std::string rowId;
+        if (ImGui::BeginCombo(value_ui::RowId(TranslateLabel("aim.weight_parameter", "Weight from Parameter##aim_param").c_str(), rowId),
+                              aim->weightParameter.empty() ? none.c_str() : aim->weightParameter.c_str()))
+        {
+            if (ImGui::Selectable(none.c_str(), aim->weightParameter.empty()))
+            {
+                aim->weightParameter.clear();
+                undo.CommitOnExit();
+            }
+            if (controller)
+                for (const auto& parameter : controller->asset.parameters)
+                    if (ImGui::Selectable(parameter.name.c_str(), parameter.name == aim->weightParameter))
+                    {
+                        aim->weightParameter = parameter.name;
+                        undo.CommitOnExit();
+                    }
+            ImGui::EndCombo();
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", Translate("aim.weight_parameter_tip"));
+        if (!aim->weightParameter.empty() && controller &&
+            std::none_of(controller->asset.parameters.begin(), controller->asset.parameters.end(),
+                         [&](const auto& parameter) { return parameter.name == aim->weightParameter; }))
+            ImGui::TextColored(theme::kWarning, "%s", Translate("aim.parameter_missing"));
+    }
+
+    // While playing: how far the axis is from the target after the limits.
+    if (aim->solved)
+        value_ui::TextDisabled("%s %.1f", Translate("aim.residual"), aim->residualDegrees);
+}
+
 static void DrawAudioSourceSection(EditorFrameContext& ctx, EntityID entity)
 {
     auto* source = ctx.world.Get<AudioSourceComponent>(entity);
@@ -4557,15 +4801,15 @@ static void DrawComponentSections(EditorFrameContext& ctx, EntityID selected, co
     if (isInactive) ImGui::BeginDisabled();
 
     using SectionDrawer = void (*)(EditorFrameContext&, EntityID);
-    static constexpr std::array<SectionDrawer, 17> drawers = {
+    static constexpr std::array<SectionDrawer, 18> drawers = {
         DrawTransformSection, DrawCameraSection, DrawLightSection, DrawMeshSection,
         DrawMaterialSlotsSection, DrawRigidBodySection, DrawColliderSection,
         DrawOBBSection, DrawCharacterControllerSection,
         DrawAudioSourceSection, DrawAudioListenerSection, DrawParticleEmitterSection,
         DrawMaterialSection, DrawScriptSection, DrawAnimatorSection, DrawReflectionProbeSection,
-        DrawPostProcessVolumeSection
+        DrawPostProcessVolumeSection, DrawAimConstraintSection
     };
-    static std::array<int, 17> order = {0, 1, 2, 15, 16, 3, 4, 5, 12, 14, 6, 7, 8, 9, 10, 11, 13};
+    static std::array<int, 18> order = {0, 1, 2, 15, 16, 3, 4, 5, 12, 14, 17, 6, 7, 8, 9, 10, 11, 13};
     // Each component as a card: subtle background, border and its type colour
     // as a stripe down the whole section. The background goes into a lower
     // draw channel because the section height is known only afterwards.
@@ -4660,6 +4904,18 @@ static void AddAnimatorTo(EditorFrameContext& ctx, EntityID e)
         player.playing = true;
         player.looping = true;
         ctx.world.Add<AnimationPlayerComponent>(e, player);
+    });
+}
+
+// Starts with the nearest bone turning alone; the rest is ticked in the card.
+static void AddAimConstraintTo(EditorFrameContext& ctx, EntityID e)
+{
+    EditComponents<AimConstraintComponent>(ctx, "history.add_component", e, [&] {
+        AimConstraintComponent aim;
+        const auto chain = ::engine::addons::animation::ListAimChainBones(ctx.world, ctx.registry, e);
+        if (!chain.empty())
+            aim.bones.push_back({chain.front(), 1.f});
+        ctx.world.Add<AimConstraintComponent>(e, aim);
     });
 }
 
@@ -4769,6 +5025,16 @@ static void DrawAddComponentPopup(EditorFrameContext& ctx, std::span<const Entit
             [&](EntityID e) { return !ctx.world.Has<AnimationPlayerComponent>(e); },
             [&](EntityID e) { AddAnimatorTo(ctx, e); });
     if (hasAnimator) ImGui::EndDisabled();
+
+    const bool hasAim = AllTargetsHave<AimConstraintComponent>(ctx, targets);
+    if (hasAim) ImGui::BeginDisabled();
+    if (ImGui::MenuItem(TranslateLabel("component.aim_constraint", "Aim Constraint##aim_hdr").c_str()))
+        AddComponentToTargets(ctx, targets, addLabel,
+            [&](EntityID e) { return !ctx.world.Has<AimConstraintComponent>(e); },
+            [&](EntityID e) { AddAimConstraintTo(ctx, e); });
+    if (hasAim) ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("%s", Translate("aim.help"));
 
     auto hasMaterialAsset = [&](EntityID e) {
         const auto* mc = ctx.world.Get<MaterialComponent>(e);
@@ -4911,7 +5177,7 @@ static void DrawSharedComponentSections(EditorFrameContext& ctx, std::span<const
         {15, ComponentTypeID<ReflectionProbeComponent>::Get()},
         {16, ComponentTypeID<PostProcessVolumeComponent>::Get()},
     };
-    std::array<bool, 17> shown{};
+    std::array<bool, 18> shown{};
     std::vector<uint32_t> types;
     for (const auto& candidate : candidates)
     {
@@ -5662,6 +5928,7 @@ template<typename T> uint32_t TypeIdOf() { return ComponentTypeID<T>::Get(); }
 const AddableComponent kAddableComponents[] = {
     {"MeshComponent",                TypeIdOf<MeshComponent>,                detail::AddMeshComponentTo},
     {"AnimationPlayerComponent",     TypeIdOf<AnimationPlayerComponent>,     detail::AddAnimatorTo},
+    {"AimConstraintComponent",       TypeIdOf<AimConstraintComponent>,       detail::AddAimConstraintTo},
     {"RigidBodyComponent",           TypeIdOf<RigidBodyComponent>,           detail::AddRigidBodyTo},
     {"OBBComponent",                 TypeIdOf<OBBComponent>,                 detail::AddTriggerZoneTo},
     {"CharacterControllerComponent", TypeIdOf<CharacterControllerComponent>, detail::AddCharacterControllerTo},
@@ -5674,6 +5941,11 @@ const AddableComponent kAddableComponents[] = {
 };
 
 } // namespace
+
+std::string EnsureEditorEntityGuid(EditorFrameContext& ctx, EntityID entity)
+{
+    return EnsureEntityGuid(ctx.world, entity);
+}
 
 std::vector<std::string> AddableEditorComponents()
 {

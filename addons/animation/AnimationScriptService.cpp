@@ -6,6 +6,7 @@
 #include "core/Debug.hpp"
 #include "ecs/Components.hpp"
 
+#include <algorithm>
 #include <string>
 #include <unordered_set>
 
@@ -155,6 +156,72 @@ bool AnimationScriptService::GetApplyRootMotion(EntityID entity)
 {
     const auto* player = m_world.Get<AnimationPlayerComponent>(entity);
     return player && player->applyRootMotion;
+}
+
+AimConstraintComponent* AnimationScriptService::Aim(EntityID entity)
+{
+    if (!entity.IsValid() || !m_world.IsAlive(entity))
+        return nullptr;
+    if (auto* aim = m_world.Get<AimConstraintComponent>(entity))
+        return aim;
+    AimConstraintComponent* found = nullptr;
+    m_world.View<AimConstraintComponent>([&](EntityID id, AimConstraintComponent& aim) {
+        if (found)
+            return;
+        const auto* parent = m_world.Get<ParentComponent>(id);
+        EntityID current = parent ? parent->parent : NULL_ENTITY;
+        for (uint32_t depth = 0u; current.IsValid() && depth < 1024u; ++depth)
+        {
+            if (current == entity)
+            {
+                found = &aim;
+                return;
+            }
+            const auto* next = m_world.Get<ParentComponent>(current);
+            current = next ? next->parent : NULL_ENTITY;
+        }
+    });
+    return found;
+}
+
+bool AnimationScriptService::SetAimTarget(EntityID constrained, EntityID target)
+{
+    AimConstraintComponent* aim = Aim(constrained);
+    if (!aim)
+        return false;
+    const bool alive = target.IsValid() && m_world.IsAlive(target);
+    const auto* guid = alive ? m_world.Get<GuidComponent>(target) : nullptr;
+    aim->targetEntity = alive ? target : NULL_ENTITY;
+    aim->targetGuid = guid ? guid->guid : std::string{};
+    aim->targetRetry = 0;
+    aim->hasTargetPoint = false;
+    return true;
+}
+
+bool AnimationScriptService::SetAimPoint(EntityID constrained, const math::Vec3& point)
+{
+    AimConstraintComponent* aim = Aim(constrained);
+    if (!aim)
+        return false;
+    aim->targetPoint = point;
+    aim->hasTargetPoint = true;
+    return true;
+}
+
+bool AnimationScriptService::SetAimWeight(EntityID constrained, float weight)
+{
+    AimConstraintComponent* aim = Aim(constrained);
+    if (!aim)
+        return false;
+    aim->weight = std::clamp(weight, 0.f, 1.f);
+    return true;
+}
+
+bool AnimationScriptService::GetAimWeight(EntityID constrained, float& out)
+{
+    const AimConstraintComponent* aim = Aim(constrained);
+    out = aim ? aim->weight : 0.f;
+    return aim != nullptr;
 }
 
 } // namespace engine::addons::animation

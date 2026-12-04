@@ -117,6 +117,12 @@ void RegisterSkinnedMeshSerializationHandlers(serialization::SceneSerializer& se
             w.WriteBool("applyRootMotion", true);
         w.EndObject();
     });
+    serializer.RegisterSerializer<AimConstraintComponent>([](serialization::JsonWriter& w, const AimConstraintComponent& c) {
+        w.BeginObject();
+        w.WriteString("type", "AimConstraintComponent");
+        WriteAimConstraintFields(w, c);
+        w.EndObject();
+    });
 }
 
 void RegisterSkinnedMeshDeserializationHandlers(serialization::SceneDeserializer& deserializer)
@@ -145,6 +151,9 @@ void RegisterSkinnedMeshDeserializationHandlers(serialization::SceneDeserializer
         }
         else
             w.SetComponent(id, std::move(player));
+    });
+    deserializer.RegisterHandler<AimConstraintComponent>([](const serialization::JsonValue& v, ecs::World& w, EntityID id) {
+        w.SetComponent<AimConstraintComponent>(id, ReadAimConstraintFields(v));
     });
 }
 
@@ -199,6 +208,7 @@ void UnregisterMeshRendererSerializationHandlers(serialization::SceneSerializer&
     serializer.UnregisterSerializer<MaterialComponent>();
     serializer.UnregisterSerializer<SkinComponent>();
     serializer.UnregisterSerializer<AnimationPlayerComponent>();
+    serializer.UnregisterSerializer<AimConstraintComponent>();
 }
 
 void UnregisterMeshRendererDeserializationHandlers(serialization::SceneDeserializer& deserializer)
@@ -207,6 +217,7 @@ void UnregisterMeshRendererDeserializationHandlers(serialization::SceneDeseriali
     deserializer.UnregisterHandler("MaterialComponent");
     deserializer.UnregisterHandler("SkinComponent");
     deserializer.UnregisterHandler("AnimationPlayerComponent");
+    deserializer.UnregisterHandler("AimConstraintComponent");
 }
 
 void RegisterMeshRendererAddon(ecs::ComponentMetaRegistry* components,

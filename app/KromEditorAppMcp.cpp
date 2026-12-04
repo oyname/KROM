@@ -1610,6 +1610,32 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             return false;
         }});
 
+    // -------------------------------------------------------------- entity_guid
+    server.AddTool({"entity_guid",
+        "The GUID of an entity, for fields that refer to an object: script fields of type Entity and "
+        "the target of an AimConstraintComponent (set it with entity_set). An entity without a GUID "
+        "gets one, as when the user drags it into such a field. Needs 'Allow Scene Changes'.",
+        R"j({"type":"object","properties":{)j"
+        R"j("id":{"type":"integer","description":"Stable id from scene_tree"},)j"
+        R"j("name":{"type":"string","description":"Entity name, used when id is missing"}}})j",
+        [this, sceneEditBlocked, resolveEntity, entitySummary](McpCall& call) {
+            if (const std::string blocked = sceneEditBlocked(); !blocked.empty())
+            {
+                call.Fail(blocked);
+                return true;
+            }
+            auto& ctx = *m_editorFrameCtx;
+            const EntityID entity = resolveEntity(call, "id", "name");
+            if (!entity.IsValid())
+            {
+                call.Fail("entity not found (use scene_tree for ids)");
+                return true;
+            }
+            const std::string guid = renderer::addons::editor::EnsureEditorEntityGuid(ctx, entity);
+            call.Finish(JsonResult("{\"entity\":" + entitySummary(entity) + ",\"guid\":" + JsonQuote(guid) + "}"));
+            return true;
+        }});
+
     // ------------------------------------------------------- entity_set_parent
     server.AddTool({"entity_set_parent",
         "Moves an entity below another one in the hierarchy, like a drag in the hierarchy panel (one "
@@ -1913,7 +1939,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         R"j({"type":"object","required":["component"],"properties":{)j"
         R"j("id":{"type":"integer","description":"Stable id from scene_tree"},)j"
         R"j("name":{"type":"string","description":"Entity name, used when id is missing"},)j"
-        R"j("component":{"type":"string","enum":["ColliderComponent","MeshComponent","AnimationPlayerComponent",)j"
+        R"j("component":{"type":"string","enum":["ColliderComponent","MeshComponent","AnimationPlayerComponent","AimConstraintComponent",)j"
         R"j("RigidBodyComponent","OBBComponent","CharacterControllerComponent","AudioSourceComponent",)j"
         R"j("AudioListenerComponent","ParticleEmitterComponent","ReflectionProbeComponent",)j"
         R"j("PostProcessVolumeComponent","MaterialComponent"]},)j"

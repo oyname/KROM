@@ -377,6 +377,31 @@ bool IScriptContext::IsRootMotionEnabled(EntityID entity)
     return animation && animation->GetApplyRootMotion(Resolve(entity));
 }
 
+bool IScriptContext::SetAimTarget(EntityID target, EntityID constrained)
+{
+    IAnimationService* animation = GetAnimation();
+    return animation && animation->SetAimTarget(Resolve(constrained), target);
+}
+
+bool IScriptContext::SetAimPoint(const math::Vec3& point, EntityID constrained)
+{
+    IAnimationService* animation = GetAnimation();
+    return animation && animation->SetAimPoint(Resolve(constrained), point);
+}
+
+bool IScriptContext::SetAimWeight(float weight, EntityID constrained)
+{
+    IAnimationService* animation = GetAnimation();
+    return animation && animation->SetAimWeight(Resolve(constrained), weight);
+}
+
+float IScriptContext::GetAimWeight(EntityID constrained)
+{
+    IAnimationService* animation = GetAnimation();
+    float weight = 0.f;
+    return animation && animation->GetAimWeight(Resolve(constrained), weight) ? weight : 0.f;
+}
+
 // ── Partikel ─────────────────────────────────────────────────────────────────
 
 bool IScriptContext::SetMaterialParameter(std::string_view name, float value, EntityID entity)
