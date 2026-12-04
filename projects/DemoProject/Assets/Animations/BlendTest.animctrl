@@ -1,0 +1,48 @@
+
+{
+  "kromanimctrl": 2,
+  "entry": "s0b1d",
+  "parameters": [
+    {
+      "id": "p0b1d",
+      "name": "speed",
+      "type": "float",
+      "default": 0
+    }
+  ],
+  "states": [
+    {
+      "id": "s0b1d",
+      "name": "Locomotion",
+      "kind": "blend1d",
+      "param": "p0b1d",
+      "speed": 1,
+      "pos": [
+        160,
+        120
+      ],
+      "samples": [
+        {
+          "clip": "Models/CesiumMan.glb#clip/b1e5d001",
+          "at": 1
+        },
+        {
+          "clip": "Models/CesiumMan.glb#clip/3e1e6a6f",
+          "at": 0
+        }
+      ]
+    }
+  ],
+  "transitions": [
+  ],
+  "editor": {
+    "entryPos": [
+      0,
+      20
+    ],
+    "anyPos": [
+      0,
+      200
+    ]
+  }
+}

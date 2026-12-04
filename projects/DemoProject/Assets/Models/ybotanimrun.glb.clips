@@ -1,0 +1,13 @@
+{
+  "kromclips": 1,
+  "fps": 30,
+  "clips": [
+    {
+      "id": "7a3c91e5",
+      "name": "Run",
+      "source": "Armature|mixamo.com|Layer0",
+      "loop": true,
+      "rootMotion": false
+    }
+  ]
+}

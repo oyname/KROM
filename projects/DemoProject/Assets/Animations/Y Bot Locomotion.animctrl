@@ -1,0 +1,128 @@
+
+{
+  "kromanimctrl": 3,
+  "entry": "s1oc0",
+  "parameters": [
+    {
+      "id": "p1oc0",
+      "name": "speed",
+      "type": "float",
+      "default": 0
+    },
+    {
+      "id": "pc43a",
+      "name": "shoot",
+      "type": "trigger"
+    }
+  ],
+  "states": [
+    {
+      "id": "s1oc0",
+      "name": "Locomotion",
+      "kind": "blend1d",
+      "param": "p1oc0",
+      "speed": 1,
+      "pos": [
+        200,
+        100
+      ],
+      "samples": [
+        {
+          "clip": "Models/ybotanimidle.glb#clip/654f2108",
+          "at": 0
+        },
+        {
+          "clip": "Models/ybotanimwalk.glb#clip/5e82d4b1",
+          "at": 1.5
+        },
+        {
+          "clip": "Models/ybotanimrun.glb#clip/7a3c91e5",
+          "at": 4
+        }
+      ]
+    }
+  ],
+  "transitions": [
+  ],
+  "editor": {
+    "entryPos": [
+      0,
+      20
+    ],
+    "anyPos": [
+      0,
+      200
+    ]
+  },
+  "layers": [
+    {
+      "id": "l7101",
+      "name": "Upper Body",
+      "weight": 1,
+      "mask": [
+        "mixamorig:Spine"
+      ],
+      "entry": "sec6f",
+      "states": [
+        {
+          "id": "sec6f",
+          "name": "Empty",
+          "kind": "clip",
+          "clip": "",
+          "speed": 1,
+          "pos": [
+            60,
+            80
+          ]
+        },
+        {
+          "id": "s0e1a",
+          "name": "Shoot",
+          "kind": "clip",
+          "clip": "Models/ybotanimshoot.glb#clip/c4108afd",
+          "speed": 1,
+          "pos": [
+            260,
+            220
+          ]
+        }
+      ],
+      "transitions": [
+        {
+          "id": "t1c6a",
+          "from": "any",
+          "to": "s0e1a",
+          "priority": 0,
+          "conditions": [
+            {
+              "param": "pc43a"
+            }
+          ],
+          "blend": 0.1,
+          "interruptible": true
+        },
+        {
+          "id": "t7443",
+          "from": "s0e1a",
+          "to": "sec6f",
+          "priority": 0,
+          "conditions": [
+          ],
+          "blend": 0.2,
+          "exitTime": 1,
+          "interruptible": true
+        }
+      ],
+      "editor": {
+        "entryPos": [
+          -80,
+          0
+        ],
+        "anyPos": [
+          60,
+          300
+        ]
+      }
+    }
+  ]
+}
