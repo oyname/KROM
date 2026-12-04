@@ -54,6 +54,7 @@ struct AnimationLayerRuntime
     std::vector<animation::BonePose>         previous;
     std::vector<animation::BonePose>         frozen;
     std::vector<animation::BonePose>         output;         // the layer's own pose, before masking
+    std::vector<std::vector<int32_t>>        clipSlots;      // like stateSlots, for the layer's machine
     // Additive layers work on changes instead of poses (current, previous, frozen
     // and output then hold the change against the reference). The reference of a
     // clip source (the states, then every blend sample) is its first frame,
@@ -79,8 +80,9 @@ struct AnimationControllerRuntime
     std::vector<EntityID>                    boneNodes;
     std::vector<EntityID>                    nodes;          // node mode: entity per slot
     std::vector<std::string>                 nodeNames;
-    // Node mode: slot per channel of each clip source, the states first (empty
-    // for a blend space), then every blend sample (states.size() + sample index).
+    // Slot per channel of each clip source, the states first (empty for a blend
+    // space), then every blend sample (states.size() + sample index). Node mode:
+    // the animated object. Skeleton mode: the bone of the channel's name.
     std::vector<std::vector<int32_t>>        stateSlots;
     std::vector<animation::BonePose>         rest;
     std::vector<animation::BonePose>         current;

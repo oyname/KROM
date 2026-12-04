@@ -2115,6 +2115,77 @@ static void TestAdditiveLayerInAnimationSystem(test::TestContext& ctx)
     fs::remove_all(root);
 }
 
+// A clip from another file of the same rig lists the bones in its own order: the
+// controller puts each channel on the bone of its name, in the base and in layers.
+static void TestControllerBindsClipsByBoneName(test::TestContext& ctx)
+{
+    namespace fs = std::filesystem;
+    namespace ac = engine::addons::animation;
+    const fs::path root = fs::temp_directory_path() / "krom_clip_bone_names";
+    fs::remove_all(root);
+    fs::create_directories(root);
+
+    assets::AssetRegistry assets;
+    // Each entry: the bone index in the clip's own file, the bone's name, its offset.
+    struct Entry { uint32_t index; const char* name; math::Vec3 offset; };
+    const auto addClip = [&](const char* path, std::initializer_list<Entry> entries, float duration, bool looping) {
+        auto clip = std::make_unique<AnimationClip>();
+        clip->duration = duration;
+        clip->looping = looping;
+        for (const Entry& entry : entries)
+        {
+            AnimationChannel channel;
+            channel.targetIndex = static_cast<int32_t>(entry.index);
+            channel.targetName = entry.name;
+            channel.property = AnimationTargetProperty::Translation;
+            SetKey(channel, 0.f, entry.offset, {});
+            SetKey(channel, duration, entry.offset, {});
+            clip->channels.push_back(channel);
+        }
+        (void)assets.GetOrAddAnimation(path, std::move(clip));
+    };
+    // The skeleton is Hips, Spine, Arm, Leg; both files list them differently. A
+    // bone the skeleton does not know ("Tail") keeps the clip's index: slot 2 = Arm.
+    addClip("Clips/walk.anim#Walk", {{0, "Leg", {4.f, 0.f, 0.f}}, {1, "Spine", {5.f, 0.f, 0.f}}, {2, "Tail", {8.f, 0.f, 0.f}},
+                                    {3, "Hips", {6.f, 0.f, 0.f}}}, 1.f, true);
+    addClip("Clips/shoot.anim#Shoot", {{2, "Spine", {0.f, 2.f, 0.f}}, {1, "Arm", {0.f, 3.f, 0.f}}}, 0.5f, false);
+    const SkeletonHandle skeletonHandle =
+        assets.GetOrAddSkeleton("Models/soldier.glb#skeleton/0", std::make_unique<SkeletonAsset>(MakeLayerSkeleton()));
+    std::ofstream(root / "Full.animctrl") << ac::SerializeAnimationController(MakeLayeredAsset(1.f));
+
+    ecs::ComponentMetaRegistry componentRegistry;
+    RegisterCoreComponents(componentRegistry);
+    RegisterAnimationComponents(componentRegistry);
+    ecs::World world(componentRegistry);
+    ac::AnimationSystem system(assets);
+    system.SetAssetSources(root, nullptr);
+    const EntityID soldier = world.CreateEntity();
+    world.Add<TransformComponent>(soldier);
+    SkinComponent skin;
+    skin.skeleton = skeletonHandle;
+    world.Add<SkinComponent>(soldier, skin);
+    AnimationPlayerComponent player;
+    player.controllerAssetPath = "Full.animctrl";
+    player.Play();
+    world.Add<AnimationPlayerComponent>(soldier, player);
+    const auto pose = [&](size_t bone) {
+        const auto& output = world.Get<AnimationPlayerComponent>(soldier)->controllerState.output;
+        return bone < output.size() ? output[bone].position : math::Vec3{-99.f, -99.f, -99.f};
+    };
+
+    // Base: every channel on the bone it names.
+    system.Update(world, 0.1f);
+    CHECK(ctx, NearVec3(pose(0), {6.f, 0.f, 0.f}, 1e-5f) && NearVec3(pose(1), {5.f, 0.f, 0.f}, 1e-5f));
+    CHECK(ctx, NearVec3(pose(2), {8.f, 0.f, 0.f}, 1e-5f) && NearVec3(pose(3), {4.f, 0.f, 0.f}, 1e-5f));
+
+    // Layer (Spine and Arm): the same for its clip.
+    CHECK(ctx, world.Get<AnimationPlayerComponent>(soldier)->SetParameter(1, 1.f));
+    system.Update(world, 0.1f);
+    CHECK(ctx, NearVec3(pose(1), {0.f, 2.f, 0.f}, 1e-5f) && NearVec3(pose(2), {0.f, 3.f, 0.f}, 1e-5f));
+    CHECK(ctx, NearVec3(pose(0), {6.f, 0.f, 0.f}, 1e-5f) && NearVec3(pose(3), {4.f, 0.f, 0.f}, 1e-5f));
+    fs::remove_all(root);
+}
+
 // Sockets: the bone objects of a model follow the controller's pose, so an object
 // hung below one is carried by the bone, exactly where the skinned mesh draws it.
 static void TestControllerPosesBoneObjects(test::TestContext& ctx)
@@ -2962,6 +3033,7 @@ int RunAnimationTests()
     suite.Add("Layer masks bones in AnimationSystem", TestLayerMasksBonesInAnimationSystem);
     suite.Add("Additive layer file round trip", TestAdditiveLayerFileRoundTrip);
     suite.Add("Additive layer in AnimationSystem", TestAdditiveLayerInAnimationSystem);
+    suite.Add("Controller binds clips by bone name", TestControllerBindsClipsByBoneName);
     suite.Add("Controller poses bone objects (sockets)", TestControllerPosesBoneObjects);
     suite.Add("Aim constraint reaches its target", TestAimReachesTarget);
     suite.Add("Aim constraint shares and limits", TestAimSharesAndLimits);
