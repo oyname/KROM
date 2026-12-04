@@ -56,6 +56,15 @@ public:
     virtual bool SetAimPoint(EntityID constrained, const math::Vec3& point) { (void)constrained; (void)point; return false; }
     virtual bool SetAimWeight(EntityID constrained, float weight) { (void)constrained; (void)weight; return false; }
     virtual bool GetAimWeight(EntityID constrained, float& out) { (void)constrained; out = 0.f; return false; }
+
+    // Two-bone IK (TwoBoneIkComponent). `constrained` is the object with the IK,
+    // or an object above it (its first IK below is used). False without one.
+    // The target object; NULL_ENTITY clears it. Ends a point set by SetIkPoint.
+    virtual bool SetIkTarget(EntityID constrained, EntityID target) { (void)constrained; (void)target; return false; }
+    // A world point instead of an object, until SetIkTarget is called.
+    virtual bool SetIkPoint(EntityID constrained, const math::Vec3& point) { (void)constrained; (void)point; return false; }
+    virtual bool SetIkWeight(EntityID constrained, float weight) { (void)constrained; (void)weight; return false; }
+    virtual bool GetIkWeight(EntityID constrained, float& out) { (void)constrained; out = 0.f; return false; }
 };
 
 } // namespace engine::script

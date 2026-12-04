@@ -2417,6 +2417,331 @@ static void TestAimSceneRoundTrip(test::TestContext& ctx)
     CHECK(ctx, clamped.bones.size() == 1u && clamped.bones[0].name == "Neck" && Near(clamped.bones[0].weight, 1.f));
 }
 
+// =============================================================================
+// Two-bone IK
+// =============================================================================
+namespace {
+
+// The aim figure for the IK tests: in the world Hips (10,1,0), Spine (10,2,0)
+// and Arm (10,3,0), a straight chain of two bones of length 1.
+struct IkFixture : AimFixture
+{
+    using AimFixture::AimFixture;
+
+    // An object of the scene with a GUID (target, pole).
+    EntityID Object(const char* name, const char* guid, const math::Vec3& position)
+    {
+        const EntityID e = Add(name, NULL_ENTITY, position);
+        world->Add<GuidComponent>(e, GuidComponent{guid});
+        return e;
+    }
+    TwoBoneIkComponent& Ik(EntityID entity) { return world->Add<TwoBoneIkComponent>(entity, TwoBoneIkComponent{}); }
+    [[nodiscard]] TwoBoneIkComponent* Live(EntityID entity) const { return world->Get<TwoBoneIkComponent>(entity); }
+    [[nodiscard]] float Distance(EntityID a, EntityID b) const { return (Position(a) - Position(b)).Length(); }
+};
+
+} // namespace
+
+static void TestIkReachesTarget(test::TestContext& ctx)
+{
+    IkFixture f("krom_ik_reach");
+    const math::Vec3 place{11.f, 2.f, 0.5f};
+    const EntityID target = f.Object("Grip", "grip-guid", place);
+    const EntityID pole = f.Object("Pole", "pole-guid", {10.f, 2.f, 5.f});
+    auto& added = f.Ik(f.arm);
+    added.targetGuid = "grip-guid";
+    added.poleGuid = "pole-guid";
+    f.Step(0.1f);
+
+    const auto* ik = f.Live(f.arm);
+    CHECK(ctx, ik->solved && ik->reached && ik->distanceLeft < 1e-3f);
+    CHECK(ctx, ik->targetEntity == target && ik->poleEntity == pole);
+    CHECK(ctx, NearVec3(f.Position(f.arm), place, 1e-3f) && NearVec3(ik->targetWorld, place, 1e-4f));
+    CHECK(ctx, NearVec3(ik->tipWorld, f.Position(f.arm), 1e-3f) && NearVec3(ik->midWorld, f.Position(f.spine), 1e-3f));
+    // The root joint stays where it is and the bones keep their length.
+    CHECK(ctx, NearVec3(f.Position(f.hips), {10.f, 1.f, 0.f}, 1e-4f) && NearVec3(ik->rootWorld, {10.f, 1.f, 0.f}, 1e-4f));
+    CHECK(ctx, Near(f.Distance(f.hips, f.spine), 1.f, 1e-3f) && Near(f.Distance(f.spine, f.arm), 1.f, 1e-3f));
+    // The mid joint bends towards the pole.
+    CHECK(ctx, f.Position(f.spine).z > 0.5f);
+    // The skinned mesh shows the same pose as the bone objects (inverse bind = identity).
+    const math::Mat4& palette = f.world->Get<SkinComponent>(f.soldier)->bonePalette[2];
+    CHECK(ctx, NearVec3(palette.TransformPoint({0.f, 0.f, 0.f}) + math::Vec3{10.f, 0.f, 0.f}, f.Position(f.arm), 1e-3f));
+    // The controller's own pose stays the animated one; bones beside the chain too.
+    const auto& rt = f.world->Get<AnimationPlayerComponent>(f.soldier)->controllerState;
+    CHECK(ctx, rt.correctionShown && AimFixture::AngleDeg(rt.output[0].rotation) < 1e-3f);
+    CHECK(ctx, f.LocalAngle(f.leg) < 1e-3f && f.LocalAngle(f.arm) < 1e-3f);
+
+    // The pole on the other side: the joint bends the other way, the hand stays on the target.
+    f.world->Get<TransformComponent>(pole)->localPosition = {10.f, 2.f, -5.f};
+    f.Step(0.1f);
+    CHECK(ctx, f.Position(f.spine).z < -0.2f && NearVec3(f.Position(f.arm), place, 1e-3f));
+    // The target moves with its own transform.
+    f.world->Get<TransformComponent>(target)->localPosition = {10.5f, 2.5f, -0.5f};
+    f.Step(0.1f);
+    CHECK(ctx, NearVec3(f.Position(f.arm), {10.5f, 2.5f, -0.5f}, 1e-3f) && f.Live(f.arm)->reached);
+    // Deleted target: the animated pose again.
+    f.world->DestroyEntity(target);
+    f.Step(0.1f);
+    CHECK(ctx, f.LocalAngle(f.hips) < 1e-4f && f.LocalAngle(f.spine) < 1e-4f && !f.Live(f.arm)->solved);
+    CHECK(ctx, !rt.correctionShown);
+}
+
+static void TestIkOutOfReachAndWeight(test::TestContext& ctx)
+{
+    IkFixture f("krom_ik_far");
+    auto& added = f.Ik(f.arm);
+    added.hasTargetPoint = true;
+    added.targetPoint = {20.f, 1.f, 0.f};   // 10 away, the chain is 2 long
+    const auto ik = [&] { return f.Live(f.arm); };
+    const auto& rt = f.world->Get<AnimationPlayerComponent>(f.soldier)->controllerState;
+
+    // Out of reach: stretched towards the target, the rest is reported.
+    f.Step(0.1f);
+    CHECK(ctx, ik()->solved && !ik()->reached && Near(ik()->distanceLeft, 8.f, 1e-3f));
+    CHECK(ctx, NearVec3(f.Position(f.spine), {11.f, 1.f, 0.f}, 1e-3f) && NearVec3(f.Position(f.arm), {12.f, 1.f, 0.f}, 1e-3f));
+
+    // In reach at full weight.
+    ik()->targetPoint = {11.f, 2.f, 0.5f};
+    f.Step(0.1f);
+    CHECK(ctx, ik()->reached && ik()->distanceLeft < 1e-3f);
+    const float fullRoot = f.LocalAngle(f.hips);
+    const float fullMid = f.LocalAngle(f.spine);
+    CHECK(ctx, fullRoot > 5.f && fullMid > 5.f);
+    // Half weight: the joints turn half the way, the hand is not there yet.
+    ik()->weight = 0.5f;
+    f.Step(0.1f);
+    CHECK(ctx, Near(f.LocalAngle(f.hips), fullRoot * 0.5f, 0.05f) && Near(f.LocalAngle(f.spine), fullMid * 0.5f, 0.05f));
+    CHECK(ctx, ik()->solved && !ik()->reached && ik()->distanceLeft > 0.05f);
+    // Weight 0: the animated pose, untouched.
+    ik()->weight = 0.f;
+    f.Step(0.1f);
+    CHECK(ctx, f.LocalAngle(f.hips) < 1e-4f && !ik()->solved && !rt.correctionShown);
+    // The controller parameter multiplies the weight.
+    ik()->weight = 1.f;
+    ik()->weightParameter = "aim";
+    auto* player = f.world->Get<AnimationPlayerComponent>(f.soldier);
+    CHECK(ctx, player->SetParameter(0, 0.f));
+    f.Step(0.1f);
+    CHECK(ctx, f.LocalAngle(f.hips) < 1e-4f && !ik()->solved);
+    player->SetParameter(0, 0.5f);
+    f.Step(0.1f);
+    CHECK(ctx, Near(f.LocalAngle(f.hips), fullRoot * 0.5f, 0.05f));
+    player->SetParameter(0, 1.f);
+    f.Step(0.1f);
+    CHECK(ctx, ik()->reached);
+    // No target: nothing to do.
+    ik()->hasTargetPoint = false;
+    f.Step(0.1f);
+    CHECK(ctx, f.LocalAngle(f.hips) < 1e-4f && !ik()->solved && !rt.correctionShown);
+}
+
+static void TestIkBendOfAnimationAndAttachedObject(test::TestContext& ctx)
+{
+    // The IK sits on an object below the bone (a grip point beside the hand). That
+    // makes the animated chain Hips - Spine - Grip a bent one, and without a pole
+    // the bend of the animation stays.
+    IkFixture f("krom_ik_grip");
+    const EntityID grip = f.Add("Grip", f.arm, {1.f, 0.f, 0.f});
+    auto& added = f.Ik(grip);
+    added.hasTargetPoint = true;
+    added.targetPoint = {10.8f, 2.6f, 0.f};   // on the animated line Hips -> Grip, nearer
+    const auto side = [&](const math::Vec3& target) {
+        return math::Vec3::Cross(f.Position(f.spine) - f.Position(f.hips), target - f.Position(f.hips));
+    };
+    f.Step(0.1f);
+    CHECK(ctx, f.Live(grip)->reached && NearVec3(f.Position(grip), {10.8f, 2.6f, 0.f}, 1e-3f));
+    CHECK(ctx, Near(f.Distance(f.hips, f.spine), 1.f, 1e-3f) && Near(f.Distance(f.spine, grip), std::sqrt(2.f), 1e-3f));
+    // Animated: the spine lies on the -x side of the line (cross product points to -z).
+    CHECK(ctx, side({10.8f, 2.6f, 0.f}).z < -0.1f);
+    // The grip keeps its place on the bone, the bone keeps its animated local rotation.
+    CHECK(ctx, NearVec3(f.world->Get<TransformComponent>(grip)->localPosition, {1.f, 0.f, 0.f}) && f.LocalAngle(f.arm) < 1e-3f);
+
+    // A target off that line: the bend turns with the direction to the target.
+    f.Live(grip)->targetPoint = {10.2f, 2.f, 1.f};
+    f.Step(0.1f);
+    CHECK(ctx, f.Live(grip)->reached && NearVec3(f.Position(grip), {10.2f, 2.f, 1.f}, 1e-3f));
+
+    // The rotation of a target object: the grip takes it and still sits on the target.
+    const math::Quat turned = math::Quat::FromAxisAngleDeg({0.f, 1.f, 0.f}, 90.f);
+    const EntityID target = f.Object("Handle", "handle-guid", {10.5f, 2.5f, 0.f});
+    f.world->Get<TransformComponent>(target)->localRotation = turned;
+    auto* ik = f.Live(grip);
+    ik->hasTargetPoint = false;
+    ik->targetGuid = "handle-guid";
+    ik->matchRotation = true;
+    f.Step(0.1f);
+    CHECK(ctx, f.Live(grip)->reached && NearVec3(f.Position(grip), {10.5f, 2.5f, 0.f}, 1e-3f));
+    CHECK(ctx, NearVec3(f.Axis(grip, {1.f, 0.f, 0.f}), turned.Rotate({1.f, 0.f, 0.f}), 1e-3f));
+    CHECK(ctx, NearVec3(f.Axis(grip, {0.f, 1.f, 0.f}), {0.f, 1.f, 0.f}, 1e-3f));
+    CHECK(ctx, Near(f.Distance(f.hips, f.spine), 1.f, 1e-3f) && Near(f.Distance(f.spine, f.arm), 1.f, 1e-3f));
+}
+
+static void TestIkScaledRigs(test::TestContext& ctx)
+{
+    // A rig scaled to 0.01 and turned, as imported figures are.
+    {
+        IkFixture f("krom_ik_scaled", {0.01f, 0.01f, 0.01f}, math::Quat::FromAxisAngleDeg({0.f, 1.f, 0.f}, 90.f));
+        auto& added = f.Ik(f.arm);
+        added.hasTargetPoint = true;
+        added.targetPoint = {10.008f, 0.018f, 0.005f};
+        f.Step(0.1f);
+        CHECK(ctx, f.Live(f.arm)->reached && f.Live(f.arm)->distanceLeft < 3e-5f);
+        CHECK(ctx, NearVec3(f.Position(f.arm), {10.008f, 0.018f, 0.005f}, 3e-5f));
+        CHECK(ctx, Near(f.Distance(f.hips, f.spine), 0.01f, 3e-5f) && Near(f.Distance(f.spine, f.arm), 0.01f, 3e-5f));
+    }
+    // A rig with a different scale per axis: the solve reaches the target in the
+    // rig's space. (Bone objects are not compared here: the transform system keeps
+    // position, rotation and scale apart and has no shear, so under such a rig
+    // turned bone objects stand a little beside the matrix result.)
+    {
+        IkFixture f("krom_ik_stretched", {2.f, 1.f, 0.5f}, math::Quat::FromAxisAngleDeg({0.f, 1.f, 0.f}, 30.f));
+        auto& added = f.Ik(f.arm);
+        added.hasTargetPoint = true;
+        added.targetPoint = {10.6f, 2.2f, 0.3f};
+        f.Step(0.1f);
+        CHECK(ctx, f.Live(f.arm)->reached && NearVec3(f.Live(f.arm)->tipWorld, {10.6f, 2.2f, 0.3f}, 1e-3f));    }
+    // Scale in the pose itself and a bone between the joints (a twist bone): the
+    // lengths are measured in the posed skeleton, the bone in between stays rigid.
+    {
+        namespace ac = engine::addons::animation;
+        SkeletonAsset skeleton;
+        skeleton.bones.push_back({"Upper", -1, math::Mat4::Identity()});
+        skeleton.bones.push_back({"Twist", 0, math::Mat4::Identity()});
+        skeleton.bones.push_back({"Lower", 1, math::Mat4::Identity()});
+        skeleton.bones.push_back({"Hand", 2, math::Mat4::Identity()});
+        std::vector<BonePose> pose(4);
+        pose[0].scale = {2.f, 2.f, 2.f};
+        pose[1].position = {0.f, 1.f, 0.f};
+        pose[2].position = {0.f, 1.f, 0.f};   // at (0,4,0): the upper part is 4 long
+        pose[3].position = {1.f, 0.f, 0.f};   // at (2,4,0): the lower part is 2 long
+        ac::TwoBoneIkSettings settings;
+        settings.tipBone = 3;
+        CHECK(ctx, ac::ResolveTwoBoneIkChain(skeleton, 3, "", "Upper", settings.midBone, settings.rootBone));
+        CHECK(ctx, settings.midBone == 2 && settings.rootBone == 0);
+        settings.target = {3.f, 2.f, 1.f};
+        ac::TwoBoneIkScratch scratch;
+        const ac::TwoBoneIkResult result = ac::SolveTwoBoneIk(skeleton, pose, settings, scratch);
+        CHECK(ctx, result.solved && result.inReach && NearVec3(result.tip, {3.f, 2.f, 1.f}, 1e-4f));
+        CHECK(ctx, Near((result.mid - result.root).Length(), 4.f, 1e-4f) && Near((result.tip - result.mid).Length(), 2.f, 1e-4f));
+        CHECK(ctx, AimFixture::AngleDeg(pose[1].rotation) < 1e-4f && AimFixture::AngleDeg(pose[3].rotation) < 1e-4f);
+        // Nearer than the two parts allow: as near as the chain folds.
+        settings.target = {0.f, 0.5f, 0.f};
+        const ac::TwoBoneIkResult folded = ac::SolveTwoBoneIk(skeleton, pose, settings, scratch);
+        CHECK(ctx, folded.solved && !folded.inReach && Near(folded.tip.Length(), 2.f, 1e-3f));
+    }
+}
+
+static void TestIkChainOrderAndScripts(test::TestContext& ctx)
+{
+    namespace ac = engine::addons::animation;
+    // The joints of a chain: automatic or by name, always above the tip.
+    {
+        const SkeletonAsset skeleton = MakeLayerSkeleton();
+        int32_t mid = -1, root = -1;
+        CHECK(ctx, ac::ResolveTwoBoneIkChain(skeleton, 2, "", "", mid, root) && mid == 1 && root == 0);
+        CHECK(ctx, ac::ResolveTwoBoneIkChain(skeleton, 2, "Spine", "Hips", mid, root) && mid == 1 && root == 0);
+        CHECK(ctx, !ac::ResolveTwoBoneIkChain(skeleton, 2, "Hips", "", mid, root));   // no bone left for the root
+        CHECK(ctx, !ac::ResolveTwoBoneIkChain(skeleton, 2, "Leg", "", mid, root));    // not above the arm
+        CHECK(ctx, !ac::ResolveTwoBoneIkChain(skeleton, 3, "", "", mid, root));       // the leg has one bone above it
+    }
+    // A chain that is too short does nothing.
+    {
+        IkFixture f("krom_ik_short");
+        auto& added = f.Ik(f.leg);
+        added.hasTargetPoint = true;
+        added.targetPoint = {12.f, 1.f, 0.f};
+        f.Step(0.1f);
+        CHECK(ctx, !f.Live(f.leg)->solved && f.LocalAngle(f.hips) < 1e-4f);
+    }
+    // Aim constraints first, then IK: the hand reaches the target although the
+    // spine was turned by an aim constraint on the same object.
+    {
+        IkFixture f("krom_ik_after_aim");
+        auto& aim = f.Aim(f.arm, {{"Spine", 1.f}});
+        aim.hasTargetPoint = true;
+        aim.targetPoint = {110.f, 3.f, 0.f};
+        auto& added = f.Ik(f.arm);
+        added.hasTargetPoint = true;
+        added.targetPoint = {11.f, 2.f, 0.5f};
+        f.Step(0.1f);
+        CHECK(ctx, f.world->Get<AimConstraintComponent>(f.arm)->solved);
+        CHECK(ctx, f.Live(f.arm)->reached && NearVec3(f.Position(f.arm), {11.f, 2.f, 0.5f}, 1e-3f));
+    }
+    // Scripts: target object, point and weight, addressed by the object or one above it.
+    {
+        IkFixture f("krom_ik_script");
+        const EntityID target = f.Object("Grip", "grip-guid", {11.f, 2.f, 0.5f});
+        f.Ik(f.arm);
+        ac::AnimationScriptService service(*f.system, *f.world);
+        CHECK(ctx, service.SetIkPoint(f.soldier, {10.5f, 2.5f, 0.f}));
+        f.Step(0.1f);
+        CHECK(ctx, f.Live(f.arm)->reached && NearVec3(f.Position(f.arm), {10.5f, 2.5f, 0.f}, 1e-3f));
+        CHECK(ctx, service.SetIkTarget(f.arm, target));
+        CHECK(ctx, !f.Live(f.arm)->hasTargetPoint && f.Live(f.arm)->targetGuid == "grip-guid");
+        f.Step(0.1f);
+        CHECK(ctx, f.Live(f.arm)->reached && NearVec3(f.Position(f.arm), {11.f, 2.f, 0.5f}, 1e-3f));
+        float weight = -1.f;
+        CHECK(ctx, service.SetIkWeight(f.arm, 0.25f) && service.GetIkWeight(f.soldier, weight) && Near(weight, 0.25f));
+        CHECK(ctx, service.SetIkTarget(f.arm, NULL_ENTITY) && f.Live(f.arm)->targetGuid.empty());
+        f.Step(0.1f);
+        CHECK(ctx, !f.Live(f.arm)->solved && f.LocalAngle(f.hips) < 1e-4f);
+        CHECK(ctx, !service.SetIkPoint(f.leg, {0.f, 0.f, 0.f}) && !service.GetIkWeight(f.leg, weight));
+    }
+}
+
+static void TestIkSceneRoundTrip(test::TestContext& ctx)
+{
+    ecs::ComponentMetaRegistry components;
+    RegisterCoreComponents(components);
+    RegisterAnimationComponents(components);
+    ecs::World world(components);
+    const EntityID hand = world.CreateEntity();
+    world.Add<NameComponent>(hand, NameComponent{"Hand"});
+    world.Add<TransformComponent>(hand);
+    TwoBoneIkComponent ik;
+    ik.targetGuid = "entity-812-3";
+    ik.poleGuid = "entity-812-4";
+    ik.midBone = "ForeArm";
+    ik.rootBone = "Arm";
+    ik.matchRotation = true;
+    ik.weight = 0.8f;
+    ik.weightParameter = "grab";
+    ik.hasTargetPoint = true;            // runtime state: never saved
+    ik.targetPoint = {1.f, 2.f, 3.f};
+    ik.distanceLeft = 4.f;
+    world.Add<TwoBoneIkComponent>(hand, ik);
+
+    serialization::SceneSerializer serializer(world);
+    serializer.RegisterDefaultHandlers();
+    engine::addons::mesh_renderer::RegisterMeshRendererSerializationHandlers(serializer);
+    const std::string json = serializer.SerializeToJson("ik");
+    CHECK(ctx, json.find("TwoBoneIkComponent") != std::string::npos);
+    CHECK(ctx, json.find("targetPoint") == std::string::npos && json.find("distanceLeft") == std::string::npos);
+
+    ecs::World loaded(components);
+    serialization::SceneDeserializer deserializer(loaded);
+    deserializer.RegisterDefaultHandlers();
+    engine::addons::mesh_renderer::RegisterMeshRendererDeserializationHandlers(deserializer);
+    const auto result = deserializer.DeserializeFromJson(json);
+    CHECK(ctx, result.error.empty() && result.entitiesRead == 1u);
+    const TwoBoneIkComponent* read = nullptr;
+    loaded.View<TwoBoneIkComponent>([&](EntityID, const TwoBoneIkComponent& c) { read = &c; });
+    CHECK(ctx, read != nullptr);
+    if (read)
+    {
+        CHECK(ctx, read->targetGuid == "entity-812-3" && read->poleGuid == "entity-812-4");
+        CHECK(ctx, read->midBone == "ForeArm" && read->rootBone == "Arm" && read->matchRotation);
+        CHECK(ctx, Near(read->weight, 0.8f) && read->weightParameter == "grab");
+        CHECK(ctx, !read->hasTargetPoint && !read->targetEntity.IsValid() && !read->poleEntity.IsValid() && !read->solved);
+    }
+
+    // Values out of range are clamped on load; missing fields keep the defaults.
+    std::string error;
+    const auto clamped = ReadTwoBoneIkFields(serialization::JsonParser::Parse(R"({"weight":3,"matchRotation":"yes"})", error));
+    CHECK(ctx, error.empty() && Near(clamped.weight, 1.f) && !clamped.matchRotation);
+    CHECK(ctx, clamped.targetGuid.empty() && clamped.poleGuid.empty() && clamped.midBone.empty() && clamped.rootBone.empty());
+}
+
 int RunAnimationTests()
 {
     test::TestSuite suite("Animation");
@@ -2453,6 +2778,12 @@ int RunAnimationTests()
     suite.Add("Aim constraint weight and turn speed", TestAimWeightAndTurnSpeed);
     suite.Add("Aim constraint: scaled rig, attached objects", TestAimScaledRigAndAttachedObjects);
     suite.Add("Aim constraint scene round trip", TestAimSceneRoundTrip);
+    suite.Add("Two-bone IK reaches its target", TestIkReachesTarget);
+    suite.Add("Two-bone IK out of reach, weight", TestIkOutOfReachAndWeight);
+    suite.Add("Two-bone IK: bend of the animation, attached object", TestIkBendOfAnimationAndAttachedObject);
+    suite.Add("Two-bone IK on scaled rigs", TestIkScaledRigs);
+    suite.Add("Two-bone IK: chain, order, scripts", TestIkChainOrderAndScripts);
+    suite.Add("Two-bone IK scene round trip", TestIkSceneRoundTrip);
 
     suite.Add("Linear interpolation",           TestLinearInterpolation);
     suite.Add("Looping and clamping",           TestLoopingAndClamping);

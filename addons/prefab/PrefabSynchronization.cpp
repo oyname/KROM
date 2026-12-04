@@ -309,6 +309,11 @@ void RemapScriptReferences(PrefabEntityRecord& record, const std::unordered_map<
                 if (const auto it = remap.find(value.stringValue); it != remap.end()) value.stringValue = it->second;
     if (record.aimConstraint)
         if (const auto it = remap.find(record.aimConstraint->targetGuid); it != remap.end()) record.aimConstraint->targetGuid = it->second;
+    if (record.twoBoneIk)
+    {
+        if (const auto it = remap.find(record.twoBoneIk->targetGuid); it != remap.end()) record.twoBoneIk->targetGuid = it->second;
+        if (const auto it = remap.find(record.twoBoneIk->poleGuid); it != remap.end()) record.twoBoneIk->poleGuid = it->second;
+    }
 }
 
 void ApplyScripts(ecs::World& world, EntityID entity, const PrefabEntityRecord& record,
@@ -438,6 +443,7 @@ void ApplyChanges(ecs::World& world, EntityID entity, const JsonValue& before,
     copy.template operator()<ParticleEmitterComponent>({"particleEmitter"});
     copy.template operator()<PostProcessVolumeComponent>({"postProcessVolume"});
     copy.template operator()<AimConstraintComponent>({"aimConstraint"});
+    copy.template operator()<TwoBoneIkComponent>({"twoBoneIk"});
     copy.template operator()<CameraComponent>({"camera"});
     copy.template operator()<LightComponent>({"light"});
     copy.template operator()<SkinComponent>({"skeletonAssetPath"});
@@ -726,6 +732,20 @@ bool SynchronizePrefabInstance(ecs::World& world, EntityID root, const PrefabAss
                 aim->targetGuid = it->second;
                 aim->targetEntity = NULL_ENTITY;
             }
+    for (const auto entity : resolved)
+        if (auto* ik = world.Get<TwoBoneIkComponent>(entity))
+        {
+            if (const auto it = references.find(ik->targetGuid); it != references.end())
+            {
+                ik->targetGuid = it->second;
+                ik->targetEntity = NULL_ENTITY;
+            }
+            if (const auto it = references.find(ik->poleGuid); it != references.end())
+            {
+                ik->poleGuid = it->second;
+                ik->poleEntity = NULL_ENTITY;
+            }
+        }
     if (scripts) script::ResolveScriptEntityReferences(world, *scripts);
     return true;
 }

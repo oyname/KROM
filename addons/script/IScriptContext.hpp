@@ -421,6 +421,18 @@ public:
     bool SetAimWeight(float weight, EntityID constrained = NULL_ENTITY);
     [[nodiscard]] float GetAimWeight(EntityID constrained = NULL_ENTITY);
 
+    // ── Two-Bone IK ──────────────────────────────────────────────────────────
+    // `constrained` is the object with the Two-Bone IK (hand, foot), or an object
+    // above it (then its first IK below is used); default: this object. False
+    // without one. A figure with several IK chains names the object of each.
+    // The object to reach; NULL_ENTITY clears the target.
+    bool SetIkTarget(EntityID target, EntityID constrained = NULL_ENTITY);
+    // A world point to reach (a ray hit on the ground), until SetIkTarget is called.
+    bool SetIkPoint(const math::Vec3& point, EntityID constrained = NULL_ENTITY);
+    // Weight 0..1 against the animated pose.
+    bool SetIkWeight(float weight, EntityID constrained = NULL_ENTITY);
+    [[nodiscard]] float GetIkWeight(EntityID constrained = NULL_ENTITY);
+
     // ── Transform (lokaler Raum) ─────────────────────────────────────────────
     [[nodiscard]] math::Vec3 GetPosition(EntityID entity = NULL_ENTITY);
     void SetPosition(const math::Vec3& position, EntityID entity = NULL_ENTITY);

@@ -930,7 +930,7 @@ void AnimationSystem::Update(ecs::World& world, float dt)
 }
 
 // =============================================================================
-// Pose corrections (aim constraints)
+// Pose corrections (aim constraints, two-bone IK)
 // =============================================================================
 
 EntityID FindAimAnimator(const ecs::World& world, EntityID entity)
@@ -990,6 +990,29 @@ void ShowControllerPose(ecs::World& world, EntityID animator, AnimationControlle
     PoseBoneObjects(world, rt.boneNodes, pose);
 }
 
+// The object a saved GUID refers to, kept in `cache` (which a script may also
+// have set directly); NULL_ENTITY without one.
+EntityID ResolveGuidObject(ecs::World& world, const std::string& guid, EntityID& cache, uint32_t& retry)
+{
+    if (cache.IsValid() && world.IsAlive(cache))
+        return cache;
+    cache = NULL_ENTITY;
+    if (guid.empty())
+        return NULL_ENTITY;
+    if (retry > 0)
+    {
+        --retry;
+        return NULL_ENTITY;
+    }
+    world.View<GuidComponent>([&](EntityID id, const GuidComponent& component) {
+        if (!cache.IsValid() && component.guid == guid)
+            cache = id;
+    });
+    if (!cache.IsValid())
+        retry = 30;   // an object that does not exist (yet): look again now and then
+    return cache;
+}
+
 // The world point an aim constraint points at; false without a target.
 bool AimTargetWorld(ecs::World& world, AimConstraintComponent& aim, math::Vec3& out)
 {
@@ -998,26 +1021,8 @@ bool AimTargetWorld(ecs::World& world, AimConstraintComponent& aim, math::Vec3& 
         out = aim.targetPoint;
         return true;
     }
-    if (!aim.targetEntity.IsValid() || !world.IsAlive(aim.targetEntity))
-    {
-        aim.targetEntity = NULL_ENTITY;
-        if (aim.targetGuid.empty())
-            return false;
-        if (aim.targetRetry > 0)
-        {
-            --aim.targetRetry;
-            return false;
-        }
-        world.View<GuidComponent>([&](EntityID id, const GuidComponent& guid) {
-            if (!aim.targetEntity.IsValid() && guid.guid == aim.targetGuid)
-                aim.targetEntity = id;
-        });
-        if (!aim.targetEntity.IsValid())
-        {
-            aim.targetRetry = 30;   // a target that does not exist (yet): look again now and then
-            return false;
-        }
-    }
+    if (!ResolveGuidObject(world, aim.targetGuid, aim.targetEntity, aim.targetRetry).IsValid())
+        return false;
     out = WorldFromLocalTransforms(world, aim.targetEntity).TransformPoint(math::Vec3::Zero());
     return true;
 }
@@ -1028,20 +1033,19 @@ void AnimationSystem::ApplyPoseCorrections(ecs::World& world, float dt)
 {
     // The corrections of this frame and the figure each belongs to.
     m_corrections.clear();
-    world.View<AimConstraintComponent>([&](EntityID entity, AimConstraintComponent& aim) {
-        aim.solved = false;
-        const auto idle = [&] { aim.hasSmoothed = false; };
+    // The figure a correction on `entity` belongs to and the bone the object hangs
+    // on: its own, or the first bone object above it. False without a playing figure.
+    const auto locate = [&](EntityID entity, EntityID& animator, int32_t& tipBone) {
         if (!IsEntityActiveInHierarchy(world, entity))
-            return idle();
-        const EntityID animator = FindAimAnimator(world, entity);
+            return false;
+        animator = FindAimAnimator(world, entity);
         const auto* player = animator.IsValid() ? world.Get<AnimationPlayerComponent>(animator) : nullptr;
         if (!player || !IsEntityActiveInHierarchy(world, animator))
-            return idle();
+            return false;
         const AnimationControllerRuntime& rt = player->controllerState;
         if (!rt.bound || !rt.skinEntity.IsValid() || rt.output.empty())
-            return idle();
-        // The bone the object hangs on: its own, or the first bone object above it.
-        int32_t tipBone = -1;
+            return false;
+        tipBone = -1;
         EntityID current = entity;
         for (uint32_t depth = 0u; current.IsValid() && depth < 1024u; ++depth)
         {
@@ -1056,9 +1060,33 @@ void AnimationSystem::ApplyPoseCorrections(ecs::World& world, float dt)
             const auto* parent = world.Get<ParentComponent>(current);
             current = parent ? parent->parent : NULL_ENTITY;
         }
-        if (tipBone < 0)
-            return idle();
+        return tipBone >= 0;
+    };
+    world.View<AimConstraintComponent>([&](EntityID entity, AimConstraintComponent& aim) {
+        aim.solved = false;
+        EntityID animator = NULL_ENTITY;
+        int32_t tipBone = -1;
+        if (!locate(entity, animator, tipBone))
+        {
+            aim.hasSmoothed = false;
+            return;
+        }
         m_corrections.push_back({animator, entity, tipBone});
+    });
+    world.View<TwoBoneIkComponent>([&](EntityID entity, TwoBoneIkComponent& ik) {
+        ik.solved = false;
+        ik.reached = false;
+        PoseCorrection correction;
+        correction.entity = entity;
+        correction.ik = true;
+        if (!locate(entity, correction.animator, correction.tipBone))
+            return;
+        const auto* skin = world.Get<SkinComponent>(world.Get<AnimationPlayerComponent>(correction.animator)->controllerState.skinEntity);
+        const auto* skeleton = skin ? m_registry.skeletons.Get(skin->skeleton) : nullptr;
+        if (!skeleton || !ResolveTwoBoneIkChain(*skeleton, correction.tipBone, ik.midBone, ik.rootBone,
+                                                correction.midBone, correction.rootBone))
+            return;
+        m_corrections.push_back(correction);
     });
 
     // Figures that showed a correction and have none now go back to the animated
@@ -1076,11 +1104,14 @@ void AnimationSystem::ApplyPoseCorrections(ecs::World& world, float dt)
     if (m_corrections.empty())
         return;
 
-    // Per figure, bones nearer the root first: a correction further down sees
-    // what the ones above it did.
+    // Per figure the aim constraints first, then the IK chains; in each kind bones
+    // nearer the root first: a correction further down sees what the ones above it did.
     std::sort(m_corrections.begin(), m_corrections.end(), [](const PoseCorrection& a, const PoseCorrection& b) {
         if (a.animator != b.animator) return a.animator.value < b.animator.value;
-        if (a.tipBone != b.tipBone) return a.tipBone < b.tipBone;
+        if (a.ik != b.ik) return !a.ik;
+        const int32_t boneA = a.ik ? a.rootBone : a.tipBone;
+        const int32_t boneB = b.ik ? b.rootBone : b.tipBone;
+        if (boneA != boneB) return boneA < boneB;
         return a.entity.value < b.entity.value;
     });
 
@@ -1100,19 +1131,38 @@ void AnimationSystem::ApplyPoseCorrections(ecs::World& world, float dt)
             rt.corrected = rt.output; // same size after the first frame: copies, no allocation
             const math::Mat4 animatorWorld = WorldFromLocalTransforms(world, animator);
 
-            // 1) Aim constraints. Further correction kinds (IK) follow here, after all of them.
+            // The weight of a correction, times its controller parameter if it names one.
+            const auto effectiveWeight = [&rt](float weight, const std::string& parameter) {
+                weight = std::clamp(weight, 0.f, 1.f);
+                if (!parameter.empty())
+                    if (const int32_t index = rt.controller->FindParameter(parameter);
+                        index >= 0 && static_cast<size_t>(index) < rt.instance.parameters.size())
+                        weight *= std::clamp(rt.instance.parameters[static_cast<size_t>(index)], 0.f, 1.f);
+                return weight;
+            };
+            // Skeleton space is the parent of the root bone object (NULL_ENTITY: the
+            // world); false when that bone has no object.
+            const auto skeletonParentOf = [&](int32_t bone, EntityID& parentOut) {
+                int32_t root = bone;
+                for (size_t guard = 0; guard < skeleton->bones.size() && skeleton->bones[static_cast<size_t>(root)].parentIndex >= 0; ++guard)
+                    root = skeleton->bones[static_cast<size_t>(root)].parentIndex;
+                const EntityID rootNode = rt.boneNodes[static_cast<size_t>(root)];
+                if (!rootNode.IsValid() || !world.IsAlive(rootNode))
+                    return false;
+                const auto* rootParent = world.Get<ParentComponent>(rootNode);
+                parentOut = rootParent ? rootParent->parent : NULL_ENTITY;
+                return true;
+            };
+
+            // 1) Aim constraints.
             for (size_t i = first; i < end; ++i)
             {
                 const PoseCorrection& correction = m_corrections[i];
-                auto* aim = world.Get<AimConstraintComponent>(correction.entity);
+                auto* aim = correction.ik ? nullptr : world.Get<AimConstraintComponent>(correction.entity);
                 if (!aim)
                     continue;
 
-                float weight = std::clamp(aim->weight, 0.f, 1.f);
-                if (!aim->weightParameter.empty())
-                    if (const int32_t index = rt.controller->FindParameter(aim->weightParameter);
-                        index >= 0 && static_cast<size_t>(index) < rt.instance.parameters.size())
-                        weight *= std::clamp(rt.instance.parameters[static_cast<size_t>(index)], 0.f, 1.f);
+                const float weight = effectiveWeight(aim->weight, aim->weightParameter);
 
                 math::Vec3 targetWorld;
                 const bool hasTarget = weight > 0.f && AimTargetWorld(world, *aim, targetWorld);
@@ -1124,15 +1174,10 @@ void AnimationSystem::ApplyPoseCorrections(ecs::World& world, float dt)
                     continue;
                 }
 
-                // Skeleton space is the parent of the root bone object.
-                int32_t root = correction.tipBone;
-                for (size_t guard = 0; guard < skeleton->bones.size() && skeleton->bones[static_cast<size_t>(root)].parentIndex >= 0; ++guard)
-                    root = skeleton->bones[static_cast<size_t>(root)].parentIndex;
-                const EntityID rootNode = rt.boneNodes[static_cast<size_t>(root)];
-                if (!rootNode.IsValid() || !world.IsAlive(rootNode))
+                EntityID skeletonParent = NULL_ENTITY;
+                if (!skeletonParentOf(correction.tipBone, skeletonParent))
                     continue;
-                const auto* rootParent = world.Get<ParentComponent>(rootNode);
-                const math::Mat4 skeletonWorld = rootParent ? WorldFromLocalTransforms(world, rootParent->parent) : math::Mat4::Identity();
+                const math::Mat4 skeletonWorld = WorldFromLocalTransforms(world, skeletonParent);
                 const math::Mat4 worldToSkeleton = skeletonWorld.Inverse();
 
                 AimSolveSettings settings;
@@ -1174,6 +1219,79 @@ void AnimationSystem::ApplyPoseCorrections(ecs::World& world, float dt)
                 aim->residualDegrees = result.residualDegrees;
                 aim->animatedDirectionWorld = skeletonWorld.TransformDirection(result.animatedDirection).Normalized();
                 aim->targetWorld = targetWorld;
+            }
+
+            // 2) Two-bone IK, upper chains first. It works on what the aim constraints left.
+            for (size_t i = first; i < end; ++i)
+            {
+                const PoseCorrection& correction = m_corrections[i];
+                auto* ik = correction.ik ? world.Get<TwoBoneIkComponent>(correction.entity) : nullptr;
+                if (!ik)
+                    continue;
+                const float weight = effectiveWeight(ik->weight, ik->weightParameter);
+                if (weight <= 0.f)
+                    continue;
+
+                // A point from a script wins over the object and has no rotation.
+                EntityID targetEntity = NULL_ENTITY;
+                math::Vec3 targetWorld = ik->targetPoint;
+                if (!ik->hasTargetPoint)
+                {
+                    targetEntity = ResolveGuidObject(world, ik->targetGuid, ik->targetEntity, ik->targetRetry);
+                    if (!targetEntity.IsValid())
+                        continue;
+                    targetWorld = WorldFromLocalTransforms(world, targetEntity).TransformPoint(math::Vec3::Zero());
+                }
+
+                EntityID skeletonParent = NULL_ENTITY;
+                if (!skeletonParentOf(correction.tipBone, skeletonParent))
+                    continue;
+                const math::Mat4 skeletonWorld = WorldFromLocalTransforms(world, skeletonParent);
+                const math::Mat4 worldToSkeleton = skeletonWorld.Inverse();
+
+                TwoBoneIkSettings settings;
+                settings.rootBone = correction.rootBone;
+                settings.midBone = correction.midBone;
+                settings.tipBone = correction.tipBone;
+                const EntityID tipNode = rt.boneNodes[static_cast<size_t>(correction.tipBone)];
+                for (EntityID current = correction.entity; current.IsValid() && current != tipNode;)
+                {
+                    if (const auto* tf = world.Get<TransformComponent>(current))
+                    {
+                        settings.tipOffset = math::Mat4::TRS(tf->localPosition, tf->localRotation, tf->localScale) * settings.tipOffset;
+                        settings.tipOffsetRotation = (tf->localRotation * settings.tipOffsetRotation).Normalized();
+                    }
+                    const auto* parent = world.Get<ParentComponent>(current);
+                    current = parent ? parent->parent : NULL_ENTITY;
+                }
+                settings.target = worldToSkeleton.TransformPoint(targetWorld);
+                if (const EntityID pole = ResolveGuidObject(world, ik->poleGuid, ik->poleEntity, ik->poleRetry); pole.IsValid())
+                {
+                    settings.hasPole = true;
+                    settings.pole = worldToSkeleton.TransformPoint(
+                        WorldFromLocalTransforms(world, pole).TransformPoint(math::Vec3::Zero()));
+                }
+                if (ik->matchRotation && targetEntity.IsValid())
+                {
+                    settings.matchRotation = true;
+                    settings.targetRotation = (WorldRotationFromLocalTransforms(world, skeletonParent).Conjugate() *
+                                               WorldRotationFromLocalTransforms(world, targetEntity)).Normalized();
+                }
+                settings.weight = weight;
+
+                const TwoBoneIkResult result = SolveTwoBoneIk(*skeleton, rt.corrected, settings, m_ikScratch);
+                if (!result.solved)
+                    continue;
+                any = true;
+                ik->solved = true;
+                ik->targetWorld = targetWorld;
+                ik->rootWorld = skeletonWorld.TransformPoint(result.root);
+                ik->midWorld = skeletonWorld.TransformPoint(result.mid);
+                ik->tipWorld = skeletonWorld.TransformPoint(result.tip);
+                ik->distanceLeft = (ik->tipWorld - targetWorld).Length();
+                // At the target: within half a percent of the chain's length.
+                const float chainLength = (ik->midWorld - ik->rootWorld).Length() + (ik->tipWorld - ik->midWorld).Length();
+                ik->reached = ik->distanceLeft <= 0.005f * chainLength;
             }
         }
 
