@@ -9,6 +9,7 @@
 #include "serialization/SceneSerializer.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -241,6 +242,23 @@ static void WriteStatesAndTransitions(serialization::JsonWriter& w, const std::v
             }
             w.EndArray();
         }
+        else if (s.kind == AnimationStateKind::BlendSpace2D)
+        {
+            w.WriteString("kind", "blend2d");
+            w.WriteString("paramX", s.blendParameterId);
+            w.WriteString("paramY", s.blendParameterIdY);
+            w.WriteFloat("speed", s.speed);
+            WritePos(w, "pos", s.posX, s.posY);
+            w.BeginArray("samples");
+            for (const auto& sample : s.samples)
+            {
+                w.BeginObject();
+                w.WriteString("clip", sample.clipAssetPath);
+                WritePos(w, "at", sample.position, sample.positionY);
+                w.EndObject();
+            }
+            w.EndArray();
+        }
         else
         {
             w.WriteString("kind", "clip");
@@ -307,7 +325,17 @@ std::string SerializeAnimationController(const AnimationControllerAsset& asset)
     const bool hasAdditive = std::any_of(asset.layers.begin(), asset.layers.end(), [](const AnimationLayerDesc& layer) {
         return layer.blend == AnimationLayerBlend::Additive;
     });
-    w.WriteInt("kromanimctrl", hasAdditive ? 4 : !asset.layers.empty() ? 3 : hasBlendSpace ? 2 : 1);
+    // Version 5 only with a 2D blend space (in the base graph or a layer).
+    const auto anyBlendSpace2D = [](const std::vector<AnimationStateDesc>& states) {
+        return std::any_of(states.begin(), states.end(), [](const AnimationStateDesc& s) {
+            return s.kind == AnimationStateKind::BlendSpace2D;
+        });
+    };
+    const bool hasBlendSpace2D = anyBlendSpace2D(asset.states) ||
+                                 std::any_of(asset.layers.begin(), asset.layers.end(), [&](const AnimationLayerDesc& layer) {
+                                     return anyBlendSpace2D(layer.graph.states);
+                                 });
+    w.WriteInt("kromanimctrl", hasBlendSpace2D ? 5 : hasAdditive ? 4 : !asset.layers.empty() ? 3 : hasBlendSpace ? 2 : 1);
     w.WriteString("entry", asset.entryState);
     w.BeginArray("parameters");
     for (const auto& p : asset.parameters)
@@ -372,7 +400,22 @@ static void ReadStatesAndTransitions(const serialization::JsonValue& root, std::
                 if (const auto* samples = item.Get("samples"); samples && samples->IsArray())
                     for (const auto& entry : samples->arrayVal)
                         if (entry.IsObject())
-                            s.samples.push_back({StringField(entry, "clip"), FloatField(entry, "at", 0.f)});
+                            s.samples.push_back({StringField(entry, "clip"), FloatField(entry, "at", 0.f), 0.f});
+            }
+            else if (kind == "blend2d")
+            {
+                s.kind = AnimationStateKind::BlendSpace2D;
+                s.blendParameterId = StringField(item, "paramX");
+                s.blendParameterIdY = StringField(item, "paramY");
+                if (const auto* samples = item.Get("samples"); samples && samples->IsArray())
+                    for (const auto& entry : samples->arrayVal)
+                        if (entry.IsObject())
+                        {
+                            AnimationBlendSampleDesc sample;
+                            sample.clipAssetPath = StringField(entry, "clip");
+                            ReadPos(entry.Get("at"), sample.position, sample.positionY);
+                            s.samples.push_back(std::move(sample));
+                        }
             }
             else
             {
@@ -444,7 +487,7 @@ bool ParseAnimationController(const std::string& json, AnimationControllerAsset&
     const auto* version = root.Get("kromanimctrl");
     if (!version || !version->IsNumber())
         return fail("missing \"kromanimctrl\"");
-    if (version->AsInt() < 1 || version->AsInt() > 4)
+    if (version->AsInt() < 1 || version->AsInt() > 5)
         return fail("unsupported version " + std::to_string(version->AsInt()));
 
     AnimationControllerAsset asset;
@@ -513,6 +556,172 @@ int32_t CompiledAnimationController::FindState(const std::string& name) const no
     return -1;
 }
 
+namespace {
+
+// Delaunay triangulation (Bowyer-Watson) of points in the unit square. Returns
+// index triples; none when the points lie on one line.
+std::vector<std::array<int32_t, 3>> TriangulateDelaunay(const std::vector<std::array<double, 2>>& input)
+{
+    std::vector<std::array<int32_t, 3>> triangles;
+    const int32_t count = static_cast<int32_t>(input.size());
+    if (count < 3)
+        return triangles;
+    // A triangle around everything; its corners are removed at the end.
+    constexpr double kFar = 1000.0;
+    std::vector<std::array<double, 2>> p = input;
+    p.push_back({0.5 - 2.0 * kFar, 0.5 - kFar});
+    p.push_back({0.5 + 2.0 * kFar, 0.5 - kFar});
+    p.push_back({0.5, 0.5 + 2.0 * kFar});
+    const auto area2 = [&](int32_t a, int32_t b, int32_t c) {
+        return (p[b][0] - p[a][0]) * (p[c][1] - p[a][1]) - (p[b][1] - p[a][1]) * (p[c][0] - p[a][0]);
+    };
+    // Counter-clockwise triangle (a, b, c): is d inside its circumcircle?
+    const auto inCircle = [&](const std::array<int32_t, 3>& t, int32_t d) {
+        const double ax = p[t[0]][0] - p[d][0], ay = p[t[0]][1] - p[d][1];
+        const double bx = p[t[1]][0] - p[d][0], by = p[t[1]][1] - p[d][1];
+        const double cx = p[t[2]][0] - p[d][0], cy = p[t[2]][1] - p[d][1];
+        const double det = (ax * ax + ay * ay) * (bx * cy - cx * by) - (bx * bx + by * by) * (ax * cy - cx * ay) +
+                           (cx * cx + cy * cy) * (ax * by - bx * ay);
+        return det > 1e-10;
+    };
+    triangles.push_back({count, count + 1, count + 2});
+    std::vector<std::array<int32_t, 2>> border;
+    for (int32_t d = 0; d < count; ++d)
+    {
+        // Remove every triangle whose circumcircle holds the point; the border of
+        // the hole (edges used once) is fanned to the point.
+        border.clear();
+        for (size_t t = 0; t < triangles.size();)
+        {
+            if (!inCircle(triangles[t], d))
+            {
+                ++t;
+                continue;
+            }
+            for (int e = 0; e < 3; ++e)
+            {
+                const std::array<int32_t, 2> edge{triangles[t][e], triangles[t][(e + 1) % 3]};
+                const auto twin = std::find_if(border.begin(), border.end(), [&](const std::array<int32_t, 2>& o) {
+                    return o[0] == edge[1] && o[1] == edge[0];
+                });
+                if (twin != border.end())
+                    border.erase(twin);
+                else
+                    border.push_back(edge);
+            }
+            triangles[t] = triangles.back();
+            triangles.pop_back();
+        }
+        for (const auto& edge : border)
+        {
+            const double area = area2(edge[0], edge[1], d);
+            if (area > 1e-12)
+                triangles.push_back({edge[0], edge[1], d});
+            else if (area < -1e-12)
+                triangles.push_back({edge[1], edge[0], d});
+        }
+    }
+    triangles.erase(std::remove_if(triangles.begin(), triangles.end(),
+                                   [&](const std::array<int32_t, 3>& t) { return t[0] >= count || t[1] >= count || t[2] >= count; }),
+                    triangles.end());
+    return triangles;
+}
+
+// Triangles and border segments of a 2D blend space whose samples are compiled.
+void BuildBlendSpaceTriangles(CompiledAnimationController& c, CompiledAnimationController::State& state, const std::string& name)
+{
+    state.firstTriangle = static_cast<uint32_t>(c.blendTriangles.size() / 3u);
+    state.firstEdge = static_cast<uint32_t>(c.blendEdges.size() / 2u);
+    if (state.sampleCount == 0u)
+        return;
+    const auto sample = [&](uint32_t k) -> const CompiledAnimationController::BlendSample& { return c.blendSamples[state.firstSample + k]; };
+    float minX = sample(0).position, maxX = minX, minY = sample(0).positionY, maxY = minY;
+    for (uint32_t k = 1; k < state.sampleCount; ++k)
+    {
+        minX = std::min(minX, sample(k).position);
+        maxX = std::max(maxX, sample(k).position);
+        minY = std::min(minY, sample(k).positionY);
+        maxY = std::max(maxY, sample(k).positionY);
+    }
+    state.blendOriginX = minX;
+    state.blendOriginY = minY;
+    state.blendScaleX = maxX > minX ? 1.f / (maxX - minX) : 1.f;
+    state.blendScaleY = maxY > minY ? 1.f / (maxY - minY) : 1.f;
+
+    // Clips at the same place count once (the first of them plays).
+    std::vector<std::array<double, 2>> points;
+    std::vector<int32_t> sampleOf;
+    bool samePlace = false;
+    for (uint32_t k = 0; k < state.sampleCount; ++k)
+    {
+        const std::array<double, 2> point{(static_cast<double>(sample(k).position) - minX) * state.blendScaleX,
+                                          (static_cast<double>(sample(k).positionY) - minY) * state.blendScaleY};
+        const bool taken = std::any_of(points.begin(), points.end(), [&](const std::array<double, 2>& o) {
+            return std::fabs(o[0] - point[0]) < 1e-6 && std::fabs(o[1] - point[1]) < 1e-6;
+        });
+        if (taken)
+        {
+            samePlace = true;
+            continue;
+        }
+        points.push_back(point);
+        sampleOf.push_back(static_cast<int32_t>(state.firstSample + k));
+    }
+    if (samePlace)
+        c.problems.push_back("blend space '" + name + "': two clips at the same position, only the first of them plays");
+
+    const auto triangles = TriangulateDelaunay(points);
+    std::vector<std::array<int32_t, 2>> edges;
+    if (!triangles.empty())
+    {
+        // Border: the edges that belong to one triangle only.
+        for (const auto& t : triangles)
+            for (int e = 0; e < 3; ++e)
+            {
+                const int32_t from = t[e], to = t[(e + 1) % 3];
+                const auto twin = std::find_if(edges.begin(), edges.end(), [&](const std::array<int32_t, 2>& o) {
+                    return o[0] == to && o[1] == from;
+                });
+                if (twin != edges.end())
+                    edges.erase(twin);
+                else
+                    edges.push_back({from, to});
+            }
+    }
+    else if (points.size() >= 2u)
+    {
+        // All on one line: neighbours along it, like a 1D blend space.
+        size_t farthest = 1;
+        const auto distance2 = [&](size_t i) {
+            const double dx = points[i][0] - points[0][0], dy = points[i][1] - points[0][1];
+            return dx * dx + dy * dy;
+        };
+        for (size_t i = 2; i < points.size(); ++i)
+            if (distance2(i) > distance2(farthest))
+                farthest = i;
+        const double dx = points[farthest][0] - points[0][0], dy = points[farthest][1] - points[0][1];
+        std::vector<int32_t> order(points.size());
+        for (size_t i = 0; i < order.size(); ++i)
+            order[i] = static_cast<int32_t>(i);
+        std::stable_sort(order.begin(), order.end(), [&](int32_t a, int32_t b) {
+            return points[static_cast<size_t>(a)][0] * dx + points[static_cast<size_t>(a)][1] * dy <
+                   points[static_cast<size_t>(b)][0] * dx + points[static_cast<size_t>(b)][1] * dy;
+        });
+        for (size_t i = 1; i < order.size(); ++i)
+            edges.push_back({order[i - 1], order[i]});
+    }
+    for (const auto& t : triangles)
+        for (const int32_t corner : t)
+            c.blendTriangles.push_back(sampleOf[static_cast<size_t>(corner)]);
+    for (const auto& e : edges)
+        for (const int32_t end : e)
+            c.blendEdges.push_back(sampleOf[static_cast<size_t>(end)]);
+    state.triangleCount = static_cast<uint32_t>(triangles.size());
+    state.edgeCount = static_cast<uint32_t>(edges.size());
+}
+
+} // namespace
+
 CompiledAnimationController CompileAnimationController(const AnimationControllerAsset& asset,
                                                        const AnimationClipResolver& resolveClip)
 {
@@ -532,10 +741,13 @@ CompiledAnimationController CompileAnimationController(const AnimationController
         state.name = s.name;
         state.kind = s.kind;
         state.speed = s.speed;
-        if (s.kind == AnimationStateKind::BlendSpace1D)
+        if (IsBlendSpaceKind(s.kind))
         {
+            const bool planar = s.kind == AnimationStateKind::BlendSpace2D;
+            // 1D: sorted along the axis. 2D: in file order (the triangles hold the layout).
             AnimationStateDesc sorted = s;
-            SortBlendSamples(sorted);
+            if (!planar)
+                SortBlendSamples(sorted);
             state.firstSample = static_cast<uint32_t>(c.blendSamples.size());
             bool allLoop = true;
             for (const auto& sample : sorted.samples)
@@ -543,6 +755,7 @@ CompiledAnimationController CompileAnimationController(const AnimationController
                 CompiledAnimationController::BlendSample compiled;
                 compiled.clipAssetPath = sample.clipAssetPath;
                 compiled.position = sample.position;
+                compiled.positionY = planar ? sample.positionY : 0.f;
                 if (resolveClip && !sample.clipAssetPath.empty())
                 {
                     const AnimationClipInfo info = resolveClip(sample.clipAssetPath);
@@ -562,7 +775,9 @@ CompiledAnimationController CompileAnimationController(const AnimationController
                 c.blendSamples.push_back(std::move(compiled));
             }
             state.sampleCount = static_cast<uint32_t>(c.blendSamples.size()) - state.firstSample;
-            for (uint32_t k = 1; k < state.sampleCount; ++k)
+            if (planar)
+                BuildBlendSpaceTriangles(c, state, s.name);
+            for (uint32_t k = 1; k < state.sampleCount && !planar; ++k)
                 if (c.blendSamples[state.firstSample + k].position == c.blendSamples[state.firstSample + k - 1].position)
                 {
                     c.problems.push_back("blend space '" + s.name + "': two clips at the same position, nothing is mixed between them");
@@ -571,18 +786,34 @@ CompiledAnimationController CompileAnimationController(const AnimationController
             state.looping = state.clipFound && allLoop;
             if (state.sampleCount == 0u)
                 c.problems.push_back("blend space '" + s.name + "' has no clips");
-            if (s.blendParameterId.empty())
+            const auto axisParameter = [&](const std::string& id, const char* axis) -> int32_t {
+                if (id.empty())
+                {
+                    if (state.sampleCount > 1u)
+                        c.problems.push_back("blend space '" + s.name + "' has no parameter" + axis);
+                    return -1;
+                }
+                const auto parameter = parameterIndex.find(id);
+                if (parameter == parameterIndex.end())
+                {
+                    c.problems.push_back("blend space '" + s.name + "' uses a deleted parameter" + axis);
+                    return -1;
+                }
+                const auto type = c.parameters[static_cast<size_t>(parameter->second)].type;
+                if (type != AnimationParameterType::Float && type != AnimationParameterType::Int)
+                {
+                    c.problems.push_back("blend space '" + s.name + "' needs a float or int parameter" + axis);
+                    return -1;
+                }
+                return parameter->second;
+            };
+            state.blendParameter = axisParameter(s.blendParameterId, planar ? " for X" : "");
+            if (planar)
             {
-                if (state.sampleCount > 1u)
-                    c.problems.push_back("blend space '" + s.name + "' has no parameter");
+                state.blendParameterY = axisParameter(s.blendParameterIdY, " for Y");
+                if (state.blendParameter >= 0 && state.blendParameter == state.blendParameterY)
+                    c.problems.push_back("blend space '" + s.name + "' uses the same parameter for X and Y");
             }
-            else if (const auto parameter = parameterIndex.find(s.blendParameterId); parameter == parameterIndex.end())
-                c.problems.push_back("blend space '" + s.name + "' uses a deleted parameter");
-            else if (const auto type = c.parameters[static_cast<size_t>(parameter->second)].type;
-                     type != AnimationParameterType::Float && type != AnimationParameterType::Int)
-                c.problems.push_back("blend space '" + s.name + "' needs a float or int parameter");
-            else
-                state.blendParameter = parameter->second;
             c.states.push_back(std::move(state));
             continue;
         }
@@ -771,7 +1002,7 @@ float NormalizedStateTime(const CompiledAnimationController& controller, int32_t
     const auto& s = controller.states[static_cast<size_t>(state)];
     if (s.duration <= 0.f)
         return 1.f;
-    return s.kind == AnimationStateKind::BlendSpace1D ? time : time / s.duration;
+    return IsBlendSpaceKind(s.kind) ? time : time / s.duration;
 }
 
 float StateSampleTime(const CompiledAnimationController& controller, int32_t state, float time) noexcept
@@ -825,11 +1056,111 @@ BlendSpaceWeights BlendSpaceWeightsOf(const CompiledAnimationController& control
 {
     if (state < 0 || static_cast<size_t>(state) >= controller.states.size())
         return {};
-    const int32_t parameter = controller.states[static_cast<size_t>(state)].blendParameter;
-    const float value = parameter >= 0 && static_cast<size_t>(parameter) < instance.parameters.size()
-                            ? instance.parameters[static_cast<size_t>(parameter)]
-                            : -std::numeric_limits<float>::infinity();
-    return EvaluateBlendSpace1D(controller, state, value);
+    const auto& s = controller.states[static_cast<size_t>(state)];
+    const auto valueOf = [&](int32_t parameter, float missing) {
+        return parameter >= 0 && static_cast<size_t>(parameter) < instance.parameters.size()
+                   ? instance.parameters[static_cast<size_t>(parameter)]
+                   : missing;
+    };
+    // 2D: an axis without parameter stays at 0.
+    if (s.kind == AnimationStateKind::BlendSpace2D)
+        return EvaluateBlendSpace2D(controller, state, valueOf(s.blendParameter, 0.f), valueOf(s.blendParameterY, 0.f));
+    return EvaluateBlendSpace1D(controller, state, valueOf(s.blendParameter, -std::numeric_limits<float>::infinity()));
+}
+
+BlendSpaceWeights EvaluateBlendSpace2D(const CompiledAnimationController& controller, int32_t state, float x, float y) noexcept
+{
+    BlendSpaceWeights w;
+    if (state < 0 || static_cast<size_t>(state) >= controller.states.size())
+        return w;
+    const auto& s = controller.states[static_cast<size_t>(state)];
+    if (s.kind != AnimationStateKind::BlendSpace2D || s.sampleCount == 0u)
+        return w;
+    struct Point { double x, y; };
+    const auto at = [&](int32_t sample) {
+        const auto& b = controller.blendSamples[static_cast<size_t>(sample)];
+        return Point{(static_cast<double>(b.position) - s.blendOriginX) * s.blendScaleX,
+                     (static_cast<double>(b.positionY) - s.blendOriginY) * s.blendScaleY};
+    };
+    // A value that is no number counts as 0.
+    const Point p{((std::isfinite(x) ? static_cast<double>(x) : 0.0) - s.blendOriginX) * s.blendScaleX,
+                  ((std::isfinite(y) ? static_cast<double>(y) : 0.0) - s.blendOriginY) * s.blendScaleY};
+    // Up to three samples with their shares; shares of (almost) nothing drop out.
+    const auto result = [&](const int32_t* samples, const double* shares, int count) {
+        constexpr double kNone = 1e-6;
+        int32_t kept[3];
+        double share[3];
+        int n = 0;
+        double sum = 0.0;
+        for (int i = 0; i < count; ++i)
+            if (shares[i] > kNone)
+            {
+                kept[n] = samples[i];
+                share[n] = shares[i];
+                sum += shares[i];
+                ++n;
+            }
+        if (n == 0)
+        {
+            // Cannot happen with shares that sum to 1; keep the largest.
+            int best = 0;
+            for (int i = 1; i < count; ++i)
+                if (shares[i] > shares[best])
+                    best = i;
+            kept[0] = samples[best];
+            share[0] = sum = 1.0;
+            n = 1;
+        }
+        w.a = kept[0];
+        w.b = n > 1 ? kept[1] : kept[0];
+        w.weightB = n > 1 ? static_cast<float>(share[1] / sum) : 0.f;
+        w.c = n > 2 ? kept[2] : -1;
+        w.weightC = n > 2 ? static_cast<float>(share[2] / sum) : 0.f;
+        return w;
+    };
+    // Inside a triangle: barycentric shares.
+    for (uint32_t t = 0; t < s.triangleCount; ++t)
+    {
+        const int32_t* corners = &controller.blendTriangles[(static_cast<size_t>(s.firstTriangle) + t) * 3u];
+        const Point a = at(corners[0]), b = at(corners[1]), c = at(corners[2]);
+        const double area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+        if (std::fabs(area) < 1e-12)
+            continue;
+        const double shares[3] = {((b.x - p.x) * (c.y - p.y) - (b.y - p.y) * (c.x - p.x)) / area,
+                                  ((c.x - p.x) * (a.y - p.y) - (c.y - p.y) * (a.x - p.x)) / area,
+                                  ((a.x - p.x) * (b.y - p.y) - (a.y - p.y) * (b.x - p.x)) / area};
+        constexpr double kEdge = -1e-9;
+        if (shares[0] >= kEdge && shares[1] >= kEdge && shares[2] >= kEdge)
+            return result(corners, shares, 3);
+    }
+    // Outside: the nearest point of the border.
+    if (s.edgeCount == 0u)
+    {
+        w.a = w.b = static_cast<int32_t>(s.firstSample);
+        return w;
+    }
+    double best = std::numeric_limits<double>::max();
+    int32_t bestSamples[2] = {static_cast<int32_t>(s.firstSample), static_cast<int32_t>(s.firstSample)};
+    double bestShares[2] = {1.0, 0.0};
+    for (uint32_t e = 0; e < s.edgeCount; ++e)
+    {
+        const int32_t* ends = &controller.blendEdges[(static_cast<size_t>(s.firstEdge) + e) * 2u];
+        const Point a = at(ends[0]), b = at(ends[1]);
+        const double dx = b.x - a.x, dy = b.y - a.y;
+        const double length2 = dx * dx + dy * dy;
+        const double along = length2 > 0.0 ? std::clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / length2, 0.0, 1.0) : 0.0;
+        const double ox = a.x + dx * along - p.x, oy = a.y + dy * along - p.y;
+        const double distance2 = ox * ox + oy * oy;
+        if (distance2 < best)
+        {
+            best = distance2;
+            bestSamples[0] = ends[0];
+            bestSamples[1] = ends[1];
+            bestShares[0] = 1.0 - along;
+            bestShares[1] = along;
+        }
+    }
+    return result(bestSamples, bestShares, 2);
 }
 
 float BlendSpaceCycleDuration(const CompiledAnimationController& controller, const BlendSpaceWeights& weights) noexcept
@@ -838,6 +1169,21 @@ float BlendSpaceCycleDuration(const CompiledAnimationController& controller, con
         return 0.f;
     const float da = controller.blendSamples[static_cast<size_t>(weights.a)].duration;
     const float db = controller.blendSamples[static_cast<size_t>(weights.b)].duration;
+    if (weights.c >= 0)
+    {
+        // Three clips (2D): the mix of their durations by weight.
+        const float dc = controller.blendSamples[static_cast<size_t>(weights.c)].duration;
+        const float shares[3] = {weights.WeightA(), weights.weightB, weights.weightC};
+        const float durations[3] = {da, db, dc};
+        float sum = 0.f, total = 0.f;
+        for (int i = 0; i < 3; ++i)
+            if (durations[i] > 0.f)
+            {
+                sum += shares[i] * durations[i];
+                total += shares[i];
+            }
+        return total > 0.f ? sum / total : std::max({da, db, dc});
+    }
     // A sample without clip (duration 0) does not shorten the cycle.
     if (da <= 0.f) return db;
     if (db <= 0.f) return da;
@@ -870,7 +1216,7 @@ float StateTimeStep(const CompiledAnimationController& controller, const Animati
     if (state < 0 || static_cast<size_t>(state) >= controller.states.size())
         return 0.f;
     const auto& s = controller.states[static_cast<size_t>(state)];
-    if (s.kind != AnimationStateKind::BlendSpace1D || s.duration <= 0.f)
+    if (!IsBlendSpaceKind(s.kind) || s.duration <= 0.f)
         return dt * s.speed;
     const float cycle = BlendSpaceCycleDuration(controller, BlendSpaceWeightsOf(controller, state, instance));
     return cycle > 0.f ? dt * s.speed / cycle : 0.f;

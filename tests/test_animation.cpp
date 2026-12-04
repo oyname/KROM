@@ -27,6 +27,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
 
 using namespace engine;
@@ -1043,7 +1044,7 @@ static void TestControllerFileRoundTrip(test::TestContext& ctx)
     const auto compiled = ac::CompileAnimationController(renamed, FakeClips());
     CHECK(ctx, compiled.FindState("Trot") == 1 && compiled.transitions[0].to == 1);
 
-    CHECK(ctx, !ac::ParseAnimationController(R"({"kromanimctrl":5})", parsed, &error));
+    CHECK(ctx, !ac::ParseAnimationController(R"({"kromanimctrl":6})", parsed, &error));
     CHECK(ctx, ac::ParseAnimationController(R"({"kromanimctrl":1,"states":[{"id":"a","clip":"x"},{"id":"a"}],)"
                                             R"("transitions":[{"id":"t","from":"any","to":"a","conditions":[{"param":"p","op":"bogus"}]}]})",
                                             parsed));
@@ -1736,6 +1737,320 @@ static void TestBlendSpaceInAnimationSystem(test::TestContext& ctx)
     walking->SetParameter(0, 1.f);
     system.Update(world, 0.25f);
     CHECK(ctx, NearVec3(walking->rootMotionPosition, {0.5f, 0.f, 0.f}, 1e-4f));
+    fs::remove_all(root);
+}
+
+namespace {
+
+// Idle in the middle (2 s), Walk forward and back (1 s), Run right and left
+// (0.5 s) on "strafe" (x) and "forward" (y).
+engine::addons::animation::AnimationControllerAsset MakeBlendSpace2DAsset()
+{
+    namespace ac = engine::addons::animation;
+    ac::AnimationControllerAsset a;
+    a.parameters = {{"p1", "strafe", ac::AnimationParameterType::Float, 0.f},
+                    {"p2", "forward", ac::AnimationParameterType::Float, 0.f}};
+    ac::AnimationStateDesc move;
+    move.id = "s1";
+    move.name = "Move";
+    move.kind = ac::AnimationStateKind::BlendSpace2D;
+    move.blendParameterId = "p1";
+    move.blendParameterIdY = "p2";
+    move.samples = {{"idle", 0.f, 0.f}, {"walk", 0.f, 1.f}, {"walk", 0.f, -1.f}, {"run", 1.f, 0.f}, {"run", -1.f, 0.f}};
+    a.states = {move};
+    a.entryState = "s1";
+    return a;
+}
+
+} // namespace
+
+static void TestBlendSpace2DFileRoundTrip(test::TestContext& ctx)
+{
+    namespace ac = engine::addons::animation;
+    const ac::AnimationControllerAsset asset = MakeBlendSpace2DAsset();
+    const std::string json = ac::SerializeAnimationController(asset);
+    const auto hasVersion = [](const std::string& text, int version) {
+        return text.find("\"kromanimctrl\": " + std::to_string(version)) != std::string::npos ||
+               text.find("\"kromanimctrl\":" + std::to_string(version)) != std::string::npos;
+    };
+    CHECK(ctx, hasVersion(json, 5));
+    CHECK(ctx, json.find("blend2d") != std::string::npos && json.find("paramX") != std::string::npos &&
+                   json.find("paramY") != std::string::npos);
+    ac::AnimationControllerAsset parsed;
+    std::string error;
+    CHECK(ctx, ac::ParseAnimationController(json, parsed, &error));
+    CHECK(ctx, parsed == asset);
+    CHECK(ctx, parsed.states[0].samples.size() == 5u && parsed.states[0].samples[2].positionY == -1.f &&
+                   parsed.states[0].samples[4].position == -1.f);
+    CHECK(ctx, ac::SerializeAnimationController(parsed) == json);
+
+    // Files without a 2D blend space keep their version: 1D stays 2, plain stays 1.
+    CHECK(ctx, hasVersion(ac::SerializeAnimationController(MakeBlendSpaceAsset()), 2));
+    ac::AnimationControllerAsset plain = asset;
+    plain.states = {{"s1", "Idle", ac::AnimationStateKind::Clip, "idle", 1.f, 0.f, 0.f}};
+    CHECK(ctx, hasVersion(ac::SerializeAnimationController(plain), 1));
+    // A 2D blend space in a layer counts as well.
+    ac::AnimationLayerDesc layer;
+    layer.id = "l1";
+    layer.name = "Upper";
+    layer.graph.states = asset.states;
+    layer.graph.entryState = "s1";
+    plain.layers = {layer};
+    const std::string layered = ac::SerializeAnimationController(plain);
+    CHECK(ctx, hasVersion(layered, 5));
+    CHECK(ctx, ac::ParseAnimationController(layered, parsed, &error) && parsed == plain);
+    // A file of a newer version is refused.
+    CHECK(ctx, !ac::ParseAnimationController(R"({"kromanimctrl":6,"entry":"","states":[]})", parsed, &error));
+}
+
+static void TestBlendSpace2DWeights(test::TestContext& ctx)
+{
+    namespace ac = engine::addons::animation;
+    const auto c = ac::CompileAnimationController(MakeBlendSpace2DAsset(), FakeBlendClips());
+    CHECK(ctx, c.problems.empty());
+    CHECK(ctx, c.states[0].kind == ac::AnimationStateKind::BlendSpace2D && c.states[0].sampleCount == 5u &&
+                   c.states[0].blendParameter == 0 && c.states[0].blendParameterY == 1 && c.states[0].looping &&
+                   Near(c.states[0].duration, 2.f));
+    // Four triangles around Idle, the square of the other four as border.
+    CHECK(ctx, c.states[0].triangleCount == 4u && c.states[0].edgeCount == 4u);
+    // Shares of the five samples (file order) at a point.
+    const auto check = [&](const ac::CompiledAnimationController& compiled, float x, float y, std::initializer_list<float> shares) {
+        const auto w = ac::EvaluateBlendSpace2D(compiled, 0, x, y);
+        int32_t index = 0;
+        float sum = 0.f;
+        for (const float share : shares)
+        {
+            CHECK(ctx, Near(w.WeightOf(index), share, 1e-4f));
+            sum += w.WeightOf(index);
+            ++index;
+        }
+        CHECK(ctx, Near(sum, 1.f, 1e-4f));
+        return w;
+    };
+    // On a sample: that clip alone.
+    auto w = check(c, 0.f, 0.f, {1.f, 0.f, 0.f, 0.f, 0.f});
+    CHECK(ctx, w.a == 0 && w.b == 0 && w.c == -1);
+    check(c, 0.f, 1.f, {0.f, 1.f, 0.f, 0.f, 0.f});
+    check(c, -1.f, 0.f, {0.f, 0.f, 0.f, 0.f, 1.f});
+    // On an edge between two samples: those two.
+    w = check(c, 0.5f, 0.f, {0.5f, 0.f, 0.f, 0.5f, 0.f});
+    CHECK(ctx, w.c == -1);
+    // Inside a triangle: barycentric.
+    w = check(c, 0.25f, 0.25f, {0.5f, 0.25f, 0.f, 0.25f, 0.f});
+    CHECK(ctx, w.c >= 0 && w.Dominant() == 0);
+    check(c, -0.2f, -0.6f, {0.2f, 0.f, 0.6f, 0.f, 0.2f});
+    CHECK(ctx, ac::EvaluateBlendSpace2D(c, 0, 0.1f, 0.7f).Dominant() == 1);
+    // Outside: the nearest point of the border (an edge, or a corner).
+    check(c, 2.f, 2.f, {0.f, 0.5f, 0.f, 0.5f, 0.f});
+    check(c, 1.f, 0.5f, {0.f, 0.25f, 0.f, 0.75f, 0.f});
+    check(c, 0.f, 5.f, {0.f, 1.f, 0.f, 0.f, 0.f});
+    check(c, 9.f, 0.f, {0.f, 0.f, 0.f, 1.f, 0.f});
+    check(c, std::numeric_limits<float>::quiet_NaN(), 0.f, {1.f, 0.f, 0.f, 0.f, 0.f});
+
+    // Axes of different units count alike: x in degrees gives the same shares.
+    auto wide = MakeBlendSpace2DAsset();
+    for (auto& sample : wide.states[0].samples)
+        sample.position *= 180.f;
+    const auto wideCompiled = ac::CompileAnimationController(wide, FakeBlendClips());
+    CHECK(ctx, wideCompiled.states[0].triangleCount == 4u);
+    check(wideCompiled, 45.f, 0.25f, {0.5f, 0.25f, 0.f, 0.25f, 0.f});
+    check(wideCompiled, 360.f, 2.f, {0.f, 0.5f, 0.f, 0.5f, 0.f});
+
+    // Phase sync as in 1D: the cycle is the mix of the three durations
+    // (0.5 * 2 s + 0.25 * 1 s + 0.25 * 0.5 s), every clip at the same phase.
+    ac::AnimationControllerInstance in;
+    ac::ResetAnimationController(c, in);
+    in.parameters[0] = 0.25f;
+    in.parameters[1] = 0.25f;
+    CHECK(ctx, Near(ac::BlendSpaceCycleDuration(c, ac::BlendSpaceWeightsOf(c, 0, in)), 1.375f));
+    CHECK(ctx, !ac::StepAnimationController(c, in, 0.6875f));
+    CHECK(ctx, Near(ac::NormalizedStateTime(c, 0, in.currentTime), 0.5f));
+    CHECK(ctx, Near(ac::BlendSampleTime(c, 0, 0, in.currentTime), 1.f) && Near(ac::BlendSampleTime(c, 0, 3, in.currentTime), 0.25f));
+
+    // A 3 x 3 grid (four points on every circle): eight triangles, and inside the
+    // shares give the point back.
+    auto grid = MakeBlendSpace2DAsset();
+    grid.states[0].samples.clear();
+    for (int y = 0; y < 3; ++y)
+        for (int x = 0; x < 3; ++x)
+            grid.states[0].samples.push_back({"walk", static_cast<float>(x) * 2.f, static_cast<float>(y) * 3.f});
+    const auto gridCompiled = ac::CompileAnimationController(grid, FakeBlendClips());
+    CHECK(ctx, gridCompiled.problems.empty() && gridCompiled.states[0].triangleCount == 8u && gridCompiled.states[0].edgeCount == 8u);
+    for (int step = 0; step <= 40; ++step)
+    {
+        const float x = 4.f * static_cast<float>((step * 7) % 41) / 40.f;
+        const float y = 6.f * static_cast<float>((step * 13) % 41) / 40.f;
+        const auto shares = ac::EvaluateBlendSpace2D(gridCompiled, 0, x, y);
+        float sum = 0.f, backX = 0.f, backY = 0.f;
+        for (int32_t sample = 0; sample < 9; ++sample)
+        {
+            const float share = shares.WeightOf(sample);
+            CHECK(ctx, share >= 0.f);
+            sum += share;
+            backX += share * gridCompiled.blendSamples[static_cast<size_t>(sample)].position;
+            backY += share * gridCompiled.blendSamples[static_cast<size_t>(sample)].positionY;
+        }
+        CHECK(ctx, Near(sum, 1.f, 1e-4f) && Near(backX, std::min(x, 4.f), 1e-3f) && Near(backY, std::min(y, 6.f), 1e-3f));
+    }
+    CHECK(ctx, Near(ac::EvaluateBlendSpace2D(gridCompiled, 0, 2.f, 3.f).WeightOf(4), 1.f, 1e-5f));
+
+    // All on one line: like a 1D blend space along it.
+    auto line = MakeBlendSpace2DAsset();
+    line.states[0].samples = {{"walk", 1.f, 1.f}, {"idle", 0.f, 0.f}, {"run", 3.f, 3.f}};
+    const auto lineCompiled = ac::CompileAnimationController(line, FakeBlendClips());
+    CHECK(ctx, lineCompiled.problems.empty() && lineCompiled.states[0].triangleCount == 0u && lineCompiled.states[0].edgeCount == 2u);
+    check(lineCompiled, 2.f, 2.f, {0.5f, 0.f, 0.5f});
+    check(lineCompiled, 1.f, 0.f, {0.5f, 0.5f, 0.f});   // beside the line: its nearest point
+    check(lineCompiled, -4.f, -1.f, {0.f, 1.f, 0.f});
+    check(lineCompiled, 9.f, 9.f, {0.f, 0.f, 1.f});
+    // Two clips, one clip, none.
+    line.states[0].samples = {{"idle", 0.f, 0.f}, {"run", 0.f, 2.f}};
+    const auto pairCompiled = ac::CompileAnimationController(line, FakeBlendClips());
+    check(pairCompiled, 5.f, 0.5f, {0.75f, 0.25f});
+    line.states[0].samples = {{"idle", 4.f, 4.f}};
+    const auto oneCompiled = ac::CompileAnimationController(line, FakeBlendClips());
+    CHECK(ctx, oneCompiled.problems.empty());
+    check(oneCompiled, -3.f, 8.f, {1.f});
+    line.states[0].samples.clear();
+    const auto noneCompiled = ac::CompileAnimationController(line, FakeBlendClips());
+    CHECK(ctx, noneCompiled.problems.size() == 1u && ac::EvaluateBlendSpace2D(noneCompiled, 0, 0.f, 0.f).a == -1);
+
+    // Problems: clips at the same place, the same parameter twice, a missing one.
+    auto bad = MakeBlendSpace2DAsset();
+    bad.states[0].samples.push_back({"walk", 1.f, 0.f});   // onto Run
+    const auto sameCompiled = ac::CompileAnimationController(bad, FakeBlendClips());
+    CHECK(ctx, sameCompiled.problems.size() == 1u && sameCompiled.problems[0].find("same position") != std::string::npos);
+    CHECK(ctx, sameCompiled.states[0].triangleCount == 4u);
+    check(sameCompiled, 1.f, 0.f, {0.f, 0.f, 0.f, 1.f, 0.f, 0.f});   // the first of the two plays
+    bad = MakeBlendSpace2DAsset();
+    bad.states[0].blendParameterIdY = "p1";
+    CHECK(ctx, ac::CompileAnimationController(bad, FakeBlendClips()).problems.size() == 1u);
+    bad.states[0].blendParameterIdY.clear();
+    const auto oneAxis = ac::CompileAnimationController(bad, FakeBlendClips());
+    CHECK(ctx, oneAxis.problems.size() == 1u && oneAxis.states[0].blendParameterY == -1);
+    // The axis without parameter stays at 0.
+    ac::ResetAnimationController(oneAxis, in);
+    in.parameters[0] = 0.5f;
+    in.parameters[1] = 1.f;
+    CHECK(ctx, Near(ac::BlendSpaceWeightsOf(oneAxis, 0, in).WeightOf(3), 0.5f, 1e-4f) &&
+                   Near(ac::BlendSpaceWeightsOf(oneAxis, 0, in).WeightOf(0), 0.5f, 1e-4f));
+}
+
+static void TestBlendSpace2DInAnimationSystem(test::TestContext& ctx)
+{
+    namespace fs = std::filesystem;
+    namespace ac = engine::addons::animation;
+    const fs::path root = fs::temp_directory_path() / "krom_blend_space_2d_system";
+    fs::remove_all(root);
+    fs::create_directories(root);
+
+    assets::AssetRegistry assets;
+    // Node clips holding the object at a place; one event in the middle of each.
+    const auto addClip = [&](const char* path, math::Vec3 place, float duration, const char* event) {
+        auto clip = std::make_unique<AnimationClip>();
+        clip->duration = duration;
+        clip->looping = true;
+        clip->events = {{duration * 0.5f, event, 0.f, {}}};
+        AnimationChannel channel;
+        channel.targetName = "Box";
+        channel.targetIndex = 0;
+        channel.property = AnimationTargetProperty::Translation;
+        SetKey(channel, 0.f, place, {});
+        SetKey(channel, duration, place, {});
+        clip->channels.push_back(channel);
+        (void)assets.GetOrAddAnimation(path, std::move(clip));
+    };
+    addClip("Clips/idle.anim#Idle", {0.f, 0.f, 0.f}, 1.f, "IdleStep");
+    addClip("Clips/side.anim#Side", {10.f, 0.f, 0.f}, 1.f, "SideStep");
+    addClip("Clips/fwd.anim#Fwd", {0.f, 10.f, 0.f}, 1.f, "FwdStep");
+    const SkeletonHandle skeletonHandle =
+        assets.GetOrAddSkeleton("Models/walker.glb#skeleton/0", std::make_unique<SkeletonAsset>(MakeOneBoneSkeleton()));
+    (void)assets.GetOrAddAnimation("Models/walker.glb#clip/stand", std::make_unique<AnimationClip>(MakeRootMotionClip({0.f, 0.f, 0.f})));
+    (void)assets.GetOrAddAnimation("Models/walker.glb#clip/fwd", std::make_unique<AnimationClip>(MakeRootMotionClip({0.f, 0.f, 1.f})));
+    (void)assets.GetOrAddAnimation("Models/walker.glb#clip/side", std::make_unique<AnimationClip>(MakeRootMotionClip({1.f, 0.f, 0.f})));
+
+    // Middle (0, 0), side (1, 0), forward (0, 1).
+    const auto writeController = [&](const char* file, const char* middle, const char* side, const char* forward) {
+        ac::AnimationControllerAsset asset;
+        asset.parameters = {{"p1", "strafe", ac::AnimationParameterType::Float, 0.f},
+                            {"p2", "forward", ac::AnimationParameterType::Float, 0.f}};
+        ac::AnimationStateDesc move;
+        move.id = "s1";
+        move.name = "Move";
+        move.kind = ac::AnimationStateKind::BlendSpace2D;
+        move.blendParameterId = "p1";
+        move.blendParameterIdY = "p2";
+        move.samples = {{middle, 0.f, 0.f}, {side, 1.f, 0.f}, {forward, 0.f, 1.f}};
+        asset.states = {move};
+        asset.entryState = "s1";
+        std::ofstream(root / file) << ac::SerializeAnimationController(asset);
+    };
+    writeController("Box.animctrl", "Clips/idle.anim#Idle", "Clips/side.anim#Side", "Clips/fwd.anim#Fwd");
+    writeController("Walker.animctrl", "Models/walker.glb#clip/stand", "Models/walker.glb#clip/side", "Models/walker.glb#clip/fwd");
+
+    ecs::ComponentMetaRegistry componentRegistry;
+    RegisterCoreComponents(componentRegistry);
+    RegisterAnimationComponents(componentRegistry);
+    ecs::World world(componentRegistry);
+    const EntityID box = world.CreateEntity();
+    world.Add<TransformComponent>(box);
+    AnimationPlayerComponent player;
+    player.controllerAssetPath = "Box.animctrl";
+    player.Play();
+    world.Add<AnimationPlayerComponent>(box, player);
+    ac::AnimationSystem system(assets);
+    system.SetAssetSources(root, nullptr);
+    const auto names = [&] {
+        std::string joined;
+        for (const auto& fired : system.FiredEvents())
+            joined += fired.event->name + " ";
+        return joined;
+    };
+
+    // Pose: the mix of the three clips by weight (0.25 Idle, 0.25 Side, 0.5 Fwd).
+    system.Update(world, 0.f);
+    auto* live = world.Get<AnimationPlayerComponent>(box);
+    CHECK(ctx, live->SetParameter(0, 0.25f) && live->SetParameter(1, 0.5f));
+    system.Update(world, 0.f);
+    CHECK(ctx, NearVec3(world.Get<TransformComponent>(box)->localPosition, {2.5f, 5.f, 0.f}, 1e-4f));
+    // Events from the clip with the highest weight only.
+    system.Update(world, 0.6f);
+    CHECK(ctx, names() == "FwdStep ");
+    live->SetParameter(0, 0.7f);
+    live->SetParameter(1, 0.1f);
+    system.Update(world, 1.f);     // phase 0.6 -> 1.6
+    CHECK(ctx, names() == "SideStep ");
+    // Outside the triangle: pulled onto the edge Side - Fwd.
+    live->SetParameter(0, 3.f);
+    live->SetParameter(1, 3.f);
+    system.Update(world, 0.f);
+    CHECK(ctx, NearVec3(world.Get<TransformComponent>(box)->localPosition, {5.f, 5.f, 0.f}, 1e-4f));
+    live->SetParameter(0, -2.f);
+    live->SetParameter(1, -2.f);
+    system.Update(world, 0.f);
+    CHECK(ctx, NearVec3(world.Get<TransformComponent>(box)->localPosition, {0.f, 0.f, 0.f}, 1e-4f));
+
+    // Root motion: the deltas of the three clips mixed by weight, removed from the pose.
+    const EntityID walker = world.CreateEntity();
+    world.Add<TransformComponent>(walker);
+    SkinComponent skin;
+    skin.skeleton = skeletonHandle;
+    world.Add<SkinComponent>(walker, skin);
+    AnimationPlayerComponent animator;
+    animator.controllerAssetPath = "Walker.animctrl";
+    animator.applyRootMotion = true;
+    animator.Play();
+    world.Add<AnimationPlayerComponent>(walker, animator);
+    system.Update(world, 0.f);
+    auto* walking = world.Get<AnimationPlayerComponent>(walker);
+    CHECK(ctx, walking->SetParameter(0, 0.5f) && walking->SetParameter(1, 0.25f));
+    system.Update(world, 0.1f);    // 1 s clips: phase 0.1, 0.2 m each; 0.5 side + 0.25 forward
+    CHECK(ctx, walking->hasRootMotion && NearVec3(walking->rootMotionPosition, {0.1f, 0.f, 0.05f}, 1e-4f));
+    CHECK(ctx, NearVec3(world.Get<SkinComponent>(walker)->bonePalette[0].TransformPoint({0.f, 0.f, 0.f}), {0.f, 0.f, 0.f}, 1e-4f));
+    walking->SetParameter(0, 0.f);
+    walking->SetParameter(1, 1.f);
+    system.Update(world, 0.25f);
+    CHECK(ctx, NearVec3(walking->rootMotionPosition, {0.f, 0.f, 0.5f}, 1e-4f));
     fs::remove_all(root);
 }
 
@@ -3027,6 +3342,9 @@ int RunAnimationTests()
     suite.Add("Blend space file round trip", TestBlendSpaceFileRoundTrip);
     suite.Add("Blend space weights and phase sync", TestBlendSpaceWeightsAndPhase);
     suite.Add("Blend space pose, events, root motion", TestBlendSpaceInAnimationSystem);
+    suite.Add("Blend space 2D file round trip", TestBlendSpace2DFileRoundTrip);
+    suite.Add("Blend space 2D weights, border, special cases", TestBlendSpace2DWeights);
+    suite.Add("Blend space 2D pose, events, root motion", TestBlendSpace2DInAnimationSystem);
     suite.Add("Rest pose of a scaled, rotated rig", TestRestPoseOfScaledRig);
     suite.Add("Root animator poses all skins of its skeleton", TestRootAnimatorPosesAllSkinsOfItsSkeleton);
     suite.Add("Layer file round trip, compile", TestLayerFileRoundTrip);

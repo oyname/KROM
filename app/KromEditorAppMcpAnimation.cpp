@@ -78,24 +78,35 @@ std::string LiveJson(const anim::CompiledAnimationController& c, const anim::Ani
     if (in.current >= 0 && static_cast<size_t>(in.current) < c.states.size())
     {
         const auto& state = c.states[static_cast<size_t>(in.current)];
-        const bool blend = state.kind == anim::AnimationStateKind::BlendSpace1D;
-        json += ",\"kind\":" + JsonQuote(blend ? "blend1d" : "clip");
+        const bool blend = anim::IsBlendSpaceKind(state.kind);
+        const bool planar = state.kind == anim::AnimationStateKind::BlendSpace2D;
+        json += ",\"kind\":" + JsonQuote(planar ? "blend2d" : blend ? "blend1d" : "clip");
         json += ",\"timeSeconds\":" + Num(in.currentTime);
         json += ",\"normalizedTime\":" + Num(anim::NormalizedStateTime(c, in.current, in.currentTime));
         if (blend)
         {
             const auto weights = anim::BlendSpaceWeightsOf(c, in.current, in);
             json += ",\"cycleSeconds\":" + Num(anim::BlendSpaceCycleDuration(c, weights));
+            if (planar)
+            {
+                // The point on the plane (an axis without parameter stays at 0) and the triangle count.
+                const auto value = [&](int32_t parameter) {
+                    return parameter >= 0 && static_cast<size_t>(parameter) < in.parameters.size()
+                               ? in.parameters[static_cast<size_t>(parameter)]
+                               : 0.f;
+                };
+                json += ",\"at\":[" + Num(value(state.blendParameter)) + "," + Num(value(state.blendParameterY)) + "]";
+                json += ",\"triangles\":" + std::to_string(state.triangleCount);
+            }
             std::string clips;
             for (uint32_t i = 0; i < state.sampleCount; ++i)
             {
                 const int32_t index = static_cast<int32_t>(state.firstSample + i);
                 const auto& sample = c.blendSamples[static_cast<size_t>(index)];
-                float weight = 0.f;
-                if (index == weights.a) weight += weights.a == weights.b ? 1.f : 1.f - weights.weightB;
-                if (index == weights.b && weights.b != weights.a) weight += weights.weightB;
+                const float weight = weights.WeightOf(index);
                 if (!clips.empty()) clips += ',';
-                clips += "{\"clip\":" + JsonQuote(sample.clipAssetPath) + ",\"at\":" + Num(sample.position) +
+                clips += "{\"clip\":" + JsonQuote(sample.clipAssetPath) + ",\"at\":" +
+                         (planar ? "[" + Num(sample.position) + "," + Num(sample.positionY) + "]" : Num(sample.position)) +
                          ",\"share\":" + Num(weight) + ",\"durationSeconds\":" + Num(sample.duration) +
                          ",\"clipTime\":" + Num(anim::BlendSampleTime(c, in.current, index, in.currentTime)) +
                          ",\"found\":" + (sample.found ? "true" : "false") + "}";
@@ -439,7 +450,11 @@ void KromEditorApp::RegisterMcpAnimationTools(engine::mcp::McpServer& server)
         "mask? (bone names: each with all bones below; [] = whole skeleton; see controller_get "
         "skeletonBones); "
         "'add_state' clip? (Assets path, none = empty state: lets the layers below through), "
-        "blendSpace?, name?, x?, y?; 'add_transition' from (state id/name or \"any\"), to, "
+        "blendSpace? (true or \"1d\": on one axis, \"2d\": on a plane), name?, x?, y?; "
+        "'set_blend_space' state (id/name of a blend space of the shown graph), axes? (1 or 2: "
+        "switches between 1D and 2D), param? (1D) or paramX?/paramY? (2D; parameter names), "
+        "samples? [{clip (Assets path), at (1D: number, 2D: [x, y])}] (replaces all its clips); "
+        "'add_transition' from (state id/name or \"any\"), to, "
         "conditions? [{param (name), op (greater, less, equals, notEquals, isTrue, isFalse, "
         "triggered), value?}], blend? (s), exitTime? (normalized; sets 'has exit time'), priority?; "
         "'add_parameter' type (float, int, bool, trigger), name?, default?; 'set_entry' state; "
@@ -447,10 +462,12 @@ void KromEditorApp::RegisterMcpAnimationTools(engine::mcp::McpServer& server)
         "(the whole working copy as .animctrl JSON text, e.g. from controller_get); 'save'. "
         "Returns the ids created, the shown layer, the selection and the problems.",
         R"j({"type":"object","properties":{)j"
-        R"j("action":{"type":"string","enum":["open","show_layer","add_layer","set_layer","add_state","add_transition","add_parameter","set_entry","select","delete","replace","save"]},)j"
+        R"j("action":{"type":"string","enum":["open","show_layer","add_layer","set_layer","add_state","set_blend_space","add_transition","add_parameter","set_entry","select","delete","replace","save"]},)j"
         R"j("path":{"type":"string"},"layer":{"type":"string"},"name":{"type":"string"},)j"
         R"j("weight":{"type":"number"},"mask":{"type":"array","items":{"type":"string"}},)j"
-        R"j("clip":{"type":"string"},"blendSpace":{"type":"boolean"},"x":{"type":"number"},"y":{"type":"number"},)j"
+        R"j("clip":{"type":"string"},"blendSpace":{"type":["boolean","string"],"description":"true/\"1d\" or \"2d\""},)j"
+        R"j("axes":{"type":"integer"},"param":{"type":"string"},"paramX":{"type":"string"},"paramY":{"type":"string"},)j"
+        R"j("samples":{"type":"array","items":{"type":"object"}},"x":{"type":"number"},"y":{"type":"number"},)j"
         R"j("from":{"type":"string"},"to":{"type":"string"},"conditions":{"type":"array","items":{"type":"object"}},)j"
         R"j("blend":{"type":["number","string"],"description":"add_transition: cross-fade seconds; set_layer: replace or additive"},)j"
         R"j("exitTime":{"type":"number"},"priority":{"type":"integer"},)j"
@@ -551,11 +568,17 @@ void KromEditorApp::RegisterMcpAnimationTools(engine::mcp::McpServer& server)
             {
                 const float x = static_cast<float>(call.ArgNumber("x", 200.0));
                 const float y = static_cast<float>(call.ArgNumber("y", 100.0));
-                created = call.ArgBool("blendSpace", false) ? ed::ControllerGraphAddBlendSpace(ctx, x, y)
-                                                            : ed::ControllerGraphAddState(ctx, call.ArgString("clip"), x, y);
+                // blendSpace: true or "1d" (one axis), "2d" (a plane).
+                const auto* kindArg = call.Args().Get("blendSpace");
+                const std::string kindName = kindArg && kindArg->IsString() ? kindArg->AsString() : std::string{};
+                if (!kindName.empty() && kindName != "1d" && kindName != "2d")
+                    return fail("blendSpace is true, \"1d\" or \"2d\"");
+                const bool blendSpace = !kindName.empty() || call.ArgBool("blendSpace", false);
+                created = blendSpace ? ed::ControllerGraphAddBlendSpace(ctx, x, y, kindName == "2d")
+                                     : ed::ControllerGraphAddState(ctx, call.ArgString("clip"), x, y);
                 if (created.empty())
                     return fail("the state could not be added");
-                if (call.ArgBool("blendSpace", false) && !call.ArgString("clip").empty())
+                if (blendSpace && !call.ArgString("clip").empty())
                     ed::ControllerGraphAddBlendSample(ctx, created, call.ArgString("clip"));
                 if (const std::string name = call.ArgString("name"); !name.empty())
                     ed::ControllerGraphEdit(ctx, [&](anim::AnimationControllerAsset& a) {
@@ -568,6 +591,99 @@ void KromEditorApp::RegisterMcpAnimationTools(engine::mcp::McpServer& server)
                         for (auto& layer : a.layers)
                             rename(layer.graph.states);
                     });
+            }
+            else if (action == "set_blend_space")
+            {
+                const std::string id = ResolveState(call.ArgString("state"));
+                const auto* asset = ed::ControllerGraphAsset();
+                const anim::AnimationStateDesc* target = nullptr;
+                const auto find = [&](const std::vector<anim::AnimationStateDesc>& states) {
+                    for (const auto& state : states)
+                        if (state.id == id)
+                            target = &state;
+                };
+                find(asset->states);
+                for (const auto& layer : asset->layers)
+                    find(layer.graph.states);
+                if (id.empty() || !target || !anim::IsBlendSpaceKind(target->kind))
+                    return fail("state must name a blend space of the shown graph");
+                const auto& args = call.Args();
+                bool planar = target->kind == anim::AnimationStateKind::BlendSpace2D;
+                if (args.Get("axes"))
+                {
+                    const int axes = static_cast<int>(call.ArgNumber("axes", 1.0));
+                    if (axes != 1 && axes != 2)
+                        return fail("axes is 1 or 2");
+                    planar = axes == 2;
+                }
+                // Parameter names (or ids) to ids; only float and int parameters drive an axis.
+                std::string problem;
+                const auto parameterId = [&](const char* key, std::string& out) {
+                    if (!args.Get(key))
+                        return false;
+                    const std::string name = call.ArgString(key);
+                    out.clear();
+                    for (const auto& p : asset->parameters)
+                        if ((p.name == name || p.id == name) &&
+                            (p.type == anim::AnimationParameterType::Float || p.type == anim::AnimationParameterType::Int))
+                            out = p.id;
+                    if (out.empty() && !name.empty())
+                        problem = "no float or int parameter '" + name + "'";
+                    return true;
+                };
+                std::string paramX, paramY;
+                const bool setX = parameterId(planar ? "paramX" : "param", paramX);
+                const bool setY = planar && parameterId("paramY", paramY);
+                if (!problem.empty())
+                    return fail(problem);
+                std::vector<anim::AnimationBlendSampleDesc> samples;
+                const auto* list = args.Get("samples");
+                if (list && list->IsArray())
+                    for (const auto& item : list->arrayVal)
+                    {
+                        if (!item.IsObject())
+                            continue;
+                        anim::AnimationBlendSampleDesc sample;
+                        if (const auto* clip = item.Get("clip"); clip && clip->IsString())
+                            sample.clipAssetPath = clip->AsString();
+                        const auto* at = item.Get("at");
+                        if (at && at->IsNumber())
+                            sample.position = static_cast<float>(at->numVal);
+                        else if (at && at->IsArray() && at->arrayVal.size() == 2u && at->arrayVal[0].IsNumber() && at->arrayVal[1].IsNumber())
+                        {
+                            sample.position = static_cast<float>(at->arrayVal[0].numVal);
+                            sample.positionY = static_cast<float>(at->arrayVal[1].numVal);
+                        }
+                        else
+                            return fail("every sample needs 'at': a number (1D) or [x, y] (2D)");
+                        if (at->IsArray() != planar)
+                            return fail(planar ? "a 2D blend space takes 'at' as [x, y]" : "a 1D blend space takes 'at' as a number");
+                        samples.push_back(std::move(sample));
+                    }
+                ed::ControllerGraphEdit(ctx, [&](anim::AnimationControllerAsset& a) {
+                    const auto set = [&](std::vector<anim::AnimationStateDesc>& states) {
+                        for (auto& state : states)
+                            if (state.id == id)
+                            {
+                                state.kind = planar ? anim::AnimationStateKind::BlendSpace2D : anim::AnimationStateKind::BlendSpace1D;
+                                if (setX)
+                                    state.blendParameterId = paramX;
+                                if (setY)
+                                    state.blendParameterIdY = paramY;
+                                if (list && list->IsArray())
+                                    state.samples = samples;
+                                if (!planar)
+                                {
+                                    state.blendParameterIdY.clear();
+                                    for (auto& sample : state.samples)
+                                        sample.positionY = 0.f;
+                                }
+                            }
+                    };
+                    set(a.states);
+                    for (auto& layer : a.layers)
+                        set(layer.graph.states);
+                });
             }
             else if (action == "add_transition")
             {
