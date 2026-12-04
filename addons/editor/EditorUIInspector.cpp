@@ -6035,13 +6035,13 @@ void DrawInspector(EditorFrameContext& ctx)
     {
         const bool isCamera = ctx.world.Has<CameraComponent>(selected);
 
-        if (!isCamera)
+        // An object without mesh has its "Visible" box in the header above: showing a
+        // second, disabled one here only repeated the label (and its widget id).
+        auto* meshComp = ctx.world.Get<MeshComponent>(selected);
+        if (!isCamera && meshComp)
         {
-            auto* meshComp = ctx.world.Get<MeshComponent>(selected);
             const auto* visibility = ctx.world.Get<VisibilityComponent>(selected);
-            bool isVisible = (!meshComp || meshComp->visible) && (!visibility || visibility->visible);
-            const bool hasNoMesh = (meshComp == nullptr);
-            if (hasNoMesh) ImGui::BeginDisabled();
+            bool isVisible = meshComp->visible && (!visibility || visibility->visible);
             if (value_ui::Checkbox(TranslateLabel("field.visible", "Visible").c_str(), &isVisible))
             {
                 const EditorComponentTarget targets[] = {
@@ -6053,7 +6053,6 @@ void DrawInspector(EditorFrameContext& ctx)
                     if (auto* mesh = ctx.world.Get<MeshComponent>(selected)) mesh->visible = isVisible;
                 });
             }
-            if (hasNoMesh) ImGui::EndDisabled();
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip(
                     Translate("inspector.visible_tip"));
