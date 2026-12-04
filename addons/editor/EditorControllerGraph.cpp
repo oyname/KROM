@@ -1391,6 +1391,9 @@ void DrawCanvas(EditorFrameContext& ctx)
                 clip = state->clipAssetPath.empty() ? std::string(Translate("controller.no_clip"))
                                                     : EditorClipLabel(ctx, state->clipAssetPath);
             }
+            // States of a sync group name it behind the clip.
+            if (!state->syncGroup.empty())
+                clip += std::string("   " ICON_LC_REFRESH_CW " ") + state->syncGroup;
             dl.AddText(ImVec2(n.min.x + pad, n.min.y + pad * 0.6f + ImGui::GetFontSize() + 2.f),
                        missingClip ? dangerColor : theme::U32(theme::kTextDisabled), clip.c_str());
         }
@@ -2317,6 +2320,41 @@ void DrawStateCard(EditorFrameContext& ctx, anim::AnimationStateDesc& state)
         BeginEdit();
         state.speed = speed;
     }
+    // Sync group: none, one already used in this graph, or a new name.
+    value_ui::RowLabel(Translate("controller.sync_group"));
+    if (ImGui::BeginCombo("##state_sync_group", state.syncGroup.empty() ? Translate("controller.sync_group_none")
+                                                                        : state.syncGroup.c_str()))
+    {
+        std::string chosen = state.syncGroup;
+        if (ImGui::Selectable(Translate("controller.sync_group_none"), state.syncGroup.empty()))
+            chosen.clear();
+        std::vector<std::string> groups;
+        for (const auto& other : Graph().states)
+            if (!other.syncGroup.empty() && std::find(groups.begin(), groups.end(), other.syncGroup) == groups.end())
+                groups.push_back(other.syncGroup);
+        for (const auto& group : groups)
+            if (ImGui::Selectable(group.c_str(), group == state.syncGroup))
+                chosen = group;
+        ImGui::Separator();
+        static char newGroup[64] = "";
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::InputTextWithHint("##state_sync_group_new", Translate("controller.sync_group_new"), newGroup, sizeof(newGroup),
+                                     ImGuiInputTextFlags_EnterReturnsTrue) &&
+            newGroup[0] != '\0')
+        {
+            chosen = newGroup;
+            newGroup[0] = '\0';
+            ImGui::CloseCurrentPopup();
+        }
+        if (chosen != state.syncGroup)
+        {
+            BeginEdit();
+            state.syncGroup = chosen;
+        }
+        ImGui::EndCombo();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", Translate("controller.sync_group_tip"));
     if (Graph().entryState != state.id)
     {
         if (ImGui::Button(TranslateLabel("controller.set_entry", "Set as Start State").c_str(), ImVec2(-FLT_MIN, 0.f)))
