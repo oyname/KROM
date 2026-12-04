@@ -1,4 +1,3 @@
-
 {
   "kromclips": 1,
   "fps": 24,
@@ -7,6 +6,15 @@
       "id": "3e1e6a6f",
       "name": "animation",
       "source": "animation",
+      "loop": true,
+      "rootMotion": false
+    },
+    {
+      "id": "b1e5d001",
+      "name": "Stand",
+      "source": "animation",
+      "start": 0,
+      "end": 1,
       "loop": true,
       "rootMotion": false
     }

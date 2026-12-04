@@ -1,0 +1,79 @@
+
+{
+  "kromanimctrl": 1,
+  "entry": "sd0af",
+  "parameters": [
+    {
+      "id": "p2643",
+      "name": "value",
+      "type": "float",
+      "default": 0
+    }
+  ],
+  "states": [
+    {
+      "id": "sa3e9",
+      "name": "Armature|mixamo.com|Layer0",
+      "kind": "clip",
+      "clip": "Models/ybotanim.glb#clip/b7317cc3",
+      "speed": 1,
+      "pos": [
+        300,
+        200
+      ]
+    },
+    {
+      "id": "sd0af",
+      "name": "Armature|mixamo.com|Layer0 2",
+      "kind": "clip",
+      "clip": "Models/ybotanimidle.glb#clip/654f2108",
+      "speed": 1,
+      "pos": [
+        180,
+        0
+      ]
+    }
+  ],
+  "transitions": [
+    {
+      "id": "tba83",
+      "from": "sd0af",
+      "to": "sa3e9",
+      "priority": 0,
+      "conditions": [
+        {
+          "param": "p2643",
+          "op": "greater",
+          "value": 0
+        }
+      ],
+      "blend": 0.25,
+      "interruptible": true
+    },
+    {
+      "id": "t485f",
+      "from": "sa3e9",
+      "to": "sd0af",
+      "priority": 0,
+      "conditions": [
+        {
+          "param": "p2643",
+          "op": "less",
+          "value": 0
+        }
+      ],
+      "blend": 0.25,
+      "interruptible": true
+    }
+  ],
+  "editor": {
+    "entryPos": [
+      0,
+      0
+    ],
+    "anyPos": [
+      0,
+      120
+    ]
+  }
+}

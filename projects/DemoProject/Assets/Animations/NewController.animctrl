@@ -1,19 +1,31 @@
 
 {
-  "kromanimctrl": 1,
-  "entry": "scf30",
+  "kromanimctrl": 2,
+  "entry": "sb78c",
   "parameters": [
+    {
+      "id": "p9971",
+      "name": "speed",
+      "type": "float",
+      "default": 0
+    }
   ],
   "states": [
     {
-      "id": "scf30",
-      "name": "State",
-      "kind": "clip",
-      "clip": "Animations/CesiumMan.anim#animation",
+      "id": "sb78c",
+      "name": "Blend Space",
+      "kind": "blend1d",
+      "param": "p9971",
       "speed": 1,
       "pos": [
-        220,
-        160
+        200,
+        80
+      ],
+      "samples": [
+        {
+          "clip": "Animations/CesiumMan.anim",
+          "at": 0
+        }
       ]
     }
   ],

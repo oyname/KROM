@@ -6,8 +6,16 @@
     "prefab-98153419941200-1": false
   },
   "Room 2": {
-    "prefab-16316348756700-546": true,
+    "prefab-16316348756700-546": false,
     "prefab-19023208080800-6": true,
+    "prefab-238724135946100-137": false,
+    "prefab-238724135946100-141": false,
+    "prefab-238724135946100-145": false,
+    "prefab-238724135946100-149": false,
+    "prefab-238724135946100-153": false,
+    "prefab-238724135946100-161": false,
+    "prefab-238724135946100-166": false,
+    "prefab-238724135946100-170": false,
     "prefab-33399249515600-34": false
   },
   "car": {
@@ -43,7 +51,7 @@
     "showGrid":false
   },
   "gizmo":{
-    "mode":2,
+    "mode":0,
     "space":0
   },
   "viewport":{
