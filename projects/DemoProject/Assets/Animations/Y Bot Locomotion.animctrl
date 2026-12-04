@@ -1,6 +1,6 @@
 
 {
-  "kromanimctrl": 3,
+  "kromanimctrl": 4,
   "entry": "s1oc0",
   "parameters": [
     {
@@ -12,6 +12,11 @@
     {
       "id": "pc43a",
       "name": "shoot",
+      "type": "trigger"
+    },
+    {
+      "id": "pb290",
+      "name": "hit",
       "type": "trigger"
     }
   ],
@@ -121,6 +126,75 @@
         "anyPos": [
           60,
           300
+        ]
+      }
+    },
+    {
+      "id": "ld7f1",
+      "name": "Hit",
+      "weight": 0.4,
+      "blend": "additive",
+      "mask": [
+      ],
+      "entry": "s7fbf",
+      "states": [
+        {
+          "id": "s7fbf",
+          "name": "Empty",
+          "kind": "clip",
+          "clip": "",
+          "speed": 1,
+          "pos": [
+            200,
+            100
+          ]
+        },
+        {
+          "id": "s24a5",
+          "name": "Kick",
+          "kind": "clip",
+          "clip": "Models/kicktothegroin.glb#clip/019da361",
+          "speed": 1,
+          "pos": [
+            260,
+            220
+          ]
+        }
+      ],
+      "transitions": [
+        {
+          "id": "tea17",
+          "from": "any",
+          "to": "s24a5",
+          "priority": 0,
+          "conditions": [
+            {
+              "param": "pb290"
+            }
+          ],
+          "blend": 0.1,
+          "interruptible": true
+        },
+        {
+          "id": "tcd3e",
+          "from": "s24a5",
+          "to": "s7fbf",
+          "priority": 0,
+          "conditions": [
+          ],
+          "blend": 0.2,
+          "exitTime": 0.9,
+          "interruptible": true
+        }
+      ],
+      "editor": {
+        "entryPos": [
+          0,
+          20
+        ],
+        "anyPos": [
+          0,
+          200
         ]
       }
     }

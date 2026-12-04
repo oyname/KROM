@@ -1,0 +1,14 @@
+
+{
+  "kromclips": 1,
+  "fps": 24,
+  "clips": [
+    {
+      "id": "019da361",
+      "name": "Kick",
+      "source": "Armature|mixamo.com|Layer0",
+      "loop": false,
+      "rootMotion": false
+    }
+  ]
+}
