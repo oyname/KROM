@@ -1,11 +1,89 @@
 
 {
   "scene": "EditorScene",
-  "entityCount": 6,
+  "entityCount": 5,
   "entities": [
     {
       "entityId": 2560258,
       "entityIndex": 10001,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Stresstest"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "5b1e7c42-9a3d-4f60-8c21-6d0e2f9a4b17"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0, 0, 0],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "ScriptList",
+          "scripts": [
+            {
+              "class": "StressSpawner",
+              "fields": {
+                "cubePrefab": "Prefabs/StressCube.prefab",
+                "seed": 1,
+                "count": 5000,
+                "areaSize": [120, 40, 120]
+              }
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 2
+        }
+      ]
+    },
+    {
+      "entityId": 2560514,
+      "entityIndex": 10002,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "sphere"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-184522712264500-1"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0, 0, -4.25],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-0"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 1
+        }
+      ]
+    },
+    {
+      "entityId": 2560770,
+      "entityIndex": 10003,
       "entityGeneration": 2,
       "components": [
         {
@@ -67,42 +145,8 @@
       ]
     },
     {
-      "entityId": 2560514,
-      "entityIndex": 10002,
-      "entityGeneration": 2,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "sphere"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-184522712264500-1"
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [0, 0, -4.25],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-0"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 1
-        }
-      ]
-    },
-    {
-      "entityId": 2560770,
-      "entityIndex": 10003,
+      "entityId": 2561026,
+      "entityIndex": 10004,
       "entityGeneration": 2,
       "components": [
         {
@@ -153,8 +197,8 @@
       ]
     },
     {
-      "entityId": 2561026,
-      "entityIndex": 10004,
+      "entityId": 2561282,
+      "entityIndex": 10005,
       "entityGeneration": 2,
       "components": [
         {
@@ -209,50 +253,6 @@
         {
           "type": "EditorHierarchyComponent",
           "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 2561282,
-      "entityIndex": 10005,
-      "entityGeneration": 2,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Stresstest"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "5b1e7c42-9a3d-4f60-8c21-6d0e2f9a4b17"
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [0, 0, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "ScriptList",
-          "scripts": [
-            {
-              "class": "StressSpawner",
-              "fields": {
-                "cubePrefab": "Prefabs/StressCube.prefab",
-                "seed": 1,
-                "count": 5000,
-                "areaSize": [120, 40, 120]
-              }
-            }
-          ]
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 2
         }
       ]
     }

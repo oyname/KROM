@@ -7,7 +7,7 @@
       "id": "p1oc0",
       "name": "speed",
       "type": "float",
-      "default": 0
+      "default": 2.76757
     },
     {
       "id": "pc43a",
@@ -34,11 +34,11 @@
       "samples": [
         {
           "clip": "Models/ybotanimidle.glb#clip/654f2108",
-          "at": 0
+          "at": 2.85
         },
         {
           "clip": "Models/ybotanimwalk.glb#clip/5e82d4b1",
-          "at": 1.5
+          "at": 3.25
         },
         {
           "clip": "Models/ybotanimrun.glb#clip/7a3c91e5",
@@ -132,7 +132,7 @@
     {
       "id": "ld7f1",
       "name": "Hit",
-      "weight": 0.4,
+      "weight": 0.5,
       "blend": "additive",
       "mask": [
       ],
@@ -156,8 +156,8 @@
           "clip": "Models/kicktothegroin.glb#clip/019da361",
           "speed": 1,
           "pos": [
-            260,
-            220
+            200,
+            200
           ]
         }
       ],

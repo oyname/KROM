@@ -7,7 +7,7 @@ alphaMode opaque
 alphaCutoff 0.5
 baseColorFactor 0.875862062 0.875862062 0.875862062 1
 emissiveFactor 0 0 0
-metallicFactor 0.0399999991
+metallicFactor 0.600000024
 roughnessFactor 0.5
 specularFactor 0.5
 normalScale 4
@@ -23,5 +23,6 @@ normalTexture
 occlusionTexture 
 emissiveTexture 
 graphOutputs 1 0 2 0 0 0 0 0 0 1 0 0 0
-graphNode 1 0 0 0 1 1 1 100 -100 "Textures/checkered_pavement_tiles_diff_2k.png" 0 1 1 0 0 0 0 0 0 0
-graphNode 2 0 0 0 1 1 1 100 140 "Textures/checkered_pavement_tiles_nor_dx_2k.png" 0 1 1 0 0 0 0 0 0 0
+graphNode 1 0 0 0 1 1 1 100 -100 "Textures/checkered_pavement_tiles_diff_2k.png" 0 1 1 0 0 0 0 3 0 0
+graphNode 2 0 0 0 1 1 1 100 140 "Textures/checkered_pavement_tiles_nor_dx_2k.png" 0 1 1 0 0 0 0 3 0 0
+graphNode 3 17 0 0 5 4 0 -160 100 "" 0 1 1 0 0 0 0 0 0 0

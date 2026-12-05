@@ -1,11 +1,12 @@
 {
-  "lastScene":"car",
+  "lastScene":"Room 2",
   "hierarchy":
 {
   "Room 0": {
     "prefab-98153419941200-1": false
   },
   "Room 2": {
+    "695917ca-28bd-66aa-7356-ad70bf347e8a": true,
     "prefab-16316348756700-546": false,
     "prefab-19023208080800-6": true,
     "prefab-238724135946100-137": false,
@@ -34,7 +35,7 @@
     "fovDeg":60,
     "nearPlane":0.0500000007,
     "farPlane":3000,
-    "moveSpeed":14
+    "moveSpeed":2
   },
   "layers":["Default","EditorGizmo","Transparent","UI","User0","User1","User2","User3","","","","","","","","","","","","","","","","","","","","","","","",""],
   "codeEditor":{
@@ -51,13 +52,13 @@
     "showGrid":false
   },
   "gizmo":{
-    "mode":0,
-    "space":0
+    "mode":1,
+    "space":1
   },
   "viewport":{
     "playAllParticles":false,
     "showIcons":true,
-    "showCameraPreview":false,
+    "showCameraPreview":true,
     "showPerfOverlay":true,
     "showProfiler":false,
     "profilerSections":31,
@@ -68,6 +69,7 @@
     "apply":true,
     "finalGather":true,
     "gatherHistory":23,
+    "quality":"very_high",
     "strength":1,
     "rayBudgetK":128,
     "rayLength":10,
