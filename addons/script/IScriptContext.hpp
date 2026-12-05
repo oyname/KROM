@@ -439,6 +439,14 @@ public:
     bool SetIkWeight(float weight, EntityID constrained = NULL_ENTITY);
     [[nodiscard]] float GetIkWeight(EntityID constrained = NULL_ENTITY);
 
+    // ── Foot Placement ───────────────────────────────────────────────────────
+    // `figure` is the object with the Foot Placement, or an object above it;
+    // default: this object. Weight 0..1 against the animated pose: 0 leaves the
+    // feet as animated (a figure without a character controller in the air, a
+    // roll, a ladder). False without a Foot Placement.
+    bool SetFootPlacementWeight(float weight, EntityID figure = NULL_ENTITY);
+    [[nodiscard]] float GetFootPlacementWeight(EntityID figure = NULL_ENTITY);
+
     // ── Transform (lokaler Raum) ─────────────────────────────────────────────
     [[nodiscard]] math::Vec3 GetPosition(EntityID entity = NULL_ENTITY);
     void SetPosition(const math::Vec3& position, EntityID entity = NULL_ENTITY);

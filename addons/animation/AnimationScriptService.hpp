@@ -37,6 +37,8 @@ public:
     bool    GetIkWeight(EntityID constrained, float& out) override;
     bool    SetLayerWeight(EntityID entity, std::string_view layer, float weight) override;
     bool    GetLayerWeight(EntityID entity, std::string_view layer, float& out) override;
+    bool    SetFootPlacementWeight(EntityID figure, float weight) override;
+    bool    GetFootPlacementWeight(EntityID figure, float& out) override;
 
 private:
     // The animator with a bound controller, or nullptr (reported once per entity).

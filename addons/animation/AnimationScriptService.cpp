@@ -312,4 +312,20 @@ bool AnimationScriptService::GetLayerWeight(EntityID entity, std::string_view la
     return runtime != nullptr;
 }
 
+bool AnimationScriptService::SetFootPlacementWeight(EntityID figure, float weight)
+{
+    FootPlacementComponent* placement = FindOnOrBelow<FootPlacementComponent>(m_world, figure);
+    if (!placement)
+        return false;
+    placement->weight = std::clamp(weight, 0.f, 1.f);
+    return true;
+}
+
+bool AnimationScriptService::GetFootPlacementWeight(EntityID figure, float& out)
+{
+    const FootPlacementComponent* placement = FindOnOrBelow<FootPlacementComponent>(m_world, figure);
+    out = placement ? placement->weight : 0.f;
+    return placement != nullptr;
+}
+
 } // namespace engine::addons::animation

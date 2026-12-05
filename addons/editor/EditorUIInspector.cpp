@@ -3801,6 +3801,238 @@ static void DrawTwoBoneIkSection(EditorFrameContext& ctx, EntityID entity)
         value_ui::TextDisabled("%s %.3f", Translate("ik.distance_left"), ik->distanceLeft);
 }
 
+// Saved fields only: runtime state (smoothing, last solve) is no edit.
+struct FootPlacementEqual
+{
+    bool operator()(const FootPlacementComponent& a, const FootPlacementComponent& b) const noexcept
+    {
+        if (a.feet.size() != b.feet.size())
+            return false;
+        for (size_t i = 0; i < a.feet.size(); ++i)
+            if (a.feet[i].bone != b.feet[i].bone || a.feet[i].midBone != b.feet[i].midBone ||
+                a.feet[i].rootBone != b.feet[i].rootBone)
+                return false;
+        return a.pelvisBone == b.pelvisBone && a.traceUp == b.traceUp && a.traceDown == b.traceDown &&
+               a.maxPelvisOffset == b.maxPelvisOffset && a.maxFootTilt == b.maxFootTilt && a.footSpeed == b.footSpeed &&
+               a.pelvisSpeed == b.pelvisSpeed && a.weight == b.weight && a.weightParameter == b.weightParameter;
+    }
+};
+
+// Foot placement: the feet of the figure follow the ground (steps, ramps).
+static void DrawFootPlacementSection(EditorFrameContext& ctx, EntityID entity)
+{
+    auto* placement = ctx.world.Get<FootPlacementComponent>(entity);
+    if (!placement)
+        return;
+    const bool open = ComponentHeader(TranslateLabel("component.foot_placement", "Foot Placement##foot_hdr").c_str(),
+                                      ComponentIcon::Animator, ImGuiTreeNodeFlags_DefaultOpen);
+    if (BeginComponentContextMenu("##foot_hdr_ctx"))
+    {
+        DrawComponentClipboardMenuItems<FootPlacementComponent>(ctx, entity, "component.foot_placement");
+        ImGui::Separator();
+        if (ImGui::MenuItem(TranslateLabel("component.remove_foot_placement", "Remove Foot Placement").c_str()))
+        {
+            EditComponents<FootPlacementComponent>(ctx, "history.remove_component", entity,
+                                                   [&] { ctx.world.Remove<FootPlacementComponent>(entity); });
+            ImGui::EndPopup();
+            return;
+        }
+        ImGui::EndPopup();
+    }
+    if (!open)
+        return;
+    ComponentUndoScope<FootPlacementComponent, FootPlacementEqual> undo(ctx, entity, "foot_placement",
+                                                                         "history.edit_foot_placement");
+    namespace anim = ::engine::addons::animation;
+
+    const EntityID animator = anim::FindAimAnimator(ctx.world, entity);
+    const assets::SkeletonAsset* skeleton =
+        animator.IsValid() ? anim::FindAnimatorSkeleton(ctx.world, ctx.registry, animator) : nullptr;
+    if (!skeleton)
+        ImGui::TextColored(theme::kWarning, "%s", Translate("foot.no_animator"));
+
+    // Pelvis and feet by name, with the name recognition of retargeting's Auto Map.
+    if (!skeleton) ImGui::BeginDisabled();
+    if (ImGui::Button(TranslateLabel("foot.auto_fill", "Auto Fill###foot_auto_fill").c_str()) && skeleton)
+    {
+        if (anim::AutoFillFootPlacement(*skeleton, *placement))
+            undo.CommitOnExit();
+    }
+    if (!skeleton) ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("%s", Translate("foot.auto_fill_tip"));
+
+    const std::string none = TranslateLabel("aim.no_parameter", "(none)");
+    const std::string automatic = TranslateLabel("ik.automatic", "(automatic)");
+    const auto boneIndex = [&](const std::string& name) {
+        if (skeleton)
+            for (size_t b = 0; b < skeleton->bones.size(); ++b)
+                if (skeleton->bones[b].name == name)
+                    return static_cast<int32_t>(b);
+        return -1;
+    };
+    // Combo over the skeleton's bones; `above` >= 0 lists only the bones above that
+    // one. An empty name shows `emptyLabel`.
+    const auto boneCombo = [&](const char* label, std::string& name, const std::string& emptyLabel, int32_t above) {
+        std::string rowId;
+        if (ImGui::BeginCombo(value_ui::RowId(label, rowId), name.empty() ? emptyLabel.c_str() : name.c_str()))
+        {
+            if (ImGui::Selectable(emptyLabel.c_str(), name.empty()))
+            {
+                name.clear();
+                undo.CommitOnExit();
+            }
+            const auto item = [&](const std::string& bone) {
+                if (ImGui::Selectable(bone.c_str(), bone == name))
+                {
+                    name = bone;
+                    undo.CommitOnExit();
+                }
+            };
+            if (skeleton && above >= 0)
+            {
+                int32_t b = skeleton->bones[static_cast<size_t>(above)].parentIndex;
+                for (size_t guard = 0; b >= 0 && static_cast<size_t>(b) < skeleton->bones.size() && guard <= skeleton->bones.size();
+                     b = skeleton->bones[static_cast<size_t>(b)].parentIndex, ++guard)
+                    item(skeleton->bones[static_cast<size_t>(b)].name);
+            }
+            else if (skeleton)
+                for (const assets::Bone& bone : skeleton->bones)
+                    item(bone.name);
+            ImGui::EndCombo();
+        }
+        if (skeleton && !name.empty() && boneIndex(name) < 0)
+            ImGui::TextColored(theme::kWarning, "%s  %s", name.c_str(), Translate("foot.bone_missing"));
+    };
+
+    boneCombo(TranslateLabel("foot.pelvis", "Pelvis##foot_pelvis").c_str(), placement->pelvisBone, none, -1);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", Translate("foot.pelvis_tip"));
+
+    ImGui::SeparatorText(Translate("foot.feet"));
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", Translate("foot.feet_tip"));
+    for (size_t i = 0; i < placement->feet.size();)
+    {
+        FootPlacementComponent::Foot& foot = placement->feet[i];
+        ImGui::PushID(static_cast<int>(i));
+        boneCombo(TranslateLabel("foot.foot", "Foot##foot_bone").c_str(), foot.bone, none, -1);
+        const int32_t footBone = boneIndex(foot.bone);
+        int32_t midBone = -1, rootBone = -1;
+        if (skeleton && footBone >= 0)
+        {
+            if (anim::ResolveTwoBoneIkChain(*skeleton, footBone, foot.midBone, foot.rootBone, midBone, rootBone))
+            {
+                ImGui::PushTextWrapPos(0.f);
+                value_ui::TextDisabled("%s  >  %s  >  %s", skeleton->bones[static_cast<size_t>(rootBone)].name.c_str(),
+                                       skeleton->bones[static_cast<size_t>(midBone)].name.c_str(), foot.bone.c_str());
+                ImGui::PopTextWrapPos();
+            }
+            else
+                ImGui::TextColored(theme::kWarning, "%s", Translate("ik.bone_not_in_chain"));
+            ImGui::PushID("mid");
+            boneCombo(TranslateLabel("ik.mid_bone", "Mid Joint##foot_mid").c_str(), foot.midBone, automatic, footBone);
+            ImGui::PopID();
+            ImGui::PushID("root");
+            boneCombo(TranslateLabel("ik.root_bone", "Root Joint##foot_root").c_str(), foot.rootBone, automatic,
+                      midBone >= 0 ? midBone : footBone);
+            ImGui::PopID();
+        }
+        // While playing: what the ray found under this foot.
+        if (foot.traced)
+        {
+            if (foot.hit)
+                value_ui::TextDisabled("%s %+.3f", Translate("foot.ground_offset"), foot.groundOffset);
+            else
+                value_ui::TextDisabled("%s", Translate("foot.no_ground"));
+        }
+        const bool remove = ImGui::SmallButton(TranslateLabel("foot.remove_foot", "Remove Foot##foot_remove").c_str());
+        ImGui::PopID();
+        if (remove)
+        {
+            placement->feet.erase(placement->feet.begin() + static_cast<std::ptrdiff_t>(i));
+            undo.CommitOnExit();
+        }
+        else
+            ++i;
+        ImGui::Separator();
+    }
+    if (ImGui::Button(TranslateLabel("foot.add_foot", "Add Foot###foot_add").c_str()))
+    {
+        placement->feet.emplace_back();
+        undo.CommitOnExit();
+    }
+
+    ImGui::SeparatorText(Translate("foot.trace"));
+    value_ui::DragFloat(TranslateLabel("foot.trace_up", "Ray Start Above Foot##foot_up").c_str(), &placement->traceUp, 0.01f, 0.f,
+                        5.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", Translate("foot.trace_tip"));
+    value_ui::DragFloat(TranslateLabel("foot.trace_down", "Reach Below Foot##foot_down").c_str(), &placement->traceDown, 0.01f,
+                        0.f, 5.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", Translate("foot.trace_tip"));
+    value_ui::DragFloat(TranslateLabel("foot.max_pelvis", "Max Pelvis Offset##foot_pelvis_max").c_str(),
+                        &placement->maxPelvisOffset, 0.01f, 0.f, 5.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", Translate("foot.max_pelvis_tip"));
+    value_ui::DragFloat(TranslateLabel("foot.max_tilt", "Max Foot Tilt##foot_tilt").c_str(), &placement->maxFootTilt, 0.5f, 0.f,
+                        90.f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", Translate("foot.max_tilt_tip"));
+    value_ui::DragFloat(TranslateLabel("foot.foot_speed", "Foot Speed##foot_speed").c_str(), &placement->footSpeed, 0.1f, 0.f,
+                        200.f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", Translate("foot.speed_tip"));
+    value_ui::DragFloat(TranslateLabel("foot.pelvis_speed", "Pelvis Speed##foot_pelvis_speed").c_str(), &placement->pelvisSpeed,
+                        0.1f, 0.f, 200.f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", Translate("foot.speed_tip"));
+    value_ui::SliderFloat(TranslateLabel("ik.weight", "Weight##foot_weight").c_str(), &placement->weight, 0.f, 1.f, "%.2f",
+                          ImGuiSliderFlags_AlwaysClamp);
+
+    // Optional controller parameter that multiplies the weight.
+    {
+        const auto* player = animator.IsValid() ? ctx.world.Get<AnimationPlayerComponent>(animator) : nullptr;
+        const auto* controller = player && player->HasController() ? &GetEditorAnimationController(ctx, player->controllerAssetPath)
+                                                                   : nullptr;
+        std::string rowId;
+        if (ImGui::BeginCombo(value_ui::RowId(TranslateLabel("aim.weight_parameter", "Weight from Parameter##foot_param").c_str(), rowId),
+                              placement->weightParameter.empty() ? none.c_str() : placement->weightParameter.c_str()))
+        {
+            if (ImGui::Selectable(none.c_str(), placement->weightParameter.empty()))
+            {
+                placement->weightParameter.clear();
+                undo.CommitOnExit();
+            }
+            if (controller)
+                for (const auto& parameter : controller->asset.parameters)
+                    if (ImGui::Selectable(parameter.name.c_str(), parameter.name == placement->weightParameter))
+                    {
+                        placement->weightParameter = parameter.name;
+                        undo.CommitOnExit();
+                    }
+            ImGui::EndCombo();
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", Translate("aim.weight_parameter_tip"));
+        if (!placement->weightParameter.empty() && controller &&
+            std::none_of(controller->asset.parameters.begin(), controller->asset.parameters.end(),
+                         [&](const auto& parameter) { return parameter.name == placement->weightParameter; }))
+            ImGui::TextColored(theme::kWarning, "%s", Translate("aim.parameter_missing"));
+    }
+
+    // While playing: how far the pelvis moved. Outside Play there is no ground to ask.
+    if (placement->hasPelvisState)
+        value_ui::TextDisabled("%s %+.3f", Translate("foot.pelvis_offset"), placement->pelvisOffset * placement->appliedWeight);
+    else
+    {
+        ImGui::PushTextWrapPos(0.f);
+        value_ui::TextDisabled("%s", Translate("foot.play_only"));
+        ImGui::PopTextWrapPos();
+    }
+}
+
 static void DrawAudioSourceSection(EditorFrameContext& ctx, EntityID entity)
 {
     auto* source = ctx.world.Get<AudioSourceComponent>(entity);
@@ -5164,7 +5396,7 @@ void DrawSceneSettingsPanel(EditorFrameContext& ctx)
     ImGui::End();
 }
 
-// Draws the component cards of one entity. shown (19 entries, indexed like the
+// Draws the component cards of one entity. shown (20 entries, indexed like the
 // drawers) limits which sections appear; null draws all of them.
 static void DrawComponentSections(EditorFrameContext& ctx, EntityID selected, const bool* shown = nullptr)
 {
@@ -5174,15 +5406,15 @@ static void DrawComponentSections(EditorFrameContext& ctx, EntityID selected, co
     if (isInactive) ImGui::BeginDisabled();
 
     using SectionDrawer = void (*)(EditorFrameContext&, EntityID);
-    static constexpr std::array<SectionDrawer, 19> drawers = {
+    static constexpr std::array<SectionDrawer, 20> drawers = {
         DrawTransformSection, DrawCameraSection, DrawLightSection, DrawMeshSection,
         DrawMaterialSlotsSection, DrawRigidBodySection, DrawColliderSection,
         DrawOBBSection, DrawCharacterControllerSection,
         DrawAudioSourceSection, DrawAudioListenerSection, DrawParticleEmitterSection,
         DrawMaterialSection, DrawScriptSection, DrawAnimatorSection, DrawReflectionProbeSection,
-        DrawPostProcessVolumeSection, DrawAimConstraintSection, DrawTwoBoneIkSection
+        DrawPostProcessVolumeSection, DrawAimConstraintSection, DrawTwoBoneIkSection, DrawFootPlacementSection
     };
-    static std::array<int, 19> order = {0, 1, 2, 15, 16, 3, 4, 5, 12, 14, 17, 18, 6, 7, 8, 9, 10, 11, 13};
+    static std::array<int, 20> order = {0, 1, 2, 15, 16, 3, 4, 5, 12, 14, 17, 18, 19, 6, 7, 8, 9, 10, 11, 13};
     // Each component as a card: subtle background, border and its type colour
     // as a stripe down the whole section. The background goes into a lower
     // draw channel because the section height is known only afterwards.
@@ -5297,6 +5529,19 @@ static void AddTwoBoneIkTo(EditorFrameContext& ctx, EntityID e)
 {
     EditComponents<TwoBoneIkComponent>(ctx, "history.add_component", e,
                                        [&] { ctx.world.Add<TwoBoneIkComponent>(e, TwoBoneIkComponent{}); });
+}
+
+// Starts with pelvis and feet found by name, as Auto Fill in the card does.
+static void AddFootPlacementTo(EditorFrameContext& ctx, EntityID e)
+{
+    EditComponents<FootPlacementComponent>(ctx, "history.add_component", e, [&] {
+        FootPlacementComponent placement;
+        namespace anim = ::engine::addons::animation;
+        if (const EntityID animator = anim::FindAimAnimator(ctx.world, e); animator.IsValid())
+            if (const auto* skeleton = anim::FindAnimatorSkeleton(ctx.world, ctx.registry, animator))
+                (void)anim::AutoFillFootPlacement(*skeleton, placement);
+        ctx.world.Add<FootPlacementComponent>(e, std::move(placement));
+    });
 }
 
 static void AddTriggerZoneTo(EditorFrameContext& ctx, EntityID e)
@@ -5425,6 +5670,16 @@ static void DrawAddComponentPopup(EditorFrameContext& ctx, std::span<const Entit
     if (hasIk) ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("%s", Translate("ik.help"));
+
+    const bool hasFootPlacement = AllTargetsHave<FootPlacementComponent>(ctx, targets);
+    if (hasFootPlacement) ImGui::BeginDisabled();
+    if (ImGui::MenuItem(TranslateLabel("component.foot_placement", "Foot Placement##foot_hdr").c_str()))
+        AddComponentToTargets(ctx, targets, addLabel,
+            [&](EntityID e) { return !ctx.world.Has<FootPlacementComponent>(e); },
+            [&](EntityID e) { AddFootPlacementTo(ctx, e); });
+    if (hasFootPlacement) ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("%s", Translate("foot.help"));
 
     auto hasMaterialAsset = [&](EntityID e) {
         const auto* mc = ctx.world.Get<MaterialComponent>(e);
@@ -5566,8 +5821,9 @@ static void DrawSharedComponentSections(EditorFrameContext& ctx, std::span<const
         {11, ComponentTypeID<ParticleEmitterComponent>::Get()},
         {15, ComponentTypeID<ReflectionProbeComponent>::Get()},
         {16, ComponentTypeID<PostProcessVolumeComponent>::Get()},
+        {19, ComponentTypeID<FootPlacementComponent>::Get()},
     };
-    std::array<bool, 19> shown{};
+    std::array<bool, 20> shown{};
     std::vector<uint32_t> types;
     for (const auto& candidate : candidates)
     {
@@ -6319,6 +6575,7 @@ const AddableComponent kAddableComponents[] = {
     {"AnimationPlayerComponent",     TypeIdOf<AnimationPlayerComponent>,     detail::AddAnimatorTo},
     {"AimConstraintComponent",       TypeIdOf<AimConstraintComponent>,       detail::AddAimConstraintTo},
     {"TwoBoneIkComponent",           TypeIdOf<TwoBoneIkComponent>,           detail::AddTwoBoneIkTo},
+    {"FootPlacementComponent",       TypeIdOf<FootPlacementComponent>,       detail::AddFootPlacementTo},
     {"RigidBodyComponent",           TypeIdOf<RigidBodyComponent>,           detail::AddRigidBodyTo},
     {"OBBComponent",                 TypeIdOf<OBBComponent>,                 detail::AddTriggerZoneTo},
     {"CharacterControllerComponent", TypeIdOf<CharacterControllerComponent>, detail::AddCharacterControllerTo},

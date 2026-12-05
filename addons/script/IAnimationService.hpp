@@ -74,6 +74,12 @@ public:
     { (void)entity; (void)layer; (void)weight; return false; }
     virtual bool GetLayerWeight(EntityID entity, std::string_view layer, float& out)
     { (void)entity; (void)layer; out = 0.f; return false; }
+
+    // Foot placement (FootPlacementComponent). `figure` is the object with the
+    // component, or an object above it (its first one below is used). False
+    // without one. Weight 0..1 against the animated pose.
+    virtual bool SetFootPlacementWeight(EntityID figure, float weight) { (void)figure; (void)weight; return false; }
+    virtual bool GetFootPlacementWeight(EntityID figure, float& out) { (void)figure; out = 0.f; return false; }
 };
 
 } // namespace engine::script

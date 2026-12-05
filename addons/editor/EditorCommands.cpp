@@ -1335,6 +1335,7 @@ static EntityID DuplicateEntitySelfRaw(EditorFrameContext& ctx, EntityID source)
     copyIf(std::type_identity<PostProcessVolumeComponent>{});
     copyIf(std::type_identity<AimConstraintComponent>{});
     copyIf(std::type_identity<TwoBoneIkComponent>{});
+    copyIf(std::type_identity<FootPlacementComponent>{});
     copyIf(std::type_identity<RigidBodyComponent>{});
     copyIf(std::type_identity<ColliderComponent>{});
     copyIf(std::type_identity<CharacterControllerComponent>{});

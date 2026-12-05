@@ -1498,6 +1498,66 @@ void DrawAimConstraintLines(EditorFrameContext& ctx)
     arc(upward, std::min(aim->maxPitch, 90.f));
 }
 
+// Foot placement of the selected figure: per foot the ray, while playing also
+// the ground it found and where the foot was sent.
+void DrawFootPlacementLines(EditorFrameContext& ctx)
+{
+    if (!ctx.debugDraw) return;
+    const EntityID selected = ctx.state.selectedEntity;
+    if (!selected.IsValid() || !ctx.world.IsAlive(selected)) return;
+    const auto* placement = ctx.world.Get<FootPlacementComponent>(selected);
+    if (!placement) return;
+
+    engine::addons::debug_draw::DebugDrawRenderer& dd = *ctx.debugDraw;
+    const math::Vec4 rayColor{0.35f, 0.9f, 1.f, 1.f};
+    const math::Vec4 hitColor{1.f, 0.85f, 0.3f, 1.f};
+    const math::Vec4 footColor{0.45f, 1.f, 0.45f, 1.f};
+    const float size = 0.04f;
+    const auto cross = [&](const math::Vec3& at, const math::Vec4& color) {
+        dd.Line(at - math::Vec3{size, 0.f, 0.f}, at + math::Vec3{size, 0.f, 0.f}, color);
+        dd.Line(at - math::Vec3{0.f, size, 0.f}, at + math::Vec3{0.f, size, 0.f}, color);
+        dd.Line(at - math::Vec3{0.f, 0.f, size}, at + math::Vec3{0.f, 0.f, size}, color);
+    };
+    // Outside Play: the bone object of a foot below the figure, as it stands.
+    const auto boneObject = [&](const std::string& name, math::Vec3& out) {
+        bool found = false;
+        ctx.world.View<NameComponent, WorldTransformComponent>(
+            [&](EntityID id, const NameComponent& label, const WorldTransformComponent& world) {
+                if (found || label.name != name)
+                    return;
+                for (EntityID current = id; current.IsValid() && ctx.world.IsAlive(current);)
+                {
+                    if (current == selected)
+                    {
+                        out = world.position;
+                        found = true;
+                        return;
+                    }
+                    const auto* parent = ctx.world.Get<ParentComponent>(current);
+                    current = parent ? parent->parent : NULL_ENTITY;
+                }
+            });
+        return found;
+    };
+    for (const FootPlacementComponent::Foot& foot : placement->feet)
+    {
+        if (foot.traced)
+        {
+            dd.Line(foot.rayStart, foot.rayEnd, rayColor);
+            if (foot.hit)
+                cross(foot.hitPoint, hitColor);
+            dd.Line(foot.animatedWorld, foot.footWorld, footColor);
+            cross(foot.footWorld, footColor);
+            continue;
+        }
+        math::Vec3 at;
+        if (foot.bone.empty() || !boneObject(foot.bone, at))
+            continue;
+        dd.Line(at + math::Vec3{0.f, placement->traceUp, 0.f}, at - math::Vec3{0.f, placement->traceDown, 0.f}, rayColor);
+        cross(at, footColor);
+    }
+}
+
 // Two-bone IK of the selected object: the chain root - mid - object, the line
 // to the target and the line from the mid joint to the pole.
 void DrawTwoBoneIkLines(EditorFrameContext& ctx)
