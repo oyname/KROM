@@ -27,6 +27,7 @@ enum class RenderPostAA : uint8_t
     Off  = 0,
     Fxaa = 1,
     Smaa = 2,
+    Taa  = 3,
 };
 
 // The options a quality level sets.

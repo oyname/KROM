@@ -29,7 +29,9 @@ namespace Krom::internal {
 static_assert(static_cast<uint8_t>(engine::RenderPostAA::Fxaa) ==
               static_cast<uint8_t>(engine::renderer::addons::forward::PostAAMode::Fxaa) &&
               static_cast<uint8_t>(engine::RenderPostAA::Smaa) ==
-              static_cast<uint8_t>(engine::renderer::addons::forward::PostAAMode::Smaa),
+              static_cast<uint8_t>(engine::renderer::addons::forward::PostAAMode::Smaa) &&
+              static_cast<uint8_t>(engine::RenderPostAA::Taa) ==
+              static_cast<uint8_t>(engine::renderer::addons::forward::PostAAMode::Taa),
               "RenderPostAA ids must match PostAAMode");
 
 // =============================================================================
@@ -462,7 +464,7 @@ void SetScriptRenderSettings(RenderSettingsState& render, const engine::script::
     SetSsrEnabled(render, in.ssrEnabled);
     SetContactShadowsEnabled(render, in.contactShadowsEnabled);
     if (render.postAASettings)
-        render.postAASettings->mode = static_cast<PostAAMode>(std::min<uint8_t>(static_cast<uint8_t>(in.postAA), 2u));
+        render.postAASettings->mode = static_cast<PostAAMode>(std::min<uint8_t>(static_cast<uint8_t>(in.postAA), 3u));
     SetShadowQuality(render, in.sunShadowResolution, in.localShadowResolution, in.shadowFilter);
 }
 

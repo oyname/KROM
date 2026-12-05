@@ -1,0 +1,602 @@
+// =============================================================================
+// KROM Engine - addons/forward/ForwardTaa.cpp
+// Temporal anti-aliasing: sub-pixel offset of the projection, history per view,
+// resolve pass before bloom. See ForwardTaa.hpp.
+// =============================================================================
+#include "ForwardTaa.hpp"
+#include "assets/AssetRegistry.hpp"
+#include "core/Debug.hpp"
+#include "core/Math.hpp"
+#include "renderer/IDevice.hpp"
+#include "renderer/RenderExtractionContext.hpp"
+#include "renderer/RenderFrameConstants.hpp"
+#include "renderer/RenderFrameTypes.hpp"
+#include "renderer/RenderRuntimeFrameBindings.hpp"
+#include "renderer/ShaderBindingModel.hpp"
+#include "renderer/ShaderCompiler.hpp"
+#include <algorithm>
+#include <cstring>
+#include <string>
+
+namespace engine::renderer::addons::forward {
+
+namespace {
+
+constexpr const char* kTaaFrameDataName = "forward.taa";
+// Views nobody extracted for this many extraction calls give their history back.
+constexpr uint32_t kViewIdleExtractions = 600u;
+constexpr uint32_t kConstantCopies = 4u;   // several views per frame, none waits for the last frame's copy
+// Offsets repeat after 8 frames (Halton 2/3), like Unreal's TemporalAASamples default.
+constexpr uint32_t kJitterSamples = 8u;
+// Share of the new frame in the result while the history is valid (Unreal's
+// TAA uses 0.04; a little more converges faster after the history was clipped).
+constexpr float kCurrentWeight = 0.05f;
+// Width of the colour box the history is clipped to, in standard deviations
+// of the 3 x 3 pixels around the pixel.
+constexpr float kVarianceGamma = 1.25f;
+
+// PerPass block of the resolve shader (TaaParams).
+struct TaaConstants
+{
+    float currentViewProj[16] = {};
+    float previousViewProj[16] = {};
+    float historyValid = 0.0f;
+    float currentWeight = kCurrentWeight;
+    float varianceGamma = kVarianceGamma;
+    float pad = 0.0f;
+};
+static_assert(sizeof(TaaConstants) == 144u, "TaaConstants must match TaaParams in the resolve shader");
+
+constexpr const char* kFullscreenVsHlsl = R"(
+struct VSOutput { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+VSOutput main(uint id : SV_VertexID)
+{
+    VSOutput o;
+    if      (id == 0u) { o.pos = float4(-1.0f,  1.0f, 0.0f, 1.0f); o.uv = float2(0.0f, 0.0f); }
+    else if (id == 1u) { o.pos = float4(-1.0f, -3.0f, 0.0f, 1.0f); o.uv = float2(0.0f, 2.0f); }
+    else               { o.pos = float4( 3.0f,  1.0f, 0.0f, 1.0f); o.uv = float2(2.0f, 0.0f); }
+    return o;
+}
+)";
+
+// Resolve: this frame's colour blended into the reprojected history.
+//  - Motion comes from the scene depth and the two cameras (static scene);
+//    the depth nearest to the camera in 3 x 3 is used, so edges keep the
+//    motion of the object in front.
+//  - The history is read with a Catmull-Rom filter (bilinear would blur a
+//    little more every frame) and clipped to the colours around the pixel
+//    (mean +- gamma * deviation, inside min/max), which removes what no longer
+//    belongs there: uncovered background, moved objects, changed light.
+//  - All colour maths runs in YCoCg scaled by 1 / (1 + luma), so one very
+//    bright pixel does not dominate the box or the blend.
+constexpr const char* kResolvePsHlsl = R"(
+Texture2D    tDepth   : register(t8);
+Texture2D    tColor   : register(t9);
+Texture2D    tHistory : register(t10);
+SamplerState sLinear  : register(s1);
+
+cbuffer PerFrame : register(b0)
+{
+    float4x4 viewMatrix;
+    float4x4 projMatrix;
+    float4x4 viewProjMatrix;
+    float4x4 invViewProjMatrix;   // includes this frame's sub-pixel offset, like the depth
+};
+
+cbuffer TaaParams : register(b3)
+{
+    float4x4 taaCurrentViewProj;    // without the sub-pixel offset
+    float4x4 taaPreviousViewProj;   // without the sub-pixel offset
+    float4   taaParams;             // x: history valid, y: weight of this frame, z: box width
+};
+
+struct PSInput { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+
+float3 ToYCoCg(float3 c)
+{
+    return float3(0.25f * c.r + 0.5f * c.g + 0.25f * c.b,
+                  0.5f * c.r - 0.5f * c.b,
+                  -0.25f * c.r + 0.5f * c.g - 0.25f * c.b);
+}
+
+float3 FromYCoCg(float3 c)
+{
+    return float3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z);
+}
+
+float3 Compress(float3 rgb)
+{
+    const float3 y = ToYCoCg(max(rgb, 0.0f));
+    return y / (1.0f + y.x);
+}
+
+float3 Expand(float3 y)
+{
+    return max(FromYCoCg(y / max(1.0f - y.x, 1e-4f)), 0.0f);
+}
+
+float2 UvOfClip(float4 clip)
+{
+    return float2(clip.x / clip.w * 0.5f + 0.5f, 0.5f - clip.y / clip.w * 0.5f);
+}
+
+// Catmull-Rom in 5 bilinear taps (the 4 corner taps of the 9-tap form carry
+// almost no weight and are left out).
+float3 SampleHistory(float2 uv, float2 size, float2 texel)
+{
+    const float2 position = uv * size;
+    const float2 tc1 = floor(position - 0.5f) + 0.5f;
+    const float2 f = position - tc1;
+    const float2 w0 = f * (-0.5f + f * (1.0f - 0.5f * f));
+    const float2 w1 = 1.0f + f * f * (-2.5f + 1.5f * f);
+    const float2 w2 = f * (0.5f + f * (2.0f - 1.5f * f));
+    const float2 w3 = f * f * (-0.5f + 0.5f * f);
+    const float2 w12 = w1 + w2;
+    const float2 tc0 = (tc1 - 1.0f) * texel;
+    const float2 tc3 = (tc1 + 2.0f) * texel;
+    const float2 tc12 = (tc1 + w2 / w12) * texel;
+
+    const float wTop = w12.x * w0.y;
+    const float wLeft = w0.x * w12.y;
+    const float wMid = w12.x * w12.y;
+    const float wRight = w3.x * w12.y;
+    const float wBottom = w12.x * w3.y;
+    float3 sum = tHistory.SampleLevel(sLinear, float2(tc12.x, tc0.y), 0.0f).rgb * wTop;
+    sum += tHistory.SampleLevel(sLinear, float2(tc0.x, tc12.y), 0.0f).rgb * wLeft;
+    sum += tHistory.SampleLevel(sLinear, float2(tc12.x, tc12.y), 0.0f).rgb * wMid;
+    sum += tHistory.SampleLevel(sLinear, float2(tc3.x, tc12.y), 0.0f).rgb * wRight;
+    sum += tHistory.SampleLevel(sLinear, float2(tc12.x, tc3.y), 0.0f).rgb * wBottom;
+    return max(sum / (wTop + wLeft + wMid + wRight + wBottom), 0.0f);
+}
+
+float4 main(PSInput IN) : SV_TARGET
+{
+    uint width, height;
+    tColor.GetDimensions(width, height);
+    const float2 size = float2(width, height);
+    const float2 texel = 1.0f / size;
+    const int2 pixel = int2(IN.pos.xy);
+    const int2 maxPixel = int2(width, height) - 1;
+    // Pixel position instead of the interpolated uv: same on every backend.
+    const float2 uv = IN.pos.xy * texel;
+
+    const float4 current = tColor.Load(int3(pixel, 0));
+    if (taaParams.x < 0.5f)
+        return current;
+
+    float3 m1 = 0.0f;
+    float3 m2 = 0.0f;
+    float3 boxMin = 1e30f;
+    float3 boxMax = -1e30f;
+    float  nearest = 1.0f;
+    int2   nearestOffset = int2(0, 0);
+    [unroll]
+    for (int y = -1; y <= 1; ++y)
+    {
+        [unroll]
+        for (int x = -1; x <= 1; ++x)
+        {
+            const int2 p = clamp(pixel + int2(x, y), int2(0, 0), maxPixel);
+            const float3 c = Compress(tColor.Load(int3(p, 0)).rgb);
+            m1 += c;
+            m2 += c * c;
+            boxMin = min(boxMin, c);
+            boxMax = max(boxMax, c);
+            const float d = tDepth.Load(int3(p, 0)).r;
+            if (d < nearest)
+            {
+                nearest = d;
+                nearestOffset = int2(x, y);
+            }
+        }
+    }
+
+    // Where the surface in this pixel was in the last frame.
+    const float2 nearestUv = (float2(pixel + nearestOffset) + 0.5f) * texel;
+    const float2 ndc = float2(nearestUv.x * 2.0f - 1.0f, 1.0f - nearestUv.y * 2.0f);
+    const float4 world = mul(invViewProjMatrix, float4(ndc, nearest, 1.0f));
+    const float3 positionWS = world.xyz / max(abs(world.w), 1e-6f);
+    const float4 clipNow = mul(taaCurrentViewProj, float4(positionWS, 1.0f));
+    const float4 clipLast = mul(taaPreviousViewProj, float4(positionWS, 1.0f));
+    if (clipNow.w <= 1e-4f || clipLast.w <= 1e-4f)
+        return current;
+    const float2 historyUv = uv - (UvOfClip(clipNow) - UvOfClip(clipLast));
+    if (any(historyUv < 0.0f) || any(historyUv > 1.0f))
+        return current;
+
+    const float3 mean = m1 / 9.0f;
+    const float3 deviation = sqrt(max(m2 / 9.0f - mean * mean, 0.0f));
+    const float3 lo = max(mean - taaParams.z * deviation, boxMin);
+    const float3 hi = min(mean + taaParams.z * deviation, boxMax);
+
+    // Clip towards the middle of the box instead of clamping each channel
+    // (keeps the hue of the history).
+    float3 history = Compress(SampleHistory(historyUv, size, texel));
+    const float3 middle = 0.5f * (hi + lo);
+    const float3 extent = 0.5f * (hi - lo) + 1e-5f;
+    const float3 offset = history - middle;
+    const float3 scaled = abs(offset / extent);
+    const float furthest = max(scaled.x, max(scaled.y, scaled.z));
+    if (furthest > 1.0f)
+        history = middle + offset / furthest;
+
+    const float3 resolved = lerp(history, Compress(current.rgb), saturate(taaParams.y));
+    return float4(Expand(resolved), current.a);
+}
+)";
+
+constexpr const char* kCopyPsHlsl = R"(
+Texture2D tResolved : register(t8);
+struct PSInput { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+float4 main(PSInput IN) : SV_TARGET
+{
+    return tResolved.Load(int3(int2(IN.pos.xy), 0));
+}
+)";
+
+ShaderHandle CompileTaaShader(IDevice& device, assets::ShaderTargetProfile target,
+                              assets::ShaderStage stage, const char* source, const char* debugName)
+{
+    assets::ShaderAsset asset{};
+    asset.debugName      = debugName;
+    asset.stage          = stage;
+    asset.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
+    asset.entryPoint     = "main";
+    asset.sourceCode     = source;
+
+    const ShaderStageMask stageMask = stage == assets::ShaderStage::Vertex
+        ? ShaderStageMask::Vertex : ShaderStageMask::Fragment;
+
+    assets::CompiledShaderArtifact compiled{};
+    std::string error;
+    if (!ShaderCompiler::CompileForTarget(asset, target, compiled, &error))
+    {
+        Debug::LogError("ForwardTaa.cpp: shader compile failed '%s': %s", debugName, error.c_str());
+        return ShaderHandle::Invalid();
+    }
+    if (!compiled.bytecode.empty())
+        return device.CreateShaderFromBytecode(compiled.bytecode.data(), compiled.bytecode.size(), stageMask, debugName);
+    return device.CreateShaderFromSource(compiled.sourceText.empty() ? source : compiled.sourceText,
+                                         stageMask,
+                                         compiled.entryPoint.empty() ? "main" : compiled.entryPoint.c_str(),
+                                         debugName);
+}
+
+PipelineHandle CreateFullscreenPipeline(IDevice& device, ShaderHandle vs, ShaderHandle ps,
+                                        Format depthFormat, const char* debugName)
+{
+    PipelineDesc desc{};
+    desc.shaderStages.push_back({ vs, ShaderStageMask::Vertex });
+    desc.shaderStages.push_back({ ps, ShaderStageMask::Fragment });
+    desc.topology                 = PrimitiveTopology::TriangleList;
+    desc.colorFormat              = Format::RGBA16_FLOAT;
+    desc.depthFormat              = depthFormat;
+    desc.sampleCount              = 1u;
+    desc.rasterizer.cullMode      = CullMode::None;
+    desc.depthStencil.depthEnable = false;
+    desc.depthStencil.depthWrite  = false;
+    desc.debugName                = debugName;
+    return device.CreatePipeline(desc);
+}
+
+void ReleaseView(IDevice& device, TaaViewState& view)
+{
+    for (RenderTargetHandle& target : view.history)
+    {
+        if (target.IsValid())
+            device.DestroyRenderTarget(target);
+        target = RenderTargetHandle{};
+    }
+    view.width = 0u;
+    view.height = 0u;
+    view.historyValid = false;
+}
+
+bool EnsureViewTargets(IDevice& device, TaaViewState& view, uint32_t width, uint32_t height)
+{
+    if (view.width == width && view.height == height && view.history[0].IsValid() && view.history[1].IsValid())
+        return true;
+    ReleaseView(device, view);
+    for (uint32_t i = 0u; i < 2u; ++i)
+    {
+        RenderTargetDesc desc{};
+        desc.width = width;
+        desc.height = height;
+        desc.colorFormat = Format::RGBA16_FLOAT;
+        desc.hasDepth = false;
+        desc.hasColor = true;
+        desc.debugName = i == 0u ? "ForwardTaa_History0" : "ForwardTaa_History1";
+        view.history[i] = device.CreateRenderTarget(desc);
+    }
+    if (!view.history[0].IsValid() || !view.history[1].IsValid())
+    {
+        Debug::LogError("ForwardTaa.cpp: history targets (%u x %u) could not be created", width, height);
+        ReleaseView(device, view);
+        return false;
+    }
+    view.width = width;
+    view.height = height;
+    return true;
+}
+
+BufferHandle NextConstants(IDevice& device, TaaGpuResources& res, const TaaConstants& constants)
+{
+    if (res.constants.empty())
+    {
+        res.constants.resize(kConstantCopies);
+        for (BufferHandle& cb : res.constants)
+        {
+            BufferDesc desc{};
+            desc.byteSize     = kConstantBufferAlignment;
+            desc.type         = BufferType::Constant;
+            desc.usage        = ResourceUsage::ConstantBuffer | ResourceUsage::CopyDest;
+            desc.access       = MemoryAccess::CpuWrite;
+            desc.initialState = ResourceState::ConstantBuffer;
+            desc.debugName    = "ForwardTaa_PerPassCB";
+            cb = device.CreateBuffer(desc);
+        }
+    }
+    res.constantIndex = (res.constantIndex + 1u) % kConstantCopies;
+    const BufferHandle cb = res.constants[res.constantIndex];
+    if (cb.IsValid())
+        device.UploadBufferData(cb, &constants, sizeof(constants));
+    return cb;
+}
+
+// Halton sequence, index from 1.
+float Halton(uint32_t index, uint32_t base) noexcept
+{
+    float result = 0.0f;
+    float fraction = 1.0f / static_cast<float>(base);
+    while (index > 0u)
+    {
+        result += static_cast<float>(index % base) * fraction;
+        index /= base;
+        fraction /= static_cast<float>(base);
+    }
+    return result;
+}
+
+class TaaExtractionStep final : public ISceneExtractionStep
+{
+public:
+    explicit TaaExtractionStep(std::shared_ptr<TaaGpuResources> resources)
+        : m_resources(std::move(resources)) {}
+
+    std::string_view GetName() const noexcept override { return "forward.taa.extract"; }
+
+    void Extract(const SceneExtractionContext& ctx) const override
+    {
+        auto& frame = ctx.GetOrCreateFrameData<TaaFrameData>(kTaaFrameDataName);
+        frame = TaaFrameData{};
+        TaaGpuResources* res = m_resources.get();
+        if (!res || !res->device)
+            return;
+        IDevice& device = *res->device;
+        if (!res->Wanted())
+        {
+            // Off: the histories go back, so an unused mode costs nothing.
+            for (auto& [key, view] : res->views)
+                if (view)
+                    ReleaseView(device, *view);
+            res->views.clear();
+            return;
+        }
+        for (auto it = res->views.begin(); it != res->views.end();)
+        {
+            if (it->second && ++it->second->idleExtractions > kViewIdleExtractions)
+            {
+                ReleaseView(device, *it->second);
+                it = res->views.erase(it);
+            }
+            else
+                ++it;
+        }
+        // Main scene and game views only (they allow the depth prepass);
+        // previews, captures and probe bakes keep a stable projection.
+        if (!ctx.view || !ctx.view->enableDepthPrepass || !EnsureTaaResources(device, *res))
+            return;
+        std::shared_ptr<TaaViewState>& slot = res->views[ctx.view->sceneOutputRT.value];
+        if (!slot)
+            slot = std::make_shared<TaaViewState>();
+        slot->idleExtractions = 0u;
+        slot->currentKnown = false;
+        frame.view = slot;
+    }
+
+private:
+    std::shared_ptr<TaaGpuResources> m_resources;
+};
+
+class TaaFrameConstantsContributor final : public IFrameConstantsContributor
+{
+public:
+    explicit TaaFrameConstantsContributor(std::shared_ptr<TaaGpuResources> resources)
+        : m_resources(std::move(resources)) {}
+
+    std::string_view GetName() const noexcept override { return "krom-forward-taa-constants"; }
+
+    void Contribute(const FrameConstantsContributionContext& ctx, FrameConstants& fc) const override
+    {
+        const TaaGpuResources* res = m_resources.get();
+        if (!res || !res->Wanted() || !res->Ready() || ctx.viewportWidth == 0u || ctx.viewportHeight == 0u)
+            return;
+        const auto* frame = ctx.GetFrameData<TaaFrameData>();
+        if (!frame || !frame->view)
+            return;
+        TaaViewState& view = *frame->view;
+
+        math::Mat4 projection = ctx.projectionClipSpaceAdjustment * ctx.view.projection;
+        const math::Mat4 viewProj = projection * ctx.view.view;
+        std::memcpy(view.currentViewProj, viewProj.Data(), sizeof(view.currentViewProj));
+        view.currentKnown = true;
+
+        // Offset inside the pixel (+-0.5), as a shift of the clip position: x += offset * w.
+        const uint32_t sample = view.jitterIndex++ % kJitterSamples + 1u;
+        const float offsetX = (Halton(sample, 2u) - 0.5f) * 2.0f / static_cast<float>(ctx.viewportWidth);
+        const float offsetY = (Halton(sample, 3u) - 0.5f) * 2.0f / static_cast<float>(ctx.viewportHeight);
+        for (int column = 0; column < 4; ++column)
+        {
+            projection.m[column][0] += offsetX * projection.m[column][3];
+            projection.m[column][1] += offsetY * projection.m[column][3];
+        }
+        const math::Mat4 shifted = projection * ctx.view.view;
+        std::memcpy(fc.projMatrix, projection.Data(), sizeof(fc.projMatrix));
+        std::memcpy(fc.viewProjMatrix, shifted.Data(), sizeof(fc.viewProjMatrix));
+        std::memcpy(fc.invViewProjMatrix, shifted.Inverse().Data(), sizeof(fc.invViewProjMatrix));
+    }
+
+private:
+    std::shared_ptr<TaaGpuResources> m_resources;
+};
+
+} // namespace
+
+const char* TaaResolvePixelShaderHlsl() noexcept { return kResolvePsHlsl; }
+const char* TaaCopyPixelShaderHlsl() noexcept { return kCopyPsHlsl; }
+
+bool EnsureTaaResources(IDevice& device, TaaGpuResources& res)
+{
+    if (res.attempted)
+        return res.Ready();
+    res.attempted = true;
+    const assets::ShaderTargetProfile target = ShaderCompiler::ResolveTargetProfile(device);
+    res.vertexShader = CompileTaaShader(device, target, assets::ShaderStage::Vertex, kFullscreenVsHlsl, "ForwardTaaVS");
+    res.resolveShader = CompileTaaShader(device, target, assets::ShaderStage::Fragment, kResolvePsHlsl, "ForwardTaaResolvePS");
+    res.copyShader = CompileTaaShader(device, target, assets::ShaderStage::Fragment, kCopyPsHlsl, "ForwardTaaCopyPS");
+    if (res.vertexShader.IsValid() && res.resolveShader.IsValid() && res.copyShader.IsValid())
+    {
+        res.resolvePipeline = CreateFullscreenPipeline(device, res.vertexShader, res.resolveShader,
+                                                       Format::Unknown, "ForwardTaaResolve_Pipeline");
+        // The scene colour is a render target with D24S8 attached; the
+        // pipeline depth format must match it (Vulkan VUID-08914).
+        res.copyPipeline = CreateFullscreenPipeline(device, res.vertexShader, res.copyShader,
+                                                    Format::D24_UNORM_S8_UINT, "ForwardTaaCopy_Pipeline");
+    }
+    if (!res.Ready())
+    {
+        Debug::LogError("ForwardTaa.cpp: shaders or pipelines failed, TAA stays off");
+        return false;
+    }
+    return true;
+}
+
+void DestroyTaaResources(IDevice& device, TaaGpuResources& res)
+{
+    for (auto& [key, view] : res.views)
+        if (view)
+            ReleaseView(device, *view);
+    res.views.clear();
+    for (BufferHandle& cb : res.constants)
+        if (cb.IsValid())
+            device.DestroyBuffer(cb);
+    res.constants.clear();
+    for (PipelineHandle* pipeline : { &res.resolvePipeline, &res.copyPipeline })
+        if (pipeline->IsValid()) { device.DestroyPipeline(*pipeline); *pipeline = {}; }
+    for (ShaderHandle* shader : { &res.vertexShader, &res.resolveShader, &res.copyShader })
+        if (shader->IsValid()) { device.DestroyShader(*shader); *shader = {}; }
+    res.attempted = false;
+}
+
+SceneExtractionStepPtr CreateTaaExtractionStep(std::shared_ptr<TaaGpuResources> resources)
+{
+    return std::make_shared<TaaExtractionStep>(std::move(resources));
+}
+
+FrameConstantsContributorPtr CreateTaaFrameConstantsContributor(std::shared_ptr<TaaGpuResources> resources)
+{
+    return std::make_shared<TaaFrameConstantsContributor>(std::move(resources));
+}
+
+void ExecuteTaa(const rendergraph::RGExecContext& ec, TaaGpuResources& res,
+                const FrameGraphRuntimeBindings& bindings,
+                rendergraph::RGResourceID source, rendergraph::RGResourceID hdrSceneColor,
+                uint32_t width, uint32_t height)
+{
+    if (!ec.cmd || !ec.device || !res.Ready() || !bindings.resources.perFrameCB.IsValid())
+        return;
+    const auto* frame = bindings.scene.frameData.GetFrameData<TaaFrameData>();
+    if (!frame || !frame->view || !frame->view->currentKnown)
+        return;
+    TaaViewState& view = *frame->view;
+    IDevice& device = *ec.device;
+    ICommandList& cmd = *ec.cmd;
+
+    const TextureHandle sourceTex = ec.GetTexture(source);
+    const RenderTargetHandle sourceRT = ec.GetRenderTarget(source);
+    const RenderTargetHandle hdrRT = ec.GetRenderTarget(hdrSceneColor);
+    const TextureHandle depth = hdrRT.IsValid() ? device.GetRenderTargetDepthTexture(hdrRT) : TextureHandle::Invalid();
+    if (!sourceTex.IsValid() || !sourceRT.IsValid() || !depth.IsValid() || !EnsureViewTargets(device, view, width, height))
+        return;
+
+    const uint32_t last = view.parity;
+    const uint32_t next = view.parity ^ 1u;
+    const TextureHandle lastTex = device.GetRenderTargetColorTexture(view.history[last]);
+    const TextureHandle nextTex = device.GetRenderTargetColorTexture(view.history[next]);
+
+    TaaConstants constants{};
+    std::memcpy(constants.currentViewProj, view.currentViewProj, sizeof(constants.currentViewProj));
+    std::memcpy(constants.previousViewProj, view.previousViewProj, sizeof(constants.previousViewProj));
+    constants.historyValid = view.historyValid ? 1.0f : 0.0f;
+    const BufferHandle cb = NextConstants(device, res, constants);
+    if (!cb.IsValid())
+        return;
+
+    const auto beginPass = [&](RenderTargetHandle target)
+    {
+        ICommandList::RenderPassBeginInfo rp{};
+        rp.renderTarget = target;
+        rp.clearColor = false;   // every pixel is written
+        rp.clearDepth = false;
+        cmd.BeginRenderPass(rp);
+        cmd.SetViewport(0.f, 0.f, static_cast<float>(width), static_cast<float>(height), 0.f, 1.f);
+        cmd.SetScissor(0, 0, width, height);
+    };
+    const auto unbind = [&]
+    {
+        for (uint32_t slot : { TexSlots::PassSRV0, TexSlots::PassSRV1, TexSlots::PassSRV2 })
+            cmd.SetShaderResource(slot, TextureHandle::Invalid(), ShaderStageMask::Fragment);
+    };
+
+    // Resolve into the other history target. The graph left the scene colour
+    // as render target (this pass is declared as its writer); it is read here
+    // and written again below. Barriers come before the render pass (Vulkan),
+    // textures are bound again inside it (DX11 unbinds them when a pass opens).
+    cmd.TransitionResource(depth, ResourceState::Unknown, ResourceState::ShaderRead);
+    cmd.TransitionResource(sourceTex, ResourceState::Unknown, ResourceState::ShaderRead);
+    cmd.TransitionResource(lastTex, ResourceState::Unknown, ResourceState::ShaderRead);
+    const auto bindResolveInputs = [&]
+    {
+        cmd.SetShaderResource(TexSlots::PassSRV0, depth, ShaderStageMask::Fragment);
+        cmd.SetShaderResource(TexSlots::PassSRV1, sourceTex, ShaderStageMask::Fragment);
+        cmd.SetShaderResource(TexSlots::PassSRV2, lastTex, ShaderStageMask::Fragment);
+    };
+    bindResolveInputs();
+    beginPass(view.history[next]);
+    cmd.SetPipeline(res.resolvePipeline);
+    cmd.SetConstantBuffer(CBSlots::PerFrame, bindings.resources.perFrameCB, ShaderStageMask::Vertex | ShaderStageMask::Fragment);
+    cmd.SetConstantBuffer(CBSlots::PerPass, cb, ShaderStageMask::Fragment);
+    bindResolveInputs();
+    cmd.SetSampler(SamplerSlots::LinearClamp, SamplerSlots::LinearClamp, ShaderStageMask::Fragment);
+    cmd.Draw(3u, 1u, 0u, 0u);
+    unbind();
+    cmd.EndRenderPass();
+
+    // Back into the scene colour, which bloom and tonemap read.
+    cmd.TransitionResource(nextTex, ResourceState::Unknown, ResourceState::ShaderRead);
+    cmd.TransitionResource(depth, ResourceState::Unknown, ResourceState::DepthWrite);
+    cmd.TransitionResource(sourceTex, ResourceState::Unknown, ResourceState::RenderTarget);
+    cmd.SetShaderResource(TexSlots::PassSRV0, nextTex, ShaderStageMask::Fragment);
+    beginPass(sourceRT);
+    cmd.SetPipeline(res.copyPipeline);
+    cmd.SetShaderResource(TexSlots::PassSRV0, nextTex, ShaderStageMask::Fragment);
+    cmd.Draw(3u, 1u, 0u, 0u);
+    unbind();
+    cmd.EndRenderPass();
+
+    view.parity = next;
+    std::memcpy(view.previousViewProj, view.currentViewProj, sizeof(view.previousViewProj));
+    view.historyValid = true;
+}
+
+} // namespace engine::renderer::addons::forward

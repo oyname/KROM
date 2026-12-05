@@ -100,7 +100,9 @@ cbuffer SurfaceCacheParams : register(b3)
     float  scMaterialMetallic;    // material kernel: metallicFactor
     float  scMaterialSpecular;    // material kernel: specularFactor (0.5 = dielectric F0 0.04)
     float  scGatherMaxRayRadiance;   // final gather: bound of a ray's radiance
-    float3 scGatherPad;
+    float  scGatherPlaceSpacing;     // adaptive probe placement: the grid of this pass (0 = clear the lists)
+    uint   scGatherProbeSpacing;     // pixels per screen probe tile (16, or 8 for the quality 'very high')
+    float  scGatherPad;
 };
 
 static const uint SC_FLAG_IBL        = 1u << 0;   // tIBLIrradiance is bound
@@ -112,7 +114,11 @@ static const uint SC_FLAG_FINAL_GATHER = 1u << 4; // the image gathers (surface_
 
 static const uint  SC_NONE        = 0xFFFFFFFFu;
 static const uint  SC_MAX_PROBE   = 16u;          // linear probing steps
-static const uint  SC_MAX_LEVEL   = 15u;
+// Largest level: cells of at most 8 times the smallest size (4 m with 0.5 m
+// cells). Without a bound the cells doubled with the distance for ever: from
+// 250 m a cell (32 m) held a whole room and the sunlit ground in front of it,
+// its light was the mean of both and the room turned bright.
+static const uint  SC_MAX_LEVEL   = 3u;
 static const float SC_PI          = 3.14159265358979323846f;
 // Fixed point of the radiance sums (uint atomics). 2^16 with dithered rounding:
 // with 1024 and +0.5 a dark cell kept itself lit (E = 0.003 gave a radiance of

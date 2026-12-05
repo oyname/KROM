@@ -98,7 +98,8 @@ struct ProjectSettings
 {
     RenderQualityOptions options{};
     options.msaaSamples = settings.msaaSamples >= 4u ? 4u : (settings.msaaSamples >= 2u ? 2u : 1u);
-    options.postAA = settings.postAA == "smaa" ? RenderPostAA::Smaa
+    options.postAA = settings.postAA == "taa" ? RenderPostAA::Taa
+                   : settings.postAA == "smaa" ? RenderPostAA::Smaa
                    : settings.postAA == "fxaa" ? RenderPostAA::Fxaa : RenderPostAA::Off;
     options.gtaoEnabled = settings.gtaoEnabled;
     options.ssrEnabled = settings.ssrEnabled;
@@ -112,7 +113,8 @@ struct ProjectSettings
 inline void SetRenderQualityOptions(ProjectRenderSettings& settings, const RenderQualityOptions& options)
 {
     settings.msaaSamples = options.msaaSamples;
-    settings.postAA = options.postAA == RenderPostAA::Smaa ? "smaa"
+    settings.postAA = options.postAA == RenderPostAA::Taa ? "taa"
+                    : options.postAA == RenderPostAA::Smaa ? "smaa"
                     : options.postAA == RenderPostAA::Fxaa ? "fxaa" : "off";
     settings.gtaoEnabled = options.gtaoEnabled;
     settings.ssrEnabled = options.ssrEnabled;

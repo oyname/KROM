@@ -315,6 +315,7 @@ bool RenderFrameOrchestrator::Execute(const RenderFrameOrchestratorContext& cont
         context.view.enableScreenSpaceReflections,
         context.view.enableDepthPrepass
     };
+    graphContext.overlayFrameConstantsData = &state.frameConstants.overlayFrameConstants;
     const auto buildGraphStart = Clock::now();
     if (!m_frameGraphStage.Execute(graphContext, state.graph))
     {

@@ -1569,8 +1569,8 @@ static void DrawProjectRenderSettings(EditorFrameContext& ctx)
     if (ImGui::Combo(TranslateLabel("msaa.level", "MSAA").c_str(), &level, levels, IM_ARRAYSIZE(levels)))
         rendering.msaaSamples = level == 2 ? 4u : (level == 1 ? 2u : 1u);
     // Order of the list = PostAAMode ids; the file stores the names.
-    const char* postAANames[] = { "off", "fxaa", "smaa" };
-    const char* postAAModes[] = { Translate("msaa.off"), "FXAA", "SMAA" };
+    const char* postAANames[] = { "off", "fxaa", "smaa", "taa" };
+    const char* postAAModes[] = { Translate("msaa.off"), "FXAA", "SMAA", "TAA" };
     int postAA = 0;
     for (int i = 0; i < IM_ARRAYSIZE(postAANames); ++i)
         if (rendering.postAA == postAANames[i])
@@ -2703,6 +2703,14 @@ static void DrawEditorViewportSettings(EditorFrameContext& ctx)
                                         &ctx.state.surfaceCacheGatherHistory, 4, 63, "%d", ImGuiSliderFlags_AlwaysClamp);
                     if (ImGui::IsItemHovered())
                         ImGui::SetTooltip("%s", Translate("surface_cache.gather_history_tip"));
+                    const char* giQualities[] = { Translate("surface_cache.quality_high"),
+                                                  Translate("surface_cache.quality_very_high") };
+                    int giQuality = std::clamp(ctx.state.surfaceCacheQuality, 0, 1);
+                    if (value_ui::Combo(LocalizedLabel("surface_cache.quality").c_str(), &giQuality, giQualities,
+                                        IM_ARRAYSIZE(giQualities)))
+                        ctx.state.surfaceCacheQuality = giQuality;
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("%s", Translate("surface_cache.quality_tip"));
                 }
             }
             const char* giViews[] = { Translate("surface_cache.view_none"), Translate("surface_cache.view_normal"),

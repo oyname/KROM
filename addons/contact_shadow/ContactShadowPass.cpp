@@ -126,6 +126,37 @@ float LinearDepth(float3 positionWS)
     return dot(positionWS - cameraPositionWS.xyz, normalize(cameraForwardWS.xyz));
 }
 
+// Linear depth of the surface in pixel p (sky: none, returns false).
+bool PixelLinearDepth(int2 p, out float z)
+{
+    const float d = LoadDepth(p);
+    z = d >= 0.999999f ? 0.0f : LinearDepth(WorldPosition((float2(clamp(p, int2(0, 0), gSize - 1)) + 0.5f) / float2(gSize), d));
+    return d < 0.999999f;
+}
+
+// Change of the linear depth per pixel along one axis at pixel p (centre depth
+// zc): the smaller of the two one-sided differences, 0 without a neighbour.
+float DepthSlope(int2 p, int2 axis, float zc)
+{
+    float zPlus, zMinus;
+    const bool hasPlus = PixelLinearDepth(p + axis, zPlus);
+    const bool hasMinus = PixelLinearDepth(p - axis, zMinus);
+    const float forward = zPlus - zc;
+    const float backward = zc - zMinus;
+    if (hasPlus && hasMinus)
+        return abs(forward) < abs(backward) ? forward : backward;
+    return hasPlus ? forward : (hasMinus ? backward : 0.0f);
+}
+
+// Linear scene depth at a position inside pixel p (in pixels), from the depth
+// d at its centre and the local slope of the surface.
+float SceneDepthAt(int2 p, float2 position, float d)
+{
+    const float zc = LinearDepth(WorldPosition((float2(p) + 0.5f) / float2(gSize), d));
+    const float2 offset = position - (float2(p) + 0.5f);
+    return zc + DepthSlope(p, int2(1, 0), zc) * offset.x + DepthSlope(p, int2(0, 1), zc) * offset.y;
+}
+
 // Interleaved gradient noise (Jimenez 2014).
 float InterleavedGradientNoise(float2 pixel)
 {
@@ -194,7 +225,14 @@ float2 main(PSInput IN) : SV_TARGET
         const float sd = LoadDepth(sp);
         if (sd >= 0.999999f)
             continue;
-        const float sceneZ = LinearDepth(WorldPosition((float2(sp) + 0.5f) / size, sd));
+        // The depth buffer holds the surface at the pixel centre; the ray point
+        // lies somewhere inside the pixel. On a surface seen at a grazing angle
+        // the depth changes a lot within one pixel, and the centre depth puts the
+        // ground "in front of" a ray point just above it: self-shadowing that
+        // depends on the sub-pixel position (moves with the TAA offset every frame).
+        // Carry the scene depth to the ray point's exact position with the
+        // smaller one-sided gradient, so it never reaches across a depth edge.
+        const float sceneZ = SceneDepthAt(sp, suv * size, sd);
         const float delta  = LinearDepth(S) - sceneZ;
         // The assumed occluder depth grows along the ray (like a cone), so thick
         // objects cast a closed shadow instead of thin crescents along their edges.

@@ -1293,6 +1293,7 @@ std::string EditorSettingsJson(const renderer::addons::editor::EditorState& stat
       << "    \"apply\":" << (state.surfaceCacheApply ? "true" : "false") << ",\n"
       << "    \"finalGather\":" << (state.surfaceCacheFinalGather ? "true" : "false") << ",\n"
       << "    \"gatherHistory\":" << state.surfaceCacheGatherHistory << ",\n"
+      << "    \"quality\":\"" << (state.surfaceCacheQuality >= 1 ? "very_high" : "high") << "\",\n"
       << "    \"strength\":" << FloatJson(state.surfaceCacheStrength) << ",\n"
       << "    \"rayBudgetK\":" << state.surfaceCacheRayBudgetK << ",\n"
       << "    \"rayLength\":" << FloatJson(state.surfaceCacheRayLength) << ",\n"
@@ -1443,6 +1444,8 @@ void LoadEditorSettings(const std::filesystem::path& projectRoot,
             state.surfaceCacheFinalGather = v->AsBool();
         if (const auto* v = gi->Get("gatherHistory"); v && v->IsNumber())
             state.surfaceCacheGatherHistory = std::clamp(v->AsInt(), 4, 63);
+        if (const auto* v = gi->Get("quality"); v && v->IsString())
+            state.surfaceCacheQuality = v->AsString() == "very_high" ? 1 : 0;
         if (const auto* v = gi->Get("strength"); v && v->IsNumber())
             state.surfaceCacheStrength = std::clamp(v->AsFloat(), 0.f, 2.f);
         if (const auto* v = gi->Get("rayBudgetK"); v && v->IsNumber())
@@ -4593,6 +4596,7 @@ void KromEditorApp::UpdateSurfaceCache()
     res.settings.apply = m_editorState.surfaceCacheApply;
     res.settings.finalGather = m_editorState.surfaceCacheFinalGather;
     res.settings.gatherMaxHistory = static_cast<uint32_t>(std::clamp(m_editorState.surfaceCacheGatherHistory, 4, 63));
+    res.settings.probeSpacing = m_editorState.surfaceCacheQuality >= 1 ? 8u : 16u;
     res.settings.strength = std::clamp(m_editorState.surfaceCacheStrength, 0.0f, 2.0f);
     // The exposure the image is shown with (bound per gather ray): the measured
     // one incl. correction while auto exposure has a value, else the fixed one.
@@ -6448,7 +6452,7 @@ public:
         m_state.ssrEnabled = in.ssrEnabled;
         if (m_contactShadows)
             m_contactShadows->settings.enabled = in.contactShadowsEnabled;
-        m_state.postAA = static_cast<PostAAMode>(std::min<uint8_t>(static_cast<uint8_t>(in.postAA), 2u));
+        m_state.postAA = static_cast<PostAAMode>(std::min<uint8_t>(static_cast<uint8_t>(in.postAA), 3u));
         m_state.tonemap.grading = engine::script::FromScriptColorGrading(in.grading);
         if (m_shadowQuality)
         {

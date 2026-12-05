@@ -1843,3 +1843,173 @@ Umgesetzt: `SC_DIRECT_POINTS` 4, Punkte als R2-Folge je Zelle über die Bilder; 
 0,17 → 0,31 ms (Debug, Vulkan). Der Rest ist Probe-Rauschen ohne TSR/TAA.
 Achtung: der Editor aus dem Quellbaum kompiliert die Shader aus `shaders/` im Repo, nicht aus
 `bin/shaders`.
+
+### Restflimmern im car-Raum: Ursache gefunden, kein Gewinn (2026-12-05)
+
+Befund: Blick von außen (rund 50 m) durch die große Öffnung in den dunklen Raum. Lichtfleck an
+der Decke und Ecke oben links flackern groß und langsam (Flecken von 2–3 Probes Breite). Gemessen
+im Debug-Editor (DX11, 1251×720) per MCP: 16 Screenshots im Abstand von rund 0,7 s, Ausschnitt
+x 430–1000, y 60–560;
+„Streuung“ = zeitliche Standardabweichung der 16×16-Blockmittel (Mittel über die Blöcke, 0..255).
+
+Eingrenzung (ohne AA, Ausgangslage 0,085–0,09):
+
+| Versuch | Streuung | |
+|---|---|---|
+| Zell-Direktlicht eingefroren / dazu Zell-Irradiance | 0,081 / 0,081 | die Zellen sind es nicht |
+| Strahl-Jitter aus | 0,022 | Hauptquelle |
+| Probe-Positions-Jitter aus | 0,050 | zweite Quelle |
+| beide aus, Zellen eingefroren | 0,003 | Rest ist nichts |
+| Treffer nur Direktlicht / nur indirekt | 0,065 / 0,013 | das Rauschen ist das Direktlicht am Treffer |
+
+Ursache: gewöhnliches Abtastrauschen der 64 Strahlen je Probe. Aus dieser Entfernung liegen die
+Probes 1,3 m auseinander; auf den kleinen Flächen neben hell beschienenen Stellen liegen nur
+wenige, der Filter je Richtung findet dort kaum Nachbarn, und der Verlauf von 20 Bildern mittelt
+eine nie wiederkehrende Jitter-Folge nicht aus – das Mittel wandert.
+
+Nach Lumen geprüft und ohne Gewinn (verworfen, nicht im Code):
+
+| Versuch | Streuung |
+|---|---|
+| Upsampling-Jitter je Pixel (`FullResolutionJitterWidth`) | 0,0725 gegen 0,072 |
+| Lighting-PDF schon aus Teilverlauf | 0,087 |
+| Importance Sampling über 3 Stufen (`SubdivideRaysSerialReference`) | 0,086 |
+| Filterwinkel 40° / ohne Winkeltest | 0,075 / 0,070, Bild wird heller |
+| Lumens Tiefen-Gewicht statt Ebenen- und Normalentest | 0,108, Bild ändert sich um bis zu 11/255 |
+| Verlauf 63 / 10 | 0,046 / 0,139 (63 folgt Lichtwechseln zu träge) |
+
+Versucht und zurückgenommen: Strahl-Jitter mit Periode (wie Lumens Blue Noise mit 64
+Zeitscheiben oder die Hammersley-Variante mit 8). In der Messung oben sank die Streuung mit
+Periode 32 von 0,087 auf 0,05 (TAA: 0,068 → 0,025) – im Editor flimmerte es aber unverändert
+stark. Grund ist die Messung: Screenshots im Abstand von 0,7 s sehen nur die langsame Drift, nicht
+den Wechsel von Bild zu Bild. Nachgemessen mit 32 aufeinanderfolgenden Bildern (`screenshot` mit
+`frames` 32, Vulkan, Blockmittel im selben Ausschnitt):
+
+| | Streuung über 32 Bilder | Schritt von Bild zu Bild |
+|---|---|---|
+| ohne Periode (Stand im Code) | 0,056–0,061 | 0,032 |
+| Periode 32 | 0,049–0,052 | 0,033 |
+| Periode 16 | 0,043–0,046 | 0,033 |
+| Periode 8 | 0,037–0,039 | 0,033 |
+| TAA, Verlauf 20 | 0,028–0,031 | 0,023 |
+| Verlauf 40, ohne AA | 0,026–0,027 | 0,017 |
+| Verlauf 40, TAA | 0,022–0,023 | 0,022 |
+
+Die Periode ändert den Schritt von Bild zu Bild nicht; sie nimmt nur die langsame Drift weg und
+lässt dafür einen stehenden Fehler (Periode 32: bis 4,6/255 in einem Block) und ein regelmäßiges
+Pulsieren zurück. Nur der Verlauf wirkt auf den Schritt (40 statt 20 halbiert ihn), folgt
+Lichtwechseln aber träger.
+
+Lehre für künftige Messungen: Flimmern immer mit aufeinanderfolgenden Bildern messen
+(`screenshot` `frames`), nicht mit einzelnen Screenshots im Sekundenabstand.
+
+Offen: das Rauschen der Probes selbst ist nur mit dem zu holen, was Lumen für fernes Licht hat –
+dem Radiance Cache im Weltraum (Probes in Clipmaps, vorgefiltert, füllt auch die Lighting-PDF) –
+oder mit TSR. Das ist ein eigenes, großes Vorhaben.
+Neu für solche Messungen: MCP-Werkzeug `gi_settings` (GI an/aus, Stärke, Verlauf, GI-Ansicht,
+Cache leeren), siehe `doc/MCP.md`.
+
+Vorab-Messung zum Radiance Cache (DX11, 32 aufeinanderfolgende Bilder): Treffer jenseits einer
+Entfernung liefern testweise kein Licht – so viel Rauschen könnte ein Cache für fernes Licht
+höchstens wegnehmen (das Bild wird dabei dunkler, die Werte sind also eine Obergrenze).
+
+| Treffer zählen bis | Schritt von Bild zu Bild | stärkste 20 Blöcke (Spanne) |
+|---|---|---|
+| alle (10 m Strahllänge) | 0,032 | 3,8 |
+| 6 m | 0,024 | 3,5 |
+| 4 m | 0,019 | 3,1 |
+| 2 m | 0,017 | 3,0 |
+| 0,5 m | 0,007 | 0,6 |
+
+Die stärksten Flecken stammen von Treffern zwischen 0,5 und 2 m, also aus dem Nahbereich, den
+auch bei Lumen die Bildschirm-Probes selbst abdecken. Ein Radiance Cache nähme hier höchstens
+ein Viertel bis die Hälfte des mittleren Rauschens weg und fast nichts von den Flecken, die man
+sieht. Für diese Stelle ist er also nicht die Lösung.
+
+Mehr Strahlen je Probe (Test: je Texel 2×2 bzw. 4×4 geschichtete Strahlen statt einem, DX11,
+32 aufeinanderfolgende Bilder, Verlauf 20, ohne AA):
+
+| Strahlen je Probe | Probe-Positions-Jitter | Schritt von Bild zu Bild | stärkste 20 Blöcke | GI-Pass (Debug) |
+|---|---|---|---|---|
+| 64 (Stand) | an | 0,027 | 2,4–3,2 | 3,1 ms |
+| 256 | an | 0,024 | 2,4–3,0 | 4,5 ms |
+| 1024 | an | 0,021 | 2,3–2,7 | 10,6 ms |
+| 64 | aus | 0,028 | 2,6–3,5 | |
+| 1024 | aus | 0,006 | 0,9–1,3 | |
+
+Befund: es sind zwei etwa gleich große, unabhängige Quellen, die sich gegenseitig verdecken – das
+Rauschen der Strahlen und der Positions-Jitter der Probes (8 Positionen im 16-Pixel-Feld; aus
+50 m sind das 1,3 m im Raum, die Probe sieht an jeder Position wirklich anderes Licht). Jede
+allein zu beheben bringt fast nichts (16-fache Strahlen: −22 % bei gut dreifachen Kosten);
+erst beide zusammen −78 %. Mehr Strahlen allein sind also kein Hebel. Der Positions-Jitter selbst
+muss bleiben (ohne ihn steht das Probe-Raster im Bild); offen ist, warum sein Wechsel bei uns
+bis ins Bild durchschlägt – Verdacht: auf kleinen Flächen findet die Interpolation nur eine
+passende Probe, deren Wert mit der Position springt.
+
+Dichtere Probes (Test: `SC_PROBE_SPACING` 8 statt 16, also 4-mal so viele Probes und Strahlen):
+Schritt von Bild zu Bild 0,027 → 0,020 (−27 %), stärkste 20 Blöcke 2,8 → 2,2, GI-Pass
+3,1 → 7,7 ms (Debug, DX11). Lumen staffelt genau diese beiden Größen über die Qualitätsstufe
+(`BaseScalability.ini`: Mittel 32 Pixel / 8×8 Strahlen, Hoch und Epic 16 / 8×8, Cinematic
+8 / 16×16); unser Stand entspricht Hoch/Epic.
+
+Fazit der Reihe: das Flimmern ist Unterabtastung – zu wenige Probes und Strahlen für kleine
+Flächen neben hellem Licht aus großer Entfernung. Es sinkt nur mit der Wurzel der Abtastungen:
+4-fache Kosten bringen rund ein Viertel, erst Lumens Cinematic-Stufe (16-fach) käme auf etwa
+die Hälfte bis ein Drittel. Einen Fehler in der Kette, dessen Behebung es ohne Mehrkosten
+beruhigt, hat keine der Messungen gezeigt. Billige Hebel bleiben nur Verlauf (träger) und TAA
+(−30 %).
+
+### GI-Qualitätsstufe „Sehr hoch“ (2026-12-05)
+
+Umgesetzt nach dem Befund oben: das Probe-Raster ist eine Einstellung statt einer festen
+Konstante (`SurfaceCacheSettings::probeSpacing`, im Shader `scGatherProbeSpacing`), wie Lumens
+`r.Lumen.ScreenProbeGather.DownsampleFactor`. Editor: Settings > Viewport, „GI: Qualität“ –
+„Hoch“ (eine Probe je 16 Pixel, Standard, wie bisher) oder „Sehr hoch“ (je 8 Pixel, 4-mal so
+viele Probes und Strahlen). Gespeichert in `editor.settings` (`surfaceCacheGI.quality`), per MCP
+über `gi_settings` (`quality`). Umschalten wirkt sofort, die Probe-Ziele werden neu angelegt.
+
+Gemessen in car aus 50 m (Debug, 1251×720, 32 aufeinanderfolgende Bilder, Verlauf 20):
+
+| | Schritt von Bild zu Bild | stärkste 20 Blöcke | GI-Pass |
+|---|---|---|---|
+| Hoch, ohne AA (DX11 / Vulkan) | 0,031 / 0,032 | 3,5 / 4,1 | 3,0 ms |
+| Sehr hoch, ohne AA (DX11 / Vulkan) | 0,019 / 0,019 | 2,1 / 2,2 | 7,9 ms |
+| Hoch, TAA (Vulkan) | 0,024 | 2,0 | |
+| Sehr hoch, TAA (Vulkan) | 0,022 | 1,1 | |
+
+Room 2: 0,008 → 0,006. Kamerasprung: „Sehr hoch“ schwingt gleich schnell ein, kein Nachziehen.
+`krom_tests` und `krom_tests --gi` grün. Die Stufe „Hoch“ kostet so viel wie vorher.
+Nicht umgesetzt: Lumens Cinematic-Stufe hat zusätzlich 16×16 statt 8×8 Strahlen je Probe; das
+wäre ein Umbau der Strahl-Erzeugung (Compute mit 64 Threads je Probe) und nochmals 4-fache
+Kosten.
+
+### Raum aus der Ferne hell: Zellgröße ohne Obergrenze (2026-12-05)
+
+Befund (car, vom Nutzer gefunden): ab etwa 200–250 m Abstand wird der dunkle Raum hell, auch in
+der Ansicht „nur indirektes Licht“. Bis 150 m bleibt er dunkel. Ursache: die Zellen verdoppeln
+ihre Größe mit jeder Verdopplung der Entfernung (`ScLevel`), `SC_MAX_LEVEL` stand auf 15. Ab
+192 m beginnt Stufe 6 mit 32 m großen Zellen: eine Zelle enthält den ganzen Raum und den
+sonnigen Boden davor, ihr Direktlicht (`SC_ACCUM_DIRECT`, Punkte über die Zellfläche) und ihre
+Irradiance sind das Mittel aus beidem.
+
+Umgesetzt: `SC_MAX_LEVEL` = 3, Zellen also höchstens 8-mal so groß wie die kleinsten (4 m bei
+0,5 m). Geprüft (Vulkan, Debug, 1251×720):
+
+- Raum aus 60, 120, 200, 250, 300 und 400 m: bleibt dunkel, im Bild und in der GI-Ansicht.
+- Zelltabelle: aus 400 m 12 578 von 262 144 Plätzen, keine abgewiesene Registrierung.
+- Messkamera (50 m): Schritt von Bild zu Bild 0,031 → 0,021 (Hoch) und 0,019 → 0,015
+  (Sehr hoch), Helligkeit 19,3 → 20,2, GI-Pass unverändert 3,1 ms.
+- Room 2: unverändert (Helligkeit 146,98 statt 146,93, Schritt 0,008).
+- `krom_tests` und `krom_tests --gi` grün.
+
+Offen: Szenen mit Sichtweiten im Kilometerbereich brauchen mehr Zellen als bisher (1 km²
+sichtbare Fläche sind bei 4 m rund 62 000 Zellen); `gi_settings` meldet jetzt `cells`,
+`cellsRefused` und `cellCapacity`, damit das auffällt.
+
+Nebenbefunde derselben Sitzung:
+- Gizmos zitterten mit TAA (gezeichnet mit der um einen Teilpixel verschobenen Projektion).
+  Behoben: `FrameConstantsResult::overlayFrameConstants` (Kamera ohne Versatz), die Gizmo-Pässe
+  des Editors binden sie. Geprüft: Gizmo-Pixel stehen mit TAA still.
+- Boden flimmert mit TAA bei bewegter Kamera, mit und ohne GI gleich (feine Details schwanken
+  von Bild zu Bild: Streuung 0,40 mit TAA gegen 0,009 ohne). Gehört zu TAA Stufe 1, nicht zur GI;
+  nicht behoben.

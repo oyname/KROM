@@ -86,6 +86,10 @@ struct SurfaceCacheSettings
                                         // afterwards; without TSR 10 flickered in Room 2 and 48 followed
                                         // a change of the light for 70 frames. Editor: "GI: history (frames)".
     float    exposureEv = 0.0f;         // exposure of the image (HDR colour *= 2^EV) for the bound per ray
+    // Pixels per screen probe tile: 16 (Lumen High/Epic) or 8 (Cinematic; 4 times
+    // the probes and rays). Car scene, seen from 50 m: 8 flickers 27 % less at
+    // 2.5 times the cost of the gather. Editor: "GI: quality".
+    uint32_t probeSpacing = 16u;
 };
 
 // The debug views the PBR shaders draw themselves (giDebugView, pbr_gi.hlsl).
@@ -143,7 +147,9 @@ struct SurfaceCacheConstants
     float    materialMetallic = 0.0f;    // material kernel: metallicFactor
     float    materialSpecular = 0.5f;    // material kernel: specularFactor (0.5 = dielectric F0 0.04)
     float    gatherMaxRayRadiance = 1e30f;   // final gather: bound of a ray's radiance (Lumen MaxRayIntensity / exposure)
-    float    gatherPad[3] = {};
+    float    gatherPlaceSpacing = 0.0f;    // adaptive probe placement: the grid of this pass (0 = clear the lists)
+    uint32_t gatherProbeSpacing = 16u;     // pixels per screen probe tile (SC_PROBE_SPACING)
+    float    gatherPad = 0.0f;
 };
 static_assert(sizeof(SurfaceCacheConstants) == 304u, "SurfaceCacheConstants layout");
 
@@ -305,6 +311,7 @@ struct SurfaceCacheViewState
     RenderTargetHandle temporal;   // this frame's rays blended into the history
     std::array<RenderTargetHandle, 2> history{};   // filtered result, [parity] is the last frame's
     uint32_t width = 0u;
+    uint32_t probeSpacing = 0u;   // the spacing the probe targets were made for
     uint32_t height = 0u;
     uint32_t parity = 0u;
     uint32_t frame = 0u;

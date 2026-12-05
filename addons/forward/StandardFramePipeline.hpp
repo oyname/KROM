@@ -32,6 +32,7 @@ namespace engine::renderer {
         SmaaEdges,
         SmaaWeights,
         AutoExposure,
+        Taa,
     };
 
     enum class StandardFrameResourceID : uint8_t
@@ -66,6 +67,7 @@ namespace engine::renderer {
         PostAA,
         SmaaEdges,
         SmaaWeights,
+        Taa,
     };
 
     namespace StandardFrameExecutors {
@@ -91,6 +93,7 @@ namespace engine::renderer {
             case StandardFrameExecutorID::SmaaEdges:    return "frame.smaa_edges";
             case StandardFrameExecutorID::SmaaWeights:  return "frame.smaa_weights";
             case StandardFrameExecutorID::AutoExposure: return "frame.auto_exposure";
+            case StandardFrameExecutorID::Taa:          return "frame.taa";
             }
             return {};
         }
@@ -112,6 +115,7 @@ namespace engine::renderer {
         inline constexpr std::string_view SmaaEdges    = Name(StandardFrameExecutorID::SmaaEdges);
         inline constexpr std::string_view SmaaWeights  = Name(StandardFrameExecutorID::SmaaWeights);
         inline constexpr std::string_view AutoExposure = Name(StandardFrameExecutorID::AutoExposure);
+        inline constexpr std::string_view Taa          = Name(StandardFrameExecutorID::Taa);
 
     } // namespace StandardFrameExecutors
 
@@ -170,6 +174,7 @@ namespace engine::renderer {
             case StandardFramePassID::PostAA:      return "PostAAPass";
             case StandardFramePassID::SmaaEdges:   return "SmaaEdgePass";
             case StandardFramePassID::SmaaWeights: return "SmaaWeightPass";
+            case StandardFramePassID::Taa:         return "TaaPass";
             }
             return {};
         }
@@ -190,6 +195,7 @@ namespace engine::renderer {
         inline constexpr std::string_view PostAA      = Name(StandardFramePassID::PostAA);
         inline constexpr std::string_view SmaaEdges   = Name(StandardFramePassID::SmaaEdges);
         inline constexpr std::string_view SmaaWeights = Name(StandardFramePassID::SmaaWeights);
+        inline constexpr std::string_view Taa         = Name(StandardFramePassID::Taa);
 
     } // namespace StandardFramePassNames
 
@@ -257,6 +263,9 @@ namespace engine::renderer {
             bool   postAAEnabled = false;
             bool   postAASmaa    = false;
             Format postAAFormat  = Format::RGBA8_UNORM_SRGB;
+            // Temporal AA: "TaaPass" resolves the finished scene colour with the
+            // history of the view right before bloom and tonemapping.
+            bool   taaEnabled = false;
             // Auto-exposure: the tonemap pass runs the "frame.auto_exposure" executor
             // (luminance histogram and adaptation, compute) before its render pass.
             bool   autoExposureEnabled = false;
@@ -695,6 +704,18 @@ namespace engine::renderer {
         static void AppendPostProcessStage(FrameRecipe& recipe, const BuildParams& p,
                                            const FrameRecipe* overlayPasses)
         {
+            if (p.taaEnabled)
+            {
+                // Declared as writer of the scene colour only: the executor
+                // reads it into its history first (own barriers and render
+                // passes) and then writes the result back.
+                FrameRecipePassDesc taa = MakePass(StandardFramePassID::Taa, StandardFrameExecutorID::Taa);
+                taa.accesses.push_back({
+                    p.sceneCompositeEnabled ? kSceneCompositeResource : std::string(StandardFrameResources::HDRSceneColor),
+                    FrameRecipeAccessKind::WriteRenderTarget});
+                recipe.passes.push_back(std::move(taa));
+            }
+
             if (p.bloomEnabled)
             {
                 FrameRecipePassDesc bloomExtract = MakePass(StandardFramePassID::BloomExtract, StandardFrameExecutorID::BloomExtract);

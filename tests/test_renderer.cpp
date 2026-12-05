@@ -32,6 +32,7 @@
 #include "addons/forward/ForwardTonemap.hpp"
 #include "addons/forward/ForwardShading.hpp"
 #include "addons/forward/ForwardSmaa.hpp"
+#include "addons/forward/ForwardTaa.hpp"
 #include "addons/forward/ForwardAutoExposure.hpp"
 #include "addons/forward/ForwardTonemapJson.hpp"
 #include "addons/forward/ForwardColorGrading.hpp"
@@ -1152,8 +1153,11 @@ static void TestPostAARecipe(test::TestContext& ctx)
     CHECK_EQ(ctx, mode, PostAAMode::Fxaa);
     CHECK(ctx, ParsePostAAMode("smaa", mode));
     CHECK_EQ(ctx, mode, PostAAMode::Smaa);
-    CHECK(ctx, !ParsePostAAMode("taa", mode));
-    CHECK_EQ(ctx, mode, PostAAMode::Smaa);   // unknown name leaves the value alone
+    CHECK(ctx, ParsePostAAMode("taa", mode));
+    CHECK_EQ(ctx, mode, PostAAMode::Taa);
+    CHECK(ctx, !ParsePostAAMode("dlss", mode));
+    CHECK_EQ(ctx, mode, PostAAMode::Taa);   // unknown name leaves the value alone
+    CHECK_EQ(ctx, std::string(PostAAModeName(PostAAMode::Taa)), std::string("taa"));
     CHECK_EQ(ctx, std::string(PostAAModeName(PostAAMode::Off)), std::string("off"));
     CHECK_EQ(ctx, std::string(PostAAModeName(PostAAMode::Smaa)), std::string("smaa"));
 
@@ -1275,6 +1279,84 @@ static void TestPostAARecipe(test::TestContext& ctx)
                     order[n] = i;
         for (size_t n = 1; n < 5u; ++n)
             CHECK(ctx, order[n - 1u] < order[n]);
+    }
+}
+
+// TAA: one pass right before bloom and tonemap that writes the scene colour
+// the tonemap pass reads (the composite when an add-on made one); its pixel
+// shaders compile for DX11 (FXC) and Vulkan (SPIR-V).
+static void TestTaaRecipeAndShaders(test::TestContext& ctx)
+{
+    using namespace engine::renderer::addons::forward;
+    for (const bool composite : { false, true })
+    {
+        StandardFrameRecipeBuilder::BuildParams params{};
+        params.viewportWidth = 800u;
+        params.viewportHeight = 600u;
+        params.uiEnabled = true;
+        params.bloomEnabled = true;
+        params.transparentEnabled = true;
+        params.debugDrawEnabled = true;
+        params.sceneCompositeEnabled = composite;
+        const FrameRecipe plain = StandardFrameRecipeBuilder::BuildRecipe(params);
+        CHECK(ctx, FindRecipePass(plain, "TaaPass") == nullptr);
+        params.taaEnabled = true;
+        const FrameRecipe recipe = StandardFrameRecipeBuilder::BuildRecipe(params);
+        CHECK_EQ(ctx, recipe.passes.size(), plain.passes.size() + 1u);
+        CHECK_EQ(ctx, recipe.resources.size(), plain.resources.size());
+        const FrameRecipePassDesc* taa = FindRecipePass(recipe, "TaaPass");
+        CHECK(ctx, taa != nullptr);
+        if (!taa)
+            continue;
+        CHECK_EQ(ctx, taa->executorName, std::string(StandardFrameExecutors::Taa));
+        CHECK(ctx, !taa->renderPass.enabled);   // the executor opens its own render passes
+        CHECK_EQ(ctx, taa->accesses.size(), static_cast<size_t>(1u));
+        if (!taa->accesses.empty())
+        {
+            CHECK_EQ(ctx, taa->accesses[0].resourceName,
+                     std::string(composite ? StandardFrameRecipeBuilder::kSceneCompositeResource : "HDRSceneColor"));
+            CHECK(ctx, taa->accesses[0].access == FrameRecipeAccessKind::WriteRenderTarget);
+        }
+        size_t order[4] = {};
+        const char* names[4] = { "DebugDrawPass", "TaaPass", "BloomExtractPass", "TonemapPass" };
+        for (size_t i = 0; i < recipe.passes.size(); ++i)
+            for (size_t n = 0; n < 4u; ++n)
+                if (recipe.passes[i].name == names[n])
+                    order[n] = i;
+        for (size_t n = 1; n < 4u; ++n)
+            CHECK(ctx, order[n - 1u] < order[n]);
+    }
+
+    const struct { const char* name; const char* source; } shaders[] = {
+        { "TaaResolvePS", TaaResolvePixelShaderHlsl() },
+        { "TaaCopyPS", TaaCopyPixelShaderHlsl() },
+    };
+    for (const auto& shader : shaders)
+    {
+        assets::ShaderAsset ps{};
+        ps.debugName = shader.name;
+        ps.stage = assets::ShaderStage::Fragment;
+        ps.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
+        ps.entryPoint = "main";
+        ps.sourceCode = shader.source;
+        for (const assets::ShaderTargetProfile target : { assets::ShaderTargetProfile::DirectX11_SM5,
+                                                          assets::ShaderTargetProfile::Vulkan_SPIRV })
+        {
+            assets::CompiledShaderArtifact artifact{};
+            std::string error;
+            const bool compiled = ShaderCompiler::CompileForTarget(ps, target, artifact, &error);
+            if (!compiled && target == assets::ShaderTargetProfile::Vulkan_SPIRV
+                && error.find("dxc") != std::string::npos)
+            {
+                Debug::LogWarning("TAA shader test: %s skipped for %s (%s)", shader.name,
+                                  ShaderCompiler::ToString(target), error.c_str());
+                continue;
+            }
+            if (!compiled)
+                Debug::LogError("TAA shader test: %s (%s): %s", shader.name, ShaderCompiler::ToString(target), error.c_str());
+            CHECK(ctx, compiled);
+            CHECK(ctx, !artifact.bytecode.empty());
+        }
     }
 }
 
@@ -4339,7 +4421,8 @@ static void TestForwardFeatureExtractionRegistration(test::TestContext& ctx)
 
     FrameExtractionStageResult extractionResult{};
     CHECK(ctx, stage.Execute(extractionContext, extractionResult));
-    CHECK_EQ(ctx, registry.GetSceneExtractionSteps().size(), size_t(2));
+    // Mesh renderer, lighting, and the forward feature's TAA step (history per view).
+    CHECK_EQ(ctx, registry.GetSceneExtractionSteps().size(), size_t(3));
     CHECK_EQ(ctx, snapshot.TotalProxyCount(), 1u);
     CHECK_EQ(ctx, engine::addons::lighting::GetExtractedLightCount(snapshot.GetFrameDataView()), size_t(1));
 
@@ -7913,6 +7996,7 @@ int RunRendererTests()
         .Add("GTAO depth prepass recipe", TestGtaoDepthPrepassRecipe)
         .Add("Post-AA recipe", TestPostAARecipe)
         .Add("SMAA shaders and lookup textures", TestSmaaShadersAndLookupTextures)
+        .Add("TAA recipe and shaders", TestTaaRecipeAndShaders)
         .Add("Auto-exposure settings", TestAutoExposureSettings)
         .Add("Auto-exposure scene keys", TestAutoExposureSceneJson)
         .Add("Colour grading constants", TestColorGradingConstants)
