@@ -62,6 +62,7 @@ void FrameGraphStage::UpdateRuntimeBindings(const FrameGraphStageContext& contex
     bindings.scene.renderQueue = &context.renderQueue;
     bindings.scene.frameData = context.frameData;
     bindings.scene.perFrameConstantsData = context.perFrameConstantsData;
+    bindings.scene.overlayFrameConstantsData = context.overlayFrameConstantsData;
     bindings.resources.gpuRuntime = &context.gpuRuntime;
     bindings.resources.perFrameCB = context.perFrameCB;
     bindings.resources.perFrameBinding = {};

@@ -150,6 +150,10 @@ struct FrameConstantsResult
     math::Mat4 projectionForBackend = math::Mat4::Identity();
     math::Mat4 viewProjForBackend = math::Mat4::Identity();
     FrameConstants frameConstants{};
+    // The same with the camera matrices as the stage set them, before a
+    // contributor changed them (temporal AA shifts the projection inside the
+    // pixel): for what is drawn over the finished image (editor gizmos).
+    FrameConstants overlayFrameConstants{};
 };
 
 struct FrameShaderResult

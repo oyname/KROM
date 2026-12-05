@@ -6,6 +6,7 @@
 // =============================================================================
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 
 namespace engine::renderer::addons::forward {
 
@@ -20,7 +21,8 @@ struct MsaaSettings
     return samples >= 4u ? 4u : (samples >= 2u ? 2u : 1u);
 }
 
-// Post-process anti-aliasing after the tonemap pass, independent of MSAA. Ids are
+// Anti-aliasing as a post process, independent of MSAA: FXAA and SMAA run after
+// the tonemap pass, TAA before bloom on the HDR image (ForwardTaa.hpp). Ids are
 // stored in project files by name (PostAAModeName); keep both in sync.
 enum class PostAAMode : uint8_t
 {
@@ -28,6 +30,8 @@ enum class PostAAMode : uint8_t
     Fxaa = 1,
     // SMAA 1x: edge detection, blending weights, neighborhood blending.
     Smaa = 2,
+    // Temporal: sub-pixel camera offsets resolved over several frames.
+    Taa  = 3,
 };
 
 struct PostAASettings
@@ -41,6 +45,7 @@ struct PostAASettings
     {
     case PostAAMode::Fxaa: return "fxaa";
     case PostAAMode::Smaa: return "smaa";
+    case PostAAMode::Taa:  return "taa";
     case PostAAMode::Off:
     default:               return "off";
     }
@@ -50,7 +55,7 @@ struct PostAASettings
 {
     if (!name)
         return false;
-    for (PostAAMode mode : { PostAAMode::Off, PostAAMode::Fxaa, PostAAMode::Smaa })
+    for (PostAAMode mode : { PostAAMode::Off, PostAAMode::Fxaa, PostAAMode::Smaa, PostAAMode::Taa })
     {
         if (std::strcmp(name, PostAAModeName(mode)) == 0)
         {

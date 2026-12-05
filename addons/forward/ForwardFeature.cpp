@@ -2,6 +2,7 @@
 #include "addons/forward/ForwardAutoExposure.hpp"
 #include "addons/forward/ForwardPlusLighting.hpp"
 #include "addons/forward/ForwardSmaa.hpp"
+#include "addons/forward/ForwardTaa.hpp"
 #include "addons/forward/ForwardSceneBindings.hpp"
 #include "addons/forward/StandardFramePipeline.hpp"
 #include "addons/lighting/LightingFrameData.hpp"
@@ -1122,7 +1123,8 @@ float4 main(PSInput IN) : SV_TARGET
                                   std::shared_ptr<ForwardRendererMode> effectiveMode,
                                   std::shared_ptr<ForwardPlusCullingMode> effectiveCullingMode,
                                   std::shared_ptr<TonemapGpuResources> tonemapResources,
-                                  std::shared_ptr<MsaaRuntime> msaa)
+                                  std::shared_ptr<MsaaRuntime> msaa,
+                                  std::shared_ptr<TaaGpuResources> taaResources)
                 : m_config(config)
                 , m_skyResources(std::move(skyResources))
                 , m_bloomResources(std::move(bloomResources))
@@ -1133,6 +1135,7 @@ float4 main(PSInput IN) : SV_TARGET
                 , m_msaa(std::move(msaa))
                 , m_resolveResources(std::make_shared<MsaaResolveGpuResources>())
                 , m_postAAResources(std::make_shared<PostAAGpuResources>())
+                , m_taaResources(std::move(taaResources))
             {
             }
 
@@ -1215,7 +1218,11 @@ float4 main(PSInput IN) : SV_TARGET
                 const auto viewAutoExposure = exposureView.resources;
                 // Post-AA needs the built-in tonemap pass (bakes bring their own).
                 const PostAAMode postAAMode = m_msaa ? m_msaa->EffectivePostAA() : PostAAMode::Off;
-                const bool postAAWanted = postAAMode != PostAAMode::Off
+                // Temporal AA: main views only (the extraction step gives them a
+                // history and the projection its sub-pixel offset by the same rule).
+                params.taaEnabled = postAAMode == PostAAMode::Taa && context.enableDepthPrepass
+                    && buildDevice && m_taaResources && EnsureTaaResources(*buildDevice, *m_taaResources);
+                const bool postAAWanted = postAAMode != PostAAMode::Off && postAAMode != PostAAMode::Taa
                     && !context.externalCallbacks.Has(StandardFrameExecutors::Tonemap)
                     && context.defaultTonemapMaterial.IsValid() && context.tonemapMaterialSystem
                     && buildDevice;
@@ -1417,7 +1424,11 @@ float4 main(PSInput IN) : SV_TARGET
                         sceneList.items.reserve(list.items.size());
                         for (const DrawItem& item : list.items)
                         {
-                            if ((item.layerMask & LAYER_EDITOR_GIZMO_OVERLAY_MASK) != 0u)
+                            // Editor gizmos are drawn by the editor's own passes over the
+                            // finished image. A depth-tested gizmo (camera model) drawn here
+                            // as well would z-fight with that second draw as soon as TAA
+                            // offsets this frame's projection by a sub-pixel amount.
+                            if ((item.layerMask & (LAYER_EDITOR_GIZMO_OVERLAY_MASK | LAYER_EDITOR_GIZMO_DEPTH)) != 0u)
                                 continue;
                             sceneList.items.push_back(item);
                         }
@@ -2003,6 +2014,27 @@ float4 main(PSInput IN) : SV_TARGET
                 }
 
 
+                if (params.taaEnabled && !callbacks.Has(StandardFrameExecutors::Taa))
+                {
+                    auto state = pipelineState;
+                    auto taaResources = m_taaResources;
+                    auto runtimeTaa = runtime;
+                    const uint32_t width = params.viewportWidth;
+                    const uint32_t height = params.viewportHeight;
+                    callbacks.Register(StandardFrameExecutors::Taa,
+                        [state, taaResources, runtimeTaa, width, height](const rendergraph::RGExecContext& execCtx)
+                        {
+                            if (!state->ready || !taaResources || !runtimeTaa)
+                                return;
+                            const rendergraph::RGResourceID sourceId =
+                                (state->resources.gtaoComposite != rendergraph::RG_INVALID_RESOURCE)
+                                ? state->resources.gtaoComposite
+                                : state->resources.hdrSceneColor;
+                            ExecuteTaa(execCtx, *taaResources, *runtimeTaa, sourceId, state->resources.hdrSceneColor,
+                                       width, height);
+                        });
+                }
+
                 if (params.postAASmaa && !callbacks.Has(StandardFrameExecutors::SmaaEdges))
                 {
                     auto state = pipelineState;
@@ -2186,6 +2218,8 @@ float4 main(PSInput IN) : SV_TARGET
                     DestroyForwardPlusGpuResources(*m_device, *m_forwardPlusResources);
                 if (m_device && m_postAAResources)
                     DestroyPostAAGpuResources(*m_device, *m_postAAResources);
+                if (m_taaResources && m_taaResources->device)
+                    DestroyTaaResources(*m_taaResources->device, *m_taaResources);
                 if (m_device)
                     for (auto& [key, view] : m_autoExposureViews)
                         DestroyAutoExposureGpuResources(*m_device, *view.resources);
@@ -2430,6 +2464,7 @@ float4 main(PSInput IN) : SV_TARGET
             std::shared_ptr<MsaaRuntime> m_msaa;
             std::shared_ptr<MsaaResolveGpuResources> m_resolveResources;
             std::shared_ptr<PostAAGpuResources> m_postAAResources;
+            std::shared_ptr<TaaGpuResources> m_taaResources;
             mutable std::unordered_map<uint64_t, AutoExposureViewState> m_autoExposureViews;
             mutable IDevice* m_device = nullptr;
             mutable uint32_t m_metricsLogFrameCounter = 0u;
@@ -2445,6 +2480,7 @@ float4 main(PSInput IN) : SV_TARGET
                 , m_tonemapResources(std::make_shared<TonemapGpuResources>())
                 , m_pipelineConfig(WithTonemapSettings(std::move(config)))
                 , m_msaa(std::make_shared<MsaaRuntime>(MsaaRuntime{ m_pipelineConfig.msaaSettings, m_pipelineConfig.postAASettings }))
+                , m_taaResources(MakeTaaResources(m_pipelineConfig.postAASettings))
                 , m_shadingContributor(std::make_shared<ShadingFrameConstantsContributor>(m_pipelineConfig.shadingSettings))
                 , m_effectiveMode(std::make_shared<ForwardRendererMode>(m_pipelineConfig.mode))
                 , m_effectiveCullingMode(std::make_shared<ForwardPlusCullingMode>(m_pipelineConfig.cullingMode))
@@ -2456,8 +2492,16 @@ float4 main(PSInput IN) : SV_TARGET
                       m_effectiveMode,
                       m_effectiveCullingMode,
                       m_tonemapResources,
-                      m_msaa))
+                      m_msaa,
+                      m_taaResources))
             {
+            }
+
+            static std::shared_ptr<TaaGpuResources> MakeTaaResources(std::shared_ptr<PostAASettings> settings)
+            {
+                auto resources = std::make_shared<TaaGpuResources>();
+                resources->settings = std::move(settings);
+                return resources;
             }
 
             static ForwardFeatureConfig WithTonemapSettings(ForwardFeatureConfig config)
@@ -2481,10 +2525,14 @@ float4 main(PSInput IN) : SV_TARGET
                 context.RegisterRenderPipeline(m_pipeline, true);
                 if (context.RegisterFrameParameterBlock(kShadingFrameParameterBlock))
                     context.RegisterFrameConstantsContributor(m_shadingContributor);
+                // Temporal AA: history per view and the sub-pixel offset of the projection.
+                context.RegisterSceneExtractionStep(CreateTaaExtractionStep(m_taaResources));
+                context.RegisterFrameConstantsContributor(CreateTaaFrameConstantsContributor(m_taaResources));
             }
 
             bool Initialize(const FeatureInitializationContext& context) override
             {
+                m_taaResources->device = &context.device;
                 if (*m_effectiveMode == ForwardRendererMode::ForwardPlus &&
                     *m_effectiveCullingMode == ForwardPlusCullingMode::Compute)
                 {
@@ -2544,6 +2592,7 @@ float4 main(PSInput IN) : SV_TARGET
             std::shared_ptr<ForwardPlusGpuResources>  m_forwardPlusResources;
             std::shared_ptr<TonemapGpuResources>      m_tonemapResources;
             std::shared_ptr<MsaaRuntime>              m_msaa;
+            std::shared_ptr<TaaGpuResources>          m_taaResources;
             std::shared_ptr<ShadingFrameConstantsContributor> m_shadingContributor;
             std::shared_ptr<ForwardRendererMode>      m_effectiveMode;
             std::shared_ptr<ForwardPlusCullingMode>   m_effectiveCullingMode;

@@ -712,6 +712,7 @@ SurfaceCacheConstants MakeCacheConstants(const SurfaceCacheGpuResources& res, co
     c.maxAge = std::max(s.maxAge, 1u);
     c.flags = flags | (s.apply && s.finalGather ? kSurfaceCacheFlagFinalGather : 0u);
     c.maxSamples = std::max(s.maxSamples, 1u);
+    c.gatherProbeSpacing = s.probeSpacing <= 8u ? 8u : 16u;
     c.materialCount = static_cast<uint32_t>(std::min<uint64_t>(res.materials.entries.size(), res.materials.capacity / 2u));
     return c;
 }
@@ -1342,7 +1343,11 @@ void SurfaceCacheComputePass::BuildPass(const PassBuildContext& ctx) const
 
 namespace {
 
-constexpr uint32_t kProbeSpacing = 16u;  // SC_PROBE_SPACING (surface_cache_gather.hlsl)
+// Pixels per screen probe tile (SC_PROBE_SPACING, surface_cache_gather.hlsl): 16 or 8.
+uint32_t ProbeSpacingOf(const SurfaceCacheSettings& s)
+{
+    return s.probeSpacing <= 8u ? 8u : 16u;
+}
 constexpr uint32_t kProbeRaysSide = 8u;  // SC_PROBE_RAYS_SIDE
 constexpr uint32_t kProbeShSide = 3u;    // SC_PROBE_SH_SIDE: SH3 of a probe in 3 x 3 texels
 // Passes of the filter per direction (Lumen: r.Lumen.ScreenProbeGather.SpatialFilterNumPasses).
@@ -1359,9 +1364,9 @@ constexpr uint32_t kTileListsSlot = 7u;
 constexpr uint32_t kAdaptivePerTile = 16u;   // SC_PROBE_ADAPTIVE_PER_TILE
 
 // The final gather targets of a view in the size of its image.
-bool EnsureViewTargets(IDevice& device, SurfaceCacheViewState& view, uint32_t width, uint32_t height)
+bool EnsureViewTargets(IDevice& device, SurfaceCacheViewState& view, uint32_t width, uint32_t height, uint32_t probeSpacing)
 {
-    if (view.width == width && view.height == height && view.probeTraces.IsValid() && view.probeRayInfo.IsValid() &&
+    if (view.width == width && view.height == height && view.probeSpacing == probeSpacing && view.probeTraces.IsValid() && view.probeRayInfo.IsValid() &&
         view.probeAdaptive.IsValid() && view.probeTileLists.IsValid() &&
         view.probeRays.IsValid() && view.probeRaysB.IsValid() &&
         view.probes.IsValid() && view.temporal.IsValid() && view.history[0].IsValid() && view.history[1].IsValid())
@@ -1378,8 +1383,8 @@ bool EnsureViewTargets(IDevice& device, SurfaceCacheViewState& view, uint32_t wi
         desc.debugName = name;
         return device.CreateRenderTarget(desc);
     };
-    const uint32_t probesX = (width + kProbeSpacing - 1u) / kProbeSpacing;
-    const uint32_t uniformY = (height + kProbeSpacing - 1u) / kProbeSpacing;
+    const uint32_t probesX = (width + probeSpacing - 1u) / probeSpacing;
+    const uint32_t uniformY = (height + probeSpacing - 1u) / probeSpacing;
     // Rows of adaptive probes below the uniform ones (ScAdaptiveCapacity).
     const uint32_t probesY = uniformY + (uniformY + 1u) / 2u;
     CreateGridBuffer(device, view.probeAdaptive, 1u + static_cast<uint64_t>(probesX) * ((uniformY + 1u) / 2u),
@@ -1408,6 +1413,7 @@ bool EnsureViewTargets(IDevice& device, SurfaceCacheViewState& view, uint32_t wi
     }
     view.width = width;
     view.height = height;
+    view.probeSpacing = probeSpacing;
     view.parity = 0u;
     view.historyValid = false;
     return true;
@@ -1458,7 +1464,7 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
             IDevice& device = *ec.device;
             ICommandList& cmd = *ec.cmd;
             const TextureHandle depth = ec.GetTexture(FindResourceId(ec, StandardFrameRecipeBuilder::kOpaqueDepthResource));
-            if (!depth.IsValid() || !EnsureViewTargets(device, view, w, h))
+            if (!depth.IsValid() || !EnsureViewTargets(device, view, w, h, ProbeSpacingOf(res->settings)))
                 return;
             const uint32_t variant = msaa ? 1u : 0u;
             const PipelineHandle raysPipeline = res->gatherPipelines[SurfaceCacheGpuResources::kGatherRays * 2u + variant];
@@ -1566,8 +1572,9 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
             };
             // The ray pass binds the materials buffer on t10 under DX11 (buffers
             // and textures share the t registers), so it takes no texture there.
-            const uint32_t probesX = (w + kProbeSpacing - 1u) / kProbeSpacing;
-            const uint32_t uniformY = (h + kProbeSpacing - 1u) / kProbeSpacing;
+            const uint32_t probeSpacing = ProbeSpacingOf(res->settings);
+            const uint32_t probesX = (w + probeSpacing - 1u) / probeSpacing;
+            const uint32_t uniformY = (h + probeSpacing - 1u) / probeSpacing;
             const uint32_t probesY = uniformY + (uniformY + 1u) / 2u;   // incl. the rows of adaptive probes
             // Adaptive probes (Lumen: ScreenProbeAdaptivePlacementCS): clear the
             // lists, then place them on the grids of 8 and 4 pixels.
@@ -1581,12 +1588,12 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
                 cmd.SetUnorderedAccess(1u, view.probeTileLists, ShaderStageMask::Compute);
                 // Lumen places from half the probe spacing down to 4 pixels
                 // (AdaptiveProbeMinDownsampleFactor 4).
-                for (const uint32_t spacing : { 0u, kProbeSpacing / 2u, kProbeSpacing / 4u })
+                for (const uint32_t spacing : { 0u, probeSpacing / 2u, probeSpacing / 4u })
                 {
                     if (spacing != 0u && spacing < 4u)
                         continue;
                     SurfaceCacheConstants pc = c;
-                    pc.gatherPad[0] = static_cast<float>(spacing);
+                    pc.gatherPlaceSpacing = static_cast<float>(spacing);
                     const BufferHandle placeCb = NextConstants(device, *res, &pc, sizeof(pc));
                     if (!placeCb.IsValid())
                         continue;

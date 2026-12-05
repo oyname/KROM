@@ -353,6 +353,7 @@ struct EditorState
     bool     surfaceCacheApply = true;     // the PBR shaders take the cache as indirect diffuse light
     bool     surfaceCacheFinalGather = true;   // the image gathers its light with rays (off: reads the cache at the pixel)
     int      surfaceCacheGatherHistory = 20;   // frames a pixel of the final gather averages over (4..63)
+    int      surfaceCacheQuality = 0;          // 0 = high (a screen probe per 16 pixels), 1 = very high (per 8 pixels)
     float    surfaceCacheStrength = 1.0f;  // 0 = probe/IBL, 1 = GI, > 1 exaggerates the difference
     float    surfaceCacheOverlay = 1.0f;
     float    surfaceCacheDistance = 50.0f;

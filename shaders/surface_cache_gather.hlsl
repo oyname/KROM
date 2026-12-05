@@ -190,8 +190,11 @@ static const float SC_GATHER_DEPTH_STEPS_PER_OCTAVE = 3120.0f;   // 65535 steps 
 // Screen probes as Lumen places them: one per tile of SC_PROBE_SPACING^2
 // pixels with SC_PROBE_RAYS_SIDE^2 directions, 64 rays per 256 pixels (the ray
 // count of one per 2 x 2 pixels; GTX 1660, Vulkan, Room 2, 1181 x 720: 1.5 ms
-// for the trace pass with full-length rays).
-static const int SC_PROBE_SPACING = 16;
+// for the trace pass with full-length rays). The spacing is a setting, as
+// r.Lumen.ScreenProbeGather.DownsampleFactor is (16 for High and Epic, 8 for
+// Cinematic): 8 has 4 times the probes and rays.
+// Anything but 8 counts as 16 (an editor built before the setting sends 0).
+#define SC_PROBE_SPACING (scGatherProbeSpacing == 8u ? 8 : 16)
 static const int SC_PROBE_RAYS_SIDE = 8;
 static const uint SC_PROBE_RAYS = 64u;
 // SH3 of a probe: 9 coefficients in 3 x 3 texels.
@@ -613,7 +616,7 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
 void main(uint3 dtid : SV_DispatchThreadID)
 {
     ScGatherInit();
-    const int spacing = (int)(scGatherPad.x + 0.5f);
+    const int spacing = (int)(scGatherPlaceSpacing + 0.5f);
     const int2 uniformProbes = ScUniformProbes();
     if (spacing <= 0)
     {

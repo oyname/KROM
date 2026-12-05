@@ -8,6 +8,9 @@
 #include "renderer/RenderRuntimeFrameBindings.hpp"
 #include "rendergraph/RenderGraph.hpp"
 #include "renderer/ShaderRuntime.hpp"
+#include "renderer/GpuResourceRuntime.hpp"
+#include "renderer/RenderFrameConstants.hpp"
+#include <cstring>
 #include <algorithm>
 #include <string>
 
@@ -82,8 +85,36 @@ public:
                 if (runtime) runtime->SetEditorGizmoColorFormat(previous);
             };
 
+        // Gizmos are drawn over the finished image: with the camera as it is,
+        // not with the sub-pixel offset temporal AA gave this frame's
+        // projection (they would shake by up to a pixel every frame).
+        decltype(ctx.drawObjects) drawSteady = [drawObjects, bindings]
+            (const DrawList& list, const rendergraph::RGExecContext& exec) {
+                const FrameConstants* frame = bindings ? bindings->scene.perFrameConstantsData : nullptr;
+                const FrameConstants* overlay = bindings ? bindings->scene.overlayFrameConstantsData : nullptr;
+                GpuResourceRuntime* gpu = bindings ? bindings->resources.gpuRuntime : nullptr;
+                if (!frame || !overlay || !gpu ||
+                    std::memcmp(frame->viewProjMatrix, overlay->viewProjMatrix, sizeof(frame->viewProjMatrix)) == 0)
+                {
+                    drawObjects(list, exec);
+                    return;
+                }
+                const BufferHandle buffer = gpu->AllocateUploadBuffer(sizeof(FrameConstants), BufferType::Constant,
+                                                                      "EditorGizmoFrameCB");
+                if (!buffer.IsValid())
+                {
+                    drawObjects(list, exec);
+                    return;
+                }
+                gpu->UploadBuffer(buffer, overlay, sizeof(FrameConstants));
+                const BufferBinding previous = bindings->resources.perFrameBinding;
+                bindings->resources.perFrameBinding = BufferBinding{ buffer, 0u, static_cast<uint32_t>(sizeof(FrameConstants)) };
+                drawObjects(list, exec);
+                bindings->resources.perFrameBinding = previous;
+            };
+
         ctx.callbacks.Register(kEditorGizmoDepthExecutor,
-            [bindings, drawObjects](const rendergraph::RGExecContext& exec)
+            [bindings, drawObjects = drawSteady](const rendergraph::RGExecContext& exec)
             {
                 const RenderQueue* renderQueue = bindings ? bindings->scene.renderQueue : nullptr;
                 if (!exec.cmd || !renderQueue || !drawObjects)
@@ -110,7 +141,7 @@ public:
             });
 
         ctx.callbacks.Register(kEditorGizmoOverlayExecutor,
-            [bindings, drawObjects](const rendergraph::RGExecContext& exec)
+            [bindings, drawObjects = drawSteady](const rendergraph::RGExecContext& exec)
             {
                 const RenderQueue* renderQueue = bindings ? bindings->scene.renderQueue : nullptr;
                 if (!exec.cmd || !renderQueue || !drawObjects)

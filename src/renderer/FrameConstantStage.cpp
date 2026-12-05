@@ -188,6 +188,10 @@ bool FrameConstantStage::PrepareFrameData(const FrameConstantStageContext& conte
     }
 
     result.frameConstants = fc;
+    result.overlayFrameConstants = fc;
+    FillMatrixRowMajor(result.projectionForBackend, result.overlayFrameConstants.projMatrix);
+    FillMatrixRowMajor(result.viewProjForBackend, result.overlayFrameConstants.viewProjMatrix);
+    FillMatrixRowMajor(result.viewProjForBackend.Inverse(), result.overlayFrameConstants.invViewProjMatrix);
     return true;
 }
 

@@ -397,8 +397,8 @@ void SetContactShadowsEnabled(bool enabled);
 // levels set them too.
 void SetShadowQuality(uint32_t sunResolution, uint32_t localResolution, uint8_t filter);
 void GetShadowQuality(uint32_t& sunResolution, uint32_t& localResolution, uint8_t& filter);
-// Post-process anti-aliasing after tonemapping (off, FXAA, SMAA), in addition
-// to MSAA; the project setting postAA gives the start value.
+// Post-process anti-aliasing (off, FXAA, SMAA after tonemapping; TAA over
+// several frames before bloom), in addition to MSAA; the project setting postAA gives the start value.
 void SetPostAA(engine::RenderPostAA mode);
 [[nodiscard]] engine::RenderPostAA GetPostAA();
 

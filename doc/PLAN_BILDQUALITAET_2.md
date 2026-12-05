@@ -49,7 +49,7 @@ Qualitätsstufen und Post-Process-Volumes. Zeitliche Verfahren (TAA) kommen zule
 | 8 | Post-Process-Volume: Bedienablauf abstimmen | erledigt (2026-11-19) |
 | 9 | Post-Process-Volume: Umsetzung | erledigt (2026-11-19), Review offen |
 | 10 | Motion Vectors (optional, später entscheiden) | offen |
-| 11 | TAA und zeitliche Akkumulation für GTAO/SSR (optional) | offen |
+| 11 | TAA und zeitliche Akkumulation für GTAO/SSR (optional) | TAA Stufe 1 gebaut (2026-12-05), Rest offen |
 | 12 | Weiteres: 3D-LUT, HDR-Display-Ausgabe, Shading-Models, Flächenlichter (optional) | offen |
 
 Reihenfolge: 1 → 2 → 3 → 4, dann 5 und 6 (unabhängig voneinander), dann 7 → 8 → 9.
@@ -514,3 +514,96 @@ GTX 1660, Viewport 1181×709, MSAA wie Projekt, ohne Validierung), ms:
 - Nicht geprüft: Bedienung im Editor von Hand (Griffe ziehen, Häkchen), Play-Modus mit Spielkamera,
   exportiertes Spiel, Script-DLL mit `SetPostProcessWeight`. Bekannt: Material-/Animationsvorschau
   benutzen dieselben Tonemap-Einstellungen und zeigen daher auch die Volume-Werte an der Kamera.
+
+### 2026-12-05 – Schritt 11, TAA Stufe 1 (Claude, Zweig `feature/taa`)
+
+- Neuer Modus `PostAAMode::Taa` (Name `taa`): Auswahl „TAA“ unter Projekt-Einstellungen → Rendering →
+  Post-AA, `render_settings_set postAA=taa` (MCP), `KROM_POST_AA=taa`, `Krom::SetPostAA`.
+- `addons/forward/ForwardTaa.hpp/.cpp`: Extraktionsschritt gibt jeder Hauptansicht
+  (`RenderView::enableDepthPrepass`) einen Verlauf (zwei RGBA16F-Ziele, Schlüssel `sceneOutputRT`); ein
+  Frame-Constants-Contributor verschiebt die Projektion pro Bild um einen Teilpixel (Halton 2/3,
+  8 Bilder) – Vorschauen, Captures und Probe-Bakes bleiben unverschoben.
+- `TaaPass` (`frame.taa`) steht im Standard-Rezept direkt vor Bloom/Tonemap und ist als Schreiber der
+  Szenenfarbe (`GTAOComposite` bzw. `HDRSceneColor`) eingetragen: Der Executor liest sie in den Verlauf
+  (Reprojektion aus Tiefe + Kamera des letzten Bildes, nächste Tiefe in 3×3, Catmull-Rom, Verlauf auf
+  Mittel ± 1,25 σ der 3×3-Nachbarn geklippt, YCoCg mit 1/(1+Luma)) und kopiert das Ergebnis zurück.
+  Anteil des neuen Bildes 0,05.
+- Keine Motion Vectors: bewegte Objekte verlassen sich auf das Klippen (Schritt 10 offen).
+- Gemessen (GTX 1660, Debug, 1251×720): 0,22 ms (Vulkan), 0,21 ms (DX11). Kamerafahrt: Bild scharf,
+  keine Schlieren. `car`, Blick von außen in den Raum: großflächiges GI-Flimmern etwa halbiert
+  (16-px-Blöcke, stärkster Fleck 2,7 → 1,3), nicht beseitigt. Standbild im Freien: leichtes
+  Kantenflimmern durch den Teilpixel-Versatz (0,1–0,25 % der Pixel), das es ohne TAA nicht gibt.
+- Tests: `TAA recipe and shaders` (Reihenfolge DebugDraw → Taa → Bloom → Tonemap, Shader für FXC und
+  SPIR-V), Post-AA-Namen, Zahl der Extraktionsschritte des Forward-Features (3).
+- Offen: Abnahme im Release-Editor, Play-Modus/Spielansicht, MSAA zusammen mit TAA, Auswahl-Umrandung
+  und Gizmos unter TAA ansehen, Motion Vectors, Hochskalieren (TSR), GI-Verlauf danach kürzen.
+
+### 2026-12-05 – Schritt 11, Bodenflimmern und Kamera-Gizmo unter TAA (Claude, Zweig `feature/taa`, nicht committet)
+
+Meldung: In `car` flimmert der Karoboden mit TAA, sobald sich die Kamera bewegt (Nutzerblick
+[-18.84, 0.80, 130.58], Neigung -3.7, Gier 1622.67, FOV 60: sehr flach über den Boden, Sonne links
+tief). Außerdem flackert das Kamera-Gizmo.
+
+Messweg: neues MCP-Argument `screenshot` `cameraStep` (Kamera wird nach jedem Bild verschoben/gedreht,
+also echte aufeinanderfolgende Bilder bei gleichmäßiger Fahrt, `intervalMs` 16). Maß: Zeilenmittel der
+Helligkeit im Bodenstreifen unter dem Horizont (300 Spalten Mitte) über 24 Bilder; bei Seitwärtsfahrt
+bleibt jede Bodenzeile gleich weit weg, ein ruhiges Bild hat also gleiche Zeilenmittel. Angegeben:
+Standardabweichung (Mittel/größte Zeile) bzw. mittlerer Schritt von Bild zu Bild. DX11 Debug,
+GTX 1660, Szenenansicht 633×523, MSAA 2, TAA wie ausgeliefert.
+
+Ursache (bewiesen): **die Kontaktschatten der Sonne, nicht TAA selbst.**
+- Mit TAA flimmert der Boden schon bei stehender Kamera: Zeilenmittel-Abweichung 2,10 (größte Zeile
+  12,2), ohne TAA 0. Bewegung macht es nur sichtbarer (seitwärts 0,05 m/Bild: Schritt 2,94).
+- Ausschlüsse (stehend, jeweils ≈ unverändert 1,6–2,2): History bilinear statt Catmull-Rom,
+  Reprojektion ohne bzw. mit Unreal-Dilatation, gefiltertes aktuelles Bild (Blackman-Harris mit
+  Jitter), reine Min/Max-Box, Gewicht 0,2, MSAA 1 statt 2, Schattenfilter (hart/Tent/Poisson/PCSS),
+  Schattendistanz 100/600, Schattenauflösung 1024/4096, Bias ×10, Normal-Bias 4 Texel.
+- Wirksam: Jitter aus (0,00), History-Klippen aus (0,16), Sonnenschatten aus (0,01), Sonne 30° statt
+  10° hoch (0,01), **Kontaktschatten aus (Licht oder global): 0,01, seitwärts Schritt 0,10** – wie
+  ohne TAA.
+- Mechanismus: `ContactShadowPass` vergleicht jeden Strahlpunkt mit der Tiefe in der **Mitte** des
+  Pixels, in den er fällt. Bei flachem Blick (Augenhöhe 0,8 m) deckt ein Pixel viele Meter Boden ab;
+  die Mitte liegt oft näher als der Strahlpunkt knapp über dem Boden → der Boden verschattet sich
+  selbst (dunkles Band vor dem Horizont, auch ohne TAA). Ob das passiert, hängt von der Lage im Pixel
+  ab, und die ändert der TAA-Teilpixel-Versatz jedes Bild. Das Muster springt um ganze Zeilen; die
+  3×3-Nachbarschaft des aktuellen Bildes deckt den Mittelwert nicht ab, das Klippen setzt den Verlauf
+  jedes Bild zurück → Flimmern.
+
+Korrektur (allgemein, `addons/contact_shadow/ContactShadowPass.cpp`): Die Szenentiefe wird von der
+Pixelmitte zur genauen Lage des Strahlpunkts fortgesetzt (`SceneDepthAt`: Steigung der linearen Tiefe
+je Achse, jeweils die kleinere der beiden einseitigen Differenzen, damit nichts über Tiefenkanten
+greift; Himmel zählt nicht). Für Ebenen exakt.
+
+Ergebnis (gleiche Ansicht und Größe, TAA an, Kontaktschatten an):
+
+| Kamera | vorher | nachher | Kontaktschatten aus |
+|---|---|---|---|
+| stehend, Abweichung (größte Zeile) | 2,10 (12,2) | 0,01 (0,12) | 0,01 (0,12) |
+| seitwärts 0,05 m/Bild, Schritt | 2,94 | 0,10 | 0,10 |
+| vorwärts 0,05 m/Bild, Schritt | 2,97 | 0,07 | 0,07 |
+
+Ohne TAA seitwärts: 0,05. Bei 1251×880 ebenso (stehend 0,02, seitwärts 0,07, vorwärts 0,05 – gleich
+„Kontaktschatten aus“). Kontaktschatten wirken weiter (Säulenfuß, Abdunklung an der Kante). Kosten:
+`ContactShadowTrace` 0,17 ms bei 633×523 (4 zusätzliche Tiefen-Ladevorgänge je Schritt; vorher nicht
+gemessen).
+
+Kamera-Gizmo: Das Kamera-Modell (`LAYER_EDITOR_GIZMO_DEPTH`) wurde zweimal gezeichnet – mit der Szene
+(mit Versatz, durch TAA und Tonemap) und danach im Gizmo-Pass ohne Versatz mit Tiefentest gegen seine
+eigene, versetzte Tiefe: Z-Fighting zwischen zwei unterschiedlich hellen Fassungen. Jetzt lassen die
+Szenen-Passes (`executeSceneDrawList` in `ForwardFeature.cpp`) diese Ebene aus. Messung (stehend,
+16 Bilder, Mitte der Ansicht): Abweichung je Pixel 1,32 → 0,056, Pixel über 4 Stufen 10,3 % → 0 %,
+größte 72,9 → 1,5 (ohne TAA 0,002).
+
+Was TAA Stufe 1 bei Bewegung sonst zeigt: kein zusätzliches Flimmern (bewegungskompensierter Rest bei
+Drehung 0,37 gegen 0,55 ohne TAA), aber Unschärfe durch das Neuabtasten des Verlaufs: Schärfe
+(|Laplace|) gegenüber ohne TAA stehend 0,70, bei Drehung 0,65–0,69, bei Verschiebung 0,40–0,59
+(1251×720). Das ist Stufe-1-typisch (Unreal-TAA ebenso) und gehört zu Motion Vectors/TSR.
+
+Nicht geprüft: Vulkan, Release-Editor, Verdeckung des Kamera-Gizmos durch Szenengeometrie,
+Kontaktschatten in Innenräumen (`Room 2`) im Vergleich zu vorher.
+
+Mögliche weitere Schritte (nicht begonnen): 
+- Unreal-Varianten im Resolve (gefiltertes aktuelles Bild, höheres Gewicht – gemessen ohne Wirkung auf
+  dieses Flimmern; Gewicht nach Geschwindigkeit, „AddAliasing“ – nicht gemessen): nur bei Bedarf gegen
+  Bewegungsunschärfe.
+- Motion Vectors + TSR gegen die Bewegungsunschärfe (groß).

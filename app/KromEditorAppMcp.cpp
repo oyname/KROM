@@ -8,6 +8,7 @@
 // McpServer::Pump; none of them saves scenes or project files.
 // =============================================================================
 #include "app/KromEditorApp.hpp"
+#include "addons/surface_cache/SurfaceCacheFeature.hpp"
 
 #ifdef KROM_EDITOR_HAS_IMGUI
 
@@ -200,7 +201,7 @@ std::string DebugViewNameOf(uint32_t flags)
 }
 
 const char* const kTonemapNames[] = {"reinhard", "aces", "agx", "pbrNeutral"};
-const char* const kPostAANames[]  = {"off", "fxaa", "smaa"};
+const char* const kPostAANames[]  = {"off", "fxaa", "smaa", "taa"};
 const char* const kFilterNames[]  = {"none", "pcf3x3", "pcf5x5", "poisson", "pcss", "pcf7x7"};
 
 template <size_t N>
@@ -220,7 +221,7 @@ std::string RenderSettingsJson(const engine::script::RenderSettings& r)
     std::string json = "{";
     json += "\"tonemap\":" + pick(kTonemapNames, 4u, static_cast<size_t>(r.tonemap));
     json += ",\"msaaSamples\":" + std::to_string(r.msaaSamples);
-    json += ",\"postAA\":" + pick(kPostAANames, 3u, static_cast<size_t>(r.postAA));
+    json += ",\"postAA\":" + pick(kPostAANames, 4u, static_cast<size_t>(r.postAA));
     json += ",\"gtao\":" + b(r.gtaoEnabled);
     json += ",\"ssr\":" + b(r.ssrEnabled);
     json += ",\"contactShadows\":" + b(r.contactShadowsEnabled);
@@ -265,6 +266,15 @@ struct ScreenshotState
     uint32_t columns = 1u;
     double intervalMs = 100.0;
     uint32_t settleFrames = 0u;
+    // Camera motion per image (scene view): applied after each image, so
+    // consecutive frames see a camera moving at a constant rate.
+    bool cameraMoves = false;
+    engine::math::Vec3 cameraStep{};
+    float yawStepDeg = 0.0f;
+    float pitchStepDeg = 0.0f;
+    engine::math::Vec3 cameraStartPosition{};
+    float cameraStartYaw = 0.0f;
+    float cameraStartPitch = 0.0f;
     std::chrono::steady_clock::time_point start;
     std::vector<Image> images;
     std::vector<std::pair<uint32_t, uint32_t>> tileSizes;
@@ -773,7 +783,9 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         R"j("maxWidth":{"type":"integer","description":"Default 1280, 64 to 4096"},)j"
         R"j("frames":{"type":"integer","description":"Images to take, default 1, 1 to 32"},)j"
         R"j("intervalMs":{"type":"integer","description":"Time between images, default 100, 16 to 2000"},)j"
-        R"j("columns":{"type":"integer","description":"Images per row of the grid, default up to 8"}}})j",
+        R"j("columns":{"type":"integer","description":"Images per row of the grid, default up to 8"},)j"
+        R"j("cameraStep":{"type":"object","description":"Scene view with frames > 1: moves the editor camera after each image by position [dx,dy,dz], yawDeg and pitchDeg (constant motion between consecutive frames; use intervalMs 16 so every rendered frame is an image). The camera returns to its start afterwards",)j"
+        R"j("properties":{"position":{"type":"array","items":{"type":"number"}},"yawDeg":{"type":"number"},"pitchDeg":{"type":"number"}}}}})j",
         [this](McpCall& call) {
             if (!call.state)
             {
@@ -789,6 +801,24 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 state->columns = static_cast<uint32_t>(std::clamp(call.ArgNumber("columns", std::min(8.0, double(state->frames))),
                                                                   1.0, double(state->frames)));
                 state->start = std::chrono::steady_clock::now();
+                if (const auto* move = call.Args().Get("cameraStep"); move && move->IsObject())
+                {
+                    const auto number = [&](const char* key) {
+                        const auto* value = move->Get(key);
+                        const double v = value && value->IsNumber() ? value->numVal : 0.0;
+                        return std::isfinite(v) ? static_cast<float>(v) : 0.0f;
+                    };
+                    if (const auto* position = move->Get("position"); position && position->IsArray() &&
+                        position->arrayVal.size() == 3u)
+                        state->cameraStep = position->AsVec3();
+                    state->yawStepDeg = number("yawDeg");
+                    state->pitchStepDeg = number("pitchDeg");
+                    const auto& cam = m_editorState.editorCamera;
+                    state->cameraMoves = state->view == "scene" && state->frames > 1u;
+                    state->cameraStartPosition = cam.position;
+                    state->cameraStartYaw = cam.yawDeg;
+                    state->cameraStartPitch = cam.pitchDeg;
+                }
                 call.state = state;
                 // A docked animation window behind another tab draws no preview:
                 // bring it to the front and give it a few frames.
@@ -846,8 +876,24 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 }
             }
             state.images.push_back(std::move(image));
+            auto& cam = m_editorState.editorCamera;
             if (state.images.size() < state.frames)
+            {
+                if (state.cameraMoves)
+                {
+                    const float n = static_cast<float>(state.images.size());
+                    cam.position = state.cameraStartPosition + state.cameraStep * n;
+                    cam.yawDeg = state.cameraStartYaw + state.yawStepDeg * n;
+                    cam.pitchDeg = std::clamp(state.cameraStartPitch + state.pitchStepDeg * n, -89.9f, 89.9f);
+                }
                 return false;
+            }
+            if (state.cameraMoves)
+            {
+                cam.position = state.cameraStartPosition;
+                cam.yawDeg = state.cameraStartYaw;
+                cam.pitchDeg = state.cameraStartPitch;
+            }
 
             // One image or a grid of all of them, scaled to maxWidth in total.
             const uint32_t maxWidth = static_cast<uint32_t>(std::clamp(call.ArgNumber("maxWidth", 1280.0), 64.0, 4096.0));
@@ -1182,6 +1228,90 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             return true;
         }});
 
+    // ------------------------------------------------------------- gi_settings
+    server.AddTool({"gi_settings",
+        "Shows or sets the editor's surface cache GI options (Settings > Viewport): on/off, "
+        "applied to the scene, strength, the frames a pixel of the final gather averages over "
+        "('gatherHistory', 4..63), the quality ('quality': high = a screen probe per 16 pixels, "
+        "very_high = per 8 pixels, calmer at 2.5 times the cost) and the GI debug view ('view': none, cells, irradiance, samples, "
+        "shaded_irradiance, shaded_indirect, shaded_coverage, shaded_specular). 'reset': true "
+        "clears the radiance cache. Without arguments it only reports. The answer also has the "
+        "cache's cells in use, registered last frame and refused for lack of room, and its capacity. Stored in editor.settings "
+        "like the same options in the UI (the debug view is not).",
+        R"j({"type":"object","properties":{)j"
+        R"j("enabled":{"type":"boolean"},"apply":{"type":"boolean"},)j"
+        R"j("strength":{"type":"number","minimum":0,"maximum":2},)j"
+        R"j("gatherHistory":{"type":"integer","minimum":4,"maximum":63},)j"
+        R"j("quality":{"type":"string","enum":["high","very_high"]},)j"
+        R"j("view":{"type":"string","enum":["none","normal","distance","instance","nodes","cells","irradiance",)j"
+        R"j("samples","shaded_irradiance","shaded_indirect","shaded_coverage","shaded_specular"]},)j"
+        R"j("reset":{"type":"boolean","description":"Clear the radiance cache (every cell starts again)"}}})j",
+        [this](McpCall& call) {
+            static const char* const kGiViews[] = { "none", "normal", "distance", "instance", "nodes", "cells",
+                                                    "irradiance", "samples", "shaded_irradiance", "shaded_indirect",
+                                                    "shaded_coverage", "shaded_specular" };
+            if (!m_surfaceCacheResources)
+            {
+                call.Fail("surface cache GI is not available on this backend");
+                return true;
+            }
+            if (!call.state)
+            {
+                const std::string view = call.ArgString("view");
+                if (!view.empty())
+                {
+                    const auto found = std::find_if(std::begin(kGiViews), std::end(kGiViews),
+                                                    [&](const char* v) { return view == v; });
+                    if (found == std::end(kGiViews))
+                    {
+                        call.Fail("unknown view '" + view + "'");
+                        return true;
+                    }
+                    m_editorState.surfaceCacheDebugView = static_cast<uint32_t>(found - std::begin(kGiViews));
+                    // The cache views are an overlay; show them fully.
+                    if (m_editorState.surfaceCacheDebugView != 0u && m_editorState.surfaceCacheDebugView < 8u)
+                        m_editorState.surfaceCacheOverlay = 1.0f;
+                }
+                m_editorState.surfaceCacheEnabled = call.ArgBool("enabled", m_editorState.surfaceCacheEnabled);
+                m_editorState.surfaceCacheApply = call.ArgBool("apply", m_editorState.surfaceCacheApply);
+                if (const double v = call.ArgNumber("strength", -1.0); v >= 0.0)
+                    m_editorState.surfaceCacheStrength = std::clamp(static_cast<float>(v), 0.0f, 2.0f);
+                if (const double v = call.ArgNumber("gatherHistory", -1.0); v >= 0.0)
+                    m_editorState.surfaceCacheGatherHistory = std::clamp(static_cast<int>(v), 4, 63);
+                if (const std::string quality = call.ArgString("quality"); !quality.empty())
+                {
+                    if (quality != "high" && quality != "very_high")
+                    {
+                        call.Fail("unknown quality '" + quality + "'");
+                        return true;
+                    }
+                    m_editorState.surfaceCacheQuality = quality == "very_high" ? 1 : 0;
+                }
+                if (call.ArgBool("reset", false))
+                    renderer::addons::surface_cache::RequestSurfaceCacheReset(*m_surfaceCacheResources);
+                call.state = std::make_shared<int>(0);
+                return false;
+            }
+            if (call.FramesWaited() < kSettleFrames)
+                return false;
+            const uint32_t view = std::min(m_editorState.surfaceCacheDebugView,
+                                           static_cast<uint32_t>(std::size(kGiViews)) - 1u);
+            const renderer::addons::surface_cache::SurfaceCacheCounters counters =
+                renderer::addons::surface_cache::SurfaceCacheLastCounters(*m_surfaceCacheResources);
+            call.Finish(JsonResult(
+                std::string("{\"enabled\":") + (m_editorState.surfaceCacheEnabled ? "true" : "false") +
+                ",\"apply\":" + (m_editorState.surfaceCacheApply ? "true" : "false") +
+                ",\"strength\":" + std::to_string(m_editorState.surfaceCacheStrength) +
+                ",\"gatherHistory\":" + std::to_string(m_editorState.surfaceCacheGatherHistory) +
+                ",\"quality\":\"" + (m_editorState.surfaceCacheQuality >= 1 ? "very_high" : "high") + "\"" +
+                ",\"view\":" + JsonQuote(kGiViews[view]) +
+                ",\"cells\":" + std::to_string(counters.occupied) +
+                ",\"cellsActive\":" + std::to_string(counters.active) +
+                ",\"cellsRefused\":" + std::to_string(counters.full) +
+                ",\"cellCapacity\":" + std::to_string(renderer::addons::surface_cache::SurfaceCacheGrid::kCapacity) + "}"));
+            return true;
+        }});
+
     // ----------------------------------------------------- render_settings_get
     server.AddTool({"render_settings_get",
         "The live render options (what the editor renders with right now) and the project's "
@@ -1227,7 +1357,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         R"j("localShadowResolution":{"type":"integer","enum":[256,512,1024,2048,4096]},)j"
         R"j("shadowFilter":{"type":"string","enum":["none","pcf3x3","pcf5x5","poisson","pcss","pcf7x7"]},)j"
         R"j("msaaSamples":{"type":"integer","enum":[1,2,4]},)j"
-        R"j("postAA":{"type":"string","enum":["off","fxaa","smaa"]},)j"
+        R"j("postAA":{"type":"string","enum":["off","fxaa","smaa","taa"]},)j"
         R"j("tonemap":{"type":"string","enum":["reinhard","aces","agx","pbrNeutral"]},)j"
         R"j("gtao":{"type":"boolean"},"ssr":{"type":"boolean"},"contactShadows":{"type":"boolean"},)j"
         R"j("specularOcclusion":{"type":"boolean"},"heightCorrelatedVisibility":{"type":"boolean"},)j"
