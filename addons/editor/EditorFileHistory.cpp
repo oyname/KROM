@@ -141,7 +141,7 @@ bool IsReferenceFile(const fs::path& path)
         return static_cast<char>(std::tolower(ch));
     });
     return ext == ".json" || ext == ".kscene" || ext == ".mat" || ext == ".prefab" ||
-           ext == ".animctrl" || ext == ".particle";
+           ext == ".animctrl" || ext == ".particle" || ext == ".retarget";
 }
 
 bool IsScriptSource(const fs::path& path)

@@ -1933,6 +1933,12 @@ static void DrawAssetCreateMenu(EditorFrameContext& ctx,
         if (!created.empty())
             StartRename(browser, ctx.assetPipeline->GetAssetRoot() / PathFromUtf8(created));
     }
+    if (ImGui::MenuItem(TranslateLabel("assets.new_retarget_map", "Retarget Map").c_str()))
+    {
+        const std::string created = CreateRetargetMapAsset(ctx, directory);
+        if (!created.empty())
+            StartRename(browser, ctx.assetPipeline->GetAssetRoot() / PathFromUtf8(created));
+    }
     const bool canCreateScript = !ctx.currentProjectRoot.empty();
     if (!canCreateScript) ImGui::BeginDisabled();
     if (ImGui::MenuItem(TranslateLabel("assets.new_script", "C++ Script...").c_str()))
@@ -3053,6 +3059,54 @@ void DrawAssetBrowser(EditorFrameContext& ctx, AssetBrowserState& browser)
                 ImGui::EndDragDropSource();
             }
             controllerTileRowUsed += assetTileWidth;
+        }
+        ImGui::PopID();
+    }
+
+    // ── Retarget maps (*.retarget): dragged onto an animator's "Retarget Map" row ──
+    float retargetTileRowUsed = 0.f;
+    for (const auto& entry : CurrentDirEntries(browser))
+    {
+        const auto& p = entry.path();
+        if (entry.is_directory(ec) || p.extension() != engine::addons::animation::kRetargetMapExtension)
+            continue;
+        const std::string mapPath = ToRelativeAssetPath(ctx, p);
+        ImGui::PushID(PathToUtf8(p).c_str());
+        if (!DrawRenameInputIfActive(ctx, browser, p))
+        {
+            if (retargetTileRowUsed > 0.f && retargetTileRowUsed + assetTileWidth <= assetTileAvail)
+                ImGui::SameLine();
+            else
+                retargetTileRowUsed = 0.f;
+            (void)DrawAssetPreviewTile(browser, p, AssetBrowserState::PreviewKind::Material, "RTG", ICON_LC_PERSON_STANDING);
+            if (ImGui::IsItemHovered())
+            {
+                const auto& map = GetEditorRetargetMap(ctx, mapPath);
+                ImGui::SetTooltip("%s\n%s: %s\n%s: %zu", mapPath.c_str(), Translate("retarget.source_model"),
+                                  map.asset.source.c_str(), Translate("retarget.bones"), map.asset.bones.size());
+            }
+            if (ImGui::BeginPopupContextItem("##retarget_asset_popup"))
+            {
+                DrawAssetCreateMenu(ctx, browser, browser.currentDir);
+                ImGui::Separator();
+                if (ImGui::MenuItem(TranslateLabel("common.rename", "Umbenennen").c_str()))
+                    StartRename(browser, p);
+                ImGui::Separator();
+                ImGui::PushStyleColor(ImGuiCol_Text, theme::kDanger);
+                if (ImGui::MenuItem(TranslateLabel("common.delete", "Loeschen").c_str()))
+                {
+                    DeleteEditorAssetPath(ctx, p);
+                }
+                ImGui::PopStyleColor();
+                ImGui::EndPopup();
+            }
+            if (ImGui::BeginDragDropSource())
+            {
+                ImGui::SetDragDropPayload("KROM_ASSET_RETARGET", mapPath.c_str(), mapPath.size() + 1u);
+                ImGui::TextUnformatted(PathToUtf8(p.filename()).c_str());
+                ImGui::EndDragDropSource();
+            }
+            retargetTileRowUsed += assetTileWidth;
         }
         ImGui::PopID();
     }

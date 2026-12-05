@@ -19,6 +19,7 @@
 // =============================================================================
 #include "addons/animation/AnimationComponents.hpp"
 #include "addons/animation/AnimationController.hpp"
+#include "addons/animation/AnimationRetarget.hpp"
 #include "assets/AssetRegistry.hpp"
 #include "ecs/World.hpp"
 
@@ -38,6 +39,11 @@ struct FiredAnimationEvent
     const assets::AnimationEvent*  event  = nullptr;
 };
 
+// The skeleton an animator poses: that of its own skin, else of the first skin
+// below it. nullptr without one.
+[[nodiscard]] const assets::SkeletonAsset* FindAnimatorSkeleton(const ecs::World& world, const assets::AssetRegistry& registry,
+                                                                EntityID animator);
+
 class AnimationSystem
 {
 public:
@@ -54,6 +60,14 @@ public:
     void SetAssetSources(const std::filesystem::path& assetRoot,
                          std::function<bool(const std::string& clipAssetPath)> importClip);
     [[nodiscard]] AnimationControllerLibrary& Controllers() noexcept { return m_controllers; }
+    // Retarget maps (*.retarget) of the animators, read from the same asset root.
+    [[nodiscard]] RetargetMapLibrary& RetargetMaps() noexcept { return m_retargetMaps; }
+    // The clip an animator with `map` plays in place of `clip` on `skeleton`: the
+    // clip converted for that skeleton (once; figures of the same model share it),
+    // or null when the clip fits the skeleton as it is, or without map or source
+    // skeleton.
+    [[nodiscard]] std::shared_ptr<const assets::AnimationClip> RetargetedClip(
+        AnimationHandle clip, SkeletonHandle skeleton, const std::shared_ptr<const RetargetMapAsset>& map);
     // Loads and binds the player's controller now (scripts before the first
     // Update). False without controller or if it cannot be loaded.
     bool EnsureControllerBound(ecs::World& world, EntityID entity, AnimationPlayerComponent& player);
@@ -74,6 +88,23 @@ public:
 private:
     const assets::AssetRegistry& m_registry;
     AnimationControllerLibrary   m_controllers;
+    RetargetMapLibrary           m_retargetMaps;
+    // Converted clips, kept while a figure plays them.
+    struct ConvertedClip
+    {
+        AnimationHandle clip;
+        SkeletonHandle  skeleton;
+        std::shared_ptr<const RetargetMapAsset> map;
+        // The source as it was when converted: clips are replaced in place on reimport.
+        const void* channelData = nullptr;
+        size_t      channelCount = 0;
+        float       duration = 0.f;
+        bool        looping = false;
+        assets::RootMotionSettings rootMotion;
+        std::vector<assets::AnimationEvent> events;
+        std::shared_ptr<const assets::AnimationClip> result;
+    };
+    std::vector<ConvertedClip>   m_convertedClips;
     std::function<bool(const std::string&)> m_importClip;
     std::unordered_map<std::string, bool> m_failedImports;
     std::vector<FiredAnimationEvent> m_fired;   // reused every frame

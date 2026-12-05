@@ -107,4 +107,83 @@ std::string CreateAnimationControllerAsset(EditorFrameContext& ctx, const std::f
     return PathToGenericUtf8(file.lexically_relative(ctx.assetPipeline->GetAssetRoot()));
 }
 
+// --- Retarget maps -----------------------------------------------------------------
+
+const EditorRetargetMap& GetEditorRetargetMap(EditorFrameContext& ctx, const std::string& assetPath)
+{
+    struct Cached
+    {
+        std::filesystem::file_time_type stamp{};
+        bool valid = false;
+        EditorRetargetMap map;
+    };
+    static std::unordered_map<std::string, Cached> cache;
+    static const EditorRetargetMap empty;
+    if (!ctx.assetPipeline || assetPath.empty())
+        return empty;
+
+    const std::filesystem::path path = ctx.assetPipeline->GetAssetRoot() / PathFromUtf8(assetPath);
+    std::error_code ec;
+    const auto stamp = std::filesystem::last_write_time(path, ec);
+    Cached& cached = cache[PathToGenericUtf8(ctx.assetPipeline->GetAssetRoot()) + "|" + assetPath];
+    if (cached.valid && (ec ? std::filesystem::file_time_type{} : stamp) == cached.stamp)
+        return cached.map;
+    cached.valid = true;
+    cached.stamp = ec ? std::filesystem::file_time_type{} : stamp;
+    cached.map = {};
+    if (ec)
+        return cached.map;
+    cached.map.fileFound = true;
+    (void)anim::LoadRetargetMap(path, cached.map.asset, &cached.map.error);
+    return cached.map;
+}
+
+bool SaveEditorRetargetMap(EditorFrameContext& ctx, const std::string& assetPath, const anim::RetargetMapAsset& asset)
+{
+    if (!ctx.assetPipeline || assetPath.empty() ||
+        !anim::SaveRetargetMap(ctx.assetPipeline->GetAssetRoot() / PathFromUtf8(assetPath), asset))
+    {
+        ctx.lastFileMessage = Translate("status.save_failed");
+        return false;
+    }
+    return true;
+}
+
+std::string CreateRetargetMapAsset(EditorFrameContext& ctx, const std::filesystem::path& directory, const std::string& baseName)
+{
+    if (!ctx.assetPipeline)
+        return {};
+    const std::filesystem::path file =
+        MakeUniqueFilesystemPath(directory, baseName.empty() ? std::string("NewRetargetMap") : baseName, anim::kRetargetMapExtension);
+    if (!anim::SaveRetargetMap(file, anim::RetargetMapAsset{}))
+    {
+        ctx.lastFileMessage = Translate("status.save_failed");
+        return {};
+    }
+    return PathToGenericUtf8(file.lexically_relative(ctx.assetPipeline->GetAssetRoot()));
+}
+
+const engine::assets::SkeletonAsset* EditorRetargetSourceSkeleton(EditorFrameContext& ctx, const anim::RetargetMapAsset& asset)
+{
+    const std::string path = anim::RetargetSourceSkeletonPath(asset);
+    if (path.empty())
+        return nullptr;
+    SkeletonHandle handle = ctx.registry.FindSkeletonByPath(path);
+    if (!handle.IsValid() && ctx.assetPipeline)
+    {
+        // A model that cannot be read is tried once, not every frame.
+        static std::unordered_map<std::string, bool> failed;
+        const std::string key = PathToGenericUtf8(ctx.assetPipeline->GetAssetRoot()) + "|" + path;
+        std::error_code ec;
+        if (!failed.contains(key) && std::filesystem::exists(ctx.assetPipeline->GetAssetRoot() / PathFromUtf8(asset.source), ec))
+        {
+            (void)engine::addons::mesh_renderer::ImportModelAnimationAssets(*ctx.assetPipeline, ctx.registry, path);
+            handle = ctx.registry.FindSkeletonByPath(path);
+            if (!handle.IsValid())
+                failed[key] = true;
+        }
+    }
+    return ctx.registry.skeletons.Get(handle);
+}
+
 } // namespace engine::renderer::addons::editor

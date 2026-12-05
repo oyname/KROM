@@ -29,6 +29,11 @@ struct Bone
 struct SkeletonAsset : AssetBase
 {
     std::vector<Bone> bones; // Index = bone ID, parentIndex points into this array
+    // Where the skeleton's space lies in its model file: the world transform there
+    // of the root joint's parent node (identity when it has none). Poses of two
+    // models are compared in model space through it (retargeting): rigs often sit
+    // below a node that turns them upright or scales centimetres to metres.
+    Mat4 modelSpace = Mat4::Identity();
 };
 
 } // namespace engine::assets

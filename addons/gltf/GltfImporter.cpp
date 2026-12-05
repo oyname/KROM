@@ -379,6 +379,19 @@ assets::SkeletonAsset ImportSkeleton(
     for (cgltf_size i = 0; i < skin.joints_count; ++i)
         appendJoint(i);
 
+    // The space the root joint lives in (see SkeletonAsset::modelSpace).
+    for (cgltf_size i = 0; i < skin.joints_count; ++i)
+        if (const cgltf_node* joint = skin.joints[i]; joint && !sourceJointIndex.contains(joint->parent))
+        {
+            if (joint->parent)
+            {
+                cgltf_float world[16];
+                cgltf_node_transform_world(joint->parent, world);
+                skel.modelSpace = Mat4FromColumnMajor(world);
+            }
+            break;
+        }
+
     return skel;
 }
 

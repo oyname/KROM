@@ -13,6 +13,7 @@
 #include "addons/animation/AimConstraint.hpp"
 #include "addons/animation/TwoBoneIk.hpp"
 #include "addons/animation/AnimationController.hpp"
+#include "addons/animation/AnimationRetarget.hpp"
 #include "animation/AnimationSampler.hpp"
 #include "core/Math.hpp"
 #include "core/Types.hpp"
@@ -55,6 +56,8 @@ struct AnimationLayerRuntime
     std::vector<animation::BonePose>         frozen;
     std::vector<animation::BonePose>         output;         // the layer's own pose, before masking
     std::vector<std::vector<int32_t>>        clipSlots;      // like stateSlots, for the layer's machine
+    // Like AnimationControllerRuntime::retargetClips, for the layer's machine.
+    std::vector<std::shared_ptr<const assets::AnimationClip>> retargetClips;
     // Additive layers work on changes instead of poses (current, previous, frozen
     // and output then hold the change against the reference). The reference of a
     // clip source (the states, then every blend sample) is its first frame,
@@ -84,6 +87,12 @@ struct AnimationControllerRuntime
     // space), then every blend sample (states.size() + sample index). Node mode:
     // the animated object. Skeleton mode: the bone of the channel's name.
     std::vector<std::vector<int32_t>>        stateSlots;
+    // Retargeting (AnimationPlayerComponent::retargetMap): per clip source, as
+    // stateSlots, the clip converted for this figure's skeleton; null where the
+    // controller's own clip plays. The controller is shared by all figures, so the
+    // converted clips belong to the figure.
+    std::vector<std::shared_ptr<const assets::AnimationClip>> retargetClips;
+    std::shared_ptr<const addons::animation::RetargetMapAsset> retargetMap;   // the map bound with
     std::vector<animation::BonePose>         rest;
     std::vector<animation::BonePose>         current;
     std::vector<animation::BonePose>         previous;
@@ -101,6 +110,7 @@ struct AnimationControllerRuntime
     void Reset() noexcept
     {
         controller.reset();
+        retargetMap.reset();
         boundPath.clear();
         bound = false;
     }
@@ -125,6 +135,16 @@ struct AnimationPlayerComponent
 
     std::vector<EntityID> nodeBindings;
     bool bindingsDirty = true;
+
+    // --- Retargeting -----------------------------------------------------------
+    // "*.retarget", relative to Assets (saved only when set): clips made for the
+    // map's source skeleton are converted for this figure's skeleton when bound.
+    std::string retargetMap;
+    // Single clip mode: `clip` converted for this figure (null: plays as it is),
+    // and what it was converted from.
+    std::shared_ptr<const assets::AnimationClip> retargetedClip;
+    std::shared_ptr<const addons::animation::RetargetMapAsset> retargetedWith;
+    AnimationHandle retargetedFrom;
 
     // --- Root motion -----------------------------------------------------------
     // Saved ("apply root motion"): clips with root motion (see the model's .clips)
