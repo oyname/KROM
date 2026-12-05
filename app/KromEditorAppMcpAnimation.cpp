@@ -9,6 +9,8 @@
 // undo step each; needs "Allow Scene Changes"; saves only on action 'save').
 // model_clips lists the clips of a model file and changes their settings
 // ("<model>.clips": name, loop, frame range, root motion), like the animation window.
+// retarget_get / retarget_edit read and change retarget maps (*.retarget), like the
+// "Retargeting" section of the animator in the inspector.
 // =============================================================================
 #include "app/KromEditorApp.hpp"
 
@@ -16,6 +18,8 @@
 
 #include "addons/animation/AnimationComponents.hpp"
 #include "addons/animation/AnimationController.hpp"
+#include "addons/animation/AnimationRetarget.hpp"
+#include "addons/animation/AnimationSystem.hpp"
 #include "addons/editor/EditorAnimationControllers.hpp"
 #include "addons/editor/EditorAnimationWindow.hpp"
 #include "addons/editor/EditorCommands.hpp"
@@ -1165,6 +1169,275 @@ void KromEditorApp::RegisterMcpAnimationTools(engine::mcp::McpServer& server)
                                (m_playActive ? "true" : "false") +
                                ",\"bones\":[" + bones + "],\"aimConstraints\":[" + aims + "],\"twoBoneIk\":[" + iks + "]}";
             call.Finish({false, std::move(json), {}});
+            return true;
+        }});
+
+    // ------------------------------------------------------------ retargeting
+    // The figure a retarget tool call means: the animator on the object or above it.
+    const auto retargetFigure = [this](McpCall& call, bool required, EntityID& animator) {
+        auto& ctx = *m_editorFrameCtx;
+        EntityID target = NULL_ENTITY;
+        bool named = true;
+        if (const double id = call.ArgNumber("entity", -1.0); id >= 0.0)
+            target = ed::ResolveEditorEntity(ctx, static_cast<ed::EditorEntityId>(id));
+        else if (const std::string name = call.ArgString("name"); !name.empty())
+            ctx.world.ForEachAlive([&](EntityID e) {
+                if (target.IsValid() || ed::IsEditorRuntimeEntity(ctx, e)) return;
+                const auto* n = ctx.world.Get<NameComponent>(e);
+                if (n && n->name == name) target = e;
+            });
+        else
+        {
+            named = false;
+            target = ctx.state.selectedEntity;
+        }
+        animator = NULL_ENTITY;
+        for (uint32_t depth = 0u; target.IsValid() && ctx.world.IsAlive(target) && depth < 1024u; ++depth)
+        {
+            if (ctx.world.Has<AnimationPlayerComponent>(target))
+            {
+                animator = target;
+                break;
+            }
+            const auto* parent = ctx.world.Get<ParentComponent>(target);
+            target = parent ? parent->parent : NULL_ENTITY;
+        }
+        if (animator.IsValid() || (!required && !named))
+            return true;
+        call.Fail("no animator on this object or above it (pass entity or name, or select an object of the figure)");
+        return false;
+    };
+    // A map and both skeletons as JSON: pairs, bone names, what is left without a pair, problems.
+    const auto retargetJson = [this](const std::string& path, const anim::RetargetMapAsset& map, EntityID animator) {
+        auto& ctx = *m_editorFrameCtx;
+        const assets::SkeletonAsset* target = animator.IsValid() ? anim::FindAnimatorSkeleton(ctx.world, ctx.registry, animator) : nullptr;
+        const assets::SkeletonAsset* source = ed::EditorRetargetSourceSkeleton(ctx, map);
+        const auto names = [](const assets::SkeletonAsset* skeleton, const auto& keep) {
+            std::string list;
+            if (skeleton)
+                for (const assets::Bone& bone : skeleton->bones)
+                    if (keep(bone.name))
+                    {
+                        if (!list.empty()) list += ',';
+                        list += JsonQuote(bone.name);
+                    }
+            return "[" + list + "]";
+        };
+        const auto all = [](const std::string&) { return true; };
+        std::string pairs;
+        for (const anim::RetargetBonePair& pair : map.bones)
+        {
+            if (!pairs.empty()) pairs += ',';
+            pairs += "{\"source\":" + JsonQuote(pair.source) + ",\"target\":" + JsonQuote(pair.target) + "}";
+        }
+        std::string json = "{\"map\":" + JsonQuote(path) + ",\"source\":" + JsonQuote(map.source) + ",\"hips\":" + JsonQuote(map.hips) +
+                           ",\"bones\":[" + pairs + "],\"sourceBones\":" + names(source, all);
+        json += ",\"unpairedSourceBones\":" + names(source, [&](const std::string& name) {
+            return std::none_of(map.bones.begin(), map.bones.end(), [&](const anim::RetargetBonePair& pair) { return pair.source == name; });
+        });
+        if (animator.IsValid())
+        {
+            const auto* n = ctx.world.Get<NameComponent>(animator);
+            const auto* player = ctx.world.Get<AnimationPlayerComponent>(animator);
+            json += ",\"figure\":{\"id\":" + std::to_string(ed::GetStableEditorEntityId(ctx, animator)) + ",\"name\":" +
+                    JsonQuote(n ? n->name : std::string{}) + ",\"retargetMap\":" + JsonQuote(player ? player->retargetMap : std::string{}) + "}";
+            json += ",\"targetBones\":" + names(target, all);
+            json += ",\"unpairedTargetBones\":" + names(target, [&](const std::string& name) { return map.SourceOf(name).empty(); });
+            // What the figure's controller plays converted (bound in Play or in the controller preview).
+            if (player && player->controllerState.bound)
+            {
+                size_t converted = 0;
+                for (const auto& clip : player->controllerState.retargetClips)
+                    converted += clip ? 1u : 0u;
+                for (const auto& layer : player->controllerState.layers)
+                    for (const auto& clip : layer.retargetClips)
+                        converted += clip ? 1u : 0u;
+                json += ",\"convertedClips\":" + std::to_string(converted);
+            }
+            std::string problems;
+            if (target)
+                for (const std::string& problem : anim::RetargetMapProblems(map, source, *target))
+                {
+                    if (!problems.empty()) problems += ',';
+                    problems += JsonQuote(problem);
+                }
+            else
+                problems = JsonQuote("the figure has no skinned mesh");
+            json += ",\"problems\":[" + problems + "]";
+        }
+        return json + "}";
+    };
+
+    server.AddTool({"retarget_get",
+        "Read only: a retarget map (*.retarget), which lets a figure play clips made for another "
+        "skeleton. Pass map (path relative to Assets) and/or a figure (entity = id from scene_tree, or "
+        "name; default the selected object; the animator on it or above it is used, and its map when "
+        "map is missing). Returns the source model, the hips bone, the bone pairs {source, target}, the "
+        "bone names of the source model and which of them have no pair; with a figure also its bones, "
+        "its bones without a pair (they stay in rest pose), problems in words and, once its controller "
+        "is bound (Play or controller preview), how many of its clips play converted.",
+        R"j({"type":"object","properties":{)j"
+        R"j("map":{"type":"string","description":"Map path relative to Assets, e.g. Animations/Hero.retarget"},)j"
+        R"j("entity":{"type":"integer","description":"Stable id from scene_tree of the figure or an object below it"},)j"
+        R"j("name":{"type":"string","description":"Entity name, used when entity is missing"}}})j",
+        [this, retargetFigure, retargetJson](McpCall& call) {
+            auto& ctx = *m_editorFrameCtx;
+            if (!ctx.assetPipeline)
+            {
+                call.Fail("no project is open");
+                return true;
+            }
+            std::string path = call.ArgString("map");
+            EntityID animator = NULL_ENTITY;
+            if (!retargetFigure(call, path.empty(), animator))
+                return true;
+            if (path.empty())
+                if (const auto* player = ctx.world.Get<AnimationPlayerComponent>(animator))
+                    path = player->retargetMap;
+            if (path.empty())
+            {
+                call.Fail("the figure's animator has no retarget map (set its retargetMap with entity_set, or pass map)");
+                return true;
+            }
+            const ed::EditorRetargetMap& loaded = ed::GetEditorRetargetMap(ctx, path);
+            if (!loaded.fileFound || !loaded.error.empty())
+            {
+                call.Fail("retarget map '" + path + "' could not be read" + (loaded.error.empty() ? std::string{} : ": " + loaded.error));
+                return true;
+            }
+            call.Finish({false, retargetJson(path, loaded.asset, animator), {}});
+            return true;
+        }});
+
+    server.AddTool({"retarget_edit",
+        "Changes a retarget map (*.retarget) and writes the file at once (not an undo step; figures "
+        "using the map convert their clips again). Needs 'Allow Scene Changes'. map = path relative to "
+        "Assets. Actions: 'create' writes a new map (source? = model the clips were made for; fails if "
+        "the file exists); 'set_source' (source = model path); 'auto_map' pairs the bones of the source "
+        "model and of a figure by name and picks the hips (needs a figure: entity or name, default the "
+        "selected object); 'set_bones' (bones = [{source, target}], target = bone of the figure; an "
+        "empty source removes the pair; replace true drops all other pairs); 'set_hips' (hips = bone "
+        "of the figure whose movement is scaled to its proportions); 'save' writes the map as it is. "
+        "Returns the map like retarget_get. To use the map, set the animator's retargetMap with "
+        "entity_set.",
+        R"j({"type":"object","required":["action","map"],"properties":{)j"
+        R"j("action":{"type":"string","enum":["create","set_source","auto_map","set_bones","set_hips","save"]},)j"
+        R"j("map":{"type":"string","description":"Map path relative to Assets, e.g. Animations/Hero.retarget"},)j"
+        R"j("source":{"type":"string","description":"Model path relative to Assets"},)j"
+        R"j("hips":{"type":"string"},"replace":{"type":"boolean"},)j"
+        R"j("bones":{"type":"array","items":{"type":"object","properties":{"source":{"type":"string"},"target":{"type":"string"}}}},)j"
+        R"j("entity":{"type":"integer","description":"Stable id from scene_tree of the figure or an object below it"},)j"
+        R"j("name":{"type":"string","description":"Entity name, used when entity is missing"}}})j",
+        [this, retargetFigure, retargetJson](McpCall& call) {
+            auto& ctx = *m_editorFrameCtx;
+            if (!ctx.assetPipeline)
+            {
+                call.Fail("no project is open");
+                return true;
+            }
+            if (!ed::GetEditorPreferences().mcpAllowSceneEdits)
+            {
+                call.Fail("Changes are switched off. The user can allow them in Editor Settings > External Tools > "
+                          "MCP Server > Allow Scene Changes.");
+                return true;
+            }
+            const std::filesystem::path root = ctx.assetPipeline->GetAssetRoot();
+            const std::string path = call.ArgString("map");
+            const std::string action = call.ArgString("action");
+            const std::filesystem::path relative = PathFromUtf8(path);
+            if (path.empty() || relative.is_absolute() || relative.extension() != anim::kRetargetMapExtension ||
+                path.find("..") != std::string::npos)
+            {
+                call.Fail("map must be a path relative to Assets ending in .retarget");
+                return true;
+            }
+            const auto checkModel = [&](const std::string& model) {
+                if (animation::IsModelFilePath(model) && std::filesystem::exists(root / PathFromUtf8(model)))
+                    return true;
+                call.Fail("no model file '" + model + "' (path relative to Assets, *.glb or *.gltf)");
+                return false;
+            };
+            const bool exists = std::filesystem::exists(root / relative);
+            EntityID animator = NULL_ENTITY;
+            if (!retargetFigure(call, action == "auto_map", animator))
+                return true;
+
+            anim::RetargetMapAsset map;
+            if (action == "create")
+            {
+                if (exists)
+                {
+                    call.Fail("'" + path + "' exists already");
+                    return true;
+                }
+                map.source = call.ArgString("source");
+                if (!map.source.empty() && !checkModel(map.source))
+                    return true;
+            }
+            else
+            {
+                std::string error;
+                if (!exists || !anim::LoadRetargetMap(root / relative, map, &error))
+                {
+                    call.Fail("retarget map '" + path + "' could not be read" + (error.empty() ? std::string{} : ": " + error) +
+                              " (action 'create' makes one)");
+                    return true;
+                }
+                if (action == "set_source")
+                {
+                    const std::string source = call.ArgString("source");
+                    if (!checkModel(source))
+                        return true;
+                    map.source = source;
+                }
+                else if (action == "auto_map")
+                {
+                    const assets::SkeletonAsset* target = anim::FindAnimatorSkeleton(ctx.world, ctx.registry, animator);
+                    const assets::SkeletonAsset* source = ed::EditorRetargetSourceSkeleton(ctx, map);
+                    if (!target || !source)
+                    {
+                        call.Fail(!target ? "the figure has no skinned mesh"
+                                          : "the map has no source model with a skeleton (action 'set_source')");
+                        return true;
+                    }
+                    anim::AutoMapRetargetBones(*source, *target, map);
+                }
+                else if (action == "set_bones")
+                {
+                    const auto* list = call.Args().Get("bones");
+                    if (!list || !list->IsArray())
+                    {
+                        call.Fail("bones must be a list of {source, target}");
+                        return true;
+                    }
+                    if (call.ArgBool("replace", false))
+                        map.bones.clear();
+                    for (const auto& item : list->arrayVal)
+                    {
+                        const auto* target = item.IsObject() ? item.Get("target") : nullptr;
+                        const auto* source = item.IsObject() ? item.Get("source") : nullptr;
+                        if (!target || !target->IsString() || target->AsString().empty())
+                        {
+                            call.Fail("every entry of bones needs a target bone name");
+                            return true;
+                        }
+                        map.SetPair(target->AsString(), source && source->IsString() ? source->AsString() : std::string{});
+                    }
+                }
+                else if (action == "set_hips")
+                    map.hips = call.ArgString("hips");
+                else if (action != "save")
+                {
+                    call.Fail("unknown action '" + action + "'");
+                    return true;
+                }
+            }
+            if (!ed::SaveEditorRetargetMap(ctx, path, map))
+            {
+                call.Fail("'" + path + "' could not be written");
+                return true;
+            }
+            call.Finish({false, retargetJson(path, map, animator), {}});
             return true;
         }});
 }

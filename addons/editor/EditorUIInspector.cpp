@@ -10,6 +10,7 @@
 #include "addons/mesh_renderer/MeshRendererSerialization.hpp"
 #include "addons/editor/EditorModelClips.hpp"
 #include "addons/editor/EditorAnimationControllers.hpp"
+#include "addons/animation/AnimationSystem.hpp"
 #include "addons/editor/EditorControllerGraph.hpp"
 #include "addons/editor/EditorAnimationWindow.hpp"
 #include "addons/particles/ParticleComponents.hpp"
@@ -2405,7 +2406,8 @@ struct AnimatorEqual
     bool operator()(const AnimationPlayerComponent& a, const AnimationPlayerComponent& b) const noexcept
     {
         return a.speed == b.speed && a.playing == b.playing && a.looping == b.looping && a.clipAssetPath == b.clipAssetPath &&
-               a.controllerAssetPath == b.controllerAssetPath && a.applyRootMotion == b.applyRootMotion;
+               a.controllerAssetPath == b.controllerAssetPath && a.applyRootMotion == b.applyRootMotion &&
+               a.retargetMap == b.retargetMap;
     }
 };
 
@@ -2504,6 +2506,164 @@ static void DrawAnimatorControllerRows(EditorFrameContext& ctx, AnimationPlayerC
             value_ui::TextDisabled("%s", Translate("animation.no_parameters"));
         ImGui::TreePop();
     }
+}
+
+// Retargeting of the animator: a *.retarget map dropped from the asset browser (or
+// made with "New") lets the figure play clips made for another skeleton. The map
+// is edited right here; every change is written to the file, and figures that
+// use it (the animation window's preview included) convert their clips again.
+static void DrawAnimatorRetargetRows(EditorFrameContext& ctx, EntityID entity, AnimationPlayerComponent& player)
+{
+    namespace anim = ::engine::addons::animation;
+    const ImGuiStyle& style = ImGui::GetStyle();
+    value_ui::RowLabel(Translate("retarget.map"));
+    const bool hasMap = !player.retargetMap.empty();
+    const std::string label = hasMap ? PathToUtf8(PathFromUtf8(player.retargetMap).stem()) : std::string(Translate("retarget.no_map"));
+    const std::string newLabel = TranslateLabel("retarget.new", "New###animator_retarget_new");
+    const float sideWidth = hasMap ? ImGui::GetFrameHeight()
+                                   : ImGui::CalcTextSize(newLabel.c_str(), nullptr, true).x + style.FramePadding.x * 2.f;
+    ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.f, 0.5f));
+    ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_FrameBg));
+    ImGui::Button((label + "###animator_retarget").c_str(),
+                  ImVec2(std::max(1.f, ImGui::GetContentRegionAvail().x - sideWidth - style.ItemSpacing.x), 0.f));
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar();
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", hasMap ? player.retargetMap.c_str() : Translate("retarget.map_drop_hint"));
+    if (ImGui::BeginDragDropTarget())
+    {
+        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("KROM_ASSET_RETARGET"))
+            if (const char* dropped = static_cast<const char*>(payload->Data); dropped && dropped[0] != '\0')
+                player.retargetMap = dropped;
+        ImGui::EndDragDropTarget();
+    }
+    ImGui::SameLine();
+    if (hasMap)
+    {
+        if (ImGui::Button("x###animator_retarget_clear", ImVec2(sideWidth, 0.f)))
+        {
+            player.retargetMap.clear();
+            return;
+        }
+    }
+    else if (ImGui::Button(newLabel.c_str(), ImVec2(sideWidth, 0.f)) && ctx.assetPipeline)
+    {
+        // Next to the controller, named after the object.
+        std::filesystem::path directory = ctx.assetPipeline->GetAssetRoot() / "Animations";
+        if (player.HasController())
+            directory = (ctx.assetPipeline->GetAssetRoot() / PathFromUtf8(player.controllerAssetPath)).parent_path();
+        const auto* name = ctx.world.Get<NameComponent>(entity);
+        player.retargetMap = CreateRetargetMapAsset(ctx, directory, name ? name->name : std::string{});
+    }
+    if (!hasMap)
+        return;
+
+    const EditorRetargetMap& loaded = GetEditorRetargetMap(ctx, player.retargetMap);
+    if (!loaded.fileFound)
+    {
+        ImGui::TextColored(theme::kDanger, "%s", Translate("retarget.map_missing"));
+        return;
+    }
+    if (!loaded.error.empty())
+    {
+        ImGui::TextColored(theme::kDanger, "%s %s", Translate("retarget.map_invalid"), loaded.error.c_str());
+        return;
+    }
+    if (!ImGui::TreeNodeEx(TranslateLabel("retarget.section", "Retargeting##animator_retargeting").c_str(),
+                           ImGuiTreeNodeFlags_DefaultOpen))
+        return;
+
+    anim::RetargetMapAsset map = loaded.asset;
+    const assets::SkeletonAsset* target = anim::FindAnimatorSkeleton(ctx.world, ctx.registry, entity);
+    const assets::SkeletonAsset* source = EditorRetargetSourceSkeleton(ctx, map);
+
+    // Source model: the model the clips were made for, dropped from the asset browser.
+    value_ui::RowLabel(Translate("retarget.source_model"));
+    const std::string sourceLabel = map.source.empty() ? std::string(Translate("retarget.no_source"))
+                                                       : PathToUtf8(PathFromUtf8(map.source).filename());
+    ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.f, 0.5f));
+    ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_FrameBg));
+    ImGui::Button((sourceLabel + "###retarget_source").c_str(), ImVec2(std::max(1.f, ImGui::GetContentRegionAvail().x), 0.f));
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar();
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", map.source.empty() ? Translate("retarget.source_drop_hint") : map.source.c_str());
+    if (ImGui::BeginDragDropTarget())
+    {
+        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("KROM_MOVE_FILE"))
+            if (const char* dropped = static_cast<const char*>(payload->Data);
+                dropped && dropped[0] != '\0' && animation::IsModelFilePath(dropped) && ctx.assetPipeline)
+                map.source = ctx.assetPipeline->ToAssetRelative(PathFromUtf8(dropped));
+        ImGui::EndDragDropTarget();
+    }
+
+    if (!target)
+        ImGui::TextColored(theme::kWarning, "%s", Translate("retarget.no_skeleton"));
+    else
+    {
+        const bool canAutoMap = source != nullptr;
+        if (!canAutoMap) ImGui::BeginDisabled();
+        if (ImGui::Button(TranslateLabel("retarget.auto_map", "Auto Map###retarget_auto_map").c_str()))
+            anim::AutoMapRetargetBones(*source, *target, map);
+        if (!canAutoMap) ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s", Translate("retarget.auto_map_tip"));
+        size_t paired = 0;
+        for (const assets::Bone& bone : target->bones)
+            paired += map.SourceOf(bone.name).empty() ? 0u : 1u;
+        ImGui::SameLine();
+        value_ui::TextDisabled("%zu / %zu %s", paired, target->bones.size(), Translate("retarget.bones_paired"));
+
+        // Hips: the bone whose movement is scaled to the figure's proportions.
+        const std::string none = TranslateLabel("aim.no_parameter", "(none)");
+        std::string rowId;
+        if (ImGui::BeginCombo(value_ui::RowId(TranslateLabel("retarget.hips", "Hips##retarget_hips").c_str(), rowId),
+                              map.hips.empty() ? none.c_str() : map.hips.c_str()))
+        {
+            if (ImGui::Selectable(none.c_str(), map.hips.empty()))
+                map.hips.clear();
+            for (const assets::Bone& bone : target->bones)
+                if (!map.SourceOf(bone.name).empty() && ImGui::Selectable(bone.name.c_str(), bone.name == map.hips))
+                    map.hips = bone.name;
+            ImGui::EndCombo();
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", Translate("retarget.hips_tip"));
+
+        for (const std::string& problem : anim::RetargetMapProblems(map, source, *target))
+            ImGui::TextColored(theme::kWarning, "%s", problem.c_str());
+
+        // Every bone of the figure and the source bone it follows.
+        if (ImGui::TreeNode(TranslateLabel("retarget.bones", "Bones##retarget_bones").c_str()))
+        {
+            for (size_t b = 0; b < target->bones.size(); ++b)
+            {
+                const std::string& boneName = target->bones[b].name;
+                if (boneName.empty())
+                    continue;
+                ImGui::PushID(static_cast<int>(b));
+                const std::string current = map.SourceOf(boneName);
+                value_ui::RowLabel(boneName.c_str());
+                ImGui::SetNextItemWidth(std::max(1.f, ImGui::GetContentRegionAvail().x));
+                if (ImGui::BeginCombo("##retarget_pair", current.empty() ? none.c_str() : current.c_str()))
+                {
+                    if (ImGui::Selectable(none.c_str(), current.empty()))
+                        map.SetPair(boneName, {});
+                    if (source)
+                        for (const assets::Bone& sourceBone : source->bones)
+                            if (!sourceBone.name.empty() && ImGui::Selectable(sourceBone.name.c_str(), sourceBone.name == current))
+                                map.SetPair(boneName, sourceBone.name);
+                    ImGui::EndCombo();
+                }
+                ImGui::PopID();
+            }
+            ImGui::TreePop();
+        }
+    }
+    ImGui::TreePop();
+
+    if (!(map == loaded.asset))
+        (void)SaveEditorRetargetMap(ctx, player.retargetMap, map);
 }
 
 // The animator only names the clip and how it plays; keys are edited in the animation editor.
@@ -2635,6 +2795,7 @@ static void DrawAnimatorSection(EditorFrameContext& ctx, EntityID entity)
     }
 
     DrawAnimatorControllerRows(ctx, *player);
+    DrawAnimatorRetargetRows(ctx, entity, *player);
 
     value_ui::DragFloat(TranslateLabel("animation.speed", "Speed##animator_speed").c_str(), &player->speed, 0.01f, -10.f, 10.f, "%.2f");
     value_ui::Checkbox(TranslateLabel("animation.loop", "Loop##animator_loop").c_str(), &player->looping);
@@ -2654,8 +2815,9 @@ static void DrawAnimatorSection(EditorFrameContext& ctx, EntityID entity)
         {
             ImGui::TextColored(theme::kDanger, "%s", Translate("animation.clip_missing"));
         }
-        else if (const auto* skin = ctx.world.Get<SkinComponent>(entity))
+        else if (const auto* skin = player->retargetMap.empty() ? ctx.world.Get<SkinComponent>(entity) : nullptr)
         {
+            // (With a retarget map a clip for another skeleton is what is wanted.)
             if (const auto* skeleton = ctx.registry.skeletons.Get(skin->skeleton))
                 if (const std::string bone = animation::FindSkeletonMismatch(*clip, *skeleton); !bone.empty())
                 {

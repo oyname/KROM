@@ -392,6 +392,7 @@ void RestoreSkinnedAnimation(ecs::World& world, EntityID entity, const JsonValue
         player.playing = record.playAnimation;
         player.looping = record.loopAnimation;
         player.applyRootMotion = record.applyRootMotion;
+        player.retargetMap = record.animationRetargetMap;
         world.Add<AnimationPlayerComponent>(entity, std::move(player));
     }
 }
@@ -447,7 +448,8 @@ void ApplyChanges(ecs::World& world, EntityID entity, const JsonValue& before,
     copy.template operator()<CameraComponent>({"camera"});
     copy.template operator()<LightComponent>({"light"});
     copy.template operator()<SkinComponent>({"skeletonAssetPath"});
-    if (changed({"animationAssetPath", "animationControllerPath", "playAnimation", "loopAnimation", "applyRootMotion"}))
+    if (changed({"animationAssetPath", "animationControllerPath", "playAnimation", "loopAnimation", "applyRootMotion",
+                 "animationRetargetMap"}))
     {
         if (!record.animation.IsValid() && record.animationAssetPath.empty() && record.animationControllerPath.empty())
         {
@@ -459,6 +461,7 @@ void ApplyChanges(ecs::World& world, EntityID entity, const JsonValue& before,
             auto* player = world.Get<AnimationPlayerComponent>(entity);
             player->SetClip(record.animation); player->playing = record.playAnimation; player->looping = record.loopAnimation;
             player->applyRootMotion = record.applyRootMotion;
+            player->retargetMap = record.animationRetargetMap;
             player->clipAssetPath = record.animationAssetPath;
             player->controllerAssetPath = record.animationControllerPath;
         }

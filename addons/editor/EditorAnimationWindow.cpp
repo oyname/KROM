@@ -696,7 +696,10 @@ bool EnsureCopy(EditorFrameContext& ctx)
         AnimationPlayerComponent preview;
         preview.controllerAssetPath = w.controllerPath;
         if (const auto* original = ctx.world.Get<AnimationPlayerComponent>(w.target))
+        {
             preview.speed = original->speed;
+            preview.retargetMap = original->retargetMap;
+        }
         preview.playing = false;
         ctx.world.Add<AnimationPlayerComponent>(w.copyRoot, std::move(preview));
         w.controllerHasBound = false;
@@ -1284,7 +1287,11 @@ void TickControllerPreview(EditorFrameContext& ctx, const TargetNodes& nodes)
     ac::AnimationControllerLibrary& library = w.controllerSystem->Controllers();
     if (library.AssetRoot() != ctx.assetPipeline->GetAssetRoot())
     {
-        library.SetAssetRoot(ctx.assetPipeline->GetAssetRoot());
+        // Also where retarget maps are read from and how their source model gets imported.
+        w.controllerSystem->SetAssetSources(ctx.assetPipeline->GetAssetRoot(),
+            [pipeline = ctx.assetPipeline, registry = &ctx.registry](const std::string& path) {
+                return engine::addons::mesh_renderer::ImportModelAnimationAssets(*pipeline, *registry, path);
+            });
         w.controllerHasBound = false;
     }
 
@@ -1315,6 +1322,10 @@ void TickControllerPreview(EditorFrameContext& ctx, const TargetNodes& nodes)
         }
     }
 
+    // The copy follows the figure's retarget map, so a change in the inspector shows here.
+    if (AnimationPlayerComponent* preview = ctx.world.Get<AnimationPlayerComponent>(w.copyRoot))
+        if (const auto* original = ctx.world.Get<AnimationPlayerComponent>(w.target))
+            preview->retargetMap = original->retargetMap;
     w.controllerSystem->UpdatePlayer(ctx.world, w.copyRoot, w.controllerPaused ? 0.f : ImGui::GetIO().DeltaTime);
     if (const auto& fired = w.controllerSystem->FiredEvents(); !fired.empty())
     {

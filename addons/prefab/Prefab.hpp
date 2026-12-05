@@ -93,6 +93,7 @@ struct PrefabEntityRecord
     bool playAnimation = false;
     bool loopAnimation = true;
     bool applyRootMotion = false;          // animator: clips with root motion move the object
+    std::string animationRetargetMap;      // animator: "*.retarget"; empty: none
     std::vector<ScriptRecord> scripts;
 
     // Physics-Addon (nur Daten, keine Simulation)

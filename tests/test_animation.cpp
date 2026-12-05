@@ -3617,6 +3617,393 @@ static void TestIkSceneRoundTrip(test::TestContext& ctx)
     CHECK(ctx, clamped.targetGuid.empty() && clamped.poleGuid.empty() && clamped.midBone.empty() && clamped.rootBone.empty());
 }
 
+// ─── Retargeting ─────────────────────────────────────────────────────────────
+
+namespace {
+
+// Source figure: metres, arm stretched out to the side (T-pose).
+[[nodiscard]] SkeletonAsset MakeRetargetSourceSkeleton()
+{
+    const math::Mat4 id = math::Mat4::Identity();
+    SkeletonAsset skeleton;
+    skeleton.bones.push_back({"A_Hips", -1, id, {0.f, 1.f, 0.f}});
+    skeleton.bones.push_back({"A_Spine", 0, id, {0.f, 0.5f, 0.f}});
+    skeleton.bones.push_back({"A_Arm", 1, id, {0.2f, 0.f, 0.f}});
+    skeleton.bones.push_back({"A_Hand", 2, id, {0.5f, 0.f, 0.f}});
+    skeleton.bones.push_back({"A_Leg", 0, id, {0.1f, 0.f, 0.f}});
+    skeleton.bones.push_back({"A_Foot", 4, id, {0.f, -1.f, 0.f}});
+    return skeleton;
+}
+
+// The figure: other names, half the size, the arm hangs down, and a tail the
+// source does not have. `scaled`: the rig sits below a node that scales
+// centimetres to metres and turns Z up to Y up (SkeletonAsset::modelSpace).
+[[nodiscard]] SkeletonAsset MakeRetargetTargetSkeleton(bool scaled = false)
+{
+    const math::Mat4 id = math::Mat4::Identity();
+    const float unit = scaled ? 100.f : 1.f;
+    SkeletonAsset skeleton;
+    skeleton.bones.push_back({"B_Hips", -1, id, {0.f, 0.5f, 0.f}});
+    skeleton.bones.push_back({"B_Spine", 0, id, math::Vec3{0.f, 0.25f, 0.f} * unit});
+    skeleton.bones.push_back({"B_Arm", 1, id, math::Vec3{0.1f, 0.f, 0.f} * unit});
+    skeleton.bones.push_back({"B_Hand", 2, id, math::Vec3{0.f, -0.25f, 0.f} * unit});
+    skeleton.bones.push_back({"B_Leg", 0, id, math::Vec3{0.05f, 0.f, 0.f} * unit});
+    skeleton.bones.push_back({"B_Foot", 4, id, math::Vec3{0.f, -0.5f, 0.f} * unit});
+    skeleton.bones.push_back({"B_Tail", 0, id, math::Vec3{0.f, 0.f, -0.1f} * unit, math::Quat::FromAxisAngleDeg({1.f, 0.f, 0.f}, 30.f)});
+    if (scaled)
+    {
+        const math::Quat upright = math::Quat::FromAxisAngleDeg({1.f, 0.f, 0.f}, -90.f);
+        skeleton.modelSpace = math::Mat4::TRS({0.f, 0.f, 0.f}, upright, {0.01f, 0.01f, 0.01f});
+        skeleton.bones[0].restPosition = skeleton.modelSpace.Inverse().TransformPoint({0.f, 0.5f, 0.f});
+        skeleton.bones[0].restRotation = upright.Conjugate();
+    }
+    return skeleton;
+}
+
+// One second: the hips go 2 forward and 0.2 up, the arm lifts from the side to
+// straight up, the leg swings back to level. Root motion on, an event half way.
+[[nodiscard]] AnimationClip MakeRetargetSourceClip()
+{
+    AnimationClip clip;
+    clip.name = "Walk";
+    clip.duration = 1.f;
+    clip.looping = true;
+    const auto channel = [&](const char* bone, int32_t index, AnimationTargetProperty property) -> AnimationChannel& {
+        AnimationChannel ch;
+        ch.targetName = bone;
+        ch.targetIndex = index;
+        ch.property = property;
+        clip.channels.push_back(ch);
+        return clip.channels.back();
+    };
+    auto& hips = channel("A_Hips", 0, AnimationTargetProperty::Translation);
+    SetKey(hips, 0.f, {0.f, 1.f, 0.f}, {});
+    SetKey(hips, 1.f, {0.f, 1.2f, 2.f}, {});
+    auto& arm = channel("A_Arm", 2, AnimationTargetProperty::Rotation);
+    SetKey(arm, 0.f, {}, math::Quat::Identity());
+    SetKey(arm, 1.f, {}, math::Quat::FromAxisAngleDeg({0.f, 0.f, 1.f}, 90.f));
+    auto& leg = channel("A_Leg", 4, AnimationTargetProperty::Rotation);
+    SetKey(leg, 0.f, {}, math::Quat::Identity());
+    SetKey(leg, 1.f, {}, math::Quat::FromAxisAngleDeg({1.f, 0.f, 0.f}, 90.f));
+    clip.rootMotion.enabled = true;
+    clip.events.push_back({0.5f, "Step", 2.f, "left"});
+    return clip;
+}
+
+[[nodiscard]] engine::addons::animation::RetargetMapAsset MakeRetargetMap()
+{
+    engine::addons::animation::RetargetMapAsset map;
+    map.source = "Models/a.glb";
+    map.hips = "B_Hips";
+    map.bones = {{"A_Hips", "B_Hips"}, {"A_Spine", "B_Spine"}, {"A_Arm", "B_Arm"}, {"A_Hand", "B_Hand"},
+                 {"A_Leg", "B_Leg"}, {"A_Foot", "B_Foot"}};
+    return map;
+}
+
+// Where a bone is in model space when `clip` plays on `skeleton` at `time`.
+[[nodiscard]] math::Vec3 RetargetedPlace(const AnimationClip& clip, const SkeletonAsset& skeleton, float time, size_t bone)
+{
+    const std::vector<BonePose> rest = SkeletonPoseEvaluator::RestPose(skeleton);
+    const auto local = AnimationSampler::SampleForSkeleton(clip, time, skeleton.bones.size(), &rest);
+    const auto world = SkeletonPoseEvaluator::Evaluate(skeleton, local);
+    return skeleton.modelSpace.TransformPoint(world[bone].TransformPoint({0.f, 0.f, 0.f}));
+}
+
+} // namespace
+
+static void TestRetargetMapFileRoundTrip(test::TestContext& ctx)
+{
+    namespace ac = engine::addons::animation;
+    const ac::RetargetMapAsset map = MakeRetargetMap();
+    const std::string json = ac::SerializeRetargetMap(map);
+    CHECK(ctx, json.find("\"kromretarget\": 1") != std::string::npos || json.find("\"kromretarget\":1") != std::string::npos);
+    ac::RetargetMapAsset read;
+    std::string error;
+    CHECK(ctx, ac::ParseRetargetMap(json, read, &error) && error.empty());
+    CHECK(ctx, read == map);
+    CHECK(ctx, ac::SerializeRetargetMap(read) == json);
+    CHECK(ctx, read.SourceOf("B_Arm") == "A_Arm" && read.SourceOf("B_Tail").empty());
+    CHECK(ctx, ac::RetargetSourceSkeletonPath(read) == "Models/a.glb#skeleton/0");
+
+    // A newer version or another kind of file is refused; a target bone counts once.
+    CHECK(ctx, !ac::ParseRetargetMap(R"({"kromretarget":2,"source":"x.glb","bones":[]})", read, &error) && !error.empty());
+    CHECK(ctx, !ac::ParseRetargetMap(R"({"kromanimctrl":1})", read, &error));
+    CHECK(ctx, !ac::ParseRetargetMap("not json", read, &error));
+    CHECK(ctx, ac::ParseRetargetMap(
+        R"({"kromretarget":1,"source":"m.glb","hips":"H","bones":[{"source":"a","target":"H"},{"source":"b","target":"H"},{"source":"c"}]})",
+        read, &error));
+    CHECK(ctx, read.bones.size() == 1u && read.SourceOf("H") == "a" && read.hips == "H" && read.source == "m.glb");
+
+    // Pairs: set, replace, remove.
+    read.SetPair("H", "z");
+    read.SetPair("K", "y");
+    CHECK(ctx, read.bones.size() == 2u && read.SourceOf("H") == "z" && read.SourceOf("K") == "y");
+    read.SetPair("H", {});
+    CHECK(ctx, read.bones.size() == 1u && read.SourceOf("H").empty());
+
+    // File on disk.
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "krom_retarget_file";
+    fs::remove_all(root);
+    CHECK(ctx, ac::SaveRetargetMap(root / "Maps" / "Hero.retarget", map));
+    ac::RetargetMapAsset loaded;
+    CHECK(ctx, ac::LoadRetargetMap(root / "Maps" / "Hero.retarget", loaded, &error) && loaded == map);
+    CHECK(ctx, !ac::LoadRetargetMap(root / "Maps" / "Missing.retarget", loaded, &error));
+    fs::remove_all(root);
+}
+
+static void TestRetargetAutoMap(test::TestContext& ctx)
+{
+    namespace ac = engine::addons::animation;
+    const math::Mat4 id = math::Mat4::Identity();
+    SkeletonAsset source;
+    for (const char* name : {"mixamorig:Hips", "mixamorig:Spine", "mixamorig:LeftArm", "mixamorig:RightArm", "mixamorig:LeftUpLeg",
+                             "mixamorig:RightUpLeg", "mixamorig:LeftLeg", "mixamorig:Head", "mixamorig:LeftHandIndex1"})
+        source.bones.push_back({name, source.bones.empty() ? -1 : 0, id});
+    SkeletonAsset target;
+    for (const char* name : {"root", "pelvis", "spine", "upperarm_l", "upperarm_r", "thigh_l", "Thigh.R", "calf_l", "HEAD", "tail_01"})
+        target.bones.push_back({name, target.bones.empty() ? -1 : static_cast<int32_t>(target.bones.size()) - 1, id});
+
+    ac::RetargetMapAsset map;
+    map.source = "Models/y.glb";
+    map.bones = {{"old", "pair"}};
+    ac::AutoMapRetargetBones(source, target, map);
+    CHECK(ctx, map.SourceOf("pelvis") == "mixamorig:Hips" && map.SourceOf("spine") == "mixamorig:Spine");
+    CHECK(ctx, map.SourceOf("upperarm_l") == "mixamorig:LeftArm" && map.SourceOf("upperarm_r") == "mixamorig:RightArm");
+    CHECK(ctx, map.SourceOf("thigh_l") == "mixamorig:LeftUpLeg" && map.SourceOf("Thigh.R") == "mixamorig:RightUpLeg");
+    CHECK(ctx, map.SourceOf("calf_l") == "mixamorig:LeftLeg" && map.SourceOf("HEAD") == "mixamorig:Head");
+    CHECK(ctx, map.SourceOf("root").empty() && map.SourceOf("tail_01").empty() && map.SourceOf("pair").empty());
+    CHECK(ctx, map.bones.size() == 8u && map.hips == "pelvis");
+
+    // Problems are named: a bone neither model has, hips without a pair, no source.
+    map.bones.push_back({"mixamorig:Nose", "nose"});
+    map.hips = "root";
+    const auto problems = ac::RetargetMapProblems(map, &source, target);
+    CHECK(ctx, problems.size() == 3u);
+    CHECK(ctx, ac::RetargetMapProblems(MakeRetargetMap(), nullptr, MakeRetargetTargetSkeleton()).size() == 1u);
+    const SkeletonAsset a = MakeRetargetSourceSkeleton();
+    CHECK(ctx, ac::RetargetMapProblems(MakeRetargetMap(), &a, MakeRetargetTargetSkeleton()).empty());
+}
+
+static void TestRetargetClipConversion(test::TestContext& ctx)
+{
+    namespace ac = engine::addons::animation;
+    const SkeletonAsset source = MakeRetargetSourceSkeleton();
+    const AnimationClip clip = MakeRetargetSourceClip();
+    const ac::RetargetMapAsset map = MakeRetargetMap();
+    const float end = 0.9999f;   // a looping clip wraps at its full length
+
+    for (const bool scaled : {false, true})
+    {
+        const SkeletonAsset target = MakeRetargetTargetSkeleton(scaled);
+        CHECK(ctx, ac::ClipNeedsRetarget(clip, source, target) && !ac::ClipNeedsRetarget(clip, source, source));
+        const AnimationClip out = ac::RetargetClip(clip, source, target, map);
+        const float eps = 2e-3f;
+
+        // Other names: every channel names a bone of the figure, by name and index.
+        CHECK(ctx, !out.channels.empty() && Near(out.duration, 1.f) && out.looping && out.name == "Walk");
+        for (const AnimationChannel& ch : out.channels)
+            CHECK(ctx, ch.targetIndex >= 0 && static_cast<size_t>(ch.targetIndex) < target.bones.size() &&
+                           target.bones[static_cast<size_t>(ch.targetIndex)].name == ch.targetName);
+        CHECK(ctx, !ac::ClipNeedsRetarget(out, source, target));
+
+        // Hips: the movement scales with the hip height (0.5 / 1).
+        CHECK(ctx, NearVec3(RetargetedPlace(out, target, 0.f, 0), {0.f, 0.5f, 0.f}, eps));
+        CHECK(ctx, NearVec3(RetargetedPlace(out, target, 0.5f, 0), {0.f, 0.55f, 0.5f}, eps));
+        CHECK(ctx, NearVec3(RetargetedPlace(out, target, end, 0), {0.f, 0.6f, 1.f}, eps));
+
+        // Other rest pose: the arm that hangs down in the figure's rest pose points
+        // to the side like the source's at the start, and straight up at the end.
+        // Other bone length: the hand stays 0.25 from the arm, not 0.5.
+        CHECK(ctx, NearVec3(RetargetedPlace(out, target, 0.f, 2), {0.1f, 0.75f, 0.f}, eps));
+        CHECK(ctx, NearVec3(RetargetedPlace(out, target, 0.f, 3), {0.35f, 0.75f, 0.f}, eps));
+        const float d = 0.25f * std::sqrt(0.5f);
+        CHECK(ctx, NearVec3(RetargetedPlace(out, target, 0.5f, 3) - RetargetedPlace(out, target, 0.5f, 2), {d, d, 0.f}, eps));
+        CHECK(ctx, NearVec3(RetargetedPlace(out, target, end, 3), {0.1f, 1.1f, 1.f}, eps));
+        // The leg swings like the source's, with the figure's length.
+        CHECK(ctx, NearVec3(RetargetedPlace(out, target, 0.f, 5) - RetargetedPlace(out, target, 0.f, 4), {0.f, -0.5f, 0.f}, eps));
+        CHECK(ctx, NearVec3(RetargetedPlace(out, target, end, 5) - RetargetedPlace(out, target, end, 4), {0.f, 0.f, -0.5f}, eps));
+
+        // Unmapped bones: no channel, so the tail keeps its rest pose (it follows the hips).
+        CHECK(ctx, std::none_of(out.channels.begin(), out.channels.end(), [](const AnimationChannel& ch) { return ch.targetName == "B_Tail"; }));
+        CHECK(ctx, NearVec3(RetargetedPlace(out, target, end, 6) - RetargetedPlace(out, target, end, 0), {0.f, 0.f, -0.1f}, eps));
+
+        // Events and root motion settings come along; the root motion bone is the figure's.
+        CHECK(ctx, out.events == clip.events);
+        CHECK(ctx, out.rootMotion.enabled && out.rootMotion.bone == "B_Hips" && out.rootMotion.horizontal && out.rootMotion.yaw &&
+                       !out.rootMotion.vertical);
+        CHECK_EQ(ctx, FindRootMotionBone(out, target), 0);
+    }
+
+    // A bone without a pair stays in rest: without the arm pair the arm hangs down.
+    const SkeletonAsset target = MakeRetargetTargetSkeleton();
+    ac::RetargetMapAsset noArm = map;
+    noArm.SetPair("B_Arm", {});
+    noArm.SetPair("B_Hand", {});
+    const AnimationClip armless = ac::RetargetClip(clip, source, target, noArm);
+    CHECK(ctx, NearVec3(RetargetedPlace(armless, target, end, 3) - RetargetedPlace(armless, target, end, 2), {0.f, -0.25f, 0.f}, 1e-3f));
+
+    // No hips bone: turns come over, the movement does not.
+    ac::RetargetMapAsset noHips = map;
+    noHips.hips.clear();
+    AnimationClip inPlace = clip;
+    inPlace.rootMotion.enabled = false;
+    const AnimationClip still = ac::RetargetClip(inPlace, source, target, noHips);
+    CHECK(ctx, NearVec3(RetargetedPlace(still, target, 0.5f, 0), {0.f, 0.5f, 0.f}, 1e-3f));
+
+    // Root motion on a bone the figure has no pair for is switched off.
+    ac::RetargetMapAsset noRoot = map;
+    noRoot.SetPair("B_Hips", {});
+    CHECK(ctx, !ac::RetargetClip(clip, source, target, noRoot).rootMotion.enabled);
+}
+
+static void TestRetargetInAnimationSystem(test::TestContext& ctx)
+{
+    namespace fs = std::filesystem;
+    namespace ac = engine::addons::animation;
+    const fs::path root = fs::temp_directory_path() / "krom_retarget_system";
+    fs::remove_all(root);
+    fs::create_directories(root);
+
+    assets::AssetRegistry assets;
+    const SkeletonHandle sourceHandle =
+        assets.GetOrAddSkeleton("Models/a.glb#skeleton/0", std::make_unique<SkeletonAsset>(MakeRetargetSourceSkeleton()));
+    const SkeletonHandle targetHandle =
+        assets.GetOrAddSkeleton("Models/b.glb#skeleton/0", std::make_unique<SkeletonAsset>(MakeRetargetTargetSkeleton()));
+    const AnimationHandle clipHandle =
+        assets.GetOrAddAnimation("Models/a.glb#clip/walk", std::make_unique<AnimationClip>(MakeRetargetSourceClip()));
+    CHECK(ctx, ac::SaveRetargetMap(root / "B.retarget", MakeRetargetMap()));
+    ac::AnimationControllerAsset asset;
+    asset.states = {{"s1", "Walk", ac::AnimationStateKind::Clip, "Models/a.glb#clip/walk"}};
+    asset.entryState = "s1";
+    std::ofstream(root / "Walk.animctrl") << ac::SerializeAnimationController(asset);
+
+    ecs::ComponentMetaRegistry componentRegistry;
+    RegisterCoreComponents(componentRegistry);
+    RegisterAnimationComponents(componentRegistry);
+    ecs::World world(componentRegistry);
+    ac::AnimationSystem system(assets);
+    system.SetAssetSources(root, nullptr);
+
+    const auto addFigure = [&](SkeletonHandle skeleton, const char* map, bool controller) {
+        const EntityID figure = world.CreateEntity();
+        world.Add<TransformComponent>(figure);
+        SkinComponent skin;
+        skin.skeleton = skeleton;
+        world.Add<SkinComponent>(figure, skin);
+        AnimationPlayerComponent player;
+        if (controller)
+            player.controllerAssetPath = "Walk.animctrl";
+        else
+            player.SetClip(clipHandle);
+        player.looping = true;
+        player.retargetMap = map;
+        player.Play();
+        world.Add<AnimationPlayerComponent>(figure, player);
+        return figure;
+    };
+    const auto bonePlace = [&](EntityID figure, size_t bone) {
+        return world.Get<SkinComponent>(figure)->bonePalette[bone].TransformPoint({0.f, 0.f, 0.f});
+    };
+    const EntityID figure = addFigure(targetHandle, "B.retarget", true);
+    const EntityID second = addFigure(targetHandle, "B.retarget", true);
+    const EntityID original = addFigure(sourceHandle, "B.retarget", true);   // the clip's own skeleton: plays as it is
+    const EntityID single = addFigure(targetHandle, "B.retarget", false);
+    const EntityID unmapped = addFigure(targetHandle, "", true);             // no map: nothing is converted
+
+    // Half a second in 5 steps: pose, root motion and the event of the converted clip.
+    math::Vec3 moved{}, movedSingle{}, movedOriginal{};
+    std::string events;
+    for (int i = 0; i < 5; ++i)
+    {
+        system.Update(world, 0.1f + (i == 4 ? 0.01f : 0.f));
+        moved += world.Get<AnimationPlayerComponent>(figure)->rootMotionPosition;
+        movedSingle += world.Get<AnimationPlayerComponent>(single)->rootMotionPosition;
+        movedOriginal += world.Get<AnimationPlayerComponent>(original)->rootMotionPosition;
+        for (const auto& fired : system.FiredEvents())
+            if (fired.entity == figure || fired.entity == single)
+                events += fired.event->name + (fired.entity == figure ? "/figure " : "/single ");
+    }
+    const auto& rt = world.Get<AnimationPlayerComponent>(figure)->controllerState;
+    CHECK(ctx, rt.bound && rt.retargetClips.size() == 1u && rt.retargetClips[0] != nullptr);
+    // Figures of the same model share the converted clip; the source's own figure has none.
+    CHECK(ctx, world.Get<AnimationPlayerComponent>(second)->controllerState.retargetClips[0] == rt.retargetClips[0]);
+    CHECK(ctx, world.Get<AnimationPlayerComponent>(single)->retargetedClip == rt.retargetClips[0]);
+    CHECK(ctx, world.Get<AnimationPlayerComponent>(original)->controllerState.retargetClips[0] == nullptr);
+    CHECK(ctx, world.Get<AnimationPlayerComponent>(unmapped)->controllerState.retargetClips.empty());
+
+    // Root motion: the source walks 2 per second, the figure (half the size) 1.
+    CHECK(ctx, world.Get<AnimationPlayerComponent>(figure)->hasRootMotion && NearVec3(moved, {0.f, 0.f, 0.51f}, 2e-3f));
+    CHECK(ctx, world.Get<AnimationPlayerComponent>(single)->hasRootMotion && NearVec3(movedSingle, {0.f, 0.f, 0.51f}, 2e-3f));
+    CHECK(ctx, NearVec3(movedOriginal, {0.f, 0.f, 1.02f}, 2e-3f));
+    CHECK(ctx, events == "Step/figure Step/single " || events == "Step/single Step/figure ");
+    // Pose at 0.51 s, not applied: the hips are where the clip puts them, the arm half way up.
+    CHECK(ctx, NearVec3(bonePlace(figure, 0), {0.f, 0.551f, 0.51f}, 2e-3f));
+    CHECK(ctx, NearVec3(bonePlace(single, 0), {0.f, 0.551f, 0.51f}, 2e-3f));
+    CHECK(ctx, bonePlace(figure, 3).y > bonePlace(figure, 2).y + 0.1f && bonePlace(figure, 3).x > bonePlace(figure, 2).x + 0.1f);
+    CHECK(ctx, NearVec3(bonePlace(figure, 3), bonePlace(single, 3), 2e-3f));
+
+    // Applied root motion: the horizontal part leaves the pose, the vertical stays.
+    world.Get<AnimationPlayerComponent>(figure)->applyRootMotion = true;
+    system.Update(world, 0.f);
+    CHECK(ctx, NearVec3(bonePlace(figure, 0), {0.f, 0.551f, 0.f}, 2e-3f));
+    world.Get<AnimationPlayerComponent>(figure)->applyRootMotion = false;
+
+    // A changed map binds again: without the arm pair the arm hangs in its rest pose.
+    ac::RetargetMapAsset noArm = MakeRetargetMap();
+    noArm.SetPair("B_Arm", {});
+    noArm.SetPair("B_Hand", {});
+    system.RetargetMaps().Set("B.retarget", noArm);
+    system.Update(world, 0.3f);
+    CHECK(ctx, NearVec3(bonePlace(figure, 3) - bonePlace(figure, 2), {0.f, -0.25f, 0.f}, 1e-3f));
+    CHECK(ctx, NearVec3(bonePlace(single, 3) - bonePlace(single, 2), {0.f, -0.25f, 0.f}, 1e-3f));
+    CHECK(ctx, world.Get<AnimationPlayerComponent>(figure)->controllerState.retargetClips[0] != nullptr);
+
+    // Map removed from the animator: back to the clip as it is.
+    world.Get<AnimationPlayerComponent>(figure)->retargetMap.clear();
+    world.Get<AnimationPlayerComponent>(single)->retargetMap.clear();
+    system.Update(world, 0.1f);
+    CHECK(ctx, world.Get<AnimationPlayerComponent>(figure)->controllerState.retargetClips.empty());
+    CHECK(ctx, world.Get<AnimationPlayerComponent>(single)->retargetedClip == nullptr);
+    fs::remove_all(root);
+}
+
+static void TestRetargetSceneRoundTrip(test::TestContext& ctx)
+{
+    ecs::ComponentMetaRegistry components;
+    RegisterCoreComponents(components);
+    RegisterAnimationComponents(components);
+    const auto roundTrip = [&](const std::string& map, std::string& json) {
+        ecs::World world(components);
+        const EntityID figure = world.CreateEntity();
+        world.Add<NameComponent>(figure, NameComponent{"Figure"});
+        world.Add<TransformComponent>(figure);
+        AnimationPlayerComponent player;
+        player.controllerAssetPath = "Animations/Walk.animctrl";
+        player.retargetMap = map;
+        world.Add<AnimationPlayerComponent>(figure, player);
+        serialization::SceneSerializer serializer(world);
+        serializer.RegisterDefaultHandlers();
+        engine::addons::mesh_renderer::RegisterMeshRendererSerializationHandlers(serializer);
+        json = serializer.SerializeToJson("retarget");
+
+        ecs::World loaded(components);
+        serialization::SceneDeserializer deserializer(loaded);
+        deserializer.RegisterDefaultHandlers();
+        engine::addons::mesh_renderer::RegisterMeshRendererDeserializationHandlers(deserializer);
+        const auto result = deserializer.DeserializeFromJson(json);
+        std::string read = "<none>";
+        loaded.View<AnimationPlayerComponent>([&](EntityID, const AnimationPlayerComponent& c) { read = c.retargetMap; });
+        return result.error.empty() ? read : std::string("<error>");
+    };
+    std::string with, without;
+    CHECK(ctx, roundTrip("Animations/Figure.retarget", with) == "Animations/Figure.retarget");
+    CHECK(ctx, with.find("\"retargetMap\"") != std::string::npos);
+    // Not set: nothing is written, so files of figures without a map stay as they were.
+    CHECK(ctx, roundTrip("", without).empty());
+    CHECK(ctx, without.find("retargetMap") == std::string::npos);
+}
+
 int RunAnimationTests()
 {
     test::TestSuite suite("Animation");
@@ -3669,6 +4056,11 @@ int RunAnimationTests()
     suite.Add("Two-bone IK on scaled rigs", TestIkScaledRigs);
     suite.Add("Two-bone IK: chain, order, scripts", TestIkChainOrderAndScripts);
     suite.Add("Two-bone IK scene round trip", TestIkSceneRoundTrip);
+    suite.Add("Retarget map file round trip", TestRetargetMapFileRoundTrip);
+    suite.Add("Retarget auto map, problems", TestRetargetAutoMap);
+    suite.Add("Retarget clip: names, lengths, rest pose, hips, root motion, events", TestRetargetClipConversion);
+    suite.Add("Retarget in AnimationSystem", TestRetargetInAnimationSystem);
+    suite.Add("Retarget scene round trip", TestRetargetSceneRoundTrip);
 
     suite.Add("Linear interpolation",           TestLinearInterpolation);
     suite.Add("Looping and clamping",           TestLoopingAndClamping);

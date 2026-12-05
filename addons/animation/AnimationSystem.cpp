@@ -7,6 +7,7 @@
 #include "animation/RootMotion.hpp"
 #include "animation/SkeletonPoseEvaluator.hpp"
 #include "assets/AssetRegistry.hpp"
+#include "core/Debug.hpp"
 #include "ecs/Components.hpp"
 #include "ecs/HierarchyState.hpp"
 #include "ecs/World.hpp"
@@ -363,10 +364,19 @@ void StoreRootMotion(AnimationPlayerComponent& player, const engine::animation::
 
 } // namespace
 
+const assets::SkeletonAsset* FindAnimatorSkeleton(const ecs::World& world, const assets::AssetRegistry& registry, EntityID animator)
+{
+    const EntityID skinEntity = animator.IsValid() && world.IsAlive(animator) ? FindDrivenSkin(world, animator, registry) : NULL_ENTITY;
+    const auto* skin = skinEntity.IsValid() ? world.Get<SkinComponent>(skinEntity) : nullptr;
+    return skin ? registry.skeletons.Get(skin->skeleton) : nullptr;
+}
+
 void AnimationSystem::SetAssetSources(const std::filesystem::path& assetRoot,
                                       std::function<bool(const std::string&)> importClip)
 {
     m_controllers.SetAssetRoot(assetRoot);
+    m_retargetMaps.SetAssetRoot(assetRoot);
+    m_convertedClips.clear();
     m_importClip = std::move(importClip);
     m_failedImports.clear();
     m_controllers.SetClipResolver([this](const std::string& path) { return ResolveClip(path); });
@@ -393,20 +403,84 @@ AnimationClipInfo AnimationSystem::ResolveClip(const std::string& clipAssetPath)
     return info;
 }
 
+std::shared_ptr<const assets::AnimationClip> AnimationSystem::RetargetedClip(
+    AnimationHandle handle, SkeletonHandle skeletonHandle, const std::shared_ptr<const RetargetMapAsset>& map)
+{
+    const assets::AnimationClip* clip = m_registry.animations.Get(handle);
+    const assets::SkeletonAsset* target = m_registry.skeletons.Get(skeletonHandle);
+    if (!map || !clip || !target)
+        return nullptr;
+    // The skeleton the clips were made for comes with the map's source model.
+    const std::string sourcePath = RetargetSourceSkeletonPath(*map);
+    SkeletonHandle sourceHandle = m_registry.FindSkeletonByPath(sourcePath);
+    if (!sourceHandle.IsValid() && !sourcePath.empty() && m_importClip && !m_failedImports.contains(sourcePath))
+    {
+        m_importClip(sourcePath);
+        sourceHandle = m_registry.FindSkeletonByPath(sourcePath);
+        if (!sourceHandle.IsValid())
+        {
+            m_failedImports[sourcePath] = true;
+            Debug::LogWarning("AnimationSystem: retarget source '%s' has no skeleton", map->source.c_str());
+        }
+    }
+    const assets::SkeletonAsset* source = m_registry.skeletons.Get(sourceHandle);
+    if (!source || source == target || !ClipNeedsRetarget(*clip, *source, *target))
+        return nullptr;
+
+    const auto current = [&](const ConvertedClip& entry) {
+        return entry.channelData == clip->channels.data() && entry.channelCount == clip->channels.size() &&
+               entry.duration == clip->duration && entry.looping == clip->looping && entry.rootMotion == clip->rootMotion &&
+               entry.events == clip->events;
+    };
+    for (const ConvertedClip& entry : m_convertedClips)
+        if (entry.clip == handle && entry.skeleton == skeletonHandle && entry.map == map && current(entry))
+            return entry.result;
+    // Conversions nobody plays any more and that a changed map or clip replaced.
+    std::erase_if(m_convertedClips, [&](const ConvertedClip& entry) {
+        return entry.result.use_count() == 1 &&
+               (entry.map != map || (entry.clip == handle && entry.skeleton == skeletonHandle));
+    });
+    ConvertedClip entry;
+    entry.clip = handle;
+    entry.skeleton = skeletonHandle;
+    entry.map = map;
+    entry.channelData = clip->channels.data();
+    entry.channelCount = clip->channels.size();
+    entry.duration = clip->duration;
+    entry.looping = clip->looping;
+    entry.rootMotion = clip->rootMotion;
+    entry.events = clip->events;
+    entry.result = std::make_shared<const assets::AnimationClip>(RetargetClip(*clip, *source, *target, *map));
+    m_convertedClips.push_back(entry);
+    return entry.result;
+}
+
 namespace {
+
+using ClipList = std::vector<std::shared_ptr<const assets::AnimationClip>>;
+
+// The clip of a clip source: the one converted for the figure, else the controller's own.
+const assets::AnimationClip* ClipOfSource(const assets::AssetRegistry& registry, AnimationHandle handle, const ClipList& converted,
+                                          size_t source)
+{
+    if (source < converted.size() && converted[source])
+        return converted[source].get();
+    return registry.animations.Get(handle);
+}
 
 // Skeleton mode: the bone of each channel of every clip source of a machine (its
 // states, then its blend samples). A channel goes to the bone of its name, so a
 // clip from another file of the same rig fits whatever order that file lists
 // the bones in; a name the skeleton does not have keeps the clip's own index.
 void BuildBoneSlots(const CompiledAnimationController& machine, const assets::SkeletonAsset& skeleton,
-                    const assets::AssetRegistry& registry, std::vector<std::vector<int32_t>>& out)
+                    const assets::AssetRegistry& registry, const ClipList& converted, std::vector<std::vector<int32_t>>& out)
 {
     const size_t stateCount = machine.states.size();
     out.assign(stateCount + machine.blendSamples.size(), {});
     for (size_t s = 0; s < out.size(); ++s)
     {
-        const auto* clip = registry.animations.Get(s < stateCount ? machine.states[s].clip : machine.blendSamples[s - stateCount].clip);
+        const auto* clip = ClipOfSource(
+            registry, s < stateCount ? machine.states[s].clip : machine.blendSamples[s - stateCount].clip, converted, s);
         if (!clip)
             continue;
         out[s].reserve(clip->channels.size());
@@ -507,9 +581,11 @@ bool AnimationSystem::EnsureControllerBound(ecs::World& world, EntityID entity, 
     const auto controller = m_controllers.Get(player.controllerAssetPath);
     if (!controller)
         return false;
+    const std::shared_ptr<const RetargetMapAsset> retargetMap =
+        player.retargetMap.empty() ? nullptr : m_retargetMaps.Get(player.retargetMap);
 
     // (Re)bind: sizes every buffer once; the frame below allocates nothing.
-    if (!rt.bound || rt.controller != controller || rt.boundPath != player.controllerAssetPath)
+    if (!rt.bound || rt.controller != controller || rt.boundPath != player.controllerAssetPath || rt.retargetMap != retargetMap)
     {
         const bool sameAsset = rt.bound && rt.boundPath == player.controllerAssetPath;
         const std::vector<float> keptParameters = rt.instance.parameters;
@@ -526,17 +602,32 @@ bool AnimationSystem::EnsureControllerBound(ecs::World& world, EntityID entity, 
         rt.nodeNames.clear();
         rt.stateSlots.clear();
         rt.boneNodes.clear();
+        rt.retargetMap = retargetMap;
+        rt.retargetClips.clear();
+        // Clips made for the retarget map's skeleton, converted for the figure's.
+        const auto convertClips = [&](const CompiledAnimationController& machine, SkeletonHandle skeleton, ClipList& out) {
+            out.clear();
+            if (!retargetMap)
+                return;
+            const size_t stateCount = machine.states.size();
+            out.resize(stateCount + machine.blendSamples.size());
+            for (size_t s = 0; s < out.size(); ++s)
+                out[s] = RetargetedClip(s < stateCount ? machine.states[s].clip : machine.blendSamples[s - stateCount].clip,
+                                        skeleton, retargetMap);
+        };
         size_t slotCount = 0;
         if (rt.skinEntity.IsValid())
         {
-            const auto* skeleton = m_registry.skeletons.Get(world.Get<SkinComponent>(rt.skinEntity)->skeleton);
+            const SkeletonHandle skeletonHandle = world.Get<SkinComponent>(rt.skinEntity)->skeleton;
+            const auto* skeleton = m_registry.skeletons.Get(skeletonHandle);
             slotCount = skeleton ? skeleton->bones.size() : 0u;
             // Bones a clip does not animate keep the model's rest pose.
             rt.rest = skeleton ? engine::animation::SkeletonPoseEvaluator::RestPose(*skeleton) : std::vector<BonePose>{};
             if (skeleton)
             {
                 rt.boneNodes = FindBoneObjects(world, entity, *skeleton);
-                BuildBoneSlots(*controller, *skeleton, m_registry, rt.stateSlots);
+                convertClips(*controller, skeletonHandle, rt.retargetClips);
+                BuildBoneSlots(*controller, *skeleton, m_registry, rt.retargetClips, rt.stateSlots);
             }
         }
         else
@@ -597,7 +688,8 @@ bool AnimationSystem::EnsureControllerBound(ecs::World& world, EntityID entity, 
         rt.layers.clear();
         if (rt.skinEntity.IsValid())
         {
-            const auto* skeleton = m_registry.skeletons.Get(world.Get<SkinComponent>(rt.skinEntity)->skeleton);
+            const SkeletonHandle skeletonHandle = world.Get<SkinComponent>(rt.skinEntity)->skeleton;
+            const auto* skeleton = m_registry.skeletons.Get(skeletonHandle);
             rt.layers.resize(controller->layers.size());
             for (size_t l = 0; l < controller->layers.size(); ++l)
             {
@@ -607,8 +699,12 @@ bool AnimationSystem::EnsureControllerBound(ecs::World& world, EntityID entity, 
                 lr.mask = LayerBoneMask(skeleton, layer.maskBones);
                 lr.weight = layer.weight;
                 lr.clipSlots.clear();
+                lr.retargetClips.clear();
                 if (skeleton)
-                    BuildBoneSlots(*layer.machine, *skeleton, m_registry, lr.clipSlots);
+                {
+                    convertClips(*layer.machine, skeletonHandle, lr.retargetClips);
+                    BuildBoneSlots(*layer.machine, *skeleton, m_registry, lr.retargetClips, lr.clipSlots);
+                }
                 lr.reference.clear();
                 lr.noChange.clear();
                 lr.referenceValid = false;
@@ -651,7 +747,7 @@ void AnimationSystem::UpdateController(ecs::World& world, EntityID entity, Anima
     // Events of the state that played during this step (up to a transition); a
     // blend space fires those of its clip with the highest weight.
     const auto fireEvents = [&](const CompiledAnimationController& m, const AnimationControllerInstance& inst,
-                                int32_t stateBefore, float timeBefore, float timeAfter) {
+                                const ClipList& converted, int32_t stateBefore, float timeBefore, float timeAfter) {
         if (stateBefore < 0 || static_cast<size_t>(stateBefore) >= m.states.size())
             return;
         const auto& state = m.states[static_cast<size_t>(stateBefore)];
@@ -662,16 +758,16 @@ void AnimationSystem::UpdateController(ecs::World& world, EntityID entity, Anima
             if (sample >= 0)
             {
                 const auto& blend = m.blendSamples[static_cast<size_t>(sample)];
-                if (const auto* clip = m_registry.animations.Get(blend.clip))
+                if (const auto* clip = ClipOfSource(m_registry, blend.clip, converted, m.states.size() + static_cast<size_t>(sample)))
                     ForEachPassedEvent(*clip, blend.duration, state.looping,
                                        BlendSampleTime(m, stateBefore, sample, timeBefore, true),
                                        BlendSampleTime(m, stateBefore, sample, timeAfter, true), fire);
             }
         }
-        else if (const auto* clip = m_registry.animations.Get(state.clip))
+        else if (const auto* clip = ClipOfSource(m_registry, state.clip, converted, static_cast<size_t>(stateBefore)))
             ForEachPassedEvent(*clip, state.duration, state.looping, timeBefore, timeAfter, fire);
     };
-    fireEvents(c, in, stateBefore, timeBefore, timeAfter);
+    fireEvents(c, in, rt.retargetClips, stateBefore, timeBefore, timeAfter);
 
     // Layers step after the base on the same parameters; a trigger one of them
     // used is cleared for all.
@@ -688,7 +784,7 @@ void AnimationSystem::UpdateController(ecs::World& world, EntityID entity, Anima
         const bool layerFired = StepAnimationController(m, li, dt * player.speed);
         const float layerTimeAfter = !layerFired && li.current == layerStateBefore ? li.currentTime
                                                                                    : layerTimeBefore + li.steppedCurrent;
-        fireEvents(m, li, layerStateBefore, layerTimeBefore, layerTimeAfter);
+        fireEvents(m, li, lr.retargetClips, layerStateBefore, layerTimeBefore, layerTimeAfter);
         for (size_t p = 0; p < li.parameters.size() && p < in.parameters.size(); ++p)
             if (c.parameters[p].type == AnimationParameterType::Trigger && li.parameters[p] == 0.f)
                 in.parameters[p] = 0.f;
@@ -718,17 +814,17 @@ void AnimationSystem::UpdateController(ecs::World& world, EntityID entity, Anima
                 animatorUp = AnimatorUp(world, entity);
             }
         }
-    const auto rootMotionOf = [&](AnimationHandle handle, RootMotionSetup& setup) -> const assets::AnimationClip* {
+    const auto rootMotionOf = [&](const assets::AnimationClip* clip, RootMotionSetup& setup) -> const assets::AnimationClip* {
         if (!skeleton)
             return nullptr;
-        const auto* clip = m_registry.animations.Get(handle);
         return clip && PrepareRootMotion(*clip, *skeleton, skinToAnimator, skinToAnimatorRotation, animatorUp, setup) ? clip : nullptr;
     };
     // Motion of one clip over [from, to] (unwrapped clip time); false without root motion.
-    const auto clipMotion = [&](AnimationHandle handle, float duration, bool looping, float from, float to,
+    // (Base machine only: `source` is its clip source, see stateSlots.)
+    const auto clipMotion = [&](AnimationHandle handle, size_t source, float duration, bool looping, float from, float to,
                                 engine::animation::RootMotionDelta& out) {
         RootMotionSetup setup;
-        const assets::AnimationClip* clip = rootMotionOf(handle, setup);
+        const assets::AnimationClip* clip = rootMotionOf(ClipOfSource(m_registry, handle, rt.retargetClips, source), setup);
         if (!clip)
             return false;
         out = engine::animation::ComputeRootMotion(*clip, setup.bone, setup.space, duration, looping, from, to);
@@ -739,13 +835,13 @@ void AnimationSystem::UpdateController(ecs::World& world, EntityID entity, Anima
     const auto stateMotion = [&](int32_t state, float from, float to, engine::animation::RootMotionDelta& out) {
         const auto& st = c.states[static_cast<size_t>(state)];
         if (!IsBlendSpaceKind(st.kind))
-            return clipMotion(st.clip, st.duration, st.looping, from, to, out);
+            return clipMotion(st.clip, static_cast<size_t>(state), st.duration, st.looping, from, to, out);
         const BlendSpaceWeights weights = BlendSpaceWeightsOf(c, state, in);
         if (weights.a < 0)
             return false;
         const auto sampleMotion = [&](int32_t sample, engine::animation::RootMotionDelta& motion) {
             const auto& blend = c.blendSamples[static_cast<size_t>(sample)];
-            return clipMotion(blend.clip, blend.duration, st.looping, BlendSampleTime(c, state, sample, from, true),
+            return clipMotion(blend.clip, c.states.size() + static_cast<size_t>(sample), blend.duration, st.looping, BlendSampleTime(c, state, sample, from, true),
                               BlendSampleTime(c, state, sample, to, true), motion);
         };
         engine::animation::RootMotionDelta a, b;
@@ -802,14 +898,15 @@ void AnimationSystem::UpdateController(ecs::World& world, EntityID entity, Anima
     // `slots` holds per source the pose slot of each channel (see stateSlots).
     using PoseList = std::vector<std::vector<BonePose>>;
     using SlotList = std::vector<std::vector<int32_t>>;
+    // `converted` holds per source the clip converted for this figure (see retargetClips).
     const auto sampleClip = [&](AnimationHandle handle, size_t source, float clipTime, std::vector<BonePose>& pose,
-                                const SlotList& slots, const PoseList* references) {
+                                const SlotList& slots, const ClipList& converted, const PoseList* references) {
         pose = rt.rest; // same size: copies, no allocation
-        if (const auto* clip = m_registry.animations.Get(handle))
+        if (const auto* clip = ClipOfSource(m_registry, handle, converted, source))
         {
             SampleClipInto(*clip, clipTime, source < slots.size() ? &slots[source] : nullptr, pose);
             RootMotionSetup setup;
-            if (player.applyRootMotion && rootMotionOf(handle, setup) && static_cast<size_t>(setup.bone) < pose.size())
+            if (player.applyRootMotion && rootMotionOf(clip, setup) && static_cast<size_t>(setup.bone) < pose.size())
                 engine::animation::RemoveRootMotion(*clip, setup.bone, setup.space, pose[static_cast<size_t>(setup.bone)]);
         }
         if (references && source < references->size() && (*references)[source].size() == pose.size())
@@ -819,7 +916,7 @@ void AnimationSystem::UpdateController(ecs::World& world, EntityID entity, Anima
     // A state of machine m into a pose; an empty clip state (layers) shows `below`.
     const auto sampleState = [&](const CompiledAnimationController& m, const AnimationControllerInstance& inst, size_t sourceBase,
                                  int32_t state, float time, std::vector<BonePose>& pose, const std::vector<BonePose>& below,
-                                 const SlotList& slots, const PoseList* references) {
+                                 const SlotList& slots, const ClipList& converted, const PoseList* references) {
         if (state < 0)
         {
             pose = below;
@@ -831,7 +928,8 @@ void AnimationSystem::UpdateController(ecs::World& world, EntityID entity, Anima
             if (st.empty)
                 pose = below; // the base's `below` is the rest pose
             else
-                sampleClip(st.clip, sourceBase + static_cast<size_t>(state), StateSampleTime(m, state, time), pose, slots, references);
+                sampleClip(st.clip, sourceBase + static_cast<size_t>(state), StateSampleTime(m, state, time), pose, slots, converted,
+                           references);
             return;
         }
         const BlendSpaceWeights weights = BlendSpaceWeightsOf(m, state, inst);
@@ -842,7 +940,7 @@ void AnimationSystem::UpdateController(ecs::World& world, EntityID entity, Anima
         }
         const auto sample = [&](int32_t index, std::vector<BonePose>& into) {
             sampleClip(m.blendSamples[static_cast<size_t>(index)].clip, sourceBase + m.states.size() + static_cast<size_t>(index),
-                       BlendSampleTime(m, state, index, time), into, slots, references);
+                       BlendSampleTime(m, state, index, time), into, slots, converted, references);
         };
         sample(weights.a, pose);
         if (weights.b == weights.a || weights.weightB <= 0.f)
@@ -862,14 +960,15 @@ void AnimationSystem::UpdateController(ecs::World& world, EntityID entity, Anima
     const auto poseMachine = [&](const CompiledAnimationController& m, const AnimationControllerInstance& inst, size_t sourceBase,
                                  std::vector<BonePose>& current, std::vector<BonePose>& previous,
                                  const std::vector<BonePose>& frozen, const std::vector<BonePose>& below,
-                                 std::vector<BonePose>& output, const SlotList& slots, const PoseList* references) {
-        sampleState(m, inst, sourceBase, inst.current, inst.currentTime, current, below, slots, references);
+                                 std::vector<BonePose>& output, const SlotList& slots, const ClipList& converted,
+                                 const PoseList* references) {
+        sampleState(m, inst, sourceBase, inst.current, inst.currentTime, current, below, slots, converted, references);
         if (inst.Blending())
         {
             const std::vector<BonePose>* from = &frozen;
             if (!inst.previousFrozen)
             {
-                sampleState(m, inst, sourceBase, inst.previous, inst.previousTime, previous, below, slots, references);
+                sampleState(m, inst, sourceBase, inst.previous, inst.previousTime, previous, below, slots, converted, references);
                 from = &previous;
             }
             const float weight = inst.CurrentWeight();
@@ -881,7 +980,7 @@ void AnimationSystem::UpdateController(ecs::World& world, EntityID entity, Anima
             output = current;
         }
     };
-    poseMachine(c, in, 0u, rt.current, rt.previous, rt.frozen, rt.rest, rt.output, rt.stateSlots, nullptr);
+    poseMachine(c, in, 0u, rt.current, rt.previous, rt.frozen, rt.rest, rt.output, rt.stateSlots, rt.retargetClips, nullptr);
 
     // Layers, lowest first: each replaces its masked bones by its own pose, by its
     // weight; an additive layer adds what its clips change instead.
@@ -907,17 +1006,19 @@ void AnimationSystem::UpdateController(ecs::World& world, EntityID entity, Anima
             {
                 for (size_t s = 0; s < lr.reference.size(); ++s)
                     sampleClip(s < m.states.size() ? m.states[s].clip : m.blendSamples[s - m.states.size()].clip, s, 0.f,
-                               lr.reference[s], lr.clipSlots, nullptr);
+                               lr.reference[s], lr.clipSlots, lr.retargetClips, nullptr);
                 lr.referenceValid = true;
                 lr.referenceRootMotion = player.applyRootMotion;
             }
-            poseMachine(m, lr.instance, 0u, lr.current, lr.previous, lr.frozen, lr.noChange, lr.output, lr.clipSlots, &lr.reference);
+            poseMachine(m, lr.instance, 0u, lr.current, lr.previous, lr.frozen, lr.noChange, lr.output, lr.clipSlots, lr.retargetClips,
+                        &lr.reference);
             for (size_t i = 0; i < rt.output.size(); ++i)
                 if (const float w = lr.weight * lr.mask[i]; w > 0.f)
                     rt.output[i] = AddPoseChange(rt.output[i], lr.output[i], w);
             continue;
         }
-        poseMachine(*layer.machine, lr.instance, 0u, lr.current, lr.previous, lr.frozen, rt.output, lr.output, lr.clipSlots, nullptr);
+        poseMachine(*layer.machine, lr.instance, 0u, lr.current, lr.previous, lr.frozen, rt.output, lr.output, lr.clipSlots, lr.retargetClips,
+                    nullptr);
         for (size_t i = 0; i < rt.output.size(); ++i)
             if (const float w = lr.weight * lr.mask[i]; w > 0.f)
                 rt.output[i] = w >= 1.f ? lr.output[i] : MixPose(rt.output[i], lr.output[i], w);
@@ -982,6 +1083,22 @@ void AnimationSystem::Update(ecs::World& world, float dt)
                 m_registry.animations.Get(player.clip);
             if (!clip)
                 return;
+            // Retargeting: a clip made for the map's skeleton plays converted for this figure's.
+            if (!player.retargetMap.empty() || player.retargetedClip)
+            {
+                const auto map = player.retargetMap.empty() ? nullptr : m_retargetMaps.Get(player.retargetMap);
+                if (map != player.retargetedWith || player.clip != player.retargetedFrom)
+                {
+                    const EntityID skinned = map ? FindDrivenSkin(world, entity, m_registry) : NULL_ENTITY;
+                    const auto* skin = skinned.IsValid() ? world.Get<SkinComponent>(skinned) : nullptr;
+                    player.retargetedClip = skin ? RetargetedClip(player.clip, skin->skeleton, map) : nullptr;
+                    player.retargetedWith = map;
+                    player.retargetedFrom = player.clip;
+                    player.bindingsDirty = true;
+                }
+                if (player.retargetedClip)
+                    clip = player.retargetedClip.get();
+            }
 
             // --- Zeit vorrücken ---
             const float timeBefore = player.currentTime;

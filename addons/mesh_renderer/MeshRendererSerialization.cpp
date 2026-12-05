@@ -110,6 +110,8 @@ void RegisterSkinnedMeshSerializationHandlers(serialization::SceneSerializer& se
             w.WriteString("clipAssetPath", c.clipAssetPath);
         if (!c.controllerAssetPath.empty()) // only with a controller: older scenes stay unchanged
             w.WriteString("controllerAssetPath", c.controllerAssetPath);
+        if (!c.retargetMap.empty()) // only with a retarget map: older scenes stay unchanged
+            w.WriteString("retargetMap", c.retargetMap);
         w.WriteBool("playing", c.playing);
         w.WriteBool("looping", c.looping);
         w.WriteFloat("speed", c.speed);
@@ -142,6 +144,7 @@ void RegisterSkinnedMeshDeserializationHandlers(serialization::SceneDeserializer
         AnimationPlayerComponent player{};
         if (const auto* p = v.Get("clipAssetPath")) player.clipAssetPath = p->AsString();
         if (const auto* p = v.Get("controllerAssetPath"); p && p->IsString()) player.controllerAssetPath = p->AsString();
+        if (const auto* p = v.Get("retargetMap"); p && p->IsString()) player.retargetMap = p->AsString();
         if (const auto* p = v.Get("playing")) player.playing = p->AsBool();
         if (const auto* p = v.Get("looping")) player.looping = p->AsBool();
         if (const auto* p = v.Get("speed"))   player.speed   = p->AsFloat();
@@ -154,6 +157,7 @@ void RegisterSkinnedMeshDeserializationHandlers(serialization::SceneDeserializer
             existing->looping = player.looping;
             existing->speed = player.speed;
             existing->applyRootMotion = player.applyRootMotion;
+            existing->retargetMap = player.retargetMap;
         }
         else
             w.SetComponent(id, std::move(player));
