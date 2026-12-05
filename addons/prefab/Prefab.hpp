@@ -10,6 +10,7 @@
 #include "addons/physics/PhysicsComponents.hpp"
 #include "addons/animation/AimConstraint.hpp"
 #include "addons/animation/TwoBoneIk.hpp"
+#include "addons/animation/FootPlacement.hpp"
 #include "addons/postprocess/PostProcessVolumeComponent.hpp"
 #include "addons/script/ScriptRegistry.hpp"
 #include "assets/AssetImporter.hpp"
@@ -111,6 +112,7 @@ struct PrefabEntityRecord
     std::optional<PostProcessVolumeComponent> postProcessVolume;
     std::optional<AimConstraintComponent> aimConstraint;   // target: GUID inside the prefab, remapped per instance
     std::optional<TwoBoneIkComponent> twoBoneIk;           // target, pole: GUIDs inside the prefab, remapped per instance
+    std::optional<FootPlacementComponent> footPlacement;
     std::optional<CameraComponent> camera;
     std::optional<LightComponent> light;
 };

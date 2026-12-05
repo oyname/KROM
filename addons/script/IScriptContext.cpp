@@ -427,6 +427,19 @@ float IScriptContext::GetIkWeight(EntityID constrained)
     return animation && animation->GetIkWeight(Resolve(constrained), weight) ? weight : 0.f;
 }
 
+bool IScriptContext::SetFootPlacementWeight(float weight, EntityID figure)
+{
+    IAnimationService* animation = GetAnimation();
+    return animation && animation->SetFootPlacementWeight(Resolve(figure), weight);
+}
+
+float IScriptContext::GetFootPlacementWeight(EntityID figure)
+{
+    IAnimationService* animation = GetAnimation();
+    float weight = 0.f;
+    return animation && animation->GetFootPlacementWeight(Resolve(figure), weight) ? weight : 0.f;
+}
+
 bool IScriptContext::SetAnimationLayerWeight(std::string_view layer, float weight, EntityID entity)
 {
     IAnimationService* animation = GetAnimation();

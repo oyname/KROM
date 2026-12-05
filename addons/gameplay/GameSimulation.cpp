@@ -101,6 +101,57 @@ public:
 private:
     physics::PhysicsWorld& m_physics;
 };
+
+// The ground for foot placement — engine_animation does not know the physics addon.
+class PhysicsFootGround final : public addons::animation::IFootGroundQuery
+{
+public:
+    PhysicsFootGround(const ecs::World& world, const physics::PhysicsWorld& physics) noexcept
+        : m_world(world), m_physics(physics) {}
+
+    bool Raycast(EntityID figure, const math::Vec3& origin, const math::Vec3& direction, float maxDistance,
+                 addons::animation::FootGroundHit& out) const override
+    {
+        // The figure's own body (character or rigid body, on it or above it) is no ground.
+        bool character = false;
+        const EntityID body = BodyOf(figure, character);
+        collision::RaycastHit hit;
+        if (!m_physics.Raycast(origin, direction, maxDistance, hit, body.IsValid() ? body : figure))
+            return false;
+        out.position = hit.position;
+        out.normal = hit.normal;
+        return true;
+    }
+
+    bool IsAirborne(EntityID figure) const override
+    {
+        bool character = false;
+        const EntityID body = BodyOf(figure, character);
+        return character && m_physics.HasCharacter(body) && !m_physics.IsCharacterGrounded(body);
+    }
+
+private:
+    EntityID BodyOf(EntityID figure, bool& character) const
+    {
+        character = false;
+        for (EntityID current = figure; current.IsValid() && m_world.IsAlive(current);)
+        {
+            if (const auto* cc = m_world.Get<CharacterControllerComponent>(current); cc && cc->enabled)
+            {
+                character = true;
+                return current;
+            }
+            if (const auto* rb = m_world.Get<RigidBodyComponent>(current); rb && rb->enabled)
+                return current;
+            const auto* parent = m_world.Get<ParentComponent>(current);
+            current = parent ? parent->parent : NULL_ENTITY;
+        }
+        return NULL_ENTITY;
+    }
+
+    const ecs::World&            m_world;
+    const physics::PhysicsWorld& m_physics;
+};
 #endif
 
 } // namespace
@@ -201,9 +252,18 @@ float GameSimulation::RunFrame(ecs::World& world, float unscaledDeltaSeconds,
             m_pendingEvents.push_back({fired.event->name, fired.entity, fired.entity, fired.event->value,
                                        math::Vec3{0.f, 0.f, 0.f}, fired.event->text});
         ApplyRootMotion(world, deltaSeconds);
-        // Aim constraints turn bones on top of the animated pose, once the
-        // figures stand where root motion put them.
-        steps.animation->ApplyPoseCorrections(world, deltaSeconds);
+        // Aim constraints, foot placement and IK change bones on top of the
+        // animated pose, once the figures stand where root motion put them. Foot
+        // placement asks the physics for the ground under the feet.
+#if KROM_GAMEPLAY_HAS_PHYSICS
+        if (m_backends->physics.IsInitialized())
+        {
+            const PhysicsFootGround ground(world, m_backends->physics);
+            steps.animation->ApplyPoseCorrections(world, deltaSeconds, &ground);
+        }
+        else
+#endif
+            steps.animation->ApplyPoseCorrections(world, deltaSeconds);
     }
 
     // Nach Physik und Animation: Kameras folgen der Pose dieses Frames.

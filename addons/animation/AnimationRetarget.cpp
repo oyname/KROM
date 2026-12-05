@@ -460,6 +460,14 @@ void AutoMapRetargetBones(const assets::SkeletonAsset& source, const assets::Ske
     }
 }
 
+int32_t FindBoneByRole(const assets::SkeletonAsset& skeleton, std::string_view role, char side)
+{
+    for (size_t b = 0; b < skeleton.bones.size(); ++b)
+        if (const BoneKey key = KeyOf(skeleton.bones[b].name); key.side == side && key.base == role)
+            return static_cast<int32_t>(b);
+    return -1;
+}
+
 std::vector<std::string> RetargetMapProblems(const RetargetMapAsset& map, const assets::SkeletonAsset* source,
                                              const assets::SkeletonAsset& target)
 {

@@ -39,6 +39,7 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -81,6 +82,11 @@ bool SaveRetargetMap(const std::filesystem::path& file, const RetargetMapAsset& 
 // common names of the same bone count alike (pelvis = hips, thigh = upper leg).
 // Replaces `map.bones`; sets `map.hips` when it is empty or names no paired bone.
 void AutoMapRetargetBones(const assets::SkeletonAsset& source, const assets::SkeletonAsset& target, RetargetMapAsset& map);
+
+// The first bone whose name means `role` on `side` ('L', 'R' or 0 for the
+// middle), with the name recognition of the auto map; role in its common
+// spelling ("hips", "foot", "upleg", "leg", "hand"). -1 without one.
+[[nodiscard]] int32_t FindBoneByRole(const assets::SkeletonAsset& skeleton, std::string_view role, char side);
 
 // What is wrong with a map for these skeletons, in words (empty: nothing).
 [[nodiscard]] std::vector<std::string> RetargetMapProblems(const RetargetMapAsset& map, const assets::SkeletonAsset* source,

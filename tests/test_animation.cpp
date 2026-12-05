@@ -27,6 +27,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <memory>
 
@@ -3617,6 +3618,538 @@ static void TestIkSceneRoundTrip(test::TestContext& ctx)
     CHECK(ctx, clamped.targetGuid.empty() && clamped.poleGuid.empty() && clamped.midBone.empty() && clamped.rootBone.empty());
 }
 
+// =============================================================================
+// Foot placement
+// =============================================================================
+namespace {
+
+// Hips (0) with two legs (UpLeg, Leg, Foot: 1-3 left, 4-6 right) and an arm
+// (Spine 7, Arm 8, Hand 9). Knees and elbow are bent a little.
+[[nodiscard]] SkeletonAsset MakeWalkerSkeleton()
+{
+    const math::Mat4 id = math::Mat4::Identity();
+    SkeletonAsset skeleton;
+    skeleton.bones.push_back({"Hips", -1, id, {0.f, 1.f, 0.f}});
+    skeleton.bones.push_back({"LeftUpLeg", 0, id, {0.1f, 0.f, 0.f}});
+    skeleton.bones.push_back({"LeftLeg", 1, id, {0.f, -0.5f, 0.1f}});
+    skeleton.bones.push_back({"LeftFoot", 2, id, {0.f, -0.45f, -0.1f}});
+    skeleton.bones.push_back({"RightUpLeg", 0, id, {-0.1f, 0.f, 0.f}});
+    skeleton.bones.push_back({"RightLeg", 4, id, {0.f, -0.5f, 0.1f}});
+    skeleton.bones.push_back({"RightFoot", 5, id, {0.f, -0.45f, -0.1f}});
+    skeleton.bones.push_back({"Spine", 0, id, {0.f, 0.3f, 0.f}});
+    skeleton.bones.push_back({"Arm", 7, id, {0.3f, 0.f, 0.05f}});
+    skeleton.bones.push_back({"Hand", 8, id, {0.3f, 0.f, -0.05f}});
+    return skeleton;
+}
+
+// An artificial ground: a height and a normal per place, and whether the figure is in the air.
+struct TestGround final : engine::addons::animation::IFootGroundQuery
+{
+    std::function<bool(float x, float z, float& height, math::Vec3& normal)> surface;
+    bool airborne = false;
+    mutable int rays = 0;
+
+    bool Raycast(EntityID, const math::Vec3& origin, const math::Vec3& direction, float maxDistance,
+                 engine::addons::animation::FootGroundHit& out) const override
+    {
+        ++rays;
+        float height = 0.f;
+        math::Vec3 normal{0.f, 1.f, 0.f};
+        if (direction.y > -0.99f || !surface || !surface(origin.x, origin.z, height, normal))
+            return false;
+        if (height > origin.y || origin.y - height > maxDistance)
+            return false;
+        out.position = {origin.x, height, origin.z};
+        out.normal = normal;
+        return true;
+    }
+    bool IsAirborne(EntityID) const override { return airborne; }
+};
+
+// The walker stands at x = 10 on y = 0: hips at height 1, the feet 0.05 above the
+// ground at x = 10.1 (left) and 9.9 (right).
+struct FootFixture
+{
+    std::filesystem::path                                root;
+    assets::AssetRegistry                                assets;
+    ecs::ComponentMetaRegistry                           components;
+    std::unique_ptr<ecs::World>                          world;
+    std::unique_ptr<engine::addons::animation::AnimationSystem> system;
+    TransformSystem                                      transforms;
+    TestGround                                           ground;
+    EntityID walker, rig, hips, leftUpLeg, leftLeg, leftFoot, rightUpLeg, rightLeg, rightFoot, spine, arm, hand;
+
+    explicit FootFixture(const char* directory)
+    {
+        root = std::filesystem::temp_directory_path() / directory;
+        std::filesystem::remove_all(root);
+        std::filesystem::create_directories(root);
+
+        SkeletonAsset skeletonAsset = MakeWalkerSkeleton();
+        auto clip = std::make_unique<AnimationClip>();
+        clip->duration = 1.f;
+        clip->looping = true;
+        for (uint32_t bone = 0; bone < skeletonAsset.bones.size(); ++bone)
+        {
+            AnimationChannel channel;
+            channel.targetIndex = bone;
+            channel.property = AnimationTargetProperty::Translation;
+            SetKey(channel, 0.f, skeletonAsset.bones[bone].restPosition, {});
+            SetKey(channel, 1.f, skeletonAsset.bones[bone].restPosition, {});
+            clip->channels.push_back(channel);
+        }
+        (void)assets.GetOrAddAnimation("Clips/stand.anim#Stand", std::move(clip));
+        const SkeletonHandle skeleton =
+            assets.GetOrAddSkeleton("Models/walker.glb#skeleton/0", std::make_unique<SkeletonAsset>(std::move(skeletonAsset)));
+        ac::AnimationControllerAsset asset;
+        asset.parameters = {{"p1", "feet", ac::AnimationParameterType::Float, 1.f}};
+        asset.states = {{"s1", "Stand", ac::AnimationStateKind::Clip, "Clips/stand.anim#Stand", 1.f, 0.f, 0.f}};
+        asset.entryState = "s1";
+        std::ofstream(root / "Stand.animctrl") << ac::SerializeAnimationController(asset);
+
+        RegisterCoreComponents(components);
+        RegisterAnimationComponents(components);
+        world = std::make_unique<ecs::World>(components);
+        walker = Add("Walker", NULL_ENTITY, {10.f, 0.f, 0.f});
+        rig = Add("Rig", walker);
+        hips = Add("Hips", rig);
+        leftUpLeg = Add("LeftUpLeg", hips);
+        leftLeg = Add("LeftLeg", leftUpLeg);
+        leftFoot = Add("LeftFoot", leftLeg);
+        rightUpLeg = Add("RightUpLeg", hips);
+        rightLeg = Add("RightLeg", rightUpLeg);
+        rightFoot = Add("RightFoot", rightLeg);
+        spine = Add("Spine", hips);
+        arm = Add("Arm", spine);
+        hand = Add("Hand", arm);
+        SkinComponent skin;
+        skin.skeleton = skeleton;
+        world->Add<SkinComponent>(walker, skin);
+        AnimationPlayerComponent player;
+        player.controllerAssetPath = "Stand.animctrl";
+        player.Play();
+        world->Add<AnimationPlayerComponent>(walker, player);
+        system = std::make_unique<ac::AnimationSystem>(assets);
+        system->SetAssetSources(root, nullptr);
+
+        FootPlacementComponent placement;
+        placement.pelvisBone = "Hips";
+        placement.feet.resize(2);
+        placement.feet[0].bone = "LeftFoot";
+        placement.feet[1].bone = "RightFoot";
+        placement.footSpeed = 0.f;     // follow at once unless a test asks for smoothing
+        placement.pelvisSpeed = 0.f;
+        world->Add<FootPlacementComponent>(walker, placement);
+        Flat(0.f);
+    }
+    ~FootFixture() { std::filesystem::remove_all(root); }
+
+    EntityID Add(const char* name, EntityID parent, const math::Vec3& position = {})
+    {
+        const EntityID e = world->CreateEntity();
+        world->Add<NameComponent>(e, NameComponent{name});
+        world->Add<TransformComponent>(e).localPosition = position;
+        world->Add<WorldTransformComponent>(e);
+        if (parent.IsValid())
+        {
+            world->Add<ParentComponent>(e, ParentComponent{parent});
+            if (!world->Has<ChildrenComponent>(parent))
+                world->Add<ChildrenComponent>(parent);
+            world->Get<ChildrenComponent>(parent)->Add(e);
+        }
+        return e;
+    }
+
+    void Flat(float height)
+    {
+        ground.surface = [height](float, float, float& out, math::Vec3&) { out = height; return true; };
+    }
+    // The ground on the left foot's side (x > 10) lies at `height`, the rest at 0.
+    void StepUnderLeftFoot(float height)
+    {
+        ground.surface = [height](float x, float, float& out, math::Vec3&) { out = x > 10.f ? height : 0.f; return true; };
+    }
+
+    // One frame in the order of GameSimulation::RunFrame.
+    void Step(float dt, bool withGround = true)
+    {
+        system->Update(*world, dt);
+        system->ApplyPoseCorrections(*world, dt, withGround ? &ground : nullptr);
+        transforms.Update(*world);
+    }
+
+    [[nodiscard]] FootPlacementComponent& Placement() const { return *world->Get<FootPlacementComponent>(walker); }
+    [[nodiscard]] math::Vec3 Position(EntityID e) const { return world->Get<WorldTransformComponent>(e)->position; }
+    [[nodiscard]] math::Vec3 Up(EntityID e) const
+    {
+        return world->Get<WorldTransformComponent>(e)->matrix.TransformDirection({0.f, 1.f, 0.f}).Normalized();
+    }
+    [[nodiscard]] float Distance(EntityID a, EntityID b) const { return (Position(a) - Position(b)).Length(); }
+    // The legs keep the length of their bones.
+    [[nodiscard]] bool LegsKeepLength() const
+    {
+        const float upper = std::sqrt(0.26f), lower = std::sqrt(0.2125f);
+        return Near(Distance(leftUpLeg, leftLeg), upper, 1e-3f) && Near(Distance(leftLeg, leftFoot), lower, 1e-3f) &&
+               Near(Distance(rightUpLeg, rightLeg), upper, 1e-3f) && Near(Distance(rightLeg, rightFoot), lower, 1e-3f);
+    }
+};
+
+const math::Vec3 kLeftFootAnimated{10.1f, 0.05f, 0.f};
+const math::Vec3 kRightFootAnimated{9.9f, 0.05f, 0.f};
+
+} // namespace
+
+static void TestFootPlacementFlatGroundAndNoGround(test::TestContext& ctx)
+{
+    FootFixture f("krom_foot_flat");
+    f.Step(0.1f);
+    // Flat ground at the figure's level changes nothing.
+    const auto& placement = f.Placement();
+    CHECK(ctx, f.ground.rays == 2 && !placement.solved);
+    CHECK(ctx, placement.feet[0].traced && placement.feet[0].hit && Near(placement.feet[0].groundOffset, 0.f));
+    CHECK(ctx, placement.feet[0].reached && NearVec3(placement.feet[0].footWorld, kLeftFootAnimated, 1e-4f));
+    CHECK(ctx, !f.world->Get<AnimationPlayerComponent>(f.walker)->controllerState.correctionShown);
+    CHECK(ctx, NearVec3(f.Position(f.hips), {10.f, 1.f, 0.f}, 1e-4f));
+    CHECK(ctx, NearVec3(f.Position(f.leftFoot), kLeftFootAnimated, 1e-4f) && NearVec3(f.Position(f.rightFoot), kRightFootAnimated, 1e-4f));
+
+    // No ground within the ray: the feet stay at the animated pose.
+    f.ground.surface = [](float, float, float&, math::Vec3&) { return false; };
+    f.Step(0.1f);
+    CHECK(ctx, !f.Placement().solved && !f.Placement().feet[0].hit && !f.Placement().feet[1].hit);
+    CHECK(ctx, NearVec3(f.Position(f.leftFoot), kLeftFootAnimated, 1e-4f) && NearVec3(f.Position(f.hips), {10.f, 1.f, 0.f}, 1e-4f));
+    // Ground below the reach of the ray counts as no ground.
+    f.Flat(-0.6f);
+    f.Step(0.1f);
+    CHECK(ctx, !f.Placement().solved && !f.Placement().feet[0].hit);
+
+    // Without a ground query (editor outside Play) nothing is traced.
+    f.StepUnderLeftFoot(0.2f);
+    const int raysBefore = f.ground.rays;
+    f.Step(0.1f, false);
+    CHECK(ctx, f.ground.rays == raysBefore && !f.Placement().feet[0].traced && !f.Placement().solved);
+    CHECK(ctx, NearVec3(f.Position(f.leftFoot), kLeftFootAnimated, 1e-4f));
+}
+
+static void TestFootPlacementStepAndPelvis(test::TestContext& ctx)
+{
+    // A step up under the left foot: that leg bends, the pelvis stays.
+    {
+        FootFixture f("krom_foot_step_up");
+        f.StepUnderLeftFoot(0.2f);
+        f.Step(0.1f);
+        const auto& placement = f.Placement();
+        CHECK(ctx, placement.solved && Near(placement.feet[0].groundOffset, 0.2f) && Near(placement.feet[1].groundOffset, 0.f));
+        CHECK(ctx, Near(placement.pelvisOffset, 0.f) && NearVec3(f.Position(f.hips), {10.f, 1.f, 0.f}, 1e-4f));
+        CHECK(ctx, NearVec3(f.Position(f.leftFoot), {10.1f, 0.25f, 0.f}, 1e-3f) && placement.feet[0].reached);
+        CHECK(ctx, NearVec3(placement.feet[0].footWorld, f.Position(f.leftFoot), 1e-3f));
+        CHECK(ctx, NearVec3(f.Position(f.rightFoot), kRightFootAnimated, 1e-4f));
+        CHECK(ctx, f.LegsKeepLength());
+        // The knee bends the way the animation bends it (forward), the foot keeps its direction.
+        CHECK(ctx, f.Position(f.leftLeg).z > 0.1f && NearVec3(f.Up(f.leftFoot), {0.f, 1.f, 0.f}, 1e-3f));
+        // The skinned mesh shows the same pose as the bone objects (inverse bind = identity).
+        const math::Mat4& palette = f.world->Get<SkinComponent>(f.walker)->bonePalette[3];
+        CHECK(ctx, NearVec3(palette.TransformPoint({0.f, 0.f, 0.f}) + math::Vec3{10.f, 0.f, 0.f}, f.Position(f.leftFoot), 1e-3f));
+        // The controller's own pose stays the animated one.
+        const auto& rt = f.world->Get<AnimationPlayerComponent>(f.walker)->controllerState;
+        CHECK(ctx, rt.correctionShown && NearVec3(rt.output[0].position, {0.f, 1.f, 0.f}));
+
+        // Back on flat ground the figure shows the animated pose again.
+        f.Flat(0.f);
+        f.Step(0.1f);
+        CHECK(ctx, !f.Placement().solved && !rt.correctionShown);
+        CHECK(ctx, NearVec3(f.Position(f.leftFoot), kLeftFootAnimated, 1e-4f) && NearVec3(f.Position(f.leftLeg), {10.1f, 0.5f, 0.1f}, 1e-4f));
+    }
+    // A step down under the left foot: the pelvis is lowered so that foot reaches,
+    // the right leg bends and its foot stays on its ground.
+    {
+        FootFixture f("krom_foot_step_down");
+        f.StepUnderLeftFoot(-0.2f);
+        f.Step(0.1f);
+        const auto& placement = f.Placement();
+        CHECK(ctx, placement.solved && Near(placement.pelvisOffset, -0.2f));
+        CHECK(ctx, NearVec3(f.Position(f.hips), {10.f, 0.8f, 0.f}, 1e-4f));
+        CHECK(ctx, NearVec3(f.Position(f.leftFoot), {10.1f, -0.15f, 0.f}, 1e-3f) && placement.feet[0].reached);
+        CHECK(ctx, NearVec3(f.Position(f.rightFoot), kRightFootAnimated, 1e-3f) && placement.feet[1].reached);
+        CHECK(ctx, f.LegsKeepLength() && f.Position(f.rightLeg).z > 0.1f);
+        // The upper body moves with the pelvis.
+        CHECK(ctx, NearVec3(f.Position(f.spine), {10.f, 1.1f, 0.f}, 1e-4f));
+    }
+    // Limits: the pelvis moves no further than allowed; the foot then hangs short of the ground.
+    {
+        FootFixture f("krom_foot_limit");
+        f.Placement().traceDown = 1.f;
+        f.Placement().maxPelvisOffset = 0.3f;
+        f.StepUnderLeftFoot(-0.5f);
+        f.Step(0.1f);
+        const auto& placement = f.Placement();
+        CHECK(ctx, Near(placement.feet[0].groundOffset, -0.5f) && Near(placement.pelvisOffset, -0.3f));
+        CHECK(ctx, NearVec3(f.Position(f.hips), {10.f, 0.7f, 0.f}, 1e-4f));
+        CHECK(ctx, !placement.feet[0].reached && f.Position(f.leftFoot).y > -0.45f + 0.05f && f.LegsKeepLength());
+        CHECK(ctx, NearVec3(f.Position(f.rightFoot), kRightFootAnimated, 1e-3f));
+    }
+}
+
+static void TestFootPlacementSlopeAndTilt(test::TestContext& ctx)
+{
+    // A slope rising towards +x by 20 degrees.
+    const float slope = 20.f * math::DEG_TO_RAD;
+    const math::Vec3 normal{-std::sin(slope), std::cos(slope), 0.f};
+    const auto surface = [=](float x, float, float& out, math::Vec3& n) {
+        out = (x - 10.f) * std::tan(slope);
+        n = normal;
+        return true;
+    };
+    const float rise = 0.1f * std::tan(slope);
+
+    FootFixture f("krom_foot_slope");
+    f.ground.surface = surface;
+    f.Step(0.1f);
+    const auto& placement = f.Placement();
+    CHECK(ctx, placement.solved && Near(placement.feet[0].groundOffset, rise, 1e-4f) && Near(placement.feet[1].groundOffset, -rise, 1e-4f));
+    // The pelvis follows the lower foot, both feet stand 0.05 above their ground.
+    CHECK(ctx, Near(placement.pelvisOffset, -rise, 1e-4f) && NearVec3(f.Position(f.hips), {10.f, 1.f - rise, 0.f}, 1e-4f));
+    CHECK(ctx, NearVec3(f.Position(f.leftFoot), {10.1f, 0.05f + rise, 0.f}, 1e-3f));
+    CHECK(ctx, NearVec3(f.Position(f.rightFoot), {9.9f, 0.05f - rise, 0.f}, 1e-3f));
+    // Both feet tilt to the ground.
+    CHECK(ctx, NearVec3(f.Up(f.leftFoot), normal, 1e-3f) && NearVec3(f.Up(f.rightFoot), normal, 1e-3f));
+    CHECK(ctx, f.LegsKeepLength());
+
+    // The tilt is limited.
+    f.Placement().maxFootTilt = 10.f;
+    f.Step(0.1f);
+    const float limit = 10.f * math::DEG_TO_RAD;
+    CHECK(ctx, NearVec3(f.Up(f.leftFoot), {-std::sin(limit), std::cos(limit), 0.f}, 1e-3f));
+    f.Placement().maxFootTilt = 0.f;
+    f.Step(0.1f);
+    CHECK(ctx, NearVec3(f.Up(f.leftFoot), {0.f, 1.f, 0.f}, 1e-3f) && NearVec3(f.Position(f.leftFoot), {10.1f, 0.05f + rise, 0.f}, 1e-3f));
+
+    // A figure turned around its up axis and a scaled rig: the feet still land on the ground.
+    FootFixture turned("krom_foot_slope_turned");
+    turned.world->Get<TransformComponent>(turned.walker)->localRotation = math::Quat::FromAxisAngleDeg({0.f, 1.f, 0.f}, 90.f);
+    turned.world->Get<TransformComponent>(turned.rig)->localScale = {2.f, 2.f, 2.f};
+    turned.Placement().traceUp = 1.f;
+    turned.Placement().traceDown = 1.f;
+    turned.ground.surface = surface;
+    turned.Step(0.1f);
+    const auto& both = turned.Placement();
+    CHECK(ctx, both.solved && both.feet[0].hit && both.feet[1].hit);
+    for (const EntityID foot : {turned.leftFoot, turned.rightFoot})
+    {
+        const math::Vec3 at = turned.Position(foot);
+        // The animated foot is 0.1 above the figure's level (rig scale 2).
+        CHECK(ctx, Near(at.y, 0.1f + (at.x - 10.f) * std::tan(slope), 2e-3f));
+        CHECK(ctx, NearVec3(turned.Up(foot), normal, 1e-3f));
+    }
+}
+
+static void TestFootPlacementWeightAirAndSmoothing(test::TestContext& ctx)
+{
+    // Weight 0 leaves the animated pose, half the weight goes half the way.
+    {
+        FootFixture f("krom_foot_weight");
+        f.StepUnderLeftFoot(0.2f);
+        f.Placement().weight = 0.f;
+        f.Step(0.1f);
+        CHECK(ctx, !f.Placement().solved && NearVec3(f.Position(f.leftFoot), kLeftFootAnimated, 1e-4f));
+        f.Placement().weight = 0.5f;
+        f.Step(0.1f);
+        CHECK(ctx, f.Placement().solved && NearVec3(f.Position(f.leftFoot), {10.1f, 0.15f, 0.f}, 1e-3f));
+        // A controller parameter multiplies the weight.
+        f.Placement().weight = 1.f;
+        f.Placement().weightParameter = "feet";
+        CHECK(ctx, f.world->Get<AnimationPlayerComponent>(f.walker)->SetParameter(0, 0.25f));
+        f.Step(0.1f);
+        CHECK(ctx, Near(f.Placement().appliedWeight, 0.25f) && NearVec3(f.Position(f.leftFoot), {10.1f, 0.1f, 0.f}, 1e-3f));
+        f.StepUnderLeftFoot(-0.2f);
+        f.Step(0.1f);
+        CHECK(ctx, NearVec3(f.Position(f.hips), {10.f, 0.95f, 0.f}, 1e-4f) && NearVec3(f.Position(f.leftFoot), {10.1f, 0.f, 0.f}, 1e-3f));
+
+        // Scripts set the weight on the figure or from an object above it.
+        ac::AnimationScriptService service(*f.system, *f.world);
+        float weight = 0.f;
+        CHECK(ctx, service.SetFootPlacementWeight(f.walker, 2.f) && service.GetFootPlacementWeight(f.walker, weight) && Near(weight, 1.f));
+        CHECK(ctx, service.SetFootPlacementWeight(f.walker, 0.3f) && Near(f.Placement().weight, 0.3f));
+        CHECK(ctx, !service.SetFootPlacementWeight(f.hips, 1.f) && !service.GetFootPlacementWeight(f.hips, weight));
+    }
+    // In the air the placement fades out, on the ground it fades back in.
+    {
+        FootFixture f("krom_foot_air");
+        f.StepUnderLeftFoot(0.2f);
+        f.Step(0.1f);
+        CHECK(ctx, NearVec3(f.Position(f.leftFoot), {10.1f, 0.25f, 0.f}, 1e-3f));
+        f.ground.airborne = true;
+        f.Step(0.1f);
+        CHECK(ctx, Near(f.Placement().groundedBlend, 0.5f, 1e-4f) && NearVec3(f.Position(f.leftFoot), {10.1f, 0.15f, 0.f}, 1e-3f));
+        f.Step(0.1f);
+        CHECK(ctx, Near(f.Placement().groundedBlend, 0.f) && !f.Placement().solved);
+        CHECK(ctx, NearVec3(f.Position(f.leftFoot), kLeftFootAnimated, 1e-4f));
+        f.Step(0.1f);
+        CHECK(ctx, NearVec3(f.Position(f.leftFoot), kLeftFootAnimated, 1e-4f));
+        f.ground.airborne = false;
+        f.Step(0.1f);
+        CHECK(ctx, NearVec3(f.Position(f.leftFoot), {10.1f, 0.15f, 0.f}, 1e-3f));
+        f.Step(0.1f);
+        CHECK(ctx, NearVec3(f.Position(f.leftFoot), {10.1f, 0.25f, 0.f}, 1e-3f));
+    }
+    // Smoothing: feet and pelvis follow a change of the ground over time.
+    {
+        FootFixture f("krom_foot_smooth");
+        f.Placement().footSpeed = 10.f;
+        f.Placement().pelvisSpeed = 5.f;
+        f.Step(0.1f);   // flat: the state starts here
+        // A step up: the foot rises over several frames, the pelvis has nothing to follow.
+        f.StepUnderLeftFoot(0.2f);
+        f.Step(0.1f);
+        const float rise = 0.2f * (1.f - std::exp(-1.f));
+        CHECK(ctx, Near(f.Placement().feet[0].offset, rise, 1e-4f) && Near(f.Placement().pelvisOffset, 0.f));
+        CHECK(ctx, NearVec3(f.Position(f.leftFoot), {10.1f, 0.05f + rise, 0.f}, 1e-3f));
+        // A step down: the pelvis follows the foot at its own speed.
+        f.StepUnderLeftFoot(-0.2f);
+        f.Step(0.1f);
+        const float foot = rise + (-0.2f - rise) * (1.f - std::exp(-1.f));
+        const float pelvis = foot * (1.f - std::exp(-0.5f));
+        CHECK(ctx, Near(f.Placement().feet[0].offset, foot, 1e-4f) && Near(f.Placement().pelvisOffset, pelvis, 1e-4f));
+        CHECK(ctx, NearVec3(f.Position(f.hips), {10.f, 1.f + pelvis, 0.f}, 1e-4f));
+        for (int i = 0; i < 40; ++i)
+            f.Step(0.1f);
+        CHECK(ctx, NearVec3(f.Position(f.hips), {10.f, 0.8f, 0.f}, 1e-3f) && NearVec3(f.Position(f.leftFoot), {10.1f, -0.15f, 0.f}, 2e-3f));
+        // The first frame of a figure starts on the ground it finds, without a blend.
+        FootFixture fresh("krom_foot_smooth_first");
+        fresh.Placement().footSpeed = 10.f;
+        fresh.Placement().pelvisSpeed = 5.f;
+        fresh.StepUnderLeftFoot(-0.2f);
+        fresh.Step(0.1f);
+        CHECK(ctx, NearVec3(fresh.Position(fresh.hips), {10.f, 0.8f, 0.f}, 1e-4f));
+    }
+}
+
+static void TestFootPlacementOrderAndBones(test::TestContext& ctx)
+{
+    // Hand IK runs after foot placement: it reaches its point from the lowered pelvis.
+    FootFixture f("krom_foot_order");
+    f.StepUnderLeftFoot(-0.2f);
+    TwoBoneIkComponent ik;
+    ik.hasTargetPoint = true;
+    ik.targetPoint = {10.4f, 1.2f, 0.2f};
+    f.world->Add<TwoBoneIkComponent>(f.hand, ik);
+    f.Step(0.1f);
+    CHECK(ctx, NearVec3(f.Position(f.hips), {10.f, 0.8f, 0.f}, 1e-4f) && NearVec3(f.Position(f.spine), {10.f, 1.1f, 0.f}, 1e-4f));
+    const auto* solved = f.world->Get<TwoBoneIkComponent>(f.hand);
+    CHECK(ctx, solved->solved && solved->reached && NearVec3(f.Position(f.hand), {10.4f, 1.2f, 0.2f}, 1e-3f));
+    CHECK(ctx, NearVec3(f.Position(f.leftFoot), {10.1f, -0.15f, 0.f}, 1e-3f));
+
+    // Unknown bones: an unknown foot is skipped, an unknown pelvis switches the placement off.
+    f.Placement().feet[1].bone = "Tail";
+    f.Step(0.1f);
+    CHECK(ctx, f.Placement().solved && !f.Placement().feet[1].traced && f.Placement().feet[0].traced);
+    f.Placement().pelvisBone = "Nothing";
+    f.Step(0.1f);
+    CHECK(ctx, !f.Placement().solved && NearVec3(f.Position(f.leftFoot), kLeftFootAnimated, 1e-4f));
+    // Named joints as in two-bone IK.
+    f.Placement().pelvisBone = "Hips";
+    f.Placement().feet[0].midBone = "LeftLeg";
+    f.Placement().feet[0].rootBone = "LeftUpLeg";
+    f.Step(0.1f);
+    CHECK(ctx, f.Placement().solved && NearVec3(f.Position(f.leftFoot), {10.1f, -0.15f, 0.f}, 1e-3f));
+
+    // Auto fill finds pelvis and feet by name.
+    SkeletonAsset mixamo;
+    const math::Mat4 id = math::Mat4::Identity();
+    mixamo.bones.push_back({"mixamorig:Hips", -1, id});
+    mixamo.bones.push_back({"mixamorig:LeftUpLeg", 0, id});
+    mixamo.bones.push_back({"mixamorig:LeftLeg", 1, id});
+    mixamo.bones.push_back({"mixamorig:LeftFoot", 2, id});
+    mixamo.bones.push_back({"mixamorig:LeftToeBase", 3, id});
+    mixamo.bones.push_back({"mixamorig:RightUpLeg", 0, id});
+    mixamo.bones.push_back({"mixamorig:RightLeg", 5, id});
+    mixamo.bones.push_back({"mixamorig:RightFoot", 6, id});
+    FootPlacementComponent filled;
+    filled.feet.resize(3);
+    CHECK(ctx, ac::AutoFillFootPlacement(mixamo, filled));
+    CHECK(ctx, filled.pelvisBone == "mixamorig:Hips" && filled.feet.size() == 2u);
+    CHECK(ctx, filled.feet[0].bone == "mixamorig:LeftFoot" && filled.feet[1].bone == "mixamorig:RightFoot");
+    // Without a bone called hips or pelvis: the bone the leg hangs on.
+    SkeletonAsset other;
+    other.bones.push_back({"Root", -1, id});
+    other.bones.push_back({"thigh.L", 0, id});
+    other.bones.push_back({"shin.L", 1, id});
+    other.bones.push_back({"foot.L", 2, id});
+    FootPlacementComponent one;
+    CHECK(ctx, ac::AutoFillFootPlacement(other, one) && one.pelvisBone == "Root" && one.feet.size() == 1u && one.feet[0].bone == "foot.L");
+    // No feet: nothing is changed.
+    FootPlacementComponent kept;
+    kept.pelvisBone = "Keep";
+    CHECK(ctx, !ac::AutoFillFootPlacement(MakeLayerSkeleton(), kept) && kept.pelvisBone == "Keep");
+}
+
+static void TestFootPlacementSceneRoundTrip(test::TestContext& ctx)
+{
+    ecs::ComponentMetaRegistry components;
+    RegisterCoreComponents(components);
+    RegisterAnimationComponents(components);
+    ecs::World world(components);
+    const EntityID figure = world.CreateEntity();
+    world.Add<NameComponent>(figure, NameComponent{"Figure"});
+    world.Add<TransformComponent>(figure);
+    FootPlacementComponent placement;
+    placement.pelvisBone = "Hips";
+    placement.feet.resize(2);
+    placement.feet[0].bone = "LeftFoot";
+    placement.feet[0].midBone = "LeftLeg";
+    placement.feet[0].rootBone = "LeftUpLeg";
+    placement.feet[1].bone = "RightFoot";
+    placement.traceUp = 0.4f;
+    placement.traceDown = 0.7f;
+    placement.maxPelvisOffset = 0.25f;
+    placement.maxFootTilt = 20.f;
+    placement.footSpeed = 12.f;
+    placement.pelvisSpeed = 8.f;
+    placement.weight = 0.8f;
+    placement.weightParameter = "feet";
+    placement.pelvisOffset = 4.f;            // runtime state: never saved
+    placement.feet[0].groundOffset = 3.f;
+    world.Add<FootPlacementComponent>(figure, placement);
+
+    serialization::SceneSerializer serializer(world);
+    serializer.RegisterDefaultHandlers();
+    engine::addons::mesh_renderer::RegisterMeshRendererSerializationHandlers(serializer);
+    const std::string json = serializer.SerializeToJson("feet");
+    CHECK(ctx, json.find("FootPlacementComponent") != std::string::npos);
+    CHECK(ctx, json.find("pelvisOffset") == std::string::npos && json.find("groundOffset") == std::string::npos);
+
+    ecs::World loaded(components);
+    serialization::SceneDeserializer deserializer(loaded);
+    deserializer.RegisterDefaultHandlers();
+    engine::addons::mesh_renderer::RegisterMeshRendererDeserializationHandlers(deserializer);
+    const auto result = deserializer.DeserializeFromJson(json);
+    CHECK(ctx, result.error.empty() && result.entitiesRead == 1u);
+    const FootPlacementComponent* read = nullptr;
+    loaded.View<FootPlacementComponent>([&](EntityID, const FootPlacementComponent& c) { read = &c; });
+    CHECK(ctx, read != nullptr);
+    if (read)
+    {
+        CHECK(ctx, read->pelvisBone == "Hips" && read->feet.size() == 2u);
+        if (read->feet.size() == 2u)
+        {
+            CHECK(ctx, read->feet[0].bone == "LeftFoot" && read->feet[0].midBone == "LeftLeg" && read->feet[0].rootBone == "LeftUpLeg");
+            CHECK(ctx, read->feet[1].bone == "RightFoot" && read->feet[1].midBone.empty() && read->feet[1].rootBone.empty());
+            CHECK(ctx, !read->feet[0].hasState && Near(read->feet[0].groundOffset, 0.f));
+        }
+        CHECK(ctx, Near(read->traceUp, 0.4f) && Near(read->traceDown, 0.7f) && Near(read->maxPelvisOffset, 0.25f));
+        CHECK(ctx, Near(read->maxFootTilt, 20.f) && Near(read->footSpeed, 12.f) && Near(read->pelvisSpeed, 8.f));
+        CHECK(ctx, Near(read->weight, 0.8f) && read->weightParameter == "feet");
+        CHECK(ctx, !read->hasPelvisState && Near(read->pelvisOffset, 0.f) && !read->solved);
+    }
+
+    // Values out of range are clamped on load; missing fields keep the defaults.
+    std::string error;
+    const auto clamped = ReadFootPlacementFields(
+        serialization::JsonParser::Parse(R"({"weight":3,"maxFootTilt":200,"traceUp":-1,"footSpeed":-2,"feet":[{"bone":"Foot"},7]})", error));
+    CHECK(ctx, error.empty() && Near(clamped.weight, 1.f) && Near(clamped.maxFootTilt, 90.f) && Near(clamped.traceUp, 0.f));
+    CHECK(ctx, Near(clamped.footSpeed, 0.f) && Near(clamped.traceDown, 0.5f) && Near(clamped.maxPelvisOffset, 0.3f));
+    CHECK(ctx, Near(clamped.pelvisSpeed, 10.f) && clamped.pelvisBone.empty() && clamped.feet.size() == 1u && clamped.feet[0].bone == "Foot");
+}
+
 // ─── Retargeting ─────────────────────────────────────────────────────────────
 
 namespace {
@@ -4056,6 +4589,12 @@ int RunAnimationTests()
     suite.Add("Two-bone IK on scaled rigs", TestIkScaledRigs);
     suite.Add("Two-bone IK: chain, order, scripts", TestIkChainOrderAndScripts);
     suite.Add("Two-bone IK scene round trip", TestIkSceneRoundTrip);
+    suite.Add("Foot placement: flat ground, no ground", TestFootPlacementFlatGroundAndNoGround);
+    suite.Add("Foot placement: step, pelvis, limits", TestFootPlacementStepAndPelvis);
+    suite.Add("Foot placement: slope, foot tilt", TestFootPlacementSlopeAndTilt);
+    suite.Add("Foot placement: weight, air, smoothing", TestFootPlacementWeightAirAndSmoothing);
+    suite.Add("Foot placement: order, bones, auto fill", TestFootPlacementOrderAndBones);
+    suite.Add("Foot placement scene round trip", TestFootPlacementSceneRoundTrip);
     suite.Add("Retarget map file round trip", TestRetargetMapFileRoundTrip);
     suite.Add("Retarget auto map, problems", TestRetargetAutoMap);
     suite.Add("Retarget clip: names, lengths, rest pose, hips, root motion, events", TestRetargetClipConversion);

@@ -1267,7 +1267,7 @@ bool AimTargetWorld(ecs::World& world, AimConstraintComponent& aim, math::Vec3& 
 
 } // namespace
 
-void AnimationSystem::ApplyPoseCorrections(ecs::World& world, float dt)
+void AnimationSystem::ApplyPoseCorrections(ecs::World& world, float dt, const IFootGroundQuery* ground)
 {
     // The corrections of this frame and the figure each belongs to.
     m_corrections.clear();
@@ -1311,12 +1311,28 @@ void AnimationSystem::ApplyPoseCorrections(ecs::World& world, float dt)
         }
         m_corrections.push_back({animator, entity, tipBone});
     });
+    // Foot placement sits on the figure and names its bones itself.
+    world.View<FootPlacementComponent>([&](EntityID entity, FootPlacementComponent& placement) {
+        placement.solved = false;
+        PoseCorrection correction;
+        correction.entity = entity;
+        correction.kind = PoseCorrection::Kind::FootPlacement;
+        correction.animator = ground && IsEntityActiveInHierarchy(world, entity) ? FindAimAnimator(world, entity) : NULL_ENTITY;
+        const auto* player = correction.animator.IsValid() ? world.Get<AnimationPlayerComponent>(correction.animator) : nullptr;
+        if (!player || !IsEntityActiveInHierarchy(world, correction.animator) || !player->controllerState.bound ||
+            !player->controllerState.skinEntity.IsValid() || player->controllerState.output.empty())
+        {
+            placement.ResetRuntime();
+            return;
+        }
+        m_corrections.push_back(correction);
+    });
     world.View<TwoBoneIkComponent>([&](EntityID entity, TwoBoneIkComponent& ik) {
         ik.solved = false;
         ik.reached = false;
         PoseCorrection correction;
         correction.entity = entity;
-        correction.ik = true;
+        correction.kind = PoseCorrection::Kind::Ik;
         if (!locate(entity, correction.animator, correction.tipBone))
             return;
         const auto* skin = world.Get<SkinComponent>(world.Get<AnimationPlayerComponent>(correction.animator)->controllerState.skinEntity);
@@ -1342,13 +1358,14 @@ void AnimationSystem::ApplyPoseCorrections(ecs::World& world, float dt)
     if (m_corrections.empty())
         return;
 
-    // Per figure the aim constraints first, then the IK chains; in each kind bones
-    // nearer the root first: a correction further down sees what the ones above it did.
+    // Per figure the aim constraints first, then foot placement, then the IK chains;
+    // in each kind bones nearer the root first: a correction further down sees what
+    // the ones above it did.
     std::sort(m_corrections.begin(), m_corrections.end(), [](const PoseCorrection& a, const PoseCorrection& b) {
         if (a.animator != b.animator) return a.animator.value < b.animator.value;
-        if (a.ik != b.ik) return !a.ik;
-        const int32_t boneA = a.ik ? a.rootBone : a.tipBone;
-        const int32_t boneB = b.ik ? b.rootBone : b.tipBone;
+        if (a.kind != b.kind) return a.kind < b.kind;
+        const int32_t boneA = a.kind == PoseCorrection::Kind::Ik ? a.rootBone : a.tipBone;
+        const int32_t boneB = b.kind == PoseCorrection::Kind::Ik ? b.rootBone : b.tipBone;
         if (boneA != boneB) return boneA < boneB;
         return a.entity.value < b.entity.value;
     });
@@ -1396,7 +1413,7 @@ void AnimationSystem::ApplyPoseCorrections(ecs::World& world, float dt)
             for (size_t i = first; i < end; ++i)
             {
                 const PoseCorrection& correction = m_corrections[i];
-                auto* aim = correction.ik ? nullptr : world.Get<AimConstraintComponent>(correction.entity);
+                auto* aim = correction.kind == PoseCorrection::Kind::Aim ? world.Get<AimConstraintComponent>(correction.entity) : nullptr;
                 if (!aim)
                     continue;
 
@@ -1459,11 +1476,43 @@ void AnimationSystem::ApplyPoseCorrections(ecs::World& world, float dt)
                 aim->targetWorld = targetWorld;
             }
 
-            // 2) Two-bone IK, upper chains first. It works on what the aim constraints left.
+            // 2) Foot placement: pelvis, then the legs. Hand IK below sees the moved pelvis.
+            for (size_t i = first; i < end && ground; ++i)
+            {
+                const PoseCorrection& correction = m_corrections[i];
+                auto* placement = correction.kind == PoseCorrection::Kind::FootPlacement
+                                      ? world.Get<FootPlacementComponent>(correction.entity) : nullptr;
+                if (!placement)
+                    continue;
+                int32_t pelvisBone = -1;
+                for (size_t b = 0; b < skeleton->bones.size(); ++b)
+                    if (skeleton->bones[b].name == placement->pelvisBone)
+                    {
+                        pelvisBone = static_cast<int32_t>(b);
+                        break;
+                    }
+                EntityID skeletonParent = NULL_ENTITY;
+                if (pelvisBone < 0 || !skeletonParentOf(pelvisBone, skeletonParent))
+                {
+                    placement->ResetRuntime();
+                    continue;
+                }
+                FootPlacementFrame frame;
+                frame.figure = animator;
+                frame.skeletonWorld = WorldFromLocalTransforms(world, skeletonParent);
+                frame.skeletonRotation = WorldRotationFromLocalTransforms(world, skeletonParent);
+                frame.figureOrigin = animatorWorld.TransformPoint(math::Vec3::Zero());
+                frame.weight = effectiveWeight(placement->weight, placement->weightParameter);
+                frame.dt = dt;
+                if (SolveFootPlacement(*skeleton, rt.corrected, *placement, frame, *ground, m_ikScratch))
+                    any = true;
+            }
+
+            // 3) Two-bone IK, upper chains first. It works on what the others left.
             for (size_t i = first; i < end; ++i)
             {
                 const PoseCorrection& correction = m_corrections[i];
-                auto* ik = correction.ik ? world.Get<TwoBoneIkComponent>(correction.entity) : nullptr;
+                auto* ik = correction.kind == PoseCorrection::Kind::Ik ? world.Get<TwoBoneIkComponent>(correction.entity) : nullptr;
                 if (!ik)
                     continue;
                 const float weight = effectiveWeight(ik->weight, ik->weightParameter);

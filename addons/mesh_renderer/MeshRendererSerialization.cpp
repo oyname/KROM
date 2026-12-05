@@ -131,6 +131,12 @@ void RegisterSkinnedMeshSerializationHandlers(serialization::SceneSerializer& se
         WriteTwoBoneIkFields(w, c);
         w.EndObject();
     });
+    serializer.RegisterSerializer<FootPlacementComponent>([](serialization::JsonWriter& w, const FootPlacementComponent& c) {
+        w.BeginObject();
+        w.WriteString("type", "FootPlacementComponent");
+        WriteFootPlacementFields(w, c);
+        w.EndObject();
+    });
 }
 
 void RegisterSkinnedMeshDeserializationHandlers(serialization::SceneDeserializer& deserializer)
@@ -167,6 +173,9 @@ void RegisterSkinnedMeshDeserializationHandlers(serialization::SceneDeserializer
     });
     deserializer.RegisterHandler<TwoBoneIkComponent>([](const serialization::JsonValue& v, ecs::World& w, EntityID id) {
         w.SetComponent<TwoBoneIkComponent>(id, ReadTwoBoneIkFields(v));
+    });
+    deserializer.RegisterHandler<FootPlacementComponent>([](const serialization::JsonValue& v, ecs::World& w, EntityID id) {
+        w.SetComponent<FootPlacementComponent>(id, ReadFootPlacementFields(v));
     });
 }
 
@@ -223,6 +232,7 @@ void UnregisterMeshRendererSerializationHandlers(serialization::SceneSerializer&
     serializer.UnregisterSerializer<AnimationPlayerComponent>();
     serializer.UnregisterSerializer<AimConstraintComponent>();
     serializer.UnregisterSerializer<TwoBoneIkComponent>();
+    serializer.UnregisterSerializer<FootPlacementComponent>();
 }
 
 void UnregisterMeshRendererDeserializationHandlers(serialization::SceneDeserializer& deserializer)
@@ -233,6 +243,7 @@ void UnregisterMeshRendererDeserializationHandlers(serialization::SceneDeseriali
     deserializer.UnregisterHandler("AnimationPlayerComponent");
     deserializer.UnregisterHandler("AimConstraintComponent");
     deserializer.UnregisterHandler("TwoBoneIkComponent");
+    deserializer.UnregisterHandler("FootPlacementComponent");
 }
 
 void RegisterMeshRendererAddon(ecs::ComponentMetaRegistry* components,

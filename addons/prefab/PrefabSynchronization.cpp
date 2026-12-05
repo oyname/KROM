@@ -445,6 +445,7 @@ void ApplyChanges(ecs::World& world, EntityID entity, const JsonValue& before,
     copy.template operator()<PostProcessVolumeComponent>({"postProcessVolume"});
     copy.template operator()<AimConstraintComponent>({"aimConstraint"});
     copy.template operator()<TwoBoneIkComponent>({"twoBoneIk"});
+    copy.template operator()<FootPlacementComponent>({"footPlacement"});
     copy.template operator()<CameraComponent>({"camera"});
     copy.template operator()<LightComponent>({"light"});
     copy.template operator()<SkinComponent>({"skeletonAssetPath"});

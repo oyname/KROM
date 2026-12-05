@@ -1016,7 +1016,14 @@ void KromEditorApp::RegisterMcpAnimationTools(engine::mcp::McpServer& server)
         "twoBoneIk lists every Two-Bone IK of the figure: object, target, pole, weight, whether it was "
         "solved in the last frame (only in Play), reached (the object is at the target) and distanceLeft, "
         "the world distance between the object and the target after the solve (large when the target is "
-        "out of the chain's reach or the weight is below 1).",
+        "out of the chain's reach or the weight is below 1). "
+        "footPlacement lists the Foot Placement of the figure: object, pelvisBone, weight, appliedWeight "
+        "(weight times its parameter times the fade in the air), groundedBlend (1 on the ground, 0 in the "
+        "air), solved (the last frame changed the pose, only in Play), pelvisOffset (how far the pelvis "
+        "was moved, negative = lowered) and per foot: bone, traced, hit (the ray found ground), "
+        "groundOffset (ground under the foot against the ground under the figure), offset (the smoothed "
+        "value in use), reached, hitPoint, animatedWorld (the foot as animated), targetWorld and "
+        "footWorld (where the foot bone is after the solve).",
         R"j({"type":"object","properties":{)j"
         R"j("entity":{"type":"integer","description":"Stable id from scene_tree of the animator or an object below it"},)j"
         R"j("name":{"type":"string","description":"Entity name, used when entity is missing"},)j"
@@ -1165,9 +1172,45 @@ void KromEditorApp::RegisterMcpAnimationTools(engine::mcp::McpServer& server)
                 iks += "}";
             }
 
+            // Foot placement of the figure, with the result of the last solve.
+            constrained.clear();
+            ctx.world.View<FootPlacementComponent>([&](EntityID e, const FootPlacementComponent&) {
+                if (isBelowAnimator(e)) constrained.push_back(e);
+            });
+            std::string placements;
+            for (const EntityID e : constrained)
+            {
+                const FootPlacementComponent& placement = *ctx.world.Get<FootPlacementComponent>(e);
+                if (!placements.empty()) placements += ',';
+                placements += "{\"object\":" + entityRef(e) + ",\"pelvisBone\":" + JsonQuote(placement.pelvisBone) +
+                              ",\"weight\":" + Num(placement.weight) + ",\"appliedWeight\":" + Num(placement.appliedWeight) +
+                              ",\"groundedBlend\":" + Num(placement.groundedBlend) +
+                              ",\"solved\":" + (placement.solved ? "true" : "false") +
+                              ",\"pelvisOffset\":" + Num(placement.pelvisOffset * placement.appliedWeight) + ",\"feet\":[";
+                for (size_t i = 0; i < placement.feet.size(); ++i)
+                {
+                    const FootPlacementComponent::Foot& foot = placement.feet[i];
+                    if (i > 0) placements += ',';
+                    placements += "{\"bone\":" + JsonQuote(foot.bone) + ",\"traced\":" + (foot.traced ? "true" : "false");
+                    if (foot.traced)
+                    {
+                        placements += std::string(",\"hit\":") + (foot.hit ? "true" : "false") +
+                                      ",\"groundOffset\":" + Num(foot.groundOffset) + ",\"offset\":" + Num(foot.offset) +
+                                      ",\"reached\":" + (foot.reached ? "true" : "false");
+                        if (foot.hit)
+                            placements += ",\"hitPoint\":" + vec(foot.hitPoint);
+                        placements += ",\"animatedWorld\":" + vec(foot.animatedWorld) + ",\"targetWorld\":" +
+                                      vec(foot.targetWorld) + ",\"footWorld\":" + vec(foot.footWorld);
+                    }
+                    placements += "}";
+                }
+                placements += "]}";
+            }
+
             std::string json = "{\"animator\":" + entityRef(animator) + ",\"playing\":" +
                                (m_playActive ? "true" : "false") +
-                               ",\"bones\":[" + bones + "],\"aimConstraints\":[" + aims + "],\"twoBoneIk\":[" + iks + "]}";
+                               ",\"bones\":[" + bones + "],\"aimConstraints\":[" + aims + "],\"twoBoneIk\":[" + iks +
+                               "],\"footPlacement\":[" + placements + "]}";
             call.Finish({false, std::move(json), {}});
             return true;
         }});

@@ -76,10 +76,13 @@ public:
     void UpdatePlayer(ecs::World& world, EntityID entity, float dt);
     // Pose corrections on top of the controller pose, after Update and after root
     // motion moved the animators: first the aim constraints (AimConstraintComponent),
-    // then two-bone IK (TwoBoneIkComponent), which sees what they turned. Reads the world
+    // then foot placement (FootPlacementComponent: pelvis, then legs), then two-bone
+    // IK (TwoBoneIkComponent), which sees what the others did. Reads the world
     // places of targets and animators from local transforms (world matrices are
     // still last frame's here). Animators without a correction cost nothing.
-    void ApplyPoseCorrections(ecs::World& world, float dt);
+    // `ground` is the host's view of the ground for foot placement; without one
+    // (editor outside Play, animation window) the feet stay at the animated pose.
+    void ApplyPoseCorrections(ecs::World& world, float dt, const IFootGroundQuery* ground = nullptr);
     // Events passed by the last Update or UpdatePlayer, in the order they occurred.
     // Controller: only the state faded into (or playing) fires, a state fading out
     // stays silent. Played backwards (negative speed) nothing fires.
@@ -114,7 +117,9 @@ private:
         EntityID animator = NULL_ENTITY;
         EntityID entity = NULL_ENTITY;
         int32_t  tipBone = -1;
-        bool     ik = false;      // TwoBoneIkComponent, else AimConstraintComponent
+        // Order of solving per figure.
+        enum class Kind : uint8_t { Aim, FootPlacement, Ik };
+        Kind     kind = Kind::Aim;
         int32_t  midBone = -1;    // IK joints
         int32_t  rootBone = -1;
     };

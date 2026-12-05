@@ -1939,7 +1939,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         R"j({"type":"object","required":["component"],"properties":{)j"
         R"j("id":{"type":"integer","description":"Stable id from scene_tree"},)j"
         R"j("name":{"type":"string","description":"Entity name, used when id is missing"},)j"
-        R"j("component":{"type":"string","enum":["ColliderComponent","MeshComponent","AnimationPlayerComponent","AimConstraintComponent","TwoBoneIkComponent",)j"
+        R"j("component":{"type":"string","enum":["ColliderComponent","MeshComponent","AnimationPlayerComponent","AimConstraintComponent","TwoBoneIkComponent","FootPlacementComponent",)j"
         R"j("RigidBodyComponent","OBBComponent","CharacterControllerComponent","AudioSourceComponent",)j"
         R"j("AudioListenerComponent","ParticleEmitterComponent","ReflectionProbeComponent",)j"
         R"j("PostProcessVolumeComponent","MaterialComponent"]},)j"

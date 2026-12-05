@@ -241,6 +241,7 @@ void DrawReflectionProbeLines(EditorFrameContext& ctx);
 void DrawPostProcessVolumeLines(EditorFrameContext& ctx);
 void DrawAimConstraintLines(EditorFrameContext& ctx);
 void DrawTwoBoneIkLines(EditorFrameContext& ctx);
+void DrawFootPlacementLines(EditorFrameContext& ctx);
 void UpdateOBBHandles(EditorFrameContext& ctx);
 void FinishViewportDragEdits(EditorFrameContext& ctx);
 void DrawLightGizmos(EditorFrameContext& ctx);

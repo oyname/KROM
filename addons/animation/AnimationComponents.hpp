@@ -12,6 +12,7 @@
 // =============================================================================
 #include "addons/animation/AimConstraint.hpp"
 #include "addons/animation/TwoBoneIk.hpp"
+#include "addons/animation/FootPlacement.hpp"
 #include "addons/animation/AnimationController.hpp"
 #include "addons/animation/AnimationRetarget.hpp"
 #include "animation/AnimationSampler.hpp"
@@ -199,6 +200,7 @@ inline void RegisterAnimationComponents(ecs::ComponentMetaRegistry& registry)
     RegisterComponent<AnimationPlayerComponent>(registry, "AnimationPlayerComponent");
     RegisterComponent<AimConstraintComponent>(registry, "AimConstraintComponent");
     RegisterComponent<TwoBoneIkComponent>(registry, "TwoBoneIkComponent");
+    RegisterComponent<FootPlacementComponent>(registry, "FootPlacementComponent");
 }
 
 } // namespace engine

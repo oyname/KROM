@@ -199,6 +199,8 @@ void ApplyRecordComponents(ecs::World& world,
         world.Add<AimConstraintComponent>(entity, *record.aimConstraint);
     if (record.twoBoneIk)
         world.Add<TwoBoneIkComponent>(entity, *record.twoBoneIk);
+    if (record.footPlacement)
+        world.Add<FootPlacementComponent>(entity, *record.footPlacement);
 
     // A path without handle (model not importable right now) still creates the
     // component; ResolveMeshAssetBindings fills the handle once the model loads.
@@ -579,6 +581,12 @@ void WriteRecord(serialization::JsonWriter& w, const PrefabEntityRecord& record)
         WriteTwoBoneIkFields(w, *record.twoBoneIk);
         w.EndObject();
     }
+    if (record.footPlacement)
+    {
+        w.BeginObject("footPlacement");
+        WriteFootPlacementFields(w, *record.footPlacement);
+        w.EndObject();
+    }
     if (!record.scripts.empty())
     {
         w.BeginArray("scripts");
@@ -740,6 +748,8 @@ void WriteRecord(serialization::JsonWriter& w, const PrefabEntityRecord& record)
         record.aimConstraint = ReadAimConstraintFields(*v);
     if (const auto* v = value.Get("twoBoneIk"); v && v->IsObject())
         record.twoBoneIk = ReadTwoBoneIkFields(*v);
+    if (const auto* v = value.Get("footPlacement"); v && v->IsObject())
+        record.footPlacement = ReadFootPlacementFields(*v);
     if (const auto* scriptsVal = value.Get("scripts"))
     {
         if (scriptsVal->IsArray())
@@ -1188,6 +1198,11 @@ PrefabAsset BuildPrefabFromWorldEntity(
         {
             record.twoBoneIk = *ik;
             record.twoBoneIk->ResetRuntime();
+        }
+        if (const auto* placement = world.Get<FootPlacementComponent>(entity))
+        {
+            record.footPlacement = *placement;
+            record.footPlacement->ResetRuntime();
         }
 
         if (const auto* skin = world.Get<SkinComponent>(entity))
