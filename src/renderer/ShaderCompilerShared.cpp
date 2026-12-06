@@ -313,25 +313,35 @@ static std::filesystem::path GetShaderCacheRoot()
 }
 
 
-// Löscht einmalig pro Prozess alle .bin-Dateien im Cache-Ordner, deren Name NICHT
-// "_v{currentSchema}_" enthält. Räumt damit automatisch alle alten Schema-Versionen auf.
+// Deletes every .bin file in the cache folder whose name lacks
+// "_v{currentSchema}_", i.e. all artifacts of older schema versions.
+// Once per cache folder and process: the folder can change after the first
+// shader (a project sets its own shader-bin), and a once-per-process clean only
+// reached the first one, leaving old schemas in the project caches for good.
 static void CleanStaleSchemaArtifacts(const std::filesystem::path& cacheRoot)
 {
-    static std::once_flag flag;
-    std::call_once(flag, [&cacheRoot]() {
-        const std::string schemaMarker = "_v" + std::to_string(kShaderArtifactCacheSchemaVersion) + "_";
+    static std::mutex mutex;
+    static std::set<std::string> cleanedRoots;
+    {
         std::error_code ec;
-        if (!std::filesystem::exists(cacheRoot, ec))
+        const std::filesystem::path canonical = std::filesystem::weakly_canonical(cacheRoot, ec);
+        const std::string key = PathToUtf8(ec ? cacheRoot : canonical);
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!cleanedRoots.insert(key).second)
             return;
-        for (const auto& entry : std::filesystem::directory_iterator(cacheRoot, ec))
-        {
-            if (!entry.is_regular_file(ec) || entry.path().extension() != ".bin")
-                continue;
-            const std::string name = PathToUtf8(entry.path().filename());
-            if (name.find(schemaMarker) == std::string::npos)
-                std::filesystem::remove(entry.path(), ec);
-        }
-    });
+    }
+    const std::string schemaMarker = "_v" + std::to_string(kShaderArtifactCacheSchemaVersion) + "_";
+    std::error_code ec;
+    if (!std::filesystem::exists(cacheRoot, ec))
+        return;
+    for (const auto& entry : std::filesystem::directory_iterator(cacheRoot, ec))
+    {
+        if (!entry.is_regular_file(ec) || entry.path().extension() != ".bin")
+            continue;
+        const std::string name = PathToUtf8(entry.path().filename());
+        if (name.find(schemaMarker) == std::string::npos)
+            std::filesystem::remove(entry.path(), ec);
+    }
 }
 
 bool ReadBinaryFile(const std::filesystem::path& path, std::vector<uint8_t>& outBytes)

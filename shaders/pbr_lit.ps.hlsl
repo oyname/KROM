@@ -531,7 +531,8 @@ float SampleShadowAtlas(float4 positionLightCS, float biasValue, float strengthV
 
 #include "pbr_clearcoat.hlsl"
 
-float3 EvalSpecularGGX(float3 N, float3 V, float3 L, float3 albedoValue, float metallic, float roughness, float specularLevel)
+// F0/F90 come from the caller, computed once per pixel instead of per light.
+float3 EvalSpecularGGX(float3 N, float3 V, float3 L, float3 F0, float F90, float roughness)
 {
     float NoL = max(dot(N, L), 0.0f);
     if (NoL <= 0.0f)
@@ -547,8 +548,6 @@ float3 EvalSpecularGGX(float3 N, float3 V, float3 L, float3 albedoValue, float m
     float NoH = max(dot(N, H), 0.0f);
     float HoV = saturate(dot(H, V));
 
-    float3 F0 = KromSpecularF0(albedoValue, metallic, specularLevel);
-    float F90 = KromSpecularF90(metallic, specularLevel);
     float3 F = F_Schlick(HoV, F0, F90);
     float D = D_GGX(NoH, roughness);
     if (shadingHeightCorrelatedVisibility)
@@ -1060,7 +1059,7 @@ LocalProbeIBL localProbes;
                 diffuseShape = KromBurleyDiffuseFactor(NoV, NoL_i, LoH_i, roughness);
         }
         float3 lightDiffuse = (kD_i * albedoValue * (diffuseShape / PI)) * NoL_i * lightColor;
-        float3 lightSpecular = EvalSpecularGGX(N, V, L, albedoValue, metallic, roughness, specular) * energyCompensation * lightColor;
+        float3 lightSpecular = EvalSpecularGGX(N, V, L, F0, F90, roughness) * energyCompensation * lightColor;
         if (coatStrength > 0.0f)
         {
             float coatF;
