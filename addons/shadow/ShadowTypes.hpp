@@ -110,10 +110,11 @@ struct ShadowRequest
 
     collision::AABB casterBoundsWorld{};
     collision::AABB receiverBoundsWorld{};
-    // Für CSM: N Frustum-Slices (leer = kein CSM, BuildViews nutzt receiverBoundsWorld)
+    // Directional lights: one frustum slice per cascade, a single map has one.
+    // Empty without a camera (BuildViews then fits receiverBoundsWorld).
     std::vector<collision::AABB> cascadeReceiverBounds;
-    // Für CSM: die 8 Welt-Ecken jedes Frustum-Slice (parallel zu cascadeReceiverBounds).
-    // Ermöglicht tightere Licht-Ortho-Einpassung als die AABB allein.
+    // The 8 world corners of each slice (parallel to cascadeReceiverBounds), for
+    // the stable sphere fit in BuildDirectional.
     std::vector<std::array<math::Vec3, 8>> cascadeFrustumCornersWorld;
     bool cacheable = false;
     bool needsUpdate = true;

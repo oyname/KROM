@@ -103,12 +103,19 @@ struct ShadowScroll
     int32_t dy = 0;
 };
 
-// Compares the view-projection the static tile was last aligned to with the
+// Compares the view-projection the static tile was drawn with (moved along by
+// ScrollShadowReference) with the
 // current one (both already clip-space adjusted). Orthographic views may move
 // by whole texels; any other change, and perspective views that changed at
 // all, are not compatible.
 [[nodiscard]] ShadowScroll ComputeShadowScroll(const math::Mat4& referenceViewProj,
                                                const math::Mat4& currentViewProj,
+                                               uint32_t tileSize) noexcept;
+
+// The reference after a scroll: moved by exactly the scrolled texels, so the
+// remainder below one texel stays visible to the next ComputeShadowScroll.
+[[nodiscard]] math::Mat4 ScrollShadowReference(const math::Mat4& referenceViewProj,
+                                               const ShadowScroll& scroll,
                                                uint32_t tileSize) noexcept;
 
 // Pixels of the current window that were outside the old one after a move by

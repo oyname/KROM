@@ -60,9 +60,9 @@ float KromShadowPlaneLimit(float4x4 shadowVP, float tileTexels, float depthNdc)
 // light; those taps then compared against a depth too close to the light and
 // shadowed the lit wall in part, in stripes along the shadow-map texels that
 // moved with the cascade when the camera moved.
-float KromShadowPlaneTerm(float2 dDepth_dUV, float2 uvOffset)
+float KromShadowPlaneTerm(float2 dDepth_dUV, float2 uvOffset, float texelSize)
 {
-    const float offsetTexels = length(uvOffset) / max(shadowTexelSize, 1e-8f);
+    const float offsetTexels = length(uvOffset) / max(texelSize, 1e-8f);
     const float limit = gKromShadowPlaneLimit * max(offsetTexels, 1.0f);
     return clamp(dot(dDepth_dUV, uvOffset), -limit, limit);
 }

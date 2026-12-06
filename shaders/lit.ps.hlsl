@@ -325,7 +325,7 @@ float SampleShadowAtlas(float4 positionLightCS, float biasValue, float strengthV
                 for (int x = -1; x <= 1; ++x)
                 {
                     float2 offset = float2((float)x, (float)y) * shadowTexelSize;
-                    float depthRef = depth + KromShadowPlaneTerm(dDepth_dUV, offset) - baseBias;
+                    float depthRef = depth + KromShadowPlaneTerm(dDepth_dUV, offset, shadowTexelSize) - baseBias;
                     visibility += CompareShadowManualBilinear(uv + offset, depthRef, atlasRect);
                 }
             }

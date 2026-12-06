@@ -642,6 +642,7 @@ private:
 
             if (rebuild)
             {
+                tile.referenceViewProj = viewProj;
                 tile.depthRow = ComputeStaticDepthRow(viewProj, atlas.staticCasters);
                 tile.wrapX = 0u;
                 tile.wrapY = 0u;
@@ -659,7 +660,8 @@ private:
                 tile.wrapX = wrapAdd(tile.wrapX, scroll.dx);
                 tile.wrapY = wrapAdd(tile.wrapY, scroll.dy);
 
-                const math::Mat4 staticViewProj = ReplaceDepthRow(viewProj, tile.depthRow);
+                tile.referenceViewProj = ScrollShadowReference(tile.referenceViewProj, scroll, tileSize);
+                const math::Mat4 staticViewProj = ReplaceDepthRow(tile.referenceViewProj, tile.depthRow);
                 ComputeExposedShadowStrips(scroll.dx, scroll.dy, tileSize, strips);
                 for (const ShadowTileRect& strip : strips)
                 {
@@ -675,7 +677,9 @@ private:
                 ++stats.staticScrolls;
             }
 
-            tile.referenceViewProj = viewProj;
+            // The reference stays the view the texels were drawn with. Taking over
+            // the current view every frame would add up moves below the scroll
+            // tolerance, and the tile would never be drawn again.
             tile.staticSignature = staticSignature;
             // Incomplete (shaders compiling): rebuilt next frame.
             tile.valid = staticCacheable;
