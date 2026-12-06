@@ -19,6 +19,9 @@ struct GpuPassTiming
 {
     std::string name;
     float       ms = 0.0f;   // smoothed GPU time, summed over all views of a frame
+    // A part of a pass ("<pass>.<part>", RGExecContext::BeginGpuPart): already
+    // contained in its pass, so not added to totalMs. Listed right after it.
+    bool        part = false;
 };
 
 struct GpuPassTimingReport
@@ -26,7 +29,7 @@ struct GpuPassTimingReport
     bool                       enabled   = false;
     bool                       supported = false;  // backend has timestamps
     float                      totalMs   = 0.0f;   // sum of the passes (smoothed)
-    std::vector<GpuPassTiming> passes;              // order of the last measured frame
+    std::vector<GpuPassTiming> passes;              // order of the last measured frame, parts after their pass
 };
 
 class GpuPassProfiler

@@ -523,9 +523,15 @@ bool FrameExecutionStage::Execute(const FrameExecutionStageContext& context,
                 const auto passStart = Clock::now();
                 const bool timeOnGpu = gpuProfiler != nullptr;
                 const uint32_t gpuBegin = timeOnGpu ? execContext.cmd->WriteGpuTimestamp() : kInvalidGpuTimestamp;
+                if (timeOnGpu)
+                    execContext.recordGpuPart = [gpuProfiler, gpuFrameId, pass](const char* part, uint32_t begin, uint32_t end)
+                    {
+                        gpuProfiler->RecordPass(gpuFrameId, pass->debugName + "." + part, begin, end);
+                    };
                 for (const rendergraph::CompiledTransition& transition : pass->beginTransitions)
                     ApplyTransition(*execContext.cmd, transition);
                 graphPass.executeFn(execContext);
+                execContext.recordGpuPart = nullptr;
                 for (const rendergraph::CompiledTransition& transition : pass->endTransitions)
                     ApplyTransition(*execContext.cmd, transition);
                 if (timeOnGpu)
@@ -602,6 +608,8 @@ bool FrameExecutionStage::Execute(const FrameExecutionStageContext& context,
     result.stats.backendQueueSubmitMs = backendDiagnostics.queueSubmitMs;
     result.stats.backendPresentMs = backendDiagnostics.presentMs;
     result.stats.backendGpuFrameMs = backendDiagnostics.gpuFrameMs;
+    result.stats.backendCpuStallMs = backendDiagnostics.cpuStallMs;
+    result.stats.backendCpuStalls = backendDiagnostics.cpuStalls;
     result.stats.backendDescriptorRematerializations = backendDiagnostics.descriptorRematerializations;
     result.stats.backendDescriptorSetAllocations = backendDiagnostics.descriptorSetAllocations;
     result.stats.backendDescriptorSetUpdates = backendDiagnostics.descriptorSetUpdates;

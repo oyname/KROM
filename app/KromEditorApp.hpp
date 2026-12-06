@@ -447,6 +447,8 @@ private:
     uint16_t                                    m_mcpPort = 0u;       // port of the running server
     bool                                        m_mcpStartFailed = false;
     std::atomic<uint32_t>                       m_mcpGpuTimingUsers{0u}; // frame_stats calls measuring GPU passes
+    double                                      m_platformWindowsMs = 0.0;   // detached editor windows, last frame
+    uint32_t                                    m_platformWindowCount = 0u;
     uint64_t                                    m_mcpFrameIndex = 0u;
     std::unique_ptr<IAssistantBackend>          m_assistantProcess;   // Claude Code or OpenAI-compatible
     std::unique_ptr<AssistantProcess>           m_assistantLogin;     // `claude auth login`

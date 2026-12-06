@@ -3805,14 +3805,20 @@ int KromEditorApp::Run(IAppScene& scene)
         // Detached editor windows (multi-viewports): drawn after the engine frame
         // was submitted and presented, so textures rendered this frame (material
         // preview, scene view) are complete and the engine's command list is closed.
+        m_platformWindowsMs = 0.0;
+        m_platformWindowCount = 0u;
         if (m_imguiFrameRendered)
         {
             m_imguiFrameRendered = false;
             if (ImGui::GetCurrentContext() &&
                 (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable))
             {
+                const auto platformStart = std::chrono::steady_clock::now();
                 ImGui::UpdatePlatformWindows();
                 ImGui::RenderPlatformWindowsDefault();
+                m_platformWindowsMs =
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - platformStart).count();
+                m_platformWindowCount = static_cast<uint32_t>(std::max(0, ImGui::GetPlatformIO().Viewports.Size - 1));
             }
         }
         if (m_editorFrameCtx)

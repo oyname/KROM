@@ -240,6 +240,19 @@ namespace engine::renderer::vulkan {
     {
         std::lock_guard<std::mutex> lock(m_backendDiagnosticsMutex);
         m_backendDiagnostics = {};
+        // Stalls since the last frame began (also those before BeginFrame,
+        // e.g. uploads during the scene update).
+        m_backendDiagnostics.cpuStallMs = m_pendingCpuStallMs;
+        m_backendDiagnostics.cpuStalls = m_pendingCpuStalls;
+        m_pendingCpuStallMs = 0.0f;
+        m_pendingCpuStalls = 0u;
+    }
+
+    void VulkanDevice::AddBackendCpuStall(float ms) noexcept
+    {
+        std::lock_guard<std::mutex> lock(m_backendDiagnosticsMutex);
+        m_pendingCpuStallMs += ms;
+        ++m_pendingCpuStalls;
     }
 
     void VulkanDevice::AddBackendAcquireTime(float ms) noexcept
@@ -640,6 +653,69 @@ namespace engine::renderer::vulkan {
         };
         descriptorIndexing.descriptorBindingPartiallyBound = VK_TRUE;
 
+        // Frame pacing (optional): present ids + waiting until a present was
+        // shown, so the CPU follows the display under FIFO (see
+        // VulkanSwapchain::WaitForPresentPacing). Without them nothing changes.
+        VkPhysicalDevicePresentIdFeaturesKHR presentId{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR };
+        VkPhysicalDevicePresentWaitFeaturesKHR presentWait{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR };
+        m_presentWaitSupported = false;
+        {
+            uint32_t count = 0u;
+            vkEnumerateDeviceExtensionProperties(m_physicalDevice, nullptr, &count, nullptr);
+            std::vector<VkExtensionProperties> available(count);
+            vkEnumerateDeviceExtensionProperties(m_physicalDevice, nullptr, &count, available.data());
+            const auto has = [&](const char* name) {
+                return std::any_of(available.begin(), available.end(),
+                                   [&](const VkExtensionProperties& e) { return std::string_view(e.extensionName) == name; });
+            };
+            if (has(VK_KHR_PRESENT_ID_EXTENSION_NAME) && has(VK_KHR_PRESENT_WAIT_EXTENSION_NAME))
+            {
+                VkPhysicalDevicePresentIdFeaturesKHR queryId{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR };
+                VkPhysicalDevicePresentWaitFeaturesKHR queryWait{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR };
+                queryId.pNext = &queryWait;
+                VkPhysicalDeviceFeatures2 features2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+                features2.pNext = &queryId;
+                vkGetPhysicalDeviceFeatures2(m_physicalDevice, &features2);
+                if (queryId.presentId == VK_TRUE && queryWait.presentWait == VK_TRUE)
+                {
+                    extensions.push_back(VK_KHR_PRESENT_ID_EXTENSION_NAME);
+                    extensions.push_back(VK_KHR_PRESENT_WAIT_EXTENSION_NAME);
+                    presentId.presentId = VK_TRUE;
+                    presentWait.presentWait = VK_TRUE;
+                    presentId.pNext = &presentWait;
+                    descriptorIndexing.pNext = &presentId;
+                    m_presentWaitSupported = true;
+                }
+            }
+        }
+
+        // Diagnostics only (KROM_VK_PIPELINE_STATS=1): register and instruction
+        // counts the driver reports per shader, logged at pipeline creation.
+        VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR pipelineExecutable{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR };
+        m_pipelineStatsEnabled = false;
+        if (const char* statsEnv = std::getenv("KROM_VK_PIPELINE_STATS"); statsEnv && statsEnv[0] == '1')
+        {
+            uint32_t count = 0u;
+            vkEnumerateDeviceExtensionProperties(m_physicalDevice, nullptr, &count, nullptr);
+            std::vector<VkExtensionProperties> available(count);
+            vkEnumerateDeviceExtensionProperties(m_physicalDevice, nullptr, &count, available.data());
+            const bool hasExtension = std::any_of(available.begin(), available.end(), [](const VkExtensionProperties& e) {
+                return std::string_view(e.extensionName) == VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME;
+            });
+            if (hasExtension)
+            {
+                extensions.push_back(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
+                pipelineExecutable.pipelineExecutableInfo = VK_TRUE;
+                pipelineExecutable.pNext = descriptorIndexing.pNext;
+                descriptorIndexing.pNext = &pipelineExecutable;
+                m_pipelineStatsEnabled = true;
+            }
+            else
+                Debug::LogWarning("VulkanDevice: KROM_VK_PIPELINE_STATS set, but the driver lacks %s",
+                                  VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
+        }
+
         VkPhysicalDeviceDynamicRenderingFeatures dynamicRendering{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES };
         dynamicRendering.dynamicRendering = VK_TRUE;
         dynamicRendering.pNext = &descriptorIndexing;
@@ -667,7 +743,66 @@ namespace engine::renderer::vulkan {
         vkGetDeviceQueue(m_device, m_graphicsQueueFamily, 0u, &m_graphicsQueue);
         vkGetDeviceQueue(m_device, m_computeQueueFamily, 0u, &m_computeQueue);
         vkGetDeviceQueue(m_device, m_transferQueueFamily, 0u, &m_transferQueue);
+        if (m_presentWaitSupported)
+        {
+            m_vkWaitForPresent = reinterpret_cast<PFN_vkWaitForPresentKHR>(vkGetDeviceProcAddr(m_device, "vkWaitForPresentKHR"));
+            m_presentWaitSupported = m_vkWaitForPresent != nullptr;
+        }
+        Debug::Log("VulkanDevice: frame pacing via VK_KHR_present_wait %s",
+                   m_presentWaitSupported ? "available" : "not available");
+        if (m_pipelineStatsEnabled)
+        {
+            m_vkGetPipelineExecutableProperties = reinterpret_cast<PFN_vkGetPipelineExecutablePropertiesKHR>(
+                vkGetDeviceProcAddr(m_device, "vkGetPipelineExecutablePropertiesKHR"));
+            m_vkGetPipelineExecutableStatistics = reinterpret_cast<PFN_vkGetPipelineExecutableStatisticsKHR>(
+                vkGetDeviceProcAddr(m_device, "vkGetPipelineExecutableStatisticsKHR"));
+            m_pipelineStatsEnabled = m_vkGetPipelineExecutableProperties && m_vkGetPipelineExecutableStatistics;
+            Debug::Log("VulkanDevice: pipeline statistics %s", m_pipelineStatsEnabled ? "on" : "unavailable");
+        }
         return true;
+    }
+
+    void VulkanDevice::LogPipelineStatistics(VkPipeline pipeline, const char* name) const
+    {
+        if (!m_pipelineStatsEnabled || pipeline == VK_NULL_HANDLE)
+            return;
+        VkPipelineInfoKHR pipelineInfo{ VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR };
+        pipelineInfo.pipeline = pipeline;
+        uint32_t executableCount = 0u;
+        if (m_vkGetPipelineExecutableProperties(m_device, &pipelineInfo, &executableCount, nullptr) != VK_SUCCESS)
+            return;
+        std::vector<VkPipelineExecutablePropertiesKHR> executables(
+            executableCount, VkPipelineExecutablePropertiesKHR{ VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_PROPERTIES_KHR });
+        m_vkGetPipelineExecutableProperties(m_device, &pipelineInfo, &executableCount, executables.data());
+        for (uint32_t i = 0u; i < executableCount; ++i)
+        {
+            VkPipelineExecutableInfoKHR executableInfo{ VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR };
+            executableInfo.pipeline = pipeline;
+            executableInfo.executableIndex = i;
+            uint32_t statCount = 0u;
+            m_vkGetPipelineExecutableStatistics(m_device, &executableInfo, &statCount, nullptr);
+            std::vector<VkPipelineExecutableStatisticKHR> stats(
+                statCount, VkPipelineExecutableStatisticKHR{ VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_STATISTIC_KHR });
+            m_vkGetPipelineExecutableStatistics(m_device, &executableInfo, &statCount, stats.data());
+            std::string line;
+            for (const auto& s : stats)
+            {
+                char value[64] = {};
+                switch (s.format)
+                {
+                case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_BOOL32_KHR:  std::snprintf(value, sizeof(value), "%u", s.value.b32); break;
+                case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_INT64_KHR:   std::snprintf(value, sizeof(value), "%lld", static_cast<long long>(s.value.i64)); break;
+                case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_UINT64_KHR:  std::snprintf(value, sizeof(value), "%llu", static_cast<unsigned long long>(s.value.u64)); break;
+                case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_FLOAT64_KHR: std::snprintf(value, sizeof(value), "%.2f", s.value.f64); break;
+                default: break;
+                }
+                line += " | ";
+                line += s.name;
+                line += '=';
+                line += value;
+            }
+            Debug::Log("PipelineStats '%s' %s:%s", name ? name : "", executables[i].name, line.c_str());
+        }
     }
 
     bool VulkanDevice::CreateGlobalDescriptors()
@@ -892,7 +1027,11 @@ namespace engine::renderer::vulkan {
 
     void VulkanDevice::EnsureFrameContextsForSwapchainImages(uint32_t swapchainImageCount)
     {
-        const uint32_t desiredFrames = std::max(2u, swapchainImageCount + 1u);
+        // The CPU may run at most kFramesInFlight frames ahead of the GPU,
+        // independent of the swapchain's image count (more images only keep
+        // the GPU from waiting for the display).
+        (void)swapchainImageCount;
+        const uint32_t desiredFrames = kFramesInFlight;
         if (desiredFrames == m_framesInFlight && !m_frameContexts.empty())
             return;
 
@@ -2287,6 +2426,8 @@ namespace engine::renderer::vulkan {
         pci.pColorBlendState = &blendState;
         pci.pDynamicState = &dynamicState;
         pci.layout = m_pipelineLayout;
+        if (m_pipelineStatsEnabled)
+            pci.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
 
         entry.topology = desc.topology;
         entry.hasColor = desc.colorFormat != Format::Unknown;
@@ -2309,6 +2450,7 @@ namespace engine::renderer::vulkan {
         ++m_pipelinesCreated;
         ++m_pipelineCacheSessionPipelines;
         m_pipelineCacheDirty = true;
+        LogPipelineStatistics(entry.pipeline, desc.debugName.c_str());
 
         return m_resources.pipelines.Add(entry);
     }
@@ -2524,7 +2666,9 @@ namespace engine::renderer::vulkan {
         const VkResult submitResult = vkQueueSubmit(queueHandle, 1u, &submit, VK_NULL_HANDLE);
         if (submitResult != VK_SUCCESS)
             Debug::LogError("VulkanDevice: ImmediateSubmit vkQueueSubmit failed (%d)", static_cast<int>(submitResult));
+        const auto waitStart = std::chrono::steady_clock::now();
         const VkResult waitResult = vkQueueWaitIdle(queueHandle);
+        AddBackendCpuStall(std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - waitStart).count());
         if (waitResult != VK_SUCCESS)
             Debug::LogError("VulkanDevice: ImmediateSubmit vkQueueWaitIdle failed (%d)", static_cast<int>(waitResult));
 
@@ -2552,7 +2696,11 @@ namespace engine::renderer::vulkan {
             RefreshCompletedFrameFences();
             const uint64_t inFlightFence = dstBuffer->stateRecord.lastSubmissionFenceValue;
             if (inFlightFence > m_completedFenceValue)
+            {
+                const auto waitStart = std::chrono::steady_clock::now();
                 WaitForFenceValue(inFlightFence, UINT64_MAX);
+                AddBackendCpuStall(std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - waitStart).count());
+            }
 
             void* mapped = MapBuffer(handle);
             if (!mapped)
@@ -3032,6 +3180,7 @@ namespace engine::renderer::vulkan {
         m_totalDrawCalls = 0u;
         m_currentFrameSlot = (m_currentFrameSlot + 1u) % std::max(1u, m_framesInFlight);
 
+        const auto slotWaitStart = std::chrono::steady_clock::now();
         if (!m_frameContexts.empty())
         {
             FrameContext& frame = m_frameContexts[m_currentFrameSlot % static_cast<uint32_t>(m_frameContexts.size())];
@@ -3081,6 +3230,11 @@ namespace engine::renderer::vulkan {
             m_timestampWritten[m_currentFrameSlot] = false;
         }
 
+        // Frame pacing reads both before acquiring: the GPU time, and how long
+        // this frame waited for its slot (waiting, not CPU work).
+        if (gpuMs > 0.0f)
+            m_lastGpuFrameMs = gpuMs;
+        m_lastSlotWaitMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - slotWaitStart).count();
         if (m_activeSwapchain)
             m_activeSwapchain->AcquireForFrame();
 

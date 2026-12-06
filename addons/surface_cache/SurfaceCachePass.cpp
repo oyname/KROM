@@ -1576,6 +1576,13 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
             const uint32_t probesX = (w + probeSpacing - 1u) / probeSpacing;
             const uint32_t uniformY = (h + probeSpacing - 1u) / probeSpacing;
             const uint32_t probesY = uniformY + (uniformY + 1u) / 2u;   // incl. the rows of adaptive probes
+            // Each step is timed as a part of the pass (GPU profiler, frame_stats).
+            uint32_t part = ec.BeginGpuPart();
+            const auto nextPart = [&](const char* finished)
+            {
+                ec.EndGpuPart(finished, part);
+                part = ec.BeginGpuPart();
+            };
             // Adaptive probes (Lumen: ScreenProbeAdaptivePlacementCS): clear the
             // lists, then place them on the grids of 8 and 4 pixels.
             {
@@ -1615,6 +1622,7 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
                 cmd.TransitionResource(view.probeAdaptive, ResourceState::UnorderedAccess, ResourceState::ShaderRead);
                 cmd.TransitionResource(view.probeTileLists, ResourceState::UnorderedAccess, ResourceState::ShaderRead);
             }
+            nextPart("Place");
             // Ray generation (Lumen's structured importance sampling): reads the
             // last frame's filtered radiance (probeRaysB) and probes before this
             // frame's passes write them.
@@ -1641,10 +1649,13 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
                     cmd.SetShaderResource(slot, TextureHandle::Invalid(), ShaderStageMask::Compute);
                 cmd.TransitionResource(view.probeRayInfo, ResourceState::UnorderedAccess, ResourceState::ShaderRead);
             }
+            nextPart("Generate");
             drawPass(view.probeTraces, probesX * kProbeRaysSide, probesY * kProbeRaysSide, raysPipeline,
                      TextureHandle::Invalid(), TextureHandle::Invalid(), true, true, view.probeRayInfo, kRayInfoRaysSlot);
+            nextPart("Trace");
             drawPass(view.probeRays, probesX * kProbeRaysSide, probesY * kProbeRaysSide, compositePipeline,
                      probeTracesTex, TextureHandle::Invalid(), false, false, view.probeRayInfo, kRayInfoCompositeSlot);
+            nextPart("Composite");
             // The filter per direction, ping-pong between the two ray targets.
             bool inB = false;
             for (uint32_t pass = 0u; pass < kRayFilterPasses; ++pass)
@@ -1653,10 +1664,14 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
                          rayFilterPipeline, inB ? probeRaysBTex : probeRaysTex, TextureHandle::Invalid(), false, false);
                 inB = !inB;
             }
+            nextPart("RayFilter");
             drawPass(view.probes, probesX * kProbeShSide, probesY * kProbeShSide, integratePipeline, inB ? probeRaysBTex : probeRaysTex,
                      probeTracesTex, false, false);
+            nextPart("Integrate");
             drawPass(view.temporal, w, h, temporalPipeline, probesTex, lastTex, false, true);
+            nextPart("Temporal");
             drawPass(view.history[next], w, h, filterPipeline, temporalTex, TextureHandle::Invalid(), false, false);
+            ec.EndGpuPart("Filter", part);
 
             view.parity = next;
             view.previous = view.current;
@@ -1688,7 +1703,9 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
             cmd.SetConstantBuffer(CBSlots::PerPass, cb, ShaderStageMask::Fragment);
             cmd.SetShaderResource(TexSlots::PassSRV0, depth, ShaderStageMask::Fragment);
             cmd.SetShaderResource(TexSlots::PassSRV1, result, ShaderStageMask::Fragment);
+            const uint32_t part = ec.BeginGpuPart();
             cmd.Draw(3u, 1u, 0u, 0u);
+            ec.EndGpuPart("Output", part);
             for (uint32_t slot : { TexSlots::PassSRV0, TexSlots::PassSRV1 })
                 cmd.SetShaderResource(slot, TextureHandle::Invalid(), ShaderStageMask::Fragment);
         });

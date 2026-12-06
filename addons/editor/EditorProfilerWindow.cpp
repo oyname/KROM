@@ -368,13 +368,35 @@ void DrawGpuSection(EditorFrameContext& ctx)
     if (ImGui::Checkbox(Translate("gpu_timing.sort"), &sortByTime))
         ctx.state.profilerSections ^= kOptionSortGpu;
 
+    // A pass with its parts (report order: parts right after their pass).
+    struct PassGroup
+    {
+        const GpuPassTiming*              pass = nullptr;
+        std::vector<const GpuPassTiming*> parts;
+    };
+    std::vector<PassGroup> groups;
+    for (const GpuPassTiming& pass : report.passes)
+    {
+        if (!pass.part || groups.empty())
+            groups.push_back(PassGroup{ &pass, {} });
+        else
+            groups.back().parts.push_back(&pass);
+    }
+    const auto byTime = [](const GpuPassTiming* a, const GpuPassTiming* b) { return a->ms > b->ms; };
+    if (sortByTime)
+    {
+        std::stable_sort(groups.begin(), groups.end(),
+                         [&](const PassGroup& a, const PassGroup& b) { return byTime(a.pass, b.pass); });
+        for (PassGroup& group : groups)
+            std::stable_sort(group.parts.begin(), group.parts.end(), byTime);
+    }
     std::vector<const GpuPassTiming*> rows;
     rows.reserve(report.passes.size());
-    for (const GpuPassTiming& pass : report.passes)
-        rows.push_back(&pass);
-    if (sortByTime)
-        std::stable_sort(rows.begin(), rows.end(),
-                         [](const GpuPassTiming* a, const GpuPassTiming* b) { return a->ms > b->ms; });
+    for (const PassGroup& group : groups)
+    {
+        rows.push_back(group.pass);
+        rows.insert(rows.end(), group.parts.begin(), group.parts.end());
+    }
 
     const float scale = ImGui::GetStyle().FontScaleMain;
     const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
@@ -391,7 +413,16 @@ void DrawGpuSection(EditorFrameContext& ctx)
             const float share = report.totalMs > 0.f ? pass->ms / report.totalMs : 0.f;
             ImGui::TableNextRow();
             ImGui::TableSetColumnIndex(0);
-            ImGui::TextUnformatted(pass->name.c_str());
+            if (pass->part)
+            {
+                // Indented, without the pass name in front.
+                const size_t dot = pass->name.find('.');
+                ImGui::Indent(16.f * scale);
+                ImGui::TextDisabled("%s", dot == std::string::npos ? pass->name.c_str() : pass->name.c_str() + dot + 1);
+                ImGui::Unindent(16.f * scale);
+            }
+            else
+                ImGui::TextUnformatted(pass->name.c_str());
             ImGui::TableSetColumnIndex(1);
             char overlay[16];
             std::snprintf(overlay, sizeof(overlay), "%.0f %%", share * 100.f);

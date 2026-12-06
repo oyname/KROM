@@ -15,7 +15,9 @@
 
 #include "renderer/IDevice.hpp"
 #include "renderer/ShaderBindingModel.hpp"
+#include "renderer/FramePacer.hpp"
 #include <array>
+#include <chrono>
 #include <filesystem>
 #include <functional>
 #include <mutex>
@@ -231,6 +233,13 @@ namespace engine::renderer::vulkan {
             m_hasAcquiredImage = false;
         }
 
+        // Frame pacing with VK_KHR_present_wait (FIFO only), see VulkanSwapchain.cpp.
+        // Presents that may be queued. 1 was measured worse (GPU 9 ms at 144 Hz:
+        // ~58 fps, 2-3 refreshes per frame); 2 gives a steady 72 fps there.
+        static constexpr uint64_t kPresentPacingLatency = 2u;
+        [[nodiscard]] bool IsPresentPacingActive() const noexcept;
+        void WaitForPresentPacing();
+
         void Destroy();
         bool CreateSurface();
         bool CreateSwapchainResources(VkSwapchainKHR oldSwapchain = VK_NULL_HANDLE);
@@ -259,6 +268,14 @@ namespace engine::renderer::vulkan {
         uint32_t m_currentImageIndex = kInvalidImageIndex;
         bool m_hasAcquiredImage = false;
         bool m_recreatePending = false;
+        uint64_t m_lastPresentId = 0u;   // per VkSwapchainKHR; 0 = none yet
+        FramePacer m_pacer;
+        double m_refreshMs = 0.0;          // one refresh of the window's monitor; 0 = unknown
+        uint32_t m_refreshQueryCountdown = 0u;
+        bool m_hasPacingTimes = false;
+        std::chrono::steady_clock::time_point m_lastFrameStart{};
+        std::chrono::steady_clock::time_point m_lastPacingEnd{};
+        void* m_pacingTimer = nullptr;     // Windows high-resolution waitable timer
     };
 
     class VulkanFence final : public IFence
@@ -546,6 +563,17 @@ namespace engine::renderer::vulkan {
         void AddSubmittedDrawCalls(uint32_t count) noexcept { m_totalDrawCalls += count; }
         void ResetBackendFrameDiagnostics() noexcept;
         void AddBackendAcquireTime(float ms) noexcept;
+        void AddBackendCpuStall(float ms) noexcept;
+        // VK_KHR_present_id + VK_KHR_present_wait enabled (frame pacing).
+        [[nodiscard]] bool IsPresentWaitSupported() const noexcept { return m_presentWaitSupported; }
+        [[nodiscard]] float GetLastGpuFrameMs() const noexcept { return m_lastGpuFrameMs; }
+        [[nodiscard]] float GetLastSlotWaitMs() const noexcept { return m_lastSlotWaitMs; }
+        // Waits until the present with this id (or a later one) was shown. VK_TIMEOUT after timeoutNs.
+        VkResult WaitForPresent(VkSwapchainKHR swapchain, uint64_t presentId, uint64_t timeoutNs) const
+        {
+            return m_vkWaitForPresent ? m_vkWaitForPresent(m_device, swapchain, presentId, timeoutNs)
+                                      : VK_ERROR_EXTENSION_NOT_PRESENT;
+        }
         void AddBackendQueueSubmitTime(float ms) noexcept;
         void SetBackendPresentTime(float ms) noexcept;
         void AddBackendDescriptorRematerialization() noexcept;
@@ -761,10 +789,23 @@ namespace engine::renderer::vulkan {
         bool m_debugEnabled = false;
         uint64_t m_frameIndex = 0u;
         uint32_t m_currentFrameSlot = 0u;
-        uint32_t m_framesInFlight = 3u;
+        static constexpr uint32_t kFramesInFlight = 2u;
+        uint32_t m_framesInFlight = kFramesInFlight;
         uint32_t m_totalDrawCalls = 0u;
         mutable std::mutex m_backendDiagnosticsMutex;
         BackendFrameDiagnostics m_backendDiagnostics{};
+        float m_lastGpuFrameMs = 0.0f;   // GPU time of the last finished frame (timestamps)
+        float m_lastSlotWaitMs = 0.0f;   // this frame's wait for its frame slot (BeginFrame)
+        bool m_presentWaitSupported = false;
+        PFN_vkWaitForPresentKHR m_vkWaitForPresent = nullptr;
+        // KROM_VK_PIPELINE_STATS=1: driver statistics (registers, instructions)
+        // of every graphics pipeline in the log (VK_KHR_pipeline_executable_properties).
+        bool m_pipelineStatsEnabled = false;
+        PFN_vkGetPipelineExecutablePropertiesKHR m_vkGetPipelineExecutableProperties = nullptr;
+        PFN_vkGetPipelineExecutableStatisticsKHR m_vkGetPipelineExecutableStatistics = nullptr;
+        void LogPipelineStatistics(VkPipeline pipeline, const char* name) const;
+        float m_pendingCpuStallMs = 0.0f;
+        uint32_t m_pendingCpuStalls = 0u;
         uint64_t m_completedFenceValue = 0u;
         uint64_t m_lastSubmittedFenceValue = 0u;
         uint64_t m_nextExternalFenceValue = 0u;

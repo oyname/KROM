@@ -41,6 +41,7 @@
 #include "addons/contact_shadow/ContactShadowFeature.hpp"
 #include "addons/shadow/ShadowFeature.hpp"
 #include "renderer/GpuPassProfiler.hpp"
+#include "renderer/FramePacer.hpp"
 #include "renderer/FrameGraphStage.hpp"
 #include "renderer/IBLBaker.hpp"
 #include "renderer/RenderPipelineRecipe.hpp"
@@ -3603,6 +3604,63 @@ static void TestGpuPassProfiler(test::TestContext& ctx)
     CHECK(ctx, !device.timestampsEnabled);
     profiler.RecordPass(9u, "Shadow", 0u, 1u);
     CHECK(ctx, profiler.GetReport().passes.empty());
+
+    // Parts of a pass ("<pass>.<part>") are recorded before the pass itself,
+    // listed right after it and left out of the total.
+    profiler.SetEnabled(device, true);
+    profiler.RecordPass(10u, "Gather.Trace", 1u, 2u);
+    profiler.RecordPass(10u, "Gather.Filter", 2u, 3u);
+    profiler.RecordPass(10u, "Gather", 0u, 3u);
+    profiler.RecordPass(10u, "Opaque", 3u, 4u);
+    GpuTimestampFrame f10;
+    f10.frameId = 10u;
+    f10.timestampsMs = { 0.0, 0.5, 2.5, 3.0, 4.0 };
+    f10.valid = { true, true, true, true, true };
+    device.completedTimestamps.push_back(f10);
+    profiler.Collect(device, 12.0);
+    report = profiler.GetReport();
+    CHECK_EQ(ctx, report.passes.size(), size_t{ 4u });
+    if (report.passes.size() == 4u)
+    {
+        CHECK(ctx, report.passes[0].name == "Gather" && !report.passes[0].part);
+        CHECK(ctx, report.passes[1].name == "Gather.Trace" && report.passes[1].part);
+        CHECK(ctx, report.passes[2].name == "Gather.Filter" && report.passes[2].part);
+        CHECK(ctx, report.passes[3].name == "Opaque" && !report.passes[3].part);
+        CHECK(ctx, std::fabs(report.passes[1].ms - 2.0f) < 1e-4f);
+    }
+    CHECK(ctx, std::fabs(report.totalMs - 4.0f) < 1e-4f);   // Gather 3 + Opaque 1
+}
+
+static void TestFramePacer(test::TestContext& ctx)
+{
+    const double refresh = 1000.0 / 144.0;   // 6.94 ms
+    FramePacer pacer;
+    // Fits one refresh: stays at 1.
+    for (int i = 0; i < 30; ++i) pacer.Update(4.5, refresh);
+    CHECK_EQ(ctx, pacer.RefreshesPerFrame(), 1u);
+    // 9.3 ms: needs 2 refreshes, taken at once (smoothing needs a few frames).
+    for (int i = 0; i < 10; ++i) pacer.Update(9.3, refresh);
+    CHECK_EQ(ctx, pacer.RefreshesPerFrame(), 2u);
+    // A single short frame does not go back to 1.
+    pacer.Update(3.0, refresh);
+    CHECK_EQ(ctx, pacer.RefreshesPerFrame(), 2u);
+    // A single or double hitch (loading) does not raise it.
+    pacer.Update(100.0, refresh);
+    pacer.Update(100.0, refresh);
+    pacer.Update(9.0, refresh);
+    CHECK_EQ(ctx, pacer.RefreshesPerFrame(), 2u);
+    // Light work for long enough: back to 1.
+    for (uint32_t i = 0; i < FramePacer::kDownFrames + 20u; ++i) pacer.Update(4.0, refresh);
+    CHECK_EQ(ctx, pacer.RefreshesPerFrame(), 1u);
+    // Just under one refresh but above the threshold: 2 (a miss would cost more).
+    for (int i = 0; i < 20; ++i) pacer.Update(6.7, refresh);
+    CHECK_EQ(ctx, pacer.RefreshesPerFrame(), 2u);
+    // Very heavy work is clamped.
+    for (int i = 0; i < 20; ++i) pacer.Update(100.0, refresh);
+    CHECK_EQ(ctx, pacer.RefreshesPerFrame(), FramePacer::kMaxRefreshesPerFrame);
+    // Invalid input changes nothing.
+    pacer.Update(5.0, 0.0);
+    CHECK_EQ(ctx, pacer.RefreshesPerFrame(), FramePacer::kMaxRefreshesPerFrame);
 }
 
 static void TestRenderWorldParallelDrawListsMatchSerial(test::TestContext& ctx)
@@ -7931,6 +7989,7 @@ int RunRendererTests()
         .Add("Shadow atlas packs tiles of different sizes", TestShadowAtlasLayout)
         .Add("Shadow quality overrides light resolution and filter", TestShadowQualityOverridesLightResolutionAndFilter)
         .Add("GPU pass profiler", TestGpuPassProfiler)
+        .Add("Frame pacer picks equal refreshes per frame", TestFramePacer)
         .Add("Tonemap operator names", TestTonemapOperatorNames)
         .Add("Shading settings flags", TestShadingSettingsFlags)
         .Add("MSAA recipe", TestMsaaRecipe)

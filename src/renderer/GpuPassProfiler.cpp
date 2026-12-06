@@ -120,13 +120,29 @@ GpuPassTimingReport GpuPassProfiler::GetReport() const
     report.enabled = m_enabled;
     report.supported = m_supported;
     std::lock_guard<std::mutex> lock(m_reportMutex);
+    const auto find = [&](const std::string& name) {
+        return std::find_if(m_smoothed.begin(), m_smoothed.end(), [&](const Smoothed& s) { return s.name == name; });
+    };
+    // Parts ("<pass>.<part>") are recorded before their pass ends; list each
+    // pass first, then its parts in recorded order.
     for (const std::string& name : m_lastOrder)
     {
-        auto it = std::find_if(m_smoothed.begin(), m_smoothed.end(), [&](const Smoothed& s) { return s.name == name; });
+        if (name.find('.') != std::string::npos)
+            continue;
+        auto it = find(name);
         if (it == m_smoothed.end())
             continue;
-        report.passes.push_back(GpuPassTiming{ it->name, static_cast<float>(it->ms) });
+        report.passes.push_back(GpuPassTiming{ it->name, static_cast<float>(it->ms), false });
         report.totalMs += static_cast<float>(it->ms);
+        const std::string prefix = name + ".";
+        for (const std::string& partName : m_lastOrder)
+        {
+            if (partName.size() <= prefix.size() || partName.compare(0, prefix.size(), prefix) != 0)
+                continue;
+            auto part = find(partName);
+            if (part != m_smoothed.end())
+                report.passes.push_back(GpuPassTiming{ part->name, static_cast<float>(part->ms), true });
+        }
     }
     return report;
 }

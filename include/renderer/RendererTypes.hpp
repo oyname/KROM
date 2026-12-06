@@ -538,6 +538,12 @@ struct SwapchainRuntimeDesc
     bool tracksPerBufferOwnership = true;
     bool resizeRequiresRecreate = false;
     bool destructionRequiresFenceRetirement = false;
+    // Diagnostics only (frame_stats): how the backend presents, e.g. "fifo",
+    // "mailbox", "immediate", "dxgi_discard". Static string, never null.
+    const char* presentMode = "";
+    // Diagnostics only: refreshes each frame stays on screen when the backend
+    // paces frames (FramePacer); 0 = not paced.
+    uint32_t refreshesPerFrame = 0u;
 };
 
 struct SwapchainFrameStatus
