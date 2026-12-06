@@ -121,6 +121,8 @@ struct RenderStats
     float backendQueueSubmitMs = 0.0f;
     float backendPresentMs = 0.0f;
     float backendGpuFrameMs = 0.0f;
+    float backendCpuStallMs = 0.0f;   // see BackendFrameDiagnostics::cpuStallMs
+    uint32_t backendCpuStalls = 0u;
     uint32_t backendDescriptorRematerializations = 0u;
     uint32_t backendDescriptorSetAllocations = 0u;
     uint32_t backendDescriptorSetUpdates = 0u;

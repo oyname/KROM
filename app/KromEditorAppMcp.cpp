@@ -135,6 +135,17 @@ struct FrameStatsState
     uint32_t                 frames = 60u;
     uint32_t                 warmup = 0u;
     std::vector<double>      cpuMs;
+    bool                     series = false;   // return the frames one by one
+    std::vector<double>      acquireMs;        // per frame: backend acquire / wait for a backbuffer
+    std::vector<double>      presentMs;        // per frame: backend present
+    std::vector<double>      beginFrameMs;     // per frame: backend begin frame (frame-slot fence wait + acquire)
+    std::vector<double>      editorUiMs;       // per frame: editor UI
+    std::vector<double>      recordMs;         // per frame: render record
+    std::vector<double>      notMeasuredMs;    // per frame: outside all stages (window messages, waiting)
+    std::vector<double>      stallMs;          // per frame: CPU blocked on the GPU outside pacing (Vulkan)
+    std::vector<double>      stalls;           // per frame: number of such stalls
+    std::vector<double>      platformWindowsMs; // per frame: drawing detached editor windows (own swapchains)
+    uint32_t                 platformWindows = 0u;
     std::map<std::string, double> gpuSum;
     std::vector<std::string> gpuOrder;
     double                   gpuTotalSum = 0.0;
@@ -981,14 +992,18 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         "a stage), the passes that took longest to record, average render counters (proxies, "
         "draws, shadow views and casters, material binds) and GPU time per render pass. GPU pass "
         "timing is switched on for the measurement if needed; the first frames after that are "
-        "skipped. GPU values are the profiler's smoothed values (0.5 s).",
+        "skipped. GPU values are the profiler's smoothed values (0.5 s). Entries with partOf are "
+        "steps inside that pass (e.g. SurfaceCacheApply.Trace), already contained in its time and "
+        "not in totalMs.",
         R"j({"type":"object","properties":{)j"
-        R"j("frames":{"type":"integer","description":"Frames to measure, default 60, 5 to 1200"}}})j",
+        R"j("frames":{"type":"integer","description":"Frames to measure, default 60, 5 to 1200"},)j"
+        R"j("series":{"type":"boolean","description":"Also return every measured frame (ms): frame time, acquire (waiting for a backbuffer), present, beginFrame (frame-slot fence wait + acquire), editor UI, render record and notMeasured, to see the frame pacing"}}})j",
         [this](McpCall& call) {
             if (!call.state)
             {
                 auto state = std::make_shared<FrameStatsState>();
                 state->frames = static_cast<uint32_t>(std::clamp(call.ArgNumber("frames", 60.0), 5.0, 1200.0));
+                state->series = call.ArgBool("series", false);
                 const bool alreadyOn = m_renderLoop.GetRenderSystem().GetGpuPassTimings().enabled;
                 state->warmup = alreadyOn ? 1u : 40u;
                 m_mcpGpuTimingUsers.fetch_add(1u);
@@ -1013,6 +1028,16 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 const double renderOther = std::max(0.0, app[5] - ui - rs.prepareFrameMs - rs.executeRecordMs -
                                                          rs.executeSubmitMs - rs.executePresentMs);
                 const double measured = app[0] + app[1] + app[2] + app[3] + app[4] + app[5];
+                state.acquireMs.push_back(rs.backendAcquireMs);
+                state.presentMs.push_back(rs.executePresentMs);
+                state.beginFrameMs.push_back(rs.backendBeginFrameMs);
+                state.editorUiMs.push_back(ui);
+                state.recordMs.push_back(rs.executeRecordMs);
+                state.notMeasuredMs.push_back(std::max(0.0, frameMs - measured));
+                state.stallMs.push_back(rs.backendCpuStallMs);
+                state.stalls.push_back(rs.backendCpuStalls);
+                state.platformWindowsMs.push_back(m_platformWindowsMs);
+                state.platformWindows = std::max(state.platformWindows, m_platformWindowCount);
                 AddSample(state.cpuSum, {
                     {"sceneUpdate", app[0]}, {"assets", app[1]}, {"views", app[2]}, {"gizmos", app[3]},
                     {"particles", app[4]}, {"editorUi", ui}, {"renderPrepare", rs.prepareFrameMs},
@@ -1076,7 +1101,10 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             for (const auto& [name, ms] : passes)
             {
                 if (!passJson.empty()) passJson += ",\n";
-                passJson += "{\"name\":" + JsonQuote(name) + ",\"ms\":" + Num(ms) + "}";
+                // "<pass>.<part>": a step inside the pass above it, already in its time.
+                const size_t dot = name.find('.');
+                passJson += "{\"name\":" + JsonQuote(name) + ",\"ms\":" + Num(ms) +
+                            (dot == std::string::npos ? std::string() : ",\"partOf\":" + JsonQuote(name.substr(0, dot))) + "}";
             }
             std::string json = "{\"frames\":" + std::to_string(sorted.size());
             std::vector<std::pair<std::string, std::pair<double, uint32_t>>> slow(state.slowPassSum.begin(), state.slowPassSum.end());
@@ -1097,6 +1125,35 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                     ",\"samples\":" + std::to_string(state.gpuSamples) +
                     ",\"totalMs\":" + Num(state.gpuSamples ? state.gpuTotalSum / state.gpuSamples : 0.0) +
                     ",\"passes\":[\n" + passJson + "\n]}";
+            if (auto* swapchain = m_renderLoop.GetRenderSystem().GetSwapchain())
+            {
+                const auto runtime = swapchain->GetRuntimeDesc();
+                const auto status = swapchain->QueryFrameStatus();
+                json += ",\"swapchain\":{\"presentMode\":" + JsonQuote(runtime.presentMode ? runtime.presentMode : "") +
+                        ",\"images\":" + std::to_string(status.bufferCount) +
+                        ",\"refreshesPerFrame\":" + std::to_string(runtime.refreshesPerFrame) + "}";
+            }
+            if (state.series)
+            {
+                // Measured order (not sorted), rounded to 0.01 ms.
+                const auto list = [](const std::vector<double>& values) {
+                    std::string out;
+                    for (const double v : values)
+                    {
+                        if (!out.empty()) out += ',';
+                        char buffer[32];
+                        std::snprintf(buffer, sizeof(buffer), "%.2f", v);
+                        out += buffer;
+                    }
+                    return "[" + out + "]";
+                };
+                json += ",\"series\":{\"frameMs\":" + list(state.cpuMs) + ",\"acquireMs\":" + list(state.acquireMs) +
+                        ",\"presentMs\":" + list(state.presentMs) + ",\"beginFrameMs\":" + list(state.beginFrameMs) +
+                        ",\"editorUiMs\":" + list(state.editorUiMs) + ",\"recordMs\":" + list(state.recordMs) +
+                        ",\"notMeasuredMs\":" + list(state.notMeasuredMs) + ",\"stallMs\":" + list(state.stallMs) +
+                        ",\"stalls\":" + list(state.stalls) + ",\"platformWindowsMs\":" + list(state.platformWindowsMs) +
+                        ",\"platformWindows\":" + std::to_string(state.platformWindows) + "}";
+            }
             json += ",\"playing\":" + std::string(m_playActive ? "true" : "false") + "}";
             call.Finish(JsonResult(std::move(json)));
             return true;

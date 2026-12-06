@@ -1,5 +1,6 @@
 #include "SurfaceCacheFeature.hpp"
 #include "SurfaceCachePass.hpp"
+#include "addons/lighting/LightingFrameData.hpp"
 
 #include "assets/AssetRegistry.hpp"
 #include "core/Debug.hpp"
@@ -270,6 +271,17 @@ public:
                 params.flags = kSurfaceCacheShadeFlagEnabled;
                 params.strength = std::clamp(s.strength, 0.0f, 4.0f);
                 params.depthTolerance = std::clamp(s.depthTolerance, 0.001f, 1.0f);
+            }
+            // Far shadows: the first directional light with shadows (the far shadow
+            // pass reads its direction from PerFrame lights[], hence at most 7).
+            if (s.farShadows && res->programsReady && res->farShadowPipelines[0].IsValid() && frame && frame->world &&
+                frame->world->gpu.tlasNodeCount > 0u)
+            {
+                const auto* lighting = ctx.GetFrameData<engine::addons::lighting::LightingFrameData>();
+                const int light = lighting ? SelectFarShadowLight(lighting->lights) : -1;
+                if (light >= 0)
+                    params.flags |= kSurfaceCacheShadeFlagFarShadow |
+                                    (static_cast<uint32_t>(light) << kSurfaceCacheShadeFarLightShift);
             }
         }
         WriteFrameParameterBlock(fc, kSurfaceCacheFrameParameterBlock, params);

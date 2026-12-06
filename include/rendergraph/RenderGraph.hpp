@@ -114,6 +114,21 @@ struct RGExecContext
     // Wird von Execute(CompiledFrame) gesetzt - zeigt auf frame.resources
     const std::vector<CompiledResourceSnapshot>* resources = nullptr;
 
+    // Set while GPU pass timing is on. An executor can time parts of its pass
+    // with BeginGpuPart/EndGpuPart; the profiler lists them below the pass as
+    // "<pass>.<part>" and leaves them out of the frame total.
+    std::function<void(const char* part, uint32_t beginIndex, uint32_t endIndex)> recordGpuPart;
+
+    [[nodiscard]] uint32_t BeginGpuPart() const
+    {
+        return (recordGpuPart && cmd) ? cmd->WriteGpuTimestamp() : kInvalidGpuTimestamp;
+    }
+    void EndGpuPart(const char* part, uint32_t beginIndex) const
+    {
+        if (recordGpuPart && cmd && beginIndex != kInvalidGpuTimestamp)
+            recordGpuPart(part, beginIndex, cmd->WriteGpuTimestamp());
+    }
+
     [[nodiscard]] TextureHandle      GetTexture(RGResourceID id)      const noexcept;
     [[nodiscard]] RenderTargetHandle GetRenderTarget(RGResourceID id) const noexcept;
     [[nodiscard]] BufferHandle       GetBuffer(RGResourceID id)       const noexcept;

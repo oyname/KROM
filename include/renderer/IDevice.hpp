@@ -33,6 +33,10 @@ struct BackendFrameDiagnostics
     float queueSubmitMs = 0.0f;
     float presentMs = 0.0f;
     float gpuFrameMs = 0.0f;
+    // CPU blocked on the GPU outside the frame pacing: immediate submits that
+    // wait for the queue, writes into buffers the GPU still reads.
+    float cpuStallMs = 0.0f;
+    uint32_t cpuStalls = 0u;
     uint32_t descriptorRematerializations = 0u;
     uint32_t descriptorSetAllocations = 0u;
     uint32_t descriptorSetUpdates = 0u;

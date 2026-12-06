@@ -2,6 +2,7 @@
 #include "core/Debug.hpp"
 #include <algorithm>
 #include <chrono>
+#include <thread>
 
 #if defined(KROM_VULKAN_HAS_GLFW) && KROM_VULKAN_HAS_GLFW
 #   define GLFW_INCLUDE_NONE
@@ -63,6 +64,11 @@ VulkanSwapchain::VulkanSwapchain(VulkanDevice& device, const IDevice::SwapchainD
 VulkanSwapchain::~VulkanSwapchain()
 {
     Destroy();
+#ifdef _WIN32
+    if (m_pacingTimer)
+        CloseHandle(static_cast<HANDLE>(m_pacingTimer));
+#endif
+    m_pacingTimer = nullptr;
 }
 
 bool VulkanSwapchain::CreateSurface()
@@ -169,7 +175,12 @@ bool VulkanSwapchain::CreateSwapchainResources(VkSwapchainKHR oldSwapchain)
         m_recreatePending = true;
         return false;
     }
-    const uint32_t imageCount = std::max(caps.minImageCount, std::min(m_bufferCount, caps.maxImageCount > 0u ? caps.maxImageCount : m_bufferCount));
+    // One image more than the minimum (Vulkan's usual advice): with only two
+    // images under FIFO a frame that takes longer than one refresh blocks the
+    // CPU unevenly in vkAcquireNextImageKHR (0 / 6 / 17 ms in a 3-frame cycle at
+    // 144 Hz). The CPU lead is limited by the frames in flight, not by this.
+    const uint32_t wantedImages = std::max({ m_bufferCount, caps.minImageCount + 1u, 3u });
+    const uint32_t imageCount = caps.maxImageCount > 0u ? std::min(wantedImages, caps.maxImageCount) : wantedImages;
 
     VkImageUsageFlags requestedUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     if ((caps.supportedUsageFlags & VK_IMAGE_USAGE_SAMPLED_BIT) != 0u)
@@ -210,6 +221,9 @@ bool VulkanSwapchain::CreateSwapchainResources(VkSwapchainKHR oldSwapchain)
     DestroyBackbufferResources();
 
     m_swapchain = newSwapchain;
+    m_lastPresentId = 0u;   // present ids count per swapchain
+    m_hasPacingTimes = false;
+    m_refreshQueryCountdown = 0u;   // the window may be on another monitor now
 
     uint32_t actualCount = 0u;
     vkGetSwapchainImagesKHR(m_device->GetVkDevice(), m_swapchain, &actualCount, nullptr);
@@ -437,6 +451,8 @@ void VulkanSwapchain::AcquireNextImage()
         return;
     }
 
+    WaitForPresentPacing();
+
     m_currentAcquireSemaphoreIndex = m_device->GetCurrentFrameSlot() % static_cast<uint32_t>(m_imageAvailableSemaphores.size());
     const VkSemaphore imageAvailable = GetImageAvailableSemaphore();
     if (imageAvailable == VK_NULL_HANDLE)
@@ -505,6 +521,108 @@ void VulkanSwapchain::AcquireNextImage()
     Debug::LogError("VulkanSwapchain: vkAcquireNextImageKHR failed (%d)", static_cast<int>(result));
 }
 
+bool VulkanSwapchain::IsPresentPacingActive() const noexcept
+{
+    // Only FIFO waits for the display; mailbox/immediate run unthrottled on purpose.
+    return m_device && m_device->IsPresentWaitSupported() && m_swapchain != VK_NULL_HANDLE &&
+           (m_presentMode == VK_PRESENT_MODE_FIFO_KHR || m_presentMode == VK_PRESENT_MODE_FIFO_RELAXED_KHR);
+}
+
+namespace {
+
+// One refresh of the monitor the window is on, in ms; 0 when unknown.
+double QueryRefreshMs([[maybe_unused]] const platform::NativeWindowHandle& window)
+{
+#ifdef _WIN32
+    const HWND hwnd = static_cast<HWND>(window.native);
+    HMONITOR monitor = hwnd ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) : MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFOEXW info{};
+    info.cbSize = sizeof(info);
+    if (!monitor || !GetMonitorInfoW(monitor, &info))
+        return 0.0;
+    DEVMODEW mode{};
+    mode.dmSize = sizeof(mode);
+    if (!EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode) || mode.dmDisplayFrequency <= 1u)
+        return 0.0;
+    return 1000.0 / static_cast<double>(mode.dmDisplayFrequency);
+#else
+    return 0.0;
+#endif
+}
+
+} // namespace
+
+void VulkanSwapchain::WaitForPresentPacing()
+{
+    using Clock = std::chrono::steady_clock;
+    if (!IsPresentPacingActive())
+    {
+        m_hasPacingTimes = false;
+        return;
+    }
+    const Clock::time_point workEnd = Clock::now();
+
+    // 1) Like DXGI's frame latency: the present before the last one must be on
+    //    screen before a new frame starts, so the CPU never runs ahead of the
+    //    display. Bounded: a hidden or minimised window may never show one.
+    if (m_lastPresentId >= kPresentPacingLatency)
+    {
+        const uint64_t target = m_lastPresentId - (kPresentPacingLatency - 1u);
+        const VkResult result = m_device->WaitForPresent(m_swapchain, target, 50ull * 1000ull * 1000ull);
+        if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_ERROR_SURFACE_LOST_KHR)
+            m_recreatePending = true;
+    }
+
+    // 2) Equal time on screen: a frame that needs a bit more than one refresh
+    //    would otherwise be shown alternately 1 and 3 refreshes (frames of 7
+    //    and 21 ms in turn at 144 Hz). The pacer picks how many refreshes a
+    //    frame needs; frames then start at least that far apart.
+    if (m_refreshQueryCountdown == 0u)
+    {
+        m_refreshMs = QueryRefreshMs(m_desc.windowHandle);   // the window may move to another monitor
+        m_refreshQueryCountdown = 120u;
+    }
+    --m_refreshQueryCountdown;
+    if (m_refreshMs <= 0.0)
+    {
+        m_hasPacingTimes = false;
+        return;
+    }
+    if (m_hasPacingTimes)
+    {
+        const double cpuMs = std::max(0.0, std::chrono::duration<double, std::milli>(workEnd - m_lastPacingEnd).count() -
+                                               static_cast<double>(m_device->GetLastSlotWaitMs()));
+        const double workMs = std::max(cpuMs, static_cast<double>(m_device->GetLastGpuFrameMs()));
+        const uint32_t refreshes = m_pacer.Update(workMs, m_refreshMs);
+        // A little short of the full interval: the present wait above keeps
+        // the phase on the display, this only stops a frame from starting early.
+        const auto interval = std::chrono::duration<double, std::milli>(refreshes * m_refreshMs * 0.97);
+        const Clock::time_point due = m_lastFrameStart + std::chrono::duration_cast<Clock::duration>(interval);
+        Clock::time_point now = Clock::now();
+#ifdef _WIN32
+        if (due - now > std::chrono::milliseconds(2))
+        {
+            if (!m_pacingTimer)
+                m_pacingTimer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+            if (m_pacingTimer)
+            {
+                // Wake about 1 ms early, then spin to the exact time.
+                const auto sleepFor = std::chrono::duration_cast<std::chrono::microseconds>(due - now - std::chrono::milliseconds(1));
+                LARGE_INTEGER dueTime{};
+                dueTime.QuadPart = -static_cast<LONGLONG>(sleepFor.count()) * 10;   // relative, 100 ns units
+                if (SetWaitableTimer(static_cast<HANDLE>(m_pacingTimer), &dueTime, 0, nullptr, nullptr, FALSE))
+                    WaitForSingleObject(static_cast<HANDLE>(m_pacingTimer), INFINITE);
+            }
+        }
+#endif
+        while ((now = Clock::now()) < due)
+            std::this_thread::yield();
+    }
+    m_lastFrameStart = Clock::now();
+    m_lastPacingEnd = m_lastFrameStart;
+    m_hasPacingTimes = true;
+}
+
 bool VulkanSwapchain::AcquireForFrame()
 {
     const auto acquireStart = std::chrono::steady_clock::now();
@@ -544,6 +662,16 @@ SwapchainRuntimeDesc VulkanSwapchain::GetRuntimeDesc() const
     desc.tracksPerBufferOwnership = true;
     desc.resizeRequiresRecreate = true;
     desc.destructionRequiresFenceRetirement = true;
+    switch (m_presentMode)
+    {
+    case VK_PRESENT_MODE_FIFO_KHR:         desc.presentMode = IsPresentPacingActive() ? "fifo_present_wait" : "fifo"; break;
+    case VK_PRESENT_MODE_FIFO_RELAXED_KHR: desc.presentMode = "fifo_relaxed"; break;
+    case VK_PRESENT_MODE_MAILBOX_KHR:      desc.presentMode = "mailbox"; break;
+    case VK_PRESENT_MODE_IMMEDIATE_KHR:    desc.presentMode = "immediate"; break;
+    default:                               desc.presentMode = "other"; break;
+    }
+    if (IsPresentPacingActive() && m_hasPacingTimes)
+        desc.refreshesPerFrame = m_pacer.RefreshesPerFrame();
     return desc;
 }
 
@@ -579,6 +707,18 @@ void VulkanSwapchain::Present(bool vsync)
     present.swapchainCount = 1u;
     present.pSwapchains = &m_swapchain;
     present.pImageIndices = &m_currentImageIndex;
+    // Frame pacing: every present gets an id; the next frame waits for an
+    // earlier one to be shown (WaitForPresentPacing).
+    VkPresentIdKHR presentIdInfo{ VK_STRUCTURE_TYPE_PRESENT_ID_KHR };
+    const bool pacing = IsPresentPacingActive();
+    uint64_t presentId = 0u;
+    if (pacing)
+    {
+        presentId = m_lastPresentId + 1u;
+        presentIdInfo.swapchainCount = 1u;
+        presentIdInfo.pPresentIds = &presentId;
+        present.pNext = &presentIdInfo;
+    }
     const uint64_t submittedFenceValue = m_currentImageIndex < m_imageFenceValues.size()
         ? m_imageFenceValues[m_currentImageIndex]
         : 0u;
@@ -586,6 +726,8 @@ void VulkanSwapchain::Present(bool vsync)
         ? m_backbufferTextures[m_currentImageIndex]
         : TextureHandle::Invalid();
     const VkResult result = vkQueuePresentKHR(m_device->GetGraphicsQueue(), &present);
+    if (pacing && (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR))
+        m_lastPresentId = presentId;
     StampSwapchainBackbufferState(*m_device, presentedHandle, ResourceState::Present, submittedFenceValue);
     InvalidateCurrentImage();
 

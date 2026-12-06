@@ -100,7 +100,13 @@ struct TexSlots
     // no cell and the far field filled in). Vulkan binding 16 + 21 = 37.
     static constexpr uint32_t GlobalIllumination = 21u;
 
-    static constexpr uint32_t COUNT           = 22u;
+    // Far shadows of the sun beyond the shadow distance of the cascades (surface
+    // cache add-on, opaque pass only; shaders/surface_cache_far_shadow.hlsl).
+    // RG16F in full resolution: r = visibility, g = view depth.
+    // Vulkan binding 16 + 22 = 38.
+    static constexpr uint32_t FarShadow       = 22u;
+
+    static constexpr uint32_t COUNT           = 23u;
 };
 
 // ---------------------------------------------------------------------------
@@ -167,7 +173,7 @@ struct BindingRegisterRanges
 
     static constexpr uint32_t ConstantBufferBase = 0u;
     static constexpr uint32_t ShaderResourceBase = 16u;
-    static constexpr uint32_t SamplerBase        = 40u; // Behind the 22 + 2 reserved texture bindings.
+    static constexpr uint32_t SamplerBase        = 40u; // Behind the 23 + 1 reserved texture bindings.
     static constexpr uint32_t UnorderedAccessBase= 48u;
     static constexpr uint32_t BufferSRVBase      = 64u;
 

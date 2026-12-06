@@ -19,10 +19,12 @@
 // placeholder targets in a chain the overlay reads, so the frame graph keeps them.
 // =============================================================================
 #include "SurfaceCacheTypes.hpp"
+#include "addons/lighting/LightingFrameData.hpp"
 #include "renderer/RenderFramePassInterfaces.hpp"
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace engine::renderer::addons::surface_cache {
 
@@ -41,6 +43,22 @@ extern const char* const kGatherPlaceHlsl[2];      // compute: adaptive probes o
 extern const char* const kGatherPlaceNames[2];
 // Render-graph resource of the GI texture the PBR shaders read (RGBA32F).
 inline constexpr std::string_view kSurfaceCacheGiResource = "SurfaceCacheGI";
+// Far shadows of the sun (shaders/surface_cache_far_shadow.hlsl), read by the
+// opaque pass on TexSlots::FarShadow.
+inline constexpr std::string_view kSurfaceCacheFarShadowResource = "SurfaceCacheFarShadow";
+
+// The light the far shadows belong to: the first directional light with
+// shadows among the first 7 (the far shadow pass reads its direction from
+// PerFrame lights[]). -1 without one.
+[[nodiscard]] inline int SelectFarShadowLight(const std::vector<engine::addons::lighting::ExtractedLight>& lights) noexcept
+{
+    const size_t count = lights.size() < 7u ? lights.size() : 7u;
+    for (size_t i = 0u; i < count; ++i)
+        if (lights[i].type == engine::addons::lighting::ExtractedLightType::Directional && lights[i].castShadows &&
+            lights[i].shadowStrength > 0.0f && lights[i].shadowMaxDistance > 0.0f)
+            return static_cast<int>(i);
+    return -1;
+}
 // Radiance cache kernels (shaders/surface_cache_update.hlsl), CacheKernel order.
 extern const char* const kCacheKernelHlsl[SurfaceCacheGpuResources::kCacheKernelCount];
 extern const char* const kCacheKernelNames[SurfaceCacheGpuResources::kCacheKernelCount];
@@ -90,6 +108,7 @@ public:
 private:
     void BuildApplyPass(const PassBuildContext& ctx, const std::string& resolveToken) const;
     void BuildGatherPass(const PassBuildContext& ctx, const std::string& resolveToken) const;
+    void BuildFarShadowPass(const PassBuildContext& ctx) const;
 
     std::shared_ptr<SurfaceCacheGpuResources> m_resources;
 };

@@ -306,6 +306,11 @@ const char* const kApplyPsHlsl[2] = {
     "#include \"surface_cache_apply.hlsl\"\n",
     "#define SC_APPLY_MSAA 1\n#include \"surface_cache_apply.hlsl\"\n",
 };
+// Far shadows of the sun beyond the cascades: [0] depth, [1] MSAA depth.
+const char* const kFarShadowPsHlsl[2] = {
+    "#include \"surface_cache_far_shadow.hlsl\"\n",
+    "#define SC_APPLY_MSAA 1\n#include \"surface_cache_far_shadow.hlsl\"\n",
+};
 // Final gather (package 5, screen probes): rays, composite, ray filter, probe
 // integrate, temporal, filter, output; each for plain and MSAA depth.
 #define KROM_SC_GATHER(pass) \
@@ -1017,6 +1022,16 @@ bool EnsureSurfaceCachePrograms(IDevice& device, SurfaceCacheGpuResources& res)
         res.applyPipelines[i] = ApplyPipeline(device, res.vsFullscreen, res.psApply[i], kApplyNames[i]);
     }
     bool cacheReady = res.applyPipelines[0].IsValid() && res.applyPipelines[1].IsValid();
+    // Far shadows: without them the cascades just end, as before (no reason to
+    // switch the GI off).
+    static const char* const kFarShadowNames[2] = { "surface_cache_far_shadow.ps", "surface_cache_far_shadow_ms.ps" };
+    for (uint32_t i = 0u; i < 2u; ++i)
+    {
+        res.psFarShadow[i] = CompileShader(device, target, assets::ShaderStage::Fragment, kFarShadowPsHlsl[i], kFarShadowNames[i]);
+        res.farShadowPipelines[i] = ApplyPipeline(device, res.vsFullscreen, res.psFarShadow[i], kFarShadowNames[i], Format::RG16_FLOAT);
+        if (!res.farShadowPipelines[i].IsValid())
+            Debug::LogError("SurfaceCachePass.cpp: '%s' could not be created, no far shadows", kFarShadowNames[i]);
+    }
     for (uint32_t i = 0u; i < SurfaceCacheGpuResources::kGatherPassCount * 2u; ++i)
     {
         res.psGather[i] = CompileShader(device, target, assets::ShaderStage::Fragment, kGatherPsHlsl[i], kGatherNames[i]);
@@ -1161,6 +1176,8 @@ void ReleaseSurfaceCacheGpu(IDevice& device, SurfaceCacheGpuResources& res)
     {
         if (res.applyPipelines[i].IsValid()) { device.DestroyPipeline(res.applyPipelines[i]); res.applyPipelines[i] = {}; }
         if (res.psApply[i].IsValid())        { device.DestroyShader(res.psApply[i]);          res.psApply[i] = {}; }
+        if (res.farShadowPipelines[i].IsValid()) { device.DestroyPipeline(res.farShadowPipelines[i]); res.farShadowPipelines[i] = {}; }
+        if (res.psFarShadow[i].IsValid())    { device.DestroyShader(res.psFarShadow[i]);      res.psFarShadow[i] = {}; }
     }
     if (res.traceCompute.IsValid()) { device.DestroyPipeline(res.traceCompute); res.traceCompute = {}; }
     if (res.csTrace.IsValid())      { device.DestroyShader(res.csTrace);        res.csTrace = {}; }
@@ -1195,6 +1212,8 @@ uint64_t SurfaceCacheStructureRevision(const SurfaceCacheGpuResources& res) noex
         revision |= 16u;
     if (res.settings.finalGather)
         revision |= 32u;
+    if (res.settings.farShadows)
+        revision |= 64u;
     return revision;
 }
 
@@ -1203,7 +1222,7 @@ uint64_t SurfaceCacheStructureRevision(const SurfaceCacheGpuResources& res) noex
 bool SurfaceCacheComputePass::DeclaresResource(std::string_view name) const noexcept
 {
     return m_resources && SurfaceCacheStructureRevision(*m_resources) != 0u &&
-           (name == kDoneResource || name == kSurfaceCacheGiResource ||
+           (name == kDoneResource || name == kSurfaceCacheGiResource || name == kSurfaceCacheFarShadowResource ||
             name.substr(0, std::string_view(kTokenPrefix).size()) == kTokenPrefix);
 }
 
@@ -1339,6 +1358,8 @@ void SurfaceCacheComputePass::BuildPass(const PassBuildContext& ctx) const
         else
             BuildApplyPass(ctx, resolveToken);
     }
+    if (m_resources->settings.farShadows && ctx.frame.enableDepthPrepass)
+        BuildFarShadowPass(ctx);
 }
 
 namespace {
@@ -1576,6 +1597,13 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
             const uint32_t probesX = (w + probeSpacing - 1u) / probeSpacing;
             const uint32_t uniformY = (h + probeSpacing - 1u) / probeSpacing;
             const uint32_t probesY = uniformY + (uniformY + 1u) / 2u;   // incl. the rows of adaptive probes
+            // Each step is timed as a part of the pass (GPU profiler, frame_stats).
+            uint32_t part = ec.BeginGpuPart();
+            const auto nextPart = [&](const char* finished)
+            {
+                ec.EndGpuPart(finished, part);
+                part = ec.BeginGpuPart();
+            };
             // Adaptive probes (Lumen: ScreenProbeAdaptivePlacementCS): clear the
             // lists, then place them on the grids of 8 and 4 pixels.
             {
@@ -1615,6 +1643,7 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
                 cmd.TransitionResource(view.probeAdaptive, ResourceState::UnorderedAccess, ResourceState::ShaderRead);
                 cmd.TransitionResource(view.probeTileLists, ResourceState::UnorderedAccess, ResourceState::ShaderRead);
             }
+            nextPart("Place");
             // Ray generation (Lumen's structured importance sampling): reads the
             // last frame's filtered radiance (probeRaysB) and probes before this
             // frame's passes write them.
@@ -1641,10 +1670,13 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
                     cmd.SetShaderResource(slot, TextureHandle::Invalid(), ShaderStageMask::Compute);
                 cmd.TransitionResource(view.probeRayInfo, ResourceState::UnorderedAccess, ResourceState::ShaderRead);
             }
+            nextPart("Generate");
             drawPass(view.probeTraces, probesX * kProbeRaysSide, probesY * kProbeRaysSide, raysPipeline,
                      TextureHandle::Invalid(), TextureHandle::Invalid(), true, true, view.probeRayInfo, kRayInfoRaysSlot);
+            nextPart("Trace");
             drawPass(view.probeRays, probesX * kProbeRaysSide, probesY * kProbeRaysSide, compositePipeline,
                      probeTracesTex, TextureHandle::Invalid(), false, false, view.probeRayInfo, kRayInfoCompositeSlot);
+            nextPart("Composite");
             // The filter per direction, ping-pong between the two ray targets.
             bool inB = false;
             for (uint32_t pass = 0u; pass < kRayFilterPasses; ++pass)
@@ -1653,10 +1685,14 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
                          rayFilterPipeline, inB ? probeRaysBTex : probeRaysTex, TextureHandle::Invalid(), false, false);
                 inB = !inB;
             }
+            nextPart("RayFilter");
             drawPass(view.probes, probesX * kProbeShSide, probesY * kProbeShSide, integratePipeline, inB ? probeRaysBTex : probeRaysTex,
                      probeTracesTex, false, false);
+            nextPart("Integrate");
             drawPass(view.temporal, w, h, temporalPipeline, probesTex, lastTex, false, true);
+            nextPart("Temporal");
             drawPass(view.history[next], w, h, filterPipeline, temporalTex, TextureHandle::Invalid(), false, false);
+            ec.EndGpuPart("Filter", part);
 
             view.parity = next;
             view.previous = view.current;
@@ -1688,7 +1724,9 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
             cmd.SetConstantBuffer(CBSlots::PerPass, cb, ShaderStageMask::Fragment);
             cmd.SetShaderResource(TexSlots::PassSRV0, depth, ShaderStageMask::Fragment);
             cmd.SetShaderResource(TexSlots::PassSRV1, result, ShaderStageMask::Fragment);
+            const uint32_t part = ec.BeginGpuPart();
             cmd.Draw(3u, 1u, 0u, 0u);
+            ec.EndGpuPart("Output", part);
             for (uint32_t slot : { TexSlots::PassSRV0, TexSlots::PassSRV1 })
                 cmd.SetShaderResource(slot, TextureHandle::Invalid(), ShaderStageMask::Fragment);
         });
@@ -1760,7 +1798,75 @@ void SurfaceCacheComputePass::BuildApplyPass(const PassBuildContext& ctx, const 
         });
 }
 
-// ─── SurfaceCacheOverlayPass ─────────────────────────────────────────────────
+// Far shadows of the sun (shaders/surface_cache_far_shadow.hlsl): after the
+// depth prepass, before the opaque pass, which reads them on
+// TexSlots::FarShadow. Needs only the scene BVH, not the cache steps of this
+// frame. Cleared to visibility 1 and depth 0 (= lit, no surface) in case the
+// executor has nothing to draw.
+void SurfaceCacheComputePass::BuildFarShadowPass(const PassBuildContext& ctx) const
+{
+    const uint32_t w = std::max(ctx.frame.viewportWidth, 1u);
+    const uint32_t h = std::max(ctx.frame.viewportHeight, 1u);
+    const bool msaa = ctx.frame.msaaSamples > 1u;
+    ctx.recipe.resources.push_back(FrameRecipeResourceDesc{ std::string(kSurfaceCacheFarShadowResource), false, w, h,
+                                                            Format::RG16_FLOAT, RGResourceKind::ColorTexture });
+    FrameRecipePassDesc pass{};
+    pass.name = "SurfaceCacheFarShadow";
+    pass.executorName = std::string(kExecPrefix) + "far_shadow";
+    pass.accesses.push_back({ StandardFrameRecipeBuilder::kOpaqueDepthResource, FrameRecipeAccessKind::ReadDepthStencil });
+    pass.accesses.push_back({ std::string(kSurfaceCacheFarShadowResource), FrameRecipeAccessKind::WriteRenderTarget });
+    pass.renderPass.enabled = true;
+    pass.renderPass.targetResourceName = std::string(kSurfaceCacheFarShadowResource);
+    pass.renderPass.viewportWidth = w;
+    pass.renderPass.viewportHeight = h;
+    pass.renderPass.clearColor = true;
+    pass.renderPass.clearColorValue = { 1.0f, 0.0f, 0.0f, 0.0f };
+    ctx.recipe.passes.push_back(std::move(pass));
+    ctx.recipe.opaqueInputs.push_back({ std::string(kSurfaceCacheFarShadowResource), TexSlots::FarShadow });
+
+    auto res = m_resources;
+    auto bindings = ctx.frame.runtimeBindings;
+    ctx.callbacks.Register(std::string(kExecPrefix) + "far_shadow",
+        [res, bindings, w, h, msaa](const rendergraph::RGExecContext& ec)
+        {
+            if (!ec.cmd || !ec.device || !res || !res->programsReady || !bindings ||
+                !bindings->resources.perFrameCB.IsValid())
+                return;
+            const auto* frame = bindings->scene.frameData.GetFrameData<SurfaceCacheFrameData>();
+            if (!frame || !frame->world || frame->world->gpu.tlasNodeCount == 0u)
+                return;
+            const TextureHandle depth = ec.GetTexture(FindResourceId(ec, StandardFrameRecipeBuilder::kOpaqueDepthResource));
+            const PipelineHandle pipeline = res->farShadowPipelines[msaa ? 1u : 0u];
+            if (!depth.IsValid() || !pipeline.IsValid())
+                return;
+            ICommandList& cmd = *ec.cmd;
+            const SurfaceCacheWorldState& world = *frame->world;
+            const auto* lighting = bindings->scene.frameData.GetFrameData<engine::addons::lighting::LightingFrameData>();
+            const int light = lighting ? SelectFarShadowLight(lighting->lights) : -1;
+            if (light < 0)
+                return;
+            SurfaceCacheConstants c = MakeCacheConstants(*res, world, w, h, 0u);
+            c.farShadowDistance = lighting->lights[static_cast<size_t>(light)].shadowMaxDistance;
+            c.farShadowStrength = lighting->lights[static_cast<size_t>(light)].shadowStrength;
+            const BufferHandle cb = NextConstants(*ec.device, *res, &c, sizeof(c));
+            if (!cb.IsValid())
+                return;
+            cmd.SetPipeline(pipeline);
+            cmd.SetConstantBuffer(CBSlots::PerFrame, bindings->resources.perFrameCB, ShaderStageMask::Vertex | ShaderStageMask::Fragment);
+            cmd.SetConstantBuffer(CBSlots::PerPass, cb, ShaderStageMask::Fragment);
+            cmd.SetShaderResource(TexSlots::PassSRV0, depth, ShaderStageMask::Fragment);
+            cmd.SetShaderResource(0u, world.gpu.tlasNodes, ShaderStageMask::Fragment);
+            cmd.SetShaderResource(1u, world.gpu.blasNodes, ShaderStageMask::Fragment);
+            cmd.SetShaderResource(2u, world.gpu.blasTriangles, ShaderStageMask::Fragment);
+            cmd.SetShaderResource(3u, world.gpu.instances, ShaderStageMask::Fragment);
+            cmd.Draw(3u, 1u, 0u, 0u);
+            for (uint32_t slot : { 0u, 1u, 2u, 3u })
+                cmd.SetShaderResource(slot, BufferHandle::Invalid(), ShaderStageMask::Fragment);
+            cmd.SetShaderResource(TexSlots::PassSRV0, TextureHandle::Invalid(), ShaderStageMask::Fragment);
+        });
+}
+
+//─── SurfaceCacheOverlayPass ─────────────────────────────────────────────────
 
 uint64_t SurfaceCacheOverlayPass::GetStructureRevision() const noexcept
 {

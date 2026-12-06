@@ -723,7 +723,10 @@ void VulkanCommandList::Begin()
     bool recordingAcquired = m_device->BeginQueueFrameRecording(m_queueType, this, &blockingFenceValue);
     if (!recordingAcquired && blockingFenceValue != 0u)
     {
+        const auto waitStart = std::chrono::steady_clock::now();
         m_device->WaitForFenceValue(blockingFenceValue);
+        m_device->AddBackendCpuStall(
+            std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - waitStart).count());
         blockingFenceValue = 0u;
         recordingAcquired = m_device->BeginQueueFrameRecording(m_queueType, this, &blockingFenceValue);
     }

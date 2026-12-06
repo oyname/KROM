@@ -185,6 +185,7 @@ SwapchainRuntimeDesc DX11Swapchain::GetRuntimeDesc() const
     desc.tracksPerBufferOwnership = false;
     desc.resizeRequiresRecreate = false;
     desc.destructionRequiresFenceRetirement = false;
+    desc.presentMode = "dxgi_discard";
     return desc;
 }
 

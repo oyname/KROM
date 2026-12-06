@@ -51,7 +51,9 @@ namespace engine::renderer::internal {
 // Constants
 // -----------------------------------------------------------------------------
 // 2: Pfade im Cache-Schluessel relativ (PortableCachePath).
-constexpr uint32_t      kShaderArtifactCacheSchemaVersion = 2u;
+// 3: the key holds the optimization level (Debug builds wrote unoptimized
+//    SPIR-V that Release builds then loaded from the shared project cache).
+constexpr uint32_t      kShaderArtifactCacheSchemaVersion = 3u;
 constexpr std::string_view kCacheMagic                    = "KROM_SHADER_CACHE_V1";
 
 // -----------------------------------------------------------------------------
@@ -547,6 +549,26 @@ static std::string GetBinaryFormatString(ShaderBinaryFormat format)
     }
 }
 
+// How the backend compiler optimizes this format in this build; must match
+// ShaderCompilerDXC.cpp / ShaderCompilerSPIRV.cpp. Debug builds compile
+// SPIR-V and DXIL with -Od (unless KROM_VULKAN_FORCE_O3 is set), Release with
+// -O3. Debug and Release editors share the project cache, so without this in
+// the key a Release editor ran shaders a Debug editor had compiled unoptimized.
+// FXC (DXBC) uses the same flags in every build.
+static uint64_t CompileOptimizationKey(ShaderBinaryFormat format)
+{
+    if (format != ShaderBinaryFormat::Spirv && format != ShaderBinaryFormat::Dxil)
+        return 0u;
+#ifndef NDEBUG
+    if (const char* value = std::getenv("KROM_VULKAN_FORCE_O3"))
+        if (value[0] != '\0' && value[0] != '0')
+            return 0u;
+    return 1u; // unoptimized, with debug info
+#else
+    return 0u;
+#endif
+}
+
 static std::string BuildArtifactCacheKeyForSchema(const assets::ShaderAsset& asset,
                                                   assets::ShaderTargetProfile target,
                                                   ShaderBinaryFormat binaryFormat,
@@ -572,6 +594,7 @@ static std::string BuildArtifactCacheKeyForSchema(const assets::ShaderAsset& ass
     mix("source_language", static_cast<uint64_t>(asset.sourceLanguage));
     mix("target",          static_cast<uint64_t>(target));
     mix("binary_format",   static_cast<uint64_t>(binaryFormat));
+    mix("optimization",    CompileOptimizationKey(binaryFormat));
     mix("interface_layout",interfaceLayout.layoutHash);
     mix("entry_point",     HashString(asset.entryPoint.empty()
                                ? std::string_view("main") : std::string_view(asset.entryPoint)));
@@ -628,6 +651,9 @@ static std::string BuildArtifactLogicalKey(const assets::ShaderAsset& asset,
     mix("source_language", static_cast<uint64_t>(asset.sourceLanguage));
     mix("target",          static_cast<uint64_t>(target));
     mix("binary_format",   static_cast<uint64_t>(binaryFormat));
+    // Debug and Release artifacts of one shader live side by side; with one
+    // logical key each build would delete the other's file on every write.
+    mix("optimization",    CompileOptimizationKey(binaryFormat));
     mix("interface_layout", interfaceLayout.layoutHash);
     mix("entry_point",     HashString(asset.entryPoint.empty() ? "main" : asset.entryPoint));
     mix("asset_path",      HashString(asset.path.empty() ? asset.debugName

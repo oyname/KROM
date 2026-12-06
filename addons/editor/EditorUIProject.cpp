@@ -2688,6 +2688,9 @@ static void DrawEditorViewportSettings(EditorFrameContext& ctx)
             value_ui::Checkbox(LocalizedLabel("surface_cache.apply").c_str(), &ctx.state.surfaceCacheApply);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("%s", Translate("surface_cache.apply_tip"));
+            value_ui::Checkbox(LocalizedLabel("surface_cache.far_shadows").c_str(), &ctx.state.surfaceCacheFarShadows);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", Translate("surface_cache.far_shadows_tip"));
             if (ctx.state.surfaceCacheApply)
             {
                 value_ui::SliderFloat(LocalizedLabel("surface_cache.strength").c_str(), &ctx.state.surfaceCacheStrength,
