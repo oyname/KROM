@@ -3,13 +3,15 @@
 // KROM Engine - addons/animation/SkinningSystem.hpp
 // Laedt SkinComponent::bonePalette als StructuredBuffer auf die GPU.
 //
-// Pro Entity mit SkinComponent wird ein persistenter StructuredBuffer<Mat4>
-// verwaltet. Bei geaenderter Palette wird der Buffer per UploadBufferData
-// aktualisiert. Der konkrete Shader-Slot wird vom Render-Feature konfiguriert.
+// Every entity with a SkinComponent owns a ring of StructuredBuffer<Mat4>. A
+// changed palette goes into the next copy (FrameRingBuffer): writing the copy the
+// previous frame draws with would wait for the GPU to finish that frame. The
+// shader slot is configured by the render feature.
 // =============================================================================
 #include "addons/animation/AnimationComponents.hpp"
 #include "ecs/Components.hpp"
 #include "ecs/World.hpp"
+#include "renderer/FrameRingBuffer.hpp"
 #include "renderer/IDevice.hpp"
 #include "assets/AssetRegistry.hpp"
 
@@ -42,10 +44,10 @@ public:
 private:
     struct BoneBufferEntry
     {
-        BufferHandle handle;
-        uint32_t     boneCount = 0u;
+        renderer::FrameRingBuffer buffers;
+        uint32_t                  boneCount = 0u;
         // Last uploaded palette: unchanged poses (edit mode, pause, bind pose) are
-        // not written again, which would wait for the GPU to finish the last draw.
+        // not written again and keep their copy.
         std::vector<math::Mat4> uploaded;
         std::vector<math::Mat4> drawn;   // palette with SkinComponent::skeletonToMesh applied
     };

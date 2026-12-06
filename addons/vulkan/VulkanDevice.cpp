@@ -1266,6 +1266,7 @@ namespace engine::renderer::vulkan {
         ProcessPendingTextureDestroys();
         ProcessPendingObjectDestroys();
         DestroyImmediateUploadBuffer();
+        DestroyQueuedUploads();
 
         if (!m_initialized)
             return;
@@ -1667,7 +1668,17 @@ namespace engine::renderer::vulkan {
             newCapacity = requiredSize;
 
         VulkanBufferEntry entry{};
-        entry.byteSize = newCapacity;
+        if (!CreateUploadStagingBuffer(newCapacity, entry))
+            return false;
+        m_immediateUploadBuffer = entry;
+        m_immediateUploadCapacity = newCapacity;
+        return true;
+    }
+
+    bool VulkanDevice::CreateUploadStagingBuffer(VkDeviceSize capacity, VulkanBufferEntry& outEntry)
+    {
+        VulkanBufferEntry entry{};
+        entry.byteSize = capacity;
         entry.stride = 0u;
         entry.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
         entry.access = MemoryAccess::CpuWrite;
@@ -1677,7 +1688,7 @@ namespace engine::renderer::vulkan {
         entry.stateRecord.lastSubmissionFenceValue = 0u;
 
         VkBufferCreateInfo bci{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
-        bci.size = newCapacity;
+        bci.size = capacity;
         bci.usage = entry.usage;
         bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 
@@ -1725,12 +1736,12 @@ namespace engine::renderer::vulkan {
         }
 
         void* mapped = nullptr;
-        const VkResult mapResult = vkMapMemory(m_device, entry.memory, 0u, newCapacity, 0u, &mapped);
+        const VkResult mapResult = vkMapMemory(m_device, entry.memory, 0u, capacity, 0u, &mapped);
         if (mapResult != VK_SUCCESS || mapped == nullptr)
         {
             Debug::LogError("VulkanDevice: vkMapMemory failed for immediate upload buffer (result=%d size=%llu)",
                 static_cast<int>(mapResult),
-                static_cast<unsigned long long>(newCapacity));
+                static_cast<unsigned long long>(capacity));
             vkFreeMemory(m_device, entry.memory, nullptr);
             entry.memory = VK_NULL_HANDLE;
             vkDestroyBuffer(m_device, entry.buffer, nullptr);
@@ -1739,29 +1750,161 @@ namespace engine::renderer::vulkan {
         }
 
         entry.mapped = mapped;
-        m_immediateUploadBuffer = entry;
-        m_immediateUploadCapacity = newCapacity;
+        outEntry = entry;
         return true;
+    }
+
+    void VulkanDevice::DestroyUploadStagingBuffer(VulkanBufferEntry& entry) noexcept
+    {
+        if (m_device)
+        {
+            if (entry.mapped && entry.memory)
+                vkUnmapMemory(m_device, entry.memory);
+            if (entry.buffer)
+                vkDestroyBuffer(m_device, entry.buffer, nullptr);
+            if (entry.memory)
+                vkFreeMemory(m_device, entry.memory, nullptr);
+        }
+        entry = {};
     }
 
     void VulkanDevice::DestroyImmediateUploadBuffer() noexcept
     {
-        if (!m_device)
-        {
-            m_immediateUploadBuffer = {};
-            m_immediateUploadCapacity = 0u;
-            return;
-        }
-
-        if (m_immediateUploadBuffer.mapped && m_immediateUploadBuffer.memory)
-            vkUnmapMemory(m_device, m_immediateUploadBuffer.memory);
-        if (m_immediateUploadBuffer.buffer)
-            vkDestroyBuffer(m_device, m_immediateUploadBuffer.buffer, nullptr);
-        if (m_immediateUploadBuffer.memory)
-            vkFreeMemory(m_device, m_immediateUploadBuffer.memory, nullptr);
-
-        m_immediateUploadBuffer = {};
+        DestroyUploadStagingBuffer(m_immediateUploadBuffer);
         m_immediateUploadCapacity = 0u;
+    }
+
+    bool VulkanDevice::QueueBufferUpload(const VulkanBufferEntry& dst, const void* data,
+                                         VkDeviceSize byteSize, VkDeviceSize dstOffset)
+    {
+        // Only on the graphics queue: its submissions run in order, so the
+        // barriers below are enough. Another queue would need a semaphore.
+        if (!m_device || byteSize > kMaxQueuedUploadBytes ||
+            (dst.owningQueueFamily != VK_QUEUE_FAMILY_IGNORED && dst.owningQueueFamily != m_graphicsQueueFamily))
+            return false;
+
+        QueuedUpload& slot = m_queuedUploads[m_nextQueuedUpload];
+        if (slot.pool == VK_NULL_HANDLE)
+        {
+            VkCommandPoolCreateInfo poolInfo{ VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
+            poolInfo.queueFamilyIndex = m_graphicsQueueFamily;
+            poolInfo.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+            if (vkCreateCommandPool(m_device, &poolInfo, nullptr, &slot.pool) != VK_SUCCESS)
+            {
+                slot.pool = VK_NULL_HANDLE;
+                return false;
+            }
+        }
+        if (slot.cmd == VK_NULL_HANDLE)
+        {
+            VkCommandBufferAllocateInfo allocInfo{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
+            allocInfo.commandPool = slot.pool;
+            allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+            allocInfo.commandBufferCount = 1u;
+            if (vkAllocateCommandBuffers(m_device, &allocInfo, &slot.cmd) != VK_SUCCESS)
+            {
+                slot.cmd = VK_NULL_HANDLE;
+                return false;
+            }
+        }
+        if (slot.fence == VK_NULL_HANDLE)
+        {
+            VkFenceCreateInfo fenceInfo{ VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+            if (vkCreateFence(m_device, &fenceInfo, nullptr, &slot.fence) != VK_SUCCESS)
+            {
+                slot.fence = VK_NULL_HANDLE;
+                return false;
+            }
+        }
+        if (slot.inFlight)
+        {
+            if (vkGetFenceStatus(m_device, slot.fence) != VK_SUCCESS)
+            {
+                const auto waitStart = std::chrono::steady_clock::now();
+                vkWaitForFences(m_device, 1u, &slot.fence, VK_TRUE, UINT64_MAX);
+                AddBackendCpuStall(std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - waitStart).count());
+            }
+            slot.inFlight = false;
+            slot.dst = VK_NULL_HANDLE;
+        }
+        if (slot.staging.byteSize < byteSize)
+        {
+            DestroyUploadStagingBuffer(slot.staging);
+            if (!CreateUploadStagingBuffer(std::max<VkDeviceSize>(byteSize + byteSize / 2u, 4096u), slot.staging))
+                return false;
+        }
+        std::memcpy(slot.staging.mapped, data, static_cast<size_t>(byteSize));
+
+        vkResetFences(m_device, 1u, &slot.fence);
+        vkResetCommandPool(m_device, slot.pool, 0u);
+        VkCommandBufferBeginInfo beginInfo{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+        beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        if (vkBeginCommandBuffer(slot.cmd, &beginInfo) != VK_SUCCESS)
+            return false;
+
+        // Frames submitted before finish with the old content first, whatever
+        // stage reads it; everything submitted later sees the new content.
+        VkBufferMemoryBarrier barrier{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER };
+        barrier.srcAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.buffer = dst.buffer;
+        barrier.offset = 0u;
+        barrier.size = VK_WHOLE_SIZE;
+        vkCmdPipelineBarrier(slot.cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             0u, 0u, nullptr, 1u, &barrier, 0u, nullptr);
+        VkBufferCopy region{};
+        region.dstOffset = dstOffset;
+        region.size = byteSize;
+        vkCmdCopyBuffer(slot.cmd, slot.staging.buffer, dst.buffer, 1u, &region);
+        barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+        vkCmdPipelineBarrier(slot.cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                             0u, 0u, nullptr, 1u, &barrier, 0u, nullptr);
+        if (vkEndCommandBuffer(slot.cmd) != VK_SUCCESS)
+            return false;
+
+        VkSubmitInfo submit{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
+        submit.commandBufferCount = 1u;
+        submit.pCommandBuffers = &slot.cmd;
+        const VkResult result = vkQueueSubmit(m_graphicsQueue, 1u, &submit, slot.fence);
+        if (result != VK_SUCCESS)
+        {
+            Debug::LogError("VulkanDevice: QueueBufferUpload vkQueueSubmit failed (%d)", static_cast<int>(result));
+            return false;
+        }
+        slot.inFlight = true;
+        slot.dst = dst.buffer;
+        m_nextQueuedUpload = (m_nextQueuedUpload + 1u) % static_cast<uint32_t>(m_queuedUploads.size());
+        return true;
+    }
+
+    void VulkanDevice::WaitForQueuedUploads(VkBuffer dst) noexcept
+    {
+        for (QueuedUpload& slot : m_queuedUploads)
+        {
+            if (!slot.inFlight || slot.dst != dst)
+                continue;
+            vkWaitForFences(m_device, 1u, &slot.fence, VK_TRUE, UINT64_MAX);
+            slot.inFlight = false;
+            slot.dst = VK_NULL_HANDLE;
+        }
+    }
+
+    // The device must be idle.
+    void VulkanDevice::DestroyQueuedUploads() noexcept
+    {
+        for (QueuedUpload& slot : m_queuedUploads)
+        {
+            DestroyUploadStagingBuffer(slot.staging);
+            if (m_device && slot.fence != VK_NULL_HANDLE)
+                vkDestroyFence(m_device, slot.fence, nullptr);
+            if (m_device && slot.pool != VK_NULL_HANDLE)
+                vkDestroyCommandPool(m_device, slot.pool, nullptr);   // frees the command buffer
+            slot = QueuedUpload{};
+        }
+        m_nextQueuedUpload = 0u;
     }
 
     BufferHandle VulkanDevice::CreateBuffer(const BufferDesc& desc)
@@ -1848,6 +1991,8 @@ namespace engine::renderer::vulkan {
 
         VulkanBufferEntry entry = *buffer;
         m_resources.buffers.Remove(handle);
+        // The frame fences below do not cover an upload queued after the last frame.
+        WaitForQueuedUploads(entry.buffer);
 
         RefreshCompletedFrameFences();
 
@@ -2708,6 +2853,11 @@ namespace engine::renderer::vulkan {
             std::memcpy(static_cast<uint8_t*>(mapped) + dstOffset, data, byteSize);
             return;
         }
+
+        // Waiting for the queue to run empty cost a third of the frame rate as
+        // soon as anything moved (the surface cache uploads its TLAS then).
+        if (QueueBufferUpload(*dstBuffer, data, static_cast<VkDeviceSize>(byteSize), static_cast<VkDeviceSize>(dstOffset)))
+            return;
 
         if (!EnsureImmediateUploadBuffer(static_cast<VkDeviceSize>(byteSize)))
         {
