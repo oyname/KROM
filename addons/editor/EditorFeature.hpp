@@ -351,6 +351,7 @@ struct EditorState
     bool     surfaceCacheEnabled = false;
     uint32_t surfaceCacheDebugView = 0u;   // SurfaceCacheDebugView
     bool     surfaceCacheApply = true;     // the PBR shaders take the cache as indirect diffuse light
+    bool     surfaceCacheFarShadows = true;    // sun shadows beyond the cascades from rays (surface_cache_far_shadow.hlsl)
     bool     surfaceCacheFinalGather = true;   // the image gathers its light with rays (off: reads the cache at the pixel)
     int      surfaceCacheGatherHistory = 20;   // frames a pixel of the final gather averages over (4..63)
     int      surfaceCacheQuality = 0;          // 0 = high (a screen probe per 16 pixels), 1 = very high (per 8 pixels)

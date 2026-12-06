@@ -1518,6 +1518,8 @@
   "surface_cache.check": "Check GPU against CPU",
   "surface_cache.check_tip": "Traces 256 camera rays on the GPU and compares them with the CPU BVH.",
   "surface_cache.status": "Instances %u, triangles %llu, pending BLAS %u, version %llu, uploads %u",
+  "surface_cache.far_shadows": "GI: far shadows",
+  "surface_cache.far_shadows_tip": "Beyond the sun's shadow distance a ray through the scene tests whether the sun reaches a point (like Unreal's distance field shadows). Without them the cascades fade out there and the sun shines into enclosed rooms seen from afar.",
   "surface_cache.final_gather": "GI: final gather",
   "surface_cache.final_gather_tip": "On: screen probes trace rays of their own and read the cache's light where they hit; filtered per direction like Lumen and smoothed over several frames. Off: the cache is read at the pixel itself (the earlier way, for comparing).",
   "surface_cache.gather_history": "GI: history (frames)",

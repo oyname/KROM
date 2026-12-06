@@ -801,6 +801,11 @@ LocalProbeIBL localProbes;
         if (all(csPixel < uint2(csWidth, csHeight)))
             contactShadowFactor = contactShadowTex.Load(int3(csPixel, 0)).r;
     }
+    // Far shadow of the sun beyond the cascades (pbr_gi.hlsl); 1 without one.
+    const uint farShadowLightPlusOne = KromFarShadowLightPlusOne();
+    float farShadowVisibility = 1.0f;
+    if (farShadowLightPlusOne != 0u && !(debugFlags & DBG_DISABLE_SHADOWS))
+        farShadowVisibility = KromSampleFarShadow(IN.positionCS.xy);
 
     float gtaoFactor = 1.0f;
     float3 gtaoDiffuse = float3(1.0f, 1.0f, 1.0f);
@@ -1024,6 +1029,10 @@ LocalProbeIBL localProbes;
                 }
             }
         }
+        // Far shadow: the cascades fade out by strength * fade, the far shadow
+        // fades in by it, so the occlusions add up (1 - visibility each).
+        if (i + 1u == farShadowLightPlusOne)
+            shadowVisibility = saturate(shadowVisibility + farShadowVisibility - 1.0f);
         // Contact shadows multiply onto the shadow map of the main light only.
         if (i + 1u == contactShadowLightPlusOne && !(debugFlags & DBG_DISABLE_SHADOWS))
             shadowVisibility *= contactShadowFactor;

@@ -103,6 +103,9 @@ cbuffer SurfaceCacheParams : register(b3)
     float  scGatherPlaceSpacing;     // adaptive probe placement: the grid of this pass (0 = clear the lists)
     uint   scGatherProbeSpacing;     // pixels per screen probe tile (16, or 8 for the quality 'very high')
     float  scGatherPad;
+    float  scFarShadowDistance;   // far shadows: shadow distance of the light (m)
+    float  scFarShadowStrength;   // far shadows: shadow strength of the light
+    float2 scFarShadowPad;
 };
 
 static const uint SC_FLAG_IBL        = 1u << 0;   // tIBLIrradiance is bound

@@ -90,6 +90,13 @@ struct SurfaceCacheSettings
     // the probes and rays). Car scene, seen from 50 m: 8 flickers 27 % less at
     // 2.5 times the cost of the gather. Editor: "GI: quality".
     uint32_t probeSpacing = 16u;
+
+    // Far shadows of the sun (shaders/surface_cache_far_shadow.hlsl), after Unreal's
+    // distance field shadows: beyond the shadow distance of the cascades an
+    // occlusion ray through the cache's scene BVH, per pixel. Without
+    // them the sun shines into enclosed rooms seen from further away than the
+    // shadow distance. Editor: "GI: far shadows".
+    bool     farShadows = true;
 };
 
 // The debug views the PBR shaders draw themselves (giDebugView, pbr_gi.hlsl).
@@ -109,6 +116,10 @@ struct SurfaceCacheFrameParams
 };
 static_assert(sizeof(SurfaceCacheFrameParams) == 16u, "SurfaceCacheFrameParams layout");
 inline constexpr uint32_t kSurfaceCacheShadeFlagEnabled = 1u << 0u;
+// The opaque pass reads the far shadow (TexSlots::FarShadow) for the light in
+// bits kSurfaceCacheShadeFarLightShift.. (8 bits). Independent of Enabled.
+inline constexpr uint32_t kSurfaceCacheShadeFlagFarShadow = 1u << 1u;
+inline constexpr uint32_t kSurfaceCacheShadeFarLightShift = 8u;
 inline constexpr FrameParameterBlockDesc kSurfaceCacheFrameParameterBlock{ "krom-surface-cache", 8u, 1u };
 
 // GPU layout of the dispatch constants of the cache kernels and the overlay
@@ -150,8 +161,13 @@ struct SurfaceCacheConstants
     float    gatherPlaceSpacing = 0.0f;    // adaptive probe placement: the grid of this pass (0 = clear the lists)
     uint32_t gatherProbeSpacing = 16u;     // pixels per screen probe tile (SC_PROBE_SPACING)
     float    gatherPad = 0.0f;
+    // Far shadows (surface_cache_far_shadow.hlsl): the light's shadow distance
+    // and strength (also when its cascades have nothing to draw this frame).
+    float    farShadowDistance = 0.0f;
+    float    farShadowStrength = 0.0f;
+    float    farShadowPad[2] = {};
 };
-static_assert(sizeof(SurfaceCacheConstants) == 304u, "SurfaceCacheConstants layout");
+static_assert(sizeof(SurfaceCacheConstants) == 320u, "SurfaceCacheConstants layout");
 
 inline constexpr uint32_t kSurfaceCacheFlagIbl       = 1u << 0u;
 inline constexpr uint32_t kSurfaceCacheFlagShadowMap = 1u << 1u;
@@ -405,6 +421,9 @@ struct SurfaceCacheGpuResources
     // Resolve for shading (shaders/surface_cache_apply.hlsl): [0] depth, [1] MSAA depth.
     std::array<ShaderHandle, 2>   psApply{};
     std::array<PipelineHandle, 2> applyPipelines{};
+    // Far shadows (shaders/surface_cache_far_shadow.hlsl): [0] depth, [1] MSAA depth.
+    std::array<ShaderHandle, 2>   psFarShadow{};
+    std::array<PipelineHandle, 2> farShadowPipelines{};
     // Final gather (shaders/surface_cache_gather.hlsl): GatherPass * 2 + (MSAA depth ? 1 : 0).
     enum GatherPass : uint32_t { kGatherRays = 0, kGatherComposite, kGatherRayFilter, kGatherProbeIntegrate,
                                  kGatherTemporal, kGatherFilter, kGatherOutput, kGatherPassCount };

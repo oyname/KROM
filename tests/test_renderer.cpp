@@ -1970,6 +1970,9 @@ static void TestContactShadowPassRecipe(test::TestContext& ctx)
     CHECK_EQ(ctx, TexSlots::ContactShadow, 20u);
     CHECK(ctx, TexSlots::ContactShadow < TexSlots::COUNT);
     CHECK(ctx, BindingRegisterRanges::SRV(TexSlots::ContactShadow) < BindingRegisterRanges::SamplerBase);
+    CHECK_EQ(ctx, TexSlots::FarShadow, 22u);
+    CHECK(ctx, TexSlots::FarShadow < TexSlots::COUNT);
+    CHECK(ctx, BindingRegisterRanges::SRV(TexSlots::COUNT - 1u) < BindingRegisterRanges::SamplerBase);
     {
         FrameConstants fc{};
         cs::ContactShadowFrameParams params{};

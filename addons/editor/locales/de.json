@@ -1518,6 +1518,8 @@
   "surface_cache.check": "GPU gegen CPU prüfen",
   "surface_cache.check_tip": "Verfolgt 256 Kamerastrahlen auf der GPU und vergleicht sie mit der CPU-BVH.",
   "surface_cache.status": "Instanzen %u, Dreiecke %llu, BLAS ausstehend %u, Version %llu, Uploads %u",
+  "surface_cache.far_shadows": "GI: Fernschatten",
+  "surface_cache.far_shadows_tip": "Hinter der Schattendistanz der Sonne prüft ein Strahl durch die Szene, ob die Sonne einen Punkt erreicht (wie die Distance Field Shadows in Unreal). Ohne sie blenden die Kaskaden dort aus und die Sonne scheint aus der Ferne in geschlossene Räume.",
   "surface_cache.final_gather": "GI: Final Gather",
   "surface_cache.final_gather_tip": "An: Screen Probes schießen eigene Strahlen und lesen das Licht des Caches dort, wo sie treffen; gefiltert je Richtung wie Lumen und geglättet über mehrere Frames. Aus: Der Cache wird direkt am Bildpunkt ausgelesen (früherer Weg, zum Vergleichen).",
   "surface_cache.gather_history": "GI: Verlauf (Bilder)",

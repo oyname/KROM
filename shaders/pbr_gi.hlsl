@@ -33,6 +33,32 @@ Texture2D giIrradianceTex : register(t21);
 
 static const uint GI_FLAG_ENABLED = 1u;
 
+// Far shadows of the sun (shaders/surface_cache_far_shadow.hlsl): beyond the
+// shadow distance of the cascades a ray through the scene BVH. Full resolution
+// on TexSlots::FarShadow, r = visibility (already faded in and weighted with
+// the shadow strength), g = view depth. Bit 1 of giFlags; bits
+// 8..15 the light. Independent of GI_FLAG_ENABLED (the GI may be off for the
+// image while the cache keeps tracing).
+Texture2D farShadowTex : register(t22);
+static const uint GI_FLAG_FAR_SHADOW = 1u << 1u;
+
+// Index + 1 of the light the far shadow belongs to, 0 without one.
+uint KromFarShadowLightPlusOne()
+{
+    return (giFlags & GI_FLAG_FAR_SHADOW) != 0u ? ((giFlags >> 8u) & 0xFFu) + 1u : 0u;
+}
+
+// Visibility of the far shadow at this pixel (1 = lit). 1 where the texture is
+// not this view's (the white fallback of the transparent pass).
+float KromSampleFarShadow(float2 pixelPos)
+{
+    uint w, h;
+    farShadowTex.GetDimensions(w, h);
+    if (w != uint(screenSize.x) || h != uint(screenSize.y))
+        return 1.0f;
+    return farShadowTex.Load(int3(int2(pixelPos), 0)).r;
+}
+
 // Irradiance of the GI texture at this pixel. False where it does not apply:
 // switched off, the transparent pass (the white fallback is bound there, not
 // a half-resolution texture) or only sky around the pixel. The caller then
