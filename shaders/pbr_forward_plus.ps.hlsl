@@ -510,7 +510,7 @@ float SampleShadowAtlas(float4 positionLightCS, float biasValue, float strengthV
             }
             else if (gKromShadowFilter == 4u)
             {
-                visibility = SampleShadowPcss(atlasUv, depth, dDepth_dUV, baseBias, atlasRect);
+                visibility = SampleShadowPcss(atlasUv, depth, dDepth_dUV, baseBias, atlasRect, shadowVP);
             }
             else if (gKromShadowFilter >= 1u)
             {
@@ -689,6 +689,265 @@ float4 KROM_PBR_ENTRY(PSInput IN) : SV_Target
         energyCompensation = KromEnergyCompensation(F0, tBRDFLut.SampleLevel(sClamp, float2(NoV, roughness), 0).rg);
 #endif
 
+    // Contact shadow of the main light; 1 without the add-on (the slot is then unbound).
+    float contactShadowFactor = 1.0f;
+    if (contactShadowLightPlusOne != 0u && !(debugFlags & DBG_DISABLE_CONTACT_SHADOW))
+    {
+        uint csWidth, csHeight;
+        contactShadowTex.GetDimensions(csWidth, csHeight);
+        const uint2 csPixel = uint2(IN.positionCS.xy);
+        if (all(csPixel < uint2(csWidth, csHeight)))
+            contactShadowFactor = contactShadowTex.Load(int3(csPixel, 0)).r;
+    }
+
+    float3 totalDirectDiffuse = float3(0.0f, 0.0f, 0.0f);
+    float3 totalDirectSpecular = float3(0.0f, 0.0f, 0.0f);
+    float firstNoL = 0.0f;
+    float firstShadowVisibility = 1.0f;
+    // DBG_VIEW_SHADOW_CASCADE: first directional shadow that was sampled.
+    uint   dbgShadowCascade = 0xFFFFFFFFu;
+    float4 dbgShadowPosLCS = float4(0.0f, 0.0f, 0.0f, 1.0f);
+    uint   dbgShadowViewIndex = 0u;
+    float  dbgShadowVisibility = 1.0f;
+
+    uint tileCountX = max(1u, (uint(screenSize.x) + FORWARD_PLUS_TILE_SIZE - 1u) / FORWARD_PLUS_TILE_SIZE);
+    uint2 tileCoord = ComputeTileCoord(IN.positionCS.xy);
+    uint tileIndex = tileCoord.y * tileCountX + tileCoord.x;
+    uint4 tileHeader = forwardPlusTileHeaders[tileIndex];
+    // tileHeader.z = reserved0 = tatsächlich gespeicherte Einträge (Compute-Pfad setzt via InterlockedMax).
+    // Nicht tileHeader.y (count) nutzen: der AtomicAdd-Zähler überläuft fpMaxLightsPerTile wenn mehr
+    // Lichter das Tile beanspruchen als Platz ist. tileHeader.y begrenzt auch nicht korrekt auf
+    // lightCount aus dem PerFrame-CB (max 7 Inline-Lichter ≠ Forward+-Puffer-Größe).
+    uint storedLightCount = tileHeader.z;
+
+    [loop]
+    for (uint localLightIndex = 0u; localLightIndex < storedLightCount; ++localLightIndex)
+    {
+        uint lightIndex = forwardPlusLightIndices[tileHeader.x + localLightIndex];
+        const GpuLightData light = forwardPlusLights[lightIndex];
+        const float type = light.params.w;
+        float3 L = float3(0.0f, 1.0f, 0.0f);
+        float atten = 1.0f;
+        float shadowVisibility = 1.0f;
+
+        if (type < 0.5f)
+        {
+            L = SafeNormalize(-light.positionWS.xyz);
+        }
+        else
+        {
+            float3 toL = light.positionWS.xyz - IN.positionWS;
+            float dist = length(toL);
+            L = (dist > 1e-5f) ? (toL / dist) : float3(0.0f, 1.0f, 0.0f);
+            atten = CalcAttenuation(dist, light.params.z);
+            if (type > 1.5f)
+                atten *= CalcSpotAttenuation(L, SafeNormalize(light.directionWS.xyz), light.params.x, light.params.y);
+        }
+
+        gKromShadowToLight = L;
+        if (!(debugFlags & DBG_DISABLE_SHADOWS) && shadowBufferLightCount > 0u && type < 2.5f)
+        {
+            // Each branch below only picks the shadow view; the filter runs once
+            // afterwards. fxc inlines every call, so one call site per filter keeps
+            // the DX11 compile time down (three call sites took ~7 s).
+            bool shadowSelected = false;
+            uint shadowViewIndexSel = 0u;
+            float4 shadowPosLCS = float4(0.0f, 0.0f, 0.0f, 1.0f);
+            float shadowBiasSel = 0.0f;
+            float shadowStrengthSel = 0.0f;
+            uint shadowCascadeSel = 0xFFFFFFFFu;
+            float shadowNormalBiasSel = 0.0f;
+            // Cascade transition: the next cascade, mixed in with this weight. Its
+            // receiver position is computed again when it is sampled (keeping it
+            // here held four more registers across the whole selection).
+            uint shadowViewIndexBlend = 0u;
+            float shadowBlendWeight = 0.0f;
+            [loop]
+            for (uint shadowIndex = 0u; shadowIndex < shadowBufferLightCount; ++shadowIndex)
+            {
+                const GpuShadowLightData shadowLight = shadowLights[shadowIndex];
+                const float4 shadowMeta = shadowLight.meta;
+                const float4 shadowExtra = shadowLight.extra;
+                if ((uint)(shadowMeta.x + 0.5f) != lightIndex)
+                    continue;
+
+                const uint firstViewIndex = (uint)(shadowExtra.x + 0.5f);
+                const uint viewCount = (uint)(shadowExtra.y + 0.5f);
+                if (viewCount >= 6u)
+                {
+                    const uint faceIndex = ChoosePointShadowFace(IN.positionWS - light.positionWS.xyz);
+                    const uint viewIndex = firstViewIndex + faceIndex;
+                    if (viewIndex < shadowBufferViewCount)
+                    {
+                        shadowSelected = true;
+                        shadowViewIndexSel = viewIndex;
+                        shadowPosLCS = ComputeShadowReceiverCS(IN.positionWS, geomN, shadowViews[viewIndex].viewProj,
+                                                               shadowMeta.z, shadowViews[viewIndex].rect);
+                    }
+                }
+                else if (type < 0.5f && viewCount > 1u)
+                {
+                    // Directional CSM: try the depth-selected cascade, then its tighter
+                    // and wider neighbours, and filter only the first one that contains
+                    // the receiver. The filter runs once after the selection loop so fxc
+                    // does not inline the whole shadow filter per attempt.
+                    float cascadeBlend = 0.0f;
+                    uint cascadeIndex = ChooseCascadeIndexFromViewDepth(
+                        IN.positionWS, viewCount, shadowExtra.z, shadowExtra.w, cascadeBlend);
+                    uint selectedViewIndex = 0xFFFFFFFFu;
+                    float4 selectedPosLCS = float4(0.0f, 0.0f, 0.0f, 1.0f);
+                    // [loop]: one shadow view matrix at a time (unrolled, all three
+                    // were loaded and held at once).
+                    [loop]
+                    for (uint attempt = 0u; attempt < 3u; ++attempt)
+                    {
+                        uint candidate = cascadeIndex;
+                        if (attempt == 1u)
+                        {
+                            if (cascadeIndex == 0u) continue;
+                            candidate = cascadeIndex - 1u;
+                        }
+                        else if (attempt == 2u)
+                        {
+                            candidate = cascadeIndex + 1u;
+                            if (candidate >= viewCount) continue;
+                        }
+
+                        const uint viewIndex = firstViewIndex + candidate;
+                        if (viewIndex < shadowBufferViewCount)
+                        {
+                            const GpuShadowViewData shadowView = shadowViews[viewIndex];
+                            const float4 posLCS = ComputeShadowReceiverCS(
+                                IN.positionWS, geomN,
+                                shadowView.viewProj,
+                                shadowMeta.z,
+                                shadowView.rect);
+                            const float3 ndcPos = posLCS.xyz / posLCS.w;
+                            if (abs(ndcPos.x) < 1.0f && abs(ndcPos.y) < 1.0f &&
+                                ndcPos.z >= 0.0f && ndcPos.z < 1.0f)
+                            {
+                                selectedViewIndex = viewIndex;
+                                selectedPosLCS = posLCS;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (selectedViewIndex != 0xFFFFFFFFu)
+                    {
+                        shadowSelected = true;
+                        shadowViewIndexSel = selectedViewIndex;
+                        shadowCascadeSel = selectedViewIndex - firstViewIndex;
+                        // In the last part of a cascade the next one is mixed in
+                        // (both filtered), so sharpness changes smoothly.
+                        const uint blendView = selectedViewIndex + 1u;
+                        if (cascadeBlend > 0.0f && shadowCascadeSel == cascadeIndex &&
+                            cascadeIndex + 1u < viewCount && blendView < shadowBufferViewCount)
+                        {
+                            const float4 blendPos = ComputeShadowReceiverCS(IN.positionWS, geomN,
+                                shadowViews[blendView].viewProj, shadowMeta.z, shadowViews[blendView].rect);
+                            const float3 blendNdc = blendPos.xyz / blendPos.w;
+                            if (abs(blendNdc.x) < 1.0f && abs(blendNdc.y) < 1.0f &&
+                                blendNdc.z > 0.0f && blendNdc.z < 1.0f)
+                            {
+                                shadowViewIndexBlend = blendView;
+                                shadowBlendWeight = cascadeBlend;
+                            }
+                        }
+                        shadowPosLCS = selectedPosLCS;
+                    }
+                }
+                else if (firstViewIndex < shadowBufferViewCount)
+                {
+                    // Spot or single-cascade directional
+                    shadowSelected = true;
+                    shadowViewIndexSel = firstViewIndex;
+                    if (type < 0.5f)
+                        shadowCascadeSel = 0u;
+                    shadowPosLCS = ComputeShadowReceiverCS(IN.positionWS, geomN,
+                                                           shadowViews[firstViewIndex].viewProj, shadowMeta.z,
+                                                           shadowViews[firstViewIndex].rect);
+                }
+                shadowBiasSel = shadowMeta.y;
+                shadowNormalBiasSel = shadowMeta.z;
+                // Directional shadows fade out over the last part of the shadow
+                // distance instead of ending in a hard line.
+                shadowStrengthSel = shadowMeta.w *
+                    (type < 0.5f ? 1.0f - KromShadowDistanceFade(IN.positionWS, shadowExtra.z) : 1.0f);
+                KromSelectShadowFilter(shadowLight.params);
+                break;
+            }
+
+            if (shadowSelected)
+            {
+                // One filter call site (fxc inlines it once); two passes only in
+                // the cascade transition band. Each pass loads its own view and
+                // computes its gradient, so only one view is held at a time.
+                const uint shadowSampleCount = shadowBlendWeight > 0.0f ? 2u : 1u;
+                float blendedVisibility = 0.0f;
+                [loop]
+                for (uint shadowSample = 0u; shadowSample < shadowSampleCount; ++shadowSample)
+                {
+                    const GpuShadowViewData sampleView = shadowViews[shadowSample == 0u ? shadowViewIndexSel : shadowViewIndexBlend];
+                    const float4 samplePos = shadowSample == 0u ? shadowPosLCS
+                        : ComputeShadowReceiverCS(IN.positionWS, geomN, sampleView.viewProj, shadowNormalBiasSel, sampleView.rect);
+                    const float sampleWeight = shadowSample == 0u ? 1.0f - shadowBlendWeight : shadowBlendWeight;
+                    gKromShadowGradient = KromShadowGradientFor(samplePos, sampleView.viewProj, sampleView.rect);
+                    KromPreparePcss(sampleView.viewProj, sampleView.rect, IN.positionWS, L);
+                    blendedVisibility += sampleWeight *
+                        SampleShadowAtlas(samplePos, shadowBiasSel, shadowStrengthSel, sampleView.rect, sampleView.viewProj);
+                }
+                shadowVisibility = blendedVisibility;
+                if (dbgShadowCascade == 0xFFFFFFFFu && shadowCascadeSel != 0xFFFFFFFFu)
+                {
+                    dbgShadowCascade = shadowCascadeSel;
+                    dbgShadowPosLCS = shadowPosLCS;
+                    dbgShadowViewIndex = shadowViewIndexSel;
+                    dbgShadowVisibility = shadowVisibility;
+                }
+            }
+        }
+        // Contact shadows multiply onto the shadow map of the main light only.
+        if (lightIndex + 1u == contactShadowLightPlusOne && !(debugFlags & DBG_DISABLE_SHADOWS))
+            shadowVisibility *= contactShadowFactor;
+
+        atten *= shadowVisibility;
+        float3 lightColor = light.colorIntensity.rgb * light.colorIntensity.w * atten;
+        float NoL_i = max(dot(N, L), 0.0f);
+        if (localLightIndex == 0u)
+        {
+            firstNoL = NoL_i;
+            firstShadowVisibility = shadowVisibility;
+        }
+
+        // Diffuse weight: view-angle Fresnel for all lights, or per light from the half vector.
+        // Burley (shading option) scales the Lambert term per light.
+        float3 kD_i = kD_a;
+        float  diffuseShape = 1.0f;
+        if (shadingPerLightDiffuseFresnel || shadingBurleyDiffuse)
+        {
+            const float LoH_i = saturate(dot(SafeNormalize(V + L), L));
+            if (shadingPerLightDiffuseFresnel)
+                kD_i = (1.0f.xxx - F_Schlick(LoH_i, F0, F90)) * (1.0f - metallic);
+            if (shadingBurleyDiffuse)
+                diffuseShape = KromBurleyDiffuseFactor(NoV, NoL_i, LoH_i, roughness);
+        }
+        float3 lightDiffuse = (kD_i * albedoValue * (diffuseShape / PI)) * NoL_i * lightColor;
+        float3 lightSpecular = EvalSpecularGGX(N, V, L, albedoValue, metallic, roughness, specular) * energyCompensation * lightColor;
+        if (coatStrength > 0.0f)
+        {
+            float coatF;
+            const float coatSpecular = KromClearcoatSpecular(coatN, V, L, coatRoughness, coatStrength, coatF);
+            lightDiffuse *= 1.0f - coatF;
+            lightSpecular = lightSpecular * (1.0f - coatF) + coatSpecular * lightColor;
+        }
+        totalDirectDiffuse += lightDiffuse;
+        totalDirectSpecular += lightSpecular;
+    }
+
+    // The direct lights come before the indirect terms below: values of that
+    // block are then not kept in registers across the light loop, whose shadow
+    // lookups need the most (Vulkan on NVIDIA ran out of registers).
     float3 iblDiffuse = float3(0.0f, 0.0f, 0.0f);
     float3 iblSpecular = float3(0.0f, 0.0f, 0.0f);
     float3 iblSpecularWeight = float3(0.0f, 0.0f, 0.0f);
@@ -779,17 +1038,6 @@ LocalProbeIBL localProbes;
     float3 ambientIBL = (iblDiffuse + iblSpecular) * ao;
 
     // GTAO only modulates indirect light. An unbound AO slot leaves it unchanged.
-    // Contact shadow of the main light; 1 without the add-on (the slot is then unbound).
-    float contactShadowFactor = 1.0f;
-    if (contactShadowLightPlusOne != 0u && !(debugFlags & DBG_DISABLE_CONTACT_SHADOW))
-    {
-        uint csWidth, csHeight;
-        contactShadowTex.GetDimensions(csWidth, csHeight);
-        const uint2 csPixel = uint2(IN.positionCS.xy);
-        if (all(csPixel < uint2(csWidth, csHeight)))
-            contactShadowFactor = contactShadowTex.Load(int3(csPixel, 0)).r;
-    }
-
     float gtaoFactor = 1.0f;
     float3 gtaoDiffuse = float3(1.0f, 1.0f, 1.0f);
     if (gtaoEnabled != 0u && !(debugFlags & DBG_DISABLE_GTAO) && !(debugFlags & DBG_DISABLE_AO))
@@ -818,248 +1066,6 @@ LocalProbeIBL localProbes;
     // replaces only the base reflection (KromStoreSsrInputs below).
     ambientIBL += coatIBL * (specularOcclusion * giSpecularScale);
 
-    float3 totalDirectDiffuse = float3(0.0f, 0.0f, 0.0f);
-    float3 totalDirectSpecular = float3(0.0f, 0.0f, 0.0f);
-    float firstNoL = 0.0f;
-    float firstShadowVisibility = 1.0f;
-    // DBG_VIEW_SHADOW_CASCADE: first directional shadow that was sampled.
-    uint   dbgShadowCascade = 0xFFFFFFFFu;
-    float4 dbgShadowPosLCS = float4(0.0f, 0.0f, 0.0f, 1.0f);
-    float4 dbgShadowRect = float4(0.0f, 0.0f, 0.0f, 0.0f);
-    float  dbgShadowVisibility = 1.0f;
-
-    uint tileCountX = max(1u, (uint(screenSize.x) + FORWARD_PLUS_TILE_SIZE - 1u) / FORWARD_PLUS_TILE_SIZE);
-    uint2 tileCoord = ComputeTileCoord(IN.positionCS.xy);
-    uint tileIndex = tileCoord.y * tileCountX + tileCoord.x;
-    uint4 tileHeader = forwardPlusTileHeaders[tileIndex];
-    // tileHeader.z = reserved0 = tatsächlich gespeicherte Einträge (Compute-Pfad setzt via InterlockedMax).
-    // Nicht tileHeader.y (count) nutzen: der AtomicAdd-Zähler überläuft fpMaxLightsPerTile wenn mehr
-    // Lichter das Tile beanspruchen als Platz ist. tileHeader.y begrenzt auch nicht korrekt auf
-    // lightCount aus dem PerFrame-CB (max 7 Inline-Lichter ≠ Forward+-Puffer-Größe).
-    uint storedLightCount = tileHeader.z;
-
-    [loop]
-    for (uint localLightIndex = 0u; localLightIndex < storedLightCount; ++localLightIndex)
-    {
-        uint lightIndex = forwardPlusLightIndices[tileHeader.x + localLightIndex];
-        const GpuLightData light = forwardPlusLights[lightIndex];
-        const float type = light.params.w;
-        float3 L = float3(0.0f, 1.0f, 0.0f);
-        float atten = 1.0f;
-        float shadowVisibility = 1.0f;
-
-        if (type < 0.5f)
-        {
-            L = SafeNormalize(-light.positionWS.xyz);
-        }
-        else
-        {
-            float3 toL = light.positionWS.xyz - IN.positionWS;
-            float dist = length(toL);
-            L = (dist > 1e-5f) ? (toL / dist) : float3(0.0f, 1.0f, 0.0f);
-            atten = CalcAttenuation(dist, light.params.z);
-            if (type > 1.5f)
-                atten *= CalcSpotAttenuation(L, SafeNormalize(light.directionWS.xyz), light.params.x, light.params.y);
-        }
-
-        gKromShadowToLight = L;
-        if (!(debugFlags & DBG_DISABLE_SHADOWS) && shadowBufferLightCount > 0u && type < 2.5f)
-        {
-            // Each branch below only picks the shadow view; the filter runs once
-            // afterwards. fxc inlines every call, so one call site per filter keeps
-            // the DX11 compile time down (three call sites took ~7 s).
-            bool shadowSelected = false;
-            uint shadowViewIndexSel = 0u;
-            float4 shadowPosLCS = float4(0.0f, 0.0f, 0.0f, 1.0f);
-            float shadowBiasSel = 0.0f;
-            float shadowStrengthSel = 0.0f;
-            uint shadowCascadeSel = 0xFFFFFFFFu;
-            // Cascade transition: the next cascade, mixed in with this weight.
-            uint shadowViewIndexBlend = 0u;
-            float4 shadowPosLCSBlend = float4(0.0f, 0.0f, 0.0f, 1.0f);
-            float shadowBlendWeight = 0.0f;
-            [loop]
-            for (uint shadowIndex = 0u; shadowIndex < shadowBufferLightCount; ++shadowIndex)
-            {
-                const GpuShadowLightData shadowLight = shadowLights[shadowIndex];
-                const float4 shadowMeta = shadowLight.meta;
-                const float4 shadowExtra = shadowLight.extra;
-                if ((uint)(shadowMeta.x + 0.5f) != lightIndex)
-                    continue;
-
-                const uint firstViewIndex = (uint)(shadowExtra.x + 0.5f);
-                const uint viewCount = (uint)(shadowExtra.y + 0.5f);
-                if (viewCount >= 6u)
-                {
-                    const uint faceIndex = ChoosePointShadowFace(IN.positionWS - light.positionWS.xyz);
-                    const uint viewIndex = firstViewIndex + faceIndex;
-                    if (viewIndex < shadowBufferViewCount)
-                    {
-                        shadowSelected = true;
-                        shadowViewIndexSel = viewIndex;
-                        shadowPosLCS = ComputeShadowReceiverCS(IN.positionWS, geomN, shadowViews[viewIndex].viewProj,
-                                                               shadowMeta.z, shadowViews[viewIndex].rect);
-                    }
-                }
-                else if (type < 0.5f && viewCount > 1u)
-                {
-                    // Directional CSM: try the depth-selected cascade, then its tighter
-                    // and wider neighbours, and filter only the first one that contains
-                    // the receiver. The filter runs once after the selection loop so fxc
-                    // does not inline the whole shadow filter per attempt.
-                    float cascadeBlend = 0.0f;
-                    uint cascadeIndex = ChooseCascadeIndexFromViewDepth(
-                        IN.positionWS, viewCount, shadowExtra.z, shadowExtra.w, cascadeBlend);
-                    uint selectedViewIndex = 0xFFFFFFFFu;
-                    float4 selectedPosLCS = float4(0.0f, 0.0f, 0.0f, 1.0f);
-                    [unroll]
-                    for (uint attempt = 0u; attempt < 3u; ++attempt)
-                    {
-                        uint candidate = cascadeIndex;
-                        if (attempt == 1u)
-                        {
-                            if (cascadeIndex == 0u) continue;
-                            candidate = cascadeIndex - 1u;
-                        }
-                        else if (attempt == 2u)
-                        {
-                            candidate = cascadeIndex + 1u;
-                            if (candidate >= viewCount) continue;
-                        }
-
-                        const uint viewIndex = firstViewIndex + candidate;
-                        if (viewIndex < shadowBufferViewCount)
-                        {
-                            const GpuShadowViewData shadowView = shadowViews[viewIndex];
-                            const float4 posLCS = ComputeShadowReceiverCS(
-                                IN.positionWS, geomN,
-                                shadowView.viewProj,
-                                shadowMeta.z,
-                                shadowView.rect);
-                            const float3 ndcPos = posLCS.xyz / posLCS.w;
-                            if (abs(ndcPos.x) < 1.0f && abs(ndcPos.y) < 1.0f &&
-                                ndcPos.z >= 0.0f && ndcPos.z < 1.0f)
-                            {
-                                selectedViewIndex = viewIndex;
-                                selectedPosLCS = posLCS;
-                                break;
-                            }
-                        }
-                    }
-
-                    if (selectedViewIndex != 0xFFFFFFFFu)
-                    {
-                        shadowSelected = true;
-                        shadowViewIndexSel = selectedViewIndex;
-                        shadowCascadeSel = selectedViewIndex - firstViewIndex;
-                        // In the last part of a cascade the next one is mixed in
-                        // (both filtered), so sharpness changes smoothly.
-                        const uint blendView = selectedViewIndex + 1u;
-                        if (cascadeBlend > 0.0f && shadowCascadeSel == cascadeIndex &&
-                            cascadeIndex + 1u < viewCount && blendView < shadowBufferViewCount)
-                        {
-                            const float4 blendPos = ComputeShadowReceiverCS(IN.positionWS, geomN,
-                                shadowViews[blendView].viewProj, shadowMeta.z, shadowViews[blendView].rect);
-                            const float3 blendNdc = blendPos.xyz / blendPos.w;
-                            if (abs(blendNdc.x) < 1.0f && abs(blendNdc.y) < 1.0f &&
-                                blendNdc.z > 0.0f && blendNdc.z < 1.0f)
-                            {
-                                shadowViewIndexBlend = blendView;
-                                shadowPosLCSBlend = blendPos;
-                                shadowBlendWeight = cascadeBlend;
-                            }
-                        }
-                        shadowPosLCS = selectedPosLCS;
-                    }
-                }
-                else if (firstViewIndex < shadowBufferViewCount)
-                {
-                    // Spot or single-cascade directional
-                    shadowSelected = true;
-                    shadowViewIndexSel = firstViewIndex;
-                    if (type < 0.5f)
-                        shadowCascadeSel = 0u;
-                    shadowPosLCS = ComputeShadowReceiverCS(IN.positionWS, geomN,
-                                                           shadowViews[firstViewIndex].viewProj, shadowMeta.z,
-                                                           shadowViews[firstViewIndex].rect);
-                }
-                shadowBiasSel = shadowMeta.y;
-                // Directional shadows fade out over the last part of the shadow
-                // distance instead of ending in a hard line.
-                shadowStrengthSel = shadowMeta.w *
-                    (type < 0.5f ? 1.0f - KromShadowDistanceFade(IN.positionWS, shadowExtra.z) : 1.0f);
-                KromSelectShadowFilter(shadowLight.params);
-                break;
-            }
-
-            if (shadowSelected)
-            {
-                // One filter call site (fxc inlines it once); two passes only in
-                // the cascade transition band.
-                const GpuShadowViewData shadowView = shadowViews[shadowViewIndexSel];
-                const uint shadowSampleCount = shadowBlendWeight > 0.0f ? 2u : 1u;
-                const float2 shadowGradientSel = KromShadowGradientFor(shadowPosLCS, shadowView.viewProj, shadowView.rect);
-                const float2 shadowGradientBlend = KromShadowGradientFor(shadowPosLCSBlend, shadowViews[shadowViewIndexBlend].viewProj, shadowViews[shadowViewIndexBlend].rect);
-                float blendedVisibility = 0.0f;
-                [loop]
-                for (uint shadowSample = 0u; shadowSample < shadowSampleCount; ++shadowSample)
-                {
-                    const GpuShadowViewData sampleView = shadowViews[shadowSample == 0u ? shadowViewIndexSel : shadowViewIndexBlend];
-                    const float4 samplePos = shadowSample == 0u ? shadowPosLCS : shadowPosLCSBlend;
-                    const float sampleWeight = shadowSample == 0u ? 1.0f - shadowBlendWeight : shadowBlendWeight;
-                    gKromShadowGradient = shadowSample == 0u ? shadowGradientSel : shadowGradientBlend;
-                    KromPreparePcss(sampleView.viewProj, sampleView.rect, IN.positionWS, L);
-                    blendedVisibility += sampleWeight *
-                        SampleShadowAtlas(samplePos, shadowBiasSel, shadowStrengthSel, sampleView.rect, sampleView.viewProj);
-                }
-                shadowVisibility = blendedVisibility;
-                if (dbgShadowCascade == 0xFFFFFFFFu && shadowCascadeSel != 0xFFFFFFFFu)
-                {
-                    dbgShadowCascade = shadowCascadeSel;
-                    dbgShadowPosLCS = shadowPosLCS;
-                    dbgShadowRect = shadowView.rect;
-                    dbgShadowVisibility = shadowVisibility;
-                }
-            }
-        }
-        // Contact shadows multiply onto the shadow map of the main light only.
-        if (lightIndex + 1u == contactShadowLightPlusOne && !(debugFlags & DBG_DISABLE_SHADOWS))
-            shadowVisibility *= contactShadowFactor;
-
-        atten *= shadowVisibility;
-        float3 lightColor = light.colorIntensity.rgb * light.colorIntensity.w * atten;
-        float NoL_i = max(dot(N, L), 0.0f);
-        if (localLightIndex == 0u)
-        {
-            firstNoL = NoL_i;
-            firstShadowVisibility = shadowVisibility;
-        }
-
-        // Diffuse weight: view-angle Fresnel for all lights, or per light from the half vector.
-        // Burley (shading option) scales the Lambert term per light.
-        float3 kD_i = kD_a;
-        float  diffuseShape = 1.0f;
-        if (shadingPerLightDiffuseFresnel || shadingBurleyDiffuse)
-        {
-            const float LoH_i = saturate(dot(SafeNormalize(V + L), L));
-            if (shadingPerLightDiffuseFresnel)
-                kD_i = (1.0f.xxx - F_Schlick(LoH_i, F0, F90)) * (1.0f - metallic);
-            if (shadingBurleyDiffuse)
-                diffuseShape = KromBurleyDiffuseFactor(NoV, NoL_i, LoH_i, roughness);
-        }
-        float3 lightDiffuse = (kD_i * albedoValue * (diffuseShape / PI)) * NoL_i * lightColor;
-        float3 lightSpecular = EvalSpecularGGX(N, V, L, albedoValue, metallic, roughness, specular) * energyCompensation * lightColor;
-        if (coatStrength > 0.0f)
-        {
-            float coatF;
-            const float coatSpecular = KromClearcoatSpecular(coatN, V, L, coatRoughness, coatStrength, coatF);
-            lightDiffuse *= 1.0f - coatF;
-            lightSpecular = lightSpecular * (1.0f - coatF) + coatSpecular * lightColor;
-        }
-        totalDirectDiffuse += lightDiffuse;
-        totalDirectSpecular += lightSpecular;
-    }
-
     float3 emissiveColor = emissiveFactor.rgb;
 #ifdef KROM_EMISSIVE_MAP
     emissiveColor *= emissive.Sample(sLinear, uv).rgb;
@@ -1085,7 +1091,8 @@ LocalProbeIBL localProbes;
     if (debugFlags & DBG_VIEW_CONTACT_SHADOW) return float4(contactShadowFactor.xxx, 1.0f);
 #if !defined(KROM_SHADOWS_NONE)
     if (debugFlags & DBG_VIEW_SHADOW_CASCADE)
-        return float4(KromShadowCascadeDebugColor(dbgShadowCascade, dbgShadowPosLCS, dbgShadowRect, dbgShadowVisibility), 1.0f);
+        return float4(KromShadowCascadeDebugColor(dbgShadowCascade, dbgShadowPosLCS,
+                                                  shadowViews[dbgShadowViewIndex].rect, dbgShadowVisibility), 1.0f);
 #endif
     if (probeDebugView == 1u) return float4(LocalProbeDebugColor(localProbes.firstProbe), 1.0f);
     if (probeDebugView == 2u) return float4((1.0f - localProbes.remaining).xxx, 1.0f);

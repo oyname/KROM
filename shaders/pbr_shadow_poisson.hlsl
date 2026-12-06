@@ -177,7 +177,7 @@ float SampleShadowPoisson(float2 atlasUv, float depth, float2 dDepth_dUV, float 
 // The light size (ShadowSettings::lightSize) is the one of the light being
 // shaded, set with its filter by KromSelectShadowFilter* below.
 // The depth-to-distance relation of the shadow view is derived from its
-// view-projection (KromPreparePcss), so no near/far planes are needed.
+// view-projection (KromPcssGeometryFor), so no near/far planes are needed.
 // -----------------------------------------------------------------------------
 #define shadowLightSize gKromShadowLightSize
 
@@ -185,51 +185,74 @@ static const float kPcssSearchRadiusTexels = 6.0f;   // blocker search
 static const float kPcssMinRadiusTexels    = 1.0f;   // filter radius at the contact
 static const float kPcssMaxRadiusTexels    = 12.0f;  // widest penumbra
 
-// Filled by KromPreparePcss for the shadow view sampled next.
-static bool  gPcssOrtho         = true;   // orthographic view (directional light)
-static float gPcssDepthA        = 0.0f;   // perspective: depth = A + B / w
-static float gPcssDepthB        = 0.0f;
-static float gPcssReceiverW     = 1.0f;   // perspective: receiver distance along the view axis
-static float gPcssDepthPerWorld = 1.0f;   // orthographic: depth change per world unit towards the light
-static float gPcssUvPerWorld    = 0.0f;   // atlas UV per world unit at the receiver
+// Receiver and light direction of the shadow view sampled next, set by
+// KromPreparePcss. Both are values the caller holds anyway; the geometry derived
+// from them (KromPcssGeometry) is computed inside SampleShadowPcss, so it holds
+// no registers across the filter choice of SampleShadowAtlas.
+static float3 gPcssReceiverWS = float3(0.0f, 0.0f, 0.0f);
+static float3 gPcssToLight    = float3(0.0f, 1.0f, 0.0f);
 
-// Call before SampleShadowAtlas with the view-projection and atlas rect of the
-// shadow view, the receiver position and the direction to the light.
+struct KromPcssGeometry
+{
+    bool  ortho;         // orthographic view (directional light)
+    float depthA;        // perspective: depth = A + B / w
+    float depthB;
+    float receiverW;     // perspective: receiver distance along the view axis
+    float depthPerWorld; // orthographic: depth change per world unit towards the light
+    float uvPerWorld;    // atlas UV per world unit at the receiver
+};
+
+// Call before SampleShadowAtlas with the receiver position and the direction to
+// the light (the view-projection and atlas rect reach SampleShadowPcss directly).
 void KromPreparePcss(float4x4 shadowVP, float4 atlasRect, float3 receiverWS, float3 toLightDir)
 {
-    if (gKromShadowFilter != 4u)
-        return;
+    gPcssReceiverWS = receiverWS;
+    gPcssToLight = toLightDir;
+}
+
+KromPcssGeometry KromPcssGeometryFor(float4x4 shadowVP, float4 atlasRect)
+{
+    KromPcssGeometry g;
+    g.ortho = true;
+    g.depthA = 0.0f;
+    g.depthB = 0.0f;
+    g.receiverW = 1.0f;
+    g.depthPerWorld = 1.0f;
+    g.uvPerWorld = 0.0f;
 
     const float delta = 0.1f;
+    const float3 toLightDir = gPcssToLight;
+    const float3 receiverWS = gPcssReceiverWS;
     const float3 up = abs(toLightDir.y) < 0.9f ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f);
     const float3 side = normalize(cross(toLightDir, up));
     const float4 c0 = mul(shadowVP, float4(receiverWS, 1.0f));
     const float4 c1 = mul(shadowVP, float4(receiverWS + toLightDir * delta, 1.0f));
     const float4 c2 = mul(shadowVP, float4(receiverWS + side * delta, 1.0f));
     if (c0.w <= 1e-6f || c1.w <= 1e-6f || c2.w <= 1e-6f)
-    {
-        gPcssUvPerWorld = 0.0f;   // behind the view: SampleShadowAtlas returns lit anyway
-        return;
-    }
+        return g;   // behind the view: SampleShadowAtlas returns lit anyway
 
     const float z0 = c0.z / c0.w;
     const float z1 = c1.z / c1.w;
     const float invW0 = 1.0f / c0.w;
     const float invW1 = 1.0f / c1.w;
-    gPcssReceiverW = c0.w;
-    gPcssDepthPerWorld = abs(z0 - z1) / delta;
-    gPcssOrtho = abs(invW0 - invW1) <= 1e-5f * abs(invW0);
-    if (!gPcssOrtho)
+    g.receiverW = c0.w;
+    g.depthPerWorld = abs(z0 - z1) / delta;
+    g.ortho = abs(invW0 - invW1) <= 1e-5f * abs(invW0);
+    if (!g.ortho)
     {
-        gPcssDepthB = (z0 - z1) / (invW0 - invW1);
-        gPcssDepthA = z0 - gPcssDepthB * invW0;
+        g.depthB = (z0 - z1) / (invW0 - invW1);
+        g.depthA = z0 - g.depthB * invW0;
     }
     const float2 uvStep = (c2.xy / c2.w - c0.xy / c0.w) * 0.5f * atlasRect.zw;
-    gPcssUvPerWorld = length(uvStep) / delta;
+    g.uvPerWorld = length(uvStep) / delta;
+    return g;
 }
 
-float SampleShadowPcss(float2 atlasUv, float depth, float2 dDepth_dUV, float baseBias, float4 atlasRect)
+float SampleShadowPcss(float2 atlasUv, float depth, float2 dDepth_dUV, float baseBias, float4 atlasRect,
+                       float4x4 shadowVP)
 {
+    // First, so the view matrix is not held through the blocker search.
+    const KromPcssGeometry pcss = KromPcssGeometryFor(shadowVP, atlasRect);
     const float texel = max(shadowTexelSize, 1e-8f);
     const float angle = KromInterleavedGradientNoise(gKromShadowPixelPos) * 6.28318530718f;
     float sinA;
@@ -262,20 +285,20 @@ float SampleShadowPcss(float2 atlasUv, float depth, float2 dDepth_dUV, float bas
     // 2. Penumbra width in world units, then in shadow map texels.
     const float blockerDepth = blockerSum / blockerCount;
     float penumbraWorld = 0.0f;
-    if (gPcssOrtho)
+    if (pcss.ortho)
     {
         // Directional light: lightSize is the tangent of the light's angular size.
-        penumbraWorld = max(depth - blockerDepth, 0.0f) / max(gPcssDepthPerWorld, 1e-8f) * shadowLightSize;
+        penumbraWorld = max(depth - blockerDepth, 0.0f) / max(pcss.depthPerWorld, 1e-8f) * shadowLightSize;
     }
     else
     {
         // Spot / point light: lightSize is the size of the source in world units.
-        const float denom = blockerDepth - gPcssDepthA;
-        float blockerW = gPcssDepthB / (abs(denom) > 1e-7f ? denom : -1e-7f);
-        blockerW = clamp(blockerW, 1e-3f, gPcssReceiverW);
-        penumbraWorld = (gPcssReceiverW - blockerW) * shadowLightSize / blockerW;
+        const float denom = blockerDepth - pcss.depthA;
+        float blockerW = pcss.depthB / (abs(denom) > 1e-7f ? denom : -1e-7f);
+        blockerW = clamp(blockerW, 1e-3f, pcss.receiverW);
+        penumbraWorld = (pcss.receiverW - blockerW) * shadowLightSize / blockerW;
     }
-    const float radiusTexels = clamp(penumbraWorld * gPcssUvPerWorld / texel,
+    const float radiusTexels = clamp(penumbraWorld * pcss.uvPerWorld / texel,
                                      kPcssMinRadiusTexels, kPcssMaxRadiusTexels);
 
     // 3. Filter with that radius.

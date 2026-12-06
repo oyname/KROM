@@ -506,7 +506,7 @@ float SampleShadowAtlas(float4 positionLightCS, float biasValue, float strengthV
             }
             else if (gKromShadowFilter == 4u)
             {
-                visibility = SampleShadowPcss(atlasUv, depth, dDepth_dUV, baseBias, atlasRect);
+                visibility = SampleShadowPcss(atlasUv, depth, dDepth_dUV, baseBias, atlasRect, shadowVP);
             }
             else if (gKromShadowFilter >= 1u)
             {
