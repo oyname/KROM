@@ -80,7 +80,10 @@ void ShadowViewBuilder::BuildViews(const LightComponent& light,
     {
     case ShadowTechnique::ShadowMap2D:
         if (light.type == LightType::Directional)
-            BuildDirectional(light, worldTransform, casterBoundsWorld, outRequest.receiverBoundsWorld, outRequest);
+            BuildDirectional(light, worldTransform, casterBoundsWorld, outRequest.receiverBoundsWorld, outRequest,
+                             outRequest.cascadeFrustumCornersWorld.empty()
+                                 ? nullptr
+                                 : &outRequest.cascadeFrustumCornersWorld.front());
         else
             BuildSpot(light, worldTransform, outRequest);
         break;

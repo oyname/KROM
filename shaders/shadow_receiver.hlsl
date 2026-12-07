@@ -28,9 +28,10 @@ float KromShadowReceiverBias(float biasValue, float4x4 shadowVP)
     return max(biasValue, 0.00005f);
 }
 
-// Largest shift of a filter tap's reference depth along the receiver plane, in
-// shadow-map depth: kKromShadowPlaneLimitTexels texels (world size at the
-// receiver) along the light axis. The receiver-plane term grows with
+// Largest shift of a filter tap's reference depth along the receiver plane per
+// texel of tap distance, in shadow-map depth: kKromShadowPlaneLimitTexels
+// texels (world size at the receiver) along the light axis, i.e. surfaces up to
+// about 27 degrees from the light direction keep their full plane term. It grows with
 // 1 / tan(angle between surface and light); without a limit a wall almost
 // parallel to the light moves the reference depth further than the occluder in
 // front of it is thick, and its filter taps read past that occluder (light
@@ -52,10 +53,18 @@ float KromShadowPlaneLimit(float4x4 shadowVP, float tileTexels, float depthNdc)
     return kKromShadowPlaneLimitTexels * 2.0f * depthPerTexel / max(length(xRow) * tileTexels, 1e-6f);
 }
 
-// Receiver-plane depth change of a filter tap at uvOffset, limited.
-float KromShadowPlaneTerm(float2 dDepth_dUV, float2 uvOffset)
+// Receiver-plane depth change of a filter tap at uvOffset, limited. The limit
+// is a slope: gKromShadowPlaneLimit per texel of distance from the receiver
+// (at least one texel). A fixed limit cut off the outer taps of the 5x5 and 7x7
+// kernels (2 to 3.5 texels out) already on walls at an ordinary angle to the
+// light; those taps then compared against a depth too close to the light and
+// shadowed the lit wall in part, in stripes along the shadow-map texels that
+// moved with the cascade when the camera moved.
+float KromShadowPlaneTerm(float2 dDepth_dUV, float2 uvOffset, float texelSize)
 {
-    return clamp(dot(dDepth_dUV, uvOffset), -gKromShadowPlaneLimit, gKromShadowPlaneLimit);
+    const float offsetTexels = length(uvOffset) / max(texelSize, 1e-8f);
+    const float limit = gKromShadowPlaneLimit * max(offsetTexels, 1.0f);
+    return clamp(dot(dDepth_dUV, uvOffset), -limit, limit);
 }
 
 #endif // KROM_SHADOW_RECEIVER_HLSL

@@ -152,7 +152,7 @@ void ExpandMinMax(const math::Vec3& point, math::Vec3& minPoint, math::Vec3& max
 {
     std::vector<collision::AABB> result;
     outCorners.clear();
-    if (cascadeCount <= 1u)
+    if (cascadeCount == 0u)
         return result;
 
     renderer::RenderView renderView{};
@@ -784,13 +784,15 @@ void ExtractShadow(const renderer::SceneExtractionContext& context,
         req.cascadeReceiverBounds.clear();
         req.cascadeFrustumCornersWorld.clear();
 
-        if (req.technique == ShadowTechnique::CascadedShadowMap &&
-            req.settings.cascadeCount > 1u)
+        // A single sun map is one slice over the whole shadow distance: it needs the
+        // same stable fit as the cascades, or its texels resize and slide over the
+        // scene with every camera move.
+        if (req.lightType == LightType::Directional)
         {
             req.cascadeReceiverBounds = ComputeCascadeBounds(
                 world,
                 context.view,
-                req.settings.cascadeCount,
+                std::max(req.settings.cascadeCount, 1u),
                 req.settings.maxDistance,
                 req.settings.cascadeLambda,
                 req.cascadeFrustumCornersWorld);

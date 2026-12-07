@@ -445,6 +445,16 @@ ShadowScroll ComputeShadowScroll(const math::Mat4& referenceViewProj,
     return scroll;
 }
 
+math::Mat4 ScrollShadowReference(const math::Mat4& referenceViewProj, const ShadowScroll& scroll,
+                                 uint32_t tileSize) noexcept
+{
+    const float ndcPerTexel = 2.0f / static_cast<float>(std::max(1u, tileSize));
+    math::Mat4 result = referenceViewProj;
+    result.m[3][0] -= static_cast<float>(scroll.dx) * ndcPerTexel;
+    result.m[3][1] += static_cast<float>(scroll.dy) * ndcPerTexel;
+    return result;
+}
+
 void ComputeExposedShadowStrips(int32_t dx, int32_t dy, uint32_t tileSize,
                                 std::vector<ShadowTileRect>& out)
 {

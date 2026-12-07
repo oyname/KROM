@@ -5298,6 +5298,98 @@ static void TestDirectionalShadowSlicesMatchCameraDepth(test::TestContext& ctx)
     device.Shutdown();
 }
 
+// Sun maps with and without cascades: while the camera drives and turns, the texel
+// grid of each map must keep its size and stay in place in the world. Otherwise every shadow edge
+// crawls with the camera.
+static void TestDirectionalShadowMapsAreStable(test::TestContext& ctx)
+{
+    RegisterRendererTestComponents();
+    ecs::ComponentMetaRegistry components = CreateRendererTestRegistry();
+    ecs::World world(components);
+    const EntityID receiver = world.CreateEntity();
+    MeshComponent mesh{};
+    mesh.mesh = MeshHandle::Make(1u, 1u);
+    world.Add<MeshComponent>(receiver, mesh);
+    world.Add<BoundsComponent>(receiver, BoundsComponent{
+        .centerWorld = {0.f, 0.f, 0.f}, .extentsWorld = {15.f, 1.f, 15.f}, .boundingSphere = 22.f});
+    const EntityID lightEntity = world.CreateEntity();
+    WorldTransformComponent lightTransform{};
+    lightTransform.matrix = math::Mat4::LookAtRH({7.f, 7.f, 8.f}, math::Vec3::Zero(), math::Vec3::Up()).InverseAffine();
+    world.Add<WorldTransformComponent>(lightEntity, lightTransform);
+    LightComponent light{};
+    light.type = LightType::Directional;
+    light.castShadows = true;
+    light.shadowSettings.enabled = true;
+    light.shadowSettings.maxDistance = 25.f;
+    light.shadowSettings.cascadeCount = 1u;
+    world.Add<LightComponent>(lightEntity, light);
+    FeatureRegistry registry;
+    CHECK(ctx, registry.AddFeature(engine::addons::lighting::CreateLightingFeature()));
+    CHECK(ctx, registry.AddFeature(engine::addons::shadow::CreateShadowFeature({.maxShadowAtlasResolution = 1024u})));
+    TestDevice device;
+    CHECK(ctx, device.Initialize(IDevice::DeviceDesc{}));
+    ShaderRuntime shaderRuntime;
+    CHECK(ctx, shaderRuntime.Initialize(device));
+    CHECK(ctx, registry.InitializeAll(FeatureInitializationContext{device, shaderRuntime, nullptr}));
+
+    for (const uint32_t cascadeCount : {1u, 4u})
+    {
+    world.Get<LightComponent>(lightEntity)->shadowSettings.cascadeCount = cascadeCount;
+    std::array<math::Vec3, 4> first{};
+    float worstSize = 0.f;
+    float worstDrift = 0.f;
+    for (int step = 0; step < 60; ++step)
+    {
+        const float t = static_cast<float>(step);
+        RenderView view{};
+        view.cameraPosition = {-5.f + 0.037f * t, 2.4f, -6.6f + 0.021f * t};
+        const float yaw = 0.5f + 0.02f * t;
+        view.cameraForward = math::Vec3{std::sin(yaw), -0.3f, std::cos(yaw)}.Normalized();
+        view.view = math::Mat4::LookAtRH(view.cameraPosition, view.cameraPosition + view.cameraForward, math::Vec3::Up());
+        view.nearPlane = 0.05f;
+        view.farPlane = 1000.f;
+        view.projection = math::Mat4::PerspectiveFovRH(60.f * math::DEG_TO_RAD, 16.f / 9.f, view.nearPlane, view.farPlane);
+
+        RenderSceneSnapshot snapshot;
+        FrameExtractionStageResult result{};
+        FrameExtractionStage stage;
+        CHECK(ctx, stage.Execute(FrameExtractionStageContext{
+            world, registry.GetSceneExtractionSteps(), snapshot, &view}, result));
+        const auto* data = snapshot.GetFrameDataView().GetFrameData<engine::addons::shadow::ShadowFrameData>();
+        const auto* request = data ? data->GetCurrentRenderPathPrimaryRequest() : nullptr;
+        CHECK(ctx, request != nullptr && request->views.size() == cascadeCount);
+        if (!request || request->views.size() != cascadeCount)
+            continue;
+
+        // Position of a fixed world point and length of a fixed world step, in texels.
+        const float half = 0.5f * static_cast<float>(request->effectiveResolution);
+        for (uint32_t index = 0u; index < cascadeCount; ++index)
+        {
+            const math::Mat4& viewProj = request->views[index].viewProj;
+            const math::Vec4 a = viewProj * math::Vec4{0.f, 0.f, 0.f, 1.f};
+            const math::Vec4 b = viewProj * math::Vec4{1.f, 0.f, 0.f, 1.f};
+            const math::Vec3 now{a.x * half, a.y * half, (b.x - a.x) * half};
+            if (step == 0)
+            {
+                first[index] = now;
+                continue;
+            }
+            const float dx = now.x - first[index].x;
+            const float dy = now.y - first[index].y;
+            worstSize = std::max(worstSize, std::fabs(now.z / first[index].z - 1.f));
+            worstDrift = std::max({worstDrift, std::fabs(dx - std::round(dx)), std::fabs(dy - std::round(dy))});
+        }
+    }
+    std::printf("sun maps %u: texel size change %.5f, grid drift %.4f texels\n", cascadeCount, worstSize, worstDrift);
+    CHECK(ctx, worstSize < 1e-4f);
+    CHECK(ctx, worstDrift < 0.02f);
+    }
+
+    registry.ShutdownAll(FeatureShutdownContext{});
+    shaderRuntime.Shutdown();
+    device.Shutdown();
+}
+
 static void TestDirectionalShadowDepthIncludesUpstreamCasters(test::TestContext& ctx)
 {
     using namespace engine::addons::shadow;
@@ -5831,6 +5923,21 @@ static void TestShadowCascadeScrollMath(test::TestContext& ctx)
     scroll = ComputeShadowScroll(reference, ortho(0.f, 2.f, 0.1f, 20.f), n);
     CHECK(ctx, scroll.compatible);
     CHECK_EQ(ctx, scroll.dy, -2);
+    // The moved reference is the view the kept texels belong to.
+    const math::Mat4 moved = ortho(3.f, 2.f, 0.1f, 20.f);
+    const ShadowScroll moveScroll = ComputeShadowScroll(reference, moved, n);
+    scroll = ComputeShadowScroll(ScrollShadowReference(reference, moveScroll, n), moved, n);
+    CHECK(ctx, scroll.compatible && scroll.dx == 0 && scroll.dy == 0);
+    // A slow move must not add up: 0.1 texel per frame is drawn anew in time.
+    math::Mat4 slowReference = reference;
+    bool rebuilt = false;
+    for (int frame = 1; frame <= 5 && !rebuilt; ++frame)
+    {
+        scroll = ComputeShadowScroll(slowReference, ortho(0.1f * static_cast<float>(frame), 0.f, 0.1f, 20.f), n);
+        rebuilt = !scroll.compatible;
+        slowReference = ScrollShadowReference(slowReference, scroll, n);
+    }
+    CHECK(ctx, rebuilt);
     // Another depth range alone is fine (remapped), half a texel or a turn is not.
     CHECK(ctx, ComputeShadowScroll(reference, ortho(0.f, 0.f, 0.5f, 40.f), n).compatible);
     CHECK(ctx, !ComputeShadowScroll(reference, ortho(0.5f, 0.f, 0.1f, 20.f), n).compatible);
@@ -8018,6 +8125,7 @@ int RunRendererTests()
         .Add("Shadow extraction skips directional without visible receiver", TestShadowExtractionSkipsDirectionalWithoutVisibleReceiver)
         .Add("Shadow extraction filters directional caster outliers", TestShadowExtractionFiltersDirectionalCasterOutliers)
         .Add("Directional shadow slices match camera depth", TestDirectionalShadowSlicesMatchCameraDepth)
+        .Add("Directional shadow maps are stable", TestDirectionalShadowMapsAreStable)
         .Add("Directional shadows include upstream casters", TestDirectionalShadowDepthIncludesUpstreamCasters)
         .Add("Shadow view builder clamps spot/point far plane", TestShadowViewBuilderClampsSpotAndPointFarPlaneToMaxDistance)
         .Add("Lighting extraction sorts shadowed first", TestLightingExtractionSortsShadowedAndDirectionalFirst)
