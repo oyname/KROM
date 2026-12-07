@@ -47,6 +47,13 @@ inline ImVec4 kTextDisabled  = Hex(0x77828D);
 inline ImVec4 kSuccess       = Hex(0x3BBF7A); // Erfolg / Play
 inline ImVec4 kWarning       = Hex(0xE8A33A);
 inline ImVec4 kDanger        = Hex(0xD9535F); // Fehler / Loeschen
+// Icon buttons of the main toolbar (save, gizmo modes, snapping, view toggles);
+// the Selected pair also marks other on/off switches such as the probe locks.
+inline ImVec4 kToolbarButton         = kButton;
+inline ImVec4 kToolbarButtonHover    = kButtonHover;
+inline ImVec4 kToolbarButtonSelected = kMenuOpen;
+inline ImVec4 kToolbarIcon           = kText;
+inline ImVec4 kToolbarIconSelected   = kText;
 
 inline ImU32 U32(const ImVec4& c) { return ImGui::ColorConvertFloat4ToU32(c); }
 

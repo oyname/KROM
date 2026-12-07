@@ -488,6 +488,7 @@ struct EditorFrameContext
     std::string projectsRootDirectory;
     std::string           lastFileMessage;
     std::string           currentProjectName;
+    std::string           backendName; // shown in the title bar, e.g. "Vulkan"
     // Pfad zum engine-seitigen editor/-Ordner (Icons, Logo usw.)
     // z.B. "F:/working/krom codex/editor"
     std::string           engineEditorDir;

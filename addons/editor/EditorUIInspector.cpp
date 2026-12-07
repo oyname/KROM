@@ -1593,8 +1593,19 @@ static void DrawReflectionProbeSection(EditorFrameContext& ctx, EntityID entity)
                               const char* lockTip, const char* unlockTip) {
         ImGui::SameLine();
         const std::string label = std::string(locked ? ICON_LC_LOCK : ICON_LC_LOCK_OPEN) + id;
+        // Locked reads like a switched-on toolbar tool (orange in Graphite).
+        const bool wasLocked = locked;
+        if (wasLocked)
+        {
+            ImGui::PushStyleColor(ImGuiCol_Button, theme::kToolbarButtonSelected);
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::kToolbarButtonSelected);
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, theme::kToolbarButtonSelected);
+            ImGui::PushStyleColor(ImGuiCol_Text, theme::kToolbarIconSelected);
+        }
         if (ImGui::Button(label.c_str(), ImVec2(buttonHeight, buttonHeight)))
             EditComponents<ReflectionProbeComponent>(ctx, historyKey, entity, [&] { locked = !locked; });
+        if (wasLocked)
+            ImGui::PopStyleColor(4);
         ImGui::SetItemTooltip("%s", Translate(locked ? unlockTip : lockTip));
     };
 

@@ -114,7 +114,9 @@ EditorPreferences LoadPreferences()
         return value && value->IsNumber() && std::isfinite(value->numVal)
             ? std::clamp(value->numVal, min, max) : fallback;
     };
-    result.lightTheme = flag("lightTheme");
+    // Older files only know "lightTheme".
+    result.theme = flag("lightTheme") ? kEditorThemeLight : kEditorThemeDark;
+    result.theme = static_cast<int>(number("theme", result.theme, 0, kEditorThemeCount - 1));
     result.reopenProject = flag("reopenProject");
     result.invertMouseY = flag("invertMouseY");
     result.uiScale = static_cast<float>(number("uiScale", 1, .8, 1.5));
@@ -186,7 +188,8 @@ bool SaveEditorPreferences(const EditorPreferences& preferences)
     if (directory.empty()) return false;
     serialization::JsonWriter out;
     out.BeginObject();
-    out.WriteBool("lightTheme", preferences.lightTheme);
+    out.WriteInt("theme", preferences.theme);
+    out.WriteBool("lightTheme", preferences.theme == kEditorThemeLight); // for older editors
     out.WriteFloat("uiScale", preferences.uiScale);
     out.WriteFloat("fontSize", preferences.fontSize);
     out.WriteBool("reopenProject", preferences.reopenProject);

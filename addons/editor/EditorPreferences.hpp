@@ -9,9 +9,18 @@ namespace engine::renderer::addons::editor {
 inline constexpr float kAssetIconScaleMin = .5f;
 inline constexpr float kAssetIconScaleMax = 3.f;
 
+enum EditorThemeKind : int
+{
+    kEditorThemeDark = 0,
+    kEditorThemeLight = 1,
+    kEditorThemeGraphite = 2, // neutral grey, flat, orange toolbar
+    kEditorThemeCount
+};
+
 struct EditorPreferences
 {
-    bool lightTheme = false;
+    // Colour theme of the editor UI, see EditorThemeKind.
+    int theme = 0;
     float uiScale = 1.f;
     // Base font size in pixels before UI scale (editor default 16).
     float fontSize = 16.f;
