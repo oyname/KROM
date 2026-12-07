@@ -27,7 +27,8 @@ void StartSurfaceCacheBench(SurfaceCacheGpuResources& res, std::string backend, 
 // CPU BVH (SceneBvh::TraceClosest); the result is logged and kept in
 // res.validation.result.
 void RequestSurfaceCacheValidation(SurfaceCacheGpuResources& res);
-// Clears the radiance cache on the next update (every cell starts again).
+// Clears the radiance cache on the next update (every cell starts again) and
+// drops the history of the final gather. Call between frames.
 void RequestSurfaceCacheReset(SurfaceCacheGpuResources& res);
 // Counters of the radiance cache from the last readback (most occupied world).
 [[nodiscard]] SurfaceCacheCounters SurfaceCacheLastCounters(const SurfaceCacheGpuResources& res) noexcept;

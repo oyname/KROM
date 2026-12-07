@@ -272,6 +272,9 @@ private:
     void ReportScriptBuildError(const std::string& error);
     [[nodiscard]] bool RejectUnavailableSdkBuild();
     void StopEditorPlay();
+    // Drops the indirect light collected so far (surface cache GI). For hard cuts
+    // only (Play, Stop, another scene): it needs its history to be calm.
+    void ResetIndirectLight();
     void SetEditorPlayPaused(bool paused);
     // One play frame via GameSimulation::RunFrame (same order as the runtime).
     // editorSync runs right before the TransformSystem.
