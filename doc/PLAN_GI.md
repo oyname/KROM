@@ -2013,3 +2013,98 @@ Nebenbefunde derselben Sitzung:
 - Boden flimmert mit TAA bei bewegter Kamera, mit und ohne GI gleich (feine Details schwanken
   von Bild zu Bild: Streuung 0,40 mit TAA gegen 0,009 ohne). Gehört zu TAA Stufe 1, nicht zur GI;
   nicht behoben.
+
+### Weiße Wand in Room 2: Ursachen von Flackern und Schleier (2026-12-07)
+
+Gemessen mit einer Kopie des Release-Editors (Vulkan, 1244×722, Verlauf 23, schnelle History an),
+Belichtung fest auf EV 4,5: Auto-Exposure verfälscht sonst die Zeiten nach einem Lichtwechsel.
+„Langsam“ = Streuung von 16×16-Pixel-Blöcken über 20 s (von 255), „Schleier“ = Unterschied der
+Wand zwischen Hin- und Rückfahrt des Würfels (1 m/s).
+
+| In Ruhe eingefroren | langsam |
+|---|---|
+| nichts (mehrere Läufe) | 0,43–0,48 |
+| Strahlrichtungen | 0,04 |
+| Probe-Position | 0,41 |
+| Zellen (direkt und indirekt) | 0,48 |
+
+| Würfel fährt | Schleier |
+|---|---|
+| Stand | 5,9–6,3 |
+| Gather-Strahlen ignorieren den Würfel | 0,95 |
+| Zell-Strahlen zusätzlich | 0,55 |
+| Stand, SSR aus | 5,9 |
+| Wand matt statt Metallic 0,5 | 4,4 |
+
+Das Flackern kommt also von den Strahlrichtungen, der Schleier zu rund 85 % von Gather-Strahlen, die
+den Würfel treffen. Das Wandmaterial verstärkt ihn (`KromGiSpecularScale` dunkelt auch die
+Spiegelung ab), verursacht ihn aber nicht.
+
+Umgesetzt: solange die Kamera steht, wiederholt sich die Richtungsfolge der Probes alle 8 Bilder
+(`SC_PROBE_REST_CYCLE`, `ScProbeSequenceIndex`). Langsam 0,47 → 0,06 (Vulkan; DX11 nachgemessen mit dem Endstand: 0,06, ohne Vorher-Wert); Zyklus 16:
+0,11, 32: 0,25, Hammersley 16: 0,34. Bei bewegter Kamera bleibt die endlose Folge: mit Zyklus klebt
+der Restfehler am Bildschirm (seitwärts 0,61 → 1,05; nur in Ruhe: 0,67). Varianten bei bewegter
+Kamera nur innerhalb eines Editorlaufs vergleichen, nach jedem Start pendelt sich die GI etwas
+anders ein (bis 2,5 Unterschied).
+
+Kürzerer Verlauf mit diesem Stand (ein Editorlauf, Würfel ferngesteuert über MCP):
+
+| Verlauf | Verzögerung gemessen | Schleier | Schritt, Würfel fährt | langsam in Ruhe |
+|---|---|---|---|---|
+| 23 | 0,30 s | 5,6–5,8 | 0,14 | 0,06 |
+| 16 | 0,30 s | 5,7 | 0,23 | 0,09 |
+| 12 | 0,30 s | 5,6 | 0,38 | 0,11 |
+| 8 | 0,22 s | 4,6 | 0,70 | 0,21 |
+| 5 | 0,20 s | 4,2 | 1,32 | 0,43 |
+
+Bis 12 Bilder ändert sich der Schleier nicht (das Tempo gibt vermutlich die schnelle History vor), das Flackern
+steigt aber. 23 bleibt. Von der Verzögerung sind rund 0,09 s der Messweg (Lage des Würfels im Bild
+gegen die gesendete), echt also etwa 0,2 s bei 23 und 0,1 s bei 5. Auch die Schleier-Werte oben
+enthalten diesen Anteil. Solange der Würfel im Bild ist (x 2,4 bis 6,1), beträgt der Unterschied nur
+0,7; der große Teil entsteht, wenn er bei x < 2,4 steht, außerhalb des Bildes nahe der Öffnung.
+
+**Bewegte Kamera (2026-12-07).** Gemessen an festen Wandpunkten (Mittel über 16×16 cm), zweite
+Differenz von Bild zu Bild, ohne Vergleichsbilder: deren eigener Restfehler überdeckte in einer ersten
+Reihe alle Unterschiede. Würfel außerhalb, Vulkan, ein Editorlauf:
+
+| | Drehen 1,2°/Bild | Drehen 0,4°/Bild | Gehen 3 cm/Bild |
+|---|---|---|---|
+| Stand | 0,17 | 0,13 | 0,18 |
+| GI nicht angewendet (anderer Lauf) | 0,03 | 0,03 | 0,09 |
+| ohne Klemmung auf die schnelle History | 0,11 | 0,07 | 0,14 |
+| ohne Klemmung, Verlauf 48 | 0,10 | 0,05 | 0,12 |
+| GTAO und SSR aus | 0,18 | 0,13 | 0,17 |
+
+Verlauf 48 mit Klemmung, feste Probe-Position und feste Strahlrichtungen änderten kaum etwas. Ein
+großer Teil kam also von der Klemmung selbst. Umgesetzt: eng (1 Standardabweichung) nur, wo Strahlen
+der Probes etwas Bewegtes treffen (Anteil im Alpha der schnellen History), sonst 3. Eigener Lauf:
+
+| | Drehen 0,4° | Gehen | Verzögerung am Würfel | Lampe aus, halb dunkel |
+|---|---|---|---|---|
+| überall eng (vorher) | 0,16–0,18 | 0,21 | 0,35–0,39 s | 0,66–0,73 s |
+| eng nur bei Bewegtem, sonst 3 (jetzt) | 0,09 | 0,15 | 0,34 s | 1,11 s |
+| dasselbe, Verlauf 48 | 0,08 | 0,13 | 0,34 s | 1,20 s (90 %: 4,1 s) |
+| nie | 0,09 | 0,14 | 0,50 s | 1,19 s |
+
+Der Schleier (rms) streut bei gleichem Stand zwischen 5,1 und 6,5 und trennt die Varianten nicht.
+Kamera und Würfel gleichzeitig bewegt: nicht auswertbar, der Würfel überdeckt das Rauschen.
+Endstand DX11: 0,13 / 0,10 / 0,14.
+
+**Flächen außerhalb des Bildes vorab erfassen (2026-12-07).** Bis zu 8192 Strahlen des Cache-Budgets gehen
+pro Bild von der Kamera aus in alle Richtungen (`ScLookAround`, Trace-Kernel); getroffene Zellen werden
+angelegt und wie andere Treffer im nächsten Bild aktiv. Erster Blick auf die Wand: Cache geleert, 12 s
+abgewandt, dann Sprung zur Wand und Drehen. Vulkan, je zwei Editorstarts im Wechsel:
+
+| | vorher | jetzt |
+|---|---|---|
+| Helligkeit wandert in 1 s, Drehen 0,4° | 3,4–3,7 | 1,2–1,3 (Endstand 1,7; DX11 1,2) |
+| Helligkeit wandert in 1 s, Drehen 1,2° | 1,9–2,4 | 0,7–0,8 (Endstand 0,5; DX11 0,6) |
+| zweite Differenz, Drehen 0,4° | 0,37–0,38 | 0,30–0,32 |
+| zweite Differenz, Drehen 1,2° | 0,36 | 0,31–0,32 (Endstand 0,33; DX11 0,35) |
+
+Bekannter Raum, Ruhe und Schleier unverändert. Kosten Trace/Resolve: Room 2 +0,12 ms, car +0,35 ms, Room 0
++0,37 ms. Nach dem Leeren pendelt sich die Wand von Mal zu Mal um 1 bis 2 Stufen anders ein, mit
+und ohne diese Strahlen. Nicht erfasst wird, was von der Kamera aus verdeckt ist (Nachbarräume).
+
+Offen: der Rest des Schleiers. Möglich: Raumlicht ohne bewegte Objekte und deren Anteil getrennt
+mitteln. Mit etwa 6 Bildern für diesen Anteil ist grob eine Halbierung zu erwarten, kein Verschwinden.

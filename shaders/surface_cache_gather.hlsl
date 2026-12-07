@@ -67,9 +67,11 @@
 //                       pixel's position in the last frame (reprojected with
 //                       last frame's view projection; taken only where it lies on
 //                       the pixel's surface).
-//                       Out: rgb = irradiance, a = view depth and history length.
+//                       Out: rgb = irradiance, a = view depth and history length;
+//                       second target: the same over SC_GATHER_FAST_FRAMES only.
 //   SC_GATHER_FILTER    full resolution. Averages with the neighbours on the
-//                       same surface; the result is next frame's history.
+//                       same surface and holds the result near the fast
+//                       history (ScGatherClampToFast); it is next frame's history.
 //   SC_GATHER_OUTPUT    full resolution. The texture the PBR shaders read
 //                       (TexSlots::GlobalIllumination, shaders/pbr_gi.hlsl).
 //
@@ -339,6 +341,25 @@ void ScProbeDecode(float alpha, out float viewDepth, out float3 n)
     n = normalize(v);
 }
 
+// Frames of the fast history and the width of the range it allows the slow one,
+// in standard deviations of the fast history around the pixel. Room 2, white
+// wall, crate at 1 m/s: delay of the light 0.57 -> 0.38 s (0.2 s of both is the
+// measurement), flicker while moving unchanged, at rest 0.07 -> 0.10 of 255;
+// lamp off: half dark after 0.8 instead of 1.7 s. Taking the local gradient out
+// of the deviation was hardly faster and flickered 3 times as much at rest.
+static const float SC_GATHER_FAST_FRAMES = 6.0f;
+// The narrow range holds only where the probes' rays hit something that moves
+// (from a share of SC_GATHER_CLAMP_MOVING of the rays on). Everywhere else a
+// moving camera made the fast history leave it all the time and the wall
+// flicker. Narrow everywhere -> this, second difference from frame to frame of
+// points on the wall: turning 0.17 -> 0.09, walking 0.21 -> 0.15 of 255; delay
+// behind the crate unchanged; price: lamp off, half dark after 1.1 instead of
+// 0.7 s (no clamp at all: 1.2 s, and a longer delay behind the crate).
+static const float SC_GATHER_CLAMP_SIGMA = 1.0f;
+static const float SC_GATHER_CLAMP_SIGMA_STILL = 3.0f;
+static const float SC_GATHER_CLAMP_MOVING = 0.05f;
+static const int   SC_GATHER_CLAMP_STEP  = 12;   // pixels between the taps: about one probe each
+
 float ScGatherEncode(float viewDepth, float historyLength)
 {
     const float depthCode = clamp(floor((log2(max(viewDepth, 1e-6f)) - SC_GATHER_DEPTH_MIN_LOG2) *
@@ -519,6 +540,24 @@ uint ScProbeSeed(int2 probe)
     return ScPcg((uint)probe.x + ScPcg((uint)probe.y));
 }
 
+// Point of that sequence this frame takes. While the camera rests the sequence
+// repeats every SC_PROBE_REST_CYCLE frames (the period of ScProbeOffset): the
+// history then always averages over the same rays and the image stands still.
+// Without the cycle the mean kept drifting, slow soft blotches on a smooth wall
+// (Room 2, white wall, deviation of 16 x 16 pixel blocks over 20 s: 0.47 -> 0.06
+// of 255; a cycle of 16: 0.11, of 32: 0.25). What the few directions get wrong
+// stays in place on the screen, so a moving camera takes the endless sequence:
+// with the cycle that error moved along with the view (0.61 -> 1.05 of 255).
+static const uint SC_PROBE_REST_CYCLE = 8u;   // a power of two
+
+uint ScProbeSequenceIndex()
+{
+    const bool cameraRests = scPrevCamera.w > 0.5f &&
+        all(abs(cameraPositionWS.xyz - scPrevCamera.xyz) < 1e-4f) &&
+        all(abs(normalize(cameraForwardWS.xyz) - scPrevForward.xyz) < 1e-4f);
+    return scGatherFrame & (cameraRests ? SC_PROBE_REST_CYCLE - 1u : 4095u);
+}
+
 #endif
 
 #if defined(SC_GATHER_RAYS)
@@ -564,10 +603,10 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
     // The direction within its texel (of the 8 x 8 or, split, the 16 x 16 map),
     // the same for all texels of a probe and new every frame (Lumen:
     // GetProbeTexelCenter, blue noise per tile; here the R2 sequence from a
-    // start per probe).
+    // start per probe, repeated while the camera rests: ScProbeSequenceIndex).
     uint probeSeed = ScProbeSeed(probe) ^ 0x68E31DA4u;
     const float2 start2 = float2(ScRandom(probeSeed), ScRandom(probeSeed));
-    const float index = (float)(scGatherFrame & 4095u);
+    const float index = (float)ScProbeSequenceIndex();
     const float2 even2 = frac(start2 + index * float2(0.7548777f, 0.5698403f));
     const float3 dir = ScEquiAreaDirection((float2(rayCoord) + even2) / mipSize);
     // Below the probe's plane: no ray (Lumen's BRDF PDF culls these directions).
@@ -995,6 +1034,7 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
 
 Texture2D<float4> tGatherProbes  : register(t9);   // SH3 per probe, 3 x 3 texels
 Texture2D<float4> tGatherHistory : register(t10);
+Texture2D<float4> tGatherFastHistory : register(t19);   // mean of the last SC_GATHER_FAST_FRAMES frames; a: share of rays with a moving hit
 
 // Irradiance of a probe for the normal n: its SH3 convolved with the clamped
 // cosine (A0 = pi, A1 = 2 pi / 3, A2 = pi / 4).
@@ -1043,11 +1083,12 @@ bool ScGatherMover(float3 P, out float3 step, out float frames)
     return onMover;
 }
 
-// The history at the place the point `at` had in the last frame; false if what
-// lay there is not on the surface (normal n) through `at`.
-bool ScGatherHistory(float3 at, float3 n, float tolerance, out float3 history, out float historyLength)
+// The history (and the fast one) at the place the point `at` had in the last
+// frame; false if what lay there is not on the surface (normal n) through `at`.
+bool ScGatherHistory(float3 at, float3 n, float tolerance, out float3 history, out float4 fastHistory, out float historyLength)
 {
     history = float3(0.0f, 0.0f, 0.0f);
+    fastHistory = float4(0.0f, 0.0f, 0.0f, 0.0f);
     historyLength = 0.0f;
     const float4 clip = mul(scPrevViewProj, float4(at, 1.0f));
     if (clip.w <= 1e-4f)
@@ -1057,6 +1098,7 @@ bool ScGatherHistory(float3 at, float3 n, float tolerance, out float3 history, o
     const float2 baseF = floor(where);
     const float2 f = where - baseF;
     float3 historySum = float3(0.0f, 0.0f, 0.0f);
+    float4 fastSum = float4(0.0f, 0.0f, 0.0f, 0.0f);
     float lengthSum = 0.0f, historyWeight = 0.0f;
     [unroll] for (int k = 0; k < 4; ++k)
     {
@@ -1075,23 +1117,34 @@ bool ScGatherHistory(float3 at, float3 n, float tolerance, out float3 history, o
         const float2 b = lerp(1.0f - f, f, float2(o));
         const float w = max(b.x * b.y, 1e-3f) * (1.0f - plane / tolerance);
         historySum += h.rgb * w;
+        fastSum += tGatherFastHistory.Load(int3(tap, 0)) * w;
         lengthSum += tapLength * w;
         historyWeight += w;
     }
     if (historyWeight <= 1e-4f)
         return false;
     history = historySum / historyWeight;
+    fastHistory = fastSum / historyWeight;
     historyLength = lengthSum / historyWeight;
     return true;
 }
 
-float4 main(float4 pos : SV_POSITION) : SV_Target
+struct GatherTemporalOutput
 {
+    float4 slow : SV_Target0;   // history of up to scGatherMaxHistory frames
+    float4 fast : SV_Target1;   // of SC_GATHER_FAST_FRAMES; the filter pass holds the slow one near it
+};
+
+GatherTemporalOutput main(float4 pos : SV_POSITION)
+{
+    GatherTemporalOutput result;
+    result.slow = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    result.fast = float4(0.0f, 0.0f, 0.0f, 0.0f);
     ScGatherInit();
     const int2 pixel = int2(pos.xy);
     const float depth = ScGatherLoadDepth(pixel);
     if (depth >= 1.0f)
-        return float4(0.0f, 0.0f, 0.0f, 0.0f);
+        return result;
 
     const float3 P = ScGatherWorldPosition(pixel, depth);
     const float3 n = ScGatherNormal(pixel, P);
@@ -1161,38 +1214,49 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
     // nothing of this surface lay there and the pixel is on a mover: where the
     // mover was. A pixel that is not on a mover keeps less next to one.
     float3 history = float3(0.0f, 0.0f, 0.0f);
+    float4 fastHistory = float4(0.0f, 0.0f, 0.0f, 0.0f);
     float historyLength = 0.0f;
     [branch] if (scPrevCamera.w > 0.5f)
     {
         float3 step;
         float moverFrames;
         const bool onMover = ScGatherMover(P, step, moverFrames);
-        bool found = ScGatherHistory(P, n, tolerance, history, historyLength);
+        bool found = ScGatherHistory(P, n, tolerance, history, fastHistory, historyLength);
         if (!found && onMover)
-            found = ScGatherHistory(P - step, n, tolerance, history, historyLength);
+            found = ScGatherHistory(P - step, n, tolerance, history, fastHistory, historyLength);
     }
 
     float3 irradiance = history;
+    float4 fastIrradiance = fastHistory;
     float newLength = historyLength;
     if (weight > 1e-3f)
     {
         newLength = min(historyLength + 1.0f, (float)max(scGatherMaxHistory, 1u));
         // Lumen's fast update mode: where the probes' rays hit something that
         // moves, the history is cut (FractionOfLightingMovingForFastUpdateMode
-        // 0.1, MaxFastUpdateModeAmount 0.9). Lumen also keeps the amount of the
-        // last frame (FastUpdateModeHistory); not here.
+        // 0.1). MaxFastUpdateModeAmount is 0.5 here and not Lumen's 0.9, which
+        // leaves 2 frames and relies on TSR behind it: a crate driving through
+        // Room 2 made the wall next to it flicker 10 times as much as at rest
+        // (0.90 against 0.09 of 255 from frame to frame; 0.5: 0.19, off: 0.14
+        // with a longer dark trail behind the crate; 0.5 trails no more than 0.9).
+        // Lumen also keeps the amount of the last frame (FastUpdateModeHistory);
+        // not here.
         float fast = saturate(lightingMoving / weight / 0.1f);
-        fast = saturate(min((fast - 0.2f) / 0.8f, 0.9f));
+        fast = saturate(min((fast - 0.2f) / 0.8f, 0.5f));
         newLength = min(newLength, max((1.0f - fast) * (float)max(scGatherMaxHistory, 1u), 1.0f));
         irradiance = lerp(history, sum / weight, 1.0f / newLength);
+        fastIrradiance = lerp(fastHistory, float4(sum, lightingMoving) / weight, 1.0f / min(newLength, SC_GATHER_FAST_FRAMES));
     }
     else if (historyLength < 0.5f)
     {
         // Neither a probe on this surface nor a history (thin geometry): the
         // probe that fits best, not counted as history.
         irradiance = nearestValue;
+        fastIrradiance = float4(nearestValue, 0.0f);
     }
-    return float4(max(irradiance, 0.0f), ScGatherEncode(viewDepth, newLength));
+    result.slow = float4(max(irradiance, 0.0f), ScGatherEncode(viewDepth, newLength));
+    result.fast = max(fastIrradiance, 0.0f);
+    return result;
 }
 
 #elif defined(SC_GATHER_FILTER)
@@ -1200,6 +1264,48 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
 // ─── Average with the neighbours on the same surface ───────────────────────
 
 Texture2D<float4> tGatherTemporal : register(t9);
+Texture2D<float4> tGatherFast     : register(t19);
+
+float ScGatherLuma(float3 c) { return dot(c, float3(0.2126f, 0.7152f, 0.0722f)); }
+
+// Holds the slow history near the fast one (the principle of NVIDIA's NRD,
+// "fast history clamping"; Lumen has no such step). The slow history keeps a
+// resting image calm but trailed a dark veil behind everything that moved:
+// where the light changed, it leaves the range the fast history spans around
+// the pixel (mean +- deviation) and is moved back to its edge. Noise alone
+// stays inside that range.
+float3 ScGatherClampToFast(float3 slow, int2 pixel, float3 P, float3 n, float tolerance)
+{
+    float m1 = 0.0f, m2 = 0.0f, count = 0.0f;
+    float3 mean = float3(0.0f, 0.0f, 0.0f);
+    [unroll] for (int i = 0; i < 9; ++i)
+    {
+        const int2 tap = pixel + int2(i % 3 - 1, i / 3 - 1) * SC_GATHER_CLAMP_STEP;
+        if (any(tap < 0) || any(tap >= gDepthSize))
+            continue;
+        const float alpha = tGatherTemporal.Load(int3(tap, 0)).a;
+        if (alpha <= 0.0f)
+            continue;
+        float tapDepth, tapLength;
+        ScGatherDecode(alpha, tapDepth, tapLength);
+        if (abs(dot(ScGatherPositionFromViewDepth(tap, tapDepth) - P, n)) >= tolerance)
+            continue;
+        const float3 f = tGatherFast.Load(int3(tap, 0)).rgb;
+        const float l = ScGatherLuma(f);
+        mean += f;
+        m1 += l;
+        m2 += l * l;
+        count += 1.0f;
+    }
+    if (count < 4.0f)
+        return slow;
+    mean /= count;
+    m1 /= count;
+    const float moving = saturate(tGatherFast.Load(int3(pixel, 0)).a / SC_GATHER_CLAMP_MOVING);
+    const float range = lerp(SC_GATHER_CLAMP_SIGMA_STILL, SC_GATHER_CLAMP_SIGMA, moving) * sqrt(max(m2 / count - m1 * m1, 0.0f));
+    const float off = abs(ScGatherLuma(slow) - m1);
+    return off > range ? lerp(mean, slow, range / off) : slow;
+}
 
 float4 main(float4 pos : SV_POSITION) : SV_Target
 {
@@ -1243,7 +1349,7 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
         sum += t.rgb * w;
         weight += w;
     }
-    return float4(sum / weight, centre.a);
+    return float4(ScGatherClampToFast(sum / weight, pixel, P, n, tolerance), centre.a);
 }
 
 #elif defined(SC_GATHER_OUTPUT)
