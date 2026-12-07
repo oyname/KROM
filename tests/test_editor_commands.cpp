@@ -6262,13 +6262,37 @@ static void TestPostProcessVolumeEditing(test::TestContext& ctx)
     namespace ui = engine::renderer::addons::editor::detail;
     auto meta = CreateEditorCommandsRegistry();
     RegisterPostProcessComponents(meta);
+    RegisterCameraComponents(meta);
     World world(meta);
     MaterialSystem materials;
     assets::AssetRegistry registry;
     EditorState state;
     auto editor = CreateEditorContext(world, materials, registry, state);
 
+    // New root entities: unrotated and in front of the editor camera, whatever it looks at.
+    state.editorCamera.position = {1.f, 2.f, 3.f};
+    state.editorCamera.pitchDeg = -11.f;
+    state.editorCamera.yawDeg = -135.f;
+    const math::Vec3 forward = math::Quat::FromEulerDeg(-11.f, -135.f, 0.f).Rotate({0.f, 0.f, -1.f});
+    const math::Vec3 inFront = state.editorCamera.position + forward * 5.f;
+    const auto isPlaced = [&](EntityID id, const math::Vec3& position) {
+        const auto* t = world.Get<TransformComponent>(id);
+        if (!t)
+            return false;
+        const auto& q = t->localRotation;
+        return q.x == 0.f && q.y == 0.f && q.z == 0.f && q.w == 1.f &&
+               (t->localPosition - position).Length() < 0.001f;
+    };
+    const EntityID empty = CreateEmptyEntity(editor, "Entity", NULL_ENTITY);
+    CHECK(ctx, isPlaced(empty, inFront));
+    CHECK(ctx, isPlaced(CreateCameraEntity(editor, NULL_ENTITY), inFront));
+    for (const LightType type : {LightType::Directional, LightType::Point, LightType::Spot})
+        CHECK(ctx, isPlaced(CreateLightEntity(editor, type, NULL_ENTITY), inFront));
+    // Children start at the parent's origin with its orientation.
+    CHECK(ctx, isPlaced(CreateLightEntity(editor, LightType::Spot, empty), {0.f, 0.f, 0.f}));
+
     const EntityID entity = CreatePostProcessVolumeEntity(editor);
+    CHECK(ctx, isPlaced(entity, inFront));
     CHECK(ctx, world.IsAlive(entity) && world.Has<PostProcessVolumeComponent>(entity));
     CHECK(ctx, world.Has<WorldTransformComponent>(entity));
     CHECK_EQ(ctx, state.selectedEntity, entity);

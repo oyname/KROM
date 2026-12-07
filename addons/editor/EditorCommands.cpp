@@ -865,22 +865,9 @@ static std::string MakeUniqueEntityName(EditorFrameContext& ctx, const char* bas
     return base + " " + std::to_string(maxSuffix + 1u);
 }
 
+// New root entities: no rotation, a few units in front of the editor camera
+// (not inside it), so they are upright and in view.
 static TransformComponent MakeEditorPlacedTransform(const EditorFrameContext& ctx)
-{
-    TransformComponent transform{};
-    transform.localPosition = ctx.state.editorCamera.position;
-    transform.localRotation = math::Quat::FromEulerDeg(
-        ctx.state.editorCamera.pitchDeg,
-        ctx.state.editorCamera.yawDeg,
-        0.f);
-    transform.localScale = {1.f, 1.f, 1.f};
-    transform.dirty = true;
-    return transform;
-}
-
-// Empty entities: no rotation, a few units in front of the editor camera
-// (not inside it), so a mesh added later is upright and in view.
-static TransformComponent MakeEditorPlacedEmptyTransform(const EditorFrameContext& ctx)
 {
     constexpr float kPlaceDistance = 5.f;
     const EditorCameraState& cam = ctx.state.editorCamera;
@@ -2543,7 +2530,7 @@ EntityID CreateEmptyEntity(EditorFrameContext& ctx, const char* name, EntityID p
     return CreateEntityTree(ctx, "history.create_entity", [&] {
         const EntityID entity = ctx.world.CreateEntity();
         ctx.world.Add<NameComponent>(entity, NameComponent{MakeUniqueEntityName(ctx, name ? name : "Entity")});
-        ctx.world.Add<TransformComponent>(entity, MakeEditorPlacedEmptyTransform(ctx));
+        ctx.world.Add<TransformComponent>(entity, MakeEditorPlacedTransform(ctx));
         ctx.world.Add<WorldTransformComponent>(entity);
         ctx.world.Add<ActiveComponent>(entity, ActiveComponent{true});
         PlaceNewEntityInHierarchy(ctx, entity, parent);
