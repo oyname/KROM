@@ -2855,6 +2855,7 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
     m_editorFrameCtx->debugDraw = &m_debugDraw;
 
     m_editorFrameCtx->currentProjectName = m_projectName;
+    m_editorFrameCtx->backendName = BackendDisplayName(m_config.backend);
     m_editorFrameCtx->currentProjectRoot = PathToUtf8(m_projectRoot);
     m_editorFrameCtx->engineAssetRoot  = PathToUtf8(ResolveEngineShaderRoot());
     m_editorFrameCtx->engineEditorDir  =

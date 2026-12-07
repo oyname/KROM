@@ -712,7 +712,7 @@ static void DrawCloseConfirmDialogImpl(EditorFrameContext& ctx)
 
 // ── Snap-Schalter in der Menueleiste (wie die Unreal-Viewport-Toolbar) ──────────
 // Je Art ein Umschalter (hervorgehoben = an) plus Auswahl der Schrittweite.
-enum class ToolbarGlyph { Save, Select, Move, Rotate, Scale, Magnet, Arrow, Play, Pause, Stop, Grid, Icons, Particles, CameraPreview };
+enum class ToolbarGlyph { Save, Select, Move, Rotate, Scale, Local, World, Magnet, Arrow, Play, Pause, Stop, Grid, Icons, Particles, CameraPreview };
 
 static bool ToolbarButton(const char* id, ToolbarGlyph glyph, bool selected,
                           const char* tooltip, const char* label = nullptr)
@@ -720,17 +720,21 @@ static bool ToolbarButton(const char* id, ToolbarGlyph glyph, bool selected,
     const float scale = ImGui::GetStyle().FontScaleMain;
     const float side = 28.f * scale;
     const float width = label ? ImGui::CalcTextSize(label).x + 38.f * scale : side;
-    ImGui::PushStyleColor(ImGuiCol_Button, selected ? theme::kMenuOpen
-                                                   : theme::kButton);
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, selected ? theme::kAccent
-                                                          : theme::kButtonHover);
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, theme::kButtonActive);
+    // Play/Pause/Stop keep the plain button so their green and red read on any theme.
+    const bool transport = glyph == ToolbarGlyph::Play || glyph == ToolbarGlyph::Pause || glyph == ToolbarGlyph::Stop;
+    const ImVec4& base = transport ? theme::kButton : theme::kToolbarButton;
+    const ImVec4& hover = transport ? theme::kButtonHover : theme::kToolbarButtonHover;
+    const ImVec4& on = transport ? theme::kMenuOpen : theme::kToolbarButtonSelected;
+    ImGui::PushStyleColor(ImGuiCol_Button, selected ? on : base);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, selected ? (transport ? theme::kAccent : on) : hover);
+    const ImVec4& ink = !transport && selected ? theme::kToolbarIconSelected : theme::kToolbarIcon;
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, transport ? theme::kButtonActive : on);
     const bool clicked = ImGui::Button(id, ImVec2(width, side));
     ImGui::PopStyleColor(3);
     const ImVec2 p = ImGui::GetItemRectMin();
     const ImVec2 c(p.x + side * .5f, p.y + side * .5f);
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImU32 color = ImGui::GetColorU32(ImGuiCol_Text);
+    const ImU32 color = ImGui::GetColorU32(transport ? theme::kText : ink);
     const char* icon = ICON_LC_MOUSE_POINTER_2;
     ImU32 iconColor = color;
     switch (glyph)
@@ -740,6 +744,8 @@ static bool ToolbarButton(const char* id, ToolbarGlyph glyph, bool selected,
     case ToolbarGlyph::Move:      icon = ICON_LC_MOVE; break;
     case ToolbarGlyph::Rotate:    icon = ICON_LC_ROTATE_CW; break;
     case ToolbarGlyph::Scale:     icon = ICON_LC_SCALING; break;
+    case ToolbarGlyph::Local:     icon = ICON_LC_LOCATE_FIXED; break;
+    case ToolbarGlyph::World:     icon = ICON_LC_EARTH; break;
     case ToolbarGlyph::Magnet:    icon = ICON_LC_MAGNET; break;
     case ToolbarGlyph::Arrow:     icon = ICON_LC_CHEVRON_DOWN; break;
     case ToolbarGlyph::Play:      icon = ICON_LC_PLAY; iconColor = ImGui::GetColorU32(theme::kSuccess); break;
@@ -884,16 +890,17 @@ static void DrawEditorToolbar(EditorFrameContext& ctx)
         state.gizmoMode = GizmoMode::Scale;
     ToolbarSeparator();
 
+    // Local / World as two buttons like the Transform card in the inspector:
+    // one click instead of opening a list. Labels only when the bar has room.
     const bool world = state.transformSpace == EditorTransformSpace::World;
     const bool compactSpace = width - logoWidth < 760.f * uiScale;
-    ImGui::SetNextItemWidth((compactSpace ? 56.f : 84.f) * uiScale);
-    if (ImGui::BeginCombo("##toolbarSpace", compactSpace ? (world ? "W" : "L") : (world ? Translate("transform.world") : Translate("transform.local"))))
-    {
-        if (ImGui::Selectable(TranslateLabel("transform.local", "Lokal").c_str(), !world)) state.transformSpace = EditorTransformSpace::Local;
-        if (ImGui::Selectable(TranslateLabel("transform.world", "Welt").c_str(), world)) state.transformSpace = EditorTransformSpace::World;
-        ImGui::EndCombo();
-    }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip(Translate("toolbar.space_tip"));
+    if (ToolbarButton("##toolbarLocal", ToolbarGlyph::Local, !world, Translate("transform.local_tip"),
+                      compactSpace ? nullptr : Translate("transform.local")))
+        state.transformSpace = EditorTransformSpace::Local;
+    ImGui::SameLine(0, 4);
+    if (ToolbarButton("##toolbarWorld", ToolbarGlyph::World, world, Translate("transform.world_tip"),
+                      compactSpace ? nullptr : Translate("transform.world")))
+        state.transformSpace = EditorTransformSpace::World;
     ImGui::SameLine(0, 4);
     auto& snap = state.snap;
     const bool snapping = snap.moveEnabled || snap.rotateEnabled || snap.scaleEnabled;
@@ -2210,7 +2217,7 @@ void DrawNoProjectScreen(EditorFrameContext& ctx)
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.f, 0.f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.f);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, GetEditorPreferences().lightTheme ? theme::kWindowBg : ImVec4(0.f, 0.f, 0.f, 1.f));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, GetEditorPreferences().theme == kEditorThemeLight ? theme::kWindowBg : ImVec4(0.f, 0.f, 0.f, 1.f));
     KeepNextWindowInMainViewport("##KromStartScreen");
     const bool visible = ImGui::Begin("##KromStartScreen", nullptr, flags);
     ImGui::PopStyleColor();
@@ -2417,10 +2424,10 @@ static void DrawEditorGeneralSettings(EditorFrameContext& ctx)
             DrawLanguageChoices(ctx);
             ImGui::EndCombo();
         }
-        const char* themes[] = {Translate("settings.theme_dark"), Translate("settings.theme_light")};
-        int theme = preferences.lightTheme ? 1 : 0;
-        if (value_ui::Combo(LocalizedLabel("settings.theme").c_str(), &theme, themes, IM_ARRAYSIZE(themes)))
-            preferences.lightTheme = theme == 1;
+        const char* themes[] = {Translate("settings.theme_dark"), Translate("settings.theme_light"),
+                                Translate("settings.theme_graphite")};
+        static_assert(IM_ARRAYSIZE(themes) == kEditorThemeCount);
+        value_ui::Combo(LocalizedLabel("settings.theme").c_str(), &preferences.theme, themes, IM_ARRAYSIZE(themes));
         int scale = static_cast<int>(std::lround(preferences.uiScale * 100.f));
         if (value_ui::SliderInt(LocalizedLabel("settings.ui_scale").c_str(), &scale, 80, 150, "%d%%", ImGuiSliderFlags_AlwaysClamp))
             preferences.uiScale = scale / 100.f;
@@ -3190,6 +3197,8 @@ void DrawFileMenuBar(EditorFrameContext& ctx)
             std::string title = ctx.currentProjectName;
             if (!ctx.currentEditorSceneName.empty())
                 title += (title.empty() ? "" : "  -  ") + ctx.currentEditorSceneName;
+            if (!ctx.backendName.empty())
+                title += (title.empty() ? "(" : "  (") + ctx.backendName + ")";
             const ImVec2 titleSize = ImGui::CalcTextSize(title.c_str());
             const float titleX = std::max(menusEnd + 16.f * uiScale,
                                           viewport->Pos.x + std::round((viewport->Size.x - titleSize.x) * 0.5f));
