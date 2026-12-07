@@ -642,6 +642,13 @@ namespace engine::renderer::vulkan {
             VkImageUsageFlags usage, VkImageAspectFlags aspect,
             VulkanTextureEntry& outEntry);
         bool EnsureImmediateUploadBuffer(VkDeviceSize requiredSize);
+        bool CreateUploadStagingBuffer(VkDeviceSize capacity, VulkanBufferEntry& outEntry);
+        void DestroyUploadStagingBuffer(VulkanBufferEntry& entry) noexcept;
+        // Small upload into a GPU-only buffer without waiting for the queue.
+        // False: not possible, the caller takes the waiting path.
+        bool QueueBufferUpload(const VulkanBufferEntry& dst, const void* data, VkDeviceSize byteSize, VkDeviceSize dstOffset);
+        void WaitForQueuedUploads(VkBuffer dst) noexcept;
+        void DestroyQueuedUploads() noexcept;
         void DestroyImmediateUploadBuffer() noexcept;
         void ImmediateSubmit(const std::function<void(VkCommandBuffer)>& fn);
         void ImmediateSubmit(QueueType queueType, const std::function<void(VkCommandBuffer)>& fn);
@@ -822,6 +829,21 @@ namespace engine::renderer::vulkan {
         VkPhysicalDeviceMemoryProperties m_memoryProperties{};
         VulkanBufferEntry m_immediateUploadBuffer{};
         VkDeviceSize m_immediateUploadCapacity = 0u;
+        // Uploads of QueueBufferUpload still running on the graphics queue. One
+        // slot per upload, used in turn; a slot is only waited for when all of
+        // them are in flight.
+        struct QueuedUpload
+        {
+            VulkanBufferEntry staging{};
+            VkCommandPool     pool = VK_NULL_HANDLE;
+            VkCommandBuffer   cmd = VK_NULL_HANDLE;
+            VkFence           fence = VK_NULL_HANDLE;
+            VkBuffer          dst = VK_NULL_HANDLE;
+            bool              inFlight = false;
+        };
+        static constexpr VkDeviceSize kMaxQueuedUploadBytes = 256u * 1024u;
+        std::array<QueuedUpload, 16u> m_queuedUploads{};
+        uint32_t m_nextQueuedUpload = 0u;
         bool m_samplerAnisotropySupported = false;
         bool m_depthClampSupported = false;
         // Per-attachment blend states (MRT with masked extra targets).

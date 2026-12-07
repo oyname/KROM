@@ -27,6 +27,14 @@ public:
     // ... for this many frames in a row (no flipping back and forth).
     // (60 was measured too slow: after loading, 1-2 s at the lower rate.)
     static constexpr uint32_t kDownFrames = 20u;
+    // Work between the two thresholds fits the shorter interval too, but only
+    // just: it is tried after kRetryFrames. Without this a short hitch (Play
+    // starts) left a scene of 11.6 ms at 48 instead of 72 fps for good. A try
+    // that fails within kRetryFrames doubles the wait for the next one, so work
+    // right at the limit does not flip back and forth every second.
+    static constexpr double kRetryThreshold = 0.90;
+    static constexpr uint32_t kRetryFrames = 60u;
+    static constexpr uint32_t kMaxRetryFrames = 1920u;
     // Smoothing of the measured work per frame (exponential, per frame).
     static constexpr double kSmoothing = 0.2;
 
@@ -58,15 +66,38 @@ public:
             {
                 m_refreshes = needed;
                 m_downCount = 0u;
+                m_retryCount = 0u;
+                if (m_triedFrames > 0u)
+                    m_retryWait = std::min(m_retryWait * 2u, kMaxRetryFrames);
+                m_triedFrames = 0u;
                 return m_refreshes;
             }
         }
+        // A try that held for kRetryFrames was right: the next wait is short again.
+        if (m_triedFrames > 0u && --m_triedFrames == 0u)
+            m_retryWait = kRetryFrames;
+
+        if (m_refreshes > 1u && m_smoothedMs < (m_refreshes - 1u) * refreshMs * kRetryThreshold)
+        {
+            if (++m_retryCount >= m_retryWait)
+            {
+                --m_refreshes;
+                m_downCount = 0u;
+                m_retryCount = 0u;
+                m_triedFrames = kRetryFrames;
+                return m_refreshes;
+            }
+        }
+        else
+            m_retryCount = 0u;
+
         if (m_refreshes > 1u && m_smoothedMs < (m_refreshes - 1u) * refreshMs * kDownThreshold)
         {
             if (++m_downCount >= kDownFrames)
             {
                 --m_refreshes;
                 m_downCount = 0u;
+                m_retryCount = 0u;
             }
         }
         else
@@ -81,6 +112,9 @@ public:
 private:
     uint32_t m_refreshes = 1u;
     uint32_t m_downCount = 0u;
+    uint32_t m_retryCount = 0u;             // frames in a row below kRetryThreshold
+    uint32_t m_retryWait = kRetryFrames;    // frames needed before the next try
+    uint32_t m_triedFrames = 0u;            // frames left in which a try counts as failed
     double   m_smoothedMs = 0.0;
     bool     m_hasSample = false;
     double   m_recent[kUpFrames] = {};

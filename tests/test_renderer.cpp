@@ -3664,6 +3664,29 @@ static void TestFramePacer(test::TestContext& ctx)
     // Invalid input changes nothing.
     pacer.Update(5.0, 0.0);
     CHECK_EQ(ctx, pacer.RefreshesPerFrame(), FramePacer::kMaxRefreshesPerFrame);
+
+    // 11.6 ms fits two refreshes: after a hitch it comes back from 3 to 2.
+    FramePacer hitch;
+    for (int i = 0; i < 30; ++i) hitch.Update(11.6, refresh);
+    CHECK_EQ(ctx, hitch.RefreshesPerFrame(), 2u);
+    for (int i = 0; i < 3; ++i) hitch.Update(18.0, refresh);
+    CHECK_EQ(ctx, hitch.RefreshesPerFrame(), 3u);
+    for (uint32_t i = 0; i < FramePacer::kRetryFrames + 30u; ++i) hitch.Update(11.6, refresh);
+    CHECK_EQ(ctx, hitch.RefreshesPerFrame(), 2u);
+    for (int i = 0; i < 500; ++i) hitch.Update(11.6, refresh);
+    CHECK_EQ(ctx, hitch.RefreshesPerFrame(), 2u);
+
+    // Work that fits only at the longer interval: the tries become rare.
+    FramePacer limit;
+    uint32_t changes = 0u;
+    uint32_t last = limit.RefreshesPerFrame();
+    for (int i = 0; i < 6000; ++i)
+    {
+        const uint32_t now = limit.Update(last == 2u ? 13.2 : 12.0, refresh);
+        changes += now != last ? 1u : 0u;
+        last = now;
+    }
+    CHECK(ctx, changes >= 3u && changes <= 16u);
 }
 
 static void TestRenderWorldParallelDrawListsMatchSerial(test::TestContext& ctx)
@@ -7302,10 +7325,27 @@ static void TestSkinningUploadsOnlyChangedPalettes(test::TestContext& ctx)
     auto* posed = world.Get<SkinComponent>(rig);
     posed->bonePalette.assign(3u, math::Mat4::Identity());
     posed->bonePalette[1].m[3][1] = 2.f;
-    skinning.Upload(world);   // new pose
-    CHECK(ctx, record && record->uploadCount == 2u);
-    skinning.Upload(world);   // paused: same pose
-    CHECK(ctx, record && record->uploadCount == 2u);
+    skinning.Upload(world);   // new pose: the next copy, the last frame still draws with the first
+    const BufferHandle second = world.Get<SkinComponent>(rig)->gpuBuffer;
+    CHECK(ctx, second.IsValid() && second != buffer);
+    const auto* firstRecord = device.GetBuffer(buffer);
+    const auto* secondRecord = device.GetBuffer(second);
+    CHECK(ctx, firstRecord && firstRecord->uploadCount == 1u);
+    CHECK(ctx, secondRecord && secondRecord->uploadCount == 1u);
+    skinning.Upload(world);   // paused: same pose, same copy
+    CHECK(ctx, world.Get<SkinComponent>(rig)->gpuBuffer == second);
+    secondRecord = device.GetBuffer(second);
+    CHECK(ctx, secondRecord && secondRecord->uploadCount == 1u);
+
+    // A moving figure reuses its copies instead of creating buffers for ever.
+    posed->bonePalette[1].m[3][1] = 3.f;
+    skinning.Upload(world);
+    const BufferHandle third = world.Get<SkinComponent>(rig)->gpuBuffer;
+    CHECK(ctx, third != buffer && third != second);
+    posed->bonePalette[1].m[3][1] = 4.f;
+    skinning.Upload(world);
+    CHECK(ctx, world.Get<SkinComponent>(rig)->gpuBuffer == buffer);
+    CHECK(ctx, skinning.GetBoneBuffer(rig) == buffer);
 }
 
 // A skinned mesh is found where it is drawn: its box follows the root bone and
