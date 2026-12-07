@@ -433,7 +433,7 @@ PipelineHandle OverlayPipeline(IDevice& device, SurfaceCacheGpuResources& res, F
 
 // Fullscreen pass into a colour target without depth (resolve for shading, final gather).
 PipelineHandle ApplyPipeline(IDevice& device, ShaderHandle vs, ShaderHandle ps, const char* debugName,
-                             Format format = Format::RGBA16_FLOAT)
+                             Format format = Format::RGBA16_FLOAT, Format secondFormat = Format::Unknown)
 {
     if (!vs.IsValid() || !ps.IsValid())
         return PipelineHandle::Invalid();
@@ -442,6 +442,11 @@ PipelineHandle ApplyPipeline(IDevice& device, ShaderHandle vs, ShaderHandle ps, 
     desc.shaderStages.push_back({ ps, ShaderStageMask::Fragment });
     desc.topology                 = PrimitiveTopology::TriangleList;
     desc.colorFormat              = format;
+    if (secondFormat != Format::Unknown)
+    {
+        desc.extraColorFormats[0] = secondFormat;
+        desc.extraColorCount      = 1u;
+    }
     desc.depthFormat              = Format::Unknown;
     desc.sampleCount              = 1u;
     desc.rasterizer.cullMode      = CullMode::None;
@@ -1040,7 +1045,9 @@ bool EnsureSurfaceCachePrograms(IDevice& device, SurfaceCacheGpuResources& res)
         const bool rays = i / 2u == SurfaceCacheGpuResources::kGatherRays || i / 2u == SurfaceCacheGpuResources::kGatherComposite ||
                           i / 2u == SurfaceCacheGpuResources::kGatherRayFilter;
         res.gatherPipelines[i] = ApplyPipeline(device, res.vsFullscreen, res.psGather[i], kGatherNames[i],
-            rays ? Format::RGBA16_FLOAT : Format::RGBA32_FLOAT);
+            rays ? Format::RGBA16_FLOAT : Format::RGBA32_FLOAT,
+            // The temporal pass also writes the fast history.
+            i / 2u == SurfaceCacheGpuResources::kGatherTemporal ? Format::RGBA16_FLOAT : Format::Unknown);
         cacheReady = cacheReady && res.gatherPipelines[i].IsValid();
     }
     for (uint32_t i = 0u; i < 2u; ++i)
@@ -1120,7 +1127,7 @@ void ReleaseSurfaceCacheView(IDevice& device, SurfaceCacheViewState& view)
         }
     for (RenderTargetHandle* rt : { &view.probeTraces, &view.probeRays, &view.probeRaysB, &view.probes,
                                     &view.temporal,
-                                    &view.history[0], &view.history[1] })
+                                    &view.history[0], &view.history[1], &view.fastHistory[0], &view.fastHistory[1] })
         if (rt->IsValid())
         {
             device.DestroyRenderTarget(*rt);
@@ -1390,7 +1397,8 @@ bool EnsureViewTargets(IDevice& device, SurfaceCacheViewState& view, uint32_t wi
     if (view.width == width && view.height == height && view.probeSpacing == probeSpacing && view.probeTraces.IsValid() && view.probeRayInfo.IsValid() &&
         view.probeAdaptive.IsValid() && view.probeTileLists.IsValid() &&
         view.probeRays.IsValid() && view.probeRaysB.IsValid() &&
-        view.probes.IsValid() && view.temporal.IsValid() && view.history[0].IsValid() && view.history[1].IsValid())
+        view.probes.IsValid() && view.temporal.IsValid() && view.history[0].IsValid() && view.history[1].IsValid() &&
+        view.fastHistory[0].IsValid() && view.fastHistory[1].IsValid())
         return true;
     ReleaseSurfaceCacheView(device, view);
     const auto create = [&](uint32_t w, uint32_t h, Format format, const char* name)
@@ -1424,9 +1432,12 @@ bool EnsureViewTargets(IDevice& device, SurfaceCacheViewState& view, uint32_t wi
     view.temporal = create(width, height, Format::RGBA32_FLOAT, "SurfaceCache_GatherTemporal");
     view.history[0] = create(width, height, Format::RGBA32_FLOAT, "SurfaceCache_GatherHistory0");
     view.history[1] = create(width, height, Format::RGBA32_FLOAT, "SurfaceCache_GatherHistory1");
+    view.fastHistory[0] = create(width, height, Format::RGBA16_FLOAT, "SurfaceCache_GatherFastHistory0");
+    view.fastHistory[1] = create(width, height, Format::RGBA16_FLOAT, "SurfaceCache_GatherFastHistory1");
     if (!view.probeTraces.IsValid() || !view.probeRayInfo.IsValid() || !view.probeAdaptive.IsValid() || !view.probeTileLists.IsValid() ||
         !view.probeRays.IsValid() || !view.probeRaysB.IsValid() || !view.probes.IsValid() || !view.temporal.IsValid() ||
-        !view.history[0].IsValid() || !view.history[1].IsValid())
+        !view.history[0].IsValid() || !view.history[1].IsValid() ||
+        !view.fastHistory[0].IsValid() || !view.fastHistory[1].IsValid())
     {
         Debug::LogError("SurfaceCachePass.cpp: final gather targets (%u x %u) could not be created", width, height);
         ReleaseSurfaceCacheView(device, view);
@@ -1525,6 +1536,8 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
             const TextureHandle probesTex = device.GetRenderTargetColorTexture(view.probes);
             const TextureHandle temporalTex = device.GetRenderTargetColorTexture(view.temporal);
             const TextureHandle lastTex = device.GetRenderTargetColorTexture(view.history[last]);
+            const TextureHandle lastFastTex = device.GetRenderTargetColorTexture(view.fastHistory[last]);
+            const TextureHandle nextFastTex = device.GetRenderTargetColorTexture(view.fastHistory[next]);
 
             // One fullscreen pass into a target of the add-on. Textures are bound
             // before the pass opens (Vulkan brings them into a layout to sample
@@ -1532,7 +1545,9 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
             // texture when a pass opens).
             const auto drawPass = [&](RenderTargetHandle target, uint32_t width, uint32_t height, PipelineHandle pipeline,
                                       TextureHandle input0, TextureHandle input1, bool trace, bool movers,
-                                      BufferHandle buffer = BufferHandle::Invalid(), uint32_t bufferSlot = 0u)
+                                      BufferHandle buffer = BufferHandle::Invalid(), uint32_t bufferSlot = 0u,
+                                      TextureHandle fast = TextureHandle::Invalid(),
+                                      RenderTargetHandle secondTarget = RenderTargetHandle::Invalid())
             {
                 const auto bind = [&]
                 {
@@ -1541,6 +1556,8 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
                         cmd.SetShaderResource(TexSlots::PassSRV1, input0, ShaderStageMask::Fragment);
                     if (input1.IsValid())
                         cmd.SetShaderResource(TexSlots::PassSRV2, input1, ShaderStageMask::Fragment);
+                    if (fast.IsValid())
+                        cmd.SetShaderResource(TexSlots::FeatureTexture, fast, ShaderStageMask::Fragment);
                     if (trace)
                         BindFarField(cmd, *bindings, ShaderStageMask::Fragment);
                 };
@@ -1549,6 +1566,11 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
                 rp.renderTarget = target;
                 rp.clearColor = true;
                 rp.clearDepth = false;
+                if (secondTarget.IsValid())
+                {
+                    rp.extraColorTargets[0] = secondTarget;
+                    rp.extraColorTargetCount = 1u;
+                }
                 cmd.BeginRenderPass(rp);
                 cmd.SetViewport(0.f, 0.f, static_cast<float>(width), static_cast<float>(height), 0.f, 1.f);
                 cmd.SetScissor(0, 0, width, height);
@@ -1590,6 +1612,8 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
                     cmd.SetShaderResource(slot, TextureHandle::Invalid(), ShaderStageMask::Fragment);
                 cmd.EndRenderPass();
                 cmd.TransitionResource(device.GetRenderTargetColorTexture(target), ResourceState::Unknown, ResourceState::ShaderRead);
+                if (secondTarget.IsValid())
+                    cmd.TransitionResource(device.GetRenderTargetColorTexture(secondTarget), ResourceState::Unknown, ResourceState::ShaderRead);
             };
             // The ray pass binds the materials buffer on t10 under DX11 (buffers
             // and textures share the t registers), so it takes no texture there.
@@ -1689,9 +1713,11 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
             drawPass(view.probes, probesX * kProbeShSide, probesY * kProbeShSide, integratePipeline, inB ? probeRaysBTex : probeRaysTex,
                      probeTracesTex, false, false);
             nextPart("Integrate");
-            drawPass(view.temporal, w, h, temporalPipeline, probesTex, lastTex, false, true);
+            drawPass(view.temporal, w, h, temporalPipeline, probesTex, lastTex, false, true,
+                     BufferHandle::Invalid(), 0u, lastFastTex, view.fastHistory[next]);
             nextPart("Temporal");
-            drawPass(view.history[next], w, h, filterPipeline, temporalTex, TextureHandle::Invalid(), false, false);
+            drawPass(view.history[next], w, h, filterPipeline, temporalTex, TextureHandle::Invalid(), false, false,
+                     BufferHandle::Invalid(), 0u, nextFastTex);
             ec.EndGpuPart("Filter", part);
 
             view.parity = next;

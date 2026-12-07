@@ -15,7 +15,8 @@
 //                       nothing lies beyond scRayLength either). A hit without a
 //                       cell inserts it; a hit cell not active this frame goes
 //                       to the pending list, so the cache also knows surfaces
-//                       outside the view (walls behind the camera)
+//                       outside the view (walls behind the camera). A few more
+//                       rays look around from the camera (ScLookAround)
 //   SC_KERNEL_RESOLVE   per active cell: mean of this frame's rays blended into
 //                       the stored irradiance (weight capped at scMaxSamples)
 //   SC_KERNEL_AGE       per slot: frees cells not registered for scMaxAge
@@ -354,9 +355,81 @@ float3 ScDirectIrradiance(float3 p, float3 n, inout uint seed, inout TraceStats 
     return e + ScLocalLightsSampled(p, n, seed, stats);
 }
 
+// Start of a cell a ray created at p (normal n). The far field is its value for
+// the display until its own rays arrive (weight 0).
+void ScStartHitCell(uint slot, float3 p, float3 n)
+{
+    gCellA[slot] = uint4(asuint(ScFarFieldIrradiance(p, n)), SC_START_WEIGHT);
+    gCellB[slot] = uint4(asuint(p), ScOctEncode(n));
+    // A point the camera may not see: the first camera ray replaces it.
+    gAccum[slot * SC_ACCUM_WORDS + SC_ACCUM_ANCHOR] = asuint(SC_ANCHOR_FREE);
+    gAccum[slot * SC_ACCUM_WORDS + SC_ACCUM_DIRECT] = 0u;
+    gAccum[slot * SC_ACCUM_WORDS + SC_ACCUM_FAR_WEIGHT] = 0u;
+    uint created;
+    InterlockedAdd(gCounters[SC_COUNTER_NEW], 1u, created);
+}
+
+// Stamps the cell with this frame: it stays alive while rays hit it, and is
+// queued for the next frame once.
+void ScQueueHitCell(uint slot)
+{
+    uint lastFrame;
+    InterlockedExchange(gCellFrame[slot], scFrame, lastFrame);
+    if (lastFrame == scFrame)
+        return;
+    uint index;
+    InterlockedAdd(gCounters[SC_COUNTER_PENDING], 1u, index);
+    if (index <= scCapacityMask)
+        gPending[index] = slot;
+}
+
+// Rays from the camera in all directions, whatever it looks at: the surfaces
+// around it have cells with rays of their own before they come into view.
+// Cells outside the view were known only where a ray of a cell in the view
+// happened to hit them, so a wall seen for the first time changed its
+// brightness while the camera turned. Room 2, first look at the white wall:
+// change within a second 3.6 -> 1.2 of 255 (slow turn), 2.1 -> 0.8 (fast turn),
+// flicker 0.37 -> 0.31; a known room stays as it was. GTX 1660, Vulkan: 0.12 ms
+// more in the trace pass in Room 2, 0.3 ms in car and Room 0.
+static const uint SC_LOOK_AROUND_RAYS = 8192u;
+
+void ScLookAround(uint ray)
+{
+    uint seed = ScPcg(ray ^ ScPcg(scFrame * 0x9E3779B9u));
+    const float z = ScRandom(seed) * 2.0f - 1.0f;
+    const float phi = 6.28318530718f * ScRandom(seed);
+    const float3 dir = float3(sqrt(max(1.0f - z * z, 0.0f)) * float2(cos(phi), sin(phi)), z);
+    TraceStats stats = TraceStatsZero();
+    TraceHit hit;
+    if (!TraceClosest(cameraPositionWS.xyz, dir, 0.0f, 1e30f, scTlasNodeCount, hit, stats))
+        return;
+    const float3 p = cameraPositionWS.xyz + dir * hit.t;
+    const float3 n = dot(hit.normalWS, dir) > 0.0f ? -hit.normalWS : hit.normalWS;
+    bool inserted;
+    const uint slot = ScFindOrInsert(ScMakeKey(p, n), inserted);
+    if (slot == SC_NONE)
+    {
+        uint full;
+        InterlockedAdd(gCounters[SC_COUNTER_FULL], 1u, full);
+        return;
+    }
+    if (inserted)
+        ScStartHitCell(slot, p, n);
+    ScQueueHitCell(slot);
+}
+
 [numthreads(64, 1, 1)]
 void main(uint3 dtid : SV_DispatchThreadID)
 {
+    // The last rays of the budget look around (at most an eighth of it).
+    const uint cellBudget = scRayBudget - min(SC_LOOK_AROUND_RAYS, scRayBudget / 8u);
+    if (dtid.x >= cellBudget)
+    {
+        if (dtid.x < scRayBudget)
+            ScLookAround(dtid.x);
+        return;
+    }
+
     // Active list: the cells camera rays registered (first), then the cells
     // activated from the pending list (outside the view, seen only through
     // bounces): those get a quarter of the rays per cell and the budget that
@@ -367,8 +440,8 @@ void main(uint3 dtid : SV_DispatchThreadID)
     const uint fromHits = min(gCounters[SC_COUNTER_FROM_HITS], active);
     const uint onScreen = active - fromHits;
     const uint raysPerCell = clamp(scMaxRaysPerCell, 1u, 255u);   // fixed-point headroom (SC_ACCUM_SCALE)
-    const uint onScreenRays = min(scRayBudget, onScreen * raysPerCell);
-    const uint hitRays = min(scRayBudget - onScreenRays, fromHits * max(raysPerCell / 4u, 1u));
+    const uint onScreenRays = min(cellBudget, onScreen * raysPerCell);
+    const uint hitRays = min(cellBudget - onScreenRays, fromHits * max(raysPerCell / 4u, 1u));
     if (dtid.x >= onScreenRays + hitRays)
         return;
     // More cells than rays: a different share of the cells every frame.
@@ -439,18 +512,10 @@ void main(uint3 dtid : SV_DispatchThreadID)
         {
             if (inserted)
             {
-                // Start value for the display until the cell's own rays arrive
-                // (weight 0); this ray takes no bounce from it, like a surface
+                // This ray takes no bounce from the start value, like a surface
                 // without a cell, so no sky enters an enclosed room this way.
                 indirect = float3(0.0f, 0.0f, 0.0f);
-                gCellA[hitSlot] = uint4(asuint(ScFarFieldIrradiance(hp, hn)), SC_START_WEIGHT);
-                gCellB[hitSlot] = uint4(asuint(hp), ScOctEncode(hn));
-                // A point the camera may not see: the first camera ray replaces it.
-                gAccum[hitSlot * SC_ACCUM_WORDS + SC_ACCUM_ANCHOR] = asuint(SC_ANCHOR_FREE);
-                gAccum[hitSlot * SC_ACCUM_WORDS + SC_ACCUM_DIRECT] = 0u;
-                gAccum[hitSlot * SC_ACCUM_WORDS + SC_ACCUM_FAR_WEIGHT] = 0u;
-                uint created;
-                InterlockedAdd(gCounters[SC_COUNTER_NEW], 1u, created);
+                ScStartHitCell(hitSlot, hp, hn);
             }
             else
             {
@@ -462,20 +527,8 @@ void main(uint3 dtid : SV_DispatchThreadID)
                     : float3(0.0f, 0.0f, 0.0f);
                 storedDirect = gAccum[hitSlot * SC_ACCUM_WORDS + SC_ACCUM_DIRECT];
             }
-            // Stamped with this frame: stays alive while rays from the screen
-            // hit it, and is queued once per frame.
             if (fromScreen)
-            {
-                uint lastFrame;
-                InterlockedExchange(gCellFrame[hitSlot], scFrame, lastFrame);
-                if (lastFrame != scFrame)
-                {
-                    uint index;
-                    InterlockedAdd(gCounters[SC_COUNTER_PENDING], 1u, index);
-                    if (index <= scCapacityMask)
-                        gPending[index] = hitSlot;
-                }
-            }
+                ScQueueHitCell(hitSlot);
         }
         float3 direct;
         [branch] if (storedDirect != 0u)

@@ -326,6 +326,7 @@ struct SurfaceCacheViewState
     RenderTargetHandle probes;       // 3 x 3 texels per screen probe: its SH3, view depth and normal
     RenderTargetHandle temporal;   // this frame's rays blended into the history
     std::array<RenderTargetHandle, 2> history{};   // filtered result, [parity] is the last frame's
+    std::array<RenderTargetHandle, 2> fastHistory{};   // mean of the last few frames only, same parity
     uint32_t width = 0u;
     uint32_t probeSpacing = 0u;   // the spacing the probe targets were made for
     uint32_t height = 0u;
