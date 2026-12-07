@@ -1191,6 +1191,8 @@ float4 main(PSInput IN) : SV_TARGET
                 params.transparentEnabled = true;
                 params.debugDrawEnabled = context.externalCallbacks.Has(StandardFrameExecutors::DebugDraw);
                 params.particlesEnabled = context.externalCallbacks.Has(StandardFrameExecutors::Particles);
+                params.gameUiEnabled = context.externalCallbacks.Has(StandardFrameExecutors::GameUI);
+                params.beforeUiEnabled = context.externalCallbacks.Has(StandardFrameExecutors::BeforeUI);
                 params.uiEnabled = context.presentOutput && (
                     context.externalCallbacks.Has(StandardFrameExecutors::UI)
                     || context.externalCallbacks.Has(StandardFrameExecutors::Present)

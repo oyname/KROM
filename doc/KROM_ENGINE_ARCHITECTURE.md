@@ -621,6 +621,7 @@ genuine dependencies.
 | `text` | `engine_text` | library | screen text |
 | `postprocess` | `engine_postprocess` | library | post-process volumes, blended per frame by the hosts |
 | `particles` | `engine_particles_data` + `engine_particles` | library | particle emitters and simulation |
+| `ui` | `engine_ui_data` + `engine_ui` | library | game UI layouts (`*.kui`): anchors, sizes, text, gradients; drawn after post-AA (`frame.game_ui`) |
 | `animation` | `engine_animation` | gameplay system | node/skeletal animation, skinning upload |
 | `script` | `engine_script` | gameplay system | C++ scripts, gameplay API, triggers |
 | `physics` | `engine_physics_data` + `engine_physics` | gameplay system | rigid bodies and colliders (Jolt), see below |

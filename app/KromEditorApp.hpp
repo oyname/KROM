@@ -6,6 +6,7 @@
 #include "addons/debug_draw/DebugDraw.hpp"
 #include "addons/particles/ParticleView.hpp"
 #include "addons/particles/ParticleSystem.hpp"
+#include "addons/ui/UiRenderer.hpp"
 #include "addons/probes/ProbeBake.hpp"
 #include "addons/ssr/SsrPass.hpp"
 #include "addons/contact_shadow/ContactShadowPass.hpp"
@@ -52,6 +53,8 @@
 namespace engine::serialization { struct JsonValue; }
 
 namespace engine::app {
+
+struct EditorUiPreview;   // KromEditorAppMcpUi.cpp
 
 struct KromEditorAppConfig
 {
@@ -271,6 +274,9 @@ private:
     bool CheckScriptEngineLibraries(std::string& error) const;
     void ReportScriptBuildError(const std::string& error);
     [[nodiscard]] bool RejectUnavailableSdkBuild();
+    void PrepareGameUi(renderer::IDevice& device, renderer::FramePipelineCallbacks& callbacks);
+    void ConfigureGameUi();
+    std::filesystem::path m_uiFontRoot;   // project the default font was chosen for
     void StopEditorPlay();
     // Drops the indirect light collected so far (surface cache GI). For hard cuts
     // only (Play, Stop, another scene): it needs its history to be calm.
@@ -294,6 +300,11 @@ private:
     void UpdateMcpServer(bool sceneLoading);
     void RegisterMcpTools(engine::mcp::McpServer& server);
     void RegisterMcpAnimationTools(engine::mcp::McpServer& server);
+    void RegisterMcpUiTools(engine::mcp::McpServer& server);
+    // Pictures that are drawn before the editor UI: canvas of the UI window, ui_preview.
+    void PrepareUiPictures(renderer::IDevice& device, renderer::FramePipelineCallbacks& callbacks);
+    void DrawUiPictures(const renderer::RGExecContext& execCtx);
+    std::weak_ptr<EditorUiPreview> m_uiPreview;   // ui_preview call waiting for its picture
     bool CaptureEditorWindow(std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height, std::string& error) const;
     // Assistant window (KromEditorAppAssistant.cpp): Claude Code as a child
     // process that talks to this editor through the MCP server.
@@ -328,6 +339,11 @@ private:
     engine::particles::ParticleView     m_particleView;
     // Partikel im Game-Reiter (eigene Kamera; Viewport und Game koennen gleichzeitig sichtbar sein).
     engine::particles::ParticleView     m_gameParticleView;
+    // UI layouts in the game tab (m_game.Ui(), also outside Play).
+    engine::addons::ui::UiRenderer      m_gameUi;
+    // Canvas of the UI window.
+    engine::addons::ui::UiRenderer      m_uiWindowRenderer;
+    bool                                m_uiWindowDraw = false;   // in this frame
     // Separate from m_particles so the copy in the animation window never shows in the scene.
     engine::particles::ParticleSystem   m_animationParticles;
     engine::particles::ParticleView     m_animationParticleView;
@@ -437,6 +453,7 @@ private:
     // Viewport-Panel (Editor-Kamera) und Game-Reiter (Spielkamera).
     PanelTarget                                 m_sceneView;
     PanelTarget                                 m_gameView;
+    PanelTarget                                 m_uiWindowView;
     engine::gameplay::GameSimulation            m_game;
     // Created on first play frame; same animation step as the runtime.
     std::unique_ptr<engine::addons::animation::AnimationSystem> m_playAnimation;

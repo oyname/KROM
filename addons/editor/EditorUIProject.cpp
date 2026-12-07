@@ -9,6 +9,7 @@
 #include "core/PathUtf8.hpp"
 #include "addons/editor/EditorProjectHistory.hpp"
 #include "addons/editor/EditorLocalization.hpp"
+#include "addons/editor/EditorUiWindow.hpp"
 #include "core/AtomicTextFile.hpp"
 #include "renderer/RenderFrameConstants.hpp"
 
@@ -372,7 +373,10 @@ static void RunFileShortcutActions(EditorFrameContext& ctx)
     }
 
     if (io.KeyCtrl && pressed(0))
+    {
+        (void)SaveOpenUiLayoutsIfChanged(ctx);   // also where the scene cannot be saved (Play, prefab)
         SaveCurrentSceneFromUI(ctx, true);
+    }
     if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) && !GetSelectedEntities(ctx).empty() && SceneSelectionHasFocus())
         ctx.state.deleteConfirmOpen = true;
 }
@@ -1479,6 +1483,13 @@ static void DrawRuntimeWindowSettings(ProjectSettings& settings)
     if (ImGui::Combo(LocalizedLabel("settings.window_mode").c_str(), &mode, windowModes, IM_ARRAYSIZE(windowModes)))
         settings.windowMode = static_cast<platform::WindowMode>(mode);
     ImGui::Checkbox("VSync", &settings.vsync);
+
+    ImGui::SeparatorText(Translate("settings.ui_canvas"));
+    ImGui::DragInt(LocalizedLabel("settings.ui_width").c_str(), &settings.uiReferenceWidth, 1.f, 320, 16384, "%d", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::DragInt(LocalizedLabel("settings.ui_height").c_str(), &settings.uiReferenceHeight, 1.f, 200, 16384, "%d", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::PushTextWrapPos(0.f);
+    ImGui::TextDisabled("%s", Translate("settings.ui_canvas_tip"));
+    ImGui::PopTextWrapPos();
 }
 
 static void DrawProjectRuntimeSettings(EditorFrameContext& ctx)
@@ -3137,6 +3148,7 @@ void DrawFileMenuBar(EditorFrameContext& ctx)
                 ctx.focusSceneSettingsPanel = true;
             ImGui::MenuItem(LocalizedLabel("menu.animation", ICON_LC_PLAY "  ").c_str(), nullptr, &ctx.state.animationWindowOpen);
             ImGui::MenuItem(LocalizedLabel("menu.controller", ICON_LC_LIST_TREE "  ").c_str(), nullptr, &ctx.state.controllerWindowOpen);
+            ImGui::MenuItem(LocalizedLabel("menu.ui_editor", ICON_LC_LAYOUT_TEMPLATE "  ").c_str(), nullptr, &ctx.state.uiWindowOpen);
             ImGui::MenuItem(LocalizedLabel("profiler.title", ICON_LC_ACTIVITY "  ").c_str(), nullptr, &ctx.state.showProfiler);
             ImGui::MenuItem(LocalizedLabel("assistant.title", ICON_LC_SPARKLES "  ").c_str(), nullptr, &ctx.state.showAssistant);
             if (ImGui::MenuItem(LocalizedLabel("menu.reset_layout", ICON_LC_LAYOUT_TEMPLATE "  ").c_str()))

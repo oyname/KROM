@@ -114,6 +114,10 @@ extern "C" void KromRegisterGameScripts(engine::script::ScriptRegistry& registry
 #include "addons/particles/ParticleScriptService.hpp"
 #include "addons/particles/ParticleSerialization.hpp"
 #include "addons/particles/ParticleSystem.hpp"
+#include "addons/ui/UiLayoutComponent.hpp"
+#ifdef KROM_WRAPPER_HAS_UI
+#include "addons/ui/UiRenderer.hpp"
+#endif
 #ifdef KROM_WRAPPER_HAS_PARTICLES
 #include "addons/particles/ParticleView.hpp"
 #endif
@@ -254,6 +258,9 @@ struct State
 #ifdef KROM_WRAPPER_HAS_PARTICLES
     engine::particles::ParticleView                              particleView;
     bool                                                         particleLoaderConfigured = false;
+#endif
+#ifdef KROM_WRAPPER_HAS_UI
+    engine::addons::ui::UiRenderer                               uiRenderer;
 #endif
 };
 
@@ -856,6 +863,7 @@ void RegisterEngineComponents(State& state)
     engine::RegisterParticleComponents(state.componentRegistry);
     engine::RegisterProbeComponents(state.componentRegistry);
     engine::RegisterPostProcessComponents(state.componentRegistry);
+    engine::RegisterUiComponents(state.componentRegistry);
     engine::RegisterPrefabInstanceComponent(state.componentRegistry);
     state.componentsRegistered = true;
 }
@@ -2131,26 +2139,6 @@ int SpawnShaderWarmupAssets()
     return spawned;
 }
 
-// Schriftquellen fuer den Bildschirmtext: Projekt, Engine, dann System.
-static std::vector<std::filesystem::path> TextFontCandidates(const State& state)
-{
-    std::vector<std::filesystem::path> candidates;
-    if (!state.assetRoot.empty())
-        candidates.push_back(state.assetRoot / "fonts" / "default.ttf");
-    if (!state.engineAssetRoot.empty())
-        candidates.push_back(state.engineAssetRoot / "fonts" / "default.ttf");
-#if defined(_WIN32)
-    std::filesystem::path fontDir = "C:/Windows/Fonts";
-    if (const wchar_t* windir = _wgetenv(L"WINDIR"); windir && *windir)
-        fontDir = std::filesystem::path(windir) / "Fonts";
-    candidates.push_back(fontDir / "segoeui.ttf");
-    candidates.push_back(fontDir / "arial.ttf");
-#else
-    candidates.push_back("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
-#endif
-    return candidates;
-}
-
 int Run()
 {
     State& state = Get();
@@ -2219,7 +2207,9 @@ int Run()
             engine::addons::text::TextRenderer& text = game.Text();
             if (!state.textConfigured)
             {
-                text.SetFontCandidates(TextFontCandidates(state));
+                const auto fonts = engine::addons::text::DefaultFontCandidates(state.assetRoot, state.engineAssetRoot);
+                text.SetFontCandidates(fonts);
+                game.Ui().SetDefaultFonts(fonts);
                 state.textConfigured = true;
             }
             engine::renderer::RenderSystem& renderSystem = state.renderLoop.GetRenderSystem();
@@ -2334,6 +2324,19 @@ int Run()
         if (engine::renderer::IDevice* device = state.renderLoop.GetRenderSystem().GetDevice())
             game.Text().Prepare(*device);
         engine::addons::text::AddTextCallback(frameCallbacks, game.Text());
+
+#ifdef KROM_WRAPPER_HAS_UI
+        // UI layouts of the scene, below the text of the scripts.
+        if (engine::renderer::IDevice* device = state.renderLoop.GetRenderSystem().GetDevice(); device && swapchain)
+        {
+            const engine::addons::ui::UiFrame& uiFrame = game.Ui().Update(*state.world, viewportWidth, viewportHeight);
+            (void)state.uiRenderer.Prepare(*device, uiFrame, game.Ui().Fonts(), swapchain->GetBackbufferFormat());
+            if (uiFrame.present)
+                frameCallbacks.Register("frame.game_ui", [&state](const engine::renderer::RGExecContext& execCtx) {
+                    state.uiRenderer.Draw(execCtx);
+                });
+        }
+#endif
 
 #ifdef KROM_WRAPPER_HAS_PARTICLES
         // Particle pass only when there is something to draw.
@@ -2456,6 +2459,9 @@ void Shutdown()
         state.game.Text().OnDeviceShutdown();
 #ifdef KROM_WRAPPER_HAS_PARTICLES
         state.particleView.OnDeviceShutdown();
+#endif
+#ifdef KROM_WRAPPER_HAS_UI
+        state.uiRenderer.OnDeviceShutdown();
 #endif
     }
     state.textConfigured = false;

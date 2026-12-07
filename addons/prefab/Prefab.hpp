@@ -12,6 +12,7 @@
 #include "addons/animation/TwoBoneIk.hpp"
 #include "addons/animation/FootPlacement.hpp"
 #include "addons/postprocess/PostProcessVolumeComponent.hpp"
+#include "addons/ui/UiLayoutComponent.hpp"
 #include "addons/script/ScriptRegistry.hpp"
 #include "assets/AssetImporter.hpp"
 #include "core/Types.hpp"
@@ -110,6 +111,7 @@ struct PrefabEntityRecord
     std::optional<ParticleEmitterComponent> particleEmitter;
     // Post-process add-on (data only)
     std::optional<PostProcessVolumeComponent> postProcessVolume;
+    std::optional<UiLayoutComponent>        uiLayout;
     std::optional<AimConstraintComponent> aimConstraint;   // target: GUID inside the prefab, remapped per instance
     std::optional<TwoBoneIkComponent> twoBoneIk;           // target, pole: GUIDs inside the prefab, remapped per instance
     std::optional<FootPlacementComponent> footPlacement;

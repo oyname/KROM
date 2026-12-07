@@ -384,6 +384,7 @@ void KromEditorApp::UpdateMcpServer(bool sceneLoading)
         auto server = std::make_unique<engine::mcp::McpServer>("krom-editor", kMcpVersion);
         RegisterMcpTools(*server);
         RegisterMcpAnimationTools(*server);
+        RegisterMcpUiTools(*server);
         // frame_stats may need many frames in a slow Debug editor.
         server->SetCallTimeoutMs(180000u);
         std::string error;
@@ -1542,7 +1543,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         "Files in the project's Assets folder that can be used in the scene, with their path relative to "
         "Assets (use it for entity_create). Read only.",
         R"j({"type":"object","properties":{)j"
-        R"j("type":{"type":"string","enum":["all","model","prefab","material","script","scene","texture","audio"],"description":"Default all"},)j"
+        R"j("type":{"type":"string","enum":["all","model","prefab","material","script","scene","texture","audio","ui","font"],"description":"Default all"},)j"
         R"j("filter":{"type":"string","description":"Case-insensitive part of the path"},)j"
         R"j("limit":{"type":"integer","description":"Default 200"}}})j",
         [this](McpCall& call) {
@@ -1564,6 +1565,8 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 if (ext == ".kscene" || (ext == ".json" && relLower.rfind("scenes/", 0) == 0)) return "scene";
                 if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga" || ext == ".hdr" || ext == ".dds" || ext == ".ktx2") return "texture";
                 if (ext == ".wav" || ext == ".ogg" || ext == ".mp3" || ext == ".flac") return "audio";
+                if (ext == ".kui") return "ui";
+                if (ext == ".ttf" || ext == ".otf") return "font";
                 return nullptr;
             };
             std::string items;
@@ -2129,7 +2132,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         R"j("component":{"type":"string","enum":["ColliderComponent","MeshComponent","AnimationPlayerComponent","AimConstraintComponent","TwoBoneIkComponent","FootPlacementComponent",)j"
         R"j("RigidBodyComponent","OBBComponent","CharacterControllerComponent","AudioSourceComponent",)j"
         R"j("AudioListenerComponent","ParticleEmitterComponent","ReflectionProbeComponent",)j"
-        R"j("PostProcessVolumeComponent","MaterialComponent"]},)j"
+        R"j("PostProcessVolumeComponent","UiLayoutComponent","MaterialComponent"]},)j"
         R"j("colliderShape":{"type":"string","enum":["box","sphere","capsule"],"description":"For ColliderComponent, default box"}}})j",
         [this, sceneEditBlocked, resolveEntity, entitySummary](McpCall& call) {
             if (call.state)

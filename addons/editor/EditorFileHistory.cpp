@@ -4,6 +4,7 @@
 #include "addons/editor/EditorLocalization.hpp"
 #include "addons/editor/EditorScriptAssets.hpp"
 #include "addons/editor/EditorThumbnailCache.hpp"
+#include "addons/editor/EditorUiWindow.hpp"
 #include "assets/AssetPipeline.hpp"
 #include "core/AtomicTextFile.hpp"
 #include "core/Debug.hpp"
@@ -141,7 +142,7 @@ bool IsReferenceFile(const fs::path& path)
         return static_cast<char>(std::tolower(ch));
     });
     return ext == ".json" || ext == ".kscene" || ext == ".mat" || ext == ".prefab" ||
-           ext == ".animctrl" || ext == ".particle" || ext == ".retarget";
+           ext == ".animctrl" || ext == ".particle" || ext == ".retarget" || ext == ".kui";
 }
 
 bool IsScriptSource(const fs::path& path)
@@ -275,6 +276,7 @@ void UpdateLiveState(EditorFrameContext& ctx, const fs::path& from, const fs::pa
         }
         if (auto environment = RelocateAssetReference(ctx.state.environmentTexturePath, relocation))
             ctx.state.environmentTexturePath = *environment;
+        RelocateOpenUiLayouts(relocation);
     }
 
     if (AssetBrowserState* browser = ctx.state.assetBrowser)

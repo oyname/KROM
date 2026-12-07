@@ -30,6 +30,7 @@ int RunTextTests();
 int RunParticleTests();
 int RunProbeTests();
 int RunPostProcessTests();
+int RunUiTests();
 int RunEditorCommandTests();
 int RunEditorCloseTests();
 int RunGiTests();
@@ -84,6 +85,7 @@ int main(int argc, char** argv)
     failures += RunParticleTests();
     failures += RunProbeTests();
     failures += RunPostProcessTests();
+    failures += RunUiTests();
     failures += RunEditorCommandTests();
     failures += RunEditorCloseTests();
     failures += RunGiTests();

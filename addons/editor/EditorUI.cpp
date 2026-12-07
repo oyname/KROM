@@ -5,6 +5,7 @@
 // Viewport-Picking und Editor-Kamera.
 // =============================================================================
 #include "addons/editor/EditorControllerGraph.hpp"
+#include "addons/editor/EditorUiWindow.hpp"
 #include "addons/editor/EditorPreferences.hpp"
 #include "addons/editor/EditorTheme.hpp"
 #include "addons/editor/EditorUIInternal.hpp"
@@ -375,17 +376,7 @@ static void DrawGamePanel(EditorFrameContext& ctx)
         ImGui::Dummy(ImVec2(width, height));
     }
 
-    // Bildschirmtext der Scripts (Pixel des Spielbilds, oben links) ueber dem Bild.
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->PushClipRect(origin, ImVec2(origin.x + width, origin.y + height), true);
-    for (const EditorFrameContext::GameOverlayText& line : ctx.gameOverlayText)
-    {
-        const ImVec4 color(line.color.x, line.color.y, line.color.z, line.color.w);
-        dl->AddText(ImGui::GetFont(), line.size, ImVec2(origin.x + line.x, origin.y + line.y),
-                    ImGui::ColorConvertFloat4ToU32(color), line.text.c_str());
-    }
-    dl->PopClipRect();
-
     if (!ctx.gameViewTexture || !ctx.playActive)
     {
         const char* hint = !ctx.gameViewTexture ? "Keine Hauptkamera in der Szene."
@@ -1691,6 +1682,7 @@ void DrawEditorPanels(EditorFrameContext& ctx)
     DrawMaterialLibrary(ctx);
     DrawAnimationWindow(ctx);
     DrawControllerGraphWindow(ctx);
+    DrawUiWindow(ctx);
     DrawSceneSavePrompt(ctx);
     measureUi(g_uiTimings.menus);
 

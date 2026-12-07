@@ -182,6 +182,7 @@ GameSimulation::~GameSimulation()
 void GameSimulation::SetProjectSettings(const ProjectSettings& settings)
 {
     m_projectSettings = settings;
+    m_ui.SetReferenceSize(static_cast<float>(settings.uiReferenceWidth), static_cast<float>(settings.uiReferenceHeight));
     m_actionStates.assign(settings.actions.size(), {});
 #if KROM_GAMEPLAY_HAS_PHYSICS
     m_backends->physics.Shutdown();
@@ -209,6 +210,7 @@ bool GameSimulation::ActionHit(std::string_view name) const
 void GameSimulation::SetAssetRoot(const std::filesystem::path& assetRoot)
 {
     m_assetRoot = assetRoot;
+    m_ui.SetAssetRoot(assetRoot);
 #if KROM_GAMEPLAY_HAS_AUDIO
     m_backends->audio.SetAssetRoot(assetRoot);
 #endif

@@ -1,0 +1,362 @@
+{
+  "version": 1,
+  "limitAspect": false,
+  "elements": [
+    {
+      "name": "Health",
+      "type": "panel",
+      "visible": true,
+      "x": {
+        "anchor": "left",
+        "offset": 48,
+        "mode": "fixed",
+        "size": 460
+      },
+      "y": {
+        "anchor": "bottom",
+        "offset": 48,
+        "mode": "fixed",
+        "size": 96
+      },
+      "fill": {
+        "mode": "vertical",
+        "colors": [
+          "#1B2230E0",
+          "#0C1018E0"
+        ]
+      },
+      "children": [
+        {
+          "name": "HealthLabel",
+          "type": "text",
+          "visible": true,
+          "x": {
+            "anchor": "left",
+            "offset": 0,
+            "mode": "fixed",
+            "size": 200
+          },
+          "y": {
+            "anchor": "top",
+            "offset": 0,
+            "mode": "fixed",
+            "size": 32
+          },
+          "fill": {
+            "mode": "solid",
+            "colors": [
+              "#A9B8CCFF"
+            ]
+          },
+          "text": {
+            "text": "HEALTH",
+            "font": "",
+            "size": 26,
+            "alignX": "left",
+            "alignY": "center",
+            "wrap": false,
+            "fit": "overflow"
+          }
+        },
+        {
+          "name": "HealthValue",
+          "type": "text",
+          "visible": true,
+          "x": {
+            "anchor": "right",
+            "offset": 0,
+            "mode": "fixed",
+            "size": 120
+          },
+          "y": {
+            "anchor": "top",
+            "offset": 0,
+            "mode": "fixed",
+            "size": 32
+          },
+          "fill": {
+            "mode": "solid",
+            "colors": [
+              "#FFFFFFFF"
+            ]
+          },
+          "text": {
+            "text": "75",
+            "font": "",
+            "size": 32,
+            "alignX": "right",
+            "alignY": "center",
+            "wrap": false,
+            "fit": "overflow"
+          }
+        },
+        {
+          "name": "HealthBack",
+          "type": "panel",
+          "visible": true,
+          "x": {
+            "anchor": "left",
+            "offset": 0,
+            "mode": "stretch",
+            "size": 0,
+            "marginStart": 0,
+            "marginEnd": 0
+          },
+          "y": {
+            "anchor": "bottom",
+            "offset": 0,
+            "mode": "fixed",
+            "size": 24
+          },
+          "fill": {
+            "mode": "solid",
+            "colors": [
+              "#00000099"
+            ]
+          },
+          "children": [
+            {
+              "name": "HealthBar",
+              "type": "panel",
+              "visible": true,
+              "x": {
+                "anchor": "left",
+                "offset": 0,
+                "mode": "percent",
+                "size": 75
+              },
+              "y": {
+                "anchor": "top",
+                "offset": 0,
+                "mode": "stretch",
+                "size": 0,
+                "marginStart": 0,
+                "marginEnd": 0
+              },
+              "fill": {
+                "mode": "horizontal",
+                "colors": [
+                  "#D7263DFF",
+                  "#FF8A3DFF"
+                ]
+              },
+              "children": [],
+              "cornerRadius": 8
+            }
+          ],
+          "cornerRadius": 8
+        }
+      ],
+      "padding": {
+        "left": 20,
+        "top": 14,
+        "right": 20,
+        "bottom": 16
+      },
+      "cornerRadius": 14,
+      "borderWidth": 2,
+      "borderColor": "#FFFFFF30"
+    },
+    {
+      "name": "Score",
+      "type": "panel",
+      "visible": true,
+      "x": {
+        "anchor": "right",
+        "offset": 48,
+        "mode": "content",
+        "size": 0
+      },
+      "y": {
+        "anchor": "top",
+        "offset": 40,
+        "mode": "content",
+        "size": 0
+      },
+      "fill": {
+        "mode": "vertical",
+        "colors": [
+          "#1B2230E0",
+          "#0C1018E0"
+        ]
+      },
+      "children": [
+        {
+          "name": "ScoreText",
+          "type": "text",
+          "visible": true,
+          "x": {
+            "anchor": "left",
+            "offset": 0,
+            "mode": "content",
+            "size": 0
+          },
+          "y": {
+            "anchor": "top",
+            "offset": 0,
+            "mode": "content",
+            "size": 0
+          },
+          "fill": {
+            "mode": "vertical",
+            "colors": [
+              "#FFF3B0FF",
+              "#FF9E1BFF"
+            ]
+          },
+          "text": {
+            "text": "12 450",
+            "font": "",
+            "size": 56,
+            "alignX": "left",
+            "alignY": "center",
+            "wrap": false,
+            "fit": "overflow",
+            "fillPerGlyph": true,
+            "outlineWidth": 2,
+            "outlineColor": "#3A1E00FF"
+          }
+        }
+      ],
+      "padding": {
+        "left": 28,
+        "top": 8,
+        "right": 28,
+        "bottom": 8
+      },
+      "cornerRadius": 14,
+      "borderWidth": 2,
+      "borderColor": "#FFFFFF30"
+    },
+    {
+      "name": "Title",
+      "type": "text",
+      "visible": true,
+      "x": {
+        "anchor": "center",
+        "offset": 0,
+        "mode": "fixed",
+        "size": 900
+      },
+      "y": {
+        "anchor": "top",
+        "offset": 40,
+        "mode": "fixed",
+        "size": 110
+      },
+      "fill": {
+        "mode": "corners",
+        "colors": [
+          "#4FC3F7FF",
+          "#B388FFFF",
+          "#1DE9B6FF",
+          "#FF80ABFF"
+        ]
+      },
+      "text": {
+        "text": "KROM",
+        "font": "",
+        "size": 96,
+        "alignX": "center",
+        "alignY": "center",
+        "wrap": false,
+        "fit": "overflow",
+        "shadowX": 4,
+        "shadowY": 4,
+        "shadowColor": "#000000A0"
+      }
+    },
+    {
+      "name": "Crosshair",
+      "type": "panel",
+      "visible": true,
+      "x": {
+        "anchor": "center",
+        "offset": 0,
+        "mode": "fixed",
+        "size": 10
+      },
+      "y": {
+        "anchor": "center",
+        "offset": 0,
+        "mode": "fixed",
+        "size": 10
+      },
+      "fill": {
+        "mode": "solid",
+        "colors": [
+          "#FFFFFFD0"
+        ]
+      },
+      "children": [],
+      "cornerRadius": 5
+    },
+    {
+      "name": "Hint",
+      "type": "panel",
+      "visible": true,
+      "x": {
+        "anchor": "center",
+        "offset": 0,
+        "mode": "fixed",
+        "size": 720
+      },
+      "y": {
+        "anchor": "bottom",
+        "offset": 48,
+        "mode": "content",
+        "size": 0
+      },
+      "fill": {
+        "mode": "horizontal",
+        "colors": [
+          "#10151FE0",
+          "#24304AE0"
+        ]
+      },
+      "children": [
+        {
+          "name": "HintText",
+          "type": "text",
+          "visible": true,
+          "x": {
+            "anchor": "left",
+            "offset": 0,
+            "mode": "stretch",
+            "size": 0,
+            "marginStart": 0,
+            "marginEnd": 0
+          },
+          "y": {
+            "anchor": "top",
+            "offset": 0,
+            "mode": "content",
+            "size": 0
+          },
+          "fill": {
+            "mode": "solid",
+            "colors": [
+              "#FFFFFFFF"
+            ]
+          },
+          "text": {
+            "text": "Press E to open the door. Long hints wrap onto a second line at the same place on every screen.",
+            "font": "",
+            "size": 30,
+            "alignX": "center",
+            "alignY": "top",
+            "wrap": true,
+            "fit": "overflow"
+          }
+        }
+      ],
+      "padding": {
+        "left": 24,
+        "top": 14,
+        "right": 24,
+        "bottom": 14
+      },
+      "cornerRadius": 14
+    }
+  ]
+}

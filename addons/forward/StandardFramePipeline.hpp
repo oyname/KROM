@@ -33,6 +33,8 @@ namespace engine::renderer {
         SmaaWeights,
         AutoExposure,
         Taa,
+        GameUI,
+        BeforeUI,
     };
 
     enum class StandardFrameResourceID : uint8_t
@@ -68,6 +70,7 @@ namespace engine::renderer {
         SmaaEdges,
         SmaaWeights,
         Taa,
+        GameUI,
     };
 
     namespace StandardFrameExecutors {
@@ -94,6 +97,8 @@ namespace engine::renderer {
             case StandardFrameExecutorID::SmaaWeights:  return "frame.smaa_weights";
             case StandardFrameExecutorID::AutoExposure: return "frame.auto_exposure";
             case StandardFrameExecutorID::Taa:          return "frame.taa";
+            case StandardFrameExecutorID::GameUI:       return "frame.game_ui";
+            case StandardFrameExecutorID::BeforeUI:     return "frame.before_ui";
             }
             return {};
         }
@@ -116,6 +121,12 @@ namespace engine::renderer {
         inline constexpr std::string_view SmaaWeights  = Name(StandardFrameExecutorID::SmaaWeights);
         inline constexpr std::string_view AutoExposure = Name(StandardFrameExecutorID::AutoExposure);
         inline constexpr std::string_view Taa          = Name(StandardFrameExecutorID::Taa);
+        // UI of the game, drawn into the finished picture of the view (the game tab
+        // in the editor, the backbuffer in a game).
+        inline constexpr std::string_view GameUI       = Name(StandardFrameExecutorID::GameUI);
+        // Runs before the render pass of the UI pass, for pictures the UI shows
+        // (own targets, own render passes).
+        inline constexpr std::string_view BeforeUI     = Name(StandardFrameExecutorID::BeforeUI);
 
     } // namespace StandardFrameExecutors
 
@@ -175,6 +186,7 @@ namespace engine::renderer {
             case StandardFramePassID::SmaaEdges:   return "SmaaEdgePass";
             case StandardFramePassID::SmaaWeights: return "SmaaWeightPass";
             case StandardFramePassID::Taa:         return "TaaPass";
+            case StandardFramePassID::GameUI:      return "GameUIPass";
             }
             return {};
         }
@@ -196,6 +208,7 @@ namespace engine::renderer {
         inline constexpr std::string_view SmaaEdges   = Name(StandardFramePassID::SmaaEdges);
         inline constexpr std::string_view SmaaWeights = Name(StandardFramePassID::SmaaWeights);
         inline constexpr std::string_view Taa         = Name(StandardFramePassID::Taa);
+        inline constexpr std::string_view GameUI      = Name(StandardFramePassID::GameUI);
 
     } // namespace StandardFramePassNames
 
@@ -248,7 +261,9 @@ namespace engine::renderer {
             bool debugDrawEnabled   = false;
             // Partikel-Addon: Billboards nach Transparent, gegen die Szenentiefe getestet.
             bool particlesEnabled   = false;
+            bool gameUiEnabled      = false;   // after post-AA, no clear
             bool uiEnabled          = false;
+            bool beforeUiEnabled    = false;
             bool depthPrepassEnabled = false;
             bool sceneCompositeEnabled = false;
             // MSAA resolves opaque colour and depth before screen-space reflections.
@@ -754,7 +769,7 @@ namespace engine::renderer {
                 tonemap.preRenderPassExecutorName = std::string(StandardFrameExecutors::AutoExposure);
 
             // The last scene pass (tonemap, or PostAA behind it) writes the view output.
-            const auto writeSceneOutput = [&p](FrameRecipePassDesc& pass)
+            const auto writeSceneOutput = [&p](FrameRecipePassDesc& pass, bool clearColor = true)
             {
                 if (p.HasSceneOutput())
                 {
@@ -764,13 +779,13 @@ namespace engine::renderer {
                     pass.renderPass.targetResourceName = kEditorSceneViewResource;
                     pass.renderPass.viewportWidth      = p.viewportWidth;
                     pass.renderPass.viewportHeight     = p.viewportHeight;
-                    pass.renderPass.clearColor         = true;
+                    pass.renderPass.clearColor         = clearColor;
                     pass.renderPass.clearDepth         = false;
                 }
                 else
                 {
                     AddAccess(pass, StandardFrameResourceID::Backbuffer, FrameRecipeAccessKind::WriteRenderTarget);
-                    ConfigureRenderPass(pass, StandardFrameResourceID::Backbuffer, p.viewportWidth, p.viewportHeight, true, false);
+                    ConfigureRenderPass(pass, StandardFrameResourceID::Backbuffer, p.viewportWidth, p.viewportHeight, clearColor, false);
                 }
             };
             if (p.postAAEnabled)
@@ -808,12 +823,21 @@ namespace engine::renderer {
                 recipe.passes.push_back(std::move(tonemap));
             }
 
+            if (p.gameUiEnabled)
+            {
+                FrameRecipePassDesc gameUi = MakePass(StandardFramePassID::GameUI, StandardFrameExecutorID::GameUI);
+                writeSceneOutput(gameUi, false);
+                recipe.passes.push_back(std::move(gameUi));
+            }
+
             if (overlayPasses)
                 recipe.passes.insert(recipe.passes.end(), overlayPasses->passes.begin(), overlayPasses->passes.end());
 
             if (p.uiEnabled)
             {
                 FrameRecipePassDesc ui = MakePass(StandardFramePassID::UI, StandardFrameExecutorID::UI);
+                if (p.beforeUiEnabled)
+                    ui.preRenderPassExecutorName = std::string(StandardFrameExecutors::BeforeUI);
                 if (p.HasSceneOutput())
                 {
                     // Szene liegt im eigenen Ziel: UI loescht den Backbuffer und zeigt das Ziel als Textur.

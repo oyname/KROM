@@ -13,6 +13,7 @@ target_link_libraries(engine_gameplay
         engine_script
         engine_text
         engine_particles_data
+        engine_ui_data
         engine_physics_data
         engine_audio_data
         engine_animation

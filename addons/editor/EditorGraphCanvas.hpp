@@ -1,7 +1,7 @@
 #pragma once
 // =============================================================================
 // KROM Engine - addons/editor/EditorGraphCanvas.hpp
-// Shared canvas of the node editors (controller graph, material graph):
+// Shared canvas of the node editors (controller graph, material graph) and the UI window:
 // background, grid (every fifth line stronger), pan with the middle mouse
 // button, zoom with the wheel around the mouse, snapping to the grid (Alt
 // places freely). Pan and zoom belong to the caller, so each editor keeps its
@@ -43,11 +43,8 @@ struct View
     return ImGui::GetIO().KeyAlt ? value : std::round(value / kGrid) * kGrid;
 }
 
-// Applies pan (middle mouse) and zoom (wheel, around the mouse) while `hovered`,
-// then draws background and grid into `drawList`. Colors come from the theme
-// (linear), so the grid stays faint on every display.
-inline View Update(ImDrawList& drawList, ImVec2 origin, ImVec2 size, ImVec2& pan, float& zoom, bool hovered,
-                   float minZoom = 0.35f, float maxZoom = 2.5f)
+// Applies pan (middle mouse) and zoom (wheel, around the mouse) while `hovered`.
+inline View Navigate(ImVec2 origin, ImVec2 size, ImVec2& pan, float& zoom, bool hovered, float minZoom, float maxZoom)
 {
     ImGuiIO& io = ImGui::GetIO();
     View view{origin, size, pan, zoom};
@@ -67,20 +64,39 @@ inline View Update(ImDrawList& drawList, ImVec2 origin, ImVec2 size, ImVec2& pan
     }
     view.pan = pan;
     view.zoom = zoom;
+    return view;
+}
 
+// Lines every `grid` world units, every fifth one stronger. Lines closer than a few
+// pixels are left out, first the weak ones.
+inline void DrawGrid(ImDrawList& drawList, const View& view, float grid, ImU32 minor, ImU32 major)
+{
+    constexpr float kMinPixels = 5.f;
+    int every = 1;
+    if (grid * view.zoom < kMinPixels)
+        every = 5;
+    const float step = grid * static_cast<float>(every) * view.zoom;
+    if (step < kMinPixels)
+        return;
     const ImVec2 max = view.Max();
-    drawList.AddRectFilled(origin, max, theme::U32(theme::kField));
-    const float step = kGrid * zoom;
-    const ImU32 minor = theme::U32(theme::Hex(0x35404B, 0.22f));
-    const ImU32 major = theme::U32(theme::Hex(0x35404B, 0.55f));
     // Index of the grid line at a screen offset, to make every fifth one stronger.
-    const auto lineIndex = [&](float offset, float panAxis) {
-        return static_cast<long>(std::lround((offset / zoom - panAxis) / kGrid));
+    const auto strong = [&](float offset, float panAxis) {
+        return every == 5 || std::lround((offset / view.zoom - panAxis) / grid) % 5 == 0;
     };
-    for (float x = std::fmod(pan.x * zoom, step); x < size.x; x += step)
-        drawList.AddLine(ImVec2(origin.x + x, origin.y), ImVec2(origin.x + x, max.y), lineIndex(x, pan.x) % 5 == 0 ? major : minor);
-    for (float y = std::fmod(pan.y * zoom, step); y < size.y; y += step)
-        drawList.AddLine(ImVec2(origin.x, origin.y + y), ImVec2(max.x, origin.y + y), lineIndex(y, pan.y) % 5 == 0 ? major : minor);
+    for (float x = std::fmod(view.pan.x * view.zoom, step); x < view.size.x; x += step)
+        drawList.AddLine(ImVec2(view.origin.x + x, view.origin.y), ImVec2(view.origin.x + x, max.y), strong(x, view.pan.x) ? major : minor);
+    for (float y = std::fmod(view.pan.y * view.zoom, step); y < view.size.y; y += step)
+        drawList.AddLine(ImVec2(view.origin.x, view.origin.y + y), ImVec2(max.x, view.origin.y + y), strong(y, view.pan.y) ? major : minor);
+}
+
+// The canvas of the node editors: navigation, background and grid. Colors come from
+// the theme (linear), so the grid stays faint on every display.
+inline View Update(ImDrawList& drawList, ImVec2 origin, ImVec2 size, ImVec2& pan, float& zoom, bool hovered,
+                   float minZoom = 0.35f, float maxZoom = 2.5f)
+{
+    const View view = Navigate(origin, size, pan, zoom, hovered, minZoom, maxZoom);
+    drawList.AddRectFilled(origin, view.Max(), theme::U32(theme::kField));
+    DrawGrid(drawList, view, kGrid, theme::U32(theme::Hex(0x35404B, 0.22f)), theme::U32(theme::Hex(0x35404B, 0.55f)));
     return view;
 }
 

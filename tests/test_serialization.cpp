@@ -407,6 +407,8 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
     const auto legacy = ReadProjectSettings(JsonParser::Parse(R"({"name":"Legacy"})", error));
     CHECK(ctx, error.empty());
     CHECK_EQ(ctx, legacy.width, 1280);
+    CHECK_EQ(ctx, legacy.uiReferenceWidth, 1920);
+    CHECK_EQ(ctx, legacy.uiReferenceHeight, 1080);
     CHECK(ctx, !legacy.useSystemResolution);
     CHECK_EQ(ctx, legacy.collisionMask[31], UINT32_MAX);
     CHECK(ctx, legacy.actions.empty());
@@ -436,6 +438,8 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
     settings.vsync = true;
     settings.testBuild = 2;
     settings.exportBuild = 1;
+    settings.uiReferenceWidth = 1080;
+    settings.uiReferenceHeight = 1920;
     settings.gravity.y = -3.5f;
     settings.collisionMask[31] &= ~1u;
     settings.actions.push_back({"Jump", platform::Key::Space, platform::GamepadButton::South});
@@ -501,6 +505,8 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
     CHECK(ctx, result.vsync);
     CHECK_EQ(ctx, result.testBuild, settings.testBuild);
     CHECK_EQ(ctx, result.exportBuild, settings.exportBuild);
+    CHECK_EQ(ctx, result.uiReferenceWidth, settings.uiReferenceWidth);
+    CHECK_EQ(ctx, result.uiReferenceHeight, settings.uiReferenceHeight);
     CHECK_EQ(ctx, result.gravity.y, settings.gravity.y);
     CHECK_EQ(ctx, result.collisionMask[31], settings.collisionMask[31]);
     CHECK_EQ(ctx, result.rendering.shadowSunResolution, 4096u);

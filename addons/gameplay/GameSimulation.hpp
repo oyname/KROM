@@ -25,6 +25,7 @@
 #include "addons/script/ScriptList.hpp"
 #include "addons/script/ScriptTriggers.hpp"
 #include "addons/text/TextRenderer.hpp"
+#include "addons/ui/UiSystem.hpp"
 #include "collision/SceneQueries.hpp"
 #include "core/FixedTimestep.hpp"
 #include "core/FrameDeltaSmoother.hpp"
@@ -124,6 +125,7 @@ public:
     [[nodiscard]] script::ScriptClock& Clock() noexcept { return m_clock; }
     [[nodiscard]] addons::text::TextRenderer& Text() noexcept { return m_text; }
     [[nodiscard]] particles::ParticleSystem& Particles() noexcept { return m_particles; }
+    [[nodiscard]] addons::ui::UiSystem& Ui() noexcept { return m_ui; }
     [[nodiscard]] float DeltaSeconds() const noexcept { return m_deltaSeconds; }
 
 private:
@@ -159,6 +161,7 @@ private:
     std::vector<EntityID>                 m_scriptEntities;
     addons::text::TextRenderer            m_text;
     particles::ParticleSystem             m_particles;
+    addons::ui::UiSystem                  m_ui;
     MaterialParameterInstances            m_materialInstances;
     // Animation system of the current frame (RunFrame); scripts reach controllers through it.
     addons::animation::AnimationSystem*   m_animation = nullptr;

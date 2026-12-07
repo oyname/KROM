@@ -136,52 +136,6 @@ float4 main(PSIn input) : SV_TARGET
 
 } // namespace
 
-// ─── UTF-8 ────────────────────────────────────────────────────────────────────
-
-uint32_t DecodeUtf8(std::string_view text, size_t& index) noexcept
-{
-    constexpr uint32_t kReplacement = 0xFFFDu;
-    if (index >= text.size())
-        return 0u;
-
-    const auto byte = [&](size_t i) { return static_cast<uint8_t>(text[i]); };
-    const uint8_t lead = byte(index);
-    if (lead < 0x80u)
-    {
-        ++index;
-        return lead;
-    }
-
-    uint32_t length = 0u;
-    uint32_t codepoint = 0u;
-    if ((lead & 0xE0u) == 0xC0u)      { length = 2u; codepoint = lead & 0x1Fu; }
-    else if ((lead & 0xF0u) == 0xE0u) { length = 3u; codepoint = lead & 0x0Fu; }
-    else if ((lead & 0xF8u) == 0xF0u) { length = 4u; codepoint = lead & 0x07u; }
-    else
-    {
-        ++index;
-        return kReplacement;
-    }
-
-    if (index + length > text.size())
-    {
-        index = text.size();
-        return kReplacement;
-    }
-    for (uint32_t i = 1u; i < length; ++i)
-    {
-        const uint8_t next = byte(index + i);
-        if ((next & 0xC0u) != 0x80u)
-        {
-            index += i;
-            return kReplacement;
-        }
-        codepoint = (codepoint << 6u) | (next & 0x3Fu);
-    }
-    index += length;
-    return codepoint;
-}
-
 // ─── FontAtlas ────────────────────────────────────────────────────────────────
 
 bool FontAtlas::LoadFromFile(const std::filesystem::path& ttfPath, float bakePixelHeight)
@@ -371,7 +325,6 @@ void TextRenderer::Draw(std::string_view utf8, float x, float y, float size, con
         return;
 
     std::lock_guard<std::mutex> lock(m_mutex);
-    m_commands.push_back(TextCommand{std::string(utf8), x, y, size, color});
     if (!EnsureFontLocked())
         return;
 
@@ -454,13 +407,6 @@ void TextRenderer::Clear() noexcept
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_vertices.clear();
-    m_commands.clear();
-}
-
-std::vector<TextCommand> TextRenderer::Commands() const
-{
-    std::lock_guard<std::mutex> lock(m_mutex);
-    return m_commands;
 }
 
 uint32_t TextRenderer::PendingVertexCount() const noexcept
@@ -572,7 +518,7 @@ void TextRenderer::Flush(const renderer::RGExecContext& execCtx)
         std::lock_guard<std::mutex> lock(m_mutex);
         if (m_vertices.empty() || !m_font.IsLoaded())
             return;
-        vertices.swap(m_vertices);
+        vertices = m_vertices;
         if (!EnsureGpuResources(*execCtx.device, static_cast<uint32_t>(vertices.size())))
             return;
         width = static_cast<float>(m_viewportWidth);
