@@ -553,6 +553,10 @@ void StartSurfaceCacheBench(SurfaceCacheGpuResources& res, std::string backend, 
 void RequestSurfaceCacheReset(SurfaceCacheGpuResources& res)
 {
     res.resetRequested = true;
+    // The final gather keeps the old light in its own history as well.
+    for (auto& [key, view] : res.views)
+        if (view)
+            view->historyValid = false;
 }
 
 SurfaceCacheCounters SurfaceCacheLastCounters(const SurfaceCacheGpuResources& res) noexcept

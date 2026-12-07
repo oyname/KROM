@@ -4627,10 +4627,7 @@ void KromEditorApp::UpdateSurfaceCache()
             if (m_surfaceCacheResources)
                 sc::RequestSurfaceCacheValidation(*m_surfaceCacheResources);
         };
-        ctx->resetSurfaceCache = [this] {
-            if (m_surfaceCacheResources)
-                sc::RequestSurfaceCacheReset(*m_surfaceCacheResources);
-        };
+        ctx->resetSurfaceCache = [this] { ResetIndirectLight(); };
     }
     ctx->surfaceCacheBenchRunning = sc::SurfaceCacheBenchRunning(res);
     ctx->surfaceCacheStatus.clear();
@@ -5907,6 +5904,8 @@ bool KromEditorApp::LoadEditorScene(bool clearFirst, const std::string& sceneTag
 
     // sceneTag != "" → additives Laden einer anderen Szene;
     // sceneTag == "" → primäre Szene (m_currentSceneName) laden.
+    if (sceneTag.empty())
+        ResetIndirectLight();   // the new scene starts without the light of the old one
     const std::filesystem::path path = sceneTag.empty()
         ? GetCurrentEditorScenePath()
         : GetEditorScenePath(sceneTag);
@@ -6318,6 +6317,8 @@ bool KromEditorApp::BeginEditorPlay()
     };
     m_particles.Clear();
 
+    ResetIndirectLight();
+
     m_playActive = true;
     m_playPaused = false;
     ctx.playActive = true;
@@ -6329,11 +6330,18 @@ bool KromEditorApp::BeginEditorPlay()
     return true;
 }
 
+void KromEditorApp::ResetIndirectLight()
+{
+    if (m_surfaceCacheResources)
+        renderer::addons::surface_cache::RequestSurfaceCacheReset(*m_surfaceCacheResources);
+}
+
 void KromEditorApp::StopEditorPlay()
 {
     if (!m_playActive)
         return;
     m_game.Shutdown();
+    ResetIndirectLight();   // the edit scene comes back without the light of the game
     m_playActive = false;
     m_playPaused = false;
     m_particles.Clear();
@@ -6648,6 +6656,7 @@ void KromEditorApp::LoadSceneForPlay(const engine::script::SceneLoadRequest& req
     if (!request.additive)
     {
         m_game.ResetForSceneChange();
+        ResetIndirectLight();
         std::vector<EntityID> sceneEntities;
         m_world->ForEachAlive([&](EntityID id) {
             if (!IsEditorHelperEntity(*m_world, id))

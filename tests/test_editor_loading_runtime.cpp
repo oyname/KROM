@@ -1735,7 +1735,9 @@ struct EditorLoadingSmokeTest final : IAppScene
             dust.maxParticles = 2000u;
             app.m_world->Add<ParticleEmitterComponent>(prewarmEmitter, dust);
             ui.state.selectedEntity = FindCounter();
+            app.m_surfaceCacheResources->resetRequested = false;
             Check(app.BeginEditorPlay(),"begin editor Play");
+            Check(app.m_surfaceCacheResources->resetRequested, "Play starts without the indirect light collected before");
         }
         if (frames == 6)
         {
@@ -1769,7 +1771,9 @@ struct EditorLoadingSmokeTest final : IAppScene
         if(frames==17) {
             Check(ui.gameViewVisible && !ui.sceneViewVisible,"Resume selects Game tab");
             Check(InspectorCounter()>pausedCounter,"Resume continues updating live script value");
+            app.m_surfaceCacheResources->resetRequested = false;
             app.StopEditorPlay();
+            Check(app.m_surfaceCacheResources->resetRequested, "Stop drops the indirect light of the game");
         }
         if(frames==21) {
             Check(ui.sceneViewVisible && !ui.gameViewVisible,"Stop selects Viewport tab");
@@ -1811,7 +1815,9 @@ struct EditorLoadingSmokeTest final : IAppScene
             Check(app.m_game.Particles().ParticleCount() == 1u, "only the scene script emits particles at Play start");
             if (auto* dust = ui.world.Get<ParticleEmitterComponent>(FindPlayUiEntity("Prewarm dust")))
                 dust->burstCount = 4u;
+            app.m_surfaceCacheResources->resetRequested = false;
             app.LoadSceneForPlay({.path = "Two.json"});
+            Check(app.m_surfaceCacheResources->resetRequested, "a scene change in Play drops the indirect light");
         }
         if (frames == 33)
         {
