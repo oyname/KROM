@@ -1521,7 +1521,7 @@
   "surface_cache.far_shadows": "GI: Fernschatten",
   "surface_cache.far_shadows_tip": "Hinter der Schattendistanz der Sonne prüft ein Strahl durch die Szene, ob die Sonne einen Punkt erreicht (wie die Distance Field Shadows in Unreal). Ohne sie blenden die Kaskaden dort aus und die Sonne scheint aus der Ferne in geschlossene Räume.",
   "radiance_cascades.enabled": "GI: Radiance Cascades",
-  "radiance_cascades.enabled_tip": "Sammelt das indirekte Licht mit Split Radiance Cascades statt mit Screen Probes: Sonden nur an sichtbaren Flächen, gespeist von einem Strahl je 2 x 2 Pixel, nach Entfernung auf vier Kaskaden verteilt. Sonden und Bild werden über etwa 0,1 s geglättet. Vier Entfernungsstufen, jede mit doppeltem Sondenabstand; dahinter wird der Cache direkt ausgelesen.",
+  "radiance_cascades.enabled_tip": "Sammelt das indirekte Licht mit Split Radiance Cascades statt mit Screen Probes: Sonden nur an sichtbaren Flächen, gespeist von einem Strahl je 2 x 2 Pixel, nach Entfernung auf vier Kaskaden verteilt. Sonden und Bild werden über etwa 0,1 s geglättet. Vier Entfernungsstufen, jede mit doppeltem Sondenabstand; dahinter wird der Cache direkt ausgelesen. Aus: die bisherige GI mit Screen Probes.",
   "radiance_cascades.spacing": "GI: Sondenabstand",
   "radiance_cascades.spacing_tip": "Abstand der feinsten Sonden. Eine Stufe reicht 28 Sondenabstände weit (7 m bei 0,25 m), jede weitere doppelt so weit. Kleiner: genauer in der Nähe, aber alle Stufen reichen weniger weit. Die Kosten bleiben etwa gleich.",
   "surface_cache.final_gather": "GI: Final Gather",

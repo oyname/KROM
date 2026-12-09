@@ -444,7 +444,7 @@ noch Sondenabstand (Standard 0,25 m) und Glättung. Jede Ansicht (Szene, Spiel, 
 193 MB mit zwei (vorher rund 175 MB für eine). Wo der Vorrat an Sonden voll ist, liest ein Pixel die Zellen des Surface Cache
 statt Schwarz; in Room 2, Room 0 (auch von oben über die ganze Halle) und car wurde der Vorrat nie voll [M].
 DX11 läuft (Bild wie Vulkan). GPU-Zeit mit Filtern: Room 2 2,4, Room 0 3,0, car 3,4 ms (Vulkan) [M].
-Kein Teil des exportierten Spiels: der Surface Cache selbst gibt es nur im Editor.
+Kein Teil des exportierten Spiels: der Surface Cache selbst gibt es nur im Editor. Seit 2026-12-09 ist RC der Standard, sobald die GI an ist (Nutzerurteil: deutlich besseres Bild); die Screen Probes bleiben per Schalter erreichbar. Gespeichert als `"gather"` in editor.settings, der alte Eintrag `radianceCascades` wird nicht mehr gelesen.
 
 Offen: Flächen nahe der Lampe etwas zu hell (gegen die Referenz, nicht neu gemessen), Spielmodus mit bewegten Figuren.
 

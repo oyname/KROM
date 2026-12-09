@@ -2860,7 +2860,7 @@ struct EditorLoadingSmokeTest final : IAppScene
             // KROM_GI_FINAL_GATHER=0: the resolve of package 4 instead of the final gather.
             if (const char* gather = std::getenv("KROM_GI_FINAL_GATHER"))
                 state.surfaceCacheFinalGather = std::atoi(gather) != 0;
-            // KROM_GI_CASCADES=1: the radiance cascades instead of the final gather.
+            // KROM_GI_CASCADES=0: the screen probes of the final gather instead of the radiance cascades.
             if (const char* cascades = std::getenv("KROM_GI_CASCADES"))
                 state.radianceCascades = std::atoi(cascades) != 0;
             if (const char* history = std::getenv("KROM_GI_HISTORY"))

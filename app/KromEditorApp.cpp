@@ -1296,7 +1296,7 @@ std::string EditorSettingsJson(const renderer::addons::editor::EditorState& stat
       << "    \"apply\":" << (state.surfaceCacheApply ? "true" : "false") << ",\n"
       << "    \"finalGather\":" << (state.surfaceCacheFinalGather ? "true" : "false") << ",\n"
       << "    \"farShadows\":" << (state.surfaceCacheFarShadows ? "true" : "false") << ",\n"
-      << "    \"radianceCascades\":" << (state.radianceCascades ? "true" : "false") << ",\n"
+      << "    \"gather\":" << (state.radianceCascades ? "\"cascades\"" : "\"screen_probes\"") << ",\n"
       << "    \"radianceCascadesSpacing\":" << FloatJson(state.radianceCascadesSpacing) << ",\n"
       << "    \"gatherHistory\":" << state.surfaceCacheGatherHistory << ",\n"
       << "    \"quality\":\"" << (state.surfaceCacheQuality >= 1 ? "very_high" : "high") << "\",\n"
@@ -1450,8 +1450,10 @@ void LoadEditorSettings(const std::filesystem::path& projectRoot,
             state.surfaceCacheFinalGather = v->AsBool();
         if (const auto* v = gi->Get("farShadows"); v && v->IsBool())
             state.surfaceCacheFarShadows = v->AsBool();
-        if (const auto* v = gi->Get("radianceCascades"); v && v->IsBool())
-            state.radianceCascades = v->AsBool();
+        // Radiance cascades are the default since 2026-12; the older "radianceCascades"
+        // flag mostly holds the default of its time and is not read.
+        if (const auto* v = gi->Get("gather"); v && v->IsString())
+            state.radianceCascades = v->AsString() != "screen_probes";
         if (const auto* v = gi->Get("radianceCascadesSpacing"); v && v->IsNumber())
             state.radianceCascadesSpacing = std::clamp(v->AsFloat(), 0.25f, 1.f);
         if (const auto* v = gi->Get("gatherHistory"); v && v->IsNumber())

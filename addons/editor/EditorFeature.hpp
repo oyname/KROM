@@ -359,7 +359,7 @@ struct EditorState
     bool     surfaceCacheFinalGather = true;   // the image gathers its light with rays (off: reads the cache at the pixel)
     int      surfaceCacheGatherHistory = 20;   // frames a pixel of the final gather averages over (4..63)
     int      surfaceCacheQuality = 0;          // 0 = high (a screen probe per 16 pixels), 1 = very high (per 8 pixels)
-    bool     radianceCascades = false;         // the radiance cascades add-on gathers instead
+    bool     radianceCascades = true;          // the radiance cascades add-on gathers (off: the screen probes of the final gather)
     float    radianceCascadesSpacing = 0.25f;  // m between its finest probes
     float    surfaceCacheStrength = 1.0f;  // 0 = probe/IBL, 1 = GI, > 1 exaggerates the difference
     float    surfaceCacheOverlay = 1.0f;
