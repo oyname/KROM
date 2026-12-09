@@ -72,6 +72,10 @@ struct ScriptServices
     jobs::JobSystem*           jobs              = nullptr;
     // Render options (GetRenderSettings); null = not available.
     IRenderSettingsService*    renderSettings    = nullptr;
+    // UI layouts (SetUiText/GetUiValue); null = not available.
+    IUiService*                ui                = nullptr;
+    // Set by QuitGame; the runtime ends the game after the frame.
+    bool*                      pendingQuit       = nullptr;
 };
 
 // ─── interner Frame-Kontext ───────────────────────────────────────────────────
@@ -129,6 +133,12 @@ public:
     IAnimationService* GetAnimation() noexcept override { return m_services.animation; }
     jobs::JobSystem* GetJobSystem() noexcept override { return m_services.jobs; }
     IRenderSettingsService* GetRenderSettings() noexcept override { return m_services.renderSettings; }
+    IUiService* GetUi() noexcept override { return m_services.ui; }
+    void RequestQuit() override
+    {
+        if (m_services.pendingQuit)
+            *m_services.pendingQuit = true;
+    }
 
     bool PostEvent(ScriptEvent event) override
     {

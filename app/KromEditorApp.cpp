@@ -30,6 +30,7 @@
 #include "addons/mesh_renderer/MeshRendererFeature.hpp"
 #include "addons/mesh_renderer/MeshRendererSerialization.hpp"
 #include "addons/editor/EditorControllerGraph.hpp"
+#include "addons/editor/EditorUiWindow.hpp"
 #include "addons/prefab/Prefab.hpp"
 #include "addons/prefab/PrefabInstanceComponent.hpp"
 #include "addons/prefab/PrefabSerialization.hpp"
@@ -59,6 +60,7 @@
 #include "addons/probes/ProbeSerialization.hpp"
 #include "addons/postprocess/PostProcessBlend.hpp"
 #include "addons/postprocess/PostProcessSerialization.hpp"
+#include "addons/ui/UiSerialization.hpp"
 #include "addons/outline/OutlineFeature.hpp"
 #include "core/Debug.hpp"
 #include "core/LogFile.hpp"
@@ -2279,6 +2281,7 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
         // ImGui ist hier ggf. schon beendet: nur das Ziel freigeben, keine ImGui-Textur.
         DestroyPanelTargetNoImGui(m_sceneView);
         DestroyPanelTargetNoImGui(m_gameView);
+    DestroyPanelTargetNoImGui(m_uiWindowView);
         if (m_previewRT.IsValid())
         {
             if (renderer::IDevice* device = m_renderLoop.GetRenderSystem().GetDevice())
@@ -2313,6 +2316,9 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
         m_animationPreviewDebugDraw.OnDeviceShutdown();
         m_particleView.OnDeviceShutdown();
         m_gameParticleView.OnDeviceShutdown();
+        m_gameUi.OnDeviceShutdown();
+    m_uiWindowRenderer.OnDeviceShutdown();
+        m_game.Text().OnDeviceShutdown();
     m_animationParticleView.OnDeviceShutdown();
         if (renderLoopInitialized)
             m_renderLoop.Shutdown();
@@ -2346,6 +2352,7 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
         RegisterParticleComponents(m_componentRegistry);
         RegisterProbeComponents(m_componentRegistry);
         RegisterPostProcessComponents(m_componentRegistry);
+        RegisterUiComponents(m_componentRegistry);
 #ifdef KROM_EDITOR_HAS_IMGUI
         renderer::addons::editor::RegisterEditorComponents(m_componentRegistry);
         RegisterPrefabInstanceComponent(m_componentRegistry);
@@ -3211,6 +3218,8 @@ int KromEditorApp::Run(IAppScene& scene)
             }
         }
 #ifdef KROM_EDITOR_HAS_IMGUI
+        if (std::exchange(m_playQuit, false))
+            StopEditorPlay();   // QuitGame of a script in the last frame
         ProcessPendingSceneSwitch();
         if (m_renderLoop.ShouldExit())
             break;
@@ -3360,16 +3369,24 @@ int KromEditorApp::Run(IAppScene& scene)
                 ReleasePanelTarget(m_sceneView);
             else
                 UpdatePanelTarget(m_sceneView, ui.sceneViewRequestWidth, ui.sceneViewRequestHeight, "EditorSceneView");
-            if (ui.gameViewRequestWidth == 0u || ui.gameViewRequestHeight == 0u)
+            // The UI window shows the game behind its layout, also while the Game tab is hidden.
+            const bool behindUi = ui.uiWindowWantsGame && ui.uiWindowRequestWidth > 0u && ui.uiWindowRequestHeight > 0u;
+            if (behindUi && !ui.gameViewVisible)
+                UpdatePanelTarget(m_gameView, ui.uiWindowRequestWidth, ui.uiWindowRequestHeight, "EditorGameView");
+            else if (ui.gameViewRequestWidth == 0u || ui.gameViewRequestHeight == 0u)
                 ReleasePanelTarget(m_gameView);
             else
                 UpdatePanelTarget(m_gameView, ui.gameViewRequestWidth, ui.gameViewRequestHeight, "EditorGameView");
+            if (ui.uiWindowRequestWidth == 0u || ui.uiWindowRequestHeight == 0u)
+                ReleasePanelTarget(m_uiWindowView);
+            else
+                UpdatePanelTarget(m_uiWindowView, ui.uiWindowRequestWidth, ui.uiWindowRequestHeight, "EditorUiWindow");
+            ui.uiWindowTexture = m_uiWindowView.textureId;
+            ConfigureGameUi();
+            ui.gameUi = &m_game.Ui();
             ui.sceneViewTexture = m_sceneView.textureId;
-            gameInPanel = !sceneLoading && ui.gameViewVisible && m_gameView.rt.IsValid();
-            ui.gameOverlayText.clear();
-            if (m_playActive)
-                for (const addons::text::TextCommand& command : m_game.Text().Commands())
-                    ui.gameOverlayText.push_back({command.text, command.x, command.y, command.size, command.color});
+            gameInPanel = !sceneLoading && (ui.gameViewVisible || behindUi) && m_gameView.rt.IsValid();
+            ui.uiWindowGameTexture = TextureHandle::Invalid();
         }
         renderer::RenderView gameView{};
         if (gameInPanel &&
@@ -3388,6 +3405,11 @@ int KromEditorApp::Run(IAppScene& scene)
                                               renderer::LAYER_EDITOR_GIZMO |
                                               renderer::LAYER_EDITOR_GIZMO_DEPTH);
             m_editorFrameCtx->gameViewTexture = m_gameView.textureId;
+            if (m_editorFrameCtx->uiWindowWantsGame)
+            {
+                m_editorFrameCtx->uiWindowGameTexture = gameView.sceneOutputTex;
+                m_editorFrameCtx->uiWindowGameAspect = static_cast<float>(m_gameView.width) / static_cast<float>(m_gameView.height);
+            }
         }
         else
         {
@@ -3703,6 +3725,10 @@ int KromEditorApp::Run(IAppScene& scene)
                 m_particleView.Submit(particleSource, editorView, particleDevice, editorCallbacks);
             if (gameInPanel)
                 m_gameParticleView.Submit(particleSource, view, particleDevice, frameCallbacks);
+            if (gameInPanel && particleDevice)
+                PrepareGameUi(*particleDevice, frameCallbacks);
+            if (particleDevice)
+                PrepareUiPictures(*particleDevice, frameCallbacks);
 
             // Emitters of the object shown in the animation window.
             if (editorState.animationPreviewActive && !sceneLoading)
@@ -5719,6 +5745,7 @@ bool KromEditorApp::SaveEditorScene()
     {
         renderer::addons::editor::SaveOpenAnimationIfChanged(*m_editorFrameCtx);
         renderer::addons::editor::SaveOpenControllerIfChanged(*m_editorFrameCtx);
+        renderer::addons::editor::SaveOpenUiLayoutsIfChanged(*m_editorFrameCtx);
         renderer::addons::editor::SaveSelectedMaterialAssetIfChanged(*m_editorFrameCtx);
     }
 #endif
@@ -5813,6 +5840,7 @@ bool KromEditorApp::SaveSceneBeforeLeaving()
 #ifdef KROM_EDITOR_HAS_IMGUI
     renderer::addons::editor::SaveOpenAnimationIfChanged(*m_editorFrameCtx);
         renderer::addons::editor::SaveOpenControllerIfChanged(*m_editorFrameCtx);
+        renderer::addons::editor::SaveOpenUiLayoutsIfChanged(*m_editorFrameCtx);
     renderer::addons::editor::SaveSelectedMaterialAssetIfChanged(*m_editorFrameCtx);
 #endif
     return true;
@@ -5861,6 +5889,7 @@ std::string KromEditorApp::SerializeEditorSceneEntities()
     engine::particles::RegisterParticleSerializationHandlers(serializer);
     engine::addons::probes::RegisterProbeSerializationHandlers(serializer);
     engine::addons::postprocess::RegisterPostProcessSerializationHandlers(serializer);
+    engine::addons::ui::RegisterUiSerializationHandlers(serializer);
     renderer::addons::editor::RegisterEditorSerializationHandlers(serializer);
 
     // Fix: Nur Entities der aktuellen Szene speichern.
@@ -5971,6 +6000,7 @@ bool KromEditorApp::LoadEditorScene(bool clearFirst, const std::string& sceneTag
     engine::particles::RegisterParticleDeserializationHandlers(deserializer);
     engine::addons::probes::RegisterProbeDeserializationHandlers(deserializer);
     engine::addons::postprocess::RegisterPostProcessDeserializationHandlers(deserializer);
+    engine::addons::ui::RegisterUiDeserializationHandlers(deserializer);
     renderer::addons::editor::RegisterEditorDeserializationHandlers(deserializer);
 
     const serialization::DeserializeResult result = deserializer.DeserializeFromValue(*preparedRoot);
@@ -6298,19 +6328,8 @@ bool KromEditorApp::BeginEditorPlay()
     m_game.SetAssetRoot(GetCurrentAssetRoot());
     m_game.SetProjectSettings(m_projectSettings);
     m_game.SetAudioDevice(true);
-    // Schrift fuer MeasureScreenText wie in der Runtime (Projekt, Engine, System).
-    {
-        std::vector<std::filesystem::path> fonts{GetCurrentAssetRoot() / "fonts" / "default.ttf",
-                                                 ResolveEngineShaderRoot() / "fonts" / "default.ttf"};
-#if defined(_WIN32)
-        const wchar_t* windir = _wgetenv(L"WINDIR");
-        const std::filesystem::path systemFonts =
-            std::filesystem::path(windir ? windir : L"C:/Windows") / "Fonts";
-        fonts.push_back(systemFonts / "segoeui.ttf");
-        fonts.push_back(systemFonts / "arial.ttf");
-#endif
-        m_game.Text().SetFontCandidates(std::move(fonts));
-    }
+    // Same font as in the runtime.
+    m_game.Text().SetFontCandidates(addons::text::DefaultFontCandidates(GetCurrentAssetRoot(), ResolveEngineShaderRoot()));
     m_playInstantiatePrefab = [this](std::string_view path, const math::Vec3& position,
                                      const math::Quat& rotation, const math::Vec3& scale) {
         return InstantiatePrefabForPlay(path, position, rotation, scale);
@@ -6336,6 +6355,44 @@ void KromEditorApp::ResetIndirectLight()
         renderer::addons::surface_cache::RequestSurfaceCacheReset(*m_surfaceCacheResources);
 }
 
+// UI layouts and, in Play, the text of the scripts go into the picture of the game tab
+// with the code a game uses, so both look the same.
+void KromEditorApp::PrepareGameUi(renderer::IDevice& device, renderer::FramePipelineCallbacks& callbacks)
+{
+    constexpr renderer::Format kPanelFormat = renderer::Format::RGBA8_UNORM_SRGB;   // UpdatePanelTarget
+    ConfigureGameUi();
+    const addons::ui::UiFrame& frame = m_game.Ui().Update(*m_world, m_gameView.width, m_gameView.height);
+    (void)m_gameUi.Prepare(device, frame, m_game.Ui(), kPanelFormat);
+    if (m_playActive)
+    {
+        m_game.Text().SetTargetFormat(kPanelFormat);
+        m_game.Text().Prepare(device);
+    }
+    // Behind the canvas of the UI window the saved layouts would show up twice.
+    const bool layouts = m_playActive || !m_editorFrameCtx || !m_editorFrameCtx->uiWindowWantsGame;
+    if ((frame.present && layouts) || m_playActive)
+        callbacks.Register("frame.game_ui", [this](const renderer::RGExecContext& execCtx) {
+            m_gameUi.Draw(execCtx);
+            if (m_playActive)
+                m_game.Text().Flush(execCtx);
+        });
+}
+
+// Folders, default font and canvas of the open project.
+void KromEditorApp::ConfigureGameUi()
+{
+    const std::filesystem::path root = GetCurrentAssetRoot();
+    addons::ui::UiSystem& ui = m_game.Ui();
+    ui.SetAssetRoot(root);
+    ui.SetReferenceSize(static_cast<float>(m_projectSettings.uiReferenceWidth),
+                        static_cast<float>(m_projectSettings.uiReferenceHeight));
+    if (root != m_uiFontRoot || m_uiFontRoot.empty())
+    {
+        m_uiFontRoot = root;
+        ui.SetDefaultFonts(addons::text::DefaultFontCandidates(root, ResolveEngineShaderRoot()));
+    }
+}
+
 void KromEditorApp::StopEditorPlay()
 {
     if (!m_playActive)
@@ -6344,6 +6401,7 @@ void KromEditorApp::StopEditorPlay()
     ResetIndirectLight();   // the edit scene comes back without the light of the game
     m_playActive = false;
     m_playPaused = false;
+    m_playQuit = false;
     m_particles.Clear();
     ApplyProjectRenderSettings();   // scripts may have changed them (GetRenderSettings)
     if (!m_editorFrameCtx)
@@ -6351,7 +6409,6 @@ void KromEditorApp::StopEditorPlay()
     renderer::addons::editor::EditorFrameContext& ctx = *m_editorFrameCtx;
     ctx.playActive = false;
     ctx.playPaused = false;
-    ctx.gameOverlayText.clear();
     ctx.focusGamePanel = false;
     ctx.focusScenePanel = true;
     ctx.gameViewFocused = false;
@@ -6508,6 +6565,7 @@ engine::gameplay::GameSimulationHooks KromEditorApp::MakeEditorPlayHooks()
     hooks.jobs = &m_jobSystem;
     hooks.destroyEntity = [this](EntityID id) { DestroyEntityTree(*m_world, id); };
     hooks.loadScene = [this](const engine::script::SceneLoadRequest& request) { LoadSceneForPlay(request); };
+    hooks.quit = [this] { m_playQuit = true; };
     return hooks;
 }
 
@@ -6533,6 +6591,13 @@ void KromEditorApp::TickEditorPlay(float unscaledDeltaSeconds, const std::functi
     steps.bounds           = &m_boundsSystem;
     steps.animation        = m_playAnimation.get();
     steps.beforeTransforms = editorSync;
+    if (m_editorFrameCtx && ImGui::GetCurrentContext())
+    {
+        // The panel is in desktop coordinates, the mouse of the input in those of the window.
+        const ImVec2 window = ImGui::GetMainViewport()->Pos;
+        steps.mouseArea = {m_editorFrameCtx->gameViewX - window.x, m_editorFrameCtx->gameViewY - window.y,
+                           m_editorFrameCtx->gameViewWidth, m_editorFrameCtx->gameViewHeight};
+    }
     // Frame time follows the display (vsync on the editor's monitor).
     if (const platform::IWindow* window = m_renderLoop.GetWindow())
         m_game.SetDisplay(window->GetRefreshRateHz(), m_renderLoop.GetRenderSystem().IsPresentVsync());
@@ -7479,6 +7544,7 @@ static std::string WorldToKsceneJson(const ecs::World& world,
     engine::particles::RegisterParticleSerializationHandlers(serializer);
     engine::addons::probes::RegisterProbeSerializationHandlers(serializer);
     engine::addons::postprocess::RegisterPostProcessSerializationHandlers(serializer);
+    engine::addons::ui::RegisterUiSerializationHandlers(serializer);
     // Editor-Komponenten bewusst nicht registriert — die Runtime kennt sie nicht.
 
     if (entityFilter)
@@ -7576,6 +7642,7 @@ std::optional<std::string> KromEditorApp::MakeKsceneJson(const std::string& json
     engine::particles::RegisterParticleDeserializationHandlers(deser);
     engine::addons::probes::RegisterProbeDeserializationHandlers(deser);
     engine::addons::postprocess::RegisterPostProcessDeserializationHandlers(deser);
+    engine::addons::ui::RegisterUiDeserializationHandlers(deser);
     // Editor-Komponenten bewusst nicht registriert — wir brauchen sie nicht
 
     const auto result = deser.DeserializeFromValue(root);
@@ -8732,6 +8799,7 @@ void KromEditorApp::Shutdown()
     {
         renderer::addons::editor::SaveOpenAnimationIfChanged(*m_editorFrameCtx);
         renderer::addons::editor::SaveOpenControllerIfChanged(*m_editorFrameCtx);
+        renderer::addons::editor::SaveOpenUiLayoutsIfChanged(*m_editorFrameCtx);
         renderer::addons::editor::SaveSelectedMaterialAssetIfChanged(*m_editorFrameCtx);
     }
     // Keep saved settings if the editor closes before the initial scene is ready.
@@ -8754,6 +8822,7 @@ void KromEditorApp::Shutdown()
     // ImGui ist hier ggf. schon beendet: nur das Ziel freigeben, keine ImGui-Textur.
     DestroyPanelTargetNoImGui(m_sceneView);
     DestroyPanelTargetNoImGui(m_gameView);
+    DestroyPanelTargetNoImGui(m_uiWindowView);
     if (m_previewRT.IsValid())
     {
         if (renderer::IDevice* device = m_renderLoop.GetRenderSystem().GetDevice())
@@ -8789,6 +8858,9 @@ void KromEditorApp::Shutdown()
         m_animationPreviewDebugDraw.OnDeviceShutdown();
     m_particleView.OnDeviceShutdown();
     m_gameParticleView.OnDeviceShutdown();
+    m_gameUi.OnDeviceShutdown();
+    m_uiWindowRenderer.OnDeviceShutdown();
+    m_game.Text().OnDeviceShutdown();
     m_animationParticleView.OnDeviceShutdown();
 
     if (m_initialized)

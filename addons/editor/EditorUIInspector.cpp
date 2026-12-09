@@ -12,6 +12,7 @@
 #include "addons/editor/EditorAnimationControllers.hpp"
 #include "addons/animation/AnimationSystem.hpp"
 #include "addons/editor/EditorControllerGraph.hpp"
+#include "addons/editor/EditorUiWindow.hpp"
 #include "addons/editor/EditorAnimationWindow.hpp"
 #include "addons/particles/ParticleComponents.hpp"
 #include "addons/particles/ParticleRenderer.hpp"
@@ -19,6 +20,7 @@
 #include "addons/probes/ProbeBoxFit.hpp"
 #include "addons/probes/ProbeComponents.hpp"
 #include "addons/postprocess/PostProcessVolumeComponent.hpp"
+#include "addons/ui/UiLayoutComponent.hpp"
 #include <unordered_map>
 #include <bit>
 
@@ -48,7 +50,7 @@ static int targetInspectorSection = -1;
 static bool insertInspectorSectionAfter = false;
 
 enum class ComponentIcon { Transform, Mesh, Material, Camera, Light, Physics, Collider,
-                           Character, Audio, Particles, Script, Environment, Animator };
+                           Character, Audio, Particles, Script, Environment, Animator, UiLayout };
 
 static ImU32 ComponentColor(ComponentIcon icon)
 {
@@ -63,6 +65,7 @@ static ImU32 ComponentColor(ComponentIcon icon)
     case ComponentIcon::Particles: return IM_COL32(235, 160, 105, 255);
     case ComponentIcon::Script: return IM_COL32(225, 200, 125, 255);
     case ComponentIcon::Animator: return IM_COL32(120, 215, 195, 255);
+    case ComponentIcon::UiLayout: return IM_COL32(235, 135, 175, 255);
     default: return IM_COL32(125, 185, 225, 255);
     }
 }
@@ -84,6 +87,7 @@ static void DrawComponentIcon(ImDrawList& dl, ComponentIcon icon, const ImVec2& 
     case ComponentIcon::Particles:   glyph = ICON_LC_SPARKLES; break;
     case ComponentIcon::Script:      glyph = ICON_LC_FILE_CODE; break;
     case ComponentIcon::Animator:    glyph = ICON_LC_PLAY; break;
+    case ComponentIcon::UiLayout:    glyph = ICON_LC_LAYOUT_TEMPLATE; break;
     case ComponentIcon::Environment: glyph = ICON_LC_GLOBE; break;
     }
     DrawIcon(&dl, glyph, c, 17.f, color);
@@ -4128,6 +4132,59 @@ static void DrawAudioListenerSection(EditorFrameContext& ctx, EntityID entity)
     value_ui::TextDisabled(Translate("audio.listener_help"));
 }
 
+static void DrawUiLayoutSection(EditorFrameContext& ctx, EntityID entity)
+{
+    auto* layout = ctx.world.Get<UiLayoutComponent>(entity);
+    if (!layout)
+        return;
+
+    const bool open = ComponentHeader(TranslateLabel("component.ui_layout", "UI Layout##ui_layout_hdr").c_str(), ComponentIcon::UiLayout);
+    if (BeginComponentContextMenu("##ui_layout_hdr_ctx"))
+    {
+        DrawComponentClipboardMenuItems<UiLayoutComponent>(ctx, entity, "component.ui_layout");
+        ImGui::Separator();
+        if (ImGui::MenuItem(TranslateLabel("component.remove_ui_layout", "Remove UI Layout").c_str()))
+        {
+            EditComponents<UiLayoutComponent>(ctx, "history.remove_component", entity, [&] { ctx.world.Remove<UiLayoutComponent>(entity); });
+            ImGui::EndPopup();
+            return;
+        }
+        ImGui::EndPopup();
+    }
+    if (!open)
+        return;
+    ComponentUndoScope<UiLayoutComponent> undo(ctx, entity, "ui_layout", "history.edit_ui_layout");
+
+    char buffer[512];
+    std::snprintf(buffer, sizeof(buffer), "%s", layout->layoutPath.c_str());
+    value_ui::RowLabel(Translate("ui_layout.file"));
+    if (value_ui::InputText("##ui_layout_path", buffer, sizeof(buffer)))
+        layout->layoutPath = buffer;
+    if (ImGui::BeginDragDropTarget())
+    {
+        if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("KROM_ASSET_UI"))
+        {
+            if (const char* path = static_cast<const char*>(p->Data); path && path[0] != '\0')
+                layout->layoutPath = PathToGenericUtf8(PathFromUtf8(path).lexically_normal());
+        }
+        ImGui::EndDragDropTarget();
+    }
+    if (layout->layoutPath.empty())
+        ImGui::TextColored(theme::kWarning, "%s", Translate("ui_layout.drop"));
+    else if (ImGui::Button(TranslateLabel("ui_layout.edit", "Edit in UI Window##ui_layout_edit").c_str()))
+        (void)OpenUiLayout(ctx, layout->layoutPath);
+    value_ui::Checkbox(TranslateLabel("ui_layout.visible", "Visible##ui_layout_visible").c_str(), &layout->visible);
+    value_ui::DragInt(TranslateLabel("ui_layout.order", "Order##ui_layout_order").c_str(), &layout->order, 0.1f, -1000, 1000);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", Translate("ui_layout.order_tip"));
+    value_ui::Checkbox(TranslateLabel("ui_layout.menu", "Menu##ui_layout_menu").c_str(), &layout->menu);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", Translate("ui_layout.menu_tip"));
+    ImGui::PushTextWrapPos(0.f);
+    value_ui::TextDisabled("%s", Translate("ui_layout.help"));
+    ImGui::PopTextWrapPos();
+}
+
 static ParticleFrame AtlasFrame(const ParticleEmitterComponent& emitter, uint32_t index,
                                 const AssetBrowserState::TextureThumbnail& texture)
 {
@@ -5341,6 +5398,54 @@ bool AcceptScriptFileDrop(EditorFrameContext& ctx, EntityID entity)
     return true;
 }
 
+namespace {
+constexpr const char* kUiLayoutPayload = "KROM_ASSET_UI";
+constexpr const char* kAudioPayload = "KROM_ASSET_AUDIO";
+
+template<typename T>
+bool AcceptAssetAsComponent(EditorFrameContext& ctx, std::span<const EntityID> targets, const char* payloadType,
+                            const char* editLabel, std::string T::* file)
+{
+    const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(payloadType);
+    const char* path = payload ? static_cast<const char*>(payload->Data) : nullptr;
+    if (!path || path[0] == '\0')
+        return false;
+    const std::string value = PathToGenericUtf8(PathFromUtf8(path).lexically_normal());
+    const bool opened = targets.size() > 1 && BeginEditorTransaction(ctx, "history.add_component");
+    for (const EntityID entity : targets)
+    {
+        // Folders have no transform and take no components.
+        if (!ctx.world.IsAlive(entity) || ctx.world.Has<FolderComponent>(entity))
+            continue;
+        const bool present = ctx.world.Has<T>(entity);
+        EditComponents<T>(ctx, present ? editLabel : "history.add_component", entity, [&] {
+            if (!present)
+                ctx.world.Add<T>(entity, T{});
+            ctx.world.Get<T>(entity)->*file = value;
+        });
+    }
+    if (opened)
+        CommitEditorTransaction(ctx);
+    return true;
+}
+} // namespace
+
+bool IsComponentAssetDragActive()
+{
+    const ImGuiPayload* active = ImGui::GetDragDropPayload();
+    return active && (active->IsDataType(kUiLayoutPayload) || active->IsDataType(kAudioPayload));
+}
+
+bool AcceptComponentAssetDrop(EditorFrameContext& ctx, std::span<const EntityID> targets)
+{
+    if (ctx.state.prefabModeReadOnly)
+        return false;
+    return AcceptAssetAsComponent<UiLayoutComponent>(ctx, targets, kUiLayoutPayload, "history.edit_ui_layout",
+                                                     &UiLayoutComponent::layoutPath) ||
+           AcceptAssetAsComponent<AudioSourceComponent>(ctx, targets, kAudioPayload, "history.edit_audio_source",
+                                                        &AudioSourceComponent::clipPath);
+}
+
 // ── Physik (Rigidbody) ───────────────────────────────────────────────────────
 // Regel wie im Physics-Addon: der oberste Rigidbody einer Hierarchie besitzt
 // alle Collider darunter; Collider ohne Rigidbody sind statische Hindernisse.
@@ -5407,7 +5512,7 @@ void DrawSceneSettingsPanel(EditorFrameContext& ctx)
     ImGui::End();
 }
 
-// Draws the component cards of one entity. shown (20 entries, indexed like the
+// Draws the component cards of one entity. shown (21 entries, indexed like the
 // drawers) limits which sections appear; null draws all of them.
 static void DrawComponentSections(EditorFrameContext& ctx, EntityID selected, const bool* shown = nullptr)
 {
@@ -5417,15 +5522,16 @@ static void DrawComponentSections(EditorFrameContext& ctx, EntityID selected, co
     if (isInactive) ImGui::BeginDisabled();
 
     using SectionDrawer = void (*)(EditorFrameContext&, EntityID);
-    static constexpr std::array<SectionDrawer, 20> drawers = {
+    static constexpr std::array<SectionDrawer, 21> drawers = {
         DrawTransformSection, DrawCameraSection, DrawLightSection, DrawMeshSection,
         DrawMaterialSlotsSection, DrawRigidBodySection, DrawColliderSection,
         DrawOBBSection, DrawCharacterControllerSection,
         DrawAudioSourceSection, DrawAudioListenerSection, DrawParticleEmitterSection,
         DrawMaterialSection, DrawScriptSection, DrawAnimatorSection, DrawReflectionProbeSection,
-        DrawPostProcessVolumeSection, DrawAimConstraintSection, DrawTwoBoneIkSection, DrawFootPlacementSection
+        DrawPostProcessVolumeSection, DrawAimConstraintSection, DrawTwoBoneIkSection, DrawFootPlacementSection,
+        DrawUiLayoutSection
     };
-    static std::array<int, 20> order = {0, 1, 2, 15, 16, 3, 4, 5, 12, 14, 17, 18, 19, 6, 7, 8, 9, 10, 11, 13};
+    static std::array<int, 21> order = {0, 1, 2, 15, 16, 3, 4, 5, 12, 14, 17, 18, 19, 6, 7, 8, 9, 10, 11, 20, 13};
     // Each component as a card: subtle background, border and its type colour
     // as a stripe down the whole section. The background goes into a lower
     // draw channel because the section height is known only afterwards.
@@ -5784,6 +5890,15 @@ static void DrawAddComponentPopup(EditorFrameContext& ctx, std::span<const Entit
     if (hasVolume) ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("%s", Translate("ppv.help"));
+    const bool hasUiLayout = AllTargetsHave<UiLayoutComponent>(ctx, targets);
+    if (hasUiLayout) ImGui::BeginDisabled();
+    if (ImGui::MenuItem(TranslateLabel("component.ui_layout", "UI Layout").c_str()))
+        AddComponentToTargets(ctx, targets, addLabel,
+            [&](EntityID e) { return !ctx.world.Has<UiLayoutComponent>(e); },
+            [&](EntityID e) { AddDefaultComponentTo<UiLayoutComponent>(ctx, e); });
+    if (hasUiLayout) ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("%s", Translate("ui_layout.help"));
     ImGui::Separator();
 
     // Rigidbody — legt bei Bedarf gleich eine Box-Kollision aus der Mesh-AABB an.
@@ -5833,8 +5948,9 @@ static void DrawSharedComponentSections(EditorFrameContext& ctx, std::span<const
         {15, ComponentTypeID<ReflectionProbeComponent>::Get()},
         {16, ComponentTypeID<PostProcessVolumeComponent>::Get()},
         {19, ComponentTypeID<FootPlacementComponent>::Get()},
+        {20, ComponentTypeID<UiLayoutComponent>::Get()},
     };
-    std::array<bool, 20> shown{};
+    std::array<bool, 21> shown{};
     std::vector<uint32_t> types;
     for (const auto& candidate : candidates)
     {
@@ -5869,6 +5985,9 @@ void DrawInspector(EditorFrameContext& ctx)
         ImGui::Dummy(ImVec2(0.f, 4.f));
     // A state or transition selected in the controller graph, likewise.
     if (DrawControllerGraphCard(ctx))
+        ImGui::Dummy(ImVec2(0.f, 4.f));
+    // Elements selected in the UI window, likewise.
+    if (DrawUiElementCard(ctx))
         ImGui::Dummy(ImVec2(0.f, 4.f));
 
     if (!ctx.state.selectedEntity.IsValid())
@@ -6207,6 +6326,13 @@ void DrawInspector(EditorFrameContext& ctx)
                                    ImVec2(-1.f, 36.f), EditorButtonTone::Primary))
                 ImGui::OpenPopup("AddComponentPopup##inspector");
             DrawAddComponentPopup(ctx, group);
+            if (IsComponentAssetDragActive() &&
+                ImGui::BeginDragDropTargetCustom(ImGui::GetCurrentWindow()->InnerRect,
+                                                 ImGui::GetID("##InspectorGroupAssetDrop")))
+            {
+                AcceptComponentAssetDrop(ctx, group);
+                ImGui::EndDragDropTarget();
+            }
         }
         ImGui::PopID();
         ImGui::End();
@@ -6509,10 +6635,14 @@ void DrawInspector(EditorFrameContext& ctx)
 
     DrawComponentSections(ctx, selected);
 
+    // Separator and "+ Component" button at the bottom edge.
+    constexpr float kAddButtonHeight = 36.f;
+    const float addButtonArea = 1.f + ImGui::GetStyle().ItemSpacing.y + kAddButtonHeight;
+
     // ── Drag-Drop-Zone für Material ───────────────────────────────────────────
     // Füllt den restlichen freien Raum oberhalb des "+ Komponente"-Buttons.
     {
-        const float remainingH = ImGui::GetContentRegionAvail().y - 28.f;
+        const float remainingH = ImGui::GetContentRegionAvail().y - addButtonArea - ImGui::GetStyle().ItemSpacing.y;
         if (remainingH > 4.f)
         {
             ImGui::InvisibleButton("##InspectorFreeArea",
@@ -6552,14 +6682,22 @@ void DrawInspector(EditorFrameContext& ctx)
         AcceptScriptFileDrop(ctx, selected);
         ImGui::EndDragDropTarget();
     }
+    // So can UI layouts and sounds; their file fields are smaller targets and go first.
+    if (IsComponentAssetDragActive() && !ctx.state.prefabModeReadOnly &&
+        ImGui::BeginDragDropTargetCustom(ImGui::GetCurrentWindow()->InnerRect,
+                                         ImGui::GetID("##InspectorAssetDrop")))
+    {
+        AcceptComponentAssetDrop(ctx, {&selected, 1});
+        ImGui::EndDragDropTarget();
+    }
 
     // "+" Button — am unteren Rand wenn Platz ist, aber niemals ueber Inhalt zeichnen.
     // Bei langen Inspector-Inhalten bleibt er im normalen Scroll-Flow unter den Controls.
-    const float addButtonY = ImGui::GetWindowHeight() - 28.f;
+    const float addButtonY = ImGui::GetWindowHeight() - ImGui::GetStyle().WindowPadding.y - addButtonArea;
     if (ImGui::GetCursorPosY() < addButtonY)
         ImGui::SetCursorPosY(addButtonY);
     ImGui::Separator();
-    if (EditorActionButton(TranslateLabel("inspector.add_component", "+ Komponente").c_str(), ImVec2(-1.f, 36.f), EditorButtonTone::Primary))
+    if (EditorActionButton(TranslateLabel("inspector.add_component", "+ Komponente").c_str(), ImVec2(-1.f, kAddButtonHeight), EditorButtonTone::Primary))
         ImGui::OpenPopup("AddComponentPopup##inspector");
 
     DrawAddComponentPopup(ctx, {&selected, 1});
@@ -6595,6 +6733,7 @@ const AddableComponent kAddableComponents[] = {
     {"ParticleEmitterComponent",     TypeIdOf<ParticleEmitterComponent>,     detail::AddDefaultComponentTo<ParticleEmitterComponent>},
     {"ReflectionProbeComponent",     TypeIdOf<ReflectionProbeComponent>,     detail::AddReflectionProbeTo},
     {"PostProcessVolumeComponent",   TypeIdOf<PostProcessVolumeComponent>,   detail::AddDefaultComponentTo<PostProcessVolumeComponent>},
+    {"UiLayoutComponent",            TypeIdOf<UiLayoutComponent>,            detail::AddDefaultComponentTo<UiLayoutComponent>},
     {"MaterialComponent",            TypeIdOf<MaterialComponent>,            detail::AddDefaultMaterialTo},
 };
 

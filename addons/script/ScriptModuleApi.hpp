@@ -15,7 +15,8 @@ namespace engine::script {
 // 11: IAnimationService gained two-bone IK calls (vtable change), TwoBoneIkComponent.
 // 12: IAnimationService gained layer weight calls (vtable change).
 // 13: IAnimationService gained foot placement calls (vtable change), FootPlacementComponent.
-inline constexpr uint32_t ScriptModuleAbiVersion = 13;
+// 14: IScriptContext gained GetUi and RequestQuit (vtable change), UiLayoutComponent::menu.
+inline constexpr uint32_t ScriptModuleAbiVersion = 14;
 
 struct ScriptModuleAbi
 {

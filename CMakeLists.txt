@@ -32,6 +32,10 @@ option(KROM_WITH_PARTICLES "Build particle rendering (engine_particles); simulat
 if(KROM_BUILD_EDITOR AND NOT KROM_WITH_PARTICLES)
     message(FATAL_ERROR "The editor draws particles: KROM_BUILD_EDITOR needs KROM_WITH_PARTICLES=ON")
 endif()
+option(KROM_WITH_UI "Build drawing of game UI layouts (engine_ui); layouts themselves are always built" ON)
+if(KROM_BUILD_EDITOR AND NOT KROM_WITH_UI)
+    message(FATAL_ERROR "The editor draws game UI: KROM_BUILD_EDITOR needs KROM_WITH_UI=ON")
+endif()
 option(KROM_SHOW_CONSOLE "Show a console window alongside the engine window (logs always go to logs/<exe>.log)" OFF)
 
 function(krom_apply_console_option target)
@@ -412,6 +416,7 @@ add_subdirectory(addons/vulkan)
 add_subdirectory(addons/forward)
 add_subdirectory(addons/debug_draw)
 add_subdirectory(addons/text)
+add_subdirectory(addons/ui)
 add_subdirectory(addons/pbr)
 add_subdirectory(addons/unlit)
 add_subdirectory(addons/lit)
@@ -469,7 +474,7 @@ if(TARGET engine_platform_win32)
             engine_animation
             engine_prefab
     )
-    target_link_libraries(engine_krom_wrapper_win32 PUBLIC engine_platform_win32 engine_script engine_text engine_physics_data engine_audio_data engine_particles_data)
+    target_link_libraries(engine_krom_wrapper_win32 PUBLIC engine_platform_win32 engine_script engine_text engine_physics_data engine_audio_data engine_particles_data engine_ui_data)
     if(TARGET engine_gltf)
         target_link_libraries(engine_krom_wrapper_win32 PUBLIC engine_gltf)
         target_compile_definitions(engine_krom_wrapper_win32 PUBLIC KROM_WRAPPER_HAS_GLTF=1)
@@ -486,6 +491,10 @@ if(TARGET engine_platform_win32)
     if(TARGET engine_particles)
         target_link_libraries(engine_krom_wrapper_win32 PUBLIC engine_particles)
         target_compile_definitions(engine_krom_wrapper_win32 PRIVATE KROM_WRAPPER_HAS_PARTICLES=1)
+    endif()
+    if(TARGET engine_ui)
+        target_link_libraries(engine_krom_wrapper_win32 PUBLIC engine_ui)
+        target_compile_definitions(engine_krom_wrapper_win32 PRIVATE KROM_WRAPPER_HAS_UI=1)
     endif()
 endif()
 
@@ -527,6 +536,7 @@ if(TARGET engine_platform_glfw)
             engine_physics_data
             engine_audio_data
             engine_particles_data
+            engine_ui_data
     )
     if(TARGET engine_gltf)
         target_link_libraries(engine_krom_wrapper_glfw PUBLIC engine_gltf)
@@ -544,6 +554,10 @@ if(TARGET engine_platform_glfw)
     if(TARGET engine_particles)
         target_link_libraries(engine_krom_wrapper_glfw PUBLIC engine_particles)
         target_compile_definitions(engine_krom_wrapper_glfw PRIVATE KROM_WRAPPER_HAS_PARTICLES=1)
+    endif()
+    if(TARGET engine_ui)
+        target_link_libraries(engine_krom_wrapper_glfw PUBLIC engine_ui)
+        target_compile_definitions(engine_krom_wrapper_glfw PRIVATE KROM_WRAPPER_HAS_UI=1)
     endif()
 endif()
 
@@ -654,6 +668,7 @@ function(krom_add_editor target platform_target backend_addon backend_define)
         app/KromEditorApp.cpp
         app/KromEditorAppMcp.cpp
         app/KromEditorAppMcpAnimation.cpp
+        app/KromEditorAppMcpUi.cpp
         app/KromEditorAppAssistant.cpp
         app/editor/AssistantProcess.cpp
         ${_editor_main}
@@ -676,6 +691,7 @@ function(krom_add_editor target platform_target backend_addon backend_define)
         engine_forward
         engine_debug_draw
         engine_particles
+        engine_ui
         engine_lighting
         engine_mesh_renderer
         engine_pbr
@@ -907,6 +923,7 @@ add_executable(krom_tests
     tests/test_script_module.cpp
     tests/test_text.cpp
     tests/test_particles.cpp
+    tests/test_ui.cpp
     tests/test_probes.cpp
     tests/test_postprocess.cpp
     tests/test_editor_commands.cpp
@@ -915,6 +932,9 @@ add_executable(krom_tests
     tests/test_mcp.cpp
     tests/test_editor_assistant.cpp
     tests/test_ai_agent.cpp)
+# The example scripts and layouts of the game UI run in test_ui.cpp.
+target_sources(krom_tests PRIVATE assets/examples/GameMenu.cpp assets/examples/HudExample.cpp)
+target_compile_definitions(krom_tests PRIVATE KROM_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets/examples")
 target_include_directories(krom_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/tests
     ${CMAKE_CURRENT_SOURCE_DIR}/addons/forward
@@ -950,6 +970,7 @@ target_link_libraries(krom_tests PRIVATE
     engine_text
     engine_outline
     engine_particles
+    engine_ui
     engine_editor
     engine_mcp
     engine_ai_agent

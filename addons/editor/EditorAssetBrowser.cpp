@@ -8,6 +8,7 @@
 #include "addons/editor/EditorModelClips.hpp"
 #include "addons/editor/EditorAnimationControllers.hpp"
 #include "addons/editor/EditorControllerGraph.hpp"
+#include "addons/editor/EditorUiWindow.hpp"
 #include "addons/editor/EditorCommands.hpp"
 #include "addons/editor/EditorFileHistory.hpp"
 #include "addons/editor/EditorThumbnailCache.hpp"
@@ -192,6 +193,20 @@ bool IsSupportedAudio(const std::filesystem::path& p)
     std::string ext = PathToUtf8(p.extension());
     std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return ext == ".wav" || ext == ".mp3" || ext == ".ogg" || ext == ".flac";
+}
+
+static bool IsUiLayoutFile(const std::filesystem::path& p)
+{
+    std::string ext = PathToUtf8(p.extension());
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return ext == ".kui";
+}
+
+static bool IsFontFile(const std::filesystem::path& p)
+{
+    std::string ext = PathToUtf8(p.extension());
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return ext == ".ttf" || ext == ".otf";
 }
 
 bool IsSupportedMaterial(const std::filesystem::path& p)
@@ -1933,6 +1948,12 @@ static void DrawAssetCreateMenu(EditorFrameContext& ctx,
         if (!created.empty())
             StartRename(browser, ctx.assetPipeline->GetAssetRoot() / PathFromUtf8(created));
     }
+    if (ImGui::MenuItem(TranslateLabel("ui_editor.new_layout", "UI Layout").c_str()))
+    {
+        const std::string created = CreateUiLayoutAsset(ctx, directory);
+        if (!created.empty())
+            StartRename(browser, ctx.assetPipeline->GetAssetRoot() / PathFromUtf8(created));
+    }
     if (ImGui::MenuItem(TranslateLabel("assets.new_retarget_map", "Retarget Map").c_str()))
     {
         const std::string created = CreateRetargetMapAsset(ctx, directory);
@@ -3214,6 +3235,54 @@ void DrawAssetBrowser(EditorFrameContext& ctx, AssetBrowserState& browser)
         ImGui::PopID();
     }
 
+    // ── UI layouts (*.kui) and fonts (*.ttf, *.otf) ───────────────────────────
+    float uiTileRowUsed = 0.f;
+    for (const auto& entry : CurrentDirEntries(browser))
+    {
+        const auto& p = entry.path();
+        const bool layout = IsUiLayoutFile(p);
+        if (entry.is_directory(ec) || (!layout && !IsFontFile(p)))
+            continue;
+        const std::string relative = ToRelativeAssetPath(ctx, p);
+        ImGui::PushID(PathToUtf8(p).c_str());
+        if (!DrawRenameInputIfActive(ctx, browser, p))
+        {
+            if (uiTileRowUsed > 0.f && uiTileRowUsed + assetTileWidth <= assetTileAvail)
+                ImGui::SameLine();
+            else
+                uiTileRowUsed = 0.f;
+            if (DrawAssetPreviewTile(browser, p, AssetBrowserState::PreviewKind::Material, layout ? "UI" : "FONT",
+                                     layout ? ICON_LC_LAYOUT_TEMPLATE : ICON_LC_TYPE) &&
+                layout && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+                (void)OpenUiLayout(ctx, relative);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s\n%s", relative.c_str(), Translate(layout ? "assets.ui_layout_tip" : "assets.font_tip"));
+            if (ImGui::BeginPopupContextItem("##ui_asset_popup"))
+            {
+                DrawAssetCreateMenu(ctx, browser, browser.currentDir);
+                ImGui::Separator();
+                if (layout && ImGui::MenuItem(TranslateLabel("common.open", "Open").c_str()))
+                    (void)OpenUiLayout(ctx, relative);
+                if (ImGui::MenuItem(TranslateLabel("common.rename", "Umbenennen").c_str()))
+                    StartRename(browser, p);
+                ImGui::Separator();
+                ImGui::PushStyleColor(ImGuiCol_Text, theme::kDanger);
+                if (ImGui::MenuItem(TranslateLabel("common.delete", "Loeschen").c_str()))
+                    DeleteEditorAssetPath(ctx, p);
+                ImGui::PopStyleColor();
+                ImGui::EndPopup();
+            }
+            if (ImGui::BeginDragDropSource())
+            {
+                ImGui::SetDragDropPayload(layout ? "KROM_ASSET_UI" : "KROM_ASSET_FONT", relative.c_str(), relative.size() + 1u);
+                ImGui::TextUnformatted(PathToUtf8(p.filename()).c_str());
+                ImGui::EndDragDropSource();
+            }
+            uiTileRowUsed += assetTileWidth;
+        }
+        ImGui::PopID();
+    }
+
     // ── Baked reflection probes (.kprobe) ─────────────────────────────────────
     // Written by the probe bake under Baked/<scene>/<probeId>.kprobe. The file
     // name is the probe id, so there is no rename; deleting drops the bake.
@@ -3637,7 +3706,8 @@ void ImportExternalFilesToAssetBrowser(EditorFrameContext& ctx,
         }
 
         if (!IsSupportedModel(file) && !IsSupportedTexture(file) &&
-            !IsSupportedMaterial(file) && !IsSupportedShader(file))
+            !IsSupportedMaterial(file) && !IsSupportedShader(file) &&
+            !IsSupportedAudio(file) && !IsUiLayoutFile(file) && !IsFontFile(file))
         {
             ++skippedCount;
             continue;

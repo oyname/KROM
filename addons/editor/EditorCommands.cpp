@@ -16,6 +16,7 @@
 #include "addons/particles/ParticleSerialization.hpp"
 #include "addons/probes/ProbeSerialization.hpp"
 #include "addons/postprocess/PostProcessSerialization.hpp"
+#include "addons/ui/UiSerialization.hpp"
 #include "addons/particles/ParticleComponents.hpp"
 #include "addons/audio/AudioComponents.hpp"
 #include "addons/script/ScriptList.hpp"
@@ -273,6 +274,7 @@ serialization::SceneSerializer MakeEditorSceneSerializer(EditorFrameContext& ctx
     engine::particles::RegisterParticleSerializationHandlers(serializer);
     engine::addons::probes::RegisterProbeSerializationHandlers(serializer);
     engine::addons::postprocess::RegisterPostProcessSerializationHandlers(serializer);
+    engine::addons::ui::RegisterUiSerializationHandlers(serializer);
     engine::addons::prefab::RegisterPrefabSerializationHandlers(serializer);
     RegisterEditorSerializationHandlers(serializer);
     return serializer;
@@ -293,6 +295,7 @@ static serialization::SceneDeserializer MakeEditorSceneDeserializer(EditorFrameC
     engine::particles::RegisterParticleDeserializationHandlers(deserializer);
     engine::addons::probes::RegisterProbeDeserializationHandlers(deserializer);
     engine::addons::postprocess::RegisterPostProcessDeserializationHandlers(deserializer);
+    engine::addons::ui::RegisterUiDeserializationHandlers(deserializer);
     engine::addons::prefab::RegisterPrefabDeserializationHandlers(deserializer);
     RegisterEditorDeserializationHandlers(deserializer);
     return deserializer;
@@ -1320,6 +1323,7 @@ static EntityID DuplicateEntitySelfRaw(EditorFrameContext& ctx, EntityID source)
         ctx.world.Add<ReflectionProbeComponent>(copy, probeCopy);
     }
     copyIf(std::type_identity<PostProcessVolumeComponent>{});
+    copyIf(std::type_identity<UiLayoutComponent>{});
     copyIf(std::type_identity<AimConstraintComponent>{});
     copyIf(std::type_identity<TwoBoneIkComponent>{});
     copyIf(std::type_identity<FootPlacementComponent>{});

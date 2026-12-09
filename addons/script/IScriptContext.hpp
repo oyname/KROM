@@ -6,6 +6,7 @@
 #include "addons/script/IPhysicsService.hpp"
 #include "addons/script/IRenderSettingsService.hpp"
 #include "addons/script/ITextService.hpp"
+#include "addons/script/IUiService.hpp"
 #include "addons/postprocess/PostProcessVolumeComponent.hpp"
 #include "collision/SceneQueries.hpp"
 #include "core/Math.hpp"
@@ -13,6 +14,7 @@
 #include "ecs/Components.hpp"
 #include "ecs/World.hpp"
 #include "platform/IInput.hpp"
+#include <array>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -205,6 +207,9 @@ public:
     void LoadScene(int index)             { RequestSceneLoad({{}, index, false}); }
     void LoadSceneAdditive(std::string_view path) { RequestSceneLoad({std::string(path), 0, true}); }
 
+    // Ends the game after this frame; in the editor it stops Play.
+    void QuitGame() { RequestQuit(); }
+
     // ── Komponenten ──────────────────────────────────────────────────────────
     template<typename T>
     [[nodiscard]] T* Get(EntityID entity = NULL_ENTITY) noexcept
@@ -371,6 +376,49 @@ public:
     // Bildschirmgroesse in Pixeln; Null-Vektor ohne Text-Dienst.
     [[nodiscard]] math::Vec2 GetScreenSize();
 
+    // ── UI layouts ───────────────────────────────────────────────────────────
+    // Values of the layout (*.kui) at an object, default: this one. `element` is the
+    // name of an element, or its path if the name is not unique ("Health/Bar"), e.g.
+    //   ctx.SetUiText("Score", std::to_string(score));
+    //   ctx.SetUiValue("Health", ctx.GetUiValue("Health") - 0.1f);
+    // Changes belong to this object and the running game; the file stays as it is.
+    // What was written can be read at once, also while the layout is hidden. Buttons
+    // of a menu send their event to OnEvent of the scripts at this object
+    // (event.name, event.text = path of the button). False / neutral values without
+    // such an element (one warning in the log) or if it has no such value.
+    bool SetUiText(std::string_view element, std::string_view text, EntityID entity = NULL_ENTITY);
+    [[nodiscard]] std::string GetUiText(std::string_view element, EntityID entity = NULL_ENTITY);
+    // How full a bar is, 0 to 1.
+    bool SetUiValue(std::string_view element, float value, EntityID entity = NULL_ENTITY);
+    [[nodiscard]] float GetUiValue(std::string_view element, EntityID entity = NULL_ENTITY);
+    bool SetUiVisible(std::string_view element, bool visible, EntityID entity = NULL_ENTITY);
+    [[nodiscard]] bool GetUiVisible(std::string_view element, EntityID entity = NULL_ENTITY);
+    // A disabled button is drawn in its own colors and cannot be used.
+    bool SetUiEnabled(std::string_view element, bool enabled, EntityID entity = NULL_ENTITY);
+    [[nodiscard]] bool GetUiEnabled(std::string_view element, EntityID entity = NULL_ENTITY);
+    // Color of a text, of the growing part of a bar, otherwise of the area; sRGB with
+    // alpha. The second form sets a gradient by its corners: top left, top right,
+    // bottom left, bottom right.
+    bool SetUiColor(std::string_view element, const math::Vec4& color, EntityID entity = NULL_ENTITY);
+    bool SetUiColor(std::string_view element, const std::array<math::Vec4, 4>& corners, EntityID entity = NULL_ENTITY);
+    [[nodiscard]] math::Vec4 GetUiColor(std::string_view element, EntityID entity = NULL_ENTITY);
+    [[nodiscard]] std::array<math::Vec4, 4> GetUiColors(std::string_view element, EntityID entity = NULL_ENTITY);
+    // 0 to 1, with everything inside the element.
+    bool SetUiOpacity(std::string_view element, float opacity, EntityID entity = NULL_ENTITY);
+    [[nodiscard]] float GetUiOpacity(std::string_view element, EntityID entity = NULL_ENTITY);
+    // Offset and size as in the UI window (units of the reference size or percent).
+    bool SetUiOffset(std::string_view element, const math::Vec2& offset, EntityID entity = NULL_ENTITY);
+    [[nodiscard]] math::Vec2 GetUiOffset(std::string_view element, EntityID entity = NULL_ENTITY);
+    bool SetUiSize(std::string_view element, const math::Vec2& size, EntityID entity = NULL_ENTITY);
+    [[nodiscard]] math::Vec2 GetUiSize(std::string_view element, EntityID entity = NULL_ENTITY);
+    // Picture of an image or a button, relative to the asset folder ("UI/Heart.png").
+    bool SetUiImage(std::string_view element, std::string_view path, EntityID entity = NULL_ENTITY);
+    [[nodiscard]] std::string GetUiImage(std::string_view element, EntityID entity = NULL_ENTITY);
+    // Shows or hides the whole layout, e.g. a pause menu. While a menu is shown it gets
+    // all input: KeyHit, MouseDelta, ActionDown etc. tell scripts nothing.
+    bool ShowUi(bool show = true, EntityID entity = NULL_ENTITY);
+    [[nodiscard]] bool IsUiShown(EntityID entity = NULL_ENTITY);
+
     // ── Animation (Controller) ───────────────────────────────────────────────
     // Wirken auf den Animator (AnimationPlayerComponent) mit Controller (*.animctrl)
     // der Entity. Parameter per Name; FindAnimationParameter liefert den Index fuer
@@ -519,6 +567,12 @@ public:
     //   { auto s = render->Get(); s.msaaSamples = 4u; render->Set(s); }
     // Null when the runtime does not offer them (tests).
     [[nodiscard]] virtual IRenderSettingsService* GetRenderSettings() noexcept { return nullptr; }
+
+    // UI layouts (null, if the runtime has none).
+    [[nodiscard]] virtual IUiService* GetUi() noexcept { return nullptr; }
+
+    // See QuitGame.
+    virtual void RequestQuit() {}
 
 private:
     [[nodiscard]] EntityID Resolve(EntityID entity) const noexcept

@@ -78,6 +78,9 @@ struct ProjectSettings
     bool vsync = false;
     int testBuild = 0;   // Editor configuration, Debug, RelWithDebInfo, Release
     int exportBuild = 0; // Release, RelWithDebInfo
+    // Size of the canvas UI layouts are designed on, in units (not pixels).
+    int uiReferenceWidth = 1920;
+    int uiReferenceHeight = 1080;
     math::Vec3 gravity{0.f, -9.81f, 0.f};
     std::array<uint32_t, 32> collisionMask = [] {
         std::array<uint32_t, 32> masks{};
@@ -317,6 +320,8 @@ inline ProjectSettings ReadProjectSettings(const serialization::JsonValue& root)
         result.vsync = vsync->AsBool();
     result.testBuild = ProjectSettingInt(*settings, "testBuild", 0, 0, 3);
     result.exportBuild = ProjectSettingInt(*settings, "exportBuild", 0, 0, 1);
+    result.uiReferenceWidth = ProjectSettingInt(*settings, "uiReferenceWidth", result.uiReferenceWidth, 320, 16384);
+    result.uiReferenceHeight = ProjectSettingInt(*settings, "uiReferenceHeight", result.uiReferenceHeight, 200, 16384);
     if (const auto* gravity = settings->Get("gravity"); gravity && gravity->IsArray() && gravity->arrayVal.size() == 3)
     {
         auto component = [&](size_t index, float fallback) {
@@ -369,6 +374,8 @@ inline void WriteProjectSettings(serialization::JsonWriter& out, const ProjectSe
     out.WriteBool("vsync", settings.vsync);
     out.WriteInt("testBuild", settings.testBuild);
     out.WriteInt("exportBuild", settings.exportBuild);
+    out.WriteInt("uiReferenceWidth", settings.uiReferenceWidth);
+    out.WriteInt("uiReferenceHeight", settings.uiReferenceHeight);
     out.WriteVec3("gravity", settings.gravity);
     out.BeginArray("collisionMask");
     for (uint32_t mask : settings.collisionMask)

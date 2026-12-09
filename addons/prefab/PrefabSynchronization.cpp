@@ -443,6 +443,7 @@ void ApplyChanges(ecs::World& world, EntityID entity, const JsonValue& before,
     copy.template operator()<AudioListenerComponent>({"audioListener"});
     copy.template operator()<ParticleEmitterComponent>({"particleEmitter"});
     copy.template operator()<PostProcessVolumeComponent>({"postProcessVolume"});
+    copy.template operator()<UiLayoutComponent>({"uiLayout"});
     copy.template operator()<AimConstraintComponent>({"aimConstraint"});
     copy.template operator()<TwoBoneIkComponent>({"twoBoneIk"});
     copy.template operator()<FootPlacementComponent>({"footPlacement"});

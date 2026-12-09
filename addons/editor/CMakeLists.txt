@@ -34,6 +34,8 @@ add_library(engine_editor STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/EditorModelClips.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/EditorAnimationControllers.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/EditorControllerGraph.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/EditorUiElementCard.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/EditorUiWindow.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/EditorSerialization.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/EditorPrefabWindow.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/EditorComponentClipboard.cpp
@@ -74,6 +76,7 @@ target_link_libraries(engine_editor
         engine_physics_data
         engine_audio_data
         engine_particles_data
+        engine_ui_data
         engine_particles
         engine_animation
         engine_probes

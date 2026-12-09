@@ -5,6 +5,7 @@
 // Viewport-Picking und Editor-Kamera.
 // =============================================================================
 #include "addons/editor/EditorControllerGraph.hpp"
+#include "addons/editor/EditorUiWindow.hpp"
 #include "addons/editor/EditorPreferences.hpp"
 #include "addons/editor/EditorTheme.hpp"
 #include "addons/editor/EditorUIInternal.hpp"
@@ -345,7 +346,8 @@ static void DrawGamePanel(EditorFrameContext& ctx)
     const std::string gameTitle = TranslateLabel("panel.game", "Game##editor");
     KeepNextWindowInMainViewport(gameTitle);
     const bool visible = ImGui::Begin(gameTitle.c_str(), &ctx.gamePanelVisible,
-        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoFocusOnAppearing);
+        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoFocusOnAppearing |
+        (ctx.playActive ? ImGuiWindowFlags_NoNavInputs : ImGuiWindowFlags_None));   // Tab and arrows belong to the game
     ImGui::PopStyleVar();
     if (!visible)
     {
@@ -375,17 +377,7 @@ static void DrawGamePanel(EditorFrameContext& ctx)
         ImGui::Dummy(ImVec2(width, height));
     }
 
-    // Bildschirmtext der Scripts (Pixel des Spielbilds, oben links) ueber dem Bild.
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->PushClipRect(origin, ImVec2(origin.x + width, origin.y + height), true);
-    for (const EditorFrameContext::GameOverlayText& line : ctx.gameOverlayText)
-    {
-        const ImVec4 color(line.color.x, line.color.y, line.color.z, line.color.w);
-        dl->AddText(ImGui::GetFont(), line.size, ImVec2(origin.x + line.x, origin.y + line.y),
-                    ImGui::ColorConvertFloat4ToU32(color), line.text.c_str());
-    }
-    dl->PopClipRect();
-
     if (!ctx.gameViewTexture || !ctx.playActive)
     {
         const char* hint = !ctx.gameViewTexture ? "Keine Hauptkamera in der Szene."
@@ -399,14 +391,10 @@ static void DrawGamePanel(EditorFrameContext& ctx)
     }
 
     // Waehrend Play gehen Tastatur und Maus an das Spiel, solange der Reiter den
-    // Fokus hat (Klick ins Bild). Escape gibt den Fokus an den Editor zurueck.
+    // Fokus hat (Klick ins Bild), auch Escape. Umschalt+Escape beendet Play
+    // (RunFileShortcutActions).
     if (ctx.playActive && !ctx.playPaused && ImGui::IsWindowFocused())
-    {
-        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false))
-            ImGui::SetWindowFocus(nullptr);
-        else
-            ctx.gameViewFocused = true;
-    }
+        ctx.gameViewFocused = true;
     if (ctx.gameViewFocused)
     {
         dl->AddRect(origin, ImVec2(origin.x + width, origin.y + height),
@@ -1691,6 +1679,7 @@ void DrawEditorPanels(EditorFrameContext& ctx)
     DrawMaterialLibrary(ctx);
     DrawAnimationWindow(ctx);
     DrawControllerGraphWindow(ctx);
+    DrawUiWindow(ctx);
     DrawSceneSavePrompt(ctx);
     measureUi(g_uiTimings.menus);
 

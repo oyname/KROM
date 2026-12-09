@@ -11,6 +11,8 @@
 #include "addons/physics/PhysicsComponents.hpp"
 #include "ecs/Components.hpp"
 #include "addons/script/ITextService.hpp"
+#include "addons/script/IUiService.hpp"
+#include "addons/ui/UiLayoutComponent.hpp"
 #include "ecs/World.hpp"
 
 #include <algorithm>
@@ -49,6 +51,177 @@ public:
 
 private:
     addons::text::TextRenderer& m_text;
+};
+
+// Connects the script interface to the UI layouts.
+class UiScriptService final : public script::IUiService
+{
+public:
+    UiScriptService(addons::ui::UiSystem& ui, ecs::World& world) noexcept : m_ui(ui), m_world(world) {}
+
+    bool Set(EntityID entity, std::string_view name, script::UiValue kind, const math::Vec2& value) override
+    {
+        addons::ui::UiElement* element = Find(entity, name, kind);
+        if (!element)
+            return false;
+        if (!std::isfinite(value.x) || !std::isfinite(value.y))
+            return false;
+        using addons::ui::UiSizeMode;
+        const auto write = [&](auto& target, auto next) {
+            if (target == next)
+                return;
+            target = next;
+            m_ui.Changed(entity);
+        };
+        switch (kind)
+        {
+        case script::UiValue::Value:   write(element->bar.value, std::clamp(value.x, 0.f, 1.f)); break;
+        case script::UiValue::Visible: write(element->visible, value.x != 0.f); break;
+        case script::UiValue::Enabled: write(element->button.enabled, value.x != 0.f); break;
+        case script::UiValue::Opacity: write(element->opacity, std::clamp(value.x, 0.f, 1.f)); break;
+        case script::UiValue::Offset:
+            write(element->x.offset, value.x);
+            write(element->y.offset, value.y);
+            break;
+        case script::UiValue::Size:
+        {
+            const auto sized = [](const addons::ui::UiAxis& axis) { return axis.mode == UiSizeMode::Fixed || axis.mode == UiSizeMode::Percent; };
+            if (!sized(element->x) && !sized(element->y))
+                m_ui.WarnOnce("UI: the size of '" + std::string(name) + "' comes from its content or parent, SetUiSize has no effect");
+            write(element->x.size, std::max(value.x, 0.f));
+            write(element->y.size, std::max(value.y, 0.f));
+            break;
+        }
+        }
+        return true;
+    }
+
+    bool Get(EntityID entity, std::string_view name, script::UiValue kind, math::Vec2& out) override
+    {
+        const addons::ui::UiElement* element = Find(entity, name, kind);
+        if (!element)
+            return false;
+        switch (kind)
+        {
+        case script::UiValue::Value:   out = {element->bar.value, 0.f}; break;
+        case script::UiValue::Visible: out = {element->visible ? 1.f : 0.f, 0.f}; break;
+        case script::UiValue::Enabled: out = {element->button.enabled ? 1.f : 0.f, 0.f}; break;
+        case script::UiValue::Opacity: out = {element->opacity, 0.f}; break;
+        case script::UiValue::Offset:  out = {element->x.offset, element->y.offset}; break;
+        case script::UiValue::Size:    out = {element->x.size, element->y.size}; break;
+        }
+        return true;
+    }
+
+    bool SetString(EntityID entity, std::string_view name, script::UiString kind, std::string_view value) override
+    {
+        std::string* target = FindString(entity, name, kind);
+        if (!target)
+            return false;
+        if (*target != value)
+        {
+            *target = value;
+            m_ui.Changed(entity);
+        }
+        return true;
+    }
+
+    bool GetString(EntityID entity, std::string_view name, script::UiString kind, std::string& out) override
+    {
+        const std::string* source = FindString(entity, name, kind);
+        if (source)
+            out = *source;
+        return source != nullptr;
+    }
+
+    bool SetColors(EntityID entity, std::string_view name, const std::array<math::Vec4, 4>& corners) override
+    {
+        addons::ui::UiFill* fill = FindFill(entity, name);
+        if (!fill)
+            return false;
+        if (!Same(fill->Corners(), corners))
+        {
+            const std::array<math::Vec4, 4> one{corners[0], corners[0], corners[0], corners[0]};
+            fill->mode = Same(one, corners) ? addons::ui::UiFillMode::Solid : addons::ui::UiFillMode::Corners;
+            fill->colors = corners;
+            m_ui.Changed(entity);
+        }
+        return true;
+    }
+
+    bool GetColors(EntityID entity, std::string_view name, std::array<math::Vec4, 4>& corners) override
+    {
+        const addons::ui::UiFill* fill = FindFill(entity, name);
+        if (fill)
+            corners = fill->Corners();
+        return fill != nullptr;
+    }
+
+    bool SetShown(EntityID entity, bool shown) override
+    {
+        UiLayoutComponent* component = Component(entity);
+        if (component)
+            component->visible = shown;
+        return component != nullptr;
+    }
+
+    bool IsShown(EntityID entity) override
+    {
+        const UiLayoutComponent* component = Component(entity);
+        return component && component->visible;
+    }
+
+private:
+    static bool Same(const std::array<math::Vec4, 4>& a, const std::array<math::Vec4, 4>& b)
+    {
+        return std::equal(a.begin(), a.end(), b.begin(), [](const math::Vec4& p, const math::Vec4& q) {
+            return p.x == q.x && p.y == q.y && p.z == q.z && p.w == q.w;
+        });
+    }
+    addons::ui::UiElement* WithValue(addons::ui::UiElement* element, std::string_view name, bool has, const char* what)
+    {
+        if (element && !has)
+        {
+            m_ui.WarnOnce("UI: '" + std::string(name) + "' has no " + what);
+            return nullptr;
+        }
+        return element;
+    }
+    addons::ui::UiElement* Find(EntityID entity, std::string_view name, script::UiValue kind)
+    {
+        using addons::ui::UiElementType;
+        addons::ui::UiElement* element = m_ui.Element(m_world, entity, name);
+        if (element && kind == script::UiValue::Value)
+            return WithValue(element, name, element->type == UiElementType::Bar, "value, it is no bar");
+        if (element && kind == script::UiValue::Enabled)
+            return WithValue(element, name, element->type == UiElementType::Button, "'enabled', it is no button");
+        return element;
+    }
+    std::string* FindString(EntityID entity, std::string_view name, script::UiString kind)
+    {
+        addons::ui::UiElement* element = m_ui.Element(m_world, entity, name);
+        if (!element)
+            return nullptr;
+        const bool text = kind == script::UiString::Text;
+        element = WithValue(element, name, text ? addons::ui::UiHasText(element->type) : addons::ui::UiHasImage(element->type),
+                            text ? "text" : "picture");
+        return !element ? nullptr : text ? &element->text.text : &element->image.path;
+    }
+    addons::ui::UiFill* FindFill(EntityID entity, std::string_view name)
+    {
+        addons::ui::UiElement* element = m_ui.Element(m_world, entity, name);
+        return !element ? nullptr : element->type == addons::ui::UiElementType::Bar ? &element->bar.fill : &element->fill;
+    }
+    UiLayoutComponent* Component(EntityID entity)
+    {
+        UiLayoutComponent* component = m_world.IsAlive(entity) ? m_world.Get<UiLayoutComponent>(entity) : nullptr;
+        if (!component)
+            m_ui.WarnOnce("UI: a script shows or hides the UI layout of an object that has none");
+        return component;
+    }
+
+    addons::ui::UiSystem& m_ui;
+    ecs::World&           m_world;
 };
 
 #if KROM_GAMEPLAY_HAS_AUDIO
@@ -182,6 +355,7 @@ GameSimulation::~GameSimulation()
 void GameSimulation::SetProjectSettings(const ProjectSettings& settings)
 {
     m_projectSettings = settings;
+    m_ui.SetReferenceSize(static_cast<float>(settings.uiReferenceWidth), static_cast<float>(settings.uiReferenceHeight));
     m_actionStates.assign(settings.actions.size(), {});
 #if KROM_GAMEPLAY_HAS_PHYSICS
     m_backends->physics.Shutdown();
@@ -209,6 +383,7 @@ bool GameSimulation::ActionHit(std::string_view name) const
 void GameSimulation::SetAssetRoot(const std::filesystem::path& assetRoot)
 {
     m_assetRoot = assetRoot;
+    m_ui.SetAssetRoot(assetRoot);
 #if KROM_GAMEPLAY_HAS_AUDIO
     m_backends->audio.SetAssetRoot(assetRoot);
 #endif
@@ -235,6 +410,8 @@ float GameSimulation::RunFrame(ecs::World& world, float unscaledDeltaSeconds,
                               const GameFrameSteps& steps)
 {
     const float deltaSeconds = BeginFrame(unscaledDeltaSeconds);
+    UpdateUiInput(world, input, steps.mouseArea);
+    input = m_menu.GameInput();
     if (steps.beforeScripts)
         steps.beforeScripts(deltaSeconds);
 
@@ -279,6 +456,19 @@ float GameSimulation::RunFrame(ecs::World& world, float unscaledDeltaSeconds,
 
     UpdateLate(world, hooks);
     return deltaSeconds;
+}
+
+void GameSimulation::UpdateUiInput(ecs::World& world, const platform::IInput* input,
+                                   const addons::ui::UiMouseArea& mouseArea)
+{
+    const math::Vec2 screen = m_text.ViewportSize();
+    (void)m_ui.Update(world, static_cast<uint32_t>(screen.x), static_cast<uint32_t>(screen.y));
+    m_uiEvents.clear();
+    m_menu.Update(m_ui, input, mouseArea, m_uiEvents);
+    // Reach OnEvent of the layout's object in this frame, also while time stands still.
+    for (addons::ui::UiEvent& event : m_uiEvents)
+        m_pendingEvents.push_back({std::move(event.name), event.entity, event.entity, 0.f,
+                                   math::Vec3{0.f, 0.f, 0.f}, std::move(event.element)});
 }
 
 void GameSimulation::ApplyRootMotion(ecs::World& world, float deltaSeconds)
@@ -412,11 +602,14 @@ void GameSimulation::WithScriptServices(ecs::World& world, const platform::IInpu
     services.sceneQueries       = &m_sceneQueries;
     services.pendingSceneLoad   = &m_pendingSceneLoad;
     services.pendingEvents      = &m_pendingEvents;
+    services.pendingQuit        = &m_pendingQuit;
     services.clock              = &m_clock;
     services.jobs               = hooks.jobs;
     services.renderSettings     = hooks.renderSettings;
     TextScriptService textService(m_text);
     services.text               = &textService;
+    UiScriptService uiService(m_ui, world);
+    services.ui                 = &uiService;
     particles::ParticleScriptService particleService(m_particles, world);
     services.particles          = &particleService;
     std::optional<addons::animation::AnimationScriptService> animationService;
@@ -611,6 +804,12 @@ void GameSimulation::ApplyScriptRequests(ecs::World& world, const GameSimulation
         if (hooks.loadScene && (!request.path.empty() || request.index > 0))
             hooks.loadScene(request);
     }
+    if (m_pendingQuit)
+    {
+        m_pendingQuit = false;
+        if (hooks.quit)
+            hooks.quit();
+    }
 }
 
 void GameSimulation::ResetForSceneChange()
@@ -620,6 +819,8 @@ void GameSimulation::ResetForSceneChange()
     // Trigger-Kontakte der alten Szene ohne Exit-Callbacks verwerfen.
     m_triggers.Reset();
     m_pendingEvents.clear();
+    m_ui.ResetValues();
+    m_menu.CloseMenu();
 #if KROM_GAMEPLAY_HAS_PHYSICS
     // Koerper der alten Szene verwerfen; der naechste Sync baut neu auf.
     m_backends->physics.Reset();
@@ -637,8 +838,11 @@ void GameSimulation::Shutdown()
     m_materialInstances.Release();
     m_triggers.Reset();
     m_pendingEvents.clear();
+    m_ui.ResetValues();
+    m_menu.Reset();
     m_pendingDestroy.clear();
     m_pendingSceneLoad.reset();
+    m_pendingQuit = false;
     m_scriptEntities.clear();
 #if KROM_GAMEPLAY_HAS_PHYSICS
     m_backends->physics.Shutdown();
