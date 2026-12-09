@@ -460,6 +460,17 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
     settings.rendering.shadowSunResolution = 4096u;
     settings.rendering.shadowLocalResolution = 512u;
     settings.rendering.shadowFilter = 5u;
+    settings.rendering.giEnabled = true;
+    settings.rendering.giGather = "screen_probes";
+    settings.rendering.giCascadeSpacing = 0.5f;
+    settings.rendering.giGatherHistory = 23u;
+    settings.rendering.giStrength = 1.5f;
+    settings.rendering.giFarShadows = false;
+    settings.rendering.giQuality = "very_high";
+    settings.rendering.giRayLength = 10.0f;
+    settings.rendering.giRayBudgetK = 256u;
+    settings.rendering.giCellSize = 0.25f;
+    settings.rendering.giCacheHistory = 512u;
     JsonWriter out;
     out.BeginObject();
     WriteProjectSettings(out, settings);
@@ -482,6 +493,12 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
     CHECK_EQ(ctx, oldProject.rendering.shadowSunResolution, 2048u);
     CHECK_EQ(ctx, oldProject.rendering.shadowLocalResolution, 1024u);
     CHECK_EQ(ctx, oldProject.rendering.shadowFilter, uint8_t{2});
+    // No GI keys (before 2026-12-09): GI off, values from editor.settings later.
+    CHECK(ctx, !oldProject.rendering.giStored);
+    CHECK(ctx, !oldProject.rendering.giEnabled);
+    CHECK_EQ(ctx, oldProject.rendering.giGather, std::string("cascades"));
+    CHECK_EQ(ctx, oldProject.rendering.giCascadeSpacing, 0.25f);
+    CHECK_EQ(ctx, oldProject.rendering.giGatherHistory, 20u);
     // No shadow keys, options of Low: the project stays Low (shadows of Low).
     const auto lowProject = ReadProjectSettings(JsonParser::Parse(
         R"({"settings":{"rendering":{"msaaSamples":1,"postAA":"fxaa","gtaoEnabled":false,"ssrEnabled":false,"contactShadowsEnabled":false}}})",
@@ -489,6 +506,28 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
     CHECK_EQ(ctx, GetRenderQualityLevel(lowProject.rendering), RenderQualityLevel::Low);
     CHECK_EQ(ctx, lowProject.rendering.shadowSunResolution, 1024u);
     CHECK_EQ(ctx, lowProject.rendering.shadowFilter, uint8_t{1});
+    // No shadow keys, options of High without GI keys: shadows of High, the GI
+    // stays off (the project was High before the level had GI).
+    const auto highProject = ReadProjectSettings(JsonParser::Parse(
+        R"({"settings":{"rendering":{"msaaSamples":2,"postAA":"smaa","gtaoEnabled":true,"ssrEnabled":true,"contactShadowsEnabled":true}}})",
+        error));
+    CHECK_EQ(ctx, highProject.rendering.shadowLocalResolution, 2048u);
+    CHECK(ctx, !highProject.rendering.giEnabled);
+    CHECK_EQ(ctx, GetRenderQualityLevel(highProject.rendering), RenderQualityLevel::Custom);
+    // GI values are clamped, unknown names fall back.
+    const auto oddGi = ReadProjectSettings(JsonParser::Parse(
+        R"({"settings":{"rendering":{"giEnabled":false,"giGather":"x","giCascadeSpacing":5,"giGatherHistory":1,"giStrength":-1,"giQuality":"ultra","giRayLength":500,"giRayBudgetK":1,"giCellSize":9,"giCacheHistory":1}}})",
+        error));
+    CHECK(ctx, oddGi.rendering.giStored);
+    CHECK_EQ(ctx, oddGi.rendering.giGather, std::string("cascades"));
+    CHECK_EQ(ctx, oddGi.rendering.giCascadeSpacing, 1.0f);
+    CHECK_EQ(ctx, oddGi.rendering.giGatherHistory, 4u);
+    CHECK_EQ(ctx, oddGi.rendering.giStrength, 0.0f);
+    CHECK_EQ(ctx, oddGi.rendering.giQuality, std::string("high"));
+    CHECK_EQ(ctx, oddGi.rendering.giRayLength, 100.0f);
+    CHECK_EQ(ctx, oddGi.rendering.giRayBudgetK, 16u);
+    CHECK_EQ(ctx, oddGi.rendering.giCellSize, 4.0f);
+    CHECK_EQ(ctx, oddGi.rendering.giCacheHistory, 32u);
     // Out-of-range values are clamped / rounded to a power of two.
     const auto oddProject = ReadProjectSettings(JsonParser::Parse(
         R"({"settings":{"rendering":{"shadowSunResolution":3000,"shadowLocalResolution":9000,"shadowFilter":9}}})", error));
@@ -529,6 +568,18 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
     CHECK_EQ(ctx, result.rendering.contactShadowIntensity, 0.5f);
     CHECK_EQ(ctx, result.rendering.contactShadowSteps, 20u);
     CHECK(ctx, !result.rendering.specularAntiAliasing);
+    CHECK(ctx, result.rendering.giStored);
+    CHECK(ctx, result.rendering.giEnabled);
+    CHECK_EQ(ctx, result.rendering.giGather, std::string("screen_probes"));
+    CHECK_EQ(ctx, result.rendering.giCascadeSpacing, 0.5f);
+    CHECK_EQ(ctx, result.rendering.giGatherHistory, 23u);
+    CHECK_EQ(ctx, result.rendering.giStrength, 1.5f);
+    CHECK(ctx, !result.rendering.giFarShadows);
+    CHECK_EQ(ctx, result.rendering.giQuality, std::string("very_high"));
+    CHECK_EQ(ctx, result.rendering.giRayLength, 10.0f);
+    CHECK_EQ(ctx, result.rendering.giRayBudgetK, 256u);
+    CHECK_EQ(ctx, result.rendering.giCellSize, 0.25f);
+    CHECK_EQ(ctx, result.rendering.giCacheHistory, 512u);
     CHECK_EQ(ctx, result.actions.size(), size_t{1});
     if (!result.actions.empty())
     {
@@ -578,6 +629,8 @@ static void TestRenderQualityLevels(test::TestContext& ctx)
     CHECK_EQ(ctx, high.msaaSamples, 2u);
     CHECK_EQ(ctx, high.postAA, RenderPostAA::Smaa);
     CHECK(ctx, high.gtaoEnabled && high.ssrEnabled && high.contactShadowsEnabled);
+    // Dynamic GI only on High (2026-12-09).
+    CHECK(ctx, !low.giEnabled && !medium.giEnabled && high.giEnabled);
     // Shadow quality (2026-11-21): resolution sun / point-spot and filter.
     CHECK_EQ(ctx, low.sunShadowResolution, 1024u);
     CHECK_EQ(ctx, low.localShadowResolution, 512u);
@@ -618,6 +671,11 @@ static void TestRenderQualityLevels(test::TestContext& ctx)
     rendering.postAA = "smaa";
     rendering.msaaSamples = 3u;     // normalised like the renderer: 3 -> 2
     CHECK_EQ(ctx, GetRenderQualityLevel(rendering), RenderQualityLevel::High);
+    CHECK(ctx, rendering.giEnabled);
+    rendering.giEnabled = false;
+    CHECK_EQ(ctx, GetRenderQualityLevel(rendering), RenderQualityLevel::Custom);
+    ApplyRenderQualityLevel(rendering, RenderQualityLevel::Medium);
+    CHECK(ctx, !rendering.giEnabled);
 
     // Script service: default level functions go through Get/Set and keep the
     // other options.

@@ -2,6 +2,7 @@
 
 #include "addons/postprocess/PostProcessBlend.hpp"
 #include "addons/script/ScriptColorGrading.hpp"
+#include "addons/surface_cache/SurfaceCacheFeature.hpp"
 #include "core/AtomicTextFile.hpp"
 #include "core/Debug.hpp"
 #include "core/PathUtf8.hpp"
@@ -108,6 +109,44 @@ void ApplyProjectRenderSettings(RenderSettingsState& render,
         render.shadowQuality->filter = static_cast<engine::ShadowFilter>(
             std::min<uint8_t>(rendering.shadowFilter, engine::kMaxShadowQualityFilter));
     }
+    // Dynamic GI: the values the editor hands over in UpdateSurfaceCache; its
+    // comparison switches (apply, final gather) and debug views stay at their
+    // defaults in a game.
+    if (render.surfaceCacheResources)
+    {
+        engine::renderer::addons::surface_cache::SurfaceCacheSettings& gi = render.surfaceCacheResources->settings;
+        gi.enabled          = rendering.giEnabled;
+        gi.debugView        = engine::renderer::addons::surface_cache::SurfaceCacheDebugView::None;   // add-on default: Normal
+        gi.rayBudget        = rendering.giRayBudgetK * 1000u;
+        gi.rayLength        = rendering.giRayLength;
+        gi.cellSize         = rendering.giCellSize;
+        gi.maxSamples       = rendering.giCacheHistory;
+        gi.farShadows       = rendering.giFarShadows;
+        gi.gatherMaxHistory = rendering.giGatherHistory;
+        gi.probeSpacing     = rendering.giQuality == "very_high" ? 8u : 16u;
+        gi.strength         = rendering.giStrength;
+    }
+    if (render.radianceCascades)
+    {
+        render.radianceCascades->settings.enabled = rendering.giGather != "screen_probes";
+        render.radianceCascades->settings.spacing = rendering.giCascadeSpacing;
+    }
+}
+
+void TickGlobalIllumination(RenderSettingsState& render, const engine::renderer::GpuPassTimingReport& report)
+{
+    if (!render.surfaceCacheResources)
+        return;
+    // The exposure the image is shown with (bound per gather ray): the measured
+    // one incl. correction while auto exposure has a value, else the fixed one.
+    engine::renderer::addons::surface_cache::SurfaceCacheSettings& gi = render.surfaceCacheResources->settings;
+    if (render.autoExposureStatus && render.autoExposureStatus->valid.load(std::memory_order_relaxed))
+        gi.exposureEv = render.autoExposureStatus->currentEv.load(std::memory_order_relaxed);
+    else
+        gi.exposureEv = render.effectiveTonemapSettings ? render.effectiveTonemapSettings->exposureEv : 0.0f;
+    engine::renderer::addons::surface_cache::TickSurfaceCache(*render.surfaceCacheResources, report);
+    if (render.radianceCascades)
+        engine::renderer::addons::radiance_cascades::TickRadianceCascades(*render.radianceCascades);
 }
 
 void ApplySceneRenderSettings(RenderSettingsState& render,
@@ -126,6 +165,8 @@ void ApplySceneRenderSettings(RenderSettingsState& render,
     }
     if (render.autoExposureStatus)
         render.autoExposureStatus->RequestReset();   // the new scene starts at its own exposure
+    if (render.surfaceCacheResources)   // ... and without the indirect light of the old one
+        engine::renderer::addons::surface_cache::RequestSurfaceCacheReset(*render.surfaceCacheResources);
     if (render.probeRuntime)
     {
         engine::addons::probes::ProbeSettings probeSettings = render.probeRuntime->GetSettings();
@@ -284,6 +325,17 @@ bool GetGtaoEnabled(const RenderSettingsState& render)
     return render.gtaoResources && render.gtaoResources->settings.enabled;
 }
 
+void SetGlobalIlluminationEnabled(RenderSettingsState& render, bool enabled)
+{
+    if (render.surfaceCacheResources)
+        render.surfaceCacheResources->settings.enabled = enabled;
+}
+
+bool GetGlobalIlluminationEnabled(const RenderSettingsState& render)
+{
+    return render.surfaceCacheResources && render.surfaceCacheResources->settings.enabled;
+}
+
 void SetSsrEnabled(RenderSettingsState& render, bool enabled)
 {
     if (render.ssrResources)
@@ -350,6 +402,7 @@ void SetQualityLevel(RenderSettingsState& render, engine::RenderQualityLevel lev
     SetSsrEnabled(render, options.ssrEnabled);
     SetContactShadowsEnabled(render, options.contactShadowsEnabled);
     SetShadowQuality(render, options.sunShadowResolution, options.localShadowResolution, options.shadowFilter);
+    SetGlobalIlluminationEnabled(render, options.giEnabled);
     if (editorLiveState)
         return;   // started from the editor: nothing to remember
     if (render.userQualityLevel != level)
@@ -368,6 +421,7 @@ engine::RenderQualityLevel GetQualityLevel(const RenderSettingsState& render)
     options.ssrEnabled = GetSsrEnabled(render);
     options.contactShadowsEnabled = GetContactShadowsEnabled(render);
     GetShadowQuality(render, options.sunShadowResolution, options.localShadowResolution, options.shadowFilter);
+    options.giEnabled = GetGlobalIlluminationEnabled(render);
     return engine::DetectRenderQualityLevel(options);
 }
 

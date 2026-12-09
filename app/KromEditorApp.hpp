@@ -224,7 +224,11 @@ private:
                                                             const std::string& sceneName);
     // Exportiert alle nicht-ausgeschlossenen Szenen des Projekts als .kscene (der eigentliche Build).
     [[nodiscard]] bool BuildAllScenes();
-    [[nodiscard]] bool ExportProjectBuild();
+    // onFinished (optional, main thread): once the export is complete or failed
+    // after it started (build, copy, shader warm-up); not called when it returns false.
+    [[nodiscard]] bool ExportProjectBuild(std::function<void(bool ok)> onFinished = {});
+    // Calls and clears m_exportFinished.
+    void ReportExportFinished(bool ok);
     // Runtime-Build fuer Play/Export: laeuft im Hintergrund, der Editor bleibt bedienbar.
     // onFinished wird im Main-Thread (PollRuntimeBuild) mit dem Ergebnis aufgerufen.
     [[nodiscard]] bool StartRuntimeBuild(const std::filesystem::path& buildDir,
@@ -290,6 +294,10 @@ private:
     void UploadSkinning();
     [[nodiscard]] engine::gameplay::GameSimulationHooks MakeEditorPlayHooks();
     void ApplyProjectRenderSettings();
+    // Project GI values (rendering block) -> live editor state.
+    void ApplyProjectGiSettings();
+    // One-time move of the GI values of an older editor.settings into the project.
+    void MoveEditorGiSettingsToProject();
     // Live render options (not saved): scripts during play and the MCP tools.
     // ApplyProjectRenderSettings brings back the project values.
     [[nodiscard]] engine::script::IRenderSettingsService& LiveRenderSettings();
@@ -383,6 +391,10 @@ private:
     // shared_ptr: der Worker-Thread haelt den Job, falls der Editor waehrend
     // eines Builds beendet wird (Thread wird dann abgekoppelt).
     std::shared_ptr<RuntimeBuildJob> m_runtimeBuildJob;
+    std::function<void(bool ok)> m_exportFinished;   // ExportProjectBuild's onFinished
+    // Last export started by the MCP tool project_export (reported by editor_status).
+    struct McpExportState { bool running = false; bool finished = false; bool ok = false; std::string folder; };
+    McpExportState m_mcpExport;
     // Set by PollRuntimeBuild right before a job's onFinished: true when the user
     // pressed Cancel, so the callback can say "cancelled" instead of "failed".
     bool m_buildJobCancelled = false;

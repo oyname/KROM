@@ -158,6 +158,9 @@ struct GraphicsConfig
     bool enableGtao = true;
     // Screen-space contact shadows of the main directional light.
     bool enableContactShadows = true;
+    // Dynamic diffuse GI (surface cache + radiance cascades add-ons). Registered
+    // here, switched by the project setting giEnabled and the quality level.
+    bool enableGlobalIllumination = true;
     uint32_t maxShadowLights = 16u;
     uint32_t maxShadowViews = 64u;
     bool resizable = true;
@@ -389,6 +392,13 @@ void SetSsrEnabled(bool enabled);
 // runtime; the project setting contactShadowsEnabled gives the start value.
 void SetContactShadowsEnabled(bool enabled);
 [[nodiscard]] bool GetContactShadowsEnabled();
+// Dynamic diffuse GI (surface cache + radiance cascades), switchable at runtime;
+// the project setting giEnabled gives the start value (its other gi* values set
+// how it looks), the quality level High switches it on. Switched on, the light
+// builds up again over a few frames. No effect without the add-ons
+// (enableGlobalIllumination off or no compute shaders); Get then returns false.
+void SetGlobalIlluminationEnabled(bool enabled);
+[[nodiscard]] bool GetGlobalIlluminationEnabled();
 // Shadow-map quality for all lights (as in Unreal/Unity, not per light): tile
 // edge in texels of each sun cascade and of each point/spot view (256..4096,
 // rounded down to a power of two) and the filter (0 none, 1 PCF 3x3, 2 PCF 5x5,

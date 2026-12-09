@@ -1684,6 +1684,70 @@ static void DrawProjectRenderSettings(EditorFrameContext& ctx)
     ImGui::SetItemTooltip("%s", Translate("ssr.thickness_tip"));
     if (!rendering.ssrEnabled) ImGui::EndDisabled();
 
+    // Dynamic GI (surface cache + radiance cascades). The viewport settings keep
+    // only its checks and debug views.
+    ImGui::SeparatorText(Translate("gi.title"));
+    ImGui::PushID("gi");
+    if (!ctx.surfaceCacheAvailable) ImGui::BeginDisabled();
+    ImGui::Checkbox(TranslateLabel("gi.enabled", "Enabled").c_str(), &rendering.giEnabled);
+    ImGui::SetItemTooltip("%s", Translate("gi.enabled_tip"));
+    if (!rendering.giEnabled) ImGui::BeginDisabled();
+    {
+        bool cascades = rendering.giGather != "screen_probes";
+        if (ImGui::Checkbox(TranslateLabel("radiance_cascades.enabled", "Radiance cascades").c_str(), &cascades))
+            rendering.giGather = cascades ? "cascades" : "screen_probes";
+        ImGui::SetItemTooltip("%s", Translate("radiance_cascades.enabled_tip"));
+        if (cascades)
+        {
+            ImGui::SliderFloat(TranslateLabel("radiance_cascades.spacing", "Probe distance").c_str(),
+                               &rendering.giCascadeSpacing, 0.25f, 1.0f, "%.2f m", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::SetItemTooltip("%s", Translate("radiance_cascades.spacing_tip"));
+        }
+        else
+        {
+            int history = static_cast<int>(rendering.giGatherHistory);
+            if (ImGui::SliderInt(TranslateLabel("surface_cache.gather_history", "History (frames)").c_str(),
+                                 &history, 4, 63, "%d", ImGuiSliderFlags_AlwaysClamp))
+                rendering.giGatherHistory = static_cast<uint32_t>(std::clamp(history, 4, 63));
+            ImGui::SetItemTooltip("%s", Translate("surface_cache.gather_history_tip"));
+            const char* giQualities[] = { Translate("surface_cache.quality_high"),
+                                          Translate("surface_cache.quality_very_high") };
+            int giQuality = rendering.giQuality == "very_high" ? 1 : 0;
+            if (ImGui::Combo(TranslateLabel("surface_cache.quality", "Quality").c_str(), &giQuality, giQualities,
+                             IM_ARRAYSIZE(giQualities)))
+                rendering.giQuality = giQuality == 1 ? "very_high" : "high";
+            ImGui::SetItemTooltip("%s", Translate("surface_cache.quality_tip"));
+        }
+        ImGui::SliderFloat(TranslateLabel("surface_cache.strength", "Strength").c_str(), &rendering.giStrength,
+                           0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SetItemTooltip("%s", Translate("surface_cache.strength_tip"));
+        ImGui::Checkbox(TranslateLabel("surface_cache.far_shadows", "Far shadows").c_str(), &rendering.giFarShadows);
+        ImGui::SetItemTooltip("%s", Translate("surface_cache.far_shadows_tip"));
+        int rayBudget = static_cast<int>(rendering.giRayBudgetK);
+        if (ImGui::SliderInt(TranslateLabel("surface_cache.ray_budget", "Rays per frame").c_str(), &rayBudget,
+                             16, 1024, "%d k", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp))
+            rendering.giRayBudgetK = static_cast<uint32_t>(std::clamp(rayBudget, 16, 1024));
+        ImGui::SetItemTooltip("%s", Translate("surface_cache.ray_budget_tip"));
+        ImGui::SliderFloat(TranslateLabel("surface_cache.ray_length", "Ray length").c_str(), &rendering.giRayLength,
+                           0.0f, 100.0f, "%.0f m", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SetItemTooltip("%s", Translate("surface_cache.ray_length_tip"));
+        ImGui::SliderFloat(TranslateLabel("surface_cache.cell_size", "Cell size").c_str(), &rendering.giCellSize,
+                           0.1f, 4.0f, "%.2f m", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SetItemTooltip("%s", Translate("surface_cache.cell_size_tip"));
+        int cacheHistory = static_cast<int>(rendering.giCacheHistory);
+        if (ImGui::SliderInt(TranslateLabel("surface_cache.history", "History (samples)").c_str(), &cacheHistory,
+                             32, 2048, "%d", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp))
+            rendering.giCacheHistory = static_cast<uint32_t>(std::clamp(cacheHistory, 32, 2048));
+        ImGui::SetItemTooltip("%s", Translate("surface_cache.history_tip"));
+    }
+    if (!rendering.giEnabled) ImGui::EndDisabled();
+    if (!ctx.surfaceCacheAvailable)
+    {
+        ImGui::EndDisabled();
+        ImGui::TextDisabled("%s", Translate("settings.addon_unavailable"));
+    }
+    ImGui::PopID();
+
     ImGui::SeparatorText(Translate("shading.title"));
     ImGui::Checkbox(TranslateLabel("shading.visibility", "Height-correlated visibility").c_str(),
                     &rendering.brdfHeightCorrelated);
@@ -2701,58 +2765,20 @@ static void DrawEditorViewportSettings(EditorFrameContext& ctx)
         int probeView = static_cast<int>(std::min(ctx.state.probeDebugView, 3u));
         if (value_ui::Combo(LocalizedLabel("probe.debug_view").c_str(), &probeView, probeViews, IM_ARRAYSIZE(probeViews)))
             ctx.state.probeDebugView = static_cast<uint32_t>(probeView);
-        // Surface cache GI test (packages 2-4): BVH trace on the GPU, radiance cache,
-        // shading, debug views, measuring.
-        if (!ctx.surfaceCacheAvailable) ImGui::BeginDisabled();
-        value_ui::Checkbox(LocalizedLabel("surface_cache.enabled").c_str(), &ctx.state.surfaceCacheEnabled);
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            ImGui::SetTooltip("%s", Translate("surface_cache.enabled_tip"));
-        if (ctx.state.surfaceCacheEnabled && ctx.surfaceCacheAvailable)
+        // Surface cache GI: the values that shape the image are project settings
+        // (Project settings > Rendering, DrawProjectRenderSettings); here only
+        // checks, comparison switches and debug views of the running GI.
+        if (ctx.surfaceCacheAvailable && ctx.state.surfaceCacheEnabled)
         {
+            ImGui::TextDisabled("%s", Translate("surface_cache.project_hint"));
             value_ui::Checkbox(LocalizedLabel("surface_cache.apply").c_str(), &ctx.state.surfaceCacheApply);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("%s", Translate("surface_cache.apply_tip"));
-            value_ui::Checkbox(LocalizedLabel("surface_cache.far_shadows").c_str(), &ctx.state.surfaceCacheFarShadows);
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", Translate("surface_cache.far_shadows_tip"));
-            if (ctx.state.surfaceCacheApply)
+            if (!ctx.state.radianceCascades)
             {
-                value_ui::SliderFloat(LocalizedLabel("surface_cache.strength").c_str(), &ctx.state.surfaceCacheStrength,
-                                      0.f, 2.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("%s", Translate("surface_cache.strength_tip"));
-                value_ui::Checkbox(LocalizedLabel("radiance_cascades.enabled").c_str(), &ctx.state.radianceCascades);
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("%s", Translate("radiance_cascades.enabled_tip"));
-                const bool cascades = ctx.state.radianceCascades;
-                if (cascades)
-                {
-                    value_ui::SliderFloat(LocalizedLabel("radiance_cascades.spacing").c_str(),
-                                          &ctx.state.radianceCascadesSpacing, 0.25f, 1.f, "%.2f m", ImGuiSliderFlags_AlwaysClamp);
-                    if (ImGui::IsItemHovered())
-                        ImGui::SetTooltip("%s", Translate("radiance_cascades.spacing_tip"));
-                    ImGui::BeginDisabled();   // the final gather rests meanwhile
-                }
                 value_ui::Checkbox(LocalizedLabel("surface_cache.final_gather").c_str(), &ctx.state.surfaceCacheFinalGather);
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("%s", Translate("surface_cache.final_gather_tip"));
-                if (ctx.state.surfaceCacheFinalGather)
-                {
-                    value_ui::SliderInt(LocalizedLabel("surface_cache.gather_history").c_str(),
-                                        &ctx.state.surfaceCacheGatherHistory, 4, 63, "%d", ImGuiSliderFlags_AlwaysClamp);
-                    if (ImGui::IsItemHovered())
-                        ImGui::SetTooltip("%s", Translate("surface_cache.gather_history_tip"));
-                    const char* giQualities[] = { Translate("surface_cache.quality_high"),
-                                                  Translate("surface_cache.quality_very_high") };
-                    int giQuality = std::clamp(ctx.state.surfaceCacheQuality, 0, 1);
-                    if (value_ui::Combo(LocalizedLabel("surface_cache.quality").c_str(), &giQuality, giQualities,
-                                        IM_ARRAYSIZE(giQualities)))
-                        ctx.state.surfaceCacheQuality = giQuality;
-                    if (ImGui::IsItemHovered())
-                        ImGui::SetTooltip("%s", Translate("surface_cache.quality_tip"));
-                }
-                if (cascades)
-                    ImGui::EndDisabled();
             }
             const char* giViews[] = { Translate("surface_cache.view_none"), Translate("surface_cache.view_normal"),
                                       Translate("surface_cache.view_distance"), Translate("surface_cache.view_instance"),
@@ -2773,22 +2799,6 @@ static void DrawEditorViewportSettings(EditorFrameContext& ctx)
             if (ctx.state.surfaceCacheDebugView == 2u)
                 value_ui::SliderFloat(LocalizedLabel("surface_cache.distance").c_str(), &ctx.state.surfaceCacheDistance,
                                       1.f, 500.f, "%.0f m", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
-            value_ui::SliderInt(LocalizedLabel("surface_cache.ray_budget").c_str(), &ctx.state.surfaceCacheRayBudgetK,
-                                16, 1024, "%d k", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", Translate("surface_cache.ray_budget_tip"));
-            value_ui::SliderFloat(LocalizedLabel("surface_cache.ray_length").c_str(), &ctx.state.surfaceCacheRayLength,
-                                  0.f, 100.f, "%.0f m", ImGuiSliderFlags_AlwaysClamp);
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", Translate("surface_cache.ray_length_tip"));
-            value_ui::SliderFloat(LocalizedLabel("surface_cache.cell_size").c_str(), &ctx.state.surfaceCacheCellSize,
-                                  0.1f, 4.f, "%.2f m", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", Translate("surface_cache.cell_size_tip"));
-            value_ui::SliderInt(LocalizedLabel("surface_cache.history").c_str(), &ctx.state.surfaceCacheHistory,
-                                32, 2048, "%d", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", Translate("surface_cache.history_tip"));
             value_ui::RowLabel("", nullptr, false);
             if (ctx.surfaceCacheBenchRunning) ImGui::BeginDisabled();
             if (ImGui::Button(LocalizedLabel("surface_cache.bench").c_str()) && ctx.startSurfaceCacheBench)
@@ -2813,7 +2823,6 @@ static void DrawEditorViewportSettings(EditorFrameContext& ctx)
             for (const std::string& line : ctx.surfaceCacheBenchResults)
                 ImGui::TextWrapped("%s", line.c_str());
         }
-        if (!ctx.surfaceCacheAvailable) ImGui::EndDisabled();
         if (value_ui::ColorEdit3(LocalizedLabel("settings.background").c_str(), ctx.state.backgroundColor.data()))
         {
             if (ctx.setEditorBackgroundColor)

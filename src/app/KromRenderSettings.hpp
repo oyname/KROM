@@ -7,9 +7,12 @@
 #include "addons/forward/ForwardTonemap.hpp"
 #include "addons/gtao/GtaoFeature.hpp"
 #include "addons/probes/ProbeFeature.hpp"
+#include "addons/radiance_cascades/RadianceCascadesFeature.hpp"
 #include "addons/script/IRenderSettingsService.hpp"
 #include "addons/shadow/ShadowFeature.hpp"
 #include "addons/ssr/SsrFeature.hpp"
+#include "addons/surface_cache/SurfaceCacheTypes.hpp"
+#include "renderer/GpuPassProfiler.hpp"
 #include "core/ProjectSettings.hpp"
 
 #include <cstdint>
@@ -60,6 +63,9 @@ struct RenderSettingsState
     std::shared_ptr<engine::renderer::addons::ssr::SsrGpuResources> ssrResources;
     // Contact shadow add-on resources; null without it (enableContactShadows off).
     std::shared_ptr<engine::renderer::addons::contact_shadow::ContactShadowGpuResources> contactShadowResources;
+    // Dynamic GI add-ons; null without them (enableGlobalIllumination off).
+    std::shared_ptr<engine::renderer::addons::surface_cache::SurfaceCacheGpuResources> surfaceCacheResources;
+    std::shared_ptr<engine::renderer::addons::radiance_cascades::RadianceCascadesResources> radianceCascades;
     // Shadow resolution and filter of the quality level (read by the shadow add-on).
     std::shared_ptr<engine::addons::shadow::ShadowQualitySettings> shadowQuality =
         std::make_shared<engine::addons::shadow::ShadowQualitySettings>();
@@ -92,6 +98,11 @@ void ApplySceneRenderSettings(RenderSettingsState& render,
                               const engine::renderer::addons::forward::AutoExposureSettings& autoExposure,
                               const engine::renderer::addons::forward::ColorGradingSettings& grading,
                               uint32_t probeBakePasses);
+
+// Once per frame after rendering: hands the exposure the image is shown with to
+// the GI and lets the GI add-ons prepare the next frame. report:
+// RenderSystem::GetGpuPassTimings().
+void TickGlobalIllumination(RenderSettingsState& render, const engine::renderer::GpuPassTimingReport& report);
 
 // KROM_MSAA=<n> and KROM_POST_AA=<name> replace the start values (diagnostics).
 void ApplyRenderEnvironmentOverrides(RenderSettingsState& render);
@@ -130,6 +141,8 @@ void SetSsrEnabled(RenderSettingsState& render, bool enabled);
 [[nodiscard]] bool GetSsrEnabled(const RenderSettingsState& render);
 void SetContactShadowsEnabled(RenderSettingsState& render, bool enabled);
 [[nodiscard]] bool GetContactShadowsEnabled(const RenderSettingsState& render);
+void SetGlobalIlluminationEnabled(RenderSettingsState& render, bool enabled);
+[[nodiscard]] bool GetGlobalIlluminationEnabled(const RenderSettingsState& render);
 void SetShadowQuality(RenderSettingsState& render, uint32_t sunResolution, uint32_t localResolution, uint8_t filter);
 void GetShadowQuality(const RenderSettingsState& render,
                       uint32_t& sunResolution, uint32_t& localResolution, uint8_t& filter);
