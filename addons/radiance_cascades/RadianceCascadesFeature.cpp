@@ -222,6 +222,9 @@ const sc::SurfaceCacheFrameData* FrameOf(const rendergraph::RGExecContext& ec, c
     return frame && frame->world && frame->world->grid.ready && frame->view && frame->view->currentKnown ? frame : nullptr;
 }
 
+// The probe spacing the passes use.
+float SpacingOf(const Res& res) { return std::clamp(res.settings.spacing, 0.1f, 4.0f); }
+
 // The data of this view, or null while it has none.
 Res::View* FindView(Res& res, const sc::SurfaceCacheFrameData& frame)
 {
@@ -256,13 +259,17 @@ Res::View* UseView(Res& res, const sc::SurfaceCacheFrameData& frame)
     }
     // Start anew for another view or world, after a pause, and when the light was
     // dropped (RequestSurfaceCacheReset clears historyValid; nobody else uses it
-    // while the final gather rests).
-    if (view->view.lock() != frame.view || view->world.lock() != frame.world || old(*view) || !frame.view->historyValid)
+    // while the final gather rests), and for another probe spacing: the same key
+    // then names another place, and the light kept would come from there.
+    const float spacing = SpacingOf(res);
+    if (view->view.lock() != frame.view || view->world.lock() != frame.world || old(*view) || !frame.view->historyValid ||
+        view->spacing != spacing)
     {
         view->known = false;
         view->image.valid = false;
         frame.view->historyValid = true;
     }
+    view->spacing = spacing;
     view->view = frame.view;
     view->world = frame.world;
     view->time = now;
@@ -273,7 +280,7 @@ RadianceCascadesConstants MakeConstants(const Res& res, const float camera[3], u
 {
     RadianceCascadesConstants c{};
     std::copy_n(camera, 3u, c.camera);
-    c.spacing = std::clamp(res.settings.spacing, 0.1f, 4.0f);
+    c.spacing = SpacingOf(res);
     c.size[0] = (w + 1u) / 2u;
     c.size[1] = (h + 1u) / 2u;
     return c;

@@ -84,6 +84,7 @@ struct RadianceCascadesResources
         uint32_t current = 0u;                  // the newest of states
         uint32_t frame = 0u;
         bool known = false;                     // the other state holds the last frame of this view
+        float spacing = 0.0f;                   // of the probes in the states: a key means another place under another one
         std::chrono::steady_clock::time_point traced{};
         // Half-resolution light of the last frames, made by TickRadianceCascades in
         // the size the passes asked for.
