@@ -446,7 +446,7 @@ statt Schwarz; in Room 2, Room 0 (auch von oben über die ganze Halle) und car w
 DX11 läuft (Bild wie Vulkan). GPU-Zeit mit Filtern: Room 2 2,4, Room 0 3,0, car 3,4 ms (Vulkan) [M].
 Kein Teil des exportierten Spiels: der Surface Cache selbst gibt es nur im Editor. Seit 2026-12-09 ist RC der Standard, sobald die GI an ist (Nutzerurteil: deutlich besseres Bild); die Screen Probes bleiben per Schalter erreichbar. Gespeichert als `"gather"` in editor.settings, der alte Eintrag `radianceCascades` wird nicht mehr gelesen.
 
-Offen: Flächen nahe der Lampe etwas zu hell (gegen die Referenz, nicht neu gemessen), Spielmodus mit bewegten Figuren.
+Sichtprüfung des Nutzers (2026-12-09): Flächen an der Lampe nicht zu hell, fahrender Würfel ohne Schlieren und ohne Probleme. Offen bleibt nur Play mit bewegten Figuren.
 
 Qualitätsstufen (Abstand, Zahl der Entfernungsstufen) folgen, wenn das Verfahren steht.
 
