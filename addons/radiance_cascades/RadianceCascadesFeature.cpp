@@ -222,6 +222,10 @@ const sc::SurfaceCacheFrameData* FrameOf(const rendergraph::RGExecContext& ec, c
     return frame && frame->world && frame->world->grid.ready && frame->view && frame->view->currentKnown ? frame : nullptr;
 }
 
+// Probe distances the last level of detail reaches from the camera: RC_REACH, doubled
+// per level (RC_LODS).
+constexpr float kLastLodReach = 28.0f * 8.0f;
+
 // The probe spacing the passes use.
 float SpacingOf(const Res& res) { return std::clamp(res.settings.spacing, 0.1f, 4.0f); }
 
@@ -261,15 +265,24 @@ Res::View* UseView(Res& res, const sc::SurfaceCacheFrameData& frame)
     // dropped (RequestSurfaceCacheReset clears historyValid; nobody else uses it
     // while the final gather rests), and for another probe spacing: the same key
     // then names another place, and the light kept would come from there.
+    // Also after a camera jump beyond the reach of the last level of detail: the keys
+    // repeat every 2048 / 256 probes (RcKey), so a probe far away could take the light
+    // of an old one with the same key. Below that reach (224 probe distances in the
+    // measure of RcMeasure, height counted twice) two probes with one key are at
+    // least 256 - 112 - 2 * 14 - 1 probes apart on every level: they never meet.
     const float spacing = SpacingOf(res);
+    const float* camera = frame.view->current.camera;
+    const float jump = std::max({ std::abs(camera[0] - view->camera[0]), std::abs(camera[2] - view->camera[2]),
+                                  2.0f * std::abs(camera[1] - view->camera[1]) });
     if (view->view.lock() != frame.view || view->world.lock() != frame.world || old(*view) || !frame.view->historyValid ||
-        view->spacing != spacing)
+        view->spacing != spacing || jump >= kLastLodReach * spacing)
     {
         view->known = false;
         view->image.valid = false;
         frame.view->historyValid = true;
     }
     view->spacing = spacing;
+    std::copy_n(camera, 3u, view->camera);
     view->view = frame.view;
     view->world = frame.world;
     view->time = now;
