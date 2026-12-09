@@ -1,48 +1,46 @@
 // =============================================================================
 // KROM Engine - shaders/radiance_cascades.hlsl
-// Radiance cascades in world space (add-on addons/radiance_cascades, experiment).
+// Split radiance cascades (add-on addons/radiance_cascades).
 //
-// After Alexander Sannikov's radiance cascades: near light changes quickly from
-// place to place but needs few directions, far light the other way round. So
-// cascade i has probes every rcSpacing * 2^i metres with 16 * 4^i directions
-// each, and its rays cover only their own stretch of the way. All probes lie on
-// grids fixed in the world and all directions are fixed: no random numbers,
-// nothing that depends on where the camera looks, and only a short smoothing of
-// the probes' light over time (RC_INTEGRATE).
+// After Freeman, Sannikov and Pitt-Francis, "Split Radiance Cascades" (2026,
+// arXiv 2607.20384): probes exist only where something visible is, in 4 cascades
+// with 4 times the directions and 4 times the reach each (128 directions in the
+// first). One ray per half-resolution texel goes from the visible surface all the
+// way to what it hits; its light is sorted by that distance into the cascade whose
+// stretch it ends in, and counted as passed in the ones before. Merging goes from
+// the last cascade to the first: a direction takes its own light and, for the
+// share of rays that passed, the light of the next cascade around it.
 //
-// RC_LEVELS such sets of probes lie inside each other around the camera, each
-// with twice the probe distance of the one before and so twice its reach. A
-// pixel takes the finest level it lies in and fades into the next one at the
-// border. The add-on decides when each level is computed anew. The finest level
-// has all cascades, the others only 0 and RC_OUTER_FAR: their probes follow the rays
-// RC_OUTER_INTERVAL probe distances themselves. Handed on earlier, between probes
-// 2 m and more apart, the light of a lamp in a room went astray, and a wall lit up
-// as the camera came closer. Never handed on, a small lamp far away fell between
-// the few rays of a probe and left spots.
+// Own choices beside the paper: 128 instead of 32 directions in cascade 0, a ray
+// per 2 x 2 pixels, a table of the probes indexed by their place in a ring per
+// cascade and level of detail with 32-bit keys instead of a 64-bit hash table,
+// the second bounce from the surface cache, the sums of the probes kept over about
+// 0.1 s, and the filters of the add-on afterwards. Probes of a level of detail are
+// spacing * 2^lod apart; a pixel takes the finest level it lies in and fades into
+// the next at its border.
 //
 // Takes from the surface cache add-on: the scene BVH and the light of the cell a
 // ray hits. The includer defines exactly one pass:
 //
-//   RC_LINKS      compute, one thread per probe of cascade rcCascade. Bits 0-7:
-//                 the 8 probes of the next cascade around it that it sees. Bits
-//                 8-14 (cascade 0): something stands between it and its
-//                 neighbour at offset 1..7 (bit 0 = +x, 1 = +y, 2 = +z). Bit 15
-//                 (cascade 0): it is inside an object.
-//   RC_TRACE      compute, one thread per ray of cascade rcCascade, from the last
-//                 cascade to the first. A ray that hits nothing on its stretch
-//                 takes the light of its 4 child directions from the probes of
-//                 the next cascade it sees. In the outer levels 4 rays per direction.
-//   RC_INTEGRATE  compute, one thread per probe of cascade 0: its light per
-//                 direction, smoothed over time, and its links for the output.
-//   RC_OUTPUT     pixel shader at half resolution: the light of a pixel, from a few
-//                 short rays. One that hits nothing within rcNearRange takes the
-//                 light of the probes around its end, level by level.
-//   RC_BLUR_X/_Y  pixel shaders: average along the surface over the texels that
-//                 share the directions of those rays among them.
-//   RC_TEMPORAL   pixel shader: the same blended with the last frames, over the same
-//                 short time as the probes.
-//   RC_UPSAMPLE   pixel shader: the GI texture of the PBR shaders, every pixel from
-//                 the half-resolution texels on its own surface.
+//   RC_CLEAR        compute: empties the table of probes and the counters.
+//   RC_MARK         compute, a thread per half-resolution texel: enters the probes
+//                   around its surface into the table, in every cascade.
+//   RC_COUNT        compute, the same: counts the rays of each probe of cascade 0.
+//   RC_CHAIN        compute, a thread per probe of rcCascade: gives the rays below
+//                   it a stretch of those of the probe above it.
+//   RC_CLEAR_BINS   compute, a thread per direction of the probes of rcCascade.
+//   RC_TRACE        compute, a thread per texel: its ray and where its light goes.
+//   RC_ACCUMULATE   compute, a thread per direction of rcCascade: adds the sums of
+//                   the last frames.
+//   RC_MERGE        compute, the same, from the last cascade to the first.
+//   RC_IRRADIANCE   compute, 64 threads per probe of cascade 0: its light per
+//                   normal, in an 8 x 8 octahedron.
+//   RC_OUTPUT       pixel shader at half resolution: the light of a texel from the
+//                   probes around it.
+//   RC_BLUR_X/_Y    pixel shaders: average along the surface.
+//   RC_TEMPORAL     pixel shader: the same blended with the last frames.
+//   RC_UPSAMPLE     pixel shader: the GI texture of the PBR shaders, every pixel from
+//                   the half-resolution texels on its own surface.
 // =============================================================================
 #include "surface_cache_trace.hlsl"
 #if defined(RC_TRACE)
@@ -50,153 +48,117 @@
 #endif
 #include "surface_cache_common.hlsl"
 
-// A buffer, not a cbuffer: the engine's binding layout shows compute shaders only
-// PerFrame and PerPass, and both are taken by the surface cache.
+// RadianceCascadesConstants (RadianceCascadesFeature.hpp).
 struct RadianceCascadeParams
 {
-    float3 origin;         // lower corner of the volume (m)
-    float  spacing;        // probe distance of cascade 0 (m)
-    uint3  dim;            // probes of cascade 0 per axis, multiples of 2^(RC_CASCADES - 1)
-    uint   cascade;
-    float  interval;       // length of the rays of cascade 0 (m)
-    float  overlap;        // see RcIntervalStart
-    float  nearRange;      // length of the rays of a pixel (m)
-    float  blend;          // share of this frame in the probes' light; 1: no history
-    int3   historyShift;   // probe of the last frame at the place of probe 0 (cascade 0)
-    uint   level;          // RC_NO_LEVEL: nothing computed yet (RC_OUTPUT)
-    uint   firstRay;       // of the dispatch (RC_TRACE)
+    float3 camera;    // of the view (m)
+    float  spacing;   // of the probes of cascade 0 in the finest level of detail (m); 0: none, the cells only
+    uint2  size;      // half-resolution texels
+    uint   cascade;   // of the dispatch
+    uint   frame;     // of the view; turns the rays from frame to frame
+    float  decay;     // weight of the sums of the last frames; 0: none
     uint3  pad;
 };
 KROM_BUFFER_SRV(StructuredBuffer<RadianceCascadeParams>, gParams, 7);
-// Off the round positions scenes are built on: with probes on the grid, the line
-// between two of them runs exactly through the edge where a wall meets the floor,
-// finds neither, and the sky leaks in along the whole wall.
-static const float3 RC_GRID_SHIFT = float3(0.137f, 0.211f, 0.173f);   // probe distances of cascade 0
-// The element of gParams that counts: 0 in the compute passes, which get the
-// level they work on only; the level in RC_OUTPUT.
-static uint gLevel = 0u;
-#define rcOrigin      (gParams[gLevel].origin + RC_GRID_SHIFT * gParams[gLevel].spacing)
-#define rcOriginCorner (gParams[gLevel].origin)
-#define rcSpacing     (gParams[gLevel].spacing)
-#define rcDim         (gParams[gLevel].dim)
-#define rcCascade     (gParams[gLevel].cascade)
-#define rcInterval    (gParams[gLevel].interval)
-#define rcOverlap     (gParams[gLevel].overlap)
-#define rcNearRange   (gParams[0].nearRange)
 
+#define rcCamera  (gParams[0].camera)
+#define rcSpacing (gParams[0].spacing)
+#define rcSize    (gParams[0].size)
+#define rcCascade (gParams[0].cascade)
+#define rcFrame   (gParams[0].frame)
+#define rcDecay   (gParams[0].decay)
+
+#if !defined(RC_BLUR_X) && !defined(RC_BLUR_Y) && !defined(RC_TEMPORAL) && !defined(RC_UPSAMPLE)
+
+// The sizes below are those of RadianceCascadesFeature.cpp.
 static const uint RC_CASCADES = 4u;
-static const uint RC_LEVELS = 4u;
-static const uint RC_OUTER_FAR = 2u;             // the cascade the outer levels have beside 0
-static const float RC_OUTER_INTERVAL = 8.0f;     // where it takes over, in probe distances
-static const uint RC_NO_LEVEL = 0xFFFFFFFFu;
-static const uint RC_PROBE_WORDS = 17u;     // gProbeLight per probe: RGB9E5 per direction of cascade 0, links
-static const uint RC_INSIDE = 1u << 15u;    // links
-static const uint RC_CLUTTERED = 1u << 16u; // links in gProbeLight: one of the 8 probes from this one on is inside or parted from another
-static const uint RC_HISTORY_WORDS = 25u;   // gHistory per probe: the same as 3 halves each, 1 = inside an object
-static const uint RC_DIRECTIONS_SIDE = 4u;   // cascade 0: 4 x 4 directions
+static const uint RC_LODS = 4u;
+static const uint3 RC_DIM = uint3(64u, 32u, 64u);   // ring of the table per level of detail, cascade 0
+static const uint RC_TABLE_LOD = 131072u + 16384u + 2048u + 256u;
+static const uint RC_TABLE = RC_TABLE_LOD * RC_LODS;
+static const uint RC_POOL[4] = { 4096u, 2048u, 512u, 128u };            // probes per cascade
+static const uint RC_POOL_BASE[4] = { 0u, 4096u, 6144u, 6656u };
+static const uint RC_SLOTS = 6784u;
+static const uint RC_BIN_BASE[4] = { 0u, 524288u, 1572864u, 2621440u };   // 3670016 in all
+static const uint RC_NONE = 0xFFFFFFFFu;
+static const uint RC_SUMS = RC_TABLE + RC_SLOTS;   // in the state: 2 words per bin
+static const float RC_REACH = 28.0f;    // probe distances a level of detail is used for
+static const float RC_LENGTH = 1.60f;   // end of the stretch of cascade 0 in probe distances
+static const float RC_SCALE = 65536.0f; // fixed point of the sums of light
+static const float RC_MOST = 64.0f;     // bound of the light of a ray
+// The probes sit off round positions: on them rays ran exactly along the edges where
+// floor and wall only touch, and light leaked through.
+static const float3 RC_SHIFT = float3(0.137f, 0.211f, 0.173f);
 
-uint3 RcDim(uint cascade)             { return rcDim >> cascade; }
-float RcSpacing(uint cascade)         { return rcSpacing * (float)(1u << cascade); }
-// The cascade the rays of a cascade go on with; RC_CASCADES: none.
-uint RcNextCascade(uint cascade)
+uint RcDirections(uint c) { return 128u << (2u * c); }
+uint2 RcSides(uint c) { return uint2(16u, 8u) << c; }
+float RcEnd(uint c) { return RC_LENGTH * (float)(1u << (2u * c)); }
+int3 RcCoord(float3 P, uint lod) { return (int3)floor(P / (rcSpacing * (float)(1u << lod)) - RC_SHIFT); }   // cascade 0
+uint RcTableIndex(int3 g, uint c, uint lod)
 {
-    if (gParams[0].level == 0u)
-        return cascade + 1u;
-    return cascade == 0u ? RC_OUTER_FAR : RC_CASCADES;
+    const uint3 d = RC_DIM >> c;
+    const uint3 t = (uint3)(g + 4096) & (d - 1u);
+    const uint base = c == 0u ? 0u : (c == 1u ? 131072u : (c == 2u ? 147456u : 149504u));
+    return lod * RC_TABLE_LOD + base + t.x + d.x * (t.y + d.y * t.z);
 }
-uint  RcSide(uint cascade)            { return RC_DIRECTIONS_SIDE << cascade; }
-uint  RcProbeCount(uint cascade)      { const uint3 d = RcDim(cascade); return d.x * d.y * d.z; }
-
-uint RcProbeOffset(uint cascade)
+uint RcKey(int3 g, uint lod) { const uint3 u = (uint3)(g + int3(1024, 128, 1024)); return lod | (u.x << 2u) | (u.y << 13u) | (u.z << 21u); }
+int3 RcKeyCoord(uint k) { return int3((k >> 2u) & 2047u, (k >> 13u) & 255u, k >> 21u) - int3(1024, 128, 1024); }
+float RcMeasure(float3 P) { const float3 d = abs(P - rcCamera); return max(max(d.x, d.z), 2.0f * d.y) / (rcSpacing * RC_REACH); }
+// Level of detail of P and the share of the next one; false beyond the last.
+bool RcLod(float3 P, out uint lod, out float next)
 {
-    uint offset = 0u;
-    [unroll] for (uint i = 0u; i < RC_CASCADES; ++i)
-        offset += i < cascade ? RcProbeCount(i) : 0u;
-    return offset;
-}
-
-uint RcRayOffset(uint cascade)
-{
-    uint offset = 0u;
-    [unroll] for (uint i = 0u; i < RC_CASCADES; ++i)
-        offset += i < cascade ? RcProbeCount(i) * RcSide(i) * RcSide(i) : 0u;
-    return offset;
-}
-
-uint RcProbeIndex(uint3 g, uint cascade)
-{
-    const uint3 d = RcDim(cascade);
-    return g.x + d.x * (g.y + d.y * g.z);
-}
-
-uint3 RcProbeCoord(uint index, uint cascade)
-{
-    const uint3 d = RcDim(cascade);
-    return uint3(index % d.x, (index / d.x) % d.y, index / (d.x * d.y));
-}
-
-float3 RcProbePosition(uint3 g, uint cascade)
-{
-    return rcOrigin + (float3(g) + 0.5f) * RcSpacing(cascade);
-}
-
-uint3 RcCorner(uint i) { return uint3(i & 1u, (i >> 1u) & 1u, (i >> 2u) & 1u); }
-
-// The 8 probes of a cascade around p: lower corner and trilinear fraction.
-// Beyond the outermost probes the outermost ones count.
-void RcAround(float3 p, uint cascade, out uint3 base, out float3 f)
-{
-    const float3 last = float3(RcDim(cascade)) - 1.0f;
-    const float3 c = clamp((p - rcOrigin) / RcSpacing(cascade) - 0.5f, 0.0f, last);
-    base = (uint3)min(floor(c), last - 1.0f);
-    f = c - float3(base);
-}
-
-float RcCornerWeight(float3 f, uint i)
-{
-    const float3 w = lerp(1.0f - f, f, float3(RcCorner(i)));
-    return w.x * w.y * w.z;
-}
-
-// Whether something stands between a and b.
-bool RcBlocked(float3 a, float3 b)
-{
-    const float3 d = b - a;
-    const float len = length(d);
-    if (len < 1e-4f)
+    float m = RcMeasure(P);
+    lod = 0u;
+    next = 0.0f;
+    [unroll] for (uint i = 0u; i < RC_LODS - 1u; ++i)
+        if (m > 1.0f) { m *= 0.5f; ++lod; }
+    if (m >= 1.0f)
         return false;
-    TraceStats stats = TraceStatsZero();
-    return TraceAny(a, d / len, 0.0f, len, scTlasNodeCount, stats);
+    next = lod + 1u < RC_LODS ? saturate((m - 0.9f) * 10.0f) : 0.0f;
+    return true;
 }
-
-// Word of a ray in gRadiance: RGB with 7 bits each and a shared exponent, and how
-// far its hit is in 1/RC_REACH_FAR of the end of its stretch, rounded up.
-// RC_REACH_FAR: beyond it, or no hit.
-static const uint RC_REACH_FAR = 63u;
-
-uint RcPackRay(float3 c, uint reach)
+// The equal-area map of the paper, its axis upwards.
+float3 RcDirection(float2 u)
 {
-    const uint e = ScPackRgb9e5(c);   // its mantissas cut to 7 bits, rounded
-    const uint3 m = min((uint3(e, e >> 9u, e >> 18u) & 511u) + 2u, 511u) >> 2u;
-    return m.r | (m.g << 7u) | (m.b << 14u) | ((e >> 27u) << 21u) | (reach << 26u);
+    const float y = 2.0f * u.y - 1.0f;
+    const float r = sqrt(max(1.0f - y * y, 0.0f));
+    return float3(r * cos(u.x * 2.0f * SC_PI), y, r * sin(u.x * 2.0f * SC_PI));
 }
-
-float3 RcUnpackRay(uint v)
+float2 RcDirectionUv(float3 d) { return float2(frac(atan2(d.z, d.x) / (2.0f * SC_PI) + 1.0f), saturate(d.y * 0.5f + 0.5f)); }
+uint RcBin(uint c, uint slot, float2 u)
 {
-    const uint3 m = (uint3(v, v >> 7u, v >> 14u) & 127u) << 2u;
-    return ScUnpackRgb9e5(m.r | (m.g << 9u) | (m.b << 18u) | (((v >> 21u) & 31u) << 27u));
+    const uint2 s = RcSides(c);
+    const uint2 t = min((uint2)(u * float2(s)), s - 1u);
+    return RC_BIN_BASE[c] + slot * RcDirections(c) + t.y * s.x + t.x;
 }
+// gWork per probe: its rays, their offset within those of its parent, the parent, the next ray.
+uint RcInfo(uint c, uint slot) { return 16u + (RC_POOL_BASE[c] + slot) * 4u; }
+uint3 RcCorner(uint i) { return uint3(i & 1u, (i >> 1u) & 1u, (i >> 2u) & 1u); }
+float RcCornerWeight(float3 f, uint i) { const float3 w = lerp(1.0f - f, f, float3(RcCorner(i))); return w.x * w.y * w.z; }
 
-uint RcRayReach(uint v) { return v >> 26u; }
+#if !defined(RC_OUTPUT)
+// Table (slot + 1 per place, RC_NONE while being entered or when the pool is full),
+// the keys of the slots, then the sums of the bins over the last frames.
+RWStructuredBuffer<uint> gState  : register(u0);
+RWStructuredBuffer<uint> gWork   : register(u1);   // counters per cascade, then RcInfo
+RWStructuredBuffer<uint> gBins   : register(u2);   // red, green, blue, passed << 16 | rays
+RWStructuredBuffer<uint> gMerged : register(u3);   // RGB9E5 per bin, RC_NONE: nothing known
+RWStructuredBuffer<uint> gIrr    : register(u4);   // RC_IRRADIANCE
+KROM_BUFFER_SRV(StructuredBuffer<uint>, gLast, 6); // the state of the last frame
+#else
+KROM_BUFFER_SRV(StructuredBuffer<uint>, gState, 6);
+KROM_BUFFER_SRV(StructuredBuffer<uint>, gIrr, 5);
+#endif
 
 #if defined(RC_TRACE) || defined(RC_OUTPUT)
-
 KROM_BUFFER_SRV(StructuredBuffer<float4>, gMaterials, 10);
 KROM_BUFFER_SRV(StructuredBuffer<uint>,   gCellKeys,  12);
 KROM_BUFFER_SRV(StructuredBuffer<uint4>,  gCellA,     13);
 KROM_BUFFER_SRV(StructuredBuffer<uint>,   gCellAccum, 15);
 SC_DEFINE_FIND(RcFindCell, gCellKeys)
+#endif
 
+#if defined(RC_TRACE)
 // The direct light on a surface, averaged over the square a ray stands for there.
 // From the one cell it hits, the bright spot a lamp makes on a wall beside it was
 // hit in full by one ray and missed by the next: spots on all surfaces around.
@@ -217,333 +179,38 @@ float3 RcDirectLight(float3 P, float3 n, float side)
     return sum.rgb / max(sum.a, 1.0f);
 }
 
-// What a ray hits, as ScGatherHitRadiance: radiance = albedo * indirect / pi + own.
-// n faces the ray; indirect is the light the cell of the surface cache holds.
-// width: how much wider the part of the directions the ray stands for gets per metre;
-// most: bound of the direct light it reflects.
-void RcHitSurface(float3 o, float3 dir, TraceHit hit, float width, float most, out float3 n, out float3 albedo, out float3 indirect, out float3 own)
+// The light a ray brings from what it hits, as ScGatherHitRadiance: albedo * indirect
+// / pi + own, the indirect light from the cell of the surface cache. width: how much
+// wider the part of the directions the ray stands for gets per metre.
+float3 RcHitRadiance(float3 o, float3 dir, TraceHit hit, float width)
 {
     const BvhInstance inst = gInstances[hit.instance];
-    albedo = float3(0.5f, 0.5f, 0.5f);
-    own = float3(0.0f, 0.0f, 0.0f);
+    float3 albedo = float3(0.5f, 0.5f, 0.5f);
+    float3 own = float3(0.0f, 0.0f, 0.0f);
     if (inst.materialId < scMaterialCount)
     {
         albedo = gMaterials[inst.materialId * 2u + 0u].rgb;
         own = gMaterials[inst.materialId * 2u + 1u].rgb;
     }
-    n = dot(hit.normalWS, dir) > 0.0f ? -hit.normalWS : hit.normalWS;
-    indirect = float3(0.0f, 0.0f, 0.0f);
-    const uint slot = RcFindCell(ScMakeKey(o + dir * hit.t, n));
+    const float3 n = dot(hit.normalWS, dir) > 0.0f ? -hit.normalWS : hit.normalWS;
+    const float3 P = o + dir * hit.t;
+    float3 indirect = float3(0.0f, 0.0f, 0.0f);
+    const uint slot = RcFindCell(ScMakeKey(P, n));
     if (slot != SC_NONE)
     {
         const uint4 cell = gCellA[slot];
         if (cell.w > 0u)
             indirect = asfloat(cell.xyz);
     }
-    const float3 direct = albedo * (1.0f / SC_PI) * RcDirectLight(o + dir * hit.t, n, width * hit.t);
-    own += direct * min(1.0f, most / max(max(direct.r, max(direct.g, direct.b)), 1e-6f));
+    const float3 direct = albedo * (1.0f / SC_PI) * RcDirectLight(P, n, width * hit.t);
+    return own + direct * min(1.0f, SC_MAX_RADIANCE / max(max(direct.r, max(direct.g, direct.b)), 1e-6f)) +
+           albedo * (1.0f / SC_PI) * indirect;
 }
-
 #endif
 
-#if defined(RC_LINKS)
+#endif // the passes of the probes
 
-RWStructuredBuffer<uint> gLinks : register(u0);
-
-[numthreads(64, 1, 1)]
-void main(uint3 dtid : SV_DispatchThreadID)
-{
-    const uint index = dtid.x;
-    if (index >= RcProbeCount(rcCascade))
-        return;
-    const uint3 g = RcProbeCoord(index, rcCascade);
-    const float3 p = RcProbePosition(g, rcCascade);
-    uint3 base;
-    float3 f;
-    const uint next = min(RcNextCascade(rcCascade), RC_CASCADES - 1u);
-    RcAround(p, next, base, f);
-    uint bits = 0u;
-    // 0-7: the next cascade; 8-14: the neighbours in cascade 0.
-    const uint count = rcCascade == 0u ? 15u : 8u;
-    [loop] for (uint i = 0u; i < count; ++i)
-    {
-        float3 target;
-        if (i < 8u)
-            target = RcProbePosition(base + RcCorner(i), next);
-        else
-        {
-            const uint3 neighbour = g + RcCorner(i - 7u);
-            if (any(neighbour >= RcDim(0u)))
-                continue;
-            target = RcProbePosition(neighbour, 0u);
-        }
-        const bool blocked = RcBlocked(p, target);
-        if (blocked == (i >= 8u))
-            bits |= 1u << i;
-    }
-    // Inside an object: the first surface on the way out shows its back.
-    if (rcCascade == 0u)
-    {
-        const float3 dir = float3(0.2857f, 0.8571f, 0.4286f);   // off the axes and edges of most things
-        TraceHit hit;
-        TraceStats stats = TraceStatsZero();
-        if (TraceClosest(p, dir, 0.0f, 1e30f, scTlasNodeCount, hit, stats) && dot(hit.normalWS, dir) > 0.0f)
-            bits |= RC_INSIDE;
-    }
-    gLinks[RcProbeOffset(rcCascade) + index] = bits;
-}
-
-#elif defined(RC_TRACE)
-
-RWStructuredBuffer<uint> gLinks    : register(u0);
-RWStructuredBuffer<uint> gRadiance : register(u1);   // RcPackRay per ray, all cascades
-
-// Equal-area mapping of [0, 1]^2 onto the sphere, as ScEquiAreaDirection
-// (surface_cache_gather.hlsl). The 2 x 2 texels of the next cascade inside a
-// texel cover exactly its directions.
-float3 RcDirection(float2 uv)
-{
-    uv = 2.0f * uv - 1.0f;
-    const float d = 1.0f - (abs(uv.x) + abs(uv.y));
-    const float r = 1.0f - abs(d);
-    const float phi = r == 0.0f ? 0.0f : (SC_PI / 4.0f) * ((abs(uv.y) - abs(uv.x)) / r + 1.0f);
-    const float f = r * sqrt(2.0f - r * r);
-    return float3(f * (uv.x >= 0.0f ? 1.0f : -1.0f) * abs(cos(phi)),
-                  f * (uv.y >= 0.0f ? 1.0f : -1.0f) * abs(sin(phi)),
-                  (d >= 0.0f ? 1.0f : -1.0f) * (1.0f - r * r));
-}
-
-// Cascade i covers the way from rcInterval * (2^i - 1) to rcInterval * (2^(i + 1) - 1).
-// The probe whose light a ray goes on with lies beside the ray: started exactly
-// where the ray ended, its own ray could begin behind a wall the first one had
-// not reached yet, and light leaked in. So it starts earlier, by rcOverlap probe
-// distances of its cascade.
-float RcIntervalStart(uint cascade)
-{
-    const float start = gParams[0].level != 0u ? RC_OUTER_INTERVAL * rcSpacing : rcInterval * (float)((1u << cascade) - 1u);
-    return cascade == 0u ? 0.0f : max(0.0f, start - rcOverlap * RcSpacing(cascade));
-}
-
-float RcIntervalEnd(uint cascade)
-{
-    if (gParams[0].level != 0u)
-        return RC_OUTER_INTERVAL * rcSpacing * (cascade == 0u ? 1.0f : 2.0f);
-    return rcInterval * (float)((2u << cascade) - 1u);
-}
-
-// Where in its part of the directions each ray of a probe points. In the outer
-// levels another place for every probe, fixed in the world: the probes around a
-// point together then see what falls between the few rays of one.
-float2 RcRayShift(uint3 g)
-{
-    if (gParams[0].level == 0u)
-        return float2(0.5f, 0.5f);
-    const float3 world = float3(((int3)g + (int3)round(rcOriginCorner / rcSpacing)) & 255);
-    return frac(0.5f + float2(0.8191725f, 0.6710436f) * world.x + float2(0.5497005f, 0.4502995f) * world.y +
-                float2(0.7548777f, 0.5698403f) * world.z);
-}
-
-[numthreads(64, 1, 1)]
-void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
-{
-    const uint side = RcSide(rcCascade);
-    const uint directions = side * side;
-    const uint ray = gParams[0].firstRay + gid.x * 64u + gi;
-    if (ray >= RcProbeCount(rcCascade) * directions)
-        return;
-    const uint probe = ray / directions;
-    const uint2 texel = uint2((ray % directions) % side, (ray % directions) / side);
-    const uint3 coord = RcProbeCoord(probe, rcCascade);
-    const float3 o = RcProbePosition(coord, rcCascade);
-
-    // The probes to go on with. None (the last cascade, or a probe that sees none of
-    // them): the ray goes all the way itself.
-    const bool outer = gParams[0].level != 0u;
-    const uint next = RcNextCascade(rcCascade);
-    const bool last = next >= RC_CASCADES;
-    uint3 base = uint3(0u, 0u, 0u);
-    float3 f = float3(0.0f, 0.0f, 0.0f);
-    uint links = 0u;
-    float weightSum = 0.0f;
-    if (!last)
-    {
-        RcAround(o, next, base, f);
-        links = gLinks[RcProbeOffset(rcCascade) + probe] & 0xFFu;
-        [unroll] for (uint i = 0u; i < 8u; ++i)
-            weightSum += (links & (1u << i)) != 0u ? RcCornerWeight(f, i) : 0.0f;
-    }
-    const bool alone = weightSum < 1e-3f;
-
-    const uint raysSide = outer ? 2u : 1u;   // per side of a direction's part
-    const float2 shift = RcRayShift(coord);
-    const float width = sqrt(4.0f * SC_PI) / (float)(side * raysSide);
-    const uint upperSide = last ? side : RcSide(next);
-    const uint upperOffset = last ? 0u : RcRayOffset(next);
-    const float start = RcIntervalStart(rcCascade);
-    const float end = RcIntervalEnd(rcCascade);
-    const float upperReach = RcIntervalEnd(next) / (float)RC_REACH_FAR;
-    float3 sum = float3(0.0f, 0.0f, 0.0f);
-    uint reach = RC_REACH_FAR;
-    [loop] for (uint k = 0u; k < raysSide * raysSide; ++k)
-    {
-        const uint2 sub = uint2(k % raysSide, k / raysSide);
-        const float3 dir = RcDirection((float2(texel * raysSide + sub) + shift) / (float)(side * raysSide));
-        // Its own stretch first; the rest of the way only if no probe can tell.
-        bool whole = alone;
-        [loop] for (uint part = 0u; part < 2u; ++part)
-        {
-            TraceHit hit;
-            TraceStats stats = TraceStatsZero();
-            if (TraceClosest(o, dir, part == 0u ? start : end, whole ? 1e30f : end, scTlasNodeCount, hit, stats))
-            {
-                float3 n, albedo, indirect, own;
-                RcHitSurface(o, dir, hit, width, SC_MAX_RADIANCE, n, albedo, indirect, own);
-                sum += clamp(own + albedo * (1.0f / SC_PI) * indirect, 0.0f, SC_MAX_RADIANCE);
-                reach = min(reach, (uint)min(ceil(hit.t / end * (float)RC_REACH_FAR), (float)RC_REACH_FAR));
-                break;
-            }
-            if (whole)
-            {
-                sum += min(ScFarFieldIrradiance(o + dir * 1e4f, dir, true) * (1.0f / SC_PI), SC_MAX_RADIANCE);
-                break;
-            }
-            // The way up to end is free. What a probe beside the ray hit before
-            // that is not on the way: a probe behind a box took the light of the
-            // box's lit front from one that looks at it, and its dark side glowed
-            // and pulsed as it moved.
-            // The 4 directions of the next cascade within the ray's part.
-            float3 farther = float3(0.0f, 0.0f, 0.0f);
-            float weights = 0.0f;
-            [loop] for (uint c = 0u; c < 8u; ++c)
-            {
-                if ((links & (1u << c)) == 0u)
-                    continue;
-                const uint3 g = base + RcCorner(c);
-                const uint rays = upperOffset + RcProbeIndex(g, next) * upperSide * upperSide;
-                const float ahead = dot(RcProbePosition(g, next) - o, dir);
-                const float weight = RcCornerWeight(f, c);
-                [loop] for (uint child = 0u; child < 4u; ++child)
-                {
-                    const uint2 at = (texel * raysSide + sub) * 2u + uint2(child & 1u, child >> 1u);
-                    const uint v = gRadiance[rays + at.y * upperSide + at.x];
-                    if (RcRayReach(v) < RC_REACH_FAR && ahead + (float)RcRayReach(v) * upperReach < end)
-                        continue;
-                    farther += RcUnpackRay(v) * weight;
-                    weights += weight;
-                }
-            }
-            if (weights > 0.02f)
-            {
-                sum += farther / weights;
-                break;
-            }
-            whole = true;
-        }
-    }
-    gRadiance[RcRayOffset(rcCascade) + ray] = RcPackRay(sum / (float)(raysSide * raysSide), reach);
-}
-
-#elif defined(RC_INTEGRATE)
-
-RWStructuredBuffer<uint> gLinks      : register(u0);
-RWStructuredBuffer<uint> gRadiance   : register(u1);
-RWStructuredBuffer<uint> gProbeLight : register(u2);   // all levels, RC_PROBE_WORDS per probe
-RWStructuredBuffer<uint> gHistory    : register(u3);   // all levels, RC_HISTORY_WORDS per probe: RGB9E5 would stop short of the goal
-KROM_BUFFER_SRV(StructuredBuffer<uint>, gLastHistory, 6);
-
-[numthreads(64, 1, 1)]
-void main(uint3 dtid : SV_DispatchThreadID)
-{
-    if (dtid.x >= RcProbeCount(0u))
-        return;
-    float3 radiance[16];
-    uint d;
-    [unroll] for (d = 0u; d < 16u; ++d)
-        radiance[d] = RcUnpackRay(gRadiance[dtid.x * 16u + d]);
-    // In the outer levels together with the 6 probes beside it, as Lumen filters its
-    // world radiance cache: a bright spot beside a lamp, hit by a ray of one probe
-    // and missed by the next, left blotches on the walls. Only probes that see each
-    // other (Lumen compares the hits instead).
-    if (gParams[0].level != 0u && (gLinks[dtid.x] & RC_INSIDE) == 0u)
-    {
-        const int3 here = int3(RcProbeCoord(dtid.x, 0u));
-        float weights = 1.0f;
-        [loop] for (uint s = 0u; s < 6u; ++s)
-        {
-            const uint axis = 1u << (s >> 1u);
-            const int3 step = int3(RcCorner(axis));
-            const int3 there = (s & 1u) != 0u ? here + step : here - step;
-            if (any(there < 0) || any(there >= int3(rcDim)))
-                continue;
-            const uint other = RcProbeIndex(uint3(there), 0u);
-            const uint blocked = gLinks[(s & 1u) != 0u ? dtid.x : other] & (1u << (7u + axis));
-            if (blocked != 0u || (gLinks[other] & RC_INSIDE) != 0u)
-                continue;
-            [loop] for (uint e = 0u; e < 16u; ++e)
-                radiance[e] += RcUnpackRay(gRadiance[other * 16u + e]);
-            weights += 1.0f;
-        }
-        [unroll] for (d = 0u; d < 16u; ++d)
-            radiance[d] /= weights;
-    }
-    // Blended over about a tenth of a second (longer in the outer levels). Few fixed directions and the 0.5 m
-    // cells the hits read their bounce light from make the light of a probe jump
-    // while something moves past it: the wall flickered, the soft shadow of a
-    // moving box hopped. The probes stand still in the world, so turning the
-    // camera smears nothing.
-    const int3 last = int3(RcProbeCoord(dtid.x, 0u)) + gParams[0].historyShift;
-    bool known = gParams[0].blend < 1.0f && all(last >= 0) && all(last < int3(rcDim));
-    const uint firstProbe = gParams[0].level * RcProbeCount(0u);
-    const uint from = (firstProbe + (known ? RcProbeIndex(uint3(last), 0u) : 0u)) * RC_HISTORY_WORDS;
-    const uint to = (firstProbe + dtid.x) * RC_HISTORY_WORDS;
-    const uint result = (firstProbe + dtid.x) * RC_PROBE_WORDS;
-    // A probe an object has just moved off starts anew: with the light from inside
-    // the object in it, the rear face of a moving box flashed at every row of
-    // probes it left behind. Its history is marked by a negative first value.
-    const bool inside = (gLinks[dtid.x] & RC_INSIDE) != 0u;
-    known = known && gLastHistory[from + 24u] == 0u;
-    [unroll] for (d = 0u; d < 16u; d += 2u)
-    {
-        float3 e0 = radiance[d], e1 = radiance[d + 1u];
-        const uint at = d / 2u * 3u;
-        if (known)
-        {
-            const uint3 h = uint3(gLastHistory[from + at], gLastHistory[from + at + 1u], gLastHistory[from + at + 2u]);
-            e0 = lerp(float3(f16tof32(h.x), f16tof32(h.x >> 16u), f16tof32(h.y)), e0, gParams[0].blend);
-            e1 = lerp(float3(f16tof32(h.y >> 16u), f16tof32(h.z), f16tof32(h.z >> 16u)), e1, gParams[0].blend);
-        }
-        gHistory[to + at]      = f32tof16(e0.x) | (f32tof16(e0.y) << 16u);
-        gHistory[to + at + 1u] = f32tof16(e0.z) | (f32tof16(e1.x) << 16u);
-        gHistory[to + at + 2u] = f32tof16(e1.y) | (f32tof16(e1.z) << 16u);
-        gProbeLight[result + d] = ScPackRgb9e5(e0);
-        gProbeLight[result + d + 1u] = ScPackRgb9e5(e1);
-    }
-    gHistory[to + 24u] = inside ? 1u : 0u;
-    // Most cells are open; the output then needs no other links than these.
-    const uint3 g = RcProbeCoord(dtid.x, 0u);
-    uint cluttered = 0u;
-    [unroll] for (uint i = 0u; i < 8u; ++i)
-    {
-        // Its neighbours at offsets that stay within the 8.
-        uint mask = RC_INSIDE;
-        [unroll] for (uint o = 1u; o < 8u; ++o)
-            mask |= (i & o) == 0u ? 1u << (7u + o) : 0u;
-        const uint3 at = g + RcCorner(i);
-        if (all(at < rcDim))
-            cluttered |= gLinks[RcProbeIndex(at, 0u)] & mask;
-    }
-    gProbeLight[result + 16u] = gLinks[dtid.x] | (cluttered != 0u ? RC_CLUTTERED : 0u);
-}
-
-#elif defined(RC_OUTPUT) || defined(RC_BLUR_X) || defined(RC_BLUR_Y) || defined(RC_TEMPORAL) || defined(RC_UPSAMPLE)
-
-#include "gi_texel.hlsl"
-
-// The rays of 8 x 8 texels together cover the hemisphere; see RC_BLUR_X.
-static const uint RC_PATTERN = 8u;
-
-#if defined(RC_OUTPUT) || defined(RC_UPSAMPLE)
-
+#if defined(RC_MARK) || defined(RC_COUNT) || defined(RC_TRACE) || defined(RC_OUTPUT) || defined(RC_UPSAMPLE)
 #ifdef SC_APPLY_MSAA
 Texture2DMS<float> tDepth : register(t8);
 #else
@@ -603,145 +270,320 @@ void RcInitDepthSize()
 #endif
     gDepthSize = int2(width, height);
 }
+#endif
 
-#endif // RC_OUTPUT || RC_UPSAMPLE
-
-#ifdef RC_OUTPUT
-
-KROM_BUFFER_SRV(StructuredBuffer<uint>,  gProbeLight, 6);
-
-// First word of a probe of cascade 0 of level gLevel.
-uint RcProbeWords(uint3 g) { return (gLevel * RcProbeCount(0u) + RcProbeIndex(g, 0u)) * RC_PROBE_WORDS; }
-
-// The direction of cascade 0 whose bin dir lies in; inverse of RcDirection.
-uint RcDirectionIndex(float3 dir)
+#if defined(RC_MARK) || defined(RC_COUNT) || defined(RC_TRACE) || defined(RC_OUTPUT)
+// The surface of a half-resolution texel: the nearest of its 2 x 2 pixels.
+bool RcSurface(uint2 texel, out float3 P, out float3 n, out float viewDepth)
 {
-    const float r = sqrt(max(1.0f - abs(dir.z), 0.0f));
-    const float v = r * (2.0f / SC_PI) * atan2(abs(dir.y), max(abs(dir.x), 1e-9f));
-    float2 uv = float2(r - v, v);
-    if (dir.z < 0.0f)
-        uv = 1.0f - uv.yx;
-    uv = uv * float2(dir.x >= 0.0f ? 0.5f : -0.5f, dir.y >= 0.0f ? 0.5f : -0.5f) + 0.5f;
-    const uint2 texel = min((uint2)(uv * (float)RC_DIRECTIONS_SIDE), RC_DIRECTIONS_SIDE - 1u);
-    return texel.y * RC_DIRECTIONS_SIDE + texel.x;
-}
-
-// How much level gLevel counts at P: 1 near the camera, 0 from RC_REACH on. The
-// volume follows the camera in steps of 8 probe distances; a fade at its border
-// would move in such steps too, and the light of a whole wall jumped with it.
-// Upwards and downwards there is no room for that, so the border has to do.
-static const float RC_REACH = 18.0f;   // probe distances; the volume ends 20 to 28 from the camera
-static const float RC_FADE = 4.0f;
-static const float RC_BORDER_FADE = 2.0f;
-float RcLevelShare(float3 P)
-{
-    if (gParams[gLevel].level == RC_NO_LEVEL)
-        return 0.0f;
-    const float2 d = abs(P.xz - cameraPositionWS.xz);
-    const float3 toBorder = min(P - rcOrigin, rcOrigin + float3(rcDim) * rcSpacing - P);
-    return saturate((RC_REACH - max(d.x, d.y) / rcSpacing) / RC_FADE) *
-           saturate(min(toBorder.x, min(toBorder.y, toBorder.z)) / (RC_BORDER_FADE * rcSpacing));
-}
-
-// Which of the 8 probes from base on count at X (bits). Something stands between
-// them: those the nearest one sees, if the point sees that one, otherwise the
-// others. A pair that differs in both directions is linked through their common
-// lower corner.
-uint RcProbesInSight(float3 X, uint3 base, float3 f)
-{
-    const uint nearest = (f.x >= 0.5f ? 1u : 0u) | (f.y >= 0.5f ? 2u : 0u) | (f.z >= 0.5f ? 4u : 0u);
-    uint links[8];
-    uint i;
-    [unroll] for (i = 0u; i < 8u; ++i)
-        links[i] = gProbeLight[RcProbeWords(base + RcCorner(i)) + 16u];
-    uint parted = 0u;
-    uint inside = 0u;
-    [unroll] for (i = 0u; i < 8u; ++i)
+    const int2 corner = int2(texel) * 2;
+    int2 pixel = corner;
+    float depth = 1.0f;
+    [unroll] for (uint i = 0u; i < 4u; ++i)
     {
-        const uint low = i & nearest;
-        const uint toI = low == i ? 0u : (links[low] >> (7u + (low ^ i))) & 1u;
-        const uint toNearest = low == nearest ? 0u : (links[low] >> (7u + (low ^ nearest))) & 1u;
-        parted |= (toI | toNearest) << i;
-        inside |= (links[i] & RC_INSIDE) != 0u ? 1u << i : 0u;
+        const int2 candidate = corner + int2(i & 1u, i >> 1u);
+        const float d = all(candidate < gDepthSize) ? RcDepth(candidate) : 1.0f;
+        if (d < depth) { depth = d; pixel = candidate; }
     }
-    if (parted != 0u)
-        parted = RcBlocked(X, RcProbePosition(base + RcCorner(nearest), 0u)) ? ~parted : parted;
-    return ~(parted | inside);
+    P = float3(0.0f, 0.0f, 0.0f); n = P; viewDepth = 0.0f;
+    if (depth >= 1.0f)
+        return false;
+    P = RcPositionAt(pixel);
+    n = RcNormal(pixel, P);
+    viewDepth = RcViewDepth(P);
+    return true;
+}
+#endif
+
+#if defined(RC_CLEAR)
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x < RC_TABLE) gState[id.x] = 0u;
+    if (id.x < 16u) gWork[id.x] = 0u;
 }
 
-// Light from direction dir at a point in the open, from the 8 probes around it.
-// Black where no level reaches.
-float3 RcProbeRadiance(float3 X, float3 dir)
+#elif defined(RC_MARK)
+void RcInsert(int3 g, uint c, uint lod)
 {
-    const uint direction = RcDirectionIndex(dir);
-    float3 radiance = float3(0.0f, 0.0f, 0.0f);
-    float open = 1.0f;   // share not covered yet
-    [loop] for (uint level = 0u; level < RC_LEVELS && open > 1e-3f; ++level)
+    const uint at = RcTableIndex(g, c, lod);
+    if (gState[at] != 0u)
+        return;
+    uint old;
+    InterlockedCompareExchange(gState[at], 0u, RC_NONE, old);
+    if (old != 0u)
+        return;
+    uint slot;
+    InterlockedAdd(gWork[c], 1u, slot);
+    if (slot >= RC_POOL[c])
+        return;   // full: the place stays RC_NONE, its pixels take the cells
+    const uint info = RcInfo(c, slot);
+    gWork[info] = 0u; gWork[info + 1u] = 0u; gWork[info + 2u] = 0u; gWork[info + 3u] = 0u;
+    gState[RC_TABLE + RC_POOL_BASE[c] + slot] = RcKey(g, lod);
+    gState[at] = slot + 1u;
+}
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    RcInitDepthSize();
+    float3 P, n; float viewDepth;
+    uint lod; float next;
+    if (any(id.xy >= rcSize) || !RcSurface(id.xy, P, n, viewDepth) || !RcLod(P, lod, next))
+        return;
+    const uint last = next > 0.0f ? lod + 1u : lod;
+    [loop] for (uint l = lod; l <= last; ++l)
     {
-        gLevel = level;
-        const float share = RcLevelShare(X);
-        if (share <= 0.0f)
-            continue;
-        uint3 base;
-        float3 f;
-        RcAround(X, 0u, base, f);
-        uint use = 0xFFu;
-        [branch] if ((gProbeLight[RcProbeWords(base) + 16u] & RC_CLUTTERED) != 0u)
-            use = RcProbesInSight(X, base, f);
-        float3 sum = float3(0.0f, 0.0f, 0.0f);
-        float weights = 0.0f;
-        [unroll] for (uint i = 0u; i < 8u; ++i)
+        const int3 g = RcCoord(P, l);
+        [loop] for (uint c = 0u; c < RC_CASCADES; ++c)
+            RcInsert(g >> c, c, l);
+    }
+}
+
+#elif defined(RC_COUNT)
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    RcInitDepthSize();
+    float3 P, n; float viewDepth;
+    uint lod; float next;
+    if (any(id.xy >= rcSize) || !RcSurface(id.xy, P, n, viewDepth) || !RcLod(P, lod, next))
+        return;
+    const uint slot = gState[RcTableIndex(RcCoord(P, lod), 0u, lod)];
+    if (slot != 0u && slot != RC_NONE)
+        InterlockedAdd(gWork[RcInfo(0u, slot - 1u)], 1u);
+}
+
+#elif defined(RC_CHAIN)
+// The rays of the probes below one probe of the next cascade get one stretch of its
+// sequence each, so together they cover its directions evenly.
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= min(gWork[rcCascade], RC_POOL[rcCascade]))
+        return;
+    const uint key = gState[RC_TABLE + RC_POOL_BASE[rcCascade] + id.x];
+    const uint parent = gState[RcTableIndex(RcKeyCoord(key) >> 1, rcCascade + 1u, key & 3u)];
+    const uint info = RcInfo(rcCascade, id.x);
+    if (parent == 0u || parent == RC_NONE)
+    {
+        gWork[info + 2u] = RC_NONE;
+        return;
+    }
+    uint offset;
+    InterlockedAdd(gWork[RcInfo(rcCascade + 1u, parent - 1u)], gWork[info], offset);
+    gWork[info + 1u] = offset;
+    gWork[info + 2u] = parent - 1u;
+}
+
+#elif defined(RC_CLEAR_BINS)
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x / RcDirections(rcCascade) >= min(gWork[rcCascade], RC_POOL[rcCascade]))
+        return;
+    const uint at = (RC_BIN_BASE[rcCascade] + id.x) * 4u;
+    gBins[at] = 0u; gBins[at + 1u] = 0u; gBins[at + 2u] = 0u; gBins[at + 3u] = 0u;
+}
+
+#elif defined(RC_TRACE)
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    RcInitDepthSize();
+    float3 P, n; float viewDepth;
+    uint lod; float next;
+    if (any(id.xy >= rcSize) || !RcSurface(id.xy, P, n, viewDepth) || !RcLod(P, lod, next))
+        return;
+    uint slot = gState[RcTableIndex(RcCoord(P, lod), 0u, lod)];
+    if (slot == 0u || slot == RC_NONE)
+        return;
+    --slot;
+    // The place of the ray in the sequence of the probe of the last cascade above it.
+    uint ray;
+    InterlockedAdd(gWork[RcInfo(0u, slot) + 3u], 1u, ray);
+    uint c;
+    [loop] for (c = 0u; c < RC_CASCADES - 1u && slot != RC_NONE; ++c)
+    {
+        ray += gWork[RcInfo(c, slot) + 1u];
+        slot = gWork[RcInfo(c, slot) + 2u];
+    }
+    const int3 top = RcCoord(P, lod) >> 3;
+    ray += (uint)(top.x * 7919 + top.y * 104729 + top.z * 1299709 + 40000000) + rcFrame * 9973u;
+    // R2 sequence, in 32-bit fractions.
+    const float2 u0 = float2(uint2(ray * 3242174889u, ray * 2447445414u) >> 8u) / 16777216.0f;
+    float3 dir = RcDirection(u0);
+    if (dot(dir, n) < 0.0f)
+        dir = -dir;
+    const float2 u = RcDirectionUv(dir);
+    const float3 o = P + n * max(0.005f, 0.002f * viewDepth);
+
+    float3 light;
+    float t = 1e30f;
+    TraceHit hit;
+    TraceStats stats = TraceStatsZero();
+    if (TraceClosest(o, dir, 0.0f, 1e30f, scTlasNodeCount, hit, stats))
+    {
+        t = hit.t;
+        const float m = t / (rcSpacing * (float)(1u << lod));
+        uint at = 0u;
+        [unroll] for (uint i = 0u; i < RC_CASCADES - 1u; ++i)
+            at += m > RcEnd(i) ? 1u : 0u;
+        light = RcHitRadiance(o, dir, hit, sqrt(4.0f * SC_PI / (float)RcDirections(at)));
+    }
+    else
+        light = ScFarFieldIrradiance(o + dir * 1e4f, dir, true) * (1.0f / SC_PI);
+    const uint3 add = (uint3)(clamp(light, 0.0f, RC_MOST) * RC_SCALE + 0.5f);
+
+    const uint last = next > 0.0f ? lod + 1u : lod;
+    [loop] for (uint l = lod; l <= last; ++l)
+    {
+        const int3 g = RcCoord(P, l);
+        const float m = t / (rcSpacing * (float)(1u << l));
+        [loop] for (c = 0u; c < RC_CASCADES; ++c)
         {
-            const float w = (use & (1u << i)) != 0u ? RcCornerWeight(f, i) : 0.0f;
-            sum += ScUnpackRgb9e5(gProbeLight[RcProbeWords(base + RcCorner(i)) + direction]) * w;
-            weights += w;
-        }
-        if (weights > 1e-3f)
-        {
-            radiance += sum * (open * share / weights);
-            open *= 1.0f - share;
+            const bool ends = c == RC_CASCADES - 1u || m <= RcEnd(c);
+            const uint s = gState[RcTableIndex(g >> c, c, l)];
+            if (s != 0u && s != RC_NONE)
+            {
+                const uint at = RcBin(c, s - 1u, u) * 4u;
+                if (ends)
+                {
+                    InterlockedAdd(gBins[at], add.r);
+                    InterlockedAdd(gBins[at + 1u], add.g);
+                    InterlockedAdd(gBins[at + 2u], add.b);
+                    InterlockedAdd(gBins[at + 3u], 1u);
+                }
+                else
+                    InterlockedAdd(gBins[at + 3u], 0x10001u);   // passed, rays
+            }
+            if (ends)
+                break;
         }
     }
-    return radiance / max(1.0f - open, 1e-3f);
 }
 
-// Rays from the surface itself for what is near, as Lumen does between its screen
-// probes and its world radiance cache: the probes are too far apart for the soft
-// shadow beside a box. It hopped from probe to probe as the box moved, and was gone
-// where a coarser level took over. The directions are fixed: 16 x 16, cosine
-// weighted, four of them per texel (RcPatternCell).
-static const uint RC_NEAR_RAYS_SIDE = 2u;
-static const float RC_NEAR_WIDTH = 0.16f;   // of one of 256 directions over a hemisphere: sqrt(2 pi / 256)
-// Of the bound the rays of the screen probes have (Lumen's MaxRayIntensity). Lower,
-// because few rays share a pixel and no long history evens them out: the case of a
-// lantern with a lamp inside left bright dots all around.
-static const float RC_NEAR_MOST = 0.075f;
-
-// Which of the 8 x 8 parts of a quarter of the square a texel of the pattern takes.
-// Every row, every column and every 2 x 4 block of texels is spread evenly by itself
-// (a digital net of 8 points): at the edge of a surface the blur gets only a part of
-// the pattern, and with any other order the edge became jagged.
-uint2 RcPatternCell(uint2 texel)
+#elif defined(RC_ACCUMULATE)
+// The sums of a direction over the last frames: the average light of its rays as
+// RGB9E5, the share that passed and the number of rays as halves.
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
 {
-    const uint2 reversed = reversebits(texel) >> 29u;
-    return uint2(reversed.x ^ ((0x43251670u >> (4u * texel.y)) & 7u), texel.x ^ reversed.y);
+    const uint directions = RcDirections(rcCascade);
+    const uint slot = id.x / directions;
+    if (slot >= min(gWork[rcCascade], RC_POOL[rcCascade]))
+        return;
+    const uint bin = RC_BIN_BASE[rcCascade] + id.x;
+    const uint packed = gBins[bin * 4u + 3u];
+    float3 light = float3(gBins[bin * 4u], gBins[bin * 4u + 1u], gBins[bin * 4u + 2u]) / RC_SCALE;
+    float passed = (float)(packed >> 16u);
+    float rays = (float)(packed & 0xFFFFu);
+    const uint key = gState[RC_TABLE + RC_POOL_BASE[rcCascade] + slot];
+    if (rcDecay > 0.0f)
+    {
+        // The same probe in the last frame, if it had one.
+        const uint old = gLast[RcTableIndex(RcKeyCoord(key), rcCascade, key & 3u)];
+        if (old != 0u && old != RC_NONE && gLast[RC_TABLE + RC_POOL_BASE[rcCascade] + old - 1u] == key)
+        {
+            const uint at = RC_SUMS + (RC_BIN_BASE[rcCascade] + (old - 1u) * directions + id.x % directions) * 2u;
+            const uint counts = gLast[at + 1u];
+            const float oldRays = f16tof32(counts >> 16u) * rcDecay;
+            light += ScUnpackRgb9e5(gLast[at]) * oldRays;
+            passed += f16tof32(counts) * oldRays;
+            rays += oldRays;
+        }
+    }
+    const float share = 1.0f / max(rays, 1e-6f);
+    const uint to = RC_SUMS + bin * 2u;
+    gState[to] = ScPackRgb9e5(light * share);
+    gState[to + 1u] = f32tof16(passed * share) | (f32tof16(rays) << 16u);
 }
 
-// Cosine weighted direction around n for u in [0, 1]^2: concentric map of the square
-// onto the disk (Shirley and Chiu).
-float3 RcCosineDirection(float3 n, float2 u)
+#elif defined(RC_MERGE)
+// The light from a direction from the start of cascade rcCascade on.
+[numthreads(32, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
 {
-    u = u * 2.0f - 1.0f;
-    const float3 t = normalize(abs(n.y) < 0.9f ? cross(n, float3(0.0f, 1.0f, 0.0f)) : cross(n, float3(1.0f, 0.0f, 0.0f)));
-    const float3 b = cross(n, t);
-    const bool wide = abs(u.x) > abs(u.y);
-    const float r = wide ? u.x : u.y;
-    const float ratio = abs(r) > 1e-6f ? (wide ? u.y : u.x) / r : 0.0f;
-    const float phi = wide ? (SC_PI / 4.0f) * ratio : SC_PI / 2.0f - (SC_PI / 4.0f) * ratio;
-    const float2 d = r * float2(cos(phi), sin(phi));
-    return t * d.x + b * d.y + n * sqrt(max(1.0f - dot(d, d), 1e-4f));
+    const uint directions = RcDirections(rcCascade);
+    const uint slot = id.x / directions;
+    if (slot >= min(gWork[rcCascade], RC_POOL[rcCascade]))
+        return;
+    const uint bin = RC_BIN_BASE[rcCascade] + id.x;
+    const uint counts = gState[RC_SUMS + bin * 2u + 1u];
+    if (f16tof32(counts >> 16u) < 1e-3f)
+    {
+        gMerged[bin] = RC_NONE;
+        return;
+    }
+    float3 light = ScUnpackRgb9e5(gState[RC_SUMS + bin * 2u]);
+    const float passed = f16tof32(counts);
+    if (rcCascade + 1u < RC_CASCADES && passed > 1e-3f)
+    {
+        // The 4 directions of the 8 probes of the next cascade around this one.
+        const uint key = gState[RC_TABLE + RC_POOL_BASE[rcCascade] + slot];
+        const int3 g = RcKeyCoord(key);
+        const int3 base = (g - 1) >> 1;
+        const float3 f = float3(g - base * 2) * 0.5f - 0.25f;
+        const uint2 side = RcSides(rcCascade);
+        const uint2 texel = uint2((id.x % directions) % side.x, (id.x % directions) / side.x);
+        float4 sum = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        [loop] for (uint i = 0u; i < 8u; ++i)
+        {
+            const uint up = gState[RcTableIndex(base + int3(RcCorner(i)), rcCascade + 1u, key & 3u)];
+            if (up == 0u || up == RC_NONE)
+                continue;
+            const float w = RcCornerWeight(f, i);
+            const uint first = RC_BIN_BASE[rcCascade + 1u] + (up - 1u) * directions * 4u;
+            [unroll] for (uint k = 0u; k < 4u; ++k)
+            {
+                const uint2 child = texel * 2u + uint2(k & 1u, k >> 1u);
+                const uint v = gMerged[first + child.y * side.x * 2u + child.x];
+                if (v != RC_NONE)
+                    sum += float4(ScUnpackRgb9e5(v), 1.0f) * w;
+            }
+        }
+        if (sum.a > 1e-4f)
+            light += passed * sum.rgb / sum.a;
+        else if (passed < 0.95f)
+            light /= 1.0f - passed;   // nothing known beyond: as much as what ended here
+        else
+        {
+            gMerged[bin] = RC_NONE;
+            return;
+        }
+    }
+    gMerged[bin] = ScPackRgb9e5(light);
 }
 
+#elif defined(RC_IRRADIANCE)
+// gIrr per probe of cascade 0 and texel of an 8 x 8 octahedron of normals: the
+// irradiance as RGB9E5 and the share of the hemisphere known.
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID, uint texel : SV_GroupIndex)
+{
+    const uint slot = id.x / 64u;
+    if (slot >= min(gWork[0], RC_POOL[0]))
+        return;
+    const float2 oct = (float2(texel & 7u, texel >> 3u) + 0.5f) / 4.0f - 1.0f;
+    float3 n = float3(oct, 1.0f - abs(oct.x) - abs(oct.y));
+    if (n.z < 0.0f)
+        n.xy = (1.0f - abs(n.yx)) * float2(n.x >= 0.0f ? 1.0f : -1.0f, n.y >= 0.0f ? 1.0f : -1.0f);
+    n = normalize(n);
+    float4 sum = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    float all = 0.0f;
+    [loop] for (uint i = 0u; i < 128u; ++i)
+    {
+        const float c = saturate(dot(n, RcDirection((float2(i & 15u, i >> 4u) + 0.5f) / float2(16.0f, 8.0f))));
+        const uint v = gMerged[slot * 128u + i];
+        all += c;
+        if (v != RC_NONE && c > 0.0f)
+            sum += float4(ScUnpackRgb9e5(v), 1.0f) * c;
+    }
+    gIrr[id.x * 2u] = ScPackRgb9e5(sum.rgb * (SC_PI / max(sum.a, 1e-4f)));
+    gIrr[id.x * 2u + 1u] = asuint(sum.a / all);
+}
+
+#elif defined(RC_OUTPUT)
+#include "gi_texel.hlsl"
 // The light the surface cache holds around P, between the cells' centres. Not just
 // that of the cell P lies in: a lamp far away had bright squares around it.
 float3 RcCellIrradiance(float3 P, float3 n)
@@ -762,81 +604,72 @@ float3 RcCellIrradiance(float3 P, float3 n)
     return sum.rgb / max(sum.a, 1e-4f);
 }
 
-float3 RcPixelIrradiance(float3 P, float3 n, float viewDepth, uint2 texel)
+uint RcOctTexel(int2 t)
 {
-    const float3 o = P + n * max(0.005f, 0.002f * viewDepth);
-    const uint2 cell = RcPatternCell(texel % RC_PATTERN);
-    // Beyond the last level the cell of the surface cache.
-    float beyond = 1.0f;
-    [unroll] for (uint level = 0u; level < RC_LEVELS; ++level)
+    if (t.x < 0 || t.x > 7) { t.x = clamp(t.x, 0, 7); t.y = 7 - t.y; }
+    if (t.y < 0 || t.y > 7) { t.y = clamp(t.y, 0, 7); t.x = 7 - t.x; }
+    return (uint)(t.y * 8 + t.x);
+}
+// The irradiance of the 8 probes of a level of detail around P, weighted by how much
+// of their hemisphere they know; a = 0 where none of them exists.
+float4 RcIrradiance(float3 P, float3 n, uint lod)
+{
+    const float3 m = n / (abs(n.x) + abs(n.y) + abs(n.z));
+    const float2 oct = m.z >= 0.0f ? m.xy : (1.0f - abs(m.yx)) * float2(m.x >= 0.0f ? 1.0f : -1.0f, m.y >= 0.0f ? 1.0f : -1.0f);
+    const float2 at = (oct * 0.5f + 0.5f) * 8.0f - 0.5f;
+    const float2 fo = frac(at);
+    const int2 o = int2(floor(at));
+    const uint4 texels = uint4(RcOctTexel(o), RcOctTexel(o + int2(1, 0)), RcOctTexel(o + int2(0, 1)), RcOctTexel(o + int2(1, 1)));
+    const float4 tw = float4((1.0f - fo.x) * (1.0f - fo.y), fo.x * (1.0f - fo.y), (1.0f - fo.x) * fo.y, fo.x * fo.y);
+    const float3 c = P / (rcSpacing * (float)(1u << lod)) - RC_SHIFT - 0.5f;
+    const int3 base = (int3)floor(c);
+    const float3 f = c - float3(base);
+    float4 sum = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    [loop] for (uint i = 0u; i < 8u; ++i)
     {
-        gLevel = level;
-        beyond *= 1.0f - RcLevelShare(P);
-    }
-    float3 outer = float3(0.0f, 0.0f, 0.0f);
-    [branch] if (beyond > 1e-3f)
-    {
-        outer = RcCellIrradiance(P, n);
-        if (beyond > 0.999f)
-            return outer;
-    }
-    float3 sum = float3(0.0f, 0.0f, 0.0f);
-    [loop] for (uint k = 0u; k < RC_NEAR_RAYS_SIDE * RC_NEAR_RAYS_SIDE; ++k)
-    {
-        const uint2 quarter = uint2(k % RC_NEAR_RAYS_SIDE, k / RC_NEAR_RAYS_SIDE);
-        const float2 u = (float2(cell + RC_PATTERN * quarter) + 0.5f) / (float)(RC_PATTERN * RC_NEAR_RAYS_SIDE);
-        const float3 dir = RcCosineDirection(n, u);
-        float3 X = o + dir * rcNearRange;
-        float3 look = dir;
-        float3 albedo = float3(1.0f, 1.0f, 1.0f);
-        float3 most = float3(1e9f, 1e9f, 1e9f);
-        TraceHit hit;
-        TraceStats stats = TraceStatsZero();
-        if (TraceClosest(o, dir, 0.0f, rcNearRange, scTlasNodeCount, hit, stats))
+        const uint slot = gState[RcTableIndex(base + int3(RcCorner(i)), 0u, lod)];
+        if (slot == 0u || slot == RC_NONE)
+            continue;
+        const float w = RcCornerWeight(f, i);
+        [unroll] for (uint k = 0u; k < 4u; ++k)
         {
-            // The indirect light there from the probes as well, one direction per ray.
-            // Not from its cell: the faces of a moving box get new cells every half
-            // metre, whose first values are far off, and the floor beside it flashed. The cell is
-            // only the upper bound: in a corner the probes see past the things there.
-            float3 hitN, indirect, own;
-            RcHitSurface(o, dir, hit, RC_NEAR_WIDTH, RC_NEAR_MOST * scGatherMaxRayRadiance, hitN, albedo, indirect, own);
-            sum += min(own, SC_MAX_RADIANCE);
-            if (any(indirect > 0.0f))
-                most = indirect / SC_PI;
-            look = RcCosineDirection(hitN, frac(u.yx * 7.0f + 0.37f));
-            X = o + dir * hit.t + hitN * 0.02f + look * (0.5f * gParams[0].spacing);
+            const uint word = ((slot - 1u) * 64u + texels[k]) * 2u;
+            const float known = asfloat(gIrr[word + 1u]);
+            sum += float4(ScUnpackRgb9e5(gIrr[word]), 1.0f) * (w * tw[k] * known * known);
         }
-        sum += albedo * min(RcProbeRadiance(X, look), most);
     }
-    return lerp(sum * (SC_PI / (float)(RC_NEAR_RAYS_SIDE * RC_NEAR_RAYS_SIDE)), outer, beyond);
+    return sum;
 }
 
 float4 main(float4 pos : SV_POSITION) : SV_Target
 {
     RcInitDepthSize();
-    // The nearest of the 2 x 2 pixels, so that thin things get a texel.
-    const int2 corner = int2(pos.xy) * 2;
-    int2 pixel = corner;
-    float depth = 1.0f;
-    [unroll] for (uint i = 0u; i < 4u; ++i)
+    float3 P, n; float viewDepth;
+    if (!RcSurface(uint2(pos.xy), P, n, viewDepth))
+        return float4(0.0f, 0.0f, 0.0f, 0.0f);
+    uint lod; float next;
+    float4 a = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    if (rcSpacing > 0.0f && RcLod(P, lod, next))
     {
-        const int2 candidate = corner + int2(i & 1u, i >> 1u);
-        const float d = all(candidate < gDepthSize) ? RcDepth(candidate) : 1.0f;
-        if (d < depth)
+        a = RcIrradiance(P, n, lod);
+        [branch] if (next > 0.0f)
         {
-            depth = d;
-            pixel = candidate;
+            const float4 b = RcIrradiance(P, n, lod + 1u);
+            if (b.a > 1e-6f)
+                a = a.a > 1e-6f ? lerp(a / a.a, b / b.a, next) : b;
         }
     }
-    if (depth >= 1.0f)
-        return float4(0.0f, 0.0f, 0.0f, 0.0f);   // sky
-    const float3 P = RcPositionAt(pixel);
-    const float3 n = RcNormal(pixel, P);
-    const float viewDepth = RcViewDepth(P);
-    return float4(RcPixelIrradiance(P, n, viewDepth, uint2(pos.xy)), GiTexelEncode(viewDepth, n));
+    // Beyond the last level, and where no probe could be kept (the pool was full).
+    const float3 light = a.a > 1e-6f ? a.rgb / a.a : RcCellIrradiance(P, n);
+    return float4(light, GiTexelEncode(viewDepth, n));
 }
 
 #else // RC_BLUR_X, RC_BLUR_Y, RC_TEMPORAL, RC_UPSAMPLE
+
+#include "gi_texel.hlsl"
+
+// The rays of 8 x 8 texels together cover the hemisphere; see RC_BLUR_X.
+static const uint RC_PATTERN = 8u;
 
 Texture2D<float4> tHalf : register(t9);
 
@@ -1031,6 +864,5 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
     return float4(sum.rgb / sum.a, GiTexelEncode(viewDepth, n));
 }
 
-#endif
 #endif
 #endif

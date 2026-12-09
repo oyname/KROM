@@ -39,6 +39,8 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <random>
 #include <string>
@@ -1165,28 +1167,25 @@ void TestSurfaceCacheShadersCompile(test::TestContext& ctx)
     }
 }
 
-// Radiance cascades: the volume moves with the camera in steps that keep every
-// probe in its place.
-void TestRadianceCascadesConstants(test::TestContext& ctx)
+// Radiance cascades: the sizes of the add-on are those of its shader, and the GPU
+// memory stays within what a 6 GB card can spare.
+void TestRadianceCascadesSizes(test::TestContext& ctx)
 {
     namespace rc = engine::renderer::addons::radiance_cascades;
-    rc::RadianceCascadesSettings settings{};
-    for (int i = -160; i < 160; ++i)
-    {
-        const uint32_t level = static_cast<uint32_t>(i + 160) % rc::RadianceCascadesResources::kLevels;
-        const float step = settings.spacing * 8.0f * static_cast<float>(1u << level);
-        const float camera[3] = { 0.37f * i, 1.7f, -0.91f * i };
-        const rc::RadianceCascadesConstants c = rc::MakeRadianceCascadesConstants(settings, camera, level);
-        CHECK(ctx, c.level == level && c.spacing * 8.0f == step);
-        for (int k = 0; k < 3; ++k)
-        {
-            const float steps = c.origin[k] / step;
-            CHECK(ctx, std::fabs(steps - std::round(steps)) < 1e-4f);
-            const float centre = c.origin[k] + 0.5f * c.dim[k] * c.spacing;
-            CHECK(ctx, std::fabs(centre - camera[k]) <= 0.5f * step + 1e-3f);
-            CHECK(ctx, c.dim[k] % 8u == 0u);
-        }
-    }
+    using Res = rc::RadianceCascadesResources;
+    std::ifstream in(PathFromUtf8(KROM_SOURCE_DIR) / "shaders" / "radiance_cascades.hlsl", std::ios::binary);
+    const std::string source((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    CHECK(ctx, !source.empty());
+    const std::string pool = "RC_POOL[4] = { " + std::to_string(Res::kPool[0]) + "u, " + std::to_string(Res::kPool[1]) + "u, " +
+                             std::to_string(Res::kPool[2]) + "u, " + std::to_string(Res::kPool[3]) + "u }";
+    CHECK(ctx, source.find(pool) != std::string::npos);
+    CHECK(ctx, source.find("RC_SLOTS = " + std::to_string(Res::kSlots) + "u;") != std::string::npos);
+    uint32_t bins = 0u;
+    for (uint32_t c = 0u; c < Res::kCascades; ++c)
+        bins += Res::kPool[c] * Res::Directions(c);
+    CHECK_EQ(ctx, bins, Res::kBins);
+    CHECK(ctx, rc::RadianceCascadesMemory(1u) < 150ull * 1048576ull);
+    CHECK(ctx, rc::RadianceCascadesMemory(2u) < 210ull * 1048576ull);
 }
 
 // The trace kernel of shaders/surface_cache_trace.hlsl on WARP, against
@@ -2473,7 +2472,7 @@ int RunGiTests()
          .Add("Scene BVH from the ECS (MeshSceneBvh)", TestMeshSceneBvhFromWorld)
          .Add("Scene BVH timings (1000 / 10000 instances)", TestSceneBvhTimings)
          .Add("Surface cache shaders compile for DX11 and Vulkan", TestSurfaceCacheShadersCompile)
-         .Add("Radiance cascades: probes fixed in the world, weights sum to pi", TestRadianceCascadesConstants)
+         .Add("Radiance cascades: sizes match the shader, memory bounded", TestRadianceCascadesSizes)
          .Add("Surface cache trace kernel on WARP against the CPU BVH", TestSurfaceCacheTraceOnWarp)
          .Add("Radiance cache settles in a closed box (furnace, WARP)", TestSurfaceCacheFurnaceOnWarp)
          .Add("Radiance cache settles with fewer rays than cells (furnace, WARP)", TestSurfaceCacheFurnaceSmallBudgetOnWarp)

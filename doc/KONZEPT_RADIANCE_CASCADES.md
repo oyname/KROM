@@ -436,7 +436,19 @@ nicht untersucht; Referenz und Split behandeln Himmel und Strahlen ins Freie gle
 Offen: DX11, zwei Ansichten zugleich (Szene und Spiel teilen sich die Puffer), volle Tabellen bei sehr vielen Sonden,
 Flächen nahe der Lampe etwas zu hell, Speicher (rund 170 MB), Spielmodus mit bewegten Figuren.
 
-Qualitätsstufen (Abstand, Zahl der Entfernungsstufen, Häufigkeit der äußeren) folgen, wenn das Verfahren steht.
+**Einbau (2026-12-09):** Split RC ersetzt das alte Sondengitter ganz; `shaders/radiance_cascades.hlsl` enthält nur noch
+Split RC und die Filter, der Schalter „GI: Radiance Cascades“ startet es (keine Umgebungsvariable mehr). Einstellungen nur
+noch Sondenabstand (Standard 0,25 m) und Glättung. Jede Ansicht (Szene, Spiel, Kameravorschau) hat eigene Sonden-Summen
+über die letzten Bilder; die Puffer, die in einem Bild entstehen und vergehen, teilen sich die Ansichten. Summen je Richtung in
+2 statt 3 Wörtern (Licht als RGB9E5-Mittel, Anteil und Zahl der Strahlen als Halbe). Speicher 133 MB mit einer Ansicht,
+193 MB mit zwei (vorher rund 175 MB für eine). Wo der Vorrat an Sonden voll ist, liest ein Pixel die Zellen des Surface Cache
+statt Schwarz; in Room 2, Room 0 (auch von oben über die ganze Halle) und car wurde der Vorrat nie voll [M].
+DX11 läuft (Bild wie Vulkan). GPU-Zeit mit Filtern: Room 2 2,4, Room 0 3,0, car 3,4 ms (Vulkan) [M].
+Kein Teil des exportierten Spiels: der Surface Cache selbst gibt es nur im Editor.
+
+Offen: Flächen nahe der Lampe etwas zu hell (gegen die Referenz, nicht neu gemessen), Spielmodus mit bewegten Figuren.
+
+Qualitätsstufen (Abstand, Zahl der Entfernungsstufen) folgen, wenn das Verfahren steht.
 
 ## Einschränkungen, die bleiben
 

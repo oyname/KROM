@@ -1330,10 +1330,8 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         "Shows or sets the editor's surface cache GI options (Settings > Viewport): on/off, "
         "applied to the scene, strength, the frames a pixel of the final gather averages over "
         "('gatherHistory', 4..63), the quality ('quality': high = a screen probe per 16 pixels, "
-        "very_high = per 8 pixels, calmer at 2.5 times the cost), the radiance cascades experiment "
-        "instead of the final gather ('radianceCascades', 'cascadeSpacing' = metres between its finest probes, "
-        "'cascadeLevels' = volumes of probes inside each other, each reaching twice as far, 1..4, 'cascadeInterval' = length of its shortest rays "
-        "in probe distances, 'cascadeNearRange' = metres a pixel looks around itself with rays of its own) and the GI debug view ('view': none, cells, irradiance, samples, "
+        "very_high = per 8 pixels, calmer at 2.5 times the cost), split radiance cascades "
+        "instead of the final gather ('radianceCascades', 'cascadeSpacing' = metres between its finest probes) and the GI debug view ('view': none, cells, irradiance, samples, "
         "shaded_irradiance, shaded_indirect, shaded_coverage, shaded_specular). 'reset': true "
         "clears the radiance cache. Without arguments it only reports. The answer also has the "
         "cache's cells in use, registered last frame and refused for lack of room, and its capacity. Stored in editor.settings "
@@ -1344,8 +1342,6 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         R"j("gatherHistory":{"type":"integer","minimum":4,"maximum":63},)j"
         R"j("quality":{"type":"string","enum":["high","very_high"]},)j"
         R"j("radianceCascades":{"type":"boolean"},"cascadeSpacing":{"type":"number","minimum":0.25,"maximum":1},)j"
-        R"j("cascadeLevels":{"type":"integer","minimum":1,"maximum":4},)j"
-        R"j("cascadeInterval":{"type":"number","minimum":1,"maximum":6},"cascadeNearRange":{"type":"number","minimum":0.5,"maximum":6},)j"
         R"j("view":{"type":"string","enum":["none","normal","distance","instance","nodes","cells","irradiance",)j"
         R"j("samples","shaded_irradiance","shaded_indirect","shaded_coverage","shaded_specular"]},)j"
         R"j("reset":{"type":"boolean","description":"Clear the radiance cache (every cell starts again)"}}})j",
@@ -1384,12 +1380,6 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 m_editorState.radianceCascades = call.ArgBool("radianceCascades", m_editorState.radianceCascades);
                 if (const double v = call.ArgNumber("cascadeSpacing", -1.0); v >= 0.0)
                     m_editorState.radianceCascadesSpacing = std::clamp(static_cast<float>(v), 0.25f, 1.0f);
-                if (const double v = call.ArgNumber("cascadeLevels", -1.0); v >= 0.0)
-                    m_editorState.radianceCascadesLevels = std::clamp(static_cast<int>(v), 1, 4);
-                if (const double v = call.ArgNumber("cascadeInterval", -1.0); v >= 0.0)
-                    m_editorState.radianceCascadesInterval = std::clamp(static_cast<float>(v), 1.0f, 6.0f);
-                if (const double v = call.ArgNumber("cascadeNearRange", -1.0); v >= 0.0)
-                    m_editorState.radianceCascadesNearRange = std::clamp(static_cast<float>(v), 0.5f, 6.0f);
                 if (const std::string quality = call.ArgString("quality"); !quality.empty())
                 {
                     if (quality != "high" && quality != "very_high")
@@ -1418,9 +1408,6 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 ",\"quality\":\"" + (m_editorState.surfaceCacheQuality >= 1 ? "very_high" : "high") + "\"" +
                 ",\"radianceCascades\":" + (m_editorState.radianceCascades ? "true" : "false") +
                 ",\"cascadeSpacing\":" + std::to_string(m_editorState.radianceCascadesSpacing) +
-                ",\"cascadeLevels\":" + std::to_string(m_editorState.radianceCascadesLevels) +
-                ",\"cascadeInterval\":" + std::to_string(m_editorState.radianceCascadesInterval) +
-                ",\"cascadeNearRange\":" + std::to_string(m_editorState.radianceCascadesNearRange) +
                 ",\"view\":" + JsonQuote(kGiViews[view]) +
                 ",\"cells\":" + std::to_string(counters.occupied) +
                 ",\"cellsActive\":" + std::to_string(counters.active) +

@@ -2731,14 +2731,6 @@ static void DrawEditorViewportSettings(EditorFrameContext& ctx)
                                           &ctx.state.radianceCascadesSpacing, 0.25f, 1.f, "%.2f m", ImGuiSliderFlags_AlwaysClamp);
                     if (ImGui::IsItemHovered())
                         ImGui::SetTooltip("%s", Translate("radiance_cascades.spacing_tip"));
-                    value_ui::SliderFloat(LocalizedLabel("radiance_cascades.interval").c_str(),
-                                          &ctx.state.radianceCascadesInterval, 1.f, 6.f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
-                    if (ImGui::IsItemHovered())
-                        ImGui::SetTooltip("%s", Translate("radiance_cascades.interval_tip"));
-                    value_ui::SliderFloat(LocalizedLabel("radiance_cascades.near_range").c_str(),
-                                          &ctx.state.radianceCascadesNearRange, 0.5f, 6.f, "%.1f m", ImGuiSliderFlags_AlwaysClamp);
-                    if (ImGui::IsItemHovered())
-                        ImGui::SetTooltip("%s", Translate("radiance_cascades.near_range_tip"));
                     ImGui::BeginDisabled();   // the final gather rests meanwhile
                 }
                 value_ui::Checkbox(LocalizedLabel("surface_cache.final_gather").c_str(), &ctx.state.surfaceCacheFinalGather);
