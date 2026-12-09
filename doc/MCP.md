@@ -69,7 +69,7 @@ only the first one gets the port; the second logs a warning.
 | `script_create` | Phase 3: new script (`className`, optional `folder` under `Assets/Scripts`) from the editor's template, like Create > Script |
 | `script_attach` | Phase 3: attaches a script class to an entity, one undo step, also before it is built |
 | `script_build` | Phase 3: builds and loads the script module (the first half of Play) and returns error lines on failure; never starts Play |
-| `project_export` | Exports the open project like File > Export (Release runtime, `Content/`, `shaders/`, DLLs, shader warm-up) to `<project>/Build/runtime-Release-<backend>/`; optional `backend` (`dx11`, `vulkan`) is stored as the project's backend first. Finishes when the warm-up is done; returns `ok`, `folder` and the editor's last message |
+| `project_export` | Starts an export of the open project like File > Export (Release runtime, `Content/`, `shaders/`, DLLs, shader warm-up) to `<project>/Build/runtime-Release-<backend>/`; optional `backend` (`dx11`, `vulkan`) is stored as the project's backend first. Returns once started; `editor_status` then reports `export` (`running`, `ok`, `folder`, last message) |
 
 Entity ids are the editor's stable ids. They stay the same while the editor
 runs, including across undo/redo, but not across editor restarts.

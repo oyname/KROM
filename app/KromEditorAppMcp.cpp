@@ -427,7 +427,8 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
     // ------------------------------------------------------------------ status
     server.AddTool({"editor_status",
         "Project, open scene, render backend, play state, scene view size, debug view flags and "
-        "the editor frame number. Call this first to see whether a project is loaded.",
+        "the editor frame number, and the state of the last export started with project_export. "
+        "Call this first to see whether a project is loaded.",
         R"j({"type":"object","properties":{}})j",
         [this](McpCall& call) {
             auto& ctx = *m_editorFrameCtx;
@@ -464,6 +465,11 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                     scenes += (scenes.empty() ? "" : ",") + JsonQuote(scene);
             json += ",\"scenes\":[" + scenes + "]";
             json += ",\"sceneModified\":" + std::string(!m_projectRoot.empty() && IsEditorSceneModified() ? "true" : "false");
+            if (m_mcpExport.running || m_mcpExport.finished)
+                json += ",\"export\":{\"running\":" + std::string(m_mcpExport.running ? "true" : "false") +
+                        ",\"ok\":" + (m_mcpExport.ok ? "true" : "false") +
+                        ",\"folder\":" + JsonQuote(m_mcpExport.folder) + ",\"message\":" +
+                        JsonQuote(m_editorFrameCtx ? m_editorFrameCtx->lastFileMessage : std::string{}) + "}";
             json += "}";
             call.Finish(JsonResult(std::move(json)));
             return true;
@@ -2218,53 +2224,48 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
 
     // --------------------------------------------------------- project_export
     server.AddTool({"project_export",
-        "Exports the open project as a game, like File > Export: saves the scenes, builds the Release "
-        "runtime for the project's backend (or 'backend', which is then stored as the project's backend), "
-        "copies Content/, shaders/ and the DLLs to <project>/Build/runtime-Release-<backend>/ and runs "
-        "the shader warm-up. Finishes when all of that is done (the first Release build takes long). "
-        "Returns ok, the export folder and the editor's last message. Needs 'Allow Scene Changes'.",
+        "Starts an export of the open project as a game, like File > Export: saves the scenes, builds "
+        "the Release runtime for the project's backend (or 'backend', which is then stored as the "
+        "project's backend), copies Content/, shaders/ and the DLLs to <project>/Build/runtime-Release-<backend>/ "
+        "and runs the shader warm-up. Returns once started (the first Release build takes long); "
+        "editor_status reports 'export' (running, ok, folder, message) until the next export. "
+        "Needs 'Allow Scene Changes'.",
         R"j({"type":"object","properties":{)j"
         R"j("backend":{"type":"string","enum":["dx11","vulkan"]}}})j",
         [this, sceneEditBlocked](McpCall& call) {
-            struct ExportState { bool done = false; bool ok = false; std::string folder; };
-            if (!call.state)
+            if (const std::string blocked = sceneEditBlocked(); !blocked.empty())
             {
-                if (const std::string blocked = sceneEditBlocked(); !blocked.empty())
-                {
-                    call.Fail(blocked);
-                    return true;
-                }
-                if (m_runtimeBuildJob)
-                {
-                    call.Fail("a build is already running; try again when it has finished");
-                    return true;
-                }
-                if (const std::string backend = call.ArgString("backend"); !backend.empty())
-                {
-                    const auto type = backend == "vulkan" ? renderer::DeviceFactory::BackendType::Vulkan
-                                                          : renderer::DeviceFactory::BackendType::DirectX11;
-                    if (type != m_projectBackend && m_editorFrameCtx && m_editorFrameCtx->setProjectBackend)
-                        m_editorFrameCtx->setProjectBackend(type);
-                }
-                auto state = std::make_shared<ExportState>();
-                state->folder = PathToUtf8(m_projectRoot / "Build" /
-                    (std::string("runtime-") + (m_projectSettings.exportBuild == 1 ? "RelWithDebInfo" : "Release") +
-                     (m_projectBackend == renderer::DeviceFactory::BackendType::Vulkan ? "-vulkan" : "-dx11")));
-                if (!ExportProjectBuild([state](bool ok) { state->done = true; state->ok = ok; }))
-                {
-                    call.Fail("export did not start: " +
-                              (m_editorFrameCtx ? m_editorFrameCtx->lastFileMessage : std::string{}));
-                    return true;
-                }
-                call.state = state;
-                return false;
+                call.Fail(blocked);
+                return true;
             }
-            const auto& state = *static_cast<ExportState*>(call.state.get());
-            if (!state.done)
-                return false;
-            call.Finish({!state.ok, std::string("{\"ok\":") + (state.ok ? "true" : "false") +
-                ",\"folder\":" + JsonQuote(state.folder) + ",\"message\":" +
-                JsonQuote(m_editorFrameCtx ? m_editorFrameCtx->lastFileMessage : std::string{}) + "}", {}});
+            if (m_runtimeBuildJob || m_mcpExport.running)
+            {
+                call.Fail("a build or export is already running; see editor_status 'export'");
+                return true;
+            }
+            if (const std::string backend = call.ArgString("backend"); !backend.empty())
+            {
+                const auto type = backend == "vulkan" ? renderer::DeviceFactory::BackendType::Vulkan
+                                                      : renderer::DeviceFactory::BackendType::DirectX11;
+                if (type != m_projectBackend && m_editorFrameCtx && m_editorFrameCtx->setProjectBackend)
+                    m_editorFrameCtx->setProjectBackend(type);
+            }
+            m_mcpExport = {};
+            m_mcpExport.folder = PathToUtf8(m_projectRoot / "Build" /
+                (std::string("runtime-") + (m_projectSettings.exportBuild == 1 ? "RelWithDebInfo" : "Release") +
+                 (m_projectBackend == renderer::DeviceFactory::BackendType::Vulkan ? "-vulkan" : "-dx11")));
+            if (!ExportProjectBuild([this](bool ok) {
+                    m_mcpExport.running = false;
+                    m_mcpExport.ok = ok;
+                    m_mcpExport.finished = true;
+                }))
+            {
+                call.Fail("export did not start: " +
+                          (m_editorFrameCtx ? m_editorFrameCtx->lastFileMessage : std::string{}));
+                return true;
+            }
+            m_mcpExport.running = true;
+            call.Finish(JsonResult("{\"started\":true,\"folder\":" + JsonQuote(m_mcpExport.folder) + "}"));
             return true;
         }});
 

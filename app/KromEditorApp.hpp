@@ -392,6 +392,9 @@ private:
     // eines Builds beendet wird (Thread wird dann abgekoppelt).
     std::shared_ptr<RuntimeBuildJob> m_runtimeBuildJob;
     std::function<void(bool ok)> m_exportFinished;   // ExportProjectBuild's onFinished
+    // Last export started by the MCP tool project_export (reported by editor_status).
+    struct McpExportState { bool running = false; bool finished = false; bool ok = false; std::string folder; };
+    McpExportState m_mcpExport;
     // Set by PollRuntimeBuild right before a job's onFinished: true when the user
     // pressed Cancel, so the callback can say "cancelled" instead of "failed".
     bool m_buildJobCancelled = false;
