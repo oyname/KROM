@@ -122,7 +122,10 @@ void DX11CommandList::BeginRenderPass(const RenderPassBeginInfo& info)
         UINT flags = 0;
         if (info.clearDepth)   flags |= D3D11_CLEAR_DEPTH;
         if (info.clearStencil) flags |= D3D11_CLEAR_STENCIL;
-        m_ctx->ClearDepthStencilView(dsv, flags, info.depthClear.depth, info.depthClear.stencil);
+        // depthClear is written as for normal depth (1 = far); reversed depth
+        // stores far as 0 (RendererTypes.hpp, kSceneDepthReversed).
+        const float clearDepth = info.reversedZ ? 1.0f - info.depthClear.depth : info.depthClear.depth;
+        m_ctx->ClearDepthStencilView(dsv, flags, clearDepth, info.depthClear.stencil);
     }
 #else
     (void)info;

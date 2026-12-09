@@ -214,9 +214,18 @@ public:
     // Gibt die Clipspace-Korrekturmatrix zurück, die vor die Projektionsmatrix
     // multipliziert werden muss. Alle heutigen Backends geben Identity zurück;
     // ein Backend mit anderem Clipspace überschreibt dies.
+    // Reversed Z for the scene depth (kSceneDepthReversed): z' = w - z maps
+    // near to 1 and far to 0. Backends with another clip space multiply their
+    // correction onto this.
     [[nodiscard]] virtual math::Mat4 GetClipSpaceAdjustment() const
     {
-        return math::Mat4::Identity();
+        math::Mat4 adjust = math::Mat4::Identity();
+        if (kSceneDepthReversed)
+        {
+            adjust.m[2][2] = -1.0f;
+            adjust.m[3][2] = 1.0f;
+        }
+        return adjust;
     }
 
     [[nodiscard]] virtual math::Mat4 GetShadowClipSpaceAdjustment() const
@@ -367,6 +376,9 @@ public:
         bool               clearColor  = true;
         bool               clearDepth  = true;
         bool               clearStencil = false;
+        // The depth target holds reversed scene depth (near = 1, far = 0):
+        // the backend clears with 1 - depthClear.depth. False for shadow maps.
+        bool               reversedZ   = true;
 
         // Multiple render targets: colour-only targets bound as attachments
         // 1..extraColorTargetCount beside renderTarget (same size and sample

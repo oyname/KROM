@@ -274,19 +274,20 @@ void RcInitDepthSize()
 
 #if defined(RC_MARK) || defined(RC_COUNT) || defined(RC_TRACE) || defined(RC_OUTPUT)
 // The surface of a half-resolution texel: the nearest of its 2 x 2 pixels.
+// The scene depth is reversed (near = 1, far/sky = 0): nearest = largest.
 bool RcSurface(uint2 texel, out float3 P, out float3 n, out float viewDepth)
 {
     const int2 corner = int2(texel) * 2;
     int2 pixel = corner;
-    float depth = 1.0f;
+    float depth = 0.0f;
     [unroll] for (uint i = 0u; i < 4u; ++i)
     {
         const int2 candidate = corner + int2(i & 1u, i >> 1u);
-        const float d = all(candidate < gDepthSize) ? RcDepth(candidate) : 1.0f;
-        if (d < depth) { depth = d; pixel = candidate; }
+        const float d = all(candidate < gDepthSize) ? RcDepth(candidate) : 0.0f;
+        if (d > depth) { depth = d; pixel = candidate; }
     }
     P = float3(0.0f, 0.0f, 0.0f); n = P; viewDepth = 0.0f;
-    if (depth >= 1.0f)
+    if (depth <= 0.0f)
         return false;
     P = RcPositionAt(pixel);
     n = RcNormal(pixel, P);
@@ -821,8 +822,8 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
 {
     RcInitDepthSize();
     const int2 pixel = int2(pos.xy);
-    if (RcDepth(pixel) >= 1.0f)
-        return float4(0.0f, 0.0f, 0.0f, 0.0f);   // sky
+    if (RcDepth(pixel) <= 0.0f)
+        return float4(0.0f, 0.0f, 0.0f, 0.0f);   // sky (reversed depth: far = 0)
     const float3 P = RcPositionAt(pixel);
     const float3 n = RcNormal(pixel, P);
     const float viewDepth = RcViewDepth(P);

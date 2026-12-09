@@ -25,7 +25,7 @@ struct UnlitMaterialCreateInfo
     ShaderHandle fragmentShader;
     VertexLayout vertexLayout;
     Format       colorFormat = Format::RGBA16_FLOAT;
-    Format       depthFormat = Format::D24_UNORM_S8_UINT;
+    Format       depthFormat = kSceneDepthFormat;
     RenderPassID renderPass  = StandardRenderPasses::Opaque();
 
     math::Vec4 baseColorFactor{1.f, 1.f, 1.f, 1.f};

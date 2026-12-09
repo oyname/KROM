@@ -8,6 +8,7 @@
 // McpServer::Pump; none of them saves scenes or project files.
 // =============================================================================
 #include "app/KromEditorApp.hpp"
+#include "addons/shadow/ShadowFeature.hpp"
 #include "addons/surface_cache/SurfaceCacheFeature.hpp"
 
 #ifdef KROM_EDITOR_HAS_IMGUI
@@ -1495,7 +1496,8 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
     // ----------------------------------------------------- render_settings_set
     server.AddTool({"render_settings_set",
         "Changes live render options for A/B tests (shadow resolution and filter, GTAO, SSR, "
-        "contact shadows, MSAA, post AA, tonemapper, BRDF options). Only the given values change. "
+        "contact shadows, MSAA, post AA, tonemapper, BRDF options, the shadow mask prototype). Only "
+        "the given values change. "
         "Nothing is written to the project: 'reset': true brings back the project's values, and "
         "so do loading a project, saving the project settings and stopping play. Finishes after "
         "two rendered frames.",
@@ -1510,7 +1512,8 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         R"j("gtao":{"type":"boolean"},"ssr":{"type":"boolean"},"contactShadows":{"type":"boolean"},)j"
         R"j("specularOcclusion":{"type":"boolean"},"heightCorrelatedVisibility":{"type":"boolean"},)j"
         R"j("perLightDiffuseFresnel":{"type":"boolean"},"multiScatterCompensation":{"type":"boolean"},)j"
-        R"j("specularAntiAliasing":{"type":"boolean"},"burleyDiffuse":{"type":"boolean"}}})j",
+        R"j("specularAntiAliasing":{"type":"boolean"},"burleyDiffuse":{"type":"boolean"},)j"
+        R"j("shadowMask":{"type":"boolean","description":"Shadow mask pass before the opaque pass (prototype); reset brings back the start value"}}})j",
         [this](McpCall& call) {
             if (!call.state)
             {
@@ -1518,6 +1521,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 if (call.ArgBool("reset", false))
                 {
                     ApplyProjectRenderSettings();
+                    engine::addons::shadow::SetShadowMaskEnabled(engine::addons::shadow::ShadowMaskEnabledByDefault());
                 }
                 else
                 {
@@ -1573,13 +1577,16 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                         return true;
                     }
                     live.Set(r);
+                    engine::addons::shadow::SetShadowMaskEnabled(
+                        call.ArgBool("shadowMask", engine::addons::shadow::IsShadowMaskEnabled()));
                 }
                 call.state = std::make_shared<int>(0);
                 return false;
             }
             if (call.FramesWaited() < kSettleFrames)
                 return false;
-            call.Finish(JsonResult("{\"live\":" + RenderSettingsJson(LiveRenderSettings().Get()) + "}"));
+            call.Finish(JsonResult("{\"live\":" + RenderSettingsJson(LiveRenderSettings().Get()) +
+                                   ",\"shadowMask\":" + (engine::addons::shadow::IsShadowMaskEnabled() ? "true" : "false") + "}"));
             return true;
         }});
 

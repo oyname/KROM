@@ -256,7 +256,7 @@ static PipelineHandle MakeDilatePipeline(IDevice& device, ShaderHandle vs, Shade
     // Ziel ist GTAOComposite bzw. HDRSceneColor (RGResourceKind::RenderTarget) samt
     // impliziter D24S8-Tiefe; das Format muss zur Pipeline passen (Vulkan Dynamic
     // Rendering, VUID-08914), auch ohne Tiefentest.
-    desc.depthFormat                   = Format::D24_UNORM_S8_UINT;
+    desc.depthFormat                   = kSceneDepthFormat;
     desc.sampleCount                   = 1u;
     desc.rasterizer.cullMode           = CullMode::None;
     desc.depthStencil.depthEnable      = false;

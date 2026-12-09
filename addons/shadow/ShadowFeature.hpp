@@ -38,4 +38,13 @@ inline constexpr renderer::FrameParameterBlockDesc kShadowFilterFrameParameterBl
 [[nodiscard]] std::unique_ptr<renderer::IEngineFeature> CreateShadowFeature(
     ShadowFeatureConfig config = {});
 
+// Shadow mask prototype (ShadowFeature.cpp): on by default, off with the
+// environment variable KROM_SHADOW_MASK=0. Switchable at run time for A/B
+// comparisons in the same session (MCP render_settings_set "shadowMask");
+// the frame graphs are rebuilt on a change.
+void SetShadowMaskEnabled(bool enabled) noexcept;
+[[nodiscard]] bool IsShadowMaskEnabled() noexcept;
+// The start value (environment variable).
+[[nodiscard]] bool ShadowMaskEnabledByDefault() noexcept;
+
 } // namespace engine::addons::shadow

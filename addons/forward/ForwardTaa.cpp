@@ -168,7 +168,7 @@ float4 main(PSInput IN) : SV_TARGET
     float3 m2 = 0.0f;
     float3 boxMin = 1e30f;
     float3 boxMax = -1e30f;
-    float  nearest = 1.0f;
+    float  nearest = 0.0f;   // reversed depth: near = 1, far/sky = 0
     int2   nearestOffset = int2(0, 0);
     [unroll]
     for (int y = -1; y <= 1; ++y)
@@ -183,7 +183,7 @@ float4 main(PSInput IN) : SV_TARGET
             boxMin = min(boxMin, c);
             boxMax = max(boxMax, c);
             const float d = tDepth.Load(int3(p, 0)).r;
-            if (d < nearest)
+            if (d > nearest)
             {
                 nearest = d;
                 nearestOffset = int2(x, y);
@@ -471,7 +471,7 @@ bool EnsureTaaResources(IDevice& device, TaaGpuResources& res)
         // The scene colour is a render target with D24S8 attached; the
         // pipeline depth format must match it (Vulkan VUID-08914).
         res.copyPipeline = CreateFullscreenPipeline(device, res.vertexShader, res.copyShader,
-                                                    Format::D24_UNORM_S8_UINT, "ForwardTaaCopy_Pipeline");
+                                                    kSceneDepthFormat, "ForwardTaaCopy_Pipeline");
     }
     if (!res.Ready())
     {

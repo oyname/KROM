@@ -22,7 +22,7 @@ struct MaterialRuntimeDesc
     VertexLayout       vertexLayout;
 
     Format colorFormat = Format::RGBA16_FLOAT;
-    Format depthFormat = Format::D24_UNORM_S8_UINT;
+    Format depthFormat = kSceneDepthFormat;
 };
 
 } // namespace engine::renderer

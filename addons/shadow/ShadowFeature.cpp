@@ -18,6 +18,7 @@
 #include "renderer/ShaderCompiler.hpp"
 #include "rendergraph/CompiledFrame.hpp"
 #include "core/Debug.hpp"
+#include <atomic>
 #include <cstdlib>
 #include <cmath>
 #include <cstdint>
@@ -502,6 +503,7 @@ public:
             staticPass.renderPass.viewportWidth      = atlasSize;
             staticPass.renderPass.viewportHeight     = atlasSize;
             staticPass.renderPass.clearDepth         = false;
+            staticPass.renderPass.reversedZ          = false; // shadow maps keep normal depth
             ctx.recipe.passes.push_back(std::move(staticPass));
 
             ctx.callbacks.Register("frame.shadow.static",
@@ -525,6 +527,7 @@ public:
         shadowPass.renderPass.viewportHeight      = atlasSize;
         // The cached atlas keeps its content; each redrawn tile is cleared alone.
         shadowPass.renderPass.clearDepth          = atlas == nullptr;
+        shadowPass.renderPass.reversedZ           = false; // shadow maps keep normal depth
         ctx.recipe.passes.push_back(std::move(shadowPass));
 
         // Executor – Atlas-Layout, Per-View VP-Matrix, Draw.
@@ -882,6 +885,12 @@ private:
     return !(value && value[0] == '0');
 }
 
+std::atomic<bool>& ShadowMaskEnabledFlag() noexcept
+{
+    static std::atomic<bool> enabled{ ShadowMaskEnabledByEnvironment() };
+    return enabled;
+}
+
 [[nodiscard]] ShaderHandle CompileShadowMaskShader(renderer::IDevice& device,
                                                              assets::ShaderTargetProfile target,
                                                              assets::ShaderStage stage,
@@ -981,7 +990,7 @@ public:
     static constexpr std::string_view kExecutor      = "frame.shadow_mask";
 
     explicit ShadowMaskPassContributor(std::shared_ptr<ShadowMaskGpu> gpu)
-        : m_gpu(std::move(gpu)), m_enabled(ShadowMaskEnabledByEnvironment())
+        : m_gpu(std::move(gpu))
     {
     }
 
@@ -989,11 +998,20 @@ public:
 
     uint32_t GetContributorId() const noexcept override { return kId; }
     renderer::PassPhase GetPhase() const noexcept override { return renderer::PassPhase::AfterDepthPrepass; }
-    bool DeclaresResource(std::string_view name) const noexcept override { return m_enabled && name == kMaskResource; }
+    bool DeclaresResource(std::string_view name) const noexcept override
+    {
+        return ShadowMaskEnabledFlag().load(std::memory_order_relaxed) && name == kMaskResource;
+    }
+    // A switch rebuilds the frame graphs.
+    uint64_t GetStructureRevision() const noexcept override
+    {
+        return ShadowMaskEnabledFlag().load(std::memory_order_relaxed) ? 1u : 0u;
+    }
 
     void BuildPass(const renderer::PassBuildContext& ctx) const override
     {
-        if (!m_enabled || !ctx.frame.enableDepthPrepass || ctx.frame.ActiveShadowResolution() == 0u)
+        if (!ShadowMaskEnabledFlag().load(std::memory_order_relaxed) || !ctx.frame.enableDepthPrepass ||
+            ctx.frame.ActiveShadowResolution() == 0u)
             return;
         auto runtime = ctx.frame.runtimeBindings;
         renderer::IDevice* device = runtime && runtime->resources.gpuRuntime
@@ -1061,7 +1079,6 @@ public:
 
 private:
     std::shared_ptr<ShadowMaskGpu>            m_gpu;
-    bool                                      m_enabled = true;
     mutable renderer::ShaderRuntime*          m_shaderRuntime = nullptr;
 };
 
@@ -1140,6 +1157,21 @@ private:
 };
 
 } // namespace
+
+void SetShadowMaskEnabled(bool enabled) noexcept
+{
+    ShadowMaskEnabledFlag().store(enabled, std::memory_order_relaxed);
+}
+
+bool IsShadowMaskEnabled() noexcept
+{
+    return ShadowMaskEnabledFlag().load(std::memory_order_relaxed);
+}
+
+bool ShadowMaskEnabledByDefault() noexcept
+{
+    return ShadowMaskEnabledByEnvironment();
+}
 
 std::unique_ptr<renderer::IEngineFeature> CreateShadowFeature(ShadowFeatureConfig config)
 {

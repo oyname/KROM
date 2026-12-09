@@ -34,7 +34,7 @@ public:
         VertexLayout     vertexLayout;
         RenderPassID     renderPass    = StandardRenderPasses::Opaque();
         Format           colorFormat   = Format::RGBA16_FLOAT;
-        Format           depthFormat   = Format::D24_UNORM_S8_UINT;
+        Format           depthFormat   = kSceneDepthFormat;
         MaterialCullMode cullMode      = MaterialCullMode::None;
         WindingOrder     frontFace     = WindingOrder::CCW;
         bool             castShadows   = true;

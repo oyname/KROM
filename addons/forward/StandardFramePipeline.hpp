@@ -617,6 +617,7 @@ namespace engine::renderer {
                 FrameRecipePassDesc shadow = MakePass(StandardFramePassID::Shadow, StandardFrameExecutorID::Shadow);
                 AddAccess(shadow, StandardFrameResourceID::ShadowMap, FrameRecipeAccessKind::WriteDepthStencil);
                 ConfigureRenderPass(shadow, StandardFrameResourceID::ShadowMap, p.shadowMapSize, p.shadowMapSize, false, true);
+                shadow.renderPass.reversedZ = false; // shadow maps keep normal depth
                 recipe.passes.push_back(std::move(shadow));
             }
 

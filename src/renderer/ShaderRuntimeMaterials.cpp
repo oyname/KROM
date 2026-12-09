@@ -406,6 +406,7 @@ PipelineDesc ShaderRuntime::BuildPipelineDescForPass(const IShaderMaterialSource
         }
         pd.colorFormat = Format::Unknown;
         pd.depthFormat = Format::D32_FLOAT;
+        pd.depthStencil.reversedZ = false; // shadow maps keep normal depth
         pd.rasterizer.depthBias       = m_shadowDepthBias;
         pd.rasterizer.slopeScaledBias = m_shadowSlopeBias;
         // Depth clamping ("pancaking"): casters in front of the shadow view's near

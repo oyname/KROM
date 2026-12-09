@@ -86,7 +86,7 @@ float2 main(float4 pos : SV_POSITION) : SV_Target
     gFarDepthSize = int2(w, h);
 
     const int2 pixel = int2(pos.xy);
-    if (ScFarLoadDepth(pixel) >= 1.0f)
+    if (ScFarLoadDepth(pixel) <= 0.0f)   // sky (reversed depth: far = 0)
         return float2(1.0f, 0.0f);   // sky
 
     const float3 P = ScFarPositionAt(pixel);

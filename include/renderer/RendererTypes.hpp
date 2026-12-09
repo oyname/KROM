@@ -205,12 +205,21 @@ struct ClearValue
 // Colour attachments a render pass may bind beside the main target (MRT).
 inline constexpr uint32_t kMaxExtraColorTargets = 3u;
 
+// Scene depth (prepass, opaque, transparent, gizmos, ...): 32-bit float with
+// reversed Z. The clip space adjustment of every device maps near to 1 and
+// far to 0 (IDevice::GetClipSpaceAdjustment), so the float's fine steps near
+// 0 hold the far distances. Shadow maps keep the normal direction.
+inline constexpr Format kSceneDepthFormat   = Format::D32_FLOAT;
+inline constexpr bool   kSceneDepthReversed = true;
+// Depth value of "nothing drawn" (cleared) in the scene depth.
+inline constexpr float  kSceneDepthFar      = 0.0f;
+
 struct RenderTargetDesc
 {
     uint32_t    width       = 0u;
     uint32_t    height      = 0u;
     Format      colorFormat = Format::RGBA8_UNORM_SRGB;
-    Format      depthFormat = Format::D24_UNORM_S8_UINT;
+    Format      depthFormat = kSceneDepthFormat;
     uint32_t    sampleCount = 1u;
     bool        hasDepth    = true;
     bool        hasColor    = true;
@@ -280,9 +289,29 @@ struct DepthStencilState
 {
     bool        depthEnable   = true;
     bool        depthWrite    = true;
+    // Written for "nearer = smaller" (Less). Against the scene depth, which is
+    // reversed (near = 1, far = 0, kSceneDepthReversed), the backend flips it
+    // (EffectiveDepthFunc); shadow map pipelines set reversedZ = false.
     DepthFunc   depthFunc     = DepthFunc::Less;
     bool        stencilEnable = false;
+    bool        reversedZ     = true;
 };
+
+// The depth function a backend applies: Less becomes Greater etc. when the
+// pipeline draws against reversed depth.
+[[nodiscard]] constexpr DepthFunc EffectiveDepthFunc(const DepthStencilState& ds) noexcept
+{
+    if (!ds.reversedZ)
+        return ds.depthFunc;
+    switch (ds.depthFunc)
+    {
+    case DepthFunc::Less:         return DepthFunc::Greater;
+    case DepthFunc::LessEqual:    return DepthFunc::GreaterEqual;
+    case DepthFunc::Greater:      return DepthFunc::Less;
+    case DepthFunc::GreaterEqual: return DepthFunc::LessEqual;
+    default:                      return ds.depthFunc;
+    }
+}
 
 // =============================================================================
 // Vertex Layout
@@ -370,7 +399,7 @@ struct PipelineDesc
     std::array<Format, kMaxExtraColorTargets> extraColorFormats{};
     uint32_t                     extraColorCount = 0u;
     uint8_t                      extraColorWriteMask = 0xFu;   // 0 = shader does not write them
-    Format                       depthFormat = Format::D24_UNORM_S8_UINT;
+    Format                       depthFormat = kSceneDepthFormat;
     uint32_t                     sampleCount = 1u;
     std::string                  debugName;
     PipelineClass                pipelineClass = PipelineClass::Graphics;

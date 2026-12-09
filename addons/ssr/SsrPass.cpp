@@ -194,7 +194,7 @@ float3 ScenePosition(float2 uv, out float viewDepth)
 {
     const float d = tSceneDepth.SampleLevel(sPoint, uv, 0);
     const float3 S = WorldFromDepth(uv, d);
-    viewDepth = d >= 0.999999f ? 1e30f : ViewDepth(S);
+    viewDepth = d <= 0.0f ? 1e30f : ViewDepth(S);   // reversed depth: far/sky = 0
     return S;
 }
 
@@ -237,7 +237,7 @@ float4 main(PSInput IN) : SV_TARGET
     if (nr.w < 0.5f || ssrIntensity <= 0.0f || nr.z >= ssrMaxRoughness)
         return float4(0.0f, 0.0f, 0.0f, 0.0f);
     const float depth = tSceneDepth.Load(int3(pixel, 0));
-    if (depth >= 0.999999f)
+    if (depth <= 0.0f)   // sky (reversed depth: far = 0)
         return float4(0.0f, 0.0f, 0.0f, 0.0f);
 
     const float2 uv = (float2(pixel) + 0.5f) / max(screenSize.xy, float2(1.0f, 1.0f));
@@ -595,7 +595,7 @@ bool InitializeSsrResources(IDevice& device, SsrGpuResources& res)
     // The scene composite is an RGResourceKind::RenderTarget (D24S8 attached);
     // the pipeline depth format must match it (Vulkan VUID-08914).
     PipelineDesc composite = FullscreenPipelineDesc(res.vsFullscreen, res.psComposite, Format::RGBA16_FLOAT,
-                                                    Format::D24_UNORM_S8_UINT, "SsrComposite");
+                                                    kSceneDepthFormat, "SsrComposite");
     composite.blendStates[0].blendEnable = true;
     composite.blendStates[0].srcBlend    = BlendFactor::One;
     composite.blendStates[0].dstBlend    = BlendFactor::One;
@@ -604,7 +604,7 @@ bool InitializeSsrResources(IDevice& device, SsrGpuResources& res)
     res.pipelineComposite = device.CreatePipeline(composite);
 
     res.pipelineCopy = device.CreatePipeline(
-        FullscreenPipelineDesc(res.vsFullscreen, res.psCopy, Format::RGBA16_FLOAT, Format::D24_UNORM_S8_UINT, "SsrCopy"));
+        FullscreenPipelineDesc(res.vsFullscreen, res.psCopy, Format::RGBA16_FLOAT, kSceneDepthFormat, "SsrCopy"));
 
     if (!res.pipelineResolve.IsValid() || !res.pipelineTrace.IsValid() || !res.pipelineFilter.IsValid() ||
         !res.pipelineComposite.IsValid() || !res.pipelineCopy.IsValid())

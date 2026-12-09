@@ -1228,7 +1228,7 @@ float4 main(float4 positionCS : SV_POSITION) : SV_Target
         geomN = -geomN;
 
     float4 result = float4(1.0f, 1.0f, 1.0f, 1.0f);
-    if (depth >= 0.999999f || (debugFlags & DBG_DISABLE_SHADOWS))
+    if (depth <= 0.0f || (debugFlags & DBG_DISABLE_SHADOWS))   // sky: reversed depth, far = 0
         return result;
 
     [loop]

@@ -2493,7 +2493,7 @@ namespace engine::renderer::vulkan {
         VkPipelineDepthStencilStateCreateInfo ds{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
         ds.depthTestEnable = desc.depthStencil.depthEnable ? VK_TRUE : VK_FALSE;
         ds.depthWriteEnable = desc.depthStencil.depthWrite ? VK_TRUE : VK_FALSE;
-        ds.depthCompareOp = ToVkCompareOp(desc.depthStencil.depthFunc);
+        ds.depthCompareOp = ToVkCompareOp(EffectiveDepthFunc(desc.depthStencil));
         ds.stencilTestEnable = desc.depthStencil.stencilEnable ? VK_TRUE : VK_FALSE;
 
         VkPipelineColorBlendAttachmentState attachment{};

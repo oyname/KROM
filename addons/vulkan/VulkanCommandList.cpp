@@ -1128,7 +1128,10 @@ void VulkanCommandList::BeginRenderPass(const RenderPassBeginInfo& info)
         depthAttachment.imageLayout = depthLayout;
         depthAttachment.loadOp = info.clearDepth ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
         depthAttachment.storeOp = info.readOnlyDepth ? VK_ATTACHMENT_STORE_OP_NONE : VK_ATTACHMENT_STORE_OP_STORE;
-        depthAttachment.clearValue.depthStencil = { info.depthClear.depth, info.depthClear.stencil };
+        // depthClear is written as for normal depth (1 = far); reversed depth
+        // stores far as 0 (RendererTypes.hpp, kSceneDepthReversed).
+        const float clearDepth = info.reversedZ ? 1.0f - info.depthClear.depth : info.depthClear.depth;
+        depthAttachment.clearValue.depthStencil = { clearDepth, info.depthClear.stencil };
     }
 
     VkRenderingInfo rendering{ VK_STRUCTURE_TYPE_RENDERING_INFO };

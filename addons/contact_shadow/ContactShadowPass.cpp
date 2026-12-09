@@ -130,8 +130,8 @@ float LinearDepth(float3 positionWS)
 bool PixelLinearDepth(int2 p, out float z)
 {
     const float d = LoadDepth(p);
-    z = d >= 0.999999f ? 0.0f : LinearDepth(WorldPosition((float2(clamp(p, int2(0, 0), gSize - 1)) + 0.5f) / float2(gSize), d));
-    return d < 0.999999f;
+    z = d <= 0.0f ? 0.0f : LinearDepth(WorldPosition((float2(clamp(p, int2(0, 0), gSize - 1)) + 0.5f) / float2(gSize), d));
+    return d > 0.0f;   // reversed depth: far/sky = 0
 }
 
 // Change of the linear depth per pixel along one axis at pixel p (centre depth
@@ -185,7 +185,7 @@ float2 main(PSInput IN) : SV_TARGET
     if (dot(Ng, cameraPositionWS.xyz - P) < 0.0f)
         Ng = -Ng;
 
-    if (depth >= 0.999999f)
+    if (depth <= 0.0f)   // sky (reversed depth: far = 0)
         return float2(1.0f, farPlane);
 
     const float  z = LinearDepth(P);
@@ -223,7 +223,7 @@ float2 main(PSInput IN) : SV_TARGET
 
         const int2  sp = int2(suv * size);
         const float sd = LoadDepth(sp);
-        if (sd >= 0.999999f)
+        if (sd <= 0.0f)
             continue;
         // The depth buffer holds the surface at the pixel centre; the ray point
         // lies somewhere inside the pixel. On a surface seen at a grazing angle

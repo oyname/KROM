@@ -661,7 +661,7 @@ void GpuResourceRuntime::AllocateTransientTargets(rendergraph::RenderGraph& rg)
         else if (res.kind == rendergraph::RGResourceKind::RenderTarget)
         {
             desc.hasDepth = true;
-            desc.depthFormat = Format::D24_UNORM_S8_UINT;
+            desc.depthFormat = kSceneDepthFormat;
         }
 
         return desc;
