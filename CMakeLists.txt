@@ -424,6 +424,7 @@ add_subdirectory(addons/shadow)
 add_subdirectory(addons/gtao)
 add_subdirectory(addons/contact_shadow)
 add_subdirectory(addons/surface_cache)
+add_subdirectory(addons/radiance_cascades)
 add_subdirectory(addons/ssr)
 add_subdirectory(addons/probes)
 add_subdirectory(addons/postprocess)
@@ -701,6 +702,7 @@ function(krom_add_editor target platform_target backend_addon backend_define)
         engine_gtao
         engine_contact_shadow
         engine_surface_cache
+        engine_radiance_cascades
         engine_ssr
         engine_probes
         engine_outline
@@ -964,6 +966,7 @@ target_link_libraries(krom_tests PRIVATE
     engine_shadow
     engine_contact_shadow
     engine_surface_cache
+    engine_radiance_cascades
     engine_animation
     engine_prefab
     engine_script

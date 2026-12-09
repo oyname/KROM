@@ -2721,6 +2721,18 @@ static void DrawEditorViewportSettings(EditorFrameContext& ctx)
                                       0.f, 2.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("%s", Translate("surface_cache.strength_tip"));
+                value_ui::Checkbox(LocalizedLabel("radiance_cascades.enabled").c_str(), &ctx.state.radianceCascades);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s", Translate("radiance_cascades.enabled_tip"));
+                const bool cascades = ctx.state.radianceCascades;
+                if (cascades)
+                {
+                    value_ui::SliderFloat(LocalizedLabel("radiance_cascades.spacing").c_str(),
+                                          &ctx.state.radianceCascadesSpacing, 0.25f, 1.f, "%.2f m", ImGuiSliderFlags_AlwaysClamp);
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("%s", Translate("radiance_cascades.spacing_tip"));
+                    ImGui::BeginDisabled();   // the final gather rests meanwhile
+                }
                 value_ui::Checkbox(LocalizedLabel("surface_cache.final_gather").c_str(), &ctx.state.surfaceCacheFinalGather);
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("%s", Translate("surface_cache.final_gather_tip"));
@@ -2739,6 +2751,8 @@ static void DrawEditorViewportSettings(EditorFrameContext& ctx)
                     if (ImGui::IsItemHovered())
                         ImGui::SetTooltip("%s", Translate("surface_cache.quality_tip"));
                 }
+                if (cascades)
+                    ImGui::EndDisabled();
             }
             const char* giViews[] = { Translate("surface_cache.view_none"), Translate("surface_cache.view_normal"),
                                       Translate("surface_cache.view_distance"), Translate("surface_cache.view_instance"),

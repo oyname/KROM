@@ -11,6 +11,7 @@
 #include "addons/ssr/SsrPass.hpp"
 #include "addons/contact_shadow/ContactShadowPass.hpp"
 #include "addons/surface_cache/SurfaceCacheTypes.hpp"
+#include "addons/radiance_cascades/RadianceCascadesFeature.hpp"
 #include "addons/shadow/ShadowExtraction.hpp"
 #include "addons/lighting/LightingComponents.hpp"
 #include "addons/mesh_renderer/MeshBounds.hpp"
@@ -394,6 +395,7 @@ private:
     std::shared_ptr<renderer::addons::ssr::SsrGpuResources>      m_ssrResources;
     std::shared_ptr<renderer::addons::contact_shadow::ContactShadowGpuResources> m_contactShadowResources;
     std::shared_ptr<renderer::addons::surface_cache::SurfaceCacheGpuResources> m_surfaceCacheResources;
+    std::shared_ptr<renderer::addons::radiance_cascades::RadianceCascadesResources> m_radianceCascades;
     // Shadow resolution and filter of the quality level; read by the shadow add-on every frame.
     std::shared_ptr<addons::shadow::ShadowQualitySettings> m_shadowQuality =
         std::make_shared<addons::shadow::ShadowQualitySettings>();

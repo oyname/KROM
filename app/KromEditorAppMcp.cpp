@@ -286,6 +286,10 @@ struct ScreenshotState
     engine::math::Vec3 cameraStartPosition{};
     float cameraStartYaw = 0.0f;
     float cameraStartPitch = 0.0f;
+    // The same for an object, without an undo step.
+    EntityID entity = NULL_ENTITY;
+    engine::math::Vec3 entityStep{};
+    engine::math::Vec3 entityStart{};
     std::chrono::steady_clock::time_point start;
     std::vector<Image> images;
     std::vector<std::pair<uint32_t, uint32_t>> tileSizes;
@@ -797,8 +801,18 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         R"j("intervalMs":{"type":"integer","description":"Time between images, default 100, 16 to 2000"},)j"
         R"j("columns":{"type":"integer","description":"Images per row of the grid, default up to 8"},)j"
         R"j("cameraStep":{"type":"object","description":"Scene view with frames > 1: moves the editor camera after each image by position [dx,dy,dz], yawDeg and pitchDeg (constant motion between consecutive frames; use intervalMs 16 so every rendered frame is an image). The camera returns to its start afterwards",)j"
-        R"j("properties":{"position":{"type":"array","items":{"type":"number"}},"yawDeg":{"type":"number"},"pitchDeg":{"type":"number"}}}}})j",
+        R"j("properties":{"position":{"type":"array","items":{"type":"number"}},"yawDeg":{"type":"number"},"pitchDeg":{"type":"number"}}},)j"
+        R"j("entityStep":{"type":"object","description":"With frames > 1: moves the object id after each image by position [dx,dy,dz] in its parent's space. It returns to its start afterwards. Needs 'Allow Scene Changes', not in play mode",)j"
+        R"j("properties":{"id":{"type":"integer"},"position":{"type":"array","items":{"type":"number"}}}}}})j",
         [this](McpCall& call) {
+            const auto placeEntity = [this](const ScreenshotState& s, float steps) {
+                auto* transform = s.entity.IsValid() && m_editorFrameCtx && m_editorFrameCtx->world.IsAlive(s.entity)
+                                ? m_editorFrameCtx->world.Get<TransformComponent>(s.entity) : nullptr;
+                if (!transform)
+                    return;
+                transform->localPosition = s.entityStart + s.entityStep * steps;
+                transform->dirty = true;
+            };
             if (!call.state)
             {
                 auto state = std::make_shared<ScreenshotState>();
@@ -830,6 +844,28 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                     state->cameraStartPosition = cam.position;
                     state->cameraStartYaw = cam.yawDeg;
                     state->cameraStartPitch = cam.pitchDeg;
+                }
+                if (const auto* move = call.Args().Get("entityStep"); move && move->IsObject() && state->frames > 1u)
+                {
+                    const auto* id = move->Get("id");
+                    const auto* position = move->Get("position");
+                    if (!renderer::addons::editor::GetEditorPreferences().mcpAllowSceneEdits || m_playActive)
+                    {
+                        call.Fail("entityStep needs 'Allow Scene Changes' and does not work in play mode");
+                        return true;
+                    }
+                    if (id && id->IsNumber() && m_editorFrameCtx)
+                        state->entity = renderer::addons::editor::ResolveEditorEntity(*m_editorFrameCtx,
+                                                                                      static_cast<EditorEntityId>(id->numVal));
+                    const auto* transform = state->entity.IsValid()
+                                          ? m_editorFrameCtx->world.Get<TransformComponent>(state->entity) : nullptr;
+                    if (!transform || !position || !position->IsArray() || position->arrayVal.size() != 3u)
+                    {
+                        call.Fail("entityStep needs the id of an object and position [dx,dy,dz]");
+                        return true;
+                    }
+                    state->entityStep = position->AsVec3();
+                    state->entityStart = transform->localPosition;
                 }
                 call.state = state;
                 // A docked animation window behind another tab draws no preview:
@@ -883,6 +919,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 if (!device->ReadTexturePixels(device->GetRenderTargetColorTexture(rt), image.rgba, image.width, image.height) ||
                     image.rgba.size() != size_t(image.width) * image.height * 4u)
                 {
+                    placeEntity(state, 0.0f);
                     call.Fail("reading the view back from the GPU failed");
                     return true;
                 }
@@ -891,6 +928,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             auto& cam = m_editorState.editorCamera;
             if (state.images.size() < state.frames)
             {
+                placeEntity(state, static_cast<float>(state.images.size()));
                 if (state.cameraMoves)
                 {
                     const float n = static_cast<float>(state.images.size());
@@ -900,6 +938,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 }
                 return false;
             }
+            placeEntity(state, 0.0f);
             if (state.cameraMoves)
             {
                 cam.position = state.cameraStartPosition;
@@ -1291,7 +1330,8 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         "Shows or sets the editor's surface cache GI options (Settings > Viewport): on/off, "
         "applied to the scene, strength, the frames a pixel of the final gather averages over "
         "('gatherHistory', 4..63), the quality ('quality': high = a screen probe per 16 pixels, "
-        "very_high = per 8 pixels, calmer at 2.5 times the cost) and the GI debug view ('view': none, cells, irradiance, samples, "
+        "very_high = per 8 pixels, calmer at 2.5 times the cost), split radiance cascades "
+        "instead of the final gather ('radianceCascades', 'cascadeSpacing' = metres between its finest probes) and the GI debug view ('view': none, cells, irradiance, samples, "
         "shaded_irradiance, shaded_indirect, shaded_coverage, shaded_specular). 'reset': true "
         "clears the radiance cache. Without arguments it only reports. The answer also has the "
         "cache's cells in use, registered last frame and refused for lack of room, and its capacity. Stored in editor.settings "
@@ -1301,6 +1341,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         R"j("strength":{"type":"number","minimum":0,"maximum":2},)j"
         R"j("gatherHistory":{"type":"integer","minimum":4,"maximum":63},)j"
         R"j("quality":{"type":"string","enum":["high","very_high"]},)j"
+        R"j("radianceCascades":{"type":"boolean"},"cascadeSpacing":{"type":"number","minimum":0.25,"maximum":1},)j"
         R"j("view":{"type":"string","enum":["none","normal","distance","instance","nodes","cells","irradiance",)j"
         R"j("samples","shaded_irradiance","shaded_indirect","shaded_coverage","shaded_specular"]},)j"
         R"j("reset":{"type":"boolean","description":"Clear the radiance cache (every cell starts again)"}}})j",
@@ -1336,6 +1377,9 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                     m_editorState.surfaceCacheStrength = std::clamp(static_cast<float>(v), 0.0f, 2.0f);
                 if (const double v = call.ArgNumber("gatherHistory", -1.0); v >= 0.0)
                     m_editorState.surfaceCacheGatherHistory = std::clamp(static_cast<int>(v), 4, 63);
+                m_editorState.radianceCascades = call.ArgBool("radianceCascades", m_editorState.radianceCascades);
+                if (const double v = call.ArgNumber("cascadeSpacing", -1.0); v >= 0.0)
+                    m_editorState.radianceCascadesSpacing = std::clamp(static_cast<float>(v), 0.25f, 1.0f);
                 if (const std::string quality = call.ArgString("quality"); !quality.empty())
                 {
                     if (quality != "high" && quality != "very_high")
@@ -1362,6 +1406,8 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 ",\"strength\":" + std::to_string(m_editorState.surfaceCacheStrength) +
                 ",\"gatherHistory\":" + std::to_string(m_editorState.surfaceCacheGatherHistory) +
                 ",\"quality\":\"" + (m_editorState.surfaceCacheQuality >= 1 ? "very_high" : "high") + "\"" +
+                ",\"radianceCascades\":" + (m_editorState.radianceCascades ? "true" : "false") +
+                ",\"cascadeSpacing\":" + std::to_string(m_editorState.radianceCascadesSpacing) +
                 ",\"view\":" + JsonQuote(kGiViews[view]) +
                 ",\"cells\":" + std::to_string(counters.occupied) +
                 ",\"cellsActive\":" + std::to_string(counters.active) +

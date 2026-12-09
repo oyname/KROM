@@ -1,0 +1,50 @@
+#pragma once
+// =============================================================================
+// KROM Engine - addons/surface_cache/SurfaceCacheGather.hpp
+//
+// Lets another add-on deliver the GI texture of the PBR shaders in place of the
+// final gather of this one. It sets SurfaceCacheGpuResources::externalGather;
+// while that is active, the surface cache still keeps the scene BVH and the
+// radiance cache and calls BuildGather where its own gather would be built.
+// =============================================================================
+#include "SurfaceCacheTypes.hpp"
+#include "renderer/RenderFramePassInterfaces.hpp"
+#include "renderer/ShaderRuntime.hpp"
+#include "rendergraph/CompiledFrame.hpp"
+#include "rendergraph/RenderGraph.hpp"
+#include <string>
+#include <string_view>
+
+namespace engine::renderer::addons::surface_cache {
+
+class ISurfaceCacheGather
+{
+public:
+    virtual ~ISurfaceCacheGather() = default;
+    // Programs and buffers are there and it is switched on. Changes only between frames.
+    [[nodiscard]] virtual bool IsActive() const noexcept = 0;
+    // Adds the pass that writes kSurfaceCacheGiResource. It has to read resolveToken
+    // (the radiance cache of this frame is done).
+    virtual void BuildGather(const PassBuildContext& ctx, const std::string& resolveToken) const = 0;
+};
+
+[[nodiscard]] bool ExternalGatherActive(const SurfaceCacheGpuResources& res) noexcept;
+
+// Binds what shaders/surface_cache_trace.hlsl and surface_cache_common.hlsl read:
+// PerFrame, the dispatch constants, the scene BVH, the materials and the cells;
+// withFarField also the sky and the local probes (not inside a render pass).
+bool BindSurfaceCacheForTracing(const rendergraph::RGExecContext& ec, SurfaceCacheGpuResources& res,
+                                const FrameGraphRuntimeBindings& bindings, const SurfaceCacheWorldState& world,
+                                ShaderStageMask stage, uint32_t width, uint32_t height, bool withFarField);
+void UnbindSurfaceCacheForTracing(const rendergraph::RGExecContext& ec, ShaderStageMask stage, bool withFarField);
+
+// Shader and pipeline helpers of this add-on.
+[[nodiscard]] ShaderHandle CompileSurfaceCacheShader(IDevice& device, assets::ShaderStage stage,
+                                                     const char* source, const char* debugName);
+[[nodiscard]] PipelineHandle CreateSurfaceCacheCompute(IDevice& device, ShaderHandle shader, const char* debugName);
+[[nodiscard]] PipelineHandle CreateSurfaceCacheFullscreen(IDevice& device, ShaderHandle vs, ShaderHandle ps,
+                                                          const char* debugName, Format format);
+// A texture of the frame recipe by name; the pass has to declare that it reads it.
+[[nodiscard]] TextureHandle SurfaceCacheFrameTexture(const rendergraph::RGExecContext& ec, std::string_view name);
+
+} // namespace engine::renderer::addons::surface_cache

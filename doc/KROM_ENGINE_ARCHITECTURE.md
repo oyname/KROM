@@ -614,6 +614,7 @@ genuine dependencies.
 | `ssr` | `engine_ssr` | render feature | screen-space reflections |
 | `probes` | `engine_probes` | render feature | local reflection probes |
 | `surface_cache` | `engine_surface_cache` | render feature | global illumination (surface cache, screen probes) |
+| `radiance_cascades` | `engine_radiance_cascades` | render feature | off by default: gathers the GI with split radiance cascades (probes on the visible surfaces); needs `surface_cache` |
 | `outline` | `engine_outline` | render feature | editor selection outline |
 | `unlit`, `lit`, `pbr` | `engine_<name>` | materials | material models and instance builders |
 | `camera` | `engine_camera` | library | `CameraComponent`, builds the `RenderView` |

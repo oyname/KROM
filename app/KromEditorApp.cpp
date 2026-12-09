@@ -54,6 +54,7 @@
 #include "addons/ssr/SsrFeature.hpp"
 #include "addons/contact_shadow/ContactShadowFeature.hpp"
 #include "addons/surface_cache/SurfaceCacheFeature.hpp"
+#include "addons/radiance_cascades/RadianceCascadesFeature.hpp"
 #include "addons/probes/ProbeComponents.hpp"
 #include "addons/probes/ProbeData.hpp"
 #include "addons/probes/ProbeFeature.hpp"
@@ -1295,6 +1296,8 @@ std::string EditorSettingsJson(const renderer::addons::editor::EditorState& stat
       << "    \"apply\":" << (state.surfaceCacheApply ? "true" : "false") << ",\n"
       << "    \"finalGather\":" << (state.surfaceCacheFinalGather ? "true" : "false") << ",\n"
       << "    \"farShadows\":" << (state.surfaceCacheFarShadows ? "true" : "false") << ",\n"
+      << "    \"gather\":" << (state.radianceCascades ? "\"cascades\"" : "\"screen_probes\"") << ",\n"
+      << "    \"radianceCascadesSpacing\":" << FloatJson(state.radianceCascadesSpacing) << ",\n"
       << "    \"gatherHistory\":" << state.surfaceCacheGatherHistory << ",\n"
       << "    \"quality\":\"" << (state.surfaceCacheQuality >= 1 ? "very_high" : "high") << "\",\n"
       << "    \"strength\":" << FloatJson(state.surfaceCacheStrength) << ",\n"
@@ -1447,6 +1450,12 @@ void LoadEditorSettings(const std::filesystem::path& projectRoot,
             state.surfaceCacheFinalGather = v->AsBool();
         if (const auto* v = gi->Get("farShadows"); v && v->IsBool())
             state.surfaceCacheFarShadows = v->AsBool();
+        // Radiance cascades are the default since 2026-12; the older "radianceCascades"
+        // flag mostly holds the default of its time and is not read.
+        if (const auto* v = gi->Get("gather"); v && v->IsString())
+            state.radianceCascades = v->AsString() != "screen_probes";
+        if (const auto* v = gi->Get("radianceCascadesSpacing"); v && v->IsNumber())
+            state.radianceCascadesSpacing = std::clamp(v->AsFloat(), 0.25f, 1.f);
         if (const auto* v = gi->Get("gatherHistory"); v && v->IsNumber())
             state.surfaceCacheGatherHistory = std::clamp(v->AsInt(), 4, 63);
         if (const auto* v = gi->Get("quality"); v && v->IsString())
@@ -1978,6 +1987,13 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
                 renderer::addons::surface_cache::CreateSurfaceCacheFeature(&m_surfaceCacheResources)))
         {
             Debug::LogError("KromEditorApp.cpp: failed to register surface cache feature");
+            return false;
+        }
+        if (m_surfaceCacheResources &&
+            !renderSystem.RegisterFeature(renderer::addons::radiance_cascades::CreateRadianceCascadesFeature(
+                m_surfaceCacheResources, &m_radianceCascades)))
+        {
+            Debug::LogError("KromEditorApp.cpp: failed to register radiance cascades feature");
             return false;
         }
         // SSR after GTAO: it adds to the scene composite GTAO creates.
@@ -4642,6 +4658,12 @@ void KromEditorApp::UpdateSurfaceCache()
     else
         res.settings.exposureEv = m_tonemapSettings ? m_tonemapSettings->exposureEv : 0.0f;
     sc::TickSurfaceCache(res, m_renderLoop.GetRenderSystem().GetGpuPassTimings());
+    if (m_radianceCascades)
+    {
+        m_radianceCascades->settings.enabled = m_editorState.radianceCascades;
+        m_radianceCascades->settings.spacing = std::clamp(m_editorState.radianceCascadesSpacing, 0.25f, 1.0f);
+        renderer::addons::radiance_cascades::TickRadianceCascades(*m_radianceCascades);
+    }
 
     if (!ctx->startSurfaceCacheBench)
     {

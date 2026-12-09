@@ -12,9 +12,10 @@
 //   SsrSpecularLight    specular probe/IBL light it added to the colour
 // After the opaque stage (with MSAA after resolving those inputs):
 //   SsrTrace      marches the reflected view ray against the scene depth and
-//                 reads the scene colour at the hit -> SsrReflection (rgb, a =
-//                 confidence)
-//   SsrComposite  filters the hit by roughness and adds
+//                 reads the scene colour at the hit -> SsrReflection (rgb =
+//                 compressed colour * confidence, a = confidence)
+//   SsrFilter     filters the hits by roughness along x
+//   SsrComposite  filters them along y and adds
 //                 confidence * (hit * weight - specular light) to the scene
 //                 colour buffer the overlays and tonemap use, so the hit
 //                 replaces the probe/IBL reflection; misses keep it.
@@ -59,10 +60,12 @@ struct SsrGpuResources
     ShaderHandle   vsFullscreen;
     ShaderHandle   psResolve;
     ShaderHandle   psTrace;
+    ShaderHandle   psFilter;
     ShaderHandle   psComposite;
     ShaderHandle   psCopy;
     PipelineHandle pipelineResolve;    // MRT: 3 colour targets
     PipelineHandle pipelineTrace;
+    PipelineHandle pipelineFilter;
     PipelineHandle pipelineComposite;  // additive into the scene composite
     PipelineHandle pipelineCopy;       // HDRSceneColor -> scene composite
     SsrSettings    settings;

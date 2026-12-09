@@ -1,0 +1,130 @@
+#pragma once
+// =============================================================================
+// KROM Engine - addons/radiance_cascades/RadianceCascadesFeature.hpp
+//
+// Indirect diffuse light from split radiance cascades (shaders/radiance_cascades.hlsl)
+// instead of the surface cache's final gather with screen probes. Probes exist only
+// where something visible is; one ray per 2 x 2 pixels feeds them, sorted by how
+// far it went. Their sums, and then the image, are kept over about 0.1 s.
+//
+// Builds on the surface cache add-on, which keeps the scene BVH and the light of
+// the surfaces, and delivers the GI texture in its place (SurfaceCacheGather.hpp).
+// The host sets the settings and calls TickRadianceCascades() once per frame,
+// between frames. Off by default; while off it holds no GPU data.
+// =============================================================================
+#include "addons/surface_cache/SurfaceCacheTypes.hpp"
+#include "renderer/RenderFeatureInterfaces.hpp"
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <memory>
+
+namespace engine::renderer::addons::radiance_cascades {
+
+struct RadianceCascadesSettings
+{
+    bool  enabled = false;
+    // m between the finest probes. A level of detail reaches 28 of its probe
+    // distances from the camera, each next one twice as far, four in all; beyond
+    // the last a pixel reads the cells of the surface cache.
+    float spacing = 0.25f;
+    float smoothing = 0.1f;   // s the probes, and then the image, take to follow a change (time constant); 0: at once
+};
+
+// GPU layout of RadianceCascadeParams (shaders/radiance_cascades.hlsl).
+struct RadianceCascadesConstants
+{
+    float    camera[3] = {};
+    float    spacing = 0.0f;    // 0: no probes, the cells only
+    uint32_t size[2] = {};      // half-resolution texels
+    uint32_t cascade = 0u;
+    uint32_t frame = 0u;
+    float    decay = 0.0f;      // weight of the sums of the last frames
+    uint32_t pad[3] = {};
+};
+static_assert(sizeof(RadianceCascadesConstants) == 48u, "RadianceCascadesConstants layout");
+
+struct RadianceCascadesResources
+{
+    // The sizes of shaders/radiance_cascades.hlsl.
+    static constexpr uint32_t kCascades = 4u;                                      // RC_CASCADES
+    static constexpr uint32_t kPool[kCascades] = { 4096u, 2048u, 512u, 128u };     // RC_POOL
+    static constexpr uint32_t kTableWords = 4u * (131072u + 16384u + 2048u + 256u);   // RC_TABLE
+    static constexpr uint32_t kSlots = 4096u + 2048u + 512u + 128u;                // RC_SLOTS
+    static constexpr uint32_t kBins = 3670016u;                                    // RC_BIN_BASE[3] + 128 * 8192
+    static constexpr uint32_t Directions(uint32_t cascade) { return 128u << (2u * cascade); }
+
+    enum Kernel : uint32_t
+    {
+        kClear = 0, kMark, kMarkMs, kCount, kCountMs, kChain, kClearBins, kTrace, kTraceMs,
+        kAccumulate, kMerge, kIrradiance, kKernelCount
+    };
+    enum Output : uint32_t
+    {
+        kOutput = 0, kOutputMs, kBlurX, kBlurY, kUpsample, kUpsampleMs, kTemporal, kOutputCount
+    };
+
+    RadianceCascadesSettings settings;
+    IDevice* device = nullptr;
+    std::weak_ptr<surface_cache::SurfaceCacheGpuResources> surfaceCache;
+
+    bool ready = false;    // programs and buffers exist: the add-on gathers
+    bool failed = false;   // do not try again until it is switched off and on
+    std::array<ShaderHandle, kKernelCount>   shaders{};
+    std::array<PipelineHandle, kKernelCount> pipelines{};
+    ShaderHandle                             vsFullscreen;
+    std::array<ShaderHandle, kOutputCount>   psOutput{};
+    std::array<PipelineHandle, kOutputCount> outputPipelines{};
+    // What starts and ends in one frame of a view, shared by the views.
+    BufferHandle work, bins, merged, irradiance;
+    // What a view keeps from frame to frame (scene, game).
+    struct View
+    {
+        std::array<BufferHandle, 2> states{};   // table, keys and sums of the probes, this frame's and the last
+        uint32_t current = 0u;                  // the newest of states
+        uint32_t frame = 0u;
+        bool known = false;                     // the other state holds the last frame of this view
+        std::chrono::steady_clock::time_point traced{};
+        // Half-resolution light of the last frames, made by TickRadianceCascades in
+        // the size the passes asked for.
+        struct Image
+        {
+            std::array<RenderTargetHandle, 2> targets{};
+            uint32_t width = 0u, height = 0u;
+            uint32_t wantedWidth = 0u, wantedHeight = 0u;
+            uint32_t current = 0u;   // the newest of targets
+            bool valid = false;      // it holds the last frame, seen from lastView
+            surface_cache::SurfaceCacheViewState::View lastView;
+            std::chrono::steady_clock::time_point time{};
+        };
+        Image image;
+        std::weak_ptr<surface_cache::SurfaceCacheViewState>  view;
+        std::weak_ptr<surface_cache::SurfaceCacheWorldState> world;
+        std::chrono::steady_clock::time_point time{};   // last use
+    };
+    std::array<View, 2> views{};     // the second gets its buffers when a second view asks
+    uint32_t viewsWanted = 1u;
+    const View* traced = nullptr;    // whose probes the shared buffers hold
+    std::array<BufferHandle, 128> constants{};   // used round-robin
+    uint32_t constantIndex = 0u;
+    std::array<BufferHandle, 8> lastViews{};      // gLastView, used round-robin
+    uint32_t lastViewIndex = 0u;
+};
+
+// Shader sources (also compiled by the tests).
+extern const char* const kRadianceCascadesKernelHlsl[RadianceCascadesResources::kKernelCount];
+extern const char* const kRadianceCascadesKernelNames[RadianceCascadesResources::kKernelCount];
+extern const char* const kRadianceCascadesOutputHlsl[RadianceCascadesResources::kOutputCount];
+extern const char* const kRadianceCascadesOutputNames[RadianceCascadesResources::kOutputCount];
+
+// Bytes of GPU memory the add-on holds with the given number of views.
+[[nodiscard]] uint64_t RadianceCascadesMemory(uint32_t views);
+
+std::unique_ptr<IEngineFeature> CreateRadianceCascadesFeature(
+    std::shared_ptr<surface_cache::SurfaceCacheGpuResources> surfaceCache,
+    std::shared_ptr<RadianceCascadesResources>* outResources);
+
+// Creates or releases the GPU data as the settings ask for. Between frames.
+void TickRadianceCascades(RadianceCascadesResources& res);
+
+} // namespace engine::renderer::addons::radiance_cascades

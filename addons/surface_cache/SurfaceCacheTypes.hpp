@@ -406,11 +406,16 @@ struct SurfaceCacheValidation
     std::string result;             // last result line
 };
 
+class ISurfaceCacheGather;   // SurfaceCacheGather.hpp
+
 struct SurfaceCacheGpuResources
 {
     IDevice*             device = nullptr;
     SurfaceCacheSettings settings;
     bool                 supported = false;   // compute available on this backend
+    // Another add-on that delivers the GI texture instead of the final gather
+    // (SurfaceCacheGather.hpp); it clears this in its Shutdown.
+    std::shared_ptr<ISurfaceCacheGather> externalGather;
 
     // Programs, created on first use while enabled.
     bool           programsReady = false;

@@ -18,6 +18,7 @@
 #include "GltfImporter.hpp"
 #include "addons/mesh_renderer/MeshRendererComponents.hpp"
 #include "addons/mesh_renderer/MeshSceneBvh.hpp"
+#include "addons/radiance_cascades/RadianceCascadesFeature.hpp"
 #include "assets/AssetRegistry.hpp"
 #include "collision/MeshBvh.hpp"
 #include "collision/SceneBvh.hpp"
@@ -38,6 +39,8 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <random>
 #include <string>
@@ -1131,6 +1134,12 @@ void TestSurfaceCacheShadersCompile(test::TestContext& ctx)
         shaders.push_back({ sc::kGatherGenerateNames[i], sc::kGatherGenerateHlsl[i], assets::ShaderStage::Compute });
         shaders.push_back({ sc::kGatherPlaceNames[i], sc::kGatherPlaceHlsl[i], assets::ShaderStage::Compute });
     }
+    // Radiance cascades (experiment, addons/radiance_cascades).
+    namespace rc = engine::renderer::addons::radiance_cascades;
+    for (uint32_t i = 0u; i < rc::RadianceCascadesResources::kKernelCount; ++i)
+        shaders.push_back({ rc::kRadianceCascadesKernelNames[i], rc::kRadianceCascadesKernelHlsl[i], assets::ShaderStage::Compute });
+    for (uint32_t i = 0u; i < rc::RadianceCascadesResources::kOutputCount; ++i)
+        shaders.push_back({ rc::kRadianceCascadesOutputNames[i], rc::kRadianceCascadesOutputHlsl[i], assets::ShaderStage::Fragment });
     for (const auto& entry : shaders)
     {
         assets::ShaderAsset shader{};
@@ -1156,6 +1165,27 @@ void TestSurfaceCacheShadersCompile(test::TestContext& ctx)
             CHECK(ctx, !artifact.bytecode.empty());
         }
     }
+}
+
+// Radiance cascades: the sizes of the add-on are those of its shader, and the GPU
+// memory stays within what a 6 GB card can spare.
+void TestRadianceCascadesSizes(test::TestContext& ctx)
+{
+    namespace rc = engine::renderer::addons::radiance_cascades;
+    using Res = rc::RadianceCascadesResources;
+    std::ifstream in(PathFromUtf8(KROM_SOURCE_DIR) / "shaders" / "radiance_cascades.hlsl", std::ios::binary);
+    const std::string source((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    CHECK(ctx, !source.empty());
+    const std::string pool = "RC_POOL[4] = { " + std::to_string(Res::kPool[0]) + "u, " + std::to_string(Res::kPool[1]) + "u, " +
+                             std::to_string(Res::kPool[2]) + "u, " + std::to_string(Res::kPool[3]) + "u }";
+    CHECK(ctx, source.find(pool) != std::string::npos);
+    CHECK(ctx, source.find("RC_SLOTS = " + std::to_string(Res::kSlots) + "u;") != std::string::npos);
+    uint32_t bins = 0u;
+    for (uint32_t c = 0u; c < Res::kCascades; ++c)
+        bins += Res::kPool[c] * Res::Directions(c);
+    CHECK_EQ(ctx, bins, Res::kBins);
+    CHECK(ctx, rc::RadianceCascadesMemory(1u) < 150ull * 1048576ull);
+    CHECK(ctx, rc::RadianceCascadesMemory(2u) < 210ull * 1048576ull);
 }
 
 // The trace kernel of shaders/surface_cache_trace.hlsl on WARP, against
@@ -2442,6 +2472,7 @@ int RunGiTests()
          .Add("Scene BVH from the ECS (MeshSceneBvh)", TestMeshSceneBvhFromWorld)
          .Add("Scene BVH timings (1000 / 10000 instances)", TestSceneBvhTimings)
          .Add("Surface cache shaders compile for DX11 and Vulkan", TestSurfaceCacheShadersCompile)
+         .Add("Radiance cascades: sizes match the shader, memory bounded", TestRadianceCascadesSizes)
          .Add("Surface cache trace kernel on WARP against the CPU BVH", TestSurfaceCacheTraceOnWarp)
          .Add("Radiance cache settles in a closed box (furnace, WARP)", TestSurfaceCacheFurnaceOnWarp)
          .Add("Radiance cache settles with fewer rays than cells (furnace, WARP)", TestSurfaceCacheFurnaceSmallBudgetOnWarp)
