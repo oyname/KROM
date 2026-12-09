@@ -12,6 +12,7 @@
 #include "addons/physics/PhysicsSerialization.hpp"
 #include "addons/audio/AudioSerialization.hpp"
 #include "addons/postprocess/PostProcessSerialization.hpp"
+#include "addons/ui/UiSerialization.hpp"
 #include "addons/prefab/PrefabSerialization.hpp"
 #include "addons/probes/ProbeSerialization.hpp"
 #include "addons/script/ScriptSerialization.hpp"
@@ -428,6 +429,7 @@ static bool LoadComponentSerializedScene(const SceneContext& ctx,
     engine::particles::RegisterParticleDeserializationHandlers(deserializer);
     engine::addons::probes::RegisterProbeDeserializationHandlers(deserializer);
     engine::addons::postprocess::RegisterPostProcessDeserializationHandlers(deserializer);
+    engine::addons::ui::RegisterUiDeserializationHandlers(deserializer);
 
     engine::serialization::DeserializeResult result =
         deserializer.DeserializeFromJson(data.sourceJson);

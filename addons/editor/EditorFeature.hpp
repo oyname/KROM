@@ -33,6 +33,8 @@ namespace engine::renderer { class ICommandList; }
 namespace engine::assets { class AssetPipeline; }
 namespace engine::addons::debug_draw { class DebugDrawRenderer; }
 
+namespace engine::addons::ui { class UiSystem; }
+
 namespace engine::renderer::addons::editor {
 
 struct AssetBrowserState;
@@ -134,9 +136,11 @@ struct EditorState
     bool                   materialWindowFocusRequest = false;
     bool                   animationWindowOpen        = false;
     bool                   controllerWindowOpen       = false;
+    bool                   uiWindowOpen               = false;
     EditorWindowPlacement  materialWindowPlacement;
     EditorWindowPlacement  animationWindowPlacement;
     EditorWindowPlacement  controllerWindowPlacement;
+    EditorWindowPlacement  uiWindowPlacement;
     EditorWindowPlacement  profilerWindowPlacement;
     bool                   animationPreviewActive     = false;
     math::Vec3             animationPreviewEye{0.f, 1.f, 3.f};
@@ -628,14 +632,18 @@ struct EditorFrameContext
     uint32_t gameViewRequestWidth = 0u;
     uint32_t gameViewRequestHeight = 0u;
     void* gameViewTexture = nullptr;
-    // Bildschirmtext der Scripts in Pixeln des Spielbilds (gameViewRequest*).
-    struct GameOverlayText
-    {
-        std::string text;
-        float x = 0.f, y = 0.f, size = 0.f;
-        math::Vec4 color{1.f, 1.f, 1.f, 1.f};
-    };
-    std::vector<GameOverlayText> gameOverlayText;
+    // UI window (EditorUiWindow.hpp): fonts and canvas size of the project, and the
+    // picture of its canvas. The app draws UiWindowFrame() into a target of the
+    // requested size (0 = window closed).
+    engine::addons::ui::UiSystem* gameUi = nullptr;
+    uint32_t uiWindowRequestWidth = 0u;
+    uint32_t uiWindowRequestHeight = 0u;
+    void* uiWindowTexture = nullptr;
+    // The window wants the picture of the game behind the layout; the app then draws the
+    // game camera even if its tab is hidden, and gives the texture (invalid = none).
+    bool uiWindowWantsGame = false;
+    TextureHandle uiWindowGameTexture = TextureHandle::Invalid();
+    float uiWindowGameAspect = 1.f;
     // Einmalig den Game-Reiter nach vorn holen (z. B. bei Play); oeffnet ein
     // geschlossenes Panel wieder.
     bool focusGamePanel = false;

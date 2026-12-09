@@ -46,12 +46,16 @@ only the first one gets the port; the second logs a warning.
 | `animation_pose` | Read only: an animated figure right now. `entity`/`name` = an object of the figure (default the selection); the animator with a controller on or above it is used. `preview` true reads the figure of the running controller preview instead (outside Play the scene object is not posed). `bones` (names) come back with the world position and rotation of their bone objects; `aimConstraints` lists every Aim Constraint of the figure with object, target, weight, `solved` (last frame, only in Play) and `residualDegrees`, the angle left between the object's axis and the target (near 0 = it points at the target); `twoBoneIk` lists every Two-Bone IK of the figure with object, target, pole, weight, `solved` (last frame, only in Play), `reached` and `distanceLeft`, the world distance between the object and the target after the solve (large when the target is out of the chain's reach or the weight is below 1), plus the joints `rootWorld`, `midWorld`, `tipWorld`; `footPlacement` lists the Foot Placement of the figure with object, `pelvisBone`, `weight`, `appliedWeight` (weight times its parameter times the fade in the air), `groundedBlend` (1 on the ground, 0 in the air), `solved` (the last frame changed the pose, only in Play), `pelvisOffset` (negative = lowered) and per foot `bone`, `traced`, `hit` (the ray found ground), `groundOffset` (ground under the foot against the ground under the figure), `offset` (the smoothed value in use), `reached`, `hitPoint`, `animatedWorld`, `targetWorld` and `footWorld` (the foot bone after the solve) |
 | `retarget_get` | Read only: a retarget map (`*.retarget`), which lets a figure play clips made for another skeleton. `map` (path relative to Assets) and/or a figure (`entity`/`name`, default the selection; the animator on or above it, and its map when `map` is missing). Returns `source` (model), `hips`, the `bones` pairs `{source, target}`, `sourceBones` and `unpairedSourceBones`; with a figure also `targetBones`, `unpairedTargetBones` (they stay in rest pose), `problems` in words and, once its controller is bound (Play or controller preview), `convertedClips` |
 | `retarget_edit` | Phase 3: changes a retarget map and writes the file at once (no undo step; figures using it convert their clips again). `map` = path relative to Assets. `create` (`source` model optional; fails if the file exists), `set_source` (`source`), `auto_map` (pairs the bones of the source model and of a figure by name and picks the hips; needs a figure: `entity`/`name`, default the selection), `set_bones` (`bones` `[{source, target}]`, an empty `source` removes the pair, `replace` true drops all other pairs), `set_hips` (`hips` = bone of the figure), `save`. Returns the map like `retarget_get`. The animator uses a map through its field `retargetMap` (set with `entity_set`) |
+| `ui_get` | Read only: game UI layouts (`*.kui`). Without `path` the layouts of the open scene (objects with a `UiLayoutComponent`) and all layout files. With `path` the layout in the file format (`layout`), the rectangle every visible element gets on a screen of `width` x `height` pixels (default 1920 x 1080; `rect` `[x, y, width, height]` in canvas units, `pixels` on that screen, `path` names the element for `ui_edit`) and `problems`: text too small to read or cut off, elements outside the screen, buttons that overlap, missing fonts, characters or pictures |
+| `ui_preview` | Read only: PNG of a game UI layout (`path`) on a screen of `width` x `height` pixels, drawn with the code the game uses over a plain `background` (gray, 0 to 1). `crop` `[x, y, width, height]` shows a part at full resolution; otherwise the image is scaled down to `maxWidth` |
+| `ui_edit` | Phase 3: changes a game UI layout (`path`; `create` true makes the file) in the UI window like the user does: it opens in a tab, all `operations` of a call are one undo step, and with an error nothing is changed. `select` selects elements, `save` true writes the file (else the editor's auto save does). See "UI layouts" below. Returns the `created` paths, `unsavedChanges` and the `problems` on a screen of `width` x `height` |
+| `ui_input` | Phase 3, only in Play (started by the user): uses the open menu of the running game like a player. `action`: `click` or `point` (`element` = path or name of a button), `left`, `right`, `up`, `down`, `next`, `previous` (arrow keys and Tab), `confirm`, `cancel` (Escape); without it only the state. Returns the event sent to the scripts and, two frames later, the open menu with its buttons and the chosen one. A hidden, disabled or covered button is an error |
 | `camera_set` | Phase 2: moves the editor camera (`position`, `lookAt`, `pitchDeg`, `yawDeg`, `fovDeg`, ...); returns the camera before and after |
 | `debug_view` | Phase 2: reports or sets the debug view (`view`: `shadow_cascades`, `normals`, `gtao`, ... — the F-key views) |
 | `gi_settings` | Phase 2: reports or sets the surface cache GI options of the editor (Settings > Viewport): `enabled`, `apply` (applied to the scene), `strength` (0..2), `gatherHistory` (frames a pixel of the final gather averages over, 4..63), `quality` (`high` = a screen probe per 16 pixels, `very_high` = per 8 pixels), `radianceCascades` (experiment: probes fixed in the world instead of the final gather), `cascadeSpacing` (metres between its finest probes, 0.25..1), `cascadeLevels` (volumes of probes inside each other, each reaching twice as far, 1..4), `cascadeInterval` (length of its shortest rays in probe distances, 1..6), `cascadeNearRange` (metres a pixel looks around itself with rays of its own, 0.5..6) and the GI debug `view` (`none`, `normal`, `distance`, `instance`, `nodes`, `cells`, `irradiance`, `samples`, `shaded_irradiance`, `shaded_indirect`, `shaded_coverage`, `shaded_specular`); `reset` true clears the radiance cache. Without arguments it only reports. Also returns `cells` (in use), `cellsActive` (registered last frame), `cellsRefused` (no free slot) and `cellCapacity` |
 | `render_settings_get` | Phase 2: live render options and the project's values |
 | `render_settings_set` | Phase 2: changes live render options (shadow resolution/filter, GTAO, SSR, MSAA, ...); `reset` brings back the project's values |
-| `asset_list` | Phase 3, read only: models, prefabs, materials, scripts, scenes, textures, audio in `Assets` (`type`, `filter`) |
+| `asset_list` | Phase 3, read only: models, prefabs, materials, scripts, scenes, textures, audio, UI layouts, fonts in `Assets` (`type`, `filter`) |
 | `entity_create` | Phase 3: `kind` `asset` (model/prefab from `asset_list`, like a drop from the asset browser), `empty`, `light`, `camera`; optional `name`, `position`, `parent` |
 | `entity_set` | Phase 3: changes fields of one component (`component`, `fields` as `entity_get` shows them), merged like an inspector edit; reports fields that were not taken |
 | `entity_guid` | Phase 3: the GUID of an entity (`id` or `name`) for fields that refer to an object (script fields of type Entity, the `target` of an `AimConstraintComponent`, `target` and `pole` of a `TwoBoneIkComponent`); an entity without one gets it |
@@ -195,6 +199,47 @@ Screenshots as Images".
   runs, Ctrl+Z waits; changes the user makes meanwhile join that step. MCP
   clients outside the window (Claude Code in a terminal) still get one step
   per tool call.
+
+## UI layouts
+
+`ui_edit` runs the commands of the UI window (`addons/ui/UiEdit.hpp`) on its
+working copy. `ui_get` and `ui_preview` read that copy too, so a layout can be
+checked before it is saved. Elements are named by their path
+(`Health/HealthBar`) or a name that exists only once. Operations:
+
+| `op` | Arguments |
+|---|---|
+| `add` | `type` (`panel`, `text`, `image`, `bar`, `button`), `name`, `parent` (default: top level), `index` (0 = behind its siblings, default: in front), `fields` |
+| `set` | `element` or `elements`, `fields` |
+| `remove` | `element` (with everything inside) |
+| `rename` | `element`, `name` |
+| `move` | `element`, `parent` (`""` = top level), `index`, `keepPlace` (default true: it stays where it is on the screen) |
+| `duplicate` | `element`, `name` |
+| `order` | `element`, `to`: `front`, `forward`, `backward`, `back` |
+| `align` | `elements`, `to`: `left`, `center`, `right`, `top`, `middle`, `bottom`. One element: to its parent, and it is anchored there. Several: to the last one |
+| `distribute` | `elements` (three or more), `direction`: `horizontal`, `vertical`; equal gaps, the outer two stay |
+| `same_size` | `elements`, `side`: `width`, `height`; the size of the last one |
+| `layout` | `limitAspect`, `cancelEvent` (event for Escape and gamepad B while the layout is an open menu) |
+
+`fields` holds only the values to change, in the file format that `ui_get`
+shows. Unknown names and values are errors.
+
+```json
+{"path": "UI/HUD.kui", "create": true, "save": true, "operations": [
+  {"op": "add", "type": "panel", "name": "Health", "fields": {
+    "x": {"anchor": "left", "offset": 48, "size": 460},
+    "y": {"anchor": "bottom", "offset": 48, "size": 96}}},
+  {"op": "add", "type": "text", "name": "Label", "parent": "Health", "fields": {
+    "text": {"text": "HEALTH", "size": 26}}},
+  {"op": "align", "elements": ["Health/Label"], "to": "middle"}]}
+```
+
+A layout is a menu when its object's `UiLayoutComponent` has `menu` on: it then
+gets mouse, keys and gamepad instead of the game while it is shown. A button sends
+`event` (empty = its name) to `OnEvent` of the scripts on that object. Scripts read
+and write elements with `ctx.GetUiText`/`SetUiText`, `GetUiValue`/`SetUiValue` and so
+on (`script_api`). Examples: `assets/examples/hud.kui`, `main_menu.kui`,
+`pause_menu.kui` with `HudExample` and `GameMenu`.
 
 ## Scripts
 

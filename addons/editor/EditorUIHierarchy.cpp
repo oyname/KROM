@@ -832,6 +832,9 @@ void DrawEntityList(EditorFrameContext& ctx)
                 }
             }
             AcceptScriptFileDrop(ctx, id);
+            if (IsComponentAssetDragActive())
+                AcceptComponentAssetDrop(ctx, IsEntityInMultiSelection(ctx.state, id)
+                    ? GetSelectedEntities(ctx) : std::vector<EntityID>{id});
             ImGui::EndDragDropTarget();
         }
 

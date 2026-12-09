@@ -73,11 +73,25 @@
 #define ICON_LC_SUN             "\xEE\x85\xBC" // U+E17C
 #define ICON_LC_TERMINAL        "\xEE\x86\x85" // U+E185
 #define ICON_LC_TRASH_2         "\xEE\x86\x8E" // U+E18E
+#define ICON_LC_TYPE            "\xEE\x86\x98" // U+E198
 #define ICON_LC_UNDO_2          "\xEE\x8A\xA1" // U+E2A1
 #define ICON_LC_VIDEO           "\xEE\x86\xA5" // U+E1A5
 #define ICON_LC_VOLUME_2        "\xEE\x86\xAB" // U+E1AB
 #define ICON_LC_WEIGHT          "\xEE\x94\xB5" // U+E535
 #define ICON_LC_WRENCH          "\xEE\x86\xB1" // U+E1B1
+// UI editor; named by what they do (Lucide: align-*-vertical/horizontal, ...)
+#define ICON_LC_ALIGN_LEFT_EDGES "\xEE\x89\xB1" // U+E271
+#define ICON_LC_ALIGN_CENTERS_X "\xEE\x89\xAD" // U+E26D
+#define ICON_LC_ALIGN_RIGHT_EDGES "\xEE\x89\xAF" // U+E26F
+#define ICON_LC_ALIGN_TOP_EDGES "\xEE\x89\xB0" // U+E270
+#define ICON_LC_ALIGN_CENTERS_Y "\xEE\x89\xAC" // U+E26C
+#define ICON_LC_ALIGN_BOTTOM_EDGES "\xEE\x89\xAE" // U+E26E
+#define ICON_LC_DISTRIBUTE_X    "\xEE\x89\xB6" // U+E276
+#define ICON_LC_DISTRIBUTE_Y    "\xEE\x89\xBB" // U+E27B
+#define ICON_LC_EXPAND          "\xEE\x88\x9A" // U+E21A
+#define ICON_LC_EYE_OFF         "\xEE\x82\xBF" // U+E0BF
+#define ICON_LC_MOVE_HORIZONTAL "\xEE\x87\x86" // U+E1C6
+#define ICON_LC_MOVE_VERTICAL   "\xEE\x87\x87" // U+E1C7
 #define ICON_LC_X               "\xEE\x86\xB2" // U+E1B2
 
 #ifdef KROM_EDITOR_HAS_IMGUI

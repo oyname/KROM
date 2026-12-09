@@ -655,6 +655,161 @@ math::Vec2 IScriptContext::GetScreenSize()
     return service ? service->ScreenSize() : math::Vec2{0.f, 0.f};
 }
 
+bool IScriptContext::SetUiText(std::string_view element, std::string_view value, EntityID entity)
+{
+    IUiService* service = GetUi();
+    return service && service->SetString(Resolve(entity), element, UiString::Text, value);
+}
+
+std::string IScriptContext::GetUiText(std::string_view element, EntityID entity)
+{
+    std::string value;
+    if (IUiService* service = GetUi())
+        (void)service->GetString(Resolve(entity), element, UiString::Text, value);
+    return value;
+}
+
+bool IScriptContext::SetUiImage(std::string_view element, std::string_view value, EntityID entity)
+{
+    IUiService* service = GetUi();
+    return service && service->SetString(Resolve(entity), element, UiString::Image, value);
+}
+
+std::string IScriptContext::GetUiImage(std::string_view element, EntityID entity)
+{
+    std::string value;
+    if (IUiService* service = GetUi())
+        (void)service->GetString(Resolve(entity), element, UiString::Image, value);
+    return value;
+}
+
+bool IScriptContext::SetUiValue(std::string_view element, float value, EntityID entity)
+{
+    IUiService* service = GetUi();
+    return service && service->Set(Resolve(entity), element, UiValue::Value, {value, 0.f});
+}
+
+float IScriptContext::GetUiValue(std::string_view element, EntityID entity)
+{
+    IUiService* service = GetUi();
+    math::Vec2 value{0.f, 0.f};
+    if (service)
+        (void)service->Get(Resolve(entity), element, UiValue::Value, value);
+    return value.x;
+}
+
+bool IScriptContext::SetUiOpacity(std::string_view element, float value, EntityID entity)
+{
+    IUiService* service = GetUi();
+    return service && service->Set(Resolve(entity), element, UiValue::Opacity, {value, 0.f});
+}
+
+float IScriptContext::GetUiOpacity(std::string_view element, EntityID entity)
+{
+    IUiService* service = GetUi();
+    math::Vec2 value{0.f, 0.f};
+    if (service)
+        (void)service->Get(Resolve(entity), element, UiValue::Opacity, value);
+    return value.x;
+}
+
+bool IScriptContext::SetUiVisible(std::string_view element, bool value, EntityID entity)
+{
+    IUiService* service = GetUi();
+    return service && service->Set(Resolve(entity), element, UiValue::Visible, {value ? 1.f : 0.f, 0.f});
+}
+
+bool IScriptContext::GetUiVisible(std::string_view element, EntityID entity)
+{
+    IUiService* service = GetUi();
+    math::Vec2 value{0.f, 0.f};
+    if (service)
+        (void)service->Get(Resolve(entity), element, UiValue::Visible, value);
+    return value.x != 0.f;
+}
+
+bool IScriptContext::SetUiEnabled(std::string_view element, bool value, EntityID entity)
+{
+    IUiService* service = GetUi();
+    return service && service->Set(Resolve(entity), element, UiValue::Enabled, {value ? 1.f : 0.f, 0.f});
+}
+
+bool IScriptContext::GetUiEnabled(std::string_view element, EntityID entity)
+{
+    IUiService* service = GetUi();
+    math::Vec2 value{0.f, 0.f};
+    if (service)
+        (void)service->Get(Resolve(entity), element, UiValue::Enabled, value);
+    return value.x != 0.f;
+}
+
+bool IScriptContext::SetUiOffset(std::string_view element, const math::Vec2& value, EntityID entity)
+{
+    IUiService* service = GetUi();
+    return service && service->Set(Resolve(entity), element, UiValue::Offset, value);
+}
+
+math::Vec2 IScriptContext::GetUiOffset(std::string_view element, EntityID entity)
+{
+    IUiService* service = GetUi();
+    math::Vec2 value{0.f, 0.f};
+    if (service)
+        (void)service->Get(Resolve(entity), element, UiValue::Offset, value);
+    return value;
+}
+
+bool IScriptContext::SetUiSize(std::string_view element, const math::Vec2& value, EntityID entity)
+{
+    IUiService* service = GetUi();
+    return service && service->Set(Resolve(entity), element, UiValue::Size, value);
+}
+
+math::Vec2 IScriptContext::GetUiSize(std::string_view element, EntityID entity)
+{
+    IUiService* service = GetUi();
+    math::Vec2 value{0.f, 0.f};
+    if (service)
+        (void)service->Get(Resolve(entity), element, UiValue::Size, value);
+    return value;
+}
+
+bool IScriptContext::SetUiColor(std::string_view element, const math::Vec4& color, EntityID entity)
+{
+    return SetUiColor(element, std::array<math::Vec4, 4>{color, color, color, color}, entity);
+}
+
+bool IScriptContext::SetUiColor(std::string_view element, const std::array<math::Vec4, 4>& corners, EntityID entity)
+{
+    IUiService* service = GetUi();
+    return service && service->SetColors(Resolve(entity), element, corners);
+}
+
+math::Vec4 IScriptContext::GetUiColor(std::string_view element, EntityID entity)
+{
+    return GetUiColors(element, entity)[0];
+}
+
+std::array<math::Vec4, 4> IScriptContext::GetUiColors(std::string_view element, EntityID entity)
+{
+    std::array<math::Vec4, 4> corners;
+    corners.fill(math::Vec4{0.f, 0.f, 0.f, 0.f});
+    if (IUiService* service = GetUi())
+        (void)service->GetColors(Resolve(entity), element, corners);
+    return corners;
+}
+
+bool IScriptContext::ShowUi(bool show, EntityID entity)
+{
+    IUiService* service = GetUi();
+    return service && service->SetShown(Resolve(entity), show);
+}
+
+bool IScriptContext::IsUiShown(EntityID entity)
+{
+    IUiService* service = GetUi();
+    return service && service->IsShown(Resolve(entity));
+}
+
 bool IScriptContext::PhysicsRaycast(const math::Vec3& origin, const math::Vec3& direction, float maxDistance,
                                     collision::RaycastHit& outHit, bool ignoreSelf)
 {

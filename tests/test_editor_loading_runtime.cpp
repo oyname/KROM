@@ -41,6 +41,16 @@
 #include <set>
 #include <vector>
 
+#ifdef _WIN32
+#   ifndef WIN32_LEAN_AND_MEAN
+#       define WIN32_LEAN_AND_MEAN
+#   endif
+#   ifndef NOMINMAX
+#       define NOMINMAX
+#   endif
+#   include <windows.h>
+#endif
+
 namespace engine::app {
 using renderer::addons::editor::Translate;
 
@@ -221,8 +231,11 @@ struct EditorLoadingSmokeTest final : IAppScene
         int32_t spawnCount = 0;
         ParticleID particle{};
         bool clipPlayed = false;
+        int escapeHits = 0;
         void OnUpdate(script::IScriptContext& ctx) override
         {
+            if (ctx.KeyHit(platform::Key::Escape))
+                ++escapeHits;
             if (++spawnCount == 1)
             {
                 particle = ctx.SpawnParticle(ctx.GetEntity(), {0.f, 1.f, 0.f});
@@ -1830,6 +1843,31 @@ struct EditorLoadingSmokeTest final : IAppScene
             const auto* dust = ui.world.Get<ParticleEmitterComponent>(FindPlayUiEntity("Prewarm dust"));
             Check(dust && dust->prewarm && !dust->playing && dust->burstCount == 73u,
                 "Restart after a scene change reloads the emitter settings saved at Play start");
+#ifdef _WIN32
+            // Through the window, as from the keyboard: to the editor and to the game.
+            const HWND window = static_cast<HWND>(context.renderLoop.GetWindow()->GetNativeWindowHandle().native);
+            PostMessageW(window, WM_KEYDOWN, VK_ESCAPE, 0x00010001);
+        }
+        if (frames == 41)
+        {
+            const auto* list = app.m_world->Get<script::ScriptList>(FindCounter());
+            Check(ui.playActive && ui.gameViewFocused &&
+                static_cast<const PlayCounter*>(list->Instances()[0].script.get())->escapeHits == 1,
+                "Escape goes to the scripts and does not stop Play");
+            const HWND window = static_cast<HWND>(context.renderLoop.GetWindow()->GetNativeWindowHandle().native);
+            PostMessageW(window, WM_KEYUP, VK_ESCAPE, static_cast<LPARAM>(0xC0010001));
+        }
+        if (frames == 43)
+        {
+            ImGui::GetIO().AddKeyEvent(ImGuiMod_Shift, true);
+            ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, true);
+        }
+        if (frames == 47)
+        {
+            ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, false);
+            ImGui::GetIO().AddKeyEvent(ImGuiMod_Shift, false);
+            Check(!app.m_playActive && ui.sceneViewVisible, "Shift+Escape stops Play");
+#endif
             app.StopEditorPlay();
             context.renderLoop.GetWindow()->RequestClose();
         }

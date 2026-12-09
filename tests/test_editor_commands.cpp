@@ -19,6 +19,7 @@
 #include "addons/editor/EditorMaterialGraph.hpp"
 #include "addons/editor/EditorAnimationWindow.hpp"
 #include "addons/editor/EditorControllerGraph.hpp"
+#include "addons/editor/EditorUiWindow.hpp"
 #include "NullDevice.hpp"
 #include "addons/gameplay/MaterialParameterInstances.hpp"
 #include "renderer/MaterialGraphBinding.hpp"
@@ -4088,6 +4089,245 @@ static void TestEditorWindowMaximize(test::TestContext& ctx)
                               &EditorState::animationWindowOpen, DrawAnimationWindow);
     CheckEditorWindowMaximize(ctx, TranslateLabel("controller.title", "Controller##editor"),
                               &EditorState::controllerWindowOpen, DrawControllerGraphWindow);
+    CheckEditorWindowMaximize(ctx, TranslateLabel("ui_editor.title", "UI##editor_ui"),
+                              &EditorState::uiWindowOpen, DrawUiWindow);
+}
+
+static void TestUiWindowDocuments(test::TestContext& ctx)
+{
+    namespace ui = engine::addons::ui;
+    auto meta = CreateEditorCommandsRegistry();
+    World world(meta);
+    MaterialSystem materials;
+    assets::AssetRegistry registry;
+    EditorState state;
+    ClearEditorHistory(state);
+    auto editor = CreateEditorContext(world, materials, registry, state);
+    const auto root = std::filesystem::absolute("out/ui-window/" +
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::create_directories(root);
+    assets::AssetPipeline pipeline(registry);
+    pipeline.SetAssetRoot(root);
+    editor.assetPipeline = &pipeline;
+    ui::UiSystem system;
+    system.SetAssetRoot(root);
+    editor.gameUi = &system;
+
+    const std::string path = CreateUiLayoutAsset(editor, root / "UI");
+    CHECK_EQ(ctx, path, std::string("UI/NewLayout.kui"));
+    CHECK(ctx, OpenUiLayout(editor, path) && state.uiWindowOpen);
+    CHECK(ctx, OpenUiLayoutCopy(path) && !UiLayoutDirty(path));
+    CHECK(ctx, !OpenUiLayout(editor, "UI/none.kui"));
+
+    const auto add = [&](const char* name) {
+        return EditOpenUiLayout(editor, path, [&](ui::UiLayout& layout) {
+            ui::UiElement element = ui::MakeUiElement(ui::UiElementType::Text);
+            element.name = name;
+            element.text.font = "Fonts/a.ttf";
+            return !ui::AddUiElement(layout, "", element).empty();
+        });
+    };
+    const auto count = [&] { return OpenUiLayoutCopy(path)->elements.size(); };
+    CHECK(ctx, add("One") && add("Two"));
+    CHECK(ctx, !EditOpenUiLayout(editor, path, [](ui::UiLayout& layout) { layout.elements.clear(); return false; }));
+    CHECK_EQ(ctx, count(), size_t{2});
+    SelectUiElements(path, {"Two", "gone"});
+    CHECK_EQ(ctx, SelectedUiElements(path).size(), size_t{1});
+
+    // One undo step per edit; the selection loses what is gone.
+    CHECK(ctx, UndoEditorHistory(editor));
+    CHECK_EQ(ctx, count(), size_t{1});
+    CHECK(ctx, SelectedUiElements(path).empty());
+    CHECK(ctx, RedoEditorHistory(editor));
+    CHECK_EQ(ctx, count(), size_t{2});
+
+    CHECK(ctx, SaveOpenUiLayoutsIfChanged(editor) && !UiLayoutDirty(path));
+    ui::UiLayout read;
+    std::string error;
+    CHECK(ctx, system.LoadLayout(path, read, error) && read.elements.size() == 2u);
+
+    // A renamed file and moved fonts are followed, also with unsaved changes.
+    CHECK(ctx, add("Three"));
+    RelocateOpenUiLayouts({"Fonts", "Type", true});
+    CHECK_EQ(ctx, OpenUiLayoutCopy(path)->elements[0].text.font, std::string("Type/a.ttf"));
+    CHECK(ctx, MoveEditorAssetPath(editor, root / "UI/NewLayout.kui", root / "UI/HUD.kui", "history.rename_asset"));
+    CHECK(ctx, !OpenUiLayoutCopy(path) && OpenUiLayoutCopy("UI/HUD.kui"));
+    CHECK(ctx, SaveOpenUiLayoutsIfChanged(editor));
+    CHECK(ctx, !std::filesystem::exists(root / "UI/NewLayout.kui"));
+    CHECK(ctx, system.LoadLayout("UI/HUD.kui", read, error) && read.elements.size() == 3u);
+    state.uiWindowOpen = false;
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+}
+
+// The canvas with a real mouse and keyboard, frame by frame.
+static void TestUiWindowCanvas(test::TestContext& ctx)
+{
+    namespace ui = engine::addons::ui;
+    auto meta = CreateEditorCommandsRegistry();
+    World world(meta);
+    MaterialSystem materials;
+    assets::AssetRegistry registry;
+    EditorState state;
+    ClearEditorHistory(state);
+    auto editor = CreateEditorContext(world, materials, registry, state);
+    const auto root = std::filesystem::absolute("out/ui-canvas/" +
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::create_directories(root);
+    assets::AssetPipeline pipeline(registry);
+    pipeline.SetAssetRoot(root);
+    editor.assetPipeline = &pipeline;
+    ui::UiSystem system;
+    system.SetAssetRoot(root);
+    editor.gameUi = &system;
+
+    auto* previous = ImGui::GetCurrentContext();
+    auto* gui = ImGui::CreateContext();
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    io.DisplaySize = {2560.f, 1600.f};
+    unsigned char* pixels;
+    int width, height;
+    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    const auto frame = [&] {
+        io.DeltaTime = 0.5f;   // no double clicks by accident
+        ImGui::NewFrame();
+        DrawUiWindow(editor);
+        ImGui::Begin("Inspector");
+        (void)DrawUiElementCard(editor);
+        ImGui::End();
+        ImGui::Render();
+    };
+
+    const std::string path = CreateUiLayoutAsset(editor, root);
+    CHECK(ctx, OpenUiLayout(editor, path));
+    CHECK(ctx, EditOpenUiLayout(editor, path, [](ui::UiLayout& layout) {
+        ui::UiElement a = ui::MakeUiElement(ui::UiElementType::Panel);
+        a.name = "A";
+        a.x = {ui::UiAnchor::Start, 400.f, ui::UiSizeMode::Fixed, 200.f};
+        a.y = {ui::UiAnchor::Start, 300.f, ui::UiSizeMode::Fixed, 100.f};
+        ui::UiElement child = a;
+        child.name = "Child";
+        child.x = {ui::UiAnchor::Start, 10.f, ui::UiSizeMode::Fixed, 50.f};
+        child.y = {ui::UiAnchor::Start, 10.f, ui::UiSizeMode::Fixed, 50.f};
+        a.children.push_back(child);
+        ui::UiElement b = ui::MakeUiElement(ui::UiElementType::Panel);
+        b.name = "B";
+        b.x = {ui::UiAnchor::End, 500.f, ui::UiSizeMode::Fixed, 120.f};   // 1300 to 1420
+        b.y = {ui::UiAnchor::End, 200.f, ui::UiSizeMode::Fixed, 80.f};    // 800 to 880
+        layout.elements = {a, b};
+        return true;
+    }));
+    for (int i = 0; i < 4; ++i)
+        frame();
+    ImGui::SetWindowSize(TranslateLabel("ui_editor.title", "UI##editor_ui").c_str(), ImVec2(1800.f, 1100.f));
+    ImGui::SetWindowPos("Inspector", ImVec2(1950.f, 60.f));
+    frame();
+    io.AddKeyEvent(ImGuiKey_F, true);    // whole screen in view
+    frame();
+    io.AddKeyEvent(ImGuiKey_F, false);
+    frame();
+    frame();
+
+    const auto element = [&](const char* name) -> const ui::UiElement& { return *ui::FindUiElement(*OpenUiLayoutCopy(path), name); };
+    const auto near = [](float a, float b) { return std::abs(a - b) < 0.02f; };
+    const auto mouse = [&](float x, float y) {
+        float sx = 0.f, sy = 0.f;
+        CHECK(ctx, UiCanvasToScreen(x, y, sx, sy));
+        io.AddMousePosEvent(sx, sy);
+        frame();
+    };
+    const auto button = [&](bool down) {
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, down);
+        frame();
+        frame();
+    };
+    const auto drag = [&](float x0, float y0, float x1, float y1) {
+        mouse(x0, y0);
+        button(true);
+        mouse((x0 + x1) * 0.5f, (y0 + y1) * 0.5f);
+        mouse(x1, y1);
+        button(false);
+    };
+    const auto key = [&](ImGuiKey k) {
+        io.AddKeyEvent(k, true);
+        frame();
+        io.AddKeyEvent(k, false);
+        frame();
+        frame();
+    };
+
+    // A click selects the topmost element, a drag moves it along the grid.
+    mouse(550.f, 350.f);
+    button(true);
+    button(false);
+    CHECK(ctx, SelectedUiElements(path) == std::vector<std::string>{"A"});
+    drag(550.f, 350.f, 603.f, 377.f);
+    CHECK(ctx, near(element("A").x.offset, 450.f) && near(element("A").y.offset, 330.f));
+    CHECK(ctx, UndoEditorHistory(editor));   // the whole drag is one step
+    CHECK(ctx, near(element("A").x.offset, 400.f) && near(element("A").y.offset, 300.f));
+    frame();
+
+    // Inside a selected element the drag takes the whole, a click picks the child.
+    drag(430.f, 330.f, 480.f, 330.f);
+    CHECK(ctx, near(element("A").x.offset, 450.f) && near(element("A/Child").x.offset, 10.f));
+    mouse(480.f, 330.f);
+    button(true);
+    button(false);
+    CHECK(ctx, SelectedUiElements(path) == std::vector<std::string>{"A/Child"});
+
+    // Edges of siblings win over the grid: B's top comes to A's top, anchored at the bottom.
+    drag(1360.f, 840.f, 1360.f, 343.f);
+    CHECK(ctx, near(element("B").y.offset, 1080.f - 300.f - 80.f) && element("B").y.anchor == ui::UiAnchor::End);
+    // Alt places freely.
+    io.AddKeyEvent(ImGuiMod_Alt, true);
+    drag(1360.f, 340.f, 1363.f, 443.f);
+    io.AddKeyEvent(ImGuiMod_Alt, false);
+    frame();
+    CHECK(ctx, std::abs(element("B").x.offset - 497.f) < 1.5f && std::abs(element("B").y.offset - 597.f) < 1.5f);
+
+    // Handle in the middle of the right edge: only the width, the left edge stays.
+    const float right = 1920.f - element("B").x.offset, left = right - 120.f;
+    const float middle = 1080.f - element("B").y.offset - 40.f;
+    drag(right, middle, right + 61.f, middle);
+    const float newRight = 1920.f - element("B").x.offset;
+    CHECK(ctx, near(newRight - element("B").x.size, left) && near(std::round(newRight / 10.f) * 10.f, newRight));
+    CHECK(ctx, near(element("B").y.size, 80.f));
+
+    // Rubber band around both, then arrow keys.
+    drag(300.f, 200.f, 1700.f, 900.f);
+    CHECK_EQ(ctx, SelectedUiElements(path).size(), size_t{2});
+    const float ax = element("A").x.offset, bx = element("B").x.offset;
+    key(ImGuiKey_RightArrow);
+    CHECK(ctx, near(element("A").x.offset, ax + 1.f) && near(element("B").x.offset, bx - 1.f));
+
+    // Copy, paste, delete.
+    io.AddKeyEvent(ImGuiMod_Ctrl, true);
+    key(ImGuiKey_D);
+    io.AddKeyEvent(ImGuiMod_Ctrl, false);
+    frame();
+    CHECK_EQ(ctx, OpenUiLayoutCopy(path)->elements.size(), size_t{4});
+    key(ImGuiKey_Delete);
+    CHECK_EQ(ctx, OpenUiLayoutCopy(path)->elements.size(), size_t{2});
+    for (int i = 0; i < 3; ++i)
+        CHECK(ctx, UndoEditorHistory(editor));
+    CHECK(ctx, near(element("A").x.offset, ax));
+
+    // The picture for the app, in the size of its target.
+    frame();
+    const ui::UiFrame* picture = UiWindowFrame(editor, 960u, 540u);
+    CHECK(ctx, picture && picture->layouts.size() == 1u && near(picture->layouts[0]->canvas.scale, 0.5f));
+    CHECK(ctx, picture && UiWindowFrame(editor, 960u, 540u)->revision == picture->revision);
+
+    (void)SaveOpenUiLayoutsIfChanged(editor);
+    state.uiWindowOpen = false;
+    frame();
+    CHECK_EQ(ctx, editor.uiWindowRequestWidth, 0u);
+    ImGui::DestroyContext(gui);
+    ImGui::SetCurrentContext(previous);
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
 }
 
 static void TestMaterialGraphUndo(test::TestContext& ctx)
@@ -4762,6 +5002,95 @@ static void TestInspectorRevealsScriptAsset(test::TestContext& ctx)
     browser.currentDir = root;
     frame();
     CHECK_EQ(ctx, browser.currentDir, root);
+    ImGui::DestroyContext(gui);
+    ImGui::SetCurrentContext(previous);
+}
+
+static void TestInspectorScriptFieldAcceptsScene(test::TestContext& ctx)
+{
+    struct Menu final : script::ComponentScript { std::string scene; std::string effect; };
+    auto meta = CreateEditorCommandsRegistry();
+    RegisterComponent<script::ScriptList>(meta, "ScriptList");
+    World world(meta);
+    MaterialSystem materials;
+    assets::AssetRegistry assets;
+    EditorState state;
+    auto editor = CreateEditorContext(world, materials, assets, state);
+    script::ScriptRegistry registry;
+    registry.Register<Menu>("Menu");
+    registry.RegisterField<Menu>("Menu", "scene", script::ScriptFieldType::String, &Menu::scene);
+    registry.RegisterField<Menu>("Menu", "effect", script::ScriptFieldType::Prefab, &Menu::effect);
+    editor.scriptRegistry = &registry;
+    const EntityID entity = world.CreateEntity();
+    auto& scripts = world.Add<script::ScriptList>(entity);
+    scripts.Add("Menu", entity, registry);
+    state.selectedEntity = entity;
+
+    auto* previous = ImGui::GetCurrentContext();
+    auto* gui = ImGui::CreateContext();
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = {1280.f, 900.f};
+    io.DeltaTime = 1.f / 60.f;
+    unsigned char* pixels;
+    int width, height;
+    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    auto frame = [&](const char* file = nullptr) {
+        ImGui::NewFrame();
+        if (file && ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceExtern |
+                                                ImGuiDragDropFlags_SourceNoPreviewTooltip))
+        {
+            ImGui::SetDragDropPayload("KROM_MOVE_FILE", file, std::strlen(file) + 1u);
+            ImGui::EndDragDropSource();
+        }
+        ImGui::SetNextWindowPos({0.f, 0.f});
+        ImGui::SetNextWindowSize({480.f, 850.f});
+        engine::renderer::addons::editor::detail::DrawInspector(editor);
+        ImGui::Render();
+    };
+    frame(); frame();
+    auto* inspector = ImGui::FindWindowByName("Inspector##editor");
+    const ImGuiID entityScope = inspector->GetID(static_cast<int>(GetStableEditorEntityId(editor, entity)));
+    const ImGuiID sectionScope = ImHashStr("ScriptSection", 0, entityScope);
+    const int index = 0;
+    const ImGuiID instanceScope = ImHashData(&index, sizeof(index), sectionScope);
+    const ImGuiID treeId = ImHashStr("Menu##si0", 0, instanceScope);
+    const auto fieldValue = [&](const char* name) {
+        const auto& values = scripts.Instances()[0].fieldValues;
+        const auto it = values.find(name);
+        return it == values.end() ? std::string{} : it->second.stringValue;
+    };
+    // Drops a file on the text box of one field, like the Asset Browser does.
+    const auto drop = [&](const char* field, const std::string& file) {
+        const ImGuiID textId = ImHashStr("##value", 0, ImHashStr(field, 0, treeId));
+        ImGui::ActivateItemByID(textId);
+        frame();
+        CHECK_EQ(ctx, gui->NavId, textId);
+        const ImRect rect = ImGui::WindowRectRelToAbs(inspector, inspector->NavRectRel[ImGuiNavLayer_Main]);
+        ImGui::ClearActiveID();
+        io.AddKeyEvent(ImGuiKey_Escape, true);
+        frame();
+        io.AddKeyEvent(ImGuiKey_Escape, false);
+        const ImVec2 point = rect.GetCenter();
+        io.AddMousePosEvent(point.x, point.y);
+        frame();
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        frame(file.c_str());
+        frame(file.c_str());
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        frame(file.c_str());
+        frame();
+    };
+
+    const std::string scene = PathToUtf8(std::filesystem::absolute("Assets/Scenes/Level 1.json"));
+    drop("scene", scene);
+    CHECK_EQ(ctx, fieldValue("scene"), std::string("Level 1"));
+    // Files that are not scenes leave the text alone.
+    drop("scene", PathToUtf8(std::filesystem::absolute("Assets/Textures/Stone.png")));
+    CHECK_EQ(ctx, fieldValue("scene"), std::string("Level 1"));
+    // A prefab field takes prefabs only.
+    drop("effect", scene);
+    CHECK(ctx, fieldValue("effect").empty());
     ImGui::DestroyContext(gui);
     ImGui::SetCurrentContext(previous);
 }
@@ -6505,6 +6834,7 @@ int RunEditorCommandTests()
     suite.Add("Scripts are read from their declarations", TestScriptsAreReadFromDeclarations);
     suite.Add("Inspector reveals script asset in browser", TestInspectorRevealsScriptAsset);
     suite.Add("Inspector entity reference reveals target and preserves dropdown assignment", TestInspectorRevealsEntityReference);
+    suite.Add("Inspector script text field takes a dropped scene as its name", TestInspectorScriptFieldAcceptsScene);
     suite.Add("Camera deletion requires confirmation", TestInspectorCameraDeleteConfirmation);
     suite.Add("Delete shortcut removes the whole selection in one undo step", TestDeleteSelectionShortcut);
     suite.Add("Component fields are set in one undo step (MCP entity_set)", TestSetComponentFields);
@@ -6558,6 +6888,8 @@ int RunEditorCommandTests()
     suite.Add("Material type switches in the graph and Custom connects shader files and text", TestCustomMaterialGraph);
     suite.Add("Material parameters apply per object", TestMaterialParameterPerObject);
     suite.Add("Material, animation and controller windows maximize and restore", TestEditorWindowMaximize);
+    suite.Add("UI window: open, undo, save, rename", TestUiWindowDocuments);
+    suite.Add("UI window: select, drag, snap, resize, keys", TestUiWindowCanvas);
     suite.Add("Material graph edits undo as one step", TestMaterialGraphUndo);
     suite.Add("Material graph compiles and round-trips", TestMaterialGraphRoundTrip);
     suite.Add("Material graph normal blending, color reuse and file compatibility", TestMaterialGraphNormalBlend);

@@ -1,0 +1,222 @@
+{
+  "version": 1,
+  "limitAspect": false,
+  "elements": [
+    {
+      "name": "Shade",
+      "type": "panel",
+      "visible": true,
+      "x": {
+        "anchor": "left",
+        "offset": 0,
+        "mode": "stretch",
+        "size": 0
+      },
+      "y": {
+        "anchor": "top",
+        "offset": 0,
+        "mode": "stretch",
+        "size": 0
+      },
+      "fill": {
+        "mode": "vertical",
+        "colors": [
+          "#0A1020C0",
+          "#05080FE0"
+        ]
+      }
+    },
+    {
+      "name": "Menu",
+      "type": "panel",
+      "visible": true,
+      "x": {
+        "anchor": "center",
+        "offset": 0,
+        "mode": "fixed",
+        "size": 560
+      },
+      "y": {
+        "anchor": "center",
+        "offset": 0,
+        "mode": "fixed",
+        "size": 378
+      },
+      "fill": {
+        "mode": "vertical",
+        "colors": [
+          "#1B2230F0",
+          "#0C1018F0"
+        ]
+      },
+      "padding": {
+        "left": 48,
+        "top": 40,
+        "right": 48,
+        "bottom": 48
+      },
+      "cornerRadius": 20,
+      "borderWidth": 2,
+      "borderColor": "#FFFFFF30",
+      "children": [
+        {
+          "name": "Title",
+          "type": "text",
+          "visible": true,
+          "x": {
+            "anchor": "left",
+            "offset": 0,
+            "mode": "stretch",
+            "size": 0
+          },
+          "y": {
+            "anchor": "top",
+            "offset": 0,
+            "mode": "fixed",
+            "size": 90
+          },
+          "fill": {
+            "mode": "horizontal",
+            "colors": [
+              "#4FC3F7FF",
+              "#B388FFFF"
+            ]
+          },
+          "text": {
+            "text": "MY GAME",
+            "font": "",
+            "size": 72,
+            "alignX": "center",
+            "alignY": "center",
+            "wrap": false,
+            "fit": "overflow"
+          }
+        },
+        {
+          "name": "Start",
+          "type": "button",
+          "visible": true,
+          "x": {
+            "anchor": "left",
+            "offset": 0,
+            "mode": "stretch",
+            "size": 0
+          },
+          "y": {
+            "anchor": "top",
+            "offset": 122,
+            "mode": "fixed",
+            "size": 76
+          },
+          "fill": {
+            "mode": "vertical",
+            "colors": [
+              "#2F6FEDFF",
+              "#2257C4FF"
+            ]
+          },
+          "cornerRadius": 12,
+          "borderWidth": 2,
+          "borderColor": "#FFFFFF28",
+          "text": {
+            "text": "Start",
+            "font": "",
+            "size": 34,
+            "alignX": "center",
+            "alignY": "center",
+            "wrap": false,
+            "fit": "shrink",
+            "minSize": 20
+          },
+          "button": {
+            "event": "",
+            "enabled": true,
+            "hover": {
+              "mode": "vertical",
+              "colors": [
+                "#FFB347FF",
+                "#F08A24FF"
+              ]
+            },
+            "pressed": {
+              "mode": "solid",
+              "colors": [
+                "#C96A10FF"
+              ]
+            },
+            "disabled": {
+              "mode": "solid",
+              "colors": [
+                "#1A202CC0"
+              ]
+            },
+            "textColor": "#FFFFFFFF",
+            "disabledTextColor": "#FFFFFF50"
+          }
+        },
+        {
+          "name": "Quit",
+          "type": "button",
+          "visible": true,
+          "x": {
+            "anchor": "left",
+            "offset": 0,
+            "mode": "stretch",
+            "size": 0
+          },
+          "y": {
+            "anchor": "top",
+            "offset": 214,
+            "mode": "fixed",
+            "size": 76
+          },
+          "fill": {
+            "mode": "vertical",
+            "colors": [
+              "#2A3448FF",
+              "#202838FF"
+            ]
+          },
+          "cornerRadius": 12,
+          "borderWidth": 2,
+          "borderColor": "#FFFFFF28",
+          "text": {
+            "text": "Quit",
+            "font": "",
+            "size": 34,
+            "alignX": "center",
+            "alignY": "center",
+            "wrap": false,
+            "fit": "shrink",
+            "minSize": 20
+          },
+          "button": {
+            "event": "",
+            "enabled": true,
+            "hover": {
+              "mode": "vertical",
+              "colors": [
+                "#FFB347FF",
+                "#F08A24FF"
+              ]
+            },
+            "pressed": {
+              "mode": "solid",
+              "colors": [
+                "#C96A10FF"
+              ]
+            },
+            "disabled": {
+              "mode": "solid",
+              "colors": [
+                "#1A202CC0"
+              ]
+            },
+            "textColor": "#FFFFFFFF",
+            "disabledTextColor": "#FFFFFF50"
+          }
+        }
+      ]
+    }
+  ]
+}

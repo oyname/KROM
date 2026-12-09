@@ -16,6 +16,7 @@
 #include "addons/particles/ParticleSerialization.hpp"
 #include "addons/postprocess/PostProcessSerialization.hpp"
 #include "addons/physics/PhysicsSerialization.hpp"
+#include "addons/ui/UiSerialization.hpp"
 #include "addons/script/ScriptList.hpp"
 #include "assets/AssetPipeline.hpp"
 #include "assets/AssetRegistry.hpp"
@@ -195,6 +196,8 @@ void ApplyRecordComponents(ecs::World& world,
         world.Add<ParticleEmitterComponent>(entity, *record.particleEmitter);
     if (record.postProcessVolume)
         world.Add<PostProcessVolumeComponent>(entity, *record.postProcessVolume);
+    if (record.uiLayout)
+        world.Add<UiLayoutComponent>(entity, *record.uiLayout);
     if (record.aimConstraint)
         world.Add<AimConstraintComponent>(entity, *record.aimConstraint);
     if (record.twoBoneIk)
@@ -569,6 +572,12 @@ void WriteRecord(serialization::JsonWriter& w, const PrefabEntityRecord& record)
         postprocess::WritePostProcessVolumeFields(w, *record.postProcessVolume);
         w.EndObject();
     }
+    if (record.uiLayout)
+    {
+        w.BeginObject("uiLayout");
+        ui::WriteUiLayoutFields(w, *record.uiLayout);
+        w.EndObject();
+    }
     if (record.aimConstraint)
     {
         w.BeginObject("aimConstraint");
@@ -744,6 +753,8 @@ void WriteRecord(serialization::JsonWriter& w, const PrefabEntityRecord& record)
         particles::ReadParticleEmitterFields(*v, record.particleEmitter.emplace());
     if (const auto* v = value.Get("postProcessVolume"); v && v->IsObject())
         record.postProcessVolume = postprocess::ReadPostProcessVolumeFields(*v);
+    if (const auto* v = value.Get("uiLayout"); v && v->IsObject())
+        record.uiLayout = ui::ReadUiLayoutFields(*v);
     if (const auto* v = value.Get("aimConstraint"); v && v->IsObject())
         record.aimConstraint = ReadAimConstraintFields(*v);
     if (const auto* v = value.Get("twoBoneIk"); v && v->IsObject())
@@ -1189,6 +1200,8 @@ PrefabAsset BuildPrefabFromWorldEntity(
             record.particleEmitter = *emitter;
         if (const auto* volume = world.Get<PostProcessVolumeComponent>(entity))
             record.postProcessVolume = *volume;
+        if (const auto* layout = world.Get<UiLayoutComponent>(entity))
+            record.uiLayout = *layout;
         if (const auto* aim = world.Get<AimConstraintComponent>(entity))
         {
             record.aimConstraint = *aim;

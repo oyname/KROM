@@ -1,3 +1,19 @@
+# engine_font: fonts and glyph bitmaps, without GPU.
+add_library(engine_font STATIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/FontLibrary.cpp
+)
+target_include_directories(engine_font
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}>
+        $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/include>
+    PRIVATE
+        ${CMAKE_SOURCE_DIR}/third_party/imgui
+)
+target_link_libraries(engine_font
+    PUBLIC
+        engine_core
+)
+
 add_library(engine_text STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/TextRenderer.cpp
 )
@@ -13,6 +29,7 @@ target_include_directories(engine_text
 
 target_link_libraries(engine_text
     PUBLIC
+        engine_font
         engine_renderer_api
         engine_shader_layer
         engine_asset_pipeline

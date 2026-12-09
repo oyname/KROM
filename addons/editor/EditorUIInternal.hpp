@@ -72,13 +72,13 @@ inline bool EditorActionButton(const char* label, ImVec2 size,
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.f);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(12.f, 7.f));
     ImGui::PushStyleColor(ImGuiCol_Button, danger ? theme::kDanger :
-        primary ? theme::kAccent : theme::kButton);
+        primary ? theme::kSelected : theme::kButton);
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, danger ? theme::Hex(0xE2707A) :
-        primary ? theme::kAccentHover : theme::kButtonHover);
+        primary ? theme::kMenuOpen : theme::kButtonHover);
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, danger ? theme::Hex(0xB8424D) :
         primary ? theme::kButtonActive : theme::kButtonActive);
     ImGui::PushStyleColor(ImGuiCol_Border, danger ? theme::Hex(0xE2707A) :
-        primary ? theme::kAccentHover : theme::kBorder);
+        primary ? theme::kMenuOpen : theme::kBorder);
     const bool clicked = ImGui::Button(label, size);
     ImGui::PopStyleColor(4);
     ImGui::PopStyleVar(3);
@@ -203,6 +203,10 @@ bool IsScriptFileDragActive();
 // Call inside an open drag-drop target: adds every script class of the dropped
 // files to the entity. Returns true if something was dropped.
 bool AcceptScriptFileDrop(EditorFrameContext& ctx, EntityID entity);
+// UI layouts and sounds dropped on objects: adds the component that shows or plays
+// the file, or gives an existing one the new file. One undo step.
+bool IsComponentAssetDragActive();
+bool AcceptComponentAssetDrop(EditorFrameContext& ctx, std::span<const EntityID> targets);
 
 // ── EditorUIProject.cpp ───────────────────────────────────────────────────
 // targetDir empty: Assets/Prefabs of the current project.

@@ -11,6 +11,7 @@
 // einer Position, Zeilenumbruch per '\n'.
 // =============================================================================
 
+#include "addons/text/FontLibrary.hpp"
 #include "core/Math.hpp"
 #include "renderer/FrameRingBuffer.hpp"
 #include "renderer/IDevice.hpp"
@@ -65,23 +66,10 @@ private:
     float m_lineHeight = 0.f;
 };
 
-// Naechster Codepoint aus UTF-8 ab index (index wird weitergeschoben).
-// Ungueltige Bytes ergeben U+FFFD.
-[[nodiscard]] uint32_t DecodeUtf8(std::string_view text, size_t& index) noexcept;
-
 struct TextVertex
 {
     float x = 0.f, y = 0.f;      // Pixel; Flush rechnet in Clip-Space um
     float u = 0.f, v = 0.f;
-    math::Vec4 color{1.f, 1.f, 1.f, 1.f};
-};
-
-// Ein Draw-Aufruf, wie ihn Scripts abgesetzt haben (Pixel, oben links).
-struct TextCommand
-{
-    std::string text;
-    float x = 0.f, y = 0.f;
-    float size = 0.f;
     math::Vec4 color{1.f, 1.f, 1.f, 1.f};
 };
 
@@ -114,14 +102,12 @@ public:
     [[nodiscard]] math::Vec2 Measure(std::string_view utf8, float size);
 
     void Clear() noexcept;
-    // Draw-Aufrufe seit dem letzten Clear, z. B. fuer die Anzeige im Editor
-    // (Play im Game-Reiter zeichnet den Text per ImGui ueber das Spielbild).
-    [[nodiscard]] std::vector<TextCommand> Commands() const;
     [[nodiscard]] uint32_t PendingVertexCount() const noexcept;
 
     // Vor dem Rendern aufrufen (ausserhalb eines Render-Passes): legt Atlas,
     // Pipeline und Vertexbuffer fuer den anstehenden Text an.
     void Prepare(renderer::IDevice& device);
+    // Draws the text since the last Clear; it stays for the next frame (paused game).
     void Flush(const renderer::RGExecContext& execCtx);
     void OnDeviceShutdown() noexcept;
     [[nodiscard]] renderer::FramePipelinePassCallback MakeFrameCallback();
@@ -152,7 +138,6 @@ private:
     renderer::Format m_targetFormat = renderer::Format::BGRA8_UNORM_SRGB;
 
     std::vector<TextVertex> m_vertices;
-    std::vector<TextCommand> m_commands;
     GpuResources m_gpu{};
     renderer::IDevice* m_device = nullptr;
     mutable std::mutex m_mutex;
