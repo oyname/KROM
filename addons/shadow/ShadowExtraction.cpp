@@ -8,6 +8,7 @@
 #include "addons/shadow/ShadowAtlasLayout.hpp"
 #include "addons/shadow/ShadowCasterCulling.hpp"
 #include "addons/shadow/ShadowFrameData.hpp"
+#include "addons/shadow/ShadowMaskChannels.hpp"
 #include "addons/shadow/ShadowViewBuilder.hpp"
 #include "collision/SceneQueries.hpp"
 #include "ecs/Components.hpp"
@@ -867,6 +868,39 @@ void ExtractShadow(const renderer::SceneExtractionContext& context,
         shadowData.AddCurrentRenderPathRequest(i, shadowData.requests[i].visibleLightIndex);
         ++selectedShadowLights;
         selectedShadowViews += requestViewCount;
+    }
+
+    // Shadow mask channels of the drawn lights, in their order (the more
+    // important first): lights that do not reach the same place share one.
+    {
+        std::vector<ShadowMaskChannelLight> bounds;
+        bounds.reserve(shadowData.currentRenderPath.requestIndices.size());
+        for (size_t requestIndex : shadowData.currentRenderPath.requestIndices)
+        {
+            const ShadowRequest& request = shadowData.requests[requestIndex];
+            const auto* light = world.Get<LightComponent>(request.lightEntity);
+            const auto* transform = world.Get<WorldTransformComponent>(request.lightEntity);
+            ShadowMaskChannelLight b{};
+            if (!light || !transform || request.lightType == LightType::Directional)
+                b.directional = true;   // reach unknown or everywhere: a channel of its own
+            else
+            {
+                const math::Vec3 position = transform->matrix.TransformPoint(math::Vec3(0.f, 0.f, 0.f));
+                const float range = std::max(light->range, 0.0f);
+                if (request.lightType == LightType::Spot)
+                    b = SpotShadowMaskBounds(position, TransformForward(*transform), range,
+                                             light->spotOuterDeg * math::DEG_TO_RAD);
+                else
+                {
+                    b.center = position;
+                    b.radius = range;
+                }
+            }
+            bounds.push_back(b);
+        }
+        const std::vector<int32_t> channels = AssignShadowMaskChannels(bounds);
+        for (size_t k = 0u; k < channels.size(); ++k)
+            shadowData.requests[shadowData.currentRenderPath.requestIndices[k]].maskChannel = channels[k];
     }
 
     // Auflösung des gewählten Requests in die Queue schreiben — wird von Pipeline-Aufbau gelesen

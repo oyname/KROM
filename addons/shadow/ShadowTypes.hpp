@@ -116,6 +116,9 @@ struct ShadowRequest
     // The 8 world corners of each slice (parallel to cascadeReceiverBounds), for
     // the stable sphere fit in BuildDirectional.
     std::vector<std::array<math::Vec3, 8>> cascadeFrustumCornersWorld;
+    // Channel of the shadow mask (ShadowMaskChannels.hpp) for the requests drawn
+    // this frame; -1: none free, no shadow through the mask.
+    int32_t maskChannel = -1;
     bool cacheable = false;
     bool needsUpdate = true;
 };

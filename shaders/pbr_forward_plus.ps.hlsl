@@ -17,7 +17,7 @@ struct GpuShadowLightData
 {
     float4 meta;
     float4 extra;
-    float4 params;   // x = ShadowFilter, y = lightSize (addons/shadow/ShadowFeature.cpp)
+    float4 params;   // x = ShadowFilter, y = lightSize, z = shadow mask channel or -1 (addons/shadow/ShadowFeature.cpp)
 };
 
 struct GpuShadowViewData
@@ -772,21 +772,30 @@ float KromEvaluateLightShadow(uint lightIndex, GpuLightData light, float type, f
 }
 
 // Shadow mask (prototype, doc: Unreal's forward screen space shadow mask):
-// the shadow mask pass writes the visibility of shadow lights 0..3 (one
-// channel each) after the depth prepass; the KROM_SHADOW_MASK variant of the
-// opaque pass reads it instead of filtering, which keeps the filter code and
-// its registers out of this shader.
-static const uint kShadowMaskLights = 4u;
+// the shadow mask pass writes the visibility of the shadow lights after the
+// depth prepass, one channel per light. Lights that do not reach the same place
+// share a channel (addons/shadow/ShadowMaskChannels.hpp, like Unreal's shadow
+// map channels): params.z of a shadow light names it, -1 none. The
+// KROM_SHADOW_MASK variant of the opaque pass reads it instead of filtering,
+// which keeps the filter code and its registers out of this shader.
+int KromShadowMaskChannel(GpuShadowLightData shadowLight)
+{
+    return (int)floor(shadowLight.params.z + 0.5f);
+}
 #ifdef KROM_SHADOW_MASK
 Texture2D shadowMaskTex : register(t23);
 
 float KromShadowMaskVisibility(uint lightIndex, float2 pixelPos)
 {
     [loop]
-    for (uint shadowIndex = 0u; shadowIndex < min(shadowBufferLightCount, kShadowMaskLights); ++shadowIndex)
+    for (uint shadowIndex = 0u; shadowIndex < shadowBufferLightCount; ++shadowIndex)
     {
-        if ((uint)(shadowLights[shadowIndex].meta.x + 0.5f) == lightIndex)
-            return shadowMaskTex.Load(int3(int2(pixelPos), 0))[shadowIndex];
+        if ((uint)(shadowLights[shadowIndex].meta.x + 0.5f) != lightIndex)
+            continue;
+        const int channel = KromShadowMaskChannel(shadowLights[shadowIndex]);
+        if (channel < 0 || channel > 3)
+            return 1.0f;
+        return shadowMaskTex.Load(int3(int2(pixelPos), 0))[channel];
     }
     return 1.0f;
 }
@@ -1231,9 +1240,14 @@ float4 main(float4 positionCS : SV_POSITION) : SV_Target
     if (depth <= 0.0f || (debugFlags & DBG_DISABLE_SHADOWS))   // sky: reversed depth, far = 0
         return result;
 
+    // Every shadow light writes its channel where it reaches; lights sharing a
+    // channel never reach the same pixel, min only guards the seam.
     [loop]
-    for (uint shadowIndex = 0u; shadowIndex < min(shadowBufferLightCount, kShadowMaskLights); ++shadowIndex)
+    for (uint shadowIndex = 0u; shadowIndex < shadowBufferLightCount; ++shadowIndex)
     {
+        const int channel = KromShadowMaskChannel(shadowLights[shadowIndex]);
+        if (channel < 0 || channel > 3)
+            continue;
         const uint lightIndex = (uint)(shadowLights[shadowIndex].meta.x + 0.5f);
         const GpuLightData light = forwardPlusLights[lightIndex];
         const float type = light.params.w;
@@ -1263,10 +1277,10 @@ float4 main(float4 positionCS : SV_POSITION) : SV_Target
         const float visibility = KromEvaluateLightShadow(lightIndex, light, type, positionWS, geomN, L,
                                                          dbgCascade, dbgPosLCS, dbgViewIndex);
         // Per component: a dynamic index would make fxc unroll the loop.
-        if (shadowIndex == 0u)      result.x = visibility;
-        else if (shadowIndex == 1u) result.y = visibility;
-        else if (shadowIndex == 2u) result.z = visibility;
-        else                        result.w = visibility;
+        if (channel == 0)      result.x = min(result.x, visibility);
+        else if (channel == 1) result.y = min(result.y, visibility);
+        else if (channel == 2) result.z = min(result.z, visibility);
+        else                   result.w = min(result.w, visibility);
     }
     return result;
 }

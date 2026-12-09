@@ -2942,8 +2942,12 @@ static std::vector<EditorIcon> CollectEditorIcons(EditorFrameContext& ctx)
 
         if (!IsScenePickEntity(ctx.world, id))
             return;
-        if (!IsEntityActiveInHierarchy(ctx.world, id) || !IsEntityVisibleInHierarchy(ctx.world, id))
+        // Hidden objects lose their icon; inactive ones keep it, dimmed, so a
+        // switched-off light can still be found and picked in the viewport.
+        if (!IsEntityVisibleInHierarchy(ctx.world, id))
             return;
+        if (!IsEntityActiveInHierarchy(ctx.world, id))
+            icon.dim = true;
         if (!WorldToScreenPx(wt.position, vp, GetSceneScreenRect(ctx), icon.screen))
             return;
         icon.depth = (vp * math::Vec4{wt.position, 1.f}).w;
