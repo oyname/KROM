@@ -656,7 +656,7 @@ Offen / Auffälligkeiten:
   ein kurzer Stillstand. Bei unbewegter Szene kein Upload. Für Paket 3 Upload über
   Staging-Ring im Frame erwägen.
 - Freie Bereiche im BLAS-Pool werden ab 50 % Verschnitt verdichtet (Paket 1).
-- Die Runtime (`KromWrapper`) registriert das Addon nicht; nur der Editor.
+- Die Runtime (`KromWrapper`) registriert das Addon nicht; nur der Editor. (Erledigt 2026-12-09, siehe „GI im exportierten Spiel“.)
 - Messlauf neu ausführen:
   `krom_editor_loading_tests_dx11.exe --gi-bench <abs. Pfad>\krom-project.json [Bildordner]`,
   `KROM_PERF_SCENE=<Szene>`, `KROM_GI_BENCH_DRAGONS=64`, `KROM_GI_BENCH_SPACING=26`.
@@ -813,7 +813,7 @@ Offen / für Paket 4 und 5:
 - Mehr als 7 Lichter, Punktlicht-Schatten über die Shadow Map (heute nur Verdeckungsstrahl).
 - Graph-Materialien mit prozeduraler Basisfarbe: nur der Faktor (Befund 7).
 - Kollisionen des 32-Bit-Zweithashs sind möglich, aber nicht gezählt.
-- Runtime (`KromWrapper`) registriert das Addon weiterhin nicht.
+- Runtime (`KromWrapper`) registriert das Addon weiterhin nicht. (Erledigt 2026-12-09, siehe „GI im exportierten Spiel“.)
 - Messlauf neu ausführen wie Paket 2; zusätzlich `KROM_GI_BUDGET_K=<Tausend>` und
   `KROM_GI_HISTORY=<Samples>`.
 
@@ -1053,7 +1053,7 @@ Offen / für Paket 5:
 - Lichtlecks der Sonne an dünnen Wandecken (Normal-Bias der Schattenkarte) – kein GI-Thema,
   aber im Raum des Nutzers sichtbar; Kontaktschatten oder überlappende Wände helfen.
 - Projekteinstellung, Runtime (`KromWrapper`) und `krom.h`: noch nicht, GI bleibt
-  Editor-Testschalter.
+  Editor-Testschalter. (Erledigt 2026-12-09, siehe „GI im exportierten Spiel“.)
 - Messlauf neu ausführen wie Paket 3; der Lauf misst jetzt zweimal (mit und ohne GI).
 
 Fünfter Nachtrag (2026-11-26): Raum größer als die Strahllänge
@@ -1365,7 +1365,7 @@ Nicht geprüft / offen:
   Nachbar-Mittel (`SC_ACCUM_DISPLAY`), `applyHalfResolution`, Test „GI resolve and upsampling“
   auf den neuen Weg umstellen.
 - Weiter offen aus Paket 4: GTAO gegen die Verdeckung im Cache, Graph-Materialien,
-  Projekteinstellung/Runtime/`krom.h`, transparente Flächen, Normal-Maps.
+  Projekteinstellung/Runtime/`krom.h` (erledigt 2026-12-09), transparente Flächen, Normal-Maps.
 
 Nachtrag nach dem zweiten Test im Release-Editor (2026-11-28): Entscheidung für Screen Probes
 
@@ -2108,3 +2108,32 @@ und ohne diese Strahlen. Nicht erfasst wird, was von der Kamera aus verdeckt ist
 
 Offen: der Rest des Schleiers. Möglich: Raumlicht ohne bewegte Objekte und deren Anteil getrennt
 mitteln. Mit etwa 6 Bildern für diesen Anteil ist grob eine Halbierung zu erwarten, kein Verschwinden.
+
+## GI im exportierten Spiel (2026-12-09)
+
+Bis hierher war die GI nur ein Schalter des Editors: exportierte Spiele hatten kein indirektes Licht und
+sahen dunkler aus als der Editor. Jetzt:
+
+- **Projekteinstellung.** Die Werte, die das Bild bestimmen, stehen im `rendering`-Block von
+  `krom-project.json` (`ProjectRenderSettings`, `include/core/ProjectSettings.hpp`): `giEnabled`,
+  `giGather` (`cascades`/`screen_probes`), `giCascadeSpacing`, `giGatherHistory`, `giStrength`,
+  `giFarShadows`, `giQuality`, `giRayLength`, `giRayBudgetK`, `giCellSize`, `giCacheHistory`. Neue
+  Projekte: GI aus. Editor: Projekteinstellungen → Rendering → „Globale Beleuchtung (GI)“.
+- **editor.settings** behält nur Prüfschalter (`apply`, `finalGather`); Debug-Ansicht, Messlauf,
+  GPU/CPU-Prüfung und Leeren bleiben in den Ansichtseinstellungen. Ein älteres `editor.settings` mit den
+  GI-Werten übergibt sie beim Öffnen des Projekts einmal an das Projekt (`MoveEditorGiSettingsToProject`),
+  danach gelten nur die Projektwerte.
+- **Runtime.** `engine_surface_cache` und `engine_radiance_cascades` sind in die Wrapper-Bibliotheken
+  gelinkt; `KromWrapper` registriert sie wie der Editor (nach den Kontaktschatten, vor SSR), Schalter
+  `GraphicsConfig::enableGlobalIllumination` (Standard an). `KromRenderSettings.cpp` setzt die Projektwerte
+  (Debug-Ansicht ausdrücklich aus: der Standard des Add-ons ist `Normal`), `TickGlobalIllumination` läuft
+  nach jedem Bild (Belichtung wie im Editor), jedes Szenenladen leert den Cache.
+- **`krom.h`:** `SetGlobalIlluminationEnabled`/`GetGlobalIlluminationEnabled`.
+- **Qualitätsstufen:** `RenderQualityOptions::giEnabled`, nur Hoch schaltet die GI ein (Niedrig und Mittel
+  aus; mit dem Nutzer abgestimmt). Projekte, die ohne GI-Schlüssel auf Hoch standen, bleiben ohne GI und
+  zeigen „Benutzerdefiniert“. Der Script-Block `RenderSettings` hat kein GI-Feld (Script-ABI unverändert);
+  `GetQualityLevel`/`SetQualityLevel` der Script-Dienste in Editor und Runtime berücksichtigen die GI.
+- **Export:** die GI-Shader liegen in `shaders/` und gehen ohnehin mit. Der Shader-Warm-up schaltet die GI
+  immer ein, damit ihre Programme auch im Cache liegen, wenn das Projekt ohne GI startet.
+- **MCP:** `project_export` exportiert wie Datei → Exportieren; `gi_settings` ändert nur noch Live-Werte.
+- Das Spiel hat eine Ansicht: rund 133 MB für die Radiance Cascades (Konzept, Abschnitt „Einbau“).

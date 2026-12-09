@@ -1290,21 +1290,11 @@ std::string EditorSettingsJson(const renderer::addons::editor::EditorState& stat
       << "    \"profilerSections\":" << state.profilerSections << ",\n"
       << "    \"showSelectionOutline\":" << (state.showSelectionOutline ? "true" : "false") << "\n"
       << "  },\n"
-      // Surface cache GI test (viewport settings; the debug view starts off every time).
+      // Comparison switches of the GI (viewport settings; the debug view starts off
+      // every time). Its values live in the project (rendering block, gi*).
       << "  \"surfaceCacheGI\":{\n"
-      << "    \"enabled\":" << (state.surfaceCacheEnabled ? "true" : "false") << ",\n"
       << "    \"apply\":" << (state.surfaceCacheApply ? "true" : "false") << ",\n"
-      << "    \"finalGather\":" << (state.surfaceCacheFinalGather ? "true" : "false") << ",\n"
-      << "    \"farShadows\":" << (state.surfaceCacheFarShadows ? "true" : "false") << ",\n"
-      << "    \"gather\":" << (state.radianceCascades ? "\"cascades\"" : "\"screen_probes\"") << ",\n"
-      << "    \"radianceCascadesSpacing\":" << FloatJson(state.radianceCascadesSpacing) << ",\n"
-      << "    \"gatherHistory\":" << state.surfaceCacheGatherHistory << ",\n"
-      << "    \"quality\":\"" << (state.surfaceCacheQuality >= 1 ? "very_high" : "high") << "\",\n"
-      << "    \"strength\":" << FloatJson(state.surfaceCacheStrength) << ",\n"
-      << "    \"rayBudgetK\":" << state.surfaceCacheRayBudgetK << ",\n"
-      << "    \"rayLength\":" << FloatJson(state.surfaceCacheRayLength) << ",\n"
-      << "    \"cellSize\":" << FloatJson(state.surfaceCacheCellSize) << ",\n"
-      << "    \"history\":" << state.surfaceCacheHistory << "\n"
+      << "    \"finalGather\":" << (state.surfaceCacheFinalGather ? "true" : "false") << "\n"
       << "  }\n"
       << "}\n";
     return f.str();
@@ -1332,6 +1322,23 @@ std::string ReadLastEditorScene(const std::filesystem::path& projectRoot)
         return {};
     const serialization::JsonValue* lastScene = root.Get("lastScene");
     return lastScene && lastScene->IsString() ? lastScene->AsString() : std::string{};
+}
+
+// True if editor.settings still holds the GI values of an editor before
+// 2026-12-09 (they moved to the project's rendering block).
+bool EditorSettingsHaveGiValues(const std::filesystem::path& projectRoot)
+{
+    std::ifstream f(projectRoot / "editor" / "editor.settings", std::ios::binary);
+    if (!f)
+        return false;
+    const std::string json((std::istreambuf_iterator<char>(f)),
+                            std::istreambuf_iterator<char>());
+    std::string parseError;
+    const serialization::JsonValue root = serialization::JsonParser::Parse(json, parseError);
+    if (!parseError.empty() || !root.IsObject())
+        return false;
+    const serialization::JsonValue* gi = root.Get("surfaceCacheGI");
+    return gi && gi->IsObject() && gi->Get("enabled") != nullptr;
 }
 
 // Lädt Editor-Einstellungen aus {projectRoot}/editor/editor.settings
@@ -1440,6 +1447,8 @@ void LoadEditorSettings(const std::filesystem::path& projectRoot,
             state.showSelectionOutline = outline->AsBool();
     }
 
+    // Before 2026-12-09 the GI values were stored here (now project settings);
+    // FinishProjectLoad moves them into the project once (EditorSettingsHaveGiValues).
     if (const serialization::JsonValue* gi = root.Get("surfaceCacheGI"); gi && gi->IsObject())
     {
         if (const auto* v = gi->Get("enabled"); v && v->IsBool())
@@ -4383,7 +4392,15 @@ bool KromEditorApp::FinishProjectLoad(bool sceneLoaded)
 {
     // Scene camera data supplies defaults; saved editor preferences take precedence.
     if (m_editorFrameCtx)
+    {
         LoadEditorSettings(m_projectRoot, m_editorFrameCtx->state);
+        // The GI values belong to the project; an older editor.settings still
+        // holding them hands them over once, otherwise the project's values win.
+        if (!m_projectSettings.rendering.giStored && EditorSettingsHaveGiValues(m_projectRoot))
+            MoveEditorGiSettingsToProject();
+        else
+            ApplyProjectGiSettings();
+    }
 
     if (m_editorFrameCtx)
         m_editorFrameCtx->lastFileMessage = sceneLoaded
@@ -6493,6 +6510,53 @@ void KromEditorApp::ApplyProjectRenderSettings()
         cs.intensity = rendering.contactShadowIntensity;
         cs.steps     = rendering.contactShadowSteps;
     }
+    ApplyProjectGiSettings();
+}
+
+void KromEditorApp::ApplyProjectGiSettings()
+{
+    // Live values of the GI (UpdateSurfaceCache hands them to the add-ons);
+    // the runtime takes the same project values (KromRenderSettings.cpp).
+    const ProjectRenderSettings& rendering = m_projectSettings.rendering;
+    m_editorState.surfaceCacheEnabled = rendering.giEnabled;
+    m_editorState.radianceCascades = rendering.giGather != "screen_probes";
+    m_editorState.radianceCascadesSpacing = rendering.giCascadeSpacing;
+    m_editorState.surfaceCacheGatherHistory = static_cast<int>(rendering.giGatherHistory);
+    m_editorState.surfaceCacheStrength = rendering.giStrength;
+    m_editorState.surfaceCacheFarShadows = rendering.giFarShadows;
+    m_editorState.surfaceCacheQuality = rendering.giQuality == "very_high" ? 1 : 0;
+    m_editorState.surfaceCacheRayLength = rendering.giRayLength;
+    m_editorState.surfaceCacheRayBudgetK = static_cast<int>(rendering.giRayBudgetK);
+    m_editorState.surfaceCacheCellSize = rendering.giCellSize;
+    m_editorState.surfaceCacheHistory = static_cast<int>(rendering.giCacheHistory);
+}
+
+void KromEditorApp::MoveEditorGiSettingsToProject()
+{
+    ProjectRenderSettings& rendering = m_projectSettings.rendering;
+    const renderer::addons::editor::EditorState& state = m_editorState;
+    rendering.giEnabled = state.surfaceCacheEnabled;
+    rendering.giGather = state.radianceCascades ? "cascades" : "screen_probes";
+    rendering.giCascadeSpacing = std::clamp(state.radianceCascadesSpacing, 0.25f, 1.0f);
+    rendering.giGatherHistory = static_cast<uint32_t>(std::clamp(state.surfaceCacheGatherHistory, 4, 63));
+    rendering.giStrength = std::clamp(state.surfaceCacheStrength, 0.0f, 2.0f);
+    rendering.giFarShadows = state.surfaceCacheFarShadows;
+    rendering.giQuality = state.surfaceCacheQuality >= 1 ? "very_high" : "high";
+    rendering.giRayLength = std::clamp(state.surfaceCacheRayLength, 0.0f, 100.0f);
+    rendering.giRayBudgetK = static_cast<uint32_t>(std::clamp(state.surfaceCacheRayBudgetK, 16, 1024));
+    rendering.giCellSize = std::clamp(state.surfaceCacheCellSize, 0.1f, 4.0f);
+    rendering.giCacheHistory = static_cast<uint32_t>(std::clamp(state.surfaceCacheHistory, 32, 2048));
+    rendering.giStored = true;
+    if (m_editorFrameCtx)
+        m_editorFrameCtx->projectSettings.rendering = rendering;
+    // A project without a rendering block takes these from its scene until the
+    // project settings are saved; only a complete block is written right away.
+    if (m_projectSettings.renderingStored)
+    {
+        if (SaveProjectFile(false))
+            Debug::Log("KromEditorApp.cpp: GI settings moved from editor.settings to krom-project.json");
+    }
+    ApplyProjectGiSettings();
 }
 
 namespace {
@@ -6559,8 +6623,22 @@ public:
             m_shadowQuality->filter = static_cast<ShadowFilter>(std::min<uint8_t>(in.shadowFilter, kMaxShadowQualityFilter));
         }
     }
-    // SetQualityLevel: the default (live values only); the editor never stores
-    // a player's level, StopEditorPlay restores the project settings.
+    // The script block has no GI field (script ABI): the level adds it here.
+    [[nodiscard]] engine::script::QualityLevel GetQualityLevel() const override
+    {
+        engine::RenderQualityOptions options = engine::script::QualityOptionsOf(Get());
+        options.giEnabled = m_state.surfaceCacheEnabled;
+        return engine::DetectRenderQualityLevel(options);
+    }
+    // Live values only; the editor never stores a player's level,
+    // StopEditorPlay restores the project settings.
+    void SetQualityLevel(engine::script::QualityLevel level) override
+    {
+        if (level == engine::script::QualityLevel::Custom)
+            return;
+        IRenderSettingsService::SetQualityLevel(level);
+        m_state.surfaceCacheEnabled = engine::RenderQualityPreset(level).giEnabled;
+    }
 
 private:
     renderer::addons::editor::EditorState& m_state;
@@ -7731,7 +7809,16 @@ bool KromEditorApp::BuildAllScenes()
     return failed == 0 && exported > 0;
 }
 
-bool KromEditorApp::ExportProjectBuild()
+void KromEditorApp::ReportExportFinished(bool ok)
+{
+    if (auto finished = std::move(m_exportFinished))
+    {
+        m_exportFinished = {};
+        finished(ok);
+    }
+}
+
+bool KromEditorApp::ExportProjectBuild(std::function<void(bool ok)> onFinished)
 {
     if (RejectUnavailableSdkBuild()) return false;
     if (GetEnginePaths().sdk && m_projectSettings.exportBuild != 0) { ReportScriptBuildError(Translate("build.sdk_release_only")); return false; }
@@ -7790,6 +7877,7 @@ bool KromEditorApp::ExportProjectBuild()
             if (m_editorFrameCtx)
                 m_editorFrameCtx->lastFileMessage =
                     Translate(m_buildJobCancelled ? "export.cancelled" : "export.build_failed");
+            ReportExportFinished(false);
             return;
         }
         if (GetEnginePaths().sdk) plan.buildDir = m_lastRuntimeBuildDir;
@@ -7797,6 +7885,7 @@ bool KromEditorApp::ExportProjectBuild()
         {
             std::error_code ec;
             std::filesystem::remove_all(plan.stagingDir, ec);
+            ReportExportFinished(false);
         }
     }, {}, profile);
     if (!started)
@@ -7804,6 +7893,8 @@ bool KromEditorApp::ExportProjectBuild()
         std::error_code ec;
         std::filesystem::remove_all(plan.stagingDir, ec);
     }
+    else
+        m_exportFinished = std::move(onFinished);
     return started;
 }
 
@@ -8067,6 +8158,7 @@ bool KromEditorApp::FinishProjectExport(const ProjectExportPlan& plan)
         [this, exportDir, warmupExe](bool ok) {
             ReportShaderWarmupLog(engine::LogFilePathForExecutable(warmupExe),
                                   m_editorFrameCtx ? &m_editorFrameCtx->state : nullptr);
+            ReportExportFinished(ok);
             if (!m_editorFrameCtx)
                 return;
             if (!ok)

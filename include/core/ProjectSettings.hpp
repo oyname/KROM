@@ -66,6 +66,22 @@ struct ProjectRenderSettings
     uint32_t shadowSunResolution = 2048u;
     uint32_t shadowLocalResolution = 1024u;
     uint8_t  shadowFilter = 2u;   // Tent5x5
+    // Dynamic diffuse GI (surface cache + radiance cascades add-ons,
+    // doc/PLAN_GI.md). Editor and game read the same values.
+    bool        giEnabled = false;
+    std::string giGather = "cascades";   // cascades (radiance cascades), screen_probes (final gather)
+    float       giCascadeSpacing = 0.25f;   // m between the finest probes of the cascades
+    uint32_t    giGatherHistory = 20u;      // frames a pixel of the final gather averages over (4..63)
+    float       giStrength = 1.0f;          // 0 = probes/IBL only, 1 = GI
+    bool        giFarShadows = true;        // sun shadows beyond the cascades from BVH rays
+    std::string giQuality = "high";         // screen probes: high (per 16 px), very_high (per 8 px)
+    float       giRayLength = 0.0f;         // m, 0 = unbounded
+    uint32_t    giRayBudgetK = 128u;        // thousands of cache rays per frame
+    float       giCellSize = 0.5f;          // m, cache cell near the camera
+    uint32_t    giCacheHistory = 256u;      // sample weight cap of a cache cell
+    // False when the file had no GI keys (projects written before 2026-12-09 kept
+    // them in editor/editor.settings; the editor moves them over once).
+    bool        giStored = false;
 };
 
 struct ProjectSettings
@@ -110,6 +126,7 @@ struct ProjectSettings
     options.sunShadowResolution = settings.shadowSunResolution;
     options.localShadowResolution = settings.shadowLocalResolution;
     options.shadowFilter = settings.shadowFilter;
+    options.giEnabled = settings.giEnabled;
     return options;
 }
 
@@ -125,6 +142,7 @@ inline void SetRenderQualityOptions(ProjectRenderSettings& settings, const Rende
     settings.shadowSunResolution = options.sunShadowResolution;
     settings.shadowLocalResolution = options.localShadowResolution;
     settings.shadowFilter = options.shadowFilter;
+    settings.giEnabled = options.giEnabled;
 }
 
 // Sets the options of a level; Custom keeps the current options.
@@ -245,6 +263,27 @@ inline void ReadRenderSettingKeys(const serialization::JsonValue& object, Projec
     flag("bloomEnabled", out.bloomEnabled);
     number("bloomIntensity", out.bloomIntensity, 0.0f, 4.0f);
     number("bloomThreshold", out.bloomThreshold, 0.0f, 16.0f);
+    auto count = [&](const char* key, uint32_t& value, double lo, double hi) {
+        if (const auto* v = object.Get(key); v && v->IsNumber() && std::isfinite(v->numVal))
+            value = static_cast<uint32_t>(std::clamp(v->numVal, lo, hi));
+    };
+    if (const auto* v = object.Get("giEnabled"); v && v->IsBool())
+    {
+        out.giEnabled = v->AsBool();
+        out.giStored = true;
+    }
+    if (const auto* v = object.Get("giGather"); v && v->IsString())
+        out.giGather = v->AsString() == "screen_probes" ? "screen_probes" : "cascades";
+    number("giCascadeSpacing", out.giCascadeSpacing, 0.25f, 1.0f);
+    count("giGatherHistory", out.giGatherHistory, 4.0, 63.0);
+    number("giStrength", out.giStrength, 0.0f, 2.0f);
+    flag("giFarShadows", out.giFarShadows);
+    if (const auto* v = object.Get("giQuality"); v && v->IsString())
+        out.giQuality = v->AsString() == "very_high" ? "very_high" : "high";
+    number("giRayLength", out.giRayLength, 0.0f, 100.0f);
+    count("giRayBudgetK", out.giRayBudgetK, 16.0, 1024.0);
+    number("giCellSize", out.giCellSize, 0.1f, 4.0f);
+    count("giCacheHistory", out.giCacheHistory, 32.0, 2048.0);
 
     // Shadow quality (since 2026-11-21). Files without it take the values of the
     // quality level their other options match, so the level stays the same.
@@ -273,9 +312,12 @@ inline void ReadRenderSettingKeys(const serialization::JsonValue& object, Projec
             current.sunShadowResolution = preset.sunShadowResolution;
             current.localShadowResolution = preset.localShadowResolution;
             current.shadowFilter = preset.shadowFilter;
+            current.giEnabled = preset.giEnabled;   // older than the GI option: keep its value
             if (current == preset)
             {
+                const bool giEnabled = out.giEnabled;
                 SetRenderQualityOptions(out, preset);
+                out.giEnabled = giEnabled;
                 break;
             }
         }
@@ -421,6 +463,17 @@ inline void WriteProjectSettings(serialization::JsonWriter& out, const ProjectSe
     out.WriteUint("shadowSunResolution", settings.rendering.shadowSunResolution);
     out.WriteUint("shadowLocalResolution", settings.rendering.shadowLocalResolution);
     out.WriteUint("shadowFilter", settings.rendering.shadowFilter);
+    out.WriteBool("giEnabled", settings.rendering.giEnabled);
+    out.WriteString("giGather", settings.rendering.giGather);
+    out.WriteFloat("giCascadeSpacing", settings.rendering.giCascadeSpacing);
+    out.WriteUint("giGatherHistory", settings.rendering.giGatherHistory);
+    out.WriteFloat("giStrength", settings.rendering.giStrength);
+    out.WriteBool("giFarShadows", settings.rendering.giFarShadows);
+    out.WriteString("giQuality", settings.rendering.giQuality);
+    out.WriteFloat("giRayLength", settings.rendering.giRayLength);
+    out.WriteUint("giRayBudgetK", settings.rendering.giRayBudgetK);
+    out.WriteFloat("giCellSize", settings.rendering.giCellSize);
+    out.WriteUint("giCacheHistory", settings.rendering.giCacheHistory);
     out.EndObject();
     out.EndObject();
 }

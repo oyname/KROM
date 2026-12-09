@@ -98,13 +98,23 @@ public:
     // editor the values of the project return when play stops.
     virtual void Set(const RenderSettings& settings) = 0;
 
-    // The level the current options match, or Custom.
+    // The level the current options match, or Custom. The block has no GI
+    // switch (script ABI), so this default leaves the GI out; the hosts override
+    // it with their GI state.
     [[nodiscard]] virtual QualityLevel GetQualityLevel() const
     {
-        return engine::DetectRenderQualityLevel(QualityOptionsOf(Get()));
+        engine::RenderQualityOptions options = QualityOptionsOf(Get());
+        for (uint8_t i = 0; i < static_cast<uint8_t>(QualityLevel::Custom); ++i)
+        {
+            const engine::RenderQualityOptions preset = engine::RenderQualityPreset(static_cast<QualityLevel>(i));
+            options.giEnabled = preset.giEnabled;
+            if (options == preset)
+                return static_cast<QualityLevel>(i);
+        }
+        return QualityLevel::Custom;
     }
     // Sets MSAA, post-AA, GTAO, SSR, contact shadows and shadow quality of a level (Custom:
-    // no change); the other options stay. Meant for a player's options menu: an
+    // no change); the other options stay. The hosts also switch the GI. Meant for a player's options menu: an
     // exported game remembers the level on this computer and starts with it
     // next time (instead of the project's options). The editor does not.
     virtual void SetQualityLevel(QualityLevel level)

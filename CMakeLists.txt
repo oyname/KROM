@@ -470,6 +470,8 @@ if(TARGET engine_platform_win32)
             engine_shadow
             engine_gtao
             engine_contact_shadow
+            engine_surface_cache
+            engine_radiance_cascades
             engine_ssr
             engine_probes
             engine_animation
@@ -527,6 +529,8 @@ if(TARGET engine_platform_glfw)
             engine_shadow
             engine_gtao
             engine_contact_shadow
+            engine_surface_cache
+            engine_radiance_cascades
             engine_ssr
             engine_probes
             engine_animation

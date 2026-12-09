@@ -23,6 +23,8 @@
 #include "addons/script/ScriptColorGrading.hpp"
 #include "addons/gtao/GtaoFeature.hpp"
 #include "addons/contact_shadow/ContactShadowFeature.hpp"
+#include "addons/surface_cache/SurfaceCacheFeature.hpp"
+#include "addons/radiance_cascades/RadianceCascadesFeature.hpp"
 #include "addons/ssr/SsrFeature.hpp"
 #include "addons/probes/ProbeBake.hpp"
 #include "addons/probes/ProbeComponents.hpp"
@@ -690,6 +692,8 @@ public:
 
     // Also remembered on this computer, like Krom::SetQualityLevel.
     void SetQualityLevel(engine::script::QualityLevel level) override { Krom::SetQualityLevel(level); }
+    // Includes the GI, which the script block does not carry (script ABI).
+    [[nodiscard]] engine::script::QualityLevel GetQualityLevel() const override { return Krom::GetQualityLevel(); }
 
 private:
     State& m_state;
@@ -925,6 +929,24 @@ bool RegisterEngineFeatures(State& state)
         return false;
     }
 
+    // Dynamic GI (as in the editor): the radiance cascades build on the surface cache.
+    if (state.config.enableGlobalIllumination)
+    {
+        if (!renderSystem.RegisterFeature(renderer::addons::surface_cache::CreateSurfaceCacheFeature(
+                &state.render.surfaceCacheResources)))
+        {
+            Debug::LogError("krom.h: failed to register surface cache feature");
+            return false;
+        }
+        if (state.render.surfaceCacheResources &&
+            !renderSystem.RegisterFeature(renderer::addons::radiance_cascades::CreateRadianceCascadesFeature(
+                state.render.surfaceCacheResources, &state.render.radianceCascades)))
+        {
+            Debug::LogError("krom.h: failed to register radiance cascades feature");
+            return false;
+        }
+    }
+
     // SSR after GTAO: it adds to the scene composite GTAO creates.
     if (!renderSystem.RegisterFeature(renderer::addons::ssr::CreateSsrFeature(&state.render.ssrResources)))
     {
@@ -942,9 +964,10 @@ bool RegisterEngineFeatures(State& state)
     // GTAO and the probes exist only now; LoadProject may have run before.
     if (state.projectSettings.renderingStored)
         internal::ApplyProjectRenderSettings(state.render, state.projectSettings.rendering, state.editorLiveStateEnabled);
-    Debug::Log("krom.h: render quality '%s' (MSAA %u, post-AA %u, GTAO %d, SSR %d, contact shadows %d)%s",
+    Debug::Log("krom.h: render quality '%s' (MSAA %u, post-AA %u, GTAO %d, SSR %d, contact shadows %d, GI %d)%s",
                engine::RenderQualityLevelName(GetQualityLevel()), GetMsaa(), static_cast<unsigned>(GetPostAA()),
                GetGtaoEnabled() ? 1 : 0, GetSsrEnabled() ? 1 : 0, GetContactShadowsEnabled() ? 1 : 0,
+               GetGlobalIlluminationEnabled() ? 1 : 0,
                state.render.userQualityLevel && !state.editorLiveStateEnabled ? ", player's level" : "");
 
     state.featuresRegistered = true;
@@ -1921,6 +1944,8 @@ void SetSsrEnabled(bool enabled) { internal::SetSsrEnabled(Get().render, enabled
 bool GetSsrEnabled() { return internal::GetSsrEnabled(Get().render); }
 void SetContactShadowsEnabled(bool enabled) { internal::SetContactShadowsEnabled(Get().render, enabled); }
 bool GetContactShadowsEnabled() { return internal::GetContactShadowsEnabled(Get().render); }
+void SetGlobalIlluminationEnabled(bool enabled) { internal::SetGlobalIlluminationEnabled(Get().render, enabled); }
+bool GetGlobalIlluminationEnabled() { return internal::GetGlobalIlluminationEnabled(Get().render); }
 
 void SetShadowQuality(uint32_t sunResolution, uint32_t localResolution, uint8_t filter)
 {
@@ -2402,6 +2427,9 @@ int Run()
         }
 
         state.timing.EndFrame();
+
+        // Between frames, like the editor (UpdateSurfaceCache).
+        internal::TickGlobalIllumination(state.render, state.renderLoop.GetRenderSystem().GetGpuPassTimings());
 
         static uint32_t s_debugFrameCounter = 0u;
         if (s_debugFrameCounter < 5u)

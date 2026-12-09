@@ -2,7 +2,7 @@
 // =============================================================================
 // KROM Engine - include/core/RenderQuality.hpp
 // Render quality levels: one choice for players that sets the render
-// techniques (MSAA, post-AA, GTAO, SSR, contact shadows) and the shadow-map
+// techniques (MSAA, post-AA, GTAO, SSR, contact shadows, dynamic GI) and the shadow-map
 // resolution and filter (as Unity/Unreal do, not per light). Values such as radius
 // or intensity are not part of a level, so per-area overrides (post-process
 // volumes) stay independent of it. The level is never stored with the
@@ -43,6 +43,8 @@ struct RenderQualityOptions
     uint32_t     sunShadowResolution = 2048u;
     uint32_t     localShadowResolution = 1024u;
     uint8_t      shadowFilter = 2u;   // Tent5x5
+    // Dynamic diffuse GI (surface cache + radiance cascades add-ons).
+    bool         giEnabled = false;
 
     friend bool operator==(const RenderQualityOptions&, const RenderQualityOptions&) = default;
 };
@@ -50,16 +52,17 @@ struct RenderQualityOptions
 // Low:    no MSAA, FXAA, GTAO/SSR/contact shadows off; shadows 1024/512, PCF 3x3.
 // Medium: no MSAA, SMAA, GTAO and contact shadows on, SSR off; shadows 2048/1024, PCF 5x5.
 // High:   MSAA 2x, SMAA, everything on; shadows 2048/2048, PCF 5x5.
+// Dynamic GI only on High (2.4-3.4 ms on a GTX 1660).
 // Custom returns the High options (callers keep their values instead).
 [[nodiscard]] constexpr RenderQualityOptions RenderQualityPreset(RenderQualityLevel level) noexcept
 {
     switch (level)
     {
-    case RenderQualityLevel::Low:    return {1u, RenderPostAA::Fxaa, false, false, false, 1024u, 512u, 1u};
-    case RenderQualityLevel::Medium: return {1u, RenderPostAA::Smaa, true, false, true, 2048u, 1024u, 2u};
+    case RenderQualityLevel::Low:    return {1u, RenderPostAA::Fxaa, false, false, false, 1024u, 512u, 1u, false};
+    case RenderQualityLevel::Medium: return {1u, RenderPostAA::Smaa, true, false, true, 2048u, 1024u, 2u, false};
     case RenderQualityLevel::High:
     case RenderQualityLevel::Custom:
-    default:                         return {2u, RenderPostAA::Smaa, true, true, true, 2048u, 2048u, 2u};
+    default:                         return {2u, RenderPostAA::Smaa, true, true, true, 2048u, 2048u, 2u, true};
     }
 }
 

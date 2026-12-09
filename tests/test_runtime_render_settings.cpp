@@ -40,8 +40,10 @@ int main()
         Krom::internal::SetSsrEnabled(render, true);
         Krom::internal::SetContactShadowsEnabled(render, true);
         Krom::internal::SetSpecularOcclusion(render, true);
+        Krom::internal::SetGlobalIlluminationEnabled(render, true);
         check(!Krom::internal::GetGtaoEnabled(render) && !Krom::internal::GetSsrEnabled(render) &&
-              !Krom::internal::GetContactShadowsEnabled(render) && !Krom::internal::GetSpecularOcclusion(render),
+              !Krom::internal::GetContactShadowsEnabled(render) && !Krom::internal::GetSpecularOcclusion(render) &&
+              !Krom::internal::GetGlobalIlluminationEnabled(render),
               "add-on switches stay off without their add-ons");
 
         uint32_t sun = 0u, local = 0u;
@@ -103,6 +105,44 @@ int main()
         check(Krom::internal::GetMsaa(loaded) == 4u, "project options alone when started from the editor");
     }
 
+    // --- GI values of the project reach the add-on settings (no device) ---------
+    {
+        namespace sc = engine::renderer::addons::surface_cache;
+        namespace rc = engine::renderer::addons::radiance_cascades;
+        RenderSettingsState render;
+        render.surfaceCacheResources = std::make_shared<sc::SurfaceCacheGpuResources>();
+        render.radianceCascades = std::make_shared<rc::RadianceCascadesResources>();
+        engine::ProjectRenderSettings project{};
+        project.giEnabled = true;
+        project.giGather = "screen_probes";
+        project.giCascadeSpacing = 0.5f;
+        project.giGatherHistory = 23u;
+        project.giStrength = 1.25f;
+        project.giFarShadows = false;
+        project.giQuality = "very_high";
+        project.giRayLength = 10.0f;
+        project.giRayBudgetK = 64u;
+        project.giCellSize = 0.75f;
+        project.giCacheHistory = 512u;
+        Krom::internal::ApplyProjectRenderSettings(render, project, true);
+        const sc::SurfaceCacheSettings& gi = render.surfaceCacheResources->settings;
+        check(gi.enabled && gi.apply && gi.finalGather && gi.probeSpacing == 8u && gi.gatherMaxHistory == 23u &&
+              gi.strength == 1.25f && !gi.farShadows && gi.rayLength == 10.0f && gi.rayBudget == 64000u &&
+              gi.cellSize == 0.75f && gi.maxSamples == 512u &&
+              gi.debugView == sc::SurfaceCacheDebugView::None,
+              "project GI values reach the surface cache");
+        check(!render.radianceCascades->settings.enabled && render.radianceCascades->settings.spacing == 0.5f,
+              "screen probes: radiance cascades off, spacing kept");
+        project.giGather = "cascades";
+        Krom::internal::ApplyProjectRenderSettings(render, project, true);
+        check(render.radianceCascades->settings.enabled, "cascades gather");
+        check(Krom::internal::GetGlobalIlluminationEnabled(render), "GI switch reads the add-on");
+        Krom::internal::SetQualityLevel(render, RenderQualityLevel::Medium, true, "Test");
+        check(!Krom::internal::GetGlobalIlluminationEnabled(render), "Medium switches the GI off");
+        Krom::internal::SetQualityLevel(render, RenderQualityLevel::High, true, "Test");
+        check(Krom::internal::GetGlobalIlluminationEnabled(render), "High switches the GI on");
+    }
+
     // --- krom.h against the real runtime ---------------------------------------
     const auto sourceRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
     Krom::SetAssetRoot(sourceRoot / "projects/DemoProject/Assets");
@@ -128,7 +168,7 @@ int main()
             Krom::GetSsrEnabled() == preset.ssrEnabled &&
             Krom::GetContactShadowsEnabled() == preset.contactShadowsEnabled &&
             sun == preset.sunShadowResolution && local == preset.localShadowResolution &&
-            filter == preset.shadowFilter;
+            filter == preset.shadowFilter && Krom::GetGlobalIlluminationEnabled() == preset.giEnabled;
         check(matches, engine::RenderQualityLevelName(level));
     }
 
@@ -143,6 +183,11 @@ int main()
     check(Krom::GetGtaoEnabled() && Krom::GetSsrEnabled() && Krom::GetContactShadowsEnabled(),
           "add-on switches on");
     check(Krom::GetQualityLevel() != RenderQualityLevel::Low, "level follows the switches");
+
+    Krom::SetGlobalIlluminationEnabled(false);
+    check(!Krom::GetGlobalIlluminationEnabled(), "GI off");
+    Krom::SetGlobalIlluminationEnabled(true);
+    check(Krom::GetGlobalIlluminationEnabled(), "GI on");
 
     Krom::SetSpecularOcclusion(true);
     check(Krom::GetSpecularOcclusion(), "specular occlusion on");

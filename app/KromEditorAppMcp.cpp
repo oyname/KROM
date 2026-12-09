@@ -231,7 +231,8 @@ int IndexOfName(const char* const (&names)[N], const std::string& value)
     return -1;
 }
 
-std::string RenderSettingsJson(const engine::script::RenderSettings& r)
+// giEnabled: the script block has no GI field (script ABI), the caller adds it.
+std::string RenderSettingsJson(const engine::script::RenderSettings& r, bool giEnabled)
 {
     const auto b = [](bool v) { return std::string(v ? "true" : "false"); };
     const auto pick = [](const char* const* names, size_t count, size_t index) {
@@ -244,6 +245,7 @@ std::string RenderSettingsJson(const engine::script::RenderSettings& r)
     json += ",\"gtao\":" + b(r.gtaoEnabled);
     json += ",\"ssr\":" + b(r.ssrEnabled);
     json += ",\"contactShadows\":" + b(r.contactShadowsEnabled);
+    json += ",\"gi\":" + b(giEnabled);
     json += ",\"sunShadowResolution\":" + std::to_string(r.sunShadowResolution);
     json += ",\"localShadowResolution\":" + std::to_string(r.localShadowResolution);
     json += ",\"shadowFilter\":" + pick(kFilterNames, 6u, r.shadowFilter);
@@ -256,7 +258,9 @@ std::string RenderSettingsJson(const engine::script::RenderSettings& r)
     json += ",\"exposureEv\":" + Num(r.exposureEv);
     json += ",\"autoExposure\":" + b(r.autoExposure);
     const char* const levels[] = {"low", "medium", "high", "custom"};
-    json += ",\"qualityLevel\":" + pick(levels, 4u, static_cast<size_t>(engine::DetectRenderQualityLevel(engine::script::QualityOptionsOf(r))));
+    engine::RenderQualityOptions options = engine::script::QualityOptionsOf(r);
+    options.giEnabled = giEnabled;
+    json += ",\"qualityLevel\":" + pick(levels, 4u, static_cast<size_t>(engine::DetectRenderQualityLevel(options)));
     return json + "}";
 }
 
@@ -1372,15 +1376,16 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
 
     // ------------------------------------------------------------- gi_settings
     server.AddTool({"gi_settings",
-        "Shows or sets the editor's surface cache GI options (Settings > Viewport): on/off, "
+        "Shows or sets the live surface cache GI options of the editor: on/off, "
         "applied to the scene, strength, the frames a pixel of the final gather averages over "
         "('gatherHistory', 4..63), the quality ('quality': high = a screen probe per 16 pixels, "
         "very_high = per 8 pixels, calmer at 2.5 times the cost), split radiance cascades "
         "instead of the final gather ('radianceCascades', 'cascadeSpacing' = metres between its finest probes) and the GI debug view ('view': none, cells, irradiance, samples, "
         "shaded_irradiance, shaded_indirect, shaded_coverage, shaded_specular). 'reset': true "
         "clears the radiance cache. Without arguments it only reports. The answer also has the "
-        "cache's cells in use, registered last frame and refused for lack of room, and its capacity. Stored in editor.settings "
-        "like the same options in the UI (the debug view is not).",
+        "cache's cells in use, registered last frame and refused for lack of room, and its capacity. Nothing is "
+        "written to the project (its GI values: Project settings > Rendering, krom-project.json 'gi*'): loading the "
+        "project, saving the project settings and stopping play bring them back. 'apply' is kept in editor.settings.",
         R"j({"type":"object","properties":{)j"
         R"j("enabled":{"type":"boolean"},"apply":{"type":"boolean"},)j"
         R"j("strength":{"type":"number","minimum":0,"maximum":2},)j"
@@ -1487,8 +1492,8 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             stored.multiScatterCompensation = project.brdfMultiScatter;
             stored.specularAntiAliasing = project.specularAntiAliasing;
             stored.burleyDiffuse = project.brdfBurleyDiffuse;
-            call.Finish(JsonResult("{\"live\":" + RenderSettingsJson(LiveRenderSettings().Get()) +
-                                   ",\"project\":" + RenderSettingsJson(stored) +
+            call.Finish(JsonResult("{\"live\":" + RenderSettingsJson(LiveRenderSettings().Get(), m_editorState.surfaceCacheEnabled) +
+                                   ",\"project\":" + RenderSettingsJson(stored, project.giEnabled) +
                                    ",\"note\":\"exposure and auto exposure come from the scene\"}"));
             return true;
         }});
@@ -1585,7 +1590,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             }
             if (call.FramesWaited() < kSettleFrames)
                 return false;
-            call.Finish(JsonResult("{\"live\":" + RenderSettingsJson(LiveRenderSettings().Get()) +
+            call.Finish(JsonResult("{\"live\":" + RenderSettingsJson(LiveRenderSettings().Get(), m_editorState.surfaceCacheEnabled) +
                                    ",\"shadowMask\":" + (engine::addons::shadow::IsShadowMaskEnabled() ? "true" : "false") + "}"));
             return true;
         }});
@@ -2208,6 +2213,58 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 call.Finish(JsonResult("{\"ok\":true,\"upToDate\":false}"));
             else
                 call.Finish({true, "{\"ok\":false,\"messages\":" + errorLines() + "}", {}});
+            return true;
+        }});
+
+    // --------------------------------------------------------- project_export
+    server.AddTool({"project_export",
+        "Exports the open project as a game, like File > Export: saves the scenes, builds the Release "
+        "runtime for the project's backend (or 'backend', which is then stored as the project's backend), "
+        "copies Content/, shaders/ and the DLLs to <project>/Build/runtime-Release-<backend>/ and runs "
+        "the shader warm-up. Finishes when all of that is done (the first Release build takes long). "
+        "Returns ok, the export folder and the editor's last message. Needs 'Allow Scene Changes'.",
+        R"j({"type":"object","properties":{)j"
+        R"j("backend":{"type":"string","enum":["dx11","vulkan"]}}})j",
+        [this, sceneEditBlocked](McpCall& call) {
+            struct ExportState { bool done = false; bool ok = false; std::string folder; };
+            if (!call.state)
+            {
+                if (const std::string blocked = sceneEditBlocked(); !blocked.empty())
+                {
+                    call.Fail(blocked);
+                    return true;
+                }
+                if (m_runtimeBuildJob)
+                {
+                    call.Fail("a build is already running; try again when it has finished");
+                    return true;
+                }
+                if (const std::string backend = call.ArgString("backend"); !backend.empty())
+                {
+                    const auto type = backend == "vulkan" ? renderer::DeviceFactory::BackendType::Vulkan
+                                                          : renderer::DeviceFactory::BackendType::DirectX11;
+                    if (type != m_projectBackend && m_editorFrameCtx && m_editorFrameCtx->setProjectBackend)
+                        m_editorFrameCtx->setProjectBackend(type);
+                }
+                auto state = std::make_shared<ExportState>();
+                state->folder = PathToUtf8(m_projectRoot / "Build" /
+                    (std::string("runtime-") + (m_projectSettings.exportBuild == 1 ? "RelWithDebInfo" : "Release") +
+                     (m_projectBackend == renderer::DeviceFactory::BackendType::Vulkan ? "-vulkan" : "-dx11")));
+                if (!ExportProjectBuild([state](bool ok) { state->done = true; state->ok = ok; }))
+                {
+                    call.Fail("export did not start: " +
+                              (m_editorFrameCtx ? m_editorFrameCtx->lastFileMessage : std::string{}));
+                    return true;
+                }
+                call.state = state;
+                return false;
+            }
+            const auto& state = *static_cast<ExportState*>(call.state.get());
+            if (!state.done)
+                return false;
+            call.Finish({!state.ok, std::string("{\"ok\":") + (state.ok ? "true" : "false") +
+                ",\"folder\":" + JsonQuote(state.folder) + ",\"message\":" +
+                JsonQuote(m_editorFrameCtx ? m_editorFrameCtx->lastFileMessage : std::string{}) + "}", {}});
             return true;
         }});
 

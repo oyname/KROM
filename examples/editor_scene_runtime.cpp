@@ -182,6 +182,9 @@ int main(int argc, char** argv)
         // spawns and material swaps then find their variants in the cache, too,
         // under the lighting of every scene they can appear in.
         (void)Krom::SpawnShaderWarmupAssets();
+        // The GI programs too, even if the project starts without GI: a player
+        // can switch it on with the quality level High.
+        Krom::SetGlobalIlluminationEnabled(true);
         // fxc needs seconds per PBR variant: compile on all cores instead of one
         // after another on the render thread.
         Krom::SetParallelShaderCompiles(true);
