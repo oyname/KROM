@@ -101,7 +101,15 @@ uint RcTableIndex(int3 g, uint c, uint lod)
     const uint base = c == 0u ? 0u : (c == 1u ? 131072u : (c == 2u ? 147456u : 149504u));
     return lod * RC_TABLE_LOD + base + t.x + d.x * (t.y + d.y * t.z);
 }
-uint RcKey(int3 g, uint lod) { const uint3 u = (uint3)(g + int3(1024, 128, 1024)); return lod | (u.x << 2u) | (u.y << 13u) | (u.z << 21u); }
+// The key holds the coordinates modulo 2048 / 256 / 2048 probes, multiples of every
+// ring of the table: RcKeyCoord gives back a coordinate with the same places in the
+// tables (also of the parents and their corners), wherever the probe is in the world.
+// Each field is masked, so a coordinate outside the range cannot spill into the next.
+uint RcKey(int3 g, uint lod)
+{
+    const uint3 u = (uint3)(g + int3(1024, 128, 1024)) & uint3(2047u, 255u, 2047u);
+    return lod | (u.x << 2u) | (u.y << 13u) | (u.z << 21u);
+}
 int3 RcKeyCoord(uint k) { return int3((k >> 2u) & 2047u, (k >> 13u) & 255u, k >> 21u) - int3(1024, 128, 1024); }
 float RcMeasure(float3 P) { const float3 d = abs(P - rcCamera); return max(max(d.x, d.z), 2.0f * d.y) / (rcSpacing * RC_REACH); }
 // Level of detail of P and the share of the next one; false beyond the last.
@@ -111,7 +119,7 @@ bool RcLod(float3 P, out uint lod, out float next)
     lod = 0u;
     next = 0.0f;
     [unroll] for (uint i = 0u; i < RC_LODS - 1u; ++i)
-        if (m > 1.0f) { m *= 0.5f; ++lod; }
+        if (m >= 1.0f) { m *= 0.5f; ++lod; }   // the same bound as the test below: no gap at m == 1
     if (m >= 1.0f)
         return false;
     next = lod + 1u < RC_LODS ? saturate((m - 0.9f) * 10.0f) : 0.0f;
