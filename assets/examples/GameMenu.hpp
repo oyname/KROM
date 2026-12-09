@@ -11,8 +11,8 @@ class GameMenu final : public engine::script::ComponentScript
 {
 public:
     bool pauseMenu = true;
-    std::string gameScene;       // Start and Restart, e.g. "Scenes/Level 1.kscene"
-    std::string mainMenuScene;   // empty = the button is disabled
+    std::string gameScene;       // Start and Restart: scene name, e.g. "Level 1"
+    std::string mainMenuScene;   // scene name; empty = the button is disabled
 
     void OnStart(engine::script::IScriptContext& ctx) override;
     void OnUpdate(engine::script::IScriptContext& ctx) override;

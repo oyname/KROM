@@ -5006,6 +5006,95 @@ static void TestInspectorRevealsScriptAsset(test::TestContext& ctx)
     ImGui::SetCurrentContext(previous);
 }
 
+static void TestInspectorScriptFieldAcceptsScene(test::TestContext& ctx)
+{
+    struct Menu final : script::ComponentScript { std::string scene; std::string effect; };
+    auto meta = CreateEditorCommandsRegistry();
+    RegisterComponent<script::ScriptList>(meta, "ScriptList");
+    World world(meta);
+    MaterialSystem materials;
+    assets::AssetRegistry assets;
+    EditorState state;
+    auto editor = CreateEditorContext(world, materials, assets, state);
+    script::ScriptRegistry registry;
+    registry.Register<Menu>("Menu");
+    registry.RegisterField<Menu>("Menu", "scene", script::ScriptFieldType::String, &Menu::scene);
+    registry.RegisterField<Menu>("Menu", "effect", script::ScriptFieldType::Prefab, &Menu::effect);
+    editor.scriptRegistry = &registry;
+    const EntityID entity = world.CreateEntity();
+    auto& scripts = world.Add<script::ScriptList>(entity);
+    scripts.Add("Menu", entity, registry);
+    state.selectedEntity = entity;
+
+    auto* previous = ImGui::GetCurrentContext();
+    auto* gui = ImGui::CreateContext();
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = {1280.f, 900.f};
+    io.DeltaTime = 1.f / 60.f;
+    unsigned char* pixels;
+    int width, height;
+    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    auto frame = [&](const char* file = nullptr) {
+        ImGui::NewFrame();
+        if (file && ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceExtern |
+                                                ImGuiDragDropFlags_SourceNoPreviewTooltip))
+        {
+            ImGui::SetDragDropPayload("KROM_MOVE_FILE", file, std::strlen(file) + 1u);
+            ImGui::EndDragDropSource();
+        }
+        ImGui::SetNextWindowPos({0.f, 0.f});
+        ImGui::SetNextWindowSize({480.f, 850.f});
+        engine::renderer::addons::editor::detail::DrawInspector(editor);
+        ImGui::Render();
+    };
+    frame(); frame();
+    auto* inspector = ImGui::FindWindowByName("Inspector##editor");
+    const ImGuiID entityScope = inspector->GetID(static_cast<int>(GetStableEditorEntityId(editor, entity)));
+    const ImGuiID sectionScope = ImHashStr("ScriptSection", 0, entityScope);
+    const int index = 0;
+    const ImGuiID instanceScope = ImHashData(&index, sizeof(index), sectionScope);
+    const ImGuiID treeId = ImHashStr("Menu##si0", 0, instanceScope);
+    const auto fieldValue = [&](const char* name) {
+        const auto& values = scripts.Instances()[0].fieldValues;
+        const auto it = values.find(name);
+        return it == values.end() ? std::string{} : it->second.stringValue;
+    };
+    // Drops a file on the text box of one field, like the Asset Browser does.
+    const auto drop = [&](const char* field, const std::string& file) {
+        const ImGuiID textId = ImHashStr("##value", 0, ImHashStr(field, 0, treeId));
+        ImGui::ActivateItemByID(textId);
+        frame();
+        CHECK_EQ(ctx, gui->NavId, textId);
+        const ImRect rect = ImGui::WindowRectRelToAbs(inspector, inspector->NavRectRel[ImGuiNavLayer_Main]);
+        ImGui::ClearActiveID();
+        io.AddKeyEvent(ImGuiKey_Escape, true);
+        frame();
+        io.AddKeyEvent(ImGuiKey_Escape, false);
+        const ImVec2 point = rect.GetCenter();
+        io.AddMousePosEvent(point.x, point.y);
+        frame();
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        frame(file.c_str());
+        frame(file.c_str());
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        frame(file.c_str());
+        frame();
+    };
+
+    const std::string scene = PathToUtf8(std::filesystem::absolute("Assets/Scenes/Level 1.json"));
+    drop("scene", scene);
+    CHECK_EQ(ctx, fieldValue("scene"), std::string("Level 1"));
+    // Files that are not scenes leave the text alone.
+    drop("scene", PathToUtf8(std::filesystem::absolute("Assets/Textures/Stone.png")));
+    CHECK_EQ(ctx, fieldValue("scene"), std::string("Level 1"));
+    // A prefab field takes prefabs only.
+    drop("effect", scene);
+    CHECK(ctx, fieldValue("effect").empty());
+    ImGui::DestroyContext(gui);
+    ImGui::SetCurrentContext(previous);
+}
+
 static void TestInspectorRevealsEntityReference(test::TestContext& ctx)
 {
     struct References final : script::ComponentScript { EntityID door{}; };
@@ -6745,6 +6834,7 @@ int RunEditorCommandTests()
     suite.Add("Scripts are read from their declarations", TestScriptsAreReadFromDeclarations);
     suite.Add("Inspector reveals script asset in browser", TestInspectorRevealsScriptAsset);
     suite.Add("Inspector entity reference reveals target and preserves dropdown assignment", TestInspectorRevealsEntityReference);
+    suite.Add("Inspector script text field takes a dropped scene as its name", TestInspectorScriptFieldAcceptsScene);
     suite.Add("Camera deletion requires confirmation", TestInspectorCameraDeleteConfirmation);
     suite.Add("Delete shortcut removes the whole selection in one undo step", TestDeleteSelectionShortcut);
     suite.Add("Component fields are set in one undo step (MCP entity_set)", TestSetComponentFields);
