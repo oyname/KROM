@@ -41,6 +41,8 @@ std::vector<std::string> BuildVariantDefines(assets::ShaderTargetProfile target,
     if (HasFlag(flags, ShaderVariantFlag::Shadow2DOnly))  defines.emplace_back("KROM_SHADOWS_2D_ONLY");
     if (HasFlag(flags, ShaderVariantFlag::DepthPrepass))  defines.emplace_back("KROM_DEPTH_PREPASS");
     if (HasFlag(flags, ShaderVariantFlag::SsrOutput))     defines.emplace_back("KROM_SSR_OUTPUT");
+    if (HasFlag(flags, ShaderVariantFlag::ShadowPcss))    defines.emplace_back("KROM_SHADOW_PCSS");
+    if (HasFlag(flags, ShaderVariantFlag::ShadowMask))    defines.emplace_back("KROM_SHADOW_MASK");
     return defines;
 }
 

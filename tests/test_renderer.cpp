@@ -3687,6 +3687,19 @@ static void TestFramePacer(test::TestContext& ctx)
         last = now;
     }
     CHECK(ctx, changes >= 3u && changes <= 16u);
+
+    // A failed try measures the missed frames as long (20 ms at 6.94 ms per
+    // refresh would ask for 4): it goes back to 3, never past it.
+    FramePacer edge;
+    for (int i = 0; i < 30; ++i) edge.Update(19.0, refresh);
+    CHECK_EQ(ctx, edge.RefreshesPerFrame(), 3u);
+    uint32_t highest = 0u;
+    for (int i = 0; i < 4000; ++i)
+    {
+        const uint32_t now = edge.Update(edge.RefreshesPerFrame() == 2u ? 20.0 : 12.4, refresh);
+        highest = std::max(highest, now);
+    }
+    CHECK_EQ(ctx, highest, 3u);
 }
 
 static void TestRenderWorldParallelDrawListsMatchSerial(test::TestContext& ctx)
@@ -8075,7 +8088,9 @@ static void TestPbrShadersCompileSsrOutput(test::TestContext& ctx)
                 continue;
             for (const ShaderVariantFlag extra : { ShaderVariantFlag::None,
                                                    ShaderVariantFlag::IBLMap,
-                                                   ShaderVariantFlag::IBLMap | ShaderVariantFlag::MaterialGraph })
+                                                   ShaderVariantFlag::IBLMap | ShaderVariantFlag::MaterialGraph,
+                                                   ShaderVariantFlag::IBLMap | ShaderVariantFlag::MaterialGraph |
+                                                       ShaderVariantFlag::ShadowPcss })
             {
                 const ShaderVariantFlag flags = extra | ShaderVariantFlag::SsrOutput |
                                                 ShaderVariantFlag::NormalMap | ShaderVariantFlag::ORMMap;
@@ -8090,7 +8105,7 @@ static void TestPbrShadersCompileSsrOutput(test::TestContext& ctx)
             }
         }
     }
-    CHECK(ctx, checked >= 6u);
+    CHECK(ctx, checked >= 8u);
 }
 
 int RunRendererTests()

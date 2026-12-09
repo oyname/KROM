@@ -26,6 +26,36 @@ bool ShaderRuntime::SupportsSsrOutput(ShaderHandle fragmentShaderAsset) const
     return supported;
 }
 
+bool ShaderRuntime::SupportsShadowPcss(ShaderHandle fragmentShaderAsset) const
+{
+    if (!m_assets || !fragmentShaderAsset.IsValid())
+        return false;
+    const auto cached = m_shadowPcssSupport.find(fragmentShaderAsset);
+    if (cached != m_shadowPcssSupport.end())
+        return cached->second;
+    const assets::ShaderAsset* asset = m_assets->shaders.Get(fragmentShaderAsset);
+    const bool supported = asset &&
+        asset->sourceLanguage == assets::ShaderSourceLanguage::HLSL &&
+        asset->sourceCode.find("KROM_SHADOW_PCSS") != std::string::npos;
+    m_shadowPcssSupport.emplace(fragmentShaderAsset, supported);
+    return supported;
+}
+
+bool ShaderRuntime::SupportsShadowMask(ShaderHandle fragmentShaderAsset) const
+{
+    if (!m_assets || !fragmentShaderAsset.IsValid())
+        return false;
+    const auto cached = m_shadowMaskSupport.find(fragmentShaderAsset);
+    if (cached != m_shadowMaskSupport.end())
+        return cached->second;
+    const assets::ShaderAsset* asset = m_assets->shaders.Get(fragmentShaderAsset);
+    const bool supported = asset &&
+        asset->sourceLanguage == assets::ShaderSourceLanguage::HLSL &&
+        asset->sourceCode.find("KROM_SHADOW_MASK") != std::string::npos;
+    m_shadowMaskSupport.emplace(fragmentShaderAsset, supported);
+    return supported;
+}
+
 bool ShaderRuntime::RequireRenderThread(const char* opName) const noexcept
 {
     if (IsRenderThread())

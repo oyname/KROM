@@ -291,7 +291,7 @@ bool DebugDrawRenderer::EnsureGpuResources(renderer::IDevice& device, uint32_t r
     pso.colorFormat = renderer::Format::RGBA16_FLOAT;
     // Der DebugDraw-Pass rendert in HDRSceneColor samt impliziter D24S8-Tiefe; das
     // Format muss zur Pipeline passen (Vulkan Dynamic Rendering), auch ohne Tiefentest.
-    pso.depthFormat = renderer::Format::D24_UNORM_S8_UINT;
+    pso.depthFormat = renderer::kSceneDepthFormat;
     pso.debugName = "DebugDrawLinePipeline";
 
     m_gpu.pipeline = device.CreatePipeline(pso);
@@ -302,7 +302,7 @@ bool DebugDrawRenderer::EnsureGpuResources(renderer::IDevice& device, uint32_t r
     depthPso.depthStencil.depthEnable = true;
     depthPso.depthStencil.depthWrite  = false;
     depthPso.depthStencil.depthFunc   = renderer::DepthFunc::LessEqual;
-    depthPso.depthFormat = renderer::Format::D24_UNORM_S8_UINT;
+    depthPso.depthFormat = renderer::kSceneDepthFormat;
     depthPso.blendStates[0].blendEnable   = true;
     depthPso.blendStates[0].srcBlend      = renderer::BlendFactor::SrcAlpha;
     depthPso.blendStates[0].dstBlend      = renderer::BlendFactor::InvSrcAlpha;

@@ -106,7 +106,12 @@ struct TexSlots
     // Vulkan binding 16 + 22 = 38.
     static constexpr uint32_t FarShadow       = 22u;
 
-    static constexpr uint32_t COUNT           = 23u;
+    // Shadow mask of shadow lights 0..3 (shadow add-on, prototype; opaque pass
+    // only, KROM_SHADOW_MASK). RGBA8 in full resolution, one light per channel.
+    // Vulkan binding 16 + 23 = 39, the last one before the samplers.
+    static constexpr uint32_t ShadowMask      = 23u;
+
+    static constexpr uint32_t COUNT           = 24u;
 };
 
 // ---------------------------------------------------------------------------
@@ -173,7 +178,7 @@ struct BindingRegisterRanges
 
     static constexpr uint32_t ConstantBufferBase = 0u;
     static constexpr uint32_t ShaderResourceBase = 16u;
-    static constexpr uint32_t SamplerBase        = 40u; // Behind the 23 + 1 reserved texture bindings.
+    static constexpr uint32_t SamplerBase        = 40u; // Behind the 24 texture bindings.
     static constexpr uint32_t UnorderedAccessBase= 48u;
     static constexpr uint32_t BufferSRVBase      = 64u;
 

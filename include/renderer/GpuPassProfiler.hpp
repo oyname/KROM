@@ -11,6 +11,7 @@
 #include <deque>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace engine::renderer {
@@ -24,12 +25,21 @@ struct GpuPassTiming
     bool        part = false;
 };
 
+// One finished frame, unsmoothed: to follow single frames (frame pacing).
+struct GpuPassFrameSample
+{
+    uint64_t frameId = 0u;
+    double   spanMs  = 0.0;   // begin of the first pass to end of the last one
+    std::vector<std::pair<std::string, double>> passes;   // per name, summed over views; parts included
+};
+
 struct GpuPassTimingReport
 {
     bool                       enabled   = false;
     bool                       supported = false;  // backend has timestamps
     float                      totalMs   = 0.0f;   // sum of the passes (smoothed)
     std::vector<GpuPassTiming> passes;              // order of the last measured frame, parts after their pass
+    GpuPassFrameSample         lastFrame;           // the newest finished frame, unsmoothed
 };
 
 class GpuPassProfiler
@@ -81,6 +91,7 @@ private:
     std::deque<PendingFrame> m_pending;
     std::vector<Smoothed>    m_smoothed;
     std::vector<std::string> m_lastOrder;
+    GpuPassFrameSample       m_lastFrame;
     double                   m_lastApplySeconds = -1.0;
     uint64_t                 m_lastAppliedFrameId = 0u;
     std::vector<GpuTimestampFrame> m_scratch;

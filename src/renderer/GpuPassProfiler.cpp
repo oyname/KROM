@@ -70,6 +70,8 @@ void GpuPassProfiler::ApplyFrame(const GpuTimestampFrame& frame, double nowSecon
 
     // Sum per pass name: a frame may render the same pass for several views.
     std::vector<std::pair<std::string, double>> sums;
+    double firstBegin = 0.0, lastEnd = 0.0;
+    bool haveSpan = false;
     for (const PassRecord& pass : pending.passes)
     {
         const size_t count = frame.timestampsMs.size();
@@ -80,6 +82,12 @@ void GpuPassProfiler::ApplyFrame(const GpuTimestampFrame& frame, double nowSecon
         if (pass.end < frame.valid.size() && !frame.valid[pass.end])
             continue;
         const double ms = std::max(0.0, frame.timestampsMs[pass.end] - frame.timestampsMs[pass.begin]);
+        if (pass.name.find('.') == std::string::npos)
+        {
+            firstBegin = haveSpan ? std::min(firstBegin, frame.timestampsMs[pass.begin]) : frame.timestampsMs[pass.begin];
+            lastEnd = haveSpan ? std::max(lastEnd, frame.timestampsMs[pass.end]) : frame.timestampsMs[pass.end];
+            haveSpan = true;
+        }
         auto it = std::find_if(sums.begin(), sums.end(), [&](const auto& e) { return e.first == pass.name; });
         if (it == sums.end())
             sums.emplace_back(pass.name, ms);
@@ -94,6 +102,9 @@ void GpuPassProfiler::ApplyFrame(const GpuTimestampFrame& frame, double nowSecon
     const double alpha = (m_lastApplySeconds < 0.0) ? 1.0 : (1.0 - std::exp(-dt / kSmoothingSeconds));
     m_lastApplySeconds = nowSeconds;
     m_lastAppliedFrameId = frame.frameId;
+    m_lastFrame.frameId = frame.frameId;
+    m_lastFrame.spanMs = haveSpan ? lastEnd - firstBegin : 0.0;
+    m_lastFrame.passes = sums;
 
     m_lastOrder.clear();
     for (const auto& [name, ms] : sums)
@@ -120,6 +131,7 @@ GpuPassTimingReport GpuPassProfiler::GetReport() const
     report.enabled = m_enabled;
     report.supported = m_supported;
     std::lock_guard<std::mutex> lock(m_reportMutex);
+    report.lastFrame = m_lastFrame;
     const auto find = [&](const std::string& name) {
         return std::find_if(m_smoothed.begin(), m_smoothed.end(), [&](const Smoothed& s) { return s.name == name; });
     };

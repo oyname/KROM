@@ -8,6 +8,7 @@
 // McpServer::Pump; none of them saves scenes or project files.
 // =============================================================================
 #include "app/KromEditorApp.hpp"
+#include "addons/shadow/ShadowFeature.hpp"
 #include "addons/surface_cache/SurfaceCacheFeature.hpp"
 
 #ifdef KROM_EDITOR_HAS_IMGUI
@@ -146,6 +147,13 @@ struct FrameStatsState
     std::vector<double>      stalls;           // per frame: number of such stalls
     std::vector<double>      platformWindowsMs; // per frame: drawing detached editor windows (own swapchains)
     uint32_t                 platformWindows = 0u;
+    std::vector<double>      gpuFrameMs;       // per frame: backend GPU frame time (the one frame pacing uses)
+    std::vector<double>      gpuSpanMs;        // per frame: first pass begin to last pass end (profiler, unsmoothed)
+    std::vector<double>      gpuPassSumMs;     // per frame: sum of the passes (unsmoothed)
+    std::vector<double>      refreshes;        // per frame: refreshes the frame pacer chose
+    bool                     gpuPasses = false; // also every pass per frame
+    std::vector<std::string> gpuPassNames;
+    std::map<std::string, std::vector<double>> gpuPassSeries;
     std::map<std::string, double> gpuSum;
     std::vector<std::string> gpuOrder;
     double                   gpuTotalSum = 0.0;
@@ -1037,13 +1045,15 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         "not in totalMs.",
         R"j({"type":"object","properties":{)j"
         R"j("frames":{"type":"integer","description":"Frames to measure, default 60, 5 to 1200"},)j"
-        R"j("series":{"type":"boolean","description":"Also return every measured frame (ms): frame time, acquire (waiting for a backbuffer), present, beginFrame (frame-slot fence wait + acquire), editor UI, render record and notMeasured, to see the frame pacing"}}})j",
+        R"j("series":{"type":"boolean","description":"Also return every measured frame (ms): frame time, acquire (waiting for a backbuffer), present, beginFrame (frame-slot fence wait + acquire), editor UI, render record, notMeasured, the GPU frame time frame pacing uses (gpuFrameMs), the unsmoothed GPU span and pass sum of the newest finished frame (gpuSpanMs, gpuPassSumMs) and the refreshes the frame pacer chose, to see the frame pacing"},)j"
+        R"j("gpuPasses":{"type":"boolean","description":"With series: also every pass per frame, unsmoothed (gpuPassMs: name -> ms per frame)"}}})j",
         [this](McpCall& call) {
             if (!call.state)
             {
                 auto state = std::make_shared<FrameStatsState>();
                 state->frames = static_cast<uint32_t>(std::clamp(call.ArgNumber("frames", 60.0), 5.0, 1200.0));
                 state->series = call.ArgBool("series", false);
+                state->gpuPasses = state->series && call.ArgBool("gpuPasses", false);
                 const bool alreadyOn = m_renderLoop.GetRenderSystem().GetGpuPassTimings().enabled;
                 state->warmup = alreadyOn ? 1u : 40u;
                 m_mcpGpuTimingUsers.fetch_add(1u);
@@ -1115,6 +1125,26 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             }
             const auto report = m_renderLoop.GetRenderSystem().GetGpuPassTimings();
             state.gpuSupported = report.supported;
+            {
+                double passSum = 0.0;
+                for (const auto& [name, ms] : report.lastFrame.passes)
+                {
+                    if (name.find('.') == std::string::npos)
+                        passSum += ms;
+                    if (!state.gpuPasses)
+                        continue;
+                    auto& values = state.gpuPassSeries[name];
+                    if (values.empty())
+                        state.gpuPassNames.push_back(name);
+                    values.resize(state.cpuMs.size() - 1u, 0.0);
+                    values.push_back(ms);
+                }
+                state.gpuSpanMs.push_back(report.lastFrame.spanMs);
+                state.gpuPassSumMs.push_back(passSum);
+                state.gpuFrameMs.push_back(m_renderLoop.GetRenderSystem().GetStats().backendGpuFrameMs);
+                const auto* swapchain = m_renderLoop.GetRenderSystem().GetSwapchain();
+                state.refreshes.push_back(swapchain ? static_cast<double>(swapchain->GetRuntimeDesc().refreshesPerFrame) : 0.0);
+            }
             if (report.enabled && !report.passes.empty())
             {
                 ++state.gpuSamples;
@@ -1192,7 +1222,22 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                         ",\"editorUiMs\":" + list(state.editorUiMs) + ",\"recordMs\":" + list(state.recordMs) +
                         ",\"notMeasuredMs\":" + list(state.notMeasuredMs) + ",\"stallMs\":" + list(state.stallMs) +
                         ",\"stalls\":" + list(state.stalls) + ",\"platformWindowsMs\":" + list(state.platformWindowsMs) +
-                        ",\"platformWindows\":" + std::to_string(state.platformWindows) + "}";
+                        ",\"platformWindows\":" + std::to_string(state.platformWindows) +
+                        ",\"gpuFrameMs\":" + list(state.gpuFrameMs) + ",\"gpuSpanMs\":" + list(state.gpuSpanMs) +
+                        ",\"gpuPassSumMs\":" + list(state.gpuPassSumMs) + ",\"refreshes\":" + list(state.refreshes);
+                if (state.gpuPasses)
+                {
+                    std::string passes;
+                    for (const std::string& name : state.gpuPassNames)
+                    {
+                        auto values = state.gpuPassSeries[name];
+                        values.resize(state.cpuMs.size(), 0.0);
+                        if (!passes.empty()) passes += ',';
+                        passes += JsonQuote(name) + ":" + list(values);
+                    }
+                    json += ",\"gpuPassMs\":{" + passes + "}";
+                }
+                json += "}";
             }
             json += ",\"playing\":" + std::string(m_playActive ? "true" : "false") + "}";
             call.Finish(JsonResult(std::move(json)));
@@ -1451,7 +1496,8 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
     // ----------------------------------------------------- render_settings_set
     server.AddTool({"render_settings_set",
         "Changes live render options for A/B tests (shadow resolution and filter, GTAO, SSR, "
-        "contact shadows, MSAA, post AA, tonemapper, BRDF options). Only the given values change. "
+        "contact shadows, MSAA, post AA, tonemapper, BRDF options, the shadow mask prototype). Only "
+        "the given values change. "
         "Nothing is written to the project: 'reset': true brings back the project's values, and "
         "so do loading a project, saving the project settings and stopping play. Finishes after "
         "two rendered frames.",
@@ -1466,7 +1512,8 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         R"j("gtao":{"type":"boolean"},"ssr":{"type":"boolean"},"contactShadows":{"type":"boolean"},)j"
         R"j("specularOcclusion":{"type":"boolean"},"heightCorrelatedVisibility":{"type":"boolean"},)j"
         R"j("perLightDiffuseFresnel":{"type":"boolean"},"multiScatterCompensation":{"type":"boolean"},)j"
-        R"j("specularAntiAliasing":{"type":"boolean"},"burleyDiffuse":{"type":"boolean"}}})j",
+        R"j("specularAntiAliasing":{"type":"boolean"},"burleyDiffuse":{"type":"boolean"},)j"
+        R"j("shadowMask":{"type":"boolean","description":"Shadow mask pass before the opaque pass (prototype); reset brings back the start value"}}})j",
         [this](McpCall& call) {
             if (!call.state)
             {
@@ -1474,6 +1521,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 if (call.ArgBool("reset", false))
                 {
                     ApplyProjectRenderSettings();
+                    engine::addons::shadow::SetShadowMaskEnabled(engine::addons::shadow::ShadowMaskEnabledByDefault());
                 }
                 else
                 {
@@ -1529,13 +1577,16 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                         return true;
                     }
                     live.Set(r);
+                    engine::addons::shadow::SetShadowMaskEnabled(
+                        call.ArgBool("shadowMask", engine::addons::shadow::IsShadowMaskEnabled()));
                 }
                 call.state = std::make_shared<int>(0);
                 return false;
             }
             if (call.FramesWaited() < kSettleFrames)
                 return false;
-            call.Finish(JsonResult("{\"live\":" + RenderSettingsJson(LiveRenderSettings().Get()) + "}"));
+            call.Finish(JsonResult("{\"live\":" + RenderSettingsJson(LiveRenderSettings().Get()) +
+                                   ",\"shadowMask\":" + (engine::addons::shadow::IsShadowMaskEnabled() ? "true" : "false") + "}"));
             return true;
         }});
 

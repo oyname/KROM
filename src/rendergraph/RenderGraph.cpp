@@ -172,7 +172,7 @@ namespace engine::rendergraph {
         const uint32_t samples = parent.sampleCount;
         const RGResourceID id = AddResource(name, parent.lifetime, RGResourceKind::DepthStencil,
             TextureHandle::Invalid(), RenderTargetHandle::Invalid(), BufferHandle::Invalid(),
-            parent.width, parent.height, Format::D24_UNORM_S8_UINT, false);
+            parent.width, parent.height, kSceneDepthFormat, false);
         m_resources[id].depthAttachmentOf = target;
         m_resources[id].sampleCount = samples;
         return id;

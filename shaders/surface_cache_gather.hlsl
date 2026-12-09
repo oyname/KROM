@@ -385,7 +385,7 @@ bool ScProbeSurface(int2 probe, out int2 pixel, out float3 P, out float3 n, out 
     if (!ScProbePixelOf(probe, pixel))
         return false;
     const float depth = ScGatherLoadDepth(pixel);
-    if (depth >= 1.0f)
+    if (depth <= 0.0f)   // sky (reversed depth: far = 0)
         return false;
     P = ScGatherWorldPosition(pixel, depth);
     n = ScGatherNormal(pixel, P);
@@ -419,7 +419,7 @@ void ScUpsampleWeights(int2 pixel, float3 P, float3 n, float viewDepth, out int2
         const int2 cornerPixel = min(tile * SC_PROBE_SPACING + offset, gDepthSize - 1);
         const float cornerDepth = ScGatherLoadDepth(cornerPixel);
         float w = 0.0f;
-        if (cornerDepth < 1.0f)
+        if (cornerDepth > 0.0f)
         {
             const float relative = abs(dot(ScGatherWorldPosition(cornerPixel, cornerDepth) - P, n)) / max(viewDepth, 1e-4f);
             w = exp2(-10000.0f * relative * relative);
@@ -437,7 +437,7 @@ void ScUpsampleWeights(int2 pixel, float3 P, float3 n, float viewDepth, out int2
             const uint v = ScAdaptiveData(1u + index);
             const int2 probePixel = int2((int)(v & 0xFFFFu), (int)(v >> 16u));
             const float probeDepth = ScGatherLoadDepth(probePixel);
-            if (probeDepth >= 1.0f)
+            if (probeDepth <= 0.0f)
                 continue;
             const float relative = abs(dot(ScGatherWorldPosition(probePixel, probeDepth) - P, n)) / max(viewDepth, 1e-4f);
             const float2 distance = abs(float2(probePixel - pixel));
@@ -674,7 +674,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
     if (any(pixel >= gDepthSize))
         return;
     const float depth = ScGatherLoadDepth(pixel);
-    if (depth >= 1.0f)
+    if (depth <= 0.0f)   // sky (reversed depth: far = 0)
         return;
     const float3 P = ScGatherWorldPosition(pixel, depth);
     const float3 n = ScGatherNormal(pixel, P);
@@ -989,7 +989,7 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
     if (!ScProbePixelOf(probe, pixel))
         return float4(0.0f, 0.0f, 0.0f, 0.0f);
     const float depth = ScGatherLoadDepth(pixel);
-    if (depth >= 1.0f)
+    if (depth <= 0.0f)   // sky (reversed depth: far = 0)
         return float4(0.0f, 0.0f, 0.0f, 0.0f);
     // Projection of the radiance: c_k = 4 pi / N * sum L(w) Y_k(w) over the
     // equal-area texels (their centres, as Lumen's ScreenProbeConvertToIrradianceCS).
@@ -1143,7 +1143,7 @@ GatherTemporalOutput main(float4 pos : SV_POSITION)
     ScGatherInit();
     const int2 pixel = int2(pos.xy);
     const float depth = ScGatherLoadDepth(pixel);
-    if (depth >= 1.0f)
+    if (depth <= 0.0f)   // sky (reversed depth: far = 0)
         return result;
 
     const float3 P = ScGatherWorldPosition(pixel, depth);
@@ -1363,7 +1363,7 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
     ScGatherInit();
     const int2 pixel = int2(pos.xy);
     const float depth = ScGatherLoadDepth(pixel);
-    if (depth >= 1.0f)
+    if (depth <= 0.0f)   // sky (reversed depth: far = 0)
         return float4(0.0f, 0.0f, 0.0f, 0.0f);   // sky
     const float4 result = tGatherResult.Load(int3(pixel, 0));
     if (result.a <= 0.0f)

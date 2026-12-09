@@ -1821,7 +1821,7 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
     tDepth.GetDimensions(w, h);
     const int2 p = int2(pos.xy);
     const float d = tDepth.Load(int3(p, 0));
-    if (d >= 1.0f)
+    if (d <= 0.0f)   // sky (reversed depth: far = 0)
         return float4(0.0f, 0.0f, 0.0f, -1.0f);
     const float2 uv = (float2(p) + 0.5f) / float2(w, h);
     const float4 hp = mul(invViewProjMatrix, float4(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f, d, 1.0f));
@@ -1870,7 +1870,11 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
     const Vec3 camera{ 0.3f, 2.f, 0.2f };
     const Vec3 forward = Vec3{ 0.f, -0.42f, -0.9f }.Normalized();
     const Mat4 view = Mat4::LookAtRH(camera, camera + forward, Vec3{ 0.f, 1.f, 0.f });
-    const Mat4 proj = Mat4::PerspectiveFovRH(1.2f, static_cast<float>(kW) / kH, 0.1f, 200.f);
+    // Reversed depth like the engine's scene depth (IDevice::GetClipSpaceAdjustment).
+    Mat4 reverseZ = Mat4::Identity();
+    reverseZ.m[2][2] = -1.f;
+    reverseZ.m[3][2] = 1.f;
+    const Mat4 proj = reverseZ * Mat4::PerspectiveFovRH(1.2f, static_cast<float>(kW) / kH, 0.1f, 200.f);
     const Mat4 viewProj = proj * view;
     const Mat4 invViewProj = viewProj.Inverse();
     const auto pixelRay = [&](float px, float py)
@@ -1881,8 +1885,8 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
         const Vec3 p{ a.x / a.w, a.y / a.w, a.z / a.w };
         return (p - camera).Normalized();
     };
-    // Floor hit and clip depth per pixel (1 = sky).
-    std::vector<float> depth(kW * kH, 1.f);
+    // Floor hit and clip depth per pixel (reversed: 0 = sky).
+    std::vector<float> depth(kW * kH, 0.f);
     std::vector<Vec3> hitPos(kW * kH, Vec3{ 0.f, 0.f, 0.f });
     for (uint32_t y = 0u; y < kH; ++y)
         for (uint32_t x = 0u; x < kW; ++x)
@@ -2105,11 +2109,11 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
     for (uint32_t y = 0u; y < kHalfH; ++y)
         for (uint32_t x = 0u; x < kHalfW; ++x)
         {
-            float best = 1.f;
+            float best = 0.f;
             for (uint32_t i = 0u; i < 4u; ++i)
             {
                 const uint32_t px = x * 2u + (i & 1u), py = y * 2u + (i >> 1u);
-                if (px < kW && py < kH && depth[py * kW + px] < best)
+                if (px < kW && py < kH && depth[py * kW + px] > best)
                 {
                     best = depth[py * kW + px];
                     texelDepth[y * kHalfW + x] = Vec3::Dot(hitPos[py * kW + px] - camera, forward);
@@ -2170,20 +2174,20 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
                 const float* t = reinterpret_cast<const float*>(giBytes.data()) + (y * kHalfW + x) * 4u;
                 const float r = t[0], g = t[1], b = t[2], a = t[3];
                 // Nearest of the 2 x 2 pixels, as the shader picks it.
-                float best = 1.f;
+                float best = 0.f;
                 Vec3 p{ 0.f, 0.f, 0.f };
                 for (uint32_t i = 0u; i < 4u; ++i)
                 {
                     const uint32_t px = x * 2u + (i & 1u), py = y * 2u + (i >> 1u);
                     if (px >= kW || py >= kH)
                         continue;
-                    if (depth[py * kW + px] < best)
+                    if (depth[py * kW + px] > best)
                     {
                         best = depth[py * kW + px];
                         p = hitPos[py * kW + px];
                     }
                 }
-                if (best >= 1.f)
+                if (best <= 0.f)
                 {
                     ++sky;
                     if (a != 0.f || r != 0.f)
@@ -2256,7 +2260,7 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
                 for (uint32_t x = 0u; x < kW; ++x)
                 {
                     const float* t = o + (y * kW + x) * 4u;
-                    if (depth[y * kW + x] >= 1.f)
+                    if (depth[y * kW + x] <= 0.f)
                         continue;
                     ++surfaces;
                     if (t[3] < -0.25f)

@@ -42,6 +42,9 @@ struct FrameRecipeRenderPassDesc
     bool clearDepth = false;
     std::array<float, 4> clearColorValue{0.f, 0.f, 0.f, 0.f};
     float clearDepthValue = 1.f;
+    // The depth target holds reversed scene depth; false for shadow maps
+    // (RenderPassBeginInfo::reversedZ).
+    bool reversedZ = true;
 
     // Multiple render targets: colour-only resources bound behind the target
     // (ICommandList::RenderPassBeginInfo::extraColorTargets). The pass must
@@ -347,6 +350,7 @@ private:
             const bool clearDepth = desc.renderPass.clearDepth;
             const auto clearColorValue = desc.renderPass.clearColorValue;
             const float clearDepthValue = desc.renderPass.clearDepthValue;
+            const bool reversedZ = desc.renderPass.reversedZ;
             const bool clearExtraColors = desc.renderPass.clearExtraColors;
             std::array<RGResourceID, kMaxExtraColorTargets> extraIds{};
             std::array<std::array<float, 4>, kMaxExtraColorTargets> extraClears{};
@@ -372,6 +376,7 @@ private:
                              clearDepth,
                              clearColorValue,
                              clearDepthValue,
+                             reversedZ,
                              extraIds,
                              extraClears,
                              extraCount,
@@ -389,6 +394,7 @@ private:
                 rp.colorClear.color[2] = clearColorValue[2];
                 rp.colorClear.color[3] = clearColorValue[3];
                 rp.depthClear.depth = clearDepthValue;
+                rp.reversedZ = reversedZ;
                 rp.clearExtraColors = clearExtraColors;
                 for (uint32_t i = 0u; i < extraCount; ++i)
                 {

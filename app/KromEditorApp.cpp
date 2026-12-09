@@ -2919,7 +2919,7 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
             previewDesc.height      = kPreviewH;
             previewDesc.colorFormat = renderer::Format::BGRA8_UNORM_SRGB;
             previewDesc.hasDepth    = true;
-            previewDesc.depthFormat = renderer::Format::D24_UNORM_S8_UINT;
+            previewDesc.depthFormat = renderer::kSceneDepthFormat;
             m_previewRT = device->CreateRenderTarget(previewDesc);
 
             if (m_previewRT.IsValid())
@@ -2971,7 +2971,7 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
             materialPreviewDesc.height      = kMaterialPreviewH;
             materialPreviewDesc.colorFormat = renderer::Format::BGRA8_UNORM_SRGB;
             materialPreviewDesc.hasDepth    = true;
-            materialPreviewDesc.depthFormat = renderer::Format::D24_UNORM_S8_UINT;
+            materialPreviewDesc.depthFormat = renderer::kSceneDepthFormat;
             m_materialPreviewRT = device->CreateRenderTarget(materialPreviewDesc);
 
             if (m_materialPreviewRT.IsValid())
@@ -3028,7 +3028,7 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
             animationPreviewDesc.height      = kAnimationPreviewSize;
             animationPreviewDesc.colorFormat = renderer::Format::BGRA8_UNORM_SRGB;
             animationPreviewDesc.hasDepth    = true;
-            animationPreviewDesc.depthFormat = renderer::Format::D24_UNORM_S8_UINT;
+            animationPreviewDesc.depthFormat = renderer::kSceneDepthFormat;
             m_animationPreviewRT = device->CreateRenderTarget(animationPreviewDesc);
             if (m_animationPreviewRT.IsValid())
             {
@@ -3062,7 +3062,7 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
             prefabPreviewDesc.height      = kPrefabPreviewH;
             prefabPreviewDesc.colorFormat = renderer::Format::BGRA8_UNORM_SRGB;
             prefabPreviewDesc.hasDepth    = true;
-            prefabPreviewDesc.depthFormat = renderer::Format::D24_UNORM_S8_UINT;
+            prefabPreviewDesc.depthFormat = renderer::kSceneDepthFormat;
             m_prefabPreviewRT = device->CreateRenderTarget(prefabPreviewDesc);
             if (m_prefabPreviewRT.IsValid())
             {
@@ -5470,7 +5470,7 @@ void KromEditorApp::ProcessAssetThumbnailQueue()
         desc.height = 160u;
         desc.colorFormat = renderer::Format::BGRA8_UNORM_SRGB;
         desc.hasDepth = true;
-        desc.depthFormat = renderer::Format::D24_UNORM_S8_UINT;
+        desc.depthFormat = renderer::kSceneDepthFormat;
         thumb.renderTarget = device->CreateRenderTarget(desc);
         thumb.gpuTexture = thumb.renderTarget.IsValid()
             ? device->GetRenderTargetColorTexture(thumb.renderTarget)

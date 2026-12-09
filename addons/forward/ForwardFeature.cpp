@@ -977,7 +977,7 @@ float4 main(PSInput IN) : SV_TARGET
             pipelineDesc.colorFormat = Format::RGBA16_FLOAT;
             // HDRSceneColor hat ein D24S8-Depth-Attachment; Depth-Test bleibt aus,
             // aber das Format muss zum Ziel passen (Vulkan VUID-08914).
-            pipelineDesc.depthFormat = Format::D24_UNORM_S8_UINT;
+            pipelineDesc.depthFormat = kSceneDepthFormat;
             pipelineDesc.sampleCount = 1u;
             pipelineDesc.rasterizer.cullMode = CullMode::None;
             pipelineDesc.depthStencil.depthEnable = false;
@@ -2414,7 +2414,7 @@ float4 main(PSInput IN) : SV_TARGET
                 desc.shaderStages.push_back({ m_resolveResources->fragmentShader, ShaderStageMask::Fragment });
                 desc.topology = PrimitiveTopology::TriangleList;
                 desc.colorFormat = Format::RGBA16_FLOAT;
-                desc.depthFormat = Format::D24_UNORM_S8_UINT;
+                desc.depthFormat = kSceneDepthFormat;
                 desc.sampleCount = 1u;
                 desc.rasterizer.cullMode = CullMode::None;
                 desc.depthStencil.depthEnable = true;

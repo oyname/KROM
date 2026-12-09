@@ -462,7 +462,7 @@ bool ParticleRenderer::EnsureGpuResources(renderer::IDevice& device, uint32_t re
     pso.depthStencil.depthFunc   = renderer::DepthFunc::LessEqual;
     pso.topology = renderer::PrimitiveTopology::TriangleList;
     pso.colorFormat = renderer::Format::RGBA16_FLOAT;
-    pso.depthFormat = renderer::Format::D24_UNORM_S8_UINT;
+    pso.depthFormat = renderer::kSceneDepthFormat;
 
     renderer::PipelineDesc alphaPso = pso;
     alphaPso.blendStates[0].blendEnable   = true;

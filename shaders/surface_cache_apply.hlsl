@@ -203,7 +203,8 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
     // 2 x 2 full-resolution pixels.
     const int2 q = int2(pos.xy);
     int2 pixel = q;
-    float depth = 1.0f;
+    // Reversed depth (near = 1, far/sky = 0): the nearest is the largest.
+    float depth = 0.0f;
     if ((scFlags & SC_FLAG_APPLY_HALF) != 0u)
     {
         pixel = q * 2;
@@ -213,7 +214,7 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
             if (any(candidate >= gDepthSize))
                 continue;
             const float d = ScApplyLoadDepth(candidate);
-            if (d < depth)
+            if (d > depth)
             {
                 depth = d;
                 pixel = candidate;
@@ -224,7 +225,7 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
     {
         depth = ScApplyLoadDepth(pixel);
     }
-    if (depth >= 1.0f)
+    if (depth <= 0.0f)
         return float4(0.0f, 0.0f, 0.0f, 0.0f);   // sky
 
     const float3 P = ScApplyWorldPosition(pixel, depth);

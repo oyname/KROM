@@ -699,7 +699,7 @@ ID3D11DepthStencilState* DX11Device::BuildDepthStencilState(const DepthStencilSt
     D3D11_DEPTH_STENCIL_DESC d{};
     d.DepthEnable    = ds.depthEnable  ? TRUE  : FALSE;
     d.DepthWriteMask = ds.depthWrite   ? D3D11_DEPTH_WRITE_MASK_ALL : D3D11_DEPTH_WRITE_MASK_ZERO;
-    d.DepthFunc      = static_cast<D3D11_COMPARISON_FUNC>(ToD3D11ComparisonFunc(ds.depthFunc));
+    d.DepthFunc      = static_cast<D3D11_COMPARISON_FUNC>(ToD3D11ComparisonFunc(EffectiveDepthFunc(ds)));
     d.StencilEnable  = ds.stencilEnable ? TRUE : FALSE;
     ID3D11DepthStencilState* state = nullptr;
     m_device->CreateDepthStencilState(&d, &state);

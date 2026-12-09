@@ -112,13 +112,14 @@ float main(PSInput IN) : SV_TARGET
 #ifdef KROM_GTAO_MSAA
     uint width, height, sampleCount;
     uSceneDepth.GetDimensions(width, height, sampleCount);
-    float depth = 1.0f;
+    // Reversed depth (near = 1, far/sky = 0): the nearest sample is the largest.
+    float depth = 0.0f;
     for (uint sampleIndex = 0u; sampleIndex < sampleCount; ++sampleIndex)
-        depth = min(depth, uSceneDepth.Load(pixel, sampleIndex));
+        depth = max(depth, uSceneDepth.Load(pixel, sampleIndex));
 #else
     const float depth = uSceneDepth.Load(int3(pixel, 0));
 #endif
-    if (depth >= 0.999999f)
+    if (depth <= 0.0f)
         return farPlane;
 
     float3 worldPos = ReconstructWorldPosition(IN.uv, depth);
@@ -437,7 +438,7 @@ bool InitializeGtaoResources(IDevice& device, GtaoGpuResources& res)
     // GTAOComposite ist ein RGResourceKind::RenderTarget und bekommt dadurch ein
     // D24S8-Depth-Attachment; das Pipeline-Format muss passen (Vulkan VUID-08914).
     res.pipelineComposite = MakeFullscreenPipeline(device, res.vsFullscreen, res.psComposite,      Format::RGBA16_FLOAT, "GtaoComposite",
-                                                   Format::D24_UNORM_S8_UINT);
+                                                   kSceneDepthFormat);
 
     if (!res.pipelineLinearize.IsValid() || !res.pipelineLinearizeMS.IsValid() || !res.pipelineGtaoMain.IsValid() || !res.pipelineBlur.IsValid() || !res.pipelineComposite.IsValid())
     {
