@@ -681,6 +681,10 @@ enum class ShaderVariantFlag : uint64_t
     // KROM_SSR_OUTPUT: the opaque pass also writes the SSR inputs (MRT).
     SsrOutput        = 1ull << 22,
     DepthPrepass     = 1ull << 23,
+    // KROM_SHADOW_PCSS: compiles the contact-hardening shadow filter in. Only
+    // views with a PCSS shadow light use it; its code path alone raises the
+    // register count of the forward shaders (Vulkan/NVIDIA 128 -> 168).
+    ShadowPcss       = 1ull << 24,
 };
 
 static_assert(static_cast<uint64_t>(ShaderVariantFlag::NormalMapBC5) == (1ull << 17),

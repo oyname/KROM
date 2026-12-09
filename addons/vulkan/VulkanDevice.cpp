@@ -3375,8 +3375,17 @@ namespace engine::renderer::vulkan {
                 m_currentFrameSlot * 2u, 2u,
                 sizeof(timestamps), timestamps, sizeof(uint64_t),
                 VK_QUERY_RESULT_64_BIT);
+            // The begin timestamp can be written while the previous frame still
+            // runs on the GPU (submissions overlap). Counted from there, a frame
+            // that follows right behind the last one would carry part of its
+            // work, so GPU-bound frames measured long exactly when the pacer
+            // tried a shorter interval. Only the time after the previous end counts.
             if (res == VK_SUCCESS && timestamps[1] >= timestamps[0])
-                gpuMs = static_cast<float>(timestamps[1] - timestamps[0]) * m_timestampPeriod * 1e-6f;
+            {
+                const uint64_t start = std::max(timestamps[0], std::min(m_lastGpuFrameEndTick, timestamps[1]));
+                gpuMs = static_cast<float>(timestamps[1] - start) * m_timestampPeriod * 1e-6f;
+                m_lastGpuFrameEndTick = timestamps[1];
+            }
             m_timestampWritten[m_currentFrameSlot] = false;
         }
 

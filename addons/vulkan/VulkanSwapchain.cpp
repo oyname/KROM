@@ -593,7 +593,12 @@ void VulkanSwapchain::WaitForPresentPacing()
         const double cpuMs = std::max(0.0, std::chrono::duration<double, std::milli>(workEnd - m_lastPacingEnd).count() -
                                                static_cast<double>(m_device->GetLastSlotWaitMs()));
         const double workMs = std::max(cpuMs, static_cast<double>(m_device->GetLastGpuFrameMs()));
+        const uint32_t previous = m_pacer.RefreshesPerFrame();
         const uint32_t refreshes = m_pacer.Update(workMs, m_refreshMs);
+        if (refreshes != previous)
+            Debug::Log("VulkanSwapchain: frame pacing %u -> %u refreshes (cpu %.2f ms, gpu %.2f ms, smoothed %.2f ms, refresh %.2f ms)",
+                       previous, refreshes, cpuMs, static_cast<double>(m_device->GetLastGpuFrameMs()),
+                       m_pacer.SmoothedWorkMs(), m_refreshMs);
         // A little short of the full interval: the present wait above keeps
         // the phase on the display, this only stops a frame from starting early.
         const auto interval = std::chrono::duration<double, std::milli>(refreshes * m_refreshMs * 0.97);

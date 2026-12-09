@@ -188,13 +188,14 @@ bool Project(float3 positionWS, out float2 uv)
     return all(uv >= 0.0f.xx) && all(uv <= 1.0f.xx);
 }
 
-// View depth of the scene surface at uv; sky = very far.
-float SceneViewDepth(float2 uv)
+// Scene surface at uv: world position and view depth (sky = very far).
+// One depth fetch and one reconstruction serve both.
+float3 ScenePosition(float2 uv, out float viewDepth)
 {
     const float d = tSceneDepth.SampleLevel(sPoint, uv, 0);
-    if (d >= 0.999999f)
-        return 1e30f;
-    return ViewDepth(WorldFromDepth(uv, d));
+    const float3 S = WorldFromDepth(uv, d);
+    viewDepth = d >= 0.999999f ? 1e30f : ViewDepth(S);
+    return S;
 }
 
 // Interleaved gradient noise: start offset per pixel against banding.
@@ -275,7 +276,8 @@ float4 main(PSInput IN) : SV_TARGET
         float2 quv;
         if (!Project(Q, quv))
             break;
-        const float sceneDepth = SceneViewDepth(quv);
+        float sceneDepth;
+        const float3 S = ScenePosition(quv, sceneDepth);
         const float diff = ViewDepth(Q) - sceneDepth;
         if (diff <= 0.0f)
         {
@@ -289,7 +291,6 @@ float4 main(PSInput IN) : SV_TARGET
         // the start plane is that artefact and counts as "in front"; one
         // clearly below it (a curved start surface, an object in front)
         // really hides the ray.
-        const float3 S = WorldFromDepth(quv, tSceneDepth.SampleLevel(sPoint, quv, 0));
         const float sceneHeight = dot(S - P, Ng);
         const float rayHeight = dot(Q - P, Ng);
         if (sceneHeight > 0.5f * rayHeight)
@@ -325,8 +326,9 @@ float4 main(PSInput IN) : SV_TARGET
         const float3 M = origin + R * mid;
         float2 muv;
         Project(M, muv);
-        const float3 S = WorldFromDepth(muv, tSceneDepth.SampleLevel(sPoint, muv, 0));
-        const bool behind = ViewDepth(M) - SceneViewDepth(muv) > 0.0f &&
+        float sceneDepth;
+        const float3 S = ScenePosition(muv, sceneDepth);
+        const bool behind = ViewDepth(M) - sceneDepth > 0.0f &&
                             dot(S - P, Ng) > 0.5f * dot(M - P, Ng);
         if (behind)
             hi = mid;
@@ -339,8 +341,9 @@ float4 main(PSInput IN) : SV_TARGET
         return float4(0.0f, 0.0f, 0.0f, 0.0f);
     // The refined point must still be a valid hit.
     {
-        const float hitDiff = ViewDepth(H) - SceneViewDepth(hitUV);
-        const float3 S = WorldFromDepth(hitUV, tSceneDepth.SampleLevel(sPoint, hitUV, 0));
+        float sceneDepth;
+        const float3 S = ScenePosition(hitUV, sceneDepth);
+        const float hitDiff = ViewDepth(H) - sceneDepth;
         if (hitDiff < 0.0f || hitDiff > ssrThickness + hi * 0.02f ||
             dot(S - P, Ng) <= 0.5f * dot(H - P, Ng))
             return float4(0.0f, 0.0f, 0.0f, 0.0f);

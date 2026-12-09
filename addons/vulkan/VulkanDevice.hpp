@@ -802,6 +802,7 @@ namespace engine::renderer::vulkan {
         mutable std::mutex m_backendDiagnosticsMutex;
         BackendFrameDiagnostics m_backendDiagnostics{};
         float m_lastGpuFrameMs = 0.0f;   // GPU time of the last finished frame (timestamps)
+        uint64_t m_lastGpuFrameEndTick = 0u;   // its end timestamp, to leave out overlap with the next frame
         float m_lastSlotWaitMs = 0.0f;   // this frame's wait for its frame slot (BeginFrame)
         bool m_presentWaitSupported = false;
         PFN_vkWaitForPresentKHR m_vkWaitForPresent = nullptr;

@@ -488,7 +488,10 @@ PipelineHandle ShaderRuntime::ResolvePipelineForPass(const IShaderMaterialSource
     const uint32_t sampleCount = shadowPassKey ? 1u : m_targetSampleCount;
     const bool prepass = depthMode == SceneDepthMode::Prepass;
     const uint32_t extraColorCount = shadowPassKey || prepass ? 0u : m_targetExtraColorCount;
-    const uint32_t passKey = static_cast<uint32_t>(pass.value) | (sampleCount << 16u) |
+    // Main pass of a view with a PCSS shadow light: KROM_SHADOW_PCSS variant.
+    const bool pcssView = m_shadowPcssActive && !shadowPassKey && !prepass;
+    const uint64_t passKey = (static_cast<uint64_t>(pcssView ? 1u : 0u) << 32u) |
+        static_cast<uint32_t>(pass.value) | (sampleCount << 16u) |
         (extraColorCount << 24u) | (static_cast<uint32_t>(depthMode) << 28u) |
         (pass == StandardRenderPasses::EditorGizmo() ? static_cast<uint32_t>(m_editorGizmoColorFormat) << 8u : 0u);
     const auto cachedIt = state.resolvedPipelines.find(passKey);
@@ -510,6 +513,8 @@ PipelineHandle ShaderRuntime::ResolvePipelineForPass(const IShaderMaterialSource
     // A variant still compiling in the background gives Invalid here; the pass
     // result is not cached then, so the next draw asks again.
     bool shadersPending = false;
+    ShaderVariantFlag pcssFlag = ShaderVariantFlag::None;
+    bool cacheResult = true;
 
     if (shadowPass)
     {
@@ -533,6 +538,22 @@ PipelineHandle ShaderRuntime::ResolvePipelineForPass(const IShaderMaterialSource
             vs = ResolveRuntimeShaderVariant(*this, runtime->vertexShader, ShaderPassType::Main, runtimeFlags, shadersPending);
         if (runtime->fragmentShader.IsValid() && !ps.IsValid())
             ps = ResolveRuntimeShaderVariant(*this, runtime->fragmentShader, ShaderPassType::Main, runtimeFlags, shadersPending);
+        if (pcssView && !shadersPending && SupportsShadowPcss(runtime->fragmentShader))
+        {
+            // While the PCSS variant compiles, the shader without it draws
+            // (a PCSS light filters as Poisson) and the result is not cached.
+            bool pcssPending = false;
+            const ShaderHandle pcssPs = ResolveRuntimeShaderVariant(*this, runtime->fragmentShader, ShaderPassType::Main,
+                                                                    runtimeFlags | ShaderVariantFlag::ShadowPcss,
+                                                                    pcssPending);
+            if (!pcssPending && pcssPs.IsValid())
+            {
+                ps = pcssPs;
+                pcssFlag = ShaderVariantFlag::ShadowPcss;
+            }
+            else
+                cacheResult = false;
+        }
     }
 
     if (shadersPending)
@@ -568,8 +589,17 @@ PipelineHandle ShaderRuntime::ResolvePipelineForPass(const IShaderMaterialSource
         SupportsSsrOutput(runtime->fragmentShader))
     {
         bool ssrPending = false;
-        const ShaderHandle ssrPs = ResolveRuntimeShaderVariant(*this, runtime->fragmentShader, ShaderPassType::Main,
-                                                               runtimeFlags | ShaderVariantFlag::SsrOutput, ssrPending);
+        ShaderHandle ssrPs = ResolveRuntimeShaderVariant(*this, runtime->fragmentShader, ShaderPassType::Main,
+                                                         runtimeFlags | ShaderVariantFlag::SsrOutput | pcssFlag,
+                                                         ssrPending);
+        if (ssrPending && pcssFlag != ShaderVariantFlag::None)
+        {
+            // PCSS + SSR variant still compiling: the one without PCSS draws meanwhile.
+            ssrPending = false;
+            cacheResult = false;
+            ssrPs = ResolveRuntimeShaderVariant(*this, runtime->fragmentShader, ShaderPassType::Main,
+                                                runtimeFlags | ShaderVariantFlag::SsrOutput, ssrPending);
+        }
         // Still compiling: do not cache a pipeline without the SSR outputs.
         if (ssrPending)
             return PipelineHandle::Invalid();
@@ -604,7 +634,8 @@ PipelineHandle ShaderRuntime::ResolvePipelineForPass(const IShaderMaterialSource
     }
     const PipelineKey key = PipelineKey::From(pd, pass);
     const PipelineHandle handle = m_pipelineCache.GetOrCreate(key, [this, &pd](const PipelineKey&) { return m_device->CreatePipeline(pd); });
-    state.resolvedPipelines.emplace(passKey, handle);
+    if (cacheResult)
+        state.resolvedPipelines.emplace(passKey, handle);
     return handle;
 }
 

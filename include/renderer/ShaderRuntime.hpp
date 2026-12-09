@@ -90,7 +90,7 @@ struct MaterialGpuState
     std::vector<ShaderValidationIssue> issues;
     // Per-Pass-Pipeline-Cache: erspart BuildPipelineDescForPass + heap-alloc pro Draw.
     // Key: pass id, sample count, extra attachment count and scene depth mode.
-    std::unordered_map<uint32_t, PipelineHandle> resolvedPipelines;
+    std::unordered_map<uint64_t, PipelineHandle> resolvedPipelines;
     // A shader of this material is still compiling in the background: the
     // material is not drawn and is prepared again once a compile has finished.
     bool waitingForShaders = false;
@@ -206,6 +206,11 @@ public:
             m_targetExtraColorFormats[i] = formats[i];
     }
     [[nodiscard]] uint32_t GetTargetExtraColorCount() const noexcept { return m_targetExtraColorCount; }
+    // Whether a shadow light of the view being rendered uses PCSS. Set per view
+    // by the shadow feature before the draws; the main pass then uses the
+    // KROM_SHADOW_PCSS variant of shaders that declare it.
+    void SetShadowPcssActive(bool active) noexcept { m_shadowPcssActive = active; }
+    [[nodiscard]] bool IsShadowPcssActive() const noexcept { return m_shadowPcssActive; }
     [[nodiscard]] const EnvironmentRuntimeState& GetEnvironmentState() const noexcept { return m_environment; }
     [[nodiscard]] bool HasIBL() const noexcept { return m_environment.active; }
 
@@ -225,6 +230,8 @@ public:
     [[nodiscard]] bool IsRenderThread() const noexcept;
     // True when the fragment shader asset declares the KROM_SSR_OUTPUT outputs.
     [[nodiscard]] bool SupportsSsrOutput(ShaderHandle fragmentShaderAsset) const;
+    // True when the fragment shader asset declares the KROM_SHADOW_PCSS variant.
+    [[nodiscard]] bool SupportsShadowPcss(ShaderHandle fragmentShaderAsset) const;
 
 private:
     struct RuntimeSamplerSet
@@ -261,8 +268,10 @@ private:
     uint32_t m_targetSampleCount = 1u;
     std::array<Format, kMaxExtraColorTargets> m_targetExtraColorFormats{};
     uint32_t m_targetExtraColorCount = 0u;
+    bool     m_shadowPcssActive = false;
     // Fragment shader assets whose source handles KROM_SSR_OUTPUT.
     mutable std::unordered_map<ShaderHandle, bool> m_ssrOutputSupport;
+    mutable std::unordered_map<ShaderHandle, bool> m_shadowPcssSupport;
     uint64_t m_environmentRevision = 1ull;
     std::unordered_map<ShaderHandle, ShaderAssetStatus> m_shaderAssets;
     ShaderVariantCache m_variantCache;

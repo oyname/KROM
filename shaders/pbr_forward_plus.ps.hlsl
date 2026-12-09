@@ -504,13 +504,21 @@ float SampleShadowAtlas(float4 positionLightCS, float biasValue, float strengthV
             gKromShadowPlaneLimit = KromShadowPlaneLimit(shadowVP, atlasRect.z / max(shadowTexelSize, 1e-8f), depth);
             float visibility = 0.0f;
 
-            if (gKromShadowFilter == 3u)
-            {
-                visibility = SampleShadowPoisson(atlasUv, depth, dDepth_dUV, baseBias, atlasRect);
-            }
-            else if (gKromShadowFilter == 4u)
+            // PCSS only in its variant (ShaderVariantFlag::ShadowPcss): its code
+            // path alone raises the register count of the whole shader, so
+            // views without a PCSS light use the variant without it. A PCSS
+            // light reaching the other one (its variant still compiling)
+            // filters as Poisson meanwhile.
+#ifdef KROM_SHADOW_PCSS
+            if (gKromShadowFilter == 4u)
             {
                 visibility = SampleShadowPcss(atlasUv, depth, dDepth_dUV, baseBias, atlasRect, shadowVP);
+            }
+            else
+#endif
+            if (gKromShadowFilter == 3u || gKromShadowFilter == 4u)
+            {
+                visibility = SampleShadowPoisson(atlasUv, depth, dDepth_dUV, baseBias, atlasRect);
             }
             else if (gKromShadowFilter >= 1u)
             {

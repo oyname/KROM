@@ -62,6 +62,11 @@ public:
             uint32_t needed = m_refreshes;
             while (needed < kMaxRefreshesPerFrame && shortest > needed * refreshMs * kUpThreshold)
                 ++needed;
+            // A failed try goes back to the interval it came from, no further:
+            // the frames that missed the shorter interval measure the miss too
+            // (e.g. 20 ms for 12 ms of work) and would otherwise overshoot.
+            if (m_triedFrames > 0u)
+                needed = std::min(needed, m_refreshes + 1u);
             if (needed > m_refreshes)
             {
                 m_refreshes = needed;

@@ -139,6 +139,9 @@ public:
 
     std::string_view GetName() const noexcept override { return "shadow.frame_constants"; }
 
+    // Receives, per view, whether a shadow light uses PCSS (shader variant).
+    void SetShaderRuntime(renderer::ShaderRuntime* shaderRuntime) const noexcept { m_shaderRuntime = shaderRuntime; }
+
     void OnDeviceShutdown() noexcept override
     {
         ReleaseBuffers();
@@ -151,6 +154,8 @@ public:
                     renderer::FrameConstants& fc) const override
     {
         m_device = context.device;
+        if (m_shaderRuntime)
+            m_shaderRuntime->SetShadowPcssActive(false);
         const ShadowFrameData* shadow = context.GetFrameData<ShadowFrameData>();
         ShadowFrameData* mutableShadow = const_cast<ShadowFrameData*>(shadow);
         const ShadowRequest* request = shadow ? shadow->GetCurrentRenderPathPrimaryRequest() : nullptr;
@@ -230,6 +235,8 @@ public:
                            lightExtra);
                 const uint32_t filterMode = std::min(static_cast<uint32_t>(atlasRequest.settings.filter),
                                                      static_cast<uint32_t>(kShadowFilterMax));
+                if (filterMode == static_cast<uint32_t>(ShadowFilter::PCSS) && m_shaderRuntime)
+                    m_shaderRuntime->SetShadowPcssActive(true);
                 if (i < renderer::kMaxShadowLightsPerFrame)
                 {
                     std::memcpy(fc.shadowLightMeta[i], lightMeta, sizeof(fc.shadowLightMeta[i]));
@@ -363,6 +370,7 @@ private:
 
     std::shared_ptr<ShadowAtlasCache> m_atlasCache;
     mutable renderer::IDevice* m_device = nullptr;
+    mutable renderer::ShaderRuntime* m_shaderRuntime = nullptr;
     mutable renderer::FrameRingBuffer m_shadowLightBuffers;
     mutable renderer::FrameRingBuffer m_shadowViewBuffers;
 };
@@ -863,12 +871,17 @@ public:
     {
         const ShadowHardwareDepthBias bias = GetShadowHardwareDepthBias(context.device);
         context.shaderRuntime.SetShadowDepthBias(bias.constantFactor, bias.slopeFactor);
+        static_cast<const ShadowFrameConstantsContributor&>(*m_frameContributor).SetShaderRuntime(&context.shaderRuntime);
         return true;
     }
 
     void Shutdown(const renderer::FeatureShutdownContext& context) override
     {
         (void)context;
+        if (m_frameContributor)
+        {
+            static_cast<const ShadowFrameConstantsContributor&>(*m_frameContributor).SetShaderRuntime(nullptr);
+        }
         m_passContributor.reset();
         m_frameContributor.reset();
         m_extractionStep.reset();
