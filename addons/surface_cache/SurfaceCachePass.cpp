@@ -1,4 +1,5 @@
 #include "SurfaceCachePass.hpp"
+#include "SurfaceCacheGather.hpp"
 
 #include "addons/forward/StandardFramePipeline.hpp"
 #include "assets/AssetRegistry.hpp"
@@ -703,6 +704,14 @@ void UnbindCache(const rendergraph::RGExecContext& ec, SurfaceCacheWorldState& w
         cmd.TransitionResource(uav, ResourceState::UnorderedAccess, ResourceState::ShaderRead);
 }
 
+// Lumen bounds every screen probe ray (LumenScreenProbeFiltering.usf,
+// r.Lumen.ScreenProbeGather.MaxRayIntensity = 40) in pre-exposed units:
+// radiance * exposure <= 40.
+float MaxRayRadiance(const SurfaceCacheSettings& settings)
+{
+    return 40.0f / std::exp2(std::clamp(settings.exposureEv, -20.0f, 20.0f));
+}
+
 SurfaceCacheConstants MakeCacheConstants(const SurfaceCacheGpuResources& res, const SurfaceCacheWorldState& world,
                                          uint32_t width, uint32_t height, uint32_t flags)
 {
@@ -720,7 +729,7 @@ SurfaceCacheConstants MakeCacheConstants(const SurfaceCacheGpuResources& res, co
     c.viewportHeight = height;
     c.registerStep = std::clamp(s.registerStep, 1u, 16u);
     c.maxAge = std::max(s.maxAge, 1u);
-    c.flags = flags | (s.apply && s.finalGather ? kSurfaceCacheFlagFinalGather : 0u);
+    c.flags = flags | (s.apply && (s.finalGather || ExternalGatherActive(res)) ? kSurfaceCacheFlagFinalGather : 0u);
     c.maxSamples = std::max(s.maxSamples, 1u);
     c.gatherProbeSpacing = s.probeSpacing <= 8u ? 8u : 16u;
     c.materialCount = static_cast<uint32_t>(std::min<uint64_t>(res.materials.entries.size(), res.materials.capacity / 2u));
@@ -956,6 +965,66 @@ void ExecuteCacheStep(const rendergraph::RGExecContext& ec, SurfaceCacheGpuResou
 }
 
 } // namespace
+
+// ─── For another add-on that gathers (SurfaceCacheGather.hpp) ───────────────
+
+bool ExternalGatherActive(const SurfaceCacheGpuResources& res) noexcept
+{
+    return res.externalGather && res.externalGather->IsActive();
+}
+
+bool BindSurfaceCacheForTracing(const rendergraph::RGExecContext& ec, SurfaceCacheGpuResources& res,
+                                const FrameGraphRuntimeBindings& bindings, const SurfaceCacheWorldState& world,
+                                ShaderStageMask stage, uint32_t width, uint32_t height, bool withFarField)
+{
+    ICommandList& cmd = *ec.cmd;
+    const uint32_t flags = withFarField ? BindFarField(cmd, bindings, stage) : 0u;
+    SurfaceCacheConstants c = MakeCacheConstants(res, world, width, height, flags);
+    c.gatherMaxRayRadiance = MaxRayRadiance(res.settings);
+    const BufferHandle cb = NextConstants(*ec.device, res, &c, sizeof(c));
+    if (!cb.IsValid())
+        return false;
+    cmd.SetConstantBuffer(CBSlots::PerFrame, bindings.resources.perFrameCB, stage);
+    cmd.SetConstantBuffer(CBSlots::PerPass, cb, stage);
+    cmd.SetShaderResource(0u, world.gpu.tlasNodes, stage);
+    cmd.SetShaderResource(1u, world.gpu.blasNodes, stage);
+    cmd.SetShaderResource(2u, world.gpu.blasTriangles, stage);
+    cmd.SetShaderResource(3u, world.gpu.instances, stage);
+    cmd.SetShaderResource(kMaterialsSlot, res.materials.buffer, stage);
+    cmd.SetShaderResource(kApplyKeysSlot, world.grid.keys, stage);
+    cmd.SetShaderResource(kApplyCellASlot, world.grid.cellA, stage);
+    cmd.SetShaderResource(kApplyAccumSlot, world.grid.accum, stage);
+    return true;
+}
+
+void UnbindSurfaceCacheForTracing(const rendergraph::RGExecContext& ec, ShaderStageMask stage, bool withFarField)
+{
+    for (uint32_t slot : { 0u, 1u, 2u, 3u, kMaterialsSlot, kApplyKeysSlot, kApplyCellASlot, kApplyAccumSlot })
+        ec.cmd->SetShaderResource(slot, BufferHandle::Invalid(), stage);
+    if (withFarField)
+        for (uint32_t slot : { TexSlots::IBLIrradiance, TexSlots::FeatureTexture })
+            ec.cmd->SetShaderResource(slot, TextureHandle::Invalid(), stage);
+}
+
+ShaderHandle CompileSurfaceCacheShader(IDevice& device, assets::ShaderStage stage, const char* source, const char* debugName)
+{
+    return CompileShader(device, ShaderCompiler::ResolveTargetProfile(device), stage, source, debugName);
+}
+
+PipelineHandle CreateSurfaceCacheCompute(IDevice& device, ShaderHandle shader, const char* debugName)
+{
+    return CreateComputePipeline(device, shader, debugName);
+}
+
+PipelineHandle CreateSurfaceCacheFullscreen(IDevice& device, ShaderHandle vs, ShaderHandle ps, const char* debugName, Format format)
+{
+    return ApplyPipeline(device, vs, ps, debugName, format);
+}
+
+TextureHandle SurfaceCacheFrameTexture(const rendergraph::RGExecContext& ec, std::string_view name)
+{
+    return ec.GetTexture(FindResourceId(ec, name));
+}
 
 std::vector<SurfaceCacheBenchPass> MakeBenchPasses()
 {
@@ -1221,6 +1290,8 @@ uint64_t SurfaceCacheStructureRevision(const SurfaceCacheGpuResources& res) noex
         revision |= 32u;
     if (res.settings.farShadows)
         revision |= 64u;
+    if (ExternalGatherActive(res))
+        revision |= 128u;
     return revision;
 }
 
@@ -1360,7 +1431,9 @@ void SurfaceCacheComputePass::BuildPass(const PassBuildContext& ctx) const
     if (m_resources->settings.apply && ctx.frame.enableDepthPrepass)
     {
         const std::string resolveToken = jobs.size() == 3u ? std::string(kDoneResource) : std::string(kTokenPrefix) + "2";
-        if (m_resources->settings.finalGather)
+        if (ExternalGatherActive(*m_resources))
+            m_resources->externalGather->BuildGather(ctx, resolveToken);
+        else if (m_resources->settings.finalGather)
             BuildGatherPass(ctx, resolveToken);
         else
             BuildApplyPass(ctx, resolveToken);
@@ -1380,8 +1453,6 @@ constexpr uint32_t kProbeRaysSide = 8u;  // SC_PROBE_RAYS_SIDE
 constexpr uint32_t kProbeShSide = 3u;    // SC_PROBE_SH_SIDE: SH3 of a probe in 3 x 3 texels
 // Passes of the filter per direction (Lumen: r.Lumen.ScreenProbeGather.SpatialFilterNumPasses).
 constexpr uint32_t kRayFilterPasses = 3u;
-// Bound of a ray's light in pre-exposed units (Lumen: r.Lumen.ScreenProbeGather.MaxRayIntensity).
-constexpr float kLumenMaxRayIntensity = 40.0f;
 // Slots of the ray info buffer (surface_cache_gather.hlsl): t9 in the ray pass
 // (free there; t10 holds the materials), t11 in the composite pass.
 constexpr uint32_t kRayInfoRaysSlot = 9u;
@@ -1522,10 +1593,7 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
             // What moved this frame (the temporal pass keeps less history around it).
             c.dirtyBoxCount = world.grid.frameDirtyBoxes.IsValid() ? world.grid.frameDirtyBoxCount : 0u;
             c.gatherMaxHistory = std::clamp(res->settings.gatherMaxHistory, 1u, 63u);
-            // Lumen bounds every screen probe ray (LumenScreenProbeFiltering.usf,
-            // r.Lumen.ScreenProbeGather.MaxRayIntensity = 40) in pre-exposed units:
-            // radiance * exposure <= 40.
-            c.gatherMaxRayRadiance = kLumenMaxRayIntensity / std::exp2(std::clamp(res->settings.exposureEv, -20.0f, 20.0f));
+            c.gatherMaxRayRadiance = MaxRayRadiance(res->settings);
             const BufferHandle cb = NextConstants(device, *res, &c, sizeof(c));
             if (!cb.IsValid())
                 return;

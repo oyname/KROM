@@ -22,8 +22,10 @@ constexpr std::string_view kResNormalRoughnessMS = "SsrNormalRoughnessMS";
 constexpr std::string_view kResSpecularWeightMS  = "SsrSpecularWeightMS";
 constexpr std::string_view kResSpecularLightMS   = "SsrSpecularLightMS";
 constexpr std::string_view kResReflection        = "SsrReflection";
+constexpr std::string_view kResFiltered          = "SsrReflectionFiltered";
 constexpr std::string_view kExecResolve          = "frame.ssr_resolve";
 constexpr std::string_view kExecTrace            = "frame.ssr_trace";
+constexpr std::string_view kExecFilter           = "frame.ssr_filter";
 constexpr std::string_view kExecComposite        = "frame.ssr_composite";
 constexpr std::string_view kExecCopy             = "frame.ssr_copy";
 constexpr Format kInputFormat = Format::RGBA16_FLOAT;
@@ -111,6 +113,8 @@ float3 WorldFromDepth(float2 uv, float depth)
     return h.xyz / max(abs(h.w), 1e-6f);
 }
 
+float Luminance(float3 c) { return dot(c, float3(0.2126f, 0.7152f, 0.0722f)); }
+
 // Distance along the camera forward axis.
 float ViewDepth(float3 positionWS)
 {
@@ -160,7 +164,9 @@ PSOutput main(PSInput IN)
 )";
 
 // Marches the reflected view ray in world space and tests it against the
-// scene depth in screen space. rgb = scene colour at the hit, a = confidence.
+// scene depth in screen space. rgb = scene colour at the hit as colour / (1 +
+// luminance), times the confidence; a = confidence. Compressed like this, one ray
+// that finds a very bright spot does not outweigh all others in the filter.
 const std::string kTracePsHlsl = std::string(kCommonHlsl) + R"(
 Texture2D<float>  tSceneDepth      : register(t8);
 Texture2D<float4> tSceneColor      : register(t9);
@@ -353,29 +359,20 @@ float4 main(PSInput IN) : SV_TARGET
     confidence *= 1.0f - smoothstep(ssrMaxRoughness * 0.6f, ssrMaxRoughness, nr.z);
     confidence *= saturate(1.0f + dot(R, normalize(cameraForwardWS.xyz)) * 2.5f);
 
-    const float3 color = tSceneColor.SampleLevel(sLinear, hitUV, 0).rgb;
-    return float4(max(color, 0.0f), saturate(confidence));
+    const float3 color = max(tSceneColor.SampleLevel(sLinear, hitUV, 0).rgb, 0.0f);
+    confidence = saturate(confidence);
+    return float4(color * (confidence / (1.0f + Luminance(color))), confidence);
 }
 )";
 
 // Rougher surfaces gather the hits over a wider footprint (normal- and
-// depth-aware), then the hit replaces the probe/IBL reflection:
-//   colour += intensity * confidence * (hit * weight - specular light)
-// Written with additive blending into the scene composite.
-const std::string kCompositePsHlsl = std::string(kCommonHlsl) + R"(
+// depth-aware): SsrFilter along x, SsrComposite along y. Every pixel within the
+// footprint counts. A few taps with gaps between them would copy a single bright
+// hit as a pattern of dots.
+constexpr const char* kFilterHlsl = R"(
 Texture2D<float4> tReflection      : register(t8);
 Texture2D<float4> tNormalRoughness : register(t9);
-Texture2D<float4> tSpecularWeight  : register(t10);
-Texture2D<float4> tSpecularLight   : register(t11);
 Texture2D<float>  tSceneDepth      : register(t12);
-
-static const int kTaps = 13;
-static const float2 kTapOffsets[kTaps] = {
-    float2( 0.0f,  0.0f),
-    float2( 0.5f,  0.0f), float2(-0.5f,  0.0f), float2( 0.0f,  0.5f), float2( 0.0f, -0.5f),
-    float2( 0.71f, 0.71f), float2(-0.71f, 0.71f), float2( 0.71f, -0.71f), float2(-0.71f, -0.71f),
-    float2( 1.0f,  0.0f), float2(-1.0f,  0.0f), float2( 0.0f,  1.0f), float2( 0.0f, -1.0f)
-};
 
 float LinearDepthAt(int2 pixel)
 {
@@ -384,47 +381,78 @@ float LinearDepthAt(int2 pixel)
     return ViewDepth(WorldFromDepth(uv, d));
 }
 
-float4 main(PSInput IN) : SV_TARGET
+bool HasReflection(float4 nr)
 {
-    const int2 pixel = int2(IN.pos.xy);
-    const float4 nr = tNormalRoughness.Load(int3(pixel, 0));
-    if (nr.w < 0.5f || ssrIntensity <= 0.0f || nr.z >= ssrMaxRoughness)
-        return float4(0.0f, 0.0f, 0.0f, 0.0f);
+    return nr.w >= 0.5f && ssrIntensity > 0.0f && nr.z < ssrMaxRoughness;
+}
 
+float4 FilterReflection(int2 pixel, float4 nr, int2 axis)
+{
     const float3 N = OctDecode(nr.xy);
     const float centerZ = LinearDepthAt(pixel);
     const float roughness01 = saturate(nr.z / max(ssrMaxRoughness, 1e-3f));
-    // At least ~2 px even for mirrors: the per-pixel step jitter makes hit and
+    // At least one pixel even for mirrors: the per-pixel step jitter makes hit and
     // miss alternate pixel by pixel where the ray only sometimes finds a
     // visible crossing (contact areas); gathering turns that dither into a
     // smooth confidence. Normal and depth weights keep edges.
-    const float radius = max(roughness01 * 8.0f * max(screenSize.y / 1080.0f, 0.5f), 1.5f);
+    const float sigma = max(roughness01 * 4.8f * max(screenSize.y / 1080.0f, 0.5f), 1.0f);
+    const int range = int(ceil(1.5f * sigma));
     const int2 maxPixel = int2(screenSize.xy) - 1;
 
-    float3 sum = 0.0f;
-    float  confidenceSum = 0.0f;
-    float  weightSum = 0.0f;
-    const int taps = kTaps;
+    float4 sum = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    float weightSum = 0.0f;
     [loop]
-    for (int i = 0; i < taps; ++i)
+    for (int i = -range; i <= range; ++i)
     {
-        const int2 p = clamp(pixel + int2(round(kTapOffsets[i] * radius)), int2(0, 0), maxPixel);
+        const int2 p = pixel + axis * i;
+        if (any(p < int2(0, 0)) || any(p > maxPixel))
+            continue;
         const float4 n2 = tNormalRoughness.Load(int3(p, 0));
         if (n2.w < 0.5f)
             continue;
         const float normalW = pow(saturate(dot(N, OctDecode(n2.xy))), 8.0f);
         const float dz = (LinearDepthAt(p) - centerZ) / max(centerZ * 0.05f, 0.02f);
-        const float w = normalW * exp(-dz * dz);
-        const float4 r = tReflection.Load(int3(p, 0));
-        sum += r.rgb * r.a * w;
-        confidenceSum += r.a * w;
+        const float x = float(i) / sigma;
+        const float w = normalW * exp(-dz * dz - 0.5f * x * x);
+        sum += tReflection.Load(int3(p, 0)) * w;
         weightSum += w;
     }
-    if (confidenceSum <= 1e-5f || weightSum <= 1e-5f)
+    return weightSum > 1e-5f ? sum / weightSum : float4(0.0f, 0.0f, 0.0f, 0.0f);
+}
+)";
+
+const std::string kFilterPsHlsl = std::string(kCommonHlsl) + kFilterHlsl + R"(
+float4 main(PSInput IN) : SV_TARGET
+{
+    const int2 pixel = int2(IN.pos.xy);
+    const float4 nr = tNormalRoughness.Load(int3(pixel, 0));
+    if (!HasReflection(nr))
+        return float4(0.0f, 0.0f, 0.0f, 0.0f);
+    return FilterReflection(pixel, nr, int2(1, 0));
+}
+)";
+
+// The filtered hit replaces the probe/IBL reflection:
+//   colour += intensity * confidence * (hit * weight - specular light)
+// Written with additive blending into the scene composite.
+const std::string kCompositePsHlsl = std::string(kCommonHlsl) + kFilterHlsl + R"(
+Texture2D<float4> tSpecularWeight  : register(t10);
+Texture2D<float4> tSpecularLight   : register(t11);
+
+float4 main(PSInput IN) : SV_TARGET
+{
+    const int2 pixel = int2(IN.pos.xy);
+    const float4 nr = tNormalRoughness.Load(int3(pixel, 0));
+    if (!HasReflection(nr))
+        return float4(0.0f, 0.0f, 0.0f, 0.0f);
+    const float4 filtered = FilterReflection(pixel, nr, int2(0, 1));
+    if (filtered.a <= 1e-5f)
         return float4(0.0f, 0.0f, 0.0f, 0.0f);
 
-    const float3 hit = sum / confidenceSum;
-    const float confidence = saturate(confidenceSum / weightSum);
+    // Back from colour / (1 + luminance).
+    const float3 compressed = filtered.rgb / filtered.a;
+    const float3 hit = compressed / max(1.0f - Luminance(compressed), 1e-3f);
+    const float confidence = saturate(filtered.a);
     const float3 weight = tSpecularWeight.Load(int3(pixel, 0)).rgb;
     const float3 light  = tSpecularLight.Load(int3(pixel, 0)).rgb;
     return float4(ssrIntensity * confidence * (hit * weight - light), 0.0f);
@@ -538,10 +566,11 @@ bool InitializeSsrResources(IDevice& device, SsrGpuResources& res)
     res.vsFullscreen = CompileSsrShader(device, target, assets::ShaderStage::Vertex,   kFullscreenVsHlsl,         "ssr_fullscreen.vs");
     res.psResolve    = CompileSsrShader(device, target, assets::ShaderStage::Fragment, kResolvePsHlsl.c_str(),    "ssr_resolve.ps");
     res.psTrace      = CompileSsrShader(device, target, assets::ShaderStage::Fragment, kTracePsHlsl.c_str(),      "ssr_trace.ps");
+    res.psFilter     = CompileSsrShader(device, target, assets::ShaderStage::Fragment, kFilterPsHlsl.c_str(),     "ssr_filter.ps");
     res.psComposite  = CompileSsrShader(device, target, assets::ShaderStage::Fragment, kCompositePsHlsl.c_str(),  "ssr_composite.ps");
     res.psCopy       = CompileSsrShader(device, target, assets::ShaderStage::Fragment, kCopyPsHlsl.c_str(),       "ssr_copy.ps");
     if (!res.vsFullscreen.IsValid() || !res.psResolve.IsValid() || !res.psTrace.IsValid() ||
-        !res.psComposite.IsValid() || !res.psCopy.IsValid())
+        !res.psFilter.IsValid() || !res.psComposite.IsValid() || !res.psCopy.IsValid())
     {
         Debug::LogError("SsrPass: shader compilation failed");
         DestroySsrResources(device, res);
@@ -557,6 +586,9 @@ bool InitializeSsrResources(IDevice& device, SsrGpuResources& res)
     res.pipelineTrace = device.CreatePipeline(
         FullscreenPipelineDesc(res.vsFullscreen, res.psTrace, Format::RGBA16_FLOAT, Format::Unknown, "SsrTrace"));
 
+    res.pipelineFilter = device.CreatePipeline(
+        FullscreenPipelineDesc(res.vsFullscreen, res.psFilter, Format::RGBA16_FLOAT, Format::Unknown, "SsrFilter"));
+
     // The scene composite is an RGResourceKind::RenderTarget (D24S8 attached);
     // the pipeline depth format must match it (Vulkan VUID-08914).
     PipelineDesc composite = FullscreenPipelineDesc(res.vsFullscreen, res.psComposite, Format::RGBA16_FLOAT,
@@ -571,7 +603,7 @@ bool InitializeSsrResources(IDevice& device, SsrGpuResources& res)
     res.pipelineCopy = device.CreatePipeline(
         FullscreenPipelineDesc(res.vsFullscreen, res.psCopy, Format::RGBA16_FLOAT, Format::D24_UNORM_S8_UINT, "SsrCopy"));
 
-    if (!res.pipelineResolve.IsValid() || !res.pipelineTrace.IsValid() ||
+    if (!res.pipelineResolve.IsValid() || !res.pipelineTrace.IsValid() || !res.pipelineFilter.IsValid() ||
         !res.pipelineComposite.IsValid() || !res.pipelineCopy.IsValid())
     {
         Debug::LogError("SsrPass: pipeline creation failed");
@@ -584,9 +616,9 @@ bool InitializeSsrResources(IDevice& device, SsrGpuResources& res)
 
 void DestroySsrResources(IDevice& device, SsrGpuResources& res)
 {
-    for (PipelineHandle* p : { &res.pipelineResolve, &res.pipelineTrace, &res.pipelineComposite, &res.pipelineCopy })
+    for (PipelineHandle* p : { &res.pipelineResolve, &res.pipelineTrace, &res.pipelineFilter, &res.pipelineComposite, &res.pipelineCopy })
         if (p->IsValid()) { device.DestroyPipeline(*p); *p = {}; }
-    for (ShaderHandle* s : { &res.psResolve, &res.psTrace, &res.psComposite, &res.psCopy, &res.vsFullscreen })
+    for (ShaderHandle* s : { &res.psResolve, &res.psTrace, &res.psFilter, &res.psComposite, &res.psCopy, &res.vsFullscreen })
         if (s->IsValid()) { device.DestroyShader(*s); *s = {}; }
     res.initialized = false;
 }
@@ -608,7 +640,7 @@ bool SsrPass::DeclaresResource(std::string_view name) const noexcept
     if (!Active())
         return false;
     return name == kResNormalRoughness || name == kResSpecularWeight ||
-           name == kResSpecularLight || name == kResReflection;
+           name == kResSpecularLight || name == kResReflection || name == kResFiltered;
 }
 
 uint64_t SsrPass::GetStructureRevision() const noexcept
@@ -643,6 +675,7 @@ void SsrPass::BuildPass(const PassBuildContext& ctx) const
     ctx.recipe.sceneOutputs.push_back({ std::string(msaa ? kResSpecularLightMS : kResSpecularLight), kInputFormat });
 
     ctx.recipe.resources.push_back(ColorResource(kResReflection, w, h, 1u));
+    ctx.recipe.resources.push_back(ColorResource(kResFiltered, w, h, 1u));
 
     // The scene composite exists when GTAO (an earlier contributor) made it.
     const bool haveComposite = std::any_of(ctx.recipe.resources.begin(), ctx.recipe.resources.end(),
@@ -740,6 +773,49 @@ void SsrPass::BuildPass(const PassBuildContext& ctx) const
             });
     }
 
+    // First half of the filter. Opens its render pass itself for the depth barrier.
+    {
+        FrameRecipePassDesc pass{};
+        pass.name         = "SsrFilter";
+        pass.executorName = std::string(kExecFilter);
+        pass.accesses.push_back({ std::string(kResReflection),      FrameRecipeAccessKind::ReadTexture });
+        pass.accesses.push_back({ std::string(kResNormalRoughness), FrameRecipeAccessKind::ReadTexture });
+        pass.accesses.push_back({ hdrName,                          FrameRecipeAccessKind::ReadTexture });
+        pass.accesses.push_back({ std::string(kResFiltered),        FrameRecipeAccessKind::WriteRenderTarget });
+        pass.renderPass.enabled = false;
+        ctx.recipe.passes.push_back(std::move(pass));
+
+        ctx.callbacks.Register(kExecFilter,
+            [res, rtBindings, w, h](const rendergraph::RGExecContext& ec)
+            {
+                if (!ec.cmd || !ec.device || !ec.resources || !res || !res->initialized)
+                    return;
+                const TextureHandle refl = ec.GetTexture(FindResourceId(*ec.resources, kResReflection));
+                const TextureHandle nr   = ec.GetTexture(FindResourceId(*ec.resources, kResNormalRoughness));
+                const TextureHandle depth = SceneDepthTexture(ec);
+                const RenderTargetHandle out = ec.GetRenderTarget(FindResourceId(*ec.resources, kResFiltered));
+                if (!refl.IsValid() || !nr.IsValid() || !depth.IsValid() || !out.IsValid())
+                    return;
+
+                ec.cmd->TransitionResource(depth, ResourceState::Unknown, ResourceState::ShaderRead);
+                ICommandList::RenderPassBeginInfo rp{};
+                rp.renderTarget = out;
+                rp.clearColor   = false;   // every pixel is written
+                rp.clearDepth   = false;
+                ec.cmd->BeginRenderPass(rp);
+                ec.cmd->SetViewport(0.f, 0.f, static_cast<float>(w), static_cast<float>(h), 0.f, 1.f);
+                ec.cmd->SetScissor(0, 0, w, h);
+                ec.cmd->SetPipeline(res->pipelineFilter);
+                BindPerFrame(ec, rtBindings);
+                ec.cmd->SetShaderResource(TexSlots::PassSRV0, refl, ShaderStageMask::Fragment);
+                ec.cmd->SetShaderResource(TexSlots::PassSRV1, nr, ShaderStageMask::Fragment);
+                ec.cmd->SetShaderResource(TexSlots::BloomTexture, depth, ShaderStageMask::Fragment);
+                ec.cmd->Draw(3u, 1u, 0u, 0u);
+                ec.cmd->EndRenderPass();
+                ec.cmd->TransitionResource(depth, ResourceState::Unknown, ResourceState::DepthWrite);
+            });
+    }
+
     // Scene composite = HDR copy, when GTAO does not provide it.
     if (!haveComposite)
     {
@@ -777,7 +853,7 @@ void SsrPass::BuildPass(const PassBuildContext& ctx) const
         FrameRecipePassDesc pass{};
         pass.name         = "SsrComposite";
         pass.executorName = std::string(kExecComposite);
-        pass.accesses.push_back({ std::string(kResReflection),      FrameRecipeAccessKind::ReadTexture });
+        pass.accesses.push_back({ std::string(kResFiltered),        FrameRecipeAccessKind::ReadTexture });
         pass.accesses.push_back({ std::string(kResNormalRoughness), FrameRecipeAccessKind::ReadTexture });
         pass.accesses.push_back({ std::string(kResSpecularWeight),  FrameRecipeAccessKind::ReadTexture });
         pass.accesses.push_back({ std::string(kResSpecularLight),   FrameRecipeAccessKind::ReadTexture });
@@ -791,7 +867,7 @@ void SsrPass::BuildPass(const PassBuildContext& ctx) const
             {
                 if (!ec.cmd || !ec.device || !ec.resources || !res || !res->initialized)
                     return;
-                const TextureHandle refl = ec.GetTexture(FindResourceId(*ec.resources, kResReflection));
+                const TextureHandle refl = ec.GetTexture(FindResourceId(*ec.resources, kResFiltered));
                 const TextureHandle nr   = ec.GetTexture(FindResourceId(*ec.resources, kResNormalRoughness));
                 const TextureHandle sw   = ec.GetTexture(FindResourceId(*ec.resources, kResSpecularWeight));
                 const TextureHandle sl   = ec.GetTexture(FindResourceId(*ec.resources, kResSpecularLight));

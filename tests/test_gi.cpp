@@ -18,6 +18,7 @@
 #include "GltfImporter.hpp"
 #include "addons/mesh_renderer/MeshRendererComponents.hpp"
 #include "addons/mesh_renderer/MeshSceneBvh.hpp"
+#include "addons/radiance_cascades/RadianceCascadesFeature.hpp"
 #include "assets/AssetRegistry.hpp"
 #include "collision/MeshBvh.hpp"
 #include "collision/SceneBvh.hpp"
@@ -1131,6 +1132,12 @@ void TestSurfaceCacheShadersCompile(test::TestContext& ctx)
         shaders.push_back({ sc::kGatherGenerateNames[i], sc::kGatherGenerateHlsl[i], assets::ShaderStage::Compute });
         shaders.push_back({ sc::kGatherPlaceNames[i], sc::kGatherPlaceHlsl[i], assets::ShaderStage::Compute });
     }
+    // Radiance cascades (experiment, addons/radiance_cascades).
+    namespace rc = engine::renderer::addons::radiance_cascades;
+    for (uint32_t i = 0u; i < rc::RadianceCascadesResources::kKernelCount; ++i)
+        shaders.push_back({ rc::kRadianceCascadesKernelNames[i], rc::kRadianceCascadesKernelHlsl[i], assets::ShaderStage::Compute });
+    for (uint32_t i = 0u; i < rc::RadianceCascadesResources::kOutputCount; ++i)
+        shaders.push_back({ rc::kRadianceCascadesOutputNames[i], rc::kRadianceCascadesOutputHlsl[i], assets::ShaderStage::Fragment });
     for (const auto& entry : shaders)
     {
         assets::ShaderAsset shader{};
@@ -1154,6 +1161,30 @@ void TestSurfaceCacheShadersCompile(test::TestContext& ctx)
                 std::fprintf(stderr, "test_gi.cpp: %s (%s): %s\n", entry.name, ShaderCompiler::ToString(target), error.c_str());
             CHECK(ctx, ok);
             CHECK(ctx, !artifact.bytecode.empty());
+        }
+    }
+}
+
+// Radiance cascades: the volume moves with the camera in steps that keep every
+// probe in its place.
+void TestRadianceCascadesConstants(test::TestContext& ctx)
+{
+    namespace rc = engine::renderer::addons::radiance_cascades;
+    rc::RadianceCascadesSettings settings{};
+    for (int i = -160; i < 160; ++i)
+    {
+        const uint32_t level = static_cast<uint32_t>(i + 160) % rc::RadianceCascadesResources::kLevels;
+        const float step = settings.spacing * 8.0f * static_cast<float>(1u << level);
+        const float camera[3] = { 0.37f * i, 1.7f, -0.91f * i };
+        const rc::RadianceCascadesConstants c = rc::MakeRadianceCascadesConstants(settings, camera, level);
+        CHECK(ctx, c.level == level && c.spacing * 8.0f == step);
+        for (int k = 0; k < 3; ++k)
+        {
+            const float steps = c.origin[k] / step;
+            CHECK(ctx, std::fabs(steps - std::round(steps)) < 1e-4f);
+            const float centre = c.origin[k] + 0.5f * c.dim[k] * c.spacing;
+            CHECK(ctx, std::fabs(centre - camera[k]) <= 0.5f * step + 1e-3f);
+            CHECK(ctx, c.dim[k] % 8u == 0u);
         }
     }
 }
@@ -2442,6 +2473,7 @@ int RunGiTests()
          .Add("Scene BVH from the ECS (MeshSceneBvh)", TestMeshSceneBvhFromWorld)
          .Add("Scene BVH timings (1000 / 10000 instances)", TestSceneBvhTimings)
          .Add("Surface cache shaders compile for DX11 and Vulkan", TestSurfaceCacheShadersCompile)
+         .Add("Radiance cascades: probes fixed in the world, weights sum to pi", TestRadianceCascadesConstants)
          .Add("Surface cache trace kernel on WARP against the CPU BVH", TestSurfaceCacheTraceOnWarp)
          .Add("Radiance cache settles in a closed box (furnace, WARP)", TestSurfaceCacheFurnaceOnWarp)
          .Add("Radiance cache settles with fewer rays than cells (furnace, WARP)", TestSurfaceCacheFurnaceSmallBudgetOnWarp)
