@@ -535,7 +535,7 @@
   "inspector.reorder": "Ziehen, um die Reihenfolge der Komponenten zu ändern",
   "script.live_value": "Aktueller Laufzeitwert des Skripts",
   "script.relative_asset": "Relativer Pfad zu Assets, z. B. Prefabs/Bullet.prefab",
-  "script.drop_asset": "Text oder Datei aus dem Asset-Browser hierher ziehen.",
+  "script.drop_asset": "Text eingeben oder eine Datei aus dem Asset-Browser hierher ziehen. Eine Szene trägt ihren Namen ein.",
   "inspector.reveal_entity": "Objekt in der Hierarchie anzeigen",
   "inspector.none": "(Keine)",
   "script.clear_entity": "Objektreferenz entfernen",

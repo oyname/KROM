@@ -535,7 +535,7 @@
   "inspector.reorder": "Drag to reorder components",
   "script.live_value": "Current script value at runtime",
   "script.relative_asset": "Path relative to Assets, e.g. Prefabs/Bullet.prefab",
-  "script.drop_asset": "Drag text or a file from the Asset Browser here.",
+  "script.drop_asset": "Type text or drag a file from the Asset Browser here. A scene enters its name.",
   "inspector.reveal_entity": "Reveal Entity in Hierarchy",
   "inspector.none": "(None)",
   "script.clear_entity": "Clear entity reference",

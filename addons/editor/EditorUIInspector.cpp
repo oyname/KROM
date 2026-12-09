@@ -452,6 +452,20 @@ bool DrawScriptFieldEditor(const char* fieldName,
                     }
                 }
             }
+            // Scenes come as files; LoadScene expects the scene name.
+            if (fieldType == ScriptFieldType::String)
+            {
+                if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("KROM_MOVE_FILE"))
+                {
+                    const char* file = static_cast<const char*>(p->Data);
+                    const std::filesystem::path path = file ? PathFromUtf8(file) : std::filesystem::path{};
+                    if (path.extension() == ".json" && !path.stem().empty())
+                    {
+                        value.stringValue = PathToUtf8(path.stem());
+                        changed = true;
+                    }
+                }
+            }
             ImGui::EndDragDropTarget();
         }
         if (fieldType == ScriptFieldType::Prefab && ImGui::IsItemHovered())
