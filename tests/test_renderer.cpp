@@ -23,6 +23,7 @@
 #include "scene/Scene.hpp"
 #include "addons/shadow/ShadowAtlasCache.hpp"
 #include "addons/shadow/ShadowAtlasLayout.hpp"
+#include "addons/shadow/ShadowMaskChannels.hpp"
 #include "addons/shadow/ShadowCasterCulling.hpp"
 #include "addons/shadow/ShadowFeature.hpp"
 #include "addons/shadow/ShadowFrameData.hpp"
@@ -3534,6 +3535,62 @@ static void TestShadowAtlasLayout(test::TestContext& ctx)
     {
         const std::vector<ShadowAtlasLayoutRequest> requests{{1024u, 0u, false}};
         CHECK_EQ(ctx, BuildShadowAtlasLayout(requests, 4096u).atlasSize, 0u);
+    }
+}
+
+static void TestShadowMaskChannels(test::TestContext& ctx)
+{
+    using namespace engine::addons::shadow;
+    const auto sun = [] { ShadowMaskChannelLight l{}; l.directional = true; return l; };
+    const auto sphere = [](float x, float r) { ShadowMaskChannelLight l{}; l.center = { x, 0.f, 0.f }; l.radius = r; return l; };
+
+    // Room 0: sun, then lights far apart. The sun keeps a channel alone, the
+    // others share one; before, lights 5 and up had no shadow at all.
+    {
+        const std::vector<ShadowMaskChannelLight> lights{
+            sun(), sphere(0.f, 1.6f), sphere(10.f, 1.6f), sphere(20.f, 3.f), sphere(30.f, 1.f), sphere(40.f, 2.f)};
+        const auto channels = AssignShadowMaskChannels(lights);
+        CHECK_EQ(ctx, channels.size(), size_t(6));
+        CHECK_EQ(ctx, channels[0], 0);
+        for (size_t i = 1u; i < channels.size(); ++i)
+            CHECK_EQ(ctx, channels[i], 1);
+    }
+    // Overlapping lights take different channels; a fifth at the same place
+    // (with the sun: a fourth local one) gets none.
+    {
+        const std::vector<ShadowMaskChannelLight> lights{
+            sun(), sphere(0.f, 2.f), sphere(1.f, 2.f), sphere(2.f, 2.f), sphere(1.5f, 2.f), sphere(50.f, 2.f)};
+        const auto channels = AssignShadowMaskChannels(lights);
+        CHECK_EQ(ctx, channels[0], 0);
+        CHECK_EQ(ctx, channels[1], 1);
+        CHECK_EQ(ctx, channels[2], 2);
+        CHECK_EQ(ctx, channels[3], 3);
+        CHECK_EQ(ctx, channels[4], kShadowMaskNoChannel);
+        CHECK_EQ(ctx, channels[5], 1);   // far away: shares the first local channel
+    }
+    // Spheres that only touch do not overlap; two suns take two channels.
+    {
+        const std::vector<ShadowMaskChannelLight> lights{sun(), sun(), sphere(0.f, 1.f), sphere(2.f, 1.f)};
+        const auto channels = AssignShadowMaskChannels(lights);
+        CHECK_EQ(ctx, channels[0], 0);
+        CHECK_EQ(ctx, channels[1], 1);
+        CHECK_EQ(ctx, channels[2], 2);
+        CHECK_EQ(ctx, channels[3], 2);
+    }
+    // The bounds of a spot hold its apex and the rim and tip of its cone.
+    for (const float halfAngleDeg : { 10.f, 35.f, 60.f, 85.f })
+    {
+        const float range = 5.f;
+        const float a = halfAngleDeg * engine::math::DEG_TO_RAD;
+        const engine::math::Vec3 apex{ 1.f, 2.f, 3.f };
+        const engine::math::Vec3 dir{ 0.f, 0.f, -1.f };
+        const ShadowMaskChannelLight b = SpotShadowMaskBounds(apex, dir, range, a);
+        const auto inside = [&](const engine::math::Vec3& p) { return (p - b.center).Length() <= b.radius + 1e-3f; };
+        CHECK(ctx, inside(apex));
+        CHECK(ctx, inside(apex + dir * range));
+        CHECK(ctx, inside(apex + engine::math::Vec3{ std::sin(a), 0.f, -std::cos(a) } * range));
+        CHECK(ctx, inside(apex + engine::math::Vec3{ 0.f, -std::sin(a), -std::cos(a) } * range));
+        CHECK(ctx, b.radius <= range + 1e-3f);
     }
 }
 
@@ -8152,6 +8209,7 @@ int RunRendererTests()
         .Add("RenderWorld extract+cull",    TestRenderWorldExtract)
         .Add("RenderWorld parallel draw lists match serial", TestRenderWorldParallelDrawListsMatchSerial)
         .Add("Shadow atlas packs tiles of different sizes", TestShadowAtlasLayout)
+        .Add("Shadow mask channels are shared by lights apart", TestShadowMaskChannels)
         .Add("Shadow quality overrides light resolution and filter", TestShadowQualityOverridesLightResolutionAndFilter)
         .Add("GPU pass profiler", TestGpuPassProfiler)
         .Add("Frame pacer picks equal refreshes per frame", TestFramePacer)

@@ -61,7 +61,7 @@ struct alignas(16) GpuShadowLightData
 {
     float meta[4];
     float extra[4];
-    float params[4];   // x = ShadowFilter, y = lightSize (per light; Forward+)
+    float params[4];   // x = ShadowFilter, y = lightSize (per light; Forward+), z = shadow mask channel (-1: none)
 };
 static_assert(sizeof(GpuShadowLightData) == 48u, "GpuShadowLightData must match shaders/pbr_forward_plus.ps.hlsl");
 static_assert(static_cast<uint32_t>(engine::kShadowFilterMax) < 16u, "filterModes packs 4 bits per light");
@@ -284,8 +284,8 @@ public:
                 GpuShadowLightData gpuLight{};
                 std::memcpy(gpuLight.meta, lightMeta, sizeof(gpuLight.meta));
                 std::memcpy(gpuLight.extra, lightExtra, sizeof(gpuLight.extra));
-                FillFloat4(static_cast<float>(filterMode), atlasRequest.settings.lightSize, 0.0f, 0.0f,
-                           gpuLight.params);
+                FillFloat4(static_cast<float>(filterMode), atlasRequest.settings.lightSize,
+                           static_cast<float>(atlasRequest.maskChannel), 0.0f, gpuLight.params);
                 gpuLights.push_back(gpuLight);
 
                 for (uint32_t viewIndex = 0u; viewIndex < requestViewCount; ++viewIndex, ++atlasViewIndex)
@@ -873,8 +873,9 @@ private:
 // ─── Shadow mask (prototype) ────────────────────────────────────────────────
 // Like Unreal's forward shadow projection (RenderForwardShadowProjections):
 // after the depth prepass one fullscreen pass filters the shadow maps of the
-// shadow lights 0..3 and writes their visibility to an RGBA8 mask, one light
-// per channel. The opaque pass then reads the mask (KROM_SHADOW_MASK variant)
+// shadow lights and writes their visibility to an RGBA8 mask. Lights that do
+// not reach the same place share a channel (ShadowMaskChannels.hpp, Unreal's
+// shadow map channels). The opaque pass then reads the mask (KROM_SHADOW_MASK variant)
 // and keeps the filter code, and the registers it needs, out of its shader.
 // The pass compiles pbr_forward_plus.ps.hlsl with KROM_SHADOW_MASK_PASS, so
 // both use the same shadow code. Off with the environment variable
