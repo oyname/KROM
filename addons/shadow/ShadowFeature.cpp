@@ -14,6 +14,11 @@
 #include "renderer/GpuResourceRuntime.hpp"
 #include "renderer/RenderRuntimeFrameBindings.hpp"
 #include "renderer/ShaderRuntime.hpp"
+#include "renderer/ShaderBindingModel.hpp"
+#include "renderer/ShaderCompiler.hpp"
+#include "rendergraph/CompiledFrame.hpp"
+#include "core/Debug.hpp"
+#include <cstdlib>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -121,6 +126,30 @@ private:
     mutable ShadowExtractionTemporalState m_temporalState{};
 };
 
+struct ShadowMaskGpu
+{
+    renderer::IDevice*        device = nullptr;
+    ShaderHandle    vs;
+    ShaderHandle    ps[2];        // [0] depth, [1] MSAA depth (sample 0)
+    PipelineHandle  pipeline[2];
+    bool                      failed = false;
+
+    void Release() noexcept
+    {
+        if (device)
+        {
+            for (auto& p : pipeline) if (p.IsValid()) device->DestroyPipeline(p);
+            for (auto& sh : ps)      if (sh.IsValid()) device->DestroyShader(sh);
+            if (vs.IsValid()) device->DestroyShader(vs);
+        }
+        pipeline[0] = pipeline[1] = PipelineHandle::Invalid();
+        ps[0] = ps[1] = ShaderHandle::Invalid();
+        vs = ShaderHandle::Invalid();
+        device = nullptr;
+        failed = false;
+    }
+};
+
 class ShadowFrameConstantsContributor final : public renderer::IFrameConstantsContributor
 {
 public:
@@ -141,10 +170,14 @@ public:
 
     // Receives, per view, whether a shadow light uses PCSS (shader variant).
     void SetShaderRuntime(renderer::ShaderRuntime* shaderRuntime) const noexcept { m_shaderRuntime = shaderRuntime; }
+    // Shadow mask pipelines (prototype), released with the other GPU objects.
+    void SetShadowMaskGpu(std::shared_ptr<ShadowMaskGpu> gpu) const { m_shadowMaskGpu = std::move(gpu); }
 
     void OnDeviceShutdown() noexcept override
     {
         ReleaseBuffers();
+        if (m_shadowMaskGpu)
+            m_shadowMaskGpu->Release();
         if (m_atlasCache)
             m_atlasCache->Release();
         m_device = nullptr;
@@ -155,7 +188,10 @@ public:
     {
         m_device = context.device;
         if (m_shaderRuntime)
+        {
             m_shaderRuntime->SetShadowPcssActive(false);
+            m_shaderRuntime->SetShadowMaskActive(false);
+        }
         const ShadowFrameData* shadow = context.GetFrameData<ShadowFrameData>();
         ShadowFrameData* mutableShadow = const_cast<ShadowFrameData*>(shadow);
         const ShadowRequest* request = shadow ? shadow->GetCurrentRenderPathPrimaryRequest() : nullptr;
@@ -371,6 +407,7 @@ private:
     std::shared_ptr<ShadowAtlasCache> m_atlasCache;
     mutable renderer::IDevice* m_device = nullptr;
     mutable renderer::ShaderRuntime* m_shaderRuntime = nullptr;
+    mutable std::shared_ptr<ShadowMaskGpu> m_shadowMaskGpu;
     mutable renderer::FrameRingBuffer m_shadowLightBuffers;
     mutable renderer::FrameRingBuffer m_shadowViewBuffers;
 };
@@ -830,6 +867,204 @@ private:
     std::shared_ptr<ShadowAtlasCache> m_atlasCache;
 };
 
+// ─── Shadow mask (prototype) ────────────────────────────────────────────────
+// Like Unreal's forward shadow projection (RenderForwardShadowProjections):
+// after the depth prepass one fullscreen pass filters the shadow maps of the
+// shadow lights 0..3 and writes their visibility to an RGBA8 mask, one light
+// per channel. The opaque pass then reads the mask (KROM_SHADOW_MASK variant)
+// and keeps the filter code, and the registers it needs, out of its shader.
+// The pass compiles pbr_forward_plus.ps.hlsl with KROM_SHADOW_MASK_PASS, so
+// both use the same shadow code. Off with the environment variable
+// KROM_SHADOW_MASK=0.
+[[nodiscard]] bool ShadowMaskEnabledByEnvironment() noexcept
+{
+    const char* value = std::getenv("KROM_SHADOW_MASK");
+    return !(value && value[0] == '0');
+}
+
+[[nodiscard]] ShaderHandle CompileShadowMaskShader(renderer::IDevice& device,
+                                                             assets::ShaderTargetProfile target,
+                                                             assets::ShaderStage stage,
+                                                             const char* source, const char* debugName)
+{
+    assets::ShaderAsset asset{};
+    asset.debugName      = debugName;
+    asset.stage          = stage;
+    asset.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
+    asset.entryPoint     = "main";
+    asset.sourceCode     = source;
+    const renderer::ShaderStageMask mask = stage == assets::ShaderStage::Vertex
+        ? renderer::ShaderStageMask::Vertex : renderer::ShaderStageMask::Fragment;
+    assets::CompiledShaderArtifact compiled{};
+    std::string error;
+    if (!renderer::ShaderCompiler::CompileForTarget(asset, target, compiled, &error))
+    {
+        Debug::LogError("ShadowFeature.cpp: shader '%s' failed to compile: %s", debugName, error.c_str());
+        return ShaderHandle::Invalid();
+    }
+    if (!compiled.bytecode.empty())
+        return device.CreateShaderFromBytecode(compiled.bytecode.data(), compiled.bytecode.size(), mask, debugName);
+    return device.CreateShaderFromSource(compiled.sourceText.empty() ? source : compiled.sourceText, mask,
+                                         compiled.entryPoint.empty() ? "main" : compiled.entryPoint.c_str(), debugName);
+}
+
+[[nodiscard]] bool EnsureShadowMaskPipelines(renderer::IDevice& device, ShadowMaskGpu& gpu)
+{
+    if (gpu.device == &device && gpu.pipeline[0].IsValid() && gpu.pipeline[1].IsValid())
+        return true;
+    if (gpu.failed && gpu.device == &device)
+        return false;
+    gpu.Release();
+    gpu.device = &device;
+
+    static constexpr const char* kVs = R"(
+float4 main(uint id : SV_VertexID) : SV_POSITION
+{
+    if (id == 0u) return float4(-1.0f,  1.0f, 0.0f, 1.0f);
+    if (id == 1u) return float4(-1.0f, -3.0f, 0.0f, 1.0f);
+    return float4(3.0f, 1.0f, 0.0f, 1.0f);
+}
+)";
+    static constexpr const char* kPs[2] = {
+        "#define KROM_SHADOW_MASK_PASS 1\n#define KROM_SHADOW_PCSS 1\n#include \"pbr_forward_plus.ps.hlsl\"\n",
+        "#define KROM_SHADOW_MASK_PASS 1\n#define KROM_SHADOW_MASK_MSAA 1\n#define KROM_SHADOW_PCSS 1\n"
+        "#include \"pbr_forward_plus.ps.hlsl\"\n",
+    };
+    static constexpr const char* kNames[2] = { "shadow_mask.ps", "shadow_mask_ms.ps" };
+
+    const assets::ShaderTargetProfile target = renderer::ShaderCompiler::ResolveTargetProfile(device);
+    gpu.vs = CompileShadowMaskShader(device, target, assets::ShaderStage::Vertex, kVs, "shadow_mask.vs");
+    for (uint32_t i = 0u; i < 2u; ++i)
+    {
+        gpu.ps[i] = CompileShadowMaskShader(device, target, assets::ShaderStage::Fragment, kPs[i], kNames[i]);
+        if (!gpu.vs.IsValid() || !gpu.ps[i].IsValid())
+            continue;
+        renderer::PipelineDesc desc{};
+        desc.shaderStages.push_back({ gpu.vs, renderer::ShaderStageMask::Vertex });
+        desc.shaderStages.push_back({ gpu.ps[i], renderer::ShaderStageMask::Fragment });
+        desc.topology                 = renderer::PrimitiveTopology::TriangleList;
+        desc.colorFormat              = renderer::Format::RGBA8_UNORM;
+        desc.depthFormat              = renderer::Format::Unknown;
+        desc.sampleCount              = 1u;
+        desc.rasterizer.cullMode      = renderer::CullMode::None;
+        desc.depthStencil.depthEnable = false;
+        desc.depthStencil.depthWrite  = false;
+        desc.debugName                = kNames[i];
+        gpu.pipeline[i] = device.CreatePipeline(desc);
+    }
+    if (!gpu.pipeline[0].IsValid() || !gpu.pipeline[1].IsValid())
+    {
+        Debug::LogError("ShadowFeature.cpp: shadow mask pipelines could not be created, the opaque pass filters itself");
+        gpu.failed = true;
+        return false;
+    }
+    return true;
+}
+
+[[nodiscard]] rendergraph::RGResourceID FindShadowMaskResource(const rendergraph::RGExecContext& ec,
+                                                               std::string_view name)
+{
+    if (!ec.resources)
+        return rendergraph::RG_INVALID_RESOURCE;
+    for (const auto& snap : *ec.resources)
+        if (snap.debugName == name)
+            return snap.id;
+    return rendergraph::RG_INVALID_RESOURCE;
+}
+
+class ShadowMaskPassContributor final : public renderer::IPassContributor
+{
+public:
+    static constexpr uint32_t kId = 0x5348'4D4Bu; // "SHMK"
+    static constexpr std::string_view kMaskResource  = "ShadowMask";
+    static constexpr std::string_view kDepthResource = "OpaqueDepth"; // StandardFrameRecipeBuilder::kOpaqueDepthResource
+    static constexpr std::string_view kExecutor      = "frame.shadow_mask";
+
+    explicit ShadowMaskPassContributor(std::shared_ptr<ShadowMaskGpu> gpu)
+        : m_gpu(std::move(gpu)), m_enabled(ShadowMaskEnabledByEnvironment())
+    {
+    }
+
+    void SetShaderRuntime(renderer::ShaderRuntime* shaderRuntime) const noexcept { m_shaderRuntime = shaderRuntime; }
+
+    uint32_t GetContributorId() const noexcept override { return kId; }
+    renderer::PassPhase GetPhase() const noexcept override { return renderer::PassPhase::AfterDepthPrepass; }
+    bool DeclaresResource(std::string_view name) const noexcept override { return m_enabled && name == kMaskResource; }
+
+    void BuildPass(const renderer::PassBuildContext& ctx) const override
+    {
+        if (!m_enabled || !ctx.frame.enableDepthPrepass || ctx.frame.ActiveShadowResolution() == 0u)
+            return;
+        auto runtime = ctx.frame.runtimeBindings;
+        renderer::IDevice* device = runtime && runtime->resources.gpuRuntime
+            ? runtime->resources.gpuRuntime->GetDevice()
+            : nullptr;
+        if (!device || !m_gpu || !EnsureShadowMaskPipelines(*device, *m_gpu))
+            return;
+
+        const uint32_t w = ctx.frame.viewportWidth;
+        const uint32_t h = ctx.frame.viewportHeight;
+        const bool msaa = ctx.frame.msaaSamples > 1u;
+        ctx.recipe.resources.push_back(renderer::FrameRecipeResourceDesc{
+            std::string(kMaskResource), false, w, h, renderer::Format::RGBA8_UNORM,
+            rendergraph::RGResourceKind::ColorTexture });
+
+        renderer::FrameRecipePassDesc pass{};
+        pass.name         = "ShadowMask";
+        pass.executorName = std::string(kExecutor);
+        pass.accesses.push_back({ std::string(kDepthResource), renderer::FrameRecipeAccessKind::ReadDepthStencil });
+        pass.accesses.push_back({ "ShadowMap", renderer::FrameRecipeAccessKind::ReadDepthStencil });
+        pass.accesses.push_back({ std::string(kMaskResource), renderer::FrameRecipeAccessKind::WriteRenderTarget });
+        pass.renderPass.enabled            = true;
+        pass.renderPass.targetResourceName = std::string(kMaskResource);
+        pass.renderPass.viewportWidth      = w;
+        pass.renderPass.viewportHeight     = h;
+        pass.renderPass.clearColor         = false; // the fullscreen triangle covers every pixel
+        ctx.recipe.passes.push_back(std::move(pass));
+        ctx.recipe.opaqueInputs.push_back({ std::string(kMaskResource), renderer::TexSlots::ShadowMask });
+
+        auto gpu = m_gpu;
+        renderer::ShaderRuntime* shaderRuntime = m_shaderRuntime;
+        ctx.callbacks.Register(kExecutor,
+            [gpu, runtime, msaa, shaderRuntime](const rendergraph::RGExecContext& ec)
+            {
+                if (!ec.cmd || !gpu || !runtime)
+                    return;
+                const TextureHandle depthTex  = ec.GetTexture(FindShadowMaskResource(ec, kDepthResource));
+                const TextureHandle shadowTex = ec.GetTexture(FindShadowMaskResource(ec, "ShadowMap"));
+                const auto* lighting = runtime->scene.frameData.GetFrameData<lighting::LightingFrameData>();
+                const auto* shadow   = runtime->scene.frameData.GetFrameData<ShadowFrameData>();
+                if (!depthTex.IsValid() || !shadowTex.IsValid() || !lighting || !shadow ||
+                    !lighting->gpu.lightBuffer.IsValid() || !shadow->gpu.lightBuffer.IsValid() ||
+                    !shadow->gpu.viewBuffer.IsValid() || !runtime->resources.perFrameCB.IsValid())
+                    return;
+
+                const auto fs = renderer::ShaderStageMask::Fragment;
+                ec.cmd->SetPipeline(gpu->pipeline[msaa ? 1 : 0]);
+                ec.cmd->SetConstantBuffer(renderer::CBSlots::PerFrame, runtime->resources.perFrameCB,
+                                          renderer::ShaderStageMask::Vertex | fs);
+                ec.cmd->SetShaderResource(renderer::TexSlots::ShadowMask, depthTex, fs);
+                ec.cmd->SetShaderResource(renderer::TexSlots::ShadowMap, shadowTex, fs);
+                ec.cmd->SetSampler(renderer::SamplerSlots::LinearClamp, renderer::SamplerSlots::LinearClamp, fs);
+                ec.cmd->SetSampler(renderer::SamplerSlots::PointClamp, renderer::SamplerSlots::PointClamp, fs);
+                ec.cmd->SetSampler(renderer::SamplerSlots::ShadowPCF, renderer::SamplerSlots::ShadowPCF, fs);
+                ec.cmd->SetShaderResource(renderer::BufSRVSlots::LightBuffer, lighting->gpu.lightBuffer, fs);
+                ec.cmd->SetShaderResource(renderer::BufSRVSlots::ShadowLights, shadow->gpu.lightBuffer, fs);
+                ec.cmd->SetShaderResource(renderer::BufSRVSlots::ShadowViews, shadow->gpu.viewBuffer, fs);
+                ec.cmd->Draw(3u, 1u, 0u, 0u);
+                // The opaque pass of this view reads the mask (reset per view
+                // by ShadowFrameConstantsContributor::Contribute).
+                if (shaderRuntime)
+                    shaderRuntime->SetShadowMaskActive(true);
+            });
+    }
+
+private:
+    std::shared_ptr<ShadowMaskGpu>            m_gpu;
+    bool                                      m_enabled = true;
+    mutable renderer::ShaderRuntime*          m_shaderRuntime = nullptr;
+};
+
 class ShadowFeature final : public renderer::IEngineFeature
 {
 public:
@@ -844,7 +1079,10 @@ public:
         , m_atlasCache(std::make_shared<ShadowAtlasCache>())
         , m_frameContributor(std::make_shared<ShadowFrameConstantsContributor>(m_atlasCache))
         , m_passContributor(std::make_shared<ShadowPassContributor>(m_atlasCache))
+        , m_maskGpu(std::make_shared<ShadowMaskGpu>())
+        , m_maskContributor(std::make_shared<ShadowMaskPassContributor>(m_maskGpu))
     {
+        static_cast<const ShadowFrameConstantsContributor&>(*m_frameContributor).SetShadowMaskGpu(m_maskGpu);
     }
 
     std::string_view GetName() const noexcept override { return "krom-shadow"; }
@@ -865,6 +1103,7 @@ public:
         context.RegisterFrameParameterBlock(kShadowFilterFrameParameterBlock);
         context.RegisterFrameConstantsContributor(m_frameContributor);
         context.RegisterPassContributor(m_passContributor);
+        context.RegisterPassContributor(m_maskContributor);
     }
 
     bool Initialize(const renderer::FeatureInitializationContext& context) override
@@ -872,6 +1111,7 @@ public:
         const ShadowHardwareDepthBias bias = GetShadowHardwareDepthBias(context.device);
         context.shaderRuntime.SetShadowDepthBias(bias.constantFactor, bias.slopeFactor);
         static_cast<const ShadowFrameConstantsContributor&>(*m_frameContributor).SetShaderRuntime(&context.shaderRuntime);
+        static_cast<const ShadowMaskPassContributor&>(*m_maskContributor).SetShaderRuntime(&context.shaderRuntime);
         return true;
     }
 
@@ -882,6 +1122,9 @@ public:
         {
             static_cast<const ShadowFrameConstantsContributor&>(*m_frameContributor).SetShaderRuntime(nullptr);
         }
+        if (m_maskContributor)
+            static_cast<const ShadowMaskPassContributor&>(*m_maskContributor).SetShaderRuntime(nullptr);
+        m_maskContributor.reset();
         m_passContributor.reset();
         m_frameContributor.reset();
         m_extractionStep.reset();
@@ -892,6 +1135,8 @@ private:
     std::shared_ptr<ShadowAtlasCache>      m_atlasCache;
     renderer::FrameConstantsContributorPtr m_frameContributor;
     renderer::PassContributorPtr           m_passContributor;
+    std::shared_ptr<ShadowMaskGpu>         m_maskGpu;
+    renderer::PassContributorPtr           m_maskContributor;
 };
 
 } // namespace

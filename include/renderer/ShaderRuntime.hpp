@@ -211,6 +211,11 @@ public:
     // KROM_SHADOW_PCSS variant of shaders that declare it.
     void SetShadowPcssActive(bool active) noexcept { m_shadowPcssActive = active; }
     [[nodiscard]] bool IsShadowPcssActive() const noexcept { return m_shadowPcssActive; }
+    // Whether the shadow mask pass ran for the view being rendered (prototype).
+    // The main pass then uses the KROM_SHADOW_MASK variant of shaders that
+    // declare it; reset per view by the shadow feature.
+    void SetShadowMaskActive(bool active) noexcept { m_shadowMaskActive = active; }
+    [[nodiscard]] bool IsShadowMaskActive() const noexcept { return m_shadowMaskActive; }
     [[nodiscard]] const EnvironmentRuntimeState& GetEnvironmentState() const noexcept { return m_environment; }
     [[nodiscard]] bool HasIBL() const noexcept { return m_environment.active; }
 
@@ -232,6 +237,8 @@ public:
     [[nodiscard]] bool SupportsSsrOutput(ShaderHandle fragmentShaderAsset) const;
     // True when the fragment shader asset declares the KROM_SHADOW_PCSS variant.
     [[nodiscard]] bool SupportsShadowPcss(ShaderHandle fragmentShaderAsset) const;
+    // True when the fragment shader asset declares the KROM_SHADOW_MASK variant.
+    [[nodiscard]] bool SupportsShadowMask(ShaderHandle fragmentShaderAsset) const;
 
 private:
     struct RuntimeSamplerSet
@@ -269,9 +276,11 @@ private:
     std::array<Format, kMaxExtraColorTargets> m_targetExtraColorFormats{};
     uint32_t m_targetExtraColorCount = 0u;
     bool     m_shadowPcssActive = false;
+    bool     m_shadowMaskActive = false;
     // Fragment shader assets whose source handles KROM_SSR_OUTPUT.
     mutable std::unordered_map<ShaderHandle, bool> m_ssrOutputSupport;
     mutable std::unordered_map<ShaderHandle, bool> m_shadowPcssSupport;
+    mutable std::unordered_map<ShaderHandle, bool> m_shadowMaskSupport;
     uint64_t m_environmentRevision = 1ull;
     std::unordered_map<ShaderHandle, ShaderAssetStatus> m_shaderAssets;
     ShaderVariantCache m_variantCache;

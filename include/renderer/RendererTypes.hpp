@@ -685,6 +685,9 @@ enum class ShaderVariantFlag : uint64_t
     // views with a PCSS shadow light use it; its code path alone raises the
     // register count of the forward shaders (Vulkan/NVIDIA 128 -> 168).
     ShadowPcss       = 1ull << 24,
+    // KROM_SHADOW_MASK (prototype): the opaque pass reads the shadow of lights
+    // 0..3 from the shadow mask pass instead of filtering the shadow maps.
+    ShadowMask       = 1ull << 25,
 };
 
 static_assert(static_cast<uint64_t>(ShaderVariantFlag::NormalMapBC5) == (1ull << 17),

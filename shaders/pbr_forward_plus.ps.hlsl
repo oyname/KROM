@@ -582,6 +582,11 @@ uint2 ComputeTileCoord(float2 pixelPos)
 #include "pbr_gi.hlsl"
 
 #include "pbr_ssr_output.hlsl"
+#ifdef KROM_SHADOW_MASK_PASS
+// The shadow mask pass (KromShadowMaskMain below) is this file's entry point.
+#undef KROM_PBR_ENTRY
+#define KROM_PBR_ENTRY KromShadePixelUnused
+#endif
 
 // GTAO multi-bounce fit (Jimenez et al. 2016): visibility and albedo to the
 // occlusion including interreflections. Equals the input for black albedo and 1 at 1.
@@ -595,6 +600,198 @@ float3 GtaoMultiBounce(float visibility, float3 albedo)
 }
 
 // KROM_SSR_OUTPUT: also writes the SSR inputs (pbr_ssr_output.hlsl).
+// Shadow of one light at a surface point: picks the shadow view (cube face,
+// cascade with transition band, spot) and filters it. 1 without a shadow.
+// The opaque pass calls it inline; with KROM_SHADOW_MASK it reads the result
+// of the shadow mask pass instead, which calls it per pixel
+// (KromShadowMaskMain), so both paths share one implementation.
+float KromEvaluateLightShadow(uint lightIndex, GpuLightData light, float type, float3 positionWS,
+                              float3 geomN, float3 L, out uint dbgCascade, out float4 dbgPosLCS,
+                              out uint dbgViewIndex)
+{
+    float visibility = 1.0f;
+    dbgCascade = 0xFFFFFFFFu;
+    dbgPosLCS = float4(0.0f, 0.0f, 0.0f, 1.0f);
+    dbgViewIndex = 0u;
+    // Each branch below only picks the shadow view; the filter runs once
+    // afterwards. fxc inlines every call, so one call site per filter keeps
+    // the DX11 compile time down (three call sites took ~7 s).
+    bool shadowSelected = false;
+    uint shadowViewIndexSel = 0u;
+    float4 shadowPosLCS = float4(0.0f, 0.0f, 0.0f, 1.0f);
+    float shadowBiasSel = 0.0f;
+    float shadowStrengthSel = 0.0f;
+    uint shadowCascadeSel = 0xFFFFFFFFu;
+    float shadowNormalBiasSel = 0.0f;
+    // Cascade transition: the next cascade, mixed in with this weight. Its
+    // receiver position is computed again when it is sampled (keeping it
+    // here held four more registers across the whole selection).
+    uint shadowViewIndexBlend = 0u;
+    float shadowBlendWeight = 0.0f;
+    [loop]
+    for (uint shadowIndex = 0u; shadowIndex < shadowBufferLightCount; ++shadowIndex)
+    {
+        const GpuShadowLightData shadowLight = shadowLights[shadowIndex];
+        const float4 shadowMeta = shadowLight.meta;
+        const float4 shadowExtra = shadowLight.extra;
+        if ((uint)(shadowMeta.x + 0.5f) != lightIndex)
+            continue;
+
+        const uint firstViewIndex = (uint)(shadowExtra.x + 0.5f);
+        const uint viewCount = (uint)(shadowExtra.y + 0.5f);
+        if (viewCount >= 6u)
+        {
+            const uint faceIndex = ChoosePointShadowFace(positionWS - light.positionWS.xyz);
+            const uint viewIndex = firstViewIndex + faceIndex;
+            if (viewIndex < shadowBufferViewCount)
+            {
+                shadowSelected = true;
+                shadowViewIndexSel = viewIndex;
+                shadowPosLCS = ComputeShadowReceiverCS(positionWS, geomN, shadowViews[viewIndex].viewProj,
+                                                       shadowMeta.z, shadowViews[viewIndex].rect);
+            }
+        }
+        else if (type < 0.5f && viewCount > 1u)
+        {
+            // Directional CSM: try the depth-selected cascade, then its tighter
+            // and wider neighbours, and filter only the first one that contains
+            // the receiver. The filter runs once after the selection loop so fxc
+            // does not inline the whole shadow filter per attempt.
+            float cascadeBlend = 0.0f;
+            uint cascadeIndex = ChooseCascadeIndexFromViewDepth(
+                positionWS, viewCount, shadowExtra.z, shadowExtra.w, cascadeBlend);
+            uint selectedViewIndex = 0xFFFFFFFFu;
+            float4 selectedPosLCS = float4(0.0f, 0.0f, 0.0f, 1.0f);
+            // [loop]: one shadow view matrix at a time (unrolled, all three
+            // were loaded and held at once).
+            [loop]
+            for (uint attempt = 0u; attempt < 3u; ++attempt)
+            {
+                uint candidate = cascadeIndex;
+                if (attempt == 1u)
+                {
+                    if (cascadeIndex == 0u) continue;
+                    candidate = cascadeIndex - 1u;
+                }
+                else if (attempt == 2u)
+                {
+                    candidate = cascadeIndex + 1u;
+                    if (candidate >= viewCount) continue;
+                }
+
+                const uint viewIndex = firstViewIndex + candidate;
+                if (viewIndex < shadowBufferViewCount)
+                {
+                    const GpuShadowViewData shadowView = shadowViews[viewIndex];
+                    const float4 posLCS = ComputeShadowReceiverCS(
+                        positionWS, geomN,
+                        shadowView.viewProj,
+                        shadowMeta.z,
+                        shadowView.rect);
+                    const float3 ndcPos = posLCS.xyz / posLCS.w;
+                    if (abs(ndcPos.x) < 1.0f && abs(ndcPos.y) < 1.0f &&
+                        ndcPos.z >= 0.0f && ndcPos.z < 1.0f)
+                    {
+                        selectedViewIndex = viewIndex;
+                        selectedPosLCS = posLCS;
+                        break;
+                    }
+                }
+            }
+
+            if (selectedViewIndex != 0xFFFFFFFFu)
+            {
+                shadowSelected = true;
+                shadowViewIndexSel = selectedViewIndex;
+                shadowCascadeSel = selectedViewIndex - firstViewIndex;
+                // In the last part of a cascade the next one is mixed in
+                // (both filtered), so sharpness changes smoothly.
+                const uint blendView = selectedViewIndex + 1u;
+                if (cascadeBlend > 0.0f && shadowCascadeSel == cascadeIndex &&
+                    cascadeIndex + 1u < viewCount && blendView < shadowBufferViewCount)
+                {
+                    const float4 blendPos = ComputeShadowReceiverCS(positionWS, geomN,
+                        shadowViews[blendView].viewProj, shadowMeta.z, shadowViews[blendView].rect);
+                    const float3 blendNdc = blendPos.xyz / blendPos.w;
+                    if (abs(blendNdc.x) < 1.0f && abs(blendNdc.y) < 1.0f &&
+                        blendNdc.z > 0.0f && blendNdc.z < 1.0f)
+                    {
+                        shadowViewIndexBlend = blendView;
+                        shadowBlendWeight = cascadeBlend;
+                    }
+                }
+                shadowPosLCS = selectedPosLCS;
+            }
+        }
+        else if (firstViewIndex < shadowBufferViewCount)
+        {
+            // Spot or single-cascade directional
+            shadowSelected = true;
+            shadowViewIndexSel = firstViewIndex;
+            if (type < 0.5f)
+                shadowCascadeSel = 0u;
+            shadowPosLCS = ComputeShadowReceiverCS(positionWS, geomN,
+                                                   shadowViews[firstViewIndex].viewProj, shadowMeta.z,
+                                                   shadowViews[firstViewIndex].rect);
+        }
+        shadowBiasSel = shadowMeta.y;
+        shadowNormalBiasSel = shadowMeta.z;
+        // Directional shadows fade out over the last part of the shadow
+        // distance instead of ending in a hard line.
+        shadowStrengthSel = shadowMeta.w *
+            (type < 0.5f ? 1.0f - KromShadowDistanceFade(positionWS, shadowExtra.z) : 1.0f);
+        KromSelectShadowFilter(shadowLight.params);
+        break;
+    }
+
+    if (shadowSelected)
+    {
+        // One filter call site (fxc inlines it once); two passes only in
+        // the cascade transition band. Each pass loads its own view and
+        // computes its gradient, so only one view is held at a time.
+        const uint shadowSampleCount = shadowBlendWeight > 0.0f ? 2u : 1u;
+        float blendedVisibility = 0.0f;
+        [loop]
+        for (uint shadowSample = 0u; shadowSample < shadowSampleCount; ++shadowSample)
+        {
+            const GpuShadowViewData sampleView = shadowViews[shadowSample == 0u ? shadowViewIndexSel : shadowViewIndexBlend];
+            const float4 samplePos = shadowSample == 0u ? shadowPosLCS
+                : ComputeShadowReceiverCS(positionWS, geomN, sampleView.viewProj, shadowNormalBiasSel, sampleView.rect);
+            const float sampleWeight = shadowSample == 0u ? 1.0f - shadowBlendWeight : shadowBlendWeight;
+            gKromShadowGradient = KromShadowGradientFor(samplePos, sampleView.viewProj, sampleView.rect);
+            KromPreparePcss(sampleView.viewProj, sampleView.rect, positionWS, L);
+            blendedVisibility += sampleWeight *
+                SampleShadowAtlas(samplePos, shadowBiasSel, shadowStrengthSel, sampleView.rect, sampleView.viewProj);
+        }
+        visibility = blendedVisibility;
+        dbgCascade = shadowCascadeSel;
+        dbgPosLCS = shadowPosLCS;
+        dbgViewIndex = shadowViewIndexSel;
+    }
+    return visibility;
+}
+
+// Shadow mask (prototype, doc: Unreal's forward screen space shadow mask):
+// the shadow mask pass writes the visibility of shadow lights 0..3 (one
+// channel each) after the depth prepass; the KROM_SHADOW_MASK variant of the
+// opaque pass reads it instead of filtering, which keeps the filter code and
+// its registers out of this shader.
+static const uint kShadowMaskLights = 4u;
+#ifdef KROM_SHADOW_MASK
+Texture2D shadowMaskTex : register(t23);
+
+float KromShadowMaskVisibility(uint lightIndex, float2 pixelPos)
+{
+    [loop]
+    for (uint shadowIndex = 0u; shadowIndex < min(shadowBufferLightCount, kShadowMaskLights); ++shadowIndex)
+    {
+        if ((uint)(shadowLights[shadowIndex].meta.x + 0.5f) == lightIndex)
+            return shadowMaskTex.Load(int3(int2(pixelPos), 0))[shadowIndex];
+    }
+    return 1.0f;
+}
+#endif
+
 #ifdef KROM_DEPTH_PREPASS
 void main(PSInput IN)
 #else
@@ -759,165 +956,22 @@ float4 KROM_PBR_ENTRY(PSInput IN) : SV_Target
         gKromShadowToLight = L;
         if (!(debugFlags & DBG_DISABLE_SHADOWS) && shadowBufferLightCount > 0u && type < 2.5f)
         {
-            // Each branch below only picks the shadow view; the filter runs once
-            // afterwards. fxc inlines every call, so one call site per filter keeps
-            // the DX11 compile time down (three call sites took ~7 s).
-            bool shadowSelected = false;
-            uint shadowViewIndexSel = 0u;
-            float4 shadowPosLCS = float4(0.0f, 0.0f, 0.0f, 1.0f);
-            float shadowBiasSel = 0.0f;
-            float shadowStrengthSel = 0.0f;
-            uint shadowCascadeSel = 0xFFFFFFFFu;
-            float shadowNormalBiasSel = 0.0f;
-            // Cascade transition: the next cascade, mixed in with this weight. Its
-            // receiver position is computed again when it is sampled (keeping it
-            // here held four more registers across the whole selection).
-            uint shadowViewIndexBlend = 0u;
-            float shadowBlendWeight = 0.0f;
-            [loop]
-            for (uint shadowIndex = 0u; shadowIndex < shadowBufferLightCount; ++shadowIndex)
+#ifdef KROM_SHADOW_MASK
+            shadowVisibility = KromShadowMaskVisibility(lightIndex, IN.positionCS.xy);
+#else
+            uint lightDbgCascade;
+            float4 lightDbgPosLCS;
+            uint lightDbgViewIndex;
+            shadowVisibility = KromEvaluateLightShadow(lightIndex, light, type, IN.positionWS, geomN, L,
+                                                       lightDbgCascade, lightDbgPosLCS, lightDbgViewIndex);
+            if (dbgShadowCascade == 0xFFFFFFFFu && lightDbgCascade != 0xFFFFFFFFu)
             {
-                const GpuShadowLightData shadowLight = shadowLights[shadowIndex];
-                const float4 shadowMeta = shadowLight.meta;
-                const float4 shadowExtra = shadowLight.extra;
-                if ((uint)(shadowMeta.x + 0.5f) != lightIndex)
-                    continue;
-
-                const uint firstViewIndex = (uint)(shadowExtra.x + 0.5f);
-                const uint viewCount = (uint)(shadowExtra.y + 0.5f);
-                if (viewCount >= 6u)
-                {
-                    const uint faceIndex = ChoosePointShadowFace(IN.positionWS - light.positionWS.xyz);
-                    const uint viewIndex = firstViewIndex + faceIndex;
-                    if (viewIndex < shadowBufferViewCount)
-                    {
-                        shadowSelected = true;
-                        shadowViewIndexSel = viewIndex;
-                        shadowPosLCS = ComputeShadowReceiverCS(IN.positionWS, geomN, shadowViews[viewIndex].viewProj,
-                                                               shadowMeta.z, shadowViews[viewIndex].rect);
-                    }
-                }
-                else if (type < 0.5f && viewCount > 1u)
-                {
-                    // Directional CSM: try the depth-selected cascade, then its tighter
-                    // and wider neighbours, and filter only the first one that contains
-                    // the receiver. The filter runs once after the selection loop so fxc
-                    // does not inline the whole shadow filter per attempt.
-                    float cascadeBlend = 0.0f;
-                    uint cascadeIndex = ChooseCascadeIndexFromViewDepth(
-                        IN.positionWS, viewCount, shadowExtra.z, shadowExtra.w, cascadeBlend);
-                    uint selectedViewIndex = 0xFFFFFFFFu;
-                    float4 selectedPosLCS = float4(0.0f, 0.0f, 0.0f, 1.0f);
-                    // [loop]: one shadow view matrix at a time (unrolled, all three
-                    // were loaded and held at once).
-                    [loop]
-                    for (uint attempt = 0u; attempt < 3u; ++attempt)
-                    {
-                        uint candidate = cascadeIndex;
-                        if (attempt == 1u)
-                        {
-                            if (cascadeIndex == 0u) continue;
-                            candidate = cascadeIndex - 1u;
-                        }
-                        else if (attempt == 2u)
-                        {
-                            candidate = cascadeIndex + 1u;
-                            if (candidate >= viewCount) continue;
-                        }
-
-                        const uint viewIndex = firstViewIndex + candidate;
-                        if (viewIndex < shadowBufferViewCount)
-                        {
-                            const GpuShadowViewData shadowView = shadowViews[viewIndex];
-                            const float4 posLCS = ComputeShadowReceiverCS(
-                                IN.positionWS, geomN,
-                                shadowView.viewProj,
-                                shadowMeta.z,
-                                shadowView.rect);
-                            const float3 ndcPos = posLCS.xyz / posLCS.w;
-                            if (abs(ndcPos.x) < 1.0f && abs(ndcPos.y) < 1.0f &&
-                                ndcPos.z >= 0.0f && ndcPos.z < 1.0f)
-                            {
-                                selectedViewIndex = viewIndex;
-                                selectedPosLCS = posLCS;
-                                break;
-                            }
-                        }
-                    }
-
-                    if (selectedViewIndex != 0xFFFFFFFFu)
-                    {
-                        shadowSelected = true;
-                        shadowViewIndexSel = selectedViewIndex;
-                        shadowCascadeSel = selectedViewIndex - firstViewIndex;
-                        // In the last part of a cascade the next one is mixed in
-                        // (both filtered), so sharpness changes smoothly.
-                        const uint blendView = selectedViewIndex + 1u;
-                        if (cascadeBlend > 0.0f && shadowCascadeSel == cascadeIndex &&
-                            cascadeIndex + 1u < viewCount && blendView < shadowBufferViewCount)
-                        {
-                            const float4 blendPos = ComputeShadowReceiverCS(IN.positionWS, geomN,
-                                shadowViews[blendView].viewProj, shadowMeta.z, shadowViews[blendView].rect);
-                            const float3 blendNdc = blendPos.xyz / blendPos.w;
-                            if (abs(blendNdc.x) < 1.0f && abs(blendNdc.y) < 1.0f &&
-                                blendNdc.z > 0.0f && blendNdc.z < 1.0f)
-                            {
-                                shadowViewIndexBlend = blendView;
-                                shadowBlendWeight = cascadeBlend;
-                            }
-                        }
-                        shadowPosLCS = selectedPosLCS;
-                    }
-                }
-                else if (firstViewIndex < shadowBufferViewCount)
-                {
-                    // Spot or single-cascade directional
-                    shadowSelected = true;
-                    shadowViewIndexSel = firstViewIndex;
-                    if (type < 0.5f)
-                        shadowCascadeSel = 0u;
-                    shadowPosLCS = ComputeShadowReceiverCS(IN.positionWS, geomN,
-                                                           shadowViews[firstViewIndex].viewProj, shadowMeta.z,
-                                                           shadowViews[firstViewIndex].rect);
-                }
-                shadowBiasSel = shadowMeta.y;
-                shadowNormalBiasSel = shadowMeta.z;
-                // Directional shadows fade out over the last part of the shadow
-                // distance instead of ending in a hard line.
-                shadowStrengthSel = shadowMeta.w *
-                    (type < 0.5f ? 1.0f - KromShadowDistanceFade(IN.positionWS, shadowExtra.z) : 1.0f);
-                KromSelectShadowFilter(shadowLight.params);
-                break;
+                dbgShadowCascade = lightDbgCascade;
+                dbgShadowPosLCS = lightDbgPosLCS;
+                dbgShadowViewIndex = lightDbgViewIndex;
+                dbgShadowVisibility = shadowVisibility;
             }
-
-            if (shadowSelected)
-            {
-                // One filter call site (fxc inlines it once); two passes only in
-                // the cascade transition band. Each pass loads its own view and
-                // computes its gradient, so only one view is held at a time.
-                const uint shadowSampleCount = shadowBlendWeight > 0.0f ? 2u : 1u;
-                float blendedVisibility = 0.0f;
-                [loop]
-                for (uint shadowSample = 0u; shadowSample < shadowSampleCount; ++shadowSample)
-                {
-                    const GpuShadowViewData sampleView = shadowViews[shadowSample == 0u ? shadowViewIndexSel : shadowViewIndexBlend];
-                    const float4 samplePos = shadowSample == 0u ? shadowPosLCS
-                        : ComputeShadowReceiverCS(IN.positionWS, geomN, sampleView.viewProj, shadowNormalBiasSel, sampleView.rect);
-                    const float sampleWeight = shadowSample == 0u ? 1.0f - shadowBlendWeight : shadowBlendWeight;
-                    gKromShadowGradient = KromShadowGradientFor(samplePos, sampleView.viewProj, sampleView.rect);
-                    KromPreparePcss(sampleView.viewProj, sampleView.rect, IN.positionWS, L);
-                    blendedVisibility += sampleWeight *
-                        SampleShadowAtlas(samplePos, shadowBiasSel, shadowStrengthSel, sampleView.rect, sampleView.viewProj);
-                }
-                shadowVisibility = blendedVisibility;
-                if (dbgShadowCascade == 0xFFFFFFFFu && shadowCascadeSel != 0xFFFFFFFFu)
-                {
-                    dbgShadowCascade = shadowCascadeSel;
-                    dbgShadowPosLCS = shadowPosLCS;
-                    dbgShadowViewIndex = shadowViewIndexSel;
-                    dbgShadowVisibility = shadowVisibility;
-                }
-            }
+#endif
         }
         // Far shadow: the cascades fade out by strength * fade, the far shadow
         // fades in by it, so the occlusions add up (1 - visibility each).
@@ -1126,3 +1180,94 @@ LocalProbeIBL localProbes;
 }
 
 KROM_PBR_SSR_MAIN(PSInput)
+
+#ifdef KROM_SHADOW_MASK_PASS
+// Shadow mask pass (prototype): after the depth prepass, the visibility of the
+// shadow lights 0..3 for every pixel, one channel each, with the opaque pass's
+// own shadow code (KromEvaluateLightShadow). Position, its screen derivatives
+// and the face normal come from the prepass depth (sample 0 with MSAA), as in
+// Unreal's forward shadow projection; the opaque pass uses the interpolated
+// position and vertex normal instead. The depth takes the mask's own slot
+// (TexSlots::ShadowMask), which this pass does not read.
+#ifdef KROM_SHADOW_MASK_MSAA
+Texture2DMS<float> shadowMaskDepth : register(t23);
+#else
+Texture2D<float>   shadowMaskDepth : register(t23);
+#endif
+
+float4 main(float4 positionCS : SV_POSITION) : SV_Target
+{
+    const int2 pixel = int2(positionCS.xy);
+    // The depth belongs to the sample's own position: with MSAA sample 0 is
+    // off the pixel centre, and reconstructing it at the centre put the
+    // receiver in front of or behind the surface (self shadowing on walls seen
+    // at a grazing angle).
+#ifdef KROM_SHADOW_MASK_MSAA
+    uint depthWidth, depthHeight, depthSamples;
+    shadowMaskDepth.GetDimensions(depthWidth, depthHeight, depthSamples);
+    const float depth = shadowMaskDepth.Load(pixel, 0);
+    const float2 samplePos = float2(pixel) + 0.5f + shadowMaskDepth.GetSamplePosition(0);
+#else
+    uint depthWidth, depthHeight;
+    shadowMaskDepth.GetDimensions(depthWidth, depthHeight);
+    const float depth = shadowMaskDepth.Load(int3(pixel, 0));
+    const float2 samplePos = float2(pixel) + 0.5f;
+#endif
+    const float2 uv = samplePos / float2(depthWidth, depthHeight);
+    const float4 h = mul(invViewProjMatrix, float4(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f, depth, 1.0f));
+    const float3 positionWS = h.xyz / max(abs(h.w), 1e-6f);
+
+    // Derivatives before any branch (they need the whole quad).
+    gKromShadowPixelPos = positionCS.xy;
+    gKromShadowDpdx = ddx(positionWS);
+    gKromShadowDpdy = ddy(positionWS);
+    float3 geomN = cross(gKromShadowDpdy, gKromShadowDpdx);
+    const float geomLen = length(geomN);
+    geomN = geomLen > 1e-12f ? geomN / geomLen : float3(0.0f, 1.0f, 0.0f);
+    if (dot(geomN, cameraPositionWS.xyz - positionWS) < 0.0f)
+        geomN = -geomN;
+
+    float4 result = float4(1.0f, 1.0f, 1.0f, 1.0f);
+    if (depth >= 0.999999f || (debugFlags & DBG_DISABLE_SHADOWS))
+        return result;
+
+    [loop]
+    for (uint shadowIndex = 0u; shadowIndex < min(shadowBufferLightCount, kShadowMaskLights); ++shadowIndex)
+    {
+        const uint lightIndex = (uint)(shadowLights[shadowIndex].meta.x + 0.5f);
+        const GpuLightData light = forwardPlusLights[lightIndex];
+        const float type = light.params.w;
+        if (type >= 2.5f)
+            continue;
+        float3 L = float3(0.0f, 1.0f, 0.0f);
+        if (type < 0.5f)
+        {
+            L = SafeNormalize(-light.positionWS.xyz);
+        }
+        else
+        {
+            const float3 toL = light.positionWS.xyz - positionWS;
+            const float dist = length(toL);
+            L = (dist > 1e-5f) ? (toL / dist) : float3(0.0f, 1.0f, 0.0f);
+            // Outside the light's reach (or cone) the shadow does not matter.
+            float atten = CalcAttenuation(dist, light.params.z);
+            if (type > 1.5f)
+                atten *= CalcSpotAttenuation(L, SafeNormalize(light.directionWS.xyz), light.params.x, light.params.y);
+            if (atten <= 0.0f)
+                continue;
+        }
+        gKromShadowToLight = L;
+        uint dbgCascade;
+        float4 dbgPosLCS;
+        uint dbgViewIndex;
+        const float visibility = KromEvaluateLightShadow(lightIndex, light, type, positionWS, geomN, L,
+                                                         dbgCascade, dbgPosLCS, dbgViewIndex);
+        // Per component: a dynamic index would make fxc unroll the loop.
+        if (shadowIndex == 0u)      result.x = visibility;
+        else if (shadowIndex == 1u) result.y = visibility;
+        else if (shadowIndex == 2u) result.z = visibility;
+        else                        result.w = visibility;
+    }
+    return result;
+}
+#endif
