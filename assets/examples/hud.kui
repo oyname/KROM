@@ -91,16 +91,14 @@
           }
         },
         {
-          "name": "HealthBack",
-          "type": "panel",
+          "name": "HealthBar",
+          "type": "bar",
           "visible": true,
           "x": {
             "anchor": "left",
             "offset": 0,
             "mode": "stretch",
-            "size": 0,
-            "marginStart": 0,
-            "marginEnd": 0
+            "size": 0
           },
           "y": {
             "anchor": "bottom",
@@ -114,37 +112,18 @@
               "#00000099"
             ]
           },
-          "children": [
-            {
-              "name": "HealthBar",
-              "type": "panel",
-              "visible": true,
-              "x": {
-                "anchor": "left",
-                "offset": 0,
-                "mode": "percent",
-                "size": 75
-              },
-              "y": {
-                "anchor": "top",
-                "offset": 0,
-                "mode": "stretch",
-                "size": 0,
-                "marginStart": 0,
-                "marginEnd": 0
-              },
-              "fill": {
-                "mode": "horizontal",
-                "colors": [
-                  "#D7263DFF",
-                  "#FF8A3DFF"
-                ]
-              },
-              "children": [],
-              "cornerRadius": 8
+          "cornerRadius": 8,
+          "bar": {
+            "value": 0.75,
+            "direction": "right",
+            "fill": {
+              "mode": "horizontal",
+              "colors": [
+                "#D7263DFF",
+                "#FF8A3DFF"
+              ]
             }
-          ],
-          "cornerRadius": 8
+          }
         }
       ],
       "padding": {

@@ -3218,6 +3218,8 @@ int KromEditorApp::Run(IAppScene& scene)
             }
         }
 #ifdef KROM_EDITOR_HAS_IMGUI
+        if (std::exchange(m_playQuit, false))
+            StopEditorPlay();   // QuitGame of a script in the last frame
         ProcessPendingSceneSwitch();
         if (m_renderLoop.ShouldExit())
             break;
@@ -3367,7 +3369,11 @@ int KromEditorApp::Run(IAppScene& scene)
                 ReleasePanelTarget(m_sceneView);
             else
                 UpdatePanelTarget(m_sceneView, ui.sceneViewRequestWidth, ui.sceneViewRequestHeight, "EditorSceneView");
-            if (ui.gameViewRequestWidth == 0u || ui.gameViewRequestHeight == 0u)
+            // The UI window shows the game behind its layout, also while the Game tab is hidden.
+            const bool behindUi = ui.uiWindowWantsGame && ui.uiWindowRequestWidth > 0u && ui.uiWindowRequestHeight > 0u;
+            if (behindUi && !ui.gameViewVisible)
+                UpdatePanelTarget(m_gameView, ui.uiWindowRequestWidth, ui.uiWindowRequestHeight, "EditorGameView");
+            else if (ui.gameViewRequestWidth == 0u || ui.gameViewRequestHeight == 0u)
                 ReleasePanelTarget(m_gameView);
             else
                 UpdatePanelTarget(m_gameView, ui.gameViewRequestWidth, ui.gameViewRequestHeight, "EditorGameView");
@@ -3379,7 +3385,8 @@ int KromEditorApp::Run(IAppScene& scene)
             ConfigureGameUi();
             ui.gameUi = &m_game.Ui();
             ui.sceneViewTexture = m_sceneView.textureId;
-            gameInPanel = !sceneLoading && ui.gameViewVisible && m_gameView.rt.IsValid();
+            gameInPanel = !sceneLoading && (ui.gameViewVisible || behindUi) && m_gameView.rt.IsValid();
+            ui.uiWindowGameTexture = TextureHandle::Invalid();
         }
         renderer::RenderView gameView{};
         if (gameInPanel &&
@@ -3398,6 +3405,11 @@ int KromEditorApp::Run(IAppScene& scene)
                                               renderer::LAYER_EDITOR_GIZMO |
                                               renderer::LAYER_EDITOR_GIZMO_DEPTH);
             m_editorFrameCtx->gameViewTexture = m_gameView.textureId;
+            if (m_editorFrameCtx->uiWindowWantsGame)
+            {
+                m_editorFrameCtx->uiWindowGameTexture = gameView.sceneOutputTex;
+                m_editorFrameCtx->uiWindowGameAspect = static_cast<float>(m_gameView.width) / static_cast<float>(m_gameView.height);
+            }
         }
         else
         {
@@ -6350,13 +6362,15 @@ void KromEditorApp::PrepareGameUi(renderer::IDevice& device, renderer::FramePipe
     constexpr renderer::Format kPanelFormat = renderer::Format::RGBA8_UNORM_SRGB;   // UpdatePanelTarget
     ConfigureGameUi();
     const addons::ui::UiFrame& frame = m_game.Ui().Update(*m_world, m_gameView.width, m_gameView.height);
-    (void)m_gameUi.Prepare(device, frame, m_game.Ui().Fonts(), kPanelFormat);
+    (void)m_gameUi.Prepare(device, frame, m_game.Ui(), kPanelFormat);
     if (m_playActive)
     {
         m_game.Text().SetTargetFormat(kPanelFormat);
         m_game.Text().Prepare(device);
     }
-    if (frame.present || m_playActive)
+    // Behind the canvas of the UI window the saved layouts would show up twice.
+    const bool layouts = m_playActive || !m_editorFrameCtx || !m_editorFrameCtx->uiWindowWantsGame;
+    if ((frame.present && layouts) || m_playActive)
         callbacks.Register("frame.game_ui", [this](const renderer::RGExecContext& execCtx) {
             m_gameUi.Draw(execCtx);
             if (m_playActive)
@@ -6387,6 +6401,7 @@ void KromEditorApp::StopEditorPlay()
     ResetIndirectLight();   // the edit scene comes back without the light of the game
     m_playActive = false;
     m_playPaused = false;
+    m_playQuit = false;
     m_particles.Clear();
     ApplyProjectRenderSettings();   // scripts may have changed them (GetRenderSettings)
     if (!m_editorFrameCtx)
@@ -6550,6 +6565,7 @@ engine::gameplay::GameSimulationHooks KromEditorApp::MakeEditorPlayHooks()
     hooks.jobs = &m_jobSystem;
     hooks.destroyEntity = [this](EntityID id) { DestroyEntityTree(*m_world, id); };
     hooks.loadScene = [this](const engine::script::SceneLoadRequest& request) { LoadSceneForPlay(request); };
+    hooks.quit = [this] { m_playQuit = true; };
     return hooks;
 }
 
@@ -6575,6 +6591,13 @@ void KromEditorApp::TickEditorPlay(float unscaledDeltaSeconds, const std::functi
     steps.bounds           = &m_boundsSystem;
     steps.animation        = m_playAnimation.get();
     steps.beforeTransforms = editorSync;
+    if (m_editorFrameCtx && ImGui::GetCurrentContext())
+    {
+        // The panel is in desktop coordinates, the mouse of the input in those of the window.
+        const ImVec2 window = ImGui::GetMainViewport()->Pos;
+        steps.mouseArea = {m_editorFrameCtx->gameViewX - window.x, m_editorFrameCtx->gameViewY - window.y,
+                           m_editorFrameCtx->gameViewWidth, m_editorFrameCtx->gameViewHeight};
+    }
     // Frame time follows the display (vsync on the editor's monitor).
     if (const platform::IWindow* window = m_renderLoop.GetWindow())
         m_game.SetDisplay(window->GetRefreshRateHz(), m_renderLoop.GetRenderSystem().IsPresentVsync());

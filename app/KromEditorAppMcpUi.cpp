@@ -4,7 +4,8 @@
 // Editor MCP tools for game UI layouts (*.kui, doc/MCP.md): ui_get reads a layout
 // with the rectangles it gets on a screen and its problems, ui_preview draws it for
 // any resolution with the code the game uses, ui_edit changes it in the UI window like
-// the user does (one undo step per call; needs "Allow Scene Changes"). A layout that is
+// the user does (one undo step per call; needs "Allow Scene Changes"), ui_input uses the
+// open menu of the running game like a player. A layout that is
 // open in the window is read from there, with its unsaved changes.
 // =============================================================================
 #include "app/KromEditorApp.hpp"
@@ -71,17 +72,17 @@ std::string RectJson(double x, double y, double width, double height)
     return "[" + Num(x) + "," + Num(y) + "," + Num(width) + "," + Num(height) + "]";
 }
 
-std::string ProblemsJson(const ui::UiSolved& solved, engine::addons::text::FontLibrary& fonts)
+std::string ProblemsJson(const ui::UiSolved& solved, ui::UiSystem& system)
 {
     std::string json = "\"problems\":[";
-    const auto problems = ui::FindUiProblems(solved, fonts);
+    const auto problems = ui::FindUiProblems(solved, system.Fonts(), &system.Images());
     for (size_t i = 0; i < problems.size(); ++i)
         json += std::string(i > 0u ? "," : "") + "{\"element\":" + JsonQuote(problems[i].element) +
                 ",\"problem\":" + JsonQuote(problems[i].message) + "}";
     return json + "]";
 }
 
-std::string SolvedJson(const ui::UiSolved& solved, const ui::UiScreen& screen, engine::addons::text::FontLibrary& fonts)
+std::string SolvedJson(const ui::UiSolved& solved, const ui::UiScreen& screen, ui::UiSystem& system)
 {
     const double scale = solved.canvas.scale;
     std::string json = "\"screen\":[" + std::to_string(screen.width) + "," + std::to_string(screen.height) +
@@ -96,12 +97,12 @@ std::string SolvedJson(const ui::UiSolved& solved, const ui::UiScreen& screen, e
         json += ",\"rect\":" + RectJson(box.rect.x, box.rect.y, box.rect.width, box.rect.height) +
                 ",\"pixels\":" + RectJson(std::round(box.rect.x * scale), std::round(box.rect.y * scale),
                                           std::round(box.rect.width * scale), std::round(box.rect.height * scale));
-        if (box.element->type == ui::UiElementType::Text)
+        if (ui::UiHasText(box.element->type))
             json += ",\"textSize\":" + Num(box.text.size) + ",\"textPixels\":" + Num(box.text.size * scale) +
                     ",\"lines\":" + std::to_string(box.text.lines.size());
         json += '}';
     }
-    return json + "]," + ProblemsJson(solved, fonts);
+    return json + "]," + ProblemsJson(solved, system);
 }
 
 // The open working copy, else the file.
@@ -130,7 +131,7 @@ void KromEditorApp::RegisterMcpUiTools(engine::mcp::McpServer& server)
         "UiLayoutComponent) and all layout files. With path: the layout in the file format ('layout'), the "
         "rectangle every visible element gets on a screen of width x height pixels ('rect' [x,y,width,height] in "
         "canvas units, 'pixels' on that screen; 'path' names the element for ui_edit) and 'problems': text too small to read or cut off, elements outside "
-        "the screen, missing fonts or characters. Units are not pixels: the canvas is scaled to every screen and "
+        "the screen, missing fonts, characters or pictures, buttons on top of each other. Units are not pixels: the canvas is scaled to every screen and "
         "gets wider or higher for other aspect ratios.",
         R"j({"type":"object","properties":{)j"
         R"j("path":{"type":"string","description":"Layout file relative to Assets, e.g. UI/HUD.kui"},)j"
@@ -146,7 +147,7 @@ void KromEditorApp::RegisterMcpUiTools(engine::mcp::McpServer& server)
                     const auto* name = m_world->Get<NameComponent>(id);
                     scene += std::string(scene.empty() ? "" : ",") + "{\"object\":" + JsonQuote(name ? name->name : "") +
                              ",\"path\":" + JsonQuote(c.layoutPath) + ",\"visible\":" + (c.visible ? "true" : "false") +
-                             ",\"order\":" + std::to_string(c.order) + "}";
+                             ",\"order\":" + std::to_string(c.order) + ",\"menu\":" + (c.menu ? "true" : "false") + "}";
                 });
                 std::string files;
                 const std::filesystem::path root = GetCurrentAssetRoot();
@@ -168,8 +169,8 @@ void KromEditorApp::RegisterMcpUiTools(engine::mcp::McpServer& server)
                 return true;
             }
             const ui::UiScreen screen = m_game.Ui().Screen(PixelArg(call, "width", 1920.0), PixelArg(call, "height", 1080.0));
-            const ui::UiSolved solved = ui::SolveUiLayout(layout, screen, m_game.Ui().Fonts());
-            call.Finish({false, "{\"path\":" + JsonQuote(path) + "," + SolvedJson(solved, screen, m_game.Ui().Fonts()) +
+            const ui::UiSolved solved = ui::SolveUiLayout(layout, screen, m_game.Ui().Fonts(), &m_game.Ui().Images());
+            call.Finish({false, "{\"path\":" + JsonQuote(path) + "," + SolvedJson(solved, screen, m_game.Ui()) +
                                     ",\"unsavedChanges\":" + (ed::UiLayoutDirty(path) ? "true" : "false") +
                                     ",\"layout\":" + ui::WriteUiLayout(layout) + "}", {}});
             return true;
@@ -208,7 +209,7 @@ void KromEditorApp::RegisterMcpUiTools(engine::mcp::McpServer& server)
                     return true;
                 }
                 const ui::UiScreen screen = m_game.Ui().Screen(PixelArg(call, "width", 1920.0), PixelArg(call, "height", 1080.0));
-                preview->solved = ui::SolveUiLayout(preview->layout, screen, m_game.Ui().Fonts());
+                preview->solved = ui::SolveUiLayout(preview->layout, screen, m_game.Ui().Fonts(), &m_game.Ui().Images());
                 preview->frame.layouts.push_back(&preview->solved);
                 preview->frame.width = screen.width;
                 preview->frame.height = screen.height;
@@ -284,19 +285,23 @@ void KromEditorApp::RegisterMcpUiTools(engine::mcp::McpServer& server)
         "operations of a call are one undo step, and with an error nothing is changed. Needs 'Allow Scene Changes', not "
         "in Play. 'create' true makes the file if it does not exist. Unsaved until 'save' true (or the editor's auto save). "
         "Elements are named by their path ('Health/HealthBar') or a name that exists once. Operations, each with 'op': "
-        "'add' type (panel, text), name?, parent? (default top level), index? (0 = behind its siblings, default in front), "
+        "'add' type (panel, text, image, bar, button), name?, parent? (default top level), index? (0 = behind its siblings, default in front), "
         "fields?; 'set' element or elements, fields; 'remove' element; 'rename' element, name; 'move' element, parent? "
         "('' = top level), index?, keepPlace? (default true: stays where it is on the screen); 'duplicate' element, name?; "
         "'order' element, to (front, forward, backward, back); 'align' elements, to (left, center, right, top, middle, "
         "bottom; one element: to its parent and anchored there, several: to the last one); 'distribute' elements (three or "
         "more), direction (horizontal, vertical); 'same_size' elements, side (width, height; of the last one); 'layout' "
-        "limitAspect (true: stays in the middle of wide screens). 'fields' are the values to change in the file format: "
+        "limitAspect (true: stays in the middle of wide screens), cancelEvent (menus: event for Escape and gamepad B). 'fields' are the values to change in the file format: "
         "visible, opacity, x and y {anchor (left/center/right, top/center/bottom), offset (from the anchored edge inwards), "
         "mode (fixed, percent, stretch, content), size, min, max, marginStart, marginEnd}, padding {left, top, right, "
-        "bottom}, fill {mode (solid, horizontal, vertical, corners), colors ['#RRGGBBAA', ...] (1, 2, 2 or 4)}; panels: "
-        "cornerRadius, borderWidth, borderColor; texts: text {text, font (path in Assets, '' = default), size, alignX, "
+        "bottom}, fill {mode (solid, horizontal, vertical, corners), colors ['#RRGGBBAA', ...] (1, 2, 2 or 4)}; all but texts: "
+        "cornerRadius, borderWidth, borderColor; texts and buttons: text {text, font (path in Assets, '' = default), size, alignX, "
         "alignY, wrap, fit (overflow, ellipsis, shrink), minSize, lineSpacing, fillPerGlyph, outlineWidth, outlineColor, "
-        "shadowX, shadowY, shadowColor}. A new panel is 320 x 120 and dark, a new text as large as its content. Sizes are "
+        "shadowX, shadowY, shadowColor}; images and buttons: image {path (png, jpg, bmp, tga in Assets), keepAspect, slice "
+        "{left, top, right, bottom} (borders in pixels of the picture that are not stretched)}, the fill is multiplied with the "
+        "picture; bars: bar {value 0 to 1, direction (right, left, up, down), fill (the growing part)}; buttons: button {event "
+        "(sent to OnEvent of the scripts at the object, '' = the element's name), enabled, hover, pressed, disabled (each a "
+        "fill), textColor, disabledTextColor}. Buttons work if the UiLayoutComponent of the object has 'menu' true. A new panel is 320 x 120 and dark, a new text as large as its content. Sizes are "
         "canvas units (see ui_get). Returns the created paths and the problems on a screen of width x height.",
         R"j({"type":"object","required":["path"],"properties":{)j"
         R"j("path":{"type":"string","description":"Layout file relative to Assets, e.g. UI/HUD.kui"},)j"
@@ -347,7 +352,7 @@ void KromEditorApp::RegisterMcpUiTools(engine::mcp::McpServer& server)
             if (const auto* operations = call.Args().Get("operations"))
             {
                 std::string error;
-                const ui::UiEditSpace space{screen, m_game.Ui().Fonts()};
+                const ui::UiEditSpace space{screen, m_game.Ui().Fonts(), &m_game.Ui().Images()};
                 if (!ed::EditOpenUiLayout(ctx, path, [&](ui::UiLayout& layout) {
                         return ui::ApplyUiOperations(layout, *operations, space, created, error);
                     }))
@@ -369,12 +374,87 @@ void KromEditorApp::RegisterMcpUiTools(engine::mcp::McpServer& server)
                 if (ed::UiLayoutDirty(path))
                     return fail("saving failed; the operations were done");
             }
-            const ui::UiSolved solved = ui::SolveUiLayout(*ed::OpenUiLayoutCopy(path), screen, m_game.Ui().Fonts());
+            const ui::UiSolved solved = ui::SolveUiLayout(*ed::OpenUiLayoutCopy(path), screen, m_game.Ui().Fonts(), &m_game.Ui().Images());
             std::string paths;
             for (const std::string& element : created)
                 paths += (paths.empty() ? "" : ",") + JsonQuote(element);
             call.Finish({false, "{\"path\":" + JsonQuote(path) + ",\"created\":[" + paths + "],\"unsavedChanges\":" +
-                                    (ed::UiLayoutDirty(path) ? "true" : "false") + "," + ProblemsJson(solved, m_game.Ui().Fonts()) + "}", {}});
+                                    (ed::UiLayoutDirty(path) ? "true" : "false") + "," + ProblemsJson(solved, m_game.Ui()) + "}", {}});
+            return true;
+        }});
+
+    // ---------------------------------------------------------------- ui_input
+    server.AddTool({"ui_input",
+        "Uses the open menu of the running game like a player: needs Play (started by the user) and 'Allow Scene Changes'. "
+        "action: 'click' a button, 'point' at it, 'left', 'right', 'up', 'down', 'next', 'previous' move the choice as the "
+        "arrow keys and Tab do, 'confirm' presses the chosen button, 'cancel' is Escape; without an action only the state. "
+        "Returns the event that was sent to the scripts and, two frames later, the open menu with its buttons and the chosen "
+        "one (null if no menu is open). A button that is hidden, disabled or covered is an error.",
+        R"j({"type":"object","properties":{)j"
+        R"j("action":{"type":"string","enum":["click","point","left","right","up","down","next","previous","confirm","cancel"]},)j"
+        R"j("element":{"type":"string","description":"click, point: path or name of the button"}}})j",
+        [this](McpCall& call) {
+            const auto fail = [&](const std::string& message) {
+                call.Fail(message);
+                return true;
+            };
+            if (!m_playActive || m_playPaused)
+                return fail(call.state ? "Play ended" : "The game is not running; ask the user to press Play.");
+            struct Pending { uint64_t frame = 0u; ui::UiEvent event; };
+            if (!call.state)
+            {
+                if (!ed::GetEditorPreferences().mcpAllowSceneEdits)
+                    return fail("Changes are switched off. The user can allow them in Editor Settings > External Tools > "
+                                "MCP Server > Allow Scene Changes.");
+                using Kind = ui::UiMenuCommand::Kind;
+                struct Action { const char* name; ui::UiMenuCommand command; };
+                const Action actions[]{{"click", {Kind::Click}}, {"point", {Kind::Point}}, {"left", {Kind::Move, {}, -1, 0}},
+                    {"right", {Kind::Move, {}, 1, 0}}, {"up", {Kind::Move, {}, 0, -1}}, {"down", {Kind::Move, {}, 0, 1}},
+                    {"next", {Kind::Next}}, {"previous", {Kind::Previous}}, {"confirm", {Kind::Confirm}}, {"cancel", {Kind::Cancel}}};
+                auto pending = std::make_shared<Pending>();
+                const std::string name = call.ArgString("action");
+                const auto* action = std::find_if(std::begin(actions), std::end(actions), [&](const Action& a) { return name == a.name; });
+                if (!name.empty() && action == std::end(actions))
+                    return fail("unknown action '" + name + "'");
+                if (!name.empty())
+                {
+                    ui::UiMenuCommand command = action->command;
+                    command.element = call.ArgString("element");
+                    std::string error;
+                    if (!m_game.Menu().Run(m_game.Ui(), command, error, &pending->event))
+                        return fail(error);
+                }
+                pending->frame = m_game.Clock().frameCount;
+                call.state = pending;
+                return false;
+            }
+            const auto pending = std::static_pointer_cast<Pending>(call.state);
+            if (m_game.Clock().frameCount < pending->frame + 2u)
+            {
+                if (call.FramesWaited() < 240u)
+                    return false;
+                return fail("the game does not advance (editor minimized?)");
+            }
+            std::string json = "{\"event\":" + (pending->event.name.empty() ? std::string("null") : JsonQuote(pending->event.name)) + ",\"menu\":";
+            if (const ui::UiMenu& menu = m_game.Ui().Menu(); menu.solved)
+            {
+                const auto* name = m_world->IsAlive(menu.entity) ? m_world->Get<NameComponent>(menu.entity) : nullptr;
+                const std::string& chosen = m_game.Menu().Chosen();
+                json += "{\"object\":" + JsonQuote(name ? name->name : "") + ",\"chosen\":" + (chosen.empty() ? "null" : JsonQuote(chosen)) + ",\"buttons\":[";
+                const std::vector<std::string> paths = ui::UiBoxPaths(*menu.solved);
+                bool first = true;
+                for (size_t i = 0; i < paths.size(); ++i)
+                    if (const ui::UiElement& e = *menu.solved->boxes[i].element; e.type == ui::UiElementType::Button)
+                    {
+                        json += std::string(first ? "" : ",") + "{\"path\":" + JsonQuote(paths[i]) + ",\"text\":" + JsonQuote(e.text.text) +
+                                ",\"enabled\":" + (e.button.enabled ? "true" : "false") + "}";
+                        first = false;
+                    }
+                json += "]}";
+            }
+            else
+                json += "null";
+            call.Finish({false, json + "}", {}});
             return true;
         }});
 }
@@ -387,11 +467,11 @@ void KromEditorApp::PrepareUiPictures(renderer::IDevice& device, renderer::Frame
         ? renderer::addons::editor::UiWindowFrame(*m_editorFrameCtx, m_uiWindowView.width, m_uiWindowView.height) : nullptr;
     m_uiWindowDraw = window != nullptr;
     if (window)
-        (void)m_uiWindowRenderer.Prepare(device, *window, m_game.Ui().Fonts(), kPreviewFormat);
+        (void)m_uiWindowRenderer.Prepare(device, *window, m_game.Ui(), kPreviewFormat);
     const std::shared_ptr<EditorUiPreview> preview = m_uiPreview.lock();
     const bool waiting = preview && !preview->drawn;
     if (waiting)
-        (void)preview->renderer.Prepare(device, preview->frame, m_game.Ui().Fonts(), kPreviewFormat);
+        (void)preview->renderer.Prepare(device, preview->frame, m_game.Ui(), kPreviewFormat);
     if (window || waiting)
         callbacks.Register("frame.before_ui", [this](const renderer::RGExecContext& execCtx) { DrawUiPictures(execCtx); });
 }

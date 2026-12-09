@@ -3,6 +3,7 @@
 #include "platform/Win32Platform.hpp"
 #include "platform/PlatformInput.hpp"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -36,6 +37,7 @@ namespace engine::platform::win32 {
 class Win32Input final : public StandardInput
 {
 public:
+    void BeginFrame() override;
     void SetCursorMode(bool captured, bool hidden) override;
     MousePosition GetMousePosition() const override;
     bool PollEvent(InputEvent& out) override;
@@ -54,6 +56,9 @@ private:
     HWND m_hwnd = nullptr;
     int32_t m_lastX = 0;
     int32_t m_lastY = 0;
+    uint32_t m_frame = 0u;
+    uint16_t m_padButtons = 0u;                // of all gamepads, read once per frame
+    std::array<bool, 4> m_padConnected{};
 };
 
 class Win32Mutex final : public IMutex

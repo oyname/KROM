@@ -8,26 +8,39 @@ namespace engine::platform::win32 {
 
 #ifdef _WIN32
 
-bool Win32Input::GamepadDown(GamepadButton button) const
+void Win32Input::BeginFrame()
 {
+    StandardInput::BeginFrame();
+    m_padButtons = 0u;
+    ++m_frame;
     if (!m_hwnd || GetForegroundWindow() != m_hwnd)
-        return false;
+        return;
     static const auto getState = [] {
         const HMODULE module = LoadLibraryExW(L"xinput1_4.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
         return module ? reinterpret_cast<decltype(&XInputGetState)>(GetProcAddress(module, "XInputGetState")) : nullptr;
     }();
+    if (!getState)
+        return;
+    XINPUT_STATE state{};
+    for (DWORD pad = 0; pad < XUSER_MAX_COUNT; ++pad)
+    {
+        // Asking for a gamepad that is not there is slow: one of them per frame, now and then.
+        if (!m_padConnected[pad] && m_frame % 128u != 1u + pad * 32u)
+            continue;
+        m_padConnected[pad] = getState(pad, &state) == ERROR_SUCCESS;
+        if (m_padConnected[pad])
+            m_padButtons |= state.Gamepad.wButtons;
+    }
+}
+
+bool Win32Input::GamepadDown(GamepadButton button) const
+{
     constexpr WORD buttons[] = {0, XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_B, XINPUT_GAMEPAD_X, XINPUT_GAMEPAD_Y,
         XINPUT_GAMEPAD_LEFT_SHOULDER, XINPUT_GAMEPAD_RIGHT_SHOULDER, XINPUT_GAMEPAD_BACK, XINPUT_GAMEPAD_START,
         XINPUT_GAMEPAD_LEFT_THUMB, XINPUT_GAMEPAD_RIGHT_THUMB, XINPUT_GAMEPAD_DPAD_UP, XINPUT_GAMEPAD_DPAD_RIGHT,
         XINPUT_GAMEPAD_DPAD_DOWN, XINPUT_GAMEPAD_DPAD_LEFT};
     const auto index = static_cast<size_t>(button);
-    if (!getState || index == 0 || index >= std::size(buttons))
-        return false;
-    XINPUT_STATE state{};
-    for (DWORD pad = 0; pad < XUSER_MAX_COUNT; ++pad)
-        if (getState(pad, &state) == ERROR_SUCCESS && (state.Gamepad.wButtons & buttons[index]))
-            return true;
-    return false;
+    return index < std::size(buttons) && (m_padButtons & buttons[index]) != 0;
 }
 
 

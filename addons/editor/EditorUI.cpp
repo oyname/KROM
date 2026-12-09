@@ -346,7 +346,8 @@ static void DrawGamePanel(EditorFrameContext& ctx)
     const std::string gameTitle = TranslateLabel("panel.game", "Game##editor");
     KeepNextWindowInMainViewport(gameTitle);
     const bool visible = ImGui::Begin(gameTitle.c_str(), &ctx.gamePanelVisible,
-        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoFocusOnAppearing);
+        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoFocusOnAppearing |
+        (ctx.playActive ? ImGuiWindowFlags_NoNavInputs : ImGuiWindowFlags_None));   // Tab and arrows belong to the game
     ImGui::PopStyleVar();
     if (!visible)
     {
@@ -390,14 +391,10 @@ static void DrawGamePanel(EditorFrameContext& ctx)
     }
 
     // Waehrend Play gehen Tastatur und Maus an das Spiel, solange der Reiter den
-    // Fokus hat (Klick ins Bild). Escape gibt den Fokus an den Editor zurueck.
+    // Fokus hat (Klick ins Bild), auch Escape. Umschalt+Escape beendet Play
+    // (RunFileShortcutActions).
     if (ctx.playActive && !ctx.playPaused && ImGui::IsWindowFocused())
-    {
-        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false))
-            ImGui::SetWindowFocus(nullptr);
-        else
-            ctx.gameViewFocused = true;
-    }
+        ctx.gameViewFocused = true;
     if (ctx.gameViewFocused)
     {
         dl->AddRect(origin, ImVec2(origin.x + width, origin.y + height),

@@ -1,9 +1,8 @@
 # Plan: Spiel-UI (HUD, Menüs, Texteingabe)
 
-Stand: 2026-12-07. **Schritt 1 (Grundlage) und Schritt 2 (UI-Fenster, `ui_edit`) sind
-abgenommen, Schritt 3 (Menüs) ist in Arbeit** (Branch `feature/game-ui`). Das Spielbild
-als Hintergrund im UI-Fenster kommt mit Schritt 3. Jeder weitere Schritt beginnt erst,
-wenn der Nutzer den vorigen geprüft hat.
+Stand: 2026-12-09. **Schritt 1 (Grundlage), Schritt 2 (UI-Fenster, `ui_edit`) und
+Schritt 3 (Menüs) sind abgenommen.** Haupt- und Pausenmenü wurden in Play geprüft.
+Jeder weitere Schritt beginnt erst, wenn der Nutzer den vorigen geprüft hat.
 
 ## Ziel
 
@@ -316,5 +315,6 @@ Nicht geplant: UI in der 3D-Welt (z. B. Bildschirm an einer Wand).
 
 1. **Escape im Editor:** Heute verlässt Escape das Spielbild. Für ein Pausenmenü
    sollte Escape ans Spiel gehen und z. B. Umschalt+Escape das Spielbild verlassen.
-   Zu klären vor Schritt 3.
+   Entschieden am 2026-12-08: In Play geht Escape ans Spiel wie im fertigen Spiel,
+   Umschalt+Escape beendet Play wie der Stop-Knopf.
 2. **Standardschrift:** Welche soll mitgeliefert werden? Zu klären vor Schritt 1.

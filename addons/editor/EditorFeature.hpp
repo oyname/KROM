@@ -634,6 +634,11 @@ struct EditorFrameContext
     uint32_t uiWindowRequestWidth = 0u;
     uint32_t uiWindowRequestHeight = 0u;
     void* uiWindowTexture = nullptr;
+    // The window wants the picture of the game behind the layout; the app then draws the
+    // game camera even if its tab is hidden, and gives the texture (invalid = none).
+    bool uiWindowWantsGame = false;
+    TextureHandle uiWindowGameTexture = TextureHandle::Invalid();
+    float uiWindowGameAspect = 1.f;
     // Einmalig den Game-Reiter nach vorn holen (z. B. bei Play); oeffnet ein
     // geschlossenes Panel wieder.
     bool focusGamePanel = false;

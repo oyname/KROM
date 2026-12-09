@@ -8,6 +8,7 @@
 //
 // Frame order (single source of truth: RunFrame):
 //   BeginFrame(dt)            advance game time, clear screen text
+//   UpdateUiInput             an open menu takes the input, its buttons send events
 //   steps.beforeScripts       caller hook (runtime: tick callback, user systems)
 //   UpdateScripts(world, ...) OnUpdate, events, triggers, collisions,
 //                             OnFixedUpdate + physics, Destroy/LoadScene
@@ -25,6 +26,7 @@
 #include "addons/script/ScriptList.hpp"
 #include "addons/script/ScriptTriggers.hpp"
 #include "addons/text/TextRenderer.hpp"
+#include "addons/ui/UiMenuControl.hpp"
 #include "addons/ui/UiSystem.hpp"
 #include "collision/SceneQueries.hpp"
 #include "core/FixedTimestep.hpp"
@@ -52,6 +54,8 @@ struct GameFrameSteps
     std::function<void(float)> beforeScripts;
     // After scripts, physics and animation, before the TransformSystem.
     std::function<void()> beforeTransforms;
+    // Where the picture of the game is in the window, for the mouse in menus.
+    addons::ui::UiMouseArea mouseArea;
 };
 
 // Was je nach Aufrufer verschieden ist (Szenenverwaltung der Runtime bzw. des Editors).
@@ -65,6 +69,8 @@ struct GameSimulationHooks
     std::function<void(EntityID)> destroyEntity;
     // Szenenwechsel aus Scripts (LoadScene); leer = ignoriert.
     std::function<void(const script::SceneLoadRequest&)> loadScene;
+    // QuitGame from scripts, called inside RunFrame; empty = ignored.
+    std::function<void()> quit;
     // Fuer SetMaterialParameter der Scripts; null = nicht verfuegbar.
     renderer::MaterialSystem* materials = nullptr;
     // Worker pool of the engine for IScriptContext::GetJobSystem(); null = not available.
@@ -126,11 +132,13 @@ public:
     [[nodiscard]] addons::text::TextRenderer& Text() noexcept { return m_text; }
     [[nodiscard]] particles::ParticleSystem& Particles() noexcept { return m_particles; }
     [[nodiscard]] addons::ui::UiSystem& Ui() noexcept { return m_ui; }
+    [[nodiscard]] addons::ui::UiMenuControl& Menu() noexcept { return m_menu; }
     [[nodiscard]] float DeltaSeconds() const noexcept { return m_deltaSeconds; }
 
 private:
     struct Backends;   // Physik/Audio (optional gebaut, siehe CMake)
 
+    void UpdateUiInput(ecs::World& world, const platform::IInput* input, const addons::ui::UiMouseArea& mouseArea);
     void ApplyScriptRequests(ecs::World& world, const GameSimulationHooks& hooks);
     // Root motion of the last animation update (AnimationPlayerComponent with
     // applyRootMotion): moves the transform, or drives a character controller /
@@ -158,10 +166,13 @@ private:
     std::vector<script::ScriptEvent>      m_pendingEvents;
     std::vector<EntityID>                 m_pendingDestroy;
     std::optional<script::SceneLoadRequest> m_pendingSceneLoad;
+    bool                                  m_pendingQuit = false;
     std::vector<EntityID>                 m_scriptEntities;
     addons::text::TextRenderer            m_text;
     particles::ParticleSystem             m_particles;
     addons::ui::UiSystem                  m_ui;
+    addons::ui::UiMenuControl             m_menu;
+    std::vector<addons::ui::UiEvent>      m_uiEvents;
     MaterialParameterInstances            m_materialInstances;
     // Animation system of the current frame (RunFrame); scripts reach controllers through it.
     addons::animation::AnimationSystem*   m_animation = nullptr;

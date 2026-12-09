@@ -69,6 +69,7 @@ struct WindowState
     int grid = 10;                   // 0 = off
     bool snap = true;
     uint64_t other = 0u;             // document shown faintly behind the active one
+    bool game = false;               // picture of the game behind the layout
 
     // Mouse
     Gesture gesture = Gesture::None;
@@ -99,7 +100,7 @@ struct WindowState
     // Picture for the renderer
     struct Picture { UiLayout layout; UiSolved solved; } picture, pictureOther;
     UiFrame frame;
-    std::array<uint64_t, 6> frameKey{};
+    std::array<uint64_t, 7> frameKey{};
 
     bool focusText = false;
 };
@@ -242,7 +243,10 @@ void CheckFiles(EditorFrameContext& ctx)
         return;
     w.nextCheck = ImGui::GetTime() + 0.5;
     if (ctx.gameUi && w.visibleFrame >= ImGui::GetFrameCount() - 1)
+    {
         ctx.gameUi->Fonts().RetryMissing();
+        ctx.gameUi->Images().Refresh();
+    }
     const std::filesystem::path root = ctx.assetPipeline->GetAssetRoot();
     std::erase_if(w.docs, [&](const std::unique_ptr<Document>& doc) {
         if (doc->file == root / PathFromUtf8(doc->path))
@@ -277,21 +281,29 @@ UiScreen PreviewScreen(EditorFrameContext& ctx)
 
 std::string NameOfPath(const std::string& path) { return path.substr(path.rfind('/') + 1u); }
 
-// New elements go into the selected panel; beside a selected text.
+constexpr std::array<UiElementType, 5> kTypes{UiElementType::Panel, UiElementType::Text, UiElementType::Image,
+                                              UiElementType::Bar, UiElementType::Button};
+
+UiEditSpace PreviewSpace(EditorFrameContext& ctx)
+{
+    return {PreviewScreen(ctx), ctx.gameUi->Fonts(), &ctx.gameUi->Images()};
+}
+
+// New elements go into the selected panel or image; beside another selected one.
 std::string ParentForNew(const Document& doc)
 {
     if (doc.selection.empty())
         return {};
     const std::string& path = doc.selection.back();
     const UiElement* element = FindUiElement(doc.layout, path);
-    return element && element->type == UiElementType::Panel ? path : UiParentPath(path);
+    return element && (element->type == UiElementType::Panel || element->type == UiElementType::Image) ? path : UiParentPath(path);
 }
 
 // at: middle of the new element on the canvas; without it the middle of the parent.
-void AddElement(EditorFrameContext& ctx, Document& doc, UiElementType type, std::optional<ImVec2> at)
+void AddElement(EditorFrameContext& ctx, Document& doc, UiElement element, std::optional<ImVec2> at)
 {
     ui_window::BeginEdit(doc);
-    const std::string path = AddUiElement(doc.layout, ParentForNew(doc), MakeUiElement(type));
+    const std::string path = AddUiElement(doc.layout, ParentForNew(doc), std::move(element));
     if (path.empty())
         return;
     ++doc.version;
@@ -382,12 +394,20 @@ void StartRename(Document& doc, const std::string& path)
     ui_window::Select(doc, {path});
 }
 
+void DrawAddItems(EditorFrameContext& ctx, Document& doc, std::optional<ImVec2> at)
+{
+    for (const UiElementType type : kTypes)
+        if (ImGui::MenuItem((std::string(ui_window::TypeIcon(type)) + "  " + ui_window::TypeName(type)).c_str()))
+            AddElement(ctx, doc, MakeUiElement(type), at);
+}
+
 void DrawElementMenu(EditorFrameContext& ctx, Document& doc, std::optional<ImVec2> at)
 {
-    if (ImGui::MenuItem(TranslateLabel("ui_editor.add_panel", "Add Panel").c_str()))
-        AddElement(ctx, doc, UiElementType::Panel, at);
-    if (ImGui::MenuItem(TranslateLabel("ui_editor.add_text", "Add Text").c_str()))
-        AddElement(ctx, doc, UiElementType::Text, at);
+    if (ImGui::BeginMenu(TranslateLabel("ui_editor.add", "Add").c_str()))
+    {
+        DrawAddItems(ctx, doc, at);
+        ImGui::EndMenu();
+    }
     ImGui::Separator();
     const bool any = !doc.selection.empty();
     if (ImGui::MenuItem(TranslateLabel("ui_editor.copy", "Copy").c_str(), "Ctrl+C", false, any))
@@ -480,7 +500,7 @@ void DrawToolbar(EditorFrameContext& ctx, Document& doc)
         {"##ui_at", ICON_LC_ALIGN_TOP_EDGES, "ui_editor.align_top", UiAlign::Top},
         {"##ui_am", ICON_LC_ALIGN_CENTERS_Y, "ui_editor.align_middle", UiAlign::CenterY},
         {"##ui_ab", ICON_LC_ALIGN_BOTTOM_EDGES, "ui_editor.align_bottom", UiAlign::Bottom}};
-    const UiEditSpace space{PreviewScreen(ctx), ctx.gameUi->Fonts()};
+    const UiEditSpace space = PreviewSpace(ctx);
     const size_t count = UiTopmostPaths(doc.layout, doc.selection).size();
     NextGroup(button * 6.f);
     for (size_t i = 0; i < std::size(kAlign); ++i)
@@ -535,6 +555,10 @@ void DrawToolbar(EditorFrameContext& ctx, Document& doc)
     ImGui::SameLine(0.f, 6.f);
     ImGui::AlignTextToFramePadding();
     value_ui::TextDisabled("%.0f %%", static_cast<double>(doc.zoom / doc.solved.canvas.scale * 100.f));
+
+    NextGroup(button);
+    if (IconButton("##ui_game", ICON_LC_IMAGE, "ui_editor.game_tip", w.game))
+        w.game = !w.game;
 
     const bool others = std::any_of(w.docs.begin(), w.docs.end(), [&](const auto& d) { return d->open && d.get() != &doc; });
     if (others)
@@ -597,7 +621,7 @@ void DrawTreeItem(EditorFrameContext& ctx, Document& doc, const UiElement& eleme
     if (element.children.empty()) flags |= ImGuiTreeNodeFlags_Leaf;
     if (selected) flags |= ImGuiTreeNodeFlags_Selected;
     const bool renaming = w.renaming == path;
-    const std::string label = std::string(element.type == UiElementType::Text ? ICON_LC_TYPE : ICON_LC_SQUARE) + "  " +
+    const std::string label = std::string(ui_window::TypeIcon(element.type)) + "  " +
                               (renaming ? "" : element.name) + "##node";
     ImGui::PushStyleColor(ImGuiCol_Text, shown ? theme::kText : theme::kTextDisabled);
     const bool open = ImGui::TreeNodeEx(label.c_str(), flags);
@@ -698,7 +722,7 @@ void MoveInTree(EditorFrameContext& ctx, Document& doc, const TreeAction& action
     if (std::find(doc.selection.begin(), doc.selection.end(), action.target) != doc.selection.end())
         paths = UiTopmostPaths(doc.layout, doc.selection);
     ui_window::BeginEdit(doc);
-    const UiEditSpace space{PreviewScreen(ctx), ctx.gameUi->Fonts()};
+    const UiEditSpace space = PreviewSpace(ctx);
 
     // Name of the sibling that comes after the gap; it stays valid while others leave.
     const std::vector<UiElement>* siblings = &doc.layout.elements;
@@ -735,14 +759,16 @@ void MoveInTree(EditorFrameContext& ctx, Document& doc, const TreeAction& action
 
 void DrawTree(EditorFrameContext& ctx, Document& doc)
 {
-    if (ImGui::Button((ICON_LC_PLUS " " + TranslateLabel("ui_editor.panel", "Panel##ui_add_panel")).c_str()))
-        AddElement(ctx, doc, UiElementType::Panel, std::nullopt);
-    ImGui::SameLine();
-    if (ImGui::Button((ICON_LC_PLUS " " + TranslateLabel("ui_editor.text", "Text##ui_add_text")).c_str()))
-        AddElement(ctx, doc, UiElementType::Text, std::nullopt);
+    if (ImGui::Button((ICON_LC_PLUS "  " + TranslateLabel("ui_editor.add", "Add##ui_add")).c_str(), ImVec2(-FLT_MIN, 0.f)))
+        ImGui::OpenPopup("##ui_add_menu");
+    if (ImGui::BeginPopup("##ui_add_menu"))
+    {
+        DrawAddItems(ctx, doc, std::nullopt);
+        ImGui::EndPopup();
+    }
     ImGui::Separator();
 
-    const float footer = ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y + 2.f;
+    const float footer = ImGui::GetFrameHeightWithSpacing() * 2.f + ImGui::GetStyle().ItemSpacing.y + 2.f;
     if (ImGui::BeginChild("##ui_tree_items", ImVec2(0.f, -footer)))
     {
         TreeAction action;
@@ -802,6 +828,16 @@ void DrawTree(EditorFrameContext& ctx, Document& doc)
     }
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("%s", Translate("ui_editor.limit_aspect_tip"));
+    std::array<char, 128> cancel{};
+    std::snprintf(cancel.data(), cancel.size(), "%s", doc.layout.cancelEvent.c_str());
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::InputTextWithHint("##ui_cancel", Translate("ui_editor.cancel_event"), cancel.data(), cancel.size()))
+    {
+        ui_window::BeginEdit(doc);
+        doc.layout.cancelEvent = cancel.data();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", Translate("ui_editor.cancel_event_tip"));
 }
 
 // ---------------------------------------------------------------------------
@@ -1024,7 +1060,7 @@ void HandleMouse(Document& doc, const graph_canvas::View& view, bool hovered)
         if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && hit >= 0)
         {
             ui_window::Select(doc, {path});
-            w.focusText = doc.solved.boxes[static_cast<size_t>(hit)].element->type == UiElementType::Text;
+            w.focusText = UiHasText(doc.solved.boxes[static_cast<size_t>(hit)].element->type);
         }
         else if (io.KeyShift || io.KeyCtrl)
         {
@@ -1144,6 +1180,17 @@ void DrawOverlay(ImDrawList& dl, const Document& doc, const graph_canvas::View& 
         dl.AddRect(a, b, theme::U32(theme::Hex(0xE8A33A, 0.6f)));
     }
 
+    // Without a picture an image shows nothing: its place.
+    for (const UiBox& box : doc.solved.boxes)
+        if (box.element->type == UiElementType::Image && box.element->image.path.empty())
+        {
+            screenRect(box.rect, a, b);
+            const ImU32 color = theme::U32(theme::kTextDisabled);
+            dl.AddRect(a, b, color);
+            dl.AddLine(a, b, color);
+            dl.AddLine(ImVec2(b.x, a.y), ImVec2(a.x, b.y), color);
+        }
+
     const ImU32 accent = theme::U32(theme::kAccentHover);
     if (hovered && w.gesture == Gesture::None)
         if (const int hit = HitTest(doc, view.ToWorld(ImGui::GetIO().MousePos)); hit >= 0)
@@ -1205,13 +1252,36 @@ void AcceptAssets(EditorFrameContext& ctx, Document& doc, const graph_canvas::Vi
         // On a text: its font. Elsewhere: the selected texts.
         std::vector<std::string> targets = doc.selection;
         if (const int hit = HitTest(doc, view.ToWorld(ImGui::GetIO().MousePos));
-            hit >= 0 && doc.solved.boxes[static_cast<size_t>(hit)].element->type == UiElementType::Text)
+            hit >= 0 && UiHasText(doc.solved.boxes[static_cast<size_t>(hit)].element->type))
             targets = {doc.boxPaths[static_cast<size_t>(hit)]};
         ui_window::BeginEdit(doc);
         for (const std::string& path : targets)
-            if (UiElement* element = FindUiElement(doc.layout, path); element && element->type == UiElementType::Text)
+            if (UiElement* element = FindUiElement(doc.layout, path); element && UiHasText(element->type))
                 element->text.font = static_cast<const char*>(payload->Data);
         ui_window::Select(doc, std::move(targets));
+    }
+    if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("KROM_ASSET_TEXTURE"); payload && ctx.assetPipeline)
+    {
+        // On an image or a button: its picture. Elsewhere: a new image as large as the picture.
+        const std::string picture = ctx.assetPipeline->ToAssetRelative(PathFromUtf8(static_cast<const char*>(payload->Data)).lexically_normal());
+        const ImVec2 at = view.ToWorld(ImGui::GetIO().MousePos);
+        const int hit = HitTest(doc, at);
+        if (hit >= 0 && UiHasImage(doc.solved.boxes[static_cast<size_t>(hit)].element->type))
+        {
+            const std::string path = doc.boxPaths[static_cast<size_t>(hit)];
+            ui_window::BeginEdit(doc);
+            SetUiPicture(*FindUiElement(doc.layout, path), picture);
+            ui_window::Select(doc, {path});
+        }
+        else
+        {
+            UiElement image = MakeUiElement(UiElementType::Image);
+            image.name = PathToUtf8(PathFromUtf8(picture).stem());
+            image.image.path = picture;
+            image.x.mode = image.y.mode = UiSizeMode::Content;
+            ui_window::Select(doc, {});
+            AddElement(ctx, doc, std::move(image), at);
+        }
     }
     if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("KROM_ASSET_UI"))
         (void)OpenUiLayout(ctx, static_cast<const char*>(payload->Data));
@@ -1298,6 +1368,7 @@ void DrawCanvas(EditorFrameContext& ctx, Document& doc)
     RequestTarget(ctx, doc);
     w.view = view;
     w.visibleFrame = ImGui::GetFrameCount();
+    ctx.uiWindowWantsGame = w.game;
 }
 
 const char* ProblemKey(UiProblemKind kind)
@@ -1310,13 +1381,15 @@ const char* ProblemKey(UiProblemKind kind)
     case UiProblemKind::TextDoesNotFit:    return "ui_editor.problem_fit";
     case UiProblemKind::FontMissing:       return "ui_editor.problem_font";
     case UiProblemKind::CharactersMissing: return "ui_editor.problem_characters";
+    case UiProblemKind::ImageMissing:      return "ui_editor.problem_image";
+    case UiProblemKind::ButtonsOverlap:    return "ui_editor.problem_buttons";
     }
     return "ui_editor.problems";
 }
 
 void DrawStatus(EditorFrameContext& ctx, const Document& doc)
 {
-    const auto problems = FindUiProblems(doc.solved, ctx.gameUi->Fonts());
+    const auto problems = FindUiProblems(doc.solved, ctx.gameUi->Fonts(), &ctx.gameUi->Images());
     if (!problems.empty())
     {
         std::string text = std::string(Translate("ui_editor.problems")) + " " + std::to_string(problems.size()) + "   " +
@@ -1518,14 +1591,13 @@ int Document::Box(const std::string& elementPath) const
 void Solve(EditorFrameContext& ctx, Document& doc)
 {
     const UiScreen screen = PreviewScreen(ctx);
-    const uint32_t fonts = ctx.gameUi->Fonts().Generation();
-    if (doc.solvedVersion == doc.version && doc.solvedScreen == screen && doc.solvedFonts == fonts)
+    if (doc.solvedVersion == doc.version && doc.solvedScreen == screen && doc.solvedAssets == ctx.gameUi->AssetGeneration())
         return;
-    doc.solved = SolveUiLayout(doc.layout, screen, ctx.gameUi->Fonts());
+    doc.solved = SolveUiLayout(doc.layout, screen, ctx.gameUi->Fonts(), &ctx.gameUi->Images());
     doc.boxPaths = UiBoxPaths(doc.solved);
     doc.solvedVersion = doc.version;
     doc.solvedScreen = screen;
-    doc.solvedFonts = ctx.gameUi->Fonts().Generation();
+    doc.solvedAssets = ctx.gameUi->AssetGeneration();
 }
 
 Document* VisibleDocument()
@@ -1557,11 +1629,37 @@ void Select(Document& doc, std::vector<std::string> elements)
 
 bool& FocusTextField() { return W().focusText; }
 
-std::vector<std::string> ListFonts(EditorFrameContext& ctx)
+const char* TypeName(UiElementType type)
 {
-    std::vector<std::string> fonts;
+    switch (type)
+    {
+    case UiElementType::Panel:  break;
+    case UiElementType::Text:   return Translate("ui_editor.text");
+    case UiElementType::Image:  return Translate("ui_editor.image");
+    case UiElementType::Bar:    return Translate("ui_editor.bar");
+    case UiElementType::Button: return Translate("ui_editor.button");
+    }
+    return Translate("ui_editor.panel");
+}
+
+const char* TypeIcon(UiElementType type)
+{
+    switch (type)
+    {
+    case UiElementType::Panel:  break;
+    case UiElementType::Text:   return ICON_LC_TYPE;
+    case UiElementType::Image:  return ICON_LC_IMAGE;
+    case UiElementType::Bar:    return ICON_LC_ACTIVITY;
+    case UiElementType::Button: return ICON_LC_MOUSE_POINTER_2;
+    }
+    return ICON_LC_SQUARE;
+}
+
+std::vector<std::string> ListAssets(EditorFrameContext& ctx, std::initializer_list<std::string_view> extensions)
+{
+    std::vector<std::string> files;
     if (!ctx.assetPipeline)
-        return fonts;
+        return files;
     const std::filesystem::path root = ctx.assetPipeline->GetAssetRoot();
     std::error_code ec;
     for (std::filesystem::recursive_directory_iterator it(root, std::filesystem::directory_options::skip_permission_denied, ec), end;
@@ -1569,11 +1667,11 @@ std::vector<std::string> ListFonts(EditorFrameContext& ctx)
     {
         std::string extension = PathToUtf8(it->path().extension());
         std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        if (extension == ".ttf" || extension == ".otf")
-            fonts.push_back(PathToGenericUtf8(it->path().lexically_relative(root)));
+        if (std::find(extensions.begin(), extensions.end(), extension) != extensions.end())
+            files.push_back(PathToGenericUtf8(it->path().lexically_relative(root)));
     }
-    std::sort(fonts.begin(), fonts.end());
-    return fonts;
+    std::sort(files.begin(), files.end());
+    return files;
 }
 
 } // namespace ui_window
@@ -1650,22 +1748,23 @@ bool SaveOpenUiLayoutsIfChanged(EditorFrameContext& ctx)
 
 void RelocateOpenUiLayouts(const AssetPathRelocation& relocation)
 {
-    const std::function<bool(std::vector<UiElement>&)> fonts = [&](std::vector<UiElement>& elements) {
+    const std::function<bool(std::vector<UiElement>&)> follow = [&](std::vector<UiElement>& elements) {
         bool changed = false;
         for (UiElement& element : elements)
         {
-            if (auto font = RelocateAssetReference(element.text.font, relocation))
-            {
-                element.text.font = *font;
-                changed = true;
-            }
-            changed |= fonts(element.children);
+            for (std::string* path : {&element.text.font, &element.image.path})
+                if (auto moved = RelocateAssetReference(*path, relocation))
+                {
+                    *path = *moved;
+                    changed = true;
+                }
+            changed |= follow(element.children);
         }
         return changed;
     };
     for (const auto& doc : W().docs)
     {
-        if (fonts(doc->layout.elements))
+        if (follow(doc->layout.elements))
             ++doc->version;   // the file was changed as well
         if (auto path = RelocateAssetReference(doc->path, relocation))
         {
@@ -1691,8 +1790,9 @@ const UiFrame* UiWindowFrame(EditorFrameContext& ctx, uint32_t width, uint32_t h
     if (other == doc || (other && !other->open))
         other = nullptr;
     const UiScreen screen = PreviewScreen(ctx);
-    const std::array<uint64_t, 6> key{doc->id, doc->version, (static_cast<uint64_t>(width) << 32u) | height,
-                                      w.preview, ctx.gameUi->Fonts().Generation(), other ? (other->id << 32u) + other->version : 0u};
+    const std::array<uint64_t, 7> key{doc->id, doc->version, (static_cast<uint64_t>(width) << 32u) | height,
+                                      w.preview, ctx.gameUi->AssetGeneration(), other ? (other->id << 32u) + other->version : 0u,
+                                      ctx.uiWindowGameTexture.value};
     if (key == w.frameKey)
         return &w.frame;
     w.frameKey = key;
@@ -1702,7 +1802,7 @@ const UiFrame* UiWindowFrame(EditorFrameContext& ctx, uint32_t width, uint32_t h
     // the previewed screen.
     const auto add = [&](const Document& source, WindowState::Picture& picture, float opacity) {
         picture.layout = source.layout;
-        picture.solved = SolveUiLayout(picture.layout, screen, ctx.gameUi->Fonts());
+        picture.solved = SolveUiLayout(picture.layout, screen, ctx.gameUi->Fonts(), &ctx.gameUi->Images());
         picture.solved.canvas.scale = static_cast<float>(width) / std::max(picture.solved.canvas.width, 1.f);
         for (UiBox& box : picture.solved.boxes)
             box.opacity *= opacity;
@@ -1714,6 +1814,8 @@ const UiFrame* UiWindowFrame(EditorFrameContext& ctx, uint32_t width, uint32_t h
     w.frame.width = width;
     w.frame.height = height;
     w.frame.present = true;
+    w.frame.backdrop = ctx.uiWindowGameTexture;
+    w.frame.backdropAspect = ctx.uiWindowGameAspect;
     ++w.frame.revision;
     return &w.frame;
 }
@@ -1771,6 +1873,7 @@ bool UiCanvasToScreen(float x, float y, float& screenX, float& screenY)
 void DrawUiWindow(EditorFrameContext& ctx)
 {
     WindowState& w = W();
+    ctx.uiWindowWantsGame = false;
     FinishRestingEdits(ctx);
     CheckFiles(ctx);
     if (!ctx.state.uiWindowOpen)

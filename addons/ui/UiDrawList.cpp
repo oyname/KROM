@@ -53,20 +53,121 @@ void AddQuad(UiDrawList& out, const PixelRect& r, const PixelRect& uv)
     out.vertices.insert(out.vertices.end(), {tl, tr, bl, tr, br, bl});
 }
 
-void AppendPanel(const UiBox& box, float scale, UiDrawList& out)
+bool IsEmpty(const PixelRect& r) { return r.right <= r.left || r.bottom <= r.top; }
+
+float FitRadius(float radius, const PixelRect& r)
+{
+    return std::clamp(radius, 0.f, std::min(r.right - r.left, r.bottom - r.top) * 0.5f);
+}
+
+// The fill a button has in its state, else the one of the element.
+const UiFill& FillOf(const UiBox& box)
 {
     const UiElement& e = *box.element;
-    const PixelRect rect = SnapRect(box.rect, scale);
-    if (rect.right <= rect.left || rect.bottom <= rect.top)
-        return;
+    if (e.type == UiElementType::Button)
+        switch (box.state)
+        {
+        case UiButtonState::Hover:    return e.button.hover;
+        case UiButtonState::Pressed:  return e.button.pressed;
+        case UiButtonState::Disabled: return e.button.disabled;
+        case UiButtonState::Normal:   break;
+        }
+    return e.fill;
+}
+
+// Area with corners and border; without a quad yet.
+UiShape& AddFrame(const UiBox& box, const PixelRect& rect, float scale, UiDrawList& out)
+{
+    const UiElement& e = *box.element;
     UiShape& shape = out.shapes.emplace_back();
     SetRect(shape.rect, rect);
     SetRect(shape.gradient, rect);
-    SetColors(shape, e.fill.Corners(), box.opacity);
+    SetColors(shape, FillOf(box).Corners(), box.opacity);
     SetColor(shape.borderColor, e.borderColor, box.opacity);
-    shape.cornerRadius = std::min({e.cornerRadius * scale, (rect.right - rect.left) * 0.5f, (rect.bottom - rect.top) * 0.5f});
+    shape.cornerRadius = FitRadius(e.cornerRadius * scale, rect);
     shape.borderWidth = e.borderWidth > 0.f ? std::max(1.f, std::round(e.borderWidth * scale)) : 0.f;
+    return shape;
+}
+
+void AppendPanel(const UiBox& box, float scale, UiDrawList& out)
+{
+    const PixelRect rect = SnapRect(box.rect, scale);
+    if (IsEmpty(rect))
+        return;
+    (void)AddFrame(box, rect, scale, out);
     AddQuad(out, rect, {});
+}
+
+void AppendImage(const UiBox& box, const UiImage& image, float scale, UiDrawList& out)
+{
+    const UiImageStyle& style = box.element->image;
+    const float width = static_cast<float>(image.width), height = static_cast<float>(image.height);
+    UiRect area = box.rect;
+    if (style.keepAspect)
+    {
+        // As large as it fits, in the middle.
+        const float fit = std::min(area.width / width, area.height / height);
+        area = {area.x + (area.width - width * fit) * 0.5f, area.y + (area.height - height * fit) * 0.5f, width * fit, height * fit};
+    }
+    const PixelRect rect = SnapRect(area, scale);
+    if (IsEmpty(rect))
+        return;
+    if (out.batches.empty() || (out.batches.back().image && out.batches.back().image != &image))
+        out.batches.push_back({static_cast<uint32_t>(out.vertices.size()), &image});
+    out.batches.back().image = &image;
+    AddFrame(box, rect, scale, out).source = 2.f;
+    if (style.keepAspect || style.slice == UiEdges{})
+    {
+        AddQuad(out, rect, {0.f, 0.f, 1.f, 1.f});
+        return;
+    }
+    // Four lines per axis. Borders that do not fit are made smaller together.
+    const auto lines = [scale](float start, float end, float first, float last, float pixels, std::array<float, 4>& at, std::array<float, 4>& uv) {
+        first = std::min(first, pixels);
+        last = std::min(last, pixels - first);
+        const float room = (first + last) * scale;
+        const float shrink = room > end - start ? (end - start) / room : 1.f;
+        at = {start, start + std::round(first * scale * shrink), end - std::round(last * scale * shrink), end};
+        at[2] = std::max(at[1], at[2]);
+        uv = {0.f, first / pixels, 1.f - last / pixels, 1.f};
+    };
+    std::array<float, 4> x, y, u, v;
+    lines(rect.left, rect.right, style.slice.left, style.slice.right, width, x, u);
+    lines(rect.top, rect.bottom, style.slice.top, style.slice.bottom, height, y, v);
+    for (size_t row = 0; row < 3u; ++row)
+        for (size_t column = 0; column < 3u; ++column)
+            if (const PixelRect part{x[column], y[row], x[column + 1u], y[row + 1u]}; !IsEmpty(part))
+                AddQuad(out, part, {u[column], v[row], u[column + 1u], v[row + 1u]});
+}
+
+// The growing part: the whole bar inside border and padding, of which a piece is drawn.
+void AppendBar(const UiBox& box, float scale, UiDrawList& out)
+{
+    const UiElement& e = *box.element;
+    const UiRect inner = UiInnerRect(e, box.rect);
+    const float border = std::max(e.borderWidth, 0.f);
+    const UiRect area{inner.x + border, inner.y + border, inner.width - 2.f * border, inner.height - 2.f * border};
+    const float value = std::clamp(e.bar.value, 0.f, 1.f);
+    if (value <= 0.f || area.width <= 0.f || area.height <= 0.f)
+        return;
+    const PixelRect full = SnapRect(area, scale);
+    PixelRect part = full;
+    const float width = std::max(std::round((full.right - full.left) * value), 1.f);
+    const float height = std::max(std::round((full.bottom - full.top) * value), 1.f);
+    switch (e.bar.direction)
+    {
+    case UiBarDirection::Right: part.right = part.left + width; break;
+    case UiBarDirection::Left:  part.left = part.right - width; break;
+    case UiBarDirection::Up:    part.top = part.bottom - height; break;
+    case UiBarDirection::Down:  part.bottom = part.top + height; break;
+    }
+    UiShape& shape = out.shapes.emplace_back();
+    SetRect(shape.rect, full);
+    SetRect(shape.gradient, full);
+    SetColors(shape, e.bar.fill.Corners(), box.opacity);
+    const float inset = border + std::min({e.padding.left, e.padding.top, e.padding.right, e.padding.bottom});
+    shape.cornerRadius = FitRadius((e.cornerRadius - inset) * scale, full);
+    AddQuad(out, part, {});
 }
 
 struct PlacedGlyph
@@ -136,7 +237,7 @@ void AppendText(const UiBox& box, float scale, text::FontLibrary& fonts, text::G
                 SetRect(shape.rect, bounds);
                 SetRect(shape.gradient, perGlyph ? quad : bounds);
                 SetColors(shape, colors, box.opacity);
-                shape.glyph = 1.f;
+                shape.source = 1.f;
                 shapeOpen = true;
             }
             AddQuad(out, quad, {static_cast<float>(glyph->x), static_cast<float>(glyph->y),
@@ -149,21 +250,33 @@ void AppendText(const UiBox& box, float scale, text::FontLibrary& fonts, text::G
         pass(solid(style.shadowColor), outline, std::round(style.shadowOffset.x * scale), std::round(style.shadowOffset.y * scale), false);
     if (outline > 0.f && style.outlineColor.w > 0.f)
         pass(solid(style.outlineColor), outline, 0.f, 0.f, false);
-    pass(e.fill.Corners(), 0.f, 0.f, 0.f, style.fillPerGlyph);
+    if (e.type == UiElementType::Button)
+        pass(solid(box.state == UiButtonState::Disabled ? e.button.disabledTextColor : e.button.textColor), 0.f, 0.f, 0.f, false);
+    else
+        pass(e.fill.Corners(), 0.f, 0.f, 0.f, style.fillPerGlyph);
 }
 
 } // namespace
 
-void AppendUiLayout(const UiSolved& solved, text::FontLibrary& fonts, text::GlyphAtlas& atlas, UiDrawList& out)
+void AppendUiLayout(const UiSolved& solved, text::FontLibrary& fonts, text::GlyphAtlas& atlas, UiDrawList& out,
+                    UiImageLibrary* images)
 {
+    const float scale = solved.canvas.scale;
+    if (out.batches.empty())
+        out.batches.push_back({});
     for (const UiBox& box : solved.boxes)
     {
         if (box.opacity <= 0.f)
             continue;
-        if (box.element->type == UiElementType::Text)
-            AppendText(box, solved.canvas.scale, fonts, atlas, out);
-        else
-            AppendPanel(box, solved.canvas.scale, out);
+        const UiElementType type = box.element->type;
+        if (const UiImage* image = images && UiHasImage(type) ? images->Get(box.element->image.path) : nullptr)
+            AppendImage(box, *image, scale, out);
+        else if (type != UiElementType::Text && type != UiElementType::Image)
+            AppendPanel(box, scale, out);
+        if (type == UiElementType::Bar)
+            AppendBar(box, scale, out);
+        if (UiHasText(type))
+            AppendText(box, scale, fonts, atlas, out);
     }
 }
 

@@ -463,6 +463,7 @@ private:
     engine::script::PrefabInstantiateFn         m_playInstantiatePrefab;
     bool                                        m_playActive = false;
     bool                                        m_playPaused = false;
+    bool                                        m_playQuit = false;
     std::unique_ptr<engine::mcp::McpServer>     m_mcpServer;
     uint16_t                                    m_mcpPort = 0u;       // port of the running server
     bool                                        m_mcpStartFailed = false;

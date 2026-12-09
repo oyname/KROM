@@ -14,7 +14,9 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <initializer_list>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace engine::renderer::addons::editor {
@@ -77,7 +79,7 @@ struct Document
 
     // Solved for the preview screen
     uint64_t solvedVersion = 0u;
-    uint32_t solvedFonts = 0u;
+    uint64_t solvedAssets = 0u;                // fonts and pictures
     engine::addons::ui::UiScreen solvedScreen;
     engine::addons::ui::UiSolved solved;
     std::vector<std::string> boxPaths;
@@ -95,8 +97,11 @@ void BeginEdit(Document& doc);
 void Select(Document& doc, std::vector<std::string> elements);
 // Set by a double click on a text; the card then puts the cursor into the text field.
 bool& FocusTextField();
-// "Fonts/Inter.ttf" below the asset root, sorted.
-[[nodiscard]] std::vector<std::string> ListFonts(EditorFrameContext& ctx);
+// "Fonts/Inter.ttf" below the asset root, sorted. Extensions in lower case with dot.
+[[nodiscard]] std::vector<std::string> ListAssets(EditorFrameContext& ctx, std::initializer_list<std::string_view> extensions);
+// Name and icon of a kind of element.
+[[nodiscard]] const char* TypeName(engine::addons::ui::UiElementType type);
+[[nodiscard]] const char* TypeIcon(engine::addons::ui::UiElementType type);
 
 } // namespace ui_window
 

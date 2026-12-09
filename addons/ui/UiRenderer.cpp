@@ -4,6 +4,7 @@
 #include "renderer/ShaderBindingModel.hpp"
 #include "renderer/ShaderCompiler.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <string>
 
@@ -16,7 +17,7 @@ constexpr const char* kVertexShader = R"(
 struct VSIn
 {
     VK_LOC(0) float2 position : POSITION;   // clip space
-    VK_LOC(4) float2 uv       : TEXCOORD0;  // atlas texels
+    VK_LOC(4) float2 uv       : TEXCOORD0;  // atlas texels, pictures 0 to 1
     VK_LOC(6) float  shape    : COLOR0;
 };
 
@@ -52,11 +53,12 @@ struct Shape
     float4 bottomLeft;
     float4 bottomRight;
     float4 borderColor;
-    float4 params;   // corner radius, border width, glyph, -
+    float4 params;   // corner radius, border width, source, -
 };
 
 KROM_BUFFER_SRV(StructuredBuffer<Shape>, uShapes, 10);
 Texture2D    uAtlas   : register(t8);
+Texture2D    uImage   : register(t9);
 SamplerState uSampler : register(s1);
 
 struct PSIn
@@ -84,8 +86,12 @@ float4 main(PSIn input) : SV_TARGET
     const float2 t = saturate((pixel - shape.gradient.xy) / max(shape.gradient.zw - shape.gradient.xy, 1e-4));
     float4 color = lerp(lerp(shape.topLeft, shape.topRight, t.x), lerp(shape.bottomLeft, shape.bottomRight, t.x), t.y);
 
+    // Outside of any branch: the mip level comes from the neighbouring pixels.
+    const float4 image = uImage.Sample(uSampler, input.uv);
+    if (shape.params.z > 2.5)
+        return float4(image.rgb, 1.0);   // the sampler has made it linear
     float coverage;
-    if (shape.params.z > 0.5)
+    if (shape.params.z > 0.5 && shape.params.z < 1.5)
     {
         float2 size;
         uAtlas.GetDimensions(size.x, size.y);
@@ -93,6 +99,8 @@ float4 main(PSIn input) : SV_TARGET
     }
     else
     {
+        if (shape.params.z > 1.5)
+            color *= float4(image.rgb / max(image.a, 1e-4), image.a);   // premultiplied
         const float2 halfSize = 0.5 * (shape.rect.zw - shape.rect.xy);
         const float edge = RoundedBox(pixel - 0.5 * (shape.rect.xy + shape.rect.zw), halfSize, shape.params.x);
         coverage = saturate(0.5 - edge);
@@ -115,6 +123,20 @@ float4 main(PSIn input) : SV_TARGET
     return float4(color.rgb, color.a * coverage);
 }
 )";
+
+// Fills the frame and keeps the aspect ratio: what does not fit is cut off.
+void AppendBackdrop(const UiFrame& frame, UiDrawList& list)
+{
+    const float width = static_cast<float>(frame.width), height = static_cast<float>(frame.height);
+    const float ratio = width / height / std::max(frame.backdropAspect, 1e-3f);
+    const float u = 0.5f * std::min(ratio, 1.f), v = 0.5f * std::min(1.f / ratio, 1.f);
+    list.shapes.emplace_back().source = 3.f;
+    const UiVertex corners[4]{{0.f, 0.f, 0.5f - u, 0.5f - v, 0.f}, {width, 0.f, 0.5f + u, 0.5f - v, 0.f},
+                              {0.f, height, 0.5f - u, 0.5f + v, 0.f}, {width, height, 0.5f + u, 0.5f + v, 0.f}};
+    for (const int i : {0, 1, 2, 2, 1, 3})
+        list.vertices.push_back(corners[i]);
+    list.batches.push_back({6u, nullptr});
+}
 
 [[nodiscard]] bool IsSrgb(renderer::Format format) noexcept
 {
@@ -252,8 +274,65 @@ bool UiRenderer::UploadAtlas(renderer::IDevice& device)
     return true;
 }
 
-bool UiRenderer::Prepare(renderer::IDevice& device, const UiFrame& frame, text::FontLibrary& fonts, renderer::Format targetFormat)
+bool UiRenderer::UploadImages(renderer::IDevice& device, TextureHandle backdrop)
 {
+    const auto create = [&](uint32_t width, uint32_t height, const std::vector<std::vector<uint8_t>>& mips) {
+        renderer::TextureDesc desc{};
+        desc.width = width;
+        desc.height = height;
+        desc.mipLevels = static_cast<uint32_t>(mips.size());
+        desc.format = renderer::Format::RGBA8_UNORM;   // sRGB values as they are, like all colors here
+        desc.usage = renderer::ResourceUsage::ShaderResource | renderer::ResourceUsage::CopyDest;
+        desc.initialState = renderer::ResourceState::ShaderRead;
+        desc.debugName = "UiImage";
+        const TextureHandle texture = device.CreateTexture(desc);
+        if (texture.IsValid())
+            for (uint32_t mip = 0u; mip < desc.mipLevels; ++mip)
+                device.UploadTextureData(texture, mips[mip].data(), mips[mip].size(), mip, 0u);
+        return texture;
+    };
+    if (!m_white.IsValid())
+        m_white = create(1u, 1u, {std::vector<uint8_t>(4u, 255u)});
+    if (!m_white.IsValid())
+        return false;
+
+    std::unordered_map<uint64_t, TextureHandle> used;
+    m_batches.clear();
+    if (backdrop.IsValid())
+        m_batches.push_back({0u, 6u, backdrop});
+    for (size_t i = 0; i < m_list.batches.size(); ++i)
+    {
+        const UiBatch& batch = m_list.batches[i];
+        const uint32_t end = i + 1u < m_list.batches.size() ? m_list.batches[i + 1u].firstVertex : static_cast<uint32_t>(m_list.vertices.size());
+        if (end <= batch.firstVertex)
+            continue;
+        TextureHandle texture = m_white;
+        if (batch.image)
+        {
+            TextureHandle& slot = used[batch.image->version];
+            if (const auto known = m_images.find(batch.image->version); known != m_images.end())
+            {
+                slot = known->second;
+                m_images.erase(known);
+            }
+            if (!slot.IsValid())
+                slot = create(batch.image->width, batch.image->height, batch.image->mips);
+            if (slot.IsValid())
+                texture = slot;
+        }
+        m_batches.push_back({batch.firstVertex, end - batch.firstVertex, texture});
+    }
+    // What is left is no longer shown. The backend frees it once the GPU is done with it.
+    for (const auto& [version, texture] : m_images)
+        if (texture.IsValid())
+            device.DestroyTexture(texture);
+    m_images = std::move(used);
+    return true;
+}
+
+bool UiRenderer::Prepare(renderer::IDevice& device, const UiFrame& frame, UiSystem& system, renderer::Format targetFormat)
+{
+    text::FontLibrary& fonts = system.Fonts();
     if (m_device != &device)
     {
         OnDeviceShutdown();
@@ -270,8 +349,10 @@ bool UiRenderer::Prepare(renderer::IDevice& device, const UiFrame& frame, text::
     m_ready = false;
     m_atlas.BeginFrame(fonts.Generation());
     m_list.Clear();
+    if (frame.backdrop.IsValid())
+        AppendBackdrop(frame, m_list);
     for (const UiSolved* layout : frame.layouts)
-        AppendUiLayout(*layout, fonts, m_atlas, m_list);
+        AppendUiLayout(*layout, fonts, m_atlas, m_list, &system.Images());
     m_revision = frame.revision;
     if (m_list.vertices.empty())
         return false;
@@ -282,7 +363,7 @@ bool UiRenderer::Prepare(renderer::IDevice& device, const UiFrame& frame, text::
         v.y = 1.f - v.y / static_cast<float>(frame.height) * 2.f;
     }
     static_assert(sizeof(UiShape) == 8u * 16u, "must match Shape in the shader");
-    m_ready = UploadAtlas(device)
+    m_ready = UploadAtlas(device) && UploadImages(device, frame.backdrop)
         && Upload(device, m_vertexBuffers, m_list.vertices.data(), m_list.vertices.size(), sizeof(UiVertex), true)
         && Upload(device, m_shapeBuffers, m_list.shapes.data(), m_list.shapes.size(), sizeof(UiShape), false);
     return m_ready;
@@ -298,7 +379,11 @@ void UiRenderer::Draw(const renderer::RGExecContext& execCtx)
     cmd.SetShaderResource(renderer::BufSRVSlots::LightBuffer, m_shapeBuffers.Current(), renderer::ShaderStageMask::Fragment);
     cmd.SetSampler(renderer::SamplerSlots::LinearClamp, renderer::SamplerSlots::LinearClamp, renderer::ShaderStageMask::Fragment);
     cmd.SetVertexBuffer(0u, m_vertexBuffers.Current(), 0u);
-    cmd.Draw(static_cast<uint32_t>(m_list.vertices.size()), 1u, 0u, 0u);
+    for (const Batch& batch : m_batches)
+    {
+        cmd.SetShaderResource(renderer::TexSlots::PassSRV1, batch.image, renderer::ShaderStageMask::Fragment);
+        cmd.Draw(batch.count, 1u, batch.first, 0u);
+    }
 }
 
 void UiRenderer::OnDeviceShutdown() noexcept
@@ -308,11 +393,17 @@ void UiRenderer::OnDeviceShutdown() noexcept
     if (m_device)
     {
         if (m_atlasTexture.IsValid()) m_device->DestroyTexture(m_atlasTexture);
+        if (m_white.IsValid()) m_device->DestroyTexture(m_white);
+        for (const auto& [version, texture] : m_images)
+            if (texture.IsValid()) m_device->DestroyTexture(texture);
         if (m_pipeline.IsValid()) m_device->DestroyPipeline(m_pipeline);
         if (m_fragmentShader.IsValid()) m_device->DestroyShader(m_fragmentShader);
         if (m_vertexShader.IsValid()) m_device->DestroyShader(m_vertexShader);
     }
     m_atlasTexture = TextureHandle::Invalid();
+    m_white = TextureHandle::Invalid();
+    m_images.clear();
+    m_batches.clear();
     m_pipeline = PipelineHandle::Invalid();
     m_fragmentShader = ShaderHandle::Invalid();
     m_vertexShader = ShaderHandle::Invalid();

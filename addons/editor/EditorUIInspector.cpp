@@ -4177,6 +4177,9 @@ static void DrawUiLayoutSection(EditorFrameContext& ctx, EntityID entity)
     value_ui::DragInt(TranslateLabel("ui_layout.order", "Order##ui_layout_order").c_str(), &layout->order, 0.1f, -1000, 1000);
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("%s", Translate("ui_layout.order_tip"));
+    value_ui::Checkbox(TranslateLabel("ui_layout.menu", "Menu##ui_layout_menu").c_str(), &layout->menu);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", Translate("ui_layout.menu_tip"));
     ImGui::PushTextWrapPos(0.f);
     value_ui::TextDisabled("%s", Translate("ui_layout.help"));
     ImGui::PopTextWrapPos();

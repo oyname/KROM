@@ -1,7 +1,7 @@
 // =============================================================================
 // KROM Engine - addons/editor/EditorUiElementCard.cpp
 // Inspector card for the elements selected in the UI window: place, size, colors,
-// frame and text. It shows the values of the last selected element; a change goes
+// frame, text, picture, bar and button. It shows the values of the last selected element; a change goes
 // to all selected ones.
 // =============================================================================
 #include "addons/editor/EditorUiWindow.hpp"
@@ -13,6 +13,8 @@
 #include "addons/editor/EditorLocalization.hpp"
 #include "addons/editor/EditorTheme.hpp"
 #include "addons/editor/EditorValueClipboard.hpp"
+#include "assets/AssetPipeline.hpp"
+#include "core/PathUtf8.hpp"
 #include "imgui_internal.h"
 
 #include <algorithm>
@@ -45,11 +47,20 @@ public:
         Axis(true);
         Axis(false);
         Padding();
-        Section(m_e.type == UiElementType::Text ? "ui_editor.section_text_color" : "ui_editor.section_color");
-        Fill();
-        if (m_e.type == UiElementType::Panel)
-            Panel();
-        else
+        if (m_e.type == UiElementType::Button)
+            Button();
+        if (m_e.type == UiElementType::Bar)
+            Bar();
+        if (UiHasImage(m_e.type))
+            Image();
+        Section(m_e.type == UiElementType::Text ? "ui_editor.section_text_color"
+              : m_e.type == UiElementType::Bar ? "ui_editor.section_bar_back" : "ui_editor.section_color");
+        Fill([](auto& e) -> auto& { return e.fill; });
+        if (m_e.type == UiElementType::Button)
+            ButtonColors();
+        if (m_e.type != UiElementType::Text)
+            Frame();
+        if (UiHasText(m_e.type))
             Text();
     }
 
@@ -279,23 +290,28 @@ private:
         Tip("ui_editor.padding_tip");
     }
 
-    void Fill()
+    // of(element) is the fill to show and change; an element can have several.
+    template<typename Of>
+    void Fill(Of of)
     {
-        Choice("ui_editor.fill", static_cast<int>(m_e.fill.mode),
+        const UiFill& fill = of(m_e);
+        ImGui::PushID(static_cast<int>(reinterpret_cast<const char*>(&fill) - reinterpret_cast<const char*>(&m_e)));
+        Choice("ui_editor.fill", static_cast<int>(fill.mode),
                {"ui_editor.fill_solid", "ui_editor.fill_horizontal", "ui_editor.fill_vertical", "ui_editor.fill_corners"},
-               [](UiElement& e, int v) {
+               [of](UiElement& e, int v) {
                    // The new corners start with the colors that were there.
-                   const auto corners = e.fill.Corners();
-                   e.fill.mode = static_cast<UiFillMode>(v);
-                   if (e.fill.mode == UiFillMode::Vertical)
-                       e.fill.colors = {corners[0], corners[2], corners[2], corners[3]};
+                   UiFill& target = of(e);
+                   const auto corners = target.Corners();
+                   target.mode = static_cast<UiFillMode>(v);
+                   if (target.mode == UiFillMode::Vertical)
+                       target.colors = {corners[0], corners[2], corners[2], corners[3]};
                    else
-                       e.fill.colors = corners;
+                       target.colors = corners;
                });
         const auto color = [&](const char* key, size_t index) {
-            Color(key, m_e.fill.colors[index], [index](UiElement& e, const math::Vec4& v) { e.fill.colors[index] = v; });
+            Color(key, fill.colors[index], [of, index](UiElement& e, const math::Vec4& v) { of(e).colors[index] = v; });
         };
-        switch (m_e.fill.mode)
+        switch (fill.mode)
         {
         case UiFillMode::Solid:
             color("ui_editor.color", 0u);
@@ -315,9 +331,65 @@ private:
             color("ui_editor.color_bottom_right", 3u);
             break;
         }
+        ImGui::PopID();
     }
 
-    void Panel()
+    void Image()
+    {
+        Section("ui_editor.section_image");
+        AssetChoice("ui_editor.image_file", m_e.image.path, "ui_editor.image_none", "ui_editor.image_tip", "KROM_ASSET_TEXTURE",
+                    {".png", ".jpg", ".jpeg", ".bmp", ".tga"}, [](UiElement& e, const std::string& v) { SetUiPicture(e, v); });
+        if (m_e.image.path.empty())
+            return;
+        Flag("ui_editor.keep_aspect", m_e.image.keepAspect, [](UiElement& e, bool v) { e.image.keepAspect = v; });
+        Tip("ui_editor.keep_aspect_tip");
+        if (m_e.image.keepAspect)
+            return;
+        Pair("ui_editor.slice_x", m_e.image.slice.left, m_e.image.slice.right, 0.f,
+             [](UiElement& e, bool second, float v) { (second ? e.image.slice.right : e.image.slice.left) = v; });
+        Tip("ui_editor.slice_tip");
+        Pair("ui_editor.slice_y", m_e.image.slice.top, m_e.image.slice.bottom, 0.f,
+             [](UiElement& e, bool second, float v) { (second ? e.image.slice.bottom : e.image.slice.top) = v; });
+        Tip("ui_editor.slice_tip");
+    }
+
+    void Bar()
+    {
+        Section("ui_editor.section_bar");
+        Number("ui_editor.bar_value", m_e.bar.value, 0.005f, 0.f, 1.f, "%.2f", [](UiElement& e, float v) { e.bar.value = v; });
+        Tip("ui_editor.bar_value_tip");
+        Choice("ui_editor.bar_direction", static_cast<int>(m_e.bar.direction),
+               {"ui_editor.bar_right", "ui_editor.bar_left", "ui_editor.bar_up", "ui_editor.bar_down"},
+               [](UiElement& e, int v) { e.bar.direction = static_cast<UiBarDirection>(v); });
+        Fill([](auto& e) -> auto& { return e.bar.fill; });
+    }
+
+    void Button()
+    {
+        Section("ui_editor.section_button");
+        char buffer[128];
+        std::snprintf(buffer, sizeof(buffer), "%s", m_e.button.event.c_str());
+        value_ui::RowLabel(Translate("ui_editor.event"));
+        if (ImGui::InputTextWithHint("##ui_event", m_e.name.c_str(), buffer, sizeof(buffer)))
+            ForAll([&](UiElement& e) { e.button.event = buffer; });
+        Tip("ui_editor.event_tip");
+        Flag("ui_editor.enabled", m_e.button.enabled, [](UiElement& e, bool v) { e.button.enabled = v; });
+    }
+
+    void ButtonColors()
+    {
+        Section("ui_editor.section_hover");
+        Fill([](auto& e) -> auto& { return e.button.hover; });
+        Section("ui_editor.section_pressed");
+        Fill([](auto& e) -> auto& { return e.button.pressed; });
+        Section("ui_editor.section_disabled");
+        Fill([](auto& e) -> auto& { return e.button.disabled; });
+        Section("ui_editor.section_text_color");
+        Color("ui_editor.color", m_e.button.textColor, [](UiElement& e, const math::Vec4& v) { e.button.textColor = v; });
+        Color("ui_editor.color_disabled", m_e.button.disabledTextColor, [](UiElement& e, const math::Vec4& v) { e.button.disabledTextColor = v; });
+    }
+
+    void Frame()
     {
         Section("ui_editor.section_frame");
         Number("ui_editor.corner_radius", m_e.cornerRadius, 0.5f, 0.f, 1000.f, "%.1f", [](UiElement& e, float v) { e.cornerRadius = v; });
@@ -351,7 +423,8 @@ private:
                                       ImGuiInputTextFlags_CallbackResize, GrowText, &text))
             ForAll([&](UiElement& e) { e.text.text = text; });
 
-        Font();
+        AssetChoice("ui_editor.font", m_e.text.font, "ui_editor.font_default", "ui_editor.font_tip", "KROM_ASSET_FONT", {".ttf", ".otf"},
+                    [](UiElement& e, const std::string& v) { e.text.font = v; });
         Number("ui_editor.text_size", m_e.text.size, 0.5f, 1.f, 1000.f, "%.1f", [](UiElement& e, float v) { e.text.size = v; });
         Choice("ui_editor.text_align_x", static_cast<int>(m_e.text.alignX),
                {"ui_editor.left", "ui_editor.center", "ui_editor.right"}, [](UiElement& e, int v) { e.text.alignX = static_cast<UiAnchor>(v); });
@@ -365,7 +438,7 @@ private:
         if (m_e.text.fit == UiTextFit::Shrink)
             Number("ui_editor.min_text_size", m_e.text.minSize, 0.5f, 1.f, 1000.f, "%.1f", [](UiElement& e, float v) { e.text.minSize = v; });
         Number("ui_editor.line_spacing", m_e.text.lineSpacing, 0.01f, 0.1f, 10.f, "%.2f", [](UiElement& e, float v) { e.text.lineSpacing = v; });
-        if (m_e.fill.mode != UiFillMode::Solid)
+        if (m_e.type == UiElementType::Text && m_e.fill.mode != UiFillMode::Solid)
         {
             Flag("ui_editor.fill_per_glyph", m_e.text.fillPerGlyph, [](UiElement& e, bool v) { e.text.fillPerGlyph = v; });
             Tip("ui_editor.fill_per_glyph_tip");
@@ -381,30 +454,34 @@ private:
             Color("ui_editor.shadow_color", m_e.text.shadowColor, [](UiElement& e, const math::Vec4& v) { e.text.shadowColor = v; });
     }
 
-    void Font()
+    // A file of the project: from the list or dropped here.
+    template<typename Set>
+    void AssetChoice(const char* key, const std::string& current, const char* noneKey, const char* tip, const char* payloadType,
+                     std::initializer_list<std::string_view> extensions, Set&& set)
     {
-        value_ui::RowLabel(Translate("ui_editor.font"));
-        const std::string current = m_e.text.font;
-        const auto set = [&](const std::string& font) { ForAll([&](UiElement& e) { e.text.font = font; }); };
-        if (ImGui::BeginCombo("##ui_font", current.empty() ? Translate("ui_editor.font_default") : current.c_str()))
+        ImGui::PushID(key);
+        value_ui::RowLabel(Translate(key));
+        const auto setAll = [&](const std::string& path) { ForAll([&](UiElement& e) { set(e, path); }); };
+        if (ImGui::BeginCombo("##asset", current.empty() ? Translate(noneKey) : current.c_str()))
         {
-            static std::vector<std::string> fonts;
+            static std::vector<std::string> files;   // of the one list that is open
             if (ImGui::IsWindowAppearing())
-                fonts = ui_window::ListFonts(m_ctx);
-            if (ImGui::Selectable(Translate("ui_editor.font_default"), current.empty()))
-                set({});
-            for (const std::string& font : fonts)
-                if (ImGui::Selectable(font.c_str(), font == current))
-                    set(font);
+                files = ui_window::ListAssets(m_ctx, extensions);
+            if (ImGui::Selectable(Translate(noneKey), current.empty()))
+                setAll({});
+            for (const std::string& file : files)
+                if (ImGui::Selectable(file.c_str(), file == current))
+                    setAll(file);
             ImGui::EndCombo();
         }
-        Tip("ui_editor.font_tip");
+        Tip(tip);
         if (ImGui::BeginDragDropTarget())
         {
-            if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("KROM_ASSET_FONT"))
-                set(static_cast<const char*>(payload->Data));
+            if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(payloadType); payload && m_ctx.assetPipeline)
+                setAll(m_ctx.assetPipeline->ToAssetRelative(PathFromUtf8(static_cast<const char*>(payload->Data)).lexically_normal()));
             ImGui::EndDragDropTarget();
         }
+        ImGui::PopID();
     }
 
     EditorFrameContext& m_ctx;
@@ -425,9 +502,8 @@ bool DrawUiElementCard(EditorFrameContext& ctx)
         return false;
     value_ui::InlineLabelScope rows;
     card::Card c;
-    const bool text = element->type == UiElementType::Text;
-    if (card::Begin(c, "##ui_element_card", Translate(text ? "ui_editor.text" : "ui_editor.panel"),
-                    text ? ICON_LC_TYPE : ICON_LC_SQUARE, IM_COL32(110, 190, 235, 255)))
+    if (card::Begin(c, "##ui_element_card", ui_window::TypeName(element->type),
+                    ui_window::TypeIcon(element->type), IM_COL32(110, 190, 235, 255)))
     {
         // Own ids per element: a field that is being typed in ends with the selection.
         ImGui::PushID(static_cast<int>(doc->id));

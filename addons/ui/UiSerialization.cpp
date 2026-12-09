@@ -10,6 +10,7 @@ void WriteUiLayoutFields(serialization::JsonWriter& w, const UiLayoutComponent& 
     w.WriteString("layoutPath", c.layoutPath);
     w.WriteBool("visible", c.visible);
     w.WriteInt("order", c.order);
+    w.WriteBool("menu", c.menu);
 }
 
 UiLayoutComponent ReadUiLayoutFields(const serialization::JsonValue& v)
@@ -21,6 +22,8 @@ UiLayoutComponent ReadUiLayoutFields(const serialization::JsonValue& v)
         c.visible = visible->AsBool();
     if (const auto* order = v.Get("order"); order && order->IsNumber() && std::isfinite(order->numVal))
         c.order = static_cast<int32_t>(std::clamp(order->numVal, -100000.0, 100000.0));
+    if (const auto* menu = v.Get("menu"); menu && menu->IsBool())
+        c.menu = menu->AsBool();
     return c;
 }
 

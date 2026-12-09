@@ -1,6 +1,7 @@
 #include "addons/ui/UiLayout.hpp"
 
 #include "addons/text/FontLibrary.hpp"
+#include "addons/ui/UiImageLibrary.hpp"
 #include "serialization/SceneSerializer.hpp"
 
 #include <algorithm>
@@ -35,7 +36,11 @@ constexpr float kMaxUnits = 100000.f;
 template<typename T, size_t N>
 using Names = std::array<std::pair<const char*, T>, N>;
 
-constexpr Names<UiElementType, 2> kTypes{{{"panel", UiElementType::Panel}, {"text", UiElementType::Text}}};
+constexpr Names<UiElementType, 5> kTypes{{{"panel", UiElementType::Panel}, {"text", UiElementType::Text},
+                                          {"image", UiElementType::Image}, {"bar", UiElementType::Bar},
+                                          {"button", UiElementType::Button}}};
+constexpr Names<UiBarDirection, 4> kBarDirections{{{"right", UiBarDirection::Right}, {"left", UiBarDirection::Left},
+                                                   {"up", UiBarDirection::Up}, {"down", UiBarDirection::Down}}};
 constexpr Names<UiAnchor, 3> kAnchorsX{{{"left", UiAnchor::Start}, {"center", UiAnchor::Center}, {"right", UiAnchor::End}}};
 constexpr Names<UiAnchor, 3> kAnchorsY{{{"top", UiAnchor::Start}, {"center", UiAnchor::Center}, {"bottom", UiAnchor::End}}};
 constexpr Names<UiSizeMode, 4> kSizeModes{{{"fixed", UiSizeMode::Fixed}, {"percent", UiSizeMode::Percent},
@@ -143,6 +148,52 @@ void WriteAxis(JsonWriter& w, const char* key, const Names<UiAnchor, N>& anchors
     w.EndObject();
 }
 
+void ReadEdges(const JsonValue& parent, const char* key, UiEdges& out, float low = -kMaxUnits)
+{
+    const JsonValue* v = parent.Get(key);
+    if (!v || !v->IsObject())
+        return;
+    ReadNumber(*v, "left", out.left, low);
+    ReadNumber(*v, "top", out.top, low);
+    ReadNumber(*v, "right", out.right, low);
+    ReadNumber(*v, "bottom", out.bottom, low);
+}
+
+void WriteEdges(JsonWriter& w, const char* key, const UiEdges& edges)
+{
+    if (edges == UiEdges{})
+        return;
+    w.BeginObject(key);
+    w.WriteFloat("left", edges.left);
+    w.WriteFloat("top", edges.top);
+    w.WriteFloat("right", edges.right);
+    w.WriteFloat("bottom", edges.bottom);
+    w.EndObject();
+}
+
+void ReadFill(const JsonValue& parent, const char* key, UiFill& out)
+{
+    const JsonValue* v = parent.Get(key);
+    if (!v || !v->IsObject())
+        return;
+    ReadName(*v, "mode", kFillModes, out.mode);
+    if (const JsonValue* colors = v->Get("colors"); colors && colors->IsArray())
+        for (size_t i = 0; i < std::min(colors->arrayVal.size(), out.colors.size()); ++i)
+            (void)ParseColor(colors->At(i), out.colors[i]);
+}
+
+void WriteFill(JsonWriter& w, const char* key, const UiFill& fill)
+{
+    w.BeginObject(key);
+    w.WriteString("mode", NameOf(kFillModes, fill.mode));
+    w.BeginArray("colors");
+    const size_t count = fill.mode == UiFillMode::Solid ? 1u : fill.mode == UiFillMode::Corners ? 4u : 2u;
+    for (size_t i = 0; i < count; ++i)
+        w.WriteString("", ColorText(fill.colors[i]));
+    w.EndArray();
+    w.EndObject();
+}
+
 bool ReadElement(const JsonValue& v, UiElement& e, int depth, std::string& error)
 {
     if (!v.IsObject())
@@ -161,20 +212,8 @@ bool ReadElement(const JsonValue& v, UiElement& e, int depth, std::string& error
     ReadNumber(v, "opacity", e.opacity, 0.f, 1.f);
     ReadAxis(v, "x", kAnchorsX, e.x);
     ReadAxis(v, "y", kAnchorsY, e.y);
-    if (const JsonValue* p = v.Get("padding"); p && p->IsObject())
-    {
-        ReadNumber(*p, "left", e.padding.left);
-        ReadNumber(*p, "top", e.padding.top);
-        ReadNumber(*p, "right", e.padding.right);
-        ReadNumber(*p, "bottom", e.padding.bottom);
-    }
-    if (const JsonValue* f = v.Get("fill"); f && f->IsObject())
-    {
-        ReadName(*f, "mode", kFillModes, e.fill.mode);
-        if (const JsonValue* colors = f->Get("colors"); colors && colors->IsArray())
-            for (size_t i = 0; i < std::min(colors->arrayVal.size(), e.fill.colors.size()); ++i)
-                (void)ParseColor(colors->At(i), e.fill.colors[i]);
-    }
+    ReadEdges(v, "padding", e.padding);
+    ReadFill(v, "fill", e.fill);
     ReadNumber(v, "cornerRadius", e.cornerRadius, 0.f);
     ReadNumber(v, "borderWidth", e.borderWidth, 0.f);
     ReadColor(v, "borderColor", e.borderColor);
@@ -197,6 +236,28 @@ bool ReadElement(const JsonValue& v, UiElement& e, int depth, std::string& error
         ReadNumber(*t, "shadowY", s.shadowOffset.y, -1000.f, 1000.f);
         ReadColor(*t, "shadowColor", s.shadowColor);
     }
+    if (const JsonValue* i = v.Get("image"); i && i->IsObject())
+    {
+        ReadText(*i, "path", e.image.path);
+        ReadFlag(*i, "keepAspect", e.image.keepAspect);
+        ReadEdges(*i, "slice", e.image.slice, 0.f);
+    }
+    if (const JsonValue* b = v.Get("bar"); b && b->IsObject())
+    {
+        ReadNumber(*b, "value", e.bar.value, 0.f, 1.f);
+        ReadName(*b, "direction", kBarDirections, e.bar.direction);
+        ReadFill(*b, "fill", e.bar.fill);
+    }
+    if (const JsonValue* b = v.Get("button"); b && b->IsObject())
+    {
+        ReadText(*b, "event", e.button.event);
+        ReadFlag(*b, "enabled", e.button.enabled);
+        ReadFill(*b, "hover", e.button.hover);
+        ReadFill(*b, "pressed", e.button.pressed);
+        ReadFill(*b, "disabled", e.button.disabled);
+        ReadColor(*b, "textColor", e.button.textColor);
+        ReadColor(*b, "disabledTextColor", e.button.disabledTextColor);
+    }
     if (const JsonValue* children = v.Get("children"); children && children->IsArray())
         for (const JsonValue& child : children->arrayVal)
             if (!ReadElement(child, e.children.emplace_back(), depth + 1, error))
@@ -213,24 +274,9 @@ void WriteElement(JsonWriter& w, const UiElement& e)
     if (e.opacity != 1.f) w.WriteFloat("opacity", e.opacity);
     WriteAxis(w, "x", kAnchorsX, e.x);
     WriteAxis(w, "y", kAnchorsY, e.y);
-    if (e.padding != UiEdges{})
-    {
-        w.BeginObject("padding");
-        w.WriteFloat("left", e.padding.left);
-        w.WriteFloat("top", e.padding.top);
-        w.WriteFloat("right", e.padding.right);
-        w.WriteFloat("bottom", e.padding.bottom);
-        w.EndObject();
-    }
-    w.BeginObject("fill");
-    w.WriteString("mode", NameOf(kFillModes, e.fill.mode));
-    w.BeginArray("colors");
-    const size_t colorCount = e.fill.mode == UiFillMode::Solid ? 1u : e.fill.mode == UiFillMode::Corners ? 4u : 2u;
-    for (size_t i = 0; i < colorCount; ++i)
-        w.WriteString("", ColorText(e.fill.colors[i]));
-    w.EndArray();
-    w.EndObject();
-    if (e.type == UiElementType::Panel)
+    WriteEdges(w, "padding", e.padding);
+    WriteFill(w, "fill", e.fill);
+    if (e.type != UiElementType::Text)
     {
         if (e.cornerRadius != 0.f) w.WriteFloat("cornerRadius", e.cornerRadius);
         if (e.borderWidth != 0.f)
@@ -239,7 +285,7 @@ void WriteElement(JsonWriter& w, const UiElement& e)
             w.WriteString("borderColor", ColorText(e.borderColor));
         }
     }
-    else
+    if (UiHasText(e.type))
     {
         const UiTextStyle& s = e.text;
         w.BeginObject("text");
@@ -264,6 +310,34 @@ void WriteElement(JsonWriter& w, const UiElement& e)
             w.WriteFloat("shadowY", s.shadowOffset.y);
             w.WriteString("shadowColor", ColorText(s.shadowColor));
         }
+        w.EndObject();
+    }
+    if (e.type == UiElementType::Image || (e.type == UiElementType::Button && !e.image.path.empty()))
+    {
+        w.BeginObject("image");
+        w.WriteString("path", e.image.path);
+        w.WriteBool("keepAspect", e.image.keepAspect);
+        WriteEdges(w, "slice", e.image.slice);
+        w.EndObject();
+    }
+    if (e.type == UiElementType::Bar)
+    {
+        w.BeginObject("bar");
+        w.WriteFloat("value", e.bar.value);
+        w.WriteString("direction", NameOf(kBarDirections, e.bar.direction));
+        WriteFill(w, "fill", e.bar.fill);
+        w.EndObject();
+    }
+    if (e.type == UiElementType::Button)
+    {
+        w.BeginObject("button");
+        w.WriteString("event", e.button.event);
+        w.WriteBool("enabled", e.button.enabled);
+        WriteFill(w, "hover", e.button.hover);
+        WriteFill(w, "pressed", e.button.pressed);
+        WriteFill(w, "disabled", e.button.disabled);
+        w.WriteString("textColor", ColorText(e.button.textColor));
+        w.WriteString("disabledTextColor", ColorText(e.button.disabledTextColor));
         w.EndObject();
     }
     if (!e.children.empty())
@@ -292,6 +366,7 @@ bool ParseUiLayout(const std::string& json, UiLayout& out, std::string& error)
     }
     UiLayout layout;
     ReadFlag(root, "limitAspect", layout.limitAspect);
+    ReadText(root, "cancelEvent", layout.cancelEvent);
     for (const JsonValue& value : elements->arrayVal)
         if (!ReadElement(value, layout.elements.emplace_back(), 1, error))
             return false;
@@ -328,18 +403,25 @@ const std::vector<FieldRule>& ElementRules()
             {"mode", K::Name, NamesOf(kSizeModes)}, {"size", K::Number}, {"min", K::Number}, {"max", K::Number},
             {"marginStart", K::Number}, {"marginEnd", K::Number}};
     };
+    const std::vector<FieldRule> edges{{"left", K::Number}, {"top", K::Number}, {"right", K::Number}, {"bottom", K::Number}};
+    const std::vector<FieldRule> fill{{"mode", K::Name, NamesOf(kFillModes)}, {"colors", K::Colors}};
     static const std::vector<FieldRule> rules{
         {"visible", K::Flag}, {"opacity", K::Number},
         {"x", K::Object, {}, axis(NamesOf(kAnchorsX))},
         {"y", K::Object, {}, axis(NamesOf(kAnchorsY))},
-        {"padding", K::Object, {}, {{"left", K::Number}, {"top", K::Number}, {"right", K::Number}, {"bottom", K::Number}}},
-        {"fill", K::Object, {}, {{"mode", K::Name, NamesOf(kFillModes)}, {"colors", K::Colors}}},
+        {"padding", K::Object, {}, edges},
+        {"fill", K::Object, {}, fill},
         {"cornerRadius", K::Number}, {"borderWidth", K::Number}, {"borderColor", K::Color},
         {"text", K::Object, {}, {{"text", K::Text}, {"font", K::Text}, {"size", K::Number},
             {"alignX", K::Name, NamesOf(kAnchorsX)}, {"alignY", K::Name, NamesOf(kAnchorsY)}, {"wrap", K::Flag},
             {"fit", K::Name, NamesOf(kTextFits)}, {"minSize", K::Number}, {"lineSpacing", K::Number},
             {"fillPerGlyph", K::Flag}, {"outlineWidth", K::Number}, {"outlineColor", K::Color},
-            {"shadowX", K::Number}, {"shadowY", K::Number}, {"shadowColor", K::Color}}}};
+            {"shadowX", K::Number}, {"shadowY", K::Number}, {"shadowColor", K::Color}}},
+        {"image", K::Object, {}, {{"path", K::Text}, {"keepAspect", K::Flag}, {"slice", K::Object, {}, edges}}},
+        {"bar", K::Object, {}, {{"value", K::Number}, {"direction", K::Name, NamesOf(kBarDirections)}, {"fill", K::Object, {}, fill}}},
+        {"button", K::Object, {}, {{"event", K::Text}, {"enabled", K::Flag}, {"hover", K::Object, {}, fill},
+            {"pressed", K::Object, {}, fill}, {"disabled", K::Object, {}, fill}, {"textColor", K::Color},
+            {"disabledTextColor", K::Color}}}};
     return rules;
 }
 
@@ -414,6 +496,7 @@ std::string WriteUiLayout(const UiLayout& layout)
     w.BeginObject();
     w.WriteUint("version", 1u);
     w.WriteBool("limitAspect", layout.limitAspect);
+    if (!layout.cancelEvent.empty()) w.WriteString("cancelEvent", layout.cancelEvent);
     w.BeginArray("elements");
     for (const UiElement& element : layout.elements)
         WriteElement(w, element);
@@ -681,7 +764,7 @@ float ClampSize(const UiAxis& axis, float size)
 class Solver
 {
 public:
-    Solver(text::FontLibrary& fonts, UiSolved& out) : m_fonts(fonts), m_out(out) {}
+    Solver(text::FontLibrary& fonts, UiImageLibrary* images, UiSolved& out) : m_fonts(fonts), m_images(images), m_out(out) {}
 
     void Place(const UiElement& e, const UiRect& inner, float opacity, int32_t parent)
     {
@@ -696,7 +779,9 @@ public:
         box.rect.x = inner.x + Position(e.x, box.rect.width, inner.width);
         box.rect.y = inner.y + Position(e.y, box.rect.height, inner.height);
         const UiRect content = UiInnerRect(e, box.rect);
-        if (e.type == UiElementType::Text)
+        if (e.type == UiElementType::Button && !e.button.enabled)
+            box.state = UiButtonState::Disabled;
+        if (UiHasText(e.type))
         {
             box.text = LayoutUiText(e.text, m_fonts,
                                     e.x.mode == UiSizeMode::Content && e.x.maxSize <= 0.f ? 0.f : std::max(content.width, 0.01f),
@@ -764,10 +849,15 @@ private:
         return ClampSize(e.y, ContentHeight(e, width));
     }
 
+    [[nodiscard]] const UiImage* ImageOf(const UiElement& e) const
+    {
+        return m_images && UiHasImage(e.type) ? m_images->Get(e.image.path) : nullptr;
+    }
+
     float ContentWidth(const UiElement& e)
     {
         float width = 0.f;
-        if (e.type == UiElementType::Text)
+        if (UiHasText(e.type))
             width = LayoutUiText(e.text, m_fonts, 0.f, 0.f).width;
         for (const UiElement& child : e.children)
         {
@@ -777,14 +867,20 @@ private:
             const float own = child.x.mode == UiSizeMode::Fixed ? child.x.size : ContentWidth(child);
             width = std::max(width, Extent(child.x, ClampSize(child.x, own)));
         }
-        return width + e.padding.left + e.padding.right;
+        width += e.padding.left + e.padding.right;
+        // A picture fills the whole rectangle. With its aspect ratio it follows a fixed height.
+        if (const UiImage* image = ImageOf(e))
+            width = std::max(width, e.image.keepAspect && e.y.mode == UiSizeMode::Fixed
+                ? ClampSize(e.y, e.y.size) * static_cast<float>(image->width) / static_cast<float>(image->height)
+                : static_cast<float>(image->width));
+        return width;
     }
 
     float ContentHeight(const UiElement& e, float width)
     {
         const float inner = std::max(width - e.padding.left - e.padding.right, 0.f);
         float height = 0.f;
-        if (e.type == UiElementType::Text)
+        if (UiHasText(e.type))
             height = LayoutUiText(e.text, m_fonts, e.x.mode == UiSizeMode::Content && e.x.maxSize <= 0.f ? 0.f : std::max(inner, 0.01f), 0.f).height;
         for (const UiElement& child : e.children)
         {
@@ -793,38 +889,68 @@ private:
             const float own = child.y.mode == UiSizeMode::Fixed ? child.y.size : ContentHeight(child, Width(child, inner));
             height = std::max(height, Extent(child.y, ClampSize(child.y, own)));
         }
-        return height + e.padding.top + e.padding.bottom;
+        height += e.padding.top + e.padding.bottom;
+        if (const UiImage* image = ImageOf(e))
+            height = std::max(height, e.image.keepAspect
+                ? width * static_cast<float>(image->height) / static_cast<float>(image->width) : static_cast<float>(image->height));
+        return height;
     }
 
     text::FontLibrary& m_fonts;
+    UiImageLibrary* m_images;
     UiSolved& m_out;
 };
 
 } // namespace
 
-UiSolved SolveUiLayout(const UiLayout& layout, const UiScreen& screen, text::FontLibrary& fonts)
+UiSolved SolveUiLayout(const UiLayout& layout, const UiScreen& screen, text::FontLibrary& fonts, UiImageLibrary* images)
 {
     UiSolved solved;
     solved.canvas = ComputeUiCanvas(screen, layout.limitAspect);
-    Solver solver(fonts, solved);
+    Solver solver(fonts, images, solved);
     for (const UiElement& element : layout.elements)
         solver.Place(element, solved.canvas.area, 1.f, -1);
     return solved;
 }
 
-std::vector<UiProblem> FindUiProblems(const UiSolved& solved, text::FontLibrary& fonts)
+namespace {
+
+bool IsInside(const UiSolved& solved, int32_t box, size_t ancestor)
+{
+    while (box >= 0 && box != static_cast<int32_t>(ancestor))
+        box = solved.boxes[static_cast<size_t>(box)].parent;
+    return box >= 0;
+}
+
+} // namespace
+
+std::vector<UiProblem> FindUiProblems(const UiSolved& solved, text::FontLibrary& fonts, UiImageLibrary* images)
 {
     constexpr float kReadablePixels = 12.f;
     std::vector<UiProblem> problems;
     char buffer[64];
-    for (const UiBox& box : solved.boxes)
+    for (size_t index = 0; index < solved.boxes.size(); ++index)
     {
+        const UiBox& box = solved.boxes[index];
         const UiElement& e = *box.element;
         constexpr float kSlack = 0.5f;
         if (box.rect.x < -kSlack || box.rect.y < -kSlack || box.rect.Right() > solved.canvas.width + kSlack ||
             box.rect.Bottom() > solved.canvas.height + kSlack)
             problems.push_back({e.name, "reaches outside the screen", UiProblemKind::OutsideScreen, {}});
-        if (e.type != UiElementType::Text || e.text.text.empty())
+        if (images && UiHasImage(e.type) && !images->Get(e.image.path) && (e.type == UiElementType::Image || !e.image.path.empty()))
+            problems.push_back({e.name, e.image.path.empty() ? "no picture is chosen" : "picture '" + e.image.path + "' is missing or not usable",
+                                UiProblemKind::ImageMissing, e.image.path});
+        if (e.type == UiElementType::Button)
+            for (size_t i = 0; i < index; ++i)
+            {
+                const UiBox& other = solved.boxes[i];
+                if (other.element->type == UiElementType::Button && !IsInside(solved, box.parent, i) &&
+                    std::min(box.rect.Right(), other.rect.Right()) - std::max(box.rect.x, other.rect.x) > kSlack &&
+                    std::min(box.rect.Bottom(), other.rect.Bottom()) - std::max(box.rect.y, other.rect.y) > kSlack)
+                    problems.push_back({e.name, "lies on the button '" + other.element->name + "'", UiProblemKind::ButtonsOverlap,
+                                        other.element->name});
+            }
+        if (!UiHasText(e.type) || e.text.text.empty())
             continue;
         if (box.text.size * solved.canvas.scale < kReadablePixels)
         {
@@ -842,12 +968,12 @@ std::vector<UiProblem> FindUiProblems(const UiSolved& solved, text::FontLibrary&
         else if (const text::FontFace* face = fonts.Get(e.text.font))
         {
             std::string missing;
-            size_t index = 0;
-            while (index < e.text.text.size())
+            size_t next = 0;
+            while (next < e.text.text.size())
             {
-                const size_t start = index;
-                const uint32_t codepoint = text::DecodeUtf8(e.text.text, index);
-                const std::string character = e.text.text.substr(start, index - start);
+                const size_t start = next;
+                const uint32_t codepoint = text::DecodeUtf8(e.text.text, next);
+                const std::string character = e.text.text.substr(start, next - start);
                 if (codepoint >= 32u && !face->HasGlyph(codepoint) && missing.find(character) == std::string::npos)
                     missing += character;
             }

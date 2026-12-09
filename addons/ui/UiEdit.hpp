@@ -22,6 +22,7 @@ struct UiEditSpace
 {
     UiScreen screen;
     text::FontLibrary& fonts;
+    UiImageLibrary* images = nullptr;
 };
 
 // --- Addressing --------------------------------------------------------------
@@ -39,8 +40,12 @@ bool MakeUiNamesUnique(UiLayout& layout);
 [[nodiscard]] std::vector<std::string> UiTopmostPaths(const UiLayout& layout, const std::vector<std::string>& paths);
 
 // --- Structure: results are the new paths, empty = not possible ----------------
-// A new element with values that show up: a dark panel or a text in its own size.
+// A new element with values that show up, e.g. a dark panel or a text in its own size.
 [[nodiscard]] UiElement MakeUiElement(UiElementType type);
+// Chooses the picture of an image or a button. A button's first picture replaces the
+// dark colors of MakeUiElement by light ones, as a picture is multiplied with them.
+void SetUiPicture(UiElement& element, const std::string& path);
+[[nodiscard]] const char* DefaultUiName(UiElementType type);
 // index < 0: on top of its siblings.
 std::string AddUiElement(UiLayout& layout, const std::string& parentPath, UiElement element, int index = -1);
 bool RemoveUiElement(UiLayout& layout, const std::string& path);

@@ -621,7 +621,7 @@ genuine dependencies.
 | `text` | `engine_text` | library | screen text |
 | `postprocess` | `engine_postprocess` | library | post-process volumes, blended per frame by the hosts |
 | `particles` | `engine_particles_data` + `engine_particles` | library | particle emitters and simulation |
-| `ui` | `engine_ui_data` + `engine_ui` | library | game UI layouts (`*.kui`): anchors, sizes, text, gradients; drawn after post-AA (`frame.game_ui`) |
+| `ui` | `engine_ui_data` + `engine_ui` | library | game UI layouts (`*.kui`): anchors, sizes, text, gradients, pictures, bars, buttons; menu input (`UiMenuControl`); drawn after post-AA (`frame.game_ui`) |
 | `animation` | `engine_animation` | gameplay system | node/skeletal animation, skinning upload |
 | `script` | `engine_script` | gameplay system | C++ scripts, gameplay API, triggers |
 | `physics` | `engine_physics_data` + `engine_physics` | gameplay system | rigid bodies and colliders (Jolt), see below |
@@ -647,12 +647,14 @@ editor both use it, so a game behaves the same in both.
 
 ```text
 BeginFrame:  delta = frame delta * time scale (Time, FrameCount for scripts)
+game UI:     open menu gets mouse, keys and gamepad (button events → OnEvent of this frame);
+             the game sees no input while a menu is open
 host hook:   beforeScripts (runtime: tick callback, user systems)
 scripts:     ScriptList::Update  (OnStart / OnUpdate)
              script events       (OnEvent; events raised here arrive next frame)
              ScriptTriggerSystem (OnTriggerEnter / OnTriggerExit)
              collision events of the previous physics step (OnCollisionEnter / OnCollisionExit)
-deferred:    Destroy() requests, LoadScene() request
+deferred:    Destroy() requests, LoadScene() request, QuitGame()
 fixed:       PhysicsWorld::Sync
              per due fixed step (FixedTimestep, 1/60 s, at most 4 per frame):
                WriteBack (true pose) → ScriptList::FixedUpdate (OnFixedUpdate) → Sync → StepFixed

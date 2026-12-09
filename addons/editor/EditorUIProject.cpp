@@ -346,6 +346,12 @@ static bool SceneSelectionHasFocus()
 static void RunFileShortcutActions(EditorFrameContext& ctx)
 {
     ImGuiIO& io = ImGui::GetIO();
+    // Like the Stop button, wherever the focus is. Escape alone belongs to the game.
+    if (ctx.playActive && ctx.stopPlay && io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+    {
+        ctx.stopPlay();
+        return;
+    }
     // Das Spiel hat die Tastatur (Game-Reiter fokussiert): keine Editor-Kuerzel.
     if (ctx.gameViewFocused)
         return;

@@ -932,6 +932,9 @@ add_executable(krom_tests
     tests/test_mcp.cpp
     tests/test_editor_assistant.cpp
     tests/test_ai_agent.cpp)
+# The example scripts and layouts of the game UI run in test_ui.cpp.
+target_sources(krom_tests PRIVATE assets/examples/GameMenu.cpp assets/examples/HudExample.cpp)
+target_compile_definitions(krom_tests PRIVATE KROM_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets/examples")
 target_include_directories(krom_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/tests
     ${CMAKE_CURRENT_SOURCE_DIR}/addons/forward

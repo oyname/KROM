@@ -21,12 +21,16 @@ namespace engine::serialization { struct JsonValue; }
 
 namespace engine::addons::ui {
 
-enum class UiElementType : uint8_t { Panel, Text };
+class UiImageLibrary;
+
+enum class UiElementType : uint8_t { Panel, Text, Image, Bar, Button };
 enum class UiAnchor : uint8_t { Start, Center, End };          // left/top, middle, right/bottom
-// Content: as large as the text or the children plus padding.
+// Content: as large as the text, the picture (a pixel is a unit) or the children plus padding.
 enum class UiSizeMode : uint8_t { Fixed, Percent, Stretch, Content };
 enum class UiFillMode : uint8_t { Solid, Horizontal, Vertical, Corners };
 enum class UiTextFit : uint8_t { Overflow, Ellipsis, Shrink };
+enum class UiBarDirection : uint8_t { Right, Left, Up, Down };   // where a bar grows
+enum class UiButtonState : uint8_t { Normal, Hover, Pressed, Disabled };
 
 struct UiEdges
 {
@@ -77,6 +81,32 @@ struct UiTextStyle
     math::Vec4  shadowColor{0.f, 0.f, 0.f, 0.6f};
 };
 
+struct UiImageStyle
+{
+    std::string path;             // asset path
+    bool        keepAspect = false;
+    // Borders in pixels of the picture that keep their thickness; only the middle is
+    // stretched (9-slice). A pixel is a unit. Not together with keepAspect.
+    UiEdges     slice;
+};
+
+struct UiBarStyle
+{
+    float          value = 1.f;   // 0 to 1
+    UiBarDirection direction = UiBarDirection::Right;
+    UiFill         fill;          // the part that grows; a gradient belongs to the full bar and is uncovered
+};
+
+// Hover is also the look of the button chosen with keys or gamepad.
+struct UiButtonStyle
+{
+    std::string event;            // sent to the scripts of the object; empty = name of the element
+    bool        enabled = true;
+    UiFill      hover, pressed, disabled;
+    math::Vec4  textColor{1.f, 1.f, 1.f, 1.f};
+    math::Vec4  disabledTextColor{1.f, 1.f, 1.f, 0.4f};
+};
+
 struct UiElement
 {
     std::string   name;
@@ -85,20 +115,26 @@ struct UiElement
     float         opacity = 1.f;        // includes the children
     UiAxis        x, y;
     UiEdges       padding;              // space around children and text
-    UiFill        fill;                 // panel color or text color
-    // Panel
+    UiFill        fill;                 // color of the area or the text; a picture is multiplied with it
+    // Panel, Image, Bar, Button
     float         cornerRadius = 0.f;
     float         borderWidth = 0.f;    // inside the rectangle
     math::Vec4    borderColor{1.f, 1.f, 1.f, 1.f};
-    // Text
-    UiTextStyle   text;
+    UiTextStyle   text;                 // Text, Button
+    UiImageStyle  image;                // Image, Button (instead of a plain area)
+    UiBarStyle    bar;                  // Bar; the padding is the space around the growing part
+    UiButtonStyle button;               // Button
 
     std::vector<UiElement> children;    // later ones are drawn on top
 };
 
+[[nodiscard]] constexpr bool UiHasText(UiElementType type) noexcept { return type == UiElementType::Text || type == UiElementType::Button; }
+[[nodiscard]] constexpr bool UiHasImage(UiElementType type) noexcept { return type == UiElementType::Image || type == UiElementType::Button; }
+
 struct UiLayout
 {
     bool limitAspect = false;   // keep to the reference aspect ratio in the middle of wide screens
+    std::string cancelEvent;    // a menu sends it for Escape and the gamepad's B button; empty = none
     std::vector<UiElement> elements;
 };
 
@@ -164,7 +200,8 @@ struct UiBox
     int32_t     parent = -1;      // index of the parent box
     UiRect      rect;             // units
     float       opacity = 1.f;    // with all parents
-    UiTextBlock text;             // Text only
+    UiTextBlock text;             // Text, Button
+    UiButtonState state = UiButtonState::Normal;   // Button; hover and pressed are set by UiSystem
 };
 
 struct UiSolved
@@ -180,12 +217,16 @@ struct UiSolved
 [[nodiscard]] float MeasureUiText(std::string_view utf8, const text::FontFace& face, const text::FontFace* fallback,
                                   float size);
 
-// The boxes point into layout, which must outlive the result.
-[[nodiscard]] UiSolved SolveUiLayout(const UiLayout& layout, const UiScreen& screen, text::FontLibrary& fonts);
+// The boxes point into layout, which must outlive the result. Without images the
+// pictures have no size of their own.
+[[nodiscard]] UiSolved SolveUiLayout(const UiLayout& layout, const UiScreen& screen, text::FontLibrary& fonts,
+                                     UiImageLibrary* images = nullptr);
 
 // Things worth fixing, in plain words: text too small to read on this screen, text
-// cut off, elements outside the screen, missing fonts or characters.
-enum class UiProblemKind : uint8_t { OutsideScreen, TextTooSmall, TextCutOff, TextDoesNotFit, FontMissing, CharactersMissing };
+// cut off, elements outside the screen, missing fonts, characters or pictures, buttons
+// on top of each other.
+enum class UiProblemKind : uint8_t { OutsideScreen, TextTooSmall, TextCutOff, TextDoesNotFit, FontMissing, CharactersMissing,
+                                     ImageMissing, ButtonsOverlap };
 struct UiProblem
 {
     std::string   element;
@@ -193,6 +234,7 @@ struct UiProblem
     UiProblemKind kind = UiProblemKind::OutsideScreen;
     std::string   detail;    // pixels, font or characters, for a message in another language
 };
-[[nodiscard]] std::vector<UiProblem> FindUiProblems(const UiSolved& solved, text::FontLibrary& fonts);
+[[nodiscard]] std::vector<UiProblem> FindUiProblems(const UiSolved& solved, text::FontLibrary& fonts,
+                                                    UiImageLibrary* images = nullptr);
 
 } // namespace engine::addons::ui

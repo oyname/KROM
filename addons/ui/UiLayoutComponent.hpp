@@ -16,6 +16,7 @@ struct UiLayoutComponent
     std::string layoutPath;        // relative to the asset root, e.g. "UI/HUD.kui"
     bool        visible = true;
     int32_t     order = 0;         // higher is drawn later (on top)
+    bool        menu = false;      // gets mouse, keys and gamepad instead of the game while it is shown
 
     bool operator==(const UiLayoutComponent&) const = default;
 };

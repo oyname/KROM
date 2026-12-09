@@ -1366,44 +1366,52 @@ void OnUpdate(TickFn fn)
     Get().tickCallback = std::move(fn);
 }
 
+// What a game may see: nothing while a UI menu is open.
+static const engine::platform::IInput* GameInput()
+{
+    if (const engine::platform::IInput* input = Get().game.Menu().GameInput())
+        return input;
+    return Get().renderLoop.GetInput();
+}
+
 bool KeyDown(Key key)
 {
-    if (engine::platform::IInput* input = Get().renderLoop.GetInput())
+    if (const engine::platform::IInput* input = GameInput())
         return input->KeyDown(key);
     return false;
 }
 
 bool KeyHit(Key key)
 {
-    if (engine::platform::IInput* input = Get().renderLoop.GetInput())
+    if (const engine::platform::IInput* input = GameInput())
         return input->KeyHit(key);
     return false;
 }
 
 bool MouseButtonDown(MouseButton button)
 {
-    if (engine::platform::IInput* input = Get().renderLoop.GetInput())
+    if (const engine::platform::IInput* input = GameInput())
         return input->MouseButtonDown(button);
     return false;
 }
 
 int MouseDeltaX()
 {
-    if (engine::platform::IInput* input = Get().renderLoop.GetInput())
+    if (const engine::platform::IInput* input = GameInput())
         return input->MouseDeltaX();
     return 0;
 }
 
 int MouseDeltaY()
 {
-    if (engine::platform::IInput* input = Get().renderLoop.GetInput())
+    if (const engine::platform::IInput* input = GameInput())
         return input->MouseDeltaY();
     return 0;
 }
 
 float MouseScrollDelta()
 {
-    if (engine::platform::IInput* input = Get().renderLoop.GetInput())
+    if (const engine::platform::IInput* input = GameInput())
         return input->MouseScrollDelta();
     return 0.0f;
 }
@@ -2243,6 +2251,7 @@ int Run()
             internal::ForgetDestroyedEntities(state.sceneManager, *state.world, id);
             internal::DestroyEntityRecursive(*state.world, id);
         };
+        hooks.quit = [] { Quit(); };
         hooks.loadScene = [](const engine::script::SceneLoadRequest& request)
         {
             if (!request.path.empty())
@@ -2330,7 +2339,7 @@ int Run()
         if (engine::renderer::IDevice* device = state.renderLoop.GetRenderSystem().GetDevice(); device && swapchain)
         {
             const engine::addons::ui::UiFrame& uiFrame = game.Ui().Update(*state.world, viewportWidth, viewportHeight);
-            (void)state.uiRenderer.Prepare(*device, uiFrame, game.Ui().Fonts(), swapchain->GetBackbufferFormat());
+            (void)state.uiRenderer.Prepare(*device, uiFrame, game.Ui(), swapchain->GetBackbufferFormat());
             if (uiFrame.present)
                 frameCallbacks.Register("frame.game_ui", [&state](const engine::renderer::RGExecContext& execCtx) {
                     state.uiRenderer.Draw(execCtx);

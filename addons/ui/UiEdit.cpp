@@ -63,7 +63,7 @@ std::string UsableName(std::string name, UiElementType type)
     std::erase_if(name, [](char c) { return static_cast<unsigned char>(c) < 32u; });
     const size_t first = name.find_first_not_of(' ');
     if (first == std::string::npos)
-        return type == UiElementType::Text ? "Text" : "Panel";
+        return DefaultUiName(type);
     return name.substr(first, name.find_last_not_of(' ') - first + 1u);
 }
 
@@ -184,21 +184,105 @@ std::vector<std::string> UiTopmostPaths(const UiLayout& layout, const std::vecto
 // ---------------------------------------------------------------------------
 // Structure
 // ---------------------------------------------------------------------------
+const char* DefaultUiName(UiElementType type)
+{
+    switch (type)
+    {
+    case UiElementType::Text:   return "Text";
+    case UiElementType::Image:  return "Image";
+    case UiElementType::Bar:    return "Bar";
+    case UiElementType::Button: return "Button";
+    case UiElementType::Panel:  break;
+    }
+    return "Panel";
+}
+
+namespace {
+
+UiFill SolidFill(uint32_t rgba)
+{
+    const auto channel = [&](uint32_t shift) { return static_cast<float>((rgba >> shift) & 0xFFu) / 255.f; };
+    UiFill fill;
+    fill.colors.fill(math::Vec4{channel(24u), channel(16u), channel(8u), channel(0u)});
+    return fill;
+}
+
+bool SameSolid(const UiFill& a, const UiFill& b)
+{
+    const auto near = [](float x, float y) { return std::abs(x - y) < 0.5f / 255.f; };
+    const math::Vec4& p = a.colors[0];
+    const math::Vec4& q = b.colors[0];
+    return a.mode == UiFillMode::Solid && b.mode == UiFillMode::Solid &&
+           near(p.x, q.x) && near(p.y, q.y) && near(p.z, q.z) && near(p.w, q.w);
+}
+
+// After the first picture of a button, see SetUiPicture.
+void LightenPictureButton(UiElement& e)
+{
+    const UiElement plain = MakeUiElement(UiElementType::Button);
+    const auto lighten = [](UiFill& fill, const UiFill& from, uint32_t rgba) {
+        if (SameSolid(fill, from))
+            fill = SolidFill(rgba);
+    };
+    lighten(e.fill, plain.fill, 0xE0E0E0FFu);
+    lighten(e.button.hover, plain.button.hover, 0xFFFFFFFFu);
+    lighten(e.button.pressed, plain.button.pressed, 0xB0B0B0FFu);
+    lighten(e.button.disabled, plain.button.disabled, 0x808080A0u);
+}
+
+bool IsPlainButton(const UiElement& e) { return e.type == UiElementType::Button && e.image.path.empty(); }
+
+} // namespace
+
+void SetUiPicture(UiElement& element, const std::string& path)
+{
+    const bool first = IsPlainButton(element) && !path.empty();
+    element.image.path = path;
+    if (first)
+        LightenPictureButton(element);
+}
+
 UiElement MakeUiElement(UiElementType type)
 {
+    const auto solid = SolidFill;
     UiElement e;
     e.type = type;
-    if (type == UiElementType::Text)
+    e.name = DefaultUiName(type);
+    switch (type)
     {
-        e.name = "Text";
+    case UiElementType::Panel:
+        e.x.size = 320.f;
+        e.y.size = 120.f;
+        e.fill = solid(0x1B2230E0u);
+        break;
+    case UiElementType::Text:
         e.text.text = "Text";
         e.x.mode = e.y.mode = UiSizeMode::Content;
-        return e;
+        break;
+    case UiElementType::Image:
+        e.x.size = e.y.size = 128.f;
+        e.image.keepAspect = true;
+        break;
+    case UiElementType::Bar:
+        e.x.size = 400.f;
+        e.y.size = 32.f;
+        e.cornerRadius = 8.f;
+        e.padding = {4.f, 4.f, 4.f, 4.f};
+        e.fill = solid(0x10151FE0u);
+        e.bar.fill = solid(0x4CC46AFFu);
+        break;
+    case UiElementType::Button:
+        e.x.size = 320.f;
+        e.y.size = 72.f;
+        e.cornerRadius = 10.f;
+        e.fill = solid(0x2A3650F0u);
+        e.button.hover = solid(0x3E6FC4FFu);
+        e.button.pressed = solid(0x2B5096FFu);
+        e.button.disabled = solid(0x2A303CB0u);
+        e.text.text = "Button";
+        e.text.alignX = e.text.alignY = UiAnchor::Center;
+        break;
     }
-    e.name = "Panel";
-    e.x.size = 320.f;
-    e.y.size = 120.f;
-    e.fill.colors.fill(math::Vec4{27.f / 255.f, 34.f / 255.f, 48.f / 255.f, 224.f / 255.f});
     return e;
 }
 
@@ -256,7 +340,7 @@ std::string MoveUiElement(UiLayout& layout, const std::string& path, const std::
     std::optional<UiRect> before;
     if (space && UiParentPath(path) != parentPath)
     {
-        const UiSolved solved = SolveUiLayout(layout, space->screen, space->fonts);
+        const UiSolved solved = SolveUiLayout(layout, space->screen, space->fonts, space->images);
         for (const UiBox& box : solved.boxes)
             if (box.element == &at.Element())
                 before = box.rect;
@@ -268,7 +352,7 @@ std::string MoveUiElement(UiLayout& layout, const std::string& path, const std::
     const std::string moved = AddUiElement(layout, parentPath, std::move(element), index);
     if (before)
     {
-        const UiSolved solved = SolveUiLayout(layout, space->screen, space->fonts);
+        const UiSolved solved = SolveUiLayout(layout, space->screen, space->fonts, space->images);
         UiElement* now = FindUiElement(layout, moved);
         for (size_t i = 0; i < solved.boxes.size(); ++i)
             if (solved.boxes[i].element == now)
@@ -395,7 +479,7 @@ struct Placed
 // The shown ones of the topmost elements, in the order of paths.
 std::vector<Placed> FindPlaced(UiLayout& layout, const std::vector<std::string>& paths, const UiEditSpace& space)
 {
-    const UiSolved solved = SolveUiLayout(layout, space.screen, space.fonts);
+    const UiSolved solved = SolveUiLayout(layout, space.screen, space.fonts, space.images);
     std::vector<Placed> placed;
     for (const std::string& path : UiTopmostPaths(layout, paths))
     {
@@ -493,7 +577,9 @@ namespace {
 template<typename T, size_t N>
 using Choices = std::array<std::pair<const char*, T>, N>;
 
-constexpr Choices<UiElementType, 2> kTypes{{{"panel", UiElementType::Panel}, {"text", UiElementType::Text}}};
+constexpr Choices<UiElementType, 5> kTypes{{{"panel", UiElementType::Panel}, {"text", UiElementType::Text},
+                                            {"image", UiElementType::Image}, {"bar", UiElementType::Bar},
+                                            {"button", UiElementType::Button}}};
 constexpr Choices<UiOrder, 4> kOrders{{{"front", UiOrder::Front}, {"forward", UiOrder::Forward},
                                        {"backward", UiOrder::Backward}, {"back", UiOrder::Back}}};
 constexpr Choices<UiAlign, 6> kAligns{{{"left", UiAlign::Left}, {"center", UiAlign::CenterX}, {"right", UiAlign::Right},
@@ -628,7 +714,7 @@ private:
             return false;
         UiElement element = MakeUiElement(type);
         const JsonValue* fields = op.Get("fields");
-        if (fields && !ApplyUiFields(*fields, element, m_error))
+        if (fields && !ApplyFields(*fields, element))
             return false;
         std::string path = AddUiElement(m_layout, parent, std::move(element), index);
         if (path.empty())
@@ -637,6 +723,16 @@ private:
         if (op.Get("name") && (!Name(op, name) || !GiveName(path, name)))
             return false;
         m_created.push_back(path);
+        return true;
+    }
+
+    bool ApplyFields(const JsonValue& fields, UiElement& element)
+    {
+        const bool plain = IsPlainButton(element);
+        if (!ApplyUiFields(fields, element, m_error))
+            return false;
+        if (plain && !element.image.path.empty())
+            LightenPictureButton(element);
         return true;
     }
 
@@ -651,7 +747,7 @@ private:
         if (!fields)
             return Fail("'fields' is missing");
         for (const std::string& path : paths)
-            if (!ApplyUiFields(*fields, *FindUiElement(m_layout, path), m_error))
+            if (!ApplyFields(*fields, *FindUiElement(m_layout, path)))
                 return false;
         return true;
     }
@@ -728,11 +824,13 @@ private:
     bool Layout(const JsonValue& op)
     {
         const JsonValue* limit = op.Get("limitAspect");
-        if (!Only(op, {"limitAspect"}))
+        const JsonValue* cancel = op.Get("cancelEvent");
+        if (!Only(op, {"limitAspect", "cancelEvent"}))
             return false;
-        if (!limit || !limit->IsBool())
-            return Fail("'limitAspect' is true or false");
-        m_layout.limitAspect = limit->AsBool();
+        if ((!limit && !cancel) || (limit && !limit->IsBool()) || (cancel && !cancel->IsString()))
+            return Fail("'limitAspect' is true or false, 'cancelEvent' a name");
+        if (limit) m_layout.limitAspect = limit->AsBool();
+        if (cancel) m_layout.cancelEvent = cancel->AsString();
         return true;
     }
 

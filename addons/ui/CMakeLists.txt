@@ -2,7 +2,9 @@
 add_library(engine_ui_data STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/UiDrawList.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/UiEdit.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/UiImageLibrary.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/UiLayout.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/UiMenuControl.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/UiSerialization.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/UiSystem.cpp
 )
@@ -15,6 +17,7 @@ target_link_libraries(engine_ui_data
     PUBLIC
         engine_core
         engine_font
+        engine_asset_pipeline
 )
 
 # engine_ui: drawing; optional via KROM_WITH_UI. Without it layouts are loaded but
