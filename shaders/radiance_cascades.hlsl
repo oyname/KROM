@@ -25,14 +25,18 @@
 //   RC_CLEAR        compute: empties the table of probes and the counters.
 //   RC_MARK         compute, a thread per half-resolution texel: enters the probes
 //                   around its surface into the table, in every cascade.
-//   RC_COUNT        compute, the same: counts the rays of each probe of cascade 0.
+//   RC_COUNT        compute, the same: counts the rays of each probe of cascade 0
+//                   and sums its origins and normals.
+//   RC_GATHER       compute, a thread per probe of rcCascade (1-3): the sums of
+//                   the origins and normals of its 8 children.
 //   RC_CHAIN        compute, a thread per probe of rcCascade: gives the rays below
 //                   it a stretch of those of the probe above it.
 //   RC_CLEAR_BINS   compute, a thread per direction of the probes of rcCascade.
 //   RC_TRACE        compute, a thread per texel: its ray and where its light goes.
 //   RC_ACCUMULATE   compute, a thread per direction of rcCascade: adds the sums of
 //                   the last frames.
-//   RC_MERGE        compute, the same, from the last cascade to the first.
+//   RC_MERGE        compute, the same, from the last cascade to the first. Takes
+//                   only the parents the probe sees (Lumen's occlusion test).
 //   RC_IRRADIANCE   compute, 64 threads per probe of cascade 0: its light per
 //                   normal, in an 8 x 8 octahedron.
 //   RC_OUTPUT       pixel shader at half resolution: the light of a texel from the
@@ -83,12 +87,30 @@ static const uint RC_BIN_BASE[4] = { 0u, 524288u, 1572864u, 2621440u };   // 367
 static const uint RC_NONE = 0xFFFFFFFFu;
 static const uint RC_SUMS = RC_TABLE + RC_SLOTS;   // in the state: 2 words per bin
 static const float RC_REACH = 28.0f;    // probe distances a level of detail is used for
-static const float RC_LENGTH = 1.60f;   // end of the stretch of cascade 0 in probe distances
+// End of the stretch of cascade 0 in probe distances: 2 * sqrt(3), the diagonal of a
+// parent cell, as Lumen's MinTraceDistanceBeforeInterpolation. A shorter stretch
+// lets light reach a probe through the parents that a wall hides from it.
+static const float RC_LENGTH = 3.4641f;
 static const float RC_SCALE = 65536.0f; // fixed point of the sums of light
 static const float RC_MOST = 64.0f;     // bound of the light of a ray
 // The probes sit off round positions: on them rays ran exactly along the edges where
 // floor and wall only touch, and light leaked through.
 static const float3 RC_SHIFT = float3(0.137f, 0.211f, 0.173f);
+// For the occlusion test of RC_MERGE, which tests the probes of cascades 0-2 (the last
+// has no parents), so depths exist only for their RC_DEPTH_BINS bins. In gBins after
+// the bins: RC_FRAME_DEPTH, one word per such bin with the depths of this frame's rays
+// (sum in cm << 8 | rays); then RC_PROBE_SUMS, 8 words per probe: the sums of its ray
+// origins (relative to the corner of its cell, in probe distances * RC_SUM_SCALE), their
+// number and the sums of their normals (* RC_SUM_SCALE). In the state after the sums:
+// RC_DEPTHS, one word per such bin with the mean depth of its rays over the last
+// frames and their weight.
+static const uint RC_BINS = 3670016u;
+static const uint RC_DEPTH_BINS = 2621440u;   // RC_BIN_BASE[3]
+static const uint RC_FRAME_DEPTH = 4u * RC_BINS;
+static const uint RC_PROBE_SUMS = 4u * RC_BINS + RC_DEPTH_BINS;
+static const uint RC_DEPTHS = RC_TABLE + RC_SLOTS + 2u * RC_BINS;
+static const float RC_SUM_SCALE = 256.0f;
+static const float RC_ORIGIN_LIFT = 0.05f;   // metres off the surface, as the rays start
 
 uint RcDirections(uint c) { return 128u << (2u * c); }
 uint2 RcSides(uint c) { return uint2(16u, 8u) << c; }
@@ -141,6 +163,7 @@ uint RcBin(uint c, uint slot, float2 u)
 }
 // gWork per probe: its rays, their offset within those of its parent, the parent, the next ray.
 uint RcInfo(uint c, uint slot) { return 16u + (RC_POOL_BASE[c] + slot) * 4u; }
+uint RcProbeSums(uint c, uint slot) { return RC_PROBE_SUMS + 8u * (RC_POOL_BASE[c] + slot); }
 uint3 RcCorner(uint i) { return uint3(i & 1u, (i >> 1u) & 1u, (i >> 2u) & 1u); }
 float RcCornerWeight(float3 f, uint i) { const float3 w = lerp(1.0f - f, f, float3(RcCorner(i))); return w.x * w.y * w.z; }
 
@@ -328,6 +351,9 @@ void RcInsert(int3 g, uint c, uint lod)
         return;   // full: the place stays RC_NONE, its pixels take the cells
     const uint info = RcInfo(c, slot);
     gWork[info] = 0u; gWork[info + 1u] = 0u; gWork[info + 2u] = 0u; gWork[info + 3u] = 0u;
+    const uint sums = RcProbeSums(c, slot);
+    [unroll] for (uint i = 0u; i < 8u; ++i)
+        gBins[sums + i] = 0u;
     gState[RC_TABLE + RC_POOL_BASE[c] + slot] = RcKey(g, lod);
     gState[at] = slot + 1u;
 }
@@ -360,6 +386,59 @@ void main(uint3 id : SV_DispatchThreadID)
     const uint slot = gState[RcTableIndex(RcCoord(P, lod), 0u, lod)];
     if (slot != 0u && slot != RC_NONE)
         InterlockedAdd(gWork[RcInfo(0u, slot - 1u)], 1u);
+    // Origin and normal into the sums of the probes of cascade 0; RC_GATHER passes them up.
+    const int3 qn = (int3)round(n * RC_SUM_SCALE);
+    const uint last = next > 0.0f ? lod + 1u : lod;
+    [loop] for (uint l = lod; l <= last; ++l)
+    {
+        const int3 g = RcCoord(P, l);
+        const uint s = gState[RcTableIndex(g, 0u, l)];
+        if (s == 0u || s == RC_NONE)
+            continue;
+        const int3 q = (int3)round(((P + n * RC_ORIGIN_LIFT) / (rcSpacing * (float)(1u << l)) - RC_SHIFT - (float3)g) * RC_SUM_SCALE);
+        const uint sums = RcProbeSums(0u, s - 1u);
+        InterlockedAdd(gBins[sums], asuint(q.x));
+        InterlockedAdd(gBins[sums + 1u], asuint(q.y));
+        InterlockedAdd(gBins[sums + 2u], asuint(q.z));
+        InterlockedAdd(gBins[sums + 3u], 1u);
+        InterlockedAdd(gBins[sums + 4u], asuint(qn.x));
+        InterlockedAdd(gBins[sums + 5u], asuint(qn.y));
+        InterlockedAdd(gBins[sums + 6u], asuint(qn.z));
+    }
+}
+
+#elif defined(RC_GATHER)
+// The sums of a probe of rcCascade from those of its 8 children: the origins moved to
+// the corner of its own cell, by whole probe distances, so they stay exact.
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= min(gWork[rcCascade], RC_POOL[rcCascade]))
+        return;
+    const uint key = gState[RC_TABLE + RC_POOL_BASE[rcCascade] + id.x];
+    const int3 g = RcKeyCoord(key);
+    const uint lod = key & 3u;
+    int sums[7] = { 0, 0, 0, 0, 0, 0, 0 };
+    [loop] for (uint i = 0u; i < 8u; ++i)
+    {
+        const int3 corner = int3(RcCorner(i));
+        const uint s = gState[RcTableIndex(g * 2 + corner, rcCascade - 1u, lod)];
+        if (s == 0u || s == RC_NONE)
+            continue;
+        const uint from = RcProbeSums(rcCascade - 1u, s - 1u);
+        const int count = (int)gBins[from + 3u];
+        const int3 shift = corner * (int)(1u << (rcCascade - 1u)) * (int)RC_SUM_SCALE * count;
+        sums[0] += (int)gBins[from] + shift.x;
+        sums[1] += (int)gBins[from + 1u] + shift.y;
+        sums[2] += (int)gBins[from + 2u] + shift.z;
+        sums[3] += count;
+        sums[4] += (int)gBins[from + 4u];
+        sums[5] += (int)gBins[from + 5u];
+        sums[6] += (int)gBins[from + 6u];
+    }
+    const uint to = RcProbeSums(rcCascade, id.x);
+    [unroll] for (uint k = 0u; k < 7u; ++k)
+        gBins[to + k] = asuint(sums[k]);
 }
 
 #elif defined(RC_CHAIN)
@@ -392,6 +471,8 @@ void main(uint3 id : SV_DispatchThreadID)
         return;
     const uint at = (RC_BIN_BASE[rcCascade] + id.x) * 4u;
     gBins[at] = 0u; gBins[at + 1u] = 0u; gBins[at + 2u] = 0u; gBins[at + 3u] = 0u;
+    if (rcCascade + 1u < RC_CASCADES)
+        gBins[RC_FRAME_DEPTH + RC_BIN_BASE[rcCascade] + id.x] = 0u;
 }
 
 #elif defined(RC_TRACE)
@@ -448,6 +529,15 @@ void main(uint3 id : SV_DispatchThreadID)
     {
         const int3 g = RcCoord(P, l);
         const float m = t / (rcSpacing * (float)(1u << l));
+        // The depth goes into the probes of cascades 0-2 whether the ray ends there or
+        // not: RC_MERGE tests their parents against it.
+        const uint depth = (min((uint)(min(t, 655.0f) * 100.0f), 65535u) << 8u) | 1u;
+        [loop] for (c = 0u; c + 1u < RC_CASCADES; ++c)
+        {
+            const uint s = gState[RcTableIndex(g >> c, c, l)];
+            if (s != 0u && s != RC_NONE)
+                InterlockedAdd(gBins[RC_FRAME_DEPTH + RcBin(c, s - 1u, u)], depth);
+        }
         [loop] for (c = 0u; c < RC_CASCADES; ++c)
         {
             const bool ends = c == RC_CASCADES - 1u || m <= RcEnd(c);
@@ -487,6 +577,10 @@ void main(uint3 id : SV_DispatchThreadID)
     float passed = (float)(packed >> 16u);
     float rays = (float)(packed & 0xFFFFu);
     const uint key = gState[RC_TABLE + RC_POOL_BASE[rcCascade] + slot];
+    const bool withDepth = rcCascade + 1u < RC_CASCADES;
+    const uint frameDepth = withDepth ? gBins[RC_FRAME_DEPTH + bin] : 0u;
+    float depthSum = (float)(frameDepth >> 8u) * 0.01f;
+    float depthWeight = (float)(frameDepth & 255u);
     if (rcDecay > 0.0f)
     {
         // The same probe in the last frame, if it had one.
@@ -499,15 +593,31 @@ void main(uint3 id : SV_DispatchThreadID)
             light += ScUnpackRgb9e5(gLast[at]) * oldRays;
             passed += f16tof32(counts) * oldRays;
             rays += oldRays;
+            const uint oldDepth = withDepth ? gLast[RC_DEPTHS + RC_BIN_BASE[rcCascade] + (old - 1u) * directions + id.x % directions] : 0u;
+            const float oldWeight = f16tof32(oldDepth >> 16u) * rcDecay;
+            depthSum += f16tof32(oldDepth) * oldWeight;
+            depthWeight += oldWeight;
         }
     }
     const float share = 1.0f / max(rays, 1e-6f);
     const uint to = RC_SUMS + bin * 2u;
     gState[to] = ScPackRgb9e5(light * share);
     gState[to + 1u] = f32tof16(passed * share) | (f32tof16(rays) << 16u);
+    if (withDepth)
+        gState[RC_DEPTHS + bin] = f32tof16(depthWeight > 1e-4f ? depthSum / depthWeight : 0.0f) |
+                                  (f32tof16(min(depthWeight, 60000.0f)) << 16u);
 }
 
 #elif defined(RC_MERGE)
+// The mean ray origin of a probe and the sum of its normals; count: its rays.
+float3 RcProbeOrigin(uint c, int3 g, uint lod, uint slot, out float count, out float3 normal)
+{
+    const uint sums = RcProbeSums(c, slot);
+    count = (float)gBins[sums + 3u];
+    normal = float3((int)gBins[sums + 4u], (int)gBins[sums + 5u], (int)gBins[sums + 6u]);
+    const float3 mean = float3((int)gBins[sums], (int)gBins[sums + 1u], (int)gBins[sums + 2u]) / (RC_SUM_SCALE * max(count, 1.0f));
+    return ((float3)(g * (int)(1u << c)) + RC_SHIFT + mean) * (rcSpacing * (float)(1u << lod));
+}
 // The light from a direction from the start of cascade rcCascade on.
 [numthreads(32, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)
@@ -534,22 +644,51 @@ void main(uint3 id : SV_DispatchThreadID)
         const float3 f = float3(g - base * 2) * 0.5f - 0.25f;
         const uint2 side = RcSides(rcCascade);
         const uint2 texel = uint2((id.x % directions) % side.x, (id.x % directions) / side.x);
+        // Lumen's occlusion test (LumenRadianceCache.usf, spatial filter): a parent counts
+        // only if this probe's own rays reach a point beside it along the direction. The
+        // point lies half a parent cell diagonal out; further out, only parents with a
+        // long free view along a corridor would pass, and those are the bright ones. With
+        // no ray in that direction, the side of the surface decides. If no parent passes,
+        // all are taken, as without the test.
+        const uint lod = key & 3u;
+        float count; float3 normal;
+        const float3 origin = RcProbeOrigin(rcCascade, g, lod, slot, count, normal);
+        const float3 dir = RcDirection((float2(texel) + 0.5f) / float2(side));
+        const float reach = 0.8660254f * (float)(2u << rcCascade) * rcSpacing * (float)(1u << lod);
         float4 sum = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        float4 seen = float4(0.0f, 0.0f, 0.0f, 0.0f);
         [loop] for (uint i = 0u; i < 8u; ++i)
         {
-            const uint up = gState[RcTableIndex(base + int3(RcCorner(i)), rcCascade + 1u, key & 3u)];
+            const int3 pg = base + int3(RcCorner(i));
+            const uint up = gState[RcTableIndex(pg, rcCascade + 1u, lod)];
             if (up == 0u || up == RC_NONE)
                 continue;
             const float w = RcCornerWeight(f, i);
+            bool visible = true;
+            float parentCount; float3 parentNormal;
+            const float3 parent = RcProbeOrigin(rcCascade + 1u, pg, lod, up - 1u, parentCount, parentNormal);
+            const float3 toPoint = parent + dir * reach - origin;
+            const float distance = length(toPoint);
+            if (count > 0.5f && parentCount > 0.5f && distance > 1e-4f)
+            {
+                const uint depth = gState[RC_DEPTHS + RcBin(rcCascade, slot, RcDirectionUv(toPoint / distance))];
+                visible = f16tof32(depth >> 16u) > 1e-3f ? f16tof32(depth) >= distance : dot(toPoint, normal) >= 0.0f;
+            }
             const uint first = RC_BIN_BASE[rcCascade + 1u] + (up - 1u) * directions * 4u;
             [unroll] for (uint k = 0u; k < 4u; ++k)
             {
                 const uint2 child = texel * 2u + uint2(k & 1u, k >> 1u);
                 const uint v = gMerged[first + child.y * side.x * 2u + child.x];
                 if (v != RC_NONE)
-                    sum += float4(ScUnpackRgb9e5(v), 1.0f) * w;
+                {
+                    const float4 add = float4(ScUnpackRgb9e5(v), 1.0f) * w;
+                    sum += add;
+                    seen += visible ? add : float4(0.0f, 0.0f, 0.0f, 0.0f);
+                }
             }
         }
+        if (seen.a > 1e-4f)
+            sum = seen;
         if (sum.a > 1e-4f)
             light += passed * sum.rgb / sum.a;
         else if (passed < 0.95f)

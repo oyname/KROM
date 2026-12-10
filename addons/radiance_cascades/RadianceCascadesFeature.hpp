@@ -52,11 +52,12 @@ struct RadianceCascadesResources
     static constexpr uint32_t kTableWords = 4u * (131072u + 16384u + 2048u + 256u);   // RC_TABLE
     static constexpr uint32_t kSlots = 4096u + 2048u + 512u + 128u;                // RC_SLOTS
     static constexpr uint32_t kBins = 3670016u;                                    // RC_BIN_BASE[3] + 128 * 8192
+    static constexpr uint32_t kDepthBins = 2621440u;                               // RC_DEPTH_BINS: cascades 0-2
     static constexpr uint32_t Directions(uint32_t cascade) { return 128u << (2u * cascade); }
 
     enum Kernel : uint32_t
     {
-        kClear = 0, kMark, kMarkMs, kCount, kCountMs, kChain, kClearBins, kTrace, kTraceMs,
+        kClear = 0, kMark, kMarkMs, kCount, kCountMs, kGather, kChain, kClearBins, kTrace, kTraceMs,
         kAccumulate, kMerge, kIrradiance, kKernelCount
     };
     enum Output : uint32_t
