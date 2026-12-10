@@ -60,12 +60,14 @@ constexpr uint32_t kLastViewVectors = 10u;
 constexpr uint32_t kParamsSlot = 7u;        // every pass
 constexpr uint32_t kUavCount = 5u;          // state, work, bins, merged, irradiance
 constexpr uint32_t kWorkWords = 16u + 4u * Res::kSlots;
-constexpr uint64_t kStateWords = uint64_t(Res::kTableWords) + Res::kSlots + 3ull * Res::kBins;   // + RC_DEPTHS
+constexpr uint64_t kStateWords = uint64_t(Res::kTableWords) + Res::kSlots + 2ull * Res::kBins + Res::kDepthBins;   // + RC_DEPTHS
 constexpr uint64_t kIrradianceWords = 2ull * 64u * Res::kPool[0];
 
 uint32_t Groups(uint32_t threads) { return (threads + kGroup - 1u) / kGroup; }
 uint32_t Bins(uint32_t cascade) { return Res::kPool[cascade] * Res::Directions(cascade); }
 static_assert(Res::kBins == 4096u * 128u + 2048u * 512u + 512u * 2048u + 128u * 8192u);
+static_assert(Res::kDepthBins == Res::kBins - 128u * 8192u);
+constexpr uint64_t kBinWords = 4ull * Res::kBins + Res::kDepthBins + 8ull * Res::kSlots;   // + RC_FRAME_DEPTH, RC_PROBE_SUMS
 
 BufferHandle CreateStorage(IDevice& device, uint64_t count, const char* name)
 {
@@ -176,7 +178,7 @@ bool Create(Res& res)
         ok = ok && res.outputPipelines[i].IsValid();
     }
     res.work = CreateStorage(device, kWorkWords, "RadianceCascades_Work");
-    res.bins = CreateStorage(device, 5ull * Res::kBins + 8ull * Res::kSlots, "RadianceCascades_Bins");   // + RC_FRAME_DEPTH, RC_PROBE_SUMS
+    res.bins = CreateStorage(device, kBinWords, "RadianceCascades_Bins");
     res.merged = CreateStorage(device, Res::kBins, "RadianceCascades_Merged");
     res.irradiance = CreateStorage(device, kIrradianceWords, "RadianceCascades_Irradiance");
     for (BufferHandle h : { res.work, res.bins, res.merged, res.irradiance })
@@ -636,7 +638,7 @@ private:
 
 uint64_t RadianceCascadesMemory(uint32_t views)
 {
-    const uint64_t shared = kWorkWords + 5ull * Res::kBins + 8ull * Res::kSlots + Res::kBins + kIrradianceWords;
+    const uint64_t shared = kWorkWords + kBinWords + Res::kBins + kIrradianceWords;
     return (shared + 2ull * kStateWords * views) * sizeof(uint32_t);
 }
 

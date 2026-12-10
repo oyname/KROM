@@ -96,15 +96,18 @@ static const float RC_MOST = 64.0f;     // bound of the light of a ray
 // The probes sit off round positions: on them rays ran exactly along the edges where
 // floor and wall only touch, and light leaked through.
 static const float3 RC_SHIFT = float3(0.137f, 0.211f, 0.173f);
-// For the occlusion test of RC_MERGE. In gBins after the bins: RC_FRAME_DEPTH, one
-// word per bin with the depths of this frame's rays (sum in cm << 8 | rays); then
-// RC_PROBE_SUMS, 8 words per probe: the sums of its ray origins (relative to the
-// corner of its cell, in probe distances * RC_SUM_SCALE), their number and the sums of
-// their normals (* RC_SUM_SCALE). In the state after the sums: RC_DEPTHS, one word
-// per bin with the mean depth of its rays over the last frames and their weight.
+// For the occlusion test of RC_MERGE, which tests the probes of cascades 0-2 (the last
+// has no parents), so depths exist only for their RC_DEPTH_BINS bins. In gBins after
+// the bins: RC_FRAME_DEPTH, one word per such bin with the depths of this frame's rays
+// (sum in cm << 8 | rays); then RC_PROBE_SUMS, 8 words per probe: the sums of its ray
+// origins (relative to the corner of its cell, in probe distances * RC_SUM_SCALE), their
+// number and the sums of their normals (* RC_SUM_SCALE). In the state after the sums:
+// RC_DEPTHS, one word per such bin with the mean depth of its rays over the last
+// frames and their weight.
 static const uint RC_BINS = 3670016u;
+static const uint RC_DEPTH_BINS = 2621440u;   // RC_BIN_BASE[3]
 static const uint RC_FRAME_DEPTH = 4u * RC_BINS;
-static const uint RC_PROBE_SUMS = 5u * RC_BINS;
+static const uint RC_PROBE_SUMS = 4u * RC_BINS + RC_DEPTH_BINS;
 static const uint RC_DEPTHS = RC_TABLE + RC_SLOTS + 2u * RC_BINS;
 static const float RC_SUM_SCALE = 256.0f;
 static const float RC_ORIGIN_LIFT = 0.05f;   // metres off the surface, as the rays start
@@ -468,7 +471,8 @@ void main(uint3 id : SV_DispatchThreadID)
         return;
     const uint at = (RC_BIN_BASE[rcCascade] + id.x) * 4u;
     gBins[at] = 0u; gBins[at + 1u] = 0u; gBins[at + 2u] = 0u; gBins[at + 3u] = 0u;
-    gBins[RC_FRAME_DEPTH + RC_BIN_BASE[rcCascade] + id.x] = 0u;
+    if (rcCascade + 1u < RC_CASCADES)
+        gBins[RC_FRAME_DEPTH + RC_BIN_BASE[rcCascade] + id.x] = 0u;
 }
 
 #elif defined(RC_TRACE)
@@ -573,7 +577,8 @@ void main(uint3 id : SV_DispatchThreadID)
     float passed = (float)(packed >> 16u);
     float rays = (float)(packed & 0xFFFFu);
     const uint key = gState[RC_TABLE + RC_POOL_BASE[rcCascade] + slot];
-    const uint frameDepth = rcCascade + 1u < RC_CASCADES ? gBins[RC_FRAME_DEPTH + bin] : 0u;
+    const bool withDepth = rcCascade + 1u < RC_CASCADES;
+    const uint frameDepth = withDepth ? gBins[RC_FRAME_DEPTH + bin] : 0u;
     float depthSum = (float)(frameDepth >> 8u) * 0.01f;
     float depthWeight = (float)(frameDepth & 255u);
     if (rcDecay > 0.0f)
@@ -588,7 +593,7 @@ void main(uint3 id : SV_DispatchThreadID)
             light += ScUnpackRgb9e5(gLast[at]) * oldRays;
             passed += f16tof32(counts) * oldRays;
             rays += oldRays;
-            const uint oldDepth = gLast[RC_DEPTHS + RC_BIN_BASE[rcCascade] + (old - 1u) * directions + id.x % directions];
+            const uint oldDepth = withDepth ? gLast[RC_DEPTHS + RC_BIN_BASE[rcCascade] + (old - 1u) * directions + id.x % directions] : 0u;
             const float oldWeight = f16tof32(oldDepth >> 16u) * rcDecay;
             depthSum += f16tof32(oldDepth) * oldWeight;
             depthWeight += oldWeight;
@@ -598,8 +603,9 @@ void main(uint3 id : SV_DispatchThreadID)
     const uint to = RC_SUMS + bin * 2u;
     gState[to] = ScPackRgb9e5(light * share);
     gState[to + 1u] = f32tof16(passed * share) | (f32tof16(rays) << 16u);
-    gState[RC_DEPTHS + bin] = f32tof16(depthWeight > 1e-4f ? depthSum / depthWeight : 0.0f) |
-                              (f32tof16(min(depthWeight, 60000.0f)) << 16u);
+    if (withDepth)
+        gState[RC_DEPTHS + bin] = f32tof16(depthWeight > 1e-4f ? depthSum / depthWeight : 0.0f) |
+                                  (f32tof16(min(depthWeight, 60000.0f)) << 16u);
 }
 
 #elif defined(RC_MERGE)
