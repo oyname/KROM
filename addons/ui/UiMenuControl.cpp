@@ -572,7 +572,11 @@ bool UiMenuControl::Run(UiSystem& system, const UiMenuCommand& command, std::str
             return false;
         }
         if (command.kind == UiMenuCommand::Kind::Type)
-            InsertIntoField(system, *field, command.text);
+        {
+            // Nothing typed changes nothing, also not a selection.
+            if (!command.text.empty())
+                InsertIntoField(system, *field, command.text);
+        }
         else
         {
             UiFieldKey key{};

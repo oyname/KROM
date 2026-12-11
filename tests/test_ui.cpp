@@ -1325,6 +1325,8 @@ void TestTextFieldInput(test::TestContext& ctx)
     CHECK(ctx, menu.Run(system, {UiMenuCommand::Kind::Type, {}, 0, 0, "x"}, error));
     CHECK_EQ(ctx, content("Name"), std::string("x@"));
     CHECK(ctx, menu.Run(system, {UiMenuCommand::Kind::Key, {}, 0, 0, "end", true}, error) && cursor().anchor == 1u && cursor().caret == 2u);
+    // Typing nothing only reads the state: the selection stays.
+    CHECK(ctx, menu.Run(system, {UiMenuCommand::Kind::Type, {}, 0, 0, ""}, error) && cursor().anchor == 1u && cursor().caret == 2u);
     CHECK(ctx, menu.Run(system, {UiMenuCommand::Kind::Key, {}, 0, 0, "backspace"}, error));
     CHECK_EQ(ctx, content("Name"), std::string("x"));
     CHECK(ctx, !menu.Run(system, {UiMenuCommand::Kind::Key, {}, 0, 0, "tab"}, error) && !error.empty());
