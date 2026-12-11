@@ -23,13 +23,15 @@ using Res = RadianceCascadesResources;
 const char* const kRadianceCascadesKernelHlsl[Res::kKernelCount] = {
     RC_KERNEL("RC_CLEAR"), RC_KERNEL("RC_MARK"), RC_KERNEL_MS("RC_MARK"), RC_KERNEL("RC_COUNT"), RC_KERNEL_MS("RC_COUNT"),
     RC_KERNEL("RC_GATHER"), RC_KERNEL("RC_CHAIN"), RC_KERNEL("RC_CLEAR_BINS"), RC_KERNEL("RC_TRACE"), RC_KERNEL_MS("RC_TRACE"),
-    RC_KERNEL("RC_ACCUMULATE"), RC_KERNEL("RC_MERGE"), RC_KERNEL("RC_IRRADIANCE"),
+    RC_KERNEL("RC_ACCUMULATE"), RC_KERNEL("RC_MERGE"), RC_KERNEL("RC_IRRADIANCE"), RC_KERNEL("RC_EMITTERS"),
+    RC_KERNEL("RC_EMISSIVE"),
 };
 const char* const kRadianceCascadesKernelNames[Res::kKernelCount] = {
     "radiance_cascades_clear.cs", "radiance_cascades_mark.cs", "radiance_cascades_mark_ms.cs",
     "radiance_cascades_count.cs", "radiance_cascades_count_ms.cs", "radiance_cascades_gather.cs", "radiance_cascades_chain.cs",
     "radiance_cascades_clear_bins.cs", "radiance_cascades_trace.cs", "radiance_cascades_trace_ms.cs",
     "radiance_cascades_accumulate.cs", "radiance_cascades_merge.cs", "radiance_cascades_irradiance.cs",
+    "radiance_cascades_emitters.cs", "radiance_cascades_emissive.cs",
 };
 const char* const kRadianceCascadesOutputHlsl[Res::kOutputCount] = {
     RC_KERNEL("RC_OUTPUT"), RC_KERNEL_MS("RC_OUTPUT"), RC_KERNEL("RC_BLUR_X"), RC_KERNEL("RC_BLUR_Y"),
@@ -59,15 +61,17 @@ constexpr uint32_t kLastViewSlot = 6u;      // the temporal pass
 constexpr uint32_t kLastViewVectors = 10u;
 constexpr uint32_t kParamsSlot = 7u;        // every pass
 constexpr uint32_t kUavCount = 5u;          // state, work, bins, merged, irradiance
-constexpr uint32_t kWorkWords = 16u + 4u * Res::kSlots;
-constexpr uint64_t kStateWords = uint64_t(Res::kTableWords) + Res::kSlots + 2ull * Res::kBins + Res::kDepthBins;   // + RC_DEPTHS
+constexpr uint32_t kWorkWords = 16u + 4u * Res::kSlots + 1u + 64u * 17u;   // + RC_EMITTER_COUNT, RC_EMITTER_LIST
+constexpr uint64_t kStateWords = uint64_t(Res::kTableWords) + Res::kSlots + 2ull * Res::kBins + Res::kDepthBins +   // + RC_DEPTHS
+                                 2ull * 64u * Res::kPool[0];                                                    // + RC_NEE
 constexpr uint64_t kIrradianceWords = 2ull * 64u * Res::kPool[0];
 
 uint32_t Groups(uint32_t threads) { return (threads + kGroup - 1u) / kGroup; }
 uint32_t Bins(uint32_t cascade) { return Res::kPool[cascade] * Res::Directions(cascade); }
 static_assert(Res::kBins == 4096u * 128u + 2048u * 512u + 512u * 2048u + 128u * 8192u);
 static_assert(Res::kDepthBins == Res::kBins - 128u * 8192u);
-constexpr uint64_t kBinWords = 4ull * Res::kBins + Res::kDepthBins + 8ull * Res::kSlots;   // + RC_FRAME_DEPTH, RC_PROBE_SUMS
+constexpr uint64_t kBinWords = 4ull * Res::kBins + Res::kDepthBins + 8ull * Res::kSlots +   // + RC_FRAME_DEPTH, RC_PROBE_SUMS
+                               3ull * 128u * Res::kPool[0];                           // + RC_NEE_LIST
 
 BufferHandle CreateStorage(IDevice& device, uint64_t count, const char* name)
 {
@@ -357,7 +361,12 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
         for (uint32_t i = 0u; i < Res::kCascades; ++i)
             run(Res::kClearBins, i, Groups(Bins(i)));
     });
-    timed("Rays", [&] { run(Res::kTrace, 0u, gx, gy); });
+    timed("Rays", [&]
+    {
+        run(Res::kEmitters, 0u, 1u);
+        run(Res::kTrace, 0u, gx, gy);
+    });
+    timed("Emissive", [&] { run(Res::kEmissive, 0u, Res::kPool[0]); });
     timed("Merge", [&]
     {
         for (uint32_t i = 0u; i < Res::kCascades; ++i)
