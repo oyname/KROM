@@ -203,7 +203,6 @@ private:
         RenderTargetHandle renderTarget  = RenderTargetHandle::Invalid();
         TextureHandle      colorTexture  = TextureHandle::Invalid();
         uint64_t           availableAfterFence = 0u;
-        uint32_t           lastFrameSlot = UINT32_MAX;
         uint64_t           lastUsedFrame = 0u;   // m_frameCounter of its last use
         bool               inUse         = false;
     };

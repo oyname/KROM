@@ -133,6 +133,7 @@ namespace engine::renderer::vulkan {
         VkImageUsageFlags usage = 0u;
         bool           ownsImage = true;
         bool           contentsUndefined = false;
+        bool           reuseBarrierPending = false;   // see ICommandList::BeginTransientReuse
         uint32_t       uploadedMipMask = 0u;   // bit N set = at least one subresource of mip N has been uploaded
         uint32_t       uploadedSubresourceCount = 0u; // uploaded (mip,layer) pairs
         ResourceStateRecord stateRecord{};
@@ -322,6 +323,7 @@ namespace engine::renderer::vulkan {
         void TransitionResource(BufferHandle buffer, ResourceState before, ResourceState after) override;
         void TransitionResource(TextureHandle texture, ResourceState before, ResourceState after) override;
         void TransitionRenderTarget(RenderTargetHandle rt, ResourceState before, ResourceState after) override;
+        void BeginTransientReuse(RenderTargetHandle rt) override;
         void CopyBuffer(BufferHandle dst, uint64_t dstOffset, BufferHandle src, uint64_t srcOffset, uint64_t size) override;
         void CopyTexture(TextureHandle dst, uint32_t dstMip, TextureHandle src, uint32_t srcMip) override;
         void Submit(const CommandSubmissionDesc& submission) override;

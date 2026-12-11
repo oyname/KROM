@@ -638,7 +638,10 @@ static void TestRenderGraphPhysicalHandleValidation(test::TestContext& ctx)
         .Present(bb)
         .Execute([](const RGExecContext&){});
 
-    CHECK(ctx, !rg.Compile());
+    // The pass order is planned without targets; a frame needs them.
+    CompiledFrame frame;
+    CHECK(ctx, !rg.Compile(frame));
+    CHECK(ctx, !frame.valid);
 }
 
 static void TestRenderGraphWriteAfterReadDependency(test::TestContext& ctx)

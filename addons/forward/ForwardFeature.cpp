@@ -1848,7 +1848,14 @@ float4 main(PSInput IN) : SV_TARGET
                                     !bloomResources->initialized || !((*bloomResources).*pipeline).IsValid())
                                     return;
 
-                                const TextureHandle sourceTex = execCtx.GetTexture(state->resources.*source);
+                                // The extract reads the final scene colour: with a scene
+                                // composite (GTAO, SSR) that one, with reflections,
+                                // transparent draws, particles and TAA, like tonemap.
+                                const rendergraph::RGResourceID sourceId =
+                                    (bindsExposure && state->resources.gtaoComposite != rendergraph::RG_INVALID_RESOURCE)
+                                    ? state->resources.gtaoComposite
+                                    : state->resources.*source;
+                                const TextureHandle sourceTex = execCtx.GetTexture(sourceId);
                                 if (!sourceTex.IsValid())
                                     return;
 

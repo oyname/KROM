@@ -729,6 +729,8 @@ namespace engine::renderer {
                 taa.accesses.push_back({
                     p.sceneCompositeEnabled ? kSceneCompositeResource : std::string(StandardFrameResources::HDRSceneColor),
                     FrameRecipeAccessKind::WriteRenderTarget});
+                if (p.sceneCompositeEnabled)   // reads the depth of HDRSceneColor
+                    taa.keepAlive.push_back(std::string(StandardFrameResources::HDRSceneColor));
                 recipe.passes.push_back(std::move(taa));
             }
 

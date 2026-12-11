@@ -769,59 +769,80 @@ void GpuResourceRuntime::AllocateTransientTargets(rendergraph::RenderGraph& rg)
         return std::max(1u, m_framesInFlight) * requiredCount;
     };
 
-    for (size_t i = 0; i < rg.GetResources().size(); ++i)
+    // Resources in the order their passes run, so a target whose resource is done
+    // can go to one that starts later. Without a compiled graph each resource keeps
+    // its own target for the whole graph.
+    const auto& resources = rg.GetResources();
+    const bool haveSpans = rg.IsValid();
+    std::vector<size_t> order;
+    for (size_t i = 0; i < resources.size(); ++i)
     {
-        const auto& res = rg.GetResources()[i];
+        const auto& res = resources[i];
         if (res.lifetime != rendergraph::RGResourceLifetime::Transient)
             continue;
         if (res.renderTarget.IsValid() || res.depthAttachmentOf != rendergraph::RG_INVALID_RESOURCE)
             continue;
+        order.push_back(i);
+    }
+    const auto spanOf = [&](size_t i) -> std::pair<uint32_t, uint32_t>
+    {
+        const auto& res = resources[i];
+        if (!haveSpans || res.firstUseOrder == UINT32_MAX || res.externalOutput)
+            return { 0u, UINT32_MAX };
+        return { res.firstUseOrder, res.lastUseOrder };
+    };
+    std::stable_sort(order.begin(), order.end(),
+        [&](size_t a, size_t b) { return spanOf(a).first < spanOf(b).first; });
 
-        RenderTargetDesc desc = buildDesc(res);
+    // Per pool entry: the last pass position of the resource this graph gave it
+    // to, or kFree while this graph has not used it.
+    constexpr uint32_t kFree = UINT32_MAX - 1u;
+    std::vector<uint32_t> busyUntil(m_transientRTPool.size(), kFree);
 
-        PooledTransientRT* pooledMatch = nullptr;
-        PooledTransientRT* blockedMatch = nullptr;
+    for (const size_t i : order)
+    {
+        const auto& res = resources[i];
+        const RenderTargetDesc desc = buildDesc(res);
+        const auto [first, last] = spanOf(i);
+
+        // The first fitting target in pool order: one no other graph holds (and,
+        // where a fence still guards it, whose frame has finished), or one this
+        // graph is done with. The same order every frame gives every resource the
+        // same target, so the backend's descriptor cache keeps hitting.
+        size_t pick = SIZE_MAX;
+        size_t blocked = SIZE_MAX;
         uint64_t blockedFenceValue = UINT64_MAX;
         uint32_t matchingDescCount = 0u;
-
-        for (PooledTransientRT& pooled : m_transientRTPool)
+        for (size_t p = 0; p < m_transientRTPool.size(); ++p)
         {
-            if (!pooled.renderTarget.IsValid())
+            const PooledTransientRT& pooled = m_transientRTPool[p];
+            if (!pooled.renderTarget.IsValid() || !Matches(pooled.desc, desc))
                 continue;
-            if (!Matches(pooled.desc, desc))
-                continue;
-
             ++matchingDescCount;
-            if (pooled.inUse)
-                continue;
-
-            // Prefer the target this frame slot used last time (its frame has
-            // finished, BeginFrame waited for it), else the one free the longest.
-            // Taking simply the first free one would depend on GPU timing, so the
-            // bound texture combinations would change from frame to frame and
-            // miss the backend's descriptor cache. Per slot they repeat every
-            // frame-slot cycle, like the per-frame buffers.
-            if (pooled.availableAfterFence <= m_completedFenceValue)
+            if (busyUntil[p] != kFree)
             {
-                const bool sameSlot = pooled.lastFrameSlot == m_currentFrameSlot;
-                const bool matchSameSlot = pooledMatch && pooledMatch->lastFrameSlot == m_currentFrameSlot;
-                if (!pooledMatch ||
-                    (sameSlot && !matchSameSlot) ||
-                    (sameSlot == matchSameSlot && pooled.availableAfterFence < pooledMatch->availableAfterFence))
+                if (busyUntil[p] < first)
                 {
-                    pooledMatch = &pooled;
+                    pick = p;
+                    break;
                 }
                 continue;
             }
-
+            if (pooled.inUse)
+                continue;
+            if (pooled.availableAfterFence <= m_completedFenceValue)
+            {
+                pick = p;
+                break;
+            }
             if (pooled.availableAfterFence < blockedFenceValue)
             {
                 blockedFenceValue = pooled.availableAfterFence;
-                blockedMatch = &pooled;
+                blocked = p;
             }
         }
 
-        if (!pooledMatch && blockedMatch && matchingDescCount >= maxResidentForDesc(desc) && m_frameFence)
+        if (pick == SIZE_MAX && blocked != SIZE_MAX && matchingDescCount >= maxResidentForDesc(desc) && m_frameFence)
         {
             const char* debugName = desc.debugName.empty() ? "TransientRT" : desc.debugName.c_str();
             Debug::LogVerbose("GpuResourceRuntime: Wait - transient target '%s' fence=%llu",
@@ -830,10 +851,10 @@ void GpuResourceRuntime::AllocateTransientTargets(rendergraph::RenderGraph& rg)
             m_frameFence->Wait(blockedFenceValue);
             m_completedFenceValue = blockedFenceValue;
             RetireCompleted(m_completedFenceValue);
-            pooledMatch = blockedMatch;
+            pick = blocked;
         }
 
-        if (!pooledMatch)
+        if (pick == SIZE_MAX)
         {
             PooledTransientRT pooled;
             pooled.desc = desc;
@@ -844,15 +865,17 @@ void GpuResourceRuntime::AllocateTransientTargets(rendergraph::RenderGraph& rg)
             pooled.availableAfterFence = 0u;
             pooled.inUse = false;
             m_transientRTPool.push_back(pooled);
-            pooledMatch = &m_transientRTPool.back();
+            busyUntil.push_back(kFree);
+            pick = m_transientRTPool.size() - 1u;
         }
 
-        pooledMatch->inUse = true;
-        pooledMatch->lastFrameSlot = m_currentFrameSlot;
-        pooledMatch->lastUsedFrame = m_frameCounter;
+        PooledTransientRT& chosen = m_transientRTPool[pick];
+        chosen.inUse = true;
+        chosen.lastUsedFrame = m_frameCounter;
+        busyUntil[pick] = last == UINT32_MAX ? UINT32_MAX : last;
         rg.SetTransientRenderTarget(static_cast<rendergraph::RGResourceID>(i),
-                                    pooledMatch->renderTarget,
-                                    pooledMatch->colorTexture);
+                                    chosen.renderTarget,
+                                    chosen.colorTexture);
     }
 
     for (const auto& res : rg.GetResources())
@@ -882,7 +905,12 @@ void GpuResourceRuntime::ReleaseTransientTargets(const rendergraph::CompiledFram
             if (pooled.renderTarget != res.renderTarget)
                 continue;
             pooled.inUse = false;
-            pooled.availableAfterFence = std::max(pooled.availableAfterFence, retirementFenceValue);
+            // On one queue the next user is recorded after this frame, and the
+            // backend orders the two (DX11 itself, Vulkan through the barrier of
+            // ICommandList::BeginTransientReuse), so the target is free at once.
+            // Work spread over several queues still waits for the frame's fence.
+            if (frame.queueModel != rendergraph::FrameQueueModel::SingleGraphicsQueueV1)
+                pooled.availableAfterFence = std::max(pooled.availableAfterFence, retirementFenceValue);
             break;
         }
     }

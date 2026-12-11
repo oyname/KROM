@@ -460,6 +460,12 @@ public:
     virtual void TransitionResource(BufferHandle  buffer,  ResourceState before, ResourceState after) = 0;
     virtual void TransitionResource(TextureHandle texture, ResourceState before, ResourceState after) = 0;
     virtual void TransitionRenderTarget(RenderTargetHandle rt, ResourceState before, ResourceState after) = 0;
+    // A pooled transient target starts holding a new resource. Earlier work on
+    // this queue (an earlier view or frame, or an earlier resource of the same
+    // graph) may still read or write it, so the next layout transition of its
+    // textures must wait for that work even when the layout stays the same.
+    // The contents are kept. Backends that track hazards themselves ignore it.
+    virtual void BeginTransientReuse(RenderTargetHandle rt) { (void)rt; }
 
     // --- Kopieren ------------------------------------------------------------
     virtual void CopyBuffer(BufferHandle  dst, uint64_t dstOffset, BufferHandle  src, uint64_t srcOffset, uint64_t size) = 0;

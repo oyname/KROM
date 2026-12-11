@@ -500,6 +500,7 @@ bool FrameExecutionStage::Execute(const FrameExecutionStageContext& context,
         execContext.device = &context.device;
         execContext.cmd = commandList;
         execContext.resources = &context.compiledFrame.resources;
+        execContext.resourceDescs = &context.renderGraph.GetResources();
 
         const auto submissionPassesIt = passesPerSubmission.find(submission.submissionId);
         if (submissionPassesIt != passesPerSubmission.end())
@@ -528,9 +529,17 @@ bool FrameExecutionStage::Execute(const FrameExecutionStageContext& context,
                     {
                         gpuProfiler->RecordPass(gpuFrameId, pass->debugName + "." + part, begin, end);
                     };
+                for (const rendergraph::RGResourceID id : graphPass.transientFirstUses)
+                {
+                    if (id < context.compiledFrame.resources.size() &&
+                        context.compiledFrame.resources[id].renderTarget.IsValid())
+                        execContext.cmd->BeginTransientReuse(context.compiledFrame.resources[id].renderTarget);
+                }
                 for (const rendergraph::CompiledTransition& transition : pass->beginTransitions)
                     ApplyTransition(*execContext.cmd, transition);
+                execContext.pass = &graphPass;
                 graphPass.executeFn(execContext);
+                execContext.pass = nullptr;
                 execContext.recordGpuPart = nullptr;
                 for (const rendergraph::CompiledTransition& transition : pass->endTransitions)
                     ApplyTransition(*execContext.cmd, transition);
