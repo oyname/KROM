@@ -925,7 +925,9 @@ void VulkanCommandList::TransitionTexture(TextureHandle texture, VkImageLayout n
         tex->layout = oldLayout;
     }
 
-    if (oldLayout == newLayout && !tex->contentsUndefined)
+    const bool reuse = tex->reuseBarrierPending;
+    tex->reuseBarrierPending = false;
+    if (oldLayout == newLayout && !tex->contentsUndefined && !reuse)
     {
         m_device->SetAuthoritativeTextureState(*tex,
                                                targetState,
@@ -937,9 +939,19 @@ void VulkanCommandList::TransitionTexture(TextureHandle texture, VkImageLayout n
     const bool allowDiscardTransition = tex->contentsUndefined && newLayout != VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
 
     VkImageMemoryBarrier barrier{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+    VkPipelineStageFlags srcStage = allowDiscardTransition ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : StageMaskForLayout(oldLayout);
+    VkAccessFlags srcAccess = allowDiscardTransition ? 0u : AccessMaskForLayout(oldLayout);
+    if (reuse && !allowDiscardTransition && srcStage == VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT)
+    {
+        // The last use left no layout that names its stages (GENERAL,
+        // UNDEFINED): wait for everything earlier on the queue.
+        srcStage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+        srcAccess = VK_ACCESS_MEMORY_WRITE_BIT;
+    }
+
     barrier.oldLayout = allowDiscardTransition ? VK_IMAGE_LAYOUT_UNDEFINED : oldLayout;
     barrier.newLayout = newLayout;
-    barrier.srcAccessMask = allowDiscardTransition ? 0u : AccessMaskForLayout(oldLayout);
+    barrier.srcAccessMask = srcAccess;
     barrier.dstAccessMask = dstAccess;
     barrier.image = tex->image;
     barrier.subresourceRange.aspectMask = AspectMaskForFormat(tex->format);
@@ -949,7 +961,7 @@ void VulkanCommandList::TransitionTexture(TextureHandle texture, VkImageLayout n
     barrier.subresourceRange.layerCount = tex->arraySize;
 
     vkCmdPipelineBarrier(GetCurrentFrameContext().commandBuffer,
-                         allowDiscardTransition ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : StageMaskForLayout(oldLayout),
+                         srcStage,
                          dstStage,
                          0u, 0u, nullptr, 0u, nullptr, 1u, &barrier);
     tex->contentsUndefined = false;
@@ -1853,6 +1865,20 @@ void VulkanCommandList::TransitionRenderTarget(RenderTargetHandle rt, ResourceSt
         if (after == ResourceState::RenderTarget)
             depthState = ResourceState::DepthWrite;
         TransitionResource(entry->depthHandle, ResourceState::Unknown, depthState);
+    }
+}
+
+void VulkanCommandList::BeginTransientReuse(RenderTargetHandle rt)
+{
+    auto* entry = m_resources->renderTargets.Get(rt);
+    if (!entry)
+        return;
+    for (TextureHandle handle : { entry->colorHandle, entry->depthHandle })
+    {
+        if (!handle.IsValid())
+            continue;
+        if (auto* tex = m_resources->textures.Get(handle))
+            tex->reuseBarrierPending = true;
     }
 }
 

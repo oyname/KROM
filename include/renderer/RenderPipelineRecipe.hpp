@@ -94,6 +94,9 @@ struct FrameRecipePassDesc
     std::string preRenderPassExecutorName;
     RGPassType type = RGPassType::Graphics;
     std::vector<FrameRecipeResourceAccess> accesses;
+    // Resources the executor uses without an access of their own; they keep
+    // their transient target for this pass (RGPass::keepAlive), no barriers.
+    std::vector<std::string> keepAlive;
     FrameRecipeRenderPassDesc renderPass{};
 };
 
@@ -323,6 +326,10 @@ private:
             RGPassBuilder builder = rg.AddPass(desc.name.c_str(), desc.type);
             for (const FrameRecipeResourceAccess& access : desc.accesses)
                 ApplyAccess(builder, access, materializedResources);
+            for (const std::string& name : desc.keepAlive)
+                builder.KeepAlive(LookupResource(materializedResources, name));
+            if (desc.renderPass.enabled && !desc.renderPass.depthTargetResourceName.empty())
+                builder.KeepAlive(LookupResource(materializedResources, desc.renderPass.depthTargetResourceName));
 
             const FramePipelinePassCallback executor = ResolveExecutor(executors, desc.executorName);
             const FramePipelinePassCallback preExecutor = desc.preRenderPassExecutorName.empty()

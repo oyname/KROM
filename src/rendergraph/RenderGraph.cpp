@@ -6,6 +6,7 @@
 #include "core/Debug.hpp"
 #include <algorithm>
 #include <cassert>
+#include <unordered_set>
 
 // BufferHandle liegt in engine::, nicht engine::renderer:: - Alias zur Lesbarkeit
 using engine::BufferHandle;
@@ -65,15 +66,53 @@ namespace engine::rendergraph {
         }
     }
 
+    void RGExecContext::CheckDeclared(RGResourceID id) const noexcept
+    {
+        if (!pass || !resourceDescs || id >= resourceDescs->size())
+            return;
+        const auto ownerOf = [&](RGResourceID r)
+        {
+            const RGResourceID parent = (*resourceDescs)[r].depthAttachmentOf;
+            return parent < resourceDescs->size() ? parent : r;
+        };
+        const RGResourceID owner = ownerOf(id);
+        if ((*resourceDescs)[owner].lifetime != RGResourceLifetime::Transient)
+            return;
+        for (const RGResourceAccess& acc : pass->accesses)
+        {
+            if (acc.resource < resourceDescs->size() && ownerOf(acc.resource) == owner)
+                return;
+        }
+        for (const RGResourceID resource : pass->keepAlive)
+        {
+            if (resource < resourceDescs->size() && ownerOf(resource) == owner)
+                return;
+        }
+        try
+        {
+            static std::unordered_set<std::string> reported;
+            std::string key = pass->debugName + "|" + (*resourceDescs)[id].debugName;
+            if (reported.insert(std::move(key)).second)
+                Debug::LogWarning("RenderGraph: pass '%s' uses transient '%s' without declaring it; "
+                                  "its target may be shared with another resource",
+                                  pass->debugName.c_str(), (*resourceDescs)[id].debugName.c_str());
+        }
+        catch (...)
+        {
+        }
+    }
+
     TextureHandle RGExecContext::GetTexture(RGResourceID id) const noexcept
     {
         if (!resources || id >= resources->size()) return TextureHandle::Invalid();
+        CheckDeclared(id);
         return (*resources)[id].texture;
     }
 
     RenderTargetHandle RGExecContext::GetRenderTarget(RGResourceID id) const noexcept
     {
         if (!resources || id >= resources->size()) return RenderTargetHandle::Invalid();
+        CheckDeclared(id);
         return (*resources)[id].renderTarget;
     }
 
@@ -517,6 +556,48 @@ namespace engine::rendergraph {
                 r.lastUsePass = pid;
             }
         }
+
+        // Spans of the transient targets in execution order, with each depth
+        // attachment folded into the target it belongs to.
+        for (auto& r : m_resources)
+        {
+            r.firstUseOrder = UINT32_MAX;
+            r.lastUseOrder = UINT32_MAX;
+        }
+        for (auto& pass : m_passes)
+            pass.transientFirstUses.clear();
+        for (uint32_t order = 0u; order < m_sortedPasses.size(); ++order)
+        {
+            const auto& pass = m_passes[m_sortedPasses[order]];
+            if (!pass.enabled)
+                continue;
+            const auto extendSpan = [&](RGResourceID resource)
+            {
+                if (resource >= m_resources.size())
+                    return;
+                RGResourceID owner = resource;
+                if (m_resources[owner].depthAttachmentOf < m_resources.size())
+                    owner = m_resources[owner].depthAttachmentOf;
+                RGResourceDesc& r = m_resources[owner];
+                if (r.lifetime != RGResourceLifetime::Transient)
+                    return;
+                if (r.firstUseOrder == UINT32_MAX)
+                    r.firstUseOrder = order;
+                r.lastUseOrder = order;
+            };
+            for (const auto& acc : pass.accesses)
+                extendSpan(acc.resource);
+            for (const RGResourceID resource : pass.keepAlive)
+                extendSpan(resource);
+        }
+        for (const auto& r : m_resources)
+        {
+            if (r.lifetime != RGResourceLifetime::Transient ||
+                r.depthAttachmentOf != RG_INVALID_RESOURCE ||
+                r.firstUseOrder == UINT32_MAX)
+                continue;
+            m_passes[m_sortedPasses[r.firstUseOrder]].transientFirstUses.push_back(r.id);
+        }
     }
 
     void RenderGraph::PlanResourceStates()
@@ -781,13 +862,16 @@ namespace engine::rendergraph {
                     ok = false;
                 }
 
+                // Transient targets come from the runtime's pool after Compile,
+                // once the pass order (and so what may share a target) is known.
                 const bool needsPhysicalHandle =
+                    r.lifetime != RGResourceLifetime::Transient && (
                     r.kind == RGResourceKind::Backbuffer ||
                     r.kind == RGResourceKind::ColorTexture ||
                     r.kind == RGResourceKind::RenderTarget ||
                     r.kind == RGResourceKind::DepthStencil ||
                     r.kind == RGResourceKind::ShadowMap ||
-                    r.kind == RGResourceKind::HistoryBuffer;
+                    r.kind == RGResourceKind::HistoryBuffer);
                 if (needsPhysicalHandle && !r.texture.IsValid() && !r.renderTarget.IsValid())
                 {
                     Debug::LogError("RenderGraph.cpp: Validate - Ressource '%s' ist nicht materialisiert (kein Texture/RT-Handle)",
@@ -873,6 +957,22 @@ namespace engine::rendergraph {
         {
             outFrame.errorMessage = "ResolveCompiledFrame - graph not compiled";
             return false;
+        }
+
+        // Transient targets are taken after Compile; by now every used one needs one.
+        for (const RGResourceDesc& r : m_resources)
+        {
+            if (r.lifetime != RGResourceLifetime::Transient || r.firstUsePass == RG_INVALID_PASS)
+                continue;
+            if (r.kind == RGResourceKind::Buffer || r.kind == RGResourceKind::StorageBuffer)
+                continue;
+            if (!r.texture.IsValid() && !r.renderTarget.IsValid())
+            {
+                Debug::LogError("RenderGraph.cpp: ResolveCompiledFrame - transient resource '%s' has no target",
+                    r.debugName.c_str());
+                outFrame.errorMessage = "ResolveCompiledFrame - transient resource without target";
+                return false;
+            }
         }
 
         MaterializeFrame(outFrame);

@@ -729,6 +729,8 @@ namespace engine::renderer {
                 taa.accesses.push_back({
                     p.sceneCompositeEnabled ? kSceneCompositeResource : std::string(StandardFrameResources::HDRSceneColor),
                     FrameRecipeAccessKind::WriteRenderTarget});
+                if (p.sceneCompositeEnabled)   // reads the depth of HDRSceneColor
+                    taa.keepAlive.push_back(std::string(StandardFrameResources::HDRSceneColor));
                 recipe.passes.push_back(std::move(taa));
             }
 
@@ -739,6 +741,8 @@ namespace engine::renderer {
                     p.sceneCompositeEnabled ? kSceneCompositeResource : std::string(StandardFrameResources::HDRSceneColor),
                     FrameRecipeAccessKind::ReadTexture});
                 AddAccess(bloomExtract, StandardFrameResourceID::BloomExtracted, FrameRecipeAccessKind::WriteRenderTarget);
+                if (p.sceneCompositeEnabled)   // the executor samples HDRSceneColor itself
+                    bloomExtract.keepAlive.push_back(std::string(StandardFrameResources::HDRSceneColor));
                 ConfigureRenderPass(bloomExtract, StandardFrameResourceID::BloomExtracted, p.bloomWidth, p.bloomHeight, true, false);
                 recipe.passes.push_back(std::move(bloomExtract));
 

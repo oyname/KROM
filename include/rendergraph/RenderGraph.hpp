@@ -51,6 +51,12 @@ struct RGResourceDesc
     RGPassID    producerPass          = RG_INVALID_PASS;
     RGPassID    firstUsePass          = RG_INVALID_PASS;
     RGPassID    lastUsePass           = RG_INVALID_PASS;
+    // Span of passes, as positions in the execution order, during which a
+    // transient target holds this resource; a depth attachment counts towards
+    // the target it belongs to. Two resources whose spans do not overlap can
+    // share a target. UINT32_MAX: not used by any pass. Set by Compile().
+    uint32_t    firstUseOrder         = UINT32_MAX;
+    uint32_t    lastUseOrder          = UINT32_MAX;
     ResourceState plannedInitialState = ResourceState::Common;
     ResourceState plannedFinalState   = ResourceState::Common;
 
@@ -106,6 +112,8 @@ struct RGPlannedTransition
 // ---------------------------------------------------------------------------
 // Ausführungskontext
 // ---------------------------------------------------------------------------
+struct RGPass;
+
 struct RGExecContext
 {
     IDevice*      device    = nullptr;
@@ -113,6 +121,13 @@ struct RGExecContext
 
     // Wird von Execute(CompiledFrame) gesetzt - zeigt auf frame.resources
     const std::vector<CompiledResourceSnapshot>* resources = nullptr;
+
+    // Optional: the pass being executed and the graph's resources. When set,
+    // GetTexture/GetRenderTarget warn (once per pass and resource) about a
+    // transient resource the pass did not declare: the pool may hand its target
+    // to another resource outside the declared span.
+    const RGPass*                      pass          = nullptr;
+    const std::vector<RGResourceDesc>* resourceDescs = nullptr;
 
     // Set while GPU pass timing is on. An executor can time parts of its pass
     // with BeginGpuPart/EndGpuPart; the profiler lists them below the pass as
@@ -132,6 +147,9 @@ struct RGExecContext
     [[nodiscard]] TextureHandle      GetTexture(RGResourceID id)      const noexcept;
     [[nodiscard]] RenderTargetHandle GetRenderTarget(RGResourceID id) const noexcept;
     [[nodiscard]] BufferHandle       GetBuffer(RGResourceID id)       const noexcept;
+
+private:
+    void CheckDeclared(RGResourceID id) const noexcept;
 };
 
 // ---------------------------------------------------------------------------
@@ -150,6 +168,14 @@ struct RGPass
     std::vector<RGPassID>            dependencies;
     std::vector<RGPlannedTransition> beginTransitions;
     std::vector<RGPlannedTransition> endTransitions;
+    // Transient targets this pass is the first to use (their firstUseOrder).
+    // A pooled target may have been used before, by an earlier view or frame or
+    // by an earlier resource of this graph; see ICommandList::BeginTransientReuse.
+    std::vector<RGResourceID>        transientFirstUses;
+    // Resources the pass touches without an access of its own (a depth target
+    // bound with another resource's colour, a texture an executor looks up).
+    // They only keep the resource's target for this pass; no barriers.
+    std::vector<RGResourceID>        keepAlive;
 
     std::function<void(const RGExecContext&)> executeFn;
 
@@ -181,6 +207,7 @@ public:
     RGPassBuilder& Present(RGResourceID r)           { m_pass.WritePresent(r);return *this; }
     RGPassBuilder& ReadHistoryBuffer(RGResourceID r) { m_pass.ReadHistory(r); return *this; }
     RGPassBuilder& WriteHistoryBuffer(RGResourceID r){ m_pass.WriteHistory(r);return *this; }
+    RGPassBuilder& KeepAlive(RGResourceID r)         { if (r != RG_INVALID_RESOURCE) m_pass.keepAlive.push_back(r); return *this; }
 
     RGPassBuilder& Execute(std::function<void(const RGExecContext&)> fn);
     RGPassBuilder& SetEnabled(bool enabled);

@@ -183,9 +183,13 @@ bool FrameGraphStage::Execute(const FrameGraphStageContext& context,
         }
 
         entry.backbufferResource = pipelineResult.backbuffer;
-        context.gpuRuntime.AllocateTransientTargets(entry.renderGraph);
         entry.renderGraph.SyncImportedResourceStates(context.device);
-        if (!entry.renderGraph.Compile(result.compiledFrame))
+        if (!entry.renderGraph.Compile())
+            return false;
+        // With the pass order known, resources whose passes do not overlap can
+        // share a transient target.
+        context.gpuRuntime.AllocateTransientTargets(entry.renderGraph);
+        if (!entry.renderGraph.ResolveCompiledFrame(result.compiledFrame))
             return false;
 
         entry.compileValid = true;

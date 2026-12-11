@@ -6517,6 +6517,194 @@ static void TestGpuResourceRuntimeTrimsUnusedTransientTargets(test::TestContext&
     device.Shutdown();
 }
 
+// Allocates the transient targets of a graph the way FrameGraphStage does on a
+// first build: compile, then take targets with the pass order known.
+static bool AllocateLikeFrameGraphStage(GpuResourceRuntime& runtime,
+                                        rendergraph::RenderGraph& rg,
+                                        rendergraph::CompiledFrame& compiled)
+{
+    if (!rg.Compile())
+        return false;
+    runtime.AllocateTransientTargets(rg);
+    return rg.ResolveCompiledFrame(compiled);
+}
+
+// On one queue a transient target is free again as soon as its graph has run:
+// the next frame and the next view of the same frame take the same target, even
+// while the GPU has finished none of them.
+static void TestGpuResourceRuntimeReusesTransientTargetsWithoutFence(test::TestContext& ctx)
+{
+    using namespace engine::renderer::null_backend;
+
+    NullDevice device;
+    IDevice::DeviceDesc dd{};
+    dd.appName = "GpuRuntimeReuseTest";
+    CHECK(ctx, device.Initialize(dd));
+
+    GpuResourceRuntime runtime;
+    CHECK(ctx, runtime.Initialize(device, 3u));
+
+    const auto drawView = [&](uint64_t fence, rendergraph::RGPassType writeType)
+    {
+        rendergraph::RenderGraph rg;
+        auto t = rg.CreateTransientRenderTarget("T", 64u, 64u, Format::RGBA16_FLOAT, rendergraph::RGResourceKind::ColorTexture);
+        auto bb = rg.ImportBackbuffer(RenderTargetHandle::Make(100u, 1u), TextureHandle::Make(100u, 1u), 64u, 64u);
+        rg.AddPass("Write", writeType).WriteRenderTarget(t).Execute([](const rendergraph::RGExecContext&) {});
+        rg.AddPass("Present").ReadTexture(t).Present(bb).Execute([](const rendergraph::RGExecContext&) {});
+        rendergraph::CompiledFrame compiled;
+        CHECK(ctx, AllocateLikeFrameGraphStage(runtime, rg, compiled));
+        const RenderTargetHandle handle = compiled.resources[t].renderTarget;
+        runtime.ReleaseTransientTargets(compiled, fence);
+        return std::make_pair(handle, compiled.queueModel);
+    };
+
+    // Nothing ever completes: completed fence stays 0.
+    runtime.BeginFrame(0u);
+    const auto first = drawView(1u, rendergraph::RGPassType::Graphics);
+    CHECK_VALID(ctx, first.first);
+    CHECK(ctx, first.second == rendergraph::FrameQueueModel::SingleGraphicsQueueV1);
+    CHECK_EQ(ctx, drawView(1u, rendergraph::RGPassType::Graphics).first, first.first);   // second view
+    runtime.EndFrame(1u);
+    for (uint64_t f = 2u; f < 6u; ++f)
+    {
+        runtime.BeginFrame(0u);
+        CHECK_EQ(ctx, drawView(f, rendergraph::RGPassType::Graphics).first, first.first);
+        runtime.EndFrame(f);
+    }
+    CHECK_EQ(ctx, runtime.GetStats().pooledTransientTargets, 1u);
+
+    // Spread over several queues the fence still guards a target.
+    runtime.BeginFrame(0u);
+    const auto multiA = drawView(10u, rendergraph::RGPassType::Compute);
+    CHECK(ctx, multiA.second == rendergraph::FrameQueueModel::MultiQueue);
+    const auto multiB = drawView(11u, rendergraph::RGPassType::Compute);
+    CHECK(ctx, multiB.first != multiA.first);
+    runtime.EndFrame(11u);
+
+    runtime.Shutdown();
+    device.Shutdown();
+}
+
+// Resources whose passes do not overlap share one target; a depth attachment
+// keeps the target of its owner alive until its own last pass; the pass that
+// first uses a target is told so; every frame gives each resource the same target.
+static void TestGpuResourceRuntimeSharesTargetsBetweenPasses(test::TestContext& ctx)
+{
+    using namespace engine::renderer::null_backend;
+    using rendergraph::RGResourceKind;
+
+    NullDevice device;
+    IDevice::DeviceDesc dd{};
+    dd.appName = "GpuRuntimeAliasTest";
+    CHECK(ctx, device.Initialize(dd));
+
+    GpuResourceRuntime runtime;
+    CHECK(ctx, runtime.Initialize(device, 3u));
+
+    const auto noop = [](const rendergraph::RGExecContext&) {};
+    rendergraph::RenderGraph rg;
+    // A -> B -> C -> E, chained; H is written first and its depth D read last.
+    auto h = rg.CreateTransientRenderTarget("H", 64u, 64u, Format::RGBA16_FLOAT, RGResourceKind::RenderTarget);
+    auto d = rg.UseDepthAttachment(h, "D");
+    auto a = rg.CreateTransientRenderTarget("A", 64u, 64u, Format::RGBA16_FLOAT, RGResourceKind::ColorTexture);
+    auto b = rg.CreateTransientRenderTarget("B", 64u, 64u, Format::RGBA16_FLOAT, RGResourceKind::ColorTexture);
+    auto c = rg.CreateTransientRenderTarget("C", 64u, 64u, Format::RGBA16_FLOAT, RGResourceKind::ColorTexture);
+    auto e = rg.CreateTransientRenderTarget("E", 64u, 64u, Format::RGBA16_FLOAT, RGResourceKind::RenderTarget);
+    auto bb = rg.ImportBackbuffer(RenderTargetHandle::Make(100u, 1u), TextureHandle::Make(100u, 1u), 64u, 64u);
+    rg.AddPass("WriteH").WriteRenderTarget(h).WriteDepthStencil(d).Execute(noop);
+    rg.AddPass("WriteA").ReadTexture(h).WriteRenderTarget(a).Execute(noop);
+    rg.AddPass("WriteB").ReadTexture(a).WriteRenderTarget(b).Execute(noop);
+    rg.AddPass("WriteC").ReadTexture(b).WriteRenderTarget(c).Execute(noop);
+    rg.AddPass("WriteE").ReadTexture(c).WriteRenderTarget(e).Execute(noop);
+    rg.AddPass("Present").ReadTexture(e).ReadDepthStencil(d).Present(bb).Execute(noop);
+
+    runtime.BeginFrame(0u);
+    rendergraph::CompiledFrame compiled;
+    CHECK(ctx, AllocateLikeFrameGraphStage(runtime, rg, compiled));
+    const auto rt = [&](rendergraph::RGResourceID id) { return compiled.resources[id].renderTarget; };
+    CHECK_VALID(ctx, rt(a));
+    CHECK_EQ(ctx, rt(c), rt(a));            // A is done before C starts
+    CHECK(ctx, rt(b) != rt(a));             // overlaps both
+    CHECK(ctx, rt(e) != rt(h));             // D keeps H's target until the end
+    CHECK_EQ(ctx, compiled.resources[d].texture, device.GetRenderTargetDepthTexture(rt(h)));
+    CHECK_EQ(ctx, runtime.GetStats().pooledTransientTargets, 4u);   // H, E (with depth); A/C, B
+
+    const auto firstUsers = [&](const char* passName)
+    {
+        for (const auto& pass : rg.GetPasses())
+            if (pass.debugName == passName)
+                return pass.transientFirstUses;
+        return std::vector<rendergraph::RGResourceID>{};
+    };
+    CHECK(ctx, firstUsers("WriteH") == std::vector<rendergraph::RGResourceID>{ h });
+    CHECK(ctx, firstUsers("WriteC") == std::vector<rendergraph::RGResourceID>{ c });
+    CHECK(ctx, firstUsers("Present").empty());   // D belongs to H
+
+    const RenderTargetHandle firstA = rt(a), firstB = rt(b), firstE = rt(e), firstH = rt(h);
+    runtime.ReleaseTransientTargets(compiled, 1u);
+    runtime.EndFrame(1u);
+
+    for (uint64_t f = 2u; f < 5u; ++f)
+    {
+        runtime.BeginFrame(0u);
+        rg.ClearTransientResourceBindings();
+        runtime.AllocateTransientTargets(rg);
+        CHECK(ctx, rg.ResolveCompiledFrame(compiled));
+        CHECK_EQ(ctx, rt(a), firstA);
+        CHECK_EQ(ctx, rt(b), firstB);
+        CHECK_EQ(ctx, rt(c), firstA);
+        CHECK_EQ(ctx, rt(e), firstE);
+        CHECK_EQ(ctx, rt(h), firstH);
+        runtime.ReleaseTransientTargets(compiled, f);
+        runtime.EndFrame(f);
+    }
+    CHECK_EQ(ctx, runtime.GetStats().pooledTransientTargets, 4u);
+
+    runtime.Shutdown();
+    device.Shutdown();
+}
+
+// A resource a pass only keeps alive (no access, no barrier) keeps its target
+// until that pass, and the pass may look it up without a warning.
+static void TestGpuResourceRuntimeKeepAliveExtendsSpan(test::TestContext& ctx)
+{
+    using namespace engine::renderer::null_backend;
+    using rendergraph::RGResourceKind;
+
+    NullDevice device;
+    IDevice::DeviceDesc dd{};
+    dd.appName = "GpuRuntimeKeepAliveTest";
+    CHECK(ctx, device.Initialize(dd));
+
+    GpuResourceRuntime runtime;
+    CHECK(ctx, runtime.Initialize(device, 3u));
+
+    const auto noop = [](const rendergraph::RGExecContext&) {};
+    rendergraph::RenderGraph rg;
+    auto a = rg.CreateTransientRenderTarget("A", 64u, 64u, Format::RGBA16_FLOAT, RGResourceKind::ColorTexture);
+    auto b = rg.CreateTransientRenderTarget("B", 64u, 64u, Format::RGBA16_FLOAT, RGResourceKind::ColorTexture);
+    auto c = rg.CreateTransientRenderTarget("C", 64u, 64u, Format::RGBA16_FLOAT, RGResourceKind::ColorTexture);
+    auto bb = rg.ImportBackbuffer(RenderTargetHandle::Make(100u, 1u), TextureHandle::Make(100u, 1u), 64u, 64u);
+    rg.AddPass("WriteA").WriteRenderTarget(a).Execute(noop);
+    rg.AddPass("WriteB").ReadTexture(a).WriteRenderTarget(b).Execute(noop);
+    rg.AddPass("WriteC").ReadTexture(b).WriteRenderTarget(c).KeepAlive(a).Execute(noop);
+    rg.AddPass("Present").ReadTexture(c).Present(bb).Execute(noop);
+
+    runtime.BeginFrame(0u);
+    rendergraph::CompiledFrame compiled;
+    CHECK(ctx, AllocateLikeFrameGraphStage(runtime, rg, compiled));
+    CHECK(ctx, compiled.resources[c].renderTarget != compiled.resources[a].renderTarget);
+    const auto& keepAlivePass = rg.GetPasses()[2];
+    CHECK(ctx, keepAlivePass.accesses.size() == 2u);   // no access added for A
+    for (const auto& t : keepAlivePass.beginTransitions)
+        CHECK(ctx, t.resource != a);                    // and no barrier
+    for (const auto& t : keepAlivePass.endTransitions)
+        CHECK(ctx, t.resource != a);
+
+    runtime.Shutdown();
+    device.Shutdown();
+}
+
 static void TestGpuResourceRuntimeSeparatesMeshBuffersByLayout(test::TestContext& ctx)
 {
     RecordingComputeDevice device;
@@ -8306,6 +8494,9 @@ int RunRendererTests()
         .Add("Frame TaskGraph failure",    TestFrameTaskGraphFailurePropagation)
         .Add("GPU resource runtime",       TestGpuResourceRuntime)
         .Add("GPU resource runtime frees unused transient targets", TestGpuResourceRuntimeTrimsUnusedTransientTargets)
+        .Add("GPU resource runtime reuses transient targets without waiting", TestGpuResourceRuntimeReusesTransientTargetsWithoutFence)
+        .Add("GPU resource runtime shares targets between passes", TestGpuResourceRuntimeSharesTargetsBetweenPasses)
+        .Add("GPU resource runtime keeps kept-alive targets", TestGpuResourceRuntimeKeepAliveExtendsSpan)
         .Add("GPU resource runtime separates mesh buffers by layout", TestGpuResourceRuntimeSeparatesMeshBuffersByLayout)
         .Add("GPU resource runtime raw fast path", TestGpuResourceRuntimeRawFastPath)
         .Add("GPU resource runtime reuploads reimported mesh", TestGpuResourceRuntimeReuploadsReimportedMesh)
