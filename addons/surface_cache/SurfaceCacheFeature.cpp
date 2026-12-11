@@ -648,6 +648,7 @@ void TickSurfaceCache(SurfaceCacheGpuResources& res, const GpuPassTimingReport& 
                     ? static_cast<float>(words[11]) / (1000.0f * static_cast<float>(words[9] + words[10])) : 0.0f;
                 c.meanRadiance = words[7] > 0u ? static_cast<float>(words[8]) / (1000.0f * static_cast<float>(words[7])) : 0.0f;
                 c.fromHits = words[13];
+                c.chainBreaks = words[14];
                 g.lastCountersFrame = g.readbackFrameOfCopy;
                 if ((res.bench.state == SurfaceCacheBench::State::Warmup ||
                      res.bench.state == SurfaceCacheBench::State::Measuring) && res.bench.cacheTimeline.size() < 256u)

@@ -1782,7 +1782,7 @@ ScKeyCpu ScMakeKeyAtCpu(int32_t qx, int32_t qy, int32_t qz, uint32_t level, uint
     h = ScPcgCpu(h ^ uz * 0x1B873593u);
     h = ScPcgCpu(h ^ uy * 0xCC9E2D51u);
     h = ScPcgCpu(h ^ ux * 0x85EBCA6Bu);
-    k.key = std::max(h, 1u);
+    k.key = std::clamp(h, 1u, 0xFFFFFFFEu);   // never 0 (empty) or SC_TOMBSTONE
     return k;
 }
 

@@ -1468,6 +1468,9 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 ",\"cells\":" + std::to_string(counters.occupied) +
                 ",\"cellsActive\":" + std::to_string(counters.active) +
                 ",\"cellsRefused\":" + std::to_string(counters.full) +
+                ",\"cellsCreated\":" + std::to_string(counters.created) +
+                ",\"cellsEvicted\":" + std::to_string(counters.evicted) +
+                ",\"chainBreaks\":" + std::to_string(counters.chainBreaks) +
                 ",\"cellCapacity\":" + std::to_string(renderer::addons::surface_cache::SurfaceCacheGrid::kCapacity) + "}"));
             return true;
         }});

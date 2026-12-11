@@ -7,10 +7,10 @@
 // A cell is (position quantised to the cell size, level, dominant normal axis);
 // the cell size doubles with each doubling of the camera distance beyond
 // scLevelDistance. Open addressing with linear probing: the start slot comes
-// from one hash, a second 32-bit hash (never 0) is stored as the key.
+// from one hash, a second 32-bit hash (never 0 or SC_TOMBSTONE) is stored as the key.
 //
 // Buffers (UAV slots of the cache kernels, BufSRV slots of the overlay):
-//   gCellKeys   uint  per slot, 0 = empty
+//   gCellKeys   uint  per slot, 0 = empty, SC_TOMBSTONE = freed (the search goes on)
 //   gCellA      uint4 per slot: irradiance rgb (float bits), w = sample weight
 //   gCellB      uint4 per slot: position xyz (float bits), w = octahedral normal
 //   gCellFrame  uint  per slot: frame of the last registration (0 = new)
@@ -117,6 +117,9 @@ static const uint SC_FLAG_FINAL_GATHER = 1u << 4; // the image gathers (surface_
 
 static const uint  SC_NONE        = 0xFFFFFFFFu;
 static const uint  SC_MAX_PROBE   = 16u;          // linear probing steps
+// A slot the age kernel freed. The search goes past it (only an empty slot ends a
+// chain), so cells behind it in their chain stay found; a new cell takes it again.
+static const uint  SC_TOMBSTONE   = 0xFFFFFFFFu;
 // Largest level: cells of at most 8 times the smallest size (4 m with 0.5 m
 // cells). Without a bound the cells doubled with the distance for ever: from
 // 250 m a cell (32 m) held a whole room and the sunlit ground in front of it,
@@ -430,7 +433,7 @@ ScKey ScMakeKeyAt(int3 q, uint level, uint bucket)
     h = ScPcg(h ^ asuint(q.z) * 0x1B873593u);
     h = ScPcg(h ^ asuint(q.y) * 0xCC9E2D51u);
     h = ScPcg(h ^ asuint(q.x) * 0x85EBCA6Bu);
-    k.key = max(h, 1u);
+    k.key = clamp(h, 1u, SC_TOMBSTONE - 1u);
     return k;
 }
 
