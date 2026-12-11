@@ -64,7 +64,7 @@ float FitRadius(float radius, const PixelRect& r)
 const UiFill& FillOf(const UiBox& box)
 {
     const UiElement& e = *box.element;
-    if (e.type == UiElementType::Button)
+    if (UiIsControl(e.type))
         switch (box.state)
         {
         case UiButtonState::Hover:    return e.button.hover;
@@ -170,6 +170,86 @@ void AppendBar(const UiBox& box, float scale, UiDrawList& out)
     AddQuad(out, part, {});
 }
 
+// Cuts a quad and its texture rectangle to a clip rectangle; false if nothing is left.
+bool ClipQuad(PixelRect& quad, PixelRect& uv, const PixelRect& clip)
+{
+    const PixelRect original = quad;
+    quad.left = std::max(quad.left, clip.left);
+    quad.right = std::min(quad.right, clip.right);
+    quad.top = std::max(quad.top, clip.top);
+    quad.bottom = std::min(quad.bottom, clip.bottom);
+    if (IsEmpty(quad))
+        return false;
+    const float du = (uv.right - uv.left) / std::max(original.right - original.left, 1e-4f);
+    const float dv = (uv.bottom - uv.top) / std::max(original.bottom - original.top, 1e-4f);
+    const PixelRect source = uv;
+    uv.left = source.left + (quad.left - original.left) * du;
+    uv.right = source.left + (quad.right - original.left) * du;
+    uv.top = source.top + (quad.top - original.top) * dv;
+    uv.bottom = source.top + (quad.bottom - original.top) * dv;
+    return true;
+}
+
+// A plain rectangle in one color, cut to a clip rectangle.
+void AppendSolid(const PixelRect& rect, const PixelRect& clip, const math::Vec4& color, float opacity, UiDrawList& out)
+{
+    PixelRect cut = rect, uv{};
+    if (color.w <= 0.f || !ClipQuad(cut, uv, clip))
+        return;
+    UiShape& shape = out.shapes.emplace_back();
+    SetRect(shape.rect, cut);
+    SetRect(shape.gradient, cut);
+    SetColors(shape, {color, color, color, color}, opacity);
+    AddQuad(out, cut, {});
+}
+
+// The part of a text field where text, selection and caret stay.
+PixelRect FieldClip(const UiBox& box, float scale)
+{
+    // Inside the padding, where the text starts, and never over the border.
+    const UiElement& e = *box.element;
+    const float border = std::max(e.borderWidth, 0.f);
+    const UiRect inner = UiInnerRect(e, box.rect);
+    const float left = std::max(inner.x, box.rect.x + border), right = std::min(inner.Right(), box.rect.Right() - border);
+    return SnapRect({left, inner.y, std::max(right - left, 0.f), inner.height}, scale);
+}
+
+// Top of the line of a text field, in units.
+float FieldLineTop(const UiBox& box)
+{
+    if (!box.text.lines.empty())
+        return box.text.lines.front().y;
+    const UiElement& e = *box.element;
+    const UiRect inner = UiInnerRect(e, box.rect);
+    const float factor = e.text.alignY == UiAnchor::Start ? 0.f : e.text.alignY == UiAnchor::Center ? 0.5f : 1.f;
+    return inner.y + (inner.height - e.text.size) * factor;
+}
+
+void AppendFieldSelection(const UiBox& box, float scale, UiDrawList& out)
+{
+    if (box.selectionEnd <= box.selectionStart)
+        return;
+    const UiElement& e = *box.element;
+    const float top = FieldLineTop(box);
+    const PixelRect rect{std::round(box.selectionStart * scale), std::round(top * scale), std::round(box.selectionEnd * scale),
+                         std::round((top + e.text.size) * scale)};
+    AppendSolid(rect, FieldClip(box, scale), e.textField.selectionColor, box.opacity, out);
+}
+
+void AppendFieldCaret(const UiBox& box, float scale, UiDrawList& out)
+{
+    if (!box.caretShown)
+        return;
+    const UiElement& e = *box.element;
+    const float top = FieldLineTop(box);
+    const float width = std::max(1.f, std::round(2.f * scale));
+    PixelRect clip = FieldClip(box, scale);
+    clip.right += width;   // at the end of a full field the caret stays visible
+    const float x = std::round(box.caretX * scale);
+    const PixelRect rect{x, std::round(top * scale), x + width, std::round((top + e.text.size) * scale)};
+    AppendSolid(rect, clip, e.textField.caretColor, box.opacity, out);
+}
+
 struct PlacedGlyph
 {
     const text::FontFace* face;
@@ -186,6 +266,9 @@ void AppendText(const UiBox& box, float scale, text::FontLibrary& fonts, text::G
     const text::FontFace* fallback = fonts.Default();
     if (!face || box.text.lines.empty() || box.text.size <= 0.f)
         return;
+    const bool field = e.type == UiElementType::TextField;
+    const float shift = field ? box.textShift : 0.f;
+    const PixelRect clip = field ? FieldClip(box, scale) : PixelRect{};
     const float pixelSize = box.text.size * scale;
     const float rasterSize = std::min(pixelSize, kMaxGlyphPixels);
     const float enlarge = pixelSize / rasterSize;
@@ -194,10 +277,10 @@ void AppendText(const UiBox& box, float scale, text::FontLibrary& fonts, text::G
     PixelRect bounds{1e9f, 1e9f, -1e9f, -1e9f};
     for (const UiTextLine& line : box.text.lines)
     {
-        float pen = line.x * scale;
+        float pen = (line.x + shift) * scale;
         const float baseline = std::round((line.y + face->Ascent() * box.text.size) * scale);
         bounds.left = std::min(bounds.left, pen);
-        bounds.right = std::max(bounds.right, (line.x + line.width) * scale);
+        bounds.right = std::max(bounds.right, (line.x + shift + line.width) * scale);
         bounds.top = std::min(bounds.top, line.y * scale);
         bounds.bottom = std::max(bounds.bottom, (line.y + box.text.size) * scale);
         const text::FontFace* previousFace = nullptr;
@@ -231,6 +314,10 @@ void AppendText(const UiBox& box, float scale, text::FontLibrary& fonts, text::G
             quad.top = g.baseline + dy + static_cast<float>(glyph->top) * enlarge;
             quad.right = quad.left + static_cast<float>(glyph->width) * enlarge;
             quad.bottom = quad.top + static_cast<float>(glyph->height) * enlarge;
+            PixelRect uv{static_cast<float>(glyph->x), static_cast<float>(glyph->y),
+                         static_cast<float>(glyph->x + glyph->width), static_cast<float>(glyph->y + glyph->height)};
+            if (field && !ClipQuad(quad, uv, clip))
+                continue;
             if (!shapeOpen || perGlyph)
             {
                 UiShape& shape = out.shapes.emplace_back();
@@ -240,8 +327,7 @@ void AppendText(const UiBox& box, float scale, text::FontLibrary& fonts, text::G
                 shape.source = 1.f;
                 shapeOpen = true;
             }
-            AddQuad(out, quad, {static_cast<float>(glyph->x), static_cast<float>(glyph->y),
-                                static_cast<float>(glyph->x + glyph->width), static_cast<float>(glyph->y + glyph->height)});
+            AddQuad(out, quad, uv);
         }
     };
     const auto solid = [](const math::Vec4& c) { return std::array<math::Vec4, 4>{c, c, c, c}; };
@@ -250,7 +336,9 @@ void AppendText(const UiBox& box, float scale, text::FontLibrary& fonts, text::G
         pass(solid(style.shadowColor), outline, std::round(style.shadowOffset.x * scale), std::round(style.shadowOffset.y * scale), false);
     if (outline > 0.f && style.outlineColor.w > 0.f)
         pass(solid(style.outlineColor), outline, 0.f, 0.f, false);
-    if (e.type == UiElementType::Button)
+    if (field && box.placeholder)
+        pass(solid(e.textField.placeholderColor), 0.f, 0.f, 0.f, false);
+    else if (UiIsControl(e.type))
         pass(solid(box.state == UiButtonState::Disabled ? e.button.disabledTextColor : e.button.textColor), 0.f, 0.f, 0.f, false);
     else
         pass(e.fill.Corners(), 0.f, 0.f, 0.f, style.fillPerGlyph);
@@ -275,8 +363,12 @@ void AppendUiLayout(const UiSolved& solved, text::FontLibrary& fonts, text::Glyp
             AppendPanel(box, scale, out);
         if (type == UiElementType::Bar)
             AppendBar(box, scale, out);
+        if (type == UiElementType::TextField)
+            AppendFieldSelection(box, scale, out);
         if (UiHasText(type))
             AppendText(box, scale, fonts, atlas, out);
+        if (type == UiElementType::TextField)
+            AppendFieldCaret(box, scale, out);
     }
 }
 

@@ -2,7 +2,8 @@
 // =============================================================================
 // KROM Engine - addons/ui/UiMenuControl.hpp
 // Input for menus (UiLayoutComponent::menu): mouse, Tab, arrow keys, Enter, Escape and
-// the gamepad's d-pad, A and B. The menu on top gets all input; the game gets none
+// the gamepad's d-pad, A and B. A chosen text field takes the typed characters and the
+// keys for editing (arrows left/right, Home, End, Backspace, Delete, Ctrl+A/C/X/V). The menu on top gets all input; the game gets none
 // while one is open. Works with stopped time. No GPU code.
 // =============================================================================
 #include "addons/ui/UiSystem.hpp"
@@ -42,10 +43,22 @@ struct UiEvent
 // What a menu is told to do by a tool instead of the player (MCP: ui_input).
 struct UiMenuCommand
 {
-    enum class Kind : uint8_t { Click, Point, Move, Next, Previous, Confirm, Cancel } kind = Kind::Confirm;
+    enum class Kind : uint8_t { Click, Point, Move, Next, Previous, Confirm, Cancel, Type, Key } kind = Kind::Confirm;
     std::string element;   // Click, Point: name or path
     int dx = 0, dy = 0;    // Move
+    std::string text;      // Type: characters for the chosen text field; Key: one of UiFieldKeyNames
+    bool shift = false;    // Key: extends the selection
 };
+
+// Editing keys of a text field, as named for tools.
+enum class UiFieldKey : uint8_t { Left, Right, Home, End, Backspace, Delete, SelectAll, Copy, Cut, Paste };
+[[nodiscard]] const char* UiFieldKeyNames();   // "left, right, ..."
+[[nodiscard]] bool ParseUiFieldKey(std::string_view name, UiFieldKey& out);
+
+// Text as a field takes it: control characters out, numbers only and length limit
+// applied. `existing` is the content without the part that is replaced; `at` is the
+// character where the text goes in.
+[[nodiscard]] std::string FilterUiFieldText(const UiElement& field, std::string_view existing, size_t at, std::string_view text);
 
 class UiMenuControl
 {
@@ -64,8 +77,13 @@ public:
     // Done at once on the open menu; events come with the next Update. False with an
     // error. fired gets the event, if there is one.
     bool Run(UiSystem& system, const UiMenuCommand& command, std::string& error, UiEvent* fired = nullptr);
-    // The chosen button, empty for none.
+    // The chosen button or text field, empty for none.
     [[nodiscard]] const std::string& Chosen() const noexcept { return m_chosen; }
+    // Caret and selection in the chosen text field.
+    [[nodiscard]] const UiFieldCursor& FieldCursor() const noexcept { return m_cursor; }
+    // Chooses a button or text field of the layout at the entity as soon as it is the open
+    // menu (also when it is shown later). False with an error for no such control.
+    bool Focus(UiSystem& system, ecs::World& world, EntityID entity, std::string_view nameOrPath, std::string& error);
     // The menu is gone (other scene). What is held still waits for its release.
     void CloseMenu();
     void Reset();
@@ -99,6 +117,10 @@ private:
         float MouseScrollDelta() const override { return m_owner.m_blocked ? 0.f : Source().MouseScrollDelta(); }
         platform::MousePosition GetMousePosition() const override { return Source().GetMousePosition(); }
         bool GamepadDown(platform::GamepadButton b) const override { return Passes(b) && Source().GamepadDown(b); }
+        std::string_view TypedText() const override { return m_owner.m_blocked ? std::string_view{} : Source().TypedText(); }
+        uint32_t KeyPresses(platform::Key key) const override { return Passes(key) ? Source().KeyPresses(key) : 0u; }
+        std::string ClipboardText() const override { return Source().ClipboardText(); }
+        void SetClipboardText(std::string_view utf8) const override { Source().SetClipboardText(utf8); }
 
     private:
         [[nodiscard]] const platform::IInput& Source() const { return *m_owner.m_source; }
@@ -116,6 +138,11 @@ private:
     void HoldWhatIsDown();
     bool PadHit(platform::GamepadButton button);
     void Choose(UiSystem& system, std::string path, bool pressed);
+    // Editing of the chosen text field; false if no field is chosen.
+    UiElement* ChosenField(UiSystem& system, const UiSolved& solved, const UiLayout& layout);
+    void EditField(UiSystem& system, UiElement& field, UiFieldKey key, bool shift, const platform::IInput* clipboard);
+    void InsertIntoField(UiSystem& system, UiElement& field, std::string_view text);
+    void SetFieldText(UiSystem& system, UiElement& field, std::string text);
     void Fire(const UiMenu& menu, const UiElement& button, const std::string& path);
 
     const platform::IInput* m_source = nullptr;
@@ -128,7 +155,12 @@ private:
     std::array<bool, kPadButtons> m_padDown{};    // in the last frame with a menu
 
     EntityID m_menu = NULL_ENTITY;                // the one that was open last
-    std::string m_chosen;                         // path of the button
+    std::string m_chosen;                         // path of the button or text field
+    UiFieldCursor m_cursor;                       // in m_chosen, if it is a text field
+    std::string m_cursorPath;                     // the field m_cursor belongs to
+    bool m_dragging = false;                      // the mouse selects in the field
+    EntityID m_focusEntity = NULL_ENTITY;         // Focus waits for this menu
+    std::string m_focusPath;
     std::string m_pressed;                        // the mouse button went down on it
     float m_mouseX = -1.f, m_mouseY = -1.f;       // a mouse at rest does not take the choice from the keys
     std::vector<UiEvent> m_events;

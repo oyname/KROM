@@ -214,6 +214,10 @@ bool GLFWWindow::Create(const WindowDesc& desc)
         const bool pressed = action != GLFW_RELEASE;
         self->m_input.OnKeyEvent(InputKeyEvent{TranslateKey(key), pressed, action == GLFW_REPEAT});
     });
+    glfwSetCharCallback(m_handle, [](GLFWwindow* window, unsigned int codepoint) {
+        if (auto* self = static_cast<GLFWWindow*>(glfwGetWindowUserPointer(window)))
+            self->m_input.OnCharacter(codepoint);
+    });
     glfwSetCursorPosCallback(m_handle, [](GLFWwindow* window, double x, double y) {
         auto* self = static_cast<GLFWWindow*>(glfwGetWindowUserPointer(window));
         if (!self)

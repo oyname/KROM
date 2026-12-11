@@ -1,0 +1,228 @@
+{
+  "version": 1,
+  "limitAspect": false,
+  "elements": [
+    {
+      "name": "Shade",
+      "type": "panel",
+      "visible": true,
+      "x": {
+        "anchor": "left",
+        "offset": 0,
+        "mode": "stretch",
+        "size": 0
+      },
+      "y": {
+        "anchor": "left",
+        "offset": 0,
+        "mode": "stretch",
+        "size": 0
+      },
+      "fill": {
+        "mode": "vertical",
+        "colors": [
+          "#0A1020C0",
+          "#05080FE0"
+        ]
+      }
+    },
+    {
+      "name": "Dialog",
+      "type": "panel",
+      "visible": true,
+      "x": {
+        "anchor": "center",
+        "offset": 0,
+        "mode": "fixed",
+        "size": 640
+      },
+      "y": {
+        "anchor": "center",
+        "offset": 0,
+        "mode": "fixed",
+        "size": 330
+      },
+      "padding": {
+        "left": 48,
+        "top": 40,
+        "right": 48,
+        "bottom": 48
+      },
+      "fill": {
+        "mode": "vertical",
+        "colors": [
+          "#1B2230F0",
+          "#0C1018F0"
+        ]
+      },
+      "cornerRadius": 20,
+      "borderWidth": 2,
+      "borderColor": "#FFFFFF30",
+      "children": [
+        {
+          "name": "Title",
+          "type": "text",
+          "visible": true,
+          "x": {
+            "anchor": "left",
+            "offset": 0,
+            "mode": "stretch",
+            "size": 0
+          },
+          "y": {
+            "anchor": "top",
+            "offset": 0,
+            "mode": "fixed",
+            "size": 56
+          },
+          "fill": {
+            "mode": "solid",
+            "colors": [
+              "#FFFFFFFF"
+            ]
+          },
+          "text": {
+            "font": "",
+            "alignX": "center",
+            "alignY": "top",
+            "wrap": false,
+            "fit": "overflow",
+            "text": "Your name",
+            "size": 44
+          }
+        },
+        {
+          "name": "Name",
+          "type": "textField",
+          "visible": true,
+          "x": {
+            "anchor": "left",
+            "offset": 0,
+            "mode": "stretch",
+            "size": 0
+          },
+          "y": {
+            "anchor": "top",
+            "offset": 84,
+            "mode": "fixed",
+            "size": 72
+          },
+          "padding": {
+            "left": 20,
+            "top": 0,
+            "right": 20,
+            "bottom": 0
+          },
+          "fill": {
+            "mode": "solid",
+            "colors": [
+              "#10151FF0"
+            ]
+          },
+          "cornerRadius": 10,
+          "borderWidth": 2,
+          "borderColor": "#54667EFF",
+          "text": {
+            "font": "",
+            "alignX": "left",
+            "alignY": "center",
+            "wrap": false,
+            "fit": "overflow",
+            "text": "",
+            "size": 36
+          },
+          "button": {
+            "event": "",
+            "enabled": true,
+            "hover": {
+              "mode": "solid",
+              "colors": [
+                "#18202EFF"
+              ]
+            },
+            "pressed": {
+              "mode": "solid",
+              "colors": [
+                "#18202EFF"
+              ]
+            },
+            "disabled": {
+              "mode": "solid",
+              "colors": [
+                "#10151F90"
+              ]
+            },
+            "textColor": "#FFFFFFFF",
+            "disabledTextColor": "#FFFFFF66"
+          },
+          "textField": {
+            "placeholder": "Enter your name",
+            "placeholderColor": "#FFFFFF73",
+            "maxLength": 16,
+            "password": false,
+            "numbersOnly": false,
+            "caretColor": "#FFFFFFFF",
+            "selectionColor": "#4080FF73"
+          }
+        },
+        {
+          "name": "OK",
+          "type": "button",
+          "visible": true,
+          "x": {
+            "anchor": "center",
+            "offset": 0,
+            "mode": "fixed",
+            "size": 240
+          },
+          "y": {
+            "anchor": "bottom",
+            "offset": 0,
+            "mode": "fixed",
+            "size": 64
+          },
+          "fill": {
+            "mode": "solid",
+            "colors": [
+              "#2A3650F0"
+            ]
+          },
+          "cornerRadius": 10,
+          "text": {
+            "font": "",
+            "alignX": "center",
+            "alignY": "center",
+            "wrap": false,
+            "fit": "overflow",
+            "text": "OK",
+            "size": 32
+          },
+          "button": {
+            "event": "",
+            "enabled": true,
+            "hover": {
+              "mode": "solid",
+              "colors": [
+                "#3E6FC4FF"
+              ]
+            },
+            "pressed": {
+              "mode": "solid",
+              "colors": [
+                "#2B5096FF"
+              ]
+            },
+            "disabled": {
+              "mode": "solid",
+              "colors": [
+                "#2A303CB0"
+              ]
+            },
+            "textColor": "#FFFFFFFF",
+            "disabledTextColor": "#FFFFFF66"
+          }
+        }
+      ]
+    }
+  ]
+}

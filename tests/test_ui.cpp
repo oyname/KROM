@@ -19,6 +19,7 @@
 #include "addons/ui/UiSystem.hpp"
 #include "assets/examples/GameMenu.hpp"
 #include "assets/examples/HudExample.hpp"
+#include "assets/examples/NameEntry.hpp"
 #include "assets/AssetRegistry.hpp"
 #include "ecs/Components.hpp"
 #include "ecs/World.hpp"
@@ -990,7 +991,7 @@ void TestScriptValues(test::TestContext& ctx)
 void TestExamples(test::TestContext& ctx)
 {
     const std::filesystem::path root = TestFolder("krom_ui_examples");
-    for (const char* name : {"hud.kui", "main_menu.kui", "pause_menu.kui"})
+    for (const char* name : {"hud.kui", "main_menu.kui", "pause_menu.kui", "name_entry.kui"})
     {
         std::filesystem::copy_file(std::filesystem::path(KROM_EXAMPLES_DIR) / name, root / "UI" / name,
                                    std::filesystem::copy_options::overwrite_existing);
@@ -1078,6 +1079,375 @@ void TestExamples(test::TestContext& ctx)
     tap(Key::Escape);
     CHECK(ctx, game.Menu().MenuOpen());
     CHECK(ctx, click("Start") && loaded == "Scenes/Level.kscene");
+
+    // The name entry: the field is chosen at once, OK only works with a name.
+    world.Get<UiLayoutComponent>(pause)->visible = false;
+    const EntityID names = world.CreateEntity();
+    world.Add<UiLayoutComponent>(names, UiLayoutComponent{"UI/name_entry.kui", false, 20, true});
+    auto entry = std::make_unique<NameEntry>();
+    NameEntry& entryScript = *entry;
+    world.Add<script::ScriptList>(names).Add("NameEntry", std::move(entry), names);
+    tap(Key::Unknown);
+    CHECK(ctx, game.Menu().MenuOpen() && game.Menu().Chosen() == "Dialog/Name");
+    CHECK(ctx, !game.Ui().Element(world, names, "OK")->button.enabled);
+    tap(Key::Enter);
+    CHECK(ctx, entryScript.playerName.empty() && game.Menu().MenuOpen());
+    std::string error;
+    CHECK(ctx, game.Menu().Run(game.Ui(), {UiMenuCommand::Kind::Type, {}, 0, 0, "J\xC3\xBCrgen"}, error));
+    tap(Key::Unknown);
+    CHECK(ctx, game.Ui().Element(world, names, "OK")->button.enabled);
+    CHECK(ctx, click("OK") && entryScript.playerName == "J\xC3\xBCrgen" && !world.Get<UiLayoutComponent>(names)->visible);
+}
+
+
+// Name (at most 8 characters), Age (numbers only), Pin (password) and a button, below each other.
+constexpr const char* kFieldFile = R"({"cancelEvent":"Back","elements":[
+    {"name":"Name","type":"textField","x":{"offset":100,"size":300},"y":{"offset":100,"size":60},
+     "padding":{"left":10,"top":0,"right":10,"bottom":0},"text":{"text":"","size":40,"alignY":"center"},
+     "textField":{"placeholder":"Your name","maxLength":8}},
+    {"name":"Age","type":"textField","x":{"offset":100,"size":300},"y":{"offset":200,"size":60},
+     "button":{"event":"AgeDone"},"textField":{"numbersOnly":true}},
+    {"name":"Pin","type":"textField","x":{"offset":100,"size":300},"y":{"offset":300,"size":60},"textField":{"password":true}},
+    {"name":"OK","type":"button","x":{"offset":100,"size":300},"y":{"offset":400,"size":60}}]})";
+
+// Keys, characters and a clipboard of its own.
+class TypingInput final : public platform::StandardInput
+{
+public:
+    std::string ClipboardText() const override { return clipboard; }
+    void SetClipboardText(std::string_view utf8) const override { clipboard = utf8; }
+    void Type(std::u32string_view characters)
+    {
+        for (const char32_t c : characters)
+            OnCharacter(static_cast<uint32_t>(c));
+    }
+    mutable std::string clipboard;
+};
+
+void TestTextInputPlatform(test::TestContext& ctx)
+{
+    using platform::Key;
+    platform::StandardInput input;
+    input.BeginFrame();
+    // Umlauts, a character beyond the BMP; control characters (Backspace, Enter, Escape) are left out.
+    for (const uint32_t c : {uint32_t{'J'}, 0xF6u, uint32_t{'r'}, uint32_t{'g'}, 0x1F600u, 0x08u, 0x0Du, 0x1Bu, 0x7Fu})
+        input.OnCharacter(c);
+    CHECK_EQ(ctx, std::string(input.TypedText()), std::string("J\xC3\xB6rg\xF0\x9F\x98\x80"));
+    // Held keys repeat: every press counts, KeyHit only the first.
+    input.OnKeyEvent({Key::Backspace, true, false});
+    input.OnKeyEvent({Key::Backspace, true, true});
+    input.OnKeyEvent({Key::Backspace, true, true});
+    CHECK(ctx, input.KeyPresses(Key::Backspace) == 3u && input.KeyHit(Key::Backspace) && input.KeyPresses(Key::Delete) == 0u);
+    input.BeginFrame();
+    CHECK(ctx, input.TypedText().empty() && input.KeyPresses(Key::Backspace) == 0u && input.KeyDown(Key::Backspace));
+    platform::NullInput none;
+    CHECK(ctx, none.TypedText().empty() && none.ClipboardText().empty());
+}
+
+void TestTextFieldFile(test::TestContext& ctx)
+{
+    UiLayout layout;
+    layout.elements.push_back(MakeUiElement(UiElementType::TextField));
+    UiTextFieldStyle& style = layout.elements[0].textField;
+    style.placeholder = "Search";
+    style.maxLength = 12u;
+    style.password = true;
+    style.numbersOnly = true;
+    style.caretColor = {1.f, 0.f, 0.f, 1.f};
+    layout.elements[0].button.event = "Find";
+    const std::string json = WriteUiLayout(layout);
+    UiLayout read;
+    std::string error;
+    CHECK(ctx, ParseUiLayout(json, read, error));
+    CHECK_EQ(ctx, WriteUiLayout(read), json);
+    const UiElement& e = read.elements[0];
+    CHECK(ctx, e.type == UiElementType::TextField && e.textField.placeholder == "Search" && e.textField.maxLength == 12u &&
+               e.textField.password && e.textField.numbersOnly && e.textField.caretColor.y == 0.f && e.button.event == "Find");
+    // Tools write the same keys, and only known ones.
+    UiElement changed = MakeUiElement(UiElementType::TextField);
+    CHECK(ctx, ApplyUiFields(serialization::JsonParser::Parse(R"({"textField":{"maxLength":3,"placeholder":"x"}})", error), changed, error));
+    CHECK(ctx, changed.textField.maxLength == 3u && changed.textField.placeholder == "x");
+    CHECK(ctx, !ApplyUiFields(serialization::JsonParser::Parse(R"({"textField":{"multiline":true}})", error), changed, error));
+
+    // What a field shows and takes.
+    UiElement field = MakeUiElement(UiElementType::TextField);
+    field.text.text = "a\nb";
+    CHECK_EQ(ctx, UiShownFieldText(field), std::string("a b"));
+    field.textField.password = true;
+    field.text.text = "\xC3\xA4x";
+    CHECK_EQ(ctx, UiShownFieldText(field), std::string("\xE2\x80\xA2\xE2\x80\xA2"));
+    field.textField = {};
+    field.textField.numbersOnly = true;
+    CHECK_EQ(ctx, FilterUiFieldText(field, "", 0u, "-1a2,5.3-"), std::string("-12.53"));
+    CHECK_EQ(ctx, FilterUiFieldText(field, "7", 1u, "-4"), std::string("4"));   // a minus only at the start
+    field.textField = {};
+    field.textField.maxLength = 4u;
+    CHECK_EQ(ctx, FilterUiFieldText(field, "ab", 2u, "\xC3\xB6\xC3\xBC\xC3\xA4"), std::string("\xC3\xB6\xC3\xBC"));
+    CHECK_EQ(ctx, FilterUiFieldText(field, "", 0u, "a\tb\x01"), std::string("a b"));
+}
+
+void TestTextFieldInput(test::TestContext& ctx)
+{
+    using platform::Key;
+    using platform::MouseButton;
+    const std::filesystem::path root = TestFolder("krom_ui_fields");
+    std::ofstream(root / "UI" / "Fields.kui", std::ios::binary) << kFieldFile;
+    ecs::ComponentMetaRegistry registry = MakeRegistry();
+    ecs::World world(registry);
+    const EntityID entity = world.CreateEntity();
+    world.Add<UiLayoutComponent>(entity, UiLayoutComponent{"UI/Fields.kui", true, 0, true});
+
+    UiSystem system;
+    system.SetAssetRoot(root);
+    system.SetDefaultFonts(text::DefaultFontCandidates({}, {}));
+    const bool fonts = system.Fonts().Default() != nullptr;
+    UiMenuControl menu;
+    TypingInput input;
+    std::vector<UiEvent> events;
+    const UiMouseArea area{0.f, 0.f, 1920.f, 1080.f};
+    const auto frame = [&](auto&& act) {
+        input.BeginFrame();
+        act();
+        events.clear();
+        (void)system.Update(world, 1920u, 1080u);
+        menu.Update(system, &input, area, events);
+    };
+    const auto key = [&](Key k, std::initializer_list<Key> held = {}) {
+        frame([&] {
+            for (const Key h : held) input.OnKeyEvent({h, true, false});
+            input.OnKeyEvent({k, true, false});
+        });
+        const std::vector<UiEvent> fired = events;
+        frame([&] {
+            input.OnKeyEvent({k, false, false});
+            for (const Key h : held) input.OnKeyEvent({h, false, false});
+        });
+        events = fired;
+    };
+    const auto type = [&](std::u32string_view characters) { frame([&] { input.Type(characters); }); };
+    const auto content = [&](const char* name) { return system.Element(world, entity, name)->text.text; };
+    const auto cursor = [&] { return menu.FieldCursor(); };
+
+    // Tab chooses the name field; characters go in, the game gets neither keys nor text.
+    frame([] {});
+    key(Key::Tab);
+    CHECK_EQ(ctx, menu.Chosen(), std::string("Name"));
+    frame([&] { input.OnKeyEvent({Key::W, true, false}); input.Type(U"J\u00F6rg"); });
+    CHECK_EQ(ctx, content("Name"), std::string("J\xC3\xB6rg"));
+    CHECK(ctx, !menu.GameInput()->KeyDown(Key::W) && menu.GameInput()->TypedText().empty());
+    frame([&] { input.OnKeyEvent({Key::W, false, false}); });
+    CHECK(ctx, cursor().caret == 4u && cursor().anchor == 4u);
+
+    // Left and right move the caret and do not leave the field.
+    key(Key::Left);
+    key(Key::Left);
+    CHECK(ctx, menu.Chosen() == "Name" && cursor().caret == 2u);
+    key(Key::Backspace);
+    CHECK(ctx, content("Name") == "Jrg" && cursor().caret == 1u);
+    key(Key::Delete);
+    CHECK(ctx, content("Name") == "Jg" && cursor().caret == 1u);
+    // Held Backspace keeps deleting.
+    key(Key::End);
+    frame([&] {
+        input.OnKeyEvent({Key::Backspace, true, false});
+        input.OnKeyEvent({Key::Backspace, true, true});
+    });
+    frame([&] { input.OnKeyEvent({Key::Backspace, false, false}); });
+    CHECK(ctx, content("Name").empty() && cursor().caret == 0u);
+
+    // Selection: Shift with Home, typing replaces it; Ctrl+A, copy, cut and paste.
+    type(U"Anna Maria");
+    CHECK_EQ(ctx, content("Name"), std::string("Anna Mar"));   // at most 8 characters
+    key(Key::Home, {Key::LeftShift});
+    CHECK(ctx, cursor().caret == 0u && cursor().anchor == 8u);
+    key(Key::Right);
+    CHECK(ctx, cursor().caret == 8u && cursor().anchor == 8u);   // the selection collapses to its end
+    key(Key::Left, {Key::LeftShift});
+    key(Key::Left, {Key::LeftShift});
+    key(Key::Left, {Key::LeftShift});
+    key(Key::C, {Key::LeftCtrl});
+    CHECK_EQ(ctx, input.clipboard, std::string("Mar"));
+    type(U"Lu");
+    CHECK_EQ(ctx, content("Name"), std::string("Anna Lu"));
+    key(Key::A, {Key::LeftCtrl});
+    key(Key::X, {Key::LeftCtrl});
+    CHECK(ctx, content("Name").empty() && input.clipboard == "Anna Lu");
+    key(Key::V, {Key::LeftCtrl});
+    key(Key::V, {Key::LeftCtrl});
+    CHECK_EQ(ctx, content("Name"), std::string("Anna LuA"));
+    // Ctrl+Alt is AltGr: it types and is no shortcut.
+    key(Key::A, {Key::LeftCtrl});
+    frame([&] {
+        input.OnKeyEvent({Key::LeftCtrl, true, false});
+        input.OnKeyEvent({Key::LeftAlt, true, false});
+        input.OnKeyEvent({Key::Q, true, false});
+        input.Type(U"@");
+    });
+    frame([&] {
+        input.OnKeyEvent({Key::Q, false, false});
+        input.OnKeyEvent({Key::LeftAlt, false, false});
+        input.OnKeyEvent({Key::LeftCtrl, false, false});
+    });
+    CHECK_EQ(ctx, content("Name"), std::string("@"));
+
+    // Enter sends the event of the field; Down moves on, the next field starts at its end.
+    key(Key::Enter);
+    CHECK(ctx, events.size() == 1u && events[0].name == "Name" && events[0].element == "Name");
+    key(Key::Down);
+    CHECK_EQ(ctx, menu.Chosen(), std::string("Age"));
+    type(U"-1a2,5.3");
+    CHECK_EQ(ctx, content("Age"), std::string("-12.53"));
+    key(Key::Enter);
+    CHECK(ctx, events.size() == 1u && events[0].name == "AgeDone");
+
+    // A password shows dots and is not copied.
+    key(Key::Down);
+    type(U"geheim");
+    input.clipboard = "old";
+    key(Key::A, {Key::LeftCtrl});
+    key(Key::C, {Key::LeftCtrl});
+    CHECK(ctx, content("Pin") == "geheim" && input.clipboard == "old");
+    std::string dots;
+    for (int i = 0; i < 6; ++i)
+        dots += "\xE2\x80\xA2";
+    CHECK_EQ(ctx, UiShownFieldText(*system.Element(world, entity, "Pin")), dots);
+
+    // A disabled field takes nothing and is skipped.
+    system.Element(world, entity, "Age")->button.enabled = false;
+    system.Changed(entity);
+    key(Key::Up);
+    CHECK_EQ(ctx, menu.Chosen(), std::string("Name"));
+
+    // Tools: type and keys into the chosen field.
+    std::string error;
+    CHECK(ctx, menu.Run(system, {UiMenuCommand::Kind::Point, "Name"}, error));
+    CHECK(ctx, menu.Run(system, {UiMenuCommand::Kind::Key, {}, 0, 0, "home"}, error));
+    CHECK(ctx, menu.Run(system, {UiMenuCommand::Kind::Type, {}, 0, 0, "x"}, error));
+    CHECK_EQ(ctx, content("Name"), std::string("x@"));
+    CHECK(ctx, menu.Run(system, {UiMenuCommand::Kind::Key, {}, 0, 0, "end", true}, error) && cursor().anchor == 1u && cursor().caret == 2u);
+    // Typing nothing only reads the state: the selection stays.
+    CHECK(ctx, menu.Run(system, {UiMenuCommand::Kind::Type, {}, 0, 0, ""}, error) && cursor().anchor == 1u && cursor().caret == 2u);
+    CHECK(ctx, menu.Run(system, {UiMenuCommand::Kind::Key, {}, 0, 0, "backspace"}, error));
+    CHECK_EQ(ctx, content("Name"), std::string("x"));
+    CHECK(ctx, !menu.Run(system, {UiMenuCommand::Kind::Key, {}, 0, 0, "tab"}, error) && !error.empty());
+    CHECK(ctx, menu.Run(system, {UiMenuCommand::Kind::Click, "OK"}, error));   // a button fires
+    CHECK(ctx, !menu.Run(system, {UiMenuCommand::Kind::Type, {}, 0, 0, "y"}, error));   // no field chosen
+    CHECK(ctx, menu.Run(system, {UiMenuCommand::Kind::Click, "Name"}, error));    // a field is only chosen
+    frame([] {});
+    CHECK(ctx, events.size() == 1u && events[0].name == "OK");
+
+    // The caret is drawn in the chosen field, blinking; other fields have none.
+    (void)system.Update(world, 1920u, 1080u);
+    const UiSolved& solved = *system.Frame().layouts[0];
+    CHECK(ctx, solved.boxes[0].caretShown && !solved.boxes[2].caretShown && solved.boxes[0].state == UiButtonState::Hover);
+    CHECK(ctx, !solved.boxes[0].placeholder && solved.boxes[2].text.lines.size() == 1u);
+
+    // The mouse only moving away does not take the field; a click elsewhere does.
+    frame([&] { input.OnMouseMoveEvent({1500, 900, 1, 1}); });
+    CHECK_EQ(ctx, menu.Chosen(), std::string("Name"));
+    frame([&] { input.OnMouseButtonEvent({MouseButton::Left, true, 1500, 900}); });
+    frame([&] { input.OnMouseButtonEvent({MouseButton::Left, false, 1500, 900}); });
+    CHECK(ctx, menu.Chosen().empty());
+
+    if (!fonts)
+        return;
+    // Long text scrolls so the caret stays inside; the drawn glyphs stay inside the field.
+    system.Element(world, entity, "Name")->textField.maxLength = 0u;
+    system.Changed(entity);
+    frame([&] { input.OnMouseButtonEvent({MouseButton::Left, true, 150, 130}); });
+    frame([&] { input.OnMouseButtonEvent({MouseButton::Left, false, 150, 130}); });
+    CHECK_EQ(ctx, menu.Chosen(), std::string("Name"));
+    key(Key::End);
+    type(U"a long name that does not fit");
+    frame([] {});
+    const UiSolved& scrolled = *system.Frame().layouts[0];
+    const UiBox& field = scrolled.boxes[0];
+    CHECK(ctx, field.textShift < 0.f && field.caretX <= field.rect.Right() - 10.f && field.caretX >= field.rect.x + 10.f);
+    text::GlyphAtlas atlas;
+    UiDrawList list;
+    AppendUiLayout(scrolled, system.Fonts(), atlas, list);
+    bool inside = true;
+    for (const UiVertex& v : list.vertices)
+        if (list.shapes[static_cast<size_t>(v.shape)].source == 1.f && v.y > 100.f && v.y < 160.f)   // glyphs of the name field
+            inside &= v.x >= 110.f - 0.01f && v.x <= 390.f + 0.01f;
+    CHECK(ctx, inside);
+    // A click puts the caret near the click: at the start of the field it is near the
+    // first visible characters, not at the end.
+    frame([&] { input.OnMouseButtonEvent({MouseButton::Left, true, 112, 130}); });
+    frame([&] { input.OnMouseButtonEvent({MouseButton::Left, false, 112, 130}); });
+    const size_t length = content("Name").size();   // ASCII only
+    CHECK(ctx, cursor().caret > 0u && cursor().caret < length && cursor().caret == cursor().anchor);
+    // Dragging selects.
+    frame([&] { input.OnMouseButtonEvent({MouseButton::Left, true, 120, 130}); });
+    frame([&] { input.OnMouseMoveEvent({300, 130, 180, 0}); });
+    frame([&] { input.OnMouseButtonEvent({MouseButton::Left, false, 300, 130}); });
+    CHECK(ctx, cursor().caret > cursor().anchor);
+    (void)system.Update(world, 1920u, 1080u);
+    CHECK(ctx, system.Frame().layouts[0]->boxes[0].selectionEnd > system.Frame().layouts[0]->boxes[0].selectionStart);
+    // Empty, the placeholder shows.
+    key(Key::A, {Key::LeftCtrl});
+    key(Key::Delete);
+    (void)system.Update(world, 1920u, 1080u);
+    CHECK(ctx, content("Name").empty() && system.Frame().layouts[0]->boxes[0].placeholder);
+}
+
+// As the plan's acceptance: a name with umlauts, the figure does not walk, Enter hands
+// the name to a script, which chose the field with FocusUi.
+void TestTextFieldScript(test::TestContext& ctx)
+{
+    const std::filesystem::path root = TestFolder("krom_ui_field_script");
+    std::ofstream(root / "UI" / "Fields.kui", std::ios::binary) << kFieldFile;
+    struct Seen { std::string name; bool walked = false; bool focus = false; } seen;
+    class NameScript final : public script::ComponentScript
+    {
+    public:
+        explicit NameScript(Seen& log) : m_log(log) {}
+        void OnStart(script::IScriptContext& ctx) override
+        {
+            m_log.focus = ctx.FocusUi("Name") && !ctx.FocusUi("Nothing") && ctx.ShowUi();
+            ctx.SetUiEnabled("Age", false);
+        }
+        void OnUpdate(script::IScriptContext& ctx) override { m_log.walked |= ctx.KeyDown(platform::Key::W); }
+        void OnEvent(script::IScriptContext& ctx, const script::ScriptEvent& event) override
+        {
+            if (event.name == "Name")
+                m_log.name = ctx.GetUiText("Name");
+        }
+
+    private:
+        Seen& m_log;
+    };
+    ecs::ComponentMetaRegistry registry = MakeRegistry();
+    ecs::RegisterComponent<script::ScriptList>(registry, "ScriptList");
+    ecs::World world(registry);
+    const EntityID entity = world.CreateEntity();
+    world.Add<UiLayoutComponent>(entity, UiLayoutComponent{"UI/Fields.kui", false, 0, true});
+    world.Add<script::ScriptList>(entity).Add("NameScript", std::make_unique<NameScript>(seen), entity);
+
+    gameplay::GameSimulation game;
+    game.SetAudioDevice(false);
+    game.SetAssetRoot(root);
+    game.Text().SetViewport(1920u, 1080u);
+    TransformSystem transforms;
+    BoundsSystem bounds;
+    gameplay::GameFrameSteps steps{};
+    steps.transforms = &transforms;
+    steps.bounds = &bounds;
+    TypingInput input;
+    gameplay::GameSimulationHooks hooks;
+    const auto frame = [&](auto&& act) {
+        input.BeginFrame();
+        act();
+        (void)game.RunFrame(world, 0.016f, &input, hooks, steps);
+    };
+    frame([] {});
+    frame([] {});
+    CHECK(ctx, seen.focus && game.Menu().MenuOpen() && game.Menu().Chosen() == "Name");
+    frame([&] { input.OnKeyEvent({platform::Key::W, true, false}); input.Type(U"W\u00FCrz\u00DF\u00E9"); });
+    frame([&] { input.OnKeyEvent({platform::Key::W, false, false}); input.OnKeyEvent({platform::Key::Enter, true, false}); });
+    frame([&] { input.OnKeyEvent({platform::Key::Enter, false, false}); });
+    CHECK_EQ(ctx, seen.name, std::string("W\xC3\xBCrz\xC3\x9F\xC3\xA9"));
+    CHECK(ctx, !seen.walked);
 }
 
 } // namespace
@@ -1100,6 +1470,10 @@ int RunUiTests()
         .Add("Menu: mouse, keys, gamepad, game input", TestMenuInput)
         .Add("Scripts read and write values", TestScriptValues)
         .Add("Example HUD and menus with their scripts", TestExamples)
+        .Add("Text input of the platform", TestTextInputPlatform)
+        .Add("Text field: file format, shown text, filters", TestTextFieldFile)
+        .Add("Text field: typing, caret, selection, clipboard, scrolling", TestTextFieldInput)
+        .Add("Text field: FocusUi and a name for a script", TestTextFieldScript)
         .Add("Editing: names, order, parents", TestEditStructure)
         .Add("Editing: place, align, distribute", TestEditGeometry)
         .Add("Editing: pictures on buttons", TestButtonPicture)

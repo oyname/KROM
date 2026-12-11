@@ -192,6 +192,7 @@ const char* DefaultUiName(UiElementType type)
     case UiElementType::Image:  return "Image";
     case UiElementType::Bar:    return "Bar";
     case UiElementType::Button: return "Button";
+    case UiElementType::TextField: return "TextField";
     case UiElementType::Panel:  break;
     }
     return "Panel";
@@ -281,6 +282,20 @@ UiElement MakeUiElement(UiElementType type)
         e.button.disabled = solid(0x2A303CB0u);
         e.text.text = "Button";
         e.text.alignX = e.text.alignY = UiAnchor::Center;
+        break;
+    case UiElementType::TextField:
+        e.x.size = 480.f;
+        e.y.size = 64.f;
+        e.cornerRadius = 8.f;
+        e.padding = {16.f, 0.f, 16.f, 0.f};
+        e.borderWidth = 2.f;
+        e.borderColor = math::Vec4{0.33f, 0.4f, 0.52f, 1.f};
+        e.fill = solid(0x10151FF0u);
+        e.button.hover = solid(0x18202EFFu);
+        e.button.pressed = solid(0x18202EFFu);
+        e.button.disabled = solid(0x10151F90u);
+        e.text.alignY = UiAnchor::Center;
+        e.textField.placeholder = "Name";
         break;
     }
     return e;
@@ -577,9 +592,9 @@ namespace {
 template<typename T, size_t N>
 using Choices = std::array<std::pair<const char*, T>, N>;
 
-constexpr Choices<UiElementType, 5> kTypes{{{"panel", UiElementType::Panel}, {"text", UiElementType::Text},
+constexpr Choices<UiElementType, 6> kTypes{{{"panel", UiElementType::Panel}, {"text", UiElementType::Text},
                                             {"image", UiElementType::Image}, {"bar", UiElementType::Bar},
-                                            {"button", UiElementType::Button}}};
+                                            {"button", UiElementType::Button}, {"textField", UiElementType::TextField}}};
 constexpr Choices<UiOrder, 4> kOrders{{{"front", UiOrder::Front}, {"forward", UiOrder::Forward},
                                        {"backward", UiOrder::Backward}, {"back", UiOrder::Back}}};
 constexpr Choices<UiAlign, 6> kAligns{{{"left", UiAlign::Left}, {"center", UiAlign::CenterX}, {"right", UiAlign::Right},

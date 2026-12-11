@@ -74,6 +74,7 @@
 #define ICON_LC_TERMINAL        "\xEE\x86\x85" // U+E185
 #define ICON_LC_TRASH_2         "\xEE\x86\x8E" // U+E18E
 #define ICON_LC_TYPE            "\xEE\x86\x98" // U+E198
+#define ICON_LC_TEXT_CURSOR_INPUT "\xEE\x89\xA5" // U+E265
 #define ICON_LC_UNDO_2          "\xEE\x8A\xA1" // U+E2A1
 #define ICON_LC_VIDEO           "\xEE\x86\xA5" // U+E1A5
 #define ICON_LC_VOLUME_2        "\xEE\x86\xAB" // U+E1AB

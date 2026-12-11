@@ -387,12 +387,17 @@ void KromEditorApp::RegisterMcpUiTools(engine::mcp::McpServer& server)
     server.AddTool({"ui_input",
         "Uses the open menu of the running game like a player: needs Play (started by the user) and 'Allow Scene Changes'. "
         "action: 'click' a button, 'point' at it, 'left', 'right', 'up', 'down', 'next', 'previous' move the choice as the "
-        "arrow keys and Tab do, 'confirm' presses the chosen button, 'cancel' is Escape; without an action only the state. "
-        "Returns the event that was sent to the scripts and, two frames later, the open menu with its buttons and the chosen "
-        "one (null if no menu is open). A button that is hidden, disabled or covered is an error.",
+        "arrow keys and Tab do, 'confirm' presses the chosen button (in a text field: Enter), 'cancel' is Escape; "
+        "'type' types text into the chosen text field (click or point at it first), 'key' presses an editing key in it. "
+        "Without an action only the state. Returns the event that was sent to the scripts and, two frames later, the open "
+        "menu with its buttons, its text fields (content, caret and selection in characters) and the chosen one (null if "
+        "no menu is open). A button or field that is hidden, disabled or covered is an error.",
         R"j({"type":"object","properties":{)j"
-        R"j("action":{"type":"string","enum":["click","point","left","right","up","down","next","previous","confirm","cancel"]},)j"
-        R"j("element":{"type":"string","description":"click, point: path or name of the button"}}})j",
+        R"j("action":{"type":"string","enum":["click","point","left","right","up","down","next","previous","confirm","cancel","type","key"]},)j"
+        R"j("element":{"type":"string","description":"click, point: path or name of the button or text field"},)j"
+        R"j("text":{"type":"string","description":"type: the characters, as typed (a text field drops what it does not take)"},)j"
+        R"j("key":{"type":"string","enum":["left","right","home","end","backspace","delete","selectAll","copy","cut","paste"]},)j"
+        R"j("shift":{"type":"boolean","description":"key: with Shift, so the arrows and home/end extend the selection"}}})j",
         [this](McpCall& call) {
             const auto fail = [&](const std::string& message) {
                 call.Fail(message);
@@ -410,7 +415,8 @@ void KromEditorApp::RegisterMcpUiTools(engine::mcp::McpServer& server)
                 struct Action { const char* name; ui::UiMenuCommand command; };
                 const Action actions[]{{"click", {Kind::Click}}, {"point", {Kind::Point}}, {"left", {Kind::Move, {}, -1, 0}},
                     {"right", {Kind::Move, {}, 1, 0}}, {"up", {Kind::Move, {}, 0, -1}}, {"down", {Kind::Move, {}, 0, 1}},
-                    {"next", {Kind::Next}}, {"previous", {Kind::Previous}}, {"confirm", {Kind::Confirm}}, {"cancel", {Kind::Cancel}}};
+                    {"next", {Kind::Next}}, {"previous", {Kind::Previous}}, {"confirm", {Kind::Confirm}}, {"cancel", {Kind::Cancel}},
+                    {"type", {Kind::Type}}, {"key", {Kind::Key}}};
                 auto pending = std::make_shared<Pending>();
                 const std::string name = call.ArgString("action");
                 const auto* action = std::find_if(std::begin(actions), std::end(actions), [&](const Action& a) { return name == a.name; });
@@ -420,6 +426,13 @@ void KromEditorApp::RegisterMcpUiTools(engine::mcp::McpServer& server)
                 {
                     ui::UiMenuCommand command = action->command;
                     command.element = call.ArgString("element");
+                    if (command.kind == Kind::Type)
+                        command.text = call.ArgString("text");
+                    if (command.kind == Kind::Key)
+                    {
+                        command.text = call.ArgString("key");
+                        command.shift = call.ArgBool("shift", false);
+                    }
                     std::string error;
                     if (!m_game.Menu().Run(m_game.Ui(), command, error, &pending->event))
                         return fail(error);
@@ -448,6 +461,24 @@ void KromEditorApp::RegisterMcpUiTools(engine::mcp::McpServer& server)
                     {
                         json += std::string(first ? "" : ",") + "{\"path\":" + JsonQuote(paths[i]) + ",\"text\":" + JsonQuote(e.text.text) +
                                 ",\"enabled\":" + (e.button.enabled ? "true" : "false") + "}";
+                        first = false;
+                    }
+                json += "],\"fields\":[";
+                first = true;
+                for (size_t i = 0; i < paths.size(); ++i)
+                    if (const ui::UiElement& e = *menu.solved->boxes[i].element; e.type == ui::UiElementType::TextField)
+                    {
+                        json += std::string(first ? "" : ",") + "{\"path\":" + JsonQuote(paths[i]) + ",\"text\":" +
+                                JsonQuote(e.textField.password ? std::string("(password)") : e.text.text) +
+                                ",\"enabled\":" + (e.button.enabled ? "true" : "false");
+                        if (paths[i] == chosen)
+                        {
+                            const ui::UiFieldCursor& cursor = m_game.Menu().FieldCursor();
+                            json += ",\"caret\":" + std::to_string(cursor.caret) + ",\"selectionFrom\":" +
+                                    std::to_string(std::min(cursor.caret, cursor.anchor)) + ",\"selectionTo\":" +
+                                    std::to_string(std::max(cursor.caret, cursor.anchor));
+                        }
+                        json += "}";
                         first = false;
                     }
                 json += "]}";

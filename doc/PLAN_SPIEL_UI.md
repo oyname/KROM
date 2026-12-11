@@ -303,6 +303,62 @@ brauchbar.
 
 Nicht geplant: UI in der 3D-Welt (z. B. Bildschirm an einer Wand).
 
+## Schritt 4 im Detail: Texteingabe (Plan vom 2026-12-11)
+
+**Ausgangslage:** Die Plattform liefert nur Tasten (`Key`), keine Zeichen. Windows
+erzeugt `WM_CHAR` schon (die Nachrichtenschleife ruft `TranslateMessage`), die
+Engine wirft es aber weg. Ein offenes Menü (`UiMenuControl`) nimmt schon heute alle
+Eingaben, das Spiel bekommt dann nichts. Ein Textfeld in einem Menü erfüllt die
+Abnahme „Figur läuft nicht“ also von selbst.
+
+**1. Plattform (`IInput`)**
+- `TypedText()`: die in diesem Bild getippten Zeichen als UTF-8, aus `WM_CHAR`
+  (UTF-16, auch Paare für Zeichen außerhalb der BMP). Steuerzeichen fallen weg.
+  Tastaturlayout, AltGr und tote Tasten (^, ´) macht Windows richtig.
+- `KeyPresses(key)`: wie oft eine Taste in diesem Bild ausgelöst hat, mit
+  Tastenwiederholung. Damit löscht gehaltenes Rücktaste weiter.
+- `ClipboardText()` / `SetClipboardText()` für Kopieren und Einfügen.
+- Umgesetzt in `StandardInput`/`Win32Input`, GLFW bekommt die Zeichen auch. Die
+  Sicht des Spiels (`GameInputView`) gibt bei offenem Menü keinen Text weiter.
+
+**2. Element „Textfeld“ (`textField` in `.kui`)**
+- Wie ein Knopf: Fläche, Zustände (normal, gewählt, gedrückt, gesperrt), Ereignis.
+  Der Inhalt ist `text.text`, so lesen und schreiben Scripts ihn mit
+  `GetUiText`/`SetUiText` wie bisher.
+- Eigene Werte unter `textField`: Platzhalter und seine Farbe, Höchstlänge in
+  Zeichen, Passwort (zeigt •), nur Zahlen, Farbe von Cursor und Auswahl.
+- Immer eine Zeile. Was nicht passt, wird am Rand abgeschnitten und rollt mit dem
+  Cursor mit.
+
+**3. Bedienung im Menü**
+- Gewählt wird das Feld wie ein Knopf: Maus, Tab, Pfeil hoch/runter, Gamepad.
+  Ist es gewählt, gehen Zeichen hinein.
+- Cursor: Pfeil links/rechts, Pos1, Ende, Klick an eine Stelle.
+- Auswahl: Umschalt mit Pfeilen/Pos1/Ende, Maus ziehen, Strg+A.
+- Rücktaste, Entf, Strg+C, Strg+X, Strg+V.
+- Enter schickt das Ereignis des Feldes an die Scripts (wie ein Knopf), Escape
+  wie bisher das Abbrechen-Ereignis des Menüs.
+- Der Cursor blinkt.
+
+**4. Scripts:** `FocusUi("Name")` wählt ein Feld (oder einen Knopf), damit man nach
+dem Öffnen sofort tippen kann. `SetUiEnabled` gilt auch für Textfelder. Script-ABI 15.
+
+**5. Editor:** Textfeld in der Elementliste des UI-Fensters, eigener Abschnitt im
+Inspector, Übersetzungen.
+
+**6. MCP:** `ui_input` mit `text` tippt in das gewählte Feld, `key` für Rücktaste,
+Entf, Pfeile, Pos1, Ende. `ui_get` zeigt Textfelder. Eintrag in `doc/MCP.md`.
+
+**7. Tests und Beispiel:** Tests für Zeichen-Eingabe, Cursor, Auswahl, Höchstlänge,
+Zahlen, Passwort, Rollen und dafür, dass das Spiel nichts bekommt. Ein Beispiel
+`name_entry.kui` mit Script in `assets/examples/`.
+
+**Abnahme:** In Play einen Namen mit Umlauten eingeben, die Figur bleibt stehen,
+Enter übergibt den Namen an ein Script.
+
+**Nicht in Schritt 4:** mehrzeilige Felder, Eingabemethoden für Chinesisch/Japanisch
+(IME), Bildschirmtastatur für das Gamepad, Rückgängig im Feld.
+
 ## Risiken
 
 - **Der Editor ist der größte Teil.** Auswahl, Griffe, Einrasten und Rückgängig machen

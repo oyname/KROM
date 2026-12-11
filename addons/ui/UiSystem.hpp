@@ -36,6 +36,15 @@ struct UiFrame
     float backdropAspect = 1.f;             // width / height
 };
 
+// Caret and selection of the chosen text field, in characters. The selection runs
+// from anchor to caret.
+struct UiFieldCursor
+{
+    size_t caret = 0u;
+    size_t anchor = 0u;
+    bool operator==(const UiFieldCursor&) const = default;
+};
+
 // The menu on top: it gets mouse, keys and gamepad.
 struct UiMenu
 {
@@ -83,8 +92,12 @@ public:
     // --- Menu -----------------------------------------------------------------------
     // Valid until the next Update.
     [[nodiscard]] const UiMenu& Menu() const noexcept { return m_menu; }
-    // The button that is drawn as chosen; an empty path for none.
-    void SetChosenButton(EntityID entity, std::string path, bool pressed);
+    // The button or text field that is drawn as chosen; an empty path for none. A
+    // chosen text field shows the cursor.
+    void SetChosenButton(EntityID entity, std::string path, bool pressed, UiFieldCursor cursor = {});
+    // An element of the open menu, for the input to change; call Changed for the menu's
+    // entity afterwards. nullptr without a menu or element.
+    [[nodiscard]] UiElement* MenuElement(const std::string& path);
 
 private:
     struct File
@@ -112,7 +125,9 @@ private:
     File& FileOf(const std::string& layoutPath, bool check);
     // nullptr if the file was never usable.
     Instance* InstanceOf(EntityID entity, const std::string& layoutPath, bool check);
-    void ApplyButtonStates(EntityID entity, Instance& instance);
+    void ApplyButtonStates(EntityID entity, Instance& instance, std::chrono::steady_clock::time_point time);
+    // Caret, selection and scrolling of the chosen text field; true if they changed.
+    bool PlaceFieldCursor(UiBox& box, bool chosen, std::chrono::steady_clock::time_point time);
 
     std::filesystem::path m_root;
     float m_referenceWidth = 1920.f;
@@ -129,6 +144,9 @@ private:
     EntityID m_chosenEntity = NULL_ENTITY;
     std::string m_chosenPath;
     bool m_chosenPressed = false;
+    UiFieldCursor m_fieldCursor;
+    float m_fieldShift = 0.f;                                 // scrolling of the chosen field, units
+    std::chrono::steady_clock::time_point m_cursorMoved{};   // the caret blinks from here
     std::unordered_set<std::string> m_warned;
 };
 

@@ -427,6 +427,9 @@ LRESULT CALLBACK Win32Window::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         case WM_SYSKEYUP:
             if (self->m_input) self->m_input->PostKeyEvent(VkToKey(wParam, lParam), false, false);
             return 0;
+        case WM_CHAR:
+            if (self->m_input) self->m_input->PostCharacter(static_cast<wchar_t>(wParam));
+            return 0;
         case WM_MOUSEMOVE:
             if (self->m_input) self->m_input->PostMouseMove(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
             return 0;

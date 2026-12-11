@@ -384,7 +384,8 @@ public:
     // Changes belong to this object and the running game; the file stays as it is.
     // What was written can be read at once, also while the layout is hidden. Buttons
     // of a menu send their event to OnEvent of the scripts at this object
-    // (event.name, event.text = path of the button). False / neutral values without
+    // (event.name, event.text = path of the button); a text field sends its event when
+    // Enter is pressed in it, and GetUiText reads what was typed. False / neutral values without
     // such an element (one warning in the log) or if it has no such value.
     bool SetUiText(std::string_view element, std::string_view text, EntityID entity = NULL_ENTITY);
     [[nodiscard]] std::string GetUiText(std::string_view element, EntityID entity = NULL_ENTITY);
@@ -393,7 +394,7 @@ public:
     [[nodiscard]] float GetUiValue(std::string_view element, EntityID entity = NULL_ENTITY);
     bool SetUiVisible(std::string_view element, bool visible, EntityID entity = NULL_ENTITY);
     [[nodiscard]] bool GetUiVisible(std::string_view element, EntityID entity = NULL_ENTITY);
-    // A disabled button is drawn in its own colors and cannot be used.
+    // A disabled button or text field is drawn in its own colors and cannot be used.
     bool SetUiEnabled(std::string_view element, bool enabled, EntityID entity = NULL_ENTITY);
     [[nodiscard]] bool GetUiEnabled(std::string_view element, EntityID entity = NULL_ENTITY);
     // Color of a text, of the growing part of a bar, otherwise of the area; sRGB with
@@ -418,6 +419,9 @@ public:
     // all input: KeyHit, MouseDelta, ActionDown etc. tell scripts nothing.
     bool ShowUi(bool show = true, EntityID entity = NULL_ENTITY);
     [[nodiscard]] bool IsUiShown(EntityID entity = NULL_ENTITY);
+    // Chooses a button or text field of the menu, e.g. the name field right after
+    // ShowUi, so the player can type at once. Works also before the menu is shown.
+    bool FocusUi(std::string_view element, EntityID entity = NULL_ENTITY);
 
     // ── Animation (Controller) ───────────────────────────────────────────────
     // Wirken auf den Animator (AnimationPlayerComponent) mit Controller (*.animctrl)

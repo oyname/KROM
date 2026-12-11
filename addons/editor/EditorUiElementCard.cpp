@@ -47,8 +47,10 @@ public:
         Axis(true);
         Axis(false);
         Padding();
-        if (m_e.type == UiElementType::Button)
+        if (UiIsControl(m_e.type))
             Button();
+        if (m_e.type == UiElementType::TextField)
+            TextField();
         if (m_e.type == UiElementType::Bar)
             Bar();
         if (UiHasImage(m_e.type))
@@ -56,7 +58,7 @@ public:
         Section(m_e.type == UiElementType::Text ? "ui_editor.section_text_color"
               : m_e.type == UiElementType::Bar ? "ui_editor.section_bar_back" : "ui_editor.section_color");
         Fill([](auto& e) -> auto& { return e.fill; });
-        if (m_e.type == UiElementType::Button)
+        if (UiIsControl(m_e.type))
             ButtonColors();
         if (m_e.type != UiElementType::Text)
             Frame();
@@ -376,9 +378,32 @@ private:
         Flag("ui_editor.enabled", m_e.button.enabled, [](UiElement& e, bool v) { e.button.enabled = v; });
     }
 
+    void TextField()
+    {
+        Section("ui_editor.section_text_field");
+        char buffer[256];
+        std::snprintf(buffer, sizeof(buffer), "%s", m_e.textField.placeholder.c_str());
+        value_ui::RowLabel(Translate("ui_editor.placeholder"));
+        if (ImGui::InputText("##ui_placeholder", buffer, sizeof(buffer)))
+            ForAll([&](UiElement& e) { e.textField.placeholder = buffer; });
+        Tip("ui_editor.placeholder_tip");
+        Color("ui_editor.placeholder_color", m_e.textField.placeholderColor,
+              [](UiElement& e, const math::Vec4& v) { e.textField.placeholderColor = v; });
+        Number("ui_editor.max_length", static_cast<float>(m_e.textField.maxLength), 0.2f, 0.f, 10000.f, "%.0f",
+               [](UiElement& e, float v) { e.textField.maxLength = static_cast<uint32_t>(v); });
+        Tip("ui_editor.max_length_tip");
+        Flag("ui_editor.password", m_e.textField.password, [](UiElement& e, bool v) { e.textField.password = v; });
+        Tip("ui_editor.password_tip");
+        Flag("ui_editor.numbers_only", m_e.textField.numbersOnly, [](UiElement& e, bool v) { e.textField.numbersOnly = v; });
+        Tip("ui_editor.numbers_only_tip");
+        Color("ui_editor.caret_color", m_e.textField.caretColor, [](UiElement& e, const math::Vec4& v) { e.textField.caretColor = v; });
+        Color("ui_editor.selection_color", m_e.textField.selectionColor,
+              [](UiElement& e, const math::Vec4& v) { e.textField.selectionColor = v; });
+    }
+
     void ButtonColors()
     {
-        Section("ui_editor.section_hover");
+        Section(m_e.type == UiElementType::TextField ? "ui_editor.section_field_chosen" : "ui_editor.section_hover");
         Fill([](auto& e) -> auto& { return e.button.hover; });
         Section("ui_editor.section_pressed");
         Fill([](auto& e) -> auto& { return e.button.pressed; });
@@ -430,6 +455,8 @@ private:
                {"ui_editor.left", "ui_editor.center", "ui_editor.right"}, [](UiElement& e, int v) { e.text.alignX = static_cast<UiAnchor>(v); });
         Choice("ui_editor.text_align_y", static_cast<int>(m_e.text.alignY),
                {"ui_editor.top", "ui_editor.middle", "ui_editor.bottom"}, [](UiElement& e, int v) { e.text.alignY = static_cast<UiAnchor>(v); });
+        if (m_e.type == UiElementType::TextField)
+            return Effects();   // one line that scrolls
         Flag("ui_editor.wrap", m_e.text.wrap, [](UiElement& e, bool v) { e.text.wrap = v; });
         Choice("ui_editor.fit", static_cast<int>(m_e.text.fit),
                {"ui_editor.fit_overflow", "ui_editor.fit_ellipsis", "ui_editor.fit_shrink"},
@@ -443,6 +470,11 @@ private:
             Flag("ui_editor.fill_per_glyph", m_e.text.fillPerGlyph, [](UiElement& e, bool v) { e.text.fillPerGlyph = v; });
             Tip("ui_editor.fill_per_glyph_tip");
         }
+        Effects();
+    }
+
+    void Effects()
+    {
         Section("ui_editor.section_effects");
         Number("ui_editor.outline", m_e.text.outlineWidth, 0.05f, 0.f, 32.f, "%.1f", [](UiElement& e, float v) { e.text.outlineWidth = v; });
         if (m_e.text.outlineWidth > 0.f)

@@ -88,6 +88,71 @@ void Win32Input::PostKeyEvent(Key key, bool pressed, bool repeat)
     m_queue.push(ev);
 }
 
+void Win32Input::PostCharacter(wchar_t unit)
+{
+    const auto value = static_cast<uint32_t>(unit);
+    if (value >= 0xD800u && value <= 0xDBFFu)
+    {
+        m_highSurrogate = unit;
+        return;
+    }
+    uint32_t codepoint = value;
+    if (value >= 0xDC00u && value <= 0xDFFFu)
+    {
+        if (m_highSurrogate == 0)
+            return;
+        codepoint = 0x10000u + ((static_cast<uint32_t>(m_highSurrogate) - 0xD800u) << 10u) + (value - 0xDC00u);
+    }
+    m_highSurrogate = 0;
+    OnCharacter(codepoint);
+}
+
+std::string Win32Input::ClipboardText() const
+{
+    std::string out;
+    if (!IsClipboardFormatAvailable(CF_UNICODETEXT) || !OpenClipboard(m_hwnd))
+        return out;
+    if (HANDLE data = GetClipboardData(CF_UNICODETEXT))
+    {
+        if (const auto* wide = static_cast<const wchar_t*>(GlobalLock(data)))
+        {
+            const int bytes = WideCharToMultiByte(CP_UTF8, 0, wide, -1, nullptr, 0, nullptr, nullptr);
+            if (bytes > 1)
+            {
+                out.resize(static_cast<size_t>(bytes));
+                WideCharToMultiByte(CP_UTF8, 0, wide, -1, out.data(), bytes, nullptr, nullptr);
+                out.pop_back();   // the terminating zero
+            }
+            GlobalUnlock(data);
+        }
+    }
+    CloseClipboard();
+    return out;
+}
+
+void Win32Input::SetClipboardText(std::string_view utf8) const
+{
+    const int units = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+    if (units < 0 || !OpenClipboard(m_hwnd))
+        return;
+    EmptyClipboard();
+    if (HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, (static_cast<size_t>(units) + 1u) * sizeof(wchar_t)))
+    {
+        if (auto* wide = static_cast<wchar_t*>(GlobalLock(memory)))
+        {
+            if (units > 0)
+                MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), wide, units);
+            wide[units] = L'\0';
+            GlobalUnlock(memory);
+            if (!SetClipboardData(CF_UNICODETEXT, memory))
+                GlobalFree(memory);
+        }
+        else
+            GlobalFree(memory);
+    }
+    CloseClipboard();
+}
+
 void Win32Input::PostMouseMove(int32_t x, int32_t y)
 {
     InputMouseMoveEvent e{x, y, x - m_lastX, y - m_lastY};
