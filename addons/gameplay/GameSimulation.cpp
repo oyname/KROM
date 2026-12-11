@@ -57,10 +57,18 @@ private:
 class UiScriptService final : public script::IUiService
 {
 public:
-    UiScriptService(addons::ui::UiSystem& ui, ecs::World& world) noexcept : m_ui(ui), m_world(world) {}
+    UiScriptService(addons::ui::UiSystem& ui, addons::ui::UiMenuControl& menu, ecs::World& world) noexcept
+        : m_ui(ui), m_menu(menu), m_world(world) {}
 
     bool Set(EntityID entity, std::string_view name, script::UiValue kind, const math::Vec2& value) override
     {
+        if (kind == script::UiValue::Focus)
+        {
+            std::string error;
+            if (!m_menu.Focus(m_ui, m_world, entity, name, error))
+                m_ui.WarnOnce("UI: FocusUi: " + error);
+            return error.empty();
+        }
         addons::ui::UiElement* element = Find(entity, name, kind);
         if (!element)
             return false;
@@ -83,6 +91,7 @@ public:
             write(element->x.offset, value.x);
             write(element->y.offset, value.y);
             break;
+        case script::UiValue::Focus: break;
         case script::UiValue::Size:
         {
             const auto sized = [](const addons::ui::UiAxis& axis) { return axis.mode == UiSizeMode::Fixed || axis.mode == UiSizeMode::Percent; };
@@ -109,6 +118,7 @@ public:
         case script::UiValue::Opacity: out = {element->opacity, 0.f}; break;
         case script::UiValue::Offset:  out = {element->x.offset, element->y.offset}; break;
         case script::UiValue::Size:    out = {element->x.size, element->y.size}; break;
+        case script::UiValue::Focus:   return false;
         }
         return true;
     }
@@ -194,7 +204,7 @@ private:
         if (element && kind == script::UiValue::Value)
             return WithValue(element, name, element->type == UiElementType::Bar, "value, it is no bar");
         if (element && kind == script::UiValue::Enabled)
-            return WithValue(element, name, element->type == UiElementType::Button, "'enabled', it is no button");
+            return WithValue(element, name, addons::ui::UiIsControl(element->type), "'enabled', it is no button or text field");
         return element;
     }
     std::string* FindString(EntityID entity, std::string_view name, script::UiString kind)
@@ -220,8 +230,9 @@ private:
         return component;
     }
 
-    addons::ui::UiSystem& m_ui;
-    ecs::World&           m_world;
+    addons::ui::UiSystem&      m_ui;
+    addons::ui::UiMenuControl& m_menu;
+    ecs::World&                m_world;
 };
 
 #if KROM_GAMEPLAY_HAS_AUDIO
@@ -608,7 +619,7 @@ void GameSimulation::WithScriptServices(ecs::World& world, const platform::IInpu
     services.renderSettings     = hooks.renderSettings;
     TextScriptService textService(m_text);
     services.text               = &textService;
-    UiScriptService uiService(m_ui, world);
+    UiScriptService uiService(m_ui, m_menu, world);
     services.ui                 = &uiService;
     particles::ParticleScriptService particleService(m_particles, world);
     services.particles          = &particleService;

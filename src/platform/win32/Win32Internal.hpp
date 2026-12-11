@@ -45,6 +45,10 @@ public:
 
     void AttachWindow(HWND hwnd) { m_hwnd = hwnd; }
     void PostKeyEvent(Key key, bool pressed, bool repeat);
+    // One UTF-16 unit of WM_CHAR; pairs are joined.
+    void PostCharacter(wchar_t unit);
+    [[nodiscard]] std::string ClipboardText() const override;
+    void SetClipboardText(std::string_view utf8) const override;
 
     void PostMouseMove(int32_t x, int32_t y);
     void PostMouseButton(MouseButton btn, bool pressed, int32_t x, int32_t y);
@@ -56,6 +60,7 @@ private:
     HWND m_hwnd = nullptr;
     int32_t m_lastX = 0;
     int32_t m_lastY = 0;
+    wchar_t m_highSurrogate = 0;
     uint32_t m_frame = 0u;
     uint16_t m_padButtons = 0u;                // of all gamepads, read once per frame
     std::array<bool, 4> m_padConnected{};

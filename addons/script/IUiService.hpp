@@ -16,8 +16,9 @@
 
 namespace engine::script {
 
-// Numbers use x only; switches are 0 or 1.
-enum class UiValue : uint8_t { Value, Visible, Enabled, Opacity, Offset, Size };
+// Numbers use x only; switches are 0 or 1. Focus (set only) chooses a button or text field
+// of the menu at the entity, also before it is shown.
+enum class UiValue : uint8_t { Value, Visible, Enabled, Opacity, Offset, Size, Focus };
 enum class UiString : uint8_t { Text, Image };
 
 class IUiService

@@ -140,29 +140,89 @@ void UiSystem::ResetValues()
     m_chosenEntity = NULL_ENTITY;
     m_chosenPath.clear();
     m_chosenPressed = false;
+    m_fieldCursor = {};
+    m_fieldShift = 0.f;
 }
 
-void UiSystem::SetChosenButton(EntityID entity, std::string path, bool pressed)
+void UiSystem::SetChosenButton(EntityID entity, std::string path, bool pressed, UiFieldCursor cursor)
 {
+    if (entity != m_chosenEntity || path != m_chosenPath)
+        m_fieldShift = 0.f;
+    if (entity != m_chosenEntity || path != m_chosenPath || cursor != m_fieldCursor)
+        m_cursorMoved = std::chrono::steady_clock::now();   // a moving caret is seen
     m_chosenEntity = entity;
     m_chosenPath = std::move(path);
     m_chosenPressed = pressed;
+    m_fieldCursor = cursor;
 }
 
-void UiSystem::ApplyButtonStates(EntityID entity, Instance& instance)
+UiElement* UiSystem::MenuElement(const std::string& path)
+{
+    if (!m_menu.solved || path.empty())
+        return nullptr;
+    const auto it = m_instances.find(m_menu.entity.value);
+    return it == m_instances.end() ? nullptr : FindUiElement(it->second->layout, path);
+}
+
+bool UiSystem::PlaceFieldCursor(UiBox& box, bool chosen, std::chrono::steady_clock::time_point time)
+{
+    const UiElement& e = *box.element;
+    const UiBox before = box;
+    box.textShift = 0.f;
+    box.caretShown = false;
+    box.caretX = box.selectionStart = box.selectionEnd = 0.f;
+    if (chosen && e.button.enabled)
+    {
+        const float border = std::max(e.borderWidth, 0.f);
+        const UiRect inner = UiInnerRect(e, box.rect);
+        const float left = std::max(inner.x, box.rect.x + border), right = std::min(inner.Right(), box.rect.Right() - border);
+        const float factor = e.text.alignX == UiAnchor::Start ? 0.f : e.text.alignX == UiAnchor::Center ? 0.5f : 1.f;
+        const bool hasText = !box.placeholder && !box.text.lines.empty();
+        const float start = hasText ? box.text.lines.front().x : left + std::max(right - left, 0.f) * factor;
+        const auto at = [&](size_t character) { return start + (hasText ? UiFieldWidthTo(e, m_fonts, character) : 0.f); };
+        const float caret = at(m_fieldCursor.caret);
+        constexpr float caretWidth = 2.f;   // units, as drawn
+        // Scroll as little as needed to keep the caret in view, and no further than the end.
+        float shift = m_fieldShift;
+        if (caret + shift > right - caretWidth) shift = right - caretWidth - caret;
+        if (caret + shift < left) shift = left - caret;
+        const float end = hasText ? start + box.text.width : start;
+        if (shift < 0.f && end + shift < right - caretWidth)
+            shift = std::min(0.f, right - caretWidth - end);
+        m_fieldShift = shift;
+        box.textShift = shift;
+        box.caretX = caret + shift;
+        // Blinks: 530 ms on, 530 ms off, on again after every move.
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(time - m_cursorMoved).count();
+        box.caretShown = (elapsed / 530) % 2 == 0;
+        if (m_fieldCursor.anchor != m_fieldCursor.caret && hasText)
+        {
+            const float a = at(m_fieldCursor.anchor) + shift;
+            box.selectionStart = std::min(a, box.caretX);
+            box.selectionEnd = std::max(a, box.caretX);
+        }
+    }
+    return box.textShift != before.textShift || box.caretShown != before.caretShown || box.caretX != before.caretX ||
+           box.selectionStart != before.selectionStart || box.selectionEnd != before.selectionEnd;
+}
+
+void UiSystem::ApplyButtonStates(EntityID entity, Instance& instance, std::chrono::steady_clock::time_point time)
 {
     const UiElement* chosen = entity == m_chosenEntity && !m_chosenPath.empty() ? FindUiElement(instance.layout, m_chosenPath) : nullptr;
     for (UiBox& box : instance.solved.boxes)
     {
-        if (box.element->type != UiElementType::Button)
+        if (!UiIsControl(box.element->type))
             continue;
+        bool changed = false;
+        if (box.element->type == UiElementType::TextField)
+            changed = PlaceFieldCursor(box, box.element == chosen, time);
         const UiButtonState state = !box.element->button.enabled ? UiButtonState::Disabled
                                   : box.element != chosen        ? UiButtonState::Normal
                                   : m_chosenPressed              ? UiButtonState::Pressed : UiButtonState::Hover;
-        if (box.state == state)
-            continue;
+        changed |= box.state != state;
         box.state = state;
-        instance.version = ++m_versions;   // another picture, same places
+        if (changed)
+            instance.version = ++m_versions;   // another picture, same places
     }
 }
 
@@ -214,7 +274,7 @@ const UiFrame& UiSystem::Update(ecs::World& world, uint32_t width, uint32_t heig
                 instance->solvedScreen = screen;
                 instance->solvedAssets = AssetGeneration();
             }
-            ApplyButtonStates(item.entity, *instance);
+            ApplyButtonStates(item.entity, *instance, time);
             m_frame.layouts.push_back(&instance->solved);
             now.push_back(instance->version);
             if (item.component->menu)

@@ -281,8 +281,8 @@ UiScreen PreviewScreen(EditorFrameContext& ctx)
 
 std::string NameOfPath(const std::string& path) { return path.substr(path.rfind('/') + 1u); }
 
-constexpr std::array<UiElementType, 5> kTypes{UiElementType::Panel, UiElementType::Text, UiElementType::Image,
-                                              UiElementType::Bar, UiElementType::Button};
+constexpr std::array<UiElementType, 6> kTypes{UiElementType::Panel, UiElementType::Text, UiElementType::Image,
+                                              UiElementType::Bar, UiElementType::Button, UiElementType::TextField};
 
 UiEditSpace PreviewSpace(EditorFrameContext& ctx)
 {
@@ -1638,6 +1638,7 @@ const char* TypeName(UiElementType type)
     case UiElementType::Image:  return Translate("ui_editor.image");
     case UiElementType::Bar:    return Translate("ui_editor.bar");
     case UiElementType::Button: return Translate("ui_editor.button");
+    case UiElementType::TextField: return Translate("ui_editor.text_field");
     }
     return Translate("ui_editor.panel");
 }
@@ -1651,6 +1652,7 @@ const char* TypeIcon(UiElementType type)
     case UiElementType::Image:  return ICON_LC_IMAGE;
     case UiElementType::Bar:    return ICON_LC_ACTIVITY;
     case UiElementType::Button: return ICON_LC_MOUSE_POINTER_2;
+    case UiElementType::TextField: return ICON_LC_TEXT_CURSOR_INPUT;
     }
     return ICON_LC_SQUARE;
 }

@@ -810,6 +810,12 @@ bool IScriptContext::IsUiShown(EntityID entity)
     return service && service->IsShown(Resolve(entity));
 }
 
+bool IScriptContext::FocusUi(std::string_view element, EntityID entity)
+{
+    IUiService* service = GetUi();
+    return service && service->Set(Resolve(entity), element, UiValue::Focus, {1.f, 0.f});
+}
+
 bool IScriptContext::PhysicsRaycast(const math::Vec3& origin, const math::Vec3& direction, float maxDistance,
                                     collision::RaycastHit& outHit, bool ignoreSelf)
 {

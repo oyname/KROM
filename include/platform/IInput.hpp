@@ -12,6 +12,8 @@
 // =============================================================================
 #include <cstdint>
 #include <memory>
+#include <string>
+#include <string_view>
 
 namespace engine::platform {
 
@@ -131,6 +133,44 @@ public:
     }
 
     [[nodiscard]] virtual bool GamepadDown(GamepadButton) const { return false; }
+
+    // Text input: the characters typed in this frame as UTF-8, after keyboard layout,
+    // AltGr and dead keys; no control characters.
+    virtual void OnCharacter(uint32_t codepoint) { (void)codepoint; }
+    [[nodiscard]] virtual std::string_view TypedText() const { return {}; }
+    // How often a key went down in this frame, with key repeat (held Backspace keeps deleting).
+    [[nodiscard]] virtual uint32_t KeyPresses(Key key) const { return KeyHit(key) ? 1u : 0u; }
+    // The system clipboard as UTF-8; empty without one.
+    [[nodiscard]] virtual std::string ClipboardText() const { return {}; }
+    virtual void SetClipboardText(std::string_view utf8) const { (void)utf8; }
 };
+
+// Appends a codepoint as UTF-8. Control characters, surrogates and values beyond
+// Unicode are left out.
+inline void AppendTypedCharacter(std::string& out, uint32_t c)
+{
+    if (c < 0x20u || (c >= 0x7Fu && c < 0xA0u) || (c >= 0xD800u && c <= 0xDFFFu) || c > 0x10FFFFu)
+        return;
+    if (c < 0x80u)
+        out += static_cast<char>(c);
+    else if (c < 0x800u)
+    {
+        out += static_cast<char>(0xC0u | (c >> 6u));
+        out += static_cast<char>(0x80u | (c & 0x3Fu));
+    }
+    else if (c < 0x10000u)
+    {
+        out += static_cast<char>(0xE0u | (c >> 12u));
+        out += static_cast<char>(0x80u | ((c >> 6u) & 0x3Fu));
+        out += static_cast<char>(0x80u | (c & 0x3Fu));
+    }
+    else
+    {
+        out += static_cast<char>(0xF0u | (c >> 18u));
+        out += static_cast<char>(0x80u | ((c >> 12u) & 0x3Fu));
+        out += static_cast<char>(0x80u | ((c >> 6u) & 0x3Fu));
+        out += static_cast<char>(0x80u | (c & 0x3Fu));
+    }
+}
 
 } // namespace engine::platform

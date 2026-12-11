@@ -23,7 +23,7 @@ namespace engine::addons::ui {
 
 class UiImageLibrary;
 
-enum class UiElementType : uint8_t { Panel, Text, Image, Bar, Button };
+enum class UiElementType : uint8_t { Panel, Text, Image, Bar, Button, TextField };
 enum class UiAnchor : uint8_t { Start, Center, End };          // left/top, middle, right/bottom
 // Content: as large as the text, the picture (a pixel is a unit) or the children plus padding.
 enum class UiSizeMode : uint8_t { Fixed, Percent, Stretch, Content };
@@ -107,6 +107,19 @@ struct UiButtonStyle
     math::Vec4  disabledTextColor{1.f, 1.f, 1.f, 0.4f};
 };
 
+// A text field takes its look, state and event from UiButtonStyle (event on Enter)
+// and its content from UiTextStyle::text. Always one line.
+struct UiTextFieldStyle
+{
+    std::string placeholder;      // shown while it is empty
+    math::Vec4  placeholderColor{1.f, 1.f, 1.f, 0.45f};
+    uint32_t    maxLength = 0u;   // characters; 0 = no limit
+    bool        password = false; // shows a dot for every character
+    bool        numbersOnly = false;   // digits, one leading minus and one decimal point
+    math::Vec4  caretColor{1.f, 1.f, 1.f, 1.f};
+    math::Vec4  selectionColor{0.25f, 0.5f, 1.f, 0.45f};
+};
+
 struct UiElement
 {
     std::string   name;
@@ -123,12 +136,21 @@ struct UiElement
     UiTextStyle   text;                 // Text, Button
     UiImageStyle  image;                // Image, Button (instead of a plain area)
     UiBarStyle    bar;                  // Bar; the padding is the space around the growing part
-    UiButtonStyle button;               // Button
+    UiButtonStyle button;               // Button, TextField
+    UiTextFieldStyle textField;         // TextField
 
     std::vector<UiElement> children;    // later ones are drawn on top
 };
 
-[[nodiscard]] constexpr bool UiHasText(UiElementType type) noexcept { return type == UiElementType::Text || type == UiElementType::Button; }
+[[nodiscard]] constexpr bool UiHasText(UiElementType type) noexcept
+{
+    return type == UiElementType::Text || type == UiElementType::Button || type == UiElementType::TextField;
+}
+// Chosen with mouse, keys and gamepad in a menu.
+[[nodiscard]] constexpr bool UiIsControl(UiElementType type) noexcept
+{
+    return type == UiElementType::Button || type == UiElementType::TextField;
+}
 [[nodiscard]] constexpr bool UiHasImage(UiElementType type) noexcept { return type == UiElementType::Image || type == UiElementType::Button; }
 
 struct UiLayout
@@ -201,7 +223,14 @@ struct UiBox
     UiRect      rect;             // units
     float       opacity = 1.f;    // with all parents
     UiTextBlock text;             // Text, Button
-    UiButtonState state = UiButtonState::Normal;   // Button; hover and pressed are set by UiSystem
+    UiButtonState state = UiButtonState::Normal;   // Button, TextField; hover and pressed are set by UiSystem
+    // TextField: the text is the placeholder; where the text is moved to keep the caret
+    // in view (units, added to the lines); the caret and the selection while it is edited.
+    bool        placeholder = false;
+    float       textShift = 0.f;
+    bool        caretShown = false;
+    float       caretX = 0.f;               // units, with the shift
+    float       selectionStart = 0.f, selectionEnd = 0.f;   // units, with the shift; equal = none
 };
 
 struct UiSolved
@@ -216,6 +245,15 @@ struct UiSolved
                                        float maxWidth, float maxHeight);
 [[nodiscard]] float MeasureUiText(std::string_view utf8, const text::FontFace& face, const text::FontFace* fallback,
                                   float size);
+
+// What a text field shows for its content: dots for a password.
+[[nodiscard]] std::string UiShownFieldText(const UiElement& field);
+// Positions in a field count characters (codepoints), so they are the same in the
+// content and in the shown text. The character boundary nearest to x (units from the
+// start of the text):
+[[nodiscard]] size_t UiFieldCharAt(const UiElement& field, text::FontLibrary& fonts, float x);
+// Width of the first characters of the shown text, in units.
+[[nodiscard]] float UiFieldWidthTo(const UiElement& field, text::FontLibrary& fonts, size_t characters);
 
 // The boxes point into layout, which must outlive the result. Without images the
 // pictures have no size of their own.

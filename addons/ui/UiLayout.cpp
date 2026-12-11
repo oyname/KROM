@@ -36,9 +36,9 @@ constexpr float kMaxUnits = 100000.f;
 template<typename T, size_t N>
 using Names = std::array<std::pair<const char*, T>, N>;
 
-constexpr Names<UiElementType, 5> kTypes{{{"panel", UiElementType::Panel}, {"text", UiElementType::Text},
+constexpr Names<UiElementType, 6> kTypes{{{"panel", UiElementType::Panel}, {"text", UiElementType::Text},
                                           {"image", UiElementType::Image}, {"bar", UiElementType::Bar},
-                                          {"button", UiElementType::Button}}};
+                                          {"button", UiElementType::Button}, {"textField", UiElementType::TextField}}};
 constexpr Names<UiBarDirection, 4> kBarDirections{{{"right", UiBarDirection::Right}, {"left", UiBarDirection::Left},
                                                    {"up", UiBarDirection::Up}, {"down", UiBarDirection::Down}}};
 constexpr Names<UiAnchor, 3> kAnchorsX{{{"left", UiAnchor::Start}, {"center", UiAnchor::Center}, {"right", UiAnchor::End}}};
@@ -258,6 +258,19 @@ bool ReadElement(const JsonValue& v, UiElement& e, int depth, std::string& error
         ReadColor(*b, "textColor", e.button.textColor);
         ReadColor(*b, "disabledTextColor", e.button.disabledTextColor);
     }
+    if (const JsonValue* f = v.Get("textField"); f && f->IsObject())
+    {
+        UiTextFieldStyle& t = e.textField;
+        ReadText(*f, "placeholder", t.placeholder);
+        ReadColor(*f, "placeholderColor", t.placeholderColor);
+        float maxLength = static_cast<float>(t.maxLength);
+        ReadNumber(*f, "maxLength", maxLength, 0.f, 100000.f);
+        t.maxLength = static_cast<uint32_t>(maxLength);
+        ReadFlag(*f, "password", t.password);
+        ReadFlag(*f, "numbersOnly", t.numbersOnly);
+        ReadColor(*f, "caretColor", t.caretColor);
+        ReadColor(*f, "selectionColor", t.selectionColor);
+    }
     if (const JsonValue* children = v.Get("children"); children && children->IsArray())
         for (const JsonValue& child : children->arrayVal)
             if (!ReadElement(child, e.children.emplace_back(), depth + 1, error))
@@ -328,7 +341,7 @@ void WriteElement(JsonWriter& w, const UiElement& e)
         WriteFill(w, "fill", e.bar.fill);
         w.EndObject();
     }
-    if (e.type == UiElementType::Button)
+    if (UiIsControl(e.type))
     {
         w.BeginObject("button");
         w.WriteString("event", e.button.event);
@@ -338,6 +351,19 @@ void WriteElement(JsonWriter& w, const UiElement& e)
         WriteFill(w, "disabled", e.button.disabled);
         w.WriteString("textColor", ColorText(e.button.textColor));
         w.WriteString("disabledTextColor", ColorText(e.button.disabledTextColor));
+        w.EndObject();
+    }
+    if (e.type == UiElementType::TextField)
+    {
+        const UiTextFieldStyle& t = e.textField;
+        w.BeginObject("textField");
+        w.WriteString("placeholder", t.placeholder);
+        w.WriteString("placeholderColor", ColorText(t.placeholderColor));
+        w.WriteUint("maxLength", t.maxLength);
+        w.WriteBool("password", t.password);
+        w.WriteBool("numbersOnly", t.numbersOnly);
+        w.WriteString("caretColor", ColorText(t.caretColor));
+        w.WriteString("selectionColor", ColorText(t.selectionColor));
         w.EndObject();
     }
     if (!e.children.empty())
@@ -421,7 +447,9 @@ const std::vector<FieldRule>& ElementRules()
         {"bar", K::Object, {}, {{"value", K::Number}, {"direction", K::Name, NamesOf(kBarDirections)}, {"fill", K::Object, {}, fill}}},
         {"button", K::Object, {}, {{"event", K::Text}, {"enabled", K::Flag}, {"hover", K::Object, {}, fill},
             {"pressed", K::Object, {}, fill}, {"disabled", K::Object, {}, fill}, {"textColor", K::Color},
-            {"disabledTextColor", K::Color}}}};
+            {"disabledTextColor", K::Color}}},
+        {"textField", K::Object, {}, {{"placeholder", K::Text}, {"placeholderColor", K::Color}, {"maxLength", K::Number},
+            {"password", K::Flag}, {"numbersOnly", K::Flag}, {"caretColor", K::Color}, {"selectionColor", K::Color}}}};
     return rules;
 }
 
@@ -727,6 +755,88 @@ UiTextBlock LayoutUiText(const UiTextStyle& style, text::FontLibrary& fonts, flo
 }
 
 // ---------------------------------------------------------------------------
+// Text fields
+// ---------------------------------------------------------------------------
+namespace {
+
+constexpr const char* kPasswordDot = "\xE2\x80\xA2";
+
+// What a field shows, measured like its text: content or placeholder, one line.
+UiTextStyle FieldStyle(const UiElement& e, bool* placeholder = nullptr)
+{
+    UiTextStyle style = e.text;
+    const bool empty = e.text.text.empty();
+    style.text = empty ? e.textField.placeholder : UiShownFieldText(e);
+    style.wrap = false;
+    style.fit = UiTextFit::Overflow;
+    if (placeholder)
+        *placeholder = empty && !style.text.empty();
+    return style;
+}
+
+// Byte offset of a character in UTF-8 text, the end if it has fewer.
+size_t ByteOfCharacter(std::string_view utf8, size_t character)
+{
+    size_t index = 0;
+    for (size_t i = 0; i < character && index < utf8.size(); ++i)
+        (void)text::DecodeUtf8(utf8, index);
+    return index;
+}
+
+} // namespace
+
+std::string UiShownFieldText(const UiElement& field)
+{
+    std::string out;
+    const std::string& content = field.text.text;
+    size_t index = 0;
+    while (index < content.size())
+    {
+        const size_t start = index;
+        (void)text::DecodeUtf8(content, index);
+        if (field.textField.password)
+            out += kPasswordDot;
+        else if (content[start] == '\n' || content[start] == '\r' || content[start] == '\t')
+            out += ' ';   // one line; one character each, so positions stay the same
+        else
+            out.append(content, start, index - start);
+    }
+    return out;
+}
+
+float UiFieldWidthTo(const UiElement& field, text::FontLibrary& fonts, size_t characters)
+{
+    const text::FontFace* face = fonts.Get(field.text.font);
+    if (!face)
+        return 0.f;
+    const std::string shown = UiShownFieldText(field);
+    return MeasureUiText(std::string_view(shown).substr(0, ByteOfCharacter(shown, characters)), *face, fonts.Default(),
+                         field.text.size);
+}
+
+size_t UiFieldCharAt(const UiElement& field, text::FontLibrary& fonts, float x)
+{
+    const text::FontFace* face = fonts.Get(field.text.font);
+    if (!face)
+        return 0u;
+    const std::string shown = UiShownFieldText(field);
+    size_t index = 0, character = 0, best = 0;
+    float previous = 0.f;
+    while (index < shown.size())
+    {
+        (void)text::DecodeUtf8(shown, index);
+        const float width = MeasureUiText(std::string_view(shown).substr(0, index), *face, fonts.Default(), field.text.size);
+        ++character;
+        if (x >= (previous + width) * 0.5f)
+            best = character;
+        else
+            break;
+        previous = width;
+    }
+    return best;
+}
+
+// ---------------------------------------------------------------------------
 // Solver
 // ---------------------------------------------------------------------------
 UiRect UiInnerRect(const UiElement& e, const UiRect& r)
@@ -779,9 +889,21 @@ public:
         box.rect.x = inner.x + Position(e.x, box.rect.width, inner.width);
         box.rect.y = inner.y + Position(e.y, box.rect.height, inner.height);
         const UiRect content = UiInnerRect(e, box.rect);
-        if (e.type == UiElementType::Button && !e.button.enabled)
+        if (UiIsControl(e.type) && !e.button.enabled)
             box.state = UiButtonState::Disabled;
-        if (UiHasText(e.type))
+        if (e.type == UiElementType::TextField)
+        {
+            // One line without a limit; text wider than the field is cut when drawn.
+            box.text = LayoutUiText(FieldStyle(e, &box.placeholder), m_fonts, 0.f, 0.f);
+            const float dx = content.x + (box.text.width > content.width ? 0.f : (content.width - box.text.width) * Factor(e.text.alignX));
+            const float dy = content.y + (content.height - box.text.height) * Factor(e.text.alignY);
+            for (UiTextLine& line : box.text.lines)
+            {
+                line.x += dx;
+                line.y += dy;
+            }
+        }
+        else if (UiHasText(e.type))
         {
             box.text = LayoutUiText(e.text, m_fonts,
                                     e.x.mode == UiSizeMode::Content && e.x.maxSize <= 0.f ? 0.f : std::max(content.width, 0.01f),
@@ -857,7 +979,9 @@ private:
     float ContentWidth(const UiElement& e)
     {
         float width = 0.f;
-        if (UiHasText(e.type))
+        if (e.type == UiElementType::TextField)
+            width = LayoutUiText(FieldStyle(e), m_fonts, 0.f, 0.f).width;
+        else if (UiHasText(e.type))
             width = LayoutUiText(e.text, m_fonts, 0.f, 0.f).width;
         for (const UiElement& child : e.children)
         {
@@ -880,7 +1004,9 @@ private:
     {
         const float inner = std::max(width - e.padding.left - e.padding.right, 0.f);
         float height = 0.f;
-        if (UiHasText(e.type))
+        if (e.type == UiElementType::TextField)
+            height = e.text.size;   // one line, also while empty
+        else if (UiHasText(e.type))
             height = LayoutUiText(e.text, m_fonts, e.x.mode == UiSizeMode::Content && e.x.maxSize <= 0.f ? 0.f : std::max(inner, 0.01f), 0.f).height;
         for (const UiElement& child : e.children)
         {
@@ -940,11 +1066,11 @@ std::vector<UiProblem> FindUiProblems(const UiSolved& solved, text::FontLibrary&
         if (images && UiHasImage(e.type) && !images->Get(e.image.path) && (e.type == UiElementType::Image || !e.image.path.empty()))
             problems.push_back({e.name, e.image.path.empty() ? "no picture is chosen" : "picture '" + e.image.path + "' is missing or not usable",
                                 UiProblemKind::ImageMissing, e.image.path});
-        if (e.type == UiElementType::Button)
+        if (UiIsControl(e.type))
             for (size_t i = 0; i < index; ++i)
             {
                 const UiBox& other = solved.boxes[i];
-                if (other.element->type == UiElementType::Button && !IsInside(solved, box.parent, i) &&
+                if (UiIsControl(other.element->type) && !IsInside(solved, box.parent, i) &&
                     std::min(box.rect.Right(), other.rect.Right()) - std::max(box.rect.x, other.rect.x) > kSlack &&
                     std::min(box.rect.Bottom(), other.rect.Bottom()) - std::max(box.rect.y, other.rect.y) > kSlack)
                     problems.push_back({e.name, "lies on the button '" + other.element->name + "'", UiProblemKind::ButtonsOverlap,
@@ -957,7 +1083,7 @@ std::vector<UiProblem> FindUiProblems(const UiSolved& solved, text::FontLibrary&
             std::snprintf(buffer, sizeof(buffer), "%.1f", static_cast<double>(box.text.size * solved.canvas.scale));
             problems.push_back({e.name, "text is only " + std::string(buffer) + " pixels high on this screen", UiProblemKind::TextTooSmall, buffer});
         }
-        if (box.text.truncated)
+        if (box.text.truncated && e.type != UiElementType::TextField)   // a field scrolls
         {
             const bool cut = e.text.fit == UiTextFit::Ellipsis;
             problems.push_back({e.name, cut ? "text is cut off" : "text does not fit its frame",

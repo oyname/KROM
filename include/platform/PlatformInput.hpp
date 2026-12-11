@@ -9,6 +9,7 @@
 // =============================================================================
 #include "platform/IInput.hpp"
 #include <array>
+#include <string>
 
 namespace engine::platform {
 
@@ -24,6 +25,8 @@ public:
         m_released.fill(false);
         m_mouseHit.fill(false);
         m_mouseReleased.fill(false);
+        m_presses.fill(0u);
+        m_text.clear();
         m_dx = m_dy = 0;
         m_scroll = 0.f;
     }
@@ -36,6 +39,8 @@ public:
         m_mbDown.fill(false);
         m_mouseHit.fill(false);
         m_mouseReleased.fill(false);
+        m_presses.fill(0u);
+        m_text.clear();
         m_mx = m_my = 0;
         m_dx = m_dy = 0;
         m_scroll = 0.f;
@@ -45,9 +50,13 @@ public:
     {
         const auto i = idx(e.key);
         if (i >= KEY_N) return;
-        if (e.pressed) { if (!m_down[i] && !e.repeat) m_hit[i] = true; m_down[i] = true; }
+        if (e.pressed) { if (!m_down[i] && !e.repeat) m_hit[i] = true; m_down[i] = true; ++m_presses[i]; }
         else           { m_down[i] = false; m_released[i] = true; }
     }
+
+    void OnCharacter(uint32_t codepoint) override { AppendTypedCharacter(m_text, codepoint); }
+    std::string_view TypedText() const override { return m_text; }
+    uint32_t KeyPresses(Key k) const override { auto i=idx(k); return i<KEY_N ? m_presses[i] : 0u; }
 
     void OnMouseButtonEvent(const InputMouseButtonEvent& e) override
     {
@@ -87,6 +96,8 @@ private:
     std::array<bool, KEY_N> m_down{};
     std::array<bool, KEY_N> m_hit{};
     std::array<bool, KEY_N> m_released{};
+    std::array<uint32_t, KEY_N> m_presses{};
+    std::string m_text;
 
     std::array<bool, MB_N> m_mbDown{};
     std::array<bool, MB_N> m_mouseHit{};
