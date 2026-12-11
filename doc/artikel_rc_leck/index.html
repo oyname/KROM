@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Die helle Stelle hinter der dünnen Wand</title>
+<meta name="claude:search" content="Werkstattbericht der KROM Engine über ein Lichtleck in Split Radiance Cascades: Ursache, gescheiterte Versuche, Lösung mit Lumens Tiefentest, Screenshots mit Vorher-nachher-Reglern, Messtabellen. Auch: GI, Light Leak, Post Mortem.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@112,700;112,800;100,500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap">
+<style>
+/* VOICE: sachlicher Werkstattbericht, ehrlich über Fehlschläge, Zahlen statt Werbung.
+   IDEA: Kontaktbogen aus der Dunkelkammer: Abzüge mit Bildnummer, Licht als einziges Leuchten.
+   PICTURE: das fertige Bild randlos oben, dann Schieberegler alt gegen neu.
+   COLOUR and TYPE: Graphit, Lampengelb als einziger Akzent, kühles Himmelsgrau; Archivo breit + Source Serif.
+   LAYOUT: eine Lesespalte, Bilder brechen breiter aus, Tabellen exakt. */
+:root{color-scheme:dark;--bg:#131313;--bg2:#1b1b1a;--ink:#e9e6df;--mute:#a19d95;--line:#2f2e2b;--lamp:#f2c46d;--sky:#a9bccc;--bad:#d98b6a}
+:root[data-theme=light],:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.62 "Source Serif 4",Georgia,serif;overflow-x:clip}
+h1,h2,h3,.k,nav,figcaption b,th{font-family:Archivo,system-ui,sans-serif;font-stretch:112%}
+h1{font-size:clamp(34px,5.4vw,52px);line-height:1.05;font-weight:800;margin:0 0 18px;text-wrap:balance;max-width:16ch}
+h2{font-size:clamp(25px,3vw,32px);line-height:1.1;font-weight:800;margin:64px 0 14px;text-wrap:balance}
+h3{font-size:19px;font-weight:700;margin:32px 0 6px}
+p,ul,ol{margin:0 0 16px}li{margin-bottom:6px}
+a{color:var(--lamp)}
+code{font:14px/1.4 ui-monospace,Consolas,monospace;background:var(--bg2);padding:1px 5px;border-radius:3px;overflow-wrap:anywhere}
+.hero{position:relative;margin:0;background:#000}
+.hero img{display:block;width:100%;height:min(78vh,720px);object-fit:cover;object-position:50% 45%}
+.hero .t{position:absolute;inset:auto 0 0 0;padding:clamp(20px,4vw,56px) max(5vw,16px) clamp(20px,3vw,40px);background:linear-gradient(transparent,rgba(10,10,10,.88) 45%)}
+.lede{font-size:clamp(17px,1.6vw,20px);max-width:60ch;color:#ddd8cf;margin:0}
+nav{display:flex;gap:6px 18px;flex-wrap:wrap;padding:14px max(5vw,16px);border-bottom:1px solid var(--line);font-size:14px;font-weight:500;font-stretch:100%;background:var(--bg)}
+nav a{color:var(--mute);text-decoration:none;white-space:nowrap}nav a:hover{color:var(--lamp)}
+@media(min-width:900px){nav{position:sticky;top:0;z-index:5}}
+main{max-width:1240px;margin:0 auto;padding:0 max(5vw,16px) 80px}
+.col{max-width:720px;margin:0 auto}
+.k{font-size:14px;color:var(--mute);font-weight:500;font-stretch:100%}
+.sum{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:1px;background:var(--line);border:1px solid var(--line);margin:40px 0 8px}
+.sum div{background:var(--bg);padding:18px 18px 16px}
+.sum b{display:block;font:800 clamp(28px,3.4vw,38px)/1 Archivo,sans-serif;font-stretch:112%;color:var(--lamp);margin-bottom:8px;white-space:nowrap}
+.sum span{font-size:15px;color:var(--mute);line-height:1.4;display:block}
+figure{margin:28px 0}
+figure img{display:block;width:100%;height:auto;background:#000}
+figcaption{font-size:14.5px;color:var(--mute);margin-top:9px;line-height:1.45;max-width:78ch}
+figcaption b{color:var(--ink);font-weight:700;font-size:13.5px}
+.wide{margin-inline:calc(50% - min(50vw - max(5vw,16px),620px))}
+.tri{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.tri>div{position:relative}
+.tri .n{position:absolute;left:8px;top:8px;font:700 12.5px Archivo,sans-serif;background:rgba(0,0,0,.72);color:var(--ink);padding:3px 8px;border-radius:2px}
+.tri .n.g{color:var(--lamp)}
+@media(max-width:600px){.tri{grid-template-columns:1fr}}
+.cmp{position:relative;overflow:hidden;background:#000;user-select:none;touch-action:pan-y}
+.cmp img{display:block;width:100%;height:auto}
+.cmp .top{position:absolute;inset:0;clip-path:inset(0 calc(100% - var(--x,50%)) 0 0)}
+.cmp .bar{position:absolute;top:0;bottom:0;left:var(--x,50%);width:2px;margin-left:-1px;background:var(--lamp);pointer-events:none}
+.cmp .bar::after{content:"";position:absolute;top:50%;left:50%;width:30px;height:30px;margin:-15px;border-radius:50%;background:var(--lamp);box-shadow:0 0 0 4px rgba(0,0,0,.45)}
+.cmp .l,.cmp .r{position:absolute;top:10px;font:700 12.5px Archivo,sans-serif;background:rgba(0,0,0,.72);padding:3px 8px;pointer-events:none}
+.cmp .l{left:10px}.cmp .r{right:10px;color:var(--lamp)}
+.cmp input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:ew-resize;margin:0}
+.cmp:has(input:focus-visible){outline:2px solid var(--lamp);outline-offset:3px}
+table{border-collapse:collapse;width:100%;font-size:15.5px;margin:18px 0 8px}
+th{font-size:13.5px;text-align:left;color:var(--mute);font-weight:700;border-bottom:1px solid var(--line);padding:8px 10px 8px 0}
+td{border-bottom:1px solid var(--line);padding:9px 10px 9px 0;vertical-align:top}
+td.n,th.n{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+td.hi{color:var(--lamp)}
+.scroll{overflow-x:auto}
+.time{list-style:none;padding:0;border-left:2px solid var(--line);margin:24px 0}
+.time li{padding:0 0 18px 22px;position:relative}
+.time li::before{content:"";position:absolute;left:-7px;top:7px;width:12px;height:12px;border-radius:50%;background:var(--bg);border:2px solid var(--mute)}
+.time li.on::before{background:var(--lamp);border-color:var(--lamp);box-shadow:0 0 14px var(--lamp)}
+.time .k{display:block}
+.flow{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:10px;margin:26px 0}
+.st{background:var(--bg2);border:1px solid var(--line);padding:14px 14px 12px;font-size:15px;line-height:1.45}
+.st h4{margin:0 0 6px;font:700 14px Archivo,sans-serif;font-stretch:112%;color:var(--sky)}
+.st.gi{border-color:#6b5a33;background:linear-gradient(180deg,#2a2416,var(--bg2))}.st.gi h4{color:var(--lamp)}
+.st ul{padding-left:18px;margin:0}.st li{margin:0 0 3px}
+.note{border-left:3px solid var(--bad);padding:4px 0 4px 16px;margin:22px 0;color:#d9d2c6}
+.good{border-left-color:var(--lamp)}
+footer{border-top:1px solid var(--line);margin-top:70px;padding-top:20px;font-size:14px;color:var(--mute)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:no-preference){.time li.on::before{animation:glow 2.8s ease-in-out infinite alternate}@keyframes glow{from{box-shadow:0 0 4px var(--lamp)}to{box-shadow:0 0 18px var(--lamp)}}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<figure class="hero">
+  <img src="img/leck_user1.jpg" alt="Flur in Room 2: hinter der Tür leuchtet die Flurwand hell auf, obwohl dort kein Licht hinfällt" width="1244" height="718">
+  <div class="t">
+    <p class="k">KROM Engine · Werkstattbericht · Stand 10. Dezember 2026 · <a href="index_en.html">English</a></p>
+    <h1>Die helle Stelle hinter der dünnen Wand</h1>
+    <p class="lede">Ein Lichtleck in den Split Radiance Cascades: Wie es entstand, warum es vom Kameraweg abhing, welche drei Versuche scheiterten und wie Lumens Tiefentest es ohne einen einzigen zusätzlichen Strahl schließt.</p>
+  </div>
+</figure>
+<nav class="scroll" aria-label="Abschnitte">
+  <a href="#kurz">Kurzfassung</a><a href="#bild">Das Fehlerbild</a><a href="#ursache">Ursache</a><a href="#versuche">Versuche</a><a href="#loesung">Lösung</a><a href="#pruefung">Prüfung</a><a href="#kosten">Kosten</a><a href="#offen">Offen</a><a href="#lehren">Lehren</a>
+</nav>
+<main>
+<div class="col">
+<h2 id="kurz">Kurzfassung</h2>
+<p>In <code>Room 2</code> trennt eine 0,5 m dünne Wand einen dunklen Flur von einem hellen, nach oben offenen Raum. Auf der Flurseite der Wand, gleich hinter der Tür, erschien ein heller Verlauf. Er war je nach Kameraweg bis zu 13-mal heller als der richtige Wert, der aus der Nähe gemessen wurde.</p>
+<p>Die Ursache: Beim Zusammenführen der Stufen (Merge) mischte jede Sonde das Licht ihrer acht groben Eltern-Sonden, ohne zu prüfen, ob sie diese überhaupt sieht. Grobe Zellen reichen durch dünne Wände. So landete das Licht der Raumseite auf der Flurseite. Behoben ist das mit zwei Bausteinen aus Unreal Engines Lumen: einer längeren ersten Strecke und dem Tiefentest aus Lumens Radiance Cache. Der Fix ist in <a href="https://github.com/oyname/KROM/pull/110">PR #110</a>.</p>
+</div>
+<div class="sum">
+  <div><b>0,142 → 0,012</b><span>Helligkeit der Flurwand in der Ansicht, in der das Leck auffiel (nah gemessen richtig: 0,011)</span></div>
+  <div><b>13× → 1,5×</b><span>größter Unterschied zwischen fern und nah gemessen, je nach Kameraweg</span></div>
+  <div><b>0</b><span>zusätzliche Strahlen; der Test nutzt die Tiefen, die die Strahlen ohnehin liefern</span></div>
+  <div><b>2,8–3,4 ms</b><span>Radiance Cascades gesamt im Release-Build, GTX 1660, DX11</span></div>
+</div>
+<p class="k" style="text-align:right">Helligkeiten sind Werte des indirekten Lichts aus dem Diagnosewerkzeug <code>rc_probe_debug</code>; Bildpunkte auf einer Skala von 0 bis 255.</p>
+
+<div class="col">
+<h2 id="bild">Das Fehlerbild</h2>
+<p>Wer im Flur steht und Richtung Tür blickt, sieht rechts neben der Tür die Rückseite der Wand, die Flur und Raum trennt. Dorthin fällt kein direktes Licht. Trotzdem leuchtete sie in einem breiten Verlauf auf, am stärksten etwa zwei Meter neben der Tür.</p>
+</div>
+<figure class="wide">
+  <div class="cmp" style="--x:50%">
+    <img src="img/fix_user1.jpg" alt="Gleiche Ansicht nach dem Fix: Flurwand gleichmäßig dunkel" width="1244" height="718">
+    <img class="top" src="img/leck_user1.jpg" alt="Gleiche Ansicht vorher: Flurwand hinter der Tür leuchtet" width="1244" height="718">
+    <span class="l">vorher</span><span class="r">nachher</span><div class="bar"></div>
+    <input type="range" min="0" max="100" value="50" aria-label="Vergleich Flurwand vorher gegen nachher">
+  </div>
+  <figcaption><b>Die Ansicht, in der das Leck gemeldet wurde.</b> Ziehen Sie den Regler. Links der helle Verlauf auf der Flurwand, rechts dieselbe Kamera mit dem Fix.</figcaption>
+</figure>
+<figure class="wide">
+  <div class="cmp" style="--x:50%">
+    <img src="img/fix_zoom.jpg" alt="Ausschnitt nachher: Wand gleichmäßig" width="960" height="600" loading="lazy">
+    <img class="top" src="img/leck_zoom.jpg" alt="Ausschnitt vorher: heller Verlauf auf der Wand" width="960" height="600" loading="lazy">
+    <span class="l">vorher</span><span class="r">nachher</span><div class="bar"></div>
+    <input type="range" min="0" max="100" value="50" aria-label="Vergleich Ausschnitt vorher gegen nachher">
+  </div>
+  <figcaption><b>Ausschnitt, dreifach vergrößert.</b> Bildpunkte entlang der Wand von x −1,5 bis −7,5 m: vorher 42 / 32 / 55 / <b>117 / 133 / 104</b> / 61, nachher 34 / 22 / 29 / 36 / 36 / 32 / 24.</figcaption>
+</figure>
+
+<div class="col">
+<h3>Es hing davon ab, woher man kam</h3>
+<p>Besonders störend war, dass der Fleck nicht immer gleich hell war. Wir haben einen festen Weg abgefahren: zuerst weit hinten im Flur, dann nah an die Wand, dann wieder zurück. Am selben Wandpunkt (x −4,5) stand die Kamera zweimal an derselben Stelle, der Wert lag aber einmal bei 0,032 und einmal bei 0,083.</p>
+</div>
+<figure class="wide">
+  <div class="tri">
+    <div><img src="img/weg_fern1.jpg" alt="Vorher, fern, frisch: leicht heller Fleck" width="1244" height="718" loading="lazy"><span class="n">vorher · fern · 0,032</span></div>
+    <div><img src="img/weg_nah.jpg" alt="Vorher, nah: Wand dunkel" width="1244" height="718" loading="lazy"><span class="n">vorher · nah · 0,011</span></div>
+    <div><img src="img/weg_fern2.jpg" alt="Vorher, fern nach dem Umweg: heller Fleck" width="1244" height="718" loading="lazy"><span class="n">vorher · fern nach Umweg · 0,083</span></div>
+    <div><img src="img/fixweg_fern1.jpg" alt="Nachher, fern, frisch" width="1244" height="718" loading="lazy"><span class="n g">nachher · fern · 0,0105</span></div>
+    <div><img src="img/fixweg_nah.jpg" alt="Nachher, nah" width="1244" height="718" loading="lazy"><span class="n g">nachher · nah · 0,0115</span></div>
+    <div><img src="img/fixweg_fern2.jpg" alt="Nachher, fern nach dem Umweg" width="1244" height="718" loading="lazy"><span class="n g">nachher · fern nach Umweg · 0,0094</span></div>
+  </div>
+  <figcaption><b>Derselbe Weg vorher und nachher.</b> Die Zahlen gelten für den Wandpunkt x −4,5. Die Gesamthelligkeit der Bilder schwankt durch die automatische Belichtung, maßgeblich sind die Messwerte. Nachher liegt die Wand auf jedem Wegstück beim Nahwert.</figcaption>
+</figure>
+
+<div class="col">
+<h2 id="ursache">Ursache: grobe Sonden sehen durch die Wand</h2>
+<p>Split Radiance Cascades legen Sonden in mehreren Stufen in die Welt. Kaskade 0 hat feine Zellen mit kurzer Strecke, jede weitere Kaskade hat doppelt so große Zellen und eine viermal so lange Strecke. Beim Merge holt sich jede Sonde für ihre Richtungen das Licht jenseits ihrer eigenen Strecke von den acht Eltern-Sonden der nächsten Kaskade, gewichtet wie bei einer trilinearen Interpolation.</p>
+<p>Genau dort lag der Fehler. Die Eltern-Zellen der Kaskade 1 sind auf der betroffenen Stufe 2 m groß, die Wand nur 0,5 m dick. Einige dieser Eltern lagen im hellen Raum hinter der Wand. Ihre Strahlen trafen die <b>Raumseite derselben Wand</b>, die vom offenen Himmel hell beleuchtet ist. Der Merge setzte dieses Licht in die Flur-Sonden ein. Energie wurde dabei nicht vervielfacht, die helle Seite wurde nur auf die dunkle kopiert.</p>
+</div>
+<figure class="wide">
+<svg viewBox="0 0 900 360" role="img" aria-label="Schema: Flur-Sonde vor einer dünnen Wand, zwei Eltern-Sonden im Flur, zwei im Raum dahinter; Testpunkte zeigen, welche Eltern die Flur-Sonde sieht" style="display:block;width:100%;height:auto;background:#181817">
+  <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#a19d95"/></marker></defs>
+  <rect x="0" y="0" width="900" height="175" fill="#2a2416"/>
+  <text x="20" y="30" fill="#f2c46d" font-family="Archivo,sans-serif" font-size="15" font-weight="700">Raum (oben offen, hell)</text>
+  <rect x="0" y="185" width="900" height="175" fill="#151515"/>
+  <text x="20" y="345" fill="#a9bccc" font-family="Archivo,sans-serif" font-size="15" font-weight="700">Flur (dunkel)</text>
+  <rect x="0" y="175" width="620" height="10" fill="#e9e6df"/>
+  <rect x="700" y="175" width="200" height="10" fill="#e9e6df"/>
+  <text x="640" y="170" fill="#a19d95" font-family="Archivo,sans-serif" font-size="13">Tür</text>
+  <text x="400" y="203" fill="#e9e6df" font-family="Archivo,sans-serif" font-size="13">dünne Wand, 0,5 m</text>
+  <g stroke="#a19d95" stroke-dasharray="5 5" fill="none"><rect x="150" y="60" width="240" height="240"/><rect x="390" y="60" width="240" height="240"/></g>
+  <text x="155" y="78" fill="#a19d95" font-family="Archivo,sans-serif" font-size="12">Eltern-Zellen (2 m) reichen durch die Wand</text>
+  <circle cx="230" cy="110" r="9" fill="#f2c46d"/><circle cx="470" cy="120" r="9" fill="#f2c46d"/>
+  <circle cx="240" cy="260" r="9" fill="#a9bccc"/><circle cx="480" cy="255" r="9" fill="#a9bccc"/>
+  <circle cx="360" cy="230" r="7" fill="#e9e6df"/>
+  <text x="372" y="236" fill="#e9e6df" font-family="Archivo,sans-serif" font-size="13">Flur-Sonde</text>
+  <line x1="360" y1="230" x2="238" y2="257" stroke="#a9bccc" stroke-width="2" marker-end="url(#ar)"/>
+  <line x1="360" y1="230" x2="474" y2="252" stroke="#a9bccc" stroke-width="2" marker-end="url(#ar)"/>
+  <line x1="360" y1="230" x2="300" y2="186" stroke="#d98b6a" stroke-width="2"/>
+  <line x1="360" y1="230" x2="420" y2="186" stroke="#d98b6a" stroke-width="2"/>
+  <text x="250" y="150" fill="#d98b6a" font-family="Archivo,sans-serif" font-size="13">eigene Strahlen enden an der Wand:</text>
+  <text x="250" y="166" fill="#d98b6a" font-family="Archivo,sans-serif" font-size="13">Eltern im Raum zählen nicht mehr</text>
+  <text x="660" y="250" fill="#a9bccc" font-family="Archivo,sans-serif" font-size="13">Eltern im Flur:</text>
+  <text x="660" y="266" fill="#a9bccc" font-family="Archivo,sans-serif" font-size="13">Strahlen kommen hin, zählen</text>
+</svg>
+  <figcaption><b>Schema des Merge.</b> Die Flur-Sonde mischt das Licht ihrer Eltern-Sonden. Vorher zählten alle, auch die im Raum, deren Licht von der hellen Raumseite der Wand stammt. Mit dem Tiefentest zählen nur Eltern, bis zu denen die eigenen Strahlen der Sonde kommen.</figcaption>
+</figure>
+
+<div class="col">
+<h3>Warum der Kameraweg eine Rolle spielte</h3>
+<p>Sonden entstehen in KROM auf den Flächen, die die Kamera sieht. Steht man weit hinten im Flur, sieht man durch die Tür Flächen im Raum, also entstehen dort Sonden, und die werden zu Eltern der Flur-Sonden. Steht man nah an der Wand, sieht man durch die Tür eine andere Stelle des Raums, und diese Eltern gibt es nicht. Dazu kommt, dass die Stufe der Sonden mit dem Abstand zur Kamera wächst: Je weiter weg, desto größer die Zellen, desto weiter reichen sie durch die Wand. Ein Leck im Merge ist bei diesem Verfahren deshalb immer kameraabhängig. Ziel war daher nicht ein anderes Stufenschema, sondern ein Merge, der auf jeder Stufe dicht ist.</p>
+
+<h3>Ein zweiter, kleinerer Anteil</h3>
+<p>Nachdem die Eltern im Raum herausgerechnet waren, blieb ein Rest von etwa 0,02. Er kam aus Kaskade 3 (Strecke ab 25,6 m) von Sonden, die ganz im Flur liegen. Die groben Flur-Sonden sehen durch eine Lücke in der Südwand den Himmel, auch in Richtungen, in denen die Wandstelle selbst auf Wand blickt. Diesen Anteil beseitigt die längere erste Strecke (siehe Lösung).</p>
+
+<h3>Gegenprobe: dicke Wand</h3>
+<p>Zur Bestätigung wurde die Wand in einer Kopie der Szene auf 7,5 m verbreitert. Der Fleck fiel nach dem Umweg von 0,083 auf 0,017: Liegt die helle Seite weiter weg als eine grobe Zelle, verschwindet er. Eine dicke Wand ist aber nur eine Abhilfe in der Szene, kein Fix in der Engine.</p>
+</div>
+<figure class="wide">
+  <div class="cmp" style="--x:50%">
+    <img src="img/dick_fern2.jpg" alt="Dicke Wand, alter Shader: Fleck kaum sichtbar" width="1244" height="718" loading="lazy">
+    <img class="top" src="img/weg_fern2.jpg" alt="Dünne Wand, alter Shader: heller Fleck" width="1244" height="718" loading="lazy">
+    <span class="l">dünne Wand · 0,083</span><span class="r">dicke Wand · 0,017</span><div class="bar"></div>
+    <input type="range" min="0" max="100" value="50" aria-label="Vergleich dünne gegen dicke Wand">
+  </div>
+  <figcaption><b>Gleicher alter Shader, nur die Wand dicker.</b> Fern nach dem Umweg, Wandpunkt x −4,5.</figcaption>
+</figure>
+
+<div class="col">
+<h2 id="versuche">Drei Versuche, die nicht gereicht haben</h2>
+<p>Alle Versuche liefen zuerst offline am Speicherabzug der Nutzer-Kamera, dann im eigenen Debug-Editor. Die Literatur zu Radiance Cascades nennt genau dieses Fehlerbild als bekannte Grenze: Lecks durch Interpolation beim Merge, besonders bei Geometrie unter dem Sondenabstand.</p>
+</div>
+<div class="col scroll">
+<table class="stack">
+  <thead><tr><th>Versuch</th><th>Idee</th><th>Ergebnis</th></tr></thead>
+  <tbody>
+    <tr><td>Längere erste Strecke allein</td><td>Kaskade 0 läuft so weit wie die Diagonale einer Eltern-Zelle, wie Lumens <code>MinTraceDistanceBeforeInterpolation</code></td><td>Beseitigt den Anteil durch die Südwand-Lücke, der Fleck blieb aber 2,5-mal zu hell</td></tr>
+    <tr><td>„Bilinear Fix“ je Strahl</td><td>Jeder Strahl prüft mit einem Sichtstrahl, ob er die acht Eltern sieht</td><td>Leck viermal kleiner, nicht weg; RC-Zeit 2,1 → 11,4 ms</td></tr>
+    <tr><td>Sichttest je Sondenpaar</td><td>Ein Sichtstrahl vom Schwerpunkt der Kind-Sonde zum Schwerpunkt jeder Eltern-Sonde</td><td>Leck weg, aber dunkle Flecken an Kanten. Mit Rückfall sauber, in der Halle <code>car</code> aber 110 ms</td></tr>
+  </tbody>
+</table>
+</div>
+<figure class="wide">
+  <div class="cmp" style="--x:50%">
+    <img src="img/paar_normal.jpg" alt="Rampe und Plattform mit normalem Shader: sauber" width="1244" height="718" loading="lazy">
+    <img class="top" src="img/paar_flecken.jpg" alt="Rampe und Plattform mit Paartest: dunkle Flecken an der Oberkante und als Punktreihe" width="1244" height="718" loading="lazy">
+    <span class="l">Sichttest je Paar</span><span class="r">ohne Test</span><div class="bar"></div>
+    <input type="range" min="0" max="100" value="50" aria-label="Vergleich Paartest gegen normalen Shader">
+  </div>
+  <figcaption><b>Die Nebenwirkung des Paartests.</b> An Außenkanten enthält eine Zelle Ursprünge zweier Flächen; ihr Schwerpunkt liegt dann im Körper. Der Sichtstrahl startet im Inneren, alle Eltern gelten als verdeckt, und die Kante wird dunkel. Diese Flecken hat der Nutzer gefunden, nicht unsere Messpunkte. Seitdem prüfen wir Kanten, Rampen und Stufen immer selbst mit.</figcaption>
+</figure>
+<div class="col">
+<p>Der Paartest mit Rückfall war im Bild schon richtig. Warum seine Sichtstrahlen in großen Szenen so teuer waren, ließ sich nicht abschließend klären: Sie besuchten im Mittel nur etwa fünf BVH-Knoten. Statt dort weiterzusuchen, haben wir nachgesehen, wie Lumen dasselbe Problem ohne neue Strahlen löst.</p>
+
+<h2 id="loesung">Die Lösung: Lumens Tiefentest</h2>
+<p>Lumens Radiance Cache hat in seinem räumlichen Filter einen Test, ob eine Nachbarsonde sichtbar ist (<code>LumenRadianceCache.usf</code>). Er braucht keinen Sichtstrahl. Jede Sonde kennt aus ihren eigenen Strahlen, wie weit sie in jede Richtung frei sieht. Liegt ein Punkt neben der Nachbarsonde weiter weg als diese Tiefe, ist die Nachbarsonde verdeckt.</p>
+<p>Übertragen auf den Merge der Radiance Cascades:</p>
+<ol>
+  <li><b>Längere erste Strecke.</b> <code>RC_LENGTH</code> = 2·√3, die Diagonale einer Eltern-Zelle. Das ist Lumens <code>MinTraceDistanceBeforeInterpolation</code> und beseitigt den Anteil durch die Südwand-Lücke.</li>
+  <li><b>Tiefe je Richtung.</b> Jeder Strahl schreibt seine Trefferweite in die Richtungs-Bins der Kaskaden 0 bis 2, auch wenn er dort nicht endet. Über die Bilder hinweg entsteht eine mittlere Tiefe je Bin, gemittelt wie das Licht.</li>
+  <li><b>Mittlerer Ursprung je Sonde.</b> Eine Zellsonde hat viele Strahlursprünge. Kaskade 0 summiert Ursprünge und Normalen, ein kleiner Kernel <code>RC_GATHER</code> reicht die Summen exakt an die gröberen Kaskaden weiter.</li>
+  <li><b>Der Test.</b> Für jede Richtung und jeden der acht Eltern liegt der Testpunkt eine halbe Zelldiagonale vom Eltern-Ursprung entfernt in Strahlrichtung. Der Elternteil zählt nur, wenn die gespeicherte Tiefe der Kind-Sonde in Richtung dieses Punkts mindestens bis zu ihm reicht.</li>
+  <li><b>Rückfälle.</b> Gibt es in einer Richtung noch keine Tiefe, entscheidet die Seite der mittleren Normale. Sieht eine Richtung gar keinen Elternteil, werden wie bisher alle gemischt. Das hält Kanten, Rampen und Stufen frei von dunklen Flecken.</li>
+</ol>
+<p class="note">Den Abstand des Testpunkts haben wir offline an mehreren Werten nachgerechnet. Lumens eigener Wert (zwei Zellradien) und der Beginn der Eltern-Strecke waren zu weit: Dann bestehen den Test fast nur Eltern mit langer freier Sicht entlang des Flurs, und das sind die hellen. Der Flur wurde zu hell. Ein Abstand von null machte die Decke um 28 % zu dunkel. Die halbe Zelldiagonale traf die Nahwerte.</p>
+
+<h2 id="pruefung">Prüfung</h2>
+<p>Geprüft haben wir selbst, bevor der Nutzer testete: mit Messwerten, mit Bildern aus seinen Kamerapositionen, an Kanten, Rampen und Stufen und im Vergleich mit dem alten Shader. Danach kam die Sichtprüfung des Nutzers im Release-Editor.</p>
+</div>
+<div class="col scroll">
+<table class="stack">
+  <thead><tr><th>Prüfung</th><th class="n">vorher</th><th class="n">nachher</th></tr></thead>
+  <tbody>
+    <tr><td>Wandpunkt x −4,5 auf dem Weg fern / nah / fern nach Umweg</td><td class="n">0,032 / 0,011 / 0,083</td><td class="n hi">0,0105 / 0,0115 / 0,0094</td></tr>
+    <tr><td>Ansicht des Nutzers, Wand x −4,5 / −5,5</td><td class="n">0,088 / 0,142</td><td class="n hi">0,014 / 0,012</td></tr>
+    <tr><td>Südwand am Durchgang (Bezug nah 0,012–0,015)</td><td class="n">0,0155</td><td class="n">0,0159</td></tr>
+    <tr><td>Rampe, Treppe, Plattformen, Raum, Tür</td><td class="n">–</td><td class="n">keine neuen Flecken</td></tr>
+    <tr><td><code>Room 0</code>, <code>car</code></td><td class="n">–</td><td class="n">Bild unverändert</td></tr>
+    <tr><td>Unruhe beim Gehen, <code>car</code></td><td class="n">3,6</td><td class="n">3,3–3,4</td></tr>
+    <tr><td>Vulkan, 60 s still und nach Kamerawechseln</td><td class="n">–</td><td class="n">stabil (16,2–16,4)</td></tr>
+  </tbody>
+</table>
+</div>
+<figure class="wide">
+  <div class="tri">
+    <div><img src="img/fix_rampe.jpg" alt="Rampe nach dem Fix: Kanten sauber" width="1244" height="718" loading="lazy"><span class="n g">Rampe</span></div>
+    <div><img src="img/fix_treppe.jpg" alt="Treppe nach dem Fix: Stufen sauber" width="1244" height="718" loading="lazy"><span class="n g">Treppe</span></div>
+    <div><img src="img/fix_treppe2.jpg" alt="Treppe von der Seite nach dem Fix" width="1244" height="718" loading="lazy"><span class="n g">Treppe seitlich</span></div>
+  </div>
+  <figcaption><b>Die Stellen, an denen der Paartest versagt hatte,</b> mit dem eingebauten Fix. Keine dunklen Säume an Kanten und Stufen.</figcaption>
+</figure>
+<figure class="wide">
+  <div class="cmp" style="--x:50%">
+    <img src="img/fix_user2.jpg" alt="Zweite Ansicht nach dem Fix" width="1244" height="718" loading="lazy">
+    <img class="top" src="img/leck_user2.jpg" alt="Zweite Ansicht vorher" width="1244" height="718" loading="lazy">
+    <span class="l">vorher</span><span class="r">nachher</span><div class="bar"></div>
+    <input type="range" min="0" max="100" value="50" aria-label="Vergleich zweite Ansicht vorher gegen nachher">
+  </div>
+  <figcaption><b>Zweite Ansicht des Nutzers,</b> etwas höher und weiter links. Vorher 0,14 an der Wand, nachher 0,007–0,015.</figcaption>
+</figure>
+
+<div class="col">
+<h2 id="kosten">Kosten</h2>
+<ul>
+  <li><b>Strahlen:</b> keine zusätzlichen. Der Test liest nur Tiefen, die die vorhandenen Strahlen liefern.</li>
+  <li><b>GPU-Zeit:</b> Radiance Cascades gesamt im Release-Build 2,9 ms in <code>Room 2</code>, 2,8 ms in <code>Room 0</code>, 3,4 ms in <code>car</code>. Vorher im Debug-Build 2,1–2,7 ms; ein Vergleich im Release-Build mit dem alten Stand fehlt. Den größten Teil der Mehrkosten trägt das Summieren der Ursprünge. Seit es nur noch in Kaskade 0 läuft und <code>RC_GATHER</code> den Rest übernimmt, kostet der Teil <code>Probes</code> 0,4–1,15 ms statt 1,1–1,8 ms im ersten Versuch.</li>
+  <li><b>Speicher:</b> 163 statt 133 MB bei einer Ansicht, 244 statt 193 MB bei zwei. Dazu kommen je ein Wort pro Richtungs-Bin der Kaskaden 0 bis 2 im Zwischenpuffer und in beiden Zuständen jeder Ansicht sowie acht Wörter je Sonde.</li>
+</ul>
+
+<h2 id="offen">Was offen bleibt</h2>
+<ul>
+  <li><b>Unbekannte Richtungen werden noch hochgerechnet.</b> Was kein Strahl gesehen hat, zählt im Merge und in der Ausgabe so hell wie das Gesehene. Lumen füllt solche Richtungen aus seinem Welt-Cache.</li>
+  <li><b>Kein Clamping im Temporal-Filter.</b> Ein heller alter Wert kann nach einer Bewegung kurz haften.</li>
+  <li><b>Strahlen pro Sonde hängen von der Bildfläche ab.</b> Bei schrägem Blick bekommen Sonden wenige Strahlen und damit auch dünnere Tiefendaten für den Test.</li>
+  <li><b>Normale aus der Tiefe geschätzt.</b> Bei streifendem Blick ungenau; für den Test nur ein Rückfall, für Strahlstarts aber relevant.</li>
+</ul>
+
+<h2 id="lehren">Lehren</h2>
+<ol>
+  <li><b>Erst die Ursache zerlegen.</b> Der Speicherabzug der Nutzer-Kamera zeigte zwei getrennte Fehler. Ohne diese Zerlegung hätte jeder Versuch nur einen Teil behoben und wie ein Fehlschlag ausgesehen.</li>
+  <li><b>Gegenproben aus der Szene.</b> Dicke Wand, Block hinter der Wand: Zwei Änderungen in einer Projektkopie bestätigten die Ursache schneller als jede Rechnung.</li>
+  <li><b>Vorhandene Daten nutzen statt neuer Strahlen.</b> Die beiden Sichtstrahl-Verfahren waren teuer. Lumens Test kommt mit den Tiefen aus, die ohnehin anfallen.</li>
+  <li><b>Die Werte des Vorbilds nachrechnen.</b> Lumens Testabstand passte nicht auf Zellsonden. Erst die Offline-Rechnung zeigte, welcher Abstand für uns stimmt.</li>
+  <li><b>Erst selbst prüfen, dann testen lassen.</b> Messpunkte allein reichen nicht. Die Kantenflecken des Paartests lagen genau dort, wo keine Messpunkte waren. Jeder Zwischenstand wird jetzt vorher mit Bildern aus der Ansicht des Nutzers, an Kanten und gegen das Original geprüft.</li>
+</ol>
+
+<footer>
+  Quellen im Repository: <code>doc/RECHERCHE_RC_LECK.md</code>, <code>doc/PLAN_RC_WANDLECK.md</code>, <code>shaders/radiance_cascades.hlsl</code>, <a href="https://github.com/oyname/KROM/pull/110">PR #110</a>. Gelesen: Freeman, Sannikov, Pitt-Francis, <i>Split Radiance Cascades</i> (2026), Abschnitte 3.1, 4.1, 7, 8.1; Sannikov, <i>Radiance Cascades</i> (2023); Unreal Engine 5.3, <code>LumenRadianceCache.usf</code> und <code>LumenRadianceCacheInterpolation.ush</code>; Wright, Vortrag zu Lumens Final Gather. Vorheriger Bericht: <a href="../artikel_beleuchtung/index.html">Indirektes Licht in KROM</a>.
+</footer>
+</div>
+</main>
+<script>
+{
+  for (const c of document.querySelectorAll('.cmp')) {
+    const r = c.querySelector('input');
+    const set = () => c.style.setProperty('--x', r.value + '%');
+    r.addEventListener('input', set);
+    set();
+  }
+}
+</script>
+</body>
+</html>

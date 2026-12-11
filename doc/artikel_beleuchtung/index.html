@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Indirektes Licht in KROM</title>
+<meta name="claude:search" content="Werkstattbericht über die dynamische globale Beleuchtung einer eigenen Spiel-Engine: vom Surface Cache über Screen Probes nach Lumen bis zu Split Radiance Cascades. Dunkle Seite mit Screenshots, Vorher-nachher-Schiebereglern, Messtabellen und einem Überblick über die kombinierten Render-Techniken. Auch: Post Mortem, GI-Rückblick, Rendering-Artikel.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@112,700;112,800;100,500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap">
+<style>
+/* VOICE: sachlicher Werkstattbericht, ehrlich über Fehlschläge, Zahlen statt Werbung.
+   IDEA: Kontaktbogen aus der Dunkelkammer: Abzüge mit Bildnummer, Licht als einziges Leuchten.
+   PICTURE: das fertige Bild randlos oben, dann Schieberegler alt gegen neu.
+   COLOUR and TYPE: Graphit, Lampengelb als einziger Akzent, kühles Himmelsgrau; Archivo breit + Source Serif.
+   LAYOUT: eine Lesespalte, Bilder brechen breiter aus, Tabellen exakt. */
+:root{color-scheme:dark;--bg:#131313;--bg2:#1b1b1a;--ink:#e9e6df;--mute:#a19d95;--line:#2f2e2b;--lamp:#f2c46d;--sky:#a9bccc;--bad:#d98b6a}
+:root[data-theme=light],:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.62 "Source Serif 4",Georgia,serif;overflow-x:clip}
+h1,h2,h3,.k,nav,figcaption b,th{font-family:Archivo,system-ui,sans-serif;font-stretch:112%}
+h1{font-size:clamp(34px,5.4vw,52px);line-height:1.05;font-weight:800;margin:0 0 18px;text-wrap:balance;max-width:16ch}
+h2{font-size:clamp(25px,3vw,32px);line-height:1.1;font-weight:800;margin:64px 0 14px;text-wrap:balance}
+h3{font-size:19px;font-weight:700;margin:32px 0 6px}
+p,ul,ol{margin:0 0 16px}li{margin-bottom:6px}
+a{color:var(--lamp)}
+code{font:14px/1.4 ui-monospace,Consolas,monospace;background:var(--bg2);padding:1px 5px;border-radius:3px;overflow-wrap:anywhere}
+.hero{position:relative;margin:0;background:#000}
+.hero img{display:block;width:100%;height:min(78vh,720px);object-fit:cover;object-position:50% 45%}
+.hero .t{position:absolute;inset:auto 0 0 0;padding:clamp(20px,4vw,56px) max(5vw,16px) clamp(20px,3vw,40px);background:linear-gradient(transparent,rgba(10,10,10,.88) 45%)}
+.lede{font-size:clamp(17px,1.6vw,20px);max-width:60ch;color:#ddd8cf;margin:0}
+nav{display:flex;gap:6px 18px;flex-wrap:wrap;padding:14px max(5vw,16px);border-bottom:1px solid var(--line);font-size:14px;font-weight:500;font-stretch:100%;background:var(--bg)}
+nav a{color:var(--mute);text-decoration:none;white-space:nowrap}nav a:hover{color:var(--lamp)}
+@media(min-width:900px){nav{position:sticky;top:0;z-index:5}}
+main{max-width:1240px;margin:0 auto;padding:0 max(5vw,16px) 80px}
+.col{max-width:720px;margin:0 auto}
+.k{font-size:14px;color:var(--mute);font-weight:500;font-stretch:100%}
+.sum{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:1px;background:var(--line);border:1px solid var(--line);margin:40px 0 8px}
+.sum div{background:var(--bg);padding:18px 18px 16px}
+.sum b{display:block;font:800 clamp(28px,3.4vw,38px)/1 Archivo,sans-serif;font-stretch:112%;color:var(--lamp);margin-bottom:8px;white-space:nowrap}
+.sum span{font-size:15px;color:var(--mute);line-height:1.4;display:block}
+figure{margin:28px 0}
+figure img{display:block;width:100%;height:auto;background:#000}
+figcaption{font-size:14.5px;color:var(--mute);margin-top:9px;line-height:1.45;max-width:78ch}
+figcaption b{color:var(--ink);font-weight:700;font-size:13.5px}
+.wide{margin-inline:calc(50% - min(50vw - max(5vw,16px),620px))}
+.tri{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.tri>div{position:relative}
+.tri .n{position:absolute;left:8px;top:8px;font:700 12.5px Archivo,sans-serif;background:rgba(0,0,0,.72);color:var(--ink);padding:3px 8px;border-radius:2px}
+.tri .n.g{color:var(--lamp)}
+@media(max-width:600px){.tri{grid-template-columns:1fr}}
+.cmp{position:relative;overflow:hidden;background:#000;user-select:none;touch-action:pan-y}
+.cmp img{display:block;width:100%;height:auto}
+.cmp .top{position:absolute;inset:0;clip-path:inset(0 calc(100% - var(--x,50%)) 0 0)}
+.cmp .bar{position:absolute;top:0;bottom:0;left:var(--x,50%);width:2px;margin-left:-1px;background:var(--lamp);pointer-events:none}
+.cmp .bar::after{content:"";position:absolute;top:50%;left:50%;width:30px;height:30px;margin:-15px;border-radius:50%;background:var(--lamp);box-shadow:0 0 0 4px rgba(0,0,0,.45)}
+.cmp .l,.cmp .r{position:absolute;top:10px;font:700 12.5px Archivo,sans-serif;background:rgba(0,0,0,.72);padding:3px 8px;pointer-events:none}
+.cmp .l{left:10px}.cmp .r{right:10px;color:var(--lamp)}
+.cmp input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:ew-resize;margin:0}
+.cmp:has(input:focus-visible){outline:2px solid var(--lamp);outline-offset:3px}
+table{border-collapse:collapse;width:100%;font-size:15.5px;margin:18px 0 8px}
+th{font-size:13.5px;text-align:left;color:var(--mute);font-weight:700;border-bottom:1px solid var(--line);padding:8px 10px 8px 0}
+td{border-bottom:1px solid var(--line);padding:9px 10px 9px 0;vertical-align:top}
+td.n,th.n{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+td.hi{color:var(--lamp)}
+.scroll{overflow-x:auto}
+.time{list-style:none;padding:0;border-left:2px solid var(--line);margin:24px 0}
+.time li{padding:0 0 18px 22px;position:relative}
+.time li::before{content:"";position:absolute;left:-7px;top:7px;width:12px;height:12px;border-radius:50%;background:var(--bg);border:2px solid var(--mute)}
+.time li.on::before{background:var(--lamp);border-color:var(--lamp);box-shadow:0 0 14px var(--lamp)}
+.time .k{display:block}
+.flow{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:10px;margin:26px 0}
+.st{background:var(--bg2);border:1px solid var(--line);padding:14px 14px 12px;font-size:15px;line-height:1.45}
+.st h4{margin:0 0 6px;font:700 14px Archivo,sans-serif;font-stretch:112%;color:var(--sky)}
+.st.gi{border-color:#6b5a33;background:linear-gradient(180deg,#2a2416,var(--bg2))}.st.gi h4{color:var(--lamp)}
+.st ul{padding-left:18px;margin:0}.st li{margin:0 0 3px}
+.note{border-left:3px solid var(--bad);padding:4px 0 4px 16px;margin:22px 0;color:#d9d2c6}
+.good{border-left-color:var(--lamp)}
+footer{border-top:1px solid var(--line);margin-top:70px;padding-top:20px;font-size:14px;color:var(--mute)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:no-preference){.time li.on::before{animation:glow 2.8s ease-in-out infinite alternate}@keyframes glow{from{box-shadow:0 0 4px var(--lamp)}to{box-shadow:0 0 18px var(--lamp)}}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<figure class="hero">
+  <img src="img/final_room2.jpg" alt="Room 2 mit Radiance Cascades: weiße Wand, Steinboden, bunter Würfel, Ausgang ins Freie" width="1244" height="722">
+  <div class="t">
+    <p class="k">KROM Engine · Werkstattbericht · Stand 9. Dezember 2026</p>
+    <h1>Indirektes Licht: drei Anläufe bis zum ruhigen Bild</h1>
+    <p class="lede">Zwei Wochen dynamische globale Beleuchtung ohne Hardware-Raytracing, für DX11 und Vulkan auf einer GTX 1660. Was wir gebaut haben, was davon nicht funktioniert hat, und warum Split Radiance Cascades heute der Standard sind.</p>
+  </div>
+</figure>
+<nav class="scroll" aria-label="Abschnitte">
+  <a href="#kurz">Kurzfassung</a><a href="#ziel">Ziel</a><a href="#cache">1 Surface Cache</a><a href="#lumen">2 Screen Probes</a><a href="#wand">Die weiße Wand</a><a href="#rc">3 Radiance Cascades</a><a href="#bilder">Vergleich</a><a href="#technik">Kombinierte Techniken</a><a href="#offen">Offen</a><a href="#lehren">Lehren</a>
+</nav>
+<main>
+<div class="col">
+<h2 id="kurz">Kurzfassung</h2>
+<p>Das indirekte Licht in KROM wird heute in jedem Bild neu berechnet: Strahlen laufen per Compute-Shader gegen eine eigene BVH, ein Surface Cache in Weltkoordinaten hält das Licht an den Trefferpunkten, und <b>Split Radiance Cascades</b> sammeln daraus das Licht für jeden sichtbaren Punkt. Seit dem 9. Dezember ist das der Standard, sobald die GI eingeschaltet ist.</p>
+<p>Der Weg dahin hatte zwei Sackgassen. Der erste Final Gather flimmerte in immer neuen Formen, bis wir ihn Schritt für Schritt auf den Aufbau von Lumen (Unreal Engine 5.3) gebracht hatten. Danach blieb an einer glatten weißen Wand ein Flackern, das sich mit keinem Regler beseitigen ließ, ohne dass bewegte Objekte einen Schleier nachzogen. Erst der Wechsel des Verfahrens löste das.</p>
+</div>
+<div class="sum">
+  <div><b>2,4–3,4 ms</b><span>GPU-Zeit der GI mit Filtern, Room 2 / Room 0 / car, Vulkan, 1244 × 722</span></div>
+  <div><b>1,36 → 0,35</b><span>Unruhe an der Tür in Room 2, wenn der Würfel fährt (RC-Prototyp gegen Split RC)</span></div>
+  <div><b>133 MB</b><span>GPU-Speicher mit einer Ansicht, 193 MB mit Szene und Spiel zugleich</span></div>
+  <div><b>1. Bild</b><span>Nach einem Kamerasprung ist das Licht vom ersten Bild an fast sauber</span></div>
+</div>
+<p class="k" style="text-align:right">Alle Zahlen sind eigene Messungen aus <code>doc/KONZEPT_RADIANCE_CASCADES.md</code>; Helligkeitswerte auf einer Skala von 0 bis 255.</p>
+
+<div class="col">
+<h2 id="ziel">Ziel und Rahmen</h2>
+<p>Gesucht war diffuse globale Beleuchtung, die auf Änderungen sofort reagiert: Lampe aus, Tür zu, Würfel fährt durch den Raum. Kein Vorberechnen, kein Hardware-Raytracing, beide Backends (DX11 mit Shader Model 5.0 und Vulkan), Zielkarte GTX 1660. Spiegelungen bleiben bei SSR und Probes, die feine Verdeckung bei GTAO.</p>
+<p>Drei Prüfszenen begleiteten die ganze Arbeit. <b>Room 2</b> ist der härteste Fall: fast nur indirekt beleuchtet, kleine sehr helle Lichtflecken, eine weiße Wand und ein Würfel, der an ihr entlangfährt. <b>car</b> ist eine Halle mit Sonne und Himmel, <b>Room 0</b> eine große dunkle Halle mit Laternen.</p>
+
+<ol class="time">
+  <li><span class="k">25.–26. November</span>Pakete 0 bis 4: BVH, Strahlverfolgung auf der GPU, Surface Cache, Anbindung an die PBR-Shader.</li>
+  <li><span class="k">28.–29. November</span>Final Gather flimmert; Umbau auf Screen Probes nach Lumen (PR #61).</li>
+  <li><span class="k">1.–5. Dezember</span>Feinarbeit: stetigeres Zelllicht, Zellgröße begrenzt, Qualitätsstufe „Sehr hoch“.</li>
+  <li><span class="k">7. Dezember</span>Weiße Wand in Room 2: Ziel nicht erreicht, Arbeit abgebrochen (PR #100).</li>
+  <li><span class="k">8. Dezember</span>Radiance Cascades als Prototyp im festen Gitter, dann Split RC im Vergleich.</li>
+  <li class="on"><span class="k">9. Dezember</span>Split RC ersetzt das Gitter und wird Standard (PR #105, Korrekturen PR #107).</li>
+</ol>
+
+<h2 id="cache">Anlauf 1: Surface Cache mit eigenem Final Gather</h2>
+<p>Das Fundament steht bis heute. Eine <b>zweistufige BVH</b> wird auf der CPU gebaut, je Mesh eine untere und für die Szene eine obere Stufe; bewegte Objekte erneuern nur ihre Instanz. Auf der GPU läuft ein Kern, der Strahlen gegen diese BVH verfolgt, in DX11 und Vulkan gleich. Weil Vulkan in KROM keine beschreibbaren Texturen kennt, liegen alle Daten in strukturierten Puffern.</p>
+<p>Der <b>Surface Cache</b> ist ein Radiance Cache im Weltraum: eine Hash-Tabelle über Position und Normale mit Zellen von 0,5 m, die mit der Entfernung gröber werden. Jede Zelle sammelt Direktlicht (Sonne über einen eigenen Verdeckungsstrahl, Punkt- und Spotlichter, Emission) und das Licht weiterer Sprünge. Die PBR-Shader lesen das Ergebnis als eigene Textur (<code>TexSlots::GlobalIllumination</code>).</p>
+<p>Der erste Final Gather las für jeden Bildpunkt einfach die Zelle an seiner Stelle. Jede Schwäche der Zellen stand damit direkt im Bild.</p>
+</div>
+
+<figure class="wide">
+  <img src="img/zellen_ferne.jpg" alt="Sechs Ansichten der Halle car von weit weg, jeweils fertiges Bild und reines indirektes Licht mit groben Zellblöcken" width="1800" height="360" loading="lazy">
+  <figcaption><b>Zellen in der Ferne, 5. Dezember.</b> Die Halle <i>car</i> aus wachsender Entfernung, jeweils fertiges Bild und nur indirektes Licht. Die Zellen des Surface Cache sind als Blöcke zu sehen. Zuvor wuchsen sie ohne Obergrenze: ab rund 200 m enthielt eine Zelle den dunklen Raum und den sonnigen Boden davor, der Raum wurde hell. Seitdem sind Zellen höchstens achtmal so groß wie die kleinsten.</figcaption>
+</figure>
+
+<div class="col">
+<h3>Was nicht gut war</h3>
+<p>In Room 2 flimmerte das Licht zwei Tage lang in immer neuen Formen: dunkle Flecken hinter dem Spieler, helle Punkte, zellgroße Blöcke beim Laufen, kochende Flecken bei jeder Kamerabewegung, runde orange Flecken neben einem hüpfenden Sammelobjekt mit Punktlicht, und ein Licht, das Änderungen erst nach einer Sekunde folgte.</p>
+<p>Die Ursache war keine einzelne Stelle. Es waren mehrere eigene Erfindungen, die je ein Symptom dämpften und ein neues erzeugten:</p>
+<ul>
+  <li><b>Nah- und Fernlicht getrennt:</b> fernes Licht aus der Zelle, nahes über kurze Strahlen. Die Zellen unterschieden sich bis zum Faktor zwei, das ergab Blöcke.</li>
+  <li><b>Überschuss kappen und verteilen:</b> ein heller Strahl wurde gekappt und der Rest über 7 × 7 Probes verteilt. Der Kasten war als Rechteck sichtbar.</li>
+  <li><b>Verlauf klemmen wie bei TAA:</b> wo nur ein oder zwei Probes auf einer Fläche lagen, wurde der Verlauf auf den verrauschten Wert gezwungen.</li>
+  <li><b>Glätten nach dem Zusammenrechnen:</b> ein heller Fleck, den einer von 16 Strahlen trifft, wurde zu einem Fleck in der Größe des Filters.</li>
+  <li><b>Weiße Wand mit Rückstrahlung 1,0:</b> sie gab bei jedem Sprung alles zurück, jeder Ausreißer wurde weitergetragen.</li>
+  <li><b>Licht am Treffer ausgewürfelt:</b> traf ein Strahl eine Zelle ohne Direktlicht, rechnete er selbst eins aus; dicht an einer Lampe ergab das extreme Werte.</li>
+</ul>
+
+<h2 id="lumen">Anlauf 2: Screen Probes nach Lumen</h2>
+<p>Die Lösung war, nichts mehr zu erfinden. Die Quellen von Unreal Engine 5.3 liegen lokal vor; jede Änderung wurde mit der entsprechenden Lumen-Stelle begründet:</p>
+<ul>
+  <li><b>Screen Probes:</b> eine Probe je 16 × 16 Pixel, 8 × 8 Richtungen über die Kugel, als SH3 gespeichert; jeder Pixel mischt vier Probes.</li>
+  <li><b>Filter je Richtung:</b> dieselbe Richtung der Nachbar-Probes wird gemittelt, bevor zusammengerechnet wird.</li>
+  <li><b>Importance Sampling:</b> Strahlen gehen dorthin, wo im letzten Bild Licht war; kleine helle Flecken werden öfter getroffen.</li>
+  <li><b>Adaptive Probes</b> an Kanten und Eingängen, damit die 16-Pixel-Kacheln dort nicht auffallen.</li>
+  <li><b>Kappung je Strahl</b> auf 40 bezogen auf die Belichtung, Rückstrahlung im Cache <code>Grundfarbe × (1 − Metall) + Glanzanteil</code>, höchstens 0,99.</li>
+  <li><b>Verlauf 20 Bilder</b> statt 48, mit Lumens Fast Update an bewegten Treffern.</li>
+</ul>
+<p class="note good">Die Abnahme im Release-Editor fiel gut aus; das Bild wurde ruhig und wirkte deutlich realistischer. Ein leichtes Restflimmern in Room 2 blieb. Lumen glättet danach zusätzlich mit TSR, das der Engine fehlte.</p>
+
+<h2 id="wand">Die weiße Wand: ein Zielkonflikt</h2>
+<p>Zwei Fehler blieben in Room 2: Die glatte weiße Wand flackerte beim Drehen, besonders dicht davor, und der Würfel, der mit 1 m/s an ihr entlangfährt, zog einen dunklen Schleier hinter sich her. Drei Änderungen machten Teilfälle messbar ruhiger, darunter eine Richtungsfolge, die sich bei stehender Kamera alle 8 Bilder wiederholt (langsames Flackern 0,47 → 0,06). Die beiden Fälle, die im Play-Modus zu sehen waren, blieben.</p>
+<p>Der Kern: Ruhe und schnelle Reaktion hingen am selben Regler. Reagiert die Wand schnell, flackert sie; ist sie ruhig, zieht der Schatten des Würfels nach. Klemmung und Verlaufslänge tauschten nur das eine gegen das andere.</p>
+</div>
+<div class="col scroll">
+<table>
+  <thead><tr><th>Drehung vor der Wand, 1,05 m Abstand</th><th class="n">Klemmung eng</th><th class="n">Endstand</th><th class="n">beste Einstellung</th><th class="n">ohne GI</th></tr></thead>
+  <tbody>
+    <tr><td>0,8° je Bild, ohne Würfel</td><td class="n">0,26</td><td class="n">0,19</td><td class="n">0,16</td><td class="n">0,03</td></tr>
+    <tr><td>0,8° je Bild, Würfel fährt</td><td class="n">0,29</td><td class="n">0,28</td><td class="n">0,17</td><td class="n">0,03</td></tr>
+    <tr><td>2,2° je Bild, ohne Würfel</td><td class="n">0,49</td><td class="n">0,49</td><td class="n">0,46</td><td class="n">0,06</td></tr>
+    <tr><td>2,2° je Bild, Würfel fährt</td><td class="n">0,53</td><td class="n">0,51</td><td class="n">0,48</td><td class="n">0,06</td></tr>
+  </tbody>
+</table>
+</div>
+<div class="col">
+<p class="k">Zweite Differenz von Bild zu Bild an festen Wandpunkten, kleiner ist ruhiger. Die „beste Einstellung“ verlängerte die Verzögerung hinter dem Würfel von 0,35–0,39 auf 0,50 s.</p>
+<p class="note">Die Arbeit wurde am 7. Dezember abgebrochen. Im Rückblick lief auch das Vorgehen schief: Gemessen wurde fast nur aus 4,5 m Abstand ohne Würfel, nicht im Fall, der im Play-Modus auffiel. Und eine Klemmung des Verlaufs kam wieder hinein, obwohl das vorige Post Mortem genau sie als Ursache von Flimmern nennt.</p>
+
+<h2 id="rc">Anlauf 3: Radiance Cascades</h2>
+<p>Radiance Cascades (Sannikov 2023) teilen jeden Strahl in Abschnitte. Nahe Verdeckung ändert sich räumlich schnell, braucht aber wenige Richtungen; fernes Licht ist umgekehrt. Kaskade <i>i</i> deckt deshalb nur ihren Abschnitt ab, mit doppeltem Sondenabstand und viermal so vielen Richtungen wie die vorige. Trifft ein Strahl in seinem Abschnitt nichts, liefert die nächste Kaskade das Licht weiter.</p>
+
+<h3>Der Prototyp im festen Gitter</h3>
+<p>Am 8. Dezember lief ein Add-on mit einem vollen Sondengitter (48 × 24 × 48, Abstand 0,25 m, vier Kaskaden) auf beiden Backends. Beim Drehen vor der Wand flackerte es deutlich weniger als die bisherige GI. Neue Fehler kamen hinzu:</p>
+<ul>
+  <li><b>Kacheln auf fernen Flächen</b>, weil das Gitter nur 12 × 6 × 12 m abdeckte. Vier Entfernungsstufen mit Überblendung behoben das.</li>
+  <li><b>Die Rückseite eines fahrenden Würfels blinkte.</b> Sonden im Würfel behielten das Licht aus seinem Inneren. Ein Strahl je Sonde erkennt jetzt, ob sie in einem Objekt liegt, und eine frei gewordene Sonde beginnt ohne Verlauf. Danach übernahm eine Sonde hinter dem Würfel noch Licht von der beleuchteten Vorderseite; jeder Strahl speichert seither die Trefferentfernung.</li>
+  <li><b>Flecken und Sprünge</b> blieben. Die Messung zeigte die gemeinsame Ursache: fernes Licht wurde mit zu wenigen Richtungen gespeichert.</li>
+</ul>
+</div>
+<div class="col scroll">
+<table>
+  <thead><tr><th>Versuch, Room 2 nah, nur indirektes Licht</th><th class="n">Abweichung zur Referenz</th></tr></thead>
+  <tbody>
+    <tr><td>Prototyp</td><td class="n">27–30</td></tr>
+    <tr><td>viermal so viele Pixelstrahlen</td><td class="n">27</td></tr>
+    <tr><td>Strahlrichtung nach 2 m auf 16 Richtungen gerundet</td><td class="n">44</td></tr>
+    <tr><td>… auf 64 Richtungen</td><td class="n">15</td></tr>
+    <tr><td>… auf 256 Richtungen</td><td class="n hi">4,3</td></tr>
+  </tbody>
+</table>
+</div>
+<div class="col">
+<p>Mehr Strahlen halfen nicht, feinere Richtungen schon. Im festen Gitter hätte das zugleich dichtere Sonden verlangt; ein Versuch dazu wurde dunkel und fleckig und wieder zurückgenommen.</p>
+
+<h3>Split Radiance Cascades</h3>
+<p>Split RC (Freeman, Sannikov, Pitt-Francis 2026) setzen die Sonden nicht in ein Gitter, sondern nur an sichtbare Flächen, und lassen die Strahlen an der Fläche starten. Damit fallen Sonden in Wänden weg, und die Zahl der Sonden folgt dem Bild statt dem Raumvolumen. Gebaut wurde:</p>
+<ul>
+  <li>Sonden an sichtbaren Flächen, 0,25 m Abstand, ein Strahl je 2 × 2 Pixel, aufgeteilt auf vier Kaskaden.</li>
+  <li>Richtungen und Abschnittslänge wachsen je Kaskade um den Faktor 4; Kaskade 0 hat 128 Richtungen (die Quelle nennt 32, damit lag die Abweichung bei 15 statt 8,2).</li>
+  <li>Strahlenfolge R2 in zusammenhängenden Abschnitten je Sonde, Stufen nach Entfernung mit Überblendung.</li>
+  <li>Eine ringförmig belegte Tabelle mit 32-Bit-Schlüsseln statt der 64-Bit-Hash-Tabelle der Quelle, weil Shader Model 5.0 keine 64-Bit-Atomics hat.</li>
+  <li>Das zweite Zurückwerfen kommt aus dem Surface Cache; Sonden und Bild werden über je 0,1 s geglättet.</li>
+</ul>
+</div>
+<div class="col scroll">
+<table class="stack">
+  <thead><tr><th>Vulkan, 1244 × 722</th><th class="n">RC-Prototyp</th><th class="n">Split RC</th><th class="n">Screen Probes</th></tr></thead>
+  <tbody>
+    <tr><td>Room 2 nah, Abweichung</td><td class="n">20,9</td><td class="n">8,2</td><td class="n hi">4,7</td></tr>
+    <tr><td>Room 2 aus 5 / 13 / 16 m</td><td class="n"></td><td class="n hi">8,5 / 6,2 / 6,2</td><td class="n">15,3 / 9,2 / 10,4</td></tr>
+    <tr><td>Room 0 weiter weg</td><td class="n"></td><td class="n hi">4,2</td><td class="n">7,9</td></tr>
+    <tr><td>Room 0 an der Laterne</td><td class="n"></td><td class="n">11–21</td><td class="n hi">10,6</td></tr>
+    <tr><td>Unruhe an der Tür, Würfel fährt</td><td class="n">1,36</td><td class="n hi">0,35</td><td class="n">0,30–0,50</td></tr>
+    <tr><td>ms ohne Filter, Room 2 / Room 0 / car</td><td class="n">3,8 / 6,4 / 3,8</td><td class="n hi">1,7–2,5 / 2,7–2,9 / 2,5–2,7</td><td class="n">3,5 / 3,3–3,8 / 3,3</td></tr>
+  </tbody>
+</table>
+</div>
+<div class="col">
+<p class="k">Referenz: 64 lange Strahlen je Texel, ganz ohne Sonden. Die Screen Probes sind nicht überall schlechter, in der Nahansicht von Room 2 und an der Laterne liegen sie vorn. Split RC gewinnen in der Ferne, in der Ruhe bei Bewegung und deutlich in der GPU-Zeit.</p>
+<p>Am 9. Dezember ersetzten Split RC das alte Gitter ganz. Jede Ansicht (Szene, Spiel, Kameravorschau) hat eigene Sondensummen; die Summen je Richtung passen in zwei statt drei Wörter, was den Speicher von rund 175 auf 133 MB senkte. Die Sichtprüfung bestätigte: Flächen an der Lampe sind nicht zu hell, der fahrende Würfel zieht keine Schlieren mehr. PR #107 korrigierte danach einen Überlauf der Sondenschlüssel, eine Lücke an den Stufengrenzen und verwirft den Verlauf nach einem Kamerasprung über die letzte Stufe hinaus.</p>
+
+<h2 id="bilder">Im Bild: alt, neu, Referenz</h2>
+<p>Die folgenden Aufnahmen stammen aus der Vergleichsreihe vom 8. Dezember (Vulkan, gleiche Kamera, je vier Sekunden Einschwingzeit). „Nur indirektes Licht“ ist die Debug-Ansicht der GI ohne Texturen. Ziehen Sie den Regler, um die Screen Probes mit Split RC zu vergleichen.</p>
+</div>
+
+<figure class="wide">
+  <div class="cmp" style="--x:50%">
+    <img src="img/room2_rc_irr.jpg" alt="Room 2, nur indirektes Licht, Split Radiance Cascades: glatte Wände" width="800" height="464">
+    <img class="top" src="img/room2_alt_irr.jpg" alt="Room 2, nur indirektes Licht, Screen Probes: fleckige Wände" width="800" height="464">
+    <span class="l">Screen Probes</span><span class="r">Split RC</span><div class="bar"></div>
+    <input type="range" min="0" max="100" value="50" aria-label="Vergleich Room 2: Screen Probes gegen Split RC">
+  </div>
+  <figcaption><b>Room 2, nur indirektes Licht.</b> Links die Screen Probes mit ihren weichen Flecken auf der linken Wand und am Boden, rechts Split RC mit glatten Flächen und klareren Kanten.</figcaption>
+</figure>
+
+<figure class="wide">
+  <div class="tri">
+    <div><img src="img/room2_alt.jpg" alt="Room 2 fertig, Screen Probes" width="800" height="464" loading="lazy"><span class="n">Screen Probes</span></div>
+    <div><img src="img/room2_rc.jpg" alt="Room 2 fertig, Split RC" width="800" height="464" loading="lazy"><span class="n g">Split RC</span></div>
+    <div><img src="img/room2_ref.jpg" alt="Room 2 fertig, Referenz" width="800" height="464" loading="lazy"><span class="n">Referenz</span></div>
+  </div>
+  <figcaption><b>Room 2, fertiges Bild.</b> Mit Texturen fallen die Unterschiede im Standbild weniger auf; sichtbar wurden sie vor allem in Bewegung als Flackern.</figcaption>
+</figure>
+
+<figure class="wide">
+  <div class="tri">
+    <div><img src="img/room0_alt_irr.jpg" alt="Room 0 indirektes Licht, Screen Probes" width="800" height="464" loading="lazy"><span class="n">Screen Probes</span></div>
+    <div><img src="img/room0_rc_irr.jpg" alt="Room 0 indirektes Licht, Split RC" width="800" height="464" loading="lazy"><span class="n g">Split RC</span></div>
+    <div><img src="img/room0_ref_irr.jpg" alt="Room 0 indirektes Licht, Referenz" width="800" height="464" loading="lazy"><span class="n">Referenz</span></div>
+  </div>
+  <figcaption><b>Room 0, nur indirektes Licht.</b> Die Referenz rauscht, weil sie ohne Glättung 64 Strahlen je Texel nimmt; sie dient als Maßstab für die Helligkeit, nicht als Vorbild für die Struktur. Split RC trifft die Verteilung um die Laterne und unter dem Tisch, die Screen Probes verwischen sie.</figcaption>
+</figure>
+
+<figure class="wide">
+  <div class="tri">
+    <div><img src="img/car1_alt.jpg" alt="car, Screen Probes, Innenraum fast schwarz" width="1000" height="580" loading="lazy"><span class="n">Screen Probes</span></div>
+    <div><img src="img/car1_rc.jpg" alt="car, Split RC, Innenraum vom Sonnenlicht erhellt" width="1000" height="580" loading="lazy"><span class="n g">Split RC</span></div>
+    <div><img src="img/car1_ref.jpg" alt="car, Referenz" width="1000" height="580" loading="lazy"><span class="n">Referenz</span></div>
+  </div>
+  <figcaption><b>car, Halle mit Sonnenfleck.</b> Split RC und Referenz stimmen gut überein (Abweichung 5,9 und 11,0). Die Screen Probes lieferten in diesem Messlauf fast Schwarz (Abweichung 94). Die Ursache wurde nicht untersucht; frühere Abnahmen in <i>car</i> sahen besser aus. Dieser Vergleich ist deshalb kein fairer Beleg gegen die Screen Probes.</figcaption>
+</figure>
+
+<figure class="wide">
+  <img src="img/final_car_lamp.jpg" alt="Halle car bei Nacht: rote Wand von einer kleinen Leuchte erhellt, Lichtstreifen am Boden" width="1200" height="696" loading="lazy">
+  <figcaption><b>Endstand, 9. Dezember.</b> Eine kleine emissive Leuchte erhellt die rote Wand in <i>car</i>, ohne Flecken in der Umgebung. Emissive Materialien wirken über den Surface Cache als Lichtquelle.</figcaption>
+</figure>
+
+<div class="col">
+<h2 id="technik">Welche Techniken zusammenwirken</h2>
+<p>Die GI ist ein Baustein unter mehreren. Jede Technik übernimmt das, was sie gut kann; die Grenzen zwischen ihnen sind bewusst gezogen. Die Reihenfolge entspricht dem Ablauf im Bild.</p>
+</div>
+<div class="flow">
+  <div class="st"><h4>Schatten</h4><ul><li>Cascaded Shadow Maps mit Tent-PCF</li><li>Cached Shadow Maps: unveränderte Kacheln bleiben (5,3 → 0,03 ms)</li><li>Fernschatten per BVH-Strahl hinter der CSM-Distanz</li><li>PCSS-Variante, Shadow Mask vor Opaque</li></ul></div>
+  <div class="st"><h4>Tiefe</h4><ul><li>Depth Prepass</li><li>Reversed-Z mit 32-Bit-Float</li><li>Normale aus der Tiefe rekonstruiert, kein G-Buffer</li></ul></div>
+  <div class="st gi"><h4>Indirektes Licht</h4><ul><li>Zweistufige BVH, Strahlen im Compute-Shader</li><li>Surface Cache: Licht am Treffer, Emission, Mehrfachsprünge</li><li>Split Radiance Cascades: erster Sprung je Pixel</li><li>Filter und Hochrechnen entlang der Flächen</li></ul></div>
+  <div class="st"><h4>Feinverdeckung</h4><ul><li>GTAO (Jimenez), nur auf das Umgebungslicht</li><li>Kontaktschatten im Bildraum</li></ul></div>
+  <div class="st"><h4>Opaque, PBR</h4><ul><li>Burley-Diffus, GGX, Clearcoat</li><li>GI-Textur im eigenen Slot</li><li>IBL und lokale Probes für Spiegelungen, Irradiance durch π</li></ul></div>
+  <div class="st"><h4>Nach dem Bild</h4><ul><li>SSR über Opaque-MRT</li><li>TAA Stufe 1</li><li>Auto-Exposure pro Szene</li><li>Color Grading mit AgX-Looks</li></ul></div>
+</div>
+<div class="col">
+<p>Der GI-Teil hängt als Add-on über die Schnittstelle des Surface Cache an der Engine, ohne Änderung am Core. Der RenderGraph-Pass <code>RadianceCascades</code> liest die Tiefe und läuft vor Opaque, wie GTAO und die Kontaktschatten. Die Screen Probes bleiben per Schalter erreichbar; gespeichert wird die Wahl als <code>"gather"</code> in den Editor-Einstellungen.</p>
+
+<h2 id="offen">Was offen bleibt</h2>
+<ul>
+  <li><b>Noch nicht im exportierten Spiel.</b> Bisher richtet nur der Editor Surface Cache und Radiance Cascades ein, die Runtime des Spiels nicht, und der Schalter ist eine Editor-Einstellung statt einer Projekteinstellung. Ein heute exportiertes Spiel hat deshalb kein dynamisches indirektes Licht und wirkt dunkler als im Editor, besonders in Räumen wie Room 2. Die GI ist als Testschalter im Editor entstanden; die Anbindung von Runtime, Projekteinstellung und Qualitätsstufen ist der nächste Schritt.</li>
+  <li><b>Play mit bewegten Figuren</b> ist noch nicht abgenommen; geprüft wurde mit dem fahrenden Würfel.</li>
+  <li><b>Nur diffuses Licht.</b> Scharfe Spiegelungen bleiben bei SSR und Probes; Details unter 0,25 m übernehmen GTAO und Kontaktschatten.</li>
+  <li><b>Träge Mehrfachsprünge.</b> Licht ab dem zweiten Sprung kommt aus dem Surface Cache und reagiert langsamer als der erste.</li>
+  <li><b>Nahansicht und Laterne:</b> hier liegen die Screen Probes in der Abweichung noch vorn.</li>
+  <li><b>Qualitätsstufen</b> (Sondenabstand, Zahl der Stufen) und das Entfernen der Screen Probes folgen in eigenen Schritten.</li>
+</ul>
+
+<h2 id="lehren">Lehren</h2>
+<ol>
+  <li><b>Vorbild lesen statt erfinden.</b> Jede eigene Glättung hat ein Symptom verschoben. Erst der Abgleich mit Lumens Quellen und danach mit den Arbeiten zu Radiance Cascades brachte Fortschritt.</li>
+  <li><b>Bei einem Zielkonflikt das Verfahren wechseln.</b> Wenn jeder Regler nur Flackern gegen Schleier tauscht, hilft kein Feintuning. Die Wand wurde erst ruhig, als das Licht nicht mehr am selben Verlauf hing.</li>
+  <li><b>Den Fall des Nutzers zuerst nachstellen:</b> seine Kamera, Play-Modus, alles in Bewegung. Room 2 zeigt jede Schwäche, car war kein Maßstab.</li>
+  <li><b>Mit einer Referenz messen.</b> Erst die Rechnung mit 64 langen Strahlen je Texel gab den Fehlern eine Zahl und zeigte, dass Richtungen fehlten, nicht Strahlen.</li>
+  <li><b>Die Messung selbst prüfen.</b> Ein Lauf ohne GI und eine Wiederholung des Ausgangsstands gehören in jede Reihe; eine Kennzahl, die auf nichts reagiert, ist verdächtig.</li>
+  <li><b>Materialwerte ernst nehmen.</b> Eine Rückstrahlung von 1,0 ist physikalisch unmöglich und trägt jeden Ausreißer weiter.</li>
+</ol>
+
+<footer>
+  Quellen im Repository: <code>doc/PLAN_GI.md</code>, <code>doc/POSTMORTEM_GI_FLIMMERN.md</code>, <code>doc/POSTMORTEM_GI_WEISSE_WAND.md</code>, <code>doc/KONZEPT_RADIANCE_CASCADES.md</code>. Gelesene Arbeiten: Sannikov, <i>Radiance Cascades</i> (2023); Freeman, Sannikov, Pitt-Francis, <i>Split Radiance Cascades</i> (2026); Gavras, <i>Exploration and Optimization of RC for Real-Time Applications</i> (Chalmers 2025); Lumen in Unreal Engine 5.3. Messungen auf einer GTX 1660.
+</footer>
+</div>
+</main>
+<script>
+{
+  for (const c of document.querySelectorAll('.cmp')) {
+    const r = c.querySelector('input');
+    const set = () => c.style.setProperty('--x', r.value + '%');
+    r.addEventListener('input', set);
+    set();
+  }
+}
+</script>
+</body>
+</html>
