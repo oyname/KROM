@@ -5,6 +5,7 @@
 #include "renderer/IDevice.hpp"
 #include "renderer/RenderWorldViews.hpp"
 #include <unordered_map>
+#include <string>
 #include <vector>
 #include <cstdint>
 #include <thread>
@@ -56,6 +57,19 @@ public:
             return submeshIndex < o.submeshIndex;
         }
     };
+
+    // Targets of the transient pool with one description (size, formats, samples):
+    // how many exist and their memory. name: the resource that made the first one.
+    struct TransientPoolGroup
+    {
+        uint32_t    width = 0u, height = 0u, samples = 1u;
+        Format      colorFormat = Format::Unknown;
+        Format      depthFormat = Format::Unknown;
+        uint32_t    count = 0u;
+        uint64_t    bytes = 0u;
+        std::string name;
+    };
+    [[nodiscard]] std::vector<TransientPoolGroup> DescribeTransientPool() const;
 
     struct Stats
     {
@@ -190,6 +204,7 @@ private:
         TextureHandle      colorTexture  = TextureHandle::Invalid();
         uint64_t           availableAfterFence = 0u;
         uint32_t           lastFrameSlot = UINT32_MAX;
+        uint64_t           lastUsedFrame = 0u;   // m_frameCounter of its last use
         bool               inUse         = false;
     };
 
@@ -232,6 +247,10 @@ private:
     [[nodiscard]] bool Matches(const RenderTargetDesc& a,
                                 const RenderTargetDesc& b) const noexcept;
     void RetireCompleted(uint64_t completedFenceValue);
+    // Frees pooled transient targets unused for kTransientIdleFrames whose last
+    // frame the GPU finished: targets of a size no view asks for any more (a
+    // resized window, a closed view) stayed until shutdown.
+    void TrimTransientPool();
     void DestroyNow(const PendingDestroy& pending);
     void WaitForCompletedValue(uint64_t fenceValue);
     [[nodiscard]] uint64_t GetMaxOutstandingFenceValue() const noexcept;
@@ -252,6 +271,7 @@ private:
     uint32_t  m_currentFrameSlot    = 0u;
     uint64_t  m_completedFenceValue = 0u;
     uint64_t  m_submittedFenceValue = 0u;
+    uint64_t  m_frameCounter        = 0u;   // BeginFrame calls
     IFence*   m_frameFence          = nullptr;
     std::thread::id m_renderThreadId{};
 

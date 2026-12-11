@@ -191,6 +191,7 @@ struct SurfaceCacheCounters
     uint32_t sunRays = 0u;          // sun visibility from occlusion rays
     float    sunLit = 0.0f;         // mean sun visibility of those lookups (0..1)
     uint32_t fromHits = 0u;         // cells activated because cache rays hit them (outside the view)
+    uint32_t chainBreaks = 0u;      // new cells whose key was still stored further along the chain
 };
 
 // Ray kinds of the measuring mode.

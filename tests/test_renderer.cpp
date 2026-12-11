@@ -6463,6 +6463,60 @@ static void TestGpuResourceRuntime(test::TestContext& ctx)
     device.Shutdown();
 }
 
+// Targets of a size no frame asks for any more (a resized view) are freed after a
+// while; those still in use stay.
+static void TestGpuResourceRuntimeTrimsUnusedTransientTargets(test::TestContext& ctx)
+{
+    using namespace engine::renderer::null_backend;
+
+    NullDevice device;
+    IDevice::DeviceDesc dd{};
+    dd.appName = "GpuRuntimeTrimTest";
+    CHECK(ctx, device.Initialize(dd));
+
+    GpuResourceRuntime runtime;
+    CHECK(ctx, runtime.Initialize(device, 3u));
+
+    uint64_t fence = 0u;
+    const auto frame = [&](uint32_t size)
+    {
+        runtime.BeginFrame(fence);
+        rendergraph::RenderGraph rg;
+        auto t = rg.CreateTransientRenderTarget("T", size, size, Format::RGBA16_FLOAT, rendergraph::RGResourceKind::ColorTexture);
+        auto bb = rg.ImportBackbuffer(RenderTargetHandle::Make(100u, 1u), TextureHandle::Make(100u, 1u), size, size);
+        rg.AddPass("Write").WriteRenderTarget(t).Execute([](const rendergraph::RGExecContext&) {});
+        rg.AddPass("Present").ReadTexture(t).Present(bb).Execute([](const rendergraph::RGExecContext&) {});
+        runtime.AllocateTransientTargets(rg);
+        rendergraph::CompiledFrame compiled;
+        CHECK(ctx, rg.Compile(compiled));
+        ++fence;
+        runtime.ReleaseTransientTargets(compiled, fence);
+        runtime.EndFrame(fence);
+    };
+    const auto count = [&](uint32_t size)
+    {
+        uint32_t n = 0u;
+        for (const auto& g : runtime.DescribeTransientPool())
+            if (g.width == size)
+                n += g.count;
+        return n;
+    };
+
+    frame(64u);
+    CHECK_EQ(ctx, count(64u), 1u);
+    for (uint32_t i = 0u; i < 100u; ++i)
+        frame(32u);
+    CHECK_EQ(ctx, count(64u), 1u);   // not yet: a view drawn now and then keeps its targets
+    for (uint32_t i = 0u; i < 200u; ++i)
+        frame(32u);
+    CHECK_EQ(ctx, count(64u), 0u);
+    CHECK(ctx, count(32u) >= 1u);
+    CHECK_EQ(ctx, runtime.GetStats().pooledTransientTargets, count(32u));
+
+    runtime.Shutdown();
+    device.Shutdown();
+}
+
 static void TestGpuResourceRuntimeSeparatesMeshBuffersByLayout(test::TestContext& ctx)
 {
     RecordingComputeDevice device;
@@ -8251,6 +8305,7 @@ int RunRendererTests()
         .Add("Frame TaskGraph parallel",   TestFrameTaskGraphParallelStructure)
         .Add("Frame TaskGraph failure",    TestFrameTaskGraphFailurePropagation)
         .Add("GPU resource runtime",       TestGpuResourceRuntime)
+        .Add("GPU resource runtime frees unused transient targets", TestGpuResourceRuntimeTrimsUnusedTransientTargets)
         .Add("GPU resource runtime separates mesh buffers by layout", TestGpuResourceRuntimeSeparatesMeshBuffersByLayout)
         .Add("GPU resource runtime raw fast path", TestGpuResourceRuntimeRawFastPath)
         .Add("GPU resource runtime reuploads reimported mesh", TestGpuResourceRuntimeReuploadsReimportedMesh)

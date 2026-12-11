@@ -608,6 +608,36 @@ void GpuResourceRuntime::BeginFrame(uint64_t completedFenceValue, IFence* frameF
 
     m_stats.uploadedBytesThisFrame = 0u;
     m_stats.liveFrameUploadBuffers = 0u;
+
+    ++m_frameCounter;
+    TrimTransientPool();
+}
+
+void GpuResourceRuntime::TrimTransientPool()
+{
+    // A few seconds: a view drawn now and then (a preview, a hidden tab) keeps its
+    // targets; one that is gone gives them back.
+    constexpr uint64_t kTransientIdleFrames = 240u;
+    size_t freed = 0u;
+    for (auto it = m_transientRTPool.begin(); it != m_transientRTPool.end();)
+    {
+        if (!it->inUse && it->availableAfterFence <= m_completedFenceValue &&
+            m_frameCounter - it->lastUsedFrame > kTransientIdleFrames)
+        {
+            if (it->renderTarget.IsValid())
+                m_device->DestroyRenderTarget(it->renderTarget);
+            it = m_transientRTPool.erase(it);
+            ++freed;
+        }
+        else
+            ++it;
+    }
+    if (freed > 0u)
+    {
+        m_stats.pooledTransientTargets = static_cast<uint32_t>(m_transientRTPool.size());
+        Debug::LogVerbose("GpuResourceRuntime: %zu unused transient targets freed, %zu left",
+                          freed, m_transientRTPool.size());
+    }
 }
 
 void GpuResourceRuntime::EndFrame(uint64_t submittedFenceValue)
@@ -618,6 +648,49 @@ void GpuResourceRuntime::EndFrame(uint64_t submittedFenceValue)
         return;
     m_submittedFenceValue = submittedFenceValue;
     m_frameSlots[m_currentFrameSlot].fenceValue = submittedFenceValue;
+}
+
+std::vector<GpuResourceRuntime::TransientPoolGroup> GpuResourceRuntime::DescribeTransientPool() const
+{
+    const auto depthBytes = [](Format f) -> uint32_t
+    {
+        switch (f)
+        {
+        case Format::D16_UNORM: return 2u;
+        case Format::D32_FLOAT_S8X24_UINT: return 8u;
+        default: return 4u;
+        }
+    };
+    std::vector<TransientPoolGroup> groups;
+    for (const PooledTransientRT& pooled : m_transientRTPool)
+    {
+        if (!pooled.renderTarget.IsValid())
+            continue;
+        const RenderTargetDesc& d = pooled.desc;
+        const uint64_t texel = (d.hasColor ? FormatByteSize(d.colorFormat) : 0u) + (d.hasDepth ? depthBytes(d.depthFormat) : 0u);
+        const uint64_t bytes = uint64_t(d.width) * d.height * std::max(1u, d.sampleCount) * texel;
+        auto it = std::find_if(groups.begin(), groups.end(), [&](const TransientPoolGroup& g)
+        {
+            return g.width == d.width && g.height == d.height && g.samples == std::max(1u, d.sampleCount) &&
+                   g.colorFormat == (d.hasColor ? d.colorFormat : Format::Unknown) &&
+                   g.depthFormat == (d.hasDepth ? d.depthFormat : Format::Unknown);
+        });
+        if (it == groups.end())
+        {
+            TransientPoolGroup g;
+            g.width = d.width;
+            g.height = d.height;
+            g.samples = std::max(1u, d.sampleCount);
+            g.colorFormat = d.hasColor ? d.colorFormat : Format::Unknown;
+            g.depthFormat = d.hasDepth ? d.depthFormat : Format::Unknown;
+            g.name = d.debugName;
+            groups.push_back(std::move(g));
+            it = groups.end() - 1;
+        }
+        ++it->count;
+        it->bytes += bytes;
+    }
+    return groups;
 }
 
 bool GpuResourceRuntime::Matches(const RenderTargetDesc& a, const RenderTargetDesc& b) const noexcept
@@ -776,6 +849,7 @@ void GpuResourceRuntime::AllocateTransientTargets(rendergraph::RenderGraph& rg)
 
         pooledMatch->inUse = true;
         pooledMatch->lastFrameSlot = m_currentFrameSlot;
+        pooledMatch->lastUsedFrame = m_frameCounter;
         rg.SetTransientRenderTarget(static_cast<rendergraph::RGResourceID>(i),
                                     pooledMatch->renderTarget,
                                     pooledMatch->colorTexture);

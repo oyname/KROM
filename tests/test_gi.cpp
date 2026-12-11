@@ -1185,8 +1185,8 @@ void TestRadianceCascadesSizes(test::TestContext& ctx)
         bins += Res::kPool[c] * Res::Directions(c);
     CHECK_EQ(ctx, bins, Res::kBins);
     CHECK(ctx, source.find("RC_DEPTH_BINS = " + std::to_string(Res::kDepthBins) + "u;") != std::string::npos);
-    CHECK(ctx, rc::RadianceCascadesMemory(1u) < 180ull * 1048576ull);
-    CHECK(ctx, rc::RadianceCascadesMemory(2u) < 265ull * 1048576ull);
+    CHECK(ctx, rc::RadianceCascadesMemory(1u) < 175ull * 1048576ull);
+    CHECK(ctx, rc::RadianceCascadesMemory(2u) < 260ull * 1048576ull);
 }
 
 // The trace kernel of shaders/surface_cache_trace.hlsl on WARP, against
@@ -1782,7 +1782,7 @@ ScKeyCpu ScMakeKeyAtCpu(int32_t qx, int32_t qy, int32_t qz, uint32_t level, uint
     h = ScPcgCpu(h ^ uz * 0x1B873593u);
     h = ScPcgCpu(h ^ uy * 0xCC9E2D51u);
     h = ScPcgCpu(h ^ ux * 0x85EBCA6Bu);
-    k.key = std::max(h, 1u);
+    k.key = std::clamp(h, 1u, 0xFFFFFFFEu);   // never 0 (empty) or SC_TOMBSTONE
     return k;
 }
 

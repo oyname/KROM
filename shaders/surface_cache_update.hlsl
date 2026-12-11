@@ -45,6 +45,10 @@
 #define SC_COUNTER_SUN_LIT   11u  // sum of the sun visibility of both, x 1000
 #define SC_COUNTER_PENDING   12u  // cells put on the pending list by cache rays
 #define SC_COUNTER_FROM_HITS 13u  // cells activated from the pending list
+// Measurement: new cells whose key is still stored further along their probing chain.
+// The age kernel freed a slot before it, so the search stopped there and the cell
+// starts anew while its old copy (and its light) stays until it ages out.
+#define SC_COUNTER_CHAIN_BREAK 14u
 #define SC_COUNTER_PREVIOUS  16u
 
 #if defined(SC_KERNEL_MATERIAL)
@@ -140,14 +144,30 @@ SC_DEFINE_FIND(ScFind, gCellKeys)
 uint ScFindOrInsert(ScKey k, out bool inserted)
 {
     inserted = false;
+    // The cell may sit behind freed slots: look along its chain first.
+    const uint found = ScFind(k);
+    if (found != SC_NONE)
+        return found;
+    // Then the first freed or empty slot. Threads with the same key walk the same
+    // slots, and a slot only goes from free to a key within the pass, so they all
+    // stop at the same one.
     [loop] for (uint i = 0u; i < SC_MAX_PROBE; ++i)
     {
         const uint slot = (k.start + i) & scCapacityMask;
         uint previous;
         InterlockedCompareExchange(gCellKeys[slot], 0u, k.key, previous);
-        if (previous == 0u)
+        if (previous == SC_TOMBSTONE)
+            InterlockedCompareExchange(gCellKeys[slot], SC_TOMBSTONE, k.key, previous);
+        if (previous == 0u || previous == SC_TOMBSTONE)
         {
             inserted = true;
+            [loop] for (uint j = i + 1u; j < SC_MAX_PROBE; ++j)
+                if (gCellKeys[(k.start + j) & scCapacityMask] == k.key)
+                {
+                    uint counted;
+                    InterlockedAdd(gCounters[SC_COUNTER_CHAIN_BREAK], 1u, counted);
+                    break;
+                }
             return slot;
         }
         if (previous == k.key)
@@ -295,7 +315,8 @@ void main(uint3 dtid : SV_DispatchThreadID)
     if (dtid.x >= gCounters[SC_COUNTER_PREVIOUS + SC_COUNTER_PENDING] || dtid.x > scCapacityMask)
         return;
     const uint slot = gPending[dtid.x];
-    if (gCellKeys[slot] == 0u)
+    const uint key = gCellKeys[slot];
+    if (key == 0u || key == SC_TOMBSTONE)
         return;   // freed meanwhile
     uint lastFrame;
     InterlockedExchange(gCellFrame[slot], scFrame, lastFrame);
@@ -849,15 +870,15 @@ void main(uint3 dtid : SV_DispatchThreadID)
 void main(uint3 dtid : SV_DispatchThreadID)
 {
     const uint slot = dtid.x;
-    if (slot > scCapacityMask || gCellKeys[slot] == 0u)
+    if (slot > scCapacityMask || gCellKeys[slot] == 0u || gCellKeys[slot] == SC_TOMBSTONE)
         return;
     uint previous;
     const uint last = gCellFrame[slot];
     if (last != 0u && scFrame - last > scMaxAge)
     {
-        // Free the slot. Cells behind it in the probing chain become
-        // unreachable; they are registered again (new start value) or age out.
-        gCellKeys[slot] = 0u;
+        // Free the slot. A tombstone, not an empty slot: an empty one would end
+        // the search there, and cells behind it in their chain would start anew.
+        gCellKeys[slot] = SC_TOMBSTONE;
         gCellFrame[slot] = 0u;
         gCellA[slot] = uint4(0u, 0u, 0u, 0u);
         InterlockedAdd(gCounters[SC_COUNTER_EVICTED], 1u, previous);

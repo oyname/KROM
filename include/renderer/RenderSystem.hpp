@@ -78,6 +78,7 @@ public:
     [[nodiscard]] ISwapchain* GetSwapchain() const noexcept { return m_swapchain.get(); }
     [[nodiscard]] ShaderRuntime& GetShaderRuntime() noexcept { return m_shaderRuntime; }
     [[nodiscard]] const ShaderRuntime& GetShaderRuntime() const noexcept { return m_shaderRuntime; }
+    [[nodiscard]] const GpuResourceRuntime& GetGpuRuntime() const noexcept { return m_gpuRuntime; }
 
     // GPU time per render-graph pass (backend timestamps). Off by default; while
     // off no queries are recorded. Values lag a few frames and are smoothed.
