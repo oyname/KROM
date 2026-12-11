@@ -1213,6 +1213,27 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                         ",\"images\":" + std::to_string(status.bufferCount) +
                         ",\"refreshesPerFrame\":" + std::to_string(runtime.refreshesPerFrame) + "}";
             }
+            {
+                // The transient render targets the pool holds (one per frame in flight
+                // at most): per size and format their count and memory.
+                const auto groups = m_renderLoop.GetRenderSystem().GetGpuRuntime().DescribeTransientPool();
+                uint64_t total = 0u;
+                uint32_t count = 0u;
+                std::string list;
+                for (const auto& g : groups)
+                {
+                    total += g.bytes;
+                    count += g.count;
+                    if (!list.empty()) list += ',';
+                    list += "{\"name\":" + JsonQuote(g.name) + ",\"size\":[" + std::to_string(g.width) + "," +
+                            std::to_string(g.height) + "],\"colorFormat\":" + std::to_string(static_cast<uint32_t>(g.colorFormat)) +
+                            ",\"depthFormat\":" + std::to_string(static_cast<uint32_t>(g.depthFormat)) +
+                            ",\"samples\":" + std::to_string(g.samples) + ",\"count\":" + std::to_string(g.count) +
+                            ",\"mb\":" + Num(static_cast<double>(g.bytes) / 1048576.0) + "}";
+                }
+                json += ",\"transientTargets\":{\"count\":" + std::to_string(count) +
+                        ",\"mb\":" + Num(static_cast<double>(total) / 1048576.0) + ",\"groups\":[" + list + "]}";
+            }
             if (state.series)
             {
                 // Measured order (not sorted), rounded to 0.01 ms.
