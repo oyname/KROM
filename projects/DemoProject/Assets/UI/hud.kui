@@ -1,0 +1,443 @@
+
+{
+  "version": 1,
+  "limitAspect": false,
+  "elements": [
+    {
+      "name": "Health",
+      "type": "panel",
+      "visible": true,
+      "x": {
+        "anchor": "left",
+        "offset": 50,
+        "mode": "fixed",
+        "size": 460
+      },
+      "y": {
+        "anchor": "bottom",
+        "offset": 545,
+        "mode": "fixed",
+        "size": 88
+      },
+      "padding": {
+        "left": 20,
+        "top": 14,
+        "right": 20,
+        "bottom": 16
+      },
+      "fill": {
+        "mode": "vertical",
+        "colors": [
+          "#1B2230E0",
+          "#0C1018E0"
+        ]
+      },
+      "cornerRadius": 14,
+      "borderWidth": 2,
+      "borderColor": "#FFFFFF30",
+      "children": [
+        {
+          "name": "HealthLabel",
+          "type": "text",
+          "visible": true,
+          "x": {
+            "anchor": "left",
+            "offset": 0,
+            "mode": "fixed",
+            "size": 200
+          },
+          "y": {
+            "anchor": "top",
+            "offset": 0,
+            "mode": "fixed",
+            "size": 32
+          },
+          "fill": {
+            "mode": "solid",
+            "colors": [
+              "#A9B8CCFF"
+            ]
+          },
+          "text": {
+            "text": "HEALTH",
+            "font": "",
+            "size": 26,
+            "alignX": "left",
+            "alignY": "center",
+            "wrap": false,
+            "fit": "overflow"
+          }
+        },
+        {
+          "name": "HealthValue",
+          "type": "text",
+          "visible": true,
+          "x": {
+            "anchor": "right",
+            "offset": 0,
+            "mode": "fixed",
+            "size": 120
+          },
+          "y": {
+            "anchor": "top",
+            "offset": 0,
+            "mode": "fixed",
+            "size": 32
+          },
+          "fill": {
+            "mode": "solid",
+            "colors": [
+              "#FFFFFFFF"
+            ]
+          },
+          "text": {
+            "text": "75",
+            "font": "",
+            "size": 32,
+            "alignX": "right",
+            "alignY": "center",
+            "wrap": false,
+            "fit": "overflow"
+          }
+        },
+        {
+          "name": "HealthBack",
+          "type": "panel",
+          "visible": true,
+          "x": {
+            "anchor": "left",
+            "offset": 0,
+            "mode": "stretch",
+            "size": 0
+          },
+          "y": {
+            "anchor": "bottom",
+            "offset": 0,
+            "mode": "fixed",
+            "size": 24
+          },
+          "fill": {
+            "mode": "solid",
+            "colors": [
+              "#00000099"
+            ]
+          },
+          "cornerRadius": 8,
+          "children": [
+            {
+              "name": "HealthBar",
+              "type": "panel",
+              "visible": true,
+              "x": {
+                "anchor": "left",
+                "offset": 0,
+                "mode": "percent",
+                "size": 75
+              },
+              "y": {
+                "anchor": "top",
+                "offset": 0,
+                "mode": "stretch",
+                "size": 0
+              },
+              "fill": {
+                "mode": "horizontal",
+                "colors": [
+                  "#D7263DFF",
+                  "#FF8A3DFF"
+                ]
+              },
+              "cornerRadius": 8
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Score",
+      "type": "panel",
+      "visible": true,
+      "x": {
+        "anchor": "right",
+        "offset": 48,
+        "mode": "content",
+        "size": 0
+      },
+      "y": {
+        "anchor": "top",
+        "offset": 40,
+        "mode": "content",
+        "size": 0
+      },
+      "padding": {
+        "left": 28,
+        "top": 8,
+        "right": 28,
+        "bottom": 8
+      },
+      "fill": {
+        "mode": "vertical",
+        "colors": [
+          "#1B2230E0",
+          "#0C1018E0"
+        ]
+      },
+      "cornerRadius": 14,
+      "borderWidth": 2,
+      "borderColor": "#FFFFFF30",
+      "children": [
+        {
+          "name": "ScoreText",
+          "type": "text",
+          "visible": true,
+          "x": {
+            "anchor": "left",
+            "offset": 0,
+            "mode": "content",
+            "size": 0
+          },
+          "y": {
+            "anchor": "top",
+            "offset": 0,
+            "mode": "content",
+            "size": 0
+          },
+          "fill": {
+            "mode": "vertical",
+            "colors": [
+              "#FFF3B0FF",
+              "#FF9E1BFF"
+            ]
+          },
+          "text": {
+            "text": "12 450",
+            "font": "",
+            "size": 56,
+            "alignX": "left",
+            "alignY": "center",
+            "wrap": false,
+            "fit": "overflow",
+            "fillPerGlyph": true,
+            "outlineWidth": 2,
+            "outlineColor": "#3A1E00FF"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Title",
+      "type": "text",
+      "visible": true,
+      "x": {
+        "anchor": "center",
+        "offset": 0,
+        "mode": "fixed",
+        "size": 900
+      },
+      "y": {
+        "anchor": "top",
+        "offset": 40,
+        "mode": "fixed",
+        "size": 110
+      },
+      "fill": {
+        "mode": "corners",
+        "colors": [
+          "#FF0000FF",
+          "#FF0000FF",
+          "#FFF456FF",
+          "#FFF456FF"
+        ]
+      },
+      "text": {
+        "text": "KROM",
+        "font": "",
+        "size": 96,
+        "alignX": "center",
+        "alignY": "center",
+        "wrap": false,
+        "fit": "overflow",
+        "outlineWidth": 5.7,
+        "outlineColor": "#000000FF",
+        "shadowX": 4,
+        "shadowY": 4,
+        "shadowColor": "#000000A0"
+      }
+    },
+    {
+      "name": "Crosshair",
+      "type": "panel",
+      "visible": true,
+      "x": {
+        "anchor": "center",
+        "offset": 0,
+        "mode": "fixed",
+        "size": 10
+      },
+      "y": {
+        "anchor": "center",
+        "offset": 0,
+        "mode": "fixed",
+        "size": 10
+      },
+      "fill": {
+        "mode": "solid",
+        "colors": [
+          "#FFFFFFD0"
+        ]
+      },
+      "cornerRadius": 5
+    },
+    {
+      "name": "Hint",
+      "type": "panel",
+      "visible": true,
+      "x": {
+        "anchor": "center",
+        "offset": 0,
+        "mode": "fixed",
+        "size": 720
+      },
+      "y": {
+        "anchor": "bottom",
+        "offset": 48,
+        "mode": "content",
+        "size": 0
+      },
+      "padding": {
+        "left": 24,
+        "top": 14,
+        "right": 24,
+        "bottom": 14
+      },
+      "fill": {
+        "mode": "horizontal",
+        "colors": [
+          "#10151FE0",
+          "#24304AE0"
+        ]
+      },
+      "cornerRadius": 14,
+      "children": [
+        {
+          "name": "HintText",
+          "type": "text",
+          "visible": true,
+          "x": {
+            "anchor": "left",
+            "offset": 0,
+            "mode": "stretch",
+            "size": 0
+          },
+          "y": {
+            "anchor": "top",
+            "offset": 0,
+            "mode": "content",
+            "size": 0
+          },
+          "fill": {
+            "mode": "solid",
+            "colors": [
+              "#FFFFFFFF"
+            ]
+          },
+          "text": {
+            "text": "Press E to open the door. Long hints wrap onto a second line at the same place on every screen.",
+            "font": "",
+            "size": 30,
+            "alignX": "center",
+            "alignY": "top",
+            "wrap": true,
+            "fit": "overflow"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Image",
+      "type": "image",
+      "visible": true,
+      "x": {
+        "anchor": "left",
+        "offset": 1616.99,
+        "mode": "fixed",
+        "size": 148
+      },
+      "y": {
+        "anchor": "top",
+        "offset": 849.54,
+        "mode": "fixed",
+        "size": 138.46
+      },
+      "fill": {
+        "mode": "solid",
+        "colors": [
+          "#FFFFFFFF"
+        ]
+      },
+      "image": {
+        "path": "Textures/Auge.png",
+        "keepAspect": true
+      }
+    },
+    {
+      "name": "Exit",
+      "type": "button",
+      "visible": true,
+      "x": {
+        "anchor": "left",
+        "offset": 320,
+        "mode": "fixed",
+        "size": 320
+      },
+      "y": {
+        "anchor": "top",
+        "offset": 640,
+        "mode": "fixed",
+        "size": 72
+      },
+      "fill": {
+        "mode": "solid",
+        "colors": [
+          "#2A3650F0"
+        ]
+      },
+      "cornerRadius": 10,
+      "text": {
+        "text": "Exit",
+        "font": "",
+        "size": 32,
+        "alignX": "center",
+        "alignY": "center",
+        "wrap": false,
+        "fit": "overflow",
+        "outlineWidth": 3.4,
+        "outlineColor": "#000000FF"
+      },
+      "button": {
+        "event": "",
+        "enabled": true,
+        "hover": {
+          "mode": "solid",
+          "colors": [
+            "#3E6FC4FF"
+          ]
+        },
+        "pressed": {
+          "mode": "solid",
+          "colors": [
+            "#2B5096FF"
+          ]
+        },
+        "disabled": {
+          "mode": "solid",
+          "colors": [
+            "#2A303CB0"
+          ]
+        },
+        "textColor": "#FFFFFFFF",
+        "disabledTextColor": "#FFFFFF66"
+      }
+    }
+  ]
+}

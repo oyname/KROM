@@ -6,13 +6,13 @@ transparent false
 alphaMode opaque
 alphaCutoff 0.523000002
 baseColorFactor 1 1 1 1
-emissiveFactor 0 0 0
-metallicFactor 0.800000012
-roughnessFactor 0.38499999
+emissiveFactor 0.836575866 0.416369021 0.0813789815
+metallicFactor 1
+roughnessFactor 0.075000003
 specularFactor 0.5
 normalScale 0.0309999995
 occlusionStrength 1
-emissiveStrength 0
+emissiveStrength 1.5
 uvScale 1 1
 uvOffset 0 0
 uvProjection mesh

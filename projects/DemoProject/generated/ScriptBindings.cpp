@@ -5,8 +5,10 @@
 #include "../Assets/Scripts/Car/CarController.hpp"
 #include "../Assets/Scripts/Helicopter/CockpitCamera.hpp"
 #include "../Assets/Scripts/Testraum/Collectible.hpp"
+#include "../Assets/Scripts/Wuerfel/CubeShuttle.hpp"
 #include "../Assets/Scripts/Testraum/Door.hpp"
 #include "../Assets/Scripts/Testraum/ExitZone.hpp"
+#include "../Assets/Scripts/Player/FirstPersonController.hpp"
 #include "../Assets/Scripts/ZeitTest/FollowCamera.hpp"
 #include "../Assets/Scripts/Testraum/GameControls.hpp"
 #include "../Assets/Scripts/Testraum/GameManager.hpp"
@@ -65,12 +67,36 @@ extern "C" void KromRegisterGameScripts(engine::script::ScriptRegistry& registry
     registry.Register<Collectible>("Collectible");
     registry.RegisterField<Collectible>("Collectible", "spinDegPerSecond", engine::script::ScriptFieldType::Float, &Collectible::spinDegPerSecond);
     registry.RegisterField<Collectible>("Collectible", "bobHeight", engine::script::ScriptFieldType::Float, &Collectible::bobHeight);
+    registry.Register<CubeShuttle>("CubeShuttle");
+    registry.RegisterField<CubeShuttle>("CubeShuttle", "startX", engine::script::ScriptFieldType::Float, &CubeShuttle::startX);
+    registry.RegisterField<CubeShuttle>("CubeShuttle", "endX", engine::script::ScriptFieldType::Float, &CubeShuttle::endX);
+    registry.RegisterField<CubeShuttle>("CubeShuttle", "speed", engine::script::ScriptFieldType::Float, &CubeShuttle::speed);
     registry.Register<Door>("Door");
     registry.RegisterField<Door>("Door", "openHeight", engine::script::ScriptFieldType::Float, &Door::openHeight);
     registry.RegisterField<Door>("Door", "speed", engine::script::ScriptFieldType::Float, &Door::speed);
     registry.RegisterField<Door>("Door", "closeDelay", engine::script::ScriptFieldType::Float, &Door::closeDelay);
     registry.Register<ExitZone>("ExitZone");
     registry.RegisterField<ExitZone>("ExitZone", "nextScene", engine::script::ScriptFieldType::String, &ExitZone::nextScene);
+    registry.Register<FirstPersonController>("FirstPersonController");
+    registry.RegisterField<FirstPersonController>("FirstPersonController", "camera", engine::script::ScriptFieldType::Entity, &FirstPersonController::camera);
+    registry.RegisterField<FirstPersonController>("FirstPersonController", "walkSpeed", engine::script::ScriptFieldType::Float, &FirstPersonController::walkSpeed);
+    registry.RegisterField<FirstPersonController>("FirstPersonController", "runSpeed", engine::script::ScriptFieldType::Float, &FirstPersonController::runSpeed);
+    registry.RegisterField<FirstPersonController>("FirstPersonController", "jumpSpeed", engine::script::ScriptFieldType::Float, &FirstPersonController::jumpSpeed);
+    registry.RegisterField<FirstPersonController>("FirstPersonController", "acceleration", engine::script::ScriptFieldType::Float, &FirstPersonController::acceleration);
+    registry.RegisterField<FirstPersonController>("FirstPersonController", "airControl", engine::script::ScriptFieldType::Float, &FirstPersonController::airControl);
+    registry.RegisterField<FirstPersonController>("FirstPersonController", "mouseSensitivity", engine::script::ScriptFieldType::Float, &FirstPersonController::mouseSensitivity);
+    registry.RegisterField<FirstPersonController>("FirstPersonController", "turnSpeedDegPerSecond", engine::script::ScriptFieldType::Float, &FirstPersonController::turnSpeedDegPerSecond);
+    registry.RegisterField<FirstPersonController>("FirstPersonController", "lookWithRightMouse", engine::script::ScriptFieldType::Bool, &FirstPersonController::lookWithRightMouse);
+    registry.RegisterField<FirstPersonController>("FirstPersonController", "maxPitchDeg", engine::script::ScriptFieldType::Float, &FirstPersonController::maxPitchDeg);
+    registry.RegisterField<FirstPersonController>("FirstPersonController", "eyeHeight", engine::script::ScriptFieldType::Float, &FirstPersonController::eyeHeight);
+    registry.RegisterField<FirstPersonController>("FirstPersonController", "stepLength", engine::script::ScriptFieldType::Float, &FirstPersonController::stepLength);
+    registry.RegisterField<FirstPersonController>("FirstPersonController", "bobHeight", engine::script::ScriptFieldType::Float, &FirstPersonController::bobHeight);
+    registry.RegisterField<FirstPersonController>("FirstPersonController", "bobSway", engine::script::ScriptFieldType::Float, &FirstPersonController::bobSway);
+    registry.RegisterField<FirstPersonController>("FirstPersonController", "bobRollDeg", engine::script::ScriptFieldType::Float, &FirstPersonController::bobRollDeg);
+    registry.RegisterField<FirstPersonController>("FirstPersonController", "stepSmoothing", engine::script::ScriptFieldType::Float, &FirstPersonController::stepSmoothing);
+    registry.RegisterField<FirstPersonController>("FirstPersonController", "landingDip", engine::script::ScriptFieldType::Float, &FirstPersonController::landingDip);
+    registry.RegisterField<FirstPersonController>("FirstPersonController", "footstepSound", engine::script::ScriptFieldType::String, &FirstPersonController::footstepSound);
+    registry.RegisterField<FirstPersonController>("FirstPersonController", "footstepVolume", engine::script::ScriptFieldType::Float, &FirstPersonController::footstepVolume);
     registry.Register<FollowCamera>("FollowCamera");
     registry.RegisterField<FollowCamera>("FollowCamera", "target", engine::script::ScriptFieldType::Entity, &FollowCamera::target);
     registry.RegisterField<FollowCamera>("FollowCamera", "offset", engine::script::ScriptFieldType::Vec3, &FollowCamera::offset);

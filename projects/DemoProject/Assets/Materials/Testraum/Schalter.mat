@@ -12,7 +12,7 @@ roughnessFactor 0.600000024
 specularFactor 0.5
 normalScale 1
 occlusionStrength 1
-emissiveStrength 20
+emissiveStrength 50
 uvScale 1 1
 uvOffset 0 0
 uvProjection mesh

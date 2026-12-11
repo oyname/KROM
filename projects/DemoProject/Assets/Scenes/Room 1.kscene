@@ -72,7 +72,7 @@
         },
         {
           "type": "GuidComponent",
-          "guid": "3b00cf8d-e2b3-c1e7-54f1-420e04279938"
+          "guid": "627a0bfc-137b-24fb-a616-a174160d69ba"
         },
         {
           "type": "ActiveComponent",
@@ -80,24 +80,24 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-8.47756, 0.29678, -2.70698],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
+          "localPosition": [-9.47899, 1.05611, -4.07572],
+          "localRotation": [-0.477716, -0.477717, 0.521336, 0.521328],
+          "localScale": [1.00018, 1.0001, 1.00031],
           "inheritParentScale": true
         },
         {
           "type": "ReflectionProbeComponent",
-          "extents": [1.46, 1.134, 1.8915],
-          "boxOffset": [-0.98244, 0.707, -0.5875],
+          "extents": [1.20876, 2.19623, 1.46],
+          "boxOffset": [0.172655, 0.153773, 0.0465677],
           "intensity": 1,
-          "blendDistance": 0.29,
+          "blendDistance": 0.27,
           "priority": 0,
           "boxProjection": true,
-          "bakeLocked": true,
+          "bakeLocked": false,
           "autoSizeLocked": false,
           "resolution": 128,
-          "probeId": "8481c44d6b48e012",
-          "bakedData": "Baked/Room 1/8481c44d6b48e012.kprobe"
+          "probeId": "faf3f0f6504a16a3",
+          "bakedData": "Baked/Room 1/faf3f0f6504a16a3.kprobe"
         }
       ]
     },
@@ -108,11 +108,15 @@
       "components": [
         {
           "type": "NameComponent",
-          "name": "car"
+          "name": "Cube"
         },
         {
           "type": "GuidComponent",
-          "guid": "prefab-4064219703200-8"
+          "guid": "prefab-89287719138400-164"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 3585
         },
         {
           "type": "ActiveComponent",
@@ -120,38 +124,62 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-8.58332, -7.15256e-07, -2.65993],
+          "localPosition": [3.27, 0, 0.61],
           "localRotation": [0, 0, 0, 1],
-          "localScale": [0.1875, 0.1875, 0.1875],
+          "localScale": [1, 1, 1],
           "inheritParentScale": true
         },
         {
-          "type": "PrefabInstanceComponent",
-          "prefabAssetPath": "Prefabs/car.prefab",
-          "overrideTransform": true,
-          "baselinePrefabJson": "\n{\n  \"type\": \"KromPrefab\",\n  \"version\": 2,\n  \"name\": \"car\",\n  \"rootIndex\": 0,\n  \"records\": [\n    {\n      \"id\": \"legacy-0\",\n      \"sourceGuid\": \"prefab-98153419941200-168\",\n      \"name\": \"car\",\n      \"parentIndex\": -1,\n      \"localPosition\": [0, 0, 0],\n      \"localRotation\": [0, 0, 0, 1],\n      \"localScale\": [1, 1, 1],\n      \"inheritParentScale\": true,\n      \"meshVisible\": true,\n      \"castShadows\": true,\n      \"receiveShadows\": true,\n      \"layerMask\": 1,\n      \"materialSubmeshIndex\": 0,\n      \"active\": true,\n      \"visible\": true,\n      \"addBounds\": false,\n      \"addObb\": false,\n      \"playAnimation\": false,\n      \"loopAnimation\": true\n    },\n    {\n      \"id\": \"legacy-1\",\n      \"sourceGuid\": \"prefab-98153419941200-169\",\n      \"name\": \"Circle.005\",\n      \"parentIndex\": 0,\n      \"localPosition\": [0, 0, 0],\n      \"localRotation\": [0, 0, 0, 1],\n      \"localScale\": [1, 1, 1],\n      \"inheritParentScale\": true,\n      \"meshVisible\": true,\n      \"castShadows\": true,\n      \"receiveShadows\": true,\n      \"layerMask\": 1,\n      \"materialSubmeshIndex\": 0,\n      \"meshAssetPath\": \"Models/car.glb#mesh/0\",\n      \"materialAssetPath\": \"Materials/Rot.mat\",\n      \"active\": true,\n      \"visible\": true,\n      \"addBounds\": true,\n      \"boundsCenterLocal\": [0, 0.1827, 0.417559],\n      \"boundsExtentsLocal\": [3.00486, 1.72006, 5.96111],\n      \"addObb\": false,\n      \"playAnimation\": false,\n      \"loopAnimation\": true\n    }\n  ]\n}",
-          "bindings": [
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [1, 1, 1]
+        },
+        {
+          "type": "ColliderComponent",
+          "showInEditor": true,
+          "shapes": [
             {
-              "recordId": "legacy-0",
-              "entityGuid": "prefab-4064219703200-8",
-              "overrides": [
-                "/localPosition",
-                "/localScale"
-              ]
-            },
+              "shape": 0,
+              "centerOffset": [0, 0, 0],
+              "orientation": [0, 0, 0, 1],
+              "halfExtents": [1, 1, 1]
+            }
+          ]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/cubue2.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
             {
-              "recordId": "legacy-1",
-              "entityGuid": "prefab-4064219703200-9",
-              "overrides": [
-                "/localPosition",
-                "/localRotation"
-              ]
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/MaterialWuerfel.mat"
             }
           ]
         },
         {
           "type": "PrefabSourceComponent",
-          "recordId": "legacy-0"
+          "recordId": "legacy-1"
+        },
+        {
+          "type": "RigidBodyComponent",
+          "bodyType": 1,
+          "enabled": true,
+          "mass": 100,
+          "friction": 0.5,
+          "restitution": 0,
+          "linearDamping": 0.05,
+          "angularDamping": 0.05,
+          "gravityScale": 1,
+          "lockRotationX": false,
+          "lockRotationY": false,
+          "lockRotationZ": false
         }
       ]
     },
@@ -162,68 +190,15 @@
       "components": [
         {
           "type": "NameComponent",
-          "name": "plate"
+          "name": "Cube Kopie 2"
         },
         {
           "type": "GuidComponent",
-          "guid": "prefab-165573479992800-5"
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [0, 0.5, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "PrefabInstanceComponent",
-          "prefabAssetPath": "Prefabs/plate.prefab",
-          "overrideTransform": true,
-          "baselinePrefabJson": "\n{\n  \"type\": \"KromPrefab\",\n  \"version\": 2,\n  \"name\": \"plate\",\n  \"rootIndex\": 0,\n  \"records\": [\n    {\n      \"id\": \"legacy-0\",\n      \"sourceGuid\": \"prefab-98153419941200-54\",\n      \"name\": \"plate\",\n      \"parentIndex\": -1,\n      \"localPosition\": [0, 0, 0],\n      \"localRotation\": [0, 0, 0, 1],\n      \"localScale\": [1, 1, 1],\n      \"inheritParentScale\": true,\n      \"meshVisible\": true,\n      \"castShadows\": true,\n      \"receiveShadows\": true,\n      \"layerMask\": 1,\n      \"materialSubmeshIndex\": 0,\n      \"active\": true,\n      \"visible\": true,\n      \"addBounds\": false,\n      \"addObb\": false,\n      \"playAnimation\": false,\n      \"loopAnimation\": true\n    },\n    {\n      \"id\": \"legacy-1\",\n      \"sourceGuid\": \"prefab-98153419941200-55\",\n      \"name\": \"Cube\",\n      \"parentIndex\": 0,\n      \"localPosition\": [0, 0, 0],\n      \"localRotation\": [0, 0, 0, 1],\n      \"localScale\": [1, 1, 1],\n      \"inheritParentScale\": true,\n      \"meshVisible\": true,\n      \"castShadows\": true,\n      \"receiveShadows\": true,\n      \"layerMask\": 1,\n      \"materialSubmeshIndex\": 0,\n      \"meshAssetPath\": \"Models/plate.glb#mesh/0\",\n      \"slotOverrides\": [\n        {\n          \"submeshIndex\": 0,\n          \"materialAssetPath\": \"Materials/NewMaterial.mat\"\n        }\n      ],\n      \"active\": true,\n      \"visible\": true,\n      \"addBounds\": true,\n      \"boundsCenterLocal\": [0, 0, 0],\n      \"boundsExtentsLocal\": [5, 0.5, 5],\n      \"addObb\": false,\n      \"playAnimation\": false,\n      \"loopAnimation\": true\n    }\n  ]\n}",
-          "bindings": [
-            {
-              "recordId": "legacy-0",
-              "entityGuid": "prefab-165573479992800-5",
-              "overrides": [
-                "/localPosition"
-              ]
-            },
-            {
-              "recordId": "legacy-1",
-              "entityGuid": "prefab-165573479992800-6",
-              "overrides": [
-                "/localPosition",
-                "/localScale"
-              ]
-            }
-          ]
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-0"
-        }
-      ]
-    },
-    {
-      "entityId": 769,
-      "entityIndex": 3,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Cube Kopie Kopie"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-4064219703200-10"
+          "guid": "prefab-4064219703200-7"
         },
         {
           "type": "ParentComponent",
-          "parentId": 2817
+          "parentId": 1025
         },
         {
           "type": "ActiveComponent",
@@ -231,15 +206,27 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-1.8189, 2.1, -1.54998],
-          "localRotation": [0.5, 0.5, 0.5, 0.5],
-          "localScale": [0.312469, 2.1875, 2.25],
+          "localPosition": [-0.150758, 0.78, -2.63784],
+          "localRotation": [0, 0.999048, 0, -0.0436195],
+          "localScale": [0.25, 1.25, 2.50002],
           "inheritParentScale": true
         },
         {
           "type": "BoundsComponent",
           "centerLocal": [0, 0, 0],
           "extentsLocal": [1, 1, 1]
+        },
+        {
+          "type": "ColliderComponent",
+          "showInEditor": true,
+          "shapes": [
+            {
+              "shape": 0,
+              "centerOffset": [0, 0, 0],
+              "orientation": [0, 0, 0, 1],
+              "halfExtents": [1, 1, 1]
+            }
+          ]
         },
         {
           "type": "MeshComponent",
@@ -265,6 +252,74 @@
       ]
     },
     {
+      "entityId": 769,
+      "entityIndex": 3,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Cube"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-165573479992800-6"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 3073
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0, -1.5, 0],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [3, 2, 3],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [5, 0.5, 5]
+        },
+        {
+          "type": "ColliderComponent",
+          "showInEditor": true,
+          "shapes": [
+            {
+              "shape": 0,
+              "centerOffset": [0, 0, 0],
+              "orientation": [0, 0, 0, 1],
+              "halfExtents": [5, 0.5, 5]
+            }
+          ]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/plate.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/NewMaterial.mat"
+            }
+          ]
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-1"
+        }
+      ]
+    },
+    {
       "entityId": 1025,
       "entityIndex": 4,
       "entityGeneration": 1,
@@ -275,7 +330,7 @@
         },
         {
           "type": "GuidComponent",
-          "guid": "prefab-89287719138400-163"
+          "guid": "prefab-4064219703200-4"
         },
         {
           "type": "ActiveComponent",
@@ -283,7 +338,7 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-4.2, 1, -2.2],
+          "localPosition": [-7.6511, 0.47, -1.58342],
           "localRotation": [0, 0, 0, 1],
           "localScale": [1, 1, 1],
           "inheritParentScale": true
@@ -296,38 +351,19 @@
           "bindings": [
             {
               "recordId": "legacy-0",
-              "entityGuid": "prefab-89287719138400-163",
+              "entityGuid": "prefab-4064219703200-4",
               "overrides": [
                 "/localPosition"
               ]
             },
             {
               "recordId": "legacy-1",
-              "entityGuid": "prefab-89287719138400-164",
+              "entityGuid": "prefab-4064219703200-5",
               "overrides": [
+                "/collider",
                 "/localPosition",
-                "/localScale",
-                "/slotOverrides/@0#0/materialAssetPath",
-                "/slotOverrides/@0#0/materialOverrideSource/alphaCutoff",
-                "/slotOverrides/@0#0/materialOverrideSource/alphaMode",
-                "/slotOverrides/@0#0/materialOverrideSource/baseColorFactor",
-                "/slotOverrides/@0#0/materialOverrideSource/boxTileSize",
-                "/slotOverrides/@0#0/materialOverrideSource/castShadows",
-                "/slotOverrides/@0#0/materialOverrideSource/doubleSided",
-                "/slotOverrides/@0#0/materialOverrideSource/emissiveStrength",
-                "/slotOverrides/@0#0/materialOverrideSource/graphNode:1",
-                "/slotOverrides/@0#0/materialOverrideSource/graphNode:2",
-                "/slotOverrides/@0#0/materialOverrideSource/graphNode:3",
-                "/slotOverrides/@0#0/materialOverrideSource/graphNode:4",
-                "/slotOverrides/@0#0/materialOverrideSource/graphNode:5",
-                "/slotOverrides/@0#0/materialOverrideSource/graphNode:6",
-                "/slotOverrides/@0#0/materialOverrideSource/graphNode:7",
-                "/slotOverrides/@0#0/materialOverrideSource/graphOutputs",
-                "/slotOverrides/@0#0/materialOverrideSource/metallicFactor",
-                "/slotOverrides/@0#0/materialOverrideSource/normalScale",
-                "/slotOverrides/@0#0/materialOverrideSource/roughnessFactor",
-                "/slotOverrides/@0#0/materialOverrideSource/template",
-                "/slotOverrides/@0#0/materialOverrideSource/uvProjection"
+                "/localRotation",
+                "/localScale"
               ]
             }
           ]
@@ -345,11 +381,15 @@
       "components": [
         {
           "type": "NameComponent",
-          "name": "edge (2) Kopie"
+          "name": "saeule"
         },
         {
           "type": "GuidComponent",
-          "guid": "prefab-158272126863900-9"
+          "guid": "prefab-98153419941200-93"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 4097
         },
         {
           "type": "ActiveComponent",
@@ -357,61 +397,207 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [0.19997, 2.50007, -2.4],
-          "localRotation": [8.74228e-08, -1.4243e-14, 1, -1.62921e-07],
-          "localScale": [1.00006, 1.00007, 1.00002],
+          "localPosition": [-13.5215, 1.1921e-07, 1.76248],
+          "localRotation": [0, 0.999048, 0, -0.0436195],
+          "localScale": [0.5, 0.5, 0.5],
           "inheritParentScale": true
         },
         {
-          "type": "PrefabInstanceComponent",
-          "prefabAssetPath": "Prefabs/edge__2_.prefab",
-          "overrideTransform": true,
-          "baselinePrefabJson": "\n{\n  \"type\": \"KromPrefab\",\n  \"version\": 2,\n  \"name\": \"edge (2)\",\n  \"rootIndex\": 0,\n  \"records\": [\n    {\n      \"id\": \"legacy-0\",\n      \"sourceGuid\": \"prefab-158272126863900-3\",\n      \"name\": \"edge (2)\",\n      \"parentIndex\": -1,\n      \"localPosition\": [0, 0, 0],\n      \"localRotation\": [0, 0, 0, 1],\n      \"localScale\": [1, 1, 1],\n      \"inheritParentScale\": true,\n      \"meshVisible\": true,\n      \"castShadows\": true,\n      \"receiveShadows\": true,\n      \"layerMask\": 1,\n      \"materialSubmeshIndex\": 0,\n      \"active\": true,\n      \"visible\": true,\n      \"addBounds\": false,\n      \"addObb\": false,\n      \"playAnimation\": false,\n      \"loopAnimation\": true\n    },\n    {\n      \"id\": \"legacy-1\",\n      \"sourceGuid\": \"prefab-158272126863900-4\",\n      \"name\": \"Cube\",\n      \"parentIndex\": 0,\n      \"localPosition\": [0, 0, 0],\n      \"localRotation\": [0, 0, 0, 1],\n      \"localScale\": [1, 1, 1],\n      \"inheritParentScale\": true,\n      \"meshVisible\": true,\n      \"castShadows\": true,\n      \"receiveShadows\": true,\n      \"layerMask\": 1,\n      \"materialSubmeshIndex\": 0,\n      \"meshAssetPath\": \"Models/edge (2).glb#mesh/0\",\n      \"materialAssetPath\": \"Models/edge (2).glb#material/0\",\n      \"slotOverrides\": [\n        {\n          \"submeshIndex\": 0,\n          \"materialAssetPath\": \"Materials/Testraum/Spieler.mat\"\n        }\n      ],\n      \"active\": true,\n      \"visible\": true,\n      \"addBounds\": true,\n      \"boundsCenterLocal\": [0, 0, 0],\n      \"boundsExtentsLocal\": [1, 1, 1],\n      \"addObb\": false,\n      \"playAnimation\": false,\n      \"loopAnimation\": true\n    }\n  ]\n}",
-          "bindings": [
+          "type": "BoundsComponent",
+          "centerLocal": [0, 2.25, 0],
+          "extentsLocal": [0.75, 2.25, 0.75]
+        },
+        {
+          "type": "ColliderComponent",
+          "showInEditor": true,
+          "shapes": [
             {
-              "recordId": "legacy-0",
-              "entityGuid": "prefab-158272126863900-9",
-              "overrides": [
-                "/localPosition",
-                "/localRotation",
-                "/localScale",
-                "/name"
-              ]
-            },
+              "shape": 0,
+              "centerOffset": [0, 2.25, 0],
+              "orientation": [0, 0, 0, 1],
+              "halfExtents": [0.75, 2.25, 0.75]
+            }
+          ]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/saeule.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "materialAssetPath": "Materials/Mask/Zaehne.mat",
+          "slots": [
             {
-              "recordId": "legacy-1",
-              "entityGuid": "prefab-158272126863900-10",
-              "overrides": [
-                "/localPosition",
-                "/localRotation",
-                "/localScale",
-                "/slotOverrides/@0#0/materialAssetPath",
-                "/slotOverrides/@0#0/materialOverrideSource/baseColorFactor",
-                "/slotOverrides/@0#0/materialOverrideSource/baseColorTexture",
-                "/slotOverrides/@0#0/materialOverrideSource/boxTileSize",
-                "/slotOverrides/@0#0/materialOverrideSource/graphNode:1",
-                "/slotOverrides/@0#0/materialOverrideSource/graphNode:2",
-                "/slotOverrides/@0#0/materialOverrideSource/graphOutputs",
-                "/slotOverrides/@0#0/materialOverrideSource/metallicFactor",
-                "/slotOverrides/@0#0/materialOverrideSource/normalScale",
-                "/slotOverrides/@0#0/materialOverrideSource/normalTexture",
-                "/slotOverrides/@0#0/materialOverrideSource/occlusionStrength",
-                "/slotOverrides/@0#0/materialOverrideSource/roughnessFactor",
-                "/slotOverrides/@0#0/materialOverrideSource/uvProjection",
-                "/slotOverrides/@0#0/materialOverrideSource/uvScale"
-              ]
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/Block.mat",
+              "materialOverrideSource": "template pbr-lit\ndoubleSided false\ncastShadows true\ninstanced false\ntransparent false\nalphaMode opaque\nalphaCutoff 0.5\nbaseColorFactor 1 1 1 1\nemissiveFactor 0 0 0\nmetallicFactor 0\nroughnessFactor 0.927999973\nnormalScale 2\nocclusionStrength 1\nuvScale 1 1\nuvOffset 0 0\nbaseColorTexture Textures/cobblestone_floor_09_diff_2k.png\nmetallicRoughnessTexture \nnormalTexture Textures/cobblestone_floor_09_nor_dx_2k.png\nocclusionTexture \nemissiveTexture \n"
             }
           ]
         },
         {
           "type": "PrefabSourceComponent",
-          "recordId": "legacy-0"
+          "recordId": "legacy-1"
         }
       ]
     },
     {
       "entityId": 1537,
       "entityIndex": 6,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Cube Kopie"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-4064219703200-6"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 1025
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-1.99309, 1.28, -0.15658],
+          "localRotation": [0, -0.67559, 0, 0.737277],
+          "localScale": [0.249974, 1.75, 3.25],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [1, 1, 1]
+        },
+        {
+          "type": "ColliderComponent",
+          "showInEditor": true,
+          "shapes": [
+            {
+              "shape": 0,
+              "centerOffset": [0, 0, 0],
+              "orientation": [0, 0, 0, 1],
+              "halfExtents": [1, 1, 1]
+            }
+          ]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/cubue2.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/Testraum/Rampe.mat"
+            }
+          ]
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-1"
+        }
+      ]
+    },
+    {
+      "entityId": 1793,
+      "entityIndex": 7,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Cube"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-158272126863900-10"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 2561
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [4.72968, 1.49975, 0.839983],
+          "localRotation": [-0.700908, 0.713251, -0.000106815, 0.000108571],
+          "localScale": [1.00017, 1.00031, 1.00009],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [1, 1, 1]
+        },
+        {
+          "type": "ColliderComponent",
+          "showInEditor": true,
+          "shapes": [
+            {
+              "shape": 0,
+              "centerOffset": [0, 0, 0],
+              "orientation": [0, 0, 0, 1],
+              "halfExtents": [1, 1, 1]
+            }
+          ]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/edge (2).glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "materialAssetPath": "Models/edge (2).glb#material/0",
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/Block_copy.mat"
+            }
+          ]
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-1"
+        },
+        {
+          "type": "RigidBodyComponent",
+          "bodyType": 1,
+          "enabled": true,
+          "mass": 100,
+          "friction": 0.5,
+          "restitution": 0,
+          "linearDamping": 0.05,
+          "angularDamping": 0.05,
+          "gravityScale": 1,
+          "lockRotationX": false,
+          "lockRotationY": false,
+          "lockRotationZ": false
+        }
+      ]
+    },
+    {
+      "entityId": 2049,
+      "entityIndex": 8,
       "entityGeneration": 1,
       "components": [
         {
@@ -437,7 +623,7 @@
           "type": "LightComponent",
           "lightType": 2,
           "color": [0.431035, 0.396521, 0.37604],
-          "intensity": 300,
+          "intensity": 20,
           "range": 4.31,
           "spotInnerDeg": 0,
           "spotOuterDeg": 35,
@@ -458,59 +644,8 @@
       ]
     },
     {
-      "entityId": 1793,
-      "entityIndex": 7,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Circle.005"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-4064219703200-9"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 257
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-3.55563, 1.53736, -4.58704],
-          "localRotation": [0, 1, 0, -4.37114e-08],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0, 0.1827, 0.417559],
-          "extentsLocal": [3.00486, 1.72006, 5.96111]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/car.glb#mesh/0",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "materialAssetPath": "Materials/Rot.mat"
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-1"
-        }
-      ]
-    },
-    {
-      "entityId": 2049,
-      "entityIndex": 8,
+      "entityId": 2305,
+      "entityIndex": 9,
       "entityGeneration": 1,
       "components": [
         {
@@ -557,73 +692,17 @@
       ]
     },
     {
-      "entityId": 2305,
-      "entityIndex": 9,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Cube"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-165573479992800-6"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 513
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [0, -1.5, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [3, 2, 3],
-          "inheritParentScale": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0, 0, 0],
-          "extentsLocal": [5, 0.5, 5]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/plate.glb#mesh/0",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "slots": [
-            {
-              "submeshIndex": 0,
-              "materialAssetPath": "Materials/NewMaterial.mat"
-            }
-          ]
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-1"
-        }
-      ]
-    },
-    {
       "entityId": 2561,
       "entityIndex": 10,
       "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
-          "name": "edge (2)"
+          "name": "edge (2) Kopie"
         },
         {
           "type": "GuidComponent",
-          "guid": "prefab-158272126863900-7"
+          "guid": "prefab-158272126863900-9"
         },
         {
           "type": "ActiveComponent",
@@ -631,9 +710,9 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [2.20003, 2.5, -2.4],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
+          "localPosition": [0.19997, 2.50007, -2.4],
+          "localRotation": [8.74228e-08, -1.4243e-14, 1, -1.62921e-07],
+          "localScale": [1.00006, 1.00007, 1.00002],
           "inheritParentScale": true
         },
         {
@@ -644,15 +723,37 @@
           "bindings": [
             {
               "recordId": "legacy-0",
-              "entityGuid": "prefab-158272126863900-7",
+              "entityGuid": "prefab-158272126863900-9",
               "overrides": [
-                "/localPosition"
+                "/localPosition",
+                "/localRotation",
+                "/localScale",
+                "/name"
               ]
             },
             {
               "recordId": "legacy-1",
-              "entityGuid": "",
+              "entityGuid": "prefab-158272126863900-10",
               "overrides": [
+                "/collider",
+                "/localPosition",
+                "/localRotation",
+                "/localScale",
+                "/rigidBody",
+                "/slotOverrides/@0#0/materialAssetPath",
+                "/slotOverrides/@0#0/materialOverrideSource/baseColorFactor",
+                "/slotOverrides/@0#0/materialOverrideSource/baseColorTexture",
+                "/slotOverrides/@0#0/materialOverrideSource/boxTileSize",
+                "/slotOverrides/@0#0/materialOverrideSource/graphNode:1",
+                "/slotOverrides/@0#0/materialOverrideSource/graphNode:2",
+                "/slotOverrides/@0#0/materialOverrideSource/graphOutputs",
+                "/slotOverrides/@0#0/materialOverrideSource/metallicFactor",
+                "/slotOverrides/@0#0/materialOverrideSource/normalScale",
+                "/slotOverrides/@0#0/materialOverrideSource/normalTexture",
+                "/slotOverrides/@0#0/materialOverrideSource/occlusionStrength",
+                "/slotOverrides/@0#0/materialOverrideSource/roughnessFactor",
+                "/slotOverrides/@0#0/materialOverrideSource/uvProjection",
+                "/slotOverrides/@0#0/materialOverrideSource/uvScale"
               ]
             }
           ]
@@ -666,59 +767,6 @@
     {
       "entityId": 2817,
       "entityIndex": 11,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "cubue2"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-4064219703200-4"
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-7.6511, 0.47, -1.58342],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "PrefabInstanceComponent",
-          "prefabAssetPath": "Prefabs/cubue2.prefab",
-          "overrideTransform": true,
-          "baselinePrefabJson": "\n{\n  \"type\": \"KromPrefab\",\n  \"version\": 2,\n  \"name\": \"cubue2\",\n  \"rootIndex\": 0,\n  \"records\": [\n    {\n      \"id\": \"legacy-0\",\n      \"sourceGuid\": \"prefab-77565446168100-27\",\n      \"name\": \"cubue2\",\n      \"parentIndex\": -1,\n      \"localPosition\": [0, 0, 0],\n      \"localRotation\": [0, 0, 0, 1],\n      \"localScale\": [1, 1, 1],\n      \"inheritParentScale\": true,\n      \"meshVisible\": true,\n      \"castShadows\": true,\n      \"receiveShadows\": true,\n      \"layerMask\": 1,\n      \"materialSubmeshIndex\": 0,\n      \"active\": true,\n      \"visible\": true,\n      \"addBounds\": false,\n      \"addObb\": false,\n      \"playAnimation\": false,\n      \"loopAnimation\": true\n    },\n    {\n      \"id\": \"legacy-1\",\n      \"sourceGuid\": \"prefab-77565446168100-28\",\n      \"name\": \"Cube\",\n      \"parentIndex\": 0,\n      \"localPosition\": [0, 0, 0],\n      \"localRotation\": [0, 0, 0, 1],\n      \"localScale\": [0.4, 0.4, 0.4],\n      \"inheritParentScale\": true,\n      \"meshVisible\": true,\n      \"castShadows\": true,\n      \"receiveShadows\": true,\n      \"layerMask\": 1,\n      \"materialSubmeshIndex\": 0,\n      \"meshAssetPath\": \"Models/cubue2.glb#mesh/0\",\n      \"slotOverrides\": [\n        {\n          \"submeshIndex\": 0,\n          \"materialAssetPath\": \"Materials/Testraum/Rampe.mat\"\n        }\n      ],\n      \"active\": true,\n      \"visible\": true,\n      \"addBounds\": true,\n      \"boundsCenterLocal\": [0, 0, 0],\n      \"boundsExtentsLocal\": [1, 1, 1],\n      \"addObb\": false,\n      \"playAnimation\": false,\n      \"loopAnimation\": true\n    }\n  ]\n}",
-          "bindings": [
-            {
-              "recordId": "legacy-0",
-              "entityGuid": "prefab-4064219703200-4",
-              "overrides": [
-                "/localPosition"
-              ]
-            },
-            {
-              "recordId": "legacy-1",
-              "entityGuid": "prefab-4064219703200-5",
-              "overrides": [
-                "/localPosition",
-                "/localScale"
-              ]
-            }
-          ]
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-0"
-        }
-      ]
-    },
-    {
-      "entityId": 3073,
-      "entityIndex": 12,
       "entityGeneration": 1,
       "components": [
         {
@@ -739,8 +787,8 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-13.6804, 1.1921e-07, -6.55046],
-          "localRotation": [0, 0, 0, 1],
+          "localPosition": [-10.254, 1.1921e-07, 1.4766],
+          "localRotation": [0, 0.999048, 0, -0.0436195],
           "localScale": [0.5, 0.5, 0.5],
           "inheritParentScale": true
         },
@@ -748,6 +796,18 @@
           "type": "BoundsComponent",
           "centerLocal": [0, 2.25, 0],
           "extentsLocal": [0.75, 2.25, 0.75]
+        },
+        {
+          "type": "ColliderComponent",
+          "showInEditor": true,
+          "shapes": [
+            {
+              "shape": 0,
+              "centerOffset": [0, 2.25, 0],
+              "orientation": [0, 0, 0, 1],
+              "halfExtents": [0.75, 2.25, 0.75]
+            }
+          ]
         },
         {
           "type": "MeshComponent",
@@ -775,8 +835,199 @@
       ]
     },
     {
+      "entityId": 3073,
+      "entityIndex": 12,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "plate"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-165573479992800-5"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0, 0.5, 0],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "PrefabInstanceComponent",
+          "prefabAssetPath": "Prefabs/plate.prefab",
+          "overrideTransform": true,
+          "baselinePrefabJson": "\n{\n  \"type\": \"KromPrefab\",\n  \"version\": 2,\n  \"name\": \"plate\",\n  \"rootIndex\": 0,\n  \"records\": [\n    {\n      \"id\": \"legacy-0\",\n      \"sourceGuid\": \"prefab-98153419941200-54\",\n      \"name\": \"plate\",\n      \"parentIndex\": -1,\n      \"localPosition\": [0, 0, 0],\n      \"localRotation\": [0, 0, 0, 1],\n      \"localScale\": [1, 1, 1],\n      \"inheritParentScale\": true,\n      \"meshVisible\": true,\n      \"castShadows\": true,\n      \"receiveShadows\": true,\n      \"layerMask\": 1,\n      \"materialSubmeshIndex\": 0,\n      \"active\": true,\n      \"visible\": true,\n      \"addBounds\": false,\n      \"addObb\": false,\n      \"playAnimation\": false,\n      \"loopAnimation\": true\n    },\n    {\n      \"id\": \"legacy-1\",\n      \"sourceGuid\": \"prefab-98153419941200-55\",\n      \"name\": \"Cube\",\n      \"parentIndex\": 0,\n      \"localPosition\": [0, 0, 0],\n      \"localRotation\": [0, 0, 0, 1],\n      \"localScale\": [1, 1, 1],\n      \"inheritParentScale\": true,\n      \"meshVisible\": true,\n      \"castShadows\": true,\n      \"receiveShadows\": true,\n      \"layerMask\": 1,\n      \"materialSubmeshIndex\": 0,\n      \"meshAssetPath\": \"Models/plate.glb#mesh/0\",\n      \"slotOverrides\": [\n        {\n          \"submeshIndex\": 0,\n          \"materialAssetPath\": \"Materials/NewMaterial.mat\"\n        }\n      ],\n      \"active\": true,\n      \"visible\": true,\n      \"addBounds\": true,\n      \"boundsCenterLocal\": [0, 0, 0],\n      \"boundsExtentsLocal\": [5, 0.5, 5],\n      \"addObb\": false,\n      \"playAnimation\": false,\n      \"loopAnimation\": true\n    }\n  ]\n}",
+          "bindings": [
+            {
+              "recordId": "legacy-0",
+              "entityGuid": "prefab-165573479992800-5",
+              "overrides": [
+                "/localPosition"
+              ]
+            },
+            {
+              "recordId": "legacy-1",
+              "entityGuid": "prefab-165573479992800-6",
+              "overrides": [
+                "/collider",
+                "/localPosition",
+                "/localScale"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-0"
+        }
+      ]
+    },
+    {
       "entityId": 3329,
       "entityIndex": 13,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Camera"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "7cc65dea-7a16-b0bf-2de4-c9f749219bff"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-10.3166, 12.8944, 2.51483],
+          "localRotation": [-0.189814, -0.147912, -0.0289386, 0.970183],
+          "localScale": [0.99999, 0.999995, 1.00001],
+          "inheritParentScale": true
+        },
+        {
+          "type": "CameraComponent",
+          "projection": 0,
+          "fovYDeg": 60,
+          "nearPlane": 0.05,
+          "farPlane": 1000,
+          "orthoSize": 10,
+          "aspectRatio": 1.77778,
+          "renderLayer": 0,
+          "cullingMask": 4294967037,
+          "isMain": true,
+          "backgroundMode": 1,
+          "clearColor": [
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        {
+          "type": "ScriptList",
+          "scripts": [
+            {
+              "class": "CarCamera",
+              "fields": {
+                "target": "prefab-4064219703200-8",
+                "height": 2.5,
+                "distance": 6,
+                "lookHeight": 0.6,
+                "followSpeed": 5
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "entityId": 3585,
+      "entityIndex": 14,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "cubue2"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-89287719138400-163"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-4.2, 1, -2.2],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "PrefabInstanceComponent",
+          "prefabAssetPath": "Prefabs/cubue2.prefab",
+          "overrideTransform": true,
+          "baselinePrefabJson": "\n{\n  \"type\": \"KromPrefab\",\n  \"version\": 2,\n  \"name\": \"cubue2\",\n  \"rootIndex\": 0,\n  \"records\": [\n    {\n      \"id\": \"legacy-0\",\n      \"sourceGuid\": \"prefab-77565446168100-27\",\n      \"name\": \"cubue2\",\n      \"parentIndex\": -1,\n      \"localPosition\": [0, 0, 0],\n      \"localRotation\": [0, 0, 0, 1],\n      \"localScale\": [1, 1, 1],\n      \"inheritParentScale\": true,\n      \"meshVisible\": true,\n      \"castShadows\": true,\n      \"receiveShadows\": true,\n      \"layerMask\": 1,\n      \"materialSubmeshIndex\": 0,\n      \"active\": true,\n      \"visible\": true,\n      \"addBounds\": false,\n      \"addObb\": false,\n      \"playAnimation\": false,\n      \"loopAnimation\": true\n    },\n    {\n      \"id\": \"legacy-1\",\n      \"sourceGuid\": \"prefab-77565446168100-28\",\n      \"name\": \"Cube\",\n      \"parentIndex\": 0,\n      \"localPosition\": [0, 0, 0],\n      \"localRotation\": [0, 0, 0, 1],\n      \"localScale\": [0.4, 0.4, 0.4],\n      \"inheritParentScale\": true,\n      \"meshVisible\": true,\n      \"castShadows\": true,\n      \"receiveShadows\": true,\n      \"layerMask\": 1,\n      \"materialSubmeshIndex\": 0,\n      \"meshAssetPath\": \"Models/cubue2.glb#mesh/0\",\n      \"slotOverrides\": [\n        {\n          \"submeshIndex\": 0,\n          \"materialAssetPath\": \"Materials/Testraum/Rampe.mat\"\n        }\n      ],\n      \"active\": true,\n      \"visible\": true,\n      \"addBounds\": true,\n      \"boundsCenterLocal\": [0, 0, 0],\n      \"boundsExtentsLocal\": [1, 1, 1],\n      \"addObb\": false,\n      \"playAnimation\": false,\n      \"loopAnimation\": true\n    }\n  ]\n}",
+          "bindings": [
+            {
+              "recordId": "legacy-0",
+              "entityGuid": "prefab-89287719138400-163",
+              "overrides": [
+                "/localPosition"
+              ]
+            },
+            {
+              "recordId": "legacy-1",
+              "entityGuid": "prefab-89287719138400-164",
+              "overrides": [
+                "/collider",
+                "/localPosition",
+                "/localScale",
+                "/rigidBody",
+                "/slotOverrides/@0#0/materialAssetPath",
+                "/slotOverrides/@0#0/materialOverrideSource/alphaCutoff",
+                "/slotOverrides/@0#0/materialOverrideSource/alphaMode",
+                "/slotOverrides/@0#0/materialOverrideSource/baseColorFactor",
+                "/slotOverrides/@0#0/materialOverrideSource/boxTileSize",
+                "/slotOverrides/@0#0/materialOverrideSource/castShadows",
+                "/slotOverrides/@0#0/materialOverrideSource/doubleSided",
+                "/slotOverrides/@0#0/materialOverrideSource/emissiveFactor",
+                "/slotOverrides/@0#0/materialOverrideSource/emissiveStrength",
+                "/slotOverrides/@0#0/materialOverrideSource/graphNode:1",
+                "/slotOverrides/@0#0/materialOverrideSource/graphNode:2",
+                "/slotOverrides/@0#0/materialOverrideSource/graphNode:3",
+                "/slotOverrides/@0#0/materialOverrideSource/graphNode:4",
+                "/slotOverrides/@0#0/materialOverrideSource/graphNode:5",
+                "/slotOverrides/@0#0/materialOverrideSource/graphNode:6",
+                "/slotOverrides/@0#0/materialOverrideSource/graphNode:7",
+                "/slotOverrides/@0#0/materialOverrideSource/graphOutputs",
+                "/slotOverrides/@0#0/materialOverrideSource/metallicFactor",
+                "/slotOverrides/@0#0/materialOverrideSource/normalScale",
+                "/slotOverrides/@0#0/materialOverrideSource/roughnessFactor",
+                "/slotOverrides/@0#0/materialOverrideSource/template",
+                "/slotOverrides/@0#0/materialOverrideSource/uvProjection"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-0"
+        }
+      ]
+    },
+    {
+      "entityId": 3841,
+      "entityIndex": 15,
       "entityGeneration": 1,
       "components": [
         {
@@ -789,7 +1040,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 2817
+          "parentId": 1025
         },
         {
           "type": "ActiveComponent",
@@ -797,9 +1048,9 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-0.0788999, 0.78, 0.00342011],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [0.25, 1.25, 2.5],
+          "localPosition": [-3.59789, 0.78, -2.33968],
+          "localRotation": [0, 0.999048, 0, -0.0436195],
+          "localScale": [0.25, 1.25, 2.50002],
           "inheritParentScale": true
         },
         {
@@ -808,118 +1059,16 @@
           "extentsLocal": [1, 1, 1]
         },
         {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/cubue2.glb#mesh/0",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "slots": [
+          "type": "ColliderComponent",
+          "showInEditor": true,
+          "shapes": [
             {
-              "submeshIndex": 0,
-              "materialAssetPath": "Materials/Testraum/Rampe.mat"
+              "shape": 0,
+              "centerOffset": [0, 0, 0],
+              "orientation": [0, 0, 0, 1],
+              "halfExtents": [1, 1, 1]
             }
           ]
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-1"
-        }
-      ]
-    },
-    {
-      "entityId": 3585,
-      "entityIndex": 14,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "saeule"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-98153419941200-93"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 4097
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-10.4004, 1.1921e-07, -6.55046],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [0.5, 0.5, 0.5],
-          "inheritParentScale": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0, 2.25, 0],
-          "extentsLocal": [0.75, 2.25, 0.75]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/saeule.glb#mesh/0",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "materialAssetPath": "Materials/Mask/Zaehne.mat",
-          "slots": [
-            {
-              "submeshIndex": 0,
-              "materialAssetPath": "Materials/Block.mat",
-              "materialOverrideSource": "template pbr-lit\ndoubleSided false\ncastShadows true\ninstanced false\ntransparent false\nalphaMode opaque\nalphaCutoff 0.5\nbaseColorFactor 1 1 1 1\nemissiveFactor 0 0 0\nmetallicFactor 0\nroughnessFactor 0.927999973\nnormalScale 2\nocclusionStrength 1\nuvScale 1 1\nuvOffset 0 0\nbaseColorTexture Textures/cobblestone_floor_09_diff_2k.png\nmetallicRoughnessTexture \nnormalTexture Textures/cobblestone_floor_09_nor_dx_2k.png\nocclusionTexture \nemissiveTexture \n"
-            }
-          ]
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-1"
-        }
-      ]
-    },
-    {
-      "entityId": 3841,
-      "entityIndex": 15,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Cube Kopie"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-4064219703200-6"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 2817
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-1.7289, 1.28, 0.45],
-          "localRotation": [0, 0.707107, 0, 0.707107],
-          "localScale": [0.249974, 1.75, 3.25],
-          "inheritParentScale": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0, 0, 0],
-          "extentsLocal": [1, 1, 1]
         },
         {
           "type": "MeshComponent",
@@ -985,7 +1134,9 @@
               "recordId": "legacy-1",
               "entityGuid": "prefab-98153419941200-93",
               "overrides": [
+                "/collider",
                 "/localPosition",
+                "/localRotation",
                 "/localScale"
               ]
             }
@@ -1004,11 +1155,62 @@
       "components": [
         {
           "type": "NameComponent",
-          "name": "Cube"
+          "name": "edge (2)"
         },
         {
           "type": "GuidComponent",
-          "guid": "prefab-89287719138400-164"
+          "guid": "prefab-158272126863900-7"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [2.20003, 2.5, -2.4],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "PrefabInstanceComponent",
+          "prefabAssetPath": "Prefabs/edge__2_.prefab",
+          "overrideTransform": true,
+          "baselinePrefabJson": "\n{\n  \"type\": \"KromPrefab\",\n  \"version\": 2,\n  \"name\": \"edge (2)\",\n  \"rootIndex\": 0,\n  \"records\": [\n    {\n      \"id\": \"legacy-0\",\n      \"sourceGuid\": \"prefab-158272126863900-3\",\n      \"name\": \"edge (2)\",\n      \"parentIndex\": -1,\n      \"localPosition\": [0, 0, 0],\n      \"localRotation\": [0, 0, 0, 1],\n      \"localScale\": [1, 1, 1],\n      \"inheritParentScale\": true,\n      \"meshVisible\": true,\n      \"castShadows\": true,\n      \"receiveShadows\": true,\n      \"layerMask\": 1,\n      \"materialSubmeshIndex\": 0,\n      \"active\": true,\n      \"visible\": true,\n      \"addBounds\": false,\n      \"addObb\": false,\n      \"playAnimation\": false,\n      \"loopAnimation\": true\n    },\n    {\n      \"id\": \"legacy-1\",\n      \"sourceGuid\": \"prefab-158272126863900-4\",\n      \"name\": \"Cube\",\n      \"parentIndex\": 0,\n      \"localPosition\": [0, 0, 0],\n      \"localRotation\": [0, 0, 0, 1],\n      \"localScale\": [1, 1, 1],\n      \"inheritParentScale\": true,\n      \"meshVisible\": true,\n      \"castShadows\": true,\n      \"receiveShadows\": true,\n      \"layerMask\": 1,\n      \"materialSubmeshIndex\": 0,\n      \"meshAssetPath\": \"Models/edge (2).glb#mesh/0\",\n      \"materialAssetPath\": \"Models/edge (2).glb#material/0\",\n      \"slotOverrides\": [\n        {\n          \"submeshIndex\": 0,\n          \"materialAssetPath\": \"Materials/Testraum/Spieler.mat\"\n        }\n      ],\n      \"active\": true,\n      \"visible\": true,\n      \"addBounds\": true,\n      \"boundsCenterLocal\": [0, 0, 0],\n      \"boundsExtentsLocal\": [1, 1, 1],\n      \"addObb\": false,\n      \"playAnimation\": false,\n      \"loopAnimation\": true\n    }\n  ]\n}",
+          "bindings": [
+            {
+              "recordId": "legacy-0",
+              "entityGuid": "prefab-158272126863900-7",
+              "overrides": [
+                "/localPosition"
+              ]
+            },
+            {
+              "recordId": "legacy-1",
+              "entityGuid": "",
+              "overrides": [
+              ]
+            }
+          ]
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-0"
+        }
+      ]
+    },
+    {
+      "entityId": 4609,
+      "entityIndex": 18,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Cube Kopie Kopie"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-4064219703200-10"
         },
         {
           "type": "ParentComponent",
@@ -1020,9 +1222,9 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [3.27, 0, 0.61],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
+          "localPosition": [-1.79845, 2.3, -2.19612],
+          "localRotation": [-0.477716, -0.477717, 0.521336, 0.521328],
+          "localScale": [0.312472, 2.18755, 2.25005],
           "inheritParentScale": true
         },
         {
@@ -1031,162 +1233,16 @@
           "extentsLocal": [1, 1, 1]
         },
         {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/cubue2.glb#mesh/0",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "slots": [
+          "type": "ColliderComponent",
+          "showInEditor": true,
+          "shapes": [
             {
-              "submeshIndex": 0,
-              "materialAssetPath": "Materials/MaterialWuerfel.mat"
+              "shape": 0,
+              "centerOffset": [0, 0, 0],
+              "orientation": [0, 0, 0, 1],
+              "halfExtents": [1, 1, 1]
             }
           ]
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-1"
-        }
-      ]
-    },
-    {
-      "entityId": 4609,
-      "entityIndex": 18,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Camera"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "7cc65dea-7a16-b0bf-2de4-c9f749219bff"
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-11.1591, 3.22957, -9.56563],
-          "localRotation": [0.0438318, 0.94453, 0.141161, -0.293285],
-          "localScale": [0.999975, 0.999996, 0.999997],
-          "inheritParentScale": true
-        },
-        {
-          "type": "CameraComponent",
-          "projection": 0,
-          "fovYDeg": 60,
-          "nearPlane": 0.05,
-          "farPlane": 1000,
-          "orthoSize": 10,
-          "aspectRatio": 1.77778,
-          "renderLayer": 0,
-          "cullingMask": 4294967037,
-          "isMain": true,
-          "backgroundMode": 1,
-          "clearColor": [
-            0,
-            0,
-            0,
-            1
-          ]
-        }
-      ]
-    },
-    {
-      "entityId": 4865,
-      "entityIndex": 19,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Cube"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-158272126863900-10"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 1281
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [4.72968, 1.49975, 0.839983],
-          "localRotation": [-0.700908, 0.713251, -0.000106815, 0.000108571],
-          "localScale": [1.00017, 1.00031, 1.00009],
-          "inheritParentScale": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0, 0, 0],
-          "extentsLocal": [1, 1, 1]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/edge (2).glb#mesh/0",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "materialAssetPath": "Models/edge (2).glb#material/0",
-          "slots": [
-            {
-              "submeshIndex": 0,
-              "materialAssetPath": "Materials/Block_copy.mat"
-            }
-          ]
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-1"
-        }
-      ]
-    },
-    {
-      "entityId": 5121,
-      "entityIndex": 20,
-      "entityGeneration": 1,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Cube Kopie 2"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-4064219703200-7"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 2817
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-3.5389, 0.78, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [0.25, 1.25, 2.5],
-          "inheritParentScale": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0, 0, 0],
-          "extentsLocal": [1, 1, 1]
         },
         {
           "type": "MeshComponent",
@@ -1208,6 +1264,161 @@
         {
           "type": "PrefabSourceComponent",
           "recordId": "legacy-1"
+        }
+      ]
+    },
+    {
+      "entityId": 4865,
+      "entityIndex": 19,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Circle.005"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-4064219703200-9"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 5121
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0, 1.37736, 0],
+          "localRotation": [0, 1, 0, -4.37114e-08],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0.1827, 0.417559],
+          "extentsLocal": [3.00486, 1.72006, 5.96111]
+        },
+        {
+          "type": "ColliderComponent",
+          "showInEditor": true,
+          "shapes": [
+            {
+              "shape": 0,
+              "centerOffset": [0, 0.177889, 0.417559],
+              "orientation": [0, 0, 0, 1],
+              "halfExtents": [3.00486, 1.71525, 5.96111]
+            }
+          ]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/car.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "materialAssetPath": "Materials/Rot.mat"
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-1"
+        }
+      ]
+    },
+    {
+      "entityId": 5121,
+      "entityIndex": 20,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "car"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-4064219703200-8"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-9.38, 0.03, -4.998],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [0.1875, 0.1875, 0.1875],
+          "inheritParentScale": true
+        },
+        {
+          "type": "PrefabInstanceComponent",
+          "prefabAssetPath": "Prefabs/car.prefab",
+          "overrideTransform": true,
+          "baselinePrefabJson": "\n{\n  \"type\": \"KromPrefab\",\n  \"version\": 2,\n  \"name\": \"car\",\n  \"rootIndex\": 0,\n  \"records\": [\n    {\n      \"id\": \"legacy-0\",\n      \"sourceGuid\": \"prefab-98153419941200-168\",\n      \"name\": \"car\",\n      \"parentIndex\": -1,\n      \"localPosition\": [0, 0, 0],\n      \"localRotation\": [0, 0, 0, 1],\n      \"localScale\": [1, 1, 1],\n      \"inheritParentScale\": true,\n      \"meshVisible\": true,\n      \"castShadows\": true,\n      \"receiveShadows\": true,\n      \"layerMask\": 1,\n      \"materialSubmeshIndex\": 0,\n      \"active\": true,\n      \"visible\": true,\n      \"addBounds\": false,\n      \"addObb\": false,\n      \"playAnimation\": false,\n      \"loopAnimation\": true\n    },\n    {\n      \"id\": \"legacy-1\",\n      \"sourceGuid\": \"prefab-98153419941200-169\",\n      \"name\": \"Circle.005\",\n      \"parentIndex\": 0,\n      \"localPosition\": [0, 0, 0],\n      \"localRotation\": [0, 0, 0, 1],\n      \"localScale\": [1, 1, 1],\n      \"inheritParentScale\": true,\n      \"meshVisible\": true,\n      \"castShadows\": true,\n      \"receiveShadows\": true,\n      \"layerMask\": 1,\n      \"materialSubmeshIndex\": 0,\n      \"meshAssetPath\": \"Models/car.glb#mesh/0\",\n      \"materialAssetPath\": \"Materials/Rot.mat\",\n      \"active\": true,\n      \"visible\": true,\n      \"addBounds\": true,\n      \"boundsCenterLocal\": [0, 0.1827, 0.417559],\n      \"boundsExtentsLocal\": [3.00486, 1.72006, 5.96111],\n      \"addObb\": false,\n      \"playAnimation\": false,\n      \"loopAnimation\": true\n    }\n  ]\n}",
+          "bindings": [
+            {
+              "recordId": "legacy-0",
+              "entityGuid": "prefab-4064219703200-8",
+              "overrides": [
+                "/localPosition",
+                "/localScale",
+                "/rigidBody",
+                "/scripts/@CarController:CarController#0"
+              ]
+            },
+            {
+              "recordId": "legacy-1",
+              "entityGuid": "prefab-4064219703200-9",
+              "overrides": [
+                "/collider",
+                "/localPosition",
+                "/localRotation"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-0"
+        },
+        {
+          "type": "ScriptList",
+          "scripts": [
+            {
+              "class": "CarController",
+              "fields": {
+                "rollingDrag": 2,
+                "maxReverseSpeed": 4,
+                "maxSpeed": 15,
+                "grip": 8,
+                "acceleration": 6,
+                "brakeDeceleration": 14,
+                "turnSpeedDeg": 90,
+                "driftGrip": 1.2,
+                "handbrakeDrag": 3,
+                "driftTurnBoost": 1.6,
+                "autoDriftSpeed": 11
+              }
+            }
+          ]
+        },
+        {
+          "type": "RigidBodyComponent",
+          "bodyType": 1,
+          "enabled": true,
+          "mass": 1000,
+          "friction": 0.2,
+          "restitution": 0,
+          "linearDamping": 0.05,
+          "angularDamping": 0.05,
+          "gravityScale": 1,
+          "lockRotationX": true,
+          "lockRotationY": false,
+          "lockRotationZ": true
         }
       ]
     }

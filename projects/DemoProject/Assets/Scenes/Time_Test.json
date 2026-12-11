@@ -1,12 +1,12 @@
 
 {
   "scene": "EditorScene",
-  "entityCount": 9,
+  "entityCount": 8,
   "entities": [
     {
-      "entityId": 16646,
-      "entityIndex": 65,
-      "entityGeneration": 6,
+      "entityId": 6921,
+      "entityIndex": 27,
+      "entityGeneration": 9,
       "components": [
         {
           "type": "NameComponent",
@@ -33,12 +33,16 @@
           "extentsLocal": [0.5, 0.5, 0.5]
         },
         {
-          "type": "OBBComponent",
-          "centerOffset": [0, 0, 0],
-          "halfExtents": [0.5, 0.5, 0.5],
-          "orientation": [0, 0, 0, 1],
+          "type": "ColliderComponent",
           "showInEditor": true,
-          "isTrigger": false
+          "shapes": [
+            {
+              "shape": 0,
+              "centerOffset": [0, 0, 0],
+              "orientation": [0, 0, 0, 1],
+              "halfExtents": [0.5, 0.5, 0.5]
+            }
+          ]
         },
         {
           "type": "MeshComponent",
@@ -90,9 +94,9 @@
       ]
     },
     {
-      "entityId": 20742,
-      "entityIndex": 81,
-      "entityGeneration": 6,
+      "entityId": 15625,
+      "entityIndex": 61,
+      "entityGeneration": 9,
       "components": [
         {
           "type": "NameComponent",
@@ -119,12 +123,16 @@
           "extentsLocal": [0.5, 0.5, 0.5]
         },
         {
-          "type": "OBBComponent",
-          "centerOffset": [0, 0, 0],
-          "halfExtents": [0.5, 0.5, 0.5],
-          "orientation": [0, 0, 0, 1],
+          "type": "ColliderComponent",
           "showInEditor": true,
-          "isTrigger": false
+          "shapes": [
+            {
+              "shape": 0,
+              "centerOffset": [0, 0, 0],
+              "orientation": [0, 0, 0, 1],
+              "halfExtents": [0.5, 0.5, 0.5]
+            }
+          ]
         },
         {
           "type": "MeshComponent",
@@ -176,9 +184,47 @@
       ]
     },
     {
-      "entityId": 23302,
-      "entityIndex": 91,
-      "entityGeneration": 6,
+      "entityId": 16393,
+      "entityIndex": 64,
+      "entityGeneration": 9,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Zeitsteuerung"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "94427fc3-c650-590e-be63-a5446faceab6"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0, 0, 0],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "ScriptList",
+          "scripts": [
+            {
+              "class": "TimeControl"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 6
+        }
+      ]
+    },
+    {
+      "entityId": 22792,
+      "entityIndex": 89,
+      "entityGeneration": 8,
       "components": [
         {
           "type": "NameComponent",
@@ -213,7 +259,7 @@
           "shadowFilter": 2,
           "shadowResolution": 2048,
           "shadowBias": 0.0005,
-          "shadowNormalBias": 0.001,
+          "shadowNormalBiasTexels": 1,
           "shadowMaxDistance": 46.5,
           "shadowStrength": 1,
           "shadowCascadeCount": 2,
@@ -228,83 +274,9 @@
       ]
     },
     {
-      "entityId": 25350,
-      "entityIndex": 99,
-      "entityGeneration": 6,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Boden"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "4bfa5235-b4a8-5a7b-a3ce-e0426edc3703"
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [0, -0.5, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [40, 1, 40],
-          "inheritParentScale": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0, 0, 0],
-          "extentsLocal": [0.5, 0.5, 0.5]
-        },
-        {
-          "type": "OBBComponent",
-          "centerOffset": [0, 0, 0],
-          "halfExtents": [0.5, 0.5, 0.5],
-          "orientation": [0, 0, 0, 1],
-          "showInEditor": true,
-          "isTrigger": false
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "slots": [
-            {
-              "submeshIndex": 0,
-              "materialAssetPath": "Materials/Material_Boden.mat"
-            }
-          ]
-        },
-        {
-          "type": "RigidBodyComponent",
-          "bodyType": 0,
-          "enabled": true,
-          "mass": 1,
-          "friction": 0.5,
-          "restitution": 0,
-          "linearDamping": 0,
-          "angularDamping": 0,
-          "gravityScale": 0,
-          "lockRotationX": false,
-          "lockRotationY": false,
-          "lockRotationZ": false
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 26118,
-      "entityIndex": 102,
-      "entityGeneration": 6,
+      "entityId": 23304,
+      "entityIndex": 91,
+      "entityGeneration": 8,
       "components": [
         {
           "type": "NameComponent",
@@ -363,9 +335,87 @@
       ]
     },
     {
-      "entityId": 27910,
-      "entityIndex": 109,
-      "entityGeneration": 6,
+      "entityId": 25095,
+      "entityIndex": 98,
+      "entityGeneration": 7,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Boden"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "4bfa5235-b4a8-5a7b-a3ce-e0426edc3703"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0, -0.5, 0],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [40, 1, 40],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "ColliderComponent",
+          "showInEditor": true,
+          "shapes": [
+            {
+              "shape": 0,
+              "centerOffset": [0, 0, 0],
+              "orientation": [0, 0, 0, 1],
+              "halfExtents": [0.5, 0.5, 0.5]
+            }
+          ]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/Material_Boden.mat"
+            }
+          ]
+        },
+        {
+          "type": "RigidBodyComponent",
+          "bodyType": 0,
+          "enabled": true,
+          "mass": 1,
+          "friction": 0.5,
+          "restitution": 0,
+          "linearDamping": 0,
+          "angularDamping": 0,
+          "gravityScale": 0,
+          "lockRotationX": false,
+          "lockRotationY": false,
+          "lockRotationZ": false
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 27143,
+      "entityIndex": 106,
+      "entityGeneration": 7,
       "components": [
         {
           "type": "NameComponent",
@@ -392,12 +442,16 @@
           "extentsLocal": [0.5, 0.5, 0.5]
         },
         {
-          "type": "OBBComponent",
-          "centerOffset": [0, 0, 0],
-          "halfExtents": [0.5, 0.5, 0.5],
-          "orientation": [0, 0, 0, 1],
+          "type": "ColliderComponent",
           "showInEditor": true,
-          "isTrigger": false
+          "shapes": [
+            {
+              "shape": 0,
+              "centerOffset": [0, 0, 0],
+              "orientation": [0, 0, 0, 1],
+              "halfExtents": [0.5, 0.5, 0.5]
+            }
+          ]
         },
         {
           "type": "MeshComponent",
@@ -437,9 +491,9 @@
       ]
     },
     {
-      "entityId": 28932,
-      "entityIndex": 113,
-      "entityGeneration": 4,
+      "entityId": 27399,
+      "entityIndex": 107,
+      "entityGeneration": 7,
       "components": [
         {
           "type": "NameComponent",
@@ -466,12 +520,16 @@
           "extentsLocal": [0.5, 0.5, 0.5]
         },
         {
-          "type": "OBBComponent",
-          "centerOffset": [0, 0, 0],
-          "halfExtents": [0.5, 0.5, 0.5],
-          "orientation": [0, 0, 0, 1],
+          "type": "ColliderComponent",
           "showInEditor": true,
-          "isTrigger": false
+          "shapes": [
+            {
+              "shape": 0,
+              "centerOffset": [0, 0, 0],
+              "orientation": [0, 0, 0, 1],
+              "halfExtents": [0.5, 0.5, 0.5]
+            }
+          ]
         },
         {
           "type": "MeshComponent",
@@ -521,44 +579,6 @@
           "order": 2
         }
       ]
-    },
-    {
-      "entityId": 29955,
-      "entityIndex": 117,
-      "entityGeneration": 3,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Zeitsteuerung"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "94427fc3-c650-590e-be63-a5446faceab6"
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [0, 0, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "ScriptList",
-          "scripts": [
-            {
-              "class": "TimeControl"
-            }
-          ]
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 6
-        }
-      ]
     }
   ]
 ,
@@ -574,6 +594,7 @@
   "environment":{
     "texturePath":"Textures\\autumn_field_puresky_2k.hdr",
     "enableIBL":true,
+    "removeSunFromLighting":true,
     "showSkybox":true,
     "iblIntensity":0.25,
     "backgroundColor":[0, 0, 0, 1],

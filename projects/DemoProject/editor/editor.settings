@@ -3,6 +3,28 @@
   "hierarchy":
 {
   "Room 0": {
+    "10434dad-4e3c-b0b6-4b24-5eb21dd476ff": true,
+    "2cd0217e-3637-6d6d-8a67-ea8dd2be039f": false,
+    "3fb8980d-9f51-ca08-e2c0-109f91a345c1": false,
+    "65a37b28-b3b8-03bd-8b0e-b65422f70f4c": false,
+    "71d08917-ae8c-a31b-b6c2-3242e0092f23": false,
+    "770f741d-a9b4-944a-7c9d-7d0aebddaac2": false,
+    "9a1f7160-9c79-de1d-aa10-c2f750335579": false,
+    "a9d3b3f3-d4cf-7b15-2170-e4ce46a87dda": false,
+    "aa8a4215-7007-24cf-6ea6-e12978039cd1": true,
+    "bd4a3339-cf32-f0db-ba61-5eaa881d2b6c": false,
+    "be155bf2-0e24-67ae-4251-200f75f095ce": false,
+    "c8984145-4cdd-9f6f-e29f-d9c770446acf": true,
+    "e83516ee-e4ed-76c5-1711-69c3cd8f4b6f": true,
+    "ee7306e8-9cb6-7811-416f-e29db2240102": false,
+    "f86fa3a9-01c1-560f-042a-8bacc0dcc162": false,
+    "prefab-215063681158100-1": false,
+    "prefab-215063681158100-3": false,
+    "prefab-25857528604500-1": false,
+    "prefab-25857528604500-9": false,
+    "prefab-27450732197100-1": false,
+    "prefab-27450732197100-3": true,
+    "prefab-27450732197100-5": false,
     "prefab-98153419941200-1": false
   },
   "Room 2": {
@@ -52,28 +74,20 @@
     "showGrid":false
   },
   "gizmo":{
-    "mode":1,
+    "mode":0,
     "space":1
   },
   "viewport":{
-    "playAllParticles":false,
+    "playAllParticles":true,
     "showIcons":true,
-    "showCameraPreview":true,
+    "showCameraPreview":false,
     "showPerfOverlay":true,
     "showProfiler":false,
     "profilerSections":31,
     "showSelectionOutline":true
   },
   "surfaceCacheGI":{
-    "enabled":true,
     "apply":true,
-    "finalGather":true,
-    "gatherHistory":23,
-    "quality":"very_high",
-    "strength":1,
-    "rayBudgetK":128,
-    "rayLength":10,
-    "cellSize":0.5,
-    "history":256
+    "finalGather":true
   }
 }
