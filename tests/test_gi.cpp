@@ -1185,8 +1185,8 @@ void TestRadianceCascadesSizes(test::TestContext& ctx)
         bins += Res::kPool[c] * Res::Directions(c);
     CHECK_EQ(ctx, bins, Res::kBins);
     CHECK(ctx, source.find("RC_DEPTH_BINS = " + std::to_string(Res::kDepthBins) + "u;") != std::string::npos);
-    CHECK(ctx, rc::RadianceCascadesMemory(1u) < 180ull * 1048576ull);
-    CHECK(ctx, rc::RadianceCascadesMemory(2u) < 265ull * 1048576ull);
+    CHECK(ctx, rc::RadianceCascadesMemory(1u) < 190ull * 1048576ull);
+    CHECK(ctx, rc::RadianceCascadesMemory(2u) < 275ull * 1048576ull);
 }
 
 // The trace kernel of shaders/surface_cache_trace.hlsl on WARP, against

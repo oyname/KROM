@@ -18,6 +18,8 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <string>
+#include <vector>
 
 namespace engine::renderer::addons::radiance_cascades {
 
@@ -112,6 +114,21 @@ struct RadianceCascadesResources
     uint32_t constantIndex = 0u;
     std::array<BufferHandle, 8> lastViews{};      // gLastView, used round-robin
     uint32_t lastViewIndex = 0u;
+
+    // Diagnosis only (MCP rc_probe_debug): the probe buffers of one traced frame,
+    // copied to the CPU. Changes nothing in the frame.
+    struct DebugCopy
+    {
+        enum class State : uint32_t { Idle, Requested, Copied, Ready };
+        State state = State::Idle;
+        uint32_t wait = 0u;                        // frames until the copies may be mapped
+        std::array<BufferHandle, 4> readback{};    // state, work, merged, irradiance
+        std::vector<uint32_t> stateWords, work, merged, irradiance;
+        float camera[3] = {};
+        float spacing = 0.0f;
+        uint32_t size[2] = {};
+    };
+    DebugCopy debugCopy;
 };
 
 // Shader sources (also compiled by the tests).
@@ -129,5 +146,19 @@ std::unique_ptr<IEngineFeature> CreateRadianceCascadesFeature(
 
 // Creates or releases the GPU data as the settings ask for. Between frames.
 void TickRadianceCascades(RadianceCascadesResources& res);
+
+// Diagnosis: asks for a copy of the probes of the next traced frame (between frames).
+// False when the cascades are not running.
+bool RequestRadianceCascadesDebugCopy(RadianceCascadesResources& res);
+[[nodiscard]] bool RadianceCascadesDebugCopyReady(const RadianceCascadesResources& res);
+// JSON report of the light the output pass gives a pixel at P with normal n, recomputed
+// on the CPU from the copy: the probes around P, their rays, known share, light, weight,
+// the light of their own rays against that merged from the next cascades, and the
+// probes of cascade 1 the merge reads.
+[[nodiscard]] std::string RadianceCascadesProbeReport(const RadianceCascadesResources& res,
+                                                      const float P[3], const float n[3]);
+// Writes the copy as raw files (state.bin, work.bin, merged.bin, irradiance.bin, meta.json)
+// into a folder that exists. False on a write error.
+bool RadianceCascadesDumpDebugCopy(const RadianceCascadesResources& res, const std::string& folderUtf8);
 
 } // namespace engine::renderer::addons::radiance_cascades

@@ -1472,6 +1472,67 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             return true;
         }});
 
+    // ----------------------------------------------------------- rc_probe_debug
+    // Diagnosis of the radiance cascades: copies the probes of one traced frame and
+    // recomputes on the CPU the light the output pass gives a pixel at a world point.
+    server.AddTool({"rc_probe_debug",
+        "Diagnosis of the split radiance cascades: copies the probe buffers of the next traced "
+        "frame of the scene view to the CPU and recomputes for a world point 'point' with "
+        "surface normal 'normal' the light the output pass gives it: level of detail, the 8 "
+        "probes around it (rays this frame, known share of the hemisphere, irradiance, weight, "
+        "light of their own rays against that merged from coarser cascades, where their rays "
+        "start) and the probes of cascade 1 the merge reads. Changes nothing.",
+        R"j({"type":"object","properties":{)j"
+        R"j("point":{"type":"array","items":{"type":"number"},"description":"[x,y,z] world point on a visible surface"},)j"
+        R"j("normal":{"type":"array","items":{"type":"number"},"description":"[x,y,z] its surface normal"},)j"
+        R"j("dumpDir":{"type":"string","description":"Existing folder: also write the raw copy there (state.bin, work.bin, merged.bin, irradiance.bin, meta.json)"}},)j"
+        R"j("required":["point","normal"]})j",
+        [this](McpCall& call) {
+            namespace rc = renderer::addons::radiance_cascades;
+            struct State { float p[3]; float n[3]; std::string dump; };
+            if (!call.state)
+            {
+                const auto vec3Arg = [&](const char* key, float out[3]) {
+                    const auto* value = call.Args().Get(key);
+                    if (!value || !value->IsArray() || value->arrayVal.size() != 3u) return false;
+                    const math::Vec3 v = value->AsVec3();
+                    out[0] = v.x; out[1] = v.y; out[2] = v.z;
+                    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+                };
+                auto s = std::make_shared<State>();
+                if (!vec3Arg("point", s->p) || !vec3Arg("normal", s->n))
+                {
+                    call.Fail("point and normal must be [x,y,z]");
+                    return true;
+                }
+                s->dump = call.ArgString("dumpDir");
+                if (!m_radianceCascades || !rc::RequestRadianceCascadesDebugCopy(*m_radianceCascades))
+                {
+                    call.Fail("radiance cascades are not running");
+                    return true;
+                }
+                call.state = s;
+                return false;
+            }
+            if (!rc::RadianceCascadesDebugCopyReady(*m_radianceCascades))
+            {
+                if (call.FramesWaited() > 120u)
+                {
+                    call.Fail("no copy after 120 frames (is the scene view rendering with radiance cascades?)");
+                    return true;
+                }
+                return false;
+            }
+            const auto s = std::static_pointer_cast<State>(call.state);
+            if (!s->dump.empty() && !rc::RadianceCascadesDumpDebugCopy(*m_radianceCascades, s->dump))
+            {
+                call.Fail("could not write the copy to '" + s->dump + "'");
+                return true;
+            }
+            call.Finish(JsonResult(rc::RadianceCascadesProbeReport(*m_radianceCascades, s->p, s->n)));
+            return true;
+        }});
+
     // ----------------------------------------------------- render_settings_get
     server.AddTool({"render_settings_get",
         "The live render options (what the editor renders with right now) and the project's "
