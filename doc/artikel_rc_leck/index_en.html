@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The bright patch behind the thin wall</title>
+<meta name="claude:search" content="KROM Engine engineering notes on a light leak in split radiance cascades: cause, failed attempts, fix with Lumen's depth test, screenshots with before/after sliders, measurement tables. Also: GI, light leak, post mortem.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@112,700;112,800;100,500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap">
+<style>
+/* VOICE: sachlicher Werkstattbericht, ehrlich über Fehlschläge, Zahlen statt Werbung.
+   IDEA: Kontaktbogen aus der Dunkelkammer: Abzüge mit Bildnummer, Licht als einziges Leuchten.
+   PICTURE: das fertige Bild randlos oben, dann Schieberegler alt gegen neu.
+   COLOUR and TYPE: Graphit, Lampengelb als einziger Akzent, kühles Himmelsgrau; Archivo breit + Source Serif.
+   LAYOUT: eine Lesespalte, Bilder brechen breiter aus, Tabellen exakt. */
+:root{color-scheme:dark;--bg:#131313;--bg2:#1b1b1a;--ink:#e9e6df;--mute:#a19d95;--line:#2f2e2b;--lamp:#f2c46d;--sky:#a9bccc;--bad:#d98b6a}
+:root[data-theme=light],:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.62 "Source Serif 4",Georgia,serif;overflow-x:clip}
+h1,h2,h3,.k,nav,figcaption b,th{font-family:Archivo,system-ui,sans-serif;font-stretch:112%}
+h1{font-size:clamp(34px,5.4vw,52px);line-height:1.05;font-weight:800;margin:0 0 18px;text-wrap:balance;max-width:16ch}
+h2{font-size:clamp(25px,3vw,32px);line-height:1.1;font-weight:800;margin:64px 0 14px;text-wrap:balance}
+h3{font-size:19px;font-weight:700;margin:32px 0 6px}
+p,ul,ol{margin:0 0 16px}li{margin-bottom:6px}
+a{color:var(--lamp)}
+code{font:14px/1.4 ui-monospace,Consolas,monospace;background:var(--bg2);padding:1px 5px;border-radius:3px;overflow-wrap:anywhere}
+.hero{position:relative;margin:0;background:#000}
+.hero img{display:block;width:100%;height:min(78vh,720px);object-fit:cover;object-position:50% 45%}
+.hero .t{position:absolute;inset:auto 0 0 0;padding:clamp(20px,4vw,56px) max(5vw,16px) clamp(20px,3vw,40px);background:linear-gradient(transparent,rgba(10,10,10,.88) 45%)}
+.lede{font-size:clamp(17px,1.6vw,20px);max-width:60ch;color:#ddd8cf;margin:0}
+nav{display:flex;gap:6px 18px;flex-wrap:wrap;padding:14px max(5vw,16px);border-bottom:1px solid var(--line);font-size:14px;font-weight:500;font-stretch:100%;background:var(--bg)}
+nav a{color:var(--mute);text-decoration:none;white-space:nowrap}nav a:hover{color:var(--lamp)}
+@media(min-width:900px){nav{position:sticky;top:0;z-index:5}}
+main{max-width:1240px;margin:0 auto;padding:0 max(5vw,16px) 80px}
+.col{max-width:720px;margin:0 auto}
+.k{font-size:14px;color:var(--mute);font-weight:500;font-stretch:100%}
+.sum{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:1px;background:var(--line);border:1px solid var(--line);margin:40px 0 8px}
+.sum div{background:var(--bg);padding:18px 18px 16px}
+.sum b{display:block;font:800 clamp(28px,3.4vw,38px)/1 Archivo,sans-serif;font-stretch:112%;color:var(--lamp);margin-bottom:8px;white-space:nowrap}
+.sum span{font-size:15px;color:var(--mute);line-height:1.4;display:block}
+figure{margin:28px 0}
+figure img{display:block;width:100%;height:auto;background:#000}
+figcaption{font-size:14.5px;color:var(--mute);margin-top:9px;line-height:1.45;max-width:78ch}
+figcaption b{color:var(--ink);font-weight:700;font-size:13.5px}
+.wide{margin-inline:calc(50% - min(50vw - max(5vw,16px),620px))}
+.tri{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.tri>div{position:relative}
+.tri .n{position:absolute;left:8px;top:8px;font:700 12.5px Archivo,sans-serif;background:rgba(0,0,0,.72);color:var(--ink);padding:3px 8px;border-radius:2px}
+.tri .n.g{color:var(--lamp)}
+@media(max-width:600px){.tri{grid-template-columns:1fr}}
+.cmp{position:relative;overflow:hidden;background:#000;user-select:none;touch-action:pan-y}
+.cmp img{display:block;width:100%;height:auto}
+.cmp .top{position:absolute;inset:0;clip-path:inset(0 calc(100% - var(--x,50%)) 0 0)}
+.cmp .bar{position:absolute;top:0;bottom:0;left:var(--x,50%);width:2px;margin-left:-1px;background:var(--lamp);pointer-events:none}
+.cmp .bar::after{content:"";position:absolute;top:50%;left:50%;width:30px;height:30px;margin:-15px;border-radius:50%;background:var(--lamp);box-shadow:0 0 0 4px rgba(0,0,0,.45)}
+.cmp .l,.cmp .r{position:absolute;top:10px;font:700 12.5px Archivo,sans-serif;background:rgba(0,0,0,.72);padding:3px 8px;pointer-events:none}
+.cmp .l{left:10px}.cmp .r{right:10px;color:var(--lamp)}
+.cmp input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:ew-resize;margin:0}
+.cmp:has(input:focus-visible){outline:2px solid var(--lamp);outline-offset:3px}
+table{border-collapse:collapse;width:100%;font-size:15.5px;margin:18px 0 8px}
+th{font-size:13.5px;text-align:left;color:var(--mute);font-weight:700;border-bottom:1px solid var(--line);padding:8px 10px 8px 0}
+td{border-bottom:1px solid var(--line);padding:9px 10px 9px 0;vertical-align:top}
+td.n,th.n{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+td.hi{color:var(--lamp)}
+.scroll{overflow-x:auto}
+.time{list-style:none;padding:0;border-left:2px solid var(--line);margin:24px 0}
+.time li{padding:0 0 18px 22px;position:relative}
+.time li::before{content:"";position:absolute;left:-7px;top:7px;width:12px;height:12px;border-radius:50%;background:var(--bg);border:2px solid var(--mute)}
+.time li.on::before{background:var(--lamp);border-color:var(--lamp);box-shadow:0 0 14px var(--lamp)}
+.time .k{display:block}
+.flow{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:10px;margin:26px 0}
+.st{background:var(--bg2);border:1px solid var(--line);padding:14px 14px 12px;font-size:15px;line-height:1.45}
+.st h4{margin:0 0 6px;font:700 14px Archivo,sans-serif;font-stretch:112%;color:var(--sky)}
+.st.gi{border-color:#6b5a33;background:linear-gradient(180deg,#2a2416,var(--bg2))}.st.gi h4{color:var(--lamp)}
+.st ul{padding-left:18px;margin:0}.st li{margin:0 0 3px}
+.note{border-left:3px solid var(--bad);padding:4px 0 4px 16px;margin:22px 0;color:#d9d2c6}
+.good{border-left-color:var(--lamp)}
+footer{border-top:1px solid var(--line);margin-top:70px;padding-top:20px;font-size:14px;color:var(--mute)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:no-preference){.time li.on::before{animation:glow 2.8s ease-in-out infinite alternate}@keyframes glow{from{box-shadow:0 0 4px var(--lamp)}to{box-shadow:0 0 18px var(--lamp)}}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<figure class="hero">
+  <img src="img/leck_user1.jpg" alt="Corridor in Room 2: behind the door the corridor wall glows, although no light falls there" width="1244" height="718">
+  <div class="t">
+    <p class="k">KROM Engine · Engineering notes · 10 December 2026 · <a href="index.html">Deutsch</a></p>
+    <h1>The bright patch behind the thin wall</h1>
+    <p class="lede">A light leak in split radiance cascades: how it arose, why it depended on the camera path, which three attempts failed, and how Lumen's depth test closes it without a single extra ray.</p>
+  </div>
+</figure>
+<nav class="scroll" aria-label="Sections">
+  <a href="#kurz">Summary</a><a href="#bild">The symptom</a><a href="#ursache">Cause</a><a href="#versuche">Attempts</a><a href="#loesung">Fix</a><a href="#pruefung">Testing</a><a href="#kosten">Cost</a><a href="#offen">Open</a><a href="#lehren">Lessons</a>
+</nav>
+<main>
+<div class="col">
+<h2 id="kurz">Summary</h2>
+<p>In <code>Room 2</code> a 0.5 m thin wall separates a dark corridor from a bright room that is open to the sky. On the corridor side of the wall, just past the door, a bright gradient appeared. Depending on the camera path it was up to 13 times brighter than the correct value measured up close.</p>
+<p>The cause: when merging the cascades, every probe mixed the light of its eight coarse parent probes without checking whether it can see them. Coarse cells reach through thin walls, so the light of the room side ended up on the corridor side. The fix uses two pieces from Unreal Engine's Lumen: a longer first interval and the depth test from Lumen's radiance cache. It is in <a href="https://github.com/oyname/KROM/pull/110">PR #110</a>.</p>
+</div>
+<div class="sum">
+  <div><b>0.142 → 0.012</b><span>brightness of the corridor wall in the view where the leak was reported (correct value up close: 0.011)</span></div>
+  <div><b>13× → 1.5×</b><span>largest ratio between far and near measurements, depending on the camera path</span></div>
+  <div><b>0</b><span>extra rays; the test uses the depths the rays deliver anyway</span></div>
+  <div><b>2.8–3.4 ms</b><span>radiance cascades in total, Release build, GTX 1660, DX11</span></div>
+</div>
+<p class="k" style="text-align:right">Brightness values are indirect light from the diagnostic tool <code>rc_probe_debug</code>; pixels on a scale of 0 to 255.</p>
+
+<div class="col">
+<h2 id="bild">The symptom</h2>
+<p>Standing in the corridor and looking towards the door, you see the back of the wall between corridor and room to the right of the door. No direct light falls there. Still, it lit up in a wide gradient, strongest about two metres from the door.</p>
+</div>
+<figure class="wide">
+  <div class="cmp" style="--x:50%">
+    <img src="img/fix_user1.jpg" alt="Same view after the fix: corridor wall evenly dark" width="1244" height="718">
+    <img class="top" src="img/leck_user1.jpg" alt="Same view before: corridor wall behind the door glows" width="1244" height="718">
+    <span class="l">before</span><span class="r">after</span><div class="bar"></div>
+    <input type="range" min="0" max="100" value="50" aria-label="Corridor wall before versus after">
+  </div>
+  <figcaption><b>The view in which the leak was reported.</b> Drag the slider. Left the bright gradient on the corridor wall, right the same camera with the fix.</figcaption>
+</figure>
+<figure class="wide">
+  <div class="cmp" style="--x:50%">
+    <img src="img/fix_zoom.jpg" alt="Detail after: wall even" width="960" height="600" loading="lazy">
+    <img class="top" src="img/leck_zoom.jpg" alt="Detail before: bright gradient on the wall" width="960" height="600" loading="lazy">
+    <span class="l">before</span><span class="r">after</span><div class="bar"></div>
+    <input type="range" min="0" max="100" value="50" aria-label="Detail before versus after">
+  </div>
+  <figcaption><b>Detail, three times enlarged.</b> Pixels along the wall from x −1.5 to −7.5 m: before 42 / 32 / 55 / <b>117 / 133 / 104</b> / 61, after 34 / 22 / 29 / 36 / 36 / 32 / 24.</figcaption>
+</figure>
+
+<div class="col">
+<h3>It depended on where you came from</h3>
+<p>Worst of all, the patch was not always equally bright. We drove a fixed path: far back in the corridor, then close to the wall, then back again. At the same wall point (x −4.5) the camera stood twice in the same place, yet the value was 0.032 once and 0.083 the other time.</p>
+</div>
+<figure class="wide">
+  <div class="tri">
+    <div><img src="img/weg_fern1.jpg" alt="Before, far, fresh: slightly bright patch" width="1244" height="718" loading="lazy"><span class="n">before · far · 0.032</span></div>
+    <div><img src="img/weg_nah.jpg" alt="Before, near: wall dark" width="1244" height="718" loading="lazy"><span class="n">before · near · 0.011</span></div>
+    <div><img src="img/weg_fern2.jpg" alt="Before, far after the detour: bright patch" width="1244" height="718" loading="lazy"><span class="n">before · far after detour · 0.083</span></div>
+    <div><img src="img/fixweg_fern1.jpg" alt="After, far, fresh" width="1244" height="718" loading="lazy"><span class="n g">after · far · 0.0105</span></div>
+    <div><img src="img/fixweg_nah.jpg" alt="After, near" width="1244" height="718" loading="lazy"><span class="n g">after · near · 0.0115</span></div>
+    <div><img src="img/fixweg_fern2.jpg" alt="After, far after the detour" width="1244" height="718" loading="lazy"><span class="n g">after · far after detour · 0.0094</span></div>
+  </div>
+  <figcaption><b>The same path before and after.</b> Values for wall point x −4.5. The overall brightness of the images varies with auto exposure; the measurements are what counts. After the fix the wall sits at the near value on every leg.</figcaption>
+</figure>
+
+<div class="col">
+<h2 id="ursache">Cause: coarse probes see through the wall</h2>
+<p>Split radiance cascades place probes in the world in several levels. Cascade 0 has fine cells with a short interval; each further cascade has cells twice as large and an interval four times as long. In the merge, each probe takes the light beyond its own interval from the eight parent probes of the next cascade, weighted like a trilinear interpolation.</p>
+<p>That is where the fault was. The parent cells of cascade 1 are 2 m wide at the affected level, the wall only 0.5 m thick. Some of these parents lay in the bright room behind the wall. Their rays hit the <b>room side of the same wall</b>, brightly lit by the open sky. The merge put that light into the corridor probes. No energy was multiplied; the bright side was simply copied onto the dark one.</p>
+</div>
+<figure class="wide">
+<svg viewBox="0 0 900 360" role="img" aria-label="Diagram: corridor probe in front of a thin wall, two parent probes in the corridor, two in the room behind; only parents the probe's own rays reach count" style="display:block;width:100%;height:auto;background:#181817">
+  <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#a19d95"/></marker></defs>
+  <rect x="0" y="0" width="900" height="175" fill="#2a2416"/>
+  <text x="20" y="30" fill="#f2c46d" font-family="Archivo,sans-serif" font-size="15" font-weight="700">Room (open to the sky, bright)</text>
+  <rect x="0" y="185" width="900" height="175" fill="#151515"/>
+  <text x="20" y="345" fill="#a9bccc" font-family="Archivo,sans-serif" font-size="15" font-weight="700">Corridor (dark)</text>
+  <rect x="0" y="175" width="620" height="10" fill="#e9e6df"/>
+  <rect x="700" y="175" width="200" height="10" fill="#e9e6df"/>
+  <text x="640" y="170" fill="#a19d95" font-family="Archivo,sans-serif" font-size="13">door</text>
+  <text x="400" y="203" fill="#e9e6df" font-family="Archivo,sans-serif" font-size="13">thin wall, 0.5 m</text>
+  <g stroke="#a19d95" stroke-dasharray="5 5" fill="none"><rect x="150" y="60" width="240" height="240"/><rect x="390" y="60" width="240" height="240"/></g>
+  <text x="155" y="78" fill="#a19d95" font-family="Archivo,sans-serif" font-size="12">parent cells (2 m) reach through the wall</text>
+  <circle cx="230" cy="110" r="9" fill="#f2c46d"/><circle cx="470" cy="120" r="9" fill="#f2c46d"/>
+  <circle cx="240" cy="260" r="9" fill="#a9bccc"/><circle cx="480" cy="255" r="9" fill="#a9bccc"/>
+  <circle cx="360" cy="230" r="7" fill="#e9e6df"/>
+  <text x="372" y="236" fill="#e9e6df" font-family="Archivo,sans-serif" font-size="13">corridor probe</text>
+  <line x1="360" y1="230" x2="238" y2="257" stroke="#a9bccc" stroke-width="2" marker-end="url(#ar)"/>
+  <line x1="360" y1="230" x2="474" y2="252" stroke="#a9bccc" stroke-width="2" marker-end="url(#ar)"/>
+  <line x1="360" y1="230" x2="300" y2="186" stroke="#d98b6a" stroke-width="2"/>
+  <line x1="360" y1="230" x2="420" y2="186" stroke="#d98b6a" stroke-width="2"/>
+  <text x="250" y="150" fill="#d98b6a" font-family="Archivo,sans-serif" font-size="13">own rays end at the wall:</text>
+  <text x="250" y="166" fill="#d98b6a" font-family="Archivo,sans-serif" font-size="13">parents in the room no longer count</text>
+  <text x="660" y="250" fill="#a9bccc" font-family="Archivo,sans-serif" font-size="13">parents in the corridor:</text>
+  <text x="660" y="266" fill="#a9bccc" font-family="Archivo,sans-serif" font-size="13">rays reach them, they count</text>
+</svg>
+  <figcaption><b>The merge in a diagram.</b> The corridor probe mixes the light of its parent probes. Before, all of them counted, including those in the room whose light comes from the bright room side of the wall. With the depth test, only parents the probe's own rays reach count.</figcaption>
+</figure>
+
+<div class="col">
+<h3>Why the camera path mattered</h3>
+<p>In KROM, probes are created on the surfaces the camera sees. Far back in the corridor, you see surfaces in the room through the door, so probes appear there and become parents of corridor probes. Close to the wall, you see a different part of the room through the door, and those parents do not exist. On top of that, the probe level grows with the distance to the camera: the further away, the larger the cells and the further they reach through the wall. A leak in the merge is therefore always camera dependent with this method. The goal was not a different level scheme but a merge that is tight at every level.</p>
+
+<h3>A second, smaller share</h3>
+<p>With the parents in the room removed, about 0.02 remained. It came from cascade 3 (interval from 25.6 m) of probes lying entirely in the corridor. The coarse corridor probes see the sky through a gap in the south wall, even in directions in which the wall point itself faces a wall. The longer first interval removes this share (see the fix).</p>
+
+<h3>Cross-check: a thick wall</h3>
+<p>To confirm, the wall was widened to 7.5 m in a copy of the scene. The patch after the detour dropped from 0.083 to 0.017: once the bright side is further away than a coarse cell, it disappears. A thick wall is only a workaround in the scene, not a fix in the engine.</p>
+</div>
+<figure class="wide">
+  <div class="cmp" style="--x:50%">
+    <img src="img/dick_fern2.jpg" alt="Thick wall, old shader: patch barely visible" width="1244" height="718" loading="lazy">
+    <img class="top" src="img/weg_fern2.jpg" alt="Thin wall, old shader: bright patch" width="1244" height="718" loading="lazy">
+    <span class="l">thin wall · 0.083</span><span class="r">thick wall · 0.017</span><div class="bar"></div>
+    <input type="range" min="0" max="100" value="50" aria-label="Thin versus thick wall">
+  </div>
+  <figcaption><b>Same old shader, only the wall thicker.</b> Far after the detour, wall point x −4.5.</figcaption>
+</figure>
+
+<div class="col">
+<h2 id="versuche">Three attempts that were not enough</h2>
+<p>Every attempt ran offline on a dump of the user's camera first, then in our own debug editor. The radiance cascades literature names exactly this symptom as a known limit: leaks from interpolation in the merge, especially with geometry thinner than the probe spacing.</p>
+</div>
+<div class="col scroll">
+<table class="stack">
+  <thead><tr><th>Attempt</th><th>Idea</th><th>Result</th></tr></thead>
+  <tbody>
+    <tr><td>Longer first interval alone</td><td>Cascade 0 runs as far as the diagonal of a parent cell, as Lumen's <code>MinTraceDistanceBeforeInterpolation</code></td><td>Removes the share through the south wall gap, but the patch stayed 2.5 times too bright</td></tr>
+    <tr><td>"Bilinear fix" per ray</td><td>Every ray checks with a visibility ray whether it sees the eight parents</td><td>Leak four times smaller, not gone; RC time 2.1 → 11.4 ms</td></tr>
+    <tr><td>Visibility test per probe pair</td><td>One visibility ray from the centroid of the child probe to the centroid of each parent</td><td>Leak gone, but dark spots at edges. Clean with a fallback, but 110 ms in the hall <code>car</code></td></tr>
+  </tbody>
+</table>
+</div>
+<figure class="wide">
+  <div class="cmp" style="--x:50%">
+    <img src="img/paar_normal.jpg" alt="Ramp and platform with the normal shader: clean" width="1244" height="718" loading="lazy">
+    <img class="top" src="img/paar_flecken.jpg" alt="Ramp and platform with the pair test: dark spots along the top edge and as a row of dots" width="1244" height="718" loading="lazy">
+    <span class="l">pair test</span><span class="r">no test</span><div class="bar"></div>
+    <input type="range" min="0" max="100" value="50" aria-label="Pair test versus normal shader">
+  </div>
+  <figcaption><b>The side effect of the pair test.</b> At outer edges a cell holds origins of two faces; its centroid then lies inside the solid. The visibility ray starts inside, every parent counts as hidden, and the edge turns dark. The user found these spots, not our measurement points. Since then we always check edges, ramps and stairs ourselves.</figcaption>
+</figure>
+<div class="col">
+<p>The pair test with a fallback already looked right. Why its visibility rays were so expensive in large scenes was never fully settled: they visited only about five BVH nodes on average. Instead of digging further, we looked at how Lumen solves the same problem without new rays.</p>
+
+<h2 id="loesung">The fix: Lumen's depth test</h2>
+<p>Lumen's radiance cache has a test in its spatial filter for whether a neighbouring probe is visible (<code>LumenRadianceCache.usf</code>). It needs no visibility ray. From its own rays, each probe knows how far it sees freely in each direction. If a point next to the neighbour lies further away than that depth, the neighbour is hidden.</p>
+<p>Carried over to the radiance cascades merge:</p>
+<ol>
+  <li><b>Longer first interval.</b> <code>RC_LENGTH</code> = 2·√3, the diagonal of a parent cell. This is Lumen's <code>MinTraceDistanceBeforeInterpolation</code>; it removes the share through the south wall gap.</li>
+  <li><b>Depth per direction.</b> Every ray writes its hit distance into the direction bins of cascades 0 to 2, even where it does not end. Over frames this gives a mean depth per bin, averaged like the light.</li>
+  <li><b>Mean origin per probe.</b> A cell probe has many ray origins. Cascade 0 sums origins and normals; a small kernel <code>RC_GATHER</code> passes the sums up to the coarser cascades exactly.</li>
+  <li><b>The test.</b> For each direction and each of the eight parents, the test point lies half a cell diagonal from the parent's origin along the ray direction. The parent counts only if the child probe's stored depth towards that point reaches at least that far.</li>
+  <li><b>Fallbacks.</b> Where a direction has no depth yet, the side of the mean normal decides. If a direction sees no parent at all, all are mixed as before. This keeps edges, ramps and stairs free of dark spots.</li>
+</ol>
+<p class="note">We checked the test point's distance offline at several values. Lumen's own value (two cell radii) and the start of the parent interval were too far: then almost only parents with a long free view along the corridor pass the test, and those are the bright ones. The corridor came out too bright. A distance of zero made the ceiling 28 % too dark. Half a cell diagonal matched the near values.</p>
+
+<h2 id="pruefung">Testing</h2>
+<p>We tested ourselves before handing it to the user: with measurements, with images from the user's camera positions, at edges, ramps and stairs, and against the old shader. Then the user checked it visually in the Release editor.</p>
+</div>
+<div class="col scroll">
+<table class="stack">
+  <thead><tr><th>Check</th><th class="n">before</th><th class="n">after</th></tr></thead>
+  <tbody>
+    <tr><td>Wall point x −4.5 on the path far / near / far after detour</td><td class="n">0.032 / 0.011 / 0.083</td><td class="n hi">0.0105 / 0.0115 / 0.0094</td></tr>
+    <tr><td>User's view, wall x −4.5 / −5.5</td><td class="n">0.088 / 0.142</td><td class="n hi">0.014 / 0.012</td></tr>
+    <tr><td>South wall at the passage (near reference 0.012–0.015)</td><td class="n">0.0155</td><td class="n">0.0159</td></tr>
+    <tr><td>Ramp, stairs, platforms, room, door</td><td class="n">–</td><td class="n">no new spots</td></tr>
+    <tr><td><code>Room 0</code>, <code>car</code></td><td class="n">–</td><td class="n">image unchanged</td></tr>
+    <tr><td>Unrest while walking, <code>car</code></td><td class="n">3.6</td><td class="n">3.3–3.4</td></tr>
+    <tr><td>Vulkan, 60 s still and after camera moves</td><td class="n">–</td><td class="n">stable (16.2–16.4)</td></tr>
+  </tbody>
+</table>
+</div>
+<figure class="wide">
+  <div class="tri">
+    <div><img src="img/fix_rampe.jpg" alt="Ramp after the fix: edges clean" width="1244" height="718" loading="lazy"><span class="n g">Ramp</span></div>
+    <div><img src="img/fix_treppe.jpg" alt="Stairs after the fix: steps clean" width="1244" height="718" loading="lazy"><span class="n g">Stairs</span></div>
+    <div><img src="img/fix_treppe2.jpg" alt="Stairs from the side after the fix" width="1244" height="718" loading="lazy"><span class="n g">Stairs, side</span></div>
+  </div>
+  <figcaption><b>The places where the pair test had failed,</b> with the fix built in. No dark seams at edges and steps.</figcaption>
+</figure>
+<figure class="wide">
+  <div class="cmp" style="--x:50%">
+    <img src="img/fix_user2.jpg" alt="Second view after the fix" width="1244" height="718" loading="lazy">
+    <img class="top" src="img/leck_user2.jpg" alt="Second view before" width="1244" height="718" loading="lazy">
+    <span class="l">before</span><span class="r">after</span><div class="bar"></div>
+    <input type="range" min="0" max="100" value="50" aria-label="Second view before versus after">
+  </div>
+  <figcaption><b>The user's second view,</b> a little higher and further left. Before 0.14 at the wall, after 0.007–0.015.</figcaption>
+</figure>
+
+<div class="col">
+<h2 id="kosten">Cost</h2>
+<ul>
+  <li><b>Rays:</b> none extra. The test only reads depths that the existing rays deliver.</li>
+  <li><b>GPU time:</b> radiance cascades in total in the Release build: 2.9 ms in <code>Room 2</code>, 2.8 ms in <code>Room 0</code>, 3.4 ms in <code>car</code>. Before, 2.1–2.7 ms in the Debug build; a Release comparison with the old state is missing. Most of the extra cost is summing the origins. Since that runs in cascade 0 only and <code>RC_GATHER</code> does the rest, the <code>Probes</code> part costs 0.4–1.15 ms instead of 1.1–1.8 ms in the first attempt.</li>
+  <li><b>Memory:</b> 163 instead of 133 MB with one view, 244 instead of 193 MB with two: one word per direction bin of cascades 0 to 2 in the intermediate buffer and in both states of every view, and eight words per probe.</li>
+</ul>
+
+<h2 id="offen">What remains open</h2>
+<ul>
+  <li><b>Unknown directions are still extrapolated.</b> What no ray has seen counts as bright as what was seen, in the merge and in the output. Lumen fills such directions from its world cache.</li>
+  <li><b>No clamping in the temporal filter.</b> A bright old value can linger briefly after a move.</li>
+  <li><b>Rays per probe depend on screen area.</b> At grazing angles probes get few rays and therefore thinner depth data for the test.</li>
+  <li><b>Normal estimated from depth.</b> Inaccurate at grazing angles; only a fallback for the test, but relevant for ray starts.</li>
+</ul>
+
+<h2 id="lehren">Lessons</h2>
+<ol>
+  <li><b>Take the cause apart first.</b> The dump of the user's camera showed two separate faults. Without that split, every attempt would have fixed only one part and looked like a failure.</li>
+  <li><b>Cross-checks in the scene.</b> A thick wall, a block behind the wall: two changes in a project copy confirmed the cause faster than any calculation.</li>
+  <li><b>Use existing data instead of new rays.</b> Both visibility-ray methods were expensive. Lumen's test works with the depths that are there anyway.</li>
+  <li><b>Recalculate the reference's values.</b> Lumen's test distance did not fit cell probes. Only the offline calculation showed which distance is right for us.</li>
+  <li><b>Check it yourself before handing it over.</b> Measurement points alone are not enough. The pair test's edge spots were exactly where no measurement points were. Every intermediate state is now checked first with images from the user's view, at edges and against the original.</li>
+</ol>
+
+<footer>
+  Sources in the repository: <code>doc/RECHERCHE_RC_LECK.md</code>, <code>doc/PLAN_RC_WANDLECK.md</code>, <code>shaders/radiance_cascades.hlsl</code>, <a href="https://github.com/oyname/KROM/pull/110">PR #110</a>. Read: Freeman, Sannikov, Pitt-Francis, <i>Split Radiance Cascades</i> (2026), sections 3.1, 4.1, 7, 8.1; Sannikov, <i>Radiance Cascades</i> (2023); Unreal Engine 5.3, <code>LumenRadianceCache.usf</code> and <code>LumenRadianceCacheInterpolation.ush</code>; Wright, talk on Lumen's final gather. Previous report: <a href="../artikel_beleuchtung/index_en.html">Indirect light in KROM</a>.
+</footer>
+</div>
+</main>
+<script>
+{
+  for (const c of document.querySelectorAll('.cmp')) {
+    const r = c.querySelector('input');
+    const set = () => c.style.setProperty('--x', r.value + '%');
+    r.addEventListener('input', set);
+    set();
+  }
+}
+</script>
+</body>
+</html>

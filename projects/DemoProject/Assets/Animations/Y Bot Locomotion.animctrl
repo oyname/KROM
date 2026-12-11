@@ -7,7 +7,7 @@
       "id": "p1oc0",
       "name": "speed",
       "type": "float",
-      "default": 2.76757
+      "default": 3.08825
     },
     {
       "id": "pc43a",
@@ -132,7 +132,7 @@
     {
       "id": "ld7f1",
       "name": "Hit",
-      "weight": 0.5,
+      "weight": 0.19,
       "blend": "additive",
       "mask": [
       ],

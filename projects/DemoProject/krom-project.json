@@ -5,15 +5,16 @@
   "backend": "vulkan",
   "assetRoot": "Assets",
   "shaderCache": "shader-bin",
-  "editorScene": "Assets/Scenes/car.json",
+  "editorScene": "Assets/Scenes/Room 2.json",
   "sceneOrder": [
-    "car",
     "Room 2",
+    "car",
     "Ziel",
     "Room 0",
     "Room 1",
     "level 3",
-    "Time_Test"
+    "Time_Test",
+    "Fernschatten-Test"
   ],
   "buildExclude": [
   ],
@@ -26,6 +27,8 @@
     "vsync": false,
     "testBuild": 0,
     "exportBuild": 0,
+    "uiReferenceWidth": 1920,
+    "uiReferenceHeight": 1080,
     "gravity": [0, -9.81, 0],
     "collisionMask": [
       4294967295,
@@ -92,7 +95,18 @@
       "bloomThreshold": 0.02,
       "shadowSunResolution": 1024,
       "shadowLocalResolution": 2048,
-      "shadowFilter": 2
+      "shadowFilter": 2,
+      "giEnabled": true,
+      "giGather": "cascades",
+      "giCascadeSpacing": 0.25,
+      "giGatherHistory": 23,
+      "giStrength": 1,
+      "giFarShadows": true,
+      "giQuality": "high",
+      "giRayLength": 10,
+      "giRayBudgetK": 128,
+      "giCellSize": 0.5,
+      "giCacheHistory": 256
     }
   },
   "version": 1
