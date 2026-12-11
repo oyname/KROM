@@ -79,7 +79,7 @@ struct RadianceCascadesResources
     std::array<ShaderHandle, kOutputCount>   psOutput{};
     std::array<PipelineHandle, kOutputCount> outputPipelines{};
     // What starts and ends in one frame of a view, shared by the views.
-    BufferHandle work, bins, merged, irradiance;
+    BufferHandle work, bins;   // bins: after RC_ACCUMULATE also the merged light and the irradiance
     // What a view keeps from frame to frame (scene, game).
     struct View
     {

@@ -65,11 +65,16 @@ constexpr uint32_t kMoversSlot = 5u;        // the temporal pass
 constexpr uint32_t kLastViewSlot = 6u;      // the temporal pass
 constexpr uint32_t kLastViewVectors = 10u;
 constexpr uint32_t kParamsSlot = 7u;        // every pass
-constexpr uint32_t kUavCount = 5u;          // state, work, bins, merged, irradiance
+constexpr uint32_t kUavCount = 3u;          // state, work, bins
 constexpr uint32_t kWorkWords = 16u + 4u * Res::kSlots + 1u + 64u * 17u;   // + RC_EMITTER_COUNT, RC_EMITTER_LIST
 constexpr uint64_t kStateWords = uint64_t(Res::kTableWords) + Res::kSlots + 2ull * Res::kBins + Res::kDepthBins +   // + RC_DEPTHS
                                  2ull * 64u * Res::kPool[0];                                                    // + RC_NEE
 constexpr uint64_t kIrradianceWords = 2ull * 64u * Res::kPool[0];
+// RC_MERGED and RC_IRR of the shader: in the sums of light of the bins, unused after
+// RC_ACCUMULATE.
+constexpr uint64_t kMergedOffset = 0u;
+constexpr uint64_t kIrradianceOffset = Res::kBins;
+static_assert(kIrradianceOffset + kIrradianceWords <= 4ull * Res::kBins);
 
 uint32_t Groups(uint32_t threads) { return (threads + kGroup - 1u) / kGroup; }
 uint32_t Bins(uint32_t cascade) { return Res::kPool[cascade] * Res::Directions(cascade); }
@@ -114,7 +119,7 @@ void Release(Res& res)
     for (ShaderHandle& h : res.shaders) shader(h);
     for (ShaderHandle& h : res.psOutput) shader(h);
     shader(res.vsFullscreen);
-    for (BufferHandle* h : { &res.work, &res.bins, &res.merged, &res.irradiance })
+    for (BufferHandle* h : { &res.work, &res.bins })
         buffer(*h);
     for (auto& view : res.views)
     {
@@ -137,18 +142,20 @@ void Release(Res& res)
 
 // The copies the diagnosis reads (rc_probe_debug): state, work, merged, irradiance.
 constexpr uint64_t kDebugCopyWords[4] = { kStateWords, kWorkWords, Res::kBins, kIrradianceWords };
+constexpr uint64_t kDebugCopyOffsets[4] = { 0u, 0u, kMergedOffset, kIrradianceOffset };
 
 // Copies this frame's probes for the diagnosis. After TraceProbes, outside a pass.
 void CopyForDebug(ICommandList& cmd, Res& res, const Res::View& view, const RadianceCascadesConstants& c)
 {
     auto& d = res.debugCopy;
-    const BufferHandle sources[4] = { view.states[view.current], res.work, res.merged, res.irradiance };
+    const BufferHandle sources[4] = { view.states[view.current], res.work, res.bins, res.bins };
     for (uint32_t i = 0u; i < 4u; ++i)
     {
         if (!d.readback[i].IsValid())
             return;
         cmd.TransitionResource(sources[i], ResourceState::ShaderRead, ResourceState::CopySource);
-        cmd.CopyBuffer(d.readback[i], 0u, sources[i], 0u, kDebugCopyWords[i] * sizeof(uint32_t));
+        cmd.CopyBuffer(d.readback[i], 0u, sources[i], kDebugCopyOffsets[i] * sizeof(uint32_t),
+                       kDebugCopyWords[i] * sizeof(uint32_t));
         cmd.TransitionResource(sources[i], ResourceState::CopySource, ResourceState::ShaderRead);
     }
     std::copy_n(c.camera, 3u, d.camera);
@@ -215,9 +222,7 @@ bool Create(Res& res)
     }
     res.work = CreateStorage(device, kWorkWords, "RadianceCascades_Work");
     res.bins = CreateStorage(device, kBinWords, "RadianceCascades_Bins");
-    res.merged = CreateStorage(device, Res::kBins, "RadianceCascades_Merged");
-    res.irradiance = CreateStorage(device, kIrradianceWords, "RadianceCascades_Irradiance");
-    for (BufferHandle h : { res.work, res.bins, res.merged, res.irradiance })
+    for (BufferHandle h : { res.work, res.bins })
         ok = ok && h.IsValid();
     ok = ok && CreateView(device, res.views[0]);
     const auto createParams = [&](BufferHandle& cb, uint32_t stride, uint32_t count, const char* name)
@@ -327,6 +332,37 @@ Res::View* UseView(Res& res, const sc::SurfaceCacheFrameData& frame)
     return view;
 }
 
+// Of two views with buffers, the one unused for kViewIdle gives them back (its states,
+// 85 MiB, and its image); the place in use stays views[0]. Coming back, it starts
+// anew (UseView, TickRadianceCascades): its light settles within a few frames, as
+// after any pause. Between frames.
+constexpr auto kViewIdle = std::chrono::seconds(5);
+void ReleaseIdleView(Res& res)
+{
+    if (!res.views[1].states[0].IsValid())
+        return;
+    const auto now = std::chrono::steady_clock::now();
+    const uint32_t idle = res.views[1].time < res.views[0].time ? 1u : 0u;
+    if (now - res.views[idle].time < kViewIdle)
+        return;
+    if (idle == 0u)
+    {
+        std::swap(res.views[0], res.views[1]);
+        if (res.traced)
+            res.traced = res.traced == &res.views[0] ? &res.views[1] : &res.views[0];
+    }
+    Res::View& view = res.views[1];
+    if (res.traced == &view)
+        res.traced = nullptr;
+    for (BufferHandle& h : view.states)
+        if (h.IsValid())
+            res.device->DestroyBuffer(h);
+    ReleaseImage(*res.device, view.image);
+    view = {};
+    res.viewsWanted = 1u;
+    Debug::Log("RadianceCascadesFeature.cpp: second view unused, its GPU data released");
+}
+
 RadianceCascadesConstants MakeConstants(const Res& res, const float camera[3], uint32_t w, uint32_t h)
 {
     RadianceCascadesConstants c{};
@@ -357,7 +393,7 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
     view.known = true;
     res.traced = &view;
 
-    const BufferHandle uavs[kUavCount] = { view.states[view.current], res.work, res.bins, res.merged, res.irradiance };
+    const BufferHandle uavs[kUavCount] = { view.states[view.current], res.work, res.bins };
     for (uint32_t i = 0u; i < kUavCount; ++i)
     {
         cmd.TransitionResource(uavs[i], ResourceState::ShaderRead, ResourceState::UnorderedAccess);
@@ -451,7 +487,7 @@ void ExecuteOutput(const rendergraph::RGExecContext& ec, Res& res, sc::SurfaceCa
     cmd.SetShaderResource(kParamsSlot, UploadConstants(res, c), stage);
     cmd.SetShaderResource(TexSlots::PassSRV0, depth, stage);
     cmd.SetShaderResource(kStateSlot, probes ? view->states[view->current] : res.bins, stage);
-    cmd.SetShaderResource(kIrradianceSlot, res.irradiance, stage);
+    cmd.SetShaderResource(kIrradianceSlot, res.bins, stage);   // RC_IRR
     const uint32_t part = ec.BeginGpuPart();
     cmd.Draw(3u, 1u, 0u, 0u);
     ec.EndGpuPart("Output", part);
@@ -681,7 +717,7 @@ private:
 
 uint64_t RadianceCascadesMemory(uint32_t views)
 {
-    const uint64_t shared = kWorkWords + kBinWords + Res::kBins + kIrradianceWords;
+    const uint64_t shared = kWorkWords + kBinWords;   // RC_MERGED, RC_IRR inside the bins
     return (shared + 2ull * kStateWords * views) * sizeof(uint32_t);
 }
 
@@ -714,7 +750,10 @@ void TickRadianceCascades(Res& res)
     if (res.ready)
     {
         if (res.viewsWanted >= 2u && !res.views[1].states[0].IsValid())
+        {
             res.ready = CreateView(*res.device, res.views[1]);
+            res.views[1].time = std::chrono::steady_clock::now();   // not idle before its first frame
+        }
         for (auto& view : res.views)
             if (view.image.width != view.image.wantedWidth || view.image.height != view.image.wantedHeight)
                 res.ready = CreateImage(*res.device, view.image) && res.ready;
@@ -728,6 +767,7 @@ void TickRadianceCascades(Res& res)
         res.failed = true;
         return;
     }
+    ReleaseIdleView(res);
 
     // Diagnosis copy: map it a few frames after the copy, then free the GPU copies.
     auto& d = res.debugCopy;

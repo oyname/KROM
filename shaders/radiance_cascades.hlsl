@@ -112,6 +112,13 @@ static const uint RC_BINS = 3670016u;
 static const uint RC_DEPTH_BINS = 2621440u;   // RC_BIN_BASE[3]
 static const uint RC_FRAME_DEPTH = 4u * RC_BINS;
 static const uint RC_PROBE_SUMS = 4u * RC_BINS + 2u * RC_DEPTH_BINS;
+// After RC_ACCUMULATE no pass of the frame reads the sums of light of the bins (their
+// first 4 * RC_BINS words), so RC_MERGE and RC_IRRADIANCE write there: RC_MERGED, one
+// word per bin (RGB9E5, RC_NONE: nothing known), and RC_IRR, two words per probe of
+// cascade 0 and texel of its octahedron of normals (RC_IRRADIANCE). The next frame's
+// RC_CLEAR_BINS empties the sums again before RC_TRACE adds to them.
+static const uint RC_MERGED = 0u;
+static const uint RC_IRR = RC_BINS;
 static const uint RC_DEPTHS = RC_TABLE + RC_SLOTS + 2u * RC_BINS;
 static const float RC_SUM_SCALE = 256.0f;
 // Glowing instances are aimed at instead of being found by chance (next event
@@ -218,9 +225,7 @@ float RcCornerWeight(float3 f, uint i) { const float3 w = lerp(1.0f - f, f, floa
 // the keys of the slots, then the sums of the bins over the last frames.
 RWStructuredBuffer<uint> gState  : register(u0);
 RWStructuredBuffer<uint> gWork   : register(u1);   // counters per cascade, then RcInfo
-RWStructuredBuffer<uint> gBins   : register(u2);   // red, green, blue, passed << 16 | rays
-RWStructuredBuffer<uint> gMerged : register(u3);   // RGB9E5 per bin, RC_NONE: nothing known
-RWStructuredBuffer<uint> gIrr    : register(u4);   // RC_IRRADIANCE
+RWStructuredBuffer<uint> gBins   : register(u2);   // red, green, blue, passed << 16 | rays; later RC_MERGED, RC_IRR
 KROM_BUFFER_SRV(StructuredBuffer<uint>, gLast, 6); // the state of the last frame
 
 uint RcEmitterCount() { return min(gWork[RC_EMITTER_COUNT], RC_MAX_EMITTERS); }
@@ -338,7 +343,7 @@ uint RcFindEmitter(uint instance)
 }
 #else
 KROM_BUFFER_SRV(StructuredBuffer<uint>, gState, 6);
-KROM_BUFFER_SRV(StructuredBuffer<uint>, gIrr, 5);
+KROM_BUFFER_SRV(StructuredBuffer<uint>, gIrr, 5);   // gBins: RC_IRR
 #endif
 
 #if defined(RC_TRACE) || defined(RC_OUTPUT) || defined(RC_EMITTERS)
@@ -997,7 +1002,7 @@ void main(uint3 id : SV_DispatchThreadID)
     const uint counts = gState[RC_SUMS + bin * 2u + 1u];
     if (f16tof32(counts >> 16u) < 1e-3f)
     {
-        gMerged[bin] = RC_NONE;
+        gBins[RC_MERGED + bin] = RC_NONE;
         return;
     }
     float3 light = ScUnpackRgb9e5(gState[RC_SUMS + bin * 2u]);
@@ -1045,7 +1050,7 @@ void main(uint3 id : SV_DispatchThreadID)
             [unroll] for (uint k = 0u; k < 4u; ++k)
             {
                 const uint2 child = texel * 2u + uint2(k & 1u, k >> 1u);
-                const uint v = gMerged[first + child.y * side.x * 2u + child.x];
+                const uint v = gBins[RC_MERGED + first + child.y * side.x * 2u + child.x];
                 if (v != RC_NONE)
                 {
                     const float4 add = float4(ScUnpackRgb9e5(v), 1.0f) * w;
@@ -1062,15 +1067,15 @@ void main(uint3 id : SV_DispatchThreadID)
             light /= 1.0f - passed;   // nothing known beyond: as much as what ended here
         else
         {
-            gMerged[bin] = RC_NONE;
+            gBins[RC_MERGED + bin] = RC_NONE;
             return;
         }
     }
-    gMerged[bin] = ScPackRgb9e5(light);
+    gBins[RC_MERGED + bin] = ScPackRgb9e5(light);
 }
 
 #elif defined(RC_IRRADIANCE)
-// gIrr per probe of cascade 0 and texel of an 8 x 8 octahedron of normals: the
+// RC_IRR (in gBins) per probe of cascade 0 and texel of an 8 x 8 octahedron of normals: the
 // irradiance as RGB9E5 and the share of the hemisphere known.
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID, uint texel : SV_GroupIndex)
@@ -1088,14 +1093,14 @@ void main(uint3 id : SV_DispatchThreadID, uint texel : SV_GroupIndex)
     [loop] for (uint i = 0u; i < 128u; ++i)
     {
         const float c = saturate(dot(n, RcDirection((float2(i & 15u, i >> 4u) + 0.5f) / float2(16.0f, 8.0f))));
-        const uint v = gMerged[slot * 128u + i];
+        const uint v = gBins[RC_MERGED + slot * 128u + i];
         all += c;
         if (v != RC_NONE && c > 0.0f)
             sum += float4(ScUnpackRgb9e5(v), 1.0f) * c;
     }
     const float3 aimed = ScUnpackRgb9e5(gState[RC_NEE + id.x * 2u]);   // RC_EMISSIVE: slot * 64 + texel
-    gIrr[id.x * 2u] = ScPackRgb9e5(sum.rgb * (SC_PI / max(sum.a, 1e-4f)) + aimed);
-    gIrr[id.x * 2u + 1u] = asuint(sum.a / all);
+    gBins[RC_IRR + id.x * 2u] = ScPackRgb9e5(sum.rgb * (SC_PI / max(sum.a, 1e-4f)) + aimed);
+    gBins[RC_IRR + id.x * 2u + 1u] = asuint(sum.a / all);
 }
 
 #elif defined(RC_OUTPUT)
@@ -1150,8 +1155,8 @@ float4 RcIrradiance(float3 P, float3 n, uint lod)
         [unroll] for (uint k = 0u; k < 4u; ++k)
         {
             const uint word = ((slot - 1u) * 64u + texels[k]) * 2u;
-            const float known = asfloat(gIrr[word + 1u]);
-            sum += float4(ScUnpackRgb9e5(gIrr[word]), 1.0f) * (w * tw[k] * known * known);
+            const float known = asfloat(gIrr[RC_IRR + word + 1u]);
+            sum += float4(ScUnpackRgb9e5(gIrr[RC_IRR + word]), 1.0f) * (w * tw[k] * known * known);
         }
     }
     return sum;
