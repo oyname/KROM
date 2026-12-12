@@ -242,7 +242,7 @@ struct SurfaceCacheGrid
     static constexpr uint32_t kMaxDirtyBoxes = 64u;
     static constexpr uint32_t kDirtyBoxFloats = 12u;   // three float4 per box (CollectDirtyBoxes)
     static constexpr uint32_t kCounterWords = 32u;
-    static constexpr uint32_t kAccumWords = 22u;   // SC_ACCUM_WORDS (surface_cache_common.hlsl)
+    static constexpr uint32_t kAccumWords = 13u;   // SC_ACCUM_WORDS (surface_cache_common.hlsl)
     static constexpr uint32_t kReadbackInterval = 16u;   // frames between counter readbacks
     static constexpr uint32_t kReadbackFrames = 4u;
 
