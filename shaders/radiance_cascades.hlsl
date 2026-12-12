@@ -65,7 +65,8 @@ struct RadianceCascadeParams
     uint   cascade;   // of the dispatch
     uint   frame;     // of the view; turns the rays from frame to frame
     float  decay;     // weight of the sums of the last frames; 0: none
-    uint3  pad;
+    uint   stats;     // 1: RC_ACCUMULATE measures the fullest bins (rc_probe_debug)
+    uint2  pad;
 };
 KROM_BUFFER_SRV(StructuredBuffer<RadianceCascadeParams>, gParams, 7);
 
@@ -75,6 +76,7 @@ KROM_BUFFER_SRV(StructuredBuffer<RadianceCascadeParams>, gParams, 7);
 #define rcCascade (gParams[0].cascade)
 #define rcFrame   (gParams[0].frame)
 #define rcDecay   (gParams[0].decay)
+#define rcStats   (gParams[0].stats)
 
 #if !defined(RC_BLUR_X) && !defined(RC_BLUR_Y) && !defined(RC_TEMPORAL) && !defined(RC_UPSAMPLE)
 
@@ -707,13 +709,16 @@ void main(uint3 gid : SV_GroupID, uint thread : SV_GroupIndex)
     const uint slot = gid.x;
     const bool used = slot < min(gWork[0], RC_POOL[0]);
     const uint samples = used ? min(gBins[RcProbeSums(0u, slot) + 7u], RC_NEE_SAMPLES) : 0u;
+    // Without emitters every sample is dark (RC_TRACE does not write them): the frame
+    // adds nothing but its weight, so the history fades as with dark samples.
+    const uint lit = RcEmitterCount() > 0u ? samples : 0u;
     [unroll] for (uint h = 0u; h < RC_NEE_SAMPLES / 64u; ++h)
     {
         const uint k = thread + h * 64u;
         gsAim[k] = float4(0.0f, 0.0f, 1.0f, 0.0f);
         gsNormal[k] = float3(0.0f, 0.0f, 1.0f);
         gsLight[k] = float3(0.0f, 0.0f, 0.0f);
-        if (k < samples)
+        if (k < lit)
         {
             const uint at = RC_NEE_LIST + (slot * RC_NEE_SAMPLES + k) * 3u;
             gsLight[k] = ScUnpackRgb9e5(gBins[at]);
@@ -725,10 +730,10 @@ void main(uint3 gid : SV_GroupID, uint thread : SV_GroupIndex)
     [unroll] for (uint h2 = 0u; h2 < RC_NEE_SAMPLES / 64u; ++h2)
     {
         const uint k = thread + h2 * 64u;
-        if (k < samples && any(gsLight[k] > 0.0f))
+        if (k < lit && any(gsLight[k] > 0.0f))
         {
             float could = 0.0f;
-            [loop] for (uint j = 0u; j < samples; ++j)
+            [loop] for (uint j = 0u; j < lit; ++j)
                 could += dot(gsNormal[j], gsAim[k].xyz) > 0.0f ? 1.0f : 0.0f;
             gsAim[k].w = 1.0f / max(could, 1.0f);
         }
@@ -744,7 +749,7 @@ void main(uint3 gid : SV_GroupID, uint thread : SV_GroupIndex)
     n = normalize(n);
     // The estimate of this frame; over the frames it is weighted by the samples behind it.
     float3 frame = float3(0.0f, 0.0f, 0.0f);
-    [loop] for (uint k = 0u; k < samples; ++k)
+    [loop] for (uint k = 0u; k < lit; ++k)
         frame += gsLight[k] * (gsAim[k].w * saturate(dot(n, gsAim[k].xyz)));
     float weight = (float)samples;
     float3 sum = frame * weight;
@@ -838,9 +843,11 @@ void main(uint3 id : SV_DispatchThreadID)
                 direction = RcPackDirection(d);
             }
         }
+        // Without emitters RC_EMISSIVE needs the number of samples only (word 7 of the
+        // probe sums): all of them are dark.
         const uint normal = RcPackDirection(n);
         [unroll] for (uint q = 0u; q < 2u; ++q)
-            if (places[q] < RC_NEE_SAMPLES)
+            if (emitters > 0u && places[q] < RC_NEE_SAMPLES)
             {
                 const uint at = RC_NEE_LIST + (probes[q] * RC_NEE_SAMPLES + places[q]) * 3u;
                 gBins[at] = light;
@@ -948,11 +955,15 @@ void main(uint3 id : SV_DispatchThreadID)
     const uint frameRays = withDepth ? gBins[RC_FRAME_DEPTH + bin * 2u + 1u] : 0u;
     float depthSum = withDepth ? (float)gBins[RC_FRAME_DEPTH + bin * 2u] * 0.01f : 0.0f;
     float depthWeight = (float)frameRays;
-    // Measurement for rc_probe_debug: the fullest bins of this frame.
-    InterlockedMax(gWork[RC_STAT_RAYS + rcCascade], packed & 0xFFFFu);
-    InterlockedMax(gWork[RC_STAT_LIGHT], max(max(gBins[bin * 4u], gBins[bin * 4u + 1u]), gBins[bin * 4u + 2u]));
-    if (withDepth)
-        InterlockedMax(gWork[RC_STAT_DEPTH_RAYS], frameRays);
+    // Measurement for rc_probe_debug: the fullest bins of this frame. Only in the frame
+    // of a diagnosis copy: millions of threads would meet at these few words otherwise.
+    if (rcStats != 0u)
+    {
+        InterlockedMax(gWork[RC_STAT_RAYS + rcCascade], packed & 0xFFFFu);
+        InterlockedMax(gWork[RC_STAT_LIGHT], max(max(gBins[bin * 4u], gBins[bin * 4u + 1u]), gBins[bin * 4u + 2u]));
+        if (withDepth)
+            InterlockedMax(gWork[RC_STAT_DEPTH_RAYS], frameRays);
+    }
     if (rcDecay > 0.0f)
     {
         // The same probe in the last frame, if it had one.
@@ -1076,13 +1087,26 @@ void main(uint3 id : SV_DispatchThreadID)
 
 #elif defined(RC_IRRADIANCE)
 // RC_IRR (in gBins) per probe of cascade 0 and texel of an 8 x 8 octahedron of normals: the
-// irradiance as RGB9E5 and the share of the hemisphere known.
+// irradiance as RGB9E5 and the share of the hemisphere known. The 128 directions of the
+// probe and their light are the same for all 64 normals: the group loads them once.
+groupshared float3 gsDirection[128];
+groupshared uint gsMerged[128];
+
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID, uint texel : SV_GroupIndex)
 {
+    // No return before the barrier (FXC).
     const uint slot = id.x / 64u;
-    if (slot >= min(gWork[0], RC_POOL[0]))
-        return;
+    const bool used = slot < min(gWork[0], RC_POOL[0]);
+    [unroll] for (uint h = 0u; h < 2u; ++h)
+    {
+        const uint i = texel + h * 64u;
+        gsDirection[i] = RcDirection((float2(i & 15u, i >> 4u) + 0.5f) / float2(16.0f, 8.0f));
+        gsMerged[i] = used ? gBins[RC_MERGED + slot * 128u + i] : RC_NONE;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (!used)
+        return;   // after the barrier
     const float2 oct = (float2(texel & 7u, texel >> 3u) + 0.5f) / 4.0f - 1.0f;
     float3 n = float3(oct, 1.0f - abs(oct.x) - abs(oct.y));
     if (n.z < 0.0f)
@@ -1092,8 +1116,8 @@ void main(uint3 id : SV_DispatchThreadID, uint texel : SV_GroupIndex)
     float all = 0.0f;
     [loop] for (uint i = 0u; i < 128u; ++i)
     {
-        const float c = saturate(dot(n, RcDirection((float2(i & 15u, i >> 4u) + 0.5f) / float2(16.0f, 8.0f))));
-        const uint v = gBins[RC_MERGED + slot * 128u + i];
+        const float c = saturate(dot(n, gsDirection[i]));
+        const uint v = gsMerged[i];
         all += c;
         if (v != RC_NONE && c > 0.0f)
             sum += float4(ScUnpackRgb9e5(v), 1.0f) * c;

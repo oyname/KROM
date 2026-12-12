@@ -388,6 +388,7 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
     const float elapsed = std::chrono::duration<float>(now - view.traced).count();
     c.decay = view.known && res.settings.smoothing > 0.0f && elapsed < 0.5f ? std::exp(-elapsed / res.settings.smoothing) : 0.0f;
     c.frame = ++view.frame;
+    c.stats = res.debugCopy.state == Res::DebugCopy::State::Requested ? 1u : 0u;
     view.current ^= 1u;
     view.traced = now;
     view.known = true;
@@ -435,14 +436,17 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
         run(Res::kTrace, 0u, gx, gy);
     });
     timed("Emissive", [&] { run(Res::kEmissive, 0u, Res::kPool[0]); });
-    timed("Merge", [&]
+    timed("Accumulate", [&]
     {
         for (uint32_t i = 0u; i < Res::kCascades; ++i)
             run(Res::kAccumulate, i, Groups(Bins(i)));
+    });
+    timed("Merge", [&]
+    {
         for (uint32_t i = Res::kCascades; i-- > 0u;)
             run(Res::kMerge, i, Bins(i) / 32u);
-        run(Res::kIrradiance, 0u, Res::kPool[0]);
     });
+    timed("Irradiance", [&] { run(Res::kIrradiance, 0u, Res::kPool[0]); });
     for (uint32_t i = 0u; i < kUavCount; ++i)
     {
         cmd.SetUnorderedAccess(i, BufferHandle::Invalid(), stage);

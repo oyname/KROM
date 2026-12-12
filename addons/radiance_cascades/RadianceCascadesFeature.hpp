@@ -42,7 +42,8 @@ struct RadianceCascadesConstants
     uint32_t cascade = 0u;
     uint32_t frame = 0u;
     float    decay = 0.0f;      // weight of the sums of the last frames
-    uint32_t pad[3] = {};
+    uint32_t stats = 0u;        // 1: RC_ACCUMULATE measures the fullest bins (a diagnosis copy is taken)
+    uint32_t pad[2] = {};
 };
 static_assert(sizeof(RadianceCascadesConstants) == 48u, "RadianceCascadesConstants layout");
 
