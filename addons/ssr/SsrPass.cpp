@@ -120,6 +120,23 @@ float ViewDepth(float3 positionWS)
 {
     return dot(positionWS - cameraPositionWS.xyz, normalize(cameraForwardWS.xyz));
 }
+
+// invViewProj folded with a world axis a: dot(row, (ndc, depth, 1)) / w equals
+// dot(WorldFromDepth(...), a), without reconstructing the position.
+float4 InvViewProjAlong(float3 a)
+{
+    return invViewProjMatrix[0] * a.x + invViewProjMatrix[1] * a.y + invViewProjMatrix[2] * a.z;
+}
+
+// View depth of a depth-buffer sample at ndc: ViewDepth(WorldFromDepth(...)) with
+// two dot products instead of a matrix product and a normalize.
+float ViewDepthFromDepth(float2 ndc, float depth)
+{
+    const float3 fwd = normalize(cameraForwardWS.xyz);
+    const float4 h = float4(ndc, depth, 1.0f);
+    return dot(InvViewProjAlong(fwd), h) / max(abs(dot(invViewProjMatrix[3], h)), 1e-6f) -
+           dot(cameraPositionWS.xyz, fwd);
+}
 )";
 
 // MSAA: the opaque pass wrote multisampled inputs. Normal and roughness come
@@ -177,25 +194,64 @@ SamplerState      sPoint           : register(s2);
 static const int kSteps  = 48;
 static const int kRefine = 6;
 
-bool Project(float3 positionWS, out float2 uv)
+// The reflected ray, prepared once per pixel. Along origin + R * t its clip
+// position, view depth and height over the start plane are linear in t; the
+// scene surface under a ray point needs three rows of invViewProj (w, view
+// depth, height) instead of a full reconstruction. A step then costs one depth
+// fetch, a divide and a few dot products instead of two matrix products.
+struct SsrRay
 {
-    const float4 clip = mul(viewProjMatrix, float4(positionWS, 1.0f));
+    float4 clipO, clipR;       // clip position: clipO + clipR * t
+    float  viewO, viewR;       // view depth of the ray point
+    float  heightO, heightR;   // height of the ray point over the start plane
+    float4 rowW, rowF, rowN;   // invViewProj: w, along the forward axis, along Ng
+    float  camF, planeN;       // dot(camera, forward), dot(P, Ng)
+};
+
+SsrRay MakeRay(float3 origin, float3 R, float3 P, float3 Ng)
+{
+    const float3 fwd = normalize(cameraForwardWS.xyz);
+    SsrRay r;
+    r.clipO = mul(viewProjMatrix, float4(origin, 1.0f));
+    r.clipR = mul(viewProjMatrix, float4(R, 0.0f));
+    r.camF = dot(cameraPositionWS.xyz, fwd);
+    r.viewO = dot(origin, fwd) - r.camF;
+    r.viewR = dot(R, fwd);
+    r.heightO = dot(origin - P, Ng);
+    r.heightR = dot(R, Ng);
+    r.rowW = invViewProjMatrix[3];
+    r.rowF = InvViewProjAlong(fwd);
+    r.rowN = InvViewProjAlong(Ng);
+    r.planeN = dot(P, Ng);
+    return r;
+}
+
+// Screen position of the ray point t (ndc and uv); false off screen or behind the
+// camera (uv then (0, 0)).
+bool RayToScreen(SsrRay r, float t, out float2 ndc, out float2 uv)
+{
+    const float4 clip = r.clipO + r.clipR * t;
+    ndc = float2(-1.0f, 1.0f);
     uv = float2(0.0f, 0.0f);
     if (clip.w <= 1e-4f)
         return false;
-    const float2 ndc = clip.xy / clip.w;
+    ndc = clip.xy / clip.w;
     uv = float2(ndc.x * 0.5f + 0.5f, 0.5f - ndc.y * 0.5f);
     return all(uv >= 0.0f.xx) && all(uv <= 1.0f.xx);
 }
 
-// Scene surface at uv: world position and view depth (sky = very far).
-// One depth fetch and one reconstruction serve both.
-float3 ScenePosition(float2 uv, out float viewDepth)
+// The scene surface under the ray point t: diff = view depth of the ray point
+// minus the scene's (sky = very far), and the heights over the start plane of
+// the scene surface and of the ray point.
+void SceneAt(SsrRay r, float t, float2 ndc, float2 uv, out float diff, out float sceneHeight, out float rayHeight)
 {
     const float d = tSceneDepth.SampleLevel(sPoint, uv, 0);
-    const float3 S = WorldFromDepth(uv, d);
-    viewDepth = d <= 0.0f ? 1e30f : ViewDepth(S);   // reversed depth: far/sky = 0
-    return S;
+    const float4 h = float4(ndc, d, 1.0f);
+    const float invW = 1.0f / max(abs(dot(r.rowW, h)), 1e-6f);
+    const float sceneDepth = d <= 0.0f ? 1e30f : dot(r.rowF, h) * invW - r.camF;   // reversed depth: far/sky = 0
+    diff = r.viewO + r.viewR * t - sceneDepth;
+    sceneHeight = dot(r.rowN, h) * invW - r.planeN;
+    rayHeight = r.heightO + r.heightR * t;
 }
 
 // Interleaved gradient noise: start offset per pixel against banding.
@@ -264,21 +320,24 @@ float4 main(PSInput IN) : SV_TARGET
     // meets the next surface is not in the screen data: a "hit" found then
     // lies on some other, visible surface (e.g. the floor in front of a
     // sphere instead of the floor under it) and is rejected.
+    const SsrRay ray = MakeRay(origin, R, P, Ng);
     float frontT = 0.0f;
     float hitT = -1.0f;
     bool occluded = false;
+    // The values of the point hi of the search below: the march hands over its hit.
+    float2 hiUV = float2(0.0f, 0.0f);
+    bool hiOnScreen = false;
+    float hiDiff = 0.0f, hiSceneHeight = 0.0f, hiRayHeight = 0.0f;
     [loop]
     for (int i = 1; i <= kSteps; ++i)
     {
         float f = (float(i) - 1.0f + jitter) / float(kSteps);
         const float t = max(f * f * ssrMaxDistance, 1e-3f);
-        const float3 Q = origin + R * t;
-        float2 quv;
-        if (!Project(Q, quv))
+        float2 qndc, quv;
+        if (!RayToScreen(ray, t, qndc, quv))
             break;
-        float sceneDepth;
-        const float3 S = ScenePosition(quv, sceneDepth);
-        const float diff = ViewDepth(Q) - sceneDepth;
+        float diff, sceneHeight, rayHeight;
+        SceneAt(ray, t, qndc, quv, diff, sceneHeight, rayHeight);
         if (diff <= 0.0f)
         {
             frontT = t;
@@ -291,13 +350,16 @@ float4 main(PSInput IN) : SV_TARGET
         // the start plane is that artefact and counts as "in front"; one
         // clearly below it (a curved start surface, an object in front)
         // really hides the ray.
-        const float sceneHeight = dot(S - P, Ng);
-        const float rayHeight = dot(Q - P, Ng);
         if (sceneHeight > 0.5f * rayHeight)
         {
             if (!occluded && diff < ssrThickness + t * 0.02f)
             {
                 hitT = t;
+                hiUV = quv;
+                hiOnScreen = true;
+                hiDiff = diff;
+                hiSceneHeight = sceneHeight;
+                hiRayHeight = rayHeight;
                 break;
             }
             occluded = true;
@@ -323,31 +385,29 @@ float4 main(PSInput IN) : SV_TARGET
     for (int k = 0; k < kRefine; ++k)
     {
         const float mid = 0.5f * (lo + hi);
-        const float3 M = origin + R * mid;
-        float2 muv;
-        Project(M, muv);
-        float sceneDepth;
-        const float3 S = ScenePosition(muv, sceneDepth);
-        const bool behind = ViewDepth(M) - sceneDepth > 0.0f &&
-                            dot(S - P, Ng) > 0.5f * dot(M - P, Ng);
+        float2 mndc, muv;
+        const bool onScreen = RayToScreen(ray, mid, mndc, muv);
+        float diff, sceneHeight, rayHeight;
+        SceneAt(ray, mid, mndc, muv, diff, sceneHeight, rayHeight);
+        const bool behind = diff > 0.0f && sceneHeight > 0.5f * rayHeight;
         if (behind)
+        {
             hi = mid;
+            hiUV = muv;
+            hiOnScreen = onScreen;
+            hiDiff = diff;
+            hiSceneHeight = sceneHeight;
+            hiRayHeight = rayHeight;
+        }
         else
             lo = mid;
     }
-    float2 hitUV;
-    const float3 H = origin + R * hi;
-    if (!Project(H, hitUV))
+    // The refined point must still be a valid hit (its values are kept from the
+    // step that moved hi there, no new fetch).
+    const float2 hitUV = hiUV;
+    if (!hiOnScreen || hiDiff < 0.0f || hiDiff > ssrThickness + hi * 0.02f ||
+        hiSceneHeight <= 0.5f * hiRayHeight)
         return float4(0.0f, 0.0f, 0.0f, 0.0f);
-    // The refined point must still be a valid hit.
-    {
-        float sceneDepth;
-        const float3 S = ScenePosition(hitUV, sceneDepth);
-        const float hitDiff = ViewDepth(H) - sceneDepth;
-        if (hitDiff < 0.0f || hitDiff > ssrThickness + hi * 0.02f ||
-            dot(S - P, Ng) <= 0.5f * dot(H - P, Ng))
-            return float4(0.0f, 0.0f, 0.0f, 0.0f);
-    }
 
     float confidence = 1.0f;
     // The ray met the back of a surface: that is not what it would see.
@@ -381,7 +441,7 @@ float LinearDepthAt(int2 pixel)
 {
     const float d = tSceneDepth.Load(int3(pixel, 0));
     const float2 uv = (float2(pixel) + 0.5f) / max(screenSize.xy, float2(1.0f, 1.0f));
-    return ViewDepth(WorldFromDepth(uv, d));
+    return ViewDepthFromDepth(float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f), d);
 }
 
 bool HasReflection(float4 nr)
