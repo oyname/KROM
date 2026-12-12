@@ -48,6 +48,95 @@ void ReadColor(const serialization::JsonValue& v, const char* key, const char* a
     ReadFloat(v, alphaKey, out.w);
 }
 
+constexpr size_t kMaxCurveKeys = 64u;
+
+void WriteCurve(serialization::JsonWriter& w, const char* key, const std::vector<ParticleCurveKey>& keys)
+{
+    w.BeginArray(key);
+    for (const auto& k : keys)
+    {
+        w.BeginObject();
+        w.WriteFloat("time", k.time);
+        w.WriteFloat("value", k.value);
+        w.EndObject();
+    }
+    w.EndArray();
+}
+
+void WriteGradient(serialization::JsonWriter& w, const char* key, const std::vector<ParticleColorKey>& keys)
+{
+    w.BeginArray(key);
+    for (const auto& k : keys)
+    {
+        w.BeginObject();
+        w.WriteFloat("time", k.time);
+        w.WriteVec3("color", k.color);
+        w.EndObject();
+    }
+    w.EndArray();
+}
+
+// A list without one usable point keeps the current curve (returns false).
+bool ReadCurve(const serialization::JsonValue& v, const char* key, std::vector<ParticleCurveKey>& out)
+{
+    const auto* list = v.Get(key);
+    if (!list || !list->IsArray())
+        return false;
+    std::vector<ParticleCurveKey> keys;
+    for (const auto& item : list->arrayVal)
+    {
+        if (!item.IsObject() || keys.size() >= kMaxCurveKeys)
+            continue;
+        ParticleCurveKey k{std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::quiet_NaN()};
+        ReadFloat(item, "time", k.time);
+        ReadFloat(item, "value", k.value);
+        if (std::isfinite(k.time) && std::isfinite(k.value))
+            keys.push_back(k);
+    }
+    if (keys.empty())
+        return false;
+    SortParticleCurve(keys);
+    out = std::move(keys);
+    return true;
+}
+
+// Color points; a point that still carries "alpha" (one list for both) also
+// gives an opacity point into alphaOut.
+bool ReadGradient(const serialization::JsonValue& v, const char* key, std::vector<ParticleColorKey>& out,
+                  std::vector<ParticleCurveKey>* alphaOut = nullptr)
+{
+    const auto* list = v.Get(key);
+    if (!list || !list->IsArray())
+        return false;
+    std::vector<ParticleColorKey> keys;
+    std::vector<ParticleCurveKey> alphas;
+    for (const auto& item : list->arrayVal)
+    {
+        if (!item.IsObject() || keys.size() >= kMaxCurveKeys)
+            continue;
+        ParticleColorKey k{std::numeric_limits<float>::quiet_NaN()};
+        ReadFloat(item, "time", k.time);
+        ReadVec3(item, "color", k.color);
+        if (!std::isfinite(k.time) || !std::isfinite(k.color.x) || !std::isfinite(k.color.y) || !std::isfinite(k.color.z))
+            continue;
+        keys.push_back(k);
+        float alpha = std::numeric_limits<float>::quiet_NaN();
+        ReadFloat(item, "alpha", alpha);
+        if (std::isfinite(alpha))
+            alphas.push_back({k.time, alpha});
+    }
+    if (keys.empty())
+        return false;
+    SortParticleCurve(keys);
+    out = std::move(keys);
+    if (alphaOut && !alphas.empty())
+    {
+        SortParticleCurve(alphas);
+        *alphaOut = std::move(alphas);
+    }
+    return true;
+}
+
 const char* FrameAnimationName(ParticleFrameAnimation mode)
 {
     switch (mode)
@@ -147,10 +236,10 @@ void WriteParticleEmitterFields(serialization::JsonWriter& w, const ParticleEmit
     w.WriteVec3 ("velocityRandom",   c.velocityRandom);
     w.WriteVec3 ("gravity",          c.gravity);
     w.WriteFloat("drag",             c.drag);
-    w.WriteFloat("startSize",        c.startSize);
-    w.WriteFloat("endSize",          c.endSize);
-    WriteColor(w, "startColor", "startAlpha", c.startColor);
-    WriteColor(w, "endColor",   "endAlpha",   c.endColor);
+    WriteCurve(w, "sizeOverLifetime", c.sizeOverLifetime);
+    WriteGradient(w, "colorOverLifetime", c.colorOverLifetime);
+    WriteCurve(w, "alphaOverLifetime", c.alphaOverLifetime);
+    WriteCurve(w, "speedOverLifetime", c.speedOverLifetime);
     w.WriteFloat("intensity",        c.intensity);
     w.WriteString("blendMode",       c.blendMode == ParticleBlendMode::Additive ? "additive" : "alpha");
     w.WriteString("texturePath",     c.texturePath);
@@ -224,10 +313,29 @@ void ReadParticleEmitterFields(const serialization::JsonValue& v, ParticleEmitte
     ReadVec3 (v, "velocityRandom",   c.velocityRandom);
     ReadVec3 (v, "gravity",          c.gravity);
     ReadFloat(v, "drag",             c.drag);
-    ReadFloat(v, "startSize",        c.startSize);
-    ReadFloat(v, "endSize",          c.endSize);
-    ReadColor(v, "startColor", "startAlpha", c.startColor);
-    ReadColor(v, "endColor",   "endAlpha",   c.endColor);
+    // Older files keep a start and an end value: they become a curve with two points.
+    if (!ReadCurve(v, "sizeOverLifetime", c.sizeOverLifetime) && (v.Get("startSize") || v.Get("endSize")))
+    {
+        float start = EvaluateParticleCurve(c.sizeOverLifetime, 0.f, 0.f);
+        float end = EvaluateParticleCurve(c.sizeOverLifetime, 1.f, 0.f);
+        ReadFloat(v, "startSize", start);
+        ReadFloat(v, "endSize", end);
+        c.sizeOverLifetime = {{0.f, start}, {1.f, end}};
+    }
+    if (!ReadGradient(v, "colorOverLifetime", c.colorOverLifetime, &c.alphaOverLifetime) &&
+        (v.Get("startColor") || v.Get("startAlpha") || v.Get("endColor") || v.Get("endAlpha")))
+    {
+        const math::Vec3 a = EvaluateParticleColor(c.colorOverLifetime, 0.f);
+        const math::Vec3 b = EvaluateParticleColor(c.colorOverLifetime, 1.f);
+        math::Vec4 start{a.x, a.y, a.z, EvaluateParticleCurve(c.alphaOverLifetime, 0.f, 1.f)};
+        math::Vec4 end{b.x, b.y, b.z, EvaluateParticleCurve(c.alphaOverLifetime, 1.f, 1.f)};
+        ReadColor(v, "startColor", "startAlpha", start);
+        ReadColor(v, "endColor", "endAlpha", end);
+        c.colorOverLifetime = {{0.f, {start.x, start.y, start.z}}, {1.f, {end.x, end.y, end.z}}};
+        c.alphaOverLifetime = {{0.f, start.w}, {1.f, end.w}};
+    }
+    (void)ReadCurve(v, "alphaOverLifetime", c.alphaOverLifetime);
+    (void)ReadCurve(v, "speedOverLifetime", c.speedOverLifetime);
     ReadFloat(v, "intensity",        c.intensity);
     if (const auto* n = v.Get("blendMode"); n && n->IsString())
         c.blendMode = n->AsString() == "additive" ? ParticleBlendMode::Additive : ParticleBlendMode::Alpha;

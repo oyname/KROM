@@ -5,6 +5,7 @@
 #include "addons/editor/EditorScriptAssets.hpp"
 #include "addons/editor/EditorThumbnailCache.hpp"
 #include "addons/editor/EditorUiWindow.hpp"
+#include "addons/editor/EditorParticleWindow.hpp"
 #include "assets/AssetPipeline.hpp"
 #include "core/AtomicTextFile.hpp"
 #include "core/Debug.hpp"
@@ -277,6 +278,7 @@ void UpdateLiveState(EditorFrameContext& ctx, const fs::path& from, const fs::pa
         if (auto environment = RelocateAssetReference(ctx.state.environmentTexturePath, relocation))
             ctx.state.environmentTexturePath = *environment;
         RelocateOpenUiLayouts(relocation);
+        RelocateOpenParticleEffects(relocation);
     }
 
     if (AssetBrowserState* browser = ctx.state.assetBrowser)

@@ -3864,6 +3864,9 @@ void RunInAnimationPreview(EditorFrameContext& ctx, const std::function<void()>&
     const float savedX = ctx.renderViewX, savedY = ctx.renderViewY;
     const float savedWidth = ctx.renderViewWidth, savedHeight = ctx.renderViewHeight;
     const bool savedHovered = ctx.sceneViewHovered;
+    // Scene icons are not drawn in the preview, so they must not catch the gizmo's clicks.
+    const bool savedIcons = state.showEditorIcons;
+    state.showEditorIcons = false;
 
     state.editorCamera.position = state.animationPreviewEye;
     state.editorCamera.yawDeg = w.yawDeg;
@@ -3896,6 +3899,7 @@ void RunInAnimationPreview(EditorFrameContext& ctx, const std::function<void()>&
     ctx.renderViewY = savedY;
     ctx.renderViewWidth = savedWidth;
     ctx.renderViewHeight = savedHeight;
+    state.showEditorIcons = savedIcons;
     ctx.sceneViewHovered = savedHovered;
 }
 

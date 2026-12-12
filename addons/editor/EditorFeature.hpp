@@ -137,10 +137,12 @@ struct EditorState
     bool                   animationWindowOpen        = false;
     bool                   controllerWindowOpen       = false;
     bool                   uiWindowOpen               = false;
+    bool                   particleWindowOpen         = false;
     EditorWindowPlacement  materialWindowPlacement;
     EditorWindowPlacement  animationWindowPlacement;
     EditorWindowPlacement  controllerWindowPlacement;
     EditorWindowPlacement  uiWindowPlacement;
+    EditorWindowPlacement  particleWindowPlacement;
     EditorWindowPlacement  profilerWindowPlacement;
     bool                   animationPreviewActive     = false;
     math::Vec3             animationPreviewEye{0.f, 1.f, 3.f};
@@ -150,6 +152,15 @@ struct EditorState
     float                  animationPreviewFovDeg     = 35.f;
     float                  animationPreviewNear       = 0.02f;
     math::Vec3             animationPreviewGridCamera{0.f, 1.f, 3.f};
+    // Camera of the particle window's preview (set while it is drawn).
+    bool                   particlePreviewActive      = false;
+    math::Vec3             particlePreviewEye{0.f, 1.f, 6.f};
+    math::Vec3             particlePreviewTarget{0.f, 1.f, 0.f};
+    float                  particlePreviewFar         = 2000.f;
+    float                  particlePreviewAspect      = 1.f;
+    float                  particlePreviewFovDeg      = 35.f;
+    float                  particlePreviewNear        = 0.02f;
+    bool                   particlePreviewLight       = false;   // light gray instead of dark background
     float                  gizmoScaleFactor           = 1.f;
     bool                   viewportOrthographic       = false;
     const char*            viewportViewName           = nullptr;
@@ -418,6 +429,7 @@ struct EditorFrameContext
     uint32_t           materialPreviewWidth  = 256u;
     uint32_t           materialPreviewHeight = 256u;
     std::function<void*()> animationPreviewTexture;
+    std::function<void*()> particlePreviewTexture;
     std::function<void*()> prefabPreviewTexture; // ImGui-Texture-ID fuer Prefab-Vorschau
     RenderTargetHandle prefabPreviewRT;
     uint32_t           prefabPreviewWidth  = 512u;

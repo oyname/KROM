@@ -18,7 +18,6 @@ constexpr float kMaxStep = 0.1f;
 constexpr float kMinLoopDuration = 0.05f;
 constexpr double kMaxPrewarmDuration = 600.;
 
-[[nodiscard]] float Lerp(float a, float b, float t) noexcept { return a + (b - a) * t; }
 
 // Unterhalb davon gilt ein Aufprall als Ruhe (kein endloses Mini-Huepfen).
 constexpr float kRestSpeed = 0.15f;
@@ -305,7 +304,7 @@ void ParticleSystem::UpdateFrame(Particle& p)
 
 math::Vec2 ParticleSystem::ParticleSize(const Particle& particle, const ParticleEmitterComponent& params)
 {
-    const float s = Lerp(params.startSize, params.endSize, std::clamp(particle.age / particle.lifetime, 0.f, 1.f));
+    const float s = EvaluateParticleCurve(params.sizeOverLifetime, std::clamp(particle.age / particle.lifetime, 0.f, 1.f), 0.f);
     math::Vec2 size = particle.sizeOverride.x > 0.f ? particle.sizeOverride : math::Vec2{s, s};
     if (!particle.look->frames.empty())
     {
@@ -525,6 +524,10 @@ ParticleID ParticleSystem::Spawn(EmitterState& state, const WorldTransformCompon
         std::isfinite(animation.fps) && animation.fps > 0.f)
         particle.animTime = random * range.Count() / animation.fps;
     UpdateFrame(particle);
+    // Born below the floor (a floor raised above the emitter): start on it, as the
+    // simulation would put it there one step later. Else it shows below for a frame.
+    if (p.collideWithFloor)
+        particle.position.y = std::max(particle.position.y, state.floorY + FloorOffset(particle, p));
     uint32_t slotIndex;
     if (m_freeSlots.empty())
     {
@@ -625,6 +628,9 @@ void ParticleSystem::Simulate(EmitterState& state, float dt, size_t firstParticl
 {
     const ParticleEmitterComponent& p = state.params;
     const float dragFactor = std::max(0.f, 1.f - p.drag * dt);
+    // A curve that is 1 everywhere changes nothing: skip it per particle.
+    const bool speedCurve = std::any_of(p.speedOverLifetime.begin(), p.speedOverLifetime.end(),
+                                        [](const ParticleCurveKey& key) { return key.value != 1.f; });
     auto& particles = state.particles;
     for (size_t i = firstParticle; i < particles.size();)
     {
@@ -645,7 +651,10 @@ void ParticleSystem::Simulate(EmitterState& state, float dt, size_t firstParticl
             continue;
         }
         particle.velocity = (particle.velocity + p.gravity * dt) * dragFactor;
-        particle.position = particle.position + particle.velocity * dt;
+        const float speed = speedCurve
+            ? std::max(0.f, EvaluateParticleCurve(p.speedOverLifetime, std::clamp(particle.age / particle.lifetime, 0.f, 1.f), 1.f))
+            : 1.f;
+        particle.position = particle.position + particle.velocity * (dt * speed);
 
         if (p.collideWithFloor)
         {
@@ -749,12 +758,15 @@ void ParticleSystem::CollectBillboards(const math::Vec3& cameraPosition,
     alpha.clear();
     additive.clear();
 
+    std::vector<ParticleColorKey> linearColors;
     const auto collect = [&](const EmitterState& state)
     {
         if (!state.renderVisible) return;
         const ParticleEmitterComponent& p = state.params;
-        const math::Vec3 startLinear{SrgbToLinear(p.startColor.x), SrgbToLinear(p.startColor.y), SrgbToLinear(p.startColor.z)};
-        const math::Vec3 endLinear{SrgbToLinear(p.endColor.x), SrgbToLinear(p.endColor.y), SrgbToLinear(p.endColor.z)};
+        // The gradient is blended in linear space, as the renderer adds light.
+        linearColors.clear();
+        for (const ParticleColorKey& key : p.colorOverLifetime)
+            linearColors.push_back({key.time, {SrgbToLinear(key.color.x), SrgbToLinear(key.color.y), SrgbToLinear(key.color.z)}});
         auto& target = p.blendMode == ParticleBlendMode::Additive ? additive : alpha;
         for (const Particle& particle : state.particles)
         {
@@ -762,11 +774,12 @@ void ParticleSystem::CollectBillboards(const math::Vec3& cameraPosition,
             ParticleBillboard billboard{};
             billboard.position = particle.position;
             billboard.size = ParticleSize(particle, p);
+            const math::Vec3 color = EvaluateParticleColor(linearColors, t);
             billboard.color = math::Vec4{
-                Lerp(startLinear.x, endLinear.x, t) * p.intensity,
-                Lerp(startLinear.y, endLinear.y, t) * p.intensity,
-                Lerp(startLinear.z, endLinear.z, t) * p.intensity,
-                std::clamp(Lerp(p.startColor.w, p.endColor.w, t), 0.f, 1.f),
+                color.x * p.intensity,
+                color.y * p.intensity,
+                color.z * p.intensity,
+                std::clamp(EvaluateParticleCurve(p.alphaOverLifetime, t, 1.f), 0.f, 1.f),
             };
             if (billboard.size.x <= 0.f || billboard.size.y <= 0.f || billboard.color.w <= 0.f)
                 continue;

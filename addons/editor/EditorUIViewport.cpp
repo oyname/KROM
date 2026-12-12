@@ -6,6 +6,7 @@
 // =============================================================================
 #include "addons/editor/EditorPreferences.hpp"
 #include "addons/editor/EditorAnimationWindow.hpp"
+#include "addons/editor/EditorParticleWindow.hpp"
 #include "addons/editor/EditorUIInternal.hpp"
 #include "core/PathUtf8.hpp"
 #include "addons/animation/AnimationComponents.hpp"
@@ -388,7 +389,8 @@ static uint32_t TransformGizmoLayer(const EditorFrameContext& ctx)
 
 static bool GizmoInputInView(const EditorFrameContext& ctx)
 {
-    return ctx.drawingAnimationPreviewGizmos || !AnimationPreviewOwnsGizmos();
+    // drawingAnimationPreviewGizmos: drawing into a preview (animation or particle window).
+    return ctx.drawingAnimationPreviewGizmos || (!AnimationPreviewOwnsGizmos() && !ParticlePreviewOwnsGizmos());
 }
 
 // A stale ID can be recycled after undo/redo or a scene load. Check both

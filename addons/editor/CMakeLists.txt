@@ -36,6 +36,9 @@ add_library(engine_editor STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/EditorControllerGraph.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/EditorUiElementCard.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/EditorUiWindow.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/EditorParticleWindow.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/EditorParticleTemplates.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/EditorParticleCurves.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/EditorSerialization.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/EditorPrefabWindow.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/EditorComponentClipboard.cpp

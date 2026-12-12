@@ -15,6 +15,8 @@
 #include "ecs/ComponentMeta.hpp"
 #include "addons/particles/ParticleTypes.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -35,6 +37,80 @@ enum class ParticleSpawnShape : uint8_t
     Plane,
 };
 
+// A point of a curve over the particle's life: time 0 = born, 1 = dies.
+// Values between points are interpolated linearly; before the first and after
+// the last point the curve keeps that point's value. Points are sorted by time.
+struct ParticleCurveKey
+{
+    float time  = 0.f;
+    float value = 0.f;
+    bool operator==(const ParticleCurveKey&) const = default;
+};
+
+// A color point of the gradient (sRGB). The opacity has its own points
+// (alphaOverLifetime), as in Unity's gradient.
+struct ParticleColorKey
+{
+    float      time  = 0.f;
+    math::Vec3 color { 1.f, 1.f, 1.f };
+    bool operator==(const ParticleColorKey&) const = default;
+};
+
+// Index of the segment [keys[i], keys[i+1]] that holds t, and t's share in it.
+// With one key (or t outside) both ends are the same key.
+template<typename Key>
+inline void FindParticleCurveSegment(const std::vector<Key>& keys, float t, size_t& a, size_t& b, float& f) noexcept
+{
+    f = 0.f;
+    if (keys.size() < 2u || !(t > keys.front().time))
+    {
+        a = b = 0u;
+        return;
+    }
+    if (t >= keys.back().time)
+    {
+        a = b = keys.size() - 1u;
+        return;
+    }
+    b = 1u;
+    while (b + 1u < keys.size() && keys[b].time < t)
+        ++b;
+    a = b - 1u;
+    const float span = keys[b].time - keys[a].time;
+    f = span > 0.f ? std::clamp((t - keys[a].time) / span, 0.f, 1.f) : 1.f;
+}
+
+[[nodiscard]] inline float EvaluateParticleCurve(const std::vector<ParticleCurveKey>& keys, float t, float fallback) noexcept
+{
+    if (keys.empty())
+        return fallback;
+    size_t a = 0u, b = 0u;
+    float f = 0.f;
+    FindParticleCurveSegment(keys, t, a, b, f);
+    return keys[a].value + (keys[b].value - keys[a].value) * f;
+}
+
+[[nodiscard]] inline math::Vec3 EvaluateParticleColor(const std::vector<ParticleColorKey>& keys, float t) noexcept
+{
+    if (keys.empty())
+        return {1.f, 1.f, 1.f};
+    size_t a = 0u, b = 0u;
+    float f = 0.f;
+    FindParticleCurveSegment(keys, t, a, b, f);
+    const math::Vec3& x = keys[a].color;
+    const math::Vec3& y = keys[b].color;
+    return {x.x + (y.x - x.x) * f, x.y + (y.y - x.y) * f, x.z + (y.z - x.z) * f};
+}
+
+// Sorted by time, times in [0, 1]; keeps the order of equal times (a jump).
+template<typename Key>
+inline void SortParticleCurve(std::vector<Key>& keys)
+{
+    for (auto& key : keys)
+        key.time = std::isfinite(key.time) ? std::clamp(key.time, 0.f, 1.f) : 0.f;
+    std::stable_sort(keys.begin(), keys.end(), [](const Key& l, const Key& r) { return l.time < r.time; });
+}
+
 struct ParticleEmitterComponent
 {
     uint32_t      maxParticles     = 1000u;
@@ -53,10 +129,13 @@ struct ParticleEmitterComponent
     math::Vec3    velocityRandom   { 0.5f, 0.5f, 0.5f };  // ± je Achse
     math::Vec3    gravity          { 0.f, -9.81f, 0.f };  // Weltraum
     float         drag             = 0.f;      // Luftwiderstand pro Sekunde
-    float         startSize        = 0.1f;     // Kantenlaenge in Metern
-    float         endSize          = 0.0f;
-    math::Vec4    startColor       { 1.f, 1.f, 1.f, 1.f };
-    math::Vec4    endColor         { 1.f, 1.f, 1.f, 0.f };
+    // Over the particle's life (0 = born, 1 = dies):
+    // size = edge length in meters, color = sRGB + alpha, speed = factor on the
+    // distance flown per second (1 = as the velocity says; gravity and drag keep acting).
+    std::vector<ParticleCurveKey> sizeOverLifetime  { {0.f, 0.1f}, {1.f, 0.f} };
+    std::vector<ParticleColorKey> colorOverLifetime { {0.f, {1.f, 1.f, 1.f}}, {1.f, {1.f, 1.f, 1.f}} };
+    std::vector<ParticleCurveKey> alphaOverLifetime { {0.f, 1.f}, {1.f, 0.f} };   // linear opacity
+    std::vector<ParticleCurveKey> speedOverLifetime { {0.f, 1.f}, {1.f, 1.f} };
     float         intensity        = 1.f;
     ParticleBlendMode blendMode    = ParticleBlendMode::Alpha;
     // Bild relativ zum Asset-Root; leer = weiche Scheibe. Farbe multipliziert.

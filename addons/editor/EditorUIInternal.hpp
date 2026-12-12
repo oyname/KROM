@@ -258,6 +258,8 @@ void DrawSnapGrid(EditorFrameContext& ctx);
 void DrawGridLines(const EditorFrameContext& ctx, engine::addons::debug_draw::DebugDrawRenderer& dd,
                    const math::Vec3& cam, float groundY);
 void DrawParticleEmitterGizmo(EditorFrameContext& ctx);
+// The inspector's emitter rows for any entity (the particle window shows them as a card).
+void DrawParticleEmitterComponent(EditorFrameContext& ctx, EntityID entity);
 void DrawEditorIcons(EditorFrameContext& ctx);
 void RenderPendingEditorIcons(EditorFrameContext& ctx, ImDrawList* dl);
 EntityID PickEditorIcon(EditorFrameContext& ctx, const ImVec2& mouse, bool cycleFromSelection = false);

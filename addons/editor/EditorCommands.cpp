@@ -517,7 +517,10 @@ static PendingComponentEdit CaptureComponentEdit(EditorFrameContext& ctx, const 
     const auto serializer = MakeEditorSceneSerializer(ctx);
     for (const auto& [entity, typeId] : targets)
     {
-        if (!ctx.world.IsAlive(entity) || !serializer.HasComponentHandler(typeId))
+        // Hidden preview copies (animation and particle windows) are no scene objects:
+        // their windows record their own undo steps.
+        if (!ctx.world.IsAlive(entity) || !serializer.HasComponentHandler(typeId) ||
+            ctx.world.Has<EditorRuntimeGizmoTag>(entity))
             continue;
         auto before = previous ? serializer.SerializeComponentValue(typeId, previous)
                                : serializer.SerializeComponent(entity, typeId);

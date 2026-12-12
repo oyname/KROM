@@ -50,6 +50,9 @@ only the first one gets the port; the second logs a warning.
 | `ui_preview` | Read only: PNG of a game UI layout (`path`) on a screen of `width` x `height` pixels, drawn with the code the game uses over a plain `background` (gray, 0 to 1). `crop` `[x, y, width, height]` shows a part at full resolution; otherwise the image is scaled down to `maxWidth` |
 | `ui_edit` | Phase 3: changes a game UI layout (`path`; `create` true makes the file) in the UI window like the user does: it opens in a tab, all `operations` of a call are one undo step, and with an error nothing is changed. `select` selects elements, `save` true writes the file (else the editor's auto save does). See "UI layouts" below. Returns the `created` paths, `unsavedChanges` and the `problems` on a screen of `width` x `height` |
 | `ui_input` | Phase 3, only in Play (started by the user): uses the open menu of the running game like a player. `action`: `click` or `point` (`element` = path or name of a button or text field; a click into a text field only chooses it), `left`, `right`, `up`, `down`, `next`, `previous` (arrow keys and Tab), `confirm` (Enter, also in a text field), `cancel` (Escape), `type` (`text` goes into the chosen text field, filtered like typing: length limit, numbers only), `key` (`key`: `left`, `right`, `home`, `end`, `backspace`, `delete`, `selectAll`, `copy`, `cut`, `paste` in the chosen text field; `shift` extends the selection); without it only the state. Returns the event sent to the scripts and, two frames later, the open menu with its buttons, its text fields (content, a password as `(password)`; caret and selection in characters for the chosen one) and the chosen one. A hidden, disabled or covered button is an error |
+| `particle_get` | Read only: particle effects (effect `.prefab` files). Without `path` the effect files in Assets and the effect shown in the particle window. With `path` the objects in list order (`index`, `id`, `name`, `parent`, `depth`, `root`, `selected`, `hiddenInPreview`, local `position`, `rotation` as quaternion `[x, y, z, w]`, `emitter` = the emitter values in the file format or null), `length` in seconds and `unsavedChanges`. An effect open in the window is read from there, with its unsaved changes |
+| `particle_edit` | Phase 3: changes a particle effect (`path`) in the particle window like the user does: it opens in a tab, all `operations` of a call are one undo step, and with an error nothing is changed. `create` (a template) first writes a missing file, `save` true writes the file (else the editor's auto save does). See "Particle effects" below. Returns the objects, the `created` names and per object the `ignored` emitter fields that were not taken (out of range) |
+| `particle_preview` | Opens a particle effect (an effect `.prefab`, `path` relative to Assets) in the particle window, or brings its tab to the front, and returns a PNG of the window's preview (`maxWidth`, default 960). With `time` (seconds) the playhead jumps there and the timeline pauses; the picture at a time is always the same (fixed seed and fixed step). Returns `time`, `length`, `playing`, `particles` (alive now), `objects` (the list of the window), `selected` and `unsavedChanges`. `create` (`empty`, `fire`, `smoke`, `sparks`, `explosion`, `rain`) first writes the file from that template when it does not exist (needs *Allow Scene Changes*); otherwise it changes no file |
 | `camera_set` | Phase 2: moves the editor camera (`position`, `lookAt`, `pitchDeg`, `yawDeg`, `fovDeg`, ...); returns the camera before and after |
 | `debug_view` | Phase 2: reports or sets the debug view (`view`: `shadow_cascades`, `normals`, `gtao`, ... — the F-key views) |
 | `gi_settings` | Phase 2: reports or sets the live surface cache GI options of the editor (not written to the project; its values are in Project settings > Rendering, `gi*` in krom-project.json, and return on project load, saving the project settings and play stop): `enabled`, `apply` (applied to the scene), `strength` (0..2), `gatherHistory` (frames a pixel of the final gather averages over, 4..63), `quality` (`high` = a screen probe per 16 pixels, `very_high` = per 8 pixels), `radianceCascades` (split radiance cascades instead of the final gather: probes on the visible surfaces), `cascadeSpacing` (metres between its finest probes, 0.25..1) and the GI debug `view` (`none`, `normal`, `distance`, `instance`, `nodes`, `cells`, `irradiance`, `samples`, `shaded_irradiance`, `shaded_indirect`, `shaded_coverage`, `shaded_specular`); `reset` true clears the radiance cache. Without arguments it only reports. Also returns `cells` (in use), `cellsActive` (registered last frame), `cellsRefused` (no free slot), `cellsCreated` and `cellsEvicted` (this frame), `chainBreaks` (new cells whose key was still stored further along the probing chain: an evicted slot before it cut the search short, the cell starts anew) and `cellCapacity` |
@@ -242,6 +245,47 @@ gets mouse, keys and gamepad instead of the game while it is shown. A button sen
 and write elements with `ctx.GetUiText`/`SetUiText`, `GetUiValue`/`SetUiValue` and so
 on (`script_api`). Examples: `assets/examples/hud.kui`, `main_menu.kui`,
 `pause_menu.kui` with `HudExample` and `GameMenu`.
+
+
+## Particle effects
+
+A particle effect is a `.prefab` whose root carries emitters or groups them.
+`particle_edit` works on the working copy of the particle window, so
+`particle_get` and `particle_preview` show a change before it is saved. Objects
+are named by `id`, by a name that exists once, or by `index` (`particle_get`).
+Operations:
+
+| `op` | Arguments |
+|---|---|
+| `add` | `template` (`empty`, `fire`, `smoke`, `sparks`, `explosion`, `rain`; default `empty`), `name` (with one emitter): the template's emitters become the root's last children |
+| `set` | `object`; `fields` (emitter values in the file format; an object without emitter gets one), `position` `[x, y, z]`, `rotation` `[x, y, z, w]` or `rotationDeg` `[pitch, yaw, roll]`, `name` |
+| `rename` | `object`, `name` |
+| `duplicate` | `object` (not the root), `name`: the copy, with everything below it, comes right after it |
+| `remove` | `object` (not the root), with everything below it |
+| `move` | `object`, `before` (an object: it becomes its sibling in front of it; without `before`: last below the root) |
+| `select` | `object`: the object whose values the inspector card shows |
+| `hide` | `object`, `hidden` (default true): left out of the preview only; not saved, no undo step |
+
+`fields` holds only the values to change; the others keep theirs. Unknown names
+are errors.
+Size, color and speed run over the particle's life as lists of points, time 0
+= born, 1 = dies, linear in between: `sizeOverLifetime` and `speedOverLifetime`
+`[{"time", "value"}]` (size in meters, speed as a factor on the distance flown),
+`colorOverLifetime` `[{"time", "color": [r, g, b] (sRGB)}]` and the opacity
+apart, as in Unity's gradient: `alphaOverLifetime` `[{"time", "value"}]` (0..1).
+A list replaces the whole curve; color points that still carry `"alpha"` give
+opacity points too. Older files with `startSize`/`endSize`,
+`startColor`/`endColor` and their alphas load as two points.
+Objects from templates are named in the editor's language (the example below
+assumes English); `particle_get` shows the names.
+
+```json
+{"path": "Effects/Campfire.prefab", "create": "fire", "save": true, "operations": [
+  {"op": "set", "object": "Flames", "fields": {"emitRate": 120,
+    "sizeOverLifetime": [{"time": 0, "value": 0.3}, {"time": 0.3, "value": 0.7}, {"time": 1, "value": 0.1}]}},
+  {"op": "add", "template": "smoke"},
+  {"op": "set", "object": "Smoke", "position": [0, 0.8, 0]}]}
+```
 
 ## Scripts
 

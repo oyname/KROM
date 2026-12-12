@@ -13,6 +13,8 @@
 #include "addons/animation/AnimationSystem.hpp"
 #include "addons/editor/EditorControllerGraph.hpp"
 #include "addons/editor/EditorUiWindow.hpp"
+#include "addons/editor/EditorParticleWindow.hpp"
+#include "addons/editor/EditorParticleCurves.hpp"
 #include "addons/editor/EditorAnimationWindow.hpp"
 #include "addons/particles/ParticleComponents.hpp"
 #include "addons/particles/ParticleRenderer.hpp"
@@ -227,7 +229,8 @@ public:
         : m_ctx(ctx), m_entity(entity), m_key(MakeEditHistoryKey(entity, field)),
           m_label(label), m_equal(equal)
     {
-        if (const T* component = ctx.world.Get<T>(entity))
+        // Hidden copies of editor windows (particle window) record their own undo steps.
+        if (const T* component = ctx.world.Get<T>(entity); component && !ctx.world.Has<EditorRuntimeGizmoTag>(entity))
         {
             m_before = *component;
             m_valid  = true;
@@ -4523,6 +4526,72 @@ static void DrawParticleFramePreview(const ParticleEmitterComponent& emitter,
     ImGui::TextWrapped("%s", Translate("particles.preview_legend"));
 }
 
+// Dashed lines over the texture preview: the flipbook's cells (or the custom
+// frames), each with its number, so first and last frame can be read off.
+static void DrawDashedLine(ImDrawList* draw, ImVec2 a, ImVec2 b)
+{
+    const float length = std::hypot(b.x - a.x, b.y - a.y);
+    if (length <= 0.f)
+        return;
+    const ImVec2 step((b.x - a.x) / length, (b.y - a.y) / length);
+    constexpr float kDash = 4.f, kGap = 3.f;
+    for (float d = 0.f; d < length; d += kDash + kGap)
+    {
+        const float e = std::min(d + kDash, length);
+        const ImVec2 p(a.x + step.x * d, a.y + step.y * d), q(a.x + step.x * e, a.y + step.y * e);
+        draw->AddLine(ImVec2(p.x + 1.f, p.y + 1.f), ImVec2(q.x + 1.f, q.y + 1.f), IM_COL32(0, 0, 0, 200));
+        draw->AddLine(p, q, IM_COL32(255, 255, 255, 230));
+    }
+}
+
+static void DrawFlipbookCells(const ParticleEmitterComponent& emitter,
+    const AssetBrowserState::TextureThumbnail& texture, ImVec2 min, ImVec2 size)
+{
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const ImVec2 max(min.x + size.x, min.y + size.y);
+    const auto number = [&](uint32_t index, ImVec2 at, float cellWidth, float cellHeight) {
+        if (cellWidth < 14.f || cellHeight < 12.f)
+            return;
+        char text[16];
+        std::snprintf(text, sizeof(text), "%u", index);
+        const ImVec2 textSize = ImGui::CalcTextSize(text);
+        const float scale = std::min(1.f, std::min(cellWidth - 4.f, cellHeight - 2.f) / std::max(textSize.y, 1.f));
+        const float fontSize = ImGui::GetFontSize() * std::max(scale, 0.6f);
+        const ImVec2 pos(at.x + 3.f, at.y + 2.f);
+        draw->AddText(nullptr, fontSize, ImVec2(pos.x + 1.f, pos.y + 1.f), IM_COL32(0, 0, 0, 220), text);
+        draw->AddText(nullptr, fontSize, pos, IM_COL32(255, 255, 255, 240), text);
+    };
+    if (!emitter.frames.empty())
+    {
+        if (texture.width == 0u || texture.height == 0u)
+            return;
+        const float sx = size.x / float(texture.width), sy = size.y / float(texture.height);
+        for (size_t i = 0; i < emitter.frames.size(); ++i)
+        {
+            const ParticleFrame& f = emitter.frames[i];
+            const ImVec2 a(min.x + float(f.x) * sx, min.y + float(f.y) * sy);
+            const ImVec2 b(a.x + float(f.width) * sx, a.y + float(f.height) * sy);
+            DrawDashedLine(draw, a, ImVec2(b.x, a.y));
+            DrawDashedLine(draw, ImVec2(b.x, a.y), b);
+            DrawDashedLine(draw, b, ImVec2(a.x, b.y));
+            DrawDashedLine(draw, ImVec2(a.x, b.y), a);
+            number(static_cast<uint32_t>(i), a, b.x - a.x, b.y - a.y);
+        }
+        return;
+    }
+    const uint32_t columns = std::max(emitter.flipbookColumns, 1u);
+    const uint32_t rows = std::max(emitter.flipbookRows, 1u);
+    const float cellWidth = size.x / float(columns), cellHeight = size.y / float(rows);
+    for (uint32_t c = 1u; c < columns; ++c)
+        DrawDashedLine(draw, ImVec2(min.x + cellWidth * float(c), min.y), ImVec2(min.x + cellWidth * float(c), max.y));
+    for (uint32_t r = 1u; r < rows; ++r)
+        DrawDashedLine(draw, ImVec2(min.x, min.y + cellHeight * float(r)), ImVec2(max.x, min.y + cellHeight * float(r)));
+    if (columns * rows > 1u)
+        for (uint32_t r = 0u; r < rows; ++r)
+            for (uint32_t c = 0u; c < columns; ++c)
+                number(r * columns + c, ImVec2(min.x + cellWidth * float(c), min.y + cellHeight * float(r)), cellWidth, cellHeight);
+}
+
 static void DrawParticleFrameEditor(ParticleEmitterComponent& emitter,
     const AssetBrowserState::TextureThumbnail& texture, bool open, bool& discreteEdit)
 {
@@ -4672,6 +4741,24 @@ static void DrawParticleFrameEditor(ParticleEmitterComponent& emitter,
     ImGui::TreePop();
 }
 
+// The effect prefab this emitter belongs to (nearest prefab instance above it), if it is one.
+static std::string ParticleEffectOf(EditorFrameContext& ctx, EntityID entity)
+{
+    for (EntityID id = entity; id.IsValid() && ctx.world.IsAlive(id);)
+    {
+        if (const auto* instance = ctx.world.Get<PrefabInstanceComponent>(id))
+        {
+            if (!ctx.assetPipeline || instance->prefabAssetPath.empty() ||
+                !IsParticleEffectFile(ctx.assetPipeline->GetAssetRoot() / PathFromUtf8(instance->prefabAssetPath)))
+                return {};
+            return instance->prefabAssetPath;
+        }
+        const auto* parent = ctx.world.Get<ParentComponent>(id);
+        id = parent ? parent->parent : NULL_ENTITY;
+    }
+    return {};
+}
+
 static void DrawParticleEmitterSection(EditorFrameContext& ctx, EntityID entity)
 {
     auto* emitter = ctx.world.Get<ParticleEmitterComponent>(entity);
@@ -4679,7 +4766,8 @@ static void DrawParticleEmitterSection(EditorFrameContext& ctx, EntityID entity)
         return;
 
     const bool open = ComponentHeader(TranslateLabel("component.particles", "Partikel-Emitter##particles_hdr").c_str(), ComponentIcon::Particles);
-    if (BeginComponentContextMenu("##particles_hdr_ctx"))
+    // The particle window's copy keeps its emitter: removing is the window's job.
+    if (!ctx.world.Has<EditorRuntimeGizmoTag>(entity) && BeginComponentContextMenu("##particles_hdr_ctx"))
     {
         DrawComponentClipboardMenuItems<ParticleEmitterComponent>(ctx, entity, "component.particles");
         ImGui::Separator();
@@ -4705,6 +4793,16 @@ static void DrawParticleEmitterSection(EditorFrameContext& ctx, EntityID entity)
         ctx.restartParticleEmitter(entity);
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip(Translate("particles.restart_tip"));
+    if (!ctx.world.Has<EditorRuntimeGizmoTag>(entity))
+        if (const std::string effect = ParticleEffectOf(ctx, entity); !effect.empty())
+        {
+            ImGui::SameLine();
+            const std::string openLabel = std::string(ICON_LC_SPARKLES "  ") + Translate("particle_editor.open") + "##pe_open_editor";
+            if (ImGui::SmallButton(openLabel.c_str()))
+                (void)OpenParticleEffect(ctx, effect);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", effect.c_str());
+        }
     ImGui::BeginDisabled(!emitter->looping);
     value_ui::Checkbox(TranslateLabel("particles.prewarm", "Prewarm##pe_prewarm").c_str(), &emitter->prewarm);
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
@@ -4765,6 +4863,8 @@ static void DrawParticleEmitterSection(EditorFrameContext& ctx, EntityID entity)
     value_ui::DragFloat3(TranslateLabel("particles.velocity_random", "Geschw.-Zufall (+/-)##pe_velrand").c_str(), &emitter->velocityRandom.x, 0.05f, 0.f, 1000.f, "%.2f");
     value_ui::DragFloat3(TranslateLabel("particles.gravity", "Schwerkraft##pe_gravity").c_str(), &emitter->gravity.x, 0.05f, -1000.f, 1000.f, "%.2f");
     value_ui::DragFloat(TranslateLabel("particles.drag", "Luftwiderstand##pe_drag").c_str(), &emitter->drag, 0.01f, 0.f, 50.f, "%.2f");
+    discreteEdit |= DrawParticleCurve(Translate("particles.speed_curve"), "pe_speed_curve", emitter->speedOverLifetime, 0.f, 2.f, "%.2fx",
+                                      Translate("particles.speed_curve_tip"));
 
     // Boden
     ImGui::SeparatorText(Translate("particles.floor"));
@@ -4796,10 +4896,10 @@ static void DrawParticleEmitterSection(EditorFrameContext& ctx, EntityID entity)
     const char* blendModes[] = { Translate("particles.alpha"), Translate("particles.additive") };
     if (value_ui::Combo(TranslateLabel("particles.blending", "Mischung##pe_blend").c_str(), &blend, blendModes, IM_ARRAYSIZE(blendModes)))
         emitter->blendMode = blend == 1 ? ParticleBlendMode::Additive : ParticleBlendMode::Alpha;
-    value_ui::DragFloat(TranslateLabel("particles.start_size", "Startgroesse##pe_size0").c_str(), &emitter->startSize, 0.005f, 0.f, 100.f, "%.3f");
-    value_ui::DragFloat(TranslateLabel("particles.end_size", "Endgroesse##pe_size1").c_str(), &emitter->endSize, 0.005f, 0.f, 100.f, "%.3f");
-    value_ui::ColorEdit4(TranslateLabel("particles.start_color", "Startfarbe##pe_col0").c_str(), &emitter->startColor.x);
-    value_ui::ColorEdit4(TranslateLabel("particles.end_color", "Endfarbe##pe_col1").c_str(), &emitter->endColor.x);
+    // Over the particle's life: left = born, right = dies.
+    discreteEdit |= DrawParticleCurve(Translate("particles.size_curve"), "pe_size_curve", emitter->sizeOverLifetime, 0.f, 0.1f, "%.3f m");
+    discreteEdit |= DrawParticleGradient(Translate("particles.color_curve"), "pe_color_curve", emitter->colorOverLifetime,
+                                         emitter->alphaOverLifetime);
     value_ui::DragFloat(TranslateLabel("field.intensity", "Intensitaet##pe_intensity").c_str(), &emitter->intensity, 0.05f, 0.f, 100.f, "%.2f");
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip(Translate("particles.bloom_tip"));
@@ -4834,14 +4934,22 @@ static void DrawParticleEmitterSection(EditorFrameContext& ctx, EntityID entity)
     {
         if (const auto* thumbnail = GetAssetTextureThumbnail(ctx, emitter->texturePath))
         {
-            const float limit = std::clamp(ImGui::GetContentRegionAvail().x, 1.f, 88.f);
+            // The whole texture across the card, its flipbook cells marked by dashed lines.
+            const float available = std::max(ImGui::GetContentRegionAvail().x, 1.f);
             const float aspect = std::max(thumbnail->aspect, 0.01f);
-            const ImVec2 size(limit * std::min(aspect, 1.f), limit / std::max(aspect, 1.f));
+            float drawWidth = available, drawHeight = available / aspect;
+            if (drawHeight > 240.f)
+            {
+                drawHeight = 240.f;
+                drawWidth = drawHeight * aspect;
+            }
+            const ImVec2 size(drawWidth, drawHeight);
             const ImVec2 min = ImGui::GetCursorScreenPos();
             ImGui::RenderColorRectWithAlphaCheckerboard(ImGui::GetWindowDrawList(), min,
-                ImVec2(min.x + size.x, min.y + size.y), IM_COL32(30, 34, 40, 155), 6.f, ImVec2(0.f, 0.f));
+                ImVec2(min.x + size.x, min.y + size.y), IM_COL32(30, 34, 40, 155), 8.f, ImVec2(0.f, 0.f));
             ImGui::Image(reinterpret_cast<ImTextureID>(thumbnail->imguiId), size);
             const bool openFrames = ImGui::IsItemClicked();
+            DrawFlipbookCells(*emitter, *thumbnail, min, size);
             DrawParticleFrameEditor(*emitter, *thumbnail, openFrames, discreteEdit);
         }
         if (ImGui::SmallButton(TranslateLabel("particles.remove_texture", "Textur entfernen##pe_tex_clear").c_str()))
@@ -6003,6 +6111,9 @@ void DrawInspector(EditorFrameContext& ctx)
     // Elements selected in the UI window, likewise.
     if (DrawUiElementCard(ctx))
         ImGui::Dummy(ImVec2(0.f, 4.f));
+    // The emitter selected in the particle window, likewise.
+    if (DrawParticleEffectCard(ctx))
+        ImGui::Dummy(ImVec2(0.f, 4.f));
 
     if (!ctx.state.selectedEntity.IsValid())
     {
@@ -6833,6 +6944,12 @@ bool RemoveEditorComponent(EditorFrameContext& ctx, EntityID entity, std::string
     const EditorComponentTarget targets[] = {{entity, typeId}};
     EditComponents(ctx, "history.remove_component", targets, [&] { ctx.world.Remove(entity, typeId); });
     return ctx.world.Get(entity, typeId) == nullptr;
+}
+
+// The emitter rows for the particle window's card (DrawParticleEffectCard).
+void ::engine::renderer::addons::editor::detail::DrawParticleEmitterComponent(EditorFrameContext& ctx, EntityID entity)
+{
+    DrawParticleEmitterSection(ctx, entity);
 }
 
 } // namespace engine::renderer::addons::editor
