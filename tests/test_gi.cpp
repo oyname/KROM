@@ -1511,8 +1511,8 @@ void RunSurfaceCacheFurnace(test::TestContext& ctx, uint32_t rayBudget, uint32_t
               makeBuffer(materials, 2u, 16u, false, sceneBuffers[4], &sceneViews[4], nullptr) &&
               makeBuffer(dirtyBox, 3u, 16u, false, sceneBuffers[5], &sceneViews[5], nullptr);
     // u0 keys, u1 cellA, u2 cellB, u3 cellFrame, u4 accum, u5 active list, u6 counters, u7 pending
-    // (sizes as EnsureGrid in SurfaceCachePass.cpp: accum holds SC_ACCUM_WORDS = 22 words per slot)
-    const uint32_t gridCounts[8] = { kCapacity, kCapacity, kCapacity, kCapacity, kCapacity * 22u, kCapacity,
+    // (sizes as EnsureGrid in SurfaceCachePass.cpp: accum holds SC_ACCUM_WORDS words per slot)
+    const uint32_t gridCounts[8] = { kCapacity, kCapacity, kCapacity, kCapacity, kCapacity * sc::SurfaceCacheGrid::kAccumWords, kCapacity,
                                      sc::SurfaceCacheGrid::kCounterWords, kCapacity };
     const uint32_t gridStrides[8] = { 4u, 16u, 16u, 4u, 4u, 4u, 4u, 4u };
     ComPtr<ID3D11Buffer> grid[8];
@@ -1913,14 +1913,14 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
 
     // Cells of the floor (+Y bucket, q.y = 0) on four levels; hole: no cells with
     // a centre |x| < 1.5 (second run).
-    // accum: SC_ACCUM_WORDS = 22 words per slot, the display value the resolve reads in words 8 to 10.
+    // accum: SC_ACCUM_WORDS words per slot, the display value the resolve reads in words 8 to 10.
     const auto fillGrid = [&](bool hole, std::vector<uint32_t>& keys, std::vector<uint32_t>& cellA, std::vector<uint32_t>& cellB,
                               std::vector<uint32_t>& accum)
     {
         keys.assign(kCapacity, 0u);
         cellA.assign(kCapacity * 4u, 0u);
         cellB.assign(kCapacity * 4u, 0u);
-        accum.assign(kCapacity * 22u, 0u);
+        accum.assign(kCapacity * sc::SurfaceCacheGrid::kAccumWords, 0u);
         uint32_t full = 0u;
         for (uint32_t level = 0u; level < 4u; ++level)
         {
@@ -1946,9 +1946,9 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
                     std::memcpy(&cellA[slot * 4u + 1u], &e.y, 4u);
                     std::memcpy(&cellA[slot * 4u + 2u], &e.z, 4u);
                     cellA[slot * 4u + 3u] = 64u;
-                    std::memcpy(&accum[slot * 22u + 8u], &e.x, 4u);
-                    std::memcpy(&accum[slot * 22u + 9u], &e.y, 4u);
-                    std::memcpy(&accum[slot * 22u + 10u], &e.z, 4u);
+                    std::memcpy(&accum[slot * sc::SurfaceCacheGrid::kAccumWords + 8u], &e.x, 4u);
+                    std::memcpy(&accum[slot * sc::SurfaceCacheGrid::kAccumWords + 9u], &e.y, 4u);
+                    std::memcpy(&accum[slot * sc::SurfaceCacheGrid::kAccumWords + 10u], &e.z, 4u);
                     // Registered surface point: on the floor somewhere in the cell.
                     const Vec3 surface{ centre.x + 0.2f * size, 0.f, centre.z - 0.1f * size };
                     std::memcpy(&cellB[slot * 4u + 0u], &surface.x, 4u);
