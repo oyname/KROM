@@ -701,10 +701,15 @@ float4 KROM_PBR_ENTRY(PSInput IN) : SV_Target
     }
 
     // Multi-scatter energy compensation for the specular lobes (shading option).
+    // One BRDF LUT read serves it and the IBL specular below.
     float3 energyCompensation = float3(1.0f, 1.0f, 1.0f);
+    float2 brdfLut = float2(0.0f, 0.0f);
 #ifdef KROM_IBL
+    const bool iblSpecularActive = !(debugFlags & (DBG_DISABLE_IBL | DBG_DISABLE_IBL_SPEC));
+    if (shadingMultiScatter || iblSpecularActive)
+        brdfLut = tBRDFLut.SampleLevel(sClamp, float2(NoV, roughness), 0).rg;
     if (shadingMultiScatter)
-        energyCompensation = KromEnergyCompensation(F0, tBRDFLut.SampleLevel(sClamp, float2(NoV, roughness), 0).rg);
+        energyCompensation = KromEnergyCompensation(F0, brdfLut);
 #endif
 
     // --- IBL ---
@@ -743,8 +748,7 @@ LocalProbeIBL localProbes;
             float3 prefilt  = SamplePrefilteredIBL(R, roughness);
             if (probeCount != 0u)
                 prefilt = localProbes.specular + prefilt * localProbes.remaining;
-            float2 brdfSamp = tBRDFLut.Sample(sClamp, float2(NoV, roughness)).rg;
-            iblSpecularWeight = (F_a * brdfSamp.x + F90 * brdfSamp.y) * energyCompensation;
+            iblSpecularWeight = (F_a * brdfLut.x + F90 * brdfLut.y) * energyCompensation;
             iblSpecular     = prefilt * iblSpecularWeight;
         }
     }
