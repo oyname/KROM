@@ -361,16 +361,36 @@ SC_DEFINE_FIND(RcFindCell, gCellKeys)
 // From the one cell it hits, the bright spot a lamp makes on a wall beside it was
 // hit in full by one ray and missed by the next: spots on all surfaces around.
 // (Lumen: the mip level of the surface cache follows the cone of the ray.)
-float3 RcDirectLight(float3 P, float3 n, float side)
+// centreKey/centreSlot: the cell at P itself, which the caller looked up already.
+// Neighbouring taps often fall into the same cell (all nine when the square is
+// smaller than a cell, as for most short rays): a key equal to the centre or to the
+// tap before reuses that lookup. Same cells, same values, same sum as nine lookups.
+bool RcSameKey(ScKey a, ScKey b) { return a.key == b.key && a.start == b.start; }
+uint RcCellDirect(uint slot) { return slot != SC_NONE ? gCellAccum[slot * SC_ACCUM_WORDS + SC_ACCUM_DIRECT] : 0u; }
+float3 RcDirectLight(float3 P, float3 n, float side, ScKey centreKey, uint centreSlot)
 {
     const float3 t = normalize(abs(n.y) < 0.9f ? cross(n, float3(0.0f, 1.0f, 0.0f)) : cross(n, float3(1.0f, 0.0f, 0.0f)));
     const float3 b = cross(n, t);
+    const uint centreDirect = RcCellDirect(centreSlot);
+    ScKey lastKey = centreKey;
+    uint lastDirect = centreDirect;
     float4 sum = float4(0.0f, 0.0f, 0.0f, 0.0f);
     [loop] for (int i = 0; i < 9; ++i)
     {
-        const float2 at = float2(i % 3 - 1, i / 3 - 1) * (side / 3.0f);
-        const uint slot = RcFindCell(ScMakeKey(P + t * at.x + b * at.y, n));
-        const uint direct = slot != SC_NONE ? gCellAccum[slot * SC_ACCUM_WORDS + SC_ACCUM_DIRECT] : 0u;
+        uint direct = centreDirect;
+        if (i != 4)   // tap 4 is P itself
+        {
+            const float2 at = float2(i % 3 - 1, i / 3 - 1) * (side / 3.0f);
+            const ScKey k = ScMakeKey(P + t * at.x + b * at.y, n);
+            if (RcSameKey(k, lastKey))
+                direct = lastDirect;
+            else if (!RcSameKey(k, centreKey))
+            {
+                direct = RcCellDirect(RcFindCell(k));
+                lastKey = k;
+                lastDirect = direct;
+            }
+        }
         if (direct != 0u)
             sum += float4(ScUnpackRgb9e5(direct), 1.0f);
     }
@@ -399,14 +419,15 @@ float3 RcHitRadiance(float3 o, float3 dir, TraceHit hit, float width, float rayD
     const float3 n = dot(hit.normalWS, dir) > 0.0f ? -hit.normalWS : hit.normalWS;
     const float3 P = o + dir * hit.t;
     float3 indirect = float3(0.0f, 0.0f, 0.0f);
-    const uint slot = RcFindCell(ScMakeKey(P, n));
+    const ScKey key = ScMakeKey(P, n);
+    const uint slot = RcFindCell(key);
     if (slot != SC_NONE)
     {
         const uint4 cell = gCellA[slot];
         if (cell.w > 0u)
             indirect = asfloat(cell.xyz);
     }
-    const float3 direct = albedo * (1.0f / SC_PI) * RcDirectLight(P, n, width * hit.t);
+    const float3 direct = albedo * (1.0f / SC_PI) * RcDirectLight(P, n, width * hit.t, key, slot);
     return own + direct * min(1.0f, SC_MAX_RADIANCE / max(max(direct.r, max(direct.g, direct.b)), 1e-6f)) +
            albedo * (1.0f / SC_PI) * indirect;
 }
@@ -812,14 +833,20 @@ void main(uint3 id : SV_DispatchThreadID)
         {
             const float3 ao = P + n * RC_ORIGIN_LIFT;
             const uint seed = (id.x * 73856093u) ^ (id.y * 19349663u) ^ (rcFrame * 83492791u);
+            // Each power is loaded and computed once; the pick walks the kept values in
+            // the same order, so it chooses as before.
+            float power[RC_MAX_EMITTERS];
             float total = 0.0f;
             [loop] for (uint e = 0u; e < emitters; ++e)
-                total += RcEmitterPower(RcLoadEmitter(e), ao);
+            {
+                power[e] = RcEmitterPower(RcLoadEmitter(e), ao);
+                total += power[e];
+            }
             float pick = RcHash(seed) * total;
             uint chosen = emitters - 1u;
             [loop] for (uint e2 = 0u; e2 < emitters; ++e2)
             {
-                const float w = RcEmitterPower(RcLoadEmitter(e2), ao);
+                const float w = power[e2];
                 if (pick < w)
                 {
                     chosen = e2;
@@ -828,7 +855,7 @@ void main(uint3 id : SV_DispatchThreadID)
                 pick -= w;
             }
             const RcEmitter em = RcLoadEmitter(chosen);
-            const float chance = RcEmitterPower(em, ao) / max(total, 1e-12f);
+            const float chance = power[chosen] / max(total, 1e-12f);
             const float3 p = RcSampleBox(em, float3(RcHash(seed ^ 0x68bc21ebu), RcHash(seed ^ 0x02e5be93u), RcHash(seed ^ 0x967a889bu)));
             const float3 d = normalize(p - ao);
             const float aimed = chance * RcBoxPdf(em, ao, d);   // RcAimedDensity
