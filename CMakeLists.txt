@@ -674,6 +674,7 @@ function(krom_add_editor target platform_target backend_addon backend_define)
         app/KromEditorAppMcp.cpp
         app/KromEditorAppMcpAnimation.cpp
         app/KromEditorAppMcpUi.cpp
+        app/KromEditorAppMcpParticles.cpp
         app/KromEditorAppAssistant.cpp
         app/editor/AssistantProcess.cpp
         ${_editor_main}

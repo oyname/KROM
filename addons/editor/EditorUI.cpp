@@ -6,6 +6,7 @@
 // =============================================================================
 #include "addons/editor/EditorControllerGraph.hpp"
 #include "addons/editor/EditorUiWindow.hpp"
+#include "addons/editor/EditorParticleWindow.hpp"
 #include "addons/editor/EditorPreferences.hpp"
 #include "addons/editor/EditorTheme.hpp"
 #include "addons/editor/EditorUIInternal.hpp"
@@ -1656,6 +1657,8 @@ void DrawEditorPanels(EditorFrameContext& ctx)
     };
     if (AnimationPreviewOwnsGizmos())
         RunInAnimationPreview(ctx, updateGizmoInput);
+    else if (ParticlePreviewOwnsGizmos())
+        RunInParticlePreview(ctx, updateGizmoInput);
     else
         updateGizmoInput();
     // Vor UpdateEditorCamera: das 3D-Bild dieses Frames nutzt noch die alte Kamera,
@@ -1680,6 +1683,7 @@ void DrawEditorPanels(EditorFrameContext& ctx)
     DrawAnimationWindow(ctx);
     DrawControllerGraphWindow(ctx);
     DrawUiWindow(ctx);
+    DrawParticleWindow(ctx);
     DrawSceneSavePrompt(ctx);
     measureUi(g_uiTimings.menus);
 

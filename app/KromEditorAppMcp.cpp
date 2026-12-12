@@ -401,6 +401,7 @@ void KromEditorApp::UpdateMcpServer(bool sceneLoading)
         RegisterMcpTools(*server);
         RegisterMcpAnimationTools(*server);
         RegisterMcpUiTools(*server);
+        RegisterMcpParticleTools(*server);
         // frame_stats may need many frames in a slow Debug editor.
         server->SetCallTimeoutMs(180000u);
         std::string error;

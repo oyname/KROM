@@ -46,6 +46,9 @@ inline constexpr uint32_t LAYER_EDITOR_ANIMATION_PREVIEW = 0x10000000u;
 /// Transform gizmos sized for the animation preview camera.
 inline constexpr uint32_t LAYER_EDITOR_ANIMATION_GIZMO = 0x08000000u;
 
+/// Editor-internal: preview of the particle window (its hidden copy).
+inline constexpr uint32_t LAYER_EDITOR_PARTICLE_PREVIEW = 0x04000000u;
+
 inline constexpr uint32_t LAYER_EDITOR_GIZMO_OVERLAY_MASK =
     LAYER_EDITOR_GIZMO | LAYER_EDITOR_ANIMATION_GIZMO;
 
@@ -53,7 +56,7 @@ inline constexpr uint32_t LAYER_EDITOR_GIZMO_OVERLAY_MASK =
 /// preview light rig and must never light the regular scene views.
 inline constexpr uint32_t LAYER_EDITOR_PREVIEW_MASK =
     LAYER_EDITOR_MATERIAL_PREVIEW | LAYER_EDITOR_ASSET_THUMBNAIL | LAYER_EDITOR_PREFAB_PREVIEW |
-    LAYER_EDITOR_ANIMATION_PREVIEW | LAYER_EDITOR_ANIMATION_GIZMO;
+    LAYER_EDITOR_ANIMATION_PREVIEW | LAYER_EDITOR_ANIMATION_GIZMO | LAYER_EDITOR_PARTICLE_PREVIEW;
 
 /// Alle Layer sichtbar (Editor-Kamera Standard)
 inline constexpr uint32_t LAYER_ALL          = 0xFFFFFFFFu;

@@ -10,6 +10,7 @@
 #include "addons/editor/EditorProjectHistory.hpp"
 #include "addons/editor/EditorLocalization.hpp"
 #include "addons/editor/EditorUiWindow.hpp"
+#include "addons/editor/EditorParticleWindow.hpp"
 #include "core/AtomicTextFile.hpp"
 #include "renderer/RenderFrameConstants.hpp"
 
@@ -381,6 +382,7 @@ static void RunFileShortcutActions(EditorFrameContext& ctx)
     if (io.KeyCtrl && pressed(0))
     {
         (void)SaveOpenUiLayoutsIfChanged(ctx);   // also where the scene cannot be saved (Play, prefab)
+        (void)SaveOpenParticleEffectsIfChanged(ctx);
         SaveCurrentSceneFromUI(ctx, true);
     }
     if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) && !GetSelectedEntities(ctx).empty() && SceneSelectionHasFocus())
@@ -3178,6 +3180,7 @@ void DrawFileMenuBar(EditorFrameContext& ctx)
             ImGui::MenuItem(LocalizedLabel("menu.animation", ICON_LC_PLAY "  ").c_str(), nullptr, &ctx.state.animationWindowOpen);
             ImGui::MenuItem(LocalizedLabel("menu.controller", ICON_LC_LIST_TREE "  ").c_str(), nullptr, &ctx.state.controllerWindowOpen);
             ImGui::MenuItem(LocalizedLabel("menu.ui_editor", ICON_LC_LAYOUT_TEMPLATE "  ").c_str(), nullptr, &ctx.state.uiWindowOpen);
+            ImGui::MenuItem(LocalizedLabel("menu.particle_editor", ICON_LC_SPARKLES "  ").c_str(), nullptr, &ctx.state.particleWindowOpen);
             ImGui::MenuItem(LocalizedLabel("profiler.title", ICON_LC_ACTIVITY "  ").c_str(), nullptr, &ctx.state.showProfiler);
             ImGui::MenuItem(LocalizedLabel("assistant.title", ICON_LC_SPARKLES "  ").c_str(), nullptr, &ctx.state.showAssistant);
             if (ImGui::MenuItem(LocalizedLabel("menu.reset_layout", ICON_LC_LAYOUT_TEMPLATE "  ").c_str()))

@@ -20,6 +20,9 @@
 #include "addons/editor/EditorAnimationWindow.hpp"
 #include "addons/editor/EditorControllerGraph.hpp"
 #include "addons/editor/EditorUiWindow.hpp"
+#include "addons/editor/EditorParticleWindow.hpp"
+#include "addons/editor/EditorParticleTemplates.hpp"
+#include "addons/editor/EditorParticleCurves.hpp"
 #include "NullDevice.hpp"
 #include "addons/gameplay/MaterialParameterInstances.hpp"
 #include "renderer/MaterialGraphBinding.hpp"
@@ -43,6 +46,7 @@
 #include "addons/camera/CameraComponents.hpp"
 
 #include "addons/particles/ParticleComponents.hpp"
+#include "addons/particles/ParticleSystem.hpp"
 #include "addons/probes/ProbeComponents.hpp"
 #include "addons/postprocess/PostProcessVolumeComponent.hpp"
 
@@ -4330,6 +4334,237 @@ static void TestUiWindowCanvas(test::TestContext& ctx)
     std::filesystem::remove_all(root, ec);
 }
 
+// The particle window: hidden copy, a timeline that always shows the same
+// picture at the same time, inspector edits as undo steps, saving the prefab.
+static void TestParticleWindow(test::TestContext& ctx)
+{
+    auto meta = CreateEditorCommandsRegistry();
+    RegisterParticleComponents(meta);
+    World world(meta);
+    MaterialSystem materials;
+    assets::AssetRegistry registry;
+    EditorState state;
+    ClearEditorHistory(state);
+    auto editor = CreateEditorContext(world, materials, registry, state);
+    const auto root = std::filesystem::absolute("out/particle-window/" +
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::create_directories(root);
+    assets::AssetPipeline pipeline(registry);
+    pipeline.SetAssetRoot(root);
+    editor.assetPipeline = &pipeline;
+
+    auto* previous = ImGui::GetCurrentContext();
+    auto* gui = ImGui::CreateContext();
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = {1600.f, 1000.f};
+    unsigned char* pixels;
+    int width, height;
+    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    bool cardShown = false;
+    const auto frame = [&] {
+        io.DeltaTime = 0.25f;
+        ImGui::NewFrame();
+        DrawParticleWindow(editor);
+        ImGui::Begin("Inspector");
+        cardShown = DrawParticleEffectCard(editor);
+        ImGui::End();
+        ImGui::Render();
+    };
+    const auto copyEmitters = [&] {
+        std::vector<EntityID> found;
+        world.View<ParticleEmitterComponent>([&](EntityID id, ParticleEmitterComponent&) {
+            if (world.Has<EditorRuntimeGizmoTag>(id))
+                found.push_back(id);
+        });
+        return found;
+    };
+
+    const std::string path = CreateParticleEffectAsset(editor, root / "Effects");
+    CHECK_EQ(ctx, path, std::string("Effects/NewEffect.prefab"));
+    CHECK(ctx, IsParticleEffectFile(root / path));
+    CHECK(ctx, OpenParticleEffect(editor, path) && state.particleWindowOpen);
+    CHECK(ctx, !OpenParticleEffect(editor, "Effects/none.prefab"));
+    for (int i = 0; i < 4; ++i)
+        frame();
+    CHECK_EQ(ctx, ActiveParticleEffect(), path);
+    CHECK_EQ(ctx, ParticleWindowObjects().size(), size_t{1});
+    CHECK_EQ(ctx, SelectedParticleWindowObject(), 0);
+    CHECK(ctx, cardShown && state.particlePreviewActive);
+    CHECK_EQ(ctx, copyEmitters().size(), size_t{1});
+    CHECK(ctx, ParticleWindowPlaying() && ParticleWindowTime() > 0.f && ParticleWindowParticleCount() > 0u);
+    CHECK(ctx, ParticleWindowSystem() != nullptr);
+
+    // Same time, same picture: forwards, back and forwards again.
+    SetParticleWindowTime(1.f);
+    frame();
+    const uint32_t atOne = ParticleWindowParticleCount();
+    const auto positions = [&] {
+        std::vector<float> xs;
+        for (const EntityID id : copyEmitters())
+            if (const auto* list = ParticleWindowSystem()->Particles(id))
+                for (const auto& particle : *list)
+                    xs.push_back(particle.position.x + particle.position.y * 3.f + particle.position.z * 7.f);
+        return xs;
+    };
+    const std::vector<float> first = positions();
+    SetParticleWindowTime(0.2f);
+    frame();
+    CHECK(ctx, ParticleWindowParticleCount() < atOne);
+    SetParticleWindowTime(1.f);
+    frame();
+    CHECK_EQ(ctx, ParticleWindowParticleCount(), atOne);
+    CHECK(ctx, positions() == first);
+    CHECK(ctx, !ParticleWindowPlaying());
+
+    // An edit in the card is one undo step of the window, saved into the prefab.
+    CHECK(ctx, !CanUndoEditorHistory(state));
+    world.Get<ParticleEmitterComponent>(copyEmitters().front())->emitRate = 5.f;
+    frame();
+    CHECK(ctx, CanUndoEditorHistory(state));
+    CHECK_EQ(ctx, GetUndoEditorHistoryLabel(state), std::string(Translate("history.edit_particle_effect")));
+    CHECK(ctx, ParticleWindowParticleCount() < atOne);   // paused: simulated again with the new rate
+    (void)SaveOpenParticleEffectsIfChanged(editor);       // saved automatically already, or now
+    CHECK(ctx, !ParticleEffectDirty(path));
+    engine::addons::prefab::PrefabAsset saved;
+    std::string error;
+    CHECK(ctx, engine::addons::prefab::LoadPrefabFromFile(root / path, registry, saved, &error));
+    CHECK(ctx, saved.records.size() == 1u && saved.records[0].particleEmitter &&
+               saved.records[0].particleEmitter->emitRate == 5.f);
+    CHECK(ctx, UndoEditorHistory(editor));
+    for (int i = 0; i < 3; ++i)
+        frame();
+    CHECK_EQ(ctx, copyEmitters().size(), size_t{1});
+    CHECK(ctx, world.Get<ParticleEmitterComponent>(copyEmitters().front())->emitRate == 50.f);
+
+    // Building an effect: a template, then copy, rename, move, hide, delete, offset.
+    (void)SaveOpenParticleEffectsIfChanged(editor);
+    ClearEditorHistory(state);
+    const std::string fire = CreateParticleEffectAsset(editor, root / "Effects", ParticleTemplate::Fire);
+    CHECK(ctx, !fire.empty() && IsParticleEffectFile(root / fire));
+    CHECK(ctx, OpenParticleEffect(editor, fire));
+    for (int i = 0; i < 4; ++i)
+        frame();
+    CHECK_EQ(ctx, ActiveParticleEffect(), fire);
+    const std::vector<std::string> original = ParticleWindowObjects();
+    CHECK_EQ(ctx, original.size(), size_t{3});   // root, flames, embers
+    CHECK_EQ(ctx, ParticleWindowSimulatedEmitters(), 2u);
+    CHECK_EQ(ctx, SelectedParticleWindowObject(), 1);
+    CHECK(ctx, ParticleWindowParticleCount() > 0u);
+
+    CHECK(ctx, DuplicateParticleWindowObject(editor));
+    frame();
+    frame();
+    std::vector<std::string> objects = ParticleWindowObjects();
+    CHECK_EQ(ctx, objects.size(), size_t{4});
+    CHECK(ctx, objects.size() == 4u && objects[2] == original[1] + " 2");   // right after the original
+    CHECK_EQ(ctx, SelectedParticleWindowObject(), 2);
+    CHECK_EQ(ctx, ParticleWindowSimulatedEmitters(), 3u);
+
+    CHECK(ctx, RenameParticleWindowObject(editor, "Big Flames"));
+    frame();
+    CHECK(ctx, ParticleWindowObjects().size() == 4u && ParticleWindowObjects()[2] == "Big Flames");
+
+    CHECK(ctx, MoveParticleWindowObject(editor, 3, 1));   // embers before the flames
+    frame();
+    frame();
+    objects = ParticleWindowObjects();
+    CHECK(ctx, objects.size() == 4u && objects[1] == original[2] && objects[2] == original[1] && objects[3] == "Big Flames");
+    CHECK(ctx, !MoveParticleWindowObject(editor, 0, 1));  // the root stays
+
+    SetParticleWindowObjectHidden(1, true);
+    frame();
+    CHECK_EQ(ctx, ParticleWindowSimulatedEmitters(), 2u);
+    SetParticleWindowObjectHidden(0, true);               // the root hides everything below it
+    frame();
+    CHECK_EQ(ctx, ParticleWindowSimulatedEmitters(), 0u);
+    SetParticleWindowObjectHidden(0, false);
+    SetParticleWindowObjectHidden(1, false);
+    frame();
+    CHECK_EQ(ctx, ParticleWindowSimulatedEmitters(), 3u);
+
+    SelectParticleWindowObject(0);
+    CHECK(ctx, !DeleteParticleWindowObject(editor) && !DuplicateParticleWindowObject(editor));
+    SelectParticleWindowObject(3);
+    CHECK(ctx, DeleteParticleWindowObject(editor));
+    frame();
+    frame();
+    CHECK_EQ(ctx, ParticleWindowObjects().size(), size_t{3});
+
+    // The gizmo moves the copy; the offset goes into the prefab.
+    SelectParticleWindowObject(2);
+    EntityID moved = NULL_ENTITY;
+    world.View<NameComponent>([&](EntityID id, NameComponent& name) {
+        if (world.Has<EditorRuntimeGizmoTag>(id) && name.name == original[1])
+            moved = id;
+    });
+    CHECK(ctx, moved.IsValid());
+    if (auto* transform = moved.IsValid() ? world.Get<TransformComponent>(moved) : nullptr)
+    {
+        transform->localPosition = {1.f, 2.f, 3.f};
+        transform->dirty = true;
+    }
+    frame();
+    (void)SaveOpenParticleEffectsIfChanged(editor);
+    engine::addons::prefab::PrefabAsset built;
+    CHECK(ctx, engine::addons::prefab::LoadPrefabFromFile(root / fire, registry, built, &error));
+    CHECK_EQ(ctx, built.records.size(), size_t{3});
+    if (built.records.size() == 3u)
+    {
+        CHECK(ctx, built.records[built.rootIndex].parentIndex < 0);
+        CHECK(ctx, built.records[1].name == original[2] && built.records[2].name == original[1]);
+        CHECK(ctx, built.records[1].parentIndex == static_cast<int32_t>(built.rootIndex) &&
+                   built.records[2].parentIndex == static_cast<int32_t>(built.rootIndex));
+        CHECK(ctx, (built.records[2].localPosition - math::Vec3{1.f, 2.f, 3.f}).Length() < 1e-5f);
+        CHECK(ctx, !built.records[1].id.empty() && built.records[1].id != built.records[2].id);
+    }
+
+    // Every change was one step: undo leads back to the template.
+    int undone = 0;
+    while (CanUndoEditorHistory(state) && undone < 10)
+    {
+        CHECK(ctx, UndoEditorHistory(editor));
+        ++undone;
+        frame();
+    }
+    frame();
+    CHECK_EQ(ctx, undone, 5);   // copy, rename, move, delete, offset
+    CHECK(ctx, ParticleWindowObjects() == original);
+    CHECK_EQ(ctx, ParticleWindowSimulatedEmitters(), 2u);
+
+    // Time 0 is the start as in the scene: a prewarmed effect is already there
+    // (it blinked empty when the timeline looped).
+    for (const EntityID id : copyEmitters())
+    {
+        auto* emitter = world.Get<ParticleEmitterComponent>(id);
+        emitter->looping = emitter->prewarm = true;
+    }
+    frame();
+    SetParticleWindowTime(0.f);
+    frame();
+    CHECK(ctx, ParticleWindowParticleCount() > 0u);
+
+    // At the end of a pass the playhead goes back to 0 and the effect starts again.
+    const float length = ParticleWindowLength();
+    SetParticleWindowTime(length - 0.1f);
+    SetParticleWindowPlaying(true);
+    for (int i = 0; i < 3; ++i)
+        frame();   // 0.1 s per frame at most
+    CHECK(ctx, ParticleWindowPlaying() && ParticleWindowTime() < 0.5f);
+    CHECK(ctx, ParticleWindowParticleCount() > 0u);
+    SetParticleWindowPlaying(false);
+
+    // Closing the window removes the copy.
+    (void)SaveOpenParticleEffectsIfChanged(editor);
+    state.particleWindowOpen = false;
+    frame();
+    CHECK(ctx, copyEmitters().empty() && !cardShown && ParticleWindowSystem() == nullptr);
+    ImGui::DestroyContext(gui);
+    ImGui::SetCurrentContext(previous);
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+}
+
 static void TestMaterialGraphUndo(test::TestContext& ctx)
 {
     auto meta = CreateEditorCommandsRegistry();
@@ -6778,6 +7013,124 @@ static void TestLiveScriptInspectorValues(test::TestContext& ctx)
     CHECK(ctx, !ReadLiveEditorScriptField(editor, instance, fields[0], value));
 }
 
+static void TestParticleCurveWidgets(test::TestContext& ctx)
+{
+    auto* previous = ImGui::GetCurrentContext();
+    auto* gui = ImGui::CreateContext();
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = {800.f, 600.f};
+    io.DeltaTime = 1.f / 60.f;
+    io.Fonts->AddFontDefault();
+    unsigned char* pixels;
+    int width, height;
+    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+
+    std::vector<ParticleCurveKey> size{{0.f, 0.1f}, {1.f, 0.f}};
+    std::vector<ParticleColorKey> color{{0.f, {1.f, 0.f, 0.f}}, {1.f, {0.f, 0.f, 1.f}}};
+    std::vector<ParticleCurveKey> opacity{{0.f, 1.f}, {1.f, 0.f}};
+    std::vector<ParticleCurveKey> constant{{0.f, 1.f}, {1.f, 1.f}};
+    ImRect curveRect, gradientRect, constantRect;
+    auto frame = [&] {
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos({0.f, 0.f});
+        ImGui::SetNextWindowSize({400.f, 500.f});
+        ImGui::Begin("curves", nullptr, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize);
+        (void)DrawParticleCurve("Size", "size", size, 0.f, 0.1f, "%.3f");
+        if (curveRect.GetWidth() <= 0.f)
+            curveRect = {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()};   // nothing picked yet: the graph is last
+        ImGui::End();
+        // Its own window: the picked point's row below the curve does not move it.
+        ImGui::SetNextWindowPos({400.f, 0.f});
+        ImGui::SetNextWindowSize({400.f, 300.f});
+        ImGui::Begin("gradient", nullptr, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize);
+        (void)DrawParticleGradient("Color", "color", color, opacity);
+        if (gradientRect.GetWidth() <= 0.f)
+            gradientRect = {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()};
+        ImGui::End();
+        ImGui::SetNextWindowPos({400.f, 300.f});
+        ImGui::SetNextWindowSize({400.f, 300.f});
+        ImGui::Begin("constant", nullptr, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize);
+        (void)DrawParticleCurve("Speed", "speed", constant, 0.f, 2.f, "%.2f");
+        if (constantRect.GetWidth() <= 0.f)
+            constantRect = {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()};
+        ImGui::End();
+        ImGui::Render();
+    };
+    // Same mapping as the widget: 6 px inside the frame, scale 0..0.1 m.
+    const auto curvePoint = [&](float t, float v) {
+        return ImVec2{curveRect.Min.x + 6.f + t * (curveRect.GetWidth() - 12.f),
+                      curveRect.Max.y - 6.f - v / 0.1f * (curveRect.GetHeight() - 12.f)};
+    };
+    const auto click = [&](ImVec2 at, ImGuiMouseButton button) {
+        io.AddMousePosEvent(at.x, at.y); frame();
+        io.AddMouseButtonEvent(button, true); frame();
+    };
+    frame(); frame();
+    CHECK(ctx, curveRect.GetWidth() > 50.f && gradientRect.GetWidth() > 50.f);
+
+    // A click on free space sets a point there and drags it while held.
+    click(curvePoint(0.5f, 0.05f), ImGuiMouseButton_Left);
+    CHECK_EQ(ctx, size.size(), size_t(3));
+    const ImVec2 dragTo = curvePoint(0.25f, 0.08f);
+    io.AddMousePosEvent(dragTo.x, dragTo.y); frame();
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false); frame();
+    CHECK_EQ(ctx, size.size(), size_t(3));
+    if (size.size() == 3u)
+        CHECK(ctx, std::fabs(size[1].time - 0.25f) < 0.01f && std::fabs(size[1].value - 0.08f) < 0.002f);
+
+    // A click on a point picks it: no new point; it cannot pass its neighbour.
+    click(curvePoint(1.f, 0.f), ImGuiMouseButton_Left);
+    const ImVec2 left = curvePoint(0.f, 0.04f);
+    io.AddMousePosEvent(left.x, left.y); frame();
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false); frame();
+    CHECK_EQ(ctx, size.size(), size_t(3));
+    if (size.size() == 3u)
+        CHECK(ctx, std::fabs(size[2].time - size[1].time) < 1e-5f && std::fabs(size[2].value - 0.04f) < 0.002f);
+
+    // A right click removes a point; the last one stays.
+    click(curvePoint(size[1].time, size[1].value), ImGuiMouseButton_Right);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Right, false); frame();
+    CHECK_EQ(ctx, size.size(), size_t(2));
+
+    // Gradient: below the bar a click adds the color found there, above it the opacity.
+    const float midX = gradientRect.Min.x + 6.f + 0.5f * (gradientRect.GetWidth() - 12.f);
+    const float below = gradientRect.Max.y - 4.f, above = gradientRect.Min.y + 4.f;
+    click({midX, below}, ImGuiMouseButton_Left);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false); frame();
+    CHECK_EQ(ctx, color.size(), size_t(3));
+    CHECK_EQ(ctx, opacity.size(), size_t(2));
+    if (color.size() == 3u)
+        CHECK(ctx, std::fabs(color[1].color.x - 0.5f) < 0.02f && std::fabs(color[1].color.z - 0.5f) < 0.02f);
+    click({midX, above}, ImGuiMouseButton_Left);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false); frame();
+    CHECK_EQ(ctx, opacity.size(), size_t(3));
+    CHECK_EQ(ctx, color.size(), size_t(3));
+    if (opacity.size() == 3u)
+        CHECK(ctx, std::fabs(opacity[1].value - 0.5f) < 0.02f);
+    click({midX, below}, ImGuiMouseButton_Right);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Right, false); frame();
+    CHECK_EQ(ctx, color.size(), size_t(2));
+    CHECK_EQ(ctx, opacity.size(), size_t(3));
+    click({midX, above}, ImGuiMouseButton_Right);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Right, false); frame();
+    CHECK_EQ(ctx, opacity.size(), size_t(2));
+
+    // A flat curve shows as one typed value, as Unity's constant.
+    CHECK(ctx, constantRect.GetWidth() > 50.f && constantRect.GetHeight() < 40.f);
+    click({constantRect.Min.x + 10.f, (constantRect.Min.y + constantRect.Max.y) * 0.5f}, ImGuiMouseButton_Left);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false); frame();
+    io.AddKeyEvent(ImGuiMod_Ctrl, true); io.AddKeyEvent(ImGuiKey_A, true); frame();
+    io.AddKeyEvent(ImGuiKey_A, false); io.AddKeyEvent(ImGuiMod_Ctrl, false); frame();
+    io.AddInputCharactersUTF8("0.5"); frame();
+    io.AddKeyEvent(ImGuiKey_Enter, true); frame();
+    io.AddKeyEvent(ImGuiKey_Enter, false); frame();
+    CHECK(ctx, (constant == std::vector<ParticleCurveKey>{{0.f, 0.5f}, {1.f, 0.5f}}));
+
+    ImGui::DestroyContext(gui);
+    ImGui::SetCurrentContext(previous);
+}
+
 static void TestPbrSpecularMaterialInput(test::TestContext& ctx)
 {
     using Node = assets::MaterialNodeType;
@@ -6889,6 +7242,7 @@ int RunEditorCommandTests()
     suite.Add("Material parameters apply per object", TestMaterialParameterPerObject);
     suite.Add("Material, animation and controller windows maximize and restore", TestEditorWindowMaximize);
     suite.Add("UI window: open, undo, save, rename", TestUiWindowDocuments);
+    suite.Add("Particle window: copy, timeline, undo, save", TestParticleWindow);
     suite.Add("UI window: select, drag, snap, resize, keys", TestUiWindowCanvas);
     suite.Add("Material graph edits undo as one step", TestMaterialGraphUndo);
     suite.Add("Material graph compiles and round-trips", TestMaterialGraphRoundTrip);
@@ -6914,6 +7268,7 @@ int RunEditorCommandTests()
     suite.Add("Asset thumbnail fits mesh geometry and hierarchy", TestAssetThumbnailMeshFraming);
 
     suite.Add("Particle prefab live link survives snapshots", TestParticlePrefabLiveLink);
+    suite.Add("Particle curve and gradient widgets: set, drag, remove", TestParticleCurveWidgets);
     suite.Add("Empty entity is placed upright in front of the camera", TestEmptyEntityPlacedUprightInFrontOfCamera);
 
     return suite.Run();

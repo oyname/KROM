@@ -9,6 +9,8 @@
 #include "addons/editor/EditorAnimationControllers.hpp"
 #include "addons/editor/EditorControllerGraph.hpp"
 #include "addons/editor/EditorUiWindow.hpp"
+#include "addons/editor/EditorParticleWindow.hpp"
+#include "addons/editor/EditorParticleTemplates.hpp"
 #include "addons/editor/EditorCommands.hpp"
 #include "addons/editor/EditorFileHistory.hpp"
 #include "addons/editor/EditorThumbnailCache.hpp"
@@ -47,6 +49,7 @@
 #include "imgui_internal.h"
 
 #include <algorithm>
+#include <optional>
 #include <cmath>
 #include <cctype>
 #include <cstdlib>
@@ -1954,6 +1957,24 @@ static void DrawAssetCreateMenu(EditorFrameContext& ctx,
         if (!created.empty())
             StartRename(browser, ctx.assetPipeline->GetAssetRoot() / PathFromUtf8(created));
     }
+    // Particle effect: empty (one emitter) or from a template.
+    if (ImGui::BeginMenu(TranslateLabel("particle_editor.new_effect", "Particle Effect").c_str()))
+    {
+        std::optional<ParticleTemplate> chosen;
+        if (ImGui::MenuItem(TranslateLabel("particle_editor.template_empty", "Empty").c_str()))
+            chosen = ParticleTemplate::Empty;
+        ImGui::Separator();
+        for (const ParticleTemplate kind : kParticleTemplates)
+            if (ImGui::MenuItem(TranslateLabel(ParticleTemplateKey(kind), ParticleTemplateFallback(kind)).c_str()))
+                chosen = kind;
+        ImGui::EndMenu();
+        const std::string created = chosen ? CreateParticleEffectAsset(ctx, directory, *chosen) : std::string{};
+        if (!created.empty())
+        {
+            StartRename(browser, ctx.assetPipeline->GetAssetRoot() / PathFromUtf8(created));
+            (void)OpenParticleEffect(ctx, created);
+        }
+    }
     if (ImGui::MenuItem(TranslateLabel("assets.new_retarget_map", "Retarget Map").c_str()))
     {
         const std::string created = CreateRetargetMapAsset(ctx, directory);
@@ -3599,8 +3620,14 @@ void DrawAssetBrowser(EditorFrameContext& ctx, AssetBrowserState& browser)
                     // The open material editor owns this path even when the
                     // browser selects a different kind of asset.
                     ctx.state.selectedEntity = NULL_ENTITY;
+                    // Effects open in the particle editor, other prefabs in the prefab mode.
                     if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
-                        EnterPrefabMode(ctx, p);
+                    {
+                        if (IsParticleEffectFile(p))
+                            (void)OpenParticleEffect(ctx, prefabPath);
+                        else
+                            EnterPrefabMode(ctx, p);
+                    }
                 }
 
                 if (ImGui::BeginDragDropSource())
@@ -3616,6 +3643,9 @@ void DrawAssetBrowser(EditorFrameContext& ctx, AssetBrowserState& browser)
                 {
                     DrawAssetCreateMenu(ctx, browser, browser.currentDir);
                     ImGui::Separator();
+                    if (IsParticleEffectFile(p) &&
+                        ImGui::MenuItem(TranslateLabel("particle_editor.open", "Open in Particle Editor").c_str()))
+                        (void)OpenParticleEffect(ctx, prefabPath);
                     if (ImGui::MenuItem(TranslateLabel("menu.edit", "Bearbeiten").c_str()))
                         EnterPrefabMode(ctx, p);
                     if (ImGui::MenuItem(TranslateLabel("assets.load_into_scene", "In Szene laden").c_str()))

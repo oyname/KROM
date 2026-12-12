@@ -31,6 +31,7 @@
 #include "addons/mesh_renderer/MeshRendererSerialization.hpp"
 #include "addons/editor/EditorControllerGraph.hpp"
 #include "addons/editor/EditorUiWindow.hpp"
+#include "addons/editor/EditorParticleWindow.hpp"
 #include "addons/prefab/Prefab.hpp"
 #include "addons/prefab/PrefabInstanceComponent.hpp"
 #include "addons/prefab/PrefabSerialization.hpp"
@@ -2325,6 +2326,12 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
                 device->DestroyRenderTarget(m_animationPreviewRT);
             m_animationPreviewRT = RenderTargetHandle::Invalid();
         }
+        if (m_particlePreviewRT.IsValid())
+        {
+            if (renderer::IDevice* device = m_renderLoop.GetRenderSystem().GetDevice())
+                device->DestroyRenderTarget(m_particlePreviewRT);
+            m_particlePreviewRT = RenderTargetHandle::Invalid();
+        }
         if (renderer::IDevice* device = m_renderLoop.GetRenderSystem().GetDevice())
         {
             for (auto& [_, thumb] : m_assetBrowserState.assetPreviewThumbnails)
@@ -2345,6 +2352,8 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
     m_uiWindowRenderer.OnDeviceShutdown();
         m_game.Text().OnDeviceShutdown();
     m_animationParticleView.OnDeviceShutdown();
+    m_particleWindowView.OnDeviceShutdown();
+    m_particlePreviewDebugDraw.OnDeviceShutdown();
         if (renderLoopInitialized)
             m_renderLoop.Shutdown();
         m_jobSystem.Shutdown();
@@ -2708,6 +2717,7 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
     m_particleView.UseAssetTextures(m_assetPipeline, m_assetRegistry);
     m_gameParticleView.UseAssetTextures(m_assetPipeline, m_assetRegistry);
     m_animationParticleView.UseAssetTextures(m_assetPipeline, m_assetRegistry);
+    m_particleWindowView.UseAssetTextures(m_assetPipeline, m_assetRegistry);
     m_editorFrameCtx->setEditorDebugFlags = [this](uint32_t flags) {
         m_editorState.editorDebugFlags = flags;
     };
@@ -3058,6 +3068,38 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
                 m_animationPreviewTextureId = device->GetNativeTextureHandle(previewColorTex);
 #endif
                 m_editorFrameCtx->animationPreviewTexture = [this]() -> void* { return m_animationPreviewTextureId; };
+            }
+        }
+
+        // ── Particle-Preview-RT ─────────────────────────────────────────────
+        if (renderer::IDevice* device = m_renderLoop.GetRenderSystem().GetDevice())
+        {
+            renderer::RenderTargetDesc particlePreviewDesc{};
+            particlePreviewDesc.width       = kAnimationPreviewSize;
+            particlePreviewDesc.height      = kAnimationPreviewSize;
+            particlePreviewDesc.colorFormat = renderer::Format::BGRA8_UNORM_SRGB;
+            particlePreviewDesc.hasDepth    = true;
+            particlePreviewDesc.depthFormat = renderer::kSceneDepthFormat;
+            m_particlePreviewRT = device->CreateRenderTarget(particlePreviewDesc);
+            if (m_particlePreviewRT.IsValid())
+            {
+                const TextureHandle previewColorTex = device->GetRenderTargetColorTexture(m_particlePreviewRT);
+#if defined(KROM_APP_BACKEND_VULKAN) && defined(KROM_IMGUI_HAS_VULKAN)
+                if (auto* vkDevice = static_cast<renderer::vulkan::VulkanDevice*>(device))
+                {
+                    const auto* textureEntry = vkDevice->GetResources().textures.Get(previewColorTex);
+                    const VkSampler sampler =
+                        (m_previewSampler < vkDevice->GetResources().samplers.size())
+                            ? vkDevice->GetResources().samplers[m_previewSampler].sampler
+                            : VK_NULL_HANDLE;
+                    if (textureEntry && textureEntry->sampleView && sampler)
+                        m_particlePreviewTextureId = ImGui_ImplVulkan_AddTexture(
+                            sampler, textureEntry->sampleView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                }
+#else
+                m_particlePreviewTextureId = device->GetNativeTextureHandle(previewColorTex);
+#endif
+                m_editorFrameCtx->particlePreviewTexture = [this]() -> void* { return m_particlePreviewTextureId; };
             }
         }
 
@@ -3539,7 +3581,7 @@ int KromEditorApp::Run(IAppScene& scene)
         renderer::RenderView materialPreviewView{};
         renderer::RenderView assetThumbnailView{};
         // 6 editor views plus the 6 faces of a reflection probe capture.
-        std::array<renderer::OffscreenRenderRequest, 12u> offscreenRequests{};
+        std::array<renderer::OffscreenRenderRequest, 13u> offscreenRequests{};
         std::span<const renderer::OffscreenRenderRequest> activeOffscreenRequests{};
         size_t offscreenRequestCount = 0u;
 
@@ -3628,6 +3670,23 @@ int KromEditorApp::Run(IAppScene& scene)
             request.viewportHeight = kAnimationPreviewSize;
         }
 
+        renderer::RenderView particlePreviewView{};
+        renderer::FramePipelineCallbacks particlePreviewCallbacks;
+        const bool particlePreview = !sceneLoading && m_particlePreviewRT.IsValid() && BuildParticlePreviewRenderView(particlePreviewView);
+        if (particlePreview)
+        {
+            renderer::IDevice* device = m_renderLoop.GetRenderSystem().GetDevice();
+            renderer::OffscreenRenderRequest& request = offscreenRequests[offscreenRequestCount++];
+            request.view = &particlePreviewView;
+            request.callbacks = &particlePreviewCallbacks;
+            request.outputRT = m_particlePreviewRT;
+            request.outputTex = device
+                ? device->GetRenderTargetColorTexture(m_particlePreviewRT)
+                : TextureHandle::Invalid();
+            request.viewportWidth = kAnimationPreviewSize;
+            request.viewportHeight = kAnimationPreviewSize;
+        }
+
         // Prefab-Preview-RT
         renderer::RenderView prefabPreviewView{};
         const bool prefabPreviewRequested = !sceneLoading && m_editorFrameCtx &&
@@ -3702,6 +3761,15 @@ int KromEditorApp::Run(IAppScene& scene)
                     renderer::addons::editor::DrawAnimationPreviewGizmos(*m_editorFrameCtx, m_animationPreviewDebugDraw);
                 addons::debug_draw::AddDebugDrawCallback(animationPreviewCallbacks, m_animationPreviewDebugDraw);
             }
+            if (particlePreview)
+            {
+                m_particlePreviewDebugDraw.Clear();
+                m_particlePreviewDebugDraw.SetViewProjection(clipAdjustment * particlePreviewView.projection * particlePreviewView.view);
+                renderer::addons::editor::DrawParticlePreviewGrid(*m_editorFrameCtx, m_particlePreviewDebugDraw);
+                if (renderer::addons::editor::ParticlePreviewOwnsGizmos())
+                    renderer::addons::editor::DrawParticlePreviewGizmos(*m_editorFrameCtx, m_particlePreviewDebugDraw);
+                addons::debug_draw::AddDebugDrawCallback(particlePreviewCallbacks, m_particlePreviewDebugDraw);
+            }
             if (!sceneLoading && drawEditorView)
                 renderer::addons::editor::DrawLightDebugLines(*m_editorFrameCtx);
             measureAppCpu(3);
@@ -3772,6 +3840,10 @@ int KromEditorApp::Run(IAppScene& scene)
                 m_animationParticles.Update(*m_world, m_timing.GetDeltaSecondsF(), &m_animationParticleSelection);
                 m_animationParticleView.Submit(m_animationParticles, animationPreviewView, particleDevice, animationPreviewCallbacks);
             }
+            // The particle window simulates its copy itself; here it is only drawn.
+            if (particlePreview)
+                if (const particles::ParticleSystem* windowParticles = renderer::addons::editor::ParticleWindowSystem())
+                    m_particleWindowView.Submit(*windowParticles, particlePreviewView, particleDevice, particlePreviewCallbacks);
 
             if (editorViewOffscreen)
             {
@@ -5239,6 +5311,10 @@ void KromEditorApp::SyncPreviewLightRigs()
         SyncPreviewLightRig(*m_world, m_animationPreviewLights,
                             renderer::LAYER_EDITOR_ANIMATION_PREVIEW, "Editor Animation Preview",
                             state.animationPreviewTarget - state.animationPreviewEye);
+    if (state.particlePreviewActive)
+        SyncPreviewLightRig(*m_world, m_particlePreviewLights,
+                            renderer::LAYER_EDITOR_PARTICLE_PREVIEW, "Editor Particle Preview",
+                            state.particlePreviewTarget - state.particlePreviewEye);
 
     if (m_activeAssetThumbnailRT.IsValid())
     {
@@ -5316,6 +5392,44 @@ bool KromEditorApp::BuildAnimationPreviewRenderView(renderer::RenderView& outVie
     outView.enableScreenSpaceReflections = false;
     outView.enableSelectionOutline = false;
     outView.clearColor = {0.10f, 0.11f, 0.13f, 1.f};
+    return true;
+}
+
+bool KromEditorApp::BuildParticlePreviewRenderView(renderer::RenderView& outView) const noexcept
+{
+    if (!m_editorFrameCtx || !m_editorFrameCtx->state.particlePreviewActive)
+        return false;
+    const auto& state = m_editorFrameCtx->state;
+    const math::Vec3 eye = state.particlePreviewEye;
+    const math::Vec3 target = state.particlePreviewTarget;
+    outView.view = math::Mat4::LookAtRH(eye, target, math::Vec3::Up());
+    outView.projection = math::Mat4::PerspectiveFovRH(state.particlePreviewFovDeg * math::DEG_TO_RAD,
+                                                      state.particlePreviewAspect, state.particlePreviewNear,
+                                                      state.particlePreviewFar);
+    outView.cameraPosition = eye;
+    outView.cameraForward = (target - eye).Normalized();
+    outView.nearPlane = state.particlePreviewNear;
+    outView.farPlane = state.particlePreviewFar;
+    outView.ambientColor = {0.22f, 0.22f, 0.24f};
+    outView.ambientIntensity = 1.8f;
+    outView.debugFlags = 0u;
+    // The gizmos of a preview use the animation preview's gizmo layer (one preview owns them).
+    outView.visibilityLayerMask = renderer::LAYER_EDITOR_PARTICLE_PREVIEW |
+        (renderer::addons::editor::ParticlePreviewOwnsGizmos() ? renderer::LAYER_EDITOR_ANIMATION_GIZMO : 0u);
+    outView.lightLayerMask = renderer::LAYER_EDITOR_PARTICLE_PREVIEW;
+    outView.lightLayerExcludeMask = ~renderer::LAYER_EDITOR_PARTICLE_PREVIEW;
+    outView.backgroundMode = BackgroundMode::ClearColor;
+    // Bright particles glow as in the scene.
+    outView.enableBloom = true;
+    outView.enableShadows = false;
+    outView.enableAmbientOcclusion = false;
+    outView.enableScreenSpaceReflections = false;
+    outView.enableSelectionOutline = false;
+    // Dark shows glowing (additive) effects as in a dark scene; light shows smoke and dust.
+    if (state.particlePreviewLight)
+        outView.clearColor = {0.10f, 0.11f, 0.13f, 1.f};
+    else
+        outView.clearColor = {0.006f, 0.007f, 0.009f, 1.f};
     return true;
 }
 
@@ -5723,6 +5837,7 @@ void KromEditorApp::EnsureMaterialPreviewEntity() {}
 void KromEditorApp::SyncMaterialPreviewEntity() {}
 void KromEditorApp::SyncPreviewLightRigs() {}
 bool KromEditorApp::BuildAnimationPreviewRenderView(renderer::RenderView&) const noexcept { return false; }
+bool KromEditorApp::BuildParticlePreviewRenderView(renderer::RenderView&) const noexcept { return false; }
 bool KromEditorApp::BuildMaterialPreviewRenderView(renderer::RenderView&) const noexcept { return false; }
 void KromEditorApp::ProcessAssetThumbnailQueue() {}
 bool KromEditorApp::BuildAssetThumbnailRenderView(renderer::RenderView&) const noexcept { return false; }
@@ -5785,6 +5900,7 @@ bool KromEditorApp::SaveEditorScene()
         renderer::addons::editor::SaveOpenAnimationIfChanged(*m_editorFrameCtx);
         renderer::addons::editor::SaveOpenControllerIfChanged(*m_editorFrameCtx);
         renderer::addons::editor::SaveOpenUiLayoutsIfChanged(*m_editorFrameCtx);
+        renderer::addons::editor::SaveOpenParticleEffectsIfChanged(*m_editorFrameCtx);
         renderer::addons::editor::SaveSelectedMaterialAssetIfChanged(*m_editorFrameCtx);
     }
 #endif
@@ -5880,6 +5996,7 @@ bool KromEditorApp::SaveSceneBeforeLeaving()
     renderer::addons::editor::SaveOpenAnimationIfChanged(*m_editorFrameCtx);
         renderer::addons::editor::SaveOpenControllerIfChanged(*m_editorFrameCtx);
         renderer::addons::editor::SaveOpenUiLayoutsIfChanged(*m_editorFrameCtx);
+        renderer::addons::editor::SaveOpenParticleEffectsIfChanged(*m_editorFrameCtx);
     renderer::addons::editor::SaveSelectedMaterialAssetIfChanged(*m_editorFrameCtx);
 #endif
     return true;
@@ -8914,6 +9031,7 @@ void KromEditorApp::Shutdown()
         renderer::addons::editor::SaveOpenAnimationIfChanged(*m_editorFrameCtx);
         renderer::addons::editor::SaveOpenControllerIfChanged(*m_editorFrameCtx);
         renderer::addons::editor::SaveOpenUiLayoutsIfChanged(*m_editorFrameCtx);
+        renderer::addons::editor::SaveOpenParticleEffectsIfChanged(*m_editorFrameCtx);
         renderer::addons::editor::SaveSelectedMaterialAssetIfChanged(*m_editorFrameCtx);
     }
     // Keep saved settings if the editor closes before the initial scene is ready.
@@ -8955,6 +9073,12 @@ void KromEditorApp::Shutdown()
             device->DestroyRenderTarget(m_animationPreviewRT);
         m_animationPreviewRT = RenderTargetHandle::Invalid();
     }
+    if (m_particlePreviewRT.IsValid())
+    {
+        if (renderer::IDevice* device = m_renderLoop.GetRenderSystem().GetDevice())
+            device->DestroyRenderTarget(m_particlePreviewRT);
+        m_particlePreviewRT = RenderTargetHandle::Invalid();
+    }
     if (renderer::IDevice* device = m_renderLoop.GetRenderSystem().GetDevice())
     {
         for (auto& [_, thumb] : m_assetBrowserState.assetPreviewThumbnails)
@@ -8976,6 +9100,8 @@ void KromEditorApp::Shutdown()
     m_uiWindowRenderer.OnDeviceShutdown();
     m_game.Text().OnDeviceShutdown();
     m_animationParticleView.OnDeviceShutdown();
+    m_particleWindowView.OnDeviceShutdown();
+    m_particlePreviewDebugDraw.OnDeviceShutdown();
 
     if (m_initialized)
         m_renderLoop.Shutdown();

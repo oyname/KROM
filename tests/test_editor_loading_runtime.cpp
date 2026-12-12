@@ -1717,7 +1717,7 @@ struct EditorLoadingSmokeTest final : IAppScene
             ParticleEmitterComponent emitter;
             emitter.playing = false;
             emitter.particleLifetime = 100.f;
-            emitter.startSize = emitter.endSize = 1.f;
+            emitter.sizeOverLifetime = {{0.f, 1.f}};
             emitter.frames = {{0u, 0u, 32u, 32u, .5f, .5f}, {32u, 0u, 32u, 32u, .5f, .5f},
                               {0u, 32u, 32u, 32u, .5f, 1.f}, {32u, 32u, 32u, 32u, .5f, 1.f}};
             emitter.clips = {{"Reverse", 3u, 0u, ParticleClipTiming::Rate, 8.f, true}};

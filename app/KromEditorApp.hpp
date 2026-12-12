@@ -173,6 +173,7 @@ private:
     void SyncPreviewLightRigs();
     [[nodiscard]] bool BuildMaterialPreviewRenderView(renderer::RenderView& outView) const noexcept;
     [[nodiscard]] bool BuildAnimationPreviewRenderView(renderer::RenderView& outView) const noexcept;
+    [[nodiscard]] bool BuildParticlePreviewRenderView(renderer::RenderView& outView) const noexcept;
     // Prefab-Modus verlassen (speichert das Prefab, stellt die Szene her), bevor
     // eine Szenen-Aktion laeuft; false, wenn das Prefab nicht gespeichert werden konnte.
     bool LeavePrefabMode();
@@ -310,6 +311,7 @@ private:
     void RegisterMcpTools(engine::mcp::McpServer& server);
     void RegisterMcpAnimationTools(engine::mcp::McpServer& server);
     void RegisterMcpUiTools(engine::mcp::McpServer& server);
+    void RegisterMcpParticleTools(engine::mcp::McpServer& server);
     // Pictures that are drawn before the editor UI: canvas of the UI window, ui_preview.
     void PrepareUiPictures(renderer::IDevice& device, renderer::FramePipelineCallbacks& callbacks);
     void DrawUiPictures(const renderer::RGExecContext& execCtx);
@@ -343,6 +345,7 @@ private:
     BoundsSystem    m_boundsSystem;
     engine::addons::debug_draw::DebugDrawRenderer m_debugDraw;
     engine::addons::debug_draw::DebugDrawRenderer m_animationPreviewDebugDraw;
+    engine::addons::debug_draw::DebugDrawRenderer m_particlePreviewDebugDraw;
     // Partikel-Vorschau im Viewport (laeuft auch ohne Play-Modus).
     engine::particles::ParticleSystem   m_particles;
     engine::particles::ParticleView     m_particleView;
@@ -356,6 +359,8 @@ private:
     // Separate from m_particles so the copy in the animation window never shows in the scene.
     engine::particles::ParticleSystem   m_animationParticles;
     engine::particles::ParticleView     m_animationParticleView;
+    // Particles of the particle window (its simulation is the window's own).
+    engine::particles::ParticleView     m_particleWindowView;
     std::unordered_set<EntityID>        m_animationParticleSelection;
     std::unordered_set<EntityID> m_particleSelection;   // Auswahl samt Kindern
     platform::StdTiming m_timing;
@@ -437,6 +442,9 @@ private:
     RenderTargetHandle                          m_animationPreviewRT;
     void*                                       m_animationPreviewTextureId = nullptr;
     std::array<EntityID, 3>                     m_animationPreviewLights{NULL_ENTITY, NULL_ENTITY, NULL_ENTITY};
+    RenderTargetHandle                          m_particlePreviewRT;
+    void*                                       m_particlePreviewTextureId = nullptr;
+    std::array<EntityID, 3>                     m_particlePreviewLights{NULL_ENTITY, NULL_ENTITY, NULL_ENTITY};
     renderer::EnvironmentHandle                 m_editorEnvironmentHandle = renderer::EnvironmentHandle::Invalid();
     // Gecachter Mesh-Handle für das Kamera-Gizmo — wird beim ersten EnsureCameraGizmos()
     // gesetzt und danach wiederverwendet (kein erneuter ImportBundle-Aufruf).

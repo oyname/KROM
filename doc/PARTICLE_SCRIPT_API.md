@@ -104,7 +104,7 @@ struct ParticleFrame
 
 ## 3. Size and pivot
 
-- The size curve (`startSize` → `endSize`) and `SetParticleSize` describe the
+- The size curve (`sizeOverLifetime`) and `SetParticleSize` describe the
   world size of the **reference frame** = frame 0.
 - Every other frame is scaled by its pixel size relative to frame 0:
   `worldSize = particleSize × (frame.width / ref.width, frame.height / ref.height)`.

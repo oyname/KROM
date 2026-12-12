@@ -557,8 +557,7 @@ void TestFloorBounceAndRest(test::TestContext& ctx)
     emitter.burstCount = 1u;
     emitter.particleLifetime = 100.f;
     emitter.looping = false;                     // ein einzelner Burst
-    emitter.startSize = 0.f;                     // Unterkante = Mittelpunkt
-    emitter.endSize = 0.f;
+    emitter.sizeOverLifetime = {{0.f, 0.f}};     // Unterkante = Mittelpunkt
     emitter.initialVelocity = math::Vec3{1.f, -4.f, 0.f};
     emitter.collideWithFloor = true;
     emitter.floorRelative = true;
@@ -601,8 +600,7 @@ void TestFloorDieAndWorldHeight(test::TestContext& ctx)
     ParticleEmitterComponent emitter = MakeQuietEmitter();
     emitter.burstCount = 5u;
     emitter.particleLifetime = 100.f;
-    emitter.startSize = 0.f;
-    emitter.endSize = 0.f;
+    emitter.sizeOverLifetime = {{0.f, 0.f}};
     emitter.initialVelocity = math::Vec3{0.f, -5.f, 0.f};
     emitter.collideWithFloor = true;
     emitter.floorRelative = false;
@@ -639,10 +637,9 @@ void TestBillboardsColorAndSort(test::TestContext& ctx)
     ParticleEmitterComponent smoke = MakeQuietEmitter();
     smoke.burstCount = 1u;
     smoke.particleLifetime = 1.f;
-    smoke.startSize = 1.f;
-    smoke.endSize = 3.f;
-    smoke.startColor = math::Vec4{1.f, 0.5f, 0.f, 1.f};
-    smoke.endColor = math::Vec4{1.f, 0.5f, 0.f, 0.f};
+    smoke.sizeOverLifetime = {{0.f, 1.f}, {1.f, 3.f}};
+    smoke.colorOverLifetime = {{0.f, {1.f, 0.5f, 0.f}}};
+    smoke.alphaOverLifetime = {{0.f, 1.f}, {1.f, 0.f}};
     smoke.intensity = 2.f;
     AddEmitter(world, smoke, math::Vec3{0.f, 0.f, 1.f});    // nah
     AddEmitter(world, smoke, math::Vec3{0.f, 0.f, 10.f});   // fern
@@ -701,8 +698,8 @@ void TestSerializationRoundTrip(test::TestContext& ctx)
     emitter.planeDepth = 4.f;
     emitter.initialVelocity = math::Vec3{1.f, 2.f, 3.f};
     emitter.gravity = math::Vec3{0.f, -1.f, 0.f};
-    emitter.startColor = math::Vec4{0.9f, 0.4f, 0.1f, 0.8f};
-    emitter.endColor = math::Vec4{0.2f, 0.2f, 0.2f, 0.f};
+    emitter.colorOverLifetime = {{0.f, {0.9f, 0.4f, 0.1f}}, {1.f, {0.2f, 0.2f, 0.2f}}};
+    emitter.alphaOverLifetime = {{0.f, 0.8f}, {1.f, 0.f}};
     emitter.intensity = 4.f;
     emitter.blendMode = ParticleBlendMode::Additive;
     emitter.looping = false;
@@ -746,8 +743,9 @@ void TestSerializationRoundTrip(test::TestContext& ctx)
         CHECK(ctx, c->torusRadius == emitter.torusRadius && c->torusTubeRadius == emitter.torusTubeRadius);
         CHECK(ctx, c->planeWidth == emitter.planeWidth && c->planeDepth == emitter.planeDepth);
         CHECK(ctx, std::fabs(c->initialVelocity.z - 3.f) < 1e-5f);
-        CHECK(ctx, std::fabs(c->startColor.y - 0.4f) < 1e-5f && std::fabs(c->startColor.w - 0.8f) < 1e-5f);
-        CHECK(ctx, std::fabs(c->endColor.w) < 1e-5f);
+        CHECK(ctx, c->colorOverLifetime.size() == 2u);
+        CHECK(ctx, std::fabs(c->colorOverLifetime.front().color.y - 0.4f) < 1e-5f);
+        CHECK(ctx, (c->alphaOverLifetime == std::vector<ParticleCurveKey>{{0.f, 0.8f}, {1.f, 0.f}}));
         CHECK(ctx, std::fabs(c->intensity - 4.f) < 1e-5f);
         CHECK(ctx, c->blendMode == ParticleBlendMode::Additive);
         CHECK(ctx, !c->looping && std::fabs(c->duration - 2.5f) < 1e-5f);
@@ -1081,7 +1079,7 @@ void TestParticleLookSizeAndMotion(test::TestContext& ctx)
     ecs::World world(registry);
     auto emitter = MakeQuietEmitter();
     emitter.playing = false;
-    emitter.startSize = emitter.endSize = 1.f;
+    emitter.sizeOverLifetime = {{0.f, 1.f}};
     emitter.gravity = {0.f, -10.f, 0.f};
     emitter.collideWithFloor = true;
     emitter.floorRelative = false;
@@ -1396,6 +1394,134 @@ void TestSharedFrameMapping(test::TestContext& ctx)
 
 } // namespace
 
+void TestCurvesOverLifetime(test::TestContext& ctx)
+{
+    // Evaluation: linear between points, held before the first and after the last.
+    const std::vector<ParticleCurveKey> curve{{0.2f, 0.f}, {0.5f, 2.f}, {1.f, 1.f}};
+    CHECK(ctx, std::fabs(EvaluateParticleCurve(curve, 0.f, 9.f)) < 1e-6f);
+    CHECK(ctx, std::fabs(EvaluateParticleCurve(curve, 0.35f, 9.f) - 1.f) < 1e-5f);
+    CHECK(ctx, std::fabs(EvaluateParticleCurve(curve, 0.75f, 9.f) - 1.5f) < 1e-5f);
+    CHECK(ctx, std::fabs(EvaluateParticleCurve(curve, 2.f, 9.f) - 1.f) < 1e-6f);
+    CHECK(ctx, std::fabs(EvaluateParticleCurve({}, 0.5f, 9.f) - 9.f) < 1e-6f);
+    const std::vector<ParticleColorKey> jump{{0.5f, {1.f, 0.f, 0.f}}, {0.5f, {0.f, 0.f, 1.f}}};
+    CHECK(ctx, EvaluateParticleColor(jump, 0.4f).x == 1.f && EvaluateParticleColor(jump, 0.6f).z == 1.f);
+
+    // Older files: start and end values become two points, written back as curves.
+    std::string error;
+    ParticleEmitterComponent legacy;
+    ReadParticleEmitterFields(serialization::JsonParser::Parse(
+        "{\"startSize\":0.5,\"endSize\":2,\"startColor\":[1,0,0],\"startAlpha\":0.8,\"endAlpha\":0}", error), legacy);
+    CHECK(ctx, (legacy.sizeOverLifetime == std::vector<ParticleCurveKey>{{0.f, 0.5f}, {1.f, 2.f}}));
+    CHECK_EQ(ctx, legacy.colorOverLifetime.size(), size_t(2));
+    if (legacy.colorOverLifetime.size() == 2u)
+    {
+        CHECK(ctx, (legacy.colorOverLifetime[0].color == math::Vec3{1.f, 0.f, 0.f}));
+        CHECK(ctx, (legacy.colorOverLifetime[1].color == math::Vec3{1.f, 1.f, 1.f}));   // end color kept
+    }
+    CHECK(ctx, (legacy.alphaOverLifetime == std::vector<ParticleCurveKey>{{0.f, 0.8f}, {1.f, 0.f}}));
+
+    // A gradient that kept the opacity in its color points gets separate opacity points.
+    ParticleEmitterComponent combined;
+    ReadParticleEmitterFields(serialization::JsonParser::Parse(
+        "{\"colorOverLifetime\":[{\"time\":0,\"color\":[1,0,0],\"alpha\":0.5},{\"time\":1,\"color\":[0,0,1],\"alpha\":0}]}",
+        error), combined);
+    CHECK(ctx, (combined.colorOverLifetime == std::vector<ParticleColorKey>{{0.f, {1.f, 0.f, 0.f}}, {1.f, {0.f, 0.f, 1.f}}}));
+    CHECK(ctx, (combined.alphaOverLifetime == std::vector<ParticleCurveKey>{{0.f, 0.5f}, {1.f, 0.f}}));
+    CHECK(ctx, (legacy.speedOverLifetime == ParticleEmitterComponent{}.speedOverLifetime));
+
+    // Unsorted points are sorted; a list without a usable point keeps the curve.
+    ParticleEmitterComponent read;
+    ReadParticleEmitterFields(serialization::JsonParser::Parse(
+        "{\"sizeOverLifetime\":[{\"time\":1,\"value\":3},{\"time\":0,\"value\":1},{\"time\":0.5}],"
+        "\"speedOverLifetime\":[]}", error), read);
+    CHECK(ctx, (read.sizeOverLifetime == std::vector<ParticleCurveKey>{{0.f, 1.f}, {1.f, 3.f}}));
+    CHECK(ctx, (read.speedOverLifetime == ParticleEmitterComponent{}.speedOverLifetime));
+
+    ParticleEmitterComponent emitter;
+    emitter.sizeOverLifetime = {{0.f, 0.1f}, {0.3f, 0.8f}, {1.f, 0.f}};
+    emitter.colorOverLifetime = {{0.f, {1.f, 1.f, 1.f}}, {0.6f, {1.f, 0.5f, 0.f}}, {1.f, {0.2f, 0.2f, 0.2f}}};
+    emitter.alphaOverLifetime = {{0.f, 0.f}, {0.1f, 1.f}, {1.f, 0.f}};
+    emitter.speedOverLifetime = {{0.f, 2.f}, {1.f, 0.f}};
+    serialization::JsonWriter writer;
+    writer.BeginObject();
+    WriteParticleEmitterFields(writer, emitter);
+    writer.EndObject();
+    CHECK(ctx, writer.GetString().find("startSize") == std::string::npos);
+    ParticleEmitterComponent restored;
+    ReadParticleEmitterFields(serialization::JsonParser::Parse(writer.GetString(), error), restored);
+    CHECK(ctx, restored == emitter);
+
+    // Speed scales the distance flown; 0 holds the particle in place.
+    auto registry = MakeParticleRegistry();
+    for (const float factor : {0.f, 1.f, 2.f})
+    {
+        ecs::World world(registry);
+        ParticleEmitterComponent moving = MakeQuietEmitter();
+        moving.burstCount = 1u;
+        moving.particleLifetime = 10.f;
+        moving.initialVelocity = {1.f, 0.f, 0.f};
+        moving.speedOverLifetime = {{0.f, factor}};
+        AddEmitter(world, moving);
+        ParticleSystem system;
+        system.Update(world, 0.f);
+        for (int i = 0; i < 5; ++i)
+            system.Update(world, 0.1f);
+        std::vector<ParticleBillboard> alpha, additive;
+        system.CollectBillboards({}, alpha, additive);
+        CHECK_EQ(ctx, alpha.size(), size_t(1));
+        if (!alpha.empty())
+            CHECK(ctx, std::fabs(alpha[0].position.x - 0.5f * factor) < 1e-4f);
+    }
+}
+
+void TestSpawnOnRaisedFloorAndPrewarmAtLimit(test::TestContext& ctx)
+{
+    auto registry = MakeParticleRegistry();
+    ecs::World world(registry);
+    // Floor 0.43 m above the emitter: new particles start on it, never below.
+    auto dust = MakeQuietEmitter();
+    dust.burstCount = 50u;
+    dust.duration = 0.1f;
+    dust.particleLifetime = 1.f;
+    dust.initialVelocity = {0.f, 0.5f, 0.f};
+    dust.sizeOverLifetime = {{0.f, 0.f}};
+    dust.collideWithFloor = true;
+    dust.floorRelative = true;
+    dust.floorHeight = 0.43f;
+    const auto raised = AddEmitter(world, dust);
+    ParticleSystem system;
+    for (int i = 0; i < 12; ++i)
+    {
+        system.Update(world, 1.f / 60.f);
+        const auto* particles = system.Particles(raised);
+        CHECK(ctx, particles && std::all_of(particles->begin(), particles->end(),
+                                            [](const Particle& p) { return p.position.y >= 0.43f - 1e-5f; }));
+    }
+
+    // Prewarm at the particle limit (bursts need more than it allows): the count
+    // stays near the limit afterwards.
+    ecs::World limited(registry);
+    auto capped = MakeQuietEmitter();
+    capped.burstCount = 200u;
+    capped.maxParticles = 2000u;
+    capped.duration = 0.1f;
+    capped.particleLifetime = 1.2f;
+    capped.lifetimeRandom = 0.3f;
+    capped.prewarm = true;
+    const auto cloud = AddEmitter(limited, capped);
+    ParticleSystem warm;
+    warm.Update(limited, 0.f);
+    size_t lowest = warm.ParticleCount(cloud), highest = lowest;
+    for (int i = 0; i < 120; ++i)
+    {
+        warm.Update(limited, 1.f / 60.f);
+        lowest = std::min<size_t>(lowest, warm.ParticleCount(cloud));
+        highest = std::max<size_t>(highest, warm.ParticleCount(cloud));
+    }
+    CHECK(ctx, lowest >= 1750u);
+    CHECK(ctx, highest <= 2000u);
+}
+
 int RunParticleTests()
 {
     test::TestSuite suite("Particles");
@@ -1432,6 +1558,8 @@ int RunParticleTests()
     suite.Add("Emitter animation migration and clips round trip", TestEmitterAnimationMigration)
         .Add("Emitter animation modes, snapshots and random starts", TestEmitterAnimationModesAndSnapshots)
         .Add("Named clips through script helpers", TestNamedParticleClips)
-        .Add("Preview and simulation share frame mapping", TestSharedFrameMapping);
+        .Add("Preview and simulation share frame mapping", TestSharedFrameMapping)
+        .Add("Curves over lifetime: evaluation, old files, speed", TestCurvesOverLifetime)
+        .Add("Spawn on a raised floor, prewarm at the particle limit", TestSpawnOnRaisedFloorAndPrewarmAtLimit);
     return suite.Run();
 }
