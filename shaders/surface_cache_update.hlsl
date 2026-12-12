@@ -262,7 +262,6 @@ void ScRegisterCell(float3 p, float3 n, uint level)
     {
         gCellA[slot] = uint4(asuint(ScFarFieldIrradiance(p, n)), SC_START_WEIGHT);
         gAccum[slot * SC_ACCUM_WORDS + SC_ACCUM_DIRECT] = 0u;
-        gAccum[slot * SC_ACCUM_WORDS + SC_ACCUM_FAR_WEIGHT] = 0u;
         InterlockedAdd(gCounters[SC_COUNTER_NEW], 1u, previous);
     }
 }
@@ -385,7 +384,6 @@ void ScStartHitCell(uint slot, float3 p, float3 n)
     // A point the camera may not see: the first camera ray replaces it.
     gAccum[slot * SC_ACCUM_WORDS + SC_ACCUM_ANCHOR] = asuint(SC_ANCHOR_FREE);
     gAccum[slot * SC_ACCUM_WORDS + SC_ACCUM_DIRECT] = 0u;
-    gAccum[slot * SC_ACCUM_WORDS + SC_ACCUM_FAR_WEIGHT] = 0u;
     uint created;
     InterlockedAdd(gCounters[SC_COUNTER_NEW], 1u, created);
 }
@@ -572,25 +570,12 @@ void main(uint3 dtid : SV_DispatchThreadID)
         radiance = ScFarFieldIrradiance(o + dir * min(tMax, 1e4f), dir, seesSky) * (1.0f / SC_PI);
     }
     radiance = min(max(radiance, 0.0f), SC_MAX_RADIANCE);
-    // Share of this ray in the far part of the cell (ScNearShare is the rest).
-    const float farWeight = hitDistance >= 0.0f ? 1.0f - ScNearShare(hitDistance, radiance, asfloat(gCellA[slot].xyz)) : 1.0f;
     const uint3 fixedPoint = (uint3)(radiance * SC_ACCUM_SCALE + ScRandom(seed));   // dithered: unbiased
     uint previous;
     InterlockedAdd(gAccum[slot * SC_ACCUM_WORDS + 0u], fixedPoint.x, previous);
     InterlockedAdd(gAccum[slot * SC_ACCUM_WORDS + 1u], fixedPoint.y, previous);
     InterlockedAdd(gAccum[slot * SC_ACCUM_WORDS + 2u], fixedPoint.z, previous);
     InterlockedAdd(gAccum[slot * SC_ACCUM_WORDS + 3u], 1u, previous);
-    // The open share: how much of this ray nothing close by stopped.
-    const float open = hitDistance >= 0.0f ? ScFarWeight(hitDistance) : 1.0f;
-    if (open > 0.0f)
-        InterlockedAdd(gAccum[slot * SC_ACCUM_WORDS + SC_ACCUM_OPEN_SUM], (uint)(open * SC_OPEN_SCALE + ScRandom(seed)), previous);
-    if (farWeight > 0.0f)
-    {
-        const uint3 farPoint = (uint3)(radiance * (farWeight * SC_ACCUM_SCALE) + ScRandom(seed));
-        InterlockedAdd(gAccum[slot * SC_ACCUM_WORDS + SC_ACCUM_FAR_SUM + 0u], farPoint.x, previous);
-        InterlockedAdd(gAccum[slot * SC_ACCUM_WORDS + SC_ACCUM_FAR_SUM + 1u], farPoint.y, previous);
-        InterlockedAdd(gAccum[slot * SC_ACCUM_WORDS + SC_ACCUM_FAR_SUM + 2u], farPoint.z, previous);
-    }
     InterlockedAdd(gCounters[SC_COUNTER_RAYS], 1u, previous);
 }
 
@@ -613,14 +598,6 @@ void main(uint3 dtid : SV_DispatchThreadID)
     gAccum[a + 1u] = 0u;
     gAccum[a + 2u] = 0u;
     gAccum[a + 3u] = 0u;
-    // The far part of the same rays (the others count as 0 in it).
-    const float3 farMean = float3(gAccum[a + SC_ACCUM_FAR_SUM + 0u], gAccum[a + SC_ACCUM_FAR_SUM + 1u], gAccum[a + SC_ACCUM_FAR_SUM + 2u]) *
-                           (SC_PI / (SC_ACCUM_SCALE * (float)samples));
-    gAccum[a + SC_ACCUM_FAR_SUM + 0u] = 0u;
-    gAccum[a + SC_ACCUM_FAR_SUM + 1u] = 0u;
-    gAccum[a + SC_ACCUM_FAR_SUM + 2u] = 0u;
-    const float openNow = (float)gAccum[a + SC_ACCUM_OPEN_SUM] / (SC_OPEN_SCALE * (float)samples);
-    gAccum[a + SC_ACCUM_OPEN_SUM] = 0u;
     const uint4 cell = gCellA[slot];
     const float3 old = asfloat(cell.xyz);
     const float3 luma = float3(0.2126f, 0.7152f, 0.0722f);
@@ -651,7 +628,6 @@ void main(uint3 dtid : SV_DispatchThreadID)
     // change raised the noise estimate with it and was then read as noise: a
     // lamp switched off faded over the whole long history, and in a bright
     // enclosed room over one long history per bounce (minutes).
-    float changedShare = 0.0f;                 // 0..1: the change detector says the light has changed
     float power = 0.25f * lumMean * lumMean;   // a new cell: half its value, until it has learned
     float sumAbove = 0.0f;
     float sumBelow = 0.0f;
@@ -673,7 +649,6 @@ void main(uint3 dtid : SV_DispatchThreadID)
         {
             const float changed = saturate((evidence - SC_CHANGE_EVIDENCE) / SC_CHANGE_EVIDENCE);
             weight = (uint)lerp((float)weight, (float)min(weight, shortCap), changed);
-            changedShare = changed;
         }
     }
     // What the cache rays read as the next bounce: a mean over a few frames.
@@ -688,21 +663,6 @@ void main(uint3 dtid : SV_DispatchThreadID)
     const float alpha = min((float)samples / (float)max(weight, 1u), 1.0f);
     const float3 e = lerp(old, mean, alpha);
     gCellA[slot] = uint4(asuint(e), weight);
-    // The far part with a history of its own (SC_ACCUM_FAR_WEIGHT): as long as
-    // the cell's, shortened by the change detector alike, but not by movers.
-    {
-        const uint oldFarWeight = gAccum[a + SC_ACCUM_FAR_WEIGHT];
-        uint farWeight = min(oldFarWeight + samples, longCap);
-        farWeight = (uint)lerp((float)farWeight, (float)min(farWeight, max(shortCap, samples)), changedShare);
-        gAccum[a + SC_ACCUM_FAR_WEIGHT] = farWeight;
-        const float3 oldFar = asfloat(uint3(gAccum[a + SC_ACCUM_FAR + 0u], gAccum[a + SC_ACCUM_FAR + 1u], gAccum[a + SC_ACCUM_FAR + 2u]));
-        const float farAlpha = min((float)samples / (float)max(farWeight, 1u), 1.0f);
-        const float3 eFar = oldFarWeight > 0u ? lerp(oldFar, farMean, farAlpha) : farMean;
-        gAccum[a + SC_ACCUM_OPEN] = asuint(oldFarWeight > 0u ? lerp(asfloat(gAccum[a + SC_ACCUM_OPEN]), openNow, farAlpha) : openNow);
-        gAccum[a + SC_ACCUM_FAR + 0u] = asuint(eFar.x);
-        gAccum[a + SC_ACCUM_FAR + 1u] = asuint(eFar.y);
-        gAccum[a + SC_ACCUM_FAR + 2u] = asuint(eFar.z);
-    }
 
     // Display value (read by the resolve for shading, not by the cache rays):
     // this cell averaged with its four neighbours in the plane of the surface,
