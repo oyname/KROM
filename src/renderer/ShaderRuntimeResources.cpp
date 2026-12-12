@@ -122,8 +122,12 @@ void ShaderRuntime::CreateDefaultSamplers()
     linearClamp.addressU = linearClamp.addressV = linearClamp.addressW = WrapMode::Clamp;
     m_samplers.linearClamp = m_device->CreateSampler(linearClamp);
 
+    // Anisotropie hat in DX11 Vorrang vor Min/Mag/Mip (Filter wird ANISOTROPIC) und ist
+    // auch in Vulkan/OpenGL aktiv. Point- und Shadow-Sampler duerfen sie daher nicht vom
+    // Linear-Sampler erben; der Shadow-Sampler wird unten aus pointClamp kopiert.
     SamplerDesc pointClamp = linearClamp;
     pointClamp.minFilter = pointClamp.magFilter = pointClamp.mipFilter = FilterMode::Nearest;
+    pointClamp.maxAniso = 1u;
     m_samplers.pointClamp = m_device->CreateSampler(pointClamp);
 
     SamplerDesc shadow = pointClamp;

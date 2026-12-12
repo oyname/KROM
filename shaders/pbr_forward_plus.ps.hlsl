@@ -895,12 +895,9 @@ float4 KROM_PBR_ENTRY(PSInput IN) : SV_Target
         coatFv = KromClearcoatFresnel(max(dot(coatN, V), 1e-4f), coatStrength);
     }
 
-    // Multi-scatter energy compensation for the specular lobes (shading option).
-    float3 energyCompensation = float3(1.0f, 1.0f, 1.0f);
-#ifdef KROM_IBL
-    if (shadingMultiScatter)
-        energyCompensation = KromEnergyCompensation(F0, tBRDFLut.SampleLevel(sClamp, float2(NoV, roughness), 0).rg);
-#endif
+    // Multi-scatter energy compensation (shading option) scales only the base
+    // specular lobe. It is applied to the summed direct specular after the light
+    // loop, so the BRDF LUT is read once there for it and the IBL specular.
 
     // Contact shadow of the main light; 1 without the add-on (the slot is then unbound).
     float contactShadowFactor = 1.0f;
@@ -919,7 +916,8 @@ float4 KROM_PBR_ENTRY(PSInput IN) : SV_Target
         farShadowVisibility = KromSampleFarShadow(IN.positionCS.xy);
 
     float3 totalDirectDiffuse = float3(0.0f, 0.0f, 0.0f);
-    float3 totalDirectSpecular = float3(0.0f, 0.0f, 0.0f);
+    float3 totalDirectSpecular = float3(0.0f, 0.0f, 0.0f);   // base lobe, without energy compensation
+    float3 totalCoatSpecular = float3(0.0f, 0.0f, 0.0f);
     float firstNoL = 0.0f;
     float firstShadowVisibility = 1.0f;
     // DBG_VIEW_SHADOW_CASCADE: first directional shadow that was sampled.
@@ -962,6 +960,19 @@ float4 KROM_PBR_ENTRY(PSInput IN) : SV_Target
                 atten *= CalcSpotAttenuation(L, SafeNormalize(light.directionWS.xyz), light.params.x, light.params.y);
         }
 
+        // Early out before shadows and BRDF: the light contributes nothing when it
+        // does not reach the pixel (range/cone) or faces away from the shading normal
+        // and, with clear coat, from the coat normal too (both lobes scale by their NoL).
+        // Gradients are taken once before the loop, so the divergent branch is safe.
+        const float NoL_i = max(dot(N, L), 0.0f);
+        const bool coatFacesLight = coatStrength > 0.0f && dot(coatN, L) > 0.0f;
+        if (atten <= 0.0f || (NoL_i <= 0.0f && !coatFacesLight))
+        {
+            if (localLightIndex == 0u)
+                firstNoL = NoL_i;
+            continue;
+        }
+
         gKromShadowToLight = L;
         if (!(debugFlags & DBG_DISABLE_SHADOWS) && shadowBufferLightCount > 0u && type < 2.5f)
         {
@@ -992,7 +1003,6 @@ float4 KROM_PBR_ENTRY(PSInput IN) : SV_Target
 
         atten *= shadowVisibility;
         float3 lightColor = light.colorIntensity.rgb * light.colorIntensity.w * atten;
-        float NoL_i = max(dot(N, L), 0.0f);
         if (localLightIndex == 0u)
         {
             firstNoL = NoL_i;
@@ -1012,17 +1022,32 @@ float4 KROM_PBR_ENTRY(PSInput IN) : SV_Target
                 diffuseShape = KromBurleyDiffuseFactor(NoV, NoL_i, LoH_i, roughness);
         }
         float3 lightDiffuse = (kD_i * albedoValue * (diffuseShape / PI)) * NoL_i * lightColor;
-        float3 lightSpecular = EvalSpecularGGX(N, V, L, F0, F90, roughness) * energyCompensation * lightColor;
+        float3 lightSpecular = EvalSpecularGGX(N, V, L, F0, F90, roughness) * lightColor;
         if (coatStrength > 0.0f)
         {
             float coatF;
             const float coatSpecular = KromClearcoatSpecular(coatN, V, L, coatRoughness, coatStrength, coatF);
             lightDiffuse *= 1.0f - coatF;
-            lightSpecular = lightSpecular * (1.0f - coatF) + coatSpecular * lightColor;
+            lightSpecular *= 1.0f - coatF;
+            totalCoatSpecular += coatSpecular * lightColor;
         }
         totalDirectDiffuse += lightDiffuse;
         totalDirectSpecular += lightSpecular;
     }
+
+    // One BRDF LUT read for multi-scatter compensation and the IBL specular.
+    // The compensation is a per-pixel factor, so applying it to the sum equals
+    // applying it per light (the coat lobe stays uncompensated as before).
+    float3 energyCompensation = float3(1.0f, 1.0f, 1.0f);
+    float2 brdfLut = float2(0.0f, 0.0f);
+#ifdef KROM_IBL
+    const bool iblSpecularActive = !(debugFlags & (DBG_DISABLE_IBL | DBG_DISABLE_IBL_SPEC));
+    if (shadingMultiScatter || iblSpecularActive)
+        brdfLut = tBRDFLut.SampleLevel(sClamp, float2(NoV, roughness), 0).rg;
+    if (shadingMultiScatter)
+        energyCompensation = KromEnergyCompensation(F0, brdfLut);
+#endif
+    totalDirectSpecular = totalDirectSpecular * energyCompensation + totalCoatSpecular;
 
     // The direct lights come before the indirect terms below: values of that
     // block are then not kept in registers across the light loop, whose shadow
@@ -1062,8 +1087,7 @@ LocalProbeIBL localProbes;
             float3 prefilt = SamplePrefilteredIBL(R, roughness);
             if (probeCount != 0u)
                 prefilt = localProbes.specular + prefilt * localProbes.remaining;
-            float2 brdfSamp = tBRDFLut.Sample(sClamp, float2(NoV, roughness)).rg;
-            iblSpecularWeight = (F_a * brdfSamp.x + F90 * brdfSamp.y) * energyCompensation;
+            iblSpecularWeight = (F_a * brdfLut.x + F90 * brdfLut.y) * energyCompensation;
             iblSpecular = prefilt * iblSpecularWeight;
         }
     }
