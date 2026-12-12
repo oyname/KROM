@@ -1,6 +1,7 @@
 #include "krom.h"
 #include "KromAssetApi.hpp"
 #include "KromEntityApi.hpp"
+#include "KromRenderApi.hpp"
 #include "KromRenderSettings.hpp"
 #include "KromRuntimeMaterials.hpp"
 #include "KromSceneManager.hpp"
@@ -394,6 +395,14 @@ internal::SceneContext MakeSceneContext(State& state)
 internal::EntityContext MakeEntityContext(State& state)
 {
     return internal::EntityContext{state.world.get(), state.transformSystem, state.boundsSystem};
+}
+
+internal::RenderApiContext MakeRenderApiContext(State& state)
+{
+    return internal::RenderApiContext{
+        state.initialized, state.world.get(), state.assetPipeline.get(), state.renderLoop.GetRenderSystem(),
+        state.materialSystem, state.transformSystem, state.timing, state.jobSystem, state.cameraOptions,
+        state.render, state.activeEnvironment};
 }
 
 static PrefabRegistryCounts CountPrefabRegistryAssets(const engine::assets::AssetRegistry& registry) noexcept
@@ -1842,21 +1851,7 @@ engine::renderer::EnvironmentHandle CreateEnvironmentFromHDR(const char* path,
                                                              float intensity,
                                                              bool enableIBL)
 {
-    if (!path || !Get().assetPipeline)
-        return engine::renderer::EnvironmentHandle::Invalid();
-
-    const LPTEXTURE hdrTexture = LoadTexture(path);
-    if (!hdrTexture.IsValid())
-        return engine::renderer::EnvironmentHandle::Invalid();
-
-    Get().assetPipeline->UploadPendingGpuAssets();
-
-    engine::renderer::EnvironmentDesc desc{};
-    desc.mode = engine::renderer::EnvironmentMode::Texture;
-    desc.sourceTexture = hdrTexture;
-    desc.intensity = intensity;
-    desc.enableIBL = enableIBL;
-    return Get().renderLoop.GetRenderSystem().CreateEnvironment(desc);
+    return internal::CreateEnvironmentFromHDR(MakeRenderApiContext(Get()), path, intensity, enableIBL);
 }
 
 void SetTonemapping(engine::renderer::addons::forward::TonemapOperator op, float exposureEv)
@@ -1866,71 +1861,17 @@ void SetTonemapping(engine::renderer::addons::forward::TonemapOperator op, float
 
 bool BakeReflectionProbe(LPENTITY entity, const char* sceneName)
 {
-    State& state = Get();
-    if (!state.world || !state.world->IsAlive(entity) || !state.render.probeRuntime)
-    {
-        engine::Debug::LogError("krom.h: BakeReflectionProbe needs a live entity and the probe feature");
-        return false;
-    }
-    engine::ReflectionProbeComponent* probe = state.world->Get<engine::ReflectionProbeComponent>(entity);
-    if (!probe)
-        probe = &state.world->Add<engine::ReflectionProbeComponent>(entity, engine::ReflectionProbeComponent{});
-    if (probe->probeId == 0u)
-        probe->probeId = engine::addons::probes::GenerateProbeId();
-    probe->bakedDataPath = engine::addons::probes::MakeProbeDataPath(sceneName ? sceneName : "", probe->probeId);
-
-    state.transformSystem.Update(*state.world);
-    const auto* xf = state.world->Get<engine::WorldTransformComponent>(entity);
-    engine::renderer::RenderSystem& renderSystem = state.renderLoop.GetRenderSystem();
-    const engine::renderer::ISwapchain* swapchain = renderSystem.GetSwapchain();
-    engine::renderer::RenderView view{};
-    if (!xf || !swapchain || !engine::addons::camera::BuildPrimaryRenderView(
-            *state.world, swapchain->GetWidth(), swapchain->GetHeight(), view, state.cameraOptions))
-    {
-        engine::Debug::LogError("krom.h: BakeReflectionProbe needs a main camera");
-        return false;
-    }
-
-    engine::addons::probes::ProbeBakeRequest request{};
-    request.position = xf->position;
-    request.extents = probe->extents;
-    request.resolution = probe->resolution;
-    request.relativePath = probe->bakedDataPath;
-    request.inputHash = engine::addons::probes::ComputeProbeInputHash(*state.world, entity);
-    // Pass 1: global IBL only; pass 2 (if set): lit by the probes of pass 1.
-    const uint32_t passes = state.render.probeRuntime->GetSettings().bakePasses >= 2u ? 2u : 1u;
-    for (uint32_t pass = 1u; pass <= passes; ++pass)
-    {
-        request.lightWithProbes = pass == 2u;
-        std::string error;
-        if (!engine::addons::probes::BakeProbeBlocking(renderSystem, *state.world, state.materialSystem,
-                                                        state.timing, view, *state.render.probeRuntime, request,
-                                                        &state.jobSystem, &error))
-        {
-            engine::Debug::LogError("krom.h: BakeReflectionProbe failed: %s", error.c_str());
-            return false;
-        }
-    }
-    return true;
+    return internal::BakeReflectionProbe(MakeRenderApiContext(Get()), entity, sceneName);
 }
 
 bool SetPostProcessWeight(LPENTITY entity, float weight)
 {
-    State& state = Get();
-    auto* volume = (state.world && state.world->IsAlive(entity))
-        ? state.world->Get<engine::PostProcessVolumeComponent>(entity) : nullptr;
-    if (!volume)
-        return false;
-    volume->weight = std::isfinite(weight) ? std::clamp(weight, 0.0f, 1.0f) : 0.0f;
-    return true;
+    return internal::SetPostProcessWeight(Get().world.get(), entity, weight);
 }
 
 float GetPostProcessWeight(LPENTITY entity)
 {
-    State& state = Get();
-    const auto* volume = (state.world && state.world->IsAlive(entity))
-        ? state.world->Get<engine::PostProcessVolumeComponent>(entity) : nullptr;
-    return volume ? volume->weight : 0.0f;
+    return internal::GetPostProcessWeight(Get().world.get(), entity);
 }
 
 void SetReflectionProbesEnabled(bool enabled) { internal::SetReflectionProbesEnabled(Get().render, enabled); }
@@ -1991,50 +1932,22 @@ engine::renderer::addons::forward::ColorGradingSettings GetColorGrading()
 
 void SetActiveEnvironment(engine::renderer::EnvironmentHandle environment)
 {
-    if (environment.IsValid())
-    {
-        Get().activeEnvironment = environment;
-        Get().renderLoop.GetRenderSystem().SetActiveEnvironment(environment);
-    }
+    internal::SetActiveEnvironment(MakeRenderApiContext(Get()), environment);
 }
 
 void WarmUpShaders()
 {
-    State& state = Get();
-    if (!state.initialized || !state.assetPipeline)
-        return;
-
-    // Parallel-kompiliert Shader-Caches (Job-System) und lädt Texturen hoch.
-    // BuildPendingShaderCaches() füllt compiledArtifacts in den ShaderAssets —
-    // danach braucht PrepareShaderAsset() nur noch CreateShaderFromBytecode().
-    state.assetPipeline->UploadPendingGpuAssets();
-
-    engine::renderer::ShaderRuntime& shaderRuntime =
-        state.renderLoop.GetRenderSystem().GetShaderRuntime();
-    const engine::renderer::MaterialSystemShaderMaterialSource materialSource(state.materialSystem);
-
-    // Nur Shader hochladen, die die aktuelle Szene tatsächlich benötigt.
-    std::vector<engine::ShaderHandle> shaderRequests;
-    (void)shaderRuntime.CollectShaderRequests(materialSource, shaderRequests);
-    (void)shaderRuntime.CommitShaderRequests(shaderRequests);
-
-    (void)shaderRuntime.PrepareAllMaterials(materialSource);
+    internal::WarmUpShaders(MakeRenderApiContext(Get()));
 }
 
 void SetParallelShaderCompiles(bool enabled)
 {
-    State& state = Get();
-    if (!state.initialized)
-        return;
-    state.renderLoop.GetRenderSystem().GetShaderRuntime().SetAsyncShaderCompileJobs(
-        enabled ? &state.jobSystem : nullptr);
+    internal::SetParallelShaderCompiles(MakeRenderApiContext(Get()), enabled);
 }
 
 bool ShaderCompilesPending()
 {
-    State& state = Get();
-    return state.initialized &&
-        state.renderLoop.GetRenderSystem().GetShaderRuntime().HasPendingShaderCompiles();
+    return internal::ShaderCompilesPending(MakeRenderApiContext(Get()));
 }
 
 // Unit cube with its own normals and UVs per face (24 vertices), so the

@@ -17,6 +17,61 @@ müssen aber weiter bauen und starten; ein OpenGL-Bruch durch gemeinsamen Code i
 
 ---
 
+## krom.h wrapper: environment, post-process weight, probe bake and shader preparation moved to `KromRenderApi` (Claude Opus 5.5, 2026-12-12)
+
+- User request: continue the `src/app/KromWrapper.cpp` split ("kromwrapper weiter machen"), on branch
+  `refactor/krom-render-environment` (from `origin/main` c13ed5d, worktree `F:\working\krom-render-env`), not committed.
+  This is the "later render/probe step" the `KromAssetApi` entry below left `CreateEnvironmentFromHDR` /
+  `SetActiveEnvironment` for.
+- New `src/app/KromRenderApi.hpp/.cpp` (`Krom::internal`), bodies of: `CreateEnvironmentFromHDR`,
+  `SetActiveEnvironment`, `SetPostProcessWeight`, `GetPostProcessWeight`, `BakeReflectionProbe`, `WarmUpShaders`,
+  `SetParallelShaderCompiles`, `ShaderCompilesPending`. Moved unchanged; renames only: `State& state = Get();`
+  dropped, `Get().x` / `state.x` -> `ctx.x`, `renderLoop.GetRenderSystem()` -> `ctx.renderSystem`, the post-process
+  pair takes the `World*` alone, and the call of `LoadTexture` in `CreateEnvironmentFromHDR` is `Krom::LoadTexture`
+  (the krom.h function, same as before). A script diff of the old bodies (with these renames) against the module
+  shows only the signature lines.
+- Cut: the module owns no fields. `RenderApiContext {initialized, world, assetPipeline, renderSystem,
+  materialSystem, transformSystem, timing, jobSystem, cameraOptions, render, activeEnvironment}`, built per call
+  by `MakeRenderApiContext(state)` (no side effects: references, `.get()`, `GetRenderSystem()`).
+  `activeEnvironment` stays in `State` (shared with the scene manager through `SceneContext`), the module writes it
+  through the reference.
+- Stayed in the wrapper: `SpawnShaderWarmupAssets` / `CreateWarmupCubeMesh` (call `InstantiatePrefabForScript`,
+  which is still a `static` of the wrapper together with the prefab cache; they fit a prefab step); the render
+  option one-liners (already forwards to `KromRenderSettings`); `EnsureAnimationSystems`.
+- `KromWrapper.cpp` 2600 -> 2513 lines; module 152 .cpp + 58 .hpp. krom.h is unchanged.
+  `src/app/KromRenderApi.cpp` added to both wrapper libraries in `CMakeLists.txt`.
+- New opt-in test `krom_render_api_tests` (`tests/test_runtime_render_api.cpp`, DX11, hidden window, 37 checks;
+  asset root and shader cache in `out/krom-render-api-test`, removed at the end): all functions before
+  `Graphics()`; `CreateEnvironmentFromHDR` with null / missing / valid path and a second call of the same file;
+  `SetActiveEnvironment` valid / invalid; post-process weight without volume, default 1, round trip, clamping,
+  NaN, +inf, destroyed entity; `BakeReflectionProbe` with null entity, without main camera, with camera (file
+  `Baked/RenderApiTest/<id>.kprobe` below the asset root), with a preset component and null scene name, destroyed
+  entity; `WarmUpShaders`; parallel compiles with an empty cache until nothing is pending (about 6 s, ~1000 frames).
+- Current behaviour the test documents (reported, not changed): a second `CreateEnvironmentFromHDR` of the same
+  file makes a new environment (not cached); `SetPostProcessWeight(+inf)` gives 0, not 1; a bake that fails for
+  lack of a main camera still adds the `ReflectionProbeComponent` with a new id and data path (no file); a null
+  scene name bakes to `Baked/Scene/...`. krom.h has no getter for the active environment, so the test only checks that
+  `SetActiveEnvironment` returns and that frames render afterwards.
+- Checked: before/after - the new test was written, built and run against the pre-step wrapper (37 PASS) and
+  after the move (37 PASS). For all nine wrapper runtime tests the PASS/FAIL lines are identical before and after;
+  krom.h / warning / error log lines differ only in time-stamped temp paths, the clip-time `INFO` line of
+  `krom_asset_api_tests` and the frame count of the parallel compiles (`out/claude-renderenv-test-<test>-before.log`
+  / `-after.log`). Counts after: `krom_render_api_tests` 37, `krom_scene_lifetime_tests` 11,
+  `krom_script_spawn_tests` 36, `krom_entity_api_tests` 195, `krom_surface_tests` 26, `krom_render_settings_tests`
+  33, `krom_runtime_material_tests` 21 (all 0 FAIL); `krom_scene_api_tests` 69 / 1 FAIL and `krom_asset_api_tests`
+  159 / 2 FAIL - the same FAILs already on `origin/main` before this step (see below). Build of the test targets
+  (`out/claude-renderenv-build.log`): only the known C4834 (`MaterialRuntimeBridge.hpp`) and the existing C4456
+  ("window", `KromWrapper.cpp`, line number moved).
+  Full Debug build (`cmake --build out/build/x64-Debug`, `out/claude-renderenv-build-full.log`, exit 0, no errors;
+  DX11/Vulkan editors, runtimes, examples and DemoProject relinked; warnings only in files this step does not touch).
+- Pre-existing FAILs on `origin/main` (not caused and not changed here, worth an own fix): `krom_scene_api_tests`
+  "GetSceneCount is the project scene order" (DemoProject now lists 8 scenes); `krom_asset_api_tests` "two
+  entities play the clip (root and skinned mesh)" and "the skinned mesh entities play the first clip too".
+- Not checked: Release; runs under Vulkan; the GLFW wrapper `engine_krom_wrapper_glfw` (not configured here);
+  the editor and Play (do not use these wrapper functions); `SpawnShaderWarmupAssets` / export warm-up at runtime.
+- Please review: `MakeRenderApiContext` (field order; `initialized` copied by value); `activeEnvironment` written
+  through the context reference; `Krom::LoadTexture` called from inside the module.
+
 ## krom.h wrapper: mesh, material, texture and model-import functions moved to `KromAssetApi` (Claude Opus 5.5, 2026-11-22)
 
 - User request: next step of the `src/app/KromWrapper.cpp` split, on branch `refactor/krom-mesh-material-api`
