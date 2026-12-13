@@ -59,6 +59,210 @@ Die Stressszene (`StressSpawner.*`, `level 3.*`) ist nur zum Messen kopiert und 
 
 ---
 
+## krom.h wrapper: render setup of `Graphics()` moved to `KromEngineSetup` (Claude Opus 5.5, 2026-12-13)
+
+- User request: next step of the `src/app/KromWrapper.cpp` split; the user chose "render setup only" over the whole
+  initialisation. Branch `refactor/krom-init`, stacked on `refactor/krom-project-state` (PR #125, on #124 and #123;
+  none merged yet), worktree `F:\working\krom-render-env`, not committed.
+- New `src/app/KromEngineSetup.hpp/.cpp` (`Krom::internal`): `RegisterEngineComponents`, `RegisterEngineFeatures`,
+  `InitializeTonemapMaterial`. Renames only: `State& state` -> parameters / `const EngineSetupContext& ctx`,
+  `state.x` -> `ctx.x` (rename rule that skips string literals), `renderLoop.GetRenderSystem()` ->
+  `ctx.renderSystem` / `renderSystem`, `MakeMaterialContext(state)` -> the `materials` parameter, `internal::` dropped
+  on `ApplyProjectRenderSettings` / `LoadEngineShader` (same namespace), the krom.h getters in the quality log line
+  qualified as `Krom::` (the module has `internal::` overloads of the same names). The body diff shows only these.
+- Stayed in the wrapper (on purpose, the user's choice): `InitializePlatform`, `InitializeRenderLoop`,
+  `InitializeAssetPipeline`, `EnsureInitialized` and `EnsureAnimationSystems` - they create the objects the `State`
+  owns (`platform`, render loop, `assetPipeline`, `world`, animation systems), and `EnsureInitialized` keeps the order.
+- Cut: the module owns no fields. `EngineSetupContext {config, render, renderSystem, assetRoot, projectSettings,
+  editorLiveStateEnabled (by value), featuresRegistered, forwardPlusActive}` built by `MakeEngineSetupContext`;
+  `RegisterEngineComponents` takes the registry and the flag; `InitializeTonemapMaterial` takes a
+  `RuntimeMaterialContext`, the asset root, render and material system. Timing only: the tonemap step built
+  `MakeMaterialContext` once per shader, now once per call (nothing it copies changes in between).
+- `KromWrapper.cpp` 1956 -> 1784 lines; module 219 .cpp + 47 .hpp. krom.h is unchanged.
+  `src/app/KromEngineSetup.cpp` added to both wrapper libraries in `CMakeLists.txt`.
+- New opt-in test `krom_engine_setup_tests` (`tests/test_runtime_engine_setup.cpp`, DX11, hidden window, three modes in
+  separate runs, 18 checks): default - no components before `Graphics()`, GTAO / contact shadows / GI / Forward+ off
+  (cannot be switched on), SSR always present, frames, then `Graphics()` again after `Shutdown()`; `on` - all of them
+  on and switchable, Forward+ frames; `noassets` - `Graphics()` without an asset root (tonemap material skipped),
+  frames. Every mode checks that the core, mesh, camera, light, animation, script, probe and post-process components
+  are registered (34 types).
+- Current behaviour the test documents (reported, not changed): `Graphics()` after `Shutdown()` fails -
+  `Shutdown` resets `featuresRegistered`, but the render system keeps its features, so the second registration logs
+  "duplicate feature registration for 'krom-mesh-renderer'" and "failed to register core render features". A program
+  can open the engine only once per process.
+- Checked: before/after - the new test (all three modes) against the pre-step wrapper and after the move: PASS/FAIL
+  and krom.h / warning / error log lines identical. All twelve wrapper runtime tests identical
+  (`out/claude-setup-test-<test>[-<mode>]-before.log` / `-after.log`; the before logs of the eleven older tests are
+  the after logs of the `KromProjectState` step), except `krom_scene_api_tests`: 3 FAILs instead of 1 because the
+  editor run of the user (see the `KromProjectState` entry) changed `projects/DemoProject/krom-project.json` in the
+  worktree (Time_Test moved to the front of `sceneOrder`, so `LoadScene(1)` loads another scene). Run again with the
+  committed `krom-project.json` (`out/claude-setup-test-krom_scene_api_tests-after-origproject.log`): identical to
+  before; the user's edited file was put back afterwards. Build of the test targets (`out/claude-setup-build.log`):
+  only the known C4834 and C4456.
+  Full Debug build (`out/claude-setup-build-full.log`, exit 0, no errors; no warnings in the new files).
+- Not checked: Release; Vulkan runs; the GLFW wrapper (GLFW not installed).
+- Please review: the `Krom::` getters in the log line of `RegisterEngineFeatures`; `editorLiveStateEnabled` copied
+  by value into the context.
+
+## krom.h wrapper: project file and editor live state moved to `KromProjectState` (Claude Opus 5.5, 2026-12-13)
+
+- User request: next step of the `src/app/KromWrapper.cpp` split, on branch `refactor/krom-project-state`, stacked on
+  `refactor/krom-prefab-spawn` (PR #124, itself on #123; neither merged yet), worktree `F:\working\krom-render-env`,
+  not committed.
+- New `src/app/KromProjectState.hpp/.cpp` (`Krom::internal`): `ReadProjectFile` (behind `LoadProject`) with the
+  helper `NormalizeProjectScenePath`; `WriteRuntimeStateSnapshot` (editor/runtime-state.json, called from `Run()`
+  every 0.1 s) with the helpers `ScriptFieldTypeName`, `WriteRuntimeScriptFieldValue`; the bodies of the krom.h
+  functions `ApplyProjectGraphicsSettings` and `SetEditorLiveStateEnabled`. Renames only: `State& state` /
+  `State& state = Get();` -> `const ProjectStateContext& ctx`, `state.x` -> `ctx.x`, `Get().projectSettings` -> the
+  `settings` parameter, `internal::` dropped on `LoadUserGameSettings` / `ApplyProjectRenderSettings` (same
+  namespace now), `SetAssetRoot` / `SetShaderCacheDir` qualified as `Krom::` (the krom.h functions, as before).
+- Mistake made and caught during the move: the scripted rename `state.` -> `ctx.` also hit the string literal
+  `"runtime-state.json"` (two places) and turned it into `"runtime-ctx.json"`. The new test failed on it after the
+  move (8 FAILs: the old file was not removed and no snapshot appeared where the editor reads it); fixed, then the
+  body diff was redone with a rename rule that skips string literals, and the two earlier modules
+  (`KromRenderApi`, `KromPrefabSpawn`) were checked for `ctx` inside string literals (none).
+- Cut: the module owns no fields. `ProjectStateContext {world, projectSettings, render, game, sceneManager,
+  scriptAddonRegistry, assetRoot, projectRoot, runtimeStatePath, runtimeStateWriteTimer, editorLiveStateEnabled}`,
+  built per call by `MakeProjectStateContext(state)`. The fields stay in `State`: `Run()` ticks
+  `runtimeStateWriteTimer`, `Shutdown()` clears `projectRoot`, and `editorLiveStateEnabled` / `projectSettings` are
+  also read by `SetQualityLevel`, `Graphics()` and the scene manager. `assetRoot` is a reference: `ReadProjectFile`
+  logs it after `Krom::SetAssetRoot` changed it, as before. `WrapperRenderSettingsService` (between the two moved
+  blocks) stayed in the wrapper.
+- `KromWrapper.cpp` 2207 -> 1956 lines; module 290 .cpp + 51 .hpp. krom.h is unchanged.
+  `src/app/KromProjectState.cpp` added to both wrapper libraries in `CMakeLists.txt`.
+- New opt-in test `krom_project_state_tests` (`tests/test_runtime_project_state.cpp`, DX11, hidden window, 31 checks;
+  own projects in `out/krom-project-state-test`, removed at the end): `LoadProject` with null / empty / missing
+  folder / broken JSON / JSON array; a project file given by name; the editor scene as the only scene without
+  `sceneOrder`, and none when it is excluded; custom `assetRoot`; `sceneOrder` with bare name, asset-root prefix,
+  `.json`, backslash, an excluded, an empty and a non-string entry, then `LoadScene(1..4)` in that order;
+  `ApplyProjectGraphicsSettings` with and without a `settings` block; `SetEditorLiveStateEnabled` on (old
+  runtime-state.json removed) / off (file kept); frames writing the snapshot: only the entity with a GUID, float /
+  int / bool fields with GUID, script, index, type, and the int value the script changed at runtime.
+- Current behaviour the test documents (reported, not changed): without a `settings` block,
+  `ApplyProjectGraphicsSettings` still overwrites the caller's size and vsync with the defaults (1280x720, vsync
+  off; only the title is kept when empty); `LoadProject` outside the editor leaves an old runtime-state.json in place.
+- Checked: before/after - the new test was written, built and run against the pre-step wrapper (31 PASS) and after
+  the (fixed) move (31 PASS). All eleven wrapper runtime tests: PASS/FAIL lines identical, krom.h / warning / error
+  log lines identical apart from time-stamped temp paths (`out/claude-project-test-<test>-before.log` / `-after.log`;
+  the before logs of the ten older tests are the after logs of the `KromPrefabSpawn` step, same wrapper). The same
+  three FAILs as on `origin/main`. Build of the test targets (`out/claude-project-build.log`): only the known C4834
+  and C4456.
+  Full Debug build (`out/claude-project-build-full.log`, exit 0, no errors; no warnings in the new files).
+- Checked by the user (2026-12-13): editor from this worktree (`krom_editor_dx11`), DemoProject, scene Time_Test
+  started with "Im Fenster": `editor/runtime-state.json` holds the script fields of the scene (Float, Bool, Vec3,
+  and the Entity field `FollowCamera.target` written as the Shuttle's GUID, a case the test does not cover), and its
+  write time advanced every 1-2 s while the window ran. That editor run also changed DemoProject files in the
+  worktree (several scenes, `editor.settings`, `krom-project.json`, two baked `.kprobe` deleted); they are not part
+  of this step.
+- Not checked: Release; Vulkan runs; the GLFW wrapper (GLFW not installed, so it is never configured); whether the
+  inspector shows the live values (editor code, unchanged).
+- Please review: the string-literal slip above (the fixed lines 204 / 284 of `KromProjectState.cpp`);
+  `ProjectStateContext` holding references to eleven `State` fields.
+
+## krom.h wrapper: script prefab spawn and shader warm-up moved to `KromPrefabSpawn` (Claude Opus 5.5, 2026-12-13)
+
+- User request: next step of the `src/app/KromWrapper.cpp` split ("Prefab-Schritt"), on branch
+  `refactor/krom-prefab-spawn`, stacked on `refactor/krom-render-environment` (PR #123, not merged yet), same
+  worktree `F:\working\krom-render-env`.
+- New `src/app/KromPrefabSpawn.hpp/.cpp` (`Krom::internal`): the types `PrefabRegistryCounts`, `PrefabCacheEntry`
+  (moved from the wrapper) and `PrefabCache` (the map type); the helpers `CountPrefabRegistryAssets`,
+  `PrefabReferenceStillValid`, `PrefabReferencesStillValid`, `AcquireScriptPrefab`, `UpdateSpawnedTransforms`,
+  `CreateWarmupCubeMesh` (all `static`, their only users moved); public `InstantiatePrefabForScript` and
+  `SpawnShaderWarmupAssets`. Moved by script; renames only: `State& state` -> `const PrefabSpawnContext& ctx` /
+  `const WarmupContext& ctx`, `State& state = Get();` dropped, `state.x` -> `ctx.x` (`ctx.spawn.x` for world,
+  pipeline and asset root in the warm-up), `MakeAssetContext(state)` -> `ctx.assets`, the default argument
+  `attachScripts = true` moved to the declaration, and the krom.h calls of the warm-up are qualified (`Krom::
+  GetMainCamera`, `CountChildren`, `GetChild`, `LoadMaterial`, `SetMaterial`, `SetPosition`, `CreateMeshAsset`) so
+  that inside `Krom::internal` they do not pick the module overloads of the same name. The script diff against the
+  pre-step wrapper shows only these lines.
+- Cut: the module owns no fields. `PrefabSpawnContext {world, assetPipeline, assetRegistry, assetRoot,
+  scriptAddonRegistry, prefabCache}`; `WarmupContext {initialized, transformSystem, boundsSystem, spawn, assets}`
+  (the last two by value, like `SceneContext` holds `RuntimeMaterialContext`). Built per call by
+  `MakePrefabSpawnContext` / `MakeWarmupContext` (no side effects). `prefabCache` stays in `State`
+  (`internal::PrefabCache`): `SetAssetRoot` and `Shutdown` clear it. The script hook `instantiatePrefab` in `Run()`
+  builds the context per spawn. One difference in timing only: the warm-up built `MakeAssetContext(state)` once
+  per material cube, now once per call; nothing it copies (`initialized`, world pointer) changes during the call.
+- `KromWrapper.cpp` 2513 -> 2207 lines; module 328 .cpp + 86 .hpp. krom.h is unchanged.
+  `src/app/KromPrefabSpawn.cpp` added to both wrapper libraries in `CMakeLists.txt`.
+- New opt-in test `krom_prefab_spawn_tests` (`tests/test_runtime_prefab_spawn.cpp`, DX11, hidden window, 27
+  checks; own asset root in `out/krom-prefab-spawn-test` with three prefabs (one with a main camera, one with a
+  script, one in a subfolder), a broken prefab, a `.txt` and two `.mat` files, removed at the end): warm-up before
+  `Graphics()`, with an empty asset root, without a main camera (everything at the origin) and with one (4 units in
+  front of it, camera stays main); prefab cameras not main; the material cubes share one cube mesh and get bounds;
+  eight frames; a script spawn of the scripted prefab through `ctx.InstantiatePrefab` gets a running script, the
+  warm-up copy does not.
+- Current behaviour the test documents (reported, not changed): the warm-up copy of a prefab with scripts keeps
+  name-only `ScriptList` entries (no script object); after a warm-up without a main camera, `GetMainCamera`
+  falls back to the prefab camera (no camera is main any more); the material component of a warm-up cube holds a
+  runtime material handle, not the handle `LoadMaterial` returns for the same `.mat`; the broken prefab is logged
+  twice (once per warm-up call), not cached as failed.
+- Checked: before/after - the new test was written, built and run against the pre-step wrapper (27 PASS) and
+  after the move (27 PASS). All ten wrapper runtime tests: PASS/FAIL lines identical, krom.h / warning / error log
+  lines identical apart from time-stamped temp paths (`out/claude-prefab-test-<test>-before.log` / `-after.log`;
+  the before logs of the nine older tests are the after logs of the `KromRenderApi` step, same wrapper).
+  `krom_script_spawn_tests` still spawns 59 warm-up objects (12 prefabs, 47 materials) from the DemoProject. The
+  same three FAILs as on `origin/main` (`krom_scene_api_tests` 1, `krom_asset_api_tests` 2, see the entry below).
+  Build of the test targets (`out/claude-prefab-build.log`): only the known C4834 and C4456.
+  Full Debug build (`out/claude-prefab-build-full.log`, exit 0, no errors; no warnings in the new files).
+- Not checked: Release; Vulkan runs; the GLFW wrapper (not configured); the export warm-up inside an exported game.
+- Please review: the `Krom::` qualification of the krom.h calls in the warm-up; `WarmupContext` holding
+  `PrefabSpawnContext` and `AssetContext` by value.
+
+## krom.h wrapper: environment, post-process weight, probe bake and shader preparation moved to `KromRenderApi` (Claude Opus 5.5, 2026-12-12)
+
+- User request: continue the `src/app/KromWrapper.cpp` split ("kromwrapper weiter machen"), on branch
+  `refactor/krom-render-environment` (from `origin/main` c13ed5d, worktree `F:\working\krom-render-env`), not committed.
+  This is the "later render/probe step" the `KromAssetApi` entry below left `CreateEnvironmentFromHDR` /
+  `SetActiveEnvironment` for.
+- New `src/app/KromRenderApi.hpp/.cpp` (`Krom::internal`), bodies of: `CreateEnvironmentFromHDR`,
+  `SetActiveEnvironment`, `SetPostProcessWeight`, `GetPostProcessWeight`, `BakeReflectionProbe`, `WarmUpShaders`,
+  `SetParallelShaderCompiles`, `ShaderCompilesPending`. Moved unchanged; renames only: `State& state = Get();`
+  dropped, `Get().x` / `state.x` -> `ctx.x`, `renderLoop.GetRenderSystem()` -> `ctx.renderSystem`, the post-process
+  pair takes the `World*` alone, and the call of `LoadTexture` in `CreateEnvironmentFromHDR` is `Krom::LoadTexture`
+  (the krom.h function, same as before). A script diff of the old bodies (with these renames) against the module
+  shows only the signature lines.
+- Cut: the module owns no fields. `RenderApiContext {initialized, world, assetPipeline, renderSystem,
+  materialSystem, transformSystem, timing, jobSystem, cameraOptions, render, activeEnvironment}`, built per call
+  by `MakeRenderApiContext(state)` (no side effects: references, `.get()`, `GetRenderSystem()`).
+  `activeEnvironment` stays in `State` (shared with the scene manager through `SceneContext`), the module writes it
+  through the reference.
+- Stayed in the wrapper: `SpawnShaderWarmupAssets` / `CreateWarmupCubeMesh` (call `InstantiatePrefabForScript`,
+  which is still a `static` of the wrapper together with the prefab cache; they fit a prefab step); the render
+  option one-liners (already forwards to `KromRenderSettings`); `EnsureAnimationSystems`.
+- `KromWrapper.cpp` 2600 -> 2513 lines; module 152 .cpp + 58 .hpp. krom.h is unchanged.
+  `src/app/KromRenderApi.cpp` added to both wrapper libraries in `CMakeLists.txt`.
+- New opt-in test `krom_render_api_tests` (`tests/test_runtime_render_api.cpp`, DX11, hidden window, 37 checks;
+  asset root and shader cache in `out/krom-render-api-test`, removed at the end): all functions before
+  `Graphics()`; `CreateEnvironmentFromHDR` with null / missing / valid path and a second call of the same file;
+  `SetActiveEnvironment` valid / invalid; post-process weight without volume, default 1, round trip, clamping,
+  NaN, +inf, destroyed entity; `BakeReflectionProbe` with null entity, without main camera, with camera (file
+  `Baked/RenderApiTest/<id>.kprobe` below the asset root), with a preset component and null scene name, destroyed
+  entity; `WarmUpShaders`; parallel compiles with an empty cache until nothing is pending (about 6 s, ~1000 frames).
+- Current behaviour the test documents (reported, not changed): a second `CreateEnvironmentFromHDR` of the same
+  file makes a new environment (not cached); `SetPostProcessWeight(+inf)` gives 0, not 1; a bake that fails for
+  lack of a main camera still adds the `ReflectionProbeComponent` with a new id and data path (no file); a null
+  scene name bakes to `Baked/Scene/...`. krom.h has no getter for the active environment, so the test only checks that
+  `SetActiveEnvironment` returns and that frames render afterwards.
+- Checked: before/after - the new test was written, built and run against the pre-step wrapper (37 PASS) and
+  after the move (37 PASS). For all nine wrapper runtime tests the PASS/FAIL lines are identical before and after;
+  krom.h / warning / error log lines differ only in time-stamped temp paths, the clip-time `INFO` line of
+  `krom_asset_api_tests` and the frame count of the parallel compiles (`out/claude-renderenv-test-<test>-before.log`
+  / `-after.log`). Counts after: `krom_render_api_tests` 37, `krom_scene_lifetime_tests` 11,
+  `krom_script_spawn_tests` 36, `krom_entity_api_tests` 195, `krom_surface_tests` 26, `krom_render_settings_tests`
+  33, `krom_runtime_material_tests` 21 (all 0 FAIL); `krom_scene_api_tests` 69 / 1 FAIL and `krom_asset_api_tests`
+  159 / 2 FAIL - the same FAILs already on `origin/main` before this step (see below). Build of the test targets
+  (`out/claude-renderenv-build.log`): only the known C4834 (`MaterialRuntimeBridge.hpp`) and the existing C4456
+  ("window", `KromWrapper.cpp`, line number moved).
+  Full Debug build (`cmake --build out/build/x64-Debug`, `out/claude-renderenv-build-full.log`, exit 0, no errors;
+  DX11/Vulkan editors, runtimes, examples and DemoProject relinked; warnings only in files this step does not touch).
+- Pre-existing FAILs on `origin/main` (not caused and not changed here, worth an own fix): `krom_scene_api_tests`
+  "GetSceneCount is the project scene order" (DemoProject now lists 8 scenes); `krom_asset_api_tests` "two
+  entities play the clip (root and skinned mesh)" and "the skinned mesh entities play the first clip too".
+- Not checked: Release; runs under Vulkan; the GLFW wrapper `engine_krom_wrapper_glfw` (not configured here);
+  the editor and Play (do not use these wrapper functions); `SpawnShaderWarmupAssets` / export warm-up at runtime.
+- Please review: `MakeRenderApiContext` (field order; `initialized` copied by value); `activeEnvironment` written
+  through the context reference; `Krom::LoadTexture` called from inside the module.
+
 ## krom.h wrapper: mesh, material, texture and model-import functions moved to `KromAssetApi` (Claude Opus 5.5, 2026-11-22)
 
 - User request: next step of the `src/app/KromWrapper.cpp` split, on branch `refactor/krom-mesh-material-api`

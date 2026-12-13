@@ -1,6 +1,10 @@
 #include "krom.h"
 #include "KromAssetApi.hpp"
+#include "KromEngineSetup.hpp"
 #include "KromEntityApi.hpp"
+#include "KromPrefabSpawn.hpp"
+#include "KromProjectState.hpp"
+#include "KromRenderApi.hpp"
 #include "KromRenderSettings.hpp"
 #include "KromRuntimeMaterials.hpp"
 #include "KromSceneManager.hpp"
@@ -177,27 +181,6 @@ using internal::GenerateMissingNormals;
 
 using internal::kRuntimeBloomIntensity;
 
-// Asset counts of the registry stores a parsed prefab resolves its handles from.
-struct PrefabRegistryCounts
-{
-    size_t meshes = 0u, materials = 0u, skeletons = 0u, animations = 0u;
-    bool operator==(const PrefabRegistryCounts&) const = default;
-};
-
-// Parsed prefab file of a script spawn (InstantiatePrefabForScript). Reused while
-// the file's write time and size stay the same.
-struct PrefabCacheEntry
-{
-    // Shared: an instantiation in progress keeps its prefab when the entry is replaced.
-    std::shared_ptr<const engine::addons::prefab::PrefabAsset> prefab;
-    std::filesystem::file_time_type     writeTime{};
-    std::uintmax_t                      fileSize = 0u;
-    // Parsing looks the handles up in the registry by path. A path without a
-    // registered asset (model not imported yet) is resolved again by parsing
-    // anew once the registry has gained or lost assets since.
-    PrefabRegistryCounts                registryCounts{};
-};
-
 struct State
 {
     GraphicsConfig config{};
@@ -244,7 +227,7 @@ struct State
     uint32_t                                  nextSurfaceId = 1u;
     // Script prefab spawns, keyed by the resolved file path (UTF-8). Holds registry
     // handles: cleared with the registry contents (Shutdown) and on SetAssetRoot.
-    std::unordered_map<std::string, PrefabCacheEntry> prefabCache;
+    internal::PrefabCache                     prefabCache;
     std::filesystem::path                     projectRoot;
     std::filesystem::path                     runtimeStatePath;
     float                                     runtimeStateWriteTimer = 0.0f;
@@ -396,289 +379,34 @@ internal::EntityContext MakeEntityContext(State& state)
     return internal::EntityContext{state.world.get(), state.transformSystem, state.boundsSystem};
 }
 
-static PrefabRegistryCounts CountPrefabRegistryAssets(const engine::assets::AssetRegistry& registry) noexcept
+internal::RenderApiContext MakeRenderApiContext(State& state)
 {
-    return {registry.meshes.Count(), registry.materials.Count(),
-            registry.skeletons.Count(), registry.animations.Count()};
+    return internal::RenderApiContext{
+        state.initialized, state.world.get(), state.assetPipeline.get(), state.renderLoop.GetRenderSystem(),
+        state.materialSystem, state.transformSystem, state.timing, state.jobSystem, state.cameraOptions,
+        state.render, state.activeEnvironment};
 }
 
-// A handle that parsing found must still name the asset registered under the
-// record's path; a path without handle counts as unresolved.
-template<typename Store, typename HandleT>
-static bool PrefabReferenceStillValid(const Store& store, HandleT handle, const std::string& path,
-                                      bool& unresolved) noexcept
+internal::PrefabSpawnContext MakePrefabSpawnContext(State& state)
 {
-    if (!handle.IsValid())
-    {
-        unresolved = unresolved || !path.empty();
-        return true;
-    }
-    const auto* asset = store.Get(handle);
-    return asset && asset->path == path;
+    return internal::PrefabSpawnContext{
+        state.world.get(), state.assetPipeline.get(), state.assetRegistry, state.assetRoot,
+        state.scriptAddonRegistry, state.prefabCache};
 }
 
-// False when a registry handle of the parsed prefab no longer matches the registry.
-static bool PrefabReferencesStillValid(const engine::addons::prefab::PrefabAsset& prefab,
-                                       const engine::assets::AssetRegistry& registry,
-                                       bool& outUnresolved) noexcept
+internal::ProjectStateContext MakeProjectStateContext(State& state)
 {
-    outUnresolved = false;
-    for (const engine::addons::prefab::PrefabEntityRecord& record : prefab.records)
-    {
-        if (!PrefabReferenceStillValid(registry.meshes, record.mesh, record.meshAssetPath, outUnresolved) ||
-            !PrefabReferenceStillValid(registry.materials, record.material, record.materialAssetPath, outUnresolved) ||
-            !PrefabReferenceStillValid(registry.skeletons, record.skeleton, record.skeletonAssetPath, outUnresolved) ||
-            !PrefabReferenceStillValid(registry.animations, record.animation, record.animationAssetPath, outUnresolved))
-            return false;
-        for (const auto& slot : record.slotOverrides)
-            if (!PrefabReferenceStillValid(registry.materials, slot.material, slot.materialAssetPath, outUnresolved))
-                return false;
-    }
-    return true;
+    return internal::ProjectStateContext{
+        state.world.get(), state.projectSettings, state.render, state.game, state.sceneManager,
+        state.scriptAddonRegistry, state.assetRoot, state.projectRoot, state.runtimeStatePath,
+        state.runtimeStateWriteTimer, state.editorLiveStateEnabled};
 }
 
-// The parsed prefab file, from the cache while the file (write time, size) and the
-// registry handles it holds are unchanged, otherwise parsed anew. Null on failure
-// (not cached). A prefab file reads no other files: nested prefabs are embedded
-// in its records.
-static std::shared_ptr<const engine::addons::prefab::PrefabAsset> AcquireScriptPrefab(
-    State& state, const std::filesystem::path& path)
+internal::EngineSetupContext MakeEngineSetupContext(State& state)
 {
-    const std::string key = PathToUtf8(path);
-    std::error_code ec;
-    const std::filesystem::file_time_type writeTime = std::filesystem::last_write_time(path, ec);
-    const std::uintmax_t fileSize = ec ? 0u : std::filesystem::file_size(path, ec);
-    if (ec)
-    {
-        state.prefabCache.erase(key);
-        engine::Debug::LogError("krom.h: Prefab konnte nicht geladen werden '%s': %s",
-            key.c_str(), ec.message().c_str());
-        return nullptr;
-    }
-
-    if (const auto it = state.prefabCache.find(key);
-        it != state.prefabCache.end() && it->second.writeTime == writeTime && it->second.fileSize == fileSize)
-    {
-        PrefabCacheEntry& entry = it->second;
-        bool unresolved = false;
-        if (PrefabReferencesStillValid(*entry.prefab, state.assetRegistry, unresolved) &&
-            (!unresolved || entry.registryCounts == CountPrefabRegistryAssets(state.assetRegistry)))
-            return entry.prefab;
-    }
-
-    auto prefab = std::make_shared<engine::addons::prefab::PrefabAsset>();
-    std::string error;
-    if (!engine::addons::prefab::LoadPrefabFromFile(path, state.assetRegistry, *prefab, &error))
-    {
-        state.prefabCache.erase(key);
-        engine::Debug::LogError("krom.h: Prefab konnte nicht geladen werden '%s': %s",
-            key.c_str(), error.c_str());
-        return nullptr;
-    }
-    PrefabCacheEntry entry;
-    entry.prefab = prefab;
-    entry.writeTime = writeTime;
-    entry.fileSize = fileSize;
-    // Counted after parsing: parsing itself may import skeletons and animations.
-    entry.registryCounts = CountPrefabRegistryAssets(state.assetRegistry);
-    state.prefabCache[key] = std::move(entry);
-    return prefab;
-}
-
-// World transform and bounds of freshly instantiated entities, computed per
-// entity instead of a whole-world update. The transforms stay dirty, so the
-// frame's TransformSystem::Update still processes them and bumps their versions
-// (which makes BoundsSystem::Update recompute the bounds afterwards).
-static void UpdateSpawnedTransforms(engine::ecs::World& world, std::span<const LPENTITY> entities)
-{
-    for (const LPENTITY entity : entities)
-    {
-        if (!world.IsAlive(entity) || !world.Has<engine::TransformComponent>(entity))
-            continue;
-        if (auto* worldTransform = world.Get<engine::WorldTransformComponent>(entity))
-            *worldTransform = engine::TransformSystem::ComputeCurrentWorldTransform(world, entity);
-        if (world.Has<engine::BoundsComponent>(entity))
-            engine::BoundsSystem::ComputeBoundsForEntity(world, entity);
-    }
-}
-
-static LPENTITY InstantiatePrefabForScript(State& state,
-                                           std::string_view prefabAssetPath,
-                                           const engine::math::Vec3& position,
-                                           const engine::math::Quat& rotation,
-                                           const engine::math::Vec3& scale,
-                                           bool attachScripts = true)
-{
-    if (!state.world || prefabAssetPath.empty())
-        return NULL_LPENTITY;
-
-    std::filesystem::path path = PathFromUtf8(prefabAssetPath);
-    if (path.is_relative() && !state.assetRoot.empty())
-        path = state.assetRoot / path;
-
-    const std::shared_ptr<const engine::addons::prefab::PrefabAsset> prefab = AcquireScriptPrefab(state, path);
-    if (!prefab)
-        return NULL_LPENTITY;
-
-    engine::addons::prefab::PrefabInstantiateOptions options{};
-    options.position = position;
-    options.rotation = rotation;
-    options.scale = scale;
-    options.prefabAssetPath = std::string(prefabAssetPath);
-    options.scriptRegistry = attachScripts ? &state.scriptAddonRegistry : nullptr;
-
-    const engine::addons::prefab::PrefabInstance instance =
-        engine::addons::prefab::InstantiatePrefab(*state.world, *prefab, options);
-    if (!instance.IsValid())
-    {
-        engine::Debug::LogError("krom.h: Prefab konnte nicht instanziiert werden '%s'",
-            PathToUtf8(path).c_str());
-        return NULL_LPENTITY;
-    }
-
-    // Only the new entities (a valid instance is never empty; an empty span would mean the whole world).
-    if (state.assetPipeline)
-    {
-        engine::addons::mesh_renderer::ResolveMeshAssetBindings(
-            *state.assetPipeline,
-            state.assetRegistry,
-            *state.world,
-            std::span<const LPENTITY>(instance.entities));
-    }
-
-    for (const LPENTITY entity : instance.entities)
-    {
-        if (!entity.IsValid() || !state.world->IsAlive(entity))
-            continue;
-        if (!state.world->Has<engine::WorldTransformComponent>(entity))
-            state.world->Add<engine::WorldTransformComponent>(entity);
-        if (auto* transform = state.world->Get<engine::TransformComponent>(entity))
-        {
-            transform->dirty = true;
-            ++transform->localVersion;
-        }
-        if (state.world->Has<engine::MeshComponent>(entity))
-            engine::mesh_renderer::UpdateLocalBoundsForEntity(*state.world, entity, state.assetRegistry);
-    }
-
-    // Usable right away (stored world transform and bounds), without a whole-world update.
-    UpdateSpawnedTransforms(*state.world, instance.entities);
-    return instance.root;
-}
-
-static const char* ScriptFieldTypeName(engine::script::ScriptFieldType type) noexcept
-{
-    switch (type)
-    {
-    case engine::script::ScriptFieldType::Float:  return "Float";
-    case engine::script::ScriptFieldType::Int:    return "Int";
-    case engine::script::ScriptFieldType::Bool:   return "Bool";
-    case engine::script::ScriptFieldType::Vec3:   return "Vec3";
-    case engine::script::ScriptFieldType::String: return "String";
-    case engine::script::ScriptFieldType::Prefab: return "Prefab";
-    case engine::script::ScriptFieldType::Entity: return "Entity";
-    }
-    return "Unknown";
-}
-
-static void WriteRuntimeScriptFieldValue(engine::serialization::JsonWriter& w,
-                                         const char* key,
-                                         const engine::script::ScriptFieldValue& value)
-{
-    switch (value.type)
-    {
-    case engine::script::ScriptFieldType::Float:  w.WriteFloat(key, value.floatValue); break;
-    case engine::script::ScriptFieldType::Int:    w.WriteInt(key, value.intValue); break;
-    case engine::script::ScriptFieldType::Bool:   w.WriteBool(key, value.boolValue); break;
-    case engine::script::ScriptFieldType::Vec3:   w.WriteVec3(key, value.vec3Value); break;
-    case engine::script::ScriptFieldType::Entity:
-    case engine::script::ScriptFieldType::String:
-    case engine::script::ScriptFieldType::Prefab:
-        w.WriteString(key, value.stringValue);
-        break;
-    }
-}
-
-static void WriteRuntimeStateSnapshot(State& state)
-{
-    if (!state.editorLiveStateEnabled || !state.world || state.runtimeStatePath.empty())
-        return;
-
-    engine::serialization::JsonWriter w;
-    w.BeginObject();
-    w.WriteUint("version", 1u);
-    w.BeginArray("fields");
-
-    state.world->ForEachAlive([&](LPENTITY entity)
-    {
-        const auto* guid = state.world->Get<engine::GuidComponent>(entity);
-        if (!guid || guid->guid.empty())
-            return;
-
-        auto* scripts = state.world->Get<engine::script::ScriptList>(entity);
-        if (!scripts)
-            return;
-
-        const auto& instances = scripts->Instances();
-        for (size_t scriptIndex = 0u; scriptIndex < instances.size(); ++scriptIndex)
-        {
-            const engine::script::ScriptInstance& inst = instances[scriptIndex];
-            if (!inst.script)
-                continue;
-
-            const auto* fields = state.scriptAddonRegistry.GetFields(inst.className);
-            if (!fields)
-                continue;
-
-            for (const engine::script::ScriptFieldMeta& field : *fields)
-            {
-                engine::script::ScriptFieldValue value{};
-                if (!state.scriptAddonRegistry.ReadField(*inst.script, inst.className, field.name, value))
-                    continue;
-                if (value.type == engine::script::ScriptFieldType::Entity &&
-                    value.entityValue.IsValid())
-                {
-                    if (const auto* targetGuid = state.world->Get<engine::GuidComponent>(value.entityValue))
-                        value.stringValue = targetGuid->guid;
-                }
-
-                w.BeginObject();
-                w.WriteString("entityGuid", guid->guid);
-                w.WriteUint("scriptIndex", static_cast<uint32_t>(scriptIndex));
-                w.WriteString("script", inst.className);
-                w.WriteString("field", field.name);
-                w.WriteString("type", ScriptFieldTypeName(value.type));
-                WriteRuntimeScriptFieldValue(w, "value", value);
-                w.EndObject();
-            }
-        }
-    });
-
-    w.EndArray();
-    w.EndObject();
-
-    std::error_code ec;
-    std::filesystem::create_directories(state.runtimeStatePath.parent_path(), ec);
-    if (ec)
-        return;
-
-    std::filesystem::path tmpPath = state.runtimeStatePath;
-    tmpPath += L".tmp";
-    {
-        std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
-        if (!out)
-            return;
-        out << w.GetString();
-        if (!out.good())
-            return;
-    }
-    std::filesystem::rename(tmpPath, state.runtimeStatePath, ec);
-    if (ec)
-    {
-        std::filesystem::remove(state.runtimeStatePath, ec);
-        ec.clear();
-        std::filesystem::rename(tmpPath, state.runtimeStatePath, ec);
-    }
+    return internal::EngineSetupContext{
+        state.config, state.render, state.renderLoop.GetRenderSystem(), state.assetRoot, state.projectSettings,
+        state.editorLiveStateEnabled, state.featuresRegistered, state.forwardPlusActive};
 }
 
 // IScriptContext::GetRenderSettings(): the same values as the Set*/Get* functions of krom.h.
@@ -698,130 +426,6 @@ public:
 private:
     State& m_state;
 };
-
-static std::string NormalizeProjectScenePath(std::string scenePath,
-                                             const std::string& assetRootName)
-{
-    std::replace(scenePath.begin(), scenePath.end(), '\\', '/');
-    if (scenePath.empty())
-        return {};
-
-    std::string assetPrefix = assetRootName;
-    std::replace(assetPrefix.begin(), assetPrefix.end(), '\\', '/');
-    if (!assetPrefix.empty() && assetPrefix.back() != '/')
-        assetPrefix.push_back('/');
-    if (!assetPrefix.empty() &&
-        scenePath.size() > assetPrefix.size() &&
-        scenePath.compare(0u, assetPrefix.size(), assetPrefix) == 0)
-    {
-        scenePath.erase(0u, assetPrefix.size());
-    }
-
-    const std::filesystem::path path = PathFromUtf8(scenePath);
-    if (scenePath.find('/') == std::string::npos &&
-        scenePath.find('\\') == std::string::npos)
-    {
-        return PathToGenericUtf8((std::filesystem::path("Scenes") / path)
-            .replace_extension(".json"));
-    }
-
-    if (!path.has_extension())
-        return PathToGenericUtf8(PathFromUtf8(scenePath).replace_extension(".json"));
-    return PathToGenericUtf8(PathFromUtf8(scenePath));
-}
-
-static bool ReadProjectFile(State& state, const char* projectFilePath)
-{
-    if (!projectFilePath || projectFilePath[0] == '\0')
-        return false;
-
-    std::filesystem::path projectPath = PathFromUtf8(projectFilePath);
-    if (std::filesystem::is_directory(projectPath))
-        projectPath /= "krom-project.json";
-
-    std::ifstream file(projectPath);
-    if (!file)
-    {
-        engine::Debug::LogError("krom.h: project file not found: %s",
-            PathToUtf8(projectPath).c_str());
-        return false;
-    }
-
-    const std::string json(std::istreambuf_iterator<char>(file),
-                           std::istreambuf_iterator<char>{});
-    std::string err;
-    const engine::serialization::JsonValue root =
-        engine::serialization::JsonParser::Parse(json, err);
-    if (!err.empty() || !root.IsObject())
-    {
-        engine::Debug::LogError("krom.h: project JSON error in '%s': %s",
-            PathToUtf8(projectPath).c_str(),
-            err.empty() ? "root is not an object" : err.c_str());
-        return false;
-    }
-
-    state.projectRoot = std::filesystem::weakly_canonical(projectPath.parent_path());
-    state.projectSettings = engine::ReadProjectSettings(root);
-    internal::LoadUserGameSettings(state.render, state.projectSettings.windowTitle);   // needs the window title
-    state.game.SetProjectSettings(state.projectSettings);
-    if (state.projectSettings.renderingStored)
-        internal::ApplyProjectRenderSettings(state.render, state.projectSettings.rendering, state.editorLiveStateEnabled);
-    state.runtimeStatePath = state.projectRoot / "editor" / "runtime-state.json";
-    state.runtimeStateWriteTimer = 0.0f;
-    if (state.editorLiveStateEnabled)
-    {
-        std::error_code runtimeStateEc;
-        std::filesystem::create_directories(state.runtimeStatePath.parent_path(), runtimeStateEc);
-        std::filesystem::remove(state.runtimeStatePath, runtimeStateEc);
-    }
-
-    std::string assetRootName = "Assets";
-    if (const auto* assetRoot = root.Get("assetRoot"); assetRoot && assetRoot->IsString())
-        assetRootName = assetRoot->AsString();
-    SetAssetRoot(state.projectRoot / PathFromUtf8(assetRootName));
-
-    if (const auto* shaderCache = root.Get("shaderCache"); shaderCache && shaderCache->IsString())
-        SetShaderCacheDir(state.projectRoot / PathFromUtf8(shaderCache->AsString()));
-
-    state.sceneManager.projectScenePaths.clear();
-    std::unordered_set<std::string> excludedScenes;
-    if (const auto* excluded = root.Get("buildExclude"); excluded && excluded->IsArray())
-        for (const auto& item : excluded->arrayVal)
-            if (item.IsString())
-                excludedScenes.insert(NormalizeProjectScenePath(item.AsString(), assetRootName));
-    bool hasSceneOrder = false;
-    if (const auto* order = root.Get("sceneOrder"); order && order->IsArray())
-    {
-        for (const engine::serialization::JsonValue& item : order->arrayVal)
-        {
-            if (!item.IsString())
-                continue;
-            std::string normalized = NormalizeProjectScenePath(item.AsString(), assetRootName);
-            if (!normalized.empty())
-            {
-                hasSceneOrder = true;
-                if (!excludedScenes.count(normalized))
-                    state.sceneManager.projectScenePaths.push_back(std::move(normalized));
-            }
-        }
-    }
-
-    if (!hasSceneOrder)
-    {
-        if (const auto* editorScene = root.Get("editorScene"); editorScene && editorScene->IsString())
-        {
-            std::string normalized = NormalizeProjectScenePath(editorScene->AsString(), assetRootName);
-            if (!normalized.empty() && !excludedScenes.count(normalized))
-                state.sceneManager.projectScenePaths.push_back(std::move(normalized));
-        }
-    }
-
-    engine::Debug::Log("krom.h: project loaded '%s' assetRoot='%s' scenes=%zu",
-        PathToUtf8(projectPath).c_str(),
-        PathToUtf8(state.assetRoot).c_str(),
-        state.sceneManager.projectScenePaths.size());
-    return true;
-}
 
 // =============================================================================
 
@@ -851,127 +455,11 @@ internal::AssetContext MakeAssetContext(State& state)
         MakeMaterialContext(state)};
 }
 
-void RegisterEngineComponents(State& state)
+internal::WarmupContext MakeWarmupContext(State& state)
 {
-    if (state.componentsRegistered)
-        return;
-
-    engine::RegisterCoreComponents(state.componentRegistry);
-    engine::RegisterAnimationComponents(state.componentRegistry);
-    engine::RegisterCameraComponents(state.componentRegistry);
-    engine::RegisterMeshRendererComponents(state.componentRegistry);
-    engine::RegisterLightingComponents(state.componentRegistry);
-    engine::ecs::RegisterComponent<engine::script::ScriptList>(state.componentRegistry, "ScriptList");
-    engine::RegisterPhysicsComponents(state.componentRegistry);
-    engine::RegisterAudioComponents(state.componentRegistry);
-    engine::RegisterParticleComponents(state.componentRegistry);
-    engine::RegisterProbeComponents(state.componentRegistry);
-    engine::RegisterPostProcessComponents(state.componentRegistry);
-    engine::RegisterUiComponents(state.componentRegistry);
-    engine::RegisterPrefabInstanceComponent(state.componentRegistry);
-    state.componentsRegistered = true;
-}
-
-bool RegisterEngineFeatures(State& state)
-{
-    if (state.featuresRegistered)
-        return true;
-
-    using namespace engine;
-
-    state.forwardPlusActive = state.config.enableForwardPlus;
-
-    renderer::addons::forward::ForwardFeatureConfig forwardConfig{};
-    forwardConfig.clearColorValue = state.config.clearColor;
-    forwardConfig.enableEnvironmentBackground = true;
-    forwardConfig.enableBloom = true;
-    forwardConfig.bloomThreshold = 1.0f;
-    forwardConfig.bloomIntensity = kRuntimeBloomIntensity;
-    forwardConfig.bloomBlurRadius = 1.0f;
-    forwardConfig.tonemapSettings = state.render.effectiveTonemapSettings;
-    forwardConfig.autoExposureStatus = state.render.autoExposureStatus;
-    forwardConfig.msaaSettings = state.render.msaaSettings;
-    forwardConfig.postAASettings = state.render.postAASettings;
-    forwardConfig.shadingSettings = state.render.shadingSettings;
-    forwardConfig.mode = state.forwardPlusActive
-        ? renderer::addons::forward::ForwardRendererMode::ForwardPlus
-        : renderer::addons::forward::ForwardRendererMode::Forward;
-
-    addons::shadow::ShadowFeatureConfig shadowConfig{};
-    shadowConfig.maxShadowLights = state.config.maxShadowLights;
-    shadowConfig.maxShadowViews = state.config.maxShadowViews;
-    shadowConfig.quality = state.render.shadowQuality;
-
-    renderer::RenderSystem& renderSystem = state.renderLoop.GetRenderSystem();
-    if (!renderSystem.RegisterFeature(addons::mesh_renderer::CreateMeshRendererFeature()) ||
-        !renderSystem.RegisterFeature(addons::lighting::CreateLightingFeature()) ||
-        !renderSystem.RegisterFeature(addons::shadow::CreateShadowFeature(shadowConfig)) ||
-        !renderSystem.RegisterFeature(renderer::addons::forward::CreateForwardFeature(forwardConfig)))
-    {
-        Debug::LogError("krom.h: failed to register core render features");
-        return false;
-    }
-
-    if (state.config.enableGtao)
-    {
-        if (!renderSystem.RegisterFeature(renderer::addons::gtao::CreateGtaoFeature(&state.render.gtaoResources)))
-        {
-            Debug::LogError("krom.h: failed to register GTAO feature");
-            return false;
-        }
-    }
-
-    if (state.config.enableContactShadows &&
-        !renderSystem.RegisterFeature(renderer::addons::contact_shadow::CreateContactShadowFeature(
-            &state.render.contactShadowResources)))
-    {
-        Debug::LogError("krom.h: failed to register contact shadow feature");
-        return false;
-    }
-
-    // Dynamic GI (as in the editor): the radiance cascades build on the surface cache.
-    if (state.config.enableGlobalIllumination)
-    {
-        if (!renderSystem.RegisterFeature(renderer::addons::surface_cache::CreateSurfaceCacheFeature(
-                &state.render.surfaceCacheResources)))
-        {
-            Debug::LogError("krom.h: failed to register surface cache feature");
-            return false;
-        }
-        if (state.render.surfaceCacheResources &&
-            !renderSystem.RegisterFeature(renderer::addons::radiance_cascades::CreateRadianceCascadesFeature(
-                state.render.surfaceCacheResources, &state.render.radianceCascades)))
-        {
-            Debug::LogError("krom.h: failed to register radiance cascades feature");
-            return false;
-        }
-    }
-
-    // SSR after GTAO: it adds to the scene composite GTAO creates.
-    if (!renderSystem.RegisterFeature(renderer::addons::ssr::CreateSsrFeature(&state.render.ssrResources)))
-    {
-        Debug::LogError("krom.h: failed to register SSR feature");
-        return false;
-    }
-
-    if (!renderSystem.RegisterFeature(engine::addons::probes::CreateProbeFeature(&state.render.probeRuntime)))
-    {
-        Debug::LogError("krom.h: failed to register probe feature");
-        return false;
-    }
-    if (state.render.probeRuntime && !state.assetRoot.empty())
-        state.render.probeRuntime->SetAssetRoot(PathToUtf8(state.assetRoot));
-    // GTAO and the probes exist only now; LoadProject may have run before.
-    if (state.projectSettings.renderingStored)
-        internal::ApplyProjectRenderSettings(state.render, state.projectSettings.rendering, state.editorLiveStateEnabled);
-    Debug::Log("krom.h: render quality '%s' (MSAA %u, post-AA %u, GTAO %d, SSR %d, contact shadows %d, GI %d)%s",
-               engine::RenderQualityLevelName(GetQualityLevel()), GetMsaa(), static_cast<unsigned>(GetPostAA()),
-               GetGtaoEnabled() ? 1 : 0, GetSsrEnabled() ? 1 : 0, GetContactShadowsEnabled() ? 1 : 0,
-               GetGlobalIlluminationEnabled() ? 1 : 0,
-               state.render.userQualityLevel && !state.editorLiveStateEnabled ? ", player's level" : "");
-
-    state.featuresRegistered = true;
-    return true;
+    return internal::WarmupContext{
+        state.initialized, state.transformSystem, state.boundsSystem,
+        MakePrefabSpawnContext(state), MakeAssetContext(state)};
 }
 
 bool InitializePlatform(State& state)
@@ -1063,71 +551,13 @@ bool InitializeAssetPipeline(State& state)
     return true;
 }
 
-bool InitializeTonemapMaterial(State& state)
-{
-    // Kein Asset-Root gesetzt — Tonemap-Pass ueberspringen.
-    // Das Fenster oeffnet sich trotzdem; Rendering ohne Post-Processing ist moeglich.
-    // SetAssetRoot() muss vor Graphics() gesetzt werden wenn Rendering gewuenscht ist.
-    if (state.assetRoot.empty())
-        return true;
-
-    const char* tonemapVsPath = "fullscreen.vs.hlsl";
-    const char* tonemapPsPath = "passthrough.ps.hlsl";
-
-    const engine::ShaderHandle tonemapVs =
-        internal::LoadEngineShader(MakeMaterialContext(state), tonemapVsPath, engine::assets::ShaderStage::Vertex);
-    const engine::ShaderHandle tonemapPs =
-        internal::LoadEngineShader(MakeMaterialContext(state), tonemapPsPath, engine::assets::ShaderStage::Fragment);
-    if (!tonemapVs.IsValid() || !tonemapPs.IsValid())
-    {
-        engine::Debug::LogError("krom.h: failed to load tonemap shaders from asset root '%s'",
-            PathToUtf8(state.assetRoot).c_str());
-        return false;
-    }
-
-    engine::renderer::MaterialParam tonemapSampler{};
-    tonemapSampler.name = "linearclamp";
-    tonemapSampler.type = engine::renderer::MaterialParam::Type::Sampler;
-    tonemapSampler.samplerIdx = 0u;
-
-    const engine::renderer::ISwapchain* swapchain = state.renderLoop.GetRenderSystem().GetSwapchain();
-    const engine::renderer::Format backbufferFormat = swapchain
-        ? swapchain->GetBackbufferFormat()
-        : engine::renderer::Format::BGRA8_UNORM_SRGB;
-
-    engine::renderer::MaterialDesc tonemapDesc{};
-    engine::renderer::MaterialRuntimeDesc tonemapRuntime{};
-    tonemapDesc.name = "KromTonemap";
-    tonemapDesc.domain = engine::renderer::MaterialDomain::Postprocess;
-    tonemapDesc.renderPolicy.depth.test = false;
-    tonemapDesc.renderPolicy.depth.write = false;
-    tonemapDesc.renderPolicy.cull.mode = engine::renderer::MaterialCullMode::None;
-    tonemapDesc.renderPolicy.castShadows = false;
-    tonemapDesc.renderPolicy.receiveShadows = false;
-    tonemapDesc.parameters.push_back(tonemapSampler);
-
-    tonemapRuntime.renderPass = engine::renderer::StandardRenderPasses::Postprocess();
-    tonemapRuntime.vertexShader = tonemapVs;
-    tonemapRuntime.fragmentShader = tonemapPs;
-    tonemapRuntime.colorFormat = backbufferFormat;
-    tonemapRuntime.depthFormat = engine::renderer::Format::Unknown;
-
-    const engine::MaterialHandle material =
-        engine::renderer::MaterialRuntimeBridge::RegisterMaterial(
-            state.materialSystem,
-            std::move(tonemapDesc),
-            tonemapRuntime);
-    state.renderLoop.GetRenderSystem().SetDefaultTonemapMaterial(material, state.materialSystem);
-    return material.IsValid();
-}
-
 bool EnsureInitialized()
 {
     State& state = Get();
     if (state.initialized)
         return true;
 
-    RegisterEngineComponents(state);
+    internal::RegisterEngineComponents(state.componentRegistry, state.componentsRegistered);
     state.world = std::make_unique<engine::ecs::World>(state.componentRegistry);
     state.cameraOptions.ambientColor = state.config.ambientColor;
     state.cameraOptions.ambientIntensity = state.config.ambientIntensity;
@@ -1141,7 +571,7 @@ bool EnsureInitialized()
         engine::Debug::LogError("krom.h: platform initialization failed");
         return false;
     }
-    if (!RegisterEngineFeatures(state))
+    if (!internal::RegisterEngineFeatures(MakeEngineSetupContext(state)))
         return false;
     // The pool starts before its first user and is handed to the renderer.
     state.jobSystem.Initialize();
@@ -1153,7 +583,8 @@ bool EnsureInitialized()
     }
     if (!InitializeAssetPipeline(state))
         return false;
-    if (!InitializeTonemapMaterial(state))
+    if (!internal::InitializeTonemapMaterial(MakeMaterialContext(state), state.assetRoot,
+                                             state.renderLoop.GetRenderSystem(), state.materialSystem))
         return false;
 
     state.initialized = true;
@@ -1262,38 +693,17 @@ const std::filesystem::path& GetAssetRoot()
 
 bool LoadProject(const char* projectFilePath)
 {
-    return ReadProjectFile(Get(), projectFilePath);
+    return internal::ReadProjectFile(MakeProjectStateContext(Get()), projectFilePath);
 }
 
 void ApplyProjectGraphicsSettings(GraphicsConfig& config)
 {
-    const auto& settings = Get().projectSettings;
-    if (!settings.windowTitle.empty())
-        config.title = settings.windowTitle;
-    config.width = static_cast<uint32_t>(settings.width);
-    config.height = static_cast<uint32_t>(settings.height);
-    config.useSystemResolution = settings.useSystemResolution;
-    config.windowMode = settings.windowMode;
-    config.vsync = settings.vsync;
+    internal::ApplyProjectGraphicsSettings(Get().projectSettings, config);
 }
 
 void SetEditorLiveStateEnabled(bool enabled)
 {
-    State& state = Get();
-    const bool userLevelChanges = state.render.userQualityLevel && state.editorLiveStateEnabled != enabled;
-    state.editorLiveStateEnabled = enabled;
-    state.runtimeStateWriteTimer = 0.0f;
-    // Runs started from the editor show the project's options, not a player's level.
-    if (userLevelChanges && state.projectSettings.renderingStored)
-        internal::ApplyProjectRenderSettings(state.render, state.projectSettings.rendering, state.editorLiveStateEnabled);
-
-    if (!enabled || state.projectRoot.empty())
-        return;
-
-    state.runtimeStatePath = state.projectRoot / "editor" / "runtime-state.json";
-    std::error_code ec;
-    std::filesystem::create_directories(state.runtimeStatePath.parent_path(), ec);
-    std::filesystem::remove(state.runtimeStatePath, ec);
+    internal::SetEditorLiveStateEnabled(MakeProjectStateContext(Get()), enabled);
 }
 
 bool EditorLiveStateEnabled()
@@ -1842,21 +1252,7 @@ engine::renderer::EnvironmentHandle CreateEnvironmentFromHDR(const char* path,
                                                              float intensity,
                                                              bool enableIBL)
 {
-    if (!path || !Get().assetPipeline)
-        return engine::renderer::EnvironmentHandle::Invalid();
-
-    const LPTEXTURE hdrTexture = LoadTexture(path);
-    if (!hdrTexture.IsValid())
-        return engine::renderer::EnvironmentHandle::Invalid();
-
-    Get().assetPipeline->UploadPendingGpuAssets();
-
-    engine::renderer::EnvironmentDesc desc{};
-    desc.mode = engine::renderer::EnvironmentMode::Texture;
-    desc.sourceTexture = hdrTexture;
-    desc.intensity = intensity;
-    desc.enableIBL = enableIBL;
-    return Get().renderLoop.GetRenderSystem().CreateEnvironment(desc);
+    return internal::CreateEnvironmentFromHDR(MakeRenderApiContext(Get()), path, intensity, enableIBL);
 }
 
 void SetTonemapping(engine::renderer::addons::forward::TonemapOperator op, float exposureEv)
@@ -1866,71 +1262,17 @@ void SetTonemapping(engine::renderer::addons::forward::TonemapOperator op, float
 
 bool BakeReflectionProbe(LPENTITY entity, const char* sceneName)
 {
-    State& state = Get();
-    if (!state.world || !state.world->IsAlive(entity) || !state.render.probeRuntime)
-    {
-        engine::Debug::LogError("krom.h: BakeReflectionProbe needs a live entity and the probe feature");
-        return false;
-    }
-    engine::ReflectionProbeComponent* probe = state.world->Get<engine::ReflectionProbeComponent>(entity);
-    if (!probe)
-        probe = &state.world->Add<engine::ReflectionProbeComponent>(entity, engine::ReflectionProbeComponent{});
-    if (probe->probeId == 0u)
-        probe->probeId = engine::addons::probes::GenerateProbeId();
-    probe->bakedDataPath = engine::addons::probes::MakeProbeDataPath(sceneName ? sceneName : "", probe->probeId);
-
-    state.transformSystem.Update(*state.world);
-    const auto* xf = state.world->Get<engine::WorldTransformComponent>(entity);
-    engine::renderer::RenderSystem& renderSystem = state.renderLoop.GetRenderSystem();
-    const engine::renderer::ISwapchain* swapchain = renderSystem.GetSwapchain();
-    engine::renderer::RenderView view{};
-    if (!xf || !swapchain || !engine::addons::camera::BuildPrimaryRenderView(
-            *state.world, swapchain->GetWidth(), swapchain->GetHeight(), view, state.cameraOptions))
-    {
-        engine::Debug::LogError("krom.h: BakeReflectionProbe needs a main camera");
-        return false;
-    }
-
-    engine::addons::probes::ProbeBakeRequest request{};
-    request.position = xf->position;
-    request.extents = probe->extents;
-    request.resolution = probe->resolution;
-    request.relativePath = probe->bakedDataPath;
-    request.inputHash = engine::addons::probes::ComputeProbeInputHash(*state.world, entity);
-    // Pass 1: global IBL only; pass 2 (if set): lit by the probes of pass 1.
-    const uint32_t passes = state.render.probeRuntime->GetSettings().bakePasses >= 2u ? 2u : 1u;
-    for (uint32_t pass = 1u; pass <= passes; ++pass)
-    {
-        request.lightWithProbes = pass == 2u;
-        std::string error;
-        if (!engine::addons::probes::BakeProbeBlocking(renderSystem, *state.world, state.materialSystem,
-                                                        state.timing, view, *state.render.probeRuntime, request,
-                                                        &state.jobSystem, &error))
-        {
-            engine::Debug::LogError("krom.h: BakeReflectionProbe failed: %s", error.c_str());
-            return false;
-        }
-    }
-    return true;
+    return internal::BakeReflectionProbe(MakeRenderApiContext(Get()), entity, sceneName);
 }
 
 bool SetPostProcessWeight(LPENTITY entity, float weight)
 {
-    State& state = Get();
-    auto* volume = (state.world && state.world->IsAlive(entity))
-        ? state.world->Get<engine::PostProcessVolumeComponent>(entity) : nullptr;
-    if (!volume)
-        return false;
-    volume->weight = std::isfinite(weight) ? std::clamp(weight, 0.0f, 1.0f) : 0.0f;
-    return true;
+    return internal::SetPostProcessWeight(Get().world.get(), entity, weight);
 }
 
 float GetPostProcessWeight(LPENTITY entity)
 {
-    State& state = Get();
-    const auto* volume = (state.world && state.world->IsAlive(entity))
-        ? state.world->Get<engine::PostProcessVolumeComponent>(entity) : nullptr;
-    return volume ? volume->weight : 0.0f;
+    return internal::GetPostProcessWeight(Get().world.get(), entity);
 }
 
 void SetReflectionProbesEnabled(bool enabled) { internal::SetReflectionProbesEnabled(Get().render, enabled); }
@@ -1991,185 +1333,27 @@ engine::renderer::addons::forward::ColorGradingSettings GetColorGrading()
 
 void SetActiveEnvironment(engine::renderer::EnvironmentHandle environment)
 {
-    if (environment.IsValid())
-    {
-        Get().activeEnvironment = environment;
-        Get().renderLoop.GetRenderSystem().SetActiveEnvironment(environment);
-    }
+    internal::SetActiveEnvironment(MakeRenderApiContext(Get()), environment);
 }
 
 void WarmUpShaders()
 {
-    State& state = Get();
-    if (!state.initialized || !state.assetPipeline)
-        return;
-
-    // Parallel-kompiliert Shader-Caches (Job-System) und lädt Texturen hoch.
-    // BuildPendingShaderCaches() füllt compiledArtifacts in den ShaderAssets —
-    // danach braucht PrepareShaderAsset() nur noch CreateShaderFromBytecode().
-    state.assetPipeline->UploadPendingGpuAssets();
-
-    engine::renderer::ShaderRuntime& shaderRuntime =
-        state.renderLoop.GetRenderSystem().GetShaderRuntime();
-    const engine::renderer::MaterialSystemShaderMaterialSource materialSource(state.materialSystem);
-
-    // Nur Shader hochladen, die die aktuelle Szene tatsächlich benötigt.
-    std::vector<engine::ShaderHandle> shaderRequests;
-    (void)shaderRuntime.CollectShaderRequests(materialSource, shaderRequests);
-    (void)shaderRuntime.CommitShaderRequests(shaderRequests);
-
-    (void)shaderRuntime.PrepareAllMaterials(materialSource);
+    internal::WarmUpShaders(MakeRenderApiContext(Get()));
 }
 
 void SetParallelShaderCompiles(bool enabled)
 {
-    State& state = Get();
-    if (!state.initialized)
-        return;
-    state.renderLoop.GetRenderSystem().GetShaderRuntime().SetAsyncShaderCompileJobs(
-        enabled ? &state.jobSystem : nullptr);
+    internal::SetParallelShaderCompiles(MakeRenderApiContext(Get()), enabled);
 }
 
 bool ShaderCompilesPending()
 {
-    State& state = Get();
-    return state.initialized &&
-        state.renderLoop.GetRenderSystem().GetShaderRuntime().HasPendingShaderCompiles();
-}
-
-// Unit cube with its own normals and UVs per face (24 vertices), so the
-// mesh layout matches imported models (normals + generated tangents).
-static LPMESH CreateWarmupCubeMesh()
-{
-    using engine::math::Vec2;
-    using engine::math::Vec3;
-    struct Face { Vec3 normal, u, v; };
-    const Face faces[6] = {
-        {{ 1, 0, 0}, { 0, 0,-1}, {0, 1, 0}},
-        {{-1, 0, 0}, { 0, 0, 1}, {0, 1, 0}},
-        {{ 0, 1, 0}, { 1, 0, 0}, {0, 0,-1}},
-        {{ 0,-1, 0}, { 1, 0, 0}, {0, 0, 1}},
-        {{ 0, 0, 1}, { 1, 0, 0}, {0, 1, 0}},
-        {{ 0, 0,-1}, {-1, 0, 0}, {0, 1, 0}},
-    };
-    std::vector<MeshVertex> vertices;
-    std::vector<uint32_t> indices;
-    vertices.reserve(24u);
-    indices.reserve(36u);
-    for (const Face& face : faces)
-    {
-        const uint32_t base = static_cast<uint32_t>(vertices.size());
-        const float corners[4][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
-        for (const auto& c : corners)
-        {
-            MeshVertex vertex{};
-            vertex.position = (face.normal + face.u * c[0] + face.v * c[1]) * 0.5f;
-            vertex.normal = face.normal;
-            vertex.uv = Vec2{(c[0] + 1.0f) * 0.5f, 1.0f - (c[1] + 1.0f) * 0.5f};
-            vertices.push_back(vertex);
-        }
-        for (const uint32_t i : {0u, 1u, 2u, 0u, 2u, 3u})
-            indices.push_back(base + i);
-    }
-
-    MeshData data{};
-    data.name = "__WarmupCube";
-    data.vertices = vertices.data();
-    data.vertexCount = static_cast<uint32_t>(vertices.size());
-    data.indices = indices.data();
-    data.indexCount = static_cast<uint32_t>(indices.size());
-    data.generateNormals = false;
-    data.generateTangents = true;
-    return CreateMeshAsset(data);
+    return internal::ShaderCompilesPending(MakeRenderApiContext(Get()));
 }
 
 int SpawnShaderWarmupAssets()
 {
-    State& state = Get();
-    if (!state.initialized || !state.world || !state.assetPipeline || state.assetRoot.empty())
-        return 0;
-
-    std::vector<std::string> prefabs;
-    std::vector<std::string> materials;
-    std::error_code ec;
-    for (std::filesystem::recursive_directory_iterator it(state.assetRoot, ec), end; !ec && it != end; it.increment(ec))
-    {
-        if (!it->is_regular_file(ec))
-            continue;
-        const std::string ext = PathToUtf8(it->path().extension());
-        if (ext != ".prefab" && ext != ".mat")
-            continue;
-        const std::string relative = PathToGenericUtf8(it->path().lexically_relative(state.assetRoot));
-        (ext == ".prefab" ? prefabs : materials).push_back(relative);
-    }
-    std::sort(prefabs.begin(), prefabs.end());
-    std::sort(materials.begin(), materials.end());
-
-    // Everything goes a few units in front of the main camera: inside the view
-    // frustum and the first shadow cascade. Overlap does not matter, every
-    // object is still drawn once per pass.
-    engine::math::Vec3 origin{0.0f, 0.0f, 0.0f};
-    const LPENTITY camera = GetMainCamera();
-    if (camera.IsValid())
-    {
-        state.transformSystem.Update(*state.world);
-        if (const auto* world = state.world->Get<engine::WorldTransformComponent>(camera))
-            origin = world->position + world->rotation.Rotate(engine::math::Vec3::Forward()) * 4.0f;
-    }
-
-    int spawned = 0;
-    for (const std::string& prefab : prefabs)
-    {
-        // Scripts stay off: the warm-up must not run game logic (scene loads,
-        // spawns) of objects that are not in the scene.
-        const LPENTITY root = InstantiatePrefabForScript(state, prefab, origin,
-            engine::math::Quat::Identity(), engine::math::Vec3{1.0f, 1.0f, 1.0f}, false);
-        if (!root.IsValid())
-            continue;
-        ++spawned;
-
-        // A camera inside a prefab must not take over the view.
-        std::vector<LPENTITY> stack{root};
-        while (!stack.empty())
-        {
-            const LPENTITY entity = stack.back();
-            stack.pop_back();
-            if (auto* cameraComponent = state.world->Get<engine::CameraComponent>(entity))
-                cameraComponent->isMainCamera = false;
-            for (int i = 0, n = CountChildren(entity); i < n; ++i)
-                stack.push_back(GetChild(entity, i));
-        }
-    }
-
-    if (!materials.empty())
-    {
-        const LPMESH cube = CreateWarmupCubeMesh();
-        for (const std::string& path : materials)
-        {
-            const LPMATERIAL material = LoadMaterial(path.c_str());
-            if (!material.IsValid())
-                continue;
-            const LPENTITY entity = internal::CreateProceduralEntity(MakeAssetContext(state), cube, "__WarmupMaterial");
-            if (!entity.IsValid())
-                continue;
-            (void)SetMaterial(entity, material);
-            (void)SetPosition(entity, origin);
-            ++spawned;
-        }
-    }
-
-    // Set back main camera, in case a prefab camera was the first one found.
-    if (camera.IsValid())
-    {
-        if (auto* cameraComponent = state.world->Get<engine::CameraComponent>(camera))
-            cameraComponent->isMainCamera = true;
-    }
-
-    state.transformSystem.Update(*state.world);
-    state.boundsSystem.Update(*state.world);
-    engine::Debug::Log("krom.h: shader warm-up spawned %d prefab/material objects (%zu prefabs, %zu materials)",
-        spawned, prefabs.size(), materials.size());
-    return spawned;
+    return internal::SpawnShaderWarmupAssets(MakeWarmupContext(Get()));
 }
 
 int Run()
@@ -2260,7 +1444,7 @@ int Run()
                      const engine::math::Quat& rotation,
                      const engine::math::Vec3& scale) -> LPENTITY
             {
-                return InstantiatePrefabForScript(state, prefabAssetPath, position, rotation, scale);
+                return internal::InstantiatePrefabForScript(MakePrefabSpawnContext(state), prefabAssetPath, position, rotation, scale);
             };
         const std::function<void(LPENTITY, LPENTITY)> prefabInstantiated =
             [&state](LPENTITY owner, LPENTITY root) { internal::RegisterScriptSpawn(MakeSceneContext(state), owner, root); };
@@ -2322,7 +1506,7 @@ int Run()
             if (state.runtimeStateWriteTimer >= 0.1f)
             {
                 state.runtimeStateWriteTimer = 0.0f;
-                WriteRuntimeStateSnapshot(state);
+                internal::WriteRuntimeStateSnapshot(MakeProjectStateContext(state));
             }
         }
 

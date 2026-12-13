@@ -446,6 +446,10 @@ if(TARGET engine_platform_win32)
     add_library(engine_krom_wrapper_win32 STATIC
         src/app/KromWrapper.cpp
         src/app/KromAssetApi.cpp
+        src/app/KromRenderApi.cpp
+        src/app/KromPrefabSpawn.cpp
+        src/app/KromProjectState.cpp
+        src/app/KromEngineSetup.cpp
         src/app/KromEntityApi.cpp
         src/app/KromRenderSettings.cpp
         src/app/KromRuntimeMaterials.cpp
@@ -505,6 +509,10 @@ if(TARGET engine_platform_glfw)
     add_library(engine_krom_wrapper_glfw STATIC
         src/app/KromWrapper.cpp
         src/app/KromAssetApi.cpp
+        src/app/KromRenderApi.cpp
+        src/app/KromPrefabSpawn.cpp
+        src/app/KromProjectState.cpp
+        src/app/KromEngineSetup.cpp
         src/app/KromEntityApi.cpp
         src/app/KromRenderSettings.cpp
         src/app/KromRuntimeMaterials.cpp
@@ -906,6 +914,18 @@ if(TARGET engine_krom_wrapper_win32 AND TARGET engine_dx11)
     target_link_libraries(krom_render_settings_tests PRIVATE engine_krom_wrapper_win32)
     target_include_directories(krom_render_settings_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/app)
     krom_link_self_registering_addon(krom_render_settings_tests engine_dx11)
+    add_executable(krom_engine_setup_tests EXCLUDE_FROM_ALL tests/test_runtime_engine_setup.cpp)
+    target_link_libraries(krom_engine_setup_tests PRIVATE engine_krom_wrapper_win32)
+    krom_link_self_registering_addon(krom_engine_setup_tests engine_dx11)
+    add_executable(krom_project_state_tests EXCLUDE_FROM_ALL tests/test_runtime_project_state.cpp)
+    target_link_libraries(krom_project_state_tests PRIVATE engine_krom_wrapper_win32)
+    krom_link_self_registering_addon(krom_project_state_tests engine_dx11)
+    add_executable(krom_prefab_spawn_tests EXCLUDE_FROM_ALL tests/test_runtime_prefab_spawn.cpp)
+    target_link_libraries(krom_prefab_spawn_tests PRIVATE engine_krom_wrapper_win32)
+    krom_link_self_registering_addon(krom_prefab_spawn_tests engine_dx11)
+    add_executable(krom_render_api_tests EXCLUDE_FROM_ALL tests/test_runtime_render_api.cpp)
+    target_link_libraries(krom_render_api_tests PRIVATE engine_krom_wrapper_win32)
+    krom_link_self_registering_addon(krom_render_api_tests engine_dx11)
     add_executable(krom_runtime_material_tests EXCLUDE_FROM_ALL tests/test_runtime_materials.cpp)
     target_link_libraries(krom_runtime_material_tests PRIVATE engine_krom_wrapper_win32)
     krom_link_self_registering_addon(krom_runtime_material_tests engine_dx11)
