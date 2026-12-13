@@ -34,6 +34,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <deque>
 #include <map>
 #include <unordered_map>
 
@@ -120,6 +121,95 @@ McpToolResult JsonResult(std::string json)
 {
     return {false, std::move(json), {}};
 }
+
+} // namespace
+
+// The device timeline for all running gpu_timeline calls: on while at least one
+// runs, off after the last. Finished frames are collected here once and every call
+// reads the ones newer than what it has seen, so parallel calls neither take frames
+// from each other nor switch the timeline off under each other.
+struct McpTimelineHub
+{
+    static constexpr size_t kMaxFrames = 600u;
+    engine::renderer::IDevice* device = nullptr;
+    uint32_t users = 0u;                         // editor main thread only
+    std::atomic<uint32_t> pendingReleases{0u};   // from calls ended on another thread
+    std::deque<engine::renderer::GpuTimelineFrame> frames;
+
+    // Main thread: applies releases of calls that ended elsewhere (an abandoned call's
+    // state may be destroyed on the connection thread; switching the timeline off
+    // waits for the GPU and must happen here).
+    void ProcessPendingReleases()
+    {
+        for (uint32_t n = pendingReleases.exchange(0u); n > 0u; --n)
+            ReleaseUser();
+    }
+
+    void Acquire(engine::renderer::IDevice* d)
+    {
+        if (users++ == 0u)
+        {
+            device = d;
+            frames.clear();
+            d->SetGpuTimelineEnabled(true);
+        }
+    }
+    void ReleaseUser()
+    {
+        if (users == 0u || --users > 0u)
+            return;
+        if (device)
+            device->SetGpuTimelineEnabled(false);
+        device = nullptr;
+        frames.clear();
+    }
+    void Pump()
+    {
+        if (!device)
+            return;
+        std::vector<engine::renderer::GpuTimelineFrame> fresh;
+        device->TakeGpuTimeline(fresh);
+        for (auto& f : fresh)
+            frames.push_back(std::move(f));
+        while (frames.size() > kMaxFrames)
+            frames.pop_front();
+    }
+    // Only one device at a time: a call for another one (renderer recreated) fails.
+    [[nodiscard]] bool Accepts(const engine::renderer::IDevice* d) const noexcept { return users == 0u || device == d; }
+};
+
+namespace {
+
+struct GpuTimelineState
+{
+    // Holds one use of the shared timeline and of GPU pass timing while the call
+    // runs; both are released when it ends, also when it was abandoned.
+    std::shared_ptr<McpTimelineHub> hub;
+    std::atomic<uint32_t>* gpuUsers = nullptr;
+    // The destructor may run on the connection thread: it only marks the release.
+    ~GpuTimelineState() { Release(false); }
+    void Release(bool onMainThread)
+    {
+        if (hub)
+        {
+            if (onMainThread)
+                hub->ReleaseUser();
+            else
+                hub->pendingReleases.fetch_add(1u);
+        }
+        hub.reset();
+        if (gpuUsers) gpuUsers->fetch_sub(1u);
+        gpuUsers = nullptr;
+    }
+
+    uint32_t frames = 6u;
+    uint32_t warmup = 0u;
+    uint64_t lastFrameIndex = 0u;   // newest timeline frame already copied
+    bool haveFrame = false;
+    std::vector<engine::renderer::GpuTimelineFrame> timeline;
+    std::vector<engine::renderer::GpuPassFrameSample> passFrames;
+    uint64_t lastPassFrameId = 0u;
+};
 
 struct FrameStatsState
 {
@@ -421,6 +511,12 @@ void KromEditorApp::UpdateMcpServer(bool sceneLoading)
     // Scene loads swap the world; calls wait (up to their timeout) until it is done.
     if (m_mcpServer && !sceneLoading)
         m_mcpServer->Pump();
+}
+
+void KromEditorApp::ProcessMcpTimelineReleases()
+{
+    if (m_mcpTimelineHub)
+        m_mcpTimelineHub->ProcessPendingReleases();
 }
 
 void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
@@ -1040,6 +1136,195 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 items += "{\"level\":" + JsonQuote(LevelName((*it)->level)) + ",\"message\":" + JsonQuote((*it)->message) + "}";
             }
             call.Finish(JsonResult("{\"lines\":[\n" + items + "\n]}"));
+            return true;
+        }});
+
+    // ------------------------------------------------------------ gpu_timeline
+    server.AddTool({"gpu_timeline",
+        "Frame timeline for frame pacing (Vulkan, needs VK_EXT_calibrated_timestamps): for the given "
+        "number of consecutive frames the CPU marks (beginFrame, slotWaited, presentWaitBegin/End, "
+        "pacingSleepEnd, acquired, imageFenceWaited, recordWaitBegin/End, uploadSlotSubmit, immediateSubmit, "
+        "presentCall/Return), every command buffer (queue, recorded, submitted, GPU begin/end) and every "
+        "render-graph pass on the GPU, all in ms on one clock (0 = first frame's beginFrame). 'gaps' lists "
+        "where no command buffer ran on the GPU for longer than 0.5 ms, with the CPU marks inside the gap. "
+        "Turning it on waits for the GPU once.",
+        R"j({"type":"object","properties":{"frames":{"type":"integer","description":"Consecutive frames (2..30, default 6)"}}})j",
+        [this](McpCall& call) {
+            namespace R = engine::renderer;
+            if (!call.state)
+            {
+                R::IDevice* device = m_renderLoop.GetRenderSystem().GetDevice();
+                if (!device || !device->SupportsGpuTimeline())
+                {
+                    call.Fail("no frame timeline on this backend/driver (Vulkan with VK_EXT_calibrated_timestamps)");
+                    return true;
+                }
+                if (!m_mcpTimelineHub)
+                    m_mcpTimelineHub = std::make_shared<McpTimelineHub>();
+                m_mcpTimelineHub->ProcessPendingReleases();
+                if (!m_mcpTimelineHub->Accepts(device))
+                {
+                    call.Fail("another gpu_timeline call still runs on a previous device");
+                    return true;
+                }
+                auto state = std::make_shared<GpuTimelineState>();
+                state->frames = static_cast<uint32_t>(std::clamp(call.ArgNumber("frames", 6.0), 2.0, 30.0));
+                const bool alreadyOn = m_renderLoop.GetRenderSystem().GetGpuPassTimings().enabled;
+                state->warmup = alreadyOn ? 4u : 40u;
+                m_mcpTimelineHub->Acquire(device);
+                state->hub = m_mcpTimelineHub;
+                // Frames already collected for another call are older than this one.
+                if (!m_mcpTimelineHub->frames.empty())
+                {
+                    state->lastFrameIndex = m_mcpTimelineHub->frames.back().frameIndex;
+                    state->haveFrame = true;
+                }
+                m_mcpGpuTimingUsers.fetch_add(1u);
+                state->gpuUsers = &m_mcpGpuTimingUsers;
+                call.state = state;
+                return false;
+            }
+            auto& state = *static_cast<GpuTimelineState*>(call.state.get());
+            if (!state.hub)
+                return true;
+            state.hub->ProcessPendingReleases();
+            state.hub->Pump();
+            std::vector<R::GpuTimelineFrame> fresh;
+            for (const R::GpuTimelineFrame& f : state.hub->frames)
+            {
+                if (state.haveFrame && f.frameIndex <= state.lastFrameIndex)
+                    continue;
+                fresh.push_back(f);
+                state.lastFrameIndex = f.frameIndex;
+                state.haveFrame = true;
+            }
+            const R::GpuPassTimingReport report = m_renderLoop.GetRenderSystem().GetGpuPassTimings();
+            if (state.warmup > 0u)
+            {
+                --state.warmup;
+                return false;
+            }
+            for (auto& f : fresh)
+                state.timeline.push_back(std::move(f));
+            if (report.lastFrame.frameId != state.lastPassFrameId && report.lastFrame.originCpuMs >= 0.0)
+            {
+                state.lastPassFrameId = report.lastFrame.frameId;
+                state.passFrames.push_back(report.lastFrame);
+            }
+            // Pass results come a frame or two after the timeline: collect a few more.
+            if (state.timeline.size() < state.frames + 3u)
+                return false;
+            state.Release(true);
+
+            // The newest complete run of 'frames' frames, leaving the last ones for the passes.
+            const size_t first = state.timeline.size() - state.frames - 3u;
+            const std::vector<R::GpuTimelineFrame> frames(state.timeline.begin() + static_cast<std::ptrdiff_t>(first),
+                                                          state.timeline.begin() + static_cast<std::ptrdiff_t>(first + state.frames));
+            double t0 = -1.0;
+            for (const auto& e : frames.front().events)
+                if (std::string_view(e.name) == "beginFrame") { t0 = e.cpuMs; break; }
+            if (t0 < 0.0 && !frames.front().events.empty())
+                t0 = frames.front().events.front().cpuMs;
+            double tEnd = t0;
+            for (const auto& f : frames)
+            {
+                for (const auto& e : f.events) tEnd = std::max(tEnd, e.cpuMs);
+                for (const auto& sp : f.spans) if (sp.gpuValid) tEnd = std::max(tEnd, sp.gpuEndMs);
+            }
+            char buf[256];
+            const auto num = [&](double v) {
+                std::snprintf(buf, sizeof(buf), "%.3f", v - t0);
+                return std::string(buf);
+            };
+            static const char* kQueues[] = { "graphics", "compute", "transfer" };
+            std::string json = "{\"frames\":[";
+            struct Busy { double b, e; };
+            std::vector<Busy> busy;
+            std::vector<R::GpuTimelineEvent> allEvents;
+            for (size_t fi = 0u; fi < frames.size(); ++fi)
+            {
+                const auto& f = frames[fi];
+                if (fi) json += ",";
+                json += "{\"frame\":" + std::to_string(f.frameIndex) + ",\"events\":[";
+                for (size_t i = 0u; i < f.events.size(); ++i)
+                {
+                    if (i) json += ",";
+                    json += "[" + JsonQuote(f.events[i].name) + "," + num(f.events[i].cpuMs) + "]";
+                    allEvents.push_back(f.events[i]);
+                }
+                json += "],\"commandBuffers\":[";
+                for (size_t i = 0u; i < f.spans.size(); ++i)
+                {
+                    const auto& sp = f.spans[i];
+                    if (i) json += ",";
+                    json += std::string("{\"queue\":\"") + kQueues[sp.queue < 3u ? sp.queue : 0u] + "\",\"recorded\":" + num(sp.cpuRecordMs) +
+                            ",\"submitted\":" + (sp.cpuSubmitMs >= 0.0 ? num(sp.cpuSubmitMs) : std::string("null"));
+                    if (sp.gpuValid)
+                    {
+                        json += ",\"gpuBegin\":" + num(sp.gpuBeginMs) + ",\"gpuEnd\":" + num(sp.gpuEndMs);
+                        busy.push_back({ sp.gpuBeginMs, sp.gpuEndMs });
+                    }
+                    json += "}";
+                }
+                json += "]}";
+            }
+            // Passes of exactly these frames, matched by frame id (not by time: a time
+            // window also catches the end of the frame before). [name, begin, end, frame]
+            json += "],\"passes\":[";
+            bool firstPass = true;
+            double deviationMs = 0.0;
+            for (const auto& f : frames)
+                deviationMs = std::max(deviationMs, f.calibrationDeviationMs);
+            for (const auto& pf : state.passFrames)
+            {
+                const bool inRun = std::any_of(frames.begin(), frames.end(),
+                                               [&](const R::GpuTimelineFrame& f) { return f.frameIndex == pf.frameId; });
+                if (!inRun)
+                    continue;
+                for (const auto& iv : pf.intervals)
+                {
+                    if (iv.name.find('.') != std::string::npos)
+                        continue;
+                    if (!firstPass) json += ",";
+                    firstPass = false;
+                    json += "[" + JsonQuote(iv.name) + "," + num(pf.originCpuMs + iv.beginMs) + "," +
+                            num(pf.originCpuMs + iv.endMs) + "," + std::to_string(pf.frameId) + "]";
+                }
+            }
+            // Gaps: no command buffer on any queue between them (begin TOP_OF_PIPE can sit
+            // before a semaphore wait, so a long first pass inside a span can hide one too).
+            std::sort(busy.begin(), busy.end(), [](const Busy& x, const Busy& y) { return x.b < y.b; });
+            json += "],\"gaps\":[";
+            bool firstGap = true;
+            double busyMs = 0.0, cursor = -1.0, covered = 0.0;
+            for (const Busy& bz : busy)
+            {
+                if (cursor >= 0.0 && bz.b > cursor + 0.5)
+                {
+                    if (!firstGap) json += ",";
+                    firstGap = false;
+                    json += "{\"from\":" + num(cursor) + ",\"to\":" + num(bz.b) + ",\"marks\":[";
+                    bool firstMark = true;
+                    for (const auto& e : allEvents)
+                        if (e.cpuMs >= cursor - 1.0 && e.cpuMs <= bz.b + 1.0)
+                        {
+                            if (!firstMark) json += ",";
+                            firstMark = false;
+                            json += "[" + JsonQuote(e.name) + "," + num(e.cpuMs) + "]";
+                        }
+                    json += "]}";
+                }
+                if (bz.e > cursor)
+                {
+                    covered += bz.e - std::max(bz.b, cursor < 0.0 ? bz.b : cursor);
+                    cursor = bz.e;
+                }
+            }
+            busyMs = covered;
+            const double rangeMs = busy.empty() ? 0.0 : cursor - busy.front().b;
+            json += "],\"gpuBusyMs\":" + std::to_string(busyMs) + ",\"gpuRangeMs\":" + std::to_string(rangeMs) +
+                    ",\"calibrationDeviationMs\":" + std::to_string(deviationMs) + "}";
+            call.Finish(JsonResult(std::move(json)));
             return true;
         }});
 

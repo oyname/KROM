@@ -70,6 +70,7 @@ void GpuPassProfiler::ApplyFrame(const GpuTimestampFrame& frame, double nowSecon
 
     // Sum per pass name: a frame may render the same pass for several views.
     std::vector<std::pair<std::string, double>> sums;
+    std::vector<GpuPassFrameSample::Interval> intervals;
     double firstBegin = 0.0, lastEnd = 0.0;
     bool haveSpan = false;
     for (const PassRecord& pass : pending.passes)
@@ -82,6 +83,7 @@ void GpuPassProfiler::ApplyFrame(const GpuTimestampFrame& frame, double nowSecon
         if (pass.end < frame.valid.size() && !frame.valid[pass.end])
             continue;
         const double ms = std::max(0.0, frame.timestampsMs[pass.end] - frame.timestampsMs[pass.begin]);
+        intervals.push_back({ pass.name, frame.timestampsMs[pass.begin], frame.timestampsMs[pass.end] });
         if (pass.name.find('.') == std::string::npos)
         {
             firstBegin = haveSpan ? std::min(firstBegin, frame.timestampsMs[pass.begin]) : frame.timestampsMs[pass.begin];
@@ -105,6 +107,8 @@ void GpuPassProfiler::ApplyFrame(const GpuTimestampFrame& frame, double nowSecon
     m_lastFrame.frameId = frame.frameId;
     m_lastFrame.spanMs = haveSpan ? lastEnd - firstBegin : 0.0;
     m_lastFrame.passes = sums;
+    m_lastFrame.intervals = std::move(intervals);
+    m_lastFrame.originCpuMs = frame.originCpuMs;
 
     m_lastOrder.clear();
     for (const auto& [name, ms] : sums)

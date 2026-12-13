@@ -55,11 +55,25 @@ void ScriptRegistry::Clear() noexcept
 {
     m_factories.clear();
     m_fields.clear();
+    m_hasFixedUpdate.clear();
 }
 
 void ScriptRegistry::Register(std::string className, ScriptFactory factory)
 {
+    m_hasFixedUpdate.erase(className);   // unknown again: counts as having one
     m_factories[std::move(className)] = std::move(factory);
+}
+
+void ScriptRegistry::Register(std::string className, ScriptFactory factory, bool hasFixedUpdate)
+{
+    m_hasFixedUpdate[className] = hasFixedUpdate;
+    m_factories[std::move(className)] = std::move(factory);
+}
+
+bool ScriptRegistry::HasFixedUpdate(const std::string& className) const noexcept
+{
+    const auto it = m_hasFixedUpdate.find(className);
+    return it == m_hasFixedUpdate.end() || it->second;
 }
 
 std::unique_ptr<ComponentScript> ScriptRegistry::Create(const std::string& className) const

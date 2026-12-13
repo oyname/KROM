@@ -17,6 +17,48 @@ müssen aber weiter bauen und starten; ein OpenGL-Bruch durch gemeinsamen Code i
 
 ---
 
+## Vulkan: Present-Wait unter hoher Last aus, Frame-Zeitleiste (Claude, 2026-12-13)
+
+Worktree `F:\working\krom-timeline`, Branch `diag/gpu-timeline` (Basis origin/main c13ed5d), nicht committet.
+Die Stressszene (`StressSpawner.*`, `level 3.*`) ist nur zum Messen kopiert und gehört nicht in den Commit.
+- Befund: In einer GPU-gebundenen Szene (≈ 70 ms GPU) stand die GPU bis zu 50 ms pro Bild still. Ursache:
+  `vkWaitForPresentKHR` auf Bild N‑2 kehrt im Fenster erst am vblank nach dem GPU-Ende von N‑1 zurück (oder nach
+  dem 50-ms-Timeout, das nicht ausgewertet wurde). Bild N wurde dadurch erst nach N‑1 abgeschickt.
+- Änderung: Present-Wait aus, wenn die Bildarbeit (ungeglättet, max(CPU, GPU) des letzten Bilds) 3 Bilder in Folge
+  über 110 % von `FramePacer::kMaxRefreshesPerFrame` Refreshes liegt; wieder an nach 3 Bildern unter 85 %
+  (Log „present wait off/on“). `VK_TIMEOUT` → Marke und Warnung.
+- Neu (Diagnose): `VulkanGpuTimeline` + MCP `gpu_timeline` (Commandbuffer-Spans auf CPU-Zeit über
+  `VK_EXT_calibrated_timestamps`, CPU-Marken, Pass-Intervalle, Lücken). Aus, solange nicht abgefragt.
+  `GpuTimestampFrame::originCpuMs`, `GpuPassFrameSample::intervals`.
+- Messung: Stressszene Play/GI an 73,4 ms (max 77) statt 81–93 ms (Spitzen 127 ms). Room 2 unverändert
+  (Present-Wait aktiv; der Pacer pendelt wie bisher zwischen 72/144 fps, GPU 6,0–6,4 ms an der Schwelle).
+  `krom_tests` grün (vor der letzten Swapchain-Änderung).
+- Nicht geprüft: DX11 (eigener Pfad), Vollbild, andere GPUs/Treiber, Debug-Build.
+- Bitte prüfen: die Grenze (4 Refreshes) und ob der Wait bei langen Bildern auch im Vollbild entfallen soll.
+- Nach Review (Codex) behoben:
+  - Parallele `gpu_timeline`-Aufrufe: gemeinsamer Puffer `McpTimelineHub` mit Nutzerzählung (an beim ersten,
+    aus beim letzten); jeder Aufruf liest per Bildnummer, ohne anderen Bilder wegzunehmen. Geprüft: zwei
+    gleichzeitige Aufrufe (10 und 4 Bilder, überlappend) liefern beide vollständige Läufe.
+  - Ladehänger: Bypass schaltet erst nach `FramePacer::kUpFrames` (3) Bildern in Folge über 110 % bzw. unter
+    85 % der Grenze, ungeglättet; zurückgesetzt bei Swapchain-Neuaufbau, ohne Pacing und ohne Monitorfrequenz.
+    Geprüft: zwei Szenenwechsel schalten nicht um.
+  - Pass-Intervalle über `frameId` zugeordnet (4. Spalte im JSON); vorher per Zeitfenster mit Resten des
+    Vorbilds. Geprüft: SkyPass/PresentPass je einmal pro Bild.
+  - Zeitstempel mit < 64 gültigen Bits: Differenz modulo 2^bits, vorzeichenrichtig. `calibrationDeviationMs`
+    im JSON (gemessen 0,002 ms). Kalibrierung einmal pro Bild, nur wenn Zeitleiste oder Pass-Zeiten an sind.
+  - Zweite Runde: Umrechnung mit den gültigen Bits der jeweiligen Queue; relative Pass-Zeiten ebenfalls mit
+    Überlaufkorrektur (schmalere Breite von Grafik/Compute). Submits ohne Zeitstempel (Transfer-Queue) bekommen die
+    Marke `transferSubmit`. Freigabe eines abgebrochenen `gpu_timeline`-Aufrufs nur vorgemerkt und auf dem
+    Editor-Hauptthread ausgeführt (`KromEditorApp::ProcessMcpTimelineReleases`), nie `vkDeviceWaitIdle` vom
+    Verbindungsthread. `Room 2.json` erneut zurückgesetzt (der Editor schreibt sie beim Öffnen neu).
+  - Nicht übernommen: Transfer-Queue und Upload-Slots bleiben ohne GPU-Zeitstempel (`vkCmdResetQueryPool` geht auf
+    reinen Transfer-Queues nicht; Upload-Slots haben eigene Fences außerhalb der Frame-Slots). In der Stressszene
+    ohne Belang (ein Grafik-Commandbuffer pro Bild, keine Upload-Marken).
+  - Vom Editor geschriebene Dateien (`Room 2.json`, `car.json`, gelöschte `car/*.kprobe`, `editor.settings`)
+    zurückgesetzt; gehören nicht in den Commit.
+
+---
+
 ## krom.h wrapper: mesh, material, texture and model-import functions moved to `KromAssetApi` (Claude Opus 5.5, 2026-11-22)
 
 - User request: next step of the `src/app/KromWrapper.cpp` split, on branch `refactor/krom-mesh-material-api`

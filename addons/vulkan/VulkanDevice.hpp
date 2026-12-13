@@ -16,6 +16,7 @@
 #include "renderer/IDevice.hpp"
 #include "renderer/ShaderBindingModel.hpp"
 #include "renderer/FramePacer.hpp"
+#include "VulkanGpuTimeline.hpp"
 #include <array>
 #include <chrono>
 #include <filesystem>
@@ -134,6 +135,9 @@ namespace engine::renderer::vulkan {
         bool           ownsImage = true;
         bool           contentsUndefined = false;
         bool           reuseBarrierPending = false;   // see ICommandList::BeginTransientReuse
+        // Stand-in backbuffer of a swapchain under heavy load (VulkanSwapchain): its
+        // "Present" state is TRANSFER_SRC (PRESENT_SRC is for swapchain images only).
+        bool           presentProxy = false;
         uint32_t       uploadedMipMask = 0u;   // bit N set = at least one subresource of mip N has been uploaded
         uint32_t       uploadedSubresourceCount = 0u; // uploaded (mip,layer) pairs
         ResourceStateRecord stateRecord{};
@@ -198,7 +202,7 @@ namespace engine::renderer::vulkan {
         void Resize(uint32_t width, uint32_t height) override;
         void AcquireNextImage();
 
-        [[nodiscard]] uint32_t GetCurrentBackbufferIndex() const override { return HasUsableBackbuffer() ? m_currentImageIndex : 0u; }
+        [[nodiscard]] uint32_t GetCurrentBackbufferIndex() const override { return HasUsableBackbuffer() && !m_proxyActive ? m_currentImageIndex : 0u; }
         [[nodiscard]] TextureHandle GetBackbufferTexture(uint32_t index) const override;
         [[nodiscard]] RenderTargetHandle GetBackbufferRenderTarget(uint32_t index) const override;
         [[nodiscard]] uint32_t GetWidth() const override { return m_width; }
@@ -217,11 +221,17 @@ namespace engine::renderer::vulkan {
         [[nodiscard]] VkFormat GetColorFormat() const noexcept { return m_colorFormat; }
         [[nodiscard]] uint32_t GetBufferCount() const noexcept { return m_bufferCount; }
         [[nodiscard]] bool HasAcquiredImage() const noexcept { return m_hasAcquiredImage; }
+        // Heavy load (mailbox): the frame's submit first waits for the previous frame
+        // on the GPU, see VulkanCommandList::Submit.
+        [[nodiscard]] bool DrainsBeforeSubmit() const noexcept { return m_presentWaitBypassed || (m_heavyLoadMailbox && m_presentMode == VK_PRESENT_MODE_MAILBOX_KHR); }
+        uint64_t m_lastFrameSubmitFence = 0u;   // fence value of the last frame submission
 
     private:
         static constexpr uint32_t kInvalidImageIndex = UINT32_MAX;
         [[nodiscard]] bool HasUsableBackbuffer() const noexcept
         {
+            if (m_proxyActive)   // the stand-in needs no acquired image
+                return m_swapchain != VK_NULL_HANDLE && m_proxyRT.IsValid() && m_proxyTexture.IsValid();
             return m_swapchain != VK_NULL_HANDLE
                 && m_hasAcquiredImage
                 && m_currentImageIndex != kInvalidImageIndex
@@ -274,6 +284,27 @@ namespace engine::renderer::vulkan {
         double m_refreshMs = 0.0;          // one refresh of the window's monitor; 0 = unknown
         uint32_t m_refreshQueryCountdown = 0u;
         bool m_hasPacingTimes = false;
+        // Frames longer than the pacer can hold (kMaxRefreshesPerFrame): no present wait.
+        bool m_presentWaitBypassed = false;
+        uint64_t m_presentWaitTimeouts = 0u;
+        uint32_t m_presentWaitSwitchFrames = 0u;   // frames in a row towards the other state
+        bool m_heavyLoadMailbox = false;   // heavy load: mailbox instead of FIFO (kept across recreation)
+        // Heavy load (mailbox): the renderer draws into a stand-in backbuffer; Present
+        // acquires the swapchain image only then, copies the stand-in into it and
+        // presents. A blocking acquire then waits while the GPU already has the frame,
+        // instead of before the frame is recorded (stress scene: 50 ms GPU gaps).
+        bool m_proxyActive = false;
+        RenderTargetHandle m_proxyRT = RenderTargetHandle::Invalid();
+        TextureHandle m_proxyTexture = TextureHandle::Invalid();
+        VkCommandPool m_blitPool = VK_NULL_HANDLE;
+        std::vector<VkCommandBuffer> m_blitCommands;   // per swapchain image
+        std::vector<VkFence> m_blitFences;             // per swapchain image, signaled when free
+        uint32_t m_proxyAcquireCounter = 0u;
+        bool CreatePresentProxy();
+        void DestroyPresentProxy();
+        void PresentFromProxy();
+        bool m_mailboxSupported = false;
+        void UpdateHeavyLoadMailbox();
         std::chrono::steady_clock::time_point m_lastFrameStart{};
         std::chrono::steady_clock::time_point m_lastPacingEnd{};
         void* m_pacingTimer = nullptr;     // Windows high-resolution waitable timer
@@ -454,6 +485,7 @@ namespace engine::renderer::vulkan {
         std::vector<FrameContext> m_frames;
         uint32_t m_frameCount = 0u;
         bool m_recording = false;
+        uint32_t m_timelineSpan = UINT32_MAX;   // VulkanGpuTimeline span of the open command buffer
         bool m_insideRendering = false;
         uint32_t m_draws = 0u;
         RenderTargetHandle m_currentRenderTarget;
@@ -542,6 +574,10 @@ namespace engine::renderer::vulkan {
 
         [[nodiscard]] uint32_t GetGpuTimestampCapacity() const noexcept override { return m_timestampSupported ? kPassTimestampCapacity : 0u; }
         void SetGpuTimestampsEnabled(bool enabled) override;
+        [[nodiscard]] bool SupportsGpuTimeline() const noexcept override { return m_timeline.CanCalibrate(); }
+        void SetGpuTimelineEnabled(bool enabled) override;
+        void TakeGpuTimeline(std::vector<GpuTimelineFrame>& out) override { m_timeline.Take(out); }
+        [[nodiscard]] VulkanGpuTimeline& GetTimeline() noexcept { return m_timeline; }
         [[nodiscard]] uint64_t GetGpuTimestampFrameId() const noexcept override { return m_frameIndex; }
         void TakeCompletedGpuTimestamps(std::vector<GpuTimestampFrame>& out) override;
         [[nodiscard]] uint32_t GetDrawCallCount() const override { return m_totalDrawCalls; }
@@ -872,6 +908,9 @@ namespace engine::renderer::vulkan {
         VkQueryPool m_passQueryPool = VK_NULL_HANDLE;
         std::vector<PassTimestampSlot> m_passSlots;
         std::vector<GpuTimestampFrame> m_completedPassFrames;
+        VulkanGpuTimeline m_timeline;
+        bool m_calibratedTimestampsEnabled = false;
+        uint32_t m_queueTimestampBits[3] = { 0u, 0u, 0u };
     };
 
     VkFormat ToVkFormat(Format format) noexcept;

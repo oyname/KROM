@@ -170,6 +170,135 @@ void TestLateUpdateSeesPhysicsPoseOfFrame(test::TestContext& ctx)
     game.Shutdown();
 }
 
+// Scripts that do not override OnFixedUpdate: the registry knows it, and the
+// simulation then skips the per-step write-back/sync without changing results.
+class NoFixedScript : public engine::script::ComponentScript
+{
+public:
+    void OnUpdate(engine::script::IScriptContext&) override {}
+};
+class FixedScript : public engine::script::ComponentScript
+{
+public:
+    int fixedCalls = 0;
+    void OnFixedUpdate(engine::script::IScriptContext&) override { ++fixedCalls; }
+};
+class DerivedFromFixed : public FixedScript
+{
+};
+
+void TestRegistryKnowsFixedUpdateOverride(test::TestContext& ctx)
+{
+    static_assert(!ScriptOverridesFixedUpdate<NoFixedScript>());
+    static_assert(ScriptOverridesFixedUpdate<FixedScript>());
+    static_assert(ScriptOverridesFixedUpdate<DerivedFromFixed>());
+    ScriptRegistry registry;
+    registry.Register<NoFixedScript>("NoFixed");
+    registry.Register<FixedScript>("Fixed");
+    registry.Register("Untyped", [] { return std::make_unique<NoFixedScript>(); });
+    CHECK(ctx, !registry.HasFixedUpdate("NoFixed"));
+    CHECK(ctx, registry.HasFixedUpdate("Fixed"));
+    CHECK(ctx, registry.HasFixedUpdate("Untyped"));    // no information: assumed to have one
+    CHECK(ctx, registry.HasFixedUpdate("Missing"));
+    // Re-registered without the information (reload of an older module): unknown again.
+    registry.Register("NoFixed", [] { return std::make_unique<NoFixedScript>(); });
+    CHECK(ctx, registry.HasFixedUpdate("NoFixed"));
+    registry.Register<NoFixedScript>("NoFixed");
+    registry.Clear();
+    CHECK(ctx, registry.HasFixedUpdate("NoFixed"));
+}
+
+namespace {
+// A body falls onto a static floor that an OnUpdate script lowers in frame 5.
+// Returns the body height after 40 frames and the OnFixedUpdate calls.
+std::pair<float, int> RunFloorScene(bool scriptHasFixedUpdate, bool& outNeedsFixed)
+{
+    ecs::ComponentMetaRegistry meta;
+    RegisterCoreComponents(meta);
+    RegisterPhysicsComponents(meta);
+    ecs::RegisterComponent<ScriptList>(meta, "ScriptList");
+    ecs::World world(meta);
+
+    const EntityID body = world.CreateEntity();
+    world.Add<TransformComponent>(body).localPosition = {0.f, 2.f, 0.f};
+    world.Add<WorldTransformComponent>(body);
+    world.Add<RigidBodyComponent>(body);
+    world.Add<ColliderComponent>(body).shapes.emplace_back();
+
+    const EntityID floor = world.CreateEntity();
+    world.Add<TransformComponent>(floor).localPosition = {0.f, 0.f, 0.f};
+    world.Add<WorldTransformComponent>(floor);
+    auto& floorShape = world.Add<ColliderComponent>(floor).shapes.emplace_back();
+    floorShape.type = ColliderShapeType::Box;
+    floorShape.halfExtents = {10.f, 0.5f, 10.f};
+
+    struct Lowerer : public engine::script::ComponentScript
+    {
+        ecs::World* w = nullptr;
+        EntityID target;
+        int frame = 0;
+        void OnUpdate(engine::script::IScriptContext&) override
+        {
+            if (++frame == 5)
+                if (auto* tc = w->Get<TransformComponent>(target))
+                {
+                    tc->localPosition.y = -1.f;
+                    tc->dirty = true;
+                }
+        }
+    };
+    struct LowererFixed : public Lowerer
+    {
+        int calls = 0;
+        void OnFixedUpdate(engine::script::IScriptContext&) override { ++calls; }
+    };
+    ScriptRegistry registry;
+    registry.Register<Lowerer>("Lowerer");
+    registry.Register<LowererFixed>("LowererFixed");
+    const EntityID holder = world.CreateEntity();
+    world.Add<TransformComponent>(holder);
+    world.Add<WorldTransformComponent>(holder);
+    ScriptList list;
+    list.Add(scriptHasFixedUpdate ? "LowererFixed" : "Lowerer", holder, registry);
+    auto* script = static_cast<Lowerer*>(list.Instances().front().script.get());
+    script->w = &world;
+    script->target = floor;
+    world.Add<ScriptList>(holder, std::move(list));
+
+    gameplay::GameSimulation game;
+    game.SetAudioDevice(false);
+    TransformSystem transforms;
+    gameplay::GameFrameSteps steps{};
+    steps.transforms = &transforms;
+    outNeedsFixed = false;
+    for (int frame = 0; frame < 40; ++frame)
+    {
+        game.RunFrame(world, 1.f / 30.f, nullptr, {}, steps);   // two fixed steps per frame
+        outNeedsFixed = outNeedsFixed || world.Get<ScriptList>(holder)->NeedsFixedUpdate(world, holder);
+    }
+    const auto* instance = world.Get<ScriptList>(holder)->Instances().front().script.get();
+    const int calls = scriptHasFixedUpdate ? static_cast<const LowererFixed*>(instance)->calls : 0;
+    const float y = world.Get<TransformComponent>(body)->localPosition.y;
+    game.Shutdown();
+    return {y, calls};
+}
+} // namespace
+
+void TestNoFixedUpdateScriptsKeepPhysicsResult(test::TestContext& ctx)
+{
+    bool needsWith = false, needsWithout = true;
+    const auto [yWith, callsWith] = RunFloorScene(true, needsWith);
+    const auto [yWithout, callsWithout] = RunFloorScene(false, needsWithout);
+    CHECK(ctx, needsWith);
+    CHECK(ctx, !needsWithout);
+    CHECK_EQ(ctx, callsWith, 80);           // 40 frames x 2 steps
+    (void)callsWithout;
+    // The floor was lowered by OnUpdate in both runs: the body fell below 1 (it
+    // would rest at about 1 on the old floor) and lands at the same height.
+    CHECK(ctx, yWith < 0.9f);
+    CHECK(ctx, std::abs(yWith - yWithout) < 1e-4f);
+}
+
 // Alternating measured deltas (vsync, measured in the editor: 2.8 / 14.5 ms)
 // come out nearly constant, and in total game time still equals real time.
 void TestFrameDeltaSmootherEvensOutAlternation(test::TestContext& ctx)
@@ -2082,6 +2211,8 @@ int RunScriptTests()
         .Add("Game frame: delta smoothing",      TestFrameDeltaSmootherEvensOutAlternation)
         .Add("Game frame: delta locks to display", TestFrameDeltaClockLocksToDisplay)
         .Add("Game frame: late update sees physics pose", TestLateUpdateSeesPhysicsPoseOfFrame)
+        .Add("Script registry knows OnFixedUpdate overrides", TestRegistryKnowsFixedUpdateOverride)
+        .Add("Game frame: scripts without OnFixedUpdate keep physics result", TestNoFixedUpdateScriptsKeepPhysicsResult)
         .Add("Game frame: animation events",     TestRunFrameAnimationEvents)
         .Add("Game frame: root motion",          TestRunFrameRootMotion)
         .Add("Script reaches the job system",    TestScriptReachesJobSystem)

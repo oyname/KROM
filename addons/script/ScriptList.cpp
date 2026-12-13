@@ -22,6 +22,7 @@ bool ScriptList::Add(const std::string& className,
         return false;
     }
     Add(className, std::move(script), entity);
+    m_instances.back().hasFixedUpdate = registry.HasFixedUpdate(className);
     return true;
 }
 
@@ -114,6 +115,7 @@ void ScriptList::ReattachObjects(EntityID entity, const ScriptRegistry& registry
         auto& inst = m_instances[i];
         if (inst.script) continue;
         inst.script = registry.Create(inst.className);
+        inst.hasFixedUpdate = registry.HasFixedUpdate(inst.className);
         inst.started = false;
         if (inst.script)
         {
@@ -164,6 +166,16 @@ void ScriptList::FixedUpdate(float fixedDeltaTime, EntityID entity, const Script
         if (!inst.script || !inst.started) continue;
         inst.script->OnFixedUpdate(ctx);
     }
+}
+
+bool ScriptList::NeedsFixedUpdate(const ecs::World& world, EntityID entity) const
+{
+    if (!IsEntityActiveInHierarchy(world, entity))
+        return false;
+    for (const auto& inst : m_instances)
+        if (inst.script && inst.started && inst.hasFixedUpdate)
+            return true;
+    return false;
 }
 
 void ScriptList::LateUpdate(float deltaTime, EntityID entity, const ScriptServices& services)

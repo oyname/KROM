@@ -340,6 +340,15 @@ namespace engine::renderer::vulkan {
         m_completedPassFrames.clear();
     }
 
+    void VulkanDevice::SetGpuTimelineEnabled(bool enabled)
+    {
+        if (enabled == m_timeline.IsEnabled())
+            return;
+        if (m_device != VK_NULL_HANDLE)
+            vkDeviceWaitIdle(m_device);  // frames in flight may still use the pool
+        m_timeline.SetEnabled(enabled);
+    }
+
     void VulkanDevice::SetGpuTimestampsEnabled(bool enabled)
     {
         if (enabled == m_passTimestampsEnabled)
@@ -417,9 +426,14 @@ namespace engine::renderer::vulkan {
                         origin = data[i * 2u];
                         haveOrigin = true;
                     }
-                    frame.timestampsMs[i] = static_cast<double>(static_cast<int64_t>(data[i * 2u] - origin)) * toMs;
+                    // Pass timestamps may come from graphics or compute: the difference
+                    // modulo the narrower width is right for both (frames are far below a wrap).
+                    frame.timestampsMs[i] = static_cast<double>(
+                        VulkanGpuTimeline::TickDelta(data[i * 2u], origin, m_timeline.MinTimestampBits())) * toMs;
                     frame.valid[i] = true;
                 }
+                if (haveOrigin)
+                    frame.originCpuMs = m_timeline.TickToCpuMs(origin);
                 m_completedPassFrames.push_back(std::move(frame));
             }
         }
@@ -598,6 +612,10 @@ namespace engine::renderer::vulkan {
         m_timestampPeriod = deviceProps.limits.timestampPeriod;
         m_timestampSupported = (m_graphicsQueueFamily < familyCount)
             && (families[m_graphicsQueueFamily].timestampValidBits > 0u);
+        const auto familyBits = [&](uint32_t family) { return family < familyCount ? families[family].timestampValidBits : 0u; };
+        m_queueTimestampBits[static_cast<uint32_t>(QueueType::Graphics)] = familyBits(m_graphicsQueueFamily);
+        m_queueTimestampBits[static_cast<uint32_t>(QueueType::Compute)] = familyBits(m_computeQueueFamily);
+        m_queueTimestampBits[static_cast<uint32_t>(QueueType::Transfer)] = familyBits(m_transferQueueFamily);
 
         return true;
     }
@@ -686,6 +704,21 @@ namespace engine::renderer::vulkan {
                     descriptorIndexing.pNext = &presentId;
                     m_presentWaitSupported = true;
                 }
+            }
+        }
+
+        // Diagnostics (frame timeline): GPU ticks on the CPU clock. Extension only, no feature.
+        m_calibratedTimestampsEnabled = false;
+        {
+            uint32_t count = 0u;
+            vkEnumerateDeviceExtensionProperties(m_physicalDevice, nullptr, &count, nullptr);
+            std::vector<VkExtensionProperties> available(count);
+            vkEnumerateDeviceExtensionProperties(m_physicalDevice, nullptr, &count, available.data());
+            if (std::any_of(available.begin(), available.end(), [](const VkExtensionProperties& e) {
+                    return std::string_view(e.extensionName) == VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME; }))
+            {
+                extensions.push_back(VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
+                m_calibratedTimestampsEnabled = true;
             }
         }
 
@@ -934,6 +967,8 @@ namespace engine::renderer::vulkan {
             return false;
         }
 
+        m_timeline.Initialize(m_instance, m_physicalDevice, m_device, m_framesInFlight, m_timestampPeriod,
+                              m_queueTimestampBits, m_calibratedTimestampsEnabled);
         m_initialized = true;
         Debug::Log("VulkanDevice: initialized");
         return true;
@@ -1308,6 +1343,7 @@ namespace engine::renderer::vulkan {
 
         DestroyGlobalDescriptors();
 
+        m_timeline.Shutdown();
         DestroyFrameContexts();
 
         if (m_pipelinesCreated > 0u)
@@ -1869,6 +1905,7 @@ namespace engine::renderer::vulkan {
         submit.commandBufferCount = 1u;
         submit.pCommandBuffers = &slot.cmd;
         const VkResult result = vkQueueSubmit(m_graphicsQueue, 1u, &submit, slot.fence);
+        m_timeline.Event("uploadSlotSubmit");
         if (result != VK_SUCCESS)
         {
             Debug::LogError("VulkanDevice: QueueBufferUpload vkQueueSubmit failed (%d)", static_cast<int>(result));
@@ -2811,8 +2848,10 @@ namespace engine::renderer::vulkan {
         const VkResult submitResult = vkQueueSubmit(queueHandle, 1u, &submit, VK_NULL_HANDLE);
         if (submitResult != VK_SUCCESS)
             Debug::LogError("VulkanDevice: ImmediateSubmit vkQueueSubmit failed (%d)", static_cast<int>(submitResult));
+        m_timeline.Event("immediateSubmit");
         const auto waitStart = std::chrono::steady_clock::now();
         const VkResult waitResult = vkQueueWaitIdle(queueHandle);
+        m_timeline.Event("immediateWaitIdleDone");
         AddBackendCpuStall(std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - waitStart).count());
         if (waitResult != VK_SUCCESS)
             Debug::LogError("VulkanDevice: ImmediateSubmit vkQueueWaitIdle failed (%d)", static_cast<int>(waitResult));
@@ -3173,7 +3212,9 @@ namespace engine::renderer::vulkan {
 
     VkImageLayout VulkanDevice::GetAuthoritativeTextureLayout(const VulkanTextureEntry& texture) const noexcept
     {
-        const VkImageLayout authoritativeLayout = GetAuthoritativeImageLayout(texture.stateRecord.currentState);
+        VkImageLayout authoritativeLayout = GetAuthoritativeImageLayout(texture.stateRecord.currentState);
+        if (texture.presentProxy && authoritativeLayout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR)
+            authoritativeLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
         if (authoritativeLayout != VK_IMAGE_LAYOUT_UNDEFINED)
             return authoritativeLayout;
         return texture.layout;
@@ -3189,7 +3230,9 @@ namespace engine::renderer::vulkan {
         texture.stateRecord.lastSubmissionFenceValue = std::max(texture.stateRecord.lastSubmissionFenceValue,
             lastSubmissionFenceValue);
 
-        const VkImageLayout authoritativeLayout = GetAuthoritativeImageLayout(state);
+        VkImageLayout authoritativeLayout = GetAuthoritativeImageLayout(state);
+        if (texture.presentProxy && authoritativeLayout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR)
+            authoritativeLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
         if (authoritativeLayout != VK_IMAGE_LAYOUT_UNDEFINED)
             texture.layout = authoritativeLayout;
     }
@@ -3362,7 +3405,13 @@ namespace engine::renderer::vulkan {
         }
 
         // The fences of this slot were waited above, so its pass timestamps are final.
+        const double slotWaitedMs = VulkanGpuTimeline::NowMs();
+        if (m_passTimestampsEnabled || m_timeline.IsEnabled())
+            m_timeline.Recalibrate();   // once per frame, for pass timestamps and timeline
         ReadBackPassTimestamps(m_currentFrameSlot);
+        m_timeline.BeginFrame(m_frameIndex, m_currentFrameSlot,
+                              std::chrono::duration<double, std::milli>(beginFrameStart.time_since_epoch()).count());
+        m_timeline.Event("slotWaited", slotWaitedMs);
 
         float gpuMs = 0.0f;
         if (m_timestampSupported && m_timestampQueryPool != VK_NULL_HANDLE
