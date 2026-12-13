@@ -17,6 +17,51 @@ müssen aber weiter bauen und starten; ein OpenGL-Bruch durch gemeinsamen Code i
 
 ---
 
+## krom.h wrapper: render setup of `Graphics()` moved to `KromEngineSetup` (Claude Opus 5.5, 2026-12-13)
+
+- User request: next step of the `src/app/KromWrapper.cpp` split; the user chose "render setup only" over the whole
+  initialisation. Branch `refactor/krom-init`, stacked on `refactor/krom-project-state` (PR #125, on #124 and #123;
+  none merged yet), worktree `F:\working\krom-render-env`, not committed.
+- New `src/app/KromEngineSetup.hpp/.cpp` (`Krom::internal`): `RegisterEngineComponents`, `RegisterEngineFeatures`,
+  `InitializeTonemapMaterial`. Renames only: `State& state` -> parameters / `const EngineSetupContext& ctx`,
+  `state.x` -> `ctx.x` (rename rule that skips string literals), `renderLoop.GetRenderSystem()` ->
+  `ctx.renderSystem` / `renderSystem`, `MakeMaterialContext(state)` -> the `materials` parameter, `internal::` dropped
+  on `ApplyProjectRenderSettings` / `LoadEngineShader` (same namespace), the krom.h getters in the quality log line
+  qualified as `Krom::` (the module has `internal::` overloads of the same names). The body diff shows only these.
+- Stayed in the wrapper (on purpose, the user's choice): `InitializePlatform`, `InitializeRenderLoop`,
+  `InitializeAssetPipeline`, `EnsureInitialized` and `EnsureAnimationSystems` - they create the objects the `State`
+  owns (`platform`, render loop, `assetPipeline`, `world`, animation systems), and `EnsureInitialized` keeps the order.
+- Cut: the module owns no fields. `EngineSetupContext {config, render, renderSystem, assetRoot, projectSettings,
+  editorLiveStateEnabled (by value), featuresRegistered, forwardPlusActive}` built by `MakeEngineSetupContext`;
+  `RegisterEngineComponents` takes the registry and the flag; `InitializeTonemapMaterial` takes a
+  `RuntimeMaterialContext`, the asset root, render and material system. Timing only: the tonemap step built
+  `MakeMaterialContext` once per shader, now once per call (nothing it copies changes in between).
+- `KromWrapper.cpp` 1956 -> 1784 lines; module 219 .cpp + 47 .hpp. krom.h is unchanged.
+  `src/app/KromEngineSetup.cpp` added to both wrapper libraries in `CMakeLists.txt`.
+- New opt-in test `krom_engine_setup_tests` (`tests/test_runtime_engine_setup.cpp`, DX11, hidden window, three modes in
+  separate runs, 18 checks): default - no components before `Graphics()`, GTAO / contact shadows / GI / Forward+ off
+  (cannot be switched on), SSR always present, frames, then `Graphics()` again after `Shutdown()`; `on` - all of them
+  on and switchable, Forward+ frames; `noassets` - `Graphics()` without an asset root (tonemap material skipped),
+  frames. Every mode checks that the core, mesh, camera, light, animation, script, probe and post-process components
+  are registered (34 types).
+- Current behaviour the test documents (reported, not changed): `Graphics()` after `Shutdown()` fails -
+  `Shutdown` resets `featuresRegistered`, but the render system keeps its features, so the second registration logs
+  "duplicate feature registration for 'krom-mesh-renderer'" and "failed to register core render features". A program
+  can open the engine only once per process.
+- Checked: before/after - the new test (all three modes) against the pre-step wrapper and after the move: PASS/FAIL
+  and krom.h / warning / error log lines identical. All twelve wrapper runtime tests identical
+  (`out/claude-setup-test-<test>[-<mode>]-before.log` / `-after.log`; the before logs of the eleven older tests are
+  the after logs of the `KromProjectState` step), except `krom_scene_api_tests`: 3 FAILs instead of 1 because the
+  editor run of the user (see the `KromProjectState` entry) changed `projects/DemoProject/krom-project.json` in the
+  worktree (Time_Test moved to the front of `sceneOrder`, so `LoadScene(1)` loads another scene). Run again with the
+  committed `krom-project.json` (`out/claude-setup-test-krom_scene_api_tests-after-origproject.log`): identical to
+  before; the user's edited file was put back afterwards. Build of the test targets (`out/claude-setup-build.log`):
+  only the known C4834 and C4456.
+  Full Debug build (`out/claude-setup-build-full.log`, exit 0, no errors; no warnings in the new files).
+- Not checked: Release; Vulkan runs; the GLFW wrapper (GLFW not installed).
+- Please review: the `Krom::` getters in the log line of `RegisterEngineFeatures`; `editorLiveStateEnabled` copied
+  by value into the context.
+
 ## krom.h wrapper: project file and editor live state moved to `KromProjectState` (Claude Opus 5.5, 2026-12-13)
 
 - User request: next step of the `src/app/KromWrapper.cpp` split, on branch `refactor/krom-project-state`, stacked on
