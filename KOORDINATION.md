@@ -17,6 +17,55 @@ müssen aber weiter bauen und starten; ein OpenGL-Bruch durch gemeinsamen Code i
 
 ---
 
+## krom.h wrapper: script prefab spawn and shader warm-up moved to `KromPrefabSpawn` (Claude Opus 5.5, 2026-12-13)
+
+- User request: next step of the `src/app/KromWrapper.cpp` split ("Prefab-Schritt"), on branch
+  `refactor/krom-prefab-spawn`, stacked on `refactor/krom-render-environment` (PR #123, not merged yet), same
+  worktree `F:\working\krom-render-env`.
+- New `src/app/KromPrefabSpawn.hpp/.cpp` (`Krom::internal`): the types `PrefabRegistryCounts`, `PrefabCacheEntry`
+  (moved from the wrapper) and `PrefabCache` (the map type); the helpers `CountPrefabRegistryAssets`,
+  `PrefabReferenceStillValid`, `PrefabReferencesStillValid`, `AcquireScriptPrefab`, `UpdateSpawnedTransforms`,
+  `CreateWarmupCubeMesh` (all `static`, their only users moved); public `InstantiatePrefabForScript` and
+  `SpawnShaderWarmupAssets`. Moved by script; renames only: `State& state` -> `const PrefabSpawnContext& ctx` /
+  `const WarmupContext& ctx`, `State& state = Get();` dropped, `state.x` -> `ctx.x` (`ctx.spawn.x` for world,
+  pipeline and asset root in the warm-up), `MakeAssetContext(state)` -> `ctx.assets`, the default argument
+  `attachScripts = true` moved to the declaration, and the krom.h calls of the warm-up are qualified (`Krom::
+  GetMainCamera`, `CountChildren`, `GetChild`, `LoadMaterial`, `SetMaterial`, `SetPosition`, `CreateMeshAsset`) so
+  that inside `Krom::internal` they do not pick the module overloads of the same name. The script diff against the
+  pre-step wrapper shows only these lines.
+- Cut: the module owns no fields. `PrefabSpawnContext {world, assetPipeline, assetRegistry, assetRoot,
+  scriptAddonRegistry, prefabCache}`; `WarmupContext {initialized, transformSystem, boundsSystem, spawn, assets}`
+  (the last two by value, like `SceneContext` holds `RuntimeMaterialContext`). Built per call by
+  `MakePrefabSpawnContext` / `MakeWarmupContext` (no side effects). `prefabCache` stays in `State`
+  (`internal::PrefabCache`): `SetAssetRoot` and `Shutdown` clear it. The script hook `instantiatePrefab` in `Run()`
+  builds the context per spawn. One difference in timing only: the warm-up built `MakeAssetContext(state)` once
+  per material cube, now once per call; nothing it copies (`initialized`, world pointer) changes during the call.
+- `KromWrapper.cpp` 2513 -> 2207 lines; module 328 .cpp + 86 .hpp. krom.h is unchanged.
+  `src/app/KromPrefabSpawn.cpp` added to both wrapper libraries in `CMakeLists.txt`.
+- New opt-in test `krom_prefab_spawn_tests` (`tests/test_runtime_prefab_spawn.cpp`, DX11, hidden window, 27
+  checks; own asset root in `out/krom-prefab-spawn-test` with three prefabs (one with a main camera, one with a
+  script, one in a subfolder), a broken prefab, a `.txt` and two `.mat` files, removed at the end): warm-up before
+  `Graphics()`, with an empty asset root, without a main camera (everything at the origin) and with one (4 units in
+  front of it, camera stays main); prefab cameras not main; the material cubes share one cube mesh and get bounds;
+  eight frames; a script spawn of the scripted prefab through `ctx.InstantiatePrefab` gets a running script, the
+  warm-up copy does not.
+- Current behaviour the test documents (reported, not changed): the warm-up copy of a prefab with scripts keeps
+  name-only `ScriptList` entries (no script object); after a warm-up without a main camera, `GetMainCamera`
+  falls back to the prefab camera (no camera is main any more); the material component of a warm-up cube holds a
+  runtime material handle, not the handle `LoadMaterial` returns for the same `.mat`; the broken prefab is logged
+  twice (once per warm-up call), not cached as failed.
+- Checked: before/after - the new test was written, built and run against the pre-step wrapper (27 PASS) and
+  after the move (27 PASS). All ten wrapper runtime tests: PASS/FAIL lines identical, krom.h / warning / error log
+  lines identical apart from time-stamped temp paths (`out/claude-prefab-test-<test>-before.log` / `-after.log`;
+  the before logs of the nine older tests are the after logs of the `KromRenderApi` step, same wrapper).
+  `krom_script_spawn_tests` still spawns 59 warm-up objects (12 prefabs, 47 materials) from the DemoProject. The
+  same three FAILs as on `origin/main` (`krom_scene_api_tests` 1, `krom_asset_api_tests` 2, see the entry below).
+  Build of the test targets (`out/claude-prefab-build.log`): only the known C4834 and C4456.
+  Full Debug build (`out/claude-prefab-build-full.log`, exit 0, no errors; no warnings in the new files).
+- Not checked: Release; Vulkan runs; the GLFW wrapper (not configured); the export warm-up inside an exported game.
+- Please review: the `Krom::` qualification of the krom.h calls in the warm-up; `WarmupContext` holding
+  `PrefabSpawnContext` and `AssetContext` by value.
+
 ## krom.h wrapper: environment, post-process weight, probe bake and shader preparation moved to `KromRenderApi` (Claude Opus 5.5, 2026-12-12)
 
 - User request: continue the `src/app/KromWrapper.cpp` split ("kromwrapper weiter machen"), on branch
