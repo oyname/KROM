@@ -791,6 +791,88 @@ void TestSeveralShapesOnOneEntity(test::TestContext& ctx)
     CHECK(ctx, !physics.Raycast({ 0.f, 10.f, 0.f }, { 0.f, -1.f, 0.f }, 50.f, hit));
 }
 
+// Sync behaelt die gelesenen Beschreibungen ueber Aufrufe hinweg (Wertvergleich).
+// Jede Aenderung an Form, Pose, Shapes, Hierarchie und Rigidbody-Parametern muss
+// trotzdem im naechsten Sync ankommen.
+void TestSyncCacheFollowsChanges(test::TestContext& ctx)
+{
+    auto reg = MakePhysicsRegistry();
+    ecs::World world(reg);
+    const EntityID wall = SpawnBox(world, { 5.f, 0.f, 0.f }, { 1.f, 1.f, 1.f });
+
+    PhysicsWorld physics;
+    physics.Initialize();
+    physics.Sync(world);
+    physics.Sync(world);   // unveraendert: kein Neuaufbau
+    CHECK_EQ(ctx, physics.BodyCount(), size_t{1});
+    collision::RaycastHit hit{};
+    CHECK(ctx, physics.Raycast({ 0.f, 0.f, 0.f }, { 1.f, 0.f, 0.f }, 50.f, hit));
+    CHECK(ctx, std::fabs(hit.distance - 4.f) < 0.02f);
+
+    // Groesse geaendert → neue Form.
+    world.Get<OBBComponent>(wall)->halfExtents = { 2.f, 1.f, 1.f };
+    physics.Sync(world);
+    CHECK(ctx, physics.Raycast({ 0.f, 0.f, 0.f }, { 1.f, 0.f, 0.f }, 50.f, hit));
+    CHECK(ctx, std::fabs(hit.distance - 3.f) < 0.02f);
+
+    // Statischer Koerper verschoben.
+    world.Get<TransformComponent>(wall)->localPosition = { 8.f, 0.f, 0.f };
+    physics.Sync(world);
+    CHECK(ctx, physics.Raycast({ 0.f, 0.f, 0.f }, { 1.f, 0.f, 0.f }, 50.f, hit));
+    CHECK(ctx, std::fabs(hit.distance - 6.f) < 0.02f);
+
+    // Zweite Shape dazu, dann wieder weg.
+    const EntityID post = world.CreateEntity();
+    world.Add<TransformComponent>(post).localPosition = { 0.f, 0.f, 10.f };
+    ColliderShape a{};
+    a.centerOffset = { -3.f, 0.f, 0.f };
+    world.Add<ColliderComponent>(post).shapes.push_back(a);
+    physics.Sync(world);
+    CHECK_EQ(ctx, physics.BodyCount(), size_t{2});
+    CHECK(ctx, !physics.Raycast({ 3.f, 10.f, 10.f }, { 0.f, -1.f, 0.f }, 50.f, hit));
+    ColliderShape b{};
+    b.centerOffset = { 3.f, 0.f, 0.f };
+    world.Get<ColliderComponent>(post)->shapes.push_back(b);
+    physics.Sync(world);
+    CHECK(ctx, physics.Raycast({ 3.f, 10.f, 10.f }, { 0.f, -1.f, 0.f }, 50.f, hit));
+    CHECK_EQ(ctx, hit.entity.value, post.value);
+    world.Get<ColliderComponent>(post)->shapes.erase(world.Get<ColliderComponent>(post)->shapes.begin());
+    physics.Sync(world);
+    CHECK(ctx, !physics.Raycast({ -3.f, 10.f, 10.f }, { 0.f, -1.f, 0.f }, 50.f, hit));
+    CHECK(ctx, physics.Raycast({ 3.f, 10.f, 10.f }, { 0.f, -1.f, 0.f }, 50.f, hit));
+
+    // Collider-Kind wechselt den Rigidbody: Treffer und Ausblenden folgen.
+    const EntityID crateA = world.CreateEntity();
+    world.Add<TransformComponent>(crateA).localPosition = { 0.f, 0.f, 20.f };
+    world.Add<RigidBodyComponent>(crateA).gravityScale = 0.f;
+    const EntityID crateB = world.CreateEntity();
+    world.Add<TransformComponent>(crateB).localPosition = { 0.f, 0.f, 30.f };
+    world.Add<RigidBodyComponent>(crateB).gravityScale = 0.f;
+    const EntityID child = SpawnBox(world, { 0.f, 0.f, 0.f }, { 0.5f, 0.5f, 0.5f }, crateA);
+    SpawnBox(world, { 0.f, 0.f, 0.f }, { 0.5f, 0.5f, 0.5f }, crateB);
+    physics.Sync(world);
+    CHECK(ctx, physics.Raycast({ -5.f, 0.f, 20.f }, { 1.f, 0.f, 0.f }, 50.f, hit));
+    CHECK_EQ(ctx, hit.entity.value, crateA.value);
+    world.Get<ParentComponent>(child)->parent = crateB;
+    physics.Sync(world);
+    CHECK_EQ(ctx, physics.BodyCount(), size_t{3});   // wall, post, crateB (crateA hat keinen Collider mehr)
+    CHECK(ctx, !physics.Raycast({ -5.f, 0.f, 20.f }, { 1.f, 0.f, 0.f }, 50.f, hit));
+    CHECK(ctx, physics.Raycast({ -5.f, 0.f, 30.f }, { 1.f, 0.f, 0.f }, 50.f, hit));
+    CHECK_EQ(ctx, hit.entity.value, crateB.value);
+    CHECK(ctx, !physics.Raycast({ -5.f, 0.f, 30.f }, { 1.f, 0.f, 0.f }, 50.f, hit, child));
+
+    // Rigidbody-Parameter geaendert → greift (Schwerkraft an).
+    world.Get<RigidBodyComponent>(crateB)->gravityScale = 1.f;
+    Simulate(physics, world, 0.5f);
+    CHECK(ctx, world.Get<TransformComponent>(crateB)->localPosition.y < -0.5f);
+
+    // Collider-Entity zerstoert → Koerper weg.
+    world.DestroyEntity(wall);
+    physics.Sync(world);
+    CHECK_EQ(ctx, physics.BodyCount(), size_t{2});
+    CHECK(ctx, !physics.HasBody(wall));
+}
+
 } // namespace
 
 int RunPhysicsTests()
@@ -802,6 +884,7 @@ int RunPhysicsTests()
         .Add("Disabled and destroyed bodies",  TestDisabledAndDestroyedBodies)
         .Add("Child colliders form one body",  TestChildCollidersFormOneBody)
         .Add("Several shapes on one entity",   TestSeveralShapesOnOneEntity)
+        .Add("Sync cache follows changes",     TestSyncCacheFollowsChanges)
         .Add("Legacy colliders load into one", TestLegacyCollidersLoadIntoOneCollider)
         .Add("Impulse moves dynamic body",     TestImpulseMovesDynamicBody)
         .Add("Commands before first sync queued", TestCommandsBeforeFirstSyncAreQueued)

@@ -288,9 +288,9 @@ Pose ComputeWorldPose(const ecs::World& world, EntityID entity, uint32_t depth =
 // auch waehrend sich der Owner bewegt. Rechnet wie TransformSystem von oben nach
 // unten, damit inheritParentScale = false die Parent-Skalierung abschneidet.
 Pose ComputePoseInOwner(const ecs::World& world, EntityID collider, EntityID owner,
-                        const math::Vec3& ownerScale)
+                        const math::Vec3& ownerScale, std::vector<EntityID>& chain)
 {
-    std::vector<EntityID> chain;   // collider ... (Kind des Owners)
+    chain.clear();   // collider ... (Kind des Owners); Speicher des Aufrufers, wiederverwendet
     EntityID cursor = collider;
     for (uint32_t depth = 0u; cursor.IsValid() && cursor != owner && depth < 1024u; ++depth)
     {
@@ -327,6 +327,26 @@ struct ColliderDesc
     float        radius     = 0.5f;               // Kugel/Kapsel
     float        halfHeight = 0.f;                // Kapsel: halbe Zylinderhoehe
 };
+
+bool SameCollider(const ColliderDesc& a, const ColliderDesc& b) noexcept
+{
+    return a.kind == b.kind &&
+           a.position.x == b.position.x && a.position.y == b.position.y && a.position.z == b.position.z &&
+           a.rotation.x == b.rotation.x && a.rotation.y == b.rotation.y &&
+           a.rotation.z == b.rotation.z && a.rotation.w == b.rotation.w &&
+           a.halfExtents.x == b.halfExtents.x && a.halfExtents.y == b.halfExtents.y &&
+           a.halfExtents.z == b.halfExtents.z && a.radius == b.radius && a.halfHeight == b.halfHeight;
+}
+
+// Felder, die in ComputeShapeKey eingehen.
+bool SameRigidBodyParams(const RigidBodyComponent& a, const RigidBodyComponent& b) noexcept
+{
+    return a.type == b.type && a.mass == b.mass && a.friction == b.friction &&
+           a.restitution == b.restitution && a.linearDamping == b.linearDamping &&
+           a.angularDamping == b.angularDamping && a.gravityScale == b.gravityScale &&
+           a.lockRotationX == b.lockRotationX && a.lockRotationY == b.lockRotationY &&
+           a.lockRotationZ == b.lockRotationZ;
+}
 
 struct BodyDesc
 {
@@ -548,6 +568,24 @@ struct PhysicsWorld::Impl
 
     std::unordered_map<uint32_t, BodyRecord> bodies;        // Owner-Entity → Koerper
     std::unordered_map<uint32_t, uint32_t>   colliderOwner; // Collider-Entity → Owner-Entity
+
+    // Beschreibungen aus dem ECS, ueber Syncs hinweg behalten und in jedem Sync
+    // an Ort und Stelle ueberschrieben: keine Neuanlage/Freigabe pro Bild, und
+    // Form-Schluessel und colliderOwner werden nur bei geaenderten Werten neu
+    // gebildet. Rein wertbasiert (jeder Sync liest alle Collider), daher ohne
+    // Aenderungszaehler im ECS und auch fuer direkt geschriebene Transforms richtig.
+    struct CachedDesc
+    {
+        BodyDesc desc;
+        uint64_t shapeKey = 0u;
+        uint32_t stamp = 0u;          // Sync, in dem der Eintrag zuletzt gelesen wurde
+        uint32_t fill = 0u;           // in diesem Sync geschriebene Collider
+        bool     shapeChanged = true; // Form-Schluessel neu berechnen
+    };
+    std::unordered_map<uint32_t, CachedDesc> descCache;   // Owner-Entity → Beschreibung
+    uint32_t syncStamp = 0u;
+    bool     colliderSetChanged = true;   // colliderOwner neu aufbauen
+    std::vector<EntityID> poseChain;      // Zwischenspeicher fuer ComputePoseInOwner
     std::unordered_set<uint32_t>             warnedNested;
 
     // Kollisions-Events: Sub-Shape-Kontakte pro Koerperpaar; Enter, wenn das
@@ -953,6 +991,8 @@ struct PhysicsWorld::Impl
         }
         bodies.clear();
         colliderOwner.clear();
+        descCache.clear();
+        colliderSetChanged = true;
         bodyOwners.clear();
         pairContacts.clear();
         collisionEvents.clear();
@@ -1001,24 +1041,61 @@ struct PhysicsWorld::Impl
         return true;
     }
 
-    void CollectBodies(const ecs::World& world, std::unordered_map<uint32_t, BodyDesc>& outBodies)
+    // Liest alle Collider in descCache; danach enthaelt er genau die Owner dieses
+    // Syncs (stamp == syncStamp), veraltete Eintraege sind entfernt.
+    void CollectBodies(const ecs::World& world)
     {
+        if (++syncStamp == 0u)
+            syncStamp = 1u;
         auto addCollider = [&](EntityID entity, auto&& buildCollider) {
             BodyDesc probe{};
             if (!ResolveOwner(world, entity, probe))
                 return;
-            auto [it, inserted] = outBodies.try_emplace(probe.owner.value, std::move(probe));
-            BodyDesc& desc = it->second;
-            if (inserted)
+            auto [it, inserted] = descCache.try_emplace(probe.owner.value);
+            CachedDesc& cached = it->second;
+            BodyDesc& desc = cached.desc;
+            if (inserted || cached.stamp != syncStamp)
             {
-                desc.pose = ComputeWorldPose(world, desc.owner);
-                desc.collisionGroup = CollisionGroup(world, desc.owner);
+                // Erster Collider dieses Owners in diesem Sync.
+                const uint32_t group = CollisionGroup(world, probe.owner);
+                cached.shapeChanged = inserted || desc.owner != probe.owner ||
+                                      desc.hasRigidBody != probe.hasRigidBody ||
+                                      desc.collisionGroup != group ||
+                                      (probe.hasRigidBody && !SameRigidBodyParams(desc.rigidBody, probe.rigidBody));
+                if (inserted || desc.owner != probe.owner)
+                    colliderSetChanged = true;
+                desc.owner          = probe.owner;
+                desc.hasRigidBody   = probe.hasRigidBody;
+                desc.rigidBody      = probe.rigidBody;
+                desc.collisionGroup = group;
+                desc.pose           = ComputeWorldPose(world, desc.owner);
+                cached.stamp = syncStamp;
+                cached.fill  = 0u;
             }
-            const Pose local = ComputePoseInOwner(world, entity, desc.owner, desc.pose.scale);
+            const Pose local = ComputePoseInOwner(world, entity, desc.owner, desc.pose.scale, poseChain);
             ColliderDesc collider{};
             buildCollider(local, collider);
-            desc.colliders.push_back(collider);
-            desc.colliderEntities.push_back(entity);
+            const uint32_t index = cached.fill++;
+            if (index < desc.colliders.size())
+            {
+                if (!SameCollider(desc.colliders[index], collider))
+                {
+                    desc.colliders[index] = collider;
+                    cached.shapeChanged = true;
+                }
+                if (desc.colliderEntities[index] != entity)
+                {
+                    desc.colliderEntities[index] = entity;
+                    colliderSetChanged = true;
+                }
+            }
+            else
+            {
+                desc.colliders.push_back(collider);
+                desc.colliderEntities.push_back(entity);
+                cached.shapeChanged = true;
+                colliderSetChanged = true;
+            }
         };
 
         world.View<OBBComponent>([&](EntityID id, const OBBComponent& obb) {
@@ -1079,6 +1156,26 @@ struct PhysicsWorld::Impl
                 });
             }
         });
+
+        // Owner ohne Collider in diesem Sync entfernen, ueberzaehlige Collider kuerzen.
+        for (auto it = descCache.begin(); it != descCache.end();)
+        {
+            CachedDesc& cached = it->second;
+            if (cached.stamp != syncStamp)
+            {
+                colliderSetChanged = true;
+                it = descCache.erase(it);
+                continue;
+            }
+            if (cached.fill < cached.desc.colliders.size())
+            {
+                cached.desc.colliders.resize(cached.fill);
+                cached.desc.colliderEntities.resize(cached.fill);
+                cached.shapeChanged = true;
+                colliderSetChanged = true;
+            }
+            ++it;
+        }
     }
 
     bool CreateBody(const BodyDesc& desc, uint64_t shapeKey, BodyRecord& outRecord)
@@ -1218,8 +1315,8 @@ void PhysicsWorld::Sync(ecs::World& world)
     if (!impl.initialized)
         return;
 
-    std::unordered_map<uint32_t, BodyDesc> wanted;
-    impl.CollectBodies(world, wanted);
+    impl.CollectBodies(world);
+    auto& wanted = impl.descCache;
 
     // Koerper ohne Owner/Collider mehr entfernen.
     for (auto it = impl.bodies.begin(); it != impl.bodies.end();)
@@ -1235,16 +1332,26 @@ void PhysicsWorld::Sync(ecs::World& world)
         }
     }
 
-    impl.colliderOwner.clear();
+    const bool rebuildColliderOwner = impl.colliderSetChanged;
+    if (rebuildColliderOwner)
+        impl.colliderOwner.clear();
+    impl.colliderSetChanged = false;
     uint32_t created = 0u;
     JPH::BodyInterface& bodies = impl.Bodies();
 
-    for (auto& [ownerValue, desc] : wanted)
+    for (auto& [ownerValue, cached] : wanted)
     {
-        for (const EntityID collider : desc.colliderEntities)
-            impl.colliderOwner[collider.value] = ownerValue;
+        const BodyDesc& desc = cached.desc;
+        if (rebuildColliderOwner)
+            for (const EntityID collider : desc.colliderEntities)
+                impl.colliderOwner[collider.value] = ownerValue;
 
-        const uint64_t key = ComputeShapeKey(desc);
+        if (cached.shapeChanged)
+        {
+            cached.shapeKey = ComputeShapeKey(desc);
+            cached.shapeChanged = false;
+        }
+        const uint64_t key = cached.shapeKey;
         auto it = impl.bodies.find(ownerValue);
 
         // Neu oder Form/Parameter geaendert → (neu) erzeugen.
