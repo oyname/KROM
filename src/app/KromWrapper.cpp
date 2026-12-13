@@ -1,5 +1,6 @@
 #include "krom.h"
 #include "KromAssetApi.hpp"
+#include "KromEngineSetup.hpp"
 #include "KromEntityApi.hpp"
 #include "KromPrefabSpawn.hpp"
 #include "KromProjectState.hpp"
@@ -401,6 +402,13 @@ internal::ProjectStateContext MakeProjectStateContext(State& state)
         state.runtimeStateWriteTimer, state.editorLiveStateEnabled};
 }
 
+internal::EngineSetupContext MakeEngineSetupContext(State& state)
+{
+    return internal::EngineSetupContext{
+        state.config, state.render, state.renderLoop.GetRenderSystem(), state.assetRoot, state.projectSettings,
+        state.editorLiveStateEnabled, state.featuresRegistered, state.forwardPlusActive};
+}
+
 // IScriptContext::GetRenderSettings(): the same values as the Set*/Get* functions of krom.h.
 class WrapperRenderSettingsService final : public engine::script::IRenderSettingsService
 {
@@ -452,129 +460,6 @@ internal::WarmupContext MakeWarmupContext(State& state)
     return internal::WarmupContext{
         state.initialized, state.transformSystem, state.boundsSystem,
         MakePrefabSpawnContext(state), MakeAssetContext(state)};
-}
-
-void RegisterEngineComponents(State& state)
-{
-    if (state.componentsRegistered)
-        return;
-
-    engine::RegisterCoreComponents(state.componentRegistry);
-    engine::RegisterAnimationComponents(state.componentRegistry);
-    engine::RegisterCameraComponents(state.componentRegistry);
-    engine::RegisterMeshRendererComponents(state.componentRegistry);
-    engine::RegisterLightingComponents(state.componentRegistry);
-    engine::ecs::RegisterComponent<engine::script::ScriptList>(state.componentRegistry, "ScriptList");
-    engine::RegisterPhysicsComponents(state.componentRegistry);
-    engine::RegisterAudioComponents(state.componentRegistry);
-    engine::RegisterParticleComponents(state.componentRegistry);
-    engine::RegisterProbeComponents(state.componentRegistry);
-    engine::RegisterPostProcessComponents(state.componentRegistry);
-    engine::RegisterUiComponents(state.componentRegistry);
-    engine::RegisterPrefabInstanceComponent(state.componentRegistry);
-    state.componentsRegistered = true;
-}
-
-bool RegisterEngineFeatures(State& state)
-{
-    if (state.featuresRegistered)
-        return true;
-
-    using namespace engine;
-
-    state.forwardPlusActive = state.config.enableForwardPlus;
-
-    renderer::addons::forward::ForwardFeatureConfig forwardConfig{};
-    forwardConfig.clearColorValue = state.config.clearColor;
-    forwardConfig.enableEnvironmentBackground = true;
-    forwardConfig.enableBloom = true;
-    forwardConfig.bloomThreshold = 1.0f;
-    forwardConfig.bloomIntensity = kRuntimeBloomIntensity;
-    forwardConfig.bloomBlurRadius = 1.0f;
-    forwardConfig.tonemapSettings = state.render.effectiveTonemapSettings;
-    forwardConfig.autoExposureStatus = state.render.autoExposureStatus;
-    forwardConfig.msaaSettings = state.render.msaaSettings;
-    forwardConfig.postAASettings = state.render.postAASettings;
-    forwardConfig.shadingSettings = state.render.shadingSettings;
-    forwardConfig.mode = state.forwardPlusActive
-        ? renderer::addons::forward::ForwardRendererMode::ForwardPlus
-        : renderer::addons::forward::ForwardRendererMode::Forward;
-
-    addons::shadow::ShadowFeatureConfig shadowConfig{};
-    shadowConfig.maxShadowLights = state.config.maxShadowLights;
-    shadowConfig.maxShadowViews = state.config.maxShadowViews;
-    shadowConfig.quality = state.render.shadowQuality;
-
-    renderer::RenderSystem& renderSystem = state.renderLoop.GetRenderSystem();
-    if (!renderSystem.RegisterFeature(addons::mesh_renderer::CreateMeshRendererFeature()) ||
-        !renderSystem.RegisterFeature(addons::lighting::CreateLightingFeature()) ||
-        !renderSystem.RegisterFeature(addons::shadow::CreateShadowFeature(shadowConfig)) ||
-        !renderSystem.RegisterFeature(renderer::addons::forward::CreateForwardFeature(forwardConfig)))
-    {
-        Debug::LogError("krom.h: failed to register core render features");
-        return false;
-    }
-
-    if (state.config.enableGtao)
-    {
-        if (!renderSystem.RegisterFeature(renderer::addons::gtao::CreateGtaoFeature(&state.render.gtaoResources)))
-        {
-            Debug::LogError("krom.h: failed to register GTAO feature");
-            return false;
-        }
-    }
-
-    if (state.config.enableContactShadows &&
-        !renderSystem.RegisterFeature(renderer::addons::contact_shadow::CreateContactShadowFeature(
-            &state.render.contactShadowResources)))
-    {
-        Debug::LogError("krom.h: failed to register contact shadow feature");
-        return false;
-    }
-
-    // Dynamic GI (as in the editor): the radiance cascades build on the surface cache.
-    if (state.config.enableGlobalIllumination)
-    {
-        if (!renderSystem.RegisterFeature(renderer::addons::surface_cache::CreateSurfaceCacheFeature(
-                &state.render.surfaceCacheResources)))
-        {
-            Debug::LogError("krom.h: failed to register surface cache feature");
-            return false;
-        }
-        if (state.render.surfaceCacheResources &&
-            !renderSystem.RegisterFeature(renderer::addons::radiance_cascades::CreateRadianceCascadesFeature(
-                state.render.surfaceCacheResources, &state.render.radianceCascades)))
-        {
-            Debug::LogError("krom.h: failed to register radiance cascades feature");
-            return false;
-        }
-    }
-
-    // SSR after GTAO: it adds to the scene composite GTAO creates.
-    if (!renderSystem.RegisterFeature(renderer::addons::ssr::CreateSsrFeature(&state.render.ssrResources)))
-    {
-        Debug::LogError("krom.h: failed to register SSR feature");
-        return false;
-    }
-
-    if (!renderSystem.RegisterFeature(engine::addons::probes::CreateProbeFeature(&state.render.probeRuntime)))
-    {
-        Debug::LogError("krom.h: failed to register probe feature");
-        return false;
-    }
-    if (state.render.probeRuntime && !state.assetRoot.empty())
-        state.render.probeRuntime->SetAssetRoot(PathToUtf8(state.assetRoot));
-    // GTAO and the probes exist only now; LoadProject may have run before.
-    if (state.projectSettings.renderingStored)
-        internal::ApplyProjectRenderSettings(state.render, state.projectSettings.rendering, state.editorLiveStateEnabled);
-    Debug::Log("krom.h: render quality '%s' (MSAA %u, post-AA %u, GTAO %d, SSR %d, contact shadows %d, GI %d)%s",
-               engine::RenderQualityLevelName(GetQualityLevel()), GetMsaa(), static_cast<unsigned>(GetPostAA()),
-               GetGtaoEnabled() ? 1 : 0, GetSsrEnabled() ? 1 : 0, GetContactShadowsEnabled() ? 1 : 0,
-               GetGlobalIlluminationEnabled() ? 1 : 0,
-               state.render.userQualityLevel && !state.editorLiveStateEnabled ? ", player's level" : "");
-
-    state.featuresRegistered = true;
-    return true;
 }
 
 bool InitializePlatform(State& state)
@@ -666,71 +551,13 @@ bool InitializeAssetPipeline(State& state)
     return true;
 }
 
-bool InitializeTonemapMaterial(State& state)
-{
-    // Kein Asset-Root gesetzt — Tonemap-Pass ueberspringen.
-    // Das Fenster oeffnet sich trotzdem; Rendering ohne Post-Processing ist moeglich.
-    // SetAssetRoot() muss vor Graphics() gesetzt werden wenn Rendering gewuenscht ist.
-    if (state.assetRoot.empty())
-        return true;
-
-    const char* tonemapVsPath = "fullscreen.vs.hlsl";
-    const char* tonemapPsPath = "passthrough.ps.hlsl";
-
-    const engine::ShaderHandle tonemapVs =
-        internal::LoadEngineShader(MakeMaterialContext(state), tonemapVsPath, engine::assets::ShaderStage::Vertex);
-    const engine::ShaderHandle tonemapPs =
-        internal::LoadEngineShader(MakeMaterialContext(state), tonemapPsPath, engine::assets::ShaderStage::Fragment);
-    if (!tonemapVs.IsValid() || !tonemapPs.IsValid())
-    {
-        engine::Debug::LogError("krom.h: failed to load tonemap shaders from asset root '%s'",
-            PathToUtf8(state.assetRoot).c_str());
-        return false;
-    }
-
-    engine::renderer::MaterialParam tonemapSampler{};
-    tonemapSampler.name = "linearclamp";
-    tonemapSampler.type = engine::renderer::MaterialParam::Type::Sampler;
-    tonemapSampler.samplerIdx = 0u;
-
-    const engine::renderer::ISwapchain* swapchain = state.renderLoop.GetRenderSystem().GetSwapchain();
-    const engine::renderer::Format backbufferFormat = swapchain
-        ? swapchain->GetBackbufferFormat()
-        : engine::renderer::Format::BGRA8_UNORM_SRGB;
-
-    engine::renderer::MaterialDesc tonemapDesc{};
-    engine::renderer::MaterialRuntimeDesc tonemapRuntime{};
-    tonemapDesc.name = "KromTonemap";
-    tonemapDesc.domain = engine::renderer::MaterialDomain::Postprocess;
-    tonemapDesc.renderPolicy.depth.test = false;
-    tonemapDesc.renderPolicy.depth.write = false;
-    tonemapDesc.renderPolicy.cull.mode = engine::renderer::MaterialCullMode::None;
-    tonemapDesc.renderPolicy.castShadows = false;
-    tonemapDesc.renderPolicy.receiveShadows = false;
-    tonemapDesc.parameters.push_back(tonemapSampler);
-
-    tonemapRuntime.renderPass = engine::renderer::StandardRenderPasses::Postprocess();
-    tonemapRuntime.vertexShader = tonemapVs;
-    tonemapRuntime.fragmentShader = tonemapPs;
-    tonemapRuntime.colorFormat = backbufferFormat;
-    tonemapRuntime.depthFormat = engine::renderer::Format::Unknown;
-
-    const engine::MaterialHandle material =
-        engine::renderer::MaterialRuntimeBridge::RegisterMaterial(
-            state.materialSystem,
-            std::move(tonemapDesc),
-            tonemapRuntime);
-    state.renderLoop.GetRenderSystem().SetDefaultTonemapMaterial(material, state.materialSystem);
-    return material.IsValid();
-}
-
 bool EnsureInitialized()
 {
     State& state = Get();
     if (state.initialized)
         return true;
 
-    RegisterEngineComponents(state);
+    internal::RegisterEngineComponents(state.componentRegistry, state.componentsRegistered);
     state.world = std::make_unique<engine::ecs::World>(state.componentRegistry);
     state.cameraOptions.ambientColor = state.config.ambientColor;
     state.cameraOptions.ambientIntensity = state.config.ambientIntensity;
@@ -744,7 +571,7 @@ bool EnsureInitialized()
         engine::Debug::LogError("krom.h: platform initialization failed");
         return false;
     }
-    if (!RegisterEngineFeatures(state))
+    if (!internal::RegisterEngineFeatures(MakeEngineSetupContext(state)))
         return false;
     // The pool starts before its first user and is handed to the renderer.
     state.jobSystem.Initialize();
@@ -756,7 +583,8 @@ bool EnsureInitialized()
     }
     if (!InitializeAssetPipeline(state))
         return false;
-    if (!InitializeTonemapMaterial(state))
+    if (!internal::InitializeTonemapMaterial(MakeMaterialContext(state), state.assetRoot,
+                                             state.renderLoop.GetRenderSystem(), state.materialSystem))
         return false;
 
     state.initialized = true;
