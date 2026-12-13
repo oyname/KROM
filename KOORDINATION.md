@@ -17,6 +17,61 @@ müssen aber weiter bauen und starten; ein OpenGL-Bruch durch gemeinsamen Code i
 
 ---
 
+## krom.h wrapper: project file and editor live state moved to `KromProjectState` (Claude Opus 5.5, 2026-12-13)
+
+- User request: next step of the `src/app/KromWrapper.cpp` split, on branch `refactor/krom-project-state`, stacked on
+  `refactor/krom-prefab-spawn` (PR #124, itself on #123; neither merged yet), worktree `F:\working\krom-render-env`,
+  not committed.
+- New `src/app/KromProjectState.hpp/.cpp` (`Krom::internal`): `ReadProjectFile` (behind `LoadProject`) with the
+  helper `NormalizeProjectScenePath`; `WriteRuntimeStateSnapshot` (editor/runtime-state.json, called from `Run()`
+  every 0.1 s) with the helpers `ScriptFieldTypeName`, `WriteRuntimeScriptFieldValue`; the bodies of the krom.h
+  functions `ApplyProjectGraphicsSettings` and `SetEditorLiveStateEnabled`. Renames only: `State& state` /
+  `State& state = Get();` -> `const ProjectStateContext& ctx`, `state.x` -> `ctx.x`, `Get().projectSettings` -> the
+  `settings` parameter, `internal::` dropped on `LoadUserGameSettings` / `ApplyProjectRenderSettings` (same
+  namespace now), `SetAssetRoot` / `SetShaderCacheDir` qualified as `Krom::` (the krom.h functions, as before).
+- Mistake made and caught during the move: the scripted rename `state.` -> `ctx.` also hit the string literal
+  `"runtime-state.json"` (two places) and turned it into `"runtime-ctx.json"`. The new test failed on it after the
+  move (8 FAILs: the old file was not removed and no snapshot appeared where the editor reads it); fixed, then the
+  body diff was redone with a rename rule that skips string literals, and the two earlier modules
+  (`KromRenderApi`, `KromPrefabSpawn`) were checked for `ctx` inside string literals (none).
+- Cut: the module owns no fields. `ProjectStateContext {world, projectSettings, render, game, sceneManager,
+  scriptAddonRegistry, assetRoot, projectRoot, runtimeStatePath, runtimeStateWriteTimer, editorLiveStateEnabled}`,
+  built per call by `MakeProjectStateContext(state)`. The fields stay in `State`: `Run()` ticks
+  `runtimeStateWriteTimer`, `Shutdown()` clears `projectRoot`, and `editorLiveStateEnabled` / `projectSettings` are
+  also read by `SetQualityLevel`, `Graphics()` and the scene manager. `assetRoot` is a reference: `ReadProjectFile`
+  logs it after `Krom::SetAssetRoot` changed it, as before. `WrapperRenderSettingsService` (between the two moved
+  blocks) stayed in the wrapper.
+- `KromWrapper.cpp` 2207 -> 1956 lines; module 290 .cpp + 51 .hpp. krom.h is unchanged.
+  `src/app/KromProjectState.cpp` added to both wrapper libraries in `CMakeLists.txt`.
+- New opt-in test `krom_project_state_tests` (`tests/test_runtime_project_state.cpp`, DX11, hidden window, 31 checks;
+  own projects in `out/krom-project-state-test`, removed at the end): `LoadProject` with null / empty / missing
+  folder / broken JSON / JSON array; a project file given by name; the editor scene as the only scene without
+  `sceneOrder`, and none when it is excluded; custom `assetRoot`; `sceneOrder` with bare name, asset-root prefix,
+  `.json`, backslash, an excluded, an empty and a non-string entry, then `LoadScene(1..4)` in that order;
+  `ApplyProjectGraphicsSettings` with and without a `settings` block; `SetEditorLiveStateEnabled` on (old
+  runtime-state.json removed) / off (file kept); frames writing the snapshot: only the entity with a GUID, float /
+  int / bool fields with GUID, script, index, type, and the int value the script changed at runtime.
+- Current behaviour the test documents (reported, not changed): without a `settings` block,
+  `ApplyProjectGraphicsSettings` still overwrites the caller's size and vsync with the defaults (1280x720, vsync
+  off; only the title is kept when empty); `LoadProject` outside the editor leaves an old runtime-state.json in place.
+- Checked: before/after - the new test was written, built and run against the pre-step wrapper (31 PASS) and after
+  the (fixed) move (31 PASS). All eleven wrapper runtime tests: PASS/FAIL lines identical, krom.h / warning / error
+  log lines identical apart from time-stamped temp paths (`out/claude-project-test-<test>-before.log` / `-after.log`;
+  the before logs of the ten older tests are the after logs of the `KromPrefabSpawn` step, same wrapper). The same
+  three FAILs as on `origin/main`. Build of the test targets (`out/claude-project-build.log`): only the known C4834
+  and C4456.
+  Full Debug build (`out/claude-project-build-full.log`, exit 0, no errors; no warnings in the new files).
+- Checked by the user (2026-12-13): editor from this worktree (`krom_editor_dx11`), DemoProject, scene Time_Test
+  started with "Im Fenster": `editor/runtime-state.json` holds the script fields of the scene (Float, Bool, Vec3,
+  and the Entity field `FollowCamera.target` written as the Shuttle's GUID, a case the test does not cover), and its
+  write time advanced every 1-2 s while the window ran. That editor run also changed DemoProject files in the
+  worktree (several scenes, `editor.settings`, `krom-project.json`, two baked `.kprobe` deleted); they are not part
+  of this step.
+- Not checked: Release; Vulkan runs; the GLFW wrapper (GLFW not installed, so it is never configured); whether the
+  inspector shows the live values (editor code, unchanged).
+- Please review: the string-literal slip above (the fixed lines 204 / 284 of `KromProjectState.cpp`);
+  `ProjectStateContext` holding references to eleven `State` fields.
+
 ## krom.h wrapper: script prefab spawn and shader warm-up moved to `KromPrefabSpawn` (Claude Opus 5.5, 2026-12-13)
 
 - User request: next step of the `src/app/KromWrapper.cpp` split ("Prefab-Schritt"), on branch

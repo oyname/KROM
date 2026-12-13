@@ -2,6 +2,7 @@
 #include "KromAssetApi.hpp"
 #include "KromEntityApi.hpp"
 #include "KromPrefabSpawn.hpp"
+#include "KromProjectState.hpp"
 #include "KromRenderApi.hpp"
 #include "KromRenderSettings.hpp"
 #include "KromRuntimeMaterials.hpp"
@@ -392,119 +393,12 @@ internal::PrefabSpawnContext MakePrefabSpawnContext(State& state)
         state.scriptAddonRegistry, state.prefabCache};
 }
 
-static const char* ScriptFieldTypeName(engine::script::ScriptFieldType type) noexcept
+internal::ProjectStateContext MakeProjectStateContext(State& state)
 {
-    switch (type)
-    {
-    case engine::script::ScriptFieldType::Float:  return "Float";
-    case engine::script::ScriptFieldType::Int:    return "Int";
-    case engine::script::ScriptFieldType::Bool:   return "Bool";
-    case engine::script::ScriptFieldType::Vec3:   return "Vec3";
-    case engine::script::ScriptFieldType::String: return "String";
-    case engine::script::ScriptFieldType::Prefab: return "Prefab";
-    case engine::script::ScriptFieldType::Entity: return "Entity";
-    }
-    return "Unknown";
-}
-
-static void WriteRuntimeScriptFieldValue(engine::serialization::JsonWriter& w,
-                                         const char* key,
-                                         const engine::script::ScriptFieldValue& value)
-{
-    switch (value.type)
-    {
-    case engine::script::ScriptFieldType::Float:  w.WriteFloat(key, value.floatValue); break;
-    case engine::script::ScriptFieldType::Int:    w.WriteInt(key, value.intValue); break;
-    case engine::script::ScriptFieldType::Bool:   w.WriteBool(key, value.boolValue); break;
-    case engine::script::ScriptFieldType::Vec3:   w.WriteVec3(key, value.vec3Value); break;
-    case engine::script::ScriptFieldType::Entity:
-    case engine::script::ScriptFieldType::String:
-    case engine::script::ScriptFieldType::Prefab:
-        w.WriteString(key, value.stringValue);
-        break;
-    }
-}
-
-static void WriteRuntimeStateSnapshot(State& state)
-{
-    if (!state.editorLiveStateEnabled || !state.world || state.runtimeStatePath.empty())
-        return;
-
-    engine::serialization::JsonWriter w;
-    w.BeginObject();
-    w.WriteUint("version", 1u);
-    w.BeginArray("fields");
-
-    state.world->ForEachAlive([&](LPENTITY entity)
-    {
-        const auto* guid = state.world->Get<engine::GuidComponent>(entity);
-        if (!guid || guid->guid.empty())
-            return;
-
-        auto* scripts = state.world->Get<engine::script::ScriptList>(entity);
-        if (!scripts)
-            return;
-
-        const auto& instances = scripts->Instances();
-        for (size_t scriptIndex = 0u; scriptIndex < instances.size(); ++scriptIndex)
-        {
-            const engine::script::ScriptInstance& inst = instances[scriptIndex];
-            if (!inst.script)
-                continue;
-
-            const auto* fields = state.scriptAddonRegistry.GetFields(inst.className);
-            if (!fields)
-                continue;
-
-            for (const engine::script::ScriptFieldMeta& field : *fields)
-            {
-                engine::script::ScriptFieldValue value{};
-                if (!state.scriptAddonRegistry.ReadField(*inst.script, inst.className, field.name, value))
-                    continue;
-                if (value.type == engine::script::ScriptFieldType::Entity &&
-                    value.entityValue.IsValid())
-                {
-                    if (const auto* targetGuid = state.world->Get<engine::GuidComponent>(value.entityValue))
-                        value.stringValue = targetGuid->guid;
-                }
-
-                w.BeginObject();
-                w.WriteString("entityGuid", guid->guid);
-                w.WriteUint("scriptIndex", static_cast<uint32_t>(scriptIndex));
-                w.WriteString("script", inst.className);
-                w.WriteString("field", field.name);
-                w.WriteString("type", ScriptFieldTypeName(value.type));
-                WriteRuntimeScriptFieldValue(w, "value", value);
-                w.EndObject();
-            }
-        }
-    });
-
-    w.EndArray();
-    w.EndObject();
-
-    std::error_code ec;
-    std::filesystem::create_directories(state.runtimeStatePath.parent_path(), ec);
-    if (ec)
-        return;
-
-    std::filesystem::path tmpPath = state.runtimeStatePath;
-    tmpPath += L".tmp";
-    {
-        std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
-        if (!out)
-            return;
-        out << w.GetString();
-        if (!out.good())
-            return;
-    }
-    std::filesystem::rename(tmpPath, state.runtimeStatePath, ec);
-    if (ec)
-    {
-        std::filesystem::remove(state.runtimeStatePath, ec);
-        ec.clear();
-        std::filesystem::rename(tmpPath, state.runtimeStatePath, ec);
-    }
+    return internal::ProjectStateContext{
+        state.world.get(), state.projectSettings, state.render, state.game, state.sceneManager,
+        state.scriptAddonRegistry, state.assetRoot, state.projectRoot, state.runtimeStatePath,
+        state.runtimeStateWriteTimer, state.editorLiveStateEnabled};
 }
 
 // IScriptContext::GetRenderSettings(): the same values as the Set*/Get* functions of krom.h.
@@ -524,130 +418,6 @@ public:
 private:
     State& m_state;
 };
-
-static std::string NormalizeProjectScenePath(std::string scenePath,
-                                             const std::string& assetRootName)
-{
-    std::replace(scenePath.begin(), scenePath.end(), '\\', '/');
-    if (scenePath.empty())
-        return {};
-
-    std::string assetPrefix = assetRootName;
-    std::replace(assetPrefix.begin(), assetPrefix.end(), '\\', '/');
-    if (!assetPrefix.empty() && assetPrefix.back() != '/')
-        assetPrefix.push_back('/');
-    if (!assetPrefix.empty() &&
-        scenePath.size() > assetPrefix.size() &&
-        scenePath.compare(0u, assetPrefix.size(), assetPrefix) == 0)
-    {
-        scenePath.erase(0u, assetPrefix.size());
-    }
-
-    const std::filesystem::path path = PathFromUtf8(scenePath);
-    if (scenePath.find('/') == std::string::npos &&
-        scenePath.find('\\') == std::string::npos)
-    {
-        return PathToGenericUtf8((std::filesystem::path("Scenes") / path)
-            .replace_extension(".json"));
-    }
-
-    if (!path.has_extension())
-        return PathToGenericUtf8(PathFromUtf8(scenePath).replace_extension(".json"));
-    return PathToGenericUtf8(PathFromUtf8(scenePath));
-}
-
-static bool ReadProjectFile(State& state, const char* projectFilePath)
-{
-    if (!projectFilePath || projectFilePath[0] == '\0')
-        return false;
-
-    std::filesystem::path projectPath = PathFromUtf8(projectFilePath);
-    if (std::filesystem::is_directory(projectPath))
-        projectPath /= "krom-project.json";
-
-    std::ifstream file(projectPath);
-    if (!file)
-    {
-        engine::Debug::LogError("krom.h: project file not found: %s",
-            PathToUtf8(projectPath).c_str());
-        return false;
-    }
-
-    const std::string json(std::istreambuf_iterator<char>(file),
-                           std::istreambuf_iterator<char>{});
-    std::string err;
-    const engine::serialization::JsonValue root =
-        engine::serialization::JsonParser::Parse(json, err);
-    if (!err.empty() || !root.IsObject())
-    {
-        engine::Debug::LogError("krom.h: project JSON error in '%s': %s",
-            PathToUtf8(projectPath).c_str(),
-            err.empty() ? "root is not an object" : err.c_str());
-        return false;
-    }
-
-    state.projectRoot = std::filesystem::weakly_canonical(projectPath.parent_path());
-    state.projectSettings = engine::ReadProjectSettings(root);
-    internal::LoadUserGameSettings(state.render, state.projectSettings.windowTitle);   // needs the window title
-    state.game.SetProjectSettings(state.projectSettings);
-    if (state.projectSettings.renderingStored)
-        internal::ApplyProjectRenderSettings(state.render, state.projectSettings.rendering, state.editorLiveStateEnabled);
-    state.runtimeStatePath = state.projectRoot / "editor" / "runtime-state.json";
-    state.runtimeStateWriteTimer = 0.0f;
-    if (state.editorLiveStateEnabled)
-    {
-        std::error_code runtimeStateEc;
-        std::filesystem::create_directories(state.runtimeStatePath.parent_path(), runtimeStateEc);
-        std::filesystem::remove(state.runtimeStatePath, runtimeStateEc);
-    }
-
-    std::string assetRootName = "Assets";
-    if (const auto* assetRoot = root.Get("assetRoot"); assetRoot && assetRoot->IsString())
-        assetRootName = assetRoot->AsString();
-    SetAssetRoot(state.projectRoot / PathFromUtf8(assetRootName));
-
-    if (const auto* shaderCache = root.Get("shaderCache"); shaderCache && shaderCache->IsString())
-        SetShaderCacheDir(state.projectRoot / PathFromUtf8(shaderCache->AsString()));
-
-    state.sceneManager.projectScenePaths.clear();
-    std::unordered_set<std::string> excludedScenes;
-    if (const auto* excluded = root.Get("buildExclude"); excluded && excluded->IsArray())
-        for (const auto& item : excluded->arrayVal)
-            if (item.IsString())
-                excludedScenes.insert(NormalizeProjectScenePath(item.AsString(), assetRootName));
-    bool hasSceneOrder = false;
-    if (const auto* order = root.Get("sceneOrder"); order && order->IsArray())
-    {
-        for (const engine::serialization::JsonValue& item : order->arrayVal)
-        {
-            if (!item.IsString())
-                continue;
-            std::string normalized = NormalizeProjectScenePath(item.AsString(), assetRootName);
-            if (!normalized.empty())
-            {
-                hasSceneOrder = true;
-                if (!excludedScenes.count(normalized))
-                    state.sceneManager.projectScenePaths.push_back(std::move(normalized));
-            }
-        }
-    }
-
-    if (!hasSceneOrder)
-    {
-        if (const auto* editorScene = root.Get("editorScene"); editorScene && editorScene->IsString())
-        {
-            std::string normalized = NormalizeProjectScenePath(editorScene->AsString(), assetRootName);
-            if (!normalized.empty() && !excludedScenes.count(normalized))
-                state.sceneManager.projectScenePaths.push_back(std::move(normalized));
-        }
-    }
-
-    engine::Debug::Log("krom.h: project loaded '%s' assetRoot='%s' scenes=%zu",
-        PathToUtf8(projectPath).c_str(),
-        PathToUtf8(state.assetRoot).c_str(),
-        state.sceneManager.projectScenePaths.size());
-    return true;
-}
 
 // =============================================================================
 
@@ -1095,38 +865,17 @@ const std::filesystem::path& GetAssetRoot()
 
 bool LoadProject(const char* projectFilePath)
 {
-    return ReadProjectFile(Get(), projectFilePath);
+    return internal::ReadProjectFile(MakeProjectStateContext(Get()), projectFilePath);
 }
 
 void ApplyProjectGraphicsSettings(GraphicsConfig& config)
 {
-    const auto& settings = Get().projectSettings;
-    if (!settings.windowTitle.empty())
-        config.title = settings.windowTitle;
-    config.width = static_cast<uint32_t>(settings.width);
-    config.height = static_cast<uint32_t>(settings.height);
-    config.useSystemResolution = settings.useSystemResolution;
-    config.windowMode = settings.windowMode;
-    config.vsync = settings.vsync;
+    internal::ApplyProjectGraphicsSettings(Get().projectSettings, config);
 }
 
 void SetEditorLiveStateEnabled(bool enabled)
 {
-    State& state = Get();
-    const bool userLevelChanges = state.render.userQualityLevel && state.editorLiveStateEnabled != enabled;
-    state.editorLiveStateEnabled = enabled;
-    state.runtimeStateWriteTimer = 0.0f;
-    // Runs started from the editor show the project's options, not a player's level.
-    if (userLevelChanges && state.projectSettings.renderingStored)
-        internal::ApplyProjectRenderSettings(state.render, state.projectSettings.rendering, state.editorLiveStateEnabled);
-
-    if (!enabled || state.projectRoot.empty())
-        return;
-
-    state.runtimeStatePath = state.projectRoot / "editor" / "runtime-state.json";
-    std::error_code ec;
-    std::filesystem::create_directories(state.runtimeStatePath.parent_path(), ec);
-    std::filesystem::remove(state.runtimeStatePath, ec);
+    internal::SetEditorLiveStateEnabled(MakeProjectStateContext(Get()), enabled);
 }
 
 bool EditorLiveStateEnabled()
@@ -1929,7 +1678,7 @@ int Run()
             if (state.runtimeStateWriteTimer >= 0.1f)
             {
                 state.runtimeStateWriteTimer = 0.0f;
-                WriteRuntimeStateSnapshot(state);
+                internal::WriteRuntimeStateSnapshot(MakeProjectStateContext(state));
             }
         }
 
