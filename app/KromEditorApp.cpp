@@ -3953,6 +3953,7 @@ int KromEditorApp::Run(IAppScene& scene)
             measureAppCpu(5);
             m_editorFrameCtx->renderStats = &m_renderLoop.GetRenderSystem().GetStats();
             UpdateSurfaceCache();
+            ProcessMcpTimelineReleases();
             m_renderLoop.GetRenderSystem().SetGpuPassTimingEnabled(
                 m_editorState.profilerGpuTiming || m_mcpGpuTimingUsers.load() > 0u ||
                 (m_surfaceCacheResources && renderer::addons::surface_cache::SurfaceCacheWantsGpuTimings(*m_surfaceCacheResources)));

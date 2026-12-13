@@ -31,6 +31,11 @@ struct GpuPassFrameSample
     uint64_t frameId = 0u;
     double   spanMs  = 0.0;   // begin of the first pass to end of the last one
     std::vector<std::pair<std::string, double>> passes;   // per name, summed over views; parts included
+    // Every recorded pass on its own (views not summed), ms from the frame's first
+    // timestamp; originCpuMs places them on the CPU clock (< 0: unknown).
+    struct Interval { std::string name; double beginMs = 0.0; double endMs = 0.0; };
+    std::vector<Interval> intervals;
+    double originCpuMs = -1.0;
 };
 
 struct GpuPassTimingReport

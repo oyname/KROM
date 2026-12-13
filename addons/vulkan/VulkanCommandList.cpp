@@ -723,8 +723,10 @@ void VulkanCommandList::Begin()
     bool recordingAcquired = m_device->BeginQueueFrameRecording(m_queueType, this, &blockingFenceValue);
     if (!recordingAcquired && blockingFenceValue != 0u)
     {
+        m_device->GetTimeline().Event("recordWaitBegin");
         const auto waitStart = std::chrono::steady_clock::now();
         m_device->WaitForFenceValue(blockingFenceValue);
+        m_device->GetTimeline().Event("recordWaitEnd");
         m_device->AddBackendCpuStall(
             std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - waitStart).count());
         blockingFenceValue = 0u;
@@ -761,6 +763,7 @@ void VulkanCommandList::Begin()
     VkCommandBufferBeginInfo beginInfo{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
     beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(frame.commandBuffer, &beginInfo);
+    m_timelineSpan = m_device->GetTimeline().BeginSpan(frame.commandBuffer, m_queueType);
     if (m_queueType == QueueType::Graphics)
     {
         m_device->WriteBeginTimestamp(frame.commandBuffer, m_device->GetCurrentFrameSlot());
@@ -818,6 +821,7 @@ void VulkanCommandList::End()
     auto& endFrame = GetCurrentFrameContext();
     if (m_queueType == QueueType::Graphics)
         m_device->WriteEndTimestamp(endFrame.commandBuffer, m_device->GetCurrentFrameSlot());
+    m_device->GetTimeline().EndSpan(endFrame.commandBuffer, m_timelineSpan);
     const VkResult endResult = vkEndCommandBuffer(endFrame.commandBuffer);
     if (endResult != VK_SUCCESS)
         Debug::LogError("VulkanCommandList: vkEndCommandBuffer failed (%d)", static_cast<int>(endResult));
@@ -918,6 +922,8 @@ void VulkanCommandList::TransitionTexture(TextureHandle texture, VkImageLayout n
         return;
 
     MarkTextureUsage(texture);
+    if (tex->presentProxy && newLayout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR)
+        newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;   // stand-in backbuffer, see VulkanTextureEntry
     const VkImageLayout oldLayout = m_device->GetAuthoritativeTextureLayout(*tex);
     if (tex->layout != oldLayout && tex->layout != VK_IMAGE_LAYOUT_UNDEFINED)
     {
@@ -2172,6 +2178,18 @@ void VulkanCommandList::Submit(const CommandSubmissionDesc& submission)
         submit.pSignalSemaphores = signalSemaphores.data();
     }
 
+    // Heavy load: let the GPU finish the previous frame before this one is queued.
+    // The driver (windowed) frees shown swapchain images only once the GPU runs
+    // dry; never running dry, it ran out of images every few frames and the acquire
+    // waited for the whole queue (stress scene: 55 ms GPU gaps every fifth frame).
+    // Recording still overlaps the GPU; the queue is only empty for the wake-up.
+    if (useSwapchainSync && swapchain && swapchain->DrainsBeforeSubmit() && swapchain->m_lastFrameSubmitFence != 0u)
+    {
+        m_device->GetTimeline().Event("drainWaitBegin");
+        m_device->WaitForFenceValue(swapchain->m_lastFrameSubmitFence);
+        m_device->GetTimeline().Event("drainWaitEnd");
+    }
+
     const VkFence submitFence = m_device->GetCurrentFrameFence(queueType);
     if (submitFence != VK_NULL_HANDLE)
         vkResetFences(m_device->GetVkDevice(), 1u, &submitFence);
@@ -2189,6 +2207,11 @@ void VulkanCommandList::Submit(const CommandSubmissionDesc& submission)
         return;
     }
 
+    if (m_timelineSpan != VulkanGpuTimeline::kNoSpan)
+        m_device->GetTimeline().MarkSubmit(m_timelineSpan);
+    else    // no GPU timestamps here (transfer queue): at least the CPU mark
+        m_device->GetTimeline().Event(queueType == QueueType::Transfer ? "transferSubmit" : "untimedSubmit");
+    m_timelineSpan = VulkanGpuTimeline::kNoSpan;
     const uint64_t submittedFenceValue = m_device->AllocateSubmittedFenceValue(queueType);
     m_lastSubmittedFenceValue = submittedFenceValue;
     StampSubmittedUsage(submittedFenceValue);
@@ -2197,6 +2220,8 @@ void VulkanCommandList::Submit(const CommandSubmissionDesc& submission)
         if (retired.retireAfterFence == 0u)
             retired.retireAfterFence = submittedFenceValue;
     m_device->MarkCurrentFrameSubmitted(queueType, submittedFenceValue);
+    if (useSwapchainSync && swapchain)
+        swapchain->m_lastFrameSubmitFence = submittedFenceValue;
     m_device->AddSubmittedDrawCalls(m_draws);
     m_draws = 0u;
     if (useSwapchainSync && swapchain && swapchain->HasAcquiredImage())

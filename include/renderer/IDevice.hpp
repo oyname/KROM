@@ -56,6 +56,35 @@ struct GpuTimestampFrame
     uint64_t            frameId = 0u;     // GetGpuTimestampFrameId() while it was recorded
     std::vector<double> timestampsMs;     // index = value returned by WriteGpuTimestamp; same origin
     std::vector<bool>   valid;            // false where the backend has no value
+    // CPU time (steady_clock, ms since its epoch) of timestamp value 0 (the first
+    // valid one); < 0 when the backend cannot relate GPU and CPU clocks.
+    double              originCpuMs = -1.0;
+};
+
+// Frame timeline (diagnostics, IDevice::SetGpuTimelineEnabled). All times are
+// steady_clock ms since its epoch, so CPU marks and GPU work share one axis.
+struct GpuTimelineEvent
+{
+    const char* name = "";   // static string
+    double      cpuMs = 0.0;
+};
+
+struct GpuTimelineSpan
+{
+    uint8_t queue = 0u;          // QueueType
+    double  cpuRecordMs = -1.0;  // command buffer begun
+    double  cpuSubmitMs = -1.0;  // vkQueueSubmit returned (< 0: not submitted)
+    double  gpuBeginMs = -1.0;
+    double  gpuEndMs = -1.0;
+    bool    gpuValid = false;
+};
+
+struct GpuTimelineFrame
+{
+    uint64_t frameIndex = 0u;               // = GpuTimestampFrame::frameId of the same frame
+    double   calibrationDeviationMs = 0.0;  // uncertainty of the GPU -> CPU clock mapping
+    std::vector<GpuTimelineEvent> events;   // in order of recording
+    std::vector<GpuTimelineSpan>  spans;    // one per command buffer
 };
 
 // =============================================================================
@@ -258,6 +287,11 @@ public:
     // Moves the results of every completed frame not yet returned into out
     // (oldest first). Never blocks; frames whose results are not ready stay queued.
     virtual void TakeCompletedGpuTimestamps(std::vector<GpuTimestampFrame>& out) { (void)out; }
+    // Frame timeline (GpuTimelineFrame): off by default. Results arrive when the
+    // frame's slot is reused (framesInFlight frames late); Take moves them out.
+    [[nodiscard]] virtual bool SupportsGpuTimeline() const noexcept { return false; }
+    virtual void SetGpuTimelineEnabled(bool enabled) { (void)enabled; }
+    virtual void TakeGpuTimeline(std::vector<GpuTimelineFrame>& out) { (void)out; }
 
     [[nodiscard]] virtual bool SupportsFeature(const char* feature) const { (void)feature; return false; }
     [[nodiscard]] virtual bool SupportsTextureFormat(Format format, ResourceUsage usage = ResourceUsage::ShaderResource) const

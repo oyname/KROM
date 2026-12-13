@@ -4,6 +4,7 @@ set(VULKAN_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/VulkanConverters.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/VulkanCommandList.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/VulkanSwapchain.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/VulkanGpuTimeline.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/VKShaderReflector.cpp
 )
 

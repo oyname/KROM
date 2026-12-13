@@ -4,12 +4,24 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
 namespace engine::script {
 
 using ScriptFactory = std::function<std::unique_ptr<ComponentScript>()>;
+
+// Whether script class T overrides OnFixedUpdate (or a base between T and
+// ComponentScript does). When that cannot be determined (overloads), true.
+template<typename T>
+[[nodiscard]] constexpr bool ScriptOverridesFixedUpdate()
+{
+    if constexpr (requires { &T::OnFixedUpdate; })
+        return !std::is_same_v<decltype(&T::OnFixedUpdate), void (ComponentScript::*)(IScriptContext&)>;
+    else
+        return true;
+}
 
 enum class ScriptFieldType
 {
@@ -56,6 +68,11 @@ public:
     // Vor FreeLibrary aufrufen: auch std::function-Manager liegen in der DLL.
     void Clear() noexcept;
     void Register(std::string className, ScriptFactory factory);
+    // As above, with what the class does: hasFixedUpdate = it overrides OnFixedUpdate.
+    void Register(std::string className, ScriptFactory factory, bool hasFixedUpdate);
+    // False only for a class registered as not overriding OnFixedUpdate; unknown
+    // classes and ones registered without that information count as true.
+    [[nodiscard]] bool HasFixedUpdate(const std::string& className) const noexcept;
 
     [[nodiscard]] std::unique_ptr<ComponentScript> Create(const std::string& className) const;
     [[nodiscard]] bool   Has(const std::string& className) const noexcept;
@@ -76,7 +93,7 @@ public:
     template<typename T>
     void Register(std::string className)
     {
-        Register(std::move(className), [] { return std::make_unique<T>(); });
+        Register(std::move(className), [] { return std::make_unique<T>(); }, ScriptOverridesFixedUpdate<T>());
     }
 
     template<typename T>
@@ -152,6 +169,8 @@ private:
 
     std::unordered_map<std::string, ScriptFactory> m_factories;
     std::unordered_map<std::string, std::vector<ScriptFieldMeta>> m_fields;
+    // Last member: a script module built against an older header keeps the offsets above.
+    std::unordered_map<std::string, bool> m_hasFixedUpdate;
 };
 
 } // namespace engine::script

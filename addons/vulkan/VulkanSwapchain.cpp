@@ -1,6 +1,7 @@
 #include "VulkanDevice.hpp"
 #include "core/Debug.hpp"
 #include <algorithm>
+#include <cstdlib>
 #include <chrono>
 #include <thread>
 
@@ -153,6 +154,18 @@ bool VulkanSwapchain::CreateSwapchainResources(VkSwapchainKHR oldSwapchain)
         }
     }
 
+    // Heavy load with vsync (see WaitForPresentPacing): mailbox instead of FIFO. A
+    // frame that takes several refreshes is still shown whole and never replaced,
+    // but presenting does not block: under FIFO in a window the driver held every
+    // third present until that frame was finished on the GPU, and the GPU then sat
+    // idle while the CPU recorded the next frame (stress scene: 105 ms present
+    // stalls, 65 ms GPU gaps). Back to FIFO with pacing once the load is light.
+    m_mailboxSupported = std::find(presentModes.begin(), presentModes.end(), VK_PRESENT_MODE_MAILBOX_KHR) != presentModes.end();
+    if (m_desc.vsync && m_heavyLoadMailbox && m_mailboxSupported)
+        m_presentMode = VK_PRESENT_MODE_MAILBOX_KHR;
+    else
+        m_heavyLoadMailbox = false;
+
     if (caps.currentExtent.width != UINT32_MAX)
     {
         m_width = caps.currentExtent.width;
@@ -179,7 +192,13 @@ bool VulkanSwapchain::CreateSwapchainResources(VkSwapchainKHR oldSwapchain)
     // images under FIFO a frame that takes longer than one refresh blocks the
     // CPU unevenly in vkAcquireNextImageKHR (0 / 6 / 17 ms in a 3-frame cycle at
     // 144 Hz). The CPU lead is limited by the frames in flight, not by this.
-    const uint32_t wantedImages = std::max({ m_bufferCount, caps.minImageCount + 1u, 3u });
+    // Mailbox under heavy load: one image on screen, one waiting, and one for each
+    // frame the CPU may be ahead (frame slots). The driver still holds images back
+    // now and then (in a window); the acquire then waits in Present, after the frame
+    // was submitted (stand-in backbuffer), not before it is recorded.
+    const uint32_t mailboxImages = m_presentMode == VK_PRESENT_MODE_MAILBOX_KHR && m_heavyLoadMailbox
+                                       ? m_device->GetFramesInFlight() + 2u : 0u;
+    const uint32_t wantedImages = std::max({ m_bufferCount, caps.minImageCount + 1u, 3u, mailboxImages });
     const uint32_t imageCount = caps.maxImageCount > 0u ? std::min(wantedImages, caps.maxImageCount) : wantedImages;
 
     VkImageUsageFlags requestedUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
@@ -223,6 +242,8 @@ bool VulkanSwapchain::CreateSwapchainResources(VkSwapchainKHR oldSwapchain)
     m_swapchain = newSwapchain;
     m_lastPresentId = 0u;   // present ids count per swapchain
     m_hasPacingTimes = false;
+    m_presentWaitBypassed = false;
+    m_presentWaitSwitchFrames = 0u;
     m_refreshQueryCountdown = 0u;   // the window may be on another monitor now
 
     uint32_t actualCount = 0u;
@@ -322,6 +343,11 @@ bool VulkanSwapchain::CreateSwapchainResources(VkSwapchainKHR oldSwapchain)
     if (oldSwapchain)
         m_device->DeferDestroySwapchain(oldSwapchain, oldRetireFence);
 
+    m_proxyActive = false;
+    if (m_presentMode == VK_PRESENT_MODE_MAILBOX_KHR && m_heavyLoadMailbox &&
+        (ci.imageUsage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) != 0u)
+        m_proxyActive = CreatePresentProxy();
+
     m_currentImageIndex = kInvalidImageIndex;
     m_currentAcquireSemaphoreIndex = 0u;
     m_hasAcquiredImage = false;
@@ -353,6 +379,7 @@ void VulkanSwapchain::DestroyBackbufferResources()
     if (!m_device)
         return;
 
+    DestroyPresentProxy();
     const uint64_t retireFence = ComputeSwapchainRetireFence(*m_device, m_imageFenceValues);
 
     for (auto h : m_backbufferRTs)
@@ -452,6 +479,8 @@ void VulkanSwapchain::AcquireNextImage()
     }
 
     WaitForPresentPacing();
+    if (m_proxyActive)
+        return;   // the image is acquired in Present, after the frame was submitted
 
     m_currentAcquireSemaphoreIndex = m_device->GetCurrentFrameSlot() % static_cast<uint32_t>(m_imageAvailableSemaphores.size());
     const VkSemaphore imageAvailable = GetImageAvailableSemaphore();
@@ -464,13 +493,17 @@ void VulkanSwapchain::AcquireNextImage()
                                                   imageAvailable,
                                                   VK_NULL_HANDLE,
                                                   &m_currentImageIndex);
+    m_device->GetTimeline().Event("acquired");
     if (result == VK_SUCCESS)
     {
         if (m_currentImageIndex < m_imageFenceValues.size())
         {
             const uint64_t fenceValue = m_imageFenceValues[m_currentImageIndex];
             if (fenceValue > 0u && fenceValue > m_device->GetCompletedFenceValue())
+            {
                 m_device->WaitForFenceValue(fenceValue);
+                m_device->GetTimeline().Event("imageFenceWaited");
+            }
         }
         m_hasAcquiredImage = true;
         if (m_currentImageIndex < m_backbufferTextures.size())
@@ -555,9 +588,16 @@ double QueryRefreshMs([[maybe_unused]] const platform::NativeWindowHandle& windo
 void VulkanSwapchain::WaitForPresentPacing()
 {
     using Clock = std::chrono::steady_clock;
+    if (m_heavyLoadMailbox && m_presentMode == VK_PRESENT_MODE_MAILBOX_KHR)
+    {
+        UpdateHeavyLoadMailbox();
+        return;
+    }
     if (!IsPresentPacingActive())
     {
         m_hasPacingTimes = false;
+    m_presentWaitBypassed = false;
+    m_presentWaitSwitchFrames = 0u;
         return;
     }
     const Clock::time_point workEnd = Clock::now();
@@ -565,10 +605,60 @@ void VulkanSwapchain::WaitForPresentPacing()
     // 1) Like DXGI's frame latency: the present before the last one must be on
     //    screen before a new frame starts, so the CPU never runs ahead of the
     //    display. Bounded: a hidden or minimised window may never show one.
-    if (m_lastPresentId >= kPresentPacingLatency)
+    // Not for frames longer than the pacer can hold (more than kMaxRefreshesPerFrame
+    // refreshes of work): there no queue of presents builds up, the frame-slot fences
+    // already keep the CPU at most two frames ahead, and in a window the driver reports
+    // a present as shown only once the next frame is finished on the GPU. Waiting then
+    // stopped frame N until the GPU had finished N-1: the GPU sat idle for up to a whole
+    // frame (stress scene: 50 ms gaps at 70 ms GPU frames). Like the pacer, only after
+    // kUpFrames frames in a row (a single load hitch does not switch it off); back on
+    // after as many frames below 85 % of the limit. Measured per frame, not smoothed.
+    if (m_hasPacingTimes && m_refreshMs > 0.0)
+    {
+        const double limitMs = FramePacer::kMaxRefreshesPerFrame * m_refreshMs;
+        const double cpuMs = std::max(0.0, std::chrono::duration<double, std::milli>(workEnd - m_lastPacingEnd).count() -
+                                               static_cast<double>(m_device->GetLastSlotWaitMs()));
+        const double lastWorkMs = std::max(cpuMs, static_cast<double>(m_device->GetLastGpuFrameMs()));
+        const bool towardsOther = m_presentWaitBypassed ? lastWorkMs < limitMs * 0.85 : lastWorkMs > limitMs * 1.1;
+        m_presentWaitSwitchFrames = towardsOther ? m_presentWaitSwitchFrames + 1u : 0u;
+        if (m_presentWaitSwitchFrames >= FramePacer::kUpFrames)
+        {
+            m_presentWaitBypassed = !m_presentWaitBypassed;
+            m_presentWaitSwitchFrames = 0u;
+            Debug::Log("VulkanSwapchain: present wait %s (work %.1f ms, limit %.1f ms)",
+                       m_presentWaitBypassed ? "off" : "on", lastWorkMs, limitMs);
+            // Where the surface has mailbox: switch to it with the next frame.
+            if (m_presentWaitBypassed && m_desc.vsync && m_mailboxSupported)
+            {
+                m_heavyLoadMailbox = true;
+                m_recreatePending = true;
+                Debug::Log("VulkanSwapchain: heavy load, present mode mailbox");
+            }
+        }
+    }
+    else
+    {
+        m_presentWaitBypassed = false;
+        m_presentWaitSwitchFrames = 0u;
+    }
+    if (m_presentWaitBypassed)
+        m_device->GetTimeline().Event("presentWaitSkipped");
+    else if (m_lastPresentId >= kPresentPacingLatency)
     {
         const uint64_t target = m_lastPresentId - (kPresentPacingLatency - 1u);
+        m_device->GetTimeline().Event("presentWaitBegin");
         const VkResult result = m_device->WaitForPresent(m_swapchain, target, 50ull * 1000ull * 1000ull);
+        m_device->GetTimeline().Event(result == VK_TIMEOUT ? "presentWaitTimeout" : "presentWaitEnd");
+        if (result == VK_TIMEOUT)
+        {
+            // The present was not reported as shown within 50 ms: the frame waited the
+            // whole timeout for nothing. Counted and logged (rarely) to see it in the field.
+            ++m_presentWaitTimeouts;
+            if (m_presentWaitTimeouts == 1u || (m_presentWaitTimeouts % 100u) == 0u)
+                Debug::LogWarning("VulkanSwapchain: present wait timed out (%llu times so far, present id %llu)",
+                                  static_cast<unsigned long long>(m_presentWaitTimeouts),
+                                  static_cast<unsigned long long>(target));
+        }
         if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_ERROR_SURFACE_LOST_KHR)
             m_recreatePending = true;
     }
@@ -586,6 +676,8 @@ void VulkanSwapchain::WaitForPresentPacing()
     if (m_refreshMs <= 0.0)
     {
         m_hasPacingTimes = false;
+    m_presentWaitBypassed = false;
+    m_presentWaitSwitchFrames = 0u;
         return;
     }
     if (m_hasPacingTimes)
@@ -622,9 +714,49 @@ void VulkanSwapchain::WaitForPresentPacing()
 #endif
         while ((now = Clock::now()) < due)
             std::this_thread::yield();
+        m_device->GetTimeline().Event("pacingSleepEnd");
     }
     m_lastFrameStart = Clock::now();
     m_lastPacingEnd = m_lastFrameStart;
+    m_hasPacingTimes = true;
+}
+
+void VulkanSwapchain::UpdateHeavyLoadMailbox()
+{
+    // Same measure as the FIFO side: max(CPU without the slot wait, GPU) of the last
+    // frame; back to FIFO after kUpFrames frames in a row below 85 % of the limit.
+    using Clock = std::chrono::steady_clock;
+    const Clock::time_point workEnd = Clock::now();
+    if (m_refreshQueryCountdown == 0u)
+    {
+        m_refreshMs = QueryRefreshMs(m_desc.windowHandle);
+        m_refreshQueryCountdown = 120u;
+    }
+    --m_refreshQueryCountdown;
+    m_device->GetTimeline().Event("presentWaitSkipped");
+    if (m_hasPacingTimes && m_refreshMs > 0.0)
+    {
+        const double limitMs = FramePacer::kMaxRefreshesPerFrame * m_refreshMs;
+        const double cpuMs = std::max(0.0, std::chrono::duration<double, std::milli>(workEnd - m_lastPacingEnd).count() -
+                                               static_cast<double>(m_device->GetLastSlotWaitMs()));
+        const double lastWorkMs = std::max(cpuMs, static_cast<double>(m_device->GetLastGpuFrameMs()));
+        m_presentWaitSwitchFrames = lastWorkMs < limitMs * 0.85 ? m_presentWaitSwitchFrames + 1u : 0u;
+        if (m_presentWaitSwitchFrames >= FramePacer::kUpFrames)
+        {
+            m_heavyLoadMailbox = false;
+            m_presentWaitSwitchFrames = 0u;
+            m_recreatePending = true;
+            Debug::Log("VulkanSwapchain: load light again (work %.1f ms, limit %.1f ms), present mode fifo",
+                       lastWorkMs, limitMs);
+        }
+    }
+    else if (m_refreshMs <= 0.0)
+    {
+        m_heavyLoadMailbox = false;   // no refresh rate: no limit to compare with
+        m_recreatePending = true;
+    }
+    m_lastPacingEnd = workEnd;
+    m_lastFrameStart = workEnd;
     m_hasPacingTimes = true;
 }
 
@@ -645,7 +777,7 @@ SwapchainFrameStatus VulkanSwapchain::QueryFrameStatus() const
 {
     SwapchainFrameStatus status{};
     status.bufferCount = static_cast<uint32_t>(m_backbufferTextures.size());
-    status.currentBackbufferIndex = HasUsableBackbuffer() ? m_currentImageIndex : 0u;
+    status.currentBackbufferIndex = HasUsableBackbuffer() && !m_proxyActive ? m_currentImageIndex : 0u;
     status.hasRenderableBackbuffer = HasUsableBackbuffer();
     status.resizePending = m_recreatePending;
     status.lastSubmissionFenceValue = (m_currentImageIndex < m_imageFenceValues.size()) ? m_imageFenceValues[m_currentImageIndex] : 0u;
@@ -689,6 +821,11 @@ void VulkanSwapchain::Present(bool vsync)
         m_recreatePending = true;
     }
 
+    if (m_swapchain && m_proxyActive)
+    {
+        PresentFromProxy();
+        return;
+    }
     if (!m_swapchain || !m_hasAcquiredImage)
         return;
 
@@ -730,7 +867,9 @@ void VulkanSwapchain::Present(bool vsync)
     const TextureHandle presentedHandle = m_currentImageIndex < m_backbufferTextures.size()
         ? m_backbufferTextures[m_currentImageIndex]
         : TextureHandle::Invalid();
+    m_device->GetTimeline().Event("presentCall");
     const VkResult result = vkQueuePresentKHR(m_device->GetGraphicsQueue(), &present);
+    m_device->GetTimeline().Event("presentReturn");
     if (pacing && (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR))
         m_lastPresentId = presentId;
     StampSwapchainBackbufferState(*m_device, presentedHandle, ResourceState::Present, submittedFenceValue);
@@ -783,6 +922,8 @@ void VulkanSwapchain::Resize(uint32_t width, uint32_t height)
 
 TextureHandle VulkanSwapchain::GetBackbufferTexture(uint32_t index) const
 {
+    if (m_proxyActive)
+        return HasUsableBackbuffer() ? m_proxyTexture : TextureHandle::Invalid();
     if (!HasUsableBackbuffer() || index != m_currentImageIndex)
         return TextureHandle::Invalid();
     return index < m_backbufferTextures.size() ? m_backbufferTextures[index] : TextureHandle::Invalid();
@@ -790,6 +931,8 @@ TextureHandle VulkanSwapchain::GetBackbufferTexture(uint32_t index) const
 
 RenderTargetHandle VulkanSwapchain::GetBackbufferRenderTarget(uint32_t index) const
 {
+    if (m_proxyActive)
+        return HasUsableBackbuffer() ? m_proxyRT : RenderTargetHandle::Invalid();
     if (!HasUsableBackbuffer() || index != m_currentImageIndex)
         return RenderTargetHandle::Invalid();
     return index < m_backbufferRTs.size() ? m_backbufferRTs[index] : RenderTargetHandle::Invalid();
@@ -807,6 +950,186 @@ VkSemaphore VulkanSwapchain::GetRenderFinishedSemaphore() const noexcept
     if (m_renderFinishedSemaphores.empty())
         return VK_NULL_HANDLE;
     return m_currentImageIndex < m_renderFinishedSemaphores.size() ? m_renderFinishedSemaphores[m_currentImageIndex] : VK_NULL_HANDLE;
+}
+
+bool VulkanSwapchain::CreatePresentProxy()
+{
+    RenderTargetDesc desc{};
+    desc.width = m_width;
+    desc.height = m_height;
+    desc.hasColor = true;
+    desc.hasDepth = false;
+    desc.colorFormat = m_engineColorFormat;
+    m_proxyRT = m_device->CreateRenderTarget(desc);
+    const auto* rt = m_device->GetResources().renderTargets.Get(m_proxyRT);
+    auto* tex = rt ? m_device->GetResources().textures.Get(rt->colorHandle) : nullptr;
+    if (!tex || tex->format != m_colorFormat)
+    {
+        Debug::LogWarning("VulkanSwapchain: stand-in backbuffer not created, acquire stays at frame start");
+        DestroyPresentProxy();
+        return false;
+    }
+    tex->presentProxy = true;
+    m_proxyTexture = rt->colorHandle;
+
+    VkCommandPoolCreateInfo pci{ VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
+    pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    pci.queueFamilyIndex = m_device->GetGraphicsQueueFamily();
+    if (vkCreateCommandPool(m_device->GetVkDevice(), &pci, nullptr, &m_blitPool) != VK_SUCCESS)
+    {
+        DestroyPresentProxy();
+        return false;
+    }
+    const uint32_t count = static_cast<uint32_t>(m_images.size());
+    m_blitCommands.assign(count, VK_NULL_HANDLE);
+    m_blitFences.assign(count, VK_NULL_HANDLE);
+    VkCommandBufferAllocateInfo ai{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
+    ai.commandPool = m_blitPool;
+    ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    ai.commandBufferCount = count;
+    VkFenceCreateInfo fci{ VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+    fci.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+    bool ok = count > 0u && vkAllocateCommandBuffers(m_device->GetVkDevice(), &ai, m_blitCommands.data()) == VK_SUCCESS;
+    for (uint32_t i = 0u; ok && i < count; ++i)
+        ok = vkCreateFence(m_device->GetVkDevice(), &fci, nullptr, &m_blitFences[i]) == VK_SUCCESS;
+    if (!ok)
+    {
+        DestroyPresentProxy();
+        return false;
+    }
+    m_proxyAcquireCounter = 0u;
+    Debug::Log("VulkanSwapchain: stand-in backbuffer %ux%u, acquire at present", m_width, m_height);
+    return true;
+}
+
+void VulkanSwapchain::DestroyPresentProxy()
+{
+    if (!m_device)
+        return;
+    const bool any = m_blitPool != VK_NULL_HANDLE || m_proxyRT.IsValid();
+    if (any)
+        vkDeviceWaitIdle(m_device->GetVkDevice());   // rare (mode switch, resize): frame and copies may still use it
+    for (VkFence fence : m_blitFences)
+        if (fence)
+            vkDestroyFence(m_device->GetVkDevice(), fence, nullptr);
+    m_blitFences.clear();
+    m_blitCommands.clear();
+    if (m_blitPool)
+        vkDestroyCommandPool(m_device->GetVkDevice(), m_blitPool, nullptr);
+    m_blitPool = VK_NULL_HANDLE;
+    if (m_proxyRT.IsValid())
+        m_device->DestroyRenderTarget(m_proxyRT);
+    m_proxyRT = RenderTargetHandle::Invalid();
+    m_proxyTexture = TextureHandle::Invalid();
+    m_proxyActive = false;
+}
+
+void VulkanSwapchain::PresentFromProxy()
+{
+    const auto presentStart = std::chrono::steady_clock::now();
+    auto* proxy = m_device->GetResources().textures.Get(m_proxyTexture);
+    if (!proxy || m_imageAvailableSemaphores.empty())
+    {
+        m_recreatePending = true;
+        return;
+    }
+    const VkDevice device = m_device->GetVkDevice();
+    m_currentAcquireSemaphoreIndex = m_proxyAcquireCounter++ % static_cast<uint32_t>(m_imageAvailableSemaphores.size());
+    const VkSemaphore imageAvailable = m_imageAvailableSemaphores[m_currentAcquireSemaphoreIndex];
+
+    uint32_t imageIndex = 0u;
+    const VkResult acquire = vkAcquireNextImageKHR(device, m_swapchain, UINT64_MAX, imageAvailable, VK_NULL_HANDLE, &imageIndex);
+    m_device->GetTimeline().Event("acquired");
+    if (acquire == VK_ERROR_OUT_OF_DATE_KHR || (acquire != VK_SUCCESS && acquire != VK_SUBOPTIMAL_KHR) ||
+        imageIndex >= m_images.size() || imageIndex >= m_blitCommands.size())
+    {
+        m_recreatePending = true;
+        return;
+    }
+
+    // The copy of this image's last frame is finished (normally long ago).
+    vkWaitForFences(device, 1u, &m_blitFences[imageIndex], VK_TRUE, UINT64_MAX);
+    vkResetFences(device, 1u, &m_blitFences[imageIndex]);
+    const VkCommandBuffer cmd = m_blitCommands[imageIndex];
+    vkResetCommandBuffer(cmd, 0u);
+    VkCommandBufferBeginInfo bi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(cmd, &bi);
+
+    // Stand-in: everything submitted before on this queue (the frame) wrote it.
+    VkImageMemoryBarrier toCopy[2]{};
+    toCopy[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    toCopy[0].srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    toCopy[0].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    toCopy[0].oldLayout = proxy->contentsUndefined ? VK_IMAGE_LAYOUT_UNDEFINED : m_device->GetAuthoritativeTextureLayout(*proxy);
+    toCopy[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    toCopy[0].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toCopy[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toCopy[0].image = proxy->image;
+    toCopy[0].subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u };
+    toCopy[1] = toCopy[0];
+    toCopy[1].srcAccessMask = 0u;
+    toCopy[1].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    toCopy[1].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    toCopy[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    toCopy[1].image = m_images[imageIndex];
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0u,
+                         0u, nullptr, 0u, nullptr, 2u, toCopy);
+    VkImageCopy region{};
+    region.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 0u, 1u };
+    region.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 0u, 1u };
+    region.extent = { std::min(proxy->width, m_width), std::min(proxy->height, m_height), 1u };
+    vkCmdCopyImage(cmd, proxy->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                   m_images[imageIndex], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1u, &region);
+    VkImageMemoryBarrier toPresent = toCopy[1];
+    toPresent.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    toPresent.dstAccessMask = 0u;
+    toPresent.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    toPresent.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0u,
+                         0u, nullptr, 0u, nullptr, 1u, &toPresent);
+    vkEndCommandBuffer(cmd);
+    // The stand-in stays in TRANSFER_SRC = its "Present" state; the next frame
+    // transitions it from there (srcStage of Present covers this copy).
+    proxy->contentsUndefined = false;
+    m_device->SetAuthoritativeTextureState(*proxy, ResourceState::Present, ResourceStateAuthority::BackendResource,
+                                           proxy->stateRecord.lastSubmissionFenceValue);
+
+    const VkSemaphore renderFinished = m_renderFinishedSemaphores[imageIndex];
+    const VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    VkSubmitInfo submit{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
+    submit.waitSemaphoreCount = 1u;
+    submit.pWaitSemaphores = &imageAvailable;
+    submit.pWaitDstStageMask = &waitStage;
+    submit.commandBufferCount = 1u;
+    submit.pCommandBuffers = &cmd;
+    submit.signalSemaphoreCount = 1u;
+    submit.pSignalSemaphores = &renderFinished;
+    if (vkQueueSubmit(m_device->GetGraphicsQueue(), 1u, &submit, m_blitFences[imageIndex]) != VK_SUCCESS)
+    {
+        Debug::LogError("VulkanSwapchain: stand-in copy submit failed");
+        m_recreatePending = true;
+        return;
+    }
+
+    VkPresentInfoKHR present{ VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
+    present.waitSemaphoreCount = 1u;
+    present.pWaitSemaphores = &renderFinished;
+    present.swapchainCount = 1u;
+    present.pSwapchains = &m_swapchain;
+    present.pImageIndices = &imageIndex;
+    m_device->GetTimeline().Event("presentCall");
+    const VkResult result = vkQueuePresentKHR(m_device->GetGraphicsQueue(), &present);
+    m_device->GetTimeline().Event("presentReturn");
+    m_device->SetBackendPresentTime(
+        std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - presentStart).count());
+    if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR)
+        m_recreatePending = true;
+    else if (result != VK_SUCCESS)
+    {
+        m_recreatePending = true;
+        Debug::LogError("VulkanSwapchain: vkQueuePresentKHR failed (%d)", static_cast<int>(result));
+    }
 }
 
 void VulkanSwapchain::NotifyCurrentImageSubmitted(uint64_t fenceValue) noexcept

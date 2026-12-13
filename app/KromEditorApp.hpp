@@ -55,6 +55,8 @@ namespace engine::serialization { struct JsonValue; }
 
 namespace engine::app {
 
+struct McpTimelineHub;   // KromEditorAppMcp.cpp: device frame timeline shared by gpu_timeline calls
+
 struct EditorUiPreview;   // KromEditorAppMcpUi.cpp
 
 struct KromEditorAppConfig
@@ -490,6 +492,8 @@ private:
     uint16_t                                    m_mcpPort = 0u;       // port of the running server
     bool                                        m_mcpStartFailed = false;
     std::atomic<uint32_t>                       m_mcpGpuTimingUsers{0u}; // frame_stats calls measuring GPU passes
+    std::shared_ptr<McpTimelineHub>             m_mcpTimelineHub;            // created by the first gpu_timeline call
+    void ProcessMcpTimelineReleases();   // main thread, once per frame (KromEditorAppMcp.cpp)
     double                                      m_platformWindowsMs = 0.0;   // detached editor windows, last frame
     uint32_t                                    m_platformWindowCount = 0u;
     uint64_t                                    m_mcpFrameIndex = 0u;

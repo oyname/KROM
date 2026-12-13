@@ -22,6 +22,8 @@ struct ScriptInstance
     std::unique_ptr<ComponentScript> script;
     std::unordered_map<std::string, ScriptFieldValue> fieldValues;
     bool                             started = false;
+    // From the registry when created there; true (runs OnFixedUpdate) otherwise.
+    bool                             hasFixedUpdate = true;
 
     ScriptInstance() = default;
     ScriptInstance(std::string cls, std::unique_ptr<ComponentScript> s)
@@ -185,6 +187,9 @@ public:
 
     // OnFixedUpdate an alle gestarteten Scripts (ein fester Physikschritt).
     void FixedUpdate(float fixedDeltaTime, EntityID entity, const ScriptServices& services = {});
+    // Whether FixedUpdate would call any OnFixedUpdate that does something: a started
+    // script of a class that overrides it (or of unknown class), entity active.
+    [[nodiscard]] bool NeedsFixedUpdate(const ecs::World& world, EntityID entity) const;
     // OnLateUpdate an alle gestarteten Scripts (nach Physik und Animation).
     void LateUpdate(float deltaTime, EntityID entity, const ScriptServices& services = {});
 

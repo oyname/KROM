@@ -725,12 +725,27 @@ void GameSimulation::UpdateScripts(ecs::World& world, const platform::IInput* in
         // Nach Scripts/Destroy/Szenenwechsel, vor dem TransformSystem: Sync liest
         // die von Scripts gesetzten Transforms, WriteBack markiert sie dirty.
         const uint32_t fixedSteps = m_fixedStep.Advance(deltaSeconds);
+        // Only scripts that override OnFixedUpdate need the per-step write-back and
+        // sync around it; without any the steps run as when there are no scripts.
+        // Decided after OnUpdate (scripts are started) and before the first step: a
+        // script that has none cannot add one during the steps.
+        bool fixedScripts = false;
+        for (const EntityID id : m_scriptEntities)
+        {
+            if (!world.IsAlive(id))
+                continue;
+            if (const auto* scripts = world.Get<script::ScriptList>(id); scripts && scripts->NeedsFixedUpdate(world, id))
+            {
+                fixedScripts = true;
+                break;
+            }
+        }
 #if KROM_GAMEPLAY_HAS_PHYSICS
         physicsWorld.Sync(world);
 #endif
         for (uint32_t step = 0; step < fixedSteps; ++step)
         {
-            if (!m_scriptEntities.empty())
+            if (fixedScripts)
             {
 #if KROM_GAMEPLAY_HAS_PHYSICS
                 // OnFixedUpdate sieht die echte Physik-Pose, nicht die interpolierte.
