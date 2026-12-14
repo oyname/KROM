@@ -2385,6 +2385,37 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             return true;
         }});
 
+    // ----------------------------------------------------------- viewport_pick
+    server.AddTool({"viewport_pick",
+        "Clicks into the scene view as the left mouse button does: picks the object under the point "
+        "(u, v in 0..1 of the scene image, 0,0 = top left), selects it and reveals it in the hierarchy. "
+        "Returns the picked entity and how long the pick took. Does not change the scene.",
+        R"j({"type":"object","required":["u","v"],"properties":{)j"
+        R"j("u":{"type":"number","description":"0..1 from the left edge of the scene image"},)j"
+        R"j("v":{"type":"number","description":"0..1 from the top edge of the scene image"},)j"
+        R"j("additive":{"type":"boolean","description":"As with Ctrl held: add to the selection"}}})j",
+        [this, entitySummary](McpCall& call) {
+            auto& ctx = *m_editorFrameCtx;
+            const auto* u = call.Args().Get("u");
+            const auto* v = call.Args().Get("v");
+            if (!u || !v || !u->IsNumber() || !v->IsNumber())
+            {
+                call.Fail("u and v are required numbers");
+                return true;
+            }
+            const auto* additive = call.Args().Get("additive");
+            const auto start = std::chrono::steady_clock::now();
+            const EntityID picked = renderer::addons::editor::PickViewportEntityAtUv(
+                ctx, static_cast<float>(std::clamp(u->numVal, 0.0, 1.0)), static_cast<float>(std::clamp(v->numVal, 0.0, 1.0)),
+                additive && additive->IsBool() && additive->boolVal);
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+            char timing[64];
+            std::snprintf(timing, sizeof(timing), "%.3f", ms);
+            call.Finish(JsonResult("{\"picked\":" + (picked.IsValid() ? entitySummary(picked) : std::string("null")) +
+                                   ",\"pickMs\":" + timing + "}"));
+            return true;
+        }});
+
     // ===================================================================
     // Scripts: read the script API, create a script from the editor's
     // template, attach it (undo step) and build the project's script module.

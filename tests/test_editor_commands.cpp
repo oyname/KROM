@@ -5565,18 +5565,19 @@ static void TestHierarchyFoldoutsSurvivePlay(test::TestContext& ctx)
         CHECK_EQ(ctx, hierarchy->StateStorage.GetInt(id, -1), expectedOpen);
     };
 
-    toggle(branchId, 0);
+    // Rows start closed (as in Unity): open both first.
+    toggle(rootId, 1);
+    toggle(branchId, 1);
     CHECK(ctx, BeginPlaySession(editor));
     CHECK(ctx, EndPlaySession(editor));
     CHECK(ctx, state.selectedEntity.IsValid() && state.selectedEntity != branch);
-    toggle(branchId, 1); // The restored branch was visible and still closed.
+    toggle(branchId, 0); // The restored branch was visible and still open.
 
-    toggle(branchId, 0);
     toggle(rootId, 0);
     CHECK(ctx, BeginPlaySession(editor));
     CHECK(ctx, EndPlaySession(editor));
     toggle(rootId, 1);
-    toggle(branchId, 1);
+    toggle(branchId, 1); // Hidden during Play, restored as closed.
 
     ClearEditorHistory(state);
     ImGui::DestroyContext(gui);
@@ -5672,18 +5673,25 @@ static void TestHierarchyFoldoutsSurviveRestart(test::TestContext& ctx)
         {
             CHECK_EQ(ctx, hierarchy->StateStorage.GetInt(rootId, -1), 0);
             toggle(rootId, 1);
+            // The rows are rebuilt on the next frame: the branch shows from then on.
+            frame();
             // The branch was hidden on startup but must still restore as closed.
             CHECK_EQ(ctx, hierarchy->StateStorage.GetInt(branchId, -1), 0);
             toggle(branchId, 1);
         }
         else
         {
+            // Rows start closed: open both, then close them again, so the saved
+            // states are explicit.
+            toggle(rootId, 1);
+            toggle(branchId, 1);
             toggle(branchId, 0);
             toggle(rootId, 0);
         }
-        CHECK_EQ(ctx, saves, run == 2 ? 0 : 2);
+        const int expectedSaves = run == 0 ? 4 : (run == 1 ? 2 : 0);
+        CHECK_EQ(ctx, saves, expectedSaves);
         frame();
-        CHECK_EQ(ctx, saves, run == 2 ? 0 : 2); // No disk writes on unchanged frames.
+        CHECK_EQ(ctx, saves, expectedSaves); // No disk writes on unchanged frames.
         CHECK(ctx, state.hierarchyOpenStates["Other"]["branch"]);
         ImGui::DestroyContext(gui);
         ImGui::SetCurrentContext(previous);

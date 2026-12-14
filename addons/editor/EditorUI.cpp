@@ -702,6 +702,8 @@ static bool PickMeshlessColliders(EditorFrameContext& ctx, const collision::Ray&
     return true;
 }
 
+EntityID PickViewportEntityAt(EditorFrameContext& ctx, ImVec2 mouse, bool additive);
+
 static void SelectEntityUnderMouse(EditorFrameContext& ctx)
 {
     // Gizmo- oder OBB-Drag hat Vorrang — Entity-Selektion überspringen.
@@ -723,9 +725,17 @@ static void SelectEntityUnderMouse(EditorFrameContext& ctx)
         return;
     }
 
-    const ImVec2 mouse = io.MousePos;
+    PickViewportEntityAt(ctx, io.MousePos, io.KeyCtrl);
+}
+
+// The viewport click without the input checks: picks at a screen point and
+// selects (additive = Ctrl held). Also used by the editor MCP (viewport_pick).
+EntityID PickViewportEntityAt(EditorFrameContext& ctx, const ImVec2 mouse, const bool additive)
+{
+    EntityID selectedByPick = NULL_ENTITY;
     const auto selectInViewport = [&](EntityID entity) {
-        if (io.KeyCtrl)
+        selectedByPick = entity;
+        if (additive)
             AddToMultiSelection(ctx, entity);
         else
         {
@@ -738,10 +748,10 @@ static void SelectEntityUnderMouse(EditorFrameContext& ctx)
     };
 
     // Editor-Symbole (Licht, Partikel, Audio) liegen ueber der Szene und haben Vorrang.
-    if (const EntityID icon = PickEditorIcon(ctx, mouse, /*cycleFromSelection=*/!io.KeyCtrl); icon.IsValid())
+    if (const EntityID icon = PickEditorIcon(ctx, mouse, /*cycleFromSelection=*/!additive); icon.IsValid())
     {
         selectInViewport(icon);
-        return;
+        return selectedByPick;
     }
 
     const SceneScreenRect view = GetSceneScreenRect(ctx);
@@ -814,23 +824,23 @@ static void SelectEntityUnderMouse(EditorFrameContext& ctx)
         // Variante A: modernes Gizmo mit EditorCameraGizmoComponent
         if (ctx.world.Get<EditorMaterialPreviewComponent>(hit.entity) != nullptr)
         {
-            return;
+            return NULL_ENTITY;
         }
         else if (ctx.world.Get<EditorDpadGizmoComponent>(hit.entity) != nullptr)
         {
-            return;
+            return NULL_ENTITY;
         }
         else if (ctx.world.Get<EditorRotateGizmoComponent>(hit.entity) != nullptr)
         {
-            return;
+            return NULL_ENTITY;
         }
         else if (ctx.world.Get<EditorScaleGizmoComponent>(hit.entity) != nullptr)
         {
-            return;
+            return NULL_ENTITY;
         }
         else if (ctx.world.Get<EditorAssetThumbnailComponent>(hit.entity) != nullptr)
         {
-            return;
+            return NULL_ENTITY;
         }
         else if (const auto* gizmo = ctx.world.Get<EditorCameraGizmoComponent>(hit.entity))
         {
@@ -863,17 +873,18 @@ static void SelectEntityUnderMouse(EditorFrameContext& ctx)
 
         selectInViewport(pickedEntity);
         // Kamera per Viewport angeklickt → Vorschau einmalig öffnen.
-        if (!io.KeyCtrl && ctx.world.Has<CameraComponent>(pickedEntity))
+        if (!additive && ctx.world.Has<CameraComponent>(pickedEntity))
             ctx.state.cameraPreviewLastAutoOpenSelection = NULL_ENTITY;
-        return;
+        return selectedByPick;
     }
 
-    if (!io.KeyCtrl)
+    if (!additive)
     {
         ClearMultiSelection(ctx);
         ctx.state.hierarchyRevealEntity = NULL_ENTITY;
         ctx.state.hierarchyHighlightedEntity = NULL_ENTITY;
     }
+    return selectedByPick;
 }
 
 static void UpdateEditorCamera(EditorFrameContext& ctx)
@@ -1061,6 +1072,12 @@ static void DrawCameraPreviewWindow(EditorFrameContext& ctx)
 }
 
 } // namespace
+
+EntityID PickViewportEntityAtUv(EditorFrameContext& ctx, float u, float v, bool additive)
+{
+    const SceneScreenRect view = GetSceneScreenRect(ctx);
+    return PickViewportEntityAt(ctx, ImVec2(view.min.x + u * view.size.x, view.min.y + v * view.size.y), additive);
+}
 
 namespace {
 

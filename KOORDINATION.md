@@ -17,6 +17,35 @@ müssen aber weiter bauen und starten; ein OpenGL-Bruch durch gemeinsamen Code i
 
 ---
 
+## Editor: Hierarchie baut ihre Zeilen nur bei Änderungen, zugeklappt als Standard; MCP viewport_pick (Claude, 2026-12-14)
+
+Branch `feat/bvh4`. Stadt (10371 Entities, Editor ohne Play): Hierarchie 5,05 ms pro
+Frame (Sortieren 0,85, Zeilen 4,0), obwohl nur ~40 Zeilen sichtbar sind.
+
+- `addons/editor/EditorUIHierarchy.cpp`: flache Liste der gezeigten Zeilen
+  (`HierarchyRowCache`: Entity, Tiefe, ID des Elternknotens, Filter, Kinder, offen),
+  neu gebaut nur bei Änderung, wie TreeView (Unity) / Scene Outliner (Unreal). Signatur:
+  `World::StructureVersion`, Entity-Zahl, ein dichter Durchlauf über `ParentComponent`
+  und `EditorHierarchyComponent` (Umhängen/Umsortieren ändern nur Werte), Filter,
+  Prefab-Modus, Hervorhebung, Reveal, Szene, ImGui-Kontext/Fenster. Während einer Suche
+  jeden Frame neu (Namen sind nicht in der Signatur). Ein Klick auf den Pfeil speichert den
+  Zustand und baut im nächsten Frame neu.
+- Gezeichnet mit `ImGuiListClipper`; die Reveal-Zeile per `IncludeItemByIndex`. Zeilen ohne
+  Tree-Push, eingerückt nach Tiefe; die Knoten-ID ist wie vorher der Hash der stabilen id mit
+  der ID des Elternknotens (`PushOverrideID`), gespeicherte Foldouts bleiben gültig.
+- Ohne gespeicherten Zustand ist ein Knoten jetzt zu (vorher `DefaultOpen`), außer in
+  Suchergebnissen und auf dem Weg zu einer Reveal-Zeile (die werden geöffnet und gespeichert).
+- Tests `Hierarchy foldouts survive Play and Stop / editor restart` an „zu als Standard“
+  angepasst (erst öffnen, dann schließen); ein Frame mehr nach dem Öffnen, bevor die Kinder
+  geprüft werden.
+- `PickViewportEntityAtUv` (EditorCommands.hpp): der Viewport-Klick ohne Eingabeprüfung,
+  `SelectEntityUnderMouse` ruft ihn auf. MCP `viewport_pick {u, v, additive}` klickt in die
+  Szene und gibt Entity und `pickMs` zurück.
+- Ergebnis Stadt (Editor ohne Play): editorUi 6,9 → 3,5 ms, CPU 27 → 20 ms; Pick 0,8 ms.
+- Offen: Laden der Stadt 151 s, davon „materials“ 145 s (nächster Eintrag); renderOther
+  9,6 ms; UIPass 8 ms ohne ImGui-Anteil (Render 0,01, Vulkan 0,05 ms).
+- Tests: krom_tests komplett und `--gi` grün.
+
 ## Editor: gleiche lokale Materialänderungen teilen ein Laufzeitmaterial (Claude, 2026-12-14)
 
 Branch `feat/bvh4`. Befund in der Testszene `Stadt` (5184 statische Prefab-Instanzen):

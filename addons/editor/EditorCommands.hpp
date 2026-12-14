@@ -21,6 +21,10 @@ bool UndoEditorHistory(EditorFrameContext& ctx);
 bool RedoEditorHistory(EditorFrameContext& ctx);
 
 [[nodiscard]] EditorEntityId GetStableEditorEntityId(EditorFrameContext& ctx, EntityID entity);
+// Picks in the scene view at (u, v) in 0..1 of its image, as a left click there
+// (additive = Ctrl held): selects the hit and reveals it in the hierarchy.
+// Returns the picked entity, or NULL_ENTITY when nothing was hit.
+EntityID PickViewportEntityAtUv(EditorFrameContext& ctx, float u, float v, bool additive = false);
 [[nodiscard]] EntityID ResolveEditorEntity(const EditorFrameContext& ctx, EditorEntityId id);
 // Gizmos, previews, thumbnails and other helper entities the hierarchy never shows.
 [[nodiscard]] bool IsEditorRuntimeEntity(EditorFrameContext& ctx, EntityID id);
