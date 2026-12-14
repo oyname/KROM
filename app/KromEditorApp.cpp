@@ -7290,7 +7290,6 @@ void KromEditorApp::ProcessPendingSceneSwitch()
             // pass used to run inside EnsureCameraGizmos.
             renderer::addons::editor::ResolveMaterialAssetBindings(*m_editorFrameCtx);
             stageDone("meshes: material pass");
-            collectAssetEntities();
         }
         else
             SyncEditorSceneState(SceneSyncStep::Meshes);
@@ -7299,15 +7298,11 @@ void KromEditorApp::ProcessPendingSceneSwitch()
         ShowSceneLoadProgress(0.75f, Translate("scene.phase.materials"));
         return;
     case Stage::Materials:
-        if (job->openingProject)
-        {
-            if (!processAssets(job->assetEntities.size(), [&](size_t index) {
-                    renderer::addons::editor::ResolveMaterialAssetBindings(
-                        *m_editorFrameCtx, {&job->assetEntities[index], 1});
-                }))
-                return;
-        }
-        else
+        // Opening a project, the meshes stage already resolved the materials of
+        // every entity ("meshes: material pass"). A second pass per entity, spread
+        // over frames, did the same again and took minutes in large scenes (10000
+        // entities: 164 s), since every frame of it saw changed materials.
+        if (!job->openingProject)
             SyncEditorSceneState(SceneSyncStep::Materials);
         stageDone("materials");
         job->stage = Stage::Prefabs;

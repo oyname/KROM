@@ -17,6 +17,23 @@ müssen aber weiter bauen und starten; ein OpenGL-Bruch durch gemeinsamen Code i
 
 ---
 
+## Editor: Projekt öffnen ohne zweiten Material-Durchlauf (Claude, 2026-12-14)
+
+Branch `feat/bvh4`. Projekt mit der Szene `Stadt` (10371 Entities) öffnen: 171 s, davon
+„materials“ 164 s; der Rechner war währenddessen insgesamt langsam, das MCP antwortete
+~170 s nicht. Ursache: Beim Projekt-Öffnen löst „meshes: material pass“ schon die
+Materialien aller Entities auf; Stage::Materials tat dasselbe danach noch einmal pro Entity,
+in 6-ms-Scheiben über viele Frames.
+
+- `app/KromEditorApp.cpp`: Stage::Materials beim Projekt-Öffnen leer (der Szenenwechsel ruft
+  weiter `SyncEditorSceneState(SceneSyncStep::Materials)`); `collectAssetEntities()` nach dem
+  Material-Durchlauf entfällt (nur dieser Schritt nutzte die Liste).
+- Ergebnis: Projekt-Öffnen Stadt 171 s → 6,6 s („materials“ 163889 → 105 ms).
+- Offen: „meshes: material pass“ 2,9 s, davon der größte Teil `NormalizeMaterialAssetPath`
+  (Dateisystem je Aufruf); warum die Frames während der Scheiben so teuer waren, ist nicht
+  geklärt (eine Materialänderung schreibt im BVH nur die Instanztabelle neu).
+- Tests: krom_tests komplett grün.
+
 ## Editor: Hierarchie baut ihre Zeilen nur bei Änderungen, zugeklappt als Standard; MCP viewport_pick (Claude, 2026-12-14)
 
 Branch `feat/bvh4`. Stadt (10371 Entities, Editor ohne Play): Hierarchie 5,05 ms pro
