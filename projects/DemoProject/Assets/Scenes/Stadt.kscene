@@ -1,0 +1,227 @@
+{
+  "scene": "Stadt",
+  "entityCount": 3,
+  "version": 2,
+  "persistent": false,
+  "environment": {
+    "texturePath": "Textures\\autumn_field_puresky_2k.hdr",
+    "enableIBL": true,
+    "removeSunFromLighting": true,
+    "iblIntensity": 1,
+    "backgroundColor": [
+      0,
+      0,
+      0,
+      1
+    ],
+    "ambientColor": [
+      0.02,
+      0.02,
+      0.03
+    ],
+    "ambientIntensity": 1,
+    "exposureEv": 1,
+    "exposureMode": "fixed",
+    "autoExposureMinEv": -4,
+    "autoExposureMaxEv": 4,
+    "autoExposureToBright": 3,
+    "autoExposureToDark": 1,
+    "probeBakePasses": 2
+  },
+  "entities": [
+    {
+      "entityId": 1,
+      "entityIndex": 0,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Stresstest"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "5b1e7c42-9a3d-4f60-8c21-6d0e2f9a4b17"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [
+            0,
+            0,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
+          "inheritParentScale": true
+        },
+        {
+          "type": "ScriptList",
+          "scripts": [
+            {
+              "class": "LevelSpawner",
+              "fields": {
+                "buildingPrefab": "Prefabs/cubue2.prefab",
+                "pillarPrefab": "Prefabs/saeule.prefab",
+                "groundPrefab": "Prefabs/plate.prefab",
+                "moverPrefab": "Prefabs/car.prefab",
+                "blocks": 24,
+                "blockSize": 24,
+                "movers": 80,
+                "seed": 1
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "entityId": 513,
+      "entityIndex": 2,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Camera"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "d7c83ac3-e329-aec4-4971-37caf25d6fe8"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [
+            2,
+            6,
+            120
+          ],
+          "localRotation": [
+            0,
+            0,
+            2.80197e-09,
+            1
+          ],
+          "localScale": [
+            0.999999,
+            0.999993,
+            1
+          ],
+          "inheritParentScale": true
+        },
+        {
+          "type": "CameraComponent",
+          "projection": 0,
+          "fovYDeg": 60,
+          "nearPlane": 0.05,
+          "farPlane": 1000,
+          "orthoSize": 10,
+          "aspectRatio": 1.77778,
+          "renderLayer": 0,
+          "cullingMask": 4294967037,
+          "isMain": true,
+          "backgroundMode": 1,
+          "clearColor": [
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        {
+          "type": "ScriptList",
+          "scripts": [
+            {
+              "class": "CameraController",
+              "fields": {
+                "mouseSensitivity": 0.12,
+                "moveSpeed": 12,
+                "fastMultiplier": 4,
+                "turnSpeedDegPerSecond": 55
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "entityId": 769,
+      "entityIndex": 3,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Sun"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "c3f4a8d1-27b6-4e95-b0a8-1f7d53e6c902"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [
+            0,
+            30,
+            0
+          ],
+          "localRotation": [
+            -0.408218,
+            -0.23457,
+            -0.109382,
+            0.875426
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
+          "inheritParentScale": true
+        },
+        {
+          "type": "LightComponent",
+          "lightType": 0,
+          "color": [
+            1,
+            0.98,
+            0.94
+          ],
+          "intensity": 5,
+          "range": 100,
+          "spotInnerDeg": 18,
+          "spotOuterDeg": 35,
+          "castShadows": false,
+          "layerMask": 4294967295,
+          "shadowEnabled": false,
+          "shadowFilter": 2,
+          "shadowResolution": 2048,
+          "shadowBias": 0.0005,
+          "shadowNormalBiasTexels": 1,
+          "shadowMaxDistance": 46.5,
+          "shadowStrength": 1,
+          "shadowCascadeCount": 2,
+          "shadowCascadeLambda": 0.9,
+          "shadowLightSize": 0.1,
+          "contactShadows": false
+        }
+      ]
+    }
+  ]
+}
