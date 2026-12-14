@@ -133,6 +133,11 @@ static const float RC_SUM_SCALE = 256.0f;
 // state after the depths (RC_NEE: RGB9E5 and the weight, over the last frames as the
 // bins); RC_IRRADIANCE adds it.
 static const uint RC_MAX_EMITTERS = 64u;
+// Faint glow is left to the rays (unbiased either way: an instance off the list keeps
+// all its light when a ray hits it). A list full of faint emitters, e.g. a dim
+// material on thousands of instances, costs every texel an aimed ray at almost
+// nothing and pushes the real lamps off the list.
+static const float RC_EMITTER_MIN_LUMA = 0.05f;
 static const uint RC_EMITTER_WORDS = 17u;
 static const uint RC_EMITTER_COUNT = 16u + 4u * RC_SLOTS;
 // Measurement (rc_probe_debug) in the free words of the head of gWork, emptied every
@@ -689,7 +694,7 @@ void main(uint3 id : SV_DispatchThreadID)
         if (inst.materialId >= scMaterialCount)
             continue;
         const float3 emission = gMaterials[inst.materialId * 2u + 1u].rgb;
-        if (dot(emission, luma) <= 1e-3f)
+        if (dot(emission, luma) < RC_EMITTER_MIN_LUMA)
             continue;
         uint e;
         InterlockedAdd(gWork[RC_EMITTER_COUNT], 1u, e);

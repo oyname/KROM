@@ -17,6 +17,37 @@ müssen aber weiter bauen und starten; ein OpenGL-Bruch durch gemeinsamen Code i
 
 ---
 
+## GI: schwaches Leuchten nicht mehr in der Emitter-Liste der RC (Claude, 2026-12-14)
+
+Branch `feat/bvh4`. Ursache der hohen Zeit von RC.Rays (Zeitbereich = RC_EMITTERS +
+RC_TRACE) in der Drachenszene: `hoerner.mat` leuchtet mit 0,01. Bisher kam jede
+Instanz mit Helligkeit > 1e-3 in die Liste, also 5000 Hörnerpaare, gekappt auf 64
+(welche davon, entscheidet pro Frame die Atomic-Reihenfolge). Jeder Texel hat dann die
+Leistung aller 64 Emitter gewichtet und einen Zielstrahl (unendlich lang) auf ein fast
+dunkles Horn geschossen.
+
+- `shaders/radiance_cascades.hlsl`: `RC_EMITTER_MIN_LUMA = 0.05` statt 1e-3. Erwartungstreu
+  wie zuvor: Eine Instanz außerhalb der Liste behält ihr ganzes Licht, wenn ein Strahl
+  sie trifft. Echte Lampen (Room 0: Leuchte ≈ 0,45, Licht ≈ 0,9, Rot ≈ 0,8) bleiben gelistet.
+- Verworfen: die Emitter-Liste pro 8x8-Gruppe in Groupshared laden. Gemessen langsamer
+  (RC.Rays 7,7 → 9,8 ms): alle Threads lesen dieselbe Adresse, der Cache liefert das ohnehin.
+
+Messung (Vulkan-Editor, level 3 dragon small, Play, 120 Frames), Anteile von RC.Rays
+durch Abschalten bestimmt: Zielstrahl ≈ 4 ms, Hauptstrahl ≈ 3,5 ms, direktes Licht am
+Treffer und Atomics vernachlässigbar.
+
+| | GPU | RC.Rays |
+|---|---|---|
+| vorher (BVH4) | 26,7 ms | 7,7 ms |
+| nachher | 23,1 ms | 3,9 ms |
+
+Room 0 (Lampen): GPU 10,2 ms, RC.Rays 2,1 ms, Bild unverändert plausibel. GI-Tests grün.
+Damit ist die Aussage im BVH4-Eintrag unten („dort dominiert offenbar nicht die
+Knotenzahl“) überholt: der Zielstrahl war der Posten.
+
+Offen: Bei mehr als 64 hellen Emittern wechselt die Auswahl weiter von Frame zu Frame
+(Atomic-Reihenfolge); besser wären die hellsten bzw. eine stabile Auswahl.
+
 ## GI: 4-fach breite BVH für die GPU-Strahlen (Claude, 2026-12-14)
 
 Branch `feat/bvh4` (auf `feat/hiz`). Grund: in Paket 0 waren die GI-Strahlen der
