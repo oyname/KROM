@@ -17,6 +17,35 @@ müssen aber weiter bauen und starten; ein OpenGL-Bruch durch gemeinsamen Code i
 
 ---
 
+## GI: RC-Emitter-Liste = die stärksten 64, stabil von Frame zu Frame (Claude, 2026-12-14)
+
+Branch `feat/bvh4`. Ersetzt die feste Schwelle `RC_EMITTER_MIN_LUMA = 0.05` aus dem
+Eintrag unten. Gründe (allgemein): Bei mehr als 64 Lampen entschied bisher die
+Atomic-Reihenfolge der Threads, welche gelistet sind (Auswahl springt, Licht kann
+flackern), und eine feste Schwelle verlor in dunklen Szenen mit nur schwachem Leuchten
+(Belichtung relativ) das gezielte Abtasten.
+
+- `shaders/radiance_cascades.hlsl`: RC_EMITTER_POWER (Thread je Blatt-Slot der TLAS)
+  zählt die leuchtenden Instanzen nach Stärke von der Kamera (Luminanz * Fläche /
+  Abstand², wie `RcEmitterPower`) in ein Histogramm aus Viertel-Oktaven; RC_EMITTER_SELECT
+  (ein Thread) nimmt ganze Klassen von oben, solange sie in die Liste passen und
+  höchstens `RC_EMITTER_RANGE = 40` Klassen (Faktor 2^10) unter der stärksten liegen;
+  RC_EMITTERS (jetzt ein Thread je Blatt-Slot statt einer Gruppe) listet die oberhalb
+  des Schnitts. Hat schon die stärkste Klasse mehr als 64, wird sie genommen und die
+  ersten 64 gelistet (wie bisher). Untergrenze wieder 1e-3.
+- Histogramm und Schnitt in gWork hinter der Liste (`RC_EMITTER_HISTOGRAM`, `_CUT`),
+  RC_CLEAR leert das Histogramm; `kWorkWords` + 257.
+- `RadianceCascadesFeature`: Kernel `kEmitterPower`, `kEmitterSelect`; `TraceProbes`
+  bekommt `tlasNodeCount` für die Dispatch-Größe.
+
+Messung: Room 0 Bild unverändert, RC.Rays 2,09 → 2,17 ms (die zwei kleinen Kernel).
+Drachenszene: die Hörner (0,01) sind dort die einzigen Lichtquellen und werden wieder
+gelistet (die 64 stärksten): RC.Rays 3,9 → 8,9 ms, GPU 22,3 → 27,5 ms. Gewollt: eine
+nur schwach beleuchtete Szene bekommt ihr Licht gezielt abgetastet. GI-Tests grün,
+Shader DX11/Vulkan kompilieren.
+
+Bitte prüfen (Codex): Auswahl-Logik in RC_EMITTER_SELECT, Klassenbildung `RcPowerClass`.
+
 ## Renderer CPU: Draw-Listen pro Material statt pro Objekt (Claude, 2026-12-14)
 
 Branch `feat/bvh4`. Allgemein, nicht szenenspezifisch: die Kosten von

@@ -32,7 +32,11 @@
 //   RC_CHAIN        compute, a thread per probe of rcCascade: gives the rays below
 //                   it a stretch of those of the probe above it.
 //   RC_CLEAR_BINS   compute, a thread per direction of the probes of rcCascade.
-//   RC_EMITTERS     compute, one group: the list of the instances that glow.
+//   RC_EMITTER_POWER  compute, a thread per leaf slot of the TLAS: the glowing
+//                   instances counted by their strength from the camera.
+//   RC_EMITTER_SELECT compute, one thread: the weakest class still listed.
+//   RC_EMITTERS     compute, a thread per leaf slot: the list of the strongest
+//                   instances that glow.
 //   RC_EMISSIVE     compute, 64 threads per probe of cascade 0: sums the samples
 //                   RC_TRACE aimed at the emitters of the list (next event
 //                   estimation) per normal.
@@ -140,11 +144,17 @@ static const float RC_SUM_SCALE = 256.0f;
 // state after the depths (RC_NEE: RGB9E5 and the weight, over the last frames as the
 // bins); RC_IRRADIANCE adds it.
 static const uint RC_MAX_EMITTERS = 64u;
-// Faint glow is left to the rays (unbiased either way: an instance off the list keeps
-// all its light when a ray hits it). A list full of faint emitters, e.g. a dim
-// material on thousands of instances, costs every texel an aimed ray at almost
-// nothing and pushes the real lamps off the list.
-static const float RC_EMITTER_MIN_LUMA = 0.05f;
+// Which glowing instances are listed: the strongest as seen from the camera (luminance
+// * area / distance^2), at most RC_MAX_EMITTERS, the same set from frame to frame.
+// RC_EMITTER_POWER counts them in a histogram of quarter octaves, RC_EMITTER_SELECT
+// takes whole classes from the top while they fit and lie within RC_EMITTER_RANGE
+// classes (a factor of 2^(RANGE/4)) of the strongest, RC_EMITTERS lists those above
+// the cut. Glow off the list is left to the rays (unbiased either way: an instance off
+// the list keeps all its light when a ray hits it). Many lamps of the same strength
+// come in or stay out together instead of by the order of the threads.
+static const float RC_EMITTER_MIN_LUMA = 1e-3f;
+static const uint  RC_EMITTER_CLASSES = 256u;
+static const uint  RC_EMITTER_RANGE = 40u;   // 2^10: a thousandth of the strongest
 static const uint RC_EMITTER_WORDS = 17u;
 static const uint RC_EMITTER_COUNT = 16u + 4u * RC_SLOTS;
 // Measurement (rc_probe_debug) in the free words of the head of gWork, emptied every
@@ -156,6 +166,9 @@ static const uint RC_STAT_DEPTH_RAYS = 9u;
 static const uint RC_STAT_LIGHT_OVERFLOW = 10u;
 static const uint RC_STAT_DEPTH_OVERFLOW = 11u;
 static const uint RC_EMITTER_LIST = RC_EMITTER_COUNT + 1u;
+// After the list: the histogram of RC_EMITTER_POWER, then the cut of RC_EMITTER_SELECT.
+static const uint RC_EMITTER_HISTOGRAM = RC_EMITTER_LIST + 64u * 17u;   // RC_MAX_EMITTERS * RC_EMITTER_WORDS
+static const uint RC_EMITTER_CUT = RC_EMITTER_HISTOGRAM + 256u;         // RC_EMITTER_CLASSES
 static const uint RC_NEE = RC_DEPTHS + RC_DEPTH_BINS;
 // The rays and the aimed samples are weighted against each other (multiple importance
 // sampling, balance heuristic): a ray that hits a listed emitter keeps the share
@@ -364,7 +377,7 @@ KROM_BUFFER_SRV(StructuredBuffer<uint>, gState, 6);
 KROM_BUFFER_SRV(StructuredBuffer<uint>, gIrr, 5);   // gBins: RC_IRR
 #endif
 
-#if defined(RC_TRACE) || defined(RC_OUTPUT) || defined(RC_EMITTERS)
+#if defined(RC_TRACE) || defined(RC_OUTPUT) || defined(RC_EMITTERS) || defined(RC_EMITTER_POWER)
 KROM_BUFFER_SRV(StructuredBuffer<float4>, gMaterials, 10);
 KROM_BUFFER_SRV(StructuredBuffer<uint>,   gCellKeys,  12);
 KROM_BUFFER_SRV(StructuredBuffer<uint4>,  gCellA,     13);
@@ -544,6 +557,7 @@ void main(uint3 id : SV_DispatchThreadID)
     if (id.x < RC_TABLE) gState[id.x] = 0u;
     if (id.x < 16u) gWork[id.x] = 0u;
     if (id.x == 0u) gWork[RC_EMITTER_COUNT] = 0u;
+    if (id.x < RC_EMITTER_CLASSES) gWork[RC_EMITTER_HISTOGRAM + id.x] = 0u;
 }
 
 #elif defined(RC_MARK)
@@ -689,50 +703,109 @@ void main(uint3 id : SV_DispatchThreadID)
     }
 }
 
-#elif defined(RC_EMITTERS)
-// The leaf slots of the wide TLAS hold one instance each.
+#elif defined(RC_EMITTER_POWER) || defined(RC_EMITTERS)
+// A glowing instance in leaf slot ref of the wide TLAS: its box in the world and its
+// strength from the camera. False for an empty or inner slot and for no glow.
+struct RcCandidate
+{
+    uint   instance;
+    float3 emission;
+    float3 centre;
+    float3 axis[3];
+    float  area;
+    float  power;
+};
+bool RcEmitterCandidate(uint ref, out RcCandidate c)
+{
+    c = (RcCandidate)0;
+    if (ref >= scTlasNodeCount * 4u)
+        return false;
+    const Bvh4Node tlasNode = gTlasNodes[ref >> 2u];
+    if (tlasNode.count[ref & 3u] == 0u)
+        return false;
+    c.instance = tlasNode.child[ref & 3u];
+    const BvhInstance inst = gInstances[c.instance];
+    if (inst.materialId >= scMaterialCount)
+        return false;
+    c.emission = gMaterials[inst.materialId * 2u + 1u].rgb;
+    const float luma = dot(c.emission, float3(0.2126f, 0.7152f, 0.0722f));
+    if (luma < RC_EMITTER_MIN_LUMA)
+        return false;
+    float3 rootMin, rootMax;
+    Bvh4NodeBounds(gBlasNodes[inst.blasNodeOffset], rootMin, rootMax);
+    const float3 halfSize = (rootMax - rootMin) * 0.5f;
+    [unroll] for (uint k = 0u; k < 3u; ++k)
+        c.axis[k] = float3(inst.objectToWorld[0][k], inst.objectToWorld[1][k], inst.objectToWorld[2][k]) * halfSize[k];
+    c.area = 0.0f;
+    [unroll] for (uint f = 0u; f < 3u; ++f)
+        c.area += 8.0f * length(cross(c.axis[(f + 1u) % 3u], c.axis[(f + 2u) % 3u]));
+    c.centre = BvhRowsPoint(inst.objectToWorld, (rootMin + rootMax) * 0.5f);
+    const float3 v = c.centre - rcCamera;
+    c.power = luma * c.area / max(dot(v, v), 1e-2f);   // as RcEmitterPower
+    return true;
+}
+// Quarter octaves of the strength, 2^-32 to 2^32.
+uint RcPowerClass(float power)
+{
+    return (uint)clamp(floor(log2(max(power, 1e-30f)) * 4.0f) + 128.0f, 0.0f, (float)(RC_EMITTER_CLASSES - 1u));
+}
+
+#if defined(RC_EMITTER_POWER)
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
-    const float3 luma = float3(0.2126f, 0.7152f, 0.0722f);
-    [loop] for (uint ref = id.x; ref < scTlasNodeCount * 4u; ref += 64u)
+    RcCandidate c;
+    if (RcEmitterCandidate(id.x, c))
+        InterlockedAdd(gWork[RC_EMITTER_HISTOGRAM + RcPowerClass(c.power)], 1u);
+}
+#else
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    RcCandidate c;
+    if (!RcEmitterCandidate(id.x, c) || RcPowerClass(c.power) < gWork[RC_EMITTER_CUT])
+        return;
+    uint e;
+    InterlockedAdd(gWork[RC_EMITTER_COUNT], 1u, e);
+    if (e >= RC_MAX_EMITTERS)
+        return;   // only when the strongest class alone has more (RC_EMITTER_SELECT)
+    const uint at = RC_EMITTER_LIST + e * RC_EMITTER_WORDS;
+    gWork[at] = c.instance;
+    gWork[at + 1u] = asuint(c.emission.x); gWork[at + 2u] = asuint(c.emission.y); gWork[at + 3u] = asuint(c.emission.z);
+    gWork[at + 4u] = asuint(c.centre.x); gWork[at + 5u] = asuint(c.centre.y); gWork[at + 6u] = asuint(c.centre.z);
+    [unroll] for (uint a = 0u; a < 3u; ++a)
     {
-        const Bvh4Node tlasNode = gTlasNodes[ref >> 2u];
-        if (tlasNode.count[ref & 3u] == 0u)
-            continue;
-        const uint instanceIndex = tlasNode.child[ref & 3u];
-        const BvhInstance inst = gInstances[instanceIndex];
-        if (inst.materialId >= scMaterialCount)
-            continue;
-        const float3 emission = gMaterials[inst.materialId * 2u + 1u].rgb;
-        if (dot(emission, luma) < RC_EMITTER_MIN_LUMA)
-            continue;
-        uint e;
-        InterlockedAdd(gWork[RC_EMITTER_COUNT], 1u, e);
-        if (e >= RC_MAX_EMITTERS)
-            continue;   // the rest is found by chance, as before
-        float3 rootMin, rootMax;
-        Bvh4NodeBounds(gBlasNodes[inst.blasNodeOffset], rootMin, rootMax);
-        const float3 halfSize = (rootMax - rootMin) * 0.5f;
-        float3 axis[3];
-        [unroll] for (uint k = 0u; k < 3u; ++k)
-            axis[k] = float3(inst.objectToWorld[0][k], inst.objectToWorld[1][k], inst.objectToWorld[2][k]) * halfSize[k];
-        float area = 0.0f;
-        [unroll] for (uint f = 0u; f < 3u; ++f)
-            area += 8.0f * length(cross(axis[(f + 1u) % 3u], axis[(f + 2u) % 3u]));
-        const uint at = RC_EMITTER_LIST + e * RC_EMITTER_WORDS;
-        gWork[at] = instanceIndex;
-        const float3 centre = BvhRowsPoint(inst.objectToWorld, (rootMin + rootMax) * 0.5f);
-        gWork[at + 1u] = asuint(emission.x); gWork[at + 2u] = asuint(emission.y); gWork[at + 3u] = asuint(emission.z);
-        gWork[at + 4u] = asuint(centre.x); gWork[at + 5u] = asuint(centre.y); gWork[at + 6u] = asuint(centre.z);
-        [unroll] for (uint a = 0u; a < 3u; ++a)
-        {
-            gWork[at + 7u + 3u * a] = asuint(axis[a].x);
-            gWork[at + 8u + 3u * a] = asuint(axis[a].y);
-            gWork[at + 9u + 3u * a] = asuint(axis[a].z);
-        }
-        gWork[at + 16u] = asuint(area);
+        gWork[at + 7u + 3u * a] = asuint(c.axis[a].x);
+        gWork[at + 8u + 3u * a] = asuint(c.axis[a].y);
+        gWork[at + 9u + 3u * a] = asuint(c.axis[a].z);
     }
+    gWork[at + 16u] = asuint(c.area);
+}
+#endif
+
+#elif defined(RC_EMITTER_SELECT)
+// Whole classes from the strongest down while they fit into the list and lie within
+// RC_EMITTER_RANGE of it. If the strongest class alone holds more, it is taken and the
+// list keeps the first RC_MAX_EMITTERS of it. RC_EMITTER_CLASSES: nothing to list.
+[numthreads(1, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    uint cut = RC_EMITTER_CLASSES;
+    uint taken = 0u;
+    uint top = RC_EMITTER_CLASSES;
+    [loop] for (uint i = RC_EMITTER_CLASSES; i-- > 0u;)
+    {
+        const uint count = gWork[RC_EMITTER_HISTOGRAM + i];
+        if (count == 0u)
+            continue;
+        if (top == RC_EMITTER_CLASSES)
+            top = i;
+        if (i + RC_EMITTER_RANGE < top || (taken > 0u && taken + count > RC_MAX_EMITTERS))
+            break;
+        taken += count;
+        cut = i;
+    }
+    gWork[RC_EMITTER_CUT] = cut;
 }
 
 #elif defined(RC_EMISSIVE)
