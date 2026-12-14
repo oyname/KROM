@@ -2685,7 +2685,7 @@ bool DrawUvProperties(assets::MaterialAsset& asset, EditorMaterialTemplate type,
     {
         int projection = asset.boxProjection ? 1 : 0;
         const char* projections[] = { Translate("material.uv_mesh"), Translate("material.uv_box") };
-        if (value_ui::Combo(Translate("material.uv_projection"), &projection, projections, IM_ARRAYSIZE(projections)))
+        if (value_ui::Segmented(Translate("material.uv_projection"), &projection, projections, IM_ARRAYSIZE(projections)))
         {
             asset.boxProjection = projection == 1;
             dirty = true;
@@ -2754,7 +2754,7 @@ bool DrawRenderOptions(assets::MaterialAsset& asset, bool allowInstancing)
 
     int alphaMode = static_cast<int>(asset.alphaMode);
     const char* alphaModes[] = { Translate("material.opaque"), Translate("material.mask"), Translate("material.blend") };
-    if (value_ui::Combo(TranslateLabel("material.alpha_mode", "Alpha Mode").c_str(), &alphaMode, alphaModes, IM_ARRAYSIZE(alphaModes)))
+    if (value_ui::Segmented(TranslateLabel("material.alpha_mode", "Alpha Mode").c_str(), &alphaMode, alphaModes, IM_ARRAYSIZE(alphaModes)))
     {
         asset.alphaMode   = static_cast<assets::MaterialAlphaMode>(std::clamp(alphaMode, 0, 2));
         asset.transparent = asset.alphaMode == assets::MaterialAlphaMode::Blend;

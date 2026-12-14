@@ -532,7 +532,7 @@ bool DrawUiElementCard(EditorFrameContext& ctx)
     const UiElement* element = doc->selection.empty() ? nullptr : FindUiElement(doc->layout, doc->selection.back());
     if (!element)
         return false;
-    value_ui::InlineLabelScope rows;
+    value_ui::GridScope grid;   // same grid as the inspector
     card::Card c;
     if (card::Begin(c, "##ui_element_card", ui_window::TypeName(element->type),
                     ui_window::TypeIcon(element->type), IM_COL32(110, 190, 235, 255)))

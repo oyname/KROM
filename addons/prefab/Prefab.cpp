@@ -249,6 +249,7 @@ void ApplyRecordComponents(ecs::World& world,
                 scripts.AddNameOnly(scriptRecord.className, instanceName);
                 scripts.Instances_Mutable().back().fieldValues = scriptRecord.fieldValues;
             }
+            scripts.Instances_Mutable().back().enabled = scriptRecord.enabled;
         }
         if (!scripts.IsEmpty())
             world.Add<script::ScriptList>(entity, std::move(scripts));
@@ -605,6 +606,8 @@ void WriteRecord(serialization::JsonWriter& w, const PrefabEntityRecord& record)
             w.WriteString("class", script.className);
             if (!script.instanceName.empty() && script.instanceName != script.className)
                 w.WriteString("name", script.instanceName);
+            if (!script.enabled)
+                w.WriteBool("enabled", false);
             if (!script.fieldValues.empty())
             {
                 w.BeginArray("fields");
@@ -777,6 +780,8 @@ void WriteRecord(serialization::JsonWriter& w, const PrefabEntityRecord& record)
                     scriptRecord.instanceName = v->AsString();
                 if (scriptRecord.instanceName.empty())
                     scriptRecord.instanceName = scriptRecord.className;
+                if (const auto* v = OptionalObjectField(scriptVal, "enabled"))
+                    scriptRecord.enabled = v->AsBool();
 
                 if (const auto* fieldsVal = scriptVal.Get("fields"))
                 {
@@ -1250,6 +1255,7 @@ PrefabAsset BuildPrefabFromWorldEntity(
                     ? inst.className
                     : inst.instanceName;
                 scriptRecord.fieldValues = inst.fieldValues;
+                scriptRecord.enabled = inst.enabled;
 
                 if (scriptRegistry && inst.script)
                 {

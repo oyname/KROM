@@ -12,8 +12,16 @@
 #include <cstring>
 #include <functional>
 #include <string>
+#include <string_view>
+#include <unordered_map>
 #include <vector>
 #include <utility>
+
+namespace ImGui {
+// Editor opt-in in the vendored imgui_widgets.cpp: alignment of drag values,
+// 0 = left, 0.5 = centre (ImGui default). Returns the previous value.
+float SetKromValueTextAlign(float x);
+}
 
 namespace engine::renderer::addons::editor::value_ui {
 struct Payload
@@ -135,7 +143,10 @@ inline bool StringMenu(const char* label, std::string& value, const char* type =
 // in a shared left column of the scope's window and the widget in the column to
 // its right. Other windows (popups, child windows) keep the default ImGui layout,
 // and so does a widget placed behind SameLine().
-struct RowLayout { ImGuiWindow* window = nullptr; float columnX = 0.f; };
+// rowLines: a faint line above every row, from rowLeft to the window's right edge,
+// except for a row directly below noLineUntilY (a section header).
+struct RowLayout { ImGuiWindow* window = nullptr; float columnX = 0.f; bool rowLines = false; float rowLeft = 0.f;
+                   float noLineUntilY = -FLT_MAX; };
 inline RowLayout& ActiveRowLayout() { static RowLayout layout; return layout; }
 // Label column width for a row area of the given width.
 inline float LabelColumnFor(float width) { return std::clamp(width * 0.36f, 92.f, 150.f); }
@@ -144,15 +155,123 @@ struct InlineLabelScope
     RowLayout previous;
     InlineLabelScope() : InlineLabelScope(LabelColumnFor(ImGui::GetContentRegionAvail().x)) {}
     // Fixed label column, so separate areas of one window share the same grid.
+    // A nested scope in the same window keeps the row lines of the outer one.
     explicit InlineLabelScope(float column) : previous(ActiveRowLayout())
     {
-        ActiveRowLayout() = {ImGui::GetCurrentWindow(), ImGui::GetCursorScreenPos().x + column};
+        ImGuiWindow* window = ImGui::GetCurrentWindow();
+        const bool sameWindow = previous.window == window;
+        ActiveRowLayout() = {window, ImGui::GetCursorScreenPos().x + column,
+                             sameWindow && previous.rowLines, previous.rowLeft, previous.noLineUntilY};
     }
     ~InlineLabelScope() { ActiveRowLayout() = previous; }
     InlineLabelScope(const InlineLabelScope&) = delete;
     InlineLabelScope& operator=(const InlineLabelScope&) = delete;
 };
 inline bool RowScopeActive() { return ActiveRowLayout().window == GImGui->CurrentWindow && GImGui->CurrentWindow != nullptr; }
+
+// The editor's property grid (doc/EDITOR_UI_RULES.md), used by the inspector,
+// the Scene panel and the settings windows: label-left rows on one column,
+// faint lines between rows, compact rows, left-aligned drag values.
+// Create it after Begin() of the window (or tab) that holds the rows.
+struct GridScope
+{
+    float previousAlign = 0.5f;
+    InlineLabelScope rows;   // after the style push (member order), so it sees the compact metrics
+    GridScope() : previousAlign(PushStyle()), rows()
+    {
+        ActiveRowLayout().rowLines = true;
+        ActiveRowLayout().rowLeft = ImGui::GetCursorScreenPos().x;
+    }
+    ~GridScope()
+    {
+        ImGui::SetKromValueTextAlign(previousAlign);
+        ImGui::PopStyleVar(2);
+    }
+    GridScope(const GridScope&) = delete;
+    GridScope& operator=(const GridScope&) = delete;
+
+private:
+    static float PushStyle()
+    {
+        const ImGuiStyle& style = ImGui::GetStyle();
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
+                            ImVec2(style.FramePadding.x, std::max(2.f, std::round(style.FramePadding.y * 0.6f))));
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,
+                            ImVec2(style.ItemSpacing.x, std::max(3.f, std::round(style.ItemSpacing.y * 0.7f))));
+        return ImGui::SetKromValueTextAlign(0.f);
+    }
+};
+
+// Search of the settings windows. While `filter` is set, card::Begin hides
+// sections whose title, page or row labels do not contain it, and RowLabel
+// highlights matching labels. While `recorder` is set, RowLabel appends its
+// labels to it (the search index of the section being drawn).
+struct SettingsSearch
+{
+    std::string filter;                  // lower case; empty = no search
+    std::string* recorder = nullptr;
+    bool indexing = false;               // record the labels of drawn sections
+    bool indexAll = false;               // index pass: draw every section open
+    bool showAll = false;                // the page name matched: every section of it
+    const char* pendingTitle = nullptr;  // page title, drawn before its first match
+    bool matched = false;                // a section of the current page matched
+};
+inline SettingsSearch& Search() { static SettingsSearch search; return search; }
+inline std::unordered_map<ImGuiID, std::string>& SearchIndex()
+{
+    static std::unordered_map<ImGuiID, std::string> index;
+    return index;
+}
+inline std::string LowerAscii(std::string_view text)
+{
+    std::string lower(text);
+    for (char& c : lower)
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    return lower;
+}
+inline bool MatchesSearch(std::string_view text)
+{
+    const std::string& filter = Search().filter;
+    return !filter.empty() && LowerAscii(text).find(filter) != std::string::npos;
+}
+
+// The label cell of the last grid row, for RowHint.
+struct LastRowInfo
+{
+    ImGuiWindow* window = nullptr;
+    int frame = -1;
+    ImVec2 min{}, max{};
+    float textRight = 0.f;
+};
+inline LastRowInfo& LastRow() { static LastRowInfo row; return row; }
+
+inline void HintTooltip(const char* text)
+{
+    if (!ImGui::BeginTooltip()) return;
+    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 28.f);
+    ImGui::TextUnformatted(text);
+    ImGui::PopTextWrapPos();
+    ImGui::EndTooltip();
+}
+
+// Explanation of the last grid row: a small info glyph after its label, the
+// text as tooltip over the label (doc/EDITOR_UI_RULES.md: no hint paragraphs).
+inline void RowHint(const char* text, const char* glyph)
+{
+    const LastRowInfo& row = LastRow();
+    if (row.window != ImGui::GetCurrentWindow() || row.frame != ImGui::GetFrameCount())
+    {
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) HintTooltip(text);
+        return;
+    }
+    const float size = std::round(ImGui::GetFontSize() * 0.85f);
+    const float x = std::min(row.textRight + 4.f, row.max.x - size);
+    const float y = (row.min.y + row.max.y - size) * 0.5f;
+    ImGui::GetWindowDrawList()->AddText(nullptr, size, ImVec2(x, y), ImGui::GetColorU32(ImGuiCol_TextDisabled), glyph);
+    if (ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+        ImGui::IsMouseHoveringRect(row.min, row.max))
+        HintTooltip(text);
+}
 
 // Draws a label into the left column and leaves the cursor at the value column.
 // The label stays the last item, so hover/click checks and the clipboard menu
@@ -172,12 +291,29 @@ inline void RowLabel(const char* text, const char* textEnd = nullptr, bool fullW
     const ImVec2 pos = ImGui::GetCursorScreenPos();
     const float width = std::max(40.f, ActiveRowLayout().columnX - pos.x - spacing);
     const float height = ImGui::GetFrameHeight();
+    if (ActiveRowLayout().rowLines && pos.y > ActiveRowLayout().noLineUntilY + ImGui::GetStyle().ItemSpacing.y + 1.f)
+    {
+        ImGuiWindow* window = GImGui->CurrentWindow;
+        // A filled 1px rect stays crisp where an anti-aliased line would blur over two rows.
+        const float y = std::floor(pos.y - ImGui::GetStyle().ItemSpacing.y * 0.5f);
+        window->DrawList->AddRectFilled(ImVec2(std::min(ActiveRowLayout().rowLeft, pos.x), y),
+                                        ImVec2(window->WorkRect.Max.x, y + 1.f),
+                                        ImGui::GetColorU32(ImGuiCol_Separator));
+    }
     ImGui::Dummy(ImVec2(width, height));
     const ImVec2 textSize = ImGui::CalcTextSize(text, textEnd);
     const float textY = pos.y + (height - textSize.y) * 0.5f;
     const float maxX = pos.x + width;
+    SettingsSearch& search = Search();
+    if (search.recorder)
+        search.recorder->append(LowerAscii(std::string_view(text, static_cast<size_t>(textEnd - text)))).push_back('\n');
+    const bool found = !search.filter.empty() && MatchesSearch(std::string_view(text, static_cast<size_t>(textEnd - text)));
+    if (found) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextLink));
     ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), ImVec2(pos.x, textY), ImVec2(maxX, textY + textSize.y),
                               maxX, text, textEnd, &textSize);
+    if (found) ImGui::PopStyleColor();
+    LastRow() = {GImGui->CurrentWindow, ImGui::GetFrameCount(), pos, ImVec2(maxX, pos.y + height),
+                 pos.x + std::min(textSize.x, width)};
     RememberLabel();
     if (textSize.x > width && ImGui::IsItemHovered())
         ImGui::SetTooltip("%s", std::string(text, textEnd).c_str());
@@ -275,10 +411,79 @@ inline bool InputInt(const char* label,int* value,int step=1,int fast=100,ImGuiI
 { std::string rowId; label = RowId(label, rowId); const bool changed = ImGui::InputInt(label,value,step,fast,flags); return ScalarMenu(label,value,"int") || changed; }
 inline bool Checkbox(const char* label,bool* value)
 { std::string rowId; label = RowId(label, rowId, false); const bool changed = ImGui::Checkbox(label,value); return ScalarMenu(label,value,"bool") || changed; }
+// Choice between a few modes (doc/EDITOR_UI_RULES.md 3): one field split into
+// segments, the active one filled like a checked box (Unity, Blender, Godot).
+// Returns true when the choice changed.
+inline bool Segmented(const char* label, int* value, const char* const items[], int count,
+                      const char* const tips[] = nullptr)
+{
+    std::string rowId;
+    const char* id = RowId(label, rowId);
+    ImGui::PushID(id);
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float total = std::max(1.f, ImGui::CalcItemWidth());
+    const float height = ImGui::GetFrameHeight();
+    const ImVec2 start = ImGui::GetCursorScreenPos();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float rounding = style.FrameRounding;
+    dl->AddRectFilled(start, ImVec2(start.x + total, start.y + height), ImGui::GetColorU32(ImGuiCol_FrameBg), rounding);
+    const float segment = total / static_cast<float>(std::max(1, count));
+    bool changed = false;
+    for (int i = 0; i < count; ++i)
+    {
+        ImGui::SetCursorScreenPos(ImVec2(std::round(start.x + segment * static_cast<float>(i)), start.y));
+        ImGui::PushID(i);
+        if (ImGui::InvisibleButton("##segment", ImVec2(std::max(1.f, std::round(segment)), height)) && *value != i)
+        {
+            *value = i;
+            changed = true;
+        }
+        const bool hovered = ImGui::IsItemHovered();
+        if (tips && tips[i])
+            ImGui::SetItemTooltip("%s", tips[i]);
+        ImGui::PopID();
+        const ImVec2 min = ImGui::GetItemRectMin();
+        const ImVec2 max = ImGui::GetItemRectMax();
+        const bool selected = *value == i;
+        if (selected)
+            dl->AddRectFilled(ImVec2(min.x + 1.f, min.y + 1.f), ImVec2(max.x - 1.f, max.y - 1.f),
+                              ImGui::GetColorU32(ImGuiCol_CheckboxSelectedBg), std::max(0.f, rounding - 1.f));
+        else if (hovered)
+            dl->AddRectFilled(ImVec2(min.x + 1.f, min.y + 1.f), ImVec2(max.x - 1.f, max.y - 1.f),
+                              ImGui::GetColorU32(ImGuiCol_FrameBgHovered), std::max(0.f, rounding - 1.f));
+        // A thin divider between two segments that are both off.
+        if (i > 0 && !selected && *value != i - 1)
+            dl->AddRectFilled(ImVec2(min.x, min.y + 4.f), ImVec2(min.x + 1.f, max.y - 4.f),
+                              ImGui::GetColorU32(ImGuiCol_Separator));
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(selected ? ImGuiCol_Text : ImGuiCol_TextDisabled));
+        // "icon  text" items keep only the icon when the segment is too narrow.
+        const char* text = items[i];
+        const char* textEnd = nullptr;
+        const char* gap = std::strstr(text, "  ");
+        if (gap && ImGui::CalcTextSize(text).x > max.x - min.x - 2.f * style.FramePadding.x)
+            textEnd = gap;
+        ImGui::RenderTextClipped(min, max, text, textEnd, nullptr, ImVec2(0.5f, 0.5f));
+        ImGui::PopStyleColor();
+    }
+    ImGui::SetCursorScreenPos(start);
+    ImGui::Dummy(ImVec2(total, height));
+    ImGui::PopID();
+    // Same clipboard type as Combo: a mode copies between both widgets.
+    std::string type = "enum:";
+    for (int i = 0; i < count; ++i) { type += items[i]; type.push_back('\x1f'); }
+    return ScalarMenu(id, value, type.c_str(), 0, std::max(0, count - 1)) || changed;
+}
+
+// Ranged values are drag fields like every other number of the grid (no slider
+// bar). A full drag over ~300 px covers the range; the range stays clamped.
+inline float RangeDragSpeed(double min, double max, ImGuiSliderFlags flags)
+{
+    return (flags & ImGuiSliderFlags_Logarithmic) ? 1.f / 300.f : static_cast<float>((max - min) / 300.0);
+}
 inline bool SliderFloat(const char* label,float* value,float min,float max,const char* format="%.3f",ImGuiSliderFlags flags=0)
-{ std::string rowId; label = RowId(label, rowId); const bool changed = ImGui::SliderFloat(label,value,min,max,format,flags); return FloatsMenu(label,value,1,"float",min,max) || changed; }
+{ std::string rowId; label = RowId(label, rowId); const bool changed = ImGui::DragFloat(label,value,RangeDragSpeed(min,max,flags),min,max,format,flags|ImGuiSliderFlags_AlwaysClamp); return FloatsMenu(label,value,1,"float",min,max) || changed; }
 inline bool SliderInt(const char* label,int* value,int min,int max,const char* format="%d",ImGuiSliderFlags flags=0)
-{ std::string rowId; label = RowId(label, rowId); const bool changed = ImGui::SliderInt(label,value,min,max,format,flags); return ScalarMenu(label,value,"int",min,max) || changed; }
+{ std::string rowId; label = RowId(label, rowId); const bool changed = ImGui::DragInt(label,value,((flags & ImGuiSliderFlags_Logarithmic) ? RangeDragSpeed(min,max,flags) : std::max(0.05f,RangeDragSpeed(min,max,flags))),min,max,format,flags|ImGuiSliderFlags_AlwaysClamp); return ScalarMenu(label,value,"int",min,max) || changed; }
 inline bool InputText(const char* label,char* buffer,size_t capacity,ImGuiInputTextFlags flags=0,ImGuiInputTextCallback callback=nullptr,void* user=nullptr)
 {
     std::string rowId; label = RowId(label, rowId);

@@ -130,6 +130,8 @@ void RegisterScriptSerializationHandlers(serialization::SceneSerializer& seriali
             w.WriteString("class", inst.className);
             if (inst.instanceName != inst.className)
                 w.WriteString("name", inst.instanceName);
+            if (!inst.enabled)
+                w.WriteBool("enabled", false);
             if (!inst.fieldValues.empty())
             {
                 w.BeginObject("fields");
@@ -218,6 +220,8 @@ void RegisterScriptDeserializationHandlers(serialization::SceneDeserializer& des
                         }
                     }
                 }
+                if (const auto* enabled = entry.Get("enabled"))
+                    sl.Instances_Mutable().back().enabled = enabled->AsBool();
             }
 
             if (auto* existing = w.Get<ScriptList>(id))

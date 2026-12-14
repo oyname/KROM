@@ -35,6 +35,7 @@ struct ScriptClip
     bool        valid = false;
     std::string className;
     std::string instanceName;
+    bool        enabled = true;
     std::unordered_map<std::string, script::ScriptFieldValue> fieldValues;
 };
 
@@ -279,6 +280,7 @@ void DrawScriptClipboardMenuItems(EditorFrameContext& ctx, EntityID entity, size
         clip.valid = true;
         clip.className = instance.className;
         clip.instanceName = instance.instanceName;
+        clip.enabled = instance.enabled;
         clip.fieldValues = instance.fieldValues;
         ctx.lastFileMessage = TranslateWithValue("clipboard.copied_script", instance.instanceName);
     }
@@ -325,6 +327,7 @@ void DrawPasteScriptAsNewItem(EditorFrameContext& ctx, EntityID entity)
         const size_t index = list->Instances_Mutable().size() - 1u;
         script::ScriptInstance& added = list->Instances_Mutable()[index];
         added.instanceName = copy.instanceName;
+        added.enabled = copy.enabled;
         added.fieldValues = copy.fieldValues;
         if (live)
             list->ApplyStoredFieldValues(index, *ctx.scriptRegistry);

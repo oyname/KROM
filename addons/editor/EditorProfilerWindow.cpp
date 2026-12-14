@@ -28,6 +28,7 @@ enum ProfilerBits : uint32_t
     kSectionScene    = 1u << 3,
     kOptionSortGpu   = 1u << 4,
     kSectionCpuDetails = 1u << 5,
+    kSectionGi       = 1u << 6,
 };
 
 // Unsmoothed frame times of the last kHistorySize frames (ring buffer).
@@ -477,6 +478,36 @@ void DrawSceneSection(const EditorFrameContext& ctx)
     ImGui::Text(Translate("perf.passes"), s.graphPassCount, s.graphTransitionCount);
 }
 
+// Checks of the running GI (surface cache): measure the rays, check the cache,
+// start it again, with their results.
+void DrawGiSection(EditorFrameContext& ctx)
+{
+    const float spacing = ImGui::GetStyle().ItemSpacing.x;
+    const float width = std::max(1.f, (ImGui::GetContentRegionAvail().x - 2.f * spacing) / 3.f);
+    ImGui::BeginDisabled(ctx.surfaceCacheBenchRunning);
+    if (EditorSectionButton(TranslateLabel("surface_cache.bench", "##gi_bench").c_str(), width) && ctx.startSurfaceCacheBench)
+        ctx.startSurfaceCacheBench();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("%s", Translate("surface_cache.bench_tip"));
+    ImGui::SameLine(0.f, spacing);
+    if (EditorSectionButton(TranslateLabel("surface_cache.check", "##gi_check").c_str(), width) && ctx.checkSurfaceCache)
+        ctx.checkSurfaceCache();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("%s", Translate("surface_cache.check_tip"));
+    ImGui::SameLine(0.f, spacing);
+    if (EditorSectionButton(TranslateLabel("surface_cache.reset", "##gi_reset").c_str(), width) && ctx.resetSurfaceCache)
+        ctx.resetSurfaceCache();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("%s", Translate("surface_cache.reset_tip"));
+    ImGui::EndDisabled();
+    if (!ctx.surfaceCacheStatus.empty())
+        ImGui::TextDisabled("%s", ctx.surfaceCacheStatus.c_str());
+    if (!ctx.surfaceCacheCheckResult.empty())
+        ImGui::TextWrapped("%s", ctx.surfaceCacheCheckResult.c_str());
+    for (const std::string& line : ctx.surfaceCacheBenchResults)
+        ImGui::TextWrapped("%s", line.c_str());
+}
+
 } // namespace
 
 void DrawProfilerWindow(EditorFrameContext& ctx, const EditorUiTimings& ui)
@@ -509,6 +540,9 @@ void DrawProfilerWindow(EditorFrameContext& ctx, const EditorUiTimings& ui)
         }
         if (SectionHeader(ctx.state, kSectionScene, "profiler.scene", "profiler_scene"))
             DrawSceneSection(ctx);
+        if (ctx.surfaceCacheAvailable && ctx.state.surfaceCacheEnabled &&
+            SectionHeader(ctx.state, kSectionGi, "gi.title", "profiler_gi"))
+            DrawGiSection(ctx);
     }
     ImGui::End();
 }

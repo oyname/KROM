@@ -85,6 +85,18 @@ inline bool EditorActionButton(const char* label, ImVec2 size,
     return clicked;
 }
 
+// The normal button of a section (doc/EDITOR_UI_RULES.md): row height, its
+// text's width, neutral. Width 0 takes the text width, -1 the rest of the row.
+inline bool EditorSectionButton(const char* label, float width = 0.f)
+{
+    ImGui::PushStyleColor(ImGuiCol_Button, theme::kButton);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::kButtonHover);
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, theme::kButtonActive);
+    const bool clicked = ImGui::Button(label, ImVec2(width < 0.f ? -FLT_MIN : width, 0.f));
+    ImGui::PopStyleColor(3);
+    return clicked;
+}
+
 void PushSolidEditorPanelStyle();
 void PopSolidEditorPanelStyle();
 

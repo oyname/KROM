@@ -1292,28 +1292,39 @@ bool ImGui::Checkbox(const char* label, bool* v)
         MarkItemEdited(id);
     }
 
-    const ImRect check_bb(pos, pos + ImVec2(square_sz, square_sz));
+    // KROM-PATCH: one box size everywhere (about the text height, centred in the
+    // row) and a 1px outline, so an empty box is visible and a ticked one is no
+    // large coloured tile. The item still takes the full frame height.
+    const float box_sz = ImMin(square_sz, IM_TRUNC(g.FontSize + 1.0f));
+    const float box_off = IM_TRUNC((square_sz - box_sz) * 0.5f);
+    const ImRect check_bb(pos + ImVec2(0.0f, box_off), pos + ImVec2(box_sz, box_off + box_sz));
     const bool mixed_value = (g.LastItemData.ItemFlags & ImGuiItemFlags_MixedValue) != 0;
     if (is_visible)
     {
         RenderNavCursor(total_bb, id);
-        ImU32 bg_col = GetColorU32((held && hovered) ? ImGuiCol_FrameBgActive : hovered ? ImGuiCol_FrameBgHovered : (mixed_value || checked) ? ImGuiCol_CheckboxSelectedBg : ImGuiCol_FrameBg);
+        ImU32 bg_col = GetColorU32((mixed_value || checked) ? ImGuiCol_CheckboxSelectedBg : (held && hovered) ? ImGuiCol_FrameBgActive : hovered ? ImGuiCol_FrameBgHovered : ImGuiCol_FrameBg);
         ImU32 check_col = GetColorU32(ImGuiCol_CheckMark);
-        RenderFrame(check_bb.Min, check_bb.Max, bg_col, true, style.FrameRounding);
+        const float box_rounding = ImMin(style.FrameRounding, 3.0f);
+        window->DrawList->AddRectFilled(check_bb.Min, check_bb.Max, bg_col, box_rounding);
+        if (!(mixed_value || checked))
+            window->DrawList->AddRect(check_bb.Min, check_bb.Max,
+                                      GetColorU32(ImGuiCol_TextDisabled, hovered ? 0.9f : 0.55f), box_rounding);
+        else if (hovered)
+            window->DrawList->AddRect(check_bb.Min, check_bb.Max, GetColorU32(ImGuiCol_CheckMark, 0.5f), box_rounding);
         if (mixed_value)
         {
             // Undocumented tristate/mixed/indeterminate checkbox (#2644)
             // This may seem awkwardly designed because the aim is to make ImGuiItemFlags_MixedValue supported by all widgets (not just checkbox)
-            ImVec2 pad(ImMax(1.0f, IM_TRUNC(square_sz / 3.6f)), ImMax(1.0f, IM_TRUNC(square_sz / 3.6f)));
+            ImVec2 pad(ImMax(1.0f, IM_TRUNC(box_sz / 3.6f)), ImMax(1.0f, IM_TRUNC(box_sz / 3.6f)));
             window->DrawList->AddRectFilled(check_bb.Min + pad, check_bb.Max - pad, check_col, style.FrameRounding);
         }
         else if (*v)
         {
-            const float pad = ImMax(1.0f, IM_TRUNC(square_sz / 6.0f));
-            RenderCheckMark(window->DrawList, check_bb.Min + ImVec2(pad, pad), check_col, square_sz - pad * 2.0f);
+            const float pad = ImMax(1.0f, IM_TRUNC(box_sz / 5.0f));
+            RenderCheckMark(window->DrawList, check_bb.Min + ImVec2(pad, pad), check_col, box_sz - pad * 2.0f);
         }
     }
-    const ImVec2 label_pos = ImVec2(check_bb.Max.x + style.ItemInnerSpacing.x, check_bb.Min.y + style.FramePadding.y);
+    const ImVec2 label_pos = ImVec2(check_bb.Max.x + style.ItemInnerSpacing.x, pos.y + style.FramePadding.y);
     if (g.LogEnabled)
         LogRenderedText(&label_pos, mixed_value ? "[~]" : *v ? "[x]" : "[ ]");
     if (is_visible && label_size.x > 0.0f)
@@ -2716,6 +2727,19 @@ static bool TempInputIsClampEnabled(ImGuiSliderFlags flags, ImGuiDataType data_t
     return false;
 }
 
+// KROM-PATCH: Horizontal alignment of the value text in drag and slider frames
+// (ImGui centres it). The editor inspector sets 0 for left-aligned values.
+static float KromValueTextAlignX = 0.5f;
+namespace ImGui
+{
+float SetKromValueTextAlign(float x)
+{
+    const float previous = KromValueTextAlignX;
+    KromValueTextAlignX = ImClamp(x, 0.0f, 1.0f);
+    return previous;
+}
+}
+
 // Note: p_data, p_min and p_max are _pointers_ to a memory address holding the data. For a Drag widget, p_min and p_max are optional.
 // Read code of e.g. DragFloat(), DragInt() etc. or examples in 'Demo->Widgets->Data Types' to understand how to use this function directly.
 bool ImGui::DragScalar(const char* label, ImGuiDataType data_type, void* p_data, float v_speed, const void* p_min, const void* p_max, const char* format, ImGuiSliderFlags flags)
@@ -2804,7 +2828,12 @@ bool ImGui::DragScalar(const char* label, ImGuiDataType data_type, void* p_data,
     const char* value_buf_end = value_buf + DataTypeFormatString(value_buf, IM_COUNTOF(value_buf), data_type, p_data, format);
     if (g.LogEnabled)
         LogSetNextTextDecoration("{", "}");
-    RenderTextClipped(frame_bb.Min, frame_bb.Max, value_buf, value_buf_end, NULL, ImVec2(0.5f, 0.5f));
+    {
+        // KROM-PATCH: see KromValueTextAlignX (drag only; a slider keeps its centred text).
+        const float krom_pad = KromValueTextAlignX != 0.5f ? style.FramePadding.x : 0.0f;
+        RenderTextClipped(ImVec2(frame_bb.Min.x + krom_pad, frame_bb.Min.y), ImVec2(frame_bb.Max.x - krom_pad, frame_bb.Max.y),
+                          value_buf, value_buf_end, NULL, ImVec2(KromValueTextAlignX, 0.5f));
+    }
 
     if (label_size.x > 0.0f)
         RenderText(ImVec2(frame_bb.Max.x + style.ItemInnerSpacing.x, frame_bb.Min.y + style.FramePadding.y), label, label_end, false);

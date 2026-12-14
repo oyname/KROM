@@ -721,8 +721,18 @@ bool OpenControllerGraph(EditorFrameContext& ctx, const std::string& assetPath)
         return false;
     ctx.state.controllerWindowOpen = true;
     ImGui::SetWindowFocus(TranslateLabel("controller.title", "Controller##editor").c_str());
+    // The figure plays at once in the animation window (as Unreal's animation
+    // blueprint opens with its preview): the selected animator, else the first
+    // figure of the scene with this controller.
+    const auto startPreview = [&] {
+        if (!ctx.playActive && !ControllerPreviewRunning(assetPath) && ControllerPreviewCandidate(ctx, assetPath).IsValid())
+            StartControllerPreview(ctx);
+    };
     if (g.path == assetPath)
+    {
+        startPreview();
         return true;
+    }
     if (g.dirty)
         SaveGraph(ctx);
     std::ifstream in(ctx.assetPipeline->GetAssetRoot() / PathFromUtf8(assetPath), std::ios::binary);
@@ -737,6 +747,7 @@ bool OpenControllerGraph(EditorFrameContext& ctx, const std::string& assetPath)
     g = GraphState{};
     g.path = assetPath;
     g.asset = std::move(asset);
+    startPreview();
     return true;
 }
 
@@ -2806,7 +2817,7 @@ bool DrawControllerGraphCard(EditorFrameContext& ctx)
     auto* transition = layer || state ? nullptr : FindTransition(g.selection);
     if (!layer && !state && !transition)
         return false;
-    value_ui::InlineLabelScope rows;
+    value_ui::GridScope grid;   // same grid as the inspector
     card::Card c;
     const char* title = layer   ? Translate("controller.layer")
                         : !state ? "Transition"
@@ -2872,7 +2883,20 @@ void DrawControllerGraphWindow(EditorFrameContext& ctx)
             else
                 value_ui::TextDisabled("%s", Translate(GetEditorPreferences().autoSaveEditors ? "material.autosaved" : "material.saved"));
             ImGui::SameLine();
+            // A selected state of the base layer plays alone in the preview.
+            {
+                const anim::AnimationStateDesc* selectedState = g.layer.empty() ? FindState(g.selection) : nullptr;
+                const std::string solo = selectedState && ControllerPreviewRunning(g.path) ? selectedState->name : std::string{};
+                if (solo != ControllerPreviewSolo())
+                    SoloControllerPreviewState(solo);
+            }
             DrawPreviewButton(ctx);
+            if (!ControllerPreviewSolo().empty())
+            {
+                ImGui::SameLine();
+                ImGui::TextColored(theme::kAccentHover, "%s %s", Translate("controller.solo"), ControllerPreviewSolo().c_str());
+                ImGui::SetItemTooltip("%s", Translate("controller.solo_tip"));
+            }
             ImGui::SameLine();
             value_ui::TextDisabled("   %s", g.path.c_str());
             for (const std::string& problem : CompiledAll(ctx).problems)

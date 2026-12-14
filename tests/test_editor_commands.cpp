@@ -5199,9 +5199,18 @@ static void TestInspectorRevealsScriptAsset(test::TestContext& ctx)
     CHECK_EQ(ctx, browser.highlightPath, source);
     CHECK_EQ(ctx, gui->NavId, linkId);
     const ImRect linkRect = ImGui::WindowRectRelToAbs(inspector, inspector->NavRectRel[ImGuiNavLayer_Main]);
-    const ImVec2 headerPoint{
-        linkRect.Min.x,
-        linkRect.Min.y - ImGui::GetStyle().ItemSpacing.y - ImGui::GetFontSize() * 0.5f};
+    // The script's header bar is somewhere above the class row (other rows may sit between).
+    ImVec2 headerPoint{linkRect.Min.x, linkRect.Min.y};
+    for (float y = linkRect.Min.y - 1.f; y > linkRect.Min.y - 200.f; y -= 2.f)
+    {
+        io.AddMousePosEvent(linkRect.Min.x, y);
+        frame();
+        if (gui->HoveredId == treeId)
+        {
+            headerPoint.y = y;
+            break;
+        }
+    }
     frame(); frame();
     CHECK_EQ(ctx, browser.currentDir, scripts);
     CHECK_EQ(ctx, browser.selectedPath, source);
@@ -5398,8 +5407,10 @@ static void TestInspectorRevealsEntityReference(test::TestContext& ctx)
     const ImGuiID instanceScope = ImHashData(&index, sizeof(index), sectionScope);
     const ImGuiID treeId = ImHashStr("References##si0", 0, instanceScope);
     const ImGuiID fieldScope = ImHashStr("door", 0, treeId);
-    const ImGuiID linkId = ImHashStr("###reveal", 0, fieldScope);
-    const ImGuiID comboId = ImHashStr("##value", 0, fieldScope);
+    // DrawEntityField: the field shows the object, the icon beside it opens the list.
+    const ImGuiID entityFieldScope = ImHashStr("##entity_value", 0, fieldScope);
+    const ImGuiID linkId = ImHashStr("###entity_field", 0, entityFieldScope);
+    const ImGuiID comboId = ImHashStr("###entity_pick", 0, entityFieldScope);
 
     editor.hierarchyPanelVisible = false;
     ImGui::ActivateItemByID(linkId);
@@ -5445,7 +5456,7 @@ static void TestInspectorRevealsEntityReference(test::TestContext& ctx)
     CHECK(ctx, !state.hierarchyRevealEntity.IsValid());
     ImGuiWindow* popup = nullptr;
     for (auto* window : gui->Windows)
-        if (window->Active && std::strstr(window->Name, "##Combo_")) popup = window;
+        if (window->Active && std::strstr(window->Name, "##Popup_")) popup = window;
     CHECK(ctx, popup != nullptr);
     if (popup)
     {
@@ -6774,7 +6785,14 @@ static void TestEditProbeBoxFaces(test::TestContext& ctx)
         const auto setFace = [&](const char* row, int axis, const char* text) {
             const int stableId = static_cast<int>(GetStableEditorEntityId(editor, state.selectedEntity));
             const ImGuiID entityId = ImHashData(&stableId, sizeof(stableId), inspector->ID);
-            const ImGuiID rowId = ImHashStr(row, 0, entityId);
+            // The corner rows live in the probe's "Advanced" node.
+            const ImGuiID advancedId = ImHashStr(TranslateLabel("probe.advanced", "Advanced##probe_advanced").c_str(), 0, entityId);
+            if (inspector->StateStorage.GetInt(advancedId, 0) == 0)
+            {
+                inspector->StateStorage.SetInt(advancedId, 1);
+                frame();
+            }
+            const ImGuiID rowId = ImHashStr(row, 0, advancedId);
             const ImGuiID axisId = ImHashData(&axis, sizeof(axis), rowId);
             const ImGuiID inputId = ImHashStr("##axis", 0, axisId);
             ImGui::ActivateItemByID(inputId);
