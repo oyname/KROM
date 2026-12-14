@@ -17,6 +17,109 @@ müssen aber weiter bauen und starten; ein OpenGL-Bruch durch gemeinsamen Code i
 
 ---
 
+## Hi-Z/Culling Paket 0: Vorprüfung (Claude, 2026-12-14)
+
+Nur Bestandsaufnahme, kein Code geändert. Stand origin/main d61db14, Branch `feat/hiz` (auf `feat/mcp-play`).
+Gemessen im Vulkan-Editor (RelWithDebInfo), Szenen-Ansicht 1182x722, Projekt-Einstellungen: MSAA 2x, TAA, GTAO,
+SSR, Contact Shadows, GI (Surface Cache + Radiance Cascades) an.
+
+**1. Pass-Reihenfolge (Haupt-Ansicht).** Die Reihenfolge ist die Deklarationsreihenfolge; `TopologicalSort`
+(`src/rendergraph/RenderGraph.cpp:748-815`) nimmt immer die kleinste bereite Pass-ID, Zugriffe ordnen nichts um.
+Phasen aus `ForwardFeature.cpp:2167-2179`, zusammengesetzt in `StandardFrameRecipeBuilder::BuildRecipe`
+(`addons/forward/StandardFramePipeline.hpp:318-365`):
+Shadow → Sky → DepthPrepass (`:634-643`) → AfterDepthPrepass (GTAO Linearize/Main/Blur, ContactShadow, ShadowMask,
+Surface Cache/RC) → MainOpaquePass (`:646-665`, Forward+-Culling im Executor, 2D-Kacheln ohne Tiefe) →
+[MsaaResolve] → BeforeTransparent (GtaoComposite, SsrResolve/Trace/Filter/Copy/Composite) → Transparent →
+Particles/DebugDraw → AfterOpaque (Outline, Editor) → TAA, Bloom, Tonemap, PostAA, UI, Present.
+- Kein eigener AlphaCutout-Pass: Cutout-Materialien liegen in der Opaque-Liste (`alphaTest`).
+- Prepass nur, wenn ein AfterDepthPrepass-Beitrag `opaqueInputs` anfordert (GTAO, Contact Shadows, Shadow Mask, TAA):
+  `ForwardFeature.cpp:2187-2195`; `enableDepthPrepass` für Szenen- und Spiel-Ansicht an.
+- Finale Tiefe: mit Prepass nach `DepthPrepass` (Opaque danach `SceneDepthMode::ReadOnly`, LessEqual, kein Write);
+  ohne Prepass nach `MainOpaquePass`. Danach schreibt nur noch Transparent (Material-Policy) bzw. bei MSAA
+  `MsaaResolve` (Sample-0-Tiefe per `SV_DEPTH` in HDRSceneColor).
+- Nebenbefund: `ForwardPlusCullingMode::Compute` dispatcht innerhalb des offenen Render-Pass (Standard ist CPU).
+- Nebenbefund: DX11 ignoriert `readOnlyDepth` (kein `D3D11_DSV_READ_ONLY_DEPTH`, `DX11CommandList.cpp:85-90`).
+
+**2. Tiefe.** `D32_FLOAT`, reversedZ, far = 0 (`RendererTypes.hpp:212-215`). DX11: `R32_TYPELESS` + DSV `D32_FLOAT`
++ SRV `R32_FLOAT`, bei MSAA `TEXTURE2DMS` (`DX11Resources.cpp:378-421`). Vulkan: eigener Depth-Aspect-`sampleView`
+(`VulkanDevice.cpp:2201-2214`), Layout-Wechsel per `TransitionResource(depth, ShaderRead)`. MSAA ist im Projekt
+an (2x): Prepass/Opaque zeichnen in `HDRSceneColorMS`; die einzige aufgelöste Tiefe ist Sample 0 aus `MsaaResolve`
+(`ForwardFeature.cpp:1767-1815`). GTAO liest die MS-Tiefe direkt (Max über Samples, `GtaoPass.cpp:112-118`).
+
+**3. SSR heute.** Volle Auflösung, `PassPhase::BeforeTransparent`. Liest die aufgelöste Tiefe ohne Graph-Zugriff
+(`SceneDepthTexture()`, `SsrPass.cpp:600-608`), Mittelpunkt per `Load`, Marsch per `SampleLevel(..., 0)`.
+48 Schritte quadratisch über `ssrMaxDistance` mit IGN-Jitter, Treffer bei `diff < ssrThickness + t*0.02` und
+Höhentest, Verdeckungsmarke gegen Treffer hinter Verdeckern, 6 Binärsuch-Schritte, Konfidenz-Fades
+(`SsrPass.cpp:187-428`). Kosten: **Room 2 0,81 ms** (größter Einzelpass nach GI), Drachenszene 0,05 ms (kaum
+glänzende Flächen).
+
+**4. GTAO.** `SceneLinearDepth` R32F in **voller** Auflösung aus `OpaqueDepth` (`GtaoPass.cpp:511`).
+Room 2: 0,04 + 0,22 + 0,26 ms; Drachenszene 0,06 + 0,84 + 0,34 ms. Bleibt unverändert.
+
+**5. RenderGraph / Mip-Sichten.** `FrameRecipeAccessKind` kennt nur ReadTexture/ReadDepthStencil/
+WriteRenderTarget/WriteDepthStencil/Present (`RenderPipelineRecipe.hpp:20-27`); kein UAV-Zugriff in Rezepten,
+`RGResourceDesc` ohne Mip-Zahl/Usage. Transiente Ziele sind immer 1 Mip, ohne UAV. **WAR ist ein harter
+Fehler** (`RenderGraph.cpp:327-355`). Persistente Texturen haben `TextureDesc::mipLevels`, aber:
+- keine Sicht pro Mip (kein `CreateTextureView`, kein Mip-Parameter an `SetShaderResource`/`SetUnorderedAccess`);
+- DX11-UAV immer `MipSlice 0` (`DX11Resources.cpp:312-318`);
+- **Vulkan hat keine Textur-UAVs**: `SetUnorderedAccess(TextureHandle)` ist leer (`VulkanCommandList.cpp:1372-1377`),
+  u-Slots sind immer Storage-Buffer (`VulkanDevice.cpp:857-890`), Layout pro ganzem Bild.
+Für Paket 1 nötig: Mip-Sichten (SRV/UAV) auf DX11, Storage-Images samt Deskriptor-Typ, Sicht pro Mip und
+Layout (ganzes Bild in GENERAL reicht) auf Vulkan, Null/TestDevice/RecordingCommandList-Overrides. Hi-Z als
+persistente Textur pro View außerhalb der transienten Ziele (wie Auto-Exposure-Buffer).
+
+**6. Compute.** `PipelineDesc{PipelineClass::Compute}` (z. B. `ForwardFeature.cpp:564-571`); DX11 FXC `cs_5_0`,
+Vulkan `dxc -spirv -fvk-use-dx-layout`, Shifts b0/t16/s40/u48, Buffer-SRV t64 (`ShaderCompilerDXC.cpp:259-304`,
+`ShaderBindingModel.hpp:175-190`). Alle heutigen `SetUnorderedAccess`-Aufrufe binden Buffer.
+
+**7. Indirect.** `ICommandList` kennt nur `Draw`, `DrawIndexed`, `Dispatch` (`IDevice.hpp:484-491`).
+`ResourceState::IndirectArg` nur in `QueueSupportsState` (`FrameExecutionStage.cpp:155`); Vulkan-Konverter ohne
+Fall (→ ALL_COMMANDS, Zugriff 0). Kein `IndirectArgs`-Usage-Bit; DX11 ohne `MISC_DRAWINDIRECT_ARGS`, Vulkan ohne
+`INDIRECT_BUFFER_BIT`. `multiDrawIndirect`/`drawIndirectFirstInstance` abgefragt, aber nicht aktiviert
+(`VulkanDevice.cpp:556-561, 756-760`).
+
+**8. Draw-Items/Instanzen.** Ein `RenderProxy` pro Submesh; Instancing echt: `OptimizeRenderQueueForInstancing`
+(`RenderWorld.cpp:224-298`) fasst benachbarte Items mit gleichem Mesh/Material zusammen, PBR immer instanziert.
+Per-Instanz-Daten aus `StructuredBuffer g_kromPerObjects` (t9); **DX11 löst `firstInstance` schon selbst**:
+`g_kromInstanceDrawMeta.x + SV_InstanceID` aus b1 (`per_object_binding.hlsl`, `RenderWorld.cpp:284-290`), Vulkan nutzt
+`gl_InstanceIndex`. Für Indirect-Draws muss der Basis-Offset auf DX11 also aus einem Buffer kommen statt aus b1
+(oder ein Instance-Rate-Vertex-Stream; DX11 legt Input-Layouts heute fest auf `PER_VERTEX_DATA` an,
+`DX11Resources.cpp:598`). Sortschlüssel: Tiefe nur in den untersten 8 Bit, also nach Zustand sortiert.
+
+**9. Bounds/Culling.** Welt-AABB aus `BoundsComponent` (ganze Entity für alle Submeshes), Skinned über
+`FollowRootBone` (Bind-Pose-Box). Haupt-Ansicht: linearer Frustum-Test pro Proxy (`RenderWorld.cpp:362, 450-664`),
+**`MeshSceneBvh` wird nur von der Surface-Cache-GI benutzt**. Schatten: `FilterShadowCastersForView` auf den schon
+zusammengefassten Items (Vereinigungs-Boxen). Shadow-Items entstehen auch ohne schattenwerfendes Licht.
+Pro Editor-Bild: Szenen-Ansicht, ggf. Spiel-Ansicht, bis zu 13 Offscreen-Anfragen (je voller Durchlauf).
+
+**10. Messung.**
+| Szene | GPU gesamt | Geometrie (Prepass + Opaque) | GI (Surface Cache + RC) | CPU |
+|---|---|---|---|---|
+| Room 2 (25 Proxies, 2 Draws) | 5,9 ms | 0,74 ms | 2,1 ms | 8,1 ms |
+| Drachen, 5000 × ~6 600 Dreiecke (20 002 Proxies, 7 251 im Frustum, 5 Draws) | **63,4 ms** | 4,5 + 5,2 ms | **50,9 ms** (RC.Rays 36,0, SC.Register 7,6, SC.RayTrace 4,6) | 72 ms |
+| Drachen, GI aus | 14,5 ms | 5,7 + 6,2 ms | – | 42,5 ms (uploads 12,9, renderRecord 9,7, editorUi 8,8, assets 7,1; renderOther 16,6 ist großteils Warten) |
+Drachenszene: lokale Kopie `level 3 dragon` (Spawner mit `Prefabs/Dragon.prefab`), nicht committet. Kein
+Dreieckszähler in `frame_stats` (Schätzung: ~1 800 Drachen im Frustum ≈ 12 Mio. Dreiecke, zweimal gezeichnet).
+Die Stressszene mit Würfeln (12 Dreiecke) ist für Culling ungeeignet.
+
+**11. Tests.** `RecordingComputeDevice`/`RecordingCommandList` (`tests/test_renderer.cpp:470, 630`) zeichnen Aufrufe
+auf, Pässe lassen sich über `FindGraphPass(...)->executeFn` ohne GPU ausführen. Echte Compute-Ergebnisse über
+WARP-DX11 wie in `tests/test_gi.cpp:180` (überspringt ohne DX11). Neue rein virtuelle `ICommandList`-Methoden
+müssen in 4 Klassen (DX11, Vulkan, Null, Recording) implementiert werden.
+
+**Bewertung und Vorschlag.**
+- Bei vielen Objekten bremst nicht die Geometrie, sondern **die GI (51 von 63 ms)** und **die CPU
+  (ohne GI ~26 ms echte Arbeit gegen 14,5 ms GPU; 12,9 ms Uploads der Per-Objekt-Daten in jedem Bild, auch für statische Objekte)**.
+- GPU-Occlusion-Culling (Pakete 1, 3, 4) kann höchstens die ~12 ms Geometrie senken und braucht vorher
+  Textur-UAVs/Mip-Sichten unter Vulkan (Paket 1 wird dadurch deutlich größer) und Indirect-Draws.
+- Hi-Z-SSR (Paket 2) zielt auf 0,8 ms in Room 2.
+- Reihenfolge-Vorschlag: zuerst klären, ob GI (RC-Rays/Surface-Cache-Register mit vielen Objekten) und
+  CPU-Uploads angegangen werden; danach Paket 1 (inkl. Vulkan-Storage-Images) → 3 → 4, Paket 2 zuletzt.
+- Risiken: Vulkan-Storage-Images berühren das globale Deskriptor-Layout aller Shader; WAR-Fehler im Graph
+  verlangt die Pyramide als persistente Ressource; MSAA-Tiefe für Hi-Z (Max/Min über Samples).
+
+---
+
 ## Editor-MCP: Play starten, pausieren, stoppen (Claude, 2026-12-14)
 
 Branch `feat/mcp-play` (Basis origin/main d61db14), Worktree `F:\working\krom-hiz`.
