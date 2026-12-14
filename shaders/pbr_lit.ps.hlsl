@@ -337,16 +337,16 @@ float ApplySpecularAA(float3 shadingNormalWS, float roughness)
     return clamp(aaRoughness, roughness, 1.0f);
 }
 
+#include "light_attenuation.hlsl"
+
 float CalcAttenuation(float dist, float range)
 {
-    float ratio = saturate(1.0f - dist / max(range, 0.001f));
-    return (ratio * ratio) / max(dist * dist, 1e-4f);
+    return KromDistanceAttenuation(dist, range);
 }
 
 float CalcSpotAttenuation(float3 L, float3 spotDir, float cosInner, float cosOuter)
 {
-    float cosAngle = dot(-L, spotDir);
-    return saturate((cosAngle - cosOuter) / max(cosInner - cosOuter, 1e-4f));
+    return KromSpotAttenuation(L, spotDir, cosInner, cosOuter);
 }
 
 // Cascade choice and distance fade (shared with compute passes).

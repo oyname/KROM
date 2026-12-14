@@ -8,10 +8,11 @@
 #ifndef KROM_SURFACE_CACHE_LIGHTING_HLSL
 #define KROM_SURFACE_CACHE_LIGHTING_HLSL
 
+#include "light_attenuation.hlsl"
+
 float ScCalcAttenuation(float dist, float range)
 {
-    const float ratio = saturate(1.0f - dist / max(range, 0.001f));
-    return (ratio * ratio) / max(dist * dist, 1e-4f);
+    return KromDistanceAttenuation(dist, range);
 }
 
 // Irradiance of the local light j at p (normal n) without its shadow; L and
@@ -27,8 +28,7 @@ float3 ScLocalLightIrradiance(uint j, float3 p, float3 n, out float3 L, out floa
     float atten = ScCalcAttenuation(dist, lights[j].params.z);
     if (lights[j].params.w > 1.5f)
     {
-        const float cosAngle = dot(-L, normalize(lights[j].directionWS.xyz));
-        atten *= saturate((cosAngle - lights[j].params.y) / max(lights[j].params.x - lights[j].params.y, 1e-4f));
+        atten *= KromSpotAttenuation(L, normalize(lights[j].directionWS.xyz), lights[j].params.x, lights[j].params.y);
     }
     if (NoL <= 0.0f || atten <= 0.0f)
         return float3(0.0f, 0.0f, 0.0f);
