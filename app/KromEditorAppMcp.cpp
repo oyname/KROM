@@ -587,7 +587,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             {
                 if (m_playActive)
                 {
-                    call.Fail("Play is running; the user stops it first");
+                    call.Fail("Play is running; stop it first (play_stop)");
                     return true;
                 }
                 std::string path = call.ArgString("path", "");
@@ -665,7 +665,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 }
                 if (m_playActive)
                 {
-                    call.Fail("Play is running; the user stops it first");
+                    call.Fail("Play is running; stop it first (play_stop)");
                     return true;
                 }
                 std::string wanted = call.ArgString("name", "");
@@ -2003,7 +2003,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             return "Scene changes are switched off. The user can allow them in Editor Settings > External Tools > "
                    "MCP Server > Allow Scene Changes.";
         if (m_playActive)
-            return "The editor is in play mode; changes would be lost when play stops. Ask the user to stop play.";
+            return "The editor is in play mode; changes would be lost when play stops. Stop it first (play_stop).";
         if (m_projectRoot.empty())
             return "No project is open.";
         return {};
@@ -2388,7 +2388,8 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
     // ===================================================================
     // Scripts: read the script API, create a script from the editor's
     // template, attach it (undo step) and build the project's script module.
-    // The user starts Play; these tools never do.
+    // Play itself is started, paused and stopped by play_start / play_pause /
+    // play_stop below.
     // ===================================================================
 
     // ------------------------------------------------------------- script_api
@@ -2590,6 +2591,130 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 call.Finish(JsonResult("{\"ok\":true,\"upToDate\":false}"));
             else
                 call.Finish({true, "{\"ok\":false,\"messages\":" + errorLines() + "}", {}});
+            return true;
+        }});
+
+    // ===================================================================
+    // Play: start, pause/resume and stop, the same as the toolbar buttons.
+    // ===================================================================
+    const auto playStateJson = [this]() {
+        return std::string("{\"playing\":") + (m_playActive ? "true" : "false") +
+               ",\"paused\":" + (m_playPaused ? "true" : "false") +
+               ",\"scene\":" + JsonQuote(m_currentSceneName) + "}";
+    };
+
+    // ------------------------------------------------------------- play_start
+    server.AddTool({"play_start",
+        "Starts Play like the Play button: saves the open scene (Play reads the scene file again), "
+        "builds the project's script module if it changed (the first build takes minutes), then runs "
+        "the game in the game view. Finishes when Play runs or the start failed (with the error lines "
+        "of the log). Does nothing when Play already runs. Needs 'Allow Scene Changes'.",
+        R"j({"type":"object","properties":{}})j",
+        [this, playStateJson](McpCall& call) {
+            const auto errorLines = [this]() {
+                std::string lines;
+                size_t count = 0u;
+                const auto& logs = m_editorState.consoleLogs;
+                for (auto it = logs.rbegin(); it != logs.rend() && count < 40u; ++it)
+                    if (it->level >= LogLevel::Warning)
+                    {
+                        lines = JsonQuote(it->message) + (lines.empty() ? "" : ",\n") + lines;
+                        ++count;
+                    }
+                return "[" + lines + "]";
+            };
+            if (!call.state)
+            {
+                if (!renderer::addons::editor::GetEditorPreferences().mcpAllowSceneEdits)
+                {
+                    call.Fail("Scene changes are switched off (Play saves the scene). The user can allow them in "
+                              "Editor Settings > External Tools > MCP Server > Allow Scene Changes.");
+                    return true;
+                }
+                if (m_projectRoot.empty() || !m_editorFrameCtx || !m_editorFrameCtx->startPlay)
+                {
+                    call.Fail("no project open (project_open)");
+                    return true;
+                }
+                if (m_playActive)
+                {
+                    call.Finish(JsonResult(playStateJson()));
+                    return true;
+                }
+                if (m_runtimeBuildJob)
+                {
+                    call.Fail("a build is already running; try again when it has finished");
+                    return true;
+                }
+                if (m_sceneLoadJob || m_editorFrameCtx->sceneLoadActive)
+                {
+                    call.Fail("the editor is loading a scene; try again when it has finished");
+                    return true;
+                }
+                // Same path as the toolbar button (clears the console first).
+                if (!m_editorFrameCtx->startPlay())
+                {
+                    call.Fail("Play did not start: " + errorLines());
+                    return true;
+                }
+                call.state = std::make_shared<int>(0);
+                return false;
+            }
+            // Waits for the script build, which then starts Play from its callback.
+            if (!m_playActive)
+            {
+                if (m_runtimeBuildJob)
+                    return false;
+                call.Fail("Play did not start: " + errorLines());
+                return true;
+            }
+            if (call.FramesWaited() < kSettleFrames)
+                return false;
+            call.Finish(JsonResult(playStateJson()));
+            return true;
+        }});
+
+    // ------------------------------------------------------------- play_pause
+    server.AddTool({"play_pause",
+        "Pauses or resumes the running Play like the Pause button. Without 'paused' it toggles. "
+        "Fails when Play does not run.",
+        R"j({"type":"object","properties":{)j"
+        R"j("paused":{"type":"boolean","description":"true pauses, false resumes; missing toggles"}}})j",
+        [this, playStateJson](McpCall& call) {
+            if (!call.state)
+            {
+                if (!m_playActive)
+                {
+                    call.Fail("Play does not run (play_start)");
+                    return true;
+                }
+                const bool paused = call.ArgBool("paused", !m_playPaused);
+                SetEditorPlayPaused(paused);
+                call.state = std::make_shared<int>(0);
+                return false;
+            }
+            if (call.FramesWaited() < kSettleFrames)
+                return false;
+            call.Finish(JsonResult(playStateJson()));
+            return true;
+        }});
+
+    // -------------------------------------------------------------- play_stop
+    server.AddTool({"play_stop",
+        "Stops Play like the Stop button: the scene comes back as it was before Play. Does nothing "
+        "when Play does not run.",
+        R"j({"type":"object","properties":{}})j",
+        [this, playStateJson](McpCall& call) {
+            if (!call.state)
+            {
+                if (m_playActive)
+                    StopEditorPlay();
+                call.state = std::make_shared<int>(0);
+                return false;
+            }
+            if (call.FramesWaited() < kSettleFrames)
+                return false;
+            call.Finish(JsonResult(playStateJson()));
             return true;
         }});
 

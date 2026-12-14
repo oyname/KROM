@@ -385,7 +385,7 @@ void KromEditorApp::RegisterMcpUiTools(engine::mcp::McpServer& server)
 
     // ---------------------------------------------------------------- ui_input
     server.AddTool({"ui_input",
-        "Uses the open menu of the running game like a player: needs Play (started by the user) and 'Allow Scene Changes'. "
+        "Uses the open menu of the running game like a player: needs Play (play_start) and 'Allow Scene Changes'. "
         "action: 'click' a button, 'point' at it, 'left', 'right', 'up', 'down', 'next', 'previous' move the choice as the "
         "arrow keys and Tab do, 'confirm' presses the chosen button (in a text field: Enter), 'cancel' is Escape; "
         "'type' types text into the chosen text field (click or point at it first), 'key' presses an editing key in it. "

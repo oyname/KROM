@@ -17,6 +17,27 @@ müssen aber weiter bauen und starten; ein OpenGL-Bruch durch gemeinsamen Code i
 
 ---
 
+## Editor-MCP: Play starten, pausieren, stoppen (Claude, 2026-12-14)
+
+Branch `feat/mcp-play` (Basis origin/main d61db14), Worktree `F:\working\krom-hiz`.
+- Auf Wunsch des Nutzers: Bisher startete nur der Nutzer Play („these tools never do“). Neu in
+  `app/KromEditorAppMcp.cpp`:
+  - `play_start`: derselbe Weg wie der Play-Knopf (`EditorFrameContext::startPlay`, leert die Konsole, speichert die
+    Szene, baut bei Bedarf das Script-Modul). Wartet, bis Play läuft oder der Start scheitert (dann die
+    Warn-/Fehlerzeilen des Logs). Braucht „Allow Scene Changes“, weil Play die Szene speichert. Läuft Play schon,
+    nur den Zustand zurück.
+  - `play_pause {paused?}`: `SetEditorPlayPaused`, ohne Argument umschalten; Fehler ohne Play.
+  - `play_stop`: `StopEditorPlay`; ohne Play nichts.
+  - Alle drei antworten nach `kSettleFrames` mit `{playing, paused, scene}`.
+- Meldungen „the user stops it first“ / „Ask the user to stop play“ / „started by the user“ verweisen jetzt auf
+  `play_stop` bzw. `play_start`.
+- Geprüft (Vulkan-Editor, RelWithDebInfo): Start mit Script-Modul, Pause, Fortsetzen, Stop, zweites Stop (no-op),
+  Pause ohne Play (Fehler). Szene nach Stop wiederhergestellt.
+- Nicht geprüft: DX11-Editor (gebaut, nicht gestartet), Start mit fehlgeschlagenem Script-Build, Start während
+  Prefab-Modus.
+
+---
+
 ## Vulkan: Present-Wait unter hoher Last aus, Frame-Zeitleiste (Claude, 2026-12-13)
 
 Worktree `F:\working\krom-timeline`, Branch `diag/gpu-timeline` (Basis origin/main c13ed5d), nicht committet.
