@@ -674,17 +674,18 @@ void main(uint3 id : SV_DispatchThreadID)
 }
 
 #elif defined(RC_EMITTERS)
-// The leaves of the TLAS hold one instance each.
+// The leaf slots of the wide TLAS hold one instance each.
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
     const float3 luma = float3(0.2126f, 0.7152f, 0.0722f);
-    [loop] for (uint node = id.x; node < scTlasNodeCount; node += 64u)
+    [loop] for (uint ref = id.x; ref < scTlasNodeCount * 4u; ref += 64u)
     {
-        const BvhNode leaf = gTlasNodes[node];
-        if (leaf.count == 0u)
+        const Bvh4Node tlasNode = gTlasNodes[ref >> 2u];
+        if (tlasNode.count[ref & 3u] == 0u)
             continue;
-        const BvhInstance inst = gInstances[leaf.a];
+        const uint instanceIndex = tlasNode.child[ref & 3u];
+        const BvhInstance inst = gInstances[instanceIndex];
         if (inst.materialId >= scMaterialCount)
             continue;
         const float3 emission = gMaterials[inst.materialId * 2u + 1u].rgb;
@@ -694,8 +695,9 @@ void main(uint3 id : SV_DispatchThreadID)
         InterlockedAdd(gWork[RC_EMITTER_COUNT], 1u, e);
         if (e >= RC_MAX_EMITTERS)
             continue;   // the rest is found by chance, as before
-        const BvhNode root = gBlasNodes[inst.blasNodeOffset];
-        const float3 halfSize = (root.bmax - root.bmin) * 0.5f;
+        float3 rootMin, rootMax;
+        Bvh4NodeBounds(gBlasNodes[inst.blasNodeOffset], rootMin, rootMax);
+        const float3 halfSize = (rootMax - rootMin) * 0.5f;
         float3 axis[3];
         [unroll] for (uint k = 0u; k < 3u; ++k)
             axis[k] = float3(inst.objectToWorld[0][k], inst.objectToWorld[1][k], inst.objectToWorld[2][k]) * halfSize[k];
@@ -703,8 +705,8 @@ void main(uint3 id : SV_DispatchThreadID)
         [unroll] for (uint f = 0u; f < 3u; ++f)
             area += 8.0f * length(cross(axis[(f + 1u) % 3u], axis[(f + 2u) % 3u]));
         const uint at = RC_EMITTER_LIST + e * RC_EMITTER_WORDS;
-        gWork[at] = leaf.a;
-        const float3 centre = BvhRowsPoint(inst.objectToWorld, (root.bmin + root.bmax) * 0.5f);
+        gWork[at] = instanceIndex;
+        const float3 centre = BvhRowsPoint(inst.objectToWorld, (rootMin + rootMax) * 0.5f);
         gWork[at + 1u] = asuint(emission.x); gWork[at + 2u] = asuint(emission.y); gWork[at + 3u] = asuint(emission.z);
         gWork[at + 4u] = asuint(centre.x); gWork[at + 5u] = asuint(centre.y); gWork[at + 6u] = asuint(centre.z);
         [unroll] for (uint a = 0u; a < 3u; ++a)

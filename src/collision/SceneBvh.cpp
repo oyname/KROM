@@ -568,6 +568,53 @@ void SceneBvh::RefitTlas()
 }
 
 // -----------------------------------------------------------------------------
+// Wide form for the GPU.
+// -----------------------------------------------------------------------------
+const std::vector<Bvh4Node>& SceneBvh::WideTlasNodes() const
+{
+    if (m_wideTlasVersion != m_version)
+    {
+        m_wideTlas.clear();
+        AppendWideBvh(m_tlasNodes, m_wideTlas);
+        m_wideTlasVersion = m_version;
+    }
+    return m_wideTlas;
+}
+
+const std::vector<Bvh4Node>& SceneBvh::WideBlasNodes() const
+{
+    if (m_wideBlasVersion != m_blasPoolVersion)
+    {
+        m_wideBlas.clear();
+        m_wideBlasOffset.clear();
+        for (const auto& [ptr, entry] : m_blasPool)
+        {
+            m_wideBlasOffset[ptr] = static_cast<uint32_t>(m_wideBlas.size());
+            AppendWideBvh(entry.blas->Nodes(), m_wideBlas);
+        }
+        m_wideBlasVersion = m_blasPoolVersion;
+    }
+    return m_wideBlas;
+}
+
+const std::vector<GpuBvhInstance>& SceneBvh::WideInstances() const
+{
+    (void)WideBlasNodes();
+    if (m_wideInstancesVersion != m_version || m_wideInstancesBlasVersion != m_blasPoolVersion)
+    {
+        m_wideInstances = m_gpuInstances;
+        for (size_t i = 0u; i < m_instances.size(); ++i)
+        {
+            const auto it = m_wideBlasOffset.find(m_instances[i].blas.get());
+            m_wideInstances[i].blasNodeOffset = it != m_wideBlasOffset.end() ? it->second : 0u;
+        }
+        m_wideInstancesVersion = m_version;
+        m_wideInstancesBlasVersion = m_blasPoolVersion;
+    }
+    return m_wideInstances;
+}
+
+// -----------------------------------------------------------------------------
 // Two-level traversal (reference for the HLSL version in package 2). One stack:
 // the TLAS loop keeps its entries below sp, the BLAS loop of a leaf instance
 // uses the entries above.

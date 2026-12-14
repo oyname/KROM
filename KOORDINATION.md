@@ -17,6 +17,47 @@ müssen aber weiter bauen und starten; ein OpenGL-Bruch durch gemeinsamen Code i
 
 ---
 
+## GI: 4-fach breite BVH für die GPU-Strahlen (Claude, 2026-12-14)
+
+Branch `feat/bvh4` (auf `feat/hiz`). Grund: in Paket 0 waren die GI-Strahlen der
+größte GPU-Posten bei vielen Objekten (Drachen klein: RC.Rays 8,1 ms, SC RayTrace 7,2 ms).
+
+- Neu `include/collision/WideBvh.hpp`, `src/collision/WideBvh.cpp`: `Bvh4Node` (128 B,
+  SoA, 4 Kinder), Collapse der binären BVH (größte Fläche zuerst aufklappen), CPU-
+  Referenz `WideBvhTraceClosest/Any`. Die binären `MeshBvh`/`SceneBvh` bleiben die
+  Quelle; CPU-Abfragen (Physik, Picking) laufen unverändert binär.
+- `SceneBvh::WideTlasNodes()/WideBlasNodes()/WideInstances()`: lazy abgeleitet, neu nur
+  bei geänderter Version (TLAS) bzw. BLAS-Pool-Version. `WideInstances()` = `Instances()`
+  mit `blasNodeOffset` in das breite Array.
+- `shaders/surface_cache_trace.hlsl`: TraceClosest/TraceAny auf BVH4 (4 Slab-Tests als
+  float4, Sortiernetz, Blatt-Slots als Referenz `node<<2|slot|0x80000000` auf dem Stack,
+  Stack 48, nächstes Kind oben). `radiance_cascades.hlsl` RC_EMITTERS liest die Blatt-Slots
+  der breiten TLAS und die BLAS-Wurzel als Vereinigung der Kinderboxen.
+- `SurfaceCacheFeature` lädt die breiten Arrays hoch; Instanzen werden auch bei neuer
+  BLAS-Pool-Version neu geladen (`uploadedInstanceBlasVersion`), weil ihre Offsets davon abhängen.
+- Tests: neu „Wide BVH: same hits as the binary BVH, fewer nodes“ (Strahlen gegen
+  `SceneBvh`, 0 Abweichungen, jedes Blatt genau einmal, Refit, Ein-Dreieck-Szene, leere
+  Szene); WARP-Trace und Furnace-Tests laufen auf den breiten Arrays (0 Abweichungen).
+  `krom_tests`: alle Suiten grün.
+
+Messung CPU (Benchmark, gleiche Strahlen, Knoten pro Strahl binär → breit):
+kleine Drachen 74 → 36 (12,6 → 3,5 µs), große Drachen 790 → 394, Würfel 39 → 20; 0 Abweichungen.
+
+Messung Vulkan-Editor (1182x722, alles an, Play, 120 Frames):
+
+| Szene | vorher GPU | nachher GPU | RC.Rays | SC RayTrace |
+|---|---|---|---|---|
+| level 3 dragon small | 32,2 ms | 26,5 ms | 8,1 → 7,6 | 7,2 → 4,0 |
+| Room 2 | 5,9 ms | 5,9 ms | – | – |
+
+SC RayTrace profitiert deutlich; RC.Rays kaum – dort dominiert offenbar nicht die
+Knotenzahl (Divergenz/Speicher, Strahlen pro Bin). Nächster Kandidat für RC: Strahlen
+kürzer/gröber in fernen Kaskaden oder vereinfachte Fern-Geometrie. DX11 gebaut, nicht
+im Editor gemessen.
+
+Bitte prüfen (Codex): Gleichlauf HLSL ↔ `WideBvh.cpp` (Overflow-Verhalten, Reihenfolge
+der Blatt-Slots), RC_EMITTERS-Schleife über `scTlasNodeCount * 4`.
+
 ## Hi-Z/Culling Paket 0: Vorprüfung (Claude, 2026-12-14)
 
 Nur Bestandsaufnahme, kein Code geändert. Stand origin/main d61db14, Branch `feat/hiz` (auf `feat/mcp-play`).

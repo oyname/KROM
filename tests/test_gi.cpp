@@ -22,6 +22,7 @@
 #include "assets/AssetRegistry.hpp"
 #include "collision/MeshBvh.hpp"
 #include "collision/SceneBvh.hpp"
+#include "collision/WideBvh.hpp"
 #include "core/Debug.hpp"
 #include "core/PathUtf8.hpp"
 #include "ecs/Components.hpp"
@@ -945,6 +946,159 @@ void TestSceneBvhEmpty(test::TestContext& ctx)
     CHECK(ctx, scene.BlasNodes().empty());
 }
 
+// The 4-wide form (collision/WideBvh.hpp) the GPU traverses: same hits as the
+// binary SceneBvh, every binary leaf exactly once, fewer node visits, and the
+// lazy arrays follow moves and an emptied scene.
+void CheckWideTreeCoversLeaves(test::TestContext& ctx, const std::vector<collision::BvhNode>& binary,
+                               const std::vector<collision::Bvh4Node>& wide, uint32_t root)
+{
+    uint64_t binaryLeafItems = 0u, wideLeafItems = 0u;
+    for (const collision::BvhNode& n : binary)
+        binaryLeafItems += n.count;
+    std::vector<uint32_t> todo{ root };
+    size_t visited = 0u;
+    bool inRange = true;
+    while (!todo.empty())
+    {
+        const uint32_t index = todo.back();
+        todo.pop_back();
+        if (index >= wide.size()) { inRange = false; break; }
+        ++visited;
+        const collision::Bvh4Node& n = wide[index];
+        for (uint32_t i = 0u; i < 4u; ++i)
+        {
+            if (n.child[i] == collision::kBvh4EmptyChild)
+                continue;
+            if (n.count[i] > 0u)
+                wideLeafItems += n.count[i];
+            else
+                todo.push_back(root + n.child[i]);
+        }
+    }
+    CHECK(ctx, inRange);
+    CHECK_EQ(ctx, wideLeafItems, binaryLeafItems);
+    CHECK(ctx, visited <= binary.size() / 2u + 1u);
+}
+
+void TestWideBvhMatchesBinary(test::TestContext& ctx)
+{
+    using collision::Bvh4Node;
+    using collision::WideBvhHit;
+    const TestMesh grid = MakeGrid(24u, 4.f);
+    const TestMesh cube = MakeCube(0.5f);
+    const TestMesh sphere = MakeSphere(12u, 24u, 0.7f);
+    const TestMesh triangle = MakeTriangle();   // BLAS whose root is a leaf
+    const auto gridBlas = BuildShared(grid);
+    const auto cubeBlas = BuildShared(cube);
+    const auto sphereBlas = BuildShared(sphere);
+    const auto triangleBlas = BuildShared(triangle);
+    std::vector<SceneBvhInstanceDesc> descs;
+    descs.push_back(MakeInstance(1u, gridBlas, Mat4::Identity()));
+    for (uint32_t i = 0u; i < 60u; ++i)
+    {
+        const float x = static_cast<float>(i % 10u) * 1.1f - 5.f;
+        const float z = static_cast<float>(i / 10u) * 1.1f - 3.f;
+        const Vec3 scale = (i % 7u == 0u) ? Vec3{ -1.f, 0.6f, 1.3f } : Vec3{ 1.f, 1.f + 0.1f * static_cast<float>(i % 3u), 0.8f };
+        const auto& blas = (i % 3u == 0u) ? cubeBlas : (i % 3u == 1u) ? sphereBlas : triangleBlas;
+        descs.push_back(MakeInstance(10u + i, blas,
+            Mat4::TRS(Vec3{ x, 0.6f + 0.3f * static_cast<float>(i % 4u), z },
+                      Quat::FromEulerDeg(13.f * static_cast<float>(i), 29.f * static_cast<float>(i), 7.f * static_cast<float>(i)), scale)));
+    }
+    SceneBvh scene;
+    scene.Update(descs);
+
+    const auto& tlas = scene.WideTlasNodes();
+    const auto& blas = scene.WideBlasNodes();
+    const auto& instances = scene.WideInstances();
+    CHECK(ctx, !tlas.empty());
+    CHECK_EQ(ctx, instances.size(), static_cast<size_t>(scene.InstanceCount()));
+    CheckWideTreeCoversLeaves(ctx, scene.TlasNodes(), tlas, 0u);
+    // Each BLAS of the pool, at the offset its instances point to.
+    for (const auto& b : { gridBlas, cubeBlas, sphereBlas, triangleBlas })
+    {
+        const uint32_t instance = scene.FindInstance(b == gridBlas ? 1u : b == cubeBlas ? 10u : b == sphereBlas ? 11u : 12u);
+        CHECK(ctx, instance != UINT32_MAX);
+        if (instance != UINT32_MAX)
+            CheckWideTreeCoversLeaves(ctx, b->Nodes(), blas, instances[instance].blasNodeOffset);
+    }
+
+    std::vector<TestRay> rays = MakeRays(SceneBounds(scene), 4000u, 53u);
+    size_t mismatches = 0u, anyMismatches = 0u, hits = 0u, overflows = 0u;
+    uint64_t binaryNodes = 0u, wideNodes = 0u;
+    for (size_t i = 0u; i < rays.size(); ++i)
+    {
+        const float tMax = (i % 3u == 0u) ? 2.5f : 1e30f;
+        collision::BvhTraversalStats bs{}, ws{};
+        SceneRayHit bh{};
+        WideBvhHit wh{};
+        const bool b = scene.TraceClosest(rays[i].origin, rays[i].dir, 0.f, tMax, bh, &bs);
+        const bool w = collision::WideBvhTraceClosest(tlas.data(), static_cast<uint32_t>(tlas.size()), blas.data(),
+                                                      scene.BlasTriangles().data(), instances.data(),
+                                                      rays[i].origin, rays[i].dir, 0.f, tMax, wh, &ws);
+        binaryNodes += bs.nodesVisited;
+        wideNodes += ws.nodesVisited;
+        overflows += ws.stackOverflows;
+        hits += b ? 1u : 0u;
+        if (b != w || (b && (std::fabs(bh.distance - wh.t) > 1e-5f * std::max(1.f, bh.distance) ||
+                             (bh.instance != wh.instance && std::fabs(bh.distance - wh.t) > 0.f))))
+            ++mismatches;
+        const bool ba = scene.TraceAny(rays[i].origin, rays[i].dir, 0.f, tMax);
+        const bool wa = collision::WideBvhTraceAny(tlas.data(), static_cast<uint32_t>(tlas.size()), blas.data(),
+                                                   scene.BlasTriangles().data(), instances.data(),
+                                                   rays[i].origin, rays[i].dir, 0.f, tMax);
+        anyMismatches += ba != wa ? 1u : 0u;
+    }
+    std::fprintf(stdout, "  # test_gi.cpp: wide BVH: %zu rays, %zu hits, %zu / %zu mismatches, nodes per ray %.1f (binary %.1f)\n",
+                 rays.size(), hits, mismatches, anyMismatches,
+                 static_cast<double>(wideNodes) / static_cast<double>(rays.size()),
+                 static_cast<double>(binaryNodes) / static_cast<double>(rays.size()));
+    CHECK(ctx, hits > rays.size() / 4u);
+    CHECK_EQ(ctx, mismatches, static_cast<size_t>(0u));
+    CHECK_EQ(ctx, anyMismatches, static_cast<size_t>(0u));
+    CHECK_EQ(ctx, overflows, static_cast<size_t>(0u));
+    CHECK(ctx, wideNodes * 10u < binaryNodes * 7u);   // the point of it
+
+    // A move (refit) reaches the wide arrays: the translated cube is hit where it went.
+    const uint64_t before = scene.Version();
+    descs[1] = MakeInstance(10u, cubeBlas, Mat4::Translation(Vec3{ 0.f, 20.f, 0.f }), 2u);
+    scene.Update(descs);
+    CHECK(ctx, scene.Version() != before);
+    {
+        const auto& t2 = scene.WideTlasNodes();
+        const auto& i2 = scene.WideInstances();
+        WideBvhHit wh{};
+        CHECK(ctx, collision::WideBvhTraceClosest(t2.data(), static_cast<uint32_t>(t2.size()), scene.WideBlasNodes().data(),
+                                                  scene.BlasTriangles().data(), i2.data(),
+                                                  Vec3{ 0.f, 30.f, 0.f }, Vec3{ 0.f, -1.f, 0.f }, 0.f, 100.f, wh));
+        CHECK(ctx, std::fabs(wh.t - 9.5f) < 1e-4f);   // top face at y = 20.5
+        CHECK_EQ(ctx, i2[wh.instance].entity, scene.Instances()[scene.FindInstance(10u)].entity);
+    }
+
+    // One instance of a one-triangle BLAS: both roots are leaves.
+    std::vector<SceneBvhInstanceDesc> single{ MakeInstance(7u, triangleBlas, Mat4::Identity()) };
+    SceneBvh one;
+    one.Update(single);
+    CHECK_EQ(ctx, one.WideTlasNodes().size(), static_cast<size_t>(1u));
+    CHECK_EQ(ctx, one.WideBlasNodes().size(), static_cast<size_t>(1u));
+    {
+        SceneRayHit bh{};
+        WideBvhHit wh{};
+        const Vec3 o{ 0.25f, 0.25f, -1.f }, d{ 0.f, 0.f, 1.f };
+        const bool b = one.TraceClosest(o, d, 0.f, 10.f, bh);
+        const bool w = collision::WideBvhTraceClosest(one.WideTlasNodes().data(), 1u, one.WideBlasNodes().data(),
+                                                      one.BlasTriangles().data(), one.WideInstances().data(),
+                                                      o, d, 0.f, 10.f, wh);
+        CHECK_EQ(ctx, b, w);
+        CHECK(ctx, !b || std::fabs(bh.distance - wh.t) < 1e-6f);
+    }
+    // Emptied scene: nothing to trace.
+    one.Update({});
+    CHECK(ctx, one.WideTlasNodes().empty());
+    CHECK(ctx, !collision::WideBvhTraceAny(one.WideTlasNodes().data(), 0u, one.WideBlasNodes().data(),
+                                           one.BlasTriangles().data(), one.WideInstances().data(),
+                                           Vec3{}, Vec3{ 0.f, 0.f, 1.f }, 0.f, 100.f));
+}
+
 void TestMeshSceneBvhFromWorld(test::TestContext& ctx)
 {
     ecs::ComponentMetaRegistry components;
@@ -1300,10 +1454,11 @@ void main(uint3 id : SV_DispatchThreadID)
     };
     ComPtr<ID3D11Buffer> b[5];
     ComPtr<ID3D11ShaderResourceView> srv[5];
-    bool ok = makeSrv(scene.TlasNodes().data(), static_cast<uint32_t>(scene.TlasNodes().size()), sizeof(collision::BvhNode), b[0], srv[0]) &&
-              makeSrv(scene.BlasNodes().data(), static_cast<uint32_t>(scene.BlasNodes().size()), sizeof(collision::BvhNode), b[1], srv[1]) &&
+    // The GPU traverses the wide form (collision/WideBvh.hpp), as the add-on uploads it.
+    bool ok = makeSrv(scene.WideTlasNodes().data(), static_cast<uint32_t>(scene.WideTlasNodes().size()), sizeof(collision::Bvh4Node), b[0], srv[0]) &&
+              makeSrv(scene.WideBlasNodes().data(), static_cast<uint32_t>(scene.WideBlasNodes().size()), sizeof(collision::Bvh4Node), b[1], srv[1]) &&
               makeSrv(scene.BlasTriangles().data(), static_cast<uint32_t>(scene.BlasTriangles().size()), sizeof(collision::BvhTriangle), b[2], srv[2]) &&
-              makeSrv(scene.Instances().data(), static_cast<uint32_t>(scene.Instances().size()), sizeof(collision::GpuBvhInstance), b[3], srv[3]) &&
+              makeSrv(scene.WideInstances().data(), static_cast<uint32_t>(scene.WideInstances().size()), sizeof(collision::GpuBvhInstance), b[3], srv[3]) &&
               makeSrv(rays.data(), rayCount, sizeof(GpuRay), b[4], srv[4]);
     CHECK(ctx, ok);
     if (!ok)
@@ -1323,7 +1478,7 @@ void main(uint3 id : SV_DispatchThreadID)
     stagingDesc.ByteWidth = rayCount * 16u;
     stagingDesc.Usage = D3D11_USAGE_STAGING;
     stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    const uint32_t paramsData[4] = { rayCount, static_cast<uint32_t>(scene.TlasNodes().size()), 0u, 0u };
+    const uint32_t paramsData[4] = { rayCount, static_cast<uint32_t>(scene.WideTlasNodes().size()), 0u, 0u };
     D3D11_BUFFER_DESC paramsDesc{};
     paramsDesc.ByteWidth = sizeof(paramsData);
     paramsDesc.Usage = D3D11_USAGE_DEFAULT;
@@ -1499,13 +1654,13 @@ void RunSurfaceCacheFurnace(test::TestContext& ctx, uint32_t rayBudget, uint32_t
     const float materials[8] = { 0.5f, 0.5f, 0.5f, 1.f, emission, emission, emission, 0.f };   // albedo, emission
     const float dirtyBox[12] = {};   // one box: three float4
     // As the add-on uploads them: material id = index into the material table.
-    std::vector<collision::GpuBvhInstance> instances = scene.Instances();
+    std::vector<collision::GpuBvhInstance> instances = scene.WideInstances();
     for (collision::GpuBvhInstance& instance : instances)
         instance.materialId = 0u;
     ComPtr<ID3D11Buffer> sceneBuffers[6];
     ComPtr<ID3D11ShaderResourceView> sceneViews[6];
-    bool ok = makeBuffer(scene.TlasNodes().data(), static_cast<uint32_t>(scene.TlasNodes().size()), sizeof(collision::BvhNode), false, sceneBuffers[0], &sceneViews[0], nullptr) &&
-              makeBuffer(scene.BlasNodes().data(), static_cast<uint32_t>(scene.BlasNodes().size()), sizeof(collision::BvhNode), false, sceneBuffers[1], &sceneViews[1], nullptr) &&
+    bool ok = makeBuffer(scene.WideTlasNodes().data(), static_cast<uint32_t>(scene.WideTlasNodes().size()), sizeof(collision::Bvh4Node), false, sceneBuffers[0], &sceneViews[0], nullptr) &&
+              makeBuffer(scene.WideBlasNodes().data(), static_cast<uint32_t>(scene.WideBlasNodes().size()), sizeof(collision::Bvh4Node), false, sceneBuffers[1], &sceneViews[1], nullptr) &&
               makeBuffer(scene.BlasTriangles().data(), static_cast<uint32_t>(scene.BlasTriangles().size()), sizeof(collision::BvhTriangle), false, sceneBuffers[2], &sceneViews[2], nullptr) &&
               makeBuffer(instances.data(), static_cast<uint32_t>(instances.size()), sizeof(collision::GpuBvhInstance), false, sceneBuffers[3], &sceneViews[3], nullptr) &&
               makeBuffer(materials, 2u, 16u, false, sceneBuffers[4], &sceneViews[4], nullptr) &&
@@ -1541,7 +1696,7 @@ void RunSurfaceCacheFurnace(test::TestContext& ctx, uint32_t rayBudget, uint32_t
     sc::SurfaceCacheConstants c{};
     c.capacityMask = kCapacity - 1u;
     c.rayBudget = rayBudget;
-    c.tlasNodeCount = static_cast<uint32_t>(scene.TlasNodes().size());
+    c.tlasNodeCount = static_cast<uint32_t>(scene.WideTlasNodes().size());
     c.cellSize = 0.5f;
     c.levelDistance = 8.f;
     c.rayLength = rayLength;
@@ -2474,6 +2629,7 @@ int RunGiTests()
          .Add("Scene BVH: unchanged scene keeps its version", TestSceneBvhUnchangedScene)
          .Add("Scene BVH: change list for move, add, remove", TestSceneBvhChangeList)
          .Add("Scene BVH: empty scene", TestSceneBvhEmpty)
+         .Add("Wide BVH: same hits as the binary BVH, fewer nodes", TestWideBvhMatchesBinary)
          .Add("Scene BVH from the ECS (MeshSceneBvh)", TestMeshSceneBvhFromWorld)
          .Add("Scene BVH timings (1000 / 10000 instances)", TestSceneBvhTimings)
          .Add("Surface cache shaders compile for DX11 and Vulkan", TestSurfaceCacheShadersCompile)
