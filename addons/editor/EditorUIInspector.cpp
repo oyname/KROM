@@ -98,20 +98,23 @@ static void DrawComponentIcon(ImDrawList& dl, ComponentIcon icon, const ImVec2& 
 // Ein gemeinsamer Header erhaelt die bestehenden IDs und Kontextmenues.
 // Die Beschriftung wird mit Platz fuer ein Icon neu gezeichnet; kein Asset-
 // Laden und keine GPU-Ressourcenerzeugung innerhalb des Inspector-Passes.
-// Set by ComponentHeader for the card drawn around the current inspector section.
+// Set by ComponentHeader when the current inspector section drew its header.
 static bool  sectionHeaderDrawn = false;
-static float sectionHeaderTop = 0.f;
+// Section content sits this far right of its header bar.
+static constexpr float kSectionInset = 6.f;
 // Set by a click on the header's "..." button, consumed by BeginComponentContextMenu.
 static bool headerMenuRequested = false;
 
 static bool ComponentHeader(const char* label, ComponentIcon icon, ImGuiTreeNodeFlags flags = 0)
 {
     headerMenuRequested = false;
-    if (currentInspectorSection >= 0)
+    const bool inSectionLoop = currentInspectorSection >= 0;
+    if (inSectionLoop)
     {
-        // Inside the section loop each component is drawn as a card; the gap
-        // between cards replaces the separator line.
-        ImGui::Dummy(ImVec2(0, 4.f));
+        // Inside the section loop the header is a flat bar across the full
+        // width; a small gap above it separates it from the previous section.
+        ImGui::Dummy(ImVec2(0, 3.f));
+        ImGui::Unindent(kSectionInset);
     }
     else
     {
@@ -122,7 +125,9 @@ static bool ComponentHeader(const char* label, ComponentIcon icon, ImGuiTreeNode
         ImGui::Dummy(ImVec2(0, 3.f));
     }
     const ImU32 textColor = ImGui::GetColorU32(ImGuiCol_Text);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10, 7));
+    const ImVec2 basePadding = ImGui::GetStyle().FramePadding;
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
+                        inSectionLoop ? ImVec2(10.f, basePadding.y + 2.f) : ImVec2(10, 7));
     ImGui::PushStyleColor(ImGuiCol_Header, theme::kPanel);
     ImGui::PushStyleColor(ImGuiCol_HeaderHovered, theme::kMenuHover);
     ImGui::PushStyleColor(ImGuiCol_HeaderActive, theme::kSelected);
@@ -133,10 +138,12 @@ static bool ComponentHeader(const char* label, ComponentIcon icon, ImGuiTreeNode
     const ImGuiLastItemData headerItem = ImGui::GetCurrentContext()->LastItemData;
     ImGui::PopStyleColor(4);
     ImGui::PopStyleVar();
-    if (currentInspectorSection >= 0)
+    if (inSectionLoop)
     {
+        ImGui::Indent(kSectionInset);
         sectionHeaderDrawn = true;
-        sectionHeaderTop = ImGui::GetItemRectMin().y;
+        // The first row below the bar needs no line of its own.
+        value_ui::ActiveRowLayout().noLineUntilY = ImGui::GetItemRectMax().y;
     }
     if (!ImGui::IsItemVisible())
         return open;
@@ -367,6 +374,129 @@ std::string EnsureEntityGuid(ecs::World& world, EntityID entity)
     return value;
 }
 
+// One object reference, the same everywhere (doc/EDITOR_UI_RULES.md 3, as the
+// asset fields): the field shows the object (greyed when none), a click shows
+// it in the hierarchy, an object dragged from the hierarchy replaces it. The
+// icon on the right opens the list of objects to pick from; "remove" and "show
+// in hierarchy" are in the right-click menu. True when the reference changed;
+// `picked` is the new object (NULL_ENTITY: removed). `exclude`: the owner.
+static bool DrawEntityField(EditorFrameContext& ctx, const char* id, EntityID current, EntityID exclude,
+                            const char* tooltip, bool readOnly, EntityID& picked)
+{
+    bool changed = false;
+    const auto assign = [&](EntityID object) {
+        if (object == current)
+            return;
+        picked = object;
+        changed = true;
+    };
+    ImGui::PushID(id);
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const bool alive = current.IsValid() && ctx.world.IsAlive(current);
+    const float iconWidth = ImGui::GetFrameHeight();
+    const float fieldWidth = std::max(1.f, ImGui::GetContentRegionAvail().x - iconWidth - style.ItemSpacing.x);
+    const auto reveal = [&] {
+        ctx.state.hierarchyRevealEntity = current;
+        ctx.state.hierarchyRevealFocus = true;
+        ctx.hierarchyPanelVisible = true;
+    };
+
+    ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.f, 0.5f));
+    ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_FrameBg));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::GetStyleColorVec4(ImGuiCol_FrameBgHovered));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImGui::GetStyleColorVec4(ImGuiCol_FrameBgActive));
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(alive ? ImGuiCol_Text : ImGuiCol_TextDisabled));
+    const std::string shown = alive ? EntityLabel(ctx.world, current) : std::string(Translate("common.none"));
+    if (ImGui::Button((shown + "###entity_field").c_str(), ImVec2(fieldWidth, 0.f)) && alive)
+        reveal();
+    ImGui::PopStyleColor(4);
+    ImGui::PopStyleVar();
+    if (ImGui::BeginItemTooltip())
+    {
+        if (tooltip && tooltip[0] != '\0')
+            ImGui::TextUnformatted(tooltip);
+        ImGui::TextDisabled("%s", Translate(readOnly ? "entity_field.tip_live" : "entity_field.tip"));
+        ImGui::EndTooltip();
+    }
+    if (ImGui::BeginPopupContextItem("##entity_field_ctx"))
+    {
+        if (ImGui::MenuItem(TranslateLabel("inspector.reveal_entity", "Reveal Entity in Hierarchy").c_str(), nullptr, false, alive))
+            reveal();
+        ImGui::Separator();
+        if (ImGui::MenuItem(TranslateLabel("common.remove", "Remove").c_str(), nullptr, false, !readOnly && current.IsValid()))
+            assign(NULL_ENTITY);
+        ImGui::EndPopup();
+    }
+    if (!readOnly && ImGui::BeginDragDropTarget())
+    {
+        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("KROM_EDITOR_ENTITY");
+            payload && payload->DataSize == sizeof(EntityID))
+        {
+            const EntityID dropped = *static_cast<const EntityID*>(payload->Data);
+            if (dropped != exclude && IsScenePickEntity(ctx.world, dropped))
+                assign(dropped);
+        }
+        ImGui::EndDragDropTarget();
+    }
+
+    // The one icon: pick from the objects of the scene, with a filter.
+    ImGui::SameLine();
+    ImGui::BeginDisabled(readOnly);
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.f, 0.f, 0.f, 0.f));
+    if (ImGui::Button(ICON_LC_LIST_TREE "###entity_pick", ImVec2(iconWidth, 0.f)))
+    {
+        ImGui::OpenPopup("##entity_pick_list");
+        ImGui::GetStateStorage()->SetInt(ImGui::GetID("##entity_pick_focus"), 1);
+    }
+    ImGui::PopStyleColor();
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("%s", Translate("entity_field.pick_tip"));
+    static std::array<char, 64> filter{};
+    ImGui::SetNextWindowSizeConstraints(ImVec2(220.f, 0.f), ImVec2(FLT_MAX, 360.f));
+    if (ImGui::BeginPopup("##entity_pick_list"))
+    {
+        ImGuiStorage* storage = ImGui::GetStateStorage();
+        const ImGuiID focusId = ImGui::GetID("##entity_pick_focus");
+        if (storage->GetInt(focusId, 0) != 0)
+        {
+            filter.fill('\0');
+            ImGui::SetKeyboardFocusHere();
+            storage->SetInt(focusId, 0);
+        }
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::InputTextWithHint("##filter", Translate("settings.search"), filter.data(), filter.size());
+        std::string needle(filter.data());
+        std::transform(needle.begin(), needle.end(), needle.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (ImGui::Selectable(Translate("common.none"), !current.IsValid()))
+        {
+            assign(NULL_ENTITY);
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::Separator();
+        ctx.world.ForEachAlive([&](EntityID candidate) {
+            if (candidate == exclude || !IsScenePickEntity(ctx.world, candidate))
+                return;
+            const std::string label = EntityLabel(ctx.world, candidate);
+            if (!needle.empty())
+            {
+                std::string lower = label;
+                std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                if (lower.find(needle) == std::string::npos)
+                    return;
+            }
+            if (ImGui::Selectable(label.c_str(), candidate == current))
+            {
+                assign(candidate);
+                ImGui::CloseCurrentPopup();
+            }
+        });
+        ImGui::EndPopup();
+    }
+    ImGui::PopID();
+    return changed;
+}
+
 bool DrawScriptFieldEditor(const char* fieldName,
                            EditorFrameContext& ctx,
                            engine::script::ScriptFieldType fieldType,
@@ -482,87 +612,13 @@ bool DrawScriptFieldEditor(const char* fieldName,
         if (!ctx.world.IsAlive(value.entityValue))
             value.entityValue = FindEntityByGuid(ctx.world, value.stringValue);
 
-        const std::string preview = EntityLabel(ctx.world, value.entityValue);
-        const float spacing = ImGui::GetStyle().ItemSpacing.x;
-        const float clearWidth = ImGui::CalcTextSize("X").x + ImGui::GetStyle().FramePadding.x * 2.f;
-        const float nameWidth = std::max(1.f, ImGui::GetContentRegionAvail().x -
-            ImGui::GetFrameHeight() - clearWidth - spacing * 2.f);
-        ImGui::BeginGroup();
-        ImGui::BeginDisabled(!ctx.world.IsAlive(value.entityValue));
-        ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.f, 0.5f));
-        ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_FrameBg));
-        if (ImGui::Button((preview + "###reveal").c_str(), ImVec2(nameWidth, 0.f)))
+        EntityID picked = NULL_ENTITY;
+        if (DrawEntityField(ctx, "##entity_value", value.entityValue, NULL_ENTITY, nullptr, hasLiveValue, picked))
         {
-            ctx.state.hierarchyRevealEntity = value.entityValue;
-            ctx.state.hierarchyRevealFocus = true;
-            ctx.hierarchyPanelVisible = true;
-        }
-        ImGui::PopStyleColor();
-        ImGui::PopStyleVar();
-        ImGui::EndDisabled();
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip(Translate("inspector.reveal_entity"));
-        ImGui::SameLine();
-        ImGui::BeginDisabled(hasLiveValue);
-        if (ImGui::BeginCombo("##value", nullptr, ImGuiComboFlags_NoPreview))
-        {
-            const bool noneSelected = !value.entityValue.IsValid();
-            if (ImGui::Selectable(TranslateLabel("inspector.none", "(None)").c_str(), noneSelected))
-            {
-                value.entityValue = NULL_ENTITY;
-                value.stringValue.clear();
-                changed = true;
-            }
-            if (noneSelected)
-                ImGui::SetItemDefaultFocus();
-
-            ctx.world.ForEachAlive([&](EntityID candidate)
-            {
-                if (!IsScenePickEntity(ctx.world, candidate))
-                    return;
-                const bool selected = candidate == value.entityValue;
-                const std::string label = EntityLabel(ctx.world, candidate);
-                if (ImGui::Selectable(label.c_str(), selected))
-                {
-                    value.entityValue = candidate;
-                    value.stringValue = EnsureEntityGuid(ctx.world, candidate);
-                    changed = true;
-                }
-                if (selected)
-                    ImGui::SetItemDefaultFocus();
-            });
-            ImGui::EndCombo();
-        }
-        ImGui::EndDisabled();
-        ImGui::EndGroup();
-        if (ImGui::BeginDragDropTarget())
-        {
-            if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("KROM_EDITOR_ENTITY"))
-            {
-                if (payload->DataSize == sizeof(EntityID))
-                {
-                    const EntityID dropped = *static_cast<const EntityID*>(payload->Data);
-                    if (!hasLiveValue && IsScenePickEntity(ctx.world, dropped))
-                    {
-                        value.entityValue = dropped;
-                        value.stringValue = EnsureEntityGuid(ctx.world, dropped);
-                        changed = true;
-                    }
-                }
-            }
-            ImGui::EndDragDropTarget();
-        }
-        ImGui::SameLine();
-        ImGui::BeginDisabled(hasLiveValue);
-        if (ImGui::SmallButton("X"))
-        {
-            value.entityValue = NULL_ENTITY;
-            value.stringValue.clear();
+            value.entityValue = picked;
+            value.stringValue = picked.IsValid() ? EnsureEntityGuid(ctx.world, picked) : std::string{};
             changed = true;
         }
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip(Translate("script.clear_entity"));
-        ImGui::EndDisabled();
         break;
     }
     }
@@ -638,6 +694,115 @@ static void RemoveEntityMesh(EditorFrameContext& ctx, EntityID entity)
     });
 }
 
+// Shows an asset file in the asset browser. "Models/x.glb#mesh/0": the file is the part before '#'.
+static bool RevealAssetInBrowser(EditorFrameContext& ctx, std::string file)
+{
+    if (file.empty() || !ctx.state.assetBrowser || !ctx.assetPipeline)
+        return false;
+    if (const size_t hash = file.find('#'); hash != std::string::npos)
+        file.resize(hash);
+    std::filesystem::path path = PathFromUtf8(file);
+    if (path.is_relative())
+        path = ctx.assetPipeline->GetAssetRoot() / path;
+    std::error_code ec;
+    path = std::filesystem::absolute(path, ec);
+    if (ec || !std::filesystem::is_regular_file(path, ec))
+        return false;
+    ctx.state.assetBrowser->highlightPath = path.lexically_normal();
+    ctx.assetsPanelVisible = true;
+    ctx.state.consoleFocusRequest = false;
+    return true;
+}
+
+// One asset reference, the same everywhere (doc/EDITOR_UI_RULES.md 3, Unity's
+// object field): the field shows the asset (greyed when none), a click shows it
+// in the asset browser, an asset of the right type dropped on it replaces it.
+// At most one icon on the right for the main action (open in its editor, or
+// create one when none is set); everything else is in the right-click menu.
+struct AssetFieldOptions
+{
+    const char* payload = nullptr;       // drag & drop type accepted by the field
+    const char* hint = nullptr;          // second tooltip line; default: click / drop
+    const char* actionIcon = nullptr;    // the one icon on the right
+    const char* actionTip = nullptr;
+    bool actionEnabled = true;
+    std::function<void()> menu;          // further right-click items (remove, copy, ...)
+    std::function<void()> afterField;    // runs with the field as last item (custom drops)
+};
+
+struct AssetFieldResult
+{
+    bool clicked = false;
+    bool action = false;
+    std::string dropped;
+};
+
+static AssetFieldResult DrawAssetField(EditorFrameContext& ctx, const char* label, const std::string& shown,
+                                       const std::string& path, const AssetFieldOptions& options = {})
+{
+    AssetFieldResult result;
+    std::string rowId;
+    const char* id = value_ui::RowId(label, rowId);
+    ImGui::PushID(id);
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float iconWidth = options.actionIcon ? ImGui::GetFrameHeight() : 0.f;
+    const float fieldWidth = std::max(1.f, ImGui::GetContentRegionAvail().x -
+                                               (options.actionIcon ? iconWidth + style.ItemSpacing.x : 0.f));
+    const bool empty = path.empty();
+    ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.f, 0.5f));
+    ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_FrameBg));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::GetStyleColorVec4(ImGuiCol_FrameBgHovered));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImGui::GetStyleColorVec4(ImGuiCol_FrameBgActive));
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(empty ? ImGuiCol_TextDisabled : ImGuiCol_Text));
+    result.clicked = ImGui::Button((shown + "###asset_field").c_str(), ImVec2(fieldWidth, 0.f));
+    ImGui::PopStyleColor(4);
+    ImGui::PopStyleVar();
+    if (ImGui::BeginItemTooltip())
+    {
+        if (!empty)
+            ImGui::TextUnformatted(path.c_str());
+        ImGui::TextDisabled("%s", options.hint ? options.hint : Translate(empty ? "asset.field_drop_tip" : "asset.field_tip"));
+        ImGui::EndTooltip();
+    }
+    if ((!empty || options.menu) && ImGui::BeginPopupContextItem("##asset_field_ctx"))
+    {
+        if (!empty && ImGui::MenuItem(TranslateLabel("asset.show_in_browser", "Show in Asset Browser").c_str()))
+            (void)RevealAssetInBrowser(ctx, path);
+        if (options.menu)
+        {
+            if (!empty)
+                ImGui::Separator();
+            options.menu();
+        }
+        ImGui::EndPopup();
+    }
+    if (options.payload && ImGui::BeginDragDropTarget())
+    {
+        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(options.payload))
+            if (const char* dropped = static_cast<const char*>(payload->Data); dropped && dropped[0] != '\0')
+                result.dropped = dropped;
+        ImGui::EndDragDropTarget();
+    }
+    if (options.afterField)
+        options.afterField();
+    if (result.clicked)
+        (void)RevealAssetInBrowser(ctx, path);
+
+    if (options.actionIcon)
+    {
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!options.actionEnabled);
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.f, 0.f, 0.f, 0.f));
+        result.action = ImGui::Button((std::string(options.actionIcon) + "###asset_action").c_str(), ImVec2(iconWidth, 0.f));
+        ImGui::PopStyleColor();
+        ImGui::EndDisabled();
+        if (options.actionTip && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s", options.actionTip);
+    }
+    ImGui::PopID();
+    return result;
+}
+
 struct MaterialRowResult
 {
     std::string droppedPath;
@@ -645,48 +810,32 @@ struct MaterialRowResult
     bool makeCopy = false;
 };
 
-// One grid row for an assigned material: name (drop target, opens the editor),
-// "Open" and "own copy". The inspector never edits material values itself.
-static MaterialRowResult DrawMaterialRow(const char* label, const std::string& name, const std::string& path,
-                                         const std::function<void()>& contextMenu = {})
+// One grid row for an assigned material: an asset field (drop target), the
+// icon opens the material editor, "own copy" in the right-click menu. The
+// inspector never edits material values itself.
+static MaterialRowResult DrawMaterialRow(EditorFrameContext& ctx, const char* label, const std::string& name,
+                                         const std::string& path, const std::function<void()>& contextMenu = {})
 {
     MaterialRowResult result;
-    value_ui::RowLabel(label);
     const bool canOpen = CanOpenMaterialAssetPath(path);
-    const ImGuiStyle& style = ImGui::GetStyle();
-    const std::string openLabel = TranslateLabel("common.open", "Open");
-    const float openWidth = ImGui::CalcTextSize(openLabel.c_str(), nullptr, true).x + style.FramePadding.x * 2.f;
-    const float copyWidth = ImGui::GetFrameHeight();
-    const float nameWidth = std::max(1.f, ImGui::GetContentRegionAvail().x - openWidth - copyWidth - style.ItemSpacing.x * 2.f);
-
-    ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.f, 0.5f));
-    ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_FrameBg));
-    result.open = ImGui::Button((name + "###material_name").c_str(), ImVec2(nameWidth, 0.f)) && canOpen;
-    ImGui::PopStyleColor();
-    ImGui::PopStyleVar();
-    if (ImGui::IsItemHovered() && !path.empty())
-        ImGui::SetTooltip("%s", path.c_str());
-    if (contextMenu && ImGui::BeginPopupContextItem("##material_row_ctx"))
-    {
-        contextMenu();
-        ImGui::EndPopup();
-    }
-    if (ImGui::BeginDragDropTarget())
-    {
-        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("KROM_ASSET_MATERIAL"))
-            if (const char* dropped = static_cast<const char*>(payload->Data); dropped && dropped[0] != '\0')
-                result.droppedPath = dropped;
-        ImGui::EndDragDropTarget();
-    }
-
-    ImGui::SameLine();
-    ImGui::BeginDisabled(!canOpen);
-    result.open |= ImGui::Button((openLabel + "###material_open").c_str(), ImVec2(openWidth, 0.f));
-    ImGui::SameLine();
-    result.makeCopy = ImGui::Button(ICON_LC_COPY "###material_copy", ImVec2(copyWidth, 0.f));
-    ImGui::EndDisabled();
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("%s", Translate("material.make_copy_tip"));
+    AssetFieldOptions options;
+    options.payload = "KROM_ASSET_MATERIAL";
+    options.actionIcon = ICON_LC_EXTERNAL_LINK;
+    options.actionTip = Translate("material.open_tip");
+    options.actionEnabled = canOpen;
+    options.menu = [&] {
+        if (ImGui::MenuItem(TranslateLabel("material.make_copy", "Make own copy").c_str(), nullptr, false, canOpen))
+            result.makeCopy = true;
+        ImGui::SetItemTooltip("%s", Translate("material.make_copy_tip"));
+        if (contextMenu)
+        {
+            ImGui::Separator();
+            contextMenu();
+        }
+    };
+    const AssetFieldResult field = DrawAssetField(ctx, label, name, canOpen ? path : std::string{}, options);
+    result.droppedPath = field.dropped;
+    result.open = field.action && canOpen;
     return result;
 }
 
@@ -784,38 +933,60 @@ static void DrawScriptSection(EditorFrameContext& ctx, EntityID entity)
             ScriptInstance& inst = instances[i];
             ImGui::PushID(i);
 
-            // Kopfzeile: fetter Instanzname + X-Button
+            // Script row: a framed bar like a collider shape, so scripts are
+            // clearly apart; the remove icon at its right end (EDITOR_UI_RULES 4B).
+            if (i > 0)
+                ImGui::Dummy(ImVec2(0.f, 2.f));
+            if (!inst.enabled)
+                ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            // ID "<name>##si<i>" as before (tests and saved open state rely on it).
             char headerBuf[256];
-            std::snprintf(headerBuf, sizeof(headerBuf),
-                "%s##si%d", inst.instanceName.c_str(), i);
-            const bool instOpen = ImGui::TreeNodeEx(headerBuf,
-                ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_AllowOverlap |
-                ImGuiTreeNodeFlags_OpenOnArrow);
+            std::snprintf(headerBuf, sizeof(headerBuf), "%s##si%d", inst.instanceName.c_str(), i);
+            const bool instOpen = ImGui::TreeNodeEx(headerBuf, ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_SpanAvailWidth |
+                                                    ImGuiTreeNodeFlags_AllowOverlap | ImGuiTreeNodeFlags_FramePadding |
+                                                    ImGuiTreeNodeFlags_OpenOnArrow);
+            if (!inst.enabled)
+                ImGui::PopStyleColor();
+            // Arrow folds; a click on the name shows the script file.
             if (ImGui::IsItemClicked(ImGuiMouseButton_Left) && !ImGui::IsItemToggledOpen())
                 RevealScriptAsset(ctx, inst.className);
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip(Translate("script.reveal_toggle"));
+            ImGui::SetItemTooltip("%s", Translate("script.reveal_toggle"));
             if (ImGui::BeginPopupContextItem("##script_ctx"))
             {
                 DrawScriptClipboardMenuItems(ctx, entity, static_cast<size_t>(i));
                 ImGui::EndPopup();
             }
-
-            // X-Button rechts
-            ImGui::SameLine(ImGui::GetContentRegionAvail().x - 18.f +
-                            ImGui::GetCursorPosX());
-            if (ImGui::SmallButton("X"))
-                toRemove = i;
+            {
+                const float iconSize = ImGui::GetFrameHeight();
+                ImGui::SameLine(ImGui::GetContentRegionMax().x - iconSize);
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.f, 0.f, 0.f, 0.f));
+                if (ImGui::Button(ICON_LC_TRASH_2 "##remove_script", ImVec2(iconSize, 0.f)))
+                    toRemove = i;
+                ImGui::PopStyleColor();
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s", Translate("script.remove"));
+            }
 
             if (instOpen)
             {
-                value_ui::TextDisabled(Translate("script.class"));
-                ImGui::SameLine();
-                if (ImGui::SmallButton(inst.className.c_str()))
-                    RevealScriptAsset(ctx, inst.className);
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip(Translate("script.reveal"));
+                // On/off without removing it: the script keeps its values.
+                bool enabled = inst.enabled;
+                if (value_ui::Checkbox(TranslateLabel("field.active", "Active##script_enabled").c_str(), &enabled))
+                    EditComponents<ScriptList>(ctx, "history.edit_script", entity, [&] { inst.enabled = enabled; });
+                ImGui::SetItemTooltip("%s", Translate("script.enabled_tip"));
 
+                // The class: looks like a field (it is a reference), click shows the file.
+                value_ui::RowLabel(Translate("script.class_row"));
+                ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_FrameBg));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::GetStyleColorVec4(ImGuiCol_FrameBgHovered));
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImGui::GetStyleColorVec4(ImGuiCol_FrameBgActive));
+                ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.f, 0.5f));
+                if (ImGui::Button(inst.className.c_str(), ImVec2(-FLT_MIN, 0.f)))
+                    RevealScriptAsset(ctx, inst.className);
+                ImGui::PopStyleVar();
+                ImGui::PopStyleColor(3);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s", Translate("script.reveal"));
                 // Platzhalter: Klasse weder registriert noch in den Projektquellen.
                 // Eintrag und gespeicherte Werte bleiben beim Speichern erhalten.
                 if (!inst.script &&
@@ -827,19 +998,17 @@ static void DrawScriptSection(EditorFrameContext& ctx, EntityID entity)
                     ImGui::PopStyleColor();
                 }
 
-                // Instanzname editierbar
+                // Display name (defaults to the class name).
                 char buf[128];
                 std::snprintf(buf, sizeof(buf), "%s", inst.instanceName.c_str());
-                ImGui::SetNextItemWidth(-1.f);
                 const auto scriptNameKey = MakeEditHistoryKey(entity, "script.name." + std::to_string(i));
-                if (value_ui::InputText("##instname", buf, sizeof(buf)))
+                if (value_ui::InputText(TranslateLabel("field.name", "Name##instname").c_str(), buf, sizeof(buf)))
                 {
                     BeginPendingComponentEdit<ScriptList>(ctx, scriptNameKey, "history.edit_script", entity);
                     inst.instanceName = buf;
                 }
                 if (ImGui::IsItemDeactivatedAfterEdit())
                     CommitPendingComponentEdit(ctx, scriptNameKey);
-
                 const auto scriptFieldKey = [&](const std::string& name) {
                     return MakeEditHistoryKey(entity, "script.field." + std::to_string(i) + "." + name);
                 };
@@ -984,7 +1153,7 @@ static void DrawScriptSection(EditorFrameContext& ctx, EntityID entity)
     if (!scriptClassNames.empty())
     {
         ImGui::Spacing();
-        if (EditorActionButton(TranslateLabel("script.add", "+ Script hinzufuegen").c_str(), ImVec2(-1.f, 34.f)))
+        if (EditorSectionButton(TranslateLabel("script.add", "+ Script hinzufuegen").c_str(), -1.f))
             ImGui::OpenPopup("AddScriptPopup");
 
         if (ImGui::BeginPopup("AddScriptPopup"))
@@ -1072,19 +1241,14 @@ static void DrawTransformSection(EditorFrameContext& ctx, EntityID entity)
     if (!transformOpen)
         return;
 
+    // Coordinate space of the rows below and of the gizmo: one segmented switch.
     int space = ctx.state.transformSpace == EditorTransformSpace::World ? 1 : 0;
-    const std::string localLabel = ICON_LC_LOCATE_FIXED "  " + TranslateLabel("transform.local", "Local");
-    if (ImGui::RadioButton(localLabel.c_str(), space == 0))
-        space = 0;
-    if (ImGui::IsItemHovered())
-        ImGui::SetItemTooltip(Translate("transform.local_tip"));
-    ImGui::SameLine();
-    const std::string worldLabel = ICON_LC_EARTH "  " + TranslateLabel("transform.world", "World");
-    if (ImGui::RadioButton(worldLabel.c_str(), space == 1))
-        space = 1;
-    if (ImGui::IsItemHovered())
-        ImGui::SetItemTooltip(Translate("transform.world_tip"));
-    ctx.state.transformSpace = space == 1 ? EditorTransformSpace::World : EditorTransformSpace::Local;
+    const std::string localLabel = ICON_LC_LOCATE_FIXED "  " + std::string(Translate("transform.local"));
+    const std::string worldLabel = ICON_LC_EARTH "  " + std::string(Translate("transform.world"));
+    const char* spaces[] = { localLabel.c_str(), worldLabel.c_str() };
+    const char* spaceTips[] = { Translate("transform.local_tip"), Translate("transform.world_tip") };
+    if (value_ui::Segmented(TranslateLabel("transform.space", "Space##transform_space").c_str(), &space, spaces, 2, spaceTips))
+        ctx.state.transformSpace = space == 1 ? EditorTransformSpace::World : EditorTransformSpace::Local;
 
     // Hilfsfunktion: Label links (klickbar für Gizmo-Modus), DragFloat3 rechts
     // Gibt {valueChanged, labelClicked} zurück.
@@ -1386,7 +1550,7 @@ static void DrawAlignToEditorViewButton(EditorFrameContext& ctx, EntityID entity
 {
     const std::string label = std::string(ICON_LC_SCAN_EYE "  ")
         + Translate("camera.align_to_view") + idSuffix;
-    if (ImGui::SmallButton(label.c_str()))
+    if (EditorSectionButton(label.c_str(), -1.f))
     {
         EditComponents<TransformComponent>(ctx, "history.align_to_view", entity, [&] {
             auto* transform = ctx.world.Get<TransformComponent>(entity);
@@ -1432,13 +1596,12 @@ static void DrawCameraSection(EditorFrameContext& ctx, EntityID entity)
     int projection = camera->projection == ProjectionType::Orthographic ? 1 : 0;
     const std::string projectionKey = MakeEditHistoryKey(entity, "camera.projection");
     const char* projectionNames[] = { Translate("camera.perspective"), Translate("camera.orthographic") };
-    if (value_ui::Combo(TranslateLabel("camera.projection", "Projection").c_str(), &projection, projectionNames, IM_ARRAYSIZE(projectionNames)))
+    if (value_ui::Segmented(TranslateLabel("camera.projection", "Projection").c_str(), &projection, projectionNames, IM_ARRAYSIZE(projectionNames)))
     {
         BeginPendingComponentEdit<CameraComponent>(ctx, projectionKey, "history.camera_projection", entity);
         camera->projection = projection == 1 ? ProjectionType::Orthographic : ProjectionType::Perspective;
-    }
-    if (ImGui::IsItemDeactivatedAfterEdit())
         CommitPendingComponentEdit(ctx, projectionKey);
+    }
 
     const CameraComponent beforePrimaryValue = *camera;
     const std::string primaryValueKey = camera->projection == ProjectionType::Perspective
@@ -1511,7 +1674,7 @@ static void DrawCameraSection(EditorFrameContext& ctx, EntityID entity)
         int bgMode = static_cast<int>(camera->backgroundMode);
         const std::string bgModeKey = MakeEditHistoryKey(entity, "camera.backgroundMode");
         const char* backgroundModes[] = { Translate("camera.solid"), "Skybox" };
-        if (value_ui::Combo("##bgMode", &bgMode, backgroundModes, IM_ARRAYSIZE(backgroundModes)))
+        if (value_ui::Segmented("##bgMode", &bgMode, backgroundModes, IM_ARRAYSIZE(backgroundModes)))
         {
             BeginPendingComponentEdit<CameraComponent>(ctx, bgModeKey, "history.background_mode", entity);
             camera->backgroundMode = static_cast<BackgroundMode>(bgMode);
@@ -1538,11 +1701,29 @@ static void DrawReflectionProbeSection(EditorFrameContext& ctx, EntityID entity)
         return;
 
     const bool open = ComponentHeader(TranslateLabel("component.reflection_probe", "Reflection Probe").c_str(),
-                                      ComponentIcon::Light, ImGuiTreeNodeFlags_DefaultOpen);
+                                      ComponentIcon::Environment, ImGuiTreeNodeFlags_DefaultOpen);
     if (BeginComponentContextMenu("##probe_hdr_ctx"))
     {
         DrawComponentClipboardMenuItems<ReflectionProbeComponent>(ctx, entity, "component.reflection_probe");
         ImGui::Separator();
+        // The baked file lives in Assets/Baked; this shows it in the asset browser.
+        if (ImGui::MenuItem(TranslateLabel("probe.show_file", "Show baked file").c_str(), nullptr, false,
+                            !probe->bakedDataPath.empty() && ctx.state.assetBrowser && ctx.assetPipeline))
+        {
+            std::error_code ec;
+            const auto path = std::filesystem::absolute(
+                ctx.assetPipeline->GetAssetRoot() / PathFromUtf8(probe->bakedDataPath), ec);
+            if (!ec && std::filesystem::is_regular_file(path, ec))
+            {
+                ctx.state.assetBrowser->highlightPath = path.lexically_normal();
+                ctx.assetsPanelVisible = true;
+                ctx.state.consoleFocusRequest = false;
+            }
+            else
+            {
+                ctx.lastFileMessage = Translate("probe.file_missing") + probe->bakedDataPath;
+            }
+        }
         if (ImGui::MenuItem(TranslateLabel("probe.remove", "Reflection Probe entfernen").c_str()))
         {
             EditComponents<ReflectionProbeComponent>(ctx, "history.remove_component", entity, [&] { ctx.world.Remove<ReflectionProbeComponent>(entity); });
@@ -1553,6 +1734,55 @@ static void DrawReflectionProbeSection(EditorFrameContext& ctx, EntityID entity)
     }
     if (!open)
         return;
+
+    // Layout per doc/EDITOR_UI_RULES.md: status and the action it asks for,
+    // then the box, then the settings; rarely used fields under "Advanced".
+    const bool canBakeHere = ctx.bakeReflectionProbe && ctx.reflectionProbeDataPath;
+    const int status = std::clamp(ctx.reflectionProbeStatus ? ctx.reflectionProbeStatus(entity) : 0, 0, 3);
+    {
+        const char* stateKeys[] = { "probe.state_not_baked", "probe.state_baked", "probe.state_outdated", "probe.state_baking" };
+        const ImVec4 stateColors[] = { theme::kWarning, theme::kSuccess, theme::kWarning, theme::kAccent };
+        // Plain text, so Translate (TranslateLabel adds an ImGui "###id" suffix for widgets).
+        value_ui::RowLabel(Translate("probe.status"), nullptr, false);
+
+        ImGui::AlignTextToFramePadding();
+        ImGui::PushStyleColor(ImGuiCol_Text, stateColors[status]);
+        ImGui::TextUnformatted(Translate(stateKeys[status]));
+        ImGui::PopStyleColor();
+        if (ImGui::BeginItemTooltip())
+        {
+            static constexpr const char* kStatusTips[] = { "probe.status_not_baked", "probe.status_baked",
+                                                           "probe.status_outdated", "probe.status_baking" };
+            ImGui::TextUnformatted(Translate(kStatusTips[status]));
+            if (!probe->bakedDataPath.empty())
+                ImGui::TextDisabled("%s%s", Translate("probe.file_name"), probe->bakedDataPath.c_str());
+            ImGui::EndTooltip();
+        }
+
+        // The lock belongs to the action it blocks: right above it.
+        bool bakeLocked = probe->bakeLocked;
+        if (value_ui::Checkbox(TranslateLabel("probe.lock_bake", "Lock baking").c_str(), &bakeLocked))
+            EditComponents<ReflectionProbeComponent>(ctx, "history.probe_bake_lock", entity, [&] { probe->bakeLocked = bakeLocked; });
+        ImGui::SetItemTooltip("%s", Translate("probe.lock_bake_tip"));
+
+        // The action the status asks for: full width under it (rule 4A).
+        const std::string bakeLabel = TranslateLabel(status == 1 ? "probe.bake_again" : "probe.bake_now",
+                                                     status == 1 ? "Bake again" : "Bake probe");
+        const bool canBake = canBakeHere && !probe->bakeLocked && status != 3;
+        ImGui::BeginDisabled(!canBake);
+        if (EditorSectionButton(bakeLabel.c_str(), -1.f))
+        {
+            EditComponents<ReflectionProbeComponent>(ctx, "history.probe_bake", entity, [&] {
+                if (probe->probeId == 0u)
+                    probe->probeId = engine::addons::probes::GenerateProbeId();
+                probe->bakedDataPath = ctx.reflectionProbeDataPath(probe->probeId);
+            });
+            ctx.bakeReflectionProbe(entity);
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s", Translate(probe->bakeLocked ? "probe.bake_locked_hint" : "probe.bake_tip"));
+    }
 
     const std::string extentsKey = MakeEditHistoryKey(entity, "probe.extents");
     float size[3] = { probe->extents.x * 2.f, probe->extents.y * 2.f, probe->extents.z * 2.f };
@@ -1575,63 +1805,14 @@ static void DrawReflectionProbeSection(EditorFrameContext& ctx, EntityID entity)
     if (ImGui::IsItemDeactivatedAfterEdit())
         CommitPendingComponentEdit(ctx, offsetKey);
 
-    const auto drawSides = [&](const char* key, const char* label, float side) {
-        constexpr std::array axes = { &math::Vec3::x, &math::Vec3::y, &math::Vec3::z };
-        const math::Vec3 bounds = probe->boxOffset + probe->extents * side;
-        float position[3] = { bounds.x, bounds.y, bounds.z };
-        const std::string editKey = MakeEditHistoryKey(entity, key);
-        // Dragging, typing and pasting all use the same history entry.
-        const bool changed = value_ui::DragFloat3(TranslateLabel(key, label).c_str(), position, 0.05f);
-        if (changed)
-        {
-            BeginPendingComponentEdit<ReflectionProbeComponent>(ctx, editKey, "history.probe_box_side", entity);
-            for (int i = 0; i < 3; ++i)
-            {
-                const auto axis = axes[i];
-                if (position[i] == bounds.*axis || !std::isfinite(position[i]))
-                    continue;
+    bool sizeLocked = probe->autoSizeLocked;
+    if (value_ui::Checkbox(TranslateLabel("probe.lock_size", "Lock box size").c_str(), &sizeLocked))
+        EditComponents<ReflectionProbeComponent>(ctx, "history.probe_fit_box_lock", entity, [&] { probe->autoSizeLocked = sizeLocked; });
+    ImGui::SetItemTooltip("%s", Translate("probe.lock_size_tip"));
 
-                // Derive the new center from the opposite face so it stays fixed.
-                const float fixed = probe->boxOffset.*axis - side * (probe->extents.*axis);
-                const float halfSize = std::max(side * (position[i] - fixed) * 0.5f, 0.05f);
-                probe->extents.*axis = halfSize;
-                probe->boxOffset.*axis = fixed + side * halfSize;
-            }
-        }
-        if (ImGui::IsItemDeactivatedAfterEdit() || (changed && !ImGui::IsItemActive()))
-            CommitPendingComponentEdit(ctx, editKey);
-        ImGui::SetItemTooltip("%s", Translate("probe.box_sides_tip"));
-    };
-    drawSides("probe.box_min", "Lower Bounds", -1.f);
-    drawSides("probe.box_max", "Upper Bounds", 1.f);
-
-    const float buttonHeight = ImGui::GetFontSize() + 14.f;
-    const auto actionButtonSize = [buttonHeight] {
-        return ImVec2(std::max(1.f, ImGui::GetContentRegionAvail().x -
-                                   buttonHeight - ImGui::GetStyle().ItemSpacing.x), buttonHeight);
-    };
-    const auto drawLock = [&](const char* id, bool& locked, const char* historyKey,
-                              const char* lockTip, const char* unlockTip) {
-        ImGui::SameLine();
-        const std::string label = std::string(locked ? ICON_LC_LOCK : ICON_LC_LOCK_OPEN) + id;
-        // Locked reads like a switched-on toolbar tool (orange in Graphite).
-        const bool wasLocked = locked;
-        if (wasLocked)
-        {
-            ImGui::PushStyleColor(ImGuiCol_Button, theme::kToolbarButtonSelected);
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::kToolbarButtonSelected);
-            ImGui::PushStyleColor(ImGuiCol_ButtonActive, theme::kToolbarButtonSelected);
-            ImGui::PushStyleColor(ImGuiCol_Text, theme::kToolbarIconSelected);
-        }
-        if (ImGui::Button(label.c_str(), ImVec2(buttonHeight, buttonHeight)))
-            EditComponents<ReflectionProbeComponent>(ctx, historyKey, entity, [&] { locked = !locked; });
-        if (wasLocked)
-            ImGui::PopStyleColor(4);
-        ImGui::SetItemTooltip("%s", Translate(locked ? unlockTip : lockTip));
-    };
-
+    // The box action belongs to the box: full width below its fields.
     ImGui::BeginDisabled(probe->autoSizeLocked);
-    if (EditorActionButton(TranslateLabel("probe.fit_box", "Auto Size").c_str(), actionButtonSize()))
+    if (EditorSectionButton(TranslateLabel("probe.fit_box_action", "Fit box to scene").c_str(), -1.f))
     {
         if (const auto fit = engine::addons::probes::FitProbeBox(ctx.world, ctx.registry, entity))
             EditComponents<ReflectionProbeComponent>(ctx, "history.probe_fit_box", entity, [&] {
@@ -1640,10 +1821,8 @@ static void DrawReflectionProbeSection(EditorFrameContext& ctx, EntityID entity)
             });
     }
     ImGui::EndDisabled();
-    if (probe->autoSizeLocked && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("%s", Translate("probe.fit_box_locked_tip"));
-    drawLock("###probe_fit_box_lock", probe->autoSizeLocked, "history.probe_fit_box_lock",
-             "probe.fit_box_lock", "probe.fit_box_unlock");
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("%s", Translate(probe->autoSizeLocked ? "probe.fit_box_locked_hint" : "probe.fit_box_tip"));
 
     const ReflectionProbeComponent beforeIntensity = *probe;
     const std::string intensityKey = MakeEditHistoryKey(entity, "probe.intensity");
@@ -1662,69 +1841,64 @@ static void DrawReflectionProbeSection(EditorFrameContext& ctx, EntityID entity)
     ImGui::SetItemTooltip("%s", Translate("probe.blend_distance_tip"));
 
     int priority = probe->priority;
-    if (ImGui::InputInt(TranslateLabel("probe.priority", "Priority").c_str(), &priority))
-        EditComponents<ReflectionProbeComponent>(ctx, "history.probe_priority", entity, [&] { probe->priority = priority; });
+    const std::string priorityKey = MakeEditHistoryKey(entity, "probe.priority");
+    const ReflectionProbeComponent beforePriority = *probe;
+    if (value_ui::DragInt(TranslateLabel("probe.priority", "Priority").c_str(), &priority, 0.1f, -1000, 1000))
+    {
+        BeginPendingComponentEdit<ReflectionProbeComponent>(ctx, priorityKey, "history.probe_priority", entity, &beforePriority);
+        probe->priority = priority;
+    }
+    if (ImGui::IsItemDeactivatedAfterEdit())
+        CommitPendingComponentEdit(ctx, priorityKey);
     ImGui::SetItemTooltip("%s", Translate("probe.priority_tip"));
 
     bool boxProjection = probe->boxProjection;
-    if (ImGui::Checkbox(TranslateLabel("probe.box_projection", "Box projection").c_str(), &boxProjection))
+    if (value_ui::Checkbox(TranslateLabel("probe.box_projection", "Box projection").c_str(), &boxProjection))
         EditComponents<ReflectionProbeComponent>(ctx, "history.probe_box_projection", entity, [&] { probe->boxProjection = boxProjection; });
     ImGui::SetItemTooltip("%s", Translate("probe.box_projection_tip"));
 
     int resolution = probe->resolution <= 64u ? 0 : (probe->resolution <= 128u ? 1 : 2);
     const char* resolutions[] = { "64", "128", "256" };
-    if (value_ui::Combo(TranslateLabel("probe.resolution", "Resolution").c_str(), &resolution, resolutions, 3))
+    if (value_ui::Segmented(TranslateLabel("probe.resolution", "Resolution").c_str(), &resolution, resolutions, 3))
     {
         const uint32_t value = resolution == 0 ? 64u : (resolution == 1 ? 128u : 256u);
         EditComponents<ReflectionProbeComponent>(ctx, "history.probe_resolution", entity, [&] { probe->resolution = value; });
     }
 
-    const int status = std::clamp(ctx.reflectionProbeStatus ? ctx.reflectionProbeStatus(entity) : 0, 0, 3);
-    const char* statusKeys[] = { "probe.status_not_baked", "probe.status_baked", "probe.status_outdated", "probe.status_baking" };
-    const ImVec4 statusColors[] = { ImVec4(0.9f, 0.6f, 0.2f, 1.f), ImVec4(0.4f, 0.8f, 0.4f, 1.f),
-                                    ImVec4(0.9f, 0.6f, 0.2f, 1.f), ImVec4(0.6f, 0.7f, 0.9f, 1.f) };
-    ImGui::TextColored(statusColors[status], "%s", Translate(statusKeys[status]));
-    if (!probe->bakedDataPath.empty())
+    if (ImGui::TreeNodeEx(TranslateLabel("probe.advanced", "Advanced##probe_advanced").c_str(), ImGuiTreeNodeFlags_SpanAvailWidth))
     {
-        const auto relativePath = PathFromUtf8(probe->bakedDataPath);
-        const std::string label = Translate("probe.file_name") + PathToUtf8(relativePath.filename());
-        ImGui::BeginDisabled(!ctx.state.assetBrowser || !ctx.assetPipeline);
-        if (ImGui::TextLink(label.c_str()))
-        {
-            std::error_code ec;
-            const auto path = std::filesystem::absolute(ctx.assetPipeline->GetAssetRoot() / relativePath, ec);
-            if (!ec && std::filesystem::is_regular_file(path, ec))
+        // The box by its two corners: the same box as Size and Box Offset above.
+        const auto drawSides = [&](const char* key, const char* label, float side) {
+            constexpr std::array axes = { &math::Vec3::x, &math::Vec3::y, &math::Vec3::z };
+            const math::Vec3 bounds = probe->boxOffset + probe->extents * side;
+            float position[3] = { bounds.x, bounds.y, bounds.z };
+            const std::string editKey = MakeEditHistoryKey(entity, key);
+            // Dragging, typing and pasting all use the same history entry.
+            const bool changed = value_ui::DragFloat3(TranslateLabel(key, label).c_str(), position, 0.05f);
+            if (changed)
             {
-                ctx.state.assetBrowser->highlightPath = path.lexically_normal();
-                ctx.assetsPanelVisible = true;
-                ctx.state.consoleFocusRequest = false;
-            }
-            else
-            {
-                ctx.lastFileMessage = Translate("probe.file_missing") + probe->bakedDataPath;
-            }
-        }
-        ImGui::EndDisabled();
-        ImGui::SetItemTooltip("%s", probe->bakedDataPath.c_str());
-    }
+                BeginPendingComponentEdit<ReflectionProbeComponent>(ctx, editKey, "history.probe_box_side", entity);
+                for (int i = 0; i < 3; ++i)
+                {
+                    const auto axis = axes[i];
+                    if (position[i] == bounds.*axis || !std::isfinite(position[i]))
+                        continue;
 
-    const bool canBake = !probe->bakeLocked && ctx.bakeReflectionProbe && ctx.reflectionProbeDataPath;
-    ImGui::BeginDisabled(!canBake);
-    if (EditorActionButton(TranslateLabel("probe.bake", "Bake").c_str(), actionButtonSize(), EditorButtonTone::Primary))
-    {
-        EditComponents<ReflectionProbeComponent>(ctx, "history.probe_bake", entity, [&] {
-            if (probe->probeId == 0u)
-                probe->probeId = engine::addons::probes::GenerateProbeId();
-            probe->bakedDataPath = ctx.reflectionProbeDataPath(probe->probeId);
-        });
-        ctx.bakeReflectionProbe(entity);
+                    // Derive the new center from the opposite face so it stays fixed.
+                    const float fixed = probe->boxOffset.*axis - side * (probe->extents.*axis);
+                    const float halfSize = std::max(side * (position[i] - fixed) * 0.5f, 0.05f);
+                    probe->extents.*axis = halfSize;
+                    probe->boxOffset.*axis = fixed + side * halfSize;
+                }
+            }
+            if (ImGui::IsItemDeactivatedAfterEdit() || (changed && !ImGui::IsItemActive()))
+                CommitPendingComponentEdit(ctx, editKey);
+            ImGui::SetItemTooltip("%s", Translate("probe.box_sides_tip"));
+        };
+        drawSides("probe.box_min", "Lower Bounds", -1.f);
+        drawSides("probe.box_max", "Upper Bounds", 1.f);
+        ImGui::TreePop();
     }
-    ImGui::EndDisabled();
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("%s", Translate(probe->bakeLocked ? "probe.bake_locked_tip" : "probe.bake_tip"));
-
-    drawLock("###probe_bake_lock", probe->bakeLocked, "history.probe_bake_lock",
-             "probe.bake_lock", "probe.bake_unlock");
 }
 
 // Post-process volume: head (global, weight, priority), box like the reflection
@@ -1936,49 +2110,52 @@ static void DrawLightSection(EditorFrameContext& ctx, EntityID entity)
     if (!lightOpen)
         return;
 
+    // The light type is a mode: segmented switch (doc/EDITOR_UI_RULES.md 3).
+    int type = static_cast<int>(light->type);
+    const std::string directionalLabel = ICON_LC_SUN "  " + std::string(Translate("light.directional"));
+    const std::string pointLabel = ICON_LC_LIGHTBULB "  " + std::string(Translate("light.point"));
+    const std::string spotLabel = ICON_LC_FLASHLIGHT "  Spot";
+    const char* lightTypes[] = { directionalLabel.c_str(), pointLabel.c_str(), spotLabel.c_str() };
+    const char* lightTypeTips[] = { Translate("light.directional"), Translate("light.point"), "Spot" };
+    if (value_ui::Segmented(TranslateLabel("field.type", "Type").c_str(), &type, lightTypes, 3, lightTypeTips))
+    {
+        EditComponents<LightComponent>(ctx, "history.light_type", entity, [&] {
+            const LightType previousType = light->type;
+            light->type = static_cast<LightType>(std::clamp(type, 0, 2));
+            if (light->type != previousType)
+            {
+                if (light->type == LightType::Directional)
+                {
+                    light->range = 100.f;
+                    light->castShadows = true;
+                    light->shadowSettings.enabled = true;
+                    light->shadowSettings.resolution = 2048u;
+                    light->shadowSettings.maxDistance = 100.f;
+                }
+                else if (light->type == LightType::Spot)
+                {
+                    light->range = 12.f;
+                    light->spotInnerDeg = 18.f;
+                    light->spotOuterDeg = 35.f;
+                    light->castShadows = true;
+                    light->shadowSettings.enabled = true;
+                    light->shadowSettings.resolution = 1024u;
+                    light->shadowSettings.maxDistance = light->range;
+                }
+                else
+                {
+                    light->range = 12.f;
+                    light->castShadows = true;
+                    light->shadowSettings.enabled = true;
+                    light->shadowSettings.resolution = 1024u;
+                    light->shadowSettings.maxDistance = light->range;
+                }
+            }
+        });
+    }
+    // Aim the light like the editor camera: an action for the whole light, full width.
     if (light->type == LightType::Directional || light->type == LightType::Spot)
         DrawAlignToEditorViewButton(ctx, entity, "##light_align_view", "light.align_to_view_tip");
-
-    int type = static_cast<int>(light->type);
-    const std::string typeKey = MakeEditHistoryKey(entity, "light.type");
-    const char* lightTypes[] = { Translate("light.directional"), Translate("light.point"), "Spot" };
-    if (value_ui::Combo(TranslateLabel("field.type", "Type").c_str(), &type, lightTypes, IM_ARRAYSIZE(lightTypes)))
-    {
-        BeginPendingComponentEdit<LightComponent>(ctx, typeKey, "history.light_type", entity);
-        const LightType previousType = light->type;
-        light->type = static_cast<LightType>(std::clamp(type, 0, 2));
-        if (light->type != previousType)
-        {
-            if (light->type == LightType::Directional)
-            {
-                light->range = 100.f;
-                light->castShadows = true;
-                light->shadowSettings.enabled = true;
-                light->shadowSettings.resolution = 2048u;
-                light->shadowSettings.maxDistance = 100.f;
-            }
-            else if (light->type == LightType::Spot)
-            {
-                light->range = 12.f;
-                light->spotInnerDeg = 18.f;
-                light->spotOuterDeg = 35.f;
-                light->castShadows = true;
-                light->shadowSettings.enabled = true;
-                light->shadowSettings.resolution = 1024u;
-                light->shadowSettings.maxDistance = light->range;
-            }
-            else
-            {
-                light->range = 12.f;
-                light->castShadows = true;
-                light->shadowSettings.enabled = true;
-                light->shadowSettings.resolution = 1024u;
-                light->shadowSettings.maxDistance = light->range;
-            }
-        }
-    }
-    if (ImGui::IsItemDeactivatedAfterEdit())
-        CommitPendingComponentEdit(ctx, typeKey);
 
     const LightComponent beforeColor = *light;
     const std::string colorKey = MakeEditHistoryKey(entity, "light.color");
@@ -2207,44 +2384,54 @@ static void DrawMeshSection(EditorFrameContext& ctx, EntityID entity)
         return;
 
     const auto* mesh = ctx.registry.meshes.Get(meshComp->mesh);
-    ImGui::BeginGroup();
+    const bool canAssign = ctx.assetPipeline && !ctx.state.prefabModeReadOnly;
+
+    // Status row only when something is wrong: the path is set but not bound.
+    bool retry = false;
+    if (!mesh && !meshComp->meshAssetPath.empty())
+    {
+        value_ui::RowLabel(Translate("mesh.status"), nullptr, false);
+        ImGui::AlignTextToFramePadding();
+        ImGui::PushStyleColor(ImGuiCol_Text, theme::kWarning);
+        ImGui::TextUnformatted(Translate("mesh.state_unbound"));
+        ImGui::PopStyleColor();
+        ImGui::SetItemTooltip("%s", Translate("mesh.unbound"));
+        if (ctx.syncSceneState)
+        {
+            const std::string rebind = TranslateLabel("mesh.rebind", "Rebind##mesh");
+            retry = EditorSectionButton(rebind.c_str(), -1.f);
+        }
+    }
+
+    // The mesh as an asset field: a model dropped on it replaces it.
+    {
+        const std::string shown = mesh ? mesh->debugName
+            : (!meshComp->meshAssetPath.empty() ? PathToUtf8(PathFromUtf8(meshComp->meshAssetPath).filename())
+                                                : std::string(Translate("mesh.none")));
+        AssetFieldOptions options;
+        if (canAssign)
+            options.afterField = [&] {
+                if (const auto path = AcceptModelAssetDrop(ctx); !path.empty())
+                {
+                    const bool assigned = AssignModelMesh(ctx, entity, path);
+                    ctx.lastFileMessage = TranslateWithValue(assigned ? "mesh.assigned" : "mesh.assign_failed",
+                                                            PathToUtf8(path.filename()));
+                }
+            };
+        options.hint = canAssign ? Translate("mesh.drop_model") : nullptr;
+        (void)DrawAssetField(ctx, "Mesh##mesh_field", shown, meshComp->meshAssetPath, options);
+    }
 
     if (mesh)
     {
-        value_ui::Text("Name: %s", mesh->debugName.c_str());
-        value_ui::Text(Translate("mesh.submeshes"), static_cast<uint32_t>(mesh->submeshes.size()));
+        value_ui::RowLabel(Translate("mesh.submeshes_row"));
+        ImGui::AlignTextToFramePadding();
+        ImGui::Text("%u", static_cast<uint32_t>(mesh->submeshes.size()));
     }
-    else if (!meshComp->meshAssetPath.empty())
-    {
-        ImGui::PushStyleColor(ImGuiCol_Text, theme::kWarning);
-        ImGui::TextWrapped(Translate("mesh.unbound"));
-        ImGui::PopStyleColor();
-    }
-    else
-        value_ui::TextDisabled(Translate("mesh.none"));
-    if (!meshComp->meshAssetPath.empty())
-        value_ui::TextDisabled(Translate("field.path_format"), meshComp->meshAssetPath.c_str());
 
-    const bool canAssign = ctx.assetPipeline && !ctx.state.prefabModeReadOnly;
-    if (canAssign)
-        ImGui::TextWrapped("%s", Translate("mesh.drop_model"));
-    const bool retry = !mesh && !meshComp->meshAssetPath.empty() && ctx.syncSceneState &&
-        ImGui::Button(TranslateLabel("mesh.rebind", "Erneut binden##mesh").c_str());
-    ImGui::EndGroup();
-
-    if (canAssign)
-    {
-        if (const auto path = AcceptModelAssetDrop(ctx); !path.empty())
-        {
-            const bool assigned = AssignModelMesh(ctx, entity, path);
-            ctx.lastFileMessage = TranslateWithValue(assigned ? "mesh.assigned" : "mesh.assign_failed",
-                                                    PathToUtf8(path.filename()));
-        }
-    }
     if (retry)
         ctx.syncSceneState();
 }
-
 static void DrawMaterialSlotsSection(EditorFrameContext& ctx, EntityID entity)
 {
     auto* meshComp = ctx.world.Get<MeshComponent>(entity);
@@ -2337,7 +2524,7 @@ static void DrawMaterialSlotsSection(EditorFrameContext& ctx, EntityID entity)
         const std::string entityPath = overrideMaterial ? overrideMaterial->materialAssetPath : std::string{};
         const std::string entityName = entityPath.empty()
             ? std::string(Translate("material.drop")) : PathToUtf8(PathFromUtf8(entityPath).filename());
-        const MaterialRowResult row = DrawMaterialRow(Translate("material.all_slots"), entityName, entityPath);
+        const MaterialRowResult row = DrawMaterialRow(ctx, Translate("material.all_slots"), entityName, entityPath);
         if (!row.droppedPath.empty()) queueAssign(-1, row.droppedPath);
         if (row.open) OpenMaterialAsset(ctx, PathFromUtf8(entityPath));
         if (row.makeCopy) queueCopy(-1, entityPath);
@@ -2389,7 +2576,7 @@ static void DrawMaterialSlotsSection(EditorFrameContext& ctx, EntityID entity)
 
         ImGui::PushID(static_cast<int>(si));
         const std::string rowLabel = "Element " + std::to_string(si);
-        const MaterialRowResult row = DrawMaterialRow(rowLabel.c_str(), visibleName, visiblePath, [&] {
+        const MaterialRowResult row = DrawMaterialRow(ctx, rowLabel.c_str(), visibleName, visiblePath, [&] {
             if (ImGui::MenuItem(TranslateLabel("clipboard.copy", "Wert kopieren").c_str())) value_ui::CopyText("asset-material", visiblePath);
             const bool canPasteMaterial = value_ui::Clipboard().type == "asset-material" &&
                 CanOpenMaterialAssetPath(value_ui::Clipboard().text);
@@ -2448,47 +2635,35 @@ struct AnimatorEqual
 // (the graph editor comes later), problems are shown in place.
 static void DrawAnimatorControllerRows(EditorFrameContext& ctx, AnimationPlayerComponent& player)
 {
-    const ImGuiStyle& style = ImGui::GetStyle();
-    value_ui::RowLabel(Translate("animation.controller"));
     const bool hasController = !player.controllerAssetPath.empty();
     const std::string label = hasController ? PathToUtf8(PathFromUtf8(player.controllerAssetPath).stem())
                                             : std::string(Translate("animation.no_controller"));
-    const float clearWidth = hasController ? ImGui::GetFrameHeight() : 0.f;
-    const std::string openLabel = TranslateLabel("common.open", "Open###animator_controller_open");
-    const float openWidth = hasController ? ImGui::CalcTextSize(openLabel.c_str(), nullptr, true).x + style.FramePadding.x * 2.f : 0.f;
-    ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.f, 0.5f));
-    ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_FrameBg));
-    const bool nameClicked = ImGui::Button((label + "###animator_controller").c_str(),
-        ImVec2(std::max(1.f, ImGui::GetContentRegionAvail().x -
-                                 (hasController ? clearWidth + openWidth + 2.f * style.ItemSpacing.x : 0.f)), 0.f));
-    ImGui::PopStyleColor();
-    ImGui::PopStyleVar();
-    const bool nameHovered = ImGui::IsItemHovered();
-    if (nameHovered)
-        ImGui::SetTooltip("%s", hasController ? player.controllerAssetPath.c_str() : Translate("animation.controller_drop_hint"));
-    if (ImGui::BeginDragDropTarget())
-    {
-        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("KROM_ASSET_ANIMCTRL"))
-            if (const char* dropped = static_cast<const char*>(payload->Data); dropped && dropped[0] != '\0')
-            {
-                player.controllerAssetPath = dropped;
-                player.controllerState.Reset();
-            }
-        ImGui::EndDragDropTarget();
-    }
+    bool clear = false;
+    AssetFieldOptions options;
+    options.payload = "KROM_ASSET_ANIMCTRL";
+    options.hint = hasController ? nullptr : Translate("animation.controller_drop_hint");
     if (hasController)
     {
-        ImGui::SameLine();
-        if (ImGui::Button(openLabel.c_str(), ImVec2(openWidth, 0.f)) || nameClicked)
-            OpenControllerGraph(ctx, player.controllerAssetPath);
-        ImGui::SameLine();
-        if (ImGui::Button("x###animator_controller_clear", ImVec2(clearWidth, 0.f)))
-        {
-            player.controllerAssetPath.clear();
-            player.controllerState.Reset();
-            return;
-        }
+        options.actionIcon = ICON_LC_EXTERNAL_LINK;
+        options.actionTip = Translate("animation.controller_open_tip");
+        options.menu = [&] { clear = ImGui::MenuItem(TranslateLabel("common.remove", "Remove").c_str()); };
     }
+    const AssetFieldResult field = DrawAssetField(ctx, (std::string(Translate("animation.controller")) + "##animator_controller").c_str(),
+                                                  label, player.controllerAssetPath, options);
+    if (!field.dropped.empty())
+    {
+        player.controllerAssetPath = field.dropped;
+        player.controllerState.Reset();
+        return;
+    }
+    if (clear)
+    {
+        player.controllerAssetPath.clear();
+        player.controllerState.Reset();
+        return;
+    }
+    if (field.action)
+        OpenControllerGraph(ctx, player.controllerAssetPath);
     if (!hasController)
         return;
 
@@ -2547,38 +2722,34 @@ static void DrawAnimatorControllerRows(EditorFrameContext& ctx, AnimationPlayerC
 static void DrawAnimatorRetargetRows(EditorFrameContext& ctx, EntityID entity, AnimationPlayerComponent& player)
 {
     namespace anim = ::engine::addons::animation;
-    const ImGuiStyle& style = ImGui::GetStyle();
-    value_ui::RowLabel(Translate("retarget.map"));
     const bool hasMap = !player.retargetMap.empty();
     const std::string label = hasMap ? PathToUtf8(PathFromUtf8(player.retargetMap).stem()) : std::string(Translate("retarget.no_map"));
-    const std::string newLabel = TranslateLabel("retarget.new", "New###animator_retarget_new");
-    const float sideWidth = hasMap ? ImGui::GetFrameHeight()
-                                   : ImGui::CalcTextSize(newLabel.c_str(), nullptr, true).x + style.FramePadding.x * 2.f;
-    ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.f, 0.5f));
-    ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_FrameBg));
-    ImGui::Button((label + "###animator_retarget").c_str(),
-                  ImVec2(std::max(1.f, ImGui::GetContentRegionAvail().x - sideWidth - style.ItemSpacing.x), 0.f));
-    ImGui::PopStyleColor();
-    ImGui::PopStyleVar();
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s", hasMap ? player.retargetMap.c_str() : Translate("retarget.map_drop_hint"));
-    if (ImGui::BeginDragDropTarget())
-    {
-        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("KROM_ASSET_RETARGET"))
-            if (const char* dropped = static_cast<const char*>(payload->Data); dropped && dropped[0] != '\0')
-                player.retargetMap = dropped;
-        ImGui::EndDragDropTarget();
-    }
-    ImGui::SameLine();
+    bool clear = false;
+    AssetFieldOptions options;
+    options.payload = "KROM_ASSET_RETARGET";
+    options.hint = hasMap ? nullptr : Translate("retarget.map_drop_hint");
     if (hasMap)
+        options.menu = [&] { clear = ImGui::MenuItem(TranslateLabel("common.remove", "Remove").c_str()); };
+    else
     {
-        if (ImGui::Button("x###animator_retarget_clear", ImVec2(sideWidth, 0.f)))
-        {
-            player.retargetMap.clear();
-            return;
-        }
+        // No map yet: the icon makes one (edited right here below).
+        options.actionIcon = ICON_LC_PLUS;
+        options.actionTip = Translate("retarget.new_tip");
+        options.actionEnabled = ctx.assetPipeline != nullptr;
     }
-    else if (ImGui::Button(newLabel.c_str(), ImVec2(sideWidth, 0.f)) && ctx.assetPipeline)
+    const AssetFieldResult field = DrawAssetField(ctx, (std::string(Translate("retarget.map")) + "##animator_retarget").c_str(),
+                                                  label, player.retargetMap, options);
+    if (!field.dropped.empty())
+    {
+        player.retargetMap = field.dropped;
+        return;
+    }
+    if (clear)
+    {
+        player.retargetMap.clear();
+        return;
+    }
+    if (field.action && ctx.assetPipeline)
     {
         // Next to the controller, named after the object.
         std::filesystem::path directory = ctx.assetPipeline->GetAssetRoot() / "Animations";
@@ -2586,6 +2757,7 @@ static void DrawAnimatorRetargetRows(EditorFrameContext& ctx, EntityID entity, A
             directory = (ctx.assetPipeline->GetAssetRoot() / PathFromUtf8(player.controllerAssetPath)).parent_path();
         const auto* name = ctx.world.Get<NameComponent>(entity);
         player.retargetMap = CreateRetargetMapAsset(ctx, directory, name ? name->name : std::string{});
+        return;
     }
     if (!hasMap)
         return;
@@ -2725,30 +2897,15 @@ static void DrawAnimatorSection(EditorFrameContext& ctx, EntityID entity)
     const std::string animationName = player->clipAssetPath.empty()
         ? std::string(Translate("animation.no_animation"))
         : PathToUtf8(PathFromUtf8(animationFile).stem()) + (fileMissing ? std::string("  ") + Translate("animation.file_missing") : std::string{});
-    value_ui::RowLabel(Translate("animation.animation"));
-    const std::string actionLabel = editable ? TranslateLabel("common.open", "Open")
-                                             : TranslateLabel("animation.new_animation", "New Animation");
-    const ImGuiStyle& style = ImGui::GetStyle();
-    const float actionWidth = ImGui::CalcTextSize(actionLabel.c_str(), nullptr, true).x + style.FramePadding.x * 2.f;
-    ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.f, 0.5f));
-    ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_FrameBg));
-    const bool nameClicked = ImGui::Button((animationName + "###animator_clip").c_str(),
-        ImVec2(std::max(1.f, ImGui::GetContentRegionAvail().x - actionWidth - style.ItemSpacing.x), 0.f));
-    ImGui::PopStyleColor();
-    ImGui::PopStyleVar();
-    if (ImGui::IsItemHovered() && !player->clipAssetPath.empty())
-        ImGui::SetTooltip("%s", player->clipAssetPath.c_str());
-    std::string droppedAnimation;
-    if (ImGui::BeginDragDropTarget())
-    {
-        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("KROM_ASSET_ANIMATION"))
-            if (const char* dropped = static_cast<const char*>(payload->Data); dropped && dropped[0] != '\0')
-                droppedAnimation = dropped;
-        ImGui::EndDragDropTarget();
-    }
-    ImGui::SameLine();
-    const bool actionClicked = ImGui::Button((actionLabel + "###animator_open").c_str(), ImVec2(actionWidth, 0.f));
-    if (actionClicked || (nameClicked && editable))
+    // The icon opens the animation window: the file when there is one, a new animation otherwise.
+    AssetFieldOptions options;
+    options.payload = "KROM_ASSET_ANIMATION";
+    options.actionIcon = editable ? ICON_LC_EXTERNAL_LINK : ICON_LC_PLUS;
+    options.actionTip = Translate(editable ? "animation.open_tip" : "animation.new_tip");
+    const AssetFieldResult field = DrawAssetField(ctx, (std::string(Translate("animation.animation")) + "##animator_clip").c_str(),
+                                                  animationName, player->clipAssetPath, options);
+    const std::string droppedAnimation = field.dropped;
+    if (field.action)
     {
         // Records its own undo step and may change the component, so it runs outside the scope below.
         OpenAnimationEditor(ctx, entity);
@@ -2899,7 +3056,7 @@ static void DrawMaterialSection(EditorFrameContext& ctx, EntityID entity)
     const std::string assignedPath = materialComp ? materialComp->materialAssetPath : std::string{};
     const std::string assignedName = assignedPath.empty()
         ? std::string(Translate("material.drop")) : PathToUtf8(PathFromUtf8(assignedPath).filename());
-    const MaterialRowResult row = DrawMaterialRow("Material", assignedName, assignedPath);
+    const MaterialRowResult row = DrawMaterialRow(ctx, "Material", assignedName, assignedPath);
     if (row.open)
         OpenMaterialAsset(ctx, PathFromUtf8(assignedPath));
     if (row.makeCopy)
@@ -2976,7 +3133,7 @@ static void DrawRigidBodySection(EditorFrameContext& ctx, EntityID entity)
 
     const char* typeNames[] = { Translate("physics.static"), Translate("physics.dynamic"), Translate("physics.kinematic") };
     int type = static_cast<int>(rb->type);
-    if (value_ui::Combo(TranslateLabel("field.type", "Typ##rb_type").c_str(), &type, typeNames, IM_ARRAYSIZE(typeNames)))
+    if (value_ui::Segmented(TranslateLabel("field.type", "Typ##rb_type").c_str(), &type, typeNames, IM_ARRAYSIZE(typeNames)))
         rb->type = static_cast<RigidBodyType>(type);
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip(Translate("physics.type_tip"));
@@ -3156,6 +3313,19 @@ static math::Vec3 ColliderQuatToEulerDeg(const math::Quat& q) noexcept
     return { pitch * math::RAD_TO_DEG, yaw * math::RAD_TO_DEG, roll * math::RAD_TO_DEG };
 }
 
+// Fits a shape to the mesh bounds; keeps its type (and a capsule's axis choice).
+static void FitColliderShapeToMesh(ColliderShape& shape, const BoundsComponent& bounds)
+{
+    const ColliderShape fitted = MakeFittedColliderShape(shape.type, &bounds);
+    shape.centerOffset = fitted.centerOffset;
+    shape.halfExtents  = fitted.halfExtents;
+    shape.radius       = fitted.radius;
+    shape.height       = fitted.height;
+    shape.orientation  = math::Quat::Identity();
+    if (shape.type == ColliderShapeType::Capsule)
+        shape.axis = fitted.axis;
+}
+
 static void DrawColliderShapeFields(EditorFrameContext& ctx, EntityID entity, ColliderShape& shape,
                                     int index, bool& discreteEdit)
 {
@@ -3165,7 +3335,7 @@ static void DrawColliderShapeFields(EditorFrameContext& ctx, EntityID entity, Co
     const char* typeNames[] = { ColliderShapeLabel(ColliderShapeType::Box),
                                 ColliderShapeLabel(ColliderShapeType::Sphere),
                                 ColliderShapeLabel(ColliderShapeType::Capsule) };
-    if (value_ui::Combo((TranslateLabel("collider.shape", "Form") + id + "_type").c_str(), &type,
+    if (value_ui::Segmented((TranslateLabel("collider.shape", "Form") + id + "_type").c_str(), &type,
                         typeNames, IM_ARRAYSIZE(typeNames)))
     {
         ConvertColliderShape(shape, static_cast<ColliderShapeType>(type));
@@ -3202,7 +3372,7 @@ static void DrawColliderShapeFields(EditorFrameContext& ctx, EntityID entity, Co
         {
             static const char* kAxisNames[] = { "X", "Y", "Z" };
             int axis = static_cast<int>(shape.axis);
-            if (value_ui::Combo((TranslateLabel("physics.axis", "Achse") + id + "_axis").c_str(), &axis,
+            if (value_ui::Segmented((TranslateLabel("physics.axis", "Achse") + id + "_axis").c_str(), &axis,
                                 kAxisNames, IM_ARRAYSIZE(kAxisNames)))
             {
                 shape.axis = static_cast<ColliderAxis>(axis);
@@ -3223,23 +3393,6 @@ static void DrawColliderShapeFields(EditorFrameContext& ctx, EntityID entity, Co
     value_ui::RowLabel(Translate("physics.center_offset"));
     value_ui::DragFloat3((id + "_center").c_str(), &shape.centerOffset.x, 0.01f, -10000.f, 10000.f, "%.3f");
 
-    if (ImGui::Button((TranslateLabel("physics.fit_mesh", "Aus Mesh berechnen") + id + "_fit").c_str()))
-    {
-        if (const auto* bounds = ctx.world.Get<BoundsComponent>(entity))
-        {
-            const ColliderShape fitted = MakeFittedColliderShape(shape.type, bounds);
-            shape.centerOffset = fitted.centerOffset;
-            shape.halfExtents  = fitted.halfExtents;
-            shape.radius       = fitted.radius;
-            shape.height       = fitted.height;
-            shape.orientation  = math::Quat::Identity();
-            if (shape.type == ColliderShapeType::Capsule)
-                shape.axis = fitted.axis;
-            discreteEdit = true;
-        }
-    }
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip(Translate("collider.fit_tip"));
 }
 
 static void DrawColliderSection(EditorFrameContext& ctx, EntityID entity)
@@ -3267,12 +3420,52 @@ static void DrawColliderSection(EditorFrameContext& ctx, EntityID entity)
     ComponentUndoScope<ColliderComponent> undo(ctx, entity, "collider", "history.edit_collider");
     bool discreteEdit = false;
 
+    // Status row (doc/EDITOR_UI_RULES.md): what this collider is, and the action it offers.
+    {
+        const EntityID owner = FindRigidBodyAncestor(ctx.world, entity);
+        const bool partOfOther = owner.IsValid() && owner != entity;
+        value_ui::RowLabel(Translate("collider.status"), nullptr, false);
+        ImGui::AlignTextToFramePadding();
+        std::string text;
+        const char* tip = nullptr;
+        if (collider->shapes.empty())
+        {
+            ImGui::PushStyleColor(ImGuiCol_Text, theme::kWarning);
+            text = Translate("collider.state_no_shape");
+            tip = Translate("collider.no_shapes");
+        }
+        else
+        {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_Text));
+            if (partOfOther)
+            {
+                text = std::string(Translate("collider.state_part_of")) + EntityLabel(ctx.world, owner);
+                tip = Translate("collider.part_of_tip");
+            }
+            else if (owner.IsValid() || ctx.world.Has<RigidBodyComponent>(entity))
+            {
+                text = Translate("collider.state_body");
+                tip = Translate("collider.body_tip");
+            }
+            else
+            {
+                text = Translate("collider.state_static");
+                tip = Translate("physics.static_obstacle");
+            }
+        }
+        ImGui::TextUnformatted(text.c_str());
+        ImGui::PopStyleColor();
+        if (tip)
+            ImGui::SetItemTooltip("%s", tip);
+        if (partOfOther)
+        {
+            const std::string jump = TranslateLabel("collider.jump_action", "Go to body##collider_goto_rb");
+            if (EditorSectionButton(jump.c_str(), -1.f))
+                ctx.state.selectedEntity = owner;
+        }
+    }
     if (value_ui::Checkbox(TranslateLabel("collider.visible", "Formen anzeigen##collider_vis").c_str(), &collider->showInEditor))
         discreteEdit = true;
-    DrawColliderOwnerInfo(ctx, entity, "collider");
-    if (collider->shapes.empty())
-        ImGui::TextColored(ImVec4(1.f, 0.7f, 0.2f, 1.f), "%s", Translate("collider.no_shapes"));
-    ImGui::Separator();
 
     int& active = ctx.state.colliderEditShape;
     int removeIndex = -1;
@@ -3292,10 +3485,24 @@ static void DrawColliderSection(EditorFrameContext& ctx, EntityID entity)
                 removeIndex = i;
             ImGui::EndPopup();
         }
-        // Entfernen-Knopf rechts in der Zeile.
-        ImGui::SameLine(ImGui::GetContentRegionMax().x - ImGui::GetFrameHeight());
-        if (ImGui::SmallButton("x"))
+        // Actions of this shape: frameless icons at the right end of its row.
+        const float iconSize = ImGui::GetFrameHeight();
+        const auto* bounds = ctx.world.Get<BoundsComponent>(entity);
+        ImGui::SameLine(ImGui::GetContentRegionMax().x - iconSize * 2.f - ImGui::GetStyle().ItemSpacing.x);
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.f, 0.f, 0.f, 0.f));
+        ImGui::BeginDisabled(!bounds);
+        if (ImGui::Button(ICON_LC_EXPAND "##fit_shape", ImVec2(iconSize, 0.f)) && bounds)
+        {
+            FitColliderShapeToMesh(shape, *bounds);
+            discreteEdit = true;
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s", Translate(bounds ? "collider.fit_tip" : "collider.fit_no_mesh"));
+        ImGui::SameLine();
+        if (ImGui::Button(ICON_LC_TRASH_2 "##remove_shape", ImVec2(iconSize, 0.f)))
             removeIndex = i;
+        ImGui::PopStyleColor();
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", Translate("collider.remove_shape"));
         if (shapeOpen)
@@ -3315,7 +3522,8 @@ static void DrawColliderSection(EditorFrameContext& ctx, EntityID entity)
         discreteEdit = true;
     }
 
-    if (ImGui::Button(TranslateLabel("collider.add_shape", "collider_add").c_str()))
+    // Add belongs to the list of shapes: full width below it, like "+ Add Script".
+    if (EditorSectionButton(TranslateLabel("collider.add_shape_action", "+ Add shape##collider_add").c_str(), -1.f))
         ImGui::OpenPopup("##collider_add_popup");
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("%s", Translate("collider.add_shape_tip"));
@@ -3428,61 +3636,14 @@ static void DrawAimConstraintSection(EditorFrameContext& ctx, EntityID entity)
         if (!ctx.world.IsAlive(aim->targetEntity))
             aim->targetEntity = FindEntityByGuid(ctx.world, aim->targetGuid);
         value_ui::RowLabel(Translate("aim.target"));
-        ImGui::PushID("aim_target");
-        const std::string preview = EntityLabel(ctx.world, aim->targetEntity);
-        const float clearWidth = ImGui::CalcTextSize("X").x + style.FramePadding.x * 2.f;
-        const float nameWidth = std::max(1.f, ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight() - clearWidth -
-                                                  style.ItemSpacing.x * 2.f);
-        const auto assign = [&](EntityID target) {
-            aim->targetEntity = target;
-            aim->targetGuid = target.IsValid() ? EnsureEntityGuid(ctx.world, target) : std::string{};
+        EntityID picked = NULL_ENTITY;
+        if (DrawEntityField(ctx, "aim_target", aim->targetEntity, entity, Translate("aim.target_tip"), false, picked))
+        {
+            aim->targetEntity = picked;
+            aim->targetGuid = picked.IsValid() ? EnsureEntityGuid(ctx.world, picked) : std::string{};
             aim->targetRetry = 0;
             undo.CommitOnExit();
-        };
-        ImGui::BeginGroup();
-        ImGui::BeginDisabled(!ctx.world.IsAlive(aim->targetEntity));
-        ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.f, 0.5f));
-        ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_FrameBg));
-        if (ImGui::Button((preview + "###reveal").c_str(), ImVec2(nameWidth, 0.f)))
-        {
-            ctx.state.hierarchyRevealEntity = aim->targetEntity;
-            ctx.state.hierarchyRevealFocus = true;
-            ctx.hierarchyPanelVisible = true;
         }
-        ImGui::PopStyleColor();
-        ImGui::PopStyleVar();
-        ImGui::EndDisabled();
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            ImGui::SetTooltip("%s", Translate("aim.target_tip"));
-        ImGui::SameLine();
-        if (ImGui::BeginCombo("##value", nullptr, ImGuiComboFlags_NoPreview))
-        {
-            if (ImGui::Selectable(TranslateLabel("inspector.none", "(None)").c_str(), !aim->targetEntity.IsValid()))
-                assign(NULL_ENTITY);
-            ctx.world.ForEachAlive([&](EntityID candidate) {
-                if (candidate == entity || !IsScenePickEntity(ctx.world, candidate))
-                    return;
-                if (ImGui::Selectable(EntityLabel(ctx.world, candidate).c_str(), candidate == aim->targetEntity))
-                    assign(candidate);
-            });
-            ImGui::EndCombo();
-        }
-        ImGui::EndGroup();
-        if (ImGui::BeginDragDropTarget())
-        {
-            if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("KROM_EDITOR_ENTITY");
-                payload && payload->DataSize == sizeof(EntityID))
-            {
-                const EntityID dropped = *static_cast<const EntityID*>(payload->Data);
-                if (dropped != entity && IsScenePickEntity(ctx.world, dropped))
-                    assign(dropped);
-            }
-            ImGui::EndDragDropTarget();
-        }
-        ImGui::SameLine();
-        if (ImGui::SmallButton("X"))
-            assign(NULL_ENTITY);
-        ImGui::PopID();
     }
 
     // Axis of this object that points at the target.
@@ -3634,70 +3795,22 @@ struct TwoBoneIkEqual
 };
 
 // Row with an object of the hierarchy, saved by its GUID like script object
-// fields: drop target, list of all objects, clear button. `cache` is the
-// resolved object; `changed` runs after an assignment.
+// fields (DrawEntityField). `cache` is the resolved object; `changed` runs
+// after an assignment.
 template<typename Changed>
 static void DrawObjectReferenceRow(EditorFrameContext& ctx, EntityID owner, const char* id, const char* label,
                                    const char* tooltip, std::string& guid, EntityID& cache, Changed&& changed)
 {
-    const ImGuiStyle& style = ImGui::GetStyle();
     if (!ctx.world.IsAlive(cache))
         cache = FindEntityByGuid(ctx.world, guid);
     value_ui::RowLabel(label);
-    ImGui::PushID(id);
-    const std::string preview = EntityLabel(ctx.world, cache);
-    const float clearWidth = ImGui::CalcTextSize("X").x + style.FramePadding.x * 2.f;
-    const float nameWidth = std::max(1.f, ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight() - clearWidth -
-                                              style.ItemSpacing.x * 2.f);
-    const auto assign = [&](EntityID object) {
-        cache = object;
-        guid = object.IsValid() ? EnsureEntityGuid(ctx.world, object) : std::string{};
+    EntityID picked = NULL_ENTITY;
+    if (DrawEntityField(ctx, id, cache, owner, tooltip, false, picked))
+    {
+        cache = picked;
+        guid = picked.IsValid() ? EnsureEntityGuid(ctx.world, picked) : std::string{};
         changed();
-    };
-    ImGui::BeginGroup();
-    ImGui::BeginDisabled(!ctx.world.IsAlive(cache));
-    ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.f, 0.5f));
-    ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_FrameBg));
-    if (ImGui::Button((preview + "###reveal").c_str(), ImVec2(nameWidth, 0.f)))
-    {
-        ctx.state.hierarchyRevealEntity = cache;
-        ctx.state.hierarchyRevealFocus = true;
-        ctx.hierarchyPanelVisible = true;
     }
-    ImGui::PopStyleColor();
-    ImGui::PopStyleVar();
-    ImGui::EndDisabled();
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("%s", tooltip);
-    ImGui::SameLine();
-    if (ImGui::BeginCombo("##value", nullptr, ImGuiComboFlags_NoPreview))
-    {
-        if (ImGui::Selectable(TranslateLabel("inspector.none", "(None)").c_str(), !cache.IsValid()))
-            assign(NULL_ENTITY);
-        ctx.world.ForEachAlive([&](EntityID candidate) {
-            if (candidate == owner || !IsScenePickEntity(ctx.world, candidate))
-                return;
-            if (ImGui::Selectable(EntityLabel(ctx.world, candidate).c_str(), candidate == cache))
-                assign(candidate);
-        });
-        ImGui::EndCombo();
-    }
-    ImGui::EndGroup();
-    if (ImGui::BeginDragDropTarget())
-    {
-        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("KROM_EDITOR_ENTITY");
-            payload && payload->DataSize == sizeof(EntityID))
-        {
-            const EntityID dropped = *static_cast<const EntityID*>(payload->Data);
-            if (dropped != owner && IsScenePickEntity(ctx.world, dropped))
-                assign(dropped);
-        }
-        ImGui::EndDragDropTarget();
-    }
-    ImGui::SameLine();
-    if (ImGui::SmallButton("X"))
-        assign(NULL_ENTITY);
-    ImGui::PopID();
 }
 
 // Two-bone IK: the object reaches a target by bending the two joints above it.
@@ -4088,24 +4201,23 @@ static void DrawAudioSourceSection(EditorFrameContext& ctx, EntityID entity)
         return;
     ComponentUndoScope<AudioSourceComponent> undo(ctx, entity, "audio_source", "history.edit_audio_source");
 
-    // Datei: Textfeld + Drop-Ziel fuer Audiodateien aus dem Asset-Browser.
-    char buffer[512];
-    std::snprintf(buffer, sizeof(buffer), "%s", source->clipPath.c_str());
-    value_ui::RowLabel(Translate("audio.file"));
-    if (value_ui::InputText("##audio_clip", buffer, sizeof(buffer)))
-        source->clipPath = buffer;
-    if (ImGui::BeginDragDropTarget())
+    // The sound file: an asset field, audio files from the asset browser are dropped on it.
     {
-        if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("KROM_ASSET_AUDIO"))
-        {
-            if (const char* path = static_cast<const char*>(p->Data); path && path[0] != '\0')
-                source->clipPath = PathToGenericUtf8(PathFromUtf8(path).lexically_normal());
-        }
-        ImGui::EndDragDropTarget();
+        bool clear = false;
+        AssetFieldOptions options;
+        options.payload = "KROM_ASSET_AUDIO";
+        options.hint = source->clipPath.empty() ? Translate("audio.drop") : nullptr;
+        if (!source->clipPath.empty())
+            options.menu = [&] { clear = ImGui::MenuItem(TranslateLabel("common.remove", "Remove").c_str()); };
+        const std::string shown = source->clipPath.empty() ? std::string(Translate("common.none"))
+                                                           : PathToUtf8(PathFromUtf8(source->clipPath).filename());
+        const AssetFieldResult field = DrawAssetField(ctx, (std::string(Translate("audio.file")) + "##audio_clip").c_str(),
+                                                      shown, source->clipPath, options);
+        if (!field.dropped.empty())
+            source->clipPath = PathToGenericUtf8(PathFromUtf8(field.dropped).lexically_normal());
+        if (clear)
+            source->clipPath.clear();
     }
-    if (source->clipPath.empty())
-        ImGui::TextColored(ImVec4(1.f, 0.7f, 0.2f, 1.f), Translate("audio.drop"));
-    ImGui::Separator();
 
     value_ui::SliderFloat(TranslateLabel("audio.volume", "Lautstaerke##audio_vol").c_str(), &source->volume, 0.f, 2.f, "%.2f");
     value_ui::DragFloat(TranslateLabel("audio.pitch", "Tonhoehe##audio_pitch").c_str(), &source->pitch, 0.01f, 0.1f, 4.f, "%.2f");
@@ -4172,24 +4284,30 @@ static void DrawUiLayoutSection(EditorFrameContext& ctx, EntityID entity)
         return;
     ComponentUndoScope<UiLayoutComponent> undo(ctx, entity, "ui_layout", "history.edit_ui_layout");
 
-    char buffer[512];
-    std::snprintf(buffer, sizeof(buffer), "%s", layout->layoutPath.c_str());
-    value_ui::RowLabel(Translate("ui_layout.file"));
-    if (value_ui::InputText("##ui_layout_path", buffer, sizeof(buffer)))
-        layout->layoutPath = buffer;
-    if (ImGui::BeginDragDropTarget())
+    // The layout file: an asset field, the icon opens it in the UI window.
     {
-        if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("KROM_ASSET_UI"))
+        const bool hasLayout = !layout->layoutPath.empty();
+        bool clear = false;
+        AssetFieldOptions options;
+        options.payload = "KROM_ASSET_UI";
+        options.hint = hasLayout ? nullptr : Translate("ui_layout.drop");
+        if (hasLayout)
         {
-            if (const char* path = static_cast<const char*>(p->Data); path && path[0] != '\0')
-                layout->layoutPath = PathToGenericUtf8(PathFromUtf8(path).lexically_normal());
+            options.actionIcon = ICON_LC_EXTERNAL_LINK;
+            options.actionTip = Translate("ui_layout.edit_tip");
+            options.menu = [&] { clear = ImGui::MenuItem(TranslateLabel("common.remove", "Remove").c_str()); };
         }
-        ImGui::EndDragDropTarget();
+        const std::string shown = hasLayout ? PathToUtf8(PathFromUtf8(layout->layoutPath).filename())
+                                            : std::string(Translate("common.none"));
+        const AssetFieldResult field = DrawAssetField(ctx, (std::string(Translate("ui_layout.file")) + "##ui_layout_path").c_str(),
+                                                      shown, layout->layoutPath, options);
+        if (!field.dropped.empty())
+            layout->layoutPath = PathToGenericUtf8(PathFromUtf8(field.dropped).lexically_normal());
+        if (clear)
+            layout->layoutPath.clear();
+        if (field.action)
+            (void)OpenUiLayout(ctx, layout->layoutPath);
     }
-    if (layout->layoutPath.empty())
-        ImGui::TextColored(theme::kWarning, "%s", Translate("ui_layout.drop"));
-    else if (ImGui::Button(TranslateLabel("ui_layout.edit", "Edit in UI Window##ui_layout_edit").c_str()))
-        (void)OpenUiLayout(ctx, layout->layoutPath);
     value_ui::Checkbox(TranslateLabel("ui_layout.visible", "Visible##ui_layout_visible").c_str(), &layout->visible);
     value_ui::DragInt(TranslateLabel("ui_layout.order", "Order##ui_layout_order").c_str(), &layout->order, 0.1f, -1000, 1000);
     if (ImGui::IsItemHovered())
@@ -4334,7 +4452,7 @@ static bool DrawParticleClips(ParticleEmitterComponent& emitter, uint32_t count,
             DrawParticleRange(clip.first, clip.last, count);
             const char* timings[] = {Translate("particles.animation_rate"), Translate("particles.animation_lifetime")};
             int timing = static_cast<int>(clip.timing);
-            if (value_ui::Combo(TranslateLabel("particles.clip_timing", "Timing##timing").c_str(), &timing, timings, IM_ARRAYSIZE(timings)))
+            if (value_ui::Segmented(TranslateLabel("particles.clip_timing", "Timing##timing").c_str(), &timing, timings, IM_ARRAYSIZE(timings)))
                 clip.timing = static_cast<ParticleClipTiming>(timing);
             if (clip.timing == ParticleClipTiming::Rate) DrawParticleRate(clip.fps, clip.loop);
             ImGui::BeginDisabled(i == 0u);
@@ -4759,15 +4877,20 @@ static std::string ParticleEffectOf(EditorFrameContext& ctx, EntityID entity)
     return {};
 }
 
-static void DrawParticleEmitterSection(EditorFrameContext& ctx, EntityID entity)
+static void DrawParticleEmitterSection(EditorFrameContext& ctx, EntityID entity, bool withHeader);
+static void DrawParticleEmitterRows(EditorFrameContext& ctx, EntityID entity) { DrawParticleEmitterSection(ctx, entity, true); }
+
+// withHeader false: the particle window's card, whose own title names the emitter.
+static void DrawParticleEmitterSection(EditorFrameContext& ctx, EntityID entity, bool withHeader)
 {
     auto* emitter = ctx.world.Get<ParticleEmitterComponent>(entity);
     if (!emitter)
         return;
 
-    const bool open = ComponentHeader(TranslateLabel("component.particles", "Partikel-Emitter##particles_hdr").c_str(), ComponentIcon::Particles);
+    const bool open = !withHeader ||
+        ComponentHeader(TranslateLabel("component.particles", "Partikel-Emitter##particles_hdr").c_str(), ComponentIcon::Particles);
     // The particle window's copy keeps its emitter: removing is the window's job.
-    if (!ctx.world.Has<EditorRuntimeGizmoTag>(entity) && BeginComponentContextMenu("##particles_hdr_ctx"))
+    if (withHeader && !ctx.world.Has<EditorRuntimeGizmoTag>(entity) && BeginComponentContextMenu("##particles_hdr_ctx"))
     {
         DrawComponentClipboardMenuItems<ParticleEmitterComponent>(ctx, entity, "component.particles");
         ImGui::Separator();
@@ -4787,21 +4910,18 @@ static void DrawParticleEmitterSection(EditorFrameContext& ctx, EntityID entity)
     // Wiedergabe
     value_ui::Checkbox(TranslateLabel("field.enabled", "Aktiv##pe_playing").c_str(), &emitter->playing);
     value_ui::Checkbox(TranslateLabel("field.loop", "Schleife##pe_loop").c_str(), &emitter->looping);
-    ImGui::SameLine();
-    const std::string restartLabel = std::string(ICON_LC_REFRESH_CW "  ") + Translate("common.restart") + "##pe_restart";
-    if (ImGui::SmallButton(restartLabel.c_str()) && ctx.restartParticleEmitter)
-        ctx.restartParticleEmitter(entity);
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip(Translate("particles.restart_tip"));
+    // The effect file this emitter belongs to: an asset field, the icon opens the particle editor.
     if (!ctx.world.Has<EditorRuntimeGizmoTag>(entity))
         if (const std::string effect = ParticleEffectOf(ctx, entity); !effect.empty())
         {
-            ImGui::SameLine();
-            const std::string openLabel = std::string(ICON_LC_SPARKLES "  ") + Translate("particle_editor.open") + "##pe_open_editor";
-            if (ImGui::SmallButton(openLabel.c_str()))
+            AssetFieldOptions options;
+            options.hint = Translate("asset.field_tip_fixed");
+            options.actionIcon = ICON_LC_EXTERNAL_LINK;
+            options.actionTip = Translate("particle_editor.open");
+            const AssetFieldResult field = DrawAssetField(ctx, (std::string(Translate("particles.effect")) + "##pe_effect").c_str(),
+                                                          PathToUtf8(PathFromUtf8(effect).stem()), effect, options);
+            if (field.action)
                 (void)OpenParticleEffect(ctx, effect);
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", effect.c_str());
         }
     ImGui::BeginDisabled(!emitter->looping);
     value_ui::Checkbox(TranslateLabel("particles.prewarm", "Prewarm##pe_prewarm").c_str(), &emitter->prewarm);
@@ -4813,6 +4933,13 @@ static void DrawParticleEmitterSection(EditorFrameContext& ctx, EntityID entity)
         ImGui::SetTooltip(emitter->looping
             ? Translate("particles.loop_duration_tip")
             : Translate("particles.duration_tip"));
+    // The playback action: full width under the playback rows (rule 4).
+    const std::string restartLabel = std::string(ICON_LC_REFRESH_CW "  ") + Translate("common.restart") + "##pe_restart";
+    ImGui::BeginDisabled(!ctx.restartParticleEmitter);
+    if (EditorSectionButton(restartLabel.c_str(), -1.f) && ctx.restartParticleEmitter)
+        ctx.restartParticleEmitter(entity);
+    ImGui::EndDisabled();
+    ImGui::SetItemTooltip("%s", Translate("particles.restart_tip"));
 
     // Emission
     ImGui::SeparatorText(Translate("particles.emission"));
@@ -4828,7 +4955,7 @@ static void DrawParticleEmitterSection(EditorFrameContext& ctx, EntityID entity)
     int spawnShape = static_cast<int>(emitter->spawnShape);
     const char* shapes[] = {Translate("particles.shape_sphere"), Translate("particles.shape_box"),
                             Translate("particles.shape_torus"), Translate("particles.shape_plane")};
-    if (value_ui::Combo(TranslateLabel("particles.spawn_shape", "Spawn Shape##pe_shape").c_str(),
+    if (value_ui::Segmented(TranslateLabel("particles.spawn_shape", "Spawn Shape##pe_shape").c_str(),
                         &spawnShape, shapes, IM_ARRAYSIZE(shapes)))
         emitter->spawnShape = static_cast<ParticleSpawnShape>(spawnShape);
     switch (emitter->spawnShape)
@@ -4839,7 +4966,7 @@ static void DrawParticleEmitterSection(EditorFrameContext& ctx, EntityID entity)
             ImGui::SetTooltip(Translate("particles.radius_tip"));
         break;
     case ParticleSpawnShape::Box:
-        value_ui::DragFloat3(TranslateLabel("particles.box_size", "Size X / Y / Z##pe_box").c_str(), &emitter->boxSize.x, 0.01f, 0.f, 200.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        value_ui::DragFloat3(TranslateLabel("particles.box_size", "Size##pe_box").c_str(), &emitter->boxSize.x, 0.01f, 0.f, 200.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
         break;
     case ParticleSpawnShape::Torus:
     {
@@ -4894,7 +5021,7 @@ static void DrawParticleEmitterSection(EditorFrameContext& ctx, EntityID entity)
     ImGui::SeparatorText(Translate("particles.appearance"));
     int blend = emitter->blendMode == ParticleBlendMode::Additive ? 1 : 0;
     const char* blendModes[] = { Translate("particles.alpha"), Translate("particles.additive") };
-    if (value_ui::Combo(TranslateLabel("particles.blending", "Mischung##pe_blend").c_str(), &blend, blendModes, IM_ARRAYSIZE(blendModes)))
+    if (value_ui::Segmented(TranslateLabel("particles.blending", "Mischung##pe_blend").c_str(), &blend, blendModes, IM_ARRAYSIZE(blendModes)))
         emitter->blendMode = blend == 1 ? ParticleBlendMode::Additive : ParticleBlendMode::Alpha;
     // Over the particle's life: left = born, right = dies.
     discreteEdit |= DrawParticleCurve(Translate("particles.size_curve"), "pe_size_curve", emitter->sizeOverLifetime, 0.f, 0.1f, "%.3f m");
@@ -4909,28 +5036,30 @@ static void DrawParticleEmitterSection(EditorFrameContext& ctx, EntityID entity)
     // starts again with the regular grid (one undo step restores them).
     const std::string previousTexture = emitter->texturePath;
     ImGui::SeparatorText(Translate("field.texture"));
-    char textureBuffer[512];
-    std::snprintf(textureBuffer, sizeof(textureBuffer), "%s", emitter->texturePath.c_str());
-    ImGui::SetNextItemWidth(-1.f);
-    if (value_ui::InputText("##pe_texture", textureBuffer, sizeof(textureBuffer)))
-        emitter->texturePath = textureBuffer;
-    if (ImGui::BeginDragDropTarget())
     {
-        if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("KROM_ASSET_TEXTURE"))
+        bool clear = false;
+        AssetFieldOptions options;
+        options.payload = "KROM_ASSET_TEXTURE";
+        if (!emitter->texturePath.empty())
+            options.menu = [&] { clear = ImGui::MenuItem(TranslateLabel("common.remove", "Remove").c_str()); };
+        const std::string shown = emitter->texturePath.empty() ? std::string(Translate("particles.default_texture"))
+                                                               : PathToUtf8(PathFromUtf8(emitter->texturePath).filename());
+        const AssetFieldResult field = DrawAssetField(ctx, (std::string(Translate("field.file")) + "##pe_texture").c_str(),
+                                                      shown, emitter->texturePath, options);
+        if (!field.dropped.empty())
         {
-            if (const char* path = static_cast<const char*>(p->Data); path && path[0] != '\0')
-            {
-                const std::filesystem::path dropped = PathFromUtf8(path).lexically_normal();
-                emitter->texturePath = ctx.assetPipeline ? ctx.assetPipeline->ToAssetRelative(dropped)
-                                                         : PathToGenericUtf8(dropped);
-                discreteEdit = true;
-            }
+            const std::filesystem::path dropped = PathFromUtf8(field.dropped).lexically_normal();
+            emitter->texturePath = ctx.assetPipeline ? ctx.assetPipeline->ToAssetRelative(dropped)
+                                                     : PathToGenericUtf8(dropped);
+            discreteEdit = true;
         }
-        ImGui::EndDragDropTarget();
+        if (clear)
+        {
+            emitter->texturePath.clear();
+            discreteEdit = true;
+        }
     }
-    if (emitter->texturePath.empty())
-        value_ui::TextDisabled(Translate("particles.default_texture"));
-    else
+    if (!emitter->texturePath.empty())
     {
         if (const auto* thumbnail = GetAssetTextureThumbnail(ctx, emitter->texturePath))
         {
@@ -5118,7 +5247,7 @@ static void DrawSkyboxDropZone(EditorFrameContext& ctx)
     {
         char pathBuffer[512]{};
         std::snprintf(pathBuffer, sizeof(pathBuffer), "%s", path.c_str());
-        ImGui::SetNextItemWidth(-FLT_MIN);
+        value_ui::RowLabel("Skybox");
         value_ui::InputText("##EnvironmentTexturePath", pathBuffer, sizeof(pathBuffer), ImGuiInputTextFlags_ReadOnly);
     }
 
@@ -5215,10 +5344,10 @@ static void DrawEnvironmentInspector(EditorFrameContext& ctx)
     if (card::Begin(lightingCard, "##scene_environment_lighting", Translate("environment.lighting"),
                     ICON_LC_LIGHTBULB, ComponentColor(ComponentIcon::Light)))
     {
-        value_ui::InlineLabelScope rows;
+
         int src = static_cast<int>(ctx.state.ambientSource);
         const char* sources[] = { "Skybox", Translate("environment.gradient"), Translate("field.color") };
-        if (value_ui::Combo(TranslateLabel("environment.source", "Source").c_str(), &src, sources, IM_ARRAYSIZE(sources)))
+        if (value_ui::Segmented(TranslateLabel("environment.source", "Source").c_str(), &src, sources, IM_ARRAYSIZE(sources)))
         {
             ctx.state.ambientSource        = static_cast<AmbientSource>(src);
             ctx.state.environmentEnableIBL = (ctx.state.ambientSource == AmbientSource::Skybox);
@@ -5303,12 +5432,12 @@ static void DrawEnvironmentInspector(EditorFrameContext& ctx)
     {
         using namespace renderer::addons::forward;
         TonemapSettings& tonemap = ctx.state.tonemap;
-        value_ui::InlineLabelScope rows;
+
 
         // Order of the list = ExposureMode ids.
         const char* modeNames[] = { Translate("exposure.mode_fixed"), Translate("exposure.mode_auto") };
         int mode = tonemap.exposureMode == ExposureMode::Auto ? 1 : 0;
-        if (value_ui::Combo(TranslateLabel("exposure.mode", "Mode").c_str(), &mode, modeNames, 2))
+        if (value_ui::Segmented(TranslateLabel("exposure.mode", "Mode").c_str(), &mode, modeNames, 2))
             tonemap.exposureMode = mode == 1 ? ExposureMode::Auto : ExposureMode::Fixed;
         ImGui::SetItemTooltip("%s", Translate("exposure.mode_tooltip"));
         const bool automatic = tonemap.exposureMode == ExposureMode::Auto;
@@ -5361,7 +5490,7 @@ static void DrawEnvironmentInspector(EditorFrameContext& ctx)
     {
         using namespace renderer::addons::forward;
         ColorGradingSettings& g = ctx.state.tonemap.grading;
-        value_ui::InlineLabelScope rows;
+
 
         // AgX looks belong to the AgX operator (Project Settings > Rendering).
         const bool agx = ctx.state.tonemap.op == TonemapOperator::AgX;
@@ -5407,7 +5536,7 @@ static void DrawEnvironmentInspector(EditorFrameContext& ctx)
                 ImGui::SetItemTooltip("%s", tip);
                 ImGui::SameLine();
                 ImGui::SetNextItemWidth(-1.f);
-                ImGui::SliderFloat("##value", &wheel.value, -1.f, 1.f, "%+.2f", ImGuiSliderFlags_AlwaysClamp);
+                ImGui::DragFloat("##value", &wheel.value, 2.f / 300.f, -1.f, 1.f, "%+.2f", ImGuiSliderFlags_AlwaysClamp);
                 ImGui::SetItemTooltip("%s", tip);
                 ImGui::PopID();
             };
@@ -5419,7 +5548,7 @@ static void DrawEnvironmentInspector(EditorFrameContext& ctx)
 
         const bool neutral = g.IsNeutral();
         if (neutral) ImGui::BeginDisabled();
-        if (EditorActionButton(Translate("grading.reset"), ImVec2(-1.f, 0.f), EditorButtonTone::Neutral))
+        if (EditorSectionButton(Translate("grading.reset"), -1.f))
             g = ColorGradingSettings{};
         if (neutral) ImGui::EndDisabled();
     }
@@ -5430,7 +5559,7 @@ static void DrawEnvironmentInspector(EditorFrameContext& ctx)
     if (card::Begin(probeCard, "##scene_reflection_probes", Translate("probe.scene_title"),
                     ICON_LC_SPARKLES, ComponentColor(ComponentIcon::Environment)))
     {
-        value_ui::InlineLabelScope rows;
+
         int passes = ctx.state.probeBakePasses >= 2u ? 1 : 0;
         const char* passNames[] = { Translate("probe.passes_one"), Translate("probe.passes_two") };
         if (value_ui::Combo(TranslateLabel("probe.passes", "Bake passes").c_str(), &passes, passNames, 2))
@@ -5438,8 +5567,7 @@ static void DrawEnvironmentInspector(EditorFrameContext& ctx)
         ImGui::SetItemTooltip("%s", Translate("probe.passes_tip"));
         const bool canBakeAll = static_cast<bool>(ctx.bakeAllReflectionProbes);
         if (!canBakeAll) ImGui::BeginDisabled();
-        if (EditorActionButton(TranslateLabel("probe.bake_all", "Bake all probes").c_str(), ImVec2(-1.f, 0.f),
-                               EditorButtonTone::Primary))
+        if (EditorSectionButton(TranslateLabel("probe.bake_all", "Bake all probes").c_str(), -1.f))
         {
             std::vector<EditorComponentTarget> targets;
             ctx.world.View<ReflectionProbeComponent>([&](EntityID entity, const ReflectionProbeComponent& probe) {
@@ -5629,6 +5757,7 @@ void DrawSceneSettingsPanel(EditorFrameContext& ctx)
     {
         if (!ctx.inspectorPanelVisible)
             ctx.inspectorPanelWidth = ImGui::GetWindowWidth();
+        value_ui::GridScope grid;   // same grid as the inspector
         DrawEnvironmentInspector(ctx);
     }
     ImGui::End();
@@ -5648,45 +5777,29 @@ static void DrawComponentSections(EditorFrameContext& ctx, EntityID selected, co
         DrawTransformSection, DrawCameraSection, DrawLightSection, DrawMeshSection,
         DrawMaterialSlotsSection, DrawRigidBodySection, DrawColliderSection,
         DrawOBBSection, DrawCharacterControllerSection,
-        DrawAudioSourceSection, DrawAudioListenerSection, DrawParticleEmitterSection,
+        DrawAudioSourceSection, DrawAudioListenerSection, DrawParticleEmitterRows,
         DrawMaterialSection, DrawScriptSection, DrawAnimatorSection, DrawReflectionProbeSection,
         DrawPostProcessVolumeSection, DrawAimConstraintSection, DrawTwoBoneIkSection, DrawFootPlacementSection,
         DrawUiLayoutSection
     };
     static std::array<int, 21> order = {0, 1, 2, 15, 16, 3, 4, 5, 12, 14, 17, 18, 19, 6, 7, 8, 9, 10, 11, 20, 13};
-    // Each component as a card: subtle background, border and its type colour
-    // as a stripe down the whole section. The background goes into a lower
-    // draw channel because the section height is known only afterwards.
-    ImDrawList* cardDrawList = ImGui::GetWindowDrawList();
-    constexpr float kCardInset = 7.f;
-    value_ui::InlineLabelScope rows;
-    for (int section : order)
+    // Flat layout: every component is a header bar across the full width and
+    // its fields below as rows divided by faint lines. Rows are more compact
+    // than elsewhere in the editor and drag values are left-aligned.
     {
-        if (shown && !shown[section])
-            continue;
-        currentInspectorSection = section;
-        sectionHeaderDrawn = false;
-        const float cardLeft = ImGui::GetCursorScreenPos().x - 2.f;
-        const float cardRight = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x + 3.f;
-        ImDrawListSplitter splitter;
-        splitter.Split(cardDrawList, 2);
-        splitter.SetCurrentChannel(cardDrawList, 1);
-        ImGui::Indent(kCardInset);
-        drawers[section](ctx, selected);
-        ImGui::Unindent(kCardInset);
-        splitter.SetCurrentChannel(cardDrawList, 0);
-        if (sectionHeaderDrawn)
+        value_ui::GridScope grid;
+        for (int section : order)
         {
-            ImGui::Dummy(ImVec2(0.f, 2.f));
-            const float bottom = ImGui::GetCursorScreenPos().y - ImGui::GetStyle().ItemSpacing.y + 2.f;
-            const ImVec2 cardMin(cardLeft, sectionHeaderTop - kCardInset * 0.5f);
-            const ImVec2 cardMax(cardRight, bottom);
-            ImVec4 fill = ImGui::GetStyleColorVec4(ImGuiCol_FrameBg);
-            fill.w *= 0.45f;
-            cardDrawList->AddRectFilled(cardMin, cardMax, ImGui::GetColorU32(fill), 5.f);
-            cardDrawList->AddRect(cardMin, cardMax, ImGui::GetColorU32(theme::kBorder), 5.f);
+            if (shown && !shown[section])
+                continue;
+            currentInspectorSection = section;
+            sectionHeaderDrawn = false;
+            ImGui::Indent(kSectionInset);
+            drawers[section](ctx, selected);
+            ImGui::Unindent(kSectionInset);
+            if (sectionHeaderDrawn)
+                ImGui::Dummy(ImVec2(0.f, 2.f));
         }
-        splitter.Merge(cardDrawList);
     }
     currentInspectorSection = -1;
     // Erst nach dem Zeichnen umordnen, damit keine Sektion doppelt erscheint.
@@ -6500,10 +6613,7 @@ void DrawInspector(EditorFrameContext& ctx)
         }
         ImGui::SameLine();
     }
-    const float headActiveWidth = headIsCamera ? 0.f : ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x;
-    const float nameWidth = std::max(1.f, ImGui::GetContentRegionAvail().x - headActiveWidth);
-
-    ImGui::SetNextItemWidth(nameWidth);
+    ImGui::SetNextItemWidth(std::max(1.f, ImGui::GetContentRegionAvail().x));
     if (auto* nc = ctx.world.Get<NameComponent>(selected))
     {
         char nameBuffer[128]{};
@@ -6530,12 +6640,21 @@ void DrawInspector(EditorFrameContext& ctx)
         if (ImGui::IsItemDeactivatedAfterEdit())
             CommitPendingComponentEdit(ctx, nameKey);
     }
+    const float headNameBottom = ImGui::GetItemRectMax().y;
+    ImGui::PopStyleVar();
+
+    // State flags as grid rows, like every checkbox in the sections below
+    // (doc/EDITOR_UI_RULES.md): label left, box in the value column.
+    {
+        value_ui::InlineLabelScope rows;
+        value_ui::ActiveRowLayout().rowLines = true;
+        value_ui::ActiveRowLayout().rowLeft = ImGui::GetCursorScreenPos().x;
+        value_ui::ActiveRowLayout().noLineUntilY = headNameBottom;
     if (!headIsCamera)
     {
-        ImGui::SameLine();
         auto* activeComp = ctx.world.Get<ActiveComponent>(selected);
         bool isActive = (activeComp == nullptr) || activeComp->active;
-        if (value_ui::Checkbox("##EntityActive", &isActive))
+        if (value_ui::Checkbox(TranslateLabel("field.active", "Active").c_str(), &isActive))
         {
             BeginPendingComponentEdit<ActiveComponent>(ctx, MakeEditHistoryKey(selected, "active"), "history.active", selected);
             if (activeComp)
@@ -6547,9 +6666,27 @@ void DrawInspector(EditorFrameContext& ctx)
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip(Translate("inspector.active_tip"));
     }
-    ImGui::PopStyleVar();
 
-    if (!headIsCamera && !ctx.world.Has<MeshComponent>(selected))
+    // One "Visible" row: with a mesh it also switches the mesh.
+    if (auto* meshComp = headIsCamera ? nullptr : ctx.world.Get<MeshComponent>(selected))
+    {
+        const auto* visibility = ctx.world.Get<VisibilityComponent>(selected);
+        bool isVisible = meshComp->visible && (!visibility || visibility->visible);
+        if (value_ui::Checkbox(TranslateLabel("field.visible", "Visible").c_str(), &isVisible))
+        {
+            const EditorComponentTarget targets[] = {
+                {selected, ComponentTypeID<MeshComponent>::Get()},
+                {selected, ComponentTypeID<VisibilityComponent>::Get()}
+            };
+            EditComponents(ctx, "history.visible", targets, [&] {
+                ctx.world.SetComponent(selected, VisibilityComponent{isVisible});
+                if (auto* mesh = ctx.world.Get<MeshComponent>(selected)) mesh->visible = isVisible;
+            });
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip(Translate("inspector.visible_tip"));
+    }
+    else if (!headIsCamera)
     {
         const auto* visibility = ctx.world.Get<VisibilityComponent>(selected);
         bool visible = !visibility || visibility->visible;
@@ -6560,6 +6697,23 @@ void DrawInspector(EditorFrameContext& ctx)
             ctx.world.SetComponent(selected, VisibilityComponent{visible});
             CommitPendingComponentEdit(ctx, key);
         }
+    }
+
+    if (!ctx.world.Has<FolderComponent>(selected))
+    {
+        bool isPersistent = ctx.world.Has<EditorPersistentComponent>(selected);
+        if (value_ui::Checkbox(TranslateLabel("field.persistent", "Persistent").c_str(), &isPersistent))
+        {
+            EditComponents<EditorPersistentComponent>(ctx, "history.persistent", selected, [&] {
+                if (isPersistent)
+                    ctx.world.Add<EditorPersistentComponent>(selected, EditorPersistentComponent{});
+                else
+                    ctx.world.Remove<EditorPersistentComponent>(selected);
+            });
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip(Translate("inspector.persistent_tip"));
+    }
     }
 
     // A hierarchy folder only has a name and state flags: no transform,
@@ -6585,16 +6739,15 @@ void DrawInspector(EditorFrameContext& ctx)
             layerIdx = LayerIndexFromSingleMask(mesh->layerMask);
         }
 
-        const float totalW = ImGui::GetContentRegionAvail().x;
-        const float tagLabelW   = ImGui::CalcTextSize("Tag").x   + ImGui::GetStyle().ItemSpacing.x;
-        const float layerLabelW = ImGui::CalcTextSize("Layer").x + ImGui::GetStyle().ItemSpacing.x;
-        const float halfW = (totalW - tagLabelW - layerLabelW) * 0.5f;
+        // Tag and Layer as grid rows, like the flags above.
+        value_ui::InlineLabelScope rows;
+        value_ui::ActiveRowLayout().rowLines = true;
+        value_ui::ActiveRowLayout().rowLeft = ImGui::GetCursorScreenPos().x;
 
         // ── Tag: Dropdown mit verwalteter Liste ──────────────────────────────
-        ImGui::AlignTextToFramePadding();
-        value_ui::Text("Tag");
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(halfW);
+        value_ui::RowLabel("Tag");
+        const float tagComboWidth = std::max(1.f, ImGui::GetContentRegionAvail().x);
+        ImGui::SetNextItemWidth(tagComboWidth);
         const auto* tc = ctx.world.Get<TagComponent>(selected);
         const std::string currentTag = tc ? tc->tag : "";
         const std::string tagKey = MakeEditHistoryKey(selected, "tag");
@@ -6646,10 +6799,15 @@ void DrawInspector(EditorFrameContext& ctx)
             // Neuen Tag hinzufügen
             ImGui::Separator();
             static char newTagBuf[64]{};
-            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 26.f);
-            ImGui::InputTextWithHint("##NewTagInput", Translate("inspector.new_tag"), newTagBuf, sizeof(newTagBuf));
+            // Fixed width: the available width of an auto-sized popup grows
+            // with its content, so "rest of the row" made it wider every frame.
+            const float addWidth = ImGui::GetFrameHeight();
+            ImGui::SetNextItemWidth(std::max(80.f, tagComboWidth - addWidth - ImGui::GetStyle().ItemSpacing.x -
+                                                       ImGui::GetStyle().WindowPadding.x * 2.f));
+            const bool enterPressed = ImGui::InputTextWithHint("##NewTagInput", Translate("inspector.new_tag"), newTagBuf,
+                                                               sizeof(newTagBuf), ImGuiInputTextFlags_EnterReturnsTrue);
             ImGui::SameLine();
-            if (ImGui::SmallButton("+") && newTagBuf[0] != '\0')
+            if ((ImGui::Button(ICON_LC_PLUS "##add_tag", ImVec2(addWidth, 0.f)) || enterPressed) && newTagBuf[0] != '\0')
             {
                 const std::string newT = newTagBuf;
                 if (std::find(ctx.state.knownTags.begin(), ctx.state.knownTags.end(), newT)
@@ -6666,11 +6824,11 @@ void DrawInspector(EditorFrameContext& ctx)
             }
             ImGui::EndCombo();
         }
-
-        ImGui::SameLine();
+        // Adding a TagComponent moves the entity to another archetype: fetch again.
+        mesh = ctx.world.Get<MeshComponent>(selected);
 
         // ── Layer: Dropdown mit editierbaren Namen ───────────────────────────
-        value_ui::Text("Layer");
+        value_ui::RowLabel("Layer");
         uint32_t layerMask = mesh ? mesh->layerMask : 0u;
         if (mesh && value_ui::ScalarMenu("##layer_value", &layerMask, "layer-mask"))
         {
@@ -6680,8 +6838,7 @@ void DrawInspector(EditorFrameContext& ctx)
             layerIdx = LayerIndexFromSingleMask(mesh->layerMask);
         }
         value_ui::ForgetLabel();
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+        ImGui::SetNextItemWidth(std::max(1.f, ImGui::GetContentRegionAvail().x));
         const std::string& layerPreview = ctx.state.layerNames[layerIdx];
         const std::string layerKey = MakeEditHistoryKey(selected, "layer");
         const bool noLayerSupport = (mesh == nullptr);
@@ -6709,53 +6866,6 @@ void DrawInspector(EditorFrameContext& ctx)
             ImGui::EndCombo();
         }
         if (noLayerSupport) ImGui::EndDisabled();
-    }
-
-    // ── Visible / Persistent ─────────────────────────────────────────────────
-    {
-        const bool isCamera = ctx.world.Has<CameraComponent>(selected);
-
-        // An object without mesh has its "Visible" box in the header above: showing a
-        // second, disabled one here only repeated the label (and its widget id).
-        auto* meshComp = ctx.world.Get<MeshComponent>(selected);
-        if (!isCamera && meshComp)
-        {
-            const auto* visibility = ctx.world.Get<VisibilityComponent>(selected);
-            bool isVisible = meshComp->visible && (!visibility || visibility->visible);
-            if (value_ui::Checkbox(TranslateLabel("field.visible", "Visible").c_str(), &isVisible))
-            {
-                const EditorComponentTarget targets[] = {
-                    {selected, ComponentTypeID<MeshComponent>::Get()},
-                    {selected, ComponentTypeID<VisibilityComponent>::Get()}
-                };
-                EditComponents(ctx, "history.visible", targets, [&] {
-                    ctx.world.SetComponent(selected, VisibilityComponent{isVisible});
-                    if (auto* mesh = ctx.world.Get<MeshComponent>(selected)) mesh->visible = isVisible;
-                });
-            }
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip(
-                    Translate("inspector.visible_tip"));
-            ImGui::SameLine();
-        }
-    }
-
-    // ── Persistent-Flag ──────────────────────────────────────────────────────
-    {
-        bool isPersistent = ctx.world.Has<EditorPersistentComponent>(selected);
-        if (value_ui::Checkbox(TranslateLabel("field.persistent", "Persistent").c_str(), &isPersistent))
-        {
-            EditComponents<EditorPersistentComponent>(ctx, "history.persistent", selected, [&] {
-                if (isPersistent)
-                    ctx.world.Add<EditorPersistentComponent>(selected, EditorPersistentComponent{});
-                else
-                    ctx.world.Remove<EditorPersistentComponent>(selected);
-            });
-        }
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip(
-                Translate("inspector.persistent_tip"));
-        // No separator here: every component header draws its own line above.
     }
 
     DrawComponentSections(ctx, selected);
@@ -6949,7 +7059,7 @@ bool RemoveEditorComponent(EditorFrameContext& ctx, EntityID entity, std::string
 // The emitter rows for the particle window's card (DrawParticleEffectCard).
 void ::engine::renderer::addons::editor::detail::DrawParticleEmitterComponent(EditorFrameContext& ctx, EntityID entity)
 {
-    DrawParticleEmitterSection(ctx, entity);
+    DrawParticleEmitterSection(ctx, entity, false);
 }
 
 } // namespace engine::renderer::addons::editor

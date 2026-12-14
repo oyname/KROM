@@ -1523,7 +1523,7 @@ bool DrawParticleEffectCard(EditorFrameContext& ctx)
     const auto* name = ctx.world.Get<NameComponent>(entity);
     const std::string title = std::string(Translate("particle_editor.title_short")) + ": " +
         (name && !name->name.empty() ? name->name : std::string(Translate("particle_editor.unnamed")));
-    value_ui::InlineLabelScope rows;
+    value_ui::GridScope grid;   // same grid as the inspector
     card::Card c;
     if (card::Begin(c, "##particle_effect_card", title.c_str(), ICON_LC_SPARKLES, IM_COL32(235, 160, 105, 255)))
     {
@@ -1536,10 +1536,6 @@ bool DrawParticleEffectCard(EditorFrameContext& ctx)
         };
         ImGui::PushID(static_cast<int>(doc->id));
         ImGui::PushID(doc->selected.c_str());
-        // The rows are why the card is there: open the first time (the user may close it).
-        const ImGuiID header = ImGui::GetID(TranslateLabel("component.particles", "Partikel-Emitter##particles_hdr").c_str());
-        if (ImGui::GetStateStorage()->GetInt(header, -1) == -1)
-            ImGui::GetStateStorage()->SetInt(header, 1);
         detail::DrawParticleEmitterComponent(ctx, entity);
         ImGui::PopID();
         ImGui::PopID();

@@ -15,7 +15,11 @@
 #include "renderer/RenderFrameConstants.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
+#include <initializer_list>
+#include <string_view>
+#include <unordered_map>
 #include <functional>
 #include <cfloat>
 #include <cmath>
@@ -724,7 +728,115 @@ static void DrawCloseConfirmDialogImpl(EditorFrameContext& ctx)
 
 // ── Snap-Schalter in der Menueleiste (wie die Unreal-Viewport-Toolbar) ──────────
 // Je Art ein Umschalter (hervorgehoben = an) plus Auswahl der Schrittweite.
-enum class ToolbarGlyph { Save, Select, Move, Rotate, Scale, Local, World, Magnet, Arrow, Play, Pause, Stop, Grid, Icons, Particles, CameraPreview };
+enum class ToolbarGlyph { Save, Select, Deselect, Move, Rotate, Scale, Local, World, Magnet, Arrow, Play, Pause, Stop, Grid, Icons, Particles, CameraPreview, View };
+
+// "View" menu of the toolbar (stacked-layers icon), as Unity's scene view and
+// Unreal's viewport menus: one diagnostic view of the renderer (not saved),
+// the overlays the editor draws over the scene, and the particle preview.
+static bool ViewportDebugViewActive(const EditorState& state)
+{
+    return state.editorDebugFlags != 0u || state.probeDebugView > 0u || state.surfaceCacheDebugView > 0u;
+}
+
+static void DrawViewportViewMenu(EditorFrameContext& ctx)
+{
+    EditorState& state = ctx.state;
+    const bool giViews = ctx.surfaceCacheAvailable && state.surfaceCacheEnabled;
+    if (!giViews)
+        state.surfaceCacheDebugView = 0u;
+    const char* giNames[] = { Translate("surface_cache.view_none"), Translate("surface_cache.view_normal"),
+                              Translate("surface_cache.view_distance"), Translate("surface_cache.view_instance"),
+                              Translate("surface_cache.view_nodes"), Translate("surface_cache.view_cells"),
+                              Translate("surface_cache.view_irradiance"), Translate("surface_cache.view_samples"),
+                              Translate("surface_cache.view_shaded_irradiance"),
+                              Translate("surface_cache.view_shaded_indirect"),
+                              Translate("surface_cache.view_shaded_coverage"),
+                              Translate("surface_cache.view_shaded_specular") };
+    const char* probeNames[] = { Translate("probe.debug_none"), Translate("probe.debug_index"),
+                                 Translate("probe.debug_weight"), Translate("probe.debug_so") };
+    const uint32_t giView = std::min(state.surfaceCacheDebugView, 11u);
+    const uint32_t probeView = std::min(state.probeDebugView, 3u);
+    // One view at a time: picking one switches the others off.
+    const auto pick = [&](uint32_t flags, uint32_t probe, uint32_t gi) {
+        state.editorDebugFlags = flags;
+        state.probeDebugView = probe;
+        state.surfaceCacheDebugView = gi;
+        if (ctx.setEditorDebugFlags)
+            ctx.setEditorDebugFlags(flags);
+    };
+
+    ImGui::SeparatorText(Translate("view.mode"));
+    if (ImGui::MenuItem(Translate("settings.ibl_debug_normal"), nullptr, !ViewportDebugViewActive(state)))
+        pick(0u, 0u, 0u);
+    if (ImGui::BeginMenu(Translate("view.group_lighting")))
+    {
+        if (ImGui::MenuItem(Translate("settings.ibl_debug_diffuse"), nullptr, state.editorDebugFlags == DBG_VIEW_IBL_DIFF))
+            pick(DBG_VIEW_IBL_DIFF, 0u, 0u);
+        if (ImGui::MenuItem(Translate("settings.ibl_debug_specular"), nullptr, state.editorDebugFlags == DBG_VIEW_IBL_SPEC))
+            pick(DBG_VIEW_IBL_SPEC, 0u, 0u);
+        if (ImGui::MenuItem(Translate("view.shadow_cascades"), nullptr, state.editorDebugFlags == DBG_VIEW_SHADOW_CASCADE))
+            pick(DBG_VIEW_SHADOW_CASCADE, 0u, 0u);
+        ImGui::SetItemTooltip("%s", Translate("settings.shadow_cascade_debug_tip"));
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu(Translate("probe.scene_title")))
+    {
+        for (uint32_t i = 1u; i < 4u; ++i)
+        {
+            ImGui::PushID(static_cast<int>(i));
+            if (ImGui::MenuItem(probeNames[i], nullptr, probeView == i))
+                pick(0u, i, 0u);
+            ImGui::PopID();
+        }
+        ImGui::EndMenu();
+    }
+    if (giViews && ImGui::BeginMenu(Translate("gi.title")))
+    {
+        for (uint32_t i = 1u; i < 12u; ++i)
+        {
+            ImGui::PushID(static_cast<int>(100u + i));
+            if (ImGui::MenuItem(giNames[i], nullptr, giView == i))
+                pick(0u, 0u, i);
+            ImGui::PopID();
+        }
+        // Comparison switches and the blend of the running GI.
+        ImGui::Separator();
+        ImGui::MenuItem(Translate("surface_cache.apply"), nullptr, &state.surfaceCacheApply);
+        ImGui::SetItemTooltip("%s", Translate("surface_cache.apply_tip"));
+        if (!state.radianceCascades)
+        {
+            ImGui::MenuItem(Translate("surface_cache.final_gather"), nullptr, &state.surfaceCacheFinalGather);
+            ImGui::SetItemTooltip("%s", Translate("surface_cache.final_gather_tip"));
+        }
+        if (giView > 0u && giView < 8u)
+        {
+            ImGui::SetNextItemWidth(140.f);
+            ImGui::DragFloat(Translate("surface_cache.overlay"), &state.surfaceCacheOverlay, 1.f / 300.f,
+                             0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        }
+        if (giView == 2u)
+        {
+            ImGui::SetNextItemWidth(140.f);
+            ImGui::DragFloat(Translate("surface_cache.distance"), &state.surfaceCacheDistance, 1.f / 300.f,
+                             1.f, 500.f, "%.0f m", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
+        }
+        ImGui::EndMenu();
+    }
+
+    ImGui::SeparatorText(Translate("settings.overlays"));
+    ImGui::MenuItem(Translate("toolbar.grid"), nullptr, &state.snap.showGrid);
+    ImGui::SetItemTooltip("%s", Translate("toolbar.grid_tip"));
+    ImGui::MenuItem(Translate("toolbar.icons"), nullptr, &state.showEditorIcons);
+    ImGui::SetItemTooltip("%s", Translate("toolbar.icons_tip"));
+    ImGui::MenuItem(Translate("settings.show_selection_outline"), nullptr, &state.showSelectionOutline);
+    ImGui::MenuItem(Translate("toolbar.preview"), nullptr, &state.showCameraPreview);
+    ImGui::SetItemTooltip("%s", Translate("toolbar.preview_tip"));
+    ImGui::MenuItem(Translate("settings.show_performance"), nullptr, &state.showPerfOverlay);
+
+    ImGui::SeparatorText(Translate("toolbar.particles"));
+    ImGui::MenuItem(Translate("view.play_particles"), nullptr, &state.playAllParticles);
+    ImGui::SetItemTooltip("%s", Translate("toolbar.particles_tip"));
+}
 
 static bool ToolbarButton(const char* id, ToolbarGlyph glyph, bool selected,
                           const char* tooltip, const char* label = nullptr)
@@ -753,6 +865,7 @@ static bool ToolbarButton(const char* id, ToolbarGlyph glyph, bool selected,
     {
     case ToolbarGlyph::Save:      icon = ICON_LC_SAVE; break;
     case ToolbarGlyph::Select:    icon = ICON_LC_MOUSE_POINTER_2; break;
+    case ToolbarGlyph::Deselect:  icon = ICON_LC_HAND; break;
     case ToolbarGlyph::Move:      icon = ICON_LC_MOVE; break;
     case ToolbarGlyph::Rotate:    icon = ICON_LC_ROTATE_CW; break;
     case ToolbarGlyph::Scale:     icon = ICON_LC_SCALING; break;
@@ -766,6 +879,7 @@ static bool ToolbarButton(const char* id, ToolbarGlyph glyph, bool selected,
     case ToolbarGlyph::Grid:      icon = ICON_LC_GRID_3X3; break;
     case ToolbarGlyph::Icons:     icon = ICON_LC_EYE; break;
     case ToolbarGlyph::Particles: icon = ICON_LC_SPARKLES; break;
+    case ToolbarGlyph::View:      icon = ICON_LC_LAYERS; break;
     case ToolbarGlyph::CameraPreview: icon = ICON_LC_VIDEO; break;
     }
     DrawIcon(dl, icon, c, 18.f * scale, iconColor);
@@ -861,7 +975,6 @@ static void DrawEditorToolbar(EditorFrameContext& ctx)
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     const float width = viewport->Size.x;
     const float uiScale = ImGui::GetStyle().FontScaleMain;
-    const bool compact = width < 960.f * uiScale;
     ImGui::SetNextWindowPos(ImVec2(viewport->Pos.x, viewport->Pos.y + kEditorMenuHeight * uiScale));
     ImGui::SetNextWindowSize(ImVec2(width, kEditorToolbarHeight * uiScale));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
@@ -891,6 +1004,15 @@ static void DrawEditorToolbar(EditorFrameContext& ctx)
     ToolbarSeparator();
     if (ToolbarButton("##toolSelect", ToolbarGlyph::Select, state.gizmoMode == GizmoMode::Select, Translate("toolbar.select")))
         state.gizmoMode = GizmoMode::Select;
+    ImGui::SameLine(0, 4);
+    // Same as Escape: clears the selection, the inspector then shows nothing.
+    {
+        const bool hasSelection = state.selectedEntity.IsValid() || !state.multiSelection.empty();
+        ImGui::BeginDisabled(!hasSelection);
+        if (ToolbarButton("##toolDeselect", ToolbarGlyph::Deselect, false, Translate("toolbar.deselect")) && hasSelection)
+            CancelEditorInteraction(ctx);
+        ImGui::EndDisabled();
+    }
     ImGui::SameLine(0, 4);
     if (ToolbarButton("##toolMove", ToolbarGlyph::Move, state.gizmoMode == GizmoMode::Position, (std::string(Translate("settings.shortcut_move")) + " (" + EditorShortcutLabel(3) + ")").c_str()))
         state.gizmoMode = GizmoMode::Position;
@@ -971,24 +1093,19 @@ static void DrawEditorToolbar(EditorFrameContext& ctx)
         ctx.stopPlay();
     ImGui::EndDisabled();
 
-    const float displayWidth = compact ? (112.f * uiScale + 12.f) :
-        ImGui::CalcTextSize(Translate("toolbar.grid")).x + ImGui::CalcTextSize(Translate("toolbar.icons")).x + ImGui::CalcTextSize(Translate("toolbar.particles")).x +
-        ImGui::CalcTextSize(Translate("toolbar.preview")).x + 152.f * uiScale + 12.f;
+    // View, overlays and particle preview: one menu (stacked-layers icon). The
+    // icon lights up while a diagnostic view is on, so it is not forgotten.
+    const float displayWidth = 28.f * uiScale + 12.f;
     ImGui::SetCursorPos(ImVec2(width - rightReserve - displayWidth - (rightReserve > 0.f ? 0.f : 12.f), 6.f * uiScale));
-    if (ToolbarButton("##toolbarGrid", ToolbarGlyph::Grid, snap.showGrid, Translate("toolbar.grid_tip"), compact ? nullptr : Translate("toolbar.grid")))
-        snap.showGrid = !snap.showGrid;
-    ImGui::SameLine(0, 4);
-    if (ToolbarButton("##toolbarIcons", ToolbarGlyph::Icons, state.showEditorIcons,
-                      Translate("toolbar.icons_tip"), compact ? nullptr : Translate("toolbar.icons")))
-        state.showEditorIcons = !state.showEditorIcons;
-    ImGui::SameLine(0, 4);
-    if (ToolbarButton("##toolbarParticles", ToolbarGlyph::Particles, state.playAllParticles,
-                      Translate("toolbar.particles_tip"), compact ? nullptr : Translate("toolbar.particles")))
-        state.playAllParticles = !state.playAllParticles;
-    ImGui::SameLine(0, 4);
-    if (ToolbarButton("##toolbarCameraPreview", ToolbarGlyph::CameraPreview, state.showCameraPreview,
-                      Translate("toolbar.preview_tip"), compact ? nullptr : Translate("toolbar.preview")))
-        state.showCameraPreview = !state.showCameraPreview;
+    if (ToolbarButton("##toolbarView", ToolbarGlyph::View, ViewportDebugViewActive(state), Translate("view.menu_tip")))
+        ImGui::OpenPopup("##viewMenu");
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12, 10));
+    if (ImGui::BeginPopup("##viewMenu"))
+    {
+        DrawViewportViewMenu(ctx);
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleVar();
     ImGui::End();
     ImGui::PopStyleColor();
     ImGui::PopStyleVar(3);
@@ -1366,6 +1483,58 @@ static std::string InputKeyName(platform::Key key)
     return Translate("settings.unassigned");
 }
 
+// Settings sections (doc/EDITOR_UI_RULES.md): flat header bars with grid rows,
+// explanations as info tooltips instead of paragraphs, features that can be
+// switched off with the checkbox in their header.
+static constexpr ImU32 kSettingsIconColor = IM_COL32(125, 185, 225, 255);
+
+static void SettingsSection(const char* id, const char* titleKey, const char* glyph,
+                            const std::function<void()>& body, const char* hintKey = nullptr)
+{
+    card::Card section;
+    const bool open = card::Begin(section, id, Translate(titleKey), glyph, kSettingsIconColor);
+    if (hintKey)
+        card::HeaderHint(section, Translate(hintKey));
+    if (open)
+        body();
+    card::End(section);
+}
+
+static void SettingsToggleSection(const char* id, const char* titleKey, const char* glyph, bool& enabled,
+                                  bool available, const std::function<void()>& body, const char* hintKey = nullptr)
+{
+    card::Card section;
+    const bool open = card::BeginToggle(section, id, Translate(titleKey), glyph, kSettingsIconColor, &enabled, available);
+    if (!available)
+        card::HeaderHint(section, Translate("settings.addon_unavailable"));
+    else if (hintKey)
+        card::HeaderHint(section, Translate(hintKey));
+    if (open)
+    {
+        if (!available) ImGui::BeginDisabled();
+        body();
+        if (!available) ImGui::EndDisabled();
+    }
+    card::End(section);
+}
+
+// Explanation of the row above (info glyph after its label).
+static void SettingsHint(const char* key)
+{
+    value_ui::RowHint(Translate(key), ICON_LC_INFO);
+}
+
+// Frameless square icon button for the right end of a list row (rule 4B).
+static bool SettingsIconButton(const char* label, const char* tip)
+{
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.f, 0.f, 0.f, 0.f));
+    const bool pressed = ImGui::Button(label, ImVec2(ImGui::GetFrameHeight(), 0.f));
+    ImGui::PopStyleColor();
+    if (tip && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("%s", tip);
+    return pressed;
+}
+
 static void DrawProjectInputSettings(ProjectSettings& settings)
 {
     using platform::GamepadButton;
@@ -1373,157 +1542,164 @@ static void DrawProjectInputSettings(ProjectSettings& settings)
     const char* buttons[] = {Translate("settings.unassigned"), "A / ×", "B / ○", "X / □", "Y / △",
         "LB / L1", "RB / R1", "Back", "Start", "L3", "R3", "D-Pad ↑", "D-Pad →", "D-Pad ↓", "D-Pad ←"};
     static_assert(std::size(buttons) == static_cast<size_t>(GamepadButton::Count));
-    ImGui::TextWrapped("%s", Translate("settings.input_tip"));
-    size_t remove = settings.actions.size();
-    for (size_t i = 0; i < settings.actions.size(); ++i)
-    {
-        auto& action = settings.actions[i];
-        ImGui::PushID(static_cast<int>(i));
-        char name[128]{};
-        std::snprintf(name, sizeof(name), "%s", action.name.c_str());
-        if (ImGui::InputText(LocalizedLabel("settings.action_name").c_str(), name, sizeof(name)))
-            action.name = name;
-        if (ImGui::BeginCombo(LocalizedLabel("settings.keyboard").c_str(), InputKeyName(action.key).c_str()))
+    SettingsSection("##settings_input_actions", "settings.input", ICON_LC_MOUSE_POINTER_2, [&] {
+        size_t remove = settings.actions.size();
+        for (size_t i = 0; i < settings.actions.size(); ++i)
         {
-            for (int key = 0; key < static_cast<int>(Key::Count); ++key)
+            auto& action = settings.actions[i];
+            ImGui::PushID(static_cast<int>(i));
+            char name[128]{};
+            std::snprintf(name, sizeof(name), "%s", action.name.c_str());
+            // Name row with the remove icon at its right end (rule 4B).
+            if (i > 0)
+                ImGui::Dummy(ImVec2(0.f, 4.f));
+            value_ui::RowLabel(Translate("settings.action_name"));
+            const float iconSize = ImGui::GetFrameHeight();
+            ImGui::SetNextItemWidth(std::max(1.f, ImGui::GetContentRegionAvail().x - iconSize - ImGui::GetStyle().ItemSpacing.x));
+            if (ImGui::InputText("##action_name", name, sizeof(name)))
+                action.name = name;
+            ImGui::SameLine();
+            if (SettingsIconButton(ICON_LC_TRASH_2 "##remove_action", Translate("settings.remove_action")))
+                remove = i;
+            value_ui::RowLabel(Translate("settings.keyboard"));
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            if (ImGui::BeginCombo("##keyboard", InputKeyName(action.key).c_str()))
             {
-                const auto candidate = static_cast<Key>(key);
-                if (ImGui::Selectable(InputKeyName(candidate).c_str(), action.key == candidate))
-                    action.key = candidate;
+                for (int key = 0; key < static_cast<int>(Key::Count); ++key)
+                {
+                    const auto candidate = static_cast<Key>(key);
+                    if (ImGui::Selectable(InputKeyName(candidate).c_str(), action.key == candidate))
+                        action.key = candidate;
+                }
+                ImGui::EndCombo();
             }
-            ImGui::EndCombo();
+            int button = static_cast<int>(action.button);
+            if (value_ui::Combo("Gamepad", &button, buttons, IM_ARRAYSIZE(buttons)))
+                action.button = static_cast<GamepadButton>(button);
+            ImGui::PopID();
         }
-        int button = static_cast<int>(action.button);
-        if (ImGui::Combo("Gamepad", &button, buttons, IM_ARRAYSIZE(buttons)))
-            action.button = static_cast<GamepadButton>(button);
-        if (ImGui::SmallButton(LocalizedLabel("settings.remove_action").c_str()))
-            remove = i;
-        ImGui::Separator();
-        ImGui::PopID();
-    }
-    if (remove < settings.actions.size())
-        settings.actions.erase(settings.actions.begin() + remove);
-    if (ImGui::Button(LocalizedLabel("settings.add_action").c_str()))
-        settings.actions.push_back({});
+        if (remove < settings.actions.size())
+            settings.actions.erase(settings.actions.begin() + remove);
+        if (EditorSectionButton(LocalizedLabel("settings.add_action").c_str(), -1.f))
+            settings.actions.push_back({});
+    }, "settings.input_tip");
 }
 
 static void DrawLayerSettings(EditorFrameContext& ctx)
 {
-    ImGui::TextDisabled(Translate("layer.reserved"));
-    ImGui::Separator();
-    for (int b = 0; b < 32; ++b)
-    {
-        char label[16];
-        std::snprintf(label, sizeof(label), "%d", b);
-        ImGui::SetNextItemWidth(40.f);
-        ImGui::TextDisabled("%s", label);
-        ImGui::SameLine();
-        char buf[32]{};
-        std::snprintf(buf, sizeof(buf), "%s", ctx.state.layerNames[b].c_str());
-        char inputId[16];
-        std::snprintf(inputId, sizeof(inputId), "##ln%d", b);
-        const bool isReserved = (b == 0 || b == 1); // Default + EditorGizmo gesperrt
-        if (isReserved) ImGui::BeginDisabled();
-        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
-        if (ImGui::InputText(inputId, buf, sizeof(buf)))
-            ctx.state.layerNames[b] = buf;
-        if (ImGui::IsItemDeactivatedAfterEdit() && ctx.saveEditorSettings)
-            ctx.saveEditorSettings();
-        if (isReserved) ImGui::EndDisabled();
-    }
+    SettingsSection("##settings_layer_names", "settings.layer_names", ICON_LC_LAYERS, [&] {
+        for (int b = 0; b < 32; ++b)
+        {
+            char label[16];
+            std::snprintf(label, sizeof(label), "%d", b);
+            char buf[32]{};
+            std::snprintf(buf, sizeof(buf), "%s", ctx.state.layerNames[b].c_str());
+            char inputId[16];
+            std::snprintf(inputId, sizeof(inputId), "##ln%d", b);
+            const bool isReserved = (b == 0 || b == 1); // Default + EditorGizmo gesperrt
+            value_ui::RowLabel(label);
+            if (isReserved) ImGui::BeginDisabled();
+            if (ImGui::InputText(inputId, buf, sizeof(buf)))
+                ctx.state.layerNames[b] = buf;
+            if (ImGui::IsItemDeactivatedAfterEdit() && ctx.saveEditorSettings)
+                ctx.saveEditorSettings();
+            if (isReserved) ImGui::EndDisabled();
+        }
+    }, "layer.reserved");
 }
 
 static void DrawCollisionSettings(EditorFrameContext& ctx)
 {
     auto& settings = ctx.projectSettings;
-    ImGui::DragFloat3(LocalizedLabel("settings.gravity").c_str(), &settings.gravity.x, .05f, -1000.f, 1000.f,
-                      "%.2f", ImGuiSliderFlags_AlwaysClamp);
-    ImGui::SeparatorText(Translate("settings.collision_matrix"));
-    ImGui::TextWrapped("%s", Translate("settings.collision_tip"));
-    static int group = 0;
-    if (ctx.state.layerNames[group].empty())
-        group = 0;
-    if (ImGui::BeginCombo(LocalizedLabel("settings.collision_layer").c_str(), ctx.state.layerNames[group].c_str()))
-    {
+    SettingsSection("##settings_physics", "settings.physics", ICON_LC_WEIGHT, [&] {
+        value_ui::DragFloat3(LocalizedLabel("settings.gravity").c_str(), &settings.gravity.x, .05f, -1000.f, 1000.f,
+                             "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    });
+    SettingsSection("##settings_collision", "settings.collision_matrix", ICON_LC_GRID_3X3, [&] {
+        static int group = 0;
+        if (ctx.state.layerNames[group].empty())
+            group = 0;
+        value_ui::RowLabel(Translate("settings.collision_layer"));
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::BeginCombo("##collision_layer", ctx.state.layerNames[group].c_str()))
+        {
+            for (int i = 0; i < 32; ++i)
+            {
+                ImGui::PushID(i);
+                if (i != 1 && !ctx.state.layerNames[i].empty() && ImGui::Selectable(ctx.state.layerNames[i].c_str(), group == i))
+                    group = i;
+                ImGui::PopID();
+            }
+            ImGui::EndCombo();
+        }
         for (int i = 0; i < 32; ++i)
         {
+            if (i == 1 || ctx.state.layerNames[i].empty())
+                continue;
             ImGui::PushID(i);
-            if (i != 1 && !ctx.state.layerNames[i].empty() && ImGui::Selectable(ctx.state.layerNames[i].c_str(), group == i))
-                group = i;
+            const uint32_t a = 1u << group;
+            const uint32_t b = 1u << i;
+            bool collide = (settings.collisionMask[group] & b) && (settings.collisionMask[i] & a);
+            if (value_ui::Checkbox(ctx.state.layerNames[i].c_str(), &collide))
+            {
+                settings.collisionMask[group] = (settings.collisionMask[group] & ~b) | (collide ? b : 0u);
+                settings.collisionMask[i] = (settings.collisionMask[i] & ~a) | (collide ? a : 0u);
+            }
             ImGui::PopID();
         }
-        ImGui::EndCombo();
-    }
-    for (int i = 0; i < 32; ++i)
-    {
-        if (i == 1 || ctx.state.layerNames[i].empty())
-            continue;
-        ImGui::PushID(i);
-        const uint32_t a = 1u << group;
-        const uint32_t b = 1u << i;
-        bool collide = (settings.collisionMask[group] & b) && (settings.collisionMask[i] & a);
-        if (ImGui::Checkbox(ctx.state.layerNames[i].c_str(), &collide))
-        {
-            settings.collisionMask[group] = (settings.collisionMask[group] & ~b) | (collide ? b : 0u);
-            settings.collisionMask[i] = (settings.collisionMask[i] & ~a) | (collide ? a : 0u);
-        }
-        ImGui::PopID();
-    }
-    ImGui::SeparatorText(Translate("settings.layer_names"));
+    }, "settings.collision_tip");
     DrawLayerSettings(ctx);
 }
 
 static void DrawRuntimeWindowSettings(ProjectSettings& settings)
 {
-    char windowTitle[256]{};
-    std::snprintf(windowTitle, sizeof(windowTitle), "%s", settings.windowTitle.c_str());
-    if (ImGui::InputText(LocalizedLabel("settings.window_title").c_str(), windowTitle, sizeof(windowTitle)))
-        settings.windowTitle = windowTitle;
-    ImGui::Checkbox(LocalizedLabel("settings.system_resolution").c_str(), &settings.useSystemResolution);
-    ImGui::SetItemTooltip("%s", Translate("settings.system_resolution_tip"));
-    ImGui::BeginDisabled(settings.useSystemResolution);
-    ImGui::DragInt(LocalizedLabel("settings.window_width").c_str(), &settings.width, 1.f, 320, 16384, "%d px", ImGuiSliderFlags_AlwaysClamp);
-    ImGui::DragInt(LocalizedLabel("settings.window_height").c_str(), &settings.height, 1.f, 200, 16384, "%d px", ImGuiSliderFlags_AlwaysClamp);
-    ImGui::EndDisabled();
-    const char* windowModes[] = {Translate("settings.run_window"), Translate("settings.maximized"),
-        Translate("settings.borderless"), Translate("settings.fullscreen")};
-    int mode = static_cast<int>(settings.windowMode);
-    if (ImGui::Combo(LocalizedLabel("settings.window_mode").c_str(), &mode, windowModes, IM_ARRAYSIZE(windowModes)))
-        settings.windowMode = static_cast<platform::WindowMode>(mode);
-    ImGui::Checkbox("VSync", &settings.vsync);
-
-    ImGui::SeparatorText(Translate("settings.ui_canvas"));
-    ImGui::DragInt(LocalizedLabel("settings.ui_width").c_str(), &settings.uiReferenceWidth, 1.f, 320, 16384, "%d", ImGuiSliderFlags_AlwaysClamp);
-    ImGui::DragInt(LocalizedLabel("settings.ui_height").c_str(), &settings.uiReferenceHeight, 1.f, 200, 16384, "%d", ImGuiSliderFlags_AlwaysClamp);
-    ImGui::PushTextWrapPos(0.f);
-    ImGui::TextDisabled("%s", Translate("settings.ui_canvas_tip"));
-    ImGui::PopTextWrapPos();
+    SettingsSection("##settings_window", "settings.window_section", ICON_LC_MONITOR, [&] {
+        char windowTitle[256]{};
+        std::snprintf(windowTitle, sizeof(windowTitle), "%s", settings.windowTitle.c_str());
+        if (value_ui::InputText(LocalizedLabel("settings.window_title").c_str(), windowTitle, sizeof(windowTitle)))
+            settings.windowTitle = windowTitle;
+        const char* windowModes[] = {Translate("settings.run_window"), Translate("settings.maximized"),
+            Translate("settings.borderless"), Translate("settings.fullscreen")};
+        int mode = static_cast<int>(settings.windowMode);
+        if (value_ui::Segmented(LocalizedLabel("settings.window_mode").c_str(), &mode, windowModes, IM_ARRAYSIZE(windowModes)))
+            settings.windowMode = static_cast<platform::WindowMode>(mode);
+        value_ui::Checkbox(LocalizedLabel("settings.system_resolution").c_str(), &settings.useSystemResolution);
+        ImGui::SetItemTooltip("%s", Translate("settings.system_resolution_tip"));
+        ImGui::BeginDisabled(settings.useSystemResolution);
+        value_ui::DragInt(LocalizedLabel("settings.window_width").c_str(), &settings.width, 1.f, 320, 16384, "%d px", ImGuiSliderFlags_AlwaysClamp);
+        value_ui::DragInt(LocalizedLabel("settings.window_height").c_str(), &settings.height, 1.f, 200, 16384, "%d px", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::EndDisabled();
+        value_ui::Checkbox("VSync", &settings.vsync);
+    });
+    SettingsSection("##settings_ui_canvas", "settings.ui_canvas", ICON_LC_LAYOUT_TEMPLATE, [&] {
+        value_ui::DragInt(LocalizedLabel("settings.ui_width").c_str(), &settings.uiReferenceWidth, 1.f, 320, 16384, "%d", ImGuiSliderFlags_AlwaysClamp);
+        value_ui::DragInt(LocalizedLabel("settings.ui_height").c_str(), &settings.uiReferenceHeight, 1.f, 200, 16384, "%d", ImGuiSliderFlags_AlwaysClamp);
+    }, "settings.ui_canvas_tip");
 }
 
 static void DrawProjectRuntimeSettings(EditorFrameContext& ctx)
 {
-    ImGui::TextUnformatted(Translate("settings.runtime_backend"));
-    const char* backendItems[] = { "Vulkan", "DirectX11" };
-    int backendSelection = 0;
-    switch (ctx.projectBackend)
-    {
-    case renderer::DeviceFactory::BackendType::DirectX11: backendSelection = 1; break;
-    case renderer::DeviceFactory::BackendType::Vulkan:
-    default: backendSelection = 0; break;
-    }
-    ImGui::SetNextItemWidth(-1.f);
-    if (ImGui::Combo("##RuntimeBackend", &backendSelection, backendItems, IM_ARRAYSIZE(backendItems)))
-    {
-        const renderer::DeviceFactory::BackendType nextBackend =
-            EditorProjectBackendFromSelection(backendSelection);
-        ctx.projectBackend = nextBackend;
-        if (ctx.setProjectBackend)
-            ctx.setProjectBackend(nextBackend);
-    }
-    ImGui::TextDisabled(Translate("settings.runtime_backend_tip"));
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::Spacing();
+    SettingsSection("##settings_runtime", "settings.runtime_section", ICON_LC_PLAY, [&] {
+        const char* backendItems[] = { "Vulkan", "DirectX11" };
+        int backendSelection = 0;
+        switch (ctx.projectBackend)
+        {
+        case renderer::DeviceFactory::BackendType::DirectX11: backendSelection = 1; break;
+        case renderer::DeviceFactory::BackendType::Vulkan:
+        default: backendSelection = 0; break;
+        }
+        value_ui::RowLabel(Translate("settings.runtime_backend"));
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::Combo("##RuntimeBackend", &backendSelection, backendItems, IM_ARRAYSIZE(backendItems)))
+        {
+            const renderer::DeviceFactory::BackendType nextBackend =
+                EditorProjectBackendFromSelection(backendSelection);
+            ctx.projectBackend = nextBackend;
+            if (ctx.setProjectBackend)
+                ctx.setProjectBackend(nextBackend);
+        }
+        SettingsHint("settings.runtime_backend_tip");
+    });
     DrawRuntimeWindowSettings(ctx.projectSettings);
 }
 
@@ -1535,28 +1711,26 @@ static void DrawProjectRenderSettings(EditorFrameContext& ctx)
 
     // Quality level: derived from the options below (no own key); picking a
     // level sets them, picking "Custom" keeps them.
-    ImGui::SeparatorText(Translate("quality.title"));
-    const char* qualityLevels[] = { Translate("quality.low"), Translate("quality.medium"),
-                                    Translate("quality.high"), Translate("quality.custom") };
-    int quality = static_cast<int>(GetRenderQualityLevel(rendering));
-    if (ImGui::Combo(TranslateLabel("quality.level", "Level").c_str(), &quality, qualityLevels, IM_ARRAYSIZE(qualityLevels)))
-        ApplyRenderQualityLevel(rendering, static_cast<RenderQualityLevel>(std::clamp(quality, 0, 3)));
-    ImGui::SetItemTooltip("%s", Translate("quality.level_tip"));
-    ImGui::PushTextWrapPos(0.f);
-    ImGui::TextDisabled("%s", Translate("quality.hint"));
-    ImGui::PopTextWrapPos();
+    SettingsSection("##settings_quality", "quality.title", ICON_LC_SETTINGS, [&] {
+        const char* qualityLevels[] = { Translate("quality.low"), Translate("quality.medium"),
+                                        Translate("quality.high"), Translate("quality.custom") };
+        int quality = static_cast<int>(GetRenderQualityLevel(rendering));
+        if (value_ui::Segmented(TranslateLabel("quality.level", "Level").c_str(), &quality, qualityLevels, IM_ARRAYSIZE(qualityLevels)))
+            ApplyRenderQualityLevel(rendering, static_cast<RenderQualityLevel>(std::clamp(quality, 0, 3)));
+        ImGui::SetItemTooltip("%s", Translate("quality.level_tip"));
+        SettingsHint("quality.hint");
+    }, "settings.rendering_runtime_hint");
 
     // Shadow maps: resolution and filter for all lights (part of the quality
     // level, as in Unity/Unreal); lights keep distance, cascades, bias.
-    ImGui::SeparatorText(Translate("shadow_quality.title"));
-    {
+    SettingsSection("##settings_shadows", "shadow_quality.title", ICON_LC_SUN, [&] {
         const char* resolutionNames[] = { "256", "512", "1024", "2048", "4096" };
         auto resolutionCombo = [&](const char* key, const char* fallback, const char* tipKey, uint32_t& value) {
             int index = 0;
             for (int i = 0; i < IM_ARRAYSIZE(resolutionNames); ++i)
                 if ((256u << i) == value)
                     index = i;
-            if (ImGui::Combo(TranslateLabel(key, fallback).c_str(), &index, resolutionNames, IM_ARRAYSIZE(resolutionNames)))
+            if (value_ui::Combo(TranslateLabel(key, fallback).c_str(), &index, resolutionNames, IM_ARRAYSIZE(resolutionNames)))
                 value = 256u << std::clamp(index, 0, IM_ARRAYSIZE(resolutionNames) - 1);
             ImGui::SetItemTooltip("%s", Translate(tipKey));
         };
@@ -1572,345 +1746,418 @@ static void DrawProjectRenderSettings(EditorFrameContext& ctx)
         for (int i = 0; i < IM_ARRAYSIZE(kFilterIds); ++i)
             if (kFilterIds[i] == rendering.shadowFilter)
                 filter = i;
-        if (ImGui::Combo(TranslateLabel("shadow_quality.filter", "Filter").c_str(), &filter, filterNames, IM_ARRAYSIZE(filterNames)))
+        if (value_ui::Combo(TranslateLabel("shadow_quality.filter", "Filter").c_str(), &filter, filterNames, IM_ARRAYSIZE(filterNames)))
             rendering.shadowFilter = kFilterIds[std::clamp(filter, 0, IM_ARRAYSIZE(kFilterIds) - 1)];
         ImGui::SetItemTooltip("%s", Translate("light.shadow_filter_tip"));
-    }
+    });
 
-    ImGui::SeparatorText(Translate("tonemap.title"));
-    // Order of the list = TonemapOperator ids; the file stores the names.
-    const char* operatorNames[] = { "reinhard", "aces", "agx", "pbrNeutral" };
-    const char* operators[] = { "Reinhard", "ACES (Fitted)", "AgX", "Khronos PBR Neutral" };
-    int op = 0;
-    for (int i = 0; i < IM_ARRAYSIZE(operatorNames); ++i)
-        if (rendering.tonemapOperator == operatorNames[i])
-            op = i;
-    if (ImGui::Combo(TranslateLabel("tonemap.operator", "Operator").c_str(), &op, operators, IM_ARRAYSIZE(operators)))
-        rendering.tonemapOperator = operatorNames[std::clamp(op, 0, IM_ARRAYSIZE(operatorNames) - 1)];
-    ImGui::TextDisabled("%s", Translate("settings.rendering_exposure_hint"));
+    SettingsSection("##settings_tonemap", "tonemap.title", ICON_LC_CONTRAST, [&] {
+        // Order of the list = TonemapOperator ids; the file stores the names.
+        const char* operatorNames[] = { "reinhard", "aces", "agx", "pbrNeutral" };
+        const char* operators[] = { "Reinhard", "ACES (Fitted)", "AgX", "Khronos PBR Neutral" };
+        int op = 0;
+        for (int i = 0; i < IM_ARRAYSIZE(operatorNames); ++i)
+            if (rendering.tonemapOperator == operatorNames[i])
+                op = i;
+        if (value_ui::Combo(TranslateLabel("tonemap.operator", "Operator").c_str(), &op, operators, IM_ARRAYSIZE(operators)))
+            rendering.tonemapOperator = operatorNames[std::clamp(op, 0, IM_ARRAYSIZE(operatorNames) - 1)];
+        SettingsHint("settings.rendering_exposure_hint");
+    });
 
-    ImGui::SeparatorText(Translate("msaa.title"));
-    const char* levels[] = { Translate("msaa.off"), "2x MSAA", "4x MSAA" };
-    int level = rendering.msaaSamples >= 4u ? 2 : (rendering.msaaSamples == 2u ? 1 : 0);
-    if (ImGui::Combo(TranslateLabel("msaa.level", "MSAA").c_str(), &level, levels, IM_ARRAYSIZE(levels)))
-        rendering.msaaSamples = level == 2 ? 4u : (level == 1 ? 2u : 1u);
-    // Order of the list = PostAAMode ids; the file stores the names.
-    const char* postAANames[] = { "off", "fxaa", "smaa", "taa" };
-    const char* postAAModes[] = { Translate("msaa.off"), "FXAA", "SMAA", "TAA" };
-    int postAA = 0;
-    for (int i = 0; i < IM_ARRAYSIZE(postAANames); ++i)
-        if (rendering.postAA == postAANames[i])
-            postAA = i;
-    if (ImGui::Combo(TranslateLabel("msaa.post_aa", "Post-AA").c_str(), &postAA, postAAModes, IM_ARRAYSIZE(postAAModes)))
-        rendering.postAA = postAANames[std::clamp(postAA, 0, IM_ARRAYSIZE(postAANames) - 1)];
-    ImGui::SetItemTooltip("%s", Translate("msaa.post_aa_tip"));
+    SettingsSection("##settings_msaa", "msaa.title", ICON_LC_SQUARE_DASHED, [&] {
+        const char* levels[] = { Translate("msaa.off"), "2x MSAA", "4x MSAA" };
+        int level = rendering.msaaSamples >= 4u ? 2 : (rendering.msaaSamples == 2u ? 1 : 0);
+        if (value_ui::Segmented(TranslateLabel("msaa.level", "MSAA").c_str(), &level, levels, IM_ARRAYSIZE(levels)))
+            rendering.msaaSamples = level == 2 ? 4u : (level == 1 ? 2u : 1u);
+        // Order of the list = PostAAMode ids; the file stores the names.
+        const char* postAANames[] = { "off", "fxaa", "smaa", "taa" };
+        const char* postAAModes[] = { Translate("msaa.off"), "FXAA", "SMAA", "TAA" };
+        int postAA = 0;
+        for (int i = 0; i < IM_ARRAYSIZE(postAANames); ++i)
+            if (rendering.postAA == postAANames[i])
+                postAA = i;
+        if (value_ui::Segmented(TranslateLabel("msaa.post_aa", "Post-AA").c_str(), &postAA, postAAModes, IM_ARRAYSIZE(postAAModes)))
+            rendering.postAA = postAANames[std::clamp(postAA, 0, IM_ARRAYSIZE(postAANames) - 1)];
+        ImGui::SetItemTooltip("%s", Translate("msaa.post_aa_tip"));
+    });
 
-    ImGui::SeparatorText(Translate("gtao.title"));
-    // Own ID scope: "Intensity" also labels the SSR slider below.
-    ImGui::PushID("gtao");
-    // Without the add-on (host started without GTAO) the values stay in the file but are greyed out here.
-    if (!ctx.gtaoAvailable) ImGui::BeginDisabled();
-    ImGui::Checkbox(TranslateLabel("gtao.enabled", "Enabled").c_str(), &rendering.gtaoEnabled);
-    ImGui::SetItemTooltip("%s", Translate("gtao.enabled_tip"));
-    const bool gtaoValuesDisabled = !rendering.gtaoEnabled;
-    if (gtaoValuesDisabled) ImGui::BeginDisabled();
-    ImGui::SliderFloat(TranslateLabel("gtao.radius", "Radius").c_str(), &rendering.gtaoRadius, 0.01f, 2.0f, "%.2f m",
-                       ImGuiSliderFlags_Logarithmic);
-    ImGui::SetItemTooltip("%s", Translate("gtao.radius_tip"));
-    ImGui::SliderFloat(TranslateLabel("gtao.intensity", "Intensity").c_str(), &rendering.gtaoIntensity, 0.0f, 1.0f, "%.2f");
-    ImGui::SetItemTooltip("%s", Translate("gtao.intensity_tip"));
-    ImGui::SliderFloat(TranslateLabel("gtao.bias", "Bias").c_str(), &rendering.gtaoBias, 0.0f, 0.5f, "%.3f");
-    ImGui::SetItemTooltip("%s", Translate("gtao.bias_tip"));
-    if (gtaoValuesDisabled) ImGui::EndDisabled();
-    if (!ctx.gtaoAvailable)
-    {
-        ImGui::EndDisabled();
-        ImGui::TextDisabled("%s", Translate("settings.addon_unavailable"));
-    }
-    ImGui::PopID();
+    // Features with their switch in the section header. Own ID scopes:
+    // "Intensity"/"Thickness" label rows of several sections. Without the
+    // add-on (host started without it) the values stay in the file, greyed out.
+    SettingsToggleSection("##settings_gtao", "gtao.title", ICON_LC_CUBOID, rendering.gtaoEnabled, ctx.gtaoAvailable, [&] {
+        ImGui::PushID("gtao");
+        value_ui::SliderFloat(TranslateLabel("gtao.radius", "Radius").c_str(), &rendering.gtaoRadius, 0.01f, 2.0f, "%.2f m",
+                           ImGuiSliderFlags_Logarithmic);
+        ImGui::SetItemTooltip("%s", Translate("gtao.radius_tip"));
+        value_ui::SliderFloat(TranslateLabel("gtao.intensity", "Intensity").c_str(), &rendering.gtaoIntensity, 0.0f, 1.0f, "%.2f");
+        ImGui::SetItemTooltip("%s", Translate("gtao.intensity_tip"));
+        value_ui::SliderFloat(TranslateLabel("gtao.bias", "Bias").c_str(), &rendering.gtaoBias, 0.0f, 0.5f, "%.3f");
+        ImGui::SetItemTooltip("%s", Translate("gtao.bias_tip"));
+        ImGui::PopID();
+    }, "gtao.enabled_tip");
 
-    ImGui::SeparatorText(Translate("bloom.title"));
-    ImGui::PushID("bloom");
-    ImGui::Checkbox(TranslateLabel("bloom.enabled", "Enabled").c_str(), &rendering.bloomEnabled);
-    ImGui::SetItemTooltip("%s", Translate("bloom.enabled_tip"));
-    if (!rendering.bloomEnabled) ImGui::BeginDisabled();
-    ImGui::SliderFloat(TranslateLabel("bloom.intensity", "Intensity").c_str(), &rendering.bloomIntensity, 0.0f, 1.0f, "%.2f");
-    ImGui::SetItemTooltip("%s", Translate("bloom.intensity_tip"));
-    ImGui::SliderFloat(TranslateLabel("bloom.threshold", "Threshold").c_str(), &rendering.bloomThreshold, 0.0f, 16.0f, "%.2f",
-                       ImGuiSliderFlags_Logarithmic);
-    ImGui::SetItemTooltip("%s", Translate("bloom.threshold_tip"));
-    if (!rendering.bloomEnabled) ImGui::EndDisabled();
-    ImGui::PopID();
+    SettingsToggleSection("##settings_bloom", "bloom.title", ICON_LC_SPARKLES, rendering.bloomEnabled, true, [&] {
+        ImGui::PushID("bloom");
+        value_ui::SliderFloat(TranslateLabel("bloom.intensity", "Intensity").c_str(), &rendering.bloomIntensity, 0.0f, 1.0f, "%.2f");
+        ImGui::SetItemTooltip("%s", Translate("bloom.intensity_tip"));
+        value_ui::SliderFloat(TranslateLabel("bloom.threshold", "Threshold").c_str(), &rendering.bloomThreshold, 0.0f, 16.0f, "%.2f",
+                           ImGuiSliderFlags_Logarithmic);
+        ImGui::SetItemTooltip("%s", Translate("bloom.threshold_tip"));
+        ImGui::PopID();
+    }, "bloom.enabled_tip");
 
-    ImGui::SeparatorText(Translate("contact_shadow.title"));
-    // Own ID scope: "Enabled"/"Intensity"/"Thickness" also label GTAO and SSR controls.
-    ImGui::PushID("contact_shadow");
-    if (!ctx.contactShadowAvailable) ImGui::BeginDisabled();
-    ImGui::Checkbox(TranslateLabel("contact_shadow.enabled", "Enabled").c_str(), &rendering.contactShadowsEnabled);
-    ImGui::SetItemTooltip("%s", Translate("contact_shadow.enabled_tip"));
-    if (!rendering.contactShadowsEnabled) ImGui::BeginDisabled();
-    ImGui::SliderFloat(TranslateLabel("contact_shadow.length", "Length").c_str(), &rendering.contactShadowLength,
-                       0.02f, 2.0f, "%.2f m", ImGuiSliderFlags_Logarithmic);
-    ImGui::SetItemTooltip("%s", Translate("contact_shadow.length_tip"));
-    ImGui::SliderFloat(TranslateLabel("contact_shadow.thickness", "Thickness").c_str(), &rendering.contactShadowThickness,
-                       0.005f, 0.5f, "%.3f m", ImGuiSliderFlags_Logarithmic);
-    ImGui::SetItemTooltip("%s", Translate("contact_shadow.thickness_tip"));
-    ImGui::SliderFloat(TranslateLabel("contact_shadow.intensity", "Intensity").c_str(), &rendering.contactShadowIntensity,
-                       0.0f, 1.0f, "%.2f");
-    ImGui::SetItemTooltip("%s", Translate("contact_shadow.intensity_tip"));
-    int contactSteps = static_cast<int>(rendering.contactShadowSteps);
-    if (ImGui::SliderInt(TranslateLabel("contact_shadow.steps", "Steps").c_str(), &contactSteps, 4, 32))
-        rendering.contactShadowSteps = static_cast<uint32_t>(std::clamp(contactSteps, 4, 32));
-    ImGui::SetItemTooltip("%s", Translate("contact_shadow.steps_tip"));
-    if (!rendering.contactShadowsEnabled) ImGui::EndDisabled();
-    if (!ctx.contactShadowAvailable)
-    {
-        ImGui::EndDisabled();
-        ImGui::TextDisabled("%s", Translate("settings.addon_unavailable"));
-    }
-    ImGui::PopID();
+    SettingsToggleSection("##settings_contact_shadow", "contact_shadow.title", ICON_LC_SQUARE,
+                          rendering.contactShadowsEnabled, ctx.contactShadowAvailable, [&] {
+        ImGui::PushID("contact_shadow");
+        value_ui::SliderFloat(TranslateLabel("contact_shadow.length", "Length").c_str(), &rendering.contactShadowLength,
+                           0.02f, 2.0f, "%.2f m", ImGuiSliderFlags_Logarithmic);
+        ImGui::SetItemTooltip("%s", Translate("contact_shadow.length_tip"));
+        value_ui::SliderFloat(TranslateLabel("contact_shadow.thickness", "Thickness").c_str(), &rendering.contactShadowThickness,
+                           0.005f, 0.5f, "%.3f m", ImGuiSliderFlags_Logarithmic);
+        ImGui::SetItemTooltip("%s", Translate("contact_shadow.thickness_tip"));
+        value_ui::SliderFloat(TranslateLabel("contact_shadow.intensity", "Intensity").c_str(), &rendering.contactShadowIntensity,
+                           0.0f, 1.0f, "%.2f");
+        ImGui::SetItemTooltip("%s", Translate("contact_shadow.intensity_tip"));
+        int contactSteps = static_cast<int>(rendering.contactShadowSteps);
+        if (value_ui::SliderInt(TranslateLabel("contact_shadow.steps", "Steps").c_str(), &contactSteps, 4, 32))
+            rendering.contactShadowSteps = static_cast<uint32_t>(std::clamp(contactSteps, 4, 32));
+        ImGui::SetItemTooltip("%s", Translate("contact_shadow.steps_tip"));
+        ImGui::PopID();
+    }, "contact_shadow.enabled_tip");
 
-    ImGui::SeparatorText(Translate("ssr.title"));
-    ImGui::Checkbox(TranslateLabel("ssr.enabled", "Enabled").c_str(), &rendering.ssrEnabled);
-    ImGui::SetItemTooltip("%s", Translate("ssr.enabled_tip"));
-    if (!rendering.ssrEnabled) ImGui::BeginDisabled();
-    ImGui::SliderFloat(TranslateLabel("ssr.intensity", "Intensity").c_str(), &rendering.ssrIntensity, 0.0f, 1.0f, "%.2f");
-    ImGui::SetItemTooltip("%s", Translate("ssr.intensity_tip"));
-    ImGui::SliderFloat(TranslateLabel("ssr.max_roughness", "Max. roughness").c_str(), &rendering.ssrMaxRoughness, 0.05f, 1.0f, "%.2f");
-    ImGui::SetItemTooltip("%s", Translate("ssr.max_roughness_tip"));
-    ImGui::SliderFloat(TranslateLabel("ssr.max_distance", "Range").c_str(), &rendering.ssrMaxDistance, 0.5f, 200.0f, "%.1f",
-                       ImGuiSliderFlags_Logarithmic);
-    ImGui::SetItemTooltip("%s", Translate("ssr.max_distance_tip"));
-    ImGui::SliderFloat(TranslateLabel("ssr.thickness", "Thickness").c_str(), &rendering.ssrThickness, 0.01f, 5.0f, "%.2f",
-                       ImGuiSliderFlags_Logarithmic);
-    ImGui::SetItemTooltip("%s", Translate("ssr.thickness_tip"));
-    if (!rendering.ssrEnabled) ImGui::EndDisabled();
+    SettingsToggleSection("##settings_ssr", "ssr.title", ICON_LC_SCAN_EYE, rendering.ssrEnabled, true, [&] {
+        ImGui::PushID("ssr");
+        value_ui::SliderFloat(TranslateLabel("ssr.intensity", "Intensity").c_str(), &rendering.ssrIntensity, 0.0f, 1.0f, "%.2f");
+        ImGui::SetItemTooltip("%s", Translate("ssr.intensity_tip"));
+        value_ui::SliderFloat(TranslateLabel("ssr.max_roughness", "Max. roughness").c_str(), &rendering.ssrMaxRoughness, 0.05f, 1.0f, "%.2f");
+        ImGui::SetItemTooltip("%s", Translate("ssr.max_roughness_tip"));
+        value_ui::SliderFloat(TranslateLabel("ssr.max_distance", "Range").c_str(), &rendering.ssrMaxDistance, 0.5f, 200.0f, "%.1f",
+                           ImGuiSliderFlags_Logarithmic);
+        ImGui::SetItemTooltip("%s", Translate("ssr.max_distance_tip"));
+        value_ui::SliderFloat(TranslateLabel("ssr.thickness", "Thickness").c_str(), &rendering.ssrThickness, 0.01f, 5.0f, "%.2f",
+                           ImGuiSliderFlags_Logarithmic);
+        ImGui::SetItemTooltip("%s", Translate("ssr.thickness_tip"));
+        ImGui::PopID();
+    }, "ssr.enabled_tip");
 
     // Dynamic GI (surface cache + radiance cascades). The viewport settings keep
     // only its checks and debug views.
-    ImGui::SeparatorText(Translate("gi.title"));
-    ImGui::PushID("gi");
-    if (!ctx.surfaceCacheAvailable) ImGui::BeginDisabled();
-    ImGui::Checkbox(TranslateLabel("gi.enabled", "Enabled").c_str(), &rendering.giEnabled);
-    ImGui::SetItemTooltip("%s", Translate("gi.enabled_tip"));
-    if (!rendering.giEnabled) ImGui::BeginDisabled();
-    {
+    SettingsToggleSection("##settings_gi", "gi.title", ICON_LC_LIGHTBULB, rendering.giEnabled, ctx.surfaceCacheAvailable, [&] {
+        ImGui::PushID("gi");
         bool cascades = rendering.giGather != "screen_probes";
-        if (ImGui::Checkbox(TranslateLabel("radiance_cascades.enabled", "Radiance cascades").c_str(), &cascades))
+        if (value_ui::Checkbox(TranslateLabel("radiance_cascades.enabled", "Radiance cascades").c_str(), &cascades))
             rendering.giGather = cascades ? "cascades" : "screen_probes";
         ImGui::SetItemTooltip("%s", Translate("radiance_cascades.enabled_tip"));
         if (cascades)
         {
-            ImGui::SliderFloat(TranslateLabel("radiance_cascades.spacing", "Probe distance").c_str(),
+            value_ui::SliderFloat(TranslateLabel("radiance_cascades.spacing", "Probe distance").c_str(),
                                &rendering.giCascadeSpacing, 0.25f, 1.0f, "%.2f m", ImGuiSliderFlags_AlwaysClamp);
             ImGui::SetItemTooltip("%s", Translate("radiance_cascades.spacing_tip"));
         }
         else
         {
             int history = static_cast<int>(rendering.giGatherHistory);
-            if (ImGui::SliderInt(TranslateLabel("surface_cache.gather_history", "History (frames)").c_str(),
+            if (value_ui::SliderInt(TranslateLabel("surface_cache.gather_history", "History (frames)").c_str(),
                                  &history, 4, 63, "%d", ImGuiSliderFlags_AlwaysClamp))
                 rendering.giGatherHistory = static_cast<uint32_t>(std::clamp(history, 4, 63));
             ImGui::SetItemTooltip("%s", Translate("surface_cache.gather_history_tip"));
             const char* giQualities[] = { Translate("surface_cache.quality_high"),
                                           Translate("surface_cache.quality_very_high") };
             int giQuality = rendering.giQuality == "very_high" ? 1 : 0;
-            if (ImGui::Combo(TranslateLabel("surface_cache.quality", "Quality").c_str(), &giQuality, giQualities,
+            if (value_ui::Segmented(TranslateLabel("surface_cache.quality", "Quality").c_str(), &giQuality, giQualities,
                              IM_ARRAYSIZE(giQualities)))
                 rendering.giQuality = giQuality == 1 ? "very_high" : "high";
             ImGui::SetItemTooltip("%s", Translate("surface_cache.quality_tip"));
         }
-        ImGui::SliderFloat(TranslateLabel("surface_cache.strength", "Strength").c_str(), &rendering.giStrength,
+        value_ui::SliderFloat(TranslateLabel("surface_cache.strength", "Strength").c_str(), &rendering.giStrength,
                            0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
         ImGui::SetItemTooltip("%s", Translate("surface_cache.strength_tip"));
-        ImGui::Checkbox(TranslateLabel("surface_cache.far_shadows", "Far shadows").c_str(), &rendering.giFarShadows);
+        value_ui::Checkbox(TranslateLabel("surface_cache.far_shadows", "Far shadows").c_str(), &rendering.giFarShadows);
         ImGui::SetItemTooltip("%s", Translate("surface_cache.far_shadows_tip"));
         int rayBudget = static_cast<int>(rendering.giRayBudgetK);
-        if (ImGui::SliderInt(TranslateLabel("surface_cache.ray_budget", "Rays per frame").c_str(), &rayBudget,
+        if (value_ui::SliderInt(TranslateLabel("surface_cache.ray_budget", "Rays per frame").c_str(), &rayBudget,
                              16, 1024, "%d k", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp))
             rendering.giRayBudgetK = static_cast<uint32_t>(std::clamp(rayBudget, 16, 1024));
         ImGui::SetItemTooltip("%s", Translate("surface_cache.ray_budget_tip"));
-        ImGui::SliderFloat(TranslateLabel("surface_cache.ray_length", "Ray length").c_str(), &rendering.giRayLength,
+        value_ui::SliderFloat(TranslateLabel("surface_cache.ray_length", "Ray length").c_str(), &rendering.giRayLength,
                            0.0f, 100.0f, "%.0f m", ImGuiSliderFlags_AlwaysClamp);
         ImGui::SetItemTooltip("%s", Translate("surface_cache.ray_length_tip"));
-        ImGui::SliderFloat(TranslateLabel("surface_cache.cell_size", "Cell size").c_str(), &rendering.giCellSize,
+        value_ui::SliderFloat(TranslateLabel("surface_cache.cell_size", "Cell size").c_str(), &rendering.giCellSize,
                            0.1f, 4.0f, "%.2f m", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
         ImGui::SetItemTooltip("%s", Translate("surface_cache.cell_size_tip"));
         int cacheHistory = static_cast<int>(rendering.giCacheHistory);
-        if (ImGui::SliderInt(TranslateLabel("surface_cache.history", "History (samples)").c_str(), &cacheHistory,
+        if (value_ui::SliderInt(TranslateLabel("surface_cache.history", "History (samples)").c_str(), &cacheHistory,
                              32, 2048, "%d", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp))
             rendering.giCacheHistory = static_cast<uint32_t>(std::clamp(cacheHistory, 32, 2048));
         ImGui::SetItemTooltip("%s", Translate("surface_cache.history_tip"));
-    }
-    if (!rendering.giEnabled) ImGui::EndDisabled();
-    if (!ctx.surfaceCacheAvailable)
-    {
-        ImGui::EndDisabled();
-        ImGui::TextDisabled("%s", Translate("settings.addon_unavailable"));
-    }
-    ImGui::PopID();
+        ImGui::PopID();
+    }, "gi.enabled_tip");
 
-    ImGui::SeparatorText(Translate("shading.title"));
-    ImGui::Checkbox(TranslateLabel("shading.visibility", "Height-correlated visibility").c_str(),
-                    &rendering.brdfHeightCorrelated);
-    ImGui::SetItemTooltip("%s", Translate("shading.visibility_tip"));
-    ImGui::Checkbox(TranslateLabel("shading.diffuse_fresnel", "Diffuse Fresnel per light").c_str(),
-                    &rendering.brdfPerLightFresnel);
-    ImGui::SetItemTooltip("%s", Translate("shading.diffuse_fresnel_tip"));
-    ImGui::Checkbox(TranslateLabel("shading.multi_scatter", "Multi-scatter compensation").c_str(),
-                    &rendering.brdfMultiScatter);
-    ImGui::SetItemTooltip("%s", Translate("shading.multi_scatter_tip"));
-    ImGui::Checkbox(TranslateLabel("shading.burley", "Burley diffuse").c_str(),
-                    &rendering.brdfBurleyDiffuse);
-    ImGui::SetItemTooltip("%s", Translate("shading.burley_tip"));
-    ImGui::Checkbox(TranslateLabel("shading.specular_aa", "Specular anti-aliasing").c_str(),
-                    &rendering.specularAntiAliasing);
-    ImGui::SetItemTooltip("%s", Translate("shading.specular_aa_tip"));
+    SettingsSection("##settings_shading", "shading.title", ICON_LC_PALETTE, [&] {
+        value_ui::Checkbox(TranslateLabel("shading.visibility", "Height-correlated visibility").c_str(),
+                        &rendering.brdfHeightCorrelated);
+        ImGui::SetItemTooltip("%s", Translate("shading.visibility_tip"));
+        value_ui::Checkbox(TranslateLabel("shading.diffuse_fresnel", "Diffuse Fresnel per light").c_str(),
+                        &rendering.brdfPerLightFresnel);
+        ImGui::SetItemTooltip("%s", Translate("shading.diffuse_fresnel_tip"));
+        value_ui::Checkbox(TranslateLabel("shading.multi_scatter", "Multi-scatter compensation").c_str(),
+                        &rendering.brdfMultiScatter);
+        ImGui::SetItemTooltip("%s", Translate("shading.multi_scatter_tip"));
+        value_ui::Checkbox(TranslateLabel("shading.burley", "Burley diffuse").c_str(),
+                        &rendering.brdfBurleyDiffuse);
+        ImGui::SetItemTooltip("%s", Translate("shading.burley_tip"));
+        value_ui::Checkbox(TranslateLabel("shading.specular_aa", "Specular anti-aliasing").c_str(),
+                        &rendering.specularAntiAliasing);
+        ImGui::SetItemTooltip("%s", Translate("shading.specular_aa_tip"));
+    });
 
-    ImGui::SeparatorText(Translate("probe.scene_title"));
-    ImGui::Checkbox(TranslateLabel("probe.specular_occlusion", "Specular occlusion").c_str(),
-                    &rendering.specularOcclusion);
-    ImGui::SetItemTooltip("%s", Translate("probe.specular_occlusion_tip"));
-
-    ImGui::Spacing();
-    ImGui::TextDisabled("%s", Translate("settings.rendering_runtime_hint"));
+    SettingsSection("##settings_probes", "probe.scene_title", ICON_LC_GLOBE, [&] {
+        value_ui::Checkbox(TranslateLabel("probe.specular_occlusion", "Specular occlusion").c_str(),
+                        &rendering.specularOcclusion);
+        ImGui::SetItemTooltip("%s", Translate("probe.specular_occlusion_tip"));
+    });
 }
+
+// Set by the export button of the Scenes page; the confirmation opens at the
+// dialog level (popup ids are relative to the window that opens them).
+static bool g_requestExportDialog = false;
 
 static void DrawProjectSceneSettings(EditorFrameContext& ctx)
 {
-    const char* testBuilds[] = {Translate("settings.current_build"), "Debug", "RelWithDebInfo", "Release"};
-    const char* exportBuilds[] = {"Release", "RelWithDebInfo"};
-    ImGui::Combo(LocalizedLabel("settings.test_build").c_str(), &ctx.projectSettings.testBuild, testBuilds, IM_ARRAYSIZE(testBuilds));
-    ImGui::Combo(LocalizedLabel("settings.export_build").c_str(), &ctx.projectSettings.exportBuild, exportBuilds, IM_ARRAYSIZE(exportBuilds));
-    ImGui::Separator();
-    ImGui::TextUnformatted(Translate("settings.scene_order"));
-    ImGui::TextDisabled(Translate("settings.reorder_scenes"));
-    ImGui::Spacing();
+    const bool hasBuildScene = std::any_of(ctx.sceneOrder.begin(), ctx.sceneOrder.end(), [&](const auto& scene) {
+        return std::find(ctx.buildExcludedScenes.begin(), ctx.buildExcludedScenes.end(), scene) == ctx.buildExcludedScenes.end();
+    });
+    SettingsSection("##settings_build", "settings.build_section", ICON_LC_PACKAGE, [&] {
+        const char* testBuilds[] = {Translate("settings.current_build"), "Debug", "RelWithDebInfo", "Release"};
+        const char* exportBuilds[] = {"Release", "RelWithDebInfo"};
+        value_ui::Combo(LocalizedLabel("settings.test_build").c_str(), &ctx.projectSettings.testBuild, testBuilds, IM_ARRAYSIZE(testBuilds));
+        value_ui::Combo(LocalizedLabel("settings.export_build").c_str(), &ctx.projectSettings.exportBuild, exportBuilds, IM_ARRAYSIZE(exportBuilds));
 
-    std::vector<std::string> order = ctx.sceneOrder;
-    bool orderChanged = false;
-    int moveFrom = -1, moveTo = -1;
-    int buildIndex = 0;
-
-    for (int i = 0; i < static_cast<int>(order.size()); ++i)
-    {
-        ImGui::PushID(i);
-
-        // Hoch-Button zuerst (links), dann Szenenname — so bleiben sie immer sichtbar.
-        const float arrowPadding = std::max(0.f, (28.f - ImGui::GetFontSize()) * 0.5f);
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(arrowPadding, arrowPadding));
-        const bool canMoveUp = (i > 0);
-        if (!canMoveUp) ImGui::BeginDisabled();
-        if (ImGui::ArrowButton("##moveUp", ImGuiDir_Up)) { moveFrom = i; moveTo = i - 1; orderChanged = true; }
-        if (!canMoveUp) ImGui::EndDisabled();
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip(Translate("common.move_up"));
-        ImGui::SameLine();
-
-        // Runter-Button
-        const bool canMoveDown = (i < static_cast<int>(order.size()) - 1);
-        if (!canMoveDown) ImGui::BeginDisabled();
-        if (ImGui::ArrowButton("##moveDown", ImGuiDir_Down)) { moveFrom = i; moveTo = i + 1; orderChanged = true; }
-        if (!canMoveDown) ImGui::EndDisabled();
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip(Translate("common.move_down"));
-        ImGui::PopStyleVar();
-        ImGui::SameLine();
-
-        const float startWidth = 62.f;
-        const float rowWidth = std::max(1.f, ImGui::GetContentRegionAvail().x -
-            startWidth - ImGui::GetStyle().ItemSpacing.x);
-        const bool inBuild = std::find(ctx.buildExcludedScenes.begin(), ctx.buildExcludedScenes.end(), order[i]) == ctx.buildExcludedScenes.end();
-        const std::string rowLabel = (inBuild ? std::to_string(++buildIndex) + ".  " : "–  ") + order[i];
-        ImGui::Selectable(rowLabel.c_str(), false, ImGuiSelectableFlags_None, ImVec2(rowWidth, 28.f));
-        if (ImGui::IsItemHovered())
-            ImGui::SetItemTooltip(Translate("settings.drag_scene"));
-        if (ImGui::BeginDragDropSource())
+        // Actions of the block: one full-width row (rule 4C).
+        const bool canPlay = static_cast<bool>(ctx.playGame) && hasBuildScene &&
+                             !ctx.runtimeBuildActive && !ctx.playActive;
+        const bool canExport = static_cast<bool>(ctx.exportProject) && hasBuildScene && !ctx.runtimeBuildActive;
+        const float spacing = ImGui::GetStyle().ItemSpacing.x;
+        const float half = std::max(1.f, (ImGui::GetContentRegionAvail().x - spacing) * 0.5f);
+        ImGui::BeginDisabled(!canPlay);
+        // Builds the runtime and starts it in its own window (as in the export).
+        if (EditorSectionButton(TranslateLabel("settings.run_window", "Im Fenster").c_str(), half))
         {
-            // Use the scene name rather than an index that could become stale
-            // if the order changes while a drag is active.
-            ImGui::SetDragDropPayload("KROM_SCENE_ORDER", order[i].c_str(), order[i].size() + 1u);
-            ImGui::TextUnformatted(order[i].c_str());
-            ImGui::EndDragDropSource();
+            const bool ok = ctx.playGame ? ctx.playGame() : false;
+            if (!ok && ctx.lastFileMessage.empty())
+                ctx.lastFileMessage = Translate("status.run_failed");
         }
-        ImGui::PushStyleColor(ImGuiCol_DragDropTarget, theme::kAccentHover);
-        if (ImGui::BeginDragDropTarget())
+        ImGui::EndDisabled();
+        ImGui::SameLine(0.f, spacing);
+        ImGui::BeginDisabled(!canExport);
+        if (EditorSectionButton(TranslateLabel("export.action", "Spiel exportieren ...").c_str(), half))
+            g_requestExportDialog = true;
+        ImGui::EndDisabled();
+        if (canExport && ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", Translate("export.output_tip"));
+    });
+
+    // One list as in Unity's build settings: checkbox = in the build, number =
+    // scene index, drag or arrows to reorder, play icon = make it the start scene.
+    SettingsSection("##settings_scene_list", "settings.build_scenes", ICON_LC_LIST_TREE, [&] {
+        std::vector<std::string> order = ctx.sceneOrder;
+        int moveFrom = -1, moveTo = -1;
+        int buildIndex = 0;
+        const float icon = ImGui::GetFrameHeight();
+        const float spacing = ImGui::GetStyle().ItemSpacing.x;
+        for (int i = 0; i < static_cast<int>(order.size()); ++i)
         {
-            if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("KROM_SCENE_ORDER"))
+            ImGui::PushID(i);
+            const bool inBuild = std::find(ctx.buildExcludedScenes.begin(), ctx.buildExcludedScenes.end(), order[i]) ==
+                                 ctx.buildExcludedScenes.end();
+            bool included = inBuild;
+            if (ImGui::Checkbox("##in_build", &included) && ctx.toggleBuildExclude)
+                ctx.toggleBuildExclude(order[i], !included);
+            ImGui::SetItemTooltip("%s", Translate("settings.scene_in_build_tip"));
+            ImGui::SameLine();
+
+            const bool isStart = inBuild && buildIndex == 0;
+            const std::string rowLabel = (inBuild ? std::to_string(++buildIndex) + ".  " : "–  ") + order[i];
+            const float rowWidth = std::max(1.f, ImGui::GetContentRegionAvail().x - 3.f * (icon + spacing));
+            if (!inBuild) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            ImGui::Selectable(rowLabel.c_str(), false, ImGuiSelectableFlags_None, ImVec2(rowWidth, icon));
+            if (!inBuild) ImGui::PopStyleColor();
+            ImGui::SetItemTooltip("%s", Translate("settings.drag_scene"));
+            if (ImGui::BeginDragDropSource())
             {
-                if (payload->Data && payload->DataSize > 0 &&
-                    static_cast<const char*>(payload->Data)[payload->DataSize - 1] == '\0')
+                // Use the scene name rather than an index that could become stale
+                // if the order changes while a drag is active.
+                ImGui::SetDragDropPayload("KROM_SCENE_ORDER", order[i].c_str(), order[i].size() + 1u);
+                ImGui::TextUnformatted(order[i].c_str());
+                ImGui::EndDragDropSource();
+            }
+            ImGui::PushStyleColor(ImGuiCol_DragDropTarget, theme::kAccentHover);
+            if (ImGui::BeginDragDropTarget())
+            {
+                if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("KROM_SCENE_ORDER"))
                 {
-                    const std::string scene(static_cast<const char*>(payload->Data),
-                                            static_cast<size_t>(payload->DataSize - 1));
-                    const auto source = std::find(order.begin(), order.end(), scene);
-                    if (source != order.end() && source != order.begin() + i)
+                    if (payload->Data && payload->DataSize > 0 &&
+                        static_cast<const char*>(payload->Data)[payload->DataSize - 1] == '\0')
                     {
-                        moveFrom = static_cast<int>(source - order.begin());
-                        moveTo = i;
-                        orderChanged = true;
+                        const std::string scene(static_cast<const char*>(payload->Data),
+                                                static_cast<size_t>(payload->DataSize - 1));
+                        const auto source = std::find(order.begin(), order.end(), scene);
+                        if (source != order.end() && source != order.begin() + i)
+                        {
+                            moveFrom = static_cast<int>(source - order.begin());
+                            moveTo = i;
+                        }
                     }
                 }
+                ImGui::EndDragDropTarget();
             }
-            ImGui::EndDragDropTarget();
-        }
-        ImGui::PopStyleColor();
-        ImGui::SameLine();
-        if (inBuild && buildIndex == 1)
-        {
-            ImGui::TextDisabled("Start");
-        }
-        else if (inBuild)
-        {
-            if (ImGui::Button("Start", ImVec2(62.f, 28.f)))
+            ImGui::PopStyleColor();
+
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.f, 0.f, 0.f, 0.f));
+            ImGui::SameLine(0.f, spacing);
+            ImGui::BeginDisabled(i == 0);
+            if (ImGui::ArrowButton("##moveUp", ImGuiDir_Up)) { moveFrom = i; moveTo = i - 1; }
+            ImGui::EndDisabled();
+            ImGui::SetItemTooltip("%s", Translate("common.move_up"));
+            ImGui::SameLine(0.f, spacing);
+            ImGui::BeginDisabled(i + 1 >= static_cast<int>(order.size()));
+            if (ImGui::ArrowButton("##moveDown", ImGuiDir_Down)) { moveFrom = i; moveTo = i + 1; }
+            ImGui::EndDisabled();
+            ImGui::SetItemTooltip("%s", Translate("common.move_down"));
+            ImGui::PopStyleColor();
+            ImGui::SameLine(0.f, spacing);
+            if (isStart) ImGui::PushStyleColor(ImGuiCol_Text, theme::kAccent);
+            ImGui::BeginDisabled(!inBuild || isStart);
+            if (SettingsIconButton(ICON_LC_PLAY "##start", Translate(isStart ? "settings.start_scene" : "settings.set_start_scene")))
             {
                 moveFrom = i;
                 moveTo = 0;
-                orderChanged = true;
             }
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip(Translate("settings.set_start_scene"));
+            ImGui::EndDisabled();
+            if (isStart) ImGui::PopStyleColor();
+            ImGui::PopID();
         }
 
+        if (moveFrom >= 0 && moveTo >= 0 && moveTo < static_cast<int>(order.size()) && moveFrom != moveTo)
+        {
+            // Insert at the destination and keep every other scene in its relative
+            // order. This also makes "Start" move a scene to the front instead of
+            // swapping it with the previous start scene.
+            std::string movedScene = std::move(order[moveFrom]);
+            order.erase(order.begin() + moveFrom);
+            order.insert(order.begin() + moveTo, std::move(movedScene));
+            if (ctx.setSceneOrder)
+                ctx.setSceneOrder(order);
+            ctx.sceneOrder = order; // sofort im UI reflektieren
+        }
+    }, "settings.scene_list_tip");
+}
+
+// Settings window body as in Unity/Unreal preferences: page list with a
+// search field on the left, the sections of the page on the right. While the
+// search has text, every page is searched and only matching sections show.
+struct SettingsPage
+{
+    const char* key;
+    const char* glyph;
+    std::function<void()> draw;
+};
+
+static void DrawSettingsPages(const char* id, const SettingsPage* pages, int count, int& selected,
+                              std::array<char, 64>& searchText, float bottom)
+{
+    const float scale = ImGui::GetFontSize() / 13.f;
+    static std::unordered_map<ImGuiID, bool> pageMatches;
+    static std::unordered_map<ImGuiID, bool> indexBuilt;
+    ImGui::PushID(id);
+    const ImGuiID dialogKey = ImGui::GetID("##search_state");
+    selected = std::clamp(selected, 0, count - 1);
+
+    std::string_view raw(searchText.data());
+    while (!raw.empty() && raw.front() == ' ') raw.remove_prefix(1);
+    while (!raw.empty() && raw.back() == ' ') raw.remove_suffix(1);
+    const std::string filter = value_ui::LowerAscii(raw);
+
+    ImGui::BeginChild("##pages", ImVec2(std::round(180.f * scale), -bottom), ImGuiChildFlags_None);
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    const std::string hint = std::string(ICON_LC_SEARCH "  ") + Translate("settings.search");
+    ImGui::InputTextWithHint("##search", hint.c_str(), searchText.data(), searchText.size());
+    ImGui::Dummy(ImVec2(0.f, 4.f * scale));
+    for (int i = 0; i < count; ++i)
+    {
+        const bool dim = !filter.empty() && !pageMatches[ImHashStr(pages[i].key)];
+        const std::string label = std::string(pages[i].glyph) + "   " + Translate(pages[i].key) + "##page" + std::to_string(i);
+        if (dim) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        if (ImGui::Selectable(label.c_str(), filter.empty() && selected == i, ImGuiSelectableFlags_None,
+                              ImVec2(0.f, ImGui::GetFrameHeight() + 2.f * scale)))
+        {
+            selected = i;
+            searchText[0] = '\0';
+        }
+        if (dim) ImGui::PopStyleColor();
+    }
+    ImGui::EndChild();
+    ImGui::SameLine();
+
+    ImGui::BeginChild("##page_body", ImVec2(0.f, -bottom), ImGuiChildFlags_None);
+    value_ui::SettingsSearch& search = value_ui::Search();
+    if (filter.empty())
+    {
+        indexBuilt[dialogKey] = false;
+        value_ui::GridScope grid;
+        search.indexing = true;
+        ImGui::PushID(pages[selected].key);
+        pages[selected].draw();
         ImGui::PopID();
     }
-
-    if (orderChanged && moveFrom >= 0 && moveTo >= 0 &&
-        moveTo < static_cast<int>(order.size()))
+    else
     {
-        // Insert at the destination and keep every other scene in its relative
-        // order. This also makes "Start" move a scene to the front instead of
-        // swapping it with the previous start scene.
-        std::string movedScene = std::move(order[moveFrom]);
-        order.erase(order.begin() + moveFrom);
-        order.insert(order.begin() + moveTo, std::move(movedScene));
-        if (ctx.setSceneOrder)
-            ctx.setSceneOrder(order);
-        ctx.sceneOrder = order; // sofort im UI reflektieren
-    }
-
-    if (!order.empty())
-    {
-        ImGui::Spacing();
-        ImGui::Separator();
-        ImGui::TextDisabled(Translate("settings.start_index"));
-        ImGui::TextDisabled(Translate("settings.other_indices"));
-    }
-
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::Spacing();
-
-    // Build-Reihenfolge (Checkboxen)
-    ImGui::TextUnformatted(Translate("settings.build_scenes"));
-    const auto& excluded = ctx.buildExcludedScenes;
-    for (const std::string& scene : ctx.sceneOrder)
-    {
-        const bool isExcluded = std::find(excluded.begin(), excluded.end(), scene) != excluded.end();
-        bool included = !isExcluded;
-        if (ImGui::Checkbox(scene.c_str(), &included))
+        if (!indexBuilt[dialogKey])
         {
-            if (ctx.toggleBuildExclude)
-                ctx.toggleBuildExclude(scene, !included);
+            // Labels of every section, also folded or switched-off ones and
+            // other pages: drawn once into an invisible 1x1 child.
+            ImGui::BeginChild("##search_index", ImVec2(1.f, 1.f), ImGuiChildFlags_None,
+                              ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoBackground |
+                              ImGuiWindowFlags_NoScrollbar);
+            {
+                value_ui::GridScope grid;
+                search.indexing = true;
+                search.indexAll = true;
+                for (int i = 0; i < count; ++i)
+                {
+                    ImGui::PushID(pages[i].key);
+                    pages[i].draw();
+                    ImGui::PopID();
+                }
+                search.indexAll = false;
+            }
+            ImGui::EndChild();
+            indexBuilt[dialogKey] = true;
         }
+        value_ui::GridScope grid;
+        search.indexing = true;
+        search.filter = filter;
+        bool any = false;
+        for (int i = 0; i < count; ++i)
+        {
+            const char* name = Translate(pages[i].key);
+            search.showAll = value_ui::MatchesSearch(name);
+            search.pendingTitle = name;
+            search.matched = any;   // spacing before every page title but the first
+            ImGui::PushID(pages[i].key);
+            pages[i].draw();
+            ImGui::PopID();
+            const bool pageMatched = search.pendingTitle == nullptr;
+            pageMatches[ImHashStr(pages[i].key)] = pageMatched;
+            any |= pageMatched;
+        }
+        search.pendingTitle = nullptr;
+        if (!any)
+            ImGui::TextDisabled("%s", Translate("settings.search_none"));
     }
+    search = {};
+    ImGui::EndChild();
+    ImGui::PopID();
 }
 
 void DrawProjectSettingsDialog(EditorFrameContext& ctx)
@@ -1923,6 +2170,7 @@ void DrawProjectSettingsDialog(EditorFrameContext& ctx)
         KeepNextWindowInMainViewport(layerTitle);
         if (ImGui::Begin(layerTitle.c_str(), &ctx.state.layerNamesWindowOpen))
         {
+            value_ui::GridScope grid;
             DrawLayerSettings(ctx);
         }
         ImGui::End();
@@ -1940,52 +2188,42 @@ void DrawProjectSettingsDialog(EditorFrameContext& ctx)
     }
 
     ProjectDialogStyle dialogStyle;
-    SetProjectDialogSize(560.f, 780.f);
+    SetProjectDialogSize(780.f, 740.f);
     bool dialogOpen = true;
     if (!ImGui::BeginPopupModal(title.c_str(),
                                 &dialogOpen,
                                 ImGuiWindowFlags_NoCollapse))
         return;
 
-    ImGui::BeginChild("##ProjectSettingsBody", ImVec2(0.f, -52.f));
-    ImGui::BeginDisabled(ctx.runtimeBuildActive);
-    if (ImGui::BeginTabBar("##ProjectSettingsTabs", ImGuiTabBarFlags_FittingPolicyScroll))
+    static int page = 0;
+    static std::array<char, 64> search{};
+    if (openScenes)
     {
-        if (ImGui::BeginTabItem(LocalizedLabel("settings.runtime_window").c_str()))
-        {
-            DrawProjectRuntimeSettings(ctx);
-            ImGui::EndTabItem();
-        }
-        if (ImGui::BeginTabItem(LocalizedLabel("settings.scenes_build").c_str(), nullptr,
-                               openScenes ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None))
-        {
-            DrawProjectSceneSettings(ctx);
-            ImGui::EndTabItem();
-        }
-        if (ImGui::BeginTabItem(LocalizedLabel("settings.rendering").c_str()))
-        {
-            DrawProjectRenderSettings(ctx);
-            ImGui::EndTabItem();
-        }
-        if (ImGui::BeginTabItem(LocalizedLabel("settings.layers_physics").c_str()))
-        {
-            DrawCollisionSettings(ctx);
-            ImGui::EndTabItem();
-        }
-        if (ImGui::BeginTabItem(LocalizedLabel("settings.input").c_str()))
-        {
-            DrawProjectInputSettings(ctx.projectSettings);
-            ImGui::EndTabItem();
-        }
-        ImGui::EndTabBar();
+        page = 1;
+        search[0] = '\0';
     }
-    ImGui::EndDisabled();
-    ImGui::Spacing();
-    ImGui::EndChild();
-    ImGui::Separator();
-    const float actionWidth = std::max(1.f, (ImGui::GetContentRegionAvail().x - 3.f * ImGui::GetStyle().ItemSpacing.x) / 4.f);
+    const SettingsPage pages[] = {
+        {"settings.runtime_window", ICON_LC_MONITOR, [&] { DrawProjectRuntimeSettings(ctx); }},
+        {"settings.scenes_build", ICON_LC_PACKAGE, [&] { DrawProjectSceneSettings(ctx); }},
+        {"settings.rendering", ICON_LC_SUN, [&] { DrawProjectRenderSettings(ctx); }},
+        {"settings.layers_physics", ICON_LC_WEIGHT, [&] { DrawCollisionSettings(ctx); }},
+        {"settings.input", ICON_LC_MOUSE_POINTER_2, [&] { DrawProjectInputSettings(ctx.projectSettings); }},
+    };
+    const float scale = ImGui::GetFontSize() / 13.f;
+    const float footer = std::round(52.f * scale);
     ImGui::BeginDisabled(ctx.runtimeBuildActive);
-    if (ImGui::Button(LocalizedLabel("settings.apply").c_str(), ImVec2(actionWidth, 32.f)))
+    DrawSettingsPages("##project_settings", pages, IM_ARRAYSIZE(pages), page, search, footer);
+    ImGui::EndDisabled();
+
+    // Footer (rule 4D): the one primary action and Close, at the right.
+    ImGui::Separator();
+    ImGui::Dummy(ImVec2(0.f, 2.f * scale));
+    const ImVec2 buttonSize(std::round(120.f * scale), std::round(30.f * scale));
+    const float spacing = ImGui::GetStyle().ItemSpacing.x;
+    ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(),
+                                  ImGui::GetWindowContentRegionMax().x - 2.f * buttonSize.x - spacing));
+    ImGui::BeginDisabled(ctx.runtimeBuildActive);
+    if (EditorActionButton(LocalizedLabel("settings.apply").c_str(), buttonSize, EditorButtonTone::Primary))
     {
         std::unordered_set<std::string> actionNames;
         const bool valid = std::all_of(ctx.projectSettings.actions.begin(), ctx.projectSettings.actions.end(), [&](const auto& action) {
@@ -1996,39 +2234,16 @@ void DrawProjectSettingsDialog(EditorFrameContext& ctx)
                 ? Translate("project.saved") : Translate("project.write_failed"));
     }
     ImGui::EndDisabled();
-    ImGui::SameLine();
-    const bool hasBuildScene = std::any_of(ctx.sceneOrder.begin(), ctx.sceneOrder.end(), [&](const auto& scene) {
-        return std::find(ctx.buildExcludedScenes.begin(), ctx.buildExcludedScenes.end(), scene) == ctx.buildExcludedScenes.end();
-    });
-    const bool canPlay = static_cast<bool>(ctx.playGame) && hasBuildScene &&
-                         !ctx.runtimeBuildActive && !ctx.playActive;
-    if (!canPlay) ImGui::BeginDisabled();
-    // Baut die Runtime und startet sie im eigenen Fenster (wie im Export).
-    if (ImGui::Button(TranslateLabel("settings.run_window", "Im Fenster").c_str(), ImVec2(actionWidth, 32.f)))
-    {
-        const bool ok = ctx.playGame ? ctx.playGame() : false;
-        if (!ok && ctx.lastFileMessage.empty())
-            ctx.lastFileMessage = Translate("status.run_failed");
-    }
-    if (!canPlay) ImGui::EndDisabled();
-
-    ImGui::SameLine();
-    const bool canExport = static_cast<bool>(ctx.exportProject) && hasBuildScene &&
-                           !ctx.runtimeBuildActive;
-    if (!canExport) ImGui::BeginDisabled();
-    if (ImGui::Button(TranslateLabel("export.action", "Spiel exportieren ...").c_str(), ImVec2(actionWidth, 32.f)))
-    {
-        ImGui::OpenPopup(LocalizedLabel("export.title").c_str());
-    }
-    if (!canExport) ImGui::EndDisabled();
-    if (ImGui::IsItemHovered() && canExport)
-        ImGui::SetTooltip(Translate("export.output_tip"));
-
-    ImGui::SameLine();
-    if (ImGui::Button(LocalizedLabel("common.close").c_str(), ImVec2(actionWidth, 32.f)) ||
-        ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+    ImGui::SameLine(0.f, spacing);
+    if (EditorActionButton(LocalizedLabel("common.close").c_str(), buttonSize) ||
+        (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !ImGui::IsAnyItemActive()))
         ImGui::CloseCurrentPopup();
 
+    if (g_requestExportDialog)
+    {
+        ImGui::OpenPopup(LocalizedLabel("export.title").c_str());
+        g_requestExportDialog = false;
+    }
     DrawExportConfirmation(ctx);
     ImGui::EndPopup();
 }
@@ -2481,26 +2696,10 @@ void DrawNoProjectScreen(EditorFrameContext& ctx)
 
 }
 
-// Settings pages follow the inspector: cards with label-left rows on one grid.
-static void SettingsCard(const char* id, const char* titleKey, const char* glyph, const std::function<void()>& body)
-{
-    card::Card settingsCard;
-    if (card::Begin(settingsCard, id, Translate(titleKey), glyph, IM_COL32(125, 185, 225, 255)))
-        body();
-    card::End(settingsCard);
-}
-
-static void SettingsTip(const char* key)
-{
-    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-    ImGui::TextWrapped("%s", Translate(key));
-    ImGui::PopStyleColor();
-}
-
 static void DrawEditorGeneralSettings(EditorFrameContext& ctx)
 {
     auto& preferences = ctx.state.editorPreferences;
-    SettingsCard("##settings_general", "settings.general", ICON_LC_SETTINGS, [&] {
+    SettingsSection("##settings_general", "settings.general", ICON_LC_SETTINGS, [&] {
         value_ui::RowLabel(Translate("settings.interface_language"));
         if (ImGui::BeginCombo("##interface_language", GetEditorLanguage() == EditorLanguage::German ? "Deutsch" : "English"))
         {
@@ -2510,7 +2709,7 @@ static void DrawEditorGeneralSettings(EditorFrameContext& ctx)
         const char* themes[] = {Translate("settings.theme_dark"), Translate("settings.theme_light"),
                                 Translate("settings.theme_graphite")};
         static_assert(IM_ARRAYSIZE(themes) == kEditorThemeCount);
-        value_ui::Combo(LocalizedLabel("settings.theme").c_str(), &preferences.theme, themes, IM_ARRAYSIZE(themes));
+        value_ui::Segmented(LocalizedLabel("settings.theme").c_str(), &preferences.theme, themes, IM_ARRAYSIZE(themes));
         int scale = static_cast<int>(std::lround(preferences.uiScale * 100.f));
         if (value_ui::SliderInt(LocalizedLabel("settings.ui_scale").c_str(), &scale, 80, 150, "%d%%", ImGuiSliderFlags_AlwaysClamp))
             preferences.uiScale = scale / 100.f;
@@ -2524,10 +2723,10 @@ static void DrawEditorGeneralSettings(EditorFrameContext& ctx)
 static void DrawEditorSnapSettings(EditorFrameContext& ctx)
 {
     auto& snap = ctx.state.snap;
-    SettingsCard("##settings_grid", "toolbar.grid", ICON_LC_GRID_3X3, [&] {
+    SettingsSection("##settings_grid", "toolbar.grid", ICON_LC_GRID_3X3, [&] {
         value_ui::Checkbox(LocalizedLabel("toolbar.grid").c_str(), &snap.showGrid);
     });
-    SettingsCard("##settings_snap", "toolbar.snap", ICON_LC_MAGNET, [&] {
+    SettingsSection("##settings_snap", "toolbar.snap", ICON_LC_MAGNET, [&] {
         value_ui::Checkbox(LocalizedLabel("settings.snap_move_enabled").c_str(), &snap.moveEnabled);
         value_ui::DragFloat(LocalizedLabel("settings.move_step").c_str(), &snap.moveStep, .01f, .001f, 1000.f, "%.3f m", ImGuiSliderFlags_AlwaysClamp);
         value_ui::Checkbox(LocalizedLabel("settings.snap_rotate_enabled").c_str(), &snap.rotateEnabled);
@@ -2535,21 +2734,33 @@ static void DrawEditorSnapSettings(EditorFrameContext& ctx)
         value_ui::Checkbox(LocalizedLabel("settings.snap_scale_enabled").c_str(), &snap.scaleEnabled);
         value_ui::DragFloat(LocalizedLabel("settings.scale_step").c_str(), &snap.scaleStep, .01f, .001f, 1000.f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
     });
-    SettingsCard("##settings_snap_presets", "settings.snap_presets", ICON_LC_LAYERS, [&] {
+    SettingsSection("##settings_snap_presets", "settings.snap_presets", ICON_LC_LAYERS, [&] {
         constexpr const char* presets[] = {"settings.snap_fine", "settings.snap_coarse"};
         for (size_t i = 0; i < std::size(presets); ++i)
         {
             auto& preset = ctx.state.editorPreferences.snapPresets[i];
             ImGui::PushID(static_cast<int>(i));
+            // Preset row: its steps as text, apply and store as icons at the right (rule 4B).
             value_ui::RowLabel(Translate(presets[i]), nullptr, false);
-            if (ImGui::Button(LocalizedLabel("settings.snap_apply").c_str()))
+            const float icon = ImGui::GetFrameHeight();
+            const float spacing = ImGui::GetStyle().ItemSpacing.x;
+            const float textWidth = std::max(1.f, ImGui::GetContentRegionAvail().x - 2.f * (icon + spacing));
+            char steps[96];
+            std::snprintf(steps, sizeof(steps), "%.3f m  \xC2\xB7  %.2f\xC2\xB0  \xC2\xB7  %.3f", preset[0], preset[1], preset[2]);
+            ImGui::AlignTextToFramePadding();
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            ImGui::TextUnformatted(steps);
+            ImGui::PopStyleColor();
+            ImGui::SameLine(0.f, 0.f);
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.f, textWidth - ImGui::GetItemRectSize().x) + spacing);
+            if (SettingsIconButton(ICON_LC_MAGNET "##apply", Translate("settings.snap_apply")))
             {
                 snap.moveStep = preset[0];
                 snap.rotateStepDeg = preset[1];
                 snap.scaleStep = preset[2];
             }
-            ImGui::SameLine();
-            if (ImGui::Button(LocalizedLabel("settings.capture_steps").c_str()))
+            ImGui::SameLine(0.f, spacing);
+            if (SettingsIconButton(ICON_LC_SAVE "##capture", Translate("settings.capture_steps")))
                 preset = {snap.moveStep, snap.rotateStepDeg, snap.scaleStep};
             ImGui::PopID();
         }
@@ -2621,20 +2832,25 @@ static void DrawResetLayoutConfirm(EditorFrameContext& ctx, bool request)
 static void DrawEditorWorkflowSettings(EditorFrameContext& ctx)
 {
     auto& preferences = ctx.state.editorPreferences;
-    SettingsCard("##settings_saving", "settings.saving", ICON_LC_SAVE, [&] {
+    SettingsSection("##settings_saving", "settings.saving", ICON_LC_SAVE, [&] {
         value_ui::Checkbox(LocalizedLabel("settings.auto_save").c_str(), &preferences.autoSaveEditors);
-        SettingsTip("settings.auto_save_tip");
+        SettingsHint("settings.auto_save_tip");
         value_ui::SliderInt(LocalizedLabel("settings.backup_interval").c_str(), &preferences.backupMinutes, 0, 120, "%d min", ImGuiSliderFlags_AlwaysClamp);
-        SettingsTip("settings.backup_tip");
+        SettingsHint("settings.backup_tip");
     });
-    SettingsCard("##settings_layouts", "settings.layouts", ICON_LC_LAYOUT_TEMPLATE, [&] {
+    SettingsSection("##settings_layouts", "settings.layouts", ICON_LC_LAYOUT_TEMPLATE, [&] {
         static int slot = 0;
         const char* slots[] = {"1", "2", "3"};
-        value_ui::Combo(LocalizedLabel("settings.layout_slot").c_str(), &slot, slots, IM_ARRAYSIZE(slots));
+        // Slot row with save and load as icons at the right (rule 4B).
         const auto directory = EditorPreferencesDirectory();
         const auto file = directory.empty() ? std::filesystem::path{} : directory / ("layout-" + std::to_string(slot + 1) + ".ini");
-        value_ui::RowLabel("", nullptr, false);
-        if (ImGui::Button(LocalizedLabel("settings.save_layout").c_str()))
+        value_ui::RowLabel(Translate("settings.layout_slot"), nullptr, false);
+        const float icon = ImGui::GetFrameHeight();
+        const float spacing = ImGui::GetStyle().ItemSpacing.x;
+        ImGui::SetNextItemWidth(std::max(1.f, ImGui::GetContentRegionAvail().x - 2.f * (icon + spacing)));
+        ImGui::Combo("##layout_slot", &slot, slots, IM_ARRAYSIZE(slots));
+        ImGui::SameLine(0.f, spacing);
+        if (SettingsIconButton(ICON_LC_SAVE "##save_layout", Translate("settings.save_layout")))
         {
             size_t bytes = 0;
             const char* ini = ImGui::SaveIniSettingsToMemory(&bytes);
@@ -2645,10 +2861,10 @@ static void DrawEditorWorkflowSettings(EditorFrameContext& ctx)
             layout.append(ini, bytes);
             ctx.lastFileMessage = Translate(WriteTextFileAtomically(file, layout) ? "status.saved" : "status.save_failed");
         }
-        ImGui::SameLine();
+        ImGui::SameLine(0.f, spacing);
         std::error_code error;
         ImGui::BeginDisabled(!std::filesystem::is_regular_file(file, error));
-        if (ImGui::Button(LocalizedLabel("settings.load_layout").c_str()))
+        if (SettingsIconButton(ICON_LC_FOLDER_OPEN "##load_layout", Translate("settings.load_layout")))
         {
             std::ifstream in(file, std::ios::binary);
             if (in)
@@ -2667,10 +2883,9 @@ static void DrawEditorWorkflowSettings(EditorFrameContext& ctx)
             }
         }
         ImGui::EndDisabled();
-        ImGui::SameLine();
-        DrawResetLayoutConfirm(ctx, ImGui::Button(LocalizedLabel("menu.reset_layout").c_str()));
+        DrawResetLayoutConfirm(ctx, EditorSectionButton(LocalizedLabel("menu.reset_layout").c_str(), -1.f));
     });
-    SettingsCard("##settings_shortcuts", "settings.shortcuts", ICON_LC_TERMINAL, [&] {
+    SettingsSection("##settings_shortcuts", "settings.shortcuts", ICON_LC_TERMINAL, [&] {
         constexpr const char* labels[] = {"menu.save_scene", "menu.undo", "menu.redo", "settings.shortcut_move", "settings.shortcut_rotate", "settings.shortcut_scale"};
         for (size_t i = 0; i < std::size(labels); ++i)
         {
@@ -2697,8 +2912,7 @@ static void DrawEditorWorkflowSettings(EditorFrameContext& ctx)
             }
             ImGui::PopID();
         }
-        value_ui::RowLabel("", nullptr, false);
-        if (ImGui::Button(LocalizedLabel("settings.reset_shortcuts").c_str()))
+        if (EditorSectionButton(LocalizedLabel("settings.reset_shortcuts").c_str(), -1.f))
             preferences.shortcutKeys = {};
     });
 }
@@ -2706,13 +2920,12 @@ static void DrawEditorWorkflowSettings(EditorFrameContext& ctx)
 static void DrawEditorViewportSettings(EditorFrameContext& ctx)
 {
     EditorCameraState& cam = ctx.state.editorCamera;
-    SettingsCard("##settings_camera", "component.camera", ICON_LC_CAMERA, [&] {
+    SettingsSection("##settings_camera", "component.camera", ICON_LC_CAMERA, [&] {
         value_ui::DragFloat("FOV##CameraFOV", &cam.fovDeg, 0.5f, 10.f, 170.f, "%.1f°");
         value_ui::DragFloat((std::string(Translate("camera.near")) + "##CameraNear").c_str(), &cam.nearPlane, 0.001f, 0.001f, 10.f, "%.3f m");
         value_ui::DragFloat((std::string(Translate("camera.far")) + "##CameraFar").c_str(), &cam.farPlane, 10.f, 10.f, 100000.f, "%.0f m");
         value_ui::DragFloat((std::string(Translate("camera.speed")) + "##CameraSpeed").c_str(), &cam.moveSpeed, 1.f, 0.1f, 10000.f, "%.1f");
-        value_ui::RowLabel("", nullptr, false);
-        if (ImGui::Button(LocalizedLabel("settings.reset_camera").c_str()))
+        if (EditorSectionButton(LocalizedLabel("settings.reset_camera").c_str(), -1.f))
         {
             cam.fovDeg = 60.f;
             cam.nearPlane = 0.05f;
@@ -2725,7 +2938,7 @@ static void DrawEditorViewportSettings(EditorFrameContext& ctx)
     cam.fovDeg    = std::clamp(cam.fovDeg, 10.f, 170.f);
     cam.moveSpeed = std::max(0.1f, cam.moveSpeed);
 
-    SettingsCard("##settings_viewport", "settings.viewport", ICON_LC_MONITOR, [&] {
+    SettingsSection("##settings_viewport", "settings.viewport", ICON_LC_MONITOR, [&] {
         if (value_ui::Checkbox(TranslateLabel("settings.enable_ibl", "IBL aktiv").c_str(), &ctx.state.environmentEnableIBL))
         {
             ctx.state.ambientSource = ctx.state.environmentEnableIBL
@@ -2735,96 +2948,7 @@ static void DrawEditorViewportSettings(EditorFrameContext& ctx)
                 ctx.setEditorAmbientLight(ctx.state.ambientColor, ctx.state.ambientIntensity);
         }
         value_ui::Checkbox(TranslateLabel("settings.show_skybox", "Skybox anzeigen").c_str(), &ctx.state.showSkyboxBackground);
-        value_ui::Checkbox(TranslateLabel("settings.show_performance", "Performance-Overlay anzeigen").c_str(), &ctx.state.showPerfOverlay);
-        value_ui::Checkbox(LocalizedLabel("settings.show_profiler").c_str(), &ctx.state.showProfiler);
-        value_ui::Checkbox(TranslateLabel("settings.show_selection_outline", "Auswahl-Outline anzeigen").c_str(), &ctx.state.showSelectionOutline);
-        value_ui::Checkbox(LocalizedLabel("toolbar.icons").c_str(), &ctx.state.showEditorIcons);
-        value_ui::Checkbox(LocalizedLabel("toolbar.preview").c_str(), &ctx.state.showCameraPreview);
         value_ui::Checkbox(LocalizedLabel("toolbar.particles").c_str(), &ctx.state.playAllParticles);
-        // Reflection probe diagnostics (not saved).
-        const char* iblViews[] = { Translate("settings.ibl_debug_normal"), Translate("settings.ibl_debug_diffuse"),
-                                  Translate("settings.ibl_debug_specular") };
-        const uint32_t iblFlags[] = { 0u, DBG_VIEW_IBL_DIFF, DBG_VIEW_IBL_SPEC };
-        int iblView = ctx.state.editorDebugFlags == DBG_VIEW_IBL_DIFF ? 1
-                    : ctx.state.editorDebugFlags == DBG_VIEW_IBL_SPEC ? 2 : 0;
-        if (value_ui::Combo(LocalizedLabel("settings.ibl_debug").c_str(), &iblView, iblViews, IM_ARRAYSIZE(iblViews)))
-        {
-            ctx.state.editorDebugFlags = iblFlags[iblView];
-            if (ctx.setEditorDebugFlags)
-                ctx.setEditorDebugFlags(iblFlags[iblView]);
-        }
-        bool shadowCascadeView = ctx.state.editorDebugFlags == DBG_VIEW_SHADOW_CASCADE;
-        if (value_ui::Checkbox(LocalizedLabel("settings.shadow_cascade_debug").c_str(), &shadowCascadeView))
-        {
-            ctx.state.editorDebugFlags = shadowCascadeView ? DBG_VIEW_SHADOW_CASCADE : 0u;
-            if (ctx.setEditorDebugFlags)
-                ctx.setEditorDebugFlags(ctx.state.editorDebugFlags);
-        }
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("%s", Translate("settings.shadow_cascade_debug_tip"));
-        const char* probeViews[] = { Translate("probe.debug_none"), Translate("probe.debug_index"),
-                                     Translate("probe.debug_weight"), Translate("probe.debug_so") };
-        int probeView = static_cast<int>(std::min(ctx.state.probeDebugView, 3u));
-        if (value_ui::Combo(LocalizedLabel("probe.debug_view").c_str(), &probeView, probeViews, IM_ARRAYSIZE(probeViews)))
-            ctx.state.probeDebugView = static_cast<uint32_t>(probeView);
-        // Surface cache GI: the values that shape the image are project settings
-        // (Project settings > Rendering, DrawProjectRenderSettings); here only
-        // checks, comparison switches and debug views of the running GI.
-        if (ctx.surfaceCacheAvailable && ctx.state.surfaceCacheEnabled)
-        {
-            ImGui::TextDisabled("%s", Translate("surface_cache.project_hint"));
-            value_ui::Checkbox(LocalizedLabel("surface_cache.apply").c_str(), &ctx.state.surfaceCacheApply);
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", Translate("surface_cache.apply_tip"));
-            if (!ctx.state.radianceCascades)
-            {
-                value_ui::Checkbox(LocalizedLabel("surface_cache.final_gather").c_str(), &ctx.state.surfaceCacheFinalGather);
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("%s", Translate("surface_cache.final_gather_tip"));
-            }
-            const char* giViews[] = { Translate("surface_cache.view_none"), Translate("surface_cache.view_normal"),
-                                      Translate("surface_cache.view_distance"), Translate("surface_cache.view_instance"),
-                                      Translate("surface_cache.view_nodes"), Translate("surface_cache.view_cells"),
-                                      Translate("surface_cache.view_irradiance"), Translate("surface_cache.view_samples"),
-                                      Translate("surface_cache.view_shaded_irradiance"),
-                                      Translate("surface_cache.view_shaded_indirect"),
-                                      Translate("surface_cache.view_shaded_coverage"),
-                                      Translate("surface_cache.view_shaded_specular") };
-            int giView = static_cast<int>(std::min(ctx.state.surfaceCacheDebugView, 11u));
-            if (value_ui::Combo(LocalizedLabel("surface_cache.debug_view").c_str(), &giView, giViews, IM_ARRAYSIZE(giViews)))
-                ctx.state.surfaceCacheDebugView = static_cast<uint32_t>(giView);
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", Translate("surface_cache.debug_view_tip"));
-            if (ctx.state.surfaceCacheDebugView < 8u)
-                value_ui::SliderFloat(LocalizedLabel("surface_cache.overlay").c_str(), &ctx.state.surfaceCacheOverlay,
-                                      0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-            if (ctx.state.surfaceCacheDebugView == 2u)
-                value_ui::SliderFloat(LocalizedLabel("surface_cache.distance").c_str(), &ctx.state.surfaceCacheDistance,
-                                      1.f, 500.f, "%.0f m", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
-            value_ui::RowLabel("", nullptr, false);
-            if (ctx.surfaceCacheBenchRunning) ImGui::BeginDisabled();
-            if (ImGui::Button(LocalizedLabel("surface_cache.bench").c_str()) && ctx.startSurfaceCacheBench)
-                ctx.startSurfaceCacheBench();
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                ImGui::SetTooltip("%s", Translate("surface_cache.bench_tip"));
-            ImGui::SameLine();
-            if (ImGui::Button(LocalizedLabel("surface_cache.check").c_str()) && ctx.checkSurfaceCache)
-                ctx.checkSurfaceCache();
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                ImGui::SetTooltip("%s", Translate("surface_cache.check_tip"));
-            ImGui::SameLine();
-            if (ImGui::Button(LocalizedLabel("surface_cache.reset").c_str()) && ctx.resetSurfaceCache)
-                ctx.resetSurfaceCache();
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                ImGui::SetTooltip("%s", Translate("surface_cache.reset_tip"));
-            if (ctx.surfaceCacheBenchRunning) ImGui::EndDisabled();
-            if (!ctx.surfaceCacheStatus.empty())
-                ImGui::TextDisabled("%s", ctx.surfaceCacheStatus.c_str());
-            if (!ctx.surfaceCacheCheckResult.empty())
-                ImGui::TextWrapped("%s", ctx.surfaceCacheCheckResult.c_str());
-            for (const std::string& line : ctx.surfaceCacheBenchResults)
-                ImGui::TextWrapped("%s", line.c_str());
-        }
         if (value_ui::ColorEdit3(LocalizedLabel("settings.background").c_str(), ctx.state.backgroundColor.data()))
         {
             if (ctx.setEditorBackgroundColor)
@@ -2832,7 +2956,7 @@ static void DrawEditorViewportSettings(EditorFrameContext& ctx)
         }
     });
     auto& preferences = ctx.state.editorPreferences;
-    SettingsCard("##settings_controls", "settings.controls", ICON_LC_MOUSE_POINTER_2, [&] {
+    SettingsSection("##settings_controls", "settings.controls", ICON_LC_MOUSE_POINTER_2, [&] {
         value_ui::SliderFloat(LocalizedLabel("settings.mouse_sensitivity").c_str(), &preferences.mouseSensitivity, .1f, 4.f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
         value_ui::Checkbox(LocalizedLabel("settings.invert_mouse_y").c_str(), &preferences.invertMouseY);
         value_ui::SliderFloat(LocalizedLabel("settings.gizmo_size").c_str(), &preferences.gizmoScale, .5f, 2.f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
@@ -2889,8 +3013,7 @@ static void DrawToolPathRow(EditorFrameContext& ctx, const char* labelKey, const
 static void DrawEditorBuildToolSettings(EditorFrameContext& ctx)
 {
     auto& preferences = ctx.state.editorPreferences;
-    SettingsCard("##settings_build_tools", "settings.build_tools", ICON_LC_WRENCH, [&] {
-        SettingsTip("settings.build_tools_tip");
+    SettingsSection("##settings_build_tools", "settings.build_tools", ICON_LC_WRENCH, [&] {
         DrawToolPathRow(ctx, "settings.tool_visual_studio", "tool_vs", preferences.toolVisualStudio, true);
         DrawToolPathRow(ctx, "settings.tool_cmake", "tool_cmake", preferences.toolCMake, false);
         DrawToolPathRow(ctx, "settings.tool_ninja", "tool_ninja", preferences.toolNinja, false);
@@ -2900,55 +3023,56 @@ static void DrawEditorBuildToolSettings(EditorFrameContext& ctx)
         int jobs = preferences.buildJobs;
         if (value_ui::InputInt(LocalizedLabel("settings.build_jobs").c_str(), &jobs))
             preferences.buildJobs = std::clamp(jobs, 1, 64);
-        SettingsTip("settings.build_jobs_tip");
+        SettingsHint("settings.build_jobs_tip");
 
         if (!ctx.startBuildToolsCheck || !ctx.buildToolsCheckResult)
             return;
         std::string report;
         bool ok = false;
         const bool running = ctx.buildToolsCheckResult(report, ok);
-        value_ui::RowLabel("", nullptr, false);
         ImGui::BeginDisabled(running);
-        if (ImGui::Button(LocalizedLabel("settings.tool_check").c_str()))
+        if (EditorSectionButton(LocalizedLabel("settings.tool_check").c_str(), -1.f))
             ctx.startBuildToolsCheck(preferences);
         ImGui::EndDisabled();
-        ImGui::SameLine();
-        ImGui::TextDisabled("%s", Translate(running ? "settings.tool_checking" : "settings.tool_check_hint"));
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s", Translate("settings.tool_check_hint"));
+        if (running)
+            ImGui::TextDisabled("%s", Translate("settings.tool_checking"));
         if (!running && !report.empty())
         {
             if (!ok) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.f, .45f, .4f, 1.f));
             ImGui::TextWrapped("%s", report.c_str());
             if (!ok) ImGui::PopStyleColor();
         }
-    });
+    }, "settings.build_tools_tip");
 }
 
 static void DrawEditorMcpSettings(EditorFrameContext& ctx)
 {
     auto& preferences = ctx.state.editorPreferences;
-    SettingsCard("##settings_mcp", "settings.mcp", ICON_LC_SPARKLES, [&] {
+    SettingsSection("##settings_mcp", "settings.mcp", ICON_LC_SPARKLES, [&] {
         value_ui::Checkbox(LocalizedLabel("settings.mcp_enabled").c_str(), &preferences.mcpServer);
         value_ui::Checkbox(LocalizedLabel("settings.mcp_scene_edits").c_str(), &preferences.mcpAllowSceneEdits);
-        SettingsTip("settings.mcp_scene_edits_tip");
+        SettingsHint("settings.mcp_scene_edits_tip");
         int port = preferences.mcpPort;
         if (value_ui::InputInt(LocalizedLabel("settings.mcp_port").c_str(), &port))
             preferences.mcpPort = std::clamp(port, 1024, 65535);
-        value_ui::RowLabel("", nullptr, false);
+        value_ui::RowLabel("URL");
         ImGui::TextDisabled("http://127.0.0.1:%d/mcp", preferences.mcpPort);
-        SettingsTip("settings.mcp_tip");
+        SettingsHint("settings.mcp_tip");
     });
 }
 
 static void DrawEditorAssistantSettings(EditorFrameContext& ctx)
 {
     auto& preferences = ctx.state.editorPreferences;
-    SettingsCard("##settings_assistant", "settings.assistant", ICON_LC_SPARKLES, [&] {
+    SettingsSection("##settings_assistant", "settings.assistant", ICON_LC_SPARKLES, [&] {
         const char* backends[] = {Translate("settings.assistant_claude"), Translate("settings.assistant_openai")};
-        value_ui::Combo(LocalizedLabel("settings.assistant_backend").c_str(), &preferences.assistantBackend,
+        value_ui::Segmented(LocalizedLabel("settings.assistant_backend").c_str(), &preferences.assistantBackend,
                         backends, IM_ARRAYSIZE(backends));
         if (preferences.assistantBackend != 1)
         {
-            SettingsTip("settings.assistant_claude_tip");
+            SettingsHint("settings.assistant_claude_tip");
             return;
         }
         static std::array<char, 512> url{};
@@ -2976,13 +3100,13 @@ static void DrawEditorAssistantSettings(EditorFrameContext& ctx)
         ImGui::SameLine();
         if (ImGui::Button("LM Studio"))
             preferences.assistantBaseUrl = "http://localhost:1234/v1";
-        SettingsTip("settings.assistant_openai_tip");
+        SettingsHint("settings.assistant_openai_tip");
     });
 }
 
 static void DrawEditorExternalTools(EditorFrameContext& ctx)
 {
-    SettingsCard("##settings_code_editor", "settings.code_editor", ICON_LC_CODE, [&] {
+    SettingsSection("##settings_code_editor", "settings.code_editor", ICON_LC_CODE, [&] {
         value_ui::InputText(LocalizedLabel("settings.executable").c_str(), ctx.state.codeEditorExecutableBuffer.data(),
                             ctx.state.codeEditorExecutableBuffer.size());
         value_ui::InputText(LocalizedLabel("settings.arguments").c_str(), ctx.state.codeEditorArgumentsBuffer.data(),
@@ -3005,58 +3129,63 @@ static void DrawEditorExternalTools(EditorFrameContext& ctx)
             if (&preset != &presets[std::size(presets) - 1])
                 ImGui::SameLine();
         }
-        SettingsTip("settings.code_editor_tip");
+        SettingsHint("settings.code_editor_tip");
     });
     DrawEditorBuildToolSettings(ctx);
     DrawEditorMcpSettings(ctx);
     DrawEditorAssistantSettings(ctx);
 }
 
+// Editor settings take effect and are saved at once (as in Unity and VS Code):
+// after every finished edit and when the window closes.
+static void SaveEditorSettingsNow(EditorFrameContext& ctx)
+{
+    auto& preferences = ctx.state.editorPreferences;
+    preferences.lastProject = GetEditorPreferences().lastProject;
+    const bool personalSaved = SaveEditorPreferences(preferences);
+    const bool projectSaved = !ctx.saveEditorSettings || ctx.saveEditorSettings();
+    if (!personalSaved || !projectSaved)
+        ctx.lastFileMessage = Translate("status.save_failed");
+}
+
 static void DrawEditorSettingsDialog(EditorFrameContext& ctx)
 {
+    static bool wasOpen = false;
+    static bool wasEditing = false;
     if (!ctx.state.cameraSettingsOpen)
+    {
+        if (wasOpen)
+            SaveEditorSettingsNow(ctx);
+        wasOpen = false;
+        wasEditing = false;
         return;
+    }
+    wasOpen = true;
 
     ProjectDialogStyle dialogStyle;
-    SetProjectDialogSize(620.f, 660.f);
+    SetProjectDialogSize(780.f, 660.f);
     const std::string settingsTitle = LocalizedLabel("menu.editor_settings");
     KeepNextWindowInMainViewport(settingsTitle);
     if (ImGui::Begin(settingsTitle.c_str(), &ctx.state.cameraSettingsOpen, ImGuiWindowFlags_NoCollapse))
     {
-        ImGui::BeginChild("##EditorSettingsBody", ImVec2(0.f, -52.f));
-        if (ImGui::BeginTabBar("##EditorSettingsTabs", ImGuiTabBarFlags_FittingPolicyScroll))
-        {
-            struct Tab { const char* name; void (*draw)(EditorFrameContext&); };
-            const Tab tabs[] = {
-                {"settings.general", DrawEditorGeneralSettings},
-                {"settings.viewport", DrawEditorViewportSettings},
-                {"settings.snap_grid", DrawEditorSnapSettings},
-                {"settings.external_tools", DrawEditorExternalTools},
-                {"settings.workflow", DrawEditorWorkflowSettings}
-            };
-            for (const auto& tab : tabs)
-            {
-                if (ImGui::BeginTabItem(LocalizedLabel(tab.name).c_str()))
-                {
-                    // One label column for every card of the page, as in the inspector.
-                    value_ui::InlineLabelScope rows;
-                    tab.draw(ctx);
-                    ImGui::EndTabItem();
-                }
-            }
-            ImGui::EndTabBar();
-        }
-        ImGui::EndChild();
-        if (ImGui::Button(LocalizedLabel("settings.apply").c_str(), ImVec2(130.f, 32.f)))
-        {
-            auto& preferences = ctx.state.editorPreferences;
-            preferences.lastProject = GetEditorPreferences().lastProject;
-            const bool personalSaved = SaveEditorPreferences(preferences);
-            const bool projectSaved = !ctx.saveEditorSettings || ctx.saveEditorSettings();
-            ctx.lastFileMessage = Translate(personalSaved && projectSaved ? "status.saved" : "status.save_failed");
-        }
-        ImGui::SameLine();
-        if (ImGui::Button(LocalizedLabel("common.close").c_str(), ImVec2(130.f, 32.f)) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+        static int page = 0;
+        static std::array<char, 64> search{};
+        const SettingsPage pages[] = {
+            {"settings.general", ICON_LC_SETTINGS, [&] { DrawEditorGeneralSettings(ctx); }},
+            {"settings.viewport", ICON_LC_MONITOR, [&] { DrawEditorViewportSettings(ctx); }},
+            {"settings.snap_grid", ICON_LC_MAGNET, [&] { DrawEditorSnapSettings(ctx); }},
+            {"settings.external_tools", ICON_LC_WRENCH, [&] { DrawEditorExternalTools(ctx); }},
+            {"settings.workflow", ICON_LC_LAYOUT_TEMPLATE, [&] { DrawEditorWorkflowSettings(ctx); }},
+        };
+        DrawSettingsPages("##editor_settings", pages, IM_ARRAYSIZE(pages), page, search, 0.f);
+
+        // Save once an edit is finished (drag released, text confirmed, box clicked).
+        const bool focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+        const bool active = ImGui::IsAnyItemActive();
+        if (wasEditing && !active)
+            SaveEditorSettingsNow(ctx);
+        wasEditing = focused && active;
+        if (focused && !active && ImGui::IsKeyPressed(ImGuiKey_Escape, false))
             ctx.state.cameraSettingsOpen = false;
     }
     ImGui::End();

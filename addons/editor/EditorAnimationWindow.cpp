@@ -107,6 +107,7 @@ struct WindowState
     bool controllerHasBound = false;
     uint64_t controllerVersion = ~0ull;  // graph version controllerBound was taken from
     bool controllerPaused = false;
+    std::string controllerSolo;          // state selected in the graph: the preview plays only it
     std::string controllerAsked;         // preview start already requested for this path + object
     EntityID followSelected = NULL_ENTITY; // selection FollowSelection reacted to last
     // Clips opened on purpose (inspector, asset browser) win over the controller
@@ -1326,7 +1327,33 @@ void TickControllerPreview(EditorFrameContext& ctx, const TargetNodes& nodes)
     if (AnimationPlayerComponent* preview = ctx.world.Get<AnimationPlayerComponent>(w.copyRoot))
         if (const auto* original = ctx.world.Get<AnimationPlayerComponent>(w.target))
             preview->retargetMap = original->retargetMap;
+    // A state selected in the graph plays alone: entered at once, its
+    // transitions do not fire, a clip that does not loop starts again.
+    const auto soloState = [&]() -> int32_t {
+        AnimationPlayerComponent* solo = w.controllerSolo.empty() ? nullptr : ctx.world.Get<AnimationPlayerComponent>(w.copyRoot);
+        if (!solo || !solo->controllerState.controller)
+            return -1;
+        return solo->controllerState.controller->FindState(w.controllerSolo);
+    };
+    const auto holdSolo = [&](bool restartAtEnd) {
+        const int32_t state = soloState();
+        if (state < 0)
+            return;
+        auto& runtime = ctx.world.Get<AnimationPlayerComponent>(w.copyRoot)->controllerState;
+        const auto& compiled = *runtime.controller;
+        const auto& desc = compiled.states[static_cast<size_t>(state)];
+        const bool ended = restartAtEnd && !desc.looping && desc.duration > 0.f && runtime.instance.current == state &&
+                           runtime.instance.currentTime > desc.duration + 0.5f;
+        if (runtime.instance.current != state || ended)
+        {
+            ::engine::addons::animation::CrossFadeToState(compiled, runtime.instance, state, 0.f);
+            runtime.instance.previous = -1;
+            runtime.instance.previousFrozen = false;
+        }
+    };
+    holdSolo(true);
     w.controllerSystem->UpdatePlayer(ctx.world, w.copyRoot, w.controllerPaused ? 0.f : ImGui::GetIO().DeltaTime);
+    holdSolo(false);
     if (const auto& fired = w.controllerSystem->FiredEvents(); !fired.empty())
     {
         w.previewEventName = fired.back().event->name;
@@ -2482,7 +2509,7 @@ void DrawKeyDetails()
     const std::string linearLabel = Translate("animation.interp_linear");
     const std::string stepLabel = Translate("animation.interp_step");
     const char* const items[] = {linearLabel.c_str(), stepLabel.c_str()};
-    if (value_ui::Combo((std::string(Translate("animation.interpolation")) + "##key_interp").c_str(), &interpolation, items, 2))
+    if (value_ui::Segmented((std::string(Translate("animation.interpolation")) + "##key_interp").c_str(), &interpolation, items, 2))
     {
         BeginGesture();
         channel.interpolation = interpolation == 1 ? AnimationInterpolation::Step : AnimationInterpolation::Linear;
@@ -3380,14 +3407,21 @@ void FollowSelection(EditorFrameContext& ctx)
 // own or the rig's top animator. Outside Play only.
 static EntityID FindControllerPreviewCandidate(EditorFrameContext& ctx, const std::string& controllerPath)
 {
-    const EntityID selected = ctx.state.selectedEntity;
-    if (controllerPath.empty() || ctx.playActive || !selected.IsValid() || !ctx.world.IsAlive(selected) ||
-        ctx.world.Has<EditorRuntimeGizmoTag>(selected))
+    if (controllerPath.empty() || ctx.playActive)
         return NULL_ENTITY;
-    for (const EntityID id : {selected, AnimatorTarget(ctx, selected)})
-        if (const auto* player = ctx.world.Get<AnimationPlayerComponent>(id); player && player->controllerAssetPath == controllerPath)
-            return id;
-    return NULL_ENTITY;
+    const EntityID selected = ctx.state.selectedEntity;
+    if (selected.IsValid() && ctx.world.IsAlive(selected) && !ctx.world.Has<EditorRuntimeGizmoTag>(selected))
+        for (const EntityID id : {selected, AnimatorTarget(ctx, selected)})
+            if (const auto* player = ctx.world.Get<AnimationPlayerComponent>(id); player && player->controllerAssetPath == controllerPath)
+                return id;
+    // Nothing fitting selected (controller opened from the asset browser): the
+    // first figure of the scene that uses this controller.
+    EntityID found = NULL_ENTITY;
+    ctx.world.View<AnimationPlayerComponent>([&](EntityID id, AnimationPlayerComponent& player) {
+        if (!found.IsValid() && player.controllerAssetPath == controllerPath && !ctx.world.Has<EditorRuntimeGizmoTag>(id))
+            found = id;
+    });
+    return found;
 }
 
 static void BeginControllerPreview(EditorFrameContext& ctx, EntityID target, const std::string& controllerPath)
@@ -3399,6 +3433,7 @@ static void BeginControllerPreview(EditorFrameContext& ctx, EntityID target, con
     w.controllerMode = true;
     w.controllerPath = controllerPath;
     w.controllerAsked.clear();
+    w.controllerSolo.clear();
     w.recording = false;
     w.playing = false;
 }
@@ -3723,9 +3758,20 @@ bool CreateAnimationClip(EditorFrameContext& ctx, EntityID entity)
     return ctx.assetPipeline && CreateAnimation(ctx, entity);
 }
 
+void SoloControllerPreviewState(const std::string& stateName)
+{
+    W().controllerSolo = stateName;
+}
+
+const std::string& ControllerPreviewSolo()
+{
+    return W().controllerSolo;
+}
+
 void StopControllerPreview(EditorFrameContext& ctx)
 {
     WindowState& w = W();
+    w.controllerSolo.clear();
     w.controllerRequested = false;
     w.controllerPaused = false;
     if (w.session && w.controllerMode)
@@ -3918,7 +3964,7 @@ bool DrawAnimationKeyCard(EditorFrameContext& ctx)
     WindowState& w = W();
     if (ctx.state.animationWindowOpen && !ctx.playActive && EventSelected())
     {
-        value_ui::InlineLabelScope rows;
+        value_ui::GridScope grid;   // same grid as the inspector
         card::Card eventCard;
         if (card::Begin(eventCard, "##animation_event_card", "Event", ICON_LC_ACTIVITY, IM_COL32(232, 163, 58, 255)))
             DrawEventDetails();
@@ -3928,7 +3974,7 @@ bool DrawAnimationKeyCard(EditorFrameContext& ctx)
     if (!ctx.state.animationWindowOpen || !w.session || ctx.playActive || w.selection.empty() || w.modelMode)
         return false;
     // Same label column as the inspector's component rows.
-    value_ui::InlineLabelScope rows;
+    value_ui::GridScope grid;
     card::Card keyCard;
     if (card::Begin(keyCard, "##animation_key_card", "Keyframe", ICON_LC_PLAY, IM_COL32(120, 215, 195, 255)))
         DrawKeyDetails();
@@ -4159,6 +4205,8 @@ int SelectedAnimationEvent() { return -1; }
 bool DeleteSelectedAnimationEvent() { return false; }
 bool AnimationEventScreenPosition(int, float&, float&) { return false; }
 void StartControllerPreview(EditorFrameContext&) {}
+void SoloControllerPreviewState(const std::string&) {}
+const std::string& ControllerPreviewSolo() { static const std::string none; return none; }
 void StopControllerPreview(EditorFrameContext&) {}
 bool CreateAnimationClip(EditorFrameContext&, EntityID) { return false; }
 void SetAnimationPreviewTime(float) {}

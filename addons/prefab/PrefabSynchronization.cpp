@@ -354,6 +354,7 @@ void ApplyScripts(ecs::World& world, EntityID entity, const PrefabEntityRecord& 
         }
         // The script object, started flag and non-exposed runtime state survive.
         it->fieldValues = wanted.fieldValues;
+        it->enabled = wanted.enabled;
         if (registry && it->script)
             for (const auto& [field, value] : wanted.fieldValues)
                 (void)registry->WriteField(*it->script, it->className, field, value);

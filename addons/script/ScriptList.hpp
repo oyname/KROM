@@ -22,6 +22,8 @@ struct ScriptInstance
     std::unique_ptr<ComponentScript> script;
     std::unordered_map<std::string, ScriptFieldValue> fieldValues;
     bool                             started = false;
+    // Off: no callbacks at all; OnStart runs once it is switched on (saved).
+    bool                             enabled = true;
     // From the registry when created there; true (runs OnFixedUpdate) otherwise.
     bool                             hasFixedUpdate = true;
 

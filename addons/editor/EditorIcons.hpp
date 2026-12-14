@@ -29,6 +29,7 @@
 #define ICON_LC_EYE             "\xEE\x82\xBE" // U+E0BE
 #define ICON_LC_FILE            "\xEE\x83\x84" // U+E0C4
 #define ICON_LC_FILE_CODE       "\xEE\x83\x87" // U+E0C7
+#define ICON_LC_EXTERNAL_LINK   "\xEE\x82\xBD" // U+E0BD
 #define ICON_LC_FILE_PLUS       "\xEE\x83\x8D" // U+E0CD
 #define ICON_LC_FILTER          "\xEE\x83\x95" // U+E0D5
 #define ICON_LC_FLASHLIGHT      "\xEE\x83\x98" // U+E0D8
@@ -36,6 +37,7 @@
 #define ICON_LC_FOLDER_OPEN     "\xEE\x89\x87" // U+E247
 #define ICON_LC_GLOBE           "\xEE\x83\xAB" // U+E0EB
 #define ICON_LC_GRID_3X3        "\xEE\x83\xAC" // U+E0EC
+#define ICON_LC_HAND            "\xEE\x87\x97" // U+E1D7
 #define ICON_LC_IMAGE           "\xEE\x83\xB9" // U+E0F9
 #define ICON_LC_INFO            "\xEE\x83\xBE" // U+E0FE
 #define ICON_LC_LAYERS          "\xEE\x84\x84" // U+E104

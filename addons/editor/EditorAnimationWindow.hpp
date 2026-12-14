@@ -88,5 +88,8 @@ bool AnimationEventScreenPosition(int index, float& x, float& y);
 void StartControllerPreview(EditorFrameContext& ctx);
 // Ends the controller preview; the window goes back to the object's clips (gizmos included).
 void StopControllerPreview(EditorFrameContext& ctx);
+// State selected in the graph: the preview plays only that state ("" = the whole controller).
+void SoloControllerPreviewState(const std::string& stateName);
+[[nodiscard]] const std::string& ControllerPreviewSolo();
 
 } // namespace engine::renderer::addons::editor

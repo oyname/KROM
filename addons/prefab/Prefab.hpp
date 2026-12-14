@@ -42,6 +42,7 @@ struct PrefabEntityRecord
     {
         std::string className;
         std::string instanceName;
+        bool        enabled = true;
         std::unordered_map<std::string, script::ScriptFieldValue> fieldValues;
     };
 

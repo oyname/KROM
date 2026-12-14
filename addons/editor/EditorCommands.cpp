@@ -1354,6 +1354,7 @@ static EntityID DuplicateEntitySelfRaw(EditorFrameContext& ctx, EntityID source)
             const size_t index = target->Instances_Mutable().size() - 1u;
             target->Instances_Mutable()[index].instanceName = instance.instanceName;
             target->Instances_Mutable()[index].fieldValues = instance.fieldValues;
+            target->Instances_Mutable()[index].enabled = instance.enabled;
             if (live)
                 target->ApplyStoredFieldValues(index, *ctx.scriptRegistry);
         }

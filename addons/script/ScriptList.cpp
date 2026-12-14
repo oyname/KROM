@@ -146,7 +146,7 @@ void ScriptList::Update(float deltaTime, EntityID entity, const ScriptServices& 
     ScriptFrameContext ctx{ deltaTime, entity, services };
     for (auto& inst : m_instances)
     {
-        if (!inst.script) continue;
+        if (!inst.script || !inst.enabled) continue;
         if (!inst.started)
         {
             inst.script->OnStart(ctx);
@@ -163,7 +163,7 @@ void ScriptList::FixedUpdate(float fixedDeltaTime, EntityID entity, const Script
     ScriptFrameContext ctx{ fixedDeltaTime, entity, services, true };
     for (auto& inst : m_instances)
     {
-        if (!inst.script || !inst.started) continue;
+        if (!inst.script || !inst.enabled || !inst.started) continue;
         inst.script->OnFixedUpdate(ctx);
     }
 }
@@ -173,7 +173,7 @@ bool ScriptList::NeedsFixedUpdate(const ecs::World& world, EntityID entity) cons
     if (!IsEntityActiveInHierarchy(world, entity))
         return false;
     for (const auto& inst : m_instances)
-        if (inst.script && inst.started && inst.hasFixedUpdate)
+        if (inst.script && inst.enabled && inst.started && inst.hasFixedUpdate)
             return true;
     return false;
 }
@@ -185,7 +185,7 @@ void ScriptList::LateUpdate(float deltaTime, EntityID entity, const ScriptServic
     ScriptFrameContext ctx{ deltaTime, entity, services };
     for (auto& inst : m_instances)
     {
-        if (!inst.script || !inst.started) continue;
+        if (!inst.script || !inst.enabled || !inst.started) continue;
         inst.script->OnLateUpdate(ctx);
     }
 }
@@ -195,7 +195,7 @@ void ScriptList::NotifyTrigger(bool enter, EntityID entity, EntityID other, cons
     ScriptFrameContext ctx{ 0.0f, entity, services };
     for (auto& inst : m_instances)
     {
-        if (!inst.script || !inst.started) continue;
+        if (!inst.script || !inst.enabled || !inst.started) continue;
         if (enter) inst.script->OnTriggerEnter(ctx, other);
         else       inst.script->OnTriggerExit(ctx, other);
     }
@@ -206,7 +206,7 @@ void ScriptList::NotifyCollision(bool enter, EntityID entity, EntityID other, co
     ScriptFrameContext ctx{ 0.0f, entity, services };
     for (auto& inst : m_instances)
     {
-        if (!inst.script || !inst.started) continue;
+        if (!inst.script || !inst.enabled || !inst.started) continue;
         if (enter) inst.script->OnCollisionEnter(ctx, other);
         else       inst.script->OnCollisionExit(ctx, other);
     }
@@ -217,7 +217,7 @@ void ScriptList::NotifyEvent(const ScriptEvent& event, EntityID entity, const Sc
     ScriptFrameContext ctx{ 0.0f, entity, services };
     for (auto& inst : m_instances)
     {
-        if (!inst.script || !inst.started) continue;
+        if (!inst.script || !inst.enabled || !inst.started) continue;
         inst.script->OnEvent(ctx, event);
     }
 }

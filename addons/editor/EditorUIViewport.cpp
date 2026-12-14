@@ -126,7 +126,7 @@ static std::array<OBBFace, 6> ComputeBoxFaces(const math::Mat4& entityWorld, con
 // Box whose faces get drag handles: the box shape of the collider that is open
 // in the inspector, else the trigger box (OBBComponent), else the box of a
 // post-process volume (turns with the entity, scale ignored).
-enum class EditableBoxSource { Collider, Obb, PostProcessVolume };
+enum class EditableBoxSource { Collider, Obb, PostProcessVolume, ReflectionProbe };
 
 struct EditableBox
 {
@@ -173,6 +173,14 @@ static bool FindEditableBox(EditorFrameContext& ctx, EntityID entity, EditableBo
         out = { math::Mat4::TRS(wtc->position, wtc->rotation.Normalized(), {1.f, 1.f, 1.f}),
                 math::Quat::Identity(), &volume->extents, &volume->boxOffset, 0.05f,
                 EditableBoxSource::PostProcessVolume };
+        return true;
+    }
+    // Reflection probe: same box model as the volume (turns with the entity, no scale).
+    if (auto* probe = ctx.world.Get<ReflectionProbeComponent>(entity))
+    {
+        out = { math::Mat4::TRS(wtc->position, wtc->rotation.Normalized(), {1.f, 1.f, 1.f}),
+                math::Quat::Identity(), &probe->extents, &probe->boxOffset, 0.05f,
+                EditableBoxSource::ReflectionProbe };
         return true;
     }
     return false;
@@ -1750,7 +1758,9 @@ void UpdateOBBHandles(EditorFrameContext& ctx)
     // ── Drag starten ──
     if (st.obbHoveredFace >= 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
     {
-        if (box.source == EditableBoxSource::PostProcessVolume)
+        if (box.source == EditableBoxSource::ReflectionProbe)
+            BeginPendingComponentEdit<ReflectionProbeComponent>(ctx, "viewport.obb", "history.probe_size", selected);
+        else if (box.source == EditableBoxSource::PostProcessVolume)
             BeginPendingComponentEdit<PostProcessVolumeComponent>(ctx, "viewport.obb", "history.ppv_box", selected);
         else if (box.source == EditableBoxSource::Collider)
             BeginPendingComponentEdit<ColliderComponent>(ctx, "viewport.obb", "history.edit_collider", selected);

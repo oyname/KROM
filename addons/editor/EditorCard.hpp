@@ -7,6 +7,7 @@
 
 #include "addons/editor/EditorIcons.hpp"
 #include "addons/editor/EditorTheme.hpp"
+#include "addons/editor/EditorValueClipboard.hpp"
 #include "imgui.h"
 
 #include <algorithm>
@@ -14,7 +15,7 @@
 
 namespace engine::renderer::addons::editor::card {
 
-inline constexpr float kInset = 7.f;
+inline constexpr float kInset = 6.f;
 
 struct Card
 {
@@ -24,77 +25,183 @@ struct Card
     float right = 0.f;
     float headerBottom = 0.f;
     bool open = false;
+    bool skipped = false;              // hidden by the settings search; End() does nothing
+    ImVec2 headerMin{}, headerMax{};
+    float titleRight = 0.f;
+    std::string* previousRecorder = nullptr;
+    bool disabledBody = false;         // switched-off section shown by the search
 };
 
-// Starts a card. `width` <= 0 takes the available width. Returns whether the
-// card is open; End() must be called either way.
-inline bool Begin(Card& card, const char* id, const char* title, const char* glyph, ImU32 iconColor,
-                  float width = 0.f, bool defaultOpen = true)
+// Draws the page title once, before the first section of a page that the
+// settings search shows.
+inline void DrawPendingSearchTitle()
 {
-    ImGui::Dummy(ImVec2(0.f, 4.f));
+    value_ui::SettingsSearch& search = value_ui::Search();
+    if (!search.pendingTitle) return;
+    if (search.matched) ImGui::Dummy(ImVec2(0.f, 6.f));
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextUnformatted(search.pendingTitle);
+    ImGui::PopStyleColor();
+    search.pendingTitle = nullptr;
+}
+
+// Starts a section: a header bar across the full width (fold triangle,
+// optional on/off checkbox, coloured icon, title), like a component header in
+// the inspector, and its rows below. No box around it (doc/EDITOR_UI_RULES.md).
+// With `enabled` the section is a feature that can be switched off: its rows
+// show only while it is on (Unity's post-processing overrides).
+// Returns whether the rows are drawn; End() must be called either way.
+inline bool BeginSection(Card& card, const char* id, const char* title, const char* glyph, ImU32 iconColor,
+                         float width, bool defaultOpen, bool* enabled, bool canToggle)
+{
+    card.open = false;
+    card.skipped = false;
+    card.drawList = nullptr;
+    card.previousRecorder = nullptr;
+    card.disabledBody = false;
+    value_ui::SettingsSearch& search = value_ui::Search();
+    std::string* labels = nullptr;
+    bool forceOpen = false;
+    if (search.indexing || !search.filter.empty())
+    {
+        labels = &value_ui::SearchIndex()[ImHashStr(id)];
+        forceOpen = search.indexAll;
+        if (!search.filter.empty() && !search.indexAll)
+        {
+            const bool match = search.showAll || value_ui::MatchesSearch(title) ||
+                               labels->find(search.filter) != std::string::npos;
+            if (!match)
+            {
+                card.skipped = true;
+                return false;
+            }
+            DrawPendingSearchTitle();
+            search.matched = true;
+            forceOpen = true;
+        }
+    }
+
+    ImGui::Dummy(ImVec2(0.f, 3.f));
     const ImVec2 start = ImGui::GetCursorScreenPos();
     const float contentWidth = width > 0.f ? width : ImGui::GetContentRegionAvail().x;
     card.drawList = ImGui::GetWindowDrawList();
-    card.min = ImVec2(start.x - 2.f, start.y);
-    card.right = start.x + contentWidth + 3.f;
-    card.splitter.Split(card.drawList, 2);
-    card.splitter.SetCurrentChannel(card.drawList, 1);
+    card.min = start;
+    card.right = start.x + contentWidth;
 
     ImGui::PushID(id);
     bool& open = *ImGui::GetStateStorage()->GetBoolRef(ImGui::GetID("##card_open"), defaultOpen);
-    const float headerHeight = ImGui::GetFontSize() + 14.f;
-    ImGui::SetCursorScreenPos(ImVec2(start.x + kInset, start.y + kInset * 0.5f));
-    if (ImGui::InvisibleButton("##card_header", ImVec2(std::max(1.f, contentWidth - kInset), headerHeight)))
+    const float headerHeight = ImGui::GetFontSize() + 12.f;
+    if (enabled)
+        ImGui::SetNextItemAllowOverlap();
+    if (ImGui::InvisibleButton("##card_header", ImVec2(std::max(1.f, contentWidth), headerHeight)))
         open = !open;
     const bool hovered = ImGui::IsItemHovered();
-    ImGui::PopID();
-
     const ImVec2 min = ImGui::GetItemRectMin();
     const ImVec2 max = ImGui::GetItemRectMax();
     const float mid = (min.y + max.y) * 0.5f;
-    const ImU32 textColor = ImGui::GetColorU32(ImGuiCol_Text);
     ImDrawList* dl = card.drawList;
-    dl->AddRectFilled(min, max, ImGui::GetColorU32(hovered ? theme::kMenuHover : theme::kPanel),
-                      ImGui::GetStyle().FrameRounding);
-    if (open)
+    dl->AddRectFilled(min, max, ImGui::GetColorU32(hovered ? theme::kMenuHover : theme::kPanel), 0.f);
+
+    float x = min.x + 26.f;
+    if (enabled)
+    {
+        const ImVec2 after = ImGui::GetCursorScreenPos();
+        const float box = ImGui::GetFrameHeight();
+        ImGui::SetCursorScreenPos(ImVec2(x - 2.f, mid - box * 0.5f));
+        ImGui::BeginDisabled(!canToggle);
+        const bool wasOn = *enabled;
+        ImGui::Checkbox("##section_enabled", enabled);
+        if (*enabled && !wasOn)
+            open = true;
+        ImGui::EndDisabled();
+        ImGui::SetCursorScreenPos(after);
+        x += std::round(ImGui::GetFontSize() + 8.f);
+    }
+    ImGui::PopID();
+
+    const bool on = !enabled || *enabled;
+    // The search and its index pass also show switched-off sections, greyed out.
+    const bool shown = forceOpen || (on && open);
+    const ImU32 textColor = ImGui::GetColorU32(on ? ImGuiCol_Text : ImGuiCol_TextDisabled);
+    if (shown)
         dl->AddTriangleFilled(ImVec2(min.x + 10, mid - 3), ImVec2(min.x + 18, mid - 3), ImVec2(min.x + 14, mid + 3), textColor);
     else
         dl->AddTriangleFilled(ImVec2(min.x + 11, mid - 4), ImVec2(min.x + 11, mid + 4), ImVec2(min.x + 17, mid), textColor);
-    float textX = min.x + 26.f;
     if (glyph)
     {
-        DrawIcon(dl, glyph, ImVec2(min.x + 33.f, mid), 17.f, iconColor);
-        textX = min.x + 49.f;
+        DrawIcon(dl, glyph, ImVec2(x + 7.f, mid), 17.f, on ? iconColor : ImGui::GetColorU32(ImGuiCol_TextDisabled));
+        x += 23.f;
     }
+    const bool found = value_ui::MatchesSearch(title);
     dl->PushClipRect(min, max, true);
-    dl->AddText(ImVec2(textX, mid - ImGui::GetFontSize() * 0.5f), textColor, title);
+    dl->AddText(ImVec2(x, mid - ImGui::GetFontSize() * 0.5f),
+                found ? ImGui::GetColorU32(ImGuiCol_TextLink) : textColor, title);
     dl->PopClipRect();
 
+    card.headerMin = min;
+    card.headerMax = max;
+    card.titleRight = x + ImGui::CalcTextSize(title).x;
     card.headerBottom = max.y;
-    card.open = open;
-    ImGui::SetCursorScreenPos(ImVec2(start.x, max.y));
-    ImGui::Dummy(ImVec2(0.f, 2.f));
-    if (open)
+    card.open = shown;
+    // The first row under the header gets no row line.
+    if (value_ui::RowScopeActive())
+        value_ui::ActiveRowLayout().noLineUntilY = max.y;
+    if (shown)
+    {
         ImGui::Indent(kInset);
-    return open;
+        card.disabledBody = !on;
+        if (card.disabledBody)
+            ImGui::BeginDisabled();
+        // Hints of the rows above this section do not belong to it.
+        value_ui::LastRow().frame = -1;
+        if (labels)
+        {
+            labels->clear();
+            card.previousRecorder = search.recorder;
+            search.recorder = labels;
+        }
+    }
+    return shown;
+}
+
+inline bool Begin(Card& card, const char* id, const char* title, const char* glyph, ImU32 iconColor,
+                  float width = 0.f, bool defaultOpen = true)
+{
+    return BeginSection(card, id, title, glyph, iconColor, width, defaultOpen, nullptr, true);
+}
+
+// A section with an on/off checkbox in its header. `canToggle` false greys the
+// checkbox out (feature not available in this host).
+inline bool BeginToggle(Card& card, const char* id, const char* title, const char* glyph, ImU32 iconColor,
+                        bool* enabled, bool canToggle = true)
+{
+    return BeginSection(card, id, title, glyph, iconColor, 0.f, true, enabled, canToggle);
+}
+
+// Explanation of a whole section: info glyph after the title, text as tooltip.
+inline void HeaderHint(const Card& card, const char* text)
+{
+    if (card.skipped || !card.drawList) return;
+    const float size = std::round(ImGui::GetFontSize() * 0.85f);
+    const float mid = (card.headerMin.y + card.headerMax.y) * 0.5f;
+    card.drawList->AddText(nullptr, size, ImVec2(card.titleRight + 6.f, mid - size * 0.5f),
+                           ImGui::GetColorU32(ImGuiCol_TextDisabled), ICON_LC_INFO);
+    if (ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(card.headerMin, card.headerMax))
+        value_ui::HintTooltip(text);
 }
 
 inline void End(Card& card)
 {
-    float bottom = card.headerBottom + kInset * 0.5f;
+    if (card.skipped)
+        return;
     if (card.open)
     {
-        ImGui::Dummy(ImVec2(0.f, 2.f));
+        if (card.disabledBody)
+            ImGui::EndDisabled();
+        value_ui::Search().recorder = card.previousRecorder;
         ImGui::Unindent(kInset);
-        bottom = ImGui::GetCursorScreenPos().y - ImGui::GetStyle().ItemSpacing.y + 2.f;
+        ImGui::Dummy(ImVec2(0.f, 2.f));
     }
-    card.splitter.SetCurrentChannel(card.drawList, 0);
-    ImVec4 fill = ImGui::GetStyleColorVec4(ImGuiCol_FrameBg);
-    fill.w *= 0.45f;
-    const ImVec2 max(card.right, bottom);
-    card.drawList->AddRectFilled(card.min, max, ImGui::GetColorU32(fill), 5.f);
-    card.drawList->AddRect(card.min, max, ImGui::GetColorU32(theme::kBorder), 5.f);
-    card.splitter.Merge(card.drawList);
 }
 
 // The one save button of all editors: disk icon and label.
