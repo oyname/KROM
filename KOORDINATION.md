@@ -17,6 +17,39 @@ müssen aber weiter bauen und starten; ein OpenGL-Bruch durch gemeinsamen Code i
 
 ---
 
+## Renderer CPU: Draw-Listen pro Material statt pro Objekt (Claude, 2026-12-14)
+
+Branch `feat/bvh4`. Allgemein, nicht szenenspezifisch: die Kosten von
+`RenderSceneStorage::BuildDrawLists` wuchsen pro Proxy mit Arbeit, die pro Material
+gleich ist. Gemessen mit vorübergehenden Zeitmessungen (nicht committet) in der
+Drachenszene (20 002 Proxies, alle werfen Schatten): Draw-Listen 8,6 ms (parallel 3,0,
+Zusammenführen 3,3, Sortieren 1,8), Instancing 3,1, der eigentliche Upload nur 0,3.
+
+`src/renderer/RenderWorld.cpp`, Ausgabe unverändert (Test „parallel BuildDrawLists must
+match the serial path“ und alle Suiten grün):
+- `MaterialDrawCache` (pro Thread, direkt abgebildet, 32 Einträge): Pass, Sortiermodi,
+  Schattenwurf und Pipeline-Hash je Material. `BuildPipelineKey` baute pro Proxy und
+  Pass einen `PipelineDesc` mit Heap-Vektoren und hashte ihn. `BuildDrawItem` bleibt
+  (über `MakeMaterialDrawInfo` + `MakeDrawItem`).
+- Paralleler Pfad: jeder Chunk hält Konstanten, sichtbare Proxies, Opaque- und
+  Shadow-Items in eigenen Arrays (cbOffset lokal) und die Reihenfolge seiner Pässe; das
+  Zusammenführen kopiert blockweise und legt die Listen in derselben Reihenfolge an wie bisher.
+- `RadixSort64`: sortiert (Schlüssel, Index)-Paare (16 B statt ~100 B je Item, 8 Bit pro
+  Durchlauf), überspringt Durchläufe mit konstantem Byte, verschiebt jedes Item einmal.
+  Stabil wie bisher.
+- `OptimizeRenderQueueForInstancing`: Sortiermodus pro Liste, „instanced shader“ pro
+  Material (sortierte Listen halten ein Material zusammen) statt zweimal pro Item.
+
+| Drachenszene, Vulkan-Editor, Play | vorher | nachher |
+|---|---|---|
+| CPU-Frame (Mittel) | 48,6 ms | 42,9 ms |
+| uploads (BuildRenderQueues + Commit) | 12,6 ms | 6,9 ms |
+| davon Draw-Listen | 8,6 ms | 3,9 ms |
+
+Offen: Instancing ≈ 2,7 ms kopiert die Konstanten jedes Items in `instanceObjectConstants`
+(zufälliger Zugriff); vermeiden ließe sich das mit Instanzdaten auf der GPU (Hi-Z/Culling
+Paket 3/4). Editor-UI ≈ 18 ms (UIPass + editorUi) ist nur im Editor.
+
 ## GI: RC_MERGE liest gemittelte Eltern-Richtungen (RC_REDUCE) (Claude, 2026-12-14)
 
 Branch `feat/bvh4`. RC_MERGE las pro Bin von 8 Eltern-Proben je 4 Kind-Richtungen
