@@ -41,6 +41,8 @@
 //                   the last frames.
 //   RC_MERGE        compute, the same, from the last cascade to the first. Takes
 //                   only the parents the probe sees (Lumen's occlusion test).
+//   RC_REDUCE       compute, after RC_MERGE of cascades 3-1: the mean of every 2 x 2
+//                   merged directions of a probe, for the merge of the cascade below.
 //   RC_IRRADIANCE   compute, 64 threads per probe of cascade 0: its light per
 //                   normal, in an 8 x 8 octahedron.
 //   RC_OUTPUT       pixel shader at half resolution: the light of a texel from the
@@ -121,6 +123,11 @@ static const uint RC_PROBE_SUMS = 4u * RC_BINS + 2u * RC_DEPTH_BINS;
 // RC_CLEAR_BINS empties the sums again before RC_TRACE adds to them.
 static const uint RC_MERGED = 0u;
 static const uint RC_IRR = RC_BINS;
+// RC_REDUCED, after RC_IRR: two words per probe of cascade 1-3 and direction of the
+// cascade below (RC_REDUCE), the mean of the 4 merged directions of the probe in that
+// direction (RGB9E5, RC_NONE: none known) and how many of them are known. RC_MERGE of the
+// cascade below takes these instead of the 4 values: a parent serves up to 64 probes.
+static const uint RC_REDUCED = RC_IRR + 2u * 64u * 4096u;
 static const uint RC_DEPTHS = RC_TABLE + RC_SLOTS + 2u * RC_BINS;
 static const float RC_SUM_SCALE = 256.0f;
 // Glowing instances are aimed at instead of being found by chance (next event
@@ -222,6 +229,10 @@ uint RcBin(uint c, uint slot, float2 u)
     return RC_BIN_BASE[c] + slot * RcDirections(c) + t.y * s.x + t.x;
 }
 // gWork per probe: its rays, their offset within those of its parent, the parent, the next ray.
+uint RcReducedIndex(uint parentCascade, uint slot, uint direction)
+{
+    return RC_REDUCED + 2u * ((RC_BIN_BASE[parentCascade] - RC_BIN_BASE[1]) / 4u + slot * RcDirections(parentCascade - 1u) + direction);
+}
 uint RcInfo(uint c, uint slot) { return 16u + (RC_POOL_BASE[c] + slot) * 4u; }
 uint RcProbeSums(uint c, uint slot) { return RC_PROBE_SUMS + 8u * (RC_POOL_BASE[c] + slot); }
 uint3 RcCorner(uint i) { return uint3(i & 1u, (i >> 1u) & 1u, (i >> 2u) & 1u); }
@@ -1091,17 +1102,14 @@ void main(uint3 id : SV_DispatchThreadID)
                 const uint depth = gState[RC_DEPTHS + RcBin(rcCascade, slot, RcDirectionUv(toPoint / distance))];
                 visible = f16tof32(depth >> 16u) > 1e-3f ? f16tof32(depth) >= distance : dot(toPoint, normal) >= 0.0f;
             }
-            const uint first = RC_BIN_BASE[rcCascade + 1u] + (up - 1u) * directions * 4u;
-            [unroll] for (uint k = 0u; k < 4u; ++k)
+            // The 4 directions of the parent in this one, as RC_REDUCE averaged them.
+            const uint r = RcReducedIndex(rcCascade + 1u, up - 1u, id.x % directions);
+            const float known = (float)gBins[r + 1u];
+            if (known > 0.0f)
             {
-                const uint2 child = texel * 2u + uint2(k & 1u, k >> 1u);
-                const uint v = gBins[RC_MERGED + first + child.y * side.x * 2u + child.x];
-                if (v != RC_NONE)
-                {
-                    const float4 add = float4(ScUnpackRgb9e5(v), 1.0f) * w;
-                    sum += add;
-                    seen += visible ? add : float4(0.0f, 0.0f, 0.0f, 0.0f);
-                }
+                const float4 add = float4(ScUnpackRgb9e5(gBins[r]) * known, known) * w;
+                sum += add;
+                seen += visible ? add : float4(0.0f, 0.0f, 0.0f, 0.0f);
             }
         }
         if (seen.a > 1e-4f)
@@ -1117,6 +1125,33 @@ void main(uint3 id : SV_DispatchThreadID)
         }
     }
     gBins[RC_MERGED + bin] = ScPackRgb9e5(light);
+}
+
+#elif defined(RC_REDUCE)
+// rcCascade 1-3, after its RC_MERGE: a thread per probe and direction of the cascade
+// below, the mean of the probe's 4 merged directions in it (RC_REDUCED).
+[numthreads(32, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    const uint directions = RcDirections(rcCascade - 1u);
+    const uint slot = id.x / directions;
+    if (slot >= min(gWork[rcCascade], RC_POOL[rcCascade]))
+        return;
+    const uint2 side = RcSides(rcCascade - 1u);
+    const uint d = id.x % directions;
+    const uint2 texel = uint2(d % side.x, d / side.x);
+    const uint first = RC_BIN_BASE[rcCascade] + slot * directions * 4u;
+    float4 sum = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    [unroll] for (uint k = 0u; k < 4u; ++k)
+    {
+        const uint2 child = texel * 2u + uint2(k & 1u, k >> 1u);
+        const uint v = gBins[RC_MERGED + first + child.y * side.x * 2u + child.x];
+        if (v != RC_NONE)
+            sum += float4(ScUnpackRgb9e5(v), 1.0f);
+    }
+    const uint at = RcReducedIndex(rcCascade, slot, d);
+    gBins[at] = sum.a > 0.0f ? ScPackRgb9e5(sum.rgb / sum.a) : RC_NONE;
+    gBins[at + 1u] = (uint)sum.a;
 }
 
 #elif defined(RC_IRRADIANCE)

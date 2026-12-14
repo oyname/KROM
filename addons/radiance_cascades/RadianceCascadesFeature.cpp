@@ -29,14 +29,14 @@ const char* const kRadianceCascadesKernelHlsl[Res::kKernelCount] = {
     RC_KERNEL("RC_CLEAR"), RC_KERNEL("RC_MARK"), RC_KERNEL_MS("RC_MARK"), RC_KERNEL("RC_COUNT"), RC_KERNEL_MS("RC_COUNT"),
     RC_KERNEL("RC_GATHER"), RC_KERNEL("RC_CHAIN"), RC_KERNEL("RC_CLEAR_BINS"), RC_KERNEL("RC_TRACE"), RC_KERNEL_MS("RC_TRACE"),
     RC_KERNEL("RC_ACCUMULATE"), RC_KERNEL("RC_MERGE"), RC_KERNEL("RC_IRRADIANCE"), RC_KERNEL("RC_EMITTERS"),
-    RC_KERNEL("RC_EMISSIVE"),
+    RC_KERNEL("RC_EMISSIVE"), RC_KERNEL("RC_REDUCE"),
 };
 const char* const kRadianceCascadesKernelNames[Res::kKernelCount] = {
     "radiance_cascades_clear.cs", "radiance_cascades_mark.cs", "radiance_cascades_mark_ms.cs",
     "radiance_cascades_count.cs", "radiance_cascades_count_ms.cs", "radiance_cascades_gather.cs", "radiance_cascades_chain.cs",
     "radiance_cascades_clear_bins.cs", "radiance_cascades_trace.cs", "radiance_cascades_trace_ms.cs",
     "radiance_cascades_accumulate.cs", "radiance_cascades_merge.cs", "radiance_cascades_irradiance.cs",
-    "radiance_cascades_emitters.cs", "radiance_cascades_emissive.cs",
+    "radiance_cascades_emitters.cs", "radiance_cascades_emissive.cs", "radiance_cascades_reduce.cs",
 };
 const char* const kRadianceCascadesOutputHlsl[Res::kOutputCount] = {
     RC_KERNEL("RC_OUTPUT"), RC_KERNEL_MS("RC_OUTPUT"), RC_KERNEL("RC_BLUR_X"), RC_KERNEL("RC_BLUR_Y"),
@@ -75,6 +75,10 @@ constexpr uint64_t kIrradianceWords = 2ull * 64u * Res::kPool[0];
 constexpr uint64_t kMergedOffset = 0u;
 constexpr uint64_t kIrradianceOffset = Res::kBins;
 static_assert(kIrradianceOffset + kIrradianceWords <= 4ull * Res::kBins);
+// RC_REDUCED: two words per probe of cascades 1-3 and direction of the cascade below.
+constexpr uint64_t kReducedOffset = kIrradianceOffset + kIrradianceWords;   // RC_REDUCED
+static_assert(kReducedOffset == uint64_t(Res::kBins) + 2ull * 64u * 4096u);
+static_assert(kReducedOffset + 2ull * (uint64_t(Res::kBins) - 4096u * 128u) / 4u <= 4ull * Res::kBins);
 
 uint32_t Groups(uint32_t threads) { return (threads + kGroup - 1u) / kGroup; }
 uint32_t Bins(uint32_t cascade) { return Res::kPool[cascade] * Res::Directions(cascade); }
@@ -444,7 +448,11 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
     timed("Merge", [&]
     {
         for (uint32_t i = Res::kCascades; i-- > 0u;)
+        {
             run(Res::kMerge, i, Bins(i) / 32u);
+            if (i > 0u)
+                run(Res::kReduce, i, Bins(i) / 4u / 32u);   // for the merge of cascade i - 1
+        }
     });
     timed("Irradiance", [&] { run(Res::kIrradiance, 0u, Res::kPool[0]); });
     for (uint32_t i = 0u; i < kUavCount; ++i)

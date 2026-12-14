@@ -17,6 +17,36 @@ müssen aber weiter bauen und starten; ein OpenGL-Bruch durch gemeinsamen Code i
 
 ---
 
+## GI: RC_MERGE liest gemittelte Eltern-Richtungen (RC_REDUCE) (Claude, 2026-12-14)
+
+Branch `feat/bvh4`. RC_MERGE las pro Bin von 8 Eltern-Proben je 4 Kind-Richtungen
+(32 Lesezugriffe). Dieselbe 2x2-Mittelung eines Eltern-Bins rechneten bis zu 64 Proben
+der Kaskade darunter jedes Mal neu.
+
+- `shaders/radiance_cascades.hlsl`: neuer Kernel RC_REDUCE, nach RC_MERGE der Kaskaden
+  3, 2, 1: je Probe und Richtung der Kaskade darunter der Mittelwert der 4 gemergten
+  Richtungen (RGB9E5) und ihre Anzahl, in `RC_REDUCED` (gBins hinter RC_IRR, 2 Wörter,
+  1,57 M Wörter, im freien Teil der 4 * RC_BINS). RC_MERGE nimmt pro Elternprobe
+  Mittelwert * Anzahl mit Gewicht w * Anzahl: dasselbe Ergebnis wie vorher bis auf eine
+  RGB9E5-Rundung des Mittelwerts.
+- `RadianceCascadesFeature`: Kernel `kReduce`, Dispatch nach jedem Merge außer Kaskade 0;
+  static_asserts für Offset und Platz von RC_REDUCED.
+
+Anteile von RC.Merge vorher (Abschalten): Kaskade 0/1/2 0,59/0,89/1,06 ms, Kaskade 3
+< 0,3; ohne Sichtbarkeitstest der Eltern 1,37 ms, ohne Eltern-Schleife 0,35 ms.
+
+| level 3 dragon small | GPU | RC.Merge (inkl. Reduce) |
+|---|---|---|
+| vorher | 23,1 ms | 2,28 ms |
+| nachher | 22,2 ms | 1,76 ms |
+
+Room 0: Merge 0,76 → 0,67 ms. Bilder (Kugel in der Drachenszene, Spielansicht Room 0)
+unverändert plausibel. GI-Tests grün.
+
+Offen: der Sichtbarkeitstest (Lumen-Occlusion) kostet ≈ 0,9 ms, vor allem der
+Tiefen-Lookup je Thread und Elternprobe. Messvarianten (Kaskaden einzeln abgeschaltet)
+machen die GI absichtlich kaputt (z. B. schwarze Spiegelkugel), nichts davon ist committet.
+
 ## GI: schwaches Leuchten nicht mehr in der Emitter-Liste der RC (Claude, 2026-12-14)
 
 Branch `feat/bvh4`. Ursache der hohen Zeit von RC.Rays (Zeitbereich = RC_EMITTERS +
