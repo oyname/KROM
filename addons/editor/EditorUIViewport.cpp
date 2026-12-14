@@ -654,7 +654,12 @@ static bool UpdateDpadGizmo(EditorFrameContext& ctx,
     }
 
     if (materialChanged)
-        ResolveMaterialAssetBindings(ctx);
+    {
+        // Only the gizmo's own parts: a pass over the whole scene took seconds in
+        // large scenes, and runs whenever the hover highlight changes.
+        const EntityID parts[4] = {runtime.arrows[0], runtime.arrows[1], runtime.arrows[2], runtime.center};
+        ResolveMaterialAssetBindings(ctx, parts);
+    }
     return true;
 }
 
@@ -868,7 +873,12 @@ static bool UpdateRotateGizmo(EditorFrameContext& ctx,
     }
 
     if (materialChanged)
-        ResolveMaterialAssetBindings(ctx);
+    {
+        // Only the gizmo's own parts: a pass over the whole scene took seconds in
+        // large scenes, and runs whenever the hover highlight changes.
+        const EntityID parts[4] = {runtime.rings[0], runtime.rings[1], runtime.rings[2], runtime.center};
+        ResolveMaterialAssetBindings(ctx, parts);
+    }
     return true;
 }
 
@@ -1066,7 +1076,12 @@ static bool UpdateScaleGizmo(EditorFrameContext& ctx,
     }
 
     if (materialChanged)
-        ResolveMaterialAssetBindings(ctx);
+    {
+        // Only the gizmo's own parts: a pass over the whole scene took seconds in
+        // large scenes, and runs whenever the hover highlight changes.
+        const EntityID parts[4] = {runtime.arrows[0], runtime.arrows[1], runtime.arrows[2], runtime.center};
+        ResolveMaterialAssetBindings(ctx, parts);
+    }
     return true;
 }
 

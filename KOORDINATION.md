@@ -17,6 +17,20 @@ müssen aber weiter bauen und starten; ein OpenGL-Bruch durch gemeinsamen Code i
 
 ---
 
+## Editor: Gizmo-Hover löst nur noch die eigenen Materialien auf (Claude, 2026-12-14)
+
+Branch `feat/bvh4`. Auswahl im Viewport dauerte in der Szene `Stadt` 2,6–2,7 s. Gemessen:
+Pick 0,75 ms, danach ein Frame mit 2,6 s in `DrawTransformGizmo`. Ursache: Wechselt die
+Hover-Farbe einer Gizmo-Achse (die Maus liegt nach dem Klick auf dem Objekt, also auf dem
+neuen Gizmo), rief `UpdateDpadGizmo` `ResolveMaterialAssetBindings(ctx)` für die ganze Szene
+auf. Dreh- und Skalier-Gizmo genauso.
+
+- `addons/editor/EditorUIViewport.cpp`: alle drei Gizmos lösen nur ihre vier Teile auf
+  (`ResolveMaterialAssetBindings(ctx, parts)`).
+- Der volle Durchlauf beim Öffnen eines Prefabs (`EditorCommands.cpp`) bleibt, dort ist die
+  Szene leer.
+- Ergebnis: Auswahl wieder sofort (vom Benutzer bestätigt). Tests: krom_tests komplett grün.
+
 ## Editor: Projekt öffnen ohne zweiten Material-Durchlauf (Claude, 2026-12-14)
 
 Branch `feat/bvh4`. Projekt mit der Szene `Stadt` (10371 Entities) öffnen: 171 s, davon
