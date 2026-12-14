@@ -451,6 +451,10 @@ private:
     // Gecachter Mesh-Handle für das Kamera-Gizmo — wird beim ersten EnsureCameraGizmos()
     // gesetzt und danach wiederverwendet (kein erneuter ImportBundle-Aufruf).
     MeshHandle                                  m_cameraGizmoMeshHandle;
+    // World and structure version EnsureCameraGizmos last ran for: cameras and
+    // gizmos change only with entities or components, so it skips otherwise.
+    const ecs::World*                           m_cameraGizmoWorld = nullptr;
+    uint64_t                                    m_cameraGizmoStructure = 0u;
     MeshHandle                                  m_materialPreviewSphereMeshHandle;
     EntityID                                    m_materialPreviewEntity = NULL_ENTITY;
     EntityID                                    m_materialPreviewGround = NULL_ENTITY;

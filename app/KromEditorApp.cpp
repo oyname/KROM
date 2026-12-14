@@ -4876,6 +4876,20 @@ void KromEditorApp::EnsureCameraGizmos()
 {
     if (!m_world || !m_assetPipeline || !m_editorFrameCtx)
         return;
+    // Four passes over every entity found nothing new in most frames (0.8 ms per
+    // frame with 10000 entities). The version is taken after this run's own
+    // changes, so the next frame skips unless something else changed.
+    if (m_cameraGizmoWorld == m_world.get() && m_cameraGizmoStructure == m_world->StructureVersion())
+        return;
+    struct RememberStructure
+    {
+        KromEditorApp& app;
+        ~RememberStructure()
+        {
+            app.m_cameraGizmoWorld = app.m_world.get();
+            app.m_cameraGizmoStructure = app.m_world->StructureVersion();
+        }
+    } rememberStructure{*this};
 
     using namespace renderer::addons::editor;
 

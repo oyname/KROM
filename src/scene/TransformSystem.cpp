@@ -21,44 +21,28 @@ void TransformSystem::Update(ecs::World& world)
     {
         if (!world.IsAlive(id)) continue;
 
-        TransformComponent*      local = world.Get<TransformComponent>(id);
-        WorldTransformComponent* wtc   = world.Get<WorldTransformComponent>(id);
-        if (!local || !wtc) continue;
+        TransformComponent* local = world.Get<TransformComponent>(id);
+        if (!local) continue;
 
-        // Eltern-WorldTransform holen (falls vorhanden)
-        const WorldTransformComponent* parentWtc = nullptr;
-        bool parentDirty = false;
-
-        if (world.Has<ParentComponent>(id))
-        {
-            const EntityID parentId = world.Get<ParentComponent>(id)->parent;
-            if (world.IsAlive(parentId))
-            {
-                parentWtc = world.Get<WorldTransformComponent>(parentId);
-                // Parent-dirty-Flag mitziehen: wenn Elternteil sich geändert hat,
-                // müssen wir auch dann neu rechnen wenn eigenes dirty nicht gesetzt
-                const TransformComponent* parentLocal = world.Get<TransformComponent>(parentId);
-                if (parentLocal) parentDirty = (parentLocal->worldVersion != local->parentWorldVersion);
-            }
-        }
-
+        // Parent-dirty-Flag mitziehen: wenn Elternteil sich geändert hat,
+        // müssen wir auch dann neu rechnen wenn eigenes dirty nicht gesetzt.
+        // Lookups only as far as needed: most entities of a static scene stop
+        // after the parent's version (10000 entities: 0.9 ms per frame before).
+        const ParentComponent* parent = world.Get<ParentComponent>(id);
+        const EntityID parentId = parent ? parent->parent : NULL_ENTITY;
+        const TransformComponent* parentLocal = parent ? world.Get<TransformComponent>(parentId) : nullptr;
+        const bool parentDirty = parentLocal && parentLocal->worldVersion != local->parentWorldVersion;
         if (!local->dirty && !parentDirty) continue;
+
+        WorldTransformComponent* wtc = world.Get<WorldTransformComponent>(id);
+        if (!wtc) continue;
+        // Eltern-WorldTransform holen (falls vorhanden)
+        const WorldTransformComponent* parentWtc = parent ? world.Get<WorldTransformComponent>(parentId) : nullptr;
 
         ComputeWorldTransform(*local, parentWtc, *wtc);
         local->dirty = false;
         ++local->worldVersion;
-        if (world.Has<ParentComponent>(id))
-        {
-            const EntityID parentId = world.Get<ParentComponent>(id)->parent;
-            if (const TransformComponent* parentLocal = world.Get<TransformComponent>(parentId))
-                local->parentWorldVersion = parentLocal->worldVersion;
-            else
-                local->parentWorldVersion = 0u;
-        }
-        else
-        {
-            local->parentWorldVersion = 0u;
-        }
+        local->parentWorldVersion = parentLocal ? parentLocal->worldVersion : 0u;
         ++m_lastUpdateCount;
     }
 }

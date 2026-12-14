@@ -13,14 +13,17 @@
 namespace engine::addons::mesh_renderer {
 namespace {
 
-[[nodiscard]] bool IsEntityActive(const ecs::World& world, EntityID entity) noexcept
+// Active, visible, and no hidden mesh above, in one walk up the parent chain
+// (three separate walks cost about 1 ms per frame with 5000 meshes).
+[[nodiscard]] bool IsMeshShown(const ecs::World& world, EntityID entity) noexcept
 {
-    return IsEntityActiveInHierarchy(world, entity);
-}
-
-[[nodiscard]] bool IsMeshVisibleInHierarchy(const ecs::World& world, EntityID entity) noexcept
-{
-    return IsEntityVisibleInHierarchy(world, entity) && AllHierarchyAncestors(world, entity, [&](EntityID id) {
+    return AllHierarchyAncestors(world, entity, [&](EntityID id) {
+        const auto* active = world.Get<ActiveComponent>(id);
+        if (active && !active->active)
+            return false;
+        const auto* visible = world.Get<VisibilityComponent>(id);
+        if (visible && !visible->visible)
+            return false;
         const auto* mesh = world.Get<MeshComponent>(id);
         return !mesh || mesh->visible;
     });
@@ -108,9 +111,8 @@ CollectProxies(const ecs::World& world, const assets::AssetRegistry* assetReg)
             const WorldTransformComponent& wt,
             const MeshComponent& mesh)
         {
-            if (!IsEntityActive(world, id)) return;
             if (!mesh.mesh.IsValid())       return;
-            if (!IsMeshVisibleInHierarchy(world, id)) return;
+            if (!IsMeshShown(world, id))    return;
 
             const auto* mat = world.Get<MaterialComponent>(id);
             // Wenn AssetRegistry verfügbar: pro Submesh einen Proxy mit dem
@@ -164,9 +166,8 @@ void ExtractToContextParallel(const renderer::SceneExtractionContext& context,
     world.View<WorldTransformComponent, MeshComponent>(
         [&](EntityID id, const WorldTransformComponent&, const MeshComponent& mesh)
         {
-            if (!IsEntityActive(world, id)) return;
             if (!mesh.mesh.IsValid())       return;
-            if (!IsMeshVisibleInHierarchy(world, id)) return;
+            if (!IsMeshShown(world, id))    return;
             entities.push_back(id);
         });
 

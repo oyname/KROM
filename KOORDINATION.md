@@ -17,6 +17,27 @@ müssen aber weiter bauen und starten; ein OpenGL-Bruch durch gemeinsamen Code i
 
 ---
 
+## Editor/Renderer: weniger CPU pro Frame in großen statischen Szenen (Claude, 2026-12-14)
+
+Branch `feat/bvh4`. Stadt (10371 Entities, 5185 Meshes) lief mit 48 FPS: Der Pacer
+(`fifo_present_wait`, 144 Hz) rundet auf ganze Refreshes, ~15 ms Arbeit → 3 Refreshes = 48 FPS.
+GPU nur 7–9 ms; Engpass ist die CPU. Gemessen (Editor, ohne Play): Extraktion MeshRenderer 3,0,
+SurfaceCache 2,6 (Instanzliste des Szenen-BVH 2,2), Shadow 1,4; EnsureCameraGizmos 0,84;
+TransformSystem 0,87 ms.
+
+- `app/KromEditorApp.cpp`: `EnsureCameraGizmos` läuft nur, wenn sich Welt oder
+  `StructureVersion` seit dem letzten Lauf geändert haben (0,84 → 0 ms).
+- `addons/mesh_renderer/MeshRendererExtraction.cpp`, `MeshSceneBvh.cpp`: aktiv / sichtbar /
+  kein verstecktes Mesh darüber in einem Durchlauf der Elternkette statt dreien
+  (Extraktion 3,0 → 2,2 ms, BVH-Instanzliste 2,2 → 1,7 ms). Regel unverändert.
+- `src/scene/TransformSystem.cpp`: Abfragen nur so weit wie nötig; statische Entities enden
+  nach der Version des Elternteils (0,87 → 0,55 ms). Ergebnis unverändert.
+- Ergebnis: Arbeit ~15 → ~12,3 ms; der Pacer versucht 2 Refreshes (72 FPS), fällt aber noch
+  zurück (Grenze 12,5 ms). Für stabile 72+ FPS: statische Objekte nicht jeden Frame neu
+  extrahieren/hochladen (Hi-Z-Paket 3); ~1 MB Instanzdaten pro Frame.
+- Später (Benutzerwunsch): VSync-Modi VSync / Smooth VSync (heutiger Pacer) / Unlimited.
+- Tests: krom_tests und `--gi` komplett grün.
+
 ## Editor: Gizmo-Hover löst nur noch die eigenen Materialien auf (Claude, 2026-12-14)
 
 Branch `feat/bvh4`. Auswahl im Viewport dauerte in der Szene `Stadt` 2,6–2,7 s. Gemessen:
