@@ -60,8 +60,18 @@ namespace engine::renderer {
             const F3 t=Normalize3(Cross3(up,n)), bt=Cross3(n,t);
             return Normalize3({t.x*hT.x+bt.x*hT.y+n.x*hT.z,t.y*hT.x+bt.y*hT.y+n.y*hT.z,t.z*hT.x+bt.z*hT.y+n.z*hT.z});
         }
-        [[nodiscard]] static float GSchlickGGX(float NoV, float r) noexcept
-        { const float k=(r+1.f)*(r+1.f)/8.f; return NoV/std::max(NoV*(1.f-k)+k,1e-6f); }
+        // Height-correlated Smith GGX visibility (Heitz 2014), as in Filament's DFG
+        // LUT; contains 1 / (4 NoV NoL). r is the perceptual roughness. The former
+        // Schlick-GGX with k = (r+1)^2/8 is Karis' remap for analytic lights only:
+        // under IBL it darkened smooth surfaces at grazing angles, and the
+        // multi-scatter compensation (which reads Ess from this LUT) inherited it.
+        [[nodiscard]] static float VSmithGGXCorrelated(float NoV, float NoL, float r) noexcept
+        {
+            const float a=r*r, a2=a*a;
+            const float lambdaV=NoL*std::sqrt(NoV*NoV*(1.f-a2)+a2);
+            const float lambdaL=NoV*std::sqrt(NoL*NoL*(1.f-a2)+a2);
+            return 0.5f/std::max(lambdaV+lambdaL,1e-6f);
+        }
 
         [[nodiscard]] static std::vector<uint16_t> BuildBrdfLut()
         {
@@ -81,8 +91,10 @@ namespace engine::renderer {
                         const F3 Lr=Reflect3({-V.x,-V.y,-V.z},H);
                         const float NoL=std::max(Lr.z,0.f), NoH=std::max(H.z,0.f), HoV=std::max(Dot3(H,V),0.f);
                         if (NoL<=0.f) continue;
-                        const float G=GSchlickGGX(NoV,r)*GSchlickGGX(NoL,r);
-                        const float GVis=(G*HoV)/std::max(NoH*NoV,1e-4f);
+                        // BRDF * NoL / pdf with pdf = D NoH / (4 HoV); D and F cancel or
+                        // split into the two channels.
+                        const float Vis=VSmithGGXCorrelated(NoV,NoL,r);
+                        const float GVis=(4.f*Vis*NoL*HoV)/std::max(NoH,1e-4f);
                         const float Fc=std::pow(1.f-HoV,5.f);
                         A+=(1.f-Fc)*GVis; B+=Fc*GVis;
                     }
