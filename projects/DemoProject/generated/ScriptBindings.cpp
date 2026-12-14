@@ -152,6 +152,7 @@ extern "C" void KromRegisterGameScripts(engine::script::ScriptRegistry& registry
     registry.RegisterField<LevelSpawner>("LevelSpawner", "blockSize", engine::script::ScriptFieldType::Float, &LevelSpawner::blockSize);
     registry.RegisterField<LevelSpawner>("LevelSpawner", "movers", engine::script::ScriptFieldType::Int, &LevelSpawner::movers);
     registry.RegisterField<LevelSpawner>("LevelSpawner", "seed", engine::script::ScriptFieldType::Int, &LevelSpawner::seed);
+    registry.RegisterField<LevelSpawner>("LevelSpawner", "buildStatic", engine::script::ScriptFieldType::Bool, &LevelSpawner::buildStatic);
     registry.Register<Move>("Move");
     registry.RegisterField<Move>("Move", "speedPerSecond", engine::script::ScriptFieldType::Float, &Move::speedPerSecond);
     registry.RegisterField<Move>("Move", "target", engine::script::ScriptFieldType::Entity, &Move::target);

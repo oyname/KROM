@@ -17,6 +17,30 @@ müssen aber weiter bauen und starten; ein OpenGL-Bruch durch gemeinsamen Code i
 
 ---
 
+## Editor: gleiche lokale Materialänderungen teilen ein Laufzeitmaterial (Claude, 2026-12-14)
+
+Branch `feat/bvh4`. Befund in der Testszene `Stadt` (5184 statische Prefab-Instanzen):
+2307 Materialien für 5264 Draws, Instancing griff fast nie. Ursache: Das Säulen-Prefab hat
+eine lokale Materialänderung (`materialOverrideSource`), und
+`ApplyMaterialAssetToMeshEntity` gab dafür jedem Objekt einen eigenen Schlüssel
+(`#entity-<stabile id>-slot-<n>`), also ein eigenes Laufzeitmaterial, auch bei
+identischem Inhalt. Das Spiel teilt solche Änderungen schon nach Inhalt
+(`AssetPipeline::LoadMaterialSource`).
+
+- `addons/editor/EditorMaterialLibrary.cpp`: Schlüssel jetzt `<pfad>#local-<FNV-1a 64 des
+  Inhalts>-<Länge>` (`LocalMaterialSourceKey`). Gleiche Änderung → ein Material, andere
+  Änderung → eigenes. Undo findet über den Inhalt dasselbe Material wieder.
+- Ergebnis Stadt (Play, Vulkan): Materialien 2307 → 4, Opaque-Draws 819 → 4, Shadow-Draws
+  2307 → 4; CPU 38,5 → 26,6 ms. Rest ist fast nur Editor-UI (editorUi 8,3 ms, UIPass
+  8,7 ms), nächster Eintrag.
+- Bekannt, nicht neu: Laufzeitmaterialien in `SharedMaterialBindings` werden nie
+  freigegeben; bei Inhaltsschlüsseln entsteht beim Bearbeiten einer lokalen Änderung je
+  neuem Inhalt eins (vorher wurde das eine pro Objekt umgebaut). Nur im Editor.
+- Testszene `Stadt` jetzt als platzierte Objekte gespeichert (wie im Editor gebaut,
+  10371 Entities); `LevelSpawner` mit `buildStatic = false` spawnt nur die 80 Autos.
+- Tests: krom_tests komplett grün. Kein eigener Test: der Pfad baut echte
+  Laufzeitmaterialien aus Dateien, geprüft über die Materialzahl im Editor.
+
 ## GI: RC-Emitter-Liste = die stärksten 64, stabil von Frame zu Frame (Claude, 2026-12-14)
 
 Branch `feat/bvh4`. Ersetzt die feste Schwelle `RC_EMITTER_MIN_LUMA = 0.05` aus dem

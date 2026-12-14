@@ -1742,6 +1742,20 @@ MaterialHandle AcquireSharedRuntimeMaterial(EditorFrameContext& ctx,
     return binding.runtimeMaterial;
 }
 
+// Content key of a local material override: 64-bit FNV-1a plus the length.
+static std::string LocalMaterialSourceKey(const std::string& source)
+{
+    uint64_t h = 14695981039346656037ull;
+    for (const unsigned char c : source)
+    {
+        h ^= c;
+        h *= 1099511628211ull;
+    }
+    char text[40];
+    std::snprintf(text, sizeof(text), "%016llx-%zu", static_cast<unsigned long long>(h), source.size());
+    return text;
+}
+
 bool ApplyMaterialAssetToMeshEntity(EditorFrameContext& ctx,
                                     EntityID entity,
                                     const std::string& materialPath,
@@ -1832,11 +1846,12 @@ bool ApplyMaterialAssetToMeshEntity(EditorFrameContext& ctx,
     assets::MaterialAsset localAsset;
     if (!localSource.empty() && ParseEditorMaterialAssetSource(localSource, normalizedMaterialPath, localAsset))
         materialAsset = &localAsset;
-    // Undo rebuilds every entity with a new id; the stable id keeps the key, so the
-    // existing runtime material is reused instead of built again (and leaked).
+    // A local override is keyed by its content, as the game does it
+    // (AssetPipeline::LoadMaterialSource): objects with the same override share one
+    // runtime material and can be drawn instanced; a different override gets its own.
+    // Undo keeps the content and so finds the existing material again.
     const std::string runtimeKey = localSource.empty() ? normalizedMaterialPath :
-        normalizedMaterialPath + "#entity-" + std::to_string(GetStableEditorEntityId(ctx, entity)) + "-slot-" +
-        (submeshIndex ? std::to_string(*submeshIndex) : "all");
+        normalizedMaterialPath + "#local-" + LocalMaterialSourceKey(localSource);
     const MaterialHandle runtimeMaterial =
         AcquireSharedRuntimeMaterial(ctx, meshComp->mesh, runtimeKey, *mesh, *materialAsset);
     if (!runtimeMaterial.IsValid())

@@ -46,7 +46,7 @@ void LevelSpawner::OnStart(engine::script::IScriptContext& ctx)
         return e;
     };
 
-    for (int bz = 0; bz < blocks; ++bz)
+    for (int bz = 0; buildStatic && bz < blocks; ++bz)
         for (int bx = 0; bx < blocks; ++bx)
         {
             const float cx = (static_cast<float>(bx) + 0.5f) * blockSize - half;
@@ -123,7 +123,7 @@ void LevelSpawner::OnUpdate(engine::script::IScriptContext& ctx)
     }
     char text[256];
     std::snprintf(text, sizeof(text),
-                  "Test level: %zu static objects, %zu cars (spawned in %.0f ms)\n"
+                  "Test level: %zu spawned static objects, %zu cars (spawned in %.0f ms)\n"
                   "%.1f fps   %.2f ms per frame",
                   staticCount, cars.size(), spawnMs, shownFps, shownFrameMs);
     ctx.DrawScreenText(text, 16.f, 16.f, 22.f);

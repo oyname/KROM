@@ -9,6 +9,8 @@
 // pillars at its corners (street lamps) and a ground plate, all static, plus
 // `movers` cars driving along the streets, moved by this one script (as a
 // traffic system would). Shows the frame time on screen.
+// With buildStatic = false only the cars are spawned: the Stadt scene stores
+// the buildings as placed objects, like a level built in the editor.
 class LevelSpawner final : public engine::script::ComponentScript
 {
 public:
@@ -20,6 +22,7 @@ public:
     float blockSize = 24.f;   // street to street (m)
     int movers = 80;
     int seed = 1;
+    bool buildStatic = true;
 
     void OnStart(engine::script::IScriptContext& ctx) override;
     void OnUpdate(engine::script::IScriptContext& ctx) override;
