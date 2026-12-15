@@ -140,6 +140,8 @@ bool RenderSystem::RenderFrame(const ecs::World& world,
     // into a buffer still in use wait for that buffer in UploadBufferData.
     bool allOffscreenOk = true;
     bool frameBegun = false;
+    float extractAllViewsMs = 0.0f;
+    uint32_t extractViews = 0u;
     for (const OffscreenRenderRequest& request : offscreenRequests)
     {
         if (!request.view || (!request.outputRT.IsValid() && !request.outputTex.IsValid()) ||
@@ -187,6 +189,8 @@ bool RenderSystem::RenderFrame(const ecs::World& world,
         };
 
         const bool ok = m_frameOrchestrator.Execute(offscreenContext, offscreenState);
+        extractAllViewsMs += offscreenState.execution.stats.extractMs;
+        ++extractViews;
         frameBegun = true;
         allOffscreenOk = allOffscreenOk && ok;
     }
@@ -229,6 +233,8 @@ bool RenderSystem::RenderFrame(const ecs::World& world,
     };
 
     const bool ok = m_frameOrchestrator.Execute(context, frameState);
+    m_stats.extractAllViewsMs = extractAllViewsMs + frameState.execution.stats.extractMs;
+    m_stats.extractViews = extractViews + 1u;
     if (ok)
         m_lastRenderSnapshot = std::move(frameState.extraction.snapshot);
     return allOffscreenOk && ok;

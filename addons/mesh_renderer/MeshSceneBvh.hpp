@@ -93,7 +93,7 @@ private:
         uint32_t unusedUpdates = 0u;
     };
 
-    void CollectFinishedBuilds();
+    bool CollectFinishedBuilds();   // true when a build was applied
     void ApplyBuild(BuildResult result);
     void RequestBlas(uint64_t key, uint64_t revision, const std::vector<float>& positions,
                      const std::vector<uint32_t>& indices);
@@ -104,6 +104,11 @@ private:
     std::vector<collision::SceneBvhInstanceDesc> m_descs;
     collision::SceneBvh                      m_scene;
     uint64_t                                 m_updateCounter = 0u;
+    // What the last full update saw (MeshSceneCache::ContentVersion and its inputs).
+    bool                                     m_hasLastUpdate = false;
+    uint64_t                                 m_lastContentVersion = 0u;
+    const assets::AssetRegistry*             m_lastRegistry = nullptr;
+    uint64_t                                 m_lastWorldInstance = 0u;
 };
 
 } // namespace engine::mesh_renderer

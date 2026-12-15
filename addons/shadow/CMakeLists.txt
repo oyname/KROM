@@ -20,4 +20,5 @@ target_link_libraries(engine_shadow
         engine_shader_layer
         engine_material_layer
         engine_lighting
+        engine_mesh_renderer
 )

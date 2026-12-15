@@ -19,6 +19,8 @@
 #include "addons/mesh_renderer/MeshRendererFeature.hpp"
 #include "addons/mesh_renderer/MeshBounds.hpp"
 #include "addons/mesh_renderer/MeshSceneQueries.hpp"
+#include "addons/mesh_renderer/MeshSceneCache.hpp"
+#include "ecs/HierarchyState.hpp"
 #include "scene/BoundsSystem.hpp"
 #include "scene/Scene.hpp"
 #include "addons/shadow/ShadowAtlasCache.hpp"
@@ -4373,6 +4375,207 @@ static void TestMeshExtractionUsesJobSystemWhenAvailable(test::TestContext& ctx)
     jobSystem.Shutdown();
 }
 
+// The static mesh cache (MeshSceneCache) must give exactly the proxies of a
+// full walk over the world after every kind of change, and build again only
+// what changed.
+static void TestMeshSceneCacheMatchesWorldWalk(test::TestContext& ctx)
+{
+    using engine::mesh_renderer::MeshSceneCache;
+    using engine::mesh_renderer::MeshSceneEntry;
+    ecs::ComponentMetaRegistry components = CreateRendererTestRegistry();
+    RegisterAnimationComponents(components);
+    ecs::World world(components);
+    assets::AssetRegistry registry;
+
+    const auto makeMesh = [&](uint32_t submeshes, std::vector<MaterialHandle> materials) {
+        auto asset = std::make_unique<assets::MeshAsset>();
+        asset->state = assets::AssetState::Loaded;
+        for (uint32_t i = 0u; i < submeshes; ++i)
+        {
+            assets::SubMeshData& sub = asset->submeshes.emplace_back();
+            sub.materialIndex = i;
+            sub.positions = {0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f};
+            sub.indices = {0u, 1u, 2u};
+        }
+        asset->materialHandles = std::move(materials);
+        return registry.meshes.Add(std::move(asset));
+    };
+    const MeshHandle meshA = makeMesh(2u, {MaterialHandle(11u), MaterialHandle(12u)});
+    const MeshHandle meshB = makeMesh(1u, {MaterialHandle(21u)});
+
+    const auto makeEntity = [&](EntityID parent, math::Vec3 position, MeshHandle mesh) {
+        const EntityID id = world.CreateEntity();
+        world.Add<TransformComponent>(id);
+        auto& wt = world.Add<WorldTransformComponent>(id);
+        wt.matrix = math::Mat4::Translation(position);
+        wt.inverse = math::Mat4::Translation(position * -1.f);
+        if (parent.IsValid())
+            world.Add<ParentComponent>(id, ParentComponent{parent});
+        if (mesh.IsValid())
+        {
+            world.Add<MeshComponent>(id, MeshComponent{mesh});
+            auto& bounds = world.Add<BoundsComponent>(id);
+            bounds.centerWorld = position;
+            bounds.boundingSphere = 0.5f;
+        }
+        return id;
+    };
+    const EntityID root = makeEntity(NULL_ENTITY, {0.f, 0.f, 0.f}, MeshHandle{});
+    const EntityID parent = makeEntity(root, {1.f, 0.f, 0.f}, meshA);
+    const EntityID child = makeEntity(parent, {2.f, 0.f, 0.f}, meshB);
+    const EntityID overridden = makeEntity(root, {3.f, 0.f, 0.f}, meshA);
+    world.Add<MaterialComponent>(overridden, MaterialComponent{MaterialHandle(31u)});
+    const EntityID skinned = makeEntity(NULL_ENTITY, {4.f, 0.f, 0.f}, meshB);
+    world.Add<SkinComponent>(skinned).gpuBuffer = BufferHandle(7u);
+    const EntityID noWorld = world.CreateEntity();   // mesh and box, no world transform
+    world.Add<MeshComponent>(noWorld, MeshComponent{meshB});
+    world.Add<BoundsComponent>(noWorld);
+    for (int i = 0; i < 40; ++i)   // several chunks
+        (void)makeEntity(root, {static_cast<float>(i), 5.f, 0.f}, (i % 2) ? meshA : meshB);
+
+    MeshSceneCache& cache = MeshSceneCache::For(world);
+    const auto sameMatrix = [](const math::Mat4& a, const math::Mat4& b) {
+        for (int r = 0; r < 4; ++r)
+            for (int c = 0; c < 4; ++c)
+                if (a.m[r][c] != b.m[r][c])
+                    return false;
+        return true;
+    };
+    const auto matches = [&](const char* step) {
+        cache.Update(world, &registry);
+        const std::vector<RenderProxy> expected =
+            engine::addons::mesh_renderer::CollectRenderablesUncached(world, &registry);
+        const std::vector<RenderProxy>& actual = cache.Proxies();
+        bool ok = expected.size() == actual.size();
+        for (size_t i = 0u; ok && i < expected.size(); ++i)
+        {
+            const RenderProxy& e = expected[i];
+            const RenderProxy& a = actual[i];
+            ok = e.entity == a.entity && e.mesh == a.mesh && e.material == a.material &&
+                 e.submeshIndex == a.submeshIndex && e.layerMask == a.layerMask &&
+                 e.castShadows == a.castShadows && e.boneBuffer == a.boneBuffer &&
+                 sameMatrix(e.worldMatrix, a.worldMatrix) && sameMatrix(e.worldMatrixInvT, a.worldMatrixInvT) &&
+                 e.boundsCenter.x == a.boundsCenter.x && e.boundsRadius == a.boundsRadius;
+        }
+        // Shadow flags: active and visible on the whole parent chain.
+        uint32_t meshEntities = 0u;
+        world.View<MeshComponent>([&](EntityID, const MeshComponent&) { ++meshEntities; });
+        ok = ok && cache.Entries().size() == meshEntities;
+        for (const MeshSceneEntry& entry : cache.Entries())
+        {
+            const bool activeVisible = IsEntityActiveInHierarchy(world, entry.entity) &&
+                                       IsEntityVisibleInHierarchy(world, entry.entity);
+            ok = ok && entry.activeVisible == activeVisible &&
+                 entry.hasBounds == world.Has<BoundsComponent>(entry.entity);
+        }
+        if (!ok)
+            std::fprintf(stderr, "MeshSceneCache differs from the world walk after: %s\n", step);
+        CHECK(ctx, ok);
+    };
+    const auto stats = [&] { return cache.Stats(); };
+
+    matches("first update");
+    const uint64_t content = cache.ContentVersion();
+    const uint64_t skipped = stats().skippedUpdates;
+    matches("no change");
+    CHECK_EQ(ctx, stats().skippedUpdates, skipped + 1u);
+    CHECK_EQ(ctx, cache.ContentVersion(), content);
+    CHECK(ctx, stats().chunks >= 3u);
+
+    // Reads through a const World stamp nothing.
+    {
+        const ecs::World& readOnly = world;
+        (void)readOnly.Get<MeshComponent>(child);
+        readOnly.View<MeshComponent>([](EntityID, const MeshComponent&) {});
+        world.View<MeshComponent>([](EntityID, const MeshComponent&) {});
+        matches("const reads");
+        CHECK_EQ(ctx, stats().skippedUpdates, skipped + 2u);
+    }
+
+    // Move: matrices copied, no chunk built again.
+    {
+        const uint64_t rebuilt = stats().chunksRebuilt;
+        const uint64_t refreshed = stats().chunksRefreshed;
+        auto* wt = world.Get<WorldTransformComponent>(child);
+        wt->matrix = math::Mat4::Translation({9.f, 1.f, 0.f});
+        wt->inverse = math::Mat4::Translation({-9.f, -1.f, 0.f});
+        world.Get<BoundsComponent>(child)->centerWorld = {9.f, 1.f, 0.f};
+        matches("move");
+        CHECK_EQ(ctx, stats().chunksRebuilt, rebuilt);
+        CHECK_EQ(ctx, stats().chunksRefreshed, refreshed + 1u);
+        CHECK(ctx, cache.ContentVersion() != content);
+    }
+
+    // Material of one entity: only its chunk built again.
+    {
+        const uint64_t rebuilt = stats().chunksRebuilt;
+        world.Get<MaterialComponent>(overridden)->material = MaterialHandle(32u);
+        matches("material");
+        CHECK_EQ(ctx, stats().chunksRebuilt, rebuilt + 1u);
+        auto& slot = world.Get<MaterialComponent>(overridden)->slotOverrides.emplace_back();
+        slot.submeshIndex = 1u;
+        slot.material = MaterialHandle(33u);
+        matches("slot override");
+    }
+
+    world.Get<MeshComponent>(parent)->visible = false;   // hides the child too
+    matches("parent mesh hidden");
+    world.Get<MeshComponent>(parent)->visible = true;
+    matches("parent mesh shown");
+    world.Add<ActiveComponent>(root, ActiveComponent{false});
+    matches("root inactive");
+    world.Get<ActiveComponent>(root)->active = true;
+    world.Add<VisibilityComponent>(root, VisibilityComponent{false});
+    matches("root invisible");
+    world.Remove<VisibilityComponent>(root);
+    matches("root visibility removed");
+    world.Get<ParentComponent>(overridden)->parent = child;
+    matches("reparent");
+    world.Get<MeshComponent>(child)->layerMask = 0u;
+    world.Get<MeshComponent>(child)->castShadows = false;
+    matches("layer and shadow flags");
+    world.Get<SkinComponent>(skinned)->gpuBuffer = BufferHandle(8u);
+    matches("bone buffer");
+
+    // Ancestors outside any mesh chunk: an inactive grand-parent disappears.
+    world.Add<ActiveComponent>(root, ActiveComponent{false});   // root has no mesh
+    matches("root inactive again");
+    world.DestroyEntity(root);   // children are roots now: shown again
+    matches("root destroyed");
+    world.DestroyEntity(parent);
+    matches("parent destroyed");
+
+    const EntityID added = makeEntity(NULL_ENTITY, {7.f, 0.f, 0.f}, meshA);
+    matches("entity added");
+    world.Remove<MeshComponent>(added);
+    matches("mesh removed");
+    world.Add<MeshComponent>(added, MeshComponent{meshB});
+    matches("mesh added again");
+
+    // Assets change without a write to the world.
+    registry.meshes.Get(meshA)->materialHandles[0] = MaterialHandle(41u);
+    matches("asset material");
+    registry.meshes.Get(meshB)->submeshes.emplace_back().materialIndex = 0u;
+    matches("asset submesh added");
+    registry.meshes.Get(meshB)->state = assets::AssetState::Loading;
+    cache.Update(world, &registry);
+    bool loadingSeen = true;
+    for (const MeshSceneEntry& entry : cache.Entries())
+        if (entry.mesh == meshB)
+            loadingSeen = loadingSeen && !entry.assetLoaded;
+    CHECK(ctx, loadingSeen);
+
+    // Another world (or a new one at a reused address) has its own cache.
+    {
+        ecs::World other(components);
+        MeshSceneCache& otherCache = MeshSceneCache::For(other);
+        CHECK(ctx, &otherCache != &cache);
+        otherCache.Update(other, &registry);
+        CHECK_EQ(ctx, otherCache.Proxies().size(), size_t{0u});
+    }
+    matches("after another world");
+}
+
 static void TestCameraAddonBuildPrimaryPerspectiveView(test::TestContext& ctx)
 {
     RegisterRendererTestComponents();
@@ -8466,6 +8669,7 @@ int RunRendererTests()
         .Add("Light extraction isolates preview light rig", TestLightExtractionIsolatesPreviewLightRig)
         .Add("Frame extraction passes job system", TestFrameExtractionStagePassesJobSystemToSceneExtractionContext)
         .Add("Mesh extraction with job system", TestMeshExtractionUsesJobSystemWhenAvailable)
+        .Add("Static mesh cache matches the world walk", TestMeshSceneCacheMatchesWorldWalk)
         .Add("Forward extraction registration", TestForwardFeatureExtractionRegistration)
         .Add("Shadow extraction + frame constants", TestShadowFeatureExtractionAndFrameConstants)
         .Add("Shadow extraction respects RenderView toggle", TestShadowExtractionRespectsRenderViewShadowToggle)

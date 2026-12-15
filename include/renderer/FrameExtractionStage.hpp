@@ -1,6 +1,7 @@
 #pragma once
 
 #include "renderer/RenderExtractionContext.hpp"
+#include "renderer/RenderFrameTypes.hpp"
 #include "renderer/RenderSceneSnapshot.hpp"
 
 namespace engine::jobs { class JobSystem; }
@@ -11,6 +12,8 @@ namespace engine::renderer {
 struct FrameExtractionStageResult
 {
     RenderSceneSnapshot snapshot{};
+    float totalMs = 0.0f;
+    std::array<ExtractStepTiming, kMaxExtractStepTimings> steps{};
 };
 
 struct FrameExtractionStageContext

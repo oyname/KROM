@@ -42,15 +42,23 @@ math::Mat4 BoxToWorld(const BoundsComponent& bounds, const math::Mat4& world) no
 
 void BoundsSystem::Update(ecs::World& world)
 {
-    world.View<WorldTransformComponent, BoundsComponent, TransformComponent>(
-        [&](EntityID,
-            const WorldTransformComponent& worldTransform,
-            BoundsComponent& bounds,
+    // Find the stale boxes through a const World (reads stamp no change
+    // version, see World::ChangeVersion), then write only those.
+    std::vector<EntityID> stale;
+    const ecs::World& readWorld = world;
+    readWorld.View<WorldTransformComponent, BoundsComponent, TransformComponent>(
+        [&](EntityID id, const WorldTransformComponent&, const BoundsComponent& bounds,
             const TransformComponent& transform)
         {
-            if (transform.worldVersion == bounds.lastTransformVersion && !bounds.localDirty)
-                return;
-
+            if (transform.worldVersion != bounds.lastTransformVersion || bounds.localDirty)
+                stale.push_back(id);
+        });
+    for (const EntityID id : stale)
+    {
+        const WorldTransformComponent& worldTransform = *readWorld.Get<WorldTransformComponent>(id);
+        const TransformComponent& transform = *readWorld.Get<TransformComponent>(id);
+        BoundsComponent& bounds = *world.Get<BoundsComponent>(id);
+        {
             TransformAABB(bounds.centerLocal,
                           bounds.extentsLocal,
                           BoxToWorld(bounds, worldTransform.matrix),
@@ -60,16 +68,21 @@ void BoundsSystem::Update(ecs::World& world)
             bounds.boundingSphere = bounds.extentsWorld.Length();
             bounds.lastTransformVersion = transform.worldVersion;
             bounds.localDirty = false;
-        });
+        }
+    }
 }
 
 void BoundsSystem::Update(ecs::World& world, jobs::JobSystem& js)
 {
+    // Only the stale boxes (reads through a const World stamp no change version).
     std::vector<EntityID> entities;
-    world.View<WorldTransformComponent, BoundsComponent, TransformComponent>(
-        [&](EntityID id, const WorldTransformComponent&, BoundsComponent&, const TransformComponent&)
+    const ecs::World& readWorld = world;
+    readWorld.View<WorldTransformComponent, BoundsComponent, TransformComponent>(
+        [&](EntityID id, const WorldTransformComponent&, const BoundsComponent& bounds,
+            const TransformComponent& transform)
         {
-            entities.push_back(id);
+            if (transform.worldVersion != bounds.lastTransformVersion || bounds.localDirty)
+                entities.push_back(id);
         });
 
     if (entities.empty())
@@ -80,13 +93,10 @@ void BoundsSystem::Update(ecs::World& world, jobs::JobSystem& js)
         for (size_t i = begin; i < end; ++i)
         {
             const EntityID id = entities[i];
-            const auto* wt     = world.Get<WorldTransformComponent>(id);
+            const auto* wt     = readWorld.Get<WorldTransformComponent>(id);
+            const auto* tc     = readWorld.Get<TransformComponent>(id);
             auto*       bounds = world.Get<BoundsComponent>(id);
-            const auto* tc     = world.Get<TransformComponent>(id);
             if (!wt || !bounds || !tc) continue;
-
-            if (tc->worldVersion == bounds->lastTransformVersion && !bounds->localDirty)
-                continue;
 
             TransformAABB(bounds->centerLocal, bounds->extentsLocal, BoxToWorld(*bounds, wt->matrix),
                           bounds->centerWorld, bounds->extentsWorld);

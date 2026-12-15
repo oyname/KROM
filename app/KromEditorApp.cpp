@@ -5066,13 +5066,21 @@ void KromEditorApp::SyncCameraGizmoTransforms()
     if (!m_world) return;
 
     using namespace renderer::addons::editor;
+    // Reads through a const World; the transform is written only when the
+    // camera moved (a write access stamps the change versions render caches compare).
+    const ecs::World& readWorld = *m_world;
     m_world->ForEachAlive([&](EntityID id) {
-        const auto* gizmo = m_world->Get<EditorCameraGizmoComponent>(id);
-        if (!gizmo || !m_world->IsAlive(gizmo->cameraEntity)) return;
-        const auto* camW = m_world->Get<WorldTransformComponent>(gizmo->cameraEntity);
+        const auto* gizmo = readWorld.Get<EditorCameraGizmoComponent>(id);
+        if (!gizmo || !readWorld.IsAlive(gizmo->cameraEntity)) return;
+        const auto* camW = readWorld.Get<WorldTransformComponent>(gizmo->cameraEntity);
         if (!camW) return;
+        const auto* current = readWorld.Get<TransformComponent>(id);
+        if (!current) return;
+        const math::Quat& r = current->localRotation;
+        if (current->localPosition == camW->position && r.x == camW->rotation.x && r.y == camW->rotation.y &&
+            r.z == camW->rotation.z && r.w == camW->rotation.w && current->localScale == math::Vec3{1.0f, 1.0f, 1.0f})
+            return;
         auto* gizT = m_world->Get<TransformComponent>(id);
-        if (!gizT) return;
         gizT->localPosition = camW->position;
         gizT->localRotation = camW->rotation;
         gizT->localScale = {1.0f, 1.0f, 1.0f};

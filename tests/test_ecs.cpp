@@ -808,6 +808,75 @@ static void TestComponentRegistrationBundles(test::TestContext& ctx)
 
 } // namespace
 
+// Write accesses stamp change versions per chunk and component; reads do not.
+static void TestWorldChangeVersions(test::TestContext& ctx)
+{
+    ComponentMetaRegistry registry = CreateEcsTestRegistry();
+    World world(registry);
+    const EntityID a = world.CreateEntity();
+    world.Add<TransformComponent>(a);
+    world.Add<MeshComponent>(a);
+    const EntityID b = world.CreateEntity();
+    world.Add<TransformComponent>(b);
+    world.Add<MeshComponent>(b);
+
+    const uint32_t meshType = ComponentTypeID<MeshComponent>::Get();
+    const uint32_t transformType = ComponentTypeID<TransformComponent>::Get();
+    const Archetype* archetype = nullptr;
+    ComponentSignature query{};
+    query.Set(meshType);
+    const World& readOnly = world;
+    readOnly.ForEachMatchingArchetypeRead(query, [&](const Archetype& arch) { archetype = &arch; });
+    CHECK(ctx, archetype != nullptr);
+    if (!archetype)
+        return;
+    const size_t meshIndex = archetype->ComponentIndex(meshType);
+    const size_t transformIndex = archetype->ComponentIndex(transformType);
+
+    // Reads: const Get, const View, a non-const View with a const function.
+    const uint64_t start = world.ChangeVersion();
+    (void)readOnly.Get<MeshComponent>(a);
+    readOnly.View<MeshComponent>([](EntityID, const MeshComponent&) {});
+    world.View<MeshComponent, TransformComponent>([](EntityID, const MeshComponent&, const TransformComponent&) {});
+    CHECK_EQ(ctx, world.ChangeVersion(), start);
+
+    // A write of one component stamps that component only.
+    const uint64_t meshBefore = archetype->ChunkComponentVersion(0u, meshIndex);
+    const uint64_t transformBefore = archetype->ChunkComponentVersion(0u, transformIndex);
+    const uint64_t structureBefore = archetype->ChunkStructureVersion(0u);
+    world.Get<MeshComponent>(a)->visible = false;
+    CHECK(ctx, world.ChangeVersion() > start);
+    CHECK(ctx, archetype->ChunkComponentVersion(0u, meshIndex) > meshBefore);
+    CHECK_EQ(ctx, archetype->ChunkComponentVersion(0u, transformIndex), transformBefore);
+    CHECK_EQ(ctx, archetype->ChunkStructureVersion(0u), structureBefore);
+    CHECK_EQ(ctx, world.TypeChangeVersion(meshType), archetype->ChunkComponentVersion(0u, meshIndex));
+
+    // A View writes the components its function takes by non-const reference.
+    const uint64_t meshViewBefore = archetype->ChunkComponentVersion(0u, meshIndex);
+    world.View<MeshComponent, TransformComponent>([](EntityID, const MeshComponent&, TransformComponent&) {});
+    CHECK_EQ(ctx, archetype->ChunkComponentVersion(0u, meshIndex), meshViewBefore);
+    CHECK(ctx, archetype->ChunkComponentVersion(0u, transformIndex) > transformBefore);
+
+    // Structure: entities leaving, entering or swapping inside the chunk.
+    const uint64_t structureA = archetype->ChunkStructureVersion(0u);
+    world.Add<BoundsComponent>(a);   // a leaves, b swaps into its slot
+    CHECK(ctx, archetype->ChunkStructureVersion(0u) > structureA);
+    CHECK(ctx, world.TypeChangeVersion(ComponentTypeID<BoundsComponent>::Get()) > structureA);
+    const uint64_t destroyBefore = world.DestroyVersion();
+    const uint64_t structureB = archetype->ChunkStructureVersion(0u);
+    world.DestroyEntity(b);
+    CHECK(ctx, world.DestroyVersion() > destroyBefore);
+    CHECK(ctx, archetype->ChunkStructureVersion(0u) > structureB);
+    CHECK(ctx, world.TypeChangeVersion(meshType) >= world.DestroyVersion());
+    const uint64_t removeBefore = world.ChangeVersion();
+    world.Remove<BoundsComponent>(a);
+    CHECK(ctx, world.TypeChangeVersion(ComponentTypeID<BoundsComponent>::Get()) > removeBefore);
+
+    // Every World has its own instance id.
+    World other(registry);
+    CHECK(ctx, other.InstanceId() != world.InstanceId());
+}
+
 int RunECSReadPhaseDeathTest(const char* caseName)
 {
     RegisterECSTestComponents();
@@ -872,6 +941,7 @@ int RunECSTests()
         .Add("Component registration bundles", TestComponentRegistrationBundles)
         .Add("EntityID layout",           TestEntityIDLayout)
         .Add("World create/destroy",      TestWorldCreateDestroy)
+        .Add("World change versions",     TestWorldChangeVersions)
         .Add("Component CRUD",            TestComponentCRUD)
         .Add("Archetype migration",       TestArchetypeMigration)
         .Add("Swap-on-destroy",           TestSwapOnDestroy)

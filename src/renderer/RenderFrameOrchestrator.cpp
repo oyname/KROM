@@ -153,6 +153,8 @@ bool RenderFrameOrchestrator::Execute(const RenderFrameOrchestratorContext& cont
     }
     state.extractionStatus.MarkSucceeded();
     context.world.EndReadPhase();
+    state.execution.stats.extractMs = state.extraction.totalMs;
+    state.execution.stats.extractSteps = state.extraction.steps;
 
     const FrameConstantStageContext frameConstantContext =
         MakeFrameConstantContext(context, state.extraction.snapshot, viewportWidth, viewportHeight);
@@ -244,6 +246,8 @@ bool RenderFrameOrchestrator::Execute(const RenderFrameOrchestratorContext& cont
         return false;
     }
     state.buildQueuesStatus.MarkSucceeded();
+    state.execution.stats.buildQueuesMs =
+        std::chrono::duration<float, std::milli>(Clock::now() - collectUploadsStart).count();
 
     if (!frameUploadStage.CollectUploadRequests(frameUploadContext, state.upload))
     {

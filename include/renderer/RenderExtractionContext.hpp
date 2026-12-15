@@ -47,6 +47,11 @@ struct SceneExtractionContext
         extractionView.SubmitRenderables(std::move(proxies));
     }
 
+    void SubmitRenderablesCopy(const std::vector<RenderProxy>& proxies) const
+    {
+        extractionView.SubmitRenderablesCopy(proxies);
+    }
+
     template<typename T>
     [[nodiscard]] T& GetOrCreateFrameData(std::string_view name) const
     {

@@ -10,6 +10,7 @@
 #include "app/KromEditorApp.hpp"
 #include "addons/shadow/ShadowFeature.hpp"
 #include "addons/surface_cache/SurfaceCacheFeature.hpp"
+#include "addons/mesh_renderer/MeshSceneCache.hpp"
 
 #ifdef KROM_EDITOR_HAS_IMGUI
 
@@ -30,6 +31,7 @@
 
 #include <algorithm>
 #include <fstream>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -254,6 +256,9 @@ struct FrameStatsState
     std::vector<std::pair<const char*, double>> cpuSum;
     std::vector<std::pair<const char*, double>> countSum;
     std::map<std::string, std::pair<double, uint32_t>> slowPassSum; // name -> (ms sum, frames)
+    std::map<std::string, double> extractStepSum; // extraction step -> ms sum (main view)
+    std::array<uint64_t, 3> meshCachePrev{};      // MeshSceneCache totals at the previous frame
+    bool meshCachePrevValid = false;
 };
 
 // Sums `sample` into `sum` (both in the same fixed order).
@@ -1396,10 +1401,28 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                     {"parallelSection", rs.parallelSectionMs},
                     {"opaque.setup", rs.opaqueCpu.setupMs}, {"opaque.materials", rs.opaqueCpu.materialMs},
                     {"opaque.draws", rs.opaqueCpu.drawMs},
+                    {"extract", rs.extractMs}, {"buildQueues", rs.buildQueuesMs}, {"extract.allViews", rs.extractAllViewsMs},
                     {"backend.beginFrame", rs.backendBeginFrameMs}, {"backend.acquire", rs.backendAcquireMs},
                 });
+                // Static mesh cache of the edited world: chunks built again or
+                // with transforms copied in the last update.
+                const engine::mesh_renderer::MeshSceneCache* meshCache =
+                    m_world ? engine::mesh_renderer::MeshSceneCache::Find(*m_world) : nullptr;
+                uint64_t rebuiltChunks = 0u, refreshedChunks = 0u, fullRebuilds = 0u;
+                if (meshCache)
+                {
+                    const auto& cs = meshCache->Stats();
+                    if (state.meshCachePrevValid)
+                    {
+                        rebuiltChunks = cs.chunksRebuilt - state.meshCachePrev[0];
+                        refreshedChunks = cs.chunksRefreshed - state.meshCachePrev[1];
+                        fullRebuilds = cs.fullRebuilds - state.meshCachePrev[2];
+                    }
+                    state.meshCachePrev = {cs.chunksRebuilt, cs.chunksRefreshed, cs.fullRebuilds};
+                    state.meshCachePrevValid = true;
+                }
                 AddSample(state.countSum, {
-                    {"proxies", rs.totalProxyCount}, {"visibleProxies", rs.visibleProxyCount},
+                    {"proxies", rs.totalProxyCount}, {"visibleProxies", rs.visibleProxyCount}, {"extractViews", rs.extractViews},
                     {"opaqueDraws", rs.opaqueDraws}, {"transparentDraws", rs.transparentDraws},
                     {"shadowDraws", rs.shadowDraws}, {"shadowViews", rs.shadowPass.views},
                     {"shadowCasterDrawn", rs.shadowPass.drawn}, {"shadowCasterCulled", rs.shadowPass.culled},
@@ -1410,7 +1433,16 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                     {"instancedDraws", rs.instancedDraws}, {"instancedObjects", rs.instancedObjects},
                     {"materialBinds", rs.opaqueCpu.materialBinds}, {"graphPasses", rs.graphPassCount},
                     {"uploadedKB", static_cast<double>(rs.uploadedBytes) / 1024.0},
+                    {"meshCacheChunks", meshCache ? meshCache->Stats().chunks : 0.0},
+                    {"meshCacheRebuiltChunks", static_cast<double>(rebuiltChunks)},
+                    {"meshCacheRefreshedChunks", static_cast<double>(refreshedChunks)},
+                    {"meshCacheFullRebuilds", static_cast<double>(fullRebuilds)},
                 });
+                for (const auto& step : rs.extractSteps)
+                {
+                    if (step.name.front() == 0) continue;
+                    state.extractStepSum[step.name.data()] += step.cpuMs;
+                }
                 for (const auto& pass : rs.slowestPasses)
                 {
                     if (pass.name.front() == 0) continue;
@@ -1473,6 +1505,13 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                             (dot == std::string::npos ? std::string() : ",\"partOf\":" + JsonQuote(name.substr(0, dot))) + "}";
             }
             std::string json = "{\"frames\":" + std::to_string(sorted.size());
+            std::string extractJson = "{";
+            for (const auto& [stepName, stepSum] : state.extractStepSum)
+            {
+                if (extractJson.size() > 1u) extractJson += ",";
+                extractJson += JsonQuote(stepName) + ":" + Num(stepSum / sorted.size());
+            }
+            extractJson += "}";
             std::vector<std::pair<std::string, std::pair<double, uint32_t>>> slow(state.slowPassSum.begin(), state.slowPassSum.end());
             std::sort(slow.begin(), slow.end(), [](const auto& a, const auto& b) { return a.second.first > b.second.first; });
             std::string slowJson;
@@ -1485,6 +1524,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             json += ",\"cpu\":{\"avgMs\":" + Num(sum / sorted.size()) + ",\"minMs\":" + Num(sorted.front()) +
                     ",\"maxMs\":" + Num(sorted.back()) + ",\"p95Ms\":" + Num(p95) +
                     ",\"stagesMs\":" + AveragesJson(state.cpuSum, sorted.size()) +
+                    ",\"extractStepsMs\":" + extractJson +
                     ",\"slowestRecordPasses\":[" + slowJson + "]}";
             json += ",\"counts\":" + AveragesJson(state.countSum, sorted.size());
             json += ",\"gpu\":{\"supported\":" + std::string(state.gpuSupported ? "true" : "false") +

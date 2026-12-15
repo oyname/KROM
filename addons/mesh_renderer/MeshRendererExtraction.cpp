@@ -2,6 +2,7 @@
 
 #include "addons/animation/AnimationComponents.hpp"
 #include "addons/mesh_renderer/MeshRendererComponents.hpp"
+#include "addons/mesh_renderer/MeshSceneCache.hpp"
 #include "assets/AssetRegistry.hpp"
 #include "ecs/Components.hpp"
 #include "ecs/HierarchyState.hpp"
@@ -142,6 +143,15 @@ void ExtractToContext(const renderer::SceneExtractionContext& context)
     context.SubmitRenderables(CollectProxies(context.world, context.assetRegistry));
 }
 
+// With an asset registry (the engine path): the proxies of the static cache,
+// which builds only the chunks written since the last frame (MeshSceneCache).
+void ExtractCachedToContext(const renderer::SceneExtractionContext& context)
+{
+    ::engine::mesh_renderer::MeshSceneCache& cache = ::engine::mesh_renderer::MeshSceneCache::For(context.world);
+    cache.Update(context.world, context.assetRegistry);
+    context.SubmitRenderablesCopy(cache.Proxies());
+}
+
 // Zweistufiger paralleler Pass:
 // Pass 1 (seriell): Entity-IDs und Submesh-Zahl sammeln.
 // Pass 2 (parallel): Proxy-Slots parallel befüllen.
@@ -157,7 +167,7 @@ void ExtractToContextParallel(const renderer::SceneExtractionContext& context,
     // Expansion korrekt zu unterstützen.
     if (context.assetRegistry)
     {
-        context.SubmitRenderables(CollectProxies(world, context.assetRegistry));
+        ExtractCachedToContext(context);
         return;
     }
 
@@ -212,6 +222,12 @@ void ExtractToContextParallel(const renderer::SceneExtractionContext& context,
 
 } // namespace
 
+std::vector<renderer::RenderProxy> CollectRenderablesUncached(const ecs::World& world,
+                                                              const assets::AssetRegistry* registry)
+{
+    return CollectProxies(world, registry);
+}
+
 void ExtractRenderables(const ecs::World& world, renderer::RenderExtractionView extraction)
 {
     renderer::SceneExtractionContext context(world, extraction);
@@ -220,7 +236,9 @@ void ExtractRenderables(const ecs::World& world, renderer::RenderExtractionView 
 
 void ExtractRenderables(const renderer::SceneExtractionContext& context)
 {
-    if (context.jobSystem)
+    if (context.assetRegistry)
+        ExtractCachedToContext(context);
+    else if (context.jobSystem)
         ExtractToContextParallel(context, *context.jobSystem);
     else
         ExtractToContext(context);
