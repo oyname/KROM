@@ -1,4 +1,5 @@
 #include "addons/editor/EditorScriptAssets.hpp"
+#include <utility>
 #include "addons/editor/EditorLocalization.hpp"
 #include "core/PathUtf8.hpp"
 #include "addons/editor/EditorCommands.hpp"
@@ -34,7 +35,7 @@ bool ReadLiveEditorScriptField(const EditorFrameContext& ctx,
     {
         value.stringValue.clear();
         if (ctx.world.IsAlive(value.entityValue))
-            if (const auto* guid = ctx.world.Get<GuidComponent>(value.entityValue))
+            if (const auto* guid = std::as_const(ctx.world).Get<GuidComponent>(value.entityValue))
                 value.stringValue = guid->guid;
     }
     return true;

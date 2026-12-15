@@ -1,4 +1,5 @@
 #include "addons/editor/EditorCard.hpp"
+#include <utility>
 #include "addons/editor/EditorMaterialLibrary.hpp"
 #include "addons/editor/EditorFileHistory.hpp"
 #include "addons/editor/EditorMaterialGraph.hpp"
@@ -1853,7 +1854,7 @@ bool ApplyMaterialAssetToMeshEntity(EditorFrameContext& ctx,
     if (!materialAsset)
         return true;  // Pfad gespeichert; Asset-Datei konnte nicht geladen werden
 
-    const auto* localComponent = ctx.world.Get<MaterialComponent>(entity);
+    const auto* localComponent = std::as_const(ctx.world).Get<MaterialComponent>(entity);
     const auto* localSlot = submeshIndex && localComponent ? localComponent->FindSlotOverride(*submeshIndex) : nullptr;
     const std::string localSource = localSlot ? localSlot->materialOverrideSource :
         (!submeshIndex && localComponent ? localComponent->materialOverrideSource : std::string{});
@@ -3064,8 +3065,8 @@ void DrawSelectedMaterialEditor(EditorFrameContext& ctx)
 
 bool SetEntityMaterialOverride(EditorFrameContext& ctx, EntityID entity, int slotIndex, const assets::MaterialAsset& asset)
 {
-    if (!ctx.world.Get<MeshComponent>(entity)) return false;
-    const auto* component = ctx.world.Get<MaterialComponent>(entity);
+    if (!std::as_const(ctx.world).Get<MeshComponent>(entity)) return false;
+    const auto* component = std::as_const(ctx.world).Get<MaterialComponent>(entity);
     const auto* slot = component && slotIndex >= 0 ? component->FindSlotOverride(static_cast<uint32_t>(slotIndex)) : nullptr;
     const std::string source = SerializeMaterialOverride(asset);
     if ((slot ? slot->materialOverrideSource : (slotIndex < 0 && component ? component->materialOverrideSource : std::string{})) == source) return false;
@@ -3117,7 +3118,7 @@ bool CreateEntityMaterialCopy(EditorFrameContext& ctx, EntityID entity, int slot
         return false;
 
     std::string localSource;
-    if (const auto* component = ctx.world.Get<MaterialComponent>(entity))
+    if (const auto* component = std::as_const(ctx.world).Get<MaterialComponent>(entity))
     {
         const auto* slot = slotIndex >= 0 ? component->FindSlotOverride(static_cast<uint32_t>(slotIndex)) : nullptr;
         localSource = slot ? slot->materialOverrideSource : (slotIndex < 0 ? component->materialOverrideSource : std::string{});
@@ -3275,7 +3276,7 @@ static void EnsureDefaultMaterialIfMissing(EditorFrameContext& ctx, EntityID id)
     if (!meshComp || !meshComp->mesh.IsValid())
         return;
 
-    if (const auto* material = ctx.world.Get<MaterialComponent>(id); material && material->material.IsValid())
+    if (const auto* material = std::as_const(ctx.world).Get<MaterialComponent>(id); material && material->material.IsValid())
         return;
 
     if (const assets::MeshAsset* mesh = ctx.registry.meshes.Get(meshComp->mesh))

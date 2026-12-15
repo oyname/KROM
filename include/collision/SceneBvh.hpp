@@ -134,6 +134,9 @@ public:
     // not for the resting bit or a material id.
     [[nodiscard]] uint64_t GeometryVersion() const noexcept { return m_geometryVersion; }
     [[nodiscard]] const std::vector<SceneBvhChange>& Changes() const noexcept { return m_changes; }
+    // True when the last update changed nothing and every instance is resting:
+    // another update with the same list would change nothing either.
+    [[nodiscard]] bool Settled() const noexcept { return m_changes.empty() && m_settlingInstances == 0u; }
     [[nodiscard]] const SceneBvhUpdateStats& LastUpdate() const noexcept { return m_lastUpdate; }
 
     [[nodiscard]] const std::vector<BvhNode>& TlasNodes() const noexcept { return m_tlasNodes; }
@@ -213,6 +216,7 @@ private:
     mutable uint64_t m_wideInstancesBlasVersion = UINT64_MAX;
 
     std::vector<SceneBvhChange> m_changes;
+    uint32_t m_settlingInstances = 0u;   // not yet resting after the last update
     SceneBvhUpdateStats         m_lastUpdate{};
     float                       m_sahCostAtRebuild = 0.f;
     uint32_t                    m_refitsSinceRebuild = 0u;

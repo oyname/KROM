@@ -1,4 +1,5 @@
 #include "addons/mesh_renderer/MeshSceneCache.hpp"
+#include <utility>
 
 #include "addons/animation/AnimationComponents.hpp"
 #include "addons/mesh_renderer/MeshRendererComponents.hpp"
@@ -7,6 +8,7 @@
 #include "ecs/World.hpp"
 #include <algorithm>
 #include <memory>
+#include <atomic>
 #include <mutex>
 #include <unordered_set>
 
@@ -53,8 +55,8 @@ void EvaluateHierarchy(const ecs::World& world, EntityID entity, bool& activeVis
     EntityID cursor = entity;
     for (uint32_t depth = 0u; depth < 1024u && world.IsAlive(cursor); ++depth)
     {
-        const auto* active = world.Get<ActiveComponent>(cursor);
-        const auto* visible = world.Get<VisibilityComponent>(cursor);
+        const auto* active = std::as_const(world).Get<ActiveComponent>(cursor);
+        const auto* visible = std::as_const(world).Get<VisibilityComponent>(cursor);
         if ((active && !active->active) || (visible && !visible->visible))
         {
             activeVisible = false;
@@ -63,11 +65,11 @@ void EvaluateHierarchy(const ecs::World& world, EntityID entity, bool& activeVis
         }
         if (shown)
         {
-            const auto* mesh = world.Get<MeshComponent>(cursor);
+            const auto* mesh = std::as_const(world).Get<MeshComponent>(cursor);
             if (mesh && !mesh->visible)
                 shown = false;
         }
-        const auto* parent = world.Get<ParentComponent>(cursor);
+        const auto* parent = std::as_const(world).Get<ParentComponent>(cursor);
         if (!parent || !world.IsAlive(parent->parent))
             return;
         cursor = parent->parent;
@@ -119,6 +121,9 @@ struct CacheSlot
 };
 
 std::mutex g_cachesMutex;
+// Content versions are unique over all caches: a cache made new (another world,
+// or after eviction) never repeats a version a reader saw from an earlier one.
+std::atomic<uint64_t> g_contentVersions{0u};
 std::unordered_map<uint64_t, CacheSlot> g_caches;
 uint64_t g_cacheUses = 0u;
 
@@ -159,7 +164,7 @@ void MeshSceneCache::Clear()
     m_registry = nullptr;
     m_worldInstance = 0u;
     m_valid = false;
-    ++m_contentVersion;
+    m_contentVersion = g_contentVersions.fetch_add(1u, std::memory_order_relaxed) + 1u;
 }
 
 uint64_t MeshSceneCache::HierarchyVersion(const ecs::World& world) noexcept
@@ -479,7 +484,8 @@ void MeshSceneCache::Update(const ecs::World& world, const assets::AssetRegistry
             }
         }
     }
-    const bool changed = relayout || !builds.empty() ||
+    // The first update after Clear always takes a new version (even for an empty world).
+    const bool changed = !m_valid || relayout || !builds.empty() ||
                          std::any_of(plans.begin(), plans.end(), [](const Plan& p) { return p.refresh; });
     if (relayout)
     {
@@ -511,7 +517,7 @@ void MeshSceneCache::Update(const ecs::World& world, const assets::AssetRegistry
     }
 
     if (changed)
-        ++m_contentVersion;
+        m_contentVersion = g_contentVersions.fetch_add(1u, std::memory_order_relaxed) + 1u;
     m_valid = true;
     m_seenChangeVersion = changeVersion;
     m_seenStructureVersion = structureVersion;

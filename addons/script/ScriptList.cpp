@@ -1,4 +1,5 @@
 #include "addons/script/ScriptList.hpp"
+#include <utility>
 #include "core/Logger.hpp"
 #include "ecs/World.hpp"
 #include "ecs/Components.hpp"
@@ -90,7 +91,7 @@ void ScriptList::DetachObjects(EntityID entity, const ScriptRegistry& registry, 
                         if (stored != inst.fieldValues.end() && stored->second.entityValue == value.entityValue)
                             value.stringValue = stored->second.stringValue;
                         if (world.IsAlive(value.entityValue))
-                            if (const auto* guid = world.Get<GuidComponent>(value.entityValue))
+                            if (const auto* guid = std::as_const(world).Get<GuidComponent>(value.entityValue))
                                 value.stringValue = guid->guid;
                     }
                     inst.fieldValues[field.name] = std::move(value);

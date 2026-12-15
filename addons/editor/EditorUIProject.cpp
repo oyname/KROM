@@ -4,6 +4,7 @@
 // Projekt-Einstellungen, Szenen-Manager, Prefab speichern/spawnen.
 // =============================================================================
 #include "addons/editor/EditorUIInternal.hpp"
+#include <utility>
 #include "addons/editor/EditorCard.hpp"
 #include "addons/editor/EditorValueClipboard.hpp"
 #include "core/PathUtf8.hpp"
@@ -1121,7 +1122,7 @@ bool SaveEntityAsPrefab(EditorFrameContext& ctx, EntityID entity, const std::fil
         return false;
 
     std::string prefabName = "Prefab";
-    if (const auto* name = ctx.world.Get<NameComponent>(entity))
+    if (const auto* name = std::as_const(ctx.world).Get<NameComponent>(entity))
         if (!name->name.empty())
             prefabName = name->name;
 
@@ -1160,7 +1161,7 @@ bool SaveEntityAsPrefab(EditorFrameContext& ctx, EntityID entity, const std::fil
     {
         const auto current = stack.back(); stack.pop_back();
         instance.entities.push_back(current);
-        if (const auto* children = ctx.world.Get<ChildrenComponent>(current))
+        if (const auto* children = std::as_const(ctx.world).Get<ChildrenComponent>(current))
             for (auto it = children->children.rbegin(); it != children->children.rend(); ++it) stack.push_back(*it);
     }
     auto linkPath = std::filesystem::absolute(prefabPath);
@@ -1683,7 +1684,7 @@ static void DrawRuntimeWindowSettings(ProjectSettings& settings)
         if (value_ui::Segmented(LocalizedLabel("settings.present_mode").c_str(), &presentMode,
                                 PresentModeNames(), engine::platform::kPresentModeCount))
             settings.presentMode = static_cast<engine::platform::PresentMode>(presentMode);
-        SettingsHint("settings.present_mode_tip");
+        SettingsHint("settings.present_mode_project_tip");
     });
     SettingsSection("##settings_ui_canvas", "settings.ui_canvas", ICON_LC_LAYOUT_TEMPLATE, [&] {
         value_ui::DragInt(LocalizedLabel("settings.ui_width").c_str(), &settings.uiReferenceWidth, 1.f, 320, 16384, "%d", ImGuiSliderFlags_AlwaysClamp);
@@ -2297,7 +2298,7 @@ void DrawDeleteConfirmDialog(EditorFrameContext& ctx)
             ImGui::TextWrapped(Translate("hierarchy.delete_multiple_prompt"), selection.size());
         else
         {
-            const auto* name = ctx.world.Get<NameComponent>(selection.front());
+            const auto* name = std::as_const(ctx.world).Get<NameComponent>(selection.front());
             ImGui::TextWrapped(Translate("hierarchy.delete_prompt"),
                 name && !name->name.empty() ? name->name.c_str() : "(unbenannt)");
         }
@@ -2971,7 +2972,7 @@ static void DrawEditorViewportSettings(EditorFrameContext& ctx)
         // Editor setting: applies and saves at once (doc/EDITOR_UI_RULES.md 6).
         value_ui::Segmented(LocalizedLabel("settings.present_mode").c_str(), &ctx.state.editorPreferences.presentMode,
                             PresentModeNames(), engine::platform::kPresentModeCount);
-        SettingsHint("settings.present_mode_tip");
+        SettingsHint("settings.present_mode_editor_tip");
     });
     auto& preferences = ctx.state.editorPreferences;
     SettingsSection("##settings_controls", "settings.controls", ICON_LC_MOUSE_POINTER_2, [&] {

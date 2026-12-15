@@ -240,6 +240,8 @@
   "settings.present_smooth": "Smooth",
   "settings.present_unlimited": "Unlimited",
   "settings.present_mode_tip": "VSync: a frame is shown at the next refresh of the monitor.\nSmooth: VSync, and every frame stays the same number of refreshes on screen (even frame times, e.g. 72 instead of alternating 144 and 48 fps).\nUnlimited: no wait for the monitor, as many frames as CPU and GPU allow; tearing possible.",
+  "settings.present_mode_project_tip": "VSync: a frame is shown at the next refresh of the monitor.\nSmooth: VSync, and every frame stays the same number of refreshes on screen (even frame times, e.g. 72 instead of alternating 144 and 48 fps).\nUnlimited: no wait for the monitor, as many frames as CPU and GPU allow; tearing possible.\n\nApplies to the built game and in the editor while playing (Play).",
+  "settings.present_mode_editor_tip": "VSync: a frame is shown at the next refresh of the monitor.\nSmooth: VSync, and every frame stays the same number of refreshes on screen (even frame times, e.g. 72 instead of alternating 144 and 48 fps).\nUnlimited: no wait for the monitor, as many frames as CPU and GPU allow; tearing possible.\n\nApplies in the editor while editing; while playing (Play) the VSync mode of the project settings applies.",
   "settings.reset_camera": "Reset Editor Camera",
   "settings.snap_move_enabled": "Snap on Move",
   "settings.snap_rotate_enabled": "Snap on Rotate",

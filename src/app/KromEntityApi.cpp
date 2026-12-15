@@ -1,4 +1,5 @@
 #include "KromEntityApi.hpp"
+#include <utility>
 
 #include "addons/camera/CameraComponents.hpp"
 #include "addons/lighting/LightingComponents.hpp"
@@ -21,7 +22,7 @@ void DestroyEntityRecursive(engine::ecs::World& world, LPENTITY entity)
 {
     if (!world.IsAlive(entity))
         return;
-    if (const auto* children = world.Get<engine::ChildrenComponent>(entity))
+    if (const auto* children = std::as_const(world).Get<engine::ChildrenComponent>(entity))
     {
         const auto copy = children->children;
         for (const LPENTITY child : copy)
@@ -89,8 +90,8 @@ static bool ResolveCurrentWorld(const engine::ecs::World* world, LPENTITY entity
 {
     if (!world || !world->IsAlive(entity))
         return false;
-    const auto* wt = world->Get<engine::WorldTransformComponent>(entity);
-    const auto* tr = world->Get<engine::TransformComponent>(entity);
+    const auto* wt = std::as_const(*world).Get<engine::WorldTransformComponent>(entity);
+    const auto* tr = std::as_const(*world).Get<engine::TransformComponent>(entity);
     if (wt && tr)
     {
         const engine::WorldTransformComponent current =
@@ -155,7 +156,7 @@ static bool CollectWorldBoundsRecursive(const engine::ecs::World& world,
         }
     }
 
-    if (const auto* children = world.Get<engine::ChildrenComponent>(entity))
+    if (const auto* children = std::as_const(world).Get<engine::ChildrenComponent>(entity))
     {
         for (const LPENTITY child : children->children)
             CollectWorldBoundsRecursive(world, child, ioMin, ioMax, ioHasBounds);
@@ -202,7 +203,7 @@ static bool IsDescendantOf(const engine::ecs::World& world, LPENTITY entity, LPE
     {
         if (cursor == possibleAncestor)
             return true;
-        const auto* parent = world.Get<engine::ParentComponent>(cursor);
+        const auto* parent = std::as_const(world).Get<engine::ParentComponent>(cursor);
         if (!parent || !parent->parent.IsValid())
             return false;
         cursor = parent->parent;
@@ -297,7 +298,7 @@ const char* GetName(engine::ecs::World* world, LPENTITY entity)
 {
     if (!world || !world->IsAlive(entity))
         return "";
-    if (const auto* nameComponent = world->Get<engine::NameComponent>(entity))
+    if (const auto* nameComponent = std::as_const(*world).Get<engine::NameComponent>(entity))
         return nameComponent->name.c_str();
     return "";
 }
@@ -325,7 +326,7 @@ bool SetLayerRecursive(engine::ecs::World* world, LPENTITY rootEntity, uint32_t 
             mesh->layerMask = layerMask;
             changed = true;
         }
-        if (const auto* children = world->Get<engine::ChildrenComponent>(current))
+        if (const auto* children = std::as_const(*world).Get<engine::ChildrenComponent>(current))
         {
             const auto descendants = children->children;
             for (const LPENTITY child : descendants)
@@ -339,7 +340,7 @@ bool SetLayerRecursive(engine::ecs::World* world, LPENTITY rootEntity, uint32_t 
 uint32_t GetLayer(engine::ecs::World* world, LPENTITY entity)
 {
     if (!world || !world->IsAlive(entity)) return engine::renderer::LAYER_DEFAULT;
-    if (const auto* mesh = world->Get<engine::MeshComponent>(entity))
+    if (const auto* mesh = std::as_const(*world).Get<engine::MeshComponent>(entity))
         return mesh->layerMask;
     return engine::renderer::LAYER_DEFAULT;
 }
@@ -355,7 +356,7 @@ bool SetCameraLayers(engine::ecs::World* world, LPENTITY camera, uint32_t cullin
 uint32_t GetCameraLayers(engine::ecs::World* world, LPENTITY camera)
 {
     if (!world || !world->IsAlive(camera)) return engine::renderer::LAYER_ALL;
-    if (const auto* cam = world->Get<engine::CameraComponent>(camera))
+    if (const auto* cam = std::as_const(*world).Get<engine::CameraComponent>(camera))
         return cam->cullingMask;
     return engine::renderer::LAYER_ALL;
 }
@@ -374,7 +375,7 @@ bool SetTag(engine::ecs::World* world, LPENTITY entity, const char* tag)
 const char* GetTag(engine::ecs::World* world, LPENTITY entity)
 {
     if (!world || !world->IsAlive(entity)) return "";
-    if (const auto* tc = world->Get<engine::TagComponent>(entity))
+    if (const auto* tc = std::as_const(*world).Get<engine::TagComponent>(entity))
         return tc->tag.c_str();
     return "";
 }
@@ -402,7 +403,7 @@ LPENTITY FindChild(engine::ecs::World* world, LPENTITY rootEntity, const char* n
         if (found.IsValid() || !world->IsAlive(entity))
             return;
 
-        if (const auto* nameComponent = world->Get<engine::NameComponent>(entity))
+        if (const auto* nameComponent = std::as_const(*world).Get<engine::NameComponent>(entity))
         {
             if (nameComponent->name == name)
             {
@@ -411,7 +412,7 @@ LPENTITY FindChild(engine::ecs::World* world, LPENTITY rootEntity, const char* n
             }
         }
 
-        if (const auto* children = world->Get<engine::ChildrenComponent>(entity))
+        if (const auto* children = std::as_const(*world).Get<engine::ChildrenComponent>(entity))
         {
             for (const LPENTITY child : children->children)
                 search(child);
@@ -425,7 +426,7 @@ int CountChildren(engine::ecs::World* world, LPENTITY entity)
 {
     if (!world || !world->IsAlive(entity))
         return 0;
-    if (const auto* children = world->Get<engine::ChildrenComponent>(entity))
+    if (const auto* children = std::as_const(*world).Get<engine::ChildrenComponent>(entity))
         return static_cast<int>(children->children.size());
     return 0;
 }
@@ -434,7 +435,7 @@ LPENTITY GetChild(engine::ecs::World* world, LPENTITY entity, int index)
 {
     if (!world || !world->IsAlive(entity) || index < 0)
         return NULL_LPENTITY;
-    const auto* children = world->Get<engine::ChildrenComponent>(entity);
+    const auto* children = std::as_const(*world).Get<engine::ChildrenComponent>(entity);
     if (!children)
         return NULL_LPENTITY;
     const size_t childIndex = static_cast<size_t>(index);
@@ -461,7 +462,7 @@ bool SetVisible(engine::ecs::World* world, LPENTITY entity, bool visible, bool r
 
         if (!recursive)
             return;
-        if (const auto* children = world->Get<engine::ChildrenComponent>(current))
+        if (const auto* children = std::as_const(*world).Get<engine::ChildrenComponent>(current))
         {
             // Adding state to a descendant can migrate an ancestor's archetype slot.
             const auto descendants = children->children;
@@ -492,7 +493,7 @@ bool SetActive(engine::ecs::World* world, LPENTITY entity, bool active, bool rec
 
         if (!recursive)
             return;
-        if (const auto* children = world->Get<engine::ChildrenComponent>(current))
+        if (const auto* children = std::as_const(*world).Get<engine::ChildrenComponent>(current))
         {
             // Adding state to a descendant can migrate an ancestor's archetype slot.
             const auto descendants = children->children;
@@ -870,7 +871,7 @@ LPENTITY FindEntity(engine::ecs::World* world, const char* name)
     world->ForEachAlive([&](engine::EntityID id)
     {
         if (found.IsValid()) return;
-        if (const auto* nc = world->Get<engine::NameComponent>(id))
+        if (const auto* nc = std::as_const(*world).Get<engine::NameComponent>(id))
             if (nc->name == name)
                 found = id;
     });

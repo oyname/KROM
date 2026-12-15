@@ -240,6 +240,8 @@
   "settings.present_smooth": "Gleichmäßig",
   "settings.present_unlimited": "Frei",
   "settings.present_mode_tip": "VSync: Ein Bild erscheint mit der nächsten Bildwiederholung des Monitors.\nGleichmäßig: VSync, und jedes Bild bleibt gleich viele Bildwiederholungen stehen (gleichmäßige Bildzeit, z. B. 72 statt abwechselnd 144 und 48 FPS).\nFrei: kein Warten auf den Monitor, so viele Bilder wie CPU und GPU schaffen; Tearing möglich.",
+  "settings.present_mode_project_tip": "VSync: Ein Bild erscheint mit der nächsten Bildwiederholung des Monitors.\nGleichmäßig: VSync, und jedes Bild bleibt gleich viele Bildwiederholungen stehen (gleichmäßige Bildzeit, z. B. 72 statt abwechselnd 144 und 48 FPS).\nFrei: kein Warten auf den Monitor, so viele Bilder wie CPU und GPU schaffen; Tearing möglich.\n\nGilt für das gebaute Spiel und im Editor beim Spielen (Play).",
+  "settings.present_mode_editor_tip": "VSync: Ein Bild erscheint mit der nächsten Bildwiederholung des Monitors.\nGleichmäßig: VSync, und jedes Bild bleibt gleich viele Bildwiederholungen stehen (gleichmäßige Bildzeit, z. B. 72 statt abwechselnd 144 und 48 FPS).\nFrei: kein Warten auf den Monitor, so viele Bilder wie CPU und GPU schaffen; Tearing möglich.\n\nGilt im Editor beim Bearbeiten; beim Spielen (Play) gilt der VSync-Modus der Projekteinstellungen.",
   "settings.reset_camera": "Editorkamera zurücksetzen",
   "settings.snap_move_enabled": "Beim Verschieben einrasten",
   "settings.snap_rotate_enabled": "Beim Drehen einrasten",

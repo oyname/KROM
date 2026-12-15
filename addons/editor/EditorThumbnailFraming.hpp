@@ -1,6 +1,7 @@
 #pragma once
 
 #include "addons/mesh_renderer/MeshRendererComponents.hpp"
+#include <utility>
 #include "assets/AssetRegistry.hpp"
 #include "ecs/World.hpp"
 
@@ -30,9 +31,9 @@ inline bool FitAssetThumbnailCamera(const ecs::World& world,
     float maxDepth = -FLT_MAX;
     for (EntityID entity : entities)
     {
-        const auto* mesh = world.Get<MeshComponent>(entity);
-        const auto* transform = world.Get<WorldTransformComponent>(entity);
-        const auto* active = world.Get<ActiveComponent>(entity);
+        const auto* mesh = std::as_const(world).Get<MeshComponent>(entity);
+        const auto* transform = std::as_const(world).Get<WorldTransformComponent>(entity);
+        const auto* active = std::as_const(world).Get<ActiveComponent>(entity);
         if (!mesh || !mesh->visible || !transform || (active && !active->active))
             continue;
         const auto* asset = registry.meshes.Get(mesh->mesh);

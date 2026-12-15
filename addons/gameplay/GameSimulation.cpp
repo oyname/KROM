@@ -3,6 +3,7 @@
 // Uebernommen aus der Runtime-Schleife (src/app/KromWrapper.cpp, Run()).
 // =============================================================================
 #include "addons/gameplay/GameSimulation.hpp"
+#include <utility>
 #include "addons/animation/AnimationSystem.hpp"
 #include "addons/animation/AnimationScriptService.hpp"
 #include "scene/BoundsSystem.hpp"
@@ -499,9 +500,9 @@ void GameSimulation::ApplyRootMotion(ecs::World& world, float deltaSeconds)
             math::Quat rotation = math::Quat::Identity();
             for (uint32_t depth = 0u; id.IsValid() && depth < 1024u; ++depth)
             {
-                if (const auto* t = world.Get<TransformComponent>(id))
+                if (const auto* t = std::as_const(world).Get<TransformComponent>(id))
                     rotation = t->localRotation * rotation;
-                const auto* parent = world.Get<ParentComponent>(id);
+                const auto* parent = std::as_const(world).Get<ParentComponent>(id);
                 id = parent ? parent->parent : NULL_ENTITY;
             }
             return rotation.Normalized();
@@ -517,7 +518,7 @@ void GameSimulation::ApplyRootMotion(ecs::World& world, float deltaSeconds)
             {
                 const math::Quat animatorWorld = worldRotation(entity);
                 const math::Quat worldTurn = animatorWorld * turn * animatorWorld.Conjugate();
-                const auto* parent = world.Get<ParentComponent>(target);
+                const auto* parent = std::as_const(world).Get<ParentComponent>(target);
                 const math::Quat parentWorld = parent ? worldRotation(parent->parent) : math::Quat::Identity();
                 targetTf->localRotation =
                     (parentWorld.Conjugate() * worldTurn * parentWorld * targetTf->localRotation).Normalized();
@@ -533,15 +534,15 @@ void GameSimulation::ApplyRootMotion(ecs::World& world, float deltaSeconds)
         bool character = false;
         for (EntityID current = entity; current.IsValid() && !body.IsValid();)
         {
-            if (const auto* cc = world.Get<CharacterControllerComponent>(current); cc && cc->enabled)
+            if (const auto* cc = std::as_const(world).Get<CharacterControllerComponent>(current); cc && cc->enabled)
             {
                 body = current;
                 character = true;
             }
-            else if (const auto* rb = world.Get<RigidBodyComponent>(current);
+            else if (const auto* rb = std::as_const(world).Get<RigidBodyComponent>(current);
                      rb && rb->enabled && rb->type == RigidBodyType::Dynamic)
                 body = current;
-            const auto* parent = world.Get<ParentComponent>(current);
+            const auto* parent = std::as_const(world).Get<ParentComponent>(current);
             current = parent ? parent->parent : NULL_ENTITY;
         }
         physics::PhysicsWorld& physicsWorld = m_backends->physics;
@@ -551,8 +552,8 @@ void GameSimulation::ApplyRootMotion(ecs::World& world, float deltaSeconds)
                 return;
             // World-space motion: the animator's world rotation/scale of the last transform update.
             math::Vec3 move = tf->localRotation.Rotate(scaled);
-            if (const auto* parent = world.Get<ParentComponent>(entity); parent && parent->parent.IsValid())
-                if (const auto* parentWorld = world.Get<WorldTransformComponent>(parent->parent))
+            if (const auto* parent = std::as_const(world).Get<ParentComponent>(entity); parent && parent->parent.IsValid())
+                if (const auto* parentWorld = std::as_const(world).Get<WorldTransformComponent>(parent->parent))
                     move = parentWorld->matrix.TransformDirection(move);
             const math::Vec3 velocity = move * (1.f / deltaSeconds);
             if (character)
@@ -734,7 +735,7 @@ void GameSimulation::UpdateScripts(ecs::World& world, const platform::IInput* in
         {
             if (!world.IsAlive(id))
                 continue;
-            if (const auto* scripts = world.Get<script::ScriptList>(id); scripts && scripts->NeedsFixedUpdate(world, id))
+            if (const auto* scripts = std::as_const(world).Get<script::ScriptList>(id); scripts && scripts->NeedsFixedUpdate(world, id))
             {
                 fixedScripts = true;
                 break;

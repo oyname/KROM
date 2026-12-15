@@ -756,8 +756,8 @@ void ExtractShadow(const renderer::SceneExtractionContext& context,
     for (size_t lightIndex = 0; lightIndex < lighting->lights.size(); ++lightIndex)
     {
         const lighting::ExtractedLight& extractedLight = lighting->lights[lightIndex];
-        const auto* lightComponent = world.Get<LightComponent>(extractedLight.entity);
-        const auto* worldTransform = world.Get<WorldTransformComponent>(extractedLight.entity);
+        const auto* lightComponent = std::as_const(world).Get<LightComponent>(extractedLight.entity);
+        const auto* worldTransform = std::as_const(world).Get<WorldTransformComponent>(extractedLight.entity);
         if (!lightComponent || !worldTransform)
             continue;
         if (!lightComponent->castShadows || !lightComponent->shadowSettings.enabled)
@@ -835,8 +835,8 @@ void ExtractShadow(const renderer::SceneExtractionContext& context,
                 req.cascadeFrustumCornersWorld);
         }
 
-        const auto* lightComponent = world.Get<LightComponent>(req.lightEntity);
-        const auto* worldTransform = world.Get<WorldTransformComponent>(req.lightEntity);
+        const auto* lightComponent = std::as_const(world).Get<LightComponent>(req.lightEntity);
+        const auto* worldTransform = std::as_const(world).Get<WorldTransformComponent>(req.lightEntity);
         if (!lightComponent || !worldTransform)
             continue;
         const bool affectsVisibleReceiver =
@@ -914,8 +914,8 @@ void ExtractShadow(const renderer::SceneExtractionContext& context,
         for (size_t requestIndex : shadowData.currentRenderPath.requestIndices)
         {
             const ShadowRequest& request = shadowData.requests[requestIndex];
-            const auto* light = world.Get<LightComponent>(request.lightEntity);
-            const auto* transform = world.Get<WorldTransformComponent>(request.lightEntity);
+            const auto* light = std::as_const(world).Get<LightComponent>(request.lightEntity);
+            const auto* transform = std::as_const(world).Get<WorldTransformComponent>(request.lightEntity);
             ShadowMaskChannelLight b{};
             if (!light || !transform || request.lightType == LightType::Directional)
                 b.directional = true;   // reach unknown or everywhere: a channel of its own
@@ -986,8 +986,8 @@ void ExtractShadow(const renderer::SceneExtractionContext& context,
             request.effectiveResolution = tileResolution;
             if (tileResolution != 0u && tileResolution != request.settings.resolution)
             {
-                const auto* light = world.Get<LightComponent>(request.lightEntity);
-                const auto* transform = world.Get<WorldTransformComponent>(request.lightEntity);
+                const auto* light = std::as_const(world).Get<LightComponent>(request.lightEntity);
+                const auto* transform = std::as_const(world).Get<WorldTransformComponent>(request.lightEntity);
                 if (light && transform)
                     ShadowViewBuilder::BuildViews(*light, *transform, request.casterBoundsWorld, request);
             }

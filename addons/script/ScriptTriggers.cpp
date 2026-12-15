@@ -1,4 +1,5 @@
 #include "addons/script/ScriptTriggers.hpp"
+#include <utility>
 #include "collision/SceneQueries.hpp"
 #include "scene/BoundsSystem.hpp"
 #include "scene/TransformSystem.hpp"
@@ -12,7 +13,7 @@ EntityID RootOf(const ecs::World& world, EntityID entity)
     EntityID cursor = entity;
     for (uint32_t depth = 0; depth < 1024u; ++depth)
     {
-        const auto* parent = world.Get<ParentComponent>(cursor);
+        const auto* parent = std::as_const(world).Get<ParentComponent>(cursor);
         if (!parent || !world.IsAlive(parent->parent))
             break;
         cursor = parent->parent;
@@ -54,7 +55,7 @@ void ScriptTriggerSystem::Update(ecs::World& world, const ScriptServices& servic
     world.View<OBBComponent>([&](EntityID id, const OBBComponent& obb) {
         if (!obb.isTrigger)
             return;
-        if (const auto* transform = world.Get<WorldTransformComponent>(id))
+        if (const auto* transform = std::as_const(world).Get<WorldTransformComponent>(id))
             triggers.emplace_back(id, collision::ComputeWorldAABB(obb, CurrentWorldTransform(world, id, *transform)));
     });
 
@@ -74,12 +75,12 @@ void ScriptTriggerSystem::Update(ecs::World& world, const ScriptServices& servic
         world.View<OBBComponent>([&](EntityID id, const OBBComponent& obb) {
             if (obb.isTrigger)
                 return;
-            if (const auto* transform = world.Get<WorldTransformComponent>(id))
+            if (const auto* transform = std::as_const(world).Get<WorldTransformComponent>(id))
                 colliders.push_back({RootOf(world, id),
                     collision::ComputeWorldAABB(obb, CurrentWorldTransform(world, id, *transform))});
         });
         world.View<ColliderComponent>([&](EntityID id, const ColliderComponent& collider) {
-            const auto* transform = world.Get<WorldTransformComponent>(id);
+            const auto* transform = std::as_const(world).Get<WorldTransformComponent>(id);
             if (!transform)
                 return;
             collision::AABB box{};

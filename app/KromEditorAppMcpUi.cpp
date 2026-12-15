@@ -9,6 +9,7 @@
 // open in the window is read from there, with its unsaved changes.
 // =============================================================================
 #include "app/KromEditorApp.hpp"
+#include <utility>
 
 #ifdef KROM_EDITOR_HAS_IMGUI
 
@@ -144,7 +145,7 @@ void KromEditorApp::RegisterMcpUiTools(engine::mcp::McpServer& server)
             {
                 std::string scene;
                 m_world->View<UiLayoutComponent>([&](EntityID id, UiLayoutComponent& c) {
-                    const auto* name = m_world->Get<NameComponent>(id);
+                    const auto* name = std::as_const(*m_world).Get<NameComponent>(id);
                     scene += std::string(scene.empty() ? "" : ",") + "{\"object\":" + JsonQuote(name ? name->name : "") +
                              ",\"path\":" + JsonQuote(c.layoutPath) + ",\"visible\":" + (c.visible ? "true" : "false") +
                              ",\"order\":" + std::to_string(c.order) + ",\"menu\":" + (c.menu ? "true" : "false") + "}";
@@ -451,7 +452,7 @@ void KromEditorApp::RegisterMcpUiTools(engine::mcp::McpServer& server)
             std::string json = "{\"event\":" + (pending->event.name.empty() ? std::string("null") : JsonQuote(pending->event.name)) + ",\"menu\":";
             if (const ui::UiMenu& menu = m_game.Ui().Menu(); menu.solved)
             {
-                const auto* name = m_world->IsAlive(menu.entity) ? m_world->Get<NameComponent>(menu.entity) : nullptr;
+                const auto* name = m_world->IsAlive(menu.entity) ? std::as_const(*m_world).Get<NameComponent>(menu.entity) : nullptr;
                 const std::string& chosen = m_game.Menu().Chosen();
                 json += "{\"object\":" + JsonQuote(name ? name->name : "") + ",\"chosen\":" + (chosen.empty() ? "null" : JsonQuote(chosen)) + ",\"buttons\":[";
                 const std::vector<std::string> paths = ui::UiBoxPaths(*menu.solved);

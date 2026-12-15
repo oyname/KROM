@@ -883,7 +883,12 @@ namespace engine::renderer::vulkan {
             VkBuffer          dst = VK_NULL_HANDLE;
             bool              inFlight = false;
         };
-        static constexpr VkDeviceSize kMaxQueuedUploadBytes = 256u * 1024u;
+        // Larger uploads wait for the queue to run empty (ImmediateSubmit), which
+        // puts CPU and GPU work of a frame in a row. A scene's instance list (GI
+        // TLAS) passes 256 KB from about 1800 instances.
+        static constexpr VkDeviceSize kMaxQueuedUploadBytes = 16u * 1024u * 1024u;
+        // A slot's staging buffer far larger than the upload in it is given back.
+        static constexpr VkDeviceSize kQueuedUploadKeepBytes = 1u * 1024u * 1024u;
         std::array<QueuedUpload, 16u> m_queuedUploads{};
         uint32_t m_nextQueuedUpload = 0u;
         bool m_samplerAnisotropySupported = false;

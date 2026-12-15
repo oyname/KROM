@@ -1863,7 +1863,9 @@ namespace engine::renderer::vulkan {
             slot.inFlight = false;
             slot.dst = VK_NULL_HANDLE;
         }
-        if (slot.staging.byteSize < byteSize)
+        const bool stagingOversized = slot.staging.byteSize > kQueuedUploadKeepBytes &&
+                                      slot.staging.byteSize > byteSize * 4u;
+        if (slot.staging.byteSize < byteSize || stagingOversized)
         {
             DestroyUploadStagingBuffer(slot.staging);
             if (!CreateUploadStagingBuffer(std::max<VkDeviceSize>(byteSize + byteSize / 2u, 4096u), slot.staging))

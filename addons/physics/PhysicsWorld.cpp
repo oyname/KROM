@@ -1,4 +1,5 @@
 #include "addons/physics/PhysicsWorld.hpp"
+#include <utility>
 #include "addons/mesh_renderer/MeshRendererComponents.hpp"
 #include <bit>
 #include "addons/physics/PhysicsComponents.hpp"
@@ -98,7 +99,7 @@ namespace Layers {
 
 uint32_t CollisionGroup(const ecs::World& world, EntityID owner)
 {
-    if (const auto* mesh = world.Get<MeshComponent>(owner))
+    if (const auto* mesh = std::as_const(world).Get<MeshComponent>(owner))
         if (const uint32_t mask = mesh->layerMask & ~2u)
             return std::countr_zero(mask);
     return 0;
@@ -251,7 +252,7 @@ struct Pose
 
 EntityID ParentOf(const ecs::World& world, EntityID entity)
 {
-    const auto* parent = world.Get<ParentComponent>(entity);
+    const auto* parent = std::as_const(world).Get<ParentComponent>(entity);
     return (parent && world.IsAlive(parent->parent)) ? parent->parent : NULL_ENTITY;
 }
 
@@ -260,11 +261,11 @@ EntityID ParentOf(const ecs::World& world, EntityID entity)
 // TransformComponent fallen auf WorldTransformComponent zurueck.
 Pose ComputeWorldPose(const ecs::World& world, EntityID entity, uint32_t depth = 0u)
 {
-    const auto* local = world.Get<TransformComponent>(entity);
+    const auto* local = std::as_const(world).Get<TransformComponent>(entity);
     if (!local)
     {
         Pose pose{};
-        if (const auto* wt = world.Get<WorldTransformComponent>(entity))
+        if (const auto* wt = std::as_const(world).Get<WorldTransformComponent>(entity))
             pose = { wt->position, wt->rotation, wt->scale };
         return pose;
     }
@@ -302,7 +303,7 @@ Pose ComputePoseInOwner(const ecs::World& world, EntityID collider, EntityID own
     pose.scale = ownerScale;   // Owner-Frame: Ursprung, keine Rotation, Weltskalierung
     for (auto it = chain.rbegin(); it != chain.rend(); ++it)
     {
-        const auto* local = world.Get<TransformComponent>(*it);
+        const auto* local = std::as_const(world).Get<TransformComponent>(*it);
         if (!local)
             continue;
         const math::Vec3 offset = local->inheritParentScale ? Mul(pose.scale, local->localPosition)
@@ -793,7 +794,7 @@ struct PhysicsWorld::Impl
                 return;
             for (EntityID cursor = id; cursor.IsValid(); cursor = ParentOf(world, cursor))
             {
-                if (const auto* active = world.Get<ActiveComponent>(cursor); active && !active->active)
+                if (const auto* active = std::as_const(world).Get<ActiveComponent>(cursor); active && !active->active)
                     return;
             }
             seen.insert(id.value);
@@ -825,7 +826,7 @@ struct PhysicsWorld::Impl
                     return;
                 }
                 record.character->SetLinearVelocity(velocity);
-                if (const auto* tc = world.Get<TransformComponent>(id))
+                if (const auto* tc = std::as_const(world).Get<TransformComponent>(id))
                     record.writtenLocalVersion = tc->localVersion;
                 characters.emplace(id.value, std::move(record));
                 return;
@@ -835,7 +836,7 @@ struct PhysicsWorld::Impl
             record.gravityScale = cc.gravityScale;
             record.stepHeight   = std::max(0.f, cc.stepHeight);
             // Von aussen gesetzte Position (Script/Editor) → Figur dorthin setzen.
-            const auto* tc = world.Get<TransformComponent>(id);
+            const auto* tc = std::as_const(world).Get<TransformComponent>(id);
             const bool touched = !tc || tc->dirty || tc->localVersion != record.writtenLocalVersion;
             if (touched && !NearlyEqual(pose.position, record.lastPosition))
             {
@@ -1008,7 +1009,7 @@ struct PhysicsWorld::Impl
         EntityID cursor = collider;
         for (uint32_t depth = 0u; cursor.IsValid() && depth < 1024u; ++depth)
         {
-            if (const auto* active = world.Get<ActiveComponent>(cursor); active && !active->active)
+            if (const auto* active = std::as_const(world).Get<ActiveComponent>(cursor); active && !active->active)
                 return false;
             if (world.Has<CharacterControllerComponent>(cursor))
                 return false;   // Figur hat ihre eigene Form
@@ -1026,7 +1027,7 @@ struct PhysicsWorld::Impl
 
         if (topRigidBody.IsValid())
         {
-            const auto* rb = world.Get<RigidBodyComponent>(topRigidBody);
+            const auto* rb = std::as_const(world).Get<RigidBodyComponent>(topRigidBody);
             if (!rb->enabled)
                 return false;
             outDesc.owner        = topRigidBody;
@@ -1376,7 +1377,7 @@ void PhysicsWorld::Sync(ecs::World& world)
                 continue;
             if (keepVelocity && record.type == RigidBodyType::Dynamic)
                 bodies.SetLinearAndAngularVelocity(record.id, linear, angular);
-            if (const auto* tc = world.Get<TransformComponent>(desc.owner))
+            if (const auto* tc = std::as_const(world).Get<TransformComponent>(desc.owner))
                 record.writtenLocalVersion = tc->localVersion;
             impl.bodies.emplace(ownerValue, record);
             ++created;
@@ -1409,7 +1410,7 @@ void PhysicsWorld::Sync(ecs::World& world)
                 // Signal ist localVersion ODER dirty: Hilfsfunktionen wie
                 // SetEulerDeg() setzen nur dirty. Unser WriteBack setzt dirty zwar
                 // auch, das TransformSystem loescht es aber noch im selben Frame.
-                const auto* tc = world.Get<TransformComponent>(desc.owner);
+                const auto* tc = std::as_const(world).Get<TransformComponent>(desc.owner);
                 const bool touched = !tc || tc->dirty || tc->localVersion != record.writtenLocalVersion;
                 const bool externallyChanged = touched && moved;
                 if (externallyChanged)

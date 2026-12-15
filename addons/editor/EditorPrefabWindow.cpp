@@ -3,6 +3,7 @@
 // Prefab Live-Link (ResolvePrefabBindings). Bearbeitet werden Prefabs im Prefab-Modus (EnterPrefabMode).
 // =============================================================================
 #include "EditorPrefabWindow.hpp"
+#include <utility>
 #include "addons/editor/EditorLocalization.hpp"
 #include "core/PathUtf8.hpp"
 #include "EditorFeature.hpp"
@@ -65,14 +66,14 @@ bool ResetPrefabInstanceOverrides(EditorFrameContext& ctx, EntityID entity)
 {
     for (size_t depth=0; entity.IsValid() && depth<=ctx.world.EntityCount(); ++depth)
     {
-        if (const auto* link=ctx.world.Get<PrefabInstanceComponent>(entity))
+        if (const auto* link=std::as_const(ctx.world).Get<PrefabInstanceComponent>(entity))
         {
             engine::addons::prefab::PrefabAsset prefab; std::string error;
             if (!engine::addons::prefab::LoadPrefabFromFile(ResolveAbsPath(ctx,link->prefabAssetPath),ctx.registry,prefab,&error))
             { ctx.lastFileMessage=Translate("prefab.load_failed_prefix")+error; return false; }
             using namespace engine::renderer::addons::editor;
             bool synchronized = false;
-            const auto* sceneTag = ctx.world.Get<EditorSceneTagComponent>(entity);
+            const auto* sceneTag = std::as_const(ctx.world).Get<EditorSceneTagComponent>(entity);
             const std::string sceneName = sceneTag ? sceneTag->sceneName : std::string{};
             const bool changed = EditPrefabInstanceTree(ctx, "history.reset_prefab", entity, [&] {
                 synchronized = engine::addons::prefab::SynchronizePrefabInstance(
@@ -95,7 +96,7 @@ bool ResetPrefabInstanceOverrides(EditorFrameContext& ctx, EntityID entity)
             if (!synchronized) ctx.lastFileMessage=Translate("prefab.reset_failed_prefix")+error;
             return changed && synchronized;
         }
-        const auto* parent=ctx.world.Get<ParentComponent>(entity);
+        const auto* parent=std::as_const(ctx.world).Get<ParentComponent>(entity);
         entity=parent ? parent->parent : NULL_ENTITY;
     }
     return false;
@@ -105,13 +106,13 @@ void ResolvePrefabBindings(EditorFrameContext& ctx, const std::filesystem::path&
 {
     std::vector<EntityID> roots;
     ctx.world.ForEachAlive([&](EntityID id) {
-        if (const auto* link = ctx.world.Get<PrefabInstanceComponent>(id); link && !link->prefabAssetPath.empty())
+        if (const auto* link = std::as_const(ctx.world).Get<PrefabInstanceComponent>(id); link && !link->prefabAssetPath.empty())
             roots.push_back(id);
     });
     // Outer instances first; refresh nested instances after their parent hierarchy.
     auto depth = [&](EntityID id) {
         size_t d = 0;
-        while (const auto* parent = ctx.world.Get<ParentComponent>(id))
+        while (const auto* parent = std::as_const(ctx.world).Get<ParentComponent>(id))
         {
             id = parent->parent;
             if (++d > ctx.world.EntityCount()) break;
@@ -124,17 +125,17 @@ void ResolvePrefabBindings(EditorFrameContext& ctx, const std::filesystem::path&
     for (size_t i = 0; i < roots.size(); ++i)
     {
         const auto root = roots[i];
-        const auto* link = ctx.world.Get<PrefabInstanceComponent>(root);
+        const auto* link = std::as_const(ctx.world).Get<PrefabInstanceComponent>(root);
         if (!link) continue;
         const auto path = ResolveAbsPath(ctx, link->prefabAssetPath);
         bool recursive = false;
         auto cursor = root;
         size_t ancestryDepth = 0;
-        while (const auto* parent = ctx.world.Get<ParentComponent>(cursor))
+        while (const auto* parent = std::as_const(ctx.world).Get<ParentComponent>(cursor))
         {
             cursor = parent->parent;
             if (++ancestryDepth > ctx.world.EntityCount()) { recursive = true; break; }
-            if (const auto* ancestor = ctx.world.Get<PrefabInstanceComponent>(cursor))
+            if (const auto* ancestor = std::as_const(ctx.world).Get<PrefabInstanceComponent>(cursor))
             {
                 std::error_code ec;
                 if (std::filesystem::equivalent(path, ResolveAbsPath(ctx, ancestor->prefabAssetPath), ec))
@@ -153,7 +154,7 @@ void ResolvePrefabBindings(EditorFrameContext& ctx, const std::filesystem::path&
         }
         engine::addons::prefab::PrefabAsset prefab;
         std::string error;
-        const auto* sceneTag = ctx.world.Get<renderer::addons::editor::EditorSceneTagComponent>(root);
+        const auto* sceneTag = std::as_const(ctx.world).Get<renderer::addons::editor::EditorSceneTagComponent>(root);
         const std::string sceneName = sceneTag ? sceneTag->sceneName : std::string{};
         if (!engine::addons::prefab::LoadPrefabFromFile(path, ctx.registry, prefab, &error) ||
             !engine::addons::prefab::SynchronizePrefabInstance(ctx.world, root, prefab, ctx.registry, ctx.scriptRegistry, &error))
@@ -173,7 +174,7 @@ void ResolvePrefabBindings(EditorFrameContext& ctx, const std::filesystem::path&
                 if (!sceneName.empty() && !ctx.world.Has<renderer::addons::editor::EditorSceneTagComponent>(entity))
                     ctx.world.Add<renderer::addons::editor::EditorSceneTagComponent>(entity,
                         renderer::addons::editor::EditorSceneTagComponent{sceneName});
-                if (const auto* children = ctx.world.Get<ChildrenComponent>(entity))
+                if (const auto* children = std::as_const(ctx.world).Get<ChildrenComponent>(entity))
                     stack.insert(stack.end(), children->children.begin(), children->children.end());
             }
         }

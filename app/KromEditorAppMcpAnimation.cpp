@@ -13,6 +13,7 @@
 // "Retargeting" section of the animator in the inspector.
 // =============================================================================
 #include "app/KromEditorApp.hpp"
+#include <utility>
 
 #ifdef KROM_EDITOR_HAS_IMGUI
 
@@ -291,7 +292,7 @@ void KromEditorApp::RegisterMcpAnimationTools(engine::mcp::McpServer& server)
                 // Start shows the selected animator's controller in the window, like
                 // its Open button (not over unsaved changes: switching saves them).
                 if (action == "start" && !m_playActive && ctx.state.selectedEntity.IsValid())
-                    if (const auto* selected = ctx.world.Get<AnimationPlayerComponent>(ctx.state.selectedEntity);
+                    if (const auto* selected = std::as_const(ctx.world).Get<AnimationPlayerComponent>(ctx.state.selectedEntity);
                         selected && !selected->controllerAssetPath.empty() && selected->controllerAssetPath != path)
                     {
                         if (ed::ControllerGraphDirty())
@@ -350,7 +351,7 @@ void KromEditorApp::RegisterMcpAnimationTools(engine::mcp::McpServer& server)
             else if (const std::string name = call.ArgString("name"); !name.empty())
                 ctx.world.ForEachAlive([&](EntityID e) {
                     if (target.IsValid() || ed::IsEditorRuntimeEntity(ctx, e)) return;
-                    const auto* n = ctx.world.Get<NameComponent>(e);
+                    const auto* n = std::as_const(ctx.world).Get<NameComponent>(e);
                     if (n && n->name == name) target = e;
                 });
             if ((args.Get("entity") || !call.ArgString("name").empty()) && !target.IsValid())
@@ -1048,7 +1049,7 @@ void KromEditorApp::RegisterMcpAnimationTools(engine::mcp::McpServer& server)
             else if (const std::string name = call.ArgString("name"); !name.empty())
                 ctx.world.ForEachAlive([&](EntityID e) {
                     if (target.IsValid() || ed::IsEditorRuntimeEntity(ctx, e)) return;
-                    const auto* n = ctx.world.Get<NameComponent>(e);
+                    const auto* n = std::as_const(ctx.world).Get<NameComponent>(e);
                     if (n && n->name == name) target = e;
                 });
             else
@@ -1068,14 +1069,14 @@ void KromEditorApp::RegisterMcpAnimationTools(engine::mcp::McpServer& server)
                 for (uint32_t depth = 0u; e.IsValid() && depth < 1024u; ++depth)
                 {
                     if (e == animator) return true;
-                    const auto* parent = ctx.world.Get<ParentComponent>(e);
+                    const auto* parent = std::as_const(ctx.world).Get<ParentComponent>(e);
                     e = parent ? parent->parent : NULL_ENTITY;
                 }
                 return false;
             };
             const auto vec = [](const math::Vec3& v) { return "[" + Num(v.x) + "," + Num(v.y) + "," + Num(v.z) + "]"; };
             const auto entityRef = [&](EntityID e) {
-                const auto* n = ctx.world.Get<NameComponent>(e);
+                const auto* n = std::as_const(ctx.world).Get<NameComponent>(e);
                 return "{\"id\":" + std::to_string(ed::GetStableEditorEntityId(ctx, e)) + ",\"name\":" +
                        JsonQuote(n ? n->name : std::string{}) + "}";
             };
@@ -1093,7 +1094,7 @@ void KromEditorApp::RegisterMcpAnimationTools(engine::mcp::McpServer& server)
                     });
                     if (!bones.empty()) bones += ',';
                     bones += "{\"name\":" + JsonQuote(item.AsString());
-                    const auto* world = bone.IsValid() ? ctx.world.Get<WorldTransformComponent>(bone) : nullptr;
+                    const auto* world = bone.IsValid() ? std::as_const(ctx.world).Get<WorldTransformComponent>(bone) : nullptr;
                     if (world)
                         bones += ",\"found\":true,\"position\":" + vec(world->position) + ",\"rotation\":[" +
                                  Num(world->rotation.x) + "," + Num(world->rotation.y) + "," + Num(world->rotation.z) + "," +
@@ -1134,7 +1135,7 @@ void KromEditorApp::RegisterMcpAnimationTools(engine::mcp::McpServer& server)
                 aims += std::string(",\"solved\":") + (aim.solved ? "true" : "false");
                 if (aim.solved)
                     aims += ",\"residualDegrees\":" + Num(aim.residualDegrees) + ",\"targetWorld\":" + vec(aim.targetWorld);
-                if (const auto* world = ctx.world.Get<WorldTransformComponent>(e))
+                if (const auto* world = std::as_const(ctx.world).Get<WorldTransformComponent>(e))
                     aims += ",\"position\":" + vec(world->position) + ",\"axisWorld\":" +
                             vec(world->matrix.TransformDirection(AimAxisVector(aim.axis)).Normalized());
                 aims += "}";
@@ -1167,7 +1168,7 @@ void KromEditorApp::RegisterMcpAnimationTools(engine::mcp::McpServer& server)
                            ",\"distanceLeft\":" + Num(ik.distanceLeft) + ",\"targetWorld\":" + vec(ik.targetWorld) +
                            ",\"tipWorld\":" + vec(ik.tipWorld) + ",\"midWorld\":" + vec(ik.midWorld) +
                            ",\"rootWorld\":" + vec(ik.rootWorld);
-                if (const auto* world = ctx.world.Get<WorldTransformComponent>(e))
+                if (const auto* world = std::as_const(ctx.world).Get<WorldTransformComponent>(e))
                     iks += ",\"position\":" + vec(world->position);
                 iks += "}";
             }
@@ -1226,7 +1227,7 @@ void KromEditorApp::RegisterMcpAnimationTools(engine::mcp::McpServer& server)
         else if (const std::string name = call.ArgString("name"); !name.empty())
             ctx.world.ForEachAlive([&](EntityID e) {
                 if (target.IsValid() || ed::IsEditorRuntimeEntity(ctx, e)) return;
-                const auto* n = ctx.world.Get<NameComponent>(e);
+                const auto* n = std::as_const(ctx.world).Get<NameComponent>(e);
                 if (n && n->name == name) target = e;
             });
         else
@@ -1242,7 +1243,7 @@ void KromEditorApp::RegisterMcpAnimationTools(engine::mcp::McpServer& server)
                 animator = target;
                 break;
             }
-            const auto* parent = ctx.world.Get<ParentComponent>(target);
+            const auto* parent = std::as_const(ctx.world).Get<ParentComponent>(target);
             target = parent ? parent->parent : NULL_ENTITY;
         }
         if (animator.IsValid() || (!required && !named))
@@ -1280,8 +1281,8 @@ void KromEditorApp::RegisterMcpAnimationTools(engine::mcp::McpServer& server)
         });
         if (animator.IsValid())
         {
-            const auto* n = ctx.world.Get<NameComponent>(animator);
-            const auto* player = ctx.world.Get<AnimationPlayerComponent>(animator);
+            const auto* n = std::as_const(ctx.world).Get<NameComponent>(animator);
+            const auto* player = std::as_const(ctx.world).Get<AnimationPlayerComponent>(animator);
             json += ",\"figure\":{\"id\":" + std::to_string(ed::GetStableEditorEntityId(ctx, animator)) + ",\"name\":" +
                     JsonQuote(n ? n->name : std::string{}) + ",\"retargetMap\":" + JsonQuote(player ? player->retargetMap : std::string{}) + "}";
             json += ",\"targetBones\":" + names(target, all);
@@ -1335,7 +1336,7 @@ void KromEditorApp::RegisterMcpAnimationTools(engine::mcp::McpServer& server)
             if (!retargetFigure(call, path.empty(), animator))
                 return true;
             if (path.empty())
-                if (const auto* player = ctx.world.Get<AnimationPlayerComponent>(animator))
+                if (const auto* player = std::as_const(ctx.world).Get<AnimationPlayerComponent>(animator))
                     path = player->retargetMap;
             if (path.empty())
             {

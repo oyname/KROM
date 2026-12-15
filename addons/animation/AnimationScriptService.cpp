@@ -2,6 +2,7 @@
 // KROM Engine - addons/animation/AnimationScriptService.cpp
 // =============================================================================
 #include "addons/animation/AnimationScriptService.hpp"
+#include <utility>
 
 #include "core/Debug.hpp"
 #include "ecs/Components.hpp"
@@ -24,7 +25,7 @@ void WarnOnce(const std::string& key, const char* format, const char* a, const c
 
 std::string EntityLabel(const ecs::World& world, EntityID entity)
 {
-    const auto* name = world.Get<NameComponent>(entity);
+    const auto* name = std::as_const(world).Get<NameComponent>(entity);
     return name && !name->name.empty() ? name->name : "#" + std::to_string(entity.value);
 }
 
@@ -172,7 +173,7 @@ T* FindOnOrBelow(ecs::World& world, EntityID entity)
     world.View<T>([&](EntityID id, T& component) {
         if (found)
             return;
-        const auto* parent = world.Get<ParentComponent>(id);
+        const auto* parent = std::as_const(world).Get<ParentComponent>(id);
         EntityID current = parent ? parent->parent : NULL_ENTITY;
         for (uint32_t depth = 0u; current.IsValid() && depth < 1024u; ++depth)
         {
@@ -181,7 +182,7 @@ T* FindOnOrBelow(ecs::World& world, EntityID entity)
                 found = &component;
                 return;
             }
-            const auto* next = world.Get<ParentComponent>(current);
+            const auto* next = std::as_const(world).Get<ParentComponent>(current);
             current = next ? next->parent : NULL_ENTITY;
         }
     });

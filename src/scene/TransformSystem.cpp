@@ -2,6 +2,7 @@
 // KROM Engine - src/scene/TransformSystem.cpp
 // =============================================================================
 #include "scene/TransformSystem.hpp"
+#include <utility>
 #include "core/Debug.hpp"
 #include <queue>
 #include <cassert>
@@ -95,14 +96,14 @@ void TransformSystem::RebuildSortedList(ecs::World& world)
 WorldTransformComponent TransformSystem::ComputeCurrentWorldTransform(const ecs::World& world, EntityID entity)
 {
     WorldTransformComponent result{};
-    const TransformComponent* local = world.Get<TransformComponent>(entity);   // null when dead
+    const TransformComponent* local = std::as_const(world).Get<TransformComponent>(entity);   // null when dead
     if (!local)
         return result;
 
     // Same parent rules as RebuildSortedList() plus Update()'s "parent has a
     // WorldTransformComponent" (otherwise Update() computes the child as a root).
     const auto parentOf = [&world](EntityID id) -> EntityID {
-        const auto* parent = world.Get<ParentComponent>(id);
+        const auto* parent = std::as_const(world).Get<ParentComponent>(id);
         if (!parent || parent->parent == id || !world.IsAlive(parent->parent) ||
             !world.Has<TransformComponent>(parent->parent) ||
             !world.Has<WorldTransformComponent>(parent->parent))
@@ -123,7 +124,7 @@ WorldTransformComponent TransformSystem::ComputeCurrentWorldTransform(const ecs:
         {
             // Parent cycle: Update() never reaches these entities (no root in
             // RebuildSortedList), so the stored value is what the engine has.
-            if (const auto* stored = world.Get<WorldTransformComponent>(entity))
+            if (const auto* stored = std::as_const(world).Get<WorldTransformComponent>(entity))
                 return *stored;
             ComputeWorldTransform(*local, nullptr, result);
             return result;
@@ -144,7 +145,7 @@ WorldTransformComponent TransformSystem::ComputeCurrentWorldTransform(const ecs:
     WorldTransformComponent parentWorld{};
     for (size_t i = count; i-- > 0u;)
     {
-        const TransformComponent* level = world.Get<TransformComponent>(chain[i]);
+        const TransformComponent* level = std::as_const(world).Get<TransformComponent>(chain[i]);
         ComputeWorldTransform(*level, i + 1u < count ? &parentWorld : nullptr, result);
         parentWorld = result;
     }

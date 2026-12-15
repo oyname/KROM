@@ -2,6 +2,7 @@
 // KROM Engine - addons/animation/AnimationSystem.cpp
 // =============================================================================
 #include "AnimationSystem.hpp"
+#include <utility>
 #include "animation/AnimationEvaluator.hpp"
 #include "animation/AnimationSampler.hpp"
 #include "animation/RootMotion.hpp"
@@ -30,7 +31,7 @@ static bool IsSelfOrDescendant(const ecs::World& world, EntityID entity, EntityI
     {
         if (entity == ancestor)
             return true;
-        const auto* parent = world.Get<ParentComponent>(entity);
+        const auto* parent = std::as_const(world).Get<ParentComponent>(entity);
         entity = parent ? parent->parent : NULL_ENTITY;
     }
     return false;
@@ -225,7 +226,7 @@ bool HasOwnAnimator(const ecs::World& world, EntityID skin, EntityID owner)
 // skins of the same skeleton show its pose (ShareSkinPose).
 EntityID FindDrivenSkin(const ecs::World& world, EntityID owner, const assets::AssetRegistry& registry)
 {
-    if (const auto* skin = world.Get<SkinComponent>(owner); skin && registry.skeletons.Get(skin->skeleton))
+    if (const auto* skin = std::as_const(world).Get<SkinComponent>(owner); skin && registry.skeletons.Get(skin->skeleton))
         return owner;
     EntityID found = NULL_ENTITY;
     world.View<SkinComponent>([&](EntityID id, const SkinComponent& skin) {
@@ -242,7 +243,7 @@ EntityID FindDrivenSkin(const ecs::World& world, EntityID owner, const assets::A
 // driven skin, so the parts can never run apart.
 void ShareSkinPose(ecs::World& world, EntityID owner, EntityID driven)
 {
-    const auto* source = world.Get<SkinComponent>(driven);
+    const auto* source = std::as_const(world).Get<SkinComponent>(driven);
     if (!source)
         return;
     world.View<SkinComponent>([&](EntityID id, SkinComponent& skin) {
@@ -289,13 +290,13 @@ void ForEachPassedEvent(const assets::AnimationClip& clip, float duration, bool 
 // same skin (imported rigs carry a player on the root and on the mesh).
 bool IsBelowController(const ecs::World& world, EntityID entity)
 {
-    const auto* parent = world.Get<ParentComponent>(entity);
+    const auto* parent = std::as_const(world).Get<ParentComponent>(entity);
     EntityID current = parent ? parent->parent : NULL_ENTITY;
     for (uint32_t depth = 0u; current.IsValid() && depth < 1024u; ++depth)
     {
-        if (const auto* owner = world.Get<AnimationPlayerComponent>(current); owner && owner->HasController())
+        if (const auto* owner = std::as_const(world).Get<AnimationPlayerComponent>(current); owner && owner->HasController())
             return true;
-        const auto* next = world.Get<ParentComponent>(current);
+        const auto* next = std::as_const(world).Get<ParentComponent>(current);
         current = next ? next->parent : NULL_ENTITY;
     }
     return false;
@@ -310,12 +311,12 @@ void SkinToAnimator(const ecs::World& world, EntityID skin, EntityID animator, m
     EntityID current = skin;
     for (uint32_t depth = 0u; current.IsValid() && current != animator && depth < 1024u; ++depth)
     {
-        if (const auto* tf = world.Get<TransformComponent>(current))
+        if (const auto* tf = std::as_const(world).Get<TransformComponent>(current))
         {
             matrix = math::Mat4::TRS(tf->localPosition, tf->localRotation, tf->localScale) * matrix;
             rotation = tf->localRotation * rotation;
         }
-        const auto* parent = world.Get<ParentComponent>(current);
+        const auto* parent = std::as_const(world).Get<ParentComponent>(current);
         current = parent ? parent->parent : NULL_ENTITY;
     }
     rotation = rotation.Normalized();
@@ -328,9 +329,9 @@ math::Vec3 AnimatorUp(const ecs::World& world, EntityID animator)
     EntityID current = animator;
     for (uint32_t depth = 0u; current.IsValid() && depth < 1024u; ++depth)
     {
-        if (const auto* tf = world.Get<TransformComponent>(current))
+        if (const auto* tf = std::as_const(world).Get<TransformComponent>(current))
             rotation = tf->localRotation * rotation;
-        const auto* parent = world.Get<ParentComponent>(current);
+        const auto* parent = std::as_const(world).Get<ParentComponent>(current);
         current = parent ? parent->parent : NULL_ENTITY;
     }
     return rotation.Normalized().Conjugate().Rotate({0.f, 1.f, 0.f});
@@ -367,7 +368,7 @@ void StoreRootMotion(AnimationPlayerComponent& player, const engine::animation::
 const assets::SkeletonAsset* FindAnimatorSkeleton(const ecs::World& world, const assets::AssetRegistry& registry, EntityID animator)
 {
     const EntityID skinEntity = animator.IsValid() && world.IsAlive(animator) ? FindDrivenSkin(world, animator, registry) : NULL_ENTITY;
-    const auto* skin = skinEntity.IsValid() ? world.Get<SkinComponent>(skinEntity) : nullptr;
+    const auto* skin = skinEntity.IsValid() ? std::as_const(world).Get<SkinComponent>(skinEntity) : nullptr;
     return skin ? registry.skeletons.Get(skin->skeleton) : nullptr;
 }
 
@@ -675,7 +676,7 @@ bool AnimationSystem::EnsureControllerBound(ecs::World& world, EntityID entity, 
             slotCount = rt.nodes.size();
             rt.rest.assign(slotCount, BonePose{});
             for (size_t i = 0; i < slotCount; ++i)
-                if (const auto* tf = rt.nodes[i].IsValid() ? world.Get<TransformComponent>(rt.nodes[i]) : nullptr)
+                if (const auto* tf = rt.nodes[i].IsValid() ? std::as_const(world).Get<TransformComponent>(rt.nodes[i]) : nullptr)
                     rt.rest[i] = {tf->localPosition, tf->localRotation, tf->localScale};
         }
         rt.current.assign(slotCount, BonePose{});
@@ -805,7 +806,7 @@ void AnimationSystem::UpdateController(ecs::World& world, EntityID entity, Anima
     math::Quat skinToAnimatorRotation = math::Quat::Identity();
     math::Vec3 animatorUp{0.f, 1.f, 0.f};
     if (rt.skinEntity.IsValid())
-        if (const auto* skin = world.Get<SkinComponent>(rt.skinEntity))
+        if (const auto* skin = std::as_const(world).Get<SkinComponent>(rt.skinEntity))
         {
             skeleton = m_registry.skeletons.Get(skin->skeleton);
             if (skeleton)
@@ -1090,7 +1091,7 @@ void AnimationSystem::Update(ecs::World& world, float dt)
                 if (map != player.retargetedWith || player.clip != player.retargetedFrom)
                 {
                     const EntityID skinned = map ? FindDrivenSkin(world, entity, m_registry) : NULL_ENTITY;
-                    const auto* skin = skinned.IsValid() ? world.Get<SkinComponent>(skinned) : nullptr;
+                    const auto* skin = skinned.IsValid() ? std::as_const(world).Get<SkinComponent>(skinned) : nullptr;
                     player.retargetedClip = skin ? RetargetedClip(player.clip, skin->skeleton, map) : nullptr;
                     player.retargetedWith = map;
                     player.retargetedFrom = player.clip;
@@ -1175,9 +1176,9 @@ EntityID FindAimAnimator(const ecs::World& world, EntityID entity)
 {
     for (uint32_t depth = 0u; entity.IsValid() && world.IsAlive(entity) && depth < 1024u; ++depth)
     {
-        if (const auto* player = world.Get<AnimationPlayerComponent>(entity); player && player->HasController())
+        if (const auto* player = std::as_const(world).Get<AnimationPlayerComponent>(entity); player && player->HasController())
             return entity;
-        const auto* parent = world.Get<ParentComponent>(entity);
+        const auto* parent = std::as_const(world).Get<ParentComponent>(entity);
         entity = parent ? parent->parent : NULL_ENTITY;
     }
     return NULL_ENTITY;
@@ -1188,7 +1189,7 @@ std::vector<std::string> ListAimChainBones(const ecs::World& world, const assets
     std::vector<std::string> names;
     const EntityID animator = FindAimAnimator(world, entity);
     const EntityID skinEntity = animator.IsValid() ? FindDrivenSkin(world, animator, registry) : NULL_ENTITY;
-    const auto* skin = skinEntity.IsValid() ? world.Get<SkinComponent>(skinEntity) : nullptr;
+    const auto* skin = skinEntity.IsValid() ? std::as_const(world).Get<SkinComponent>(skinEntity) : nullptr;
     const auto* skeleton = skin ? registry.skeletons.Get(skin->skeleton) : nullptr;
     if (!skeleton)
         return names;
@@ -1207,7 +1208,7 @@ std::vector<std::string> ListAimChainBones(const ecs::World& world, const assets
         }
         if (entity == animator)
             break;
-        const auto* parent = world.Get<ParentComponent>(entity);
+        const auto* parent = std::as_const(world).Get<ParentComponent>(entity);
         entity = parent ? parent->parent : NULL_ENTITY;
     }
     return names;
@@ -1277,7 +1278,7 @@ void AnimationSystem::ApplyPoseCorrections(ecs::World& world, float dt, const IF
         if (!IsEntityActiveInHierarchy(world, entity))
             return false;
         animator = FindAimAnimator(world, entity);
-        const auto* player = animator.IsValid() ? world.Get<AnimationPlayerComponent>(animator) : nullptr;
+        const auto* player = animator.IsValid() ? std::as_const(world).Get<AnimationPlayerComponent>(animator) : nullptr;
         if (!player || !IsEntityActiveInHierarchy(world, animator))
             return false;
         const AnimationControllerRuntime& rt = player->controllerState;
@@ -1295,7 +1296,7 @@ void AnimationSystem::ApplyPoseCorrections(ecs::World& world, float dt, const IF
             }
             if (current == animator)
                 break;
-            const auto* parent = world.Get<ParentComponent>(current);
+            const auto* parent = std::as_const(world).Get<ParentComponent>(current);
             current = parent ? parent->parent : NULL_ENTITY;
         }
         return tipBone >= 0;
@@ -1318,7 +1319,7 @@ void AnimationSystem::ApplyPoseCorrections(ecs::World& world, float dt, const IF
         correction.entity = entity;
         correction.kind = PoseCorrection::Kind::FootPlacement;
         correction.animator = ground && IsEntityActiveInHierarchy(world, entity) ? FindAimAnimator(world, entity) : NULL_ENTITY;
-        const auto* player = correction.animator.IsValid() ? world.Get<AnimationPlayerComponent>(correction.animator) : nullptr;
+        const auto* player = correction.animator.IsValid() ? std::as_const(world).Get<AnimationPlayerComponent>(correction.animator) : nullptr;
         if (!player || !IsEntityActiveInHierarchy(world, correction.animator) || !player->controllerState.bound ||
             !player->controllerState.skinEntity.IsValid() || player->controllerState.output.empty())
         {
@@ -1335,7 +1336,7 @@ void AnimationSystem::ApplyPoseCorrections(ecs::World& world, float dt, const IF
         correction.kind = PoseCorrection::Kind::Ik;
         if (!locate(entity, correction.animator, correction.tipBone))
             return;
-        const auto* skin = world.Get<SkinComponent>(world.Get<AnimationPlayerComponent>(correction.animator)->controllerState.skinEntity);
+        const auto* skin = std::as_const(world).Get<SkinComponent>(world.Get<AnimationPlayerComponent>(correction.animator)->controllerState.skinEntity);
         const auto* skeleton = skin ? m_registry.skeletons.Get(skin->skeleton) : nullptr;
         if (!skeleton || !ResolveTwoBoneIkChain(*skeleton, correction.tipBone, ik.midBone, ik.rootBone,
                                                 correction.midBone, correction.rootBone))
@@ -1378,7 +1379,7 @@ void AnimationSystem::ApplyPoseCorrections(ecs::World& world, float dt, const IF
             ++end;
         auto* player = world.Get<AnimationPlayerComponent>(animator);
         AnimationControllerRuntime& rt = player->controllerState;
-        const auto* skin = world.Get<SkinComponent>(rt.skinEntity);
+        const auto* skin = std::as_const(world).Get<SkinComponent>(rt.skinEntity);
         const auto* skeleton = skin ? m_registry.skeletons.Get(skin->skeleton) : nullptr;
         bool any = false;
         if (skeleton && skeleton->bones.size() == rt.output.size())
@@ -1404,7 +1405,7 @@ void AnimationSystem::ApplyPoseCorrections(ecs::World& world, float dt, const IF
                 const EntityID rootNode = rt.boneNodes[static_cast<size_t>(root)];
                 if (!rootNode.IsValid() || !world.IsAlive(rootNode))
                     return false;
-                const auto* rootParent = world.Get<ParentComponent>(rootNode);
+                const auto* rootParent = std::as_const(world).Get<ParentComponent>(rootNode);
                 parentOut = rootParent ? rootParent->parent : NULL_ENTITY;
                 return true;
             };
@@ -1440,9 +1441,9 @@ void AnimationSystem::ApplyPoseCorrections(ecs::World& world, float dt, const IF
                 const EntityID tipNode = rt.boneNodes[static_cast<size_t>(correction.tipBone)];
                 for (EntityID current = correction.entity; current.IsValid() && current != tipNode;)
                 {
-                    if (const auto* tf = world.Get<TransformComponent>(current))
+                    if (const auto* tf = std::as_const(world).Get<TransformComponent>(current))
                         settings.tipOffset = math::Mat4::TRS(tf->localPosition, tf->localRotation, tf->localScale) * settings.tipOffset;
-                    const auto* parent = world.Get<ParentComponent>(current);
+                    const auto* parent = std::as_const(world).Get<ParentComponent>(current);
                     current = parent ? parent->parent : NULL_ENTITY;
                 }
                 settings.axis = AimAxisVector(aim->axis);
@@ -1543,12 +1544,12 @@ void AnimationSystem::ApplyPoseCorrections(ecs::World& world, float dt, const IF
                 const EntityID tipNode = rt.boneNodes[static_cast<size_t>(correction.tipBone)];
                 for (EntityID current = correction.entity; current.IsValid() && current != tipNode;)
                 {
-                    if (const auto* tf = world.Get<TransformComponent>(current))
+                    if (const auto* tf = std::as_const(world).Get<TransformComponent>(current))
                     {
                         settings.tipOffset = math::Mat4::TRS(tf->localPosition, tf->localRotation, tf->localScale) * settings.tipOffset;
                         settings.tipOffsetRotation = (tf->localRotation * settings.tipOffsetRotation).Normalized();
                     }
-                    const auto* parent = world.Get<ParentComponent>(current);
+                    const auto* parent = std::as_const(world).Get<ParentComponent>(current);
                     current = parent ? parent->parent : NULL_ENTITY;
                 }
                 settings.target = worldToSkeleton.TransformPoint(targetWorld);

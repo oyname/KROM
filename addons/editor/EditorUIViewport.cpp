@@ -1,4 +1,5 @@
 #include "ecs/HierarchyState.hpp"
+#include <utility>
 // =============================================================================
 // KROM Engine - addons/editor/EditorUIViewport.cpp
 // Viewport-Werkzeuge: Gizmos (Verschieben/Drehen/Skalieren, Dpad),
@@ -153,7 +154,7 @@ static ColliderShape* ActiveColliderBox(EditorFrameContext& ctx, EntityID entity
 
 static bool FindEditableBox(EditorFrameContext& ctx, EntityID entity, EditableBox& out)
 {
-    const auto* wtc = ctx.world.Get<WorldTransformComponent>(entity);
+    const auto* wtc = std::as_const(ctx.world).Get<WorldTransformComponent>(entity);
     if (!wtc)
         return false;
     if (ColliderShape* shape = ActiveColliderBox(ctx, entity))
@@ -268,7 +269,7 @@ static void DrawWireCapsule(engine::addons::debug_draw::DebugDrawRenderer& dd, c
 static void DrawEntityColliders(EditorFrameContext& ctx, EntityID entity, bool isSelected,
                                 const math::Vec4& color)
 {
-    const auto* wtc = ctx.world.Get<WorldTransformComponent>(entity);
+    const auto* wtc = std::as_const(ctx.world).Get<WorldTransformComponent>(entity);
     if (!wtc)
         return;
     engine::addons::debug_draw::DebugDrawRenderer& dd = *ctx.debugDraw;
@@ -276,11 +277,11 @@ static void DrawEntityColliders(EditorFrameContext& ctx, EntityID entity, bool i
 
     // Solide OBB (aeltere Daten/Code) folgt ihrem "Sichtbar"-Haken. Die Box
     // mit Griffen zeichnet DrawOBBDebugLines.
-    if (const auto* obb = ctx.world.Get<OBBComponent>(entity);
+    if (const auto* obb = std::as_const(ctx.world).Get<OBBComponent>(entity);
         obb && !obb->isTrigger && !isSelected && obb->showInEditor)
         dd.Box(ComputeOBBCorners(wtc->matrix, *obb), color);
 
-    const auto* collider = ctx.world.Get<ColliderComponent>(entity);
+    const auto* collider = std::as_const(ctx.world).Get<ColliderComponent>(entity);
     if (collider && collider->showInEditor)
     {
         const ColliderShape* handleBox = isSelected ? ActiveColliderBox(ctx, entity) : nullptr;
@@ -330,7 +331,7 @@ static void DrawEntityColliders(EditorFrameContext& ctx, EntityID entity, bool i
     }
 
     // Spielfigur: immer aufrecht (ignoriert Rotation/Skalierung), Ursprung an den Fuessen.
-    if (const auto* cc = ctx.world.Get<CharacterControllerComponent>(entity);
+    if (const auto* cc = std::as_const(ctx.world).Get<CharacterControllerComponent>(entity);
         cc && cc->showInEditor)
     {
         const float radius = std::max(0.05f, cc->radius);
@@ -351,7 +352,7 @@ static void DrawColliderSubtree(EditorFrameContext& ctx, EntityID entity, Entity
     const math::Vec4 color = isSelected ? math::Vec4{0.f, 1.f, 0.2f, 1.f}
                                         : math::Vec4{0.2f, 0.8f, 0.4f, 0.7f};
     DrawEntityColliders(ctx, entity, isSelected, color);
-    if (const auto* children = ctx.world.Get<ChildrenComponent>(entity))
+    if (const auto* children = std::as_const(ctx.world).Get<ChildrenComponent>(entity))
     {
         for (const EntityID child : children->children)
         {
@@ -409,7 +410,7 @@ static bool IsLiveGizmoEntity(const EditorFrameContext& ctx, EntityID entity)
     if (!entity.IsValid() || !ctx.world.IsAlive(entity) ||
         !ctx.world.Has<EditorRuntimeGizmoTag>(entity) || !ctx.world.Has<TGizmoComponent>(entity))
         return false;
-    const auto* mesh = ctx.world.Get<MeshComponent>(entity);
+    const auto* mesh = std::as_const(ctx.world).Get<MeshComponent>(entity);
     return mesh && mesh->layerMask == TransformGizmoLayer(ctx);
 }
 
@@ -1115,7 +1116,7 @@ void UpdateSnapAxis(EditorFrameContext& ctx)
         return;
     }
 
-    const auto* wtc = ctx.world.Get<WorldTransformComponent>(selected);
+    const auto* wtc = std::as_const(ctx.world).Get<WorldTransformComponent>(selected);
     if (!wtc) { st.snapAxis = -1; return; }
 
     const math::Vec3 delta = {
@@ -1142,8 +1143,8 @@ void SnapEntityToSurface(EditorFrameContext& ctx)
     const EntityID selected = ctx.state.selectedEntity;
     if (!selected.IsValid()) return;
 
-    const auto* bounds = ctx.world.Get<BoundsComponent>(selected);
-    const auto* wtc    = ctx.world.Get<WorldTransformComponent>(selected);
+    const auto* bounds = std::as_const(ctx.world).Get<BoundsComponent>(selected);
+    const auto* wtc    = std::as_const(ctx.world).Get<WorldTransformComponent>(selected);
     auto*       tc     = ctx.world.Get<TransformComponent>(selected);
     if (!bounds || !wtc || !tc) return;
 
@@ -1178,7 +1179,7 @@ void SnapEntityToSurface(EditorFrameContext& ctx)
         ctx.world.ForEachAlive([&](EntityID e)
         {
             if (e == selected) return;
-            const auto* ob = ctx.world.Get<BoundsComponent>(e);
+            const auto* ob = std::as_const(ctx.world).Get<BoundsComponent>(e);
             if (!ob) return;
             const float t = RayVsWorldAABB(cand.origin, cand.dir, *ob);
             if (t > 0.f && t < bestT)
@@ -1315,7 +1316,7 @@ void DrawOBBDebugLines(EditorFrameContext& ctx)
     if (!selected.IsValid()) return;
     EditableBox box;
     if (!FindEditableBox(ctx, selected, box)) return;
-    const auto* wtc = ctx.world.Get<WorldTransformComponent>(selected);
+    const auto* wtc = std::as_const(ctx.world).Get<WorldTransformComponent>(selected);
 
     using namespace engine::addons::debug_draw;
     DebugDrawRenderer& dd = *ctx.debugDraw;
@@ -1329,7 +1330,7 @@ void DrawOBBDebugLines(EditorFrameContext& ctx)
         shapeBox.halfExtents  = *box.halfExtents;
         dd.Box(ComputeOBBCorners(wtc->matrix, shapeBox), math::Vec4{0.f, 1.f, 0.2f, 1.f});
     }
-    else if (const auto* obb = box.source == EditableBoxSource::Obb ? ctx.world.Get<OBBComponent>(selected) : nullptr)
+    else if (const auto* obb = box.source == EditableBoxSource::Obb ? std::as_const(ctx.world).Get<OBBComponent>(selected) : nullptr)
     {
         const math::Vec4 boxColor = obb->isTrigger ? math::Vec4{1.f, 0.6f, 0.f, 1.f}
                                                    : math::Vec4{0.f, 1.f, 0.2f, 1.f};
@@ -1370,8 +1371,8 @@ void DrawReflectionProbeLines(EditorFrameContext& ctx)
     if (!ctx.debugDraw) return;
     const EntityID selected = ctx.state.selectedEntity;
     if (!selected.IsValid() || !ctx.world.IsAlive(selected)) return;
-    const auto* probe = ctx.world.Get<ReflectionProbeComponent>(selected);
-    const auto* wtc = ctx.world.Get<WorldTransformComponent>(selected);
+    const auto* probe = std::as_const(ctx.world).Get<ReflectionProbeComponent>(selected);
+    const auto* wtc = std::as_const(ctx.world).Get<WorldTransformComponent>(selected);
     if (!probe || !wtc) return;
 
     const math::Vec3 capture = wtc->position;
@@ -1409,8 +1410,8 @@ void DrawPostProcessVolumeLines(EditorFrameContext& ctx)
     if (!ctx.debugDraw) return;
     const EntityID selected = ctx.state.selectedEntity;
     if (!selected.IsValid() || !ctx.world.IsAlive(selected)) return;
-    const auto* volume = ctx.world.Get<PostProcessVolumeComponent>(selected);
-    const auto* wtc = ctx.world.Get<WorldTransformComponent>(selected);
+    const auto* volume = std::as_const(ctx.world).Get<PostProcessVolumeComponent>(selected);
+    const auto* wtc = std::as_const(ctx.world).Get<WorldTransformComponent>(selected);
     if (!volume || !wtc || volume->global) return;
 
     const math::Quat rot = wtc->rotation.Normalized();
@@ -1461,8 +1462,8 @@ void DrawAimConstraintLines(EditorFrameContext& ctx)
     if (!ctx.debugDraw) return;
     const EntityID selected = ctx.state.selectedEntity;
     if (!selected.IsValid() || !ctx.world.IsAlive(selected)) return;
-    const auto* aim = ctx.world.Get<AimConstraintComponent>(selected);
-    const auto* wtc = ctx.world.Get<WorldTransformComponent>(selected);
+    const auto* aim = std::as_const(ctx.world).Get<AimConstraintComponent>(selected);
+    const auto* wtc = std::as_const(ctx.world).Get<WorldTransformComponent>(selected);
     if (!aim || !wtc) return;
 
     engine::addons::debug_draw::DebugDrawRenderer& dd = *ctx.debugDraw;
@@ -1474,7 +1475,7 @@ void DrawAimConstraintLines(EditorFrameContext& ctx)
     bool hasTarget = aim->solved;
     math::Vec3 target = aim->targetWorld;
     if (!hasTarget && ctx.world.IsAlive(aim->targetEntity))
-        if (const auto* targetWorld = ctx.world.Get<WorldTransformComponent>(aim->targetEntity))
+        if (const auto* targetWorld = std::as_const(ctx.world).Get<WorldTransformComponent>(aim->targetEntity))
         {
             target = targetWorld->position;
             hasTarget = true;
@@ -1499,7 +1500,7 @@ void DrawAimConstraintLines(EditorFrameContext& ctx)
     const math::Vec3 forward = aim->solved ? aim->animatedDirectionWorld : axis;
     math::Vec3 up{0.f, 1.f, 0.f};
     if (const EntityID animator = engine::addons::animation::FindAimAnimator(ctx.world, selected); animator.IsValid())
-        if (const auto* animatorWorld = ctx.world.Get<WorldTransformComponent>(animator))
+        if (const auto* animatorWorld = std::as_const(ctx.world).Get<WorldTransformComponent>(animator))
             up = animatorWorld->matrix.TransformDirection({0.f, 1.f, 0.f}).Normalized();
     math::Vec3 right = math::Vec3::Cross(up, forward);
     if (right.Length() < 1e-4f)
@@ -1530,7 +1531,7 @@ void DrawFootPlacementLines(EditorFrameContext& ctx)
     if (!ctx.debugDraw) return;
     const EntityID selected = ctx.state.selectedEntity;
     if (!selected.IsValid() || !ctx.world.IsAlive(selected)) return;
-    const auto* placement = ctx.world.Get<FootPlacementComponent>(selected);
+    const auto* placement = std::as_const(ctx.world).Get<FootPlacementComponent>(selected);
     if (!placement) return;
 
     engine::addons::debug_draw::DebugDrawRenderer& dd = *ctx.debugDraw;
@@ -1558,7 +1559,7 @@ void DrawFootPlacementLines(EditorFrameContext& ctx)
                         found = true;
                         return;
                     }
-                    const auto* parent = ctx.world.Get<ParentComponent>(current);
+                    const auto* parent = std::as_const(ctx.world).Get<ParentComponent>(current);
                     current = parent ? parent->parent : NULL_ENTITY;
                 }
             });
@@ -1590,8 +1591,8 @@ void DrawTwoBoneIkLines(EditorFrameContext& ctx)
     if (!ctx.debugDraw) return;
     const EntityID selected = ctx.state.selectedEntity;
     if (!selected.IsValid() || !ctx.world.IsAlive(selected)) return;
-    const auto* ik = ctx.world.Get<TwoBoneIkComponent>(selected);
-    const auto* wtc = ctx.world.Get<WorldTransformComponent>(selected);
+    const auto* ik = std::as_const(ctx.world).Get<TwoBoneIkComponent>(selected);
+    const auto* wtc = std::as_const(ctx.world).Get<WorldTransformComponent>(selected);
     if (!ik || !wtc) return;
 
     // While playing what the solver left, else the bone objects as they stand.
@@ -1611,18 +1612,18 @@ void DrawTwoBoneIkLines(EditorFrameContext& ctx)
         if (rootName.empty() && midIt != chain.end() && midIt + 1 != chain.end())
             rootName = *(midIt + 1);
         const auto objectAbove = [&](const std::string& name, math::Vec3& out) {
-            const auto* parent = ctx.world.Get<ParentComponent>(selected);
+            const auto* parent = std::as_const(ctx.world).Get<ParentComponent>(selected);
             EntityID current = parent ? parent->parent : NULL_ENTITY;
             for (uint32_t depth = 0u; current.IsValid() && ctx.world.IsAlive(current) && depth < 1024u; ++depth)
             {
-                const auto* label = ctx.world.Get<NameComponent>(current);
-                const auto* world = ctx.world.Get<WorldTransformComponent>(current);
+                const auto* label = std::as_const(ctx.world).Get<NameComponent>(current);
+                const auto* world = std::as_const(ctx.world).Get<WorldTransformComponent>(current);
                 if (label && world && label->name == name)
                 {
                     out = world->position;
                     return true;
                 }
-                const auto* next = ctx.world.Get<ParentComponent>(current);
+                const auto* next = std::as_const(ctx.world).Get<ParentComponent>(current);
                 current = next ? next->parent : NULL_ENTITY;
             }
             return false;
@@ -1649,7 +1650,7 @@ void DrawTwoBoneIkLines(EditorFrameContext& ctx)
     bool hasTarget = ik->solved;
     math::Vec3 target = ik->targetWorld;
     if (!hasTarget && ctx.world.IsAlive(ik->targetEntity))
-        if (const auto* targetWorld = ctx.world.Get<WorldTransformComponent>(ik->targetEntity))
+        if (const auto* targetWorld = std::as_const(ctx.world).Get<WorldTransformComponent>(ik->targetEntity))
         {
             target = targetWorld->position;
             hasTarget = true;
@@ -1660,7 +1661,7 @@ void DrawTwoBoneIkLines(EditorFrameContext& ctx)
         cross(target, targetColor);
     }
     if (ctx.world.IsAlive(ik->poleEntity))
-        if (const auto* poleWorld = ctx.world.Get<WorldTransformComponent>(ik->poleEntity))
+        if (const auto* poleWorld = std::as_const(ctx.world).Get<WorldTransformComponent>(ik->poleEntity))
         {
             dd.Line(hasChain ? mid : tip, poleWorld->position, poleColor);
             cross(poleWorld->position, poleColor);
@@ -1676,9 +1677,9 @@ void DrawPhysicsColliderLines(EditorFrameContext& ctx)
     // Hat die Selektion selbst eine ausgeblendete Kollisionsform, schaltet das die
     // Anzeige des ganzen Koerpers (inkl. Kollisions-Kinder) ab.
     const auto hidden = [&](bool hasShape, bool visible) { return hasShape && !visible; };
-    const auto* obb      = ctx.world.Get<OBBComponent>(selected);
-    const auto* collider = ctx.world.Get<ColliderComponent>(selected);
-    const auto* cc       = ctx.world.Get<CharacterControllerComponent>(selected);
+    const auto* obb      = std::as_const(ctx.world).Get<OBBComponent>(selected);
+    const auto* collider = std::as_const(ctx.world).Get<ColliderComponent>(selected);
+    const auto* cc       = std::as_const(ctx.world).Get<CharacterControllerComponent>(selected);
     if (hidden(obb != nullptr && !obb->isTrigger, obb && obb->showInEditor) ||
         hidden(collider != nullptr, collider && collider->showInEditor) ||
         hidden(cc != nullptr, cc && cc->showInEditor))
@@ -1730,7 +1731,7 @@ void UpdateOBBHandles(EditorFrameContext& ctx)
         st.obbHoveredFace = -1;
         return;
     }
-    const auto* wtc = ctx.world.Get<WorldTransformComponent>(selected);
+    const auto* wtc = std::as_const(ctx.world).Get<WorldTransformComponent>(selected);
 
     ImGuiIO& io = ImGui::GetIO();
     if (SceneMouseBlocked(ctx)) { st.obbHoveredFace = -1; return; }
@@ -1842,7 +1843,7 @@ void DrawLightGizmos(EditorFrameContext& ctx)
     const EntityID selected = ctx.state.selectedEntity;
     if (!selected.IsValid())
         return;
-    const auto* light = ctx.world.Get<LightComponent>(selected);
+    const auto* light = std::as_const(ctx.world).Get<LightComponent>(selected);
     if (!light)
         return;
 
@@ -1950,7 +1951,7 @@ void DrawScaleGizmo(EditorFrameContext& ctx)
                 st.sclGizmoHoveredAxis = -1;
             return;
         }
-        const auto* wtc = ctx.world.Get<WorldTransformComponent>(selected);
+        const auto* wtc = std::as_const(ctx.world).Get<WorldTransformComponent>(selected);
         if (!wtc)
         {
             SetScaleGizmoActive(ctx, false);
@@ -2062,7 +2063,7 @@ void DrawScaleGizmo(EditorFrameContext& ctx)
             {
                 math::Vec3 s{1.f, 1.f, 1.f};
                 if (e.IsValid() && ctx.world.IsAlive(e))
-                    if (const auto* tc = ctx.world.Get<TransformComponent>(e))
+                    if (const auto* tc = std::as_const(ctx.world).Get<TransformComponent>(e))
                         s = tc->localScale;
                 st.multiSelectionDragStartScales.push_back(s);
             }
@@ -2070,7 +2071,7 @@ void DrawScaleGizmo(EditorFrameContext& ctx)
         }
         else
         {
-            if (const auto* tc = ctx.world.Get<TransformComponent>(st.selectedEntity))
+            if (const auto* tc = std::as_const(ctx.world).Get<TransformComponent>(st.selectedEntity))
                 st.sclGizmoDragStartScale = tc->localScale;
         }
     }
@@ -2170,7 +2171,7 @@ void DrawTransformGizmo(EditorFrameContext& ctx)
             SetDpadGizmoActive(ctx, false);
             return;
         }
-        const auto* wtc = ctx.world.Get<WorldTransformComponent>(selected);
+        const auto* wtc = std::as_const(ctx.world).Get<WorldTransformComponent>(selected);
         if (!wtc)
         {
             SetDpadGizmoActive(ctx, false);
@@ -2276,7 +2277,7 @@ void UpdateTransformGizmoInput(EditorFrameContext& ctx)
     {
         const EntityID selected = st.selectedEntity;
         if (!selected.IsValid()) { st.gizmoHoveredAxis = -1; return; }
-        const auto* wtc = ctx.world.Get<WorldTransformComponent>(selected);
+        const auto* wtc = std::as_const(ctx.world).Get<WorldTransformComponent>(selected);
         if (!wtc) { st.gizmoHoveredAxis = -1; return; }
         center = wtc->position;
         if (st.transformSpace == EditorTransformSpace::Local)
@@ -2385,7 +2386,7 @@ void UpdateTransformGizmoInput(EditorFrameContext& ctx)
             {
                 math::Vec3 pos{0.f, 0.f, 0.f};
                 if (e.IsValid() && ctx.world.IsAlive(e))
-                    if (const auto* wtc = ctx.world.Get<WorldTransformComponent>(e))
+                    if (const auto* wtc = std::as_const(ctx.world).Get<WorldTransformComponent>(e))
                         pos = wtc->position;
                 st.multiSelectionDragStartPositions.push_back(pos);
             }
@@ -2525,7 +2526,7 @@ void DrawRotationGizmo(EditorFrameContext& ctx)
             SetRotateGizmoActive(ctx, false);
             return;
         }
-        const auto* wtc = ctx.world.Get<WorldTransformComponent>(selected);
+        const auto* wtc = std::as_const(ctx.world).Get<WorldTransformComponent>(selected);
         if (!wtc)
         {
             SetRotateGizmoActive(ctx, false);
@@ -2591,8 +2592,8 @@ void UpdateRotationGizmoInput(EditorFrameContext& ctx)
     {
         const EntityID selected = st.selectedEntity;
         if (!selected.IsValid()) { st.rotGizmoHoveredAxis = -1; return; }
-        const auto* wtc = ctx.world.Get<WorldTransformComponent>(selected);
-        const auto* tc  = ctx.world.Get<TransformComponent>(selected);
+        const auto* wtc = std::as_const(ctx.world).Get<WorldTransformComponent>(selected);
+        const auto* tc  = std::as_const(ctx.world).Get<TransformComponent>(selected);
         if (!wtc || !tc) { st.rotGizmoHoveredAxis = -1; return; }
         center = wtc->position;
     }
@@ -2612,7 +2613,7 @@ void UpdateRotationGizmoInput(EditorFrameContext& ctx)
     math::Quat basisRotation = math::Quat::Identity();
     if (!isMulti && st.transformSpace == EditorTransformSpace::Local)
     {
-        const auto* wtcSingle = ctx.world.Get<WorldTransformComponent>(st.selectedEntity);
+        const auto* wtcSingle = std::as_const(ctx.world).Get<WorldTransformComponent>(st.selectedEntity);
         if (wtcSingle)
         {
             basisRotation = wtcSingle->rotation;
@@ -2727,7 +2728,7 @@ void UpdateRotationGizmoInput(EditorFrameContext& ctx)
                 math::Vec3 pos{0.f, 0.f, 0.f};
                 math::Quat rot = math::Quat::Identity();
                 if (e.IsValid() && ctx.world.IsAlive(e))
-                    if (const auto* wtc = ctx.world.Get<WorldTransformComponent>(e))
+                    if (const auto* wtc = std::as_const(ctx.world).Get<WorldTransformComponent>(e))
                     {
                         pos = wtc->position;
                         rot = wtc->rotation;
@@ -2937,7 +2938,7 @@ static std::vector<EditorIcon> CollectEditorIcons(EditorFrameContext& ctx)
     {
         EditorIcon icon{};
         icon.id = id;
-        if (const auto* light = ctx.world.Get<LightComponent>(id))
+        if (const auto* light = std::as_const(ctx.world).Get<LightComponent>(id))
         {
             icon.kind = light->type == LightType::Directional ? EditorIconKind::DirectionalLight
                       : light->type == LightType::Spot        ? EditorIconKind::SpotLight
@@ -2945,7 +2946,7 @@ static std::vector<EditorIcon> CollectEditorIcons(EditorFrameContext& ctx)
             icon.tint = IconTintFromColor(light->color);
             icon.dim  = light->intensity <= 0.f;
         }
-        else if (const auto* emitter = ctx.world.Get<ParticleEmitterComponent>(id))
+        else if (const auto* emitter = std::as_const(ctx.world).Get<ParticleEmitterComponent>(id))
         {
             icon.kind = EditorIconKind::Particles;
             icon.tint = IM_COL32(255, 180, 70, 255);
@@ -3096,7 +3097,7 @@ void DrawParticleEmitterGizmo(EditorFrameContext& ctx)
     const EntityID selected = ctx.state.selectedEntity;
     if (!selected.IsValid())
         return;
-    const auto* emitter = ctx.world.Get<ParticleEmitterComponent>(selected);
+    const auto* emitter = std::as_const(ctx.world).Get<ParticleEmitterComponent>(selected);
     if (!emitter)
         return;
 

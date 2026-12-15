@@ -4538,7 +4538,7 @@ static void TestMeshSceneCacheMatchesWorldWalk(test::TestContext& ctx)
     matches("bone buffer");
 
     // Ancestors outside any mesh chunk: an inactive grand-parent disappears.
-    world.Add<ActiveComponent>(root, ActiveComponent{false});   // root has no mesh
+    world.Get<ActiveComponent>(root)->active = false;   // root has no mesh
     matches("root inactive again");
     world.DestroyEntity(root);   // children are roots now: shown again
     matches("root destroyed");
@@ -4572,6 +4572,9 @@ static void TestMeshSceneCacheMatchesWorldWalk(test::TestContext& ctx)
         CHECK(ctx, &otherCache != &cache);
         otherCache.Update(other, &registry);
         CHECK_EQ(ctx, otherCache.Proxies().size(), size_t{0u});
+        // Content versions never repeat across caches (a reader comparing them
+        // must see a cache made new, e.g. after eviction, as changed).
+        CHECK(ctx, otherCache.ContentVersion() != cache.ContentVersion());
     }
     matches("after another world");
 }

@@ -119,9 +119,12 @@ void MeshSceneBvh::Update(const ecs::World& world, const assets::AssetRegistry& 
     MeshSceneCache& cache = MeshSceneCache::For(world);
     cache.Update(world, &registry);
     const bool buildsFinished = CollectFinishedBuilds();
-    // Nothing moved, changed or finished building since the last update: the
-    // instance list and the scene BVH are still right (static scenes).
-    if (!buildsFinished && m_hasLastUpdate && cache.ContentVersion() == m_lastContentVersion &&
+    // Nothing moved, changed or finished building since the last update and the
+    // scene BVH has settled (no change list left, every instance resting): the
+    // instance list and the BVH are still right (static scenes). Until it settles
+    // the BVH needs its updates: they clear the change list and count instances
+    // towards resting.
+    if (!buildsFinished && m_hasLastUpdate && m_scene.Settled() && cache.ContentVersion() == m_lastContentVersion &&
         m_lastRegistry == &registry && m_lastWorldInstance == world.InstanceId())
         return;
     m_hasLastUpdate = true;

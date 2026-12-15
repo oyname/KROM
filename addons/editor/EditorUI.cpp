@@ -1,4 +1,5 @@
 #include "ecs/HierarchyState.hpp"
+#include <utility>
 // =============================================================================
 // KROM Engine - addons/editor/EditorUI.cpp
 // Einstieg (DrawEditorPanels/DrawLightDebugLines), Layout, Transform-Mathe,
@@ -174,7 +175,7 @@ static void DrawViewportParticleBar(EditorFrameContext& ctx, const ImVec2& origi
                 continue;
             if (ctx.world.Get<ParticleEmitterComponent>(id))
                 emitters.push_back(id);
-            if (const auto* children = ctx.world.Get<ChildrenComponent>(id))
+            if (const auto* children = std::as_const(ctx.world).Get<ChildrenComponent>(id))
                 pending.insert(pending.end(), children->children.begin(), children->children.end());
         }
     }
@@ -186,7 +187,7 @@ static void DrawViewportParticleBar(EditorFrameContext& ctx, const ImVec2& origi
     uint32_t particles = 0u;
     for (const EntityID id : emitters)
     {
-        const auto* emitter = ctx.world.Get<ParticleEmitterComponent>(id);
+        const auto* emitter = std::as_const(ctx.world).Get<ParticleEmitterComponent>(id);
         active += emitter->playing ? 1u : 0u;
         looping += emitter->looping ? 1u : 0u;
         if (ctx.particleCount)
@@ -567,10 +568,10 @@ static bool HasNonUniformScale(const math::Vec3& scale) noexcept
 
 static math::Mat4 CurrentWorldMatrix(EditorFrameContext& ctx, EntityID entity) noexcept
 {
-    if (const auto* wt = ctx.world.Get<WorldTransformComponent>(entity))
+    if (const auto* wt = std::as_const(ctx.world).Get<WorldTransformComponent>(entity))
         return wt->matrix;
 
-    const auto* t = ctx.world.Get<TransformComponent>(entity);
+    const auto* t = std::as_const(ctx.world).Get<TransformComponent>(entity);
     if (!t)
         return math::Mat4::Identity();
 
@@ -789,7 +790,7 @@ EntityID PickViewportEntityAt(EditorFrameContext& ctx, const ImVec2 mouse, const
                 const EditorCameraGizmoComponent&,
                 const WorldTransformComponent& wt)
         {
-            const auto* bounds = ctx.world.Get<BoundsComponent>(id);
+            const auto* bounds = std::as_const(ctx.world).Get<BoundsComponent>(id);
             const float pickRadius = std::max(0.5f, bounds ? bounds->boundingSphere : 0.5f);
 
             float gizmoT = 0.f;
@@ -822,45 +823,45 @@ EntityID PickViewportEntityAt(EditorFrameContext& ctx, const ImVec2 mouse, const
         EntityID pickedEntity = hit.entity;
         // Kamera-Gizmo angeklickt → zur zugehörigen Kamera-Entity umleiten.
         // Variante A: modernes Gizmo mit EditorCameraGizmoComponent
-        if (ctx.world.Get<EditorMaterialPreviewComponent>(hit.entity) != nullptr)
+        if (std::as_const(ctx.world).Get<EditorMaterialPreviewComponent>(hit.entity) != nullptr)
         {
             return NULL_ENTITY;
         }
-        else if (ctx.world.Get<EditorDpadGizmoComponent>(hit.entity) != nullptr)
+        else if (std::as_const(ctx.world).Get<EditorDpadGizmoComponent>(hit.entity) != nullptr)
         {
             return NULL_ENTITY;
         }
-        else if (ctx.world.Get<EditorRotateGizmoComponent>(hit.entity) != nullptr)
+        else if (std::as_const(ctx.world).Get<EditorRotateGizmoComponent>(hit.entity) != nullptr)
         {
             return NULL_ENTITY;
         }
-        else if (ctx.world.Get<EditorScaleGizmoComponent>(hit.entity) != nullptr)
+        else if (std::as_const(ctx.world).Get<EditorScaleGizmoComponent>(hit.entity) != nullptr)
         {
             return NULL_ENTITY;
         }
-        else if (ctx.world.Get<EditorAssetThumbnailComponent>(hit.entity) != nullptr)
+        else if (std::as_const(ctx.world).Get<EditorAssetThumbnailComponent>(hit.entity) != nullptr)
         {
             return NULL_ENTITY;
         }
-        else if (const auto* gizmo = ctx.world.Get<EditorCameraGizmoComponent>(hit.entity))
+        else if (const auto* gizmo = std::as_const(ctx.world).Get<EditorCameraGizmoComponent>(hit.entity))
         {
             if (gizmo->cameraEntity.IsValid() && ctx.world.IsAlive(gizmo->cameraEntity))
                 pickedEntity = gizmo->cameraEntity;
         }
         // Variante B: Legacy-Gizmo (kein Component-Tag) — nächste lebende Kamera suchen
-        else if (const auto* mc = ctx.world.Get<MeshComponent>(hit.entity))
+        else if (const auto* mc = std::as_const(ctx.world).Get<MeshComponent>(hit.entity))
         {
             if (mc->layerMask == renderer::LAYER_EDITOR_GIZMO)
             {
                 // Nächste Kamera-Entity an derselben Position finden
-                const auto* hitWtc = ctx.world.Get<WorldTransformComponent>(hit.entity);
+                const auto* hitWtc = std::as_const(ctx.world).Get<WorldTransformComponent>(hit.entity);
                 if (hitWtc)
                 {
                     float    bestDist = 1e9f;
                     EntityID bestCam  = NULL_ENTITY;
                     ctx.world.ForEachAlive([&](EntityID id) {
                         if (!ctx.world.Has<CameraComponent>(id)) return;
-                        const auto* wtc = ctx.world.Get<WorldTransformComponent>(id);
+                        const auto* wtc = std::as_const(ctx.world).Get<WorldTransformComponent>(id);
                         if (!wtc) return;
                         const math::Vec3 d = wtc->position - hitWtc->position;
                         const float dist = d.x*d.x + d.y*d.y + d.z*d.z;
@@ -907,7 +908,7 @@ static void UpdateEditorCamera(EditorFrameContext& ctx)
         float depth = orthographic ? ctx.state.viewportOrthoDistance : 10.f;
         if (!orthographic)
         {
-            if (const auto* transform = ctx.world.Get<WorldTransformComponent>(ctx.state.selectedEntity))
+            if (const auto* transform = std::as_const(ctx.world).Get<WorldTransformComponent>(ctx.state.selectedEntity))
             {
                 const float selectedDepth = math::Vec3::Dot(forward, transform->position - cam.position);
                 if (selectedDepth > 0.f)
@@ -1028,7 +1029,7 @@ static void DrawCameraPreviewWindow(EditorFrameContext& ctx)
     if (!previewCameraEntity.IsValid() || !ctx.world.Has<CameraComponent>(previewCameraEntity))
         return;
 
-    const auto* camera = ctx.world.Get<CameraComponent>(previewCameraEntity);
+    const auto* camera = std::as_const(ctx.world).Get<CameraComponent>(previewCameraEntity);
     if (!camera)
         return;
 
@@ -1406,21 +1407,21 @@ void CommitRotationEditState(EditorFrameContext& ctx,
 
 bool HasNonUniformScaledParent(EditorFrameContext& ctx, EntityID entity) noexcept
 {
-    const auto* transform = ctx.world.Get<TransformComponent>(entity);
+    const auto* transform = std::as_const(ctx.world).Get<TransformComponent>(entity);
     if (!transform || !transform->inheritParentScale)
         return false;
 
-    const auto* parent = ctx.world.Get<ParentComponent>(entity);
+    const auto* parent = std::as_const(ctx.world).Get<ParentComponent>(entity);
     if (!parent || !parent->parent.IsValid() || !ctx.world.IsAlive(parent->parent))
         return false;
 
     for (EntityID cursor = parent->parent; cursor.IsValid() && ctx.world.IsAlive(cursor); )
     {
-        const auto* wt = ctx.world.Get<WorldTransformComponent>(cursor);
+        const auto* wt = std::as_const(ctx.world).Get<WorldTransformComponent>(cursor);
         if (wt && HasNonUniformScale(wt->scale))
             return true;
 
-        const auto* next = ctx.world.Get<ParentComponent>(cursor);
+        const auto* next = std::as_const(ctx.world).Get<ParentComponent>(cursor);
         cursor = next ? next->parent : NULL_ENTITY;
     }
 
@@ -1437,11 +1438,11 @@ void SetWorldTransform(EditorFrameContext& ctx,
     math::Vec3 worldScale{1.f, 1.f, 1.f};
     DecomposeTRS(desiredWorldMatrix, worldPosition, worldRotation, worldScale);
 
-    if (const auto* parent = ctx.world.Get<ParentComponent>(entity))
+    if (const auto* parent = std::as_const(ctx.world).Get<ParentComponent>(entity))
     {
         if (parent->parent.IsValid())
         {
-            if (const auto* parentWorld = ctx.world.Get<WorldTransformComponent>(parent->parent))
+            if (const auto* parentWorld = std::as_const(ctx.world).Get<WorldTransformComponent>(parent->parent))
             {
                 const math::Quat invParentRotation = parentWorld->rotation.Conjugate().Normalized();
                 transform.localPosition = invParentRotation.Rotate(worldPosition - parentWorld->position);
@@ -1484,18 +1485,18 @@ math::Vec3 WorldPosition(EditorFrameContext& ctx, EntityID entity)
     // Weltposition exakt wie TransformSystem: parent.WTC * localPosition.
     // Nicht aus child.WTC lesen – das kann veraltet sein wenn child.dirty=true
     // aber TransformSystem noch nicht gelaufen ist (gleicher Frame).
-    const auto* t = ctx.world.Get<TransformComponent>(entity);
+    const auto* t = std::as_const(ctx.world).Get<TransformComponent>(entity);
     if (!t)
     {
-        if (const auto* wt = ctx.world.Get<WorldTransformComponent>(entity))
+        if (const auto* wt = std::as_const(ctx.world).Get<WorldTransformComponent>(entity))
             return wt->position;
         return {};
     }
-    if (const auto* p = ctx.world.Get<ParentComponent>(entity))
+    if (const auto* p = std::as_const(ctx.world).Get<ParentComponent>(entity))
     {
         if (p->parent.IsValid() && ctx.world.IsAlive(p->parent))
         {
-            if (const auto* parentWtc = ctx.world.Get<WorldTransformComponent>(p->parent))
+            if (const auto* parentWtc = std::as_const(ctx.world).Get<WorldTransformComponent>(p->parent))
             {
                 const math::Vec3 localOffset = t->inheritParentScale
                     ? math::Vec3{
@@ -1518,10 +1519,10 @@ math::Quat WorldRotation(EditorFrameContext& ctx, EntityID entity)
     // weil MatrixRotation() bei gescherten Matrizen (nicht-uniforme Parent-Skalierung
     // + Rotation) falsche Ergebnisse liefert – Spaltennormalisierung gibt nur eine
     // Näherung der Rotation. Die Quat-Komposition ist immer exakt.
-    const auto* t = ctx.world.Get<TransformComponent>(entity);
+    const auto* t = std::as_const(ctx.world).Get<TransformComponent>(entity);
     if (!t) return math::Quat::Identity();
 
-    if (const auto* p = ctx.world.Get<ParentComponent>(entity))
+    if (const auto* p = std::as_const(ctx.world).Get<ParentComponent>(entity))
         if (p->parent.IsValid() && ctx.world.IsAlive(p->parent))
             return (WorldRotation(ctx, p->parent) * t->localRotation).Normalized();
 
@@ -1533,20 +1534,20 @@ math::Vec3 WorldScale(EditorFrameContext& ctx, EntityID entity)
     // Komponentenweise Weltskala: parentWorldScale * localScale.
     // MatrixScale(child.WTC) wäre bei gescherten Matrizen (nicht-uniformer
     // Parent-Scale + Rotation) ungenau – Spaltenlängen sind dann verzerrt.
-    const auto* t = ctx.world.Get<TransformComponent>(entity);
+    const auto* t = std::as_const(ctx.world).Get<TransformComponent>(entity);
     if (!t)
     {
-        if (const auto* wt = ctx.world.Get<WorldTransformComponent>(entity))
+        if (const auto* wt = std::as_const(ctx.world).Get<WorldTransformComponent>(entity))
             return wt->scale;
         return {1.f, 1.f, 1.f};
     }
     if (!t->inheritParentScale)
         return t->localScale;
-    if (const auto* p = ctx.world.Get<ParentComponent>(entity))
+    if (const auto* p = std::as_const(ctx.world).Get<ParentComponent>(entity))
     {
         if (p->parent.IsValid() && ctx.world.IsAlive(p->parent))
         {
-            if (const auto* parentWtc = ctx.world.Get<WorldTransformComponent>(p->parent))
+            if (const auto* parentWtc = std::as_const(ctx.world).Get<WorldTransformComponent>(p->parent))
             {
                 const math::Vec3 ps = parentWtc->scale;
                 return { ps.x * t->localScale.x,
@@ -1562,8 +1563,8 @@ void SetWorldScale(EditorFrameContext& ctx, EntityID entity, TransformComponent&
 {
     transform.localScale = worldScale;
     if (transform.inheritParentScale)
-        if (const auto* parent = ctx.world.Get<ParentComponent>(entity))
-            if (const auto* parentWorld = ctx.world.Get<WorldTransformComponent>(parent->parent))
+        if (const auto* parent = std::as_const(ctx.world).Get<ParentComponent>(entity))
+            if (const auto* parentWorld = std::as_const(ctx.world).Get<WorldTransformComponent>(parent->parent))
                 transform.localScale = {
                     std::abs(parentWorld->scale.x) > math::EPSILON ? worldScale.x / parentWorld->scale.x : worldScale.x,
                     std::abs(parentWorld->scale.y) > math::EPSILON ? worldScale.y / parentWorld->scale.y : worldScale.y,

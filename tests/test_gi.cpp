@@ -1523,6 +1523,19 @@ void TestMeshSceneBvhFromWorld(test::TestContext& ctx)
     CHECK(ctx, meshBvh.Scene().TraceClosest(Vec3{ 0.f, 20.f, 0.f }, Vec3{ 0.f, -1.f, 0.f }, 0.f, 100.f, hit));
     CHECK(ctx, std::fabs(hit.distance - 9.5f) < 1e-4f);
 
+    // Nothing changes after the move: the next update reports no change (the
+    // dirty boxes of the move are not given again) and the moved cube comes to
+    // rest; only then the updates are skipped.
+    CHECK(ctx, !meshBvh.Scene().Settled());
+    meshBvh.Update(world, registry);
+    CHECK(ctx, meshBvh.Scene().Changes().empty());
+    for (uint32_t i = 0u; i < SceneBvh::kRestingFrames; ++i)
+        meshBvh.Update(world, registry);
+    CHECK(ctx, meshBvh.Scene().Settled());
+    const uint32_t movedIndex = meshBvh.Scene().FindInstance(mesh_renderer::MeshSceneBvh::InstanceKey(cubes[0], 0u));
+    CHECK(ctx, movedIndex != UINT32_MAX &&
+               (meshBvh.Scene().Instances()[movedIndex].flags & collision::kSceneBvhInstanceResting) != 0u);
+
     // Destroy one: its instances are removed.
     world.DestroyEntity(cubes[1]);
     scene.PropagateTransforms();

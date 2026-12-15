@@ -238,6 +238,26 @@ public:
                 IterateArchetypeConst<Ts...>(*arch, func);
     }
 
+    // Code that writes through a pointer it kept from an earlier Get (or an
+    // Archetype it kept) must say so: the stamp is set at the access, not at
+    // the write. Stamps the component of the entity as written.
+    template<typename T>
+    void MarkChanged(EntityID id) noexcept
+    {
+        if (!IsAlive(id)) return;
+        const EntityRecord& rec = m_records[id.Index()];
+        if (rec.archetype)
+            MarkWrite(*rec.archetype, rec.chunkIndex, ComponentTypeID<T>::Get());
+    }
+
+    // Counts as a write of every component of sig in arch (all its chunks).
+    void MarkArchetypeWritten(Archetype& arch, const ComponentSignature& sig) noexcept
+    {
+        for (const uint32_t typeId : arch.GetTypeIds())
+            if (sig.Test(typeId))
+                MarkWriteAllChunks(arch, typeId);
+    }
+
     // Für QueryCache: iteriert alle Archetypes die die Signatur erfüllen.
     // Counts as a write of every component of sig in the matching archetypes.
     void ForEachMatchingArchetype(const ComponentSignature& sig,
@@ -247,9 +267,7 @@ public:
         {
             if (!s.Contains(sig))
                 continue;
-            for (const uint32_t typeId : arch->GetTypeIds())
-                if (sig.Test(typeId))
-                    MarkWriteAllChunks(*arch, typeId);
+            MarkArchetypeWritten(*arch, sig);
             fn(*arch);
         }
     }

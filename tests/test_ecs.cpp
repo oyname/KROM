@@ -872,6 +872,23 @@ static void TestWorldChangeVersions(test::TestContext& ctx)
     world.Remove<BoundsComponent>(a);
     CHECK(ctx, world.TypeChangeVersion(ComponentTypeID<BoundsComponent>::Get()) > removeBefore);
 
+    // A pointer kept from an earlier Get: MarkChanged stamps the write.
+    MeshComponent* kept = world.Get<MeshComponent>(a);
+    const uint64_t keptBefore = world.TypeChangeVersion(meshType);
+    kept->visible = true;
+    CHECK_EQ(ctx, world.TypeChangeVersion(meshType), keptBefore);
+    world.MarkChanged<MeshComponent>(a);
+    CHECK(ctx, world.TypeChangeVersion(meshType) > keptBefore);
+
+    // QueryCache hands out archetypes for writing, also from the cache.
+    QueryCache queries;
+    ComponentSignature meshQuery{};
+    meshQuery.Set(meshType);
+    queries.Query(world, meshQuery, [](Archetype&) {});
+    const uint64_t hitBefore = world.TypeChangeVersion(meshType);
+    queries.Query(world, meshQuery, [](Archetype&) {});   // cache hit
+    CHECK(ctx, world.TypeChangeVersion(meshType) > hitBefore);
+
     // Every World has its own instance id.
     World other(registry);
     CHECK(ctx, other.InstanceId() != world.InstanceId());

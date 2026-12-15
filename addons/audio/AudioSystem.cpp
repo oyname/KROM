@@ -1,4 +1,5 @@
 #include "ecs/HierarchyState.hpp"
+#include <utility>
 #include "addons/audio/AudioSystem.hpp"
 #include "core/PathUtf8.hpp"
 #include "addons/audio/AudioComponents.hpp"
@@ -31,9 +32,9 @@ using SoundPtr = std::unique_ptr<ma_sound, SoundDeleter>;
 
 math::Vec3 WorldPositionOf(const ecs::World& world, EntityID entity)
 {
-    if (const auto* wt = world.Get<WorldTransformComponent>(entity))
+    if (const auto* wt = std::as_const(world).Get<WorldTransformComponent>(entity))
         return wt->position;
-    if (const auto* tc = world.Get<TransformComponent>(entity))
+    if (const auto* tc = std::as_const(world).Get<TransformComponent>(entity))
         return tc->localPosition;
     return { 0.f, 0.f, 0.f };
 }
@@ -97,7 +98,7 @@ struct AudioSystem::Impl
             if (found)
                 return;
             found = true;
-            const auto* wt = world.Get<WorldTransformComponent>(id);
+            const auto* wt = std::as_const(world).Get<WorldTransformComponent>(id);
             const math::Vec3 position = wt ? wt->position : WorldPositionOf(world, id);
             const math::Quat rotation = wt ? wt->rotation : math::Quat::Identity();
             const math::Vec3 forward  = rotation.Rotate({ 0.f, 0.f, -1.f });

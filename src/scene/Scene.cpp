@@ -3,6 +3,7 @@
 // Scene-System: Implementierung.
 // =============================================================================
 #include "scene/Scene.hpp"
+#include <utility>
 #include "core/Debug.hpp"
 #include "jobs/FrameScheduler.hpp"
 #include <cassert>
@@ -15,11 +16,11 @@ namespace {
 
 math::Quat ComputeWorldRotation(const ecs::World& world, EntityID entity) noexcept
 {
-    const auto* transform = world.Get<TransformComponent>(entity);
+    const auto* transform = std::as_const(world).Get<TransformComponent>(entity);
     if (!transform)
         return math::Quat::Identity();
 
-    const auto* parent = world.Get<ParentComponent>(entity);
+    const auto* parent = std::as_const(world).Get<ParentComponent>(entity);
     if (!parent || !parent->parent.IsValid() || !world.IsAlive(parent->parent))
         return transform->localRotation;
 
@@ -28,11 +29,11 @@ math::Quat ComputeWorldRotation(const ecs::World& world, EntityID entity) noexce
 
 math::Vec3 ComputeWorldScale(const ecs::World& world, EntityID entity) noexcept
 {
-    const auto* transform = world.Get<TransformComponent>(entity);
+    const auto* transform = std::as_const(world).Get<TransformComponent>(entity);
     if (!transform)
         return math::Vec3::One();
 
-    const auto* parent = world.Get<ParentComponent>(entity);
+    const auto* parent = std::as_const(world).Get<ParentComponent>(entity);
     if (!parent || !parent->parent.IsValid() || !world.IsAlive(parent->parent))
         return transform->localScale;
 
@@ -49,7 +50,7 @@ math::Vec3 ComputeWorldScale(const ecs::World& world, EntityID entity) noexcept
 
 math::Vec3 ComputeWorldPosition(const ecs::World& world, EntityID entity) noexcept
 {
-    if (const auto* worldTransform = world.Get<WorldTransformComponent>(entity))
+    if (const auto* worldTransform = std::as_const(world).Get<WorldTransformComponent>(entity))
         return worldTransform->matrix.TransformPoint(math::Vec3::Zero());
     return math::Vec3::Zero();
 }

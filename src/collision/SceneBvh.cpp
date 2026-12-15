@@ -82,6 +82,7 @@ void SceneBvh::Clear()
     m_blasTriangles.clear();
     m_blasLiveNodes = 0u;
     m_changes.clear();
+    m_settlingInstances = 0u;
     m_lastUpdate = {};
     m_sahCostAtRebuild = 0.f;
     m_refitsSinceRebuild = 0u;
@@ -367,6 +368,9 @@ void SceneBvh::Update(const std::vector<SceneBvhInstanceDesc>& descs)
     if (stats.kind != SceneBvhUpdateKind::None)
         ++m_geometryVersion;
     CompactBlasPoolIfWasteful();
+    m_settlingInstances = 0u;
+    for (const InstanceState& s : m_instances)
+        m_settlingInstances += s.unmovedUpdates < kRestingFrames ? 1u : 0u;
 
     stats.refitsSinceRebuild = m_refitsSinceRebuild;
     stats.sahCostAtRebuild = m_sahCostAtRebuild;

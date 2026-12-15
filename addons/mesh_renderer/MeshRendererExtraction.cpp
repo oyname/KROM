@@ -1,4 +1,5 @@
 #include "addons/mesh_renderer/MeshRendererExtraction.hpp"
+#include <utility>
 
 #include "addons/animation/AnimationComponents.hpp"
 #include "addons/mesh_renderer/MeshRendererComponents.hpp"
@@ -19,13 +20,13 @@ namespace {
 [[nodiscard]] bool IsMeshShown(const ecs::World& world, EntityID entity) noexcept
 {
     return AllHierarchyAncestors(world, entity, [&](EntityID id) {
-        const auto* active = world.Get<ActiveComponent>(id);
+        const auto* active = std::as_const(world).Get<ActiveComponent>(id);
         if (active && !active->active)
             return false;
-        const auto* visible = world.Get<VisibilityComponent>(id);
+        const auto* visible = std::as_const(world).Get<VisibilityComponent>(id);
         if (visible && !visible->visible)
             return false;
-        const auto* mesh = world.Get<MeshComponent>(id);
+        const auto* mesh = std::as_const(world).Get<MeshComponent>(id);
         return !mesh || mesh->visible;
     });
 }
@@ -49,14 +50,14 @@ void FillProxyBase(renderer::RenderProxy&      p,
     p.boundsExtents = math::Vec3(1.f, 1.f, 1.f);
     p.boundsRadius  = 0.f;
 
-    if (const auto* b = world.Get<BoundsComponent>(id))
+    if (const auto* b = std::as_const(world).Get<BoundsComponent>(id))
     {
         p.boundsCenter  = b->centerWorld;
         p.boundsExtents = b->extentsWorld;
         p.boundsRadius  = b->boundingSphere;
     }
 
-    if (const auto* skin = world.Get<SkinComponent>(id))
+    if (const auto* skin = std::as_const(world).Get<SkinComponent>(id))
         p.boneBuffer = skin->gpuBuffer;
 }
 
@@ -115,7 +116,7 @@ CollectProxies(const ecs::World& world, const assets::AssetRegistry* assetReg)
             if (!mesh.mesh.IsValid())       return;
             if (!IsMeshShown(world, id))    return;
 
-            const auto* mat = world.Get<MaterialComponent>(id);
+            const auto* mat = std::as_const(world).Get<MaterialComponent>(id);
             // Wenn AssetRegistry verfügbar: pro Submesh einen Proxy mit dem
             // zugeordneten Material aus materialHandles emittieren.
             if (assetReg)
@@ -192,11 +193,11 @@ void ExtractToContextParallel(const renderer::SceneExtractionContext& context,
         for (size_t i = begin; i < end; ++i)
         {
             const EntityID id    = entities[i];
-            const auto*    wt   = world.Get<WorldTransformComponent>(id);
-            const auto*    mesh = world.Get<MeshComponent>(id);
+            const auto*    wt   = std::as_const(world).Get<WorldTransformComponent>(id);
+            const auto*    mesh = std::as_const(world).Get<MeshComponent>(id);
             if (!wt || !mesh) continue;
 
-            const auto* mat = world.Get<MaterialComponent>(id);
+            const auto* mat = std::as_const(world).Get<MaterialComponent>(id);
 
             renderer::RenderProxy& p = proxies[i];
             FillProxyBase(p, id, *wt, *mesh, world);

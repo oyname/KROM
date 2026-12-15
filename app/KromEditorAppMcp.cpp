@@ -8,6 +8,7 @@
 // McpServer::Pump; none of them saves scenes or project files.
 // =============================================================================
 #include "app/KromEditorApp.hpp"
+#include <utility>
 #include "addons/shadow/ShadowFeature.hpp"
 #include "addons/surface_cache/SurfaceCacheFeature.hpp"
 #include "addons/mesh_renderer/MeshSceneCache.hpp"
@@ -88,7 +89,7 @@ std::string LowerAscii(std::string text)
 
 std::string EntityName(const ecs::World& world, EntityID entity)
 {
-    const auto* name = world.Get<NameComponent>(entity);
+    const auto* name = std::as_const(world).Get<NameComponent>(entity);
     return name ? name->name : std::string{};
 }
 
@@ -761,7 +762,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                     roots.push_back(id);
             });
             const auto order = [&](EntityID id) {
-                const auto* h = ctx.world.Get<renderer::addons::editor::EditorHierarchyComponent>(id);
+                const auto* h = std::as_const(ctx.world).Get<renderer::addons::editor::EditorHierarchyComponent>(id);
                 return h ? h->order : UINT32_MAX;
             };
             const auto sortByOrder = [&](std::vector<EntityID>& list) {
@@ -866,7 +867,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             json += ",\"name\":" + JsonQuote(EntityName(ctx.world, entity));
             json += ",\"parent\":" + (parent.IsValid() ? std::to_string(renderer::addons::editor::GetStableEditorEntityId(ctx, parent)) : std::string("null"));
             json += ",\"children\":[" + children + "]";
-            if (const auto* world = ctx.world.Get<WorldTransformComponent>(entity))
+            if (const auto* world = std::as_const(ctx.world).Get<WorldTransformComponent>(entity))
                 json += ",\"worldPosition\":" + Vec3Json(world->position);
             json += ",\"components\":{\n" + components + "\n}";
             json += ",\"componentsWithoutSerializer\":[" + unserialized + "]}";
@@ -2056,7 +2057,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         auto& ctx = *m_editorFrameCtx;
         std::string json = "{\"id\":" + std::to_string(renderer::addons::editor::GetStableEditorEntityId(ctx, entity)) +
                            ",\"name\":" + JsonQuote(EntityName(ctx.world, entity));
-        if (const auto* world = ctx.world.Get<WorldTransformComponent>(entity))
+        if (const auto* world = std::as_const(ctx.world).Get<WorldTransformComponent>(entity))
             json += ",\"worldPosition\":" + Vec3Json(world->position);
         return json + "}";
     };
@@ -2387,7 +2388,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 call.Fail("parent not found (use scene_tree for ids)");
                 return true;
             }
-            const auto* current = ctx.world.Get<ParentComponent>(entity);
+            const auto* current = std::as_const(ctx.world).Get<ParentComponent>(entity);
             const EntityID before = current && ctx.world.IsAlive(current->parent) ? current->parent : NULL_ENTITY;
             if (before != parent && !renderer::addons::editor::ReparentEntity(ctx, entity, parent))
             {
@@ -2596,7 +2597,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                           "the .hpp/.cpp under Assets/Scripts) first.");
                 return true;
             }
-            if (const auto* list = ctx.world.Get<engine::script::ScriptList>(entity))
+            if (const auto* list = std::as_const(ctx.world).Get<engine::script::ScriptList>(entity))
                 for (const auto& instance : list->Instances())
                     if (instance.className == className)
                     {

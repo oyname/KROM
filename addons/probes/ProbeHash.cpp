@@ -1,4 +1,5 @@
 #include "addons/probes/ProbeBake.hpp"
+#include <utility>
 
 #include "addons/lighting/LightingComponents.hpp"
 #include "addons/mesh_renderer/MeshRendererComponents.hpp"
@@ -63,7 +64,7 @@ struct Hasher
 uint64_t ComputeProbeInputHash(const ecs::World& world, EntityID probeEntity)
 {
     Hasher own;
-    if (const auto* probe = world.Get<ReflectionProbeComponent>(probeEntity))
+    if (const auto* probe = std::as_const(world).Get<ReflectionProbeComponent>(probeEntity))
     {
         own.V3(probe->extents);
         own.U32(probe->resolution);
@@ -72,7 +73,7 @@ uint64_t ComputeProbeInputHash(const ecs::World& world, EntityID probeEntity)
         if (Hasher::Quantize(offset.x) || Hasher::Quantize(offset.y) || Hasher::Quantize(offset.z))
             own.V3(offset);
     }
-    if (const auto* xf = world.Get<WorldTransformComponent>(probeEntity))
+    if (const auto* xf = std::as_const(world).Get<WorldTransformComponent>(probeEntity))
         own.Transform(*xf);
 
     // Order-independent sum of per-entity hashes (entity ids and iteration
@@ -88,7 +89,7 @@ uint64_t ComputeProbeInputHash(const ecs::World& world, EntityID probeEntity)
             e.Str(mesh.meshAssetPath);
             e.Transform(xf);
             e.U32(mesh.castShadows ? 1u : 0u);
-            if (const auto* material = world.Get<MaterialComponent>(entity))
+            if (const auto* material = std::as_const(world).Get<MaterialComponent>(entity))
             {
                 e.Str(material->materialAssetPath);
                 for (const MaterialComponent::SlotOverride& slot : material->slotOverrides)
