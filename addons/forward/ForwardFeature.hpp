@@ -5,6 +5,7 @@
 #include "addons/forward/ForwardAntiAliasing.hpp"
 #include "addons/forward/ForwardShading.hpp"
 #include "addons/forward/GpuDrawSettings.hpp"
+#include "addons/hiz/HiZ.hpp"
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -53,6 +54,9 @@ struct ForwardFeatureConfig
     // Switches of the GPU-driven draw path (GpuDrawSettings.hpp). Null: the
     // feature keeps its own (all off).
     std::shared_ptr<GpuDrawSettings> gpuDrawSettings;
+    // Hi-Z pyramids of the views (addons/hiz). Needed for GPU occlusion culling
+    // (GpuDrawSettings::occlusionCulling); null: no culling.
+    std::shared_ptr<hiz::HiZResources> hizResources;
 };
 
 std::unique_ptr<IEngineFeature> CreateForwardFeature(ForwardFeatureConfig config = {});

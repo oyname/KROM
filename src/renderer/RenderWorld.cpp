@@ -168,6 +168,7 @@ void OptimizeRenderQueueForInstancing(RenderQueue& queue,
 {
     queue.instanceObjectConstants.clear();
     queue.instanceEntities.clear();
+    queue.instanceBounds.clear();
     if (!structuredPerObjectEnabled || queue.objectConstants.empty())
         return;
 
@@ -176,6 +177,7 @@ void OptimizeRenderQueueForInstancing(RenderQueue& queue,
         instanceCountUpperBound += list.items.size();
     queue.instanceObjectConstants.reserve(instanceCountUpperBound);
     queue.instanceEntities.reserve(instanceCountUpperBound);
+    queue.instanceBounds.reserve(instanceCountUpperBound);
 
     for (DrawList& list : queue.lists)
     {
@@ -208,6 +210,8 @@ void OptimizeRenderQueueForInstancing(RenderQueue& queue,
                 item.firstInstance = static_cast<uint32_t>(queue.instanceObjectConstants.size());
                 queue.instanceObjectConstants.push_back(queue.objectConstants[item.cbOffset]);
                 queue.instanceEntities.push_back(item.entity);
+                queue.instanceBounds.push_back(
+                    RenderQueue::InstanceBounds{ item.boundsCenter, item.boundsExtents, item.submeshIndex, item.hasBounds });
             }
             else
             {

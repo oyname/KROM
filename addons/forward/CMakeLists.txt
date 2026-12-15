@@ -4,6 +4,7 @@ add_library(engine_forward STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/ForwardSmaa.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ForwardAutoExposure.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ForwardTaa.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/GpuOcclusion.cpp
 )
 target_include_directories(engine_forward
     PUBLIC  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
@@ -16,4 +17,5 @@ target_link_libraries(engine_forward
         engine_renderer_runtime_layer
         engine_shader_layer
         engine_material_layer
+        engine_hiz_core
 )

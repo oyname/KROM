@@ -1,0 +1,144 @@
+#pragma once
+#include "addons/forward/GpuDrawSettings.hpp"
+#include "addons/hiz/HiZ.hpp"
+#include "renderer/IDevice.hpp"
+#include "renderer/RenderWorldViews.hpp"
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <unordered_map>
+#include <vector>
+
+namespace engine::renderer::addons::forward {
+
+// GPU occlusion culling of the opaque instances of a view, two phases
+// (shaders/gpu_cull.hlsl). The CPU frustum culling stays the pre-filter; the GPU
+// decides per instance of the opaque list:
+//   phase 1   instances visible last frame -> depth prepass
+//   phase 2   the rest against the pyramid of that depth -> late depth prepass
+//   opaque    both, through DrawIndexedIndirect
+// The visibility for the next frame is the test of what a frame drew against
+// its final Hi-Z pyramid (HiZResources, kHiZRequestCulling), done at the start
+// of the next frame with that frame's matrices. Visibility only decides what
+// goes into phase 1: an instance wrongly missing there is drawn in phase 2, so
+// no visible instance is lost. Instances without bounds and skinned items are
+// never occluded; items without per-object data (non-instanced shaders) keep
+// the direct draw. Shadows, outline, probes and picking keep their own paths.
+enum class GpuCullPass : uint8_t { Phase1, Phase2, All };
+
+// Per-instance input of the shader (CullInstance), 48 bytes.
+struct GpuCullInstance
+{
+    float    center[3];
+    uint32_t slot;
+    float    extents[3];
+    uint32_t itemFlags;   // item index << 1 | 1 = never occluded
+    uint32_t srcIndex;
+    uint32_t pad[3];
+};
+static_assert(sizeof(GpuCullInstance) == 48u);
+
+struct GpuCullItem
+{
+    uint32_t firstInstance;
+    uint32_t instanceCount;
+    uint32_t indexCount;
+    uint32_t pad;
+};
+static_assert(sizeof(GpuCullItem) == 16u);
+
+// Stable slots of instances over frames (visibility of the last frame), keyed by
+// entity and submesh; slots unseen for kStaleFrames frames are reused.
+class GpuCullSlotMap
+{
+public:
+    static constexpr uint64_t kStaleFrames = 120u;
+
+    // Slot of the key in this frame; isNew when it was not mapped before.
+    uint32_t Acquire(uint64_t key, uint64_t frame, bool& isNew);
+    // Frees the slots not seen since frame - kStaleFrames.
+    void Evict(uint64_t frame);
+    void Clear();
+    [[nodiscard]] uint32_t Capacity() const noexcept { return static_cast<uint32_t>(m_lastSeen.size()); }
+    [[nodiscard]] size_t Size() const noexcept { return m_slots.size(); }
+
+private:
+    std::unordered_map<uint64_t, uint32_t> m_slots;
+    std::vector<uint64_t> m_lastSeen;   // per slot
+    std::vector<uint64_t> m_keys;       // per slot
+    std::vector<uint32_t> m_free;
+};
+
+[[nodiscard]] uint64_t GpuCullKey(EntityID entity, uint32_t submesh) noexcept;
+
+// CPU reference of the box test of gpu_cull.hlsl (BoxVisible), for tests:
+// pyramid as built by hiz::BuildHiZCpu, viewProj column-vector convention as
+// the shaders (mul(viewProj, p)), row-major float[16] as in FrameConstants.
+[[nodiscard]] bool GpuCullBoxVisibleCpu(const float center[3], const float extents[3], const float viewProj[16],
+                                        const hiz::HiZLayout& layout, const std::vector<hiz::HiZTexel>& pyramid,
+                                        float depthWidth, float depthHeight);
+
+class GpuOcclusion
+{
+public:
+    GpuOcclusion(std::shared_ptr<GpuDrawSettings> settings, std::shared_ptr<hiz::HiZResources> hiz);
+    ~GpuOcclusion();
+
+    // On (setting) and possible on this device (compute, indirect draws, Hi-Z).
+    [[nodiscard]] bool Active(IDevice& device);
+
+    struct FrameInput
+    {
+        uint64_t viewKey = 0u;
+        const DrawList* opaque = nullptr;
+        const RenderQueue* queue = nullptr;
+        // Per opaque item: 1 = its instances are culled and drawn indirectly
+        // (structured per-object data); 0 = drawn directly as before.
+        std::vector<uint8_t> cullable;
+        BufferHandle perObjectStructured;
+        const float* viewProj = nullptr;     // FrameConstants::viewProjMatrix
+        const float* cameraPosition = nullptr;
+        const float* cameraForward = nullptr;
+        uint32_t depthWidth = 0u;
+        uint32_t depthHeight = 0u;
+    };
+    // Phase 1 pass: candidate list of the frame, visibility of the last frame,
+    // argument records, phase 1. False: the view draws as without culling.
+    bool RecordPhase1(IDevice& device, ICommandList& cmd, const FrameInput& input);
+    // Phase 2 pass: pyramid of the phase 1 depth, phase 2, merge.
+    void RecordPhase2(IDevice& device, ICommandList& cmd, uint64_t viewKey, TextureHandle depth, uint32_t samples);
+
+    // What the draws of a pass use; valid only for the frame RecordPhase1
+    // prepared (the view's opaque list, item by item).
+    struct DrawSource
+    {
+        bool active = false;
+        BufferHandle args;            // DrawIndexedIndirectArgs per item
+        uint64_t argsOffset = 0u;     // of item 0 in this pass
+        BufferHandle perObject;       // replaces perObjectStructured
+        const std::vector<uint8_t>* cullable = nullptr;   // per item: 1 = indirect
+        bool onlyCullable = false;    // late prepass: skip the other items
+    };
+    [[nodiscard]] DrawSource ForPass(uint64_t viewKey, GpuCullPass pass);
+    // No culling for the view this frame (its passes draw directly); the next
+    // frame starts over.
+    void Skip(uint64_t viewKey);
+
+    void Release(IDevice* device);
+
+private:
+    struct Gpu;
+    struct View;
+    View& ViewFor(uint64_t viewKey);
+    bool EnsureGpu(IDevice& device);
+    void ReadCounters(IDevice& device, View& view);
+
+    std::shared_ptr<GpuDrawSettings> m_settings;
+    std::shared_ptr<hiz::HiZResources> m_hiz;
+    std::unique_ptr<Gpu> m_gpu;
+    std::mutex m_mutex;
+    std::unordered_map<uint64_t, std::unique_ptr<View>> m_views;
+    uint64_t m_frame = 0u;
+};
+
+} // namespace engine::renderer::addons::forward

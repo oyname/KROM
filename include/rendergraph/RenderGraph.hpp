@@ -239,6 +239,14 @@ public:
                                 Format fmt = Format::Unknown);
     RGResourceID ImportBackbuffer(RenderTargetHandle rt, TextureHandle tex,
                                    uint32_t w, uint32_t h);
+    // A resource read after this frame (by the next one): its producers are not
+    // culled, it ends in ShaderRead and is not shared with other resources.
+    void MarkExternalOutput(RGResourceID id) noexcept
+    {
+        if (id < m_resources.size())
+            m_resources[id].externalOutput = true;
+    }
+
     RGResourceID CreateTransientRenderTarget(const char* name,
                                              uint32_t w, uint32_t h,
                                              Format fmt,

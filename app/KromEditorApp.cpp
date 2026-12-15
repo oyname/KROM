@@ -1961,6 +1961,11 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
         forwardConfig.postAASettings = m_postAASettings;
         forwardConfig.shadingSettings = m_shadingSettings;
         forwardConfig.gpuDrawSettings = m_gpuDrawSettings;
+        // Made here so the forward feature (occlusion culling) and the Hi-Z feature
+        // share them.
+        if (!m_hizResources)
+            m_hizResources = std::make_shared<renderer::addons::hiz::HiZResources>();
+        forwardConfig.hizResources = m_hizResources;
         forwardConfig.mode = m_forwardPlusActive
             ? renderer::addons::forward::ForwardRendererMode::ForwardPlus
             : renderer::addons::forward::ForwardRendererMode::Forward;
@@ -3997,6 +4002,9 @@ int KromEditorApp::Run(IAppScene& scene)
             m_postAASettings->mode = m_editorState.postAA;
             *m_shadingSettings = m_editorState.shading;
             m_gpuDrawSettings->indirectOpaque.store(m_editorState.gpuIndirectOpaque, std::memory_order_relaxed);
+            m_gpuDrawSettings->occlusionCulling.store(m_editorState.gpuOcclusion, std::memory_order_relaxed);
+            m_gpuDrawSettings->occlusionFreeze.store(m_editorState.gpuOcclusion && m_editorState.gpuOcclusionFreeze,
+                                                     std::memory_order_relaxed);
             if (m_ssrResources)
             {
                 renderer::addons::ssr::SsrSettings& ssr = m_ssrResources->settings;
@@ -4745,6 +4753,18 @@ void KromEditorApp::UpdateHiZ()
         renderer::IDevice* device = m_renderLoop.GetRenderSystem().GetDevice();
         ctx->drawIndirectAvailable = device && device->SupportsDrawIndirect();
     }
+    ctx->occlusionStatsValid = false;
+    if (m_gpuDrawSettings && m_editorState.gpuOcclusion &&
+        m_gpuDrawSettings->occlusionStatsValid.load(std::memory_order_relaxed))
+    {
+        ctx->occlusionStatsValid = true;
+        ctx->occlusionStats[0] = m_gpuDrawSettings->occlusionCandidates.load(std::memory_order_relaxed);
+        ctx->occlusionStats[1] = m_gpuDrawSettings->occlusionPhase1.load(std::memory_order_relaxed);
+        ctx->occlusionStats[2] = m_gpuDrawSettings->occlusionPhase2.load(std::memory_order_relaxed);
+        ctx->occlusionStats[3] = m_gpuDrawSettings->occlusionOccluded.load(std::memory_order_relaxed);
+    }
+    if (m_gpuDrawSettings && !m_editorState.gpuOcclusion)
+        m_gpuDrawSettings->occlusionStatsValid.store(false, std::memory_order_relaxed);
     if (!m_hizResources)
         return;
     renderer::addons::hiz::HiZSettings& settings = m_hizResources->settings;
@@ -6163,6 +6183,8 @@ bool KromEditorApp::LoadEditorScene(bool clearFirst, const std::string& sceneTag
 
     // sceneTag != "" → additives Laden einer anderen Szene;
     // sceneTag == "" → primäre Szene (m_currentSceneName) laden.
+    if (m_gpuDrawSettings)   // occlusion culling forgets what was visible
+        m_gpuDrawSettings->occlusionResetGeneration.fetch_add(1u, std::memory_order_relaxed);
     if (sceneTag.empty())
         ResetIndirectLight();   // the new scene starts without the light of the old one
     const std::filesystem::path path = sceneTag.empty()

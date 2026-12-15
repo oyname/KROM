@@ -60,8 +60,13 @@ public:
         const uint32_t samples = std::max(ctx.frame.msaaSamples, 1u);
         const uint64_t viewKey = ctx.frame.viewKey;
 
-        ctx.recipe.resources.push_back(FrameRecipeResourceDesc{ std::string(kResHiZ), false, 1u, 1u,
-                                                                Format::R8_UNORM, RGResourceKind::ColorTexture });
+        FrameRecipeResourceDesc token{ std::string(kResHiZ), false, 1u, 1u, Format::R8_UNORM,
+                                       RGResourceKind::ColorTexture };
+        // The pyramid is also read by the next frame (occlusion culling, before
+        // this pass): an external output, or the graph would drop the build when
+        // no pass of this frame reads the token.
+        token.externalOutput = true;
+        ctx.recipe.resources.push_back(std::move(token));
         FrameRecipePassDesc pass{};
         pass.name = "HiZBuild";
         pass.executorName = std::string(kExecBuild);
@@ -204,8 +209,8 @@ private:
 class HiZFeature final : public IEngineFeature
 {
 public:
-    HiZFeature()
-        : m_res(std::make_shared<HiZResources>())
+    explicit HiZFeature(std::shared_ptr<HiZResources> res)
+        : m_res(res ? std::move(res) : std::make_shared<HiZResources>())
         , m_build(std::make_shared<HiZBuildPass>(m_res))
         , m_debug(std::make_shared<HiZDebugPass>(m_res))
     {}
@@ -247,7 +252,7 @@ private:
 
 std::unique_ptr<IEngineFeature> CreateHiZFeature(std::shared_ptr<HiZResources>* outResources)
 {
-    auto feature = std::make_unique<HiZFeature>();
+    auto feature = std::make_unique<HiZFeature>(outResources ? *outResources : nullptr);
     if (outResources)
         *outResources = feature->Resources();
     return feature;

@@ -850,6 +850,12 @@ static void DrawViewportViewMenu(EditorFrameContext& ctx)
     {
         ImGui::MenuItem(Translate("gpu_draw.indirect"), nullptr, &state.gpuIndirectOpaque);
         ImGui::SetItemTooltip("%s", Translate("gpu_draw.indirect_tip"));
+        ImGui::MenuItem(Translate("gpu_draw.occlusion"), nullptr, &state.gpuOcclusion);
+        ImGui::SetItemTooltip("%s", Translate("gpu_draw.occlusion_tip"));
+        ImGui::BeginDisabled(!state.gpuOcclusion);
+        ImGui::MenuItem(Translate("gpu_draw.freeze"), nullptr, &state.gpuOcclusionFreeze);
+        ImGui::SetItemTooltip("%s", Translate("gpu_draw.freeze_tip"));
+        ImGui::EndDisabled();
         ImGui::EndMenu();
     }
 

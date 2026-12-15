@@ -75,6 +75,8 @@ bool RegisterEngineFeatures(const EngineSetupContext& ctx)
     forwardConfig.msaaSettings = ctx.render.msaaSettings;
     forwardConfig.postAASettings = ctx.render.postAASettings;
     forwardConfig.shadingSettings = ctx.render.shadingSettings;
+    forwardConfig.gpuDrawSettings = ctx.render.gpuDrawSettings;
+    forwardConfig.hizResources = ctx.render.hizResources;
     forwardConfig.mode = ctx.forwardPlusActive
         ? renderer::addons::forward::ForwardRendererMode::ForwardPlus
         : renderer::addons::forward::ForwardRendererMode::Forward;

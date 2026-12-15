@@ -106,6 +106,16 @@ struct RenderQueue
     // float entityId stored in the GPU constants contains only the entity
     // index, so editor passes must not try to reconstruct the generation.
     std::vector<EntityID> instanceEntities;
+    // World AABB of every entry in instanceObjectConstants (GPU occlusion culling
+    // tests instances one by one; a merged DrawItem only has the union).
+    struct InstanceBounds
+    {
+        math::Vec3 center{};
+        math::Vec3 extents{};
+        uint32_t   submeshIndex = 0u;
+        bool       hasBounds = false;
+    };
+    std::vector<InstanceBounds> instanceBounds;
     uint32_t activeShadowResolution = 0u;
 
     void Clear()
@@ -115,6 +125,7 @@ struct RenderQueue
         objectConstants.clear();
         instanceObjectConstants.clear();
         instanceEntities.clear();
+        instanceBounds.clear();
         activeShadowResolution = 0u;
     }
 

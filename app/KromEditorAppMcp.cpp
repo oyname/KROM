@@ -1830,9 +1830,13 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
     // --------------------------------------------------------- gpu_draw_settings
     server.AddTool({"gpu_draw_settings",
         "Shows or sets the GPU-driven drawing switches of the editor: 'indirect' draws the opaque "
-        "objects with DrawIndexedIndirect from CPU-written arguments (test: the image must not change). "
-        "Viewport setting, not saved.",
-        R"j({"type":"object","properties":{"indirect":{"type":"boolean"}}})j",
+        "objects with DrawIndexedIndirect from CPU-written arguments (test: the image must not change); "
+        "'occlusion' culls hidden opaque objects of the main view on the GPU (two phases with the Hi-Z "
+        "pyramid), 'freeze' keeps the visible set of the moment. The answer gives the culling counters "
+        "of a few frames ago (candidates, phase1, phase2, occluded) once they exist. 'reset' drops the "
+        "culling history. Viewport settings, not saved.",
+        R"j({"type":"object","properties":{"indirect":{"type":"boolean"},"occlusion":{"type":"boolean"},)j"
+        R"j("freeze":{"type":"boolean"},"reset":{"type":"boolean"}}})j",
         [this](McpCall& call) {
             renderer::IDevice* device = m_renderLoop.GetRenderSystem().GetDevice();
             if (!device || !device->SupportsDrawIndirect())
@@ -1844,17 +1848,34 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             {
                 m_editorState.gpuIndirectOpaque = call.ArgBool("indirect", m_editorState.gpuIndirectOpaque);
                 m_gpuDrawSettings->indirectOpaque.store(m_editorState.gpuIndirectOpaque, std::memory_order_relaxed);
+                m_editorState.gpuOcclusion = call.ArgBool("occlusion", m_editorState.gpuOcclusion);
+                m_editorState.gpuOcclusionFreeze = call.ArgBool("freeze", m_editorState.gpuOcclusionFreeze);
+                m_gpuDrawSettings->occlusionCulling.store(m_editorState.gpuOcclusion, std::memory_order_relaxed);
+                m_gpuDrawSettings->occlusionFreeze.store(m_editorState.gpuOcclusion && m_editorState.gpuOcclusionFreeze,
+                                                         std::memory_order_relaxed);
+                if (call.ArgBool("reset", false))
+                    m_gpuDrawSettings->occlusionResetGeneration.fetch_add(1u, std::memory_order_relaxed);
                 call.state = std::make_shared<uint64_t>(m_gpuDrawSettings->indirectDraws.load());
                 return false;
             }
-            if (call.FramesWaited() < 3u)
+            // Counters are read back a few frames late.
+            if (call.FramesWaited() < (m_editorState.gpuOcclusion ? 8u : 3u))
                 return false;
             const uint64_t drawsBefore = *std::static_pointer_cast<uint64_t>(call.state);
-            call.Finish(JsonResult(std::string("{\"indirect\":") +
-                                   (m_editorState.gpuIndirectOpaque ? "true" : "false") +
-                                   ",\"indirectDrawsPerFrame\":" +
-                                   std::to_string((m_gpuDrawSettings->indirectDraws.load() - drawsBefore) /
-                                                  std::max<uint64_t>(call.FramesWaited(), 1u)) + "}"));
+            const renderer::addons::forward::GpuDrawSettings& g = *m_gpuDrawSettings;
+            std::string result = std::string("{\"indirect\":") +
+                                 (m_editorState.gpuIndirectOpaque ? "true" : "false") +
+                                 ",\"indirectDrawsPerFrame\":" +
+                                 std::to_string((g.indirectDraws.load() - drawsBefore) /
+                                                std::max<uint64_t>(call.FramesWaited(), 1u)) +
+                                 ",\"occlusion\":" + (m_editorState.gpuOcclusion ? "true" : "false") +
+                                 ",\"freeze\":" + (m_editorState.gpuOcclusionFreeze ? "true" : "false");
+            if (m_editorState.gpuOcclusion && g.occlusionStatsValid.load())
+                result += ",\"candidates\":" + std::to_string(g.occlusionCandidates.load()) +
+                          ",\"phase1\":" + std::to_string(g.occlusionPhase1.load()) +
+                          ",\"phase2\":" + std::to_string(g.occlusionPhase2.load()) +
+                          ",\"occluded\":" + std::to_string(g.occlusionOccluded.load());
+            call.Finish(JsonResult(result + "}"));
             return true;
         }});
 

@@ -371,6 +371,8 @@ struct EditorState
     int      hizDebugChannel = 0;          // 0 = nearest, 1 = farthest
     // GPU-driven drawing (addons/forward/GpuDrawSettings.hpp): viewport settings, not saved.
     bool     gpuIndirectOpaque = false;    // debug: opaque items through DrawIndexedIndirect
+    bool     gpuOcclusion = false;         // GPU occlusion culling of the main views
+    bool     gpuOcclusionFreeze = false;   // debug: keep the visible set of the moment
     bool     surfaceCacheApply = true;     // the PBR shaders take the cache as indirect diffuse light
     bool     surfaceCacheFarShadows = true;    // sun shadows beyond the cascades from rays (surface_cache_far_shadow.hlsl)
     bool     surfaceCacheFinalGather = true;   // the image gathers its light with rays (off: reads the cache at the pixel)
@@ -597,6 +599,10 @@ struct EditorFrameContext
     bool surfaceCacheAvailable = false;
     bool hizAvailable = false;
     bool drawIndirectAvailable = false;
+    // Occlusion culling counters (candidates, phase 1, phase 2, occluded), a few
+    // frames old; valid only while culling is on.
+    bool occlusionStatsValid = false;
+    uint32_t occlusionStats[4] = {};
     bool surfaceCacheBenchRunning = false;
     std::function<void()> startSurfaceCacheBench;
     std::function<void()> checkSurfaceCache;

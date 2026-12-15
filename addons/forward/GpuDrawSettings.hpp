@@ -20,6 +20,20 @@ struct GpuDrawSettings
     std::atomic<bool> indirectOpaque{ false };
     // Indirect draws issued so far (all views), for diagnosis.
     std::atomic<uint64_t> indirectDraws{ 0u };
+
+    // GPU occlusion culling of the opaque objects of the main views
+    // (GpuOcclusion.hpp); off by default. Freeze keeps the visible set of the
+    // moment (debug: fly around and see what was culled).
+    std::atomic<bool> occlusionCulling{ false };
+    std::atomic<bool> occlusionFreeze{ false };
+    // Raised by the owner when the history must be dropped (scene load).
+    std::atomic<uint64_t> occlusionResetGeneration{ 0u };
+    // Counters of the last view culled, a few frames old.
+    std::atomic<uint32_t> occlusionCandidates{ 0u };
+    std::atomic<uint32_t> occlusionPhase1{ 0u };
+    std::atomic<uint32_t> occlusionPhase2{ 0u };
+    std::atomic<uint32_t> occlusionOccluded{ 0u };
+    std::atomic<bool> occlusionStatsValid{ false };
 };
 
 // CPU-written argument buffers for indirect draws (GPU-only buffers updated by
