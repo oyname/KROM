@@ -817,8 +817,11 @@ void VulkanSwapchain::SetPresentPacing(bool enabled)
     if (m_pacingEnabled == enabled)
         return;
     m_pacingEnabled = enabled;
-    // Start the pacer from scratch: its history belongs to the other mode.
+    // Start the pacer from scratch: its history belongs to the other mode, and the
+    // refresh rate is read again at once (the window may be on another monitor
+    // since it was last read).
     m_pacer.Reset();
+    m_refreshQueryCountdown = 0u;
     m_hasPacingTimes = false;
     m_presentWaitBypassed = false;
     m_presentWaitSwitchFrames = 0u;

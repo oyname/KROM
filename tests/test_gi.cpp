@@ -1099,6 +1099,344 @@ void TestWideBvhMatchesBinary(test::TestContext& ctx)
                                            Vec3{}, Vec3{ 0.f, 0.f, 1.f }, 0.f, 100.f));
 }
 
+// Deep trees for the wide BVH stack bound (collision/WideBvh.hpp): a TLAS and a
+// BLAS that are binary chains ("caterpillars"). Every box contains the ray
+// x = y = 0.5 along +z; the decoy triangles cover only x + y <= 0 and are
+// missed. Deeper levels are nearer, so the traversal keeps the far siblings on
+// the stack, and the only triangle that is hit lies in the farthest leaf of the
+// last level of both trees. Before the depth bound the stack (48 entries)
+// overflowed there and dropped exactly that leaf: no hit at all.
+struct DeepBvhScene
+{
+    std::vector<collision::BvhNode> tlasBinary, blasBinary, decoyBinary;
+    std::vector<collision::Bvh4Node> tlas, blas;
+    std::vector<collision::BvhTriangle> triangles;
+    std::vector<collision::GpuBvhInstance> instances;
+    collision::WideBvhBuildResult tlasResult{}, blasResult{};
+    float targetT = 0.f;
+};
+
+collision::BvhTriangle DeepTriangle(float x0, float y0, float x1, float y1, float x2, float y2, float z)
+{
+    collision::BvhTriangle t{};
+    t.v0[0] = x0; t.v0[1] = y0; t.v0[2] = z;
+    t.v1[0] = x1; t.v1[1] = y1; t.v1[2] = z;
+    t.v2[0] = x2; t.v2[1] = y2; t.v2[2] = z;
+    return t;
+}
+
+// Binary chain: node i (inner) has leaf i on the left and node i + 1 on the
+// right; the last inner node has two leaves. leafBox(i) gives leaf i's box,
+// leafA(i) its `a`; boxes of inner nodes are the unions.
+template <typename LeafBox, typename LeafA>
+std::vector<collision::BvhNode> MakeBinaryChain(uint32_t innerCount, LeafBox leafBox, LeafA leafA)
+{
+    // Layout: 0 = root; the children of inner node i are at 1 + 2i (leaf i) and
+    // 2 + 2i (inner i + 1, or the last leaf).
+    std::vector<collision::BvhNode> nodes(1u + 2u * innerCount);
+    for (uint32_t i = 0u; i <= innerCount; ++i)
+    {
+        const uint32_t index = i < innerCount ? 1u + 2u * i : 2u * innerCount;
+        collision::BvhNode& leaf = nodes[index];
+        leafBox(i, leaf.min, leaf.max);
+        leaf.a = leafA(i);
+        leaf.count = 1u;
+    }
+    for (uint32_t i = innerCount; i-- > 0u;)
+    {
+        const uint32_t index = i == 0u ? 0u : 2u * i;
+        collision::BvhNode& n = nodes[index];
+        n.a = 1u + 2u * i;
+        n.count = 0u;
+        const collision::BvhNode& l = nodes[n.a];
+        const collision::BvhNode& r = nodes[n.a + 1u];
+        for (int k = 0; k < 3; ++k)
+        {
+            n.min[k] = std::min(l.min[k], r.min[k]);
+            n.max[k] = std::max(l.max[k], r.max[k]);
+        }
+    }
+    return nodes;
+}
+
+DeepBvhScene MakeDeepBvhScene(uint32_t depth, const collision::WideBvhBuildOptions& tlasOptions,
+                              const collision::WideBvhBuildOptions& blasOptions)
+{
+    DeepBvhScene s;
+    // BLAS: leaves 0..depth-1 decoys from z = 1000 down to 600, leaf `depth` the
+    // target at z = 5000. TLAS decoys from z = 500 down to 100.
+    const float step = 400.f / static_cast<float>(depth);
+    for (uint32_t i = 0u; i < depth; ++i)
+        s.triangles.push_back(DeepTriangle(-1.f, -1.f, 1.f, -1.f, -1.f, 1.f, 1000.f - step * static_cast<float>(i)));
+    s.triangles.push_back(DeepTriangle(-1.f, -1.f, 3.f, -1.f, -1.f, 3.f, 5000.f));
+    s.targetT = 5000.f;
+    const auto triBox = [&](uint32_t i, float mn[3], float mx[3])
+    {
+        const collision::BvhTriangle& t = s.triangles[i];
+        for (int k = 0; k < 3; ++k)
+        {
+            mn[k] = std::min({ t.v0[k], t.v1[k], t.v2[k] });
+            mx[k] = std::max({ t.v0[k], t.v1[k], t.v2[k] });
+        }
+    };
+    s.blasBinary = MakeBinaryChain(depth, triBox, [](uint32_t i) { return i; });
+    // Decoy BLAS for the other instances: one triangle at z = 0 (root is a leaf).
+    const uint32_t decoyTriangle = static_cast<uint32_t>(s.triangles.size());
+    s.triangles.push_back(DeepTriangle(-1.f, -1.f, 1.f, -1.f, -1.f, 1.f, 0.f));
+    s.decoyBinary.resize(1u);
+    triBox(decoyTriangle, s.decoyBinary[0].min, s.decoyBinary[0].max);
+    s.decoyBinary[0].a = 0u;
+    s.decoyBinary[0].count = 1u;
+
+    s.blasResult = collision::AppendWideBvh(s.blasBinary, s.blas, blasOptions);
+    const uint32_t decoyOffset = static_cast<uint32_t>(s.blas.size());
+    collision::AppendWideBvh(s.decoyBinary, s.blas, blasOptions);
+
+    // Instances 0..depth-1: the decoy triangle moved to z = 500 - step * j;
+    // instance `depth`: the deep BLAS in place.
+    for (uint32_t j = 0u; j <= depth; ++j)
+    {
+        collision::GpuBvhInstance inst{};
+        const bool deep = j == depth;
+        const float z = deep ? 0.f : 500.f - step * static_cast<float>(j);
+        const float w2o[12] = { 1.f, 0.f, 0.f, 0.f,  0.f, 1.f, 0.f, 0.f,  0.f, 0.f, 1.f, -z };
+        const float o2w[12] = { 1.f, 0.f, 0.f, 0.f,  0.f, 1.f, 0.f, 0.f,  0.f, 0.f, 1.f, z };
+        std::copy(std::begin(w2o), std::end(w2o), inst.worldToObject);
+        std::copy(std::begin(o2w), std::end(o2w), inst.objectToWorld);
+        inst.blasNodeOffset = deep ? 0u : decoyOffset;
+        inst.blasTriangleOffset = deep ? 0u : decoyTriangle;
+        inst.entity = j;
+        s.instances.push_back(inst);
+    }
+    const auto instanceBox = [&](uint32_t j, float mn[3], float mx[3])
+    {
+        if (j == depth)
+        {
+            for (int k = 0; k < 3; ++k) { mn[k] = s.blasBinary[0].min[k]; mx[k] = s.blasBinary[0].max[k]; }
+            return;
+        }
+        const float z = 500.f - step * static_cast<float>(j);
+        mn[0] = -1.f; mn[1] = -1.f; mn[2] = z;
+        mx[0] = 1.f; mx[1] = 1.f; mx[2] = z;
+    };
+    s.tlasBinary = MakeBinaryChain(depth, instanceBox, [](uint32_t j) { return j; });
+    s.tlasResult = collision::AppendWideBvh(s.tlasBinary, s.tlas, tlasOptions);
+    return s;
+}
+
+void TestWideBvhDeepTreesKeepHits(test::TestContext& ctx)
+{
+    using collision::WideBvhHit;
+    const Vec3 origin{ 0.5f, 0.5f, -1.f }, dir{ 0.f, 0.f, 1.f };
+    const float expectedT = 5001.f;
+    for (const uint32_t depth : { 16u, 48u, 60u, 200u, 2000u })
+    {
+        const DeepBvhScene s = MakeDeepBvhScene(depth, collision::kWideTlasOptions, collision::kWideBlasOptions);
+        CHECK(ctx, s.tlasResult.depth >= 1u && s.tlasResult.depth <= collision::kBvh4MaxTlasDepth);
+        CHECK(ctx, s.blasResult.depth >= 1u && s.blasResult.depth <= collision::kBvh4MaxBlasDepth);
+        CHECK_EQ(ctx, s.tlasResult.nodes, static_cast<uint32_t>(s.tlas.size()));
+        CheckWideTreeCoversLeaves(ctx, s.tlasBinary, s.tlas, 0u);
+        CheckWideTreeCoversLeaves(ctx, s.blasBinary, s.blas, 0u);
+        // TLAS leaves stay one instance each.
+        for (const collision::Bvh4Node& n : s.tlas)
+            for (uint32_t i = 0u; i < 4u; ++i)
+                if (n.child[i] != collision::kBvh4EmptyChild && n.count[i] > 0u)
+                    CHECK_EQ(ctx, n.count[i], 1u);
+
+        collision::BvhTraversalStats stats{};
+        WideBvhHit hit{};
+        const bool found = collision::WideBvhTraceClosest(s.tlas.data(), static_cast<uint32_t>(s.tlas.size()), s.blas.data(),
+                                                          s.triangles.data(), s.instances.data(), origin, dir, 0.f, 1e30f, hit, &stats);
+        CHECK(ctx, found);
+        CHECK(ctx, std::fabs(hit.t - expectedT) < 1e-2f);
+        CHECK_EQ(ctx, hit.instance, depth);
+        CHECK_EQ(ctx, stats.stackOverflows, 0u);
+        CHECK(ctx, stats.maxStackDepth <= 3u * (s.tlasResult.depth + s.blasResult.depth) + 1u);
+        collision::BvhTraversalStats anyStats{};
+        CHECK(ctx, collision::WideBvhTraceAny(s.tlas.data(), static_cast<uint32_t>(s.tlas.size()), s.blas.data(),
+                                              s.triangles.data(), s.instances.data(), origin, dir, 0.f, 1e30f, &anyStats));
+        CHECK_EQ(ctx, anyStats.stackOverflows, 0u);
+        // A ray that misses everything: no hit, still no overflow.
+        collision::BvhTraversalStats missStats{};
+        CHECK(ctx, !collision::WideBvhTraceAny(s.tlas.data(), static_cast<uint32_t>(s.tlas.size()), s.blas.data(),
+                                               s.triangles.data(), s.instances.data(), Vec3{ 1.5f, 1.5f, -1.f }, dir, 0.f, 1e30f, &missStats));
+        CHECK_EQ(ctx, missStats.stackOverflows, 0u);
+        std::fprintf(stdout, "  # test_gi.cpp: deep wide BVH, chain %u: TLAS depth %u, BLAS depth %u, max stack %u of %u\n",
+                     depth, s.tlasResult.depth, s.blasResult.depth, stats.maxStackDepth, collision::kBvh4TraversalStackSize);
+    }
+
+    // Tight limits: the BLAS merges neighbouring triangle ranges to fit; the
+    // TLAS cannot (one instance per leaf) and reports the depth it needs.
+    {
+        const DeepBvhScene s = MakeDeepBvhScene(100u, collision::WideBvhBuildOptions{ 2u, false },
+                                                collision::WideBvhBuildOptions{ 2u, true });
+        CHECK(ctx, s.blasResult.depth <= 2u);
+        CHECK_EQ(ctx, s.tlasResult.depth, 4u);   // 101 leaves: 4^3 < 101 <= 4^4
+        CheckWideTreeCoversLeaves(ctx, s.blasBinary, s.blas, 0u);
+        CheckWideTreeCoversLeaves(ctx, s.tlasBinary, s.tlas, 0u);
+        WideBvhHit hit{};
+        collision::BvhTraversalStats stats{};
+        CHECK(ctx, collision::WideBvhTraceClosest(s.tlas.data(), static_cast<uint32_t>(s.tlas.size()), s.blas.data(),
+                                                  s.triangles.data(), s.instances.data(), origin, dir, 0.f, 1e30f, hit, &stats));
+        CHECK(ctx, std::fabs(hit.t - expectedT) < 1e-2f);
+        CHECK_EQ(ctx, stats.stackOverflows, 0u);
+    }
+
+    // Normal trees keep their collapse: a balanced mesh BVH is far below the limit.
+    {
+        const TestMesh grid = MakeGrid(64u, 4.f);
+        const auto blas = BuildShared(grid);
+        std::vector<collision::Bvh4Node> wide;
+        const collision::WideBvhBuildResult r = collision::AppendWideBvh(blas->Nodes(), wide, collision::kWideBlasOptions);
+        CHECK(ctx, r.depth < collision::kBvh4MaxBlasDepth);
+        CheckWideTreeCoversLeaves(ctx, blas->Nodes(), wide, 0u);
+    }
+}
+
+// Trees from KROM's own builders that overflowed the old stack (48 entries,
+// collapse without a depth bound): triangles of strongly different sizes,
+// closely stacked. Triangle i lies at z = 0.001 i, covers x, y >= -s, x + y <= 0
+// with s = 0.01 * growth^i: the SAH split peels off the largest one at each
+// level, so the binary tree is about as deep as there are triangles, and every
+// box contains the rays near the z axis.
+TestMesh MakeStaggeredMesh(uint32_t count, float growth)
+{
+    TestMesh m;
+    float s = 0.01f;
+    for (uint32_t i = 0u; i < count; ++i, s *= growth)
+    {
+        const float z = 0.001f * static_cast<float>(i);
+        const uint32_t base = static_cast<uint32_t>(m.positions.size() / 3u);
+        const float v[9] = { -s, -s, z,  s, -s, z,  -s, s, z };
+        m.positions.insert(m.positions.end(), std::begin(v), std::end(v));
+        m.indices.insert(m.indices.end(), { base, base + 1u, base + 2u });
+    }
+    return m;
+}
+
+// Instances of strongly different scales around the origin, closely stacked.
+std::vector<SceneBvhInstanceDesc> MakeStaggeredInstances(const std::shared_ptr<const MeshBvh>& blas, uint32_t count)
+{
+    std::vector<SceneBvhInstanceDesc> descs;
+    float scale = 1.f;
+    for (uint32_t j = 0u; j < count; ++j, scale *= 1.3f)
+        descs.push_back(MakeInstance(100u + j, blas,
+            Mat4::TRS(Vec3{ 0.f, 0.f, 0.0005f * static_cast<float>(j) }, Quat::Identity(), Vec3{ scale, scale, 1.f })));
+    return descs;
+}
+
+// Rays along the z axis near it (some hit, some miss), and a few tilted ones.
+std::vector<TestRay> MakeStaggeredRays(size_t count, uint32_t seed)
+{
+    std::mt19937 rng(seed);
+    std::uniform_real_distribution<float> u(-1.f, 1.f);
+    std::vector<TestRay> rays;
+    for (size_t i = 0u; i < count; ++i)
+    {
+        // From below (every second ray) the small triangles deep in the tree come
+        // first and the large ones peeled off above them wait on the stack.
+        const float r = (i % 3u == 0u) ? 0.002f : (i % 3u == 1u) ? 0.05f : 2.f;
+        const float up = (i % 2u == 0u) ? 1.f : -1.f;
+        Vec3 dir{ 0.f, 0.f, up };
+        if (i % 5u == 4u)
+            dir = Vec3{ 0.05f * u(rng), 0.05f * u(rng), up }.Normalized();
+        rays.push_back({ Vec3{ r * u(rng), r * u(rng), -5.f * up }, dir });
+    }
+    return rays;
+}
+
+// Closest hit over every triangle of every instance (no BVH).
+float BruteForceWide(const std::vector<collision::GpuBvhInstance>& instances, const std::vector<collision::BvhTriangle>& pool,
+                     uint32_t trianglesPerInstance, const Vec3& o, const Vec3& d)
+{
+    float best = -1.f;
+    for (const collision::GpuBvhInstance& inst : instances)
+    {
+        const float* r = inst.worldToObject;
+        const Vec3 lo{ r[0] * o.x + r[1] * o.y + r[2] * o.z + r[3], r[4] * o.x + r[5] * o.y + r[6] * o.z + r[7],
+                       r[8] * o.x + r[9] * o.y + r[10] * o.z + r[11] };
+        const Vec3 ld{ r[0] * d.x + r[1] * d.y + r[2] * d.z, r[4] * d.x + r[5] * d.y + r[6] * d.z,
+                       r[8] * d.x + r[9] * d.y + r[10] * d.z };
+        for (uint32_t k = 0u; k < trianglesPerInstance; ++k)
+        {
+            float t = 0.f, u = 0.f, v = 0.f;
+            if (collision::BvhRayTriangle(pool[inst.blasTriangleOffset + k], lo, ld, 0.f, best < 0.f ? 1e30f : best, t, u, v))
+                best = t;
+        }
+    }
+    return best;
+}
+
+void TestWideBvhStaggeredBuildsKeepHits(test::TestContext& ctx)
+{
+    // oldOverflow: the old build needs more than the old 48 entries here.
+    struct Case { const char* name; uint32_t triangles; float growth; uint32_t instances; bool oldOverflow; };
+    const Case cases[] = {
+        { "1 mesh, 231 triangles", 231u, 1.05f, 1u, false },
+        { "1 mesh, 256 triangles", 256u, 1.08f, 1u, false },
+        { "40 instances, 139 triangles", 139u, 1.06f, 40u, true },
+        { "1 mesh, 2000 triangles", 2000u, 1.01f, 1u, true },
+    };
+    for (const Case& c : cases)
+    {
+        const TestMesh mesh = MakeStaggeredMesh(c.triangles, c.growth);
+        const auto blas = BuildShared(mesh);
+        SceneBvh scene;
+        scene.Update(c.instances == 1u ? std::vector<SceneBvhInstanceDesc>{ MakeInstance(1u, blas, Mat4::Identity()) }
+                                       : MakeStaggeredInstances(blas, c.instances));
+        const auto& tlas = scene.WideTlasNodes();
+        const auto& wideBlas = scene.WideBlasNodes();
+        const auto& instances = scene.WideInstances();
+        const uint32_t trianglesPerInstance = static_cast<uint32_t>(blas->Triangles().size());
+        // The old build: the same collapse without a depth bound (maxDepth never
+        // reached). Its stack need shows the case overflowed the old 48 entries.
+        std::vector<collision::Bvh4Node> oldTlas, oldBlas;
+        collision::AppendWideBvh(scene.TlasNodes(), oldTlas, collision::WideBvhBuildOptions{ 1000u, false });
+        std::vector<collision::GpuBvhInstance> oldInstances = instances;
+        for (collision::GpuBvhInstance& inst : oldInstances)
+            inst.blasNodeOffset = 0u;   // one BLAS
+        collision::AppendWideBvh(blas->Nodes(), oldBlas, collision::WideBvhBuildOptions{ 1000u, true });
+        size_t mismatches = 0u, anyMismatches = 0u, hits = 0u, overflows = 0u;
+        uint32_t maxStack = 0u, oldMaxStack = 0u;
+        for (const TestRay& ray : MakeStaggeredRays(3000u, 17u))
+        {
+            {
+                collision::BvhTraversalStats oldStats{};
+                collision::WideBvhHit oldHit{};
+                (void)collision::WideBvhTraceClosest(oldTlas.data(), static_cast<uint32_t>(oldTlas.size()), oldBlas.data(),
+                                                     scene.BlasTriangles().data(), oldInstances.data(),
+                                                     ray.origin, ray.dir, 0.f, 1e30f, oldHit, &oldStats);
+                oldMaxStack = std::max(oldMaxStack, oldStats.maxStackDepth + oldStats.stackOverflows);
+            }
+            const float ref = BruteForceWide(instances, scene.BlasTriangles(), trianglesPerInstance, ray.origin, ray.dir);
+            collision::BvhTraversalStats stats{}, anyStats{};
+            collision::WideBvhHit hit{};
+            const bool w = collision::WideBvhTraceClosest(tlas.data(), static_cast<uint32_t>(tlas.size()), wideBlas.data(),
+                                                          scene.BlasTriangles().data(), instances.data(),
+                                                          ray.origin, ray.dir, 0.f, 1e30f, hit, &stats);
+            const bool a = collision::WideBvhTraceAny(tlas.data(), static_cast<uint32_t>(tlas.size()), wideBlas.data(),
+                                                      scene.BlasTriangles().data(), instances.data(),
+                                                      ray.origin, ray.dir, 0.f, 1e30f, &anyStats);
+            hits += ref >= 0.f ? 1u : 0u;
+            overflows += stats.stackOverflows + anyStats.stackOverflows;
+            maxStack = std::max(maxStack, stats.maxStackDepth);
+            if (w != (ref >= 0.f) || (w && !SameDistance(hit.t, ref)))
+                ++mismatches;
+            anyMismatches += a != (ref >= 0.f) ? 1u : 0u;
+        }
+        std::fprintf(stdout, "  # test_gi.cpp: staggered %s: binary BLAS depth %u, %zu hits, %zu / %zu mismatches, "
+                     "%zu overflows, max stack %u of %u (old build: %u)\n", c.name, blas->BuildStats().maxDepth, hits,
+                     mismatches, anyMismatches, overflows, maxStack, collision::kBvh4TraversalStackSize, oldMaxStack);
+        if (c.oldOverflow)
+            CHECK(ctx, oldMaxStack > 48u);   // a real case of the bug: hits were lost with the old stack
+        CHECK(ctx, hits > 100u);
+        CHECK(ctx, maxStack <= collision::kBvh4TraversalStackSize);
+        CHECK_EQ(ctx, mismatches, static_cast<size_t>(0u));
+        CHECK_EQ(ctx, anyMismatches, static_cast<size_t>(0u));
+        CHECK_EQ(ctx, overflows, static_cast<size_t>(0u));
+    }
+}
+
 void TestMeshSceneBvhFromWorld(test::TestContext& ctx)
 {
     ecs::ComponentMetaRegistry components;
@@ -1345,47 +1683,19 @@ void TestRadianceCascadesSizes(test::TestContext& ctx)
 
 // The trace kernel of shaders/surface_cache_trace.hlsl on WARP, against
 // SceneBvh::TraceClosest/TraceAny (package 1, the CPU reference).
-void TestSurfaceCacheTraceOnWarp(test::TestContext& ctx)
-{
 #if defined(_WIN32) && defined(KROM_DX11_BACKEND)
-    // A scene with shared BLAS, rotation, non-uniform and mirrored scale.
-    const TestMesh grid = MakeGrid(24u, 4.f);
-    const TestMesh cube = MakeCube(0.5f);
-    const TestMesh sphere = MakeSphere(12u, 24u, 0.7f);
-    const auto gridBlas = BuildShared(grid);
-    const auto cubeBlas = BuildShared(cube);
-    const auto sphereBlas = BuildShared(sphere);
-    std::vector<SceneBvhInstanceDesc> descs;
-    descs.push_back(MakeInstance(1u, gridBlas, Mat4::Identity()));
-    for (uint32_t i = 0u; i < 24u; ++i)
-    {
-        const float x = static_cast<float>(i % 6u) * 1.4f - 3.5f;
-        const float z = static_cast<float>(i / 6u) * 1.4f - 2.f;
-        const Vec3 scale = (i % 5u == 0u) ? Vec3{ -1.f, 0.6f, 1.3f } : Vec3{ 1.f, 1.f + 0.1f * static_cast<float>(i % 3u), 0.8f };
-        descs.push_back(MakeInstance(10u + i, (i % 2u) ? cubeBlas : sphereBlas,
-            Mat4::TRS(Vec3{ x, 0.8f + 0.2f * static_cast<float>(i % 4u), z },
-                      Quat::FromEulerDeg(10.f * static_cast<float>(i), 25.f * static_cast<float>(i), 5.f * static_cast<float>(i)), scale)));
-    }
-    SceneBvh scene;
-    scene.Update(descs);
+struct WarpTraceRay { float o[3]; float tMax; float d[3]; uint32_t pad; };
 
-    // Rays into the scene from outside (every third one short), and upwards from
-    // between the objects.
-    struct GpuRay { float o[3]; float tMax; float d[3]; uint32_t pad; };
-    std::vector<GpuRay> rays;
-    std::mt19937 rng(77u);
-    std::uniform_real_distribution<float> u(-1.f, 1.f);
-    const std::vector<TestRay> random = MakeRays(SceneBounds(scene), 480u, 91u);
-    for (size_t i = 0u; i < random.size(); ++i)
-    {
-        const float tMax = (i % 3u == 0u) ? 3.f : 1e30f;
-        rays.push_back({ { random[i].origin.x, random[i].origin.y, random[i].origin.z }, tMax,
-                         { random[i].dir.x, random[i].dir.y, random[i].dir.z }, 0u });
-    }
-    for (int i = 0; i < 32; ++i)
-        rays.push_back({ { u(rng) * 3.f, 1.f, u(rng) * 2.f }, 1e30f, { 0.f, 1.f, 0.f }, 0u });
+// Runs TraceClosest and TraceAny of shaders/surface_cache_trace.hlsl on WARP
+// for each ray over the given wide BVH. out4 per ray: closest t (bits, or
+// 0xFFFFFFFF), entity of the hit instance, any (0/1), stack overflows.
+bool RunWarpTrace(test::TestContext& ctx, const std::vector<collision::Bvh4Node>& tlas,
+                  const std::vector<collision::Bvh4Node>& blas, const std::vector<collision::BvhTriangle>& triangles,
+                  const std::vector<collision::GpuBvhInstance>& instances, const std::vector<WarpTraceRay>& rays,
+                  std::vector<uint32_t>& out4)
+{
+    using GpuRay = WarpTraceRay;
     const uint32_t rayCount = static_cast<uint32_t>(rays.size());
-
     static const char* const kTestCs = R"(#include "surface_cache_trace.hlsl"
 struct TestRay { float3 o; float tMax; float3 d; uint pad; };
 StructuredBuffer<TestRay> gRays : register(t5);
@@ -1419,7 +1729,7 @@ void main(uint3 id : SV_DispatchThreadID)
         std::fprintf(stderr, "test_gi.cpp: trace test shader: %s\n", error.c_str());
     CHECK(ctx, compiledOk);
     if (!compiledOk)
-        return;
+        return false;
 
     using Microsoft::WRL::ComPtr;
     ComPtr<ID3D11Device> device;
@@ -1428,7 +1738,7 @@ void main(uint3 id : SV_DispatchThreadID)
                                    D3D11_SDK_VERSION, &device, nullptr, &command);
     CHECK(ctx, SUCCEEDED(hr));
     if (FAILED(hr))
-        return;
+        return false;
     ComPtr<ID3D11ComputeShader> shader;
     CHECK(ctx, SUCCEEDED(device->CreateComputeShader(compiled.bytecode.data(), compiled.bytecode.size(), nullptr, &shader)));
 
@@ -1455,14 +1765,14 @@ void main(uint3 id : SV_DispatchThreadID)
     ComPtr<ID3D11Buffer> b[5];
     ComPtr<ID3D11ShaderResourceView> srv[5];
     // The GPU traverses the wide form (collision/WideBvh.hpp), as the add-on uploads it.
-    bool ok = makeSrv(scene.WideTlasNodes().data(), static_cast<uint32_t>(scene.WideTlasNodes().size()), sizeof(collision::Bvh4Node), b[0], srv[0]) &&
-              makeSrv(scene.WideBlasNodes().data(), static_cast<uint32_t>(scene.WideBlasNodes().size()), sizeof(collision::Bvh4Node), b[1], srv[1]) &&
-              makeSrv(scene.BlasTriangles().data(), static_cast<uint32_t>(scene.BlasTriangles().size()), sizeof(collision::BvhTriangle), b[2], srv[2]) &&
-              makeSrv(scene.WideInstances().data(), static_cast<uint32_t>(scene.WideInstances().size()), sizeof(collision::GpuBvhInstance), b[3], srv[3]) &&
+    bool ok = makeSrv(tlas.data(), static_cast<uint32_t>(tlas.size()), sizeof(collision::Bvh4Node), b[0], srv[0]) &&
+              makeSrv(blas.data(), static_cast<uint32_t>(blas.size()), sizeof(collision::Bvh4Node), b[1], srv[1]) &&
+              makeSrv(triangles.data(), static_cast<uint32_t>(triangles.size()), sizeof(collision::BvhTriangle), b[2], srv[2]) &&
+              makeSrv(instances.data(), static_cast<uint32_t>(instances.size()), sizeof(collision::GpuBvhInstance), b[3], srv[3]) &&
               makeSrv(rays.data(), rayCount, sizeof(GpuRay), b[4], srv[4]);
     CHECK(ctx, ok);
     if (!ok)
-        return;
+        return false;
 
     D3D11_BUFFER_DESC outDesc{};
     outDesc.ByteWidth = rayCount * 16u;
@@ -1478,7 +1788,7 @@ void main(uint3 id : SV_DispatchThreadID)
     stagingDesc.ByteWidth = rayCount * 16u;
     stagingDesc.Usage = D3D11_USAGE_STAGING;
     stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    const uint32_t paramsData[4] = { rayCount, static_cast<uint32_t>(scene.WideTlasNodes().size()), 0u, 0u };
+    const uint32_t paramsData[4] = { rayCount, static_cast<uint32_t>(tlas.size()), 0u, 0u };
     D3D11_BUFFER_DESC paramsDesc{};
     paramsDesc.ByteWidth = sizeof(paramsData);
     paramsDesc.Usage = D3D11_USAGE_DEFAULT;
@@ -1492,7 +1802,7 @@ void main(uint3 id : SV_DispatchThreadID)
          SUCCEEDED(device->CreateBuffer(&paramsDesc, &paramsInit, &params));
     CHECK(ctx, ok);
     if (!ok)
-        return;
+        return false;
 
     ID3D11ShaderResourceView* views[6] = { srv[0].Get(), srv[1].Get(), srv[2].Get(), srv[3].Get(), nullptr, srv[4].Get() };
     ID3D11UnorderedAccessView* uavs[1] = { uav.Get() };
@@ -1506,8 +1816,59 @@ void main(uint3 id : SV_DispatchThreadID)
     D3D11_MAPPED_SUBRESOURCE mapped{};
     CHECK(ctx, SUCCEEDED(command->Map(staging.Get(), 0u, D3D11_MAP_READ, 0u, &mapped)));
     if (!mapped.pData)
-        return;
+        return false;
     const uint32_t* result = static_cast<const uint32_t*>(mapped.pData);
+    out4.assign(result, result + static_cast<size_t>(rayCount) * 4u);
+    command->Unmap(staging.Get(), 0u);
+    return true;
+}
+#endif
+
+void TestSurfaceCacheTraceOnWarp(test::TestContext& ctx)
+{
+#if defined(_WIN32) && defined(KROM_DX11_BACKEND)
+    // A scene with shared BLAS, rotation, non-uniform and mirrored scale.
+    const TestMesh grid = MakeGrid(24u, 4.f);
+    const TestMesh cube = MakeCube(0.5f);
+    const TestMesh sphere = MakeSphere(12u, 24u, 0.7f);
+    const auto gridBlas = BuildShared(grid);
+    const auto cubeBlas = BuildShared(cube);
+    const auto sphereBlas = BuildShared(sphere);
+    std::vector<SceneBvhInstanceDesc> descs;
+    descs.push_back(MakeInstance(1u, gridBlas, Mat4::Identity()));
+    for (uint32_t i = 0u; i < 24u; ++i)
+    {
+        const float x = static_cast<float>(i % 6u) * 1.4f - 3.5f;
+        const float z = static_cast<float>(i / 6u) * 1.4f - 2.f;
+        const Vec3 scale = (i % 5u == 0u) ? Vec3{ -1.f, 0.6f, 1.3f } : Vec3{ 1.f, 1.f + 0.1f * static_cast<float>(i % 3u), 0.8f };
+        descs.push_back(MakeInstance(10u + i, (i % 2u) ? cubeBlas : sphereBlas,
+            Mat4::TRS(Vec3{ x, 0.8f + 0.2f * static_cast<float>(i % 4u), z },
+                      Quat::FromEulerDeg(10.f * static_cast<float>(i), 25.f * static_cast<float>(i), 5.f * static_cast<float>(i)), scale)));
+    }
+    SceneBvh scene;
+    scene.Update(descs);
+
+    // Rays into the scene from outside (every third one short), and upwards from
+    // between the objects.
+    using GpuRay = WarpTraceRay;
+    std::vector<GpuRay> rays;
+    std::mt19937 rng(77u);
+    std::uniform_real_distribution<float> u(-1.f, 1.f);
+    const std::vector<TestRay> random = MakeRays(SceneBounds(scene), 480u, 91u);
+    for (size_t i = 0u; i < random.size(); ++i)
+    {
+        const float tMax = (i % 3u == 0u) ? 3.f : 1e30f;
+        rays.push_back({ { random[i].origin.x, random[i].origin.y, random[i].origin.z }, tMax,
+                         { random[i].dir.x, random[i].dir.y, random[i].dir.z }, 0u });
+    }
+    for (int i = 0; i < 32; ++i)
+        rays.push_back({ { u(rng) * 3.f, 1.f, u(rng) * 2.f }, 1e30f, { 0.f, 1.f, 0.f }, 0u });
+    const uint32_t rayCount = static_cast<uint32_t>(rays.size());
+
+    std::vector<uint32_t> out4;
+    if (!RunWarpTrace(ctx, scene.WideTlasNodes(), scene.WideBlasNodes(), scene.BlasTriangles(), scene.WideInstances(), rays, out4))
+        return;
+    const uint32_t* result = out4.data();
 
     size_t hits = 0u, mismatches = 0u, anyMismatches = 0u, overflows = 0u;
     float maxDiff = 0.f;
@@ -1539,7 +1900,6 @@ void main(uint3 id : SV_DispatchThreadID)
         if (diff > 1e-3f * std::max(1.f, cpu.distance) || (g[1] != cpu.entity && diff > 1e-4f))
             ++mismatches;
     }
-    command->Unmap(staging.Get(), 0u);
     std::fprintf(stdout, "  # test_gi.cpp: WARP trace: %u rays, %zu hits, %zu closest mismatches, %zu any mismatches, max |dt| %.6f\n",
                  rayCount, hits, mismatches, anyMismatches, maxDiff);
     CHECK(ctx, hits > rayCount / 4u);
@@ -1549,6 +1909,377 @@ void main(uint3 id : SV_DispatchThreadID)
 #else
     (void)ctx;
     std::fprintf(stdout, "  # test_gi.cpp: no DX11 backend, WARP trace skipped\n");
+#endif
+}
+
+// The deep chains of TestWideBvhDeepTreesKeepHits on the GPU traversal: the
+// shader has the same stack (KROM_BVH4_STACK_SIZE) and must find the target in
+// the farthest leaf without an overflow.
+void TestWideBvhDeepTreesOnWarp(test::TestContext& ctx)
+{
+#if defined(_WIN32) && defined(KROM_DX11_BACKEND)
+    for (const uint32_t depth : { 60u, 2000u })
+    {
+        const DeepBvhScene s = MakeDeepBvhScene(depth, collision::kWideTlasOptions, collision::kWideBlasOptions);
+        const std::vector<WarpTraceRay> rays{
+            { { 0.5f, 0.5f, -1.f }, 1e30f, { 0.f, 0.f, 1.f }, 0u },   // target in the farthest leaf
+            { { 1.5f, 1.5f, -1.f }, 1e30f, { 0.f, 0.f, 1.f }, 0u },   // misses everything
+        };
+        std::vector<uint32_t> out4;
+        if (!RunWarpTrace(ctx, s.tlas, s.blas, s.triangles, s.instances, rays, out4))
+            return;
+        float t = 0.f;
+        std::memcpy(&t, &out4[0], sizeof(t));
+        CHECK(ctx, out4[0] != 0xFFFFFFFFu);
+        CHECK(ctx, std::fabs(t - 5001.f) < 1e-2f);
+        CHECK_EQ(ctx, out4[1], depth);   // entity of the deep instance
+        CHECK_EQ(ctx, out4[2], 1u);
+        CHECK_EQ(ctx, out4[3], 0u);
+        CHECK_EQ(ctx, out4[4], 0xFFFFFFFFu);
+        CHECK_EQ(ctx, out4[6], 0u);
+        CHECK_EQ(ctx, out4[7], 0u);
+    }
+    // Trees of KROM's own builders (TestWideBvhStaggeredBuildsKeepHits) through the shader.
+    for (const uint32_t instanceCount : { 1u, 40u })
+    {
+        const TestMesh mesh = MakeStaggeredMesh(instanceCount == 1u ? 256u : 139u, instanceCount == 1u ? 1.08f : 1.06f);
+        const auto blas = BuildShared(mesh);
+        SceneBvh scene;
+        scene.Update(instanceCount == 1u ? std::vector<SceneBvhInstanceDesc>{ MakeInstance(1u, blas, Mat4::Identity()) }
+                                         : MakeStaggeredInstances(blas, instanceCount));
+        std::vector<WarpTraceRay> rays;
+        for (const TestRay& r : MakeStaggeredRays(600u, 23u))
+            rays.push_back({ { r.origin.x, r.origin.y, r.origin.z }, 1e30f, { r.dir.x, r.dir.y, r.dir.z }, 0u });
+        std::vector<uint32_t> out4;
+        if (!RunWarpTrace(ctx, scene.WideTlasNodes(), scene.WideBlasNodes(), scene.BlasTriangles(), scene.WideInstances(), rays, out4))
+            return;
+        const uint32_t trianglesPerInstance = static_cast<uint32_t>(blas->Triangles().size());
+        size_t mismatches = 0u, hits = 0u, overflows = 0u;
+        for (size_t i = 0u; i < rays.size(); ++i)
+        {
+            const Vec3 o{ rays[i].o[0], rays[i].o[1], rays[i].o[2] }, d{ rays[i].d[0], rays[i].d[1], rays[i].d[2] };
+            const float ref = BruteForceWide(scene.WideInstances(), scene.BlasTriangles(), trianglesPerInstance, o, d);
+            const uint32_t* g = out4.data() + i * 4u;
+            overflows += g[3];
+            hits += ref >= 0.f ? 1u : 0u;
+            float t = 0.f;
+            std::memcpy(&t, &g[0], sizeof(t));
+            const bool gpuHit = g[0] != 0xFFFFFFFFu;
+            if (gpuHit != (ref >= 0.f) || (gpuHit && std::fabs(t - ref) > 1e-3f * std::max(1.f, ref)) || (g[2] != 0u) != (ref >= 0.f))
+                ++mismatches;
+        }
+        std::fprintf(stdout, "  # test_gi.cpp: WARP staggered, %u instance(s): %zu rays, %zu hits, %zu mismatches, %zu overflows\n",
+                     instanceCount, rays.size(), hits, mismatches, overflows);
+        CHECK(ctx, hits > 20u);
+        CHECK_EQ(ctx, mismatches, static_cast<size_t>(0u));
+        CHECK_EQ(ctx, overflows, static_cast<size_t>(0u));
+    }
+#else
+    (void)ctx;
+    std::fprintf(stdout, "  # test_gi.cpp: no DX11 backend, WARP deep trace skipped\n");
+#endif
+}
+
+// The emitter selection of shaders/radiance_cascades.hlsl on WARP (RC_EMITTER_POWER,
+// RC_EMITTER_SELECT with its key levels, RC_EMITTERS, RC_EMITTER_SORT, in the order
+// of TraceProbes): the strongest RC_MAX_EMITTERS, the class at the limit filled up by
+// strength within the class and then by instance index, the list in instance order,
+// and the same list on every run (WARP runs the threads in a different order).
+#if defined(_WIN32) && defined(KROM_DX11_BACKEND)
+struct EmitterCase
+{
+    const char* name;
+    std::vector<float> glow;            // emission per instance (grey); 0 = does not glow
+    std::vector<uint32_t> expected;     // instance indices, ascending
+};
+
+// Returns false if the GPU part failed (already reported).
+bool RunEmitterSelectionOnWarp(test::TestContext& ctx, ID3D11Device* device, ID3D11DeviceContext* command,
+                               ID3D11ComputeShader* const kernels[4], const std::vector<float>& glow,
+                               std::vector<uint32_t>& outList, uint32_t& outCount)
+{
+    using Microsoft::WRL::ComPtr;
+    namespace rc = engine::renderer::addons::radiance_cascades;
+    namespace sc = engine::renderer::addons::surface_cache;
+    using Res = rc::RadianceCascadesResources;
+    const uint32_t n = static_cast<uint32_t>(glow.size());
+    // TLAS: flat leaf nodes, the instances in reverse order over the slots (so slot
+    // order and index order differ), one empty slot at the start of each node.
+    std::vector<collision::Bvh4Node> tlas((n + 2u) / 3u);
+    for (uint32_t i = 0u; i < n; ++i)
+    {
+        const uint32_t k = n - 1u - i;              // k-th used slot
+        collision::Bvh4Node& node = tlas[k / 3u];
+        const uint32_t slot = 1u + k % 3u;
+        node.child[slot] = i;
+        node.count[slot] = 1u;
+        node.maxX[slot] = node.maxY[slot] = node.maxZ[slot] = 1.f;
+    }
+    // One BLAS: a unit box (area 6).
+    std::vector<collision::Bvh4Node> blas(1u);
+    blas[0].minX[0] = blas[0].minY[0] = blas[0].minZ[0] = -0.5f;
+    blas[0].maxX[0] = blas[0].maxY[0] = blas[0].maxZ[0] = 0.5f;
+    blas[0].child[0] = 0u;
+    blas[0].count[0] = 1u;
+    // All at the same point 10 m in front of the camera: the strength differs only by glow.
+    std::vector<collision::GpuBvhInstance> instances(n);
+    std::vector<float> materials(static_cast<size_t>(n) * 8u, 0.f);
+    for (uint32_t i = 0u; i < n; ++i)
+    {
+        collision::GpuBvhInstance& inst = instances[i];
+        const float rows[12] = { 1.f, 0.f, 0.f, 0.f,  0.f, 1.f, 0.f, 0.f,  0.f, 0.f, 1.f, 10.f };
+        const float inverse[12] = { 1.f, 0.f, 0.f, 0.f,  0.f, 1.f, 0.f, 0.f,  0.f, 0.f, 1.f, -10.f };
+        std::copy(std::begin(rows), std::end(rows), inst.objectToWorld);
+        std::copy(std::begin(inverse), std::end(inverse), inst.worldToObject);
+        inst.materialId = i;
+        inst.entity = i;
+        materials[i * 8u + 0u] = materials[i * 8u + 1u] = materials[i * 8u + 2u] = 0.5f;   // albedo
+        materials[i * 8u + 4u] = materials[i * 8u + 5u] = materials[i * 8u + 6u] = glow[i];   // emission
+    }
+    const auto makeSrv = [&](const void* data, uint32_t count, uint32_t stride, ComPtr<ID3D11Buffer>& buffer,
+                             ComPtr<ID3D11ShaderResourceView>& srv)
+    {
+        count = std::max(count, 1u);
+        std::vector<uint8_t> zero(static_cast<size_t>(count) * stride, 0u);
+        D3D11_BUFFER_DESC desc{};
+        desc.ByteWidth = count * stride;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        desc.StructureByteStride = stride;
+        D3D11_SUBRESOURCE_DATA init{ data ? data : zero.data(), 0u, 0u };
+        bool ok = SUCCEEDED(device->CreateBuffer(&desc, &init, &buffer));
+        D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+        srvDesc.Format = DXGI_FORMAT_UNKNOWN;
+        srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+        srvDesc.Buffer.NumElements = count;
+        return ok && SUCCEEDED(device->CreateShaderResourceView(buffer.Get(), &srvDesc, &srv));
+    };
+    rc::RadianceCascadesConstants params{};   // camera at the origin
+    ComPtr<ID3D11Buffer> buffers[5];
+    ComPtr<ID3D11ShaderResourceView> srvs[5];
+    bool ok = makeSrv(tlas.data(), static_cast<uint32_t>(tlas.size()), sizeof(collision::Bvh4Node), buffers[0], srvs[0]) &&
+              makeSrv(blas.data(), 1u, sizeof(collision::Bvh4Node), buffers[1], srvs[1]) &&
+              makeSrv(instances.data(), n, sizeof(collision::GpuBvhInstance), buffers[2], srvs[2]) &&
+              makeSrv(&params, 1u, sizeof(params), buffers[3], srvs[3]) &&
+              makeSrv(materials.data(), n * 2u, 16u, buffers[4], srvs[4]);
+    // The work buffer of the shader: up to the key histograms (RC_EMITTER_KEY_HISTOGRAM).
+    const uint32_t countWord = 16u + 4u * Res::kSlots;          // RC_EMITTER_COUNT
+    const uint32_t listWord = countWord + 1u;                   // RC_EMITTER_LIST
+    const uint32_t workWords = listWord + 64u * 17u + 256u + 6u + 5u * 256u;
+    const std::vector<uint32_t> zeroWork(workWords, 0u);
+    D3D11_BUFFER_DESC workDesc{};
+    workDesc.ByteWidth = workWords * 4u;
+    workDesc.Usage = D3D11_USAGE_DEFAULT;
+    workDesc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+    workDesc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+    workDesc.StructureByteStride = 4u;
+    D3D11_SUBRESOURCE_DATA workInit{ zeroWork.data(), 0u, 0u };
+    D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
+    uavDesc.Format = DXGI_FORMAT_UNKNOWN;
+    uavDesc.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+    uavDesc.Buffer.NumElements = workWords;
+    D3D11_BUFFER_DESC stagingDesc{};
+    stagingDesc.ByteWidth = workWords * 4u;
+    stagingDesc.Usage = D3D11_USAGE_STAGING;
+    stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    sc::SurfaceCacheConstants constants{};
+    constants.tlasNodeCount = static_cast<uint32_t>(tlas.size());
+    constants.materialCount = n;
+    D3D11_BUFFER_DESC cbDesc{};
+    cbDesc.ByteWidth = sizeof(constants);
+    cbDesc.Usage = D3D11_USAGE_DEFAULT;
+    cbDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    D3D11_SUBRESOURCE_DATA cbInit{ &constants, 0u, 0u };
+    ComPtr<ID3D11Buffer> work, staging, cb;
+    ComPtr<ID3D11UnorderedAccessView> uav;
+    ok = ok && SUCCEEDED(device->CreateBuffer(&workDesc, &workInit, &work)) &&
+         SUCCEEDED(device->CreateUnorderedAccessView(work.Get(), &uavDesc, &uav)) &&
+         SUCCEEDED(device->CreateBuffer(&stagingDesc, nullptr, &staging)) &&
+         SUCCEEDED(device->CreateBuffer(&cbDesc, &cbInit, &cb));
+    CHECK(ctx, ok);
+    if (!ok)
+        return false;
+
+    ID3D11ShaderResourceView* views[11] = {};
+    views[0] = srvs[0].Get(); views[1] = srvs[1].Get(); views[3] = srvs[2].Get();
+    views[7] = srvs[3].Get(); views[10] = srvs[4].Get();
+    ID3D11UnorderedAccessView* uavs[2] = { nullptr, uav.Get() };
+    ID3D11Buffer* cbs[4] = { nullptr, nullptr, nullptr, cb.Get() };
+    command->CSSetShaderResources(0u, 11u, views);
+    command->CSSetUnorderedAccessViews(0u, 2u, uavs, nullptr);
+    command->CSSetConstantBuffers(0u, 4u, cbs);
+    const uint32_t leafGroups = std::max((static_cast<uint32_t>(tlas.size()) * 4u + 63u) / 64u, 1u);
+    const auto run = [&](uint32_t kernel, uint32_t cascade, uint32_t groups)
+    {
+        params.cascade = cascade;
+        command->UpdateSubresource(buffers[3].Get(), 0u, nullptr, &params, 0u, 0u);
+        command->CSSetShader(kernels[kernel], nullptr, 0u);
+        command->Dispatch(groups, 1u, 1u);
+    };
+    // As TraceProbes (RadianceCascadesFeature.cpp).
+    run(0u, 0u, leafGroups);
+    run(1u, 0u, 1u);
+    const uint32_t keyLevels = 1u + rc::RadianceCascadesEmitterIndexLevels(static_cast<uint32_t>(tlas.size()));
+    for (uint32_t level = 0u; level < keyLevels; ++level)
+    {
+        run(0u, 1u + level, leafGroups);
+        run(1u, 1u + level, 1u);
+    }
+    run(2u, 0u, leafGroups);
+    run(3u, 0u, 1u);
+    command->CopyResource(staging.Get(), work.Get());
+    ID3D11UnorderedAccessView* noUav[2] = {};
+    command->CSSetUnorderedAccessViews(0u, 2u, noUav, nullptr);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    CHECK(ctx, SUCCEEDED(command->Map(staging.Get(), 0u, D3D11_MAP_READ, 0u, &mapped)));
+    if (!mapped.pData)
+        return false;
+    const uint32_t* words = static_cast<const uint32_t*>(mapped.pData);
+    outCount = words[countWord];
+    outList.clear();
+    for (uint32_t e = 0u; e < std::min(outCount, 64u); ++e)
+    {
+        const uint32_t instance = words[listWord + e * 17u];
+        outList.push_back(instance);
+        // The entry is that instance's: its glow.
+        float emission = 0.f;
+        std::memcpy(&emission, &words[listWord + e * 17u + 1u], sizeof(emission));
+        CHECK(ctx, instance < n && emission == glow[instance]);
+    }
+    command->Unmap(staging.Get(), 0u);
+    return true;
+}
+#endif
+
+void TestEmitterSelectionOnWarp(test::TestContext& ctx)
+{
+#if defined(_WIN32) && defined(KROM_DX11_BACKEND)
+    using Microsoft::WRL::ComPtr;
+    namespace rc = engine::renderer::addons::radiance_cascades;
+    using Res = rc::RadianceCascadesResources;
+    const uint32_t kernelIds[4] = { Res::kEmitterPower, Res::kEmitterSelect, Res::kEmitters, Res::kEmitterSort };
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> command;
+    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
+                                   D3D11_SDK_VERSION, &device, nullptr, &command);
+    CHECK(ctx, SUCCEEDED(hr));
+    if (FAILED(hr))
+        return;
+    ComPtr<ID3D11ComputeShader> shaders[4];
+    for (uint32_t k = 0u; k < 4u; ++k)
+    {
+        assets::ShaderAsset cs{};
+        cs.debugName = rc::kRadianceCascadesKernelNames[kernelIds[k]];
+        cs.stage = assets::ShaderStage::Compute;
+        cs.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
+        cs.entryPoint = "main";
+        cs.sourceCode = rc::kRadianceCascadesKernelHlsl[kernelIds[k]];
+        assets::CompiledShaderArtifact compiled{};
+        std::string error;
+        const bool compiledOk = ShaderCompiler::CompileForTarget(cs, assets::ShaderTargetProfile::DirectX11_SM5, compiled, &error);
+        if (!compiledOk)
+            std::fprintf(stderr, "test_gi.cpp: %s: %s\n", cs.debugName.c_str(), error.c_str());
+        CHECK(ctx, compiledOk);
+        if (!compiledOk)
+            return;
+        CHECK(ctx, SUCCEEDED(device->CreateComputeShader(compiled.bytecode.data(), compiled.bytecode.size(), nullptr, &shaders[k])));
+        if (!shaders[k])
+            return;
+    }
+    ID3D11ComputeShader* const kernels[4] = { shaders[0].Get(), shaders[1].Get(), shaders[2].Get(), shaders[3].Get() };
+
+    const auto range = [](uint32_t first, uint32_t end)
+    {
+        std::vector<uint32_t> v;
+        for (uint32_t i = first; i < end; ++i)
+            v.push_back(i);
+        return v;
+    };
+    std::vector<EmitterCase> cases;
+    {
+        // 65 of the same strength: the 64 smallest indices.
+        cases.push_back({ "65 equal", std::vector<float>(65u, 1.f), range(0u, 64u) });
+    }
+    {
+        // A strong lamp (the last index) and 64 weaker equal ones: the strong one and
+        // 63 of the others, not the strong one alone.
+        std::vector<float> glow(65u, 1.f);
+        glow[64] = 100.f;
+        std::vector<uint32_t> expected = range(0u, 63u);
+        expected.push_back(64u);
+        cases.push_back({ "1 strong + 64 weak", glow, expected });
+    }
+    {
+        // 64 of strength 1 and one of 1.01 (the same quarter octave): the strongest is in.
+        std::vector<float> glow(65u, 1.f);
+        glow[64] = 1.01f;
+        std::vector<uint32_t> expected = range(0u, 63u);
+        expected.push_back(64u);
+        cases.push_back({ "64 x 1 + 1 x 1.01", glow, expected });
+    }
+    {
+        // 30 strong, 50 equal weaker, some dark ones between: 30 + the 34 smallest of the 50.
+        std::vector<float> glow;
+        std::vector<uint32_t> expected;
+        for (uint32_t i = 0u; i < 90u; ++i)
+        {
+            const float g = i % 9u == 4u ? 0.f : (i < 34u ? 8.f : 1.f);
+            glow.push_back(g);
+        }
+        uint32_t weakTaken = 0u;
+        uint32_t strong = 0u;
+        for (uint32_t i = 0u; i < 90u; ++i)
+            strong += glow[i] == 8.f ? 1u : 0u;
+        for (uint32_t i = 0u; i < 90u; ++i)
+        {
+            if (glow[i] == 8.f)
+                expected.push_back(i);
+            else if (glow[i] == 1.f && weakTaken < 64u - strong)
+            {
+                expected.push_back(i);
+                ++weakTaken;
+            }
+        }
+        std::sort(expected.begin(), expected.end());
+        cases.push_back({ "strong class + part of the next", glow, expected });
+    }
+    {
+        // Fewer than 64, one far weaker than a thousandth of the strongest: left out.
+        std::vector<float> glow(11u, 20.f);
+        glow[5] = 2e-3f;   // above RC_EMITTER_MIN_LUMA, 2^-13 of the others
+        std::vector<uint32_t> expected = range(0u, 11u);
+        expected.erase(expected.begin() + 5);
+        cases.push_back({ "10 + 1 out of range", glow, expected });
+    }
+    {
+        // 400 equal: more than 256 leaf slots, two index bytes in the key.
+        cases.push_back({ "400 equal", std::vector<float>(400u, 1.f), range(0u, 64u) });
+    }
+
+    for (const EmitterCase& c : cases)
+    {
+        std::vector<uint32_t> first;
+        bool same = true, right = true;
+        uint32_t count = 0u;
+        for (uint32_t run = 0u; run < 12u; ++run)
+        {
+            std::vector<uint32_t> list;
+            if (!RunEmitterSelectionOnWarp(ctx, device.Get(), command.Get(), kernels, c.glow, list, count))
+                return;
+            if (run == 0u)
+                first = list;
+            same = same && list == first;
+            right = right && list == c.expected && count == c.expected.size();
+        }
+        std::fprintf(stdout, "  # test_gi.cpp: emitters on WARP, %s: %zu listed (count %u), %s, %s\n", c.name, first.size(), count,
+                     right ? "as expected" : "NOT as expected", same ? "same every run" : "DIFFERS between runs");
+        CHECK(ctx, same);
+        CHECK(ctx, right);
+    }
+#else
+    (void)ctx;
+    std::fprintf(stdout, "  # test_gi.cpp: no DX11 backend, WARP emitter selection skipped\n");
 #endif
 }
 
@@ -2630,11 +3361,15 @@ int RunGiTests()
          .Add("Scene BVH: change list for move, add, remove", TestSceneBvhChangeList)
          .Add("Scene BVH: empty scene", TestSceneBvhEmpty)
          .Add("Wide BVH: same hits as the binary BVH, fewer nodes", TestWideBvhMatchesBinary)
+         .Add("Wide BVH: deep trees stay within the stack, no hit lost", TestWideBvhDeepTreesKeepHits)
+         .Add("Wide BVH: deep trees of KROM's builders, no hit lost", TestWideBvhStaggeredBuildsKeepHits)
          .Add("Scene BVH from the ECS (MeshSceneBvh)", TestMeshSceneBvhFromWorld)
          .Add("Scene BVH timings (1000 / 10000 instances)", TestSceneBvhTimings)
          .Add("Surface cache shaders compile for DX11 and Vulkan", TestSurfaceCacheShadersCompile)
          .Add("Radiance cascades: sizes match the shader, memory bounded", TestRadianceCascadesSizes)
          .Add("Surface cache trace kernel on WARP against the CPU BVH", TestSurfaceCacheTraceOnWarp)
+         .Add("Surface cache trace kernel on WARP: deep trees, no hit lost", TestWideBvhDeepTreesOnWarp)
+         .Add("Emitter selection on WARP: the strongest 64, the same every run", TestEmitterSelectionOnWarp)
          .Add("Radiance cache settles in a closed box (furnace, WARP)", TestSurfaceCacheFurnaceOnWarp)
          .Add("Radiance cache settles with fewer rays than cells (furnace, WARP)", TestSurfaceCacheFurnaceSmallBudgetOnWarp)
          .Add("Radiance cache knows the wall behind the camera (furnace, WARP)", TestSurfaceCacheFurnaceFixedCameraOnWarp)

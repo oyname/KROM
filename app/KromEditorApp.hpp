@@ -285,7 +285,8 @@ private:
     void PrepareGameUi(renderer::IDevice& device, renderer::FramePipelineCallbacks& callbacks);
     void ConfigureGameUi();
     std::filesystem::path m_uiFontRoot;   // project the default font was chosen for
-    void StopEditorPlay();
+    // False if Play ran and the scene before Play could not be restored.
+    bool StopEditorPlay();
     // Drops the indirect light collected so far (surface cache GI). For hard cuts
     // only (Play, Stop, another scene): it needs its history to be calm.
     void ResetIndirectLight();
@@ -455,6 +456,10 @@ private:
     // gizmos change only with entities or components, so it skips otherwise.
     const ecs::World*                           m_cameraGizmoWorld = nullptr;
     uint64_t                                    m_cameraGizmoStructure = 0u;
+    // camera.glb could not be imported: the structure is not taken as done, the
+    // import is tried again from this time on (not every frame), warned once.
+    bool                                        m_cameraGizmoImportFailed = false;
+    std::chrono::steady_clock::time_point       m_cameraGizmoImportRetryAt{};
     MeshHandle                                  m_materialPreviewSphereMeshHandle;
     EntityID                                    m_materialPreviewEntity = NULL_ENTITY;
     EntityID                                    m_materialPreviewGround = NULL_ENTITY;

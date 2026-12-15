@@ -575,7 +575,7 @@ const std::vector<Bvh4Node>& SceneBvh::WideTlasNodes() const
     if (m_wideTlasVersion != m_version)
     {
         m_wideTlas.clear();
-        AppendWideBvh(m_tlasNodes, m_wideTlas);
+        AppendWideBvh(m_tlasNodes, m_wideTlas, kWideTlasOptions);
         m_wideTlasVersion = m_version;
     }
     return m_wideTlas;
@@ -590,7 +590,7 @@ const std::vector<Bvh4Node>& SceneBvh::WideBlasNodes() const
         for (const auto& [ptr, entry] : m_blasPool)
         {
             m_wideBlasOffset[ptr] = static_cast<uint32_t>(m_wideBlas.size());
-            AppendWideBvh(entry.blas->Nodes(), m_wideBlas);
+            AppendWideBvh(entry.blas->Nodes(), m_wideBlas, kWideBlasOptions);
         }
         m_wideBlasVersion = m_blasPoolVersion;
     }

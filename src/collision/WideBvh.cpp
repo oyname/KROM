@@ -2,6 +2,8 @@
 #include "collision/SceneBvh.hpp"
 
 #include <algorithm>
+#include <utility>
+#include <vector>
 
 namespace engine::collision {
 
@@ -13,61 +15,293 @@ float HalfArea(const BvhNode& n) noexcept
     return dx * dy + dy * dz + dz * dx;
 }
 
-// Builds the wide node for binary node `bin`; returns its index in out.
-uint32_t Collapse(const BvhNode* nodes, size_t nodeCount, uint32_t bin, std::vector<Bvh4Node>& out, uint32_t base)
+// Depth-bounded collapse. The traversal stack holds at most 3 entries for each
+// wide level above the current node plus the four children of the current node
+// (see kBvh4TraversalStackSize), so the wide depth is what has to be bounded:
+// any binary tree, however deep, comes out at most `maxDepth` wide levels deep.
+//
+// minDepth[n] is the smallest wide depth this builder can give the subtree of
+// binary node n (0 for a leaf). Two ways to get there:
+//  - collapse: the node and up to three of its descendants become one wide
+//    node; with both children opened the depth is 1 + the worst grandchild;
+//  - pack: the subtree's leaves (in tree order) are grouped into a balanced
+//    4-ary tree, ceil(log4(leaves)) deep. Used only where the collapse would be
+//    too deep, so normal trees keep their SAH structure.
+// If even packing does not fit (more than 4^maxDepth leaves), adjacent leaves
+// with contiguous ranges are merged into bigger leaves (BLAS only, where a
+// leaf is a triangle range; a TLAS leaf is exactly one instance).
+struct LeafItem
 {
-    const uint32_t index = static_cast<uint32_t>(out.size());
-    out.emplace_back();
-    uint32_t kids[4] = {};
-    uint32_t n = 0u;
-    if (nodes[bin].count > 0u)
-        kids[n++] = bin;
-    else
+    float    min[3];
+    float    max[3];
+    uint32_t a;
+    uint32_t count;
+};
+
+class WideBuilder
+{
+public:
+    WideBuilder(const BvhNode* nodes, size_t nodeCount, std::vector<Bvh4Node>& out, uint32_t base,
+                const WideBvhBuildOptions& options)
+        : m_nodes(nodes), m_nodeCount(nodeCount), m_out(out), m_base(base), m_options(options)
     {
-        kids[n++] = nodes[bin].a;
-        kids[n++] = nodes[bin].a + 1u;
+        ComputeMinDepth();
+    }
+
+    uint32_t Build()
+    {
+        if (m_nodes[0].count > 0u)
+        {
+            // Root is a leaf: one node with that leaf in slot 0.
+            Bvh4Node node;
+            SetSlot(node, 0u, m_nodes[0].min, m_nodes[0].max, m_nodes[0].a, m_nodes[0].count);
+            m_out.push_back(node);
+            m_depth = 1u;
+            return 1u;
+        }
+        const uint32_t budget = std::max(1u, m_options.maxDepth);
+        if (m_minDepth[0] <= budget)
+            Collapse(0u, budget, 1u);
+        else
+            Pack(0u, budget, 1u);   // fits only with merged leaf ranges; m_depth says
+        return m_depth;
+    }
+
+    [[nodiscard]] uint32_t Depth() const noexcept { return m_depth; }
+
+private:
+    static uint32_t PackDepth(uint64_t leaves) noexcept
+    {
+        uint32_t depth = 1u;
+        for (uint64_t capacity = 4u; capacity < leaves; capacity *= 4u)
+            ++depth;
+        return depth;
+    }
+
+    static float HalfAreaOf(const BvhNode& n) noexcept { return HalfArea(n); }
+
+    bool IsLeaf(uint32_t n) const noexcept { return m_nodes[n].count > 0u; }
+
+    // What a child contributes to its parent's collapse depth: itself as a
+    // kid, or (opened) its worse child.
+    uint32_t Contribution(uint32_t c) const noexcept
+    {
+        if (IsLeaf(c))
+            return 0u;
+        const uint32_t ga = m_nodes[c].a;
+        return std::min(m_minDepth[c], std::max(m_minDepth[ga], m_minDepth[ga + 1u]));
+    }
+
+    uint32_t CollapseDepth(uint32_t n) const noexcept
+    {
+        const uint32_t a = m_nodes[n].a;
+        return 1u + std::max(Contribution(a), Contribution(a + 1u));
+    }
+
+    // Post-order without recursion (binary trees can be thousands deep).
+    void ComputeMinDepth()
+    {
+        m_minDepth.assign(m_nodeCount, 0u);
+        m_leafCount.assign(m_nodeCount, 0u);
+        std::vector<std::pair<uint32_t, bool>> todo;
+        todo.push_back({ 0u, false });
+        while (!todo.empty())
+        {
+            const auto [n, expanded] = todo.back();
+            todo.pop_back();
+            if (IsLeaf(n))
+            {
+                m_leafCount[n] = 1u;
+                m_minDepth[n] = 0u;
+                continue;
+            }
+            const uint32_t a = m_nodes[n].a;
+            if (!expanded)
+            {
+                todo.push_back({ n, true });
+                todo.push_back({ a + 1u, false });
+                todo.push_back({ a, false });
+                continue;
+            }
+            m_leafCount[n] = m_leafCount[a] + m_leafCount[a + 1u];
+            m_minDepth[n] = std::min(PackDepth(m_leafCount[n]), CollapseDepth(n));
+        }
+    }
+
+    static void SetSlot(Bvh4Node& node, uint32_t i, const float mn[3], const float mx[3], uint32_t child, uint32_t count)
+    {
+        node.minX[i] = mn[0]; node.minY[i] = mn[1]; node.minZ[i] = mn[2];
+        node.maxX[i] = mx[0]; node.maxY[i] = mx[1]; node.maxZ[i] = mx[2];
+        node.child[i] = child;
+        node.count[i] = count;
+    }
+
+    // Wide node for binary inner node `bin`, at most `budget` levels deep
+    // (precondition: m_minDepth[bin] <= budget). Returns its index in m_out.
+    uint32_t Collapse(uint32_t bin, uint32_t budget, uint32_t level)
+    {
+        if (CollapseDepth(bin) > budget)
+            return Pack(bin, budget, level);
+        m_depth = std::max(m_depth, level);
+        const uint32_t index = static_cast<uint32_t>(m_out.size());
+        m_out.emplace_back();
+        uint32_t kids[4] = {};
+        uint32_t n = 0u;
+        kids[n++] = m_nodes[bin].a;
+        kids[n++] = m_nodes[bin].a + 1u;
+        const auto fits = [&](uint32_t k) { return IsLeaf(k) || m_minDepth[k] + 1u <= budget; };
+        const auto childrenFit = [&](uint32_t k)
+        {
+            return !IsLeaf(k) && fits(m_nodes[k].a) && fits(m_nodes[k].a + 1u);
+        };
+        // First the kids that would be too deep: their children fit
+        // (CollapseDepth(bin) <= budget), so opening them is enough.
+        for (uint32_t i = 0u; i < 2u; ++i)
+        {
+            const uint32_t k = kids[i];
+            if (fits(k))
+                continue;
+            kids[i] = m_nodes[k].a;
+            kids[n++] = m_nodes[k].a + 1u;
+        }
+        // Then open the inner kid with the largest surface area until there
+        // are four, as long as its children fit as well.
         while (n < 4u)
         {
-            // Open the inner child with the largest surface area.
             int best = -1;
             float bestArea = -1.f;
             for (uint32_t i = 0u; i < n; ++i)
-                if (nodes[kids[i]].count == 0u && HalfArea(nodes[kids[i]]) > bestArea)
+                if (childrenFit(kids[i]) && HalfAreaOf(m_nodes[kids[i]]) > bestArea)
                 {
-                    bestArea = HalfArea(nodes[kids[i]]);
+                    bestArea = HalfAreaOf(m_nodes[kids[i]]);
                     best = static_cast<int>(i);
                 }
             if (best < 0)
                 break;
             const uint32_t open = kids[best];
-            kids[best] = nodes[open].a;
-            kids[n++] = nodes[open].a + 1u;
+            kids[best] = m_nodes[open].a;
+            kids[n++] = m_nodes[open].a + 1u;
         }
-    }
-    uint32_t child[4] = { kBvh4EmptyChild, kBvh4EmptyChild, kBvh4EmptyChild, kBvh4EmptyChild };
-    uint32_t count[4] = {};
-    for (uint32_t i = 0u; i < n; ++i)
-    {
-        const BvhNode& k = nodes[kids[i]];
-        if (k.count > 0u)
+        uint32_t child[4] = { kBvh4EmptyChild, kBvh4EmptyChild, kBvh4EmptyChild, kBvh4EmptyChild };
+        uint32_t count[4] = {};
+        for (uint32_t i = 0u; i < n; ++i)
         {
-            child[i] = k.a;
-            count[i] = k.count;
+            const BvhNode& k = m_nodes[kids[i]];
+            if (k.count > 0u)
+            {
+                child[i] = k.a;
+                count[i] = k.count;
+            }
+            else
+                child[i] = Collapse(kids[i], budget - 1u, level + 1u) - m_base;
         }
-        else
-            child[i] = Collapse(nodes, nodeCount, kids[i], out, base) - base;
+        Bvh4Node& node = m_out[index];   // m_out may have grown: take the reference now
+        for (uint32_t i = 0u; i < n; ++i)
+            SetSlot(node, i, m_nodes[kids[i]].min, m_nodes[kids[i]].max, child[i], count[i]);
+        return index;
     }
-    Bvh4Node& node = out[index];   // out may have grown: take the reference now
-    for (uint32_t i = 0u; i < n; ++i)
+
+    // Balanced 4-ary tree over the leaves of `bin`, in tree order (neighbours
+    // stay together). Merges contiguous leaf ranges if there are more leaves
+    // than `budget` levels can hold and the options allow it.
+    uint32_t Pack(uint32_t bin, uint32_t budget, uint32_t level)
     {
-        const BvhNode& k = nodes[kids[i]];
-        node.minX[i] = k.min[0]; node.minY[i] = k.min[1]; node.minZ[i] = k.min[2];
-        node.maxX[i] = k.max[0]; node.maxY[i] = k.max[1]; node.maxZ[i] = k.max[2];
-        node.child[i] = child[i];
-        node.count[i] = count[i];
+        std::vector<LeafItem> items;
+        items.reserve(m_leafCount[bin]);
+        std::vector<uint32_t> todo{ bin };
+        while (!todo.empty())
+        {
+            const uint32_t n = todo.back();
+            todo.pop_back();
+            if (IsLeaf(n))
+            {
+                const BvhNode& b = m_nodes[n];
+                items.push_back(LeafItem{ { b.min[0], b.min[1], b.min[2] }, { b.max[0], b.max[1], b.max[2] }, b.a, b.count });
+                continue;
+            }
+            todo.push_back(m_nodes[n].a + 1u);   // left first
+            todo.push_back(m_nodes[n].a);
+        }
+        uint64_t capacity = 1u;
+        for (uint32_t i = 0u; i < budget && capacity < items.size(); ++i)
+            capacity *= 4u;
+        if (m_options.mergeLeafRanges && items.size() > capacity)
+        {
+            const size_t group = (items.size() + capacity - 1u) / capacity;
+            std::vector<LeafItem> merged;
+            merged.reserve(static_cast<size_t>(capacity));
+            for (size_t i = 0u; i < items.size(); ++i)
+            {
+                const LeafItem& it = items[i];
+                LeafItem* last = merged.empty() ? nullptr : &merged.back();
+                const bool join = last && (i % group) != 0u &&
+                                  static_cast<uint64_t>(last->a) + last->count == it.a &&
+                                  static_cast<uint64_t>(last->count) + it.count <= UINT32_MAX;
+                if (!join)
+                {
+                    merged.push_back(it);
+                    continue;
+                }
+                for (int k = 0; k < 3; ++k)
+                {
+                    last->min[k] = std::min(last->min[k], it.min[k]);
+                    last->max[k] = std::max(last->max[k], it.max[k]);
+                }
+                last->count += it.count;
+            }
+            items.swap(merged);
+        }
+        if (items.empty())
+        {
+            m_depth = std::max(m_depth, level);
+            const uint32_t index = static_cast<uint32_t>(m_out.size());
+            m_out.emplace_back();
+            return index;
+        }
+        return PackItems(items, 0u, items.size(), level);
     }
-    return index;
-}
+
+    uint32_t PackItems(const std::vector<LeafItem>& items, size_t lo, size_t hi, uint32_t level)
+    {
+        m_depth = std::max(m_depth, level);
+        const uint32_t index = static_cast<uint32_t>(m_out.size());
+        m_out.emplace_back();
+        const size_t n = hi - lo;
+        const size_t group = n <= 4u ? 1u : (n + 3u) / 4u;
+        Bvh4Node slots;
+        uint32_t slot = 0u;
+        for (size_t first = lo; first < hi; first += group, ++slot)
+        {
+            const size_t last = std::min(hi, first + group);
+            if (last - first == 1u)
+            {
+                const LeafItem& it = items[first];
+                SetSlot(slots, slot, it.min, it.max, it.a, it.count);
+                continue;
+            }
+            float mn[3] = { 1e30f, 1e30f, 1e30f }, mx[3] = { -1e30f, -1e30f, -1e30f };
+            for (size_t i = first; i < last; ++i)
+                for (int k = 0; k < 3; ++k)
+                {
+                    mn[k] = std::min(mn[k], items[i].min[k]);
+                    mx[k] = std::max(mx[k], items[i].max[k]);
+                }
+            const uint32_t childIndex = PackItems(items, first, last, level + 1u);
+            SetSlot(slots, slot, mn, mx, childIndex - m_base, 0u);
+        }
+        m_out[index] = slots;
+        return index;
+    }
+
+    const BvhNode*               m_nodes;
+    size_t                       m_nodeCount;
+    std::vector<Bvh4Node>&       m_out;
+    uint32_t                     m_base;
+    WideBvhBuildOptions          m_options;
+    std::vector<uint32_t>        m_minDepth;
+    std::vector<uint32_t>        m_leafCount;
+    uint32_t                     m_depth = 0u;
+};
 
 // The four slab tests of a node, as in the HLSL version.
 uint32_t HitChildren(const Bvh4Node& n, const math::Vec3& o, const math::Vec3& inv, float tMin, float tMax,
@@ -208,15 +442,17 @@ bool Trace(const Bvh4Node* tlas, uint32_t tlasNodeCount, const Bvh4Node* blasNod
 
 } // namespace
 
-uint32_t AppendWideBvh(const BvhNode* nodes, size_t nodeCount, std::vector<Bvh4Node>& out)
+WideBvhBuildResult AppendWideBvh(const BvhNode* nodes, size_t nodeCount, std::vector<Bvh4Node>& out,
+                                 const WideBvhBuildOptions& options)
 {
     if (nodeCount == 0u)
-        return 0u;
+        return {};
     const size_t before = out.size();
     // About one wide node for every three binary inner nodes.
     out.reserve(before + nodeCount / 3u + 1u);
-    Collapse(nodes, nodeCount, 0u, out, static_cast<uint32_t>(before));
-    return static_cast<uint32_t>(out.size() - before);
+    WideBuilder builder(nodes, nodeCount, out, static_cast<uint32_t>(before), options);
+    builder.Build();
+    return WideBvhBuildResult{ static_cast<uint32_t>(out.size() - before), builder.Depth() };
 }
 
 AABB WideBvhNodeBounds(const Bvh4Node& node) noexcept

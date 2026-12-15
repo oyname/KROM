@@ -2660,15 +2660,15 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             };
             if (!call.state)
             {
+                if (m_projectRoot.empty() || !m_editorFrameCtx || !m_editorFrameCtx->startPlay)
+                {
+                    call.Fail("no project open (project_open)");
+                    return true;
+                }
                 if (!renderer::addons::editor::GetEditorPreferences().mcpAllowSceneEdits)
                 {
                     call.Fail("Scene changes are switched off (Play saves the scene). The user can allow them in "
                               "Editor Settings > External Tools > MCP Server > Allow Scene Changes.");
-                    return true;
-                }
-                if (m_projectRoot.empty() || !m_editorFrameCtx || !m_editorFrameCtx->startPlay)
-                {
-                    call.Fail("no project open (project_open)");
                     return true;
                 }
                 if (m_playActive)
@@ -2737,13 +2737,17 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
     // -------------------------------------------------------------- play_stop
     server.AddTool({"play_stop",
         "Stops Play like the Stop button: the scene comes back as it was before Play. Does nothing "
-        "when Play does not run.",
+        "when Play does not run. Fails when Play stopped but the scene could not be restored.",
         R"j({"type":"object","properties":{}})j",
         [this, playStateJson](McpCall& call) {
             if (!call.state)
             {
-                if (m_playActive)
-                    StopEditorPlay();
+                if (m_playActive && !StopEditorPlay())
+                {
+                    call.Fail("Play stopped, but the scene could not be restored as it was before Play "
+                              "(see the editor log)");
+                    return true;
+                }
                 call.state = std::make_shared<int>(0);
                 return false;
             }

@@ -14,8 +14,10 @@
 //
 // One fixed stack for both levels: the BLAS loop of a leaf instance uses the
 // entries above the TLAS entries. Nearest child first; leaf slots go on the
-// stack as references so they keep that order. A full stack skips the farthest
-// children and counts them in TraceStats.overflows.
+// stack as references so they keep that order. The build bounds the tree depth
+// so the stack cannot overflow (collision/WideBvh.hpp, depth bound); the
+// overflow rule (skip the farthest, count it in TraceStats.overflows) is only a
+// guard.
 // =============================================================================
 #ifndef KROM_SURFACE_CACHE_TRACE_HLSL
 #define KROM_SURFACE_CACHE_TRACE_HLSL
@@ -24,7 +26,7 @@
 
 // collision::kBvh4TraversalStackSize.
 #ifndef KROM_BVH4_STACK_SIZE
-#define KROM_BVH4_STACK_SIZE 48
+#define KROM_BVH4_STACK_SIZE 64
 #endif
 
 // collision::Bvh4Node: the boxes of four children as structure of arrays.

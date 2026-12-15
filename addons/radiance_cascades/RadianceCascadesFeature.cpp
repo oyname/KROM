@@ -30,6 +30,7 @@ const char* const kRadianceCascadesKernelHlsl[Res::kKernelCount] = {
     RC_KERNEL("RC_GATHER"), RC_KERNEL("RC_CHAIN"), RC_KERNEL("RC_CLEAR_BINS"), RC_KERNEL("RC_TRACE"), RC_KERNEL_MS("RC_TRACE"),
     RC_KERNEL("RC_ACCUMULATE"), RC_KERNEL("RC_MERGE"), RC_KERNEL("RC_IRRADIANCE"), RC_KERNEL("RC_EMITTERS"),
     RC_KERNEL("RC_EMISSIVE"), RC_KERNEL("RC_REDUCE"), RC_KERNEL("RC_EMITTER_POWER"), RC_KERNEL("RC_EMITTER_SELECT"),
+    RC_KERNEL("RC_EMITTER_SORT"),
 };
 const char* const kRadianceCascadesKernelNames[Res::kKernelCount] = {
     "radiance_cascades_clear.cs", "radiance_cascades_mark.cs", "radiance_cascades_mark_ms.cs",
@@ -38,6 +39,7 @@ const char* const kRadianceCascadesKernelNames[Res::kKernelCount] = {
     "radiance_cascades_accumulate.cs", "radiance_cascades_merge.cs", "radiance_cascades_irradiance.cs",
     "radiance_cascades_emitters.cs", "radiance_cascades_emissive.cs", "radiance_cascades_reduce.cs",
     "radiance_cascades_emitter_power.cs", "radiance_cascades_emitter_select.cs",
+    "radiance_cascades_emitter_sort.cs",
 };
 const char* const kRadianceCascadesOutputHlsl[Res::kOutputCount] = {
     RC_KERNEL("RC_OUTPUT"), RC_KERNEL_MS("RC_OUTPUT"), RC_KERNEL("RC_BLUR_X"), RC_KERNEL("RC_BLUR_Y"),
@@ -67,7 +69,8 @@ constexpr uint32_t kLastViewSlot = 6u;      // the temporal pass
 constexpr uint32_t kLastViewVectors = 10u;
 constexpr uint32_t kParamsSlot = 7u;        // every pass
 constexpr uint32_t kUavCount = 3u;          // state, work, bins
-constexpr uint32_t kWorkWords = 16u + 4u * Res::kSlots + 1u + 64u * 17u + 256u + 1u;   // + RC_EMITTER_COUNT, _LIST, _HISTOGRAM, _CUT
+// + RC_EMITTER_COUNT, _LIST, _HISTOGRAM, _CUT, _PARTIAL, _REMAIN, _KEY_FINE, _KEY_INDEX, _KEY_LIMIT, _KEY_HISTOGRAM
+constexpr uint32_t kWorkWords = 16u + 4u * Res::kSlots + 1u + 64u * 17u + 256u + 6u + 5u * 256u;
 constexpr uint64_t kStateWords = uint64_t(Res::kTableWords) + Res::kSlots + 2ull * Res::kBins + Res::kDepthBins +   // + RC_DEPTHS
                                  2ull * 64u * Res::kPool[0];                                                    // + RC_NEE
 constexpr uint64_t kIrradianceWords = 2ull * 64u * Res::kPool[0];
@@ -437,11 +440,20 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
     });
     timed("Rays", [&]
     {
-        // A thread per leaf slot of the wide TLAS (RC_EMITTER_POWER, RC_EMITTERS).
+        // A thread per leaf slot of the wide TLAS (RC_EMITTER_POWER, RC_EMITTERS). The
+        // classes, then one pass pair per key level for the class at the limit (they
+        // return at once when it fits whole), the list, its order.
         const uint32_t leafGroups = std::max(Groups(tlasNodeCount * 4u), 1u);
         run(Res::kEmitterPower, 0u, leafGroups);
         run(Res::kEmitterSelect, 0u, 1u);
+        const uint32_t keyLevels = 1u + RadianceCascadesEmitterIndexLevels(tlasNodeCount);
+        for (uint32_t level = 0u; level < keyLevels; ++level)
+        {
+            run(Res::kEmitterPower, 1u + level, leafGroups);
+            run(Res::kEmitterSelect, 1u + level, 1u);
+        }
         run(Res::kEmitters, 0u, leafGroups);
+        run(Res::kEmitterSort, 0u, 1u);
         run(Res::kTrace, 0u, gx, gy);
     });
     timed("Emissive", [&] { run(Res::kEmissive, 0u, Res::kPool[0]); });

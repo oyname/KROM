@@ -282,7 +282,8 @@ void DrawEntityList(EditorFrameContext& ctx)
     // What the shown rows depend on. Component adds and removes (types, parents,
     // gizmo tags) change the structure version; reparenting and reordering only
     // change values, read here in one dense pass. Names matter only for a search,
-    // which rebuilds every frame.
+    // which rebuilds every frame; the search state is part of the signature, so the
+    // first frame after a search was cleared rebuilds the unfiltered rows.
     HierarchyRowCache& cache = GetHierarchyRowCache();
     uint64_t signature = ctx.world.StructureVersion();
     HashCombine(signature, ctx.world.EntityCount());
@@ -294,6 +295,7 @@ void DrawEntityList(EditorFrameContext& ctx)
     });
     HashCombine(signature, (showMeshes ? 1u : 0u) | (showCameras ? 2u : 0u) | (showLights ? 4u : 0u) |
                            (showProbes ? 8u : 0u) | (showOther ? 16u : 0u) | (prefabMode ? 32u : 0u));
+    HashCombine(signature, searching ? 1u + std::hash<std::string>{}(searchLower) : 0u);
     HashCombine(signature, highlighted.value);
     HashCombine(signature, reveal.value);
     HashCombine(signature, std::hash<std::string>{}(ctx.currentEditorSceneName));

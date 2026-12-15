@@ -4886,11 +4886,16 @@ void KromEditorApp::EnsureCameraGizmos()
     // changes, so the next frame skips unless something else changed.
     if (m_cameraGizmoWorld == m_world.get() && m_cameraGizmoStructure == m_world->StructureVersion())
         return;
+    if (m_cameraGizmoImportFailed && std::chrono::steady_clock::now() < m_cameraGizmoImportRetryAt)
+        return;   // camera.glb was missing: try again now and then, not every frame
     struct RememberStructure
     {
         KromEditorApp& app;
+        bool done = true;   // false: the gizmos are not complete, run again
         ~RememberStructure()
         {
+            if (!done)
+                return;
             app.m_cameraGizmoWorld = app.m_world.get();
             app.m_cameraGizmoStructure = app.m_world->StructureVersion();
         }
@@ -4977,10 +4982,16 @@ void KromEditorApp::EnsureCameraGizmos()
         assets::ImportedAssetBundle bundle = m_assetPipeline->ImportBundle(kGlbPath);
         if (!bundle.Ok() || bundle.meshes.empty())
         {
-            Debug::LogWarning("KromEditorApp::EnsureCameraGizmos: camera.glb nicht gefunden (%s) — Fehler: %s",
-                              kGlbPath.c_str(), bundle.error.c_str());
+            if (!m_cameraGizmoImportFailed)
+                Debug::LogWarning("KromEditorApp::EnsureCameraGizmos: camera.glb nicht gefunden (%s) — Fehler: %s",
+                                  kGlbPath.c_str(), bundle.error.c_str());
+            // The cameras still lack their gizmos: not done for this structure.
+            m_cameraGizmoImportFailed = true;
+            m_cameraGizmoImportRetryAt = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            rememberStructure.done = false;
             return;
         }
+        m_cameraGizmoImportFailed = false;
         Debug::LogVerbose("KromEditorApp::EnsureCameraGizmos: camera.glb geladen (%zu Submeshes)",
                    bundle.meshes[0].submeshes.size());
         // Tangenten generieren damit jedes Material-Template funktioniert
@@ -6569,10 +6580,10 @@ void KromEditorApp::ConfigureGameUi()
     }
 }
 
-void KromEditorApp::StopEditorPlay()
+bool KromEditorApp::StopEditorPlay()
 {
     if (!m_playActive)
-        return;
+        return true;
     m_game.Shutdown();
     ResetIndirectLight();   // the edit scene comes back without the light of the game
     m_playActive = false;
@@ -6581,7 +6592,7 @@ void KromEditorApp::StopEditorPlay()
     m_particles.Clear();
     ApplyProjectRenderSettings();   // scripts may have changed them (GetRenderSettings)
     if (!m_editorFrameCtx)
-        return;
+        return true;
     renderer::addons::editor::EditorFrameContext& ctx = *m_editorFrameCtx;
     ctx.playActive = false;
     ctx.playPaused = false;
@@ -6591,6 +6602,7 @@ void KromEditorApp::StopEditorPlay()
     const bool restored = renderer::addons::editor::EndPlaySession(ctx);
     ctx.lastFileMessage = restored ? Translate("play.restored")
                                    : Translate("play.restore_failed");
+    return restored;
 }
 
 void KromEditorApp::SetEditorPlayPaused(bool paused)

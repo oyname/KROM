@@ -52,10 +52,18 @@ struct WindowDesc
     uint32_t    framebufferHeight = 720u;
     std::string title             = "KROM Engine";
     MonitorRect monitor{};                  // invalid (default): the platform decides
-    bool        vsync             = true;
+    PresentMode presentMode       = PresentMode::SmoothVSync;
 };
 
 enum class WindowMode { Windowed, Maximized, BorderlessWindowed, Fullscreen };
+
+// How finished frames reach the screen.
+enum class PresentMode : uint8_t
+{
+    VSync,        // shown at the next refresh after the frame is done
+    SmoothVSync,  // VSync, every frame the same number of refreshes on screen (frame pacing)
+    Unlimited,    // no wait for the display
+};
 ```
 
 ### `platform::IWindow`
