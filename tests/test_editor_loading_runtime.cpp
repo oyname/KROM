@@ -3762,13 +3762,14 @@ struct EditorLoadingSmokeTest final : IAppScene
                     "Play discards queued old logs and keeps new logs");
                 auto settings = editor.projectSettings;
                 settings.width = 1440;
-                settings.vsync = true;
+                settings.presentMode = platform::PresentMode::VSync;
                 Check(editor.saveProjectSettings(settings), "project settings saved");
                 std::ifstream in(app.GetCurrentProjectFilePath(), std::ios::binary);
                 const std::string json((std::istreambuf_iterator<char>(in)), {});
                 std::string error;
                 const auto persisted = ReadProjectSettings(serialization::JsonParser::Parse(json, error));
-                Check(error.empty() && persisted.width == 1440 && persisted.vsync, "saved project settings readable");
+                Check(error.empty() && persisted.width == 1440 &&
+                      persisted.presentMode == platform::PresentMode::VSync, "saved project settings readable");
 
                 in.close();
                 const auto readText = [](const std::filesystem::path& path) {

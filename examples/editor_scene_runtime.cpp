@@ -165,7 +165,7 @@ int main(int argc, char** argv)
         config.visible = false;
         config.audioDevice = false;
         config.windowMode = engine::platform::WindowMode::Windowed;
-        config.vsync = false;
+        config.presentMode = engine::platform::PresentMode::Unlimited;
     }
 
     if (!Krom::Graphics(config))

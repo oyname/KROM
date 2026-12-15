@@ -91,7 +91,8 @@ struct ProjectSettings
     int height = 720;
     bool useSystemResolution = false;
     platform::WindowMode windowMode = platform::WindowMode::Windowed;
-    bool vsync = false;
+    // VSync / Smooth VSync / Unlimited of the exported game.
+    platform::PresentMode presentMode = platform::PresentMode::Unlimited;
     int testBuild = 0;   // Editor configuration, Debug, RelWithDebInfo, Release
     int exportBuild = 0; // Release, RelWithDebInfo
     // Size of the canvas UI layouts are designed on, in units (not pixels).
@@ -358,8 +359,12 @@ inline ProjectSettings ReadProjectSettings(const serialization::JsonValue& root)
     if (const auto* value = settings->Get("useSystemResolution"); value && value->IsBool())
         result.useSystemResolution = value->AsBool();
     result.windowMode = static_cast<platform::WindowMode>(ProjectSettingInt(*settings, "windowMode", 0, 0, 3));
+    // Older files only know "vsync": on was the paced VSync, off unlimited.
     if (const auto* vsync = settings->Get("vsync"); vsync && vsync->IsBool())
-        result.vsync = vsync->AsBool();
+        result.presentMode = vsync->AsBool() ? platform::PresentMode::SmoothVSync : platform::PresentMode::Unlimited;
+    if (settings->Get("presentMode"))
+        result.presentMode = static_cast<platform::PresentMode>(
+            ProjectSettingInt(*settings, "presentMode", static_cast<int>(result.presentMode), 0, platform::kPresentModeCount - 1));
     result.testBuild = ProjectSettingInt(*settings, "testBuild", 0, 0, 3);
     result.exportBuild = ProjectSettingInt(*settings, "exportBuild", 0, 0, 1);
     result.uiReferenceWidth = ProjectSettingInt(*settings, "uiReferenceWidth", result.uiReferenceWidth, 320, 16384);
@@ -413,7 +418,8 @@ inline void WriteProjectSettings(serialization::JsonWriter& out, const ProjectSe
     out.WriteInt("height", settings.height);
     out.WriteBool("useSystemResolution", settings.useSystemResolution);
     out.WriteInt("windowMode", static_cast<int>(settings.windowMode));
-    out.WriteBool("vsync", settings.vsync);
+    out.WriteInt("presentMode", static_cast<int>(settings.presentMode));
+    out.WriteBool("vsync", platform::IsVSync(settings.presentMode));   // for older editors
     out.WriteInt("testBuild", settings.testBuild);
     out.WriteInt("exportBuild", settings.exportBuild);
     out.WriteInt("uiReferenceWidth", settings.uiReferenceWidth);

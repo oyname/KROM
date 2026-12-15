@@ -199,6 +199,7 @@ namespace engine::renderer::vulkan {
         bool Initialize();
         bool AcquireForFrame() override;
         void Present(bool vsync) override;
+        void SetPresentPacing(bool enabled) override;
         void Resize(uint32_t width, uint32_t height) override;
         void AcquireNextImage();
 
@@ -281,6 +282,8 @@ namespace engine::renderer::vulkan {
         bool m_recreatePending = false;
         uint64_t m_lastPresentId = 0u;   // per VkSwapchainKHR; 0 = none yet
         FramePacer m_pacer;
+        // Smooth VSync (default): present wait and pacer. Off: plain FIFO (VSync).
+        bool m_pacingEnabled = true;
         double m_refreshMs = 0.0;          // one refresh of the window's monitor; 0 = unknown
         uint32_t m_refreshQueryCountdown = 0u;
         bool m_hasPacingTimes = false;

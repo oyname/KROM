@@ -3325,6 +3325,11 @@ int KromEditorApp::Run(IAppScene& scene)
         if (m_editorFrameCtx && !sceneLoading)
         {
             m_editorFrameCtx->deltaSeconds = deltaSeconds;
+            // VSync mode of the editor window (editor setting, applies at once).
+            const auto presentMode = static_cast<engine::platform::PresentMode>(std::clamp(
+                renderer::addons::editor::GetEditorPreferences().presentMode, 0, engine::platform::kPresentModeCount - 1));
+            if (m_renderLoop.GetRenderSystem().GetPresentMode() != presentMode)
+                m_renderLoop.GetRenderSystem().SetPresentMode(presentMode);
             const int backupMinutes = renderer::addons::editor::GetEditorPreferences().backupMinutes;
             if (backupMinutes > 0 && !m_projectRoot.empty() && !m_playActive &&
                 !renderer::addons::editor::IsInPrefabMode(m_editorFrameCtx->state))

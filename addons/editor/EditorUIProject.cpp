@@ -1524,6 +1524,16 @@ static void SettingsHint(const char* key)
     value_ui::RowHint(Translate(key), ICON_LC_INFO);
 }
 
+// Segment names of platform::PresentMode, in its order.
+static const char* const* PresentModeNames()
+{
+    static const char* names[engine::platform::kPresentModeCount];
+    names[0] = Translate("settings.present_vsync");
+    names[1] = Translate("settings.present_smooth");
+    names[2] = Translate("settings.present_unlimited");
+    return names;
+}
+
 // Frameless square icon button for the right end of a list row (rule 4B).
 static bool SettingsIconButton(const char* label, const char* tip)
 {
@@ -1669,7 +1679,11 @@ static void DrawRuntimeWindowSettings(ProjectSettings& settings)
         value_ui::DragInt(LocalizedLabel("settings.window_width").c_str(), &settings.width, 1.f, 320, 16384, "%d px", ImGuiSliderFlags_AlwaysClamp);
         value_ui::DragInt(LocalizedLabel("settings.window_height").c_str(), &settings.height, 1.f, 200, 16384, "%d px", ImGuiSliderFlags_AlwaysClamp);
         ImGui::EndDisabled();
-        value_ui::Checkbox("VSync", &settings.vsync);
+        int presentMode = static_cast<int>(settings.presentMode);
+        if (value_ui::Segmented(LocalizedLabel("settings.present_mode").c_str(), &presentMode,
+                                PresentModeNames(), engine::platform::kPresentModeCount))
+            settings.presentMode = static_cast<engine::platform::PresentMode>(presentMode);
+        SettingsHint("settings.present_mode_tip");
     });
     SettingsSection("##settings_ui_canvas", "settings.ui_canvas", ICON_LC_LAYOUT_TEMPLATE, [&] {
         value_ui::DragInt(LocalizedLabel("settings.ui_width").c_str(), &settings.uiReferenceWidth, 1.f, 320, 16384, "%d", ImGuiSliderFlags_AlwaysClamp);
@@ -2954,6 +2968,10 @@ static void DrawEditorViewportSettings(EditorFrameContext& ctx)
             if (ctx.setEditorBackgroundColor)
                 ctx.setEditorBackgroundColor(ctx.state.backgroundColor);
         }
+        // Editor setting: applies and saves at once (doc/EDITOR_UI_RULES.md 6).
+        value_ui::Segmented(LocalizedLabel("settings.present_mode").c_str(), &ctx.state.editorPreferences.presentMode,
+                            PresentModeNames(), engine::platform::kPresentModeCount);
+        SettingsHint("settings.present_mode_tip");
     });
     auto& preferences = ctx.state.editorPreferences;
     SettingsSection("##settings_controls", "settings.controls", ICON_LC_MOUSE_POINTER_2, [&] {

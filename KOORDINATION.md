@@ -17,6 +17,33 @@ müssen aber weiter bauen und starten; ein OpenGL-Bruch durch gemeinsamen Code i
 
 ---
 
+## Engine/Editor: VSync-Modi VSync / Gleichmäßig / Frei (Claude, 2026-12-15)
+
+Branch `feat/bvh4`.
+
+- `include/platform/IWindow.hpp`: `enum class PresentMode { VSync, SmoothVSync, Unlimited }`,
+  `IsVSync()`; ersetzt `bool vsync` in `WindowDesc`, `GraphicsConfig` (`krom.h`, öffentliche API)
+  und `ProjectSettings`. Standard wie bisher: Spiel `Unlimited` (war `vsync = false`), Editor
+  `SmoothVSync` (der Pacer).
+- `ProjectSettings`: schreibt `presentMode` und weiter `vsync` (für ältere Editoren); liest alte
+  Dateien: `vsync` an → SmoothVSync, aus → Unlimited.
+- `ISwapchain::SetPresentPacing` (Standard: nichts). Vulkan: `m_pacingEnabled` schaltet Present-Wait,
+  Pacer und Heavy-Load-Mailbox; aus = reines FIFO. DX11 hat keinen Pacer: Gleichmäßig = VSync.
+  OpenGL gibt es nicht mehr.
+- `RenderSystem::SetPresentMode/GetPresentMode`; der Swapchain wechselt beim nächsten Present.
+- Editor: Einstellung `presentMode` (Editor-Einstellungen → Ansicht), Segmente nach
+  `doc/EDITOR_UI_RULES.md` (3 kurze Namen, ⓘ-Hinweis), gilt sofort, auch in Play. Projekt-
+  Einstellungen: Segmente statt Checkbox „VSync“, gilt mit „Übernehmen“ für das Spiel.
+- MCP `frame_stats`: `swapchain.mode` (`vsync` / `smooth_vsync` / `unlimited`), `doc/MCP.md`.
+- Tests angepasst, neuer Test für das Lesen alter `vsync`-Dateien (`test_serialization.cpp`).
+- Gemessen (Stadt, Editor, 144 Hz, Modus über `editor-preferences.json` je Start):
+  VSync `fifo` 91 FPS (schwankt zwischen 1 und 2 Refreshes), Gleichmäßig `fifo_present_wait`
+  2 Refreshes = 74 FPS gleichmäßig, Frei `mailbox` 88 FPS.
+- Tests: krom_tests, `--gi`, krom_project_state_tests, sdk_abi/engine_paths/build_tools grün;
+  ganzer Build (Beispiele, Runtime) fehlerfrei.
+- Nicht geprüft: Umschalten zur Laufzeit über das Segment im Einstellungsfenster (kein MCP-Werkzeug
+  für Editor-Einstellungen); der Code-Pfad ist derselbe wie beim Start (`SetPresentMode` je Frame).
+
 ## Editor/Renderer: weniger CPU pro Frame in großen statischen Szenen (Claude, 2026-12-14)
 
 Branch `feat/bvh4`. Stadt (10371 Entities, 5185 Meshes) lief mit 48 FPS: Der Pacer

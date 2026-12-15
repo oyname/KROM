@@ -555,6 +555,9 @@ public:
 
     virtual bool AcquireForFrame() = 0;
     virtual void Present(bool vsync) = 0;
+    // Smooth VSync: frames stay a whole, equal number of refreshes on screen.
+    // Backends without frame pacing ignore it (plain VSync).
+    virtual void SetPresentPacing(bool enabled) { (void)enabled; }
     virtual void Resize(uint32_t width, uint32_t height) = 0;
     [[nodiscard]] virtual uint32_t       GetCurrentBackbufferIndex() const = 0;
     [[nodiscard]] virtual TextureHandle  GetBackbufferTexture(uint32_t index) const = 0;

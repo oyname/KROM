@@ -1495,7 +1495,11 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             {
                 const auto runtime = swapchain->GetRuntimeDesc();
                 const auto status = swapchain->QueryFrameStatus();
-                json += ",\"swapchain\":{\"presentMode\":" + JsonQuote(runtime.presentMode ? runtime.presentMode : "") +
+                static constexpr const char* kModeNames[] = {"vsync", "smooth_vsync", "unlimited"};
+                const int mode = static_cast<int>(m_renderLoop.GetRenderSystem().GetPresentMode());
+                json += ",\"swapchain\":{\"mode\":" +
+                        JsonQuote(mode >= 0 && mode < engine::platform::kPresentModeCount ? kModeNames[mode] : "") +
+                        ",\"presentMode\":" + JsonQuote(runtime.presentMode ? runtime.presentMode : "") +
                         ",\"images\":" + std::to_string(status.bufferCount) +
                         ",\"refreshesPerFrame\":" + std::to_string(runtime.refreshesPerFrame) + "}";
             }

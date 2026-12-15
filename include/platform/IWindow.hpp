@@ -15,6 +15,19 @@ enum class WindowMode
     Fullscreen,         // exklusives Fullscreen
 };
 
+// How finished frames reach the screen.
+enum class PresentMode : uint8_t
+{
+    VSync,        // shown at the next refresh after the frame is done
+    SmoothVSync,  // VSync, and every frame stays the same number of refreshes on
+                  // screen (frame pacing: even frame times, e.g. 72 instead of
+                  // alternating 144/48 fps when a frame needs a bit more than one refresh)
+    Unlimited,    // no wait for the display: as many frames as CPU and GPU allow
+};
+inline constexpr int kPresentModeCount = 3;
+
+[[nodiscard]] constexpr bool IsVSync(PresentMode mode) noexcept { return mode != PresentMode::Unlimited; }
+
 enum class NativeWindowBackend : uint8_t
 {
     None,
@@ -74,7 +87,7 @@ struct WindowDesc
     // work area and shrunk to fit; borderless and fullscreen cover it.
     MonitorRect monitor{};
 
-    bool vsync = true;
+    PresentMode presentMode = PresentMode::SmoothVSync;
 };
 
 struct WindowEventState

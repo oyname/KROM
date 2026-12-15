@@ -557,7 +557,7 @@ void VulkanSwapchain::AcquireNextImage()
 bool VulkanSwapchain::IsPresentPacingActive() const noexcept
 {
     // Only FIFO waits for the display; mailbox/immediate run unthrottled on purpose.
-    return m_device && m_device->IsPresentWaitSupported() && m_swapchain != VK_NULL_HANDLE &&
+    return m_pacingEnabled && m_device && m_device->IsPresentWaitSupported() && m_swapchain != VK_NULL_HANDLE &&
            (m_presentMode == VK_PRESENT_MODE_FIFO_KHR || m_presentMode == VK_PRESENT_MODE_FIFO_RELAXED_KHR);
 }
 
@@ -810,6 +810,24 @@ SwapchainRuntimeDesc VulkanSwapchain::GetRuntimeDesc() const
     if (IsPresentPacingActive() && m_hasPacingTimes)
         desc.refreshesPerFrame = m_pacer.RefreshesPerFrame();
     return desc;
+}
+
+void VulkanSwapchain::SetPresentPacing(bool enabled)
+{
+    if (m_pacingEnabled == enabled)
+        return;
+    m_pacingEnabled = enabled;
+    // Start the pacer from scratch: its history belongs to the other mode.
+    m_pacer.Reset();
+    m_hasPacingTimes = false;
+    m_presentWaitBypassed = false;
+    m_presentWaitSwitchFrames = 0u;
+    // The heavy-load mailbox belongs to the pacing; plain VSync stays FIFO.
+    if (!enabled && m_heavyLoadMailbox)
+    {
+        m_heavyLoadMailbox = false;
+        m_recreatePending = true;
+    }
 }
 
 void VulkanSwapchain::Present(bool vsync)

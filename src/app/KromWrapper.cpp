@@ -510,7 +510,7 @@ bool InitializeRenderLoop(State& state)
     windowDesc.windowMode = state.config.windowMode;
     windowDesc.resizable = state.config.resizable;
     windowDesc.visible = state.config.visible;
-    windowDesc.vsync = state.config.vsync;
+    windowDesc.presentMode = state.config.presentMode;
 
     // Diagnostics without code changes: KROM_DEBUG_LAYER=1 turns on the backend
     // validation (Vulkan layers, DX11 debug device); KROM_MSAA=<n> sets the start MSAA.

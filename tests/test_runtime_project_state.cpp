@@ -129,12 +129,13 @@ int main()
     projectBConfig.title = "keep";
     projectBConfig.width = 640u;
     projectBConfig.height = 480u;
-    projectBConfig.vsync = true;
+    projectBConfig.presentMode = engine::platform::PresentMode::VSync;
     Krom::ApplyProjectGraphicsSettings(projectBConfig);
     check(projectBConfig.title == std::string("keep") && projectBConfig.width == 1280u &&
-          projectBConfig.height == 720u && !projectBConfig.vsync,
+          projectBConfig.height == 720u &&
+          projectBConfig.presentMode == engine::platform::PresentMode::Unlimited,
           "without a settings block: title kept, but size and vsync are overwritten with the defaults "
-          "1280x720 / off (current behaviour)");
+          "1280x720 / unlimited (current behaviour)");
 
     check(Krom::LoadProject(Utf8(projectC).c_str()), "LoadProject of project C");
     check(Krom::GetSceneCount() == 0, "an excluded editor scene leaves no scenes");
@@ -151,7 +152,7 @@ int main()
     Krom::GraphicsConfig config{};
     Krom::ApplyProjectGraphicsSettings(config);
     check(config.title == std::string("Project A") && config.width == 800u && config.height == 600u &&
-          !config.vsync && !config.useSystemResolution,
+          config.presentMode == engine::platform::PresentMode::Unlimited && !config.useSystemResolution,
           "ApplyProjectGraphicsSettings copies title, size, vsync and system resolution");
 
     config.backend = Krom::Renderer::DX11;
