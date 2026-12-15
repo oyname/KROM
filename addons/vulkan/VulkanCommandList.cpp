@@ -1763,6 +1763,42 @@ void VulkanCommandList::DrawIndexed(uint32_t indexCount, uint32_t instanceCount,
     ++m_draws;
 }
 
+void VulkanCommandList::DrawIndirect(BufferHandle args, uint64_t byteOffset, uint32_t drawCount, uint32_t stride)
+{
+    const auto* entry = m_resources->buffers.Get(args);
+    if (!entry || entry->buffer == VK_NULL_HANDLE || drawCount == 0u || !m_device->SupportsDrawIndirect())
+        return;
+    auto& frame = GetCurrentFrameContext();
+    const bool allocationChanged = frame.materializedDescriptorSet == VK_NULL_HANDLE ||
+                                   frame.materializedAllocationEpoch != frame.descriptorArena.allocationEpoch;
+    if (frame.descriptorsDirty || frame.dynamicOffsetsDirty || allocationChanged || !frame.hasBoundDescriptorSet)
+        FlushDescriptors();
+    if (drawCount == 1u || m_device->SupportsMultiDrawIndirect())
+        vkCmdDrawIndirect(frame.commandBuffer, entry->buffer, byteOffset, drawCount, stride);
+    else
+        for (uint32_t i = 0u; i < drawCount; ++i)
+            vkCmdDrawIndirect(frame.commandBuffer, entry->buffer, byteOffset + uint64_t(i) * stride, 1u, stride);
+    m_draws += drawCount;
+}
+
+void VulkanCommandList::DrawIndexedIndirect(BufferHandle args, uint64_t byteOffset, uint32_t drawCount, uint32_t stride)
+{
+    const auto* entry = m_resources->buffers.Get(args);
+    if (!entry || entry->buffer == VK_NULL_HANDLE || drawCount == 0u || !m_device->SupportsDrawIndirect())
+        return;
+    auto& frame = GetCurrentFrameContext();
+    const bool allocationChanged = frame.materializedDescriptorSet == VK_NULL_HANDLE ||
+                                   frame.materializedAllocationEpoch != frame.descriptorArena.allocationEpoch;
+    if (frame.descriptorsDirty || frame.dynamicOffsetsDirty || allocationChanged || !frame.hasBoundDescriptorSet)
+        FlushDescriptors();
+    if (drawCount == 1u || m_device->SupportsMultiDrawIndirect())
+        vkCmdDrawIndexedIndirect(frame.commandBuffer, entry->buffer, byteOffset, drawCount, stride);
+    else
+        for (uint32_t i = 0u; i < drawCount; ++i)
+            vkCmdDrawIndexedIndirect(frame.commandBuffer, entry->buffer, byteOffset + uint64_t(i) * stride, 1u, stride);
+    m_draws += drawCount;
+}
+
 void VulkanCommandList::Dispatch(uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ)
 {
     const auto* entry = m_resources->pipelines.Get(m_currentPipeline);
@@ -1778,10 +1814,14 @@ void VulkanCommandList::Dispatch(uint32_t groupsX, uint32_t groupsY, uint32_t gr
 
     VkMemoryBarrier uavBarrier{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
     uavBarrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-    uavBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    // Later dispatches, fragment and vertex shaders and indirect draws read the
+    // results (GPU culling writes per-object data and draw arguments).
+    uavBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
+                               VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
     vkCmdPipelineBarrier(cmd,
                          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                             VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
                          0u,
                          1u, &uavBarrier,
                          0u, nullptr,

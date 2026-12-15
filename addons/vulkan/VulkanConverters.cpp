@@ -197,6 +197,7 @@ VkBufferUsageFlags ToVkBufferUsage(const BufferDesc& desc) noexcept
     if (HasFlag(desc.usage, ResourceUsage::ShaderResource))
         flags |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     if (HasFlag(desc.usage, ResourceUsage::UnorderedAccess)) flags |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    if (HasFlag(desc.usage, ResourceUsage::IndirectArgs))    flags |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
     if (flags == 0u)
         flags = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     return flags;
@@ -263,6 +264,7 @@ VkAccessFlags ToVkAccessFlags(ResourceState state) noexcept
     case ResourceState::VertexBuffer: return VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
     case ResourceState::IndexBuffer:  return VK_ACCESS_INDEX_READ_BIT;
     case ResourceState::ConstantBuffer:return VK_ACCESS_UNIFORM_READ_BIT;
+    case ResourceState::IndirectArg:  return VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
     default:                         return 0u;
     }
 }
@@ -285,6 +287,7 @@ VkPipelineStageFlags ToVkPipelineStage(ResourceState state) noexcept
     case ResourceState::IndexBuffer:   return VK_PIPELINE_STAGE_VERTEX_INPUT_BIT;
     case ResourceState::ConstantBuffer:return VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     case ResourceState::Present:       return VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
+    case ResourceState::IndirectArg:   return VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT;
     default:                           return VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
     }
 }

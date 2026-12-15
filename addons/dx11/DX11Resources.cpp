@@ -88,9 +88,22 @@ BufferHandle DX11Device::CreateBuffer(const BufferDesc& desc)
         d.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
         d.StructureByteStride = desc.stride;
     }
-    else if (desc.type == BufferType::Raw)
+    else if (desc.type == BufferType::Raw &&
+             (d.BindFlags & (D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS)) != 0u)
     {
+        // Raw views need a view bind flag; a raw buffer without views (e.g. only
+        // indirect arguments written by copy) is a plain buffer.
         d.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+    }
+    if (HasFlag(desc.usage, ResourceUsage::IndirectArgs))
+    {
+        if (desc.type == BufferType::Structured)
+        {
+            Debug::LogError("DX11Device.cpp: CreateBuffer '%s' indirect arguments cannot be a structured buffer",
+                            desc.debugName.c_str());
+            return BufferHandle::Invalid();
+        }
+        d.MiscFlags |= D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS;
     }
 
     ID3D11Buffer* buf = nullptr;

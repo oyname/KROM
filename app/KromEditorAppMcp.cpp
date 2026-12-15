@@ -1827,6 +1827,37 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             return true;
         }});
 
+    // --------------------------------------------------------- gpu_draw_settings
+    server.AddTool({"gpu_draw_settings",
+        "Shows or sets the GPU-driven drawing switches of the editor: 'indirect' draws the opaque "
+        "objects with DrawIndexedIndirect from CPU-written arguments (test: the image must not change). "
+        "Viewport setting, not saved.",
+        R"j({"type":"object","properties":{"indirect":{"type":"boolean"}}})j",
+        [this](McpCall& call) {
+            renderer::IDevice* device = m_renderLoop.GetRenderSystem().GetDevice();
+            if (!device || !device->SupportsDrawIndirect())
+            {
+                call.Fail("indirect draws are not available on this backend");
+                return true;
+            }
+            if (!call.state)
+            {
+                m_editorState.gpuIndirectOpaque = call.ArgBool("indirect", m_editorState.gpuIndirectOpaque);
+                m_gpuDrawSettings->indirectOpaque.store(m_editorState.gpuIndirectOpaque, std::memory_order_relaxed);
+                call.state = std::make_shared<uint64_t>(m_gpuDrawSettings->indirectDraws.load());
+                return false;
+            }
+            if (call.FramesWaited() < 3u)
+                return false;
+            const uint64_t drawsBefore = *std::static_pointer_cast<uint64_t>(call.state);
+            call.Finish(JsonResult(std::string("{\"indirect\":") +
+                                   (m_editorState.gpuIndirectOpaque ? "true" : "false") +
+                                   ",\"indirectDrawsPerFrame\":" +
+                                   std::to_string((m_gpuDrawSettings->indirectDraws.load() - drawsBefore) /
+                                                  std::max<uint64_t>(call.FramesWaited(), 1u)) + "}"));
+            return true;
+        }});
+
     // -------------------------------------------------------------- hiz_settings
     server.AddTool({"hiz_settings",
         "Shows or sets the Hi-Z depth pyramid debug view of the editor ('view': on/off, 'mip': level "

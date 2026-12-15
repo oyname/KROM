@@ -962,6 +962,7 @@ add_executable(krom_tests
     tests/test_editor_close.cpp
     tests/test_gi.cpp
     tests/test_hiz.cpp
+    tests/test_gpu_draw.cpp
     tests/test_mcp.cpp
     tests/test_editor_assistant.cpp
     tests/test_ai_agent.cpp)

@@ -39,6 +39,8 @@
 #include "addons/forward/ForwardAutoExposure.hpp"
 #include "addons/forward/ForwardTonemapJson.hpp"
 #include "addons/forward/ForwardColorGrading.hpp"
+#include "addons/forward/GpuDrawSettings.hpp"
+#include "NullDevice.hpp"
 #include "addons/script/ScriptColorGrading.hpp"
 #include "addons/gtao/GtaoPass.hpp"
 #include "addons/contact_shadow/ContactShadowFeature.hpp"
@@ -481,6 +483,8 @@ public:
         SetShaderResourceBuffer,
         SetUnorderedAccessBuffer,
         Dispatch,
+        DrawIndirect,
+        DrawIndexedIndirect,
     };
 
     struct Event
@@ -580,6 +584,27 @@ public:
     void SetScissor(int32_t, int32_t, uint32_t, uint32_t) override {}
     void Draw(uint32_t, uint32_t, uint32_t, uint32_t) override {}
     void DrawIndexed(uint32_t, uint32_t, uint32_t, int32_t, uint32_t) override {}
+    // Indirect draws: buffer, byte offset (copySize), draw count (groupsX), stride (groupsY).
+    void DrawIndirect(BufferHandle args, uint64_t byteOffset, uint32_t drawCount, uint32_t stride) override
+    {
+        Event e{};
+        e.kind = EventKind::DrawIndirect;
+        e.buffer = args;
+        e.copySize = byteOffset;
+        e.groupsX = drawCount;
+        e.groupsY = stride;
+        events.push_back(e);
+    }
+    void DrawIndexedIndirect(BufferHandle args, uint64_t byteOffset, uint32_t drawCount, uint32_t stride) override
+    {
+        Event e{};
+        e.kind = EventKind::DrawIndexedIndirect;
+        e.buffer = args;
+        e.copySize = byteOffset;
+        e.groupsX = drawCount;
+        e.groupsY = stride;
+        events.push_back(e);
+    }
 
     void Dispatch(uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ) override
     {
@@ -729,6 +754,11 @@ public:
     void EndFrame() override {}
     uint32_t GetDrawCallCount() const override { return 0u; }
     const char* GetBackendName() const override { return "RecordingCompute"; }
+    uint64_t GetGpuTimestampFrameId() const noexcept override { return frameId; }
+    bool SupportsDrawIndirect() const noexcept override { return true; }
+    [[nodiscard]] size_t BufferCount() const noexcept { return m_buffers.size(); }
+
+    uint64_t frameId = 0u;
 
     [[nodiscard]] const PipelineDesc* GetPipeline(PipelineHandle handle) const
     {
@@ -770,6 +800,87 @@ private:
 
 
 
+
+// The CPU-written indirect arguments: every upload of a frame its own buffer,
+// a buffer used again only kFramesInFlight frames later, contents and flags.
+static void TestIndirectArgsPool(test::TestContext& ctx)
+{
+    using engine::renderer::addons::forward::IndirectArgsPool;
+    RecordingComputeDevice device;
+    IndirectArgsPool pool;
+    const DrawIndexedIndirectArgs a{ 36u, 2u, 0u, 0, 7u };
+    const DrawIndexedIndirectArgs b[2] = { { 6u, 1u, 0u, 0, 0u }, { 12u, 0u, 0u, 0, 3u } };
+
+    device.frameId = 10u;
+    const BufferHandle f0a = pool.Upload(device, &a, sizeof(a));
+    const BufferHandle f0b = pool.Upload(device, b, sizeof(b));
+    CHECK(ctx, f0a.IsValid() && f0b.IsValid());
+    CHECK(ctx, f0a != f0b);
+    const auto* recA = device.GetBuffer(f0a);
+    CHECK(ctx, recA != nullptr);
+    if (recA)
+    {
+        CHECK(ctx, HasFlag(recA->desc.usage, ResourceUsage::IndirectArgs));
+        CHECK(ctx, recA->desc.type == BufferType::Raw);
+        CHECK(ctx, recA->uploadedData.size() >= sizeof(a));
+        DrawIndexedIndirectArgs back{};
+        if (recA->uploadedData.size() >= sizeof(back))
+            std::memcpy(&back, recA->uploadedData.data(), sizeof(back));
+        CHECK_EQ(ctx, back.indexCount, 36u);
+        CHECK_EQ(ctx, back.firstInstance, 7u);
+    }
+
+    // The next frames use other copies; the third after it the first again.
+    device.frameId = 11u;
+    const BufferHandle f1a = pool.Upload(device, &a, sizeof(a));
+    CHECK(ctx, f1a != f0a && f1a != f0b);
+    device.frameId = 12u;
+    const BufferHandle f2a = pool.Upload(device, &a, sizeof(a));
+    CHECK(ctx, f2a != f0a && f2a != f1a);
+    device.frameId = 13u;
+    const BufferHandle f3a = pool.Upload(device, &a, sizeof(a));
+    const BufferHandle f3b = pool.Upload(device, b, sizeof(b));
+    CHECK(ctx, f3a == f0a);
+    CHECK(ctx, f3b == f0b);
+
+    // A larger upload replaces the copy; empty data gives no buffer.
+    std::vector<DrawIndexedIndirectArgs> many(100u);
+    device.frameId = 16u;
+    const BufferHandle big = pool.Upload(device, many.data(), many.size() * sizeof(DrawIndexedIndirectArgs));
+    CHECK(ctx, big.IsValid());
+    const auto* recBig = device.GetBuffer(big);
+    CHECK(ctx, recBig && recBig->desc.byteSize >= many.size() * sizeof(DrawIndexedIndirectArgs));
+    CHECK(ctx, !pool.Upload(device, nullptr, 20u).IsValid());
+
+    pool.Release(&device);
+    CHECK_EQ(ctx, device.BufferCount(), size_t(0u));
+}
+
+// Indirect draws count drawCount draws on the null backend; the defaults of the
+// interface take one record of the matching size.
+static void TestIndirectDrawNullCounts(test::TestContext& ctx)
+{
+    CHECK_EQ(ctx, sizeof(DrawIndirectArgs), size_t(16u));
+    CHECK_EQ(ctx, sizeof(DrawIndexedIndirectArgs), size_t(20u));
+    engine::renderer::null_backend::NullDevice device;
+    IDevice::DeviceDesc desc{};
+    CHECK(ctx, device.Initialize(desc));
+    CHECK(ctx, !device.SupportsDrawIndirect());
+    auto cmd = device.CreateCommandList(QueueType::Graphics);
+    CHECK(ctx, cmd != nullptr);
+    if (!cmd)
+        return;
+    device.BeginFrame();
+    cmd->Begin();
+    cmd->DrawIndexedIndirect(BufferHandle::Invalid(), 0u, 3u, 20u);
+    cmd->DrawIndirect(BufferHandle::Invalid(), 16u);
+    cmd->DrawIndexed(3u);
+    cmd->End();
+    cmd->Submit(QueueType::Graphics);
+    device.EndFrame();
+    CHECK_EQ(ctx, device.GetDrawCallCount(), 5u);
+    device.Shutdown();
+}
 
 static void TestUnlitAddonShaderAssetSet(test::TestContext& ctx)
 {
@@ -8634,6 +8745,8 @@ int RunRendererTests()
         .Add("SortKey ordering",            TestSortKeyOrdering)
         .Add("MaterialSystem",              TestMaterialSystem)
         .Add("Unlit addon shader asset set", TestUnlitAddonShaderAssetSet)
+        .Add("Indirect args pool: a buffer per upload and frame", TestIndirectArgsPool)
+        .Add("Indirect draws counted on the null backend", TestIndirectDrawNullCounts)
         .Add("Unlit addon factory",        TestUnlitAddonFactory)
         .Add("Lit addon shader asset set", TestLitAddonShaderAssetSet)
         .Add("Lit addon factory",          TestLitAddonFactory)

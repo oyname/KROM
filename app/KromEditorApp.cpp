@@ -1960,6 +1960,7 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
         forwardConfig.msaaSettings = m_msaaSettings;
         forwardConfig.postAASettings = m_postAASettings;
         forwardConfig.shadingSettings = m_shadingSettings;
+        forwardConfig.gpuDrawSettings = m_gpuDrawSettings;
         forwardConfig.mode = m_forwardPlusActive
             ? renderer::addons::forward::ForwardRendererMode::ForwardPlus
             : renderer::addons::forward::ForwardRendererMode::Forward;
@@ -3995,6 +3996,7 @@ int KromEditorApp::Run(IAppScene& scene)
             m_msaaSettings->sampleCount = m_editorState.msaaSamples;
             m_postAASettings->mode = m_editorState.postAA;
             *m_shadingSettings = m_editorState.shading;
+            m_gpuDrawSettings->indirectOpaque.store(m_editorState.gpuIndirectOpaque, std::memory_order_relaxed);
             if (m_ssrResources)
             {
                 renderer::addons::ssr::SsrSettings& ssr = m_ssrResources->settings;
@@ -4739,6 +4741,10 @@ void KromEditorApp::UpdateHiZ()
     if (!ctx)
         return;
     ctx->hizAvailable = m_hizResources != nullptr && m_hizResources->gpu.ready;
+    {
+        renderer::IDevice* device = m_renderLoop.GetRenderSystem().GetDevice();
+        ctx->drawIndirectAvailable = device && device->SupportsDrawIndirect();
+    }
     if (!m_hizResources)
         return;
     renderer::addons::hiz::HiZSettings& settings = m_hizResources->settings;

@@ -10,6 +10,7 @@
 #include "addons/probes/ProbeBake.hpp"
 #include "addons/ssr/SsrPass.hpp"
 #include "addons/hiz/HiZ.hpp"
+#include "addons/forward/GpuDrawSettings.hpp"
 #include "addons/contact_shadow/ContactShadowPass.hpp"
 #include "addons/surface_cache/SurfaceCacheTypes.hpp"
 #include "addons/radiance_cascades/RadianceCascadesFeature.hpp"
@@ -442,6 +443,8 @@ private:
     // BRDF options of the PBR shaders; filled from EditorState::shading.
     std::shared_ptr<renderer::addons::forward::ShadingSettings>  m_shadingSettings =
         std::make_shared<renderer::addons::forward::ShadingSettings>();
+    std::shared_ptr<renderer::addons::forward::GpuDrawSettings>  m_gpuDrawSettings =
+        std::make_shared<renderer::addons::forward::GpuDrawSettings>();
     RenderTargetHandle                          m_previewRT;
     RenderTargetHandle                          m_materialPreviewRT;
     RenderTargetHandle                          m_prefabPreviewRT;

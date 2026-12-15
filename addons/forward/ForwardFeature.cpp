@@ -1266,11 +1266,32 @@ float4 main(PSInput IN) : SV_TARGET
                 auto runtime = context.runtimeBindings;
 
                 const auto executeDrawList =
-                    [runtime](const DrawList& list, const rendergraph::RGExecContext& execCtx, SceneDepthMode depthMode)
+                    [runtime, gpuDraw = m_config.gpuDrawSettings, argsPool = m_indirectArgs](
+                        const DrawList& list, const rendergraph::RGExecContext& execCtx, SceneDepthMode depthMode)
                     {
                         if (!execCtx.cmd || list.items.empty() || !runtime ||
                             !runtime->material.shaderRuntime || !runtime->material.materials)
                             return;
+
+                        // Debug (GpuDrawSettings::indirectOpaque): the opaque items drawn
+                        // with DrawIndexedIndirect from arguments written here, one record
+                        // per item in list order, the same values as the direct draw.
+                        BufferHandle indirectArgs = BufferHandle::Invalid();
+                        IDevice* drawDevice = runtime->material.shaderRuntime->GetDevice();
+                        if (gpuDraw && argsPool && drawDevice && list.passId == StandardRenderPasses::Opaque() &&
+                            gpuDraw->indirectOpaque.load(std::memory_order_relaxed) && drawDevice->SupportsDrawIndirect())
+                        {
+                            std::vector<DrawIndexedIndirectArgs> args(list.items.size());
+                            for (size_t i = 0u; i < list.items.size(); ++i)
+                            {
+                                const auto& it = list.items[i];
+                                args[i] = DrawIndexedIndirectArgs{ it.gpuIndexCount, it.instanceCount, 0u, 0,
+                                                                   it.firstInstance };
+                            }
+                            indirectArgs = argsPool->Upload(*drawDevice, args.data(),
+                                                            args.size() * sizeof(DrawIndexedIndirectArgs));
+                        }
+                        size_t itemIndex = 0u;
 
                         // materialBound: wurde BindMaterialWithRange mindestens einmal
                         // erfolgreich aufgerufen? Nur dann darf UpdatePerObjectBinding
@@ -1292,6 +1313,7 @@ float4 main(PSInput IN) : SV_TARGET
 
                         for (const auto& item : list.items)
                         {
+                            const size_t drawIndex = itemIndex++;
                             if (!item.hasGpuData())
                                 continue;
 
@@ -1395,7 +1417,14 @@ float4 main(PSInput IN) : SV_TARGET
                                 lastBoneBuffer = item.boneBuffer;
                                 boneSlotSet    = true;
                             }
-                            execCtx.cmd->DrawIndexed(item.gpuIndexCount, item.instanceCount, 0u, 0, item.firstInstance);
+                            if (indirectArgs.IsValid())
+                            {
+                                execCtx.cmd->DrawIndexedIndirect(indirectArgs,
+                                                                 drawIndex * sizeof(DrawIndexedIndirectArgs));
+                                gpuDraw->indirectDraws.fetch_add(1u, std::memory_order_relaxed);
+                            }
+                            else
+                                execCtx.cmd->DrawIndexed(item.gpuIndexCount, item.instanceCount, 0u, 0, item.firstInstance);
                             if (profileOpaque)
                             {
                                 runtime->opaqueCpu.drawMs += std::chrono::duration<float, std::milli>(CpuClock::now() - drawStart).count();
@@ -2437,6 +2466,15 @@ float4 main(PSInput IN) : SV_TARGET
                 return true;
             }
 
+        public:
+            // Buffers the pipeline owns itself (CPU-written indirect arguments).
+            void ReleaseDeviceResources() const
+            {
+                if (m_indirectArgs)
+                    m_indirectArgs->Release(m_device);
+            }
+
+        private:
             void EnsureSkyResources(const RenderPipelineBuildContext& context) const
             {
                 if (!m_config.enableEnvironmentBackground || !m_skyResources || m_skyResources->initialized)
@@ -2464,6 +2502,7 @@ float4 main(PSInput IN) : SV_TARGET
             }
 
             ForwardFeatureConfig m_config;
+            std::shared_ptr<IndirectArgsPool> m_indirectArgs = std::make_shared<IndirectArgsPool>();
             mutable std::shared_ptr<SkyGpuResources> m_skyResources = std::make_shared<SkyGpuResources>();
             mutable std::shared_ptr<BloomGpuResources> m_bloomResources = std::make_shared<BloomGpuResources>();
             mutable std::shared_ptr<ForwardPlusGpuResources> m_forwardPlusResources = std::make_shared<ForwardPlusGpuResources>();
@@ -2523,6 +2562,8 @@ float4 main(PSInput IN) : SV_TARGET
                     config.postAASettings = std::make_shared<PostAASettings>();
                 if (!config.shadingSettings)
                     config.shadingSettings = std::make_shared<ShadingSettings>();
+                if (!config.gpuDrawSettings)
+                    config.gpuDrawSettings = std::make_shared<GpuDrawSettings>();
                 return config;
             }
 
@@ -2588,6 +2629,8 @@ float4 main(PSInput IN) : SV_TARGET
             void Shutdown(const FeatureShutdownContext& context) override
             {
                 (void)context;
+                if (m_pipeline)
+                    static_cast<const ForwardRenderPipeline*>(m_pipeline.get())->ReleaseDeviceResources();
                 m_pipeline.reset();
                 m_skyResources.reset();
                 m_bloomResources.reset();

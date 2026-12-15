@@ -1,0 +1,102 @@
+#pragma once
+#include "renderer/IDevice.hpp"
+#include "renderer/RendererTypes.hpp"
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <mutex>
+#include <vector>
+
+namespace engine::renderer::addons::forward {
+
+// Switches of the GPU-driven draw path, shared with the owner (editor, app) like
+// the tonemap settings and read every frame.
+struct GpuDrawSettings
+{
+    // Debug: the opaque items of every view are drawn with DrawIndexedIndirect,
+    // with arguments the CPU writes (the same values as the direct draw). Only
+    // on devices that report SupportsDrawIndirect(); off by default.
+    std::atomic<bool> indirectOpaque{ false };
+    // Indirect draws issued so far (all views), for diagnosis.
+    std::atomic<uint64_t> indirectDraws{ 0u };
+};
+
+// CPU-written argument buffers for indirect draws (GPU-only buffers updated by
+// copy: D3D11 refuses dynamic indirect-argument buffers). Every Upload in a frame gets
+// a buffer of its own (a host-visible buffer written twice in one frame would
+// change what earlier recorded draws read), and each one is used again only
+// kFramesInFlight frames later. Thread safe.
+class IndirectArgsPool
+{
+public:
+    static constexpr uint32_t kFramesInFlight = 3u;
+
+    IndirectArgsPool() = default;
+    IndirectArgsPool(const IndirectArgsPool&) = delete;
+    IndirectArgsPool& operator=(const IndirectArgsPool&) = delete;
+    ~IndirectArgsPool() = default;   // Release() with the device before it goes
+
+    // A buffer of at least byteSize bytes holding the given arguments, or an
+    // invalid handle (no data, or the buffer could not be created).
+    BufferHandle Upload(IDevice& device, const void* data, size_t byteSize)
+    {
+        if (!data || byteSize == 0u)
+            return BufferHandle::Invalid();
+        std::lock_guard<std::mutex> lock(m_mutex);
+        const uint64_t frame = device.GetGpuTimestampFrameId();
+        if (frame != m_frame)
+        {
+            m_frame = frame;
+            m_cursor = 0u;
+        }
+        if (m_cursor >= m_slots.size())
+            m_slots.emplace_back();
+        Slot& slot = m_slots[m_cursor++][frame % kFramesInFlight];
+        if (!slot.handle.IsValid() || slot.byteSize < byteSize)
+        {
+            if (slot.handle.IsValid())
+                device.DestroyBuffer(slot.handle);
+            BufferDesc desc{};
+            desc.byteSize = std::max<uint64_t>(byteSize, 256u);
+            desc.type = BufferType::Raw;
+            desc.usage = ResourceUsage::IndirectArgs | ResourceUsage::CopyDest;
+            desc.access = MemoryAccess::GpuOnly;
+            desc.initialState = ResourceState::IndirectArg;
+            desc.debugName = "IndirectArgs_Cpu";
+            slot.handle = device.CreateBuffer(desc);
+            slot.byteSize = slot.handle.IsValid() ? desc.byteSize : 0u;
+        }
+        if (slot.handle.IsValid())
+            device.UploadBufferData(slot.handle, data, byteSize);
+        return slot.handle;
+    }
+
+    void Release(IDevice* device) noexcept
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        for (auto& copies : m_slots)
+            for (Slot& slot : copies)
+            {
+                if (device && slot.handle.IsValid())
+                    device->DestroyBuffer(slot.handle);
+                slot = {};
+            }
+        m_slots.clear();
+        m_cursor = 0u;
+    }
+
+private:
+    struct Slot
+    {
+        BufferHandle handle = BufferHandle::Invalid();
+        uint64_t byteSize = 0u;
+    };
+
+    std::mutex m_mutex;
+    std::vector<std::array<Slot, kFramesInFlight>> m_slots;
+    uint64_t m_frame = ~0ull;
+    size_t m_cursor = 0u;
+};
+
+} // namespace engine::renderer::addons::forward

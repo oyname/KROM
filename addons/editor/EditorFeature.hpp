@@ -369,6 +369,8 @@ struct EditorState
     bool     hizDebugView = false;
     int      hizDebugMip = 0;
     int      hizDebugChannel = 0;          // 0 = nearest, 1 = farthest
+    // GPU-driven drawing (addons/forward/GpuDrawSettings.hpp): viewport settings, not saved.
+    bool     gpuIndirectOpaque = false;    // debug: opaque items through DrawIndexedIndirect
     bool     surfaceCacheApply = true;     // the PBR shaders take the cache as indirect diffuse light
     bool     surfaceCacheFarShadows = true;    // sun shadows beyond the cascades from rays (surface_cache_far_shadow.hlsl)
     bool     surfaceCacheFinalGather = true;   // the image gathers its light with rays (off: reads the cache at the pixel)
@@ -594,6 +596,7 @@ struct EditorFrameContext
     // Surface cache GI test: available, buttons and the last results (set by the app).
     bool surfaceCacheAvailable = false;
     bool hizAvailable = false;
+    bool drawIndirectAvailable = false;
     bool surfaceCacheBenchRunning = false;
     std::function<void()> startSurfaceCacheBench;
     std::function<void()> checkSurfaceCache;

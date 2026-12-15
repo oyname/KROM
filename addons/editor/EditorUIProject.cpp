@@ -846,6 +846,13 @@ static void DrawViewportViewMenu(EditorFrameContext& ctx)
         ImGui::EndMenu();
     }
 
+    if (ctx.drawIndirectAvailable && ImGui::BeginMenu(Translate("gpu_draw.title")))
+    {
+        ImGui::MenuItem(Translate("gpu_draw.indirect"), nullptr, &state.gpuIndirectOpaque);
+        ImGui::SetItemTooltip("%s", Translate("gpu_draw.indirect_tip"));
+        ImGui::EndMenu();
+    }
+
     ImGui::SeparatorText(Translate("settings.overlays"));
     ImGui::MenuItem(Translate("toolbar.grid"), nullptr, &state.snap.showGrid);
     ImGui::SetItemTooltip("%s", Translate("toolbar.grid_tip"));

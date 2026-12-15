@@ -4,6 +4,7 @@
 #include "addons/forward/ForwardTonemap.hpp"
 #include "addons/forward/ForwardAntiAliasing.hpp"
 #include "addons/forward/ForwardShading.hpp"
+#include "addons/forward/GpuDrawSettings.hpp"
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -49,6 +50,9 @@ struct ForwardFeatureConfig
     // BRDF options of the PBR shaders. Shared like the tonemap settings and read
     // every frame. Null: the feature keeps its own settings (all options off).
     std::shared_ptr<ShadingSettings> shadingSettings;
+    // Switches of the GPU-driven draw path (GpuDrawSettings.hpp). Null: the
+    // feature keeps its own (all off).
+    std::shared_ptr<GpuDrawSettings> gpuDrawSettings;
 };
 
 std::unique_ptr<IEngineFeature> CreateForwardFeature(ForwardFeatureConfig config = {});

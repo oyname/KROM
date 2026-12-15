@@ -358,6 +358,10 @@ public:
         return BuildEngineDescriptorRuntimeLayout();
     }
 
+    // ICommandList::DrawIndirect / DrawIndexedIndirect draw, with arguments
+    // written by compute and firstInstance honoured.
+    [[nodiscard]] virtual bool SupportsDrawIndirect() const noexcept { return false; }
+
     [[nodiscard]] virtual ComputeRuntimeDesc GetComputeRuntime() const
     {
         ComputeRuntimeDesc desc{};
@@ -486,6 +490,21 @@ public:
     virtual void DrawIndexed(uint32_t indexCount, uint32_t instanceCount = 1u,
                              uint32_t firstIndex = 0u, int32_t vertexOffset = 0,
                              uint32_t firstInstance = 0u) = 0;
+    // Draws whose arguments lie in a buffer made with ResourceUsage::IndirectArgs,
+    // drawCount records from byteOffset, stride bytes apart (at least the record
+    // size: DrawIndirectArgs, DrawIndexedIndirectArgs). The arguments are read on
+    // the GPU when the draw runs; a draw with instanceCount 0 draws nothing. Only
+    // when IDevice::SupportsDrawIndirect(); elsewhere nothing is drawn.
+    virtual void DrawIndirect(BufferHandle args, uint64_t byteOffset, uint32_t drawCount = 1u,
+                              uint32_t stride = sizeof(DrawIndirectArgs))
+    {
+        (void)args; (void)byteOffset; (void)drawCount; (void)stride;
+    }
+    virtual void DrawIndexedIndirect(BufferHandle args, uint64_t byteOffset, uint32_t drawCount = 1u,
+                                     uint32_t stride = sizeof(DrawIndexedIndirectArgs))
+    {
+        (void)args; (void)byteOffset; (void)drawCount; (void)stride;
+    }
 
     // --- Compute -------------------------------------------------------------
     virtual void Dispatch(uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ) = 0;
