@@ -9,6 +9,7 @@
 #include "addons/ui/UiRenderer.hpp"
 #include "addons/probes/ProbeBake.hpp"
 #include "addons/ssr/SsrPass.hpp"
+#include "addons/hiz/HiZ.hpp"
 #include "addons/contact_shadow/ContactShadowPass.hpp"
 #include "addons/surface_cache/SurfaceCacheTypes.hpp"
 #include "addons/radiance_cascades/RadianceCascadesFeature.hpp"
@@ -161,6 +162,7 @@ private:
     void SyncEditorSceneState(SceneSyncStep step = SceneSyncStep::All);
     // Surface cache GI test: editor settings to the add-on, measuring and check (once per frame).
     void UpdateSurfaceCache();
+    void UpdateHiZ();
     // Erstellt fehlende Kamera-Gizmo-Entities (camera.glb) für alle CameraComponent-Entities.
     // Wird am Ende von SyncEditorSceneState() aufgerufen — nach jedem Scene-Load.
     void EnsureCameraGizmos();
@@ -413,6 +415,7 @@ private:
     std::unique_ptr<renderer::addons::editor::EditorFrameContext> m_editorFrameCtx;
     std::shared_ptr<renderer::addons::gtao::GtaoGpuResources>    m_gtaoResources;
     std::shared_ptr<renderer::addons::ssr::SsrGpuResources>      m_ssrResources;
+    std::shared_ptr<renderer::addons::hiz::HiZResources>         m_hizResources;
     std::shared_ptr<renderer::addons::contact_shadow::ContactShadowGpuResources> m_contactShadowResources;
     std::shared_ptr<renderer::addons::surface_cache::SurfaceCacheGpuResources> m_surfaceCacheResources;
     std::shared_ptr<renderer::addons::radiance_cascades::RadianceCascadesResources> m_radianceCascades;

@@ -736,7 +736,8 @@ enum class ToolbarGlyph { Save, Select, Deselect, Move, Rotate, Scale, Local, Wo
 // the overlays the editor draws over the scene, and the particle preview.
 static bool ViewportDebugViewActive(const EditorState& state)
 {
-    return state.editorDebugFlags != 0u || state.probeDebugView > 0u || state.surfaceCacheDebugView > 0u;
+    return state.editorDebugFlags != 0u || state.probeDebugView > 0u || state.surfaceCacheDebugView > 0u ||
+           state.hizDebugView;
 }
 
 static void DrawViewportViewMenu(EditorFrameContext& ctx)
@@ -762,6 +763,7 @@ static void DrawViewportViewMenu(EditorFrameContext& ctx)
         state.editorDebugFlags = flags;
         state.probeDebugView = probe;
         state.surfaceCacheDebugView = gi;
+        state.hizDebugView = false;
         if (ctx.setEditorDebugFlags)
             ctx.setEditorDebugFlags(flags);
     };
@@ -820,6 +822,26 @@ static void DrawViewportViewMenu(EditorFrameContext& ctx)
             ImGui::SetNextItemWidth(140.f);
             ImGui::DragFloat(Translate("surface_cache.distance"), &state.surfaceCacheDistance, 1.f / 300.f,
                              1.f, 500.f, "%.0f m", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
+        }
+        ImGui::EndMenu();
+    }
+
+    if (ctx.hizAvailable && ImGui::BeginMenu(Translate("hiz.title")))
+    {
+        if (ImGui::MenuItem(Translate("hiz.view"), nullptr, state.hizDebugView))
+        {
+            const bool on = !state.hizDebugView;
+            pick(0u, 0u, 0u);
+            state.hizDebugView = on;
+        }
+        ImGui::SetItemTooltip("%s", Translate("hiz.view_tip"));
+        if (state.hizDebugView)
+        {
+            ImGui::SetNextItemWidth(140.f);
+            ImGui::SliderInt(Translate("hiz.mip"), &state.hizDebugMip, 0, 15, "%d", ImGuiSliderFlags_AlwaysClamp);
+            const char* channels[] = { Translate("hiz.nearest"), Translate("hiz.farthest") };
+            ImGui::SetNextItemWidth(140.f);
+            ImGui::Combo(Translate("hiz.channel"), &state.hizDebugChannel, channels, 2);
         }
         ImGui::EndMenu();
     }

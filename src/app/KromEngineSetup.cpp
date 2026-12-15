@@ -20,6 +20,7 @@
 #include "addons/script/ScriptList.hpp"
 #include "addons/shadow/ShadowFeature.hpp"
 #include "addons/ssr/SsrFeature.hpp"
+#include "addons/hiz/HiZFeature.hpp"
 #include "addons/surface_cache/SurfaceCacheFeature.hpp"
 #include "addons/ui/UiLayoutComponent.hpp"
 #include "core/Debug.hpp"
@@ -128,6 +129,12 @@ bool RegisterEngineFeatures(const EngineSetupContext& ctx)
         }
     }
 
+    // Hi-Z before its users (SSR, GPU culling): same phase, registration order.
+    if (!renderSystem.RegisterFeature(renderer::addons::hiz::CreateHiZFeature(&ctx.render.hizResources)))
+    {
+        Debug::LogError("krom.h: failed to register Hi-Z feature");
+        return false;
+    }
     // SSR after GTAO: it adds to the scene composite GTAO creates.
     if (!renderSystem.RegisterFeature(renderer::addons::ssr::CreateSsrFeature(&ctx.render.ssrResources)))
     {

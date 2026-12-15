@@ -365,6 +365,10 @@ struct EditorState
     // saved, off by default.
     bool     surfaceCacheEnabled = false;
     uint32_t surfaceCacheDebugView = 0u;   // SurfaceCacheDebugView
+    // Hi-Z pyramid debug view (addons/hiz): viewport setting, not saved.
+    bool     hizDebugView = false;
+    int      hizDebugMip = 0;
+    int      hizDebugChannel = 0;          // 0 = nearest, 1 = farthest
     bool     surfaceCacheApply = true;     // the PBR shaders take the cache as indirect diffuse light
     bool     surfaceCacheFarShadows = true;    // sun shadows beyond the cascades from rays (surface_cache_far_shadow.hlsl)
     bool     surfaceCacheFinalGather = true;   // the image gathers its light with rays (off: reads the cache at the pixel)
@@ -589,6 +593,7 @@ struct EditorFrameContext
     bool contactShadowAvailable = true;       // false when the host did not register the contact shadow add-on
     // Surface cache GI test: available, buttons and the last results (set by the app).
     bool surfaceCacheAvailable = false;
+    bool hizAvailable = false;
     bool surfaceCacheBenchRunning = false;
     std::function<void()> startSurfaceCacheBench;
     std::function<void()> checkSurfaceCache;

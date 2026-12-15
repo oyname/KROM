@@ -53,6 +53,7 @@
 #include "addons/shadow/ShadowFeature.hpp"
 #include "addons/gtao/GtaoFeature.hpp"
 #include "addons/ssr/SsrFeature.hpp"
+#include "addons/hiz/HiZFeature.hpp"
 #include "addons/contact_shadow/ContactShadowFeature.hpp"
 #include "addons/surface_cache/SurfaceCacheFeature.hpp"
 #include "addons/radiance_cascades/RadianceCascadesFeature.hpp"
@@ -2004,6 +2005,12 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
                 m_surfaceCacheResources, &m_radianceCascades)))
         {
             Debug::LogError("KromEditorApp.cpp: failed to register radiance cascades feature");
+            return false;
+        }
+        // Hi-Z before its users (SSR, GPU culling): same phase, registration order.
+        if (!renderSystem.RegisterFeature(renderer::addons::hiz::CreateHiZFeature(&m_hizResources)))
+        {
+            Debug::LogError("KromEditorApp: failed to register Hi-Z feature");
             return false;
         }
         // SSR after GTAO: it adds to the scene composite GTAO creates.
@@ -3962,6 +3969,7 @@ int KromEditorApp::Run(IAppScene& scene)
             measureAppCpu(5);
             m_editorFrameCtx->renderStats = &m_renderLoop.GetRenderSystem().GetStats();
             UpdateSurfaceCache();
+            UpdateHiZ();
             ProcessMcpTimelineReleases();
             m_renderLoop.GetRenderSystem().SetGpuPassTimingEnabled(
                 m_editorState.profilerGpuTiming || m_mcpGpuTimingUsers.load() > 0u ||
@@ -4722,6 +4730,23 @@ bool KromEditorApp::CreateEditorProject(const std::string& projectName,
         if (m_config.visible) RememberProject(projectRoot / "krom-project.json");
     }
     return saved;
+}
+
+void KromEditorApp::UpdateHiZ()
+{
+#ifdef KROM_EDITOR_HAS_IMGUI
+    renderer::addons::editor::EditorFrameContext* ctx = m_editorFrameCtx.get();
+    if (!ctx)
+        return;
+    ctx->hizAvailable = m_hizResources != nullptr && m_hizResources->gpu.ready;
+    if (!m_hizResources)
+        return;
+    renderer::addons::hiz::HiZSettings& settings = m_hizResources->settings;
+    settings.debugView = ctx->hizAvailable && m_editorState.hizDebugView;
+    settings.debugMip = static_cast<uint32_t>(std::clamp(m_editorState.hizDebugMip, 0, 15));
+    settings.debugChannel = m_editorState.hizDebugChannel == 1 ? renderer::addons::hiz::HiZChannel::Far
+                                                               : renderer::addons::hiz::HiZChannel::Near;
+#endif
 }
 
 void KromEditorApp::UpdateSurfaceCache()

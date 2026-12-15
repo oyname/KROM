@@ -423,6 +423,7 @@ add_subdirectory(addons/unlit)
 add_subdirectory(addons/lit)
 add_subdirectory(addons/shadow)
 add_subdirectory(addons/gtao)
+add_subdirectory(addons/hiz)
 add_subdirectory(addons/contact_shadow)
 add_subdirectory(addons/surface_cache)
 add_subdirectory(addons/radiance_cascades)
@@ -474,6 +475,7 @@ if(TARGET engine_platform_win32)
             engine_mesh_renderer
             engine_shadow
             engine_gtao
+            engine_hiz
             engine_contact_shadow
             engine_surface_cache
             engine_radiance_cascades
@@ -537,6 +539,7 @@ if(TARGET engine_platform_glfw)
             engine_mesh_renderer
             engine_shadow
             engine_gtao
+            engine_hiz
             engine_contact_shadow
             engine_surface_cache
             engine_radiance_cascades
@@ -714,6 +717,7 @@ function(krom_add_editor target platform_target backend_addon backend_define)
         engine_lit
         engine_shadow
         engine_gtao
+        engine_hiz
         engine_contact_shadow
         engine_surface_cache
         engine_radiance_cascades
@@ -957,6 +961,7 @@ add_executable(krom_tests
     tests/test_editor_commands.cpp
     tests/test_editor_close.cpp
     tests/test_gi.cpp
+    tests/test_hiz.cpp
     tests/test_mcp.cpp
     tests/test_editor_assistant.cpp
     tests/test_ai_agent.cpp)
@@ -990,6 +995,7 @@ target_link_libraries(krom_tests PRIVATE
     engine_unlit
     engine_lit
     engine_shadow
+    engine_hiz
     engine_contact_shadow
     engine_surface_cache
     engine_radiance_cascades

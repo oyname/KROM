@@ -1827,6 +1827,71 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             return true;
         }});
 
+    // -------------------------------------------------------------- hiz_settings
+    server.AddTool({"hiz_settings",
+        "Shows or sets the Hi-Z depth pyramid debug view of the editor ('view': on/off, 'mip': level "
+        "0..15, 'channel': nearest or farthest depth). The answer lists the pyramids built (one per view: "
+        "depth size, levels, builds) and who requests them ('requests': bit 1 SSR, 2 culling). Viewport "
+        "setting, not saved.",
+        R"j({"type":"object","properties":{"view":{"type":"boolean"},)j"
+        R"j("mip":{"type":"integer","minimum":0,"maximum":15},)j"
+        R"j("channel":{"type":"string","enum":["nearest","farthest"]}}})j",
+        [this](McpCall& call) {
+            if (!m_hizResources || !m_hizResources->gpu.ready)
+            {
+                call.Fail("the Hi-Z pyramid is not available on this backend");
+                return true;
+            }
+            if (!call.state)
+            {
+                const bool view = call.ArgBool("view", m_editorState.hizDebugView);
+                if (view && !m_editorState.hizDebugView)
+                {
+                    m_editorState.editorDebugFlags = 0u;
+                    m_editorState.probeDebugView = 0u;
+                    m_editorState.surfaceCacheDebugView = 0u;
+                }
+                m_editorState.hizDebugView = view;
+                if (const double v = call.ArgNumber("mip", -1.0); v >= 0.0)
+                    m_editorState.hizDebugMip = std::clamp(static_cast<int>(v), 0, 15);
+                const std::string channel = call.ArgString("channel");
+                if (channel == "nearest") m_editorState.hizDebugChannel = 0;
+                else if (channel == "farthest") m_editorState.hizDebugChannel = 1;
+                else if (!channel.empty())
+                {
+                    call.Fail("unknown channel '" + channel + "'");
+                    return true;
+                }
+                UpdateHiZ();
+                call.state = std::make_shared<int>(0);
+                return false;   // report after a frame was drawn
+            }
+            if (call.FramesWaited() < 3u)
+                return false;
+            std::string pyramids = "[";
+            {
+                std::lock_guard<std::mutex> lock(m_hizResources->pyramidsMutex);
+                for (const auto& [key, p] : m_hizResources->pyramids)
+                {
+                    if (!p)
+                        continue;
+                    if (pyramids.size() > 1u)
+                        pyramids += ",";
+                    pyramids += "{\"width\":" + std::to_string(p->layout.depthWidth) +
+                                ",\"height\":" + std::to_string(p->layout.depthHeight) +
+                                ",\"levels\":" + std::to_string(p->layout.mipCount) +
+                                ",\"builds\":" + std::to_string(p->builds) + "}";
+                }
+            }
+            pyramids += "]";
+            call.Finish(JsonResult(std::string("{\"view\":") + (m_editorState.hizDebugView ? "true" : "false") +
+                ",\"mip\":" + std::to_string(m_editorState.hizDebugMip) +
+                ",\"channel\":\"" + (m_editorState.hizDebugChannel == 1 ? "farthest" : "nearest") + "\"" +
+                ",\"requests\":" + std::to_string(m_hizResources->requests.load()) +
+                ",\"pyramids\":" + pyramids + "}"));
+            return true;
+        }});
+
     // ----------------------------------------------------------- rc_probe_debug
     // Diagnosis of the radiance cascades: copies the probes of one traced frame and
     // recomputes on the CPU the light the output pass gives a pixel at a world point.
