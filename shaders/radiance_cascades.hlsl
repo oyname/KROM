@@ -60,7 +60,7 @@
 //   RC_UPSAMPLE     pixel shader: the GI texture of the PBR shaders, every pixel from
 //                   the half-resolution texels on its own surface.
 // =============================================================================
-#include "surface_cache_trace.hlsl"
+#include "scene_bvh_trace.hlsl"
 #if defined(RC_TRACE)
 #define SC_WITH_ENVIRONMENT 1
 #endif

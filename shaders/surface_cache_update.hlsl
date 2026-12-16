@@ -121,7 +121,7 @@ void main(uint3 gtid : SV_GroupThreadID, uint gi : SV_GroupIndex)
 // ─── Cache kernels ──────────────────────────────────────────────────────────
 
 #define SC_WITH_ENVIRONMENT 1
-#include "surface_cache_trace.hlsl"
+#include "scene_bvh_trace.hlsl"
 #include "surface_cache_common.hlsl"
 #include "surface_cache_lighting.hlsl"
 

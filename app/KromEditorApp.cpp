@@ -1992,6 +1992,12 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
                 return false;
             }
         }
+        m_sceneBvhResources = std::make_shared<renderer::addons::scene_bvh::SceneBvhResources>();
+        if (!renderSystem.RegisterFeature(renderer::addons::scene_bvh::CreateSceneBvhFeature(m_sceneBvhResources)))
+        {
+            Debug::LogError("Failed to register scene BVH feature");
+            return false;
+        }
         if (config.enableContactShadows &&
             !renderSystem.RegisterFeature(
                 renderer::addons::contact_shadow::CreateContactShadowFeature(&m_contactShadowResources)))
@@ -2001,7 +2007,7 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
         }
         if (config.enableSurfaceCache &&
             !renderSystem.RegisterFeature(
-                renderer::addons::surface_cache::CreateSurfaceCacheFeature(&m_surfaceCacheResources)))
+                renderer::addons::surface_cache::CreateSurfaceCacheFeature(&m_surfaceCacheResources, m_sceneBvhResources)))
         {
             Debug::LogError("KromEditorApp.cpp: failed to register surface cache feature");
             return false;

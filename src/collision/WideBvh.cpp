@@ -365,7 +365,7 @@ math::Vec3 RowsDirection(const float r[12], const math::Vec3& d) noexcept
 }
 
 // Template over closest (keeps the nearest hit) and any (stops at the first).
-template <bool kAny>
+template <bool kAny, bool kShadow = false>
 bool Trace(const Bvh4Node* tlas, uint32_t tlasNodeCount, const Bvh4Node* blasNodes, const BvhTriangle* triangles,
            const GpuBvhInstance* instances, const math::Vec3& origin, const math::Vec3& direction,
            float tMin, float tMax, WideBvhHit* outHit, BvhTraversalStats* stats)
@@ -395,6 +395,10 @@ bool Trace(const Bvh4Node* tlas, uint32_t tlasNodeCount, const Bvh4Node* blasNod
         const Bvh4Node& parent = tlas[(entry & ~kBvh4LeafRef) >> 2u];
         const uint32_t instanceIndex = parent.child[entry & 3u];
         const GpuBvhInstance& inst = instances[instanceIndex];
+        if (kShadow && (inst.flags & kSceneBvhInstanceNoShadow))
+            continue;
+        // The ray points towards the light. The raster shadow pass sees the opposite side.
+        const bool ignoreFront = kShadow && !(inst.flags & kSceneBvhInstanceDoubleSided);
         const math::Vec3 lo = RowsPoint(inst.worldToObject, origin);
         const math::Vec3 ld = RowsDirection(inst.worldToObject, direction);
         const math::Vec3 linv = BvhSafeInverse(ld);
@@ -424,7 +428,7 @@ bool Trace(const Bvh4Node* tlas, uint32_t tlasNodeCount, const Bvh4Node* blasNod
                 const BvhTriangle& tri = triangles[triIndex];
                 if (stats) ++stats->triangleTests;
                 float t = 0.f, u = 0.f, v = 0.f;
-                if (BvhRayTriangle(tri, lo, ld, tMin, closest, t, u, v))
+                if (BvhRayTriangle(tri, lo, ld, tMin, closest, t, u, v, ignoreFront))
                 {
                     if constexpr (kAny)
                         return true;
@@ -483,6 +487,23 @@ bool WideBvhTraceAny(const Bvh4Node* tlas, uint32_t tlasNodeCount, const Bvh4Nod
                      BvhTraversalStats* stats)
 {
     return Trace<true>(tlas, tlasNodeCount, blasNodes, triangles, instances, origin, direction, tMin, tMax, nullptr, stats);
+}
+
+// Shadow queries skip non-casters and respect the material's sidedness.
+bool WideBvhTraceShadowClosest(const Bvh4Node* tlas, uint32_t tlasNodeCount, const Bvh4Node* blasNodes,
+                         const BvhTriangle* triangles, const GpuBvhInstance* instances,
+                         const math::Vec3& origin, const math::Vec3& direction, float tMin, float tMax,
+                         WideBvhHit& outHit, BvhTraversalStats* stats)
+{
+    return Trace<false, true>(tlas, tlasNodeCount, blasNodes, triangles, instances, origin, direction, tMin, tMax, &outHit, stats);
+}
+
+bool WideBvhTraceShadow(const Bvh4Node* tlas, uint32_t tlasNodeCount, const Bvh4Node* blasNodes,
+                     const BvhTriangle* triangles, const GpuBvhInstance* instances,
+                     const math::Vec3& origin, const math::Vec3& direction, float tMin, float tMax,
+                     BvhTraversalStats* stats)
+{
+    return Trace<true, true>(tlas, tlasNodeCount, blasNodes, triangles, instances, origin, direction, tMin, tMax, nullptr, stats);
 }
 
 } // namespace engine::collision

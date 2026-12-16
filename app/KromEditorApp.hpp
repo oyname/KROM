@@ -418,6 +418,7 @@ private:
     std::shared_ptr<renderer::addons::ssr::SsrGpuResources>      m_ssrResources;
     std::shared_ptr<renderer::addons::hiz::HiZResources>         m_hizResources;
     std::shared_ptr<renderer::addons::contact_shadow::ContactShadowGpuResources> m_contactShadowResources;
+    std::shared_ptr<renderer::addons::scene_bvh::SceneBvhResources> m_sceneBvhResources;
     std::shared_ptr<renderer::addons::surface_cache::SurfaceCacheGpuResources> m_surfaceCacheResources;
     std::shared_ptr<renderer::addons::radiance_cascades::RadianceCascadesResources> m_radianceCascades;
     // Shadow resolution and filter of the quality level; read by the shadow add-on every frame.

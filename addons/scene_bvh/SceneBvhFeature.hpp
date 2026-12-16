@@ -1,0 +1,84 @@
+#pragma once
+#include "addons/mesh_renderer/MeshSceneBvh.hpp"
+#include "renderer/IDevice.hpp"
+#include "renderer/RenderFeatureInterfaces.hpp"
+#include <functional>
+#include <memory>
+#include <unordered_map>
+#include <vector>
+
+namespace engine::renderer { struct SceneExtractionContext; }
+
+namespace engine::renderer::addons::scene_bvh {
+
+// The scene BVH of one world on the GPU.
+struct SceneBvhGpu
+{
+    BufferHandle tlasNodes;
+    BufferHandle blasNodes;
+    BufferHandle blasTriangles;
+    BufferHandle instances;
+    uint64_t tlasCapacity = 0u;        // elements
+    uint64_t blasNodeCapacity = 0u;
+    uint64_t blasTriangleCapacity = 0u;
+    uint64_t instanceCapacity = 0u;
+    uint64_t uploadedGeometryVersion = UINT64_MAX;
+    uint32_t tlasUploads = 0u;
+    uint64_t uploadedVersion = UINT64_MAX;
+    uint64_t uploadedBlasVersion = UINT64_MAX;
+    // BLAS pool the uploaded instances point into (their wide node offsets follow its layout).
+    uint64_t uploadedInstanceBlasVersion = UINT64_MAX;
+    uint32_t tlasNodeCount = 0u;
+    uint32_t instanceCount = 0u;
+    uint64_t triangleCount = 0u;       // over all instances
+    uint32_t uploads = 0u;             // instance uploads so far (diagnostics)
+    uint32_t blasUploads = 0u;
+};
+
+struct SceneBvhWorld
+{
+    mesh_renderer::MeshSceneBvh bvh;
+    SceneBvhGpu gpu;
+    uint64_t lastFrame = UINT64_MAX;
+    uint64_t updates = 0u;
+    bool ready = false;
+};
+
+// Published once per extraction. The snapshot is shared by all users and views
+// of one world in the frame. Never cull shadow casters by camera visibility.
+struct SceneBvhFrameData
+{
+    std::shared_ptr<const SceneBvhWorld> world;
+};
+inline constexpr std::string_view kFrameName = "scene_bvh.frame";
+
+// One bit per consumer. Predicates are sampled on the extraction thread before
+// any consumer runs. Capture feature resources weakly to allow independent shutdown.
+enum class User : uint32_t { Gi = 1u, Shadows = 2u, Contacts = 4u, Debug = 8u };
+
+class SceneBvhResources
+{
+public:
+    void RegisterUser(User user, std::function<bool()> requested);
+    void UnregisterUser(User user);
+    [[nodiscard]] uint32_t Requests() const;
+    [[nodiscard]] const std::vector<uint32_t>& MaterialIds() const { return m_materialIds; }
+    [[nodiscard]] size_t WorldCount() const { return m_worlds.size(); }
+    std::shared_ptr<const SceneBvhWorld> Update(IDevice& device, const SceneExtractionContext& ctx);
+    void Release(IDevice& device);
+
+private:
+    bool Upload(IDevice& device, SceneBvhWorld& world);
+    std::unordered_map<User, std::function<bool()>> m_users;
+    std::unordered_map<uint64_t, std::shared_ptr<SceneBvhWorld>> m_worlds;
+    std::unordered_map<uint32_t, uint32_t> m_indexById;
+    std::vector<uint32_t> m_materialIds;
+    std::vector<collision::GpuBvhInstance> m_scratch;
+};
+
+void BindSceneBvh(ICommandList& cmd, const SceneBvhGpu& gpu, ShaderStageMask stage);
+bool EnsureStructuredBuffer(IDevice& device, BufferHandle& buffer, uint64_t& capacity, uint64_t count,
+                            uint32_t stride, bool unorderedAccess, const char* debugName);
+std::unique_ptr<IEngineFeature> CreateSceneBvhFeature(std::shared_ptr<SceneBvhResources> resources);
+
+} // namespace engine::renderer::addons::scene_bvh

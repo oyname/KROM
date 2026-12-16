@@ -15,6 +15,15 @@
 // contains OpAtomicCompareExchange.
 // =============================================================================
 #include "TestFramework.hpp"
+#include "addons/null/NullDevice.hpp"
+#include "addons/scene_bvh/SceneBvhFeature.hpp"
+#include "renderer/MaterialSystem.hpp"
+#include "renderer/FeatureRegistry.hpp"
+#include "renderer/ShaderRuntime.hpp"
+#include "addons/surface_cache/SurfaceCacheFeature.hpp"
+#include "renderer/RenderExtractionContext.hpp"
+#include "renderer/RenderFrameTypes.hpp"
+#include "renderer/RenderSceneSnapshot.hpp"
 #include "GltfImporter.hpp"
 #include "addons/mesh_renderer/MeshRendererComponents.hpp"
 #include "addons/mesh_renderer/MeshSceneBvh.hpp"
@@ -1549,6 +1558,134 @@ void TestMeshSceneBvhFromWorld(test::TestContext& ctx)
     CHECK_EQ(ctx, direct.Scene().InstanceCount(), 4u);
 }
 
+void TestSharedSceneBvh(test::TestContext& ctx)
+{
+    namespace sb = engine::renderer::addons::scene_bvh;
+    null_backend::NullDevice device;
+    CHECK(ctx, device.Initialize(IDevice::DeviceDesc{}));
+    ecs::ComponentMetaRegistry components;
+    RegisterCoreComponents(components);
+    RegisterMeshRendererComponents(components);
+    ecs::World world(components);
+    Scene scene(world);
+    assets::AssetRegistry registry;
+    const auto triangle = MakeTriangle();
+    auto asset = std::make_unique<assets::MeshAsset>();
+    asset->state = assets::AssetState::Loaded;
+    auto& sub = asset->submeshes.emplace_back();
+    sub.positions = triangle.positions;
+    sub.indices = triangle.indices;
+    const EntityID id = scene.CreateEntity("BVH caster");
+    world.Add<MeshComponent>(id, registry.GetOrAddMesh("shadow.mesh", std::move(asset)));
+    MaterialSystem materials;
+    MaterialDesc desc{};
+    desc.name = "Masked";
+    desc.renderPolicy.cull.doubleSided = true;
+    desc.renderPolicy.alphaTest = true;
+    const MaterialHandle material = materials.RegisterMaterial(desc);
+    world.Add<MaterialComponent>(id, material);
+    scene.PropagateTransforms();
+
+    RenderSceneSnapshot snapshot;
+    RenderView view{};
+    view.enableDepthPrepass = true;
+    SceneExtractionContext extraction(world, snapshot, &view);
+    extraction.assetRegistry = &registry;
+    extraction.materials = &materials;
+    sb::SceneBvhResources resources;
+    bool gi = false;
+    resources.RegisterUser(sb::User::Gi, [&gi] { return gi; });
+    CHECK(ctx, !resources.Update(device, extraction));
+    CHECK_EQ(ctx, resources.WorldCount(), 0u);
+    resources.RegisterUser(sb::User::Shadows, [] { return true; });
+    auto first = resources.Update(device, extraction);
+    CHECK(ctx, first && first->gpu.instances.IsValid() && first->gpu.instanceCount == 1u);
+    if (!first || first->gpu.instanceCount != 1u)
+    {
+        resources.Release(device);
+        device.Shutdown();
+        return;
+    }
+    const auto& bvh = first->bvh.Scene();
+    CHECK_EQ(ctx, resources.MaterialIds().size(), 1u);
+    CHECK(ctx, !resources.MaterialIds().empty() && resources.MaterialIds()[0] == material.value);
+    const auto mask = collision::kSceneBvhInstanceDoubleSided | collision::kSceneBvhInstanceAlphaTest;
+    CHECK_EQ(ctx, bvh.WideInstances()[0].flags & mask, mask);
+    gi = true;
+    RenderView other = view;
+    SceneExtractionContext second(world, snapshot, &other);
+    second.assetRegistry = &registry;
+    second.materials = &materials;
+    CHECK(ctx, resources.Update(device, second) == first);
+    CHECK_EQ(ctx, first->updates, 1ull);
+    CHECK_EQ(ctx, first->gpu.uploads, 1u);
+    CHECK_EQ(ctx, bvh.Changes().size(), 1u);
+    resources.UnregisterUser(sb::User::Shadows);
+    for (uint32_t i = 0u; i <= SceneBvh::kRestingFrames; ++i)
+    {
+        ++extraction.frameId;
+        CHECK(ctx, resources.Update(device, extraction) == first);
+    }
+    CHECK(ctx, bvh.Settled());
+    const uint64_t before = bvh.Version(), geometry = bvh.GeometryVersion(), pool = bvh.BlasPoolVersion();
+    const auto uploads = first->gpu.uploads;
+    world.Get<MeshComponent>(id)->castShadows = false;
+    ++extraction.frameId;
+    CHECK(ctx, resources.Update(device, extraction) == first);
+    CHECK_EQ(ctx, bvh.Version(), before + 1u);
+    CHECK_EQ(ctx, bvh.GeometryVersion(), geometry);
+    CHECK_EQ(ctx, bvh.BlasPoolVersion(), pool);
+    CHECK(ctx, bvh.Changes().empty() && bvh.Settled());
+    CHECK_EQ(ctx, bvh.WideInstances()[0].flags, mask | collision::kSceneBvhInstanceResting | collision::kSceneBvhInstanceNoShadow);
+    CHECK_EQ(ctx, first->gpu.uploads, uploads + 1u);
+    CHECK_EQ(ctx, first->gpu.tlasUploads, 1u);
+    CHECK_EQ(ctx, first->gpu.blasUploads, 1u);
+    ++extraction.frameId;
+    CHECK(ctx, resources.Update(device, extraction) == first);
+    CHECK_EQ(ctx, first->gpu.uploads, uploads + 1u);
+    gi = false;
+    ++extraction.frameId;
+    CHECK(ctx, !resources.Update(device, extraction));
+    CHECK_EQ(ctx, resources.WorldCount(), 0u);
+    CHECK(ctx, resources.MaterialIds().empty());
+    CHECK(ctx, !first->gpu.instances.IsValid() && !first->gpu.tlasNodes.IsValid() &&
+               !first->gpu.blasNodes.IsValid() && !first->gpu.blasTriangles.IsValid());
+    resources.Release(device);
+
+    // Independent consumer with the GI add-on registered but switched off.
+    // Use real registration, extraction order, frame data and device shutdown.
+    auto shared = std::make_shared<sb::SceneBvhResources>();
+    FeatureRegistry features;
+    ShaderRuntime runtime;
+    std::shared_ptr<engine::renderer::addons::surface_cache::SurfaceCacheGpuResources> cache;
+    CHECK(ctx, features.AddFeature(sb::CreateSceneBvhFeature(shared)));
+    CHECK(ctx, features.AddFeature(engine::renderer::addons::surface_cache::CreateSurfaceCacheFeature(&cache, shared)));
+    CHECK(ctx, features.InitializeAll(FeatureInitializationContext{device, runtime}));
+    cache->settings.enabled = false;
+    shared->RegisterUser(sb::User::Debug, [] { return true; });
+    const auto extract = [&] {
+        snapshot.Clear();
+        for (auto* step : features.GetSceneExtractionSteps())
+            step->Extract(extraction);
+        return extraction.extractionView.GetFrameData<sb::SceneBvhFrameData>();
+    };
+    const auto* frame = extract();
+    CHECK(ctx, frame && frame->world && frame->world->gpu.instanceCount == 1u);
+    CHECK(ctx, cache->worlds.empty() && !cache->programsReady);
+    CHECK_EQ(ctx, shared->Requests(), static_cast<uint32_t>(sb::User::Debug));
+    shared->UnregisterUser(sb::User::Debug);
+    ++extraction.frameId;
+    CHECK(ctx, !extract());
+    CHECK_EQ(ctx, shared->WorldCount(), 0u);
+    shared->RegisterUser(sb::User::Contacts, [] { return true; });
+    ++extraction.frameId;
+    CHECK(ctx, extract());
+    CHECK_EQ(ctx, shared->WorldCount(), 1u);
+    features.ShutdownAll(FeatureShutdownContext{});
+    CHECK_EQ(ctx, shared->WorldCount(), 0u);
+    device.Shutdown();
+}
+
 // Timings for the package notes (meaningful in Release builds).
 void TestSceneBvhTimings(test::TestContext& ctx)
 {
@@ -1618,6 +1755,8 @@ void TestSurfaceCacheShadersCompile(test::TestContext& ctx)
     const bool haveDxc = !FindShaderTool(ShaderTool::Dxc).path.empty();
     struct ShaderEntry { const char* name; const char* source; assets::ShaderStage stage; };
     std::vector<ShaderEntry> shaders = {
+        { "scene_far_shadow.ps", "#include \"surface_cache_far_shadow.hlsl\"\n", assets::ShaderStage::Fragment },
+        { "scene_far_shadow_ms.ps", "#define SC_APPLY_MSAA 1\n#include \"surface_cache_far_shadow.hlsl\"\n", assets::ShaderStage::Fragment },
         { "surface_cache_trace.cs", sc::kTraceCsHlsl, assets::ShaderStage::Compute },
         { "surface_cache_overlay.ps", sc::kOverlayPsHlsl, assets::ShaderStage::Fragment },
         { "surface_cache_fullscreen.vs", sc::kFullscreenVsHlsl, assets::ShaderStage::Vertex },
@@ -1694,22 +1833,22 @@ void TestRadianceCascadesSizes(test::TestContext& ctx)
     CHECK(ctx, rc::RadianceCascadesMemory(2u) < 260ull * 1048576ull);
 }
 
-// The trace kernel of shaders/surface_cache_trace.hlsl on WARP, against
+// The trace kernel of shaders/scene_bvh_trace.hlsl on WARP, against
 // SceneBvh::TraceClosest/TraceAny (package 1, the CPU reference).
 #if defined(_WIN32) && defined(KROM_DX11_BACKEND)
 struct WarpTraceRay { float o[3]; float tMax; float d[3]; uint32_t pad; };
 
-// Runs TraceClosest and TraceAny of shaders/surface_cache_trace.hlsl on WARP
+// Runs TraceClosest and TraceAny of shaders/scene_bvh_trace.hlsl on WARP
 // for each ray over the given wide BVH. out4 per ray: closest t (bits, or
 // 0xFFFFFFFF), entity of the hit instance, any (0/1), stack overflows.
 bool RunWarpTrace(test::TestContext& ctx, const std::vector<collision::Bvh4Node>& tlas,
                   const std::vector<collision::Bvh4Node>& blas, const std::vector<collision::BvhTriangle>& triangles,
                   const std::vector<collision::GpuBvhInstance>& instances, const std::vector<WarpTraceRay>& rays,
-                  std::vector<uint32_t>& out4)
+                  std::vector<uint32_t>& out4, bool shadows = false)
 {
     using GpuRay = WarpTraceRay;
     const uint32_t rayCount = static_cast<uint32_t>(rays.size());
-    static const char* const kTestCs = R"(#include "surface_cache_trace.hlsl"
+    static const char* const kTestCs = R"(#include "scene_bvh_trace.hlsl"
 struct TestRay { float3 o; float tMax; float3 d; uint pad; };
 StructuredBuffer<TestRay> gRays : register(t5);
 cbuffer TestParams : register(b0) { uint gRayCount; uint gTlasNodeCount; uint2 gPad; };
@@ -1721,12 +1860,19 @@ void main(uint3 id : SV_DispatchThreadID)
         return;
     const TestRay r = gRays[id.x];
     TraceStats s = TraceStatsZero();
+#ifdef TEST_SHADOWS
+    float distanceToHit;
+    const bool closest = TraceShadowClosest(r.o, r.d, 0.0f, r.tMax, gTlasNodeCount, distanceToHit, s);
+    const bool any = TraceShadow(r.o, r.d, 0.0f, r.tMax, gTlasNodeCount, s);
+    gOut[id.x] = uint4(closest ? asuint(distanceToHit) : 0xFFFFFFFFu, 0u, any ? 1u : 0u, s.overflows);
+#else
     TraceHit h;
     const bool closest = TraceClosest(r.o, r.d, 0.0f, r.tMax, gTlasNodeCount, h, s);
     const bool any = TraceAny(r.o, r.d, 0.0f, r.tMax, gTlasNodeCount, s);
     gOut[id.x] = uint4(closest ? asuint(h.t) : 0xFFFFFFFFu,
                        closest ? gInstances[h.instance].entity : 0xFFFFFFFFu,
                        any ? 1u : 0u, s.overflows);
+#endif
 }
 )";
     assets::ShaderAsset cs{};
@@ -1734,7 +1880,7 @@ void main(uint3 id : SV_DispatchThreadID)
     cs.stage = assets::ShaderStage::Compute;
     cs.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
     cs.entryPoint = "main";
-    cs.sourceCode = kTestCs;
+    cs.sourceCode = shadows ? std::string("#define TEST_SHADOWS 1\n") + kTestCs : kTestCs;
     assets::CompiledShaderArtifact compiled{};
     std::string error;
     const bool compiledOk = ShaderCompiler::CompileForTarget(cs, assets::ShaderTargetProfile::DirectX11_SM5, compiled, &error);
@@ -1836,6 +1982,63 @@ void main(uint3 id : SV_DispatchThreadID)
     return true;
 }
 #endif
+
+void TestShadowQueries(test::TestContext& ctx)
+{
+    const auto triangle = BuildShared(MakeTriangle());
+    std::vector<SceneBvhInstanceDesc> descs = {
+        MakeInstance(1u, triangle, Mat4::Identity()),
+        MakeInstance(2u, triangle, Mat4::Translation(Vec3{0.f, 0.f, 1.f})),
+        MakeInstance(3u, triangle, Mat4::Translation(Vec3{0.f, 0.f, 2.f})) };
+    descs[0].flags = collision::kSceneBvhInstanceNoShadow;
+    descs[1].flags = collision::kSceneBvhInstanceDoubleSided;
+    SceneBvh scene;
+    scene.Update(descs);
+    const auto& tlas = scene.WideTlasNodes();
+    const auto& blas = scene.WideBlasNodes();
+    const auto& instances = scene.WideInstances();
+    const auto& tris = scene.BlasTriangles();
+    const auto count = static_cast<uint32_t>(tlas.size());
+    const Vec3 origin{0.25f, 0.25f, -1.f}, dir{0.f, 0.f, 1.f};
+    CHECK(ctx, scene.TraceAny(origin, dir, 0.f, 1.5f));  // non-caster still occludes GI
+    struct Ray { float z, dz, length, expected; };
+    const Ray cases[] = {
+        {-1.f, 1.f, 1.5f, -1.f}, {-1.f, 1.f, 2.f, 2.f}, {-1.f, 1.f, 5.f, 2.f},
+        {3.f, -1.f, 1.5f, -1.f}, {3.f, -1.f, 3.f, 2.f}, {1.5f, 1.f, 1.f, 0.5f} };
+    for (const Ray& r : cases)
+    {
+        const Vec3 o{0.25f, 0.25f, r.z}, d{0.f, 0.f, r.dz};
+        collision::WideBvhHit hit{};
+        const bool any = collision::WideBvhTraceShadow(tlas.data(), count, blas.data(), tris.data(), instances.data(),
+                                                        o, d, 0.f, r.length);
+        const bool closest = collision::WideBvhTraceShadowClosest(tlas.data(), count, blas.data(), tris.data(),
+                                                                  instances.data(), o, d, 0.f, r.length, hit);
+        CHECK_EQ(ctx, any, r.expected >= 0.f);
+        CHECK_EQ(ctx, closest, any);
+        if (closest)
+            CHECK(ctx, std::fabs(hit.t - r.expected) < 1e-5f);
+    }
+#if defined(_WIN32) && defined(KROM_DX11_BACKEND)
+    std::vector<WarpTraceRay> rays;
+    for (const Ray& r : cases)
+        rays.push_back({{0.25f, 0.25f, r.z}, r.length, {0.f, 0.f, r.dz}, 0u});
+    std::vector<uint32_t> result;
+    if (!RunWarpTrace(ctx, tlas, blas, tris, instances, rays, result, true))
+        return;
+    for (size_t i = 0u; i < rays.size(); ++i)
+    {
+        const float expected = cases[i].expected;
+        const uint32_t* g = result.data() + i * 4u;
+        CHECK_EQ(ctx, g[0] != 0xFFFFFFFFu, expected >= 0.f);
+        CHECK_EQ(ctx, g[2] != 0u, expected >= 0.f);
+        CHECK_EQ(ctx, g[3], 0u);
+        float distance = 0.f;
+        std::memcpy(&distance, g, sizeof(distance));
+        if (expected >= 0.f)
+            CHECK(ctx, std::fabs(distance - expected) < 1e-5f);
+    }
+#endif
+}
 
 void TestSurfaceCacheTraceOnWarp(test::TestContext& ctx)
 {
@@ -3377,6 +3580,8 @@ int RunGiTests()
          .Add("Wide BVH: deep trees stay within the stack, no hit lost", TestWideBvhDeepTreesKeepHits)
          .Add("Wide BVH: deep trees of KROM's builders, no hit lost", TestWideBvhStaggeredBuildsKeepHits)
          .Add("Scene BVH from the ECS (MeshSceneBvh)", TestMeshSceneBvhFromWorld)
+         .Add("Scene BVH: shared worlds, flag uploads and last user release", TestSharedSceneBvh)
+         .Add("Scene BVH: shadow queries on CPU and WARP", TestShadowQueries)
          .Add("Scene BVH timings (1000 / 10000 instances)", TestSceneBvhTimings)
          .Add("Surface cache shaders compile for DX11 and Vulkan", TestSurfaceCacheShadersCompile)
          .Add("Radiance cascades: sizes match the shader, memory bounded", TestRadianceCascadesSizes)

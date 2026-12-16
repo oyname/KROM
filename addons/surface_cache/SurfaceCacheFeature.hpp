@@ -18,7 +18,8 @@
 
 namespace engine::renderer::addons::surface_cache {
 
-std::unique_ptr<IEngineFeature> CreateSurfaceCacheFeature(std::shared_ptr<SurfaceCacheGpuResources>* outResources);
+std::unique_ptr<IEngineFeature> CreateSurfaceCacheFeature(std::shared_ptr<SurfaceCacheGpuResources>* outResources,
+    std::shared_ptr<scene_bvh::SceneBvhResources> scene = {});
 
 // Starts a measuring run (SurfaceCacheBench): warm-up, then kFrames frames
 // averaged, then one log line per ray kind. backend and label go into the lines.

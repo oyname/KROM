@@ -2,7 +2,7 @@
 // KROM Engine - shaders/surface_cache_lighting.hlsl
 // Direct light of the local lights (point, spot) at a point of the scene, for
 // the kernels of the radiance cache and the final gather (doc/PLAN_GI.md,
-// package 5). Needs surface_cache_trace.hlsl and the PerFrame block
+// package 5). Needs scene_bvh_trace.hlsl and the PerFrame block
 // (surface_cache_common.hlsl) in front.
 // =============================================================================
 #ifndef KROM_SURFACE_CACHE_LIGHTING_HLSL

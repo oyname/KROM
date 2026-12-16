@@ -1,0 +1,218 @@
+#include "SceneBvhFeature.hpp"
+#include "core/Debug.hpp"
+#include "renderer/RenderExtractionContext.hpp"
+#include "renderer/RenderFrameTypes.hpp"
+#include <algorithm>
+#include <utility>
+
+namespace engine::renderer::addons::scene_bvh {
+
+namespace {
+
+void DestroyWorld(IDevice& device, SceneBvhWorld& state)
+{
+    for (BufferHandle handle : {state.gpu.tlasNodes, state.gpu.blasNodes, state.gpu.blasTriangles, state.gpu.instances})
+        if (handle.IsValid())
+            device.DestroyBuffer(handle);
+    state.gpu = {};
+    state.ready = false;
+}
+
+class Extraction final : public ISceneExtractionStep
+{
+public:
+    explicit Extraction(std::shared_ptr<SceneBvhResources> shared) : resources(std::move(shared)) {}
+    std::string_view GetName() const noexcept override { return "scene_bvh.extract"; }
+    void Extract(const SceneExtractionContext& ctx) const override
+    {
+        if (!device)
+            return;
+        if (auto world = resources->Update(*device, ctx))
+            ctx.GetOrCreateFrameData<SceneBvhFrameData>(kFrameName).world = std::move(world);
+    }
+    std::shared_ptr<SceneBvhResources> resources;
+    IDevice* device = nullptr;
+};
+
+class SceneBvhFeature final : public IEngineFeature
+{
+public:
+    explicit SceneBvhFeature(std::shared_ptr<SceneBvhResources> shared)
+        : m_step(std::make_shared<Extraction>(std::move(shared))) {}
+    std::string_view GetName() const noexcept override { return "krom-scene-bvh"; }
+    FeatureID GetID() const noexcept override { return FeatureID::FromString("krom-scene-bvh"); }
+    void Register(FeatureRegistrationContext& context) override { context.RegisterSceneExtractionStep(m_step); }
+    bool Initialize(const FeatureInitializationContext& context) override
+    {
+        m_step->device = &context.device;
+        return true;
+    }
+    void Shutdown(const FeatureShutdownContext&) override
+    {
+        if (m_step->device)
+            m_step->resources->Release(*m_step->device);
+        m_step->device = nullptr;
+    }
+private:
+    std::shared_ptr<Extraction> m_step;
+};
+
+} // namespace
+
+std::unique_ptr<IEngineFeature> CreateSceneBvhFeature(std::shared_ptr<SceneBvhResources> resources)
+{
+    return resources ? std::make_unique<SceneBvhFeature>(std::move(resources)) : nullptr;
+}
+
+void BindSceneBvh(ICommandList& cmd, const SceneBvhGpu& gpu, ShaderStageMask stage)
+{
+    cmd.SetShaderResource(0u, gpu.tlasNodes, stage);
+    cmd.SetShaderResource(1u, gpu.blasNodes, stage);
+    cmd.SetShaderResource(2u, gpu.blasTriangles, stage);
+    cmd.SetShaderResource(3u, gpu.instances, stage);
+}
+
+bool EnsureStructuredBuffer(IDevice& device, BufferHandle& buffer, uint64_t& capacity, uint64_t count,
+                            uint32_t stride, bool unorderedAccess, const char* debugName)
+{
+    const uint64_t needed = std::max<uint64_t>(count, 1u);
+    if (buffer.IsValid() && capacity >= needed)
+        return true;
+    if (buffer.IsValid())
+        device.DestroyBuffer(buffer);
+    const uint64_t grown = std::max<uint64_t>(needed + needed / 2u, 64u);
+    BufferDesc desc{};
+    desc.byteSize = grown * stride;
+    desc.stride = stride;
+    desc.type = BufferType::Structured;
+    desc.usage = ResourceUsage::ShaderResource | ResourceUsage::CopyDest | ResourceUsage::CopySource;
+    if (unorderedAccess)
+        desc.usage = desc.usage | ResourceUsage::UnorderedAccess;
+    desc.access = MemoryAccess::GpuOnly;
+    desc.initialState = ResourceState::ShaderRead;
+    desc.debugName = debugName;
+    buffer = device.CreateBuffer(desc);
+    capacity = buffer.IsValid() ? grown : 0u;
+    if (!buffer.IsValid())
+        Debug::LogError("SceneBvhFeature.cpp: buffer '%s' (%llu bytes) could not be created", debugName,
+                        static_cast<unsigned long long>(desc.byteSize));
+    return buffer.IsValid();
+}
+
+void SceneBvhResources::RegisterUser(User user, std::function<bool()> requested)
+{
+    m_users[user] = std::move(requested);
+}
+
+void SceneBvhResources::UnregisterUser(User user)
+{
+    m_users.erase(user);
+}
+
+uint32_t SceneBvhResources::Requests() const
+{
+    uint32_t mask = 0u;
+    for (const auto& [user, requested] : m_users)
+        if (requested && requested())
+            mask |= static_cast<uint32_t>(user);
+    return mask;
+}
+
+void SceneBvhResources::Release(IDevice& device)
+{
+    for (auto& [id, world] : m_worlds)
+        DestroyWorld(device, *world);
+    m_worlds.clear();
+    m_indexById.clear();
+    m_materialIds.clear();
+    std::vector<collision::GpuBvhInstance>().swap(m_scratch);
+}
+
+std::shared_ptr<const SceneBvhWorld> SceneBvhResources::Update(IDevice& device, const SceneExtractionContext& ctx)
+{
+    if (!Requests())
+    {
+        if (!m_worlds.empty() || !m_materialIds.empty())
+            Release(device);
+        return {};
+    }
+    // Main views only. Different worlds may reuse an ECS address after a scene load.
+    if (!ctx.view || !ctx.view->enableDepthPrepass || !ctx.assetRegistry)
+        return {};
+    constexpr uint64_t kIdleFrames = 300u;
+    for (auto it = m_worlds.begin(); it != m_worlds.end();)
+    {
+        if (ctx.frameId > it->second->lastFrame && ctx.frameId - it->second->lastFrame > kIdleFrames)
+        {
+            DestroyWorld(device, *it->second);
+            it = m_worlds.erase(it);
+        }
+        else
+            ++it;
+    }
+    auto& world = m_worlds[ctx.world.InstanceId()];
+    if (!world)
+        world = std::make_shared<SceneBvhWorld>();
+    if (world->updates == 0u || world->lastFrame != ctx.frameId)
+    {
+        world->lastFrame = ctx.frameId;
+        ++world->updates;
+        world->bvh.SetJobSystem(ctx.jobSystem);
+        world->bvh.Update(ctx.world, *ctx.assetRegistry, ctx.materials);
+        world->ready = Upload(device, *world);
+    }
+    return world->ready ? world : nullptr;
+}
+
+bool SceneBvhResources::Upload(IDevice& device, SceneBvhWorld& world)
+{
+    const collision::SceneBvh& scene = world.bvh.Scene();
+    SceneBvhGpu& g = world.gpu;
+    const auto upload = [&](BufferHandle& buffer, uint64_t& capacity, const auto& data, const char* name)
+    {
+        const uint32_t stride = sizeof(data[0]);
+        if (!EnsureStructuredBuffer(device, buffer, capacity, data.size(), stride, false, name))
+            return false;
+        if (!data.empty())
+            device.UploadBufferData(buffer, data.data(), data.size() * stride);
+        return true;
+    };
+    if (scene.BlasPoolVersion() != g.uploadedBlasVersion)
+    {
+        if (!upload(g.blasNodes, g.blasNodeCapacity, scene.WideBlasNodes(), "SceneBvh_BlasNodes") ||
+            !upload(g.blasTriangles, g.blasTriangleCapacity, scene.BlasTriangles(), "SceneBvh_BlasTriangles"))
+            return false;
+        g.uploadedBlasVersion = scene.BlasPoolVersion();
+        ++g.blasUploads;
+    }
+    if (scene.GeometryVersion() != g.uploadedGeometryVersion)
+    {
+        const auto& nodes = scene.WideTlasNodes();
+        if (!upload(g.tlasNodes, g.tlasCapacity, nodes, "SceneBvh_TlasNodes"))
+            return false;
+        g.uploadedGeometryVersion = scene.GeometryVersion();
+        g.tlasNodeCount = static_cast<uint32_t>(nodes.size());
+        g.triangleCount = scene.InstancedTriangleCount();
+        ++g.tlasUploads;
+    }
+    if (scene.Version() != g.uploadedVersion || scene.BlasPoolVersion() != g.uploadedInstanceBlasVersion)
+    {
+        m_scratch = scene.WideInstances();
+        for (auto& instance : m_scratch)
+        {
+            const auto [it, added] = m_indexById.try_emplace(instance.materialId, static_cast<uint32_t>(m_materialIds.size()));
+            if (added)
+                m_materialIds.push_back(instance.materialId);
+            instance.materialId = it->second;
+        }
+        if (!upload(g.instances, g.instanceCapacity, m_scratch, "SceneBvh_Instances"))
+            return false;
+        g.uploadedVersion = scene.Version();
+        g.uploadedInstanceBlasVersion = scene.BlasPoolVersion();
+        g.instanceCount = scene.InstanceCount();
+        ++g.uploads;
+    }
+    return true;
+}
+
+} // namespace engine::renderer::addons::scene_bvh

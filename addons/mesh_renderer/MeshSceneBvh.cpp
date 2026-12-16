@@ -8,6 +8,7 @@
 #include "ecs/Components.hpp"
 #include "ecs/World.hpp"
 #include "jobs/JobSystem.hpp"
+#include "renderer/MaterialSystem.hpp"
 
 namespace engine::mesh_renderer {
 
@@ -114,7 +115,8 @@ bool MeshSceneBvh::CollectFinishedBuilds()
     return !done.empty();
 }
 
-void MeshSceneBvh::Update(const ecs::World& world, const assets::AssetRegistry& registry)
+void MeshSceneBvh::Update(const ecs::World& world, const assets::AssetRegistry& registry,
+                          const renderer::MaterialSystem* materialSystem)
 {
     MeshSceneCache& cache = MeshSceneCache::For(world);
     cache.Update(world, &registry);
@@ -125,11 +127,12 @@ void MeshSceneBvh::Update(const ecs::World& world, const assets::AssetRegistry& 
     // the BVH needs its updates: they clear the change list and count instances
     // towards resting.
     if (!buildsFinished && m_hasLastUpdate && m_scene.Settled() && cache.ContentVersion() == m_lastContentVersion &&
-        m_lastRegistry == &registry && m_lastWorldInstance == world.InstanceId())
+        m_lastRegistry == &registry && m_lastMaterials == materialSystem && m_lastWorldInstance == world.InstanceId())
         return;
     m_hasLastUpdate = true;
     m_lastContentVersion = cache.ContentVersion();
     m_lastRegistry = &registry;
+    m_lastMaterials = materialSystem;
     m_lastWorldInstance = world.InstanceId();
 
     ++m_updateCounter;
@@ -176,6 +179,19 @@ void MeshSceneBvh::Update(const ecs::World& world, const assets::AssetRegistry& 
             desc.entity = mesh.entity.value;
             desc.submesh = sub;
             desc.materialId = materials[sub].value;
+            desc.flags = mesh.castShadows ? 0u : collision::kSceneBvhInstanceNoShadow;
+            // Resolved submesh handles are in the runtime MaterialSystem.
+            const auto* compiled = materialSystem ? materialSystem->GetCompiledDesc(materials[sub]) : nullptr;
+            if (compiled)
+            {
+                const auto& policy = compiled->renderState.renderPolicy;
+                if (!policy.castShadows)
+                    desc.flags |= collision::kSceneBvhInstanceNoShadow;
+                if (policy.cull.doubleSided || policy.cull.mode == renderer::MaterialCullMode::None)
+                    desc.flags |= collision::kSceneBvhInstanceDoubleSided;
+                if (policy.alphaTest)
+                    desc.flags |= collision::kSceneBvhInstanceAlphaTest;
+            }
             desc.blas = entry.bvh;
             desc.objectToWorld = mesh.worldMatrix;
             desc.transformVersion = transformVersion;

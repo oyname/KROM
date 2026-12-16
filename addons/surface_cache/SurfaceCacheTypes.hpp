@@ -3,7 +3,7 @@
 // KROM Engine - addons/surface_cache/SurfaceCacheTypes.hpp
 //
 // Surface cache GI (doc/PLAN_GI.md): the scene BVH on the GPU, a compute trace
-// kernel (shaders/surface_cache_trace.hlsl), a debug view and a measuring mode
+// kernel (shaders/scene_bvh_trace.hlsl), a debug view and a measuring mode
 // (package 2); the radiance cache in world space (package 3,
 // shaders/surface_cache_update.hlsl); its resolve into a half-resolution
 // texture the PBR shaders take as indirect diffuse light (package 4,
@@ -12,7 +12,7 @@
 // Off by default. While off nothing is built, uploaded or added to the frame
 // graph; switching it off releases every GPU object again.
 // =============================================================================
-#include "addons/mesh_renderer/MeshSceneBvh.hpp"
+#include "addons/scene_bvh/SceneBvhFeature.hpp"
 #include "renderer/FrameRingBuffer.hpp"
 #include "renderer/IDevice.hpp"
 #include "renderer/RenderFrameConstants.hpp"
@@ -213,28 +213,6 @@ struct SurfaceCacheBenchPass
     float               tMax = 0.0f;  // 0 = unbounded
 };
 
-// The scene BVH of one world on the GPU.
-struct SurfaceCacheSceneGpu
-{
-    BufferHandle tlasNodes;
-    BufferHandle blasNodes;
-    BufferHandle blasTriangles;
-    BufferHandle instances;
-    uint64_t tlasCapacity = 0u;        // elements
-    uint64_t blasNodeCapacity = 0u;
-    uint64_t blasTriangleCapacity = 0u;
-    uint64_t instanceCapacity = 0u;
-    uint64_t uploadedVersion = UINT64_MAX;
-    uint64_t uploadedBlasVersion = UINT64_MAX;
-    // BLAS pool the uploaded instances point into (their wide node offsets follow its layout).
-    uint64_t uploadedInstanceBlasVersion = UINT64_MAX;
-    uint32_t tlasNodeCount = 0u;
-    uint32_t instanceCount = 0u;
-    uint64_t triangleCount = 0u;       // over all instances
-    uint32_t uploads = 0u;             // TLAS/instance uploads so far (diagnostics)
-    uint32_t blasUploads = 0u;
-};
-
 // The radiance cache of one world (package 3): an open-addressing hash grid in
 // persistent buffers, held by the add-on (the render graph has no buffer
 // import, doc/PLAN_GI.md finding 5).
@@ -279,8 +257,8 @@ struct SurfaceCacheGrid
 
 struct SurfaceCacheWorldState
 {
-    mesh_renderer::MeshSceneBvh bvh;
-    SurfaceCacheSceneGpu        gpu;
+    std::shared_ptr<const scene_bvh::SceneBvhWorld> scene;
+    uint64_t collectedUpdate = 0u;
     SurfaceCacheGrid            grid;
     uint32_t                    idleExtractions = 0u;
 };
@@ -301,18 +279,7 @@ struct SurfaceCacheMaterialTable
     BufferHandle buffer;               // 2 float4 per entry
     uint64_t     capacity = 0u;        // float4 elements
     std::vector<Entry> entries;
-    std::unordered_map<uint32_t, uint32_t> indexById;
 
-    uint32_t IndexOf(uint32_t materialId)
-    {
-        const auto it = indexById.find(materialId);
-        if (it != indexById.end())
-            return it->second;
-        const uint32_t index = static_cast<uint32_t>(entries.size());
-        entries.push_back(Entry{ materialId });
-        indexById.emplace(materialId, index);
-        return index;
-    }
 };
 
 // Final gather of one view (package 5, screen probes): the textures that outlive the frame
@@ -468,6 +435,7 @@ struct SurfaceCacheGpuResources
     std::vector<BufferHandle> constants;      // per-dispatch constant buffers, used round-robin
     uint32_t     constantIndex = 0u;
 
+    std::shared_ptr<scene_bvh::SceneBvhResources> sceneBvh;
     std::unordered_map<const ecs::World*, std::shared_ptr<SurfaceCacheWorldState>> worlds;
     // Final gather state per view: world and scene output target (0: the backbuffer).
     struct ViewKey

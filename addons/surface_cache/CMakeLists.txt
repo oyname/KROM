@@ -15,6 +15,6 @@ target_link_libraries(engine_surface_cache
         engine_renderer_runtime_layer
         engine_shader_layer
         engine_forward
-        engine_mesh_renderer
+        engine_scene_bvh
         engine_lighting
 )
