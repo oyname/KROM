@@ -135,6 +135,8 @@ struct PSInput
     float2 texCoord        : TEXCOORD0;
     float3 scaledLocalPosition : TEXCOORD4;
     float2 meshUV : TEXCOORD5;
+    // Object origin in world space, constant per draw (meshlet debug colour).
+    nointerpolation float3 objectOriginWS : TEXCOORD6;
 };
 
 static const float PI = 3.14159265358979323846f;
@@ -159,6 +161,10 @@ static const uint DBG_DISABLE_GTAO      = 1u << 21;
 static const uint DBG_VIEW_CONTACT_SHADOW    = 1u << 22;
 static const uint DBG_DISABLE_CONTACT_SHADOW = 1u << 23;
 static const uint DBG_VIEW_SHADOW_CASCADE    = 1u << 24;
+static const uint DBG_VIEW_MESHLETS          = 1u << 25;
+// Must match kMeshletMaxTriangles: in the meshlet view every meshlet fills exactly
+// this many triangles of the index buffer (GpuResourceRuntime pads with degenerates).
+static const uint KROM_MESHLET_DEBUG_TRIANGLES = 124u;
 static const uint FORWARD_PLUS_TILE_SIZE = 16u;
 
 float3 SafeNormalize(float3 v)
@@ -804,9 +810,23 @@ float KromShadowMaskVisibility(uint lightIndex, float2 pixelPos)
 #ifdef KROM_DEPTH_PREPASS
 void main(PSInput IN)
 #else
-float4 KROM_PBR_ENTRY(PSInput IN) : SV_Target
+float4 KROM_PBR_ENTRY(PSInput IN, uint kromPrimitiveId : SV_PrimitiveID) : SV_Target
 #endif
 {
+#ifndef KROM_DEPTH_PREPASS
+    if (debugFlags & DBG_VIEW_MESHLETS)
+    {
+        // Meshlet number per draw, mixed with the object origin so that meshlet 0
+        // of different objects does not share one colour.
+        const uint3 o = asuint(IN.objectOriginWS);
+        uint h = (kromPrimitiveId / KROM_MESHLET_DEBUG_TRIANGLES) * 2654435761u
+               ^ (o.x * 73856093u) ^ (o.y * 19349663u) ^ (o.z * 83492791u);
+        h ^= h >> 15; h *= 0x2C1B3C6Du; h ^= h >> 12;
+        const float3 c = float3((h & 0xFFu), ((h >> 8) & 0xFFu), ((h >> 16) & 0xFFu)) / 255.0f;
+        const float shade = 0.55f + 0.45f * saturate(dot(normalize(IN.normalWS), normalize(float3(0.3f, 0.8f, 0.5f))));
+        return float4((0.25f + 0.75f * c) * shade, 1.0f);
+    }
+#endif
     gKromShadowPixelPos = IN.positionCS.xy;
 #if !defined(KROM_SHADOWS_NONE)
     gKromShadowDpdx = ddx(IN.positionWS);

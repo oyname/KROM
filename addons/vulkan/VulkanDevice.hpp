@@ -902,6 +902,7 @@ namespace engine::renderer::vulkan {
         bool m_imageCubeArraySupported = false;
         bool m_drawIndirectFirstInstance = false;
         bool m_multiDrawIndirect = false;
+        bool m_geometryShaderSupported = false;
         VkQueryPool m_timestampQueryPool = VK_NULL_HANDLE;
         float m_timestampPeriod = 1.0f;
         bool m_timestampSupported = false;

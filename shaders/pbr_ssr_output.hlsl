@@ -54,10 +54,11 @@ struct KromSsrPSOutput
 
 #define KROM_PBR_ENTRY KromShadePixel
 #define KROM_PBR_SSR_MAIN(InputType)                     \
-    KromSsrPSOutput main(InputType IN)                   \
+    KromSsrPSOutput main(InputType IN,                   \
+                         uint kromPrimitiveId : SV_PrimitiveID) \
     {                                                    \
         KromSsrPSOutput o;                               \
-        o.color           = KromShadePixel(IN);          \
+        o.color           = KromShadePixel(IN, kromPrimitiveId); \
         o.normalRoughness = gKromSsrNormalRoughness;     \
         o.specularWeight  = gKromSsrSpecularWeight;      \
         o.specularLight   = gKromSsrSpecularLight;       \

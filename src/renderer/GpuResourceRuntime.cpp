@@ -1219,7 +1219,12 @@ const GpuResourceRuntime::GpuMeshEntry* GpuResourceRuntime::GetOrUploadMeshImpl(
         ? layoutHash
         : ComputeVertexLayoutHash(uploadLayout);
 
-    const MeshCacheKey key{ mesh.value, submeshIndex, uploadLayoutHash };
+    // Meshlet-Debugansicht: eigener Index-Buffer, eigener Cache-Eintrag.
+    const bool meshletOrder = m_meshletDebugOrder && !sub.meshlets.Empty()
+        && std::all_of(sub.meshlets.meshlets.begin(), sub.meshlets.meshlets.end(),
+                       [](const assets::Meshlet& m) { return m.triangleCount <= assets::kMeshletMaxTriangles; });
+    const MeshCacheKey key{ mesh.value, submeshIndex,
+                            meshletOrder ? (uploadLayoutHash ^ 0x4D53484Cu) : uploadLayoutHash };
     auto it = m_meshCache.find(key);
     if (it != m_meshCache.end() && it->second.uploaded &&
         it->second.geometryRevision == meshAsset->geometryRevision)
@@ -1294,9 +1299,30 @@ const GpuResourceRuntime::GpuMeshEntry* GpuResourceRuntime::GetOrUploadMeshImpl(
                         meshAsset->debugName.c_str());
         return nullptr;
     }
+    // Meshlet-Debugansicht: Dreiecke je Meshlet hintereinander, mit degenerierten
+    // Dreiecken auf kMeshletMaxTriangles aufgefüllt, damit der Pixelshader das Meshlet
+    // aus SV_PrimitiveID ableiten kann.
+    std::vector<uint32_t> meshletIndices;
+    if (meshletOrder)
+    {
+        const auto& ml = sub.meshlets;
+        meshletIndices.reserve(ml.meshlets.size() * assets::kMeshletMaxTriangles * 3u);
+        for (const assets::Meshlet& m : ml.meshlets)
+        {
+            for (uint32_t t = 0; t < m.triangleCount; ++t)
+                for (uint32_t k = 0; k < 3u; ++k)
+                    meshletIndices.push_back(
+                        ml.meshletVertices[m.vertexOffset + ml.meshletTriangles[m.triangleOffset + t * 3u + k]]);
+            const uint32_t pad = ml.meshletVertices[m.vertexOffset];
+            for (uint32_t t = m.triangleCount; t < assets::kMeshletMaxTriangles; ++t)
+                meshletIndices.insert(meshletIndices.end(), { pad, pad, pad });
+        }
+    }
+    const std::vector<uint32_t>& uploadIndices = meshletOrder ? meshletIndices : sub.indices;
+
     // Index-Buffer anlegen und hochladen
     BufferDesc ibDesc{};
-    ibDesc.byteSize     = static_cast<uint64_t>(sub.indices.size() * sizeof(uint32_t));
+    ibDesc.byteSize     = static_cast<uint64_t>(uploadIndices.size() * sizeof(uint32_t));
     ibDesc.stride       = sizeof(uint32_t);
     ibDesc.type         = BufferType::Index;
     ibDesc.usage        = ResourceUsage::IndexBuffer;
@@ -1316,14 +1342,14 @@ const GpuResourceRuntime::GpuMeshEntry* GpuResourceRuntime::GetOrUploadMeshImpl(
     EnqueueBufferUpload(vb, vbData.data(), vbData.size(), 0u,
                         ResourceState::VertexBuffer, vbDesc.debugName.c_str());
     TrackAllocation(ibDesc.byteSize, m_device->QueryBufferAllocation(ib));
-    EnqueueBufferUpload(ib, sub.indices.data(),
+    EnqueueBufferUpload(ib, uploadIndices.data(),
                         static_cast<size_t>(ibDesc.byteSize), 0u,
                         ResourceState::IndexBuffer, ibDesc.debugName.c_str());
 
     GpuMeshEntry entry;
     entry.vertexBuffer = vb;
     entry.indexBuffer  = ib;
-    entry.indexCount   = static_cast<uint32_t>(sub.indices.size());
+    entry.indexCount   = static_cast<uint32_t>(uploadIndices.size());
     entry.vertexStride = stride;
     entry.layoutHash   = uploadLayoutHash;
     entry.uploaded     = true;

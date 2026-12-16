@@ -782,6 +782,9 @@ static void DrawViewportViewMenu(EditorFrameContext& ctx)
         ImGui::SetItemTooltip("%s", Translate("settings.shadow_cascade_debug_tip"));
         ImGui::EndMenu();
     }
+    if (ImGui::MenuItem(Translate("view.meshlets"), nullptr, state.editorDebugFlags == DBG_VIEW_MESHLETS))
+        pick(DBG_VIEW_MESHLETS, 0u, 0u);
+    ImGui::SetItemTooltip("%s", Translate("view.meshlets_tip"));
     if (ImGui::BeginMenu(Translate("probe.scene_title")))
     {
         for (uint32_t i = 1u; i < 4u; ++i)
@@ -864,8 +867,6 @@ static void DrawViewportViewMenu(EditorFrameContext& ctx)
     ImGui::SetItemTooltip("%s", Translate("toolbar.grid_tip"));
     ImGui::MenuItem(Translate("toolbar.icons"), nullptr, &state.showEditorIcons);
     ImGui::SetItemTooltip("%s", Translate("toolbar.icons_tip"));
-    ImGui::MenuItem(Translate("view.meshlet_bounds"), nullptr, &state.showMeshletBounds);
-    ImGui::SetItemTooltip("%s", Translate("view.meshlet_bounds_tip"));
     ImGui::MenuItem(Translate("settings.show_selection_outline"), nullptr, &state.showSelectionOutline);
     ImGui::MenuItem(Translate("toolbar.preview"), nullptr, &state.showCameraPreview);
     ImGui::SetItemTooltip("%s", Translate("toolbar.preview_tip"));

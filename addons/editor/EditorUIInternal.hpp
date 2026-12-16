@@ -252,7 +252,6 @@ void RunEditorHistoryShortcuts(EditorFrameContext& ctx);
 void UpdateSnapAxis(EditorFrameContext& ctx);
 void SnapEntityToSurface(EditorFrameContext& ctx);
 void DrawOBBDebugLines(EditorFrameContext& ctx);
-void DrawMeshletDebugLines(EditorFrameContext& ctx);
 void DrawPhysicsColliderLines(EditorFrameContext& ctx);
 void DrawReflectionProbeLines(EditorFrameContext& ctx);
 void DrawPostProcessVolumeLines(EditorFrameContext& ctx);

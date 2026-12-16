@@ -306,6 +306,7 @@ constexpr DebugViewName kDebugViews[] = {
     {"ibl_diffuse",         renderer::DBG_VIEW_IBL_DIFF,           ""},
     {"ibl_specular",        renderer::DBG_VIEW_IBL_SPEC,           ""},
     {"fresnel_f0",          renderer::DBG_VIEW_FRESNEL_F0,         ""},
+    {"meshlets",            renderer::DBG_VIEW_MESHLETS,           ""},
 };
 
 std::string DebugViewNameOf(uint32_t flags)

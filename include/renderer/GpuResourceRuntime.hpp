@@ -169,6 +169,12 @@ public:
         MeshHandle mesh, uint32_t submeshIndex,
         assets::AssetRegistry& registry);
 
+    // Meshlet-Debugansicht: Index-Buffer von Submeshes mit Meshlets in Meshlet-Reihenfolge,
+    // jedes Meshlet auf kMeshletMaxTriangles aufgefüllt (Meshlet = SV_PrimitiveID / 124).
+    // Eigene Cache-Einträge; ausgeschaltet gilt wieder der normale Index-Buffer.
+    void SetMeshletDebugOrder(bool enabled) noexcept { m_meshletDebugOrder = enabled; }
+    [[nodiscard]] bool GetMeshletDebugOrder() const noexcept { return m_meshletDebugOrder; }
+
     // Gibt true zurück wenn das Mesh bereits mit dem angegebenen Layout hochgeladen ist
     [[nodiscard]] bool IsMeshUploaded(MeshHandle mesh, uint32_t submeshIndex,
                                       uint32_t layoutHash = 0u) const noexcept;
@@ -316,6 +322,7 @@ private:
     std::unordered_map<uint64_t, GpuMeshletEntry> m_meshletCache;
 
     Stats m_stats{};
+    bool  m_meshletDebugOrder = false;
 };
 
 } // namespace engine::renderer

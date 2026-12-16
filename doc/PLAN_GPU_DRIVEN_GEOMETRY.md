@@ -13,8 +13,11 @@ Stand: 2026-12-13 · Zielbackends: Vulkan, DX11 (DX12 später). OpenGL wird nich
 >   `dot(normalize(apex - cam), axis) >= cutoff` nie verwirft.
 > - Der GPU-Meshlet-Cache in `GpuResourceRuntime` ersetzt Einträge bei neuer `geometryRevision`
 >   (Hot-Reload) wie der Mesh-Cache.
-> - Editor: Schalter „Meshlet-Bounds“ im Ansichtsmenü der Viewport-Toolbar (Abschnitt Overlays)
->   zeichnet Spheres und Cone-Achsen des selektierten Mesh. Die Meshlet-Zahl im Inspector fehlt noch.
+> - Editor: Debugansicht „Meshlets“ im Ansichtsmenü (MCP: `debug_view "meshlets"`, Bit 25) färbt jedes
+>   Meshlet, gemischt mit der Objektposition. Dafür lädt der Renderer den Index-Buffer in Meshlet-Reihenfolge,
+>   je Meshlet auf 124 Dreiecke aufgefüllt; der Pixelshader rechnet SV_PrimitiveID / 124. Vulkan braucht
+>   dafür das Feature `geometryShader`. Submeshes ohne Meshlets zeigen Blöcke zu 124 Dreiecken.
+>   Die Meshlet-Zahl im Inspector fehlt noch.
 > - Schritt 2 ist offen und muss mit dem Hi-Z-/GPU-Culling-Pfad in main abgeglichen werden
 >   (`addons/forward/GpuOcclusion.*`, `GpuDrawSettings.hpp`, Indirect-Args existieren dort schon).
 >   Die Zeilenangaben in Schritt 2 stammen aus dem alten Klon.

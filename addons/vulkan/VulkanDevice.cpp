@@ -561,6 +561,8 @@ namespace engine::renderer::vulkan {
         m_imageCubeArraySupported = deviceFeatures.imageCubeArray == VK_TRUE;
         m_drawIndirectFirstInstance = deviceFeatures.drawIndirectFirstInstance == VK_TRUE;
         m_multiDrawIndirect = deviceFeatures.multiDrawIndirect == VK_TRUE;
+        // SV_PrimitiveID in pixel shaders needs the Geometry capability in SPIR-V.
+        m_geometryShaderSupported = deviceFeatures.geometryShader == VK_TRUE;
 
         uint32_t familyCount = 0u;
         vkGetPhysicalDeviceQueueFamilyProperties(m_physicalDevice, &familyCount, nullptr);
@@ -762,6 +764,7 @@ namespace engine::renderer::vulkan {
         enabledFeatures.imageCubeArray = m_imageCubeArraySupported ? VK_TRUE : VK_FALSE;
         enabledFeatures.drawIndirectFirstInstance = m_drawIndirectFirstInstance ? VK_TRUE : VK_FALSE;
         enabledFeatures.multiDrawIndirect = m_multiDrawIndirect ? VK_TRUE : VK_FALSE;
+        enabledFeatures.geometryShader = m_geometryShaderSupported ? VK_TRUE : VK_FALSE;
 
         VkDeviceCreateInfo ci{ VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
         ci.pNext = &dynamicRendering;

@@ -1,6 +1,7 @@
 #include "renderer/FrameUploadStage.hpp"
 #include "renderer/runtime/MaterialRuntimeBridge.hpp"
 #include "renderer/runtime/MaterialRuntimeDesc.hpp"
+#include "renderer/RenderFrameConstants.hpp"
 #include "core/Debug.hpp"
 #include <cstring>
 #include <functional>
@@ -82,6 +83,7 @@ bool FrameUploadStage::CommitUploads(const FrameUploadStageContext& context,
         device->GetShaderTargetProfile() != assets::ShaderTargetProfile::Null;
 
     assets::AssetRegistry* assetReg = context.shaderRuntime.GetAssetRegistry();
+    context.gpuRuntime.SetMeshletDebugOrder((context.view.debugFlags & DBG_VIEW_MESHLETS) != 0u);
     if (assetReg)
     {
         // Frame-lokaler Cache: vermeidet doppelte GetOrUploadMesh-Aufrufe für

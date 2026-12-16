@@ -92,6 +92,8 @@ struct VSOutput
     float2 texCoord       : TEXCOORD0;
     float3 scaledLocalPosition : TEXCOORD4;
     float2 meshUV : TEXCOORD5;
+    // Object origin in world space, constant per draw (meshlet debug colour).
+    nointerpolation float3 objectOriginWS : TEXCOORD6;
 };
 
 float3 SafeNormalizeVS(float3 v)
@@ -120,6 +122,11 @@ VSOutput main(VSInput IN)
     OUT.tangentWS       = float4(T, IN.tangent.w);
     OUT.texCoord        = IN.texCoord * uvScale + uvOffset;
     OUT.meshUV          = IN.texCoord;
+#ifdef KROM_INSTANCED
+    OUT.objectOriginWS  = KromObjectPositionWS(float3(0.0f, 0.0f, 0.0f), objectIndex).xyz;
+#else
+    OUT.objectOriginWS  = KromObjectPositionWS(float3(0.0f, 0.0f, 0.0f)).xyz;
+#endif
 #ifdef KROM_INSTANCED
     OUT.scaledLocalPosition = boxTileSize > 0.0f ? KromScaledLocalPosition(IN.position, IN.instanceId) : 0.0f;
 #else
