@@ -10,6 +10,7 @@
 #include "rendergraph/CompiledFrame.hpp"
 #include "core/Debug.hpp"
 #include <algorithm>
+#include <cmath>
 #include <string>
 
 namespace engine::renderer::addons::contact_shadow {
@@ -36,6 +37,46 @@ bool ContactShadowWantsSceneBvh(const ContactShadowGpuResources& res) noexcept
 {
     return res.initialized && res.bvhReady && res.settings.enabled &&
            res.settings.mode != ContactShadowMode::ScreenSpace;
+}
+
+uint32_t FillContactShadowMarchBoxes(ContactShadowPassConstants& c, const ContactShadowCasterBox* boxes,
+                                     size_t count, const float* cameraPos) noexcept
+{
+    uint32_t n = 0u;
+    for (size_t i = 0u; i < count; ++i)
+    {
+        const ContactShadowCasterBox& b = boxes[i];
+        float e[3];
+        for (int k = 0; k < 3; ++k)
+            e[k] = std::max(b.extents[k], 0.f) + kContactShadowMarchBoxMargin;
+        if (cameraPos)
+        {
+            // Distance from the camera to the box: no contact shadow beyond the fade.
+            float d2 = 0.f;
+            for (int k = 0; k < 3; ++k)
+            {
+                const float d = std::max(std::fabs(cameraPos[k] - b.center[k]) - e[k], 0.f);
+                d2 += d * d;
+            }
+            if (!(d2 <= kContactShadowMarchDistance * kContactShadowMarchDistance))
+                continue;   // also NaN
+        }
+        if (n == kContactShadowMaxMarchBoxes)
+        {
+            c.marchBoxCount = kContactShadowMarchEverywhere;
+            return c.marchBoxCount;
+        }
+        for (int k = 0; k < 3; ++k)
+        {
+            c.marchBoxCenter[n][k] = b.center[k];
+            c.marchBoxExtent[n][k] = e[k];
+        }
+        c.marchBoxCenter[n][3] = 0.f;
+        c.marchBoxExtent[n][3] = 0.f;
+        ++n;
+    }
+    c.marchBoxCount = n;
+    return n;
 }
 
 const char* ContactShadowModeName(ContactShadowMode mode) noexcept
@@ -138,10 +179,39 @@ static const std::string kTracePsHlsl = std::string(kPerFramePrefixHlsl) + R"(
 // ContactShadowPassConstants (ContactShadowPass.hpp), CBSlots::PerPass.
 cbuffer ContactShadowPassParams : register(b3)
 {
-    uint  csPassMode;          // ContactShadowMode: 0 screen space, 1 hybrid, 2 ray
-    uint  csTlasNodeCount;     // 0 = empty scene
-    uint2 _csPassPad;
+    uint   csPassMode;          // ContactShadowMode: 0 screen space, 1 hybrid, 2 ray
+    uint   csTlasNodeCount;     // 0 = empty scene
+    uint   csMarchBoxCount;     // hybrid: boxes below, 0xFFFFFFFF = march everywhere
+    uint   _csPassPad;
+    float4 csMarchBoxCenter[7]; // kContactShadowMaxMarchBoxes
+    float4 csMarchBoxExtent[7];
 };
+
+// Hybrid: does the contact ray pass a shadow caster the BVH lacks? Slab test of
+// the segment P + L t, t in [0, rayLen], against each box.
+bool ContactRayNeedsMarch(float3 P, float3 L, float rayLen)
+{
+    if (csMarchBoxCount == 0xFFFFFFFFu)
+        return true;
+    const float3 Ls = float3(abs(L.x) < 1e-6f ? 1e-6f : L.x,
+                             abs(L.y) < 1e-6f ? 1e-6f : L.y,
+                             abs(L.z) < 1e-6f ? 1e-6f : L.z);
+    const float3 invL = 1.0f / Ls;
+    [loop] for (uint b = 0u; b < csMarchBoxCount && b < 7u; ++b)
+    {
+        const float3 c  = csMarchBoxCenter[b].xyz;
+        const float3 e  = csMarchBoxExtent[b].xyz;
+        const float3 t1 = (c - e - P) * invL;
+        const float3 t2 = (c + e - P) * invL;
+        const float3 tn = min(t1, t2);
+        const float3 tf = max(t1, t2);
+        const float tNear = max(max(tn.x, tn.y), max(tn.z, 0.0f));
+        const float tFar  = min(min(tf.x, tf.y), min(tf.z, rayLen));
+        if (tNear <= tFar)
+            return true;
+    }
+    return false;
+}
 #endif
 static const uint CS_MODE_HYBRID = 1u;
 static const uint CS_MODE_RAY    = 2u;
@@ -266,31 +336,25 @@ float2 main(PSInput IN) : SV_TARGET
 
 #ifdef KROM_CONTACT_SHADOW_BVH
     const uint mode = csPassMode;
+    // Hybrid marches only where the ray passes a caster the BVH lacks.
+    const bool march = mode != CS_MODE_RAY &&
+                       (mode != CS_MODE_HYBRID || ContactRayNeedsMarch(P, L, rayLen));
 #else
     const uint mode = 0u;
+    const bool march = true;
 #endif
     float occlusion = 0.0f;
-    // The depth buffer cannot decide: the ray left the view, or a ray point lay
-    // behind a surface by more than the assumed occluder depth (whatever is
-    // there is hidden). Hybrid sends a BVH ray only for these pixels.
-    bool uncertain = false;
-    [loop] for (uint i = 0u; i < steps && mode != CS_MODE_RAY; ++i)
+    [loop] for (uint i = 0u; i < steps && march; ++i)
     {
         const float  t = (float(i) + jitter) * stepLen + stepLen * 0.25f;
         const float3 S = P + Ng * normalOffset + L * t;
         const float4 clip = mul(viewProjMatrix, float4(S, 1.0f));
         if (clip.w <= 1e-5f)
-        {
-            uncertain = true;
             break;
-        }
         const float2 ndc = clip.xy / clip.w;
         const float2 suv = float2(ndc.x * 0.5f + 0.5f, 0.5f - ndc.y * 0.5f);
         if (any(suv < 0.0f) || any(suv > 1.0f))
-        {
-            uncertain = true;
             break;
-        }
 
         const int2  sp = int2(suv * size);
         const float sd = LoadDepth(sp);
@@ -318,14 +382,13 @@ float2 main(PSInput IN) : SV_TARGET
             occlusion = rayFade * edgeFade;
             break;
         }
-        if (delta >= thickness + t * 0.5f)
-            uncertain = true;
     }
 #ifdef KROM_CONTACT_SHADOW_BVH
     // The ray through the scene BVH: the same falloff over the distance to the
     // occluder. Both faces count (TraceContactClosest): the distance is where the
     // ray enters it, so a thick object still shadows the ground at its foot.
-    if (mode == CS_MODE_RAY || (mode == CS_MODE_HYBRID && uncertain && occlusion <= 0.0f))
+    // Hybrid keeps the darker of march and ray.
+    if ((mode == CS_MODE_RAY || mode == CS_MODE_HYBRID) && occlusion < 1.0f)
     {
         // The position comes from the depth buffer; its error grows with distance.
         const float bvhOffset = 0.005f + z * 0.001f;
@@ -334,7 +397,7 @@ float2 main(PSInput IN) : SV_TARGET
         if (TraceContactClosest(P + Ng * bvhOffset, L, 0.0f, rayLen, csTlasNodeCount, hitDistance, stats))
         {
             const float d = saturate(hitDistance / rayLen);
-            occlusion = 1.0f - d * d * (3.0f - 2.0f * d);
+            occlusion = max(occlusion, 1.0f - d * d * (3.0f - 2.0f * d));
         }
     }
 #endif
@@ -621,6 +684,21 @@ void ContactShadowPass::BuildPass(const PassBuildContext& ctx) const
                 ContactShadowPassConstants c{};
                 c.mode = static_cast<uint32_t>(mode);
                 c.tlasNodeCount = world->gpu.tlasNodeCount;
+                if (mode == ContactShadowMode::Hybrid)
+                {
+                    const auto& missing = world->bvh.MissingCasters();
+                    res->casterScratch.resize(missing.size());
+                    for (size_t i = 0u; i < missing.size(); ++i)
+                    {
+                        ContactShadowCasterBox& b = res->casterScratch[i];
+                        b.center[0] = missing[i].center.x;  b.center[1] = missing[i].center.y;  b.center[2] = missing[i].center.z;
+                        b.extents[0] = missing[i].extents.x; b.extents[1] = missing[i].extents.y; b.extents[2] = missing[i].extents.z;
+                    }
+                    const FrameConstants* fc = rtBindings ? rtBindings->scene.perFrameConstantsData : nullptr;
+                    if (FillContactShadowMarchBoxes(c, res->casterScratch.data(), res->casterScratch.size(),
+                                                    fc ? fc->cameraPosition : nullptr) != 0u)
+                        ++res->marchBoxFrames;
+                }
                 res->passConstantIndex = (res->passConstantIndex + 1u) % static_cast<uint32_t>(res->passConstants.size());
                 passCb = res->passConstants[res->passConstantIndex];
                 ec.device->UploadBufferData(passCb, &c, sizeof(c));

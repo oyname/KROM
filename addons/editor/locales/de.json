@@ -530,7 +530,7 @@
   "contact_shadow.mode_screen": "Bildschirm",
   "contact_shadow.mode_hybrid": "Hybrid",
   "contact_shadow.mode_ray": "Strahl",
-  "contact_shadow.mode_tip": "Bildschirm: Der Strahl läuft durch den Tiefenpuffer. Hybrid (experimentell): Wo der Tiefenpuffer nicht entscheiden kann (Strahl verlässt das Bild oder läuft hinter ein Objekt), findet ein Strahl durch die Szenen-BVH den Verdecker. Strahl: nur der BVH-Strahl, für Vergleiche. Hybrid und Strahl brauchen ein Backend mit Compute; Skinned Meshes sind noch nicht in der BVH.",
+  "contact_shadow.mode_tip": "Bildschirm: Der Strahl läuft durch den Tiefenpuffer. Hybrid: Ein Strahl durch die Szenen-BVH, dazu der Tiefenpuffer-Strahl, wo Schattenwerfer liegen, die der BVH fehlen (Skinned Meshes, Assets, die noch laden). Ohne solche Objekte so schnell wie Strahl. Strahl: nur der BVH-Strahl; Skinned Meshes werfen dann keinen Kontaktschatten. Hybrid und Strahl brauchen ein Backend mit Compute.",
   "shading.title": "Shading (BRDF)",
   "shading.visibility": "Höhenkorrelierte Visibility",
   "shading.visibility_tip": "Direktes Glanzlicht mit höhenkorrelierter Smith-GGX-Visibility statt der getrennten Schlick-GGX-Form. Aus = bisherige Rechnung.",

@@ -14,12 +14,12 @@ namespace engine::renderer::addons::contact_shadow {
 
 // How the contact shadow ray finds its occluder.
 //   ScreenSpace: ray march through the depth buffer (all backends).
-//   Hybrid:      the depth march first; where it cannot decide (the ray leaves
-//                the screen or passes behind the visible surface) a ray through
-//                the scene BVH. Catches occluders outside the view or hidden
-//                behind other geometry.
-//   Ray:         only the scene BVH ray (reference for comparisons). Misses what
-//                the BVH lacks (skinned meshes until phase 4).
+//   Hybrid:      a ray through the scene BVH everywhere, and the depth march
+//                only where the ray passes a shadow caster the BVH lacks
+//                (skinned meshes, assets still loading, BLAS still building;
+//                MeshSceneBvh::MissingCasters). The result is the darker of both.
+//                Without such casters nearby it costs the same as Ray.
+//   Ray:         only the scene BVH ray. Misses what the BVH lacks.
 // Hybrid and Ray need the scene BVH (compute-capable backend); without it the
 // pass falls back to ScreenSpace.
 enum class ContactShadowMode : uint32_t { ScreenSpace = 0u, Hybrid = 1u, Ray = 2u };
@@ -58,14 +58,41 @@ struct ContactShadowFrameParams
 static_assert(sizeof(ContactShadowFrameParams) == 32u, "ContactShadowFrameParams must fill two slots");
 inline constexpr FrameParameterBlockDesc kContactShadowFrameParameterBlock{"krom-contact-shadow", 3u, 2u};
 
+// Hybrid: boxes (world space) of shadow casters the BVH lacks. A pixel whose
+// contact ray passes one of them also runs the depth march. More casters
+// within kContactShadowMarchDistance than fit: the march runs everywhere.
+inline constexpr uint32_t kContactShadowMaxMarchBoxes   = 7u;
+inline constexpr uint32_t kContactShadowMarchEverywhere = 0xFFFFFFFFu;
+// Contact shadows fade out by this distance (kFadeEnd in the trace shader).
+inline constexpr float    kContactShadowMarchDistance   = 50.0f;
+// Grows each box: skinned meshes move away from the bounds of their bind pose.
+inline constexpr float    kContactShadowMarchBoxMargin  = 0.1f;
+
 // Constants of the BVH trace variants (register b3, CBSlots::PerPass).
 struct ContactShadowPassConstants
 {
     uint32_t mode = 0u;            // ContactShadowMode
     uint32_t tlasNodeCount = 0u;   // 0 = empty scene
-    uint32_t pad[2] = {};
+    uint32_t marchBoxCount = 0u;   // Hybrid: boxes below, or kContactShadowMarchEverywhere
+    uint32_t pad = 0u;
+    float    marchBoxCenter[kContactShadowMaxMarchBoxes][4] = {};   // xyz, w unused
+    float    marchBoxExtent[kContactShadowMaxMarchBoxes][4] = {};   // half size xyz incl. margin
 };
-static_assert(sizeof(ContactShadowPassConstants) == 16u, "ContactShadowPassConstants is one float4");
+static_assert(sizeof(ContactShadowPassConstants) == 16u + 32u * kContactShadowMaxMarchBoxes,
+              "ContactShadowPassConstants: layout of cbuffer ContactShadowPassParams");
+static_assert(sizeof(ContactShadowPassConstants) <= 256u, "one constant buffer slot of 256 bytes");
+
+// A box of a shadow caster the BVH lacks (MeshSceneBvh::MissingCaster).
+struct ContactShadowCasterBox
+{
+    float center[3] = {};
+    float extents[3] = {};
+};
+// Fills marchBoxCount / marchBoxCenter / marchBoxExtent for Hybrid. Boxes farther
+// from the camera than kContactShadowMarchDistance are left out (cameraPos null:
+// none). Returns marchBoxCount.
+uint32_t FillContactShadowMarchBoxes(ContactShadowPassConstants& c, const ContactShadowCasterBox* boxes,
+                                     size_t count, const float* cameraPos) noexcept;
 
 struct ContactShadowGpuResources
 {
@@ -91,6 +118,8 @@ struct ContactShadowGpuResources
     // Diagnostics: traces drawn with the BVH variant / with the depth-only one.
     uint64_t              bvhTraces = 0u;
     uint64_t              screenTraces = 0u;
+    uint64_t              marchBoxFrames = 0u;   // Hybrid traces with march boxes (or everywhere)
+    std::vector<ContactShadowCasterBox> casterScratch;   // executor only
 };
 
 // The mode the trace actually runs in: Hybrid / Ray only with BVH pipelines and a

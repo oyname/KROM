@@ -530,7 +530,7 @@
   "contact_shadow.mode_screen": "Screen",
   "contact_shadow.mode_hybrid": "Hybrid",
   "contact_shadow.mode_ray": "Ray",
-  "contact_shadow.mode_tip": "Screen: the ray marches through the depth buffer. Hybrid (experimental): where the depth buffer cannot decide (ray leaves the screen or passes behind an object), a ray through the scene BVH finds the occluder. Ray: only the scene BVH ray, for comparisons. Hybrid and Ray need GI-capable backends (compute); skinned meshes are not in the BVH yet.",
+  "contact_shadow.mode_tip": "Screen: the ray marches through the depth buffer. Hybrid: a ray through the scene BVH, plus the depth march where shadow casters lie that the BVH lacks (skinned meshes, assets still loading). Without those as fast as Ray. Ray: only the scene BVH ray; skinned meshes then cast no contact shadow. Hybrid and Ray need a backend with compute.",
   "shading.title": "Shading (BRDF)",
   "shading.visibility": "Height-correlated visibility",
   "shading.visibility_tip": "Direct specular with height-correlated Smith GGX visibility instead of the separable Schlick-GGX form. Off = former shading.",

@@ -98,6 +98,7 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
+#include <limits>
 
 #if defined(_WIN32) && defined(KROM_DX11_BACKEND)
 #ifndef NOMINMAX
@@ -2200,6 +2201,50 @@ static void TestContactShadowPassRecipe(test::TestContext& ctx)
         CHECK(ctx, !cs::ParseContactShadowMode("", parsed));
         CHECK(ctx, parsed == cs::ContactShadowMode::Ray);   // unchanged on failure
         CHECK(ctx, cs::ContactShadowModeName(static_cast<cs::ContactShadowMode>(3u)) == nullptr);
+    }
+    {
+        // Hybrid: boxes of shadow casters the BVH lacks.
+        const auto box = [](float x, float y, float z, float e) {
+            cs::ContactShadowCasterBox b{};
+            b.center[0] = x; b.center[1] = y; b.center[2] = z;
+            b.extents[0] = b.extents[1] = b.extents[2] = e;
+            return b;
+        };
+        const float camera[3] = { 0.f, 1.f, 0.f };
+        cs::ContactShadowPassConstants c{};
+        CHECK_EQ(ctx, cs::FillContactShadowMarchBoxes(c, nullptr, 0u, camera), 0u);
+        CHECK_EQ(ctx, c.marchBoxCount, 0u);
+
+        // Near boxes are copied with the margin; one beyond the fade distance is left out.
+        const cs::ContactShadowCasterBox some[] = { box(2.f, 0.5f, -3.f, 0.4f),
+                                                    box(0.f, 0.f, -200.f, 1.f),
+                                                    box(-1.f, 1.f, 1.f, -0.5f) };   // negative: no size, margin only
+        CHECK_EQ(ctx, cs::FillContactShadowMarchBoxes(c, some, 3u, camera), 2u);
+        CHECK_EQ(ctx, c.marchBoxCenter[0][0], 2.f);
+        CHECK_EQ(ctx, c.marchBoxCenter[0][2], -3.f);
+        CHECK(ctx, std::fabs(c.marchBoxExtent[0][1] - (0.4f + cs::kContactShadowMarchBoxMargin)) < 1e-6f);
+        CHECK_EQ(ctx, c.marchBoxCenter[1][0], -1.f);
+        CHECK(ctx, std::fabs(c.marchBoxExtent[1][0] - cs::kContactShadowMarchBoxMargin) < 1e-6f);
+        // A big box far away still counts when the camera is near its surface.
+        const cs::ContactShadowCasterBox big[] = { box(0.f, 0.f, -100.f, 60.f) };
+        CHECK_EQ(ctx, cs::FillContactShadowMarchBoxes(c, big, 1u, camera), 1u);
+        // Without a camera nothing is left out by distance.
+        CHECK_EQ(ctx, cs::FillContactShadowMarchBoxes(c, some, 3u, nullptr), 3u);
+        // NaN positions are dropped, not kept.
+        const float nan = std::numeric_limits<float>::quiet_NaN();
+        const cs::ContactShadowCasterBox bad[] = { box(nan, 0.f, 0.f, 1.f) };
+        CHECK_EQ(ctx, cs::FillContactShadowMarchBoxes(c, bad, 1u, camera), 0u);
+
+        // Exactly as many as fit: all of them; one more: the march runs everywhere.
+        std::vector<cs::ContactShadowCasterBox> many;
+        for (uint32_t i = 0u; i < cs::kContactShadowMaxMarchBoxes; ++i)
+            many.push_back(box(static_cast<float>(i), 0.f, 0.f, 0.5f));
+        CHECK_EQ(ctx, cs::FillContactShadowMarchBoxes(c, many.data(), many.size(), camera), cs::kContactShadowMaxMarchBoxes);
+        many.push_back(box(0.f, 0.f, -300.f, 0.5f));   // far: does not count
+        CHECK_EQ(ctx, cs::FillContactShadowMarchBoxes(c, many.data(), many.size(), camera), cs::kContactShadowMaxMarchBoxes);
+        many.push_back(box(1.f, 2.f, 3.f, 0.5f));
+        CHECK_EQ(ctx, cs::FillContactShadowMarchBoxes(c, many.data(), many.size(), camera), cs::kContactShadowMarchEverywhere);
+        CHECK_EQ(ctx, c.marchBoxCount, cs::kContactShadowMarchEverywhere);
     }
 
     registry.ShutdownAll(FeatureShutdownContext{});
