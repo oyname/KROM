@@ -168,6 +168,7 @@ void OptimizeRenderQueueForInstancing(RenderQueue& queue,
 {
     queue.instanceObjectConstants.clear();
     queue.instanceEntities.clear();
+    queue.instanceBounds.clear();
     if (!structuredPerObjectEnabled || queue.objectConstants.empty())
         return;
 
@@ -176,6 +177,7 @@ void OptimizeRenderQueueForInstancing(RenderQueue& queue,
         instanceCountUpperBound += list.items.size();
     queue.instanceObjectConstants.reserve(instanceCountUpperBound);
     queue.instanceEntities.reserve(instanceCountUpperBound);
+    queue.instanceBounds.reserve(instanceCountUpperBound);
 
     for (DrawList& list : queue.lists)
     {
@@ -208,6 +210,8 @@ void OptimizeRenderQueueForInstancing(RenderQueue& queue,
                 item.firstInstance = static_cast<uint32_t>(queue.instanceObjectConstants.size());
                 queue.instanceObjectConstants.push_back(queue.objectConstants[item.cbOffset]);
                 queue.instanceEntities.push_back(item.entity);
+                queue.instanceBounds.push_back(
+                    RenderQueue::InstanceBounds{ item.boundsCenter, item.boundsExtents, item.submeshIndex, item.realBounds });
             }
             else
             {
@@ -264,6 +268,7 @@ void RenderSceneStorage::AddRenderable(EntityID entity, MeshHandle mesh, Materia
     proxy.boundsCenter    = boundsCenter;
     proxy.boundsExtents   = boundsExtents;
     proxy.boundsRadius    = boundsRadius;
+    proxy.realBounds      = true;   // given by the caller
     proxy.layerMask       = layerMask;
     proxy.castShadows     = castShadows;
     proxy.visible         = true;
@@ -417,6 +422,7 @@ DrawItem MakeDrawItem(const RenderProxy& proxy, const MaterialDrawInfo& info, fl
     item.boundsCenter  = proxy.boundsCenter;
     item.boundsExtents = proxy.boundsExtents;
     item.hasBounds     = true;
+    item.realBounds    = proxy.realBounds;
 
     const RenderPassID pass = isShadow ? StandardRenderPasses::Shadow() : info.opaquePass;
     const uint32_t materialKey = proxy.material.IsValid() ? proxy.material.Index() : 0u;

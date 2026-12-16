@@ -736,7 +736,8 @@ enum class ToolbarGlyph { Save, Select, Deselect, Move, Rotate, Scale, Local, Wo
 // the overlays the editor draws over the scene, and the particle preview.
 static bool ViewportDebugViewActive(const EditorState& state)
 {
-    return state.editorDebugFlags != 0u || state.probeDebugView > 0u || state.surfaceCacheDebugView > 0u;
+    return state.editorDebugFlags != 0u || state.probeDebugView > 0u || state.surfaceCacheDebugView > 0u ||
+           state.hizDebugView;
 }
 
 static void DrawViewportViewMenu(EditorFrameContext& ctx)
@@ -762,6 +763,7 @@ static void DrawViewportViewMenu(EditorFrameContext& ctx)
         state.editorDebugFlags = flags;
         state.probeDebugView = probe;
         state.surfaceCacheDebugView = gi;
+        state.hizDebugView = false;
         if (ctx.setEditorDebugFlags)
             ctx.setEditorDebugFlags(flags);
     };
@@ -821,6 +823,39 @@ static void DrawViewportViewMenu(EditorFrameContext& ctx)
             ImGui::DragFloat(Translate("surface_cache.distance"), &state.surfaceCacheDistance, 1.f / 300.f,
                              1.f, 500.f, "%.0f m", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
         }
+        ImGui::EndMenu();
+    }
+
+    if (ctx.hizAvailable && ImGui::BeginMenu(Translate("hiz.title")))
+    {
+        if (ImGui::MenuItem(Translate("hiz.view"), nullptr, state.hizDebugView))
+        {
+            const bool on = !state.hizDebugView;
+            pick(0u, 0u, 0u);
+            state.hizDebugView = on;
+        }
+        ImGui::SetItemTooltip("%s", Translate("hiz.view_tip"));
+        if (state.hizDebugView)
+        {
+            ImGui::SetNextItemWidth(140.f);
+            ImGui::SliderInt(Translate("hiz.mip"), &state.hizDebugMip, 0, 15, "%d", ImGuiSliderFlags_AlwaysClamp);
+            const char* channels[] = { Translate("hiz.nearest"), Translate("hiz.farthest") };
+            ImGui::SetNextItemWidth(140.f);
+            ImGui::Combo(Translate("hiz.channel"), &state.hizDebugChannel, channels, 2);
+        }
+        ImGui::EndMenu();
+    }
+
+    if (ctx.drawIndirectAvailable && ImGui::BeginMenu(Translate("gpu_draw.title")))
+    {
+        ImGui::MenuItem(Translate("gpu_draw.indirect"), nullptr, &state.gpuIndirectOpaque);
+        ImGui::SetItemTooltip("%s", Translate("gpu_draw.indirect_tip"));
+        ImGui::MenuItem(Translate("gpu_draw.occlusion"), nullptr, &state.gpuOcclusion);
+        ImGui::SetItemTooltip("%s", Translate("gpu_draw.occlusion_tip"));
+        ImGui::BeginDisabled(!state.gpuOcclusion);
+        ImGui::MenuItem(Translate("gpu_draw.freeze"), nullptr, &state.gpuOcclusionFreeze);
+        ImGui::SetItemTooltip("%s", Translate("gpu_draw.freeze_tip"));
+        ImGui::EndDisabled();
         ImGui::EndMenu();
     }
 
@@ -1852,6 +1887,11 @@ static void DrawProjectRenderSettings(EditorFrameContext& ctx)
         value_ui::SliderFloat(TranslateLabel("ssr.thickness", "Thickness").c_str(), &rendering.ssrThickness, 0.01f, 5.0f, "%.2f",
                            ImGuiSliderFlags_Logarithmic);
         ImGui::SetItemTooltip("%s", Translate("ssr.thickness_tip"));
+        const char* traceModes[] = { Translate("ssr.trace_linear"), Translate("ssr.trace_hiz") };
+        int traceMode = rendering.ssrHiZTrace ? 1 : 0;
+        if (value_ui::Segmented(TranslateLabel("ssr.trace_mode", "Trace").c_str(), &traceMode, traceModes, IM_ARRAYSIZE(traceModes)))
+            rendering.ssrHiZTrace = traceMode == 1;
+        ImGui::SetItemTooltip("%s", Translate("ssr.trace_mode_tip"));
         ImGui::PopID();
     }, "ssr.enabled_tip");
 

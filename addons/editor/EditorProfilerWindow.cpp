@@ -580,6 +580,9 @@ void DrawPerfMiniOverlay(const EditorFrameContext& ctx)
             ImGui::SameLine();
             ImGui::TextDisabled("GPU %.1f ms", gpuMs);
         }
+        if (ctx.occlusionStatsValid)
+            ImGui::TextDisabled(Translate("gpu_draw.stats"), ctx.occlusionStats[0], ctx.occlusionStats[1],
+                                ctx.occlusionStats[2], ctx.occlusionStats[3]);
     }
     ImGui::End();
 }

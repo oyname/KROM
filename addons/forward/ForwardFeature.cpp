@@ -3,6 +3,7 @@
 #include "addons/forward/ForwardPlusLighting.hpp"
 #include "addons/forward/ForwardSmaa.hpp"
 #include "addons/forward/ForwardTaa.hpp"
+#include "addons/forward/GpuOcclusion.hpp"
 #include "addons/forward/ForwardSceneBindings.hpp"
 #include "addons/forward/StandardFramePipeline.hpp"
 #include "addons/lighting/LightingFrameData.hpp"
@@ -42,6 +43,23 @@ namespace engine::renderer::addons::forward {
                 return false;
             const ShaderVariantFlag flags = MaterialRuntimeBridge::BuildShaderVariantFlags(materials, item.material);
             return HasFlag(flags, ShaderVariantFlag::Instanced);
+        }
+
+        // The items of a scene pass: editor gizmos are drawn by the editor's own
+        // passes over the finished image. A depth-tested gizmo (camera model) drawn
+        // here as well would z-fight with that second draw as soon as TAA offsets
+        // this frame's projection by a sub-pixel amount. GPU culling prepares the
+        // same list, so the item order must match the draws.
+        [[nodiscard]] DrawList SceneDrawList(const DrawList& list)
+        {
+            DrawList sceneList{};
+            sceneList.passId = list.passId;
+            sceneList.sorted = list.sorted;
+            sceneList.items.reserve(list.items.size());
+            for (const DrawItem& item : list.items)
+                if ((item.layerMask & (LAYER_EDITOR_GIZMO_OVERLAY_MASK | LAYER_EDITOR_GIZMO_DEPTH)) == 0u)
+                    sceneList.items.push_back(item);
+            return sceneList;
         }
 
         constexpr const char* kSkyFullscreenVsHlsl = R"(struct VSOutput
@@ -1137,16 +1155,25 @@ float4 main(PSInput IN) : SV_TARGET
                 , m_postAAResources(std::make_shared<PostAAGpuResources>())
                 , m_taaResources(std::move(taaResources))
             {
+                if (m_config.gpuDrawSettings && m_config.hizResources)
+                    m_occlusion = std::make_shared<GpuOcclusion>(m_config.gpuDrawSettings, m_config.hizResources);
             }
 
             [[nodiscard]] uint64_t GetStructureRevision() const noexcept override
             {
                 const uint64_t autoExposure = AutoExposureWanted() ? 1u : 0u;
+                const uint64_t occlusion = OcclusionWanted() ? 1u : 0u;
                 if (!m_msaa)
-                    return 1u | (autoExposure << 16u);
+                    return 1u | (autoExposure << 16u) | (occlusion << 17u);
                 return static_cast<uint64_t>(m_msaa->EffectiveSamples())
                     | (static_cast<uint64_t>(m_msaa->EffectivePostAA()) << 8u)
-                    | (autoExposure << 16u);
+                    | (autoExposure << 16u) | (occlusion << 17u);
+            }
+
+            [[nodiscard]] bool OcclusionWanted() const noexcept
+            {
+                return m_occlusion && m_config.gpuDrawSettings &&
+                       m_config.gpuDrawSettings->occlusionCulling.load(std::memory_order_relaxed);
             }
 
             std::string_view GetName() const noexcept override
@@ -1266,11 +1293,39 @@ float4 main(PSInput IN) : SV_TARGET
                 auto runtime = context.runtimeBindings;
 
                 const auto executeDrawList =
-                    [runtime](const DrawList& list, const rendergraph::RGExecContext& execCtx, SceneDepthMode depthMode)
+                    [runtime, gpuDraw = m_config.gpuDrawSettings, argsPool = m_indirectArgs](
+                        const DrawList& list, const rendergraph::RGExecContext& execCtx, SceneDepthMode depthMode,
+                        const GpuOcclusion::DrawSource* cull)
                     {
+                        // GPU occlusion culling: items marked cullable draw their
+                        // compacted instances from GPU-written arguments; the others
+                        // draw directly. The late prepass (onlyCullable) draws only
+                        // the culled items.
+                        const bool culling = cull && cull->active && cull->cullable &&
+                                             cull->cullable->size() == list.items.size();
                         if (!execCtx.cmd || list.items.empty() || !runtime ||
                             !runtime->material.shaderRuntime || !runtime->material.materials)
                             return;
+
+                        // Debug (GpuDrawSettings::indirectOpaque): the opaque items drawn
+                        // with DrawIndexedIndirect from arguments written here, one record
+                        // per item in list order, the same values as the direct draw.
+                        BufferHandle indirectArgs = BufferHandle::Invalid();
+                        IDevice* drawDevice = runtime->material.shaderRuntime->GetDevice();
+                        if (gpuDraw && argsPool && drawDevice && list.passId == StandardRenderPasses::Opaque() &&
+                            gpuDraw->indirectOpaque.load(std::memory_order_relaxed) && drawDevice->SupportsDrawIndirect())
+                        {
+                            std::vector<DrawIndexedIndirectArgs> args(list.items.size());
+                            for (size_t i = 0u; i < list.items.size(); ++i)
+                            {
+                                const auto& it = list.items[i];
+                                args[i] = DrawIndexedIndirectArgs{ it.gpuIndexCount, it.instanceCount, 0u, 0,
+                                                                   it.firstInstance };
+                            }
+                            indirectArgs = argsPool->Upload(*drawDevice, args.data(),
+                                                            args.size() * sizeof(DrawIndexedIndirectArgs));
+                        }
+                        size_t itemIndex = 0u;
 
                         // materialBound: wurde BindMaterialWithRange mindestens einmal
                         // erfolgreich aufgerufen? Nur dann darf UpdatePerObjectBinding
@@ -1292,7 +1347,11 @@ float4 main(PSInput IN) : SV_TARGET
 
                         for (const auto& item : list.items)
                         {
+                            const size_t drawIndex = itemIndex++;
                             if (!item.hasGpuData())
+                                continue;
+                            const bool culledItem = culling && (*cull->cullable)[drawIndex] != 0u;
+                            if (culling && cull->onlyCullable && !culledItem)
                                 continue;
 
                             using CpuClock = std::chrono::steady_clock;
@@ -1373,7 +1432,8 @@ float4 main(PSInput IN) : SV_TARGET
                             if (structuredPerObject)
                             {
                                 execCtx.cmd->SetShaderResource(BufSRVSlots::ObjectConstants,
-                                                               runtime->resources.perObjectStructured,
+                                                               culledItem ? cull->perObject
+                                                                          : runtime->resources.perObjectStructured,
                                                                ShaderStageMask::Vertex);
                             }
 
@@ -1395,7 +1455,19 @@ float4 main(PSInput IN) : SV_TARGET
                                 lastBoneBuffer = item.boneBuffer;
                                 boneSlotSet    = true;
                             }
-                            execCtx.cmd->DrawIndexed(item.gpuIndexCount, item.instanceCount, 0u, 0, item.firstInstance);
+                            if (culledItem)
+                            {
+                                execCtx.cmd->DrawIndexedIndirect(cull->args,
+                                    cull->argsOffset + drawIndex * sizeof(DrawIndexedIndirectArgs));
+                            }
+                            else if (indirectArgs.IsValid())
+                            {
+                                execCtx.cmd->DrawIndexedIndirect(indirectArgs,
+                                                                 drawIndex * sizeof(DrawIndexedIndirectArgs));
+                                gpuDraw->indirectDraws.fetch_add(1u, std::memory_order_relaxed);
+                            }
+                            else
+                                execCtx.cmd->DrawIndexed(item.gpuIndexCount, item.instanceCount, 0u, 0, item.firstInstance);
                             if (profileOpaque)
                             {
                                 runtime->opaqueCpu.drawMs += std::chrono::duration<float, std::milli>(CpuClock::now() - drawStart).count();
@@ -1405,7 +1477,8 @@ float4 main(PSInput IN) : SV_TARGET
                     };
                 const auto executeSceneDrawList =
                     [executeDrawList, runtime](const DrawList& list, const rendergraph::RGExecContext& execCtx,
-                                               uint32_t samples, SceneDepthMode depthMode)
+                                               uint32_t samples, SceneDepthMode depthMode,
+                                               const GpuOcclusion::DrawSource* cull = nullptr)
                     {
                         // Material pipelines must match the active scene target's sample count.
                         ShaderRuntime* shaderRuntime = runtime ? runtime->material.shaderRuntime : nullptr;
@@ -1420,22 +1493,9 @@ float4 main(PSInput IN) : SV_TARGET
                         if (list.items.empty())
                             return;
 
-                        DrawList sceneList{};
-                        sceneList.passId = list.passId;
-                        sceneList.sorted = list.sorted;
-                        sceneList.items.reserve(list.items.size());
-                        for (const DrawItem& item : list.items)
-                        {
-                            // Editor gizmos are drawn by the editor's own passes over the
-                            // finished image. A depth-tested gizmo (camera model) drawn here
-                            // as well would z-fight with that second draw as soon as TAA
-                            // offsets this frame's projection by a sub-pixel amount.
-                            if ((item.layerMask & (LAYER_EDITOR_GIZMO_OVERLAY_MASK | LAYER_EDITOR_GIZMO_DEPTH)) != 0u)
-                                continue;
-                            sceneList.items.push_back(item);
-                        }
+                        const DrawList sceneList = SceneDrawList(list);
                         if (!sceneList.items.empty())
-                            executeDrawList(sceneList, execCtx, depthMode);
+                            executeDrawList(sceneList, execCtx, depthMode, cull);
                     };
 
                 struct PipelineState
@@ -1443,11 +1503,16 @@ float4 main(PSInput IN) : SV_TARGET
                     StandardFrameBuildResult resources{};
                     bool ready = false;
                     bool depthPrepass = false;
+                    bool gpuOcclusion = false;
                     bool sceneComposite = false;
                     // Formats of the extra colour targets the opaque pass binds
                     // (FrameRecipe::sceneOutputs of the contributors).
                     std::array<Format, kMaxExtraColorTargets> opaqueOutputFormats{};
                     uint32_t opaqueOutputCount = 0u;
+                    // Forward+ and shadow buffers the opaque pass bound this frame;
+                    // the transparent pass binds them again (a pass in between, such
+                    // as SSR, may have used the same registers).
+                    std::array<BufferHandle, 5> forwardPlusBuffers{};
                 };
                 auto pipelineState = std::make_shared<PipelineState>();
 
@@ -1484,19 +1549,47 @@ float4 main(PSInput IN) : SV_TARGET
                         });
                 }
 
+                // GPU occlusion culling of this view (main views with a depth
+                // prepass): phase 1 before the prepass, phase 2 and a late
+                // prepass after it, the opaque pass draws both sets.
+                const uint64_t viewKey = static_cast<uint64_t>(context.sceneOutputRT.value);
+                const bool occlusionWanted = OcclusionWanted() && buildDevice && context.enableDepthPrepass &&
+                                             m_occlusion->Active(*buildDevice);
+                if (m_config.hizResources)
+                {
+                    if (occlusionWanted)
+                        m_config.hizResources->Request(hiz::kHiZRequestCulling);
+                    else if (!OcclusionWanted())
+                        m_config.hizResources->Release(hiz::kHiZRequestCulling);
+                }
+                // Switched off: the views' culling buffers go (the graph is rebuilt
+                // on the switch; frames in flight keep theirs until retired).
+                if (m_occlusion && buildDevice && !OcclusionWanted())
+                    m_occlusion->ReleaseViews(buildDevice);
+                if (occlusionWanted)
+                    m_device = buildDevice;
+                const std::shared_ptr<GpuOcclusion> occlusion = occlusionWanted ? m_occlusion : nullptr;
+
                 const auto drawOpaqueList =
-                    [runtime, executeSceneDrawList, pipelineState, msaaSamples](
-                        const rendergraph::RGExecContext& ec, SceneDepthMode depthMode)
+                    [runtime, executeSceneDrawList, pipelineState, msaaSamples, occlusion, viewKey](
+                        const rendergraph::RGExecContext& ec, SceneDepthMode depthMode, GpuCullPass cullPass)
                     {
                         const DrawList* list = runtime->scene.renderQueue->FindList(StandardRenderPasses::Opaque());
                         ShaderRuntime* sr = runtime->material.shaderRuntime;
                         if (!list || !sr)
                             return;
+                        GpuOcclusion::DrawSource source{};
+                        if (occlusion && pipelineState->gpuOcclusion)
+                            source = occlusion->ForPass(viewKey, cullPass);
+                        // Late prepass without a culled frame: nothing to add.
+                        if (cullPass == GpuCullPass::Phase2 && !source.active)
+                            return;
+                        source.onlyCullable = cullPass == GpuCullPass::Phase2;
 
                         // Resolve both material pipelines against the same target formats.
                         sr->SetTargetExtraColorFormats(pipelineState->opaqueOutputFormats.data(),
                                                        pipelineState->opaqueOutputCount);
-                        executeSceneDrawList(*list, ec, msaaSamples, depthMode);
+                        executeSceneDrawList(*list, ec, msaaSamples, depthMode, source.active ? &source : nullptr);
                         sr->SetTargetExtraColorFormats(nullptr, 0u);
                     };
 
@@ -1510,7 +1603,71 @@ float4 main(PSInput IN) : SV_TARGET
                                 ec.cmd->SetShaderResource(TexSlots::PassSRV0,
                                     runtime->material.shaderRuntime->GetWhiteFallbackTexture(),
                                     ShaderStageMask::Fragment);
-                                drawOpaqueList(ec, SceneDepthMode::Prepass);
+                                drawOpaqueList(ec, SceneDepthMode::Prepass, GpuCullPass::Phase1);
+                            }
+                        });
+                }
+
+                if (occlusion)
+                {
+                    callbacks.Register(StandardFrameRecipeBuilder::kGpuCullPhase1Executor,
+                        [runtime, occlusion, viewKey, pipelineState,
+                         depthWidth = context.viewportWidth, depthHeight = context.viewportHeight](
+                            const rendergraph::RGExecContext& ec)
+                        {
+                            const DrawList* list = runtime && runtime->scene.renderQueue
+                                ? runtime->scene.renderQueue->FindList(StandardRenderPasses::Opaque()) : nullptr;
+                            if (!ec.cmd || !ec.device || !list || !runtime->scene.perFrameConstantsData ||
+                                !runtime->material.materials || !pipelineState->gpuOcclusion)
+                            {
+                                // Nothing prepared this frame: the passes draw directly.
+                                occlusion->Skip(viewKey);
+                                return;
+                            }
+                            const DrawList sceneList = SceneDrawList(*list);
+                            GpuOcclusion::FrameInput input{};
+                            input.viewKey = viewKey;
+                            input.opaque = &sceneList;
+                            input.queue = runtime->scene.renderQueue;
+                            input.perObjectStructured = runtime->resources.perObjectStructured;
+                            input.cullable.resize(sceneList.items.size());
+                            for (size_t i = 0u; i < sceneList.items.size(); ++i)
+                                input.cullable[i] = sceneList.items[i].hasGpuData() &&
+                                    CanUseStructuredPerObject(sceneList.items[i], sceneList.passId,
+                                                              *runtime->material.materials,
+                                                              runtime->resources.perObjectStructured) ? 1u : 0u;
+                            const FrameConstants& fc = *runtime->scene.perFrameConstantsData;
+                            input.viewProj = fc.viewProjMatrix;
+                            input.cameraPosition = fc.cameraPosition;
+                            input.cameraForward = fc.cameraForward;
+                            input.depthWidth = depthWidth;
+                            input.depthHeight = depthHeight;
+                            occlusion->RecordPhase1(*ec.device, *ec.cmd, input);
+                        });
+                    callbacks.Register(StandardFrameRecipeBuilder::kGpuCullPhase2Executor,
+                        [occlusion, viewKey, msaaSamples](const rendergraph::RGExecContext& ec)
+                        {
+                            if (!ec.cmd || !ec.device || !ec.resources)
+                                return;
+                            TextureHandle depth = TextureHandle::Invalid();
+                            for (const rendergraph::CompiledResourceSnapshot& snapshot : *ec.resources)
+                                if (snapshot.debugName == StandardFrameRecipeBuilder::kOpaqueDepthResource)
+                                    depth = ec.GetTexture(snapshot.id);
+                            if (depth.IsValid())
+                                ec.cmd->TransitionResource(depth, ResourceState::DepthWrite, ResourceState::DepthRead);
+                            occlusion->RecordPhase2(*ec.device, *ec.cmd, viewKey, depth, msaaSamples);
+                            if (depth.IsValid())
+                                ec.cmd->TransitionResource(depth, ResourceState::DepthRead, ResourceState::DepthWrite);
+                        });
+                    callbacks.Register(StandardFrameRecipeBuilder::kDepthPrepassLateExecutor,
+                        [runtime, drawOpaqueList](const rendergraph::RGExecContext& ec)
+                        {
+                            if (runtime && runtime->scene.renderQueue && runtime->material.shaderRuntime)
+                            {
+                                ec.cmd->SetShaderResource(TexSlots::PassSRV0,
+                                    runtime->material.shaderRuntime->GetWhiteFallbackTexture(),
+                                    ShaderStageMask::Fragment);
+                                drawOpaqueList(ec, SceneDepthMode::Prepass, GpuCullPass::Phase2);
                             }
                         });
                 }
@@ -1676,8 +1833,16 @@ float4 main(PSInput IN) : SV_TARGET
                                                                                   *m_forwardPlusResources);
                                 }
 
+                                pipelineState->forwardPlusBuffers = {};
                                 if (forwardPlusReady)
                                 {
+                                    const auto* shadowData =
+                                        runtime->scene.frameData.GetFrameData<engine::addons::shadow::ShadowFrameData>();
+                                    pipelineState->forwardPlusBuffers = {
+                                        lightBuffer, m_forwardPlusResources->tileHeaderBuffer,
+                                        m_forwardPlusResources->tileIndexBuffer,
+                                        shadowData ? shadowData->gpu.lightBuffer : BufferHandle::Invalid(),
+                                        shadowData ? shadowData->gpu.viewBuffer : BufferHandle::Invalid() };
                                     if (lightBuffer.IsValid())
                                         execCtx.cmd->SetShaderResource(BufSRVSlots::LightBuffer,
                                                                        lightBuffer,
@@ -1718,7 +1883,7 @@ float4 main(PSInput IN) : SV_TARGET
                             runtime->opaqueCpu.setupMs += std::chrono::duration<float, std::milli>(
                                 std::chrono::steady_clock::now() - setupStart).count();
                             drawOpaqueList(execCtx, pipelineState->depthPrepass
-                                ? SceneDepthMode::ReadOnly : SceneDepthMode::Material);
+                                ? SceneDepthMode::ReadOnly : SceneDepthMode::Material, GpuCullPass::All);
                         });
                 }
 
@@ -1759,6 +1924,13 @@ float4 main(PSInput IN) : SV_TARGET
                                     execCtx.cmd->SetShaderResource(binding.slot, binding.texture, ShaderStageMask::Fragment);
                                 }
                             }
+                            constexpr uint32_t kForwardPlusSlots[5] = { BufSRVSlots::LightBuffer, BufSRVSlots::TileHeaders,
+                                                                        BufSRVSlots::LightIndices, BufSRVSlots::ShadowLights,
+                                                                        BufSRVSlots::ShadowViews };
+                            for (size_t i = 0u; i < 5u; ++i)
+                                if (pipelineState->forwardPlusBuffers[i].IsValid())
+                                    execCtx.cmd->SetShaderResource(kForwardPlusSlots[i], pipelineState->forwardPlusBuffers[i],
+                                                                   ShaderStageMask::Fragment);
                             executeSceneDrawList(*list, execCtx,
                                 pipelineState->sceneComposite ? 1u : msaaSamples, SceneDepthMode::Material);
                         });
@@ -2144,7 +2316,7 @@ float4 main(PSInput IN) : SV_TARGET
                                     ec.cmd->SetShaderResource(TexSlots::ShadowMap,
                                         shadowTex, ShaderStageMask::Fragment);
                             }
-                            executeDrawList(list, ec, SceneDepthMode::Material);
+                            executeDrawList(list, ec, SceneDepthMode::Material, nullptr);
                         });
                     const PassBuildContext::PassFrameView passFrame{
                         context.viewportWidth,
@@ -2190,7 +2362,19 @@ float4 main(PSInput IN) : SV_TARGET
                 postContributorRecipe.opaqueInputs.clear();
                 if (!context.enableDepthPrepass)
                     afterDepthRecipe.opaqueInputs.clear();
-                params.depthPrepassEnabled = !afterDepthRecipe.opaqueInputs.empty();
+                // A contributor pass that reads OpaqueDepth (Hi-Z, GTAO, ...) needs
+                // the prepass that makes it, also without opaque inputs.
+                bool readsOpaqueDepth = false;
+                for (const FrameRecipe* r : { &preContributorRecipe, &afterDepthRecipe, &postContributorRecipe,
+                                              &overlayContributorRecipe })
+                    for (const FrameRecipePassDesc& pass : r->passes)
+                        for (const FrameRecipeResourceAccess& access : pass.accesses)
+                            readsOpaqueDepth = readsOpaqueDepth ||
+                                access.resourceName == StandardFrameRecipeBuilder::kOpaqueDepthResource;
+                params.depthPrepassEnabled = !afterDepthRecipe.opaqueInputs.empty() || occlusionWanted ||
+                                             (context.enableDepthPrepass && readsOpaqueDepth);
+                params.gpuOcclusionEnabled = occlusionWanted && params.depthPrepassEnabled;
+                pipelineState->gpuOcclusion = params.gpuOcclusionEnabled;
                 params.sceneCompositeEnabled = hasResource(postContributorRecipe, StandardFrameRecipeBuilder::kSceneCompositeResource);
                 pipelineState->depthPrepass = params.depthPrepassEnabled;
                 pipelineState->sceneComposite = params.sceneCompositeEnabled;
@@ -2437,6 +2621,19 @@ float4 main(PSInput IN) : SV_TARGET
                 return true;
             }
 
+        public:
+            // Buffers the pipeline owns itself (CPU-written indirect arguments).
+            void ReleaseDeviceResources() const
+            {
+                if (m_indirectArgs)
+                    m_indirectArgs->Release(m_device);
+                if (m_occlusion)
+                    m_occlusion->Release(m_device);
+                if (m_config.hizResources)
+                    m_config.hizResources->Release(hiz::kHiZRequestCulling);
+            }
+
+        private:
             void EnsureSkyResources(const RenderPipelineBuildContext& context) const
             {
                 if (!m_config.enableEnvironmentBackground || !m_skyResources || m_skyResources->initialized)
@@ -2464,6 +2661,8 @@ float4 main(PSInput IN) : SV_TARGET
             }
 
             ForwardFeatureConfig m_config;
+            std::shared_ptr<IndirectArgsPool> m_indirectArgs = std::make_shared<IndirectArgsPool>();
+            std::shared_ptr<GpuOcclusion> m_occlusion;
             mutable std::shared_ptr<SkyGpuResources> m_skyResources = std::make_shared<SkyGpuResources>();
             mutable std::shared_ptr<BloomGpuResources> m_bloomResources = std::make_shared<BloomGpuResources>();
             mutable std::shared_ptr<ForwardPlusGpuResources> m_forwardPlusResources = std::make_shared<ForwardPlusGpuResources>();
@@ -2523,6 +2722,8 @@ float4 main(PSInput IN) : SV_TARGET
                     config.postAASettings = std::make_shared<PostAASettings>();
                 if (!config.shadingSettings)
                     config.shadingSettings = std::make_shared<ShadingSettings>();
+                if (!config.gpuDrawSettings)
+                    config.gpuDrawSettings = std::make_shared<GpuDrawSettings>();
                 return config;
             }
 
@@ -2588,6 +2789,8 @@ float4 main(PSInput IN) : SV_TARGET
             void Shutdown(const FeatureShutdownContext& context) override
             {
                 (void)context;
+                if (m_pipeline)
+                    static_cast<const ForwardRenderPipeline*>(m_pipeline.get())->ReleaseDeviceResources();
                 m_pipeline.reset();
                 m_skyResources.reset();
                 m_bloomResources.reset();

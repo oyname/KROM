@@ -266,6 +266,8 @@ public:
     void SetScissor(int32_t x, int32_t y, uint32_t w, uint32_t h) override;
     void Draw(uint32_t verts, uint32_t inst, uint32_t firstVert, uint32_t firstInst) override;
     void DrawIndexed(uint32_t idx, uint32_t inst, uint32_t firstIdx, int32_t voff, uint32_t firstInst) override;
+    void DrawIndirect(BufferHandle args, uint64_t byteOffset, uint32_t drawCount, uint32_t stride) override;
+    void DrawIndexedIndirect(BufferHandle args, uint64_t byteOffset, uint32_t drawCount, uint32_t stride) override;
     void Dispatch(uint32_t gx, uint32_t gy, uint32_t gz) override;
     void TransitionResource(BufferHandle  buf, ResourceState b, ResourceState a) override;
     void TransitionResource(TextureHandle tex, ResourceState b, ResourceState a) override;
@@ -366,6 +368,7 @@ public:
     void TakeCompletedGpuTimestamps(std::vector<GpuTimestampFrame>& out) override { m_gpuTimestamps.TakeCompleted(out); }
 
     [[nodiscard]] uint32_t    GetDrawCallCount() const override;
+    [[nodiscard]] bool        SupportsDrawIndirect() const noexcept override { return true; }
     [[nodiscard]] const char* GetBackendName()   const override { return "DirectX11"; }
     [[nodiscard]] engine::renderer::AdapterInfo GetAdapterInfo() const noexcept override { return m_adapterInfo; }
     [[nodiscard]] assets::ShaderTargetProfile GetShaderTargetProfile() const override

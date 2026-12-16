@@ -358,6 +358,10 @@ public:
         return BuildEngineDescriptorRuntimeLayout();
     }
 
+    // ICommandList::DrawIndirect / DrawIndexedIndirect draw, with arguments
+    // written by compute (see there for firstInstance).
+    [[nodiscard]] virtual bool SupportsDrawIndirect() const noexcept { return false; }
+
     [[nodiscard]] virtual ComputeRuntimeDesc GetComputeRuntime() const
     {
         ComputeRuntimeDesc desc{};
@@ -486,6 +490,27 @@ public:
     virtual void DrawIndexed(uint32_t indexCount, uint32_t instanceCount = 1u,
                              uint32_t firstIndex = 0u, int32_t vertexOffset = 0,
                              uint32_t firstInstance = 0u) = 0;
+    // Draws whose arguments lie in a buffer made with ResourceUsage::IndirectArgs,
+    // drawCount records from byteOffset, stride bytes apart (at least the record
+    // size: DrawIndirectArgs, DrawIndexedIndirectArgs). The arguments are read on
+    // the GPU when the draw runs; a draw with instanceCount 0 draws nothing. Only
+    // when IDevice::SupportsDrawIndirect(); elsewhere nothing is drawn.
+    // firstInstance: Vulkan adds it to the instance index; DX11 does not
+    // (SV_InstanceID counts from 0), there per-instance data finds its base in
+    // the per-draw constants the caller set. So the firstInstance a record holds
+    // must equal that base, and records of one call with drawCount > 1 must all
+    // hold the same firstInstance (or not use per-instance data); for different
+    // bases issue one call per record with its constants.
+    virtual void DrawIndirect(BufferHandle args, uint64_t byteOffset, uint32_t drawCount = 1u,
+                              uint32_t stride = sizeof(DrawIndirectArgs))
+    {
+        (void)args; (void)byteOffset; (void)drawCount; (void)stride;
+    }
+    virtual void DrawIndexedIndirect(BufferHandle args, uint64_t byteOffset, uint32_t drawCount = 1u,
+                                     uint32_t stride = sizeof(DrawIndexedIndirectArgs))
+    {
+        (void)args; (void)byteOffset; (void)drawCount; (void)stride;
+    }
 
     // --- Compute -------------------------------------------------------------
     virtual void Dispatch(uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ) = 0;

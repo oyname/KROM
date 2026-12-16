@@ -38,6 +38,8 @@ public:
     void DrawIndexed(uint32_t indexCount, uint32_t instanceCount,
                      uint32_t firstIndex, int32_t vertexOffset,
                      uint32_t firstInstance) override;
+    void DrawIndirect(BufferHandle args, uint64_t byteOffset, uint32_t drawCount, uint32_t stride) override;
+    void DrawIndexedIndirect(BufferHandle args, uint64_t byteOffset, uint32_t drawCount, uint32_t stride) override;
     void Dispatch(uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ) override;
     void TransitionResource(BufferHandle  buffer,  ResourceState before, ResourceState after) override;
     void TransitionResource(TextureHandle texture, ResourceState before, ResourceState after) override;

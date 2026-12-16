@@ -53,6 +53,7 @@
 #include "addons/shadow/ShadowFeature.hpp"
 #include "addons/gtao/GtaoFeature.hpp"
 #include "addons/ssr/SsrFeature.hpp"
+#include "addons/hiz/HiZFeature.hpp"
 #include "addons/contact_shadow/ContactShadowFeature.hpp"
 #include "addons/surface_cache/SurfaceCacheFeature.hpp"
 #include "addons/radiance_cascades/RadianceCascadesFeature.hpp"
@@ -1959,6 +1960,12 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
         forwardConfig.msaaSettings = m_msaaSettings;
         forwardConfig.postAASettings = m_postAASettings;
         forwardConfig.shadingSettings = m_shadingSettings;
+        forwardConfig.gpuDrawSettings = m_gpuDrawSettings;
+        // Made here so the forward feature (occlusion culling) and the Hi-Z feature
+        // share them.
+        if (!m_hizResources)
+            m_hizResources = std::make_shared<renderer::addons::hiz::HiZResources>();
+        forwardConfig.hizResources = m_hizResources;
         forwardConfig.mode = m_forwardPlusActive
             ? renderer::addons::forward::ForwardRendererMode::ForwardPlus
             : renderer::addons::forward::ForwardRendererMode::Forward;
@@ -2006,12 +2013,20 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
             Debug::LogError("KromEditorApp.cpp: failed to register radiance cascades feature");
             return false;
         }
+        // Hi-Z before its users (SSR, GPU culling): same phase, registration order.
+        if (!renderSystem.RegisterFeature(renderer::addons::hiz::CreateHiZFeature(&m_hizResources)))
+        {
+            Debug::LogError("KromEditorApp: failed to register Hi-Z feature");
+            return false;
+        }
         // SSR after GTAO: it adds to the scene composite GTAO creates.
         if (!renderSystem.RegisterFeature(renderer::addons::ssr::CreateSsrFeature(&m_ssrResources)))
         {
             Debug::LogError("KromEditorApp: failed to register SSR feature");
             return false;
         }
+        if (m_ssrResources)
+            m_ssrResources->hiz = m_hizResources;   // Hi-Z trace mode
         if (!renderSystem.RegisterFeature(engine::addons::probes::CreateProbeFeature(&m_probeRuntime)))
         {
             Debug::LogError("KromEditorApp: failed to register probe feature");
@@ -3962,6 +3977,7 @@ int KromEditorApp::Run(IAppScene& scene)
             measureAppCpu(5);
             m_editorFrameCtx->renderStats = &m_renderLoop.GetRenderSystem().GetStats();
             UpdateSurfaceCache();
+            UpdateHiZ();
             ProcessMcpTimelineReleases();
             m_renderLoop.GetRenderSystem().SetGpuPassTimingEnabled(
                 m_editorState.profilerGpuTiming || m_mcpGpuTimingUsers.load() > 0u ||
@@ -3987,6 +4003,10 @@ int KromEditorApp::Run(IAppScene& scene)
             m_msaaSettings->sampleCount = m_editorState.msaaSamples;
             m_postAASettings->mode = m_editorState.postAA;
             *m_shadingSettings = m_editorState.shading;
+            m_gpuDrawSettings->indirectOpaque.store(m_editorState.gpuIndirectOpaque, std::memory_order_relaxed);
+            m_gpuDrawSettings->occlusionCulling.store(m_editorState.gpuOcclusion, std::memory_order_relaxed);
+            m_gpuDrawSettings->occlusionFreeze.store(m_editorState.gpuOcclusion && m_editorState.gpuOcclusionFreeze,
+                                                     std::memory_order_relaxed);
             if (m_ssrResources)
             {
                 renderer::addons::ssr::SsrSettings& ssr = m_ssrResources->settings;
@@ -3995,6 +4015,8 @@ int KromEditorApp::Run(IAppScene& scene)
                 ssr.maxRoughness = m_editorState.ssrMaxRoughness;
                 ssr.maxDistance  = m_editorState.ssrMaxDistance;
                 ssr.thickness    = m_editorState.ssrThickness;
+                ssr.traceMode    = m_editorState.ssrHiZTrace ? renderer::addons::ssr::SsrTraceMode::HiZ
+                                                             : renderer::addons::ssr::SsrTraceMode::Linear;
             }
             if (m_gtaoResources)
             {
@@ -4722,6 +4744,39 @@ bool KromEditorApp::CreateEditorProject(const std::string& projectName,
         if (m_config.visible) RememberProject(projectRoot / "krom-project.json");
     }
     return saved;
+}
+
+void KromEditorApp::UpdateHiZ()
+{
+#ifdef KROM_EDITOR_HAS_IMGUI
+    renderer::addons::editor::EditorFrameContext* ctx = m_editorFrameCtx.get();
+    if (!ctx)
+        return;
+    ctx->hizAvailable = m_hizResources != nullptr && m_hizResources->gpu.ready;
+    {
+        renderer::IDevice* device = m_renderLoop.GetRenderSystem().GetDevice();
+        ctx->drawIndirectAvailable = device && device->SupportsDrawIndirect();
+    }
+    ctx->occlusionStatsValid = false;
+    if (m_gpuDrawSettings && m_editorState.gpuOcclusion &&
+        m_gpuDrawSettings->occlusionStatsValid.load(std::memory_order_relaxed))
+    {
+        ctx->occlusionStatsValid = true;
+        ctx->occlusionStats[0] = m_gpuDrawSettings->occlusionCandidates.load(std::memory_order_relaxed);
+        ctx->occlusionStats[1] = m_gpuDrawSettings->occlusionPhase1.load(std::memory_order_relaxed);
+        ctx->occlusionStats[2] = m_gpuDrawSettings->occlusionPhase2.load(std::memory_order_relaxed);
+        ctx->occlusionStats[3] = m_gpuDrawSettings->occlusionOccluded.load(std::memory_order_relaxed);
+    }
+    if (m_gpuDrawSettings && !m_editorState.gpuOcclusion)
+        m_gpuDrawSettings->occlusionStatsValid.store(false, std::memory_order_relaxed);
+    if (!m_hizResources)
+        return;
+    renderer::addons::hiz::HiZSettings& settings = m_hizResources->settings;
+    settings.debugView = ctx->hizAvailable && m_editorState.hizDebugView;
+    settings.debugMip = static_cast<uint32_t>(std::clamp(m_editorState.hizDebugMip, 0, 15));
+    settings.debugChannel = m_editorState.hizDebugChannel == 1 ? renderer::addons::hiz::HiZChannel::Far
+                                                               : renderer::addons::hiz::HiZChannel::Near;
+#endif
 }
 
 void KromEditorApp::UpdateSurfaceCache()
@@ -6132,6 +6187,8 @@ bool KromEditorApp::LoadEditorScene(bool clearFirst, const std::string& sceneTag
 
     // sceneTag != "" → additives Laden einer anderen Szene;
     // sceneTag == "" → primäre Szene (m_currentSceneName) laden.
+    if (m_gpuDrawSettings)   // occlusion culling forgets what was visible
+        m_gpuDrawSettings->occlusionResetGeneration.fetch_add(1u, std::memory_order_relaxed);
     if (sceneTag.empty())
         ResetIndirectLight();   // the new scene starts without the light of the old one
     const std::filesystem::path path = sceneTag.empty()
@@ -6650,6 +6707,7 @@ void KromEditorApp::ApplyProjectRenderSettings()
     m_editorState.ssrMaxRoughness = rendering.ssrMaxRoughness;
     m_editorState.ssrMaxDistance = rendering.ssrMaxDistance;
     m_editorState.ssrThickness = rendering.ssrThickness;
+    m_editorState.ssrHiZTrace = rendering.ssrHiZTrace;
     m_editorState.gtaoSettings.enabled = rendering.gtaoEnabled;
     m_editorState.gtaoSettings.radius = rendering.gtaoRadius;
     m_editorState.gtaoSettings.intensity = rendering.gtaoIntensity;

@@ -20,6 +20,10 @@ struct RenderProxy
     math::Vec3     boundsCenter;
     math::Vec3     boundsExtents;
     float          boundsRadius  = 1.f;
+    // The box is the object's real world bounds (a BoundsComponent with extent,
+    // or bounds the caller gave), not a stand-in: only then may GPU occlusion
+    // hide the object.
+    bool           realBounds    = false;
     uint32_t       submeshIndex  = 0u;
     uint32_t       layerMask     = 0xFFFFFFFFu;
     bool           castShadows   = true;
@@ -55,6 +59,7 @@ struct DrawItem
     math::Vec3 boundsCenter{};
     math::Vec3 boundsExtents{};
     bool       hasBounds = false;
+    bool       realBounds = false;   // RenderProxy::realBounds (GPU occlusion only)
 
     [[nodiscard]] bool hasGpuData() const noexcept
     {
@@ -106,6 +111,16 @@ struct RenderQueue
     // float entityId stored in the GPU constants contains only the entity
     // index, so editor passes must not try to reconstruct the generation.
     std::vector<EntityID> instanceEntities;
+    // World AABB of every entry in instanceObjectConstants (GPU occlusion culling
+    // tests instances one by one; a merged DrawItem only has the union).
+    struct InstanceBounds
+    {
+        math::Vec3 center{};
+        math::Vec3 extents{};
+        uint32_t   submeshIndex = 0u;
+        bool       hasBounds = false;
+    };
+    std::vector<InstanceBounds> instanceBounds;
     uint32_t activeShadowResolution = 0u;
 
     void Clear()
@@ -115,6 +130,7 @@ struct RenderQueue
         objectConstants.clear();
         instanceObjectConstants.clear();
         instanceEntities.clear();
+        instanceBounds.clear();
         activeShadowResolution = 0u;
     }
 

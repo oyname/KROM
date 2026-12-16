@@ -114,6 +114,7 @@ struct RenderExtractionView
         proxy.boundsCenter = boundsCenter;
         proxy.boundsExtents = boundsExtents;
         proxy.boundsRadius = boundsRadius;
+        proxy.realBounds = true;   // given by the caller
         proxy.layerMask = layerMask;
         proxy.castShadows = castShadows;
         proxies->push_back(proxy);

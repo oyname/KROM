@@ -34,6 +34,8 @@ int RunUiTests();
 int RunEditorCommandTests();
 int RunEditorCloseTests();
 int RunGiTests();
+int RunHiZTests();
+int RunGpuDrawTests();
 int RunMcpTests();
 int RunEditorAssistantTests();
 int RunAiAgentTests();
@@ -62,6 +64,10 @@ int main(int argc, char** argv)
         return RunProbeTests();
     if (argc > 1 && std::strcmp(argv[1], "--gi") == 0)
         return RunGiTests();
+    if (argc > 1 && std::strcmp(argv[1], "--hiz") == 0)
+        return RunHiZTests();
+    if (argc > 1 && std::strcmp(argv[1], "--gpudraw") == 0)
+        return RunGpuDrawTests();
 
     std::fprintf(stdout, "TAP version 14\n");
     std::fprintf(stdout, "# KROM Engine Tests\n");
@@ -89,6 +95,8 @@ int main(int argc, char** argv)
     failures += RunEditorCommandTests();
     failures += RunEditorCloseTests();
     failures += RunGiTests();
+    failures += RunHiZTests();
+    failures += RunGpuDrawTests();
     failures += RunMcpTests();
     failures += RunEditorAssistantTests();
     failures += RunAiAgentTests();

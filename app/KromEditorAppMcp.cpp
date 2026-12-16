@@ -1827,6 +1827,123 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             return true;
         }});
 
+    // --------------------------------------------------------- gpu_draw_settings
+    server.AddTool({"gpu_draw_settings",
+        "Shows or sets the GPU-driven drawing switches of the editor: 'indirect' draws the opaque "
+        "objects with DrawIndexedIndirect from CPU-written arguments (test: the image must not change); "
+        "'occlusion' culls hidden opaque objects of the main view on the GPU (two phases with the Hi-Z "
+        "pyramid), 'freeze' keeps the visible set of the moment. The answer gives the culling counters "
+        "of a few frames ago (candidates, phase1, phase2, occluded) once they exist. 'reset' drops the "
+        "culling history. Viewport settings, not saved.",
+        R"j({"type":"object","properties":{"indirect":{"type":"boolean"},"occlusion":{"type":"boolean"},)j"
+        R"j("freeze":{"type":"boolean"},"reset":{"type":"boolean"}}})j",
+        [this](McpCall& call) {
+            renderer::IDevice* device = m_renderLoop.GetRenderSystem().GetDevice();
+            if (!device || !device->SupportsDrawIndirect())
+            {
+                call.Fail("indirect draws are not available on this backend");
+                return true;
+            }
+            if (!call.state)
+            {
+                m_editorState.gpuIndirectOpaque = call.ArgBool("indirect", m_editorState.gpuIndirectOpaque);
+                m_gpuDrawSettings->indirectOpaque.store(m_editorState.gpuIndirectOpaque, std::memory_order_relaxed);
+                m_editorState.gpuOcclusion = call.ArgBool("occlusion", m_editorState.gpuOcclusion);
+                m_editorState.gpuOcclusionFreeze = call.ArgBool("freeze", m_editorState.gpuOcclusionFreeze);
+                m_gpuDrawSettings->occlusionCulling.store(m_editorState.gpuOcclusion, std::memory_order_relaxed);
+                m_gpuDrawSettings->occlusionFreeze.store(m_editorState.gpuOcclusion && m_editorState.gpuOcclusionFreeze,
+                                                         std::memory_order_relaxed);
+                if (call.ArgBool("reset", false))
+                    m_gpuDrawSettings->occlusionResetGeneration.fetch_add(1u, std::memory_order_relaxed);
+                call.state = std::make_shared<uint64_t>(m_gpuDrawSettings->indirectDraws.load());
+                return false;
+            }
+            // Counters are read back a few frames late.
+            if (call.FramesWaited() < (m_editorState.gpuOcclusion ? 8u : 3u))
+                return false;
+            const uint64_t drawsBefore = *std::static_pointer_cast<uint64_t>(call.state);
+            const renderer::addons::forward::GpuDrawSettings& g = *m_gpuDrawSettings;
+            std::string result = std::string("{\"indirect\":") +
+                                 (m_editorState.gpuIndirectOpaque ? "true" : "false") +
+                                 ",\"indirectDrawsPerFrame\":" +
+                                 std::to_string((g.indirectDraws.load() - drawsBefore) /
+                                                std::max<uint64_t>(call.FramesWaited(), 1u)) +
+                                 ",\"occlusion\":" + (m_editorState.gpuOcclusion ? "true" : "false") +
+                                 ",\"freeze\":" + (m_editorState.gpuOcclusionFreeze ? "true" : "false");
+            if (m_editorState.gpuOcclusion && g.occlusionStatsValid.load())
+                result += ",\"candidates\":" + std::to_string(g.occlusionCandidates.load()) +
+                          ",\"phase1\":" + std::to_string(g.occlusionPhase1.load()) +
+                          ",\"phase2\":" + std::to_string(g.occlusionPhase2.load()) +
+                          ",\"occluded\":" + std::to_string(g.occlusionOccluded.load());
+            call.Finish(JsonResult(result + "}"));
+            return true;
+        }});
+
+    // -------------------------------------------------------------- hiz_settings
+    server.AddTool({"hiz_settings",
+        "Shows or sets the Hi-Z depth pyramid debug view of the editor ('view': on/off, 'mip': level "
+        "0..15, 'channel': nearest or farthest depth). The answer lists the pyramids built (one per view: "
+        "depth size, levels, builds) and who requests them ('requests': bit 1 SSR, 2 culling). Viewport "
+        "setting, not saved.",
+        R"j({"type":"object","properties":{"view":{"type":"boolean"},)j"
+        R"j("mip":{"type":"integer","minimum":0,"maximum":15},)j"
+        R"j("channel":{"type":"string","enum":["nearest","farthest"]}}})j",
+        [this](McpCall& call) {
+            if (!m_hizResources || !m_hizResources->gpu.ready)
+            {
+                call.Fail("the Hi-Z pyramid is not available on this backend");
+                return true;
+            }
+            if (!call.state)
+            {
+                const bool view = call.ArgBool("view", m_editorState.hizDebugView);
+                if (view && !m_editorState.hizDebugView)
+                {
+                    m_editorState.editorDebugFlags = 0u;
+                    m_editorState.probeDebugView = 0u;
+                    m_editorState.surfaceCacheDebugView = 0u;
+                }
+                m_editorState.hizDebugView = view;
+                if (const double v = call.ArgNumber("mip", -1.0); v >= 0.0)
+                    m_editorState.hizDebugMip = std::clamp(static_cast<int>(v), 0, 15);
+                const std::string channel = call.ArgString("channel");
+                if (channel == "nearest") m_editorState.hizDebugChannel = 0;
+                else if (channel == "farthest") m_editorState.hizDebugChannel = 1;
+                else if (!channel.empty())
+                {
+                    call.Fail("unknown channel '" + channel + "'");
+                    return true;
+                }
+                UpdateHiZ();
+                call.state = std::make_shared<int>(0);
+                return false;   // report after a frame was drawn
+            }
+            if (call.FramesWaited() < 3u)
+                return false;
+            std::string pyramids = "[";
+            {
+                std::lock_guard<std::mutex> lock(m_hizResources->pyramidsMutex);
+                for (const auto& [key, p] : m_hizResources->pyramids)
+                {
+                    if (!p)
+                        continue;
+                    if (pyramids.size() > 1u)
+                        pyramids += ",";
+                    pyramids += "{\"width\":" + std::to_string(p->layout.depthWidth) +
+                                ",\"height\":" + std::to_string(p->layout.depthHeight) +
+                                ",\"levels\":" + std::to_string(p->layout.mipCount) +
+                                ",\"builds\":" + std::to_string(p->builds) + "}";
+                }
+            }
+            pyramids += "]";
+            call.Finish(JsonResult(std::string("{\"view\":") + (m_editorState.hizDebugView ? "true" : "false") +
+                ",\"mip\":" + std::to_string(m_editorState.hizDebugMip) +
+                ",\"channel\":\"" + (m_editorState.hizDebugChannel == 1 ? "farthest" : "nearest") + "\"" +
+                ",\"requests\":" + std::to_string(m_hizResources->requests.load()) +
+                ",\"pyramids\":" + pyramids + "}"));
+            return true;
+        }});
+
     // ----------------------------------------------------------- rc_probe_debug
     // Diagnosis of the radiance cascades: copies the probes of one traced frame and
     // recomputes on the CPU the light the output pass gives a pixel at a world point.
@@ -1940,6 +2057,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         R"j("specularOcclusion":{"type":"boolean"},"heightCorrelatedVisibility":{"type":"boolean"},)j"
         R"j("perLightDiffuseFresnel":{"type":"boolean"},"multiScatterCompensation":{"type":"boolean"},)j"
         R"j("specularAntiAliasing":{"type":"boolean"},"burleyDiffuse":{"type":"boolean"},)j"
+        R"j("ssrTrace":{"type":"string","enum":["linear","hiz"],"description":"SSR trace mode for this session; reset brings back the project value"},)j"
         R"j("shadowMask":{"type":"boolean","description":"Shadow mask pass before the opaque pass (prototype); reset brings back the start value"}}})j",
         [this](McpCall& call) {
             if (!call.state)
@@ -2004,6 +2122,9 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                         return true;
                     }
                     live.Set(r);
+                    if (const std::string trace = call.ArgString("ssrTrace"); trace == "linear" || trace == "hiz")
+                        // The live value only; reset (ApplyProjectRenderSettings) brings back the project one.
+                        m_editorState.ssrHiZTrace = trace == "hiz";
                     engine::addons::shadow::SetShadowMaskEnabled(
                         call.ArgBool("shadowMask", engine::addons::shadow::IsShadowMaskEnabled()));
                 }
@@ -2013,7 +2134,8 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             if (call.FramesWaited() < kSettleFrames)
                 return false;
             call.Finish(JsonResult("{\"live\":" + RenderSettingsJson(LiveRenderSettings().Get(), m_editorState.surfaceCacheEnabled) +
-                                   ",\"shadowMask\":" + (engine::addons::shadow::IsShadowMaskEnabled() ? "true" : "false") + "}"));
+                                   ",\"shadowMask\":" + (engine::addons::shadow::IsShadowMaskEnabled() ? "true" : "false") +
+                                   ",\"ssrTrace\":" + (m_editorState.ssrHiZTrace ? "\"hiz\"" : "\"linear\"") + "}"));
             return true;
         }});
 

@@ -40,6 +40,7 @@ struct ProjectRenderSettings
     float ssrMaxRoughness = 0.6f;
     float ssrMaxDistance = 30.0f;
     float ssrThickness = 0.3f;
+    bool  ssrHiZTrace = false;   // SsrTraceMode::HiZ (skips open space with the Hi-Z pyramid)
     // Ambient occlusion (GTAO add-on); defaults = GtaoSettings.
     // Off also drops the depth prepass unless another add-on needs it.
     bool  gtaoEnabled = true;
@@ -251,6 +252,7 @@ inline void ReadRenderSettingKeys(const serialization::JsonValue& object, Projec
     number("ssrMaxRoughness", out.ssrMaxRoughness, 0.05f, 1.0f);
     number("ssrMaxDistance", out.ssrMaxDistance, 0.5f, 500.0f);
     number("ssrThickness", out.ssrThickness, 0.01f, 5.0f);
+    flag("ssrHiZTrace", out.ssrHiZTrace);
     flag("gtaoEnabled", out.gtaoEnabled);
     number("gtaoRadius", out.gtaoRadius, 0.01f, 2.0f);
     number("gtaoIntensity", out.gtaoIntensity, 0.0f, 1.0f);
@@ -454,6 +456,7 @@ inline void WriteProjectSettings(serialization::JsonWriter& out, const ProjectSe
     out.WriteFloat("ssrMaxRoughness", settings.rendering.ssrMaxRoughness);
     out.WriteFloat("ssrMaxDistance", settings.rendering.ssrMaxDistance);
     out.WriteFloat("ssrThickness", settings.rendering.ssrThickness);
+    out.WriteBool("ssrHiZTrace", settings.rendering.ssrHiZTrace);
     out.WriteBool("gtaoEnabled", settings.rendering.gtaoEnabled);
     out.WriteFloat("gtaoRadius", settings.rendering.gtaoRadius);
     out.WriteFloat("gtaoIntensity", settings.rendering.gtaoIntensity);

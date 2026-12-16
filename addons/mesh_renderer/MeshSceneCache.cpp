@@ -91,11 +91,13 @@ void SetTransform(MeshSceneEntry& entry, const WorldTransformComponent* wt, cons
                             : math::Vec3{};
     entry.boundsExtents = math::Vec3(1.f, 1.f, 1.f);
     entry.boundsRadius = 0.f;
+    entry.realBounds = false;
     if (bounds)
     {
         entry.boundsCenter = bounds->centerWorld;
         entry.boundsExtents = bounds->extentsWorld;
         entry.boundsRadius = bounds->boundingSphere;
+        entry.realBounds = bounds->extentsWorld.x > 0.f || bounds->extentsWorld.y > 0.f || bounds->extentsWorld.z > 0.f;
     }
 }
 
@@ -106,6 +108,7 @@ void SetProxyTransform(renderer::RenderProxy& p, const MeshSceneEntry& entry, co
     p.boundsCenter = entry.boundsCenter;
     p.boundsExtents = entry.boundsExtents;
     p.boundsRadius = entry.boundsRadius;
+    p.realBounds = entry.realBounds;
 }
 
 template<typename T>

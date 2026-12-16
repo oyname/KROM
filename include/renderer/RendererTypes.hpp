@@ -114,6 +114,10 @@ enum class ResourceUsage : uint32_t
     DepthStencil    = 1 << 6,
     CopySource      = 1 << 7,
     CopyDest        = 1 << 8,
+    // Arguments of DrawIndirect/DrawIndexedIndirect. Use BufferType::Raw (DX11
+    // cannot combine indirect arguments with a structured buffer); compute writes
+    // them through a RWByteAddressBuffer.
+    IndirectArgs    = 1 << 9,
 };
 inline ResourceUsage operator|(ResourceUsage a, ResourceUsage b)
 { return static_cast<ResourceUsage>(static_cast<uint32_t>(a) | static_cast<uint32_t>(b)); }
@@ -545,6 +549,27 @@ struct ComputeRuntimeDesc
     bool dedicatedComputeQueueEnabled = false;
     bool crossQueueSynchronizationEnabled = false;
 };
+
+// One record of ICommandList::DrawIndirect (the layout of D3D11, Vulkan and D3D12).
+struct DrawIndirectArgs
+{
+    uint32_t vertexCount = 0u;
+    uint32_t instanceCount = 0u;
+    uint32_t firstVertex = 0u;
+    uint32_t firstInstance = 0u;
+};
+static_assert(sizeof(DrawIndirectArgs) == 16u);
+
+// One record of ICommandList::DrawIndexedIndirect.
+struct DrawIndexedIndirectArgs
+{
+    uint32_t indexCount = 0u;
+    uint32_t instanceCount = 0u;
+    uint32_t firstIndex = 0u;
+    int32_t  vertexOffset = 0;
+    uint32_t firstInstance = 0u;
+};
+static_assert(sizeof(DrawIndexedIndirectArgs) == 20u);
 
 // =============================================================================
 // Swapchain Runtime (API-neutraler Frame-Ressourcenvertrag)

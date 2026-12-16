@@ -5,12 +5,14 @@
 #include "addons/forward/ForwardAntiAliasing.hpp"
 #include "addons/forward/ForwardShading.hpp"
 #include "addons/forward/ForwardTonemap.hpp"
+#include "addons/forward/GpuDrawSettings.hpp"
 #include "addons/gtao/GtaoFeature.hpp"
 #include "addons/probes/ProbeFeature.hpp"
 #include "addons/radiance_cascades/RadianceCascadesFeature.hpp"
 #include "addons/script/IRenderSettingsService.hpp"
 #include "addons/shadow/ShadowFeature.hpp"
 #include "addons/ssr/SsrFeature.hpp"
+#include "addons/hiz/HiZ.hpp"
 #include "addons/surface_cache/SurfaceCacheTypes.hpp"
 #include "renderer/GpuPassProfiler.hpp"
 #include "core/ProjectSettings.hpp"
@@ -61,6 +63,12 @@ struct RenderSettingsState
     // GTAO add-on resources (settings); null without GTAO (enableGtao off).
     std::shared_ptr<engine::renderer::addons::gtao::GtaoGpuResources> gtaoResources;
     std::shared_ptr<engine::renderer::addons::ssr::SsrGpuResources> ssrResources;
+    // Made before the forward feature, which shares them for occlusion culling.
+    std::shared_ptr<engine::renderer::addons::hiz::HiZResources> hizResources =
+        std::make_shared<engine::renderer::addons::hiz::HiZResources>();
+    // GPU-driven drawing switches (indirect draws, occlusion culling; all off).
+    std::shared_ptr<engine::renderer::addons::forward::GpuDrawSettings> gpuDrawSettings =
+        std::make_shared<engine::renderer::addons::forward::GpuDrawSettings>();
     // Contact shadow add-on resources; null without it (enableContactShadows off).
     std::shared_ptr<engine::renderer::addons::contact_shadow::ContactShadowGpuResources> contactShadowResources;
     // Dynamic GI add-ons; null without them (enableGlobalIllumination off).

@@ -67,6 +67,20 @@ void NullCommandList::DrawIndexed(uint32_t indexCount, uint32_t instanceCount,
     ++m_frameDrawCalls;
 }
 
+void NullCommandList::DrawIndirect(BufferHandle, uint64_t byteOffset, uint32_t drawCount, uint32_t stride)
+{
+    Debug::LogVerbose("null_cmd.cpp: DrawIndirect offset=%llu draws=%u stride=%u",
+                      static_cast<unsigned long long>(byteOffset), drawCount, stride);
+    m_frameDrawCalls += drawCount;
+}
+
+void NullCommandList::DrawIndexedIndirect(BufferHandle, uint64_t byteOffset, uint32_t drawCount, uint32_t stride)
+{
+    Debug::LogVerbose("null_cmd.cpp: DrawIndexedIndirect offset=%llu draws=%u stride=%u",
+                      static_cast<unsigned long long>(byteOffset), drawCount, stride);
+    m_frameDrawCalls += drawCount;
+}
+
 void NullCommandList::Dispatch(uint32_t gx, uint32_t gy, uint32_t gz)
 {
     Debug::LogVerbose("null_cmd.cpp: Dispatch %ux%ux%u", gx, gy, gz);

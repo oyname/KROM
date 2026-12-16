@@ -15,4 +15,5 @@ target_link_libraries(engine_ssr
         engine_renderer_runtime_layer
         engine_shader_layer
         engine_forward
+        engine_hiz_core
 )

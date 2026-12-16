@@ -265,6 +265,11 @@ namespace engine::renderer {
             bool uiEnabled          = false;
             bool beforeUiEnabled    = false;
             bool depthPrepassEnabled = false;
+            // GPU occlusion culling (GpuOcclusion.hpp), needs the depth prepass:
+            // phase 1 compute, prepass of the instances visible last frame,
+            // phase 2 compute (pyramid of that depth, test of the rest), late
+            // prepass of the newly visible ones; the opaque pass draws both.
+            bool gpuOcclusionEnabled = false;
             bool sceneCompositeEnabled = false;
             // MSAA resolves opaque colour and depth before screen-space reflections.
             // The legacy path also draws transparent geometry before resolving.
@@ -311,6 +316,14 @@ namespace engine::renderer {
         static constexpr const char* kEditorSceneViewResource = "EditorSceneView";
         static constexpr const char* kHDRSceneColorMSResource = "HDRSceneColorMS";
         static constexpr const char* kOpaqueDepthResource    = "OpaqueDepth";
+        static constexpr const char* kGpuCullPhase1Pass      = "GpuCullPhase1";
+        static constexpr const char* kGpuCullPhase2Pass      = "GpuCullPhase2";
+        static constexpr const char* kDepthPrepassLatePass   = "DepthPrepassLate";
+        static constexpr const char* kGpuCullPhase1Executor  = "frame.gpu_cull_phase1";
+        static constexpr const char* kGpuCullPhase2Executor  = "frame.gpu_cull_phase2";
+        static constexpr const char* kDepthPrepassLateExecutor = "frame.depth_prepass_late";
+        static constexpr const char* kGpuCullToken1Resource  = "GpuCullPhase1Token";
+        static constexpr const char* kGpuCullToken2Resource  = "GpuCullPhase2Token";
         static constexpr const char* kSceneCompositeResource  = "GTAOComposite";
         static constexpr const char* kMsaaResolvePass         = "MsaaResolve";
         static constexpr const char* kMsaaResolveExecutor     = "MsaaResolve";
@@ -633,13 +646,62 @@ namespace engine::renderer {
 
             if (p.depthPrepassEnabled)
             {
+                const bool occlusion = p.gpuOcclusionEnabled;
+                if (occlusion)
+                {
+                    // Compute only; the 1x1 tokens order the passes.
+                    for (const char* token : { kGpuCullToken1Resource, kGpuCullToken2Resource })
+                    {
+                        FrameRecipeResourceDesc r{};
+                        r.name = token;
+                        r.width = 1u;
+                        r.height = 1u;
+                        r.format = Format::R8_UNORM;
+                        r.kind = RGResourceKind::ColorTexture;
+                        recipe.resources.push_back(std::move(r));
+                    }
+                    FrameRecipePassDesc phase1{};
+                    phase1.name = kGpuCullPhase1Pass;
+                    phase1.executorName = kGpuCullPhase1Executor;
+                    phase1.accesses.push_back({kGpuCullToken1Resource, FrameRecipeAccessKind::WriteRenderTarget});
+                    phase1.renderPass.enabled = false;
+                    recipe.passes.push_back(std::move(phase1));
+                }
+
                 auto depth = MakePass(StandardFramePassID::DepthPrepass, StandardFrameExecutorID::DepthPrepass);
                 depth.accesses.push_back({kOpaqueDepthResource, FrameRecipeAccessKind::WriteDepthStencil});
+                if (occlusion)
+                    depth.accesses.push_back({kGpuCullToken1Resource, FrameRecipeAccessKind::ReadTexture});
                 ConfigureRenderPass(depth, StandardFrameResourceID::HDRSceneColor,
                     p.viewportWidth, p.viewportHeight, false, true);
                 depth.renderPass.depthOnly = true;
                 UseSceneTarget(depth, p);
                 recipe.passes.push_back(std::move(depth));
+
+                if (occlusion)
+                {
+                    FrameRecipePassDesc phase2{};
+                    phase2.name = kGpuCullPhase2Pass;
+                    phase2.executorName = kGpuCullPhase2Executor;
+                    // Declared as a write: the late prepass writes the depth again and
+                    // the graph allows no write after a read. The executor makes the
+                    // depth readable for the pyramid and returns it to DepthWrite.
+                    phase2.accesses.push_back({kOpaqueDepthResource, FrameRecipeAccessKind::WriteDepthStencil});
+                    phase2.accesses.push_back({kGpuCullToken2Resource, FrameRecipeAccessKind::WriteRenderTarget});
+                    phase2.renderPass.enabled = false;
+                    recipe.passes.push_back(std::move(phase2));
+
+                    FrameRecipePassDesc late{};
+                    late.name = kDepthPrepassLatePass;
+                    late.executorName = kDepthPrepassLateExecutor;
+                    late.accesses.push_back({kOpaqueDepthResource, FrameRecipeAccessKind::WriteDepthStencil});
+                    late.accesses.push_back({kGpuCullToken2Resource, FrameRecipeAccessKind::ReadTexture});
+                    ConfigureRenderPass(late, StandardFrameResourceID::HDRSceneColor,
+                        p.viewportWidth, p.viewportHeight, false, false);
+                    late.renderPass.depthOnly = true;
+                    UseSceneTarget(late, p);
+                    recipe.passes.push_back(std::move(late));
+                }
             }
         }
 

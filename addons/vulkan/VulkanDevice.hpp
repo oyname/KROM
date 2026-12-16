@@ -353,6 +353,8 @@ namespace engine::renderer::vulkan {
         void SetScissor(int32_t x, int32_t y, uint32_t width, uint32_t height) override;
         void Draw(uint32_t vertexCount, uint32_t instanceCount = 1u, uint32_t firstVertex = 0u, uint32_t firstInstance = 0u) override;
         void DrawIndexed(uint32_t indexCount, uint32_t instanceCount = 1u, uint32_t firstIndex = 0u, int32_t vertexOffset = 0, uint32_t firstInstance = 0u) override;
+        void DrawIndirect(BufferHandle args, uint64_t byteOffset, uint32_t drawCount, uint32_t stride) override;
+        void DrawIndexedIndirect(BufferHandle args, uint64_t byteOffset, uint32_t drawCount, uint32_t stride) override;
         void Dispatch(uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ) override;
         void TransitionResource(BufferHandle buffer, ResourceState before, ResourceState after) override;
         void TransitionResource(TextureHandle texture, ResourceState before, ResourceState after) override;
@@ -584,6 +586,8 @@ namespace engine::renderer::vulkan {
         [[nodiscard]] uint64_t GetGpuTimestampFrameId() const noexcept override { return m_frameIndex; }
         void TakeCompletedGpuTimestamps(std::vector<GpuTimestampFrame>& out) override;
         [[nodiscard]] uint32_t GetDrawCallCount() const override { return m_totalDrawCalls; }
+        [[nodiscard]] bool SupportsDrawIndirect() const noexcept override { return m_drawIndirectFirstInstance; }
+        [[nodiscard]] bool SupportsMultiDrawIndirect() const noexcept { return m_multiDrawIndirect; }
         [[nodiscard]] const char* GetBackendName() const override { return "Vulkan"; }
         [[nodiscard]] engine::renderer::AdapterInfo GetAdapterInfo() const noexcept override
         {
@@ -896,6 +900,8 @@ namespace engine::renderer::vulkan {
         // Per-attachment blend states (MRT with masked extra targets).
         bool m_independentBlendSupported = false;
         bool m_imageCubeArraySupported = false;
+        bool m_drawIndirectFirstInstance = false;
+        bool m_multiDrawIndirect = false;
         VkQueryPool m_timestampQueryPool = VK_NULL_HANDLE;
         float m_timestampPeriod = 1.0f;
         bool m_timestampSupported = false;
