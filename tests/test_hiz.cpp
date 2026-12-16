@@ -395,11 +395,11 @@ void TestSsrHiZTraceMatchesLinear(test::TestContext& ctx)
                 const SsrRayCpu ray = RandomSsrRay(rng);
                 const float jitter = u01(rng);
                 const float maxDistance = 0.5f + 60.0f * u01(rng);
-                const float thickness = 0.002f + 0.02f * u01(rng);
+                const float thickness = 0.05f + 0.5f * u01(rng);
                 const auto lin = engine::renderer::addons::ssr::SsrTraceCpu(
-                    s.depth.data(), s.w, s.h, nullptr, nullptr, ray.o, ray.r, 96, maxDistance, jitter, thickness);
+                    s.depth.data(), s.w, s.h, nullptr, nullptr, ray.o, ray.r, 96, maxDistance, jitter, kSsrNear, thickness);
                 const auto hz = engine::renderer::addons::ssr::SsrTraceCpu(
-                    s.depth.data(), s.w, s.h, &layout, &pyramid, ray.o, ray.r, 96, maxDistance, jitter, thickness);
+                    s.depth.data(), s.w, s.h, &layout, &pyramid, ray.o, ray.r, 96, maxDistance, jitter, kSsrNear, thickness);
                 CHECK(ctx, hz.hitStep == lin.hitStep);
                 CHECK(ctx, hz.frontT == lin.frontT);
                 CHECK(ctx, hz.iterations <= 96u);
@@ -426,9 +426,9 @@ void TestSsrHiZTraceOpenSpace(test::TestContext& ctx)
     const std::vector<HiZTexel> pyramid = BuildHiZCpu(s.depth.data(), s.w, s.h, 1u);
     const SsrRayCpu ray{ { 0.0f, 0.0f, kSsrNear, 2.0f }, { 0.1f, 0.05f, 0.0f, 0.99f } };
     const auto lin = engine::renderer::addons::ssr::SsrTraceCpu(s.depth.data(), s.w, s.h, nullptr, nullptr,
-                                                                ray.o, ray.r, 96, 50.0f, 0.5f, 0.01f);
+                                                                ray.o, ray.r, 96, 50.0f, 0.5f, kSsrNear, 0.01f);
     const auto hz = engine::renderer::addons::ssr::SsrTraceCpu(s.depth.data(), s.w, s.h, &layout, &pyramid,
-                                                               ray.o, ray.r, 96, 50.0f, 0.5f, 0.01f);
+                                                               ray.o, ray.r, 96, 50.0f, 0.5f, kSsrNear, 0.01f);
     CHECK(ctx, lin.hitStep < 0 && hz.hitStep < 0);
     CHECK(ctx, lin.depthFetches == 96u);
     CHECK(ctx, hz.depthFetches * 4u < lin.depthFetches);
@@ -445,9 +445,9 @@ void TestSsrHiZTraceOpenSpace(test::TestContext& ctx)
     {
         const SsrRayCpu r = RandomSsrRay(rng);
         const auto a = engine::renderer::addons::ssr::SsrTraceCpu(c.depth.data(), c.w, c.h, nullptr, nullptr,
-                                                                  r.o, r.r, 96, 20.0f, 0.3f, 0.5f);
+                                                                  r.o, r.r, 96, 20.0f, 0.3f, kSsrNear, 0.5f);
         const auto b = engine::renderer::addons::ssr::SsrTraceCpu(c.depth.data(), c.w, c.h, &cl, &cp,
-                                                                  r.o, r.r, 96, 20.0f, 0.3f, 0.5f);
+                                                                  r.o, r.r, 96, 20.0f, 0.3f, kSsrNear, 0.5f);
         CHECK(ctx, a.hitStep == b.hitStep && a.frontT == b.frontT);
         CHECK(ctx, b.iterations <= 96u);
     }
@@ -496,9 +496,9 @@ void TestSsrHiZTraceCases(test::TestContext& ctx)
                    engine::renderer::addons::ssr::SsrTraceCpuResult& lin) {
         const HiZLayout layout = ComputeHiZLayout(w, h);
         const std::vector<HiZTexel> pyramid = BuildHiZCpu(depth.data(), w, h, 1u);
-        lin = SsrTraceCpu(depth.data(), w, h, nullptr, nullptr, ray.o, ray.r, 96, maxDistance, 0.5f, thickness);
+        lin = SsrTraceCpu(depth.data(), w, h, nullptr, nullptr, ray.o, ray.r, 96, maxDistance, 0.5f, kSsrNear, thickness);
         const auto hz = SsrTraceCpu(depth.data(), w, h, &layout, &pyramid, ray.o, ray.r, 96, maxDistance, 0.5f,
-                                    thickness);
+                                    kSsrNear, thickness);
         CHECK(ctx, hz.hitStep == lin.hitStep);
         CHECK(ctx, hz.frontT == lin.frontT);
         return hz;
@@ -518,14 +518,14 @@ void TestSsrHiZTraceCases(test::TestContext& ctx)
             floor[size_t(y) * w + x] = ndcY < 0.0f ? kSsrNear * -ndcY / 1.5f : 0.0f;
     }
     const SsrRayCpu down{ { 0.0f, -0.5f, kSsrNear, 3.0f }, { 0.0f, -0.3f, 0.0f, 0.95f } };
-    run(floor, down, 30.0f, 0.01f, lin);
+    run(floor, down, 30.0f, 1.0f, lin);   // grazing: pixel and step size add up
     CHECK(ctx, lin.hitStep > 0);
 
     // Wall at z = 12 over the whole screen; a ray from z = 2 straight ahead hits it
     // at t = 10, so the hit step is the first one past 10.
     const std::vector<float> wall(size_t(w) * h, kSsrNear / 12.0f);
     const SsrRayCpu ahead{ { 0.2f, 0.1f, kSsrNear, 2.0f }, { 0.0f, 0.0f, 0.0f, 1.0f } };
-    const auto wallHit = run(wall, ahead, 30.0f, 0.01f, lin);
+    const auto wallHit = run(wall, ahead, 30.0f, 0.5f, lin);
     CHECK(ctx, lin.hitStep > 0);
     CHECK(ctx, stepT(lin.hitStep, 30.0f) >= 10.0f);
     CHECK(ctx, stepT(lin.hitStep - 1, 30.0f) < 10.0f);
@@ -534,7 +534,7 @@ void TestSsrHiZTraceCases(test::TestContext& ctx)
     // A ray running sideways out of the sky: no hit, the march stops at the edge.
     const std::vector<float> sky(size_t(w) * h, 0.0f);
     const SsrRayCpu side{ { 0.0f, 0.0f, kSsrNear, 4.0f }, { 1.0f, 0.0f, 0.0f, 0.05f } };
-    run(sky, side, 30.0f, 0.01f, lin);
+    run(sky, side, 30.0f, 0.3f, lin);
     CHECK(ctx, lin.hitStep < 0);
     CHECK(ctx, lin.depthFetches < 96u);
 
@@ -545,11 +545,19 @@ void TestSsrHiZTraceCases(test::TestContext& ctx)
         for (uint32_t x = 70u; x < 74u; ++x)
             column[size_t(y) * w + x] = kSsrNear / 5.0f;
     const SsrRayCpu behind{ { -2.0f, 0.0f, kSsrNear, 8.0f }, { 1.0f, 0.0f, 0.0f, 0.0f } };
-    run(column, behind, 10.0f, 0.002f, lin);
+    run(column, behind, 10.0f, 0.3f, lin);
     CHECK(ctx, lin.hitStep < 0);
     // The same ray with a thick tolerance does hit it (the column is in its path).
-    run(column, behind, 10.0f, 0.05f, lin);
+    run(column, behind, 10.0f, 5.0f, lin);
     CHECK(ctx, lin.hitStep > 0);
+
+    // Depth difference in view units, not ndc: a wall at 100 m, the ray 10 m
+    // behind it (ndc depths differ by only 1e-4). Far beyond thickness + t * 0.02:
+    // no hit.
+    const std::vector<float> distantWall(size_t(w) * h, kSsrNear / 100.0f);
+    const SsrRayCpu deep{ { 0.0f, 0.0f, kSsrNear, 110.0f }, { 0.0f, 0.0f, 0.0f, 1.0f } };
+    run(distantWall, deep, 10.0f, 0.3f, lin);
+    CHECK(ctx, lin.hitStep < 0);
 }
 
 } // namespace

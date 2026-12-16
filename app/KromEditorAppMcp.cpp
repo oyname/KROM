@@ -2057,7 +2057,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         R"j("specularOcclusion":{"type":"boolean"},"heightCorrelatedVisibility":{"type":"boolean"},)j"
         R"j("perLightDiffuseFresnel":{"type":"boolean"},"multiScatterCompensation":{"type":"boolean"},)j"
         R"j("specularAntiAliasing":{"type":"boolean"},"burleyDiffuse":{"type":"boolean"},)j"
-        R"j("ssrTrace":{"type":"string","enum":["linear","hiz"],"description":"SSR trace mode (project setting, not saved)"},)j"
+        R"j("ssrTrace":{"type":"string","enum":["linear","hiz"],"description":"SSR trace mode for this session; reset brings back the project value"},)j"
         R"j("shadowMask":{"type":"boolean","description":"Shadow mask pass before the opaque pass (prototype); reset brings back the start value"}}})j",
         [this](McpCall& call) {
             if (!call.state)
@@ -2123,7 +2123,8 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                     }
                     live.Set(r);
                     if (const std::string trace = call.ArgString("ssrTrace"); trace == "linear" || trace == "hiz")
-                        m_projectSettings.rendering.ssrHiZTrace = m_editorState.ssrHiZTrace = trace == "hiz";
+                        // The live value only; reset (ApplyProjectRenderSettings) brings back the project one.
+                        m_editorState.ssrHiZTrace = trace == "hiz";
                     engine::addons::shadow::SetShadowMaskEnabled(
                         call.ArgBool("shadowMask", engine::addons::shadow::IsShadowMaskEnabled()));
                 }

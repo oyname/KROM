@@ -59,8 +59,13 @@ VkPipelineStageFlags StageMaskForLayout(VkImageLayout layout)
     case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
         return VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL:
-    case VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL:
         return VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    case VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL:
+        // Leaving read-only depth waits for every reader of it (ToVkPipelineStage
+        // DepthRead): depth tests, shaders and compute.
+        return VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
+               VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
         return VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
@@ -1765,6 +1770,7 @@ void VulkanCommandList::DrawIndexed(uint32_t indexCount, uint32_t instanceCount,
 
 void VulkanCommandList::DrawIndirect(BufferHandle args, uint64_t byteOffset, uint32_t drawCount, uint32_t stride)
 {
+    MarkBufferUsage(args);   // a later upload into it must wait for this draw
     const auto* entry = m_resources->buffers.Get(args);
     if (!entry || entry->buffer == VK_NULL_HANDLE || drawCount == 0u || !m_device->SupportsDrawIndirect())
         return;
@@ -1783,6 +1789,7 @@ void VulkanCommandList::DrawIndirect(BufferHandle args, uint64_t byteOffset, uin
 
 void VulkanCommandList::DrawIndexedIndirect(BufferHandle args, uint64_t byteOffset, uint32_t drawCount, uint32_t stride)
 {
+    MarkBufferUsage(args);   // a later upload into it must wait for this draw
     const auto* entry = m_resources->buffers.Get(args);
     if (!entry || entry->buffer == VK_NULL_HANDLE || drawCount == 0u || !m_device->SupportsDrawIndirect())
         return;
@@ -1937,6 +1944,20 @@ void VulkanCommandList::CopyBuffer(BufferHandle dst, uint64_t dstOffset, BufferH
     if (!dstBuffer || !srcBuffer) return;
     VkBufferCopy region{ srcOffset, dstOffset, size };
     vkCmdCopyBuffer(GetCurrentFrameContext().commandBuffer, srcBuffer->buffer, dstBuffer->buffer, 1u, &region);
+    if (dstBuffer->access == MemoryAccess::CpuRead)
+    {
+        // Readback: make the copy visible to the host once the frame fence signals.
+        VkBufferMemoryBarrier toHost{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER };
+        toHost.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        toHost.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+        toHost.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        toHost.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        toHost.buffer = dstBuffer->buffer;
+        toHost.offset = dstOffset;
+        toHost.size = size;
+        vkCmdPipelineBarrier(GetCurrentFrameContext().commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_HOST_BIT, 0u, 0u, nullptr, 1u, &toHost, 0u, nullptr);
+    }
 }
 
 void VulkanCommandList::CopyTexture(TextureHandle dst, uint32_t, TextureHandle src, uint32_t)

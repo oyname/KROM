@@ -17,6 +17,8 @@ namespace {
 constexpr uint32_t kGroup = 64u;
 constexpr uint32_t kFlagPrevPyramid = 1u;
 constexpr uint32_t kFlagFreeze = 2u;
+// Frames a view may go unasked before its buffers are released.
+constexpr uint64_t kStaleViewFrames = 120u;
 constexpr uint32_t kFlagReset = 4u;
 constexpr uint32_t kReadbackCopies = 4u;   // more than frames in flight
 // A camera that moved this far or turned this much in one frame starts over
@@ -283,13 +285,21 @@ struct GpuOcclusion::View
     GrowBuffer counters;
     std::array<BufferHandle, kReadbackCopies> readback{};
     std::array<bool, kReadbackCopies> readbackWritten{};
+    std::array<uint64_t, kReadbackCopies> readbackFrame{};   // frame of the copy
     uint32_t readbackIndex = 0u;
     hiz::HiZPyramid pyramid;   // of the phase 1 depth
 
-    // Last prepared frame.
+    // Last prepared frame; lastSeen: last frame phase 1 was asked for the view.
     uint64_t frame = ~0ull;
+    uint64_t lastSeen = ~0ull;
+    // Two views asked with this key in one frame (offscreen views without their
+    // own target share key 0): none of them is culled until this frame.
+    uint64_t sharedUntil = 0u;
     bool prepared = false;
     bool hasPrev = false;
+    // Freeze: the visibility of the last update is kept; false until an update
+    // ran with freeze on (after a reset there is nothing to keep).
+    bool frozenValid = false;
     uint32_t stateIndex = 0u;
     BufferHandle instancesBuffer;
     BufferHandle itemsBuffer;
@@ -333,11 +343,27 @@ struct GpuOcclusion::View
         pyramid = hiz::HiZPyramid{};
         prepared = false;
         hasPrev = false;
+        frozenValid = false;
         prevInstances = BufferHandle::Invalid();
         prevInstanceCount = 0u;
         prevSlots.clear();
     }
 };
+
+uint64_t GpuCullBufferBytes(uint64_t size, uint32_t stride) noexcept
+{
+    const uint64_t want = std::max<uint64_t>(size, 256u);
+    return stride > 0u ? (want + stride - 1u) / stride * stride : want;
+}
+
+GpuCullFreeze GpuCullDecideFreeze(bool freezeSetting, bool reset, bool frozenValid, bool hasPrevInstances) noexcept
+{
+    GpuCullFreeze f{};
+    f.freeze = freezeSetting && !reset && frozenValid;
+    f.runUpdate = !reset && !f.freeze && hasPrevInstances;
+    f.frozenValid = freezeSetting && !reset && (frozenValid || f.runUpdate);
+    return f;
+}
 
 GpuOcclusion::GpuOcclusion(std::shared_ptr<GpuDrawSettings> settings, std::shared_ptr<hiz::HiZResources> hiz)
     : m_settings(std::move(settings)), m_hiz(std::move(hiz)), m_gpu(std::make_unique<Gpu>())
@@ -387,10 +413,14 @@ bool GpuOcclusion::Active(IDevice& device)
     return EnsureGpu(device) && hiz::EnsureHiZGpuResources(device, m_hiz->gpu);
 }
 
-void GpuOcclusion::ReadCounters(IDevice& device, View& view)
+void GpuOcclusion::ReadCounters(IDevice& device, View& view, uint64_t frame)
 {
     const uint32_t slot = view.readbackIndex;
     if (!view.readback[slot].IsValid() || !view.readbackWritten[slot] || !m_settings)
+        return;
+    // Only a copy from kReadbackCopies - 1 or more frames ago: the backends keep
+    // fewer frames in flight, so the GPU has finished it and Map does not wait.
+    if (frame < view.readbackFrame[slot] + (kReadbackCopies - 1u))
         return;
     if (const void* mapped = device.MapBuffer(view.readback[slot]))
     {
@@ -408,8 +438,31 @@ void GpuOcclusion::ReadCounters(IDevice& device, View& view)
 bool GpuOcclusion::RecordPhase1(IDevice& device, ICommandList& cmd, const FrameInput& in)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
+    const uint64_t frame = device.GetGpuTimestampFrameId();
+    // A view not asked for in a long while (the old target after a resize, a
+    // closed preview) gives its buffers back; the GPU is long done with them.
+    for (auto it = m_views.begin(); it != m_views.end();)
+    {
+        if (it->first != in.viewKey && it->second && it->second->lastSeen != ~0ull &&
+            it->second->lastSeen + kStaleViewFrames < frame)
+        {
+            it->second->Release(&device);
+            it = m_views.erase(it);
+        }
+        else
+            ++it;
+    }
     View& view = ViewFor(in.viewKey);
+    if (view.lastSeen == frame)
+        view.sharedUntil = frame + kStaleViewFrames;
+    view.lastSeen = frame;
     view.prepared = false;
+    if (frame < view.sharedUntil)
+    {
+        // Their histories would overwrite each other: draw them all directly.
+        view.hasPrev = false;
+        return false;
+    }
     if (!m_gpu->ready || !in.opaque || !in.queue || !in.viewProj || !in.cameraPosition || !in.cameraForward ||
         !in.perObjectStructured.IsValid() || in.cullable.size() != in.opaque->items.size() ||
         in.depthWidth == 0u || in.depthHeight == 0u)
@@ -417,7 +470,6 @@ bool GpuOcclusion::RecordPhase1(IDevice& device, ICommandList& cmd, const FrameI
 
     const RenderQueue& queue = *in.queue;
     const std::vector<DrawItem>& drawItems = in.opaque->items;
-    const uint64_t frame = device.GetGpuTimestampFrameId();
     const uint32_t perObjectCount = static_cast<uint32_t>(queue.instanceObjectConstants.size());
     const bool boundsMatch = queue.instanceBounds.size() == perObjectCount &&
                              queue.instanceEntities.size() == perObjectCount;
@@ -521,7 +573,7 @@ bool GpuOcclusion::RecordPhase1(IDevice& device, ICommandList& cmd, const FrameI
     const auto upload = [&device](FrameRingBuffer& ring, const void* data, uint64_t size, uint32_t stride,
                                   BufferType type, ResourceUsage usage, ResourceState state, const char* name) {
         BufferDesc desc{};
-        desc.byteSize = std::max<uint64_t>(size, 256u);
+        desc.byteSize = GpuCullBufferBytes(size, stride);
         desc.stride = stride;
         desc.type = type;
         desc.usage = usage | ResourceUsage::CopyDest;
@@ -546,7 +598,13 @@ bool GpuOcclusion::RecordPhase1(IDevice& device, ICommandList& cmd, const FrameI
     const bool prevPyramidUsable = !reset && prevPyramid && prevPyramid->valid &&
                                    prevPyramid->layout.depthWidth == view.depthWidth &&
                                    prevPyramid->layout.depthHeight == view.depthHeight;
-    const bool freeze = m_settings->occlusionFreeze.load(std::memory_order_relaxed);
+    // Freeze keeps the last visibility. A reset has none to keep: that frame (and
+    // the update right after it) runs unfrozen, or every instance would vanish.
+    const GpuCullFreeze frozen = GpuCullDecideFreeze(m_settings->occlusionFreeze.load(std::memory_order_relaxed), reset,
+                                                     view.frozenValid, prevInstances.IsValid() && prevInstanceCount > 0u);
+    const bool freeze = frozen.freeze;
+    const bool runUpdate = frozen.runUpdate;
+    view.frozenValid = frozen.frozenValid;
 
     CullConstants c{};
     std::memcpy(c.viewProj, in.viewProj, sizeof(c.viewProj));
@@ -579,7 +637,7 @@ bool GpuOcclusion::RecordPhase1(IDevice& device, ICommandList& cmd, const FrameI
         return false;
 
     // Counters of an earlier frame (the copy kReadbackCopies frames back is done).
-    ReadCounters(device, view);
+    ReadCounters(device, view, device.GetGpuTimestampFrameId());
 
     const uint32_t cur = view.hasPrev && !reset ? 1u - view.stateIndex : view.stateIndex;
     const BufferHandle prevState = view.state[1u - cur].handle;
@@ -607,7 +665,7 @@ bool GpuOcclusion::RecordPhase1(IDevice& device, ICommandList& cmd, const FrameI
         cmd.SetUnorderedAccess(kUavState, view.state[cur].handle, ShaderStageMask::Compute);
         cmd.SetUnorderedAccess(kUavCounters, view.counters.handle, ShaderStageMask::Compute);
     };
-    if (!reset && !freeze && prevInstances.IsValid() && prevInstanceCount > 0u)
+    if (runUpdate)
     {
         bindAll(m_gpu->pipelines[1]);
         cmd.Dispatch(Groups(prevInstanceCount), 1u, 1u);
@@ -719,6 +777,7 @@ void GpuOcclusion::RecordPhase2(IDevice& device, ICommandList& cmd, uint64_t vie
         cmd.CopyBuffer(view.readback[slot], 0u, view.counters.handle, 0u, 4u * sizeof(uint32_t));
         cmd.TransitionResource(view.counters.handle, ResourceState::CopySource, ResourceState::ShaderRead);
         view.readbackWritten[slot] = true;
+        view.readbackFrame[slot] = device.GetGpuTimestampFrameId();
     }
     else
     {
@@ -752,6 +811,15 @@ void GpuOcclusion::Skip(uint64_t viewKey)
         it->second->prepared = false;
         it->second->hasPrev = false;
     }
+}
+
+void GpuOcclusion::ReleaseViews(IDevice* device)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (auto& [key, view] : m_views)
+        if (view)
+            view->Release(device);
+    m_views.clear();
 }
 
 void GpuOcclusion::Release(IDevice* device)

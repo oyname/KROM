@@ -192,8 +192,12 @@ void main(uint3 id : SV_DispatchThreadID)
     if (id.x >= gCounts.x || gState[id.x] != 0u)
         return;
     const CullInstance inst = gInstances[id.x];
-    if ((gCounts.w & CULL_FLAG_FREEZE) != 0u ||
-        !BoxVisible(inst.center, inst.extents, gViewProj, gLayout, gPyramid, gDepthSize.xy))
+    // Frozen: the kept set stays as it is; an instance new since then is drawn
+    // and joins the set (no update runs while frozen).
+    const bool frozen = (gCounts.w & CULL_FLAG_FREEZE) != 0u;
+    if (frozen && (inst.itemFlags & 2u) != 0u)
+        gVisibility[inst.slot] = 1u;
+    else if (frozen || !BoxVisible(inst.center, inst.extents, gViewProj, gLayout, gPyramid, gDepthSize.xy))
     {
         InterlockedAdd(gCounters[3], 1u);
         return;

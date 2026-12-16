@@ -50,11 +50,13 @@ void FillProxyBase(renderer::RenderProxy&      p,
     p.boundsExtents = math::Vec3(1.f, 1.f, 1.f);
     p.boundsRadius  = 0.f;
 
+    p.realBounds    = false;
     if (const auto* b = std::as_const(world).Get<BoundsComponent>(id))
     {
         p.boundsCenter  = b->centerWorld;
         p.boundsExtents = b->extentsWorld;
         p.boundsRadius  = b->boundingSphere;
+        p.realBounds    = b->extentsWorld.x > 0.f || b->extentsWorld.y > 0.f || b->extentsWorld.z > 0.f;
     }
 
     if (const auto* skin = std::as_const(world).Get<SkinComponent>(id))

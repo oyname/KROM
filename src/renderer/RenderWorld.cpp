@@ -211,7 +211,7 @@ void OptimizeRenderQueueForInstancing(RenderQueue& queue,
                 queue.instanceObjectConstants.push_back(queue.objectConstants[item.cbOffset]);
                 queue.instanceEntities.push_back(item.entity);
                 queue.instanceBounds.push_back(
-                    RenderQueue::InstanceBounds{ item.boundsCenter, item.boundsExtents, item.submeshIndex, item.hasBounds });
+                    RenderQueue::InstanceBounds{ item.boundsCenter, item.boundsExtents, item.submeshIndex, item.realBounds });
             }
             else
             {
@@ -268,6 +268,7 @@ void RenderSceneStorage::AddRenderable(EntityID entity, MeshHandle mesh, Materia
     proxy.boundsCenter    = boundsCenter;
     proxy.boundsExtents   = boundsExtents;
     proxy.boundsRadius    = boundsRadius;
+    proxy.realBounds      = true;   // given by the caller
     proxy.layerMask       = layerMask;
     proxy.castShadows     = castShadows;
     proxy.visible         = true;
@@ -421,6 +422,7 @@ DrawItem MakeDrawItem(const RenderProxy& proxy, const MaterialDrawInfo& info, fl
     item.boundsCenter  = proxy.boundsCenter;
     item.boundsExtents = proxy.boundsExtents;
     item.hasBounds     = true;
+    item.realBounds    = proxy.realBounds;
 
     const RenderPassID pass = isShadow ? StandardRenderPasses::Shadow() : info.opaquePass;
     const uint32_t materialKey = proxy.material.IsValid() ? proxy.material.Index() : 0u;

@@ -62,6 +62,7 @@ struct MeshSceneEntry
     math::Vec3   boundsCenter{};         // BoundsComponent world box, or the translation
     math::Vec3   boundsExtents{1.f, 1.f, 1.f};
     float        boundsRadius = 0.f;
+    bool         realBounds = false;     // boundsCenter/Extents come from a BoundsComponent with extent
     BufferHandle boneBuffer;
     uint32_t     firstSubmesh = 0u;      // into SubmeshMaterials()
     uint32_t     submeshCount = 0u;      // submeshes of the mesh asset (0: not loaded / none)

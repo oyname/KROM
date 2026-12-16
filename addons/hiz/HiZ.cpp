@@ -395,8 +395,10 @@ void ReleaseUnusedPyramids(IDevice& device, HiZResources& res, uint64_t frames)
 
 bool EnsureHiZPyramid(IDevice& device, HiZPyramid& pyramid, uint32_t depthWidth, uint32_t depthHeight)
 {
-    if (pyramid.buffer.IsValid() && pyramid.layout.depthWidth == depthWidth &&
-        pyramid.layout.depthHeight == depthHeight)
+    // Complete only with the buffer and every constant buffer; a failed attempt
+    // clears the layout, so the next call tries again instead of passing here.
+    if (pyramid.buffer.IsValid() && pyramid.layoutConstants.IsValid() && pyramid.layout.mipCount > 0u &&
+        pyramid.layout.depthWidth == depthWidth && pyramid.layout.depthHeight == depthHeight)
         return true;
     const HiZLayout layout = ComputeHiZLayout(depthWidth, depthHeight);
     if (layout.mipCount == 0u)
@@ -426,7 +428,7 @@ bool EnsureHiZPyramid(IDevice& device, HiZPyramid& pyramid, uint32_t depthWidth,
         pyramid.buffer = device.CreateBuffer(desc);
         pyramid.capacityElements = pyramid.buffer.IsValid() ? layout.elementCount : 0u;
     }
-    pyramid.layout = layout;
+    pyramid.layout = HiZLayout{};
     pyramid.valid = false;
     if (!pyramid.buffer.IsValid())
         return false;
@@ -445,7 +447,10 @@ bool EnsureHiZPyramid(IDevice& device, HiZPyramid& pyramid, uint32_t depthWidth,
     }
     const HiZLayoutConstants lc = MakeHiZLayoutConstants(layout);
     pyramid.layoutConstants = MakeConstants(device, &lc, sizeof(lc), "HiZ_LayoutCB");
-    return pyramid.layoutConstants.IsValid();
+    if (!pyramid.layoutConstants.IsValid())
+        return false;
+    pyramid.layout = layout;
+    return true;
 }
 
 bool RecordHiZBuild(IDevice& device, ICommandList& cmd, HiZGpuResources& gpu, HiZPyramid& pyramid,

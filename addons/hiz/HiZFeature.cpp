@@ -51,7 +51,9 @@ public:
 
     void BuildPass(const PassBuildContext& ctx) const override
     {
-        if (!Ready(m_res) || !m_res->Wanted())
+        // The pyramid is made from OpaqueDepth, the depth prepass result: views
+        // without a prepass get none (their consumers fall back).
+        if (!Ready(m_res) || !m_res->Wanted() || !ctx.frame.enableDepthPrepass)
             return;
         const uint32_t w = ctx.frame.viewportWidth;
         const uint32_t h = ctx.frame.viewportHeight;

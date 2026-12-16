@@ -2,7 +2,9 @@
 // CPU reference of the SSR march (kTracePsHlsl in SsrPass.cpp) for the tests:
 // the step sequence, the "in front / behind / hit" bookkeeping and, in Hi-Z
 // mode, the skipping of runs of steps with SegmentInFront. The scene test is
-// reduced to ndc depths (the shader's start-plane height test is left out, it
+// the shader's: diff = view depth of the ray point minus the scene's (sky: very
+// far), in front at diff <= 0, a hit at diff < thickness + t * 0.02 unless the
+// ray ran hidden. Left out is only the shader's start-plane height test (it
 // does not take part in the skipping). Keep in step with the shader.
 #include "addons/hiz/HiZ.hpp"
 
@@ -22,13 +24,14 @@ struct SsrTraceCpuResult
     uint32_t iterations = 0u;   // loop iterations (the shader allows steps)
 };
 
-// depth: reversed ndc depth per pixel (sky = 0), width x height. Ray: clip(t) =
-// clipO + clipR * t. pyramid null: linear march; else Hi-Z mode with that
-// pyramid (BuildHiZCpu of the same depth, layout ComputeHiZLayout).
+// depth: reversed ndc depth per pixel (sky = 0), width x height, of a reversed
+// infinite projection: ndc depth = nearPlane / view depth, view depth = clip w.
+// Ray: clip(t) = clipO + clipR * t. pyramid null: linear march; else Hi-Z mode
+// with that pyramid (BuildHiZCpu of the same depth, layout ComputeHiZLayout).
 inline SsrTraceCpuResult SsrTraceCpu(const float* depth, uint32_t width, uint32_t height,
                                      const hiz::HiZLayout* layout, const std::vector<hiz::HiZTexel>* pyramid,
                                      const float clipO[4], const float clipR[4], int steps, float maxDistance,
-                                     float jitter, float thickness, int maxLeapLevel = 5)
+                                     float jitter, float nearPlane, float thickness, int maxLeapLevel = 5)
 {
     struct Ndc { bool ok; float x, y, z, u, v; };
     auto at = [&](float t) {
@@ -125,8 +128,10 @@ inline SsrTraceCpuResult SsrTraceCpu(const float* depth, uint32_t width, uint32_
             break;
         ++r.depthFetches;
         const float d = depth[pixelOf(q.v, height) * width + pixelOf(q.u, width)];
-        // diff <= 0 of the shader: the ray point is not behind the scene.
-        if (d <= 0.0f || q.z >= d)
+        const float rayDepth = clipO[3] + clipR[3] * t;
+        const float sceneDepth = d <= 0.0f ? 1e30f : nearPlane / d;   // sky: very far
+        const float diff = rayDepth - sceneDepth;
+        if (diff <= 0.0f)
         {
             r.frontT = t;
             occluded = false;
@@ -135,7 +140,7 @@ inline SsrTraceCpuResult SsrTraceCpu(const float* depth, uint32_t width, uint32_
             continue;
         }
         leap = 0;
-        if (!occluded && d - q.z < thickness)
+        if (!occluded && diff < thickness + t * 0.02f)
         {
             r.hitStep = step;
             break;

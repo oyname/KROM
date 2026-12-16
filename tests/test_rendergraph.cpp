@@ -578,6 +578,23 @@ static void TestResourceVersioning(test::TestContext& ctx)
 // ==========================================================================
 // History Resources - Ping-Pong API
 // ==========================================================================
+// A pass reading an id the graph does not hold (another graph's, or a stale one)
+// is refused at Compile instead of indexing past the resource list.
+static void TestRenderGraphUnknownResource(test::TestContext& ctx)
+{
+    RenderGraph rg;
+    auto rt = RenderTargetHandle::Make(1u, 1u);
+    auto tex = TextureHandle::Make(1u, 1u);
+    const RGResourceID backbuf = rg.ImportBackbuffer(rt, tex, 64u, 64u);
+    rg.AddPass("Reader").ReadTexture(RGResourceID(backbuf + 100u)).Present(backbuf)
+        .Execute([](const RGExecContext&) {});
+    CHECK(ctx, !rg.Compile());
+    RenderGraph ok;
+    const RGResourceID b2 = ok.ImportBackbuffer(rt, tex, 64u, 64u);
+    ok.AddPass("Present").Present(b2).Execute([](const RGExecContext&) {});
+    CHECK(ctx, ok.Compile());
+}
+
 static void TestHistoryResources(test::TestContext& ctx)
 {
     RenderGraph rg;
@@ -685,7 +702,8 @@ int RunRenderGraphTests()
         .Add("Resource versioning",         TestResourceVersioning)
         .Add("Physical handle validation", TestRenderGraphPhysicalHandleValidation)
         .Add("Write-after-read deps",      TestRenderGraphWriteAfterReadDependency)
-        .Add("History resources ping-pong", TestHistoryResources);
+        .Add("History resources ping-pong", TestHistoryResources)
+        .Add("Unknown resource is refused", TestRenderGraphUnknownResource);
 
     return suite.Run();
 }

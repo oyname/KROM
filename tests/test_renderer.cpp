@@ -4566,7 +4566,8 @@ static void TestMeshSceneCacheMatchesWorldWalk(test::TestContext& ctx)
                  e.submeshIndex == a.submeshIndex && e.layerMask == a.layerMask &&
                  e.castShadows == a.castShadows && e.boneBuffer == a.boneBuffer &&
                  sameMatrix(e.worldMatrix, a.worldMatrix) && sameMatrix(e.worldMatrixInvT, a.worldMatrixInvT) &&
-                 e.boundsCenter.x == a.boundsCenter.x && e.boundsRadius == a.boundsRadius;
+                 e.boundsCenter.x == a.boundsCenter.x && e.boundsRadius == a.boundsRadius &&
+                 e.realBounds == a.realBounds;
         }
         // Shadow flags: active and visible on the whole parent chain.
         uint32_t meshEntities = 0u;
@@ -4576,8 +4577,11 @@ static void TestMeshSceneCacheMatchesWorldWalk(test::TestContext& ctx)
         {
             const bool activeVisible = IsEntityActiveInHierarchy(world, entry.entity) &&
                                        IsEntityVisibleInHierarchy(world, entry.entity);
+            const auto* bounds = static_cast<const ecs::World&>(world).Get<BoundsComponent>(entry.entity);
+            const bool realBounds = bounds && (bounds->extentsWorld.x > 0.f || bounds->extentsWorld.y > 0.f ||
+                                               bounds->extentsWorld.z > 0.f);
             ok = ok && entry.activeVisible == activeVisible &&
-                 entry.hasBounds == world.Has<BoundsComponent>(entry.entity);
+                 entry.hasBounds == world.Has<BoundsComponent>(entry.entity) && entry.realBounds == realBounds;
         }
         if (!ok)
             std::fprintf(stderr, "MeshSceneCache differs from the world walk after: %s\n", step);

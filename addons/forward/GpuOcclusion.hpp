@@ -32,7 +32,7 @@ struct GpuCullInstance
     float    center[3];
     uint32_t slot;
     float    extents[3];
-    uint32_t itemFlags;   // item index << 1 | 1 = never occluded
+    uint32_t itemFlags;   // item index << 2 | 2 = slot new this frame | 1 = never occluded
     uint32_t srcIndex;
     uint32_t pad[3];
 };
@@ -70,6 +70,24 @@ private:
 };
 
 [[nodiscard]] uint64_t GpuCullKey(EntityID entity, uint32_t submesh) noexcept;
+
+// Bytes of a buffer for size bytes of stride-byte elements: at least 256, a
+// whole number of elements (DX11 refuses a structured buffer whose size is not
+// a multiple of its stride).
+[[nodiscard]] uint64_t GpuCullBufferBytes(uint64_t size, uint32_t stride) noexcept;
+
+// Freeze handling of one frame. freeze: keep the last visibility (no update,
+// phase 2 adds only new instances); runUpdate: the visibility of the previous
+// frame is computed; frozenValid: the state for the next frame. A reset or a
+// freeze without a kept visibility runs unfrozen, or every instance would vanish.
+struct GpuCullFreeze
+{
+    bool freeze = false;
+    bool runUpdate = false;
+    bool frozenValid = false;
+};
+[[nodiscard]] GpuCullFreeze GpuCullDecideFreeze(bool freezeSetting, bool reset, bool frozenValid,
+                                                bool hasPrevInstances) noexcept;
 
 // CPU reference of the box test of gpu_cull.hlsl (BoxVisible), for tests:
 // pyramid as built by hiz::BuildHiZCpu, viewProj column-vector convention as
@@ -125,13 +143,15 @@ public:
     void Skip(uint64_t viewKey);
 
     void Release(IDevice* device);
+    // Buffers and history of every view (culling switched off); pipelines stay.
+    void ReleaseViews(IDevice* device);
 
 private:
     struct Gpu;
     struct View;
     View& ViewFor(uint64_t viewKey);
     bool EnsureGpu(IDevice& device);
-    void ReadCounters(IDevice& device, View& view);
+    void ReadCounters(IDevice& device, View& view, uint64_t frame);
 
     std::shared_ptr<GpuDrawSettings> m_settings;
     std::shared_ptr<hiz::HiZResources> m_hiz;

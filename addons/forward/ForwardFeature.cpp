@@ -1509,6 +1509,10 @@ float4 main(PSInput IN) : SV_TARGET
                     // (FrameRecipe::sceneOutputs of the contributors).
                     std::array<Format, kMaxExtraColorTargets> opaqueOutputFormats{};
                     uint32_t opaqueOutputCount = 0u;
+                    // Forward+ and shadow buffers the opaque pass bound this frame;
+                    // the transparent pass binds them again (a pass in between, such
+                    // as SSR, may have used the same registers).
+                    std::array<BufferHandle, 5> forwardPlusBuffers{};
                 };
                 auto pipelineState = std::make_shared<PipelineState>();
 
@@ -1558,6 +1562,10 @@ float4 main(PSInput IN) : SV_TARGET
                     else if (!OcclusionWanted())
                         m_config.hizResources->Release(hiz::kHiZRequestCulling);
                 }
+                // Switched off: the views' culling buffers go (the graph is rebuilt
+                // on the switch; frames in flight keep theirs until retired).
+                if (m_occlusion && buildDevice && !OcclusionWanted())
+                    m_occlusion->ReleaseViews(buildDevice);
                 if (occlusionWanted)
                     m_device = buildDevice;
                 const std::shared_ptr<GpuOcclusion> occlusion = occlusionWanted ? m_occlusion : nullptr;
@@ -1825,8 +1833,16 @@ float4 main(PSInput IN) : SV_TARGET
                                                                                   *m_forwardPlusResources);
                                 }
 
+                                pipelineState->forwardPlusBuffers = {};
                                 if (forwardPlusReady)
                                 {
+                                    const auto* shadowData =
+                                        runtime->scene.frameData.GetFrameData<engine::addons::shadow::ShadowFrameData>();
+                                    pipelineState->forwardPlusBuffers = {
+                                        lightBuffer, m_forwardPlusResources->tileHeaderBuffer,
+                                        m_forwardPlusResources->tileIndexBuffer,
+                                        shadowData ? shadowData->gpu.lightBuffer : BufferHandle::Invalid(),
+                                        shadowData ? shadowData->gpu.viewBuffer : BufferHandle::Invalid() };
                                     if (lightBuffer.IsValid())
                                         execCtx.cmd->SetShaderResource(BufSRVSlots::LightBuffer,
                                                                        lightBuffer,
@@ -1908,6 +1924,13 @@ float4 main(PSInput IN) : SV_TARGET
                                     execCtx.cmd->SetShaderResource(binding.slot, binding.texture, ShaderStageMask::Fragment);
                                 }
                             }
+                            constexpr uint32_t kForwardPlusSlots[5] = { BufSRVSlots::LightBuffer, BufSRVSlots::TileHeaders,
+                                                                        BufSRVSlots::LightIndices, BufSRVSlots::ShadowLights,
+                                                                        BufSRVSlots::ShadowViews };
+                            for (size_t i = 0u; i < 5u; ++i)
+                                if (pipelineState->forwardPlusBuffers[i].IsValid())
+                                    execCtx.cmd->SetShaderResource(kForwardPlusSlots[i], pipelineState->forwardPlusBuffers[i],
+                                                                   ShaderStageMask::Fragment);
                             executeSceneDrawList(*list, execCtx,
                                 pipelineState->sceneComposite ? 1u : msaaSamples, SceneDepthMode::Material);
                         });
@@ -2339,7 +2362,17 @@ float4 main(PSInput IN) : SV_TARGET
                 postContributorRecipe.opaqueInputs.clear();
                 if (!context.enableDepthPrepass)
                     afterDepthRecipe.opaqueInputs.clear();
-                params.depthPrepassEnabled = !afterDepthRecipe.opaqueInputs.empty() || occlusionWanted;
+                // A contributor pass that reads OpaqueDepth (Hi-Z, GTAO, ...) needs
+                // the prepass that makes it, also without opaque inputs.
+                bool readsOpaqueDepth = false;
+                for (const FrameRecipe* r : { &preContributorRecipe, &afterDepthRecipe, &postContributorRecipe,
+                                              &overlayContributorRecipe })
+                    for (const FrameRecipePassDesc& pass : r->passes)
+                        for (const FrameRecipeResourceAccess& access : pass.accesses)
+                            readsOpaqueDepth = readsOpaqueDepth ||
+                                access.resourceName == StandardFrameRecipeBuilder::kOpaqueDepthResource;
+                params.depthPrepassEnabled = !afterDepthRecipe.opaqueInputs.empty() || occlusionWanted ||
+                                             (context.enableDepthPrepass && readsOpaqueDepth);
                 params.gpuOcclusionEnabled = occlusionWanted && params.depthPrepassEnabled;
                 pipelineState->gpuOcclusion = params.gpuOcclusionEnabled;
                 params.sceneCompositeEnabled = hasResource(postContributorRecipe, StandardFrameRecipeBuilder::kSceneCompositeResource);

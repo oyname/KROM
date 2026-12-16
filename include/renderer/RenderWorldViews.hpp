@@ -20,6 +20,10 @@ struct RenderProxy
     math::Vec3     boundsCenter;
     math::Vec3     boundsExtents;
     float          boundsRadius  = 1.f;
+    // The box is the object's real world bounds (a BoundsComponent with extent,
+    // or bounds the caller gave), not a stand-in: only then may GPU occlusion
+    // hide the object.
+    bool           realBounds    = false;
     uint32_t       submeshIndex  = 0u;
     uint32_t       layerMask     = 0xFFFFFFFFu;
     bool           castShadows   = true;
@@ -55,6 +59,7 @@ struct DrawItem
     math::Vec3 boundsCenter{};
     math::Vec3 boundsExtents{};
     bool       hasBounds = false;
+    bool       realBounds = false;   // RenderProxy::realBounds (GPU occlusion only)
 
     [[nodiscard]] bool hasGpuData() const noexcept
     {

@@ -422,6 +422,44 @@ void TestCullSlotMapping(test::TestContext& ctx)
                engine::renderer::addons::forward::GpuCullKey(e, 1u));
 }
 
+void TestCullBufferBytes(test::TestContext& ctx)
+{
+    using engine::renderer::addons::forward::GpuCullBufferBytes;
+    // 48-byte instances: 256 is no multiple of 48, so the minimum rounds up.
+    CHECK_EQ(ctx, GpuCullBufferBytes(10u, 48u), uint64_t(288u));
+    CHECK_EQ(ctx, GpuCullBufferBytes(48u * 7u, 48u), uint64_t(48u * 7u));
+    CHECK_EQ(ctx, GpuCullBufferBytes(48u * 7u + 1u, 48u), uint64_t(48u * 8u));
+    CHECK_EQ(ctx, GpuCullBufferBytes(4u, 4u), uint64_t(256u));
+    CHECK_EQ(ctx, GpuCullBufferBytes(4u, 0u), uint64_t(256u));
+    for (uint32_t stride : { 4u, 12u, 20u, 48u, 80u })
+        for (uint64_t size : { 1ull, 255ull, 256ull, 1000ull, 4097ull })
+        {
+            const uint64_t bytes = GpuCullBufferBytes(size, stride);
+            CHECK(ctx, bytes >= size && bytes >= 256u && bytes % stride == 0u && bytes - std::max<uint64_t>(size, 256u) < stride);
+        }
+}
+
+void TestCullFreezeDecision(test::TestContext& ctx)
+{
+    using engine::renderer::addons::forward::GpuCullDecideFreeze;
+    // Freeze turned on before any update: one update first, then frozen.
+    auto f = GpuCullDecideFreeze(true, false, false, true);
+    CHECK(ctx, !f.freeze && f.runUpdate && f.frozenValid);
+    f = GpuCullDecideFreeze(true, false, f.frozenValid, true);
+    CHECK(ctx, f.freeze && !f.runUpdate && f.frozenValid);
+    // Freeze with nothing to update from (first frame): not frozen, no state kept.
+    f = GpuCullDecideFreeze(true, false, false, false);
+    CHECK(ctx, !f.freeze && !f.runUpdate && !f.frozenValid);
+    // Reset while frozen: unfrozen this frame, and the kept state is gone.
+    f = GpuCullDecideFreeze(true, true, true, true);
+    CHECK(ctx, !f.freeze && !f.runUpdate && !f.frozenValid);
+    f = GpuCullDecideFreeze(true, false, f.frozenValid, true);
+    CHECK(ctx, !f.freeze && f.runUpdate && f.frozenValid);
+    // Freeze off: always the normal update; the state is dropped.
+    f = GpuCullDecideFreeze(false, false, true, true);
+    CHECK(ctx, !f.freeze && f.runUpdate && !f.frozenValid);
+}
+
 void TestCullShadersCompile(test::TestContext& ctx)
 {
     const bool dxc = !FindShaderTool(ShaderTool::Dxc).path.empty();
@@ -457,6 +495,8 @@ int RunGpuDrawTests()
          .Add("Occlusion: boxes at or in front of the near plane are visible", TestCullNearPlane)
          .Add("Occlusion: hidden is conservative against brute force", TestCullConservativeRandom)
          .Add("Occlusion: stable slots when the list changes", TestCullSlotMapping)
+         .Add("Occlusion: buffer sizes are whole elements", TestCullBufferBytes)
+         .Add("Occlusion: freeze and reset", TestCullFreezeDecision)
          .Add("Occlusion: culling shaders compile (Vulkan, DX11)", TestCullShadersCompile);
     return suite.Run();
 }

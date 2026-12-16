@@ -311,6 +311,18 @@ namespace engine::rendergraph {
 
         if (m_passes.empty()) return false;
 
+        // A pass that names a resource the graph does not have (a recipe access
+        // to a resource no contributor declared) would index past the tables
+        // below: refuse the graph instead.
+        for (const auto& pass : m_passes)
+            for (const auto& acc : pass.accesses)
+                if (acc.resource == RG_INVALID_RESOURCE || acc.resource >= m_resources.size())
+                {
+                    Debug::LogError("RenderGraph.cpp: Compile - Pass '%s' nutzt eine unbekannte Ressource",
+                                    pass.debugName.c_str());
+                    return false;
+                }
+
         BuildDependencies();
 
         if (!TopologicalSort())
