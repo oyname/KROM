@@ -1872,6 +1872,13 @@ static void DrawProjectRenderSettings(EditorFrameContext& ctx)
         if (value_ui::SliderInt(TranslateLabel("contact_shadow.steps", "Steps").c_str(), &contactSteps, 4, 32))
             rendering.contactShadowSteps = static_cast<uint32_t>(std::clamp(contactSteps, 4, 32));
         ImGui::SetItemTooltip("%s", Translate("contact_shadow.steps_tip"));
+        const char* contactModes[] = { Translate("contact_shadow.mode_screen"), Translate("contact_shadow.mode_hybrid"),
+                                       Translate("contact_shadow.mode_ray") };
+        int contactMode = static_cast<int>(std::min(rendering.contactShadowMode, 2u));
+        if (value_ui::Segmented(TranslateLabel("contact_shadow.mode", "Trace").c_str(), &contactMode, contactModes,
+                                IM_ARRAYSIZE(contactModes)))
+            rendering.contactShadowMode = static_cast<uint32_t>(contactMode);
+        ImGui::SetItemTooltip("%s", Translate("contact_shadow.mode_tip"));
         ImGui::PopID();
     }, "contact_shadow.enabled_tip");
 

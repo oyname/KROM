@@ -8,6 +8,7 @@
 // McpServer::Pump; none of them saves scenes or project files.
 // =============================================================================
 #include "app/KromEditorApp.hpp"
+#include "addons/contact_shadow/ContactShadowPass.hpp"
 #include <utility>
 #include "addons/shadow/ShadowFeature.hpp"
 #include "addons/surface_cache/SurfaceCacheFeature.hpp"
@@ -328,6 +329,15 @@ int IndexOfName(const char* const (&names)[N], const std::string& value)
 }
 
 // giEnabled: the script block has no GI field (script ABI), the caller adds it.
+// The live contact shadow trace mode ("screen" without the add-on).
+std::string ContactShadowModeJson(
+    const std::shared_ptr<engine::renderer::addons::contact_shadow::ContactShadowGpuResources>& res)
+{
+    namespace cs = engine::renderer::addons::contact_shadow;
+    const char* name = cs::ContactShadowModeName(res ? res->settings.mode : cs::ContactShadowMode::ScreenSpace);
+    return JsonQuote(name ? name : "unknown");
+}
+
 std::string RenderSettingsJson(const engine::script::RenderSettings& r, bool giEnabled)
 {
     const auto b = [](bool v) { return std::string(v ? "true" : "false"); };
@@ -2033,6 +2043,9 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             stored.burleyDiffuse = project.brdfBurleyDiffuse;
             call.Finish(JsonResult("{\"live\":" + RenderSettingsJson(LiveRenderSettings().Get(), m_editorState.surfaceCacheEnabled) +
                                    ",\"project\":" + RenderSettingsJson(stored, project.giEnabled) +
+                                   ",\"contactShadowMode\":" + ContactShadowModeJson(m_contactShadowResources) +
+                                   ",\"contactShadowBvhAvailable\":" +
+                                   (m_contactShadowResources && m_contactShadowResources->bvhReady ? "true" : "false") +
                                    ",\"note\":\"exposure and auto exposure come from the scene\"}"));
             return true;
         }});
@@ -2058,6 +2071,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         R"j("perLightDiffuseFresnel":{"type":"boolean"},"multiScatterCompensation":{"type":"boolean"},)j"
         R"j("specularAntiAliasing":{"type":"boolean"},"burleyDiffuse":{"type":"boolean"},)j"
         R"j("ssrTrace":{"type":"string","enum":["linear","hiz"],"description":"SSR trace mode for this session; reset brings back the project value"},)j"
+        R"j("contactShadowMode":{"type":"string","enum":["screen","hybrid","ray"],"description":"Contact shadow trace for this session (hybrid and ray use the scene BVH); reset brings back the project value"},)j"
         R"j("shadowMask":{"type":"boolean","description":"Shadow mask pass before the opaque pass (prototype); reset brings back the start value"}}})j",
         [this](McpCall& call) {
             if (!call.state)
@@ -2122,6 +2136,17 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                         return true;
                     }
                     live.Set(r);
+                    if (const std::string mode = call.ArgString("contactShadowMode"); !mode.empty())
+                    {
+                        renderer::addons::contact_shadow::ContactShadowMode parsed{};
+                        if (!renderer::addons::contact_shadow::ParseContactShadowMode(mode, parsed))
+                        {
+                            call.Fail("unknown contactShadowMode '" + mode + "'");
+                            return true;
+                        }
+                        if (m_contactShadowResources)
+                            m_contactShadowResources->settings.mode = parsed;
+                    }
                     if (const std::string trace = call.ArgString("ssrTrace"); trace == "linear" || trace == "hiz")
                         // The live value only; reset (ApplyProjectRenderSettings) brings back the project one.
                         m_editorState.ssrHiZTrace = trace == "hiz";
@@ -2135,7 +2160,8 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 return false;
             call.Finish(JsonResult("{\"live\":" + RenderSettingsJson(LiveRenderSettings().Get(), m_editorState.surfaceCacheEnabled) +
                                    ",\"shadowMask\":" + (engine::addons::shadow::IsShadowMaskEnabled() ? "true" : "false") +
-                                   ",\"ssrTrace\":" + (m_editorState.ssrHiZTrace ? "\"hiz\"" : "\"linear\"") + "}"));
+                                   ",\"ssrTrace\":" + (m_editorState.ssrHiZTrace ? "\"hiz\"" : "\"linear\"") +
+                                   ",\"contactShadowMode\":" + ContactShadowModeJson(m_contactShadowResources) + "}"));
             return true;
         }});
 

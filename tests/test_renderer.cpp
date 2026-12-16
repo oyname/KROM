@@ -2157,6 +2157,51 @@ static void TestContactShadowPassRecipe(test::TestContext& ctx)
         CHECK_EQ(ctx, opaqueReads, c.expectPasses);
     }
 
+    // Trace modes: Hybrid / Ray only with BVH pipelines and a non-empty scene BVH.
+    {
+        cs::ContactShadowSettings s{};
+        s.mode = cs::ContactShadowMode::Hybrid;
+        CHECK(ctx, cs::EffectiveContactShadowMode(s, true, 4u) == cs::ContactShadowMode::Hybrid);
+        CHECK(ctx, cs::EffectiveContactShadowMode(s, false, 4u) == cs::ContactShadowMode::ScreenSpace);
+        CHECK(ctx, cs::EffectiveContactShadowMode(s, true, 0u) == cs::ContactShadowMode::ScreenSpace);
+        s.mode = cs::ContactShadowMode::Ray;
+        CHECK(ctx, cs::EffectiveContactShadowMode(s, true, 4u) == cs::ContactShadowMode::Ray);
+        s.mode = static_cast<cs::ContactShadowMode>(7u);   // out of range: treated as Hybrid, never as Ray
+        CHECK(ctx, cs::EffectiveContactShadowMode(s, true, 4u) == cs::ContactShadowMode::Hybrid);
+        s.mode = cs::ContactShadowMode::ScreenSpace;
+        CHECK(ctx, cs::EffectiveContactShadowMode(s, true, 4u) == cs::ContactShadowMode::ScreenSpace);
+
+        // The scene BVH is requested only for Hybrid / Ray, enabled, with BVH pipelines.
+        cs::ContactShadowGpuResources r{};
+        r.initialized = true;
+        r.bvhReady = true;
+        r.settings.mode = cs::ContactShadowMode::Hybrid;
+        CHECK(ctx, cs::ContactShadowWantsSceneBvh(r));
+        r.settings.enabled = false;
+        CHECK(ctx, !cs::ContactShadowWantsSceneBvh(r));
+        r.settings.enabled = true;
+        r.bvhReady = false;
+        CHECK(ctx, !cs::ContactShadowWantsSceneBvh(r));
+        r.bvhReady = true;
+        r.settings.mode = cs::ContactShadowMode::ScreenSpace;
+        CHECK(ctx, !cs::ContactShadowWantsSceneBvh(r));
+
+        for (uint32_t i = 0u; i < cs::kContactShadowModeCount; ++i)
+        {
+            const auto mode = static_cast<cs::ContactShadowMode>(i);
+            const char* name = cs::ContactShadowModeName(mode);
+            CHECK(ctx, name != nullptr);
+            cs::ContactShadowMode parsed = cs::ContactShadowMode::ScreenSpace;
+            CHECK(ctx, name && cs::ParseContactShadowMode(name, parsed));
+            CHECK(ctx, parsed == mode);
+        }
+        cs::ContactShadowMode parsed = cs::ContactShadowMode::Ray;
+        CHECK(ctx, !cs::ParseContactShadowMode("hiz", parsed));
+        CHECK(ctx, !cs::ParseContactShadowMode("", parsed));
+        CHECK(ctx, parsed == cs::ContactShadowMode::Ray);   // unchanged on failure
+        CHECK(ctx, cs::ContactShadowModeName(static_cast<cs::ContactShadowMode>(3u)) == nullptr);
+    }
+
     registry.ShutdownAll(FeatureShutdownContext{});
     shaderRuntime.Shutdown();
     device.Shutdown();
