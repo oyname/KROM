@@ -20,18 +20,29 @@
 //                 colour buffer the overlays and tonemap use, so the hit
 //                 replaces the probe/IBL reflection; misses keep it.
 // =============================================================================
+#include "addons/hiz/HiZ.hpp"
 #include "renderer/IDevice.hpp"
 #include "renderer/RenderFrameConstants.hpp"
 #include "renderer/RenderFramePassInterfaces.hpp"
 #include "renderer/RendererTypes.hpp"
 #include <memory>
+#include <string>
 #include <string_view>
 
 namespace engine::renderer::addons::ssr {
 
+// How SsrTrace walks the ray. Linear: 48 steps growing with distance, each one
+// a depth fetch. HiZ: 96 steps of the same kind, but runs of steps in front of
+// every surface are skipped with one look at the view's Hi-Z pyramid (addons/hiz;
+// the hit search itself is unchanged). Finer, but slower than Linear in the
+// scenes measured (see kTracePsHlsl); experimental. Falls back to Linear while
+// no pyramid of the view's size exists.
+enum class SsrTraceMode : uint8_t { Linear = 0, HiZ = 1 };
+
 struct SsrSettings
 {
     bool  enabled      = true;
+    SsrTraceMode traceMode = SsrTraceMode::Linear;
     float intensity    = 1.0f;   // 0 = probe/IBL reflection only
     float maxRoughness = 0.6f;   // rougher surfaces keep the probe/IBL reflection
     float maxDistance  = 30.0f;  // world units a ray travels at most
@@ -60,20 +71,26 @@ struct SsrGpuResources
     ShaderHandle   vsFullscreen;
     ShaderHandle   psResolve;
     ShaderHandle   psTrace;
+    ShaderHandle   psTraceHiZ;
     ShaderHandle   psFilter;
     ShaderHandle   psComposite;
     ShaderHandle   psCopy;
     PipelineHandle pipelineResolve;    // MRT: 3 colour targets
     PipelineHandle pipelineTrace;
+    PipelineHandle pipelineTraceHiZ;   // invalid: Hi-Z mode traces linearly
     PipelineHandle pipelineFilter;
     PipelineHandle pipelineComposite;  // additive into the scene composite
     PipelineHandle pipelineCopy;       // HDRSceneColor -> scene composite
     SsrSettings    settings;
+    // Hi-Z pyramids of the views (set by the owner; null: Linear only).
+    std::shared_ptr<hiz::HiZResources> hiz;
     bool           initialized = false;
 };
 
 bool InitializeSsrResources(IDevice& device, SsrGpuResources& res);
 void DestroySsrResources(IDevice& device, SsrGpuResources& res);
+// Source of the SsrTrace fragment shader of a mode (tests compile both).
+[[nodiscard]] const std::string& SsrTraceShaderSource(SsrTraceMode mode);
 
 class SsrPass final : public IFramePass
 {
@@ -88,6 +105,7 @@ public:
 
 private:
     [[nodiscard]] bool Active() const noexcept;
+    [[nodiscard]] bool HiZWanted() const noexcept;
 
     uint32_t m_id;
     std::shared_ptr<SsrGpuResources> m_resources;

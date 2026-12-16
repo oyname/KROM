@@ -191,7 +191,19 @@ Texture2D<float4> tNormalRoughness : register(t10);
 SamplerState      sLinear          : register(s1);
 SamplerState      sPoint           : register(s2);
 
+#ifdef KROM_SSR_HIZ
+// Hi-Z mode: twice the steps; runs of steps in front of everything are skipped
+// with one look at the pyramid (SegmentInFront). Same result as a linear march
+// with 96 steps (tests/test_hiz.cpp), but measured slower than it (Room 2,
+// Vulkan: 0.35 against 0.20 ms, linear with 48 steps 0.13 ms): the rays are
+// short and run close to surfaces, where the skips fail.
+static const int kSteps  = 96;
+static const int kMaxLeapLevel = 5;   // at most 32 steps at once
+cbuffer SsrHiZ : register(b3) { HiZLayout gHiZLayout; };
+KROM_BUFFER_SRV(StructuredBuffer<float2>, gHiZPyramid, 11);   // t8..t10 are the textures
+#else
 static const int kSteps  = 48;
+#endif
 static const int kRefine = 6;
 
 // The reflected ray, prepared once per pixel. Along origin + R * t its clip
@@ -253,6 +265,49 @@ void SceneAt(SsrRay r, float t, float2 ndc, float2 uv, out float diff, out float
     sceneHeight = dot(r.rowN, h) * invW - r.planeN;
     rayHeight = r.heightO + r.heightR * t;
 }
+
+#ifdef KROM_SSR_HIZ
+// Whether the ray between t0 and t1 lies in front of every surface it passes
+// over: its farthest depth (reversed: the smaller ndc depth of the two ends,
+// ndc depth is monotonic along the ray) against the nearest scene depth of the
+// pyramid texel covering the segment's screen rectangle. Every
+// march step on the segment would then find the scene behind the ray. False when
+// unsure (off screen, behind the camera): the steps then run one by one.
+bool SegmentInFront(SsrRay r, float t0, float t1)
+{
+    const float4 c0 = r.clipO + r.clipR * t0;
+    const float4 c1 = r.clipO + r.clipR * t1;
+    if (c0.w <= 1e-4f || c1.w <= 1e-4f)
+        return false;
+    const float3 n0 = c0.xyz / c0.w;
+    const float3 n1 = c1.xyz / c1.w;
+    const float2 uv0 = float2(n0.x * 0.5f + 0.5f, 0.5f - n0.y * 0.5f);
+    const float2 uv1 = float2(n1.x * 0.5f + 0.5f, 0.5f - n1.y * 0.5f);
+    const float2 lo = min(uv0, uv1);
+    const float2 hi = max(uv0, uv1);
+    if (any(lo < 0.0f) || any(hi > 1.0f))
+        return false;
+    const float rayFar = min(n0.z, n1.z);
+    const float2 size = float2(gHiZLayout.size.xy);
+    const uint2 p0 = uint2(min(lo * size, size - 1.0f));
+    const uint2 p1 = uint2(min(hi * size, size - 1.0f));
+    // The smallest mip whose texel holds the whole rectangle: one load. Two
+    // pixels a apart share a texel of mip m when a >> (m + 1) is equal, so
+    // search from the mip of the extent up to one beyond (else: unsure).
+    const uint extent = max(p1.x - p0.x, p1.y - p0.y);
+    uint mip = extent <= 1u ? 0u : firstbithigh(extent);
+    mip = min(mip, gHiZLayout.size.z - 1u);
+    if (any(HiZTexelOf(p0, mip) != HiZTexelOf(p1, mip)))
+    {
+        if (mip + 1u >= gHiZLayout.size.z)
+            return false;
+        ++mip;
+        if (any(HiZTexelOf(p0, mip) != HiZTexelOf(p1, mip)))
+            return false;
+    }
+    return rayFar > HiZNear(gHiZPyramid, gHiZLayout, mip, int2(HiZTexelOf(p0, mip)));
+}
+#endif
 
 // Interleaved gradient noise: start offset per pixel against banding.
 float StepJitter(float2 pixel)
@@ -328,10 +383,35 @@ float4 main(PSInput IN) : SV_TARGET
     float2 hiUV = float2(0.0f, 0.0f);
     bool hiOnScreen = false;
     float hiDiff = 0.0f, hiSceneHeight = 0.0f, hiRayHeight = 0.0f;
+#ifdef KROM_SSR_HIZ
+    int leap = 0;   // try to skip 2^leap steps before the next one
+#endif
+    // Every iteration moves on by at least one step (a failed skip falls through
+    // to the single step), so lanes of a wave stay in step: kSteps iterations at most.
+    int i = 1;
     [loop]
-    for (int i = 1; i <= kSteps; ++i)
+    for (int iter = 0; iter < kSteps && i <= kSteps; ++iter)
     {
-        float f = (float(i) - 1.0f + jitter) / float(kSteps);
+#ifdef KROM_SSR_HIZ
+        if (leap > 0)
+        {
+            const int last = min(i + (1 << leap) - 1, kSteps);
+            const float fa = (float(i) - 1.0f + jitter) / float(kSteps);
+            const float fb = (float(last) - 1.0f + jitter) / float(kSteps);
+            if (SegmentInFront(ray, max(fa * fa * ssrMaxDistance, 1e-3f), max(fb * fb * ssrMaxDistance, 1e-3f)))
+            {
+                // As if every step on it had found the scene behind the ray.
+                frontT = max(fb * fb * ssrMaxDistance, 1e-3f);
+                occluded = false;
+                i = last + 1;
+                leap = min(leap + 1, kMaxLeapLevel);
+                continue;
+            }
+            --leap;   // a shorter run next time; this iteration takes the single step
+        }
+#endif
+        const float f = (float(i) - 1.0f + jitter) / float(kSteps);
+        ++i;
         const float t = max(f * f * ssrMaxDistance, 1e-3f);
         float2 qndc, quv;
         if (!RayToScreen(ray, t, qndc, quv))
@@ -342,8 +422,14 @@ float4 main(PSInput IN) : SV_TARGET
         {
             frontT = t;
             occluded = false;
+#ifdef KROM_SSR_HIZ
+            leap = max(leap, 1);
+#endif
             continue;
         }
+#ifdef KROM_SSR_HIZ
+        leap = 0;   // near or behind a surface: single steps
+#endif
         // The depth buffer at a grazing angle steps in whole pixels, so the
         // start surface itself can appear in front of the ray. A real surface
         // lies above the start plane, about as high as the ray point; one on
@@ -427,6 +513,9 @@ float4 main(PSInput IN) : SV_TARGET
     return float4(color * (confidence / (1.0f + Luminance(color))), confidence);
 }
 )";
+
+const std::string kTraceHiZPsHlsl = std::string("#define KROM_SSR_HIZ 1\n#include \"krom_platform.hlsl\"\n"
+                                                  "#include \"hiz_common.hlsl\"\n") + kTracePsHlsl;
 
 // Rougher surfaces gather the hits over a wider footprint (normal- and
 // depth-aware): SsrFilter along x, SsrComposite along y. Every pixel within the
@@ -629,6 +718,8 @@ bool InitializeSsrResources(IDevice& device, SsrGpuResources& res)
     res.vsFullscreen = CompileSsrShader(device, target, assets::ShaderStage::Vertex,   kFullscreenVsHlsl,         "ssr_fullscreen.vs");
     res.psResolve    = CompileSsrShader(device, target, assets::ShaderStage::Fragment, kResolvePsHlsl.c_str(),    "ssr_resolve.ps");
     res.psTrace      = CompileSsrShader(device, target, assets::ShaderStage::Fragment, kTracePsHlsl.c_str(),      "ssr_trace.ps");
+    // Hi-Z variant (SsrTraceMode::HiZ); without it the linear trace stays.
+    res.psTraceHiZ   = CompileSsrShader(device, target, assets::ShaderStage::Fragment, kTraceHiZPsHlsl.c_str(),   "ssr_trace_hiz.ps");
     res.psFilter     = CompileSsrShader(device, target, assets::ShaderStage::Fragment, kFilterPsHlsl.c_str(),     "ssr_filter.ps");
     res.psComposite  = CompileSsrShader(device, target, assets::ShaderStage::Fragment, kCompositePsHlsl.c_str(),  "ssr_composite.ps");
     res.psCopy       = CompileSsrShader(device, target, assets::ShaderStage::Fragment, kCopyPsHlsl.c_str(),       "ssr_copy.ps");
@@ -648,6 +739,9 @@ bool InitializeSsrResources(IDevice& device, SsrGpuResources& res)
 
     res.pipelineTrace = device.CreatePipeline(
         FullscreenPipelineDesc(res.vsFullscreen, res.psTrace, Format::RGBA16_FLOAT, Format::Unknown, "SsrTrace"));
+    if (res.psTraceHiZ.IsValid())
+        res.pipelineTraceHiZ = device.CreatePipeline(
+            FullscreenPipelineDesc(res.vsFullscreen, res.psTraceHiZ, Format::RGBA16_FLOAT, Format::Unknown, "SsrTraceHiZ"));
 
     res.pipelineFilter = device.CreatePipeline(
         FullscreenPipelineDesc(res.vsFullscreen, res.psFilter, Format::RGBA16_FLOAT, Format::Unknown, "SsrFilter"));
@@ -677,11 +771,18 @@ bool InitializeSsrResources(IDevice& device, SsrGpuResources& res)
     return true;
 }
 
+const std::string& SsrTraceShaderSource(SsrTraceMode mode)
+{
+    return mode == SsrTraceMode::HiZ ? kTraceHiZPsHlsl : kTracePsHlsl;
+}
+
 void DestroySsrResources(IDevice& device, SsrGpuResources& res)
 {
-    for (PipelineHandle* p : { &res.pipelineResolve, &res.pipelineTrace, &res.pipelineFilter, &res.pipelineComposite, &res.pipelineCopy })
+    for (PipelineHandle* p : { &res.pipelineResolve, &res.pipelineTrace, &res.pipelineTraceHiZ, &res.pipelineFilter,
+                               &res.pipelineComposite, &res.pipelineCopy })
         if (p->IsValid()) { device.DestroyPipeline(*p); *p = {}; }
-    for (ShaderHandle* s : { &res.psResolve, &res.psTrace, &res.psFilter, &res.psComposite, &res.psCopy, &res.vsFullscreen })
+    for (ShaderHandle* s : { &res.psResolve, &res.psTrace, &res.psTraceHiZ, &res.psFilter, &res.psComposite, &res.psCopy,
+                             &res.vsFullscreen })
         if (s->IsValid()) { device.DestroyShader(*s); *s = {}; }
     res.initialized = false;
 }
@@ -706,9 +807,26 @@ bool SsrPass::DeclaresResource(std::string_view name) const noexcept
            name == kResSpecularLight || name == kResReflection || name == kResFiltered;
 }
 
+bool SsrPass::HiZWanted() const noexcept
+{
+    return Active() && m_resources->hiz && m_resources->pipelineTraceHiZ.IsValid() &&
+           m_resources->settings.traceMode == SsrTraceMode::HiZ;
+}
+
 uint64_t SsrPass::GetStructureRevision() const noexcept
 {
-    return Active() ? 1u : 0u;
+    // Keeps the Hi-Z request in step with the setting: the graph key is taken
+    // before any pass is built, so the pyramid pass sees it in the same rebuild
+    // or the next one (until then the trace stays linear).
+    const bool hiz = HiZWanted();
+    if (m_resources && m_resources->hiz)
+    {
+        if (hiz)
+            m_resources->hiz->Request(hiz::kHiZRequestSsr);
+        else
+            m_resources->hiz->Release(hiz::kHiZRequestSsr);
+    }
+    return (Active() ? 1u : 0u) | (hiz ? 2u : 0u);
 }
 
 void SsrPass::BuildPass(const PassBuildContext& ctx) const
@@ -799,11 +917,18 @@ void SsrPass::BuildPass(const PassBuildContext& ctx) const
         pass.accesses.push_back({ hdrName,                           FrameRecipeAccessKind::ReadTexture });
         pass.accesses.push_back({ std::string(kResNormalRoughness), FrameRecipeAccessKind::ReadTexture });
         pass.accesses.push_back({ std::string(kResReflection),      FrameRecipeAccessKind::WriteRenderTarget });
+        // Hi-Z mode: after this frame's pyramid (built in the same phase, earlier).
+        const bool hizToken = HiZWanted() &&
+            std::any_of(ctx.recipe.resources.begin(), ctx.recipe.resources.end(),
+                        [](const FrameRecipeResourceDesc& r) { return r.name == hiz::kResHiZ; });
+        if (hizToken)
+            pass.accesses.push_back({ std::string(hiz::kResHiZ), FrameRecipeAccessKind::ReadTexture });
         pass.renderPass.enabled = false;
         ctx.recipe.passes.push_back(std::move(pass));
 
+        const uint64_t viewKey = ctx.frame.viewKey;
         ctx.callbacks.Register(kExecTrace,
-            [res, rtBindings, w, h](const rendergraph::RGExecContext& ec)
+            [res, rtBindings, w, h, hizToken, viewKey](const rendergraph::RGExecContext& ec)
             {
                 if (!ec.cmd || !ec.device || !ec.resources || !res || !res->initialized)
                     return;
@@ -815,6 +940,15 @@ void SsrPass::BuildPass(const PassBuildContext& ctx) const
                 if (!hdrColor.IsValid() || !depth.IsValid() || !nr.IsValid() || !out.IsValid())
                     return;
 
+                // Hi-Z mode with this view's pyramid of the same size; otherwise linear.
+                std::shared_ptr<hiz::HiZPyramid> pyramid;
+                if (hizToken && res->hiz && res->settings.traceMode == SsrTraceMode::HiZ)
+                {
+                    pyramid = res->hiz->FindPyramid(viewKey);
+                    if (pyramid && (pyramid->layout.depthWidth != w || pyramid->layout.depthHeight != h ||
+                                    !pyramid->layoutConstants.IsValid()))
+                        pyramid.reset();
+                }
                 ec.cmd->TransitionResource(depth, ResourceState::Unknown, ResourceState::ShaderRead);
                 ICommandList::RenderPassBeginInfo rp{};
                 rp.renderTarget = out;
@@ -823,8 +957,13 @@ void SsrPass::BuildPass(const PassBuildContext& ctx) const
                 ec.cmd->BeginRenderPass(rp);
                 ec.cmd->SetViewport(0.f, 0.f, static_cast<float>(w), static_cast<float>(h), 0.f, 1.f);
                 ec.cmd->SetScissor(0, 0, w, h);
-                ec.cmd->SetPipeline(res->pipelineTrace);
+                ec.cmd->SetPipeline(pyramid ? res->pipelineTraceHiZ : res->pipelineTrace);
                 BindPerFrame(ec, rtBindings);
+                if (pyramid)
+                {
+                    ec.cmd->SetConstantBuffer(CBSlots::PerPass, pyramid->layoutConstants, ShaderStageMask::Fragment);
+                    ec.cmd->SetShaderResource(11u, pyramid->buffer, ShaderStageMask::Fragment);   // gHiZPyramid, t11
+                }
                 ec.cmd->SetShaderResource(TexSlots::PassSRV0, depth, ShaderStageMask::Fragment);
                 ec.cmd->SetShaderResource(TexSlots::PassSRV1, hdrColor, ShaderStageMask::Fragment);
                 ec.cmd->SetShaderResource(TexSlots::PassSRV2, nr, ShaderStageMask::Fragment);
@@ -832,6 +971,8 @@ void SsrPass::BuildPass(const PassBuildContext& ctx) const
                 ec.cmd->SetSampler(SamplerSlots::PointClamp, SamplerSlots::PointClamp, ShaderStageMask::Fragment);
                 ec.cmd->Draw(3u, 1u, 0u, 0u);
                 ec.cmd->EndRenderPass();
+                if (pyramid)   // the next build writes it as a UAV
+                    ec.cmd->SetShaderResource(11u, BufferHandle::Invalid(), ShaderStageMask::Fragment);
                 ec.cmd->TransitionResource(depth, ResourceState::Unknown, ResourceState::DepthWrite);
             });
     }

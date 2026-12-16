@@ -143,6 +143,8 @@ bool RegisterEngineFeatures(const EngineSetupContext& ctx)
         Debug::LogError("krom.h: failed to register SSR feature");
         return false;
     }
+    if (ctx.render.ssrResources)
+        ctx.render.ssrResources->hiz = ctx.render.hizResources;   // Hi-Z trace mode
 
     if (!renderSystem.RegisterFeature(engine::addons::probes::CreateProbeFeature(&ctx.render.probeRuntime)))
     {

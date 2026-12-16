@@ -2,6 +2,8 @@
 // WARP (DX11) against it; the Vulkan form only compiles (dxc).
 #include "TestFramework.hpp"
 #include "addons/hiz/HiZ.hpp"
+#include "addons/ssr/SsrPass.hpp"
+#include "addons/ssr/SsrTraceCpu.hpp"
 #include "assets/AssetRegistry.hpp"
 #include "core/Debug.hpp"
 #include "renderer/ShaderCompiler.hpp"
@@ -321,6 +323,168 @@ void TestHiZBuildOnWarp(test::TestContext& ctx)
 #endif
 }
 
+// ─── SSR Hi-Z trace (addons/ssr/SsrTraceCpu.hpp) ─────────────────────────────
+
+// View space: camera at the origin looking along +z, reversed infinite
+// projection: clip = (x, y, kNear, z), ndc depth = kNear / z (sky = 0).
+constexpr float kSsrNear = 0.1f;
+
+struct SsrScene
+{
+    uint32_t w = 0u, h = 0u;
+    std::vector<float> depth;
+};
+
+// Floor below the horizon or sky, plus boxes of constant depth (some thin).
+SsrScene MakeSsrScene(uint32_t w, uint32_t h, std::mt19937& rng, bool sky)
+{
+    SsrScene s{ w, h, std::vector<float>(size_t(w) * h, 0.0f) };
+    std::uniform_real_distribution<float> u01(0.0f, 1.0f);
+    for (uint32_t y = 0u; y < h; ++y)
+    {
+        const float ndcY = 1.0f - 2.0f * (float(y) + 0.5f) / float(h);
+        for (uint32_t x = 0u; x < w; ++x)
+            s.depth[size_t(y) * w + x] = (!sky && ndcY < -0.05f) ? kSsrNear / (1.5f / -ndcY) : 0.0f;
+    }
+    const int boxes = sky ? 0 : int(2 + rng() % 8u);
+    for (int b = 0; b < boxes; ++b)
+    {
+        const uint32_t x0 = rng() % w, y0 = rng() % h;
+        const uint32_t bw = 1u + rng() % std::max(1u, (u01(rng) < 0.3f ? 3u : w / 3u));
+        const uint32_t bh = 1u + rng() % std::max(1u, h / 3u);
+        const float z = 1.0f + 40.0f * u01(rng);
+        for (uint32_t y = y0; y < std::min(h, y0 + bh); ++y)
+            for (uint32_t x = x0; x < std::min(w, x0 + bw); ++x)
+                s.depth[size_t(y) * w + x] = std::max(s.depth[size_t(y) * w + x], kSsrNear / z);
+    }
+    return s;
+}
+
+struct SsrRayCpu { float o[4], r[4]; };
+
+SsrRayCpu RandomSsrRay(std::mt19937& rng)
+{
+    std::uniform_real_distribution<float> u(-1.0f, 1.0f);
+    const float oz = 1.0f + 9.0f * (u(rng) * 0.5f + 0.5f);
+    float d[3] = { u(rng), u(rng), u(rng) * 1.2f };   // also towards the camera (w <= 0 later)
+    const float len = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) + 1e-6f;
+    SsrRayCpu ray{};
+    ray.o[0] = u(rng) * oz * 0.9f; ray.o[1] = u(rng) * oz * 0.9f; ray.o[2] = kSsrNear; ray.o[3] = oz;
+    ray.r[0] = d[0] / len; ray.r[1] = d[1] / len; ray.r[2] = 0.0f; ray.r[3] = d[2] / len;
+    return ray;
+}
+
+// Hi-Z mode only skips steps that would all find the scene behind the ray: its
+// result equals the linear march with the same steps, for random scenes, odd
+// sizes, rays leaving the screen and rays turning towards the camera.
+void TestSsrHiZTraceMatchesLinear(test::TestContext& ctx)
+{
+    std::mt19937 rng(7u);
+    std::uniform_real_distribution<float> u01(0.0f, 1.0f);
+    const uint32_t sizes[][2] = { { 97u, 61u }, { 160u, 90u }, { 33u, 17u }, { 1u, 1u }, { 256u, 3u } };
+    uint64_t fetchesLinear = 0u, fetchesHiZ = 0u;
+    int hits = 0, rays = 0;
+    for (const auto& size : sizes)
+        for (int scene = 0; scene < 12; ++scene)
+        {
+            const SsrScene s = MakeSsrScene(size[0], size[1], rng, scene == 0);
+            const HiZLayout layout = ComputeHiZLayout(s.w, s.h);
+            const std::vector<HiZTexel> pyramid = BuildHiZCpu(s.depth.data(), s.w, s.h, 1u);
+            for (int k = 0; k < 200; ++k)
+            {
+                const SsrRayCpu ray = RandomSsrRay(rng);
+                const float jitter = u01(rng);
+                const float maxDistance = 0.5f + 60.0f * u01(rng);
+                const float thickness = 0.002f + 0.02f * u01(rng);
+                const auto lin = engine::renderer::addons::ssr::SsrTraceCpu(
+                    s.depth.data(), s.w, s.h, nullptr, nullptr, ray.o, ray.r, 96, maxDistance, jitter, thickness);
+                const auto hz = engine::renderer::addons::ssr::SsrTraceCpu(
+                    s.depth.data(), s.w, s.h, &layout, &pyramid, ray.o, ray.r, 96, maxDistance, jitter, thickness);
+                CHECK(ctx, hz.hitStep == lin.hitStep);
+                CHECK(ctx, hz.frontT == lin.frontT);
+                CHECK(ctx, hz.iterations <= 96u);
+                CHECK(ctx, hz.depthFetches <= lin.depthFetches);
+                fetchesLinear += lin.depthFetches;
+                fetchesHiZ += hz.depthFetches;
+                hits += lin.hitStep >= 0 ? 1 : 0;
+                ++rays;
+            }
+        }
+    std::printf("    SSR Hi-Z: %d rays, %d hits, depth fetches %.1f -> %.1f per ray\n", rays, hits,
+                double(fetchesLinear) / rays, double(fetchesHiZ) / rays);
+    CHECK(ctx, hits > rays / 20);
+    CHECK(ctx, fetchesHiZ < fetchesLinear);
+}
+
+// A ray through open space (sky, the ray stays on screen) reads the depth only a
+// few times; every iteration moves on, so the loop never runs out of iterations.
+void TestSsrHiZTraceOpenSpace(test::TestContext& ctx)
+{
+    std::mt19937 rng(3u);
+    const SsrScene s = MakeSsrScene(128u, 72u, rng, true);
+    const HiZLayout layout = ComputeHiZLayout(s.w, s.h);
+    const std::vector<HiZTexel> pyramid = BuildHiZCpu(s.depth.data(), s.w, s.h, 1u);
+    const SsrRayCpu ray{ { 0.0f, 0.0f, kSsrNear, 2.0f }, { 0.1f, 0.05f, 0.0f, 0.99f } };
+    const auto lin = engine::renderer::addons::ssr::SsrTraceCpu(s.depth.data(), s.w, s.h, nullptr, nullptr,
+                                                                ray.o, ray.r, 96, 50.0f, 0.5f, 0.01f);
+    const auto hz = engine::renderer::addons::ssr::SsrTraceCpu(s.depth.data(), s.w, s.h, &layout, &pyramid,
+                                                               ray.o, ray.r, 96, 50.0f, 0.5f, 0.01f);
+    CHECK(ctx, lin.hitStep < 0 && hz.hitStep < 0);
+    CHECK(ctx, lin.depthFetches == 96u);
+    CHECK(ctx, hz.depthFetches * 4u < lin.depthFetches);
+    CHECK(ctx, hz.frontT == lin.frontT);
+
+    // Checkerboard of near and sky: every skip of two steps fails somewhere.
+    SsrScene c{ 64u, 64u, std::vector<float>(64u * 64u, 0.0f) };
+    for (uint32_t y = 0u; y < c.h; ++y)
+        for (uint32_t x = 0u; x < c.w; ++x)
+            c.depth[size_t(y) * c.w + x] = ((x / 3u + y / 3u) & 1u) ? kSsrNear / 1.2f : 0.0f;
+    const HiZLayout cl = ComputeHiZLayout(c.w, c.h);
+    const std::vector<HiZTexel> cp = BuildHiZCpu(c.depth.data(), c.w, c.h, 1u);
+    for (int k = 0; k < 500; ++k)
+    {
+        const SsrRayCpu r = RandomSsrRay(rng);
+        const auto a = engine::renderer::addons::ssr::SsrTraceCpu(c.depth.data(), c.w, c.h, nullptr, nullptr,
+                                                                  r.o, r.r, 96, 20.0f, 0.3f, 0.5f);
+        const auto b = engine::renderer::addons::ssr::SsrTraceCpu(c.depth.data(), c.w, c.h, &cl, &cp,
+                                                                  r.o, r.r, 96, 20.0f, 0.3f, 0.5f);
+        CHECK(ctx, a.hitStep == b.hitStep && a.frontT == b.frontT);
+        CHECK(ctx, b.iterations <= 96u);
+    }
+}
+
+// Both trace variants compile for Vulkan and DX11 (DX11 shares t registers
+// between textures and buffers, Vulkan does not: an overlap shows only there).
+void TestSsrTraceShadersCompile(test::TestContext& ctx)
+{
+    using engine::renderer::addons::ssr::SsrTraceMode;
+    const bool dxc = !FindShaderTool(ShaderTool::Dxc).path.empty();
+    for (const SsrTraceMode mode : { SsrTraceMode::Linear, SsrTraceMode::HiZ })
+    {
+        assets::ShaderAsset shader{};
+        shader.debugName = mode == SsrTraceMode::HiZ ? "ssr_trace_hiz.ps" : "ssr_trace.ps";
+        shader.stage = assets::ShaderStage::Fragment;
+        shader.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
+        shader.entryPoint = "main";
+        shader.sourceCode = engine::renderer::addons::ssr::SsrTraceShaderSource(mode);
+        std::vector<assets::ShaderTargetProfile> targets;
+        if (dxc)
+            targets.push_back(assets::ShaderTargetProfile::Vulkan_SPIRV);
+#if defined(_WIN32) && defined(KROM_DX11_BACKEND)
+        targets.push_back(assets::ShaderTargetProfile::DirectX11_SM5);
+#endif
+        for (const assets::ShaderTargetProfile target : targets)
+        {
+            assets::CompiledShaderArtifact out{};
+            std::string error;
+            const bool ok = ShaderCompiler::CompileForTarget(shader, target, out, &error);
+            if (!ok)
+                std::fprintf(stderr, "test_hiz.cpp: %s: %s\n", shader.debugName.c_str(), error.c_str());
+            CHECK(ctx, ok);
+        }
+    }
+}
+
 } // namespace
 
 int RunHiZTests()
@@ -330,6 +494,9 @@ int RunHiZTests()
     suite.Add("Hi-Z layout: mip sizes, offsets, odd sizes", TestHiZLayout)
          .Add("Hi-Z CPU reference against brute force (odd sizes, MSAA)", TestHiZCpuReference)
          .Add("Hi-Z shaders compile for Vulkan", TestHiZShadersCompileVulkan)
-         .Add("Hi-Z build on WARP (DX11) equals the CPU reference", TestHiZBuildOnWarp);
+         .Add("Hi-Z build on WARP (DX11) equals the CPU reference", TestHiZBuildOnWarp)
+         .Add("SSR Hi-Z trace equals the linear march with the same steps", TestSsrHiZTraceMatchesLinear)
+         .Add("SSR Hi-Z trace skips open space, loop bound holds", TestSsrHiZTraceOpenSpace)
+         .Add("SSR trace shaders compile (Vulkan, DX11)", TestSsrTraceShadersCompile);
     return suite.Run();
 }

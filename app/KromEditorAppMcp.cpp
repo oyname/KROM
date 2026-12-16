@@ -2057,6 +2057,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         R"j("specularOcclusion":{"type":"boolean"},"heightCorrelatedVisibility":{"type":"boolean"},)j"
         R"j("perLightDiffuseFresnel":{"type":"boolean"},"multiScatterCompensation":{"type":"boolean"},)j"
         R"j("specularAntiAliasing":{"type":"boolean"},"burleyDiffuse":{"type":"boolean"},)j"
+        R"j("ssrTrace":{"type":"string","enum":["linear","hiz"],"description":"SSR trace mode (project setting, not saved)"},)j"
         R"j("shadowMask":{"type":"boolean","description":"Shadow mask pass before the opaque pass (prototype); reset brings back the start value"}}})j",
         [this](McpCall& call) {
             if (!call.state)
@@ -2121,6 +2122,8 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                         return true;
                     }
                     live.Set(r);
+                    if (const std::string trace = call.ArgString("ssrTrace"); trace == "linear" || trace == "hiz")
+                        m_projectSettings.rendering.ssrHiZTrace = m_editorState.ssrHiZTrace = trace == "hiz";
                     engine::addons::shadow::SetShadowMaskEnabled(
                         call.ArgBool("shadowMask", engine::addons::shadow::IsShadowMaskEnabled()));
                 }
@@ -2130,7 +2133,8 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             if (call.FramesWaited() < kSettleFrames)
                 return false;
             call.Finish(JsonResult("{\"live\":" + RenderSettingsJson(LiveRenderSettings().Get(), m_editorState.surfaceCacheEnabled) +
-                                   ",\"shadowMask\":" + (engine::addons::shadow::IsShadowMaskEnabled() ? "true" : "false") + "}"));
+                                   ",\"shadowMask\":" + (engine::addons::shadow::IsShadowMaskEnabled() ? "true" : "false") +
+                                   ",\"ssrTrace\":" + (m_editorState.ssrHiZTrace ? "\"hiz\"" : "\"linear\"") + "}"));
             return true;
         }});
 

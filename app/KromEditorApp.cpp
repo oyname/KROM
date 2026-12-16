@@ -2025,6 +2025,8 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
             Debug::LogError("KromEditorApp: failed to register SSR feature");
             return false;
         }
+        if (m_ssrResources)
+            m_ssrResources->hiz = m_hizResources;   // Hi-Z trace mode
         if (!renderSystem.RegisterFeature(engine::addons::probes::CreateProbeFeature(&m_probeRuntime)))
         {
             Debug::LogError("KromEditorApp: failed to register probe feature");
@@ -4013,6 +4015,8 @@ int KromEditorApp::Run(IAppScene& scene)
                 ssr.maxRoughness = m_editorState.ssrMaxRoughness;
                 ssr.maxDistance  = m_editorState.ssrMaxDistance;
                 ssr.thickness    = m_editorState.ssrThickness;
+                ssr.traceMode    = m_editorState.ssrHiZTrace ? renderer::addons::ssr::SsrTraceMode::HiZ
+                                                             : renderer::addons::ssr::SsrTraceMode::Linear;
             }
             if (m_gtaoResources)
             {
@@ -6703,6 +6707,7 @@ void KromEditorApp::ApplyProjectRenderSettings()
     m_editorState.ssrMaxRoughness = rendering.ssrMaxRoughness;
     m_editorState.ssrMaxDistance = rendering.ssrMaxDistance;
     m_editorState.ssrThickness = rendering.ssrThickness;
+    m_editorState.ssrHiZTrace = rendering.ssrHiZTrace;
     m_editorState.gtaoSettings.enabled = rendering.gtaoEnabled;
     m_editorState.gtaoSettings.radius = rendering.gtaoRadius;
     m_editorState.gtaoSettings.intensity = rendering.gtaoIntensity;

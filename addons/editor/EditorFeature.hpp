@@ -358,6 +358,7 @@ struct EditorState
     float    ssrMaxRoughness = 0.6f;
     float    ssrMaxDistance = 30.0f;
     float    ssrThickness = 0.3f;
+    bool     ssrHiZTrace = false;   // SSR trace mode Hi-Z instead of linear
     // Reflection probes: debug view (viewport setting, not saved).
     uint32_t probeDebugView = 0u;
     // Surface cache GI test (doc/PLAN_GI.md, packages 2-4): trace kernel, radiance

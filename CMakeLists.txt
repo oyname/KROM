@@ -997,6 +997,7 @@ target_link_libraries(krom_tests PRIVATE
     engine_lit
     engine_shadow
     engine_hiz
+    engine_ssr
     engine_contact_shadow
     engine_surface_cache
     engine_radiance_cascades
