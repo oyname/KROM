@@ -311,12 +311,14 @@ nebenher lief Unity):
 | Room 1 (Kamera vom Nutzer) | 0,47 ms | 0,49 ms | 0,16 ms |
 | Room 2 Treppe | 0,61 ms | 0,64 ms | 0,16 ms |
 | Room 2 Rampe | 0,71 ms | 0,74 ms | 0,22 ms |
-| Stadt (Sonne mit Schatten, ~5000 Instanzen) | 0,68 ms | 0,74 ms | 0,47 ms |
+| Stadt (Kamera vom Nutzer, Sonne mit Schatten, ~10 000 Entitäten) | 0,78 ms | 0,84 ms | 0,51 ms |
 
 - Hybrid kostet 4–9 % mehr als Screen. Ray ist in allen Ansichten **günstiger** als der Tiefen-March
   (12 Schritte mit je fünf Tiefenlesungen für `SceneDepthAt`), in Räumen um den Faktor 3–4.
 - Bild: In Room 1 sind die Modi fast gleich; Ray zeichnet die Kontaktlinien an Kanten durchgehend statt
-  gestrichelt.
+  gestrichelt. In Stadt fehlen dem Tiefen-March die Kontaktlinien an den Hauskanten zum Boden und an
+  senkrechten Kanten großteils; Ray zeichnet sie durchgehend. Hybrid sieht hier wie Screen aus, weil
+  der March an diesen Kanten nicht unsicher wird.
 - Grenze von Hybrid: Steht die Kamera in Geometrie, sind deren Flächen gecullt und nicht im Tiefenpuffer;
   der March gilt dann als sicher und Hybrid schickt keinen Strahl (Ray trifft die Flächen).
 - Offen: Ray sieht keine Skinned Meshes (Phase 4) und behandelt Alpha-Test als opak (Phase 3); DX11 im
