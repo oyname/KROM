@@ -37,7 +37,7 @@ VSOutput main(uint id : SV_VertexID)
 
 // Ray kinds (SurfaceCacheRayKind): 0 primary, 1 diffuse closest, 2 diffuse any,
 // 3 a 16 x 16 grid of camera rays written out for the CPU check.
-const char* const kTraceCsHlsl = R"(#include "surface_cache_trace.hlsl"
+const char* const kTraceCsHlsl = R"(#include "scene_bvh_trace.hlsl"
 
 // Prefix of the PerFrame block (FrameConstants, RenderFrameConstants.hpp).
 cbuffer PerFrame : register(b0)
@@ -496,7 +496,7 @@ rendergraph::RGResourceID FindResourceId(const rendergraph::RGExecContext& ec, s
 
 // One compute dispatch of the trace kernel with every buffer bound.
 void DispatchTrace(const rendergraph::RGExecContext& ec, SurfaceCacheGpuResources& res,
-                   const FrameGraphRuntimeBindings& bindings, const SurfaceCacheSceneGpu& scene,
+                   const FrameGraphRuntimeBindings& bindings, const scene_bvh::SceneBvhGpu& scene,
                    SurfaceCacheRayKind kind, uint32_t width, uint32_t height, float tMax, uint32_t primaryBase,
                    uint32_t statsSlot)
 {
@@ -521,10 +521,7 @@ void DispatchTrace(const rendergraph::RGExecContext& ec, SurfaceCacheGpuResource
     cmd.SetPipeline(res.traceCompute);
     cmd.SetConstantBuffer(CBSlots::PerFrame, bindings.resources.perFrameCB, ShaderStageMask::Compute);
     cmd.SetConstantBuffer(CBSlots::PerPass, cb, ShaderStageMask::Compute);
-    cmd.SetShaderResource(0u, scene.tlasNodes, ShaderStageMask::Compute);
-    cmd.SetShaderResource(1u, scene.blasNodes, ShaderStageMask::Compute);
-    cmd.SetShaderResource(2u, scene.blasTriangles, ShaderStageMask::Compute);
-    cmd.SetShaderResource(3u, scene.instances, ShaderStageMask::Compute);
+    scene_bvh::BindSceneBvh(cmd, scene, ShaderStageMask::Compute);
     for (uint32_t i = 0u; i < 4u; ++i)
         cmd.SetUnorderedAccess(i, uavs[i], ShaderStageMask::Compute);
     if (kind == SurfaceCacheRayKind::Validate)
@@ -671,10 +668,7 @@ CacheBinding BindCache(const rendergraph::RGExecContext& ec, SurfaceCacheGpuReso
     for (uint32_t i = 0u; i < kGridUavCount; ++i)
         cmd.SetUnorderedAccess(i, uavs[i], ShaderStageMask::Compute);
     cmd.SetConstantBuffer(CBSlots::PerFrame, bindings.resources.perFrameCB, ShaderStageMask::Compute);
-    cmd.SetShaderResource(0u, world.gpu.tlasNodes, ShaderStageMask::Compute);
-    cmd.SetShaderResource(1u, world.gpu.blasNodes, ShaderStageMask::Compute);
-    cmd.SetShaderResource(2u, world.gpu.blasTriangles, ShaderStageMask::Compute);
-    cmd.SetShaderResource(3u, world.gpu.instances, ShaderStageMask::Compute);
+    scene_bvh::BindSceneBvh(cmd, world.scene->gpu, ShaderStageMask::Compute);
     cmd.SetShaderResource(kMaterialsSlot, res.materials.buffer, ShaderStageMask::Compute);
     b.flags |= BindFarField(cmd, bindings, ShaderStageMask::Compute);
     if (withShadowMap && res.settings.useCascades)
@@ -720,7 +714,7 @@ SurfaceCacheConstants MakeCacheConstants(const SurfaceCacheGpuResources& res, co
     c.capacityMask = SurfaceCacheGrid::kCapacity - 1u;
     c.frame = world.grid.frame;
     c.rayBudget = std::max(s.rayBudget, 1u);
-    c.tlasNodeCount = world.gpu.tlasNodeCount;
+    c.tlasNodeCount = world.scene->gpu.tlasNodeCount;
     c.cellSize = std::max(s.cellSize, 0.01f);
     c.levelDistance = std::max(s.levelDistance, 0.1f);
     c.rayLength = std::max(s.rayLength, 0.0f);
@@ -986,10 +980,7 @@ bool BindSurfaceCacheForTracing(const rendergraph::RGExecContext& ec, SurfaceCac
         return false;
     cmd.SetConstantBuffer(CBSlots::PerFrame, bindings.resources.perFrameCB, stage);
     cmd.SetConstantBuffer(CBSlots::PerPass, cb, stage);
-    cmd.SetShaderResource(0u, world.gpu.tlasNodes, stage);
-    cmd.SetShaderResource(1u, world.gpu.blasNodes, stage);
-    cmd.SetShaderResource(2u, world.gpu.blasTriangles, stage);
-    cmd.SetShaderResource(3u, world.gpu.instances, stage);
+    scene_bvh::BindSceneBvh(cmd, world.scene->gpu, stage);
     cmd.SetShaderResource(kMaterialsSlot, res.materials.buffer, stage);
     cmd.SetShaderResource(kApplyKeysSlot, world.grid.keys, stage);
     cmd.SetShaderResource(kApplyCellASlot, world.grid.cellA, stage);
@@ -1042,33 +1033,6 @@ std::vector<SurfaceCacheBenchPass> MakeBenchPasses()
                                SurfaceCacheRayKind::Occlusion, r.w, r.h, l.tMax });
     }
     return passes;
-}
-
-bool EnsureStructuredBuffer(IDevice& device, BufferHandle& buffer, uint64_t& capacity, uint64_t count,
-                            uint32_t stride, bool unorderedAccess, const char* debugName)
-{
-    const uint64_t needed = std::max<uint64_t>(count, 1u);
-    if (buffer.IsValid() && capacity >= needed)
-        return true;
-    if (buffer.IsValid())
-        device.DestroyBuffer(buffer);
-    const uint64_t grown = std::max<uint64_t>(needed + needed / 2u, 64u);
-    BufferDesc desc{};
-    desc.byteSize = grown * stride;
-    desc.stride = stride;
-    desc.type = BufferType::Structured;
-    desc.usage = ResourceUsage::ShaderResource | ResourceUsage::CopyDest | ResourceUsage::CopySource;
-    if (unorderedAccess)
-        desc.usage = desc.usage | ResourceUsage::UnorderedAccess;
-    desc.access = MemoryAccess::GpuOnly;
-    desc.initialState = ResourceState::ShaderRead;
-    desc.debugName = debugName;
-    buffer = device.CreateBuffer(desc);
-    capacity = buffer.IsValid() ? grown : 0u;
-    if (!buffer.IsValid())
-        Debug::LogError("SurfaceCachePass.cpp: buffer '%s' (%llu bytes) could not be created", debugName,
-                        static_cast<unsigned long long>(desc.byteSize));
-    return buffer.IsValid();
 }
 
 bool EnsureSurfaceCachePrograms(IDevice& device, SurfaceCacheGpuResources& res)
@@ -1135,8 +1099,8 @@ bool EnsureSurfaceCachePrograms(IDevice& device, SurfaceCacheGpuResources& res)
     }
     // Statistics, check results and their CPU copies.
     uint64_t statsCapacity = 0u, validateCapacity = 0u;
-    EnsureStructuredBuffer(device, res.stats, statsCapacity, SurfaceCacheGpuResources::kStatsWords, sizeof(uint32_t), true, "SurfaceCache_Stats");
-    EnsureStructuredBuffer(device, res.validate, validateCapacity,
+    scene_bvh::EnsureStructuredBuffer(device, res.stats, statsCapacity, SurfaceCacheGpuResources::kStatsWords, sizeof(uint32_t), true, "SurfaceCache_Stats");
+    scene_bvh::EnsureStructuredBuffer(device, res.validate, validateCapacity,
                            SurfaceCacheValidation::kRays * SurfaceCacheValidation::kWordsPerRay,
                            sizeof(uint32_t), true, "SurfaceCache_Validate");
     for (uint32_t i = 0u; i < 2u; ++i)
@@ -1229,11 +1193,6 @@ void ReleaseSurfaceCacheGpu(IDevice& device, SurfaceCacheGpuResources& res)
     {
         if (!state)
             continue;
-        destroyBuffer(state->gpu.tlasNodes);
-        destroyBuffer(state->gpu.blasNodes);
-        destroyBuffer(state->gpu.blasTriangles);
-        destroyBuffer(state->gpu.instances);
-        state->gpu = {};
         ReleaseSurfaceCacheGrid(device, state->grid);
     }
     res.worlds.clear();
@@ -1407,12 +1366,12 @@ void SurfaceCacheComputePass::BuildPass(const PassBuildContext& ctx) const
                 if (BenchDispatching(res->bench))
                     for (const SurfaceCacheBenchPass& p : res->bench.passes)
                         benchPixels = std::max<uint64_t>(benchPixels, static_cast<uint64_t>(p.width) * p.height);
-                if (!EnsureStructuredBuffer(device, res->primary, res->primaryCapacity, pixels + benchPixels,
+                if (!scene_bvh::EnsureStructuredBuffer(device, res->primary, res->primaryCapacity, pixels + benchPixels,
                                             4u * sizeof(uint32_t), true, "SurfaceCache_Primary") ||
-                    !EnsureStructuredBuffer(device, res->benchOut, res->benchCapacity, std::max<uint64_t>(benchPixels, 1u),
+                    !scene_bvh::EnsureStructuredBuffer(device, res->benchOut, res->benchCapacity, std::max<uint64_t>(benchPixels, 1u),
                                             sizeof(uint32_t), true, "SurfaceCache_BenchOut"))
                     return;
-                DispatchTrace(ec, *res, *bindings, frame->world->gpu, job.kind, job.width, job.height,
+                DispatchTrace(ec, *res, *bindings, frame->world->scene->gpu, job.kind, job.width, job.height,
                               job.tMax, job.primaryBase, job.statsSlot);
                 if (job.kind == SurfaceCacheRayKind::Validate)
                 {
@@ -1423,7 +1382,7 @@ void SurfaceCacheComputePass::BuildPass(const PassBuildContext& ctx) const
                     res->validation.state = SurfaceCacheValidation::State::Dispatched;
                     res->validation.waitFrames = SurfaceCacheValidation::kReadbackFrames;
                     res->validation.world = frame->world;
-                    res->validation.version = frame->world->bvh.Scene().GeometryVersion();
+                    res->validation.version = frame->world->scene->bvh.Scene().GeometryVersion();
                 }
             });
     }
@@ -1655,10 +1614,7 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
                 if (trace)
                 {
                     const SurfaceCacheGrid& g = world.grid;
-                    cmd.SetShaderResource(0u, world.gpu.tlasNodes, ShaderStageMask::Fragment);
-                    cmd.SetShaderResource(1u, world.gpu.blasNodes, ShaderStageMask::Fragment);
-                    cmd.SetShaderResource(2u, world.gpu.blasTriangles, ShaderStageMask::Fragment);
-                    cmd.SetShaderResource(3u, world.gpu.instances, ShaderStageMask::Fragment);
+                    scene_bvh::BindSceneBvh(cmd, world.scene->gpu, ShaderStageMask::Fragment);
                     cmd.SetShaderResource(kMaterialsSlot, res->materials.buffer, ShaderStageMask::Fragment);
                     cmd.SetShaderResource(kApplyKeysSlot, g.keys, ShaderStageMask::Fragment);
                     cmd.SetShaderResource(kApplyCellASlot, g.cellA, ShaderStageMask::Fragment);
@@ -1927,7 +1883,7 @@ void SurfaceCacheComputePass::BuildFarShadowPass(const PassBuildContext& ctx) co
                 !bindings->resources.perFrameCB.IsValid())
                 return;
             const auto* frame = bindings->scene.frameData.GetFrameData<SurfaceCacheFrameData>();
-            if (!frame || !frame->world || frame->world->gpu.tlasNodeCount == 0u)
+            if (!frame || !frame->world || frame->world->scene->gpu.tlasNodeCount == 0u)
                 return;
             const TextureHandle depth = ec.GetTexture(FindResourceId(ec, StandardFrameRecipeBuilder::kOpaqueDepthResource));
             const PipelineHandle pipeline = res->farShadowPipelines[msaa ? 1u : 0u];
@@ -1949,10 +1905,7 @@ void SurfaceCacheComputePass::BuildFarShadowPass(const PassBuildContext& ctx) co
             cmd.SetConstantBuffer(CBSlots::PerFrame, bindings->resources.perFrameCB, ShaderStageMask::Vertex | ShaderStageMask::Fragment);
             cmd.SetConstantBuffer(CBSlots::PerPass, cb, ShaderStageMask::Fragment);
             cmd.SetShaderResource(TexSlots::PassSRV0, depth, ShaderStageMask::Fragment);
-            cmd.SetShaderResource(0u, world.gpu.tlasNodes, ShaderStageMask::Fragment);
-            cmd.SetShaderResource(1u, world.gpu.blasNodes, ShaderStageMask::Fragment);
-            cmd.SetShaderResource(2u, world.gpu.blasTriangles, ShaderStageMask::Fragment);
-            cmd.SetShaderResource(3u, world.gpu.instances, ShaderStageMask::Fragment);
+            scene_bvh::BindSceneBvh(cmd, world.scene->gpu, ShaderStageMask::Fragment);
             cmd.Draw(3u, 1u, 0u, 0u);
             for (uint32_t slot : { 0u, 1u, 2u, 3u })
                 cmd.SetShaderResource(slot, BufferHandle::Invalid(), ShaderStageMask::Fragment);

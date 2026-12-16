@@ -7,7 +7,7 @@
 //                            ray trace, resolve; shaders/surface_cache_update.hlsl,
 //                            package 3), then the trace of the debug view, the
 //                            measuring dispatches and the GPU/CPU check
-//                            (shaders/surface_cache_trace.hlsl, package 2), and
+//                            (shaders/scene_bvh_trace.hlsl, package 2), and
 //                            the resolve for shading into kSurfaceCacheGiResource
 //                            (half resolution, opaque input on
 //                            TexSlots::GlobalIllumination, package 4)
@@ -87,11 +87,8 @@ bool EnsureSurfaceCachePrograms(IDevice& device, SurfaceCacheGpuResources& res);
 void ReleaseSurfaceCacheGrid(IDevice& device, SurfaceCacheGrid& grid);
 // Destroys the final gather targets of one view.
 void ReleaseSurfaceCacheView(IDevice& device, SurfaceCacheViewState& view);
-// Destroys programs, buffers and the per-world BVH data.
+// Destroys the GI programs, buffers and grids.
 void ReleaseSurfaceCacheGpu(IDevice& device, SurfaceCacheGpuResources& res);
-// Makes sure a structured buffer holds `count` elements; grows with reserve.
-bool EnsureStructuredBuffer(IDevice& device, BufferHandle& buffer, uint64_t& capacity, uint64_t count,
-                            uint32_t stride, bool unorderedAccess, const char* debugName);
 
 class SurfaceCacheComputePass final : public IFramePass
 {

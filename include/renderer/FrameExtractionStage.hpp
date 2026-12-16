@@ -24,6 +24,8 @@ struct FrameExtractionStageContext
     const RenderView*     view = nullptr;
     jobs::JobSystem*     jobSystem = nullptr;
     const assets::AssetRegistry* assetRegistry = nullptr;
+    const class MaterialSystem* materials = nullptr;
+    uint64_t frameId = 0u;
 
     FrameExtractionStageContext(const ecs::World& worldIn,
                                 const std::vector<const ISceneExtractionStep*>& extractionStepsIn,

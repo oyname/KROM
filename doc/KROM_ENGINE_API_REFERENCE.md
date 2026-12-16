@@ -344,13 +344,29 @@ Verified feature factories and their namespaces:
 | `CreateContactShadowFeature(outResources = nullptr)` | `engine::renderer::addons::contact_shadow` | screen-space contact shadows for one directional light |
 | `CreateSsrFeature(outResources = nullptr)` | `engine::renderer::addons::ssr` | screen-space reflections |
 | `CreateProbeFeature(outRuntime = nullptr)` | `engine::addons::probes` | local reflection probes |
-| `CreateSurfaceCacheFeature(outResources)` | `engine::renderer::addons::surface_cache` | global illumination (surface cache) |
+| `CreateSceneBvhFeature(resources)` | `engine::renderer::addons::scene_bvh` | shared BVH4 buffers and material indices for scene queries |
+| `CreateSurfaceCacheFeature(outResources, scene = {})` | `engine::renderer::addons::surface_cache` | global illumination (surface cache) |
 | `CreateOutlineFeature(getSelected, shouldOutlineEntity)` | `engine::renderer::addons::outline` | screen-space selection outline |
 | `CreateEditorFeature(callbacks)` | `engine::renderer::addons::editor` | ImGui editor integration |
 
-Registration order matters only in that all features must be registered **before**
-`Initialize`; `RegisterFeature` after `Initialize` is rejected with an error. After a
-frame, read back stats via `loop.GetRenderSystem().GetStats()`.
+Register features before `Initialize`. For a shared BVH, create one
+`std::shared_ptr<scene_bvh::SceneBvhResources>` per renderer and register
+`CreateSceneBvhFeature(resources)` before its consumers. Pass the same pointer
+to `CreateSurfaceCacheFeature`. Omitting that argument gives the surface cache
+its own BVH for compatibility with standalone hosts.
+
+Each consumer calls `RegisterUser(user, predicate)` on the shared resources
+during initialization and `UnregisterUser(user)` on shutdown. Use a distinct
+`scene_bvh::User` per consumer. The predicate reads the current enable state.
+With all users off, the next extraction releases the buffers. Main views share
+one update per world and frame. Read `scene_bvh::SceneBvhFrameData` from the
+snapshot and skip tracing if absent. `BindSceneBvh` binds buffer slots 0 through
+3 for `shaders/scene_bvh_trace.hlsl`. Use `TraceShadow` for direct visibility
+and `TraceShadowClosest` for the distance to a caster. General GI queries
+still see non-casters. Skinned meshes are excluded and alpha masks are
+currently treated as opaque.
+
+After a frame, read back stats via `loop.GetRenderSystem().GetStats()`.
 
 The remaining shipped AddOns are **not** render features. They contribute component
 metas (`RegisterAnimationComponents`, `RegisterParticleComponents`,

@@ -134,6 +134,8 @@ int RunFeaturesOnMode(const std::filesystem::path& sourceRoot)
     Check(!Krom::GetGtaoEnabled() && !Krom::GetContactShadowsEnabled() && !Krom::GetGlobalIlluminationEnabled(),
           "and off again");
     Krom::SetGtaoEnabled(true);
+    Krom::SetContactShadowsEnabled(true);
+    Krom::SetGlobalIlluminationEnabled(true);
     Check(RenderFrames(4), "four frames render with all features on (Forward+)");
     Krom::Shutdown();
     return 0;

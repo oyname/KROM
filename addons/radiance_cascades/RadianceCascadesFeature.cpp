@@ -492,7 +492,7 @@ void ExecuteTrace(const rendergraph::RGExecContext& ec, Res& res, sc::SurfaceCac
     auto* view = UseView(res, frame);
     if (!view || !sc::BindSurfaceCacheForTracing(ec, cache, bindings, *frame.world, stage, w, h, true))
         return;
-    TraceProbes(ec, res, *view, frame.world->gpu.tlasNodeCount, frame.view->current.camera, w, h, msaa);
+    TraceProbes(ec, res, *view, frame.world->scene->gpu.tlasNodeCount, frame.view->current.camera, w, h, msaa);
     sc::UnbindSurfaceCacheForTracing(ec, stage, true);
 }
 
