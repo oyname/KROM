@@ -485,6 +485,73 @@ void TestSsrTraceShadersCompile(test::TestContext& ctx)
     }
 }
 
+// The constructed cases: hit on a flat floor, hit on a wall at the expected
+// distance, a ray leaving the screen, and a ray passing behind a thin object
+// (no hit on it). Both modes agree in every case.
+void TestSsrHiZTraceCases(test::TestContext& ctx)
+{
+    using engine::renderer::addons::ssr::SsrTraceCpu;
+    const uint32_t w = 160u, h = 90u;
+    auto run = [&](const std::vector<float>& depth, const SsrRayCpu& ray, float maxDistance, float thickness,
+                   engine::renderer::addons::ssr::SsrTraceCpuResult& lin) {
+        const HiZLayout layout = ComputeHiZLayout(w, h);
+        const std::vector<HiZTexel> pyramid = BuildHiZCpu(depth.data(), w, h, 1u);
+        lin = SsrTraceCpu(depth.data(), w, h, nullptr, nullptr, ray.o, ray.r, 96, maxDistance, 0.5f, thickness);
+        const auto hz = SsrTraceCpu(depth.data(), w, h, &layout, &pyramid, ray.o, ray.r, 96, maxDistance, 0.5f,
+                                    thickness);
+        CHECK(ctx, hz.hitStep == lin.hitStep);
+        CHECK(ctx, hz.frontT == lin.frontT);
+        return hz;
+    };
+    auto stepT = [](int i, float maxDistance) {
+        const float f = (float(i) - 1.0f + 0.5f) / 96.0f;
+        return std::max(f * f * maxDistance, 1e-3f);
+    };
+    engine::renderer::addons::ssr::SsrTraceCpuResult lin{};
+
+    // Flat floor 1.5 below the camera, sky above the horizon; a ray falling onto it.
+    std::vector<float> floor(size_t(w) * h, 0.0f);
+    for (uint32_t y = 0u; y < h; ++y)
+    {
+        const float ndcY = 1.0f - 2.0f * (float(y) + 0.5f) / float(h);
+        for (uint32_t x = 0u; x < w; ++x)
+            floor[size_t(y) * w + x] = ndcY < 0.0f ? kSsrNear * -ndcY / 1.5f : 0.0f;
+    }
+    const SsrRayCpu down{ { 0.0f, -0.5f, kSsrNear, 3.0f }, { 0.0f, -0.3f, 0.0f, 0.95f } };
+    run(floor, down, 30.0f, 0.01f, lin);
+    CHECK(ctx, lin.hitStep > 0);
+
+    // Wall at z = 12 over the whole screen; a ray from z = 2 straight ahead hits it
+    // at t = 10, so the hit step is the first one past 10.
+    const std::vector<float> wall(size_t(w) * h, kSsrNear / 12.0f);
+    const SsrRayCpu ahead{ { 0.2f, 0.1f, kSsrNear, 2.0f }, { 0.0f, 0.0f, 0.0f, 1.0f } };
+    const auto wallHit = run(wall, ahead, 30.0f, 0.01f, lin);
+    CHECK(ctx, lin.hitStep > 0);
+    CHECK(ctx, stepT(lin.hitStep, 30.0f) >= 10.0f);
+    CHECK(ctx, stepT(lin.hitStep - 1, 30.0f) < 10.0f);
+    CHECK(ctx, wallHit.depthFetches < lin.depthFetches);
+
+    // A ray running sideways out of the sky: no hit, the march stops at the edge.
+    const std::vector<float> sky(size_t(w) * h, 0.0f);
+    const SsrRayCpu side{ { 0.0f, 0.0f, kSsrNear, 4.0f }, { 1.0f, 0.0f, 0.0f, 0.05f } };
+    run(sky, side, 30.0f, 0.01f, lin);
+    CHECK(ctx, lin.hitStep < 0);
+    CHECK(ctx, lin.depthFetches < 96u);
+
+    // A thin column at z = 5 in front of the sky; the ray at z = 8 passes behind it
+    // (deeper than the thickness): no hit on the column.
+    std::vector<float> column(size_t(w) * h, 0.0f);
+    for (uint32_t y = 0u; y < h; ++y)
+        for (uint32_t x = 70u; x < 74u; ++x)
+            column[size_t(y) * w + x] = kSsrNear / 5.0f;
+    const SsrRayCpu behind{ { -2.0f, 0.0f, kSsrNear, 8.0f }, { 1.0f, 0.0f, 0.0f, 0.0f } };
+    run(column, behind, 10.0f, 0.002f, lin);
+    CHECK(ctx, lin.hitStep < 0);
+    // The same ray with a thick tolerance does hit it (the column is in its path).
+    run(column, behind, 10.0f, 0.05f, lin);
+    CHECK(ctx, lin.hitStep > 0);
+}
+
 } // namespace
 
 int RunHiZTests()
@@ -497,6 +564,7 @@ int RunHiZTests()
          .Add("Hi-Z build on WARP (DX11) equals the CPU reference", TestHiZBuildOnWarp)
          .Add("SSR Hi-Z trace equals the linear march with the same steps", TestSsrHiZTraceMatchesLinear)
          .Add("SSR Hi-Z trace skips open space, loop bound holds", TestSsrHiZTraceOpenSpace)
+         .Add("SSR Hi-Z trace: floor, wall, screen edge, behind a thin object", TestSsrHiZTraceCases)
          .Add("SSR trace shaders compile (Vulkan, DX11)", TestSsrTraceShadersCompile);
     return suite.Run();
 }
