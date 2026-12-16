@@ -82,7 +82,7 @@
 #if defined(SC_GATHER_RAYS)
 #define SC_GATHER_TRACES 1
 #define SC_WITH_ENVIRONMENT 1
-#include "surface_cache_trace.hlsl"
+#include "scene_bvh_trace.hlsl"
 #endif
 #include "surface_cache_common.hlsl"
 #if defined(SC_GATHER_TRACES)

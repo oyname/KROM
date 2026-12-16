@@ -3,7 +3,7 @@
 // KROM Engine - collision/WideBvh.hpp
 //
 // 4-wide form of the binary BVHs (MeshBvh, the TLAS of SceneBvh) for GPU ray
-// traversal (surface cache GI, shaders/surface_cache_trace.hlsl). The binary
+// traversal (surface cache GI, shaders/scene_bvh_trace.hlsl). The binary
 // trees stay the source: they are built and refitted as before, and this form
 // is derived from them when they changed (SceneBvh::WideTlasNodes() and
 // friends). One node holds the boxes of up to four children, so a ray loads
@@ -112,6 +112,16 @@ bool WideBvhTraceClosest(const Bvh4Node* tlas, uint32_t tlasNodeCount, const Bvh
                          const math::Vec3& origin, const math::Vec3& direction, float tMin, float tMax,
                          WideBvhHit& outHit, BvhTraversalStats* stats = nullptr);
 bool WideBvhTraceAny(const Bvh4Node* tlas, uint32_t tlasNodeCount, const Bvh4Node* blasNodes,
+                     const BvhTriangle* triangles, const GpuBvhInstance* instances,
+                     const math::Vec3& origin, const math::Vec3& direction, float tMin, float tMax,
+                     BvhTraversalStats* stats = nullptr);
+
+// Shadow queries skip non-casters and respect the material's sidedness.
+bool WideBvhTraceShadowClosest(const Bvh4Node* tlas, uint32_t tlasNodeCount, const Bvh4Node* blasNodes,
+                         const BvhTriangle* triangles, const GpuBvhInstance* instances,
+                         const math::Vec3& origin, const math::Vec3& direction, float tMin, float tMax,
+                         WideBvhHit& outHit, BvhTraversalStats* stats = nullptr);
+bool WideBvhTraceShadow(const Bvh4Node* tlas, uint32_t tlasNodeCount, const Bvh4Node* blasNodes,
                      const BvhTriangle* triangles, const GpuBvhInstance* instances,
                      const math::Vec3& origin, const math::Vec3& direction, float tMin, float tMax,
                      BvhTraversalStats* stats = nullptr);

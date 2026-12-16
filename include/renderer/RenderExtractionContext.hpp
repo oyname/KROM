@@ -31,6 +31,8 @@ struct SceneExtractionContext
     const RenderView*          view          = nullptr;
     jobs::JobSystem*           jobSystem     = nullptr;
     const assets::AssetRegistry* assetRegistry = nullptr;
+    const class MaterialSystem* materials = nullptr;
+    uint64_t frameId = 0u;
 
     SceneExtractionContext(const ecs::World& w,
                            RenderSceneSnapshot& snap,

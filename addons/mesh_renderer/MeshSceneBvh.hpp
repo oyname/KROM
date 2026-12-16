@@ -8,7 +8,7 @@
 // background when a job system is set, and shared by all instances; an instance
 // whose BLAS is not ready yet is left out of the TLAS until it is.
 //
-// Nothing runs unless Update() is called: a project without GI pays nothing.
+// Nothing runs unless Update() is called: a project without BVH users pays nothing.
 // Editor gizmos and previews (kExcludedLayers) are left out: they are not part
 // of the scene, and gizmos rescale with the camera every frame.
 // Instance keys are (EntityID::value << 32) | submesh; the material id is the
@@ -26,6 +26,7 @@
 
 namespace engine::ecs { class World; }
 namespace engine::assets { class AssetRegistry; }
+namespace engine::renderer { class MaterialSystem; }
 namespace engine::jobs { class JobSystem; }
 
 namespace engine::mesh_renderer {
@@ -50,7 +51,8 @@ public:
 
     // Collects the instances and updates the scene BVH. Call once per frame,
     // after TransformSystem and BoundsSystem.
-    void Update(const ecs::World& world, const assets::AssetRegistry& registry);
+    void Update(const ecs::World& world, const assets::AssetRegistry& registry,
+                const renderer::MaterialSystem* materials = nullptr);
 
     [[nodiscard]] const collision::SceneBvh& Scene() const noexcept { return m_scene; }
     [[nodiscard]] uint32_t PendingBlasBuilds() const;
@@ -108,6 +110,7 @@ private:
     bool                                     m_hasLastUpdate = false;
     uint64_t                                 m_lastContentVersion = 0u;
     const assets::AssetRegistry*             m_lastRegistry = nullptr;
+    const renderer::MaterialSystem*          m_lastMaterials = nullptr;
     uint64_t                                 m_lastWorldInstance = 0u;
 };
 

@@ -151,14 +151,15 @@ private:
 [[nodiscard]] inline bool BvhRayTriangle(const BvhTriangle& tri,
                                          const math::Vec3& origin, const math::Vec3& direction,
                                          float tMin, float tMax,
-                                         float& outT, float& outU, float& outV) noexcept
+                                         float& outT, float& outU, float& outV,
+                                         bool ignoreFrontFaces = false) noexcept
 {
     const math::Vec3 v0{ tri.v0[0], tri.v0[1], tri.v0[2] };
     const math::Vec3 e1{ tri.v1[0] - tri.v0[0], tri.v1[1] - tri.v0[1], tri.v1[2] - tri.v0[2] };
     const math::Vec3 e2{ tri.v2[0] - tri.v0[0], tri.v2[1] - tri.v0[1], tri.v2[2] - tri.v0[2] };
     const math::Vec3 p = math::Vec3::Cross(direction, e2);
     const float det = math::Vec3::Dot(e1, p);
-    if (det > -1e-12f && det < 1e-12f)
+    if ((det > -1e-12f && det < 1e-12f) || (ignoreFrontFaces && det > 0.f))
         return false;
     const float invDet = 1.f / det;
     const math::Vec3 s = origin - v0;

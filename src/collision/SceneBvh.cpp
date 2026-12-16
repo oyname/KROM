@@ -180,7 +180,7 @@ void SceneBvh::WriteGpuInstance(uint32_t index)
     g.blasNodeOffset = it != m_blasPool.end() ? it->second.nodeOffset : 0u;
     g.blasTriangleOffset = it != m_blasPool.end() ? it->second.triangleOffset : 0u;
     g.materialId = s.materialId;
-    g.flags = s.unmovedUpdates >= kRestingFrames ? kSceneBvhInstanceResting : 0u;
+    g.flags = s.flags | (s.unmovedUpdates >= kRestingFrames ? kSceneBvhInstanceResting : 0u);
     g.entity = s.entity;
     g.submesh = s.submesh;
     // albedo/emission keep their defaults (0.5 grey, 0) until package 3 fills them.
@@ -215,6 +215,7 @@ void SceneBvh::Update(const std::vector<SceneBvhInstanceDesc>& descs)
             s.entity = d.entity;
             s.submesh = d.submesh;
             s.materialId = d.materialId;
+            s.flags = d.flags & ~kSceneBvhInstanceResting;
             s.blas = d.blas;
             s.objectToWorld = d.objectToWorld;
             s.transformVersion = d.transformVersion;
@@ -249,9 +250,10 @@ void SceneBvh::Update(const std::vector<SceneBvhInstanceDesc>& descs)
                 changed = true;
             }
         }
-        if (d.materialId != s.materialId)
+        if (d.materialId != s.materialId || (d.flags & ~kSceneBvhInstanceResting) != s.flags)
         {
             s.materialId = d.materialId;
+            s.flags = d.flags & ~kSceneBvhInstanceResting;
             tableChanged = true;
             WriteGpuInstance(index);
         }
@@ -576,11 +578,11 @@ void SceneBvh::RefitTlas()
 // -----------------------------------------------------------------------------
 const std::vector<Bvh4Node>& SceneBvh::WideTlasNodes() const
 {
-    if (m_wideTlasVersion != m_version)
+    if (m_wideTlasVersion != m_geometryVersion)
     {
         m_wideTlas.clear();
         AppendWideBvh(m_tlasNodes, m_wideTlas, kWideTlasOptions);
-        m_wideTlasVersion = m_version;
+        m_wideTlasVersion = m_geometryVersion;
     }
     return m_wideTlas;
 }

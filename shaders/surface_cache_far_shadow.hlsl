@@ -18,7 +18,7 @@
 // sky and wherever this pass did not run); g = view depth (0 = sky).
 // =============================================================================
 
-#include "surface_cache_trace.hlsl"
+#include "scene_bvh_trace.hlsl"
 #include "surface_cache_common.hlsl"
 
 #ifdef SC_APPLY_MSAA
@@ -119,7 +119,7 @@ float2 main(float4 pos : SV_POSITION) : SV_Target
         // The depth of a distant pixel is coarse: the offset grows with it.
         const float offset = 0.02f + 0.002f * viewDepth;
         TraceStats stats = TraceStatsZero();
-        occluded = TraceAny(P + n * offset, L, 0.0f, 1e30f, scTlasNodeCount, stats);
+        occluded = TraceShadow(P + n * offset, L, 0.0f, 1e30f, scTlasNodeCount, stats);
     }
     return float2(occluded ? 1.0f - fade * strength : 1.0f, viewDepth);
 }

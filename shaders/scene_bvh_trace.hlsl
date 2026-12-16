@@ -1,6 +1,6 @@
 // =============================================================================
-// KROM Engine - shaders/surface_cache_trace.hlsl
-// Ray traversal of the scene BVH (surface cache GI, doc/PLAN_GI.md).
+// KROM Engine - shaders/scene_bvh_trace.hlsl
+// Ray traversal of the scene BVH.
 //
 // HLSL port of collision::WideBvhTraceClosest / WideBvhTraceAny
 // (src/collision/WideBvh.cpp); keep both in step. Data layout:
@@ -19,8 +19,8 @@
 // overflow rule (skip the farthest, count it in TraceStats.overflows) is only a
 // guard.
 // =============================================================================
-#ifndef KROM_SURFACE_CACHE_TRACE_HLSL
-#define KROM_SURFACE_CACHE_TRACE_HLSL
+#ifndef KROM_SCENE_BVH_TRACE_HLSL
+#define KROM_SCENE_BVH_TRACE_HLSL
 
 #include "krom_platform.hlsl"
 
@@ -153,7 +153,7 @@ static bool gBvhIgnoreFrontFaces = false;
 
 // Möller-Trumbore, both faces (see gBvhIgnoreFrontFaces).
 bool BvhRayTriangle(BvhTriangle tri, float3 origin, float3 direction, float tMin, float tMax,
-                    out float t, out float u, out float v)
+                    bool ignoreFront, out float t, out float u, out float v)
 {
     t = 0.0f; u = 0.0f; v = 0.0f;
     const float3 e1 = tri.v1 - tri.v0;
@@ -162,7 +162,7 @@ bool BvhRayTriangle(BvhTriangle tri, float3 origin, float3 direction, float tMin
     const float det = dot(e1, p);
     if (det > -1e-12f && det < 1e-12f)
         return false;
-    if (gBvhIgnoreFrontFaces && det > 0.0f)
+    if (ignoreFront && det > 0.0f)
         return false;
     const float invDet = 1.0f / det;
     const float3 s = origin - tri.v0;
@@ -233,7 +233,11 @@ uint Bvh4HitOrder(Bvh4Node n, uint nodeIndex, float3 o, float3 inv, float tMin, 
 
 // Two-level traversal of the wide BVH. With CLOSEST, keeps the nearest hit in
 // hit/closest/found; without, returns true at the first hit (TraceAny).
-#define BVH4_TRAVERSE(CLOSEST)                                                        \
+// GpuBvhInstance::flags, include/collision/SceneBvh.hpp.
+static const uint BVH_NO_SHADOW = 1u << 1u;
+static const uint BVH_DOUBLE_SIDED = 1u << 2u;
+
+#define BVH4_TRAVERSE(SHADOW, CLOSEST)                                                        \
     uint stack[KROM_BVH4_STACK_SIZE];                                                 \
     uint sp = 0u;                                                                     \
     stack[sp++] = 0u;                                                                 \
@@ -251,6 +255,9 @@ uint Bvh4HitOrder(Bvh4Node n, uint nodeIndex, float3 o, float3 inv, float tMin, 
         /* Leaf slot of the TLAS: one instance. Ray into object space, then its BLAS. */ \
         const uint instanceIndex = gTlasNodes[(entry & ~BVH4_LEAF_REF) >> 2u].child[entry & 3u]; \
         const BvhInstance inst = gInstances[instanceIndex];                           \
+        if (SHADOW && (inst.flags & BVH_NO_SHADOW) != 0u) continue;                    \
+        const bool ignoreFront = SHADOW ? (inst.flags & BVH_DOUBLE_SIDED) == 0u       \
+                                        : gBvhIgnoreFrontFaces;                      \
         const float3 lo = BvhRowsPoint(inst.worldToObject, origin);                   \
         const float3 ld = BvhRowsDirection(inst.worldToObject, direction);            \
         const float3 linv = BvhSafeInverse(ld);                                       \
@@ -280,7 +287,7 @@ uint Bvh4HitOrder(Bvh4Node n, uint nodeIndex, float3 o, float3 inv, float tMin, 
             for (uint i = 0u; i < count; ++i)                                         \
             {                                                                         \
                 float t, u, v;                                                        \
-                if (BvhRayTriangle(gBlasTriangles[first + i], lo, ld, tMin, closest, t, u, v)) \
+                if (BvhRayTriangle(gBlasTriangles[first + i], lo, ld, tMin, closest, ignoreFront, t, u, v)) \
                 {                                                                     \
                     CLOSEST                                                           \
                 }                                                                     \
@@ -300,7 +307,7 @@ bool TraceClosest(float3 origin, float3 direction, float tMin, float tMax, uint 
     float closest = tMax;
     bool found = false;
 
-    BVH4_TRAVERSE(closest = t; hit.t = t; hit.u = u; hit.v = v; hit.instance = instanceIndex; hit.triangleIndex = first + i; found = true;)
+    BVH4_TRAVERSE(false, closest = t; hit.t = t; hit.u = u; hit.v = v; hit.instance = instanceIndex; hit.triangleIndex = first + i; found = true;)
 
     if (found)
     {
@@ -324,9 +331,35 @@ bool TraceAny(float3 origin, float3 direction, float tMin, float tMax, uint tlas
     const float3 invDir = BvhSafeInverse(direction);
     const float closest = tMax;
 
-    BVH4_TRAVERSE(return true;)
+    BVH4_TRAVERSE(false, return true;)
 
     return false;
 }
 
-#endif // KROM_SURFACE_CACHE_TRACE_HLSL
+// Direct shadows only. Ordinary visibility and GI still see non-casters.
+bool TraceShadow(float3 origin, float3 direction, float tMin, float tMax, uint tlasNodeCount, inout TraceStats stats)
+{
+    if (tlasNodeCount == 0u)
+        return false;
+    const float3 invDir = BvhSafeInverse(direction);
+    const float closest = tMax;
+    BVH4_TRAVERSE(true, return true;)
+    return false;
+}
+
+// Distance for contact falloff, without a normal or barycentrics.
+bool TraceShadowClosest(float3 origin, float3 direction, float tMin, float tMax, uint tlasNodeCount,
+                        out float distanceToHit, inout TraceStats stats)
+{
+    distanceToHit = tMax;
+    if (tlasNodeCount == 0u)
+        return false;
+    const float3 invDir = BvhSafeInverse(direction);
+    float closest = tMax;
+    bool found = false;
+    BVH4_TRAVERSE(true, closest = t; found = true;)
+    distanceToHit = closest;
+    return found;
+}
+
+#endif // KROM_SCENE_BVH_TRACE_HLSL

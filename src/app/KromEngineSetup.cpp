@@ -102,6 +102,12 @@ bool RegisterEngineFeatures(const EngineSetupContext& ctx)
         }
     }
 
+    ctx.render.sceneBvhResources = std::make_shared<renderer::addons::scene_bvh::SceneBvhResources>();
+    if (!renderSystem.RegisterFeature(renderer::addons::scene_bvh::CreateSceneBvhFeature(ctx.render.sceneBvhResources)))
+    {
+        Debug::LogError("Failed to register scene BVH feature");
+        return false;
+    }
     if (ctx.config.enableContactShadows &&
         !renderSystem.RegisterFeature(renderer::addons::contact_shadow::CreateContactShadowFeature(
             &ctx.render.contactShadowResources)))
@@ -114,7 +120,7 @@ bool RegisterEngineFeatures(const EngineSetupContext& ctx)
     if (ctx.config.enableGlobalIllumination)
     {
         if (!renderSystem.RegisterFeature(renderer::addons::surface_cache::CreateSurfaceCacheFeature(
-                &ctx.render.surfaceCacheResources)))
+                &ctx.render.surfaceCacheResources, ctx.render.sceneBvhResources)))
         {
             Debug::LogError("krom.h: failed to register surface cache feature");
             return false;

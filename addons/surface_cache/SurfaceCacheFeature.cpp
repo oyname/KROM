@@ -21,81 +21,10 @@ namespace {
 constexpr uint32_t kWorldIdleTicks = 300u;   // a world not traced this long loses its GPU data
 constexpr const char* kFrameDataName = "surface_cache.frame";
 
-void DestroyWorldGpu(IDevice& device, SurfaceCacheWorldState& state)
-{
-    ReleaseSurfaceCacheGrid(device, state.grid);
-    for (BufferHandle* b : { &state.gpu.tlasNodes, &state.gpu.blasNodes, &state.gpu.blasTriangles, &state.gpu.instances })
-        if (b->IsValid())
-        {
-            device.DestroyBuffer(*b);
-            *b = {};
-        }
-    state.gpu = {};
-}
-
 bool AnythingAllocated(const SurfaceCacheGpuResources& res) noexcept
 {
     return res.programsReady || res.programsFailed || !res.worlds.empty() || !res.views.empty() ||
            res.primary.IsValid() || res.materials.buffer.IsValid();
-}
-
-// Uploads the scene BVH when its versions changed (BLAS pool: new or removed
-// meshes; TLAS and instances: anything moved, came or went). The uploaded
-// instances carry the index into the material table instead of the handle.
-void UploadScene(IDevice& device, SurfaceCacheWorldState& state, SurfaceCacheMaterialTable& materials,
-                 std::vector<collision::GpuBvhInstance>& scratch)
-{
-    const collision::SceneBvh& scene = state.bvh.Scene();
-    SurfaceCacheSceneGpu& g = state.gpu;
-    if (scene.BlasPoolVersion() != g.uploadedBlasVersion || !g.blasNodes.IsValid() || !g.blasTriangles.IsValid())
-    {
-        // The GPU traverses the 4-wide form (collision/WideBvh.hpp).
-        const auto& nodes = scene.WideBlasNodes();
-        const auto& tris = scene.BlasTriangles();
-        const bool ok =
-            EnsureStructuredBuffer(device, g.blasNodes, g.blasNodeCapacity, nodes.size(), sizeof(collision::Bvh4Node), false, "SurfaceCache_BlasNodes") &&
-            EnsureStructuredBuffer(device, g.blasTriangles, g.blasTriangleCapacity, tris.size(), sizeof(collision::BvhTriangle), false, "SurfaceCache_BlasTriangles");
-        if (ok)
-        {
-            if (!nodes.empty())
-                device.UploadBufferData(g.blasNodes, nodes.data(), nodes.size() * sizeof(collision::Bvh4Node));
-            if (!tris.empty())
-                device.UploadBufferData(g.blasTriangles, tris.data(), tris.size() * sizeof(collision::BvhTriangle));
-            g.uploadedBlasVersion = scene.BlasPoolVersion();
-            ++g.blasUploads;
-        }
-    }
-    if (scene.Version() != g.uploadedVersion || scene.BlasPoolVersion() != g.uploadedInstanceBlasVersion ||
-        !g.tlasNodes.IsValid() || !g.instances.IsValid())
-    {
-        const auto& nodes = scene.WideTlasNodes();
-        const auto& instances = scene.WideInstances();   // blasNodeOffset into WideBlasNodes()
-        const bool ok =
-            EnsureStructuredBuffer(device, g.tlasNodes, g.tlasCapacity, nodes.size(), sizeof(collision::Bvh4Node), false, "SurfaceCache_TlasNodes") &&
-            EnsureStructuredBuffer(device, g.instances, g.instanceCapacity, instances.size(), sizeof(collision::GpuBvhInstance), false, "SurfaceCache_Instances");
-        if (ok)
-        {
-            if (!nodes.empty())
-                device.UploadBufferData(g.tlasNodes, nodes.data(), nodes.size() * sizeof(collision::Bvh4Node));
-            if (!instances.empty())
-            {
-                scratch.assign(instances.begin(), instances.end());
-                for (collision::GpuBvhInstance& instance : scratch)
-                    instance.materialId = materials.IndexOf(instance.materialId);
-                device.UploadBufferData(g.instances, scratch.data(), scratch.size() * sizeof(collision::GpuBvhInstance));
-            }
-            g.uploadedVersion = scene.Version();
-            g.uploadedInstanceBlasVersion = scene.BlasPoolVersion();
-            g.tlasNodeCount = static_cast<uint32_t>(nodes.size());
-            g.instanceCount = scene.InstanceCount();
-            g.triangleCount = scene.InstancedTriangleCount();
-            ++g.uploads;
-        }
-        else
-        {
-            g.tlasNodeCount = 0u;   // trace nothing rather than stale data
-        }
-    }
 }
 
 // Regions the radiance cache should settle again in: old and new bounds of
@@ -113,7 +42,7 @@ void UploadScene(IDevice& device, SurfaceCacheWorldState& state, SurfaceCacheMat
 void CollectDirtyBoxes(SurfaceCacheWorldState& state)
 {
     constexpr size_t kFloats = SurfaceCacheGrid::kDirtyBoxFloats;
-    const auto& changes = state.bvh.Scene().Changes();
+    const auto& changes = state.scene->bvh.Scene().Changes();
     if (changes.empty())
         return;
     std::vector<float>& boxes = state.grid.pendingBoxes;
@@ -204,14 +133,30 @@ public:
         if (!EnsureSurfaceCachePrograms(device, *res))
             return;
 
-        std::shared_ptr<SurfaceCacheWorldState>& slot = res->worlds[&ctx.world];
-        if (!slot)
+        const auto* frameBvh = ctx.extractionView.GetFrameData<scene_bvh::SceneBvhFrameData>();
+        if (!frameBvh || !frameBvh->world)
+            return;
+        const auto& shared = frameBvh->world;
+        auto& slot = res->worlds[&ctx.world];
+        if (!slot || slot->scene != shared)
+        {
+            if (slot)
+                ReleaseSurfaceCacheGrid(device, slot->grid);
             slot = std::make_shared<SurfaceCacheWorldState>();
+            slot->scene = shared;
+        }
         slot->idleExtractions = 0u;
-        slot->bvh.SetJobSystem(ctx.jobSystem);
-        slot->bvh.Update(ctx.world, *ctx.assetRegistry);
-        CollectDirtyBoxes(*slot);
-        UploadScene(device, *slot, res->materials, m_scratch);
+        // The second view of a world sees the same Changes() list.
+        if (slot->collectedUpdate != shared->updates)
+        {
+            CollectDirtyBoxes(*slot);
+            slot->collectedUpdate = shared->updates;
+        }
+        // GPU indices remain stable when GI is disabled but another user keeps tracing.
+        const auto& ids = res->sceneBvh->MaterialIds();
+        auto& entries = res->materials.entries;
+        while (entries.size() < ids.size())
+            entries.push_back(SurfaceCacheMaterialTable::Entry{ids[entries.size()]});
         frame.world = slot;
         // Final gather: the state of this view (history textures, last frame's view).
         std::shared_ptr<SurfaceCacheViewState>& viewSlot =
@@ -221,16 +166,15 @@ public:
         viewSlot->idleExtractions = 0u;
         frame.view = viewSlot;
 
-        res->lastInstances = slot->gpu.instanceCount;
-        res->lastTriangles = slot->gpu.triangleCount;
-        res->lastPendingBlas = slot->bvh.PendingBlasBuilds();
-        res->lastVersion = slot->bvh.Scene().Version();
-        res->lastUploads = slot->gpu.uploads;
+        res->lastInstances = slot->scene->gpu.instanceCount;
+        res->lastTriangles = slot->scene->gpu.triangleCount;
+        res->lastPendingBlas = slot->scene->bvh.PendingBlasBuilds();
+        res->lastVersion = slot->scene->bvh.Scene().Version();
+        res->lastUploads = slot->scene->gpu.uploads;
     }
 
 private:
     std::shared_ptr<SurfaceCacheGpuResources> m_resources;
-    mutable std::vector<collision::GpuBvhInstance> m_scratch;
 };
 
 // featureParams[8] (pbr_gi.hlsl): the PBR shaders take the GI texture only
@@ -278,7 +222,7 @@ public:
             // Far shadows: the first directional light with shadows (the far shadow
             // pass reads its direction from PerFrame lights[], hence at most 7).
             if (s.farShadows && res->programsReady && res->farShadowPipelines[0].IsValid() && frame && frame->world &&
-                frame->world->gpu.tlasNodeCount > 0u)
+                frame->world->scene->gpu.tlasNodeCount > 0u)
             {
                 const auto* lighting = ctx.GetFrameData<engine::addons::lighting::LightingFrameData>();
                 const int light = lighting ? SelectFarShadowLight(lighting->lights) : -1;
@@ -297,19 +241,29 @@ private:
 class SurfaceCacheFeature final : public IEngineFeature
 {
 public:
-    SurfaceCacheFeature()
+    explicit SurfaceCacheFeature(std::shared_ptr<scene_bvh::SceneBvhResources> scene)
         : m_resources(std::make_shared<SurfaceCacheGpuResources>())
         , m_extraction(std::make_shared<SurfaceCacheExtractionStep>(m_resources))
         , m_compute(std::make_shared<SurfaceCacheComputePass>(m_resources))
         , m_overlay(std::make_shared<SurfaceCacheOverlayPass>(m_resources))
         , m_constants(std::make_shared<SurfaceCacheFrameConstantsContributor>(m_resources))
-    {}
+    {
+        // Preserve the standalone factory for hosts without a registered BVH feature.
+        if (!scene)
+        {
+            scene = std::make_shared<scene_bvh::SceneBvhResources>();
+            m_privateScene = scene_bvh::CreateSceneBvhFeature(scene);
+        }
+        m_resources->sceneBvh = std::move(scene);
+    }
 
     std::string_view GetName() const noexcept override { return "krom-surface-cache"; }
     FeatureID GetID() const noexcept override { return FeatureID::FromString("krom-surface-cache"); }
 
     void Register(FeatureRegistrationContext& context) override
     {
+        if (m_privateScene)
+            m_privateScene->Register(context);
         context.RegisterSceneExtractionStep(m_extraction);
         context.RegisterPassContributor(m_compute);
         context.RegisterPassContributor(m_overlay);
@@ -321,6 +275,12 @@ public:
 
     bool Initialize(const FeatureInitializationContext& context) override
     {
+        if (m_privateScene && !m_privateScene->Initialize(context))
+            return false;
+        m_resources->sceneBvh->RegisterUser(scene_bvh::User::Gi, [weak = std::weak_ptr(m_resources)] {
+            const auto res = weak.lock();
+            return res && res->settings.enabled && res->supported && !res->programsFailed;
+        });
         m_resources->device = &context.device;
         const ComputeRuntimeDesc compute = context.device.GetComputeRuntime();
         m_resources->supported = compute.computePipelinesSupported && compute.computeDispatchSupported;
@@ -329,8 +289,11 @@ public:
         return true;
     }
 
-    void Shutdown(const FeatureShutdownContext&) override
+    void Shutdown(const FeatureShutdownContext& context) override
     {
+        m_resources->sceneBvh->UnregisterUser(scene_bvh::User::Gi);
+        if (m_privateScene)
+            m_privateScene->Shutdown(context);
         if (m_resources && m_resources->device)
             ReleaseSurfaceCacheGpu(*m_resources->device, *m_resources);
         if (m_resources)
@@ -340,6 +303,7 @@ public:
     [[nodiscard]] std::shared_ptr<SurfaceCacheGpuResources> GetResources() const noexcept { return m_resources; }
 
 private:
+    std::unique_ptr<IEngineFeature> m_privateScene;
     std::shared_ptr<SurfaceCacheGpuResources>  m_resources;
     std::shared_ptr<SurfaceCacheExtractionStep> m_extraction;
     std::shared_ptr<SurfaceCacheComputePass>    m_compute;
@@ -465,7 +429,7 @@ void FinishValidation(SurfaceCacheGpuResources& res)
     SurfaceCacheValidation& v = res.validation;
     v.state = SurfaceCacheValidation::State::Idle;
     const std::shared_ptr<SurfaceCacheWorldState> world = v.world.lock();
-    if (!world || world->bvh.Scene().GeometryVersion() != v.version)
+    if (!world || world->scene->bvh.Scene().GeometryVersion() != v.version)
     {
         v.result = "SurfaceCacheFeature.cpp: GPU/CPU check skipped, the scene changed meanwhile - run it again";
         Debug::LogWarning("%s", v.result.c_str());
@@ -493,7 +457,7 @@ void FinishValidation(SurfaceCacheGpuResources& res)
         const bool gpuHit = w[6] != 0xFFFFFFFFu;
         gpuOverflows += w[11];
         collision::SceneRayHit cpu{};
-        const bool cpuHit = world->bvh.Scene().TraceClosest(origin, dir, 0.0f, 1e30f, cpu);
+        const bool cpuHit = world->scene->bvh.Scene().TraceClosest(origin, dir, 0.0f, 1e30f, cpu);
         hits += gpuHit ? 1u : 0u;
         if (gpuHit != cpuHit)
         {
@@ -522,9 +486,10 @@ void FinishValidation(SurfaceCacheGpuResources& res)
 
 } // namespace
 
-std::unique_ptr<IEngineFeature> CreateSurfaceCacheFeature(std::shared_ptr<SurfaceCacheGpuResources>* outResources)
+std::unique_ptr<IEngineFeature> CreateSurfaceCacheFeature(std::shared_ptr<SurfaceCacheGpuResources>* outResources,
+    std::shared_ptr<scene_bvh::SceneBvhResources> scene)
 {
-    auto feature = std::make_unique<SurfaceCacheFeature>();
+    auto feature = std::make_unique<SurfaceCacheFeature>(std::move(scene));
     if (outResources)
         *outResources = feature->GetResources();
     return feature;
@@ -600,7 +565,7 @@ void TickSurfaceCache(SurfaceCacheGpuResources& res, const GpuPassTimingReport& 
         {
             if (it->second && ++it->second->idleExtractions > kWorldIdleTicks)
             {
-                DestroyWorldGpu(*res.device, *it->second);
+                ReleaseSurfaceCacheGrid(*res.device, it->second->grid);
                 it = res.worlds.erase(it);
             }
             else

@@ -30,7 +30,7 @@ public:
 
 [[nodiscard]] bool ExternalGatherActive(const SurfaceCacheGpuResources& res) noexcept;
 
-// Binds what shaders/surface_cache_trace.hlsl and surface_cache_common.hlsl read:
+// Binds what shaders/scene_bvh_trace.hlsl and surface_cache_common.hlsl read:
 // PerFrame, the dispatch constants, the scene BVH, the materials and the cells;
 // withFarField also the sky and the local probes (not inside a render pass).
 bool BindSurfaceCacheForTracing(const rendergraph::RGExecContext& ec, SurfaceCacheGpuResources& res,

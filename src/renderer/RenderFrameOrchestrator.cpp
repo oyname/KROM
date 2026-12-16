@@ -144,6 +144,8 @@ bool RenderFrameOrchestrator::Execute(const RenderFrameOrchestratorContext& cont
         &context.jobSystem,
         context.shaderRuntime.GetAssetRegistry()
     };
+    extractionContext.materials = &context.materials;
+    extractionContext.frameId = context.timing.GetFrameCount();
     const FrameShaderStageContext frameShaderContext = MakeFrameShaderContext(context);
     if (!extractionStage.Execute(extractionContext, state.extraction))
     {

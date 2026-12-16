@@ -64,6 +64,7 @@ struct RenderSettingsState
     // Contact shadow add-on resources; null without it (enableContactShadows off).
     std::shared_ptr<engine::renderer::addons::contact_shadow::ContactShadowGpuResources> contactShadowResources;
     // Dynamic GI add-ons; null without them (enableGlobalIllumination off).
+    std::shared_ptr<engine::renderer::addons::scene_bvh::SceneBvhResources> sceneBvhResources;
     std::shared_ptr<engine::renderer::addons::surface_cache::SurfaceCacheGpuResources> surfaceCacheResources;
     std::shared_ptr<engine::renderer::addons::radiance_cascades::RadianceCascadesResources> radianceCascades;
     // Shadow resolution and filter of the quality level (read by the shadow add-on).

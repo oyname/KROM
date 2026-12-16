@@ -49,10 +49,14 @@ struct SceneBvhInstanceDesc
     // Changes whenever objectToWorld may have changed (TransformComponent::worldVersion).
     // Same value as last time: the matrix is taken as unchanged without comparing it.
     uint64_t transformVersion = 0u;
+    uint32_t flags = 0u;   // Resting is derived by SceneBvh.
 };
 
 // Instance flags (GpuBvhInstance::flags).
 inline constexpr uint32_t kSceneBvhInstanceResting = 1u << 0u;
+inline constexpr uint32_t kSceneBvhInstanceNoShadow = 1u << 1u;
+inline constexpr uint32_t kSceneBvhInstanceDoubleSided = 1u << 2u;
+inline constexpr uint32_t kSceneBvhInstanceAlphaTest = 1u << 3u; // opaque until opacity masks are available
 
 // GPU layout of one instance (16-byte aligned rows).
 struct GpuBvhInstance
@@ -172,6 +176,7 @@ private:
         uint32_t entity = 0u;
         uint32_t submesh = 0u;
         uint32_t materialId = 0u;
+        uint32_t flags = 0u;
         std::shared_ptr<const MeshBvh> blas;
         math::Mat4 objectToWorld = math::Mat4::Identity();
         uint64_t transformVersion = 0u;
