@@ -111,7 +111,8 @@ struct FrameRecipeResourceDesc
     uint32_t sampleCount = 1u;   // > 1: multisampled (transient render targets only)
 
     // Import an externally-owned render target instead of allocating a transient.
-    // An external output keeps the producer alive across graph culling.
+    // An external output keeps the producer alive across graph culling (also for
+    // a transient: e.g. a token whose pass writes data the next frame reads).
     RenderTargetHandle importedRenderTarget;
     TextureHandle      importedTexture;
     bool               externalOutput = false;
@@ -285,6 +286,8 @@ private:
                                                     desc.format,
                                                     desc.kind,
                                                     desc.sampleCount);
+                if (desc.externalOutput)
+                    rg.MarkExternalOutput(id);
             }
 
             materializedResources.emplace(desc.name, id);

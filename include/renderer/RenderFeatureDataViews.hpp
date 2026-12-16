@@ -89,6 +89,14 @@ struct RenderExtractionView
                         std::make_move_iterator(submittedProxies.end()));
     }
 
+    // Appends copies (for proxies a cache keeps across frames).
+    void SubmitRenderablesCopy(const std::vector<RenderProxy>& submittedProxies) const
+    {
+        if (!proxies)
+            return;
+        proxies->insert(proxies->end(), submittedProxies.begin(), submittedProxies.end());
+    }
+
     void AddRenderable(EntityID entity, MeshHandle mesh, MaterialHandle material,
                        const math::Mat4& worldMatrix, const math::Mat4& worldMatrixInvT,
                        const math::Vec3& boundsCenter, const math::Vec3& boundsExtents,
@@ -106,6 +114,7 @@ struct RenderExtractionView
         proxy.boundsCenter = boundsCenter;
         proxy.boundsExtents = boundsExtents;
         proxy.boundsRadius = boundsRadius;
+        proxy.realBounds = true;   // given by the caller
         proxy.layerMask = layerMask;
         proxy.castShadows = castShadows;
         proxies->push_back(proxy);

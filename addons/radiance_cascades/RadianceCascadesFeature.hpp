@@ -61,7 +61,8 @@ struct RadianceCascadesResources
     enum Kernel : uint32_t
     {
         kClear = 0, kMark, kMarkMs, kCount, kCountMs, kGather, kChain, kClearBins, kTrace, kTraceMs,
-        kAccumulate, kMerge, kIrradiance, kEmitters, kEmissive, kKernelCount
+        kAccumulate, kMerge, kIrradiance, kEmitters, kEmissive, kReduce, kEmitterPower, kEmitterSelect, kEmitterSort,
+        kKernelCount
     };
     enum Output : uint32_t
     {
@@ -137,6 +138,19 @@ extern const char* const kRadianceCascadesKernelHlsl[RadianceCascadesResources::
 extern const char* const kRadianceCascadesKernelNames[RadianceCascadesResources::kKernelCount];
 extern const char* const kRadianceCascadesOutputHlsl[RadianceCascadesResources::kOutputCount];
 extern const char* const kRadianceCascadesOutputNames[RadianceCascadesResources::kOutputCount];
+
+// Index bytes of the emitter key (RcEmitterIndexLevels in the shader): enough for
+// every instance index below the leaf slots of a TLAS of tlasNodeCount wide nodes.
+// The emitter selection runs RC_EMITTER_POWER and RC_EMITTER_SELECT once more per
+// key level: 1 (strength within the class) + this many.
+[[nodiscard]] constexpr uint32_t RadianceCascadesEmitterIndexLevels(uint32_t tlasNodeCount)
+{
+    const uint64_t slots = uint64_t(tlasNodeCount) * 4u;
+    uint32_t bits = 1u;
+    while (bits < 32u && (uint64_t(1) << bits) < slots)
+        ++bits;
+    return (bits + 7u) / 8u;
+}
 
 // Bytes of GPU memory the add-on holds with the given number of views.
 [[nodiscard]] uint64_t RadianceCascadesMemory(uint32_t views);

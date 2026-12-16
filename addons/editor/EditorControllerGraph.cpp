@@ -1,4 +1,5 @@
 #include "addons/editor/EditorControllerGraph.hpp"
+#include <utility>
 
 #ifdef KROM_EDITOR_HAS_IMGUI
 
@@ -2580,7 +2581,7 @@ void DrawTransitionCard(EditorFrameContext&, anim::AnimationTransitionDesc& t)
 const ::engine::assets::SkeletonAsset* ShownSkeleton(EditorFrameContext& ctx)
 {
     const auto skeletonOf = [&](EntityID id) -> const ::engine::assets::SkeletonAsset* {
-        const auto* skin = id.IsValid() && ctx.world.IsAlive(id) ? ctx.world.Get<SkinComponent>(id) : nullptr;
+        const auto* skin = id.IsValid() && ctx.world.IsAlive(id) ? std::as_const(ctx.world).Get<SkinComponent>(id) : nullptr;
         return skin ? ctx.registry.skeletons.Get(skin->skeleton) : nullptr;
     };
     if (const AnimationPlayerComponent* player = ControllerLivePlayer(ctx, G().path))
@@ -2602,7 +2603,7 @@ const ::engine::assets::SkeletonAsset* ShownSkeleton(EditorFrameContext& ctx)
                     found = ctx.registry.skeletons.Get(skin.skeleton);
                     return;
                 }
-                const auto* parent = ctx.world.Get<ParentComponent>(up);
+                const auto* parent = std::as_const(ctx.world).Get<ParentComponent>(up);
                 up = parent ? parent->parent : NULL_ENTITY;
             }
         });

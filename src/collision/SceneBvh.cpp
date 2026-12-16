@@ -82,6 +82,7 @@ void SceneBvh::Clear()
     m_blasTriangles.clear();
     m_blasLiveNodes = 0u;
     m_changes.clear();
+    m_settlingInstances = 0u;
     m_lastUpdate = {};
     m_sahCostAtRebuild = 0.f;
     m_refitsSinceRebuild = 0u;
@@ -367,6 +368,9 @@ void SceneBvh::Update(const std::vector<SceneBvhInstanceDesc>& descs)
     if (stats.kind != SceneBvhUpdateKind::None)
         ++m_geometryVersion;
     CompactBlasPoolIfWasteful();
+    m_settlingInstances = 0u;
+    for (const InstanceState& s : m_instances)
+        m_settlingInstances += s.unmovedUpdates < kRestingFrames ? 1u : 0u;
 
     stats.refitsSinceRebuild = m_refitsSinceRebuild;
     stats.sahCostAtRebuild = m_sahCostAtRebuild;
@@ -565,6 +569,53 @@ void SceneBvh::RefitTlas()
             node.max[k] = std::max(l.max[k], r.max[k]);
         }
     }
+}
+
+// -----------------------------------------------------------------------------
+// Wide form for the GPU.
+// -----------------------------------------------------------------------------
+const std::vector<Bvh4Node>& SceneBvh::WideTlasNodes() const
+{
+    if (m_wideTlasVersion != m_version)
+    {
+        m_wideTlas.clear();
+        AppendWideBvh(m_tlasNodes, m_wideTlas, kWideTlasOptions);
+        m_wideTlasVersion = m_version;
+    }
+    return m_wideTlas;
+}
+
+const std::vector<Bvh4Node>& SceneBvh::WideBlasNodes() const
+{
+    if (m_wideBlasVersion != m_blasPoolVersion)
+    {
+        m_wideBlas.clear();
+        m_wideBlasOffset.clear();
+        for (const auto& [ptr, entry] : m_blasPool)
+        {
+            m_wideBlasOffset[ptr] = static_cast<uint32_t>(m_wideBlas.size());
+            AppendWideBvh(entry.blas->Nodes(), m_wideBlas, kWideBlasOptions);
+        }
+        m_wideBlasVersion = m_blasPoolVersion;
+    }
+    return m_wideBlas;
+}
+
+const std::vector<GpuBvhInstance>& SceneBvh::WideInstances() const
+{
+    (void)WideBlasNodes();
+    if (m_wideInstancesVersion != m_version || m_wideInstancesBlasVersion != m_blasPoolVersion)
+    {
+        m_wideInstances = m_gpuInstances;
+        for (size_t i = 0u; i < m_instances.size(); ++i)
+        {
+            const auto it = m_wideBlasOffset.find(m_instances[i].blas.get());
+            m_wideInstances[i].blasNodeOffset = it != m_wideBlasOffset.end() ? it->second : 0u;
+        }
+        m_wideInstancesVersion = m_version;
+        m_wideInstancesBlasVersion = m_blasPoolVersion;
+    }
+    return m_wideInstances;
 }
 
 // -----------------------------------------------------------------------------

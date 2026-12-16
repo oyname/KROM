@@ -2,50 +2,15 @@
 
 #include "addons/animation/AnimationComponents.hpp"
 #include "addons/mesh_renderer/MeshRendererComponents.hpp"
+#include "addons/mesh_renderer/MeshSceneCache.hpp"
 #include "assets/AssetRegistry.hpp"
 #include "core/Debug.hpp"
 #include "ecs/Components.hpp"
-#include "ecs/HierarchyState.hpp"
 #include "ecs/World.hpp"
 #include "jobs/JobSystem.hpp"
 
 namespace engine::mesh_renderer {
 
-namespace {
-
-[[nodiscard]] bool IsMeshShown(const ecs::World& world, EntityID entity) noexcept
-{
-    // Same rule as the mesh extraction: active, visible, and no hidden mesh above.
-    return IsEntityActiveInHierarchy(world, entity) &&
-           IsEntityVisibleInHierarchy(world, entity) &&
-           AllHierarchyAncestors(world, entity, [&](EntityID id) {
-               const auto* mesh = world.Get<MeshComponent>(id);
-               return !mesh || mesh->visible;
-           });
-}
-
-// Material the renderer uses for a submesh (see MeshRendererExtraction.cpp).
-[[nodiscard]] MaterialHandle ResolveSubmeshMaterial(const assets::MeshAsset& asset, uint32_t submesh,
-                                                    const MaterialComponent* component) noexcept
-{
-    MaterialHandle mat = MaterialHandle::Invalid();
-    if (component)
-    {
-        if (const MaterialComponent::SlotOverride* slot = component->FindSlotOverride(submesh))
-            mat = slot->material;
-        if (!mat.IsValid())
-            mat = component->material;
-    }
-    if (!mat.IsValid())
-    {
-        const uint32_t index = asset.submeshes[submesh].materialIndex;
-        if (index < asset.materialHandles.size() && asset.materialHandles[index].IsValid())
-            mat = asset.materialHandles[index];
-    }
-    return mat;
-}
-
-} // namespace
 
 MeshSceneBvh::MeshSceneBvh(jobs::JobSystem* jobs)
     : m_jobs(jobs)
@@ -71,6 +36,7 @@ void MeshSceneBvh::Clear()
     m_blas.clear();
     m_descs.clear();
     m_scene.Clear();
+    m_hasLastUpdate = false;
     std::lock_guard<std::mutex> lock(m_shared->mutex);
     m_shared->done.clear();
 }
@@ -136,7 +102,7 @@ void MeshSceneBvh::ApplyBuild(BuildResult result)
     entry.bvh = std::move(result.bvh);
 }
 
-void MeshSceneBvh::CollectFinishedBuilds()
+bool MeshSceneBvh::CollectFinishedBuilds()
 {
     std::vector<BuildResult> done;
     {
@@ -145,58 +111,76 @@ void MeshSceneBvh::CollectFinishedBuilds()
     }
     for (BuildResult& result : done)
         ApplyBuild(std::move(result));
+    return !done.empty();
 }
 
 void MeshSceneBvh::Update(const ecs::World& world, const assets::AssetRegistry& registry)
 {
+    MeshSceneCache& cache = MeshSceneCache::For(world);
+    cache.Update(world, &registry);
+    const bool buildsFinished = CollectFinishedBuilds();
+    // Nothing moved, changed or finished building since the last update and the
+    // scene BVH has settled (no change list left, every instance resting): the
+    // instance list and the BVH are still right (static scenes). Until it settles
+    // the BVH needs its updates: they clear the change list and count instances
+    // towards resting.
+    if (!buildsFinished && m_hasLastUpdate && m_scene.Settled() && cache.ContentVersion() == m_lastContentVersion &&
+        m_lastRegistry == &registry && m_lastWorldInstance == world.InstanceId())
+        return;
+    m_hasLastUpdate = true;
+    m_lastContentVersion = cache.ContentVersion();
+    m_lastRegistry = &registry;
+    m_lastWorldInstance = world.InstanceId();
+
     ++m_updateCounter;
-    CollectFinishedBuilds();
     for (auto& [key, entry] : m_blas)
         ++entry.unusedUpdates;
 
     m_descs.clear();
-    world.View<WorldTransformComponent, MeshComponent>(
-        [&](EntityID id, const WorldTransformComponent& wt, const MeshComponent& mesh)
+    for (const MeshSceneEntry& mesh : cache.Entries())
+    {
+        if (!mesh.hasWorldTransform || !mesh.mesh.IsValid() || (mesh.layerMask & kExcludedLayers) != 0u ||
+            mesh.layerMask == 0u || !mesh.shown)
+            continue;
+        if (mesh.skinned)
+            continue;   // skinned meshes stay out (doc/PLAN_GI.md)
+        if (!mesh.assetLoaded || mesh.assetSkinned)
+            continue;
+
+        // Without a TransformComponent nothing tracks changes: compare the matrix every update.
+        const uint64_t transformVersion = mesh.hasTransform ? mesh.transformVersion : m_updateCounter;
+        const std::span<const MaterialHandle> materials = cache.SubmeshMaterials(mesh);
+        const assets::MeshAsset* asset = nullptr;
+
+        for (uint32_t sub = 0u; sub < mesh.submeshCount; ++sub)
         {
-            if (!mesh.mesh.IsValid() || (mesh.layerMask & kExcludedLayers) != 0u || mesh.layerMask == 0u ||
-                !IsMeshShown(world, id))
-                return;
-            if (world.Get<SkinComponent>(id))
-                return;   // skinned meshes stay out (doc/PLAN_GI.md)
-            const assets::MeshAsset* asset = registry.meshes.Get(mesh.mesh);
-            if (!asset || asset->state != assets::AssetState::Loaded || asset->HasSkinning())
-                return;
-
-            const auto* transform = world.Get<TransformComponent>(id);
-            // Without a TransformComponent nothing tracks changes: compare the matrix every update.
-            const uint64_t transformVersion = transform ? transform->worldVersion : m_updateCounter;
-            const auto* material = world.Get<MaterialComponent>(id);
-
-            for (uint32_t sub = 0u; sub < asset->submeshes.size(); ++sub)
+            const uint64_t blasKey = BlasKey(mesh.mesh, sub);
+            auto it = m_blas.find(blasKey);
+            if (!asset)
+                asset = registry.meshes.Get(mesh.mesh);
+            if (!asset || sub >= asset->submeshes.size())
+                break;
+            if (it == m_blas.end() || it->second.revision != asset->geometryRevision)
             {
-                const uint64_t blasKey = BlasKey(mesh.mesh, sub);
-                auto it = m_blas.find(blasKey);
-                if (it == m_blas.end() || it->second.revision != asset->geometryRevision)
-                {
-                    const assets::SubMeshData& data = asset->submeshes[sub];
-                    RequestBlas(blasKey, asset->geometryRevision, data.positions, data.indices);
-                    it = m_blas.find(blasKey);
-                }
-                BlasEntry& entry = it->second;
-                entry.unusedUpdates = 0u;
-                if (!entry.bvh)
-                    continue;   // building, or empty
-
-                collision::SceneBvhInstanceDesc& desc = m_descs.emplace_back();
-                desc.key = InstanceKey(id, sub);
-                desc.entity = id.value;
-                desc.submesh = sub;
-                desc.materialId = ResolveSubmeshMaterial(*asset, sub, material).value;
-                desc.blas = entry.bvh;
-                desc.objectToWorld = wt.matrix;
-                desc.transformVersion = transformVersion;
+                const assets::SubMeshData& data = asset->submeshes[sub];
+                RequestBlas(blasKey, asset->geometryRevision, data.positions, data.indices);
+                it = m_blas.find(blasKey);
             }
-        });
+            BlasEntry& entry = it->second;
+            entry.unusedUpdates = 0u;
+            if (!entry.bvh)
+                continue;   // building, or empty
+
+            collision::SceneBvhInstanceDesc& desc = m_descs.emplace_back();
+            desc.key = InstanceKey(mesh.entity, sub);
+            desc.entity = mesh.entity.value;
+            desc.submesh = sub;
+            desc.materialId = materials[sub].value;
+            desc.blas = entry.bvh;
+            desc.objectToWorld = mesh.worldMatrix;
+            desc.transformVersion = transformVersion;
+        }
+    }
 
     for (auto it = m_blas.begin(); it != m_blas.end();)
     {

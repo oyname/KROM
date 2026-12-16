@@ -559,6 +559,8 @@ namespace engine::renderer::vulkan {
         m_depthClampSupported = deviceFeatures.depthClamp == VK_TRUE;
         m_independentBlendSupported = deviceFeatures.independentBlend == VK_TRUE;
         m_imageCubeArraySupported = deviceFeatures.imageCubeArray == VK_TRUE;
+        m_drawIndirectFirstInstance = deviceFeatures.drawIndirectFirstInstance == VK_TRUE;
+        m_multiDrawIndirect = deviceFeatures.multiDrawIndirect == VK_TRUE;
 
         uint32_t familyCount = 0u;
         vkGetPhysicalDeviceQueueFamilyProperties(m_physicalDevice, &familyCount, nullptr);
@@ -758,6 +760,8 @@ namespace engine::renderer::vulkan {
         enabledFeatures.depthClamp = m_depthClampSupported ? VK_TRUE : VK_FALSE;
         enabledFeatures.independentBlend = m_independentBlendSupported ? VK_TRUE : VK_FALSE;
         enabledFeatures.imageCubeArray = m_imageCubeArraySupported ? VK_TRUE : VK_FALSE;
+        enabledFeatures.drawIndirectFirstInstance = m_drawIndirectFirstInstance ? VK_TRUE : VK_FALSE;
+        enabledFeatures.multiDrawIndirect = m_multiDrawIndirect ? VK_TRUE : VK_FALSE;
 
         VkDeviceCreateInfo ci{ VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
         ci.pNext = &dynamicRendering;
@@ -1863,7 +1867,9 @@ namespace engine::renderer::vulkan {
             slot.inFlight = false;
             slot.dst = VK_NULL_HANDLE;
         }
-        if (slot.staging.byteSize < byteSize)
+        const bool stagingOversized = slot.staging.byteSize > kQueuedUploadKeepBytes &&
+                                      slot.staging.byteSize > byteSize * 4u;
+        if (slot.staging.byteSize < byteSize || stagingOversized)
         {
             DestroyUploadStagingBuffer(slot.staging);
             if (!CreateUploadStagingBuffer(std::max<VkDeviceSize>(byteSize + byteSize / 2u, 4096u), slot.staging))

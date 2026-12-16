@@ -1032,7 +1032,7 @@ PrefabAsset BuildPrefabFromWorldEntity(
     if (!world.IsAlive(root))
         return prefab;
 
-    const auto* rootName = world.Get<NameComponent>(root);
+    const auto* rootName = std::as_const(world).Get<NameComponent>(root);
     prefab.name = !name.empty()
         ? name
         : (rootName && !rootName->name.empty() ? rootName->name : std::string("Prefab"));
@@ -1054,31 +1054,31 @@ PrefabAsset BuildPrefabFromWorldEntity(
         const int32_t currentIndex = static_cast<int32_t>(prefab.records.size());
         PrefabEntityRecord record;
         record.parentIndex = parentIndex;
-        if (const auto* source = world.Get<PrefabSourceComponent>(entity)) record.id = source->recordId;
-        if (const auto* guid = world.Get<GuidComponent>(entity)) record.sourceGuid = guid->guid;
+        if (const auto* source = std::as_const(world).Get<PrefabSourceComponent>(entity)) record.id = source->recordId;
+        if (const auto* guid = std::as_const(world).Get<GuidComponent>(entity)) record.sourceGuid = guid->guid;
         if (record.id.empty() || usedIds.count(record.id))
             record.id = record.sourceGuid.empty() ? NewPrefabGuid() : record.sourceGuid;
         usedIds.insert(record.id);
-        if (const auto* link = world.Get<PrefabInstanceComponent>(entity); link && currentIndex != 0)
+        if (const auto* link = std::as_const(world).Get<PrefabInstanceComponent>(entity); link && currentIndex != 0)
         {
             serialization::JsonWriter w;
             w.BeginObject(); WritePrefabInstanceFields(w, *link); w.EndObject();
             record.nestedPrefabJson = w.GetString();
         }
-        if (const auto* c = world.Get<CameraComponent>(entity)) record.camera = *c;
-        if (const auto* c = world.Get<LightComponent>(entity)) record.light = *c;
+        if (const auto* c = std::as_const(world).Get<CameraComponent>(entity)) record.camera = *c;
+        if (const auto* c = std::as_const(world).Get<LightComponent>(entity)) record.light = *c;
 
-        if (const auto* nc = world.Get<NameComponent>(entity))
+        if (const auto* nc = std::as_const(world).Get<NameComponent>(entity))
             record.name = nc->name;
         if (record.name.empty())
             record.name = currentIndex == 0 ? prefab.name : ("Entity_" + std::to_string(currentIndex));
 
-        if (const auto* visibility = world.Get<VisibilityComponent>(entity))
+        if (const auto* visibility = std::as_const(world).Get<VisibilityComponent>(entity))
             record.visible = visibility->visible;
-        if (const auto* active = world.Get<ActiveComponent>(entity))
+        if (const auto* active = std::as_const(world).Get<ActiveComponent>(entity))
             record.active = active->active;
 
-        if (const auto* transform = world.Get<TransformComponent>(entity))
+        if (const auto* transform = std::as_const(world).Get<TransformComponent>(entity))
         {
             record.inheritParentScale = transform->inheritParentScale;
             if (currentIndex == 0)
@@ -1098,7 +1098,7 @@ PrefabAsset BuildPrefabFromWorldEntity(
             }
         }
 
-        if (const auto* mesh = world.Get<MeshComponent>(entity))
+        if (const auto* mesh = std::as_const(world).Get<MeshComponent>(entity))
         {
             record.mesh = mesh->mesh;
             record.meshAssetPath = mesh->meshAssetPath;
@@ -1110,7 +1110,7 @@ PrefabAsset BuildPrefabFromWorldEntity(
             record.layerMask = mesh->layerMask;
         }
 
-        if (const auto* material = world.Get<MaterialComponent>(entity))
+        if (const auto* material = std::as_const(world).Get<MaterialComponent>(entity))
         {
             record.material = material->material;
             record.materialAssetPath = material->materialAssetPath;
@@ -1174,14 +1174,14 @@ PrefabAsset BuildPrefabFromWorldEntity(
             }
         }
 
-        if (const auto* bounds = world.Get<BoundsComponent>(entity))
+        if (const auto* bounds = std::as_const(world).Get<BoundsComponent>(entity))
         {
             record.addBounds = true;
             record.boundsCenterLocal = bounds->centerLocal;
             record.boundsExtentsLocal = bounds->extentsLocal;
         }
 
-        if (const auto* obb = world.Get<OBBComponent>(entity))
+        if (const auto* obb = std::as_const(world).Get<OBBComponent>(entity))
         {
             record.addObb = true;
             record.obbCenterOffset = obb->centerOffset;
@@ -1191,46 +1191,46 @@ PrefabAsset BuildPrefabFromWorldEntity(
             record.obbIsTrigger = obb->isTrigger;
         }
 
-        if (const auto* rb = world.Get<RigidBodyComponent>(entity))
+        if (const auto* rb = std::as_const(world).Get<RigidBodyComponent>(entity))
             record.rigidBody = *rb;
-        if (const auto* collider = world.Get<ColliderComponent>(entity))
+        if (const auto* collider = std::as_const(world).Get<ColliderComponent>(entity))
             record.collider = *collider;
-        if (const auto* character = world.Get<CharacterControllerComponent>(entity))
+        if (const auto* character = std::as_const(world).Get<CharacterControllerComponent>(entity))
             record.characterController = *character;
-        if (const auto* source = world.Get<AudioSourceComponent>(entity))
+        if (const auto* source = std::as_const(world).Get<AudioSourceComponent>(entity))
             record.audioSource = *source;
-        if (const auto* listener = world.Get<AudioListenerComponent>(entity))
+        if (const auto* listener = std::as_const(world).Get<AudioListenerComponent>(entity))
             record.audioListener = *listener;
-        if (const auto* emitter = world.Get<ParticleEmitterComponent>(entity))
+        if (const auto* emitter = std::as_const(world).Get<ParticleEmitterComponent>(entity))
             record.particleEmitter = *emitter;
-        if (const auto* volume = world.Get<PostProcessVolumeComponent>(entity))
+        if (const auto* volume = std::as_const(world).Get<PostProcessVolumeComponent>(entity))
             record.postProcessVolume = *volume;
-        if (const auto* layout = world.Get<UiLayoutComponent>(entity))
+        if (const auto* layout = std::as_const(world).Get<UiLayoutComponent>(entity))
             record.uiLayout = *layout;
-        if (const auto* aim = world.Get<AimConstraintComponent>(entity))
+        if (const auto* aim = std::as_const(world).Get<AimConstraintComponent>(entity))
         {
             record.aimConstraint = *aim;
             record.aimConstraint->ResetRuntime();
         }
-        if (const auto* ik = world.Get<TwoBoneIkComponent>(entity))
+        if (const auto* ik = std::as_const(world).Get<TwoBoneIkComponent>(entity))
         {
             record.twoBoneIk = *ik;
             record.twoBoneIk->ResetRuntime();
         }
-        if (const auto* placement = world.Get<FootPlacementComponent>(entity))
+        if (const auto* placement = std::as_const(world).Get<FootPlacementComponent>(entity))
         {
             record.footPlacement = *placement;
             record.footPlacement->ResetRuntime();
         }
 
-        if (const auto* skin = world.Get<SkinComponent>(entity))
+        if (const auto* skin = std::as_const(world).Get<SkinComponent>(entity))
         {
             record.skeleton = skin->skeleton;
             if (registry) record.skeletonAssetPath = PathForSkeleton(*registry, record.skeleton);
             if (record.skeletonAssetPath.empty()) record.skeletonAssetPath = skin->skeletonAssetPath;
         }
 
-        if (const auto* player = world.Get<AnimationPlayerComponent>(entity))
+        if (const auto* player = std::as_const(world).Get<AnimationPlayerComponent>(entity))
         {
             record.animation = player->clip;
             if (registry) record.animationAssetPath = PathForAnimation(*registry, record.animation);
@@ -1242,7 +1242,7 @@ PrefabAsset BuildPrefabFromWorldEntity(
             record.animationRetargetMap = player->retargetMap;
         }
 
-        if (const auto* scriptList = world.Get<script::ScriptList>(entity))
+        if (const auto* scriptList = std::as_const(world).Get<script::ScriptList>(entity))
         {
             for (const script::ScriptInstance& inst : scriptList->Instances())
             {
@@ -1269,7 +1269,7 @@ PrefabAsset BuildPrefabFromWorldEntity(
                                 if (value.type == script::ScriptFieldType::Entity &&
                                     value.entityValue.IsValid())
                                 {
-                                    if (const auto* guid = world.Get<GuidComponent>(value.entityValue))
+                                    if (const auto* guid = std::as_const(world).Get<GuidComponent>(value.entityValue))
                                         value.stringValue = guid->guid;
                                 }
                                 scriptRecord.fieldValues[field.name] = std::move(value);
@@ -1284,7 +1284,7 @@ PrefabAsset BuildPrefabFromWorldEntity(
 
         prefab.records.push_back(std::move(record));
 
-        if (const auto* children = world.Get<ChildrenComponent>(entity))
+        if (const auto* children = std::as_const(world).Get<ChildrenComponent>(entity))
         {
             for (auto it = children->children.rbegin(); it != children->children.rend(); ++it)
             {
@@ -1389,17 +1389,17 @@ void RebindDuplicatedPrefabEntities(ecs::World& world,
     std::unordered_map<std::string, std::string> remap;
     for (const auto& [source, copy] : sourceCopies)
     {
-        const auto* old = world.Get<GuidComponent>(source);
+        const auto* old = std::as_const(world).Get<GuidComponent>(source);
         const std::string oldGuid = old ? old->guid : std::string{};
         const auto guid = NewPrefabGuid();
         SetComponent(world, copy, GuidComponent{guid});
         if (!oldGuid.empty()) remap[oldGuid] = guid;
-        if (const auto* identity = world.Get<PrefabSourceComponent>(source))
+        if (const auto* identity = std::as_const(world).Get<PrefabSourceComponent>(source))
             SetComponent(world, copy, *identity);
     }
     for (const auto& [source, copy] : sourceCopies)
     {
-        if (const auto* original = world.Get<PrefabInstanceComponent>(source))
+        if (const auto* original = std::as_const(world).Get<PrefabInstanceComponent>(source))
         {
             auto link = *original;
             for (auto& binding : link.bindings)
@@ -1516,7 +1516,7 @@ void DestroyPrefabInstanceFromRoot(ecs::World& world, EntityID root)
         if (!world.IsAlive(e))
             continue;
         toDestroy.push_back(e);
-        if (const auto* children = world.Get<ChildrenComponent>(e))
+        if (const auto* children = std::as_const(world).Get<ChildrenComponent>(e))
             for (EntityID child : children->children)
                 if (world.IsAlive(child))
                     stack.push_back(child);

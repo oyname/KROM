@@ -4,6 +4,7 @@
 // Material, Script, Physik/Kollision) und Environment.
 // =============================================================================
 #include "addons/editor/EditorUIInternal.hpp"
+#include <utility>
 #include "core/PathUtf8.hpp"
 #include "addons/editor/EditorValueClipboard.hpp"
 #include "addons/animation/AnimationComponents.hpp"
@@ -330,7 +331,7 @@ EntityID FindEntityByGuid(ecs::World& world, const std::string& guid)
     {
         if (result.IsValid())
             return;
-        const auto* component = world.Get<GuidComponent>(entity);
+        const auto* component = std::as_const(world).Get<GuidComponent>(entity);
         if (component && component->guid == guid)
             result = entity;
     });
@@ -342,7 +343,7 @@ std::string EntityLabel(const ecs::World& world, EntityID entity)
     if (!entity.IsValid())
         return "(None)";
     std::string label;
-    if (const auto* name = world.Get<NameComponent>(entity))
+    if (const auto* name = std::as_const(world).Get<NameComponent>(entity))
         label = name->name;
     if (label.empty())
         label = "Entity";
@@ -529,7 +530,7 @@ bool DrawScriptFieldEditor(const char* fieldName,
         {
             std::string text = value.stringValue;
             if (fieldType == ScriptFieldType::Entity && text.empty() && value.entityValue.IsValid())
-                if (const auto* guid = ctx.world.Get<GuidComponent>(value.entityValue)) text = guid->guid;
+                if (const auto* guid = std::as_const(ctx.world).Get<GuidComponent>(value.entityValue)) text = guid->guid;
             value_ui::CopyText(clipboardType, text);
         }
     }, compatible, [&] {
@@ -914,7 +915,7 @@ static void DrawScriptSection(EditorFrameContext& ctx, EntityID entity)
 
     if (!sl && scriptClassNames.empty())
         return;  // kein Script-System aktiv
-    const auto* runtimeGuid = ctx.world.Get<GuidComponent>(entity);
+    const auto* runtimeGuid = std::as_const(ctx.world).Get<GuidComponent>(entity);
     const std::string runtimeEntityGuid = runtimeGuid ? runtimeGuid->guid : std::string{};
 
     const bool open = ComponentHeader(TranslateLabel("component.scripts", "Scripts##scripts_hdr").c_str(), ComponentIcon::Script,
@@ -1557,7 +1558,7 @@ static void DrawAlignToEditorViewButton(EditorFrameContext& ctx, EntityID entity
             if (!transform)
                 return;
             const EditorCameraState& view = ctx.state.editorCamera;
-            const auto* world = ctx.world.Get<WorldTransformComponent>(entity);
+            const auto* world = std::as_const(ctx.world).Get<WorldTransformComponent>(entity);
             const math::Vec3 worldScale = world ? world->scale : transform->localScale;
             SetWorldTransform(ctx, entity, *transform,
                 math::Mat4::TRS(view.position,
@@ -2440,7 +2441,7 @@ static void DrawMaterialSlotsSection(EditorFrameContext& ctx, EntityID entity)
         EntityID meshChild = NULL_ENTITY;
         ctx.world.ForEachAlive([&](EntityID id)
         {
-            if (meshChild.IsValid() || !ctx.world.Get<MeshComponent>(id))
+            if (meshChild.IsValid() || !std::as_const(ctx.world).Get<MeshComponent>(id))
                 return;
 
             EntityID cur = id;
@@ -2451,7 +2452,7 @@ static void DrawMaterialSlotsSection(EditorFrameContext& ctx, EntityID entity)
                     meshChild = id;
                     return;
                 }
-                const auto* parent = ctx.world.Get<ParentComponent>(cur);
+                const auto* parent = std::as_const(ctx.world).Get<ParentComponent>(cur);
                 cur = parent ? parent->parent : NULL_ENTITY;
             }
         });
@@ -2489,7 +2490,7 @@ static void DrawMaterialSlotsSection(EditorFrameContext& ctx, EntityID entity)
     if (!materialsOpen)
         return;
 
-    const MaterialComponent* overrideMaterial = ctx.world.Get<MaterialComponent>(entity);
+    const MaterialComponent* overrideMaterial = std::as_const(ctx.world).Get<MaterialComponent>(entity);
     const bool hasEntityOverride = overrideMaterial &&
         (overrideMaterial->material.IsValid() ||
          !overrideMaterial->materialAssetPath.empty() ||
@@ -2755,7 +2756,7 @@ static void DrawAnimatorRetargetRows(EditorFrameContext& ctx, EntityID entity, A
         std::filesystem::path directory = ctx.assetPipeline->GetAssetRoot() / "Animations";
         if (player.HasController())
             directory = (ctx.assetPipeline->GetAssetRoot() / PathFromUtf8(player.controllerAssetPath)).parent_path();
-        const auto* name = ctx.world.Get<NameComponent>(entity);
+        const auto* name = std::as_const(ctx.world).Get<NameComponent>(entity);
         player.retargetMap = CreateRetargetMapAsset(ctx, directory, name ? name->name : std::string{});
         return;
     }
@@ -3004,7 +3005,7 @@ static void DrawAnimatorSection(EditorFrameContext& ctx, EntityID entity)
         {
             ImGui::TextColored(theme::kDanger, "%s", Translate("animation.clip_missing"));
         }
-        else if (const auto* skin = player->retargetMap.empty() ? ctx.world.Get<SkinComponent>(entity) : nullptr)
+        else if (const auto* skin = player->retargetMap.empty() ? std::as_const(ctx.world).Get<SkinComponent>(entity) : nullptr)
         {
             // (With a retarget map a clip for another skeleton is what is wanted.)
             if (const auto* skeleton = ctx.registry.skeletons.Get(skin->skeleton))
@@ -3018,7 +3019,7 @@ static void DrawAnimatorSection(EditorFrameContext& ctx, EntityID entity)
 
 static void DrawMaterialSection(EditorFrameContext& ctx, EntityID entity)
 {
-    const auto* meshComponent = ctx.world.Get<MeshComponent>(entity);
+    const auto* meshComponent = std::as_const(ctx.world).Get<MeshComponent>(entity);
     const bool hasMesh = meshComponent != nullptr;
     // A mesh with slots is fully covered by the slot list above.
     if (const assets::MeshAsset* meshAsset = meshComponent ? ctx.registry.meshes.Get(meshComponent->mesh) : nullptr;
@@ -3073,8 +3074,8 @@ static void DrawMaterialSection(EditorFrameContext& ctx, EntityID entity)
 
 static bool HasPhysicsCollider(const ecs::World& world, EntityID entity)
 {
-    const auto* obb = world.Get<OBBComponent>(entity);
-    const auto* collider = world.Get<ColliderComponent>(entity);
+    const auto* obb = std::as_const(world).Get<OBBComponent>(entity);
+    const auto* collider = std::as_const(world).Get<ColliderComponent>(entity);
     return (obb && !obb->isTrigger) || (collider && !collider->shapes.empty());
 }
 
@@ -3082,16 +3083,16 @@ static bool HasPhysicsCollider(const ecs::World& world, EntityID entity)
 static uint32_t OwnColliderShapeCount(const ecs::World& world, EntityID entity)
 {
     uint32_t count = 0u;
-    if (const auto* obb = world.Get<OBBComponent>(entity); obb && !obb->isTrigger)
+    if (const auto* obb = std::as_const(world).Get<OBBComponent>(entity); obb && !obb->isTrigger)
         ++count;
-    if (const auto* collider = world.Get<ColliderComponent>(entity))
+    if (const auto* collider = std::as_const(world).Get<ColliderComponent>(entity))
         count += static_cast<uint32_t>(collider->shapes.size());
     return count;
 }
 
 static void CountChildColliders(const ecs::World& world, EntityID entity, uint32_t& count, uint32_t depth = 0u)
 {
-    const auto* children = world.Get<ChildrenComponent>(entity);
+    const auto* children = std::as_const(world).Get<ChildrenComponent>(entity);
     if (!children || depth > 1024u)
         return;
     for (const EntityID child : children->children)
@@ -3147,7 +3148,7 @@ static void DrawRigidBodySection(EditorFrameContext& ctx, EntityID entity)
     const ImVec4 warnColor(1.f, 0.7f, 0.2f, 1.f);
     if (total == 0u)
         ImGui::TextColored(warnColor, Translate("physics.no_collider"));
-    if (const auto* obb = ctx.world.Get<OBBComponent>(entity); obb && obb->isTrigger)
+    if (const auto* obb = std::as_const(ctx.world).Get<OBBComponent>(entity); obb && obb->isTrigger)
         ImGui::TextColored(warnColor, Translate("physics.trigger_not_simulated"));
     const EntityID ancestor = FindRigidBodyAncestor(ctx.world, entity);
     if (ancestor.IsValid())
@@ -3487,7 +3488,7 @@ static void DrawColliderSection(EditorFrameContext& ctx, EntityID entity)
         }
         // Actions of this shape: frameless icons at the right end of its row.
         const float iconSize = ImGui::GetFrameHeight();
-        const auto* bounds = ctx.world.Get<BoundsComponent>(entity);
+        const auto* bounds = std::as_const(ctx.world).Get<BoundsComponent>(entity);
         ImGui::SameLine(ImGui::GetContentRegionMax().x - iconSize * 2.f - ImGui::GetStyle().ItemSpacing.x);
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.f, 0.f, 0.f, 0.f));
         ImGui::BeginDisabled(!bounds);
@@ -3748,7 +3749,7 @@ static void DrawAimConstraintSection(EditorFrameContext& ctx, EntityID entity)
 
     // Optional controller parameter that multiplies the weight.
     {
-        const auto* player = animator.IsValid() ? ctx.world.Get<AnimationPlayerComponent>(animator) : nullptr;
+        const auto* player = animator.IsValid() ? std::as_const(ctx.world).Get<AnimationPlayerComponent>(animator) : nullptr;
         const auto* controller = player && player->HasController() ? &GetEditorAnimationController(ctx, player->controllerAssetPath)
                                                                    : nullptr;
         const std::string none = TranslateLabel("aim.no_parameter", "(none)");
@@ -3911,7 +3912,7 @@ static void DrawTwoBoneIkSection(EditorFrameContext& ctx, EntityID entity)
 
     // Optional controller parameter that multiplies the weight.
     {
-        const auto* player = animator.IsValid() ? ctx.world.Get<AnimationPlayerComponent>(animator) : nullptr;
+        const auto* player = animator.IsValid() ? std::as_const(ctx.world).Get<AnimationPlayerComponent>(animator) : nullptr;
         const auto* controller = player && player->HasController() ? &GetEditorAnimationController(ctx, player->controllerAssetPath)
                                                                    : nullptr;
         const std::string none = TranslateLabel("aim.no_parameter", "(none)");
@@ -4138,7 +4139,7 @@ static void DrawFootPlacementSection(EditorFrameContext& ctx, EntityID entity)
 
     // Optional controller parameter that multiplies the weight.
     {
-        const auto* player = animator.IsValid() ? ctx.world.Get<AnimationPlayerComponent>(animator) : nullptr;
+        const auto* player = animator.IsValid() ? std::as_const(ctx.world).Get<AnimationPlayerComponent>(animator) : nullptr;
         const auto* controller = player && player->HasController() ? &GetEditorAnimationController(ctx, player->controllerAssetPath)
                                                                    : nullptr;
         std::string rowId;
@@ -4864,14 +4865,14 @@ static std::string ParticleEffectOf(EditorFrameContext& ctx, EntityID entity)
 {
     for (EntityID id = entity; id.IsValid() && ctx.world.IsAlive(id);)
     {
-        if (const auto* instance = ctx.world.Get<PrefabInstanceComponent>(id))
+        if (const auto* instance = std::as_const(ctx.world).Get<PrefabInstanceComponent>(id))
         {
             if (!ctx.assetPipeline || instance->prefabAssetPath.empty() ||
                 !IsParticleEffectFile(ctx.assetPipeline->GetAssetRoot() / PathFromUtf8(instance->prefabAssetPath)))
                 return {};
             return instance->prefabAssetPath;
         }
-        const auto* parent = ctx.world.Get<ParentComponent>(id);
+        const auto* parent = std::as_const(ctx.world).Get<ParentComponent>(id);
         id = parent ? parent->parent : NULL_ENTITY;
     }
     return {};
@@ -5177,7 +5178,7 @@ static void DrawOBBSection(EditorFrameContext& ctx, EntityID entity)
     ImGui::Separator();
     if (ImGui::Button(TranslateLabel("physics.fit_mesh", "Aus Mesh berechnen##obb_auto").c_str()))
     {
-        if (const auto* b = ctx.world.Get<BoundsComponent>(entity))
+        if (const auto* b = std::as_const(ctx.world).Get<BoundsComponent>(entity))
         {
             obb->centerOffset = b->centerLocal;
             obb->halfExtents  = b->extentsLocal;
@@ -5214,7 +5215,7 @@ static bool MultiSelectionContains(EditorState& state, EntityID entity)
 
 static bool HasSelectedAncestor(EditorFrameContext& ctx, EntityID entity)
 {
-    const auto* parent = ctx.world.Get<ParentComponent>(entity);
+    const auto* parent = std::as_const(ctx.world).Get<ParentComponent>(entity);
     uint32_t depth = 0u;
     while (parent && parent->parent.IsValid() && ctx.world.IsAlive(parent->parent) && depth++ < 1024u)
     {
@@ -5706,7 +5707,7 @@ EntityID FindRigidBodyAncestor(const ecs::World& world, EntityID entity)
     EntityID cursor = entity;
     for (uint32_t depth = 0u; cursor.IsValid() && depth < 1024u; ++depth)
     {
-        const auto* parent = world.Get<ParentComponent>(cursor);
+        const auto* parent = std::as_const(world).Get<ParentComponent>(cursor);
         if (!parent || !world.IsAlive(parent->parent))
             break;
         cursor = parent->parent;
@@ -5768,7 +5769,7 @@ void DrawSceneSettingsPanel(EditorFrameContext& ctx)
 static void DrawComponentSections(EditorFrameContext& ctx, EntityID selected, const bool* shown = nullptr)
 {
     const bool isCamera = ctx.world.Has<CameraComponent>(selected);
-    const auto* activeComp = ctx.world.Get<ActiveComponent>(selected);
+    const auto* activeComp = std::as_const(ctx.world).Get<ActiveComponent>(selected);
     const bool isInactive = !isCamera && activeComp && !activeComp->active;
     if (isInactive) ImGui::BeginDisabled();
 
@@ -5902,7 +5903,7 @@ static void AddTriggerZoneTo(EditorFrameContext& ctx, EntityID e)
     OBBComponent fresh;
     fresh.isTrigger = true;
     fresh.showInEditor = true;
-    if (const auto* b = ctx.world.Get<BoundsComponent>(e))
+    if (const auto* b = std::as_const(ctx.world).Get<BoundsComponent>(e))
     {
         fresh.centerOffset = b->centerLocal;
         fresh.halfExtents  = b->extentsLocal;
@@ -5914,7 +5915,7 @@ static void AddCharacterControllerTo(EditorFrameContext& ctx, EntityID e)
 {
     // Capsule around the mesh bounds, origin at the feet.
     CharacterControllerComponent fresh;
-    if (const auto* bounds = ctx.world.Get<BoundsComponent>(e))
+    if (const auto* bounds = std::as_const(ctx.world).Get<BoundsComponent>(e))
     {
         const math::Vec3 ext = bounds->extentsLocal;
         fresh.radius = std::max(0.05f, std::max(ext.x, ext.z));
@@ -6034,7 +6035,7 @@ static void DrawAddComponentPopup(EditorFrameContext& ctx, std::span<const Entit
         ImGui::SetTooltip("%s", Translate("foot.help"));
 
     auto hasMaterialAsset = [&](EntityID e) {
-        const auto* mc = ctx.world.Get<MaterialComponent>(e);
+        const auto* mc = std::as_const(ctx.world).Get<MaterialComponent>(e);
         return mc && !mc->materialAssetPath.empty();
     };
     const bool hasMaterial = std::all_of(targets.begin(), targets.end(), hasMaterialAsset);
@@ -6269,25 +6270,25 @@ void DrawInspector(EditorFrameContext& ctx)
 
     // Kamera-Gizmo-Entities können nicht ausgewählt werden (Entity-Liste filtert sie aus),
     // aber sicherheitshalber auch hier abfangen.
-    if (ctx.world.Get<EditorCameraGizmoComponent>(selected) != nullptr)
+    if (std::as_const(ctx.world).Get<EditorCameraGizmoComponent>(selected) != nullptr)
     {
         value_ui::TextDisabled(Translate("inspector.camera_gizmo"));
         ImGui::End();
         return;
     }
-    if (ctx.world.Get<EditorRuntimeGizmoTag>(selected) != nullptr)
+    if (std::as_const(ctx.world).Get<EditorRuntimeGizmoTag>(selected) != nullptr)
     {
         value_ui::TextDisabled(Translate("inspector.gizmo"));
         ImGui::End();
         return;
     }
-    if (ctx.world.Get<EditorMaterialPreviewComponent>(selected) != nullptr)
+    if (std::as_const(ctx.world).Get<EditorMaterialPreviewComponent>(selected) != nullptr)
     {
         value_ui::TextDisabled(Translate("inspector.material_preview"));
         ImGui::End();
         return;
     }
-    if (ctx.world.Get<EditorAssetThumbnailComponent>(selected) != nullptr)
+    if (std::as_const(ctx.world).Get<EditorAssetThumbnailComponent>(selected) != nullptr)
     {
         value_ui::TextDisabled(Translate("inspector.asset_preview"));
         ImGui::End();
@@ -6299,13 +6300,13 @@ void DrawInspector(EditorFrameContext& ctx)
         EntityID prefabRoot=selected;
         for (size_t depth=0; prefabRoot.IsValid() && depth<=ctx.world.EntityCount(); ++depth)
         {
-            if (const auto* link=ctx.world.Get<PrefabInstanceComponent>(prefabRoot))
+            if (const auto* link=std::as_const(ctx.world).Get<PrefabInstanceComponent>(prefabRoot))
             {
                 // Reset/unpack live in the hierarchy context menu.
                 value_ui::TextDisabled("Prefab: %s",PathToUtf8(PathFromUtf8(link->prefabAssetPath).filename()).c_str());
                 ImGui::Separator(); break;
             }
-            const auto* parent=ctx.world.Get<ParentComponent>(prefabRoot);
+            const auto* parent=std::as_const(ctx.world).Get<ParentComponent>(prefabRoot);
             prefabRoot=parent ? parent->parent : NULL_ENTITY;
         }
     }
@@ -6422,7 +6423,7 @@ void DrawInspector(EditorFrameContext& ctx)
             // Active
             bool activeVal = true;
             if (first.IsValid() && ctx.world.IsAlive(first))
-                if (const auto* ac = ctx.world.Get<ActiveComponent>(first))
+                if (const auto* ac = std::as_const(ctx.world).Get<ActiveComponent>(first))
                     activeVal = ac->active;
             if (value_ui::Checkbox(TranslateLabel("field.active", "Active").c_str(), &activeVal))
             {
@@ -6442,9 +6443,9 @@ void DrawInspector(EditorFrameContext& ctx)
             const bool firstAlive = first.IsValid() && ctx.world.IsAlive(first);
             bool visibleVal = true;
             if (first.IsValid() && ctx.world.IsAlive(first))
-                if (const auto* mc = ctx.world.Get<MeshComponent>(first))
+                if (const auto* mc = std::as_const(ctx.world).Get<MeshComponent>(first))
                     visibleVal = mc->visible;
-            if (const auto* visibility = ctx.world.Get<VisibilityComponent>(first))
+            if (const auto* visibility = std::as_const(ctx.world).Get<VisibilityComponent>(first))
                 visibleVal = visibleVal && visibility->visible;
             if (!firstAlive) ImGui::BeginDisabled();
             if (value_ui::Checkbox(TranslateLabel("field.visible", "Visible").c_str(), &visibleVal))
@@ -6495,7 +6496,7 @@ void DrawInspector(EditorFrameContext& ctx)
             {
                 bool inheritVal = true;
                 if (first.IsValid() && ctx.world.IsAlive(first))
-                    if (const auto* tc = ctx.world.Get<TransformComponent>(first))
+                    if (const auto* tc = std::as_const(ctx.world).Get<TransformComponent>(first))
                         inheritVal = tc->inheritParentScale;
                 if (value_ui::Checkbox(TranslateLabel("transform.inherit_scale", "Scale erben").c_str(), &inheritVal))
                 {
@@ -6576,7 +6577,7 @@ void DrawInspector(EditorFrameContext& ctx)
         ImGui::End();
         return;
     }
-    const auto* prefabSource = IsInPrefabMode(ctx.state) ? ctx.world.Get<PrefabSourceComponent>(selected) : nullptr;
+    const auto* prefabSource = IsInPrefabMode(ctx.state) ? std::as_const(ctx.world).Get<PrefabSourceComponent>(selected) : nullptr;
     if (prefabSource && !prefabSource->recordId.empty())
     {
         // Beim erneuten Oeffnen werden die Laufzeit-IDs neu vergeben.
@@ -6670,7 +6671,7 @@ void DrawInspector(EditorFrameContext& ctx)
     // One "Visible" row: with a mesh it also switches the mesh.
     if (auto* meshComp = headIsCamera ? nullptr : ctx.world.Get<MeshComponent>(selected))
     {
-        const auto* visibility = ctx.world.Get<VisibilityComponent>(selected);
+        const auto* visibility = std::as_const(ctx.world).Get<VisibilityComponent>(selected);
         bool isVisible = meshComp->visible && (!visibility || visibility->visible);
         if (value_ui::Checkbox(TranslateLabel("field.visible", "Visible").c_str(), &isVisible))
         {
@@ -6688,7 +6689,7 @@ void DrawInspector(EditorFrameContext& ctx)
     }
     else if (!headIsCamera)
     {
-        const auto* visibility = ctx.world.Get<VisibilityComponent>(selected);
+        const auto* visibility = std::as_const(ctx.world).Get<VisibilityComponent>(selected);
         bool visible = !visibility || visibility->visible;
         if (value_ui::Checkbox(TranslateLabel("field.visible", "Visible").c_str(), &visible))
         {
@@ -6748,7 +6749,7 @@ void DrawInspector(EditorFrameContext& ctx)
         value_ui::RowLabel("Tag");
         const float tagComboWidth = std::max(1.f, ImGui::GetContentRegionAvail().x);
         ImGui::SetNextItemWidth(tagComboWidth);
-        const auto* tc = ctx.world.Get<TagComponent>(selected);
+        const auto* tc = std::as_const(ctx.world).Get<TagComponent>(selected);
         const std::string currentTag = tc ? tc->tag : "";
         const std::string tagKey = MakeEditHistoryKey(selected, "tag");
         std::string pastedTag = currentTag;

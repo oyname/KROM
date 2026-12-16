@@ -6,6 +6,7 @@
 // =============================================================================
 #include "core/Types.hpp"
 #include "ecs/ComponentMeta.hpp"
+#include <atomic>
 #include <vector>
 #include <cstddef>
 
@@ -109,6 +110,30 @@ public:
     // verschoben wurden. Destruiert nur skipTypeId (falls vorhanden).
     SwapResult FreeMigrated(uint32_t chunkIndex, uint32_t slotIndex, uint32_t skipTypeId);
 
+    // Change tracking per chunk (World sets the values from its change counter):
+    // the structure version changes when an entity enters, leaves or moves inside
+    // the chunk; a component version when that component may have been written.
+    // Index of a component in the layout: ComponentIndex(typeId), SIZE_MAX if absent.
+    [[nodiscard]] size_t   ComponentIndex(uint32_t typeId) const noexcept { return GetSlotIndex(typeId); }
+    [[nodiscard]] uint64_t ChunkStructureVersion(uint32_t chunk) const noexcept
+    {
+        return m_versions[static_cast<size_t>(chunk) * VersionStride()];
+    }
+    [[nodiscard]] uint64_t ChunkComponentVersion(uint32_t chunk, size_t componentIndex) const noexcept
+    {
+        return m_versions[static_cast<size_t>(chunk) * VersionStride() + 1u + componentIndex];
+    }
+    void MarkChunkStructure(uint32_t chunk, uint64_t version) noexcept
+    {
+        m_versions[static_cast<size_t>(chunk) * VersionStride()] = version;
+    }
+    // Systems may write components from worker jobs: a relaxed atomic store.
+    void MarkChunkComponent(uint32_t chunk, size_t componentIndex, uint64_t version) noexcept
+    {
+        std::atomic_ref<uint64_t>(m_versions[static_cast<size_t>(chunk) * VersionStride() + 1u + componentIndex])
+            .store(version, std::memory_order_relaxed);
+    }
+
 private:
     ComponentSignature    m_signature;
     const ComponentMetaRegistry* m_componentMetaRegistry = nullptr;
@@ -116,6 +141,9 @@ private:
     std::vector<uint32_t> m_typeIds;
     std::vector<Chunk*>   m_chunks;
     uint32_t              m_entityCount = 0u;
+    std::vector<uint64_t> m_versions;   // per chunk: structure, then one per component
+
+    [[nodiscard]] size_t VersionStride() const noexcept { return m_layout.slots.size() + 1u; }
 
     uint32_t FindOrAllocateChunk();
     size_t   GetSlotIndex(uint32_t typeId) const noexcept;

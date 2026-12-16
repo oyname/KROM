@@ -1,5 +1,6 @@
 #pragma once
 #include "addons/animation/AnimationComponents.hpp"
+#include <utility>
 #include "addons/mesh_renderer/MeshRendererComponents.hpp"
 #include "assets/AssetRegistry.hpp"
 #include "collision/SceneQueries.hpp"
@@ -61,7 +62,7 @@ public:
         if (!entity.IsValid() || !world.IsAlive(entity))
             return false;
 
-        const auto* mesh = world.Get<MeshComponent>(entity);
+        const auto* mesh = std::as_const(world).Get<MeshComponent>(entity);
         if (!mesh || !mesh->mesh.IsValid())
             return false;
 
@@ -90,8 +91,8 @@ public:
         if (!entity.IsValid() || !world.IsAlive(entity))
             return false;
 
-        const auto* mesh = world.Get<MeshComponent>(entity);
-        const auto* worldTransform = world.Get<WorldTransformComponent>(entity);
+        const auto* mesh = std::as_const(world).Get<MeshComponent>(entity);
+        const auto* worldTransform = std::as_const(world).Get<WorldTransformComponent>(entity);
         if (!mesh || !worldTransform)
             return false;
 
@@ -100,7 +101,7 @@ public:
             return false;
 
         // A skinned mesh is tested where it is drawn, in its current pose.
-        const auto* skin = world.Get<SkinComponent>(entity);
+        const auto* skin = std::as_const(world).Get<SkinComponent>(entity);
         const std::vector<math::Mat4>* palette =
             (skin && !skin->bonePalette.empty()) ? &skin->bonePalette : nullptr;
         std::vector<math::Vec3> drawn;

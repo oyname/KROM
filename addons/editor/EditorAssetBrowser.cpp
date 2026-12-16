@@ -1,4 +1,5 @@
 #include "addons/editor/EditorAssetBrowser.hpp"
+#include <utility>
 #include "core/PathUtf8.hpp"
 #include "addons/editor/EditorFileNaming.hpp"
 #include "addons/editor/EditorLocalization.hpp"
@@ -923,7 +924,7 @@ void CollectMeshEntities(ecs::World& world, EntityID root, std::vector<EntityID>
 {
     world.ForEachAlive([&](EntityID id)
     {
-        if (!world.Get<MeshComponent>(id))
+        if (!std::as_const(world).Get<MeshComponent>(id))
             return;
 
         // Pruefen ob id == root oder ein Nachfahre von root ist
@@ -931,7 +932,7 @@ void CollectMeshEntities(ecs::World& world, EntityID root, std::vector<EntityID>
         while (cur.IsValid())
         {
             if (cur == root) { out.push_back(id); return; }
-            const auto* pc = world.Get<ParentComponent>(cur);
+            const auto* pc = std::as_const(world).Get<ParentComponent>(cur);
             cur = pc ? pc->parent : NULL_ENTITY;
         }
     });
@@ -1068,7 +1069,7 @@ void AssignTexture(EditorFrameContext& ctx, const std::filesystem::path& path)
         for (EntityID target : targets)
         {
             // A material asset is shared and only changes in the material editor.
-            const auto* material = ctx.world.Get<MaterialComponent>(target);
+            const auto* material = std::as_const(ctx.world).Get<MaterialComponent>(target);
             bool usesAsset = material && !material->materialAssetPath.empty();
             if (material)
                 for (const auto& slot : material->slotOverrides)
@@ -1249,7 +1250,7 @@ EntityID SpawnModel(EditorFrameContext& ctx,
             CollectMeshEntities(ctx.world, instance.root, meshEntities);
             for (EntityID meshEnt : meshEntities)
             {
-                const auto* mc = ctx.world.Get<MeshComponent>(meshEnt);
+                const auto* mc = std::as_const(ctx.world).Get<MeshComponent>(meshEnt);
                 if (!mc) continue;
                 const assets::MeshAsset* mesh = ctx.registry.meshes.Get(mc->mesh);
                 if (!mesh) continue;
@@ -1335,7 +1336,7 @@ void SpawnPrefab(EditorFrameContext& ctx,
             // ResolveMaterialAssetBindings hat ggf. bereits ein .kmat aufgelöst — das darf nicht
             // durch ein neu erstelltes LegacyLit-Material überschrieben werden.
             const EntityID entity = instance.entities[i];
-            if (const auto* mc = ctx.world.Get<MaterialComponent>(entity))
+            if (const auto* mc = std::as_const(ctx.world).Get<MaterialComponent>(entity))
                 if (mc->material.IsValid())
                     continue;
 
@@ -3334,7 +3335,7 @@ void DrawAssetBrowser(EditorFrameContext& ctx, AssetBrowserState& browser)
             std::string ownerText;
             if (owner.IsValid())
             {
-                const auto* name = ctx.world.Get<NameComponent>(owner);
+                const auto* name = std::as_const(ctx.world).Get<NameComponent>(owner);
                 ownerText = std::string(Translate("probe.file_owner")) +
                     (name && !name->name.empty() ? name->name : "Entity " + std::to_string(owner.Index()));
             }

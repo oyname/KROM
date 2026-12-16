@@ -1,4 +1,5 @@
 #include "Prefab.hpp"
+#include <utility>
 #include "assets/MaterialProperties.hpp"
 #include "PrefabInstanceComponent.hpp"
 #include "PrefabSerialization.hpp"
@@ -273,10 +274,10 @@ void Reparent(ecs::World& world, EntityID entity, EntityID parent)
     for (auto cursor = parent; cursor.IsValid();)
     {
         if (cursor == entity || ++depth > world.EntityCount()) return;
-        const auto* ancestor = world.Get<ParentComponent>(cursor);
+        const auto* ancestor = std::as_const(world).Get<ParentComponent>(cursor);
         cursor = ancestor ? ancestor->parent : NULL_ENTITY;
     }
-    if (const auto* old = world.Get<ParentComponent>(entity))
+    if (const auto* old = std::as_const(world).Get<ParentComponent>(entity))
         if (auto* children = world.Get<ChildrenComponent>(old->parent)) children->Remove(entity);
     if (parent.IsValid() && world.IsAlive(parent))
     {
@@ -292,7 +293,7 @@ PrefabEntityRecord Capture(ecs::World& world, EntityID entity, assets::AssetRegi
                            script::ScriptRegistry* scripts)
 {
     auto record = BuildPrefabFromWorldEntity(world, entity, {}, &registry, scripts).records.front();
-    if (const auto* transform = world.Get<TransformComponent>(entity))
+    if (const auto* transform = std::as_const(world).Get<TransformComponent>(entity))
     {
         record.localPosition = transform->localPosition;
         record.localRotation = transform->localRotation;
@@ -500,7 +501,7 @@ bool SynchronizePrefabInstance(ecs::World& world, EntityID root, const PrefabAss
     assets::AssetRegistry& registry, script::ScriptRegistry* scripts, std::string* outError,
     bool preserveLocalOverrides)
 {
-    const auto* component = world.Get<PrefabInstanceComponent>(root);
+    const auto* component = std::as_const(world).Get<PrefabInstanceComponent>(root);
     if (!component || prefab.Empty() || prefab.rootIndex >= prefab.records.size()) return false;
     auto link = *component; // Structural changes can move the component.
     PrefabAsset base;
@@ -522,7 +523,7 @@ bool SynchronizePrefabInstance(ecs::World& world, EntityID root, const PrefabAss
         }
     }
     std::unordered_map<std::string, EntityID> guidEntities;
-    world.ForEachAlive([&](EntityID id) { if (const auto* guid = world.Get<GuidComponent>(id)) guidEntities[guid->guid] = id; });
+    world.ForEachAlive([&](EntityID id) { if (const auto* guid = std::as_const(world).Get<GuidComponent>(id)) guidEntities[guid->guid] = id; });
     std::unordered_map<std::string, EntityID> entities;
     std::unordered_map<std::string, Overrides> overrides;
     for (const auto& binding : link.bindings)
@@ -544,7 +545,7 @@ bool SynchronizePrefabInstance(ecs::World& world, EntityID root, const PrefabAss
             current.id = Id(base, index); current.parentIndex = base.records[index].parentIndex;
             base.records[index] = std::move(current);
             entities[Id(base, index)] = entity; ++index;
-            if (const auto* children = world.Get<ChildrenComponent>(entity))
+            if (const auto* children = std::as_const(world).Get<ChildrenComponent>(entity))
                 for (auto it = children->children.rbegin(); it != children->children.rend(); ++it) stack.push_back(*it);
         }
     }
@@ -559,7 +560,7 @@ bool SynchronizePrefabInstance(ecs::World& world, EntityID root, const PrefabAss
         const auto key = "@prefab:" + Id(base, i);
         if (!base.records[i].sourceGuid.empty()) baselineReferences[base.records[i].sourceGuid] = key;
         if (const auto it = entities.find(Id(base, i)); it != entities.end())
-            if (const auto* guid = world.Get<GuidComponent>(it->second)) localReferences[guid->guid] = key;
+            if (const auto* guid = std::as_const(world).Get<GuidComponent>(it->second)) localReferences[guid->guid] = key;
     }
     for (size_t i = 0; i < prefab.records.size(); ++i)
         if (!prefab.records[i].sourceGuid.empty()) sourceReferences[prefab.records[i].sourceGuid] = "@prefab:" + Id(prefab, i);
@@ -580,7 +581,7 @@ bool SynchronizePrefabInstance(ecs::World& world, EntityID root, const PrefabAss
                 if (parent.nestedPrefabJson.empty()) continue;
                 const auto owner = entities.find(Id(prefab, p));
                 if (owner == entities.end()) continue;
-                const auto* nested = world.Get<PrefabInstanceComponent>(owner->second);
+                const auto* nested = std::as_const(world).Get<PrefabInstanceComponent>(owner->second);
                 if (!nested) continue;
                 const auto sourceLink = ReadPrefabInstanceFields(Parse(parent.nestedPrefabJson));
                 for (const auto& sourceBinding : sourceLink.bindings)
@@ -663,7 +664,7 @@ bool SynchronizePrefabInstance(ecs::World& world, EntityID root, const PrefabAss
     {
         if (!resolved[i].IsValid() || i == prefab.rootIndex) continue;
         const auto old = oldIndices.find(Id(prefab, i));
-        const auto* current = world.Get<ParentComponent>(resolved[i]);
+        const auto* current = std::as_const(world).Get<ParentComponent>(resolved[i]);
         bool inherit = old == oldIndices.end();
         if (old != oldIndices.end())
         {
@@ -680,7 +681,7 @@ bool SynchronizePrefabInstance(ecs::World& world, EntityID root, const PrefabAss
     {
         if (ids.count(id) || entity == root || !world.IsAlive(entity)) continue;
         std::vector<EntityID> children;
-        if (const auto* c = world.Get<ChildrenComponent>(entity)) children = c->children;
+        if (const auto* c = std::as_const(world).Get<ChildrenComponent>(entity)) children = c->children;
         for (const auto child : children) if (world.IsAlive(child)) Reparent(world, child, root);
         Reparent(world, entity, NULL_ENTITY);
         world.DestroyEntity(entity);
@@ -689,7 +690,7 @@ bool SynchronizePrefabInstance(ecs::World& world, EntityID root, const PrefabAss
     std::unordered_map<std::string, std::string> guidRemap;
     for (size_t i = 0; i < resolved.size(); ++i)
         if (resolved[i].IsValid() && !prefab.records[i].sourceGuid.empty())
-            if (const auto* guid = world.Get<GuidComponent>(resolved[i]))
+            if (const auto* guid = std::as_const(world).Get<GuidComponent>(resolved[i]))
                 guidRemap[prefab.records[i].sourceGuid] = guid->guid;
     for (size_t i = 0; i < resolved.size(); ++i)
     {
@@ -697,7 +698,7 @@ bool SynchronizePrefabInstance(ecs::World& world, EntityID root, const PrefabAss
         const auto& source = prefab.records[i];
         if (source.nestedPrefabJson.empty()) continue;
         auto nested = ReadPrefabInstanceFields(Parse(source.nestedPrefabJson));
-        const auto* existing = world.Get<PrefabInstanceComponent>(resolved[i]);
+        const auto* existing = std::as_const(world).Get<PrefabInstanceComponent>(resolved[i]);
         if (existing && existing->prefabAssetPath == nested.prefabAssetPath) continue;
         for (auto& binding : nested.bindings)
             if (const auto it = guidRemap.find(binding.entityGuid); it != guidRemap.end()) binding.entityGuid = it->second;

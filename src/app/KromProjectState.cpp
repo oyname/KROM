@@ -266,7 +266,7 @@ void ApplyProjectGraphicsSettings(const engine::ProjectSettings& settings, Graph
     config.height = static_cast<uint32_t>(settings.height);
     config.useSystemResolution = settings.useSystemResolution;
     config.windowMode = settings.windowMode;
-    config.vsync = settings.vsync;
+    config.presentMode = settings.presentMode;
 }
 
 void SetEditorLiveStateEnabled(const ProjectStateContext& ctx, bool enabled)

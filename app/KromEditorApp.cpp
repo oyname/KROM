@@ -53,6 +53,7 @@
 #include "addons/shadow/ShadowFeature.hpp"
 #include "addons/gtao/GtaoFeature.hpp"
 #include "addons/ssr/SsrFeature.hpp"
+#include "addons/hiz/HiZFeature.hpp"
 #include "addons/contact_shadow/ContactShadowFeature.hpp"
 #include "addons/surface_cache/SurfaceCacheFeature.hpp"
 #include "addons/radiance_cascades/RadianceCascadesFeature.hpp"
@@ -137,7 +138,7 @@ void EnsureEntityGuids(engine::ecs::World& world)
 {
     std::unordered_set<std::string> used;
     world.ForEachAlive([&](engine::EntityID id) {
-        if (const auto* guid = world.Get<engine::GuidComponent>(id))
+        if (const auto* guid = std::as_const(world).Get<engine::GuidComponent>(id))
             if (!guid->guid.empty())
                 used.insert(guid->guid);
     });
@@ -1888,7 +1889,7 @@ std::filesystem::path ResolveLegacyEditorScenePath()
             if (camera.isMainCamera && !main.IsValid()) main = id;
         });
     const EntityID camera = main.IsValid() ? main : fallback;
-    const auto* xf = camera.IsValid() ? world.Get<WorldTransformComponent>(camera) : nullptr;
+    const auto* xf = camera.IsValid() ? std::as_const(world).Get<WorldTransformComponent>(camera) : nullptr;
     return xf ? xf->position : editorCamera;
 }
 
@@ -1959,6 +1960,12 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
         forwardConfig.msaaSettings = m_msaaSettings;
         forwardConfig.postAASettings = m_postAASettings;
         forwardConfig.shadingSettings = m_shadingSettings;
+        forwardConfig.gpuDrawSettings = m_gpuDrawSettings;
+        // Made here so the forward feature (occlusion culling) and the Hi-Z feature
+        // share them.
+        if (!m_hizResources)
+            m_hizResources = std::make_shared<renderer::addons::hiz::HiZResources>();
+        forwardConfig.hizResources = m_hizResources;
         forwardConfig.mode = m_forwardPlusActive
             ? renderer::addons::forward::ForwardRendererMode::ForwardPlus
             : renderer::addons::forward::ForwardRendererMode::Forward;
@@ -2006,12 +2013,20 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
             Debug::LogError("KromEditorApp.cpp: failed to register radiance cascades feature");
             return false;
         }
+        // Hi-Z before its users (SSR, GPU culling): same phase, registration order.
+        if (!renderSystem.RegisterFeature(renderer::addons::hiz::CreateHiZFeature(&m_hizResources)))
+        {
+            Debug::LogError("KromEditorApp: failed to register Hi-Z feature");
+            return false;
+        }
         // SSR after GTAO: it adds to the scene composite GTAO creates.
         if (!renderSystem.RegisterFeature(renderer::addons::ssr::CreateSsrFeature(&m_ssrResources)))
         {
             Debug::LogError("KromEditorApp: failed to register SSR feature");
             return false;
         }
+        if (m_ssrResources)
+            m_ssrResources->hiz = m_hizResources;   // Hi-Z trace mode
         if (!renderSystem.RegisterFeature(engine::addons::probes::CreateProbeFeature(&m_probeRuntime)))
         {
             Debug::LogError("KromEditorApp: failed to register probe feature");
@@ -2058,19 +2073,19 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
                 };
 
                 // Regel 1: Kamera-Gizmo
-                if (const auto* g = m_world->Get<EditorCameraGizmoComponent>(entity))
+                if (const auto* g = std::as_const(*m_world).Get<EditorCameraGizmoComponent>(entity))
                     return isSelected(g->cameraEntity);
 
                 // Regel 2: direkt selektiert
                 if (isSelected(entity)) return true;
 
                 // Regel 3: Mesh-Nachfahre eines selektierten Parents → Outline (alle Ebenen)
-                if (!m_world->Get<MeshComponent>(entity))
+                if (!std::as_const(*m_world).Get<MeshComponent>(entity))
                     return false;
                 EntityID cursor = entity;
                 while (cursor.IsValid() && m_world->IsAlive(cursor))
                 {
-                    const auto* pc = m_world->Get<ParentComponent>(cursor);
+                    const auto* pc = std::as_const(*m_world).Get<ParentComponent>(cursor);
                     if (!pc) break;
                     if (isSelected(pc->parent)) return true;
                     cursor = pc->parent;
@@ -2658,7 +2673,7 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
         return engine::addons::probes::MakeProbeDataPath(m_currentSceneName, probeId);
     };
     m_editorFrameCtx->bakeReflectionProbe = [this](EntityID entity) {
-        const auto* probe = m_world ? m_world->Get<ReflectionProbeComponent>(entity) : nullptr;
+        const auto* probe = m_world ? std::as_const(*m_world).Get<ReflectionProbeComponent>(entity) : nullptr;
         if (!probe || probe->bakeLocked)
             return;
         m_probeBakeQueue.emplace_back(entity, 1);
@@ -2692,7 +2707,7 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
                 return 3;
         if (m_probeBakeInFlight == entity)
             return 3;
-        const auto* probe = m_world->Get<ReflectionProbeComponent>(entity);
+        const auto* probe = std::as_const(*m_world).Get<ReflectionProbeComponent>(entity);
         uint64_t baked = 0u;
         if (!probe || probe->bakedDataPath.empty() || !m_probeRuntime->GetBakedInputHash(probe->bakedDataPath, baked))
             return 0;
@@ -2702,7 +2717,7 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
     m_editorFrameCtx->restartParticleEmitter = [this](EntityID entity) {
         m_particles.Restart(entity);
         // Pausierte Emitter (z. B. Vorlagen fuer Scripts) zeigen ihren Burst als Vorschau.
-        if (const auto* emitter = m_world ? m_world->Get<ParticleEmitterComponent>(entity) : nullptr;
+        if (const auto* emitter = m_world ? std::as_const(*m_world).Get<ParticleEmitterComponent>(entity) : nullptr;
             emitter && !emitter->playing)
         {
             m_particles.Burst(entity, std::max(emitter->burstCount, 20u));
@@ -3325,6 +3340,15 @@ int KromEditorApp::Run(IAppScene& scene)
         if (m_editorFrameCtx && !sceneLoading)
         {
             m_editorFrameCtx->deltaSeconds = deltaSeconds;
+            // VSync mode of the editor window, applies at once: while playing the
+            // project's (the one the built game runs with), else the editor setting.
+            const int presentModeSetting = m_playActive
+                ? static_cast<int>(m_projectSettings.presentMode)
+                : renderer::addons::editor::GetEditorPreferences().presentMode;
+            const auto presentMode = static_cast<engine::platform::PresentMode>(
+                std::clamp(presentModeSetting, 0, engine::platform::kPresentModeCount - 1));
+            if (m_renderLoop.GetRenderSystem().GetPresentMode() != presentMode)
+                m_renderLoop.GetRenderSystem().SetPresentMode(presentMode);
             const int backupMinutes = renderer::addons::editor::GetEditorPreferences().backupMinutes;
             if (backupMinutes > 0 && !m_projectRoot.empty() && !m_playActive &&
                 !renderer::addons::editor::IsInPrefabMode(m_editorFrameCtx->state))
@@ -3806,7 +3830,7 @@ int KromEditorApp::Run(IAppScene& scene)
                     pending.pop_back();
                     if (!id.IsValid() || !m_world->IsAlive(id) || !m_particleSelection.insert(id).second)
                         continue;
-                    if (const auto* children = m_world->Get<ChildrenComponent>(id))
+                    if (const auto* children = std::as_const(*m_world).Get<ChildrenComponent>(id))
                         pending.insert(pending.end(), children->children.begin(), children->children.end());
                 }
                 m_particles.Update(*m_world, m_timing.GetDeltaSecondsF(), &m_particleSelection);
@@ -3834,7 +3858,7 @@ int KromEditorApp::Run(IAppScene& scene)
                     pendingCopies.pop_back();
                     if (!id.IsValid() || !m_world->IsAlive(id) || !m_animationParticleSelection.insert(id).second)
                         continue;
-                    if (const auto* children = m_world->Get<ChildrenComponent>(id))
+                    if (const auto* children = std::as_const(*m_world).Get<ChildrenComponent>(id))
                         pendingCopies.insert(pendingCopies.end(), children->children.begin(), children->children.end());
                 }
                 m_animationParticles.Update(*m_world, m_timing.GetDeltaSecondsF(), &m_animationParticleSelection);
@@ -3870,8 +3894,8 @@ int KromEditorApp::Run(IAppScene& scene)
             const bool secondPass = m_probeBakeQueue.front().second == 2;
             m_probeBakeQueue.erase(m_probeBakeQueue.begin());
             m_probeBakeInFlight = probeEntity;
-            const auto* probe = m_world->IsAlive(probeEntity) ? m_world->Get<ReflectionProbeComponent>(probeEntity) : nullptr;
-            const auto* probeXf = probe ? m_world->Get<WorldTransformComponent>(probeEntity) : nullptr;
+            const auto* probe = m_world->IsAlive(probeEntity) ? std::as_const(*m_world).Get<ReflectionProbeComponent>(probeEntity) : nullptr;
+            const auto* probeXf = probe ? std::as_const(*m_world).Get<WorldTransformComponent>(probeEntity) : nullptr;
             renderer::IDevice* probeDevice = m_renderLoop.GetRenderSystem().GetDevice();
             if (probe && !probe->bakeLocked && probeXf && probeDevice && !probe->bakedDataPath.empty() &&
                 offscreenRequestCount + 6u <= offscreenRequests.size())
@@ -3953,6 +3977,7 @@ int KromEditorApp::Run(IAppScene& scene)
             measureAppCpu(5);
             m_editorFrameCtx->renderStats = &m_renderLoop.GetRenderSystem().GetStats();
             UpdateSurfaceCache();
+            UpdateHiZ();
             ProcessMcpTimelineReleases();
             m_renderLoop.GetRenderSystem().SetGpuPassTimingEnabled(
                 m_editorState.profilerGpuTiming || m_mcpGpuTimingUsers.load() > 0u ||
@@ -3978,6 +4003,10 @@ int KromEditorApp::Run(IAppScene& scene)
             m_msaaSettings->sampleCount = m_editorState.msaaSamples;
             m_postAASettings->mode = m_editorState.postAA;
             *m_shadingSettings = m_editorState.shading;
+            m_gpuDrawSettings->indirectOpaque.store(m_editorState.gpuIndirectOpaque, std::memory_order_relaxed);
+            m_gpuDrawSettings->occlusionCulling.store(m_editorState.gpuOcclusion, std::memory_order_relaxed);
+            m_gpuDrawSettings->occlusionFreeze.store(m_editorState.gpuOcclusion && m_editorState.gpuOcclusionFreeze,
+                                                     std::memory_order_relaxed);
             if (m_ssrResources)
             {
                 renderer::addons::ssr::SsrSettings& ssr = m_ssrResources->settings;
@@ -3986,6 +4015,8 @@ int KromEditorApp::Run(IAppScene& scene)
                 ssr.maxRoughness = m_editorState.ssrMaxRoughness;
                 ssr.maxDistance  = m_editorState.ssrMaxDistance;
                 ssr.thickness    = m_editorState.ssrThickness;
+                ssr.traceMode    = m_editorState.ssrHiZTrace ? renderer::addons::ssr::SsrTraceMode::HiZ
+                                                             : renderer::addons::ssr::SsrTraceMode::Linear;
             }
             if (m_gtaoResources)
             {
@@ -4715,6 +4746,39 @@ bool KromEditorApp::CreateEditorProject(const std::string& projectName,
     return saved;
 }
 
+void KromEditorApp::UpdateHiZ()
+{
+#ifdef KROM_EDITOR_HAS_IMGUI
+    renderer::addons::editor::EditorFrameContext* ctx = m_editorFrameCtx.get();
+    if (!ctx)
+        return;
+    ctx->hizAvailable = m_hizResources != nullptr && m_hizResources->gpu.ready;
+    {
+        renderer::IDevice* device = m_renderLoop.GetRenderSystem().GetDevice();
+        ctx->drawIndirectAvailable = device && device->SupportsDrawIndirect();
+    }
+    ctx->occlusionStatsValid = false;
+    if (m_gpuDrawSettings && m_editorState.gpuOcclusion &&
+        m_gpuDrawSettings->occlusionStatsValid.load(std::memory_order_relaxed))
+    {
+        ctx->occlusionStatsValid = true;
+        ctx->occlusionStats[0] = m_gpuDrawSettings->occlusionCandidates.load(std::memory_order_relaxed);
+        ctx->occlusionStats[1] = m_gpuDrawSettings->occlusionPhase1.load(std::memory_order_relaxed);
+        ctx->occlusionStats[2] = m_gpuDrawSettings->occlusionPhase2.load(std::memory_order_relaxed);
+        ctx->occlusionStats[3] = m_gpuDrawSettings->occlusionOccluded.load(std::memory_order_relaxed);
+    }
+    if (m_gpuDrawSettings && !m_editorState.gpuOcclusion)
+        m_gpuDrawSettings->occlusionStatsValid.store(false, std::memory_order_relaxed);
+    if (!m_hizResources)
+        return;
+    renderer::addons::hiz::HiZSettings& settings = m_hizResources->settings;
+    settings.debugView = ctx->hizAvailable && m_editorState.hizDebugView;
+    settings.debugMip = static_cast<uint32_t>(std::clamp(m_editorState.hizDebugMip, 0, 15));
+    settings.debugChannel = m_editorState.hizDebugChannel == 1 ? renderer::addons::hiz::HiZChannel::Far
+                                                               : renderer::addons::hiz::HiZChannel::Near;
+#endif
+}
+
 void KromEditorApp::UpdateSurfaceCache()
 {
 #ifdef KROM_EDITOR_HAS_IMGUI
@@ -4799,7 +4863,7 @@ void KromEditorApp::SyncEditorSceneState(SceneSyncStep step)
         std::unordered_map<uint32_t, uint32_t> nextSiblingOrder;
         m_world->ForEachAlive([&](EntityID id) {
             entities.push_back(id);
-            if (const auto* parent = m_world->Get<ParentComponent>(id))
+            if (const auto* parent = std::as_const(*m_world).Get<ParentComponent>(id))
                 parentLinks.emplace_back(id, parent->parent);
         });
 
@@ -4876,6 +4940,25 @@ void KromEditorApp::EnsureCameraGizmos()
 {
     if (!m_world || !m_assetPipeline || !m_editorFrameCtx)
         return;
+    // Four passes over every entity found nothing new in most frames (0.8 ms per
+    // frame with 10000 entities). The version is taken after this run's own
+    // changes, so the next frame skips unless something else changed.
+    if (m_cameraGizmoWorld == m_world.get() && m_cameraGizmoStructure == m_world->StructureVersion())
+        return;
+    if (m_cameraGizmoImportFailed && std::chrono::steady_clock::now() < m_cameraGizmoImportRetryAt)
+        return;   // camera.glb was missing: try again now and then, not every frame
+    struct RememberStructure
+    {
+        KromEditorApp& app;
+        bool done = true;   // false: the gizmos are not complete, run again
+        ~RememberStructure()
+        {
+            if (!done)
+                return;
+            app.m_cameraGizmoWorld = app.m_world.get();
+            app.m_cameraGizmoStructure = app.m_world->StructureVersion();
+        }
+    } rememberStructure{*this};
 
     using namespace renderer::addons::editor;
 
@@ -4896,7 +4979,7 @@ void KromEditorApp::EnsureCameraGizmos()
         std::vector<EntityID> legacyGizmos;
         m_world->ForEachAlive([&](EntityID id) {
             if (m_world->Has<EditorCameraGizmoComponent>(id)) return; // bereits getaggt
-            const auto* mc = m_world->Get<MeshComponent>(id);
+            const auto* mc = std::as_const(*m_world).Get<MeshComponent>(id);
             if (!mc) return;
             if (mc->meshAssetPath == kMeshKey)
                 legacyGizmos.push_back(id);
@@ -4912,7 +4995,7 @@ void KromEditorApp::EnsureCameraGizmos()
     {
         std::vector<EntityID> orphans;
         m_world->ForEachAlive([&](EntityID id) {
-            const auto* g = m_world->Get<EditorCameraGizmoComponent>(id);
+            const auto* g = std::as_const(*m_world).Get<EditorCameraGizmoComponent>(id);
             if (!g) return;
             if (!g->cameraEntity.IsValid() || !m_world->IsAlive(g->cameraEntity))
                 orphans.push_back(id);
@@ -4924,7 +5007,7 @@ void KromEditorApp::EnsureCameraGizmos()
     // Schritt 2: Welche Kamera-Entities haben bereits ein Gizmo?
     std::unordered_set<uint32_t> alreadyGizmoed;
     m_world->ForEachAlive([&](EntityID id) {
-        if (const auto* g = m_world->Get<EditorCameraGizmoComponent>(id))
+        if (const auto* g = std::as_const(*m_world).Get<EditorCameraGizmoComponent>(id))
             if (g->cameraEntity.IsValid())
                 alreadyGizmoed.insert(g->cameraEntity.value);
     });
@@ -4943,7 +5026,7 @@ void KromEditorApp::EnsureCameraGizmos()
     // Debug: zeige alle gefundenen Kamera-Entities
     for (EntityID id : camerasNeedingGizmo)
     {
-        const auto* nc = m_world->Get<NameComponent>(id);
+        const auto* nc = std::as_const(*m_world).Get<NameComponent>(id);
         Debug::LogVerbose("EnsureCameraGizmos: erstelle Gizmo fuer Kamera %u ('%s')",
                    id.value, nc ? nc->name.c_str() : "?");
     }
@@ -4958,10 +5041,16 @@ void KromEditorApp::EnsureCameraGizmos()
         assets::ImportedAssetBundle bundle = m_assetPipeline->ImportBundle(kGlbPath);
         if (!bundle.Ok() || bundle.meshes.empty())
         {
-            Debug::LogWarning("KromEditorApp::EnsureCameraGizmos: camera.glb nicht gefunden (%s) — Fehler: %s",
-                              kGlbPath.c_str(), bundle.error.c_str());
+            if (!m_cameraGizmoImportFailed)
+                Debug::LogWarning("KromEditorApp::EnsureCameraGizmos: camera.glb nicht gefunden (%s) — Fehler: %s",
+                                  kGlbPath.c_str(), bundle.error.c_str());
+            // The cameras still lack their gizmos: not done for this structure.
+            m_cameraGizmoImportFailed = true;
+            m_cameraGizmoImportRetryAt = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            rememberStructure.done = false;
             return;
         }
+        m_cameraGizmoImportFailed = false;
         Debug::LogVerbose("KromEditorApp::EnsureCameraGizmos: camera.glb geladen (%zu Submeshes)",
                    bundle.meshes[0].submeshes.size());
         // Tangenten generieren damit jedes Material-Template funktioniert
@@ -4986,7 +5075,7 @@ void KromEditorApp::EnsureCameraGizmos()
 
         // Weltpose aus Kamera kopieren (Gizmo ist Top-Level, hat keinen Parent)
         auto& gt = m_world->Add<TransformComponent>(gizmoId);
-        if (const auto* camW = m_world->Get<WorldTransformComponent>(cameraId))
+        if (const auto* camW = std::as_const(*m_world).Get<WorldTransformComponent>(cameraId))
         {
             gt.localPosition = camW->position;
             gt.localRotation = camW->rotation;
@@ -5036,13 +5125,21 @@ void KromEditorApp::SyncCameraGizmoTransforms()
     if (!m_world) return;
 
     using namespace renderer::addons::editor;
+    // Reads through a const World; the transform is written only when the
+    // camera moved (a write access stamps the change versions render caches compare).
+    const ecs::World& readWorld = *m_world;
     m_world->ForEachAlive([&](EntityID id) {
-        const auto* gizmo = m_world->Get<EditorCameraGizmoComponent>(id);
-        if (!gizmo || !m_world->IsAlive(gizmo->cameraEntity)) return;
-        const auto* camW = m_world->Get<WorldTransformComponent>(gizmo->cameraEntity);
+        const auto* gizmo = readWorld.Get<EditorCameraGizmoComponent>(id);
+        if (!gizmo || !readWorld.IsAlive(gizmo->cameraEntity)) return;
+        const auto* camW = readWorld.Get<WorldTransformComponent>(gizmo->cameraEntity);
         if (!camW) return;
+        const auto* current = readWorld.Get<TransformComponent>(id);
+        if (!current) return;
+        const math::Quat& r = current->localRotation;
+        if (current->localPosition == camW->position && r.x == camW->rotation.x && r.y == camW->rotation.y &&
+            r.z == camW->rotation.z && r.w == camW->rotation.w && current->localScale == math::Vec3{1.0f, 1.0f, 1.0f})
+            return;
         auto* gizT = m_world->Get<TransformComponent>(id);
-        if (!gizT) return;
         gizT->localPosition = camW->position;
         gizT->localRotation = camW->rotation;
         gizT->localScale = {1.0f, 1.0f, 1.0f};
@@ -5787,7 +5884,7 @@ void KromEditorApp::ProcessAssetThumbnailQueue()
     if (previewRoot.IsValid())
     {
         m_transformSystem.Update(*m_world);
-        const auto* root = m_world->Get<WorldTransformComponent>(previewRoot);
+        const auto* root = std::as_const(*m_world).Get<WorldTransformComponent>(previewRoot);
         FitAssetThumbnailCamera(*m_world, m_assetRegistry, m_assetThumbnailEntities,
                                 root ? root->position : math::Vec3{},
                                 m_activeAssetThumbnailCenter, m_activeAssetThumbnailEyeOffset);
@@ -5863,7 +5960,7 @@ bool IsEntityPartOfScene(const ecs::World& world, EntityID id, const std::string
     // (z.B. alte EditorScene::Build-Kamera) — nie speichern
     if (world.Has<CameraComponent>(id) && !world.Has<EditorHierarchyComponent>(id))
         return false;
-    const auto* tag = world.Get<EditorSceneTagComponent>(id);
+    const auto* tag = std::as_const(world).Get<EditorSceneTagComponent>(id);
     if (!tag) return true;                 // ungetaggt → aktuelle Szene
     return tag->sceneName == sceneName;    // nur eigene Entities
 }
@@ -6090,6 +6187,8 @@ bool KromEditorApp::LoadEditorScene(bool clearFirst, const std::string& sceneTag
 
     // sceneTag != "" → additives Laden einer anderen Szene;
     // sceneTag == "" → primäre Szene (m_currentSceneName) laden.
+    if (m_gpuDrawSettings)   // occlusion culling forgets what was visible
+        m_gpuDrawSettings->occlusionResetGeneration.fetch_add(1u, std::memory_order_relaxed);
     if (sceneTag.empty())
         ResetIndirectLight();   // the new scene starts without the light of the old one
     const std::filesystem::path path = sceneTag.empty()
@@ -6307,13 +6406,13 @@ void DestroyEntityTree(ecs::World& world, EntityID entity)
 {
     if (!world.IsAlive(entity))
         return;
-    if (const auto* children = world.Get<ChildrenComponent>(entity))
+    if (const auto* children = std::as_const(world).Get<ChildrenComponent>(entity))
     {
         const std::vector<EntityID> copy = children->children;
         for (const EntityID child : copy)
             DestroyEntityTree(world, child);
     }
-    if (const auto* parent = world.Get<ParentComponent>(entity))
+    if (const auto* parent = std::as_const(world).Get<ParentComponent>(entity))
         if (auto* siblings = world.Get<ChildrenComponent>(parent->parent))
             siblings->Remove(entity);
     world.DestroyEntity(entity);
@@ -6550,10 +6649,10 @@ void KromEditorApp::ConfigureGameUi()
     }
 }
 
-void KromEditorApp::StopEditorPlay()
+bool KromEditorApp::StopEditorPlay()
 {
     if (!m_playActive)
-        return;
+        return true;
     m_game.Shutdown();
     ResetIndirectLight();   // the edit scene comes back without the light of the game
     m_playActive = false;
@@ -6562,7 +6661,7 @@ void KromEditorApp::StopEditorPlay()
     m_particles.Clear();
     ApplyProjectRenderSettings();   // scripts may have changed them (GetRenderSettings)
     if (!m_editorFrameCtx)
-        return;
+        return true;
     renderer::addons::editor::EditorFrameContext& ctx = *m_editorFrameCtx;
     ctx.playActive = false;
     ctx.playPaused = false;
@@ -6572,6 +6671,7 @@ void KromEditorApp::StopEditorPlay()
     const bool restored = renderer::addons::editor::EndPlaySession(ctx);
     ctx.lastFileMessage = restored ? Translate("play.restored")
                                    : Translate("play.restore_failed");
+    return restored;
 }
 
 void KromEditorApp::SetEditorPlayPaused(bool paused)
@@ -6607,6 +6707,7 @@ void KromEditorApp::ApplyProjectRenderSettings()
     m_editorState.ssrMaxRoughness = rendering.ssrMaxRoughness;
     m_editorState.ssrMaxDistance = rendering.ssrMaxDistance;
     m_editorState.ssrThickness = rendering.ssrThickness;
+    m_editorState.ssrHiZTrace = rendering.ssrHiZTrace;
     m_editorState.gtaoSettings.enabled = rendering.gtaoEnabled;
     m_editorState.gtaoSettings.radius = rendering.gtaoRadius;
     m_editorState.gtaoSettings.intensity = rendering.gtaoIntensity;
@@ -7277,7 +7378,7 @@ void KromEditorApp::ProcessPendingSceneSwitch()
                         std::chrono::steady_clock::now() - meshStart).count();
                     if (ms >= 50.0)
                     {
-                        const auto* mesh = m_world->Get<MeshComponent>(job->assetEntities[index]);
+                        const auto* mesh = std::as_const(*m_world).Get<MeshComponent>(job->assetEntities[index]);
                         Debug::Log("KromEditorApp: project load: mesh %s %.0f ms",
                             mesh ? mesh->meshAssetPath.c_str() : "?", ms);
                     }
@@ -7290,7 +7391,6 @@ void KromEditorApp::ProcessPendingSceneSwitch()
             // pass used to run inside EnsureCameraGizmos.
             renderer::addons::editor::ResolveMaterialAssetBindings(*m_editorFrameCtx);
             stageDone("meshes: material pass");
-            collectAssetEntities();
         }
         else
             SyncEditorSceneState(SceneSyncStep::Meshes);
@@ -7299,15 +7399,11 @@ void KromEditorApp::ProcessPendingSceneSwitch()
         ShowSceneLoadProgress(0.75f, Translate("scene.phase.materials"));
         return;
     case Stage::Materials:
-        if (job->openingProject)
-        {
-            if (!processAssets(job->assetEntities.size(), [&](size_t index) {
-                    renderer::addons::editor::ResolveMaterialAssetBindings(
-                        *m_editorFrameCtx, {&job->assetEntities[index], 1});
-                }))
-                return;
-        }
-        else
+        // Opening a project, the meshes stage already resolved the materials of
+        // every entity ("meshes: material pass"). A second pass per entity, spread
+        // over frames, did the same again and took minutes in large scenes (10000
+        // entities: 164 s), since every frame of it saw changed materials.
+        if (!job->openingProject)
             SyncEditorSceneState(SceneSyncStep::Materials);
         stageDone("materials");
         job->stage = Stage::Prefabs;
@@ -7381,7 +7477,7 @@ bool KromEditorApp::SwitchEditorScene(const std::string& sceneName, bool additiv
         {
             std::function<void(EntityID)> destroyTaggedRecursive = [&](EntityID e) {
                 if (!m_world->IsAlive(e)) return;
-                if (const auto* ch = m_world->Get<ChildrenComponent>(e))
+                if (const auto* ch = std::as_const(*m_world).Get<ChildrenComponent>(e))
                 {
                     const auto copy = ch->children;
                     for (EntityID c : copy) destroyTaggedRecursive(c);
@@ -7392,7 +7488,7 @@ bool KromEditorApp::SwitchEditorScene(const std::string& sceneName, bool additiv
             // Nur Root-Entities der Ziel-Szene sammeln (Kinder werden rekursiv mitentfernt).
             std::vector<EntityID> targetRoots;
             m_world->ForEachAlive([&](EntityID id) {
-                const auto* tag = m_world->Get<EditorSceneTagComponent>(id);
+                const auto* tag = std::as_const(*m_world).Get<EditorSceneTagComponent>(id);
                 if (!tag || tag->sceneName != sceneName) return;
                 if (!m_world->Has<ParentComponent>(id))
                     targetRoots.push_back(id);
@@ -7426,7 +7522,7 @@ bool KromEditorApp::SwitchEditorScene(const std::string& sceneName, bool additiv
                 // und die Entity auf die alte Child-Position springen lassen.
                 if (auto* childTc = m_world->Get<TransformComponent>(child))
                 {
-                    if (const auto* childWtc = m_world->Get<WorldTransformComponent>(child))
+                    if (const auto* childWtc = std::as_const(*m_world).Get<WorldTransformComponent>(child))
                     {
                         childTc->localPosition = childWtc->position;
                         childTc->localRotation = childWtc->rotation;
@@ -7451,7 +7547,7 @@ bool KromEditorApp::SwitchEditorScene(const std::string& sceneName, bool additiv
 
         std::function<void(EntityID)> destroyRecursive = [&](EntityID e) {
             if (!m_world->IsAlive(e)) return;
-            if (const auto* ch = m_world->Get<ChildrenComponent>(e))
+            if (const auto* ch = std::as_const(*m_world).Get<ChildrenComponent>(e))
             {
                 const auto copy = ch->children;
                 for (EntityID c : copy) destroyRecursive(c);
@@ -7577,7 +7673,7 @@ bool KromEditorApp::UnloadEditorScene(const std::string& sceneName)
     // damit keine dangling ChildrenComponent-Einträge entstehen.
     m_world->View<EditorSceneTagComponent>([&](EntityID id, const EditorSceneTagComponent& tag) {
         if (tag.sceneName != sceneName || !m_world->IsAlive(id)) return;
-        const auto* pc = m_world->Get<ParentComponent>(id);
+        const auto* pc = std::as_const(*m_world).Get<ParentComponent>(id);
         if (!pc || !pc->parent.IsValid()) return;
         if (!isTagged(pc->parent))
         {
@@ -7593,7 +7689,7 @@ bool KromEditorApp::UnloadEditorScene(const std::string& sceneName)
     // sie wurden durch die Abtrennung oben schon zu Root-Entities gemacht.
     std::function<void(EntityID)> destroyTagged = [&](EntityID e) {
         if (!m_world->IsAlive(e)) return;
-        if (const auto* ch = m_world->Get<ChildrenComponent>(e))
+        if (const auto* ch = std::as_const(*m_world).Get<ChildrenComponent>(e))
         {
             const auto copy = ch->children;
             for (EntityID c : copy)
@@ -7607,7 +7703,7 @@ bool KromEditorApp::UnloadEditorScene(const std::string& sceneName)
     std::vector<EntityID> roots;
     m_world->View<EditorSceneTagComponent>([&](EntityID id, const EditorSceneTagComponent& tag) {
         if (tag.sceneName != sceneName || !m_world->IsAlive(id)) return;
-        const auto* pc = m_world->Get<ParentComponent>(id);
+        const auto* pc = std::as_const(*m_world).Get<ParentComponent>(id);
         if (!pc || !pc->parent.IsValid() || !isTagged(pc->parent))
             roots.push_back(id);
     });

@@ -2,6 +2,7 @@
 // KROM Engine - addons/animation/TwoBoneIk.cpp
 // =============================================================================
 #include "addons/animation/TwoBoneIk.hpp"
+#include <utility>
 
 #include "ecs/Components.hpp"
 
@@ -258,9 +259,9 @@ math::Quat WorldRotationFromLocalTransforms(const ecs::World& world, EntityID en
     Quat rotation = Quat::Identity();
     for (uint32_t depth = 0u; entity.IsValid() && world.IsAlive(entity) && depth < 1024u; ++depth)
     {
-        if (const auto* tf = world.Get<TransformComponent>(entity))
+        if (const auto* tf = std::as_const(world).Get<TransformComponent>(entity))
             rotation = (tf->localRotation * rotation).Normalized();
-        const auto* parent = world.Get<ParentComponent>(entity);
+        const auto* parent = std::as_const(world).Get<ParentComponent>(entity);
         entity = parent ? parent->parent : NULL_ENTITY;
     }
     return rotation;

@@ -5,6 +5,7 @@
 #include "addons/lighting/LightingComponents.hpp"
 #include "addons/lighting/LightingFrameData.hpp"
 #include "addons/mesh_renderer/MeshRendererComponents.hpp"
+#include "addons/mesh_renderer/MeshSceneCache.hpp"
 #include "addons/shadow/ShadowAtlasLayout.hpp"
 #include "addons/shadow/ShadowCasterCulling.hpp"
 #include "addons/shadow/ShadowFrameData.hpp"
@@ -27,6 +28,40 @@ namespace {
     return IsEntityActiveInHierarchy(world, entity) && IsEntityVisibleInHierarchy(world, entity);
 }
 
+// The mesh entities with a box, from the static cache (MeshSceneCache) instead
+// of a walk over the world with the parent chain per entity. ExtractShadow
+// updates the cache first; the update here is then free.
+struct ShadowMeshView
+{
+    MeshHandle mesh;
+    bool       visible;
+    bool       castShadows;
+    bool       receiveShadows;
+    uint32_t   layerMask;
+};
+struct ShadowBoundsView
+{
+    math::Vec3 centerWorld;
+    math::Vec3 extentsWorld;
+    float      boundingSphere;
+};
+
+template<typename Fn>
+void ForEachShadowMesh(const ecs::World& world, Fn&& fn)
+{
+    ::engine::mesh_renderer::MeshSceneCache& cache = ::engine::mesh_renderer::MeshSceneCache::For(world);
+    cache.Update(world, cache.Registry());
+    for (const ::engine::mesh_renderer::MeshSceneEntry& entry : cache.Entries())
+    {
+        if (!entry.hasBounds)
+            continue;
+        const ShadowMeshView mesh{entry.mesh, entry.visible, entry.castShadows, entry.receiveShadows,
+                                  entry.layerMask};
+        const ShadowBoundsView bounds{entry.boundsCenter, entry.boundsExtents, entry.boundsRadius};
+        fn(entry, mesh, bounds);
+    }
+}
+
 void ExpandMinMax(const math::Vec3& point, math::Vec3& minPoint, math::Vec3& maxPoint) noexcept
 {
     minPoint.x = std::min(minPoint.x, point.x);
@@ -45,11 +80,11 @@ void ExpandMinMax(const math::Vec3& point, math::Vec3& minPoint, math::Vec3& max
     math::Vec3 minPoint(std::numeric_limits<float>::max());
     math::Vec3 maxPoint(-std::numeric_limits<float>::max());
 
-    world.View<MeshComponent, BoundsComponent>([&](EntityID entity,
-                                                   const MeshComponent& mesh,
-                                                   const BoundsComponent& meshBounds)
+    ForEachShadowMesh(world, [&](const ::engine::mesh_renderer::MeshSceneEntry& entry,
+                                 const ShadowMeshView& mesh,
+                                 const ShadowBoundsView& meshBounds)
     {
-        if (!IsEntityActive(world, entity) || !mesh.castShadows || !mesh.mesh.IsValid() ||
+        if (!entry.activeVisible || !mesh.castShadows || !mesh.mesh.IsValid() ||
             !renderer::MatchesShadowCasterLayers(mesh.layerMask, viewLayers))
             return;
 
@@ -291,11 +326,11 @@ struct LightSpaceRect
     bool hasBounds = false;
     math::Vec3 minPoint(std::numeric_limits<float>::max());
     math::Vec3 maxPoint(-std::numeric_limits<float>::max());
-    world.View<MeshComponent, BoundsComponent>([&](EntityID entity,
-                                                   const MeshComponent& mesh,
-                                                   const BoundsComponent& meshBounds)
+    ForEachShadowMesh(world, [&](const ::engine::mesh_renderer::MeshSceneEntry& entry,
+                                 const ShadowMeshView& mesh,
+                                 const ShadowBoundsView& meshBounds)
     {
-        if (!IsEntityActive(world, entity) || !mesh.castShadows || !mesh.mesh.IsValid() ||
+        if (!entry.activeVisible || !mesh.castShadows || !mesh.mesh.IsValid() ||
             !renderer::MatchesShadowCasterLayers(mesh.layerMask, viewLayers))
             return;
 
@@ -466,13 +501,13 @@ void BuildFrustumCorners(const math::Mat4& viewProj,
         return true;
 
     bool hasReceiver = false;
-    world.View<MeshComponent, BoundsComponent>([&](EntityID entity,
-                                                   const MeshComponent& mesh,
-                                                   const BoundsComponent& meshBounds)
+    ForEachShadowMesh(world, [&](const ::engine::mesh_renderer::MeshSceneEntry& entry,
+                                 const ShadowMeshView& mesh,
+                                 const ShadowBoundsView& meshBounds)
     {
         if (hasReceiver)
             return;
-        if (!IsEntityActive(world, entity) ||
+        if (!entry.activeVisible ||
             !mesh.visible ||
             !mesh.receiveShadows ||
             !mesh.mesh.IsValid() ||
@@ -541,13 +576,13 @@ void BuildFrustumCorners(const math::Mat4& viewProj,
         return true;
 
     bool affectsReceiver = false;
-    world.View<MeshComponent, BoundsComponent>([&](EntityID entity,
-                                                   const MeshComponent& mesh,
-                                                   const BoundsComponent& meshBounds)
+    ForEachShadowMesh(world, [&](const ::engine::mesh_renderer::MeshSceneEntry& entry,
+                                 const ShadowMeshView& mesh,
+                                 const ShadowBoundsView& meshBounds)
     {
         if (affectsReceiver)
             return;
-        if (!IsEntityActive(world, entity) ||
+        if (!entry.activeVisible ||
             !mesh.visible ||
             !mesh.receiveShadows ||
             !mesh.mesh.IsValid() ||
@@ -697,6 +732,7 @@ void ExtractShadow(const renderer::SceneExtractionContext& context,
     }
 
     const ecs::World& world = context.world;
+    ::engine::mesh_renderer::MeshSceneCache::For(world).Update(world, context.assetRegistry);
     renderer::RenderExtractionView extraction = context.extractionView;
     ShadowFrameData& shadowData =
         extraction.GetOrCreateFrameData<ShadowFrameData>("shadow.frame_data");
@@ -720,8 +756,8 @@ void ExtractShadow(const renderer::SceneExtractionContext& context,
     for (size_t lightIndex = 0; lightIndex < lighting->lights.size(); ++lightIndex)
     {
         const lighting::ExtractedLight& extractedLight = lighting->lights[lightIndex];
-        const auto* lightComponent = world.Get<LightComponent>(extractedLight.entity);
-        const auto* worldTransform = world.Get<WorldTransformComponent>(extractedLight.entity);
+        const auto* lightComponent = std::as_const(world).Get<LightComponent>(extractedLight.entity);
+        const auto* worldTransform = std::as_const(world).Get<WorldTransformComponent>(extractedLight.entity);
         if (!lightComponent || !worldTransform)
             continue;
         if (!lightComponent->castShadows || !lightComponent->shadowSettings.enabled)
@@ -799,8 +835,8 @@ void ExtractShadow(const renderer::SceneExtractionContext& context,
                 req.cascadeFrustumCornersWorld);
         }
 
-        const auto* lightComponent = world.Get<LightComponent>(req.lightEntity);
-        const auto* worldTransform = world.Get<WorldTransformComponent>(req.lightEntity);
+        const auto* lightComponent = std::as_const(world).Get<LightComponent>(req.lightEntity);
+        const auto* worldTransform = std::as_const(world).Get<WorldTransformComponent>(req.lightEntity);
         if (!lightComponent || !worldTransform)
             continue;
         const bool affectsVisibleReceiver =
@@ -878,8 +914,8 @@ void ExtractShadow(const renderer::SceneExtractionContext& context,
         for (size_t requestIndex : shadowData.currentRenderPath.requestIndices)
         {
             const ShadowRequest& request = shadowData.requests[requestIndex];
-            const auto* light = world.Get<LightComponent>(request.lightEntity);
-            const auto* transform = world.Get<WorldTransformComponent>(request.lightEntity);
+            const auto* light = std::as_const(world).Get<LightComponent>(request.lightEntity);
+            const auto* transform = std::as_const(world).Get<WorldTransformComponent>(request.lightEntity);
             ShadowMaskChannelLight b{};
             if (!light || !transform || request.lightType == LightType::Directional)
                 b.directional = true;   // reach unknown or everywhere: a channel of its own
@@ -950,8 +986,8 @@ void ExtractShadow(const renderer::SceneExtractionContext& context,
             request.effectiveResolution = tileResolution;
             if (tileResolution != 0u && tileResolution != request.settings.resolution)
             {
-                const auto* light = world.Get<LightComponent>(request.lightEntity);
-                const auto* transform = world.Get<WorldTransformComponent>(request.lightEntity);
+                const auto* light = std::as_const(world).Get<LightComponent>(request.lightEntity);
+                const auto* transform = std::as_const(world).Get<WorldTransformComponent>(request.lightEntity);
                 if (light && transform)
                     ShadowViewBuilder::BuildViews(*light, *transform, request.casterBoundsWorld, request);
             }

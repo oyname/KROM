@@ -49,32 +49,34 @@ void UploadScene(IDevice& device, SurfaceCacheWorldState& state, SurfaceCacheMat
     SurfaceCacheSceneGpu& g = state.gpu;
     if (scene.BlasPoolVersion() != g.uploadedBlasVersion || !g.blasNodes.IsValid() || !g.blasTriangles.IsValid())
     {
-        const auto& nodes = scene.BlasNodes();
+        // The GPU traverses the 4-wide form (collision/WideBvh.hpp).
+        const auto& nodes = scene.WideBlasNodes();
         const auto& tris = scene.BlasTriangles();
         const bool ok =
-            EnsureStructuredBuffer(device, g.blasNodes, g.blasNodeCapacity, nodes.size(), sizeof(collision::BvhNode), false, "SurfaceCache_BlasNodes") &&
+            EnsureStructuredBuffer(device, g.blasNodes, g.blasNodeCapacity, nodes.size(), sizeof(collision::Bvh4Node), false, "SurfaceCache_BlasNodes") &&
             EnsureStructuredBuffer(device, g.blasTriangles, g.blasTriangleCapacity, tris.size(), sizeof(collision::BvhTriangle), false, "SurfaceCache_BlasTriangles");
         if (ok)
         {
             if (!nodes.empty())
-                device.UploadBufferData(g.blasNodes, nodes.data(), nodes.size() * sizeof(collision::BvhNode));
+                device.UploadBufferData(g.blasNodes, nodes.data(), nodes.size() * sizeof(collision::Bvh4Node));
             if (!tris.empty())
                 device.UploadBufferData(g.blasTriangles, tris.data(), tris.size() * sizeof(collision::BvhTriangle));
             g.uploadedBlasVersion = scene.BlasPoolVersion();
             ++g.blasUploads;
         }
     }
-    if (scene.Version() != g.uploadedVersion || !g.tlasNodes.IsValid() || !g.instances.IsValid())
+    if (scene.Version() != g.uploadedVersion || scene.BlasPoolVersion() != g.uploadedInstanceBlasVersion ||
+        !g.tlasNodes.IsValid() || !g.instances.IsValid())
     {
-        const auto& nodes = scene.TlasNodes();
-        const auto& instances = scene.Instances();
+        const auto& nodes = scene.WideTlasNodes();
+        const auto& instances = scene.WideInstances();   // blasNodeOffset into WideBlasNodes()
         const bool ok =
-            EnsureStructuredBuffer(device, g.tlasNodes, g.tlasCapacity, nodes.size(), sizeof(collision::BvhNode), false, "SurfaceCache_TlasNodes") &&
+            EnsureStructuredBuffer(device, g.tlasNodes, g.tlasCapacity, nodes.size(), sizeof(collision::Bvh4Node), false, "SurfaceCache_TlasNodes") &&
             EnsureStructuredBuffer(device, g.instances, g.instanceCapacity, instances.size(), sizeof(collision::GpuBvhInstance), false, "SurfaceCache_Instances");
         if (ok)
         {
             if (!nodes.empty())
-                device.UploadBufferData(g.tlasNodes, nodes.data(), nodes.size() * sizeof(collision::BvhNode));
+                device.UploadBufferData(g.tlasNodes, nodes.data(), nodes.size() * sizeof(collision::Bvh4Node));
             if (!instances.empty())
             {
                 scratch.assign(instances.begin(), instances.end());
@@ -83,6 +85,7 @@ void UploadScene(IDevice& device, SurfaceCacheWorldState& state, SurfaceCacheMat
                 device.UploadBufferData(g.instances, scratch.data(), scratch.size() * sizeof(collision::GpuBvhInstance));
             }
             g.uploadedVersion = scene.Version();
+            g.uploadedInstanceBlasVersion = scene.BlasPoolVersion();
             g.tlasNodeCount = static_cast<uint32_t>(nodes.size());
             g.instanceCount = scene.InstanceCount();
             g.triangleCount = scene.InstancedTriangleCount();

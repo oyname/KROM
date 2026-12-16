@@ -1,4 +1,5 @@
 #include "addons/script/ScriptSerialization.hpp"
+#include <utility>
 #include "addons/script/ScriptList.hpp"
 #include "core/Debug.hpp"
 
@@ -17,7 +18,7 @@ EntityID FindEntityByGuid(ecs::World& world, const std::string& guid)
     {
         if (result.IsValid())
             return;
-        const auto* component = world.Get<GuidComponent>(entity);
+        const auto* component = std::as_const(world).Get<GuidComponent>(entity);
         if (component && component->guid == guid)
             result = entity;
     });

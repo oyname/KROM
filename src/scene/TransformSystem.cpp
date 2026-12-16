@@ -2,6 +2,7 @@
 // KROM Engine - src/scene/TransformSystem.cpp
 // =============================================================================
 #include "scene/TransformSystem.hpp"
+#include <utility>
 #include "core/Debug.hpp"
 #include <queue>
 #include <cassert>
@@ -16,49 +17,38 @@ void TransformSystem::Update(ecs::World& world)
         RebuildSortedList(world);
 
     m_lastUpdateCount = 0u;
+    // Checks read through a const World: a write access stamps the change
+    // versions that render caches compare (World::ChangeVersion).
+    const ecs::World& readWorld = world;
 
     for (EntityID id : m_sortedEntities)
     {
-        if (!world.IsAlive(id)) continue;
+        if (!readWorld.IsAlive(id)) continue;
 
-        TransformComponent*      local = world.Get<TransformComponent>(id);
-        WorldTransformComponent* wtc   = world.Get<WorldTransformComponent>(id);
-        if (!local || !wtc) continue;
+        const TransformComponent* current = readWorld.Get<TransformComponent>(id);
+        if (!current) continue;
 
+        // Parent-dirty-Flag mitziehen: wenn Elternteil sich geändert hat,
+        // müssen wir auch dann neu rechnen wenn eigenes dirty nicht gesetzt.
+        // Lookups only as far as needed: most entities of a static scene stop
+        // after the parent's version (10000 entities: 0.9 ms per frame before).
+        const ParentComponent* parent = readWorld.Get<ParentComponent>(id);
+        const EntityID parentId = parent ? parent->parent : NULL_ENTITY;
+        const TransformComponent* parentLocal = parent ? readWorld.Get<TransformComponent>(parentId) : nullptr;
+        const bool parentDirty = parentLocal && parentLocal->worldVersion != current->parentWorldVersion;
+        if (!current->dirty && !parentDirty) continue;
+        if (!readWorld.Has<WorldTransformComponent>(id)) continue;
+
+        TransformComponent* local = world.Get<TransformComponent>(id);
+        WorldTransformComponent* wtc = world.Get<WorldTransformComponent>(id);
         // Eltern-WorldTransform holen (falls vorhanden)
-        const WorldTransformComponent* parentWtc = nullptr;
-        bool parentDirty = false;
-
-        if (world.Has<ParentComponent>(id))
-        {
-            const EntityID parentId = world.Get<ParentComponent>(id)->parent;
-            if (world.IsAlive(parentId))
-            {
-                parentWtc = world.Get<WorldTransformComponent>(parentId);
-                // Parent-dirty-Flag mitziehen: wenn Elternteil sich geändert hat,
-                // müssen wir auch dann neu rechnen wenn eigenes dirty nicht gesetzt
-                const TransformComponent* parentLocal = world.Get<TransformComponent>(parentId);
-                if (parentLocal) parentDirty = (parentLocal->worldVersion != local->parentWorldVersion);
-            }
-        }
-
-        if (!local->dirty && !parentDirty) continue;
+        const WorldTransformComponent* parentWtc =
+            parent ? readWorld.Get<WorldTransformComponent>(parentId) : nullptr;
 
         ComputeWorldTransform(*local, parentWtc, *wtc);
         local->dirty = false;
         ++local->worldVersion;
-        if (world.Has<ParentComponent>(id))
-        {
-            const EntityID parentId = world.Get<ParentComponent>(id)->parent;
-            if (const TransformComponent* parentLocal = world.Get<TransformComponent>(parentId))
-                local->parentWorldVersion = parentLocal->worldVersion;
-            else
-                local->parentWorldVersion = 0u;
-        }
-        else
-        {
-            local->parentWorldVersion = 0u;
-        }
+        local->parentWorldVersion = parentLocal ? parentLocal->worldVersion : 0u;
         ++m_lastUpdateCount;
     }
 }
@@ -73,10 +63,11 @@ void TransformSystem::RebuildSortedList(ecs::World& world)
     std::unordered_map<uint32_t, std::vector<EntityID>> childrenByParent;
     std::queue<EntityID> bfsQueue;
 
-    world.View<TransformComponent>([&](EntityID id, TransformComponent&) {
-        const auto* parent = world.Get<ParentComponent>(id);
-        if (parent && parent->parent != id && world.IsAlive(parent->parent) &&
-            world.Has<TransformComponent>(parent->parent))
+    const ecs::World& readWorld = world;
+    readWorld.View<TransformComponent>([&](EntityID id, const TransformComponent&) {
+        const auto* parent = readWorld.Get<ParentComponent>(id);
+        if (parent && parent->parent != id && readWorld.IsAlive(parent->parent) &&
+            readWorld.Has<TransformComponent>(parent->parent))
             childrenByParent[parent->parent.value].push_back(id);
         else
             bfsQueue.push(id);
@@ -105,14 +96,14 @@ void TransformSystem::RebuildSortedList(ecs::World& world)
 WorldTransformComponent TransformSystem::ComputeCurrentWorldTransform(const ecs::World& world, EntityID entity)
 {
     WorldTransformComponent result{};
-    const TransformComponent* local = world.Get<TransformComponent>(entity);   // null when dead
+    const TransformComponent* local = std::as_const(world).Get<TransformComponent>(entity);   // null when dead
     if (!local)
         return result;
 
     // Same parent rules as RebuildSortedList() plus Update()'s "parent has a
     // WorldTransformComponent" (otherwise Update() computes the child as a root).
     const auto parentOf = [&world](EntityID id) -> EntityID {
-        const auto* parent = world.Get<ParentComponent>(id);
+        const auto* parent = std::as_const(world).Get<ParentComponent>(id);
         if (!parent || parent->parent == id || !world.IsAlive(parent->parent) ||
             !world.Has<TransformComponent>(parent->parent) ||
             !world.Has<WorldTransformComponent>(parent->parent))
@@ -133,7 +124,7 @@ WorldTransformComponent TransformSystem::ComputeCurrentWorldTransform(const ecs:
         {
             // Parent cycle: Update() never reaches these entities (no root in
             // RebuildSortedList), so the stored value is what the engine has.
-            if (const auto* stored = world.Get<WorldTransformComponent>(entity))
+            if (const auto* stored = std::as_const(world).Get<WorldTransformComponent>(entity))
                 return *stored;
             ComputeWorldTransform(*local, nullptr, result);
             return result;
@@ -154,7 +145,7 @@ WorldTransformComponent TransformSystem::ComputeCurrentWorldTransform(const ecs:
     WorldTransformComponent parentWorld{};
     for (size_t i = count; i-- > 0u;)
     {
-        const TransformComponent* level = world.Get<TransformComponent>(chain[i]);
+        const TransformComponent* level = std::as_const(world).Get<TransformComponent>(chain[i]);
         ComputeWorldTransform(*level, i + 1u < count ? &parentWorld : nullptr, result);
         parentWorld = result;
     }

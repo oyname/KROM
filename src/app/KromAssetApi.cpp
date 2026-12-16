@@ -1,4 +1,5 @@
 #include "KromAssetApi.hpp"
+#include <utility>
 #include "KromEntityApi.hpp"
 
 #include "addons/mesh_renderer/MeshBounds.hpp"
@@ -195,7 +196,7 @@ static void ApplyMaterialRecursive(const AssetContext& ctx, engine::ecs::World& 
             world.Get<engine::MaterialComponent>(entity)->material = runtimeMat;
     }
 
-    if (const auto* children = world.Get<engine::ChildrenComponent>(entity))
+    if (const auto* children = std::as_const(world).Get<engine::ChildrenComponent>(entity))
     {
         for (const LPENTITY child : children->children)
             ApplyMaterialRecursive(ctx, world, child, material);

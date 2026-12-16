@@ -9,6 +9,8 @@
 #include "addons/ui/UiRenderer.hpp"
 #include "addons/probes/ProbeBake.hpp"
 #include "addons/ssr/SsrPass.hpp"
+#include "addons/hiz/HiZ.hpp"
+#include "addons/forward/GpuDrawSettings.hpp"
 #include "addons/contact_shadow/ContactShadowPass.hpp"
 #include "addons/surface_cache/SurfaceCacheTypes.hpp"
 #include "addons/radiance_cascades/RadianceCascadesFeature.hpp"
@@ -161,6 +163,7 @@ private:
     void SyncEditorSceneState(SceneSyncStep step = SceneSyncStep::All);
     // Surface cache GI test: editor settings to the add-on, measuring and check (once per frame).
     void UpdateSurfaceCache();
+    void UpdateHiZ();
     // Erstellt fehlende Kamera-Gizmo-Entities (camera.glb) für alle CameraComponent-Entities.
     // Wird am Ende von SyncEditorSceneState() aufgerufen — nach jedem Scene-Load.
     void EnsureCameraGizmos();
@@ -285,7 +288,8 @@ private:
     void PrepareGameUi(renderer::IDevice& device, renderer::FramePipelineCallbacks& callbacks);
     void ConfigureGameUi();
     std::filesystem::path m_uiFontRoot;   // project the default font was chosen for
-    void StopEditorPlay();
+    // False if Play ran and the scene before Play could not be restored.
+    bool StopEditorPlay();
     // Drops the indirect light collected so far (surface cache GI). For hard cuts
     // only (Play, Stop, another scene): it needs its history to be calm.
     void ResetIndirectLight();
@@ -412,6 +416,7 @@ private:
     std::unique_ptr<renderer::addons::editor::EditorFrameContext> m_editorFrameCtx;
     std::shared_ptr<renderer::addons::gtao::GtaoGpuResources>    m_gtaoResources;
     std::shared_ptr<renderer::addons::ssr::SsrGpuResources>      m_ssrResources;
+    std::shared_ptr<renderer::addons::hiz::HiZResources>         m_hizResources;
     std::shared_ptr<renderer::addons::contact_shadow::ContactShadowGpuResources> m_contactShadowResources;
     std::shared_ptr<renderer::addons::surface_cache::SurfaceCacheGpuResources> m_surfaceCacheResources;
     std::shared_ptr<renderer::addons::radiance_cascades::RadianceCascadesResources> m_radianceCascades;
@@ -438,6 +443,8 @@ private:
     // BRDF options of the PBR shaders; filled from EditorState::shading.
     std::shared_ptr<renderer::addons::forward::ShadingSettings>  m_shadingSettings =
         std::make_shared<renderer::addons::forward::ShadingSettings>();
+    std::shared_ptr<renderer::addons::forward::GpuDrawSettings>  m_gpuDrawSettings =
+        std::make_shared<renderer::addons::forward::GpuDrawSettings>();
     RenderTargetHandle                          m_previewRT;
     RenderTargetHandle                          m_materialPreviewRT;
     RenderTargetHandle                          m_prefabPreviewRT;
@@ -451,6 +458,14 @@ private:
     // Gecachter Mesh-Handle für das Kamera-Gizmo — wird beim ersten EnsureCameraGizmos()
     // gesetzt und danach wiederverwendet (kein erneuter ImportBundle-Aufruf).
     MeshHandle                                  m_cameraGizmoMeshHandle;
+    // World and structure version EnsureCameraGizmos last ran for: cameras and
+    // gizmos change only with entities or components, so it skips otherwise.
+    const ecs::World*                           m_cameraGizmoWorld = nullptr;
+    uint64_t                                    m_cameraGizmoStructure = 0u;
+    // camera.glb could not be imported: the structure is not taken as done, the
+    // import is tried again from this time on (not every frame), warned once.
+    bool                                        m_cameraGizmoImportFailed = false;
+    std::chrono::steady_clock::time_point       m_cameraGizmoImportRetryAt{};
     MeshHandle                                  m_materialPreviewSphereMeshHandle;
     EntityID                                    m_materialPreviewEntity = NULL_ENTITY;
     EntityID                                    m_materialPreviewGround = NULL_ENTITY;

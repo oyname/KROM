@@ -2,6 +2,7 @@
 // KROM Engine - addons/animation/SkinningSystem.cpp
 // =============================================================================
 #include "SkinningSystem.hpp"
+#include <utility>
 #include "animation/SkeletonPoseEvaluator.hpp"
 #include "renderer/RendererTypes.hpp"
 #include "scene/BoundsSystem.hpp"
@@ -49,7 +50,7 @@ EntityID TopAncestor(const ecs::World& world, EntityID entity)
 {
     for (int guard = 0; guard < 4096; ++guard)
     {
-        const auto* parent = world.Get<ParentComponent>(entity);
+        const auto* parent = std::as_const(world).Get<ParentComponent>(entity);
         if (!parent || !parent->parent.IsValid() || !world.IsAlive(parent->parent))
             return entity;
         entity = parent->parent;
@@ -63,7 +64,7 @@ bool IsUnder(const ecs::World& world, EntityID entity, EntityID ancestor)
     {
         if (entity == ancestor)
             return true;
-        const auto* parent = world.Get<ParentComponent>(entity);
+        const auto* parent = std::as_const(world).Get<ParentComponent>(entity);
         entity = parent && world.IsAlive(parent->parent) ? parent->parent : NULL_ENTITY;
     }
     return false;
@@ -92,7 +93,7 @@ math::Mat4 SkeletonToMesh(ecs::World& world, EntityID entity, SkinComponent& ski
     const auto valid = [&](EntityID id) {
         if (!id.IsValid() || !world.IsAlive(id))
             return false;
-        const auto* name = world.Get<NameComponent>(id);
+        const auto* name = std::as_const(world).Get<NameComponent>(id);
         return name && name->name == root->name && IsUnder(world, id, model);
     };
     if (!valid(skin.rootBoneEntity))
@@ -113,12 +114,12 @@ math::Mat4 SkeletonToMesh(ecs::World& world, EntityID entity, SkinComponent& ski
     if (!skin.rootBoneEntity.IsValid())
         return math::Mat4::Identity();
 
-    const auto* meshWorld = world.Get<WorldTransformComponent>(entity);
+    const auto* meshWorld = std::as_const(world).Get<WorldTransformComponent>(entity);
     if (!meshWorld)
         return math::Mat4::Identity();
     math::Mat4 skeletonWorld = math::Mat4::Identity();
-    if (const auto* parent = world.Get<ParentComponent>(skin.rootBoneEntity); parent && world.IsAlive(parent->parent))
-        if (const auto* parentWorld = world.Get<WorldTransformComponent>(parent->parent))
+    if (const auto* parent = std::as_const(world).Get<ParentComponent>(skin.rootBoneEntity); parent && world.IsAlive(parent->parent))
+        if (const auto* parentWorld = std::as_const(world).Get<WorldTransformComponent>(parent->parent))
             skeletonWorld = parentWorld->matrix;
     return meshWorld->inverse * skeletonWorld;
 }

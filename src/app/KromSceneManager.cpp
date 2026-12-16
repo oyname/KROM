@@ -1,4 +1,5 @@
 #include "KromSceneManager.hpp"
+#include <utility>
 #include "KromEntityApi.hpp"
 
 #include "addons/camera/CameraComponents.hpp"
@@ -193,7 +194,7 @@ void ForgetDestroyedEntities(SceneManagerState& manager, const engine::ecs::Worl
             continue;
         RemoveSceneRoot(manager, entity);
         manager.persistentEntityIds.erase(entity.value);
-        if (const auto* children = world.Get<engine::ChildrenComponent>(entity))
+        if (const auto* children = std::as_const(world).Get<engine::ChildrenComponent>(entity))
             stack.insert(stack.end(), children->children.begin(), children->children.end());
     }
 }
@@ -225,7 +226,7 @@ static void PreservePersistentSubtrees(engine::ecs::World& world,
     if (!world.IsAlive(entity))
         return;
 
-    if (const auto* children = world.Get<engine::ChildrenComponent>(entity))
+    if (const auto* children = std::as_const(world).Get<engine::ChildrenComponent>(entity))
     {
         const auto copy = children->children;
         for (const LPENTITY child : copy)

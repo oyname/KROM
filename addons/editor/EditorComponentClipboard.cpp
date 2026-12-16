@@ -82,11 +82,11 @@ bool ReadWorldPose(const ecs::World& world, EntityID entity, TransformPose& pose
     std::vector<TransformComponent> chain;
     for (auto cursor = entity; world.IsAlive(cursor);)
     {
-        const auto* local = world.Get<TransformComponent>(cursor);
+        const auto* local = std::as_const(world).Get<TransformComponent>(cursor);
         if (!local) break;
         chain.push_back(*local);
         if (chain.size() > world.EntityCount()) return false;
-        const auto* parent = world.Get<ParentComponent>(cursor);
+        const auto* parent = std::as_const(world).Get<ParentComponent>(cursor);
         if (!parent) break;
         cursor = parent->parent;
     }
@@ -115,7 +115,7 @@ bool ApplyTransformValue(EditorFrameContext& ctx, EntityID entity, TransformClip
     if (!ctx.world.IsAlive(entity)) return false;
     TransformPose parentPose;
     if (space == EditorTransformSpace::World)
-        if (const auto* parent = ctx.world.Get<ParentComponent>(entity))
+        if (const auto* parent = std::as_const(ctx.world).Get<ParentComponent>(entity))
             if (ctx.world.IsAlive(parent->parent) && !ReadWorldPose(ctx.world, parent->parent, parentPose)) return false;
     if (!ctx.world.Has<TransformComponent>(entity))
     {
@@ -169,7 +169,7 @@ void DrawPasteComponentAsNewItem(EditorFrameContext& ctx, EntityID entity)
 
 bool CopyTransformToClipboard(EditorFrameContext& ctx, EntityID entity, TransformClipboardPart part)
 {
-    const auto* component = ctx.world.Get<TransformComponent>(entity);
+    const auto* component = std::as_const(ctx.world).Get<TransformComponent>(entity);
     if (!component) return false;
     const TransformComponent source = *component;
     const auto space = ctx.state.transformSpace;

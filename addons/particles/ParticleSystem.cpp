@@ -121,7 +121,7 @@ ParticleID ParticleSystem::SpawnParticle(const ecs::World& world, EntityID emitt
 {
     if (!Finite(position) || !world.IsAlive(emitter))
         return NULL_PARTICLE;
-    const auto* params = world.Get<ParticleEmitterComponent>(emitter);
+    const auto* params = std::as_const(world).Get<ParticleEmitterComponent>(emitter);
     if (!params || params->maxParticles == 0u)
         return NULL_PARTICLE;
     if (const auto existing = m_emitters.find(emitter); existing != m_emitters.end() &&
@@ -132,7 +132,7 @@ ParticleID ParticleSystem::SpawnParticle(const ecs::World& world, EntityID emitt
     state.params = *params;
     RefreshLook(state);
     WorldTransformComponent transform{};
-    if (const auto* source = world.Get<WorldTransformComponent>(emitter))
+    if (const auto* source = std::as_const(world).Get<WorldTransformComponent>(emitter))
         transform = *source;
     state.floorY = FloorHeight(*params, transform.position);
     transform.position = position;
@@ -413,7 +413,7 @@ void ParticleSystem::CollectFinishedEffects(const ecs::World& world, std::vector
             const EntityID id = pending[i];
             if (world.Has<ParticleEmitterComponent>(id) && !IsFinished(id))
                 finished = false;
-            if (const auto* children = world.Get<ChildrenComponent>(id))
+            if (const auto* children = std::as_const(world).Get<ChildrenComponent>(id))
                 pending.insert(pending.end(), children->children.begin(), children->children.end());
         }
         if (finished)

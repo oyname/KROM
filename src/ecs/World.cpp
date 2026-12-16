@@ -10,9 +10,17 @@
 
 namespace engine::ecs {
 
+namespace {
+std::atomic<uint64_t> g_nextWorldInstanceId{0u};
+}
+
 World::World(ComponentMetaRegistry& componentMetaRegistry)
-    : m_componentMetaRegistry(&componentMetaRegistry)
+    : m_typeVersions(std::make_unique<std::atomic<uint64_t>[]>(MAX_COMPONENT_TYPES))
+    , m_instanceId(g_nextWorldInstanceId.fetch_add(1u, std::memory_order_relaxed) + 1u)
+    , m_componentMetaRegistry(&componentMetaRegistry)
 {
+    for (uint32_t i = 0u; i < MAX_COMPONENT_TYPES; ++i)
+        m_typeVersions[i].store(0u, std::memory_order_relaxed);
     // Reserve für typische Szenengrößen - vermeidet frühe Reallocations
     m_generations.reserve(1024u);
     m_alive.reserve(1024u);
@@ -84,13 +92,17 @@ void World::DestroyEntity(EntityID id)
     AssertStructuralMutationAllowed("World::DestroyEntity");
     if (!IsAlive(id)) return;
     ++m_structureVersion;
+    m_destroyVersion = NextChangeVersion();
 
     const EntityIndex idx = id.Index();
     EntityRecord& rec     = m_records[idx];
 
     if (rec.archetype)
     {
+        for (const uint32_t typeId : rec.archetype->GetTypeIds())
+            MarkType(typeId, m_destroyVersion);
         auto swap = rec.archetype->Free(rec.chunkIndex, rec.slotIndex);
+        MarkStructure(*rec.archetype, rec.chunkIndex);
         if (swap.swapped)
         {
             EntityRecord& movedRec  = m_records[swap.movedEntity.Index()];
@@ -135,6 +147,7 @@ void World::Remove(EntityID id, uint32_t typeId)
     auto* newArchetype = GetOrCreateArchetype(oldSignature.Without(typeId));
     const auto slot = MigrateEntity(id, record, oldSignature, newArchetype, typeId);
     record = {newArchetype, slot.chunkIndex, slot.slotIndex};
+    MarkType(typeId, NextChangeVersion());
 }
 
 // ---------------------------------------------------------------------------
@@ -173,6 +186,7 @@ Archetype::Slot World::MigrateEntity(EntityID id,
 {
     // Slot im Ziel-Archetype allozieren
     Archetype::Slot newSlot = newArch->Allocate(id);
+    MarkStructure(*newArch, newSlot.chunkIndex);
 
     if (oldRec.archetype)
     {
@@ -207,6 +221,7 @@ Archetype::Slot World::MigrateEntity(EntityID id,
 void World::FreeWithoutDestruct(const EntityRecord& rec, uint32_t skipTypeId)
 {
     const auto swap = rec.archetype->FreeMigrated(rec.chunkIndex, rec.slotIndex, skipTypeId);
+    MarkStructure(*rec.archetype, rec.chunkIndex);
     if (swap.swapped)
     {
         // Record der verschobenen Entity aktualisieren

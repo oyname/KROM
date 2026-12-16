@@ -168,11 +168,10 @@ struct GraphicsConfig
     bool visible = true;
     // false: Audio laeuft ohne Ausgabegeraet (Sounds werden verwaltet, aber nicht hoerbar).
     bool audioDevice = true;
-    // VSync an → GPU Present blockiert bis zum nächsten Vblank (stabile Bildrate
-    // auf Monitor-Frequenz, aber dropped Frames verdoppeln das dt → sichtbares
-    // Ruckeln bei schweren Szenen). VSync aus → GPU läuft frei, dt ist klein und
-    // konsistent → flüssigste Kamerabewegung für Runtime-Anwendungen.
-    bool vsync = false;
+    // VSync: shown at the next refresh. SmoothVSync: VSync with frame pacing,
+    // every frame stays the same number of refreshes on screen (even frame times).
+    // Unlimited: no wait for the display, as many frames as CPU and GPU allow.
+    engine::platform::PresentMode presentMode = engine::platform::PresentMode::Unlimited;
     engine::platform::WindowMode windowMode = engine::platform::WindowMode::Windowed;
     std::array<float, 4> clearColor = {0.05f, 0.05f, 0.05f, 1.0f};
     engine::math::Vec3 ambientColor{0.02f, 0.02f, 0.03f};

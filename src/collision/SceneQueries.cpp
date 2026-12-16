@@ -1,4 +1,5 @@
 #include "collision/SceneQueries.hpp"
+#include <utility>
 #include "ecs/Components.hpp"
 #include <algorithm>
 #include <cmath>
@@ -121,7 +122,7 @@ void SceneQueries::BuildColliders(const ecs::World& world)
     world.View<OBBComponent>([&](EntityID id, const OBBComponent& obb) {
         if (obb.isTrigger)
             return;
-        const auto* transform = world.Get<WorldTransformComponent>(id);
+        const auto* transform = std::as_const(world).Get<WorldTransformComponent>(id);
         if (!transform)
             return;
         Entry entry{};
@@ -132,7 +133,7 @@ void SceneQueries::BuildColliders(const ecs::World& world)
         m_entries.push_back(entry);
     });
     world.View<ColliderComponent>([&](EntityID id, const ColliderComponent& collider) {
-        const auto* transform = world.Get<WorldTransformComponent>(id);
+        const auto* transform = std::as_const(world).Get<WorldTransformComponent>(id);
         if (!transform)
             return;
         Entry entry{};

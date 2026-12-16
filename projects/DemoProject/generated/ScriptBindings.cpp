@@ -16,6 +16,7 @@
 #include "../Assets/Scripts/Helicopter/HelicopterControl.hpp"
 #include "../Assets/Scripts/Helicopter/HelicopterHover.hpp"
 #include "../Assets/Scripts/Helicopter/HelicopterSimulator.hpp"
+#include "../Assets/Scripts/Stresstest/LevelSpawner.hpp"
 #include "../Assets/Scripts/Wuerfel/Move.hpp"
 #include "../Assets/Scripts/Wuerfel/MoveX.hpp"
 #include "../Assets/Scripts/Testraum/PlayerController.hpp"
@@ -142,6 +143,16 @@ extern "C" void KromRegisterGameScripts(engine::script::ScriptRegistry& registry
     registry.RegisterField<HelicopterSimulator>("HelicopterSimulator", "weathervane", engine::script::ScriptFieldType::Float, &HelicopterSimulator::weathervane);
     registry.RegisterField<HelicopterSimulator>("HelicopterSimulator", "showHud", engine::script::ScriptFieldType::Bool, &HelicopterSimulator::showHud);
     registry.RegisterField<HelicopterSimulator>("HelicopterSimulator", "startInSimulator", engine::script::ScriptFieldType::Bool, &HelicopterSimulator::startInSimulator);
+    registry.Register<LevelSpawner>("LevelSpawner");
+    registry.RegisterField<LevelSpawner>("LevelSpawner", "buildingPrefab", engine::script::ScriptFieldType::Prefab, &LevelSpawner::buildingPrefab);
+    registry.RegisterField<LevelSpawner>("LevelSpawner", "pillarPrefab", engine::script::ScriptFieldType::Prefab, &LevelSpawner::pillarPrefab);
+    registry.RegisterField<LevelSpawner>("LevelSpawner", "groundPrefab", engine::script::ScriptFieldType::Prefab, &LevelSpawner::groundPrefab);
+    registry.RegisterField<LevelSpawner>("LevelSpawner", "moverPrefab", engine::script::ScriptFieldType::Prefab, &LevelSpawner::moverPrefab);
+    registry.RegisterField<LevelSpawner>("LevelSpawner", "blocks", engine::script::ScriptFieldType::Int, &LevelSpawner::blocks);
+    registry.RegisterField<LevelSpawner>("LevelSpawner", "blockSize", engine::script::ScriptFieldType::Float, &LevelSpawner::blockSize);
+    registry.RegisterField<LevelSpawner>("LevelSpawner", "movers", engine::script::ScriptFieldType::Int, &LevelSpawner::movers);
+    registry.RegisterField<LevelSpawner>("LevelSpawner", "seed", engine::script::ScriptFieldType::Int, &LevelSpawner::seed);
+    registry.RegisterField<LevelSpawner>("LevelSpawner", "buildStatic", engine::script::ScriptFieldType::Bool, &LevelSpawner::buildStatic);
     registry.Register<Move>("Move");
     registry.RegisterField<Move>("Move", "speedPerSecond", engine::script::ScriptFieldType::Float, &Move::speedPerSecond);
     registry.RegisterField<Move>("Move", "target", engine::script::ScriptFieldType::Entity, &Move::target);

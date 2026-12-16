@@ -1,4 +1,5 @@
 #include "addons/probes/ProbeBoxFit.hpp"
+#include <utility>
 
 #include "addons/mesh_renderer/MeshSceneQueries.hpp"
 #include "addons/probes/ProbeComponents.hpp"
@@ -36,7 +37,7 @@ float MedianWallDistance(const ecs::World& world, const assets::AssetRegistry& r
             bool found = false;
             for (const EntityID entity : meshes)
             {
-                if (const auto* bounds = world.Get<BoundsComponent>(entity))
+                if (const auto* bounds = std::as_const(world).Get<BoundsComponent>(entity))
                 {
                     float sphereDistance = 0.f;
                     if (!collision::SceneQueries::IntersectRaySphere(
@@ -69,7 +70,7 @@ float MedianWallDistance(const ecs::World& world, const assets::AssetRegistry& r
 std::optional<ProbeBoxFit> FitProbeBox(const ecs::World& world, const assets::AssetRegistry& registry,
                                        EntityID probeEntity)
 {
-    const auto* transform = world.Get<WorldTransformComponent>(probeEntity);
+    const auto* transform = std::as_const(world).Get<WorldTransformComponent>(probeEntity);
     if (!transform || !world.Has<ReflectionProbeComponent>(probeEntity))
         return std::nullopt;
 

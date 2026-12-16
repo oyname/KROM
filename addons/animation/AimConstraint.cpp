@@ -2,6 +2,7 @@
 // KROM Engine - addons/animation/AimConstraint.cpp
 // =============================================================================
 #include "addons/animation/AimConstraint.hpp"
+#include <utility>
 
 #include "ecs/Components.hpp"
 
@@ -265,9 +266,9 @@ math::Mat4 WorldFromLocalTransforms(const ecs::World& world, EntityID entity)
     math::Mat4 matrix = math::Mat4::Identity();
     for (uint32_t depth = 0u; entity.IsValid() && world.IsAlive(entity) && depth < 1024u; ++depth)
     {
-        if (const auto* tf = world.Get<TransformComponent>(entity))
+        if (const auto* tf = std::as_const(world).Get<TransformComponent>(entity))
             matrix = math::Mat4::TRS(tf->localPosition, tf->localRotation, tf->localScale) * matrix;
-        const auto* parent = world.Get<ParentComponent>(entity);
+        const auto* parent = std::as_const(world).Get<ParentComponent>(entity);
         entity = parent ? parent->parent : NULL_ENTITY;
     }
     return matrix;

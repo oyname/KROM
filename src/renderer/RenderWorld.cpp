@@ -50,104 +50,48 @@ RenderFeatureDataSlot RenderFeatureDataRegistry::Find(std::type_index type) cons
 }
 
 // =============================================================================
-// DrawList::Sort - Radix-Sort 64-Bit nach SortKey (2-Pass, 32 Bit je Pass)
-// Stabiler als std::sort für große Listen; fällt auf std::sort zurück wenn klein.
+// DrawList::Sort - stable LSD radix sort by the 64-bit SortKey
+// Sorts (key, index) pairs, 8 bits per pass, and moves every DrawItem once at
+// the end: a DrawItem is about 100 bytes, a pair 16. A pass whose byte is the same
+// for all items changes nothing and is skipped (the pass id byte, mostly).
+// Same order as a stable sort by key; std::sort below 33 items as before.
 // =============================================================================
 static void RadixSort64(std::vector<DrawItem>& items)
 {
     const size_t n = items.size();
     if (n <= 32u) { std::sort(items.begin(), items.end()); return; }
 
-    std::vector<DrawItem> tmp(n);
-
-    // Pass 1: untere 32 Bit
+    struct KeyIndex { uint64_t key; uint32_t index; };
+    std::vector<KeyIndex> keys(n), tmp(n);
+    uint32_t counts[8][256] = {};
+    for (size_t i = 0u; i < n; ++i)
     {
-        uint32_t counts[256] = {};
-        for (const auto& it : items)
-            ++counts[it.sortKey.value & 0xFFu];
-        uint32_t offsets[256] = {};
-        for (int i = 1; i < 256; ++i)
-            offsets[i] = offsets[i-1] + counts[i-1];
-        for (const auto& it : items)
-            tmp[offsets[it.sortKey.value & 0xFFu]++] = it;
-
-        items.swap(tmp);
-        std::fill(std::begin(counts), std::end(counts), 0u);
-
-        for (const auto& it : items)
-            ++counts[(it.sortKey.value >> 8u) & 0xFFu];
-        std::fill(std::begin(offsets), std::end(offsets), 0u);
-        for (int i = 1; i < 256; ++i)
-            offsets[i] = offsets[i-1] + counts[i-1];
-        for (const auto& it : items)
-            tmp[offsets[(it.sortKey.value >> 8u) & 0xFFu]++] = it;
-
-        items.swap(tmp);
-        std::fill(std::begin(counts), std::end(counts), 0u);
-
-        for (const auto& it : items)
-            ++counts[(it.sortKey.value >> 16u) & 0xFFu];
-        std::fill(std::begin(offsets), std::end(offsets), 0u);
-        for (int i = 1; i < 256; ++i)
-            offsets[i] = offsets[i-1] + counts[i-1];
-        for (const auto& it : items)
-            tmp[offsets[(it.sortKey.value >> 16u) & 0xFFu]++] = it;
-
-        items.swap(tmp);
-        std::fill(std::begin(counts), std::end(counts), 0u);
-
-        for (const auto& it : items)
-            ++counts[(it.sortKey.value >> 24u) & 0xFFu];
-        std::fill(std::begin(offsets), std::end(offsets), 0u);
-        for (int i = 1; i < 256; ++i)
-            offsets[i] = offsets[i-1] + counts[i-1];
-        for (const auto& it : items)
-            tmp[offsets[(it.sortKey.value >> 24u) & 0xFFu]++] = it;
-        items.swap(tmp);
+        const uint64_t key = items[i].sortKey.value;
+        keys[i] = KeyIndex{ key, static_cast<uint32_t>(i) };
+        for (uint32_t b = 0u; b < 8u; ++b)
+            ++counts[b][(key >> (8u * b)) & 0xFFu];
     }
-
-    // Pass 2: obere 32 Bit
+    for (uint32_t b = 0u; b < 8u; ++b)
     {
-        uint32_t counts[256] = {};
-        for (const auto& it : items)
-            ++counts[(it.sortKey.value >> 32u) & 0xFFu];
-        uint32_t offsets[256] = {};
-        for (int i = 1; i < 256; ++i)
-            offsets[i] = offsets[i-1] + counts[i-1];
-        for (const auto& it : items)
-            tmp[offsets[(it.sortKey.value >> 32u) & 0xFFu]++] = it;
-        items.swap(tmp);
-        std::fill(std::begin(counts), std::end(counts), 0u);
-
-        for (const auto& it : items)
-            ++counts[(it.sortKey.value >> 40u) & 0xFFu];
-        std::fill(std::begin(offsets), std::end(offsets), 0u);
-        for (int i = 1; i < 256; ++i)
-            offsets[i] = offsets[i-1] + counts[i-1];
-        for (const auto& it : items)
-            tmp[offsets[(it.sortKey.value >> 40u) & 0xFFu]++] = it;
-        items.swap(tmp);
-        std::fill(std::begin(counts), std::end(counts), 0u);
-
-        for (const auto& it : items)
-            ++counts[(it.sortKey.value >> 48u) & 0xFFu];
-        std::fill(std::begin(offsets), std::end(offsets), 0u);
-        for (int i = 1; i < 256; ++i)
-            offsets[i] = offsets[i-1] + counts[i-1];
-        for (const auto& it : items)
-            tmp[offsets[(it.sortKey.value >> 48u) & 0xFFu]++] = it;
-        items.swap(tmp);
-        std::fill(std::begin(counts), std::end(counts), 0u);
-
-        for (const auto& it : items)
-            ++counts[(it.sortKey.value >> 56u) & 0xFFu];
-        std::fill(std::begin(offsets), std::end(offsets), 0u);
-        for (int i = 1; i < 256; ++i)
-            offsets[i] = offsets[i-1] + counts[i-1];
-        for (const auto& it : items)
-            tmp[offsets[(it.sortKey.value >> 56u) & 0xFFu]++] = it;
-        items.swap(tmp);
+        const uint32_t shift = 8u * b;
+        if (counts[b][(keys[0].key >> shift) & 0xFFu] == n)
+            continue;
+        uint32_t offsets[256];
+        uint32_t sum = 0u;
+        for (uint32_t v = 0u; v < 256u; ++v)
+        {
+            offsets[v] = sum;
+            sum += counts[b][v];
+        }
+        for (const KeyIndex& k : keys)
+            tmp[offsets[(k.key >> shift) & 0xFFu]++] = k;
+        keys.swap(tmp);
     }
+    std::vector<DrawItem> sorted;
+    sorted.reserve(n);
+    for (const KeyIndex& k : keys)
+        sorted.push_back(std::move(items[k.index]));
+    items.swap(sorted);
 }
 
 void DrawList::Sort()
@@ -180,10 +124,10 @@ namespace {
         && a.boneBuffer == b.boneBuffer;
 }
 
+// CanMergeInstancedDraw for an item that uses the instanced shader (checked by
+// the caller); passSortMode: RenderPassSort of its list.
 [[nodiscard]] bool CanMergeInstancedDraw(const DrawItem& item,
-                                         RenderPassID passId,
-                                         const MaterialSystem& materials,
-                                         const RenderPassRegistry& renderPassRegistry,
+                                         RenderPassSortMode passSortMode,
                                          bool structuredPerObjectEnabled) noexcept
 {
     if (!structuredPerObjectEnabled)
@@ -192,11 +136,7 @@ namespace {
         return false;
     if (item.boneBuffer.IsValid())
         return false;
-    if (!UsesInstancedShader(item, materials))
-        return false;
-
-    const RenderPassSortMode sortMode = RenderPassSort(renderPassRegistry, passId);
-    return sortMode != RenderPassSortMode::BackToFront;
+    return passSortMode != RenderPassSortMode::BackToFront;
 }
 
 // Grows target's AABB so it also encloses source. Without bounds on either side
@@ -228,6 +168,7 @@ void OptimizeRenderQueueForInstancing(RenderQueue& queue,
 {
     queue.instanceObjectConstants.clear();
     queue.instanceEntities.clear();
+    queue.instanceBounds.clear();
     if (!structuredPerObjectEnabled || queue.objectConstants.empty())
         return;
 
@@ -236,6 +177,7 @@ void OptimizeRenderQueueForInstancing(RenderQueue& queue,
         instanceCountUpperBound += list.items.size();
     queue.instanceObjectConstants.reserve(instanceCountUpperBound);
     queue.instanceEntities.reserve(instanceCountUpperBound);
+    queue.instanceBounds.reserve(instanceCountUpperBound);
 
     for (DrawList& list : queue.lists)
     {
@@ -244,20 +186,32 @@ void OptimizeRenderQueueForInstancing(RenderQueue& queue,
 
         std::vector<DrawItem> optimized;
         optimized.reserve(list.items.size());
+        // Per list: the sort mode of its pass; per material (sorted lists keep a
+        // material together): whether it uses the instanced shader.
+        const RenderPassSortMode passSortMode = RenderPassSort(renderPassRegistry, list.passId);
+        MaterialHandle lastMaterial = MaterialHandle::Invalid();
+        bool lastInstanced = false;
 
         for (DrawItem item : list.items)
         {
             item.instanceCount = 1u;
 
+            if (item.material != lastMaterial)
+            {
+                lastMaterial = item.material;
+                lastInstanced = UsesInstancedShader(item, materials);
+            }
             const bool usesStructuredPerObject =
                 item.hasGpuData() &&
-                UsesInstancedShader(item, materials) &&
+                lastInstanced &&
                 item.cbOffset < queue.objectConstants.size();
             if (usesStructuredPerObject)
             {
                 item.firstInstance = static_cast<uint32_t>(queue.instanceObjectConstants.size());
                 queue.instanceObjectConstants.push_back(queue.objectConstants[item.cbOffset]);
                 queue.instanceEntities.push_back(item.entity);
+                queue.instanceBounds.push_back(
+                    RenderQueue::InstanceBounds{ item.boundsCenter, item.boundsExtents, item.submeshIndex, item.realBounds });
             }
             else
             {
@@ -265,8 +219,7 @@ void OptimizeRenderQueueForInstancing(RenderQueue& queue,
             }
 
             const bool canMerge = usesStructuredPerObject &&
-                CanMergeInstancedDraw(item, list.passId, materials,
-                                      renderPassRegistry, structuredPerObjectEnabled);
+                CanMergeInstancedDraw(item, passSortMode, structuredPerObjectEnabled);
             if (canMerge && !optimized.empty())
             {
                 DrawItem& previous = optimized.back();
@@ -315,6 +268,7 @@ void RenderSceneStorage::AddRenderable(EntityID entity, MeshHandle mesh, Materia
     proxy.boundsCenter    = boundsCenter;
     proxy.boundsExtents   = boundsExtents;
     proxy.boundsRadius    = boundsRadius;
+    proxy.realBounds      = true;   // given by the caller
     proxy.layerMask       = layerMask;
     proxy.castShadows     = castShadows;
     proxy.visible         = true;
@@ -398,12 +352,65 @@ float RenderSceneStorage::ComputeLinearDepth(const math::Vec3& worldPos,
 // RenderWorld - BuildDrawLists
 // =============================================================================
 
-DrawItem RenderSceneStorage::BuildDrawItem(const RenderProxy& proxy,
-                                     const MaterialSystem& materials,
-                                     const RenderPassRegistry& renderPassRegistry,
-                                     float linearDepth,
-                                     bool  isShadow,
-                                     uint32_t submissionOrder) const noexcept
+namespace {
+
+// What a draw item needs from its material, the same for all its proxies in a frame.
+// BuildPipelineKey builds a PipelineDesc (with heap vectors) and hashes it: once
+// per material instead of once per proxy and pass.
+struct MaterialDrawInfo
+{
+    MaterialHandle     material;
+    bool               castShadows = true;   // MaterialDesc::renderPolicy, true without a desc
+    RenderPassID       opaquePass = StandardRenderPasses::Opaque();
+    RenderPassSortMode opaqueSort = RenderPassSortMode::FrontToBack;
+    RenderPassSortMode shadowSort = RenderPassSortMode::FrontToBack;
+    uint32_t           pipeHash = 0u;
+};
+
+MaterialDrawInfo MakeMaterialDrawInfo(MaterialHandle material, const MaterialSystem& materials,
+                                      const RenderPassRegistry& renderPassRegistry) noexcept
+{
+    MaterialDrawInfo info;
+    info.material = material;
+    if (const MaterialDesc* desc = materials.GetDesc(material))
+        info.castShadows = desc->renderPolicy.castShadows;
+    const MaterialRuntimeDesc* runtime = MaterialRuntimeBridge::GetRuntimeDesc(materials, material);
+    info.opaquePass = runtime ? runtime->renderPass : StandardRenderPasses::Opaque();
+    info.opaqueSort = RenderPassSort(renderPassRegistry, info.opaquePass);
+    info.shadowSort = RenderPassSort(renderPassRegistry, StandardRenderPasses::Shadow());
+    info.pipeHash = material.IsValid()
+        ? static_cast<uint32_t>(MaterialRuntimeBridge::BuildPipelineKey(materials, material).Hash()) : 0u;
+    return info;
+}
+
+// Direct-mapped by material index; one per thread (not shared).
+class MaterialDrawCache
+{
+public:
+    MaterialDrawCache(const MaterialSystem& materials, const RenderPassRegistry& renderPassRegistry) noexcept
+        : m_materials(materials), m_registry(renderPassRegistry) {}
+
+    const MaterialDrawInfo& Get(MaterialHandle material) noexcept
+    {
+        Entry& e = m_entries[material.Index() & (kEntries - 1u)];
+        if (!e.used || e.info.material != material)
+        {
+            e.info = MakeMaterialDrawInfo(material, m_materials, m_registry);
+            e.used = true;
+        }
+        return e.info;
+    }
+
+private:
+    static constexpr uint32_t kEntries = 32u;
+    struct Entry { MaterialDrawInfo info; bool used = false; };
+    const MaterialSystem& m_materials;
+    const RenderPassRegistry& m_registry;
+    Entry m_entries[kEntries];
+};
+
+DrawItem MakeDrawItem(const RenderProxy& proxy, const MaterialDrawInfo& info, float linearDepth,
+                      bool isShadow, uint32_t submissionOrder) noexcept
 {
     DrawItem item;
     item.mesh         = proxy.mesh;
@@ -415,18 +422,12 @@ DrawItem RenderSceneStorage::BuildDrawItem(const RenderProxy& proxy,
     item.boundsCenter  = proxy.boundsCenter;
     item.boundsExtents = proxy.boundsExtents;
     item.hasBounds     = true;
+    item.realBounds    = proxy.realBounds;
 
-    const MaterialRuntimeDesc* runtime = MaterialRuntimeBridge::GetRuntimeDesc(materials, proxy.material);
-    const RenderPassID pass = isShadow
-        ? StandardRenderPasses::Shadow()
-        : (runtime ? runtime->renderPass : StandardRenderPasses::Opaque());
-
-    const uint32_t pipeHash = proxy.material.IsValid() ? static_cast<uint32_t>(MaterialRuntimeBridge::BuildPipelineKey(materials, proxy.material).Hash()) : 0u;
+    const RenderPassID pass = isShadow ? StandardRenderPasses::Shadow() : info.opaquePass;
     const uint32_t materialKey = proxy.material.IsValid() ? proxy.material.Index() : 0u;
     const uint8_t  layer    = 0u;
-    const RenderPassSortMode sortMode = RenderPassSort(renderPassRegistry, pass);
-
-    switch (sortMode)
+    switch (isShadow ? info.shadowSort : info.opaqueSort)
     {
     case RenderPassSortMode::BackToFront:
         item.sortKey = SortKey::ForBackToFront(pass, layer, linearDepth);
@@ -436,7 +437,7 @@ DrawItem RenderSceneStorage::BuildDrawItem(const RenderProxy& proxy,
         break;
     case RenderPassSortMode::FrontToBack:
     default:
-        item.sortKey = SortKey::ForFrontToBack(pass, layer, pipeHash, materialKey, linearDepth);
+        item.sortKey = SortKey::ForFrontToBack(pass, layer, info.pipeHash, materialKey, linearDepth);
         break;
     }
 
@@ -445,6 +446,29 @@ DrawItem RenderSceneStorage::BuildDrawItem(const RenderProxy& proxy,
     item.cbOffset = 0u;
     item.cbSize   = sizeof(PerObjectConstants);
     return item;
+}
+
+PerObjectConstants MakeObjectConstants(const RenderProxy& proxy) noexcept
+{
+    PerObjectConstants objCb;
+    std::memcpy(objCb.worldMatrix,     proxy.worldMatrix.Data(),     64u);
+    std::memcpy(objCb.worldMatrixInvT, proxy.worldMatrixInvT.Data(), 64u);
+    objCb.entityId[0] = static_cast<float>(proxy.entity.Index());
+    objCb.entityId[1] = objCb.entityId[2] = objCb.entityId[3] = 0.f;
+    return objCb;
+}
+
+} // namespace
+
+DrawItem RenderSceneStorage::BuildDrawItem(const RenderProxy& proxy,
+                                     const MaterialSystem& materials,
+                                     const RenderPassRegistry& renderPassRegistry,
+                                     float linearDepth,
+                                     bool  isShadow,
+                                     uint32_t submissionOrder) const noexcept
+{
+    return MakeDrawItem(proxy, MakeMaterialDrawInfo(proxy.material, materials, renderPassRegistry),
+                        linearDepth, isShadow, submissionOrder);
 }
 
 void RenderSceneStorage::BuildDrawLists(const math::Mat4& view,
@@ -474,12 +498,12 @@ void RenderSceneStorage::BuildDrawLists(const math::Mat4& view,
     if (!useParallel)
     {
         m_queue.objectConstants.reserve(n);
+        MaterialDrawCache cache(materials, renderPassRegistry);
         for (size_t i = 0u; i < n; ++i)
         {
             RenderProxy& proxy = m_proxies[i];
             proxy.visible = false;
 
-            const MaterialDesc* matDesc = materials.GetDesc(proxy.material);
             // Proxies ohne gültiges Material können weder korrekt gerendert noch als
             // Schatten-Caster ausgeführt werden (BindMaterialWithRange würde false
             // zurückgeben). Sie werden hier vollständig übersprungen, um zu verhindern
@@ -488,40 +512,32 @@ void RenderSceneStorage::BuildDrawLists(const math::Mat4& view,
             // kann und einen VK_ERROR_DEVICE_LOST auslöst.
             if (!proxy.material.IsValid())
                 continue;
+            const MaterialDrawInfo& info = cache.Get(proxy.material);
             const bool wouldCastShadow = proxy.castShadows &&
                 MatchesShadowCasterLayers(proxy.layerMask, layerMask) &&
-                (matDesc ? matDesc->renderPolicy.castShadows : true);
+                info.castShadows;
             const bool cameraLayerVisible = (proxy.layerMask & layerMask) != 0u;
             const bool cameraVisible = cameraLayerVisible && FrustumTest(proxy.boundsCenter, proxy.boundsExtents, frustumPlanes);
             if (!cameraVisible && !wouldCastShadow) continue;
 
             const float depth = ComputeLinearDepth(proxy.boundsCenter, view, nearZ, farZ);
 
-            PerObjectConstants objCb;
-            std::memcpy(objCb.worldMatrix,     proxy.worldMatrix.Data(),     64u);
-            std::memcpy(objCb.worldMatrixInvT, proxy.worldMatrixInvT.Data(), 64u);
-            objCb.entityId[0] = static_cast<float>(proxy.entity.Index());
-            objCb.entityId[1] = objCb.entityId[2] = objCb.entityId[3] = 0.f;
-
             const uint32_t cbIdx = static_cast<uint32_t>(m_queue.objectConstants.size());
-            m_queue.objectConstants.push_back(objCb);
+            m_queue.objectConstants.push_back(MakeObjectConstants(proxy));
 
             if (cameraVisible)
             {
                 proxy.visible = true;
                 ++m_visibleCount;
 
-                const MaterialRuntimeDesc* runtime = MaterialRuntimeBridge::GetRuntimeDesc(materials, proxy.material);
-                const RenderPassID pass = runtime ? runtime->renderPass : StandardRenderPasses::Opaque();
-
-                DrawItem item = BuildDrawItem(proxy, materials, renderPassRegistry, depth, false, cbIdx);
+                DrawItem item = MakeDrawItem(proxy, info, depth, false, cbIdx);
                 item.cbOffset = cbIdx;
-                m_queue.GetOrCreateList(pass).Add(std::move(item));
+                m_queue.GetOrCreateList(info.opaquePass).Add(std::move(item));
             }
 
             if (wouldCastShadow)
             {
-                DrawItem shadowItem = BuildDrawItem(proxy, materials, renderPassRegistry, depth, true, cbIdx);
+                DrawItem shadowItem = MakeDrawItem(proxy, info, depth, true, cbIdx);
                 shadowItem.cbOffset = cbIdx;
                 m_queue.GetOrCreateList(StandardRenderPasses::Shadow()).Add(std::move(shadowItem));
             }
@@ -533,24 +549,21 @@ void RenderSceneStorage::BuildDrawLists(const math::Mat4& view,
     // Parallel path
     // Each invocation collects into its own chunk and hands it over tagged with the
     // first proxy index of its range. The merge below orders chunks by that index, so
-    // this code does not depend on how ParallelFor splits the range.
-    struct BatchEntry {
-        uint32_t           proxyIdx;
-        PerObjectConstants objCb;
-        RenderPassID       opaquePass;
-        DrawItem           opaqueItem;
-        DrawItem           shadowItem;
-        bool               hasShadow;
-        bool               cameraVisible;
-    };
-
-    // Visible-Flags vorab zurücksetzen (disjunkt im Parallel-Pass gesetzt)
+    // this code does not depend on how ParallelFor splits the range. A chunk keeps
+    // its object constants and items in arrays of their own (cbOffset local to the
+    // chunk), so the merge copies them as blocks; passOrder: the lists in the order
+    // their first item came, so the lists are created in the same order as entry by entry.
     for (auto& proxy : m_proxies)
         proxy.visible = false;
 
     struct BatchChunk {
-        size_t                  begin;
-        std::vector<BatchEntry> entries;
+        size_t                          begin = 0u;
+        std::vector<PerObjectConstants> objCbs;
+        std::vector<uint32_t>           visibleProxies;
+        std::vector<RenderPassID>       opaquePasses;   // per opaque item
+        std::vector<DrawItem>           opaqueItems;
+        std::vector<DrawItem>           shadowItems;
+        std::vector<RenderPassID>       passOrder;
     };
     std::vector<BatchChunk> batchResults;
     std::mutex              batchResultsMutex;
@@ -558,8 +571,18 @@ void RenderSceneStorage::BuildDrawLists(const math::Mat4& view,
     const jobs::TaskResult parallelResult = jobSystem->ParallelFor(n,
         [&](size_t begin, size_t end)
         {
-            std::vector<BatchEntry> results;
-            results.reserve(end - begin);
+            BatchChunk chunk;
+            chunk.begin = begin;
+            chunk.objCbs.reserve(end - begin);
+            chunk.opaqueItems.reserve(end - begin);
+            chunk.opaquePasses.reserve(end - begin);
+            chunk.shadowItems.reserve(end - begin);
+            MaterialDrawCache cache(materials, renderPassRegistry);
+            const auto notePass = [&](RenderPassID pass)
+            {
+                if (std::find(chunk.passOrder.begin(), chunk.passOrder.end(), pass) == chunk.passOrder.end())
+                    chunk.passOrder.push_back(pass);
+            };
 
             for (size_t i = begin; i < end; ++i)
             {
@@ -568,51 +591,40 @@ void RenderSceneStorage::BuildDrawLists(const math::Mat4& view,
                 // Proxies ohne gültiges Material überspringen (analog zum seriellen Pfad).
                 if (!proxy.material.IsValid())
                     continue;
-                const MaterialDesc* matDesc  = materials.GetDesc(proxy.material);
+                const MaterialDrawInfo& info = cache.Get(proxy.material);
                 const bool hasShadow = proxy.castShadows &&
                     MatchesShadowCasterLayers(proxy.layerMask, layerMask) &&
-                    (matDesc ? matDesc->renderPolicy.castShadows : true);
+                    info.castShadows;
                 const bool cameraLayerVisible = (proxy.layerMask & layerMask) != 0u;
                 const bool cameraVisible     = cameraLayerVisible && FrustumTest(proxy.boundsCenter, proxy.boundsExtents, frustumPlanes);
                 if (!cameraVisible && !hasShadow) continue;
 
                 const float depth = ComputeLinearDepth(proxy.boundsCenter, view, nearZ, farZ);
+                const uint32_t local = static_cast<uint32_t>(chunk.objCbs.size());
+                chunk.objCbs.push_back(MakeObjectConstants(proxy));
 
-                PerObjectConstants objCb;
-                std::memcpy(objCb.worldMatrix,     proxy.worldMatrix.Data(),     64u);
-                std::memcpy(objCb.worldMatrixInvT, proxy.worldMatrixInvT.Data(), 64u);
-                objCb.entityId[0] = static_cast<float>(proxy.entity.Index());
-                objCb.entityId[1] = objCb.entityId[2] = objCb.entityId[3] = 0.f;
-
-                RenderPassID opaquePass = StandardRenderPasses::Opaque();
-                DrawItem opaqueItem{};
                 if (cameraVisible)
                 {
-                    const MaterialRuntimeDesc* runtime = MaterialRuntimeBridge::GetRuntimeDesc(materials, proxy.material);
-                    opaquePass = runtime ? runtime->renderPass : StandardRenderPasses::Opaque();
+                    chunk.visibleProxies.push_back(static_cast<uint32_t>(i));
+                    notePass(info.opaquePass);
                     // Proxy-Index als submissionOrder → stabiler Sort auch ohne cbIdx
-                    opaqueItem = BuildDrawItem(proxy, materials, renderPassRegistry, depth, false,
-                                              static_cast<uint32_t>(i));
+                    DrawItem item = MakeDrawItem(proxy, info, depth, false, static_cast<uint32_t>(i));
+                    item.cbOffset = local;
+                    chunk.opaquePasses.push_back(info.opaquePass);
+                    chunk.opaqueItems.push_back(std::move(item));
                 }
 
-                DrawItem shadowItem{};
                 if (hasShadow)
-                    shadowItem = BuildDrawItem(proxy, materials, renderPassRegistry, depth, true,
-                                              static_cast<uint32_t>(i));
-
-                results.push_back(BatchEntry{
-                    static_cast<uint32_t>(i),
-                    objCb,
-                    opaquePass,
-                    std::move(opaqueItem),
-                    std::move(shadowItem),
-                    hasShadow,
-                    cameraVisible
-                });
+                {
+                    notePass(StandardRenderPasses::Shadow());
+                    DrawItem item = MakeDrawItem(proxy, info, depth, true, static_cast<uint32_t>(i));
+                    item.cbOffset = local;
+                    chunk.shadowItems.push_back(std::move(item));
+                }
             }
 
             std::lock_guard<std::mutex> lock(batchResultsMutex);
-            batchResults.push_back(BatchChunk{ begin, std::move(results) });
+            batchResults.push_back(std::move(chunk));
         },
         kMinBatch);
 
@@ -628,34 +640,48 @@ void RenderSceneStorage::BuildDrawLists(const math::Mat4& view,
     std::sort(batchResults.begin(), batchResults.end(),
               [](const BatchChunk& a, const BatchChunk& b) { return a.begin < b.begin; });
 
-    size_t totalEntries = 0u;
+    size_t totalEntries = 0u, totalShadow = 0u;
     for (const auto& batch : batchResults)
-        totalEntries += batch.entries.size();
-
+    {
+        totalEntries += batch.objCbs.size();
+        totalShadow += batch.shadowItems.size();
+    }
     m_queue.objectConstants.reserve(totalEntries);
 
     uint32_t visibleCount = 0u;
-    uint32_t cbIdx = 0u;
     for (auto& batch : batchResults)
     {
-        for (auto& entry : batch.entries)
+        const uint32_t base = static_cast<uint32_t>(m_queue.objectConstants.size());
+        m_queue.objectConstants.insert(m_queue.objectConstants.end(), batch.objCbs.begin(), batch.objCbs.end());
+        for (const RenderPassID pass : batch.passOrder)
+            (void)m_queue.GetOrCreateList(pass);
+        for (const uint32_t proxyIdx : batch.visibleProxies)
+            m_proxies[proxyIdx].visible = true;
+        visibleCount += static_cast<uint32_t>(batch.visibleProxies.size());
+
+        // Lists by index: GetOrCreateList may grow m_queue.lists.
+        RenderPassID lastPass = RenderPassID::Invalid();
+        size_t lastList = 0u;
+        for (size_t k = 0u; k < batch.opaqueItems.size(); ++k)
         {
-            m_queue.objectConstants.push_back(entry.objCb);
-
-            if (entry.cameraVisible)
+            if (k == 0u || batch.opaquePasses[k] != lastPass)
             {
-                m_proxies[entry.proxyIdx].visible = true;
-                ++visibleCount;
-                entry.opaqueItem.cbOffset = cbIdx;
-                m_queue.GetOrCreateList(entry.opaquePass).Add(std::move(entry.opaqueItem));
+                lastPass = batch.opaquePasses[k];
+                lastList = m_queue.indices.at(lastPass);
             }
-
-            if (entry.hasShadow)
+            DrawItem& item = batch.opaqueItems[k];
+            item.cbOffset += base;
+            m_queue.lists[lastList].Add(std::move(item));
+        }
+        if (!batch.shadowItems.empty())
+        {
+            DrawList& shadowList = m_queue.lists[m_queue.indices.at(StandardRenderPasses::Shadow())];
+            shadowList.items.reserve(totalShadow);
+            for (DrawItem& item : batch.shadowItems)
             {
-                entry.shadowItem.cbOffset = cbIdx;
-                m_queue.GetOrCreateList(StandardRenderPasses::Shadow()).Add(std::move(entry.shadowItem));
+                item.cbOffset += base;
+                shadowList.Add(std::move(item));
             }
-            ++cbIdx;
         }
     }
     m_visibleCount = visibleCount;

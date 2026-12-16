@@ -199,6 +199,7 @@ namespace engine::renderer::vulkan {
         bool Initialize();
         bool AcquireForFrame() override;
         void Present(bool vsync) override;
+        void SetPresentPacing(bool enabled) override;
         void Resize(uint32_t width, uint32_t height) override;
         void AcquireNextImage();
 
@@ -281,6 +282,8 @@ namespace engine::renderer::vulkan {
         bool m_recreatePending = false;
         uint64_t m_lastPresentId = 0u;   // per VkSwapchainKHR; 0 = none yet
         FramePacer m_pacer;
+        // Smooth VSync (default): present wait and pacer. Off: plain FIFO (VSync).
+        bool m_pacingEnabled = true;
         double m_refreshMs = 0.0;          // one refresh of the window's monitor; 0 = unknown
         uint32_t m_refreshQueryCountdown = 0u;
         bool m_hasPacingTimes = false;
@@ -350,6 +353,8 @@ namespace engine::renderer::vulkan {
         void SetScissor(int32_t x, int32_t y, uint32_t width, uint32_t height) override;
         void Draw(uint32_t vertexCount, uint32_t instanceCount = 1u, uint32_t firstVertex = 0u, uint32_t firstInstance = 0u) override;
         void DrawIndexed(uint32_t indexCount, uint32_t instanceCount = 1u, uint32_t firstIndex = 0u, int32_t vertexOffset = 0, uint32_t firstInstance = 0u) override;
+        void DrawIndirect(BufferHandle args, uint64_t byteOffset, uint32_t drawCount, uint32_t stride) override;
+        void DrawIndexedIndirect(BufferHandle args, uint64_t byteOffset, uint32_t drawCount, uint32_t stride) override;
         void Dispatch(uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ) override;
         void TransitionResource(BufferHandle buffer, ResourceState before, ResourceState after) override;
         void TransitionResource(TextureHandle texture, ResourceState before, ResourceState after) override;
@@ -581,6 +586,8 @@ namespace engine::renderer::vulkan {
         [[nodiscard]] uint64_t GetGpuTimestampFrameId() const noexcept override { return m_frameIndex; }
         void TakeCompletedGpuTimestamps(std::vector<GpuTimestampFrame>& out) override;
         [[nodiscard]] uint32_t GetDrawCallCount() const override { return m_totalDrawCalls; }
+        [[nodiscard]] bool SupportsDrawIndirect() const noexcept override { return m_drawIndirectFirstInstance; }
+        [[nodiscard]] bool SupportsMultiDrawIndirect() const noexcept { return m_multiDrawIndirect; }
         [[nodiscard]] const char* GetBackendName() const override { return "Vulkan"; }
         [[nodiscard]] engine::renderer::AdapterInfo GetAdapterInfo() const noexcept override
         {
@@ -880,7 +887,12 @@ namespace engine::renderer::vulkan {
             VkBuffer          dst = VK_NULL_HANDLE;
             bool              inFlight = false;
         };
-        static constexpr VkDeviceSize kMaxQueuedUploadBytes = 256u * 1024u;
+        // Larger uploads wait for the queue to run empty (ImmediateSubmit), which
+        // puts CPU and GPU work of a frame in a row. A scene's instance list (GI
+        // TLAS) passes 256 KB from about 1800 instances.
+        static constexpr VkDeviceSize kMaxQueuedUploadBytes = 16u * 1024u * 1024u;
+        // A slot's staging buffer far larger than the upload in it is given back.
+        static constexpr VkDeviceSize kQueuedUploadKeepBytes = 1u * 1024u * 1024u;
         std::array<QueuedUpload, 16u> m_queuedUploads{};
         uint32_t m_nextQueuedUpload = 0u;
         bool m_samplerAnisotropySupported = false;
@@ -888,6 +900,8 @@ namespace engine::renderer::vulkan {
         // Per-attachment blend states (MRT with masked extra targets).
         bool m_independentBlendSupported = false;
         bool m_imageCubeArraySupported = false;
+        bool m_drawIndirectFirstInstance = false;
+        bool m_multiDrawIndirect = false;
         VkQueryPool m_timestampQueryPool = VK_NULL_HANDLE;
         float m_timestampPeriod = 1.0f;
         bool m_timestampSupported = false;

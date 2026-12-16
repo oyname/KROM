@@ -26,7 +26,7 @@ bool RenderSystem::Initialize(DeviceFactory::BackendType backend,
     scDesc.width      = window.GetWidth();
     scDesc.height     = window.GetHeight();
     scDesc.bufferCount = 2u;
-    scDesc.vsync      = windowDesc.vsync;
+    scDesc.vsync      = platform::IsVSync(windowDesc.presentMode);
     scDesc.windowMode = windowDesc.windowMode;
     scDesc.debugName  = "MainSwapchain";
 
@@ -40,6 +40,7 @@ bool RenderSystem::Initialize(DeviceFactory::BackendType backend,
         m_transferCommandList = m_device->CreateCommandList(QueueType::Transfer);
     m_frameFence = m_device->CreateFence(0u);
     m_presentVsync = scDesc.vsync;
+    SetPresentMode(windowDesc.presentMode);
     m_gpuRuntime.Initialize(*m_device, std::max(3u, scDesc.bufferCount));
     m_shaderRuntime.SetGpuResourceRuntime(&m_gpuRuntime);
     if (!m_shaderRuntime.Initialize(*m_device))
@@ -139,6 +140,8 @@ bool RenderSystem::RenderFrame(const ecs::World& world,
     // into a buffer still in use wait for that buffer in UploadBufferData.
     bool allOffscreenOk = true;
     bool frameBegun = false;
+    float extractAllViewsMs = 0.0f;
+    uint32_t extractViews = 0u;
     for (const OffscreenRenderRequest& request : offscreenRequests)
     {
         if (!request.view || (!request.outputRT.IsValid() && !request.outputTex.IsValid()) ||
@@ -186,6 +189,8 @@ bool RenderSystem::RenderFrame(const ecs::World& world,
         };
 
         const bool ok = m_frameOrchestrator.Execute(offscreenContext, offscreenState);
+        extractAllViewsMs += offscreenState.execution.stats.extractMs;
+        ++extractViews;
         frameBegun = true;
         allOffscreenOk = allOffscreenOk && ok;
     }
@@ -228,9 +233,20 @@ bool RenderSystem::RenderFrame(const ecs::World& world,
     };
 
     const bool ok = m_frameOrchestrator.Execute(context, frameState);
+    m_stats.extractAllViewsMs = extractAllViewsMs + frameState.execution.stats.extractMs;
+    m_stats.extractViews = extractViews + 1u;
     if (ok)
         m_lastRenderSnapshot = std::move(frameState.extraction.snapshot);
     return allOffscreenOk && ok;
+}
+
+void RenderSystem::SetPresentMode(platform::PresentMode mode)
+{
+    m_presentMode = mode;
+    // The swapchain switches its present mode with the next Present (vsync flag).
+    m_presentVsync = platform::IsVSync(mode);
+    if (m_swapchain)
+        m_swapchain->SetPresentPacing(mode == platform::PresentMode::SmoothVSync);
 }
 
 void RenderSystem::SetGpuPassTimingEnabled(bool enabled)

@@ -404,6 +404,36 @@ void DX11CommandList::DrawIndexed(uint32_t idx, uint32_t inst, uint32_t firstIdx
     ++m_draws;
 }
 
+// D3D11 has no multi-draw: one call per record. SV_InstanceID does not include
+// StartInstanceLocation here either; the per-draw constants carry the base.
+void DX11CommandList::DrawIndirect(BufferHandle args, uint64_t byteOffset, uint32_t drawCount, uint32_t stride)
+{
+#ifdef _WIN32
+    const auto* entry = m_res->buffers.Get(args);
+    if (!entry || !entry->buffer)
+        return;
+    for (uint32_t i = 0u; i < drawCount; ++i)
+        m_ctx->DrawInstancedIndirect(entry->buffer, static_cast<UINT>(byteOffset + uint64_t(i) * stride));
+#else
+    (void)args; (void)byteOffset; (void)stride;
+#endif
+    m_draws += drawCount;
+}
+
+void DX11CommandList::DrawIndexedIndirect(BufferHandle args, uint64_t byteOffset, uint32_t drawCount, uint32_t stride)
+{
+#ifdef _WIN32
+    const auto* entry = m_res->buffers.Get(args);
+    if (!entry || !entry->buffer)
+        return;
+    for (uint32_t i = 0u; i < drawCount; ++i)
+        m_ctx->DrawIndexedInstancedIndirect(entry->buffer, static_cast<UINT>(byteOffset + uint64_t(i) * stride));
+#else
+    (void)args; (void)byteOffset; (void)stride;
+#endif
+    m_draws += drawCount;
+}
+
 void DX11CommandList::Dispatch(uint32_t gx, uint32_t gy, uint32_t gz)
 {
 #ifdef _WIN32

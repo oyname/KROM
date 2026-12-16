@@ -1,7 +1,9 @@
 #include "addons/mesh_renderer/MeshRendererExtraction.hpp"
+#include <utility>
 
 #include "addons/animation/AnimationComponents.hpp"
 #include "addons/mesh_renderer/MeshRendererComponents.hpp"
+#include "addons/mesh_renderer/MeshSceneCache.hpp"
 #include "assets/AssetRegistry.hpp"
 #include "ecs/Components.hpp"
 #include "ecs/HierarchyState.hpp"
@@ -13,15 +15,18 @@
 namespace engine::addons::mesh_renderer {
 namespace {
 
-[[nodiscard]] bool IsEntityActive(const ecs::World& world, EntityID entity) noexcept
+// Active, visible, and no hidden mesh above, in one walk up the parent chain
+// (three separate walks cost about 1 ms per frame with 5000 meshes).
+[[nodiscard]] bool IsMeshShown(const ecs::World& world, EntityID entity) noexcept
 {
-    return IsEntityActiveInHierarchy(world, entity);
-}
-
-[[nodiscard]] bool IsMeshVisibleInHierarchy(const ecs::World& world, EntityID entity) noexcept
-{
-    return IsEntityVisibleInHierarchy(world, entity) && AllHierarchyAncestors(world, entity, [&](EntityID id) {
-        const auto* mesh = world.Get<MeshComponent>(id);
+    return AllHierarchyAncestors(world, entity, [&](EntityID id) {
+        const auto* active = std::as_const(world).Get<ActiveComponent>(id);
+        if (active && !active->active)
+            return false;
+        const auto* visible = std::as_const(world).Get<VisibilityComponent>(id);
+        if (visible && !visible->visible)
+            return false;
+        const auto* mesh = std::as_const(world).Get<MeshComponent>(id);
         return !mesh || mesh->visible;
     });
 }
@@ -45,14 +50,16 @@ void FillProxyBase(renderer::RenderProxy&      p,
     p.boundsExtents = math::Vec3(1.f, 1.f, 1.f);
     p.boundsRadius  = 0.f;
 
-    if (const auto* b = world.Get<BoundsComponent>(id))
+    p.realBounds    = false;
+    if (const auto* b = std::as_const(world).Get<BoundsComponent>(id))
     {
         p.boundsCenter  = b->centerWorld;
         p.boundsExtents = b->extentsWorld;
         p.boundsRadius  = b->boundingSphere;
+        p.realBounds    = b->extentsWorld.x > 0.f || b->extentsWorld.y > 0.f || b->extentsWorld.z > 0.f;
     }
 
-    if (const auto* skin = world.Get<SkinComponent>(id))
+    if (const auto* skin = std::as_const(world).Get<SkinComponent>(id))
         p.boneBuffer = skin->gpuBuffer;
 }
 
@@ -108,11 +115,10 @@ CollectProxies(const ecs::World& world, const assets::AssetRegistry* assetReg)
             const WorldTransformComponent& wt,
             const MeshComponent& mesh)
         {
-            if (!IsEntityActive(world, id)) return;
             if (!mesh.mesh.IsValid())       return;
-            if (!IsMeshVisibleInHierarchy(world, id)) return;
+            if (!IsMeshShown(world, id))    return;
 
-            const auto* mat = world.Get<MaterialComponent>(id);
+            const auto* mat = std::as_const(world).Get<MaterialComponent>(id);
             // Wenn AssetRegistry verfügbar: pro Submesh einen Proxy mit dem
             // zugeordneten Material aus materialHandles emittieren.
             if (assetReg)
@@ -140,6 +146,15 @@ void ExtractToContext(const renderer::SceneExtractionContext& context)
     context.SubmitRenderables(CollectProxies(context.world, context.assetRegistry));
 }
 
+// With an asset registry (the engine path): the proxies of the static cache,
+// which builds only the chunks written since the last frame (MeshSceneCache).
+void ExtractCachedToContext(const renderer::SceneExtractionContext& context)
+{
+    ::engine::mesh_renderer::MeshSceneCache& cache = ::engine::mesh_renderer::MeshSceneCache::For(context.world);
+    cache.Update(context.world, context.assetRegistry);
+    context.SubmitRenderablesCopy(cache.Proxies());
+}
+
 // Zweistufiger paralleler Pass:
 // Pass 1 (seriell): Entity-IDs und Submesh-Zahl sammeln.
 // Pass 2 (parallel): Proxy-Slots parallel befüllen.
@@ -155,7 +170,7 @@ void ExtractToContextParallel(const renderer::SceneExtractionContext& context,
     // Expansion korrekt zu unterstützen.
     if (context.assetRegistry)
     {
-        context.SubmitRenderables(CollectProxies(world, context.assetRegistry));
+        ExtractCachedToContext(context);
         return;
     }
 
@@ -164,9 +179,8 @@ void ExtractToContextParallel(const renderer::SceneExtractionContext& context,
     world.View<WorldTransformComponent, MeshComponent>(
         [&](EntityID id, const WorldTransformComponent&, const MeshComponent& mesh)
         {
-            if (!IsEntityActive(world, id)) return;
             if (!mesh.mesh.IsValid())       return;
-            if (!IsMeshVisibleInHierarchy(world, id)) return;
+            if (!IsMeshShown(world, id))    return;
             entities.push_back(id);
         });
 
@@ -181,11 +195,11 @@ void ExtractToContextParallel(const renderer::SceneExtractionContext& context,
         for (size_t i = begin; i < end; ++i)
         {
             const EntityID id    = entities[i];
-            const auto*    wt   = world.Get<WorldTransformComponent>(id);
-            const auto*    mesh = world.Get<MeshComponent>(id);
+            const auto*    wt   = std::as_const(world).Get<WorldTransformComponent>(id);
+            const auto*    mesh = std::as_const(world).Get<MeshComponent>(id);
             if (!wt || !mesh) continue;
 
-            const auto* mat = world.Get<MaterialComponent>(id);
+            const auto* mat = std::as_const(world).Get<MaterialComponent>(id);
 
             renderer::RenderProxy& p = proxies[i];
             FillProxyBase(p, id, *wt, *mesh, world);
@@ -211,6 +225,12 @@ void ExtractToContextParallel(const renderer::SceneExtractionContext& context,
 
 } // namespace
 
+std::vector<renderer::RenderProxy> CollectRenderablesUncached(const ecs::World& world,
+                                                              const assets::AssetRegistry* registry)
+{
+    return CollectProxies(world, registry);
+}
+
 void ExtractRenderables(const ecs::World& world, renderer::RenderExtractionView extraction)
 {
     renderer::SceneExtractionContext context(world, extraction);
@@ -219,7 +239,9 @@ void ExtractRenderables(const ecs::World& world, renderer::RenderExtractionView 
 
 void ExtractRenderables(const renderer::SceneExtractionContext& context)
 {
-    if (context.jobSystem)
+    if (context.assetRegistry)
+        ExtractCachedToContext(context);
+    else if (context.jobSystem)
         ExtractToContextParallel(context, *context.jobSystem);
     else
         ExtractToContext(context);

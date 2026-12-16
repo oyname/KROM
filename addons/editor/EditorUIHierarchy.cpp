@@ -3,6 +3,7 @@
 // Hierarchie-Panel (Entity-Liste, Drag & Drop, Kontextmenue).
 // =============================================================================
 #include "addons/editor/EditorUIInternal.hpp"
+#include <utility>
 #include "core/PathUtf8.hpp"
 #include "ecs/HierarchyState.hpp"
 #include "addons/particles/ParticleComponents.hpp"
@@ -43,11 +44,11 @@ void FrameHierarchyEntity(EditorFrameContext& ctx, EntityID entity)
     {
         const EntityID id = pending.back();
         pending.pop_back();
-        if (const auto* children = ctx.world.Get<ChildrenComponent>(id))
+        if (const auto* children = std::as_const(ctx.world).Get<ChildrenComponent>(id))
             pending.insert(pending.end(), children->children.begin(), children->children.end());
 
-        const auto* mesh = ctx.world.Get<MeshComponent>(id);
-        const auto* bounds = ctx.world.Get<BoundsComponent>(id);
+        const auto* mesh = std::as_const(ctx.world).Get<MeshComponent>(id);
+        const auto* bounds = std::as_const(ctx.world).Get<BoundsComponent>(id);
         if (!mesh || !mesh->mesh.IsValid() || !mesh->visible || !bounds)
             continue;
 
@@ -97,6 +98,40 @@ void FrameHierarchyEntity(EditorFrameContext& ctx, EntityID entity)
 
 namespace detail {
 
+// The shown rows of the hierarchy in display order, built only when the
+// hierarchy changes (as Unity's TreeView and Unreal's Scene Outliner do):
+// sorting, parent tables, filtering and foldout lookups then cost nothing per
+// frame, and drawing walks only the rows in the visible part of the panel.
+struct HierarchyRow
+{
+    EntityID id;
+    ImGuiID  scope = 0u;            // ID of the parent's tree node (or the list): the row's ID seed
+    uint16_t depth = 0u;
+    bool     visibleSelf = false;   // passes the filter (else shown as a parent of a match)
+    bool     hasChildren = false;   // has a shown descendant: gets a foldout arrow
+    bool     open = false;
+};
+
+struct HierarchyRowCache
+{
+    const ecs::World*         world = nullptr;
+    uint64_t                  signature = 0u;
+    bool                      dirty = true;
+    std::vector<HierarchyRow> rows;
+    std::vector<EntityID>     shownRows;   // rows that pass the filter, for Shift+click ranges
+};
+
+static HierarchyRowCache& GetHierarchyRowCache()
+{
+    static HierarchyRowCache cache;
+    return cache;
+}
+
+static void HashCombine(uint64_t& h, uint64_t v) noexcept
+{
+    h ^= v + 0x9e3779b97f4a7c15ull + (h << 6u) + (h >> 2u);
+}
+
 void DrawEntityList(EditorFrameContext& ctx)
 {
     auto& highlighted = ctx.state.hierarchyHighlightedEntity;
@@ -113,7 +148,7 @@ void DrawEntityList(EditorFrameContext& ctx)
         {
             if (!revealAncestors.insert(ancestor.value).second)
                 break;
-            const auto* parent = ctx.world.Get<ParentComponent>(ancestor);
+            const auto* parent = std::as_const(ctx.world).Get<ParentComponent>(ancestor);
             ancestor = parent ? parent->parent : NULL_ENTITY;
         }
         ImGui::SetNextWindowCollapsed(false);
@@ -245,9 +280,35 @@ void DrawEntityList(EditorFrameContext& ctx)
     ImGui::Spacing();
     ImGui::Separator();
 
+    // What the shown rows depend on. Component adds and removes (types, parents,
+    // gizmo tags) change the structure version; reparenting and reordering only
+    // change values, read here in one dense pass. Names matter only for a search,
+    // which rebuilds every frame; the search state is part of the signature, so the
+    // first frame after a search was cleared rebuilds the unfiltered rows.
+    HierarchyRowCache& cache = GetHierarchyRowCache();
+    uint64_t signature = ctx.world.StructureVersion();
+    HashCombine(signature, ctx.world.EntityCount());
+    ctx.world.View<ParentComponent>([&](EntityID id, const ParentComponent& parent) {
+        HashCombine(signature, (static_cast<uint64_t>(id.value) << 32u) ^ parent.parent.value);
+    });
+    ctx.world.View<EditorHierarchyComponent>([&](EntityID id, const EditorHierarchyComponent& order) {
+        HashCombine(signature, (static_cast<uint64_t>(id.value) << 32u) ^ order.order);
+    });
+    HashCombine(signature, (showMeshes ? 1u : 0u) | (showCameras ? 2u : 0u) | (showLights ? 4u : 0u) |
+                           (showProbes ? 8u : 0u) | (showOther ? 16u : 0u) | (prefabMode ? 32u : 0u));
+    HashCombine(signature, searching ? 1u + std::hash<std::string>{}(searchLower) : 0u);
+    HashCombine(signature, highlighted.value);
+    HashCombine(signature, reveal.value);
+    HashCombine(signature, std::hash<std::string>{}(ctx.currentEditorSceneName));
+    HashCombine(signature, ctx.loadedEditorScenes.size());
+    HashCombine(signature, reinterpret_cast<uintptr_t>(ImGui::GetCurrentContext()));
+    HashCombine(signature, ImGui::GetCurrentWindow()->ID);
+    const bool rebuildRows = searching || cache.dirty || cache.world != &ctx.world || cache.signature != signature;
+
     // All entities in display order. The order is read once per entity, not in
     // the comparator: with thousands of entities the lookups dominate the sort.
     std::vector<EntityID> entities;
+    if (rebuildRows)
     {
         std::vector<std::pair<uint32_t, EntityID>> ordered;
         ordered.reserve(ctx.world.EntityCount());
@@ -266,16 +327,16 @@ void DrawEntityList(EditorFrameContext& ctx)
 
     auto passesFilter = [&](EntityID id) {
         // Laufzeit-Gizmo-Entities sind rein visuelle Hilfsobjekte — nie in der Liste anzeigen
-        if (ctx.world.Get<EditorRuntimeGizmoTag>(id) != nullptr)
+        if (std::as_const(ctx.world).Get<EditorRuntimeGizmoTag>(id) != nullptr)
             return false;
-        if (ctx.world.Get<EditorMaterialPreviewComponent>(id) != nullptr)
+        if (std::as_const(ctx.world).Get<EditorMaterialPreviewComponent>(id) != nullptr)
             return false;
-        if (ctx.world.Get<EditorAssetThumbnailComponent>(id) != nullptr)
+        if (std::as_const(ctx.world).Get<EditorAssetThumbnailComponent>(id) != nullptr)
             return false;
-        if (ctx.world.Get<EditorPreviewLightComponent>(id) != nullptr)
+        if (std::as_const(ctx.world).Get<EditorPreviewLightComponent>(id) != nullptr)
             return false;
         // Zweite Absicherung: Meshes auf dem Editor-Gizmo-Layer nie anzeigen
-        if (const auto* mc = ctx.world.Get<MeshComponent>(id))
+        if (const auto* mc = std::as_const(ctx.world).Get<MeshComponent>(id))
             if (mc->layerMask == renderer::LAYER_EDITOR_GIZMO ||
                 mc->layerMask == renderer::LAYER_EDITOR_GIZMO_DEPTH ||
                 mc->layerMask == renderer::LAYER_EDITOR_MATERIAL_PREVIEW ||
@@ -286,14 +347,14 @@ void DrawEntityList(EditorFrameContext& ctx)
             return true;
         if (searching)
         {
-            const auto* nc = ctx.world.Get<NameComponent>(id);
+            const auto* nc = std::as_const(ctx.world).Get<NameComponent>(id);
             if (!nc || lowerAscii(nc->name).find(searchLower) == std::string::npos)
                 return false;
         }
-        const bool isCamera = ctx.world.Get<CameraComponent>(id) != nullptr;
-        const bool isLight = ctx.world.Get<LightComponent>(id) != nullptr;
-        const bool isMesh = ctx.world.Get<MeshComponent>(id) != nullptr;
-        const bool isProbe = ctx.world.Get<ReflectionProbeComponent>(id) != nullptr;
+        const bool isCamera = std::as_const(ctx.world).Get<CameraComponent>(id) != nullptr;
+        const bool isLight = std::as_const(ctx.world).Get<LightComponent>(id) != nullptr;
+        const bool isMesh = std::as_const(ctx.world).Get<MeshComponent>(id) != nullptr;
+        const bool isProbe = std::as_const(ctx.world).Get<ReflectionProbeComponent>(id) != nullptr;
         const bool isOther = !isCamera && !isLight && !isMesh && !isProbe;
         // An object shows when any of its types is selected, so a mesh with a
         // reflection probe is found by "Reflection Probes" alone.
@@ -318,22 +379,22 @@ void DrawEntityList(EditorFrameContext& ctx)
         const AssetBrowserState::Icons* icons = ctx.state.assetBrowser ? &ctx.state.assetBrowser->icons : nullptr;
         const char* typePrefix = "[Entity]";
         const AssetBrowserState::Icon* icon = icons ? &icons->entity : nullptr;
-        if (ctx.world.Get<FolderComponent>(id) != nullptr)
+        if (std::as_const(ctx.world).Get<FolderComponent>(id) != nullptr)
         {
             typePrefix = "[Folder]";
             icon = icons ? &icons->folder : nullptr;
         }
-        else if (ctx.world.Get<PrefabInstanceComponent>(id) != nullptr)
+        else if (std::as_const(ctx.world).Get<PrefabInstanceComponent>(id) != nullptr)
         {
             typePrefix = "[Prefab]";
             icon = icons ? &icons->prefab : nullptr;
         }
-        else if (ctx.world.Get<CameraComponent>(id) != nullptr)
+        else if (std::as_const(ctx.world).Get<CameraComponent>(id) != nullptr)
         {
             typePrefix = "[Camera]";
             icon = icons ? &icons->camera : nullptr;
         }
-        else if (const auto* light = ctx.world.Get<LightComponent>(id))
+        else if (const auto* light = std::as_const(ctx.world).Get<LightComponent>(id))
         {
             typePrefix = "[Light]";
             if (icons)
@@ -346,22 +407,22 @@ void DrawEntityList(EditorFrameContext& ctx)
                 }
             }
         }
-        else if (ctx.world.Get<ParticleEmitterComponent>(id) != nullptr)
+        else if (std::as_const(ctx.world).Get<ParticleEmitterComponent>(id) != nullptr)
         {
             typePrefix = "[Particle]";
             icon = icons ? &icons->particleEmitter : nullptr;
         }
-        else if (ctx.world.Get<AudioSourceComponent>(id) != nullptr)
+        else if (std::as_const(ctx.world).Get<AudioSourceComponent>(id) != nullptr)
         {
             typePrefix = "[Audio]";
             icon = icons ? &icons->audioSource : nullptr;
         }
-        else if (ctx.world.Get<ReflectionProbeComponent>(id) != nullptr)
+        else if (std::as_const(ctx.world).Get<ReflectionProbeComponent>(id) != nullptr)
         {
             typePrefix = "[Probe]";
             icon = icons ? &icons->reflectionProbe : nullptr;
         }
-        else if (ctx.world.Get<MeshComponent>(id) != nullptr)
+        else if (std::as_const(ctx.world).Get<MeshComponent>(id) != nullptr)
         {
             typePrefix = "[Mesh]";
             icon = icons ? &icons->mesh : nullptr;
@@ -370,7 +431,7 @@ void DrawEntityList(EditorFrameContext& ctx)
             icon = nullptr;
 
         const char* name = nullptr;
-        if (const auto* nc = ctx.world.Get<NameComponent>(id))
+        if (const auto* nc = std::as_const(ctx.world).Get<NameComponent>(id))
             name = nc->name.c_str();
 
         if (icon)
@@ -389,7 +450,7 @@ void DrawEntityList(EditorFrameContext& ctx)
     };
 
     auto isDirectChildOf = [&](EntityID child, EntityID parent) {
-        const auto* pc = ctx.world.Get<ParentComponent>(child);
+        const auto* pc = std::as_const(ctx.world).Get<ParentComponent>(child);
         return pc && pc->parent == parent;
     };
 
@@ -407,7 +468,7 @@ void DrawEntityList(EditorFrameContext& ctx)
     std::vector<uint32_t> nextSibling(rowCount, kNoRow);
     for (uint32_t row = 0u; row < rowCount; ++row)
     {
-        const auto* pc = ctx.world.Get<ParentComponent>(entities[row]);
+        const auto* pc = std::as_const(ctx.world).Get<ParentComponent>(entities[row]);
         if (!pc || !pc->parent.IsValid() || pc->parent.Index() >= indexEnd)
             continue;
         const uint32_t parentIndex = static_cast<uint32_t>(pc->parent.Index());
@@ -451,32 +512,12 @@ void DrawEntityList(EditorFrameContext& ctx)
     bool mouseOverRow = false;
     bool hierarchyStateChanged = false;
 
-    // Rows outside the visible part of the panel are not built: they only add
-    // their height, handed to ImGui as one spacer before the next built row.
-    // With thousands of entities the panel otherwise costs tens of milliseconds.
-    static float rowPitch = 0.f;   // height of one row incl. spacing, measured on built rows
-    if (rowPitch <= 0.f)
-        rowPitch = ImGui::GetTextLineHeightWithSpacing();
-    const ImRect listClip = ImGui::GetCurrentWindow()->InnerClipRect;
-    float skippedHeight = 0.f;
-    // Shown rows in display order. Shift+click selects a range from the rows
-    // of the previous frame, since rows below the click are not walked yet.
-    static std::vector<EntityID> shownRows;
-    static std::vector<EntityID> previousShownRows;
-    previousShownRows.swap(shownRows);
-    shownRows.clear();
-    auto flushSkippedRows = [&] {
-        if (skippedHeight <= 0.f)
-            return;
-        ImGui::Dummy(ImVec2(0.f, std::max(0.f, skippedHeight - ImGui::GetStyle().ItemSpacing.y)));
-        skippedHeight = 0.f;
-    };
-    // Foldout state saved with the scene (see the built rows below), or null.
-    auto storedFoldout = [&](EntityID id) -> const bool* {
-        const auto* guid = !prefabMode ? ctx.world.Get<GuidComponent>(id) : nullptr;
+    // Foldout state saved with the scene (by GUID), or null.
+    auto storedFoldout = [&](EntityID id) -> bool* {
+        const auto* guid = !prefabMode ? std::as_const(ctx.world).Get<GuidComponent>(id) : nullptr;
         if (!guid || guid->guid.empty())
             return nullptr;
-        const auto* origin = ctx.world.Get<EditorSceneTagComponent>(id);
+        const auto* origin = std::as_const(ctx.world).Get<EditorSceneTagComponent>(id);
         const std::string& scene = origin && !origin->sceneName.empty()
             ? origin->sceneName : ctx.currentEditorSceneName;
         const auto sceneIt = ctx.state.hierarchyOpenStates.find(scene);
@@ -485,51 +526,94 @@ void DrawEntityList(EditorFrameContext& ctx)
         const auto entityIt = sceneIt->second.find(guid->guid);
         return entityIt != sceneIt->second.end() ? &entityIt->second : nullptr;
     };
-
-    auto drawEntity = [&](auto&& self, uint32_t entityRow, uint32_t depth) -> void {
-        if (depth > 32u)
-            return;
-
-        const EntityID id = entities[entityRow];
-        const bool visibleSelf = rowPassesFilter(entityRow);
-        const bool visibleDescendant = hasVisibleDescendant(hasVisibleDescendant, entityRow, depth);
-        if (!visibleSelf && !visibleDescendant)
-            return;
-        if (visibleSelf)
-            shownRows.push_back(id);
-
-        // The row to reveal and its ancestors are always built: they may have to
-        // open and to scroll into view.
-        const float rowTop = ImGui::GetCursorScreenPos().y + skippedHeight;
-        if (revealAncestors.count(id.value) == 0 &&
-            (rowTop + rowPitch < listClip.Min.y - rowPitch || rowTop > listClip.Max.y + rowPitch))
+    // Saves a foldout: with the scene when the entity has a GUID, else in ImGui's storage.
+    auto saveFoldout = [&](EntityID id, ImGuiID nodeId, bool open) {
+        const auto* guid = !prefabMode && !searching ? std::as_const(ctx.world).Get<GuidComponent>(id) : nullptr;
+        const auto* origin = std::as_const(ctx.world).Get<EditorSceneTagComponent>(id);
+        const std::string& scene = origin && !origin->sceneName.empty()
+            ? origin->sceneName : ctx.currentEditorSceneName;
+        if (guid && !guid->guid.empty() && !scene.empty())
         {
-            skippedHeight += rowPitch;
-            if (visibleDescendant)
-            {
-                // Same id, open state and indent as the tree node of a built row.
-                const ImGuiID nodeId = ImGui::GetID(
-                    reinterpret_cast<void*>(static_cast<uintptr_t>(GetStableEditorEntityId(ctx, id))));
-                const bool* stored = searching ? nullptr : storedFoldout(id);
-                if (stored ? *stored : ImGui::GetStateStorage()->GetInt(nodeId, 1) != 0)
-                {
-                    ImGui::Indent();
-                    ImGui::PushOverrideID(nodeId);
-                    for (uint32_t row = firstChildRow(id); row != kNoRow; row = nextSibling[row])
-                    {
-                        if (isDirectChildOf(entities[row], id))
-                            self(self, row, depth + 1u);
-                    }
-                    ImGui::PopID();
-                    ImGui::Unindent();
-                }
-            }
-            return;
+            ctx.state.hierarchyOpenStates[scene][guid->guid] = open;
+            hierarchyStateChanged = true;
         }
-        flushSkippedRows();
-        const float rowStartY = ImGui::GetCursorPosY();
+        else
+            ImGui::GetStateStorage()->SetInt(nodeId, open ? 1 : 0);
+    };
+    // The tree node ID as a pushed tree would give it: the stable entity id hashed
+    // with the ID of the parent's node, so foldouts keep their ImGui state.
+    auto foldoutNodeId = [&](EntityID id, ImGuiID scope) {
+        const uintptr_t key = static_cast<uintptr_t>(GetStableEditorEntityId(ctx, id));
+        return ImHashData(&key, sizeof(key), scope);
+    };
 
-        const auto* origin = ctx.world.Get<EditorSceneTagComponent>(id);
+    // Search results get their own tree state: every parent of a hit starts open,
+    // and folding there leaves the saved foldouts of the scene unchanged.
+    if (searching)
+        ImGui::PushID("hierarchySearch");
+
+    if (rebuildRows)
+    {
+        cache.rows.clear();
+        cache.shownRows.clear();
+        // Without a saved state a row starts closed (prefab instances, imported
+        // models), except in search results and on the way to a revealed row.
+        auto buildRows = [&](auto&& self, uint32_t entityRow, uint32_t depth, ImGuiID scope) -> void {
+            if (depth > 32u)
+                return;
+            const EntityID id = entities[entityRow];
+            const bool visibleSelf = rowPassesFilter(entityRow);
+            const bool hasChildren = hasVisibleDescendant(hasVisibleDescendant, entityRow, depth);
+            if (!visibleSelf && !hasChildren)
+                return;
+            bool open = false;
+            const ImGuiID nodeId = foldoutNodeId(id, scope);
+            if (hasChildren)
+            {
+                if (id != reveal && revealAncestors.count(id.value) > 0)
+                {
+                    open = true;
+                    saveFoldout(id, nodeId, true);
+                }
+                else if (const bool* stored = searching ? nullptr : storedFoldout(id))
+                    open = *stored;
+                else
+                    open = ImGui::GetStateStorage()->GetInt(nodeId, searching ? 1 : 0) != 0;
+            }
+            cache.rows.push_back({id, scope, static_cast<uint16_t>(depth), visibleSelf, hasChildren, open});
+            if (visibleSelf)
+                cache.shownRows.push_back(id);
+            if (!open)
+                return;
+            for (uint32_t row = firstChildRow(id); row != kNoRow; row = nextSibling[row])
+                if (isDirectChildOf(entities[row], id))
+                    self(self, row, depth + 1u, nodeId);
+        };
+        const ImGuiID listScope = ImGui::GetCurrentWindow()->IDStack.back();
+        for (uint32_t row = 0u; row < rowCount; ++row)
+        {
+            const auto* pc = std::as_const(ctx.world).Get<ParentComponent>(entities[row]);
+            if (pc && pc->parent.IsValid() && ctx.world.IsAlive(pc->parent))
+                continue;
+            buildRows(buildRows, row, 0u, listScope);
+        }
+        cache.world = &ctx.world;
+        cache.signature = signature;
+        cache.dirty = false;
+    }
+
+    // Indent per depth level, as a pushed tree node would add it.
+    const float indentStep = ImGui::GetStyle().IndentSpacing;
+    auto drawRow = [&](const HierarchyRow& row) -> void {
+        const EntityID id = row.id;
+        if (!ctx.world.IsAlive(id))
+            return;   // destroyed earlier in this frame; the rows are rebuilt next frame
+        const bool visibleSelf = row.visibleSelf;
+        const bool visibleDescendant = row.hasChildren;
+        if (row.depth > 0u)
+            ImGui::Indent(indentStep * static_cast<float>(row.depth));
+
+        const auto* origin = std::as_const(ctx.world).Get<EditorSceneTagComponent>(id);
         const bool carriedOver = !prefabMode && !ctx.currentEditorSceneName.empty() &&
             origin && !origin->sceneName.empty() && origin->sceneName != ctx.currentEditorSceneName &&
             ctx.world.Has<EditorPersistentComponent>(id) &&
@@ -542,56 +626,39 @@ void DrawEntityList(EditorFrameContext& ctx)
 
         bool selected = (ctx.state.selectedEntity == id)
                      || IsEntityInMultiSelection(ctx.state, id);
+        // The children are rows of their own (indented by depth): no tree push.
         ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow |
                                    ImGuiTreeNodeFlags_SpanAvailWidth |
-                                   ImGuiTreeNodeFlags_DefaultOpen;
+                                   ImGuiTreeNodeFlags_NoTreePushOnOpen;
         if (selected)
             flags |= ImGuiTreeNodeFlags_Selected;
         if (!visibleDescendant)
-            flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
+            flags |= ImGuiTreeNodeFlags_Leaf;
 
         const bool dimmed = !visibleSelf || !IsEntityActiveInHierarchy(ctx.world, id) ||
             !IsEntityVisibleInHierarchy(ctx.world, id) || !AllHierarchyAncestors(ctx.world, id, [&](EntityID ancestor) {
-                const auto* mesh = ctx.world.Get<MeshComponent>(ancestor);
+                const auto* mesh = std::as_const(ctx.world).Get<MeshComponent>(ancestor);
                 return !mesh || mesh->visible;
             });
         if (dimmed)
             ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
 
-        // ImGui's tree storage lasts only for this process. Restore scene foldouts
-        // by GUID so renamed/reparented entities and remapped runtime IDs still match.
-        // Prefab preview entities belong to a separate, temporary world view.
-        const auto* guid = !prefabMode ? ctx.world.Get<GuidComponent>(id) : nullptr;
-        const std::string& scene = origin && !origin->sceneName.empty()
-            ? origin->sceneName : ctx.currentEditorSceneName;
-        // While searching the rows use their own open state (see the search ID scope).
-        const bool persistentFoldout = !searching && visibleDescendant && guid && !guid->guid.empty() && !scene.empty();
-        const bool* storedOpen = nullptr;
-        if (persistentFoldout)
-        {
-            const auto sceneIt = ctx.state.hierarchyOpenStates.find(scene);
-            if (sceneIt != ctx.state.hierarchyOpenStates.end())
-            {
-                const auto entityIt = sceneIt->second.find(guid->guid);
-                if (entityIt != sceneIt->second.end())
-                    storedOpen = &entityIt->second;
-            }
-            if (storedOpen)
-                ImGui::SetNextItemOpen(*storedOpen);
-        }
-        if (id != reveal && revealAncestors.count(id.value) > 0)
-            ImGui::SetNextItemOpen(true);
+        // The open state comes from the rows (saved foldout, ImGui storage or a
+        // reveal); a click on the arrow saves the new state and rebuilds the rows.
+        if (visibleDescendant)
+            ImGui::SetNextItemOpen(row.open);
+        const ImGuiID nodeId = foldoutNodeId(id, row.scope);
+        ImGui::PushOverrideID(row.scope);
         const bool open = ImGui::TreeNodeEx(
             reinterpret_cast<void*>(static_cast<uintptr_t>(GetStableEditorEntityId(ctx, id))),
             flags,
             "%s",
             label);
-        if (ImGui::GetCursorPosY() > rowStartY)
-            rowPitch = ImGui::GetCursorPosY() - rowStartY;
-        if (persistentFoldout && (storedOpen ? *storedOpen != open : !open || ImGui::IsItemToggledOpen()))
+        ImGui::PopID();
+        if (visibleDescendant && open != row.open)
         {
-            ctx.state.hierarchyOpenStates[scene][guid->guid] = open;
-            hierarchyStateChanged = true;
+            saveFoldout(id, nodeId, open);
+            cache.dirty = true;
         }
         const ImVec2 rowMin = ImGui::GetItemRectMin();
         const ImVec2 rowMax = ImGui::GetItemRectMax();
@@ -725,9 +792,9 @@ void DrawEntityList(EditorFrameContext& ctx)
             else if (ImGui::GetIO().KeyShift && anchor.IsValid() && anchor != id && ctx.world.IsAlive(anchor))
             {
                 // Range from the active row to the clicked one; the active row stays the anchor.
-                const auto first = std::find(previousShownRows.begin(), previousShownRows.end(), anchor);
-                const auto last  = std::find(previousShownRows.begin(), previousShownRows.end(), id);
-                if (first != previousShownRows.end() && last != previousShownRows.end())
+                const auto first = std::find(cache.shownRows.begin(), cache.shownRows.end(), anchor);
+                const auto last  = std::find(cache.shownRows.begin(), cache.shownRows.end(), id);
+                if (first != cache.shownRows.end() && last != cache.shownRows.end())
                 {
                     std::vector<EntityID> range = first < last ? std::vector<EntityID>(first, last + 1)
                                                                : std::vector<EntityID>(last, first + 1);
@@ -841,31 +908,24 @@ void DrawEntityList(EditorFrameContext& ctx)
         if (dimmed)
             ImGui::PopStyleColor();
 
-        if (visibleDescendant && open)
-        {
-            // The parent is checked again: a row drawn earlier in this frame may
-            // have moved the entity.
-            for (uint32_t row = firstChildRow(id); row != kNoRow; row = nextSibling[row])
-            {
-                if (isDirectChildOf(entities[row], id))
-                    self(self, row, depth + 1u);
-            }
-            ImGui::TreePop();
-        }
+        if (row.depth > 0u)
+            ImGui::Unindent(indentStep * static_cast<float>(row.depth));
     };
 
-    // Search results get their own tree state: every parent of a hit starts open,
-    // and folding there leaves the saved foldouts of the scene unchanged.
-    if (searching)
-        ImGui::PushID("hierarchySearch");
-    for (uint32_t row = 0u; row < rowCount; ++row)
-    {
-        const auto* pc = ctx.world.Get<ParentComponent>(entities[row]);
-        if (pc && pc->parent.IsValid() && ctx.world.IsAlive(pc->parent))
-            continue;
-        drawEntity(drawEntity, row, 0u);
-    }
-    flushSkippedRows();
+    // Only the rows in the visible part of the panel are drawn; the row to
+    // reveal is always drawn, so it can scroll into view.
+    int revealRow = -1;
+    if (ctx.world.IsAlive(reveal))
+        for (size_t i = 0; i < cache.rows.size(); ++i)
+            if (cache.rows[i].id == reveal) { revealRow = static_cast<int>(i); break; }
+    ImGuiListClipper clipper;
+    clipper.Begin(static_cast<int>(cache.rows.size()));
+    if (revealRow >= 0)
+        clipper.IncludeItemByIndex(revealRow);
+    while (clipper.Step())
+        for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i)
+            drawRow(cache.rows[static_cast<size_t>(i)]);
+    clipper.End();
     if (searching)
         ImGui::PopID();
 

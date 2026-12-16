@@ -1,4 +1,5 @@
 #include "addons/editor/EditorAnimationWindow.hpp"
+#include <utility>
 #include "addons/editor/EditorUIInternal.hpp"
 #include "addons/editor/EditorFileNaming.hpp"
 
@@ -205,16 +206,16 @@ TargetNodes CollectNodes(EditorFrameContext& ctx, EntityID root)
                 nodes.all.push_back(id);
                 return;
             }
-            const auto* next = ctx.world.Get<ParentComponent>(current);
+            const auto* next = std::as_const(ctx.world).Get<ParentComponent>(current);
             current = next ? next->parent : NULL_ENTITY;
         }
     });
     for (const EntityID id : nodes.all)
     {
-        if (const auto* name = ctx.world.Get<NameComponent>(id); name && !name->name.empty())
+        if (const auto* name = std::as_const(ctx.world).Get<NameComponent>(id); name && !name->name.empty())
             nodes.byName.emplace(name->name, id);
         if (!nodes.skeleton)
-            if (const auto* skin = ctx.world.Get<SkinComponent>(id))
+            if (const auto* skin = std::as_const(ctx.world).Get<SkinComponent>(id))
                 if (const auto* skeleton = ctx.registry.skeletons.Get(skin->skeleton))
                 {
                     nodes.skinEntity = id;
@@ -227,7 +228,7 @@ TargetNodes CollectNodes(EditorFrameContext& ctx, EntityID root)
     if (!nodes.skeleton)
     {
         const bool rootIsCopy = ctx.world.Has<EditorRuntimeGizmoTag>(root);
-        const auto* rootWorld = ctx.world.Get<WorldTransformComponent>(root);
+        const auto* rootWorld = std::as_const(ctx.world).Get<WorldTransformComponent>(root);
         float bestDistance = FLT_MAX;
         ctx.world.View<SkinComponent>([&](EntityID id, SkinComponent& skin) {
             if (ctx.world.Has<EditorRuntimeGizmoTag>(id) != rootIsCopy)
@@ -238,7 +239,7 @@ TargetNodes CollectNodes(EditorFrameContext& ctx, EntityID root)
             for (const assets::Bone& bone : skeleton->bones)
                 if (!nodes.byName.count(bone.name))
                     return;
-            const auto* skinWorld = ctx.world.Get<WorldTransformComponent>(id);
+            const auto* skinWorld = std::as_const(ctx.world).Get<WorldTransformComponent>(id);
             const float distance = rootWorld && skinWorld ? (skinWorld->position - rootWorld->position).Length() : 0.f;
             if (distance < bestDistance) // several instances of one rig: the nearest one
             {
@@ -263,7 +264,7 @@ int BoneIndex(const assets::SkeletonAsset& skeleton, const std::string& name)
 
 bool ReadPose(EditorFrameContext& ctx, EntityID id, Pose& out)
 {
-    const auto* transform = ctx.world.Get<TransformComponent>(id);
+    const auto* transform = std::as_const(ctx.world).Get<TransformComponent>(id);
     if (!transform)
         return false;
     out = {transform->localPosition, transform->localRotation, transform->localScale};
@@ -419,15 +420,15 @@ void BeginSession(EditorFrameContext& ctx, EntityID target, std::string relative
     w.framed = false;
     w.selectedNode.clear();
     w.target = target;
-    if (const auto* guid = ctx.world.Get<GuidComponent>(target))
+    if (const auto* guid = std::as_const(ctx.world).Get<GuidComponent>(target))
         w.targetGuid = guid->guid;
-    if (const auto* name = ctx.world.Get<NameComponent>(target))
+    if (const auto* name = std::as_const(ctx.world).Get<NameComponent>(target))
         w.targetName = name->name;
     w.clipPath = std::move(relative);
     w.clips = std::move(clips);
     // A clip made for one object also fits another one, as it does at runtime.
     const TargetNodes targetNodes = CollectNodes(ctx, target);
-    if (const auto* targetName = ctx.world.Get<NameComponent>(target); targetName && !targetNodes.skeleton)
+    if (const auto* targetName = std::as_const(ctx.world).Get<NameComponent>(target); targetName && !targetNodes.skeleton)
         for (AnimationClip& clip : w.clips)
         {
             if (clip.channels.empty() || targetNodes.byName.count(clip.channels.front().targetName))
@@ -514,7 +515,7 @@ AnimationClip ToEditableModelClip(const AnimationClip& source, const TargetNodes
 // Model file of a rig, from its skeleton reference.
 std::string RigModelPath(EditorFrameContext& ctx, const TargetNodes& nodes)
 {
-    const auto* skin = nodes.skinEntity.IsValid() ? ctx.world.Get<SkinComponent>(nodes.skinEntity) : nullptr;
+    const auto* skin = nodes.skinEntity.IsValid() ? std::as_const(ctx.world).Get<SkinComponent>(nodes.skinEntity) : nullptr;
     if (!skin || skin->skeletonAssetPath.empty())
         return {};
     return skin->skeletonAssetPath.substr(0, skin->skeletonAssetPath.rfind('#'));
@@ -601,7 +602,7 @@ bool EnsureCopy(EditorFrameContext& ctx)
     std::unordered_map<uint32_t, EntityID> copies;
     for (const EntityID id : source.all)
     {
-        const auto* transform = ctx.world.Get<TransformComponent>(id);
+        const auto* transform = std::as_const(ctx.world).Get<TransformComponent>(id);
         if (!transform)
             continue;
         const EntityID copy = ctx.world.CreateEntity();
@@ -611,9 +612,9 @@ bool EnsureCopy(EditorFrameContext& ctx)
         ctx.world.Add<TransformComponent>(copy, *transform);
         ctx.world.Get<TransformComponent>(copy)->dirty = true;
         ctx.world.Add<WorldTransformComponent>(copy);
-        if (const auto* name = ctx.world.Get<NameComponent>(id))
+        if (const auto* name = std::as_const(ctx.world).Get<NameComponent>(id))
             ctx.world.Add<NameComponent>(copy, *name);
-        if (const auto* mesh = ctx.world.Get<MeshComponent>(id))
+        if (const auto* mesh = std::as_const(ctx.world).Get<MeshComponent>(id))
         {
             MeshComponent copiedMesh = *mesh;
             copiedMesh.visible = true;
@@ -621,13 +622,13 @@ bool EnsureCopy(EditorFrameContext& ctx)
             copiedMesh.layerMask = renderer::LAYER_EDITOR_ANIMATION_PREVIEW;
             ctx.world.Add<MeshComponent>(copy, std::move(copiedMesh));
         }
-        if (const auto* material = ctx.world.Get<MaterialComponent>(id))
+        if (const auto* material = std::as_const(ctx.world).Get<MaterialComponent>(id))
             ctx.world.Add<MaterialComponent>(copy, *material);
-        if (const auto* bounds = ctx.world.Get<BoundsComponent>(id))
+        if (const auto* bounds = std::as_const(ctx.world).Get<BoundsComponent>(id))
             ctx.world.Add<BoundsComponent>(copy, *bounds);
-        if (const auto* emitter = ctx.world.Get<engine::ParticleEmitterComponent>(id))
+        if (const auto* emitter = std::as_const(ctx.world).Get<engine::ParticleEmitterComponent>(id))
             ctx.world.Add<engine::ParticleEmitterComponent>(copy, *emitter);
-        if (const auto* skin = ctx.world.Get<SkinComponent>(id))
+        if (const auto* skin = std::as_const(ctx.world).Get<SkinComponent>(id))
         {
             SkinComponent copiedSkin{};
             copiedSkin.skeleton = skin->skeleton;
@@ -637,7 +638,7 @@ bool EnsureCopy(EditorFrameContext& ctx)
     }
     for (const EntityID id : source.all)
     {
-        const auto* parent = ctx.world.Get<ParentComponent>(id);
+        const auto* parent = std::as_const(ctx.world).Get<ParentComponent>(id);
         const auto copy = copies.find(id.value);
         if (!parent || copy == copies.end() || id == w.target)
             continue;
@@ -659,8 +660,8 @@ bool EnsureCopy(EditorFrameContext& ctx)
 
     // Keys are local to the parent, so the copy needs the same parent space: a
     // stand-in entity carries the world transform of the original's parent.
-    if (const auto* parent = ctx.world.Get<ParentComponent>(w.target))
-        if (const auto* parentWorld = ctx.world.Get<WorldTransformComponent>(parent->parent))
+    if (const auto* parent = std::as_const(ctx.world).Get<ParentComponent>(w.target))
+        if (const auto* parentWorld = std::as_const(ctx.world).Get<WorldTransformComponent>(parent->parent))
         {
             w.copyParent = ctx.world.CreateEntity();
             ctx.world.Add<EditorRuntimeGizmoTag>(w.copyParent);
@@ -678,7 +679,7 @@ bool EnsureCopy(EditorFrameContext& ctx)
         }
 
     // A single object is selected right away so its gizmo is visible.
-    if (const auto* rootName = ctx.world.Get<NameComponent>(w.copyRoot); rootName && w.selectedNode.empty() &&
+    if (const auto* rootName = std::as_const(ctx.world).Get<NameComponent>(w.copyRoot); rootName && w.selectedNode.empty() &&
         !CollectNodes(ctx, w.copyRoot).skeleton)
         w.selectedNode = rootName->name;
 
@@ -696,7 +697,7 @@ bool EnsureCopy(EditorFrameContext& ctx)
         // (playing stays off, so a running game's AnimationSystem leaves it alone).
         AnimationPlayerComponent preview;
         preview.controllerAssetPath = w.controllerPath;
-        if (const auto* original = ctx.world.Get<AnimationPlayerComponent>(w.target))
+        if (const auto* original = std::as_const(ctx.world).Get<AnimationPlayerComponent>(w.target))
         {
             preview.speed = original->speed;
             preview.retargetMap = original->retargetMap;
@@ -772,14 +773,14 @@ void AssignClipToTarget(EditorFrameContext& ctx)
     bool looping = w.clip.looping;
     if (w.modelMode)
     {
-        const auto* current = ctx.world.Get<AnimationPlayerComponent>(owner);
+        const auto* current = std::as_const(ctx.world).Get<AnimationPlayerComponent>(owner);
         const anim::ModelClipEntry* entry = ModelClipToAssign(ctx, current ? current->clipAssetPath : std::string{});
         if (!entry)
             return;
         assetPath = anim::ModelClipAssetPath(w.clipPath, entry->id);
         looping = entry->looping;
     }
-    else if (const auto* current = ctx.world.Get<AnimationPlayerComponent>(owner))
+    else if (const auto* current = std::as_const(ctx.world).Get<AnimationPlayerComponent>(owner))
     {
         const size_t hash = current->clipAssetPath.rfind('#');
         if (hash != std::string::npos && current->clipAssetPath.substr(0, hash) == w.clipPath)
@@ -790,7 +791,7 @@ void AssignClipToTarget(EditorFrameContext& ctx)
         }
     }
     const AnimationHandle handle = ctx.registry.FindAnimationByPath(assetPath);
-    if (const auto* current = ctx.world.Get<AnimationPlayerComponent>(owner);
+    if (const auto* current = std::as_const(ctx.world).Get<AnimationPlayerComponent>(owner);
         current && current->clipAssetPath == assetPath && current->clip == handle && current->looping == looping)
         return;
     const auto playerType = ComponentTypeID<AnimationPlayerComponent>::Get();
@@ -870,7 +871,7 @@ bool CreateAnimation(EditorFrameContext& ctx, EntityID target)
         return false;
     }
 
-    const auto* targetName = ctx.world.Get<NameComponent>(target);
+    const auto* targetName = std::as_const(ctx.world).Get<NameComponent>(target);
     std::string stem = targetName ? targetName->name : std::string("Animation");
     for (char& c : stem)
         if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-' && c != '_')
@@ -1325,7 +1326,7 @@ void TickControllerPreview(EditorFrameContext& ctx, const TargetNodes& nodes)
 
     // The copy follows the figure's retarget map, so a change in the inspector shows here.
     if (AnimationPlayerComponent* preview = ctx.world.Get<AnimationPlayerComponent>(w.copyRoot))
-        if (const auto* original = ctx.world.Get<AnimationPlayerComponent>(w.target))
+        if (const auto* original = std::as_const(ctx.world).Get<AnimationPlayerComponent>(w.target))
             preview->retargetMap = original->retargetMap;
     // A state selected in the graph plays alone: entered at once, its
     // transitions do not fire, a clip that does not loop starts again.
@@ -1443,14 +1444,14 @@ std::vector<TrackGroup> BuildGroups(EditorFrameContext& ctx, const AnimationClip
 {
     std::unordered_map<uint32_t, std::vector<EntityID>> children;
     for (const EntityID id : nodes.all)
-        if (const auto* parent = ctx.world.Get<ParentComponent>(id); parent && id != nodes.all.front())
+        if (const auto* parent = std::as_const(ctx.world).Get<ParentComponent>(id); parent && id != nodes.all.front())
             children[parent->parent.value].push_back(id);
 
     std::vector<TrackGroup> groups;
     const auto addGroup = [&](const std::string& name, int depth) { groups.push_back({name, {}, depth}); };
     std::function<void(EntityID, int)> visit = [&](EntityID id, int depth) {
         int childDepth = depth;
-        if (const auto* name = ctx.world.Get<NameComponent>(id);
+        if (const auto* name = std::as_const(ctx.world).Get<NameComponent>(id);
             name && !name->name.empty() && (!nodes.skeleton || BoneIndex(*nodes.skeleton, name->name) >= 0))
         {
             addGroup(name->name, depth);
@@ -2970,13 +2971,13 @@ void FrameTarget(EditorFrameContext& ctx, const TargetNodes& nodes)
     math::Vec3 high{-FLT_MAX, -FLT_MAX, -FLT_MAX};
     for (const EntityID id : nodes.all)
     {
-        const auto* world = ctx.world.Get<WorldTransformComponent>(id);
+        const auto* world = std::as_const(ctx.world).Get<WorldTransformComponent>(id);
         if (!world)
             continue;
         math::Vec3 boxLow = world->position;
         math::Vec3 boxHigh = world->position;
         // Meshes are often far from their pivot: frame what is really visible.
-        if (const auto* bounds = ctx.world.Get<BoundsComponent>(id); bounds && ctx.world.Has<MeshComponent>(id) && !nodes.skeleton)
+        if (const auto* bounds = std::as_const(ctx.world).Get<BoundsComponent>(id); bounds && ctx.world.Has<MeshComponent>(id) && !nodes.skeleton)
         {
             boxLow = bounds->centerWorld - bounds->extentsWorld;
             boxHigh = bounds->centerWorld + bounds->extentsWorld;
@@ -3015,8 +3016,8 @@ void ParentTransform(EditorFrameContext& ctx, EntityID id, math::Quat& rotation,
 {
     rotation = math::Quat::Identity();
     scale = math::Vec3::One();
-    if (const auto* parent = ctx.world.Get<ParentComponent>(id))
-        if (const auto* world = ctx.world.Get<WorldTransformComponent>(parent->parent))
+    if (const auto* parent = std::as_const(ctx.world).Get<ParentComponent>(id))
+        if (const auto* world = std::as_const(ctx.world).Get<WorldTransformComponent>(parent->parent))
         {
             rotation = world->rotation;
             scale = world->scale;
@@ -3123,7 +3124,7 @@ void DrawPreviewParticleBar(EditorFrameContext& ctx, const TargetNodes& nodes, c
     uint32_t particles = 0u;
     for (const EntityID id : emitters)
     {
-        const auto* emitter = ctx.world.Get<ParticleEmitterComponent>(id);
+        const auto* emitter = std::as_const(ctx.world).Get<ParticleEmitterComponent>(id);
         active += emitter->playing ? 1u : 0u;
         looping += emitter->looping ? 1u : 0u;
         if (ctx.animationParticleCount)
@@ -3281,14 +3282,14 @@ void DrawPreviewPane(EditorFrameContext& ctx, const TargetNodes& nodes)
     {
         if (!IsEditableNode(nodes, name))
             continue;
-        const auto* world = ctx.world.Get<WorldTransformComponent>(id);
+        const auto* world = std::as_const(ctx.world).Get<WorldTransformComponent>(id);
         ImVec2 point;
         if (!world || !projection.Project(world->position, point))
             continue;
-        if (const auto* parent = ctx.world.Get<ParentComponent>(id))
-            if (const auto* parentName = ctx.world.Get<NameComponent>(parent->parent);
+        if (const auto* parent = std::as_const(ctx.world).Get<ParentComponent>(id))
+            if (const auto* parentName = std::as_const(ctx.world).Get<NameComponent>(parent->parent);
                 parentName && IsEditableNode(nodes, parentName->name) && nodes.byName.count(parentName->name))
-                if (const auto* parentWorld = ctx.world.Get<WorldTransformComponent>(parent->parent))
+                if (const auto* parentWorld = std::as_const(ctx.world).Get<WorldTransformComponent>(parent->parent))
                 {
                     ImVec2 parentPoint;
                     if (projection.Project(parentWorld->position, parentPoint))
@@ -3350,7 +3351,7 @@ EntityID AnimatorTarget(EditorFrameContext& ctx, EntityID entity)
         {
             if (ctx.world.Has<AnimationPlayerComponent>(current))
                 target = current;
-            const auto* parent = ctx.world.Get<ParentComponent>(current);
+            const auto* parent = std::as_const(ctx.world).Get<ParentComponent>(current);
             current = parent ? parent->parent : NULL_ENTITY;
         }
         // The mesh may sit beside its bones: use the animator that owns those bones.
@@ -3387,7 +3388,7 @@ void FollowSelection(EditorFrameContext& ctx)
     W().followSelected = selected;
     if (ctx.playActive || !selected.IsValid() || !ctx.world.IsAlive(selected))
         return;
-    const auto* player = ctx.world.Get<AnimationPlayerComponent>(selected);
+    const auto* player = std::as_const(ctx.world).Get<AnimationPlayerComponent>(selected);
     if (!player)
         return;
     WindowState& w = W();
@@ -3412,7 +3413,7 @@ static EntityID FindControllerPreviewCandidate(EditorFrameContext& ctx, const st
     const EntityID selected = ctx.state.selectedEntity;
     if (selected.IsValid() && ctx.world.IsAlive(selected) && !ctx.world.Has<EditorRuntimeGizmoTag>(selected))
         for (const EntityID id : {selected, AnimatorTarget(ctx, selected)})
-            if (const auto* player = ctx.world.Get<AnimationPlayerComponent>(id); player && player->controllerAssetPath == controllerPath)
+            if (const auto* player = std::as_const(ctx.world).Get<AnimationPlayerComponent>(id); player && player->controllerAssetPath == controllerPath)
                 return id;
     // Nothing fitting selected (controller opened from the asset browser): the
     // first figure of the scene that uses this controller.
@@ -3503,7 +3504,7 @@ void OpenAnimationEditor(EditorFrameContext& ctx, EntityID entity)
 
     const EntityID target = AnimatorTarget(ctx, entity);
 
-    const auto* player = ctx.world.Get<AnimationPlayerComponent>(entity);
+    const auto* player = std::as_const(ctx.world).Get<AnimationPlayerComponent>(entity);
     const std::string clipAssetPath = player ? player->clipAssetPath : std::string{};
     const std::string path = clipAssetPath.substr(0, clipAssetPath.rfind('#'));
     if (const std::string model = AnimatorModel(ctx, target, clipAssetPath); !model.empty())
@@ -3820,7 +3821,7 @@ void SetViewportOrthographic(EditorFrameContext& ctx, bool enable)
     if (enable)
     {
         float pivotDistance = 10.f;
-        if (const auto* world = ctx.world.Get<WorldTransformComponent>(state.selectedEntity))
+        if (const auto* world = std::as_const(ctx.world).Get<WorldTransformComponent>(state.selectedEntity))
             pivotDistance = std::max((world->position - camera.position).Length(), 1.f);
         state.viewportPerspectiveFov = camera.fovDeg;
         state.viewportPerspectiveNear = camera.nearPlane;

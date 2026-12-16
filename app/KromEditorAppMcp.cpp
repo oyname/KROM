@@ -8,8 +8,10 @@
 // McpServer::Pump; none of them saves scenes or project files.
 // =============================================================================
 #include "app/KromEditorApp.hpp"
+#include <utility>
 #include "addons/shadow/ShadowFeature.hpp"
 #include "addons/surface_cache/SurfaceCacheFeature.hpp"
+#include "addons/mesh_renderer/MeshSceneCache.hpp"
 
 #ifdef KROM_EDITOR_HAS_IMGUI
 
@@ -30,6 +32,7 @@
 
 #include <algorithm>
 #include <fstream>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -86,7 +89,7 @@ std::string LowerAscii(std::string text)
 
 std::string EntityName(const ecs::World& world, EntityID entity)
 {
-    const auto* name = world.Get<NameComponent>(entity);
+    const auto* name = std::as_const(world).Get<NameComponent>(entity);
     return name ? name->name : std::string{};
 }
 
@@ -254,6 +257,9 @@ struct FrameStatsState
     std::vector<std::pair<const char*, double>> cpuSum;
     std::vector<std::pair<const char*, double>> countSum;
     std::map<std::string, std::pair<double, uint32_t>> slowPassSum; // name -> (ms sum, frames)
+    std::map<std::string, double> extractStepSum; // extraction step -> ms sum (main view)
+    std::array<uint64_t, 3> meshCachePrev{};      // MeshSceneCache totals at the previous frame
+    bool meshCachePrevValid = false;
 };
 
 // Sums `sample` into `sum` (both in the same fixed order).
@@ -587,7 +593,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             {
                 if (m_playActive)
                 {
-                    call.Fail("Play is running; the user stops it first");
+                    call.Fail("Play is running; stop it first (play_stop)");
                     return true;
                 }
                 std::string path = call.ArgString("path", "");
@@ -665,7 +671,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 }
                 if (m_playActive)
                 {
-                    call.Fail("Play is running; the user stops it first");
+                    call.Fail("Play is running; stop it first (play_stop)");
                     return true;
                 }
                 std::string wanted = call.ArgString("name", "");
@@ -756,7 +762,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                     roots.push_back(id);
             });
             const auto order = [&](EntityID id) {
-                const auto* h = ctx.world.Get<renderer::addons::editor::EditorHierarchyComponent>(id);
+                const auto* h = std::as_const(ctx.world).Get<renderer::addons::editor::EditorHierarchyComponent>(id);
                 return h ? h->order : UINT32_MAX;
             };
             const auto sortByOrder = [&](std::vector<EntityID>& list) {
@@ -861,7 +867,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             json += ",\"name\":" + JsonQuote(EntityName(ctx.world, entity));
             json += ",\"parent\":" + (parent.IsValid() ? std::to_string(renderer::addons::editor::GetStableEditorEntityId(ctx, parent)) : std::string("null"));
             json += ",\"children\":[" + children + "]";
-            if (const auto* world = ctx.world.Get<WorldTransformComponent>(entity))
+            if (const auto* world = std::as_const(ctx.world).Get<WorldTransformComponent>(entity))
                 json += ",\"worldPosition\":" + Vec3Json(world->position);
             json += ",\"components\":{\n" + components + "\n}";
             json += ",\"componentsWithoutSerializer\":[" + unserialized + "]}";
@@ -1396,10 +1402,28 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                     {"parallelSection", rs.parallelSectionMs},
                     {"opaque.setup", rs.opaqueCpu.setupMs}, {"opaque.materials", rs.opaqueCpu.materialMs},
                     {"opaque.draws", rs.opaqueCpu.drawMs},
+                    {"extract", rs.extractMs}, {"buildQueues", rs.buildQueuesMs}, {"extract.allViews", rs.extractAllViewsMs},
                     {"backend.beginFrame", rs.backendBeginFrameMs}, {"backend.acquire", rs.backendAcquireMs},
                 });
+                // Static mesh cache of the edited world: chunks built again or
+                // with transforms copied in the last update.
+                const engine::mesh_renderer::MeshSceneCache* meshCache =
+                    m_world ? engine::mesh_renderer::MeshSceneCache::Find(*m_world) : nullptr;
+                uint64_t rebuiltChunks = 0u, refreshedChunks = 0u, fullRebuilds = 0u;
+                if (meshCache)
+                {
+                    const auto& cs = meshCache->Stats();
+                    if (state.meshCachePrevValid)
+                    {
+                        rebuiltChunks = cs.chunksRebuilt - state.meshCachePrev[0];
+                        refreshedChunks = cs.chunksRefreshed - state.meshCachePrev[1];
+                        fullRebuilds = cs.fullRebuilds - state.meshCachePrev[2];
+                    }
+                    state.meshCachePrev = {cs.chunksRebuilt, cs.chunksRefreshed, cs.fullRebuilds};
+                    state.meshCachePrevValid = true;
+                }
                 AddSample(state.countSum, {
-                    {"proxies", rs.totalProxyCount}, {"visibleProxies", rs.visibleProxyCount},
+                    {"proxies", rs.totalProxyCount}, {"visibleProxies", rs.visibleProxyCount}, {"extractViews", rs.extractViews},
                     {"opaqueDraws", rs.opaqueDraws}, {"transparentDraws", rs.transparentDraws},
                     {"shadowDraws", rs.shadowDraws}, {"shadowViews", rs.shadowPass.views},
                     {"shadowCasterDrawn", rs.shadowPass.drawn}, {"shadowCasterCulled", rs.shadowPass.culled},
@@ -1410,7 +1434,16 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                     {"instancedDraws", rs.instancedDraws}, {"instancedObjects", rs.instancedObjects},
                     {"materialBinds", rs.opaqueCpu.materialBinds}, {"graphPasses", rs.graphPassCount},
                     {"uploadedKB", static_cast<double>(rs.uploadedBytes) / 1024.0},
+                    {"meshCacheChunks", meshCache ? meshCache->Stats().chunks : 0.0},
+                    {"meshCacheRebuiltChunks", static_cast<double>(rebuiltChunks)},
+                    {"meshCacheRefreshedChunks", static_cast<double>(refreshedChunks)},
+                    {"meshCacheFullRebuilds", static_cast<double>(fullRebuilds)},
                 });
+                for (const auto& step : rs.extractSteps)
+                {
+                    if (step.name.front() == 0) continue;
+                    state.extractStepSum[step.name.data()] += step.cpuMs;
+                }
                 for (const auto& pass : rs.slowestPasses)
                 {
                     if (pass.name.front() == 0) continue;
@@ -1473,6 +1506,13 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                             (dot == std::string::npos ? std::string() : ",\"partOf\":" + JsonQuote(name.substr(0, dot))) + "}";
             }
             std::string json = "{\"frames\":" + std::to_string(sorted.size());
+            std::string extractJson = "{";
+            for (const auto& [stepName, stepSum] : state.extractStepSum)
+            {
+                if (extractJson.size() > 1u) extractJson += ",";
+                extractJson += JsonQuote(stepName) + ":" + Num(stepSum / sorted.size());
+            }
+            extractJson += "}";
             std::vector<std::pair<std::string, std::pair<double, uint32_t>>> slow(state.slowPassSum.begin(), state.slowPassSum.end());
             std::sort(slow.begin(), slow.end(), [](const auto& a, const auto& b) { return a.second.first > b.second.first; });
             std::string slowJson;
@@ -1485,6 +1525,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             json += ",\"cpu\":{\"avgMs\":" + Num(sum / sorted.size()) + ",\"minMs\":" + Num(sorted.front()) +
                     ",\"maxMs\":" + Num(sorted.back()) + ",\"p95Ms\":" + Num(p95) +
                     ",\"stagesMs\":" + AveragesJson(state.cpuSum, sorted.size()) +
+                    ",\"extractStepsMs\":" + extractJson +
                     ",\"slowestRecordPasses\":[" + slowJson + "]}";
             json += ",\"counts\":" + AveragesJson(state.countSum, sorted.size());
             json += ",\"gpu\":{\"supported\":" + std::string(state.gpuSupported ? "true" : "false") +
@@ -1495,7 +1536,11 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             {
                 const auto runtime = swapchain->GetRuntimeDesc();
                 const auto status = swapchain->QueryFrameStatus();
-                json += ",\"swapchain\":{\"presentMode\":" + JsonQuote(runtime.presentMode ? runtime.presentMode : "") +
+                static constexpr const char* kModeNames[] = {"vsync", "smooth_vsync", "unlimited"};
+                const int mode = static_cast<int>(m_renderLoop.GetRenderSystem().GetPresentMode());
+                json += ",\"swapchain\":{\"mode\":" +
+                        JsonQuote(mode >= 0 && mode < engine::platform::kPresentModeCount ? kModeNames[mode] : "") +
+                        ",\"presentMode\":" + JsonQuote(runtime.presentMode ? runtime.presentMode : "") +
                         ",\"images\":" + std::to_string(status.bufferCount) +
                         ",\"refreshesPerFrame\":" + std::to_string(runtime.refreshesPerFrame) + "}";
             }
@@ -1782,6 +1827,123 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             return true;
         }});
 
+    // --------------------------------------------------------- gpu_draw_settings
+    server.AddTool({"gpu_draw_settings",
+        "Shows or sets the GPU-driven drawing switches of the editor: 'indirect' draws the opaque "
+        "objects with DrawIndexedIndirect from CPU-written arguments (test: the image must not change); "
+        "'occlusion' culls hidden opaque objects of the main view on the GPU (two phases with the Hi-Z "
+        "pyramid), 'freeze' keeps the visible set of the moment. The answer gives the culling counters "
+        "of a few frames ago (candidates, phase1, phase2, occluded) once they exist. 'reset' drops the "
+        "culling history. Viewport settings, not saved.",
+        R"j({"type":"object","properties":{"indirect":{"type":"boolean"},"occlusion":{"type":"boolean"},)j"
+        R"j("freeze":{"type":"boolean"},"reset":{"type":"boolean"}}})j",
+        [this](McpCall& call) {
+            renderer::IDevice* device = m_renderLoop.GetRenderSystem().GetDevice();
+            if (!device || !device->SupportsDrawIndirect())
+            {
+                call.Fail("indirect draws are not available on this backend");
+                return true;
+            }
+            if (!call.state)
+            {
+                m_editorState.gpuIndirectOpaque = call.ArgBool("indirect", m_editorState.gpuIndirectOpaque);
+                m_gpuDrawSettings->indirectOpaque.store(m_editorState.gpuIndirectOpaque, std::memory_order_relaxed);
+                m_editorState.gpuOcclusion = call.ArgBool("occlusion", m_editorState.gpuOcclusion);
+                m_editorState.gpuOcclusionFreeze = call.ArgBool("freeze", m_editorState.gpuOcclusionFreeze);
+                m_gpuDrawSettings->occlusionCulling.store(m_editorState.gpuOcclusion, std::memory_order_relaxed);
+                m_gpuDrawSettings->occlusionFreeze.store(m_editorState.gpuOcclusion && m_editorState.gpuOcclusionFreeze,
+                                                         std::memory_order_relaxed);
+                if (call.ArgBool("reset", false))
+                    m_gpuDrawSettings->occlusionResetGeneration.fetch_add(1u, std::memory_order_relaxed);
+                call.state = std::make_shared<uint64_t>(m_gpuDrawSettings->indirectDraws.load());
+                return false;
+            }
+            // Counters are read back a few frames late.
+            if (call.FramesWaited() < (m_editorState.gpuOcclusion ? 8u : 3u))
+                return false;
+            const uint64_t drawsBefore = *std::static_pointer_cast<uint64_t>(call.state);
+            const renderer::addons::forward::GpuDrawSettings& g = *m_gpuDrawSettings;
+            std::string result = std::string("{\"indirect\":") +
+                                 (m_editorState.gpuIndirectOpaque ? "true" : "false") +
+                                 ",\"indirectDrawsPerFrame\":" +
+                                 std::to_string((g.indirectDraws.load() - drawsBefore) /
+                                                std::max<uint64_t>(call.FramesWaited(), 1u)) +
+                                 ",\"occlusion\":" + (m_editorState.gpuOcclusion ? "true" : "false") +
+                                 ",\"freeze\":" + (m_editorState.gpuOcclusionFreeze ? "true" : "false");
+            if (m_editorState.gpuOcclusion && g.occlusionStatsValid.load())
+                result += ",\"candidates\":" + std::to_string(g.occlusionCandidates.load()) +
+                          ",\"phase1\":" + std::to_string(g.occlusionPhase1.load()) +
+                          ",\"phase2\":" + std::to_string(g.occlusionPhase2.load()) +
+                          ",\"occluded\":" + std::to_string(g.occlusionOccluded.load());
+            call.Finish(JsonResult(result + "}"));
+            return true;
+        }});
+
+    // -------------------------------------------------------------- hiz_settings
+    server.AddTool({"hiz_settings",
+        "Shows or sets the Hi-Z depth pyramid debug view of the editor ('view': on/off, 'mip': level "
+        "0..15, 'channel': nearest or farthest depth). The answer lists the pyramids built (one per view: "
+        "depth size, levels, builds) and who requests them ('requests': bit 1 SSR, 2 culling). Viewport "
+        "setting, not saved.",
+        R"j({"type":"object","properties":{"view":{"type":"boolean"},)j"
+        R"j("mip":{"type":"integer","minimum":0,"maximum":15},)j"
+        R"j("channel":{"type":"string","enum":["nearest","farthest"]}}})j",
+        [this](McpCall& call) {
+            if (!m_hizResources || !m_hizResources->gpu.ready)
+            {
+                call.Fail("the Hi-Z pyramid is not available on this backend");
+                return true;
+            }
+            if (!call.state)
+            {
+                const bool view = call.ArgBool("view", m_editorState.hizDebugView);
+                if (view && !m_editorState.hizDebugView)
+                {
+                    m_editorState.editorDebugFlags = 0u;
+                    m_editorState.probeDebugView = 0u;
+                    m_editorState.surfaceCacheDebugView = 0u;
+                }
+                m_editorState.hizDebugView = view;
+                if (const double v = call.ArgNumber("mip", -1.0); v >= 0.0)
+                    m_editorState.hizDebugMip = std::clamp(static_cast<int>(v), 0, 15);
+                const std::string channel = call.ArgString("channel");
+                if (channel == "nearest") m_editorState.hizDebugChannel = 0;
+                else if (channel == "farthest") m_editorState.hizDebugChannel = 1;
+                else if (!channel.empty())
+                {
+                    call.Fail("unknown channel '" + channel + "'");
+                    return true;
+                }
+                UpdateHiZ();
+                call.state = std::make_shared<int>(0);
+                return false;   // report after a frame was drawn
+            }
+            if (call.FramesWaited() < 3u)
+                return false;
+            std::string pyramids = "[";
+            {
+                std::lock_guard<std::mutex> lock(m_hizResources->pyramidsMutex);
+                for (const auto& [key, p] : m_hizResources->pyramids)
+                {
+                    if (!p)
+                        continue;
+                    if (pyramids.size() > 1u)
+                        pyramids += ",";
+                    pyramids += "{\"width\":" + std::to_string(p->layout.depthWidth) +
+                                ",\"height\":" + std::to_string(p->layout.depthHeight) +
+                                ",\"levels\":" + std::to_string(p->layout.mipCount) +
+                                ",\"builds\":" + std::to_string(p->builds) + "}";
+                }
+            }
+            pyramids += "]";
+            call.Finish(JsonResult(std::string("{\"view\":") + (m_editorState.hizDebugView ? "true" : "false") +
+                ",\"mip\":" + std::to_string(m_editorState.hizDebugMip) +
+                ",\"channel\":\"" + (m_editorState.hizDebugChannel == 1 ? "farthest" : "nearest") + "\"" +
+                ",\"requests\":" + std::to_string(m_hizResources->requests.load()) +
+                ",\"pyramids\":" + pyramids + "}"));
+            return true;
+        }});
+
     // ----------------------------------------------------------- rc_probe_debug
     // Diagnosis of the radiance cascades: copies the probes of one traced frame and
     // recomputes on the CPU the light the output pass gives a pixel at a world point.
@@ -1895,6 +2057,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         R"j("specularOcclusion":{"type":"boolean"},"heightCorrelatedVisibility":{"type":"boolean"},)j"
         R"j("perLightDiffuseFresnel":{"type":"boolean"},"multiScatterCompensation":{"type":"boolean"},)j"
         R"j("specularAntiAliasing":{"type":"boolean"},"burleyDiffuse":{"type":"boolean"},)j"
+        R"j("ssrTrace":{"type":"string","enum":["linear","hiz"],"description":"SSR trace mode for this session; reset brings back the project value"},)j"
         R"j("shadowMask":{"type":"boolean","description":"Shadow mask pass before the opaque pass (prototype); reset brings back the start value"}}})j",
         [this](McpCall& call) {
             if (!call.state)
@@ -1959,6 +2122,9 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                         return true;
                     }
                     live.Set(r);
+                    if (const std::string trace = call.ArgString("ssrTrace"); trace == "linear" || trace == "hiz")
+                        // The live value only; reset (ApplyProjectRenderSettings) brings back the project one.
+                        m_editorState.ssrHiZTrace = trace == "hiz";
                     engine::addons::shadow::SetShadowMaskEnabled(
                         call.ArgBool("shadowMask", engine::addons::shadow::IsShadowMaskEnabled()));
                 }
@@ -1968,7 +2134,8 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             if (call.FramesWaited() < kSettleFrames)
                 return false;
             call.Finish(JsonResult("{\"live\":" + RenderSettingsJson(LiveRenderSettings().Get(), m_editorState.surfaceCacheEnabled) +
-                                   ",\"shadowMask\":" + (engine::addons::shadow::IsShadowMaskEnabled() ? "true" : "false") + "}"));
+                                   ",\"shadowMask\":" + (engine::addons::shadow::IsShadowMaskEnabled() ? "true" : "false") +
+                                   ",\"ssrTrace\":" + (m_editorState.ssrHiZTrace ? "\"hiz\"" : "\"linear\"") + "}"));
             return true;
         }});
 
@@ -2003,7 +2170,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             return "Scene changes are switched off. The user can allow them in Editor Settings > External Tools > "
                    "MCP Server > Allow Scene Changes.";
         if (m_playActive)
-            return "The editor is in play mode; changes would be lost when play stops. Ask the user to stop play.";
+            return "The editor is in play mode; changes would be lost when play stops. Stop it first (play_stop).";
         if (m_projectRoot.empty())
             return "No project is open.";
         return {};
@@ -2012,7 +2179,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         auto& ctx = *m_editorFrameCtx;
         std::string json = "{\"id\":" + std::to_string(renderer::addons::editor::GetStableEditorEntityId(ctx, entity)) +
                            ",\"name\":" + JsonQuote(EntityName(ctx.world, entity));
-        if (const auto* world = ctx.world.Get<WorldTransformComponent>(entity))
+        if (const auto* world = std::as_const(ctx.world).Get<WorldTransformComponent>(entity))
             json += ",\"worldPosition\":" + Vec3Json(world->position);
         return json + "}";
     };
@@ -2343,7 +2510,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 call.Fail("parent not found (use scene_tree for ids)");
                 return true;
             }
-            const auto* current = ctx.world.Get<ParentComponent>(entity);
+            const auto* current = std::as_const(ctx.world).Get<ParentComponent>(entity);
             const EntityID before = current && ctx.world.IsAlive(current->parent) ? current->parent : NULL_ENTITY;
             if (before != parent && !renderer::addons::editor::ReparentEntity(ctx, entity, parent))
             {
@@ -2385,10 +2552,42 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             return true;
         }});
 
+    // ----------------------------------------------------------- viewport_pick
+    server.AddTool({"viewport_pick",
+        "Clicks into the scene view as the left mouse button does: picks the object under the point "
+        "(u, v in 0..1 of the scene image, 0,0 = top left), selects it and reveals it in the hierarchy. "
+        "Returns the picked entity and how long the pick took. Does not change the scene.",
+        R"j({"type":"object","required":["u","v"],"properties":{)j"
+        R"j("u":{"type":"number","description":"0..1 from the left edge of the scene image"},)j"
+        R"j("v":{"type":"number","description":"0..1 from the top edge of the scene image"},)j"
+        R"j("additive":{"type":"boolean","description":"As with Ctrl held: add to the selection"}}})j",
+        [this, entitySummary](McpCall& call) {
+            auto& ctx = *m_editorFrameCtx;
+            const auto* u = call.Args().Get("u");
+            const auto* v = call.Args().Get("v");
+            if (!u || !v || !u->IsNumber() || !v->IsNumber())
+            {
+                call.Fail("u and v are required numbers");
+                return true;
+            }
+            const auto* additive = call.Args().Get("additive");
+            const auto start = std::chrono::steady_clock::now();
+            const EntityID picked = renderer::addons::editor::PickViewportEntityAtUv(
+                ctx, static_cast<float>(std::clamp(u->numVal, 0.0, 1.0)), static_cast<float>(std::clamp(v->numVal, 0.0, 1.0)),
+                additive && additive->IsBool() && additive->boolVal);
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+            char timing[64];
+            std::snprintf(timing, sizeof(timing), "%.3f", ms);
+            call.Finish(JsonResult("{\"picked\":" + (picked.IsValid() ? entitySummary(picked) : std::string("null")) +
+                                   ",\"pickMs\":" + timing + "}"));
+            return true;
+        }});
+
     // ===================================================================
     // Scripts: read the script API, create a script from the editor's
     // template, attach it (undo step) and build the project's script module.
-    // The user starts Play; these tools never do.
+    // Play itself is started, paused and stopped by play_start / play_pause /
+    // play_stop below.
     // ===================================================================
 
     // ------------------------------------------------------------- script_api
@@ -2520,7 +2719,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                           "the .hpp/.cpp under Assets/Scripts) first.");
                 return true;
             }
-            if (const auto* list = ctx.world.Get<engine::script::ScriptList>(entity))
+            if (const auto* list = std::as_const(ctx.world).Get<engine::script::ScriptList>(entity))
                 for (const auto& instance : list->Instances())
                     if (instance.className == className)
                     {
@@ -2590,6 +2789,134 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 call.Finish(JsonResult("{\"ok\":true,\"upToDate\":false}"));
             else
                 call.Finish({true, "{\"ok\":false,\"messages\":" + errorLines() + "}", {}});
+            return true;
+        }});
+
+    // ===================================================================
+    // Play: start, pause/resume and stop, the same as the toolbar buttons.
+    // ===================================================================
+    const auto playStateJson = [this]() {
+        return std::string("{\"playing\":") + (m_playActive ? "true" : "false") +
+               ",\"paused\":" + (m_playPaused ? "true" : "false") +
+               ",\"scene\":" + JsonQuote(m_currentSceneName) + "}";
+    };
+
+    // ------------------------------------------------------------- play_start
+    server.AddTool({"play_start",
+        "Starts Play like the Play button: saves the open scene (Play reads the scene file again), "
+        "builds the project's script module if it changed (the first build takes minutes), then runs "
+        "the game in the game view. Finishes when Play runs or the start failed (with the error lines "
+        "of the log). Does nothing when Play already runs. Needs 'Allow Scene Changes'.",
+        R"j({"type":"object","properties":{}})j",
+        [this, playStateJson](McpCall& call) {
+            const auto errorLines = [this]() {
+                std::string lines;
+                size_t count = 0u;
+                const auto& logs = m_editorState.consoleLogs;
+                for (auto it = logs.rbegin(); it != logs.rend() && count < 40u; ++it)
+                    if (it->level >= LogLevel::Warning)
+                    {
+                        lines = JsonQuote(it->message) + (lines.empty() ? "" : ",\n") + lines;
+                        ++count;
+                    }
+                return "[" + lines + "]";
+            };
+            if (!call.state)
+            {
+                if (m_projectRoot.empty() || !m_editorFrameCtx || !m_editorFrameCtx->startPlay)
+                {
+                    call.Fail("no project open (project_open)");
+                    return true;
+                }
+                if (!renderer::addons::editor::GetEditorPreferences().mcpAllowSceneEdits)
+                {
+                    call.Fail("Scene changes are switched off (Play saves the scene). The user can allow them in "
+                              "Editor Settings > External Tools > MCP Server > Allow Scene Changes.");
+                    return true;
+                }
+                if (m_playActive)
+                {
+                    call.Finish(JsonResult(playStateJson()));
+                    return true;
+                }
+                if (m_runtimeBuildJob)
+                {
+                    call.Fail("a build is already running; try again when it has finished");
+                    return true;
+                }
+                if (m_sceneLoadJob || m_editorFrameCtx->sceneLoadActive)
+                {
+                    call.Fail("the editor is loading a scene; try again when it has finished");
+                    return true;
+                }
+                // Same path as the toolbar button (clears the console first).
+                if (!m_editorFrameCtx->startPlay())
+                {
+                    call.Fail("Play did not start: " + errorLines());
+                    return true;
+                }
+                call.state = std::make_shared<int>(0);
+                return false;
+            }
+            // Waits for the script build, which then starts Play from its callback.
+            if (!m_playActive)
+            {
+                if (m_runtimeBuildJob)
+                    return false;
+                call.Fail("Play did not start: " + errorLines());
+                return true;
+            }
+            if (call.FramesWaited() < kSettleFrames)
+                return false;
+            call.Finish(JsonResult(playStateJson()));
+            return true;
+        }});
+
+    // ------------------------------------------------------------- play_pause
+    server.AddTool({"play_pause",
+        "Pauses or resumes the running Play like the Pause button. Without 'paused' it toggles. "
+        "Fails when Play does not run.",
+        R"j({"type":"object","properties":{)j"
+        R"j("paused":{"type":"boolean","description":"true pauses, false resumes; missing toggles"}}})j",
+        [this, playStateJson](McpCall& call) {
+            if (!call.state)
+            {
+                if (!m_playActive)
+                {
+                    call.Fail("Play does not run (play_start)");
+                    return true;
+                }
+                const bool paused = call.ArgBool("paused", !m_playPaused);
+                SetEditorPlayPaused(paused);
+                call.state = std::make_shared<int>(0);
+                return false;
+            }
+            if (call.FramesWaited() < kSettleFrames)
+                return false;
+            call.Finish(JsonResult(playStateJson()));
+            return true;
+        }});
+
+    // -------------------------------------------------------------- play_stop
+    server.AddTool({"play_stop",
+        "Stops Play like the Stop button: the scene comes back as it was before Play. Does nothing "
+        "when Play does not run. Fails when Play stopped but the scene could not be restored.",
+        R"j({"type":"object","properties":{}})j",
+        [this, playStateJson](McpCall& call) {
+            if (!call.state)
+            {
+                if (m_playActive && !StopEditorPlay())
+                {
+                    call.Fail("Play stopped, but the scene could not be restored as it was before Play "
+                              "(see the editor log)");
+                    return true;
+                }
+                call.state = std::make_shared<int>(0);
+                return false;
+            }
+            if (call.FramesWaited() < kSettleFrames)
+                return false;
+            call.Finish(JsonResult(playStateJson()));
             return true;
         }});
 

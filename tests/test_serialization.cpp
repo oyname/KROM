@@ -435,7 +435,7 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
     settings.height = 1080;
     settings.useSystemResolution = true;
     settings.windowMode = platform::WindowMode::BorderlessWindowed;
-    settings.vsync = true;
+    settings.presentMode = platform::PresentMode::VSync;
     settings.testBuild = 2;
     settings.exportBuild = 1;
     settings.uiReferenceWidth = 1080;
@@ -534,6 +534,16 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
     CHECK_EQ(ctx, oddProject.rendering.shadowSunResolution, 2048u);
     CHECK_EQ(ctx, oddProject.rendering.shadowLocalResolution, 4096u);
     CHECK_EQ(ctx, oddProject.rendering.shadowFilter, uint8_t{5});
+    // Older files only have "vsync": on was the paced VSync, off unlimited; a
+    // present mode, when there, wins.
+    CHECK_EQ(ctx, ReadProjectSettings(JsonParser::Parse(R"({"settings":{"vsync":true}})", error)).presentMode,
+             platform::PresentMode::SmoothVSync);
+    CHECK_EQ(ctx, ReadProjectSettings(JsonParser::Parse(R"({"settings":{"vsync":false}})", error)).presentMode,
+             platform::PresentMode::Unlimited);
+    CHECK_EQ(ctx, ReadProjectSettings(JsonParser::Parse(R"({"settings":{"vsync":true,"presentMode":0}})", error)).presentMode,
+             platform::PresentMode::VSync);
+    CHECK_EQ(ctx, ReadProjectSettings(JsonParser::Parse(R"({"settings":{"presentMode":7}})", error)).presentMode,
+             platform::PresentMode::Unlimited);
     const auto result = ReadProjectSettings(JsonParser::Parse(out.GetString(), error));
     CHECK(ctx, error.empty());
     CHECK_EQ(ctx, result.windowTitle, settings.windowTitle);
@@ -541,7 +551,7 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
     CHECK_EQ(ctx, result.height, settings.height);
     CHECK(ctx, result.useSystemResolution);
     CHECK_EQ(ctx, result.windowMode, settings.windowMode);
-    CHECK(ctx, result.vsync);
+    CHECK_EQ(ctx, result.presentMode, settings.presentMode);
     CHECK_EQ(ctx, result.testBuild, settings.testBuild);
     CHECK_EQ(ctx, result.exportBuild, settings.exportBuild);
     CHECK_EQ(ctx, result.uiReferenceWidth, settings.uiReferenceWidth);

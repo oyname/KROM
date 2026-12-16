@@ -4,6 +4,7 @@
 // Projekt-Einstellungen, Szenen-Manager, Prefab speichern/spawnen.
 // =============================================================================
 #include "addons/editor/EditorUIInternal.hpp"
+#include <utility>
 #include "addons/editor/EditorCard.hpp"
 #include "addons/editor/EditorValueClipboard.hpp"
 #include "core/PathUtf8.hpp"
@@ -735,7 +736,8 @@ enum class ToolbarGlyph { Save, Select, Deselect, Move, Rotate, Scale, Local, Wo
 // the overlays the editor draws over the scene, and the particle preview.
 static bool ViewportDebugViewActive(const EditorState& state)
 {
-    return state.editorDebugFlags != 0u || state.probeDebugView > 0u || state.surfaceCacheDebugView > 0u;
+    return state.editorDebugFlags != 0u || state.probeDebugView > 0u || state.surfaceCacheDebugView > 0u ||
+           state.hizDebugView;
 }
 
 static void DrawViewportViewMenu(EditorFrameContext& ctx)
@@ -761,6 +763,7 @@ static void DrawViewportViewMenu(EditorFrameContext& ctx)
         state.editorDebugFlags = flags;
         state.probeDebugView = probe;
         state.surfaceCacheDebugView = gi;
+        state.hizDebugView = false;
         if (ctx.setEditorDebugFlags)
             ctx.setEditorDebugFlags(flags);
     };
@@ -820,6 +823,39 @@ static void DrawViewportViewMenu(EditorFrameContext& ctx)
             ImGui::DragFloat(Translate("surface_cache.distance"), &state.surfaceCacheDistance, 1.f / 300.f,
                              1.f, 500.f, "%.0f m", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
         }
+        ImGui::EndMenu();
+    }
+
+    if (ctx.hizAvailable && ImGui::BeginMenu(Translate("hiz.title")))
+    {
+        if (ImGui::MenuItem(Translate("hiz.view"), nullptr, state.hizDebugView))
+        {
+            const bool on = !state.hizDebugView;
+            pick(0u, 0u, 0u);
+            state.hizDebugView = on;
+        }
+        ImGui::SetItemTooltip("%s", Translate("hiz.view_tip"));
+        if (state.hizDebugView)
+        {
+            ImGui::SetNextItemWidth(140.f);
+            ImGui::SliderInt(Translate("hiz.mip"), &state.hizDebugMip, 0, 15, "%d", ImGuiSliderFlags_AlwaysClamp);
+            const char* channels[] = { Translate("hiz.nearest"), Translate("hiz.farthest") };
+            ImGui::SetNextItemWidth(140.f);
+            ImGui::Combo(Translate("hiz.channel"), &state.hizDebugChannel, channels, 2);
+        }
+        ImGui::EndMenu();
+    }
+
+    if (ctx.drawIndirectAvailable && ImGui::BeginMenu(Translate("gpu_draw.title")))
+    {
+        ImGui::MenuItem(Translate("gpu_draw.indirect"), nullptr, &state.gpuIndirectOpaque);
+        ImGui::SetItemTooltip("%s", Translate("gpu_draw.indirect_tip"));
+        ImGui::MenuItem(Translate("gpu_draw.occlusion"), nullptr, &state.gpuOcclusion);
+        ImGui::SetItemTooltip("%s", Translate("gpu_draw.occlusion_tip"));
+        ImGui::BeginDisabled(!state.gpuOcclusion);
+        ImGui::MenuItem(Translate("gpu_draw.freeze"), nullptr, &state.gpuOcclusionFreeze);
+        ImGui::SetItemTooltip("%s", Translate("gpu_draw.freeze_tip"));
+        ImGui::EndDisabled();
         ImGui::EndMenu();
     }
 
@@ -1121,7 +1157,7 @@ bool SaveEntityAsPrefab(EditorFrameContext& ctx, EntityID entity, const std::fil
         return false;
 
     std::string prefabName = "Prefab";
-    if (const auto* name = ctx.world.Get<NameComponent>(entity))
+    if (const auto* name = std::as_const(ctx.world).Get<NameComponent>(entity))
         if (!name->name.empty())
             prefabName = name->name;
 
@@ -1160,7 +1196,7 @@ bool SaveEntityAsPrefab(EditorFrameContext& ctx, EntityID entity, const std::fil
     {
         const auto current = stack.back(); stack.pop_back();
         instance.entities.push_back(current);
-        if (const auto* children = ctx.world.Get<ChildrenComponent>(current))
+        if (const auto* children = std::as_const(ctx.world).Get<ChildrenComponent>(current))
             for (auto it = children->children.rbegin(); it != children->children.rend(); ++it) stack.push_back(*it);
     }
     auto linkPath = std::filesystem::absolute(prefabPath);
@@ -1524,6 +1560,16 @@ static void SettingsHint(const char* key)
     value_ui::RowHint(Translate(key), ICON_LC_INFO);
 }
 
+// Segment names of platform::PresentMode, in its order.
+static const char* const* PresentModeNames()
+{
+    static const char* names[engine::platform::kPresentModeCount];
+    names[0] = Translate("settings.present_vsync");
+    names[1] = Translate("settings.present_smooth");
+    names[2] = Translate("settings.present_unlimited");
+    return names;
+}
+
 // Frameless square icon button for the right end of a list row (rule 4B).
 static bool SettingsIconButton(const char* label, const char* tip)
 {
@@ -1669,7 +1715,11 @@ static void DrawRuntimeWindowSettings(ProjectSettings& settings)
         value_ui::DragInt(LocalizedLabel("settings.window_width").c_str(), &settings.width, 1.f, 320, 16384, "%d px", ImGuiSliderFlags_AlwaysClamp);
         value_ui::DragInt(LocalizedLabel("settings.window_height").c_str(), &settings.height, 1.f, 200, 16384, "%d px", ImGuiSliderFlags_AlwaysClamp);
         ImGui::EndDisabled();
-        value_ui::Checkbox("VSync", &settings.vsync);
+        int presentMode = static_cast<int>(settings.presentMode);
+        if (value_ui::Segmented(LocalizedLabel("settings.present_mode").c_str(), &presentMode,
+                                PresentModeNames(), engine::platform::kPresentModeCount))
+            settings.presentMode = static_cast<engine::platform::PresentMode>(presentMode);
+        SettingsHint("settings.present_mode_project_tip");
     });
     SettingsSection("##settings_ui_canvas", "settings.ui_canvas", ICON_LC_LAYOUT_TEMPLATE, [&] {
         value_ui::DragInt(LocalizedLabel("settings.ui_width").c_str(), &settings.uiReferenceWidth, 1.f, 320, 16384, "%d", ImGuiSliderFlags_AlwaysClamp);
@@ -1837,6 +1887,11 @@ static void DrawProjectRenderSettings(EditorFrameContext& ctx)
         value_ui::SliderFloat(TranslateLabel("ssr.thickness", "Thickness").c_str(), &rendering.ssrThickness, 0.01f, 5.0f, "%.2f",
                            ImGuiSliderFlags_Logarithmic);
         ImGui::SetItemTooltip("%s", Translate("ssr.thickness_tip"));
+        const char* traceModes[] = { Translate("ssr.trace_linear"), Translate("ssr.trace_hiz") };
+        int traceMode = rendering.ssrHiZTrace ? 1 : 0;
+        if (value_ui::Segmented(TranslateLabel("ssr.trace_mode", "Trace").c_str(), &traceMode, traceModes, IM_ARRAYSIZE(traceModes)))
+            rendering.ssrHiZTrace = traceMode == 1;
+        ImGui::SetItemTooltip("%s", Translate("ssr.trace_mode_tip"));
         ImGui::PopID();
     }, "ssr.enabled_tip");
 
@@ -2283,7 +2338,7 @@ void DrawDeleteConfirmDialog(EditorFrameContext& ctx)
             ImGui::TextWrapped(Translate("hierarchy.delete_multiple_prompt"), selection.size());
         else
         {
-            const auto* name = ctx.world.Get<NameComponent>(selection.front());
+            const auto* name = std::as_const(ctx.world).Get<NameComponent>(selection.front());
             ImGui::TextWrapped(Translate("hierarchy.delete_prompt"),
                 name && !name->name.empty() ? name->name.c_str() : "(unbenannt)");
         }
@@ -2954,6 +3009,10 @@ static void DrawEditorViewportSettings(EditorFrameContext& ctx)
             if (ctx.setEditorBackgroundColor)
                 ctx.setEditorBackgroundColor(ctx.state.backgroundColor);
         }
+        // Editor setting: applies and saves at once (doc/EDITOR_UI_RULES.md 6).
+        value_ui::Segmented(LocalizedLabel("settings.present_mode").c_str(), &ctx.state.editorPreferences.presentMode,
+                            PresentModeNames(), engine::platform::kPresentModeCount);
+        SettingsHint("settings.present_mode_editor_tip");
     });
     auto& preferences = ctx.state.editorPreferences;
     SettingsSection("##settings_controls", "settings.controls", ICON_LC_MOUSE_POINTER_2, [&] {

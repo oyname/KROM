@@ -226,6 +226,8 @@ struct SurfaceCacheSceneGpu
     uint64_t instanceCapacity = 0u;
     uint64_t uploadedVersion = UINT64_MAX;
     uint64_t uploadedBlasVersion = UINT64_MAX;
+    // BLAS pool the uploaded instances point into (their wide node offsets follow its layout).
+    uint64_t uploadedInstanceBlasVersion = UINT64_MAX;
     uint32_t tlasNodeCount = 0u;
     uint32_t instanceCount = 0u;
     uint64_t triangleCount = 0u;       // over all instances

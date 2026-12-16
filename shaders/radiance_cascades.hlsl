@@ -32,7 +32,15 @@
 //   RC_CHAIN        compute, a thread per probe of rcCascade: gives the rays below
 //                   it a stretch of those of the probe above it.
 //   RC_CLEAR_BINS   compute, a thread per direction of the probes of rcCascade.
-//   RC_EMITTERS     compute, one group: the list of the instances that glow.
+//   RC_EMITTER_POWER  compute, a thread per leaf slot of the TLAS: the glowing
+//                   instances counted by their strength from the camera
+//                   (rcCascade 0), or the key bytes of the partly listed class
+//                   (rcCascade 1 + level).
+//   RC_EMITTER_SELECT compute, one thread: the weakest class still listed and how
+//                   many of it (rcCascade 0), or the key byte of a level.
+//   RC_EMITTERS     compute, a thread per leaf slot: the list of the strongest
+//                   instances that glow.
+//   RC_EMITTER_SORT compute, one group: the list in the order of the instances.
 //   RC_EMISSIVE     compute, 64 threads per probe of cascade 0: sums the samples
 //                   RC_TRACE aimed at the emitters of the list (next event
 //                   estimation) per normal.
@@ -41,6 +49,8 @@
 //                   the last frames.
 //   RC_MERGE        compute, the same, from the last cascade to the first. Takes
 //                   only the parents the probe sees (Lumen's occlusion test).
+//   RC_REDUCE       compute, after RC_MERGE of cascades 3-1: the mean of every 2 x 2
+//                   merged directions of a probe, for the merge of the cascade below.
 //   RC_IRRADIANCE   compute, 64 threads per probe of cascade 0: its light per
 //                   normal, in an 8 x 8 octahedron.
 //   RC_OUTPUT       pixel shader at half resolution: the light of a texel from the
@@ -121,6 +131,11 @@ static const uint RC_PROBE_SUMS = 4u * RC_BINS + 2u * RC_DEPTH_BINS;
 // RC_CLEAR_BINS empties the sums again before RC_TRACE adds to them.
 static const uint RC_MERGED = 0u;
 static const uint RC_IRR = RC_BINS;
+// RC_REDUCED, after RC_IRR: two words per probe of cascade 1-3 and direction of the
+// cascade below (RC_REDUCE), the mean of the 4 merged directions of the probe in that
+// direction (RGB9E5, RC_NONE: none known) and how many of them are known. RC_MERGE of the
+// cascade below takes these instead of the 4 values: a parent serves up to 64 probes.
+static const uint RC_REDUCED = RC_IRR + 2u * 64u * 4096u;
 static const uint RC_DEPTHS = RC_TABLE + RC_SLOTS + 2u * RC_BINS;
 static const float RC_SUM_SCALE = 256.0f;
 // Glowing instances are aimed at instead of being found by chance (next event
@@ -133,6 +148,21 @@ static const float RC_SUM_SCALE = 256.0f;
 // state after the depths (RC_NEE: RGB9E5 and the weight, over the last frames as the
 // bins); RC_IRRADIANCE adds it.
 static const uint RC_MAX_EMITTERS = 64u;
+// Which glowing instances are listed: the strongest as seen from the camera (luminance
+// * area / distance^2), at most RC_MAX_EMITTERS, within RC_EMITTER_RANGE classes (a
+// factor of 2^(RANGE/4)) of the strongest. The set and its order depend only on the
+// scene, never on the order of the threads. RC_EMITTER_POWER counts the candidates in
+// a histogram of quarter octaves, RC_EMITTER_SELECT takes whole classes from the top
+// while they fit; the class at the limit is filled up to RC_MAX_EMITTERS by a radix
+// select over its key (RcEmitterKey): first the strength within the class in 1/1024
+// octaves (stronger first), then the instance index (smaller first), a byte per level
+// (RC_EMITTER_POWER and RC_EMITTER_SELECT again with rcCascade 1 + level).
+// RC_EMITTERS lists what was chosen, RC_EMITTER_SORT orders the list by instance.
+// Glow off the list is left to the rays (unbiased either way: an instance off the
+// list keeps all its light when a ray hits it).
+static const float RC_EMITTER_MIN_LUMA = 1e-3f;
+static const uint  RC_EMITTER_CLASSES = 256u;
+static const uint  RC_EMITTER_RANGE = 40u;   // 2^10: a thousandth of the strongest
 static const uint RC_EMITTER_WORDS = 17u;
 static const uint RC_EMITTER_COUNT = 16u + 4u * RC_SLOTS;
 // Measurement (rc_probe_debug) in the free words of the head of gWork, emptied every
@@ -144,6 +174,20 @@ static const uint RC_STAT_DEPTH_RAYS = 9u;
 static const uint RC_STAT_LIGHT_OVERFLOW = 10u;
 static const uint RC_STAT_DEPTH_OVERFLOW = 11u;
 static const uint RC_EMITTER_LIST = RC_EMITTER_COUNT + 1u;
+// After the list: the histogram of RC_EMITTER_POWER, then the cut of RC_EMITTER_SELECT
+// (the weakest class listed), whether that class is listed only in part, how many of
+// it are still to be chosen, the key bytes chosen so far (strength byte, index
+// prefix) and the largest index listed with the chosen strength byte; then a
+// histogram of 256 per key level (1 strength byte + up to 4 index bytes).
+static const uint RC_EMITTER_HISTOGRAM = RC_EMITTER_LIST + 64u * 17u;   // RC_MAX_EMITTERS * RC_EMITTER_WORDS
+static const uint RC_EMITTER_CUT = RC_EMITTER_HISTOGRAM + 256u;         // RC_EMITTER_CLASSES
+static const uint RC_EMITTER_PARTIAL = RC_EMITTER_CUT + 1u;
+static const uint RC_EMITTER_REMAIN = RC_EMITTER_CUT + 2u;
+static const uint RC_EMITTER_KEY_FINE = RC_EMITTER_CUT + 3u;
+static const uint RC_EMITTER_KEY_INDEX = RC_EMITTER_CUT + 4u;
+static const uint RC_EMITTER_KEY_LIMIT = RC_EMITTER_CUT + 5u;
+static const uint RC_EMITTER_KEY_LEVELS = 5u;
+static const uint RC_EMITTER_KEY_HISTOGRAM = RC_EMITTER_CUT + 6u;       // RC_EMITTER_KEY_LEVELS * 256 words
 static const uint RC_NEE = RC_DEPTHS + RC_DEPTH_BINS;
 // The rays and the aimed samples are weighted against each other (multiple importance
 // sampling, balance heuristic): a ray that hits a listed emitter keeps the share
@@ -217,6 +261,10 @@ uint RcBin(uint c, uint slot, float2 u)
     return RC_BIN_BASE[c] + slot * RcDirections(c) + t.y * s.x + t.x;
 }
 // gWork per probe: its rays, their offset within those of its parent, the parent, the next ray.
+uint RcReducedIndex(uint parentCascade, uint slot, uint direction)
+{
+    return RC_REDUCED + 2u * ((RC_BIN_BASE[parentCascade] - RC_BIN_BASE[1]) / 4u + slot * RcDirections(parentCascade - 1u) + direction);
+}
 uint RcInfo(uint c, uint slot) { return 16u + (RC_POOL_BASE[c] + slot) * 4u; }
 uint RcProbeSums(uint c, uint slot) { return RC_PROBE_SUMS + 8u * (RC_POOL_BASE[c] + slot); }
 uint3 RcCorner(uint i) { return uint3(i & 1u, (i >> 1u) & 1u, (i >> 2u) & 1u); }
@@ -348,7 +396,7 @@ KROM_BUFFER_SRV(StructuredBuffer<uint>, gState, 6);
 KROM_BUFFER_SRV(StructuredBuffer<uint>, gIrr, 5);   // gBins: RC_IRR
 #endif
 
-#if defined(RC_TRACE) || defined(RC_OUTPUT) || defined(RC_EMITTERS)
+#if defined(RC_TRACE) || defined(RC_OUTPUT) || defined(RC_EMITTERS) || defined(RC_EMITTER_POWER) || defined(RC_EMITTER_SELECT)
 KROM_BUFFER_SRV(StructuredBuffer<float4>, gMaterials, 10);
 KROM_BUFFER_SRV(StructuredBuffer<uint>,   gCellKeys,  12);
 KROM_BUFFER_SRV(StructuredBuffer<uint4>,  gCellA,     13);
@@ -528,6 +576,8 @@ void main(uint3 id : SV_DispatchThreadID)
     if (id.x < RC_TABLE) gState[id.x] = 0u;
     if (id.x < 16u) gWork[id.x] = 0u;
     if (id.x == 0u) gWork[RC_EMITTER_COUNT] = 0u;
+    if (id.x < RC_EMITTER_CLASSES) gWork[RC_EMITTER_HISTOGRAM + id.x] = 0u;
+    if (id.x < RC_EMITTER_KEY_LEVELS * 256u) gWork[RC_EMITTER_KEY_HISTOGRAM + id.x] = 0u;
 }
 
 #elif defined(RC_MARK)
@@ -673,48 +723,240 @@ void main(uint3 id : SV_DispatchThreadID)
     }
 }
 
-#elif defined(RC_EMITTERS)
-// The leaves of the TLAS hold one instance each.
+#elif defined(RC_EMITTER_POWER) || defined(RC_EMITTERS) || defined(RC_EMITTER_SELECT)
+// A glowing instance in leaf slot ref of the wide TLAS: its box in the world and its
+// strength from the camera. False for an empty or inner slot and for no glow.
+struct RcCandidate
+{
+    uint   instance;
+    float3 emission;
+    float3 centre;
+    float3 axis[3];
+    float  area;
+    float  power;
+};
+bool RcEmitterCandidate(uint ref, out RcCandidate c)
+{
+    c = (RcCandidate)0;
+    if (ref >= scTlasNodeCount * 4u)
+        return false;
+    const Bvh4Node tlasNode = gTlasNodes[ref >> 2u];
+    if (tlasNode.count[ref & 3u] == 0u)
+        return false;
+    c.instance = tlasNode.child[ref & 3u];
+    const BvhInstance inst = gInstances[c.instance];
+    if (inst.materialId >= scMaterialCount)
+        return false;
+    c.emission = gMaterials[inst.materialId * 2u + 1u].rgb;
+    const float luma = dot(c.emission, float3(0.2126f, 0.7152f, 0.0722f));
+    if (luma < RC_EMITTER_MIN_LUMA)
+        return false;
+    float3 rootMin, rootMax;
+    Bvh4NodeBounds(gBlasNodes[inst.blasNodeOffset], rootMin, rootMax);
+    const float3 halfSize = (rootMax - rootMin) * 0.5f;
+    [unroll] for (uint k = 0u; k < 3u; ++k)
+        c.axis[k] = float3(inst.objectToWorld[0][k], inst.objectToWorld[1][k], inst.objectToWorld[2][k]) * halfSize[k];
+    c.area = 0.0f;
+    [unroll] for (uint f = 0u; f < 3u; ++f)
+        c.area += 8.0f * length(cross(c.axis[(f + 1u) % 3u], c.axis[(f + 2u) % 3u]));
+    c.centre = BvhRowsPoint(inst.objectToWorld, (rootMin + rootMax) * 0.5f);
+    const float3 v = c.centre - rcCamera;
+    c.power = luma * c.area / max(dot(v, v), 1e-2f);   // as RcEmitterPower
+    return true;
+}
+// Quarter octaves of the strength, 2^-32 to 2^32 (the class), and the strength within
+// the class in 256 steps, stronger first (the first byte of the key in the class).
+// One function for every kernel, so they all see the same class.
+void RcPowerKey(float power, out uint cls, out uint fine)
+{
+    const float octaves = log2(max(power, 1e-30f)) * 4.0f;
+    const float whole = floor(octaves);
+    cls = (uint)clamp(whole + 128.0f, 0.0f, (float)(RC_EMITTER_CLASSES - 1u));
+    fine = 255u - (uint)clamp(floor((octaves - whole) * 256.0f), 0.0f, 255.0f);
+}
+// Index bytes of the key: enough for every instance index (< the leaf slots of the
+// TLAS). RadianceCascadesEmitterIndexLevels() on the CPU counts the same.
+uint RcEmitterIndexLevels()
+{
+    const uint slots = scTlasNodeCount * 4u;
+    const uint bits = slots <= 1u ? 1u : firstbithigh(slots - 1u) + 1u;
+    return (bits + 7u) / 8u;
+}
+// Shift of the index byte of key level `level` (1 = the highest index byte).
+uint RcEmitterIndexShift(uint level)
+{
+    return 8u * (RcEmitterIndexLevels() - level);
+}
+// Whether the bytes of the key above `level` are those chosen so far.
+bool RcEmitterKeyMatches(uint fine, uint instance, uint level)
+{
+    if (level == 0u)
+        return true;
+    if (fine != gWork[RC_EMITTER_KEY_FINE])
+        return false;
+    const uint above = RcEmitterIndexShift(level) + 8u;
+    const uint mask = above >= 32u ? 0u : (0xFFFFFFFFu << above);
+    return ((instance ^ gWork[RC_EMITTER_KEY_INDEX]) & mask) == 0u;
+}
+
+#if defined(RC_EMITTER_POWER)
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
-    const float3 luma = float3(0.2126f, 0.7152f, 0.0722f);
-    [loop] for (uint node = id.x; node < scTlasNodeCount; node += 64u)
+    if (rcCascade > 0u && gWork[RC_EMITTER_PARTIAL] == 0u)
+        return;   // the class at the limit fits whole: no key needed
+    RcCandidate c;
+    if (!RcEmitterCandidate(id.x, c))
+        return;
+    uint cls, fine;
+    RcPowerKey(c.power, cls, fine);
+    if (rcCascade == 0u)
     {
-        const BvhNode leaf = gTlasNodes[node];
-        if (leaf.count == 0u)
-            continue;
-        const BvhInstance inst = gInstances[leaf.a];
-        if (inst.materialId >= scMaterialCount)
-            continue;
-        const float3 emission = gMaterials[inst.materialId * 2u + 1u].rgb;
-        if (dot(emission, luma) <= 1e-3f)
-            continue;
-        uint e;
-        InterlockedAdd(gWork[RC_EMITTER_COUNT], 1u, e);
-        if (e >= RC_MAX_EMITTERS)
-            continue;   // the rest is found by chance, as before
-        const BvhNode root = gBlasNodes[inst.blasNodeOffset];
-        const float3 halfSize = (root.bmax - root.bmin) * 0.5f;
-        float3 axis[3];
-        [unroll] for (uint k = 0u; k < 3u; ++k)
-            axis[k] = float3(inst.objectToWorld[0][k], inst.objectToWorld[1][k], inst.objectToWorld[2][k]) * halfSize[k];
-        float area = 0.0f;
-        [unroll] for (uint f = 0u; f < 3u; ++f)
-            area += 8.0f * length(cross(axis[(f + 1u) % 3u], axis[(f + 2u) % 3u]));
-        const uint at = RC_EMITTER_LIST + e * RC_EMITTER_WORDS;
-        gWork[at] = leaf.a;
-        const float3 centre = BvhRowsPoint(inst.objectToWorld, (root.bmin + root.bmax) * 0.5f);
-        gWork[at + 1u] = asuint(emission.x); gWork[at + 2u] = asuint(emission.y); gWork[at + 3u] = asuint(emission.z);
-        gWork[at + 4u] = asuint(centre.x); gWork[at + 5u] = asuint(centre.y); gWork[at + 6u] = asuint(centre.z);
-        [unroll] for (uint a = 0u; a < 3u; ++a)
-        {
-            gWork[at + 7u + 3u * a] = asuint(axis[a].x);
-            gWork[at + 8u + 3u * a] = asuint(axis[a].y);
-            gWork[at + 9u + 3u * a] = asuint(axis[a].z);
-        }
-        gWork[at + 16u] = asuint(area);
+        InterlockedAdd(gWork[RC_EMITTER_HISTOGRAM + cls], 1u);
+        return;
     }
+    const uint level = rcCascade - 1u;
+    if (cls != gWork[RC_EMITTER_CUT] || level >= RC_EMITTER_KEY_LEVELS || level > RcEmitterIndexLevels() ||
+        !RcEmitterKeyMatches(fine, c.instance, level))
+        return;
+    const uint byte = level == 0u ? fine : (c.instance >> RcEmitterIndexShift(level)) & 255u;
+    InterlockedAdd(gWork[RC_EMITTER_KEY_HISTOGRAM + level * 256u + byte], 1u);
+}
+#elif defined(RC_EMITTER_SELECT)
+// rcCascade 0: whole classes from the strongest down while they fit into the list and
+// lie within RC_EMITTER_RANGE of it; the first class that does not fit is taken in
+// part (RC_EMITTER_REMAIN of it). RC_EMITTER_CLASSES: nothing to list.
+// rcCascade 1 + level: the byte of the key at that level below which (with the bytes
+// chosen before) the remaining count is reached.
+[numthreads(1, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    if (rcCascade == 0u)
+    {
+        uint cut = RC_EMITTER_CLASSES;
+        uint taken = 0u;
+        uint top = RC_EMITTER_CLASSES;
+        uint remain = 0u;
+        [loop] for (uint i = RC_EMITTER_CLASSES; i-- > 0u;)
+        {
+            const uint count = gWork[RC_EMITTER_HISTOGRAM + i];
+            if (count == 0u)
+                continue;
+            if (top == RC_EMITTER_CLASSES)
+                top = i;
+            if (i + RC_EMITTER_RANGE < top)
+                break;
+            if (taken + count > RC_MAX_EMITTERS)
+            {
+                if (taken < RC_MAX_EMITTERS)
+                {
+                    cut = i;
+                    remain = RC_MAX_EMITTERS - taken;
+                }
+                break;
+            }
+            taken += count;
+            cut = i;
+        }
+        gWork[RC_EMITTER_CUT] = cut;
+        gWork[RC_EMITTER_PARTIAL] = remain > 0u ? 1u : 0u;
+        gWork[RC_EMITTER_REMAIN] = remain;
+        gWork[RC_EMITTER_KEY_FINE] = 255u;           // until chosen: every key
+        gWork[RC_EMITTER_KEY_INDEX] = 0u;
+        gWork[RC_EMITTER_KEY_LIMIT] = 0xFFFFFFFFu;
+        return;
+    }
+    const uint level = rcCascade - 1u;
+    if (gWork[RC_EMITTER_PARTIAL] == 0u || level >= RC_EMITTER_KEY_LEVELS || level > RcEmitterIndexLevels())
+        return;
+    const uint remain = gWork[RC_EMITTER_REMAIN];
+    uint below = 0u;
+    uint byte = 255u;   // stays if the counts do not reach (they always do)
+    [loop] for (uint b = 0u; b < 256u; ++b)
+    {
+        const uint count = gWork[RC_EMITTER_KEY_HISTOGRAM + level * 256u + b];
+        if (below + count >= remain)
+        {
+            byte = b;
+            break;
+        }
+        below += count;
+    }
+    gWork[RC_EMITTER_REMAIN] = remain > below ? remain - below : 1u;
+    if (level == 0u)
+    {
+        gWork[RC_EMITTER_KEY_FINE] = byte;
+        gWork[RC_EMITTER_KEY_LIMIT] = 0xFFFFFFFFu;   // every index of that byte, until chosen
+        return;
+    }
+    const uint shift = RcEmitterIndexShift(level);
+    const uint prefix = gWork[RC_EMITTER_KEY_INDEX] | (byte << shift);
+    gWork[RC_EMITTER_KEY_INDEX] = prefix;
+    gWork[RC_EMITTER_KEY_LIMIT] = prefix | ((1u << shift) - 1u);
+}
+#else
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    RcCandidate c;
+    if (!RcEmitterCandidate(id.x, c))
+        return;
+    uint cls, fine;
+    RcPowerKey(c.power, cls, fine);
+    const uint cut = gWork[RC_EMITTER_CUT];
+    if (cls < cut)
+        return;
+    // In the class at the limit: keys up to the chosen one (strength byte, then index).
+    if (cls == cut && gWork[RC_EMITTER_PARTIAL] != 0u)
+    {
+        const uint chosen = gWork[RC_EMITTER_KEY_FINE];
+        if (fine > chosen || (fine == chosen && c.instance > gWork[RC_EMITTER_KEY_LIMIT]))
+            return;
+    }
+    uint e;
+    InterlockedAdd(gWork[RC_EMITTER_COUNT], 1u, e);
+    if (e >= RC_MAX_EMITTERS)
+        return;   // not with a complete key (the selection gives at most RC_MAX_EMITTERS)
+    const uint at = RC_EMITTER_LIST + e * RC_EMITTER_WORDS;
+    gWork[at] = c.instance;
+    gWork[at + 1u] = asuint(c.emission.x); gWork[at + 2u] = asuint(c.emission.y); gWork[at + 3u] = asuint(c.emission.z);
+    gWork[at + 4u] = asuint(c.centre.x); gWork[at + 5u] = asuint(c.centre.y); gWork[at + 6u] = asuint(c.centre.z);
+    [unroll] for (uint a = 0u; a < 3u; ++a)
+    {
+        gWork[at + 7u + 3u * a] = asuint(c.axis[a].x);
+        gWork[at + 8u + 3u * a] = asuint(c.axis[a].y);
+        gWork[at + 9u + 3u * a] = asuint(c.axis[a].z);
+    }
+    gWork[at + 16u] = asuint(c.area);
+}
+#endif
+
+#elif defined(RC_EMITTER_SORT)
+// RC_EMITTERS writes in the order of the threads: here the list is put in the order of
+// the instance indices (unique), so the same scene gives the same list.
+groupshared uint gsEmitterKey[RC_MAX_EMITTERS];
+
+[numthreads(64, 1, 1)]
+void main(uint thread : SV_GroupIndex)
+{
+    // No return before the barrier (FXC).
+    const uint count = RcEmitterCount();
+    const bool used = thread < count;
+    const uint at = RC_EMITTER_LIST + thread * RC_EMITTER_WORDS;
+    uint words[RC_EMITTER_WORDS];
+    [unroll] for (uint k = 0u; k < RC_EMITTER_WORDS; ++k)
+        words[k] = gWork[at + k];   // within the list for every thread
+    gsEmitterKey[thread] = used ? words[0] : 0xFFFFFFFFu;
+    // All reads of the list before any write below.
+    AllMemoryBarrierWithGroupSync();
+    if (!used)
+        return;
+    uint rank = 0u;
+    [loop] for (uint j = 0u; j < count; ++j)
+        rank += (gsEmitterKey[j] < words[0] || (gsEmitterKey[j] == words[0] && j < thread)) ? 1u : 0u;
+    const uint to = RC_EMITTER_LIST + rank * RC_EMITTER_WORDS;
+    [unroll] for (uint k2 = 0u; k2 < RC_EMITTER_WORDS; ++k2)
+        gWork[to + k2] = words[k2];
 }
 
 #elif defined(RC_EMISSIVE)
@@ -1084,17 +1326,14 @@ void main(uint3 id : SV_DispatchThreadID)
                 const uint depth = gState[RC_DEPTHS + RcBin(rcCascade, slot, RcDirectionUv(toPoint / distance))];
                 visible = f16tof32(depth >> 16u) > 1e-3f ? f16tof32(depth) >= distance : dot(toPoint, normal) >= 0.0f;
             }
-            const uint first = RC_BIN_BASE[rcCascade + 1u] + (up - 1u) * directions * 4u;
-            [unroll] for (uint k = 0u; k < 4u; ++k)
+            // The 4 directions of the parent in this one, as RC_REDUCE averaged them.
+            const uint r = RcReducedIndex(rcCascade + 1u, up - 1u, id.x % directions);
+            const float known = (float)gBins[r + 1u];
+            if (known > 0.0f)
             {
-                const uint2 child = texel * 2u + uint2(k & 1u, k >> 1u);
-                const uint v = gBins[RC_MERGED + first + child.y * side.x * 2u + child.x];
-                if (v != RC_NONE)
-                {
-                    const float4 add = float4(ScUnpackRgb9e5(v), 1.0f) * w;
-                    sum += add;
-                    seen += visible ? add : float4(0.0f, 0.0f, 0.0f, 0.0f);
-                }
+                const float4 add = float4(ScUnpackRgb9e5(gBins[r]) * known, known) * w;
+                sum += add;
+                seen += visible ? add : float4(0.0f, 0.0f, 0.0f, 0.0f);
             }
         }
         if (seen.a > 1e-4f)
@@ -1110,6 +1349,33 @@ void main(uint3 id : SV_DispatchThreadID)
         }
     }
     gBins[RC_MERGED + bin] = ScPackRgb9e5(light);
+}
+
+#elif defined(RC_REDUCE)
+// rcCascade 1-3, after its RC_MERGE: a thread per probe and direction of the cascade
+// below, the mean of the probe's 4 merged directions in it (RC_REDUCED).
+[numthreads(32, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    const uint directions = RcDirections(rcCascade - 1u);
+    const uint slot = id.x / directions;
+    if (slot >= min(gWork[rcCascade], RC_POOL[rcCascade]))
+        return;
+    const uint2 side = RcSides(rcCascade - 1u);
+    const uint d = id.x % directions;
+    const uint2 texel = uint2(d % side.x, d / side.x);
+    const uint first = RC_BIN_BASE[rcCascade] + slot * directions * 4u;
+    float4 sum = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    [unroll] for (uint k = 0u; k < 4u; ++k)
+    {
+        const uint2 child = texel * 2u + uint2(k & 1u, k >> 1u);
+        const uint v = gBins[RC_MERGED + first + child.y * side.x * 2u + child.x];
+        if (v != RC_NONE)
+            sum += float4(ScUnpackRgb9e5(v), 1.0f);
+    }
+    const uint at = RcReducedIndex(rcCascade, slot, d);
+    gBins[at] = sum.a > 0.0f ? ScPackRgb9e5(sum.rgb / sum.a) : RC_NONE;
+    gBins[at + 1u] = (uint)sum.a;
 }
 
 #elif defined(RC_IRRADIANCE)

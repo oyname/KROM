@@ -2,35 +2,72 @@
 // KROM Engine - shaders/surface_cache_trace.hlsl
 // Ray traversal of the scene BVH (surface cache GI, doc/PLAN_GI.md).
 //
-// HLSL port of collision::SceneBvh::TraceClosest / TraceAny and
-// collision::BvhTraverseClosest / BvhTraverseAny (src/collision/*.cpp); keep
-// both in step. Data layout: include/collision/MeshBvh.hpp, SceneBvh.hpp.
+// HLSL port of collision::WideBvhTraceClosest / WideBvhTraceAny
+// (src/collision/WideBvh.cpp); keep both in step. Data layout:
+// include/collision/WideBvh.hpp, MeshBvh.hpp, SceneBvh.hpp (WideTlasNodes(),
+// WideBlasNodes(), WideInstances()).
 //
-//   t0 / binding 64  gTlasNodes      TLAS, leaves hold one instance (a = index)
-//   t1 / binding 65  gBlasNodes      all BLAS nodes, packed; child index local
+//   t0 / binding 64  gTlasNodes      wide TLAS, leaf slots hold one instance
+//   t1 / binding 65  gBlasNodes      all wide BLAS nodes, packed; child index local
 //   t2 / binding 66  gBlasTriangles  all BLAS triangles, packed; leaf index local
 //   t3 / binding 67  gInstances      instance table
 //
 // One fixed stack for both levels: the BLAS loop of a leaf instance uses the
-// entries above the TLAS entries. Nearer child first. A full stack skips the
-// farther subtree and counts it in TraceStats.overflows.
+// entries above the TLAS entries. Nearest child first; leaf slots go on the
+// stack as references so they keep that order. The build bounds the tree depth
+// so the stack cannot overflow (collision/WideBvh.hpp, depth bound); the
+// overflow rule (skip the farthest, count it in TraceStats.overflows) is only a
+// guard.
 // =============================================================================
 #ifndef KROM_SURFACE_CACHE_TRACE_HLSL
 #define KROM_SURFACE_CACHE_TRACE_HLSL
 
 #include "krom_platform.hlsl"
 
-#ifndef KROM_BVH_STACK_SIZE
-#define KROM_BVH_STACK_SIZE 32
+// collision::kBvh4TraversalStackSize.
+#ifndef KROM_BVH4_STACK_SIZE
+#define KROM_BVH4_STACK_SIZE 64
 #endif
 
-struct BvhNode
+// collision::Bvh4Node: the boxes of four children as structure of arrays.
+// count 0 = inner (child = node index, local to its tree), count > 0 = leaf
+// (child = first triangle, or the instance in the TLAS), child
+// BVH4_EMPTY_CHILD = unused slot.
+struct Bvh4Node
 {
-    float3 bmin;
-    uint   a;       // inner: left child (right = a + 1); leaf: first triangle / instance
-    float3 bmax;
-    uint   count;   // 0 = inner node
+    float4 minX;
+    float4 minY;
+    float4 minZ;
+    float4 maxX;
+    float4 maxY;
+    float4 maxZ;
+    uint4  child;
+    uint4  count;
 };
+
+static const uint BVH4_EMPTY_CHILD = 0xFFFFFFFFu;
+static const uint BVH4_LEAF_REF = 0x80000000u;
+
+// Union of the used child boxes (the bounds of the node's subtree).
+void Bvh4NodeBounds(Bvh4Node n, out float3 bmin, out float3 bmax)
+{
+    bmin = float3(1e30f, 1e30f, 1e30f);
+    bmax = float3(-1e30f, -1e30f, -1e30f);
+    [unroll] for (uint i = 0u; i < 4u; ++i)
+        if (n.child[i] != BVH4_EMPTY_CHILD)
+        {
+            bmin = min(bmin, float3(n.minX[i], n.minY[i], n.minZ[i]));
+            bmax = max(bmax, float3(n.maxX[i], n.maxY[i], n.maxZ[i]));
+        }
+}
+
+// Swaps entries A and B of KEY / VAL when KEY.A < KEY.B (descending order).
+#define BVH4_SWAP_DESC(KEY, VAL, A, B)                                                \
+    if (KEY.A < KEY.B)                                                                \
+    {                                                                                 \
+        const float bvhKey = KEY.A; KEY.A = KEY.B; KEY.B = bvhKey;                     \
+        const uint bvhVal = VAL.A; VAL.A = VAL.B; VAL.B = bvhVal;                      \
+    }
 
 struct BvhTriangle
 {
@@ -56,8 +93,8 @@ struct BvhInstance
     uint   submesh;
 };
 
-KROM_BUFFER_SRV(StructuredBuffer<BvhNode>,     gTlasNodes,     0);
-KROM_BUFFER_SRV(StructuredBuffer<BvhNode>,     gBlasNodes,     1);
+KROM_BUFFER_SRV(StructuredBuffer<Bvh4Node>,    gTlasNodes,     0);
+KROM_BUFFER_SRV(StructuredBuffer<Bvh4Node>,    gBlasNodes,     1);
 KROM_BUFFER_SRV(StructuredBuffer<BvhTriangle>, gBlasTriangles, 2);
 KROM_BUFFER_SRV(StructuredBuffer<BvhInstance>, gInstances,     3);
 
@@ -150,9 +187,106 @@ float3 BvhRowsDirection(float4 r[3], float3 d)
     return float3(dot(r[0].xyz, d), dot(r[1].xyz, d), dot(r[2].xyz, d));
 }
 
-// Pushes the hit children of an inner node (nearer one on top). A macro, not a
-// function: an array passed inout may be copied by the compiler.
-#define BVH_PUSH_CHILDREN(LEFT, HL, TL, HR, TR)                                       {                                                                                     const uint bvhLeft = (LEFT);                                                      const uint bvhRight = bvhLeft + 1u;                                               if ((HL) && (HR))                                                                 {                                                                                     const uint bvhNear = (TL) <= (TR) ? bvhLeft : bvhRight;                           const uint bvhFar  = (TL) <= (TR) ? bvhRight : bvhLeft;                           if (sp + 2u <= (uint)KROM_BVH_STACK_SIZE)                                         {                                                                                     stack[sp++] = bvhFar;                                                             stack[sp++] = bvhNear;                                                        }                                                                                 else                                                                              {                                                                                     stats.overflows++;                                                                stack[sp++] = bvhNear;                                                        }                                                                             }                                                                                 else if (HL)                                                                          stack[sp++] = bvhLeft;                                                        else if (HR)                                                                          stack[sp++] = bvhRight;                                                       stats.maxStack = max(stats.maxStack, sp);                                     }
+// The hit slots of a wide node, farthest first (the nearest is pushed last and
+// popped first). Inner slots give their node index, leaf slots a leaf reference
+// (node << 2 | slot | BVH4_LEAF_REF). Returns the number of hit slots.
+uint Bvh4HitOrder(Bvh4Node n, uint nodeIndex, float3 o, float3 inv, float tMin, float tMax, out uint4 refs)
+{
+    const float4 ax = (n.minX - o.x) * inv.x, bx = (n.maxX - o.x) * inv.x;
+    const float4 ay = (n.minY - o.y) * inv.y, by = (n.maxY - o.y) * inv.y;
+    const float4 az = (n.minZ - o.z) * inv.z, bz = (n.maxZ - o.z) * inv.z;
+    const float4 t0 = max(max(min(ax, bx), min(ay, by)), max(min(az, bz), tMin));
+    const float4 t1 = min(min(max(ax, bx), max(ay, by)), min(max(az, bz), tMax));
+    // Component-wise without vector ?: or && (not in HLSL 2021, no select() in FXC).
+    const uint4 hit = (uint4)(t0 <= t1) & (uint4)(n.child != BVH4_EMPTY_CHILD);
+    const uint leafBase = BVH4_LEAF_REF | (nodeIndex << 2u);
+    float4 key;
+    [unroll] for (uint i = 0u; i < 4u; ++i)
+    {
+        key[i] = hit[i] != 0u ? t0[i] : -3.0e38f;
+        refs[i] = n.count[i] > 0u ? (leafBase | i) : n.child[i];
+    }
+    // Sorting network, keys descending.
+    BVH4_SWAP_DESC(key, refs, x, y)
+    BVH4_SWAP_DESC(key, refs, z, w)
+    BVH4_SWAP_DESC(key, refs, x, z)
+    BVH4_SWAP_DESC(key, refs, y, w)
+    BVH4_SWAP_DESC(key, refs, y, z)
+    return hit.x + hit.y + hit.z + hit.w;
+}
+
+// Pushes the first HITS entries of REFS; a full stack drops the farthest. A
+// macro, not a function: an array passed inout may be copied by the compiler.
+#define BVH4_PUSH(REFS, HITS)                                                         \
+    {                                                                                 \
+        uint bvhSkip = 0u;                                                            \
+        if (sp + (HITS) > (uint)KROM_BVH4_STACK_SIZE)                                 \
+        {                                                                             \
+            bvhSkip = sp + (HITS) - (uint)KROM_BVH4_STACK_SIZE;                       \
+            stats.overflows += bvhSkip;                                               \
+        }                                                                             \
+        [unroll] for (uint bvhK = 0u; bvhK < 4u; ++bvhK)                              \
+            if (bvhK >= bvhSkip && bvhK < (HITS))                                     \
+                stack[sp++] = (REFS)[bvhK];                                           \
+        stats.maxStack = max(stats.maxStack, sp);                                     \
+    }
+
+// Two-level traversal of the wide BVH. With CLOSEST, keeps the nearest hit in
+// hit/closest/found; without, returns true at the first hit (TraceAny).
+#define BVH4_TRAVERSE(CLOSEST)                                                        \
+    uint stack[KROM_BVH4_STACK_SIZE];                                                 \
+    uint sp = 0u;                                                                     \
+    stack[sp++] = 0u;                                                                 \
+    [loop] while (sp > 0u)                                                            \
+    {                                                                                 \
+        const uint entry = stack[--sp];                                               \
+        if ((entry & BVH4_LEAF_REF) == 0u)                                            \
+        {                                                                             \
+            stats.nodesVisited++;                                                     \
+            uint4 refs;                                                               \
+            const uint hits = Bvh4HitOrder(gTlasNodes[entry], entry, origin, invDir, tMin, closest, refs); \
+            BVH4_PUSH(refs, hits)                                                     \
+            continue;                                                                 \
+        }                                                                             \
+        /* Leaf slot of the TLAS: one instance. Ray into object space, then its BLAS. */ \
+        const uint instanceIndex = gTlasNodes[(entry & ~BVH4_LEAF_REF) >> 2u].child[entry & 3u]; \
+        const BvhInstance inst = gInstances[instanceIndex];                           \
+        const float3 lo = BvhRowsPoint(inst.worldToObject, origin);                   \
+        const float3 ld = BvhRowsDirection(inst.worldToObject, direction);            \
+        const float3 linv = BvhSafeInverse(ld);                                       \
+        const uint nodeOffset = inst.blasNodeOffset;                                  \
+        if (sp >= (uint)KROM_BVH4_STACK_SIZE)                                         \
+        {                                                                             \
+            stats.overflows++;                                                        \
+            continue;                                                                 \
+        }                                                                             \
+        const uint base = sp;                                                         \
+        stack[sp++] = 0u;                                                             \
+        [loop] while (sp > base)                                                      \
+        {                                                                             \
+            const uint be = stack[--sp];                                              \
+            if ((be & BVH4_LEAF_REF) == 0u)                                           \
+            {                                                                         \
+                stats.nodesVisited++;                                                 \
+                uint4 refs;                                                           \
+                const uint hits = Bvh4HitOrder(gBlasNodes[nodeOffset + be], be, lo, linv, tMin, closest, refs); \
+                BVH4_PUSH(refs, hits)                                                 \
+                continue;                                                             \
+            }                                                                         \
+            const Bvh4Node leaf = gBlasNodes[nodeOffset + ((be & ~BVH4_LEAF_REF) >> 2u)]; \
+            const uint slot = be & 3u;                                                \
+            const uint first = inst.blasTriangleOffset + leaf.child[slot];            \
+            const uint count = leaf.count[slot];                                      \
+            for (uint i = 0u; i < count; ++i)                                         \
+            {                                                                         \
+                float t, u, v;                                                        \
+                if (BvhRayTriangle(gBlasTriangles[first + i], lo, ld, tMin, closest, t, u, v)) \
+                {                                                                     \
+                    CLOSEST                                                           \
+                }                                                                     \
+            }                                                                         \
+        }                                                                             \
+    }
 
 // Closest hit with t in [tMin, tMax]. tlasNodeCount 0 = empty scene.
 bool TraceClosest(float3 origin, float3 direction, float tMin, float tMax, uint tlasNodeCount,
@@ -163,79 +297,10 @@ bool TraceClosest(float3 origin, float3 direction, float tMin, float tMax, uint 
     if (tlasNodeCount == 0u)
         return false;
     const float3 invDir = BvhSafeInverse(direction);
-    float tRoot;
-    const BvhNode root = gTlasNodes[0];
-    if (!BvhRayBox(root.bmin, root.bmax, origin, invDir, tMin, tMax, tRoot))
-        return false;
-
-    uint stack[KROM_BVH_STACK_SIZE];
-    uint sp = 0u;
-    stack[sp++] = 0u;
     float closest = tMax;
     bool found = false;
 
-    [loop] while (sp > 0u)
-    {
-        const BvhNode node = gTlasNodes[stack[--sp]];
-        stats.nodesVisited++;
-        if (node.count > 0u)
-        {
-            // Leaf: one instance. Ray into object space, then its BLAS.
-            const BvhInstance inst = gInstances[node.a];
-            const float3 lo = BvhRowsPoint(inst.worldToObject, origin);
-            const float3 ld = BvhRowsDirection(inst.worldToObject, direction);
-            const float3 linv = BvhSafeInverse(ld);
-            const uint nodeOffset = inst.blasNodeOffset;
-            const BvhNode blasRoot = gBlasNodes[nodeOffset];
-            float tBlas;
-            if (!BvhRayBox(blasRoot.bmin, blasRoot.bmax, lo, linv, tMin, closest, tBlas))
-                continue;
-            if (sp >= (uint)KROM_BVH_STACK_SIZE)
-            {
-                stats.overflows++;
-                continue;
-            }
-            const uint base = sp;
-            stack[sp++] = 0u;
-            [loop] while (sp > base)
-            {
-                const BvhNode bn = gBlasNodes[nodeOffset + stack[--sp]];
-                stats.nodesVisited++;
-                if (bn.count > 0u)
-                {
-                    for (uint i = 0u; i < bn.count; ++i)
-                    {
-                        const uint triIndex = inst.blasTriangleOffset + bn.a + i;
-                        float t, u, v;
-                        if (BvhRayTriangle(gBlasTriangles[triIndex], lo, ld, tMin, closest, t, u, v))
-                        {
-                            closest = t;
-                            hit.t = t;
-                            hit.u = u;
-                            hit.v = v;
-                            hit.instance = node.a;
-                            hit.triangleIndex = triIndex;
-                            found = true;
-                        }
-                    }
-                    continue;
-                }
-                const BvhNode l = gBlasNodes[nodeOffset + bn.a];
-                const BvhNode r = gBlasNodes[nodeOffset + bn.a + 1u];
-                float tl, tr;
-                const bool hl = BvhRayBox(l.bmin, l.bmax, lo, linv, tMin, closest, tl);
-                const bool hr = BvhRayBox(r.bmin, r.bmax, lo, linv, tMin, closest, tr);
-                BVH_PUSH_CHILDREN(bn.a, hl, tl, hr, tr)
-            }
-            continue;
-        }
-        const BvhNode l = gTlasNodes[node.a];
-        const BvhNode r = gTlasNodes[node.a + 1u];
-        float tl, tr;
-        const bool hl = BvhRayBox(l.bmin, l.bmax, origin, invDir, tMin, closest, tl);
-        const bool hr = BvhRayBox(r.bmin, r.bmax, origin, invDir, tMin, closest, tr);
-        BVH_PUSH_CHILDREN(node.a, hl, tl, hr, tr)
-    }
+    BVH4_TRAVERSE(closest = t; hit.t = t; hit.u = u; hit.v = v; hit.instance = instanceIndex; hit.triangleIndex = first + i; found = true;)
 
     if (found)
     {
@@ -257,66 +322,10 @@ bool TraceAny(float3 origin, float3 direction, float tMin, float tMax, uint tlas
     if (tlasNodeCount == 0u)
         return false;
     const float3 invDir = BvhSafeInverse(direction);
-    float tRoot;
-    const BvhNode root = gTlasNodes[0];
-    if (!BvhRayBox(root.bmin, root.bmax, origin, invDir, tMin, tMax, tRoot))
-        return false;
+    const float closest = tMax;
 
-    uint stack[KROM_BVH_STACK_SIZE];
-    uint sp = 0u;
-    stack[sp++] = 0u;
-    [loop] while (sp > 0u)
-    {
-        const BvhNode node = gTlasNodes[stack[--sp]];
-        stats.nodesVisited++;
-        if (node.count > 0u)
-        {
-            const BvhInstance inst = gInstances[node.a];
-            const float3 lo = BvhRowsPoint(inst.worldToObject, origin);
-            const float3 ld = BvhRowsDirection(inst.worldToObject, direction);
-            const float3 linv = BvhSafeInverse(ld);
-            const uint nodeOffset = inst.blasNodeOffset;
-            const BvhNode blasRoot = gBlasNodes[nodeOffset];
-            float tBlas;
-            if (!BvhRayBox(blasRoot.bmin, blasRoot.bmax, lo, linv, tMin, tMax, tBlas))
-                continue;
-            if (sp >= (uint)KROM_BVH_STACK_SIZE)
-            {
-                stats.overflows++;
-                continue;
-            }
-            const uint base = sp;
-            stack[sp++] = 0u;
-            [loop] while (sp > base)
-            {
-                const BvhNode bn = gBlasNodes[nodeOffset + stack[--sp]];
-                stats.nodesVisited++;
-                if (bn.count > 0u)
-                {
-                    for (uint i = 0u; i < bn.count; ++i)
-                    {
-                        float t, u, v;
-                        if (BvhRayTriangle(gBlasTriangles[inst.blasTriangleOffset + bn.a + i], lo, ld, tMin, tMax, t, u, v))
-                            return true;
-                    }
-                    continue;
-                }
-                const BvhNode l = gBlasNodes[nodeOffset + bn.a];
-                const BvhNode r = gBlasNodes[nodeOffset + bn.a + 1u];
-                float tl, tr;
-                const bool hl = BvhRayBox(l.bmin, l.bmax, lo, linv, tMin, tMax, tl);
-                const bool hr = BvhRayBox(r.bmin, r.bmax, lo, linv, tMin, tMax, tr);
-                BVH_PUSH_CHILDREN(bn.a, hl, tl, hr, tr)
-            }
-            continue;
-        }
-        const BvhNode l = gTlasNodes[node.a];
-        const BvhNode r = gTlasNodes[node.a + 1u];
-        float tl, tr;
-        const bool hl = BvhRayBox(l.bmin, l.bmax, origin, invDir, tMin, tMax, tl);
-        const bool hr = BvhRayBox(r.bmin, r.bmax, origin, invDir, tMin, tMax, tr);
-        BVH_PUSH_CHILDREN(node.a, hl, tl, hr, tr)
-    }
+    BVH4_TRAVERSE(return true;)
+
     return false;
 }
 

@@ -28,6 +28,9 @@ struct EditorPreferences
     float mouseSensitivity = 1.f;
     bool invertMouseY = false;
     float gizmoScale = 1.f;
+    // Frames of the editor window: platform::PresentMode (0 VSync, 1 Smooth VSync,
+    // 2 Unlimited). Applied at once, also in Play.
+    int presentMode = 1;
     // Tile size in the asset browser (Ctrl + mouse wheel).
     float assetIconScale = 1.f;
     int backupMinutes = 0;

@@ -82,8 +82,14 @@ void QueryCache::Query(World& world, const ComponentSignature& sig, Func&& func)
         ? Rebuild(world, sig)
         : it->second;
 
+    // Cached archetypes are handed out for writing: stamp them like
+    // World::ForEachMatchingArchetype (a fresh rebuild stamped them already).
     for (Archetype* arch : result.archetypes)
+    {
+        if (!needsRebuild)
+            world.MarkArchetypeWritten(*arch, sig);
         func(*arch);
+    }
 }
 
 } // namespace engine::ecs

@@ -1,4 +1,5 @@
 #include "addons/editor/EditorCard.hpp"
+#include <utility>
 #include "addons/editor/EditorMaterialLibrary.hpp"
 #include "addons/editor/EditorFileHistory.hpp"
 #include "addons/editor/EditorMaterialGraph.hpp"
@@ -529,7 +530,20 @@ struct SharedMaterialBinding
     // Verhindert endlose Retry-Schleife wenn der Build fehlschlug
     bool           buildFailed      = false;
     bool           isPbr            = false;
+    // TickMaterialTextureSync reapplied the material and this binding still waits
+    // for a texture that is loaded (no entity uses it any more): not tried again
+    // until AcquireSharedRuntimeMaterial updates the binding.
+    bool           textureSyncGaveUp = false;
 };
+
+// Runtime key of a local material override: "<path>.mat" + kLocalMaterialKeyTag + content key
+// (ApplyMaterialAssetToMeshEntity). The entities store only the asset path.
+constexpr const char* kLocalMaterialKeyTag = "#local-";
+static std::string MaterialAssetPathOfBindingKey(const std::string& key)
+{
+    const size_t tag = key.rfind(kLocalMaterialKeyTag);
+    return tag == std::string::npos ? key : key.substr(0u, tag);
+}
 
 std::unordered_map<SharedMaterialBindingKey, SharedMaterialBinding, SharedMaterialBindingKeyHash>& SharedMaterialBindings()
 {
@@ -1675,6 +1689,7 @@ MaterialHandle AcquireSharedRuntimeMaterial(EditorFrameContext& ctx,
 
     SharedMaterialBindingKey key{ materialPath, meshHandle };
     SharedMaterialBinding& binding = SharedMaterialBindings()[key];
+    binding.textureSyncGaveUp = false;
     const bool isPbr = ParseMaterialTemplate(asset.templateName) == EditorMaterialTemplate::PbrLit;
     const auto graph = assets::CompileMaterialGraph(asset.graph);
     const auto& ormPath = asset.PbrOrmPath();
@@ -1740,6 +1755,20 @@ MaterialHandle AcquireSharedRuntimeMaterial(EditorFrameContext& ctx,
 
     UpdateRuntimeMaterialParameters(ctx, binding.runtimeMaterial, binding, asset, graph, ormPath, normalPath);
     return binding.runtimeMaterial;
+}
+
+// Content key of a local material override: 64-bit FNV-1a plus the length.
+static std::string LocalMaterialSourceKey(const std::string& source)
+{
+    uint64_t h = 14695981039346656037ull;
+    for (const unsigned char c : source)
+    {
+        h ^= c;
+        h *= 1099511628211ull;
+    }
+    char text[40];
+    std::snprintf(text, sizeof(text), "%016llx-%zu", static_cast<unsigned long long>(h), source.size());
+    return text;
 }
 
 bool ApplyMaterialAssetToMeshEntity(EditorFrameContext& ctx,
@@ -1825,18 +1854,19 @@ bool ApplyMaterialAssetToMeshEntity(EditorFrameContext& ctx,
     if (!materialAsset)
         return true;  // Pfad gespeichert; Asset-Datei konnte nicht geladen werden
 
-    const auto* localComponent = ctx.world.Get<MaterialComponent>(entity);
+    const auto* localComponent = std::as_const(ctx.world).Get<MaterialComponent>(entity);
     const auto* localSlot = submeshIndex && localComponent ? localComponent->FindSlotOverride(*submeshIndex) : nullptr;
     const std::string localSource = localSlot ? localSlot->materialOverrideSource :
         (!submeshIndex && localComponent ? localComponent->materialOverrideSource : std::string{});
     assets::MaterialAsset localAsset;
     if (!localSource.empty() && ParseEditorMaterialAssetSource(localSource, normalizedMaterialPath, localAsset))
         materialAsset = &localAsset;
-    // Undo rebuilds every entity with a new id; the stable id keeps the key, so the
-    // existing runtime material is reused instead of built again (and leaked).
+    // A local override is keyed by its content, as the game does it
+    // (AssetPipeline::LoadMaterialSource): objects with the same override share one
+    // runtime material and can be drawn instanced; a different override gets its own.
+    // Undo keeps the content and so finds the existing material again.
     const std::string runtimeKey = localSource.empty() ? normalizedMaterialPath :
-        normalizedMaterialPath + "#entity-" + std::to_string(GetStableEditorEntityId(ctx, entity)) + "-slot-" +
-        (submeshIndex ? std::to_string(*submeshIndex) : "all");
+        normalizedMaterialPath + kLocalMaterialKeyTag + LocalMaterialSourceKey(localSource);
     const MaterialHandle runtimeMaterial =
         AcquireSharedRuntimeMaterial(ctx, meshComp->mesh, runtimeKey, *mesh, *materialAsset);
     if (!runtimeMaterial.IsValid())
@@ -3035,8 +3065,8 @@ void DrawSelectedMaterialEditor(EditorFrameContext& ctx)
 
 bool SetEntityMaterialOverride(EditorFrameContext& ctx, EntityID entity, int slotIndex, const assets::MaterialAsset& asset)
 {
-    if (!ctx.world.Get<MeshComponent>(entity)) return false;
-    const auto* component = ctx.world.Get<MaterialComponent>(entity);
+    if (!std::as_const(ctx.world).Get<MeshComponent>(entity)) return false;
+    const auto* component = std::as_const(ctx.world).Get<MaterialComponent>(entity);
     const auto* slot = component && slotIndex >= 0 ? component->FindSlotOverride(static_cast<uint32_t>(slotIndex)) : nullptr;
     const std::string source = SerializeMaterialOverride(asset);
     if ((slot ? slot->materialOverrideSource : (slotIndex < 0 && component ? component->materialOverrideSource : std::string{})) == source) return false;
@@ -3088,7 +3118,7 @@ bool CreateEntityMaterialCopy(EditorFrameContext& ctx, EntityID entity, int slot
         return false;
 
     std::string localSource;
-    if (const auto* component = ctx.world.Get<MaterialComponent>(entity))
+    if (const auto* component = std::as_const(ctx.world).Get<MaterialComponent>(entity))
     {
         const auto* slot = slotIndex >= 0 ? component->FindSlotOverride(static_cast<uint32_t>(slotIndex)) : nullptr;
         localSource = slot ? slot->materialOverrideSource : (slotIndex < 0 ? component->materialOverrideSource : std::string{});
@@ -3246,7 +3276,7 @@ static void EnsureDefaultMaterialIfMissing(EditorFrameContext& ctx, EntityID id)
     if (!meshComp || !meshComp->mesh.IsValid())
         return;
 
-    if (const auto* material = ctx.world.Get<MaterialComponent>(id); material && material->material.IsValid())
+    if (const auto* material = std::as_const(ctx.world).Get<MaterialComponent>(id); material && material->material.IsValid())
         return;
 
     if (const assets::MeshAsset* mesh = ctx.registry.meshes.Get(meshComp->mesh))
@@ -3321,17 +3351,10 @@ void TickMaterialTextureSync(EditorFrameContext& ctx)
     const std::string normalizedSelected = protectSelected
         ? NormalizeMaterialAssetPath(ctx, PathFromUtf8(ctx.state.selectedMaterialAssetPath))
         : std::string{};
-    for (const auto& [key, binding] : SharedMaterialBindings())
+    // Prüfen ob eine Textur deren Pfad gesetzt ist noch nicht geladen wurde
+    // und jetzt geladen werden kann.
+    const auto waitsForLoadedTexture = [&](const SharedMaterialBinding& binding)
     {
-        if (!binding.runtimeMaterial.IsValid())
-            continue;
-
-        // Nicht eingreifen wenn das Material gerade im Editor bearbeitet wird
-        if (protectSelected && normalizedSelected == key.materialPath)
-            continue;
-
-        // Prüfen ob eine Textur deren Pfad gesetzt ist noch nicht geladen wurde
-        // und jetzt geladen werden kann.
         bool textureNowAvailable =
             (!binding.baseColorPath.empty() && !binding.baseColorTexture.IsValid() &&
              LoadRuntimeTexture(ctx, binding.baseColorPath).IsValid()) ||
@@ -3343,17 +3366,35 @@ void TickMaterialTextureSync(EditorFrameContext& ctx)
                                 binding.isPbr ? TextureLoadRole::NormalMap : TextureLoadRole::Auto).IsValid()) ||
             (!binding.emissivePath.empty()   && !binding.emissiveTexture.IsValid()   &&
              LoadRuntimeTexture(ctx, binding.emissivePath).IsValid());
-
         for (size_t i = 0; i < binding.graphTextures.size() && !textureNowAvailable; ++i)
             textureNowAvailable = !binding.graphTexturePaths[i].empty() && !binding.graphTextures[i].IsValid() &&
                 LoadRuntimeTexture(ctx, binding.graphTexturePaths[i]).IsValid();
+        return textureNowAvailable;
+    };
+    for (auto& [key, binding] : SharedMaterialBindings())
+    {
+        if (!binding.runtimeMaterial.IsValid() || binding.textureSyncGaveUp)
+            continue;
 
-        if (!textureNowAvailable)
+        // The entities store the asset path; a local override's binding is keyed by
+        // path + kLocalMaterialKeyTag + content.
+        const std::string assetPath = MaterialAssetPathOfBindingKey(key.materialPath);
+
+        // Nicht eingreifen wenn das Material gerade im Editor bearbeitet wird
+        if (protectSelected && normalizedSelected == assetPath)
+            continue;
+
+        if (!waitsForLoadedTexture(binding))
             continue;
 
         // ReapplyMaterialAssetToBoundEntities nutzt denselben Pfad wie die
-        // reguläre Zuweisung und behandelt den useInMemory-Flag korrekt.
-        ReapplyMaterialAssetToBoundEntities(ctx, key.materialPath);
+        // reguläre Zuweisung und behandelt den useInMemory-Flag korrekt. It may add
+        // bindings (rehash): keep the key, look the binding up again afterwards.
+        const SharedMaterialBindingKey retried = key;
+        ReapplyMaterialAssetToBoundEntities(ctx, assetPath);
+        auto& bindings = SharedMaterialBindings();
+        if (const auto it = bindings.find(retried); it != bindings.end() && waitsForLoadedTexture(it->second))
+            it->second.textureSyncGaveUp = true;   // no entity reapplied it: do not try every frame
         break; // nur eines pro Frame
     }
 }

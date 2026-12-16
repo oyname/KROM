@@ -1,4 +1,5 @@
 #include "addons/ui/UiSystem.hpp"
+#include <utility>
 
 #include "addons/ui/UiEdit.hpp"
 #include "addons/ui/UiLayoutComponent.hpp"
@@ -99,7 +100,7 @@ UiSystem::Instance* UiSystem::InstanceOf(EntityID entity, const std::string& lay
 UiElement* UiSystem::Element(ecs::World& world, EntityID entity, std::string_view nameOrPath)
 {
     const std::string name(nameOrPath);
-    const auto* component = world.IsAlive(entity) ? world.Get<UiLayoutComponent>(entity) : nullptr;
+    const auto* component = world.IsAlive(entity) ? std::as_const(world).Get<UiLayoutComponent>(entity) : nullptr;
     if (!component || component->layoutPath.empty())
     {
         WarnOnce("UI: a script asks for '" + name + "', but its object has no UI layout");

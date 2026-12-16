@@ -1,4 +1,5 @@
 #include "ecs/HierarchyState.hpp"
+#include <utility>
 #include "addons/camera/CameraViewBuilder.hpp"
 
 #include <algorithm>
@@ -45,10 +46,10 @@ struct ResolvedTransform
     if (!world.IsAlive(entity) || depth > 1024u)
         return false;
 
-    const auto* local = world.Get<TransformComponent>(entity);
+    const auto* local = std::as_const(world).Get<TransformComponent>(entity);
     if (!local)
     {
-        if (const auto* wt = world.Get<WorldTransformComponent>(entity))
+        if (const auto* wt = std::as_const(world).Get<WorldTransformComponent>(entity))
         {
             out.position = wt->position;
             out.rotation = wt->rotation;
@@ -59,7 +60,7 @@ struct ResolvedTransform
     }
 
     ResolvedTransform parent{};
-    const auto* parentComponent = world.Get<ParentComponent>(entity);
+    const auto* parentComponent = std::as_const(world).Get<ParentComponent>(entity);
     const bool hasParent =
         parentComponent &&
         parentComponent->parent.IsValid() &&
@@ -152,8 +153,8 @@ bool BuildRenderViewFromCamera(const ecs::World& world,
                                renderer::RenderView& outView,
                                const CameraBuildOptions& options) noexcept
 {
-    const auto* camera = world.Get<CameraComponent>(cameraEntity);
-    const auto* worldTransform = world.Get<WorldTransformComponent>(cameraEntity);
+    const auto* camera = std::as_const(world).Get<CameraComponent>(cameraEntity);
+    const auto* worldTransform = std::as_const(world).Get<WorldTransformComponent>(cameraEntity);
     if (camera == nullptr || worldTransform == nullptr || !IsEntityActive(world, cameraEntity))
         return false;
 

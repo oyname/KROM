@@ -64,6 +64,14 @@ struct RenderPassTiming
     float cpuMs = 0.0f;
 };
 
+// CPU time of one scene extraction step (ISceneExtractionStep::GetName()).
+struct ExtractStepTiming
+{
+    std::array<char, 48> name{};
+    float cpuMs = 0.0f;
+};
+inline constexpr size_t kMaxExtractStepTimings = 12u;
+
 struct OpaqueCpuTimings
 {
     float setupMs = 0.f;
@@ -102,7 +110,8 @@ struct RenderStats
     uint32_t pooledTransientTargets = 0u;
     uint32_t peakActiveWorkers = 0u;
     uint64_t uploadedBytes = 0u;
-    float collectUploadsMs = 0.0f;
+    float collectUploadsMs = 0.0f;  // includes buildQueuesMs
+    float buildQueuesMs = 0.0f;     // culling, draw lists, per-object constants
     float commitUploadsMs = 0.0f;
     float buildGraphMs = 0.0f;
     float prepareFrameMs = 0.0f;
@@ -111,6 +120,10 @@ struct RenderStats
     float parallelSectionMs = 0.0f;
     float executeMs = 0.0f;
     float executeRecordMs = 0.0f;
+    float extractMs = 0.0f;   // all scene extraction steps of the view
+    float extractAllViewsMs = 0.0f; // the same summed over every view of the frame (offscreen included)
+    uint32_t extractViews = 0u;
+    std::array<ExtractStepTiming, kMaxExtractStepTimings> extractSteps{};
     std::array<RenderPassTiming, 3> slowestPasses{};
     OpaqueCpuTimings opaqueCpu{};
     ShadowDrawStats shadowPass{};

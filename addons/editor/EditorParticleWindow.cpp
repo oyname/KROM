@@ -1,4 +1,5 @@
 #include "addons/editor/EditorParticleWindow.hpp"
+#include <utility>
 
 #ifdef KROM_EDITOR_HAS_IMGUI
 
@@ -415,15 +416,15 @@ void CollectList(EditorFrameContext& ctx, EntityID entity, int depth)
     ListEntry entry;
     entry.entity = entity;
     entry.depth = depth;
-    if (const auto* source = ctx.world.Get<PrefabSourceComponent>(entity))
+    if (const auto* source = std::as_const(ctx.world).Get<PrefabSourceComponent>(entity))
         entry.recordId = source->recordId;
-    if (const auto* name = ctx.world.Get<NameComponent>(entity))
+    if (const auto* name = std::as_const(ctx.world).Get<NameComponent>(entity))
         entry.name = name->name;
     entry.emitter = ctx.world.Has<ParticleEmitterComponent>(entity);
     w.list.push_back(entry);
     if (entry.emitter)
         w.emitters.insert(entity);
-    if (const auto* children = ctx.world.Get<ChildrenComponent>(entity))
+    if (const auto* children = std::as_const(ctx.world).Get<ChildrenComponent>(entity))
         for (const EntityID child : children->children)
             CollectList(ctx, child, depth + 1);
 }
@@ -470,7 +471,7 @@ bool EnsureCopy(EditorFrameContext& ctx, Document& doc)
     w.copyAge = 0;
     CollectList(ctx, w.copyRoot, 0);
     for (const ListEntry& entry : w.list)
-        if (const auto* emitter = ctx.world.Get<ParticleEmitterComponent>(entry.entity))
+        if (const auto* emitter = std::as_const(ctx.world).Get<ParticleEmitterComponent>(entry.entity))
             w.shown.emplace_back(entry.entity, *emitter);
     const bool selectionExists = std::any_of(w.list.begin(), w.list.end(),
                                              [&](const ListEntry& e) { return e.recordId == doc.selected; });
@@ -503,7 +504,7 @@ float EffectLength(EditorFrameContext& ctx)
 {
     float length = 0.f;
     for (const EntityID id : W().emitters)
-        if (const auto* emitter = ctx.world.Get<ParticleEmitterComponent>(id))
+        if (const auto* emitter = std::as_const(ctx.world).Get<ParticleEmitterComponent>(id))
         {
             const float lifetime = emitter->particleLifetime * (1.f + std::clamp(emitter->lifetimeRandom, 0.f, 1.f));
             length = std::max(length, std::max(emitter->duration, 0.f) + std::max(lifetime, 0.f));
@@ -552,7 +553,7 @@ void FollowValues(EditorFrameContext& ctx)
     WindowState& w = W();
     bool changed = false;
     for (auto& [id, last] : w.shown)
-        if (const auto* emitter = ctx.world.Get<ParticleEmitterComponent>(id); emitter && !(*emitter == last))
+        if (const auto* emitter = std::as_const(ctx.world).Get<ParticleEmitterComponent>(id); emitter && !(*emitter == last))
         {
             last = *emitter;
             changed = true;
@@ -639,14 +640,14 @@ bool TakeValuesFromCopy(EditorFrameContext& ctx, Document& doc)
         prefab::PrefabEntityRecord* record = FindRecord(doc.prefab, entry.recordId);
         if (!record)
             continue;
-        if (const auto* emitter = ctx.world.Get<ParticleEmitterComponent>(entry.entity);
+        if (const auto* emitter = std::as_const(ctx.world).Get<ParticleEmitterComponent>(entry.entity);
             emitter && !(record->particleEmitter && *record->particleEmitter == *emitter))
         {
             beginEdit();
             record->particleEmitter = *emitter;
         }
         // Offset and turn from the gizmo (the root stands at the origin of the preview).
-        const auto* transform = ctx.world.Get<TransformComponent>(entry.entity);
+        const auto* transform = std::as_const(ctx.world).Get<TransformComponent>(entry.entity);
         if (entry.entity == w.copyRoot || !transform)
             continue;
         const math::Quat& q = transform->localRotation;
@@ -782,7 +783,7 @@ void FrameEffect(EditorFrameContext& ctx)
         for (const EntityID id : w.emitters)
             if (const auto* list = w.sim->Particles(id))
             {
-                const auto* emitter = ctx.world.Get<ParticleEmitterComponent>(id);
+                const auto* emitter = std::as_const(ctx.world).Get<ParticleEmitterComponent>(id);
                 for (const particles::Particle& particle : *list)
                 {
                     const float half = emitter && particle.lifetime > 0.f
@@ -797,8 +798,8 @@ void FrameEffect(EditorFrameContext& ctx)
         // Nothing alive yet: the reach of the emitters from their values.
         for (const EntityID id : w.emitters)
         {
-            const auto* emitter = ctx.world.Get<ParticleEmitterComponent>(id);
-            const auto* world = ctx.world.Get<WorldTransformComponent>(id);
+            const auto* emitter = std::as_const(ctx.world).Get<ParticleEmitterComponent>(id);
+            const auto* world = std::as_const(ctx.world).Get<WorldTransformComponent>(id);
             if (!emitter || !world)
                 continue;
             const float reach = std::max({emitter->emitterRadius, emitter->boxSize.x, emitter->boxSize.z,
@@ -1121,7 +1122,7 @@ void DrawPreview(EditorFrameContext& ctx, Document& doc, float height)
     drawList->PushClipRect(min, max, true);
     for (const ListEntry& entry : w.list)
     {
-        const auto* world = ctx.world.Get<WorldTransformComponent>(entry.entity);
+        const auto* world = std::as_const(ctx.world).Get<WorldTransformComponent>(entry.entity);
         if (!world || (!entry.emitter && entry.recordId != doc.selected))
             continue;
         const math::Vec4 clip = viewProjection * math::Vec4{world->position.x, world->position.y, world->position.z, 1.f};
@@ -1222,7 +1223,7 @@ void DrawTimeline(EditorFrameContext& ctx)
     const uint32_t count = w.sim ? w.sim->ParticleCount() : 0u;
     uint32_t maximum = 0u;
     for (const EntityID id : w.simulated)
-        if (const auto* emitter = ctx.world.Get<ParticleEmitterComponent>(id))
+        if (const auto* emitter = std::as_const(ctx.world).Get<ParticleEmitterComponent>(id))
             maximum += emitter->maxParticles;
     value_ui::TextDisabled(Translate("particle_editor.stats"), count, maximum, static_cast<uint32_t>(w.emitters.size()), w.simMs);
 }
@@ -1520,7 +1521,7 @@ bool DrawParticleEffectCard(EditorFrameContext& ctx)
     const EntityID entity = SelectedEntity(*doc);
     if (!entity.IsValid() || !ctx.world.Has<ParticleEmitterComponent>(entity))
         return false;
-    const auto* name = ctx.world.Get<NameComponent>(entity);
+    const auto* name = std::as_const(ctx.world).Get<NameComponent>(entity);
     const std::string title = std::string(Translate("particle_editor.title_short")) + ": " +
         (name && !name->name.empty() ? name->name : std::string(Translate("particle_editor.unnamed")));
     value_ui::GridScope grid;   // same grid as the inspector

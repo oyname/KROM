@@ -19,6 +19,8 @@
 #include "addons/mesh_renderer/MeshRendererFeature.hpp"
 #include "addons/mesh_renderer/MeshBounds.hpp"
 #include "addons/mesh_renderer/MeshSceneQueries.hpp"
+#include "addons/mesh_renderer/MeshSceneCache.hpp"
+#include "ecs/HierarchyState.hpp"
 #include "scene/BoundsSystem.hpp"
 #include "scene/Scene.hpp"
 #include "addons/shadow/ShadowAtlasCache.hpp"
@@ -37,6 +39,8 @@
 #include "addons/forward/ForwardAutoExposure.hpp"
 #include "addons/forward/ForwardTonemapJson.hpp"
 #include "addons/forward/ForwardColorGrading.hpp"
+#include "addons/forward/GpuDrawSettings.hpp"
+#include "NullDevice.hpp"
 #include "addons/script/ScriptColorGrading.hpp"
 #include "addons/gtao/GtaoPass.hpp"
 #include "addons/contact_shadow/ContactShadowFeature.hpp"
@@ -479,6 +483,8 @@ public:
         SetShaderResourceBuffer,
         SetUnorderedAccessBuffer,
         Dispatch,
+        DrawIndirect,
+        DrawIndexedIndirect,
     };
 
     struct Event
@@ -578,6 +584,27 @@ public:
     void SetScissor(int32_t, int32_t, uint32_t, uint32_t) override {}
     void Draw(uint32_t, uint32_t, uint32_t, uint32_t) override {}
     void DrawIndexed(uint32_t, uint32_t, uint32_t, int32_t, uint32_t) override {}
+    // Indirect draws: buffer, byte offset (copySize), draw count (groupsX), stride (groupsY).
+    void DrawIndirect(BufferHandle args, uint64_t byteOffset, uint32_t drawCount, uint32_t stride) override
+    {
+        Event e{};
+        e.kind = EventKind::DrawIndirect;
+        e.buffer = args;
+        e.copySize = byteOffset;
+        e.groupsX = drawCount;
+        e.groupsY = stride;
+        events.push_back(e);
+    }
+    void DrawIndexedIndirect(BufferHandle args, uint64_t byteOffset, uint32_t drawCount, uint32_t stride) override
+    {
+        Event e{};
+        e.kind = EventKind::DrawIndexedIndirect;
+        e.buffer = args;
+        e.copySize = byteOffset;
+        e.groupsX = drawCount;
+        e.groupsY = stride;
+        events.push_back(e);
+    }
 
     void Dispatch(uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ) override
     {
@@ -727,6 +754,11 @@ public:
     void EndFrame() override {}
     uint32_t GetDrawCallCount() const override { return 0u; }
     const char* GetBackendName() const override { return "RecordingCompute"; }
+    uint64_t GetGpuTimestampFrameId() const noexcept override { return frameId; }
+    bool SupportsDrawIndirect() const noexcept override { return true; }
+    [[nodiscard]] size_t BufferCount() const noexcept { return m_buffers.size(); }
+
+    uint64_t frameId = 0u;
 
     [[nodiscard]] const PipelineDesc* GetPipeline(PipelineHandle handle) const
     {
@@ -768,6 +800,87 @@ private:
 
 
 
+
+// The CPU-written indirect arguments: every upload of a frame its own buffer,
+// a buffer used again only kFramesInFlight frames later, contents and flags.
+static void TestIndirectArgsPool(test::TestContext& ctx)
+{
+    using engine::renderer::addons::forward::IndirectArgsPool;
+    RecordingComputeDevice device;
+    IndirectArgsPool pool;
+    const DrawIndexedIndirectArgs a{ 36u, 2u, 0u, 0, 7u };
+    const DrawIndexedIndirectArgs b[2] = { { 6u, 1u, 0u, 0, 0u }, { 12u, 0u, 0u, 0, 3u } };
+
+    device.frameId = 10u;
+    const BufferHandle f0a = pool.Upload(device, &a, sizeof(a));
+    const BufferHandle f0b = pool.Upload(device, b, sizeof(b));
+    CHECK(ctx, f0a.IsValid() && f0b.IsValid());
+    CHECK(ctx, f0a != f0b);
+    const auto* recA = device.GetBuffer(f0a);
+    CHECK(ctx, recA != nullptr);
+    if (recA)
+    {
+        CHECK(ctx, HasFlag(recA->desc.usage, ResourceUsage::IndirectArgs));
+        CHECK(ctx, recA->desc.type == BufferType::Raw);
+        CHECK(ctx, recA->uploadedData.size() >= sizeof(a));
+        DrawIndexedIndirectArgs back{};
+        if (recA->uploadedData.size() >= sizeof(back))
+            std::memcpy(&back, recA->uploadedData.data(), sizeof(back));
+        CHECK_EQ(ctx, back.indexCount, 36u);
+        CHECK_EQ(ctx, back.firstInstance, 7u);
+    }
+
+    // The next frames use other copies; the third after it the first again.
+    device.frameId = 11u;
+    const BufferHandle f1a = pool.Upload(device, &a, sizeof(a));
+    CHECK(ctx, f1a != f0a && f1a != f0b);
+    device.frameId = 12u;
+    const BufferHandle f2a = pool.Upload(device, &a, sizeof(a));
+    CHECK(ctx, f2a != f0a && f2a != f1a);
+    device.frameId = 13u;
+    const BufferHandle f3a = pool.Upload(device, &a, sizeof(a));
+    const BufferHandle f3b = pool.Upload(device, b, sizeof(b));
+    CHECK(ctx, f3a == f0a);
+    CHECK(ctx, f3b == f0b);
+
+    // A larger upload replaces the copy; empty data gives no buffer.
+    std::vector<DrawIndexedIndirectArgs> many(100u);
+    device.frameId = 16u;
+    const BufferHandle big = pool.Upload(device, many.data(), many.size() * sizeof(DrawIndexedIndirectArgs));
+    CHECK(ctx, big.IsValid());
+    const auto* recBig = device.GetBuffer(big);
+    CHECK(ctx, recBig && recBig->desc.byteSize >= many.size() * sizeof(DrawIndexedIndirectArgs));
+    CHECK(ctx, !pool.Upload(device, nullptr, 20u).IsValid());
+
+    pool.Release(&device);
+    CHECK_EQ(ctx, device.BufferCount(), size_t(0u));
+}
+
+// Indirect draws count drawCount draws on the null backend; the defaults of the
+// interface take one record of the matching size.
+static void TestIndirectDrawNullCounts(test::TestContext& ctx)
+{
+    CHECK_EQ(ctx, sizeof(DrawIndirectArgs), size_t(16u));
+    CHECK_EQ(ctx, sizeof(DrawIndexedIndirectArgs), size_t(20u));
+    engine::renderer::null_backend::NullDevice device;
+    IDevice::DeviceDesc desc{};
+    CHECK(ctx, device.Initialize(desc));
+    CHECK(ctx, !device.SupportsDrawIndirect());
+    auto cmd = device.CreateCommandList(QueueType::Graphics);
+    CHECK(ctx, cmd != nullptr);
+    if (!cmd)
+        return;
+    device.BeginFrame();
+    cmd->Begin();
+    cmd->DrawIndexedIndirect(BufferHandle::Invalid(), 0u, 3u, 20u);
+    cmd->DrawIndirect(BufferHandle::Invalid(), 16u);
+    cmd->DrawIndexed(3u);
+    cmd->End();
+    cmd->Submit(QueueType::Graphics);
+    device.EndFrame();
+    CHECK_EQ(ctx, device.GetDrawCallCount(), 5u);
+    device.Shutdown();
+}
 
 static void TestUnlitAddonShaderAssetSet(test::TestContext& ctx)
 {
@@ -4371,6 +4484,214 @@ static void TestMeshExtractionUsesJobSystemWhenAvailable(test::TestContext& ctx)
     // Der JobSystem-Pointer wird weitergereicht aber hier nicht fuer Extraktion genutzt.
 
     jobSystem.Shutdown();
+}
+
+// The static mesh cache (MeshSceneCache) must give exactly the proxies of a
+// full walk over the world after every kind of change, and build again only
+// what changed.
+static void TestMeshSceneCacheMatchesWorldWalk(test::TestContext& ctx)
+{
+    using engine::mesh_renderer::MeshSceneCache;
+    using engine::mesh_renderer::MeshSceneEntry;
+    ecs::ComponentMetaRegistry components = CreateRendererTestRegistry();
+    RegisterAnimationComponents(components);
+    ecs::World world(components);
+    assets::AssetRegistry registry;
+
+    const auto makeMesh = [&](uint32_t submeshes, std::vector<MaterialHandle> materials) {
+        auto asset = std::make_unique<assets::MeshAsset>();
+        asset->state = assets::AssetState::Loaded;
+        for (uint32_t i = 0u; i < submeshes; ++i)
+        {
+            assets::SubMeshData& sub = asset->submeshes.emplace_back();
+            sub.materialIndex = i;
+            sub.positions = {0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f};
+            sub.indices = {0u, 1u, 2u};
+        }
+        asset->materialHandles = std::move(materials);
+        return registry.meshes.Add(std::move(asset));
+    };
+    const MeshHandle meshA = makeMesh(2u, {MaterialHandle(11u), MaterialHandle(12u)});
+    const MeshHandle meshB = makeMesh(1u, {MaterialHandle(21u)});
+
+    const auto makeEntity = [&](EntityID parent, math::Vec3 position, MeshHandle mesh) {
+        const EntityID id = world.CreateEntity();
+        world.Add<TransformComponent>(id);
+        auto& wt = world.Add<WorldTransformComponent>(id);
+        wt.matrix = math::Mat4::Translation(position);
+        wt.inverse = math::Mat4::Translation(position * -1.f);
+        if (parent.IsValid())
+            world.Add<ParentComponent>(id, ParentComponent{parent});
+        if (mesh.IsValid())
+        {
+            world.Add<MeshComponent>(id, MeshComponent{mesh});
+            auto& bounds = world.Add<BoundsComponent>(id);
+            bounds.centerWorld = position;
+            bounds.boundingSphere = 0.5f;
+        }
+        return id;
+    };
+    const EntityID root = makeEntity(NULL_ENTITY, {0.f, 0.f, 0.f}, MeshHandle{});
+    const EntityID parent = makeEntity(root, {1.f, 0.f, 0.f}, meshA);
+    const EntityID child = makeEntity(parent, {2.f, 0.f, 0.f}, meshB);
+    const EntityID overridden = makeEntity(root, {3.f, 0.f, 0.f}, meshA);
+    world.Add<MaterialComponent>(overridden, MaterialComponent{MaterialHandle(31u)});
+    const EntityID skinned = makeEntity(NULL_ENTITY, {4.f, 0.f, 0.f}, meshB);
+    world.Add<SkinComponent>(skinned).gpuBuffer = BufferHandle(7u);
+    const EntityID noWorld = world.CreateEntity();   // mesh and box, no world transform
+    world.Add<MeshComponent>(noWorld, MeshComponent{meshB});
+    world.Add<BoundsComponent>(noWorld);
+    for (int i = 0; i < 40; ++i)   // several chunks
+        (void)makeEntity(root, {static_cast<float>(i), 5.f, 0.f}, (i % 2) ? meshA : meshB);
+
+    MeshSceneCache& cache = MeshSceneCache::For(world);
+    const auto sameMatrix = [](const math::Mat4& a, const math::Mat4& b) {
+        for (int r = 0; r < 4; ++r)
+            for (int c = 0; c < 4; ++c)
+                if (a.m[r][c] != b.m[r][c])
+                    return false;
+        return true;
+    };
+    const auto matches = [&](const char* step) {
+        cache.Update(world, &registry);
+        const std::vector<RenderProxy> expected =
+            engine::addons::mesh_renderer::CollectRenderablesUncached(world, &registry);
+        const std::vector<RenderProxy>& actual = cache.Proxies();
+        bool ok = expected.size() == actual.size();
+        for (size_t i = 0u; ok && i < expected.size(); ++i)
+        {
+            const RenderProxy& e = expected[i];
+            const RenderProxy& a = actual[i];
+            ok = e.entity == a.entity && e.mesh == a.mesh && e.material == a.material &&
+                 e.submeshIndex == a.submeshIndex && e.layerMask == a.layerMask &&
+                 e.castShadows == a.castShadows && e.boneBuffer == a.boneBuffer &&
+                 sameMatrix(e.worldMatrix, a.worldMatrix) && sameMatrix(e.worldMatrixInvT, a.worldMatrixInvT) &&
+                 e.boundsCenter.x == a.boundsCenter.x && e.boundsRadius == a.boundsRadius &&
+                 e.realBounds == a.realBounds;
+        }
+        // Shadow flags: active and visible on the whole parent chain.
+        uint32_t meshEntities = 0u;
+        world.View<MeshComponent>([&](EntityID, const MeshComponent&) { ++meshEntities; });
+        ok = ok && cache.Entries().size() == meshEntities;
+        for (const MeshSceneEntry& entry : cache.Entries())
+        {
+            const bool activeVisible = IsEntityActiveInHierarchy(world, entry.entity) &&
+                                       IsEntityVisibleInHierarchy(world, entry.entity);
+            const auto* bounds = static_cast<const ecs::World&>(world).Get<BoundsComponent>(entry.entity);
+            const bool realBounds = bounds && (bounds->extentsWorld.x > 0.f || bounds->extentsWorld.y > 0.f ||
+                                               bounds->extentsWorld.z > 0.f);
+            ok = ok && entry.activeVisible == activeVisible &&
+                 entry.hasBounds == world.Has<BoundsComponent>(entry.entity) && entry.realBounds == realBounds;
+        }
+        if (!ok)
+            std::fprintf(stderr, "MeshSceneCache differs from the world walk after: %s\n", step);
+        CHECK(ctx, ok);
+    };
+    const auto stats = [&] { return cache.Stats(); };
+
+    matches("first update");
+    const uint64_t content = cache.ContentVersion();
+    const uint64_t skipped = stats().skippedUpdates;
+    matches("no change");
+    CHECK_EQ(ctx, stats().skippedUpdates, skipped + 1u);
+    CHECK_EQ(ctx, cache.ContentVersion(), content);
+    CHECK(ctx, stats().chunks >= 3u);
+
+    // Reads through a const World stamp nothing.
+    {
+        const ecs::World& readOnly = world;
+        (void)readOnly.Get<MeshComponent>(child);
+        readOnly.View<MeshComponent>([](EntityID, const MeshComponent&) {});
+        world.View<MeshComponent>([](EntityID, const MeshComponent&) {});
+        matches("const reads");
+        CHECK_EQ(ctx, stats().skippedUpdates, skipped + 2u);
+    }
+
+    // Move: matrices copied, no chunk built again.
+    {
+        const uint64_t rebuilt = stats().chunksRebuilt;
+        const uint64_t refreshed = stats().chunksRefreshed;
+        auto* wt = world.Get<WorldTransformComponent>(child);
+        wt->matrix = math::Mat4::Translation({9.f, 1.f, 0.f});
+        wt->inverse = math::Mat4::Translation({-9.f, -1.f, 0.f});
+        world.Get<BoundsComponent>(child)->centerWorld = {9.f, 1.f, 0.f};
+        matches("move");
+        CHECK_EQ(ctx, stats().chunksRebuilt, rebuilt);
+        CHECK_EQ(ctx, stats().chunksRefreshed, refreshed + 1u);
+        CHECK(ctx, cache.ContentVersion() != content);
+    }
+
+    // Material of one entity: only its chunk built again.
+    {
+        const uint64_t rebuilt = stats().chunksRebuilt;
+        world.Get<MaterialComponent>(overridden)->material = MaterialHandle(32u);
+        matches("material");
+        CHECK_EQ(ctx, stats().chunksRebuilt, rebuilt + 1u);
+        auto& slot = world.Get<MaterialComponent>(overridden)->slotOverrides.emplace_back();
+        slot.submeshIndex = 1u;
+        slot.material = MaterialHandle(33u);
+        matches("slot override");
+    }
+
+    world.Get<MeshComponent>(parent)->visible = false;   // hides the child too
+    matches("parent mesh hidden");
+    world.Get<MeshComponent>(parent)->visible = true;
+    matches("parent mesh shown");
+    world.Add<ActiveComponent>(root, ActiveComponent{false});
+    matches("root inactive");
+    world.Get<ActiveComponent>(root)->active = true;
+    world.Add<VisibilityComponent>(root, VisibilityComponent{false});
+    matches("root invisible");
+    world.Remove<VisibilityComponent>(root);
+    matches("root visibility removed");
+    world.Get<ParentComponent>(overridden)->parent = child;
+    matches("reparent");
+    world.Get<MeshComponent>(child)->layerMask = 0u;
+    world.Get<MeshComponent>(child)->castShadows = false;
+    matches("layer and shadow flags");
+    world.Get<SkinComponent>(skinned)->gpuBuffer = BufferHandle(8u);
+    matches("bone buffer");
+
+    // Ancestors outside any mesh chunk: an inactive grand-parent disappears.
+    world.Get<ActiveComponent>(root)->active = false;   // root has no mesh
+    matches("root inactive again");
+    world.DestroyEntity(root);   // children are roots now: shown again
+    matches("root destroyed");
+    world.DestroyEntity(parent);
+    matches("parent destroyed");
+
+    const EntityID added = makeEntity(NULL_ENTITY, {7.f, 0.f, 0.f}, meshA);
+    matches("entity added");
+    world.Remove<MeshComponent>(added);
+    matches("mesh removed");
+    world.Add<MeshComponent>(added, MeshComponent{meshB});
+    matches("mesh added again");
+
+    // Assets change without a write to the world.
+    registry.meshes.Get(meshA)->materialHandles[0] = MaterialHandle(41u);
+    matches("asset material");
+    registry.meshes.Get(meshB)->submeshes.emplace_back().materialIndex = 0u;
+    matches("asset submesh added");
+    registry.meshes.Get(meshB)->state = assets::AssetState::Loading;
+    cache.Update(world, &registry);
+    bool loadingSeen = true;
+    for (const MeshSceneEntry& entry : cache.Entries())
+        if (entry.mesh == meshB)
+            loadingSeen = loadingSeen && !entry.assetLoaded;
+    CHECK(ctx, loadingSeen);
+
+    // Another world (or a new one at a reused address) has its own cache.
+    {
+        ecs::World other(components);
+        MeshSceneCache& otherCache = MeshSceneCache::For(other);
+        CHECK(ctx, &otherCache != &cache);
+        otherCache.Update(other, &registry);
+        CHECK_EQ(ctx, otherCache.Proxies().size(), size_t{0u});
+        // Content versions never repeat across caches (a reader comparing them
+        // must see a cache made new, e.g. after eviction, as changed).
+        CHECK(ctx, otherCache.ContentVersion() != cache.ContentVersion());
+    }
+    matches("after another world");
 }
 
 static void TestCameraAddonBuildPrimaryPerspectiveView(test::TestContext& ctx)
@@ -8428,6 +8749,8 @@ int RunRendererTests()
         .Add("SortKey ordering",            TestSortKeyOrdering)
         .Add("MaterialSystem",              TestMaterialSystem)
         .Add("Unlit addon shader asset set", TestUnlitAddonShaderAssetSet)
+        .Add("Indirect args pool: a buffer per upload and frame", TestIndirectArgsPool)
+        .Add("Indirect draws counted on the null backend", TestIndirectDrawNullCounts)
         .Add("Unlit addon factory",        TestUnlitAddonFactory)
         .Add("Lit addon shader asset set", TestLitAddonShaderAssetSet)
         .Add("Lit addon factory",          TestLitAddonFactory)
@@ -8466,6 +8789,7 @@ int RunRendererTests()
         .Add("Light extraction isolates preview light rig", TestLightExtractionIsolatesPreviewLightRig)
         .Add("Frame extraction passes job system", TestFrameExtractionStagePassesJobSystemToSceneExtractionContext)
         .Add("Mesh extraction with job system", TestMeshExtractionUsesJobSystemWhenAvailable)
+        .Add("Static mesh cache matches the world walk", TestMeshSceneCacheMatchesWorldWalk)
         .Add("Forward extraction registration", TestForwardFeatureExtractionRegistration)
         .Add("Shadow extraction + frame constants", TestShadowFeatureExtractionAndFrameConstants)
         .Add("Shadow extraction respects RenderView toggle", TestShadowExtractionRespectsRenderViewShadowToggle)

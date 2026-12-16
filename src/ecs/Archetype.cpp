@@ -322,6 +322,7 @@ uint32_t Archetype::FindOrAllocateChunk()
             return static_cast<uint32_t>(i);
     }
     m_chunks.push_back(new Chunk{});
+    m_versions.resize(m_chunks.size() * VersionStride(), 0u);
     Debug::LogVerbose("Archetype.cpp: new chunk #%zu allocated", m_chunks.size() - 1u);
     return static_cast<uint32_t>(m_chunks.size() - 1u);
 }

@@ -1,4 +1,5 @@
 #include "addons/script/IScriptContext.hpp"
+#include <utility>
 #include "core/Debug.hpp"
 #include "scene/TransformSystem.hpp"
 
@@ -32,7 +33,7 @@ EntityID IScriptContext::FindEntity(std::string_view name)
     {
         if (found.IsValid())
             return;
-        if (const auto* n = world->Get<NameComponent>(id); n && n->name == name)
+        if (const auto* n = std::as_const(*world).Get<NameComponent>(id); n && n->name == name)
             found = id;
     });
     return found;
@@ -47,14 +48,14 @@ EntityID IScriptContext::FindChild(std::string_view name, EntityID parent)
     std::vector<EntityID> pending{Resolve(parent)};
     for (size_t i = 0u; i < pending.size() && i < 4096u; ++i)
     {
-        const auto* children = world->Get<ChildrenComponent>(pending[i]);
+        const auto* children = std::as_const(*world).Get<ChildrenComponent>(pending[i]);
         if (!children)
             continue;
         for (const EntityID child : children->children)
         {
             if (!world->IsAlive(child))
                 continue;
-            if (const auto* n = world->Get<NameComponent>(child); n && n->name == name)
+            if (const auto* n = std::as_const(*world).Get<NameComponent>(child); n && n->name == name)
                 return child;
             pending.push_back(child);
         }
@@ -71,7 +72,7 @@ EntityID IScriptContext::GetRoot(EntityID entity)
 
     for (uint32_t depth = 0; depth < 1024u && world->IsAlive(cursor); ++depth)
     {
-        const auto* parent = world->Get<ParentComponent>(cursor);
+        const auto* parent = std::as_const(*world).Get<ParentComponent>(cursor);
         if (!parent || !world->IsAlive(parent->parent))
             break;
         cursor = parent->parent;
@@ -947,7 +948,7 @@ bool IScriptContext::SetParent(EntityID parent, bool keepWorldTransform, EntityI
     {
         if (cursor == child)
             return false;
-        const auto* up = world->Get<ParentComponent>(cursor);
+        const auto* up = std::as_const(*world).Get<ParentComponent>(cursor);
         cursor = up ? up->parent : NULL_ENTITY;
     }
     if (GetParent(child) == parent)
@@ -957,7 +958,7 @@ bool IScriptContext::SetParent(EntityID parent, bool keepWorldTransform, EntityI
     const WorldTransformComponent before =
         keepWorldTransform && hasWorld ? TransformSystem::ComputeCurrentWorldTransform(*world, child) : WorldTransformComponent{};
 
-    if (const auto* old = world->Get<ParentComponent>(child))
+    if (const auto* old = std::as_const(*world).Get<ParentComponent>(child))
     {
         const EntityID oldParent = old->parent;
         if (world->IsAlive(oldParent))

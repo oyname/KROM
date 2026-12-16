@@ -358,6 +358,7 @@ struct EditorState
     float    ssrMaxRoughness = 0.6f;
     float    ssrMaxDistance = 30.0f;
     float    ssrThickness = 0.3f;
+    bool     ssrHiZTrace = false;   // SSR trace mode Hi-Z instead of linear
     // Reflection probes: debug view (viewport setting, not saved).
     uint32_t probeDebugView = 0u;
     // Surface cache GI test (doc/PLAN_GI.md, packages 2-4): trace kernel, radiance
@@ -365,6 +366,14 @@ struct EditorState
     // saved, off by default.
     bool     surfaceCacheEnabled = false;
     uint32_t surfaceCacheDebugView = 0u;   // SurfaceCacheDebugView
+    // Hi-Z pyramid debug view (addons/hiz): viewport setting, not saved.
+    bool     hizDebugView = false;
+    int      hizDebugMip = 0;
+    int      hizDebugChannel = 0;          // 0 = nearest, 1 = farthest
+    // GPU-driven drawing (addons/forward/GpuDrawSettings.hpp): viewport settings, not saved.
+    bool     gpuIndirectOpaque = false;    // debug: opaque items through DrawIndexedIndirect
+    bool     gpuOcclusion = false;         // GPU occlusion culling of the main views
+    bool     gpuOcclusionFreeze = false;   // debug: keep the visible set of the moment
     bool     surfaceCacheApply = true;     // the PBR shaders take the cache as indirect diffuse light
     bool     surfaceCacheFarShadows = true;    // sun shadows beyond the cascades from rays (surface_cache_far_shadow.hlsl)
     bool     surfaceCacheFinalGather = true;   // the image gathers its light with rays (off: reads the cache at the pixel)
@@ -589,6 +598,12 @@ struct EditorFrameContext
     bool contactShadowAvailable = true;       // false when the host did not register the contact shadow add-on
     // Surface cache GI test: available, buttons and the last results (set by the app).
     bool surfaceCacheAvailable = false;
+    bool hizAvailable = false;
+    bool drawIndirectAvailable = false;
+    // Occlusion culling counters (candidates, phase 1, phase 2, occluded), a few
+    // frames old; valid only while culling is on.
+    bool occlusionStatsValid = false;
+    uint32_t occlusionStats[4] = {};
     bool surfaceCacheBenchRunning = false;
     std::function<void()> startSurfaceCacheBench;
     std::function<void()> checkSurfaceCache;

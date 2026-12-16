@@ -313,7 +313,7 @@ static SceneSnapshot CaptureSceneSnapshot(EditorFrameContext& ctx)
     ctx.world.ForEachAlive([&](EntityID entity) {
         if (IsEditorRuntimeEntity(ctx, entity))
             return;
-        if (const auto* tag = ctx.world.Get<EditorSceneTagComponent>(entity))
+        if (const auto* tag = std::as_const(ctx.world).Get<EditorSceneTagComponent>(entity))
             snapshot.sceneTags.emplace(entity.value, tag->sceneName);
         snapshot.stableEntityIds.emplace(entity.value, GetStableEditorEntityId(ctx, entity));
     });
@@ -364,7 +364,7 @@ static bool RestoreSceneSnapshot(EditorFrameContext& ctx, const SceneSnapshot& s
 
     std::unordered_map<uint32_t, std::vector<EntityID>> siblingsByParent;
     ctx.world.ForEachAlive([&](EntityID id) {
-        const auto* parentComponent = ctx.world.Get<ParentComponent>(id);
+        const auto* parentComponent = std::as_const(ctx.world).Get<ParentComponent>(id);
         const EntityID parent = parentComponent ? parentComponent->parent : NULL_ENTITY;
         siblingsByParent[parent.IsValid() ? parent.value : NULL_ENTITY.value].push_back(id);
     });
@@ -372,14 +372,14 @@ static bool RestoreSceneSnapshot(EditorFrameContext& ctx, const SceneSnapshot& s
     {
         (void)parentValue;
         std::sort(siblings.begin(), siblings.end(), [&](EntityID a, EntityID b) {
-            const auto* hierarchyA = ctx.world.Get<EditorHierarchyComponent>(a);
-            const auto* hierarchyB = ctx.world.Get<EditorHierarchyComponent>(b);
+            const auto* hierarchyA = std::as_const(ctx.world).Get<EditorHierarchyComponent>(a);
+            const auto* hierarchyB = std::as_const(ctx.world).Get<EditorHierarchyComponent>(b);
             const uint32_t orderA = hierarchyA ? hierarchyA->order : a.value;
             const uint32_t orderB = hierarchyB ? hierarchyB->order : b.value;
             if (orderA != orderB)
                 return orderA < orderB;
-            const auto* nameA = ctx.world.Get<NameComponent>(a);
-            const auto* nameB = ctx.world.Get<NameComponent>(b);
+            const auto* nameA = std::as_const(ctx.world).Get<NameComponent>(a);
+            const auto* nameB = std::as_const(ctx.world).Get<NameComponent>(b);
             const std::string textA = nameA ? nameA->name : std::string{};
             const std::string textB = nameB ? nameB->name : std::string{};
             if (textA != textB)
@@ -534,7 +534,7 @@ static PendingComponentEdit CaptureComponentEdit(EditorFrameContext& ctx, const 
         }
         if (typeId == ComponentTypeID<MaterialComponent>::Get())
             operation.materialBefore = CaptureRuntimeMaterial(previous
-                ? static_cast<const MaterialComponent*>(previous) : ctx.world.Get<MaterialComponent>(entity));
+                ? static_cast<const MaterialComponent*>(previous) : std::as_const(ctx.world).Get<MaterialComponent>(entity));
         edit.components.push_back(std::move(operation));
     }
     // While the inspector edits several entities, an edit of the primary also
@@ -710,7 +710,7 @@ static bool FinishComponentEdit(EditorFrameContext& ctx, PendingComponentEdit ed
         component.after = serializer.SerializeComponent(entity, component.typeId);
         if (component.typeId == ComponentTypeID<MeshComponent>::Get())
         {
-            if (const auto* mesh = ctx.world.Get<MeshComponent>(entity); mesh && mesh->meshAssetPath.empty())
+            if (const auto* mesh = std::as_const(ctx.world).Get<MeshComponent>(entity); mesh && mesh->meshAssetPath.empty())
                 component.meshAfter = mesh->mesh;
         }
         if (component.typeId == ComponentTypeID<MaterialComponent>::Get())
@@ -844,7 +844,7 @@ static std::string MakeUniqueEntityName(EditorFrameContext& ctx, const char* bas
 
     ctx.world.ForEachAlive([&](EntityID id)
     {
-        const auto* name = ctx.world.Get<NameComponent>(id);
+        const auto* name = std::as_const(ctx.world).Get<NameComponent>(id);
         if (!name)
             return;
 
@@ -974,7 +974,7 @@ static bool IsDescendantOf(EditorFrameContext& ctx, EntityID candidate, EntityID
         if (cursor == ancestor)
             return true;
 
-        const auto* parent = ctx.world.Get<ParentComponent>(cursor);
+        const auto* parent = std::as_const(ctx.world).Get<ParentComponent>(cursor);
         cursor = parent ? parent->parent : NULL_ENTITY;
     }
     return false;
@@ -982,7 +982,7 @@ static bool IsDescendantOf(EditorFrameContext& ctx, EntityID candidate, EntityID
 
 static void RemoveFromParentChildren(EditorFrameContext& ctx, EntityID child)
 {
-    const auto* parent = ctx.world.Get<ParentComponent>(child);
+    const auto* parent = std::as_const(ctx.world).Get<ParentComponent>(child);
     if (!parent || !parent->parent.IsValid() || !ctx.world.IsAlive(parent->parent))
         return;
 
@@ -992,7 +992,7 @@ static void RemoveFromParentChildren(EditorFrameContext& ctx, EntityID child)
 
 static math::Mat4 CurrentWorldMatrix(EditorFrameContext& ctx, EntityID entity) noexcept
 {
-    if (const auto* wt = ctx.world.Get<WorldTransformComponent>(entity))
+    if (const auto* wt = std::as_const(ctx.world).Get<WorldTransformComponent>(entity))
         return wt->matrix;
     return math::Mat4::Identity();
 }
@@ -1086,11 +1086,11 @@ static void SetWorldTransform(EditorFrameContext& ctx,
     math::Vec3 worldScale{1.f, 1.f, 1.f};
     DecomposeTRS(desiredWorldMatrix, worldPosition, worldRotation, worldScale);
 
-    if (const auto* parent = ctx.world.Get<ParentComponent>(entity))
+    if (const auto* parent = std::as_const(ctx.world).Get<ParentComponent>(entity))
     {
         if (parent->parent.IsValid())
         {
-            if (const auto* parentWorld = ctx.world.Get<WorldTransformComponent>(parent->parent))
+            if (const auto* parentWorld = std::as_const(ctx.world).Get<WorldTransformComponent>(parent->parent))
             {
                 const math::Quat invParentRotation = parentWorld->rotation.Conjugate().Normalized();
                 transform.localPosition = invParentRotation.Rotate(worldPosition - parentWorld->position);
@@ -1225,7 +1225,7 @@ static bool ReparentEntityRaw(EditorFrameContext& ctx, EntityID child, EntityID 
     if (ctx.world.Has<FolderComponent>(child) && newParent.IsValid() && !ctx.world.Has<FolderComponent>(newParent))
         return false;
 
-    const auto* currentParent = ctx.world.Get<ParentComponent>(child);
+    const auto* currentParent = std::as_const(ctx.world).Get<ParentComponent>(child);
     const EntityID oldParent = currentParent ? currentParent->parent : NULL_ENTITY;
     if (oldParent == newParent)
     {
@@ -1269,37 +1269,37 @@ static EntityID DuplicateEntitySelfRaw(EditorFrameContext& ctx, EntityID source)
 
     const EntityID copy = ctx.world.CreateEntity();
 
-    if (const auto* t = ctx.world.Get<TransformComponent>(source))
+    if (const auto* t = std::as_const(ctx.world).Get<TransformComponent>(source))
     {
         TransformComponent tc = *t;
         tc.dirty = true;
         ctx.world.Add<TransformComponent>(copy, tc);
     }
 
-    if (const auto* wt = ctx.world.Get<WorldTransformComponent>(source))
+    if (const auto* wt = std::as_const(ctx.world).Get<WorldTransformComponent>(source))
         ctx.world.Add<WorldTransformComponent>(copy, *wt);
-    if (const auto* a = ctx.world.Get<ActiveComponent>(source))
+    if (const auto* a = std::as_const(ctx.world).Get<ActiveComponent>(source))
         ctx.world.Add<ActiveComponent>(copy, *a);
-    if (const auto* b = ctx.world.Get<BoundsComponent>(source))
+    if (const auto* b = std::as_const(ctx.world).Get<BoundsComponent>(source))
         ctx.world.Add<BoundsComponent>(copy, *b);
 
     {
         std::string baseName;
-        if (const auto* n = ctx.world.Get<NameComponent>(source))
+        if (const auto* n = std::as_const(ctx.world).Get<NameComponent>(source))
             baseName = n->name.empty() ? "Entity" : (n->name + " Kopie");
         else
             baseName = "Entity Kopie";
         ctx.world.Add<NameComponent>(copy, NameComponent{MakeUniqueEntityName(ctx, baseName.c_str())});
     }
 
-    if (const auto* l = ctx.world.Get<LightComponent>(source))
+    if (const auto* l = std::as_const(ctx.world).Get<LightComponent>(source))
         ctx.world.Add<LightComponent>(copy, *l);
-    if (const auto* m = ctx.world.Get<MeshComponent>(source))
+    if (const auto* m = std::as_const(ctx.world).Get<MeshComponent>(source))
         ctx.world.Add<MeshComponent>(copy, *m);
-    if (const auto* mat = ctx.world.Get<MaterialComponent>(source))
+    if (const auto* mat = std::as_const(ctx.world).Get<MaterialComponent>(source))
         ctx.world.Add<MaterialComponent>(copy, *mat);
 
-    if (const auto* cam = ctx.world.Get<CameraComponent>(source))
+    if (const auto* cam = std::as_const(ctx.world).Get<CameraComponent>(source))
     {
         CameraComponent camCopy = *cam;
         camCopy.isMainCamera = false;
@@ -1315,7 +1315,7 @@ static EntityID DuplicateEntitySelfRaw(EditorFrameContext& ctx, EntityID source)
     copyIf(std::type_identity<OBBComponent>{});
     copyIf(std::type_identity<FolderComponent>{});
     copyIf(std::type_identity<VisibilityComponent>{});
-    if (const auto* probe = ctx.world.Get<ReflectionProbeComponent>(source))
+    if (const auto* probe = std::as_const(ctx.world).Get<ReflectionProbeComponent>(source))
     {
         // The copy bakes to its own file.
         ReflectionProbeComponent probeCopy = *probe;
@@ -1394,14 +1394,14 @@ static EntityID DuplicateEntityHierarchyRaw(EditorFrameContext& ctx,
     copies.emplace_back(source, copy);
     preservePrefabNames |= ctx.world.Has<PrefabInstanceComponent>(source);
     if (copyParent.IsValid() && preservePrefabNames)
-        if (const auto* name = ctx.world.Get<NameComponent>(source))
+        if (const auto* name = std::as_const(ctx.world).Get<NameComponent>(source))
             ctx.world.Get<NameComponent>(copy)->name = name->name;
 
     if (copyParent.IsValid())
     {
         AttachCopiedChild(ctx, copy, copyParent);
     }
-    else if (const auto* sourceParent = ctx.world.Get<ParentComponent>(source))
+    else if (const auto* sourceParent = std::as_const(ctx.world).Get<ParentComponent>(source))
     {
         const EntityID originalParent = sourceParent->parent;
         if (originalParent.IsValid() && ctx.world.IsAlive(originalParent))
@@ -1409,7 +1409,7 @@ static EntityID DuplicateEntityHierarchyRaw(EditorFrameContext& ctx,
     }
 
     std::vector<EntityID> children;
-    if (const auto* cc = ctx.world.Get<ChildrenComponent>(source))
+    if (const auto* cc = std::as_const(ctx.world).Get<ChildrenComponent>(source))
         children = cc->children;
 
     ctx.world.ForEachAlive([&](EntityID candidate)
@@ -1417,7 +1417,7 @@ static EntityID DuplicateEntityHierarchyRaw(EditorFrameContext& ctx,
         if (candidate == source)
             return;
 
-        const auto* pc = ctx.world.Get<ParentComponent>(candidate);
+        const auto* pc = std::as_const(ctx.world).Get<ParentComponent>(candidate);
         if (!pc || pc->parent != source)
             return;
 
@@ -1469,7 +1469,7 @@ static ArchivedEntity CaptureEntity(EditorFrameContext& ctx, const serialization
     state.id = GetStableEditorEntityId(ctx, entity);
     state.fallbackOrder = GetEntityHierarchyOrder(ctx, entity);
     state.hierarchy.parent = GetStableEditorEntityId(ctx, GetEntityParent(ctx, entity));
-    if (const auto* order = ctx.world.Get<EditorHierarchyComponent>(entity))
+    if (const auto* order = std::as_const(ctx.world).Get<EditorHierarchyComponent>(entity))
         state.hierarchy.order = order->order;
 
     const auto capture = [&](uint32_t typeId) {
@@ -1479,7 +1479,7 @@ static ArchivedEntity CaptureEntity(EditorFrameContext& ctx, const serialization
         MeshHandle mesh;
         if (typeId == ComponentTypeID<MeshComponent>::Get())
         {
-            const auto* component = ctx.world.Get<MeshComponent>(entity);
+            const auto* component = std::as_const(ctx.world).Get<MeshComponent>(entity);
             if (component->meshAssetPath.empty())
                 mesh = component->mesh;
         }
@@ -1493,9 +1493,9 @@ static ArchivedEntity CaptureEntity(EditorFrameContext& ctx, const serialization
         return state;
     }
 
-    if (const auto* guid = ctx.world.Get<GuidComponent>(entity))
+    if (const auto* guid = std::as_const(ctx.world).Get<GuidComponent>(entity))
         state.guid = guid->guid;
-    if (const auto* tag = ctx.world.Get<EditorSceneTagComponent>(entity))
+    if (const auto* tag = std::as_const(ctx.world).Get<EditorSceneTagComponent>(entity))
         state.sceneTag = tag->sceneName;
     const size_t typeCount = ctx.world.GetComponentMetaRegistry().Count();
     for (uint32_t typeId = 0; typeId < typeCount; ++typeId)
@@ -1709,7 +1709,7 @@ static bool ApplyStructureChange(EditorFrameContext& ctx, const StructureChange&
         const EntityID live = ResolveEditorEntity(ctx, edit.id);
         const auto& guid = redo ? edit.afterGuid : edit.beforeGuid;
         const auto& tag = redo ? edit.afterTag : edit.beforeTag;
-        if (const auto* previous = ctx.world.Get<GuidComponent>(live))
+        if (const auto* previous = std::as_const(ctx.world).Get<GuidComponent>(live))
             changedGuids[previous->guid] = NULL_ENTITY;
         if (guid)
         {
@@ -2222,7 +2222,7 @@ bool AssignModelMesh(EditorFrameContext& ctx, EntityID entity, const std::filesy
 
     // Without a mesh component yet (fresh entity), the drop adds one in the
     // same undo step.
-    const auto* existing = ctx.world.Get<MeshComponent>(entity);
+    const auto* existing = std::as_const(ctx.world).Get<MeshComponent>(entity);
     const std::string currentPath = existing ? existing->meshAssetPath : std::string{};
     const size_t fragmentStart = currentPath.rfind('#');
     const std::string fragment = fragmentStart == std::string::npos
@@ -2401,7 +2401,7 @@ bool RedoEditorHistory(EditorFrameContext& ctx)
 
 uint32_t GetEntityHierarchyOrder(EditorFrameContext& ctx, EntityID entity)
 {
-    if (const auto* hierarchy = ctx.world.Get<EditorHierarchyComponent>(entity))
+    if (const auto* hierarchy = std::as_const(ctx.world).Get<EditorHierarchyComponent>(entity))
         return hierarchy->order;
     return entity.value;
 }
@@ -2413,7 +2413,7 @@ uint32_t GetNextSiblingOrder(EditorFrameContext& ctx, EntityID parent)
 
 EntityID GetEntityParent(EditorFrameContext& ctx, EntityID entity)
 {
-    if (const auto* parent = ctx.world.Get<ParentComponent>(entity))
+    if (const auto* parent = std::as_const(ctx.world).Get<ParentComponent>(entity))
         return parent->parent;
     return NULL_ENTITY;
 }
@@ -2492,7 +2492,7 @@ EntityID CreateEntityTree(EditorFrameContext& ctx, const char* label,
 std::vector<EntityID> CollectPrefabInstanceEntities(EditorFrameContext& ctx, EntityID root)
 {
     std::vector<EntityID> roots{root};
-    if (const auto* link = ctx.world.Get<PrefabInstanceComponent>(root))
+    if (const auto* link = std::as_const(ctx.world).Get<PrefabInstanceComponent>(root))
     {
         std::unordered_set<std::string_view> guids;
         for (const auto& binding : link->bindings)
@@ -2728,7 +2728,7 @@ EntityID FindOutermostPrefabInstanceRoot(EditorFrameContext& ctx, EntityID entit
     EntityID cursor = entity;
     for (uint32_t depth = 0u; cursor.IsValid() && ctx.world.IsAlive(cursor) && depth < 1024u; ++depth)
     {
-        if (ctx.world.Get<PrefabInstanceComponent>(cursor) != nullptr)
+        if (std::as_const(ctx.world).Get<PrefabInstanceComponent>(cursor) != nullptr)
             root = cursor;
         cursor = GetEntityParent(ctx, cursor);
     }
@@ -2805,7 +2805,7 @@ static void UpdateMultiSelectionPivot(EditorFrameContext& ctx)
     for (EntityID e : st.multiSelection)
     {
         if (!e.IsValid() || !ctx.world.IsAlive(e)) continue;
-        if (const auto* wtc = ctx.world.Get<WorldTransformComponent>(e))
+        if (const auto* wtc = std::as_const(ctx.world).Get<WorldTransformComponent>(e))
             center = center + wtc->position;
         ++cnt;
     }
@@ -2933,7 +2933,7 @@ std::vector<EntityID> PrefabModeRoots(EditorFrameContext& ctx)
 void EnsureHierarchyOrderRecursive(EditorFrameContext& ctx, EntityID entity, uint32_t order)
 {
     EnsureEntityHierarchyOrder(ctx, entity, order);
-    if (const auto* children = ctx.world.Get<ChildrenComponent>(entity))
+    if (const auto* children = std::as_const(ctx.world).Get<ChildrenComponent>(entity))
     {
         uint32_t childOrder = 0u;
         for (const EntityID child : children->children)
@@ -3073,7 +3073,7 @@ static bool EnforcePrefabModeSingleRootRaw(EditorFrameContext& ctx)
         uint32_t bestOrder = std::numeric_limits<uint32_t>::max();
         for (const EntityID candidate : roots)
         {
-            const auto* order = ctx.world.Get<EditorHierarchyComponent>(candidate);
+            const auto* order = std::as_const(ctx.world).Get<EditorHierarchyComponent>(candidate);
             const uint32_t value = order ? order->order : std::numeric_limits<uint32_t>::max() - 1u;
             if (!root.IsValid() || value < bestOrder)
             {
@@ -3167,7 +3167,7 @@ bool SavePrefabMode(EditorFrameContext& ctx)
         return false;
     }
     std::string name = "Prefab";
-    if (const auto* nc = ctx.world.Get<NameComponent>(roots.front()); nc && !nc->name.empty())
+    if (const auto* nc = std::as_const(ctx.world).Get<NameComponent>(roots.front()); nc && !nc->name.empty())
         name = nc->name;
     const engine::addons::prefab::PrefabAsset prefab = engine::addons::prefab::BuildPrefabFromWorldEntity(
         ctx.world, roots.front(), name, &ctx.registry, ctx.scriptRegistry);
@@ -3188,7 +3188,7 @@ bool SavePrefabMode(EditorFrameContext& ctx)
         PrefabSourceComponent identity{prefab.records[recordIndex++].id};
         if (auto* source = ctx.world.Get<PrefabSourceComponent>(entity)) *source = std::move(identity);
         else ctx.world.Add<PrefabSourceComponent>(entity, std::move(identity));
-        if (const auto* children = ctx.world.Get<ChildrenComponent>(entity))
+        if (const auto* children = std::as_const(ctx.world).Get<ChildrenComponent>(entity))
             for (auto it = children->children.rbegin(); it != children->children.rend(); ++it) stack.push_back(*it);
     }
     ctx.lastFileMessage = Translate("prefab.saved_prefix") + PathToUtf8(PathFromUtf8(ctx.state.prefabModePath).filename());

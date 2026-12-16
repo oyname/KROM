@@ -28,6 +28,7 @@
 // BlasPoolVersion() whenever the packed BLAS arrays change.
 // =============================================================================
 #include "collision/MeshBvh.hpp"
+#include "collision/WideBvh.hpp"
 #include "core/Math.hpp"
 #include <cstdint>
 #include <memory>
@@ -133,12 +134,22 @@ public:
     // not for the resting bit or a material id.
     [[nodiscard]] uint64_t GeometryVersion() const noexcept { return m_geometryVersion; }
     [[nodiscard]] const std::vector<SceneBvhChange>& Changes() const noexcept { return m_changes; }
+    // True when the last update changed nothing and every instance is resting:
+    // another update with the same list would change nothing either.
+    [[nodiscard]] bool Settled() const noexcept { return m_changes.empty() && m_settlingInstances == 0u; }
     [[nodiscard]] const SceneBvhUpdateStats& LastUpdate() const noexcept { return m_lastUpdate; }
 
     [[nodiscard]] const std::vector<BvhNode>& TlasNodes() const noexcept { return m_tlasNodes; }
     [[nodiscard]] const std::vector<GpuBvhInstance>& Instances() const noexcept { return m_gpuInstances; }
     [[nodiscard]] const std::vector<BvhNode>& BlasNodes() const noexcept { return m_blasNodes; }
     [[nodiscard]] const std::vector<BvhTriangle>& BlasTriangles() const noexcept { return m_blasTriangles; }
+    // 4-wide form for GPU traversal (collision/WideBvh.hpp), derived from the
+    // binary arrays when they changed and kept until they change again.
+    // WideInstances() is Instances() with blasNodeOffset pointing into WideBlasNodes();
+    // triangles stay BlasTriangles(). Version() / BlasPoolVersion() tell when to upload.
+    [[nodiscard]] const std::vector<Bvh4Node>& WideTlasNodes() const;
+    [[nodiscard]] const std::vector<Bvh4Node>& WideBlasNodes() const;
+    [[nodiscard]] const std::vector<GpuBvhInstance>& WideInstances() const;
     [[nodiscard]] uint32_t InstanceCount() const noexcept { return static_cast<uint32_t>(m_instances.size()); }
     // Triangles over all instances (a shared BLAS counts once per instance).
     [[nodiscard]] uint64_t InstancedTriangleCount() const noexcept;
@@ -194,7 +205,18 @@ private:
     std::vector<BvhTriangle>    m_blasTriangles;
     size_t                      m_blasLiveNodes = 0u;
 
+    // Wide form, derived on demand (WideTlasNodes() and friends).
+    mutable std::vector<Bvh4Node> m_wideTlas;
+    mutable uint64_t m_wideTlasVersion = UINT64_MAX;
+    mutable std::vector<Bvh4Node> m_wideBlas;
+    mutable std::unordered_map<const MeshBvh*, uint32_t> m_wideBlasOffset;
+    mutable uint64_t m_wideBlasVersion = UINT64_MAX;
+    mutable std::vector<GpuBvhInstance> m_wideInstances;
+    mutable uint64_t m_wideInstancesVersion = UINT64_MAX;
+    mutable uint64_t m_wideInstancesBlasVersion = UINT64_MAX;
+
     std::vector<SceneBvhChange> m_changes;
+    uint32_t m_settlingInstances = 0u;   // not yet resting after the last update
     SceneBvhUpdateStats         m_lastUpdate{};
     float                       m_sahCostAtRebuild = 0.f;
     uint32_t                    m_refitsSinceRebuild = 0u;
