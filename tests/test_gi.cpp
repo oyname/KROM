@@ -15,6 +15,7 @@
 // contains OpAtomicCompareExchange.
 // =============================================================================
 #include "TestFramework.hpp"
+#include "addons/contact_shadow/ContactShadowPass.hpp"
 #include "addons/null/NullDevice.hpp"
 #include "addons/scene_bvh/SceneBvhFeature.hpp"
 #include "renderer/MaterialSystem.hpp"
@@ -1784,6 +1785,16 @@ void TestSurfaceCacheShadersCompile(test::TestContext& ctx)
         shaders.push_back({ rc::kRadianceCascadesKernelNames[i], rc::kRadianceCascadesKernelHlsl[i], assets::ShaderStage::Compute });
     for (uint32_t i = 0u; i < rc::RadianceCascadesResources::kOutputCount; ++i)
         shaders.push_back({ rc::kRadianceCascadesOutputNames[i], rc::kRadianceCascadesOutputHlsl[i], assets::ShaderStage::Fragment });
+    // Contact shadows (addons/contact_shadow): screen space and with the scene BVH ray.
+    namespace cs = engine::renderer::addons::contact_shadow;
+    static const std::string contactTrace[4] = { cs::ContactShadowTraceSource(false, false), cs::ContactShadowTraceSource(false, true),
+                                                 cs::ContactShadowTraceSource(true, false), cs::ContactShadowTraceSource(true, true) };
+    static const char* const contactNames[4] = { "contact_shadow_trace.ps", "contact_shadow_trace_ms.ps",
+                                                 "contact_shadow_trace_bvh.ps", "contact_shadow_trace_bvh_ms.ps" };
+    for (uint32_t i = 0u; i < 4u; ++i)
+        shaders.push_back({ contactNames[i], contactTrace[i].c_str(), assets::ShaderStage::Fragment });
+    shaders.push_back({ "contact_shadow_fullscreen.vs", cs::ContactShadowFullscreenVsSource(), assets::ShaderStage::Vertex });
+    shaders.push_back({ "contact_shadow_blur.ps", cs::ContactShadowBlurSource(), assets::ShaderStage::Fragment });
     for (const auto& entry : shaders)
     {
         assets::ShaderAsset shader{};
@@ -1844,7 +1855,7 @@ struct WarpTraceRay { float o[3]; float tMax; float d[3]; uint32_t pad; };
 bool RunWarpTrace(test::TestContext& ctx, const std::vector<collision::Bvh4Node>& tlas,
                   const std::vector<collision::Bvh4Node>& blas, const std::vector<collision::BvhTriangle>& triangles,
                   const std::vector<collision::GpuBvhInstance>& instances, const std::vector<WarpTraceRay>& rays,
-                  std::vector<uint32_t>& out4, bool shadows = false)
+                  std::vector<uint32_t>& out4, int query = 0)   // 0 visibility, 1 shadow, 2 contact
 {
     using GpuRay = WarpTraceRay;
     const uint32_t rayCount = static_cast<uint32_t>(rays.size());
@@ -1862,7 +1873,11 @@ void main(uint3 id : SV_DispatchThreadID)
     TraceStats s = TraceStatsZero();
 #ifdef TEST_SHADOWS
     float distanceToHit;
+#ifdef TEST_CONTACT
+    const bool closest = TraceContactClosest(r.o, r.d, 0.0f, r.tMax, gTlasNodeCount, distanceToHit, s);
+#else
     const bool closest = TraceShadowClosest(r.o, r.d, 0.0f, r.tMax, gTlasNodeCount, distanceToHit, s);
+#endif
     const bool any = TraceShadow(r.o, r.d, 0.0f, r.tMax, gTlasNodeCount, s);
     gOut[id.x] = uint4(closest ? asuint(distanceToHit) : 0xFFFFFFFFu, 0u, any ? 1u : 0u, s.overflows);
 #else
@@ -1880,7 +1895,7 @@ void main(uint3 id : SV_DispatchThreadID)
     cs.stage = assets::ShaderStage::Compute;
     cs.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
     cs.entryPoint = "main";
-    cs.sourceCode = shadows ? std::string("#define TEST_SHADOWS 1\n") + kTestCs : kTestCs;
+    cs.sourceCode = std::string(query >= 1 ? "#define TEST_SHADOWS 1\n" : "") + (query == 2 ? "#define TEST_CONTACT 1\n" : "") + kTestCs;
     assets::CompiledShaderArtifact compiled{};
     std::string error;
     const bool compiledOk = ShaderCompiler::CompileForTarget(cs, assets::ShaderTargetProfile::DirectX11_SM5, compiled, &error);
@@ -2023,7 +2038,7 @@ void TestShadowQueries(test::TestContext& ctx)
     for (const Ray& r : cases)
         rays.push_back({{0.25f, 0.25f, r.z}, r.length, {0.f, 0.f, r.dz}, 0u});
     std::vector<uint32_t> result;
-    if (!RunWarpTrace(ctx, tlas, blas, tris, instances, rays, result, true))
+    if (!RunWarpTrace(ctx, tlas, blas, tris, instances, rays, result, 1))
         return;
     for (size_t i = 0u; i < rays.size(); ++i)
     {
@@ -2037,6 +2052,386 @@ void TestShadowQueries(test::TestContext& ctx)
         if (expected >= 0.f)
             CHECK(ctx, std::fabs(distance - expected) < 1e-5f);
     }
+#endif
+}
+
+// MakeCube's faces point inwards; this one's point outwards (a normal closed mesh).
+TestMesh MakeOutwardCube(float h)
+{
+    TestMesh m = MakeCube(h);
+    for (size_t i = 0u; i + 2u < m.indices.size(); i += 3u)
+        std::swap(m.indices[i + 1u], m.indices[i + 2u]);
+    return m;
+}
+
+// Contact queries (WideBvhTraceContactClosest / TraceContactClosest): casters
+// only, both faces, so a closed single-sided box counts where the ray enters it.
+// Shadow queries hit the same box where the ray leaves it.
+void TestContactQueries(test::TestContext& ctx)
+{
+    const TestMesh box = MakeOutwardCube(0.5f);
+    {
+        // The test relies on outward faces: normal of the first triangle against the centre.
+        const auto v = [&](uint32_t i) { return Vec3{ box.positions[i * 3u], box.positions[i * 3u + 1u], box.positions[i * 3u + 2u] }; };
+        const Vec3 a = v(box.indices[0]), b = v(box.indices[1]), c = v(box.indices[2]);
+        CHECK(ctx, Vec3::Dot(Vec3::Cross(b - a, c - a), (a + b + c) * (1.f / 3.f)) > 0.f);
+    }
+    const auto blas = BuildShared(box);
+    std::vector<SceneBvhInstanceDesc> descs = {
+        MakeInstance(1u, blas, Mat4::Identity()),                                // single-sided caster
+        MakeInstance(2u, blas, Mat4::Translation(Vec3{ 0.f, 0.f, 3.f })),        // non-caster
+        MakeInstance(3u, blas, Mat4::Translation(Vec3{ 0.f, 0.f, 6.f })) };      // double-sided caster
+    descs[1].flags = collision::kSceneBvhInstanceNoShadow;
+    descs[2].flags = collision::kSceneBvhInstanceDoubleSided;
+    SceneBvh scene;
+    scene.Update(descs);
+    const auto& tlas = scene.WideTlasNodes();
+    const auto& blasNodes = scene.WideBlasNodes();
+    const auto& instances = scene.WideInstances();
+    const auto& tris = scene.BlasTriangles();
+    const auto count = static_cast<uint32_t>(tlas.size());
+
+    struct Ray { float z, length, contact, shadow; };   // -1 = no hit
+    const Ray cases[] = {
+        { -2.0f, 10.0f, 1.5f, 2.5f },   // enters the single-sided box at -0.5, leaves at +0.5
+        { -2.0f,  2.0f, 1.5f, -1.f },   // the exit lies beyond the ray: only the contact query sees it
+        {  0.0f, 10.0f, 0.5f, 0.5f },   // from inside: both leave at +0.5
+        {  1.0f,  4.0f, -1.f, -1.f },   // the non-caster at z 2.5..3.5 is skipped by both
+        {  4.0f,  4.0f, 1.5f, 1.5f },   // double-sided: both enter at 5.5
+        { -2.0f,  1.0f, -1.f, -1.f } }; // too short
+    for (const Ray& r : cases)
+    {
+        const Vec3 o{ 0.1f, 0.2f, r.z }, d{ 0.f, 0.f, 1.f };
+        collision::WideBvhHit contact{}, shadow{};
+        const bool contactHit = collision::WideBvhTraceContactClosest(tlas.data(), count, blasNodes.data(), tris.data(),
+                                                                      instances.data(), o, d, 0.f, r.length, contact);
+        const bool shadowHit = collision::WideBvhTraceShadowClosest(tlas.data(), count, blasNodes.data(), tris.data(),
+                                                                    instances.data(), o, d, 0.f, r.length, shadow);
+        CHECK_EQ(ctx, contactHit, r.contact >= 0.f);
+        CHECK_EQ(ctx, shadowHit, r.shadow >= 0.f);
+        if (contactHit)
+            CHECK(ctx, std::fabs(contact.t - r.contact) < 1e-5f);
+        if (shadowHit)
+            CHECK(ctx, std::fabs(shadow.t - r.shadow) < 1e-5f);
+    }
+    // The visibility query still sees the non-caster.
+    CHECK(ctx, scene.TraceAny(Vec3{ 0.1f, 0.2f, 1.f }, Vec3{ 0.f, 0.f, 1.f }, 0.f, 4.f));
+#if defined(_WIN32) && defined(KROM_DX11_BACKEND)
+    std::vector<WarpTraceRay> rays;
+    for (const Ray& r : cases)
+        rays.push_back({ { 0.1f, 0.2f, r.z }, r.length, { 0.f, 0.f, 1.f }, 0u });
+    std::vector<uint32_t> result;
+    if (!RunWarpTrace(ctx, tlas, blasNodes, tris, instances, rays, result, 2))
+        return;
+    for (size_t i = 0u; i < rays.size(); ++i)
+    {
+        const uint32_t* g = result.data() + i * 4u;
+        CHECK_EQ(ctx, g[0] != 0xFFFFFFFFu, cases[i].contact >= 0.f);
+        CHECK_EQ(ctx, g[2] != 0u, cases[i].shadow >= 0.f);   // TraceShadow (any hit)
+        CHECK_EQ(ctx, g[3], 0u);
+        float distance = 0.f;
+        std::memcpy(&distance, g, sizeof(distance));
+        if (cases[i].contact >= 0.f)
+            CHECK(ctx, std::fabs(distance - cases[i].contact) < 1e-5f);
+    }
+#endif
+}
+
+#if defined(_WIN32) && defined(KROM_DX11_BACKEND)
+// Draws the contact shadow trace (ContactShadowPass.cpp) on WARP over a depth
+// buffer from the test, with the scene BVH bound as the pass binds it.
+// out2: per pixel the shader's float2 (visibility, linear depth).
+bool RunWarpContactTrace(test::TestContext& ctx, const std::string& psSource, const FrameConstants& fc,
+                         const renderer::addons::contact_shadow::ContactShadowPassConstants& pass,
+                         const std::vector<float>& depth, uint32_t w, uint32_t h, const SceneBvh& scene,
+                         std::vector<float>& out2)
+{
+    namespace cs = engine::renderer::addons::contact_shadow;
+    const auto compile = [&](const char* source, assets::ShaderStage stage, const char* name, assets::CompiledShaderArtifact& out) {
+        assets::ShaderAsset asset{};
+        asset.debugName = name;
+        asset.stage = stage;
+        asset.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
+        asset.entryPoint = "main";
+        asset.sourceCode = source;
+        std::string error;
+        const bool ok = ShaderCompiler::CompileForTarget(asset, assets::ShaderTargetProfile::DirectX11_SM5, out, &error);
+        if (!ok)
+            std::fprintf(stderr, "test_gi.cpp: %s: %s\n", name, error.c_str());
+        CHECK(ctx, ok);
+        return ok;
+    };
+    assets::CompiledShaderArtifact vsCode{}, psCode{};
+    if (!compile(cs::ContactShadowFullscreenVsSource(), assets::ShaderStage::Vertex, "contact_warp.vs", vsCode) ||
+        !compile(psSource.c_str(), assets::ShaderStage::Fragment, "contact_warp.ps", psCode))
+        return false;
+
+    using Microsoft::WRL::ComPtr;
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> command;
+    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &command);
+    CHECK(ctx, SUCCEEDED(hr));
+    if (FAILED(hr))
+        return false;
+    ComPtr<ID3D11VertexShader> vs;
+    ComPtr<ID3D11PixelShader> ps;
+    bool ok = SUCCEEDED(device->CreateVertexShader(vsCode.bytecode.data(), vsCode.bytecode.size(), nullptr, &vs)) &&
+              SUCCEEDED(device->CreatePixelShader(psCode.bytecode.data(), psCode.bytecode.size(), nullptr, &ps));
+
+    const auto makeCb = [&](const void* data, uint32_t size, ComPtr<ID3D11Buffer>& buffer) {
+        D3D11_BUFFER_DESC desc{};
+        desc.ByteWidth = (size + 15u) & ~15u;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        std::vector<uint8_t> bytes(desc.ByteWidth, 0u);
+        std::memcpy(bytes.data(), data, size);
+        D3D11_SUBRESOURCE_DATA init{ bytes.data(), 0u, 0u };
+        return SUCCEEDED(device->CreateBuffer(&desc, &init, &buffer));
+    };
+    const auto makeSrv = [&](const void* data, uint32_t count, uint32_t stride, ComPtr<ID3D11Buffer>& buffer,
+                             ComPtr<ID3D11ShaderResourceView>& srv) {
+        count = std::max(count, 1u);
+        std::vector<uint8_t> bytes(static_cast<size_t>(count) * stride, 0u);
+        if (data)
+            std::memcpy(bytes.data(), data, bytes.size());
+        D3D11_BUFFER_DESC desc{};
+        desc.ByteWidth = count * stride;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        desc.StructureByteStride = stride;
+        D3D11_SUBRESOURCE_DATA init{ bytes.data(), 0u, 0u };
+        D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+        srvDesc.Format = DXGI_FORMAT_UNKNOWN;
+        srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+        srvDesc.Buffer.NumElements = count;
+        return SUCCEEDED(device->CreateBuffer(&desc, &init, &buffer)) &&
+               SUCCEEDED(device->CreateShaderResourceView(buffer.Get(), &srvDesc, &srv));
+    };
+    ComPtr<ID3D11Buffer> cb0, cb3, bvhBuffers[4];
+    ComPtr<ID3D11ShaderResourceView> bvhSrv[4];
+    const auto& tlas = scene.WideTlasNodes();
+    const auto& blas = scene.WideBlasNodes();
+    const auto& tris = scene.BlasTriangles();
+    const auto& instances = scene.WideInstances();
+    ok = ok && makeCb(&fc, sizeof(fc), cb0) && makeCb(&pass, sizeof(pass), cb3) &&
+         makeSrv(tlas.data(), static_cast<uint32_t>(tlas.size()), sizeof(collision::Bvh4Node), bvhBuffers[0], bvhSrv[0]) &&
+         makeSrv(blas.data(), static_cast<uint32_t>(blas.size()), sizeof(collision::Bvh4Node), bvhBuffers[1], bvhSrv[1]) &&
+         makeSrv(tris.data(), static_cast<uint32_t>(tris.size()), sizeof(collision::BvhTriangle), bvhBuffers[2], bvhSrv[2]) &&
+         makeSrv(instances.data(), static_cast<uint32_t>(instances.size()), sizeof(collision::GpuBvhInstance), bvhBuffers[3], bvhSrv[3]);
+
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = w;
+    td.Height = h;
+    td.MipLevels = 1u;
+    td.ArraySize = 1u;
+    td.SampleDesc.Count = 1u;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.Format = DXGI_FORMAT_R32_FLOAT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA depthInit{ depth.data(), w * sizeof(float), 0u };
+    ComPtr<ID3D11Texture2D> depthTex, target, staging;
+    ComPtr<ID3D11ShaderResourceView> depthSrv;
+    ComPtr<ID3D11RenderTargetView> rtv;
+    ok = ok && SUCCEEDED(device->CreateTexture2D(&td, &depthInit, &depthTex)) &&
+         SUCCEEDED(device->CreateShaderResourceView(depthTex.Get(), nullptr, &depthSrv));
+    td.Format = DXGI_FORMAT_R32G32_FLOAT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET;
+    ok = ok && SUCCEEDED(device->CreateTexture2D(&td, nullptr, &target)) &&
+         SUCCEEDED(device->CreateRenderTargetView(target.Get(), nullptr, &rtv));
+    td.BindFlags = 0u;
+    td.Usage = D3D11_USAGE_STAGING;
+    td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ok = ok && SUCCEEDED(device->CreateTexture2D(&td, nullptr, &staging));
+    D3D11_RASTERIZER_DESC rd{};
+    rd.FillMode = D3D11_FILL_SOLID;
+    rd.CullMode = D3D11_CULL_NONE;
+    rd.DepthClipEnable = TRUE;
+    ComPtr<ID3D11RasterizerState> raster;
+    ok = ok && SUCCEEDED(device->CreateRasterizerState(&rd, &raster));
+    CHECK(ctx, ok);
+    if (!ok)
+        return false;
+
+    const D3D11_VIEWPORT viewport{ 0.f, 0.f, static_cast<float>(w), static_cast<float>(h), 0.f, 1.f };
+    command->OMSetRenderTargets(1u, rtv.GetAddressOf(), nullptr);
+    command->RSSetViewports(1u, &viewport);
+    command->RSSetState(raster.Get());
+    command->IASetInputLayout(nullptr);
+    command->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    command->VSSetShader(vs.Get(), nullptr, 0u);
+    command->PSSetShader(ps.Get(), nullptr, 0u);
+    command->VSSetConstantBuffers(0u, 1u, cb0.GetAddressOf());
+    command->PSSetConstantBuffers(0u, 1u, cb0.GetAddressOf());
+    command->PSSetConstantBuffers(3u, 1u, cb3.GetAddressOf());
+    ID3D11ShaderResourceView* bvhViews[4] = { bvhSrv[0].Get(), bvhSrv[1].Get(), bvhSrv[2].Get(), bvhSrv[3].Get() };
+    command->PSSetShaderResources(0u, 4u, bvhViews);
+    command->PSSetShaderResources(8u, 1u, depthSrv.GetAddressOf());
+    command->Draw(3u, 0u);
+    command->CopyResource(staging.Get(), target.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    hr = command->Map(staging.Get(), 0u, D3D11_MAP_READ, 0u, &mapped);
+    CHECK(ctx, SUCCEEDED(hr));
+    if (FAILED(hr))
+        return false;
+    out2.assign(static_cast<size_t>(w) * h * 2u, 0.f);
+    for (uint32_t y = 0u; y < h; ++y)
+        std::memcpy(out2.data() + static_cast<size_t>(y) * w * 2u,
+                    static_cast<const uint8_t*>(mapped.pData) + static_cast<size_t>(y) * mapped.RowPitch, w * 2u * sizeof(float));
+    command->Unmap(staging.Get(), 0u);
+    return true;
+}
+#endif
+
+// The contact shadow trace on WARP in all three modes. The camera looks down at
+// the ground at 45 degrees; the sun shines from behind it. A wall behind the
+// camera (out of view) is the only occluder: the depth buffer cannot see it, the
+// scene BVH can. Screen space must leave the ground lit, Ray must shadow it with
+// the falloff over the distance to where the ray enters the wall, and Hybrid must
+// match Ray (every ray that reaches the wall leaves the screen first).
+void TestContactShadowModesOnWarp(test::TestContext& ctx)
+{
+#if defined(_WIN32) && defined(KROM_DX11_BACKEND)
+    namespace cs = engine::renderer::addons::contact_shadow;
+    constexpr uint32_t W = 64u, H = 64u;
+    constexpr float kLength = 2.0f;
+    const Vec3 eye{ 0.f, 1.f, 0.f };
+    const Vec3 forward = Vec3{ 0.f, -1.f, -1.f }.Normalized();
+    const Mat4 view = Mat4::LookAtRH(eye, eye + forward, Vec3{ 0.f, 1.f, 0.f });
+    const Mat4 proj = Mat4::PerspectiveFovRH(60.f * 3.14159265f / 180.f, 1.f, 0.1f, 100.f);
+    const Mat4 viewProj = proj * view;
+    const Mat4 inv = viewProj.Inverse();
+    const Vec3 L = Vec3{ 0.f, 0.3f, 1.f }.Normalized();   // towards the sun, behind the camera
+
+    FrameConstants fc{};
+    std::memcpy(fc.viewMatrix, view.Data(), sizeof(fc.viewMatrix));
+    std::memcpy(fc.projMatrix, proj.Data(), sizeof(fc.projMatrix));
+    std::memcpy(fc.viewProjMatrix, viewProj.Data(), sizeof(fc.viewProjMatrix));
+    std::memcpy(fc.invViewProjMatrix, inv.Data(), sizeof(fc.invViewProjMatrix));
+    fc.cameraPosition[0] = eye.x; fc.cameraPosition[1] = eye.y; fc.cameraPosition[2] = eye.z; fc.cameraPosition[3] = 1.f;
+    fc.cameraForward[0] = forward.x; fc.cameraForward[1] = forward.y; fc.cameraForward[2] = forward.z;
+    fc.screenSize[0] = static_cast<float>(W); fc.screenSize[1] = static_cast<float>(H);
+    fc.screenSize[2] = 1.f / W; fc.screenSize[3] = 1.f / H;
+    fc.nearPlane = 0.1f;
+    fc.farPlane = 100.f;
+    cs::ContactShadowFrameParams params{};
+    params.lightDirWS[0] = L.x; params.lightDirWS[1] = L.y; params.lightDirWS[2] = L.z;
+    params.lightIndexPlusOne = 1u;
+    params.length = kLength;
+    params.thickness = 0.05f;
+    params.intensity = 1.f;
+    params.steps = 32u;
+    CHECK(ctx, WriteFrameParameterBlock(fc, cs::kContactShadowFrameParameterBlock, params));
+
+    // Depth of the ground plane y = 0 per pixel centre (depth 0..1; 0 = sky).
+    std::vector<float> depth(W * H, 0.f);
+    std::vector<Vec3> ground(W * H, Vec3{});
+    std::vector<bool> isGround(W * H, false);
+    const auto unproject = [&](float x, float y, float z) {
+        const Vec4 p = inv * Vec4{ x, y, z, 1.f };
+        return Vec3{ p.x / p.w, p.y / p.w, p.z / p.w };
+    };
+    for (uint32_t y = 0u; y < H; ++y)
+        for (uint32_t x = 0u; x < W; ++x)
+        {
+            const float nx = (x + 0.5f) / W * 2.f - 1.f, ny = 1.f - (y + 0.5f) / H * 2.f;
+            const Vec3 n = unproject(nx, ny, 0.f), f = unproject(nx, ny, 1.f);
+            const Vec3 d = f - n;
+            if (d.y >= -1e-6f)
+                continue;
+            const float t = -n.y / d.y;
+            const Vec3 P = n + d * t;
+            const Vec4 clip = viewProj * Vec4{ P.x, P.y, P.z, 1.f };
+            depth[y * W + x] = clip.z / clip.w;
+            ground[y * W + x] = P;
+            isGround[y * W + x] = true;
+        }
+
+    // Ground (20 m, facing up) and the wall behind the camera: x -5..5, y 0..0.6, z 0.1..0.6.
+    TestMesh plane;
+    plane.positions = { -10.f, 0.f, -10.f, 10.f, 0.f, -10.f, 10.f, 0.f, 10.f, -10.f, 0.f, 10.f };
+    plane.indices = { 0u, 3u, 2u, 0u, 2u, 1u };
+    std::vector<SceneBvhInstanceDesc> descs = {
+        MakeInstance(1u, BuildShared(plane), Mat4::Identity()),
+        MakeInstance(2u, BuildShared(MakeOutwardCube(0.5f)),
+                     Mat4::TRS(Vec3{ 0.f, 0.3f, 0.35f }, Quat::Identity(), Vec3{ 10.f, 0.6f, 0.5f })) };
+    SceneBvh scene;
+    scene.Update(descs);
+    const auto& tlas = scene.WideTlasNodes();
+    const uint32_t tlasCount = static_cast<uint32_t>(tlas.size());
+
+    // Expected visibility with the BVH ray: the shader's origin offset and falloff.
+    std::vector<float> expected(W * H, 1.f);
+    size_t shadowed = 0u;
+    for (uint32_t i = 0u; i < W * H; ++i)
+    {
+        if (!isGround[i])
+            continue;
+        const Vec3 P = ground[i];
+        const float z = Vec3::Dot(P - eye, forward);
+        const Vec3 origin = P + Vec3{ 0.f, 1.f, 0.f } * (0.005f + z * 0.001f);
+        collision::WideBvhHit hit{};
+        if (collision::WideBvhTraceContactClosest(tlas.data(), tlasCount, scene.WideBlasNodes().data(), scene.BlasTriangles().data(),
+                                                  scene.WideInstances().data(), origin, L, 0.f, kLength, hit))
+        {
+            const float d = std::clamp(hit.t / kLength, 0.f, 1.f);
+            expected[i] = d * d * (3.f - 2.f * d);   // 1 - occlusion
+            shadowed += expected[i] < 0.9f ? 1u : 0u;
+        }
+    }
+    // The scene must test something: a good part of the visible ground lies within reach of the wall.
+    CHECK(ctx, shadowed > W * H / 8u);
+
+    struct Mode { cs::ContactShadowMode mode; bool bvh; const char* name; };
+    const Mode modes[] = { { cs::ContactShadowMode::ScreenSpace, false, "screen" },
+                           { cs::ContactShadowMode::Hybrid, true, "hybrid" },
+                           { cs::ContactShadowMode::Ray, true, "ray" } };
+    for (const Mode& m : modes)
+    {
+        cs::ContactShadowPassConstants pass{};
+        pass.mode = static_cast<uint32_t>(m.mode);
+        pass.tlasNodeCount = tlasCount;
+        std::vector<float> out;
+        if (!RunWarpContactTrace(ctx, cs::ContactShadowTraceSource(m.bvh, false), fc, pass, depth, W, H, scene, out))
+            return;
+        size_t checked = 0u, wrong = 0u, gpuShadowed = 0u;
+        float maxDiff = 0.f;
+        for (uint32_t y = 1u; y + 1u < H; ++y)
+            for (uint32_t x = 1u; x + 1u < W; ++x)
+            {
+                const uint32_t i = y * W + x;
+                // Pixels next to the horizon have neighbours in the sky (derivatives, slopes).
+                if (!isGround[i] || !isGround[i - W] || !isGround[i + W])
+                    continue;
+                const float visibility = out[i * 2u];
+                const float want = m.mode == cs::ContactShadowMode::ScreenSpace ? 1.f : expected[i];
+                const float diff = std::fabs(visibility - want);
+                maxDiff = std::max(maxDiff, diff);
+                ++checked;
+                wrong += diff > 0.05f ? 1u : 0u;
+                gpuShadowed += visibility < 0.9f ? 1u : 0u;
+            }
+        std::fprintf(stdout, "  # test_gi.cpp: contact %s on WARP: %zu pixels, %zu shadowed, %zu off by > 0.05, max diff %.4f\n",
+                     m.name, checked, gpuShadowed, wrong, maxDiff);
+        CHECK(ctx, checked > W * H / 4u);
+        CHECK_EQ(ctx, wrong, static_cast<size_t>(0u));
+        if (m.mode != cs::ContactShadowMode::ScreenSpace)
+            CHECK(ctx, gpuShadowed > W * H / 8u);
+    }
+
+    // An empty scene (tlasNodeCount 0) traces nothing: Ray leaves everything lit.
+    cs::ContactShadowPassConstants empty{};
+    empty.mode = static_cast<uint32_t>(cs::ContactShadowMode::Ray);
+    std::vector<float> out;
+    if (RunWarpContactTrace(ctx, cs::ContactShadowTraceSource(true, false), fc, empty, depth, W, H, scene, out))
+    {
+        float minVisibility = 1.f;
+        for (uint32_t i = 0u; i < W * H; ++i)
+            minVisibility = std::min(minVisibility, out[i * 2u]);
+        CHECK(ctx, minVisibility > 0.999f);
+    }
+#else
+    (void)ctx;
 #endif
 }
 
@@ -3582,6 +3977,8 @@ int RunGiTests()
          .Add("Scene BVH from the ECS (MeshSceneBvh)", TestMeshSceneBvhFromWorld)
          .Add("Scene BVH: shared worlds, flag uploads and last user release", TestSharedSceneBvh)
          .Add("Scene BVH: shadow queries on CPU and WARP", TestShadowQueries)
+         .Add("Scene BVH: contact queries hit where the ray enters, on CPU and WARP", TestContactQueries)
+         .Add("Contact shadows: screen, hybrid and ray on WARP", TestContactShadowModesOnWarp)
          .Add("Scene BVH timings (1000 / 10000 instances)", TestSceneBvhTimings)
          .Add("Surface cache shaders compile for DX11 and Vulkan", TestSurfaceCacheShadersCompile)
          .Add("Radiance cascades: sizes match the shader, memory bounded", TestRadianceCascadesSizes)

@@ -456,6 +456,7 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
     settings.rendering.contactShadowThickness = 0.02f;
     settings.rendering.contactShadowIntensity = 0.5f;
     settings.rendering.contactShadowSteps = 20u;
+    settings.rendering.contactShadowMode = 1u;
     settings.rendering.specularAntiAliasing = false;
     settings.rendering.shadowSunResolution = 4096u;
     settings.rendering.shadowLocalResolution = 512u;
@@ -487,6 +488,7 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
     CHECK(ctx, oldProject.rendering.contactShadowsEnabled);   // missing keys: contact shadow defaults
     CHECK_EQ(ctx, oldProject.rendering.contactShadowLength, 0.30f);
     CHECK_EQ(ctx, oldProject.rendering.contactShadowSteps, 12u);
+    CHECK_EQ(ctx, oldProject.rendering.contactShadowMode, 0u);   // missing key: screen space
     CHECK(ctx, oldProject.rendering.specularAntiAliasing);   // missing key: specular AA stays on
     CHECK(ctx, oldProject.rendering.brdfBurleyDiffuse);      // missing key: Burley on
     // No shadow keys and options that match no level: shadow defaults.
@@ -577,6 +579,7 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
     CHECK_EQ(ctx, result.rendering.contactShadowThickness, 0.02f);
     CHECK_EQ(ctx, result.rendering.contactShadowIntensity, 0.5f);
     CHECK_EQ(ctx, result.rendering.contactShadowSteps, 20u);
+    CHECK_EQ(ctx, result.rendering.contactShadowMode, 1u);
     CHECK(ctx, !result.rendering.specularAntiAliasing);
     CHECK(ctx, result.rendering.giStored);
     CHECK(ctx, result.rendering.giEnabled);

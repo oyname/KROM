@@ -125,5 +125,11 @@ bool WideBvhTraceShadow(const Bvh4Node* tlas, uint32_t tlasNodeCount, const Bvh4
                      const BvhTriangle* triangles, const GpuBvhInstance* instances,
                      const math::Vec3& origin, const math::Vec3& direction, float tMin, float tMax,
                      BvhTraversalStats* stats = nullptr);
+// Contact shadows: casters only, but both faces count, so the hit is where the
+// ray enters the occluder (TraceContactClosest in shaders/scene_bvh_trace.hlsl).
+bool WideBvhTraceContactClosest(const Bvh4Node* tlas, uint32_t tlasNodeCount, const Bvh4Node* blasNodes,
+                                const BvhTriangle* triangles, const GpuBvhInstance* instances,
+                                const math::Vec3& origin, const math::Vec3& direction, float tMin, float tMax,
+                                WideBvhHit& outHit, BvhTraversalStats* stats = nullptr);
 
 } // namespace engine::collision

@@ -237,6 +237,16 @@ uint Bvh4HitOrder(Bvh4Node n, uint nodeIndex, float3 o, float3 inv, float tMin, 
 static const uint BVH_NO_SHADOW = 1u << 1u;
 static const uint BVH_DOUBLE_SIDED = 1u << 2u;
 
+// Query kinds of BVH4_TRAVERSE (collision::Trace in WideBvh.cpp):
+//   BVH_QUERY_VISIBILITY  every instance; faces as gBvhIgnoreFrontFaces says
+//   BVH_QUERY_SHADOW      casters only; single-sided ones are hit on the side
+//                         the ray leaves through (as the shadow maps see them)
+//   BVH_QUERY_CONTACT     casters only, both faces: the point where the ray
+//                         enters the occluder (contact shadow falloff)
+#define BVH_QUERY_VISIBILITY 0
+#define BVH_QUERY_SHADOW     1
+#define BVH_QUERY_CONTACT    2
+
 #define BVH4_TRAVERSE(SHADOW, CLOSEST)                                                        \
     uint stack[KROM_BVH4_STACK_SIZE];                                                 \
     uint sp = 0u;                                                                     \
@@ -255,9 +265,9 @@ static const uint BVH_DOUBLE_SIDED = 1u << 2u;
         /* Leaf slot of the TLAS: one instance. Ray into object space, then its BLAS. */ \
         const uint instanceIndex = gTlasNodes[(entry & ~BVH4_LEAF_REF) >> 2u].child[entry & 3u]; \
         const BvhInstance inst = gInstances[instanceIndex];                           \
-        if (SHADOW && (inst.flags & BVH_NO_SHADOW) != 0u) continue;                    \
-        const bool ignoreFront = SHADOW ? (inst.flags & BVH_DOUBLE_SIDED) == 0u       \
-                                        : gBvhIgnoreFrontFaces;                      \
+        if (SHADOW != BVH_QUERY_VISIBILITY && (inst.flags & BVH_NO_SHADOW) != 0u) continue; \
+        const bool ignoreFront = SHADOW == BVH_QUERY_SHADOW ? (inst.flags & BVH_DOUBLE_SIDED) == 0u \
+                               : (SHADOW == BVH_QUERY_CONTACT ? false : gBvhIgnoreFrontFaces); \
         const float3 lo = BvhRowsPoint(inst.worldToObject, origin);                   \
         const float3 ld = BvhRowsDirection(inst.worldToObject, direction);            \
         const float3 linv = BvhSafeInverse(ld);                                       \
@@ -307,7 +317,7 @@ bool TraceClosest(float3 origin, float3 direction, float tMin, float tMax, uint 
     float closest = tMax;
     bool found = false;
 
-    BVH4_TRAVERSE(false, closest = t; hit.t = t; hit.u = u; hit.v = v; hit.instance = instanceIndex; hit.triangleIndex = first + i; found = true;)
+    BVH4_TRAVERSE(BVH_QUERY_VISIBILITY, closest = t; hit.t = t; hit.u = u; hit.v = v; hit.instance = instanceIndex; hit.triangleIndex = first + i; found = true;)
 
     if (found)
     {
@@ -331,7 +341,7 @@ bool TraceAny(float3 origin, float3 direction, float tMin, float tMax, uint tlas
     const float3 invDir = BvhSafeInverse(direction);
     const float closest = tMax;
 
-    BVH4_TRAVERSE(false, return true;)
+    BVH4_TRAVERSE(BVH_QUERY_VISIBILITY, return true;)
 
     return false;
 }
@@ -343,7 +353,7 @@ bool TraceShadow(float3 origin, float3 direction, float tMin, float tMax, uint t
         return false;
     const float3 invDir = BvhSafeInverse(direction);
     const float closest = tMax;
-    BVH4_TRAVERSE(true, return true;)
+    BVH4_TRAVERSE(BVH_QUERY_SHADOW, return true;)
     return false;
 }
 
@@ -357,7 +367,25 @@ bool TraceShadowClosest(float3 origin, float3 direction, float tMin, float tMax,
     const float3 invDir = BvhSafeInverse(direction);
     float closest = tMax;
     bool found = false;
-    BVH4_TRAVERSE(true, closest = t; found = true;)
+    BVH4_TRAVERSE(BVH_QUERY_SHADOW, closest = t; found = true;)
+    distanceToHit = closest;
+    return found;
+}
+
+// Distance to the nearest caster face, front or back (contact shadows). Unlike
+// TraceShadowClosest a closed single-sided mesh counts where the ray enters it:
+// a box standing on the ground shadows the ground at its foot even when it is
+// thicker than the ray is long.
+bool TraceContactClosest(float3 origin, float3 direction, float tMin, float tMax, uint tlasNodeCount,
+                         out float distanceToHit, inout TraceStats stats)
+{
+    distanceToHit = tMax;
+    if (tlasNodeCount == 0u)
+        return false;
+    const float3 invDir = BvhSafeInverse(direction);
+    float closest = tMax;
+    bool found = false;
+    BVH4_TRAVERSE(BVH_QUERY_CONTACT, closest = t; found = true;)
     distanceToHit = closest;
     return found;
 }

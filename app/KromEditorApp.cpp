@@ -2000,7 +2000,8 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
         }
         if (config.enableContactShadows &&
             !renderSystem.RegisterFeature(
-                renderer::addons::contact_shadow::CreateContactShadowFeature(&m_contactShadowResources)))
+                renderer::addons::contact_shadow::CreateContactShadowFeature(&m_contactShadowResources,
+                                                                             m_sceneBvhResources)))
         {
             Debug::LogError("KromEditorApp: failed to register contact shadow feature");
             return false;
@@ -6734,6 +6735,8 @@ void KromEditorApp::ApplyProjectRenderSettings()
         cs.thickness = rendering.contactShadowThickness;
         cs.intensity = rendering.contactShadowIntensity;
         cs.steps     = rendering.contactShadowSteps;
+        cs.mode      = static_cast<renderer::addons::contact_shadow::ContactShadowMode>(
+            std::min(rendering.contactShadowMode, renderer::addons::contact_shadow::kContactShadowModeCount - 1u));
     }
     ApplyProjectGiSettings();
 }

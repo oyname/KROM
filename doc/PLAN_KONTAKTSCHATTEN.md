@@ -281,3 +281,45 @@ PBR-Shader statt als eigener Pass. Erst angehen, wenn Schritt 6 abgenommen ist.
   mit dem Abstand zum Verdecker (Smoothstep über die Strahllänge), angenommene Dicke wächst entlang des
   Strahls (`thickness + t·0,5`), Ausblenden am Bildrand pro Treffer und bei streifendem Licht
   (`dot(N,L)` 0,02–0,145). Nutzer hat das Ergebnis im Editor bestätigt.
+
+### 2026-12-16 – Hybride Kontaktschatten mit Scene-BVH (Claude, Zweig `feat/rt-contact-shadows`, Roadmap Phase 1)
+
+- Neuer Modus `ContactShadowSettings::mode` (Projekt: `contactShadowMode` 0/1/2, Editor: Segmente
+  Bildschirm/Hybrid/Strahl, MCP: `render_settings_set` `contactShadowMode` screen/hybrid/ray, nur live).
+  - **Screen** (Standard): unveränderter Tiefen-March.
+  - **Hybrid**: Tiefen-March zuerst; wo er nicht entscheiden kann (Strahl verlässt das Bild oder ein
+    Strahlpunkt liegt tiefer als die angenommene Dicke hinter einer Fläche) und nichts gefunden hat, ein
+    Strahl durch die Scene-BVH.
+  - **Ray**: nur der BVH-Strahl (Referenz).
+- Der BVH-Strahl nutzt die neue Abfrage `TraceContactClosest` (CPU: `WideBvhTraceContactClosest`): nur
+  Schattenwerfer, aber **beide Seiten**. `TraceShadowClosest` trifft einseitige geschlossene Meshes erst
+  beim Austritt; bei 0,3 m Strahllänge fiel damit der Schatten am Fuß einer dicken Kiste ganz weg.
+  Abfall wie beim Tiefen-March: Smoothstep über Trefferentfernung / Strahllänge.
+- Die BVH wird nur gebaut, solange Hybrid/Ray aktiv ist (`scene_bvh::User::Contacts`); ohne BVH-Pipelines
+  (Backend ohne Compute) oder mit leerer BVH fällt der Pass auf Screen zurück. Die PBR-Shader sind
+  unverändert (Ausgabe weiter R8-Sichtbarkeit).
+- Tests: Modus-Logik und Namen (`test_renderer`), Serialisierung, Eintritts-/Austrittspunkte auf CPU und
+  WARP, Kompilierung aller vier Trace-Varianten für DX11 und Vulkan, und der echte Trace-Shader auf WARP
+  (Boden, Wand hinter der Kamera): Screen 0 von 3844 Pixeln verschattet, Hybrid und Ray je 2542, ohne
+  Abweichung von der CPU-Referenz.
+
+Messung (Vulkan RelWithDebInfo, Szenenansicht 1301×683, MSAA 2, TAA, Median aus 3 × 120 Bildern;
+nebenher lief Unity):
+
+| Szene / Ansicht | Screen | Hybrid | Ray |
+|---|---|---|---|
+| Room 1 (Kamera vom Nutzer) | 0,47 ms | 0,49 ms | 0,16 ms |
+| Room 2 Treppe | 0,61 ms | 0,64 ms | 0,16 ms |
+| Room 2 Rampe | 0,71 ms | 0,74 ms | 0,22 ms |
+| Stadt (Sonne mit Schatten, ~5000 Instanzen) | 0,68 ms | 0,74 ms | 0,47 ms |
+
+- Hybrid kostet 4–9 % mehr als Screen. Ray ist in allen Ansichten **günstiger** als der Tiefen-March
+  (12 Schritte mit je fünf Tiefenlesungen für `SceneDepthAt`), in Räumen um den Faktor 3–4.
+- Bild: In Room 1 sind die Modi fast gleich; Ray zeichnet die Kontaktlinien an Kanten durchgehend statt
+  gestrichelt.
+- Grenze von Hybrid: Steht die Kamera in Geometrie, sind deren Flächen gecullt und nicht im Tiefenpuffer;
+  der March gilt dann als sicher und Hybrid schickt keinen Strahl (Ray trifft die Flächen).
+- Offen: Ray sieht keine Skinned Meshes (Phase 4) und behandelt Alpha-Test als opak (Phase 3); DX11 im
+  Editor nicht gemessen (nur WARP-Test); weiche Schatten und Entrauschung (Phase 5). Vorschlag für
+  Phase 6: Ray als Standard, wo die BVH vollständig ist, da es schneller und genauer ist.
+

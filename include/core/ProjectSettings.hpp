@@ -54,6 +54,9 @@ struct ProjectRenderSettings
     float    contactShadowThickness = 0.05f;  // world-space metres
     float    contactShadowIntensity = 1.0f;   // 0 = none
     uint32_t contactShadowSteps = 12u;
+    // ContactShadowMode: 0 screen space, 1 hybrid (depth march + scene BVH ray
+    // where it cannot decide), 2 ray (scene BVH only, for comparisons).
+    uint32_t contactShadowMode = 0u;
     // Bloom (forward add-on). Off forces the bloom intensity to 0, also over
     // post-process volumes. Post-process volumes override the intensity per area.
     bool     bloomEnabled = true;
@@ -263,6 +266,8 @@ inline void ReadRenderSettingKeys(const serialization::JsonValue& object, Projec
     number("contactShadowIntensity", out.contactShadowIntensity, 0.0f, 1.0f);
     if (const auto* v = object.Get("contactShadowSteps"); v && v->IsNumber() && std::isfinite(v->numVal))
         out.contactShadowSteps = static_cast<uint32_t>(std::clamp(v->numVal, 4.0, 32.0));
+    if (const auto* v = object.Get("contactShadowMode"); v && v->IsNumber() && std::isfinite(v->numVal))
+        out.contactShadowMode = static_cast<uint32_t>(std::clamp(v->numVal, 0.0, 2.0));
     flag("bloomEnabled", out.bloomEnabled);
     number("bloomIntensity", out.bloomIntensity, 0.0f, 4.0f);
     number("bloomThreshold", out.bloomThreshold, 0.0f, 16.0f);
@@ -466,6 +471,7 @@ inline void WriteProjectSettings(serialization::JsonWriter& out, const ProjectSe
     out.WriteFloat("contactShadowThickness", settings.rendering.contactShadowThickness);
     out.WriteFloat("contactShadowIntensity", settings.rendering.contactShadowIntensity);
     out.WriteUint("contactShadowSteps", settings.rendering.contactShadowSteps);
+    out.WriteUint("contactShadowMode", settings.rendering.contactShadowMode);
     out.WriteBool("bloomEnabled", settings.rendering.bloomEnabled);
     out.WriteFloat("bloomIntensity", settings.rendering.bloomIntensity);
     out.WriteFloat("bloomThreshold", settings.rendering.bloomThreshold);
