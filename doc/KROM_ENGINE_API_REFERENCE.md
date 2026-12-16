@@ -368,7 +368,12 @@ and `TraceShadowClosest` for the distance to a caster as the shadow maps see it
 takes both faces and gives the point where the ray enters a caster (contact
 shadows; CPU: `collision::WideBvhTraceContactClosest`). General GI queries
 still see non-casters. Skinned meshes are excluded and alpha masks are
-currently treated as opaque.
+currently treated as opaque. `world->bvh.MissingCasters()` lists the world
+boxes of shadow casters that are drawn but not in the BVH (skinned, asset not
+loaded, BLAS still building); contact shadows in Hybrid mode run their depth
+march only where the contact ray passes one of them
+(`FillContactShadowMarchBoxes`, at most `kContactShadowMaxMarchBoxes` within
+`kContactShadowMarchDistance` of the camera, otherwise everywhere).
 
 After a frame, read back stats via `loop.GetRenderSystem().GetStats()`.
 

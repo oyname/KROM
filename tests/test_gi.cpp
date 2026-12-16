@@ -56,6 +56,7 @@
 #include <random>
 #include <string>
 #include <vector>
+#include <limits>
 
 #if defined(_WIN32) && defined(KROM_DX11_BACKEND)
 #ifndef NOMINMAX
@@ -1496,8 +1497,26 @@ void TestMeshSceneBvhFromWorld(test::TestContext& ctx)
     jobSystem.Initialize(2u);
     mesh_renderer::MeshSceneBvh meshBvh(&jobSystem);
     meshBvh.Update(world, registry);
+    // Casters the BVH lacks: the skinned one, and cubes whose BLAS is still building.
+    CHECK(ctx, !meshBvh.MissingCasters().empty());
+    CHECK(ctx, meshBvh.MissingCasters().size() <= 4u);
     meshBvh.WaitForBlasBuilds();
     meshBvh.Update(world, registry);
+    // Built: only the skinned mesh is left, once (not per submesh); hidden and gizmo never count.
+    CHECK_EQ(ctx, meshBvh.MissingCasters().size(), static_cast<size_t>(1u));
+    if (!meshBvh.MissingCasters().empty())
+    {
+        const auto& box = meshBvh.MissingCasters()[0];
+        CHECK(ctx, box.extents.x > 0.f && box.extents.y > 0.f && box.extents.z > 0.f);
+        CHECK(ctx, std::fabs(box.center.x) < 1e-4f && std::fabs(box.center.z) < 1e-4f);
+    }
+    // A skinned mesh that casts no shadow is not missed.
+    world.Get<MeshComponent>(skinned)->castShadows = false;
+    meshBvh.Update(world, registry);
+    CHECK_EQ(ctx, meshBvh.MissingCasters().size(), static_cast<size_t>(0u));
+    world.Get<MeshComponent>(skinned)->castShadows = true;
+    meshBvh.Update(world, registry);
+    CHECK_EQ(ctx, meshBvh.MissingCasters().size(), static_cast<size_t>(1u));
     // 3 visible cubes x 2 submeshes; one BLAS per (mesh, submesh); skinned and hidden left out.
     CHECK_EQ(ctx, meshBvh.Scene().InstanceCount(), 6u);
     CHECK_EQ(ctx, meshBvh.CachedBlasCount(), static_cast<size_t>(2u));
@@ -2429,6 +2448,134 @@ void TestContactShadowModesOnWarp(test::TestContext& ctx)
         for (uint32_t i = 0u; i < W * H; ++i)
             minVisibility = std::min(minVisibility, out[i * 2u]);
         CHECK(ctx, minVisibility > 0.999f);
+    }
+
+    // Hybrid with a caster the BVH lacks (a skinned mesh, say): a block in the depth
+    // buffer in front of the camera, the sun beyond it, only the ground in the BVH.
+    // Inside the block's box Hybrid marches and finds it like Screen; without the
+    // box, or with a box elsewhere, it sees nothing there (like Ray).
+    {
+        const Vec3 L2 = Vec3{ 0.f, 0.3f, -1.f }.Normalized();
+        const Vec3 blockMin{ -0.6f, 0.f, -1.75f }, blockMax{ 0.6f, 0.5f, -1.45f };
+        FrameConstants fc2 = fc;
+        cs::ContactShadowFrameParams params2 = params;
+        params2.lightDirWS[0] = L2.x; params2.lightDirWS[1] = L2.y; params2.lightDirWS[2] = L2.z;
+        CHECK(ctx, WriteFrameParameterBlock(fc2, cs::kContactShadowFrameParameterBlock, params2));
+
+        std::vector<float> depth2(W * H, 0.f);
+        std::vector<bool> onGround(W * H, false);
+        for (uint32_t y = 0u; y < H; ++y)
+            for (uint32_t x = 0u; x < W; ++x)
+            {
+                const float nx = (x + 0.5f) / W * 2.f - 1.f, ny = 1.f - (y + 0.5f) / H * 2.f;
+                const Vec3 n = unproject(nx, ny, 0.f), f = unproject(nx, ny, 1.f);
+                const Vec3 d = f - n;
+                float tHit = std::numeric_limits<float>::max();
+                bool hitsGround = false;
+                if (d.y < -1e-6f)
+                {
+                    tHit = -n.y / d.y;
+                    hitsGround = true;
+                }
+                // Slab test against the block.
+                float t0 = 0.f, t1 = std::numeric_limits<float>::max();
+                const float o[3] = { n.x, n.y, n.z }, dir[3] = { d.x, d.y, d.z };
+                const float lo[3] = { blockMin.x, blockMin.y, blockMin.z }, hi[3] = { blockMax.x, blockMax.y, blockMax.z };
+                bool inside = true;
+                for (int k = 0; k < 3 && inside; ++k)
+                {
+                    if (std::fabs(dir[k]) < 1e-9f)
+                    {
+                        inside = o[k] >= lo[k] && o[k] <= hi[k];
+                        continue;
+                    }
+                    float a = (lo[k] - o[k]) / dir[k], b = (hi[k] - o[k]) / dir[k];
+                    if (a > b) std::swap(a, b);
+                    t0 = std::max(t0, a);
+                    t1 = std::min(t1, b);
+                    inside = t0 <= t1;
+                }
+                if (inside && t0 < tHit)
+                {
+                    tHit = t0;
+                    hitsGround = false;
+                }
+                if (tHit == std::numeric_limits<float>::max())
+                    continue;
+                const Vec3 P = n + d * tHit;
+                const Vec4 clip = viewProj * Vec4{ P.x, P.y, P.z, 1.f };
+                depth2[y * W + x] = clip.z / clip.w;
+                onGround[y * W + x] = hitsGround;
+            }
+
+        TestMesh groundOnly = plane;
+        std::vector<SceneBvhInstanceDesc> descs2 = { MakeInstance(1u, BuildShared(groundOnly), Mat4::Identity()) };
+        SceneBvh scene2;
+        scene2.Update(descs2);
+        const uint32_t tlasCount2 = static_cast<uint32_t>(scene2.WideTlasNodes().size());
+
+        const auto run = [&](bool bvh, cs::ContactShadowMode mode, const cs::ContactShadowCasterBox* boxes,
+                             size_t boxCount, bool everywhere, std::vector<float>& result) {
+            cs::ContactShadowPassConstants pass{};
+            pass.mode = static_cast<uint32_t>(mode);
+            pass.tlasNodeCount = tlasCount2;
+            cs::FillContactShadowMarchBoxes(pass, boxes, boxCount, fc2.cameraPosition);
+            if (everywhere)
+                pass.marchBoxCount = cs::kContactShadowMarchEverywhere;
+            return RunWarpContactTrace(ctx, cs::ContactShadowTraceSource(bvh, false), fc2, pass, depth2, W, H, scene2, result);
+        };
+        const auto shadowedGround = [&](const std::vector<float>& v) {
+            size_t n = 0u;
+            for (uint32_t i = 0u; i < W * H; ++i)
+                n += onGround[i] && v[i * 2u] < 0.9f ? 1u : 0u;
+            return n;
+        };
+        const auto offFrom = [&](const std::vector<float>& a, const std::vector<float>& b) {
+            size_t n = 0u;
+            for (uint32_t i = 0u; i < W * H; ++i)
+                n += onGround[i] && std::fabs(a[i * 2u] - b[i * 2u]) > 0.02f ? 1u : 0u;
+            return n;
+        };
+
+        cs::ContactShadowCasterBox block{};
+        cs::ContactShadowCasterBox elsewhere{};
+        const float blockLo[3] = { blockMin.x, blockMin.y, blockMin.z }, blockHi[3] = { blockMax.x, blockMax.y, blockMax.z };
+        for (int k = 0; k < 3; ++k)
+        {
+            const float lo = blockLo[k], hi = blockHi[k];
+            block.center[k] = 0.5f * (lo + hi);
+            block.extents[k] = 0.5f * (hi - lo);
+            elsewhere.extents[k] = 0.5f;
+        }
+        elsewhere.center[0] = 5.f; elsewhere.center[1] = 0.5f; elsewhere.center[2] = 5.f;
+
+        std::vector<float> screen, hybridNone, hybridBlock, hybridElsewhere, hybridAll, ray;
+        if (run(false, cs::ContactShadowMode::ScreenSpace, nullptr, 0u, false, screen) &&
+            run(true, cs::ContactShadowMode::Hybrid, nullptr, 0u, false, hybridNone) &&
+            run(true, cs::ContactShadowMode::Hybrid, &block, 1u, false, hybridBlock) &&
+            run(true, cs::ContactShadowMode::Hybrid, &elsewhere, 1u, false, hybridElsewhere) &&
+            run(true, cs::ContactShadowMode::Hybrid, nullptr, 0u, true, hybridAll) &&
+            run(true, cs::ContactShadowMode::Ray, nullptr, 0u, false, ray))
+        {
+            const size_t screenShadowed = shadowedGround(screen);
+            std::fprintf(stdout, "  # test_gi.cpp: block outside the BVH on WARP: screen %zu, hybrid without box %zu, "
+                                 "with box %zu, box elsewhere %zu, everywhere %zu, ray %zu shadowed ground pixels\n",
+                         screenShadowed, shadowedGround(hybridNone), shadowedGround(hybridBlock),
+                         shadowedGround(hybridElsewhere), shadowedGround(hybridAll), shadowedGround(ray));
+            CHECK(ctx, screenShadowed > W * H / 32u);   // the scene tests something
+            CHECK_EQ(ctx, shadowedGround(hybridNone), static_cast<size_t>(0u));
+            CHECK_EQ(ctx, shadowedGround(hybridElsewhere), static_cast<size_t>(0u));
+            CHECK_EQ(ctx, shadowedGround(ray), static_cast<size_t>(0u));
+            CHECK_EQ(ctx, offFrom(hybridAll, screen), static_cast<size_t>(0u));
+            // With the box: the march runs where the ray passes the block. Screen may
+            // shadow a few more pixels (rays passing just above the block land within
+            // the assumed occluder depth behind its face); never fewer or darker.
+            size_t darker = 0u;
+            for (uint32_t i = 0u; i < W * H; ++i)
+                darker += onGround[i] && hybridBlock[i * 2u] < screen[i * 2u] - 0.02f ? 1u : 0u;
+            CHECK_EQ(ctx, darker, static_cast<size_t>(0u));
+            CHECK(ctx, shadowedGround(hybridBlock) * 10u >= screenShadowed * 8u);
+        }
     }
 #else
     (void)ctx;

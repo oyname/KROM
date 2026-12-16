@@ -325,3 +325,40 @@ nebenher lief Unity):
   Editor nicht gemessen (nur WARP-Test); weiche Schatten und Entrauschung (Phase 5). Vorschlag für
   Phase 6: Ray als Standard, wo die BVH vollständig ist, da es schneller und genauer ist.
 
+### 2026-12-16 – Hybrid umgebaut: Strahl überall, Tiefen-March nur bei Schattenwerfern außerhalb der BVH (Claude)
+
+Die erste Fassung von Hybrid (Tiefen-March, BVH-Strahl nur wo der March „unsicher“ war) kostete
+4–9 % mehr als Screen und sah fast wie Screen aus: Der March hält seine Fehlschläge fast nie für
+unsicher. Neu:
+
+- `MeshSceneBvh::MissingCasters()`: Weltboxen der Schattenwerfer, die gezeichnet werden, aber der BVH
+  fehlen (Skinned Meshes, Asset noch nicht geladen, BLAS noch im Bau), eine pro Entity.
+- Der Pass übernimmt bis zu 7 davon (`kContactShadowMaxMarchBoxes`) im Umkreis von 50 m um die Kamera
+  (weiter weg ist der Kontaktschatten ausgeblendet), jede um 10 cm vergrößert (Skinned Meshes verlassen
+  die Box ihrer Bindepose). Mehr: Der March läuft überall. Die Boxen liegen im Pass-Konstantenpuffer
+  (240 Byte).
+- Shader: Hybrid schickt überall den BVH-Strahl; den Tiefen-March nur, wenn der Kontaktstrahl eine der
+  Boxen schneidet (Slab-Test); Ergebnis ist das Dunklere von beiden. Ohne solche Schattenwerfer in der
+  Nähe kostet Hybrid so viel wie Ray.
+- Tests: Auswahl der Boxen (Abstand, Rand, NaN, genau 7, mehr als 7), MissingCasters im ECS-Test
+  (Skinned Mesh einmal, nicht ohne Schattenwurf, BLAS im Bau), und WARP mit einem Block nur im
+  Tiefenpuffer: Screen 2613 verschattete Bodenpixel, Hybrid ohne Box 0, mit Box 2501, Box anderswo 0,
+  March überall 2613 (gleich Screen), Ray 0.
+
+Messung (wie oben, Kontaktschatten-Trace, Median):
+
+| Szene / Ansicht | Screen | Hybrid (neu) | Ray |
+|---|---|---|---|
+| Room 1 (Kamera vom Nutzer) | 0,46 ms | 0,16 ms | 0,16 ms |
+| Stadt (Kamera vom Nutzer) | 0,80 ms | 0,52 ms | 0,51 ms |
+| Room 2, Skinned-Figur „Alpha“ im Bild | 0,66 ms | 0,20 ms | 0,14 ms |
+
+- An der Figur zeigen Screen und Hybrid ihre Kontaktschatten (Füße, Gelenke), Ray nicht. Hybrid ist
+  damit überall mindestens so gut wie Ray und deckt Skinned Meshes ab wie Screen, bei 25–35 % der
+  Kosten von Screen.
+- Vorschlag für Phase 6: Hybrid als Standard, wo die BVH verfügbar ist; Screen bleibt Rückfall ohne
+  Compute.
+- Grenzen: Die Boxen sind Boxen, nicht die Silhouette (im March-Bereich kann der Dickenhof des Tiefen-
+  March wie bei Screen auftreten); mehr als 7 Skinned Meshes im Umkreis machen den March überall;
+  Alpha-Test bleibt opak (Phase 3).
+
