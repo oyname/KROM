@@ -40,6 +40,24 @@ public:
         uint64_t     vertexBytes = 0u;
     };
 
+    // GPU-Kopie der Meshlet-Daten eines Submesh (layout-unabhängig, ein Eintrag pro Submesh).
+    // Alle Buffer im Zustand ShaderRead; Layout siehe assets/MeshletTypes.hpp.
+    struct GpuMeshletEntry
+    {
+        BufferHandle meshletBuffer;          // Structured<Meshlet>,       16 B
+        BufferHandle meshletBoundsBuffer;    // Structured<MeshletBounds>, 48 B
+        BufferHandle meshletVertexBuffer;    // Raw, uint32 pro Referenz
+        BufferHandle meshletTriangleBuffer;  // Raw, 3 Bytes/Dreieck, 4-Byte-aligned pro Meshlet
+        uint32_t     meshletCount  = 0u;
+        uint32_t     triangleCount = 0u;
+        uint64_t     geometryRevision = 0u;  // MeshAsset::geometryRevision beim Upload
+        uint64_t     meshletBytes   = 0u;
+        uint64_t     boundsBytes    = 0u;
+        uint64_t     vertexRefBytes = 0u;
+        uint64_t     triangleBytes  = 0u;
+        bool         uploaded      = false;
+    };
+
     struct MeshUploadRequest
     {
         MeshHandle mesh;
@@ -142,6 +160,12 @@ public:
 
     // Rückwärtskompatible Überladung: verwendet kanonisches Layout (Position + Normal + UV).
     [[nodiscard]] const GpuMeshEntry* GetOrUploadMesh(
+        MeshHandle mesh, uint32_t submeshIndex,
+        assets::AssetRegistry& registry);
+
+    // Lädt die Meshlet-Daten eines Submesh hoch (lazy, einmal pro Submesh).
+    // nullptr, wenn das Submesh keine Meshlets hat oder der Upload scheitert.
+    [[nodiscard]] const GpuMeshletEntry* GetOrUploadMeshlets(
         MeshHandle mesh, uint32_t submeshIndex,
         assets::AssetRegistry& registry);
 
@@ -259,6 +283,12 @@ private:
     void TrackAllocation(uint64_t byteSize, const ResourceAllocationInfo& allocationInfo) noexcept;
     void TrackRelease(uint64_t byteSize, const ResourceAllocationInfo& allocationInfo) noexcept;
 
+    // Legt einen GPU-only Shader-Buffer an (Zustand CopyDest); Upload macht der Aufrufer.
+    [[nodiscard]] BufferHandle CreateStaticShaderBuffer(BufferType type, uint32_t stride,
+                                                        uint64_t byteSize, const std::string& debugName);
+    // Gibt die Buffer eines Meshlet-Eintrags frei; deferred: erst nach der GPU.
+    void ReleaseMeshletEntry(GpuMeshletEntry& entry, bool deferred);
+
     // Interne Impl, die von beiden GetOrUploadMesh-Überladungen verwendet wird.
     [[nodiscard]] const GpuMeshEntry* GetOrUploadMeshImpl(
         MeshHandle mesh, uint32_t submeshIndex,
@@ -281,6 +311,9 @@ private:
     // Persistenter Mesh-GPU-Cache (bleibt bis Shutdown).
     // Key enthält layoutHash, sodass verschiedene Layouts separate VBs erhalten.
     std::unordered_map<MeshCacheKey, GpuMeshEntry, MeshCacheKeyHash> m_meshCache;
+
+    // Meshlet-GPU-Cache, Key = (meshHandleValue << 32) | submeshIndex.
+    std::unordered_map<uint64_t, GpuMeshletEntry> m_meshletCache;
 
     Stats m_stats{};
 };

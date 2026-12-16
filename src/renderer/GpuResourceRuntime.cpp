@@ -538,6 +538,9 @@ void GpuResourceRuntime::Shutdown()
         }
     }
     m_meshCache.clear();
+    for (auto& [key, entry] : m_meshletCache)
+        ReleaseMeshletEntry(entry, false);
+    m_meshletCache.clear();
     m_stats.liveMeshBuffers = 0u;
 
     m_device = nullptr;
@@ -1402,6 +1405,139 @@ bool GpuResourceRuntime::CommitUploads(const std::vector<MeshUploadRequest>& req
     for (const MeshUploadRequest& request : requests)
         ok = (GetOrUploadMesh(request.mesh, request.submeshIndex, registry) != nullptr) && ok;
     return ok;
+}
+
+BufferHandle GpuResourceRuntime::CreateStaticShaderBuffer(BufferType type, uint32_t stride,
+                                                       uint64_t byteSize, const std::string& debugName)
+{
+    BufferDesc desc{};
+    desc.byteSize     = byteSize;
+    desc.stride       = stride;
+    desc.type         = type;
+    desc.usage        = ResourceUsage::ShaderResource | ResourceUsage::CopyDest;
+    desc.access       = MemoryAccess::GpuOnly;
+    desc.initialState = ResourceState::CopyDest;
+    desc.debugName    = debugName;
+
+    BufferHandle handle = m_device->CreateBuffer(desc);
+    if (!handle.IsValid())
+    {
+        Debug::LogError("GpuResourceRuntime: CreateBuffer '%s' fehlgeschlagen", debugName.c_str());
+        return BufferHandle::Invalid();
+    }
+    TrackAllocation(desc.byteSize, m_device->QueryBufferAllocation(handle));
+    return handle;
+}
+
+void GpuResourceRuntime::ReleaseMeshletEntry(GpuMeshletEntry& entry, bool deferred)
+{
+    struct Slot { BufferHandle* handle; uint64_t bytes; };
+    const Slot slots[] = {
+        { &entry.meshletBuffer,         entry.meshletBytes },
+        { &entry.meshletBoundsBuffer,   entry.boundsBytes },
+        { &entry.meshletVertexBuffer,   entry.vertexRefBytes },
+        { &entry.meshletTriangleBuffer, entry.triangleBytes },
+    };
+    // deferred: frühere Frames können die Buffer noch lesen.
+    const uint64_t retirementFence = deferred ? GetMaxOutstandingFenceValue() : 0u;
+    for (const Slot& slot : slots)
+    {
+        if (!slot.handle->IsValid())
+            continue;
+        TrackRelease(slot.bytes, m_device->QueryBufferAllocation(*slot.handle));
+        if (deferred)
+            ScheduleDestroy(*slot.handle, retirementFence);
+        else
+            m_device->DestroyBuffer(*slot.handle);
+        *slot.handle = BufferHandle::Invalid();
+    }
+    entry.uploaded = false;
+}
+
+const GpuResourceRuntime::GpuMeshletEntry* GpuResourceRuntime::GetOrUploadMeshlets(
+    MeshHandle mesh, uint32_t submeshIndex, assets::AssetRegistry& registry)
+{
+    if (!RequireRenderThread("GetOrUploadMeshlets"))
+        return nullptr;
+    if (!m_device || !mesh.IsValid())
+        return nullptr;
+
+    const auto* meshAsset = registry.meshes.Get(mesh);
+    if (!meshAsset || submeshIndex >= meshAsset->submeshes.size())
+        return nullptr;
+
+    const uint64_t key = (static_cast<uint64_t>(mesh.value) << 32u) | submeshIndex;
+    auto it = m_meshletCache.find(key);
+    if (it != m_meshletCache.end() && it->second.uploaded
+        && it->second.geometryRevision == meshAsset->geometryRevision)
+        return &it->second;
+
+    // Veralteter Eintrag (Mesh neu geladen): Buffer erst nach der GPU freigeben.
+    if (it != m_meshletCache.end())
+    {
+        if (it->second.uploaded)
+        {
+            ReleaseMeshletEntry(it->second, true);
+            m_stats.liveMeshBuffers -= std::min(m_stats.liveMeshBuffers, 4u);
+        }
+        m_meshletCache.erase(it);
+    }
+
+    const assets::SubMeshMeshlets& src = meshAsset->submeshes[submeshIndex].meshlets;
+    if (src.Empty() || src.meshletVertices.empty() || src.meshletTriangles.empty()
+        || src.bounds.size() != src.meshlets.size()
+        || (src.meshletTriangles.size() & 3u) != 0u)
+        return nullptr;
+
+    const std::string base = meshAsset->debugName + "_sub" + std::to_string(submeshIndex);
+    GpuMeshletEntry entry;
+    entry.meshletBytes   = src.meshlets.size() * sizeof(assets::Meshlet);
+    entry.boundsBytes    = src.bounds.size() * sizeof(assets::MeshletBounds);
+    entry.vertexRefBytes = src.meshletVertices.size() * sizeof(uint32_t);
+    entry.triangleBytes  = src.meshletTriangles.size();
+    entry.meshletBuffer = CreateStaticShaderBuffer(BufferType::Structured, sizeof(assets::Meshlet),
+        entry.meshletBytes, base + "_Meshlets");
+    entry.meshletBoundsBuffer = CreateStaticShaderBuffer(BufferType::Structured, sizeof(assets::MeshletBounds),
+        entry.boundsBytes, base + "_MeshletBounds");
+    entry.meshletVertexBuffer = CreateStaticShaderBuffer(BufferType::Raw, 0u,
+        entry.vertexRefBytes, base + "_MeshletVertices");
+    entry.meshletTriangleBuffer = CreateStaticShaderBuffer(BufferType::Raw, 0u,
+        entry.triangleBytes, base + "_MeshletTriangles");
+
+    if (!entry.meshletBuffer.IsValid() || !entry.meshletBoundsBuffer.IsValid()
+        || !entry.meshletVertexBuffer.IsValid() || !entry.meshletTriangleBuffer.IsValid())
+    {
+        // Noch kein Upload eingereiht und nie benutzt: sofort freigeben.
+        ReleaseMeshletEntry(entry, false);
+        return nullptr;
+    }
+
+    EnqueueBufferUpload(entry.meshletBuffer, src.meshlets.data(),
+                        static_cast<size_t>(entry.meshletBytes), 0u, ResourceState::ShaderRead,
+                        (base + "_Meshlets").c_str());
+    EnqueueBufferUpload(entry.meshletBoundsBuffer, src.bounds.data(),
+                        static_cast<size_t>(entry.boundsBytes), 0u, ResourceState::ShaderRead,
+                        (base + "_MeshletBounds").c_str());
+    EnqueueBufferUpload(entry.meshletVertexBuffer, src.meshletVertices.data(),
+                        static_cast<size_t>(entry.vertexRefBytes), 0u, ResourceState::ShaderRead,
+                        (base + "_MeshletVertices").c_str());
+    EnqueueBufferUpload(entry.meshletTriangleBuffer, src.meshletTriangles.data(),
+                        static_cast<size_t>(entry.triangleBytes), 0u, ResourceState::ShaderRead,
+                        (base + "_MeshletTriangles").c_str());
+
+    entry.meshletCount = static_cast<uint32_t>(src.meshlets.size());
+    for (const assets::Meshlet& m : src.meshlets)
+        entry.triangleCount += m.triangleCount;
+    entry.geometryRevision = meshAsset->geometryRevision;
+    entry.uploaded = true;
+
+    m_stats.liveMeshBuffers += 4u;
+    Debug::LogVerbose("GpuResourceRuntime: Meshlets '%s' hochgeladen — %u Meshlets, %u Dreiecke",
+                      base.c_str(), entry.meshletCount, entry.triangleCount);
+
+    auto& cached = m_meshletCache[key];
+    cached = std::move(entry);
+    return &cached;
 }
 
 bool GpuResourceRuntime::IsMeshUploaded(MeshHandle mesh, uint32_t submeshIndex,

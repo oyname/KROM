@@ -203,6 +203,8 @@
   "toolbar.preview": "Vorschau",
   "toolbar.grid_tip": "Bodenraster anzeigen",
   "toolbar.icons_tip": "Symbole für Licht, Partikel und Audio anzeigen",
+  "view.meshlet_bounds": "Meshlet-Bounds",
+  "view.meshlet_bounds_tip": "Zeigt für das ausgewählte Mesh je Meshlet die Bounding-Sphere (Kreis zur Kamera) und die Achse des Normalen-Kegels. Grau: kein Backface-Culling möglich. Kleine und geskinnte Submeshes haben keine Meshlets.",
   "toolbar.particles_tip": "Alle Partikel abspielen. Aus: nur die Auswahl und ihre Kinder.",
   "toolbar.preview_tip": "Vorschau der ausgewählten Kamera anzeigen",
   "prefab.create_failed": "Prefab konnte nicht erstellt werden.",

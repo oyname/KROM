@@ -134,6 +134,101 @@ bool AddAttributeBounds(uint32_t offset, uint32_t size, uint32_t stride)
     return size != 0u && offset <= stride && size <= stride - offset;
 }
 
+template<typename T>
+void WriteVector(std::ofstream& f, const std::vector<T>& v)
+{
+    if (!v.empty())
+        f.write(reinterpret_cast<const char*>(v.data()),
+                static_cast<std::streamsize>(v.size() * sizeof(T)));
+}
+
+template<typename T>
+bool ReadVector(std::ifstream& f, std::vector<T>& v, size_t count)
+{
+    v.resize(count);
+    if (count == 0u) return true;
+    f.read(reinterpret_cast<char*>(v.data()), static_cast<std::streamsize>(count * sizeof(T)));
+    return static_cast<bool>(f);
+}
+
+void WriteMeshletSection(std::ofstream& f, const SubMeshMeshlets& m)
+{
+    KMeshMeshletDesc desc{};
+    desc.meshletCount      = static_cast<uint32_t>(m.meshlets.size());
+    desc.vertexRefCount    = static_cast<uint32_t>(m.meshletVertices.size());
+    desc.triangleByteCount = static_cast<uint32_t>(m.meshletTriangles.size());
+    f.write(reinterpret_cast<const char*>(&desc), sizeof(desc));
+    WriteVector(f, m.meshlets);
+    WriteVector(f, m.bounds);
+    WriteVector(f, m.meshletVertices);
+    WriteVector(f, m.meshletTriangles);
+}
+
+// Strukturprüfung: Offsets/Counts innerhalb der Arrays, Referenzen innerhalb des Submesh.
+bool ValidateMeshlets(const SubMeshMeshlets& m, uint32_t vertexCount, uint32_t indexCount)
+{
+    if (m.bounds.size() != m.meshlets.size())
+        return false;
+    // Meshlets decken höchstens die Dreiecke des Index-Buffers ab (degenerierte fehlen).
+    uint64_t triangleTotal = 0u;
+    for (const Meshlet& ml : m.meshlets)
+        triangleTotal += ml.triangleCount;
+    if (triangleTotal > indexCount / 3u)
+        return false;
+    for (uint32_t v : m.meshletVertices)
+        if (v >= vertexCount) return false;
+
+    for (const Meshlet& ml : m.meshlets)
+    {
+        if (ml.vertexCount == 0u || ml.triangleCount == 0u
+            || ml.vertexCount > 256u || ml.triangleCount > 512u
+            || (ml.triangleOffset & 3u) != 0u)
+            return false;
+        if (static_cast<uint64_t>(ml.vertexOffset) + ml.vertexCount > m.meshletVertices.size())
+            return false;
+        const uint64_t triBytes = static_cast<uint64_t>(ml.triangleCount) * 3u;
+        if (static_cast<uint64_t>(ml.triangleOffset) + triBytes > m.meshletTriangles.size())
+            return false;
+        for (uint64_t i = 0; i < triBytes; ++i)
+            if (m.meshletTriangles[ml.triangleOffset + i] >= ml.vertexCount)
+                return false;
+    }
+    return true;
+}
+
+bool ReadMeshletSection(std::ifstream& f, std::uintmax_t fileSize, SubMeshMeshlets& out,
+                        uint32_t vertexCount, uint32_t indexCount)
+{
+    out.Clear();
+    KMeshMeshletDesc desc{};
+    f.read(reinterpret_cast<char*>(&desc), sizeof(desc));
+    if (!f) return false;
+
+    // Plausibilitätsgrenzen gegen Riesenallokationen aus kaputten Dateien.
+    const uint64_t triangles = indexCount / 3u;
+    if (desc.meshletCount > triangles
+        || desc.vertexRefCount > indexCount
+        || desc.triangleByteCount > static_cast<uint64_t>(indexCount) + 4ull * desc.meshletCount)
+        return false;
+
+    // Und nie mehr anfordern, als die Datei noch liefern kann.
+    const std::streamoff pos = f.tellg();
+    if (pos < 0 || static_cast<std::uintmax_t>(pos) > fileSize)
+        return false;
+    const std::uintmax_t needed =
+          static_cast<std::uintmax_t>(desc.meshletCount) * (sizeof(Meshlet) + sizeof(MeshletBounds))
+        + static_cast<std::uintmax_t>(desc.vertexRefCount) * sizeof(uint32_t)
+        + desc.triangleByteCount;
+    if (needed > fileSize - static_cast<std::uintmax_t>(pos))
+        return false;
+
+    return ReadVector(f, out.meshlets,         desc.meshletCount)
+        && ReadVector(f, out.bounds,           desc.meshletCount)
+        && ReadVector(f, out.meshletVertices,  desc.vertexRefCount)
+        && ReadVector(f, out.meshletTriangles, desc.triangleByteCount)
+        && ValidateMeshlets(out, vertexCount, indexCount);
+}
+
 } // anonymous namespace
 
 // ---------------------------------------------------------------------------
@@ -174,6 +269,9 @@ bool KMeshSave(const std::filesystem::path& cachePath, const std::vector<SubMesh
         return false;
     }
 
+    const bool writeMeshlets = std::any_of(submeshes.begin(), submeshes.end(),
+        [](const SubMeshData& sm) { return !sm.meshlets.Empty(); });
+
     // Header
     KMeshHeader hdr{};
     hdr.magic          = kKMeshMagic;
@@ -181,6 +279,7 @@ bool KMeshSave(const std::filesystem::path& cachePath, const std::vector<SubMesh
     hdr.submeshCount   = static_cast<uint32_t>(submeshes.size());
     hdr.attributeCount = static_cast<uint32_t>(L.attrs.size());
     hdr.vertexStride   = L.stride;
+    hdr.flags          = writeMeshlets ? kKMeshFlagHasMeshlets : 0u;
     f.write(reinterpret_cast<const char*>(&hdr), sizeof(hdr));
 
     // Attribute table
@@ -246,6 +345,9 @@ bool KMeshSave(const std::filesystem::path& cachePath, const std::vector<SubMesh
 
         f.write(reinterpret_cast<const char*>(sm.indices.data()),
                 static_cast<std::streamsize>(sm.indices.size() * sizeof(uint32_t)));
+
+        if (writeMeshlets)
+            WriteMeshletSection(f, sm.meshlets);
     }
 
     if (!f.good())
@@ -261,7 +363,8 @@ bool KMeshSave(const std::filesystem::path& cachePath, const std::vector<SubMesh
     return true;
 }
 
-bool KMeshTryLoad(const std::filesystem::path& cachePath, std::vector<SubMeshData>& outSubmeshes)
+bool KMeshTryLoad(const std::filesystem::path& cachePath, std::vector<SubMeshData>& outSubmeshes,
+                  uint32_t* outVersion)
 {
     std::ifstream f(cachePath, std::ios::binary);
     if (!f) return false;
@@ -270,7 +373,8 @@ bool KMeshTryLoad(const std::filesystem::path& cachePath, std::vector<SubMeshDat
     f.read(reinterpret_cast<char*>(&hdr), sizeof(hdr));
     if (!f
         || hdr.magic   != kKMeshMagic
-        || hdr.version != kKMeshVersion
+        || hdr.version < kKMeshMinReadVersion
+        || hdr.version > kKMeshVersion
         || hdr.submeshCount   == 0
         || hdr.attributeCount == 0
         || hdr.vertexStride   == 0)
@@ -334,6 +438,8 @@ bool KMeshTryLoad(const std::filesystem::path& cachePath, std::vector<SubMeshDat
         return false;
     }
     const bool hasBone = hasBoneWeight && hasBoneIndex;
+    // v1 hatte an der Stelle von flags ein reserviertes Feld; nur v2+ wertet es aus.
+    const bool hasMeshlets = hdr.version >= 2u && (hdr.flags & kKMeshFlagHasMeshlets) != 0u;
 
     // Dateigröße begrenzt alle folgenden Allokationen: kein Zähler aus der
     // Datei darf mehr Speicher anfordern, als die Datei Bytes liefern kann.
@@ -421,11 +527,21 @@ bool KMeshTryLoad(const std::filesystem::path& cachePath, std::vector<SubMeshDat
                static_cast<std::streamsize>(static_cast<size_t>(desc.indexCount) * sizeof(uint32_t)));
         if (!f) return false;
 
+        if (hasMeshlets
+            && !ReadMeshletSection(f, fileSize, sm.meshlets, desc.vertexCount, desc.indexCount))
+        {
+            Debug::LogWarning("KMeshTryLoad: invalid meshlet data in '%s' (submesh %u)",
+                PathToUtf8(cachePath).c_str(), si);
+            return false;
+        }
+
         outSubmeshes.push_back(std::move(sm));
     }
 
-    Debug::LogVerbose("KMeshTryLoad: loaded '%s' (%u submeshes)",
-        PathToUtf8(cachePath).c_str(), hdr.submeshCount);
+    if (outVersion) *outVersion = hdr.version;
+    Debug::LogVerbose("KMeshTryLoad: loaded '%s' (v%u, %u submeshes%s)",
+        PathToUtf8(cachePath).c_str(), hdr.version, hdr.submeshCount,
+        hasMeshlets ? ", meshlets" : "");
     return true;
 }
 

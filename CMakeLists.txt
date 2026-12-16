@@ -112,12 +112,29 @@ target_include_directories(engine_shader_layer
 )
 target_link_libraries(engine_shader_layer PUBLIC engine_renderer_api engine_material_layer)
 
+# meshoptimizer (third_party/meshoptimizer, MIT) - vendored, ohne Warnungen.
+# Name mit engine_-Präfix, damit das SDK-Install (KromSdkInstall.cmake) die
+# statische Abhängigkeit von engine_asset_pipeline mit exportiert.
+file(GLOB KROM_MESHOPTIMIZER_SOURCES CONFIGURE_DEPENDS
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/meshoptimizer/*.cpp)
+add_library(engine_meshoptimizer STATIC ${KROM_MESHOPTIMIZER_SOURCES})
+if(MSVC)
+    # /W4 kommt per add_compile_options; entfernen statt überschreiben (sonst D9025).
+    get_target_property(_krom_meshopt_options engine_meshoptimizer COMPILE_OPTIONS)
+    list(REMOVE_ITEM _krom_meshopt_options /W4)
+    set_target_properties(engine_meshoptimizer PROPERTIES COMPILE_OPTIONS "${_krom_meshopt_options}")
+    target_compile_options(engine_meshoptimizer PRIVATE /W0)
+else()
+    target_compile_options(engine_meshoptimizer PRIVATE -w)
+endif()
+
 add_library(engine_asset_pipeline STATIC
     src/assets/AssetPipeline.cpp
     src/assets/KMeshSerializer.cpp
     src/assets/ImageDecoder.cpp
     src/assets/TextureImporter.cpp
-    src/assets/MeshTangents.cpp)
+    src/assets/MeshTangents.cpp
+    src/assets/MeshletBuilder.cpp)
 target_include_directories(engine_asset_pipeline
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -126,6 +143,7 @@ target_include_directories(engine_asset_pipeline
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party
 )
 target_link_libraries(engine_asset_pipeline PUBLIC engine_base engine_renderer_api engine_material_layer engine_shader_layer)
+target_link_libraries(engine_asset_pipeline PRIVATE engine_meshoptimizer)
 
 add_library(engine_renderer_runtime_layer STATIC
     src/renderer/RenderExtractionContext.cpp
@@ -966,7 +984,8 @@ add_executable(krom_tests
     tests/test_gpu_draw.cpp
     tests/test_mcp.cpp
     tests/test_editor_assistant.cpp
-    tests/test_ai_agent.cpp)
+    tests/test_ai_agent.cpp
+    tests/test_meshlets.cpp)
 # The example scripts and layouts of the game UI run in test_ui.cpp.
 target_sources(krom_tests PRIVATE assets/examples/GameMenu.cpp assets/examples/HudExample.cpp assets/examples/NameEntry.cpp)
 target_compile_definitions(krom_tests PRIVATE KROM_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets/examples")

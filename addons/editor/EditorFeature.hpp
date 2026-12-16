@@ -301,6 +301,8 @@ struct EditorState
     bool                   playAllParticles = false;
     // Viewport: Symbole fuer Licht, Partikel und Audio anzeigen (und anklickbar machen).
     bool                   showEditorIcons = true;
+    // Viewport: Meshlet-Spheres und Cone-Achsen des selektierten Mesh (nicht gespeichert).
+    bool                   showMeshletBounds = false;
     // Viewport: open the camera preview automatically when a camera is selected.
     bool                   showCameraPreview = true;
     math::Vec3             multiSelectionPivot = {0.f, 0.f, 0.f};

@@ -51,6 +51,7 @@
 #include "renderer/IBLBaker.hpp"
 #include "renderer/RenderPipelineRecipe.hpp"
 #include "assets/VertexLayoutBridge.hpp"
+#include "assets/MeshletBuilder.hpp"
 #include "renderer/MaterialSystem.hpp"
 #include "renderer/MaterialGraphBinding.hpp"
 #include "renderer/runtime/MaterialRuntimeBridge.hpp"
@@ -7090,6 +7091,91 @@ static void TestGpuResourceRuntimeSeparatesMeshBuffersByLayout(test::TestContext
     device.Shutdown();
 }
 
+static void TestGpuResourceRuntimeUploadsMeshletsOncePerSubmesh(test::TestContext& ctx)
+{
+    RecordingComputeDevice device;
+    CHECK(ctx, device.Initialize(IDevice::DeviceDesc{}));
+
+    GpuResourceRuntime runtime;
+    CHECK(ctx, runtime.Initialize(device, 2u));
+    runtime.BeginFrame(0u);
+
+    // 32×32-Quad-Gitter (2048 Dreiecke) bekommt Meshlets, Einzeldreieck nicht.
+    assets::SubMeshData grid;
+    for (uint32_t y = 0; y <= 32u; ++y)
+        for (uint32_t x = 0; x <= 32u; ++x)
+            grid.positions.insert(grid.positions.end(), { float(x), float(y), 0.f });
+    for (uint32_t y = 0; y < 32u; ++y)
+        for (uint32_t x = 0; x < 32u; ++x)
+        {
+            const uint32_t i0 = y * 33u + x, i1 = i0 + 1u, i2 = i0 + 33u, i3 = i2 + 1u;
+            grid.indices.insert(grid.indices.end(), { i0, i1, i3, i0, i3, i2 });
+        }
+    CHECK(ctx, assets::EnsureMeshlets(grid));
+
+    assets::SubMeshData tiny;
+    tiny.positions = { 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f };
+    tiny.indices   = { 0u, 1u, 2u };
+
+    auto mesh = std::make_unique<assets::MeshAsset>();
+    mesh->debugName = "MeshletRuntimeMesh";
+    mesh->state     = assets::AssetState::Loaded;
+    mesh->submeshes = { grid, tiny };
+    assets::AssetRegistry registry;
+    const MeshHandle meshHandle = registry.GetOrAddMesh("meshlet_runtime.mesh", std::move(mesh));
+
+    const auto* gpu = runtime.GetOrUploadMeshlets(meshHandle, 0u, registry);
+    CHECK(ctx, gpu != nullptr);
+    if (gpu)
+    {
+        CHECK(ctx, gpu->uploaded);
+        CHECK_EQ(ctx, gpu->meshletCount, static_cast<uint32_t>(grid.meshlets.meshlets.size()));
+        CHECK_EQ(ctx, gpu->triangleCount, 2048u);
+
+        const auto* meshlets = device.GetBuffer(gpu->meshletBuffer);
+        const auto* bounds   = device.GetBuffer(gpu->meshletBoundsBuffer);
+        const auto* verts    = device.GetBuffer(gpu->meshletVertexBuffer);
+        const auto* tris     = device.GetBuffer(gpu->meshletTriangleBuffer);
+        CHECK(ctx, meshlets && bounds && verts && tris);
+        if (meshlets && bounds && verts && tris)
+        {
+            CHECK(ctx, meshlets->desc.type == BufferType::Structured);
+            CHECK_EQ(ctx, meshlets->desc.stride, 16u);
+            CHECK_EQ(ctx, bounds->desc.stride, 48u);
+            CHECK(ctx, verts->desc.type == BufferType::Raw);
+            CHECK(ctx, tris->desc.type == BufferType::Raw);
+            CHECK(ctx, HasFlag(tris->desc.usage, ResourceUsage::ShaderResource));
+            CHECK_EQ(ctx, tris->desc.byteSize, static_cast<uint64_t>(grid.meshlets.meshletTriangles.size()));
+            CHECK_EQ(ctx, tris->desc.byteSize % 4u, 0ull);
+        }
+
+        // Zweiter Aufruf trifft den Cache.
+        CHECK(ctx, runtime.GetOrUploadMeshlets(meshHandle, 0u, registry) == gpu);
+
+        // Nach einem Reload (neue geometryRevision) werden die Buffer ersetzt,
+        // Zähler und Speicherbuchhaltung bleiben konsistent.
+        const BufferHandle oldMeshlets = gpu->meshletBuffer;
+        const uint64_t deviceBytes = runtime.GetStats().deviceLocalBytes;
+        registry.NotifyMeshReloaded(meshHandle);
+        const auto* reloaded = runtime.GetOrUploadMeshlets(meshHandle, 0u, registry);
+        CHECK(ctx, reloaded != nullptr);
+        if (reloaded)
+        {
+            CHECK(ctx, reloaded->meshletBuffer.IsValid());
+            CHECK(ctx, !(reloaded->meshletBuffer == oldMeshlets));
+            CHECK_EQ(ctx, runtime.GetStats().deviceLocalBytes, deviceBytes);
+            CHECK(ctx, runtime.GetOrUploadMeshlets(meshHandle, 0u, registry) == reloaded);
+        }
+    }
+    CHECK(ctx, runtime.GetOrUploadMeshlets(meshHandle, 1u, registry) == nullptr);
+    CHECK(ctx, runtime.GetOrUploadMeshlets(meshHandle, 7u, registry) == nullptr);
+    CHECK_EQ(ctx, runtime.GetStats().liveMeshBuffers, 4u);
+
+    runtime.Shutdown();
+    CHECK_EQ(ctx, runtime.GetStats().liveMeshBuffers, 0u);
+    device.Shutdown();
+}
+
 static void TestGpuResourceRuntimeRawFastPath(test::TestContext& ctx)
 {
     // Strategie: rawInterleavedBytes mit stride=32 (pos+normal+uv — passt exakt zur
@@ -8823,6 +8909,7 @@ int RunRendererTests()
         .Add("GPU resource runtime keeps kept-alive targets", TestGpuResourceRuntimeKeepAliveExtendsSpan)
         .Add("GPU resource runtime separates mesh buffers by layout", TestGpuResourceRuntimeSeparatesMeshBuffersByLayout)
         .Add("GPU resource runtime raw fast path", TestGpuResourceRuntimeRawFastPath)
+        .Add("GPU resource runtime uploads meshlets once per submesh", TestGpuResourceRuntimeUploadsMeshletsOncePerSubmesh)
         .Add("GPU resource runtime reuploads reimported mesh", TestGpuResourceRuntimeReuploadsReimportedMesh)
         .Add("RenderSystem closed loop",   TestRenderSystemLoop)
         .Add("DeviceFactory registration", TestDeviceFactoryRegistration)

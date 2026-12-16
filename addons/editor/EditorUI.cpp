@@ -1603,6 +1603,7 @@ void DrawLightDebugLines(EditorFrameContext& ctx)
     DrawLightGizmos(ctx);
     DrawParticleEmitterGizmo(ctx);
     DrawOBBDebugLines(ctx);
+    DrawMeshletDebugLines(ctx);
     DrawPhysicsColliderLines(ctx);
     DrawReflectionProbeLines(ctx);
     DrawPostProcessVolumeLines(ctx);

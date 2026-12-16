@@ -864,6 +864,8 @@ static void DrawViewportViewMenu(EditorFrameContext& ctx)
     ImGui::SetItemTooltip("%s", Translate("toolbar.grid_tip"));
     ImGui::MenuItem(Translate("toolbar.icons"), nullptr, &state.showEditorIcons);
     ImGui::SetItemTooltip("%s", Translate("toolbar.icons_tip"));
+    ImGui::MenuItem(Translate("view.meshlet_bounds"), nullptr, &state.showMeshletBounds);
+    ImGui::SetItemTooltip("%s", Translate("view.meshlet_bounds_tip"));
     ImGui::MenuItem(Translate("settings.show_selection_outline"), nullptr, &state.showSelectionOutline);
     ImGui::MenuItem(Translate("toolbar.preview"), nullptr, &state.showCameraPreview);
     ImGui::SetItemTooltip("%s", Translate("toolbar.preview_tip"));

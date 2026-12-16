@@ -1405,6 +1405,59 @@ void DrawReflectionProbeLines(EditorFrameContext& ctx)
 // Box of the selected post-process volume and, dashed, the inner edge of its
 // blend band (inside it the volume has full weight). Global volumes: no box.
 // The face handles come from DrawOBBDebugLines / UpdateOBBHandles.
+// Meshlet bounds of the selected mesh: each sphere as a circle facing the camera,
+// the normal-cone axis as a line. One colour per meshlet; grey where the cone
+// cannot cull (cutoff 1). Submeshes without meshlets (small, skinned) draw nothing.
+void DrawMeshletDebugLines(EditorFrameContext& ctx)
+{
+    if (!ctx.debugDraw || !ctx.state.showMeshletBounds) return;
+    const EntityID selected = ctx.state.selectedEntity;
+    if (!selected.IsValid()) return;
+    const auto* meshComp = std::as_const(ctx.world).Get<MeshComponent>(selected);
+    const auto* wtc      = std::as_const(ctx.world).Get<WorldTransformComponent>(selected);
+    if (!meshComp || !wtc || !meshComp->mesh.IsValid()) return;
+    const auto* mesh = ctx.registry.meshes.Get(meshComp->mesh);
+    if (!mesh) return;
+
+    using namespace engine::addons::debug_draw;
+    DebugDrawRenderer& dd = *ctx.debugDraw;
+    const math::Mat4& world = wtc->matrix;
+    const float scale = std::max({ world.TransformDirection({1.f, 0.f, 0.f}).Length(),
+                                   world.TransformDirection({0.f, 1.f, 0.f}).Length(),
+                                   world.TransformDirection({0.f, 0.f, 1.f}).Length() });
+    const math::Vec3 camPos = ctx.state.editorCamera.position;
+
+    constexpr uint32_t kMaxDrawnMeshlets = 4096u; // keeps huge meshes from flooding the line buffer
+    uint32_t drawn = 0u;
+    for (const auto& sub : mesh->submeshes)
+    {
+        for (size_t i = 0; i < sub.meshlets.bounds.size() && drawn < kMaxDrawnMeshlets; ++i, ++drawn)
+        {
+            const auto& b = sub.meshlets.bounds[i];
+            const math::Vec3 center = world.TransformPoint({ b.center[0], b.center[1], b.center[2] });
+            const float      radius = b.radius * scale;
+            math::Vec3 toCam = (camPos - center).Normalized();
+            if (toCam.Length() < 0.5f) toCam = { 0.f, 0.f, 1.f };
+
+            const bool coneUsable = b.coneCutoff < 1.f;
+            const uint32_t h = static_cast<uint32_t>(i) * 2654435761u;
+            const math::Vec4 color = coneUsable
+                ? math::Vec4{ 0.35f + 0.65f * float((h >> 8) & 0xFFu) / 255.f,
+                              0.35f + 0.65f * float((h >> 16) & 0xFFu) / 255.f,
+                              0.35f + 0.65f * float((h >> 24) & 0xFFu) / 255.f, 1.f }
+                : math::Vec4{ 0.5f, 0.5f, 0.5f, 1.f };
+
+            dd.Circle(center, toCam, radius, 16u, color);
+            if (coneUsable)
+            {
+                const math::Vec3 axis = world.TransformDirection(
+                    { b.coneAxis[0], b.coneAxis[1], b.coneAxis[2] }).Normalized();
+                dd.Line(center, center + axis * (radius * 0.75f), color);
+            }
+        }
+    }
+}
+
 void DrawPostProcessVolumeLines(EditorFrameContext& ctx)
 {
     if (!ctx.debugDraw) return;
