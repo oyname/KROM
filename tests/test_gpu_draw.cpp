@@ -932,8 +932,9 @@ void TestMeshletRanges(test::TestContext& ctx)
         CHECK_EQ(ctx, t.firstIndex[2], 30u);
         CHECK_EQ(ctx, t.totalThreads, uint64_t(100u));
         CHECK_EQ(ctx, t.overBudget, 1u);
-        // A candidate dropped on the index budget takes no threads either.
-        const std::vector<uint32_t> t2 = { 60u, 50u };
+        // A candidate dropped on the index budget alone (its 40 threads would fit)
+        // takes no threads either.
+        const std::vector<uint32_t> t2 = { 40u, 50u };
         const mc::MeshletRangePlan u = mc::PlanMeshletRanges({ 2000u, 30u }, 1000u, &t2, 50u);
         CHECK_EQ(ctx, u.firstIndex[0], mc::kMeshletNoRange);
         CHECK_EQ(ctx, u.firstIndex[1], 0u);

@@ -336,12 +336,18 @@ private:
     // Gibt die Pool-Bereiche eines Meshlet-Eintrags frei; deferred: erst nach der GPU.
     void ReleaseMeshletEntry(GpuMeshletEntry& entry, bool deferred);
     // Pool mit mindestens so viel freiem Platz (neue, größere Buffer: alle Einträge
-    // verfallen). false: Buffer nicht anlegbar.
-    bool GrowMeshletPool(uint32_t meshlets, uint32_t vertexRefs, uint32_t triangleWords);
+    // verfallen). AtLimit: Gerätelimit, OutOfMemory: Buffer nicht anlegbar (der alte
+    // Pool bleibt in beiden Fällen unverändert).
+    enum class MeshletGrowResult : uint8_t { Grown, AtLimit, OutOfMemory };
+    // failed: which of meshlets, vertices, triangles the request did not fit in.
+    MeshletGrowResult GrowMeshletPool(uint32_t meshlets, uint32_t vertexRefs, uint32_t triangleWords,
+                                      const bool failed[3]);
+    [[nodiscard]] bool IsMeshletPoolBuffer(BufferHandle buffer) const noexcept;
     void DestroyMeshletPool(bool deferred);
     void RetireMeshletRanges(uint64_t completedFenceValue);
     // Drops the pool and every entry (after the GPU): a frame never ran copies into it.
     void DiscardMeshletPool(const char* reason);
+    void DiscardMeshletPoolIfCopiesPending(FrameSlot& slot);
 
     // Interne Impl, die von beiden GetOrUploadMesh-Überladungen verwendet wird.
     [[nodiscard]] const GpuMeshEntry* GetOrUploadMeshImpl(
@@ -391,6 +397,9 @@ private:
     };
     MeshletPoolBuffers m_meshletPool;
     bool               m_meshletPoolFullWarned = false;
+    // After a failed growth (no device memory): no new try before this frame.
+    static constexpr uint64_t kMeshletGrowRetryFrames = 600u;
+    uint64_t           m_meshletGrowRetryFrame = 0u;
     MeshletPoolState   m_meshletPoolState;
     std::vector<RetiringMeshletRanges> m_retiringMeshletRanges;
     std::mutex m_meshletRequestMutex;

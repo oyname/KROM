@@ -718,6 +718,27 @@ float4 main(PSInput IN) : SV_TARGET
 
         // Writes the BRDF options into the add-on's frame parameter block
         // (kShadingFrameParameterBlock); the PBR shaders read featureParams[2].
+        // Runs for every view of every frame, whatever passes and executors its graph
+        // has: gives back the culling buffers the switches no longer use.
+        class OcclusionHousekeeping final : public IFrameConstantsContributor
+        {
+        public:
+            explicit OcclusionHousekeeping(std::shared_ptr<GpuOcclusion> occlusion)
+                : m_occlusion(std::move(occlusion))
+            {}
+
+            std::string_view GetName() const noexcept override { return "krom-forward-occlusion-housekeeping"; }
+
+            void Contribute(const FrameConstantsContributionContext& context, FrameConstants&) const override
+            {
+                if (m_occlusion && context.device)
+                    m_occlusion->ReleaseUnused(*context.device);
+            }
+
+        private:
+            std::shared_ptr<GpuOcclusion> m_occlusion;
+        };
+
         class ShadingFrameConstantsContributor final : public IFrameConstantsContributor
         {
         public:
@@ -1216,6 +1237,8 @@ float4 main(PSInput IN) : SV_TARGET
                 if (m_config.gpuDrawSettings && m_config.hizResources)
                     m_occlusion = std::make_shared<GpuOcclusion>(m_config.gpuDrawSettings, m_config.hizResources);
             }
+
+            [[nodiscard]] const std::shared_ptr<GpuOcclusion>& GetOcclusion() const noexcept { return m_occlusion; }
 
             [[nodiscard]] uint64_t GetStructureRevision() const noexcept override
             {
@@ -1745,15 +1768,12 @@ float4 main(PSInput IN) : SV_TARGET
                 if (!callbacks.Has(StandardFrameExecutors::Opaque))
                 {
                     callbacks.Register(StandardFrameExecutors::Opaque,
-                        [runtime, drawOpaqueList, pipelineState, this, housekeeping = m_occlusion,
+                        [runtime, drawOpaqueList, pipelineState, this,
                          viewportWidth  = context.viewportWidth,
                          viewportHeight = context.viewportHeight](const rendergraph::RGExecContext& execCtx)
                         {
                             if (!runtime || !runtime->scene.renderQueue || !pipelineState->ready)
                                 return;
-                            // Every frame, with or without culling passes in this graph.
-                            if (housekeeping && execCtx.device)
-                                housekeeping->ReleaseUnused(*execCtx.device);
 
                             const auto setupStart = std::chrono::steady_clock::now();
 
@@ -2811,6 +2831,11 @@ float4 main(PSInput IN) : SV_TARGET
                 // Temporal AA: history per view and the sub-pixel offset of the projection.
                 context.RegisterSceneExtractionStep(CreateTaaExtractionStep(m_taaResources));
                 context.RegisterFrameConstantsContributor(CreateTaaFrameConstantsContributor(m_taaResources));
+                // m_pipeline is the ForwardRenderPipeline made in the constructor.
+                const auto* forwardPipeline = static_cast<const ForwardRenderPipeline*>(m_pipeline.get());
+                if (forwardPipeline && forwardPipeline->GetOcclusion())
+                    context.RegisterFrameConstantsContributor(
+                        std::make_shared<OcclusionHousekeeping>(forwardPipeline->GetOcclusion()));
             }
 
             bool Initialize(const FeatureInitializationContext& context) override
