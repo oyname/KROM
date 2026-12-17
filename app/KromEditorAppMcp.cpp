@@ -2070,8 +2070,10 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                                    (m_contactShadowResources && m_contactShadowResources->bvhReady ? "true" : "false") +
                                    ",\"occlusionCulling\":" + (m_editorState.gpuOcclusion ? "true" : "false") +
                                    ",\"meshletCulling\":" + (m_editorState.gpuMeshletCulling ? "true" : "false") +
+                                   ",\"projectOcclusionCulling\":" + (project.occlusionCulling ? "true" : "false") +
+                                   ",\"projectMeshletCulling\":" + (project.meshletCulling ? "true" : "false") +
                                    ",\"note\":\"exposure and auto exposure come from the scene; occlusionCulling and "
-                                   "meshletCulling are viewport settings of the editor\"}"));
+                                   "meshletCulling are the live values, project* the project settings\"}"));
             return true;
         }});
 
@@ -2098,8 +2100,8 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         R"j("ssrTrace":{"type":"string","enum":["linear","hiz"],"description":"SSR trace mode for this session; reset brings back the project value"},)j"
         R"j("contactShadowMode":{"type":"string","enum":["screen","hybrid","ray"],"description":"Contact shadow trace for this session (hybrid and ray use the scene BVH); reset brings back the project value"},)j"
         R"j("shadowMask":{"type":"boolean","description":"Shadow mask pass before the opaque pass (prototype); reset brings back the start value"},)j"
-        R"j("occlusionCulling":{"type":"boolean","description":"GPU occlusion culling of the opaque objects (viewport setting, reset leaves it)"},)j"
-        R"j("meshletCulling":{"type":"boolean","description":"Per-meshlet culling as second stage of the occlusion culling; true also turns occlusionCulling on (viewport setting, reset leaves it)"}}})j",
+        R"j("occlusionCulling":{"type":"boolean","description":"GPU occlusion culling of the opaque objects (live value; reset brings back the project value)"},)j"
+        R"j("meshletCulling":{"type":"boolean","description":"Per-meshlet culling as second stage of the occlusion culling; true also turns occlusionCulling on (live value; reset brings back the project value)"}}})j",
         [this](McpCall& call) {
             if (!call.state)
             {

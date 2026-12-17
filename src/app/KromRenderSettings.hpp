@@ -66,7 +66,8 @@ struct RenderSettingsState
     // Made before the forward feature, which shares them for occlusion culling.
     std::shared_ptr<engine::renderer::addons::hiz::HiZResources> hizResources =
         std::make_shared<engine::renderer::addons::hiz::HiZResources>();
-    // GPU-driven drawing switches (indirect draws, occlusion culling; all off).
+    // GPU-driven drawing switches: occlusion and meshlet culling from the project
+    // settings (ApplyProjectRenderSettings), indirect draws and freeze are tests (off).
     std::shared_ptr<engine::renderer::addons::forward::GpuDrawSettings> gpuDrawSettings =
         std::make_shared<engine::renderer::addons::forward::GpuDrawSettings>();
     // Contact shadow add-on resources; null without it (enableContactShadows off).

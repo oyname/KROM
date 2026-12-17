@@ -6730,6 +6730,9 @@ void KromEditorApp::ApplyProjectRenderSettings()
                               rendering.brdfMultiScatter, rendering.specularAntiAliasing,
                               rendering.brdfBurleyDiffuse };
     m_editorState.specularOcclusion = rendering.specularOcclusion;
+    // Culling: the view menu changes it until the next load, save or reset.
+    m_editorState.gpuOcclusion = rendering.occlusionCulling;
+    m_editorState.gpuMeshletCulling = rendering.meshletCulling;
     m_editorState.ssrEnabled = rendering.ssrEnabled;
     m_editorState.ssrIntensity = rendering.ssrIntensity;
     m_editorState.ssrMaxRoughness = rendering.ssrMaxRoughness;

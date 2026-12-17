@@ -1960,6 +1960,15 @@ static void DrawProjectRenderSettings(EditorFrameContext& ctx)
         ImGui::PopID();
     }, "gi.enabled_tip");
 
+    // Culling: project values; the view menu (GPU drawing) changes them for the session.
+    SettingsToggleSection("##settings_culling", "culling.title", ICON_LC_SCAN_EYE, rendering.occlusionCulling,
+                          ctx.drawIndirectAvailable, [&] {
+        ImGui::PushID("culling");
+        value_ui::Checkbox(TranslateLabel("culling.meshlets", "Meshlet culling").c_str(), &rendering.meshletCulling);
+        ImGui::SetItemTooltip("%s", Translate("gpu_draw.meshlets_tip"));
+        ImGui::PopID();
+    }, "culling.enabled_tip");
+
     SettingsSection("##settings_shading", "shading.title", ICON_LC_PALETTE, [&] {
         value_ui::Checkbox(TranslateLabel("shading.visibility", "Height-correlated visibility").c_str(),
                         &rendering.brdfHeightCorrelated);

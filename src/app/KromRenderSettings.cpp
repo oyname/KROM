@@ -66,6 +66,14 @@ void ApplyProjectRenderSettings(RenderSettingsState& render,
         if (!engine::renderer::addons::forward::ParsePostAAMode(rendering.postAA.c_str(), render.postAASettings->mode))
             engine::Debug::LogWarning("krom.h: unknown post-AA mode '%s'", rendering.postAA.c_str());
     }
+    // Culling: the project values (the editor's view menu changes them live, see
+    // KromEditorApp::ApplyProjectRenderSettings).
+    if (render.gpuDrawSettings && !editorLiveState)
+    {
+        render.gpuDrawSettings->occlusionCulling.store(rendering.occlusionCulling, std::memory_order_relaxed);
+        render.gpuDrawSettings->meshletCulling.store(rendering.occlusionCulling && rendering.meshletCulling,
+                                                     std::memory_order_relaxed);
+    }
     if (render.shadingSettings)
         *render.shadingSettings = { rendering.brdfHeightCorrelated, rendering.brdfPerLightFresnel,
                                     rendering.brdfMultiScatter, rendering.specularAntiAliasing,
