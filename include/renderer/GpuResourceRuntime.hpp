@@ -5,6 +5,7 @@
 #include "renderer/IDevice.hpp"
 #include "renderer/RenderWorldViews.hpp"
 #include <atomic>
+#include <mutex>
 #include <unordered_map>
 #include <string>
 #include <vector>
@@ -124,7 +125,8 @@ public:
                                      const char* debugName = "FrameBuffer");
     void UploadBuffer(BufferHandle dst, const void* data,
                       size_t byteSize, size_t dstOffset = 0u);
-    void EnqueueBufferUpload(BufferHandle dst,
+    // false: nothing queued (no staging memory, invalid arguments).
+    bool EnqueueBufferUpload(BufferHandle dst,
                              const void* data,
                              size_t byteSize,
                              size_t dstOffset,
@@ -181,13 +183,17 @@ public:
     // must not upload (their copies would come after the frame's upload copies).
     [[nodiscard]] const GpuMeshletEntry* FindMeshlets(MeshHandle mesh, uint32_t submeshIndex,
                                                       const assets::AssetRegistry& registry) const;
-    // Asks the next CommitUploads to upload the meshlets of the opaque items (not
-    // skinned); the request is used up by it. Thread safe.
-    void RequestMeshletUploads() noexcept { m_meshletUploadsRequested.store(true, std::memory_order_relaxed); }
-    [[nodiscard]] bool ConsumeMeshletUploadRequest() noexcept
+    // Asks the next CommitUploads, of whichever view comes first, to upload the
+    // meshlets of this submesh; a view only asks for what it draws, and another
+    // view cannot use the request up for its own meshes. Thread safe.
+    struct MeshletUploadRequest
     {
-        return m_meshletUploadsRequested.exchange(false, std::memory_order_relaxed);
-    }
+        MeshHandle mesh;
+        uint32_t submeshIndex = 0u;
+    };
+    void RequestMeshletUpload(MeshHandle mesh, uint32_t submeshIndex);
+    // The requests since the last call, each submesh once.
+    [[nodiscard]] std::vector<MeshletUploadRequest> ConsumeMeshletUploadRequests();
 
     // Gibt true zurück wenn das Mesh bereits mit dem angegebenen Layout hochgeladen ist
     [[nodiscard]] bool IsMeshUploaded(MeshHandle mesh, uint32_t submeshIndex,
@@ -337,7 +343,8 @@ private:
 
     Stats m_stats{};
     bool  m_meshletDebugOrder = false;
-    std::atomic<bool> m_meshletUploadsRequested{ false };
+    std::mutex m_meshletRequestMutex;
+    std::vector<uint64_t> m_meshletUploadRequests;   // keys as m_meshletCache
 };
 
 } // namespace engine::renderer

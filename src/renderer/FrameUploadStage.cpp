@@ -140,19 +140,14 @@ bool FrameUploadStage::CommitUploads(const FrameUploadStageContext& context,
         for (DrawList& list : q.GetLists())
             bindGpuBuffers(list);
 
-        // Meshlet culling asked for meshlet data in the last frame: upload it for
-        // the opaque items now, before the passes (the debug view keeps its own
-        // index order and no culling).
-        if (context.gpuRuntime.ConsumeMeshletUploadRequest() && !context.gpuRuntime.GetMeshletDebugOrder())
+        // Meshlet culling asked for meshlet data in the last frame (any view, the
+        // requests name the submeshes): upload it now, before the passes (the
+        // debug view keeps its own index order and no culling).
         {
-            for (DrawList& list : q.GetLists())
-            {
-                if (list.passId != StandardRenderPasses::Opaque())
-                    continue;
-                for (const DrawItem& item : list.items)
-                    if (item.hasGpuData() && !item.boneBuffer.IsValid())
-                        (void)context.gpuRuntime.GetOrUploadMeshlets(item.mesh, item.submeshIndex, *assetReg);
-            }
+            const auto requests = context.gpuRuntime.ConsumeMeshletUploadRequests();
+            if (!context.gpuRuntime.GetMeshletDebugOrder())
+                for (const GpuResourceRuntime::MeshletUploadRequest& request : requests)
+                    (void)context.gpuRuntime.GetOrUploadMeshlets(request.mesh, request.submeshIndex, *assetReg);
         }
         OptimizeRenderQueueForInstancing(q,
                                          context.materials,

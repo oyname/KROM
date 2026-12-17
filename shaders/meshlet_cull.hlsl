@@ -65,7 +65,8 @@ cbuffer MeshletObject : register(b2)
 {
     float4x4 gWorld;
     uint4    gObject;         // x meshlets, y job, z flags
-    float4   gScale;          // x largest axis scale of gWorld
+    float4   gScale;          // x bound of the largest stretch of gWorld
+    float4   gCameraLocal;    // object space: camera (w 1) or ray direction (w 0)
 };
 
 #define MESHLET_VIEW_STATS 1u
@@ -175,9 +176,11 @@ void main(uint3 id : SV_DispatchThreadID)
         visible = visible && dot(gPlanes[p].xyz, center) + gPlanes[p].w >= -radius;
     if (visible && (gObject.z & MESHLET_OBJECT_CONE) != 0u && b.coneCutoff < 1.0f)
     {
-        const float3 apex = mul(gWorld, float4(b.apexX, b.apexY, b.apexZ, 1.0f)).xyz;
-        const float3 axis = mul((float3x3)gWorld, float3(b.axisX, b.axisY, b.axisZ));
-        const float3 view = apex - gCameraPos.xyz;
+        // In object space: whether a face points away from the camera does not change
+        // with the world matrix (non-uniform scale, shear), the cone stays a cone.
+        const float3 apex = float3(b.apexX, b.apexY, b.apexZ);
+        const float3 axis = float3(b.axisX, b.axisY, b.axisZ);
+        const float3 view = gCameraLocal.w > 0.5f ? apex - gCameraLocal.xyz : gCameraLocal.xyz;
         const float axisLength = length(axis);
         const float viewLength = length(view);
         if (axisLength > 1e-8f && viewLength > 1e-8f &&

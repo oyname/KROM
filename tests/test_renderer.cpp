@@ -676,8 +676,19 @@ public:
     void WaitIdle() override {}
     std::unique_ptr<ISwapchain> CreateSwapchain(const SwapchainDesc&) override { return nullptr; }
 
+    // Staging buffers (frame transient, copy source) still created before every
+    // further one fails; ~0u = never fail.
+    uint32_t stagingCreatesBeforeFail = ~0u;
+
     BufferHandle CreateBuffer(const BufferDesc& desc) override
     {
+        if (desc.lifetime == ResourceLifetimeClass::PerFrameTransient && HasFlag(desc.usage, ResourceUsage::CopySource) &&
+            stagingCreatesBeforeFail != ~0u)
+        {
+            if (stagingCreatesBeforeFail == 0u)
+                return BufferHandle::Invalid();
+            --stagingCreatesBeforeFail;
+        }
         const BufferHandle handle = BufferHandle::Make(m_nextBufferIndex++, 1u);
         m_buffers.emplace(handle.value, BufferRecord{desc, {}});
         if (!desc.debugName.empty())
@@ -7156,12 +7167,23 @@ static void TestGpuResourceRuntimeUploadsMeshletsOncePerSubmesh(test::TestContex
         CHECK(ctx, runtime.FindMeshlets(meshHandle, 1u, registry) == nullptr);
         CHECK(ctx, runtime.FindMeshlets(meshHandle, 7u, registry) == nullptr);
         CHECK(ctx, runtime.FindMeshlets(MeshHandle::Invalid(), 0u, registry) == nullptr);
-        // Die Upload-Anforderung des Cullings gilt für genau einen CommitUploads.
-        CHECK(ctx, !runtime.ConsumeMeshletUploadRequest());
-        runtime.RequestMeshletUploads();
-        runtime.RequestMeshletUploads();
-        CHECK(ctx, runtime.ConsumeMeshletUploadRequest());
-        CHECK(ctx, !runtime.ConsumeMeshletUploadRequest());
+        // Upload-Anfragen des Cullings nennen das Submesh: jede einmal, egal wie oft
+        // oder aus wie vielen Views angefragt; ungültige Meshes zählen nicht.
+        CHECK(ctx, runtime.ConsumeMeshletUploadRequests().empty());
+        runtime.RequestMeshletUpload(meshHandle, 0u);
+        runtime.RequestMeshletUpload(meshHandle, 1u);
+        runtime.RequestMeshletUpload(meshHandle, 0u);
+        runtime.RequestMeshletUpload(MeshHandle::Invalid(), 0u);
+        {
+            const auto requests = runtime.ConsumeMeshletUploadRequests();
+            CHECK_EQ(ctx, requests.size(), size_t(2));
+            if (requests.size() == 2u)
+            {
+                CHECK(ctx, requests[0].mesh == meshHandle && requests[0].submeshIndex == 0u);
+                CHECK(ctx, requests[1].mesh == meshHandle && requests[1].submeshIndex == 1u);
+            }
+        }
+        CHECK(ctx, runtime.ConsumeMeshletUploadRequests().empty());
 
         // Nach einem Reload (neue geometryRevision) werden die Buffer ersetzt,
         // Zähler und Speicherbuchhaltung bleiben konsistent.
@@ -7187,6 +7209,31 @@ static void TestGpuResourceRuntimeUploadsMeshletsOncePerSubmesh(test::TestContex
     CHECK(ctx, runtime.GetOrUploadMeshlets(meshHandle, 1u, registry) == nullptr);
     CHECK(ctx, runtime.GetOrUploadMeshlets(meshHandle, 7u, registry) == nullptr);
     CHECK_EQ(ctx, runtime.GetStats().liveMeshBuffers, 4u);
+
+    // Kein Staging-Speicher für den dritten der vier Uploads: kein Cache-Eintrag,
+    // keine eingereihten Kopien in die verworfenen Buffer, nächster Versuch klappt.
+    {
+        auto second = std::make_unique<assets::MeshAsset>();
+        second->debugName = "MeshletRuntimeMesh2";
+        second->state     = assets::AssetState::Loaded;
+        second->submeshes = { grid };
+        const MeshHandle secondHandle = registry.GetOrAddMesh("meshlet_runtime2.mesh", std::move(second));
+        const size_t pendingBefore = runtime.GetPendingBufferUploads().size();
+        const size_t buffersBefore = device.BufferCount();
+        device.stagingCreatesBeforeFail = 2u;
+        CHECK(ctx, runtime.GetOrUploadMeshlets(secondHandle, 0u, registry) == nullptr);
+        CHECK(ctx, runtime.FindMeshlets(secondHandle, 0u, registry) == nullptr);
+        CHECK_EQ(ctx, runtime.GetPendingBufferUploads().size(), pendingBefore);
+        CHECK_EQ(ctx, runtime.GetStats().liveMeshBuffers, 4u);
+        // Nur die zwei Staging-Buffer der gescheiterten Kopien bleiben (frame-lokal).
+        CHECK_EQ(ctx, device.BufferCount(), buffersBefore + 2u);
+        device.stagingCreatesBeforeFail = ~0u;
+        const auto* retried = runtime.GetOrUploadMeshlets(secondHandle, 0u, registry);
+        CHECK(ctx, retried != nullptr);
+        CHECK(ctx, runtime.FindMeshlets(secondHandle, 0u, registry) == retried);
+        CHECK_EQ(ctx, runtime.GetPendingBufferUploads().size(), pendingBefore + 4u);
+        CHECK_EQ(ctx, runtime.GetStats().liveMeshBuffers, 8u);
+    }
 
     runtime.Shutdown();
     CHECK_EQ(ctx, runtime.GetStats().liveMeshBuffers, 0u);

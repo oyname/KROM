@@ -30,8 +30,36 @@ float AxisLength(const float m[16], uint32_t c) noexcept
     return Length(v);
 }
 
-// Axis lengths that differ by less than this count as one uniform scale.
-constexpr float kUniformScaleTolerance = 1e-3f;
+float Dot3(const float a[3], const float b[3]) noexcept
+{
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+void Cross3(const float a[3], const float b[3], float out[3]) noexcept
+{
+    out[0] = a[1] * b[2] - a[2] * b[1];
+    out[1] = a[2] * b[0] - a[0] * b[2];
+    out[2] = a[0] * b[1] - a[1] * b[0];
+}
+
+// Determinant of the upper 3x3.
+float Det3(const float m[16]) noexcept
+{
+    const float a = At(m, 0u, 0u), b = At(m, 0u, 1u), c = At(m, 0u, 2u);
+    const float d = At(m, 1u, 0u), e = At(m, 1u, 1u), f = At(m, 1u, 2u);
+    const float g = At(m, 2u, 0u), h = At(m, 2u, 1u), i = At(m, 2u, 2u);
+    return a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+}
+
+// The 3x3 is invertible enough for the cone test: its determinant does not vanish
+// against the product of the axis lengths (no axis is (nearly) parallel to the
+// plane of the other two).
+bool Invertible3(const float m[16]) noexcept
+{
+    const float det = Det3(m);
+    const float volume = AxisLength(m, 0u) * AxisLength(m, 1u) * AxisLength(m, 2u);
+    return std::isfinite(det) && std::isfinite(volume) && volume > 0.0f && std::fabs(det) > 1e-6f * volume;
+}
 
 } // namespace
 
@@ -66,7 +94,23 @@ void MeshletFrustumPlanes(const float viewProj[16], float planes[6][4]) noexcept
 
 float MeshletMaxAxisScale(const float world[16]) noexcept
 {
-    return std::max({ AxisLength(world, 0u), AxisLength(world, 1u), AxisLength(world, 2u) });
+    // The largest stretch is the root of the largest eigenvalue of G = M^T M (the
+    // dot products of the axes); its largest absolute row sum bounds that from
+    // above (Gershgorin) and is exactly the longest axis when the axes are
+    // orthogonal, so rotation with any scale loses nothing.
+    float axes[3][3];
+    for (uint32_t c = 0u; c < 3u; ++c)
+        for (uint32_t r = 0u; r < 3u; ++r)
+            axes[c][r] = At(world, r, c);
+    float bound = 0.0f;
+    for (uint32_t i = 0u; i < 3u; ++i)
+    {
+        float row = 0.0f;
+        for (uint32_t j = 0u; j < 3u; ++j)
+            row += std::fabs(Dot3(axes[i], axes[j]));
+        bound = std::max(bound, row);
+    }
+    return std::sqrt(bound);
 }
 
 bool MeshletConeAllowed(const float world[16], const RasterizerState& rasterizer) noexcept
@@ -74,16 +118,70 @@ bool MeshletConeAllowed(const float world[16], const RasterizerState& rasterizer
     if (rasterizer.cullMode != CullMode::Back || rasterizer.frontFace != WindingOrder::CCW ||
         rasterizer.fillMode != FillMode::Solid)
         return false;
+    return Det3(world) > 0.0f && Invertible3(world);
+}
+
+MeshletProjection MeshletClassifyProjection(const float viewProj[16], const float forward[3],
+                                            float direction[3]) noexcept
+{
+    direction[0] = direction[1] = direction[2] = 0.0f;
+    float row[4][3];
+    for (uint32_t r = 0u; r < 4u; ++r)
+        for (uint32_t c = 0u; c < 3u; ++c)
+            row[r][c] = At(viewProj, r, c);
+    const float scale = std::max(Length(row[0]), Length(row[1]));
+    if (!std::isfinite(scale) || scale <= 0.0f)
+        return MeshletProjection::Unknown;
+    // Perspective: clip w depends on the position (w row = distance along the view).
+    if (Length(row[3]) > 1e-5f * scale)
+        return MeshletProjection::Perspective;
+    // Orthographic: the rays run where clip x and y stay constant, along the cross
+    // product of their rows; forward only gives the sign.
+    float d[3];
+    Cross3(row[0], row[1], d);
+    const float dl = Length(d);
+    const float fl = forward ? Length(forward) : 0.0f;
+    if (!(dl > 0.0f) || !(fl > 0.0f) || !std::isfinite(dl) || !std::isfinite(fl))
+        return MeshletProjection::Unknown;
+    const float cosine = Dot3(d, forward) / (dl * fl);
+    if (std::fabs(cosine) < 0.5f)
+        return MeshletProjection::Unknown;   // forward does not match the projection
+    const float sign = cosine > 0.0f ? 1.0f : -1.0f;
+    for (uint32_t c = 0u; c < 3u; ++c)
+        direction[c] = sign * d[c] / dl;
+    return MeshletProjection::Orthographic;
+}
+
+bool MeshletLocalCamera(const float world[16], const MeshletCullView& view, float out[4]) noexcept
+{
+    out[0] = out[1] = out[2] = out[3] = 0.0f;
+    if (view.projection == MeshletProjection::Unknown || !Invertible3(world))
+        return false;
+    // Inverse of the 3x3 as adjugate / determinant.
     const float a = At(world, 0u, 0u), b = At(world, 0u, 1u), c = At(world, 0u, 2u);
     const float d = At(world, 1u, 0u), e = At(world, 1u, 1u), f = At(world, 1u, 2u);
     const float g = At(world, 2u, 0u), h = At(world, 2u, 1u), i = At(world, 2u, 2u);
-    const float det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
-    if (!(det > 0.0f))
-        return false;
-    const float sx = AxisLength(world, 0u), sy = AxisLength(world, 1u), sz = AxisLength(world, 2u);
-    const float hi = std::max({ sx, sy, sz });
-    const float lo = std::min({ sx, sy, sz });
-    return hi > 0.0f && (hi - lo) <= kUniformScaleTolerance * hi;
+    const float inv = 1.0f / Det3(world);
+    const float m[3][3] = {
+        { (e * i - f * h) * inv, (c * h - b * i) * inv, (b * f - c * e) * inv },
+        { (f * g - d * i) * inv, (a * i - c * g) * inv, (c * d - a * f) * inv },
+        { (d * h - e * g) * inv, (b * g - a * h) * inv, (a * e - b * d) * inv } };
+    float v[3];
+    if (view.projection == MeshletProjection::Orthographic)
+    {
+        v[0] = view.viewDirection[0];
+        v[1] = view.viewDirection[1];
+        v[2] = view.viewDirection[2];
+    }
+    else
+    {
+        for (uint32_t r = 0u; r < 3u; ++r)
+            v[r] = view.cameraPosition[r] - At(world, r, 3u);
+        out[3] = 1.0f;
+    }
+    for (uint32_t r = 0u; r < 3u; ++r)
+        out[r] = m[r][0] * v[0] + m[r][1] * v[1] + m[r][2] * v[2];
+    return std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]);
 }
 
 MeshletCullResult MeshletCullCpu(const assets::Meshlet& meshlet, const assets::MeshletBounds& bounds,
@@ -101,17 +199,18 @@ MeshletCullResult MeshletCullCpu(const assets::Meshlet& meshlet, const assets::M
         if (pl[0] * center[0] + pl[1] * center[1] + pl[2] * center[2] + pl[3] < -radius)
             return MeshletCullResult::Frustum;
     }
-    if (coneAllowed && bounds.coneCutoff < 1.0f)
+    float camera[4];
+    if (coneAllowed && bounds.coneCutoff < 1.0f && MeshletLocalCamera(world, view, camera))
     {
-        float apex[3], axis[3];
-        Transform(world, bounds.coneApex, 1.0f, apex);
-        Transform(world, bounds.coneAxis, 0.0f, axis);
-        const float v[3] = { apex[0] - view.cameraPosition[0], apex[1] - view.cameraPosition[1],
-                             apex[2] - view.cameraPosition[2] };
-        const float axisLength = Length(axis);
+        // As the shader, in object space: from the camera to the apex, or along the
+        // rays of an orthographic view.
+        float v[3];
+        for (uint32_t c = 0u; c < 3u; ++c)
+            v[c] = camera[3] > 0.5f ? bounds.coneApex[c] - camera[c] : camera[c];
+        const float axisLength = Length(bounds.coneAxis);
         const float viewLength = Length(v);
         if (axisLength > 1e-8f && viewLength > 1e-8f &&
-            (v[0] * axis[0] + v[1] * axis[1] + v[2] * axis[2]) / (viewLength * axisLength) >= bounds.coneCutoff)
+            Dot3(v, bounds.coneAxis) / (viewLength * axisLength) >= bounds.coneCutoff)
             return MeshletCullResult::Cone;
     }
     if (view.pyramid && view.layout && view.viewProj)

@@ -68,7 +68,6 @@ namespace engine::renderer::addons::forward {
                 !runtime.material.materials || !runtime.scene.renderQueue || gpu->GetMeshletDebugOrder() ||
                 !occlusion.MeshletsPossible(device))
                 return;
-            gpu->RequestMeshletUploads();
             const RenderQueue& queue = *runtime.scene.renderQueue;
             input.meshletIndexBudget = settings->meshletIndexBudget.load(std::memory_order_relaxed);
             input.meshletStats = settings->meshletStatsWanted.load(std::memory_order_relaxed);
@@ -83,7 +82,16 @@ namespace engine::renderer::addons::forward {
                     gpu->FindMeshlets(item.mesh, item.submeshIndex, *registry);
                 const MaterialRuntimeDesc* material =
                     MaterialRuntimeBridge::GetRuntimeDesc(*runtime.material.materials, item.material);
-                if (!entry || !material)
+                if (!entry)
+                {
+                    // Upload for the next frame, if the submesh has meshlets at all.
+                    const assets::MeshAsset* mesh = registry->meshes.Get(item.mesh);
+                    if (mesh && item.submeshIndex < mesh->submeshes.size() &&
+                        !mesh->submeshes[item.submeshIndex].meshlets.Empty())
+                        gpu->RequestMeshletUpload(item.mesh, item.submeshIndex);
+                    continue;
+                }
+                if (!material)
                     continue;
                 GpuOcclusion::FrameInput::MeshletSource& src = input.meshlets[i];
                 src.meshlets = entry->meshletBuffer;

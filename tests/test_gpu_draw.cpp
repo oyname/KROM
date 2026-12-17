@@ -621,10 +621,23 @@ void TestMeshletConeRules(test::TestContext& ctx)
     IdentityMatrix(mirrored);
     MatAt(mirrored, 0u, 0u) = -1.0f;
     CHECK(ctx, !mc::MeshletConeAllowed(mirrored, r));
+    // Non-uniform scale and shear: allowed, the test runs in object space.
     float stretched[16];
     IdentityMatrix(stretched);
     MatAt(stretched, 0u, 0u) = 2.0f;
-    CHECK(ctx, !mc::MeshletConeAllowed(stretched, r));
+    CHECK(ctx, mc::MeshletConeAllowed(stretched, r));
+    float sheared[16];
+    IdentityMatrix(sheared);
+    MatAt(sheared, 0u, 1u) = 3.0f;   // x += 3 y
+    CHECK(ctx, mc::MeshletConeAllowed(sheared, r));
+    // The radius bound covers the largest stretch of the shear, (3 + sqrt(13)) / 2
+    // = 3.30 for [[1 3][0 1]], more than its longest axis (sqrt(10) = 3.16).
+    CHECK(ctx, mc::MeshletMaxAxisScale(sheared) >= 3.3027f);
+    // Degenerate (flattened) matrix: no cone test.
+    float flat[16];
+    IdentityMatrix(flat);
+    MatAt(flat, 2u, 2u) = 0.0f;
+    CHECK(ctx, !mc::MeshletConeAllowed(flat, r));
     // Rotation about y with uniform scale 2 and a translation: allowed.
     float rotated[16];
     IdentityMatrix(rotated);
@@ -670,18 +683,79 @@ void TestMeshletConeRules(test::TestContext& ctx)
     CHECK(ctx, mc::MeshletCullCpu(empty, b, world, 1.0f, true, view) == mc::MeshletCullResult::Empty);
 }
 
+// Orthographic view along +z: x, y in [-6, 6], z in [0, 20] (reversed depth).
+void MakeOrthoViewProj(float out[16])
+{
+    std::memset(out, 0, 16u * sizeof(float));
+    out[0] = 1.0f / 6.0f;           // x
+    out[5] = 1.0f / 6.0f;           // y
+    out[2 * 4 + 2] = -1.0f / 20.0f; // z = 1 - z / 20
+    out[3 * 4 + 2] = 1.0f;
+    out[3 * 4 + 3] = 1.0f;          // w = 1
+}
+
+void TestMeshletProjection(test::TestContext& ctx)
+{
+    float vp[16], dir[3];
+    MakeViewProj(vp);
+    const float forward[3] = { 0.0f, 0.0f, 1.0f };
+    CHECK(ctx, mc::MeshletClassifyProjection(vp, forward, dir) == mc::MeshletProjection::Perspective);
+    float ortho[16];
+    MakeOrthoViewProj(ortho);
+    CHECK(ctx, mc::MeshletClassifyProjection(ortho, forward, dir) == mc::MeshletProjection::Orthographic);
+    CHECK(ctx, std::fabs(dir[2] - 1.0f) < 1e-5f && std::fabs(dir[0]) < 1e-6f && std::fabs(dir[1]) < 1e-6f);
+    // forward only picks the sign; one across the rays is no orthographic view.
+    const float sideways[3] = { 1.0f, 0.0f, 0.0f };
+    CHECK(ctx, mc::MeshletClassifyProjection(ortho, sideways, dir) == mc::MeshletProjection::Unknown);
+    CHECK(ctx, mc::MeshletClassifyProjection(ortho, nullptr, dir) == mc::MeshletProjection::Unknown);
+    float zero[16] = {};
+    CHECK(ctx, mc::MeshletClassifyProjection(zero, forward, dir) == mc::MeshletProjection::Unknown);
+
+    // Review case: off to the side of an orthographic camera at the origin the ray
+    // runs along +z, not from the camera position to the meshlet; the cone faces
+    // the camera there (dot -0.71) though apex - position gives +0.32.
+    float world[16];
+    IdentityMatrix(world);
+    const assets::Meshlet m{ 0u, 0u, 3u, 1u };
+    assets::MeshletBounds b{};
+    b.center[0] = b.coneApex[0] = 4.0f;
+    b.center[2] = b.coneApex[2] = 2.0f;
+    b.radius = 0.5f;
+    b.coneAxis[0] = 0.70710678f;
+    b.coneAxis[2] = -0.70710678f;
+    b.coneCutoff = 0.0f;
+    mc::MeshletCullView view = CullView(ortho);
+    view.projection = mc::MeshletClassifyProjection(ortho, forward, view.viewDirection);
+    CHECK(ctx, mc::MeshletCullCpu(m, b, world, 1.0f, true, view) == mc::MeshletCullResult::Visible);
+    view.projection = mc::MeshletProjection::Perspective;   // what the old test did
+    CHECK(ctx, mc::MeshletCullCpu(m, b, world, 1.0f, true, view) == mc::MeshletCullResult::Cone);
+    // Pointing along the rays it is culled in the orthographic view, too.
+    b.coneAxis[0] = 0.0f;
+    b.coneAxis[2] = 1.0f;
+    b.coneCutoff = 0.5f;
+    view.projection = mc::MeshletProjection::Orthographic;
+    CHECK(ctx, mc::MeshletCullCpu(m, b, world, 1.0f, true, view) == mc::MeshletCullResult::Cone);
+    view.projection = mc::MeshletProjection::Unknown;
+    CHECK(ctx, mc::MeshletCullCpu(m, b, world, 1.0f, true, view) == mc::MeshletCullResult::Visible);
+}
+
 // Against the triangles: a meshlet culled by the cone has only back faces, one
 // culled by the frustum only triangles outside one plane; so every front face in
-// the frustum is in a visible meshlet. Also with a mirrored world matrix (cone off
-// by rule) and a sphere partly outside the frustum.
+// the frustum is in a visible meshlet. World matrices: plain, mirrored (cone off by
+// rule), sphere partly outside, non-uniform scale (also barely, 1.0009), shear with
+// rotation; perspective and orthographic views, the camera also off the center.
 void TestMeshletCullConservative(test::TestContext& ctx)
 {
-    float vp[16];
+    float vp[16], ortho[16];
     MakeViewProj(vp);
-    const mc::MeshletCullView view = CullView(vp);
+    MakeOrthoViewProj(ortho);
     const RasterizerState raster{};
-    for (int variant = 0; variant < 3; ++variant)
+    const float forward[3] = { 0.0f, 0.0f, 1.0f };
+    for (int variant = 0; variant < 8; ++variant)
     {
+        const bool orthographic = variant >= 6;
+        mc::MeshletCullView view = CullView(orthographic ? ortho : vp);
+        view.projection = mc::MeshletClassifyProjection(orthographic ? ortho : vp, forward, view.viewDirection);
         const float center[3] = { variant == 2 ? 3.5f : 0.0f, 0.0f, 0.0f };
         const assets::SubMeshData sphere = MakeMeshletSphere(48u, 96u, 1.0f, center);
         const assets::SubMeshMeshlets& ml = sphere.meshlets;
@@ -691,6 +765,23 @@ void TestMeshletCullConservative(test::TestContext& ctx)
         MatAt(world, 2u, 3u) = 4.0f;              // 4 in front of the camera
         if (variant == 1)
             MatAt(world, 0u, 0u) = -1.0f;         // mirrored
+        if (variant == 3 || variant == 7)
+        {
+            MatAt(world, 0u, 0u) = 2.0f;          // ellipsoid
+            MatAt(world, 1u, 1u) = 0.5f;
+            MatAt(world, 0u, 3u) = 1.5f;          // off the center: oblique rays
+        }
+        if (variant == 4)
+            MatAt(world, 0u, 0u) = 1.0009f;       // barely non-uniform
+        if (variant == 5 || variant == 6)
+        {
+            const float c = std::cos(0.6f), s = std::sin(0.6f);
+            MatAt(world, 0u, 0u) = c;
+            MatAt(world, 0u, 1u) = 1.5f * c - s;  // shear x += 1.5 y, then rotate about z
+            MatAt(world, 1u, 0u) = s;
+            MatAt(world, 1u, 1u) = 1.5f * s + c;
+            MatAt(world, 0u, 3u) = -2.0f;
+        }
         const bool coneAllowed = mc::MeshletConeAllowed(world, raster);
         CHECK(ctx, coneAllowed == (variant != 1));
         const float scale = mc::MeshletMaxAxisScale(world);
@@ -724,8 +815,12 @@ void TestMeshletCullConservative(test::TestContext& ctx)
                     }
                     const float n[3] = { e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2],
                                          e1[0] * e2[1] - e1[1] * e2[0] };
-                    // Camera at the origin: a front face has dot(n, camera - p0) > 0.
-                    conservative = conservative && -(n[0] * p[0][0] + n[1] * p[0][1] + n[2] * p[0][2]) <= 1e-6f;
+                    // A front face points against the ray: perspective camera at the
+                    // origin dot(n, camera - p0) > 0, orthographic dot(n, -dir) > 0.
+                    const float facing = orthographic
+                        ? -(n[0] * view.viewDirection[0] + n[1] * view.viewDirection[1] + n[2] * view.viewDirection[2])
+                        : -(n[0] * p[0][0] + n[1] * p[0][1] + n[2] * p[0][2]);
+                    conservative = conservative && facing <= 1e-6f;
                 }
                 else if (result == mc::MeshletCullResult::Frustum)
                 {
@@ -1032,6 +1127,7 @@ void TestMeshletKernelsOnWarp(test::TestContext& ctx)
         object.object[1] = j;
         object.object[2] = mc::kMeshletObjectCone;
         object.scale[0] = 1.0f;
+        CHECK(ctx, mc::MeshletLocalCamera(world, CullView(vp), object.cameraLocal));
         objectCb[j] = w.Make(&object, static_cast<UINT>(sizeof(object)), D3D11_BIND_CONSTANT_BUFFER, 0u, 0u);
     }
     CHECK(ctx, w.ok);
@@ -1196,6 +1292,7 @@ int RunGpuDrawTests()
          .Add("Occlusion: culling shaders compile (Vulkan, DX11)", TestCullShadersCompile)
          .Add("Meshlets: frustum planes of the view", TestMeshletFrustumPlanes)
          .Add("Meshlets: cone rules (cutoff 1, mirrored, scaled, culling modes)", TestMeshletConeRules)
+         .Add("Meshlets: projection classification, orthographic cone", TestMeshletProjection)
          .Add("Meshlets: culled meshlets hold no visible front face", TestMeshletCullConservative)
          .Add("Meshlets: Hi-Z test", TestMeshletCullHiZ)
          .Add("Meshlets: index ranges within the budget, the rest falls back", TestMeshletRanges)

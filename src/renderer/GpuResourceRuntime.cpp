@@ -1008,7 +1008,7 @@ void GpuResourceRuntime::UploadBuffer(BufferHandle dst, const void* data, size_t
     m_stats.uploadedBytesTotal     += static_cast<uint64_t>(byteSize);
 }
 
-void GpuResourceRuntime::EnqueueBufferUpload(BufferHandle dst,
+bool GpuResourceRuntime::EnqueueBufferUpload(BufferHandle dst,
                                              const void* data,
                                              size_t byteSize,
                                              size_t dstOffset,
@@ -1016,16 +1016,16 @@ void GpuResourceRuntime::EnqueueBufferUpload(BufferHandle dst,
                                              const char* debugName)
 {
     if (!RequireRenderThread("EnqueueBufferUpload"))
-        return;
+        return false;
     if (!m_device || m_frameSlots.empty() || !dst.IsValid() || !data || byteSize == 0u)
-        return;
+        return false;
 
     // Upload-/Staging-Buffer werden nur als CPU-schreibbare Zwischenressourcen
     // verwendet und nie als echte Structured-Buffer gelesen.
     BufferHandle staging = AllocateUploadBuffer(byteSize, BufferType::Vertex,
                                                  debugName ? debugName : "BufferUpload");
     if (!staging.IsValid())
-        return;
+        return false;
 
     UploadBuffer(staging, data, byteSize, 0u);
     m_frameSlots[m_currentFrameSlot].pendingBufferUploads.push_back(PendingBufferUpload{
@@ -1038,6 +1038,7 @@ void GpuResourceRuntime::EnqueueBufferUpload(BufferHandle dst,
         dstStateAfterCopy,
         debugName ? debugName : "BufferUpload"
     });
+    return true;
 }
 
 bool GpuResourceRuntime::HasPendingUploads() const noexcept
@@ -1538,18 +1539,39 @@ const GpuResourceRuntime::GpuMeshletEntry* GpuResourceRuntime::GetOrUploadMeshle
         return nullptr;
     }
 
-    EnqueueBufferUpload(entry.meshletBuffer, src.meshlets.data(),
-                        static_cast<size_t>(entry.meshletBytes), 0u, ResourceState::ShaderRead,
-                        (base + "_Meshlets").c_str());
-    EnqueueBufferUpload(entry.meshletBoundsBuffer, src.bounds.data(),
-                        static_cast<size_t>(entry.boundsBytes), 0u, ResourceState::ShaderRead,
-                        (base + "_MeshletBounds").c_str());
-    EnqueueBufferUpload(entry.meshletVertexBuffer, src.meshletVertices.data(),
-                        static_cast<size_t>(entry.vertexRefBytes), 0u, ResourceState::ShaderRead,
-                        (base + "_MeshletVertices").c_str());
-    EnqueueBufferUpload(entry.meshletTriangleBuffer, src.meshletTriangles.data(),
-                        static_cast<size_t>(entry.triangleBytes), 0u, ResourceState::ShaderRead,
-                        (base + "_MeshletTriangles").c_str());
+    // Only a complete upload becomes a cache entry: the culling reads the buffers
+    // without further checks, and an entry would keep a retry from happening.
+    const bool queued =
+        EnqueueBufferUpload(entry.meshletBuffer, src.meshlets.data(),
+                            static_cast<size_t>(entry.meshletBytes), 0u, ResourceState::ShaderRead,
+                            (base + "_Meshlets").c_str()) &&
+        EnqueueBufferUpload(entry.meshletBoundsBuffer, src.bounds.data(),
+                            static_cast<size_t>(entry.boundsBytes), 0u, ResourceState::ShaderRead,
+                            (base + "_MeshletBounds").c_str()) &&
+        EnqueueBufferUpload(entry.meshletVertexBuffer, src.meshletVertices.data(),
+                            static_cast<size_t>(entry.vertexRefBytes), 0u, ResourceState::ShaderRead,
+                            (base + "_MeshletVertices").c_str()) &&
+        EnqueueBufferUpload(entry.meshletTriangleBuffer, src.meshletTriangles.data(),
+                            static_cast<size_t>(entry.triangleBytes), 0u, ResourceState::ShaderRead,
+                            (base + "_MeshletTriangles").c_str());
+    if (!queued)
+    {
+        // Take the copies queued for these new buffers back out: the GPU has never
+        // seen them, so they can go at once (staging memory is frame local).
+        auto& pending = m_frameSlots[m_currentFrameSlot].pendingBufferUploads;
+        pending.erase(std::remove_if(pending.begin(), pending.end(),
+                                     [&](const PendingBufferUpload& upload) {
+                                         return upload.destinationBuffer == entry.meshletBuffer ||
+                                                upload.destinationBuffer == entry.meshletBoundsBuffer ||
+                                                upload.destinationBuffer == entry.meshletVertexBuffer ||
+                                                upload.destinationBuffer == entry.meshletTriangleBuffer;
+                                     }),
+                      pending.end());
+        ReleaseMeshletEntry(entry, false);
+        Debug::LogWarning("GpuResourceRuntime: Meshlet-Upload '%s' gescheitert (Staging), neuer Versuch spaeter",
+                          base.c_str());
+        return nullptr;
+    }
 
     entry.meshletCount = static_cast<uint32_t>(src.meshlets.size());
     for (const assets::Meshlet& m : src.meshlets)
@@ -1564,6 +1586,36 @@ const GpuResourceRuntime::GpuMeshletEntry* GpuResourceRuntime::GetOrUploadMeshle
     auto& cached = m_meshletCache[key];
     cached = std::move(entry);
     return &cached;
+}
+
+void GpuResourceRuntime::RequestMeshletUpload(MeshHandle mesh, uint32_t submeshIndex)
+{
+    if (!mesh.IsValid())
+        return;
+    const uint64_t key = (static_cast<uint64_t>(mesh.value) << 32u) | submeshIndex;
+    std::lock_guard<std::mutex> lock(m_meshletRequestMutex);
+    m_meshletUploadRequests.push_back(key);
+}
+
+std::vector<GpuResourceRuntime::MeshletUploadRequest> GpuResourceRuntime::ConsumeMeshletUploadRequests()
+{
+    std::vector<uint64_t> keys;
+    {
+        std::lock_guard<std::mutex> lock(m_meshletRequestMutex);
+        keys.swap(m_meshletUploadRequests);
+    }
+    std::sort(keys.begin(), keys.end());
+    keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+    std::vector<MeshletUploadRequest> requests;
+    requests.reserve(keys.size());
+    for (const uint64_t key : keys)
+    {
+        MeshletUploadRequest request{};
+        request.mesh.value = static_cast<uint32_t>(key >> 32u);
+        request.submeshIndex = static_cast<uint32_t>(key & 0xFFFFFFFFu);
+        requests.push_back(request);
+    }
+    return requests;
 }
 
 const GpuResourceRuntime::GpuMeshletEntry* GpuResourceRuntime::FindMeshlets(

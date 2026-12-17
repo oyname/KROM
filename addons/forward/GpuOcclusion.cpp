@@ -974,7 +974,15 @@ void GpuOcclusion::RecordMeshletPhase1(IDevice& device, ICommandList& cmd, View&
         m_settings->meshletOverBudget.store(0u, std::memory_order_relaxed);
     }
     const std::vector<DrawItem>& items = in.opaque->items;
-    if (in.meshlets.empty() || in.meshlets.size() != items.size() || !EnsureMeshletGpu(device))
+    if (in.meshlets.empty())
+    {
+        // Meshlet culling off (or not possible here): its buffers go now, also when
+        // the frame graph is not rebuilt for the switch (the device keeps them
+        // until the frames in flight are done).
+        ms.Release(&device);
+        return;
+    }
+    if (in.meshlets.size() != items.size() || !EnsureMeshletGpu(device))
         return;
 
     // Jobs: cullable items with one instance and meshlet data that matches the
@@ -1016,6 +1024,13 @@ void GpuOcclusion::RecordMeshletPhase1(IDevice& device, ICommandList& cmd, View&
     ms.cpuJobs.clear();
     ms.cpuObjects.clear();
     ms.sources.clear();
+    // The cone test runs in object space: the camera per object, for an orthographic
+    // view the direction of the rays instead of a position.
+    MeshletCullView coneView{};
+    coneView.cameraPosition[0] = in.cameraPosition[0];
+    coneView.cameraPosition[1] = in.cameraPosition[1];
+    coneView.cameraPosition[2] = in.cameraPosition[2];
+    coneView.projection = MeshletClassifyProjection(in.viewProj, in.cameraForward, coneView.viewDirection);
     for (size_t i = 0u; i < items.size(); ++i)
     {
         if (plan.firstIndex[i] == kMeshletNoRange)
@@ -1028,7 +1043,8 @@ void GpuOcclusion::RecordMeshletPhase1(IDevice& device, ICommandList& cmd, View&
         std::memcpy(object.world, src.world, sizeof(object.world));
         object.object[0] = src.meshletCount;
         object.object[1] = job;
-        object.object[2] = src.coneAllowed ? kMeshletObjectCone : 0u;
+        const bool cone = src.coneAllowed && MeshletLocalCamera(src.world, coneView, object.cameraLocal);
+        object.object[2] = cone ? kMeshletObjectCone : 0u;
         object.scale[0] = MeshletMaxAxisScale(src.world);
         ms.cpuObjects.push_back(object);
         ms.sources.push_back(MeshletViewState::JobSource{ src.meshlets, src.bounds, src.vertices, src.triangles,
@@ -1101,6 +1117,9 @@ void GpuOcclusion::RecordMeshletPhase1(IDevice& device, ICommandList& cmd, View&
     ms.b = ms.indicesB[copy].handle;
 
     // Dispatches: init over the jobs, phase 1 per job, clamp.
+    // An earlier pass may still have a cull index buffer bound for input (D3D11
+    // keeps that across frames); it is written here.
+    cmd.SetIndexBuffer(BufferHandle::Invalid());
     cmd.TransitionResource(ms.a, ResourceState::IndexBuffer, ResourceState::UnorderedAccess);
     const auto bindView = [&](PipelineHandle pipeline, BufferHandle indices) {
         cmd.SetPipeline(pipeline);
@@ -1134,6 +1153,9 @@ void GpuOcclusion::RecordMeshletPhase2(ICommandList& cmd, View& view)
     if (!ms.active)
         return;
     const uint32_t jobCount = static_cast<uint32_t>(ms.cpuJobs.size());
+    // An earlier pass may still have a cull index buffer bound for input (D3D11
+    // keeps that across frames); it is written here.
+    cmd.SetIndexBuffer(BufferHandle::Invalid());
     cmd.TransitionResource(ms.b, ResourceState::IndexBuffer, ResourceState::UnorderedAccess);
     const auto bindView = [&](PipelineHandle pipeline) {
         cmd.SetPipeline(pipeline);

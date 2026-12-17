@@ -39,7 +39,8 @@ struct alignas(16) MeshletCullObjectConstants
 {
     float world[16];
     uint32_t object[4];      // meshlets, job, flags, unused
-    float scale[4];          // largest axis scale
+    float scale[4];          // x: bound of the largest stretch of world (radius scale)
+    float cameraLocal[4];    // cone test in object space: camera (w 1) or view direction (w 0)
 };
 static_assert(sizeof(MeshletCullObjectConstants) <= kConstantBufferAlignment);
 
@@ -51,15 +52,24 @@ inline constexpr uint32_t kMeshletObjectCone = 1u;
 // becomes (0, 0, 0, 1) and culls nothing.
 void MeshletFrustumPlanes(const float viewProj[16], float planes[6][4]) noexcept;
 
-// Length of the longest of the three axes of the upper 3x3 of world (radius scale).
+// Upper bound of the largest stretch of the upper 3x3 of world (radius scale):
+// the axis length for rotation with any axis scale, also safe with shear.
 [[nodiscard]] float MeshletMaxAxisScale(const float world[16]) noexcept;
 
 // Whether the cone test may cull meshlets of an object: only front faces
 // counter-clockwise with back faces culled (the meshoptimizer convention in the
-// right-handed space of the engine), solid fill, and a world matrix that neither
-// mirrors (negative determinant) nor scales the axes differently (the cone would
-// not stay a cone).
+// right-handed space of the engine), solid fill, and a world matrix that does not
+// mirror (negative determinant) and is invertible. The test runs in object space
+// (MeshletLocalCamera), where whether a face points away from the camera is the
+// same as in world space for any such matrix, also with non-uniform scale or shear.
 [[nodiscard]] bool MeshletConeAllowed(const float world[16], const RasterizerState& rasterizer) noexcept;
+
+// How the rays of a view run: from one camera position (perspective) or parallel
+// (orthographic, along direction). Unknown: neither can be read from viewProj
+// and forward; the cone test is then off for the view.
+enum class MeshletProjection : uint8_t { Perspective, Orthographic, Unknown };
+[[nodiscard]] MeshletProjection MeshletClassifyProjection(const float viewProj[16], const float forward[3],
+                                                          float direction[3]) noexcept;
 
 enum class MeshletCullResult : uint8_t { Visible, Empty, Frustum, Cone, Occluded };
 
@@ -70,11 +80,18 @@ struct MeshletCullView
     const float* viewProj = nullptr;
     float planes[6][4]{};
     float cameraPosition[3]{};
+    MeshletProjection projection = MeshletProjection::Perspective;
+    float viewDirection[3]{};   // orthographic: direction of the rays
     const hiz::HiZLayout* layout = nullptr;
     const std::vector<hiz::HiZTexel>* pyramid = nullptr;
     float depthWidth = 0.0f;
     float depthHeight = 0.0f;
 };
+// The camera of view in the object space of world: the position (out w 1) or for
+// an orthographic view the ray direction (out w 0). False when the cone test is
+// not possible (world not invertible, projection unknown).
+[[nodiscard]] bool MeshletLocalCamera(const float world[16], const MeshletCullView& view, float out[4]) noexcept;
+
 [[nodiscard]] MeshletCullResult MeshletCullCpu(const assets::Meshlet& meshlet, const assets::MeshletBounds& bounds,
                                                const float world[16], float maxScale, bool coneAllowed,
                                                const MeshletCullView& view);
