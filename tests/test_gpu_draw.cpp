@@ -906,19 +906,16 @@ void TestMeshletRanges(test::TestContext& ctx)
 
 void TestMeshletShadersCompile(test::TestContext& ctx)
 {
-    // Vulkan: the shared pipeline layout must expose the constant buffers of the
-    // kernels to compute (b2 per job, b3 per view), or they read zeros there.
+    // Vulkan: the shared pipeline layout must expose the constant buffer of the
+    // kernels (b3 per view) to compute, or they read zeros there.
     const PipelineBindingLayoutDesc layout = BuildEnginePipelineBindingLayout();
-    bool perJob = false, perView = false;
+    bool perView = false;
     for (uint32_t i = 0u; i < layout.rangeCount; ++i)
     {
         const BindingRangeDesc& range = layout.ranges[i];
-        if (range.type != DescriptorType::ConstantBuffer || !HasFlag(range.visibility, ShaderStageMask::Compute))
-            continue;
-        perJob = perJob || range.registerBase == BindingRegisterRanges::CB(CBSlots::PerMaterial);
-        perView = perView || range.registerBase == BindingRegisterRanges::CB(CBSlots::PerPass);
+        if (range.type == DescriptorType::ConstantBuffer && HasFlag(range.visibility, ShaderStageMask::Compute))
+            perView = perView || range.registerBase == BindingRegisterRanges::CB(CBSlots::PerPass);
     }
-    CHECK(ctx, perJob);
     CHECK(ctx, perView);
 
     const bool dxc = !FindShaderTool(ShaderTool::Dxc).path.empty();
@@ -1054,24 +1051,34 @@ void TestMeshletKernelsOnWarp(test::TestContext& ctx)
     const UINT meshletCount = static_cast<UINT>(ml.meshlets.size());
     const UINT vertexRefs = static_cast<UINT>(ml.meshletVertices.size());
     const UINT triangleBytes = static_cast<UINT>(ml.meshletTriangles.size());
-    auto meshlets = w.Make(ml.meshlets.data(), meshletCount * 16u, srvBind, structMisc, 16u);
-    auto bounds = w.Make(ml.bounds.data(), meshletCount * 48u, srvBind, structMisc, 48u);
-    auto vertices = w.Make(ml.meshletVertices.data(), vertexRefs * 4u, srvBind, rawMisc, 0u);
-    auto tris = w.Make(ml.meshletTriangles.data(), triangleBytes, srvBind, rawMisc, 0u);
-    auto meshletsSrv = w.Srv(meshlets.Get(), meshletCount, false);
-    auto boundsSrv = w.Srv(bounds.Get(), meshletCount, false);
-    auto verticesSrv = w.Srv(vertices.Get(), vertexRefs, true);
-    auto trisSrv = w.Srv(tris.Get(), triangleBytes / 4u, true);
+    // As in the meshlet pool: the submesh's data after other data (garbage here, so
+    // a wrong offset shows), all jobs in one dispatch.
+    constexpr uint32_t kMeshletPad = 5u, kVertexPad = 7u, kTriangleWordPad = 3u;
+    std::vector<assets::Meshlet> poolMeshlets(kMeshletPad, assets::Meshlet{ 0u, 0u, 64u, 124u });
+    poolMeshlets.insert(poolMeshlets.end(), ml.meshlets.begin(), ml.meshlets.end());
+    std::vector<assets::MeshletBounds> poolBounds(kMeshletPad);
+    for (assets::MeshletBounds& b : poolBounds)
+        b.radius = 1e6f;
+    poolBounds.insert(poolBounds.end(), ml.bounds.begin(), ml.bounds.end());
+    std::vector<uint32_t> poolVertices(kVertexPad, 0xBADu);
+    poolVertices.insert(poolVertices.end(), ml.meshletVertices.begin(), ml.meshletVertices.end());
+    std::vector<uint8_t> poolTriangles(kTriangleWordPad * 4u, 0xEEu);
+    poolTriangles.insert(poolTriangles.end(), ml.meshletTriangles.begin(), ml.meshletTriangles.end());
+    const UINT poolMeshletCount = static_cast<UINT>(poolMeshlets.size());
+    auto meshlets = w.Make(poolMeshlets.data(), poolMeshletCount * 16u, srvBind, structMisc, 16u);
+    auto bounds = w.Make(poolBounds.data(), poolMeshletCount * 48u, srvBind, structMisc, 48u);
+    auto vertices = w.Make(poolVertices.data(), static_cast<UINT>(poolVertices.size() * 4u), srvBind, rawMisc, 0u);
+    auto tris = w.Make(poolTriangles.data(), static_cast<UINT>(poolTriangles.size()), srvBind, rawMisc, 0u);
+    auto meshletsSrv = w.Srv(meshlets.Get(), poolMeshletCount, false);
+    auto boundsSrv = w.Srv(bounds.Get(), poolMeshletCount, false);
+    auto verticesSrv = w.Srv(vertices.Get(), static_cast<UINT>(poolVertices.size()), true);
+    auto trisSrv = w.Srv(tris.Get(), static_cast<UINT>(poolTriangles.size() / 4u), true);
+    (void)vertexRefs;
+    (void)triangleBytes;
 
     const uint32_t itemCount = 3u;
     const uint32_t capacity = triangles * 3u;
-    const std::array<mc::MeshletCullJob, 3> jobs = { {
-        { 1u, 0u, capacity, meshletCount },
-        { 0u, capacity, capacity, meshletCount },
-        { 2u, 2u * capacity, 3u, meshletCount } } };
     const uint32_t totalIndices = 2u * capacity + 3u + 64u;   // + sentinels past the last range
-    auto jobsBuffer = w.Make(jobs.data(), static_cast<UINT>(sizeof(jobs)), srvBind, structMisc, 16u);
-    auto jobsSrv = w.Srv(jobsBuffer.Get(), 3u, false);
 
     // Argument records as the instance culling leaves them: instance counts set
     // (item 0 not drawn), index counts and first index of the item.
@@ -1118,18 +1125,30 @@ void TestMeshletKernelsOnWarp(test::TestContext& ctx)
     viewConstants.layout = hiz::MakeHiZLayoutConstants(sky.layout);
     auto viewCb = w.Make(&viewConstants, static_cast<UINT>((sizeof(viewConstants) + 15u) & ~size_t(15u)),
                          D3D11_BIND_CONSTANT_BUFFER, 0u, 0u);
-    std::array<ComPtr<ID3D11Buffer>, 3> objectCb;
+    // Jobs: item 1 the sphere, item 0 not drawn, item 2 a range too small (overflow).
+    std::array<mc::MeshletCullJob, 3> jobs{};
+    const uint32_t jobItems[3] = { 1u, 0u, 2u };
+    const uint32_t jobFirst[3] = { 0u, capacity, 2u * capacity };
+    const uint32_t jobCapacity[3] = { capacity, capacity, 3u };
     for (uint32_t j = 0u; j < 3u; ++j)
     {
-        mc::MeshletCullObjectConstants object{};
-        std::memcpy(object.world, world, sizeof(world));
-        object.object[0] = meshletCount;
-        object.object[1] = j;
-        object.object[2] = mc::kMeshletObjectCone;
-        object.scale[0] = 1.0f;
-        CHECK(ctx, mc::MeshletLocalCamera(world, CullView(vp), object.cameraLocal));
-        objectCb[j] = w.Make(&object, static_cast<UINT>(sizeof(object)), D3D11_BIND_CONSTANT_BUFFER, 0u, 0u);
+        mc::MeshletCullJob& job = jobs[j];
+        job.itemIndex = jobItems[j];
+        job.firstIndex = jobFirst[j];
+        job.capacity = jobCapacity[j];
+        job.meshletCount = meshletCount;
+        job.firstThread = j * meshletCount;
+        job.meshletFirst = kMeshletPad;
+        job.vertexFirst = kVertexPad;
+        job.triangleByteOffset = kTriangleWordPad * 4u;
+        CHECK(ctx, mc::MeshletJobSetObject(job, world, true, CullView(vp)));
     }
+    viewConstants.counts[3] = 3u * meshletCount;
+    viewCb = w.Make(&viewConstants, static_cast<UINT>((sizeof(viewConstants) + 15u) & ~size_t(15u)),
+                    D3D11_BIND_CONSTANT_BUFFER, 0u, 0u);
+    auto jobsBuffer = w.Make(jobs.data(), static_cast<UINT>(sizeof(jobs)), srvBind, structMisc,
+                             static_cast<UINT>(sizeof(mc::MeshletCullJob)));
+    auto jobsSrv = w.Srv(jobsBuffer.Get(), 3u, false);
     CHECK(ctx, w.ok);
     if (!w.ok)
         return;
@@ -1144,14 +1163,7 @@ void TestMeshletKernelsOnWarp(test::TestContext& ctx)
         w.context->CSSetUnorderedAccessViews(0u, 3u, uavs, nullptr);
         w.context->CSSetShader(shaders[kernel].Get(), nullptr, 0u);
         if (kernel == 1u || kernel == 2u)
-        {
-            for (uint32_t j = 0u; j < 3u; ++j)
-            {
-                ID3D11Buffer* object = objectCb[j].Get();
-                w.context->CSSetConstantBuffers(2u, 1u, &object);
-                w.context->Dispatch((meshletCount + 63u) / 64u, 1u, 1u);
-            }
-        }
+            w.context->Dispatch((3u * meshletCount + 63u) / 64u, 1u, 1u);   // all jobs at once
         else
             w.context->Dispatch(1u, 1u, 1u);
     };

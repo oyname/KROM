@@ -40,6 +40,7 @@
 #include "addons/forward/ForwardTonemapJson.hpp"
 #include "addons/forward/ForwardColorGrading.hpp"
 #include "addons/forward/GpuDrawSettings.hpp"
+#include "renderer/RangeAllocator.hpp"
 #include "NullDevice.hpp"
 #include "addons/script/ScriptColorGrading.hpp"
 #include "addons/gtao/GtaoPass.hpp"
@@ -7102,6 +7103,45 @@ static void TestGpuResourceRuntimeSeparatesMeshBuffersByLayout(test::TestContext
     device.Shutdown();
 }
 
+static void TestRangeAllocator(test::TestContext& ctx)
+{
+    RangeAllocator a;
+    CHECK_EQ(ctx, a.Allocate(1u), RangeAllocator::kNone);   // capacity 0
+    a.Reset(100u);
+    CHECK_EQ(ctx, a.Allocate(0u), RangeAllocator::kNone);
+    const uint32_t r0 = a.Allocate(30u);
+    const uint32_t r1 = a.Allocate(30u);
+    const uint32_t r2 = a.Allocate(30u);
+    CHECK_EQ(ctx, r0, 0u);
+    CHECK_EQ(ctx, r1, 30u);
+    CHECK_EQ(ctx, r2, 60u);
+    CHECK_EQ(ctx, a.Allocate(11u), RangeAllocator::kNone);   // 10 left
+    CHECK_EQ(ctx, a.Allocate(10u), 90u);                     // exactly full
+    CHECK_EQ(ctx, a.FreeTotal(), 0ull);
+    a.Free(r1, 30u);
+    CHECK_EQ(ctx, a.Allocate(31u), RangeAllocator::kNone);
+    a.Free(r1, 30u);                                         // double free: ignored
+    CHECK_EQ(ctx, a.FreeTotal(), 30ull);
+    a.Free(r0, 30u);                                         // merges with the next
+    CHECK_EQ(ctx, a.FreeRangeCount(), size_t(1));
+    a.Free(r2, 30u);                                         // merges with the previous
+    CHECK_EQ(ctx, a.FreeRangeCount(), size_t(1));
+    CHECK_EQ(ctx, a.FreeTotal(), 90ull);
+    CHECK_EQ(ctx, a.Allocate(90u), 0u);
+    a.Free(95u, 10u);                                        // past the end: ignored
+    a.Free(0u, 0u);
+    a.Free(0u, 45u);
+    a.Free(50u, 40u);                                        // gap 45..50 stays used
+    CHECK_EQ(ctx, a.FreeRangeCount(), size_t(2));
+    a.Free(40u, 10u);                                        // overlaps the free 0..45: ignored
+    a.Free(85u, 10u);                                        // overlaps the free 50..90: ignored
+    CHECK_EQ(ctx, a.FreeTotal(), 85ull);
+    CHECK_EQ(ctx, a.Allocate(46u), RangeAllocator::kNone);   // no single range is that long
+    CHECK_EQ(ctx, a.Allocate(45u), 0u);
+    CHECK_EQ(ctx, a.Allocate(40u), 50u);
+    CHECK_EQ(ctx, a.FreeTotal(), 0ull);
+}
+
 static void TestGpuResourceRuntimeUploadsMeshletsOncePerSubmesh(test::TestContext& ctx)
 {
     RecordingComputeDevice device;
@@ -7143,10 +7183,12 @@ static void TestGpuResourceRuntimeUploadsMeshletsOncePerSubmesh(test::TestContex
         CHECK_EQ(ctx, gpu->meshletCount, static_cast<uint32_t>(grid.meshlets.meshlets.size()));
         CHECK_EQ(ctx, gpu->triangleCount, 2048u);
 
-        const auto* meshlets = device.GetBuffer(gpu->meshletBuffer);
-        const auto* bounds   = device.GetBuffer(gpu->meshletBoundsBuffer);
-        const auto* verts    = device.GetBuffer(gpu->meshletVertexBuffer);
-        const auto* tris     = device.GetBuffer(gpu->meshletTriangleBuffer);
+        // Im gemeinsamen Pool: der Eintrag nennt seinen Teil der vier Buffer.
+        const GpuResourceRuntime::MeshletPoolBuffers& pool = runtime.GetMeshletPool();
+        const auto* meshlets = device.GetBuffer(pool.meshlets);
+        const auto* bounds   = device.GetBuffer(pool.bounds);
+        const auto* verts    = device.GetBuffer(pool.vertices);
+        const auto* tris     = device.GetBuffer(pool.triangles);
         CHECK(ctx, meshlets && bounds && verts && tris);
         if (meshlets && bounds && verts && tris)
         {
@@ -7156,8 +7198,31 @@ static void TestGpuResourceRuntimeUploadsMeshletsOncePerSubmesh(test::TestContex
             CHECK(ctx, verts->desc.type == BufferType::Raw);
             CHECK(ctx, tris->desc.type == BufferType::Raw);
             CHECK(ctx, HasFlag(tris->desc.usage, ResourceUsage::ShaderResource));
-            CHECK_EQ(ctx, tris->desc.byteSize, static_cast<uint64_t>(grid.meshlets.meshletTriangles.size()));
+            CHECK(ctx, tris->desc.byteSize >= gpu->triangleByteOffset + grid.meshlets.meshletTriangles.size());
             CHECK_EQ(ctx, tris->desc.byteSize % 4u, 0ull);
+            CHECK(ctx, meshlets->desc.byteSize >= (uint64_t(gpu->meshletFirst) + gpu->meshletCount) * 16u);
+            CHECK(ctx, verts->desc.byteSize >=
+                       (uint64_t(gpu->vertexFirst) + grid.meshlets.meshletVertices.size()) * 4u);
+        }
+        CHECK_EQ(ctx, gpu->triangleByteOffset % 4u, 0u);
+        CHECK_EQ(ctx, gpu->poolGeneration, pool.generation);
+        // Die vier Kopien landen an den Offsets des Eintrags; der Pool war neu (CopyDest).
+        {
+            const auto& pending = runtime.GetPendingBufferUploads();
+            CHECK_EQ(ctx, pending.size(), size_t(4));
+            if (pending.size() == 4u)
+            {
+                CHECK(ctx, pending[0].destinationBuffer == pool.meshlets);
+                CHECK_EQ(ctx, pending[0].destinationOffset, uint64_t(gpu->meshletFirst) * 16u);
+                CHECK_EQ(ctx, pending[1].destinationOffset, uint64_t(gpu->meshletFirst) * 48u);
+                CHECK_EQ(ctx, pending[2].destinationOffset, uint64_t(gpu->vertexFirst) * 4u);
+                CHECK_EQ(ctx, pending[3].destinationOffset, uint64_t(gpu->triangleByteOffset));
+                for (const auto& upload : pending)
+                {
+                    CHECK(ctx, upload.destinationStateBeforeCopy == ResourceState::CopyDest);
+                    CHECK(ctx, upload.destinationStateAfterCopy == ResourceState::ShaderRead);
+                }
+            }
         }
 
         // Zweiter Aufruf trifft den Cache.
@@ -7185,10 +7250,14 @@ static void TestGpuResourceRuntimeUploadsMeshletsOncePerSubmesh(test::TestContex
         }
         CHECK(ctx, runtime.ConsumeMeshletUploadRequests().empty());
 
-        // Nach einem Reload (neue geometryRevision) werden die Buffer ersetzt,
-        // Zähler und Speicherbuchhaltung bleiben konsistent.
-        const BufferHandle oldMeshlets = gpu->meshletBuffer;
+        // Nach einem Reload (neue geometryRevision) bekommt das Submesh neue Bereiche
+        // im selben Pool; die alten gibt es erst zurück, wenn die GPU die Frames, die
+        // sie lesen konnten, fertig hat (Frame 5 abgeschickt, 4 fertig).
+        const uint32_t oldFirst = gpu->meshletFirst;
+        const BufferHandle poolMeshlets = runtime.GetMeshletPool().meshlets;
         const uint64_t deviceBytes = runtime.GetStats().deviceLocalBytes;
+        runtime.EndFrame(5u);
+        runtime.BeginFrame(4u);
         registry.NotifyMeshReloaded(meshHandle);
         // Veraltete Revision: der Lookup des Cullings liefert nichts (alter Pfad),
         // bis die Upload-Stufe neu hochgeladen hat; er lädt selbst nicht hoch.
@@ -7199,9 +7268,12 @@ static void TestGpuResourceRuntimeUploadsMeshletsOncePerSubmesh(test::TestContex
         CHECK(ctx, reloaded != nullptr);
         if (reloaded)
         {
-            CHECK(ctx, reloaded->meshletBuffer.IsValid());
-            CHECK(ctx, !(reloaded->meshletBuffer == oldMeshlets));
+            CHECK(ctx, runtime.GetMeshletPool().meshlets == poolMeshlets);
+            CHECK(ctx, reloaded->meshletFirst != oldFirst);        // alter Bereich noch in Benutzung
             CHECK_EQ(ctx, runtime.GetStats().deviceLocalBytes, deviceBytes);
+            // Folge-Uploads in den schon beschriebenen Pool: vorher ShaderRead.
+            const auto& pending = runtime.GetPendingBufferUploads();
+            CHECK(ctx, !pending.empty() && pending.back().destinationStateBeforeCopy == ResourceState::ShaderRead);
             CHECK(ctx, runtime.GetOrUploadMeshlets(meshHandle, 0u, registry) == reloaded);
             CHECK(ctx, runtime.FindMeshlets(meshHandle, 0u, registry) == reloaded);
         }
@@ -7225,14 +7297,53 @@ static void TestGpuResourceRuntimeUploadsMeshletsOncePerSubmesh(test::TestContex
         CHECK(ctx, runtime.FindMeshlets(secondHandle, 0u, registry) == nullptr);
         CHECK_EQ(ctx, runtime.GetPendingBufferUploads().size(), pendingBefore);
         CHECK_EQ(ctx, runtime.GetStats().liveMeshBuffers, 4u);
-        // Nur die zwei Staging-Buffer der gescheiterten Kopien bleiben (frame-lokal).
+        // Nur die zwei Staging-Buffer der gescheiterten Kopien sind neu (frame-lokal).
         CHECK_EQ(ctx, device.BufferCount(), buffersBefore + 2u);
         device.stagingCreatesBeforeFail = ~0u;
         const auto* retried = runtime.GetOrUploadMeshlets(secondHandle, 0u, registry);
         CHECK(ctx, retried != nullptr);
         CHECK(ctx, runtime.FindMeshlets(secondHandle, 0u, registry) == retried);
         CHECK_EQ(ctx, runtime.GetPendingBufferUploads().size(), pendingBefore + 4u);
-        CHECK_EQ(ctx, runtime.GetStats().liveMeshBuffers, 8u);
+        CHECK_EQ(ctx, runtime.GetStats().liveMeshBuffers, 4u);
+
+        // Frame 5 fertig: der alte Bereich des neu geladenen Mesh ist wieder frei.
+        runtime.EndFrame(6u);
+        runtime.BeginFrame(6u);
+        auto third = std::make_unique<assets::MeshAsset>();
+        third->debugName = "MeshletRuntimeMesh3";
+        third->state     = assets::AssetState::Loaded;
+        third->submeshes = { grid };
+        const MeshHandle thirdHandle = registry.GetOrAddMesh("meshlet_runtime3.mesh", std::move(third));
+        const auto* reused = runtime.GetOrUploadMeshlets(thirdHandle, 0u, registry);
+        CHECK(ctx, reused != nullptr && reused->meshletFirst == 0u);
+
+        // Voll: der Pool wächst (neue Buffer, Generation + 1); die alten Einträge
+        // verfallen und werden auf Anfrage neu hochgeladen.
+        const uint32_t generation = runtime.GetMeshletPool().generation;
+        const BufferHandle oldPool = runtime.GetMeshletPool().meshlets;
+        std::vector<MeshHandle> many;
+        for (uint32_t i = 0u; i < 300u && runtime.GetMeshletPool().generation == generation; ++i)
+        {
+            auto copy = std::make_unique<assets::MeshAsset>();
+            copy->debugName = "MeshletPoolFill";
+            copy->state     = assets::AssetState::Loaded;
+            copy->submeshes = { grid };
+            many.push_back(registry.GetOrAddMesh("meshlet_fill_" + std::to_string(i) + ".mesh", std::move(copy)));
+            CHECK(ctx, runtime.GetOrUploadMeshlets(many.back(), 0u, registry) != nullptr);
+        }
+        CHECK_EQ(ctx, runtime.GetMeshletPool().generation, generation + 1u);
+        CHECK(ctx, !(runtime.GetMeshletPool().meshlets == oldPool));
+        CHECK_EQ(ctx, runtime.GetStats().liveMeshBuffers, 4u);
+        CHECK(ctx, runtime.FindMeshlets(many.front(), 0u, registry) == nullptr);
+        CHECK(ctx, runtime.FindMeshlets(thirdHandle, 0u, registry) == nullptr);
+        CHECK(ctx, runtime.FindMeshlets(many.back(), 0u, registry) != nullptr);
+        // Keine Kopie mehr in den alten Pool.
+        bool oldCopies = false;
+        for (const auto& upload : runtime.GetPendingBufferUploads())
+            oldCopies = oldCopies || upload.destinationBuffer == oldPool;
+        CHECK(ctx, !oldCopies);
+        const auto* again = runtime.GetOrUploadMeshlets(thirdHandle, 0u, registry);
+        CHECK(ctx, again != nullptr && again->poolGeneration == generation + 1u);
     }
 
     runtime.Shutdown();
@@ -8973,6 +9084,7 @@ int RunRendererTests()
         .Add("GPU resource runtime keeps kept-alive targets", TestGpuResourceRuntimeKeepAliveExtendsSpan)
         .Add("GPU resource runtime separates mesh buffers by layout", TestGpuResourceRuntimeSeparatesMeshBuffersByLayout)
         .Add("GPU resource runtime raw fast path", TestGpuResourceRuntimeRawFastPath)
+        .Add("Range allocator: first fit, merge, guards", TestRangeAllocator)
         .Add("GPU resource runtime uploads meshlets once per submesh", TestGpuResourceRuntimeUploadsMeshletsOncePerSubmesh)
         .Add("GPU resource runtime reuploads reimported mesh", TestGpuResourceRuntimeReuploadsReimportedMesh)
         .Add("RenderSystem closed loop",   TestRenderSystemLoop)

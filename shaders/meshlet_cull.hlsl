@@ -3,14 +3,17 @@
 //
 //   KROM_MESHLET_INIT    per job: index counts of the job's three argument records to 0,
 //                        firstIndex to the job's range; clears the meshlet counters
-//   KROM_MESHLET_PHASE1  per meshlet of one job: frustum and cone test for the depth
+//   KROM_MESHLET_PHASE1  per meshlet of all jobs: frustum and cone test for the depth
 //                        prepass of phase 1 -> index buffer A, record of region 0
-//   KROM_MESHLET_PHASE2  per meshlet of one job: frustum, cone and Hi-Z against the
+//   KROM_MESHLET_PHASE2  per meshlet of all jobs: frustum, cone and Hi-Z against the
 //                        pyramid of the phase 1 depth -> index buffer B, record of region 2
 //   KROM_MESHLET_FINISH1 per job: a count of region 0 past the job's range becomes 0
 //   KROM_MESHLET_FINISH2 per job: the same for region 2; the late prepass (region 1)
 //                        draws the same indices as the opaque pass (region 2)
 //
+// One dispatch covers the meshlets of every job: thread t belongs to the last job with
+// firstThread <= t (binary search over the jobs). The meshlet data of all submeshes
+// lives in one pool (GpuResourceRuntime::MeshletPoolBuffers), a job names its part.
 // A job is an opaque item with one instance whose submesh has meshlets. Its argument
 // records are those of the instance culling (RecordAddress, 20 bytes each): this code
 // only writes their index count and first index, the instance count stays the one the
@@ -43,12 +46,22 @@ struct MeshletBounds       // 48 bytes, scalars: std430 would align a float3 to 
     float axisX, axisY, axisZ, pad;
 };
 
-struct MeshletJob
+struct MeshletJob          // 128 bytes, MeshletCullJob (addons/forward/MeshletCull.hpp)
 {
-    uint itemIndex;      // record of the item in each region
-    uint firstIndex;     // range in index buffer A and B
-    uint capacity;       // indices of the range (all triangles * 3)
-    uint meshletCount;
+    uint   itemIndex;          // record of the item in each region
+    uint   firstIndex;         // range in index buffer A and B
+    uint   capacity;           // indices of the range (all triangles * 3)
+    uint   meshletCount;
+    uint   firstThread;        // meshlets of the jobs before
+    uint   meshletFirst;       // in gMeshlets / gBounds
+    uint   vertexFirst;        // uint in gMeshletVertices
+    uint   triangleByteOffset; // byte in gMeshletTriangles
+    uint4  flags;              // x: MESHLET_JOB_CONE
+    float4 world0;             // rows of the world matrix
+    float4 world1;
+    float4 world2;
+    float4 cameraLocal;        // object space: camera (w 1) or ray direction (w 0)
+    float4 scale;              // x bound of the largest stretch of the world matrix
 };
 
 cbuffer MeshletView : register(b3)
@@ -56,21 +69,13 @@ cbuffer MeshletView : register(b3)
     float4x4  gViewProj;      // FrameConstants::viewProjMatrix
     float4    gPlanes[6];     // normalized, inside: dot(xyz, p) + w >= 0
     float4    gCameraPos;     // xyz
-    uint4     gViewCounts;    // x jobs, y items (records per region), z flags
+    uint4     gViewCounts;    // x jobs, y items (records per region), z flags, w threads
     float4    gDepthSize;     // xy depth size of the pyramid
     HiZLayout gLayout;        // pyramid of the phase 1 depth
 };
 
-cbuffer MeshletObject : register(b2)
-{
-    float4x4 gWorld;
-    uint4    gObject;         // x meshlets, y job, z flags
-    float4   gScale;          // x bound of the largest stretch of gWorld
-    float4   gCameraLocal;    // object space: camera (w 1) or ray direction (w 0)
-};
-
 #define MESHLET_VIEW_STATS 1u
-#define MESHLET_OBJECT_CONE 1u
+#define MESHLET_JOB_CONE 1u
 
 KROM_BUFFER_SRV(StructuredBuffer<Meshlet>, gMeshlets, 10);
 KROM_BUFFER_SRV(StructuredBuffer<MeshletBounds>, gBounds, 11);
@@ -143,22 +148,41 @@ void main(uint3 id : SV_DispatchThreadID)
 #define MESHLET_REGION 2u
 #endif
 
-uint TriangleByte(uint offset)
+uint TriangleByte(uint offset)   // byte in the pool
 {
     return (gMeshletTriangles.Load(offset & ~3u) >> ((offset & 3u) * 8u)) & 0xFFu;
+}
+
+// The job of a thread: the last one with firstThread <= thread (ascending).
+uint FindJob(uint thread)
+{
+    uint lo = 0u;
+    uint hi = gViewCounts.x - 1u;
+    while (lo < hi)
+    {
+        const uint mid = (lo + hi + 1u) >> 1u;
+        if (gJobs[mid].firstThread <= thread)
+            lo = mid;
+        else
+            hi = mid - 1u;
+    }
+    return lo;
 }
 
 [numthreads(KROM_MESHLET_GROUP, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
-    if (id.x >= gObject.x)
+    if (id.x >= gViewCounts.w || gViewCounts.x == 0u)
         return;
-    const MeshletJob job = gJobs[gObject.y];
+    const MeshletJob job = gJobs[FindJob(id.x)];
+    const uint local = id.x - job.firstThread;
+    if (local >= job.meshletCount)
+        return;
     const uint record = RecordAddress(MESHLET_REGION, job.itemIndex);
     if (gArgs.Load(record + 4u) == 0u)
         return;   // the instance is not drawn in this phase
-    const Meshlet m = gMeshlets[id.x];
-    const MeshletBounds b = gBounds[id.x];
+    const Meshlet m = gMeshlets[job.meshletFirst + local];
+    const MeshletBounds b = gBounds[job.meshletFirst + local];
 #if defined(KROM_MESHLET_PHASE2)
     const bool stats = (gViewCounts.z & MESHLET_VIEW_STATS) != 0u;
     if (stats)
@@ -168,19 +192,21 @@ void main(uint3 id : SV_DispatchThreadID)
     }
 #endif
 
-    const float3 center = mul(gWorld, float4(b.centerX, b.centerY, b.centerZ, 1.0f)).xyz;
-    const float radius = b.radius * gScale.x;
+    const float4 localCenter = float4(b.centerX, b.centerY, b.centerZ, 1.0f);
+    const float3 center = float3(dot(job.world0, localCenter), dot(job.world1, localCenter),
+                                 dot(job.world2, localCenter));
+    const float radius = b.radius * job.scale.x;
     bool visible = m.triangleCount > 0u;
     [unroll]
     for (uint p = 0u; p < 6u; ++p)
         visible = visible && dot(gPlanes[p].xyz, center) + gPlanes[p].w >= -radius;
-    if (visible && (gObject.z & MESHLET_OBJECT_CONE) != 0u && b.coneCutoff < 1.0f)
+    if (visible && (job.flags.x & MESHLET_JOB_CONE) != 0u && b.coneCutoff < 1.0f)
     {
         // In object space: whether a face points away from the camera does not change
         // with the world matrix (non-uniform scale, shear), the cone stays a cone.
         const float3 apex = float3(b.apexX, b.apexY, b.apexZ);
         const float3 axis = float3(b.axisX, b.axisY, b.axisZ);
-        const float3 view = gCameraLocal.w > 0.5f ? apex - gCameraLocal.xyz : gCameraLocal.xyz;
+        const float3 view = job.cameraLocal.w > 0.5f ? apex - job.cameraLocal.xyz : job.cameraLocal.xyz;
         const float axisLength = length(axis);
         const float viewLength = length(view);
         if (axisLength > 1e-8f && viewLength > 1e-8f &&
@@ -213,8 +239,8 @@ void main(uint3 id : SV_DispatchThreadID)
         [unroll]
         for (uint k = 0u; k < 3u; ++k)
         {
-            const uint local = TriangleByte(m.triangleOffset + t * 3u + k);
-            const uint vertex = gMeshletVertices.Load((m.vertexOffset + local) * 4u);
+            const uint corner = TriangleByte(job.triangleByteOffset + m.triangleOffset + t * 3u + k);
+            const uint vertex = gMeshletVertices.Load((job.vertexFirst + m.vertexOffset + corner) * 4u);
             gIndices.Store((first + t * 3u + k) * 4u, vertex);
         }
     }

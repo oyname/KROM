@@ -3,6 +3,7 @@
 #include "rendergraph/CompiledFrame.hpp"
 #include "rendergraph/RenderGraph.hpp"
 #include "renderer/IDevice.hpp"
+#include "renderer/RangeAllocator.hpp"
 #include "renderer/RenderWorldViews.hpp"
 #include <atomic>
 #include <mutex>
@@ -42,21 +43,33 @@ public:
         uint64_t     vertexBytes = 0u;
     };
 
-    // GPU-Kopie der Meshlet-Daten eines Submesh (layout-unabhängig, ein Eintrag pro Submesh).
-    // Alle Buffer im Zustand ShaderRead; Layout siehe assets/MeshletTypes.hpp.
+    // Meshlet-Pool: die Meshlet-Daten aller Submeshes in vier gemeinsamen Buffern
+    // (Zustand ShaderRead), damit das Culling alle Objekte mit einem Dispatch
+    // testet. Layout siehe assets/MeshletTypes.hpp. Wächst der Pool, entstehen neue
+    // Buffer (generation + 1) und alle Einträge werden neu hochgeladen.
+    struct MeshletPoolBuffers
+    {
+        BufferHandle meshlets;    // Structured<Meshlet>,       16 B
+        BufferHandle bounds;      // Structured<MeshletBounds>, 48 B
+        BufferHandle vertices;    // Raw, uint32 pro Referenz
+        BufferHandle triangles;   // Raw, 3 Bytes/Dreieck, 4-Byte-aligned pro Meshlet
+        uint32_t generation = 0u;
+    };
+
+    // Meshlet-Daten eines Submesh im Pool (layout-unabhängig, ein Eintrag pro Submesh).
+    // Die Offsets der Meshlets (Meshlet::vertexOffset, triangleOffset) gelten ab
+    // vertexFirst bzw. triangleByteOffset.
     struct GpuMeshletEntry
     {
-        BufferHandle meshletBuffer;          // Structured<Meshlet>,       16 B
-        BufferHandle meshletBoundsBuffer;    // Structured<MeshletBounds>, 48 B
-        BufferHandle meshletVertexBuffer;    // Raw, uint32 pro Referenz
-        BufferHandle meshletTriangleBuffer;  // Raw, 3 Bytes/Dreieck, 4-Byte-aligned pro Meshlet
+        uint32_t     meshletFirst       = 0u;   // Element in meshlets / bounds
+        uint32_t     vertexFirst        = 0u;   // uint32 in vertices
+        uint32_t     triangleByteOffset = 0u;   // Byte in triangles, 4-Byte-aligned
         uint32_t     meshletCount  = 0u;
         uint32_t     triangleCount = 0u;
+        uint32_t     vertexRefCount = 0u;
+        uint32_t     triangleWords  = 0u;       // uint32 in triangles
+        uint32_t     poolGeneration = 0u;
         uint64_t     geometryRevision = 0u;  // MeshAsset::geometryRevision beim Upload
-        uint64_t     meshletBytes   = 0u;
-        uint64_t     boundsBytes    = 0u;
-        uint64_t     vertexRefBytes = 0u;
-        uint64_t     triangleBytes  = 0u;
         bool         uploaded      = false;
     };
 
@@ -125,13 +138,15 @@ public:
                                      const char* debugName = "FrameBuffer");
     void UploadBuffer(BufferHandle dst, const void* data,
                       size_t byteSize, size_t dstOffset = 0u);
-    // false: nothing queued (no staging memory, invalid arguments).
+    // false: nothing queued (no staging memory, invalid arguments). dstStateBeforeCopy:
+    // the state of dst when the copy runs (CopyDest for a new buffer).
     bool EnqueueBufferUpload(BufferHandle dst,
                              const void* data,
                              size_t byteSize,
                              size_t dstOffset,
                              ResourceState dstStateAfterCopy,
-                             const char* debugName = "BufferUpload");
+                             const char* debugName = "BufferUpload",
+                             ResourceState dstStateBeforeCopy = ResourceState::CopyDest);
 
     // Alloziert einen frame-lokalen Constant-Buffer-Arena für elementCount Elemente.
     // Stride wird auf kConstantBufferAlignment aufgerundet (DX12/Vulkan-kompatibel).
@@ -183,6 +198,8 @@ public:
     // must not upload (their copies would come after the frame's upload copies).
     [[nodiscard]] const GpuMeshletEntry* FindMeshlets(MeshHandle mesh, uint32_t submeshIndex,
                                                       const assets::AssetRegistry& registry) const;
+    // Die Buffer des Meshlet-Pools (ungültig, solange nichts hochgeladen wurde).
+    [[nodiscard]] const MeshletPoolBuffers& GetMeshletPool() const noexcept { return m_meshletPool; }
     // Asks the next CommitUploads, of whichever view comes first, to upload the
     // meshlets of this submesh; a view only asks for what it draws, and another
     // view cannot use the request up for its own meshes. Thread safe.
@@ -312,8 +329,13 @@ private:
     // Legt einen GPU-only Shader-Buffer an (Zustand CopyDest); Upload macht der Aufrufer.
     [[nodiscard]] BufferHandle CreateStaticShaderBuffer(BufferType type, uint32_t stride,
                                                         uint64_t byteSize, const std::string& debugName);
-    // Gibt die Buffer eines Meshlet-Eintrags frei; deferred: erst nach der GPU.
+    // Gibt die Pool-Bereiche eines Meshlet-Eintrags frei; deferred: erst nach der GPU.
     void ReleaseMeshletEntry(GpuMeshletEntry& entry, bool deferred);
+    // Pool mit mindestens so viel freiem Platz (neue, größere Buffer: alle Einträge
+    // verfallen). false: Buffer nicht anlegbar.
+    bool GrowMeshletPool(uint32_t meshlets, uint32_t vertexRefs, uint32_t triangleWords);
+    void DestroyMeshletPool(bool deferred);
+    void RetireMeshletRanges(uint64_t completedFenceValue);
 
     // Interne Impl, die von beiden GetOrUploadMesh-Überladungen verwendet wird.
     [[nodiscard]] const GpuMeshEntry* GetOrUploadMeshImpl(
@@ -343,6 +365,27 @@ private:
 
     Stats m_stats{};
     bool  m_meshletDebugOrder = false;
+    struct MeshletPoolState
+    {
+        RangeAllocator meshlets;
+        RangeAllocator vertices;
+        RangeAllocator triangles;
+        bool meshletsWritten = false;    // false: Buffer noch im Zustand CopyDest
+        bool boundsWritten = false;
+        bool verticesWritten = false;
+        bool trianglesWritten = false;
+    };
+    struct RetiringMeshletRanges
+    {
+        uint32_t meshletFirst, meshletCount;
+        uint32_t vertexFirst, vertexCount;
+        uint32_t triangleFirst, triangleCount;   // in uint32
+        uint32_t generation;
+        uint64_t retireAfterFence;
+    };
+    MeshletPoolBuffers m_meshletPool;
+    MeshletPoolState   m_meshletPoolState;
+    std::vector<RetiringMeshletRanges> m_retiringMeshletRanges;
     std::mutex m_meshletRequestMutex;
     std::vector<uint64_t> m_meshletUploadRequests;   // keys as m_meshletCache
 };

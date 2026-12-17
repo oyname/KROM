@@ -134,19 +134,26 @@ public:
         uint32_t depthHeight = 0u;
 
         // Meshlet culling: empty (off) or one entry per opaque item; meshletCount
-        // 0 = the item is no job.
+        // 0 = the item is no job. The data lies in meshletPool
+        // (GpuResourceRuntime::MeshletPoolBuffers, GpuMeshletEntry).
         struct MeshletSource
         {
-            BufferHandle meshlets;    // GpuResourceRuntime::GpuMeshletEntry
-            BufferHandle bounds;
-            BufferHandle vertices;
-            BufferHandle triangles;
+            uint32_t meshletFirst = 0u;
+            uint32_t vertexFirst = 0u;
+            uint32_t triangleByteOffset = 0u;
             uint32_t meshletCount = 0u;
             uint32_t triangleCount = 0u;
             float world[16]{};
             bool coneAllowed = false;
         };
         std::vector<MeshletSource> meshlets;
+        struct MeshletPool
+        {
+            BufferHandle meshlets;
+            BufferHandle bounds;
+            BufferHandle vertices;
+            BufferHandle triangles;
+        } meshletPool;
         uint64_t meshletIndexBudget = 0u;   // indices per index buffer
         bool meshletStats = false;
     };

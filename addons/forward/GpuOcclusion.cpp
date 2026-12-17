@@ -54,10 +54,8 @@ constexpr uint32_t kMeshletSrvJobs = 15u;
 constexpr uint32_t kMeshletUavArgs = 0u;
 constexpr uint32_t kMeshletUavIndices = 1u;
 constexpr uint32_t kMeshletUavCounters = 2u;
-constexpr uint32_t kMeshletCbObject = CBSlots::PerMaterial;   // b2, a 256-byte range per job
 constexpr uint32_t kMeshletCbView = CBSlots::PerPass;         // b3
 // Per-job records per constant buffer: 64 KiB, what D3D11 binds at most.
-constexpr uint32_t kMeshletJobsPerChunk = 65536u / kConstantBufferAlignment;
 // Index buffer copies: a copy is written again only this many frames later.
 constexpr uint32_t kMeshletIndexCopies = IndirectArgsPool::kFramesInFlight;
 enum MeshletKernel : uint32_t { kMeshletInit, kMeshletPhase1, kMeshletPhase2, kMeshletFinish1, kMeshletFinish2,
@@ -305,28 +303,17 @@ namespace {
 // Meshlet culling of one view (see GpuOcclusion.hpp).
 struct MeshletViewState
 {
-    struct JobSource
-    {
-        BufferHandle meshlets;
-        BufferHandle bounds;
-        BufferHandle vertices;
-        BufferHandle triangles;
-        uint32_t meshletCount = 0u;
-    };
-
     std::array<GrowBuffer, kMeshletIndexCopies> indicesA;   // phase 1 (depth prepass)
     std::array<GrowBuffer, kMeshletIndexCopies> indicesB;   // phase 2 (late prepass, opaque)
     FrameRingBuffer jobs;
     FrameRingBuffer viewConstants;
-    std::vector<FrameRingBuffer> objectChunks;
-    std::vector<BufferHandle> objectBuffers;   // this frame, per chunk
+    GpuOcclusion::FrameInput::MeshletPool pool;   // this frame
+    uint32_t threads = 0u;                        // meshlets of all jobs
     BufferHandle jobsBuffer;
     BufferHandle viewBuffer;
     BufferHandle a;
     BufferHandle b;
     std::vector<MeshletCullJob> cpuJobs;
-    std::vector<MeshletCullObjectConstants> cpuObjects;
-    std::vector<JobSource> sources;   // per job
     std::vector<uint8_t> itemJobs;    // per item: 1 = draws from a / b
     bool active = false;              // jobs prepared this frame
     bool stats = false;
@@ -339,34 +326,23 @@ struct MeshletViewState
             g.Release(device);
         jobs.Release(device);
         viewConstants.Release(device);
-        for (FrameRingBuffer& ring : objectChunks)
-            ring.Release(device);
-        objectChunks.clear();
-        objectBuffers.clear();
-        sources.clear();
+        cpuJobs.clear();
         itemJobs.clear();
+        pool = {};
+        threads = 0u;
         active = false;
     }
 };
 
-// One dispatch per job, thread per meshlet; the pipeline and the view's
+// One dispatch for the meshlets of all jobs; the pipeline and the view's
 // bindings are set.
 void RecordMeshletJobs(ICommandList& cmd, const MeshletViewState& ms)
 {
-    for (size_t j = 0u; j < ms.sources.size(); ++j)
-    {
-        const MeshletViewState::JobSource& src = ms.sources[j];
-        const size_t chunk = j / kMeshletJobsPerChunk;
-        const uint32_t offset = static_cast<uint32_t>((j % kMeshletJobsPerChunk) * kConstantBufferAlignment);
-        cmd.SetConstantBufferRange(kMeshletCbObject,
-                                   BufferBinding{ ms.objectBuffers[chunk], offset, kConstantBufferAlignment },
-                                   ShaderStageMask::Compute);
-        cmd.SetShaderResource(kMeshletSrvMeshlets, src.meshlets, ShaderStageMask::Compute);
-        cmd.SetShaderResource(kMeshletSrvBounds, src.bounds, ShaderStageMask::Compute);
-        cmd.SetShaderResource(kMeshletSrvVertices, src.vertices, ShaderStageMask::Compute);
-        cmd.SetShaderResource(kMeshletSrvTriangles, src.triangles, ShaderStageMask::Compute);
-        cmd.Dispatch(Groups(src.meshletCount), 1u, 1u);
-    }
+    cmd.SetShaderResource(kMeshletSrvMeshlets, ms.pool.meshlets, ShaderStageMask::Compute);
+    cmd.SetShaderResource(kMeshletSrvBounds, ms.pool.bounds, ShaderStageMask::Compute);
+    cmd.SetShaderResource(kMeshletSrvVertices, ms.pool.vertices, ShaderStageMask::Compute);
+    cmd.SetShaderResource(kMeshletSrvTriangles, ms.pool.triangles, ShaderStageMask::Compute);
+    cmd.Dispatch(Groups(ms.threads), 1u, 1u);
 }
 
 // D3D11 drops a buffer bound as UAV from the input assembler (and the other way
@@ -554,14 +530,11 @@ bool GpuOcclusion::MeshletsPossible(IDevice& device)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     const ComputeRuntimeDesc compute = device.GetComputeRuntime();
-    // One constant buffer range per job: without range binding every dispatch
-    // would read the first record.
-    if (!device.SupportsDrawIndirect() || !compute.computePipelinesSupported || !compute.computeDispatchSupported ||
-        !device.SupportsFeature("constant_buffer_ranges"))
+    if (!device.SupportsDrawIndirect() || !compute.computePipelinesSupported || !compute.computeDispatchSupported)
     {
         if (!m_gpu->meshletWarned)
-            Debug::LogWarning("GpuOcclusion.cpp: meshlet culling needs compute, indirect draws and constant buffer "
-                              "ranges, it stays off on this device");
+            Debug::LogWarning("GpuOcclusion.cpp: meshlet culling needs compute and indirect draws, it stays off on "
+                              "this device");
         m_gpu->meshletWarned = true;
         return false;
     }
@@ -987,15 +960,20 @@ void GpuOcclusion::RecordMeshletPhase1(IDevice& device, ICommandList& cmd, View&
 
     // Jobs: cullable items with one instance and meshlet data that matches the
     // submesh (at most its triangles; the range holds them all).
+    const FrameInput::MeshletPool& pool = in.meshletPool;
+    if (!pool.meshlets.IsValid() || !pool.bounds.IsValid() || !pool.vertices.IsValid() || !pool.triangles.IsValid())
+        return;
+    // One dispatch: its threads (the meshlets of all jobs) stay within the group limit.
     std::vector<uint32_t> capacities(items.size(), 0u);
+    uint64_t candidateThreads = 0u;
     for (size_t i = 0u; i < items.size(); ++i)
     {
         const FrameInput::MeshletSource& src = in.meshlets[i];
         const DrawItem& item = items[i];
         if (!in.cullable[i] || item.instanceCount != 1u || src.meshletCount == 0u || src.triangleCount == 0u ||
-            !src.meshlets.IsValid() || !src.bounds.IsValid() || !src.vertices.IsValid() ||
-            !src.triangles.IsValid() || src.triangleCount > item.gpuIndexCount / 3u)
+            src.triangleCount > item.gpuIndexCount / 3u || candidateThreads + src.meshletCount > kMeshletMaxThreads)
             continue;
+        candidateThreads += src.meshletCount;
         capacities[i] = src.triangleCount * 3u;
     }
     const MeshletRangePlan plan = PlanMeshletRanges(capacities, in.meshletIndexBudget);
@@ -1022,8 +1000,8 @@ void GpuOcclusion::RecordMeshletPhase1(IDevice& device, ICommandList& cmd, View&
     }
 
     ms.cpuJobs.clear();
-    ms.cpuObjects.clear();
-    ms.sources.clear();
+    ms.pool = pool;
+    ms.threads = 0u;
     // The cone test runs in object space: the camera per object, for an orthographic
     // view the direction of the rays instead of a position.
     MeshletCullView coneView{};
@@ -1036,23 +1014,22 @@ void GpuOcclusion::RecordMeshletPhase1(IDevice& device, ICommandList& cmd, View&
         if (plan.firstIndex[i] == kMeshletNoRange)
             continue;
         const FrameInput::MeshletSource& src = in.meshlets[i];
-        const uint32_t job = static_cast<uint32_t>(ms.cpuJobs.size());
-        ms.cpuJobs.push_back(MeshletCullJob{ static_cast<uint32_t>(i), plan.firstIndex[i], capacities[i],
-                                             src.meshletCount });
-        MeshletCullObjectConstants object{};
-        std::memcpy(object.world, src.world, sizeof(object.world));
-        object.object[0] = src.meshletCount;
-        object.object[1] = job;
-        const bool cone = src.coneAllowed && MeshletLocalCamera(src.world, coneView, object.cameraLocal);
-        object.object[2] = cone ? kMeshletObjectCone : 0u;
-        object.scale[0] = MeshletMaxAxisScale(src.world);
-        ms.cpuObjects.push_back(object);
-        ms.sources.push_back(MeshletViewState::JobSource{ src.meshlets, src.bounds, src.vertices, src.triangles,
-                                                          src.meshletCount });
+        MeshletCullJob job{};
+        job.itemIndex = static_cast<uint32_t>(i);
+        job.firstIndex = plan.firstIndex[i];
+        job.capacity = capacities[i];
+        job.meshletCount = src.meshletCount;
+        job.firstThread = ms.threads;
+        job.meshletFirst = src.meshletFirst;
+        job.vertexFirst = src.vertexFirst;
+        job.triangleByteOffset = src.triangleByteOffset;
+        (void)MeshletJobSetObject(job, src.world, src.coneAllowed, coneView);
+        ms.threads += src.meshletCount;
+        ms.cpuJobs.push_back(job);
     }
     const uint32_t jobCount = static_cast<uint32_t>(ms.cpuJobs.size());
 
-    // Upload jobs, per-job records (256 bytes each, in 64 KiB buffers) and the view.
+    // Upload the jobs (with their object data) and the view.
     BufferDesc jobsDesc{};
     jobsDesc.byteSize = GpuCullBufferBytes(jobCount * sizeof(MeshletCullJob), sizeof(MeshletCullJob));
     jobsDesc.stride = sizeof(MeshletCullJob);
@@ -1062,34 +1039,13 @@ void GpuOcclusion::RecordMeshletPhase1(IDevice& device, ICommandList& cmd, View&
     jobsDesc.initialState = ResourceState::ShaderRead;
     jobsDesc.debugName = "MeshletCull_Jobs";
     ms.jobsBuffer = ms.jobs.Next(device, jobsDesc);
+    const bool uploaded = ms.jobsBuffer.IsValid();
 
     BufferDesc cbDesc{};
     cbDesc.type = BufferType::Constant;
     cbDesc.usage = ResourceUsage::ConstantBuffer | ResourceUsage::CopyDest;
     cbDesc.access = MemoryAccess::CpuWrite;
     cbDesc.initialState = ResourceState::ConstantBuffer;
-    const uint32_t chunks = (jobCount + kMeshletJobsPerChunk - 1u) / kMeshletJobsPerChunk;
-    if (ms.objectChunks.size() < chunks)
-        ms.objectChunks.resize(chunks);
-    ms.objectBuffers.assign(chunks, BufferHandle::Invalid());
-    std::vector<uint8_t> chunkBytes;
-    bool uploaded = ms.jobsBuffer.IsValid();
-    for (uint32_t c = 0u; c < chunks && uploaded; ++c)
-    {
-        const uint32_t first = c * kMeshletJobsPerChunk;
-        const uint32_t count = std::min(kMeshletJobsPerChunk, jobCount - first);
-        cbDesc.byteSize = static_cast<uint64_t>(kMeshletJobsPerChunk) * kConstantBufferAlignment;
-        cbDesc.debugName = "MeshletCull_Objects";
-        ms.objectBuffers[c] = ms.objectChunks[c].Next(device, cbDesc);
-        uploaded = ms.objectBuffers[c].IsValid();
-        if (!uploaded)
-            break;
-        chunkBytes.assign(static_cast<size_t>(count) * kConstantBufferAlignment, 0u);
-        for (uint32_t j = 0u; j < count; ++j)
-            std::memcpy(chunkBytes.data() + static_cast<size_t>(j) * kConstantBufferAlignment,
-                        &ms.cpuObjects[first + j], sizeof(MeshletCullObjectConstants));
-        device.UploadBufferData(ms.objectBuffers[c], chunkBytes.data(), chunkBytes.size());
-    }
 
     MeshletCullViewConstants vc{};
     std::memcpy(vc.viewProj, in.viewProj, sizeof(vc.viewProj));
@@ -1101,6 +1057,7 @@ void GpuOcclusion::RecordMeshletPhase1(IDevice& device, ICommandList& cmd, View&
     vc.counts[0] = jobCount;
     vc.counts[1] = view.itemCount;
     vc.counts[2] = ms.stats ? kMeshletViewStats : 0u;
+    vc.counts[3] = ms.threads;
     vc.depthSize[0] = static_cast<float>(in.depthWidth);
     vc.depthSize[1] = static_cast<float>(in.depthHeight);
     vc.layout = hiz::MakeHiZLayoutConstants(hiz::ComputeHiZLayout(in.depthWidth, in.depthHeight));

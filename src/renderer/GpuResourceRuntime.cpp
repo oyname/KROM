@@ -538,9 +538,9 @@ void GpuResourceRuntime::Shutdown()
         }
     }
     m_meshCache.clear();
-    for (auto& [key, entry] : m_meshletCache)
-        ReleaseMeshletEntry(entry, false);
     m_meshletCache.clear();
+    m_retiringMeshletRanges.clear();
+    DestroyMeshletPool(false);
     m_stats.liveMeshBuffers = 0u;
 
     m_device = nullptr;
@@ -563,6 +563,7 @@ void GpuResourceRuntime::BeginFrame(uint64_t completedFenceValue, IFence* frameF
     m_frameFence = frameFence;
     m_completedFenceValue = completedFenceValue;
     RetireCompleted(completedFenceValue);
+    RetireMeshletRanges(completedFenceValue);
 
     m_currentFrameSlot = static_cast<uint32_t>((m_currentFrameSlot + 1u) % m_frameSlots.size());
     FrameSlot& slot = m_frameSlots[m_currentFrameSlot];
@@ -1013,7 +1014,8 @@ bool GpuResourceRuntime::EnqueueBufferUpload(BufferHandle dst,
                                              size_t byteSize,
                                              size_t dstOffset,
                                              ResourceState dstStateAfterCopy,
-                                             const char* debugName)
+                                             const char* debugName,
+                                             ResourceState dstStateBeforeCopy)
 {
     if (!RequireRenderThread("EnqueueBufferUpload"))
         return false;
@@ -1034,7 +1036,7 @@ bool GpuResourceRuntime::EnqueueBufferUpload(BufferHandle dst,
         0u,
         static_cast<uint64_t>(dstOffset),
         static_cast<uint64_t>(byteSize),
-        ResourceState::CopyDest,
+        dstStateBeforeCopy,
         dstStateAfterCopy,
         debugName ? debugName : "BufferUpload"
     });
@@ -1458,19 +1460,65 @@ BufferHandle GpuResourceRuntime::CreateStaticShaderBuffer(BufferType type, uint3
 
 void GpuResourceRuntime::ReleaseMeshletEntry(GpuMeshletEntry& entry, bool deferred)
 {
+    // Ranges of an older pool went with its buffers.
+    if (entry.uploaded && entry.poolGeneration == m_meshletPool.generation)
+    {
+        RetiringMeshletRanges ranges{ entry.meshletFirst, entry.meshletCount,
+                                      entry.vertexFirst, entry.vertexRefCount,
+                                      entry.triangleByteOffset / 4u, entry.triangleWords,
+                                      entry.poolGeneration,
+                                      deferred ? GetMaxOutstandingFenceValue() : 0u };
+        // deferred: frühere Frames können die Bereiche noch lesen.
+        if (deferred && ranges.retireAfterFence > m_completedFenceValue)
+            m_retiringMeshletRanges.push_back(ranges);
+        else
+        {
+            m_meshletPoolState.meshlets.Free(ranges.meshletFirst, ranges.meshletCount);
+            m_meshletPoolState.vertices.Free(ranges.vertexFirst, ranges.vertexCount);
+            m_meshletPoolState.triangles.Free(ranges.triangleFirst, ranges.triangleCount);
+        }
+    }
+    entry.uploaded = false;
+}
+
+void GpuResourceRuntime::RetireMeshletRanges(uint64_t completedFenceValue)
+{
+    auto& list = m_retiringMeshletRanges;
+    for (auto it = list.begin(); it != list.end();)
+    {
+        if (it->generation != m_meshletPool.generation)
+        {
+            it = list.erase(it);   // pool replaced: nothing to give back
+            continue;
+        }
+        if (it->retireAfterFence > completedFenceValue)
+        {
+            ++it;
+            continue;
+        }
+        m_meshletPoolState.meshlets.Free(it->meshletFirst, it->meshletCount);
+        m_meshletPoolState.vertices.Free(it->vertexFirst, it->vertexCount);
+        m_meshletPoolState.triangles.Free(it->triangleFirst, it->triangleCount);
+        it = list.erase(it);
+    }
+}
+
+void GpuResourceRuntime::DestroyMeshletPool(bool deferred)
+{
     struct Slot { BufferHandle* handle; uint64_t bytes; };
     const Slot slots[] = {
-        { &entry.meshletBuffer,         entry.meshletBytes },
-        { &entry.meshletBoundsBuffer,   entry.boundsBytes },
-        { &entry.meshletVertexBuffer,   entry.vertexRefBytes },
-        { &entry.meshletTriangleBuffer, entry.triangleBytes },
+        { &m_meshletPool.meshlets,  uint64_t(m_meshletPoolState.meshlets.Capacity()) * sizeof(assets::Meshlet) },
+        { &m_meshletPool.bounds,    uint64_t(m_meshletPoolState.meshlets.Capacity()) * sizeof(assets::MeshletBounds) },
+        { &m_meshletPool.vertices,  uint64_t(m_meshletPoolState.vertices.Capacity()) * 4u },
+        { &m_meshletPool.triangles, uint64_t(m_meshletPoolState.triangles.Capacity()) * 4u },
     };
-    // deferred: frühere Frames können die Buffer noch lesen.
     const uint64_t retirementFence = deferred ? GetMaxOutstandingFenceValue() : 0u;
+    bool any = false;
     for (const Slot& slot : slots)
     {
         if (!slot.handle->IsValid())
             continue;
+        any = true;
         TrackRelease(slot.bytes, m_device->QueryBufferAllocation(*slot.handle));
         if (deferred)
             ScheduleDestroy(*slot.handle, retirementFence);
@@ -1478,7 +1526,72 @@ void GpuResourceRuntime::ReleaseMeshletEntry(GpuMeshletEntry& entry, bool deferr
             m_device->DestroyBuffer(*slot.handle);
         *slot.handle = BufferHandle::Invalid();
     }
-    entry.uploaded = false;
+    if (any)
+        m_stats.liveMeshBuffers -= std::min(m_stats.liveMeshBuffers, 4u);
+    m_meshletPoolState = MeshletPoolState{};
+}
+
+bool GpuResourceRuntime::GrowMeshletPool(uint32_t meshlets, uint32_t vertexRefs, uint32_t triangleWords)
+{
+    // Every entry lives in the old buffers: they go (after the GPU), the entries are
+    // uploaded again into the new ones when asked for.
+    constexpr uint32_t kMinMeshlets = 4096u;
+    const auto grown = [](uint32_t capacity, uint32_t need, uint32_t minimum) -> uint64_t {
+        return std::max<uint64_t>({ uint64_t(capacity) * 2u, uint64_t(capacity) + need, minimum });
+    };
+    const MeshletPoolState& old = m_meshletPoolState;
+    const uint64_t meshletCap = grown(old.meshlets.Capacity(), meshlets, kMinMeshlets);
+    const uint64_t vertexCap = grown(old.vertices.Capacity(), vertexRefs, kMinMeshlets * 64u);
+    const uint64_t triangleCap = grown(old.triangles.Capacity(), triangleWords, kMinMeshlets * 96u);
+    // Byte offsets stay below 4 GiB (uint32 offsets in the shader).
+    if (meshletCap * sizeof(assets::MeshletBounds) > 0xFFFFFFFFull || vertexCap * 4u > 0xFFFFFFFFull ||
+        triangleCap * 4u > 0xFFFFFFFFull)
+        return false;
+
+    m_meshletCache.clear();
+    m_retiringMeshletRanges.clear();
+    // Copies of this frame into the old buffers are of no use any more.
+    if (m_currentFrameSlot < m_frameSlots.size() && m_meshletPool.meshlets.IsValid())
+    {
+        const MeshletPoolBuffers& oldPool = m_meshletPool;
+        auto& pending = m_frameSlots[m_currentFrameSlot].pendingBufferUploads;
+        pending.erase(std::remove_if(pending.begin(), pending.end(),
+                                     [&](const PendingBufferUpload& upload) {
+                                         return upload.destinationBuffer == oldPool.meshlets ||
+                                                upload.destinationBuffer == oldPool.bounds ||
+                                                upload.destinationBuffer == oldPool.vertices ||
+                                                upload.destinationBuffer == oldPool.triangles;
+                                     }),
+                      pending.end());
+    }
+    DestroyMeshletPool(true);
+    ++m_meshletPool.generation;
+
+    MeshletPoolBuffers pool{};
+    pool.generation = m_meshletPool.generation;
+    pool.meshlets = CreateStaticShaderBuffer(BufferType::Structured, sizeof(assets::Meshlet),
+                                             meshletCap * sizeof(assets::Meshlet), "MeshletPool_Meshlets");
+    pool.bounds = CreateStaticShaderBuffer(BufferType::Structured, sizeof(assets::MeshletBounds),
+                                           meshletCap * sizeof(assets::MeshletBounds), "MeshletPool_Bounds");
+    pool.vertices = CreateStaticShaderBuffer(BufferType::Raw, 0u, vertexCap * 4u, "MeshletPool_Vertices");
+    pool.triangles = CreateStaticShaderBuffer(BufferType::Raw, 0u, triangleCap * 4u, "MeshletPool_Triangles");
+    m_meshletPool = pool;
+    m_meshletPoolState.meshlets.Reset(static_cast<uint32_t>(meshletCap));
+    m_meshletPoolState.vertices.Reset(static_cast<uint32_t>(vertexCap));
+    m_meshletPoolState.triangles.Reset(static_cast<uint32_t>(triangleCap));
+    if (!pool.meshlets.IsValid() || !pool.bounds.IsValid() || !pool.vertices.IsValid() || !pool.triangles.IsValid())
+    {
+        // Never used: the ones that exist go at once (the release counts 4 when any does).
+        if (pool.meshlets.IsValid() || pool.bounds.IsValid() || pool.vertices.IsValid() || pool.triangles.IsValid())
+            m_stats.liveMeshBuffers += 4u;
+        DestroyMeshletPool(false);
+        return false;
+    }
+    m_stats.liveMeshBuffers += 4u;
+    Debug::LogVerbose("GpuResourceRuntime: Meshlet-Pool %u: %llu Meshlets, %llu Vertex-Referenzen, %llu Dreiecks-Worte",
+                      pool.generation, static_cast<unsigned long long>(meshletCap),
+                      static_cast<unsigned long long>(vertexCap), static_cast<unsigned long long>(triangleCap));
+    return true;
 }
 
 const GpuResourceRuntime::GpuMeshletEntry* GpuResourceRuntime::GetOrUploadMeshlets(
@@ -1496,95 +1609,115 @@ const GpuResourceRuntime::GpuMeshletEntry* GpuResourceRuntime::GetOrUploadMeshle
     const uint64_t key = (static_cast<uint64_t>(mesh.value) << 32u) | submeshIndex;
     auto it = m_meshletCache.find(key);
     if (it != m_meshletCache.end() && it->second.uploaded
-        && it->second.geometryRevision == meshAsset->geometryRevision)
+        && it->second.geometryRevision == meshAsset->geometryRevision
+        && it->second.poolGeneration == m_meshletPool.generation)
         return &it->second;
 
-    // Veralteter Eintrag (Mesh neu geladen): Buffer erst nach der GPU freigeben.
+    // Veralteter Eintrag (Mesh neu geladen): Bereiche erst nach der GPU freigeben.
     if (it != m_meshletCache.end())
     {
-        if (it->second.uploaded)
-        {
-            ReleaseMeshletEntry(it->second, true);
-            m_stats.liveMeshBuffers -= std::min(m_stats.liveMeshBuffers, 4u);
-        }
+        ReleaseMeshletEntry(it->second, true);
         m_meshletCache.erase(it);
     }
 
     const assets::SubMeshMeshlets& src = meshAsset->submeshes[submeshIndex].meshlets;
     if (src.Empty() || src.meshletVertices.empty() || src.meshletTriangles.empty()
         || src.bounds.size() != src.meshlets.size()
-        || (src.meshletTriangles.size() & 3u) != 0u)
+        || (src.meshletTriangles.size() & 3u) != 0u
+        || src.meshlets.size() > 0xFFFFFFu || src.meshletVertices.size() > 0xFFFFFFFu
+        || src.meshletTriangles.size() > 0xFFFFFFFFu)
         return nullptr;
 
-    const std::string base = meshAsset->debugName + "_sub" + std::to_string(submeshIndex);
-    GpuMeshletEntry entry;
-    entry.meshletBytes   = src.meshlets.size() * sizeof(assets::Meshlet);
-    entry.boundsBytes    = src.bounds.size() * sizeof(assets::MeshletBounds);
-    entry.vertexRefBytes = src.meshletVertices.size() * sizeof(uint32_t);
-    entry.triangleBytes  = src.meshletTriangles.size();
-    entry.meshletBuffer = CreateStaticShaderBuffer(BufferType::Structured, sizeof(assets::Meshlet),
-        entry.meshletBytes, base + "_Meshlets");
-    entry.meshletBoundsBuffer = CreateStaticShaderBuffer(BufferType::Structured, sizeof(assets::MeshletBounds),
-        entry.boundsBytes, base + "_MeshletBounds");
-    entry.meshletVertexBuffer = CreateStaticShaderBuffer(BufferType::Raw, 0u,
-        entry.vertexRefBytes, base + "_MeshletVertices");
-    entry.meshletTriangleBuffer = CreateStaticShaderBuffer(BufferType::Raw, 0u,
-        entry.triangleBytes, base + "_MeshletTriangles");
-
-    if (!entry.meshletBuffer.IsValid() || !entry.meshletBoundsBuffer.IsValid()
-        || !entry.meshletVertexBuffer.IsValid() || !entry.meshletTriangleBuffer.IsValid())
+    const uint32_t meshletCount = static_cast<uint32_t>(src.meshlets.size());
+    const uint32_t vertexCount = static_cast<uint32_t>(src.meshletVertices.size());
+    const uint32_t triangleWords = static_cast<uint32_t>(src.meshletTriangles.size() / 4u);
+    MeshletPoolState& state = m_meshletPoolState;
+    const auto allocate = [&](uint32_t& m, uint32_t& v, uint32_t& t) {
+        m = state.meshlets.Allocate(meshletCount);
+        v = state.vertices.Allocate(vertexCount);
+        t = state.triangles.Allocate(triangleWords);
+        if (m != RangeAllocator::kNone && v != RangeAllocator::kNone && t != RangeAllocator::kNone)
+            return true;
+        if (m != RangeAllocator::kNone) state.meshlets.Free(m, meshletCount);
+        if (v != RangeAllocator::kNone) state.vertices.Free(v, vertexCount);
+        if (t != RangeAllocator::kNone) state.triangles.Free(t, triangleWords);
+        return false;
+    };
+    uint32_t meshletFirst = 0u, vertexFirst = 0u, triangleFirst = 0u;
+    if (!allocate(meshletFirst, vertexFirst, triangleFirst))
     {
-        // Noch kein Upload eingereiht und nie benutzt: sofort freigeben.
-        ReleaseMeshletEntry(entry, false);
-        return nullptr;
+        // Ranges still retiring could make room, but only after the GPU; a larger
+        // pool now uploads everything again (rare: the pool doubles).
+        if (!GrowMeshletPool(meshletCount, vertexCount, triangleWords) ||
+            !allocate(meshletFirst, vertexFirst, triangleFirst))
+        {
+            Debug::LogWarning("GpuResourceRuntime: Meshlet-Pool kann nicht wachsen");
+            return nullptr;
+        }
     }
 
-    // Only a complete upload becomes a cache entry: the culling reads the buffers
+    const std::string base = meshAsset->debugName + "_sub" + std::to_string(submeshIndex);
+    const MeshletPoolBuffers& pool = m_meshletPool;
+    const auto before = [](bool written) { return written ? ResourceState::ShaderRead : ResourceState::CopyDest; };
+    // Only a complete upload becomes a cache entry: the culling reads the pool
     // without further checks, and an entry would keep a retry from happening.
-    const bool queued =
-        EnqueueBufferUpload(entry.meshletBuffer, src.meshlets.data(),
-                            static_cast<size_t>(entry.meshletBytes), 0u, ResourceState::ShaderRead,
-                            (base + "_Meshlets").c_str()) &&
-        EnqueueBufferUpload(entry.meshletBoundsBuffer, src.bounds.data(),
-                            static_cast<size_t>(entry.boundsBytes), 0u, ResourceState::ShaderRead,
-                            (base + "_MeshletBounds").c_str()) &&
-        EnqueueBufferUpload(entry.meshletVertexBuffer, src.meshletVertices.data(),
-                            static_cast<size_t>(entry.vertexRefBytes), 0u, ResourceState::ShaderRead,
-                            (base + "_MeshletVertices").c_str()) &&
-        EnqueueBufferUpload(entry.meshletTriangleBuffer, src.meshletTriangles.data(),
-                            static_cast<size_t>(entry.triangleBytes), 0u, ResourceState::ShaderRead,
-                            (base + "_MeshletTriangles").c_str());
+    auto& pending = m_frameSlots[m_currentFrameSlot].pendingBufferUploads;
+    const size_t pendingBefore = pending.size();
+    const MeshletPoolState written = state;
+    bool queued = EnqueueBufferUpload(pool.meshlets, src.meshlets.data(), src.meshlets.size() * sizeof(assets::Meshlet),
+                                      size_t(meshletFirst) * sizeof(assets::Meshlet), ResourceState::ShaderRead,
+                                      (base + "_Meshlets").c_str(), before(state.meshletsWritten));
+    state.meshletsWritten = state.meshletsWritten || queued;
+    queued = queued &&
+        EnqueueBufferUpload(pool.bounds, src.bounds.data(), src.bounds.size() * sizeof(assets::MeshletBounds),
+                            size_t(meshletFirst) * sizeof(assets::MeshletBounds), ResourceState::ShaderRead,
+                            (base + "_MeshletBounds").c_str(), before(state.boundsWritten));
+    state.boundsWritten = state.boundsWritten || queued;
+    queued = queued &&
+        EnqueueBufferUpload(pool.vertices, src.meshletVertices.data(), src.meshletVertices.size() * 4u,
+                            size_t(vertexFirst) * 4u, ResourceState::ShaderRead,
+                            (base + "_MeshletVertices").c_str(), before(state.verticesWritten));
+    state.verticesWritten = state.verticesWritten || queued;
+    queued = queued &&
+        EnqueueBufferUpload(pool.triangles, src.meshletTriangles.data(), src.meshletTriangles.size(),
+                            size_t(triangleFirst) * 4u, ResourceState::ShaderRead,
+                            (base + "_MeshletTriangles").c_str(), before(state.trianglesWritten));
     if (!queued)
     {
-        // Take the copies queued for these new buffers back out: the GPU has never
-        // seen them, so they can go at once (staging memory is frame local).
-        auto& pending = m_frameSlots[m_currentFrameSlot].pendingBufferUploads;
-        pending.erase(std::remove_if(pending.begin(), pending.end(),
-                                     [&](const PendingBufferUpload& upload) {
-                                         return upload.destinationBuffer == entry.meshletBuffer ||
-                                                upload.destinationBuffer == entry.meshletBoundsBuffer ||
-                                                upload.destinationBuffer == entry.meshletVertexBuffer ||
-                                                upload.destinationBuffer == entry.meshletTriangleBuffer;
-                                     }),
-                      pending.end());
-        ReleaseMeshletEntry(entry, false);
+        // Take this call's copies back out (the GPU has seen none of them; staging
+        // memory is frame local), the buffers stay in the state they were.
+        pending.resize(pendingBefore);
+        state.meshletsWritten = written.meshletsWritten;
+        state.boundsWritten = written.boundsWritten;
+        state.verticesWritten = written.verticesWritten;
+        state.trianglesWritten = written.trianglesWritten;
+        state.meshlets.Free(meshletFirst, meshletCount);
+        state.vertices.Free(vertexFirst, vertexCount);
+        state.triangles.Free(triangleFirst, triangleWords);
         Debug::LogWarning("GpuResourceRuntime: Meshlet-Upload '%s' gescheitert (Staging), neuer Versuch spaeter",
                           base.c_str());
         return nullptr;
     }
+    state.trianglesWritten = true;
 
-    entry.meshletCount = static_cast<uint32_t>(src.meshlets.size());
+    GpuMeshletEntry entry;
+    entry.meshletFirst = meshletFirst;
+    entry.vertexFirst = vertexFirst;
+    entry.triangleByteOffset = triangleFirst * 4u;
+    entry.meshletCount = meshletCount;
+    entry.vertexRefCount = vertexCount;
+    entry.triangleWords = triangleWords;
     for (const assets::Meshlet& m : src.meshlets)
         entry.triangleCount += m.triangleCount;
+    entry.poolGeneration = pool.generation;
     entry.geometryRevision = meshAsset->geometryRevision;
     entry.uploaded = true;
 
-    m_stats.liveMeshBuffers += 4u;
     Debug::LogVerbose("GpuResourceRuntime: Meshlets '%s' hochgeladen — %u Meshlets, %u Dreiecke",
                       base.c_str(), entry.meshletCount, entry.triangleCount);
 
     auto& cached = m_meshletCache[key];
-    cached = std::move(entry);
+    cached = entry;
     return &cached;
 }
 
@@ -1629,7 +1762,8 @@ const GpuResourceRuntime::GpuMeshletEntry* GpuResourceRuntime::FindMeshlets(
     const uint64_t key = (static_cast<uint64_t>(mesh.value) << 32u) | submeshIndex;
     const auto it = m_meshletCache.find(key);
     if (it == m_meshletCache.end() || !it->second.uploaded ||
-        it->second.geometryRevision != meshAsset->geometryRevision)
+        it->second.geometryRevision != meshAsset->geometryRevision ||
+        it->second.poolGeneration != m_meshletPool.generation)
         return nullptr;
     return &it->second;
 }

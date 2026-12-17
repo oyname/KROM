@@ -7,7 +7,6 @@
 #   define NOMINMAX
 #   include <windows.h>
 #   include <d3d11.h>
-#   include <d3d11_1.h>
 #   include <d3dcompiler.h>
 #   include <dxgi.h>
 #endif
@@ -93,22 +92,6 @@ bool DX11Device::SupportsFeature(const char* feature) const
     if (f == "deferred_context") return SupportsDeferredContexts();
     if (f == "tessellation") return m_featureLevel >= 0xB000u;
     if (f == "mrt") return true;   // RenderPassBeginInfo::extraColorTargets
-#ifdef _WIN32
-    // ICommandList::SetConstantBufferRange binds the range (D3D11.1), not the whole buffer:
-    // the interface and the driver's support of offsets (the runtime may otherwise
-    // drop the *SetConstantBuffers1 calls).
-    if (f == "constant_buffer_ranges")
-    {
-        ID3D11DeviceContext1* ctx1 = nullptr;
-        if (!m_context || !m_device ||
-            FAILED(m_context->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&ctx1))))
-            return false;
-        ctx1->Release();
-        D3D11_FEATURE_DATA_D3D11_OPTIONS options{};
-        return SUCCEEDED(m_device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &options, sizeof(options))) &&
-               options.ConstantBufferOffsetting != FALSE;
-    }
-#endif
     return false;
 }
 

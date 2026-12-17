@@ -72,6 +72,9 @@ namespace engine::renderer::addons::forward {
             input.meshletIndexBudget = settings->meshletIndexBudget.load(std::memory_order_relaxed);
             input.meshletStats = settings->meshletStatsWanted.load(std::memory_order_relaxed);
             input.meshlets.resize(list.items.size());
+            // FindMeshlets returns only entries of the current pool.
+            const GpuResourceRuntime::MeshletPoolBuffers& pool = gpu->GetMeshletPool();
+            input.meshletPool = { pool.meshlets, pool.bounds, pool.vertices, pool.triangles };
             for (size_t i = 0u; i < list.items.size(); ++i)
             {
                 const DrawItem& item = list.items[i];
@@ -94,10 +97,9 @@ namespace engine::renderer::addons::forward {
                 if (!material)
                     continue;
                 GpuOcclusion::FrameInput::MeshletSource& src = input.meshlets[i];
-                src.meshlets = entry->meshletBuffer;
-                src.bounds = entry->meshletBoundsBuffer;
-                src.vertices = entry->meshletVertexBuffer;
-                src.triangles = entry->meshletTriangleBuffer;
+                src.meshletFirst = entry->meshletFirst;
+                src.vertexFirst = entry->vertexFirst;
+                src.triangleByteOffset = entry->triangleByteOffset;
                 src.meshletCount = entry->meshletCount;
                 src.triangleCount = entry->triangleCount;
                 std::memcpy(src.world, queue.instanceObjectConstants[item.firstInstance].worldMatrix,

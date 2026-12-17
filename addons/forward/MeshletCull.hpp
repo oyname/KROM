@@ -12,15 +12,27 @@ namespace engine::renderer::addons::forward {
 // of its test. Matrices as FrameConstants and PerObjectConstants: float[16] with
 // element (row r, column c) at c * 4 + r, applied as mul(M, p) in the shaders.
 
-// Per job, the input of the shader (MeshletJob), 16 bytes.
-struct MeshletCullJob
+// Per job, the input of the shader (StructuredBuffer<MeshletJob>), 128 bytes. All
+// jobs of a view run in one dispatch: thread firstThread + i tests meshlet i of
+// the job; meshletFirst, vertexFirst and triangleByteOffset locate the submesh's
+// data in the meshlet pool (GpuResourceRuntime::MeshletPoolBuffers).
+struct alignas(16) MeshletCullJob
 {
-    uint32_t itemIndex;
-    uint32_t firstIndex;
-    uint32_t capacity;
+    uint32_t itemIndex;            // record of the item in each region
+    uint32_t firstIndex;           // range in index buffer A and B
+    uint32_t capacity;             // indices of the range (all triangles * 3)
     uint32_t meshletCount;
+    uint32_t firstThread;          // sum of the meshlets of the jobs before
+    uint32_t meshletFirst;
+    uint32_t vertexFirst;
+    uint32_t triangleByteOffset;
+    uint32_t flags;                // kMeshletJobCone
+    uint32_t pad[3];
+    float world[3][4];             // rows 0..2 of the world matrix
+    float cameraLocal[4];          // cone test in object space: camera (w 1) or ray direction (w 0)
+    float scale[4];                // x: bound of the largest stretch of world (radius scale)
 };
-static_assert(sizeof(MeshletCullJob) == 16u);
+static_assert(sizeof(MeshletCullJob) == 128u);
 
 // cbuffer MeshletView (b3).
 struct alignas(16) MeshletCullViewConstants
@@ -28,24 +40,16 @@ struct alignas(16) MeshletCullViewConstants
     float viewProj[16];
     float planes[6][4];
     float cameraPosition[4];
-    uint32_t counts[4];      // jobs, items, flags, unused
+    uint32_t counts[4];      // jobs, items, flags, threads (meshlets of all jobs)
     float depthSize[4];
     hiz::HiZLayoutConstants layout;
 };
 static_assert(sizeof(MeshletCullViewConstants) % 16u == 0u);
 
-// cbuffer MeshletObject (b2), one 256-byte record per job (constant buffer ranges).
-struct alignas(16) MeshletCullObjectConstants
-{
-    float world[16];
-    uint32_t object[4];      // meshlets, job, flags, unused
-    float scale[4];          // x: bound of the largest stretch of world (radius scale)
-    float cameraLocal[4];    // cone test in object space: camera (w 1) or view direction (w 0)
-};
-static_assert(sizeof(MeshletCullObjectConstants) <= kConstantBufferAlignment);
-
 inline constexpr uint32_t kMeshletViewStats = 1u;
-inline constexpr uint32_t kMeshletObjectCone = 1u;
+inline constexpr uint32_t kMeshletJobCone = 1u;
+// Threads of one dispatch at most (65535 groups of 64).
+inline constexpr uint32_t kMeshletMaxThreads = 65535u * 64u;
 
 // The six planes of the clip volume of viewProj (x, y in [-w, w], z in [0, w]),
 // normalized, inside: dot(n, p) + d >= 0. A degenerate plane (infinite far plane)
@@ -91,6 +95,11 @@ struct MeshletCullView
 // an orthographic view the ray direction (out w 0). False when the cone test is
 // not possible (world not invertible, projection unknown).
 [[nodiscard]] bool MeshletLocalCamera(const float world[16], const MeshletCullView& view, float out[4]) noexcept;
+
+// Fills world rows, radius scale, cone camera and flags of a job (cone only when
+// allowed and MeshletLocalCamera succeeds); returns whether the cone test is on.
+bool MeshletJobSetObject(MeshletCullJob& job, const float world[16], bool coneAllowed,
+                         const MeshletCullView& coneView) noexcept;
 
 [[nodiscard]] MeshletCullResult MeshletCullCpu(const assets::Meshlet& meshlet, const assets::MeshletBounds& bounds,
                                                const float world[16], float maxScale, bool coneAllowed,

@@ -184,6 +184,19 @@ bool MeshletLocalCamera(const float world[16], const MeshletCullView& view, floa
     return std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]);
 }
 
+bool MeshletJobSetObject(MeshletCullJob& job, const float world[16], bool coneAllowed,
+                         const MeshletCullView& coneView) noexcept
+{
+    for (uint32_t r = 0u; r < 3u; ++r)
+        for (uint32_t c = 0u; c < 4u; ++c)
+            job.world[r][c] = At(world, r, c);
+    job.scale[0] = MeshletMaxAxisScale(world);
+    job.scale[1] = job.scale[2] = job.scale[3] = 0.0f;
+    const bool cone = coneAllowed && MeshletLocalCamera(world, coneView, job.cameraLocal);
+    job.flags = cone ? kMeshletJobCone : 0u;
+    return cone;
+}
+
 MeshletCullResult MeshletCullCpu(const assets::Meshlet& meshlet, const assets::MeshletBounds& bounds,
                                  const float world[16], float maxScale, bool coneAllowed,
                                  const MeshletCullView& view)

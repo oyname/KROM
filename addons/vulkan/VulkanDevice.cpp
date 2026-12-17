@@ -3530,8 +3530,7 @@ namespace engine::renderer::vulkan {
         const std::string f(feature);
         if (f == "mrt")
             return m_independentBlendSupported;   // extra targets have their own blend state
-        // constant_buffer_ranges: SetConstantBufferRange binds offset and size.
-        return f == "dynamic_rendering" || f == "spirv" || f == "constant_buffer_ranges";
+        return f == "dynamic_rendering" || f == "spirv";
     }
 
     bool VulkanDevice::SupportsTextureFormat(Format format, ResourceUsage usage) const
