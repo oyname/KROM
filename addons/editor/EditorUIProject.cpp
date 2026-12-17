@@ -782,6 +782,9 @@ static void DrawViewportViewMenu(EditorFrameContext& ctx)
         ImGui::SetItemTooltip("%s", Translate("settings.shadow_cascade_debug_tip"));
         ImGui::EndMenu();
     }
+    if (ImGui::MenuItem(Translate("view.meshlets"), nullptr, state.editorDebugFlags == DBG_VIEW_MESHLETS))
+        pick(DBG_VIEW_MESHLETS, 0u, 0u);
+    ImGui::SetItemTooltip("%s", Translate("view.meshlets_tip"));
     if (ImGui::BeginMenu(Translate("probe.scene_title")))
     {
         for (uint32_t i = 1u; i < 4u; ++i)
@@ -855,6 +858,8 @@ static void DrawViewportViewMenu(EditorFrameContext& ctx)
         ImGui::BeginDisabled(!state.gpuOcclusion);
         ImGui::MenuItem(Translate("gpu_draw.freeze"), nullptr, &state.gpuOcclusionFreeze);
         ImGui::SetItemTooltip("%s", Translate("gpu_draw.freeze_tip"));
+        ImGui::MenuItem(Translate("gpu_draw.meshlets"), nullptr, &state.gpuMeshletCulling);
+        ImGui::SetItemTooltip("%s", Translate("gpu_draw.meshlets_tip"));
         ImGui::EndDisabled();
         ImGui::EndMenu();
     }

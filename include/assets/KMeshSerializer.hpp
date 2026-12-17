@@ -15,7 +15,9 @@ bool KMeshSave(const std::filesystem::path& cachePath, const std::vector<SubMesh
 
 // Loads submeshes from cachePath into outSubmeshes.
 // Returns false if the file does not exist, magic/version mismatch, or read error.
+// Reads v1 (without meshlets) and v2. outVersion (optional) receives the file version.
 [[nodiscard]] bool KMeshTryLoad(const std::filesystem::path& cachePath,
-                                std::vector<SubMeshData>&    outSubmeshes);
+                                std::vector<SubMeshData>&    outSubmeshes,
+                                uint32_t*                    outVersion = nullptr);
 
 } // namespace engine::assets

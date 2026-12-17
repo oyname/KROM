@@ -5,6 +5,7 @@ add_library(engine_forward STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/ForwardAutoExposure.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ForwardTaa.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/GpuOcclusion.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/MeshletCull.cpp
 )
 target_include_directories(engine_forward
     PUBLIC  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>

@@ -6,6 +6,7 @@
 // (EditorState::profilerGpuTiming); the app switches it in the RenderSystem.
 // =============================================================================
 #include "addons/editor/EditorUIInternal.hpp"
+#include <algorithm>
 
 #ifdef KROM_EDITOR_HAS_IMGUI
 
@@ -554,10 +555,11 @@ void DrawPerfMiniOverlay(const EditorFrameContext& ctx)
 
     const ImGuiIO& io = ImGui::GetIO();
     const float pad = 8.f;
+    // Top left of the scene view.
     const ImVec2 pos = ctx.sceneViewRectValid
-        ? ImVec2(ctx.sceneViewX + ctx.sceneViewWidth - pad, ctx.sceneViewY + pad)
-        : EditorWindowPos(io.DisplaySize.x - pad, (kEditorTopHeight * ImGui::GetStyle().FontScaleMain) + pad);
-    ImGui::SetNextWindowPos(pos, ImGuiCond_Always, ImVec2(1.f, 0.f));
+        ? ImVec2(ctx.sceneViewX + pad, ctx.sceneViewY + pad)
+        : EditorWindowPos(pad, (kEditorTopHeight * ImGui::GetStyle().FontScaleMain) + pad);
+    ImGui::SetNextWindowPos(pos, ImGuiCond_Always, ImVec2(0.f, 0.f));
     ImGui::SetNextWindowBgAlpha(0.55f);
     ImGui::SetNextWindowSize(ImVec2(0.f, 0.f)); // auto-size
     // Without NoBringToFrontOnFocus: ImGui creates such windows at the very back,
@@ -574,15 +576,21 @@ void DrawPerfMiniOverlay(const EditorFrameContext& ctx)
         const float gpuMs = GpuFrameMs(ctx);
         ImGui::TextColored(BudgetColor(frameMs), "%.0f FPS", io.Framerate);
         ImGui::SameLine();
-        ImGui::Text("%.1f ms", frameMs);
+        ImGui::TextColored(ImVec4(1.f, 1.f, 1.f, 1.f), "%.1f ms", frameMs);
+        // White: the overlay lies over the scene, grey text vanishes on a bright sky.
+        const ImVec4 white(1.f, 1.f, 1.f, 1.f);
         if (gpuMs >= 0.f)
         {
             ImGui::SameLine();
-            ImGui::TextDisabled("GPU %.1f ms", gpuMs);
+            ImGui::TextColored(white, "GPU %.1f ms", gpuMs);
         }
         if (ctx.occlusionStatsValid)
-            ImGui::TextDisabled(Translate("gpu_draw.stats"), ctx.occlusionStats[0], ctx.occlusionStats[1],
-                                ctx.occlusionStats[2], ctx.occlusionStats[3]);
+            ImGui::TextColored(white, Translate("gpu_draw.stats"), ctx.occlusionStats[0], ctx.occlusionStats[1],
+                               ctx.occlusionStats[2], ctx.occlusionStats[3]);
+        if (ctx.meshletStatsValid)
+            ImGui::TextColored(white, Translate("gpu_draw.meshlet_stats"), ctx.meshletStats[0], ctx.meshletStats[2],
+                               ctx.meshletStats[1], ctx.meshletStats[3] - std::min(ctx.meshletStats[4], ctx.meshletStats[3]),
+                               ctx.meshletStats[3]);
     }
     ImGui::End();
 }

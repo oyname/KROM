@@ -13,9 +13,20 @@ namespace engine::assets {
 //   For each submesh:
 //     [uint8_t × vertexCount * vertexStride]   interleaved vertex data
 //     [uint32_t × indexCount]                  index data
+//     -- nur v2 mit kKMeshFlagHasMeshlets: --
+//     [KMeshMeshletDesc]                       (16 bytes; meshletCount darf 0 sein)
+//     [Meshlet × meshletCount]                 (16 bytes each, siehe MeshletTypes.hpp)
+//     [MeshletBounds × meshletCount]           (48 bytes each)
+//     [uint32_t × vertexRefCount]              meshlet → submesh vertex indices
+//     [uint8_t × triangleByteCount]            micro-indices, 4-byte padded per meshlet
+//
+// Version 1 (ohne Meshlet-Abschnitte, flags = 0) wird weiterhin gelesen.
 
-static constexpr uint32_t kKMeshMagic   = 0x4B4D5348u; // 'K','M','S','H'
-static constexpr uint32_t kKMeshVersion = 1u;
+static constexpr uint32_t kKMeshMagic          = 0x4B4D5348u; // 'K','M','S','H'
+static constexpr uint32_t kKMeshVersion        = 2u;          // geschriebene Version
+static constexpr uint32_t kKMeshMinReadVersion = 1u;
+
+static constexpr uint32_t kKMeshFlagHasMeshlets = 1u << 0;
 
 struct KMeshHeader
 {
@@ -24,7 +35,8 @@ struct KMeshHeader
     uint32_t submeshCount;
     uint32_t attributeCount;
     uint32_t vertexStride;
-    uint32_t reserved[3];
+    uint32_t flags;          // v2: kKMeshFlag*; v1: immer 0
+    uint32_t reserved[2];
 };
 static_assert(sizeof(KMeshHeader) == 32);
 
@@ -48,5 +60,14 @@ struct KMeshSubmeshDesc
     float    aabbMax[3];
 };
 static_assert(sizeof(KMeshSubmeshDesc) == 40);
+
+struct KMeshMeshletDesc
+{
+    uint32_t meshletCount;
+    uint32_t vertexRefCount;
+    uint32_t triangleByteCount;
+    uint32_t pad;
+};
+static_assert(sizeof(KMeshMeshletDesc) == 16);
 
 } // namespace engine::assets

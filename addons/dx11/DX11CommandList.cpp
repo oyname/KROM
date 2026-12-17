@@ -215,6 +215,13 @@ void DX11CommandList::SetVertexBuffer(uint32_t slot, BufferHandle h, uint32_t of
 void DX11CommandList::SetIndexBuffer(BufferHandle h, bool is32bit, uint32_t offset)
 {
 #ifdef _WIN32
+    if (!h.IsValid())
+    {
+        // Invalid handle: unbind, so the buffer may be bound for writing next.
+        m_ibBound = false;
+        m_ctx->IASetIndexBuffer(nullptr, DXGI_FORMAT_R32_UINT, 0u);
+        return;
+    }
     auto* e = m_res->buffers.Get(h);
     if (!e) return;
     m_ibBound = e->buffer != nullptr;

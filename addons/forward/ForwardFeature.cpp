@@ -4,12 +4,14 @@
 #include "addons/forward/ForwardSmaa.hpp"
 #include "addons/forward/ForwardTaa.hpp"
 #include "addons/forward/GpuOcclusion.hpp"
+#include "addons/forward/MeshletCull.hpp"
 #include "addons/forward/ForwardSceneBindings.hpp"
 #include "addons/forward/StandardFramePipeline.hpp"
 #include "addons/lighting/LightingFrameData.hpp"
 #include "addons/shadow/ShadowFrameData.hpp"
 #include "renderer/RenderExtractionContext.hpp"
 #include "renderer/FrameRingBuffer.hpp"
+#include "renderer/GpuResourceRuntime.hpp"
 #include "renderer/RenderFrameConstants.hpp"
 #include "renderer/RenderFramePassInterfaces.hpp"
 #include "renderer/RenderLayers.hpp"
@@ -50,6 +52,62 @@ namespace engine::renderer::addons::forward {
         // here as well would z-fight with that second draw as soon as TAA offsets
         // this frame's projection by a sub-pixel amount. GPU culling prepares the
         // same list, so the item order must match the draws.
+        // Meshlet culling (GpuDrawSettings::meshletCulling): the meshlet data of the
+        // opaque items GPU occlusion culls, for its second stage. Only items with one
+        // instance and without bones; off while the meshlet debug view is shown (its
+        // index buffer has another order). Asks for the uploads of the next frame.
+        void FillMeshletSources(GpuOcclusion::FrameInput& input, const DrawList& list,
+                                const FrameGraphRuntimeBindings& runtime, const GpuDrawSettings* settings,
+                                GpuOcclusion& occlusion, IDevice& device)
+        {
+            input.meshlets.clear();
+            GpuResourceRuntime* gpu = runtime.resources.gpuRuntime;
+            const assets::AssetRegistry* registry =
+                runtime.material.shaderRuntime ? runtime.material.shaderRuntime->GetAssetRegistry() : nullptr;
+            if (!settings || !settings->meshletCulling.load(std::memory_order_relaxed) || !gpu || !registry ||
+                !runtime.material.materials || !runtime.scene.renderQueue || gpu->GetMeshletDebugOrder() ||
+                !occlusion.MeshletsPossible(device))
+                return;
+            const RenderQueue& queue = *runtime.scene.renderQueue;
+            input.meshletIndexBudget = settings->meshletIndexBudget.load(std::memory_order_relaxed);
+            input.meshletStats = settings->meshletStatsWanted.load(std::memory_order_relaxed);
+            input.meshlets.resize(list.items.size());
+            // FindMeshlets returns only entries of the current pool.
+            const GpuResourceRuntime::MeshletPoolBuffers& pool = gpu->GetMeshletPool();
+            input.meshletPool = { pool.meshlets, pool.bounds, pool.vertices, pool.triangles };
+            for (size_t i = 0u; i < list.items.size(); ++i)
+            {
+                const DrawItem& item = list.items[i];
+                if (!input.cullable[i] || item.instanceCount != 1u || item.boneBuffer.IsValid() ||
+                    item.firstInstance >= queue.instanceObjectConstants.size())
+                    continue;
+                const GpuResourceRuntime::GpuMeshletEntry* entry =
+                    gpu->FindMeshlets(item.mesh, item.submeshIndex, *registry);
+                const MaterialRuntimeDesc* material =
+                    MaterialRuntimeBridge::GetRuntimeDesc(*runtime.material.materials, item.material);
+                if (!entry)
+                {
+                    // Upload for the next frame, if the submesh has meshlets at all.
+                    const assets::MeshAsset* mesh = registry->meshes.Get(item.mesh);
+                    if (mesh && item.submeshIndex < mesh->submeshes.size() &&
+                        !mesh->submeshes[item.submeshIndex].meshlets.Empty())
+                        gpu->RequestMeshletUpload(item.mesh, item.submeshIndex);
+                    continue;
+                }
+                if (!material)
+                    continue;
+                GpuOcclusion::FrameInput::MeshletSource& src = input.meshlets[i];
+                src.meshletFirst = entry->meshletFirst;
+                src.vertexFirst = entry->vertexFirst;
+                src.triangleByteOffset = entry->triangleByteOffset;
+                src.meshletCount = entry->meshletCount;
+                src.triangleCount = entry->triangleCount;
+                std::memcpy(src.world, queue.instanceObjectConstants[item.firstInstance].worldMatrix,
+                            sizeof(src.world));
+                src.coneAllowed = MeshletConeAllowed(src.world, material->rasterizer);
+            }
+        }
+
         [[nodiscard]] DrawList SceneDrawList(const DrawList& list)
         {
             DrawList sceneList{};
@@ -660,6 +718,27 @@ float4 main(PSInput IN) : SV_TARGET
 
         // Writes the BRDF options into the add-on's frame parameter block
         // (kShadingFrameParameterBlock); the PBR shaders read featureParams[2].
+        // Runs for every view of every frame, whatever passes and executors its graph
+        // has: gives back the culling buffers the switches no longer use.
+        class OcclusionHousekeeping final : public IFrameConstantsContributor
+        {
+        public:
+            explicit OcclusionHousekeeping(std::shared_ptr<GpuOcclusion> occlusion)
+                : m_occlusion(std::move(occlusion))
+            {}
+
+            std::string_view GetName() const noexcept override { return "krom-forward-occlusion-housekeeping"; }
+
+            void Contribute(const FrameConstantsContributionContext& context, FrameConstants&) const override
+            {
+                if (m_occlusion && context.device)
+                    m_occlusion->ReleaseUnused(*context.device);
+            }
+
+        private:
+            std::shared_ptr<GpuOcclusion> m_occlusion;
+        };
+
         class ShadingFrameConstantsContributor final : public IFrameConstantsContributor
         {
         public:
@@ -1159,6 +1238,8 @@ float4 main(PSInput IN) : SV_TARGET
                     m_occlusion = std::make_shared<GpuOcclusion>(m_config.gpuDrawSettings, m_config.hizResources);
             }
 
+            [[nodiscard]] const std::shared_ptr<GpuOcclusion>& GetOcclusion() const noexcept { return m_occlusion; }
+
             [[nodiscard]] uint64_t GetStructureRevision() const noexcept override
             {
                 const uint64_t autoExposure = AutoExposureWanted() ? 1u : 0u;
@@ -1442,10 +1523,17 @@ float4 main(PSInput IN) : SV_TARGET
                                 execCtx.cmd->SetVertexBuffer(0u, item.gpuVertexBuffer, 0u);
                                 lastVertexBuffer = item.gpuVertexBuffer;
                             }
-                            if (item.gpuIndexBuffer != lastIndexBuffer)
+                            // Meshlet culling: the record of the item counts indices of
+                            // the GPU-written buffer (submesh vertex indices).
+                            const bool meshletItem = culledItem && cull->meshletJobs &&
+                                                     drawIndex < cull->meshletJobs->size() &&
+                                                     (*cull->meshletJobs)[drawIndex] != 0u &&
+                                                     cull->meshletIndices.IsValid();
+                            const BufferHandle indexBuffer = meshletItem ? cull->meshletIndices : item.gpuIndexBuffer;
+                            if (indexBuffer != lastIndexBuffer)
                             {
-                                execCtx.cmd->SetIndexBuffer(item.gpuIndexBuffer, true, 0u);
-                                lastIndexBuffer = item.gpuIndexBuffer;
+                                execCtx.cmd->SetIndexBuffer(indexBuffer, true, 0u);
+                                lastIndexBuffer = indexBuffer;
                             }
                             if (!boneSlotSet || item.boneBuffer != lastBoneBuffer)
                             {
@@ -1566,6 +1654,10 @@ float4 main(PSInput IN) : SV_TARGET
                 // on the switch; frames in flight keep theirs until retired).
                 if (m_occlusion && buildDevice && !OcclusionWanted())
                     m_occlusion->ReleaseViews(buildDevice);
+                const bool meshletsWanted = m_occlusion && m_config.gpuDrawSettings &&
+                    m_config.gpuDrawSettings->meshletCulling.load(std::memory_order_relaxed);
+                if (m_occlusion && buildDevice && OcclusionWanted() && !meshletsWanted)
+                    m_occlusion->ReleaseMeshletBuffers(buildDevice);
                 if (occlusionWanted)
                     m_device = buildDevice;
                 const std::shared_ptr<GpuOcclusion> occlusion = occlusionWanted ? m_occlusion : nullptr;
@@ -1611,7 +1703,7 @@ float4 main(PSInput IN) : SV_TARGET
                 if (occlusion)
                 {
                     callbacks.Register(StandardFrameRecipeBuilder::kGpuCullPhase1Executor,
-                        [runtime, occlusion, viewKey, pipelineState,
+                        [runtime, occlusion, viewKey, pipelineState, gpuDraw = m_config.gpuDrawSettings,
                          depthWidth = context.viewportWidth, depthHeight = context.viewportHeight](
                             const rendergraph::RGExecContext& ec)
                         {
@@ -1642,6 +1734,7 @@ float4 main(PSInput IN) : SV_TARGET
                             input.cameraForward = fc.cameraForward;
                             input.depthWidth = depthWidth;
                             input.depthHeight = depthHeight;
+                            FillMeshletSources(input, sceneList, *runtime, gpuDraw.get(), *occlusion, *ec.device);
                             occlusion->RecordPhase1(*ec.device, *ec.cmd, input);
                         });
                     callbacks.Register(StandardFrameRecipeBuilder::kGpuCullPhase2Executor,
@@ -2738,6 +2831,11 @@ float4 main(PSInput IN) : SV_TARGET
                 // Temporal AA: history per view and the sub-pixel offset of the projection.
                 context.RegisterSceneExtractionStep(CreateTaaExtractionStep(m_taaResources));
                 context.RegisterFrameConstantsContributor(CreateTaaFrameConstantsContributor(m_taaResources));
+                // m_pipeline is the ForwardRenderPipeline made in the constructor.
+                const auto* forwardPipeline = static_cast<const ForwardRenderPipeline*>(m_pipeline.get());
+                if (forwardPipeline && forwardPipeline->GetOcclusion())
+                    context.RegisterFrameConstantsContributor(
+                        std::make_shared<OcclusionHousekeeping>(forwardPipeline->GetOcclusion()));
             }
 
             bool Initialize(const FeatureInitializationContext& context) override

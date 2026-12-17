@@ -1413,6 +1413,90 @@ static void TestAssetPipelineGltfMaterialHandlesRegistered(test::TestContext& ct
     fs::remove_all(root);
 }
 
+// Scenes register the meshes of a bundle ("model.glb#mesh/0") from ImportBundle:
+// a submesh big enough gets meshlets there as on every other load path, a small
+// one does not.
+static void TestImportBundleBuildsMeshlets(test::TestContext& ctx)
+{
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "krom_gltf_bundle_meshlets_test";
+    std::error_code cleanupError;
+    fs::remove_all(root, cleanupError);
+    fs::create_directories(root);
+
+    // Mesh 0: 24 x 24 quad grid (1152 triangles); mesh 1: one triangle.
+    constexpr uint32_t kGrid = 24u;
+    std::vector<float> positions;
+    std::vector<uint32_t> indices;
+    for (uint32_t y = 0u; y <= kGrid; ++y)
+        for (uint32_t x = 0u; x <= kGrid; ++x)
+            positions.insert(positions.end(), { static_cast<float>(x), static_cast<float>(y), 0.0f });
+    for (uint32_t y = 0u; y < kGrid; ++y)
+        for (uint32_t x = 0u; x < kGrid; ++x)
+        {
+            const uint32_t i = y * (kGrid + 1u) + x;
+            indices.insert(indices.end(), { i, i + 1u, i + kGrid + 2u, i, i + kGrid + 2u, i + kGrid + 1u });
+        }
+    const uint32_t gridVertices = static_cast<uint32_t>(positions.size() / 3u);
+    const uint32_t gridIndices = static_cast<uint32_t>(indices.size());
+    positions.insert(positions.end(), { 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f });
+    indices.insert(indices.end(), { 0u, 1u, 2u });
+    const size_t positionBytes = positions.size() * sizeof(float);
+    const size_t gridPositionBytes = static_cast<size_t>(gridVertices) * 3u * sizeof(float);
+    const size_t gridIndexBytes = static_cast<size_t>(gridIndices) * sizeof(uint32_t);
+    {
+        std::ofstream bin(root / "mesh.bin", std::ios::binary);
+        bin.write(reinterpret_cast<const char*>(positions.data()), static_cast<std::streamsize>(positionBytes));
+        bin.write(reinterpret_cast<const char*>(indices.data()),
+                  static_cast<std::streamsize>(indices.size() * sizeof(uint32_t)));
+    }
+    {
+        std::ofstream out(root / "mesh.gltf");
+        out << "{\n  \"asset\": { \"version\": \"2.0\" },\n"
+            << "  \"buffers\": [ { \"uri\": \"mesh.bin\", \"byteLength\": "
+            << positionBytes + indices.size() * sizeof(uint32_t) << " } ],\n"
+            << "  \"bufferViews\": [\n"
+            << "    { \"buffer\": 0, \"byteOffset\": 0, \"byteLength\": " << gridPositionBytes << " },\n"
+            << "    { \"buffer\": 0, \"byteOffset\": " << gridPositionBytes << ", \"byteLength\": 36 },\n"
+            << "    { \"buffer\": 0, \"byteOffset\": " << positionBytes << ", \"byteLength\": " << gridIndexBytes << " },\n"
+            << "    { \"buffer\": 0, \"byteOffset\": " << positionBytes + gridIndexBytes << ", \"byteLength\": 12 }\n"
+            << "  ],\n  \"accessors\": [\n"
+            << "    { \"bufferView\": 0, \"componentType\": 5126, \"count\": " << gridVertices
+            << ", \"type\": \"VEC3\", \"min\": [0,0,0], \"max\": [" << kGrid << "," << kGrid << ",0] },\n"
+            << "    { \"bufferView\": 1, \"componentType\": 5126, \"count\": 3, \"type\": \"VEC3\", \"min\": [0,0,0], \"max\": [1,1,0] },\n"
+            << "    { \"bufferView\": 2, \"componentType\": 5125, \"count\": " << gridIndices << ", \"type\": \"SCALAR\" },\n"
+            << "    { \"bufferView\": 3, \"componentType\": 5125, \"count\": 3, \"type\": \"SCALAR\" }\n"
+            << "  ],\n  \"meshes\": [\n"
+            << "    { \"primitives\": [ { \"attributes\": { \"POSITION\": 0 }, \"indices\": 2 } ] },\n"
+            << "    { \"primitives\": [ { \"attributes\": { \"POSITION\": 1 }, \"indices\": 3 } ] }\n"
+            << "  ],\n  \"nodes\": [ { \"mesh\": 0 }, { \"mesh\": 1 } ],\n"
+            << "  \"scene\": 0,\n  \"scenes\": [ { \"nodes\": [0, 1] } ]\n}\n";
+    }
+
+    AssetRegistry registry;
+    AssetPipeline pipeline(registry);
+    pipeline.RegisterMeshImporter(std::make_unique<GltfImporter>());
+    const ImportedAssetBundle bundle = pipeline.ImportBundle(PathToUtf8(root / "mesh.gltf"));
+    CHECK(ctx, bundle.Ok());
+    CHECK_EQ(ctx, bundle.meshes.size(), size_t(2u));
+    if (bundle.meshes.size() == 2u && bundle.meshes[0].submeshes.size() == 1u &&
+        bundle.meshes[1].submeshes.size() == 1u)
+    {
+        const SubMeshData& grid = bundle.meshes[0].submeshes[0];
+        CHECK_EQ(ctx, grid.indices.size(), size_t(gridIndices));
+        CHECK(ctx, !grid.meshlets.Empty());
+        uint32_t triangles = 0u;
+        for (const Meshlet& m : grid.meshlets.meshlets)
+            triangles += m.triangleCount;
+        CHECK_EQ(ctx, triangles, gridIndices / 3u);
+        CHECK_EQ(ctx, grid.meshlets.bounds.size(), grid.meshlets.meshlets.size());
+        CHECK(ctx, bundle.meshes[1].submeshes[0].meshlets.Empty());
+    }
+    else
+        CHECK(ctx, false);
+    fs::remove_all(root, cleanupError);
+}
+
 // ComputeBounds caches its result and still sees every kind of geometry change.
 static void TestMeshBoundsCacheFollowsGeometryChanges(test::TestContext& ctx)
 {
@@ -1479,6 +1563,7 @@ int RunAssetsCollisionTests()
         .Add("Mesh bounds cache follows geometry changes", TestMeshBoundsCacheFollowsGeometryChanges)
         .Add("ComputeCurrentWorldBounds matches the transform and bounds systems", TestComputeCurrentWorldBoundsMatchesSystems)
         .Add("Scene directive registry supports multiple handlers", TestSceneDirectiveRegistrySupportsMultipleHandlers)
-        .Add("AssetPipeline glTF materialHandles registered", TestAssetPipelineGltfMaterialHandlesRegistered);
+        .Add("AssetPipeline glTF materialHandles registered", TestAssetPipelineGltfMaterialHandlesRegistered)
+        .Add("ImportBundle builds meshlets for big submeshes", TestImportBundleBuildsMeshlets);
     return suite.Run();
 }

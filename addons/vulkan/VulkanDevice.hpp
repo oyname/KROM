@@ -587,6 +587,7 @@ namespace engine::renderer::vulkan {
         void TakeCompletedGpuTimestamps(std::vector<GpuTimestampFrame>& out) override;
         [[nodiscard]] uint32_t GetDrawCallCount() const override { return m_totalDrawCalls; }
         [[nodiscard]] bool SupportsDrawIndirect() const noexcept override { return m_drawIndirectFirstInstance; }
+        [[nodiscard]] uint64_t GetMaxShaderBufferBytes() const noexcept override { return m_maxStorageBufferRange; }
         [[nodiscard]] bool SupportsMultiDrawIndirect() const noexcept { return m_multiDrawIndirect; }
         [[nodiscard]] const char* GetBackendName() const override { return "Vulkan"; }
         [[nodiscard]] engine::renderer::AdapterInfo GetAdapterInfo() const noexcept override
@@ -902,8 +903,10 @@ namespace engine::renderer::vulkan {
         bool m_imageCubeArraySupported = false;
         bool m_drawIndirectFirstInstance = false;
         bool m_multiDrawIndirect = false;
+        bool m_geometryShaderSupported = false;
         VkQueryPool m_timestampQueryPool = VK_NULL_HANDLE;
         float m_timestampPeriod = 1.0f;
+        uint64_t m_maxStorageBufferRange = 128ull << 20u;   // VkPhysicalDeviceLimits::maxStorageBufferRange
         bool m_timestampSupported = false;
         std::vector<bool> m_timestampWritten;
 

@@ -307,6 +307,7 @@ constexpr DebugViewName kDebugViews[] = {
     {"ibl_diffuse",         renderer::DBG_VIEW_IBL_DIFF,           ""},
     {"ibl_specular",        renderer::DBG_VIEW_IBL_SPEC,           ""},
     {"fresnel_f0",          renderer::DBG_VIEW_FRESNEL_F0,         ""},
+    {"meshlets",            renderer::DBG_VIEW_MESHLETS,           ""},
 };
 
 std::string DebugViewNameOf(uint32_t flags)
@@ -1843,10 +1844,13 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         "objects with DrawIndexedIndirect from CPU-written arguments (test: the image must not change); "
         "'occlusion' culls hidden opaque objects of the main view on the GPU (two phases with the Hi-Z "
         "pyramid), 'freeze' keeps the visible set of the moment. The answer gives the culling counters "
-        "of a few frames ago (candidates, phase1, phase2, occluded) once they exist. 'reset' drops the "
-        "culling history. Viewport settings, not saved.",
+        "of a few frames ago (candidates, phase1, phase2, occluded) once they exist. 'meshlets' adds the "
+        "second stage (needs 'occlusion'): opaque objects with one instance and meshlets are culled per "
+        "meshlet (frustum, back-facing cone, Hi-Z) and drawn from a GPU-written index buffer; the answer "
+        "then gives meshletItems, meshletOverBudget and, a few frames old, meshletsTested, meshletsCulled, "
+        "trianglesTested, trianglesDrawn. 'reset' drops the culling history. Viewport settings, not saved.",
         R"j({"type":"object","properties":{"indirect":{"type":"boolean"},"occlusion":{"type":"boolean"},)j"
-        R"j("freeze":{"type":"boolean"},"reset":{"type":"boolean"}}})j",
+        R"j("freeze":{"type":"boolean"},"meshlets":{"type":"boolean"},"reset":{"type":"boolean"}}})j",
         [this](McpCall& call) {
             renderer::IDevice* device = m_renderLoop.GetRenderSystem().GetDevice();
             if (!device || !device->SupportsDrawIndirect())
@@ -1860,11 +1864,17 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 m_gpuDrawSettings->indirectOpaque.store(m_editorState.gpuIndirectOpaque, std::memory_order_relaxed);
                 m_editorState.gpuOcclusion = call.ArgBool("occlusion", m_editorState.gpuOcclusion);
                 m_editorState.gpuOcclusionFreeze = call.ArgBool("freeze", m_editorState.gpuOcclusionFreeze);
+                m_editorState.gpuMeshletCulling = call.ArgBool("meshlets", m_editorState.gpuMeshletCulling);
                 m_gpuDrawSettings->occlusionCulling.store(m_editorState.gpuOcclusion, std::memory_order_relaxed);
                 m_gpuDrawSettings->occlusionFreeze.store(m_editorState.gpuOcclusion && m_editorState.gpuOcclusionFreeze,
                                                          std::memory_order_relaxed);
+                m_gpuDrawSettings->meshletCulling.store(m_editorState.gpuOcclusion && m_editorState.gpuMeshletCulling,
+                                                        std::memory_order_relaxed);
                 if (call.ArgBool("reset", false))
                     m_gpuDrawSettings->occlusionResetGeneration.fetch_add(1u, std::memory_order_relaxed);
+                // The meshlet counters exist only while someone reads them.
+                m_mcpMeshletStatsUsers.fetch_add(1u);
+                m_gpuDrawSettings->meshletStatsWanted.store(true, std::memory_order_relaxed);
                 call.state = std::make_shared<uint64_t>(m_gpuDrawSettings->indirectDraws.load());
                 return false;
             }
@@ -1885,6 +1895,18 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                           ",\"phase1\":" + std::to_string(g.occlusionPhase1.load()) +
                           ",\"phase2\":" + std::to_string(g.occlusionPhase2.load()) +
                           ",\"occluded\":" + std::to_string(g.occlusionOccluded.load());
+            result += std::string(",\"meshlets\":") + (m_editorState.gpuMeshletCulling ? "true" : "false");
+            if (g.meshletCulling.load())
+            {
+                result += ",\"meshletItems\":" + std::to_string(g.meshletItems.load()) +
+                          ",\"meshletOverBudget\":" + std::to_string(g.meshletOverBudget.load());
+                if (g.meshletStatsValid.load())
+                    result += ",\"meshletsTested\":" + std::to_string(g.meshletTested.load()) +
+                              ",\"meshletsCulled\":" + std::to_string(g.meshletCulled.load()) +
+                              ",\"trianglesTested\":" + std::to_string(g.meshletTrianglesTested.load()) +
+                              ",\"trianglesDrawn\":" + std::to_string(g.meshletTrianglesDrawn.load());
+            }
+            m_mcpMeshletStatsUsers.fetch_sub(1u);
             call.Finish(JsonResult(result + "}"));
             return true;
         }});
@@ -2046,7 +2068,10 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                                    ",\"contactShadowMode\":" + ContactShadowModeJson(m_contactShadowResources) +
                                    ",\"contactShadowBvhAvailable\":" +
                                    (m_contactShadowResources && m_contactShadowResources->bvhReady ? "true" : "false") +
-                                   ",\"note\":\"exposure and auto exposure come from the scene\"}"));
+                                   ",\"occlusionCulling\":" + (m_editorState.gpuOcclusion ? "true" : "false") +
+                                   ",\"meshletCulling\":" + (m_editorState.gpuMeshletCulling ? "true" : "false") +
+                                   ",\"note\":\"exposure and auto exposure come from the scene; occlusionCulling and "
+                                   "meshletCulling are viewport settings of the editor\"}"));
             return true;
         }});
 
@@ -2072,7 +2097,9 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         R"j("specularAntiAliasing":{"type":"boolean"},"burleyDiffuse":{"type":"boolean"},)j"
         R"j("ssrTrace":{"type":"string","enum":["linear","hiz"],"description":"SSR trace mode for this session; reset brings back the project value"},)j"
         R"j("contactShadowMode":{"type":"string","enum":["screen","hybrid","ray"],"description":"Contact shadow trace for this session (hybrid and ray use the scene BVH); reset brings back the project value"},)j"
-        R"j("shadowMask":{"type":"boolean","description":"Shadow mask pass before the opaque pass (prototype); reset brings back the start value"}}})j",
+        R"j("shadowMask":{"type":"boolean","description":"Shadow mask pass before the opaque pass (prototype); reset brings back the start value"},)j"
+        R"j("occlusionCulling":{"type":"boolean","description":"GPU occlusion culling of the opaque objects (viewport setting, reset leaves it)"},)j"
+        R"j("meshletCulling":{"type":"boolean","description":"Per-meshlet culling as second stage of the occlusion culling; true also turns occlusionCulling on (viewport setting, reset leaves it)"}}})j",
         [this](McpCall& call) {
             if (!call.state)
             {
@@ -2152,6 +2179,10 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                         m_editorState.ssrHiZTrace = trace == "hiz";
                     engine::addons::shadow::SetShadowMaskEnabled(
                         call.ArgBool("shadowMask", engine::addons::shadow::IsShadowMaskEnabled()));
+                    m_editorState.gpuOcclusion = call.ArgBool("occlusionCulling", m_editorState.gpuOcclusion);
+                    m_editorState.gpuMeshletCulling = call.ArgBool("meshletCulling", m_editorState.gpuMeshletCulling);
+                    if (m_editorState.gpuMeshletCulling && call.ArgBool("meshletCulling", false))
+                        m_editorState.gpuOcclusion = true;
                 }
                 call.state = std::make_shared<int>(0);
                 return false;
@@ -2161,7 +2192,9 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             call.Finish(JsonResult("{\"live\":" + RenderSettingsJson(LiveRenderSettings().Get(), m_editorState.surfaceCacheEnabled) +
                                    ",\"shadowMask\":" + (engine::addons::shadow::IsShadowMaskEnabled() ? "true" : "false") +
                                    ",\"ssrTrace\":" + (m_editorState.ssrHiZTrace ? "\"hiz\"" : "\"linear\"") +
-                                   ",\"contactShadowMode\":" + ContactShadowModeJson(m_contactShadowResources) + "}"));
+                                   ",\"contactShadowMode\":" + ContactShadowModeJson(m_contactShadowResources) +
+                                   ",\"occlusionCulling\":" + (m_editorState.gpuOcclusion ? "true" : "false") +
+                                   ",\"meshletCulling\":" + (m_editorState.gpuMeshletCulling ? "true" : "false") + "}"));
             return true;
         }});
 

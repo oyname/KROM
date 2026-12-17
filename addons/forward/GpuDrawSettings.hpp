@@ -34,6 +34,27 @@ struct GpuDrawSettings
     std::atomic<uint32_t> occlusionPhase2{ 0u };
     std::atomic<uint32_t> occlusionOccluded{ 0u };
     std::atomic<bool> occlusionStatsValid{ false };
+
+    // Meshlet culling, the second stage of the occlusion culling (only with it):
+    // opaque items with one instance whose submesh has meshlets are culled per
+    // meshlet (frustum, back-facing cone, Hi-Z) and draw the surviving triangles
+    // from a GPU-written index buffer. Off by default; off as well while the
+    // meshlet debug view is shown and on devices without indirect draws.
+    std::atomic<bool> meshletCulling{ false };
+    // Indices per index buffer (there are two per frame in flight, 4 bytes each);
+    // items past it draw as before.
+    std::atomic<uint64_t> meshletIndexBudget{ 8ull * 1024ull * 1024ull };
+    // Set by the owner while the numbers are shown: the shader counts only then.
+    std::atomic<bool> meshletStatsWanted{ false };
+    // Last view culled: items culled per meshlet and those over the budget (this
+    // frame), meshlets and triangles of the opaque pass (a few frames old).
+    std::atomic<uint32_t> meshletItems{ 0u };
+    std::atomic<uint32_t> meshletOverBudget{ 0u };
+    std::atomic<uint32_t> meshletTested{ 0u };
+    std::atomic<uint32_t> meshletCulled{ 0u };
+    std::atomic<uint32_t> meshletTrianglesTested{ 0u };
+    std::atomic<uint32_t> meshletTrianglesDrawn{ 0u };
+    std::atomic<bool> meshletStatsValid{ false };
 };
 
 // CPU-written argument buffers for indirect draws (GPU-only buffers updated by

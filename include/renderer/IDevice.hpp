@@ -362,6 +362,11 @@ public:
     // written by compute (see there for firstInstance).
     [[nodiscard]] virtual bool SupportsDrawIndirect() const noexcept { return false; }
 
+    // Largest buffer a shader may read or write as a whole (structured, raw or storage
+    // buffer view). Default: what every backend guarantees (Vulkan's minimum of
+    // maxStorageBufferRange, D3D11's minimum resource size), 128 MiB.
+    [[nodiscard]] virtual uint64_t GetMaxShaderBufferBytes() const noexcept { return 128ull << 20u; }
+
     [[nodiscard]] virtual ComputeRuntimeDesc GetComputeRuntime() const
     {
         ComputeRuntimeDesc desc{};

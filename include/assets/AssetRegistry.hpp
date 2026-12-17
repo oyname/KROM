@@ -17,6 +17,7 @@
 #include "assets/MaterialGraph.hpp"
 #include "assets/SkeletonAsset.hpp"
 #include "assets/AnimationClip.hpp"
+#include "assets/MeshletTypes.hpp"
 #include "core/Types.hpp"
 #include "core/Math.hpp"
 #include "core/Debug.hpp"
@@ -58,6 +59,10 @@ struct SubMeshData
     // einen direkten Memcpy-Upload ohne erneutes Interleaving aus den flat arrays.
     std::vector<uint8_t> rawInterleavedBytes;
     uint32_t             rawVertexStride = 0u;
+
+    // Meshlets für GPU-Culling (leer: Submesh nutzt den klassischen Draw-Pfad).
+    // Referenzieren Indizes in positions/rawInterleavedBytes; siehe MeshletBuilder.
+    SubMeshMeshlets      meshlets;
 };
 
 struct MeshAsset : AssetBase

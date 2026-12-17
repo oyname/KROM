@@ -177,7 +177,7 @@ void PrependUploadSubmission(const FrameExecutionStageContext& context,
     const auto& uploads = context.gpuRuntime.GetPendingBufferUploads();
     for (const auto& upload : uploads)
     {
-        if (!IsTransferCompatibleState(upload.destinationStateBeforeCopy))
+        if (upload.graphicsQueue || !IsTransferCompatibleState(upload.destinationStateBeforeCopy))
             return QueueType::Graphics;
     }
 

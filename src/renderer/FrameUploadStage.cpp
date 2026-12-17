@@ -1,6 +1,7 @@
 #include "renderer/FrameUploadStage.hpp"
 #include "renderer/runtime/MaterialRuntimeBridge.hpp"
 #include "renderer/runtime/MaterialRuntimeDesc.hpp"
+#include "renderer/RenderFrameConstants.hpp"
 #include "core/Debug.hpp"
 #include <cstring>
 #include <functional>
@@ -82,6 +83,7 @@ bool FrameUploadStage::CommitUploads(const FrameUploadStageContext& context,
         device->GetShaderTargetProfile() != assets::ShaderTargetProfile::Null;
 
     assets::AssetRegistry* assetReg = context.shaderRuntime.GetAssetRegistry();
+    context.gpuRuntime.SetMeshletDebugOrder((context.view.debugFlags & DBG_VIEW_MESHLETS) != 0u);
     if (assetReg)
     {
         // Frame-lokaler Cache: vermeidet doppelte GetOrUploadMesh-Aufrufe für
@@ -137,6 +139,14 @@ bool FrameUploadStage::CommitUploads(const FrameUploadStageContext& context,
         auto& q = context.snapshot.GetQueue();
         for (DrawList& list : q.GetLists())
             bindGpuBuffers(list);
+
+        // Meshlet culling asked for meshlet data in the last frame (any view, the
+        // requests name the submeshes): upload it now, before the passes. Also for
+        // a view that shows the meshlet debug view (no culling there): the requests
+        // may be another view's.
+        for (const GpuResourceRuntime::MeshletUploadRequest& request :
+             context.gpuRuntime.ConsumeMeshletUploadRequests())
+            (void)context.gpuRuntime.GetOrUploadMeshlets(request.mesh, request.submeshIndex, *assetReg);
         OptimizeRenderQueueForInstancing(q,
                                          context.materials,
                                          context.renderPassRegistry,

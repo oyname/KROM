@@ -4014,6 +4014,11 @@ int KromEditorApp::Run(IAppScene& scene)
             m_gpuDrawSettings->occlusionCulling.store(m_editorState.gpuOcclusion, std::memory_order_relaxed);
             m_gpuDrawSettings->occlusionFreeze.store(m_editorState.gpuOcclusion && m_editorState.gpuOcclusionFreeze,
                                                      std::memory_order_relaxed);
+            m_gpuDrawSettings->meshletCulling.store(m_editorState.gpuOcclusion && m_editorState.gpuMeshletCulling,
+                                                    std::memory_order_relaxed);
+            // The shader counts meshlets only while someone reads the numbers.
+            m_gpuDrawSettings->meshletStatsWanted.store(
+                m_editorState.showPerfOverlay || m_mcpMeshletStatsUsers.load() > 0u, std::memory_order_relaxed);
             if (m_ssrResources)
             {
                 renderer::addons::ssr::SsrSettings& ssr = m_ssrResources->settings;
@@ -4776,6 +4781,19 @@ void KromEditorApp::UpdateHiZ()
     }
     if (m_gpuDrawSettings && !m_editorState.gpuOcclusion)
         m_gpuDrawSettings->occlusionStatsValid.store(false, std::memory_order_relaxed);
+    ctx->meshletStatsValid = false;
+    if (m_gpuDrawSettings && m_editorState.gpuOcclusion && m_editorState.gpuMeshletCulling &&
+        m_gpuDrawSettings->meshletStatsValid.load(std::memory_order_relaxed))
+    {
+        ctx->meshletStatsValid = true;
+        ctx->meshletStats[0] = m_gpuDrawSettings->meshletItems.load(std::memory_order_relaxed);
+        ctx->meshletStats[1] = m_gpuDrawSettings->meshletTested.load(std::memory_order_relaxed);
+        ctx->meshletStats[2] = m_gpuDrawSettings->meshletCulled.load(std::memory_order_relaxed);
+        ctx->meshletStats[3] = m_gpuDrawSettings->meshletTrianglesTested.load(std::memory_order_relaxed);
+        ctx->meshletStats[4] = m_gpuDrawSettings->meshletTrianglesDrawn.load(std::memory_order_relaxed);
+    }
+    if (m_gpuDrawSettings && !(m_editorState.gpuOcclusion && m_editorState.gpuMeshletCulling))
+        m_gpuDrawSettings->meshletStatsValid.store(false, std::memory_order_relaxed);
     if (!m_hizResources)
         return;
     renderer::addons::hiz::HiZSettings& settings = m_hizResources->settings;

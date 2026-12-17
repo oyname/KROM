@@ -24,6 +24,19 @@ namespace engine::renderer::addons::forward {
 // no visible instance is lost. Instances without bounds and skinned items are
 // never occluded; items without per-object data (non-instanced shaders) keep
 // the direct draw. Shadows, outline, probes and picking keep their own paths.
+//
+// Meshlet culling (GpuDrawSettings::meshletCulling, shaders/meshlet_cull.hlsl) is
+// a second stage on the same records: an opaque item with one instance whose
+// submesh has meshlets becomes a job. Its meshlets are culled in each phase only
+// when the instance test drew it there, and the records get the job's index
+// count and first index (the instance count stays the instance test's):
+//   phase 1   frustum + cone           -> index buffer A, depth prepass
+//   phase 2   frustum + cone + Hi-Z of the phase 1 depth -> index buffer B,
+//             late prepass (instances new in phase 2) and opaque pass (both)
+// Phase 1 has no Hi-Z test: a meshlet missing there would never be drawn, as
+// phase 2 only adds instances. Phase 2 tests the meshlets of phase 1 instances
+// as well; they are in the phase 1 depth themselves, so only meshlets hidden
+// behind other surfaces of that depth go.
 enum class GpuCullPass : uint8_t { Phase1, Phase2, All };
 
 // Per-instance input of the shader (CullInstance), 48 bytes.
@@ -119,6 +132,30 @@ public:
         const float* cameraForward = nullptr;
         uint32_t depthWidth = 0u;
         uint32_t depthHeight = 0u;
+
+        // Meshlet culling: empty (off) or one entry per opaque item; meshletCount
+        // 0 = the item is no job. The data lies in meshletPool
+        // (GpuResourceRuntime::MeshletPoolBuffers, GpuMeshletEntry).
+        struct MeshletSource
+        {
+            uint32_t meshletFirst = 0u;
+            uint32_t vertexFirst = 0u;
+            uint32_t triangleByteOffset = 0u;
+            uint32_t meshletCount = 0u;
+            uint32_t triangleCount = 0u;
+            float world[16]{};
+            bool coneAllowed = false;
+        };
+        std::vector<MeshletSource> meshlets;
+        struct MeshletPool
+        {
+            BufferHandle meshlets;
+            BufferHandle bounds;
+            BufferHandle vertices;
+            BufferHandle triangles;
+        } meshletPool;
+        uint64_t meshletIndexBudget = 0u;   // indices per index buffer
+        bool meshletStats = false;
     };
     // Phase 1 pass: candidate list of the frame, visibility of the last frame,
     // argument records, phase 1. False: the view draws as without culling.
@@ -136,6 +173,10 @@ public:
         BufferHandle perObject;       // replaces perObjectStructured
         const std::vector<uint8_t>* cullable = nullptr;   // per item: 1 = indirect
         bool onlyCullable = false;    // late prepass: skip the other items
+        // Meshlet culling: per item 1 = draws from meshletIndices (its record
+        // holds that buffer's index count and first index); empty = none.
+        const std::vector<uint8_t>* meshletJobs = nullptr;
+        BufferHandle meshletIndices;
     };
     [[nodiscard]] DrawSource ForPass(uint64_t viewKey, GpuCullPass pass);
     // No culling for the view this frame (its passes draw directly); the next
@@ -145,13 +186,27 @@ public:
     void Release(IDevice* device);
     // Buffers and history of every view (culling switched off); pipelines stay.
     void ReleaseViews(IDevice* device);
+    // Index buffers of the meshlet culling of every view (meshlet culling off).
+    void ReleaseMeshletBuffers(IDevice* device);
+    // Once per frame and view, whatever passes the graph has: gives back what the
+    // switches (GpuDrawSettings) no longer use, also when no culling pass runs (a
+    // cached graph without them, a view that stops before its meshlet stage).
+    // Leaves alone what a view prepared this frame.
+    void ReleaseUnused(IDevice& device);
+
+    // Whether meshlet culling can run on the device (shaders, indirect draws);
+    // warns once when it was asked for and cannot.
+    [[nodiscard]] bool MeshletsPossible(IDevice& device);
 
 private:
     struct Gpu;
     struct View;
     View& ViewFor(uint64_t viewKey);
     bool EnsureGpu(IDevice& device);
+    bool EnsureMeshletGpu(IDevice& device);
     void ReadCounters(IDevice& device, View& view, uint64_t frame);
+    void RecordMeshletPhase1(IDevice& device, ICommandList& cmd, View& view, const FrameInput& input);
+    void RecordMeshletPhase2(ICommandList& cmd, View& view);
 
     std::shared_ptr<GpuDrawSettings> m_settings;
     std::shared_ptr<hiz::HiZResources> m_hiz;

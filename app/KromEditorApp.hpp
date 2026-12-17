@@ -508,6 +508,7 @@ private:
     uint16_t                                    m_mcpPort = 0u;       // port of the running server
     bool                                        m_mcpStartFailed = false;
     std::atomic<uint32_t>                       m_mcpGpuTimingUsers{0u}; // frame_stats calls measuring GPU passes
+    std::atomic<uint32_t>                       m_mcpMeshletStatsUsers{0u}; // MCP calls reading meshlet counters
     std::shared_ptr<McpTimelineHub>             m_mcpTimelineHub;            // created by the first gpu_timeline call
     void ProcessMcpTimelineReleases();   // main thread, once per frame (KromEditorAppMcp.cpp)
     double                                      m_platformWindowsMs = 0.0;   // detached editor windows, last frame

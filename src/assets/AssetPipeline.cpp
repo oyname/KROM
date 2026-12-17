@@ -1,6 +1,8 @@
 #include "assets/AssetPipeline.hpp"
 #include "assets/KMeshSerializer.hpp"
 #include "assets/MeshTangents.hpp"
+#include "assets/MeshletBuilder.hpp"
+#include "assets/KMeshFormat.hpp"
 #include "assets/TextureImporter.hpp"
 #include "core/Debug.hpp"
 #include "core/PathUtf8.hpp"
@@ -364,6 +366,10 @@ namespace engine::assets {
             for (MaterialAsset& material : bundle.materials) relabel(material.path);
             for (SkeletonAsset& skeleton : bundle.skeletons) relabel(skeleton.path);
             for (AnimationClip& clip : bundle.animations)  relabel(clip.path);
+            // Meshlets as on every other load path (ReloadMesh, .kmesh): scenes
+            // register the meshes of a bundle ("model.glb#mesh/0") from here.
+            for (MeshAsset& mesh : bundle.meshes)
+                EnsureMeshlets(mesh.submeshes);
             return bundle;
         }
 
@@ -565,6 +571,7 @@ namespace engine::assets {
                 const auto stats = m_fs->GetFileStats(PathToUtf8(path).c_str());
                 if (stats.exists) loaded.lastModifiedTimestamp = stats.lastModifiedTimestamp;
                 loaded.submeshes              = std::move(cached);
+                EnsureMeshlets(loaded.submeshes);
                 loaded.gpuStatus.dirty        = true;
                 loaded.gpuStatus.uploaded     = false;
                 *mesh = std::move(loaded);
@@ -583,7 +590,8 @@ namespace engine::assets {
                 && cacheStats.lastModifiedTimestamp >= srcStats.lastModifiedTimestamp)
             {
                 std::vector<SubMeshData> cached;
-                if (KMeshTryLoad(cachePath, cached))
+                uint32_t cachedVersion = 0u;
+                if (KMeshTryLoad(cachePath, cached, &cachedVersion))
                 {
                     MeshAsset loaded;
                     loaded.path                   = mesh->path;
@@ -591,10 +599,15 @@ namespace engine::assets {
                     loaded.state                  = AssetState::Loaded;
                     loaded.lastModifiedTimestamp  = srcStats.lastModifiedTimestamp;
                     loaded.submeshes              = std::move(cached);
+                    const uint32_t withMeshlets   = EnsureMeshlets(loaded.submeshes);
                     loaded.gpuStatus.dirty        = true;
                     loaded.gpuStatus.uploaded     = false;
                     *mesh = std::move(loaded);
                     m_registry.NotifyMeshReloaded(handle);
+
+                    // Veralteten Cache (v1, ohne Meshlets) einmalig auf die aktuelle Version heben.
+                    if (cachedVersion < kKMeshVersion && withMeshlets > 0u)
+                        KMeshSave(cachePath, mesh->submeshes);
                     return true;
                 }
                 // Cache invalid — fall through to full import
@@ -631,6 +644,7 @@ namespace engine::assets {
             for (MeshAsset& src : bundle.meshes)
                 for (SubMeshData& sm : src.submeshes)
                     loaded.submeshes.push_back(std::move(sm));
+            EnsureMeshlets(loaded.submeshes);
 
             const std::string materialBasePath = PathToUtf8(path.lexically_normal());
             std::vector<MaterialHandle> materialHandles;
@@ -735,6 +749,7 @@ namespace engine::assets {
         }
         if (sm.positions.empty()) { mesh->state = AssetState::Failed; return false; }
         EnsureTangents(sm);
+        EnsureMeshlets(sm);
         loaded.submeshes = { std::move(sm) };
         loaded.gpuStatus.dirty = true;
         loaded.gpuStatus.uploaded = false;
