@@ -36,6 +36,7 @@ void MeshSceneBvh::Clear()
 {
     m_blas.clear();
     m_descs.clear();
+    m_missingCasters.clear();
     m_scene.Clear();
     m_hasLastUpdate = false;
     std::lock_guard<std::mutex> lock(m_shared->mutex);
@@ -140,15 +141,33 @@ void MeshSceneBvh::Update(const ecs::World& world, const assets::AssetRegistry& 
         ++entry.unusedUpdates;
 
     m_descs.clear();
+    m_missingCasters.clear();
+    // Drawn and casting shadows, but not in the BVH (or not yet).
+    const auto missing = [&](const MeshSceneEntry& mesh)
+    {
+        if (!mesh.castShadows)
+            return;
+        MissingCaster& box = m_missingCasters.emplace_back();
+        box.center = mesh.boundsCenter;
+        if (mesh.realBounds)
+            box.extents = mesh.boundsExtents;
+        else
+        {
+            const float r = mesh.boundsRadius > 0.f ? mesh.boundsRadius : 1.f;
+            box.extents = math::Vec3{ r, r, r };
+        }
+    };
     for (const MeshSceneEntry& mesh : cache.Entries())
     {
         if (!mesh.hasWorldTransform || !mesh.mesh.IsValid() || (mesh.layerMask & kExcludedLayers) != 0u ||
             mesh.layerMask == 0u || !mesh.shown)
             continue;
-        if (mesh.skinned)
-            continue;   // skinned meshes stay out (doc/PLAN_GI.md)
-        if (!mesh.assetLoaded || mesh.assetSkinned)
+        if (mesh.skinned || !mesh.assetLoaded || mesh.assetSkinned)
+        {
+            missing(mesh);   // skinned meshes stay out (doc/PLAN_GI.md)
             continue;
+        }
+        bool listed = false;
 
         // Without a TransformComponent nothing tracks changes: compare the matrix every update.
         const uint64_t transformVersion = mesh.hasTransform ? mesh.transformVersion : m_updateCounter;
@@ -162,7 +181,14 @@ void MeshSceneBvh::Update(const ecs::World& world, const assets::AssetRegistry& 
             if (!asset)
                 asset = registry.meshes.Get(mesh.mesh);
             if (!asset || sub >= asset->submeshes.size())
+            {
+                if (!asset && !listed)
+                {
+                    missing(mesh);
+                    listed = true;
+                }
                 break;
+            }
             if (it == m_blas.end() || it->second.revision != asset->geometryRevision)
             {
                 const assets::SubMeshData& data = asset->submeshes[sub];
@@ -172,7 +198,14 @@ void MeshSceneBvh::Update(const ecs::World& world, const assets::AssetRegistry& 
             BlasEntry& entry = it->second;
             entry.unusedUpdates = 0u;
             if (!entry.bvh)
+            {
+                if (entry.building && !listed)
+                {
+                    missing(mesh);
+                    listed = true;
+                }
                 continue;   // building, or empty
+            }
 
             collision::SceneBvhInstanceDesc& desc = m_descs.emplace_back();
             desc.key = InstanceKey(mesh.entity, sub);

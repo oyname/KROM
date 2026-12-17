@@ -16,4 +16,5 @@ target_link_libraries(engine_contact_shadow
         engine_shader_layer
         engine_forward
         engine_lighting
+        engine_scene_bvh
 )

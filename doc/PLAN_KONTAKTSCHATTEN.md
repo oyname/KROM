@@ -281,3 +281,84 @@ PBR-Shader statt als eigener Pass. Erst angehen, wenn Schritt 6 abgenommen ist.
   mit dem Abstand zum Verdecker (Smoothstep über die Strahllänge), angenommene Dicke wächst entlang des
   Strahls (`thickness + t·0,5`), Ausblenden am Bildrand pro Treffer und bei streifendem Licht
   (`dot(N,L)` 0,02–0,145). Nutzer hat das Ergebnis im Editor bestätigt.
+
+### 2026-12-16 – Hybride Kontaktschatten mit Scene-BVH (Claude, Zweig `feat/rt-contact-shadows`, Roadmap Phase 1)
+
+- Neuer Modus `ContactShadowSettings::mode` (Projekt: `contactShadowMode` 0/1/2, Editor: Segmente
+  Bildschirm/Hybrid/Strahl, MCP: `render_settings_set` `contactShadowMode` screen/hybrid/ray, nur live).
+  - **Screen** (Standard): unveränderter Tiefen-March.
+  - **Hybrid**: Tiefen-March zuerst; wo er nicht entscheiden kann (Strahl verlässt das Bild oder ein
+    Strahlpunkt liegt tiefer als die angenommene Dicke hinter einer Fläche) und nichts gefunden hat, ein
+    Strahl durch die Scene-BVH.
+  - **Ray**: nur der BVH-Strahl (Referenz).
+- Der BVH-Strahl nutzt die neue Abfrage `TraceContactClosest` (CPU: `WideBvhTraceContactClosest`): nur
+  Schattenwerfer, aber **beide Seiten**. `TraceShadowClosest` trifft einseitige geschlossene Meshes erst
+  beim Austritt; bei 0,3 m Strahllänge fiel damit der Schatten am Fuß einer dicken Kiste ganz weg.
+  Abfall wie beim Tiefen-March: Smoothstep über Trefferentfernung / Strahllänge.
+- Die BVH wird nur gebaut, solange Hybrid/Ray aktiv ist (`scene_bvh::User::Contacts`); ohne BVH-Pipelines
+  (Backend ohne Compute) oder mit leerer BVH fällt der Pass auf Screen zurück. Die PBR-Shader sind
+  unverändert (Ausgabe weiter R8-Sichtbarkeit).
+- Tests: Modus-Logik und Namen (`test_renderer`), Serialisierung, Eintritts-/Austrittspunkte auf CPU und
+  WARP, Kompilierung aller vier Trace-Varianten für DX11 und Vulkan, und der echte Trace-Shader auf WARP
+  (Boden, Wand hinter der Kamera): Screen 0 von 3844 Pixeln verschattet, Hybrid und Ray je 2542, ohne
+  Abweichung von der CPU-Referenz.
+
+Messung (Vulkan RelWithDebInfo, Szenenansicht 1301×683, MSAA 2, TAA, Median aus 3 × 120 Bildern;
+nebenher lief Unity):
+
+| Szene / Ansicht | Screen | Hybrid | Ray |
+|---|---|---|---|
+| Room 1 (Kamera vom Nutzer) | 0,47 ms | 0,49 ms | 0,16 ms |
+| Room 2 Treppe | 0,61 ms | 0,64 ms | 0,16 ms |
+| Room 2 Rampe | 0,71 ms | 0,74 ms | 0,22 ms |
+| Stadt (Kamera vom Nutzer, Sonne mit Schatten, ~10 000 Entitäten) | 0,78 ms | 0,84 ms | 0,51 ms |
+
+- Hybrid kostet 4–9 % mehr als Screen. Ray ist in allen Ansichten **günstiger** als der Tiefen-March
+  (12 Schritte mit je fünf Tiefenlesungen für `SceneDepthAt`), in Räumen um den Faktor 3–4.
+- Bild: In Room 1 sind die Modi fast gleich; Ray zeichnet die Kontaktlinien an Kanten durchgehend statt
+  gestrichelt. In Stadt fehlen dem Tiefen-March die Kontaktlinien an den Hauskanten zum Boden und an
+  senkrechten Kanten großteils; Ray zeichnet sie durchgehend. Hybrid sieht hier wie Screen aus, weil
+  der March an diesen Kanten nicht unsicher wird.
+- Grenze von Hybrid: Steht die Kamera in Geometrie, sind deren Flächen gecullt und nicht im Tiefenpuffer;
+  der March gilt dann als sicher und Hybrid schickt keinen Strahl (Ray trifft die Flächen).
+- Offen: Ray sieht keine Skinned Meshes (Phase 4) und behandelt Alpha-Test als opak (Phase 3); DX11 im
+  Editor nicht gemessen (nur WARP-Test); weiche Schatten und Entrauschung (Phase 5). Vorschlag für
+  Phase 6: Ray als Standard, wo die BVH vollständig ist, da es schneller und genauer ist.
+
+### 2026-12-16 – Hybrid umgebaut: Strahl überall, Tiefen-March nur bei Schattenwerfern außerhalb der BVH (Claude)
+
+Die erste Fassung von Hybrid (Tiefen-March, BVH-Strahl nur wo der March „unsicher“ war) kostete
+4–9 % mehr als Screen und sah fast wie Screen aus: Der March hält seine Fehlschläge fast nie für
+unsicher. Neu:
+
+- `MeshSceneBvh::MissingCasters()`: Weltboxen der Schattenwerfer, die gezeichnet werden, aber der BVH
+  fehlen (Skinned Meshes, Asset noch nicht geladen, BLAS noch im Bau), eine pro Entity.
+- Der Pass übernimmt bis zu 7 davon (`kContactShadowMaxMarchBoxes`) im Umkreis von 50 m um die Kamera
+  (weiter weg ist der Kontaktschatten ausgeblendet), jede um 10 cm vergrößert (Skinned Meshes verlassen
+  die Box ihrer Bindepose). Mehr: Der March läuft überall. Die Boxen liegen im Pass-Konstantenpuffer
+  (240 Byte).
+- Shader: Hybrid schickt überall den BVH-Strahl; den Tiefen-March nur, wenn der Kontaktstrahl eine der
+  Boxen schneidet (Slab-Test); Ergebnis ist das Dunklere von beiden. Ohne solche Schattenwerfer in der
+  Nähe kostet Hybrid so viel wie Ray.
+- Tests: Auswahl der Boxen (Abstand, Rand, NaN, genau 7, mehr als 7), MissingCasters im ECS-Test
+  (Skinned Mesh einmal, nicht ohne Schattenwurf, BLAS im Bau), und WARP mit einem Block nur im
+  Tiefenpuffer: Screen 2613 verschattete Bodenpixel, Hybrid ohne Box 0, mit Box 2501, Box anderswo 0,
+  March überall 2613 (gleich Screen), Ray 0.
+
+Messung (wie oben, Kontaktschatten-Trace, Median):
+
+| Szene / Ansicht | Screen | Hybrid (neu) | Ray |
+|---|---|---|---|
+| Room 1 (Kamera vom Nutzer) | 0,46 ms | 0,16 ms | 0,16 ms |
+| Stadt (Kamera vom Nutzer) | 0,80 ms | 0,52 ms | 0,51 ms |
+| Room 2, Skinned-Figur „Alpha“ im Bild | 0,66 ms | 0,20 ms | 0,14 ms |
+
+- An der Figur zeigen Screen und Hybrid ihre Kontaktschatten (Füße, Gelenke), Ray nicht. Hybrid ist
+  damit überall mindestens so gut wie Ray und deckt Skinned Meshes ab wie Screen, bei 25–35 % der
+  Kosten von Screen.
+- Vorschlag für Phase 6: Hybrid als Standard, wo die BVH verfügbar ist; Screen bleibt Rückfall ohne
+  Compute.
+- Grenzen: Die Boxen sind Boxen, nicht die Silhouette (im March-Bereich kann der Dickenhof des Tiefen-
+  March wie bei Screen auftreten); mehr als 7 Skinned Meshes im Umkreis machen den March überall;
+  Alpha-Test bleibt opak (Phase 3).
+

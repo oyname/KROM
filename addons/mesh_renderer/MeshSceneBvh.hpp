@@ -13,9 +13,13 @@
 // of the scene, and gizmos rescale with the camera every frame.
 // Instance keys are (EntityID::value << 32) | submesh; the material id is the
 // MaterialHandle value the renderer would use for that submesh.
+// MissingCasters() lists the shadow casters that are drawn but not in the BVH
+// (skinned, asset not loaded, BLAS still building): ray-traced effects that need
+// them fall back to screen-space methods inside these boxes.
 // =============================================================================
 #include "collision/SceneBvh.hpp"
 #include "core/Types.hpp"
+#include "core/Math.hpp"
 #include "renderer/RenderLayers.hpp"
 #include <condition_variable>
 #include <cstdint>
@@ -55,6 +59,15 @@ public:
                 const renderer::MaterialSystem* materials = nullptr);
 
     [[nodiscard]] const collision::SceneBvh& Scene() const noexcept { return m_scene; }
+
+    // World box of a shadow caster that is drawn but not in the BVH.
+    struct MissingCaster
+    {
+        math::Vec3 center{};
+        math::Vec3 extents{};
+    };
+    // From the last Update(); one entry per entity, not per submesh.
+    [[nodiscard]] const std::vector<MissingCaster>& MissingCasters() const noexcept { return m_missingCasters; }
     [[nodiscard]] uint32_t PendingBlasBuilds() const;
     [[nodiscard]] size_t CachedBlasCount() const noexcept { return m_blas.size(); }
     // Blocks until all background BLAS builds have finished (tests, tools).
@@ -104,6 +117,7 @@ private:
     std::shared_ptr<SharedState>             m_shared;
     std::unordered_map<uint64_t, BlasEntry>  m_blas;
     std::vector<collision::SceneBvhInstanceDesc> m_descs;
+    std::vector<MissingCaster>               m_missingCasters;
     collision::SceneBvh                      m_scene;
     uint64_t                                 m_updateCounter = 0u;
     // What the last full update saw (MeshSceneCache::ContentVersion and its inputs).

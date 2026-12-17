@@ -1,6 +1,7 @@
 #include "ContactShadowFeature.hpp"
 #include "ContactShadowPass.hpp"
 #include "addons/lighting/LightingFrameData.hpp"
+#include "addons/scene_bvh/SceneBvhFeature.hpp"
 #include "renderer/RenderExtractionContext.hpp"
 #include "renderer/RenderFrameConstants.hpp"
 #include "renderer/RenderFrameTypes.hpp"
@@ -73,11 +74,13 @@ private:
 class ContactShadowFeature final : public IEngineFeature
 {
 public:
-    ContactShadowFeature()
+    explicit ContactShadowFeature(std::shared_ptr<scene_bvh::SceneBvhResources> sceneBvh)
         : m_resources(std::make_shared<ContactShadowGpuResources>())
         , m_pass(std::make_shared<ContactShadowPass>(0xC057u, m_resources))
         , m_contributor(std::make_shared<ContactShadowFrameConstantsContributor>(m_resources))
-    {}
+    {
+        m_resources->sceneBvh = std::move(sceneBvh);
+    }
 
     std::string_view GetName() const noexcept override { return "krom-contact-shadow"; }
     FeatureID GetID() const noexcept override { return FeatureID::FromString("krom-contact-shadow"); }
@@ -92,11 +95,21 @@ public:
     bool Initialize(const FeatureInitializationContext& context) override
     {
         m_device = &context.device;
-        return InitializeContactShadowResources(context.device, *m_resources);
+        if (!InitializeContactShadowResources(context.device, *m_resources))
+            return false;
+        // The scene BVH is built only while a user asks; screen space needs none.
+        if (m_resources->sceneBvh)
+            m_resources->sceneBvh->RegisterUser(scene_bvh::User::Contacts, [weak = std::weak_ptr(m_resources)] {
+                const auto res = weak.lock();
+                return res && ContactShadowWantsSceneBvh(*res);
+            });
+        return true;
     }
 
     void Shutdown(const FeatureShutdownContext& /*context*/) override
     {
+        if (m_resources && m_resources->sceneBvh)
+            m_resources->sceneBvh->UnregisterUser(scene_bvh::User::Contacts);
         if (m_device && m_resources && m_resources->initialized)
             DestroyContactShadowResources(*m_device, *m_resources);
         m_pass.reset();
@@ -115,9 +128,10 @@ private:
 
 } // namespace
 
-std::unique_ptr<IEngineFeature> CreateContactShadowFeature(std::shared_ptr<ContactShadowGpuResources>* outResources)
+std::unique_ptr<IEngineFeature> CreateContactShadowFeature(std::shared_ptr<ContactShadowGpuResources>* outResources,
+                                                           std::shared_ptr<scene_bvh::SceneBvhResources> sceneBvh)
 {
-    auto feature = std::make_unique<ContactShadowFeature>();
+    auto feature = std::make_unique<ContactShadowFeature>(std::move(sceneBvh));
     if (outResources)
         *outResources = feature->GetResources();
     return feature;

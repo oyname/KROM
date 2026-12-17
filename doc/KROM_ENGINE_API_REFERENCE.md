@@ -341,7 +341,7 @@ Verified feature factories and their namespaces:
 | `CreateForwardFeature(config = {})` | `engine::renderer::addons::forward` | forward render pipeline (Forward+ via config) |
 | `CreateShadowFeature(config = {})` | `engine::addons::shadow` | cached shadow maps / CSM (`ShadowFeatureConfig`: `maxShadowLights`, `maxShadowViews`, `maxShadowAtlasResolution`, `quality`) |
 | `CreateGtaoFeature(outResources = nullptr)` | `engine::renderer::addons::gtao` | GTAO ambient occlusion |
-| `CreateContactShadowFeature(outResources = nullptr)` | `engine::renderer::addons::contact_shadow` | screen-space contact shadows for one directional light |
+| `CreateContactShadowFeature(outResources = nullptr, sceneBvh = nullptr)` | `engine::renderer::addons::contact_shadow` | contact shadows for one directional light: screen space, or hybrid / ray with the shared scene BVH (`ContactShadowSettings::mode`) |
 | `CreateSsrFeature(outResources = nullptr)` | `engine::renderer::addons::ssr` | screen-space reflections |
 | `CreateProbeFeature(outRuntime = nullptr)` | `engine::addons::probes` | local reflection probes |
 | `CreateSceneBvhFeature(resources)` | `engine::renderer::addons::scene_bvh` | shared BVH4 buffers and material indices for scene queries |
@@ -352,8 +352,9 @@ Verified feature factories and their namespaces:
 Register features before `Initialize`. For a shared BVH, create one
 `std::shared_ptr<scene_bvh::SceneBvhResources>` per renderer and register
 `CreateSceneBvhFeature(resources)` before its consumers. Pass the same pointer
-to `CreateSurfaceCacheFeature`. Omitting that argument gives the surface cache
-its own BVH for compatibility with standalone hosts.
+to `CreateSurfaceCacheFeature` and `CreateContactShadowFeature`. Omitting that
+argument gives the surface cache its own BVH for compatibility with standalone
+hosts; contact shadows then stay screen space.
 
 Each consumer calls `RegisterUser(user, predicate)` on the shared resources
 during initialization and `UnregisterUser(user)` on shutdown. Use a distinct
@@ -362,9 +363,17 @@ With all users off, the next extraction releases the buffers. Main views share
 one update per world and frame. Read `scene_bvh::SceneBvhFrameData` from the
 snapshot and skip tracing if absent. `BindSceneBvh` binds buffer slots 0 through
 3 for `shaders/scene_bvh_trace.hlsl`. Use `TraceShadow` for direct visibility
-and `TraceShadowClosest` for the distance to a caster. General GI queries
+and `TraceShadowClosest` for the distance to a caster as the shadow maps see it
+(single-sided casters on the face the ray leaves through). `TraceContactClosest`
+takes both faces and gives the point where the ray enters a caster (contact
+shadows; CPU: `collision::WideBvhTraceContactClosest`). General GI queries
 still see non-casters. Skinned meshes are excluded and alpha masks are
-currently treated as opaque.
+currently treated as opaque. `world->bvh.MissingCasters()` lists the world
+boxes of shadow casters that are drawn but not in the BVH (skinned, asset not
+loaded, BLAS still building); contact shadows in Hybrid mode run their depth
+march only where the contact ray passes one of them
+(`FillContactShadowMarchBoxes`, at most `kContactShadowMaxMarchBoxes` within
+`kContactShadowMarchDistance` of the camera, otherwise everywhere).
 
 After a frame, read back stats via `loop.GetRenderSystem().GetStats()`.
 

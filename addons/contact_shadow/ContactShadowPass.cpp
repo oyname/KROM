@@ -1,5 +1,6 @@
 #include "ContactShadowPass.hpp"
 #include "addons/forward/StandardFramePipeline.hpp"
+#include "addons/scene_bvh/SceneBvhFeature.hpp"
 #include "assets/AssetRegistry.hpp"
 #include "renderer/IDevice.hpp"
 #include "renderer/RenderPipelineRecipe.hpp"
@@ -8,6 +9,8 @@
 #include "renderer/RenderRuntimeFrameBindings.hpp"
 #include "rendergraph/CompiledFrame.hpp"
 #include "core/Debug.hpp"
+#include <algorithm>
+#include <cmath>
 #include <string>
 
 namespace engine::renderer::addons::contact_shadow {
@@ -17,6 +20,86 @@ static constexpr std::string_view kResContactShadowRaw    = "ContactShadowRaw";
 static constexpr std::string_view kResContactShadowOutput = "ContactShadowOutput";
 static constexpr std::string_view kExecTrace              = "frame.contact_shadow_trace";
 static constexpr std::string_view kExecBlur               = "frame.contact_shadow_blur";
+// Per-pass constant buffers in round robin: one trace per view and frame, several
+// views and frames in flight.
+static constexpr uint32_t         kPassConstantCopies     = 16u;
+static constexpr uint32_t         kPassConstantBytes      = 256u;   // constant buffer alignment
+
+ContactShadowMode EffectiveContactShadowMode(const ContactShadowSettings& settings, bool bvhReady,
+                                             uint32_t tlasNodeCount) noexcept
+{
+    if (settings.mode == ContactShadowMode::ScreenSpace || !bvhReady || tlasNodeCount == 0u)
+        return ContactShadowMode::ScreenSpace;
+    return settings.mode == ContactShadowMode::Ray ? ContactShadowMode::Ray : ContactShadowMode::Hybrid;
+}
+
+bool ContactShadowWantsSceneBvh(const ContactShadowGpuResources& res) noexcept
+{
+    return res.initialized && res.bvhReady && res.settings.enabled &&
+           res.settings.mode != ContactShadowMode::ScreenSpace;
+}
+
+uint32_t FillContactShadowMarchBoxes(ContactShadowPassConstants& c, const ContactShadowCasterBox* boxes,
+                                     size_t count, const float* cameraPos) noexcept
+{
+    uint32_t n = 0u;
+    for (size_t i = 0u; i < count; ++i)
+    {
+        const ContactShadowCasterBox& b = boxes[i];
+        float e[3];
+        for (int k = 0; k < 3; ++k)
+            e[k] = std::max(b.extents[k], 0.f) + kContactShadowMarchBoxMargin;
+        if (cameraPos)
+        {
+            // Distance from the camera to the box: no contact shadow beyond the fade.
+            float d2 = 0.f;
+            for (int k = 0; k < 3; ++k)
+            {
+                const float d = std::max(std::fabs(cameraPos[k] - b.center[k]) - e[k], 0.f);
+                d2 += d * d;
+            }
+            if (!(d2 <= kContactShadowMarchDistance * kContactShadowMarchDistance))
+                continue;   // also NaN
+        }
+        if (n == kContactShadowMaxMarchBoxes)
+        {
+            c.marchBoxCount = kContactShadowMarchEverywhere;
+            return c.marchBoxCount;
+        }
+        for (int k = 0; k < 3; ++k)
+        {
+            c.marchBoxCenter[n][k] = b.center[k];
+            c.marchBoxExtent[n][k] = e[k];
+        }
+        c.marchBoxCenter[n][3] = 0.f;
+        c.marchBoxExtent[n][3] = 0.f;
+        ++n;
+    }
+    c.marchBoxCount = n;
+    return n;
+}
+
+const char* ContactShadowModeName(ContactShadowMode mode) noexcept
+{
+    switch (mode)
+    {
+    case ContactShadowMode::ScreenSpace: return "screen";
+    case ContactShadowMode::Hybrid:      return "hybrid";
+    case ContactShadowMode::Ray:         return "ray";
+    }
+    return nullptr;
+}
+
+bool ParseContactShadowMode(std::string_view name, ContactShadowMode& out) noexcept
+{
+    for (uint32_t i = 0u; i < kContactShadowModeCount; ++i)
+        if (name == ContactShadowModeName(static_cast<ContactShadowMode>(i)))
+        {
+            out = static_cast<ContactShadowMode>(i);
+            return true;
+        }
+    return false;
+}
 
 // ─── HLSL Shaders ────────────────────────────────────────────────────────────
 
@@ -89,7 +172,50 @@ cbuffer PerFrame : register(b0)
 
 // Ray march from the visible surface towards the main light through the depth of
 // this frame's prepass. Output: x = visibility (1 = lit), y = linear depth for the blur.
+// KROM_CONTACT_SHADOW_BVH adds the scene BVH ray (ContactShadowMode Hybrid / Ray).
 static const std::string kTracePsHlsl = std::string(kPerFramePrefixHlsl) + R"(
+#ifdef KROM_CONTACT_SHADOW_BVH
+#include "scene_bvh_trace.hlsl"
+// ContactShadowPassConstants (ContactShadowPass.hpp), CBSlots::PerPass.
+cbuffer ContactShadowPassParams : register(b3)
+{
+    uint   csPassMode;          // ContactShadowMode: 0 screen space, 1 hybrid, 2 ray
+    uint   csTlasNodeCount;     // 0 = empty scene
+    uint   csMarchBoxCount;     // hybrid: boxes below, 0xFFFFFFFF = march everywhere
+    uint   _csPassPad;
+    float4 csMarchBoxCenter[7]; // kContactShadowMaxMarchBoxes
+    float4 csMarchBoxExtent[7];
+};
+
+// Hybrid: does the contact ray pass a shadow caster the BVH lacks? Slab test of
+// the segment P + L t, t in [0, rayLen], against each box.
+bool ContactRayNeedsMarch(float3 P, float3 L, float rayLen)
+{
+    if (csMarchBoxCount == 0xFFFFFFFFu)
+        return true;
+    const float3 Ls = float3(abs(L.x) < 1e-6f ? 1e-6f : L.x,
+                             abs(L.y) < 1e-6f ? 1e-6f : L.y,
+                             abs(L.z) < 1e-6f ? 1e-6f : L.z);
+    const float3 invL = 1.0f / Ls;
+    [loop] for (uint b = 0u; b < csMarchBoxCount && b < 7u; ++b)
+    {
+        const float3 c  = csMarchBoxCenter[b].xyz;
+        const float3 e  = csMarchBoxExtent[b].xyz;
+        const float3 t1 = (c - e - P) * invL;
+        const float3 t2 = (c + e - P) * invL;
+        const float3 tn = min(t1, t2);
+        const float3 tf = max(t1, t2);
+        const float tNear = max(max(tn.x, tn.y), max(tn.z, 0.0f));
+        const float tFar  = min(min(tf.x, tf.y), min(tf.z, rayLen));
+        if (tNear <= tFar)
+            return true;
+    }
+    return false;
+}
+#endif
+static const uint CS_MODE_HYBRID = 1u;
+static const uint CS_MODE_RAY    = 2u;
+
 #ifdef KROM_CONTACT_SHADOW_MSAA
 Texture2DMS<float> uSceneDepth : register(t8);
 #else
@@ -208,8 +334,17 @@ float2 main(PSInput IN) : SV_TARGET
     // Start slightly above the surface against self-shadowing on flat ground.
     const float  normalOffset = 0.002f + z * 0.0005f;
 
+#ifdef KROM_CONTACT_SHADOW_BVH
+    const uint mode = csPassMode;
+    // Hybrid marches only where the ray passes a caster the BVH lacks.
+    const bool march = mode != CS_MODE_RAY &&
+                       (mode != CS_MODE_HYBRID || ContactRayNeedsMarch(P, L, rayLen));
+#else
+    const uint mode = 0u;
+    const bool march = true;
+#endif
     float occlusion = 0.0f;
-    [loop] for (uint i = 0u; i < steps; ++i)
+    [loop] for (uint i = 0u; i < steps && march; ++i)
     {
         const float  t = (float(i) + jitter) * stepLen + stepLen * 0.25f;
         const float3 S = P + Ng * normalOffset + L * t;
@@ -248,6 +383,24 @@ float2 main(PSInput IN) : SV_TARGET
             break;
         }
     }
+#ifdef KROM_CONTACT_SHADOW_BVH
+    // The ray through the scene BVH: the same falloff over the distance to the
+    // occluder. Both faces count (TraceContactClosest): the distance is where the
+    // ray enters it, so a thick object still shadows the ground at its foot.
+    // Hybrid keeps the darker of march and ray.
+    if ((mode == CS_MODE_RAY || mode == CS_MODE_HYBRID) && occlusion < 1.0f)
+    {
+        // The position comes from the depth buffer; its error grows with distance.
+        const float bvhOffset = 0.005f + z * 0.001f;
+        float hitDistance = rayLen;
+        TraceStats stats = TraceStatsZero();
+        if (TraceContactClosest(P + Ng * bvhOffset, L, 0.0f, rayLen, csTlasNodeCount, hitDistance, stats))
+        {
+            const float d = saturate(hitDistance / rayLen);
+            occlusion = max(occlusion, 1.0f - d * d * (3.0f - 2.0f * d));
+        }
+    }
+#endif
     // Surfaces almost parallel to the light: fade out instead of a hard seam.
     occlusion *= saturate((dot(Ng, L) - 0.02f) * 8.0f);
 
@@ -287,6 +440,17 @@ float main(PSInput IN) : SV_TARGET
     return (wsum > 1e-5f) ? sum / wsum : center.x;
 }
 )";
+
+std::string ContactShadowTraceSource(bool bvh, bool msaa)
+{
+    std::string defines;
+    if (bvh)  defines += "#define KROM_CONTACT_SHADOW_BVH 1\n";
+    if (msaa) defines += "#define KROM_CONTACT_SHADOW_MSAA 1\n";
+    return defines + kTracePsHlsl;
+}
+
+const char* ContactShadowFullscreenVsSource() noexcept { return kFullscreenVsHlsl; }
+const char* ContactShadowBlurSource() noexcept { return kBlurPsHlsl.c_str(); }
 
 // ─── Resource Helpers ────────────────────────────────────────────────────────
 
@@ -348,10 +512,11 @@ static ShaderHandle CompileShader(IDevice& device, assets::ShaderTargetProfile t
 bool InitializeContactShadowResources(IDevice& device, ContactShadowGpuResources& res)
 {
     const assets::ShaderTargetProfile target = ShaderCompiler::ResolveTargetProfile(device);
-    const std::string traceMS = "#define KROM_CONTACT_SHADOW_MSAA 1\n" + kTracePsHlsl;
+    const std::string trace   = ContactShadowTraceSource(false, false);
+    const std::string traceMS = ContactShadowTraceSource(false, true);
 
     res.vsFullscreen = CompileShader(device, target, assets::ShaderStage::Vertex,   kFullscreenVsHlsl,    "contact_shadow_fullscreen.vs");
-    res.psTrace      = CompileShader(device, target, assets::ShaderStage::Fragment, kTracePsHlsl.c_str(), "contact_shadow_trace.ps");
+    res.psTrace      = CompileShader(device, target, assets::ShaderStage::Fragment, trace.c_str(),        "contact_shadow_trace.ps");
     res.psTraceMS    = CompileShader(device, target, assets::ShaderStage::Fragment, traceMS.c_str(),      "contact_shadow_trace_ms.ps");
     res.psBlur       = CompileShader(device, target, assets::ShaderStage::Fragment, kBlurPsHlsl.c_str(),  "contact_shadow_blur.ps");
     if (!res.vsFullscreen.IsValid() || !res.psTrace.IsValid() || !res.psTraceMS.IsValid() || !res.psBlur.IsValid())
@@ -371,12 +536,57 @@ bool InitializeContactShadowResources(IDevice& device, ContactShadowGpuResources
         return false;
     }
 
+    // Hybrid / Ray read the scene BVH from structured buffers; the backends with
+    // compute support them in fragment shaders too (surface cache far shadows).
+    // Optional: without them the pass stays screen space.
+    if (device.GetComputeRuntime().computePipelinesSupported)
+    {
+        static const char* const kBvhNames[2] = { "contact_shadow_trace_bvh.ps", "contact_shadow_trace_bvh_ms.ps" };
+        const std::string sources[2] = { ContactShadowTraceSource(true, false), ContactShadowTraceSource(true, true) };
+        bool ok = true;
+        for (uint32_t i = 0u; i < 2u && ok; ++i)
+        {
+            res.psTraceBvh[i] = CompileShader(device, target, assets::ShaderStage::Fragment, sources[i].c_str(), kBvhNames[i]);
+            if (res.psTraceBvh[i].IsValid())
+                res.pipelineTraceBvh[i] = MakeFullscreenPipeline(device, res.vsFullscreen, res.psTraceBvh[i],
+                                                                 Format::RG16_FLOAT, kBvhNames[i]);
+            ok = res.pipelineTraceBvh[i].IsValid();
+        }
+        res.passConstants.resize(kPassConstantCopies);
+        for (BufferHandle& cb : res.passConstants)
+        {
+            BufferDesc desc{};
+            desc.byteSize     = kPassConstantBytes;
+            desc.type         = BufferType::Constant;
+            desc.usage        = ResourceUsage::ConstantBuffer | ResourceUsage::CopyDest;
+            desc.access       = MemoryAccess::CpuWrite;
+            desc.initialState = ResourceState::ConstantBuffer;
+            desc.debugName    = "ContactShadow_PassCB";
+            cb = device.CreateBuffer(desc);
+            ok = ok && cb.IsValid();
+        }
+        res.bvhReady = ok;
+        if (!ok)
+            Debug::LogWarning("ContactShadowPass: BVH trace not available, contact shadows stay screen space");
+    }
+
     res.initialized = true;
     return true;
 }
 
 void DestroyContactShadowResources(IDevice& device, ContactShadowGpuResources& res)
 {
+    for (uint32_t i = 0u; i < 2u; ++i)
+    {
+        if (res.pipelineTraceBvh[i].IsValid()) { device.DestroyPipeline(res.pipelineTraceBvh[i]); res.pipelineTraceBvh[i] = {}; }
+        if (res.psTraceBvh[i].IsValid())       { device.DestroyShader(res.psTraceBvh[i]);         res.psTraceBvh[i] = {}; }
+    }
+    for (BufferHandle& cb : res.passConstants)
+        if (cb.IsValid())
+            device.DestroyBuffer(cb);
+    res.passConstants.clear();
+    res.passConstantIndex = 0u;
+    res.bvhReady = false;
     if (res.pipelineBlur.IsValid())    { device.DestroyPipeline(res.pipelineBlur);    res.pipelineBlur    = {}; }
     if (res.pipelineTraceMS.IsValid()) { device.DestroyPipeline(res.pipelineTraceMS); res.pipelineTraceMS = {}; }
     if (res.pipelineTrace.IsValid())   { device.DestroyPipeline(res.pipelineTrace);   res.pipelineTrace   = {}; }
@@ -460,12 +670,58 @@ void ContactShadowPass::BuildPass(const PassBuildContext& ctx) const
                 FindResourceId(*ec.resources, StandardFrameRecipeBuilder::kOpaqueDepthResource));
             if (!depthTex.IsValid()) return;
 
-            ec.cmd->SetPipeline(msaa ? res->pipelineTraceMS : res->pipelineTrace);
+            // Hybrid / Ray with this frame's scene BVH of the view's world (published
+            // by the scene BVH extraction while User::Contacts asks for it).
+            const scene_bvh::SceneBvhWorld* world = nullptr;
+            if (rtBindings)
+                if (const auto* frameBvh = rtBindings->scene.frameData.GetFrameData<scene_bvh::SceneBvhFrameData>())
+                    world = frameBvh->world.get();
+            const ContactShadowMode mode = EffectiveContactShadowMode(
+                res->settings, res->bvhReady && ec.device != nullptr, world ? world->gpu.tlasNodeCount : 0u);
+            BufferHandle passCb{};
+            if (mode != ContactShadowMode::ScreenSpace)
+            {
+                ContactShadowPassConstants c{};
+                c.mode = static_cast<uint32_t>(mode);
+                c.tlasNodeCount = world->gpu.tlasNodeCount;
+                if (mode == ContactShadowMode::Hybrid)
+                {
+                    const auto& missing = world->bvh.MissingCasters();
+                    res->casterScratch.resize(missing.size());
+                    for (size_t i = 0u; i < missing.size(); ++i)
+                    {
+                        ContactShadowCasterBox& b = res->casterScratch[i];
+                        b.center[0] = missing[i].center.x;  b.center[1] = missing[i].center.y;  b.center[2] = missing[i].center.z;
+                        b.extents[0] = missing[i].extents.x; b.extents[1] = missing[i].extents.y; b.extents[2] = missing[i].extents.z;
+                    }
+                    const FrameConstants* fc = rtBindings ? rtBindings->scene.perFrameConstantsData : nullptr;
+                    if (FillContactShadowMarchBoxes(c, res->casterScratch.data(), res->casterScratch.size(),
+                                                    fc ? fc->cameraPosition : nullptr) != 0u)
+                        ++res->marchBoxFrames;
+                }
+                res->passConstantIndex = (res->passConstantIndex + 1u) % static_cast<uint32_t>(res->passConstants.size());
+                passCb = res->passConstants[res->passConstantIndex];
+                ec.device->UploadBufferData(passCb, &c, sizeof(c));
+            }
+            const bool bvh = passCb.IsValid();
+            if (bvh) ++res->bvhTraces; else ++res->screenTraces;
+
+            ec.cmd->SetPipeline(bvh ? res->pipelineTraceBvh[msaa ? 1u : 0u]
+                                    : (msaa ? res->pipelineTraceMS : res->pipelineTrace));
             if (rtBindings && rtBindings->resources.perFrameCB.IsValid())
                 ec.cmd->SetConstantBuffer(CBSlots::PerFrame, rtBindings->resources.perFrameCB,
                     ShaderStageMask::Vertex | ShaderStageMask::Fragment);
             ec.cmd->SetShaderResource(TexSlots::PassSRV0, depthTex, ShaderStageMask::Fragment);
+            if (bvh)
+            {
+                ec.cmd->SetConstantBuffer(CBSlots::PerPass, passCb, ShaderStageMask::Fragment);
+                scene_bvh::BindSceneBvh(*ec.cmd, world->gpu, ShaderStageMask::Fragment);
+            }
             ec.cmd->Draw(3u, 1u, 0u, 0u);
+            if (bvh)
+                for (uint32_t slot : { 0u, 1u, 2u, 3u })
+                    ec.cmd->SetShaderResource(slot, BufferHandle::Invalid(), ShaderStageMask::Fragment);
+            ec.cmd->SetShaderResource(TexSlots::PassSRV0, TextureHandle::Invalid(), ShaderStageMask::Fragment);
         });
 
     ctx.callbacks.Register(kExecBlur,

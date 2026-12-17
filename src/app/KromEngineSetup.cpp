@@ -113,7 +113,7 @@ bool RegisterEngineFeatures(const EngineSetupContext& ctx)
     }
     if (ctx.config.enableContactShadows &&
         !renderSystem.RegisterFeature(renderer::addons::contact_shadow::CreateContactShadowFeature(
-            &ctx.render.contactShadowResources)))
+            &ctx.render.contactShadowResources, ctx.render.sceneBvhResources)))
     {
         Debug::LogError("krom.h: failed to register contact shadow feature");
         return false;
