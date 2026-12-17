@@ -139,6 +139,21 @@ bool FrameUploadStage::CommitUploads(const FrameUploadStageContext& context,
         auto& q = context.snapshot.GetQueue();
         for (DrawList& list : q.GetLists())
             bindGpuBuffers(list);
+
+        // Meshlet culling asked for meshlet data in the last frame: upload it for
+        // the opaque items now, before the passes (the debug view keeps its own
+        // index order and no culling).
+        if (context.gpuRuntime.ConsumeMeshletUploadRequest() && !context.gpuRuntime.GetMeshletDebugOrder())
+        {
+            for (DrawList& list : q.GetLists())
+            {
+                if (list.passId != StandardRenderPasses::Opaque())
+                    continue;
+                for (const DrawItem& item : list.items)
+                    if (item.hasGpuData() && !item.boneBuffer.IsValid())
+                        (void)context.gpuRuntime.GetOrUploadMeshlets(item.mesh, item.submeshIndex, *assetReg);
+            }
+        }
         OptimizeRenderQueueForInstancing(q,
                                          context.materials,
                                          context.renderPassRegistry,

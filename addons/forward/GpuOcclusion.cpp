@@ -1,4 +1,5 @@
 #include "GpuOcclusion.hpp"
+#include "MeshletCull.hpp"
 #include "assets/AssetRegistry.hpp"
 #include "core/Debug.hpp"
 #include "renderer/FrameRingBuffer.hpp"
@@ -40,6 +41,27 @@ constexpr uint32_t kUavCompacted2 = 2u;
 constexpr uint32_t kUavVisibility = 3u;
 constexpr uint32_t kUavState = 4u;
 constexpr uint32_t kUavCounters = 5u;
+// Counters: 4 of the instance culling, 4 of the meshlet culling.
+constexpr uint32_t kCounterCount = 8u;
+
+// Slots of the meshlet shader (shaders/meshlet_cull.hlsl).
+constexpr uint32_t kMeshletSrvMeshlets = 10u;
+constexpr uint32_t kMeshletSrvBounds = 11u;
+constexpr uint32_t kMeshletSrvVertices = 12u;
+constexpr uint32_t kMeshletSrvTriangles = 13u;
+constexpr uint32_t kMeshletSrvPyramid = 14u;
+constexpr uint32_t kMeshletSrvJobs = 15u;
+constexpr uint32_t kMeshletUavArgs = 0u;
+constexpr uint32_t kMeshletUavIndices = 1u;
+constexpr uint32_t kMeshletUavCounters = 2u;
+constexpr uint32_t kMeshletCbObject = CBSlots::PerMaterial;   // b2, a 256-byte range per job
+constexpr uint32_t kMeshletCbView = CBSlots::PerPass;         // b3
+// Per-job records per constant buffer: 64 KiB, what D3D11 binds at most.
+constexpr uint32_t kMeshletJobsPerChunk = 65536u / kConstantBufferAlignment;
+// Index buffer copies: a copy is written again only this many frames later.
+constexpr uint32_t kMeshletIndexCopies = IndirectArgsPool::kFramesInFlight;
+enum MeshletKernel : uint32_t { kMeshletInit, kMeshletPhase1, kMeshletPhase2, kMeshletFinish1, kMeshletFinish2,
+                                kMeshletKernelCount };
 
 struct alignas(16) CullConstants
 {
@@ -51,14 +73,15 @@ struct alignas(16) CullConstants
     hiz::HiZLayoutConstants prevLayout;
 };
 
-ShaderHandle CompileCull(IDevice& device, const char* define, const char* debugName)
+ShaderHandle CompileCull(IDevice& device, const char* define, const char* debugName,
+                         const char* file = "gpu_cull.hlsl")
 {
     assets::ShaderAsset shader{};
     shader.debugName = debugName;
     shader.stage = assets::ShaderStage::Compute;
     shader.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
     shader.entryPoint = "main";
-    shader.sourceCode = std::string("#define ") + define + " 1\n#include \"gpu_cull.hlsl\"\n";
+    shader.sourceCode = std::string("#define ") + define + " 1\n#include \"" + file + "\"\n";
     assets::CompiledShaderArtifact compiled{};
     std::string error;
     if (!ShaderCompiler::CompileForTarget(shader, ShaderCompiler::ResolveTargetProfile(device), compiled, &error))
@@ -269,7 +292,94 @@ struct GpuOcclusion::Gpu
     std::array<PipelineHandle, 5> pipelines{};   // init, update, phase1, phase2, merge
     bool attempted = false;
     bool ready = false;
+
+    std::array<ShaderHandle, kMeshletKernelCount> meshletShaders{};
+    std::array<PipelineHandle, kMeshletKernelCount> meshletPipelines{};
+    bool meshletAttempted = false;
+    bool meshletReady = false;
+    bool meshletWarned = false;
 };
+
+namespace {
+
+// Meshlet culling of one view (see GpuOcclusion.hpp).
+struct MeshletViewState
+{
+    struct JobSource
+    {
+        BufferHandle meshlets;
+        BufferHandle bounds;
+        BufferHandle vertices;
+        BufferHandle triangles;
+        uint32_t meshletCount = 0u;
+    };
+
+    std::array<GrowBuffer, kMeshletIndexCopies> indicesA;   // phase 1 (depth prepass)
+    std::array<GrowBuffer, kMeshletIndexCopies> indicesB;   // phase 2 (late prepass, opaque)
+    FrameRingBuffer jobs;
+    FrameRingBuffer viewConstants;
+    std::vector<FrameRingBuffer> objectChunks;
+    std::vector<BufferHandle> objectBuffers;   // this frame, per chunk
+    BufferHandle jobsBuffer;
+    BufferHandle viewBuffer;
+    BufferHandle a;
+    BufferHandle b;
+    std::vector<MeshletCullJob> cpuJobs;
+    std::vector<MeshletCullObjectConstants> cpuObjects;
+    std::vector<JobSource> sources;   // per job
+    std::vector<uint8_t> itemJobs;    // per item: 1 = draws from a / b
+    bool active = false;              // jobs prepared this frame
+    bool stats = false;
+
+    void Release(IDevice* device) noexcept
+    {
+        for (GrowBuffer& g : indicesA)
+            g.Release(device);
+        for (GrowBuffer& g : indicesB)
+            g.Release(device);
+        jobs.Release(device);
+        viewConstants.Release(device);
+        for (FrameRingBuffer& ring : objectChunks)
+            ring.Release(device);
+        objectChunks.clear();
+        objectBuffers.clear();
+        sources.clear();
+        itemJobs.clear();
+        active = false;
+    }
+};
+
+// One dispatch per job, thread per meshlet; the pipeline and the view's
+// bindings are set.
+void RecordMeshletJobs(ICommandList& cmd, const MeshletViewState& ms)
+{
+    for (size_t j = 0u; j < ms.sources.size(); ++j)
+    {
+        const MeshletViewState::JobSource& src = ms.sources[j];
+        const size_t chunk = j / kMeshletJobsPerChunk;
+        const uint32_t offset = static_cast<uint32_t>((j % kMeshletJobsPerChunk) * kConstantBufferAlignment);
+        cmd.SetConstantBufferRange(kMeshletCbObject,
+                                   BufferBinding{ ms.objectBuffers[chunk], offset, kConstantBufferAlignment },
+                                   ShaderStageMask::Compute);
+        cmd.SetShaderResource(kMeshletSrvMeshlets, src.meshlets, ShaderStageMask::Compute);
+        cmd.SetShaderResource(kMeshletSrvBounds, src.bounds, ShaderStageMask::Compute);
+        cmd.SetShaderResource(kMeshletSrvVertices, src.vertices, ShaderStageMask::Compute);
+        cmd.SetShaderResource(kMeshletSrvTriangles, src.triangles, ShaderStageMask::Compute);
+        cmd.Dispatch(Groups(src.meshletCount), 1u, 1u);
+    }
+}
+
+// D3D11 drops a buffer bound as UAV from the input assembler (and the other way
+// round): nothing of the meshlet culling stays bound after it.
+void UnbindMeshlet(ICommandList& cmd)
+{
+    for (uint32_t t = kMeshletSrvMeshlets; t <= kMeshletSrvJobs; ++t)
+        cmd.SetShaderResource(t, BufferHandle::Invalid(), ShaderStageMask::Compute);
+    for (uint32_t u = kMeshletUavArgs; u <= kMeshletUavCounters; ++u)
+        cmd.SetUnorderedAccess(u, BufferHandle::Invalid(), ShaderStageMask::Compute);
+}
+
+} // namespace
 
 struct GpuOcclusion::View
 {
@@ -285,9 +395,11 @@ struct GpuOcclusion::View
     GrowBuffer counters;
     std::array<BufferHandle, kReadbackCopies> readback{};
     std::array<bool, kReadbackCopies> readbackWritten{};
+    std::array<bool, kReadbackCopies> readbackMeshlets{};    // the copy holds meshlet counters
     std::array<uint64_t, kReadbackCopies> readbackFrame{};   // frame of the copy
     uint32_t readbackIndex = 0u;
     hiz::HiZPyramid pyramid;   // of the phase 1 depth
+    MeshletViewState meshlet;
 
     // Last prepared frame; lastSeen: last frame phase 1 was asked for the view.
     uint64_t frame = ~0ull;
@@ -338,6 +450,8 @@ struct GpuOcclusion::View
             b = BufferHandle::Invalid();
         }
         readbackWritten = {};
+        readbackMeshlets = {};
+        meshlet.Release(device);
         if (device)
             hiz::DestroyHiZPyramid(*device, pyramid);
         pyramid = hiz::HiZPyramid{};
@@ -413,6 +527,47 @@ bool GpuOcclusion::Active(IDevice& device)
     return EnsureGpu(device) && hiz::EnsureHiZGpuResources(device, m_hiz->gpu);
 }
 
+bool GpuOcclusion::EnsureMeshletGpu(IDevice& device)
+{
+    if (m_gpu->meshletAttempted)
+        return m_gpu->meshletReady;
+    m_gpu->meshletAttempted = true;
+    static constexpr const char* kDefines[kMeshletKernelCount] = {
+        "KROM_MESHLET_INIT", "KROM_MESHLET_PHASE1", "KROM_MESHLET_PHASE2", "KROM_MESHLET_FINISH1",
+        "KROM_MESHLET_FINISH2" };
+    static constexpr const char* kNames[kMeshletKernelCount] = {
+        "MeshletCullInit", "MeshletCullPhase1", "MeshletCullPhase2", "MeshletCullFinish1", "MeshletCullFinish2" };
+    bool ok = true;
+    for (uint32_t i = 0u; i < kMeshletKernelCount && ok; ++i)
+    {
+        m_gpu->meshletShaders[i] = CompileCull(device, kDefines[i], kNames[i], "meshlet_cull.hlsl");
+        m_gpu->meshletPipelines[i] = MakePipeline(device, m_gpu->meshletShaders[i], kNames[i]);
+        ok = m_gpu->meshletPipelines[i].IsValid();
+    }
+    m_gpu->meshletReady = ok;
+    if (!ok)
+        Debug::LogError("GpuOcclusion.cpp: meshlet culling shaders failed, meshlet culling stays off");
+    return ok;
+}
+
+bool GpuOcclusion::MeshletsPossible(IDevice& device)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const ComputeRuntimeDesc compute = device.GetComputeRuntime();
+    // One constant buffer range per job: without range binding every dispatch
+    // would read the first record.
+    if (!device.SupportsDrawIndirect() || !compute.computePipelinesSupported || !compute.computeDispatchSupported ||
+        !device.SupportsFeature("constant_buffer_ranges"))
+    {
+        if (!m_gpu->meshletWarned)
+            Debug::LogWarning("GpuOcclusion.cpp: meshlet culling needs compute, indirect draws and constant buffer "
+                              "ranges, it stays off on this device");
+        m_gpu->meshletWarned = true;
+        return false;
+    }
+    return EnsureGpu(device) && EnsureMeshletGpu(device);
+}
+
 void GpuOcclusion::ReadCounters(IDevice& device, View& view, uint64_t frame)
 {
     const uint32_t slot = view.readbackIndex;
@@ -424,7 +579,7 @@ void GpuOcclusion::ReadCounters(IDevice& device, View& view, uint64_t frame)
         return;
     if (const void* mapped = device.MapBuffer(view.readback[slot]))
     {
-        uint32_t c[4]{};
+        uint32_t c[kCounterCount]{};
         std::memcpy(c, mapped, sizeof(c));
         device.UnmapBuffer(view.readback[slot]);
         m_settings->occlusionCandidates.store(c[0], std::memory_order_relaxed);
@@ -432,6 +587,14 @@ void GpuOcclusion::ReadCounters(IDevice& device, View& view, uint64_t frame)
         m_settings->occlusionPhase2.store(c[2], std::memory_order_relaxed);
         m_settings->occlusionOccluded.store(c[3], std::memory_order_relaxed);
         m_settings->occlusionStatsValid.store(true, std::memory_order_relaxed);
+        if (view.readbackMeshlets[slot])
+        {
+            m_settings->meshletTested.store(c[4], std::memory_order_relaxed);
+            m_settings->meshletCulled.store(c[5], std::memory_order_relaxed);
+            m_settings->meshletTrianglesTested.store(c[6], std::memory_order_relaxed);
+            m_settings->meshletTrianglesDrawn.store(c[7], std::memory_order_relaxed);
+        }
+        m_settings->meshletStatsValid.store(view.readbackMeshlets[slot], std::memory_order_relaxed);
     }
 }
 
@@ -541,7 +704,7 @@ bool GpuOcclusion::RecordPhase1(IDevice& device, ICommandList& cmd, const FrameI
     for (GrowBuffer& s : view.state)
         stateRemade |= s.Ensure(device, static_cast<uint64_t>(instanceCount) * sizeof(uint32_t), sizeof(uint32_t),
                                 BufferType::Structured, rw, ResourceState::ShaderRead, "GpuCull_State", failed);
-    view.counters.Ensure(device, 4u * sizeof(uint32_t), sizeof(uint32_t), BufferType::Structured,
+    view.counters.Ensure(device, kCounterCount * sizeof(uint32_t), sizeof(uint32_t), BufferType::Structured,
                          rw | ResourceUsage::CopySource, ResourceState::ShaderRead, "GpuCull_Counters", failed);
     if (failed)
     {
@@ -646,6 +809,10 @@ bool GpuOcclusion::RecordPhase1(IDevice& device, ICommandList& cmd, const FrameI
     cmd.TransitionResource(view.args.handle, ResourceState::IndirectArg, ResourceState::UnorderedAccess);
     for (GrowBuffer* b : { &view.compacted1, &view.compacted2, &view.visibility, &view.state[cur], &view.counters })
         cmd.TransitionResource(b->handle, ResourceState::ShaderRead, ResourceState::UnorderedAccess);
+    // The passes before read the compacted instances in the vertex shader
+    // (BufSRVSlots::ObjectConstants); D3D11 would drop that binding itself, with a
+    // hazard warning, as soon as they are bound as UAV here.
+    cmd.SetShaderResource(BufSRVSlots::ObjectConstants, BufferHandle::Invalid(), ShaderStageMask::Vertex);
     const auto bindAll = [&](PipelineHandle pipeline) {
         cmd.SetPipeline(pipeline);
         cmd.SetConstantBuffer(CBSlots::PerPass, view.constantsBuffer, ShaderStageMask::Compute);
@@ -678,6 +845,9 @@ bool GpuOcclusion::RecordPhase1(IDevice& device, ICommandList& cmd, const FrameI
         cmd.SetShaderResource(s, BufferHandle::Invalid(), ShaderStageMask::Compute);
     for (uint32_t u = kUavArgs; u <= kUavCounters; ++u)
         cmd.SetUnorderedAccess(u, BufferHandle::Invalid(), ShaderStageMask::Compute);
+    // Second stage: the meshlets of the items drawn in phase 1 (args still writable).
+    view.itemCount = itemCount;
+    RecordMeshletPhase1(device, cmd, view, in);
     cmd.TransitionResource(view.args.handle, ResourceState::UnorderedAccess, ResourceState::IndirectArg);
     for (GrowBuffer* b : { &view.compacted1, &view.compacted2, &view.visibility, &view.state[cur], &view.counters })
         cmd.TransitionResource(b->handle, ResourceState::UnorderedAccess, ResourceState::ShaderRead);
@@ -727,6 +897,10 @@ void GpuOcclusion::RecordPhase2(IDevice& device, ICommandList& cmd, uint64_t vie
     for (GrowBuffer* b : { &view.compacted1, &view.compacted2, &view.visibility, &view.state[cur], &view.counters })
         cmd.TransitionResource(b->handle, ResourceState::ShaderRead, ResourceState::UnorderedAccess);
     const BufferHandle prevState = view.state[1u - cur].handle;
+    // The passes before read the compacted instances in the vertex shader
+    // (BufSRVSlots::ObjectConstants); D3D11 would drop that binding itself, with a
+    // hazard warning, as soon as they are bound as UAV here.
+    cmd.SetShaderResource(BufSRVSlots::ObjectConstants, BufferHandle::Invalid(), ShaderStageMask::Vertex);
     const auto bindAll = [&](PipelineHandle pipeline) {
         cmd.SetPipeline(pipeline);
         cmd.SetConstantBuffer(CBSlots::PerPass, view.constantsBuffer, ShaderStageMask::Compute);
@@ -752,6 +926,8 @@ void GpuOcclusion::RecordPhase2(IDevice& device, ICommandList& cmd, uint64_t vie
         cmd.SetShaderResource(s, BufferHandle::Invalid(), ShaderStageMask::Compute);
     for (uint32_t u = kUavArgs; u <= kUavCounters; ++u)
         cmd.SetUnorderedAccess(u, BufferHandle::Invalid(), ShaderStageMask::Compute);
+    // Second stage: the meshlets of every item drawn, against the new pyramid.
+    RecordMeshletPhase2(cmd, view);
     cmd.TransitionResource(view.args.handle, ResourceState::UnorderedAccess, ResourceState::IndirectArg);
     for (GrowBuffer* b : { &view.compacted1, &view.compacted2, &view.visibility, &view.state[cur] })
         cmd.TransitionResource(b->handle, ResourceState::UnorderedAccess, ResourceState::ShaderRead);
@@ -762,7 +938,7 @@ void GpuOcclusion::RecordPhase2(IDevice& device, ICommandList& cmd, uint64_t vie
     if (!view.readback[slot].IsValid())
     {
         BufferDesc desc{};
-        desc.byteSize = 4u * sizeof(uint32_t);
+        desc.byteSize = kCounterCount * sizeof(uint32_t);
         desc.stride = sizeof(uint32_t);
         desc.type = BufferType::Structured;
         desc.usage = ResourceUsage::CopyDest;
@@ -774,15 +950,206 @@ void GpuOcclusion::RecordPhase2(IDevice& device, ICommandList& cmd, uint64_t vie
     if (view.readback[slot].IsValid())
     {
         cmd.TransitionResource(view.counters.handle, ResourceState::UnorderedAccess, ResourceState::CopySource);
-        cmd.CopyBuffer(view.readback[slot], 0u, view.counters.handle, 0u, 4u * sizeof(uint32_t));
+        cmd.CopyBuffer(view.readback[slot], 0u, view.counters.handle, 0u, kCounterCount * sizeof(uint32_t));
         cmd.TransitionResource(view.counters.handle, ResourceState::CopySource, ResourceState::ShaderRead);
         view.readbackWritten[slot] = true;
+        view.readbackMeshlets[slot] = view.meshlet.active && view.meshlet.stats;
         view.readbackFrame[slot] = device.GetGpuTimestampFrameId();
     }
     else
     {
         cmd.TransitionResource(view.counters.handle, ResourceState::UnorderedAccess, ResourceState::ShaderRead);
     }
+}
+
+void GpuOcclusion::RecordMeshletPhase1(IDevice& device, ICommandList& cmd, View& view, const FrameInput& in)
+{
+    MeshletViewState& ms = view.meshlet;
+    ms.active = false;
+    ms.itemJobs.clear();
+    const bool storeStats = m_settings != nullptr;
+    if (storeStats)
+    {
+        m_settings->meshletItems.store(0u, std::memory_order_relaxed);
+        m_settings->meshletOverBudget.store(0u, std::memory_order_relaxed);
+    }
+    const std::vector<DrawItem>& items = in.opaque->items;
+    if (in.meshlets.empty() || in.meshlets.size() != items.size() || !EnsureMeshletGpu(device))
+        return;
+
+    // Jobs: cullable items with one instance and meshlet data that matches the
+    // submesh (at most its triangles; the range holds them all).
+    std::vector<uint32_t> capacities(items.size(), 0u);
+    for (size_t i = 0u; i < items.size(); ++i)
+    {
+        const FrameInput::MeshletSource& src = in.meshlets[i];
+        const DrawItem& item = items[i];
+        if (!in.cullable[i] || item.instanceCount != 1u || src.meshletCount == 0u || src.triangleCount == 0u ||
+            !src.meshlets.IsValid() || !src.bounds.IsValid() || !src.vertices.IsValid() ||
+            !src.triangles.IsValid() || src.triangleCount > item.gpuIndexCount / 3u)
+            continue;
+        capacities[i] = src.triangleCount * 3u;
+    }
+    const MeshletRangePlan plan = PlanMeshletRanges(capacities, in.meshletIndexBudget);
+    if (storeStats)
+        m_settings->meshletOverBudget.store(plan.overBudget, std::memory_order_relaxed);
+    if (plan.placed == 0u)
+        return;
+
+    const uint32_t copy = static_cast<uint32_t>(device.GetGpuTimestampFrameId() % kMeshletIndexCopies);
+    bool failed = false;
+    const ResourceUsage indexUsage = ResourceUsage::IndexBuffer | ResourceUsage::UnorderedAccess;
+    ms.indicesA[copy].Ensure(device, plan.totalIndices * sizeof(uint32_t), sizeof(uint32_t), BufferType::Raw, indexUsage,
+                             ResourceState::IndexBuffer, "MeshletCull_IndicesA", failed);
+    ms.indicesB[copy].Ensure(device, plan.totalIndices * sizeof(uint32_t), sizeof(uint32_t), BufferType::Raw, indexUsage,
+                             ResourceState::IndexBuffer, "MeshletCull_IndicesB", failed);
+    if (failed)
+    {
+        // Every item draws as before; the next frame tries again.
+        ms.indicesA[copy].Release(&device);
+        ms.indicesB[copy].Release(&device);
+        if (storeStats)
+            m_settings->meshletOverBudget.store(plan.overBudget + plan.placed, std::memory_order_relaxed);
+        return;
+    }
+
+    ms.cpuJobs.clear();
+    ms.cpuObjects.clear();
+    ms.sources.clear();
+    for (size_t i = 0u; i < items.size(); ++i)
+    {
+        if (plan.firstIndex[i] == kMeshletNoRange)
+            continue;
+        const FrameInput::MeshletSource& src = in.meshlets[i];
+        const uint32_t job = static_cast<uint32_t>(ms.cpuJobs.size());
+        ms.cpuJobs.push_back(MeshletCullJob{ static_cast<uint32_t>(i), plan.firstIndex[i], capacities[i],
+                                             src.meshletCount });
+        MeshletCullObjectConstants object{};
+        std::memcpy(object.world, src.world, sizeof(object.world));
+        object.object[0] = src.meshletCount;
+        object.object[1] = job;
+        object.object[2] = src.coneAllowed ? kMeshletObjectCone : 0u;
+        object.scale[0] = MeshletMaxAxisScale(src.world);
+        ms.cpuObjects.push_back(object);
+        ms.sources.push_back(MeshletViewState::JobSource{ src.meshlets, src.bounds, src.vertices, src.triangles,
+                                                          src.meshletCount });
+    }
+    const uint32_t jobCount = static_cast<uint32_t>(ms.cpuJobs.size());
+
+    // Upload jobs, per-job records (256 bytes each, in 64 KiB buffers) and the view.
+    BufferDesc jobsDesc{};
+    jobsDesc.byteSize = GpuCullBufferBytes(jobCount * sizeof(MeshletCullJob), sizeof(MeshletCullJob));
+    jobsDesc.stride = sizeof(MeshletCullJob);
+    jobsDesc.type = BufferType::Structured;
+    jobsDesc.usage = ResourceUsage::ShaderResource | ResourceUsage::CopyDest;
+    jobsDesc.access = MemoryAccess::CpuWrite;
+    jobsDesc.initialState = ResourceState::ShaderRead;
+    jobsDesc.debugName = "MeshletCull_Jobs";
+    ms.jobsBuffer = ms.jobs.Next(device, jobsDesc);
+
+    BufferDesc cbDesc{};
+    cbDesc.type = BufferType::Constant;
+    cbDesc.usage = ResourceUsage::ConstantBuffer | ResourceUsage::CopyDest;
+    cbDesc.access = MemoryAccess::CpuWrite;
+    cbDesc.initialState = ResourceState::ConstantBuffer;
+    const uint32_t chunks = (jobCount + kMeshletJobsPerChunk - 1u) / kMeshletJobsPerChunk;
+    if (ms.objectChunks.size() < chunks)
+        ms.objectChunks.resize(chunks);
+    ms.objectBuffers.assign(chunks, BufferHandle::Invalid());
+    std::vector<uint8_t> chunkBytes;
+    bool uploaded = ms.jobsBuffer.IsValid();
+    for (uint32_t c = 0u; c < chunks && uploaded; ++c)
+    {
+        const uint32_t first = c * kMeshletJobsPerChunk;
+        const uint32_t count = std::min(kMeshletJobsPerChunk, jobCount - first);
+        cbDesc.byteSize = static_cast<uint64_t>(kMeshletJobsPerChunk) * kConstantBufferAlignment;
+        cbDesc.debugName = "MeshletCull_Objects";
+        ms.objectBuffers[c] = ms.objectChunks[c].Next(device, cbDesc);
+        uploaded = ms.objectBuffers[c].IsValid();
+        if (!uploaded)
+            break;
+        chunkBytes.assign(static_cast<size_t>(count) * kConstantBufferAlignment, 0u);
+        for (uint32_t j = 0u; j < count; ++j)
+            std::memcpy(chunkBytes.data() + static_cast<size_t>(j) * kConstantBufferAlignment,
+                        &ms.cpuObjects[first + j], sizeof(MeshletCullObjectConstants));
+        device.UploadBufferData(ms.objectBuffers[c], chunkBytes.data(), chunkBytes.size());
+    }
+
+    MeshletCullViewConstants vc{};
+    std::memcpy(vc.viewProj, in.viewProj, sizeof(vc.viewProj));
+    MeshletFrustumPlanes(in.viewProj, vc.planes);
+    vc.cameraPosition[0] = in.cameraPosition[0];
+    vc.cameraPosition[1] = in.cameraPosition[1];
+    vc.cameraPosition[2] = in.cameraPosition[2];
+    ms.stats = in.meshletStats;
+    vc.counts[0] = jobCount;
+    vc.counts[1] = view.itemCount;
+    vc.counts[2] = ms.stats ? kMeshletViewStats : 0u;
+    vc.depthSize[0] = static_cast<float>(in.depthWidth);
+    vc.depthSize[1] = static_cast<float>(in.depthHeight);
+    vc.layout = hiz::MakeHiZLayoutConstants(hiz::ComputeHiZLayout(in.depthWidth, in.depthHeight));
+    cbDesc.byteSize = (sizeof(MeshletCullViewConstants) + kConstantBufferAlignment - 1u) / kConstantBufferAlignment *
+                      kConstantBufferAlignment;
+    cbDesc.debugName = "MeshletCull_View";
+    ms.viewBuffer = uploaded ? ms.viewConstants.Next(device, cbDesc) : BufferHandle::Invalid();
+    if (!ms.viewBuffer.IsValid())
+        return;
+    device.UploadBufferData(ms.jobsBuffer, ms.cpuJobs.data(), jobCount * sizeof(MeshletCullJob));
+    device.UploadBufferData(ms.viewBuffer, &vc, sizeof(vc));
+
+    ms.a = ms.indicesA[copy].handle;
+    ms.b = ms.indicesB[copy].handle;
+
+    // Dispatches: init over the jobs, phase 1 per job, clamp.
+    cmd.TransitionResource(ms.a, ResourceState::IndexBuffer, ResourceState::UnorderedAccess);
+    const auto bindView = [&](PipelineHandle pipeline, BufferHandle indices) {
+        cmd.SetPipeline(pipeline);
+        cmd.SetConstantBuffer(kMeshletCbView, ms.viewBuffer, ShaderStageMask::Compute);
+        cmd.SetShaderResource(kMeshletSrvJobs, ms.jobsBuffer, ShaderStageMask::Compute);
+        cmd.SetShaderResource(kMeshletSrvPyramid, view.pyramid.buffer, ShaderStageMask::Compute);
+        cmd.SetUnorderedAccess(kMeshletUavArgs, view.args.handle, ShaderStageMask::Compute);
+        cmd.SetUnorderedAccess(kMeshletUavIndices, indices, ShaderStageMask::Compute);
+        cmd.SetUnorderedAccess(kMeshletUavCounters, view.counters.handle, ShaderStageMask::Compute);
+    };
+    bindView(m_gpu->meshletPipelines[kMeshletInit], ms.a);
+    cmd.Dispatch(Groups(jobCount), 1u, 1u);
+    bindView(m_gpu->meshletPipelines[kMeshletPhase1], ms.a);
+    RecordMeshletJobs(cmd, ms);
+    bindView(m_gpu->meshletPipelines[kMeshletFinish1], ms.a);
+    cmd.Dispatch(Groups(jobCount), 1u, 1u);
+    UnbindMeshlet(cmd);
+    cmd.TransitionResource(ms.a, ResourceState::UnorderedAccess, ResourceState::IndexBuffer);
+
+    ms.itemJobs.assign(items.size(), 0u);
+    for (const MeshletCullJob& job : ms.cpuJobs)
+        ms.itemJobs[job.itemIndex] = 1u;
+    ms.active = true;
+    if (storeStats)
+        m_settings->meshletItems.store(jobCount, std::memory_order_relaxed);
+}
+
+void GpuOcclusion::RecordMeshletPhase2(ICommandList& cmd, View& view)
+{
+    MeshletViewState& ms = view.meshlet;
+    if (!ms.active)
+        return;
+    const uint32_t jobCount = static_cast<uint32_t>(ms.cpuJobs.size());
+    cmd.TransitionResource(ms.b, ResourceState::IndexBuffer, ResourceState::UnorderedAccess);
+    const auto bindView = [&](PipelineHandle pipeline) {
+        cmd.SetPipeline(pipeline);
+        cmd.SetConstantBuffer(kMeshletCbView, ms.viewBuffer, ShaderStageMask::Compute);
+        cmd.SetShaderResource(kMeshletSrvJobs, ms.jobsBuffer, ShaderStageMask::Compute);
+        cmd.SetShaderResource(kMeshletSrvPyramid, view.pyramid.buffer, ShaderStageMask::Compute);
+        cmd.SetUnorderedAccess(kMeshletUavArgs, view.args.handle, ShaderStageMask::Compute);
+        cmd.SetUnorderedAccess(kMeshletUavIndices, ms.b, ShaderStageMask::Compute);
+        cmd.SetUnorderedAccess(kMeshletUavCounters, view.counters.handle, ShaderStageMask::Compute);
+    };
+    bindView(m_gpu->meshletPipelines[kMeshletPhase2]);
+    RecordMeshletJobs(cmd, ms);
+    bindView(m_gpu->meshletPipelines[kMeshletFinish2]);
+    cmd.Dispatch(Groups(jobCount), 1u, 1u);
+    UnbindMeshlet(cmd);
+    cmd.TransitionResource(ms.b, ResourceState::UnorderedAccess, ResourceState::IndexBuffer);
 }
 
 GpuOcclusion::DrawSource GpuOcclusion::ForPass(uint64_t viewKey, GpuCullPass pass)
@@ -799,6 +1166,11 @@ GpuOcclusion::DrawSource GpuOcclusion::ForPass(uint64_t viewKey, GpuCullPass pas
     source.argsOffset = static_cast<uint64_t>(region) * view.itemCount * sizeof(DrawIndexedIndirectArgs);
     source.perObject = pass == GpuCullPass::Phase2 ? view.compacted2.handle : view.compacted1.handle;
     source.cullable = &view.cullable;
+    if (view.meshlet.active && view.meshlet.itemJobs.size() == view.cullable.size())
+    {
+        source.meshletJobs = &view.meshlet.itemJobs;
+        source.meshletIndices = pass == GpuCullPass::Phase1 ? view.meshlet.a : view.meshlet.b;
+    }
     return source;
 }
 
@@ -810,6 +1182,7 @@ void GpuOcclusion::Skip(uint64_t viewKey)
     {
         it->second->prepared = false;
         it->second->hasPrev = false;
+        it->second->meshlet.active = false;
     }
 }
 
@@ -820,6 +1193,14 @@ void GpuOcclusion::ReleaseViews(IDevice* device)
         if (view)
             view->Release(device);
     m_views.clear();
+}
+
+void GpuOcclusion::ReleaseMeshletBuffers(IDevice* device)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (auto& [key, view] : m_views)
+        if (view)
+            view->meshlet.Release(device);
 }
 
 void GpuOcclusion::Release(IDevice* device)
@@ -835,6 +1216,12 @@ void GpuOcclusion::Release(IDevice* device)
             if (p.IsValid())
                 device->DestroyPipeline(p);
         for (ShaderHandle& s : m_gpu->shaders)
+            if (s.IsValid())
+                device->DestroyShader(s);
+        for (PipelineHandle& p : m_gpu->meshletPipelines)
+            if (p.IsValid())
+                device->DestroyPipeline(p);
+        for (ShaderHandle& s : m_gpu->meshletShaders)
             if (s.IsValid())
                 device->DestroyShader(s);
     }

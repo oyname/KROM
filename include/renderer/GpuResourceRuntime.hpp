@@ -4,6 +4,7 @@
 #include "rendergraph/RenderGraph.hpp"
 #include "renderer/IDevice.hpp"
 #include "renderer/RenderWorldViews.hpp"
+#include <atomic>
 #include <unordered_map>
 #include <string>
 #include <vector>
@@ -175,6 +176,19 @@ public:
     void SetMeshletDebugOrder(bool enabled) noexcept { m_meshletDebugOrder = enabled; }
     [[nodiscard]] bool GetMeshletDebugOrder() const noexcept { return m_meshletDebugOrder; }
 
+    // Meshlet culling: the meshlet data of a submesh if it is uploaded and matches
+    // the mesh's current geometryRevision, else nullptr. Only looks up: frame passes
+    // must not upload (their copies would come after the frame's upload copies).
+    [[nodiscard]] const GpuMeshletEntry* FindMeshlets(MeshHandle mesh, uint32_t submeshIndex,
+                                                      const assets::AssetRegistry& registry) const;
+    // Asks the next CommitUploads to upload the meshlets of the opaque items (not
+    // skinned); the request is used up by it. Thread safe.
+    void RequestMeshletUploads() noexcept { m_meshletUploadsRequested.store(true, std::memory_order_relaxed); }
+    [[nodiscard]] bool ConsumeMeshletUploadRequest() noexcept
+    {
+        return m_meshletUploadsRequested.exchange(false, std::memory_order_relaxed);
+    }
+
     // Gibt true zurück wenn das Mesh bereits mit dem angegebenen Layout hochgeladen ist
     [[nodiscard]] bool IsMeshUploaded(MeshHandle mesh, uint32_t submeshIndex,
                                       uint32_t layoutHash = 0u) const noexcept;
@@ -323,6 +337,7 @@ private:
 
     Stats m_stats{};
     bool  m_meshletDebugOrder = false;
+    std::atomic<bool> m_meshletUploadsRequested{ false };
 };
 
 } // namespace engine::renderer

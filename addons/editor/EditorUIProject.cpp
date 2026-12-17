@@ -858,6 +858,8 @@ static void DrawViewportViewMenu(EditorFrameContext& ctx)
         ImGui::BeginDisabled(!state.gpuOcclusion);
         ImGui::MenuItem(Translate("gpu_draw.freeze"), nullptr, &state.gpuOcclusionFreeze);
         ImGui::SetItemTooltip("%s", Translate("gpu_draw.freeze_tip"));
+        ImGui::MenuItem(Translate("gpu_draw.meshlets"), nullptr, &state.gpuMeshletCulling);
+        ImGui::SetItemTooltip("%s", Translate("gpu_draw.meshlets_tip"));
         ImGui::EndDisabled();
         ImGui::EndMenu();
     }

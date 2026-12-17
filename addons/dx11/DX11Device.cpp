@@ -7,6 +7,7 @@
 #   define NOMINMAX
 #   include <windows.h>
 #   include <d3d11.h>
+#   include <d3d11_1.h>
 #   include <d3dcompiler.h>
 #   include <dxgi.h>
 #endif
@@ -92,6 +93,18 @@ bool DX11Device::SupportsFeature(const char* feature) const
     if (f == "deferred_context") return SupportsDeferredContexts();
     if (f == "tessellation") return m_featureLevel >= 0xB000u;
     if (f == "mrt") return true;   // RenderPassBeginInfo::extraColorTargets
+#ifdef _WIN32
+    // ICommandList::SetConstantBufferRange binds the range (D3D11.1), not the whole buffer.
+    if (f == "constant_buffer_ranges")
+    {
+        ID3D11DeviceContext1* ctx1 = nullptr;
+        if (!m_context ||
+            FAILED(m_context->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&ctx1))))
+            return false;
+        ctx1->Release();
+        return true;
+    }
+#endif
     return false;
 }
 

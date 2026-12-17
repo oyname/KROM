@@ -7151,12 +7151,28 @@ static void TestGpuResourceRuntimeUploadsMeshletsOncePerSubmesh(test::TestContex
 
         // Zweiter Aufruf trifft den Cache.
         CHECK(ctx, runtime.GetOrUploadMeshlets(meshHandle, 0u, registry) == gpu);
+        // Meshlet-Culling sieht denselben Eintrag, ohne hochzuladen.
+        CHECK(ctx, runtime.FindMeshlets(meshHandle, 0u, registry) == gpu);
+        CHECK(ctx, runtime.FindMeshlets(meshHandle, 1u, registry) == nullptr);
+        CHECK(ctx, runtime.FindMeshlets(meshHandle, 7u, registry) == nullptr);
+        CHECK(ctx, runtime.FindMeshlets(MeshHandle::Invalid(), 0u, registry) == nullptr);
+        // Die Upload-Anforderung des Cullings gilt für genau einen CommitUploads.
+        CHECK(ctx, !runtime.ConsumeMeshletUploadRequest());
+        runtime.RequestMeshletUploads();
+        runtime.RequestMeshletUploads();
+        CHECK(ctx, runtime.ConsumeMeshletUploadRequest());
+        CHECK(ctx, !runtime.ConsumeMeshletUploadRequest());
 
         // Nach einem Reload (neue geometryRevision) werden die Buffer ersetzt,
         // Zähler und Speicherbuchhaltung bleiben konsistent.
         const BufferHandle oldMeshlets = gpu->meshletBuffer;
         const uint64_t deviceBytes = runtime.GetStats().deviceLocalBytes;
         registry.NotifyMeshReloaded(meshHandle);
+        // Veraltete Revision: der Lookup des Cullings liefert nichts (alter Pfad),
+        // bis die Upload-Stufe neu hochgeladen hat; er lädt selbst nicht hoch.
+        CHECK(ctx, runtime.FindMeshlets(meshHandle, 0u, registry) == nullptr);
+        CHECK(ctx, runtime.FindMeshlets(meshHandle, 0u, registry) == nullptr);
+        CHECK_EQ(ctx, runtime.GetStats().liveMeshBuffers, 4u);
         const auto* reloaded = runtime.GetOrUploadMeshlets(meshHandle, 0u, registry);
         CHECK(ctx, reloaded != nullptr);
         if (reloaded)
@@ -7165,6 +7181,7 @@ static void TestGpuResourceRuntimeUploadsMeshletsOncePerSubmesh(test::TestContex
             CHECK(ctx, !(reloaded->meshletBuffer == oldMeshlets));
             CHECK_EQ(ctx, runtime.GetStats().deviceLocalBytes, deviceBytes);
             CHECK(ctx, runtime.GetOrUploadMeshlets(meshHandle, 0u, registry) == reloaded);
+            CHECK(ctx, runtime.FindMeshlets(meshHandle, 0u, registry) == reloaded);
         }
     }
     CHECK(ctx, runtime.GetOrUploadMeshlets(meshHandle, 1u, registry) == nullptr);

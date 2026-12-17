@@ -1566,6 +1566,22 @@ const GpuResourceRuntime::GpuMeshletEntry* GpuResourceRuntime::GetOrUploadMeshle
     return &cached;
 }
 
+const GpuResourceRuntime::GpuMeshletEntry* GpuResourceRuntime::FindMeshlets(
+    MeshHandle mesh, uint32_t submeshIndex, const assets::AssetRegistry& registry) const
+{
+    if (!mesh.IsValid())
+        return nullptr;
+    const auto* meshAsset = registry.meshes.Get(mesh);
+    if (!meshAsset || submeshIndex >= meshAsset->submeshes.size())
+        return nullptr;
+    const uint64_t key = (static_cast<uint64_t>(mesh.value) << 32u) | submeshIndex;
+    const auto it = m_meshletCache.find(key);
+    if (it == m_meshletCache.end() || !it->second.uploaded ||
+        it->second.geometryRevision != meshAsset->geometryRevision)
+        return nullptr;
+    return &it->second;
+}
+
 bool GpuResourceRuntime::IsMeshUploaded(MeshHandle mesh, uint32_t submeshIndex,
                                          uint32_t layoutHash) const noexcept
 {

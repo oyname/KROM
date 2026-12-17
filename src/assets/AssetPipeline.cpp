@@ -366,6 +366,10 @@ namespace engine::assets {
             for (MaterialAsset& material : bundle.materials) relabel(material.path);
             for (SkeletonAsset& skeleton : bundle.skeletons) relabel(skeleton.path);
             for (AnimationClip& clip : bundle.animations)  relabel(clip.path);
+            // Meshlets as on every other load path (ReloadMesh, .kmesh): scenes
+            // register the meshes of a bundle ("model.glb#mesh/0") from here.
+            for (MeshAsset& mesh : bundle.meshes)
+                EnsureMeshlets(mesh.submeshes);
             return bundle;
         }
 

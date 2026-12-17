@@ -6,6 +6,7 @@
 // (EditorState::profilerGpuTiming); the app switches it in the RenderSystem.
 // =============================================================================
 #include "addons/editor/EditorUIInternal.hpp"
+#include <algorithm>
 
 #ifdef KROM_EDITOR_HAS_IMGUI
 
@@ -583,6 +584,10 @@ void DrawPerfMiniOverlay(const EditorFrameContext& ctx)
         if (ctx.occlusionStatsValid)
             ImGui::TextDisabled(Translate("gpu_draw.stats"), ctx.occlusionStats[0], ctx.occlusionStats[1],
                                 ctx.occlusionStats[2], ctx.occlusionStats[3]);
+        if (ctx.meshletStatsValid)
+            ImGui::TextDisabled(Translate("gpu_draw.meshlet_stats"), ctx.meshletStats[0], ctx.meshletStats[2],
+                                ctx.meshletStats[1], ctx.meshletStats[3] - std::min(ctx.meshletStats[4], ctx.meshletStats[3]),
+                                ctx.meshletStats[3]);
     }
     ImGui::End();
 }

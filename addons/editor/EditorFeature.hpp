@@ -374,6 +374,7 @@ struct EditorState
     bool     gpuIndirectOpaque = false;    // debug: opaque items through DrawIndexedIndirect
     bool     gpuOcclusion = false;         // GPU occlusion culling of the main views
     bool     gpuOcclusionFreeze = false;   // debug: keep the visible set of the moment
+    bool     gpuMeshletCulling = false;    // second stage of the occlusion culling: per meshlet
     bool     surfaceCacheApply = true;     // the PBR shaders take the cache as indirect diffuse light
     bool     surfaceCacheFarShadows = true;    // sun shadows beyond the cascades from rays (surface_cache_far_shadow.hlsl)
     bool     surfaceCacheFinalGather = true;   // the image gathers its light with rays (off: reads the cache at the pixel)
@@ -604,6 +605,11 @@ struct EditorFrameContext
     // frames old; valid only while culling is on.
     bool occlusionStatsValid = false;
     uint32_t occlusionStats[4] = {};
+    // Meshlet culling: items culled per meshlet, meshlets tested, meshlets culled,
+    // triangles tested, triangles drawn (the last four a few frames old); valid
+    // only while it is on.
+    bool meshletStatsValid = false;
+    uint32_t meshletStats[5] = {};
     bool surfaceCacheBenchRunning = false;
     std::function<void()> startSurfaceCacheBench;
     std::function<void()> checkSurfaceCache;
