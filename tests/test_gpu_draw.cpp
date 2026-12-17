@@ -638,6 +638,30 @@ void TestMeshletConeRules(test::TestContext& ctx)
     IdentityMatrix(flat);
     MatAt(flat, 2u, 2u) = 0.0f;
     CHECK(ctx, !mc::MeshletConeAllowed(flat, r));
+    // Axes 1:1,000,000 (review counterexample): float loses the camera, no cone test.
+    float thin[16];
+    IdentityMatrix(thin);
+    MatAt(thin, 0u, 0u) = 8e-7f;  MatAt(thin, 0u, 2u) = 0.6f;
+    MatAt(thin, 2u, 0u) = -6e-7f; MatAt(thin, 2u, 2u) = 0.8f;
+    CHECK(ctx, !mc::MeshletConeAllowed(thin, r));
+    // Axes 1:10,000 still on, and the camera in object space is exact: the camera
+    // at (0.6, 0, 0.8) is the local point (0, 0, 1).
+    float narrow[16];
+    IdentityMatrix(narrow);
+    MatAt(narrow, 0u, 0u) = 8e-5f;  MatAt(narrow, 0u, 2u) = 0.6f;
+    MatAt(narrow, 2u, 0u) = -6e-5f; MatAt(narrow, 2u, 2u) = 0.8f;
+    CHECK(ctx, mc::MeshletConeAllowed(narrow, r));
+    {
+        mc::MeshletCullView view{};
+        view.cameraPosition[0] = 0.6f;
+        view.cameraPosition[2] = 0.8f;
+        float local[4]{};
+        CHECK(ctx, mc::MeshletLocalCamera(narrow, view, local));
+        CHECK(ctx, std::fabs(local[0]) < 1e-3f);
+        CHECK(ctx, std::fabs(local[1]) < 1e-6f);
+        CHECK(ctx, std::fabs(local[2] - 1.0f) < 1e-6f);
+        CHECK_EQ(ctx, local[3], 1.0f);
+    }
     // Rotation about y with uniform scale 2 and a translation: allowed.
     float rotated[16];
     IdentityMatrix(rotated);
@@ -898,6 +922,27 @@ void TestMeshletRanges(test::TestContext& ctx)
     CHECK_EQ(ctx, zero.placed, 0u);
     CHECK_EQ(ctx, zero.overBudget, 1u);
     CHECK(ctx, mc::PlanMeshletRanges({}, 100u).firstIndex.empty());
+    // Threads of one dispatch: a candidate over the limit uses none of it, a later
+    // smaller one still fits (the limit is exact).
+    {
+        const std::vector<uint32_t> threads = { 40u, 70u, 60u };
+        const mc::MeshletRangePlan t = mc::PlanMeshletRanges({ 30u, 30u, 30u }, 1000u, &threads, 100u);
+        CHECK_EQ(ctx, t.firstIndex[0], 0u);
+        CHECK_EQ(ctx, t.firstIndex[1], mc::kMeshletNoRange);
+        CHECK_EQ(ctx, t.firstIndex[2], 30u);
+        CHECK_EQ(ctx, t.totalThreads, uint64_t(100u));
+        CHECK_EQ(ctx, t.overBudget, 1u);
+        // A candidate dropped on the index budget takes no threads either.
+        const std::vector<uint32_t> t2 = { 60u, 50u };
+        const mc::MeshletRangePlan u = mc::PlanMeshletRanges({ 2000u, 30u }, 1000u, &t2, 50u);
+        CHECK_EQ(ctx, u.firstIndex[0], mc::kMeshletNoRange);
+        CHECK_EQ(ctx, u.firstIndex[1], 0u);
+        // The real limit: 65535 groups of 64.
+        const std::vector<uint32_t> t3 = { mc::kMeshletMaxThreads, 1u };
+        const mc::MeshletRangePlan v = mc::PlanMeshletRanges({ 3u, 3u }, 1000u, &t3);
+        CHECK_EQ(ctx, v.placed, 1u);
+        CHECK_EQ(ctx, v.totalThreads, uint64_t(4194240u));
+    }
     // Byte offsets of the shader stay within uint32 whatever the budget.
     const mc::MeshletRangePlan huge = mc::PlanMeshletRanges({ 0x30000000u, 0x30000000u }, ~0ull);
     CHECK_EQ(ctx, huge.placed, 1u);

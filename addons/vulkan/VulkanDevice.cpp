@@ -614,6 +614,7 @@ namespace engine::renderer::vulkan {
         VkPhysicalDeviceProperties deviceProps{};
         vkGetPhysicalDeviceProperties(m_physicalDevice, &deviceProps);
         m_timestampPeriod = deviceProps.limits.timestampPeriod;
+        m_maxStorageBufferRange = deviceProps.limits.maxStorageBufferRange;
         m_timestampSupported = (m_graphicsQueueFamily < familyCount)
             && (families[m_graphicsQueueFamily].timestampValidBits > 0u);
         const auto familyBits = [&](uint32_t family) { return family < familyCount ? families[family].timestampValidBits : 0u; };

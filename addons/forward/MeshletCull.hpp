@@ -2,6 +2,7 @@
 #include "assets/MeshletTypes.hpp"
 #include "addons/hiz/HiZ.hpp"
 #include "renderer/RendererTypes.hpp"
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -33,6 +34,12 @@ struct alignas(16) MeshletCullJob
     float scale[4];                // x: bound of the largest stretch of world (radius scale)
 };
 static_assert(sizeof(MeshletCullJob) == 128u);
+// Offsets as in shaders/meshlet_cull.hlsl (float4 / uint4 members, std430 = HLSL).
+static_assert(offsetof(MeshletCullJob, firstThread) == 16u);
+static_assert(offsetof(MeshletCullJob, flags) == 32u);
+static_assert(offsetof(MeshletCullJob, world) == 48u);
+static_assert(offsetof(MeshletCullJob, cameraLocal) == 96u);
+static_assert(offsetof(MeshletCullJob, scale) == 112u);
 
 // cbuffer MeshletView (b3).
 struct alignas(16) MeshletCullViewConstants
@@ -107,16 +114,21 @@ bool MeshletJobSetObject(MeshletCullJob& job, const float world[16], bool coneAl
 
 // Ranges of the index buffers for the candidates of a frame: capacity per
 // candidate (its triangles * 3, 0 = not a candidate) laid out one after the other
-// as long as the total stays within budget indices. A candidate that does not fit
-// gets kMeshletNoRange and draws as before; later smaller ones may still fit.
+// as long as the total stays within budget indices and, with threads (meshlets per
+// candidate), the threads of all placed ones within maxThreads (one dispatch). A
+// candidate that does not fit gets kMeshletNoRange and draws as before; later
+// smaller ones may still fit.
 inline constexpr uint32_t kMeshletNoRange = ~0u;
 struct MeshletRangePlan
 {
     std::vector<uint32_t> firstIndex;   // per candidate, kMeshletNoRange = none
     uint64_t totalIndices = 0u;
+    uint64_t totalThreads = 0u;
     uint32_t placed = 0u;
     uint32_t overBudget = 0u;
 };
-[[nodiscard]] MeshletRangePlan PlanMeshletRanges(const std::vector<uint32_t>& capacities, uint64_t budget);
+[[nodiscard]] MeshletRangePlan PlanMeshletRanges(const std::vector<uint32_t>& capacities, uint64_t budget,
+                                                 const std::vector<uint32_t>* threads = nullptr,
+                                                 uint64_t maxThreads = kMeshletMaxThreads);
 
 } // namespace engine::renderer::addons::forward

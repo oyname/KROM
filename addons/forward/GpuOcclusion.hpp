@@ -188,6 +188,11 @@ public:
     void ReleaseViews(IDevice* device);
     // Index buffers of the meshlet culling of every view (meshlet culling off).
     void ReleaseMeshletBuffers(IDevice* device);
+    // Once per frame and view, whatever passes the graph has: gives back what the
+    // switches (GpuDrawSettings) no longer use, also when no culling pass runs (a
+    // cached graph without them, a view that stops before its meshlet stage).
+    // Leaves alone what a view prepared this frame.
+    void ReleaseUnused(IDevice& device);
 
     // Whether meshlet culling can run on the device (shaders, indirect draws);
     // warns once when it was asked for and cannot.

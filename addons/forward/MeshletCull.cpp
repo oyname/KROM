@@ -53,12 +53,16 @@ float Det3(const float m[16]) noexcept
 
 // The 3x3 is invertible enough for the cone test: its determinant does not vanish
 // against the product of the axis lengths (no axis is (nearly) parallel to the
-// plane of the other two).
+// plane of the other two), and no axis is a hundred thousand times shorter than
+// another (the camera in object space would lose its precision in float).
 bool Invertible3(const float m[16]) noexcept
 {
-    const float det = Det3(m);
-    const float volume = AxisLength(m, 0u) * AxisLength(m, 1u) * AxisLength(m, 2u);
-    return std::isfinite(det) && std::isfinite(volume) && volume > 0.0f && std::fabs(det) > 1e-6f * volume;
+    const double a0 = AxisLength(m, 0u), a1 = AxisLength(m, 1u), a2 = AxisLength(m, 2u);
+    const double det = static_cast<double>(Det3(m));
+    const double volume = a0 * a1 * a2;
+    const double shortest = std::min({ a0, a1, a2 }), longest = std::max({ a0, a1, a2 });
+    return std::isfinite(det) && std::isfinite(volume) && volume > 0.0 && std::fabs(det) > 1e-6 * volume &&
+           shortest * 1e5 >= longest;
 }
 
 } // namespace
@@ -157,16 +161,18 @@ bool MeshletLocalCamera(const float world[16], const MeshletCullView& view, floa
     out[0] = out[1] = out[2] = out[3] = 0.0f;
     if (view.projection == MeshletProjection::Unknown || !Invertible3(world))
         return false;
-    // Inverse of the 3x3 as adjugate / determinant.
-    const float a = At(world, 0u, 0u), b = At(world, 0u, 1u), c = At(world, 0u, 2u);
-    const float d = At(world, 1u, 0u), e = At(world, 1u, 1u), f = At(world, 1u, 2u);
-    const float g = At(world, 2u, 0u), h = At(world, 2u, 1u), i = At(world, 2u, 2u);
-    const float inv = 1.0f / Det3(world);
-    const float m[3][3] = {
+    // Inverse of the 3x3 as adjugate / determinant, in double: with very different
+    // axis lengths float would cancel too many digits.
+    const double a = At(world, 0u, 0u), b = At(world, 0u, 1u), c = At(world, 0u, 2u);
+    const double d = At(world, 1u, 0u), e = At(world, 1u, 1u), f = At(world, 1u, 2u);
+    const double g = At(world, 2u, 0u), h = At(world, 2u, 1u), i = At(world, 2u, 2u);
+    const double det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+    const double inv = 1.0 / det;
+    const double m[3][3] = {
         { (e * i - f * h) * inv, (c * h - b * i) * inv, (b * f - c * e) * inv },
         { (f * g - d * i) * inv, (a * i - c * g) * inv, (c * d - a * f) * inv },
         { (d * h - e * g) * inv, (b * g - a * h) * inv, (a * e - b * d) * inv } };
-    float v[3];
+    double v[3];
     if (view.projection == MeshletProjection::Orthographic)
     {
         v[0] = view.viewDirection[0];
@@ -176,11 +182,11 @@ bool MeshletLocalCamera(const float world[16], const MeshletCullView& view, floa
     else
     {
         for (uint32_t r = 0u; r < 3u; ++r)
-            v[r] = view.cameraPosition[r] - At(world, r, 3u);
+            v[r] = static_cast<double>(view.cameraPosition[r]) - At(world, r, 3u);
         out[3] = 1.0f;
     }
     for (uint32_t r = 0u; r < 3u; ++r)
-        out[r] = m[r][0] * v[0] + m[r][1] * v[1] + m[r][2] * v[2];
+        out[r] = static_cast<float>(m[r][0] * v[0] + m[r][1] * v[1] + m[r][2] * v[2]);
     return std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]);
 }
 
@@ -236,7 +242,8 @@ MeshletCullResult MeshletCullCpu(const assets::Meshlet& meshlet, const assets::M
     return MeshletCullResult::Visible;
 }
 
-MeshletRangePlan PlanMeshletRanges(const std::vector<uint32_t>& capacities, uint64_t budget)
+MeshletRangePlan PlanMeshletRanges(const std::vector<uint32_t>& capacities, uint64_t budget,
+                                   const std::vector<uint32_t>* threads, uint64_t maxThreads)
 {
     MeshletRangePlan plan{};
     plan.firstIndex.assign(capacities.size(), kMeshletNoRange);
@@ -246,13 +253,16 @@ MeshletRangePlan PlanMeshletRanges(const std::vector<uint32_t>& capacities, uint
         if (capacity == 0u)
             continue;
         // The shader addresses indices as uint32 byte offsets (index * 4).
-        if (plan.totalIndices + capacity > budget || plan.totalIndices + capacity > (0xFFFFFFFFull / 4u))
+        const uint64_t candidateThreads = threads && i < threads->size() ? (*threads)[i] : 0u;
+        if (plan.totalIndices + capacity > budget || plan.totalIndices + capacity > (0xFFFFFFFFull / 4u) ||
+            plan.totalThreads + candidateThreads > maxThreads)
         {
             ++plan.overBudget;
             continue;
         }
         plan.firstIndex[i] = static_cast<uint32_t>(plan.totalIndices);
         plan.totalIndices += capacity;
+        plan.totalThreads += candidateThreads;
         ++plan.placed;
     }
     return plan;

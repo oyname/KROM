@@ -141,14 +141,12 @@ bool FrameUploadStage::CommitUploads(const FrameUploadStageContext& context,
             bindGpuBuffers(list);
 
         // Meshlet culling asked for meshlet data in the last frame (any view, the
-        // requests name the submeshes): upload it now, before the passes (the
-        // debug view keeps its own index order and no culling).
-        {
-            const auto requests = context.gpuRuntime.ConsumeMeshletUploadRequests();
-            if (!context.gpuRuntime.GetMeshletDebugOrder())
-                for (const GpuResourceRuntime::MeshletUploadRequest& request : requests)
-                    (void)context.gpuRuntime.GetOrUploadMeshlets(request.mesh, request.submeshIndex, *assetReg);
-        }
+        // requests name the submeshes): upload it now, before the passes. Also for
+        // a view that shows the meshlet debug view (no culling there): the requests
+        // may be another view's.
+        for (const GpuResourceRuntime::MeshletUploadRequest& request :
+             context.gpuRuntime.ConsumeMeshletUploadRequests())
+            (void)context.gpuRuntime.GetOrUploadMeshlets(request.mesh, request.submeshIndex, *assetReg);
         OptimizeRenderQueueForInstancing(q,
                                          context.materials,
                                          context.renderPassRegistry,

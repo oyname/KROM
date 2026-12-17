@@ -28,6 +28,9 @@ public:
         ResourceState destinationStateBeforeCopy = ResourceState::CopyDest;
         ResourceState destinationStateAfterCopy = ResourceState::Common;
         std::string debugName;
+        // On the graphics queue: the buffer is (also) written there in other frames;
+        // the upload path does no queue family ownership transfer.
+        bool graphicsQueue = false;
     };
 
     // GPU-Repräsentation eines hochgeladenen Submesh
@@ -146,7 +149,8 @@ public:
                              size_t dstOffset,
                              ResourceState dstStateAfterCopy,
                              const char* debugName = "BufferUpload",
-                             ResourceState dstStateBeforeCopy = ResourceState::CopyDest);
+                             ResourceState dstStateBeforeCopy = ResourceState::CopyDest,
+                             bool graphicsQueue = false);
 
     // Alloziert einen frame-lokalen Constant-Buffer-Arena für elementCount Elemente.
     // Stride wird auf kConstantBufferAlignment aufgerundet (DX12/Vulkan-kompatibel).
@@ -336,6 +340,8 @@ private:
     bool GrowMeshletPool(uint32_t meshlets, uint32_t vertexRefs, uint32_t triangleWords);
     void DestroyMeshletPool(bool deferred);
     void RetireMeshletRanges(uint64_t completedFenceValue);
+    // Drops the pool and every entry (after the GPU): a frame never ran copies into it.
+    void DiscardMeshletPool(const char* reason);
 
     // Interne Impl, die von beiden GetOrUploadMesh-Überladungen verwendet wird.
     [[nodiscard]] const GpuMeshEntry* GetOrUploadMeshImpl(
@@ -384,6 +390,7 @@ private:
         uint64_t retireAfterFence;
     };
     MeshletPoolBuffers m_meshletPool;
+    bool               m_meshletPoolFullWarned = false;
     MeshletPoolState   m_meshletPoolState;
     std::vector<RetiringMeshletRanges> m_retiringMeshletRanges;
     std::mutex m_meshletRequestMutex;

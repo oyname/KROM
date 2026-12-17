@@ -316,6 +316,7 @@ struct MeshletViewState
     std::vector<MeshletCullJob> cpuJobs;
     std::vector<uint8_t> itemJobs;    // per item: 1 = draws from a / b
     bool active = false;              // jobs prepared this frame
+    uint64_t activeFrame = ~0ull;     // frame of the last preparation
     bool stats = false;
 
     void Release(IDevice* device) noexcept
@@ -963,20 +964,21 @@ void GpuOcclusion::RecordMeshletPhase1(IDevice& device, ICommandList& cmd, View&
     const FrameInput::MeshletPool& pool = in.meshletPool;
     if (!pool.meshlets.IsValid() || !pool.bounds.IsValid() || !pool.vertices.IsValid() || !pool.triangles.IsValid())
         return;
-    // One dispatch: its threads (the meshlets of all jobs) stay within the group limit.
+    // One dispatch: the plan also keeps its threads (the meshlets of all jobs)
+    // within the group limit.
     std::vector<uint32_t> capacities(items.size(), 0u);
-    uint64_t candidateThreads = 0u;
+    std::vector<uint32_t> threads(items.size(), 0u);
     for (size_t i = 0u; i < items.size(); ++i)
     {
         const FrameInput::MeshletSource& src = in.meshlets[i];
         const DrawItem& item = items[i];
         if (!in.cullable[i] || item.instanceCount != 1u || src.meshletCount == 0u || src.triangleCount == 0u ||
-            src.triangleCount > item.gpuIndexCount / 3u || candidateThreads + src.meshletCount > kMeshletMaxThreads)
+            src.triangleCount > item.gpuIndexCount / 3u)
             continue;
-        candidateThreads += src.meshletCount;
         capacities[i] = src.triangleCount * 3u;
+        threads[i] = src.meshletCount;
     }
-    const MeshletRangePlan plan = PlanMeshletRanges(capacities, in.meshletIndexBudget);
+    const MeshletRangePlan plan = PlanMeshletRanges(capacities, in.meshletIndexBudget, &threads);
     if (storeStats)
         m_settings->meshletOverBudget.store(plan.overBudget, std::memory_order_relaxed);
     if (plan.placed == 0u)
@@ -1100,6 +1102,7 @@ void GpuOcclusion::RecordMeshletPhase1(IDevice& device, ICommandList& cmd, View&
     for (const MeshletCullJob& job : ms.cpuJobs)
         ms.itemJobs[job.itemIndex] = 1u;
     ms.active = true;
+    ms.activeFrame = device.GetGpuTimestampFrameId();
     if (storeStats)
         m_settings->meshletItems.store(jobCount, std::memory_order_relaxed);
 }
@@ -1172,6 +1175,38 @@ void GpuOcclusion::ReleaseViews(IDevice* device)
         if (view)
             view->Release(device);
     m_views.clear();
+}
+
+void GpuOcclusion::ReleaseUnused(IDevice& device)
+{
+    if (!m_settings)
+        return;
+    const bool occlusion = m_settings->occlusionCulling.load(std::memory_order_relaxed);
+    const bool meshlets = occlusion && m_settings->meshletCulling.load(std::memory_order_relaxed);
+    if (meshlets)
+        return;
+    const uint64_t frame = device.GetGpuTimestampFrameId();
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (auto it = m_views.begin(); it != m_views.end();)
+    {
+        View* view = it->second.get();
+        if (!view)
+        {
+            it = m_views.erase(it);
+            continue;
+        }
+        // A switch read between two views of one frame: what a view prepared with
+        // it on is still drawn this frame.
+        if (!occlusion && view->lastSeen != frame)
+        {
+            view->Release(&device);
+            it = m_views.erase(it);
+            continue;
+        }
+        if (view->meshlet.activeFrame != frame)
+            view->meshlet.Release(&device);
+        ++it;
+    }
 }
 
 void GpuOcclusion::ReleaseMeshletBuffers(IDevice* device)

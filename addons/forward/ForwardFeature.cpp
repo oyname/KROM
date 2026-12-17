@@ -1745,12 +1745,15 @@ float4 main(PSInput IN) : SV_TARGET
                 if (!callbacks.Has(StandardFrameExecutors::Opaque))
                 {
                     callbacks.Register(StandardFrameExecutors::Opaque,
-                        [runtime, drawOpaqueList, pipelineState, this,
+                        [runtime, drawOpaqueList, pipelineState, this, housekeeping = m_occlusion,
                          viewportWidth  = context.viewportWidth,
                          viewportHeight = context.viewportHeight](const rendergraph::RGExecContext& execCtx)
                         {
                             if (!runtime || !runtime->scene.renderQueue || !pipelineState->ready)
                                 return;
+                            // Every frame, with or without culling passes in this graph.
+                            if (housekeeping && execCtx.device)
+                                housekeeping->ReleaseUnused(*execCtx.device);
 
                             const auto setupStart = std::chrono::steady_clock::now();
 

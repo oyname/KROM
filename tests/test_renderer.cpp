@@ -707,6 +707,19 @@ public:
         m_buffers.erase(handle.value);
     }
 
+    // Memory heaps as a real backend reports them, so the runtime's byte counters run.
+    [[nodiscard]] ResourceAllocationInfo QueryBufferAllocation(BufferHandle handle) const override
+    {
+        ResourceAllocationInfo info{};
+        const auto it = m_buffers.find(handle.value);
+        if (it != m_buffers.end())
+            info.heapKind = it->second.desc.access == MemoryAccess::GpuOnly ? MemoryHeapKind::Default
+                                                                             : MemoryHeapKind::Upload;
+        return info;
+    }
+    uint64_t maxShaderBufferBytes = 128ull << 20u;
+    [[nodiscard]] uint64_t GetMaxShaderBufferBytes() const noexcept override { return maxShaderBufferBytes; }
+
     void* MapBuffer(BufferHandle) override { return nullptr; }
     void UnmapBuffer(BufferHandle) override {}
     TextureHandle CreateTexture(const TextureDesc&) override { return TextureHandle::Invalid(); }
@@ -7206,6 +7219,9 @@ static void TestGpuResourceRuntimeUploadsMeshletsOncePerSubmesh(test::TestContex
         }
         CHECK_EQ(ctx, gpu->triangleByteOffset % 4u, 0u);
         CHECK_EQ(ctx, gpu->poolGeneration, pool.generation);
+        // The pool counts as device memory: 4096 meshlets (16 + 48 B), 4096 * 64
+        // vertex references and 4096 * 96 triangle words (4 B each).
+        CHECK_EQ(ctx, runtime.GetStats().deviceLocalBytes, 4096ull * 64u + 4096ull * 64u * 4u + 4096ull * 96u * 4u);
         // Die vier Kopien landen an den Offsets des Eintrags; der Pool war neu (CopyDest).
         {
             const auto& pending = runtime.GetPendingBufferUploads();
@@ -7221,6 +7237,7 @@ static void TestGpuResourceRuntimeUploadsMeshletsOncePerSubmesh(test::TestContex
                 {
                     CHECK(ctx, upload.destinationStateBeforeCopy == ResourceState::CopyDest);
                     CHECK(ctx, upload.destinationStateAfterCopy == ResourceState::ShaderRead);
+                    CHECK(ctx, upload.graphicsQueue);   // no queue family ownership transfer
                 }
             }
         }
@@ -7348,7 +7365,138 @@ static void TestGpuResourceRuntimeUploadsMeshletsOncePerSubmesh(test::TestContex
 
     runtime.Shutdown();
     CHECK_EQ(ctx, runtime.GetStats().liveMeshBuffers, 0u);
+    CHECK_EQ(ctx, runtime.GetStats().deviceLocalBytes, 0ull);
+    CHECK_EQ(ctx, device.BufferCount(), size_t(0));
     device.Shutdown();
+}
+
+// Meshlet pool on its edges: a failed first upload into a new pool, a frame that
+// never ran its copies, the device's buffer limit.
+static void TestMeshletPoolEdges(test::TestContext& ctx)
+{
+    assets::SubMeshData grid;
+    for (uint32_t y = 0; y <= 32u; ++y)
+        for (uint32_t x = 0; x <= 32u; ++x)
+            grid.positions.insert(grid.positions.end(), { float(x), float(y), 0.f });
+    for (uint32_t y = 0; y < 32u; ++y)
+        for (uint32_t x = 0; x < 32u; ++x)
+        {
+            const uint32_t i0 = y * 33u + x, i1 = i0 + 1u, i2 = i0 + 33u, i3 = i2 + 1u;
+            grid.indices.insert(grid.indices.end(), { i0, i1, i3, i0, i3, i2 });
+        }
+    CHECK(ctx, assets::EnsureMeshlets(grid));
+    assets::AssetRegistry registry;
+    uint32_t meshNumber = 0u;
+    const auto addMesh = [&](const assets::SubMeshData& sub) {
+        auto mesh = std::make_unique<assets::MeshAsset>();
+        mesh->debugName = "MeshletPoolEdge";
+        mesh->state     = assets::AssetState::Loaded;
+        mesh->submeshes = { sub };
+        return registry.GetOrAddMesh("meshlet_edge_" + std::to_string(meshNumber++) + ".mesh", std::move(mesh));
+    };
+
+    // 1. The first upload of a new pool fails on staging: the retry starts every
+    //    copy from CopyDest again (the GPU never wrote the buffers).
+    {
+        RecordingComputeDevice device;
+        CHECK(ctx, device.Initialize(IDevice::DeviceDesc{}));
+        GpuResourceRuntime runtime;
+        CHECK(ctx, runtime.Initialize(device, 2u));
+        runtime.BeginFrame(0u);
+        const MeshHandle mesh = addMesh(grid);
+        device.stagingCreatesBeforeFail = 1u;
+        CHECK(ctx, runtime.GetOrUploadMeshlets(mesh, 0u, registry) == nullptr);
+        CHECK(ctx, runtime.GetPendingBufferUploads().empty());
+        device.stagingCreatesBeforeFail = ~0u;
+        CHECK(ctx, runtime.GetOrUploadMeshlets(mesh, 0u, registry) != nullptr);
+        const auto& pending = runtime.GetPendingBufferUploads();
+        CHECK_EQ(ctx, pending.size(), size_t(4));
+        for (const auto& upload : pending)
+            CHECK(ctx, upload.destinationStateBeforeCopy == ResourceState::CopyDest);
+        runtime.Shutdown();
+        device.Shutdown();
+    }
+
+    // 2. A frame that never ran its copies (its slot comes round with them still
+    //    pending): the pool goes, the entries with it; a frame that ran them keeps it.
+    {
+        RecordingComputeDevice device;
+        CHECK(ctx, device.Initialize(IDevice::DeviceDesc{}));
+        GpuResourceRuntime runtime;
+        CHECK(ctx, runtime.Initialize(device, 2u));
+        runtime.BeginFrame(0u);
+        const MeshHandle kept = addMesh(grid);
+        CHECK(ctx, runtime.GetOrUploadMeshlets(kept, 0u, registry) != nullptr);
+        runtime.ClearPendingUploads();   // as FrameExecutionStage after the copies
+        runtime.BeginFrame(0u);
+        runtime.BeginFrame(0u);          // back on the first slot
+        CHECK(ctx, runtime.FindMeshlets(kept, 0u, registry) != nullptr);
+        const uint32_t generation = runtime.GetMeshletPool().generation;
+
+        const MeshHandle lost = addMesh(grid);
+        CHECK(ctx, runtime.GetOrUploadMeshlets(lost, 0u, registry) != nullptr);
+        CHECK(ctx, runtime.FindMeshlets(lost, 0u, registry) != nullptr);
+        runtime.BeginFrame(0u);          // the frame failed: no execution, no clear
+        CHECK(ctx, runtime.FindMeshlets(lost, 0u, registry) != nullptr);   // other slot
+        runtime.BeginFrame(0u);          // its slot again, copies still pending
+        CHECK(ctx, runtime.FindMeshlets(lost, 0u, registry) == nullptr);
+        CHECK(ctx, runtime.FindMeshlets(kept, 0u, registry) == nullptr);
+        CHECK_EQ(ctx, runtime.GetMeshletPool().generation, generation + 1u);
+        CHECK(ctx, !runtime.GetMeshletPool().meshlets.IsValid());
+        CHECK_EQ(ctx, runtime.GetStats().liveMeshBuffers, 0u);
+        // Asked again, both come back in a new pool, copies from CopyDest.
+        CHECK(ctx, runtime.GetOrUploadMeshlets(lost, 0u, registry) != nullptr);
+        CHECK(ctx, runtime.GetOrUploadMeshlets(kept, 0u, registry) != nullptr);
+        CHECK(ctx, !runtime.GetPendingBufferUploads().empty() &&
+                   runtime.GetPendingBufferUploads().front().destinationStateBeforeCopy == ResourceState::CopyDest);
+        runtime.Shutdown();
+        CHECK_EQ(ctx, device.BufferCount(), size_t(0));
+        device.Shutdown();
+    }
+
+    // 3. Buffer limit of the device: the pool grows no further than it; a full pool
+    //    does not start over (every entry would go) and a submesh too big for any
+    //    pool draws without meshlets.
+    {
+        RecordingComputeDevice device;
+        CHECK(ctx, device.Initialize(IDevice::DeviceDesc{}));
+        device.maxShaderBufferBytes = 64u * 1024u;   // 1365 meshlets, 16384 words
+        GpuResourceRuntime runtime;
+        CHECK(ctx, runtime.Initialize(device, 2u));
+        runtime.BeginFrame(0u);
+        const MeshHandle first = addMesh(grid);
+        CHECK(ctx, runtime.GetOrUploadMeshlets(first, 0u, registry) != nullptr);
+        const uint32_t generation = runtime.GetMeshletPool().generation;
+        for (const BufferHandle b : { runtime.GetMeshletPool().meshlets, runtime.GetMeshletPool().bounds,
+                                      runtime.GetMeshletPool().vertices, runtime.GetMeshletPool().triangles })
+        {
+            const auto* record = device.GetBuffer(b);
+            CHECK(ctx, record && record->desc.byteSize <= device.maxShaderBufferBytes);
+        }
+        uint32_t failures = 0u;
+        for (uint32_t i = 0u; i < 200u && failures < 3u; ++i)
+            if (!runtime.GetOrUploadMeshlets(addMesh(grid), 0u, registry))
+                ++failures;
+        CHECK_EQ(ctx, failures, 3u);                                       // full, more than once
+        CHECK_EQ(ctx, runtime.GetMeshletPool().generation, generation);   // never started over
+        CHECK(ctx, runtime.FindMeshlets(first, 0u, registry) != nullptr);
+
+        assets::SubMeshData big;
+        for (uint32_t y = 0; y <= 160u; ++y)
+            for (uint32_t x = 0; x <= 160u; ++x)
+                big.positions.insert(big.positions.end(), { float(x), float(y), 0.f });
+        for (uint32_t y = 0; y < 160u; ++y)
+            for (uint32_t x = 0; x < 160u; ++x)
+            {
+                const uint32_t i0 = y * 161u + x, i1 = i0 + 1u, i2 = i0 + 161u, i3 = i2 + 1u;
+                big.indices.insert(big.indices.end(), { i0, i1, i3, i0, i3, i2 });
+            }
+        CHECK(ctx, assets::EnsureMeshlets(big));
+        CHECK(ctx, runtime.GetOrUploadMeshlets(addMesh(big), 0u, registry) == nullptr);
+        CHECK_EQ(ctx, runtime.GetMeshletPool().generation, generation);
+        runtime.Shutdown();
+        device.Shutdown();
+    }
 }
 
 static void TestGpuResourceRuntimeRawFastPath(test::TestContext& ctx)
@@ -9085,6 +9233,7 @@ int RunRendererTests()
         .Add("GPU resource runtime separates mesh buffers by layout", TestGpuResourceRuntimeSeparatesMeshBuffersByLayout)
         .Add("GPU resource runtime raw fast path", TestGpuResourceRuntimeRawFastPath)
         .Add("Range allocator: first fit, merge, guards", TestRangeAllocator)
+        .Add("Meshlet pool: failed first upload, aborted frame, device limit", TestMeshletPoolEdges)
         .Add("GPU resource runtime uploads meshlets once per submesh", TestGpuResourceRuntimeUploadsMeshletsOncePerSubmesh)
         .Add("GPU resource runtime reuploads reimported mesh", TestGpuResourceRuntimeReuploadsReimportedMesh)
         .Add("RenderSystem closed loop",   TestRenderSystemLoop)

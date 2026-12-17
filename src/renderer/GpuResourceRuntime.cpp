@@ -541,6 +541,10 @@ void GpuResourceRuntime::Shutdown()
     m_meshletCache.clear();
     m_retiringMeshletRanges.clear();
     DestroyMeshletPool(false);
+    {
+        std::lock_guard<std::mutex> lock(m_meshletRequestMutex);
+        m_meshletUploadRequests.clear();
+    }
     m_stats.liveMeshBuffers = 0u;
 
     m_device = nullptr;
@@ -607,6 +611,20 @@ void GpuResourceRuntime::BeginFrame(uint64_t completedFenceValue, IFence* frameF
         for (const FrameUploadBuffer& upload : slot.uploadBuffers)
             releaseUpload(upload);
     slot.uploadBuffers.clear();
+    // Copies still pending when the slot comes round again were never run (the
+    // frame failed before its execution). Entries of the meshlet pool would point at
+    // data that never arrived, the pool buffers' states would be off: drop the pool.
+    for (const PendingBufferUpload& upload : slot.pendingBufferUploads)
+    {
+        const MeshletPoolBuffers& pool = m_meshletPool;
+        if (pool.meshlets.IsValid() &&
+            (upload.destinationBuffer == pool.meshlets || upload.destinationBuffer == pool.bounds ||
+             upload.destinationBuffer == pool.vertices || upload.destinationBuffer == pool.triangles))
+        {
+            DiscardMeshletPool("Kopien eines abgebrochenen Frames");
+            break;
+        }
+    }
     slot.pendingBufferUploads.clear();
     slot.fenceValue = 0u;
 
@@ -1015,7 +1033,8 @@ bool GpuResourceRuntime::EnqueueBufferUpload(BufferHandle dst,
                                              size_t dstOffset,
                                              ResourceState dstStateAfterCopy,
                                              const char* debugName,
-                                             ResourceState dstStateBeforeCopy)
+                                             ResourceState dstStateBeforeCopy,
+                                             bool graphicsQueue)
 {
     if (!RequireRenderThread("EnqueueBufferUpload"))
         return false;
@@ -1038,7 +1057,8 @@ bool GpuResourceRuntime::EnqueueBufferUpload(BufferHandle dst,
         static_cast<uint64_t>(byteSize),
         dstStateBeforeCopy,
         dstStateAfterCopy,
-        debugName ? debugName : "BufferUpload"
+        debugName ? debugName : "BufferUpload",
+        graphicsQueue
     });
     return true;
 }
@@ -1531,6 +1551,18 @@ void GpuResourceRuntime::DestroyMeshletPool(bool deferred)
     m_meshletPoolState = MeshletPoolState{};
 }
 
+void GpuResourceRuntime::DiscardMeshletPool(const char* reason)
+{
+    if (!m_meshletPool.meshlets.IsValid())
+        return;
+    Debug::LogWarning("GpuResourceRuntime: Meshlet-Pool verworfen (%s), Meshlets werden neu geladen",
+                      reason ? reason : "");
+    m_meshletCache.clear();
+    m_retiringMeshletRanges.clear();
+    DestroyMeshletPool(true);
+    ++m_meshletPool.generation;
+}
+
 bool GpuResourceRuntime::GrowMeshletPool(uint32_t meshlets, uint32_t vertexRefs, uint32_t triangleWords)
 {
     // Every entry lives in the old buffers: they go (after the GPU), the entries are
@@ -1540,12 +1572,20 @@ bool GpuResourceRuntime::GrowMeshletPool(uint32_t meshlets, uint32_t vertexRefs,
         return std::max<uint64_t>({ uint64_t(capacity) * 2u, uint64_t(capacity) + need, minimum });
     };
     const MeshletPoolState& old = m_meshletPoolState;
-    const uint64_t meshletCap = grown(old.meshlets.Capacity(), meshlets, kMinMeshlets);
-    const uint64_t vertexCap = grown(old.vertices.Capacity(), vertexRefs, kMinMeshlets * 64u);
-    const uint64_t triangleCap = grown(old.triangles.Capacity(), triangleWords, kMinMeshlets * 96u);
-    // Byte offsets stay below 4 GiB (uint32 offsets in the shader).
-    if (meshletCap * sizeof(assets::MeshletBounds) > 0xFFFFFFFFull || vertexCap * 4u > 0xFFFFFFFFull ||
-        triangleCap * 4u > 0xFFFFFFFFull)
+    // Every pool buffer is bound whole (Vulkan: one storage buffer descriptor), so
+    // each stays within the device's limit; byte offsets stay below 4 GiB (uint32
+    // in the shader).
+    const uint64_t maxBytes = std::min<uint64_t>(m_device->GetMaxShaderBufferBytes(), 0xFFFFFFFFull);
+    const uint64_t maxMeshlets = maxBytes / sizeof(assets::MeshletBounds);
+    const uint64_t maxWords = maxBytes / 4u;
+    const uint64_t meshletCap = std::min(grown(old.meshlets.Capacity(), meshlets, kMinMeshlets), maxMeshlets);
+    const uint64_t vertexCap = std::min(grown(old.vertices.Capacity(), vertexRefs, kMinMeshlets * 64u), maxWords);
+    const uint64_t triangleCap = std::min(grown(old.triangles.Capacity(), triangleWords, kMinMeshlets * 96u), maxWords);
+    // Too big for any pool, or the pool is as large as it gets: the item draws as
+    // before (no new pool: that would drop every entry again and again).
+    if (meshlets > meshletCap || vertexRefs > vertexCap || triangleWords > triangleCap ||
+        (meshletCap == old.meshlets.Capacity() && vertexCap == old.vertices.Capacity() &&
+         triangleCap == old.triangles.Capacity()))
         return false;
 
     m_meshletCache.clear();
@@ -1588,6 +1628,7 @@ bool GpuResourceRuntime::GrowMeshletPool(uint32_t meshlets, uint32_t vertexRefs,
         return false;
     }
     m_stats.liveMeshBuffers += 4u;
+    m_meshletPoolFullWarned = false;
     Debug::LogVerbose("GpuResourceRuntime: Meshlet-Pool %u: %llu Meshlets, %llu Vertex-Referenzen, %llu Dreiecks-Worte",
                       pool.generation, static_cast<unsigned long long>(meshletCap),
                       static_cast<unsigned long long>(vertexCap), static_cast<unsigned long long>(triangleCap));
@@ -1651,7 +1692,11 @@ const GpuResourceRuntime::GpuMeshletEntry* GpuResourceRuntime::GetOrUploadMeshle
         if (!GrowMeshletPool(meshletCount, vertexCount, triangleWords) ||
             !allocate(meshletFirst, vertexFirst, triangleFirst))
         {
-            Debug::LogWarning("GpuResourceRuntime: Meshlet-Pool kann nicht wachsen");
+            // Once per pool size: the submesh is asked for again every frame.
+            if (!m_meshletPoolFullWarned)
+                Debug::LogWarning("GpuResourceRuntime: Meshlet-Pool kann nicht wachsen (Geraetelimit), "
+                                  "betroffene Objekte zeichnen ohne Meshlet-Culling");
+            m_meshletPoolFullWarned = true;
             return nullptr;
         }
     }
@@ -1666,22 +1711,22 @@ const GpuResourceRuntime::GpuMeshletEntry* GpuResourceRuntime::GetOrUploadMeshle
     const MeshletPoolState written = state;
     bool queued = EnqueueBufferUpload(pool.meshlets, src.meshlets.data(), src.meshlets.size() * sizeof(assets::Meshlet),
                                       size_t(meshletFirst) * sizeof(assets::Meshlet), ResourceState::ShaderRead,
-                                      (base + "_Meshlets").c_str(), before(state.meshletsWritten));
+                                      (base + "_Meshlets").c_str(), before(state.meshletsWritten), true);
     state.meshletsWritten = state.meshletsWritten || queued;
     queued = queued &&
         EnqueueBufferUpload(pool.bounds, src.bounds.data(), src.bounds.size() * sizeof(assets::MeshletBounds),
                             size_t(meshletFirst) * sizeof(assets::MeshletBounds), ResourceState::ShaderRead,
-                            (base + "_MeshletBounds").c_str(), before(state.boundsWritten));
+                            (base + "_MeshletBounds").c_str(), before(state.boundsWritten), true);
     state.boundsWritten = state.boundsWritten || queued;
     queued = queued &&
         EnqueueBufferUpload(pool.vertices, src.meshletVertices.data(), src.meshletVertices.size() * 4u,
                             size_t(vertexFirst) * 4u, ResourceState::ShaderRead,
-                            (base + "_MeshletVertices").c_str(), before(state.verticesWritten));
+                            (base + "_MeshletVertices").c_str(), before(state.verticesWritten), true);
     state.verticesWritten = state.verticesWritten || queued;
     queued = queued &&
         EnqueueBufferUpload(pool.triangles, src.meshletTriangles.data(), src.meshletTriangles.size(),
                             size_t(triangleFirst) * 4u, ResourceState::ShaderRead,
-                            (base + "_MeshletTriangles").c_str(), before(state.trianglesWritten));
+                            (base + "_MeshletTriangles").c_str(), before(state.trianglesWritten), true);
     if (!queued)
     {
         // Take this call's copies back out (the GPU has seen none of them; staging
