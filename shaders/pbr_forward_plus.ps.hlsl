@@ -793,11 +793,12 @@ float KromEvaluateLightShadow(uint lightIndex, GpuLightData light, float type, f
             const float3 originToLight = light.positionWS.xyz - origin;
             const float rayLength = length(originToLight);
             // Stop short of the light, which often sits inside its lamp mesh
-            // (the shadow maps clip it with their 0.1 near plane).
+            // (the shadow maps clip it with their 0.1 near plane). Both faces
+            // count, as in the shadow maps (the shadow pass draws both).
             const float tMax = rayLength - min(0.1f, 0.5f * rayLength);
             TraceStats rayStats = TraceStatsZero();
             if (rayLength > 1e-4f &&
-                TraceShadow(origin, originToLight / rayLength, 0.0f, tMax, rayTlasNodeCount, rayStats))
+                TraceShadowBothFaces(origin, originToLight / rayLength, 0.0f, tMax, rayTlasNodeCount, rayStats))
                 visibility = 1.0f - rayStrength;
         }
     }
