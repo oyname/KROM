@@ -460,11 +460,9 @@ public:
             fc.shadowTexelSize = 1.f / static_cast<float>(std::max(1u, request->settings.resolution));
     }
 
-private:
-    // What the opaque pass needs in its own shader when the mask holds the
-    // lights with a channel. rayMode: lights that ask for ray tracing count as
-    // traced (even if they take a shadow map in this frame).
-    static ShadowFrameData::MaskPlan MaskNeeds(const ShadowFrameData& shadow, bool rayMode) noexcept
+    // What the opaque pass still shades itself when the mask pass takes the
+    // lights with a channel.
+    static ShadowFrameData::MaskPlan MaskNeeds(const ShadowFrameData& shadow) noexcept
     {
         ShadowFrameData::MaskPlan plan{};
         for (size_t index : shadow.currentRenderPath.requestIndices)
@@ -472,8 +470,7 @@ private:
             if (index >= shadow.requests.size())
                 continue;
             const ShadowRequest& request = shadow.requests[index];
-            const bool ray = rayMode ? request.rayRequested || request.technique == ShadowTechnique::RayTraced
-                                     : request.technique == ShadowTechnique::RayTraced;
+            const bool ray = request.technique == ShadowTechnique::RayTraced;
             if (request.maskChannel >= 0)
             {
                 plan.maskedRay = plan.maskedRay || ray;
@@ -537,7 +534,7 @@ private:
             shadow->HasCurrentRenderPathRequests() && EnsureShadowMaskPipelines(*context.device, *m_shadowMaskGpu);
 
         bool rayWanted = false;
-        bool pcssWithRay = false;   // PCSS lights left once the Ray lights are traced
+        bool pcssWithRay = false;   // PCSS lights next to the Ray lights, drawn in this view or not
         for (const ShadowRequest& request : shadow->requests)
         {
             rayWanted = rayWanted || request.rayRequested;
@@ -549,39 +546,39 @@ private:
         if (maskPossible && (rayWanted || rayLightCount > 0u))
             maskRay = MaskRayPipelineStatus(*context.device);
 
+        // Ray lights need the variants that trace in the opaque pass, with or
+        // without the mask: a view falls back to them whenever the mask is not
+        // there (another light overlaps, MSAA was switched on, a mask variant
+        // still compiles). With PCSS lights around both sets are needed, since a
+        // PCSS light can leave the view and come back.
         if (rayWanted && m_shaderRuntime && m_rayState &&
             m_rayState->checkShaders.load(std::memory_order_relaxed) &&
-            m_rayState->capable.load(std::memory_order_relaxed) &&
-            !m_rayState->shadersFailed.load(std::memory_order_relaxed))
+            m_rayState->capable.load(std::memory_order_relaxed))
         {
-            const ShaderVariantFlag direct = ShaderVariantFlag::ShadowRay |
-                (pcssWithRay ? ShaderVariantFlag::ShadowPcss : ShaderVariantFlag::None);
-            Status status = Status::Failed;
-            const ShadowFrameData::MaskPlan traced = MaskNeeds(*shadow, true);
-            if (maskPossible && maskRay != Status::Failed && traced.Worthwhile())
+            const ShaderVariantFlag rayOnly = ShaderVariantFlag::ShadowRay;
+            Status status = m_shaderRuntime->RequestForwardVariants(rayOnly, rayOnly);
+            if (pcssWithRay && status != Status::Failed)
             {
-                status = m_shaderRuntime->RequestForwardVariants(MaskFlags(traced), direct);
-                if (status == Status::Ready)
-                    status = maskRay;
+                const ShaderVariantFlag withPcss = rayOnly | ShaderVariantFlag::ShadowPcss;
+                const Status both = m_shaderRuntime->RequestForwardVariants(withPcss, withPcss);
+                if (both != Status::Ready)
+                    status = both;
             }
-            if (status == Status::Failed)
-                status = m_shaderRuntime->RequestForwardVariants(direct, direct);
             const uint64_t frameId = context.timing.GetFrameCount();
             if (status == Status::Ready)
                 m_rayState->shadersReadyFrame.store(frameId, std::memory_order_relaxed);
             else if (status == Status::Pending)
                 m_rayState->shadersPendingFrame.store(frameId, std::memory_order_relaxed);
-            else
-            {
-                m_rayState->shadersFailed.store(true, std::memory_order_relaxed);
+            // Only while a material with such a shader is drawn.
+            const bool failed = status == Status::Failed;
+            if (m_rayState->shadersFailed.exchange(failed, std::memory_order_relaxed) != failed && failed)
                 Debug::LogError("ShadowFeature.cpp: a shader for ray-traced shadows could not be built, "
-                                "these lights use shadow maps");
-            }
+                                "these lights use shadow maps while its material is in use");
         }
 
         if (maskPossible && (hasAtlas || rayLightCount > 0u) && (rayLightCount == 0u || maskRay == Status::Ready))
         {
-            ShadowFrameData::MaskPlan plan = MaskNeeds(*shadow, false);
+            ShadowFrameData::MaskPlan plan = MaskNeeds(*shadow);
             // Until the partial variant is there the whole view takes the path
             // without the mask, so no light changes or loses its shadow.
             plan.active = plan.Worthwhile() &&

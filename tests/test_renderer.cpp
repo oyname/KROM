@@ -5615,7 +5615,7 @@ static void TestShadowExtractionRayTracedLocalLights(test::TestContext& ctx)
     rayState->capable = true;
 
     // Ray shaders not known, still compiling or just built: maps until they
-    // were ready for the hold time; a variant that cannot be built: maps for good.
+    // were ready for the hold time; a variant in use that cannot be built: maps.
     {
         const auto raysAt = [&](uint64_t atFrame) {
             frame = atFrame;

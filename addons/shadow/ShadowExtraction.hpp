@@ -41,7 +41,7 @@ struct ShadowRayState
     // shadow maps. Without checkShaders (no shader runtime) they always count
     // as ready.
     std::atomic<bool> checkShaders{ false };
-    std::atomic<bool> shadersFailed{ false };          // a variant cannot be built: maps for good
+    std::atomic<bool> shadersFailed{ false };          // a variant in use cannot be built: maps
     std::atomic<uint64_t> shadersReadyFrame{ kNever };
     std::atomic<uint64_t> shadersPendingFrame{ kNever };
 };
