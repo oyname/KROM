@@ -39,6 +39,9 @@ enum class ShadowTechnique : uint8_t
     ShadowMap2D,
     ShadowMapCube,
     CascadedShadowMap,
+    // Point/spot light with ShadowMethod::Ray: no views, no atlas tile; the
+    // Forward+ shaders trace the scene BVH (KROM_SHADOW_RAY).
+    RayTraced,
 };
 
 enum class ShadowMapDimension : uint8_t
@@ -116,6 +119,8 @@ struct ShadowRequest
     // The 8 world corners of each slice (parallel to cascadeReceiverBounds), for
     // the stable sphere fit in BuildDirectional.
     std::vector<std::array<math::Vec3, 8>> cascadeFrustumCornersWorld;
+    // RayTraced: still affects a visible receiver this frame (no views to tell).
+    bool rayTraceActive = false;
     // Channel of the shadow mask (ShadowMaskChannels.hpp) for the requests drawn
     // this frame; -1: none free, no shadow through the mask.
     int32_t maskChannel = -1;
@@ -123,10 +128,16 @@ struct ShadowRequest
     bool needsUpdate = true;
 };
 
-[[nodiscard]] inline ShadowTechnique ChooseShadowTechnique(const LightComponent& light) noexcept
+// rayTracingAvailable: ray-traced shadows can be drawn this frame (scene BVH
+// built, compute backend, Forward+). Otherwise Ray lights use Map.
+[[nodiscard]] inline ShadowTechnique ChooseShadowTechnique(const LightComponent& light,
+                                                           bool rayTracingAvailable = false) noexcept
 {
     if (!light.castShadows || !light.shadowSettings.enabled)
         return ShadowTechnique::None;
+    if (rayTracingAvailable && light.shadowSettings.method == ShadowMethod::Ray &&
+        (light.type == LightType::Point || light.type == LightType::Spot))
+        return ShadowTechnique::RayTraced;
 
     switch (light.type)
     {

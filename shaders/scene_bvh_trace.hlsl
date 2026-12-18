@@ -11,6 +11,8 @@
 //   t1 / binding 65  gBlasNodes      all wide BLAS nodes, packed; child index local
 //   t2 / binding 66  gBlasTriangles  all BLAS triangles, packed; leaf index local
 //   t3 / binding 67  gInstances      instance table
+//   (with KROM_SCENE_BVH_HIGH_SLOTS: t24..t27 / bindings 88..91, for shaders
+//   of material passes, whose t0..t23 are textures)
 //
 // One fixed stack for both levels: the BLAS loop of a leaf instance uses the
 // entries above the TLAS entries. Nearest child first; leaf slots go on the
@@ -93,10 +95,18 @@ struct BvhInstance
     uint   submesh;
 };
 
+#ifdef KROM_SCENE_BVH_HIGH_SLOTS
+// Material passes (t0..t23 hold textures): BufSRVSlots::SceneBvhTlasNodes..
+KROM_BUFFER_SRV(StructuredBuffer<Bvh4Node>,    gTlasNodes,     24);
+KROM_BUFFER_SRV(StructuredBuffer<Bvh4Node>,    gBlasNodes,     25);
+KROM_BUFFER_SRV(StructuredBuffer<BvhTriangle>, gBlasTriangles, 26);
+KROM_BUFFER_SRV(StructuredBuffer<BvhInstance>, gInstances,     27);
+#else
 KROM_BUFFER_SRV(StructuredBuffer<Bvh4Node>,    gTlasNodes,     0);
 KROM_BUFFER_SRV(StructuredBuffer<Bvh4Node>,    gBlasNodes,     1);
 KROM_BUFFER_SRV(StructuredBuffer<BvhTriangle>, gBlasTriangles, 2);
 KROM_BUFFER_SRV(StructuredBuffer<BvhInstance>, gInstances,     3);
+#endif
 
 struct TraceHit
 {

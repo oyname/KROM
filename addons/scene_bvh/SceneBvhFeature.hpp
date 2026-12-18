@@ -76,7 +76,9 @@ private:
     std::vector<collision::GpuBvhInstance> m_scratch;
 };
 
-void BindSceneBvh(ICommandList& cmd, const SceneBvhGpu& gpu, ShaderStageMask stage);
+// firstSlot 0: compute passes (t0..t3); BufSRVSlots::SceneBvhTlasNodes:
+// material passes (KROM_SCENE_BVH_HIGH_SLOTS).
+void BindSceneBvh(ICommandList& cmd, const SceneBvhGpu& gpu, ShaderStageMask stage, uint32_t firstSlot = 0u);
 bool EnsureStructuredBuffer(IDevice& device, BufferHandle& buffer, uint64_t& capacity, uint64_t count,
                             uint32_t stride, bool unorderedAccess, const char* debugName);
 std::unique_ptr<IEngineFeature> CreateSceneBvhFeature(std::shared_ptr<SceneBvhResources> resources);

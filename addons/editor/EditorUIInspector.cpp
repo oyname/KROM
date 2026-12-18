@@ -2305,6 +2305,22 @@ static void DrawLightSection(EditorFrameContext& ctx, EntityID entity)
             }
         }
 
+        if (light->type != LightType::Directional)
+        {
+            const char* methods[] = { Translate("light.shadow_method_map"), Translate("light.shadow_method_ray") };
+            int method = static_cast<int>(std::min<uint8_t>(static_cast<uint8_t>(light->shadowSettings.method), kShadowMethodMax));
+            const LightComponent beforeMethod = *light;
+            if (value_ui::Segmented(TranslateLabel("light.shadow_method", "Method").c_str(), &method, methods,
+                                    IM_ARRAYSIZE(methods)))
+            {
+                light->shadowSettings.method = static_cast<ShadowMethod>(std::clamp(method, 0, static_cast<int>(kShadowMethodMax)));
+                const std::string methodKey = MakeEditHistoryKey(entity, "light.shadowMethod");
+                BeginPendingComponentEdit<LightComponent>(ctx, methodKey, "history.shadow_method", entity, &beforeMethod);
+                CommitPendingComponentEdit(ctx, methodKey);
+            }
+            ImGui::SetItemTooltip("%s", Translate("light.shadow_method_tip"));
+        }
+
         // Rarely needed: defaults work for most scenes (as in Unreal, where bias
         // sits under the advanced light settings). Resolution and filter are
         // global quality settings (project settings, quality level).

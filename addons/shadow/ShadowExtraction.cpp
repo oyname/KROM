@@ -11,6 +11,7 @@
 #include "addons/shadow/ShadowFrameData.hpp"
 #include "addons/shadow/ShadowMaskChannels.hpp"
 #include "addons/shadow/ShadowViewBuilder.hpp"
+#include "addons/scene_bvh/SceneBvhFeature.hpp"
 #include "collision/SceneQueries.hpp"
 #include "ecs/Components.hpp"
 #include <algorithm>
@@ -239,6 +240,8 @@ void ExpandMinMax(const math::Vec3& point, math::Vec3& minPoint, math::Vec3& max
 
 [[nodiscard]] bool SupportsCurrentRenderPath(const ShadowRequest& request) noexcept
 {
+    if (request.technique == ShadowTechnique::RayTraced)
+        return request.rayTraceActive;
     return (request.technique == ShadowTechnique::ShadowMap2D ||
             request.technique == ShadowTechnique::ShadowMapCube ||
             request.technique == ShadowTechnique::CascadedShadowMap) &&
@@ -249,7 +252,8 @@ void ExpandMinMax(const math::Vec3& point, math::Vec3& minPoint, math::Vec3& max
 {
     return request.technique == ShadowTechnique::ShadowMap2D ||
            request.technique == ShadowTechnique::ShadowMapCube ||
-           request.technique == ShadowTechnique::CascadedShadowMap;
+           request.technique == ShadowTechnique::CascadedShadowMap ||
+           request.technique == ShadowTechnique::RayTraced;
 }
 
 [[nodiscard]] math::Vec3 TransformForward(const WorldTransformComponent& worldTransform) noexcept
@@ -716,13 +720,60 @@ void DecayUnusedRetentions(ShadowExtractionTemporalState* state)
 
 } // namespace
 
+bool ShadowRayRequested(const ShadowRayState* state) noexcept
+{
+    if (!state)
+        return false;
+    const uint64_t requestFrame = state->requestFrame.load(std::memory_order_relaxed);
+    const uint64_t latestFrame = state->latestFrame.load(std::memory_order_relaxed);
+    return requestFrame != ShadowRayState::kNever &&
+           (latestFrame <= requestFrame || latestFrame - requestFrame <= kShadowRayRequestHoldFrames);
+}
+
+bool ShadowRayBvhUsable(const renderer::addons::scene_bvh::SceneBvhWorld* world) noexcept
+{
+    return world && world->ready && world->gpu.tlasNodeCount > 0u &&
+           world->gpu.tlasNodes.IsValid() && world->gpu.blasNodes.IsValid() &&
+           world->gpu.blasTriangles.IsValid() && world->gpu.instances.IsValid() &&
+           world->bvh.BuildingShadowCasters() == 0u;
+}
+
+bool ShadowRayTracingAvailable(const ShadowRayState* state,
+                               const renderer::addons::scene_bvh::SceneBvhWorld* world) noexcept
+{
+    return state && state->capable.load(std::memory_order_relaxed) && ShadowRayBvhUsable(world);
+}
+
+namespace {
+
+// The newest frame seen and, with a Ray light in this view, the request (an
+// OR over the views of a frame: other views never clear it).
+void NoteShadowRayRequest(ShadowRayState* state, uint64_t frameId, bool requested) noexcept
+{
+    if (!state)
+        return;
+    uint64_t latest = state->latestFrame.load(std::memory_order_relaxed);
+    while (latest < frameId &&
+           !state->latestFrame.compare_exchange_weak(latest, frameId, std::memory_order_relaxed))
+    {
+    }
+    if (requested)
+        state->requestFrame.store(std::max(frameId, state->latestFrame.load(std::memory_order_relaxed)),
+                                  std::memory_order_relaxed);
+}
+
+} // namespace
+
 void ExtractShadow(const renderer::SceneExtractionContext& context,
                    ShadowExtractionConfig config,
                    ShadowExtractionTemporalState* temporalState)
 {
     DecayUnusedRetentions(temporalState);
-    if (config.maxShadowLights == 0u || config.maxShadowViews == 0u)
+    // maxShadowViews 0 still allows ray-traced lights (they need no views); map
+    // lights then fail the view budget below.
+    if (config.maxShadowLights == 0u)
     {
+        NoteShadowRayRequest(config.ray.get(), context.frameId, false);
         renderer::RenderExtractionView extraction = context.extractionView;
         ShadowFrameData& shadowData =
             extraction.GetOrCreateFrameData<ShadowFrameData>("shadow.frame_data");
@@ -753,6 +804,12 @@ void ExtractShadow(const renderer::SceneExtractionContext& context,
 
     // Baue zuerst alle Requests ohne receiverBounds auf (brauchen shadowDistance des gewählten Lichts)
     ShadowLightID nextShadowLightId = 1u;
+    // The scene BVH of this view (its extraction runs first: the shadow feature
+    // depends on it). Missing in views without it (previews, probes without a
+    // depth prepass): there Ray lights keep their shadow maps.
+    const auto* bvhFrame = extraction.GetFrameData<renderer::addons::scene_bvh::SceneBvhFrameData>();
+    const bool rayAvailable = ShadowRayTracingAvailable(config.ray.get(), bvhFrame ? bvhFrame->world.get() : nullptr);
+    bool rayRequested = false;
     for (size_t lightIndex = 0; lightIndex < lighting->lights.size(); ++lightIndex)
     {
         const lighting::ExtractedLight& extractedLight = lighting->lights[lightIndex];
@@ -770,7 +827,9 @@ void ExtractShadow(const renderer::SceneExtractionContext& context,
         request.lightEntity = extractedLight.entity;
         request.visibleLightIndex = static_cast<uint32_t>(lightIndex);
         request.lightType = lightComponent->type;
-        request.technique = ChooseShadowTechnique(*lightComponent);
+        request.technique = ChooseShadowTechnique(*lightComponent, rayAvailable);
+        rayRequested = rayRequested || (lightComponent->shadowSettings.method == ShadowMethod::Ray &&
+                                        lightComponent->type != LightType::Directional);
         request.settings = lightComponent->shadowSettings;
         if (config.quality)
         {
@@ -788,6 +847,8 @@ void ExtractShadow(const renderer::SceneExtractionContext& context,
         shadowData.AddShadowedLightIndex(request.visibleLightIndex);
         shadowData.requests.push_back(std::move(request));
     }
+
+    NoteShadowRayRequest(config.ray.get(), context.frameId, rayRequested);
 
     // Wähle das erste kompatible Request — dessen maxDistance bestimmt die receiverBounds
     for (size_t i = 0; i < shadowData.requests.size(); ++i)
@@ -818,6 +879,7 @@ void ExtractShadow(const renderer::SceneExtractionContext& context,
     {
         req.receiverBoundsWorld = receiverBoundsWorld;
         req.views.clear();
+        req.rayTraceActive = false;
         req.cascadeReceiverBounds.clear();
         req.cascadeFrustumCornersWorld.clear();
 
@@ -858,6 +920,14 @@ void ExtractShadow(const renderer::SceneExtractionContext& context,
         if (!affectsReceivers && retainedFrames == 0u)
         {
             ++shadowData.culledReceiverCount;
+            continue;
+        }
+        if (req.technique == ShadowTechnique::RayTraced)
+        {
+            // No views: the shaders trace the scene BVH towards the light.
+            req.rayTraceActive = true;
+            if (allowRetention && affectsVisibleReceiver)
+                SetRetentionFrames(temporalState, req.lightEntity, config.hysteresisFrames);
             continue;
         }
         const collision::AABB requestCasterBoundsWorld =
@@ -935,8 +1005,14 @@ void ExtractShadow(const renderer::SceneExtractionContext& context,
             bounds.push_back(b);
         }
         const std::vector<int32_t> channels = AssignShadowMaskChannels(bounds);
+        // Ray-traced lights get channels too: the mask pass traces them.
+        shadowData.maskChannelsComplete = true;
         for (size_t k = 0u; k < channels.size(); ++k)
+        {
             shadowData.requests[shadowData.currentRenderPath.requestIndices[k]].maskChannel = channels[k];
+            if (channels[k] < 0)
+                shadowData.maskChannelsComplete = false;
+        }
     }
 
     // Auflösung des gewählten Requests in die Queue schreiben — wird von Pipeline-Aufbau gelesen
@@ -952,6 +1028,8 @@ void ExtractShadow(const renderer::SceneExtractionContext& context,
             if (requestIndex >= shadowData.requests.size())
                 continue;
             const ShadowRequest& request = shadowData.requests[requestIndex];
+            if (request.technique == ShadowTechnique::RayTraced)
+                continue;   // no atlas tile
             packedRequests.push_back(requestIndex);
             layoutRequests.push_back(ShadowAtlasLayoutRequest{
                 std::max(1u, request.settings.resolution),

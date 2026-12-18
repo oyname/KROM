@@ -222,6 +222,7 @@ static void TestSerializeDeserializeRoundTrip(test::TestContext& ctx)
     lc.intensity = 2.5f;
     lc.color     = math::Vec3(1.f, 0.9f, 0.8f);
     lc.shadowSettings.contactShadows = false;   // default is on
+    lc.shadowSettings.method = ShadowMethod::Ray;   // default is Map
     src.Add<LightComponent>(e2, lc);
 
     // Entity ohne NameComponent - wichtig für Bugfix-Test
@@ -273,7 +274,8 @@ static void TestSerializeDeserializeRoundTrip(test::TestContext& ctx)
     bool lightCorrect = false;
     dst.View<LightComponent>([&](EntityID, const LightComponent& l){
         lightCorrect = (l.type == LightType::Directional && l.intensity == 2.5f &&
-                        !l.shadowSettings.contactShadows);
+                        !l.shadowSettings.contactShadows &&
+                        l.shadowSettings.method == ShadowMethod::Ray);
     });
     CHECK(ctx, lightCorrect);
 }
@@ -856,6 +858,23 @@ static void TestSceneDropsNonPortableMaterialPaths(test::TestContext& ctx)
     CHECK(ctx, checkedPortable);
 }
 
+// shadowMethod (ray-traced point/spot shadows): missing in old scenes -> Map;
+// out-of-range values are clamped, non-numbers ignored.
+static void TestLightShadowMethodRead(test::TestContext& ctx)
+{
+    const auto read = [&](const char* json) {
+        std::string err;
+        const JsonValue v = JsonParser::Parse(json, err);
+        CHECK(ctx, err.empty());
+        return engine::addons::lighting::ReadLightingFields(v).shadowSettings.method;
+    };
+    CHECK(ctx, read("{\"castShadows\": true}") == ShadowMethod::Map);
+    CHECK(ctx, read("{\"shadowMethod\": 0}") == ShadowMethod::Map);
+    CHECK(ctx, read("{\"shadowMethod\": 1}") == ShadowMethod::Ray);
+    CHECK(ctx, read("{\"shadowMethod\": 7}") == ShadowMethod::Ray);
+    CHECK(ctx, read("{\"shadowMethod\": \"Ray\"}") == ShadowMethod::Map);
+}
+
 int RunSerializationTests()
 {
     engine::Debug::MinLevel = engine::LogLevel::Fatal;
@@ -863,6 +882,7 @@ int RunSerializationTests()
     test::TestSuite suite("Serialization");
     suite
         .Add("JsonParser primitives",         TestJsonParserPrimitives)
+        .Add("Light shadowMethod: old scenes Map, values clamped", TestLightShadowMethodRead)
         .Add("JsonParser object",             TestJsonParserObject)
         .Add("JsonParser array",              TestJsonParserArray)
         .Add("JsonParser nested",             TestJsonParserNested)

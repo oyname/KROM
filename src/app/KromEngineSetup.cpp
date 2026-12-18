@@ -85,6 +85,10 @@ bool RegisterEngineFeatures(const EngineSetupContext& ctx)
     shadowConfig.maxShadowLights = ctx.config.maxShadowLights;
     shadowConfig.maxShadowViews = ctx.config.maxShadowViews;
     shadowConfig.quality = ctx.render.shadowQuality;
+    // Made here: ray-traced point/spot shadows trace it (registered below).
+    ctx.render.sceneBvhResources = std::make_shared<renderer::addons::scene_bvh::SceneBvhResources>();
+    shadowConfig.sceneBvh = ctx.render.sceneBvhResources;
+    shadowConfig.forwardPlus = ctx.forwardPlusActive;
 
     renderer::RenderSystem& renderSystem = ctx.renderSystem;
     if (!renderSystem.RegisterFeature(addons::mesh_renderer::CreateMeshRendererFeature()) ||
@@ -105,7 +109,6 @@ bool RegisterEngineFeatures(const EngineSetupContext& ctx)
         }
     }
 
-    ctx.render.sceneBvhResources = std::make_shared<renderer::addons::scene_bvh::SceneBvhResources>();
     if (!renderSystem.RegisterFeature(renderer::addons::scene_bvh::CreateSceneBvhFeature(ctx.render.sceneBvhResources)))
     {
         Debug::LogError("Failed to register scene BVH feature");

@@ -69,6 +69,10 @@ public:
     // From the last Update(); one entry per entity, not per submesh.
     [[nodiscard]] const std::vector<MissingCaster>& MissingCasters() const noexcept { return m_missingCasters; }
     [[nodiscard]] uint32_t PendingBlasBuilds() const;
+    // From the last Update(): shadow-casting meshes left out because a BLAS of
+    // theirs is still building (part of MissingCasters). Ray-traced shadows
+    // wait for 0, or those meshes would cast no shadow.
+    [[nodiscard]] uint32_t BuildingShadowCasters() const noexcept { return m_buildingShadowCasters; }
     [[nodiscard]] size_t CachedBlasCount() const noexcept { return m_blas.size(); }
     // Blocks until all background BLAS builds have finished (tests, tools).
     void WaitForBlasBuilds();
@@ -114,6 +118,7 @@ private:
                      const std::vector<uint32_t>& indices);
 
     jobs::JobSystem*                         m_jobs = nullptr;
+    uint32_t                                 m_buildingShadowCasters = 0u;
     std::shared_ptr<SharedState>             m_shared;
     std::unordered_map<uint64_t, BlasEntry>  m_blas;
     std::vector<collision::SceneBvhInstanceDesc> m_descs;

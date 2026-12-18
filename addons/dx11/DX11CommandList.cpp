@@ -89,10 +89,13 @@ void DX11CommandList::BeginRenderPass(const RenderPassBeginInfo& info)
         auto* depthTarget = m_res->renderTargets.Get(info.depthTarget);
         dsv = depthTarget ? depthTarget->dsv : nullptr;
     }
-    ID3D11ShaderResourceView* nullSRVs[TexSlots::COUNT] = {};
-    m_ctx->VSSetShaderResources(0, TexSlots::COUNT, nullSRVs);
-    m_ctx->PSSetShaderResources(0, TexSlots::COUNT, nullSRVs);
-    m_ctx->CSSetShaderResources(0, TexSlots::COUNT, nullSRVs);
+    // Textures and buffer SRVs share the t registers: clear up to the higher
+    // end (the scene BVH of ray-traced shadows sits at t24..t27).
+    constexpr uint32_t kSrvSlots = std::max(TexSlots::COUNT, BufSRVSlots::COUNT);
+    ID3D11ShaderResourceView* nullSRVs[kSrvSlots] = {};
+    m_ctx->VSSetShaderResources(0, kSrvSlots, nullSRVs);
+    m_ctx->PSSetShaderResources(0, kSrvSlots, nullSRVs);
+    m_ctx->CSSetShaderResources(0, kSrvSlots, nullSRVs);
     // Main target in slot 0, extra colour targets (MRT) behind it.
     ID3D11RenderTargetView* rtvs[1u + kMaxExtraColorTargets] = {};
     uint32_t rtvCount = 0u;

@@ -3,6 +3,7 @@
 #include "renderer/RenderExtractionContext.hpp"
 #include "renderer/RenderFrameTypes.hpp"
 #include <algorithm>
+#include <atomic>
 #include <utility>
 
 namespace engine::renderer::addons::scene_bvh {
@@ -64,12 +65,12 @@ std::unique_ptr<IEngineFeature> CreateSceneBvhFeature(std::shared_ptr<SceneBvhRe
     return resources ? std::make_unique<SceneBvhFeature>(std::move(resources)) : nullptr;
 }
 
-void BindSceneBvh(ICommandList& cmd, const SceneBvhGpu& gpu, ShaderStageMask stage)
+void BindSceneBvh(ICommandList& cmd, const SceneBvhGpu& gpu, ShaderStageMask stage, uint32_t firstSlot)
 {
-    cmd.SetShaderResource(0u, gpu.tlasNodes, stage);
-    cmd.SetShaderResource(1u, gpu.blasNodes, stage);
-    cmd.SetShaderResource(2u, gpu.blasTriangles, stage);
-    cmd.SetShaderResource(3u, gpu.instances, stage);
+    cmd.SetShaderResource(firstSlot + 0u, gpu.tlasNodes, stage);
+    cmd.SetShaderResource(firstSlot + 1u, gpu.blasNodes, stage);
+    cmd.SetShaderResource(firstSlot + 2u, gpu.blasTriangles, stage);
+    cmd.SetShaderResource(firstSlot + 3u, gpu.instances, stage);
 }
 
 bool EnsureStructuredBuffer(IDevice& device, BufferHandle& buffer, uint64_t& capacity, uint64_t count,
@@ -78,9 +79,28 @@ bool EnsureStructuredBuffer(IDevice& device, BufferHandle& buffer, uint64_t& cap
     const uint64_t needed = std::max<uint64_t>(count, 1u);
     if (buffer.IsValid() && capacity >= needed)
         return true;
+    // Bound whole (Vulkan: one storage buffer descriptor): the buffer stays
+    // within the device limit. Over it, the upload fails and the users fall
+    // back (ray-traced shadows take their shadow maps).
+    const uint64_t maxElements = stride > 0u ? device.GetMaxShaderBufferBytes() / stride : 0u;
+    if (needed > maxElements)
+    {
+        // Retried every update: report each size once.
+        static std::atomic<uint64_t> lastReported{ 0u };
+        if (lastReported.exchange(needed * stride, std::memory_order_relaxed) != needed * stride)
+            Debug::LogError("SceneBvhFeature.cpp: buffer '%s' needs %llu bytes, over the device limit of %llu",
+                            debugName, static_cast<unsigned long long>(needed * stride),
+                            static_cast<unsigned long long>(device.GetMaxShaderBufferBytes()));
+        if (buffer.IsValid())
+            device.DestroyBuffer(buffer);
+        buffer = BufferHandle::Invalid();
+        capacity = 0u;
+        return false;
+    }
     if (buffer.IsValid())
         device.DestroyBuffer(buffer);
-    const uint64_t grown = std::max<uint64_t>(needed + needed / 2u, 64u);
+    // Room to grow, but not past the limit.
+    const uint64_t grown = std::min<uint64_t>(std::max<uint64_t>(needed + needed / 2u, 64u), maxElements);
     BufferDesc desc{};
     desc.byteSize = grown * stride;
     desc.stride = stride;

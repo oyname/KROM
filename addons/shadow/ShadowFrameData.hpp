@@ -39,6 +39,12 @@ struct ShadowFrameData
         uint32_t viewCount = 0u;
         uint32_t lightCapacity = 0u;
         uint32_t viewCapacity = 0u;
+        // Ray-traced point/spot lights this frame and the scene BVH they trace
+        // (TLAS nodes, BLAS nodes, BLAS triangles, instances). The Forward+
+        // passes bind them at BufSRVSlots::SceneBvhTlasNodes.. (t24..t27).
+        uint32_t rayLightCount = 0u;
+        BufferHandle sceneBvh[4] = { BufferHandle::Invalid(), BufferHandle::Invalid(),
+                                     BufferHandle::Invalid(), BufferHandle::Invalid() };
     };
 
     std::vector<ShadowRequest> requests;
@@ -47,6 +53,11 @@ struct ShadowFrameData
     GpuFrameResources gpu;
     uint32_t culledReceiverCount = 0u;
     uint32_t culledBudgetCount = 0u;
+    // Every drawn shadow light has a shadow mask channel. If not (too many
+    // overlapping lights for the four channels), the mask pass is skipped and
+    // the opaque pass filters/traces all shadows itself, so no light loses its
+    // shadow.
+    bool maskChannelsComplete = true;
 
     void Reset() noexcept
     {
@@ -59,8 +70,12 @@ struct ShadowFrameData
         gpu.viewCount = 0u;
         gpu.lightCapacity = 0u;
         gpu.viewCapacity = 0u;
+        gpu.rayLightCount = 0u;
+        for (BufferHandle& b : gpu.sceneBvh)
+            b = BufferHandle::Invalid();
         culledReceiverCount = 0u;
         culledBudgetCount = 0u;
+        maskChannelsComplete = true;
     }
 
     void AddShadowedLightIndex(uint32_t visibleLightIndex) noexcept

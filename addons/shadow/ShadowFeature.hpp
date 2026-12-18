@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <memory>
 
+namespace engine::renderer::addons::scene_bvh { class SceneBvhResources; }
+
 namespace engine::addons::shadow {
 
 struct ShadowFeatureConfig
@@ -15,6 +17,11 @@ struct ShadowFeatureConfig
     // Resolution and filter of the quality level for all lights (see
     // ShadowQualitySettings); null keeps the values of each light.
     std::shared_ptr<const ShadowQualitySettings> quality;
+    // Ray-traced point/spot shadows (ShadowMethod::Ray) trace this scene BVH;
+    // null: Ray lights use shadow maps.
+    std::shared_ptr<renderer::addons::scene_bvh::SceneBvhResources> sceneBvh;
+    // The Forward+ renderer is active (only its shaders trace the rays).
+    bool forwardPlus = true;
 };
 
 // Shadow filter parameters in the add-on's frame parameter block, slots 5 and 6.
