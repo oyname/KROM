@@ -107,29 +107,35 @@ struct WideBvhHit
 
 // Two-level traversal over wide nodes. instances carry blasNodeOffset into
 // blasNodes (wide) and blasTriangleOffset into triangles, as uploaded to the GPU.
+// With alpha, hits an alpha-tested material cuts away do not count.
 bool WideBvhTraceClosest(const Bvh4Node* tlas, uint32_t tlasNodeCount, const Bvh4Node* blasNodes,
                          const BvhTriangle* triangles, const GpuBvhInstance* instances,
                          const math::Vec3& origin, const math::Vec3& direction, float tMin, float tMax,
-                         WideBvhHit& outHit, BvhTraversalStats* stats = nullptr);
+                         WideBvhHit& outHit, BvhTraversalStats* stats = nullptr, const BvhAlphaContext* alpha = nullptr);
 bool WideBvhTraceAny(const Bvh4Node* tlas, uint32_t tlasNodeCount, const Bvh4Node* blasNodes,
                      const BvhTriangle* triangles, const GpuBvhInstance* instances,
                      const math::Vec3& origin, const math::Vec3& direction, float tMin, float tMax,
-                     BvhTraversalStats* stats = nullptr);
+                     BvhTraversalStats* stats = nullptr, const BvhAlphaContext* alpha = nullptr);
 
 // Shadow queries skip non-casters and respect the material's sidedness.
 bool WideBvhTraceShadowClosest(const Bvh4Node* tlas, uint32_t tlasNodeCount, const Bvh4Node* blasNodes,
                          const BvhTriangle* triangles, const GpuBvhInstance* instances,
                          const math::Vec3& origin, const math::Vec3& direction, float tMin, float tMax,
-                         WideBvhHit& outHit, BvhTraversalStats* stats = nullptr);
+                         WideBvhHit& outHit, BvhTraversalStats* stats = nullptr, const BvhAlphaContext* alpha = nullptr);
 bool WideBvhTraceShadow(const Bvh4Node* tlas, uint32_t tlasNodeCount, const Bvh4Node* blasNodes,
                      const BvhTriangle* triangles, const GpuBvhInstance* instances,
                      const math::Vec3& origin, const math::Vec3& direction, float tMin, float tMax,
-                     BvhTraversalStats* stats = nullptr);
+                     BvhTraversalStats* stats = nullptr, const BvhAlphaContext* alpha = nullptr);
+// Any hit on a caster, front or back (TraceShadowBothFaces: point and spot lights).
+bool WideBvhTraceShadowBothFaces(const Bvh4Node* tlas, uint32_t tlasNodeCount, const Bvh4Node* blasNodes,
+                     const BvhTriangle* triangles, const GpuBvhInstance* instances,
+                     const math::Vec3& origin, const math::Vec3& direction, float tMin, float tMax,
+                     BvhTraversalStats* stats = nullptr, const BvhAlphaContext* alpha = nullptr);
 // Contact shadows: casters only, but both faces count, so the hit is where the
 // ray enters the occluder (TraceContactClosest in shaders/scene_bvh_trace.hlsl).
 bool WideBvhTraceContactClosest(const Bvh4Node* tlas, uint32_t tlasNodeCount, const Bvh4Node* blasNodes,
                                 const BvhTriangle* triangles, const GpuBvhInstance* instances,
                                 const math::Vec3& origin, const math::Vec3& direction, float tMin, float tMax,
-                                WideBvhHit& outHit, BvhTraversalStats* stats = nullptr);
+                                WideBvhHit& outHit, BvhTraversalStats* stats = nullptr, const BvhAlphaContext* alpha = nullptr);
 
 } // namespace engine::collision

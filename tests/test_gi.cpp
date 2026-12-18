@@ -19,6 +19,7 @@
 #include "addons/null/NullDevice.hpp"
 #include "addons/scene_bvh/SceneBvhFeature.hpp"
 #include "renderer/MaterialSystem.hpp"
+#include "renderer/runtime/MaterialRuntimeBridge.hpp"
 #include "renderer/FeatureRegistry.hpp"
 #include "renderer/ShaderRuntime.hpp"
 #include "addons/surface_cache/SurfaceCacheFeature.hpp"
@@ -1874,7 +1875,8 @@ struct WarpTraceRay { float o[3]; float tMax; float d[3]; uint32_t pad; };
 bool RunWarpTrace(test::TestContext& ctx, const std::vector<collision::Bvh4Node>& tlas,
                   const std::vector<collision::Bvh4Node>& blas, const std::vector<collision::BvhTriangle>& triangles,
                   const std::vector<collision::GpuBvhInstance>& instances, const std::vector<WarpTraceRay>& rays,
-                  std::vector<uint32_t>& out4, int query = 0)   // 0 visibility, 1 shadow, 2 contact
+                  std::vector<uint32_t>& out4, int query = 0,   // 0 visibility, 1 shadow, 2 contact
+                  const collision::BvhAlphaContext* alpha = nullptr, uint32_t alphaUvCount = 0u)
 {
     using GpuRay = WarpTraceRay;
     const uint32_t rayCount = static_cast<uint32_t>(rays.size());
@@ -2004,6 +2006,33 @@ void main(uint3 id : SV_DispatchThreadID)
     command->CSSetShaderResources(0u, 6u, views);
     command->CSSetUnorderedAccessViews(0u, 1u, uavs, nullptr);
     command->CSSetConstantBuffers(0u, 1u, cbs);
+    ComPtr<ID3D11Buffer> uvBuffer;
+    ComPtr<ID3D11Texture2D> layers;
+    ComPtr<ID3D11ShaderResourceView> alphaSrv[2];
+    if (alpha)
+    {
+        D3D11_TEXTURE2D_DESC texDesc{};
+        texDesc.Width = texDesc.Height = alpha->layerSize;
+        texDesc.MipLevels = 1u;
+        texDesc.ArraySize = alpha->layerCount;
+        texDesc.Format = DXGI_FORMAT_R8_UNORM;
+        texDesc.SampleDesc.Count = 1u;
+        texDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        std::vector<D3D11_SUBRESOURCE_DATA> init(alpha->layerCount);
+        for (uint32_t i = 0u; i < alpha->layerCount; ++i)
+            init[i] = { alpha->layers + size_t(i) * alpha->layerSize * alpha->layerSize, alpha->layerSize, 0u };
+        D3D11_SHADER_RESOURCE_VIEW_DESC arrayDesc{};
+        arrayDesc.Format = DXGI_FORMAT_R8_UNORM;
+        arrayDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+        arrayDesc.Texture2DArray.MipLevels = 1u;
+        arrayDesc.Texture2DArray.ArraySize = alpha->layerCount;
+        ok = SUCCEEDED(device->CreateTexture2D(&texDesc, init.data(), &layers)) &&
+             SUCCEEDED(device->CreateShaderResourceView(layers.Get(), &arrayDesc, &alphaSrv[0])) &&
+             makeSrv(alpha->uvs, alphaUvCount, sizeof(collision::BvhTriangleUv), uvBuffer, alphaSrv[1]);
+        CHECK(ctx, ok);
+        ID3D11ShaderResourceView* alphaViews[2] = { alphaSrv[0].Get(), alphaSrv[1].Get() };
+        command->CSSetShaderResources(TexSlots::SceneBvhOpacity, 2u, alphaViews);
+    }
     command->Dispatch((rayCount + 63u) / 64u, 1u, 1u);
     command->CopyResource(staging.Get(), out.Get());
     D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -2016,6 +2045,369 @@ void main(uint3 id : SV_DispatchThreadID)
     return true;
 }
 #endif
+
+// Alpha test of the rays: the CPU traversals (binary and wide) against brute
+// force with the opacity worked out independently, the kernel on WARP against
+// the CPU; holes, two cutoffs on one BLAS, box projection, cut-away materials.
+void TestSceneBvhAlphaTest(test::TestContext& ctx)
+{
+    using namespace collision;
+    // Two opacity layers: a checkerboard of 4x4 fields and a ramp along x.
+    constexpr uint32_t kSize = 64u;
+    std::vector<uint8_t> layers(2u * kSize * kSize);
+    for (uint32_t y = 0u; y < kSize; ++y)
+        for (uint32_t x = 0u; x < kSize; ++x)
+        {
+            layers[y * kSize + x] = ((x / 16u + y / 16u) & 1u) ? 255u : 0u;
+            layers[kSize * kSize + y * kSize + x] = static_cast<uint8_t>(x * 4u);
+        }
+
+    // A grid of quads in the xy plane, [-1, 1], uv 0..1 across it; the triangle
+    // order of the BLAS differs from the index order.
+    assets::SubMeshData grid{};
+    constexpr uint32_t kCells = 6u;
+    for (uint32_t y = 0u; y <= kCells; ++y)
+        for (uint32_t x = 0u; x <= kCells; ++x)
+        {
+            const float u = float(x) / kCells, v = float(y) / kCells;
+            grid.positions.insert(grid.positions.end(), { u * 2.f - 1.f, v * 2.f - 1.f, 0.f });
+            grid.uvs.insert(grid.uvs.end(), { u, v });
+        }
+    for (uint32_t y = 0u; y < kCells; ++y)
+        for (uint32_t x = 0u; x < kCells; ++x)
+        {
+            const uint32_t a = y * (kCells + 1u) + x, b = a + kCells + 1u;
+            grid.indices.insert(grid.indices.end(), { a, a + 1u, b, a + 1u, b + 1u, b });
+        }
+    auto blas = std::make_shared<MeshBvh>();
+    CHECK(ctx, blas->Build(grid.positions, grid.indices));
+    auto uvs = std::make_shared<std::vector<BvhTriangleUv>>(blas->Triangles().size());
+    for (size_t i = 0u; i < uvs->size(); ++i)
+        for (uint32_t k = 0u; k < 3u; ++k)
+        {
+            float* out = k == 0u ? (*uvs)[i].uv0 : k == 1u ? (*uvs)[i].uv1 : (*uvs)[i].uv2;
+            const uint32_t vertex = grid.indices[size_t(blas->Triangles()[i].primitive) * 3u + k];
+            out[0] = grid.uvs[vertex * 2u];
+            out[1] = grid.uvs[vertex * 2u + 1u];
+        }
+
+    const auto place = [&](uint64_t key, float z, const SceneBvhAlpha& alpha, float scale = 1.f) {
+        math::Mat4 m = math::Mat4::Identity();
+        m.m[0][0] = scale;
+        m.m[1][1] = scale;
+        m.m[3][2] = z;
+        SceneBvhInstanceDesc d = MakeInstance(key, blas, m);
+        d.entity = static_cast<uint32_t>(key);
+        d.alpha = alpha;
+        d.alphaUvs = uvs;
+        return d;
+    };
+    SceneBvhAlpha checker{};
+    checker.mode = SceneBvhAlphaMode::MeshUv;
+    checker.threshold = 0.5f;
+    checker.uvScale[0] = 1.5f;
+    checker.uvOffset[1] = 0.25f;
+    SceneBvhAlpha rampLow{}, rampHigh{};
+    rampLow.mode = rampHigh.mode = SceneBvhAlphaMode::MeshUv;
+    rampLow.layer = rampHigh.layer = 1u;
+    rampLow.threshold = 0.25f;
+    rampHigh.threshold = 0.75f;
+    SceneBvhAlpha box{};
+    box.mode = SceneBvhAlphaMode::BoxUv;
+    box.threshold = 0.5f;
+    box.boxTileSize = 0.7f;
+    SceneBvhAlpha invisible{};
+    invisible.mode = SceneBvhAlphaMode::Invisible;
+    // The same BLAS six times behind each other, an opaque wall last.
+    std::vector<SceneBvhInstanceDesc> descs{
+        place(1u, 0.f, invisible), place(2u, 1.f, checker), place(3u, 2.f, rampHigh),
+        place(4u, 3.f, rampLow), place(5u, 4.f, box, 1.7f), place(6u, 5.f, SceneBvhAlpha{}) };
+    SceneBvh scene;
+    scene.Update(descs);
+    CHECK_EQ(ctx, scene.AlphaUvs().size(), uvs->size());   // once for all instances of the BLAS
+    BvhAlphaContext alpha{ scene.AlphaUvs().data(), layers.data(), kSize, 2u };
+
+    // Opacity worked out from the world position, without the BVH's data.
+    const auto texel = [&](uint32_t layer, float u, float v) {
+        const float x = (u - std::floor(u)) * kSize - 0.5f, y = (v - std::floor(v)) * kSize - 0.5f;
+        const int x0 = int(std::floor(x)), y0 = int(std::floor(y));
+        const auto at = [&](int cx, int cy) {
+            return layers[(size_t(layer) * kSize + size_t((cy + int(kSize)) % int(kSize))) * kSize + size_t((cx + int(kSize)) % int(kSize))] / 255.f;
+        };
+        const float fx = x - float(x0), fy = y - float(y0);
+        return (at(x0, y0) * (1.f - fx) + at(x0 + 1, y0) * fx) * (1.f - fy) + (at(x0, y0 + 1) * (1.f - fx) + at(x0 + 1, y0 + 1) * fx) * fy;
+    };
+    // Entity of the first surface that counts, 0 for none. unsure: too close to a threshold to judge.
+    const auto expected = [&](const Vec3& o, const Vec3& d, bool& unsure) {
+        unsure = false;
+        for (uint32_t i = 1u; i < 6u; ++i)
+        {
+            const float t = (float(i) - o.z) / d.z;
+            const float scale = i == 4u ? 1.7f : 1.f;
+            const float x = o.x + d.x * t, y = o.y + d.y * t;
+            unsure |= std::fabs(std::fabs(x) - scale) < 1e-3f || std::fabs(std::fabs(y) - scale) < 1e-3f;
+            if (t < 0.f || std::fabs(x) > scale || std::fabs(y) > scale)
+                continue;
+            const float u = x * 0.5f + 0.5f, v = y * 0.5f + 0.5f;
+            float opacity = 1.f, threshold = 0.5f;
+            if (i == 1u) opacity = texel(0u, u * 1.5f, v + 0.25f);
+            if (i == 2u) { opacity = texel(1u, u, v); threshold = 0.75f; }
+            if (i == 3u) { opacity = texel(1u, u, v); threshold = 0.25f; }
+            if (i == 4u) opacity = texel(0u, x / 0.7f, y / 0.7f);
+            unsure |= std::fabs(opacity - threshold) < 2e-3f;
+            if (opacity >= threshold)
+                return i + 1u;
+        }
+        return 0u;
+    };
+
+    std::mt19937 rng(17u);
+    std::uniform_real_distribution<float> spread(-1.1f, 1.1f);
+    const auto& tlas = scene.WideTlasNodes();
+    const auto& wideBlas = scene.WideBlasNodes();
+    const auto& instances = scene.WideInstances();
+    const auto& tris = scene.BlasTriangles();
+    const uint32_t nodes = static_cast<uint32_t>(tlas.size());
+    std::vector<uint32_t> cpuEntity;
+    std::vector<Vec3> origins, directions;
+    std::vector<uint8_t> skip;
+    uint32_t seen[7] = {};
+    for (uint32_t i = 0u; i < 3000u; ++i)
+    {
+        const Vec3 o{ spread(rng), spread(rng), -1.f };
+        const Vec3 target{ spread(rng), spread(rng), 5.f };
+        const Vec3 d = (target - o).Normalized();
+        bool unsure = false;
+        const uint32_t want = expected(o, d, unsure);
+        SceneRayHit hit{};
+        const bool found = scene.TraceClosest(o, d, 0.f, 100.f, hit, nullptr, &alpha);
+        WideBvhHit wide{};
+        const bool wideFound = WideBvhTraceClosest(tlas.data(), nodes, wideBlas.data(), tris.data(), instances.data(),
+                                                   o, d, 0.f, 100.f, wide, nullptr, &alpha);
+        CHECK_EQ(ctx, found, wideFound);
+        if (found && wideFound)
+            CHECK_EQ(ctx, instances[wide.instance].entity, hit.entity);
+        const uint32_t got = found ? hit.entity : 0u;
+        if (!unsure)
+            CHECK_EQ(ctx, got, want);
+        ++seen[got];
+        CHECK_EQ(ctx, scene.TraceAny(o, d, 0.f, 100.f, nullptr, &alpha), found);
+        CHECK_EQ(ctx, WideBvhTraceAny(tlas.data(), nodes, wideBlas.data(), tris.data(), instances.data(), o, d, 0.f,
+                                      100.f, nullptr, &alpha), found);
+        CHECK_EQ(ctx, WideBvhTraceShadowBothFaces(tlas.data(), nodes, wideBlas.data(), tris.data(), instances.data(),
+                                                  o, d, 0.f, 100.f, nullptr, &alpha), found);
+        origins.push_back(o);
+        directions.push_back(d);
+        cpuEntity.push_back(got);
+        skip.push_back(unsure ? 1u : 0u);
+        // Without the context every hit counts: the first surface, also the cut-away one.
+        SceneRayHit plain{};
+        if (std::fabs(o.x) < 0.5f && std::fabs(o.y) < 0.5f && std::fabs(target.x) < 0.5f && std::fabs(target.y) < 0.5f)
+            CHECK(ctx, scene.TraceClosest(o, d, 0.f, 100.f, plain) && plain.entity == 1u);
+    }
+    CHECK_EQ(ctx, seen[1], 0u);
+    for (uint32_t i = 2u; i <= 6u; ++i)
+        CHECK(ctx, seen[i] > 50u);
+
+#if defined(_WIN32) && defined(KROM_DX11_BACKEND)
+    std::vector<WarpTraceRay> rays;
+    for (size_t i = 0u; i < origins.size(); ++i)
+        rays.push_back({ { origins[i].x, origins[i].y, origins[i].z }, 100.f,
+                         { directions[i].x, directions[i].y, directions[i].z }, 0u });
+    for (int query = 0; query < 3; ++query)
+    {
+        std::vector<uint32_t> out4;
+        if (!RunWarpTrace(ctx, tlas, wideBlas, tris, instances, rays, out4, query, &alpha,
+                          static_cast<uint32_t>(scene.AlphaUvs().size())))
+            continue;
+        uint32_t wrong = 0u;
+        for (size_t i = 0u; i < rays.size(); ++i)
+        {
+            if (skip[i])
+                continue;
+            if (query == 0)
+                wrong += (out4[i * 4u] != 0xFFFFFFFFu ? out4[i * 4u + 1u] : 0u) != cpuEntity[i] ? 1u : 0u;
+            if (query != 1)   // shadow queries see one side only
+                wrong += (out4[i * 4u] != 0xFFFFFFFFu) != (cpuEntity[i] != 0u) ? 1u : 0u;
+        }
+        CHECK_EQ(ctx, wrong, 0u);
+    }
+#endif
+
+    // Changes: other holes in place are reported, the geometry stays; the same again is nothing.
+    const uint64_t geometry = scene.GeometryVersion(), pool = scene.BlasPoolVersion(), uvVersion = scene.AlphaUvVersion();
+    uint64_t version = scene.Version();
+    descs[1].alpha.threshold = 0.6f;
+    scene.Update(descs);
+    CHECK_EQ(ctx, scene.Changes().size(), 1u);
+    CHECK(ctx, !scene.Changes().empty() && scene.Changes()[0].kind == SceneBvhChangeKind::Appearance &&
+               scene.Changes()[0].entity == 2u);
+    CHECK(ctx, scene.Version() > version && scene.GeometryVersion() == geometry && scene.BlasPoolVersion() == pool &&
+               scene.AlphaUvVersion() == uvVersion);
+    version = scene.Version();
+    scene.Update(descs);
+    CHECK(ctx, scene.Changes().empty() && scene.Version() == version);
+    // Nobody needs the coordinates any more.
+    for (auto& d : descs)
+        d.alpha = SceneBvhAlpha{};
+    scene.Update(descs);
+    CHECK(ctx, scene.AlphaUvs().empty() && scene.AlphaUvVersion() > uvVersion);
+    // Coordinates that do not fit the BLAS: opaque instead of a read past them.
+    descs[1].alpha = checker;
+    descs[1].alphaUvs = std::make_shared<std::vector<BvhTriangleUv>>(3u);
+    scene.Update(descs);
+    CHECK_EQ(ctx, (scene.Instances()[1].flags >> kSceneBvhAlphaModeShift) & 3u, 0u);
+}
+
+// The opacity layers: which materials get one, the values the traversal tests
+// with, changes, sharing, release.
+void TestAlphaMaterials(test::TestContext& ctx)
+{
+    namespace sb = engine::renderer::addons::scene_bvh;
+    null_backend::NullDevice device;
+    CHECK(ctx, device.Initialize({}));
+    assets::AssetRegistry registry;
+    const auto addTexture = [&](const char* name, uint32_t gpu, assets::TextureFormat format, auto alphaAt) {
+        auto asset = std::make_unique<assets::TextureAsset>();
+        asset->state = assets::AssetState::Loaded;
+        asset->width = asset->height = 8u;
+        asset->format = format;
+        for (uint32_t i = 0u; i < 64u; ++i)
+            asset->pixelData.insert(asset->pixelData.end(), { 10, 20, 30, static_cast<uint8_t>(alphaAt(i % 8u)) });
+        asset->gpuTexture = TextureHandle::Make(gpu, 1u);
+        (void)registry.textures.Add(std::move(asset));
+        return TextureHandle::Make(gpu, 1u);
+    };
+    const auto halves = [](uint32_t x) { return x < 4u ? 0u : 200u; };
+    const TextureHandle cut = addTexture("cut", 501u, assets::TextureFormat::RGBA8_UNORM, halves);
+    const TextureHandle full = addTexture("full", 502u, assets::TextureFormat::RGBA8_SRGB, [](uint32_t) { return 255u; });
+    const TextureHandle packed = addTexture("packed", 503u, assets::TextureFormat::BC3, halves);
+    const auto addShader = [&](const char* path) {
+        auto asset = std::make_unique<assets::ShaderAsset>();
+        asset->debugName = path;
+        return registry.GetOrAddShader(path, std::move(asset));
+    };
+    const ShaderHandle pbrShadow = addShader("shaders/shadow_pbr.ps.hlsl");
+    const ShaderHandle litShadow = addShader("shaders/shadow.ps.hlsl");
+    const ShaderHandle ownShadow = addShader("game/leaf_shadow.ps.hlsl");
+
+    MaterialSystem materials;
+    const auto param = [](const char* name, MaterialParam::Type type, float a, float b = 0.f, float c = 0.f, float d = 0.f) {
+        MaterialParam p{};
+        p.name = name;
+        p.type = type;
+        p.value.f[0] = a; p.value.f[1] = b; p.value.f[2] = c; p.value.f[3] = d;
+        return p;
+    };
+    const auto add = [&](const char* name, TextureHandle texture, ShaderHandle shadow, bool alphaTest = true) {
+        MaterialDesc desc{};
+        desc.name = name;
+        desc.renderPolicy.alphaTest = alphaTest;
+        desc.parameters = { param("baseColorFactor", MaterialParam::Type::Vec4, 1.f, 1.f, 1.f, 0.8f),
+                        param("opacityFactor", MaterialParam::Type::Float, 0.5f),
+                        param("alphaCutoff", MaterialParam::Type::Float, 0.2f),
+                        param("uvScale", MaterialParam::Type::Vec2, 2.f, 3.f),
+                        param("uvOffset", MaterialParam::Type::Vec2, 0.25f, 0.5f),
+                        param("boxTileSize", MaterialParam::Type::Float, 0.f) };
+        MaterialParam albedo{};
+        albedo.name = "albedo";
+        albedo.type = MaterialParam::Type::Texture;
+        albedo.texture = texture;
+        desc.parameters.push_back(albedo);
+        desc.textureSlots = { { "albedo", MaterialTextureSemantic::BaseColor } };
+        MaterialRuntimeDesc runtime{};
+        runtime.shadowFragmentShader = shadow;
+        return MaterialRuntimeBridge::RegisterMaterial(materials, std::move(desc), runtime);
+    };
+    const MaterialHandle leaf = add("Leaf", cut, pbrShadow);
+    const MaterialHandle leaf2 = add("Leaf2", cut, litShadow);
+    const MaterialHandle solid = add("Solid", full, pbrShadow);
+    const MaterialHandle own = add("Own", cut, ownShadow);
+    const MaterialHandle compressed = add("Compressed", packed, pbrShadow);
+    const MaterialHandle plain = add("Plain", cut, pbrShadow, false);
+    const MaterialHandle untextured = add("Untextured", TextureHandle::Invalid(), pbrShadow);
+
+    using Mode = collision::SceneBvhAlphaMode;
+    sb::AlphaMaterials alpha;
+    uint64_t frame = 1u;
+    alpha.BeginUpdate(&materials, &registry, frame);
+    const auto a = alpha.Resolve(leaf);
+    CHECK(ctx, a.mode == Mode::MeshUv);
+    CHECK(ctx, std::fabs(a.threshold - 0.2f / 0.4f) < 1e-5f);
+    CHECK(ctx, a.uvScale[0] == 2.f && a.uvScale[1] == 3.f && a.uvOffset[0] == 0.25f && a.uvOffset[1] == 0.5f);
+    const auto b = alpha.Resolve(leaf2);
+    CHECK(ctx, b.mode == Mode::MeshUv && b.layer == a.layer && b.uvScale[0] == 1.f && b.uvOffset[0] == 0.f);
+    CHECK(ctx, alpha.Resolve(solid).mode == Mode::Opaque);
+    CHECK(ctx, alpha.Resolve(own).mode == Mode::Opaque);
+    CHECK(ctx, alpha.Resolve(compressed).mode == Mode::Opaque);
+    CHECK(ctx, alpha.Resolve(plain).mode == Mode::Opaque);
+    CHECK(ctx, alpha.Resolve(untextured).mode == Mode::Opaque);
+    CHECK(ctx, alpha.Commit(device));
+    CHECK(ctx, alpha.Texture().IsValid());
+    CHECK_EQ(ctx, alpha.GetStats().layers, 2u);
+    CHECK_EQ(ctx, alpha.GetStats().capacity, sb::AlphaMaterials::kMinLayers);
+    CHECK_EQ(ctx, alpha.GetStats().unsupported, 2u);
+    // The layer holds the alpha, enlarged: 0 left, 200 right.
+    const auto layers = alpha.CpuLayers();
+    const uint8_t* row = layers.layers + size_t(a.layer) * layers.layerSize * layers.layerSize + 100u * layers.layerSize;
+    CHECK_EQ(ctx, uint32_t(row[layers.layerSize / 4u]), 0u);
+    CHECK_EQ(ctx, uint32_t(row[layers.layerSize * 3u / 4u]), 200u);
+
+    // Values that do not touch the opacity change nothing, the cutoff does.
+    const std::vector<MaterialHandle> used{ leaf, leaf2, solid, own, compressed, plain, untextured };
+    uint64_t version = alpha.Version();
+    materials.SetVec4(leaf, "baseColorFactor", math::Vec4{ 0.5f, 0.5f, 0.5f, 0.8f });
+    alpha.BeginUpdate(&materials, &registry, ++frame);
+    alpha.Touch(used);
+    CHECK_EQ(ctx, alpha.Version(), version);
+    materials.SetFloat(leaf, "alphaCutoff", 0.1f);
+    alpha.BeginUpdate(&materials, &registry, ++frame);
+    alpha.Touch(used);
+    CHECK(ctx, alpha.Version() != version);
+    CHECK(ctx, std::fabs(alpha.Resolve(leaf).threshold - 0.25f) < 1e-5f);
+    // Above what the texture reaches: cut away as a whole; at 0: nothing is cut.
+    materials.SetFloat(leaf, "alphaCutoff", 0.9f);
+    alpha.BeginUpdate(&materials, &registry, ++frame);
+    CHECK(ctx, alpha.Resolve(leaf).mode == Mode::Invisible);
+    materials.SetFloat(leaf, "alphaCutoff", 0.f);
+    alpha.BeginUpdate(&materials, &registry, ++frame);
+    CHECK(ctx, alpha.Resolve(leaf).mode == Mode::Opaque);
+    materials.SetFloat(leaf, "alphaCutoff", 0.2f);
+    materials.SetFloat(leaf, "boxTileSize", 1.5f);
+    alpha.BeginUpdate(&materials, &registry, ++frame);
+    CHECK(ctx, alpha.Resolve(leaf).mode == Mode::BoxUv && alpha.Resolve(leaf).boxTileSize == 1.5f);
+
+    // More textures than layers: the rest stays opaque until layers are free.
+    std::vector<MaterialHandle> many;
+    for (uint32_t i = 0u; i < sb::AlphaMaterials::kMaxLayers; ++i)
+        many.push_back(add(("Many" + std::to_string(i)).c_str(),
+                           addTexture("many", 600u + i, assets::TextureFormat::RGBA8_UNORM, halves), litShadow));
+    uint32_t opaque = 0u;
+    alpha.BeginUpdate(&materials, &registry, ++frame);
+    for (const MaterialHandle m : many)
+        opaque += alpha.Resolve(m).mode == Mode::Opaque ? 1u : 0u;
+    CHECK_EQ(ctx, opaque, 2u);
+    CHECK(ctx, alpha.Commit(device));
+    CHECK_EQ(ctx, alpha.GetStats().capacity, sb::AlphaMaterials::kMaxLayers);
+    for (uint32_t i = 0u; i <= sb::AlphaMaterials::kKeepFrames + 2u; ++i)
+    {
+        alpha.BeginUpdate(&materials, &registry, ++frame);
+        alpha.Touch(many);   // the first materials are not used any more
+    }
+    for (uint32_t i = 0u; i <= sb::AlphaMaterials::kKeepFrames + 2u; ++i)
+    {
+        alpha.BeginUpdate(&materials, &registry, ++frame);
+        alpha.Touch(many);
+    }
+    opaque = 0u;
+    for (const MaterialHandle m : many)
+        opaque += alpha.Resolve(m).mode == Mode::Opaque ? 1u : 0u;
+    CHECK_EQ(ctx, opaque, 0u);
+    version = alpha.Version();
+    alpha.Release(device);
+    CHECK(ctx, !alpha.Texture().IsValid() && alpha.Version() != version);
+    device.Shutdown();
+}
 
 void TestShadowQueries(test::TestContext& ctx)
 {
@@ -4130,6 +4522,8 @@ int RunGiTests()
          .Add("Surface cache shaders compile for DX11 and Vulkan", TestSurfaceCacheShadersCompile)
          .Add("Radiance cascades: sizes match the shader, memory bounded", TestRadianceCascadesSizes)
          .Add("Surface cache trace kernel on WARP against the CPU BVH", TestSurfaceCacheTraceOnWarp)
+         .Add("Scene BVH alpha test: CPU, wide and WARP against brute force", TestSceneBvhAlphaTest)
+         .Add("Scene BVH opacity layers follow the materials", TestAlphaMaterials)
          .Add("Surface cache trace kernel on WARP: deep trees, no hit lost", TestWideBvhDeepTreesOnWarp)
          .Add("Emitter selection on WARP: the strongest 64, the same every run", TestEmitterSelectionOnWarp)
          .Add("Radiance cache settles in a closed box (furnace, WARP)", TestSurfaceCacheFurnaceOnWarp)

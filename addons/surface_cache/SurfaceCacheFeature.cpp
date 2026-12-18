@@ -67,7 +67,8 @@ void CollectDirtyBoxes(SurfaceCacheWorldState& state)
     {
         float shift = 1e9f;
         float step[3] = { 0.0f, 0.0f, 0.0f };
-        const bool moved = valid(c.oldBounds) && valid(c.newBounds);
+        // New holes in place: the light around it is new, as if it came.
+        const bool moved = valid(c.oldBounds) && valid(c.newBounds) && c.kind != collision::SceneBvhChangeKind::Appearance;
         if (moved)
         {
             shift = std::max({ std::fabs(c.newBounds.min.x - c.oldBounds.min.x), std::fabs(c.newBounds.min.y - c.oldBounds.min.y),
@@ -447,6 +448,8 @@ void FinishValidation(SurfaceCacheGpuResources& res)
     res.device->UnmapBuffer(res.readback[1]);
 
     const auto asFloat = [](uint32_t u) { float f; std::memcpy(&f, &u, sizeof(f)); return f; };
+    collision::BvhAlphaContext alpha = res.sceneBvh->Alpha().CpuLayers();
+    alpha.uvs = world->scene->bvh.Scene().AlphaUvs().data();
     uint32_t hits = 0u, mismatches = 0u, gpuOverflows = 0u;
     float maxDiff = 0.0f;
     for (uint32_t i = 0u; i < SurfaceCacheValidation::kRays; ++i)
@@ -457,7 +460,7 @@ void FinishValidation(SurfaceCacheGpuResources& res)
         const bool gpuHit = w[6] != 0xFFFFFFFFu;
         gpuOverflows += w[11];
         collision::SceneRayHit cpu{};
-        const bool cpuHit = world->scene->bvh.Scene().TraceClosest(origin, dir, 0.0f, 1e30f, cpu);
+        const bool cpuHit = world->scene->bvh.Scene().TraceClosest(origin, dir, 0.0f, 1e30f, cpu, nullptr, &alpha);
         hits += gpuHit ? 1u : 0u;
         if (gpuHit != cpuHit)
         {

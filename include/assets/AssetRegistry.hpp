@@ -214,6 +214,9 @@ struct TextureAsset : AssetBase
     // Quelle importiert und spaeter in echte CubeMaps konvertiert werden; echte
     // importierte CubeMaps laufen ueber dieses Flag direkt als Cubemap-Ressource.
     bool                isCubemap   = false;
+    // The texture the GPU holds of this asset (AssetPipeline::UploadPendingGpuAssets).
+    // Materials refer to it: it leads back from a material to pixelData.
+    TextureHandle       gpuTexture{};
 };
 
 // =============================================================================
@@ -475,6 +478,15 @@ public:
         {
             if (m_slots[i])
                 fn(HandleType::Make(i, m_generations[i]), *m_slots[i]);
+        }
+    }
+    template<typename Func>
+    void ForEach(Func&& fn) const
+    {
+        for (uint32_t i = 0; i < m_slots.size(); ++i)
+        {
+            if (m_slots[i])
+                fn(HandleType::Make(i, m_generations[i]), static_cast<const T&>(*m_slots[i]));
         }
     }
 

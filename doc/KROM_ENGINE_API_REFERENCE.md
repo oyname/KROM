@@ -362,13 +362,24 @@ during initialization and `UnregisterUser(user)` on shutdown. Use a distinct
 With all users off, the next extraction releases the buffers. Main views share
 one update per world and frame. Read `scene_bvh::SceneBvhFrameData` from the
 snapshot and skip tracing if absent. `BindSceneBvh` binds buffer slots 0 through
-3 for `shaders/scene_bvh_trace.hlsl`. Use `TraceShadow` for direct visibility
+3 and, for the alpha test, buffer slot 29 and texture slot 28 for
+`shaders/scene_bvh_trace.hlsl`. Use `TraceShadow` for direct visibility
 and `TraceShadowClosest` for the distance to a caster as the shadow maps see it
 (single-sided casters on the face the ray leaves through). `TraceContactClosest`
 takes both faces and gives the point where the ray enters a caster (contact
 shadows; CPU: `collision::WideBvhTraceContactClosest`). General GI queries
-still see non-casters. Skinned meshes are excluded and alpha masks are
-currently treated as opaque. `world->bvh.MissingCasters()` lists the world
+still see non-casters. Skinned meshes are excluded.
+
+Rays respect alpha-tested materials: `scene_bvh::AlphaMaterials` keeps the
+opacity (base color alpha) of up to 64 textures at 512x512 and follows what the
+shadow pass of the material tests (cutoff, opacity factor, UV transform, box
+projection). Opaque to rays, with one warning in the log, are materials with a
+shadow shader of their own, with a compressed or HDR texture, and those beyond
+the 64 textures. A shader that asks for the geometry alone sets
+`gBvhIgnoreAlpha` around the ray, or defines `KROM_SCENE_BVH_NO_ALPHA_TEST`
+before the include, which also drops the two resources.
+
+`world->bvh.MissingCasters()` lists the world
 boxes of shadow casters that are drawn but not in the BVH (skinned, asset not
 loaded, BLAS still building); contact shadows in Hybrid mode run their depth
 march only where the contact ray passes one of them

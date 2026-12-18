@@ -2212,7 +2212,7 @@ namespace engine::renderer::vulkan {
             vci.viewType = VK_IMAGE_VIEW_TYPE_CUBE;
         else if (isCubeArray)
             vci.viewType = VK_IMAGE_VIEW_TYPE_CUBE_ARRAY;
-        else if (arrayLayers > 1u)
+        else if (arrayLayers > 1u || desc.dimension == TextureDimension::Tex2DArray)
             vci.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
         else
             vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
@@ -3183,7 +3183,8 @@ namespace engine::renderer::vulkan {
 
             VkImageLayout finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             VkAccessFlags finalAccess = VK_ACCESS_SHADER_READ_BIT;
-            VkPipelineStageFlags finalStage = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+            VkPipelineStageFlags finalStage = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
             if ((usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) != 0u)
             {
                 finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -3226,8 +3227,16 @@ namespace engine::renderer::vulkan {
                 ? ResourceState::DepthWrite
                 : ResourceState::ShaderRead;
             texAfterUpload->uploadedMipMask |= (1u << mipLevel);
-            ++texAfterUpload->uploadedSubresourceCount;
+            // Each subresource counts once: the first upload of a layer again
+            // must not make the texture look complete.
             const uint32_t totalSubresources = texAfterUpload->mipLevels * std::max(1u, texAfterUpload->arraySize);
+            texAfterUpload->uploadedSubresources.resize(totalSubresources, false);
+            const uint32_t subresource = arrayLayer * texAfterUpload->mipLevels + mipLevel;
+            if (!texAfterUpload->uploadedSubresources[subresource])
+            {
+                texAfterUpload->uploadedSubresources[subresource] = true;
+                ++texAfterUpload->uploadedSubresourceCount;
+            }
             if (texAfterUpload->uploadedSubresourceCount >= totalSubresources)
             {
                 texAfterUpload->contentsUndefined = false;

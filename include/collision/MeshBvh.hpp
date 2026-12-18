@@ -47,6 +47,35 @@ struct BvhTriangle
 };
 static_assert(sizeof(BvhTriangle) == 48u, "BvhTriangle must stay 48 bytes (GPU layout)");
 
+// Texture coordinates of a triangle, in the order of its BvhTriangle (alpha
+// test, only kept for geometry that has an alpha-tested instance).
+struct BvhTriangleUv
+{
+    float uv0[2] = {0.f, 0.f};
+    float uv1[2] = {0.f, 0.f};
+    float uv2[2] = {0.f, 0.f};
+};
+static_assert(sizeof(BvhTriangleUv) == 24u, "BvhTriangleUv must stay 24 bytes (GPU layout)");
+
+struct GpuBvhInstance;
+
+// What an alpha-tested hit needs (shaders/scene_bvh_trace.hlsl, BvhAlphaHit):
+// the packed texture coordinates and the opacity layers, 8 bit, layerSize
+// squared, one after the other. Without it every hit counts.
+struct BvhAlphaContext
+{
+    const BvhTriangleUv* uvs = nullptr;
+    const uint8_t*       layers = nullptr;
+    uint32_t             layerSize = 0u;
+    uint32_t             layerCount = 0u;
+};
+
+// Does the hit at (t, u, v) of the ray (object space) count, or does the
+// material cut it away there? localTriangle: index within its BLAS.
+[[nodiscard]] bool BvhAlphaHit(const GpuBvhInstance& instance, const BvhTriangle& triangle, uint32_t localTriangle,
+                               const math::Vec3& localPosition, float u, float v,
+                               const BvhAlphaContext& alpha) noexcept;
+
 // Fixed traversal stack depth, shared with the HLSL version (package 2).
 inline constexpr uint32_t kBvhTraversalStackSize = 32u;
 
@@ -192,18 +221,21 @@ private:
 // kBvhTraversalStackSize - 1], so a caller (the TLAS loop) can keep its own
 // entries below stackBase. ioTMax shrinks to the closest hit; outHit.triangle is
 // the packed index (triangleOffset + j). Returns true if a hit closer than the
-// incoming ioTMax was found.
+// incoming ioTMax was found. With alphaInstance and alpha, hits the material
+// cuts away do not count.
 bool BvhTraverseClosest(const BvhNode* nodes, const BvhTriangle* triangles,
                         uint32_t nodeOffset, uint32_t triangleOffset,
                         const math::Vec3& origin, const math::Vec3& direction,
                         float tMin, float& ioTMax, BvhTriangleHit& outHit,
-                        uint32_t* stack, uint32_t stackBase, BvhTraversalStats* stats);
+                        uint32_t* stack, uint32_t stackBase, BvhTraversalStats* stats,
+                        const GpuBvhInstance* alphaInstance = nullptr, const BvhAlphaContext* alpha = nullptr);
 
 bool BvhTraverseAny(const BvhNode* nodes, const BvhTriangle* triangles,
                     uint32_t nodeOffset, uint32_t triangleOffset,
                     const math::Vec3& origin, const math::Vec3& direction,
                     float tMin, float tMax,
-                    uint32_t* stack, uint32_t stackBase, BvhTraversalStats* stats);
+                    uint32_t* stack, uint32_t stackBase, BvhTraversalStats* stats,
+                    const GpuBvhInstance* alphaInstance = nullptr, const BvhAlphaContext* alpha = nullptr);
 
 // SAH cost of a tree, relative to its root box (inner node: 1 x area,
 // leaf: count x area). Used to judge how much a refit has degraded a tree.

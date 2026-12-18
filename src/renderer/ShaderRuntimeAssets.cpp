@@ -57,13 +57,18 @@ namespace engine::renderer {
         const assets::ShaderTargetProfile target = ShaderCompiler::ResolveTargetProfile(*m_device);
         // Nothing to compile (only a precompiled artifact): fails at once, no job needed.
         const bool hasSource = !shaderAsset->sourceCode.empty() || !shaderAsset->bytecode.empty();
-        if (!AsyncShaderCompilesEnabled() || !hasSource)
-            return m_variantCache.GetOrCreate(*shaderAsset, target, key);
-
         if (const ShaderHandle cached = m_variantCache.Find(key); cached.IsValid())
             return cached;
         if (m_failedAsyncVariants.count(key) != 0u)
             return ShaderHandle::Invalid();
+        if (!AsyncShaderCompilesEnabled() || !hasSource)
+        {
+            const ShaderHandle handle = m_variantCache.GetOrCreate(*shaderAsset, target, key);
+            // Remembered, so a caller that asks every frame does not compile it again.
+            if (!handle.IsValid() && hasSource)
+                m_failedAsyncVariants.insert(key);
+            return handle;
+        }
         if (FindAsyncCompile(key, false))
         {
             if (outPending)
@@ -85,6 +90,78 @@ namespace engine::renderer {
         if (outPending)
             *outPending = true;
         return ShaderHandle::Invalid();
+    }
+
+    ShaderVariantFlag ShaderRuntime::SupportedShadowFlags(ShaderHandle fragmentShaderAsset,
+                                                          ShaderVariantFlag flags) const
+    {
+        ShaderVariantFlag out = ShaderVariantFlag::None;
+        if (HasFlag(flags, ShaderVariantFlag::ShadowMask) && SupportsShadowMask(fragmentShaderAsset))
+            out = out | ShaderVariantFlag::ShadowMask | (flags & ShaderVariantFlag::ShadowMaskPartial);
+        if (HasFlag(flags, ShaderVariantFlag::ShadowPcss) && SupportsShadowPcss(fragmentShaderAsset))
+            out = out | ShaderVariantFlag::ShadowPcss;
+        if (HasFlag(flags, ShaderVariantFlag::ShadowRay) && SupportsShadowRay(fragmentShaderAsset))
+            out = out | ShaderVariantFlag::ShadowRay;
+        return out;
+    }
+
+    ShaderHandle ShaderRuntime::ResolveForwardVariant(ShaderHandle fragmentShaderAsset,
+                                                      ShaderVariantFlag baseFlags,
+                                                      const ShaderVariantFlag* candidates,
+                                                      size_t count,
+                                                      bool& outPending)
+    {
+        for (size_t i = 0u; i < count; ++i)
+        {
+            const ShaderVariantFlag flags = baseFlags | candidates[i];
+            if (outPending && i + 1u < count)
+            {
+                const ShaderHandle ready = m_variantCache.Find(
+                    ShaderVariantKey{ fragmentShaderAsset, ShaderPassType::Main, flags });
+                if (ready.IsValid())
+                    return ready;
+                continue;
+            }
+            bool pending = false;
+            const ShaderHandle variant = GetOrCreateVariant(fragmentShaderAsset, ShaderPassType::Main, flags, &pending);
+            if (variant.IsValid())
+                return variant;
+            outPending = outPending || pending;
+        }
+        return ShaderHandle::Invalid();
+    }
+
+    ShaderVariantSetStatus ShaderRuntime::RequestForwardVariants(ShaderVariantFlag opaqueFlags,
+                                                                 ShaderVariantFlag transparentFlags)
+    {
+        // Several views commit per frame, some (previews, captures) not every
+        // frame; a material unused for this long does not hold the set back.
+        constexpr uint64_t kUseCommits = 16ull;
+        bool used = false;
+        bool pending = false;
+        bool failed = false;
+        for (const auto& [material, state] : m_materialStates)
+        {
+            for (size_t pass = 0u; pass < state.forwardUse.size(); ++pass)
+            {
+                const MaterialGpuState::ForwardUse& use = state.forwardUse[pass];
+                if (use.commit == 0ull || use.commit + kUseCommits < m_commitCounter)
+                    continue;
+                used = true;
+                const ShaderVariantFlag extra =
+                    SupportedShadowFlags(use.fragmentShader, (pass & 1u) == 0u ? opaqueFlags : transparentFlags);
+                if (extra == ShaderVariantFlag::None)
+                    continue;
+                bool variantPending = false;
+                const ShaderHandle variant = GetOrCreateVariant(use.fragmentShader, ShaderPassType::Main,
+                                                                use.flags | extra, &variantPending);
+                pending = pending || variantPending;
+                failed = failed || (!variant.IsValid() && !variantPending);
+            }
+        }
+        if (failed)
+            return ShaderVariantSetStatus::Failed;
+        return used && !pending ? ShaderVariantSetStatus::Ready : ShaderVariantSetStatus::Pending;
     }
 
     bool ShaderRuntime::AsyncShaderCompilesEnabled() const noexcept
@@ -490,6 +567,7 @@ namespace engine::renderer {
         if (!m_assets)
             return true;
 
+        ++m_commitCounter;
         PumpAsyncShaderCompiles();
 
         // Ein Shader, der nicht kompiliert, darf den Frame nicht abbrechen: Er ist

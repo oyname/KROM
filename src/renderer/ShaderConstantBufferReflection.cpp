@@ -71,7 +71,7 @@ constexpr uint32_t kImageDimBuffer = 5u;
 // Logischer Textur-Slot oder UINT32_MAX, wenn ausserhalb von TexSlots.
 uint32_t ToTextureSlot(uint32_t logicalSlot) noexcept
 {
-    return logicalSlot < TexSlots::COUNT ? logicalSlot : UINT32_MAX;
+    return logicalSlot < TexSlots::LowCount ? logicalSlot : UINT32_MAX;
 }
 
 struct SpvType

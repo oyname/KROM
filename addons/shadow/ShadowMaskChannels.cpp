@@ -1,6 +1,7 @@
 #include "addons/shadow/ShadowMaskChannels.hpp"
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 
 namespace engine::addons::shadow {
 
@@ -26,30 +27,69 @@ ShadowMaskChannelLight SpotShadowMaskBounds(const math::Vec3& apex, const math::
     return light;
 }
 
-std::vector<int32_t> AssignShadowMaskChannels(std::span<const ShadowMaskChannelLight> lights, uint32_t channelCount)
+float ShadowMaskScreenArea(float depth, float distance, float radius,
+                           float projX, float projY, bool orthographic) noexcept
 {
-    std::vector<int32_t> channels(lights.size(), kShadowMaskNoChannel);
+    if (radius <= 0.0f)
+        return 0.0f;
+    float scale = radius;
+    if (!orthographic)
+    {
+        if (distance <= radius)
+            return 1.0f;
+        if (depth <= -radius)
+            return 0.0f;   // behind the camera
+        scale = radius / std::sqrt(distance * distance - radius * radius);
+    }
+    // Circle of this radius in clip space, relative to the 2 x 2 clip square.
+    return std::min(0.78539816f * scale * projX * scale * projY, 1.0f);
+}
+
+namespace {
+
+[[nodiscard]] bool Overlaps(const ShadowMaskChannelLight& a, const ShadowMaskChannelLight& b) noexcept
+{
+    if (a.directional || b.directional)
+        return true;
+    const float reach = a.radius + b.radius;
+    return (a.center - b.center).LengthSq() < reach * reach;
+}
+
+// First free channel per light in the given order; false if a light got none.
+bool AssignInOrder(std::span<const ShadowMaskChannelLight> lights, std::span<const size_t> order,
+                   uint32_t channelCount, std::vector<int32_t>& channels)
+{
+    channels.assign(lights.size(), kShadowMaskNoChannel);
     std::vector<std::vector<size_t>> members(channelCount);
-    const auto overlaps = [&](const ShadowMaskChannelLight& a, const ShadowMaskChannelLight& b)
+    bool complete = true;
+    for (size_t i : order)
     {
-        if (a.directional || b.directional)
-            return true;
-        const float reach = a.radius + b.radius;
-        return (a.center - b.center).LengthSq() < reach * reach;
-    };
-    for (size_t i = 0u; i < lights.size(); ++i)
-    {
-        for (uint32_t c = 0u; c < channelCount; ++c)
+        for (uint32_t c = 0u; c < channelCount && channels[i] == kShadowMaskNoChannel; ++c)
         {
-            const bool free = std::none_of(members[c].begin(), members[c].end(),
-                                           [&](size_t j) { return overlaps(lights[i], lights[j]); });
-            if (free)
+            if (std::none_of(members[c].begin(), members[c].end(),
+                             [&](size_t j) { return Overlaps(lights[i], lights[j]); }))
             {
                 channels[i] = static_cast<int32_t>(c);
                 members[c].push_back(i);
-                break;
             }
         }
+        complete = complete && channels[i] != kShadowMaskNoChannel;
+    }
+    return complete;
+}
+
+} // namespace
+
+std::vector<int32_t> AssignShadowMaskChannels(std::span<const ShadowMaskChannelLight> lights, uint32_t channelCount)
+{
+    std::vector<size_t> order(lights.size());
+    std::iota(order.begin(), order.end(), size_t(0));
+    std::vector<int32_t> channels;
+    if (!AssignInOrder(lights, order, channelCount, channels))
+    {
+        std::stable_sort(order.begin(), order.end(),
+                         [&](size_t a, size_t b) { return lights[a].priority > lights[b].priority; });
+        (void)AssignInOrder(lights, order, channelCount, channels);
     }
     return channels;
 }

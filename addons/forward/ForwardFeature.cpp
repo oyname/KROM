@@ -44,6 +44,12 @@ namespace engine::renderer::addons::forward {
                 cmd.SetShaderResource(BufSRVSlots::SceneBvhTlasNodes + b,
                                       shadow.gpu.rayLightCount > 0u ? shadow.gpu.sceneBvh[b] : BufferHandle::Invalid(),
                                       ShaderStageMask::Fragment);
+            cmd.SetShaderResource(BufSRVSlots::SceneBvhAlphaUvs,
+                                  shadow.gpu.rayLightCount > 0u ? shadow.gpu.sceneBvhAlphaUvs : BufferHandle::Invalid(),
+                                  ShaderStageMask::Fragment);
+            cmd.SetShaderResource(TexSlots::SceneBvhOpacity,
+                                  shadow.gpu.rayLightCount > 0u ? shadow.gpu.sceneBvhOpacity : TextureHandle::Invalid(),
+                                  ShaderStageMask::Fragment);
         }
 
         bool CanUseStructuredPerObject(const DrawItem& item,

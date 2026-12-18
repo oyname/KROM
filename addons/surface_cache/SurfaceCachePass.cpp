@@ -2,6 +2,7 @@
 #include "SurfaceCacheGather.hpp"
 
 #include "addons/forward/StandardFramePipeline.hpp"
+#include "addons/scene_bvh/MaterialParameters.hpp"
 #include "assets/AssetRegistry.hpp"
 #include "core/Debug.hpp"
 #include "addons/forward/ForwardSceneBindings.hpp"
@@ -743,18 +744,9 @@ void DispatchCache(const rendergraph::RGExecContext& ec, SurfaceCacheGpuResource
 
 // ─── Radiance cache: material table ─────────────────────────────────────────
 
-// The values of a material live in its parameter list (parameterOverrides). The
-// parameter blob holds no constants: MaterialSystem::GetCBData fills the
-// constant buffer of a draw from the list. Reading the blob gave zero for every
-// material, so no surface reflected any light in the cache: only the sky lit a
-// scene, and an enclosed room stayed black whatever lamp was in it.
-const MaterialParam* FindParameter(const MaterialInstance& inst, std::string_view name)
-{
-    for (const MaterialParam& param : inst.parameterOverrides)
-        if (param.name == name)
-            return &param;
-    return nullptr;
-}
+using scene_bvh::FindParameter;
+using scene_bvh::MaterialTexture;
+using scene_bvh::ReadFloat;
 
 float4Value ReadVec4(const MaterialInstance& inst, std::string_view name, float4Value fallback)
 {
@@ -764,25 +756,6 @@ float4Value ReadVec4(const MaterialInstance& inst, std::string_view name, float4
     float4Value v = fallback;
     std::memcpy(v.v, param->value.f, sizeof(float) * 4u);
     return v;
-}
-
-float ReadFloat(const MaterialInstance& inst, std::string_view name, float fallback)
-{
-    const MaterialParam* param = FindParameter(inst, name);
-    return param ? param->value.f[0] : fallback;
-}
-
-// The texture of a slot: from the parameter list (the blob gets it only with
-// the material's first draw), else what the blob holds.
-TextureHandle MaterialTexture(const MaterialParameterLayout& layout, const MaterialInstance& inst, uint32_t binding)
-{
-    const int32_t index = layout.FindSlotIndexByBinding(binding, MaterialParameterType::Texture2D);
-    if (index < 0)
-        return TextureHandle::Invalid();
-    if (const MaterialParam* param = FindParameter(inst, layout.slots[static_cast<uint32_t>(index)].Name());
-        param && param->texture.IsValid())
-        return param->texture;
-    return inst.parameters.GetTexture(static_cast<uint32_t>(index));
 }
 
 // Mean albedo and emission of new or changed materials (at most

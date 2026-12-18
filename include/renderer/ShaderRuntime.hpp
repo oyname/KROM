@@ -95,6 +95,29 @@ struct MaterialGpuState
     // material is not drawn and is prepared again once a compile has finished.
     bool waitingForShaders = false;
     uint64_t shaderCompileRevision = 0ull;
+    // Last use in the scene passes and the variant flags that use needs besides
+    // the shadow flags (RequestForwardVariants). Index: ForwardUseIndex, the
+    // views with and without extra colour targets apart.
+    struct ForwardUse
+    {
+        uint64_t commit = 0ull;   // ShaderRuntime commit counter, 0 = never
+        ShaderHandle fragmentShader;
+        ShaderVariantFlag flags = ShaderVariantFlag::None;
+    };
+    std::array<ForwardUse, 4> forwardUse{};
+    [[nodiscard]] static constexpr size_t ForwardUseIndex(bool transparent, bool extraColors) noexcept
+    {
+        return (transparent ? 1u : 0u) + (extraColors ? 2u : 0u);
+    }
+};
+
+// State of a set of shader variants that is asked for before anything draws
+// with it (ShaderRuntime::RequestForwardVariants).
+enum class ShaderVariantSetStatus : uint8_t
+{
+    Pending = 0,   // some variant still compiles (or nothing was drawn yet)
+    Ready,
+    Failed,        // a variant cannot be built
 };
 
 class ShaderRuntime
@@ -214,7 +237,33 @@ public:
     // Whether the shadow mask pass ran for the view being rendered (prototype).
     // The main pass then uses the KROM_SHADOW_MASK variant of shaders that
     // declare it; reset per view by the shadow feature.
-    void SetShadowMaskActive(bool active) noexcept { m_shadowMaskActive = active; }
+    void SetShadowMaskActive(bool active) noexcept
+    {
+        m_shadowMaskActive = active;
+        if (!active)
+            SetShadowMaskPartial(false, false, false);
+    }
+    // The mask does not hold every shadow light of the view: the opaque pass
+    // uses the KROM_SHADOW_MASK_PARTIAL variant and shades the others itself.
+    // ray/pcss: one of those others is ray-traced / uses PCSS.
+    void SetShadowMaskPartial(bool partial, bool ray, bool pcss) noexcept
+    {
+        m_shadowMaskPartial = partial;
+        m_shadowMaskPartialRay = partial && ray;
+        m_shadowMaskPartialPcss = partial && pcss;
+    }
+    [[nodiscard]] bool IsShadowMaskPartial() const noexcept { return m_shadowMaskPartial; }
+    // Asks for the given shadow variants of every material the opaque and the
+    // transparent pass drew lately and says whether all of them can be used.
+    // Independent of drawing: a feature can keep its old path until its new
+    // variants are there. Flags a shader does not declare are left out.
+    [[nodiscard]] ShaderVariantSetStatus RequestForwardVariants(ShaderVariantFlag opaqueFlags,
+                                                                ShaderVariantFlag transparentFlags);
+    // The pool of the background compiles, null when shaders compile synchronously.
+    [[nodiscard]] jobs::JobSystem* GetAsyncShaderCompileJobs() const noexcept
+    {
+        return AsyncShaderCompilesEnabled() ? m_asyncCompileJobs : nullptr;
+    }
     [[nodiscard]] bool IsShadowMaskActive() const noexcept { return m_shadowMaskActive; }
     // Whether a point/spot light of the view being rendered traces the scene
     // BVH (ShadowMethod::Ray). The Forward+ opaque and transparent passes then
@@ -284,6 +333,9 @@ private:
     uint32_t m_targetExtraColorCount = 0u;
     bool     m_shadowPcssActive = false;
     bool     m_shadowMaskActive = false;
+    bool     m_shadowMaskPartial = false;
+    bool     m_shadowMaskPartialRay = false;
+    bool     m_shadowMaskPartialPcss = false;
     bool     m_shadowRayActive = false;
     // Fragment shader assets whose source handles KROM_SSR_OUTPUT.
     mutable std::unordered_map<ShaderHandle, bool> m_ssrOutputSupport;
@@ -324,10 +376,20 @@ private:
     std::vector<AsyncCompileEntry> m_asyncCompiles;   // FIFO: queued and running
     std::unordered_set<ShaderVariantKey> m_failedAsyncVariants;
     uint64_t m_asyncCompileRevision = 0ull;
+    uint64_t m_commitCounter = 1ull;   // one per CommitShaderRequests (rendered view)
     uint32_t m_asyncBatchCompleted = 0u;
     uint32_t m_asyncBatchTotal = 0u;
 
     [[nodiscard]] bool AsyncShaderCompilesEnabled() const noexcept;
+    // The parts of the shadow variant flags the fragment shader declares.
+    [[nodiscard]] ShaderVariantFlag SupportedShadowFlags(ShaderHandle fragmentShaderAsset,
+                                                         ShaderVariantFlag flags) const;
+    // First usable fragment shader of `candidates` (best first). Only the best
+    // one still missing is compiled, the ones after it are taken when they are
+    // already there. Sets outPending when a better one is still compiling.
+    [[nodiscard]] ShaderHandle ResolveForwardVariant(ShaderHandle fragmentShaderAsset, ShaderVariantFlag baseFlags,
+                                                     const ShaderVariantFlag* candidates, size_t count,
+                                                     bool& outPending);
     [[nodiscard]] const AsyncCompileEntry* FindAsyncCompile(const ShaderVariantKey& key, bool baseAsset) const noexcept;
     void QueueAsyncCompile(const assets::ShaderAsset& asset, assets::ShaderTargetProfile target,
                            const ShaderVariantKey& key, bool baseAsset, uint64_t sourceHash);

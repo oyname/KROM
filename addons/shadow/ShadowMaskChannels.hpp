@@ -20,7 +20,16 @@ struct ShadowMaskChannelLight
     bool       directional = false;
     math::Vec3 center{};
     float      radius = 0.0f;
+    // Only used when not every light gets a channel: the lights that gain most
+    // from the mask go first (screen area times cost of the shadow).
+    float      priority = 0.0f;
 };
+
+// Share of the screen a light's sphere covers (0..1), 1 with the camera inside.
+// depth: distance of the centre along the view axis, distance: straight line;
+// projX/projY: projection scale; orthographic: no perspective division.
+[[nodiscard]] float ShadowMaskScreenArea(float depth, float distance, float radius,
+                                         float projX, float projY, bool orthographic) noexcept;
 
 // Bounding sphere of a spot light's cone: apex, unit direction, length and
 // half angle of the outer cone.
@@ -29,8 +38,9 @@ struct ShadowMaskChannelLight
 
 // One channel per light, in the given order (the more important lights first):
 // the lowest channel none of whose lights overlaps it; a directional light
-// needs a channel of its own. A light that finds none gets kShadowMaskNoChannel
-// and casts no shadow through the mask.
+// needs a channel of its own. If some light finds none, the channels are given
+// out again by priority (equal ones keep their order); a light that still finds
+// none gets kShadowMaskNoChannel and the opaque pass shades it itself.
 [[nodiscard]] std::vector<int32_t> AssignShadowMaskChannels(std::span<const ShadowMaskChannelLight> lights,
                                                             uint32_t channelCount = kShadowMaskChannelCount);
 
