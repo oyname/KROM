@@ -321,7 +321,7 @@ nebenher lief Unity):
   der March an diesen Kanten nicht unsicher wird.
 - Grenze von Hybrid: Steht die Kamera in Geometrie, sind deren Flächen gecullt und nicht im Tiefenpuffer;
   der March gilt dann als sicher und Hybrid schickt keinen Strahl (Ray trifft die Flächen).
-- Offen: Ray sieht keine Skinned Meshes (Phase 4) und behandelt Alpha-Test als opak (Phase 3); DX11 im
+- Offen (damals): Ray sieht keine Skinned Meshes (Phase 4, erledigt: doc/PLAN_STRAHL_SKINNED.md) und behandelt Alpha-Test als opak (Phase 3); DX11 im
   Editor nicht gemessen (nur WARP-Test); weiche Schatten und Entrauschung (Phase 5). Vorschlag für
   Phase 6: Ray als Standard, wo die BVH vollständig ist, da es schneller und genauer ist.
 

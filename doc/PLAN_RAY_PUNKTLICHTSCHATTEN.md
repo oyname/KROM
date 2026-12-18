@@ -59,7 +59,7 @@ Entscheidungen des Users:
 
 ## Grenzen (bewusst, experimentell)
 
-- Skinned Meshes sind nicht in der BVH: Sie werfen mit `Ray` keinen Schatten.
+- Skinned Meshes: seit Phase 4 in der BVH (doc/PLAN_STRAHL_SKINNED.md); GI sieht sie nicht.
 - Alpha-Masken zählen als undurchsichtig.
 - Nur harte Schatten; Filter und Light Size gelten für `Ray` nicht, Bias und
   Normal Bias ebenfalls nicht.

@@ -15,6 +15,7 @@
 // contains OpAtomicCompareExchange.
 // =============================================================================
 #include "TestFramework.hpp"
+#include "addons/animation/AnimationComponents.hpp"
 #include "addons/contact_shadow/ContactShadowPass.hpp"
 #include "addons/null/NullDevice.hpp"
 #include "addons/scene_bvh/SceneBvhFeature.hpp"
@@ -35,6 +36,7 @@
 #include "assets/AssetRegistry.hpp"
 #include "collision/MeshBvh.hpp"
 #include "collision/SceneBvh.hpp"
+#include "collision/SkinnedBvh.hpp"
 #include "collision/WideBvh.hpp"
 #include "core/Debug.hpp"
 #include "core/PathUtf8.hpp"
@@ -1780,6 +1782,8 @@ void TestSurfaceCacheShadersCompile(test::TestContext& ctx)
     std::vector<ShaderEntry> shaders = {
         { "scene_far_shadow.ps", "#include \"surface_cache_far_shadow.hlsl\"\n", assets::ShaderStage::Fragment },
         { "scene_far_shadow_ms.ps", "#define SC_APPLY_MSAA 1\n#include \"surface_cache_far_shadow.hlsl\"\n", assets::ShaderStage::Fragment },
+        { "scene_bvh_skin.cs", renderer::addons::scene_bvh::kSkinnedBvhSkinCs, assets::ShaderStage::Compute },
+        { "scene_bvh_refit.cs", renderer::addons::scene_bvh::kSkinnedBvhRefitCs, assets::ShaderStage::Compute },
         { "surface_cache_trace.cs", sc::kTraceCsHlsl, assets::ShaderStage::Compute },
         { "surface_cache_overlay.ps", sc::kOverlayPsHlsl, assets::ShaderStage::Fragment },
         { "surface_cache_fullscreen.vs", sc::kFullscreenVsHlsl, assets::ShaderStage::Vertex },
@@ -4651,6 +4655,501 @@ void main(uint3 id : SV_DispatchThreadID)
 #endif
 }
 
+// ---------------------------------------------------------------------------
+// Skinned meshes (collision/SkinnedBvh.hpp)
+// ---------------------------------------------------------------------------
+
+struct SkinnedTestMesh
+{
+    TestMesh mesh;
+    std::vector<float> weights;
+    std::vector<uint32_t> bones;
+};
+
+// A tube along y with three bones, blended over its length.
+SkinnedTestMesh MakeSkinnedTube(uint32_t rings = 24u, uint32_t sides = 12u)
+{
+    SkinnedTestMesh out;
+    for (uint32_t r = 0u; r <= rings; ++r)
+        for (uint32_t s = 0u; s < sides; ++s)
+        {
+            const float y = 2.f * static_cast<float>(r) / static_cast<float>(rings);   // 0..2
+            const float a = 6.2831853f * static_cast<float>(s) / static_cast<float>(sides);
+            out.mesh.positions.insert(out.mesh.positions.end(), { 0.2f * std::cos(a), y, 0.2f * std::sin(a) });
+            const uint32_t lower = y < 1.f ? 0u : 1u;
+            const float blend = y - static_cast<float>(lower);
+            out.bones.insert(out.bones.end(), { lower, std::min(lower + 1u, 2u), 0u, 0u });
+            out.weights.insert(out.weights.end(), { 1.f - blend, blend, 0.f, 0.f });
+        }
+    for (uint32_t r = 0u; r < rings; ++r)
+        for (uint32_t s = 0u; s < sides; ++s)
+        {
+            const uint32_t a = r * sides + s, b = r * sides + (s + 1u) % sides;
+            out.mesh.indices.insert(out.mesh.indices.end(), { a, a + sides, b, b, a + sides, b + sides });
+        }
+    return out;
+}
+
+std::vector<Mat4> RandomPose(std::mt19937& rng, size_t bones)
+{
+    std::uniform_real_distribution<float> angle(-100.f, 100.f), offset(-0.8f, 0.8f), scale(0.6f, 1.6f);
+    std::vector<Mat4> pose;
+    for (size_t i = 0u; i < bones; ++i)
+        pose.push_back(Mat4::TRS(Vec3{ offset(rng), offset(rng), offset(rng) },
+                                 Quat::FromEulerDeg(angle(rng), angle(rng), angle(rng)),
+                                 Vec3{ scale(rng), scale(rng), scale(rng) }));
+    return pose;
+}
+
+std::vector<collision::GpuBoneMatrix> ToBones(const std::vector<Mat4>& pose)
+{
+    std::vector<collision::GpuBoneMatrix> bones;
+    for (const Mat4& m : pose)
+        bones.push_back(collision::MakeBoneMatrix(m));
+    return bones;
+}
+
+// What the raster draws: the weighted mean of the bone transforms.
+std::vector<collision::BvhTriangle> DrawnTriangles(const SkinnedTestMesh& m, const std::vector<Mat4>& pose)
+{
+    std::vector<collision::BvhTriangle> out(m.mesh.indices.size() / 3u);
+    for (size_t t = 0u; t < out.size(); ++t)
+    {
+        float* corners[3] = { out[t].v0, out[t].v1, out[t].v2 };
+        out[t].primitive = static_cast<uint32_t>(t);
+        for (size_t k = 0u; k < 3u; ++k)
+        {
+            const size_t v = m.mesh.indices[t * 3u + k];
+            const Vec3 bind{ m.mesh.positions[v * 3u], m.mesh.positions[v * 3u + 1u], m.mesh.positions[v * 3u + 2u] };
+            Vec3 p{ 0.f, 0.f, 0.f };
+            bool valid = true;
+            for (size_t b = 0u; b < 4u; ++b)
+                valid = valid && m.bones[v * 4u + b] < pose.size();
+            for (size_t b = 0u; valid && b < 4u; ++b)
+                p = p + pose[m.bones[v * 4u + b]].TransformPoint(bind) * m.weights[v * 4u + b];
+            if (!valid)
+                p = bind;
+            corners[k][0] = p.x; corners[k][1] = p.y; corners[k][2] = p.z;
+        }
+    }
+    return out;
+}
+
+// Skins and refits on the CPU, as the two kernels do.
+void PoseOnCpu(const collision::SkinnedBvhSource& source, const std::vector<collision::GpuBoneMatrix>& bones,
+               const SceneBvh& scene, uint32_t instance, std::vector<collision::BvhTriangle>& triangles,
+               std::vector<collision::Bvh4Node>& nodes)
+{
+    const auto& gpu = scene.WideInstances()[instance];
+    std::vector<collision::GpuSkinJob> jobs;
+    collision::AppendSkinJobs(gpu.blasTriangleOffset, 0u, static_cast<uint32_t>(source.triangles.size()), 0u, 0u,
+                              static_cast<uint32_t>(bones.size()), jobs);
+    for (const auto& job : jobs)
+        collision::SkinTriangles(job, source.vertices.data(), source.triangles.data(), bones.data(), triangles.data());
+    std::vector<std::vector<collision::GpuRefitJob>> levels;
+    collision::AppendRefitJobs(nodes, gpu.blasNodeOffset, gpu.blasTriangleOffset, levels);
+    for (auto level = levels.rbegin(); level != levels.rend(); ++level)
+        for (const auto& job : *level)
+            collision::RefitWideNode(job, triangles.data(), nodes.data());
+}
+
+// Random poses: the box holds the posed mesh, and shadow queries on the refitted
+// BLAS find what a brute force over the drawn triangles finds. Visibility
+// queries (GI) do not see the instance, and it is in no change list.
+void TestSkinnedBvhPoses(test::TestContext& ctx)
+{
+    std::mt19937 rng(4711u);
+    for (int variant = 0; variant < 4; ++variant)
+    {
+        SkinnedTestMesh m = MakeSkinnedTube();
+        size_t boneCount = 3u;
+        if (variant == 1)        // weights that do not add up to one
+            for (size_t i = 0u; i < m.weights.size(); ++i)
+                m.weights[i] *= (i / 4u) % 2u ? 0.5f : 1.3f;
+        else if (variant == 2)   // a palette too short for the mesh: those vertices keep the bind pose
+            boneCount = 2u;
+        else if (variant == 3)   // a far vertex without a triangle must not widen the box
+        {
+            m.mesh.positions.insert(m.mesh.positions.end(), { 500.f, 500.f, 500.f });
+            m.bones.insert(m.bones.end(), { 0u, 0u, 0u, 0u });
+            m.weights.insert(m.weights.end(), { 1.f, 0.f, 0.f, 0.f });
+        }
+        const auto blas = BuildShared(m.mesh);
+        const auto source = collision::MakeSkinnedBvhSource(*blas, m.mesh.positions, m.mesh.indices, m.weights, m.bones);
+        CHECK(ctx, source != nullptr);
+        if (!source)
+            return;
+        SceneBvh scene;
+        size_t mismatches = 0u, hits = 0u, outside = 0u, seenByGi = 0u, listed = 0u;
+        for (uint32_t frame = 1u; frame <= 12u; ++frame)
+        {
+            const std::vector<Mat4> pose = RandomPose(rng, boneCount);
+            const auto bones = ToBones(pose);
+            auto desc = MakeInstance(1u, blas, Mat4::TRS(Vec3{ 3.f, 1.f, -2.f }, Quat::FromEulerDeg(0.f, 40.f, 0.f), Vec3{ 1.5f, 1.f, 0.7f }));
+            desc.flags = collision::kSceneBvhInstanceShadowOnly;
+            desc.hasPoseBounds = true;
+            desc.poseBounds = collision::PosedBounds(*source, bones);
+            const auto drawn = DrawnTriangles(m, pose);
+            for (const auto& t : drawn)
+                for (const float* p : { t.v0, t.v1, t.v2 })
+                {
+                    const auto& b = desc.poseBounds;
+                    outside += p[0] < b.min.x || p[1] < b.min.y || p[2] < b.min.z ||
+                               p[0] > b.max.x || p[1] > b.max.y || p[2] > b.max.z ? 1u : 0u;
+                }
+            CHECK(ctx, desc.poseBounds.max.x < 50.f);
+            scene.Update({ desc });
+            listed += scene.Changes().size();
+            auto triangles = scene.BlasTriangles();
+            auto nodes = scene.WideBlasNodes();
+            PoseOnCpu(*source, bones, scene, 0u, triangles, nodes);
+
+            const Mat4 inverse = desc.objectToWorld.Inverse();
+            const auto box = scene.InstanceBounds(0u);
+            std::uniform_real_distribution<float> unit(0.f, 1.f);
+            for (int r = 0; r < 400; ++r)
+            {
+                const auto inBox = [&] {
+                    return Vec3{ box.min.x + (box.max.x - box.min.x) * unit(rng), box.min.y + (box.max.y - box.min.y) * unit(rng),
+                                 box.min.z + (box.max.z - box.min.z) * unit(rng) };
+                };
+                const Vec3 origin = inBox() + Vec3{ 0.f, 8.f, 0.f };
+                // Every other ray at a triangle: the tube fills little of its box.
+                const auto& aim = drawn[rng() % drawn.size()];
+                const Vec3 target = r % 2 ? inBox() : desc.objectToWorld.TransformPoint(
+                    Vec3{ aim.v0[0] + aim.v1[0] + aim.v2[0], aim.v0[1] + aim.v1[1] + aim.v2[1],
+                          aim.v0[2] + aim.v1[2] + aim.v2[2] } * (1.f / 3.f));
+                const Vec3 direction = (target - origin).Normalized();
+                const Vec3 lo = inverse.TransformPoint(origin);
+                const Vec3 ld = inverse.TransformPoint(origin + direction) - lo;
+                float best = 100.f;
+                bool expected = false;
+                uint32_t nearest = 0u;
+                for (const auto& t : drawn)
+                {
+                    float dist = 0.f, u = 0.f, v = 0.f;
+                    if (collision::BvhRayTriangle(t, lo, ld, 0.f, best, dist, u, v))
+                    {
+                        best = dist;
+                        expected = true;
+                        nearest = t.primitive;
+                    }
+                }
+                collision::WideBvhHit hit{};
+                const bool found = collision::WideBvhTraceContactClosest(
+                    scene.WideTlasNodes().data(), static_cast<uint32_t>(scene.WideTlasNodes().size()), nodes.data(),
+                    triangles.data(), scene.WideInstances().data(), origin, direction, 0.f, 100.f, hit);
+                hits += expected ? 1u : 0u;
+                // The same triangle will do: seen almost edge-on, its distance is
+                // only as good as the rounding of the ray.
+                mismatches += found != expected || (found && triangles[hit.triangle].primitive != nearest &&
+                                                    std::fabs(hit.t - best) > 1e-3f) ? 1u : 0u;
+                seenByGi += collision::WideBvhTraceAny(
+                    scene.WideTlasNodes().data(), static_cast<uint32_t>(scene.WideTlasNodes().size()), nodes.data(),
+                    triangles.data(), scene.WideInstances().data(), origin, direction, 0.f, 100.f) ? 1u : 0u;
+                SceneRayHit cpu{};
+                seenByGi += scene.TraceAny(origin, direction, 0.f, 100.f) ||
+                            scene.TraceClosest(origin, direction, 0.f, 100.f, cpu) ? 1u : 0u;
+            }
+        }
+        CHECK(ctx, hits > 2000u);
+        CHECK_EQ(ctx, mismatches, static_cast<size_t>(0u));
+        CHECK_EQ(ctx, outside, static_cast<size_t>(0u));
+        CHECK_EQ(ctx, seenByGi, static_cast<size_t>(0u));
+        CHECK_EQ(ctx, listed, static_cast<size_t>(0u));
+    }
+
+    // Incomplete skinning data: no source.
+    const SkinnedTestMesh m = MakeSkinnedTube(2u, 3u);
+    const auto blas = BuildShared(m.mesh);
+    CHECK(ctx, !collision::MakeSkinnedBvhSource(*blas, m.mesh.positions, m.mesh.indices, {}, m.bones));
+    CHECK(ctx, !collision::MakeSkinnedBvhSource(*blas, m.mesh.positions, m.mesh.indices, m.weights, {}));
+}
+
+// Shadow-only switched on and off: for GI the instance goes and comes.
+void TestShadowOnlyChangeList(test::TestContext& ctx)
+{
+    const auto blas = BuildShared(MakeCube(0.5f));
+    auto desc = MakeInstance(1u, blas, Mat4::Identity());
+    SceneBvh scene;
+    scene.Update({ desc });
+    CHECK_EQ(ctx, scene.Changes().size(), static_cast<size_t>(1u));
+    desc.flags = collision::kSceneBvhInstanceShadowOnly;
+    scene.Update({ desc });
+    CHECK(ctx, scene.Changes().size() == 1u && scene.Changes()[0].kind == SceneBvhChangeKind::Removed);
+    desc.hasPoseBounds = true;
+    desc.poseBounds = { Vec3{ -2.f, -2.f, -2.f }, Vec3{ 2.f, 2.f, 2.f } };
+    const uint64_t geometry = scene.GeometryVersion();
+    scene.Update({ desc });
+    CHECK(ctx, scene.Changes().empty());
+    CHECK(ctx, scene.GeometryVersion() != geometry);
+    CHECK(ctx, scene.InstanceBounds(0u).max.x == 2.f);
+    desc.flags = 0u;
+    desc.hasPoseBounds = false;
+    scene.Update({ desc });
+    CHECK(ctx, scene.Changes().size() == 1u && scene.Changes()[0].kind == SceneBvhChangeKind::Added);
+    CHECK(ctx, scene.InstanceBounds(0u).max.x == 0.5f);
+    desc.flags = collision::kSceneBvhInstanceShadowOnly;
+    scene.Update({ desc });
+    scene.Update({});
+    CHECK(ctx, scene.Changes().empty());
+    CHECK_EQ(ctx, scene.InstanceCount(), 0u);
+}
+
+// Skinned entities through MeshSceneBvh and the job lists of the pass.
+void TestSkinnedMeshSceneBvh(test::TestContext& ctx)
+{
+    using mesh_renderer::MeshSceneBvh;
+    using mesh_renderer::SkinnedSupport;
+    namespace sb = engine::renderer::addons::scene_bvh;
+    ecs::ComponentMetaRegistry components;
+    RegisterCoreComponents(components);
+    RegisterMeshRendererComponents(components);
+    RegisterAnimationComponents(components);
+    ecs::World world(components);
+    Scene scene(world);
+    assets::AssetRegistry registry;
+    const SkinnedTestMesh tube = MakeSkinnedTube();
+    auto asset = std::make_unique<assets::MeshAsset>();
+    asset->state = assets::AssetState::Loaded;
+    auto& body = asset->submeshes.emplace_back();
+    body.positions = tube.mesh.positions;
+    body.indices = tube.mesh.indices;
+    body.boneWeights = tube.weights;
+    body.boneIndices = tube.bones;
+    auto& rigid = asset->submeshes.emplace_back();   // without weights: drawn rigid
+    rigid.positions = MakeCube(0.1f).positions;
+    rigid.indices = MakeCube(0.1f).indices;
+    const MeshHandle mesh = registry.GetOrAddMesh("tube.mesh", std::move(asset));
+
+    std::mt19937 rng(5u);
+    EntityID figures[2];
+    for (int i = 0; i < 2; ++i)
+    {
+        figures[i] = scene.CreateEntity("Figure");
+        world.Add<MeshComponent>(figures[i], mesh);
+        world.Add<SkinComponent>(figures[i]).bonePalette = RandomPose(rng, 3u);
+        scene.SetLocalPosition(figures[i], Vec3{ 4.f * static_cast<float>(i), 0.f, 0.f });
+    }
+    const EntityID noPose = scene.CreateEntity("No pose");
+    world.Add<MeshComponent>(noPose, mesh);
+    world.Add<SkinComponent>(noPose);
+    scene.PropagateTransforms();
+
+    MeshSceneBvh bvh;
+    bvh.Update(world, registry);
+    CHECK_EQ(ctx, bvh.MissingCasters().size(), static_cast<size_t>(3u));
+    CHECK_EQ(ctx, bvh.BuildingShadowCasters(), 0u);
+    CHECK(ctx, bvh.SkinnedCastersSeen());
+    bvh.Update(world, registry, nullptr, nullptr, SkinnedSupport::Pending);
+    CHECK_EQ(ctx, bvh.BuildingShadowCasters(), 2u);
+    CHECK_EQ(ctx, bvh.Scene().InstanceCount(), 0u);
+    const auto update = [&] { bvh.Update(world, registry, nullptr, nullptr, SkinnedSupport::Ready); };
+    update();
+    CHECK_EQ(ctx, bvh.MissingCasters().size(), static_cast<size_t>(1u));   // the one without a pose
+    CHECK_EQ(ctx, bvh.BuildingShadowCasters(), 0u);
+    CHECK_EQ(ctx, bvh.Scene().InstanceCount(), 4u);
+    CHECK(ctx, bvh.Scene().Changes().empty());
+    CHECK_EQ(ctx, bvh.SkinnedInstances().size(), static_cast<size_t>(2u));
+    CHECK_EQ(ctx, bvh.Bones().size(), static_cast<size_t>(6u));
+    if (bvh.SkinnedInstances().size() != 2u)
+        return;
+    CHECK(ctx, bvh.SkinnedInstances()[0].source == bvh.SkinnedInstances()[1].source);
+    CHECK(ctx, bvh.SkinnedInstances()[0].blas != bvh.SkinnedInstances()[1].blas);
+    for (const auto& instance : bvh.Scene().Instances())
+        CHECK(ctx, (instance.flags & collision::kSceneBvhInstanceShadowOnly) != 0u);
+
+    // The pass: jobs once, the palette when the pose changes.
+    null_backend::NullDevice device;
+    CHECK(ctx, device.Initialize(IDevice::DeviceDesc{}));
+    sb::SkinnedBvhGpu gpu;
+    CHECK(ctx, sb::PrepareSkinnedBvh(device, gpu, bvh, 1u));
+    CHECK(ctx, gpu.pending && !gpu.dispatches.empty() && !gpu.dispatches.front().refit && gpu.dispatches.back().refit);
+    CHECK_EQ(ctx, gpu.triangleCount, static_cast<uint32_t>(2u * tube.mesh.indices.size() / 3u));
+    CHECK(ctx, gpu.dispatches.back().groups == 1u);   // the two roots
+    gpu.pending = false;
+    update();
+    CHECK(ctx, sb::PrepareSkinnedBvh(device, gpu, bvh, 1u) && !gpu.pending);
+    const uint64_t pool = bvh.Scene().BlasPoolVersion(), geometry = bvh.Scene().GeometryVersion();
+    const BufferHandle jobs = gpu.dispatches.front().constants;
+    world.Get<SkinComponent>(figures[1])->bonePalette = RandomPose(rng, 3u);
+    update();
+    CHECK(ctx, sb::PrepareSkinnedBvh(device, gpu, bvh, 1u) && gpu.pending);
+    CHECK(ctx, gpu.dispatches.front().constants == jobs);
+    CHECK_EQ(ctx, bvh.Scene().BlasPoolVersion(), pool);
+    CHECK(ctx, bvh.Scene().GeometryVersion() != geometry);
+    CHECK(ctx, bvh.Scene().Changes().empty());
+    // The pool was uploaded again (bind pose): skin again though nothing moved.
+    gpu.pending = false;
+    CHECK(ctx, sb::PrepareSkinnedBvh(device, gpu, bvh, 2u) && gpu.pending);
+
+    // One casts no shadow, the other goes.
+    world.Get<MeshComponent>(figures[0])->castShadows = false;
+    update();
+    CHECK_EQ(ctx, bvh.SkinnedInstances().size(), static_cast<size_t>(1u));
+    CHECK_EQ(ctx, bvh.Scene().InstanceCount(), 2u);
+    CHECK(ctx, sb::PrepareSkinnedBvh(device, gpu, bvh, 2u) && gpu.pending && gpu.entries.size() == 1u);
+    world.DestroyEntity(figures[1]);
+    scene.PropagateTransforms();
+    update();
+    CHECK(ctx, bvh.SkinnedInstances().empty() && bvh.Bones().empty());
+    CHECK_EQ(ctx, bvh.Scene().InstanceCount(), 0u);
+    CHECK(ctx, sb::PrepareSkinnedBvh(device, gpu, bvh, 2u) && !gpu.pending && !gpu.vertices.IsValid() && gpu.dispatches.empty());
+    device.Shutdown();
+}
+
+// Both kernels on WARP against the CPU reference.
+void TestSkinnedBvhKernelsOnWarp(test::TestContext& ctx)
+{
+    namespace sb = engine::renderer::addons::scene_bvh;
+#if defined(_WIN32) && defined(KROM_DX11_BACKEND)
+    using Microsoft::WRL::ComPtr;
+    const SkinnedTestMesh m = MakeSkinnedTube(40u, 16u);
+    const auto blas = BuildShared(m.mesh);
+    const auto source = collision::MakeSkinnedBvhSource(*blas, m.mesh.positions, m.mesh.indices, m.weights, m.bones);
+    CHECK(ctx, source != nullptr);
+    if (!source)
+        return;
+    std::mt19937 rng(99u);
+    const auto bones = ToBones(RandomPose(rng, 3u));
+    // A neighbour in the pool: offsets are not 0, and it must stay as it is.
+    SceneBvh scene;
+    scene.Update({ MakeInstance(1u, BuildShared(MakeSphere(8u, 16u, 0.5f)), Mat4::Identity()), MakeInstance(2u, blas, Mat4::Identity()) });
+    const uint32_t index = scene.FindInstance(2u);
+    const auto instance = scene.WideInstances()[index];
+    auto triangles = scene.BlasTriangles();
+    auto nodes = scene.WideBlasNodes();
+    PoseOnCpu(*source, bones, scene, index, triangles, nodes);
+
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> command;
+    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &command);
+    CHECK(ctx, SUCCEEDED(hr));
+    if (FAILED(hr))
+        return;
+    ComPtr<ID3D11ComputeShader> shaders[2];
+    for (int i = 0; i < 2; ++i)
+    {
+        assets::ShaderAsset cs{};
+        cs.debugName = i == 0 ? "SkinWarpCS" : "RefitWarpCS";
+        cs.stage = assets::ShaderStage::Compute;
+        cs.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
+        cs.entryPoint = "main";
+        cs.sourceCode = i == 0 ? sb::kSkinnedBvhSkinCs : sb::kSkinnedBvhRefitCs;
+        assets::CompiledShaderArtifact compiled{};
+        std::string error;
+        const bool ok = ShaderCompiler::CompileForTarget(cs, assets::ShaderTargetProfile::DirectX11_SM5, compiled, &error) &&
+            SUCCEEDED(device->CreateComputeShader(compiled.bytecode.data(), compiled.bytecode.size(), nullptr, &shaders[i]));
+        if (!ok)
+            std::fprintf(stderr, "test_gi.cpp: skinning kernel %d: %s\n", i, error.c_str());
+        CHECK(ctx, ok);
+        if (!ok)
+            return;
+    }
+    struct Buffer { ComPtr<ID3D11Buffer> buffer; ComPtr<ID3D11ShaderResourceView> srv; ComPtr<ID3D11UnorderedAccessView> uav; };
+    const auto make = [&](const auto& data)
+    {
+        Buffer out;
+        const uint32_t stride = sizeof(data[0]);
+        D3D11_BUFFER_DESC desc{};
+        desc.ByteWidth = static_cast<UINT>(data.size()) * stride;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+        desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        desc.StructureByteStride = stride;
+        D3D11_SUBRESOURCE_DATA init{ data.data(), 0u, 0u };
+        CHECK(ctx, SUCCEEDED(device->CreateBuffer(&desc, &init, &out.buffer)) &&
+                   SUCCEEDED(device->CreateShaderResourceView(out.buffer.Get(), nullptr, &out.srv)) &&
+                   SUCCEEDED(device->CreateUnorderedAccessView(out.buffer.Get(), nullptr, &out.uav)));
+        return out;
+    };
+    std::vector<collision::GpuSkinJob> skinJobs;
+    collision::AppendSkinJobs(instance.blasTriangleOffset, 0u, static_cast<uint32_t>(source->triangles.size()), 0u, 0u, 3u, skinJobs);
+    std::vector<std::vector<collision::GpuRefitJob>> levels;
+    collision::AppendRefitJobs(scene.WideBlasNodes(), instance.blasNodeOffset, instance.blasTriangleOffset, levels);
+    CHECK(ctx, levels.size() >= 3u);
+    std::vector<collision::GpuRefitJob> refitJobs;
+    const Buffer vertexBuffer = make(source->vertices), triangleBuffer = make(source->triangles), boneBuffer = make(bones),
+                 skinBuffer = make(skinJobs), targetTriangles = make(scene.BlasTriangles()), targetNodes = make(scene.WideBlasNodes());
+    const auto dispatch = [&](uint32_t first, uint32_t count, uint32_t groups)
+    {
+        const uint32_t data[4] = { first, count, 0u, 0u };
+        D3D11_BUFFER_DESC desc{};
+        desc.ByteWidth = sizeof(data);
+        desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        D3D11_SUBRESOURCE_DATA init{ data, 0u, 0u };
+        ComPtr<ID3D11Buffer> cb;
+        CHECK(ctx, SUCCEEDED(device->CreateBuffer(&desc, &init, &cb)));
+        command->CSSetConstantBuffers(3u, 1u, cb.GetAddressOf());
+        command->Dispatch(groups, 1u, 1u);
+    };
+    ID3D11UnorderedAccessView* uavs[2] = { targetTriangles.uav.Get(), targetNodes.uav.Get() };
+    command->CSSetUnorderedAccessViews(0u, 2u, uavs, nullptr);
+    ID3D11ShaderResourceView* views[4] = { vertexBuffer.srv.Get(), triangleBuffer.srv.Get(), boneBuffer.srv.Get(), skinBuffer.srv.Get() };
+    command->CSSetShaderResources(0u, 4u, views);
+    command->CSSetShader(shaders[0].Get(), nullptr, 0u);
+    dispatch(0u, static_cast<uint32_t>(skinJobs.size()), static_cast<uint32_t>(skinJobs.size()));
+    command->CSSetShader(shaders[1].Get(), nullptr, 0u);
+    std::vector<std::pair<uint32_t, uint32_t>> ranges;
+    for (auto level = levels.rbegin(); level != levels.rend(); ++level)
+    {
+        ranges.emplace_back(static_cast<uint32_t>(refitJobs.size()), static_cast<uint32_t>(level->size()));
+        refitJobs.insert(refitJobs.end(), level->begin(), level->end());
+    }
+    const Buffer refitBuffer = make(refitJobs);
+    command->CSSetShaderResources(3u, 1u, refitBuffer.srv.GetAddressOf());
+    for (const auto& [first, count] : ranges)
+        dispatch(first, count, (count + 63u) / 64u);
+
+    const auto read = [&](const Buffer& from, auto& out)
+    {
+        D3D11_BUFFER_DESC desc{};
+        from.buffer->GetDesc(&desc);
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.BindFlags = 0u;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        desc.MiscFlags = 0u;
+        ComPtr<ID3D11Buffer> staging;
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        CHECK(ctx, SUCCEEDED(device->CreateBuffer(&desc, nullptr, &staging)));
+        command->CopyResource(staging.Get(), from.buffer.Get());
+        const bool ok = SUCCEEDED(command->Map(staging.Get(), 0u, D3D11_MAP_READ, 0u, &mapped));
+        CHECK(ctx, ok);
+        if (!ok)
+            return;
+        std::memcpy(out.data(), mapped.pData, out.size() * sizeof(out[0]));
+        command->Unmap(staging.Get(), 0u);
+    };
+    std::vector<collision::BvhTriangle> gotTriangles(triangles.size());
+    std::vector<collision::Bvh4Node> gotNodes(nodes.size());
+    read(targetTriangles, gotTriangles);
+    read(targetNodes, gotNodes);
+    float worst = 0.f;
+    size_t wrong = 0u;
+    for (size_t i = 0u; i < triangles.size(); ++i)
+    {
+        const collision::BvhTriangle &a = triangles[i], &b = gotTriangles[i];
+        for (int k = 0; k < 3; ++k)
+            worst = std::max({ worst, std::fabs(a.v0[k] - b.v0[k]), std::fabs(a.v1[k] - b.v1[k]), std::fabs(a.v2[k] - b.v2[k]) });
+        wrong += a.primitive != b.primitive ? 1u : 0u;
+    }
+    for (size_t i = 0u; i < nodes.size(); ++i)
+        for (int k = 0; k < 4; ++k)
+        {
+            const collision::Bvh4Node &a = nodes[i], &b = gotNodes[i];
+            wrong += a.child[k] != b.child[k] || a.count[k] != b.count[k] ? 1u : 0u;
+            worst = std::max({ worst, std::fabs(a.minX[k] - b.minX[k]), std::fabs(a.minY[k] - b.minY[k]), std::fabs(a.minZ[k] - b.minZ[k]),
+                               std::fabs(a.maxX[k] - b.maxX[k]), std::fabs(a.maxY[k] - b.maxY[k]), std::fabs(a.maxZ[k] - b.maxZ[k]) });
+        }
+    CHECK_EQ(ctx, wrong, static_cast<size_t>(0u));
+    CHECK(ctx, worst < 1e-5f);
+    // The kernels did move something.
+    CHECK(ctx, std::memcmp(gotTriangles.data(), scene.BlasTriangles().data(), gotTriangles.size() * sizeof(gotTriangles[0])) != 0);
+#else
+    (void)ctx;
+    std::fprintf(stdout, "  # test_gi.cpp: no DX11 backend, WARP skinning kernels skipped\n");
+#endif
+}
+
 } // namespace
 
 int RunGiTests()
@@ -4675,6 +5174,10 @@ int RunGiTests()
          .Add("Scene BVH from the ECS (MeshSceneBvh)", TestMeshSceneBvhFromWorld)
          .Add("Scene BVH: shared worlds, flag uploads and last user release", TestSharedSceneBvh)
          .Add("Scene BVH: shadow queries on CPU and WARP", TestShadowQueries)
+         .Add("Skinned BVH: random poses against brute force, hidden from GI", TestSkinnedBvhPoses)
+         .Add("Skinned BVH: shadow-only instances and the change list", TestShadowOnlyChangeList)
+         .Add("Skinned BVH from the ECS, job lists and palette uploads", TestSkinnedMeshSceneBvh)
+         .Add("Skinned BVH: skinning and refit kernels on WARP", TestSkinnedBvhKernelsOnWarp)
          .Add("Scene BVH: contact queries hit where the ray enters, on CPU and WARP", TestContactQueries)
          .Add("Contact shadows: screen, hybrid and ray on WARP", TestContactShadowModesOnWarp)
          .Add("Scene BVH timings (1000 / 10000 instances)", TestSceneBvhTimings)

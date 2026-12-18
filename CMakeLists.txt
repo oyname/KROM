@@ -212,6 +212,7 @@ add_library(engine_core STATIC
     src/collision/MeshBvh.cpp
     src/collision/SceneBvh.cpp
     src/collision/WideBvh.cpp
+    src/collision/SkinnedBvh.cpp
     # Platform
     src/platform/Window.cpp
     src/platform/DynamicModule.cpp
@@ -988,6 +989,8 @@ add_executable(krom_tests
     tests/test_ai_agent.cpp
     tests/test_meshlets.cpp
     tests/test_alpha_cutout.cpp)
+# test_renderer.cpp has more sections than a plain object file holds (C1128 in Debug).
+target_compile_options(krom_tests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/bigobj>)
 # The example scripts and layouts of the game UI run in test_ui.cpp.
 target_sources(krom_tests PRIVATE assets/examples/GameMenu.cpp assets/examples/HudExample.cpp assets/examples/NameEntry.cpp)
 target_compile_definitions(krom_tests PRIVATE KROM_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets/examples")

@@ -1594,6 +1594,12 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                         ",\"layers\":" + std::to_string(alpha.layers) +
                         ",\"capacity\":" + std::to_string(alpha.capacity) +
                         ",\"unsupported\":" + std::to_string(alpha.unsupported) + "}";
+                // Skinned meshes in the scene BVH (pass SceneBvhSkin).
+                const auto skinned = m_sceneBvhResources->GetSkinnedStats();
+                json += ",\"raySkinned\":{\"instances\":" + std::to_string(skinned.instances) +
+                        ",\"triangles\":" + std::to_string(skinned.triangles) +
+                        ",\"bones\":" + std::to_string(skinned.bones) +
+                        ",\"runs\":" + std::to_string(skinned.runs) + "}";
             }
             if (state.series)
             {

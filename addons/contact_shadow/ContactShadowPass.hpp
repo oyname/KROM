@@ -16,7 +16,7 @@ namespace engine::renderer::addons::contact_shadow {
 //   ScreenSpace: ray march through the depth buffer (all backends).
 //   Hybrid:      a ray through the scene BVH everywhere, and the depth march
 //                only where the ray passes a shadow caster the BVH lacks
-//                (skinned meshes, assets still loading, BLAS still building;
+//                (assets still loading, BLAS still building, skinned without a pose;
 //                MeshSceneBvh::MissingCasters). The result is the darker of both.
 //                Without such casters nearby it costs the same as Ray.
 //   Ray:         only the scene BVH ray. Misses what the BVH lacks.

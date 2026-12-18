@@ -1,6 +1,7 @@
 #pragma once
 #include "addons/mesh_renderer/MeshSceneBvh.hpp"
 #include "addons/scene_bvh/AlphaMaterials.hpp"
+#include "addons/scene_bvh/SkinnedBvhPass.hpp"
 #include "renderer/IDevice.hpp"
 #include "renderer/RenderFeatureInterfaces.hpp"
 #include <functional>
@@ -47,6 +48,9 @@ struct SceneBvhWorld
 {
     mesh_renderer::MeshSceneBvh bvh;
     SceneBvhGpu gpu;
+    // Poses of the skinned meshes; written by the pass that executes them, so
+    // also through a const world.
+    std::shared_ptr<SkinnedBvhGpu> skinned = std::make_shared<SkinnedBvhGpu>();
     uint64_t lastFrame = UINT64_MAX;
     uint64_t updates = 0u;
     bool ready = false;
@@ -78,9 +82,27 @@ public:
         std::lock_guard<std::mutex> lock(m_alphaStatsMutex);
         return m_alphaStats;
     }
+    // Likewise: skinned meshes in the BVH of the last updated world.
+    struct SkinnedStats
+    {
+        uint32_t instances = 0u;
+        uint32_t triangles = 0u;
+        uint32_t bones = 0u;
+        uint32_t runs = 0u;      // frames that moved them on the GPU so far
+    };
+    [[nodiscard]] SkinnedStats GetSkinnedStats() const
+    {
+        std::lock_guard<std::mutex> lock(m_alphaStatsMutex);
+        return m_skinnedStats;
+    }
     [[nodiscard]] size_t WorldCount() const { return m_worlds.size(); }
     std::shared_ptr<const SceneBvhWorld> Update(IDevice& device, const SceneExtractionContext& ctx);
     void Release(IDevice& device);
+    // Some world has (had) skinned casters: the graph needs the skinning pass.
+    // Stays on until the BVH is released, so the graph is not rebuilt whenever
+    // a character comes or goes.
+    [[nodiscard]] bool SkinnedPassNeeded() const noexcept { return m_skinnedPrograms.ready; }
+    [[nodiscard]] const SkinnedBvhPrograms& SkinnedPrograms() const noexcept { return m_skinnedPrograms; }
 
 private:
     bool Upload(IDevice& device, SceneBvhWorld& world);
@@ -90,8 +112,10 @@ private:
     std::vector<uint32_t> m_materialIds;
     std::vector<collision::GpuBvhInstance> m_scratch;
     AlphaMaterials m_alpha;
+    SkinnedBvhPrograms m_skinnedPrograms;
     mutable std::mutex m_alphaStatsMutex;
     AlphaMaterials::Stats m_alphaStats{};
+    SkinnedStats m_skinnedStats{};
 };
 
 // firstSlot 0: compute passes (t0..t3); BufSRVSlots::SceneBvhTlasNodes:

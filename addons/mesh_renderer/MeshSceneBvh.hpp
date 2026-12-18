@@ -3,7 +3,7 @@
 // KROM Engine - addons/mesh_renderer/MeshSceneBvh.hpp
 //
 // Feeds collision::SceneBvh from the scene: one instance per visible submesh of
-// every active entity with a MeshComponent, except skinned meshes. The BLAS of
+// every active entity with a MeshComponent. The BLAS of
 // each (mesh asset, submesh, geometry revision) is built once, in the
 // background when a job system is set, and shared by all instances; an instance
 // whose BLAS is not ready yet is left out of the TLAS until it is.
@@ -13,11 +13,17 @@
 // of the scene, and gizmos rescale with the camera every frame.
 // Instance keys are (EntityID::value << 32) | submesh; the material id is the
 // MaterialHandle value the renderer would use for that submesh.
+// Skinned meshes (SkinnedSupport::Ready) get an instance with a copy of the
+// BLAS of their own, which the GPU moves into the pose each frame
+// (collision/SkinnedBvh.hpp); SkinnedInstances() and Bones() say how. Only
+// shadow and contact queries see them (kSceneBvhInstanceShadowOnly). Without
+// support they are left out.
 // MissingCasters() lists the shadow casters that are drawn but not in the BVH
 // (skinned, asset not loaded, BLAS still building): ray-traced effects that need
 // them fall back to screen-space methods inside these boxes.
 // =============================================================================
 #include "collision/SceneBvh.hpp"
+#include "collision/SkinnedBvh.hpp"
 #include "core/Types.hpp"
 #include "core/Math.hpp"
 #include "renderer/RenderLayers.hpp"
@@ -47,6 +53,14 @@ public:
     [[nodiscard]] virtual uint64_t Version() const noexcept = 0;
 };
 
+// Can the caller move skinned geometry into its pose?
+enum class SkinnedSupport : uint8_t
+{
+    None,      // no: skinned casters are missing casters
+    Pending,   // from a later update on: they also count as still building
+    Ready,
+};
+
 class MeshSceneBvh
 {
 public:
@@ -70,7 +84,8 @@ public:
     // instance is opaque.
     void Update(const ecs::World& world, const assets::AssetRegistry& registry,
                 const renderer::MaterialSystem* materials = nullptr,
-                IAlphaMaterials* alphaMaterials = nullptr);
+                IAlphaMaterials* alphaMaterials = nullptr,
+                SkinnedSupport skinned = SkinnedSupport::None);
 
     [[nodiscard]] const collision::SceneBvh& Scene() const noexcept { return m_scene; }
 
@@ -82,6 +97,19 @@ public:
     };
     // From the last Update(); one entry per entity, not per submesh.
     [[nodiscard]] const std::vector<MissingCaster>& MissingCasters() const noexcept { return m_missingCasters; }
+    // Instances of the last Update() whose BLAS copy has to follow a pose.
+    struct SkinnedInstance
+    {
+        uint64_t key = 0u;                  // SceneBvhInstanceDesc::key
+        std::shared_ptr<const collision::SkinnedBvhSource> source;
+        std::shared_ptr<const collision::MeshBvh> blas;   // the instance's own copy
+        uint32_t firstBone = 0u;            // into Bones()
+        uint32_t boneCount = 0u;
+    };
+    [[nodiscard]] const std::vector<SkinnedInstance>& SkinnedInstances() const noexcept { return m_skinnedInstances; }
+    [[nodiscard]] const std::vector<collision::GpuBoneMatrix>& Bones() const noexcept { return m_bones; }
+    // The last Update() met a skinned caster with a pose (whatever the support).
+    [[nodiscard]] bool SkinnedCastersSeen() const noexcept { return m_skinnedCastersSeen; }
     [[nodiscard]] uint32_t PendingBlasBuilds() const;
     // From the last Update(): shadow-casting meshes left out because a BLAS of
     // theirs is still building (part of MissingCasters). Ray-traced shadows
@@ -126,6 +154,17 @@ private:
         uint32_t unusedUpdates = 0u;
         // For alpha-tested instances, made when the first one asks.
         std::shared_ptr<const std::vector<collision::BvhTriangleUv>> alphaUvs;
+        // For skinned instances, likewise; skinChecked without a source: the
+        // submesh has no skinning data and is drawn rigid.
+        std::shared_ptr<const collision::SkinnedBvhSource> skin;
+        bool     skinChecked = false;
+    };
+    // The BLAS copy of one skinned instance, kept while the instance lives.
+    struct SkinnedBlas
+    {
+        std::shared_ptr<const collision::MeshBvh> source;
+        std::shared_ptr<const collision::MeshBvh> copy;
+        uint64_t lastUpdate = 0u;
     };
 
     bool CollectFinishedBuilds();   // true when a build was applied
@@ -141,6 +180,11 @@ private:
     std::vector<MissingCaster>               m_missingCasters;
     std::vector<MaterialHandle>              m_alphaMaterialsUsed;
     uint64_t                                 m_lastAlphaVersion = 0u;
+    std::vector<SkinnedInstance>             m_skinnedInstances;
+    std::vector<collision::GpuBoneMatrix>    m_bones;
+    std::unordered_map<uint64_t, SkinnedBlas> m_skinnedBlas;   // by instance key
+    bool                                     m_skinnedCastersSeen = false;
+    SkinnedSupport                           m_lastSkinned = SkinnedSupport::None;
     collision::SceneBvh                      m_scene;
     uint64_t                                 m_updateCounter = 0u;
     // What the last full update saw (MeshSceneCache::ContentVersion and its inputs).
