@@ -34,6 +34,11 @@ struct ProjectRenderSettings
     bool brdfBurleyDiffuse = true;
     bool specularAntiAliasing = true;      // geometric specular AA (HLSL backends)
     bool specularOcclusion = true;
+    // GPU occlusion culling of the opaque objects of the main views, and per
+    // meshlet as its second stage (forward add-on, GpuDrawSettings). Only on
+    // devices with indirect draws; elsewhere everything draws as before.
+    bool occlusionCulling = true;
+    bool meshletCulling = true;
     // Screen-space reflections (SSR add-on).
     bool  ssrEnabled = true;
     float ssrIntensity = 1.0f;
@@ -246,6 +251,8 @@ inline void ReadRenderSettingKeys(const serialization::JsonValue& object, Projec
     flag("brdfBurleyDiffuse", out.brdfBurleyDiffuse);
     flag("specularAntiAliasing", out.specularAntiAliasing);
     flag("specularOcclusion", out.specularOcclusion);
+    flag("occlusionCulling", out.occlusionCulling);
+    flag("meshletCulling", out.meshletCulling);
     auto number = [&](const char* key, float& value, float lo, float hi) {
         if (const auto* v = object.Get(key); v && v->IsNumber())
             value = std::clamp(static_cast<float>(v->numVal), lo, hi);
@@ -456,6 +463,8 @@ inline void WriteProjectSettings(serialization::JsonWriter& out, const ProjectSe
     out.WriteBool("brdfBurleyDiffuse", settings.rendering.brdfBurleyDiffuse);
     out.WriteBool("specularAntiAliasing", settings.rendering.specularAntiAliasing);
     out.WriteBool("specularOcclusion", settings.rendering.specularOcclusion);
+    out.WriteBool("occlusionCulling", settings.rendering.occlusionCulling);
+    out.WriteBool("meshletCulling", settings.rendering.meshletCulling);
     out.WriteBool("ssrEnabled", settings.rendering.ssrEnabled);
     out.WriteFloat("ssrIntensity", settings.rendering.ssrIntensity);
     out.WriteFloat("ssrMaxRoughness", settings.rendering.ssrMaxRoughness);

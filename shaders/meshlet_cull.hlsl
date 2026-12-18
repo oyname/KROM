@@ -75,6 +75,7 @@ cbuffer MeshletView : register(b3)
 };
 
 #define MESHLET_VIEW_STATS 1u
+#define MESHLET_VIEW_NO_HIZ 2u
 #define MESHLET_JOB_CONE 1u
 
 KROM_BUFFER_SRV(StructuredBuffer<Meshlet>, gMeshlets, 10);
@@ -214,7 +215,7 @@ void main(uint3 id : SV_DispatchThreadID)
             visible = false;
     }
 #if defined(KROM_MESHLET_PHASE2)
-    if (visible)
+    if (visible && (gViewCounts.z & MESHLET_VIEW_NO_HIZ) == 0u)
         visible = BoxVisible(center, float3(radius, radius, radius), gViewProj, gLayout, gPyramid, gDepthSize.xy);
 #endif
     if (!visible)

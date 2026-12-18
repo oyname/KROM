@@ -389,6 +389,12 @@ struct GpuOcclusion::View
     // Freeze: the visibility of the last update is kept; false until an update
     // ran with freeze on (after a reset there is nothing to keep).
     bool frozenValid = false;
+    bool frozenThisFrame = false;     // phase 1 of this frame kept the visibility
+    // Camera the meshlet stage culls against: this frame's, while frozen the one of
+    // the last unfrozen frame (so flying around shows what the meshlets dropped).
+    float meshletViewProj[16]{};
+    float meshletCamera[3]{};
+    float meshletForward[3]{};
     uint32_t stateIndex = 0u;
     BufferHandle instancesBuffer;
     BufferHandle itemsBuffer;
@@ -742,6 +748,7 @@ bool GpuOcclusion::RecordPhase1(IDevice& device, ICommandList& cmd, const FrameI
     const bool freeze = frozen.freeze;
     const bool runUpdate = frozen.runUpdate;
     view.frozenValid = frozen.frozenValid;
+    view.frozenThisFrame = freeze;
 
     CullConstants c{};
     std::memcpy(c.viewProj, in.viewProj, sizeof(c.viewProj));
@@ -1004,13 +1011,21 @@ void GpuOcclusion::RecordMeshletPhase1(IDevice& device, ICommandList& cmd, View&
     ms.cpuJobs.clear();
     ms.pool = pool;
     ms.threads = 0u;
+    // Frozen: the camera of the last unfrozen frame (planes and cone, no Hi-Z).
+    if (!view.frozenThisFrame)
+    {
+        std::memcpy(view.meshletViewProj, in.viewProj, sizeof(view.meshletViewProj));
+        std::memcpy(view.meshletCamera, in.cameraPosition, sizeof(view.meshletCamera));
+        std::memcpy(view.meshletForward, in.cameraForward, sizeof(view.meshletForward));
+    }
+    const float* cullViewProj = view.meshletViewProj;
     // The cone test runs in object space: the camera per object, for an orthographic
     // view the direction of the rays instead of a position.
     MeshletCullView coneView{};
-    coneView.cameraPosition[0] = in.cameraPosition[0];
-    coneView.cameraPosition[1] = in.cameraPosition[1];
-    coneView.cameraPosition[2] = in.cameraPosition[2];
-    coneView.projection = MeshletClassifyProjection(in.viewProj, in.cameraForward, coneView.viewDirection);
+    coneView.cameraPosition[0] = view.meshletCamera[0];
+    coneView.cameraPosition[1] = view.meshletCamera[1];
+    coneView.cameraPosition[2] = view.meshletCamera[2];
+    coneView.projection = MeshletClassifyProjection(cullViewProj, view.meshletForward, coneView.viewDirection);
     for (size_t i = 0u; i < items.size(); ++i)
     {
         if (plan.firstIndex[i] == kMeshletNoRange)
@@ -1050,15 +1065,15 @@ void GpuOcclusion::RecordMeshletPhase1(IDevice& device, ICommandList& cmd, View&
     cbDesc.initialState = ResourceState::ConstantBuffer;
 
     MeshletCullViewConstants vc{};
-    std::memcpy(vc.viewProj, in.viewProj, sizeof(vc.viewProj));
-    MeshletFrustumPlanes(in.viewProj, vc.planes);
-    vc.cameraPosition[0] = in.cameraPosition[0];
-    vc.cameraPosition[1] = in.cameraPosition[1];
-    vc.cameraPosition[2] = in.cameraPosition[2];
+    std::memcpy(vc.viewProj, in.viewProj, sizeof(vc.viewProj));   // Hi-Z: this frame's depth
+    MeshletFrustumPlanes(cullViewProj, vc.planes);
+    vc.cameraPosition[0] = view.meshletCamera[0];
+    vc.cameraPosition[1] = view.meshletCamera[1];
+    vc.cameraPosition[2] = view.meshletCamera[2];
     ms.stats = in.meshletStats;
     vc.counts[0] = jobCount;
     vc.counts[1] = view.itemCount;
-    vc.counts[2] = ms.stats ? kMeshletViewStats : 0u;
+    vc.counts[2] = (ms.stats ? kMeshletViewStats : 0u) | (view.frozenThisFrame ? kMeshletViewNoHiZ : 0u);
     vc.counts[3] = ms.threads;
     vc.depthSize[0] = static_cast<float>(in.depthWidth);
     vc.depthSize[1] = static_cast<float>(in.depthHeight);

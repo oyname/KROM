@@ -22,7 +22,8 @@ struct GpuDrawSettings
     std::atomic<uint64_t> indirectDraws{ 0u };
 
     // GPU occlusion culling of the opaque objects of the main views
-    // (GpuOcclusion.hpp); off by default. Freeze keeps the visible set of the
+    // (GpuOcclusion.hpp); off here, the owner sets it from the project settings
+    // (ProjectRenderSettings::occlusionCulling, on by default). Freeze keeps the visible set of the
     // moment (debug: fly around and see what was culled).
     std::atomic<bool> occlusionCulling{ false };
     std::atomic<bool> occlusionFreeze{ false };

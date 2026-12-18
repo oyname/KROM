@@ -1293,6 +1293,19 @@ void TestMeshletKernelsOnWarp(test::TestContext& ctx)
     CHECK_EQ(ctx, record(a, 2u, 1u)[0], 0u);
     CHECK_EQ(ctx, record(a, 1u, 1u)[0], 0u);
     CHECK_EQ(ctx, record(a, 2u, 1u)[1], 1u);
+
+    // Frozen culling: no Hi-Z test, the wall no longer hides anything; planes and
+    // cone still cull (the same set as against the sky).
+    viewConstants.counts[2] = mc::kMeshletViewStats | mc::kMeshletViewNoHiZ;
+    viewCb = w.Make(&viewConstants, static_cast<UINT>((sizeof(viewConstants) + 15u) & ~size_t(15u)),
+                    D3D11_BIND_CONSTANT_BUFFER, 0u, 0u);
+    run(0u, wallSrv.Get());
+    run(2u, wallSrv.Get());
+    run(4u, wallSrv.Get());
+    a = w.Read(args.Get(), argsBytes);
+    idx = w.Read(indices.Get(), totalIndices * 4u);
+    CHECK_EQ(ctx, record(a, 2u, 1u)[0], expectedIndices);
+    CHECK(ctx, trianglesOf(idx, 0u, record(a, 2u, 1u)[0]) == expected);
     ID3D11UnorderedAccessView* noUav[3] = {};
     w.context->CSSetUnorderedAccessViews(0u, 3u, noUav, nullptr);
 #else

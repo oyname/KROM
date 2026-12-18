@@ -54,6 +54,10 @@ struct alignas(16) MeshletCullViewConstants
 static_assert(sizeof(MeshletCullViewConstants) % 16u == 0u);
 
 inline constexpr uint32_t kMeshletViewStats = 1u;
+// Culling frozen (GpuDrawSettings::occlusionFreeze): the planes and the cone
+// camera are those of the frozen frame, no Hi-Z test (the pyramid is this
+// frame's, it does not fit the frozen camera).
+inline constexpr uint32_t kMeshletViewNoHiZ = 2u;
 inline constexpr uint32_t kMeshletJobCone = 1u;
 // Threads of one dispatch at most (65535 groups of 64).
 inline constexpr uint32_t kMeshletMaxThreads = 65535u * 64u;
