@@ -3273,11 +3273,7 @@ namespace engine::renderer::vulkan {
         texture.stateRecord.lastSubmissionFenceValue = std::max(texture.stateRecord.lastSubmissionFenceValue,
             lastSubmissionFenceValue);
 
-        VkImageLayout authoritativeLayout = GetAuthoritativeImageLayout(state);
-        if (texture.presentProxy && authoritativeLayout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR)
-            authoritativeLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-        if (authoritativeLayout != VK_IMAGE_LAYOUT_UNDEFINED)
-            texture.layout = authoritativeLayout;
+        texture.layout = GetAuthoritativeTextureLayout(texture);
     }
 
     ResourceStateRecord VulkanDevice::QueryBufferState(BufferHandle handle) const

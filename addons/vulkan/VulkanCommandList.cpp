@@ -1921,9 +1921,8 @@ void VulkanCommandList::TransitionResource(TextureHandle texture, ResourceState 
     if (before != ResourceState::Unknown && before != ResourceState::Common)
     {
         tex->stateRecord.currentState = before;
-        const VkImageLayout explicitLayout = m_device->GetAuthoritativeImageLayout(before);
-        if (explicitLayout != VK_IMAGE_LAYOUT_UNDEFINED)
-            tex->layout = explicitLayout;
+        // Per texture, not per state: "Present" of the stand-in backbuffer is TRANSFER_SRC.
+        tex->layout = m_device->GetAuthoritativeTextureLayout(*tex);
     }
 
     TransitionTexture(texture, ToVkImageLayout(after), ToVkAccessFlags(after), ToVkPipelineStage(after), after);
