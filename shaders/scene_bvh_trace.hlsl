@@ -367,6 +367,21 @@ bool TraceShadow(float3 origin, float3 direction, float tMin, float tMax, uint t
     return false;
 }
 
+// Any caster face, front or back, as the raster shadow pass sees it (it draws
+// both faces, RenderPassRegistry). Point/spot ray shadows use it, so a
+// single-sided or open mesh (a lamp housing, a wall plane) shadows as it does
+// in the shadow map. The light's own lamp mesh is left to the caller's tMax.
+bool TraceShadowBothFaces(float3 origin, float3 direction, float tMin, float tMax, uint tlasNodeCount,
+                          inout TraceStats stats)
+{
+    if (tlasNodeCount == 0u)
+        return false;
+    const float3 invDir = BvhSafeInverse(direction);
+    const float closest = tMax;
+    BVH4_TRAVERSE(BVH_QUERY_CONTACT, return true;)
+    return false;
+}
+
 // Distance for contact falloff, without a normal or barycentrics.
 bool TraceShadowClosest(float3 origin, float3 direction, float tMin, float tMax, uint tlasNodeCount,
                         out float distanceToHit, inout TraceStats stats)
