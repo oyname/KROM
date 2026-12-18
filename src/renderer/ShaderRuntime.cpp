@@ -56,6 +56,21 @@ bool ShaderRuntime::SupportsShadowMask(ShaderHandle fragmentShaderAsset) const
     return supported;
 }
 
+bool ShaderRuntime::SupportsShadowRay(ShaderHandle fragmentShaderAsset) const
+{
+    if (!m_assets || !fragmentShaderAsset.IsValid())
+        return false;
+    const auto cached = m_shadowRaySupport.find(fragmentShaderAsset);
+    if (cached != m_shadowRaySupport.end())
+        return cached->second;
+    const assets::ShaderAsset* asset = m_assets->shaders.Get(fragmentShaderAsset);
+    const bool supported = asset &&
+        asset->sourceLanguage == assets::ShaderSourceLanguage::HLSL &&
+        asset->sourceCode.find("KROM_SHADOW_RAY") != std::string::npos;
+    m_shadowRaySupport.emplace(fragmentShaderAsset, supported);
+    return supported;
+}
+
 bool ShaderRuntime::RequireRenderThread(const char* opName) const noexcept
 {
     if (IsRenderThread())

@@ -115,6 +115,14 @@ uint64_t ComputeProbeInputHash(const ecs::World& world, EntityID probeEntity)
             e.F(light.spotInnerDeg);
             e.F(light.spotOuterDeg);
             e.U32(light.castShadows ? 1u : 0u);
+            // Probe captures render like the main view, so a ray-traced shadow
+            // (hard, other near-light behaviour) is part of the bake. Only
+            // hashed when set: bakes of Map lights keep their stored hash.
+            if (light.type != LightType::Directional && light.shadowSettings.method != ShadowMethod::Map)
+            {
+                e.Str("shadowMethod");
+                e.U32(static_cast<uint32_t>(light.shadowSettings.method));
+            }
             e.Transform(xf);
             scene += e.h;
         });

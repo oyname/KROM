@@ -43,6 +43,7 @@ std::vector<std::string> BuildVariantDefines(assets::ShaderTargetProfile target,
     if (HasFlag(flags, ShaderVariantFlag::SsrOutput))     defines.emplace_back("KROM_SSR_OUTPUT");
     if (HasFlag(flags, ShaderVariantFlag::ShadowPcss))    defines.emplace_back("KROM_SHADOW_PCSS");
     if (HasFlag(flags, ShaderVariantFlag::ShadowMask))    defines.emplace_back("KROM_SHADOW_MASK");
+    if (HasFlag(flags, ShaderVariantFlag::ShadowRay))     defines.emplace_back("KROM_SHADOW_RAY");
     return defines;
 }
 

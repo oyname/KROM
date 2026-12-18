@@ -742,6 +742,9 @@ enum class ShaderVariantFlag : uint64_t
     // KROM_SHADOW_MASK (prototype): the opaque pass reads the shadow of lights
     // 0..3 from the shadow mask pass instead of filtering the shadow maps.
     ShadowMask       = 1ull << 25,
+    // KROM_SHADOW_RAY (experimental): point/spot lights with ShadowMethod::Ray
+    // trace the scene BVH in the Forward+ passes instead of sampling the atlas.
+    ShadowRay        = 1ull << 26,
 };
 
 static_assert(static_cast<uint64_t>(ShaderVariantFlag::NormalMapBC5) == (1ull << 17),

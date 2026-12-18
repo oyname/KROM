@@ -17,7 +17,8 @@ struct GpuShadowLightData
 {
     float4 meta;
     float4 extra;
-    float4 params;   // x = ShadowFilter, y = lightSize, z = shadow mask channel or -1 (addons/shadow/ShadowFeature.cpp)
+    float4 params;   // x = ShadowFilter, y = lightSize, z = shadow mask channel or -1,
+                     // w = TLAS node count of a ray-traced light (no views) (addons/shadow/ShadowFeature.cpp)
 };
 
 struct GpuShadowViewData
@@ -42,6 +43,12 @@ KROM_BUFFER_SRV(StructuredBuffer<uint4>, forwardPlusTileHeaders, 11);
 KROM_BUFFER_SRV(StructuredBuffer<uint>, forwardPlusLightIndices, 12);
 KROM_BUFFER_SRV(StructuredBuffer<GpuShadowLightData>, shadowLights, 14);
 KROM_BUFFER_SRV(StructuredBuffer<GpuShadowViewData>, shadowViews, 15);
+#ifdef KROM_SHADOW_RAY
+// Ray-traced point/spot shadows (ShadowMethod::Ray): the scene BVH at
+// t24..t27 (BufSRVSlots::SceneBvhTlasNodes), above the material textures.
+#define KROM_SCENE_BVH_HIGH_SLOTS 1
+#include "scene_bvh_trace.hlsl"
+#endif
 
 SamplerState             sLinear       : register(s0);
 SamplerState             sClamp        : register(s1);
@@ -634,6 +641,10 @@ float KromEvaluateLightShadow(uint lightIndex, GpuLightData light, float type, f
     // here held four more registers across the whole selection).
     uint shadowViewIndexBlend = 0u;
     float shadowBlendWeight = 0.0f;
+#ifdef KROM_SHADOW_RAY
+    uint rayTlasNodeCount = 0u;
+    float rayStrength = 0.0f;
+#endif
     [loop]
     for (uint shadowIndex = 0u; shadowIndex < shadowBufferLightCount; ++shadowIndex)
     {
@@ -645,6 +656,17 @@ float KromEvaluateLightShadow(uint lightIndex, GpuLightData light, float type, f
 
         const uint firstViewIndex = (uint)(shadowExtra.x + 0.5f);
         const uint viewCount = (uint)(shadowExtra.y + 0.5f);
+        if (viewCount == 0u)
+        {
+            // No shadow map: a ray-traced light (params.w = TLAS node count),
+            // traced after the loop. Without KROM_SHADOW_RAY (its variant
+            // still compiling, the shadow mask pass) it stays unshadowed.
+#ifdef KROM_SHADOW_RAY
+            rayTlasNodeCount = (uint)(shadowLight.params.w + 0.5f);
+            rayStrength = saturate(shadowMeta.w);
+#endif
+            break;
+        }
         if (viewCount >= 6u)
         {
             const uint faceIndex = ChoosePointShadowFace(positionWS - light.positionWS.xyz);
@@ -749,6 +771,37 @@ float KromEvaluateLightShadow(uint lightIndex, GpuLightData light, float type, f
         KromSelectShadowFilter(shadowLight.params);
         break;
     }
+
+#ifdef KROM_SHADOW_RAY
+    if (rayTlasNodeCount > 0u && rayStrength > 0.0f)
+    {
+        // Hard shadow: one any-hit ray through the scene BVH to the light.
+        const float3 toLight = light.positionWS.xyz - positionWS;
+        const float lightDistance = length(toLight);
+        if (lightDistance > 1e-3f)
+        {
+            // Off the surface, towards the light's side (two-sided surfaces);
+            // the depth of distant pixels is coarse, so the offset grows. Never
+            // more than a quarter of the way to the light (a light close to
+            // the surface would otherwise end up behind the origin).
+            const float3 n = dot(geomN, toLight) < 0.0f ? -geomN : geomN;
+            const float offset = min(0.01f + 0.001f * length(cameraPositionWS.xyz - positionWS),
+                                     0.25f * lightDistance);
+            const float3 origin = positionWS + n * offset;
+            // Direction and length from the moved origin, so the ray still
+            // ends at the light.
+            const float3 originToLight = light.positionWS.xyz - origin;
+            const float rayLength = length(originToLight);
+            // Stop short of the light, which often sits inside its lamp mesh
+            // (the shadow maps clip it with their 0.1 near plane).
+            const float tMax = rayLength - min(0.1f, 0.5f * rayLength);
+            TraceStats rayStats = TraceStatsZero();
+            if (rayLength > 1e-4f &&
+                TraceShadow(origin, originToLight / rayLength, 0.0f, tMax, rayTlasNodeCount, rayStats))
+                visibility = 1.0f - rayStrength;
+        }
+    }
+#endif
 
     if (shadowSelected)
     {

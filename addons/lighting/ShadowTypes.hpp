@@ -23,6 +23,20 @@ enum class ShadowFilter : uint8_t
     Tent7x7 = 5,
 };
 
+// Where the shadow of a point or spot light comes from.
+//   Map: shadow map in the atlas (point: six cube faces, spot: one view).
+//   Ray: experimental, a ray per pixel through the scene BVH to the light in
+//        the Forward+ shaders (hard shadow, opaque geometry; skinned meshes are
+//        not in the BVH, alpha masks count as opaque). No atlas tile. Falls back
+//        to Map on backends without compute, without Forward+ and until the
+//        scene BVH is built. Directional lights always use Map.
+enum class ShadowMethod : uint8_t
+{
+    Map = 0,
+    Ray = 1,
+};
+inline constexpr uint8_t kShadowMethodMax = static_cast<uint8_t>(ShadowMethod::Ray);
+
 // Highest valid ShadowFilter value; values read from files are clamped to it.
 inline constexpr uint8_t kShadowFilterMax = static_cast<uint8_t>(ShadowFilter::Tent7x7);
 
@@ -57,6 +71,7 @@ struct ShadowSettings
     // Screen-space contact shadows (contact shadow add-on). Only the first
     // directional light with shadows and this flag gets them.
     bool         contactShadows = true;
+    ShadowMethod method         = ShadowMethod::Map;   // point and spot lights only
 };
 
 // Scene defaults for a new sun: 4 cascades, an even split between uniform and

@@ -37,6 +37,7 @@ void MeshSceneBvh::Clear()
     m_blas.clear();
     m_descs.clear();
     m_missingCasters.clear();
+    m_buildingShadowCasters = 0u;
     m_scene.Clear();
     m_hasLastUpdate = false;
     std::lock_guard<std::mutex> lock(m_shared->mutex);
@@ -142,6 +143,7 @@ void MeshSceneBvh::Update(const ecs::World& world, const assets::AssetRegistry& 
 
     m_descs.clear();
     m_missingCasters.clear();
+    m_buildingShadowCasters = 0u;
     // Drawn and casting shadows, but not in the BVH (or not yet).
     const auto missing = [&](const MeshSceneEntry& mesh)
     {
@@ -203,6 +205,8 @@ void MeshSceneBvh::Update(const ecs::World& world, const assets::AssetRegistry& 
                 {
                     missing(mesh);
                     listed = true;
+                    if (mesh.castShadows)
+                        ++m_buildingShadowCasters;
                 }
                 continue;   // building, or empty
             }

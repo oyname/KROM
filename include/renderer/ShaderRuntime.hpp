@@ -216,6 +216,11 @@ public:
     // declare it; reset per view by the shadow feature.
     void SetShadowMaskActive(bool active) noexcept { m_shadowMaskActive = active; }
     [[nodiscard]] bool IsShadowMaskActive() const noexcept { return m_shadowMaskActive; }
+    // Whether a point/spot light of the view being rendered traces the scene
+    // BVH (ShadowMethod::Ray). The Forward+ opaque and transparent passes then
+    // use the KROM_SHADOW_RAY variant; reset per view by the shadow feature.
+    void SetShadowRayActive(bool active) noexcept { m_shadowRayActive = active; }
+    [[nodiscard]] bool IsShadowRayActive() const noexcept { return m_shadowRayActive; }
     [[nodiscard]] const EnvironmentRuntimeState& GetEnvironmentState() const noexcept { return m_environment; }
     [[nodiscard]] bool HasIBL() const noexcept { return m_environment.active; }
 
@@ -239,6 +244,8 @@ public:
     [[nodiscard]] bool SupportsShadowPcss(ShaderHandle fragmentShaderAsset) const;
     // True when the fragment shader asset declares the KROM_SHADOW_MASK variant.
     [[nodiscard]] bool SupportsShadowMask(ShaderHandle fragmentShaderAsset) const;
+    // True when the fragment shader asset declares the KROM_SHADOW_RAY variant.
+    [[nodiscard]] bool SupportsShadowRay(ShaderHandle fragmentShaderAsset) const;
 
 private:
     struct RuntimeSamplerSet
@@ -277,10 +284,12 @@ private:
     uint32_t m_targetExtraColorCount = 0u;
     bool     m_shadowPcssActive = false;
     bool     m_shadowMaskActive = false;
+    bool     m_shadowRayActive = false;
     // Fragment shader assets whose source handles KROM_SSR_OUTPUT.
     mutable std::unordered_map<ShaderHandle, bool> m_ssrOutputSupport;
     mutable std::unordered_map<ShaderHandle, bool> m_shadowPcssSupport;
     mutable std::unordered_map<ShaderHandle, bool> m_shadowMaskSupport;
+    mutable std::unordered_map<ShaderHandle, bool> m_shadowRaySupport;
     uint64_t m_environmentRevision = 1ull;
     std::unordered_map<ShaderHandle, ShaderAssetStatus> m_shaderAssets;
     ShaderVariantCache m_variantCache;

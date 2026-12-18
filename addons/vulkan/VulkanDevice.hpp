@@ -907,6 +907,8 @@ namespace engine::renderer::vulkan {
         VkQueryPool m_timestampQueryPool = VK_NULL_HANDLE;
         float m_timestampPeriod = 1.0f;
         uint64_t m_maxStorageBufferRange = 128ull << 20u;   // VkPhysicalDeviceLimits::maxStorageBufferRange
+        uint32_t m_maxPerStageStorageBuffers = UINT32_MAX;  // VkPhysicalDeviceLimits::maxPerStageDescriptorStorageBuffers
+        uint32_t m_maxSetStorageBuffers = UINT32_MAX;       // VkPhysicalDeviceLimits::maxDescriptorSetStorageBuffers
         bool m_timestampSupported = false;
         std::vector<bool> m_timestampWritten;
 

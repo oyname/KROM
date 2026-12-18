@@ -1975,6 +1975,10 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
         shadowConfig.maxShadowLights = config.maxShadowLights;
         shadowConfig.maxShadowViews = config.maxShadowViews;
         shadowConfig.quality = m_shadowQuality;
+        // Made here: ray-traced point/spot shadows trace it (registered below).
+        m_sceneBvhResources = std::make_shared<renderer::addons::scene_bvh::SceneBvhResources>();
+        shadowConfig.sceneBvh = m_sceneBvhResources;
+        shadowConfig.forwardPlus = m_forwardPlusActive;
 
         if (!renderSystem.RegisterFeature(addons::mesh_renderer::CreateMeshRendererFeature()) ||
             !renderSystem.RegisterFeature(addons::lighting::CreateLightingFeature()) ||
@@ -1992,7 +1996,6 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
                 return false;
             }
         }
-        m_sceneBvhResources = std::make_shared<renderer::addons::scene_bvh::SceneBvhResources>();
         if (!renderSystem.RegisterFeature(renderer::addons::scene_bvh::CreateSceneBvhFeature(m_sceneBvhResources)))
         {
             Debug::LogError("Failed to register scene BVH feature");

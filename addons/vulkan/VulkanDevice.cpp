@@ -615,6 +615,8 @@ namespace engine::renderer::vulkan {
         vkGetPhysicalDeviceProperties(m_physicalDevice, &deviceProps);
         m_timestampPeriod = deviceProps.limits.timestampPeriod;
         m_maxStorageBufferRange = deviceProps.limits.maxStorageBufferRange;
+        m_maxPerStageStorageBuffers = deviceProps.limits.maxPerStageDescriptorStorageBuffers;
+        m_maxSetStorageBuffers = deviceProps.limits.maxDescriptorSetStorageBuffers;
         m_timestampSupported = (m_graphicsQueueFamily < familyCount)
             && (families[m_graphicsQueueFamily].timestampValidBits > 0u);
         const auto familyBits = [&](uint32_t family) { return family < familyCount ? families[family].timestampValidBits : 0u; };
@@ -883,6 +885,28 @@ namespace engine::renderer::vulkan {
                 binding.stageFlags = stageFlags;
                 bindings.push_back(binding);
             }
+        }
+
+        // The one set holds all storage buffers (UAVs and buffer SRVs): name
+        // the limit instead of a bare vkCreateDescriptorSetLayout failure.
+        {
+            uint32_t perStage[3] = {};   // vertex, fragment, compute
+            uint32_t total = 0u;
+            for (const VkDescriptorSetLayoutBinding& b : bindings)
+            {
+                if (b.descriptorType != VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
+                    continue;
+                ++total;
+                perStage[0] += (b.stageFlags & VK_SHADER_STAGE_VERTEX_BIT) ? 1u : 0u;
+                perStage[1] += (b.stageFlags & VK_SHADER_STAGE_FRAGMENT_BIT) ? 1u : 0u;
+                perStage[2] += (b.stageFlags & VK_SHADER_STAGE_COMPUTE_BIT) ? 1u : 0u;
+            }
+            const uint32_t maxStage = std::max({ perStage[0], perStage[1], perStage[2] });
+            if (maxStage > m_maxPerStageStorageBuffers || total > m_maxSetStorageBuffers)
+                Debug::LogError("VulkanDevice: the engine set layout needs %u storage buffers per stage "
+                                "(vertex %u, fragment %u, compute %u) and %u per set; the device allows %u and %u",
+                                maxStage, perStage[0], perStage[1], perStage[2], total,
+                                m_maxPerStageStorageBuffers, m_maxSetStorageBuffers);
         }
 
         // VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT für alle STORAGE_IMAGE-Slots

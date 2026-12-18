@@ -35,6 +35,17 @@
 namespace engine::renderer::addons::forward {
     namespace {
 
+        // Ray-traced point/spot shadows (KROM_SHADOW_RAY): the scene BVH the
+        // shadow feature took for this view, at t24..t27. Without ray lights
+        // the slots are cleared, so no buffer of another frame stays bound.
+        void BindShadowRaySceneBvh(ICommandList& cmd, const engine::addons::shadow::ShadowFrameData& shadow)
+        {
+            for (uint32_t b = 0u; b < BufSRVSlots::SceneBvhCount; ++b)
+                cmd.SetShaderResource(BufSRVSlots::SceneBvhTlasNodes + b,
+                                      shadow.gpu.rayLightCount > 0u ? shadow.gpu.sceneBvh[b] : BufferHandle::Invalid(),
+                                      ShaderStageMask::Fragment);
+        }
+
         bool CanUseStructuredPerObject(const DrawItem& item,
                                        RenderPassID passId,
                                        const MaterialSystem& materials,
@@ -1936,6 +1947,9 @@ float4 main(PSInput IN) : SV_TARGET
                                         m_forwardPlusResources->tileIndexBuffer,
                                         shadowData ? shadowData->gpu.lightBuffer : BufferHandle::Invalid(),
                                         shadowData ? shadowData->gpu.viewBuffer : BufferHandle::Invalid() };
+                                    // Ray-traced point/spot shadows: the scene BVH they trace.
+                                    if (shadowData)
+                                        BindShadowRaySceneBvh(*execCtx.cmd, *shadowData);
                                     if (lightBuffer.IsValid())
                                         execCtx.cmd->SetShaderResource(BufSRVSlots::LightBuffer,
                                                                        lightBuffer,
@@ -2020,10 +2034,17 @@ float4 main(PSInput IN) : SV_TARGET
                             constexpr uint32_t kForwardPlusSlots[5] = { BufSRVSlots::LightBuffer, BufSRVSlots::TileHeaders,
                                                                         BufSRVSlots::LightIndices, BufSRVSlots::ShadowLights,
                                                                         BufSRVSlots::ShadowViews };
-                            for (size_t i = 0u; i < 5u; ++i)
+                            static_assert(std::size(kForwardPlusSlots) == std::tuple_size_v<decltype(pipelineState->forwardPlusBuffers)>);
+                            for (size_t i = 0u; i < std::size(kForwardPlusSlots); ++i)
                                 if (pipelineState->forwardPlusBuffers[i].IsValid())
                                     execCtx.cmd->SetShaderResource(kForwardPlusSlots[i], pipelineState->forwardPlusBuffers[i],
                                                                    ShaderStageMask::Fragment);
+                            // The scene BVH of ray-traced shadows from this frame's
+                            // shadow data (not a copy the opaque pass left behind).
+                            if (pipelineState->forwardPlusBuffers[0].IsValid())
+                                if (const auto* shadowData =
+                                        runtime->scene.frameData.GetFrameData<engine::addons::shadow::ShadowFrameData>())
+                                    BindShadowRaySceneBvh(*execCtx.cmd, *shadowData);
                             executeSceneDrawList(*list, execCtx,
                                 pipelineState->sceneComposite ? 1u : msaaSamples, SceneDepthMode::Material);
                         });

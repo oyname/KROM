@@ -494,8 +494,13 @@ PipelineHandle ShaderRuntime::ResolvePipelineForPass(const IShaderMaterialSource
     const bool pcssView = m_shadowPcssActive && !shadowPassKey && !prepass;
     // The mask holds the opaque depth's pixels: opaque pass only.
     const bool maskView = m_shadowMaskActive && pass == StandardRenderPasses::Opaque() && !prepass;
+    // Ray-traced point/spot shadows: the Forward+ passes that bind the scene BVH.
+    // With the shadow mask the opaque pass reads them from the mask instead.
+    const bool rayView = m_shadowRayActive && !prepass &&
+        ((pass == StandardRenderPasses::Opaque() && !maskView) || pass == StandardRenderPasses::Transparent());
     const uint64_t passKey = (static_cast<uint64_t>(pcssView ? 1u : 0u) << 32u) |
         (static_cast<uint64_t>(maskView ? 1u : 0u) << 33u) |
+        (static_cast<uint64_t>(rayView ? 1u : 0u) << 34u) |
         static_cast<uint32_t>(pass.value) | (sampleCount << 16u) |
         (extraColorCount << 24u) | (static_cast<uint32_t>(depthMode) << 28u) |
         (pass == StandardRenderPasses::EditorGizmo() ? static_cast<uint32_t>(m_editorGizmoColorFormat) << 8u : 0u);
@@ -544,22 +549,29 @@ PipelineHandle ShaderRuntime::ResolvePipelineForPass(const IShaderMaterialSource
         if (runtime->fragmentShader.IsValid() && !ps.IsValid())
             ps = ResolveRuntimeShaderVariant(*this, runtime->fragmentShader, ShaderPassType::Main, runtimeFlags, shadersPending);
         const ShaderVariantFlag wantedShadowFlag =
-            maskView && SupportsShadowMask(runtime->fragmentShader) ? ShaderVariantFlag::ShadowMask
-            : pcssView && SupportsShadowPcss(runtime->fragmentShader) ? ShaderVariantFlag::ShadowPcss
-            : ShaderVariantFlag::None;
+            (maskView && SupportsShadowMask(runtime->fragmentShader) ? ShaderVariantFlag::ShadowMask
+             : pcssView && SupportsShadowPcss(runtime->fragmentShader) ? ShaderVariantFlag::ShadowPcss
+             : ShaderVariantFlag::None) |
+            (rayView && SupportsShadowRay(runtime->fragmentShader) ? ShaderVariantFlag::ShadowRay
+                                                                   : ShaderVariantFlag::None);
         if (wantedShadowFlag != ShaderVariantFlag::None && !shadersPending)
         {
             // While that variant compiles, the shader without it draws (a PCSS
-            // light filters as Poisson) and the result is not cached.
+            // light filters as Poisson) and the result is not cached. If it
+            // cannot be built, the material's main variant stays (cached, no
+            // retry per draw): never the bare base shader, which lacks the
+            // material's own variant flags.
             bool variantPending = false;
-            const ShaderHandle variantPs = ResolveRuntimeShaderVariant(*this, runtime->fragmentShader, ShaderPassType::Main,
-                                                                       runtimeFlags | wantedShadowFlag, variantPending);
-            if (!variantPending && variantPs.IsValid())
+            const ShaderHandle variantPs = m_assets
+                ? GetOrCreateVariant(runtime->fragmentShader, ShaderPassType::Main,
+                                     runtimeFlags | wantedShadowFlag, &variantPending)
+                : ShaderHandle::Invalid();
+            if (variantPs.IsValid())
             {
                 ps = variantPs;
                 shadowVariantFlag = wantedShadowFlag;
             }
-            else
+            else if (variantPending)
                 cacheResult = false;
         }
     }

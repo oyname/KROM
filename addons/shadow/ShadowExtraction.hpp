@@ -1,9 +1,12 @@
 #pragma once
+#include <atomic>
 #include "addons/lighting/ShadowTypes.hpp"
 #include "ecs/World.hpp"
 #include "renderer/RenderExtractionContext.hpp"
 #include <memory>
 #include <vector>
+
+namespace engine::renderer::addons::scene_bvh { struct SceneBvhWorld; }
 
 namespace engine::addons::shadow {
 
@@ -18,6 +21,35 @@ struct ShadowQualitySettings
     ShadowFilter filter = ShadowFilter::Tent5x5;
 };
 
+// Ray-traced point/spot shadows (ShadowMethod::Ray), shared by the shadow
+// feature and its extraction step. All views of a frame share it, so nothing
+// in it may describe a single view: whether the BVH can be traced is decided
+// per view from that view's SceneBvhFrameData (ShadowRayBvhUsable).
+struct ShadowRayState
+{
+    static constexpr uint64_t kNever = UINT64_MAX;
+    // Set once by the feature: compute pipelines and Forward+ are there.
+    std::atomic<bool> capable{ false };
+    // Written by the extraction of every view: the newest frame seen, and the
+    // last frame in which a view had a light asking for Ray. A view without
+    // one (material preview) must not cancel the request of another view.
+    std::atomic<uint64_t> latestFrame{ 0u };
+    std::atomic<uint64_t> requestFrame{ kNever };
+};
+
+// Frames a Ray request outlives its last light (all views together): the
+// scene BVH extraction runs before the shadow extraction and reads the
+// request of the previous frame.
+inline constexpr uint64_t kShadowRayRequestHoldFrames = 2u;
+
+// Some view of the last frames has a light asking for Ray: keep the scene BVH.
+[[nodiscard]] bool ShadowRayRequested(const ShadowRayState* state) noexcept;
+
+// The scene BVH of a view can draw ray-traced shadows: uploaded, not empty,
+// and no shadow caster left out while its BLAS builds (it would cast none).
+// Otherwise Ray lights take their shadow maps in that view.
+[[nodiscard]] bool ShadowRayBvhUsable(const renderer::addons::scene_bvh::SceneBvhWorld* world) noexcept;
+
 struct ShadowExtractionConfig
 {
     uint32_t maxShadowLights = 16u;
@@ -28,7 +60,14 @@ struct ShadowExtractionConfig
     uint32_t maxShadowAtlasResolution = 6144u;
     uint32_t hysteresisFrames = 3u;
     std::shared_ptr<const ShadowQualitySettings> quality;   // null: per-light values
+    std::shared_ptr<ShadowRayState> ray;                    // null: Ray lights use Map
 };
+
+// Ray-traced shadows can be drawn in a view: capable, and the view's scene BVH
+// (null: none, as in previews) is usable. With the shadow mask the mask pass
+// traces them, otherwise the Forward+ passes.
+[[nodiscard]] bool ShadowRayTracingAvailable(const ShadowRayState* state,
+                                             const renderer::addons::scene_bvh::SceneBvhWorld* world) noexcept;
 
 // Frames the atlas must be larger than needed before it shrinks.
 inline constexpr uint32_t kShadowAtlasShrinkDelayFrames = 120u;

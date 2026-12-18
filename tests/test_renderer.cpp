@@ -27,9 +27,11 @@
 #include "addons/shadow/ShadowAtlasLayout.hpp"
 #include "addons/shadow/ShadowMaskChannels.hpp"
 #include "addons/shadow/ShadowCasterCulling.hpp"
+#include "addons/shadow/ShadowExtraction.hpp"
 #include "addons/shadow/ShadowFeature.hpp"
 #include "addons/shadow/ShadowFrameData.hpp"
 #include "addons/shadow/ShadowViewBuilder.hpp"
+#include "addons/scene_bvh/SceneBvhFeature.hpp"
 #include "addons/editor/EditorFeature.hpp"
 #include "addons/outline/OutlinePass.hpp"
 #include "addons/forward/ForwardTonemap.hpp"
@@ -5361,6 +5363,471 @@ static void TestShadowExtractionCollectsMultipleRequestsAndIncludesCubeCurrentPa
     device.Shutdown();
 }
 
+// A scene BVH as the scene BVH feature publishes it for a main view (the GPU
+// buffers are only handles here: nothing draws).
+static std::shared_ptr<renderer::addons::scene_bvh::SceneBvhWorld> MakeTestShadowRayBvh()
+{
+    auto world = std::make_shared<renderer::addons::scene_bvh::SceneBvhWorld>();
+    world->ready = true;
+    world->gpu.tlasNodeCount = 3u;
+    world->gpu.tlasNodes = BufferHandle::Make(1u, 1u);
+    world->gpu.blasNodes = BufferHandle::Make(2u, 1u);
+    world->gpu.blasTriangles = BufferHandle::Make(3u, 1u);
+    world->gpu.instances = BufferHandle::Make(4u, 1u);
+    return world;
+}
+
+// Publishes SceneBvhFrameData (null world: a view without the BVH, as previews).
+class TestPublishSceneBvhStep final : public ISceneExtractionStep
+{
+public:
+    std::string_view GetName() const noexcept override { return "test.scene_bvh"; }
+    void Extract(const SceneExtractionContext& c) const override
+    {
+        if (world)
+            c.GetOrCreateFrameData<renderer::addons::scene_bvh::SceneBvhFrameData>(
+                renderer::addons::scene_bvh::kFrameName).world = world;
+    }
+    std::shared_ptr<const renderer::addons::scene_bvh::SceneBvhWorld> world;
+};
+
+class TestRayShadowStep final : public ISceneExtractionStep
+{
+public:
+    explicit TestRayShadowStep(engine::addons::shadow::ShadowExtractionConfig c) : config(std::move(c)) {}
+    std::string_view GetName() const noexcept override { return "test.shadow.ray"; }
+    void Extract(const SceneExtractionContext& c) const override
+    {
+        engine::addons::shadow::ExtractShadow(c, config, nullptr);
+    }
+    engine::addons::shadow::ShadowExtractionConfig config;
+};
+
+static EntityID AddTestShadowLight(ecs::World& world, LightType type, math::Vec3 position, ShadowMethod method)
+{
+    const EntityID e = world.CreateEntity();
+    auto& t = world.Add<TransformComponent>(e);
+    t.localPosition = position;
+    t.localRotation = math::Quat::FromEulerDeg(-60.f, 0.f, 0.f);
+    world.Add<WorldTransformComponent>(e);
+    LightComponent light{};
+    light.type = type;
+    light.range = 10.f;
+    light.spotOuterDeg = 40.f;
+    light.castShadows = true;
+    light.shadowSettings.enabled = true;
+    light.shadowSettings.resolution = 512u;
+    light.shadowSettings.method = method;
+    world.Add<LightComponent>(e, light);
+    return e;
+}
+
+static void AddTestShadowCaster(ecs::World& world)
+{
+    const EntityID caster = world.CreateEntity();
+    world.Add<TransformComponent>(caster);
+    world.Add<WorldTransformComponent>(caster);
+    MeshComponent mesh{};
+    mesh.castShadows = true;
+    world.Add<MeshComponent>(caster, mesh);
+    BoundsComponent bounds{};
+    bounds.centerWorld = { 0.f, 0.f, 0.f };
+    bounds.extentsWorld = { 1.f, 1.f, 1.f };
+    bounds.boundingSphere = bounds.extentsWorld.Length();
+    world.Add<BoundsComponent>(caster, bounds);
+}
+
+// Ray-traced point/spot shadows (ShadowMethod::Ray): no views, no atlas tile,
+// still in the drawn set; Map lights next to them keep their tiles. A view
+// whose scene BVH is missing, stale or not usable takes the cube map instead,
+// so no light is left without shadow.
+static void TestShadowExtractionRayTracedLocalLights(test::TestContext& ctx)
+{
+    using engine::addons::shadow::ShadowTechnique;
+    namespace shadow = engine::addons::shadow;
+    RegisterRendererTestComponents();
+
+    ecs::ComponentMetaRegistry componentRegistry = CreateRendererTestRegistry();
+    ecs::World world(componentRegistry);
+    // Ray on a directional light is ignored (always shadow maps).
+    AddTestShadowLight(world, LightType::Directional, { 0.f, 10.f, 0.f }, ShadowMethod::Ray);
+    AddTestShadowLight(world, LightType::Point, { -2.f, 3.f, 1.f }, ShadowMethod::Ray);
+    AddTestShadowLight(world, LightType::Spot, { 2.f, 4.f, -2.f }, ShadowMethod::Ray);
+    AddTestShadowLight(world, LightType::Point, { 1.f, 3.f, 2.f }, ShadowMethod::Map);
+    AddTestShadowCaster(world);
+    TransformSystem transformSystem;
+    transformSystem.Update(world);
+
+    FeatureRegistry registry;
+    CHECK(ctx, registry.AddFeature(engine::addons::lighting::CreateLightingFeature()));
+    TestDevice device;
+    CHECK(ctx, device.Initialize(IDevice::DeviceDesc{}));
+    ShaderRuntime shaderRuntime;
+    CHECK(ctx, shaderRuntime.Initialize(device));
+    CHECK(ctx, registry.InitializeAll(FeatureInitializationContext{device, shaderRuntime, nullptr}));
+
+    auto bvh = MakeTestShadowRayBvh();
+    auto rayState = std::make_shared<shadow::ShadowRayState>();
+    CHECK(ctx, !shadow::ShadowRayTracingAvailable(nullptr, bvh.get()));
+    CHECK(ctx, !shadow::ShadowRayTracingAvailable(rayState.get(), bvh.get()));   // not capable
+    rayState->capable = true;
+    CHECK(ctx, shadow::ShadowRayTracingAvailable(rayState.get(), bvh.get()));
+    CHECK(ctx, !shadow::ShadowRayTracingAvailable(rayState.get(), nullptr));     // view without BVH
+    CHECK(ctx, !shadow::ShadowRayRequested(rayState.get()));
+
+    TestPublishSceneBvhStep publish;
+    publish.world = bvh;
+    shadow::ShadowExtractionConfig rayConfig{};
+    rayConfig.ray = rayState;
+    TestRayShadowStep step(rayConfig);
+    std::vector<const ISceneExtractionStep*> steps = registry.GetSceneExtractionSteps();
+    steps.push_back(&publish);
+    steps.push_back(&step);
+
+    uint64_t frame = 100u;
+    const auto run = [&](RenderSceneSnapshot& snapshot) {
+        FrameExtractionStage extractionStage;
+        FrameExtractionStageContext extractionContext{ world, steps, snapshot };
+        extractionContext.frameId = frame;
+        FrameExtractionStageResult extractionResult{};
+        CHECK(ctx, extractionStage.Execute(extractionContext, extractionResult));
+        return snapshot.GetFrameDataView().GetFrameData<shadow::ShadowFrameData>();
+    };
+    const auto countTechniques = [](const shadow::ShadowFrameData& data, uint32_t& rays, uint32_t& cubes) {
+        rays = cubes = 0u;
+        for (size_t index : data.currentRenderPath.requestIndices)
+        {
+            rays += data.requests[index].technique == ShadowTechnique::RayTraced ? 1u : 0u;
+            cubes += data.requests[index].technique == ShadowTechnique::ShadowMapCube ? 1u : 0u;
+        }
+    };
+
+    {
+        RenderSceneSnapshot snapshot;
+        const auto* shadowData = run(snapshot);
+        CHECK(ctx, shadowData != nullptr);
+        if (!shadowData)
+            return;
+        CHECK(ctx, shadow::ShadowRayRequested(rayState.get()));
+        CHECK_EQ(ctx, shadowData->requests.size(), size_t(4));
+        CHECK_EQ(ctx, shadowData->currentRenderPath.requestIndices.size(), size_t(4));
+        uint32_t rayLights = 0u;
+        for (const auto& req : shadowData->requests)
+        {
+            if (req.lightType == LightType::Directional)
+            {
+                CHECK(ctx, req.technique != ShadowTechnique::RayTraced);
+                CHECK(ctx, !req.views.empty());
+            }
+            else if (req.technique == ShadowTechnique::RayTraced)
+            {
+                ++rayLights;
+                CHECK(ctx, req.rayTraceActive);
+                CHECK(ctx, req.views.empty());
+                CHECK_EQ(ctx, req.effectiveResolution, uint32_t(0));   // no atlas tile
+            }
+            else
+            {
+                CHECK(ctx, req.technique == ShadowTechnique::ShadowMapCube);
+                CHECK_EQ(ctx, req.views.size(), size_t(6));
+                CHECK(ctx, req.effectiveResolution > 0u);
+            }
+        }
+        CHECK_EQ(ctx, rayLights, uint32_t(2));
+    }
+
+    // Stale BVH (released, failed upload), no BVH (preview view) or no
+    // compute: the Ray lights take their cube maps in that view.
+    for (int variant = 0; variant < 3; ++variant)
+    {
+        ++frame;
+        bvh->ready = variant != 0;
+        publish.world = variant == 1 ? nullptr : bvh;
+        rayState->capable = variant != 2;
+        RenderSceneSnapshot snapshot;
+        const auto* shadowData = run(snapshot);
+        CHECK(ctx, shadowData != nullptr);
+        if (shadowData)
+        {
+            uint32_t rays = 0u, cubes = 0u;
+            countTechniques(*shadowData, rays, cubes);
+            CHECK_EQ(ctx, rays, uint32_t(0));
+            CHECK_EQ(ctx, cubes, uint32_t(2));   // both point lights; the spot takes a 2D map
+            CHECK_EQ(ctx, shadowData->currentRenderPath.requestIndices.size(), size_t(4));
+        }
+        CHECK(ctx, shadow::ShadowRayRequested(rayState.get()));   // still asks for the BVH
+    }
+    bvh->ready = true;
+    publish.world = bvh;
+    rayState->capable = true;
+
+    // No shadow views allowed: ray-traced lights need none and stay; the map
+    // lights fail the view budget.
+    {
+        ++frame;
+        step.config.maxShadowViews = 0u;
+        RenderSceneSnapshot snapshot;
+        const auto* shadowData = run(snapshot);
+        CHECK(ctx, shadowData != nullptr);
+        if (shadowData)
+        {
+            uint32_t rays = 0u, cubes = 0u;
+            countTechniques(*shadowData, rays, cubes);
+            CHECK_EQ(ctx, rays, uint32_t(2));
+            CHECK_EQ(ctx, shadowData->currentRenderPath.requestIndices.size(), size_t(2));
+            CHECK(ctx, shadowData->culledBudgetCount >= 2u);
+            CHECK_EQ(ctx, snapshot.GetQueue().activeShadowResolution, uint32_t(0));
+        }
+        step.config.maxShadowViews = shadow::ShadowExtractionConfig{}.maxShadowViews;
+    }
+
+    // No Ray light left: the request runs out after the hold frames.
+    world.View<LightComponent>([](EntityID, LightComponent& l) { l.shadowSettings.method = ShadowMethod::Map; });
+    for (uint64_t i = 0u; i <= shadow::kShadowRayRequestHoldFrames; ++i)
+    {
+        ++frame;
+        RenderSceneSnapshot snapshot;
+        (void)run(snapshot);
+        CHECK(ctx, shadow::ShadowRayRequested(rayState.get()) == (i + 1u < shadow::kShadowRayRequestHoldFrames + 1u));
+    }
+    CHECK(ctx, !shadow::ShadowRayRequested(rayState.get()));
+
+    registry.ShutdownAll(FeatureShutdownContext{});
+    shaderRuntime.Shutdown();
+    device.Shutdown();
+}
+
+// Several views a frame share one ShadowRayState: a view without Ray lights
+// (material preview, before or after the main view) must not cancel the main
+// view's request, or the scene BVH would be released every frame.
+static void TestShadowRayRequestSurvivesOtherViews(test::TestContext& ctx)
+{
+    namespace shadow = engine::addons::shadow;
+    RegisterRendererTestComponents();
+    ecs::ComponentMetaRegistry componentRegistry = CreateRendererTestRegistry();
+    ecs::World mainWorld(componentRegistry);
+    AddTestShadowLight(mainWorld, LightType::Spot, { 0.f, 4.f, 0.f }, ShadowMethod::Ray);
+    AddTestShadowCaster(mainWorld);
+    ecs::World previewWorld(componentRegistry);
+    AddTestShadowLight(previewWorld, LightType::Directional, { 0.f, 10.f, 0.f }, ShadowMethod::Map);
+    AddTestShadowCaster(previewWorld);
+    TransformSystem transformSystem;
+    transformSystem.Update(mainWorld);
+    transformSystem.Update(previewWorld);
+
+    FeatureRegistry registry;
+    CHECK(ctx, registry.AddFeature(engine::addons::lighting::CreateLightingFeature()));
+    TestDevice device;
+    CHECK(ctx, device.Initialize(IDevice::DeviceDesc{}));
+    ShaderRuntime shaderRuntime;
+    CHECK(ctx, shaderRuntime.Initialize(device));
+    CHECK(ctx, registry.InitializeAll(FeatureInitializationContext{device, shaderRuntime, nullptr}));
+
+    auto rayState = std::make_shared<shadow::ShadowRayState>();
+    rayState->capable = true;
+    shadow::ShadowExtractionConfig config{};
+    config.ray = rayState;
+    TestRayShadowStep step(config);
+    std::vector<const ISceneExtractionStep*> steps = registry.GetSceneExtractionSteps();
+    steps.push_back(&step);
+    const auto runView = [&](const ecs::World& w, uint64_t frame) {
+        RenderSceneSnapshot snapshot;
+        FrameExtractionStage extractionStage;
+        FrameExtractionStageContext extractionContext{ w, steps, snapshot };
+        extractionContext.frameId = frame;
+        FrameExtractionStageResult extractionResult{};
+        CHECK(ctx, extractionStage.Execute(extractionContext, extractionResult));
+    };
+
+    for (uint64_t frame = 1u; frame <= 8u; ++frame)
+    {
+        // The scene BVH extraction of this frame's main view reads the request
+        // here, before any shadow extraction of the frame.
+        if (frame > 1u)
+            CHECK(ctx, shadow::ShadowRayRequested(rayState.get()));
+        if (frame % 2u == 0u)
+        {
+            runView(previewWorld, frame);
+            runView(mainWorld, frame);
+        }
+        else
+        {
+            runView(mainWorld, frame);
+            runView(previewWorld, frame);
+        }
+        CHECK(ctx, shadow::ShadowRayRequested(rayState.get()));
+    }
+    // Main view closed: only the preview renders, the request runs out.
+    for (uint64_t frame = 9u; frame <= 9u + shadow::kShadowRayRequestHoldFrames; ++frame)
+        runView(previewWorld, frame);
+    CHECK(ctx, !shadow::ShadowRayRequested(rayState.get()));
+
+    // With ray-traced shadows the shadow feature runs after the scene BVH
+    // extraction (it reads that view's SceneBvhFrameData).
+    shadow::ShadowFeatureConfig featureConfig{};
+    featureConfig.sceneBvh = std::make_shared<renderer::addons::scene_bvh::SceneBvhResources>();
+    const auto withBvh = shadow::CreateShadowFeature(featureConfig);
+    const auto withoutBvh = shadow::CreateShadowFeature();
+    const auto hasDependency = [](const IEngineFeature& f) {
+        for (const FeatureID id : f.GetDependencies())
+            if (id == FeatureID::FromString("krom-scene-bvh"))
+                return true;
+        return false;
+    };
+    CHECK(ctx, withBvh && hasDependency(*withBvh));
+    CHECK(ctx, withoutBvh && !hasDependency(*withoutBvh));
+
+    registry.ShutdownAll(FeatureShutdownContext{});
+    shaderRuntime.Shutdown();
+    device.Shutdown();
+}
+
+// A ray-traced spot light drawn first and a point light with a cube map: the
+// global atlas constants (cascade count, texel size) and the legacy arrays come
+// from the point light, so it keeps its shadow; the ray light is only in the
+// structured buffer (no views) and traces the view's scene BVH.
+static void TestShadowFrameConstantsRayLightFirst(test::TestContext& ctx)
+{
+    namespace shadow = engine::addons::shadow;
+    using shadow::ShadowTechnique;
+    RegisterRendererTestComponents();
+    ecs::ComponentMetaRegistry componentRegistry = CreateRendererTestRegistry();
+    ecs::World world(componentRegistry);
+    const EntityID spot = AddTestShadowLight(world, LightType::Spot, { 0.f, 4.f, 0.f }, ShadowMethod::Ray);
+    const EntityID point = AddTestShadowLight(world, LightType::Point, { 2.f, 3.f, 0.f }, ShadowMethod::Map);
+    AddTestShadowCaster(world);
+    TransformSystem transformSystem;
+    transformSystem.Update(world);
+
+    FeatureRegistry registry;
+    CHECK(ctx, registry.AddFeature(engine::addons::lighting::CreateLightingFeature()));
+    CHECK(ctx, registry.AddFeature(shadow::CreateShadowFeature()));
+    TestDevice device;
+    CHECK(ctx, device.Initialize(IDevice::DeviceDesc{}));
+    ShaderRuntime shaderRuntime;
+    CHECK(ctx, shaderRuntime.Initialize(device));
+    CHECK(ctx, registry.InitializeAll(FeatureInitializationContext{device, shaderRuntime, nullptr}));
+
+    // The shadow plan as the extraction makes it with the BVH ready, written
+    // directly (the extraction itself is tested above).
+    class PlanStep final : public ISceneExtractionStep
+    {
+    public:
+        std::string_view GetName() const noexcept override { return "test.shadow.plan"; }
+        void Extract(const SceneExtractionContext& c) const override
+        {
+            RenderExtractionView extraction = c.extractionView;
+            auto& data = extraction.GetOrCreateFrameData<shadow::ShadowFrameData>("shadow.frame_data");
+            data.Reset();
+            shadow::ShadowRequest ray{};
+            ray.lightEntity = spot;
+            ray.visibleLightIndex = 0u;
+            ray.lightType = LightType::Spot;
+            ray.technique = ShadowTechnique::RayTraced;
+            ray.rayTraceActive = true;
+            ray.maskChannel = 1;
+            ray.settings.strength = 0.8f;
+            shadow::ShadowRequest cube{};
+            cube.lightEntity = point;
+            cube.visibleLightIndex = 1u;
+            cube.lightType = LightType::Point;
+            cube.technique = ShadowTechnique::ShadowMapCube;
+            cube.settings.resolution = 256u;
+            cube.effectiveResolution = 256u;
+            cube.settings.bias = 0.002f;
+            cube.views.resize(6u);
+            for (uint32_t v = 0u; v < 6u; ++v)
+            {
+                cube.views[v].viewProj = math::Mat4::Identity();
+                cube.views[v].atlasX = 256u * (v % 4u);
+                cube.views[v].atlasY = 256u * (v / 4u);
+            }
+            data.requests = { ray, cube };
+            data.AddCurrentRenderPathRequest(0u, 0u);
+            data.AddCurrentRenderPathRequest(1u, 1u);
+            extraction.SetActiveShadowResolution(1024u);
+            c.GetOrCreateFrameData<renderer::addons::scene_bvh::SceneBvhFrameData>(
+                renderer::addons::scene_bvh::kFrameName).world = bvh;
+        }
+        EntityID spot{};
+        EntityID point{};
+        std::shared_ptr<const renderer::addons::scene_bvh::SceneBvhWorld> bvh;
+    };
+    PlanStep plan;
+    plan.spot = spot;
+    plan.point = point;
+    auto bvh = MakeTestShadowRayBvh();
+    plan.bvh = bvh;
+    std::vector<const ISceneExtractionStep*> steps;
+    for (const ISceneExtractionStep* s : registry.GetSceneExtractionSteps())
+        if (s->GetName() != "shadow.extract")
+            steps.push_back(s);
+    steps.push_back(&plan);
+
+    renderer::RenderView view{};
+    view.view = math::Mat4::LookAtRH({ 0.f, 2.f, -6.f }, { 0.f, 0.f, 0.f }, math::Vec3::Up());
+    view.projection = math::Mat4::PerspectiveFovRH(60.f * math::DEG_TO_RAD, 16.f / 9.f, 0.1f, 100.f);
+    view.cameraPosition = { 0.f, 2.f, -6.f };
+    view.cameraForward = { 0.f, 0.f, 1.f };
+    view.nearPlane = 0.1f;
+    view.farPlane = 100.f;
+    platform::FixedTiming timing(1.0 / 60.0);
+
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        // Second pass: the BVH became unusable after the extraction chose Ray
+        // (not expected, the contributor checks again): no entry, no stale handles.
+        bvh->ready = pass == 0;
+        RenderSceneSnapshot snapshot;
+        FrameExtractionStage extractionStage;
+        const FrameExtractionStageContext extractionContext{ world, steps, snapshot };
+        FrameExtractionStageResult extractionResult{};
+        CHECK(ctx, extractionStage.Execute(extractionContext, extractionResult));
+
+        FrameConstantStage constantStage;
+        const FrameConstantStageContext constantContext{
+            math::Mat4::Identity(), math::Mat4::Identity(), 1280u, 720u, view, timing,
+            EnvironmentRuntimeState{}, snapshot.GetFrameDataView(), &snapshot.GetQueue(),
+            registry.GetFrameConstantsContributors()
+        };
+        FrameConstantsResult frameResult{};
+        CHECK(ctx, constantStage.PrepareFrameData(constantContext, frameResult));
+        const FrameConstants& fc = frameResult.frameConstants;
+
+        CHECK_EQ(ctx, fc.shadowCascadeCount, 1u);
+        CHECK(ctx, NearlyEqual(fc.shadowTexelSize, 1.0f / 1024.0f));
+        // Legacy arrays: only the cube light, at index 0.
+        CHECK_EQ(ctx, fc.shadowLightCount, 1u);
+        CHECK(ctx, NearlyEqual(fc.shadowLightMeta[0][0], 1.0f));
+        CHECK(ctx, NearlyEqual(fc.shadowLightExtra[0][1], 6.0f));
+        CHECK_EQ(ctx, fc.shadowViewCount, 6u);
+        CHECK_EQ(ctx, fc.shadowBufferViewCount, 6u);
+        const auto* shadowData = snapshot.GetFrameDataView().GetFrameData<shadow::ShadowFrameData>();
+        CHECK(ctx, shadowData != nullptr);
+        if (!shadowData)
+            continue;
+        if (pass == 0)
+        {
+            CHECK_EQ(ctx, fc.shadowBufferLightCount, 2u);
+            CHECK_EQ(ctx, shadowData->gpu.rayLightCount, 1u);
+            CHECK(ctx, shadowData->gpu.sceneBvh[0] == bvh->gpu.tlasNodes);
+            CHECK(ctx, shadowData->gpu.sceneBvh[3] == bvh->gpu.instances);
+            CHECK(ctx, shaderRuntime.IsShadowRayActive());
+        }
+        else
+        {
+            CHECK_EQ(ctx, fc.shadowBufferLightCount, 1u);
+            CHECK_EQ(ctx, shadowData->gpu.rayLightCount, 0u);
+            CHECK(ctx, !shadowData->gpu.sceneBvh[0].IsValid());
+            CHECK(ctx, !shaderRuntime.IsShadowRayActive());
+        }
+    }
+
+    registry.ShutdownAll(FeatureShutdownContext{});
+    shaderRuntime.Shutdown();
+    device.Shutdown();
+}
+
 static void TestShadowExtractionAppliesLightAndViewBudget(test::TestContext& ctx)
 {
     RegisterRendererTestComponents();
@@ -9353,6 +9820,137 @@ static void TestPbrShadersCompileSsrOutput(test::TestContext& ctx)
     CHECK(ctx, checked >= 8u);
 }
 
+// KROM_SHADOW_RAY (ray-traced point/spot shadows): the Forward+ variants the
+// opaque/transparent passes use, and the shadow mask pass that traces them.
+static void TestForwardPlusShadowRayVariantsCompile(test::TestContext& ctx)
+{
+    const std::filesystem::path source = PathFromUtf8(KROM_SOURCE_DIR) / "shaders";
+    const bool haveDxc = !FindShaderTool(ShaderTool::Dxc).path.empty();
+    size_t checked = 0u;
+    for (const assets::ShaderTargetProfile target : { assets::ShaderTargetProfile::DirectX11_SM5,
+                                                      assets::ShaderTargetProfile::Vulkan_SPIRV })
+    {
+        if (target == assets::ShaderTargetProfile::Vulkan_SPIRV && !haveDxc)
+            continue;
+        assets::ShaderAsset ps{};
+        ps.debugName = "pbr_forward_plus.ps.hlsl";
+        ps.stage = assets::ShaderStage::Fragment;
+        ps.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
+        ps.entryPoint = "main";
+        ps.resolvedPath = PathToUtf8(source / "pbr_forward_plus.ps.hlsl");
+        for (const ShaderVariantFlag extra : { ShaderVariantFlag::None,
+                                               ShaderVariantFlag::ShadowPcss | ShaderVariantFlag::IBLMap,
+                                               ShaderVariantFlag::SsrOutput | ShaderVariantFlag::MaterialGraph })
+        {
+            const ShaderVariantFlag flags = extra | ShaderVariantFlag::ShadowRay |
+                                            ShaderVariantFlag::NormalMap | ShaderVariantFlag::ORMMap;
+            assets::CompiledShaderArtifact artifact{};
+            std::string error;
+            const bool ok = ShaderCompiler::CompileVariant(ps, target, flags, artifact, &error);
+            if (!ok)
+                Debug::LogError("Forward+ KROM_SHADOW_RAY variant (%s) failed: %s",
+                                ShaderCompiler::ToString(target), error.c_str());
+            CHECK(ctx, ok);
+            ++checked;
+        }
+        // The mask pass variants (addons/shadow/ShadowFeature.cpp, EnsureShadowMaskRayPipelines).
+        for (const char* defines : { "#define KROM_SHADOW_MASK_PASS 1\n#define KROM_SHADOW_PCSS 1\n#define KROM_SHADOW_RAY 1\n",
+                                     "#define KROM_SHADOW_MASK_PASS 1\n#define KROM_SHADOW_MASK_MSAA 1\n"
+                                     "#define KROM_SHADOW_PCSS 1\n#define KROM_SHADOW_RAY 1\n" })
+        {
+            assets::ShaderAsset mask{};
+            mask.debugName = "shadow_mask_ray.ps";
+            mask.stage = assets::ShaderStage::Fragment;
+            mask.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
+            mask.entryPoint = "main";
+            mask.sourceCode = std::string(defines) + "#include \"pbr_forward_plus.ps.hlsl\"\n";
+            assets::CompiledShaderArtifact artifact{};
+            std::string error;
+            const bool ok = ShaderCompiler::CompileForTarget(mask, target, artifact, &error);
+            if (!ok)
+                Debug::LogError("Shadow mask KROM_SHADOW_RAY pass (%s) failed: %s",
+                                ShaderCompiler::ToString(target), error.c_str());
+            CHECK(ctx, ok);
+            ++checked;
+        }
+    }
+    CHECK(ctx, checked >= 5u);
+}
+
+// Four shadow mask channels: a sun and three overlapping point lights fit, a
+// fourth point light finds none. Then the mask is marked incomplete and the
+// mask pass is skipped, so that light keeps its shadow (opaque pass filters).
+static void TestShadowMaskChannelsCompleteFlag(test::TestContext& ctx)
+{
+    RegisterRendererTestComponents();
+    const auto run = [&](uint32_t pointLights) {
+        ecs::ComponentMetaRegistry componentRegistry = CreateRendererTestRegistry();
+        ecs::World world(componentRegistry);
+        const EntityID sun = world.CreateEntity();
+        world.Add<TransformComponent>(sun).localRotation = math::Quat::FromEulerDeg(-60.f, 20.f, 0.f);
+        world.Add<WorldTransformComponent>(sun);
+        LightComponent sunLight{};
+        sunLight.type = LightType::Directional;
+        sunLight.castShadows = true;
+        sunLight.shadowSettings.enabled = true;
+        world.Add<LightComponent>(sun, sunLight);
+        for (uint32_t i = 0u; i < pointLights; ++i)
+        {
+            const EntityID e = world.CreateEntity();
+            world.Add<TransformComponent>(e).localPosition = { 0.3f * static_cast<float>(i), 2.f, 0.f };
+            world.Add<WorldTransformComponent>(e);
+            LightComponent light{};
+            light.type = LightType::Point;
+            light.range = 8.f;
+            light.castShadows = true;
+            light.shadowSettings.enabled = true;
+            light.shadowSettings.resolution = 256u;
+            world.Add<LightComponent>(e, light);
+        }
+        const EntityID caster = world.CreateEntity();
+        world.Add<TransformComponent>(caster);
+        world.Add<WorldTransformComponent>(caster);
+        MeshComponent mesh{};
+        mesh.castShadows = true;
+        world.Add<MeshComponent>(caster, mesh);
+        BoundsComponent bounds{};
+        bounds.extentsWorld = { 1.f, 1.f, 1.f };
+        bounds.boundingSphere = bounds.extentsWorld.Length();
+        world.Add<BoundsComponent>(caster, bounds);
+        TransformSystem transformSystem;
+        transformSystem.Update(world);
+
+        FeatureRegistry registry;
+        CHECK(ctx, registry.AddFeature(engine::addons::lighting::CreateLightingFeature()));
+        CHECK(ctx, registry.AddFeature(engine::addons::shadow::CreateShadowFeature()));
+        TestDevice device;
+        CHECK(ctx, device.Initialize(IDevice::DeviceDesc{}));
+        ShaderRuntime shaderRuntime;
+        CHECK(ctx, shaderRuntime.Initialize(device));
+        CHECK(ctx, registry.InitializeAll(FeatureInitializationContext{device, shaderRuntime, nullptr}));
+        RenderSceneSnapshot snapshot;
+        FrameExtractionStage extractionStage;
+        const FrameExtractionStageContext extractionContext{ world, registry.GetSceneExtractionSteps(), snapshot };
+        FrameExtractionStageResult extractionResult{};
+        CHECK(ctx, extractionStage.Execute(extractionContext, extractionResult));
+        const auto* shadowData =
+            snapshot.GetFrameDataView().GetFrameData<engine::addons::shadow::ShadowFrameData>();
+        bool complete = false;
+        CHECK(ctx, shadowData != nullptr);
+        if (shadowData)
+        {
+            CHECK_EQ(ctx, shadowData->currentRenderPath.requestIndices.size(), size_t(pointLights + 1u));
+            complete = shadowData->maskChannelsComplete;
+        }
+        registry.ShutdownAll(FeatureShutdownContext{});
+        shaderRuntime.Shutdown();
+        device.Shutdown();
+        return complete;
+    };
+    CHECK(ctx, run(3u));
+    CHECK(ctx, !run(4u));
+}
+
 int RunRendererTests()
 {
     RegisterRendererTestComponents();
@@ -9419,6 +10017,11 @@ int RunRendererTests()
         .Add("Shadow extraction + frame constants", TestShadowFeatureExtractionAndFrameConstants)
         .Add("Shadow extraction respects RenderView toggle", TestShadowExtractionRespectsRenderViewShadowToggle)
         .Add("Shadow extraction includes cube requests in current path", TestShadowExtractionCollectsMultipleRequestsAndIncludesCubeCurrentPath)
+        .Add("Shadow extraction: ray-traced point/spot lights take no atlas tile", TestShadowExtractionRayTracedLocalLights)
+        .Add("Shadow ray request: other views do not cancel it", TestShadowRayRequestSurvivesOtherViews)
+        .Add("Shadow frame constants: ray light first keeps the atlas constants", TestShadowFrameConstantsRayLightFirst)
+        .Add("Forward+ KROM_SHADOW_RAY variants and mask pass compile", TestForwardPlusShadowRayVariantsCompile)
+        .Add("Shadow mask: a light without a channel marks the mask incomplete", TestShadowMaskChannelsCompleteFlag)
         .Add("Shadow extraction applies light and view budget", TestShadowExtractionAppliesLightAndViewBudget)
         .Add("Shadow extraction culls local shadow outside receiver bounds", TestShadowExtractionCullsLocalShadowOutsideReceiverBounds)
         .Add("Shadow extraction culls local shadow behind camera frustum", TestShadowExtractionCullsLocalShadowBehindCameraFrustum)

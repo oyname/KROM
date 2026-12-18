@@ -695,6 +695,12 @@ void VulkanCommandList::BuildDescriptorMaterializationState(DescriptorMaterializ
 
     for (uint32_t i = 0u; i < BufSRVSlots::COUNT; ++i)
     {
+        // Slots without a binding in the set layout (t16..t23) get no write.
+        if (!BufSRVSlots::IsDeclared(i))
+        {
+            bindings.bufferSRVs[i] = BufferHandle::Invalid();
+            continue;
+        }
         const BufferHandle handle = m_bufferSRVs[i];
         bindings.bufferSRVs[i] = m_resources->buffers.Get(handle) ? handle : m_fallbackBufferSRV;
     }
@@ -1366,7 +1372,7 @@ void VulkanCommandList::SetShaderResource(uint32_t slot, TextureHandle texture, 
 void VulkanCommandList::SetShaderResource(uint32_t slot, BufferHandle buffer, ShaderStageMask stages)
 {
     (void)stages;
-    if (slot >= BufSRVSlots::COUNT) return;
+    if (slot >= BufSRVSlots::COUNT || !BufSRVSlots::IsDeclared(slot)) return;
     if (m_bufferSRVs[slot] != buffer)
         GetCurrentFrameContext().descriptorsDirty = true;
     m_bufferSRVs[slot] = buffer;

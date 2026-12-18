@@ -153,8 +153,26 @@ struct BufSRVSlots
     static constexpr uint32_t ShadowLights   = 14u;  // StructuredBuffer<GpuShadowLightData> - Fragment
     static constexpr uint32_t ShadowViews    = 15u;  // StructuredBuffer<GpuShadowViewData>  - Fragment
 
-    static constexpr uint32_t COUNT          = 16u;
+    // Scene BVH in the Forward+ passes (ray-traced point/spot shadows,
+    // KROM_SHADOW_RAY): TLAS nodes, BLAS nodes, BLAS triangles, instances.
+    // Above the texture slots (t0..t23), which the material passes use; compute
+    // passes keep them at t0..t3 (shaders/scene_bvh_trace.hlsl).
+    static constexpr uint32_t SceneBvhTlasNodes = 24u;   // ..27
+    static constexpr uint32_t SceneBvhCount     = 4u;
+
+    static constexpr uint32_t COUNT          = 28u;
+
+    // Declared (Vulkan: bindings in the global set layout): t0..t15 for all
+    // stages, t24..t27 for fragment shaders only. t16..t23 stay free, so a
+    // stage needs no more storage buffers than before (devices with 32).
+    static constexpr uint32_t LowCount       = 16u;
+    static constexpr uint32_t DeclaredCount  = LowCount + SceneBvhCount;
+    [[nodiscard]] static constexpr bool IsDeclared(uint32_t slot) noexcept
+    {
+        return slot < LowCount || (slot >= SceneBvhTlasNodes && slot < SceneBvhTlasNodes + SceneBvhCount);
+    }
 };
+static_assert(BufSRVSlots::SceneBvhTlasNodes + BufSRVSlots::SceneBvhCount == BufSRVSlots::COUNT);
 
 
 // ---------------------------------------------------------------------------
@@ -220,7 +238,7 @@ struct BindingTableDesc
 
 struct PipelineBindingLayoutDesc
 {
-    std::array<BindingRangeDesc, 8> ranges{};
+    std::array<BindingRangeDesc, 9> ranges{};
     std::array<BindingTableDesc, 4> tables{};
     uint32_t rangeCount = 0u;
     uint32_t tableCount = 0u;
@@ -566,7 +584,7 @@ struct DescriptorRuntimeLayoutDesc
         return fail("descriptor runtime layout does not expose all engine sampler slots");
     if (desc.bindingLayout.CountDescriptors(BindingHeapKind::Resource, DescriptorType::UnorderedAccess) < UAVSlots::COUNT)
         return fail("descriptor runtime layout does not expose all engine UAV slots");
-    if (desc.bindingLayout.CountDescriptors(BindingHeapKind::Resource, DescriptorType::StorageBuffer) < BufSRVSlots::COUNT)
+    if (desc.bindingLayout.CountDescriptors(BindingHeapKind::Resource, DescriptorType::StorageBuffer) < BufSRVSlots::DeclaredCount)
         return fail("descriptor runtime layout does not expose all engine buffer-SRV slots");
     return true;
 }
@@ -814,7 +832,7 @@ struct DescriptorRuntimeLayoutDesc
 [[nodiscard]] inline PipelineBindingLayoutDesc BuildEnginePipelineBindingLayout() noexcept
 {
     PipelineBindingLayoutDesc desc{};
-    desc.rangeCount = 8u;
+    desc.rangeCount = 9u;
     desc.ranges[0] = BindingRangeDesc{ DescriptorType::ConstantBuffer, 0u, BindingRegisterRanges::CB(CBSlots::PerFrame),    1u, BindingRegisterRanges::RegisterSpace, ShaderStageMask::Vertex | ShaderStageMask::Fragment | ShaderStageMask::Compute, false };
     desc.ranges[1] = BindingRangeDesc{ DescriptorType::ConstantBuffer, 0u, BindingRegisterRanges::CB(CBSlots::PerObject),   1u, BindingRegisterRanges::RegisterSpace, ShaderStageMask::Vertex | ShaderStageMask::Fragment, false };
     desc.ranges[2] = BindingRangeDesc{ DescriptorType::ConstantBuffer, 0u, BindingRegisterRanges::CB(CBSlots::PerMaterial), 1u, BindingRegisterRanges::RegisterSpace, ShaderStageMask::Vertex | ShaderStageMask::Fragment, false };
@@ -823,13 +841,16 @@ struct DescriptorRuntimeLayoutDesc
     desc.ranges[4] = BindingRangeDesc{ DescriptorType::ShaderResource,  0u, BindingRegisterRanges::SRV(0u),    TexSlots::COUNT,    BindingRegisterRanges::RegisterSpace, ShaderStageMask::Fragment | ShaderStageMask::Compute, false };
     desc.ranges[5] = BindingRangeDesc{ DescriptorType::UnorderedAccess, 0u, BindingRegisterRanges::UAV(0u),    UAVSlots::COUNT,    BindingRegisterRanges::RegisterSpace, ShaderStageMask::Compute, false };
     // BufSRV (StructuredBuffer / ByteAddressBuffer): StorageBuffer read-only, bindings 64..79
-    desc.ranges[6] = BindingRangeDesc{ DescriptorType::StorageBuffer,   0u, BindingRegisterRanges::BufSRV(0u), BufSRVSlots::COUNT, BindingRegisterRanges::RegisterSpace, ShaderStageMask::Vertex | ShaderStageMask::Fragment | ShaderStageMask::Compute, false };
-    // Sampler moved to index 7 so that resource-heap ranges 0..6 are contiguous for table[0].
+    desc.ranges[6] = BindingRangeDesc{ DescriptorType::StorageBuffer,   0u, BindingRegisterRanges::BufSRV(0u), BufSRVSlots::LowCount, BindingRegisterRanges::RegisterSpace, ShaderStageMask::Vertex | ShaderStageMask::Fragment | ShaderStageMask::Compute, false };
+    // Scene BVH of the material passes (ray-traced shadows), bindings 88..91,
+    // fragment only; 80..87 are not declared (BufSRVSlots::IsDeclared).
+    desc.ranges[7] = BindingRangeDesc{ DescriptorType::StorageBuffer,   BufSRVSlots::SceneBvhTlasNodes, BindingRegisterRanges::BufSRV(BufSRVSlots::SceneBvhTlasNodes), BufSRVSlots::SceneBvhCount, BindingRegisterRanges::RegisterSpace, ShaderStageMask::Fragment, false };
+    // Sampler last so that resource-heap ranges 0..7 are contiguous for table[0].
     // Visible to compute too: the surface cache GI reads the IBL cube maps (doc/PLAN_GI.md, finding 11).
-    desc.ranges[7] = BindingRangeDesc{ DescriptorType::Sampler, 0u, BindingRegisterRanges::SMP(0u), SamplerSlots::COUNT, BindingRegisterRanges::RegisterSpace, ShaderStageMask::Fragment | ShaderStageMask::Compute, false };
+    desc.ranges[8] = BindingRangeDesc{ DescriptorType::Sampler, 0u, BindingRegisterRanges::SMP(0u), SamplerSlots::COUNT, BindingRegisterRanges::RegisterSpace, ShaderStageMask::Fragment | ShaderStageMask::Compute, false };
     desc.tableCount = 2u;
-    desc.tables[0] = BindingTableDesc{ BindingHeapKind::Resource, 0u, 7u };  // ranges 0..6
-    desc.tables[1] = BindingTableDesc{ BindingHeapKind::Sampler,  7u, 1u };  // range  7
+    desc.tables[0] = BindingTableDesc{ BindingHeapKind::Resource, 0u, 8u };  // ranges 0..7
+    desc.tables[1] = BindingTableDesc{ BindingHeapKind::Sampler,  8u, 1u };  // range  8
     return desc;
 }
 

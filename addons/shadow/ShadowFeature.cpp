@@ -5,6 +5,7 @@
 #include "addons/shadow/ShadowCasterCulling.hpp"
 #include "addons/shadow/ShadowExtraction.hpp"
 #include "addons/shadow/ShadowFrameData.hpp"
+#include "addons/scene_bvh/SceneBvhFeature.hpp"
 #include "renderer/FeatureID.hpp"
 #include "renderer/FrameRingBuffer.hpp"
 #include "renderer/RenderExtractionContext.hpp"
@@ -133,21 +134,30 @@ struct ShadowMaskGpu
     ShaderHandle    vs;
     ShaderHandle    ps[2];        // [0] depth, [1] MSAA depth (sample 0)
     PipelineHandle  pipeline[2];
+    // KROM_SHADOW_RAY variants (ray-traced point/spot lights), made on first use.
+    ShaderHandle    psRay[2];
+    PipelineHandle  pipelineRay[2];
     bool                      failed = false;
+    bool                      rayFailed[2] = { false, false };   // per variant ([1] MSAA)
 
     void Release() noexcept
     {
         if (device)
         {
-            for (auto& p : pipeline) if (p.IsValid()) device->DestroyPipeline(p);
-            for (auto& sh : ps)      if (sh.IsValid()) device->DestroyShader(sh);
+            for (auto& p : pipeline)    if (p.IsValid()) device->DestroyPipeline(p);
+            for (auto& p : pipelineRay) if (p.IsValid()) device->DestroyPipeline(p);
+            for (auto& sh : ps)         if (sh.IsValid()) device->DestroyShader(sh);
+            for (auto& sh : psRay)      if (sh.IsValid()) device->DestroyShader(sh);
             if (vs.IsValid()) device->DestroyShader(vs);
         }
         pipeline[0] = pipeline[1] = PipelineHandle::Invalid();
+        pipelineRay[0] = pipelineRay[1] = PipelineHandle::Invalid();
         ps[0] = ps[1] = ShaderHandle::Invalid();
+        psRay[0] = psRay[1] = ShaderHandle::Invalid();
         vs = ShaderHandle::Invalid();
         device = nullptr;
         failed = false;
+        rayFailed[0] = rayFailed[1] = false;
     }
 };
 
@@ -192,11 +202,30 @@ public:
         {
             m_shaderRuntime->SetShadowPcssActive(false);
             m_shaderRuntime->SetShadowMaskActive(false);
+            m_shaderRuntime->SetShadowRayActive(false);
         }
+        // The scene BVH of this view's world, the one its extraction chose
+        // RayTraced with (main views only).
+        const renderer::addons::scene_bvh::SceneBvhWorld* rayWorld = nullptr;
+        if (const auto* bvhFrame = context.GetFrameData<renderer::addons::scene_bvh::SceneBvhFrameData>())
+            if (ShadowRayBvhUsable(bvhFrame->world.get()))
+                rayWorld = bvhFrame->world.get();
+        uint32_t rayLightCount = 0u;
         const ShadowFrameData* shadow = context.GetFrameData<ShadowFrameData>();
         ShadowFrameData* mutableShadow = const_cast<ShadowFrameData*>(shadow);
-        const ShadowRequest* request = shadow ? shadow->GetCurrentRenderPathPrimaryRequest() : nullptr;
-        const ShadowView* selectedView = shadow ? shadow->GetCurrentRenderPathPrimaryView() : nullptr;
+        // The global atlas constants (cascade count, texel size, legacy lit)
+        // come from the first drawn light with shadow map views: a ray-traced
+        // light has none, and taking it would switch the atlas off for all.
+        const ShadowRequest* request = nullptr;
+        const ShadowView* selectedView = nullptr;
+        if (shadow)
+            for (size_t requestIndex : shadow->currentRenderPath.requestIndices)
+                if (requestIndex < shadow->requests.size() && !shadow->requests[requestIndex].views.empty())
+                {
+                    request = &shadow->requests[requestIndex];
+                    selectedView = &request->views.front();
+                    break;
+                }
         std::vector<GpuShadowLightData> gpuLights;
         std::vector<GpuShadowViewData> gpuViews;
         // Filter and light size per shadow light: each light keeps its own filter.
@@ -237,13 +266,16 @@ public:
                 ? (1.0f / static_cast<float>(activeShadowResolution))
                 : 0.0f;
 
-            fc.shadowLightCount = std::min(shadowCount, renderer::kMaxShadowLightsPerFrame);
             fc.shadowViewCount = std::min(shadowViewCount, renderer::kMaxShadowViewsPerFrame);
             fc.shadowBufferLightCount = shadowCount;
             fc.shadowBufferViewCount = shadowViewCount;
             gpuLights.reserve(shadowCount);
             gpuViews.reserve(shadowViewCount);
             uint32_t atlasViewIndex = 0u;
+            // Legacy constant arrays (lit shaders, the GI's shadow lookup) hold
+            // only lights with views: a ray-traced entry there would read as
+            // light 0 without views and switch that light's shadow off.
+            uint32_t legacyLightIndex = 0u;
             for (uint32_t i = 0u; i < shadowCount; ++i)
             {
                 const size_t requestIndex = shadow->currentRenderPath.requestIndices[i];
@@ -251,6 +283,25 @@ public:
                     continue;
 
                 const ShadowRequest& atlasRequest = shadow->requests[requestIndex];
+                if (atlasRequest.technique == ShadowTechnique::RayTraced)
+                {
+                    // No views: params.w = TLAS node count tells the Forward+
+                    // shader (KROM_SHADOW_RAY) to trace the scene BVH. A view
+                    // without the BVH draws this light without shadow.
+                    if (!rayWorld || !atlasRequest.rayTraceActive)
+                        continue;
+                    GpuShadowLightData gpuLight{};
+                    FillFloat4(static_cast<float>(atlasRequest.visibleLightIndex),
+                               atlasRequest.settings.bias, atlasRequest.settings.normalBias,
+                               atlasRequest.settings.strength, gpuLight.meta);
+                    FillFloat4(0.0f, 0.0f, atlasRequest.settings.maxDistance, 0.0f, gpuLight.extra);
+                    // The mask channel as for map lights: the mask pass traces them.
+                    FillFloat4(0.0f, atlasRequest.settings.lightSize, static_cast<float>(atlasRequest.maskChannel),
+                               static_cast<float>(rayWorld->gpu.tlasNodeCount), gpuLight.params);
+                    gpuLights.push_back(gpuLight);
+                    ++rayLightCount;
+                    continue;
+                }
                 if (atlasRequest.views.empty())
                     continue;
 
@@ -274,13 +325,15 @@ public:
                                                      static_cast<uint32_t>(kShadowFilterMax));
                 if (filterMode == static_cast<uint32_t>(ShadowFilter::PCSS) && m_shaderRuntime)
                     m_shaderRuntime->SetShadowPcssActive(true);
-                if (i < renderer::kMaxShadowLightsPerFrame)
+                if (legacyLightIndex < renderer::kMaxShadowLightsPerFrame)
                 {
-                    std::memcpy(fc.shadowLightMeta[i], lightMeta, sizeof(fc.shadowLightMeta[i]));
-                    std::memcpy(fc.shadowLightExtra[i], lightExtra, sizeof(fc.shadowLightExtra[i]));
-                    filterParams.lightSizes[i] = atlasRequest.settings.lightSize;
-                    filterParams.filterModes |= filterMode << (4u * i);
+                    const uint32_t l = legacyLightIndex;
+                    std::memcpy(fc.shadowLightMeta[l], lightMeta, sizeof(fc.shadowLightMeta[l]));
+                    std::memcpy(fc.shadowLightExtra[l], lightExtra, sizeof(fc.shadowLightExtra[l]));
+                    filterParams.lightSizes[l] = atlasRequest.settings.lightSize;
+                    filterParams.filterModes |= filterMode << (4u * l);
                 }
+                ++legacyLightIndex;
                 GpuShadowLightData gpuLight{};
                 std::memcpy(gpuLight.meta, lightMeta, sizeof(gpuLight.meta));
                 std::memcpy(gpuLight.extra, lightExtra, sizeof(gpuLight.extra));
@@ -315,10 +368,25 @@ public:
                 }
                 fc.shadowTexelSize = atlasTexelSize;
             }
+            fc.shadowLightCount = std::min(legacyLightIndex, renderer::kMaxShadowLightsPerFrame);
         }
 
+        // Entries actually written (requests without views have none): the
+        // shaders must not read past them.
+        fc.shadowBufferLightCount = static_cast<uint32_t>(gpuLights.size());
+        fc.shadowBufferViewCount = static_cast<uint32_t>(gpuViews.size());
         if (mutableShadow)
+        {
             UpdateGpuBuffers(*mutableShadow, gpuLights, gpuViews);
+            mutableShadow->gpu.rayLightCount = rayLightCount;
+            const renderer::addons::scene_bvh::SceneBvhGpu* bvhGpu = rayLightCount > 0u ? &rayWorld->gpu : nullptr;
+            mutableShadow->gpu.sceneBvh[0] = bvhGpu ? bvhGpu->tlasNodes : BufferHandle::Invalid();
+            mutableShadow->gpu.sceneBvh[1] = bvhGpu ? bvhGpu->blasNodes : BufferHandle::Invalid();
+            mutableShadow->gpu.sceneBvh[2] = bvhGpu ? bvhGpu->blasTriangles : BufferHandle::Invalid();
+            mutableShadow->gpu.sceneBvh[3] = bvhGpu ? bvhGpu->instances : BufferHandle::Invalid();
+        }
+        if (rayLightCount > 0u && m_shaderRuntime)
+            m_shaderRuntime->SetShadowRayActive(true);
 
         if (!request || !selectedView)
         {
@@ -644,6 +712,8 @@ private:
             atlas.staticCasters, atlas.dynamicCasters);
 
         const uint32_t viewCount = CountShadowViews(*shadowData);
+        if (viewCount == 0u)
+            return;   // ray-traced lights only: nothing in the atlas
         atlas.plans.assign(viewCount, {});
 
         // A rebuild draws one tile, a move at most 8 wrapped strip pieces.
@@ -773,6 +843,8 @@ private:
         }
 
         const uint32_t viewCount = CountShadowViews(*shadowData);
+        if (viewCount == 0u)
+            return;   // ray-traced lights only: nothing in the atlas
         const renderer::BufferBinding previousBinding = runtime.resources.perFrameBinding;
         const auto arena = runtime.resources.gpuRuntime
             ? runtime.resources.gpuRuntime->AllocateConstantArena(
@@ -918,6 +990,58 @@ std::atomic<bool>& ShadowMaskEnabledFlag() noexcept
                                          compiled.entryPoint.empty() ? "main" : compiled.entryPoint.c_str(), debugName);
 }
 
+[[nodiscard]] PipelineHandle CreateShadowMaskPipeline(renderer::IDevice& device, ShaderHandle vs, ShaderHandle ps,
+                                                      const char* debugName)
+{
+    if (!vs.IsValid() || !ps.IsValid())
+        return PipelineHandle::Invalid();
+    renderer::PipelineDesc desc{};
+    desc.shaderStages.push_back({ vs, renderer::ShaderStageMask::Vertex });
+    desc.shaderStages.push_back({ ps, renderer::ShaderStageMask::Fragment });
+    desc.topology                 = renderer::PrimitiveTopology::TriangleList;
+    desc.colorFormat              = renderer::Format::RGBA8_UNORM;
+    desc.depthFormat              = renderer::Format::Unknown;
+    desc.sampleCount              = 1u;
+    desc.rasterizer.cullMode      = renderer::CullMode::None;
+    desc.depthStencil.depthEnable = false;
+    desc.depthStencil.depthWrite  = false;
+    desc.debugName                = debugName;
+    return device.CreatePipeline(desc);
+}
+
+// The mask pass variant that also traces ray-traced point/spot lights, made
+// when the first such light appears in a view of that sample count (the shader
+// is larger to compile; only the variant the view needs).
+[[nodiscard]] bool EnsureShadowMaskRayPipeline(renderer::IDevice& device, ShadowMaskGpu& gpu, bool msaa)
+{
+    const uint32_t i = msaa ? 1u : 0u;
+    if (gpu.device != &device || !gpu.vs.IsValid())
+        return false;
+    if (gpu.pipelineRay[i].IsValid())
+        return true;
+    if (gpu.rayFailed[i])
+        return false;
+    static constexpr const char* kPs[2] = {
+        "#define KROM_SHADOW_MASK_PASS 1\n#define KROM_SHADOW_PCSS 1\n#define KROM_SHADOW_RAY 1\n"
+        "#include \"pbr_forward_plus.ps.hlsl\"\n",
+        "#define KROM_SHADOW_MASK_PASS 1\n#define KROM_SHADOW_MASK_MSAA 1\n#define KROM_SHADOW_PCSS 1\n"
+        "#define KROM_SHADOW_RAY 1\n#include \"pbr_forward_plus.ps.hlsl\"\n",
+    };
+    static constexpr const char* kNames[2] = { "shadow_mask_ray.ps", "shadow_mask_ray_ms.ps" };
+    const assets::ShaderTargetProfile target = renderer::ShaderCompiler::ResolveTargetProfile(device);
+    if (!gpu.psRay[i].IsValid())
+        gpu.psRay[i] = CompileShadowMaskShader(device, target, assets::ShaderStage::Fragment, kPs[i], kNames[i]);
+    gpu.pipelineRay[i] = CreateShadowMaskPipeline(device, gpu.vs, gpu.psRay[i], kNames[i]);
+    if (!gpu.pipelineRay[i].IsValid())
+    {
+        Debug::LogError("ShadowFeature.cpp: ray-traced shadow mask pipeline '%s' could not be created, "
+                        "the opaque pass traces the ray-traced lights itself", kNames[i]);
+        gpu.rayFailed[i] = true;
+        return false;
+    }
+    return true;
+}
+
 [[nodiscard]] bool EnsureShadowMaskPipelines(renderer::IDevice& device, ShadowMaskGpu& gpu)
 {
     if (gpu.device == &device && gpu.pipeline[0].IsValid() && gpu.pipeline[1].IsValid())
@@ -947,20 +1071,7 @@ float4 main(uint id : SV_VertexID) : SV_POSITION
     for (uint32_t i = 0u; i < 2u; ++i)
     {
         gpu.ps[i] = CompileShadowMaskShader(device, target, assets::ShaderStage::Fragment, kPs[i], kNames[i]);
-        if (!gpu.vs.IsValid() || !gpu.ps[i].IsValid())
-            continue;
-        renderer::PipelineDesc desc{};
-        desc.shaderStages.push_back({ gpu.vs, renderer::ShaderStageMask::Vertex });
-        desc.shaderStages.push_back({ gpu.ps[i], renderer::ShaderStageMask::Fragment });
-        desc.topology                 = renderer::PrimitiveTopology::TriangleList;
-        desc.colorFormat              = renderer::Format::RGBA8_UNORM;
-        desc.depthFormat              = renderer::Format::Unknown;
-        desc.sampleCount              = 1u;
-        desc.rasterizer.cullMode      = renderer::CullMode::None;
-        desc.depthStencil.depthEnable = false;
-        desc.depthStencil.depthWrite  = false;
-        desc.debugName                = kNames[i];
-        gpu.pipeline[i] = device.CreatePipeline(desc);
+        gpu.pipeline[i] = CreateShadowMaskPipeline(device, gpu.vs, gpu.ps[i], kNames[i]);
     }
     if (!gpu.pipeline[0].IsValid() || !gpu.pipeline[1].IsValid())
     {
@@ -1053,13 +1164,27 @@ public:
                 const TextureHandle shadowTex = ec.GetTexture(FindShadowMaskResource(ec, "ShadowMap"));
                 const auto* lighting = runtime->scene.frameData.GetFrameData<lighting::LightingFrameData>();
                 const auto* shadow   = runtime->scene.frameData.GetFrameData<ShadowFrameData>();
+                // A light without a channel would lose its shadow: then the
+                // opaque pass does them all (SetShadowMaskActive stays false).
                 if (!depthTex.IsValid() || !shadowTex.IsValid() || !lighting || !shadow ||
+                    !shadow->maskChannelsComplete ||
                     !lighting->gpu.lightBuffer.IsValid() || !shadow->gpu.lightBuffer.IsValid() ||
                     !shadow->gpu.viewBuffer.IsValid() || !runtime->resources.perFrameCB.IsValid())
                     return;
 
                 const auto fs = renderer::ShaderStageMask::Fragment;
-                ec.cmd->SetPipeline(gpu->pipeline[msaa ? 1 : 0]);
+                // Ray-traced point/spot lights: the variant that traces the scene
+                // BVH. Without it the mask would hold them unshadowed: no mask
+                // for this view then, the opaque pass traces them (its
+                // KROM_SHADOW_RAY variant, SetShadowMaskActive stays false).
+                const bool ray = shadow->gpu.rayLightCount > 0u;
+                if (ray && (!ec.device || !EnsureShadowMaskRayPipeline(*ec.device, *gpu, msaa)))
+                    return;
+                ec.cmd->SetPipeline(ray ? gpu->pipelineRay[msaa ? 1 : 0] : gpu->pipeline[msaa ? 1 : 0]);
+                if (ray)
+                    for (uint32_t b = 0u; b < 4u; ++b)
+                        ec.cmd->SetShaderResource(renderer::BufSRVSlots::SceneBvhTlasNodes + b,
+                                                  shadow->gpu.sceneBvh[b], fs);
                 ec.cmd->SetConstantBuffer(renderer::CBSlots::PerFrame, runtime->resources.perFrameCB,
                                           renderer::ShaderStageMask::Vertex | fs);
                 ec.cmd->SetShaderResource(renderer::TexSlots::ShadowMask, depthTex, fs);
@@ -1087,12 +1212,16 @@ class ShadowFeature final : public renderer::IEngineFeature
 {
 public:
     explicit ShadowFeature(ShadowFeatureConfig config)
-        : m_extractionStep(std::make_shared<ShadowExtractionStep>(
+        : m_rayState(std::make_shared<ShadowRayState>())
+        , m_sceneBvh(config.sceneBvh)
+        , m_forwardPlus(config.forwardPlus)
+        , m_extractionStep(std::make_shared<ShadowExtractionStep>(
               ShadowExtractionConfig{
                   .maxShadowLights = config.maxShadowLights,
                   .maxShadowViews = config.maxShadowViews,
                   .maxShadowAtlasResolution = config.maxShadowAtlasResolution,
-                  .quality = config.quality
+                  .quality = config.quality,
+                  .ray = config.sceneBvh ? m_rayState : nullptr
               }))
         , m_atlasCache(std::make_shared<ShadowAtlasCache>())
         , m_frameContributor(std::make_shared<ShadowFrameConstantsContributor>(m_atlasCache))
@@ -1112,6 +1241,11 @@ public:
 
     std::vector<renderer::FeatureID> GetDependencies() const noexcept override
     {
+        // With ray-traced shadows the scene BVH extraction must run first: the
+        // shadow extraction chooses Ray per view from its SceneBvhFrameData.
+        if (m_sceneBvh)
+            return { renderer::FeatureID::FromString("krom-lighting"),
+                     renderer::FeatureID::FromString("krom-scene-bvh") };
         return { renderer::FeatureID::FromString("krom-lighting") };
     }
 
@@ -1130,12 +1264,30 @@ public:
         context.shaderRuntime.SetShadowDepthBias(bias.constantFactor, bias.slopeFactor);
         static_cast<const ShadowFrameConstantsContributor&>(*m_frameContributor).SetShaderRuntime(&context.shaderRuntime);
         static_cast<const ShadowMaskPassContributor&>(*m_maskContributor).SetShaderRuntime(&context.shaderRuntime);
+        // Ray-traced point/spot shadows: the Forward+ pixel shaders trace the
+        // scene BVH, built while a light asks for it (ShadowMethod::Ray).
+        // (Forward+ culls its lights in compute; without it there is no Forward+.)
+        const renderer::ComputeRuntimeDesc compute = context.device.GetComputeRuntime();
+        m_rayState->capable.store(m_sceneBvh && m_forwardPlus && compute.computePipelinesSupported &&
+                                      compute.computeDispatchSupported,
+                                  std::memory_order_relaxed);
+        if (m_sceneBvh)
+            m_sceneBvh->RegisterUser(renderer::addons::scene_bvh::User::Shadows,
+                                     [weak = std::weak_ptr(m_rayState)] {
+                                         const auto state = weak.lock();
+                                         return state && state->capable.load(std::memory_order_relaxed) &&
+                                                ShadowRayRequested(state.get());
+                                     });
         return true;
     }
 
     void Shutdown(const renderer::FeatureShutdownContext& context) override
     {
         (void)context;
+        if (m_sceneBvh)
+            m_sceneBvh->UnregisterUser(renderer::addons::scene_bvh::User::Shadows);
+        m_rayState->capable.store(false, std::memory_order_relaxed);
+        m_rayState->requestFrame.store(ShadowRayState::kNever, std::memory_order_relaxed);
         if (m_frameContributor)
         {
             static_cast<const ShadowFrameConstantsContributor&>(*m_frameContributor).SetShaderRuntime(nullptr);
@@ -1149,6 +1301,9 @@ public:
     }
 
 private:
+    std::shared_ptr<ShadowRayState>        m_rayState;
+    std::shared_ptr<renderer::addons::scene_bvh::SceneBvhResources> m_sceneBvh;
+    bool                                   m_forwardPlus = true;
     renderer::SceneExtractionStepPtr       m_extractionStep;
     std::shared_ptr<ShadowAtlasCache>      m_atlasCache;
     renderer::FrameConstantsContributorPtr m_frameContributor;
