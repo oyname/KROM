@@ -212,6 +212,7 @@ add_library(engine_core STATIC
     src/collision/MeshBvh.cpp
     src/collision/SceneBvh.cpp
     src/collision/WideBvh.cpp
+    src/collision/SkinnedBvh.cpp
     # Platform
     src/platform/Window.cpp
     src/platform/DynamicModule.cpp

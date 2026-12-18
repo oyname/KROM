@@ -406,6 +406,9 @@ bool Trace(const Bvh4Node* tlas, uint32_t tlasNodeCount, const Bvh4Node* blasNod
         if constexpr (kCastersOnly)
             if (inst.flags & kSceneBvhInstanceNoShadow)
                 continue;
+        if constexpr (!kCastersOnly)
+            if (inst.flags & kSceneBvhInstanceShadowOnly)
+                continue;
         // The ray points towards the light. The raster shadow pass sees the opposite side.
         // Contact queries want the entry point and take both faces.
         const bool ignoreFront = kShadowSides && !(inst.flags & kSceneBvhInstanceDoubleSided);

@@ -68,6 +68,10 @@ void MeshSceneBvh::Clear()
     m_descs.clear();
     m_missingCasters.clear();
     m_alphaMaterialsUsed.clear();
+    m_skinnedInstances.clear();
+    m_bones.clear();
+    m_skinnedBlas.clear();
+    m_skinnedCastersSeen = false;
     m_buildingShadowCasters = 0u;
     m_scene.Clear();
     m_hasLastUpdate = false;
@@ -82,6 +86,8 @@ void MeshSceneBvh::RequestBlas(uint64_t key, uint64_t revision, const std::vecto
     entry.revision = revision;
     entry.bvh.reset();
     entry.alphaUvs.reset();
+    entry.skin.reset();
+    entry.skinChecked = false;
     entry.building = true;
     entry.empty = false;
     entry.unusedUpdates = 0u;
@@ -150,7 +156,8 @@ bool MeshSceneBvh::CollectFinishedBuilds()
 }
 
 void MeshSceneBvh::Update(const ecs::World& world, const assets::AssetRegistry& registry,
-                          const renderer::MaterialSystem* materialSystem, IAlphaMaterials* alphaMaterials)
+                          const renderer::MaterialSystem* materialSystem, IAlphaMaterials* alphaMaterials,
+                          SkinnedSupport skinnedSupport)
 {
     MeshSceneCache& cache = MeshSceneCache::For(world);
     cache.Update(world, &registry);
@@ -161,7 +168,7 @@ void MeshSceneBvh::Update(const ecs::World& world, const assets::AssetRegistry& 
     // the BVH needs its updates: they clear the change list and count instances
     // towards resting.
     const uint64_t alphaVersion = alphaMaterials ? alphaMaterials->Version() : 0u;
-    if (!buildsFinished && m_hasLastUpdate && m_lastAlphaVersion == alphaVersion && m_scene.Settled() && cache.ContentVersion() == m_lastContentVersion &&
+    if (!buildsFinished && m_hasLastUpdate && m_lastSkinned == skinnedSupport && m_lastAlphaVersion == alphaVersion && m_scene.Settled() && cache.ContentVersion() == m_lastContentVersion &&
         m_lastRegistry == &registry && m_lastMaterials == materialSystem && m_lastWorldInstance == world.InstanceId())
     {
         if (alphaMaterials)
@@ -174,6 +181,7 @@ void MeshSceneBvh::Update(const ecs::World& world, const assets::AssetRegistry& 
     m_lastMaterials = materialSystem;
     m_lastWorldInstance = world.InstanceId();
     m_lastAlphaVersion = alphaVersion;
+    m_lastSkinned = skinnedSupport;
 
     ++m_updateCounter;
     for (auto& [key, entry] : m_blas)
@@ -182,6 +190,9 @@ void MeshSceneBvh::Update(const ecs::World& world, const assets::AssetRegistry& 
     m_descs.clear();
     m_missingCasters.clear();
     m_alphaMaterialsUsed.clear();
+    m_skinnedInstances.clear();
+    m_bones.clear();
+    m_skinnedCastersSeen = false;
     m_buildingShadowCasters = 0u;
     // Drawn and casting shadows, but not in the BVH (or not yet).
     const auto missing = [&](const MeshSceneEntry& mesh)
@@ -203,11 +214,25 @@ void MeshSceneBvh::Update(const ecs::World& world, const assets::AssetRegistry& 
         if (!mesh.hasWorldTransform || !mesh.mesh.IsValid() || (mesh.layerMask & kExcludedLayers) != 0u ||
             mesh.layerMask == 0u || !mesh.shown)
             continue;
-        if (mesh.skinned || !mesh.assetLoaded || mesh.assetSkinned)
+        // Posed by its skeleton: follows the palette the GPU draws with.
+        const SkinComponent* skin = nullptr;
+        if (mesh.skinned && mesh.assetSkinned && mesh.assetLoaded)
+            if (const auto* component = world.Get<SkinComponent>(mesh.entity); component && !component->bonePalette.empty())
+                skin = component;
+        if (skin && mesh.castShadows)
+            m_skinnedCastersSeen = true;
+        if (!mesh.assetLoaded ||
+            ((mesh.skinned || mesh.assetSkinned) && !(skin && skinnedSupport == SkinnedSupport::Ready)))
         {
-            missing(mesh);   // skinned meshes stay out (doc/PLAN_GI.md)
+            missing(mesh);
+            if (skin && mesh.castShadows && skinnedSupport == SkinnedSupport::Pending)
+                ++m_buildingShadowCasters;
             continue;
         }
+        if (skin && !mesh.castShadows)
+            continue;   // only shadow queries would see it
+        // The palette of the entity, shared by its submeshes; added on demand.
+        uint32_t firstBone = UINT32_MAX;
         bool listed = false;
 
         // Without a TransformComponent nothing tracks changes: compare the matrix every update.
@@ -250,6 +275,14 @@ void MeshSceneBvh::Update(const ecs::World& world, const assets::AssetRegistry& 
                 continue;   // building, or empty
             }
 
+            if (skin && !entry.skinChecked)
+            {
+                const assets::SubMeshData& data = asset->submeshes[sub];
+                entry.skin = collision::MakeSkinnedBvhSource(*entry.bvh, data.positions, data.indices,
+                                                             data.boneWeights, data.boneIndices);
+                entry.skinChecked = true;
+            }
+
             collision::SceneBvhInstanceDesc& desc = m_descs.emplace_back();
             desc.key = InstanceKey(mesh.entity, sub);
             desc.entity = mesh.entity.value;
@@ -285,6 +318,34 @@ void MeshSceneBvh::Update(const ecs::World& world, const assets::AssetRegistry& 
             desc.blas = entry.bvh;
             desc.objectToWorld = mesh.worldMatrix;
             desc.transformVersion = transformVersion;
+            if (!skin)
+                continue;
+            desc.flags |= collision::kSceneBvhInstanceShadowOnly;
+            if (desc.flags & collision::kSceneBvhInstanceNoShadow)
+            {
+                m_descs.pop_back();   // seen by no query at all
+                continue;
+            }
+            if (!entry.skin)
+                continue;   // submesh without weights: drawn rigid
+            if (firstBone == UINT32_MAX)
+            {
+                firstBone = static_cast<uint32_t>(m_bones.size());
+                for (const math::Mat4& bone : skin->bonePalette)
+                    m_bones.push_back(collision::MakeBoneMatrix(skin->skeletonToMesh * bone));
+            }
+            SkinnedBlas& own = m_skinnedBlas[desc.key];
+            if (own.source != entry.bvh)
+            {
+                own.source = entry.bvh;
+                own.copy = std::make_shared<collision::MeshBvh>(*entry.bvh);
+            }
+            own.lastUpdate = m_updateCounter;
+            desc.blas = own.copy;
+            desc.hasPoseBounds = true;
+            desc.poseBounds = collision::PosedBounds(*entry.skin, std::span(m_bones).subspan(firstBone));
+            m_skinnedInstances.push_back({ desc.key, entry.skin, own.copy, firstBone,
+                                           static_cast<uint32_t>(skin->bonePalette.size()) });
         }
     }
 
@@ -295,6 +356,8 @@ void MeshSceneBvh::Update(const ecs::World& world, const assets::AssetRegistry& 
         else
             ++it;
     }
+
+    std::erase_if(m_skinnedBlas, [&](const auto& item) { return item.second.lastUpdate != m_updateCounter; });
 
     m_scene.Update(m_descs);
 }

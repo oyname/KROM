@@ -17,6 +17,8 @@ void DestroyWorld(IDevice& device, SceneBvhWorld& state)
                                 state.gpu.alphaUvs})
         if (handle.IsValid())
             device.DestroyBuffer(handle);
+    if (state.skinned)
+        ReleaseSkinnedBvh(device, *state.skinned);
     state.gpu = {};
     state.ready = false;
 }
@@ -41,10 +43,15 @@ class SceneBvhFeature final : public IEngineFeature
 {
 public:
     explicit SceneBvhFeature(std::shared_ptr<SceneBvhResources> shared)
-        : m_step(std::make_shared<Extraction>(std::move(shared))) {}
+        : m_step(std::make_shared<Extraction>(shared))
+        , m_skinnedPass(std::make_shared<SkinnedBvhPass>(std::move(shared))) {}
     std::string_view GetName() const noexcept override { return "krom-scene-bvh"; }
     FeatureID GetID() const noexcept override { return FeatureID::FromString("krom-scene-bvh"); }
-    void Register(FeatureRegistrationContext& context) override { context.RegisterSceneExtractionStep(m_step); }
+    void Register(FeatureRegistrationContext& context) override
+    {
+        context.RegisterSceneExtractionStep(m_step);
+        context.RegisterPassContributor(m_skinnedPass);
+    }
     bool Initialize(const FeatureInitializationContext& context) override
     {
         m_step->device = &context.device;
@@ -58,6 +65,7 @@ public:
     }
 private:
     std::shared_ptr<Extraction> m_step;
+    std::shared_ptr<SkinnedBvhPass> m_skinnedPass;
 };
 
 } // namespace
@@ -148,9 +156,11 @@ void SceneBvhResources::Release(IDevice& device)
         DestroyWorld(device, *world);
     m_worlds.clear();
     m_alpha.Release(device);
+    ReleaseSkinnedBvhPrograms(device, m_skinnedPrograms);
     {
         std::lock_guard<std::mutex> lock(m_alphaStatsMutex);
         m_alphaStats = {};
+        m_skinnedStats = {};
     }
     m_indexById.clear();
     m_materialIds.clear();
@@ -188,10 +198,22 @@ std::shared_ptr<const SceneBvhWorld> SceneBvhResources::Update(IDevice& device, 
         ++world->updates;
         world->bvh.SetJobSystem(ctx.jobSystem);
         m_alpha.BeginUpdate(ctx.materials, ctx.assetRegistry, ctx.frameId);
-        world->bvh.Update(ctx.world, *ctx.assetRegistry, ctx.materials, &m_alpha);
+        const ComputeRuntimeDesc compute = device.GetComputeRuntime();
+        const bool skinnedPossible = compute.computePipelinesSupported && compute.computeDispatchSupported &&
+                                     !m_skinnedPrograms.failed;
+        using mesh_renderer::SkinnedSupport;
+        world->bvh.Update(ctx.world, *ctx.assetRegistry, ctx.materials, &m_alpha,
+                          !skinnedPossible ? SkinnedSupport::None
+                          : (m_skinnedPrograms.ready ? SkinnedSupport::Ready : SkinnedSupport::Pending));
+        // Compiled for the first skinned caster; it joins with the next update,
+        // when the frame graph has the pass too.
+        if (skinnedPossible && world->bvh.SkinnedCastersSeen())
+            EnsureSkinnedBvhPrograms(device, m_skinnedPrograms);
         world->ready = m_alpha.Commit(device) && Upload(device, *world);
         std::lock_guard<std::mutex> lock(m_alphaStatsMutex);
         m_alphaStats = m_alpha.GetStats();
+        m_skinnedStats = { static_cast<uint32_t>(world->bvh.SkinnedInstances().size()), world->skinned->triangleCount,
+                           static_cast<uint32_t>(world->bvh.Bones().size()), world->skinned->runs };
     }
     return world->ready ? world : nullptr;
 }
@@ -200,10 +222,13 @@ bool SceneBvhResources::Upload(IDevice& device, SceneBvhWorld& world)
 {
     const collision::SceneBvh& scene = world.bvh.Scene();
     SceneBvhGpu& g = world.gpu;
-    const auto upload = [&](BufferHandle& buffer, uint64_t& capacity, const auto& data, const char* name)
+    // The compute pass moves skinned geometry in place.
+    const bool compute = device.GetComputeRuntime().computeDispatchSupported;
+    const auto upload = [&](BufferHandle& buffer, uint64_t& capacity, const auto& data, const char* name,
+                            bool unorderedAccess = false)
     {
         const uint32_t stride = sizeof(data[0]);
-        if (!EnsureStructuredBuffer(device, buffer, capacity, data.size(), stride, false, name))
+        if (!EnsureStructuredBuffer(device, buffer, capacity, data.size(), stride, unorderedAccess, name))
             return false;
         if (!data.empty())
             device.UploadBufferData(buffer, data.data(), data.size() * stride);
@@ -211,8 +236,8 @@ bool SceneBvhResources::Upload(IDevice& device, SceneBvhWorld& world)
     };
     if (scene.BlasPoolVersion() != g.uploadedBlasVersion)
     {
-        if (!upload(g.blasNodes, g.blasNodeCapacity, scene.WideBlasNodes(), "SceneBvh_BlasNodes") ||
-            !upload(g.blasTriangles, g.blasTriangleCapacity, scene.BlasTriangles(), "SceneBvh_BlasTriangles"))
+        if (!upload(g.blasNodes, g.blasNodeCapacity, scene.WideBlasNodes(), "SceneBvh_BlasNodes", compute) ||
+            !upload(g.blasTriangles, g.blasTriangleCapacity, scene.BlasTriangles(), "SceneBvh_BlasTriangles", compute))
             return false;
         g.uploadedBlasVersion = scene.BlasPoolVersion();
         ++g.blasUploads;
@@ -251,7 +276,7 @@ bool SceneBvhResources::Upload(IDevice& device, SceneBvhWorld& world)
         g.instanceCount = scene.InstanceCount();
         ++g.uploads;
     }
-    return true;
+    return !world.skinned || PrepareSkinnedBvh(device, *world.skinned, world.bvh, g.blasUploads);
 }
 
 } // namespace engine::renderer::addons::scene_bvh

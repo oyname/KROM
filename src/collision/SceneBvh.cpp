@@ -49,6 +49,17 @@ void WriteRows3x4(float out[12], const math::Mat4& m) noexcept
     return d.alpha;
 }
 
+[[nodiscard]] AABB LocalBounds(const SceneBvhInstanceDesc& d) noexcept
+{
+    return d.hasPoseBounds ? d.poseBounds : d.blas->Bounds();
+}
+
+[[nodiscard]] bool SameBox(const AABB& a, const AABB& b) noexcept
+{
+    return a.min.x == b.min.x && a.min.y == b.min.y && a.min.z == b.min.z &&
+           a.max.x == b.max.x && a.max.y == b.max.y && a.max.z == b.max.z;
+}
+
 struct InstanceBox
 {
     float    min[3];
@@ -344,7 +355,8 @@ void SceneBvh::Update(const std::vector<SceneBvhInstanceDesc>& descs)
             s.blas = d.blas;
             s.objectToWorld = d.objectToWorld;
             s.transformVersion = d.transformVersion;
-            s.worldBounds = TransformAABB(d.blas->Bounds(), d.objectToWorld);
+            s.localBounds = LocalBounds(d);
+            s.worldBounds = TransformAABB(s.localBounds, d.objectToWorld);
             s.seen = true;
             added.push_back(std::move(s));
             continue;
@@ -375,6 +387,15 @@ void SceneBvh::Update(const std::vector<SceneBvhInstanceDesc>& descs)
                 changed = true;
             }
         }
+        const AABB localBounds = LocalBounds(d);
+        if (!SameBox(localBounds, s.localBounds))
+        {
+            s.localBounds = localBounds;
+            changed = true;
+        }
+        // Shadow-only instances do not exist for the users of the change list.
+        const bool listedBefore = (s.flags & kSceneBvhInstanceShadowOnly) == 0u;
+        const bool listed = (d.flags & kSceneBvhInstanceShadowOnly) == 0u;
         if (d.materialId != s.materialId || (d.flags & ~kSceneBvhInstanceResting) != s.flags)
         {
             s.materialId = d.materialId;
@@ -393,7 +414,18 @@ void SceneBvh::Update(const std::vector<SceneBvhInstanceDesc>& descs)
             WriteGpuInstance(index);
         }
 
-        if (appearance && !changed)
+        if (listed != listedBefore && !changed)
+        {
+            SceneBvhChange change{};
+            change.kind = listed ? SceneBvhChangeKind::Added : SceneBvhChangeKind::Removed;
+            change.key = s.key;
+            change.entity = s.entity;
+            change.submesh = s.submesh;
+            change.oldBounds = listed ? kInvalidBox : s.worldBounds;
+            change.newBounds = listed ? s.worldBounds : kInvalidBox;
+            m_changes.push_back(change);
+        }
+        else if (appearance && !changed && listed)
         {
             SceneBvhChange change{};
             change.kind = SceneBvhChangeKind::Appearance;
@@ -407,14 +439,16 @@ void SceneBvh::Update(const std::vector<SceneBvhInstanceDesc>& descs)
         if (changed)
         {
             SceneBvhChange change{};
-            change.kind = SceneBvhChangeKind::Moved;
+            change.kind = listed == listedBefore ? SceneBvhChangeKind::Moved
+                        : (listed ? SceneBvhChangeKind::Added : SceneBvhChangeKind::Removed);
             change.key = s.key;
             change.entity = s.entity;
             change.submesh = s.submesh;
-            change.oldBounds = s.worldBounds;
-            s.worldBounds = TransformAABB(s.blas->Bounds(), s.objectToWorld);
-            change.newBounds = s.worldBounds;
-            m_changes.push_back(change);
+            change.oldBounds = listedBefore ? s.worldBounds : kInvalidBox;
+            s.worldBounds = TransformAABB(s.localBounds, s.objectToWorld);
+            change.newBounds = listed ? s.worldBounds : kInvalidBox;
+            if (listed || listedBefore)
+                m_changes.push_back(change);
             if (s.unmovedUpdates >= kRestingFrames)
                 ++stats.restingChanged;
             s.unmovedUpdates = 0u;
@@ -443,7 +477,8 @@ void SceneBvh::Update(const std::vector<SceneBvhInstanceDesc>& descs)
         change.submesh = s.submesh;
         change.oldBounds = s.worldBounds;
         change.newBounds = kInvalidBox;
-        m_changes.push_back(change);
+        if ((s.flags & kSceneBvhInstanceShadowOnly) == 0u)
+            m_changes.push_back(change);
         ReleaseBlas(s.blas.get());
         ++stats.removed;
         structural = true;
@@ -458,7 +493,8 @@ void SceneBvh::Update(const std::vector<SceneBvhInstanceDesc>& descs)
         change.submesh = s.submesh;
         change.oldBounds = kInvalidBox;
         change.newBounds = s.worldBounds;
-        m_changes.push_back(change);
+        if ((s.flags & kSceneBvhInstanceShadowOnly) == 0u)
+            m_changes.push_back(change);
         ++stats.added;
         structural = true;
     }
@@ -798,6 +834,8 @@ bool SceneBvh::TraceClosest(const math::Vec3& origin, const math::Vec3& directio
         if (node.count > 0u)
         {
             const GpuBvhInstance& inst = m_gpuInstances[node.a];
+            if (inst.flags & kSceneBvhInstanceShadowOnly)
+                continue;
             const math::Vec3 localOrigin = Rows3x4Point(inst.worldToObject, origin);
             const math::Vec3 localDir = Rows3x4Direction(inst.worldToObject, direction);
             BvhTriangleHit hit{};
@@ -876,6 +914,8 @@ bool SceneBvh::TraceAny(const math::Vec3& origin, const math::Vec3& direction,
         if (node.count > 0u)
         {
             const GpuBvhInstance& inst = m_gpuInstances[node.a];
+            if (inst.flags & kSceneBvhInstanceShadowOnly)
+                continue;
             const math::Vec3 localOrigin = Rows3x4Point(inst.worldToObject, origin);
             const math::Vec3 localDir = Rows3x4Direction(inst.worldToObject, direction);
             if (BvhTraverseAny(m_blasNodes.data(), m_blasTriangles.data(),

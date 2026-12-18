@@ -94,7 +94,7 @@ struct BvhInstance
     uint   blasNodeOffset;
     uint   blasTriangleOffset;
     uint   materialId;
-    uint   flags;           // BVH_*, alpha mode (bits 4..5), opacity layer (bits 8..23)
+    uint   flags;           // BVH_*, alpha mode (bits 4..5), shadow only (6), opacity layer (bits 8..23)
     uint   alphaUvBase;     // + triangle index within the BLAS = entry of gBvhAlphaUvs
     float  alphaThreshold;
     float  alphaUvOffsetU;
@@ -325,9 +325,11 @@ uint Bvh4HitOrder(Bvh4Node n, uint nodeIndex, float3 o, float3 inv, float tMin, 
 // GpuBvhInstance::flags, include/collision/SceneBvh.hpp.
 static const uint BVH_NO_SHADOW = 1u << 1u;
 static const uint BVH_DOUBLE_SIDED = 1u << 2u;
+static const uint BVH_SHADOW_ONLY = 1u << 6u;   // skinned meshes: not for GI
 
 // Query kinds of BVH4_TRAVERSE (collision::Trace in WideBvh.cpp):
-//   BVH_QUERY_VISIBILITY  every instance; faces as gBvhIgnoreFrontFaces says
+//   BVH_QUERY_VISIBILITY  every instance but the shadow-only ones (skinned
+//                         meshes); faces as gBvhIgnoreFrontFaces says
 //   BVH_QUERY_SHADOW      casters only; single-sided ones are hit on the side
 //                         the ray leaves through (as the shadow maps see them)
 //   BVH_QUERY_CONTACT     casters only, both faces: the point where the ray
@@ -355,6 +357,7 @@ static const uint BVH_DOUBLE_SIDED = 1u << 2u;
         const uint instanceIndex = gTlasNodes[(entry & ~BVH4_LEAF_REF) >> 2u].child[entry & 3u]; \
         const BvhInstance inst = gInstances[instanceIndex];                           \
         if (SHADOW != BVH_QUERY_VISIBILITY && (inst.flags & BVH_NO_SHADOW) != 0u) continue; \
+        if (SHADOW == BVH_QUERY_VISIBILITY && (inst.flags & BVH_SHADOW_ONLY) != 0u) continue; \
         const uint alphaMode = gBvhIgnoreAlpha ? BVH_ALPHA_OPAQUE : BvhAlphaMode(inst.flags); \
         if (alphaMode == BVH_ALPHA_INVISIBLE) continue;                               \
         const bool ignoreFront = SHADOW == BVH_QUERY_SHADOW ? (inst.flags & BVH_DOUBLE_SIDED) == 0u \

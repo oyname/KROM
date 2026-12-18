@@ -26,8 +26,8 @@ enum class ShadowFilter : uint8_t
 // Where the shadow of a point or spot light comes from.
 //   Map: shadow map in the atlas (point: six cube faces, spot: one view).
 //   Ray: experimental, a ray per pixel through the scene BVH to the light in
-//        the Forward+ shaders (hard shadow; skinned meshes are not in the BVH;
-//        alpha masks: addons/scene_bvh/AlphaMaterials.hpp). No atlas tile. Falls back
+//        the Forward+ shaders (hard shadow; skinned meshes in their current
+//        pose: addons/scene_bvh/SkinnedBvhPass.hpp; alpha masks: addons/scene_bvh/AlphaMaterials.hpp). No atlas tile. Falls back
 //        to Map on backends without compute, without Forward+ and until the
 //        scene BVH is built. Directional lights always use Map.
 enum class ShadowMethod : uint8_t

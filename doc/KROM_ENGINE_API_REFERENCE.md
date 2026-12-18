@@ -379,9 +379,16 @@ the 64 textures. A shader that asks for the geometry alone sets
 `gBvhIgnoreAlpha` around the ray, or defines `KROM_SCENE_BVH_NO_ALPHA_TEST`
 before the include, which also drops the two resources.
 
+Skinned meshes are in the BVH with a copy of the BLAS per instance. The graph
+pass `SceneBvhSkin` (first in the frame) moves its triangles and boxes into the
+current pose on the GPU (`collision/SkinnedBvh.hpp`,
+`shaders/scene_bvh_skin.hlsl`); nothing runs while no pose changes. Shadow and
+contact queries see them, `TraceClosest`/`TraceAny` (GI) and the change list do
+not (`kSceneBvhInstanceShadowOnly`).
+
 `world->bvh.MissingCasters()` lists the world
-boxes of shadow casters that are drawn but not in the BVH (skinned, asset not
-loaded, BLAS still building); contact shadows in Hybrid mode run their depth
+boxes of shadow casters that are drawn but not in the BVH (asset not loaded,
+BLAS still building, skinned without a pose or without compute); contact shadows in Hybrid mode run their depth
 march only where the contact ray passes one of them
 (`FillContactShadowMarchBoxes`, at most `kContactShadowMaxMarchBoxes` within
 `kContactShadowMarchDistance` of the camera, otherwise everywhere).

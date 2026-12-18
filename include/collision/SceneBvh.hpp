@@ -76,6 +76,10 @@ struct SceneBvhInstanceDesc
     // MeshUv only: one entry per triangle of the BLAS, in its order. Shared by
     // all instances of the BLAS; without it the instance is opaque.
     std::shared_ptr<const std::vector<BvhTriangleUv>> alphaUvs;
+    // Skinned geometry: the object-space box of this frame's pose, instead of
+    // the box of the BLAS (which holds the bind pose).
+    bool hasPoseBounds = false;
+    AABB poseBounds{};
 };
 
 // Instance flags (GpuBvhInstance::flags).
@@ -84,6 +88,9 @@ inline constexpr uint32_t kSceneBvhInstanceNoShadow = 1u << 1u;
 inline constexpr uint32_t kSceneBvhInstanceDoubleSided = 1u << 2u;
 inline constexpr uint32_t kSceneBvhInstanceAlphaTest = 1u << 3u; // the material is alpha-tested
 inline constexpr uint32_t kSceneBvhAlphaModeShift = 4u;    // 2 bits, SceneBvhAlphaMode
+// Only shadow and contact queries see the instance; visibility queries (GI) and
+// the change list do not. Skinned meshes: GI would never settle around them.
+inline constexpr uint32_t kSceneBvhInstanceShadowOnly = 1u << 6u;
 inline constexpr uint32_t kSceneBvhAlphaLayerShift = 8u;   // 16 bits, opacity layer
 
 // GPU layout of one instance (16-byte aligned rows).
@@ -224,6 +231,7 @@ private:
         std::shared_ptr<const MeshBvh> blas;
         math::Mat4 objectToWorld = math::Mat4::Identity();
         uint64_t transformVersion = 0u;
+        AABB     localBounds{};
         AABB     worldBounds{};
         uint32_t unmovedUpdates = 0u;
         bool     seen = false;
