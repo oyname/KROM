@@ -2353,7 +2353,10 @@ static void DrawLightSection(EditorFrameContext& ctx, EntityID entity)
                 CommitPendingComponentEdit(ctx, normalBiasKey);
             ImGui::SetItemTooltip("%s", Translate("light.normal_bias_tip"));
 
-            if (ctx.projectSettings.rendering.shadowFilter == static_cast<uint8_t>(ShadowFilter::PCSS))
+            // PCSS softens by it, ray-traced shadows aim their rays at it.
+            const bool raySoft = light->type != LightType::Directional &&
+                                 light->shadowSettings.method == ShadowMethod::Ray;
+            if (raySoft || ctx.projectSettings.rendering.shadowFilter == static_cast<uint8_t>(ShadowFilter::PCSS))
             {
                 const LightComponent beforeLightSize = *light;
                 const std::string lightSizeKey = MakeEditHistoryKey(entity, "light.shadowLightSize");

@@ -63,6 +63,7 @@ struct ShadowMaskStats
     bool     active = false;   // the opaque pass reads the mask
     bool     partial = false;  // and shades the unmasked lights itself
     bool     rayOnly = false;  // no shadow atlas in this view
+    bool     denoised = false; // soft ray-traced shadows go through the denoiser
 };
 [[nodiscard]] ShadowMaskStats GetShadowMaskStats() noexcept;
 

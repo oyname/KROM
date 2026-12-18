@@ -1576,12 +1576,16 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 json += ",\"transientTargets\":{\"count\":" + std::to_string(count) +
                         ",\"mb\":" + Num(static_cast<double>(total) / 1048576.0) + ",\"groups\":[" + list + "]}";
             }
+            // Until then materials draw with fallback variants: do not measure yet.
+            json += ",\"shadersCompiling\":" +
+                    std::string(m_renderLoop.GetRenderSystem().GetShaderRuntime().HasPendingShaderCompiles() ? "true" : "false");
             {
                 // What the shadow mask did in the last scene view.
                 const auto mask = engine::addons::shadow::GetShadowMaskStats();
                 json += ",\"shadowMask\":{\"active\":" + std::string(mask.active ? "true" : "false") +
                         ",\"partial\":" + (mask.partial ? "true" : "false") +
                         ",\"rayOnly\":" + (mask.rayOnly ? "true" : "false") +
+                        ",\"denoised\":" + (mask.denoised ? "true" : "false") +
                         ",\"lights\":" + std::to_string(mask.lights) +
                         ",\"rayLights\":" + std::to_string(mask.rayLights) +
                         ",\"unmasked\":" + std::to_string(mask.unmasked) + "}";

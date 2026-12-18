@@ -18,7 +18,8 @@ struct GpuShadowLightData
     float4 meta;
     float4 extra;
     float4 params;   // x = ShadowFilter, y = lightSize, z = shadow mask channel or -1,
-                     // w = TLAS node count of a ray-traced light (no views) (addons/shadow/ShadowFeature.cpp)
+                     // w = TLAS node count of a ray-traced light (no views): x = rays per pixel
+                     // then, extra.w = frame number of the noise (addons/shadow/ShadowFeature.cpp)
 };
 
 struct GpuShadowViewData
@@ -626,6 +627,12 @@ uint KromFindShadowEntry(uint lightIndex)
     return KROM_NO_SHADOW_ENTRY;
 }
 
+#ifdef KROM_SHADOW_RAY
+// Width of the penumbra of the ray-traced light evaluated last (world units),
+// 0 without a hit; for the denoiser of the shadow mask.
+static float gKromShadowRayPenumbra = 0.0f;
+#endif
+
 // Shadow of one light at a surface point: picks the shadow view (cube face,
 // cascade with transition band, spot) and filters it. 1 without a shadow.
 // The opaque pass calls it inline; with KROM_SHADOW_MASK it reads the result
@@ -784,7 +791,10 @@ float KromEvaluateLightShadow(uint shadowIndex, GpuLightData light, float type, 
 #ifdef KROM_SHADOW_RAY
     if (rayTlasNodeCount > 0u && rayStrength > 0.0f)
     {
-        // Hard shadow: one any-hit ray through the scene BVH to the light.
+        // Any-hit rays through the scene BVH to random points of the light, a
+        // disk facing the surface (lightSize = its diameter, 0 = hard shadow).
+        // In the mask one ray is enough, its denoiser averages the pixels
+        // around and the frames before; elsewhere params.x asks for more.
         const float3 toLight = light.positionWS.xyz - positionWS;
         const float lightDistance = length(toLight);
         if (lightDistance > 1e-3f)
@@ -799,16 +809,46 @@ float KromEvaluateLightShadow(uint shadowIndex, GpuLightData light, float type, 
             const float3 origin = positionWS + n * offset;
             // Direction and length from the moved origin, so the ray still
             // ends at the light.
-            const float3 originToLight = light.positionWS.xyz - origin;
-            const float rayLength = length(originToLight);
+            const float3 originToCentre = light.positionWS.xyz - origin;
+            const float centreDistance = length(originToCentre);
+            const float lightRadius = 0.5f * max(shadowLight.params.y, 0.0f);
+            const float3 axis = originToCentre / max(centreDistance, 1e-4f);
+            const float3 side = normalize(cross(abs(axis.y) < 0.9f ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f), axis));
+            const float3 upward = cross(axis, side);
+            // Two noise values per pixel that differ from frame to frame (R2 sequence).
+            const float2 rayNoise = frac(float2(KromInterleavedGradientNoise(gKromShadowPixelPos),
+                                                KromInterleavedGradientNoise(gKromShadowPixelPos.yx + 61.0f)) +
+                                         shadowExtra.w * float2(0.75487766f, 0.56984029f));
+            const uint rayCount = clamp((uint)(shadowLight.params.x + 0.5f), 1u, 8u);
+            // A light larger than the near limit below is a ball of that size:
+            // its own lamp mesh must not shadow.
+            const float lightMargin = max(0.1f, lightRadius);
+            float blocked = 0.0f;
+            float penumbra = 0.0f;
             // Stop short of the light, which often sits inside its lamp mesh
             // (the shadow maps clip it with their 0.1 near plane). Both faces
             // count, as in the shadow maps (the shadow pass draws both).
-            const float tMax = rayLength - min(0.1f, 0.5f * rayLength);
             TraceStats rayStats = TraceStatsZero();
-            if (rayLength > 1e-4f &&
-                TraceShadowBothFaces(origin, originToLight / rayLength, 0.0f, tMax, rayTlasNodeCount, rayStats))
-                visibility = 1.0f - rayStrength;
+            [loop]
+            for (uint rayIndex = 0u; rayIndex < rayCount; ++rayIndex)
+            {
+                float s, c;
+                sincos(float(rayIndex) * 2.39996323f + rayNoise.x * 6.28318531f, s, c);
+                const float r = sqrt((float(rayIndex) + rayNoise.y) / float(rayCount)) * lightRadius;
+                const float3 originToLight = originToCentre + (side * c + upward * s) * r;
+                const float rayLength = length(originToLight);
+                const float tMax = rayLength - min(lightMargin, 0.5f * rayLength);
+                float hitDistance;
+                if (rayLength > 1e-4f &&
+                    TraceShadowBothFaces(origin, originToLight / rayLength, 0.0f, tMax, rayTlasNodeCount,
+                                         hitDistance, rayStats))
+                {
+                    blocked += 1.0f;
+                    penumbra += 2.0f * lightRadius * hitDistance / max(rayLength - hitDistance, 1e-3f);
+                }
+            }
+            visibility = 1.0f - rayStrength * blocked / float(rayCount);
+            gKromShadowRayPenumbra = penumbra / max(blocked, 1.0f);
         }
     }
 #endif
@@ -1350,7 +1390,30 @@ float3 MaskPositionStep(int2 pixel, int2 axis, float2 samplePos, float3 position
     return useAfter ? other - position : position - other;
 }
 
-float4 main(float4 positionCS : SV_POSITION) : SV_Target
+struct MaskOutput
+{
+    float4 mask : SV_Target0;
+#ifdef KROM_SHADOW_RAY
+    // For the denoiser (shadow_denoise.hlsl); not bound without one.
+    float4 penumbra : SV_Target1;   // per channel: width, -1 = soft light without a hit, 0 = nothing to denoise
+    float2 surface  : SV_Target2;   // x: device depth (0 = sky), y: packed face normal
+#endif
+};
+
+#ifdef KROM_SHADOW_RAY
+// Octahedral, 12 bits per axis: exact in a 32 bit float.
+float KromPackMaskNormal(float3 n)
+{
+    n /= abs(n.x) + abs(n.y) + abs(n.z);
+    float2 e = n.xy;
+    if (n.z < 0.0f)
+        e = (1.0f - abs(n.yx)) * float2(n.x >= 0.0f ? 1.0f : -1.0f, n.y >= 0.0f ? 1.0f : -1.0f);
+    const float2 q = floor(saturate(e * 0.5f + 0.5f) * 4095.0f + 0.5f);
+    return q.x * 4096.0f + q.y;
+}
+#endif
+
+MaskOutput main(float4 positionCS : SV_POSITION)
 {
     const int2 pixel = int2(positionCS.xy);
     // The depth belongs to the sample's own position: with MSAA sample 0 is
@@ -1381,8 +1444,14 @@ float4 main(float4 positionCS : SV_POSITION) : SV_Target
         geomN = -geomN;
 
     float4 result = float4(1.0f, 1.0f, 1.0f, 1.0f);
+    MaskOutput o;
+    o.mask = result;
+#ifdef KROM_SHADOW_RAY
+    o.penumbra = 0.0f;
+    o.surface = float2(max(depth, 0.0f), KromPackMaskNormal(geomN));
+#endif
     if (depth <= 0.0f || (debugFlags & DBG_DISABLE_SHADOWS))   // sky: reversed depth, far = 0
-        return result;
+        return o;
 
     // Every shadow light writes its channel where it reaches; lights sharing a
     // channel never reach the same pixel, min only guards the seam.
@@ -1420,12 +1489,22 @@ float4 main(float4 positionCS : SV_POSITION) : SV_Target
         uint dbgViewIndex;
         const float visibility = KromEvaluateLightShadow(shadowIndex, light, type, positionWS, geomN, L,
                                                          dbgCascade, dbgPosLCS, dbgViewIndex);
+#ifdef KROM_SHADOW_RAY
+        if (shadowLights[shadowIndex].params.w > 0.5f && shadowLights[shadowIndex].params.y > 0.0f)
+        {
+            const float width = gKromShadowRayPenumbra > 0.0f ? gKromShadowRayPenumbra : -1.0f;
+            o.penumbra = float4(channel == 0 ? width : o.penumbra.x, channel == 1 ? width : o.penumbra.y,
+                                channel == 2 ? width : o.penumbra.z, channel == 3 ? width : o.penumbra.w);
+        }
+        gKromShadowRayPenumbra = 0.0f;
+#endif
         // Per component: a dynamic index would make fxc unroll the loop.
         if (channel == 0)      result.x = min(result.x, visibility);
         else if (channel == 1) result.y = min(result.y, visibility);
         else if (channel == 2) result.z = min(result.z, visibility);
         else                   result.w = min(result.w, visibility);
     }
-    return result;
+    o.mask = result;
+    return o;
 }
 #endif
