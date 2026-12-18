@@ -40,6 +40,15 @@ void WriteRows3x4(float out[12], const math::Mat4& m) noexcept
              r[8] * d.x + r[9] * d.y + r[10] * d.z };
 }
 
+// The caller's alpha test, made opaque where its texture coordinates do not fit the BLAS.
+[[nodiscard]] SceneBvhAlpha UsableAlpha(const SceneBvhInstanceDesc& d) noexcept
+{
+    if (d.alpha.mode == SceneBvhAlphaMode::MeshUv &&
+        (!d.alphaUvs || d.alphaUvs->size() != d.blas->Triangles().size()))
+        return {};
+    return d.alpha;
+}
+
 struct InstanceBox
 {
     float    min[3];
@@ -69,6 +78,65 @@ AABB TransformAABB(const AABB& box, const math::Mat4& m) noexcept
     return AABB{ wc - we, wc + we };
 }
 
+bool BvhAlphaHit(const GpuBvhInstance& instance, const BvhTriangle& triangle, uint32_t localTriangle,
+                 const math::Vec3& localPosition, float u, float v, const BvhAlphaContext& alpha) noexcept
+{
+    const auto mode = static_cast<SceneBvhAlphaMode>((instance.flags >> kSceneBvhAlphaModeShift) & 3u);
+    if (mode == SceneBvhAlphaMode::Opaque)
+        return true;
+    if (mode == SceneBvhAlphaMode::Invisible)
+        return false;
+    const uint32_t layer = (instance.flags >> kSceneBvhAlphaLayerShift) & 0xFFFFu;
+    if (!alpha.layers || layer >= alpha.layerCount || alpha.layerSize == 0u)
+        return true;
+    float uv[2] = {};
+    if (mode == SceneBvhAlphaMode::MeshUv)
+    {
+        if (!alpha.uvs)
+            return true;
+        const BvhTriangleUv& t = alpha.uvs[instance.alphaUvBase + localTriangle];
+        const float w = 1.f - u - v;
+        uv[0] = (t.uv0[0] * w + t.uv1[0] * u + t.uv2[0] * v) * instance.alphaUvScale[0] + instance.alphaUvOffsetU;
+        uv[1] = (t.uv0[1] * w + t.uv1[1] * u + t.uv2[1] * v) * instance.alphaUvScale[1] + instance.alphaUvOffsetV;
+    }
+    else
+    {
+        const math::Vec3 k{ instance.alphaUvScale[0], instance.alphaUvScale[1], instance.alphaUvOffsetU };
+        const math::Vec3 e1{ (triangle.v1[0] - triangle.v0[0]) * k.x, (triangle.v1[1] - triangle.v0[1]) * k.y,
+                             (triangle.v1[2] - triangle.v0[2]) * k.z };
+        const math::Vec3 e2{ (triangle.v2[0] - triangle.v0[0]) * k.x, (triangle.v2[1] - triangle.v0[1]) * k.y,
+                             (triangle.v2[2] - triangle.v0[2]) * k.z };
+        const math::Vec3 n = math::Vec3::Cross(e1, e2);
+        const float ax = std::fabs(n.x), ay = std::fabs(n.y), az = std::fabs(n.z);
+        const math::Vec3 p{ localPosition.x * k.x, localPosition.y * k.y, localPosition.z * k.z };
+        if (ay >= std::max(ax, az))
+        {
+            uv[0] = p.x; uv[1] = p.z;
+        }
+        else if (ax >= az)
+        {
+            uv[0] = p.z; uv[1] = p.y;
+        }
+        else
+        {
+            uv[0] = p.x; uv[1] = p.y;
+        }
+    }
+    // Bilinear, repeated, as the material's sampler.
+    const float size = static_cast<float>(alpha.layerSize);
+    const float x = (uv[0] - std::floor(uv[0])) * size - 0.5f;
+    const float y = (uv[1] - std::floor(uv[1])) * size - 0.5f;
+    const float fx = x - std::floor(x), fy = y - std::floor(y);
+    const uint32_t x0 = static_cast<uint32_t>(static_cast<int32_t>(std::floor(x)) + static_cast<int32_t>(alpha.layerSize)) % alpha.layerSize;
+    const uint32_t y0 = static_cast<uint32_t>(static_cast<int32_t>(std::floor(y)) + static_cast<int32_t>(alpha.layerSize)) % alpha.layerSize;
+    const uint32_t x1 = (x0 + 1u) % alpha.layerSize, y1 = (y0 + 1u) % alpha.layerSize;
+    const uint8_t* texels = alpha.layers + static_cast<size_t>(layer) * alpha.layerSize * alpha.layerSize;
+    const auto at = [&](uint32_t cx, uint32_t cy) { return static_cast<float>(texels[static_cast<size_t>(cy) * alpha.layerSize + cx]) / 255.f; };
+    const float top = at(x0, y0) * (1.f - fx) + at(x1, y0) * fx;
+    const float bottom = at(x0, y1) * (1.f - fx) + at(x1, y1) * fx;
+    return top * (1.f - fy) + bottom * fy >= instance.alphaThreshold;
+}
+
 void SceneBvh::Clear()
 {
     const bool hadContent = !m_instances.empty() || !m_tlasNodes.empty();
@@ -81,6 +149,8 @@ void SceneBvh::Clear()
     m_blasNodes.clear();
     m_blasTriangles.clear();
     m_blasLiveNodes = 0u;
+    m_alphaUvs.clear();
+    m_alphaUvOffset.clear();
     m_changes.clear();
     m_settlingInstances = 0u;
     m_lastUpdate = {};
@@ -91,6 +161,7 @@ void SceneBvh::Clear()
         ++m_version;
         ++m_geometryVersion;
         ++m_blasPoolVersion;
+        ++m_alphaUvVersion;
     }
 }
 
@@ -183,7 +254,58 @@ void SceneBvh::WriteGpuInstance(uint32_t index)
     g.flags = s.flags | (s.unmovedUpdates >= kRestingFrames ? kSceneBvhInstanceResting : 0u);
     g.entity = s.entity;
     g.submesh = s.submesh;
-    // albedo/emission keep their defaults (0.5 grey, 0) until package 3 fills them.
+
+    const SceneBvhAlpha& a = s.alpha;
+    g.flags |= (static_cast<uint32_t>(a.mode) << kSceneBvhAlphaModeShift) | ((a.layer & 0xFFFFu) << kSceneBvhAlphaLayerShift);
+    g.alphaThreshold = a.threshold;
+    g.alphaUvBase = 0u;
+    g.alphaUvScale[0] = a.uvScale[0];
+    g.alphaUvScale[1] = a.uvScale[1];
+    g.alphaUvOffsetU = a.uvOffset[0];
+    g.alphaUvOffsetV = a.uvOffset[1];
+    if (a.mode == SceneBvhAlphaMode::MeshUv)
+    {
+        const auto uvs = m_alphaUvOffset.find(s.alphaUvs);
+        g.alphaUvBase = uvs != m_alphaUvOffset.end() ? uvs->second : 0u;
+    }
+    else if (a.mode == SceneBvhAlphaMode::BoxUv)
+    {
+        // Lengths of the matrix columns, as KromScaledLocalPosition.
+        const auto column = [&](int c) {
+            const auto& m = s.objectToWorld.m;
+            return std::sqrt(m[c][0] * m[c][0] + m[c][1] * m[c][1] + m[c][2] * m[c][2]) / a.boxTileSize;
+        };
+        g.alphaUvScale[0] = column(0);
+        g.alphaUvScale[1] = column(1);
+        g.alphaUvOffsetU = column(2);
+        g.alphaUvOffsetV = 0.f;
+    }
+}
+
+// Packs the texture coordinates the instances use when the set of them changed.
+void SceneBvh::RebuildAlphaUvs()
+{
+    std::unordered_set<std::shared_ptr<const std::vector<BvhTriangleUv>>> used;
+    for (const InstanceState& s : m_instances)
+        if (s.alpha.mode == SceneBvhAlphaMode::MeshUv)
+            used.insert(s.alphaUvs);
+    const bool same = used.size() == m_alphaUvOffset.size() &&
+        std::all_of(used.begin(), used.end(), [&](const auto& uvs) { return m_alphaUvOffset.count(uvs) != 0u; });
+    if (same)
+        return;
+    m_alphaUvs.clear();
+    m_alphaUvOffset.clear();
+    for (const InstanceState& s : m_instances)
+    {
+        if (s.alpha.mode != SceneBvhAlphaMode::MeshUv ||
+            !m_alphaUvOffset.emplace(s.alphaUvs, static_cast<uint32_t>(m_alphaUvs.size())).second)
+            continue;
+        m_alphaUvs.insert(m_alphaUvs.end(), s.alphaUvs->begin(), s.alphaUvs->end());
+    }
+    for (uint32_t i = 0u; i < m_instances.size(); ++i)
+        WriteGpuInstance(i);
+    ++m_alphaUvVersion;
+    ++m_version;
 }
 
 void SceneBvh::Update(const std::vector<SceneBvhInstanceDesc>& descs)
@@ -216,6 +338,9 @@ void SceneBvh::Update(const std::vector<SceneBvhInstanceDesc>& descs)
             s.submesh = d.submesh;
             s.materialId = d.materialId;
             s.flags = d.flags & ~kSceneBvhInstanceResting;
+            s.alpha = UsableAlpha(d);
+            if (s.alpha.mode == SceneBvhAlphaMode::MeshUv)
+                s.alphaUvs = d.alphaUvs;
             s.blas = d.blas;
             s.objectToWorld = d.objectToWorld;
             s.transformVersion = d.transformVersion;
@@ -257,7 +382,28 @@ void SceneBvh::Update(const std::vector<SceneBvhInstanceDesc>& descs)
             tableChanged = true;
             WriteGpuInstance(index);
         }
+        const SceneBvhAlpha alpha = UsableAlpha(d);
+        const bool appearance = !(alpha == s.alpha);
+        const auto alphaUvs = alpha.mode == SceneBvhAlphaMode::MeshUv ? d.alphaUvs : nullptr;
+        if (appearance || alphaUvs != s.alphaUvs)
+        {
+            s.alpha = alpha;
+            s.alphaUvs = alphaUvs;
+            tableChanged = true;
+            WriteGpuInstance(index);
+        }
 
+        if (appearance && !changed)
+        {
+            SceneBvhChange change{};
+            change.kind = SceneBvhChangeKind::Appearance;
+            change.key = s.key;
+            change.entity = s.entity;
+            change.submesh = s.submesh;
+            change.oldBounds = s.worldBounds;
+            change.newBounds = s.worldBounds;
+            m_changes.push_back(change);
+        }
         if (changed)
         {
             SceneBvhChange change{};
@@ -370,6 +516,7 @@ void SceneBvh::Update(const std::vector<SceneBvhInstanceDesc>& descs)
     if (stats.kind != SceneBvhUpdateKind::None)
         ++m_geometryVersion;
     CompactBlasPoolIfWasteful();
+    RebuildAlphaUvs();
     m_settlingInstances = 0u;
     for (const InstanceState& s : m_instances)
         m_settlingInstances += s.unmovedUpdates < kRestingFrames ? 1u : 0u;
@@ -627,7 +774,7 @@ const std::vector<GpuBvhInstance>& SceneBvh::WideInstances() const
 // -----------------------------------------------------------------------------
 bool SceneBvh::TraceClosest(const math::Vec3& origin, const math::Vec3& direction,
                             float tMin, float tMax, SceneRayHit& outHit,
-                            BvhTraversalStats* stats) const
+                            BvhTraversalStats* stats, const BvhAlphaContext* alpha) const
 {
     if (m_tlasNodes.empty())
         return false;
@@ -656,7 +803,7 @@ bool SceneBvh::TraceClosest(const math::Vec3& origin, const math::Vec3& directio
             BvhTriangleHit hit{};
             if (BvhTraverseClosest(m_blasNodes.data(), m_blasTriangles.data(),
                                    inst.blasNodeOffset, inst.blasTriangleOffset,
-                                   localOrigin, localDir, tMin, closest, hit, stack, sp, stats))
+                                   localOrigin, localDir, tMin, closest, hit, stack, sp, stats, &inst, alpha))
             {
                 best = hit;
                 bestInstance = node.a;
@@ -710,7 +857,7 @@ bool SceneBvh::TraceClosest(const math::Vec3& origin, const math::Vec3& directio
 }
 
 bool SceneBvh::TraceAny(const math::Vec3& origin, const math::Vec3& direction,
-                        float tMin, float tMax, BvhTraversalStats* stats) const
+                        float tMin, float tMax, BvhTraversalStats* stats, const BvhAlphaContext* alpha) const
 {
     if (m_tlasNodes.empty())
         return false;
@@ -733,7 +880,7 @@ bool SceneBvh::TraceAny(const math::Vec3& origin, const math::Vec3& direction,
             const math::Vec3 localDir = Rows3x4Direction(inst.worldToObject, direction);
             if (BvhTraverseAny(m_blasNodes.data(), m_blasTriangles.data(),
                                inst.blasNodeOffset, inst.blasTriangleOffset,
-                               localOrigin, localDir, tMin, tMax, stack, sp, stats))
+                               localOrigin, localDir, tMin, tMax, stack, sp, stats, &inst, alpha))
                 return true;
             continue;
         }

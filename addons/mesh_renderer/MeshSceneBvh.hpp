@@ -35,6 +35,18 @@ namespace engine::jobs { class JobSystem; }
 
 namespace engine::mesh_renderer {
 
+// Opacity of the alpha-tested materials (addons/scene_bvh/AlphaMaterials).
+class IAlphaMaterials
+{
+public:
+    virtual ~IAlphaMaterials() = default;
+    [[nodiscard]] virtual collision::SceneBvhAlpha Resolve(MaterialHandle material) = 0;
+    // The materials an update without changes still uses.
+    virtual void Touch(const std::vector<MaterialHandle>& used) = 0;
+    // Changes whenever Resolve() may give something else for a material.
+    [[nodiscard]] virtual uint64_t Version() const noexcept = 0;
+};
+
 class MeshSceneBvh
 {
 public:
@@ -54,9 +66,11 @@ public:
     void SetJobSystem(jobs::JobSystem* jobs) noexcept { m_jobs = jobs; }
 
     // Collects the instances and updates the scene BVH. Call once per frame,
-    // after TransformSystem and BoundsSystem.
+    // after TransformSystem and BoundsSystem. Without alphaMaterials every
+    // instance is opaque.
     void Update(const ecs::World& world, const assets::AssetRegistry& registry,
-                const renderer::MaterialSystem* materials = nullptr);
+                const renderer::MaterialSystem* materials = nullptr,
+                IAlphaMaterials* alphaMaterials = nullptr);
 
     [[nodiscard]] const collision::SceneBvh& Scene() const noexcept { return m_scene; }
 
@@ -110,6 +124,8 @@ private:
         bool     building = false;
         bool     empty = false;                          // no usable triangle
         uint32_t unusedUpdates = 0u;
+        // For alpha-tested instances, made when the first one asks.
+        std::shared_ptr<const std::vector<collision::BvhTriangleUv>> alphaUvs;
     };
 
     bool CollectFinishedBuilds();   // true when a build was applied
@@ -123,6 +139,8 @@ private:
     std::unordered_map<uint64_t, BlasEntry>  m_blas;
     std::vector<collision::SceneBvhInstanceDesc> m_descs;
     std::vector<MissingCaster>               m_missingCasters;
+    std::vector<MaterialHandle>              m_alphaMaterialsUsed;
+    uint64_t                                 m_lastAlphaVersion = 0u;
     collision::SceneBvh                      m_scene;
     uint64_t                                 m_updateCounter = 0u;
     // What the last full update saw (MeshSceneCache::ContentVersion and its inputs).

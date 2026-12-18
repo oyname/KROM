@@ -106,12 +106,26 @@ struct TexSlots
     // Vulkan binding 16 + 22 = 38.
     static constexpr uint32_t FarShadow       = 22u;
 
-    // Shadow mask of shadow lights 0..3 (shadow add-on, prototype; opaque pass
-    // only, KROM_SHADOW_MASK). RGBA8 in full resolution, one light per channel.
-    // Vulkan binding 16 + 23 = 39, the last one before the samplers.
+    // Shadow mask of up to four shadow lights per pixel (shadow add-on; opaque
+    // pass only, KROM_SHADOW_MASK). RGBA8 in full resolution, one light per
+    // channel. Vulkan binding 16 + 23 = 39, the last one before the samplers.
     static constexpr uint32_t ShadowMask      = 23u;
 
-    static constexpr uint32_t COUNT           = 24u;
+    // Opacity of the alpha-tested materials in the scene BVH: a 2D array, one
+    // R8 layer per texture (scene BVH add-on, every pass that traces rays).
+    // Above t24..t27, which the scene BVH buffers take in the material passes
+    // (DX11 has one register space for both). Vulkan binding 16 + 28 = 44,
+    // between the samplers and the UAVs.
+    static constexpr uint32_t SceneBvhOpacity = 28u;
+
+    static constexpr uint32_t LowCount        = 24u;
+    static constexpr uint32_t COUNT           = 29u;
+    // Number of declared slots (Vulkan: bindings in the global set layout).
+    static constexpr uint32_t DeclaredCount   = LowCount + 1u;
+    [[nodiscard]] static constexpr bool IsDeclared(uint32_t slot) noexcept
+    {
+        return slot < LowCount || slot == SceneBvhOpacity;
+    }
 };
 
 // ---------------------------------------------------------------------------
@@ -159,20 +173,29 @@ struct BufSRVSlots
     // passes keep them at t0..t3 (shaders/scene_bvh_trace.hlsl).
     static constexpr uint32_t SceneBvhTlasNodes = 24u;   // ..27
     static constexpr uint32_t SceneBvhCount     = 4u;
+    // Texture coordinates of its alpha-tested triangles, in every pass that
+    // traces rays (t28 is TexSlots::SceneBvhOpacity).
+    static constexpr uint32_t SceneBvhAlphaUvs  = 29u;
 
-    static constexpr uint32_t COUNT          = 28u;
+    static constexpr uint32_t COUNT          = 30u;
 
     // Declared (Vulkan: bindings in the global set layout): t0..t15 for all
-    // stages, t24..t27 for fragment shaders only. t16..t23 stay free, so a
-    // stage needs no more storage buffers than before (devices with 32).
+    // stages, t24..t27 for fragment shaders only, t29 for fragment and compute.
+    // t16..t23 stay free, so a stage needs no more storage buffers than
+    // necessary (devices with 32).
     static constexpr uint32_t LowCount       = 16u;
-    static constexpr uint32_t DeclaredCount  = LowCount + SceneBvhCount;
+    static constexpr uint32_t DeclaredCount  = LowCount + SceneBvhCount + 1u;
     [[nodiscard]] static constexpr bool IsDeclared(uint32_t slot) noexcept
     {
-        return slot < LowCount || (slot >= SceneBvhTlasNodes && slot < SceneBvhTlasNodes + SceneBvhCount);
+        return slot < LowCount || (slot >= SceneBvhTlasNodes && slot < SceneBvhTlasNodes + SceneBvhCount) ||
+               slot == SceneBvhAlphaUvs;
     }
 };
-static_assert(BufSRVSlots::SceneBvhTlasNodes + BufSRVSlots::SceneBvhCount == BufSRVSlots::COUNT);
+// DX11 has one register space: the scene BVH must not share one with a texture.
+static_assert(BufSRVSlots::SceneBvhTlasNodes >= TexSlots::LowCount &&
+              BufSRVSlots::SceneBvhTlasNodes + BufSRVSlots::SceneBvhCount <= TexSlots::SceneBvhOpacity &&
+              BufSRVSlots::SceneBvhAlphaUvs > TexSlots::SceneBvhOpacity &&
+              BufSRVSlots::SceneBvhAlphaUvs < BufSRVSlots::COUNT);
 
 
 // ---------------------------------------------------------------------------
@@ -196,7 +219,7 @@ struct BindingRegisterRanges
 
     static constexpr uint32_t ConstantBufferBase = 0u;
     static constexpr uint32_t ShaderResourceBase = 16u;
-    static constexpr uint32_t SamplerBase        = 40u; // Behind the 24 texture bindings.
+    static constexpr uint32_t SamplerBase        = 40u; // Behind texture bindings 0..23 (TexSlots::LowCount).
     static constexpr uint32_t UnorderedAccessBase= 48u;
     static constexpr uint32_t BufferSRVBase      = 64u;
 
@@ -238,7 +261,7 @@ struct BindingTableDesc
 
 struct PipelineBindingLayoutDesc
 {
-    std::array<BindingRangeDesc, 9> ranges{};
+    std::array<BindingRangeDesc, 12> ranges{};
     std::array<BindingTableDesc, 4> tables{};
     uint32_t rangeCount = 0u;
     uint32_t tableCount = 0u;
@@ -578,7 +601,7 @@ struct DescriptorRuntimeLayoutDesc
         return fail("descriptor runtime layout is missing required binding tables");
     if (desc.bindingLayout.CountDescriptors(BindingHeapKind::Resource, DescriptorType::ConstantBuffer) < CBSlots::COUNT)
         return fail("descriptor runtime layout does not expose all engine constant-buffer slots");
-    if (desc.bindingLayout.CountDescriptors(BindingHeapKind::Resource, DescriptorType::ShaderResource) < TexSlots::COUNT)
+    if (desc.bindingLayout.CountDescriptors(BindingHeapKind::Resource, DescriptorType::ShaderResource) < TexSlots::DeclaredCount)
         return fail("descriptor runtime layout does not expose all engine shader-resource slots");
     if (desc.bindingLayout.CountDescriptors(BindingHeapKind::Sampler, DescriptorType::Sampler) < SamplerSlots::COUNT)
         return fail("descriptor runtime layout does not expose all engine sampler slots");
@@ -832,25 +855,28 @@ struct DescriptorRuntimeLayoutDesc
 [[nodiscard]] inline PipelineBindingLayoutDesc BuildEnginePipelineBindingLayout() noexcept
 {
     PipelineBindingLayoutDesc desc{};
-    desc.rangeCount = 9u;
+    desc.rangeCount = 11u;
     desc.ranges[0] = BindingRangeDesc{ DescriptorType::ConstantBuffer, 0u, BindingRegisterRanges::CB(CBSlots::PerFrame),    1u, BindingRegisterRanges::RegisterSpace, ShaderStageMask::Vertex | ShaderStageMask::Fragment | ShaderStageMask::Compute, false };
     desc.ranges[1] = BindingRangeDesc{ DescriptorType::ConstantBuffer, 0u, BindingRegisterRanges::CB(CBSlots::PerObject),   1u, BindingRegisterRanges::RegisterSpace, ShaderStageMask::Vertex | ShaderStageMask::Fragment, false };
     desc.ranges[2] = BindingRangeDesc{ DescriptorType::ConstantBuffer, 0u, BindingRegisterRanges::CB(CBSlots::PerMaterial), 1u, BindingRegisterRanges::RegisterSpace, ShaderStageMask::Vertex | ShaderStageMask::Fragment, false };
     desc.ranges[3] = BindingRangeDesc{ DescriptorType::ConstantBuffer, 0u, BindingRegisterRanges::CB(CBSlots::PerPass),     1u, BindingRegisterRanges::RegisterSpace, ShaderStageMask::Vertex | ShaderStageMask::Fragment | ShaderStageMask::Compute, false };
     // Textures are also visible to compute (auto-exposure reads the HDR image with Load()).
-    desc.ranges[4] = BindingRangeDesc{ DescriptorType::ShaderResource,  0u, BindingRegisterRanges::SRV(0u),    TexSlots::COUNT,    BindingRegisterRanges::RegisterSpace, ShaderStageMask::Fragment | ShaderStageMask::Compute, false };
+    desc.ranges[4] = BindingRangeDesc{ DescriptorType::ShaderResource,  0u, BindingRegisterRanges::SRV(0u),    TexSlots::LowCount,    BindingRegisterRanges::RegisterSpace, ShaderStageMask::Fragment | ShaderStageMask::Compute, false };
     desc.ranges[5] = BindingRangeDesc{ DescriptorType::UnorderedAccess, 0u, BindingRegisterRanges::UAV(0u),    UAVSlots::COUNT,    BindingRegisterRanges::RegisterSpace, ShaderStageMask::Compute, false };
     // BufSRV (StructuredBuffer / ByteAddressBuffer): StorageBuffer read-only, bindings 64..79
     desc.ranges[6] = BindingRangeDesc{ DescriptorType::StorageBuffer,   0u, BindingRegisterRanges::BufSRV(0u), BufSRVSlots::LowCount, BindingRegisterRanges::RegisterSpace, ShaderStageMask::Vertex | ShaderStageMask::Fragment | ShaderStageMask::Compute, false };
     // Scene BVH of the material passes (ray-traced shadows), bindings 88..91,
     // fragment only; 80..87 are not declared (BufSRVSlots::IsDeclared).
     desc.ranges[7] = BindingRangeDesc{ DescriptorType::StorageBuffer,   BufSRVSlots::SceneBvhTlasNodes, BindingRegisterRanges::BufSRV(BufSRVSlots::SceneBvhTlasNodes), BufSRVSlots::SceneBvhCount, BindingRegisterRanges::RegisterSpace, ShaderStageMask::Fragment, false };
-    // Sampler last so that resource-heap ranges 0..7 are contiguous for table[0].
+    // Alpha test of the scene BVH, for every stage that traces rays.
+    desc.ranges[8] = BindingRangeDesc{ DescriptorType::StorageBuffer,   BufSRVSlots::SceneBvhAlphaUvs, BindingRegisterRanges::BufSRV(BufSRVSlots::SceneBvhAlphaUvs), 1u, BindingRegisterRanges::RegisterSpace, ShaderStageMask::Fragment | ShaderStageMask::Compute, false };
+    desc.ranges[9] = BindingRangeDesc{ DescriptorType::ShaderResource,  TexSlots::SceneBvhOpacity, BindingRegisterRanges::SRV(TexSlots::SceneBvhOpacity), 1u, BindingRegisterRanges::RegisterSpace, ShaderStageMask::Fragment | ShaderStageMask::Compute, false };
+    // Sampler last so that resource-heap ranges 0..9 are contiguous for table[0].
     // Visible to compute too: the surface cache GI reads the IBL cube maps (doc/PLAN_GI.md, finding 11).
-    desc.ranges[8] = BindingRangeDesc{ DescriptorType::Sampler, 0u, BindingRegisterRanges::SMP(0u), SamplerSlots::COUNT, BindingRegisterRanges::RegisterSpace, ShaderStageMask::Fragment | ShaderStageMask::Compute, false };
+    desc.ranges[10] = BindingRangeDesc{ DescriptorType::Sampler, 0u, BindingRegisterRanges::SMP(0u), SamplerSlots::COUNT, BindingRegisterRanges::RegisterSpace, ShaderStageMask::Fragment | ShaderStageMask::Compute, false };
     desc.tableCount = 2u;
-    desc.tables[0] = BindingTableDesc{ BindingHeapKind::Resource, 0u, 8u };  // ranges 0..7
-    desc.tables[1] = BindingTableDesc{ BindingHeapKind::Sampler,  8u, 1u };  // range  8
+    desc.tables[0] = BindingTableDesc{ BindingHeapKind::Resource, 0u, 10u };  // ranges 0..9
+    desc.tables[1] = BindingTableDesc{ BindingHeapKind::Sampler,  10u, 1u };  // range 10
     return desc;
 }
 

@@ -210,6 +210,7 @@ static ShaderInterfaceLayout BuildEngineInterfaceLayout(assets::ShaderStage stag
     if (stage == assets::ShaderStage::Fragment || stage == assets::ShaderStage::Compute)
     {
         for (uint32_t i = 0u; i < TexSlots::COUNT; ++i)
+            if (TexSlots::IsDeclared(i))
             AppendEngineBinding(layout.bindings, "Texture", i,
                 BindingRegisterRanges::SRV(i), BindingRegisterRanges::RegisterSpace,
                 ShaderBindingClass::ShaderResource, stageMask);

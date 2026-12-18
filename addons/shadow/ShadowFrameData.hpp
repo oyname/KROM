@@ -43,6 +43,9 @@ struct ShadowFrameData
         // (TLAS nodes, BLAS nodes, BLAS triangles, instances). The Forward+
         // passes bind them at BufSRVSlots::SceneBvhTlasNodes.. (t24..t27).
         uint32_t rayLightCount = 0u;
+        // With its alpha test: TexSlots::SceneBvhOpacity, BufSRVSlots::SceneBvhAlphaUvs.
+        TextureHandle sceneBvhOpacity{};
+        BufferHandle sceneBvhAlphaUvs{};
         BufferHandle sceneBvh[4] = { BufferHandle::Invalid(), BufferHandle::Invalid(),
                                      BufferHandle::Invalid(), BufferHandle::Invalid() };
     };
@@ -54,10 +57,30 @@ struct ShadowFrameData
     uint32_t culledReceiverCount = 0u;
     uint32_t culledBudgetCount = 0u;
     // Every drawn shadow light has a shadow mask channel. If not (too many
-    // overlapping lights for the four channels), the mask pass is skipped and
-    // the opaque pass filters/traces all shadows itself, so no light loses its
-    // shadow.
+    // overlapping lights for the four channels), the mask holds the lights with
+    // a channel and the opaque pass filters/traces the others itself.
     bool maskChannelsComplete = true;
+    // What the shadow mask pass and the opaque pass do in this view, decided
+    // once before both (ShadowFeature.cpp). Inactive: the opaque pass filters
+    // and traces every light itself.
+    // A partial mask is used only if it holds every ray-traced light and there
+    // is one: the opaque shader then needs no tracing code, which gained 0.05 to
+    // 0.6 ms (GTX 1660, 1240x700, 5 to 12 lights). With shadow maps only, or with
+    // tracing left in the opaque pass, it needs both the mask and all of its code
+    // and lost 0.1 to 0.6 ms in every scene measured. A second mask target for
+    // eight lights would not help either: a mask that holds all lights of a place
+    // was no faster than no mask (-0.06 to +0.02 ms).
+    struct MaskPlan
+    {
+        [[nodiscard]] bool Worthwhile() const noexcept { return !partial || (maskedRay && !unmaskedRay); }
+
+        bool active = false;
+        bool partial = false;        // some drawn lights have no channel
+        bool maskedRay = false;      // a light with a channel is ray-traced
+        bool unmaskedRay = false;    // one without is
+        bool unmaskedPcss = false;   // one without uses PCSS
+    };
+    MaskPlan mask;
 
     void Reset() noexcept
     {
@@ -71,11 +94,14 @@ struct ShadowFrameData
         gpu.lightCapacity = 0u;
         gpu.viewCapacity = 0u;
         gpu.rayLightCount = 0u;
+        gpu.sceneBvhOpacity = TextureHandle::Invalid();
+        gpu.sceneBvhAlphaUvs = BufferHandle::Invalid();
         for (BufferHandle& b : gpu.sceneBvh)
             b = BufferHandle::Invalid();
         culledReceiverCount = 0u;
         culledBudgetCount = 0u;
         maskChannelsComplete = true;
+        mask = {};
     }
 
     void AddShadowedLightIndex(uint32_t visibleLightIndex) noexcept

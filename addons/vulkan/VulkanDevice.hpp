@@ -139,7 +139,8 @@ namespace engine::renderer::vulkan {
         // "Present" state is TRANSFER_SRC (PRESENT_SRC is for swapchain images only).
         bool           presentProxy = false;
         uint32_t       uploadedMipMask = 0u;   // bit N set = at least one subresource of mip N has been uploaded
-        uint32_t       uploadedSubresourceCount = 0u; // uploaded (mip,layer) pairs
+        uint32_t       uploadedSubresourceCount = 0u; // uploaded (mip,layer) pairs, each counted once
+        std::vector<bool> uploadedSubresources;       // [layer * mipLevels + mip]
         ResourceStateRecord stateRecord{};
         uint32_t       owningQueueFamily = VK_QUEUE_FAMILY_IGNORED;
     };
@@ -512,6 +513,7 @@ namespace engine::renderer::vulkan {
         TextureHandle m_fallbackTexture;
         TextureHandle m_fallbackCubeTexture;
         TextureHandle m_fallbackCubeArrayTexture;
+        TextureHandle m_fallback2DArrayTexture;   // opaque white, one layer
         uint32_t m_fallbackSampler = 0u;
         VkIndexType m_indexType = VK_INDEX_TYPE_UINT32;
         VkViewport m_viewport{};

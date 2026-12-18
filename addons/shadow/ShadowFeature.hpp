@@ -45,7 +45,7 @@ inline constexpr renderer::FrameParameterBlockDesc kShadowFilterFrameParameterBl
 [[nodiscard]] std::unique_ptr<renderer::IEngineFeature> CreateShadowFeature(
     ShadowFeatureConfig config = {});
 
-// Shadow mask prototype (ShadowFeature.cpp): on by default, off with the
+// Shadow mask (ShadowFeature.cpp): on by default, off with the
 // environment variable KROM_SHADOW_MASK=0. Switchable at run time for A/B
 // comparisons in the same session (MCP render_settings_set "shadowMask");
 // the frame graphs are rebuilt on a change.
@@ -53,5 +53,17 @@ void SetShadowMaskEnabled(bool enabled) noexcept;
 [[nodiscard]] bool IsShadowMaskEnabled() noexcept;
 // The start value (environment variable).
 [[nodiscard]] bool ShadowMaskEnabledByDefault() noexcept;
+
+// What the mask did in the last main view (with a depth prepass); MCP frame_stats.
+struct ShadowMaskStats
+{
+    uint32_t lights = 0u;      // drawn shadow lights
+    uint32_t rayLights = 0u;   // of these, ray-traced
+    uint32_t unmasked = 0u;    // of these, without a mask channel
+    bool     active = false;   // the opaque pass reads the mask
+    bool     partial = false;  // and shades the unmasked lights itself
+    bool     rayOnly = false;  // no shadow atlas in this view
+};
+[[nodiscard]] ShadowMaskStats GetShadowMaskStats() noexcept;
 
 } // namespace engine::addons::shadow

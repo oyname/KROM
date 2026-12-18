@@ -286,7 +286,8 @@ bool BvhTraverseClosest(const BvhNode* nodes, const BvhTriangle* triangles,
                         uint32_t nodeOffset, uint32_t triangleOffset,
                         const math::Vec3& origin, const math::Vec3& direction,
                         float tMin, float& ioTMax, BvhTriangleHit& outHit,
-                        uint32_t* stack, uint32_t stackBase, BvhTraversalStats* stats)
+                        uint32_t* stack, uint32_t stackBase, BvhTraversalStats* stats,
+                        const GpuBvhInstance* alphaInstance, const BvhAlphaContext* alpha)
 {
     const math::Vec3 invDir = BvhSafeInverse(direction);
     float tRoot = 0.f;
@@ -312,7 +313,9 @@ bool BvhTraverseClosest(const BvhNode* nodes, const BvhTriangle* triangles,
                 const uint32_t triIndex = triangleOffset + node.a + i;
                 float t = 0.f, u = 0.f, v = 0.f;
                 if (stats) ++stats->triangleTests;
-                if (BvhRayTriangle(triangles[triIndex], origin, direction, tMin, ioTMax, t, u, v))
+                if (BvhRayTriangle(triangles[triIndex], origin, direction, tMin, ioTMax, t, u, v) &&
+                    (!alphaInstance || !alpha ||
+                     BvhAlphaHit(*alphaInstance, triangles[triIndex], node.a + i, origin + direction * t, u, v, *alpha)))
                 {
                     ioTMax = t;
                     outHit.t = t;
@@ -360,7 +363,8 @@ bool BvhTraverseAny(const BvhNode* nodes, const BvhTriangle* triangles,
                     uint32_t nodeOffset, uint32_t triangleOffset,
                     const math::Vec3& origin, const math::Vec3& direction,
                     float tMin, float tMax,
-                    uint32_t* stack, uint32_t stackBase, BvhTraversalStats* stats)
+                    uint32_t* stack, uint32_t stackBase, BvhTraversalStats* stats,
+                    const GpuBvhInstance* alphaInstance, const BvhAlphaContext* alpha)
 {
     const math::Vec3 invDir = BvhSafeInverse(direction);
     float tRoot = 0.f;
@@ -384,7 +388,10 @@ bool BvhTraverseAny(const BvhNode* nodes, const BvhTriangle* triangles,
             {
                 float t = 0.f, u = 0.f, v = 0.f;
                 if (stats) ++stats->triangleTests;
-                if (BvhRayTriangle(triangles[triangleOffset + node.a + i], origin, direction, tMin, tMax, t, u, v))
+                if (BvhRayTriangle(triangles[triangleOffset + node.a + i], origin, direction, tMin, tMax, t, u, v) &&
+                    (!alphaInstance || !alpha ||
+                     BvhAlphaHit(*alphaInstance, triangles[triangleOffset + node.a + i], node.a + i,
+                                 origin + direction * t, u, v, *alpha)))
                     return true;
             }
             continue;

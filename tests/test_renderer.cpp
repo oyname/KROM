@@ -90,6 +90,7 @@
 #include "PbrMasterMaterial.hpp"
 #include "PbrInstanceBuilder.hpp"
 #include "UnlitMaterial.hpp"
+#include <set>
 #include <cctype>
 #include <cmath>
 #include <cstring>
@@ -271,6 +272,7 @@ static void TestShaderRuntimeRebuildOnEnvironmentChange(test::TestContext& ctx);
 static void TestShaderRuntimeUsesIBLVariantWhenEnvironmentActive(test::TestContext& ctx);
 static void TestShaderRuntimeDoesNotUseIBLVariantWithoutEnvironment(test::TestContext& ctx);
 static void TestShaderRuntimeCompilesVariantsInBackground(test::TestContext& ctx);
+static void TestForwardVariantFallbacks(test::TestContext& ctx);
 static void TestShaderRuntimeRebuildsShaderVariantOnEnvironmentToggle(test::TestContext& ctx);
 static void TestDeviceFactoryRegistration(test::TestContext& ctx);
 static void TestShadowFeatureExtractionAndFrameConstants(test::TestContext& ctx);
@@ -2122,11 +2124,11 @@ static void TestContactShadowPassRecipe(test::TestContext& ctx)
     CHECK_EQ(ctx, cs::kContactShadowFrameParameterBlock.firstSlot, 3u);
     CHECK_EQ(ctx, cs::kContactShadowFrameParameterBlock.slotCount, 2u);
     CHECK_EQ(ctx, TexSlots::ContactShadow, 20u);
-    CHECK(ctx, TexSlots::ContactShadow < TexSlots::COUNT);
+    CHECK(ctx, TexSlots::ContactShadow < TexSlots::LowCount);
     CHECK(ctx, BindingRegisterRanges::SRV(TexSlots::ContactShadow) < BindingRegisterRanges::SamplerBase);
     CHECK_EQ(ctx, TexSlots::FarShadow, 22u);
-    CHECK(ctx, TexSlots::FarShadow < TexSlots::COUNT);
-    CHECK(ctx, BindingRegisterRanges::SRV(TexSlots::COUNT - 1u) < BindingRegisterRanges::SamplerBase);
+    CHECK(ctx, TexSlots::FarShadow < TexSlots::LowCount);
+    CHECK(ctx, BindingRegisterRanges::SRV(TexSlots::LowCount - 1u) < BindingRegisterRanges::SamplerBase);
     {
         FrameConstants fc{};
         cs::ContactShadowFrameParams params{};
@@ -3452,6 +3454,25 @@ static void TestShaderBindingModel(test::TestContext& ctx)
     CHECK_EQ(ctx, SamplerSlots::LinearWrap, 0u);
     CHECK_EQ(ctx, SamplerSlots::ShadowPCF,  3u);
 
+    // Every declared binding exists once (Vulkan has one set for all of them), and
+    // a t register above the textures belongs to one resource (DX11).
+    {
+        const PipelineBindingLayoutDesc layout = BuildEnginePipelineBindingLayout();
+        std::set<uint32_t> bindings;
+        uint32_t total = 0u;
+        for (uint32_t i = 0u; i < layout.rangeCount; ++i)
+            for (uint32_t k = 0u; k < layout.ranges[i].descriptorCount; ++k, ++total)
+                bindings.insert(layout.ranges[i].registerBase + k);
+        CHECK_EQ(ctx, bindings.size(), size_t(total));
+        CHECK_EQ(ctx, BindingRegisterRanges::SRV(TexSlots::SceneBvhOpacity), 44u);
+        CHECK_EQ(ctx, BindingRegisterRanges::BufSRV(BufSRVSlots::SceneBvhAlphaUvs), 93u);
+        for (uint32_t t = 0u; t < TexSlots::COUNT; ++t)
+            CHECK_EQ(ctx, bindings.count(BindingRegisterRanges::SRV(t)) != 0u && (t < TexSlots::LowCount || t == TexSlots::SceneBvhOpacity),
+                     TexSlots::IsDeclared(t));
+        for (uint32_t t = TexSlots::LowCount; t < TexSlots::COUNT; ++t)
+            CHECK(ctx, !TexSlots::IsDeclared(t) || !BufSRVSlots::IsDeclared(t));
+    }
+
     // FrameConstants muss 16-Byte-aligned sein
     CHECK_EQ(ctx, sizeof(FrameConstants) % size_t(16), size_t(0));
     CHECK_GT(ctx, sizeof(FrameConstants), size_t(0));
@@ -3818,6 +3839,38 @@ static void TestShadowMaskChannels(test::TestContext& ctx)
         CHECK_EQ(ctx, channels[1], 1);
         CHECK_EQ(ctx, channels[2], 2);
         CHECK_EQ(ctx, channels[3], 2);
+    }
+    // More overlapping lights than channels: the priority decides, equal ones
+    // keep the order, and lights apart still share. Without overflow it is ignored.
+    {
+        std::vector<ShadowMaskChannelLight> lights{
+            sun(), sphere(0.f, 2.f), sphere(1.f, 2.f), sphere(2.f, 2.f), sphere(1.5f, 2.f), sphere(50.f, 2.f)};
+        const float priorities[] = { 2.f, 0.1f, 0.5f, 0.4f, 3.f, 0.01f };
+        for (size_t i = 0u; i < lights.size(); ++i)
+            lights[i].priority = priorities[i];
+        const auto channels = AssignShadowMaskChannels(lights);
+        CHECK_EQ(ctx, channels[4], 0);
+        CHECK_EQ(ctx, channels[0], 1);
+        CHECK_EQ(ctx, channels[2], 2);
+        CHECK_EQ(ctx, channels[3], 3);
+        CHECK_EQ(ctx, channels[1], kShadowMaskNoChannel);
+        CHECK(ctx, channels[5] >= 0 && channels[5] != 1);
+        lights.erase(lights.begin() + 1);
+        const auto fitting = AssignShadowMaskChannels(lights);
+        CHECK_EQ(ctx, fitting[0], 0);
+        CHECK_EQ(ctx, fitting[1], 1);
+        CHECK_EQ(ctx, fitting[2], 2);
+        CHECK_EQ(ctx, fitting[3], 3);
+    }
+    // Screen area: full inside the sphere and up close, falling with the square
+    // of the distance, none behind the camera.
+    CHECK_EQ(ctx, ShadowMaskScreenArea(1.f, 1.f, 2.f, 1.f, 1.f, false), 1.f);
+    CHECK_EQ(ctx, ShadowMaskScreenArea(-5.f, 5.f, 2.f, 1.f, 1.f, false), 0.f);
+    {
+        const float nearArea = ShadowMaskScreenArea(20.f, 20.f, 1.f, 1.f, 1.f, false);
+        const float farArea = ShadowMaskScreenArea(40.f, 40.f, 1.f, 1.f, 1.f, false);
+        CHECK(ctx, nearArea > 0.f && nearArea < 1.f);
+        CHECK(ctx, std::fabs(nearArea / farArea - 4.f) < 0.05f);
     }
     // The bounds of a spot hold its apex and the rim and tip of its cone.
     for (const float halfAngleDeg : { 10.f, 35.f, 60.f, 85.f })
@@ -5561,6 +5614,41 @@ static void TestShadowExtractionRayTracedLocalLights(test::TestContext& ctx)
     publish.world = bvh;
     rayState->capable = true;
 
+    // Ray shaders not known, still compiling or just built: maps until they
+    // were ready for the hold time; a variant that cannot be built: maps for good.
+    {
+        const auto raysAt = [&](uint64_t atFrame) {
+            frame = atFrame;
+            RenderSceneSnapshot snapshot;
+            const auto* shadowData = run(snapshot);
+            uint32_t rays = 0u, cubes = 0u;
+            if (shadowData)
+            {
+                countTechniques(*shadowData, rays, cubes);
+                CHECK_EQ(ctx, shadowData->currentRenderPath.requestIndices.size(), size_t(4));
+                uint32_t requested = 0u;
+                for (const auto& request : shadowData->requests)
+                    requested += request.rayRequested ? 1u : 0u;
+                CHECK_EQ(ctx, requested, 2u);   // also while they take maps
+            }
+            return rays;
+        };
+        rayState->checkShaders = true;
+        CHECK_EQ(ctx, raysAt(200u), 0u);
+        rayState->shadersPendingFrame = 200u;
+        rayState->shadersReadyFrame = 201u;
+        CHECK_EQ(ctx, raysAt(202u), 0u);
+        rayState->shadersReadyFrame = 200u + shadow::kShadowRayReadyHoldFrames;
+        CHECK_EQ(ctx, raysAt(201u + shadow::kShadowRayReadyHoldFrames), 2u);
+        CHECK_EQ(ctx, raysAt(202u + shadow::kShadowRayReadyHoldFrames + shadow::kShadowRayReadyMaxAge), 0u);
+        rayState->shadersReadyFrame = 500u;
+        CHECK_EQ(ctx, raysAt(501u), 2u);
+        rayState->shadersFailed = true;
+        CHECK_EQ(ctx, raysAt(501u), 0u);
+        rayState->shadersFailed = false;
+        rayState->checkShaders = false;
+    }
+
     // No shadow views allowed: ray-traced lights need none and stay; the map
     // lights fail the view budget.
     {
@@ -5579,6 +5667,40 @@ static void TestShadowExtractionRayTracedLocalLights(test::TestContext& ctx)
             CHECK_EQ(ctx, snapshot.GetQueue().activeShadowResolution, uint32_t(0));
         }
         step.config.maxShadowViews = shadow::ShadowExtractionConfig{}.maxShadowViews;
+    }
+
+    // More overlapping lights than mask channels: the ray-traced ones keep
+    // theirs, also while they wait on their shadow maps.
+    {
+        for (int i = 0; i < 4; ++i)
+            AddTestShadowLight(world, LightType::Point, { 0.5f * static_cast<float>(i), 3.f, 0.f }, ShadowMethod::Map);
+        transformSystem.Update(world);
+        for (const bool ready : { true, false })
+        {
+            ++frame;
+            publish.world = ready ? bvh : nullptr;
+            RenderSceneSnapshot snapshot;
+            const auto* shadowData = run(snapshot);
+            CHECK(ctx, shadowData != nullptr);
+            if (!shadowData)
+                continue;
+            CHECK(ctx, !shadowData->maskChannelsComplete);
+            for (size_t index : shadowData->currentRenderPath.requestIndices)
+                if (shadowData->requests[index].rayRequested)
+                    CHECK(ctx, shadowData->requests[index].maskChannel >= 0);
+        }
+        publish.world = bvh;
+    }
+    // A mask with some of the lights is used only to get all tracing out of the opaque pass.
+    {
+        shadow::ShadowFrameData::MaskPlan plan{};
+        CHECK(ctx, plan.Worthwhile());
+        plan.partial = true;
+        CHECK(ctx, !plan.Worthwhile());
+        plan.maskedRay = true;
+        CHECK(ctx, plan.Worthwhile());
+        plan.unmaskedRay = true;
+        CHECK(ctx, !plan.Worthwhile());
     }
 
     // No Ray light left: the request runs out after the hold frames.
@@ -8531,6 +8653,178 @@ static void TestShaderRuntimeCompilesVariantsInBackground(test::TestContext& ctx
     std::filesystem::remove_all(cacheDir, ec);
 }
 
+// Shadow and SSR variants that are pending or cannot be built: the pass falls
+// back to shadow only, SSR only and then the material's main variant with the
+// SSR targets masked, never to the bare base shader with SSR outputs enabled.
+static void TestForwardVariantFallbacks(test::TestContext& ctx)
+{
+    class CaptureDevice final : public renderer::null_backend::NullDevice
+    {
+    public:
+        PipelineHandle CreatePipeline(const PipelineDesc& desc) override
+        {
+            last = desc;
+            return NullDevice::CreatePipeline(desc);
+        }
+        ShaderHandle CreateShaderFromSource(const std::string& source, ShaderStageMask stage,
+                                            const std::string& entry, const std::string& name) override
+        {
+            if (failShaders > 0u)
+            {
+                --failShaders;
+                return ShaderHandle::Invalid();
+            }
+            return NullDevice::CreateShaderFromSource(source, stage, entry, name);
+        }
+        ShaderHandle CreateShaderFromBytecode(const void* data, size_t size, ShaderStageMask stage,
+                                              const std::string& name) override
+        {
+            if (failShaders > 0u)
+            {
+                --failShaders;
+                return ShaderHandle::Invalid();
+            }
+            return NullDevice::CreateShaderFromBytecode(data, size, stage, name);
+        }
+        [[nodiscard]] ShaderHandle LastFragment() const
+        {
+            for (const auto& stage : last.shaderStages)
+                if (stage.stage == ShaderStageMask::Fragment)
+                    return stage.handle;
+            return ShaderHandle::Invalid();
+        }
+        PipelineDesc last{};
+        uint32_t failShaders = 0u;
+    };
+
+    const std::filesystem::path cacheDir = std::filesystem::temp_directory_path() /
+        ("krom_variant_fallback_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    ShaderCompiler::SetCacheDirectory(cacheDir);
+
+    assets::AssetRegistry assets;
+    const auto addShader = [&](const char* path, assets::ShaderStage stage, const char* source) {
+        auto asset = std::make_unique<assets::ShaderAsset>();
+        asset->debugName = path;
+        asset->stage = stage;
+        asset->sourceLanguage = assets::ShaderSourceLanguage::HLSL;
+        asset->entryPoint = "main";
+        asset->sourceCode = source;
+        return assets.GetOrAddShader(path, std::move(asset));
+    };
+    const ShaderHandle vsAsset = addShader("shaders/fallback_vs.hlsl", assets::ShaderStage::Vertex,
+        "float4 main() : SV_Position { return float4(0,0,0,1); }");
+    const ShaderHandle psAsset = addShader("shaders/fallback_ps.hlsl", assets::ShaderStage::Fragment,
+        "// KROM_SHADOW_MASK KROM_SHADOW_PCSS KROM_SHADOW_RAY KROM_SSR_OUTPUT\n"
+        "float4 main() : SV_Target { return float4(0,0,0,1); }");
+
+    MaterialSystem ms;
+    MaterialDesc d;
+    MaterialRuntimeDesc dRuntime;
+    d.name = "FallbackMaterial";
+    dRuntime.renderPass = StandardRenderPasses::Opaque();
+    dRuntime.vertexShader = vsAsset;
+    dRuntime.fragmentShader = psAsset;
+    const MaterialHandle mat = MaterialRuntimeBridge::RegisterMaterial(ms, std::move(d), dRuntime);
+    const MaterialSystemShaderMaterialSource source(ms);
+    const Format ssrFormat = Format::RGBA16_FLOAT;
+    const ShaderVariantFlag ssr = ShaderVariantFlag::SsrOutput;
+    const ShaderVariantFlag mask = ShaderVariantFlag::ShadowMask;
+
+    // Failing: 0 = none, 1 = shadow + SSR, 2 = both, then only the main variant is left.
+    for (uint32_t failing = 0u; failing < 3u; ++failing)
+    {
+        CaptureDevice device;
+        CHECK(ctx, device.Initialize(renderer::IDevice::DeviceDesc{}));
+        ShaderRuntime runtime;
+        CHECK(ctx, runtime.Initialize(device));
+        runtime.SetAssetRegistry(&assets);
+        CHECK(ctx, runtime.PrepareAllShaderAssets());
+        CHECK(ctx, runtime.PrepareMaterial(source, mat));
+        const auto cmd = device.CreateCommandList(QueueType::Graphics);
+        const ShaderHandle mainPs = runtime.GetMaterialState(mat)->fragmentShader;
+
+        runtime.SetTargetExtraColorFormats(&ssrFormat, 1u);
+        runtime.SetShadowMaskActive(true);
+        device.failShaders = failing;
+        CHECK(ctx, runtime.BindMaterial(*cmd, source, mat, {}, {}));
+        device.failShaders = 0u;
+        const ShaderHandle used = device.LastFragment();
+        if (failing < 2u)
+        {
+            CHECK_EQ(ctx, used, runtime.GetOrCreateVariant(psAsset, ShaderPassType::Main,
+                                                           failing == 0u ? ssr | mask : ssr));
+            CHECK_EQ(ctx, uint32_t(device.last.extraColorWriteMask), 0xFu);
+        }
+        else
+        {
+            CHECK_EQ(ctx, used, mainPs);
+            CHECK_EQ(ctx, uint32_t(device.last.extraColorWriteMask), 0u);
+        }
+        CHECK_EQ(ctx, device.last.extraColorCount, 1u);
+
+        // A failed variant is final: it is not compiled again.
+        if (failing > 0u)
+            CHECK(ctx, !runtime.GetOrCreateVariant(psAsset, ShaderPassType::Main, ssr | mask).IsValid());
+        runtime.Shutdown();
+        device.Shutdown();
+    }
+
+    // In the background: main variant first, the shadow variant once it is
+    // there (the interim result is not cached), and the readiness query.
+    std::error_code ec;
+    std::filesystem::remove_all(cacheDir, ec);
+    {
+        jobs::JobSystem pool;
+        pool.Initialize(2u);
+        CaptureDevice device;
+        CHECK(ctx, device.Initialize(renderer::IDevice::DeviceDesc{}));
+        ShaderRuntime runtime;
+        CHECK(ctx, runtime.Initialize(device));
+        runtime.SetAssetRegistry(&assets);
+        const auto pump = [&] {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+            while (runtime.HasPendingShaderCompiles() && std::chrono::steady_clock::now() < deadline)
+            {
+                runtime.PumpAsyncShaderCompiles();
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        };
+        CHECK(ctx, runtime.PrepareAllShaderAssets());
+        CHECK(ctx, runtime.PrepareMaterial(source, mat));
+        const ShaderHandle mainPs = runtime.GetMaterialState(mat)->fragmentShader;
+        runtime.SetAsyncShaderCompileJobs(&pool);
+        const auto cmd = device.CreateCommandList(QueueType::Graphics);
+        const ShaderVariantFlag partial = mask | ShaderVariantFlag::ShadowMaskPartial | ShaderVariantFlag::ShadowRay;
+
+        // Preparing the material counts as use, so the query works before any draw.
+        CHECK(ctx, runtime.RequestForwardVariants(partial, ShaderVariantFlag::ShadowRay) == ShaderVariantSetStatus::Pending);
+        pump();
+        CHECK(ctx, runtime.RequestForwardVariants(partial, ShaderVariantFlag::ShadowRay) == ShaderVariantSetStatus::Ready);
+
+        runtime.SetShadowMaskActive(true);
+        device.last = {};
+        CHECK(ctx, runtime.BindMaterial(*cmd, source, mat, {}, {}));
+        // The pipeline cache may already hold the main pipeline: then nothing is created.
+        CHECK(ctx, !device.LastFragment().IsValid() || device.LastFragment() == mainPs);
+        pump();
+        CHECK(ctx, runtime.BindMaterial(*cmd, source, mat, {}, {}));
+        CHECK_EQ(ctx, device.LastFragment(), runtime.GetOrCreateVariant(psAsset, ShaderPassType::Main, mask));
+
+        runtime.SetShadowMaskPartial(true, true, false);
+        CHECK(ctx, runtime.BindMaterial(*cmd, source, mat, {}, {}));
+        CHECK_EQ(ctx, device.LastFragment(), runtime.GetOrCreateVariant(psAsset, ShaderPassType::Main, partial));
+
+        // Off again (per view): also the partial state goes.
+        runtime.SetShadowMaskActive(false);
+        CHECK(ctx, !runtime.IsShadowMaskPartial());
+        runtime.Shutdown();
+        pool.Shutdown();
+        device.Shutdown();
+    }
+    ShaderCompiler::SetCacheDirectory({});
+    std::filesystem::remove_all(cacheDir, ec);
+}
+
 static void TestShaderRuntimeDoesNotUseIBLVariantWithoutEnvironment(test::TestContext& ctx)
 {
     assets::AssetRegistry assets;
@@ -9840,7 +10134,9 @@ static void TestForwardPlusShadowRayVariantsCompile(test::TestContext& ctx)
         ps.resolvedPath = PathToUtf8(source / "pbr_forward_plus.ps.hlsl");
         for (const ShaderVariantFlag extra : { ShaderVariantFlag::None,
                                                ShaderVariantFlag::ShadowPcss | ShaderVariantFlag::IBLMap,
-                                               ShaderVariantFlag::SsrOutput | ShaderVariantFlag::MaterialGraph })
+                                               ShaderVariantFlag::SsrOutput | ShaderVariantFlag::MaterialGraph,
+                                               ShaderVariantFlag::ShadowMask | ShaderVariantFlag::ShadowMaskPartial |
+                                                   ShaderVariantFlag::ShadowPcss | ShaderVariantFlag::IBLMap })
         {
             const ShaderVariantFlag flags = extra | ShaderVariantFlag::ShadowRay |
                                             ShaderVariantFlag::NormalMap | ShaderVariantFlag::ORMMap;
@@ -9878,8 +10174,8 @@ static void TestForwardPlusShadowRayVariantsCompile(test::TestContext& ctx)
 }
 
 // Four shadow mask channels: a sun and three overlapping point lights fit, a
-// fourth point light finds none. Then the mask is marked incomplete and the
-// mask pass is skipped, so that light keeps its shadow (opaque pass filters).
+// fourth point light finds none. Then the mask is marked incomplete, exactly the
+// lights over four have no channel, and the opaque pass shades those itself.
 static void TestShadowMaskChannelsCompleteFlag(test::TestContext& ctx)
 {
     RegisterRendererTestComponents();
@@ -9941,6 +10237,10 @@ static void TestShadowMaskChannelsCompleteFlag(test::TestContext& ctx)
         {
             CHECK_EQ(ctx, shadowData->currentRenderPath.requestIndices.size(), size_t(pointLights + 1u));
             complete = shadowData->maskChannelsComplete;
+            size_t unmasked = 0u;
+            for (const size_t index : shadowData->currentRenderPath.requestIndices)
+                unmasked += shadowData->requests[index].maskChannel < 0 ? 1u : 0u;
+            CHECK_EQ(ctx, unmasked, size_t(pointLights > 3u ? pointLights - 3u : 0u));
         }
         registry.ShutdownAll(FeatureShutdownContext{});
         shaderRuntime.Shutdown();
@@ -9949,6 +10249,7 @@ static void TestShadowMaskChannelsCompleteFlag(test::TestContext& ctx)
     };
     CHECK(ctx, run(3u));
     CHECK(ctx, !run(4u));
+    CHECK(ctx, !run(7u));
 }
 
 int RunRendererTests()
@@ -10072,6 +10373,7 @@ int RunRendererTests()
         .Add("ShaderRuntime IBL variant active", TestShaderRuntimeUsesIBLVariantWhenEnvironmentActive)
         .Add("ShaderRuntime IBL variant inactive", TestShaderRuntimeDoesNotUseIBLVariantWithoutEnvironment)
         .Add("ShaderRuntime background variant compile", TestShaderRuntimeCompilesVariantsInBackground)
+        .Add("ShaderRuntime shadow and SSR variant fallbacks", TestForwardVariantFallbacks)
         .Add("ShaderRuntime IBL variant rebuild", TestShaderRuntimeRebuildsShaderVariantOnEnvironmentToggle)
         .Add("ShaderVariant cache",      TestShaderVariantCache)
         .Add("RenderSystem uses host job system", TestRenderSystemUsesHostJobSystem)

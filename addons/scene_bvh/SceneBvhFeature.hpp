@@ -1,9 +1,11 @@
 #pragma once
 #include "addons/mesh_renderer/MeshSceneBvh.hpp"
+#include "addons/scene_bvh/AlphaMaterials.hpp"
 #include "renderer/IDevice.hpp"
 #include "renderer/RenderFeatureInterfaces.hpp"
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <unordered_map>
 #include <vector>
 
@@ -18,6 +20,12 @@ struct SceneBvhGpu
     BufferHandle blasNodes;
     BufferHandle blasTriangles;
     BufferHandle instances;
+    // Alpha test: coordinates of the alpha-tested triangles, and the opacity
+    // layers (SceneBvhResources owns the texture).
+    BufferHandle alphaUvs;
+    TextureHandle opacity;
+    uint64_t alphaUvCapacity = 0u;
+    uint64_t uploadedAlphaUvVersion = UINT64_MAX;
     uint64_t tlasCapacity = 0u;        // elements
     uint64_t blasNodeCapacity = 0u;
     uint64_t blasTriangleCapacity = 0u;
@@ -63,6 +71,13 @@ public:
     void UnregisterUser(User user);
     [[nodiscard]] uint32_t Requests() const;
     [[nodiscard]] const std::vector<uint32_t>& MaterialIds() const { return m_materialIds; }
+    [[nodiscard]] const AlphaMaterials& Alpha() const { return m_alpha; }
+    // Any thread: as of the last update.
+    [[nodiscard]] AlphaMaterials::Stats AlphaStats() const
+    {
+        std::lock_guard<std::mutex> lock(m_alphaStatsMutex);
+        return m_alphaStats;
+    }
     [[nodiscard]] size_t WorldCount() const { return m_worlds.size(); }
     std::shared_ptr<const SceneBvhWorld> Update(IDevice& device, const SceneExtractionContext& ctx);
     void Release(IDevice& device);
@@ -74,10 +89,14 @@ private:
     std::unordered_map<uint32_t, uint32_t> m_indexById;
     std::vector<uint32_t> m_materialIds;
     std::vector<collision::GpuBvhInstance> m_scratch;
+    AlphaMaterials m_alpha;
+    mutable std::mutex m_alphaStatsMutex;
+    AlphaMaterials::Stats m_alphaStats{};
 };
 
 // firstSlot 0: compute passes (t0..t3); BufSRVSlots::SceneBvhTlasNodes:
-// material passes (KROM_SCENE_BVH_HIGH_SLOTS).
+// material passes (KROM_SCENE_BVH_HIGH_SLOTS). The alpha test takes the same
+// slots in all of them (BufSRVSlots::SceneBvhAlphaUvs, TexSlots::SceneBvhOpacity).
 void BindSceneBvh(ICommandList& cmd, const SceneBvhGpu& gpu, ShaderStageMask stage, uint32_t firstSlot = 0u);
 bool EnsureStructuredBuffer(IDevice& device, BufferHandle& buffer, uint64_t& capacity, uint64_t count,
                             uint32_t stride, bool unorderedAccess, const char* debugName);

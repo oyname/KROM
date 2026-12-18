@@ -2,6 +2,7 @@
 #include "core/Debug.hpp"
 #include "renderer/RenderExtractionContext.hpp"
 #include "renderer/RenderFrameTypes.hpp"
+#include "renderer/ShaderBindingModel.hpp"
 #include <algorithm>
 #include <atomic>
 #include <utility>
@@ -12,7 +13,8 @@ namespace {
 
 void DestroyWorld(IDevice& device, SceneBvhWorld& state)
 {
-    for (BufferHandle handle : {state.gpu.tlasNodes, state.gpu.blasNodes, state.gpu.blasTriangles, state.gpu.instances})
+    for (BufferHandle handle : {state.gpu.tlasNodes, state.gpu.blasNodes, state.gpu.blasTriangles, state.gpu.instances,
+                                state.gpu.alphaUvs})
         if (handle.IsValid())
             device.DestroyBuffer(handle);
     state.gpu = {};
@@ -71,6 +73,8 @@ void BindSceneBvh(ICommandList& cmd, const SceneBvhGpu& gpu, ShaderStageMask sta
     cmd.SetShaderResource(firstSlot + 1u, gpu.blasNodes, stage);
     cmd.SetShaderResource(firstSlot + 2u, gpu.blasTriangles, stage);
     cmd.SetShaderResource(firstSlot + 3u, gpu.instances, stage);
+    cmd.SetShaderResource(BufSRVSlots::SceneBvhAlphaUvs, gpu.alphaUvs, stage);
+    cmd.SetShaderResource(TexSlots::SceneBvhOpacity, gpu.opacity, stage);
 }
 
 bool EnsureStructuredBuffer(IDevice& device, BufferHandle& buffer, uint64_t& capacity, uint64_t count,
@@ -143,6 +147,11 @@ void SceneBvhResources::Release(IDevice& device)
     for (auto& [id, world] : m_worlds)
         DestroyWorld(device, *world);
     m_worlds.clear();
+    m_alpha.Release(device);
+    {
+        std::lock_guard<std::mutex> lock(m_alphaStatsMutex);
+        m_alphaStats = {};
+    }
     m_indexById.clear();
     m_materialIds.clear();
     std::vector<collision::GpuBvhInstance>().swap(m_scratch);
@@ -178,8 +187,11 @@ std::shared_ptr<const SceneBvhWorld> SceneBvhResources::Update(IDevice& device, 
         world->lastFrame = ctx.frameId;
         ++world->updates;
         world->bvh.SetJobSystem(ctx.jobSystem);
-        world->bvh.Update(ctx.world, *ctx.assetRegistry, ctx.materials);
-        world->ready = Upload(device, *world);
+        m_alpha.BeginUpdate(ctx.materials, ctx.assetRegistry, ctx.frameId);
+        world->bvh.Update(ctx.world, *ctx.assetRegistry, ctx.materials, &m_alpha);
+        world->ready = m_alpha.Commit(device) && Upload(device, *world);
+        std::lock_guard<std::mutex> lock(m_alphaStatsMutex);
+        m_alphaStats = m_alpha.GetStats();
     }
     return world->ready ? world : nullptr;
 }
@@ -205,6 +217,13 @@ bool SceneBvhResources::Upload(IDevice& device, SceneBvhWorld& world)
         g.uploadedBlasVersion = scene.BlasPoolVersion();
         ++g.blasUploads;
     }
+    if (scene.AlphaUvVersion() != g.uploadedAlphaUvVersion)
+    {
+        if (!upload(g.alphaUvs, g.alphaUvCapacity, scene.AlphaUvs(), "SceneBvh_AlphaUvs"))
+            return false;
+        g.uploadedAlphaUvVersion = scene.AlphaUvVersion();
+    }
+    g.opacity = m_alpha.Texture();
     if (scene.GeometryVersion() != g.uploadedGeometryVersion)
     {
         const auto& nodes = scene.WideTlasNodes();

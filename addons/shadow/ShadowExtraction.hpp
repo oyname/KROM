@@ -35,7 +35,25 @@ struct ShadowRayState
     // one (material preview) must not cancel the request of another view.
     std::atomic<uint64_t> latestFrame{ 0u };
     std::atomic<uint64_t> requestFrame{ kNever };
+    // Shader readiness, written before the draws of every view with a light
+    // asking for Ray (ShadowFeature.cpp) and read by the next extraction: until
+    // the ray variants of the drawn materials are built the lights keep their
+    // shadow maps. Without checkShaders (no shader runtime) they always count
+    // as ready.
+    std::atomic<bool> checkShaders{ false };
+    std::atomic<bool> shadersFailed{ false };          // a variant cannot be built: maps for good
+    std::atomic<uint64_t> shadersReadyFrame{ kNever };
+    std::atomic<uint64_t> shadersPendingFrame{ kNever };
 };
+
+// Frames without a missing variant before Ray lights leave their shadow maps
+// (again): a scene that streams materials in does not switch back and forth.
+inline constexpr uint64_t kShadowRayReadyHoldFrames = 10u;
+// A readiness result older than this says nothing about the current materials.
+inline constexpr uint64_t kShadowRayReadyMaxAge = 120u;
+
+// The ray variants of the materials drawn lately can be used in this frame.
+[[nodiscard]] bool ShadowRayShadersReady(const ShadowRayState* state, uint64_t frameId) noexcept;
 
 // Frames a Ray request outlives its last light (all views together): the
 // scene BVH extraction runs before the shadow extraction and reads the
@@ -72,8 +90,19 @@ struct ShadowExtractionConfig
 // Frames the atlas must be larger than needed before it shrinks.
 inline constexpr uint32_t kShadowAtlasShrinkDelayFrames = 120u;
 
+// Lights that held a shadow mask channel while not all of them fitted, per
+// world and view: they keep it unless another light is clearly more important.
+struct ShadowMaskChannelHistory
+{
+    uint64_t world = 0u;
+    uint64_t view = 0u;
+    uint64_t lastFrame = 0u;
+    std::vector<EntityID> lights;
+};
+
 struct ShadowExtractionTemporalState
 {
+    std::vector<ShadowMaskChannelHistory> maskChannels;
     std::vector<std::pair<EntityID, uint32_t>> localShadowRetention;
     uint32_t stableAtlasSize = 0u;
     uint32_t framesAtlasTooLarge = 0u;

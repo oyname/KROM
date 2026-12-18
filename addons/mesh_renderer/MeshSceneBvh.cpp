@@ -12,6 +12,36 @@
 
 namespace engine::mesh_renderer {
 
+namespace {
+
+// Texture coordinates in the triangle order of the BLAS; null when the mesh has none.
+std::shared_ptr<const std::vector<collision::BvhTriangleUv>> MakeAlphaUvs(const collision::MeshBvh& bvh,
+                                                                         const assets::SubMeshData& data)
+{
+    const size_t vertices = data.positions.size() / 3u;
+    if (vertices == 0u || data.uvs.size() < vertices * 2u)
+        return nullptr;
+    auto uvs = std::make_shared<std::vector<collision::BvhTriangleUv>>(bvh.Triangles().size());
+    for (size_t i = 0u; i < uvs->size(); ++i)
+    {
+        const size_t first = static_cast<size_t>(bvh.Triangles()[i].primitive) * 3u;
+        if (first + 2u >= data.indices.size())
+            return nullptr;
+        collision::BvhTriangleUv& out = (*uvs)[i];
+        float* corners[3] = { out.uv0, out.uv1, out.uv2 };
+        for (size_t k = 0u; k < 3u; ++k)
+        {
+            const size_t vertex = data.indices[first + k];
+            if (vertex >= vertices)
+                return nullptr;
+            corners[k][0] = data.uvs[vertex * 2u];
+            corners[k][1] = data.uvs[vertex * 2u + 1u];
+        }
+    }
+    return uvs;
+}
+
+} // namespace
 
 MeshSceneBvh::MeshSceneBvh(jobs::JobSystem* jobs)
     : m_jobs(jobs)
@@ -37,6 +67,7 @@ void MeshSceneBvh::Clear()
     m_blas.clear();
     m_descs.clear();
     m_missingCasters.clear();
+    m_alphaMaterialsUsed.clear();
     m_buildingShadowCasters = 0u;
     m_scene.Clear();
     m_hasLastUpdate = false;
@@ -50,6 +81,7 @@ void MeshSceneBvh::RequestBlas(uint64_t key, uint64_t revision, const std::vecto
     BlasEntry& entry = m_blas[key];
     entry.revision = revision;
     entry.bvh.reset();
+    entry.alphaUvs.reset();
     entry.building = true;
     entry.empty = false;
     entry.unusedUpdates = 0u;
@@ -118,7 +150,7 @@ bool MeshSceneBvh::CollectFinishedBuilds()
 }
 
 void MeshSceneBvh::Update(const ecs::World& world, const assets::AssetRegistry& registry,
-                          const renderer::MaterialSystem* materialSystem)
+                          const renderer::MaterialSystem* materialSystem, IAlphaMaterials* alphaMaterials)
 {
     MeshSceneCache& cache = MeshSceneCache::For(world);
     cache.Update(world, &registry);
@@ -128,14 +160,20 @@ void MeshSceneBvh::Update(const ecs::World& world, const assets::AssetRegistry& 
     // instance list and the BVH are still right (static scenes). Until it settles
     // the BVH needs its updates: they clear the change list and count instances
     // towards resting.
-    if (!buildsFinished && m_hasLastUpdate && m_scene.Settled() && cache.ContentVersion() == m_lastContentVersion &&
+    const uint64_t alphaVersion = alphaMaterials ? alphaMaterials->Version() : 0u;
+    if (!buildsFinished && m_hasLastUpdate && m_lastAlphaVersion == alphaVersion && m_scene.Settled() && cache.ContentVersion() == m_lastContentVersion &&
         m_lastRegistry == &registry && m_lastMaterials == materialSystem && m_lastWorldInstance == world.InstanceId())
+    {
+        if (alphaMaterials)
+            alphaMaterials->Touch(m_alphaMaterialsUsed);
         return;
+    }
     m_hasLastUpdate = true;
     m_lastContentVersion = cache.ContentVersion();
     m_lastRegistry = &registry;
     m_lastMaterials = materialSystem;
     m_lastWorldInstance = world.InstanceId();
+    m_lastAlphaVersion = alphaVersion;
 
     ++m_updateCounter;
     for (auto& [key, entry] : m_blas)
@@ -143,6 +181,7 @@ void MeshSceneBvh::Update(const ecs::World& world, const assets::AssetRegistry& 
 
     m_descs.clear();
     m_missingCasters.clear();
+    m_alphaMaterialsUsed.clear();
     m_buildingShadowCasters = 0u;
     // Drawn and casting shadows, but not in the BVH (or not yet).
     const auto missing = [&](const MeshSceneEntry& mesh)
@@ -227,7 +266,21 @@ void MeshSceneBvh::Update(const ecs::World& world, const assets::AssetRegistry& 
                 if (policy.cull.doubleSided || policy.cull.mode == renderer::MaterialCullMode::None)
                     desc.flags |= collision::kSceneBvhInstanceDoubleSided;
                 if (policy.alphaTest)
+                {
                     desc.flags |= collision::kSceneBvhInstanceAlphaTest;
+                    if (alphaMaterials)
+                    {
+                        desc.alpha = alphaMaterials->Resolve(materials[sub]);
+                        m_alphaMaterialsUsed.push_back(materials[sub]);
+                    }
+                    if (desc.alpha.mode == collision::SceneBvhAlphaMode::MeshUv)
+                    {
+                        // A mesh without coordinates stays opaque (SceneBvh::Update).
+                        if (!entry.alphaUvs)
+                            entry.alphaUvs = MakeAlphaUvs(*entry.bvh, asset->submeshes[sub]);
+                        desc.alphaUvs = entry.alphaUvs;
+                    }
+                }
             }
             desc.blas = entry.bvh;
             desc.objectToWorld = mesh.worldMatrix;

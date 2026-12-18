@@ -121,8 +121,11 @@ struct ShadowRequest
     std::vector<std::array<math::Vec3, 8>> cascadeFrustumCornersWorld;
     // RayTraced: still affects a visible receiver this frame (no views to tell).
     bool rayTraceActive = false;
+    // The light asks for ray tracing (ShadowMethod::Ray, point and spot lights),
+    // also while it takes a shadow map (technique) because that is not ready.
+    bool rayRequested = false;
     // Channel of the shadow mask (ShadowMaskChannels.hpp) for the requests drawn
-    // this frame; -1: none free, no shadow through the mask.
+    // this frame; -1: none free, the opaque pass filters or traces this light.
     int32_t maskChannel = -1;
     bool cacheable = false;
     bool needsUpdate = true;

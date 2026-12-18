@@ -613,12 +613,26 @@ float3 GtaoMultiBounce(float visibility, float3 albedo)
 }
 
 // KROM_SSR_OUTPUT: also writes the SSR inputs (pbr_ssr_output.hlsl).
+
+static const uint KROM_NO_SHADOW_ENTRY = 0xFFFFFFFFu;
+
+// Entry of a light in shadowLights, KROM_NO_SHADOW_ENTRY for a light without shadow.
+uint KromFindShadowEntry(uint lightIndex)
+{
+    [loop]
+    for (uint shadowIndex = 0u; shadowIndex < shadowBufferLightCount; ++shadowIndex)
+        if ((uint)(shadowLights[shadowIndex].meta.x + 0.5f) == lightIndex)
+            return shadowIndex;
+    return KROM_NO_SHADOW_ENTRY;
+}
+
 // Shadow of one light at a surface point: picks the shadow view (cube face,
 // cascade with transition band, spot) and filters it. 1 without a shadow.
 // The opaque pass calls it inline; with KROM_SHADOW_MASK it reads the result
 // of the shadow mask pass instead, which calls it per pixel
 // (KromShadowMaskMain), so both paths share one implementation.
-float KromEvaluateLightShadow(uint lightIndex, GpuLightData light, float type, float3 positionWS,
+// shadowIndex: the light's entry in shadowLights (KromFindShadowEntry).
+float KromEvaluateLightShadow(uint shadowIndex, GpuLightData light, float type, float3 positionWS,
                               float3 geomN, float3 L, out uint dbgCascade, out float4 dbgPosLCS,
                               out uint dbgViewIndex)
 {
@@ -645,28 +659,24 @@ float KromEvaluateLightShadow(uint lightIndex, GpuLightData light, float type, f
     uint rayTlasNodeCount = 0u;
     float rayStrength = 0.0f;
 #endif
-    [loop]
-    for (uint shadowIndex = 0u; shadowIndex < shadowBufferLightCount; ++shadowIndex)
-    {
-        const GpuShadowLightData shadowLight = shadowLights[shadowIndex];
-        const float4 shadowMeta = shadowLight.meta;
-        const float4 shadowExtra = shadowLight.extra;
-        if ((uint)(shadowMeta.x + 0.5f) != lightIndex)
-            continue;
-
-        const uint firstViewIndex = (uint)(shadowExtra.x + 0.5f);
-        const uint viewCount = (uint)(shadowExtra.y + 0.5f);
-        if (viewCount == 0u)
-        {
-            // No shadow map: a ray-traced light (params.w = TLAS node count),
-            // traced after the loop. Without KROM_SHADOW_RAY (its variant
-            // still compiling, the shadow mask pass) it stays unshadowed.
+    const GpuShadowLightData shadowLight = shadowLights[shadowIndex];
+    const float4 shadowMeta = shadowLight.meta;
+    const float4 shadowExtra = shadowLight.extra;
+    const uint firstViewIndex = (uint)(shadowExtra.x + 0.5f);
+    const uint viewCount = (uint)(shadowExtra.y + 0.5f);
 #ifdef KROM_SHADOW_RAY
-            rayTlasNodeCount = (uint)(shadowLight.params.w + 0.5f);
-            rayStrength = saturate(shadowMeta.w);
+    if (viewCount == 0u)
+    {
+        // No shadow map: a ray-traced light (params.w = TLAS node count),
+        // traced below. Without KROM_SHADOW_RAY (its variant still compiling)
+        // it stays unshadowed.
+        rayTlasNodeCount = (uint)(shadowLight.params.w + 0.5f);
+        rayStrength = saturate(shadowMeta.w);
+    }
+    else
 #endif
-            break;
-        }
+    if (viewCount > 0u)
+    {
         if (viewCount >= 6u)
         {
             const uint faceIndex = ChoosePointShadowFace(positionWS - light.positionWS.xyz);
@@ -769,7 +779,6 @@ float KromEvaluateLightShadow(uint lightIndex, GpuLightData light, float type, f
         shadowStrengthSel = shadowMeta.w *
             (type < 0.5f ? 1.0f - KromShadowDistanceFade(positionWS, shadowExtra.z) : 1.0f);
         KromSelectShadowFilter(shadowLight.params);
-        break;
     }
 
 #ifdef KROM_SHADOW_RAY
@@ -837,28 +846,15 @@ float KromEvaluateLightShadow(uint lightIndex, GpuLightData light, float type, f
 // share a channel (addons/shadow/ShadowMaskChannels.hpp, like Unreal's shadow
 // map channels): params.z of a shadow light names it, -1 none. The
 // KROM_SHADOW_MASK variant of the opaque pass reads it instead of filtering,
-// which keeps the filter code and its registers out of this shader.
+// which keeps the filter code and its registers out of this shader. With
+// KROM_SHADOW_MASK_PARTIAL more lights overlap than there are channels: those
+// without one are filtered or traced here like without the mask.
 int KromShadowMaskChannel(GpuShadowLightData shadowLight)
 {
     return (int)floor(shadowLight.params.z + 0.5f);
 }
 #ifdef KROM_SHADOW_MASK
 Texture2D shadowMaskTex : register(t23);
-
-float KromShadowMaskVisibility(uint lightIndex, float2 pixelPos)
-{
-    [loop]
-    for (uint shadowIndex = 0u; shadowIndex < shadowBufferLightCount; ++shadowIndex)
-    {
-        if ((uint)(shadowLights[shadowIndex].meta.x + 0.5f) != lightIndex)
-            continue;
-        const int channel = KromShadowMaskChannel(shadowLights[shadowIndex]);
-        if (channel < 0 || channel > 3)
-            return 1.0f;
-        return shadowMaskTex.Load(int3(int2(pixelPos), 0))[channel];
-    }
-    return 1.0f;
-}
 #endif
 
 #ifdef KROM_DEPTH_PREPASS
@@ -1009,6 +1005,9 @@ float4 KROM_PBR_ENTRY(PSInput IN, uint kromPrimitiveId : SV_PrimitiveID) : SV_Ta
     // Lichter das Tile beanspruchen als Platz ist. tileHeader.y begrenzt auch nicht korrekt auf
     // lightCount aus dem PerFrame-CB (max 7 Inline-Lichter ≠ Forward+-Puffer-Größe).
     uint storedLightCount = tileHeader.z;
+#ifdef KROM_SHADOW_MASK
+    const float4 shadowMaskTexel = shadowMaskTex.Load(int3(int2(IN.positionCS.xy), 0));
+#endif
 
     [loop]
     for (uint localLightIndex = 0u; localLightIndex < storedLightCount; ++localLightIndex)
@@ -1050,22 +1049,34 @@ float4 KROM_PBR_ENTRY(PSInput IN, uint kromPrimitiveId : SV_PrimitiveID) : SV_Ta
         gKromShadowToLight = L;
         if (!(debugFlags & DBG_DISABLE_SHADOWS) && shadowBufferLightCount > 0u && type < 2.5f)
         {
-#ifdef KROM_SHADOW_MASK
-            shadowVisibility = KromShadowMaskVisibility(lightIndex, IN.positionCS.xy);
-#else
-            uint lightDbgCascade;
-            float4 lightDbgPosLCS;
-            uint lightDbgViewIndex;
-            shadowVisibility = KromEvaluateLightShadow(lightIndex, light, type, IN.positionWS, geomN, L,
-                                                       lightDbgCascade, lightDbgPosLCS, lightDbgViewIndex);
-            if (dbgShadowCascade == 0xFFFFFFFFu && lightDbgCascade != 0xFFFFFFFFu)
+            const uint shadowEntry = KromFindShadowEntry(lightIndex);
+            if (shadowEntry != KROM_NO_SHADOW_ENTRY)
             {
-                dbgShadowCascade = lightDbgCascade;
-                dbgShadowPosLCS = lightDbgPosLCS;
-                dbgShadowViewIndex = lightDbgViewIndex;
-                dbgShadowVisibility = shadowVisibility;
-            }
+#ifdef KROM_SHADOW_MASK
+                const int maskChannel = KromShadowMaskChannel(shadowLights[shadowEntry]);
+                if (maskChannel >= 0 && maskChannel <= 3)
+                    shadowVisibility = shadowMaskTexel[maskChannel];
 #endif
+#if defined(KROM_SHADOW_MASK) && defined(KROM_SHADOW_MASK_PARTIAL)
+                else
+#endif
+#if !defined(KROM_SHADOW_MASK) || defined(KROM_SHADOW_MASK_PARTIAL)
+                {
+                    uint lightDbgCascade;
+                    float4 lightDbgPosLCS;
+                    uint lightDbgViewIndex;
+                    shadowVisibility = KromEvaluateLightShadow(shadowEntry, light, type, IN.positionWS, geomN, L,
+                                                               lightDbgCascade, lightDbgPosLCS, lightDbgViewIndex);
+                    if (dbgShadowCascade == 0xFFFFFFFFu && lightDbgCascade != 0xFFFFFFFFu)
+                    {
+                        dbgShadowCascade = lightDbgCascade;
+                        dbgShadowPosLCS = lightDbgPosLCS;
+                        dbgShadowViewIndex = lightDbgViewIndex;
+                        dbgShadowVisibility = shadowVisibility;
+                    }
+                }
+#endif
+            }
         }
         // Far shadow: the cascades fade out by strength * fade, the far shadow
         // fades in by it, so the occlusions add up (1 - visibility each).
@@ -1289,10 +1300,10 @@ LocalProbeIBL localProbes;
 KROM_PBR_SSR_MAIN(PSInput)
 
 #ifdef KROM_SHADOW_MASK_PASS
-// Shadow mask pass (prototype): after the depth prepass, the visibility of the
-// shadow lights 0..3 for every pixel, one channel each, with the opaque pass's
-// own shadow code (KromEvaluateLightShadow). Position, its screen derivatives
-// and the face normal come from the prepass depth (sample 0 with MSAA), as in
+// Shadow mask pass: after the depth prepass, the visibility of the shadow
+// lights that have a channel for every pixel, with the opaque pass's
+// own shadow code (KromEvaluateLightShadow). Position, its change per
+// pixel and the face normal come from the prepass depth (sample 0 with MSAA), as in
 // Unreal's forward shadow projection; the opaque pass uses the interpolated
 // position and vertex normal instead. The depth takes the mask's own slot
 // (TexSlots::ShadowMask), which this pass does not read.
@@ -1301,6 +1312,43 @@ Texture2DMS<float> shadowMaskDepth : register(t23);
 #else
 Texture2D<float>   shadowMaskDepth : register(t23);
 #endif
+
+float MaskDepthAt(int2 pixel, int2 size)
+{
+    pixel = clamp(pixel, int2(0, 0), size - 1);
+#ifdef KROM_SHADOW_MASK_MSAA
+    return shadowMaskDepth.Load(pixel, 0);
+#else
+    return shadowMaskDepth.Load(int3(pixel, 0));
+#endif
+}
+
+float3 MaskPositionAt(float2 samplePos, float depth, float2 size)
+{
+    const float2 uv = samplePos / size;
+    const float4 h = mul(invViewProjMatrix, float4(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f, depth, 1.0f));
+    return h.xyz / max(abs(h.w), 1e-6f);
+}
+
+// Change of the world position per pixel along one screen axis, from the side
+// of the pixel that lies on its surface: depth is linear on the screen across a
+// plane, so that side is the one whose two pixels lead on to this one. The
+// derivatives of the pixel quad cross the edge of an object instead, and the
+// normal made from them pushed shadow rays into the surface (dark outlines).
+float3 MaskPositionStep(int2 pixel, int2 axis, float2 samplePos, float3 position, float depth, int2 size)
+{
+    const float before = MaskDepthAt(pixel - axis, size);
+    const float before2 = MaskDepthAt(pixel - axis * 2, size);
+    const float after = MaskDepthAt(pixel + axis, size);
+    const float after2 = MaskDepthAt(pixel + axis * 2, size);
+    // A side that leaves the image says nothing.
+    const float errorBefore = any(pixel - axis * 2 < 0) ? 1e30f : abs(2.0f * before - before2 - depth);
+    const float errorAfter = any(pixel + axis * 2 >= size) ? 1e30f : abs(2.0f * after - after2 - depth);
+    const bool useAfter = errorAfter < errorBefore;
+    const float3 other = MaskPositionAt(samplePos + (useAfter ? float2(axis) : -float2(axis)),
+                                        useAfter ? after : before, float2(size));
+    return useAfter ? other - position : position - other;
+}
 
 float4 main(float4 positionCS : SV_POSITION) : SV_Target
 {
@@ -1320,14 +1368,12 @@ float4 main(float4 positionCS : SV_POSITION) : SV_Target
     const float depth = shadowMaskDepth.Load(int3(pixel, 0));
     const float2 samplePos = float2(pixel) + 0.5f;
 #endif
-    const float2 uv = samplePos / float2(depthWidth, depthHeight);
-    const float4 h = mul(invViewProjMatrix, float4(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f, depth, 1.0f));
-    const float3 positionWS = h.xyz / max(abs(h.w), 1e-6f);
+    const int2 depthSize = int2(depthWidth, depthHeight);
+    const float3 positionWS = MaskPositionAt(samplePos, depth, float2(depthSize));
 
-    // Derivatives before any branch (they need the whole quad).
     gKromShadowPixelPos = positionCS.xy;
-    gKromShadowDpdx = ddx(positionWS);
-    gKromShadowDpdy = ddy(positionWS);
+    gKromShadowDpdx = MaskPositionStep(pixel, int2(1, 0), samplePos, positionWS, depth, depthSize);
+    gKromShadowDpdy = MaskPositionStep(pixel, int2(0, 1), samplePos, positionWS, depth, depthSize);
     float3 geomN = cross(gKromShadowDpdy, gKromShadowDpdx);
     const float geomLen = length(geomN);
     geomN = geomLen > 1e-12f ? geomN / geomLen : float3(0.0f, 1.0f, 0.0f);
@@ -1372,7 +1418,7 @@ float4 main(float4 positionCS : SV_POSITION) : SV_Target
         uint dbgCascade;
         float4 dbgPosLCS;
         uint dbgViewIndex;
-        const float visibility = KromEvaluateLightShadow(lightIndex, light, type, positionWS, geomN, L,
+        const float visibility = KromEvaluateLightShadow(shadowIndex, light, type, positionWS, geomN, L,
                                                          dbgCascade, dbgPosLCS, dbgViewIndex);
         // Per component: a dynamic index would make fxc unroll the loop.
         if (channel == 0)      result.x = min(result.x, visibility);

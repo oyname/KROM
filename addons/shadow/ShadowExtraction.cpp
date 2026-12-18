@@ -14,6 +14,7 @@
 #include "addons/scene_bvh/SceneBvhFeature.hpp"
 #include "collision/SceneQueries.hpp"
 #include "ecs/Components.hpp"
+#include "renderer/RenderFrameTypes.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -730,6 +731,20 @@ bool ShadowRayRequested(const ShadowRayState* state) noexcept
            (latestFrame <= requestFrame || latestFrame - requestFrame <= kShadowRayRequestHoldFrames);
 }
 
+bool ShadowRayShadersReady(const ShadowRayState* state, uint64_t frameId) noexcept
+{
+    if (!state)
+        return false;
+    if (!state->checkShaders.load(std::memory_order_relaxed))
+        return true;
+    if (state->shadersFailed.load(std::memory_order_relaxed))
+        return false;
+    const uint64_t ready = state->shadersReadyFrame.load(std::memory_order_relaxed);
+    const uint64_t pending = state->shadersPendingFrame.load(std::memory_order_relaxed);
+    return ready != ShadowRayState::kNever && ready + kShadowRayReadyMaxAge >= frameId &&
+           (pending == ShadowRayState::kNever || pending + kShadowRayReadyHoldFrames < frameId);
+}
+
 bool ShadowRayBvhUsable(const renderer::addons::scene_bvh::SceneBvhWorld* world) noexcept
 {
     return world && world->ready && world->gpu.tlasNodeCount > 0u &&
@@ -745,6 +760,65 @@ bool ShadowRayTracingAvailable(const ShadowRayState* state,
 }
 
 namespace {
+
+// Priority bonus of a light that already has a mask channel.
+constexpr float kShadowMaskKeepFactor = 1.25f;
+// Histories of views not rendered for this long are dropped.
+constexpr uint64_t kShadowMaskHistoryFrames = 120u;
+
+// Added to the priority of ray-traced lights: they go before all others. A mask
+// with some of the lights only pays off when it takes the whole tracing out of
+// the opaque pass (ShadowFrameData::MaskPlan). Also while the light still waits
+// on its shadow map, so the channels stay when it starts to be traced.
+constexpr float kShadowMaskRayPriority = 1000.0f;
+
+// Rough cost per pixel of a light's shadow in the opaque pass.
+[[nodiscard]] float ShadowMaskCost(const ShadowRequest& request) noexcept
+{
+    switch (request.settings.filter)
+    {
+    case ShadowFilter::PCSS:    return 6.0f;
+    case ShadowFilter::Poisson: return 3.0f;
+    case ShadowFilter::Tent7x7: return 3.0f;
+    case ShadowFilter::Tent5x5: return 2.0f;
+    default:                    return 1.0f;
+    }
+}
+
+[[nodiscard]] float LightScreenArea(const ShadowMaskChannelLight& light, const renderer::RenderView* view) noexcept
+{
+    if (!view)
+        return 1.0f;
+    const math::Vec3 center = view->view.TransformPoint(light.center);
+    return ShadowMaskScreenArea(-center.z, center.Length(), light.radius,
+                                std::fabs(view->projection.m[0][0]), std::fabs(view->projection.m[1][1]),
+                                std::fabs(view->projection.m[3][3]) > 0.5f);
+}
+
+// Views have no id: target and layer masks tell the editor view, the game view
+// and previews apart. Two views mixed up only weaken the hold.
+[[nodiscard]] ShadowMaskChannelHistory* FindMaskChannelHistory(ShadowExtractionTemporalState* state,
+                                                               const ecs::World& world,
+                                                               const renderer::RenderView* view, uint64_t frameId)
+{
+    if (!state)
+        return nullptr;
+    auto& histories = state->maskChannels;
+    std::erase_if(histories, [&](const ShadowMaskChannelHistory& h) {
+        return h.lastFrame + kShadowMaskHistoryFrames < frameId;
+    });
+    const uint64_t viewKey = !view ? 0u
+        : static_cast<uint64_t>(view->sceneOutputRT.value) * 0x9E3779B97F4A7C15ull ^
+          (static_cast<uint64_t>(view->visibilityLayerMask) << 32u | view->lightLayerMask);
+    const uint64_t worldKey = world.InstanceId();
+    auto it = std::find_if(histories.begin(), histories.end(), [&](const ShadowMaskChannelHistory& h) {
+        return h.world == worldKey && h.view == viewKey;
+    });
+    if (it == histories.end())
+        it = histories.insert(histories.end(), ShadowMaskChannelHistory{ worldKey, viewKey, frameId, {} });
+    it->lastFrame = frameId;
+    return &*it;
+}
 
 // The newest frame seen and, with a Ray light in this view, the request (an
 // OR over the views of a frame: other views never clear it).
@@ -808,7 +882,11 @@ void ExtractShadow(const renderer::SceneExtractionContext& context,
     // depends on it). Missing in views without it (previews, probes without a
     // depth prepass): there Ray lights keep their shadow maps.
     const auto* bvhFrame = extraction.GetFrameData<renderer::addons::scene_bvh::SceneBvhFrameData>();
-    const bool rayAvailable = ShadowRayTracingAvailable(config.ray.get(), bvhFrame ? bvhFrame->world.get() : nullptr);
+    // Until the ray shaders are built they keep them too: decided here, before
+    // budget and atlas, so no light is drawn without shadow meanwhile.
+    const bool rayAvailable =
+        ShadowRayTracingAvailable(config.ray.get(), bvhFrame ? bvhFrame->world.get() : nullptr) &&
+        ShadowRayShadersReady(config.ray.get(), context.frameId);
     bool rayRequested = false;
     for (size_t lightIndex = 0; lightIndex < lighting->lights.size(); ++lightIndex)
     {
@@ -828,8 +906,9 @@ void ExtractShadow(const renderer::SceneExtractionContext& context,
         request.visibleLightIndex = static_cast<uint32_t>(lightIndex);
         request.lightType = lightComponent->type;
         request.technique = ChooseShadowTechnique(*lightComponent, rayAvailable);
-        rayRequested = rayRequested || (lightComponent->shadowSettings.method == ShadowMethod::Ray &&
-                                        lightComponent->type != LightType::Directional);
+        request.rayRequested = lightComponent->shadowSettings.method == ShadowMethod::Ray &&
+                               lightComponent->type != LightType::Directional;
+        rayRequested = rayRequested || request.rayRequested;
         request.settings = lightComponent->shadowSettings;
         if (config.quality)
         {
@@ -976,9 +1055,11 @@ void ExtractShadow(const renderer::SceneExtractionContext& context,
         selectedShadowViews += requestViewCount;
     }
 
-    // Shadow mask channels of the drawn lights, in their order (the more
-    // important first): lights that do not reach the same place share one.
+    // Shadow mask channels of the drawn lights: lights that do not reach the
+    // same place share one. With more overlapping lights than channels the ones
+    // that cost most on screen get them (ShadowMaskChannelLight::priority).
     {
+        ShadowMaskChannelHistory* history = FindMaskChannelHistory(temporalState, world, context.view, context.frameId);
         std::vector<ShadowMaskChannelLight> bounds;
         bounds.reserve(shadowData.currentRenderPath.requestIndices.size());
         for (size_t requestIndex : shadowData.currentRenderPath.requestIndices)
@@ -1002,6 +1083,13 @@ void ExtractShadow(const renderer::SceneExtractionContext& context,
                     b.radius = range;
                 }
             }
+            b.priority = ShadowMaskCost(request) *
+                (b.directional ? 1.0f : LightScreenArea(b, context.view));
+            if (history && std::find(history->lights.begin(), history->lights.end(), request.lightEntity) !=
+                               history->lights.end())
+                b.priority *= kShadowMaskKeepFactor;
+            if (request.rayRequested || request.technique == ShadowTechnique::RayTraced)
+                b.priority += kShadowMaskRayPriority;
             bounds.push_back(b);
         }
         const std::vector<int32_t> channels = AssignShadowMaskChannels(bounds);
@@ -1013,6 +1101,13 @@ void ExtractShadow(const renderer::SceneExtractionContext& context,
             if (channels[k] < 0)
                 shadowData.maskChannelsComplete = false;
         }
+        if (history)
+            history->lights.clear();
+        if (history && !shadowData.maskChannelsComplete)
+            for (size_t k = 0u; k < channels.size(); ++k)
+                if (channels[k] >= 0)
+                    history->lights.push_back(
+                        shadowData.requests[shadowData.currentRenderPath.requestIndices[k]].lightEntity);
     }
 
     // Auflösung des gewählten Requests in die Queue schreiben — wird von Pipeline-Aufbau gelesen

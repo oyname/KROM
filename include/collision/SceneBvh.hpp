@@ -37,6 +37,28 @@
 
 namespace engine::collision {
 
+// How the traversal decides whether a hit on an instance counts.
+enum class SceneBvhAlphaMode : uint32_t
+{
+    Opaque = 0u,      // every hit counts
+    MeshUv = 1u,      // opacity layer at uv * uvScale + uvOffset
+    BoxUv = 2u,       // opacity layer at the box projection of the hit point (shaders/pbr_box_projection.hlsl)
+    Invisible = 3u,   // the material cuts everything away
+};
+
+// The opacity of an alpha-tested material: a hit counts when the layer's value
+// is at least the threshold (the material's cutoff divided by its factors).
+struct SceneBvhAlpha
+{
+    SceneBvhAlphaMode mode = SceneBvhAlphaMode::Opaque;
+    uint32_t layer = 0u;
+    float    threshold = 0.f;
+    float    uvScale[2] = { 1.f, 1.f };
+    float    uvOffset[2] = { 0.f, 0.f };
+    float    boxTileSize = 0.f;        // BoxUv: world size of one tile
+    bool operator==(const SceneBvhAlpha&) const = default;
+};
+
 // One instance as the caller describes it.
 struct SceneBvhInstanceDesc
 {
@@ -50,13 +72,19 @@ struct SceneBvhInstanceDesc
     // Same value as last time: the matrix is taken as unchanged without comparing it.
     uint64_t transformVersion = 0u;
     uint32_t flags = 0u;   // Resting is derived by SceneBvh.
+    SceneBvhAlpha alpha{};
+    // MeshUv only: one entry per triangle of the BLAS, in its order. Shared by
+    // all instances of the BLAS; without it the instance is opaque.
+    std::shared_ptr<const std::vector<BvhTriangleUv>> alphaUvs;
 };
 
 // Instance flags (GpuBvhInstance::flags).
 inline constexpr uint32_t kSceneBvhInstanceResting = 1u << 0u;
 inline constexpr uint32_t kSceneBvhInstanceNoShadow = 1u << 1u;
 inline constexpr uint32_t kSceneBvhInstanceDoubleSided = 1u << 2u;
-inline constexpr uint32_t kSceneBvhInstanceAlphaTest = 1u << 3u; // opaque until opacity masks are available
+inline constexpr uint32_t kSceneBvhInstanceAlphaTest = 1u << 3u; // the material is alpha-tested
+inline constexpr uint32_t kSceneBvhAlphaModeShift = 4u;    // 2 bits, SceneBvhAlphaMode
+inline constexpr uint32_t kSceneBvhAlphaLayerShift = 8u;   // 16 bits, opacity layer
 
 // GPU layout of one instance (16-byte aligned rows).
 struct GpuBvhInstance
@@ -67,14 +95,20 @@ struct GpuBvhInstance
     uint32_t blasTriangleOffset = 0u;
     uint32_t materialId         = 0u;
     uint32_t flags              = 0u;  // kSceneBvhInstance*
-    float    albedo[3]          = { 0.5f, 0.5f, 0.5f };   // filled in package 3
+    // Alpha test (SceneBvhAlpha). BoxUv keeps object scale / tile size per axis
+    // in alphaUvScale[0], alphaUvScale[1], alphaUvOffsetU.
+    uint32_t alphaUvBase        = 0u;  // first entry in AlphaUvs(); + triangle index within the BLAS
+    float    alphaThreshold     = 0.f;
+    float    alphaUvOffsetU     = 0.f;
     uint32_t entity             = 0u;
-    float    emission[3]        = { 0.f, 0.f, 0.f };      // filled in package 3
+    float    alphaUvScale[2]    = { 1.f, 1.f };
+    float    alphaUvOffsetV     = 0.f;
     uint32_t submesh            = 0u;
 };
 static_assert(sizeof(GpuBvhInstance) == 144u, "GpuBvhInstance must stay 144 bytes (GPU layout)");
 
-enum class SceneBvhChangeKind : uint8_t { Moved, Added, Removed };
+// Appearance: same place, but its alpha test changed (other holes).
+enum class SceneBvhChangeKind : uint8_t { Moved, Added, Removed, Appearance };
 
 struct SceneBvhChange
 {
@@ -135,8 +169,12 @@ public:
     [[nodiscard]] uint64_t Version() const noexcept { return m_version; }
     [[nodiscard]] uint64_t BlasPoolVersion() const noexcept { return m_blasPoolVersion; }
     // Changes only when the traced geometry changes (moved, added, removed, new BLAS),
-    // not for the resting bit or a material id.
+    // not for the resting bit, a material id or the alpha test.
     [[nodiscard]] uint64_t GeometryVersion() const noexcept { return m_geometryVersion; }
+    // Texture coordinates of the alpha-tested geometry (GpuBvhInstance::alphaUvBase);
+    // the version changes with the array.
+    [[nodiscard]] const std::vector<BvhTriangleUv>& AlphaUvs() const noexcept { return m_alphaUvs; }
+    [[nodiscard]] uint64_t AlphaUvVersion() const noexcept { return m_alphaUvVersion; }
     [[nodiscard]] const std::vector<SceneBvhChange>& Changes() const noexcept { return m_changes; }
     // True when the last update changed nothing and every instance is resting:
     // another update with the same list would change nothing either.
@@ -162,12 +200,16 @@ public:
     [[nodiscard]] uint32_t FindInstance(uint64_t key) const noexcept;
 
     // Closest hit with t in [tMin, tMax]; direction need not be normalised.
+    // alpha (uvs = AlphaUvs().data()): hits an alpha-tested material cuts away do
+    // not count; null: they count like any other.
     bool TraceClosest(const math::Vec3& origin, const math::Vec3& direction,
                       float tMin, float tMax, SceneRayHit& outHit,
-                      BvhTraversalStats* stats = nullptr) const;
+                      BvhTraversalStats* stats = nullptr,
+                      const BvhAlphaContext* alpha = nullptr) const;
     // Any hit with t in [tMin, tMax] (occlusion).
     bool TraceAny(const math::Vec3& origin, const math::Vec3& direction,
-                  float tMin, float tMax, BvhTraversalStats* stats = nullptr) const;
+                  float tMin, float tMax, BvhTraversalStats* stats = nullptr,
+                  const BvhAlphaContext* alpha = nullptr) const;
 
 private:
     struct InstanceState
@@ -177,6 +219,8 @@ private:
         uint32_t submesh = 0u;
         uint32_t materialId = 0u;
         uint32_t flags = 0u;
+        SceneBvhAlpha alpha{};
+        std::shared_ptr<const std::vector<BvhTriangleUv>> alphaUvs;
         std::shared_ptr<const MeshBvh> blas;
         math::Mat4 objectToWorld = math::Mat4::Identity();
         uint64_t transformVersion = 0u;
@@ -198,6 +242,7 @@ private:
     BlasPoolEntry& AcquireBlas(const std::shared_ptr<const MeshBvh>& blas);
     void ReleaseBlas(const MeshBvh* blas);
     void CompactBlasPoolIfWasteful();
+    void RebuildAlphaUvs();
 
     std::vector<InstanceState>  m_instances;      // same order as m_gpuInstances
     std::unordered_map<uint64_t, uint32_t> m_indexByKey;
@@ -209,6 +254,11 @@ private:
     std::vector<BvhNode>        m_blasNodes;
     std::vector<BvhTriangle>    m_blasTriangles;
     size_t                      m_blasLiveNodes = 0u;
+    std::vector<BvhTriangleUv>  m_alphaUvs;
+    // Offset of each packed SceneBvhInstanceDesc::alphaUvs. Owns them, so an
+    // address is never reused while it is a key.
+    std::unordered_map<std::shared_ptr<const std::vector<BvhTriangleUv>>, uint32_t> m_alphaUvOffset;
+    uint64_t                    m_alphaUvVersion = 0u;
 
     // Wide form, derived on demand (WideTlasNodes() and friends).
     mutable std::vector<Bvh4Node> m_wideTlas;

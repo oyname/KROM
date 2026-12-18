@@ -739,12 +739,17 @@ enum class ShaderVariantFlag : uint64_t
     // views with a PCSS shadow light use it; its code path alone raises the
     // register count of the forward shaders (Vulkan/NVIDIA 128 -> 168).
     ShadowPcss       = 1ull << 24,
-    // KROM_SHADOW_MASK (prototype): the opaque pass reads the shadow of lights
-    // 0..3 from the shadow mask pass instead of filtering the shadow maps.
+    // KROM_SHADOW_MASK: the opaque pass reads the shadows from the shadow mask
+    // pass (one channel per light) instead of filtering the shadow maps.
     ShadowMask       = 1ull << 25,
     // KROM_SHADOW_RAY (experimental): point/spot lights with ShadowMethod::Ray
     // trace the scene BVH in the Forward+ passes instead of sampling the atlas.
     ShadowRay        = 1ull << 26,
+    // KROM_SHADOW_MASK_PARTIAL (with ShadowMask): more shadow lights overlap
+    // than the mask has channels. Lights with a channel are read from the mask,
+    // the others are filtered or traced by the opaque pass itself; ShadowPcss
+    // and ShadowRay are then set only when one of those others needs them.
+    ShadowMaskPartial = 1ull << 27,
 };
 
 static_assert(static_cast<uint64_t>(ShaderVariantFlag::NormalMapBC5) == (1ull << 17),

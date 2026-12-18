@@ -489,18 +489,24 @@ PipelineHandle ShaderRuntime::ResolvePipelineForPass(const IShaderMaterialSource
     const uint32_t sampleCount = shadowPassKey ? 1u : m_targetSampleCount;
     const bool prepass = depthMode == SceneDepthMode::Prepass;
     const uint32_t extraColorCount = shadowPassKey || prepass ? 0u : m_targetExtraColorCount;
-    // Main pass of a view with a PCSS shadow light: KROM_SHADOW_PCSS variant.
-    // With the shadow mask (prototype) the KROM_SHADOW_MASK variant instead.
+    // Shadow variants of the scene passes. The mask holds the opaque depth's
+    // pixels, so only the opaque pass reads it; what it does not hold, and the
+    // whole transparent pass, filters (PCSS) and traces (Ray) itself.
+    const bool opaquePass = pass == StandardRenderPasses::Opaque() && !prepass;
+    const bool transparentPass = pass == StandardRenderPasses::Transparent() && !prepass;
     const bool pcssView = m_shadowPcssActive && !shadowPassKey && !prepass;
-    // The mask holds the opaque depth's pixels: opaque pass only.
-    const bool maskView = m_shadowMaskActive && pass == StandardRenderPasses::Opaque() && !prepass;
-    // Ray-traced point/spot shadows: the Forward+ passes that bind the scene BVH.
-    // With the shadow mask the opaque pass reads them from the mask instead.
-    const bool rayView = m_shadowRayActive && !prepass &&
-        ((pass == StandardRenderPasses::Opaque() && !maskView) || pass == StandardRenderPasses::Transparent());
+    const bool maskView = m_shadowMaskActive && opaquePass;
+    const bool partialMaskView = maskView && m_shadowMaskPartial;
+    const bool rayView = m_shadowRayActive && (opaquePass || transparentPass);
+    const size_t useIndex = MaterialGpuState::ForwardUseIndex(transparentPass, extraColorCount > 0u);
+    if (opaquePass || transparentPass)
+        state.forwardUse[useIndex].commit = m_commitCounter;
     const uint64_t passKey = (static_cast<uint64_t>(pcssView ? 1u : 0u) << 32u) |
         (static_cast<uint64_t>(maskView ? 1u : 0u) << 33u) |
         (static_cast<uint64_t>(rayView ? 1u : 0u) << 34u) |
+        (static_cast<uint64_t>(partialMaskView ? 1u : 0u) << 35u) |
+        (static_cast<uint64_t>(partialMaskView && m_shadowMaskPartialRay ? 1u : 0u) << 36u) |
+        (static_cast<uint64_t>(partialMaskView && m_shadowMaskPartialPcss ? 1u : 0u) << 37u) |
         static_cast<uint32_t>(pass.value) | (sampleCount << 16u) |
         (extraColorCount << 24u) | (static_cast<uint32_t>(depthMode) << 28u) |
         (pass == StandardRenderPasses::EditorGizmo() ? static_cast<uint32_t>(m_editorGizmoColorFormat) << 8u : 0u);
@@ -523,7 +529,12 @@ PipelineHandle ShaderRuntime::ResolvePipelineForPass(const IShaderMaterialSource
     // A variant still compiling in the background gives Invalid here; the pass
     // result is not cached then, so the next draw asks again.
     bool shadersPending = false;
-    ShaderVariantFlag shadowVariantFlag = ShaderVariantFlag::None;
+    // Shadow variant flags of the scene pass, best first (mask, direct).
+    std::array<ShaderVariantFlag, 3> shadowFlags{};
+    size_t shadowFlagCount = 0u;
+    // A shader with the SSR outputs gets its variant further down.
+    const bool ssrOutput = extraColorCount > 0u && !shadowPass && runtime->fragmentShader.IsValid() &&
+                           SupportsSsrOutput(runtime->fragmentShader);
     bool cacheResult = true;
 
     if (shadowPass)
@@ -548,31 +559,42 @@ PipelineHandle ShaderRuntime::ResolvePipelineForPass(const IShaderMaterialSource
             vs = ResolveRuntimeShaderVariant(*this, runtime->vertexShader, ShaderPassType::Main, runtimeFlags, shadersPending);
         if (runtime->fragmentShader.IsValid() && !ps.IsValid())
             ps = ResolveRuntimeShaderVariant(*this, runtime->fragmentShader, ShaderPassType::Main, runtimeFlags, shadersPending);
-        const ShaderVariantFlag wantedShadowFlag =
-            (maskView && SupportsShadowMask(runtime->fragmentShader) ? ShaderVariantFlag::ShadowMask
-             : pcssView && SupportsShadowPcss(runtime->fragmentShader) ? ShaderVariantFlag::ShadowPcss
-             : ShaderVariantFlag::None) |
-            (rayView && SupportsShadowRay(runtime->fragmentShader) ? ShaderVariantFlag::ShadowRay
-                                                                   : ShaderVariantFlag::None);
-        if (wantedShadowFlag != ShaderVariantFlag::None && !shadersPending)
+        if (runtime->fragmentShader.IsValid())
         {
-            // While that variant compiles, the shader without it draws (a PCSS
-            // light filters as Poisson) and the result is not cached. If it
-            // cannot be built, the material's main variant stays (cached, no
-            // retry per draw): never the bare base shader, which lacks the
-            // material's own variant flags.
-            bool variantPending = false;
-            const ShaderHandle variantPs = m_assets
-                ? GetOrCreateVariant(runtime->fragmentShader, ShaderPassType::Main,
-                                     runtimeFlags | wantedShadowFlag, &variantPending)
-                : ShaderHandle::Invalid();
-            if (variantPs.IsValid())
+            const ShaderVariantFlag none = ShaderVariantFlag::None;
+            const ShaderVariantFlag direct = SupportedShadowFlags(runtime->fragmentShader,
+                (pcssView ? ShaderVariantFlag::ShadowPcss : none) | (rayView ? ShaderVariantFlag::ShadowRay : none));
+            const ShaderVariantFlag mask = !maskView ? none : SupportedShadowFlags(runtime->fragmentShader,
+                ShaderVariantFlag::ShadowMask |
+                (partialMaskView ? ShaderVariantFlag::ShadowMaskPartial : none) |
+                (partialMaskView && m_shadowMaskPartialRay ? ShaderVariantFlag::ShadowRay : none) |
+                (partialMaskView && m_shadowMaskPartialPcss ? ShaderVariantFlag::ShadowPcss : none));
+            // A shader that cannot read the mask filters everything itself.
+            if (HasFlag(mask, ShaderVariantFlag::ShadowMask))
+                shadowFlags[shadowFlagCount++] = mask;
+            if (direct != none)
+                shadowFlags[shadowFlagCount++] = direct;
+            if (opaquePass || transparentPass)
             {
-                ps = variantPs;
-                shadowVariantFlag = wantedShadowFlag;
+                MaterialGpuState::ForwardUse& use = state.forwardUse[useIndex];
+                use.fragmentShader = runtime->fragmentShader;
+                use.flags = runtimeFlags | (ssrOutput ? ShaderVariantFlag::SsrOutput : none);
             }
-            else if (variantPending)
-                cacheResult = false;
+        }
+        if (shadowFlagCount > 0u && !ssrOutput && !shadersPending && m_assets)
+        {
+            // While the variant compiles, the best one already there draws (in
+            // the end the material's main variant: a PCSS light then filters as
+            // Poisson) and the result is not cached. If none can be built the
+            // main variant stays, cached: never the bare base shader, which
+            // lacks the material's own variant flags.
+            bool variantPending = false;
+            shadowFlags[shadowFlagCount++] = ShaderVariantFlag::None;
+            const ShaderHandle variantPs = ResolveForwardVariant(runtime->fragmentShader, runtimeFlags,
+                                                                 shadowFlags.data(), shadowFlagCount, variantPending);
+            if (variantPs.IsValid())
+                ps = variantPs;
+            cacheResult = !variantPending;
         }
     }
 
@@ -603,31 +625,23 @@ PipelineHandle ShaderRuntime::ResolvePipelineForPass(const IShaderMaterialSource
 
     // Pass with extra colour targets (MRT, the SSR inputs): shaders that write
     // them use their KROM_SSR_OUTPUT variant; the others keep their outputs
-    // and the pipeline masks the extra targets.
+    // and the pipeline masks the extra targets. Order: shadow + SSR, SSR alone,
+    // then the main variant, which writes no SSR inputs (targets masked).
     bool writesExtraColors = false;
-    if (extraColorCount > 0u && !shadowPass && runtime->fragmentShader.IsValid() &&
-        SupportsSsrOutput(runtime->fragmentShader))
+    if (ssrOutput && m_assets)
     {
         bool ssrPending = false;
-        ShaderHandle ssrPs = ResolveRuntimeShaderVariant(*this, runtime->fragmentShader, ShaderPassType::Main,
-                                                         runtimeFlags | ShaderVariantFlag::SsrOutput | shadowVariantFlag,
-                                                         ssrPending);
-        if (ssrPending && shadowVariantFlag != ShaderVariantFlag::None)
-        {
-            // Shadow + SSR variant still compiling: the one without it draws meanwhile.
-            ssrPending = false;
-            cacheResult = false;
-            ssrPs = ResolveRuntimeShaderVariant(*this, runtime->fragmentShader, ShaderPassType::Main,
-                                                runtimeFlags | ShaderVariantFlag::SsrOutput, ssrPending);
-        }
-        // Still compiling: do not cache a pipeline without the SSR outputs.
-        if (ssrPending)
-            return PipelineHandle::Invalid();
+        shadowFlags[shadowFlagCount++] = ShaderVariantFlag::None;
+        const ShaderHandle ssrPs = ResolveForwardVariant(runtime->fragmentShader,
+                                                         runtimeFlags | ShaderVariantFlag::SsrOutput,
+                                                         shadowFlags.data(), shadowFlagCount, ssrPending);
         if (ssrPs.IsValid())
         {
             ps = ssrPs;
             writesExtraColors = true;
         }
+        // Only a final answer is cached: the next draw asks again.
+        cacheResult = !ssrPending;
     }
 
     PipelineDesc pd = BuildPipelineDescForPass(materials, material, vs, ps, pass);
@@ -691,7 +705,7 @@ bool ShaderRuntime::ValidateMaterial(const IShaderMaterialSource& materials,
         {
         case ParameterType::Texture2D:
         case ParameterType::TextureCube:
-            if (slot.binding >= TexSlots::COUNT)
+            if (slot.binding >= TexSlots::LowCount)
             {
                 outIssues.push_back({ ShaderValidationIssue::Severity::Error,
                     "texture slot out of range: " + std::string(slot.Name()) });
@@ -747,6 +761,8 @@ bool ShaderRuntime::PrepareMaterial(const IShaderMaterialSource& materials, Mate
 
     MaterialGpuState next{};
     next.material = material;
+    if (existingIt != m_materialStates.end())
+        next.forwardUse = existingIt->second.forwardUse;
     next.environmentRevision = m_environmentRevision;
     next.materialRevision = materials.GetRevision(material);
     next.issues.clear();

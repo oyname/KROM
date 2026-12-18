@@ -720,7 +720,10 @@ void main(uint3 dtid : SV_DispatchThreadID)
             const float3 toOther = op + n * (0.25f * size) - from;
             const float dist = length(toOther);
             TraceHit wall;
-            if (dist > 1e-4f && TraceClosest(from, toOther / dist, 0.0f, dist, scTlasNodeCount, wall, stats))
+            // Geometry alone: which cells a wall parts does not hang on the holes in a fence.
+            gBvhIgnoreAlpha = true;
+            const bool blocked = dist > 1e-4f && TraceClosest(from, toOther / dist, 0.0f, dist, scTlasNodeCount, wall, stats);
+            if (blocked)
             {
                 // A wall is only what parts the cell over its whole width. The
                 // resolve for shading cuts the cell along a line at the wall's
@@ -779,6 +782,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
     // the other side of a wall that crosses the cell); otherwise the anchor
     // itself stands in.
     {
+        gBvhIgnoreAlpha = false;
         const uint4 cellB = gCellB[slot];
         const float3 p = asfloat(cellB.xyz);
         const float3 n = ScOctDecode(cellB.w);
@@ -805,8 +809,10 @@ void main(uint3 dtid : SV_DispatchThreadID)
             float3 at = from + t * u + b * v;
             const float3 way = at - from;
             const float dist = length(way);
+            gBvhIgnoreAlpha = true;   // the same side of a wall, with or without holes
             if (dist > 1e-4f && TraceAny(from, way / dist, 0.0f, dist, scTlasNodeCount, stats))
                 at = from;
+            gBvhIgnoreAlpha = false;
             sum += ScSunIrradiance(at, n, stats) + ScLocalLightsAll(at, n, stats);
         }
         const float3 now = sum * (1.0f / (float)SC_DIRECT_POINTS);

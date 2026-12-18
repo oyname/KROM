@@ -13,6 +13,12 @@
 //   t3 / binding 67  gInstances      instance table
 //   (with KROM_SCENE_BVH_HIGH_SLOTS: t24..t27 / bindings 88..91, for shaders
 //   of material passes, whose t0..t23 are textures)
+//   t28 / binding 44  gBvhOpacity    opacity layers of the alpha-tested materials
+//   t29 / binding 93  gBvhAlphaUvs   texture coordinates of their triangles
+//
+// Hits an alpha-tested material cuts away do not count (BvhAlphaHit; the same
+// in collision::BvhAlphaHit). KROM_SCENE_BVH_NO_ALPHA_TEST leaves the test and
+// its two resources out: every hit counts.
 //
 // One fixed stack for both levels: the BLAS loop of a leaf instance uses the
 // entries above the TLAS entries. Nearest child first; leaf slots go on the
@@ -88,11 +94,21 @@ struct BvhInstance
     uint   blasNodeOffset;
     uint   blasTriangleOffset;
     uint   materialId;
-    uint   flags;
-    float3 albedo;
+    uint   flags;           // BVH_*, alpha mode (bits 4..5), opacity layer (bits 8..23)
+    uint   alphaUvBase;     // + triangle index within the BLAS = entry of gBvhAlphaUvs
+    float  alphaThreshold;
+    float  alphaUvOffsetU;
     uint   entity;
-    float3 emission;
+    float2 alphaUvScale;
+    float  alphaUvOffsetV;
     uint   submesh;
+};
+
+struct BvhTriangleUv
+{
+    float2 uv0;
+    float2 uv1;
+    float2 uv2;
 };
 
 #ifdef KROM_SCENE_BVH_HIGH_SLOTS
@@ -106,6 +122,10 @@ KROM_BUFFER_SRV(StructuredBuffer<Bvh4Node>,    gTlasNodes,     0);
 KROM_BUFFER_SRV(StructuredBuffer<Bvh4Node>,    gBlasNodes,     1);
 KROM_BUFFER_SRV(StructuredBuffer<BvhTriangle>, gBlasTriangles, 2);
 KROM_BUFFER_SRV(StructuredBuffer<BvhInstance>, gInstances,     3);
+#endif
+#ifndef KROM_SCENE_BVH_NO_ALPHA_TEST
+KROM_TEXTURE_SRV(Texture2DArray<float>,          gBvhOpacity,  28);
+KROM_BUFFER_SRV(StructuredBuffer<BvhTriangleUv>, gBvhAlphaUvs, 29);
 #endif
 
 struct TraceHit
@@ -161,6 +181,10 @@ bool BvhRayBox(float3 bmin, float3 bmax, float3 origin, float3 invDir, float tMi
 // which the light renders without the faces turned away from it.
 static bool gBvhIgnoreFrontFaces = false;
 
+// Set around a ray that asks for the geometry alone (is there a wall between
+// two points?): holes of alpha-tested materials do not count as open.
+static bool gBvhIgnoreAlpha = false;
+
 // Möller-Trumbore, both faces (see gBvhIgnoreFrontFaces).
 bool BvhRayTriangle(BvhTriangle tri, float3 origin, float3 direction, float tMin, float tMax,
                     bool ignoreFront, out float t, out float u, out float v)
@@ -186,6 +210,61 @@ bool BvhRayTriangle(BvhTriangle tri, float3 origin, float3 direction, float tMin
     t = dot(e2, q) * invDet;
     return t >= tMin && t <= tMax;
 }
+
+// collision::SceneBvhAlphaMode, GpuBvhInstance::flags >> 4.
+static const uint BVH_ALPHA_OPAQUE = 0u;
+static const uint BVH_ALPHA_MESH_UV = 1u;
+static const uint BVH_ALPHA_BOX_UV = 2u;
+static const uint BVH_ALPHA_INVISIBLE = 3u;
+
+uint BvhAlphaMode(uint flags)
+{
+#ifdef KROM_SCENE_BVH_NO_ALPHA_TEST
+    return BVH_ALPHA_OPAQUE;
+#else
+    return (flags >> 4u) & 3u;
+#endif
+}
+
+#ifndef KROM_SCENE_BVH_NO_ALPHA_TEST
+// Does the hit (u, v) on triangle localTriangle of an alpha-tested instance
+// count? Bilinear and repeated, like the material's sampler; read with Load, so
+// no pass has to bind a sampler for it.
+bool BvhAlphaHit(BvhInstance inst, BvhTriangle tri, uint localTriangle, float3 localPosition, float u, float v)
+{
+    float2 uv;
+    if (BvhAlphaMode(inst.flags) == BVH_ALPHA_MESH_UV)
+    {
+        const BvhTriangleUv t = gBvhAlphaUvs[inst.alphaUvBase + localTriangle];
+        uv = (t.uv0 * (1.0f - u - v) + t.uv1 * u + t.uv2 * v) * inst.alphaUvScale +
+             float2(inst.alphaUvOffsetU, inst.alphaUvOffsetV);
+    }
+    else
+    {
+        // Box projection (pbr_box_projection.hlsl): the axis from the plane of the triangle.
+        const float3 k = float3(inst.alphaUvScale, inst.alphaUvOffsetU);   // object scale / tile size
+        const float3 axis = abs(cross((tri.v1 - tri.v0) * k, (tri.v2 - tri.v0) * k));
+        const float3 p = localPosition * k;
+        uv = axis.y >= max(axis.x, axis.z) ? p.xz : (axis.x >= axis.z ? p.zy : p.xy);
+    }
+    uint width, height, layers;
+    gBvhOpacity.GetDimensions(width, height, layers);
+    const float2 texel = frac(uv) * float2(width, height) - 0.5f;
+    const float2 f = frac(texel);
+    const uint2 size = uint2(width, height);
+    const uint2 p0 = uint2(int2(floor(texel)) + int2(size)) % size;
+    const uint2 p1 = (p0 + 1u) % size;
+    const int layer = int((inst.flags >> 8u) & 0xFFFFu);
+    const float a00 = gBvhOpacity.Load(int4(p0.x, p0.y, layer, 0));
+    const float a10 = gBvhOpacity.Load(int4(p1.x, p0.y, layer, 0));
+    const float a01 = gBvhOpacity.Load(int4(p0.x, p1.y, layer, 0));
+    const float a11 = gBvhOpacity.Load(int4(p1.x, p1.y, layer, 0));
+    return lerp(lerp(a00, a10, f.x), lerp(a01, a11, f.x), f.y) >= inst.alphaThreshold;
+}
+#define BVH_ALPHA_TEST(INST, TRI, LOCAL, POSITION, U, V) BvhAlphaHit(INST, TRI, LOCAL, POSITION, U, V)
+#else
+#define BVH_ALPHA_TEST(INST, TRI, LOCAL, POSITION, U, V) true
+#endif
 
 float3 BvhRowsPoint(float4 r[3], float3 p)
 {
@@ -276,6 +355,8 @@ static const uint BVH_DOUBLE_SIDED = 1u << 2u;
         const uint instanceIndex = gTlasNodes[(entry & ~BVH4_LEAF_REF) >> 2u].child[entry & 3u]; \
         const BvhInstance inst = gInstances[instanceIndex];                           \
         if (SHADOW != BVH_QUERY_VISIBILITY && (inst.flags & BVH_NO_SHADOW) != 0u) continue; \
+        const uint alphaMode = gBvhIgnoreAlpha ? BVH_ALPHA_OPAQUE : BvhAlphaMode(inst.flags); \
+        if (alphaMode == BVH_ALPHA_INVISIBLE) continue;                               \
         const bool ignoreFront = SHADOW == BVH_QUERY_SHADOW ? (inst.flags & BVH_DOUBLE_SIDED) == 0u \
                                : (SHADOW == BVH_QUERY_CONTACT ? false : gBvhIgnoreFrontFaces); \
         const float3 lo = BvhRowsPoint(inst.worldToObject, origin);                   \
@@ -307,9 +388,16 @@ static const uint BVH_DOUBLE_SIDED = 1u << 2u;
             for (uint i = 0u; i < count; ++i)                                         \
             {                                                                         \
                 float t, u, v;                                                        \
-                if (BvhRayTriangle(gBlasTriangles[first + i], lo, ld, tMin, closest, ignoreFront, t, u, v)) \
+                const BvhTriangle bvhTri = gBlasTriangles[first + i];                 \
+                if (BvhRayTriangle(bvhTri, lo, ld, tMin, closest, ignoreFront, t, u, v)) \
                 {                                                                     \
-                    CLOSEST                                                           \
+                    bool bvhCounts = true;                                            \
+                    [branch] if (alphaMode != BVH_ALPHA_OPAQUE)                       \
+                        bvhCounts = BVH_ALPHA_TEST(inst, bvhTri, leaf.child[slot] + i, lo + ld * t, u, v); \
+                    if (bvhCounts)                                                    \
+                    {                                                                 \
+                        CLOSEST                                                       \
+                    }                                                                 \
                 }                                                                     \
             }                                                                         \
         }                                                                             \

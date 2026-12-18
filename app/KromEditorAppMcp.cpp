@@ -1576,6 +1576,25 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 json += ",\"transientTargets\":{\"count\":" + std::to_string(count) +
                         ",\"mb\":" + Num(static_cast<double>(total) / 1048576.0) + ",\"groups\":[" + list + "]}";
             }
+            {
+                // What the shadow mask did in the last scene view.
+                const auto mask = engine::addons::shadow::GetShadowMaskStats();
+                json += ",\"shadowMask\":{\"active\":" + std::string(mask.active ? "true" : "false") +
+                        ",\"partial\":" + (mask.partial ? "true" : "false") +
+                        ",\"rayOnly\":" + (mask.rayOnly ? "true" : "false") +
+                        ",\"lights\":" + std::to_string(mask.lights) +
+                        ",\"rayLights\":" + std::to_string(mask.rayLights) +
+                        ",\"unmasked\":" + std::to_string(mask.unmasked) + "}";
+            }
+            if (m_sceneBvhResources)
+            {
+                // Alpha-tested materials in the scene BVH (rays see their holes).
+                const auto alpha = m_sceneBvhResources->AlphaStats();
+                json += ",\"rayAlpha\":{\"materials\":" + std::to_string(alpha.materials) +
+                        ",\"layers\":" + std::to_string(alpha.layers) +
+                        ",\"capacity\":" + std::to_string(alpha.capacity) +
+                        ",\"unsupported\":" + std::to_string(alpha.unsupported) + "}";
+            }
             if (state.series)
             {
                 // Measured order (not sorted), rounded to 0.01 ms.
@@ -2080,7 +2099,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
     // ----------------------------------------------------- render_settings_set
     server.AddTool({"render_settings_set",
         "Changes live render options for A/B tests (shadow resolution and filter, GTAO, SSR, "
-        "contact shadows, MSAA, post AA, tonemapper, BRDF options, the shadow mask prototype). Only "
+        "contact shadows, MSAA, post AA, tonemapper, BRDF options, the shadow mask). Only "
         "the given values change. "
         "Nothing is written to the project: 'reset': true brings back the project's values, and "
         "so do loading a project, saving the project settings and stopping play. Finishes after "
@@ -2099,7 +2118,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         R"j("specularAntiAliasing":{"type":"boolean"},"burleyDiffuse":{"type":"boolean"},)j"
         R"j("ssrTrace":{"type":"string","enum":["linear","hiz"],"description":"SSR trace mode for this session; reset brings back the project value"},)j"
         R"j("contactShadowMode":{"type":"string","enum":["screen","hybrid","ray"],"description":"Contact shadow trace for this session (hybrid and ray use the scene BVH); reset brings back the project value"},)j"
-        R"j("shadowMask":{"type":"boolean","description":"Shadow mask pass before the opaque pass (prototype); reset brings back the start value"},)j"
+        R"j("shadowMask":{"type":"boolean","description":"Shadow mask pass before the opaque pass; reset brings back the start value"},)j"
         R"j("occlusionCulling":{"type":"boolean","description":"GPU occlusion culling of the opaque objects (live value; reset brings back the project value)"},)j"
         R"j("meshletCulling":{"type":"boolean","description":"Per-meshlet culling as second stage of the occlusion culling; true also turns occlusionCulling on (live value; reset brings back the project value)"}}})j",
         [this](McpCall& call) {

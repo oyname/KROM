@@ -304,7 +304,7 @@ TextureHandle DX11Device::CreateTexture(const TextureDesc& desc)
             sd.TextureCubeArray.First2DArrayFace = 0u;
             sd.TextureCubeArray.NumCubes = d.ArraySize / 6u;
         }
-        else if (d.ArraySize > 1)
+        else if (d.ArraySize > 1 || desc.dimension == TextureDimension::Tex2DArray)
         {
             sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
             sd.Texture2DArray.MostDetailedMip = 0u;
@@ -318,7 +318,8 @@ TextureHandle DX11Device::CreateTexture(const TextureDesc& desc)
             sd.Texture2D.MostDetailedMip = 0u;
             sd.Texture2D.MipLevels = d.MipLevels;
         }
-        m_device->CreateShaderResourceView(tex, &sd, &entry.srv);
+        if (FAILED(m_device->CreateShaderResourceView(tex, &sd, &entry.srv)))
+            Debug::LogError("DX11Device.cpp: CreateTexture '%s' has no shader resource view", desc.debugName.c_str());
     }
 
     // UAV erstellen wenn UnorderedAccess-Usage

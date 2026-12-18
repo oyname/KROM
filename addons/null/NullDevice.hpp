@@ -99,7 +99,7 @@ private:
 };
 
 // ---------------------------------------------------------------------------
-class NullDevice final : public IDevice
+class NullDevice : public IDevice
 {
 public:
      NullDevice() = default;

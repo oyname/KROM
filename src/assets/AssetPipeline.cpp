@@ -1373,6 +1373,7 @@ namespace engine::assets {
                 }
             }
 
+            a.gpuTexture = it->second;
             a.gpuStatus.uploaded = true;
             a.gpuStatus.dirty = false;
             });
