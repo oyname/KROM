@@ -426,6 +426,8 @@ static engine::MaterialHandle CreateRuntimeUnlitMaterialFromAssets(const Runtime
     info.name = name ? name : "KromRuntimeUnlit";
     info.vertexShader = vs;
     info.fragmentShader = fs;
+    if (!customFS.IsValid())
+        info.shadowFragmentShader = fs; // cuts the shadow like the image
     info.vertexLayout = layout;
     info.baseColorFactor = asset.baseColorFactor;
     info.emissiveFactor = {asset.RuntimeEmissive().x, asset.RuntimeEmissive().y, asset.RuntimeEmissive().z, 1.f};

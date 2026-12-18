@@ -2,6 +2,7 @@
 #include "MaterialParameters.hpp"
 #include "assets/AssetRegistry.hpp"
 #include "core/Debug.hpp"
+#include "renderer/MaterialGraphCutout.hpp"
 #include "renderer/ShaderBindingModel.hpp"
 #include "renderer/runtime/MaterialRuntimeBridge.hpp"
 #include "src/renderer/FloatConvert.hpp"
@@ -205,9 +206,16 @@ void AlphaMaterials::Evaluate(MaterialHandle material, Entry& entry)
     const MaterialRuntimeDesc* runtime = MaterialRuntimeBridge::GetRuntimeDesc(*m_materials, material);
     const assets::ShaderAsset* shadow = runtime ? m_registry->shaders.Get(runtime->shadowFragmentShader) : nullptr;
     const bool pbr = shadow && IsShaderFile(*shadow, "shadow_pbr.ps.hlsl");
-    if (!shadow || (!pbr && !IsShaderFile(*shadow, "shadow.ps.hlsl")))
+    const bool unlit = shadow && IsShaderFile(*shadow, "quad_unlit.ps.hlsl");
+    if (!shadow || (!pbr && !unlit && !IsShaderFile(*shadow, "shadow.ps.hlsl")))
     {
         unsupported(shadow ? "it has its own shadow shader" : "it has no alpha-tested shadow shader");
+        return;
+    }
+    const MaterialGraphCutout graph = GetMaterialGraphCutout(*m_materials, material);
+    if (graph.active && !graph.constantAlpha)
+    {
+        unsupported("its material graph changes the opacity or the texture coordinates");
         return;
     }
 
@@ -217,7 +225,10 @@ void AlphaMaterials::Evaluate(MaterialHandle material, Entry& entry)
     {
         entry.alpha.mode = opacity >= cutoff ? SceneBvhAlphaMode::Opaque : SceneBvhAlphaMode::Invisible;
     };
-    const TextureHandle texture = MaterialTexture(*layout, *inst, TexSlots::Albedo);
+    // Without a texture only the factors decide: also where the graph's plain
+    // color replaces it, and for Unlit where the material does not use it.
+    const bool textured = !graph.active && (!unlit || HasFlag(compiled->features, MaterialFeatureFlags::BaseColorMap));
+    const TextureHandle texture = textured ? MaterialTexture(*layout, *inst, TexSlots::Albedo) : TextureHandle::Invalid();
     if (!texture.IsValid() || !(factor > 0.f))
     {
         constant(factor);
