@@ -214,9 +214,6 @@ struct TextureAsset : AssetBase
     // Quelle importiert und spaeter in echte CubeMaps konvertiert werden; echte
     // importierte CubeMaps laufen ueber dieses Flag direkt als Cubemap-Ressource.
     bool                isCubemap   = false;
-    // The texture the GPU holds of this asset (AssetPipeline::UploadPendingGpuAssets).
-    // Materials refer to it: it leads back from a material to pixelData.
-    TextureHandle       gpuTexture{};
 };
 
 // =============================================================================
@@ -608,6 +605,15 @@ public:
         const auto it = m_texByPath.find(path);
         return it != m_texByPath.end() ? it->second : TextureHandle{};
     }
+    // Materials refer to GPU textures: this leads back to the asset (its
+    // pixelData). An asset uploaded again gets a new GPU texture, while materials
+    // may keep the one before: every GPU texture it ever had stays known.
+    void SetGpuTextureAsset(TextureHandle gpuTexture, TextureHandle asset) { m_texByGpuTexture[gpuTexture] = asset; }
+    [[nodiscard]] const TextureAsset* FindTextureByGpuTexture(TextureHandle gpuTexture) const
+    {
+        const auto it = m_texByGpuTexture.find(gpuTexture);
+        return it != m_texByGpuTexture.end() ? textures.Get(it->second) : nullptr;
+    }
     [[nodiscard]] MaterialHandle FindMaterialByPath(const std::string& path) const
     {
         const auto it = m_materialByPath.find(path);
@@ -654,6 +660,7 @@ public:
 private:
     std::unordered_map<std::string, MeshHandle>     m_meshByPath;
     std::unordered_map<std::string, TextureHandle>  m_texByPath;
+    std::unordered_map<TextureHandle, TextureHandle> m_texByGpuTexture;
     std::unordered_map<std::string, ShaderHandle>   m_shaderByPath;
     std::unordered_map<std::string, MaterialHandle> m_materialByPath;
     std::unordered_map<std::string, SkeletonHandle>  m_skeletonByPath;

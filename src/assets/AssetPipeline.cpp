@@ -1373,7 +1373,7 @@ namespace engine::assets {
                 }
             }
 
-            a.gpuTexture = it->second;
+            m_registry.SetGpuTextureAsset(it->second, h);
             a.gpuStatus.uploaded = true;
             a.gpuStatus.dirty = false;
             });
@@ -1453,11 +1453,18 @@ namespace engine::assets {
         auto* tex = m_registry.textures.Get(ref.texture);
         if (!tex) return;
 
+        // Of these only the color space reaches the GPU (ToFormat). Uploading a
+        // shared texture again for every material that uses it would leave the
+        // materials loaded before with a copy of their own.
+        const bool formatChanges = IsSRGBColorSpace(tex->metadata) != (colorSpace == ColorSpace::SRGB);
         tex->metadata.colorSpace     = colorSpace;
         tex->metadata.semantic       = semantic;
         tex->metadata.normalEncoding = normalEncoding;
-        tex->gpuStatus.dirty         = true;
-        tex->gpuStatus.uploaded      = false;
+        if (formatChanges)
+        {
+            tex->gpuStatus.dirty    = true;
+            tex->gpuStatus.uploaded = false;
+        }
     }
 
 }

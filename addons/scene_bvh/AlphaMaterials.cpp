@@ -306,12 +306,7 @@ int32_t AlphaMaterials::AcquireLayer(TextureHandle source, bool& outFull)
 
 bool AlphaMaterials::Decode(TextureHandle source, uint8_t* out) const
 {
-    const assets::TextureAsset* found = nullptr;
-    m_registry->textures.ForEach([&](TextureHandle, const assets::TextureAsset& asset)
-    {
-        if (asset.gpuTexture == source)
-            found = &asset;
-    });
+    const assets::TextureAsset* found = m_registry->FindTextureByGpuTexture(source);
     return found && ResampleAlpha(*found, kLayerSize, out);
 }
 

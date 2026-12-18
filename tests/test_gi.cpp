@@ -31,6 +31,7 @@
 #include "addons/mesh_renderer/MeshRendererComponents.hpp"
 #include "addons/mesh_renderer/MeshSceneBvh.hpp"
 #include "addons/radiance_cascades/RadianceCascadesFeature.hpp"
+#include "assets/AssetPipeline.hpp"
 #include "assets/AssetRegistry.hpp"
 #include "collision/MeshBvh.hpp"
 #include "collision/SceneBvh.hpp"
@@ -2283,8 +2284,7 @@ void TestAlphaMaterials(test::TestContext& ctx)
         asset->format = format;
         for (uint32_t i = 0u; i < 64u; ++i)
             asset->pixelData.insert(asset->pixelData.end(), { 10, 20, 30, static_cast<uint8_t>(alphaAt(i % 8u)) });
-        asset->gpuTexture = TextureHandle::Make(gpu, 1u);
-        (void)registry.textures.Add(std::move(asset));
+        registry.SetGpuTextureAsset(TextureHandle::Make(gpu, 1u), registry.textures.Add(std::move(asset)));
         return TextureHandle::Make(gpu, 1u);
     };
     const auto halves = [](uint32_t x) { return x < 4u ? 0u : 200u; };
@@ -2459,6 +2459,113 @@ void TestAlphaMaterials(test::TestContext& ctx)
     alpha.Release(device);
     CHECK(ctx, !alpha.Texture().IsValid() && alpha.Version() != version);
     device.Shutdown();
+}
+
+// Two materials share an albedo texture. Loading the second one uploads nothing
+// again, and where the texture is uploaded again (other color space, changed
+// file), the material that still holds the older GPU texture keeps its holes.
+void TestAlphaMaterialsSharedTexture(test::TestContext& ctx)
+{
+    namespace fs = std::filesystem;
+    namespace sb = engine::renderer::addons::scene_bvh;
+    using Mode = collision::SceneBvhAlphaMode;
+    const fs::path root = fs::temp_directory_path() / "krom_alpha_materials_shared_texture";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root);
+    const auto stamp = fs::file_time_type::clock::now();
+    const auto writeTexture = [&](int holeColumns, int seconds) {
+        {
+            std::ofstream out(root / "leaf.tex");
+            out << "8 8\n";
+            for (int i = 0; i < 64; ++i)
+                out << "10 20 30 " << (i % 8 < holeColumns ? 0 : 255) << "\n";
+        }
+        fs::last_write_time(root / "leaf.tex", stamp + std::chrono::seconds(seconds));
+    };
+    writeTexture(4, 0);
+    std::ofstream(root / "first.mat") << "template pbr-lit\nbaseColorTexture leaf.tex\n";
+    std::ofstream(root / "second.mat") << "template legacy-lit\nbaseColorTexture leaf.tex\n";
+    std::ofstream(root / "linear.mat") << "template legacy-lit\nmetallicRoughnessTexture leaf.tex\n";
+
+    null_backend::NullDevice device;
+    CHECK(ctx, device.Initialize({}));
+    {
+        assets::AssetRegistry registry;
+        assets::AssetPipeline pipeline(registry, &device);
+        pipeline.SetAssetRoot(root);
+        CHECK(ctx, pipeline.LoadMaterial("first.mat").IsValid());
+        pipeline.UploadPendingGpuAssets();
+        const TextureHandle asset = pipeline.LoadTexture("leaf.tex");
+        const TextureHandle first = pipeline.GetGpuTexture(asset);
+        CHECK(ctx, first.IsValid());
+        CHECK(ctx, pipeline.LoadMaterial("second.mat").IsValid());
+        pipeline.UploadPendingGpuAssets();
+        CHECK(ctx, pipeline.GetGpuTexture(asset) == first);
+
+        auto shader = std::make_unique<assets::ShaderAsset>();
+        shader->debugName = "shaders/shadow_pbr.ps.hlsl";
+        MaterialRuntimeDesc runtime{};
+        runtime.shadowFragmentShader = registry.GetOrAddShader("shaders/shadow_pbr.ps.hlsl", std::move(shader));
+        MaterialSystem materials;
+        const auto addMaterial = [&](const char* name, TextureHandle texture) {
+            MaterialDesc desc{};
+            desc.name = name;
+            desc.features = MaterialFeatureFlags::BaseColorMap;
+            desc.renderPolicy.alphaTest = true;
+            desc.renderPolicy.alphaCutoff = 0.5f;
+            MaterialParam albedo{};
+            albedo.name = "albedo";
+            albedo.type = MaterialParam::Type::Texture;
+            albedo.texture = texture;
+            desc.parameters = { albedo };
+            desc.textureSlots = { { "albedo", MaterialTextureSemantic::BaseColor } };
+            return MaterialRuntimeBridge::RegisterMaterial(materials, std::move(desc), runtime);
+        };
+        sb::AlphaMaterials alpha;
+        uint64_t frame = 1u;
+        const auto holeTexels = [&](const collision::SceneBvhAlpha& a) {
+            const auto layers = alpha.CpuLayers();
+            const size_t size = layers.layerSize;
+            const uint8_t* row = layers.layers + a.layer * size * size + size / 2u * size;
+            return static_cast<uint32_t>(std::count_if(row, row + size, [](uint8_t t) { return t < 128u; }));
+        };
+
+        // Now read as linear data: a new GPU texture, the same texels.
+        CHECK(ctx, pipeline.LoadMaterial("linear.mat").IsValid());
+        pipeline.UploadPendingGpuAssets();
+        const TextureHandle second = pipeline.GetGpuTexture(asset);
+        CHECK(ctx, second.IsValid() && second != first);
+        alpha.BeginUpdate(&materials, &registry, frame);
+        const auto older = alpha.Resolve(addMaterial("Older", first));
+        const auto newer = alpha.Resolve(addMaterial("Newer", second));
+        CHECK(ctx, older.mode == Mode::MeshUv);
+        CHECK(ctx, newer.mode == Mode::MeshUv);
+        CHECK_EQ(ctx, alpha.GetStats().unsupported, 0u);
+        if (older.mode == Mode::MeshUv)
+            CHECK(ctx, holeTexels(older) > 240u && holeTexels(older) < 272u);   // half of 512
+
+        // The file changed, nothing uploaded yet, then uploaded: still the same asset.
+        writeTexture(2, 10);
+        CHECK(ctx, pipeline.LoadTexture("leaf.tex") == asset);
+        alpha.BeginUpdate(&materials, &registry, ++frame);
+        const auto reloaded = alpha.Resolve(addMaterial("Reloaded", first));
+        CHECK(ctx, reloaded.mode == Mode::MeshUv);
+        pipeline.UploadPendingGpuAssets();
+        const TextureHandle third = pipeline.GetGpuTexture(asset);
+        CHECK(ctx, third.IsValid() && third != second);
+        const auto changed = alpha.Resolve(addMaterial("Changed", third));
+        CHECK(ctx, changed.mode == Mode::MeshUv);
+        if (changed.mode == Mode::MeshUv)
+            CHECK(ctx, holeTexels(changed) > 112u && holeTexels(changed) < 144u);   // a quarter
+
+        // A GPU texture no asset was uploaded to still has no alpha to read.
+        CHECK(ctx, alpha.Resolve(addMaterial("Unknown", TextureHandle::Make(4000u, 1u))).mode == Mode::Opaque);
+        CHECK_EQ(ctx, alpha.GetStats().unsupported, 1u);
+        alpha.Release(device);
+    }
+    device.Shutdown();
+    fs::remove_all(root, ec);
 }
 
 void TestShadowQueries(test::TestContext& ctx)
@@ -4576,6 +4683,7 @@ int RunGiTests()
          .Add("Surface cache trace kernel on WARP against the CPU BVH", TestSurfaceCacheTraceOnWarp)
          .Add("Scene BVH alpha test: CPU, wide and WARP against brute force", TestSceneBvhAlphaTest)
          .Add("Scene BVH opacity layers follow the materials", TestAlphaMaterials)
+         .Add("Scene BVH opacity survives a second upload of the texture", TestAlphaMaterialsSharedTexture)
          .Add("Surface cache trace kernel on WARP: deep trees, no hit lost", TestWideBvhDeepTreesOnWarp)
          .Add("Emitter selection on WARP: the strongest 64, the same every run", TestEmitterSelectionOnWarp)
          .Add("Radiance cache settles in a closed box (furnace, WARP)", TestSurfaceCacheFurnaceOnWarp)
