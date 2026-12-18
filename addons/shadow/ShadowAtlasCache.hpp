@@ -44,7 +44,7 @@ namespace engine::addons::shadow {
 struct ShadowTileSignature
 {
     uint64_t value = 0u;
-    // A caster changes every frame (skinning) or the frame is incomplete
+    // A caster changes every frame (skinning, animated cutout) or the frame is incomplete
     // (shaders compiling): draw the tile, but do not keep it.
     bool cacheable = true;
 };

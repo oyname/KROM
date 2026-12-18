@@ -79,6 +79,7 @@ add_library(engine_material_layer STATIC
     src/renderer/ShaderParameterLayout.cpp
     src/renderer/ParameterBlob.cpp
     src/renderer/MaterialSystem.cpp
+    src/renderer/MaterialGraphCutout.cpp
     src/renderer/MaterialFeatureEval.cpp
     src/renderer/MaterialCBLayout.cpp
     src/renderer/VertexLayoutContract.cpp)
@@ -985,7 +986,8 @@ add_executable(krom_tests
     tests/test_mcp.cpp
     tests/test_editor_assistant.cpp
     tests/test_ai_agent.cpp
-    tests/test_meshlets.cpp)
+    tests/test_meshlets.cpp
+    tests/test_alpha_cutout.cpp)
 # The example scripts and layouts of the game UI run in test_ui.cpp.
 target_sources(krom_tests PRIVATE assets/examples/GameMenu.cpp assets/examples/HudExample.cpp assets/examples/NameEntry.cpp)
 target_compile_definitions(krom_tests PRIVATE KROM_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets/examples")

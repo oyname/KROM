@@ -18,6 +18,7 @@
 #include "addons/contact_shadow/ContactShadowPass.hpp"
 #include "addons/null/NullDevice.hpp"
 #include "addons/scene_bvh/SceneBvhFeature.hpp"
+#include "renderer/MaterialGraphBinding.hpp"
 #include "renderer/MaterialSystem.hpp"
 #include "renderer/runtime/MaterialRuntimeBridge.hpp"
 #include "renderer/FeatureRegistry.hpp"
@@ -2263,6 +2264,14 @@ void TestSceneBvhAlphaTest(test::TestContext& ctx)
 // with, changes, sharing, release.
 void TestAlphaMaterials(test::TestContext& ctx)
 {
+    static uint32_t graphWarnings = 0u;
+    graphWarnings = 0u;
+    Debug::SetLogObserver([](LogLevel level, const char* message) {
+        if (level == LogLevel::Warning && std::strstr(message, "'GraphLeaf'"))
+            ++graphWarnings;
+    });
+    const LogLevel oldLevel = Debug::MinLevel;
+    Debug::MinLevel = LogLevel::Warning;
     namespace sb = engine::renderer::addons::scene_bvh;
     null_backend::NullDevice device;
     CHECK(ctx, device.Initialize({}));
@@ -2289,6 +2298,7 @@ void TestAlphaMaterials(test::TestContext& ctx)
     };
     const ShaderHandle pbrShadow = addShader("shaders/shadow_pbr.ps.hlsl");
     const ShaderHandle litShadow = addShader("shaders/shadow.ps.hlsl");
+    const ShaderHandle unlitShadow = addShader("shaders/quad_unlit.ps.hlsl");
     const ShaderHandle ownShadow = addShader("game/leaf_shadow.ps.hlsl");
 
     MaterialSystem materials;
@@ -2299,9 +2309,12 @@ void TestAlphaMaterials(test::TestContext& ctx)
         p.value.f[0] = a; p.value.f[1] = b; p.value.f[2] = c; p.value.f[3] = d;
         return p;
     };
-    const auto add = [&](const char* name, TextureHandle texture, ShaderHandle shadow, bool alphaTest = true) {
+    const auto add = [&](const char* name, TextureHandle texture, ShaderHandle shadow, bool alphaTest = true,
+                         const assets::MaterialGraph* graph = nullptr,
+                         MaterialFeatureFlags features = MaterialFeatureFlags::BaseColorMap) {
         MaterialDesc desc{};
         desc.name = name;
+        desc.features = features;
         desc.renderPolicy.alphaTest = alphaTest;
         desc.parameters = { param("baseColorFactor", MaterialParam::Type::Vec4, 1.f, 1.f, 1.f, 0.8f),
                         param("opacityFactor", MaterialParam::Type::Float, 0.5f),
@@ -2315,9 +2328,14 @@ void TestAlphaMaterials(test::TestContext& ctx)
         albedo.texture = texture;
         desc.parameters.push_back(albedo);
         desc.textureSlots = { { "albedo", MaterialTextureSemantic::BaseColor } };
+        if (graph)
+            AddMaterialGraphParameters(desc);
         MaterialRuntimeDesc runtime{};
         runtime.shadowFragmentShader = shadow;
-        return MaterialRuntimeBridge::RegisterMaterial(materials, std::move(desc), runtime);
+        const MaterialHandle material = MaterialRuntimeBridge::RegisterMaterial(materials, std::move(desc), runtime);
+        if (graph)
+            SetMaterialGraph(materials, material, assets::CompileMaterialGraph(*graph), {});
+        return material;
     };
     const MaterialHandle leaf = add("Leaf", cut, pbrShadow);
     const MaterialHandle leaf2 = add("Leaf2", cut, litShadow);
@@ -2326,6 +2344,23 @@ void TestAlphaMaterials(test::TestContext& ctx)
     const MaterialHandle compressed = add("Compressed", packed, pbrShadow);
     const MaterialHandle plain = add("Plain", cut, pbrShadow, false);
     const MaterialHandle untextured = add("Untextured", TextureHandle::Invalid(), pbrShadow);
+    const MaterialHandle flat = add("Unlit", cut, unlitShadow);
+    const MaterialHandle flatUnused = add("UnlitUnusedTexture", cut, unlitShadow, true, nullptr, MaterialFeatureFlags::None);
+    // Material graphs: only one that changes the opacity or its coordinates
+    // cannot be copied. A plain color is opaque, whatever the texture holds.
+    using GraphNode = assets::MaterialNodeType;
+    assets::MaterialGraph graph;
+    graph.nodes = { { 1u, GraphNode::Texture, 0u, 0u, {}, {}, "leaf" }, { 2u, GraphNode::Color },
+                    { 3u, GraphNode::Vector2, 0u, 0u, { 2.f, 2.f, 0.f } } };
+    graph.emissive = 2u;
+    const MaterialHandle graphGlow = add("GraphGlow", cut, pbrShadow, true, &graph);
+    graph.baseColor = 2u;
+    const MaterialHandle graphColor = add("GraphColor", cut, pbrShadow, true, &graph);
+    graph.baseColor = 1u;
+    const MaterialHandle graphLeaf = add("GraphLeaf", cut, pbrShadow, true, &graph);
+    graph.baseColor = 0u;
+    graph.uvScaleLink = 3u;
+    const MaterialHandle graphUv = add("GraphUv", cut, litShadow, true, &graph);
 
     using Mode = collision::SceneBvhAlphaMode;
     sb::AlphaMaterials alpha;
@@ -2342,11 +2377,28 @@ void TestAlphaMaterials(test::TestContext& ctx)
     CHECK(ctx, alpha.Resolve(compressed).mode == Mode::Opaque);
     CHECK(ctx, alpha.Resolve(plain).mode == Mode::Opaque);
     CHECK(ctx, alpha.Resolve(untextured).mode == Mode::Opaque);
+    const auto c = alpha.Resolve(flat);
+    CHECK(ctx, c.mode == Mode::MeshUv && c.layer == a.layer && c.threshold == a.threshold && c.uvScale[0] == 1.f);
+    CHECK(ctx, alpha.Resolve(flatUnused).mode == Mode::Opaque);
+    CHECK_EQ(ctx, alpha.GetStats().unsupported, 2u);
+    CHECK(ctx, alpha.Resolve(graphGlow) == a);
+    CHECK(ctx, alpha.Resolve(graphColor).mode == Mode::Opaque);
+    CHECK_EQ(ctx, alpha.GetStats().unsupported, 2u);
+    CHECK(ctx, alpha.Resolve(graphLeaf).mode == Mode::Opaque);
+    CHECK(ctx, alpha.Resolve(graphUv).mode == Mode::Opaque);
+    CHECK_EQ(ctx, alpha.GetStats().unsupported, 4u);
+    // One warning per material, also when it is evaluated again.
+    CHECK_EQ(ctx, graphWarnings, 1u);
+    materials.SetFloat(graphLeaf, "alphaCutoff", 0.3f);
+    alpha.BeginUpdate(&materials, &registry, ++frame);
+    CHECK(ctx, alpha.Resolve(graphLeaf).mode == Mode::Opaque);
+    CHECK_EQ(ctx, graphWarnings, 1u);
+    Debug::MinLevel = oldLevel;
+    Debug::SetLogObserver(nullptr);
     CHECK(ctx, alpha.Commit(device));
     CHECK(ctx, alpha.Texture().IsValid());
     CHECK_EQ(ctx, alpha.GetStats().layers, 2u);
     CHECK_EQ(ctx, alpha.GetStats().capacity, sb::AlphaMaterials::kMinLayers);
-    CHECK_EQ(ctx, alpha.GetStats().unsupported, 2u);
     // The layer holds the alpha, enlarged: 0 left, 200 right.
     const auto layers = alpha.CpuLayers();
     const uint8_t* row = layers.layers + size_t(a.layer) * layers.layerSize * layers.layerSize + 100u * layers.layerSize;

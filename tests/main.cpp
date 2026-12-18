@@ -26,6 +26,7 @@ int RunPrefabTests();
 int RunGltfImporterTests();
 int RunScriptTests();
 int RunMeshletTests();
+int RunAlphaCutoutTests();
 int RunScriptModuleTests();
 int RunTextTests();
 int RunParticleTests();
@@ -99,6 +100,7 @@ int main(int argc, char** argv)
     failures += RunHiZTests();
     failures += RunGpuDrawTests();
     failures += RunMeshletTests();
+    failures += RunAlphaCutoutTests();
     failures += RunMcpTests();
     failures += RunEditorAssistantTests();
     failures += RunAiAgentTests();

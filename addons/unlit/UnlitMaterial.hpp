@@ -23,6 +23,9 @@ struct UnlitMaterialCreateInfo
     std::string  name = "Unlit";
     ShaderHandle vertexShader;
     ShaderHandle fragmentShader;
+    // Alpha test in the shadow pass; gets the varyings of vertexShader.
+    // Without it the shadow of an alpha-tested material is not cut.
+    ShaderHandle shadowFragmentShader;
     VertexLayout vertexLayout;
     Format       colorFormat = Format::RGBA16_FLOAT;
     Format       depthFormat = kSceneDepthFormat;

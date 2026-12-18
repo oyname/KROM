@@ -1,4 +1,5 @@
 #include "renderer/ShaderRuntime.hpp"
+#include "renderer/MaterialGraphCutout.hpp"
 #include "renderer/PipelineStateBuilder.hpp"
 #include "renderer/RenderPassRegistry.hpp"
 #include "core/Debug.hpp"
@@ -540,16 +541,24 @@ PipelineHandle ShaderRuntime::ResolvePipelineForPass(const IShaderMaterialSource
     if (shadowPass)
     {
         const ShaderHandle shadowBase = runtime->shadowShader.IsValid() ? runtime->shadowShader : runtime->vertexShader;
-        vs = ResolveRuntimeShaderVariant(*this, shadowBase, ShaderPassType::Shadow, baseFlags | ShaderVariantFlag::ShadowPass,
-                                     shadersPending);
+        const ShaderVariantFlag passFlags = ShaderVariantFlag::ShadowPass |
+            static_cast<ShaderVariantFlag>(static_cast<uint64_t>(baseFlags) &
+                                           ~static_cast<uint64_t>(ShaderVariantFlag::MaterialGraph));
+        vs = ResolveRuntimeShaderVariant(*this, shadowBase, ShaderPassType::Shadow, passFlags, shadersPending);
 
         // Alpha-Test-Materialien (Cutout/Mask) brauchen einen Shadow-PS der
         // Fragmente mit Opacity < alphaCutoff per discard() verwirft.
         // Sonst wirft der Schatten den kompletten undurchsichtigen Umriss.
         const bool needsShadowPs = runtime->shadowFragmentShader.IsValid() &&
                                    (baseFlags & ShaderVariantFlag::AlphaTest) != ShaderVariantFlag::None;
+        // The material graph only where it decides which pixels exist: other
+        // graphs get no shadow variant of their own.
+        const MaterialInstance* instance = materials.GetInstance(material);
+        const bool graphCuts = needsShadowPs && instance && HasFlag(baseFlags, ShaderVariantFlag::MaterialGraph) &&
+                               EvaluateMaterialGraphCutout(*instance).active;
         ps = needsShadowPs
-            ? ResolveRuntimeShaderVariant(*this, runtime->shadowFragmentShader, ShaderPassType::Shadow, baseFlags | ShaderVariantFlag::ShadowPass,
+            ? ResolveRuntimeShaderVariant(*this, runtime->shadowFragmentShader, ShaderPassType::Shadow,
+                                          graphCuts ? passFlags | ShaderVariantFlag::MaterialGraph : passFlags,
                                           shadersPending)
             : ShaderHandle::Invalid();
     }

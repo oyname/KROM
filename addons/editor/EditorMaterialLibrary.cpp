@@ -1249,6 +1249,7 @@ MaterialHandle CreateUnlitMaterialFromAsset(EditorFrameContext& ctx,
     info.name               = name;
     info.vertexShader       = vs;
     info.fragmentShader     = fs;
+    info.shadowFragmentShader = fs; // cuts the shadow like the image
     info.vertexLayout       = layout;
     info.baseColorFactor    = asset.baseColorFactor;
     info.emissiveFactor     = {asset.RuntimeEmissive().x, asset.RuntimeEmissive().y, asset.RuntimeEmissive().z, 1.f};

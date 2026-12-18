@@ -142,6 +142,7 @@ MaterialRuntimeDesc BuildUnlitRuntimeDesc(const UnlitMaterialCreateInfo& info) n
     runtime.renderPass = info.renderPass;
     runtime.vertexShader = info.vertexShader;
     runtime.fragmentShader = info.fragmentShader;
+    runtime.shadowFragmentShader = info.shadowFragmentShader;
     runtime.vertexLayout = info.vertexLayout;
     runtime.colorFormat = info.colorFormat;
     runtime.depthFormat = info.depthFormat;

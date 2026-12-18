@@ -579,10 +579,13 @@ ShaderVariantKey ShaderVariantKey::Normalized() const noexcept
     ShaderVariantKey k = *this;
     if (k.pass == ShaderPassType::Shadow || k.pass == ShaderPassType::Depth)
     {
-        const auto shadowMask = ShaderVariantFlag::Skinned |
-                                ShaderVariantFlag::AlphaTest |
-                                ShaderVariantFlag::ShadowPass |
-                                ShaderVariantFlag::Instanced;
+        auto shadowMask = ShaderVariantFlag::Skinned |
+                          ShaderVariantFlag::AlphaTest |
+                          ShaderVariantFlag::ShadowPass |
+                          ShaderVariantFlag::Instanced;
+        // A graph matters here only for the shape it cuts (MaterialGraphCutout.hpp).
+        if (HasFlag(k.flags, ShaderVariantFlag::AlphaTest))
+            shadowMask = shadowMask | ShaderVariantFlag::MaterialGraph;
         k.flags = k.flags & shadowMask;
     }
     return k;

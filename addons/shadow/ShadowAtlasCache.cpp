@@ -2,6 +2,7 @@
 
 #include "core/Debug.hpp"
 #include "renderer/IDevice.hpp"
+#include "renderer/MaterialGraphCutout.hpp"
 #include "renderer/MaterialSystem.hpp"
 #include "renderer/ShaderBindingModel.hpp"
 #include "renderer/ShaderCompiler.hpp"
@@ -169,6 +170,14 @@ void HashItemContent(const renderer::DrawItem& item,
     hasher.Add(item.gpuIndexCount);
 }
 
+// The caster looks different every frame although nothing about the draw
+// changes: a skinned pose, or a material graph that moves the cutout over time.
+[[nodiscard]] bool ChangesEveryFrame(const renderer::DrawItem& item, const renderer::MaterialSystem* materials) noexcept
+{
+    return item.boneBuffer.IsValid() ||
+           (materials && renderer::GetMaterialGraphCutout(*materials, item.material).animated);
+}
+
 [[nodiscard]] ShaderHandle CompileHlsl(renderer::IDevice& device, assets::ShaderStage stage,
                                        const char* source, const char* debugName)
 {
@@ -264,8 +273,7 @@ ShadowTileSignature ComputeShadowTileSignature(const math::Mat4& adjustedViewPro
 
     for (const renderer::DrawItem& item : casters.items)
     {
-        // Skinned meshes change their pose without a transform change.
-        if (item.boneBuffer.IsValid())
+        if (ChangesEveryFrame(item, materials))
             signature.cacheable = false;
         HashItemContent(item, materials, hasher);
         if (!HashItemMatrices(item, queue, hasher))
@@ -303,7 +311,7 @@ uint64_t ShadowCasterMotionTracker::Classify(const renderer::DrawList& list,
     for (const renderer::DrawItem& item : list.items)
     {
         const uint32_t count = std::max(1u, item.instanceCount);
-        bool dynamic = item.boneBuffer.IsValid();
+        bool dynamic = ChangesEveryFrame(item, materials);
         instanceHashes.clear();
         for (uint32_t i = 0u; i < count; ++i)
         {

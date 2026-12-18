@@ -5,14 +5,15 @@
 // Each albedo texture an alpha-tested material uses gets a layer of one R8 2D
 // array (its alpha, kLayerSize squared). Resolve() turns a material into the
 // values the traversal tests with (collision::SceneBvhAlpha). The reference is
-// the raster shadow pass (shaders/shadow.ps.hlsl, shadow_pbr.ps.hlsl):
+// the raster shadow pass (shaders/shadow.ps.hlsl, shadow_pbr.ps.hlsl,
+// quad_unlit.ps.hlsl):
 //
 //   texture alpha * baseColorFactor.a * opacityFactor >= alphaCutoff
 //
-// so one layer serves every cutoff and factor. As in that pass a material
-// graph does not change the opacity. What it cannot express stays opaque and
-// is reported once: an own shadow shader, a block-compressed albedo texture,
-// more than kMaxLayers textures at a time.
+// so one layer serves every cutoff and factor. What it cannot express stays
+// opaque and is reported once: an own shadow shader, a material graph that
+// changes the opacity or its coordinates (renderer/MaterialGraphCutout.hpp), a
+// block-compressed albedo texture, more than kMaxLayers textures at a time.
 //
 // Render thread only (extraction). Per frame: BeginUpdate, Resolve, Commit.
 // =============================================================================

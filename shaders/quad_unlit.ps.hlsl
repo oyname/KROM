@@ -44,7 +44,13 @@ struct PSInput
 #define KROM_GRAPH_DECLARE_TIME
 #include "pbr_material_graph.hlsl"
 
-#ifdef KROM_DEPTH_PREPASS
+// Depth prepass and shadow pass: only the cutout, no color. The shadow pass
+// draws alpha-tested unlit materials with this shader too, so both cut alike.
+#if defined(KROM_DEPTH_PREPASS) || defined(KROM_SHADOW_PASS)
+#define KROM_CUTOUT_ONLY
+#endif
+
+#ifdef KROM_CUTOUT_ONLY
 void main(PSInput IN)
 #else
 float4 main(PSInput IN) : SV_TARGET
@@ -70,12 +76,11 @@ float4 main(PSInput IN) : SV_TARGET
     ApplyMaterialGraph(albedo, graphEmission);
 #endif
 
+    albedo.a *= opacityFactor;
 #ifdef KROM_ALPHA_TEST
     clip(albedo.a - alphaCutoff);
 #endif
-#ifndef KROM_DEPTH_PREPASS
-
-    albedo.a *= opacityFactor;
+#ifndef KROM_CUTOUT_ONLY
 
     float3 emissiveColor = emissiveFactor.rgb;
 #ifdef KROM_EMISSIVE_MAP
@@ -88,5 +93,5 @@ float4 main(PSInput IN) : SV_TARGET
 #endif
 
     return float4(albedo.rgb + emissiveColor, albedo.a);
-#endif // KROM_DEPTH_PREPASS
+#endif // KROM_CUTOUT_ONLY
 }
