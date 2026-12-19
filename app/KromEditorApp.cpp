@@ -2421,9 +2421,12 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
         m_projectSettings.renderingStored = true;
         if (SaveProjectFile(false))
         {
-            // During play, scripts may have changed the options; StopEditorPlay applies these.
+            // LOD is also live in Play. Leave the other script-driven values alone.
             if (!m_playActive)
                 ApplyProjectRenderSettings();
+            else
+                m_meshLodErrorPixels = settings.rendering.automaticMeshLod ? kDefaultMeshLodPixels : 0.f;
+            m_editorFrameCtx->meshLodPreview.reset();
             return true;
         }
         m_projectSettings = std::move(previous);
@@ -3516,7 +3519,13 @@ int KromEditorApp::Run(IAppScene& scene)
         }
 
         view.enableDepthPrepass = true;   // runs only when an add-on needs it
-        view.meshLodErrorPixels = m_meshLodErrorPixels;
+        view.meshLodErrorPixels = EffectiveMeshLodPixels();
+        if (m_lastMeshLodPixels != view.meshLodErrorPixels)
+        {
+            m_lastMeshLodPixels = view.meshLodErrorPixels;
+            if (m_gpuDrawSettings)
+                m_gpuDrawSettings->occlusionResetGeneration.fetch_add(1u);
+        }
         view.debugFlags = context.debugFlags | m_editorState.editorDebugFlags;
         if (m_editorState.editorDebugFlags != 0u)
             view.enableBloom = false;
@@ -3591,6 +3600,7 @@ int KromEditorApp::Run(IAppScene& scene)
                 // was die Vorschau ohne Schatten/AO/IBL deutlich blaustichig und flach wirken liess
                 // im Vergleich zum Hauptviewport. Die Vorschau soll wie im Spiel aussehen.
                 cameraPreviewView.debugFlags = context.debugFlags;
+                cameraPreviewView.meshLodErrorPixels = view.meshLodErrorPixels;
                 // applyEditorEnvironmentViewSettings() NICHT aufrufen: die Kamera-Vorschau soll
                 // das backgroundMode/clearColor der ausgewaehlten CameraComponent zeigen (so wie
                 // es im Spiel aussieht), nicht den globalen Editor-Viewport-Hintergrund. Vorher
@@ -6658,6 +6668,13 @@ void KromEditorApp::SetEditorPlayPaused(bool paused)
     }
 }
 
+float KromEditorApp::EffectiveMeshLodPixels() const
+{
+    if (m_editorFrameCtx && m_editorFrameCtx->meshLodPreview.has_value())
+        return *m_editorFrameCtx->meshLodPreview ? kDefaultMeshLodPixels : 0.f;
+    return m_meshLodErrorPixels;
+}
+
 // Project settings -> the values the editor hands to the renderer every frame.
 void KromEditorApp::ApplyProjectRenderSettings()
 {
@@ -6675,6 +6692,7 @@ void KromEditorApp::ApplyProjectRenderSettings()
     // Culling: the view menu changes it until the next load, save or reset.
     m_editorState.gpuOcclusion = rendering.occlusionCulling;
     m_editorState.gpuMeshletCulling = rendering.meshletCulling;
+    m_meshLodErrorPixels = rendering.automaticMeshLod ? kDefaultMeshLodPixels : 0.f;
     m_editorState.ssrEnabled = rendering.ssrEnabled;
     m_editorState.ssrIntensity = rendering.ssrIntensity;
     m_editorState.ssrMaxRoughness = rendering.ssrMaxRoughness;

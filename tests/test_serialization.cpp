@@ -453,6 +453,7 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
     settings.rendering.specularOcclusion = false;
     settings.rendering.occlusionCulling = false;
     settings.rendering.meshletCulling = false;
+    settings.rendering.automaticMeshLod = false;
     settings.rendering.gtaoEnabled = false;
     settings.rendering.gtaoRadius = 1.5f;   // above the old 1.0 m limit
     settings.rendering.contactShadowsEnabled = false;
@@ -497,6 +498,7 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
     CHECK(ctx, oldProject.rendering.brdfBurleyDiffuse);      // missing key: Burley on
     CHECK(ctx, oldProject.rendering.occlusionCulling);       // missing keys: culling on
     CHECK(ctx, oldProject.rendering.meshletCulling);
+    CHECK(ctx, oldProject.rendering.automaticMeshLod);
     // No shadow keys and options that match no level: shadow defaults.
     CHECK_EQ(ctx, oldProject.rendering.shadowSunResolution, 2048u);
     CHECK_EQ(ctx, oldProject.rendering.shadowLocalResolution, 1024u);
@@ -580,6 +582,7 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
     CHECK(ctx, !result.rendering.specularOcclusion);
     CHECK(ctx, !result.rendering.occlusionCulling);
     CHECK(ctx, !result.rendering.meshletCulling);
+    CHECK(ctx, !result.rendering.automaticMeshLod);
     CHECK(ctx, !result.rendering.gtaoEnabled);
     CHECK_EQ(ctx, result.rendering.gtaoRadius, 1.5f);
     CHECK(ctx, !result.rendering.contactShadowsEnabled);

@@ -1944,15 +1944,11 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                     if (m_gpuDrawSettings->meshletPath.exchange(mode) != mode)
                         m_gpuDrawSettings->occlusionResetGeneration.fetch_add(1u);
                 }
-                const float current = m_meshLodErrorPixels > 0.f ? m_meshLodErrorPixels : 0.75f;
+                const float current = m_meshLodErrorPixels > 0.f ? m_meshLodErrorPixels : kDefaultMeshLodPixels;
                 const bool enabled = call.ArgBool("lod", m_meshLodErrorPixels > 0.f);
                 const float pixels = static_cast<float>(
                     std::clamp(call.ArgNumber("lodPixels", enabled ? current : 0.f), 0.0, 4.0));
-                if (m_meshLodErrorPixels != pixels)
-                {
-                    m_meshLodErrorPixels = pixels;
-                    m_gpuDrawSettings->occlusionResetGeneration.fetch_add(1u);
-                }
+                m_meshLodErrorPixels = pixels;
                 m_editorState.gpuIndirectOpaque = call.ArgBool("indirect", m_editorState.gpuIndirectOpaque);
                 m_gpuDrawSettings->indirectOpaque.store(m_editorState.gpuIndirectOpaque, std::memory_order_relaxed);
                 m_editorState.gpuOcclusion = call.ArgBool("occlusion", m_editorState.gpuOcclusion);
@@ -1990,8 +1986,10 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                           ",\"occluded\":" + std::to_string(g.occlusionOccluded.load());
             result += std::string(",\"meshlets\":") + (m_editorState.gpuMeshletCulling ? "true" : "false");
             using Path = renderer::addons::forward::MeshletPath;
-            result += std::string(",\"lod\":") + (m_meshLodErrorPixels > 0.f ? "true" : "false") +
-                      ",\"lodPixels\":" + std::to_string(m_meshLodErrorPixels);
+            const float lodPixels = EffectiveMeshLodPixels();
+            result += std::string(",\"lod\":") + (lodPixels > 0.f ? "true" : "false") +
+                      ",\"lodPixels\":" + std::to_string(lodPixels) +
+                      ",\"projectAutomaticMeshLod\":" + (m_projectSettings.rendering.automaticMeshLod ? "true" : "false");
             if (call.ArgBool("lodMemory", false))
             {
                 // Capacity includes unused vector space. Payload is the data if
@@ -2207,6 +2205,8 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                                    (m_contactShadowResources && m_contactShadowResources->bvhReady ? "true" : "false") +
                                    ",\"occlusionCulling\":" + (m_editorState.gpuOcclusion ? "true" : "false") +
                                    ",\"meshletCulling\":" + (m_editorState.gpuMeshletCulling ? "true" : "false") +
+                                   ",\"automaticMeshLod\":" + (EffectiveMeshLodPixels() > 0.f ? "true" : "false") +
+                                   ",\"projectAutomaticMeshLod\":" + (project.automaticMeshLod ? "true" : "false") +
                                    ",\"projectOcclusionCulling\":" + (project.occlusionCulling ? "true" : "false") +
                                    ",\"projectMeshletCulling\":" + (project.meshletCulling ? "true" : "false") +
                                    ",\"note\":\"exposure and auto exposure come from the scene; occlusionCulling and "

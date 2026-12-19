@@ -1535,6 +1535,8 @@ int Run()
 
         // The prepass only runs when an add-on (GTAO) asks for an opaque input.
         view.enableDepthPrepass = true;
+        if (!state.projectSettings.rendering.automaticMeshLod)
+            view.meshLodErrorPixels = 0.f;
 
         // Post-process volumes at the camera over the scene and project values.
         internal::ApplyPostProcessVolumes(state.render, *state.world, view.cameraPosition);

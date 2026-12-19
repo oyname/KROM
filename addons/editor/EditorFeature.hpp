@@ -25,6 +25,7 @@
 #include <functional>
 #include <future>
 #include <map>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -458,6 +459,7 @@ struct EditorFrameContext
     renderer::DeviceFactory::BackendType projectBackend = renderer::DeviceFactory::BackendType::Vulkan;
     std::function<void(renderer::DeviceFactory::BackendType)> setProjectBackend;
     ProjectSettings projectSettings;
+    std::optional<bool> meshLodPreview; // only while editing the project settings draft
     std::function<void()> resetProjectSettingsDraft;
     std::function<bool(const ProjectSettings&)> saveProjectSettings;
     std::function<void()> syncSceneState;

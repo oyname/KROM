@@ -39,6 +39,7 @@ struct ProjectRenderSettings
     // devices with indirect draws; elsewhere everything draws as before.
     bool occlusionCulling = true;
     bool meshletCulling = true;
+    bool automaticMeshLod = true; // independent of GPU culling and mesh shader support
     // Screen-space reflections (SSR add-on).
     bool  ssrEnabled = true;
     float ssrIntensity = 1.0f;
@@ -253,6 +254,7 @@ inline void ReadRenderSettingKeys(const serialization::JsonValue& object, Projec
     flag("specularOcclusion", out.specularOcclusion);
     flag("occlusionCulling", out.occlusionCulling);
     flag("meshletCulling", out.meshletCulling);
+    flag("automaticMeshLod", out.automaticMeshLod);
     auto number = [&](const char* key, float& value, float lo, float hi) {
         if (const auto* v = object.Get(key); v && v->IsNumber())
             value = std::clamp(static_cast<float>(v->numVal), lo, hi);
@@ -465,6 +467,7 @@ inline void WriteProjectSettings(serialization::JsonWriter& out, const ProjectSe
     out.WriteBool("specularOcclusion", settings.rendering.specularOcclusion);
     out.WriteBool("occlusionCulling", settings.rendering.occlusionCulling);
     out.WriteBool("meshletCulling", settings.rendering.meshletCulling);
+    out.WriteBool("automaticMeshLod", settings.rendering.automaticMeshLod);
     out.WriteBool("ssrEnabled", settings.rendering.ssrEnabled);
     out.WriteFloat("ssrIntensity", settings.rendering.ssrIntensity);
     out.WriteFloat("ssrMaxRoughness", settings.rendering.ssrMaxRoughness);
