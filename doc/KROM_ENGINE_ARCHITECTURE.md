@@ -547,22 +547,30 @@ In `Register(FeatureRegistrationContext&)` a feature contributes renderer hooks:
 Features do **not** register ECS components; component metas are registered separately
 in the `ecs::ComponentMetaRegistry` the world is built from.
 
-The `addons/forward` module demonstrates this with `ForwardFeature`, which registers the
-forward / Forward+ render pipeline. The shipped render features are mesh renderer,
-lighting, forward, shadow, GTAO, contact shadows, SSR, probes, surface cache (GI),
-outline and editor. Other AddOns — camera-view building, debug draw, particles,
-animation, prefab, physics, audio, scripting, text, post-process volumes — are not render
-features; they provide components, systems, services or helper functions around the core
-path (see *AddOn Map*).
+The editor and runtime use `src/app/StandardRenderFeatures.hpp` to compose the
+stock Forward / Forward+ renderer. The host owns shared resources, project settings
+and editor overlays. Features declare required IDs with `GetDependencies()`.
+`GetOptionalDependencies()` orders a feature after a provider only when that
+provider is present. The registry rejects missing required providers and cycles
+before startup. Shutdown runs in reverse order.
 
-That gives the renderer room to grow while keeping the core architecture stable:
+### Replacing a render pipeline
 
-- core runtime systems stay centralized
-- render behavior can be extended through features
-- pass logic does not collapse into one giant renderer file
+A host can register its own `IRenderPipeline` through a feature and mark it as
+the default. For several registered pipelines, call
+`system.GetFeatureRegistry().SetActiveRenderPipeline(name)` after initialization
+and before rendering. Selection requires a unique name. Failed selection leaves
+the current pipeline active. `PipelineCapabilities` describes scene color, depth
+prepass and extra color targets. The frame graph filters pass contributors
+according to their required inputs. A replacement must publish the resources
+it advertises using the names in `renderer/StandardFrameResources.hpp`.
 
-This is a strong design choice because it keeps the engine modular even as rendering
-capabilities expand.
+`renderer/SceneBindings.hpp` and `renderer/SceneLightingBindings.hpp` carry
+per-view resources to the scene pass. Producers claim fixed shader registers
+with `RegisterSceneBinding`. The registry checks ownership, range, descriptor
+type and stage support. This preserves the existing shader register layout.
+The shadow add-on owns per-view shader variant selection and warmup filtering.
+A shader runtime accepts one variant contributor at a time.
 
 ### Add-on parameter blocks in the frame constants
 
@@ -608,6 +616,8 @@ genuine dependencies.
 | `forward` | `engine_forward` | render feature | forward / Forward+ pipeline, sky, bloom, auto exposure, tonemap, post-AA |
 | `mesh_renderer` | `engine_mesh_renderer` | render feature | `MeshComponent`/`MaterialComponent`, extraction, mesh collision queries |
 | `lighting` | `engine_lighting` | render feature | `LightComponent` extraction |
+| `scene_bvh` | `engine_scene_bvh` | render feature | shared ray queries |
+| `hiz` | `engine_hiz` | render feature | depth pyramid and occlusion |
 | `shadow` | `engine_shadow` | render feature | cached shadow maps / CSM |
 | `gtao` | `engine_gtao` | render feature | ambient occlusion (ambient term only) |
 | `contact_shadow` | `engine_contact_shadow` | render feature | screen-space contact shadows |
@@ -633,6 +643,37 @@ genuine dependencies.
 | `editor` | `engine_editor` | render feature + tools | in-app ImGui editor |
 | `mcp` | `engine_mcp` | tools | MCP server: external AI clients control the editor |
 | `ai_agent` | `engine_ai_agent` | tools | HTTP client for the editor's AI assistant |
+
+---
+
+### Building a reduced runtime
+
+Set `KROM_BUILD_EDITOR=OFF` for a runtime without the stock editor. Each
+switch below uses the `KROM_WITH_` prefix. Defaults are enabled at build time.
+Runtime scene settings can only activate features present in the build.
+
+| Switch suffix | Effect when disabled |
+| --- | --- |
+| `SCENE_BVH` | Disables `SURFACE_CACHE` and its dependent `RADIANCE_CASCADES`. Shadow maps and screen-space contact shadows can still run. |
+| `SURFACE_CACHE` | Omits GI and disables `RADIANCE_CASCADES`. |
+| `RADIANCE_CASCADES` | Keeps the base surface cache available. |
+| `HIZ` | Disables `MESHLET_CULLING`. SSR can use linear tracing. Forward and SSR share the remaining `engine_hiz_core` helpers. |
+| `MESHLET_CULLING` | Omits the meshlet culling implementation. |
+| `SHADOWS`, `CONTACT_SHADOWS`, `GTAO`, `SSR`, `PROBES` | Omit the respective rendering feature. Probe scene data remains readable. |
+| `PARTICLES`, `UI` | Omit rendering while retaining simulation and layout data respectively. |
+| `PHYSICS`, `AUDIO` | Skip the service implementation and its external dependency. |
+
+The full editor uses UI, particles, shadows, contact shadows, probes, Hi-Z,
+surface cache and radiance cascades for tools and previews. CMake diagnoses
+missing prerequisites during configuration. The SDK build signature includes
+the feature switches.
+
+`KROM_MINIMAL=ON` selects a separate core and Null test profile without the
+stock pipeline or SDK. Build `krom_addon_tests` and run CTest to check registry
+contracts, an independent render graph and include boundaries. For regular
+builds also build `krom_tests` for the enabled suites. CMake checks target
+links and cycles during configuration. See `.github/workflows/build.yml`
+for complete profiles.
 
 ---
 
