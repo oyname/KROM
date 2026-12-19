@@ -96,7 +96,11 @@ bool FeatureRegistry::TopologicallySorted(std::vector<IEngineFeature*>& outSorte
     for (const auto& f : m_features)
     {
         const FeatureID featureId = f->GetID();
-        for (const FeatureID dep : f->GetDependencies())
+        auto dependencies = f->GetDependencies();
+        for (FeatureID dep : f->GetOptionalDependencies())
+            if (m_featuresById.contains(dep))
+                dependencies.push_back(dep);
+        for (const FeatureID dep : dependencies)
         {
             const auto depIt = m_featuresById.find(dep);
             if (depIt == m_featuresById.end())

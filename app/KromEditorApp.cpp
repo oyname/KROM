@@ -53,7 +53,7 @@
 #include "addons/shadow/ShadowFeature.hpp"
 #include "addons/gtao/GtaoFeature.hpp"
 #include "addons/ssr/SsrFeature.hpp"
-#include "addons/hiz/HiZFeature.hpp"
+#include "src/app/StandardRenderFeatures.hpp"
 #include "addons/contact_shadow/ContactShadowFeature.hpp"
 #include "addons/surface_cache/SurfaceCacheFeature.hpp"
 #include "addons/radiance_cascades/RadianceCascadesFeature.hpp"
@@ -1961,11 +1961,6 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
         forwardConfig.postAASettings = m_postAASettings;
         forwardConfig.shadingSettings = m_shadingSettings;
         forwardConfig.gpuDrawSettings = m_gpuDrawSettings;
-        // Made here so the forward feature (occlusion culling) and the Hi-Z feature
-        // share them.
-        if (!m_hizResources)
-            m_hizResources = std::make_shared<renderer::addons::hiz::HiZResources>();
-        forwardConfig.hizResources = m_hizResources;
         forwardConfig.mode = m_forwardPlusActive
             ? renderer::addons::forward::ForwardRendererMode::ForwardPlus
             : renderer::addons::forward::ForwardRendererMode::Forward;
@@ -1975,73 +1970,12 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
         shadowConfig.maxShadowLights = config.maxShadowLights;
         shadowConfig.maxShadowViews = config.maxShadowViews;
         shadowConfig.quality = m_shadowQuality;
-        // Made here: ray-traced point/spot shadows trace it (registered below).
-        m_sceneBvhResources = std::make_shared<renderer::addons::scene_bvh::SceneBvhResources>();
-        shadowConfig.sceneBvh = m_sceneBvhResources;
         shadowConfig.forwardPlus = m_forwardPlusActive;
-
-        if (!renderSystem.RegisterFeature(addons::mesh_renderer::CreateMeshRendererFeature()) ||
-            !renderSystem.RegisterFeature(addons::lighting::CreateLightingFeature()) ||
-            !renderSystem.RegisterFeature(addons::shadow::CreateShadowFeature(shadowConfig)) ||
-            !renderSystem.RegisterFeature(renderer::addons::forward::CreateForwardFeature(forwardConfig)))
-        {
-            Debug::LogError("KromEditorApp: failed to register engine features");
+        if (!engine::app::RegisterStandardRenderFeatures(renderSystem, forwardConfig, shadowConfig,
+                {m_sceneBvhResources, m_gtaoResources, m_contactShadowResources, m_surfaceCacheResources,
+                 m_radianceCascades, m_hizResources, m_ssrResources, m_probeRuntime},
+                config.enableGtao, config.enableContactShadows, config.enableSurfaceCache))
             return false;
-        }
-        if (config.enableGtao)
-        {
-            if (!renderSystem.RegisterFeature(renderer::addons::gtao::CreateGtaoFeature(&m_gtaoResources)))
-            {
-                Debug::LogError("KromEditorApp: failed to register GTAO feature");
-                return false;
-            }
-        }
-        if (!renderSystem.RegisterFeature(renderer::addons::scene_bvh::CreateSceneBvhFeature(m_sceneBvhResources)))
-        {
-            Debug::LogError("Failed to register scene BVH feature");
-            return false;
-        }
-        if (config.enableContactShadows &&
-            !renderSystem.RegisterFeature(
-                renderer::addons::contact_shadow::CreateContactShadowFeature(&m_contactShadowResources,
-                                                                             m_sceneBvhResources)))
-        {
-            Debug::LogError("KromEditorApp: failed to register contact shadow feature");
-            return false;
-        }
-        if (config.enableSurfaceCache &&
-            !renderSystem.RegisterFeature(
-                renderer::addons::surface_cache::CreateSurfaceCacheFeature(&m_surfaceCacheResources, m_sceneBvhResources)))
-        {
-            Debug::LogError("KromEditorApp.cpp: failed to register surface cache feature");
-            return false;
-        }
-        if (m_surfaceCacheResources &&
-            !renderSystem.RegisterFeature(renderer::addons::radiance_cascades::CreateRadianceCascadesFeature(
-                m_surfaceCacheResources, &m_radianceCascades)))
-        {
-            Debug::LogError("KromEditorApp.cpp: failed to register radiance cascades feature");
-            return false;
-        }
-        // Hi-Z before its users (SSR, GPU culling): same phase, registration order.
-        if (!renderSystem.RegisterFeature(renderer::addons::hiz::CreateHiZFeature(&m_hizResources)))
-        {
-            Debug::LogError("KromEditorApp: failed to register Hi-Z feature");
-            return false;
-        }
-        // SSR after GTAO: it adds to the scene composite GTAO creates.
-        if (!renderSystem.RegisterFeature(renderer::addons::ssr::CreateSsrFeature(&m_ssrResources)))
-        {
-            Debug::LogError("KromEditorApp: failed to register SSR feature");
-            return false;
-        }
-        if (m_ssrResources)
-            m_ssrResources->hiz = m_hizResources;   // Hi-Z trace mode
-        if (!renderSystem.RegisterFeature(engine::addons::probes::CreateProbeFeature(&m_probeRuntime)))
-        {
-            Debug::LogError("KromEditorApp: failed to register probe feature");
-            return false;
-        }
         if (m_probeRuntime)
             m_probeRuntime->SetAssetRoot(PathToUtf8(GetCurrentAssetRoot()));
 

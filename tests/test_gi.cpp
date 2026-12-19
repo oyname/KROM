@@ -1686,8 +1686,11 @@ void TestSharedSceneBvh(test::TestContext& ctx)
     FeatureRegistry features;
     ShaderRuntime runtime;
     std::shared_ptr<engine::renderer::addons::surface_cache::SurfaceCacheGpuResources> cache;
-    CHECK(ctx, features.AddFeature(sb::CreateSceneBvhFeature(shared)));
+    // Register the consumer first. Its declared dependency must order extraction.
     CHECK(ctx, features.AddFeature(engine::renderer::addons::surface_cache::CreateSurfaceCacheFeature(&cache, shared)));
+    CHECK(ctx, features.AddFeature(sb::CreateSceneBvhFeature(shared)));
+    CHECK(ctx, features.GetFeatures().front()->GetDependencies() ==
+               std::vector<FeatureID>{FeatureID::FromString("krom-scene-bvh")});
     CHECK(ctx, features.InitializeAll(FeatureInitializationContext{device, runtime}));
     cache->settings.enabled = false;
     shared->RegisterUser(sb::User::Debug, [] { return true; });

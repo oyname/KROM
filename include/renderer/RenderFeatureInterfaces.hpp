@@ -48,6 +48,8 @@ public:
     virtual std::string_view GetName() const noexcept = 0;
     virtual FeatureID GetID() const noexcept = 0;
     virtual std::vector<FeatureID> GetDependencies() const noexcept { return {}; }
+    // Order after these providers when installed. Absence permits a fallback.
+    virtual std::vector<FeatureID> GetOptionalDependencies() const { return {}; }
     virtual void Register(FeatureRegistrationContext& context) = 0;
     virtual bool Initialize(const FeatureInitializationContext& context) = 0;
     virtual void Shutdown(const FeatureShutdownContext& context) = 0;

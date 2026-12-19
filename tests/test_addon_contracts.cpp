@@ -17,6 +17,8 @@ struct Feature : IEngineFeature
     std::string name;
     Trace& trace;
     std::vector<FeatureID> required;
+    std::vector<FeatureID> optional;
+    std::vector<FeatureID> GetOptionalDependencies() const override { return optional; }
     std::string_view GetName() const noexcept override { return name; }
     FeatureID GetID() const noexcept override { return FeatureID::FromString(name); }
     std::vector<FeatureID> GetDependencies() const noexcept override { return required; }
@@ -45,6 +47,29 @@ bool CheckRegistry(const FeatureInitializationContext& context)
     REQUIRE((trace == Trace{"provider", "consumer"}));
     registry.ShutdownAll({});
     REQUIRE((trace == Trace{"provider", "consumer", "-consumer", "-provider"}));
+
+    for (bool present : {false, true})
+    {
+        trace.clear();
+        FeatureRegistry ordered;
+        auto dependent = std::make_unique<Feature>("dependent", trace);
+        dependent->optional.push_back(FeatureID::FromString("optional"));
+        REQUIRE(ordered.AddFeature(std::move(dependent)));
+        if (present)
+            REQUIRE(ordered.AddFeature(std::make_unique<Feature>("optional", trace)));
+        REQUIRE(ordered.InitializeAll(context));
+        REQUIRE(trace == (present ? Trace{"optional", "dependent"} : Trace{"dependent"}));
+        ordered.ShutdownAll({});
+    }
+
+    FeatureRegistry cycle;
+    auto first = std::make_unique<Feature>("first", trace);
+    auto second = std::make_unique<Feature>("second", trace);
+    first->optional.push_back(second->GetID());
+    second->required.push_back(first->GetID());
+    REQUIRE(cycle.AddFeature(std::move(first)));
+    REQUIRE(cycle.AddFeature(std::move(second)));
+    REQUIRE(!cycle.InitializeAll(context));
     return true;
 }
 } // namespace

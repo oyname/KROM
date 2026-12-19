@@ -20,7 +20,7 @@
 #include "addons/script/ScriptList.hpp"
 #include "addons/shadow/ShadowFeature.hpp"
 #include "addons/ssr/SsrFeature.hpp"
-#include "addons/hiz/HiZFeature.hpp"
+#include "src/app/StandardRenderFeatures.hpp"
 #include "addons/surface_cache/SurfaceCacheFeature.hpp"
 #include "addons/ui/UiLayoutComponent.hpp"
 #include "core/Debug.hpp"
@@ -76,7 +76,6 @@ bool RegisterEngineFeatures(const EngineSetupContext& ctx)
     forwardConfig.postAASettings = ctx.render.postAASettings;
     forwardConfig.shadingSettings = ctx.render.shadingSettings;
     forwardConfig.gpuDrawSettings = ctx.render.gpuDrawSettings;
-    forwardConfig.hizResources = ctx.render.hizResources;
     forwardConfig.mode = ctx.forwardPlusActive
         ? renderer::addons::forward::ForwardRendererMode::ForwardPlus
         : renderer::addons::forward::ForwardRendererMode::Forward;
@@ -85,81 +84,13 @@ bool RegisterEngineFeatures(const EngineSetupContext& ctx)
     shadowConfig.maxShadowLights = ctx.config.maxShadowLights;
     shadowConfig.maxShadowViews = ctx.config.maxShadowViews;
     shadowConfig.quality = ctx.render.shadowQuality;
-    // Made here: ray-traced point/spot shadows trace it (registered below).
-    ctx.render.sceneBvhResources = std::make_shared<renderer::addons::scene_bvh::SceneBvhResources>();
-    shadowConfig.sceneBvh = ctx.render.sceneBvhResources;
     shadowConfig.forwardPlus = ctx.forwardPlusActive;
-
-    renderer::RenderSystem& renderSystem = ctx.renderSystem;
-    if (!renderSystem.RegisterFeature(addons::mesh_renderer::CreateMeshRendererFeature()) ||
-        !renderSystem.RegisterFeature(addons::lighting::CreateLightingFeature()) ||
-        !renderSystem.RegisterFeature(addons::shadow::CreateShadowFeature(shadowConfig)) ||
-        !renderSystem.RegisterFeature(renderer::addons::forward::CreateForwardFeature(forwardConfig)))
-    {
-        Debug::LogError("krom.h: failed to register core render features");
+    auto& r = ctx.render;
+    if (!engine::app::RegisterStandardRenderFeatures(ctx.renderSystem, forwardConfig, shadowConfig,
+            {r.sceneBvhResources, r.gtaoResources, r.contactShadowResources, r.surfaceCacheResources,
+             r.radianceCascades, r.hizResources, r.ssrResources, r.probeRuntime},
+            ctx.config.enableGtao, ctx.config.enableContactShadows, ctx.config.enableGlobalIllumination))
         return false;
-    }
-
-    if (ctx.config.enableGtao)
-    {
-        if (!renderSystem.RegisterFeature(renderer::addons::gtao::CreateGtaoFeature(&ctx.render.gtaoResources)))
-        {
-            Debug::LogError("krom.h: failed to register GTAO feature");
-            return false;
-        }
-    }
-
-    if (!renderSystem.RegisterFeature(renderer::addons::scene_bvh::CreateSceneBvhFeature(ctx.render.sceneBvhResources)))
-    {
-        Debug::LogError("Failed to register scene BVH feature");
-        return false;
-    }
-    if (ctx.config.enableContactShadows &&
-        !renderSystem.RegisterFeature(renderer::addons::contact_shadow::CreateContactShadowFeature(
-            &ctx.render.contactShadowResources, ctx.render.sceneBvhResources)))
-    {
-        Debug::LogError("krom.h: failed to register contact shadow feature");
-        return false;
-    }
-
-    // Dynamic GI (as in the editor): the radiance cascades build on the surface cache.
-    if (ctx.config.enableGlobalIllumination)
-    {
-        if (!renderSystem.RegisterFeature(renderer::addons::surface_cache::CreateSurfaceCacheFeature(
-                &ctx.render.surfaceCacheResources, ctx.render.sceneBvhResources)))
-        {
-            Debug::LogError("krom.h: failed to register surface cache feature");
-            return false;
-        }
-        if (ctx.render.surfaceCacheResources &&
-            !renderSystem.RegisterFeature(renderer::addons::radiance_cascades::CreateRadianceCascadesFeature(
-                ctx.render.surfaceCacheResources, &ctx.render.radianceCascades)))
-        {
-            Debug::LogError("krom.h: failed to register radiance cascades feature");
-            return false;
-        }
-    }
-
-    // Hi-Z before its users (SSR, GPU culling): same phase, registration order.
-    if (!renderSystem.RegisterFeature(renderer::addons::hiz::CreateHiZFeature(&ctx.render.hizResources)))
-    {
-        Debug::LogError("krom.h: failed to register Hi-Z feature");
-        return false;
-    }
-    // SSR after GTAO: it adds to the scene composite GTAO creates.
-    if (!renderSystem.RegisterFeature(renderer::addons::ssr::CreateSsrFeature(&ctx.render.ssrResources)))
-    {
-        Debug::LogError("krom.h: failed to register SSR feature");
-        return false;
-    }
-    if (ctx.render.ssrResources)
-        ctx.render.ssrResources->hiz = ctx.render.hizResources;   // Hi-Z trace mode
-
-    if (!renderSystem.RegisterFeature(engine::addons::probes::CreateProbeFeature(&ctx.render.probeRuntime)))
-    {
-        Debug::LogError("krom.h: failed to register probe feature");
-        return false;
-    }
     if (ctx.render.probeRuntime && !ctx.assetRoot.empty())
         ctx.render.probeRuntime->SetAssetRoot(PathToUtf8(ctx.assetRoot));
     // GTAO and the probes exist only now; LoadProject may have run before.

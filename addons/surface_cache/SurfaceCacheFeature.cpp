@@ -260,6 +260,12 @@ public:
 
     std::string_view GetName() const noexcept override { return "krom-surface-cache"; }
     FeatureID GetID() const noexcept override { return FeatureID::FromString("krom-surface-cache"); }
+    std::vector<FeatureID> GetDependencies() const noexcept override
+    {
+        if (m_privateScene)
+            return {};
+        return { FeatureID::FromString("krom-scene-bvh") };
+    }
 
     void Register(FeatureRegistrationContext& context) override
     {

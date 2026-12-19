@@ -84,6 +84,12 @@ public:
 
     std::string_view GetName() const noexcept override { return "krom-contact-shadow"; }
     FeatureID GetID() const noexcept override { return FeatureID::FromString("krom-contact-shadow"); }
+    std::vector<FeatureID> GetDependencies() const noexcept override
+    {
+        if (!m_resources || !m_resources->sceneBvh)
+            return {};
+        return { FeatureID::FromString("krom-scene-bvh") };
+    }
 
     void Register(FeatureRegistrationContext& context) override
     {

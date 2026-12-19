@@ -51,6 +51,10 @@ public:
 
     std::string_view GetName() const noexcept override { return "krom-ssr"; }
     FeatureID GetID() const noexcept override { return FeatureID::FromString("krom-ssr"); }
+    std::vector<FeatureID> GetOptionalDependencies() const override
+    {
+        return { FeatureID::FromString("krom-hiz"), FeatureID::FromString("krom-gtao") };
+    }
 
     void Register(FeatureRegistrationContext& context) override
     {

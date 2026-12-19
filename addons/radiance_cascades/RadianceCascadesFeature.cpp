@@ -719,6 +719,10 @@ public:
 
     std::string_view GetName() const noexcept override { return "krom-radiance-cascades"; }
     FeatureID GetID() const noexcept override { return FeatureID::FromString("krom-radiance-cascades"); }
+    std::vector<FeatureID> GetDependencies() const noexcept override
+    {
+        return { FeatureID::FromString("krom-surface-cache") };
+    }
     // Nothing of its own in the frame: the surface cache calls the gather.
     void Register(FeatureRegistrationContext&) override {}
 
