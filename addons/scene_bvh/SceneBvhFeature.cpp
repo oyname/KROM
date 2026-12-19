@@ -197,7 +197,8 @@ std::shared_ptr<const SceneBvhWorld> SceneBvhResources::Update(IDevice& device, 
         world->lastFrame = ctx.frameId;
         ++world->updates;
         world->bvh.SetJobSystem(ctx.jobSystem);
-        m_alpha.BeginUpdate(ctx.materials, ctx.assetRegistry, ctx.frameId);
+        m_alpha.SetJobSystem(ctx.jobSystem);
+        m_alpha.BeginUpdate(ctx.materials, ctx.assetRegistry, ctx.frameId, ctx.timeSeconds);
         const ComputeRuntimeDesc compute = device.GetComputeRuntime();
         const bool skinnedPossible = compute.computePipelinesSupported && compute.computeDispatchSupported &&
                                      !m_skinnedPrograms.failed;
@@ -234,6 +235,13 @@ bool SceneBvhResources::Upload(IDevice& device, SceneBvhWorld& world)
             device.UploadBufferData(buffer, data.data(), data.size() * stride);
         return true;
     };
+    const auto materialIndex = [&](uint32_t id)
+    {
+        const auto [it, added] = m_indexById.try_emplace(id, static_cast<uint32_t>(m_materialIds.size()));
+        if (added)
+            m_materialIds.push_back(id);
+        return it->second;
+    };
     if (scene.BlasPoolVersion() != g.uploadedBlasVersion)
     {
         if (!upload(g.blasNodes, g.blasNodeCapacity, scene.WideBlasNodes(), "SceneBvh_BlasNodes", compute) ||
@@ -263,18 +271,33 @@ bool SceneBvhResources::Upload(IDevice& device, SceneBvhWorld& world)
     {
         m_scratch = scene.WideInstances();
         for (auto& instance : m_scratch)
-        {
-            const auto [it, added] = m_indexById.try_emplace(instance.materialId, static_cast<uint32_t>(m_materialIds.size()));
-            if (added)
-                m_materialIds.push_back(instance.materialId);
-            instance.materialId = it->second;
-        }
+            instance.materialId = materialIndex(instance.materialId);
         if (!upload(g.instances, g.instanceCapacity, m_scratch, "SceneBvh_Instances"))
             return false;
         g.uploadedVersion = scene.Version();
         g.uploadedInstanceBlasVersion = scene.BlasPoolVersion();
+        g.uploadedAlphaMotion = scene.AlphaMotionVersion();
         g.instanceCount = scene.InstanceCount();
         ++g.uploads;
+    }
+    else if (scene.AlphaMotionVersion() != g.uploadedAlphaMotion)
+    {
+        // Only holes moved: the instances between the first and the last of them.
+        // After a missed step the range does not say what moved in it: all.
+        const auto& instances = scene.WideInstances();
+        const bool next = scene.AlphaMotionVersion() == g.uploadedAlphaMotion + 1u;
+        const size_t begin = next ? scene.AlphaMotionBegin() : 0u;
+        const size_t end = next ? scene.AlphaMotionEnd() : instances.size();
+        m_scratch.assign(instances.begin() + static_cast<std::ptrdiff_t>(begin),
+                         instances.begin() + static_cast<std::ptrdiff_t>(end));
+        for (auto& instance : m_scratch)
+            instance.materialId = materialIndex(instance.materialId);
+        if (!m_scratch.empty() &&
+            !device.UploadBufferData(g.instances, m_scratch.data(), m_scratch.size() * sizeof(m_scratch[0]),
+                                     begin * sizeof(m_scratch[0])))
+            return false;
+        g.uploadedAlphaMotion = scene.AlphaMotionVersion();
+        ++g.alphaMotionUploads;
     }
     return !world.skinned || PrepareSkinnedBvh(device, *world.skinned, world.bvh, g.blasUploads);
 }

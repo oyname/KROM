@@ -450,6 +450,9 @@ void FinishValidation(SurfaceCacheGpuResources& res)
     const auto asFloat = [](uint32_t u) { float f; std::memcpy(&f, &u, sizeof(f)); return f; };
     collision::BvhAlphaContext alpha = res.sceneBvh->Alpha().CpuLayers();
     alpha.uvs = world->scene->bvh.Scene().AlphaUvs().data();
+    const collision::SceneBvh& scene = world->scene->bvh.Scene();
+    const std::vector<collision::GpuBvhInstance> traced = std::move(v.instances);
+    v.instances.clear();
     uint32_t hits = 0u, mismatches = 0u, gpuOverflows = 0u;
     float maxDiff = 0.0f;
     for (uint32_t i = 0u; i < SurfaceCacheValidation::kRays; ++i)
@@ -460,7 +463,19 @@ void FinishValidation(SurfaceCacheGpuResources& res)
         const bool gpuHit = w[6] != 0xFFFFFFFFu;
         gpuOverflows += w[11];
         collision::SceneRayHit cpu{};
-        const bool cpuHit = world->scene->bvh.Scene().TraceClosest(origin, dir, 0.0f, 1e30f, cpu, nullptr, &alpha);
+        bool cpuHit = false;
+        if (traced.size() != scene.InstanceCount())
+            cpuHit = scene.TraceClosest(origin, dir, 0.0f, 1e30f, cpu, nullptr, &alpha);
+        else
+        {
+            // Holes have moved since: with the instances of the traced frame.
+            collision::WideBvhHit hit{};
+            cpuHit = collision::WideBvhTraceClosest(scene.WideTlasNodes().data(), static_cast<uint32_t>(scene.WideTlasNodes().size()),
+                scene.WideBlasNodes().data(), scene.BlasTriangles().data(), traced.data(), origin, dir, 0.0f, 1e30f, hit,
+                nullptr, &alpha);
+            cpu.distance = hit.t;
+            cpu.entity = cpuHit ? traced[hit.instance].entity : 0u;
+        }
         hits += gpuHit ? 1u : 0u;
         if (gpuHit != cpuHit)
         {

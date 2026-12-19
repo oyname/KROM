@@ -80,6 +80,7 @@ add_library(engine_material_layer STATIC
     src/renderer/ParameterBlob.cpp
     src/renderer/MaterialSystem.cpp
     src/renderer/MaterialGraphCutout.cpp
+    src/renderer/MaterialGraphOpacity.cpp
     src/renderer/MaterialFeatureEval.cpp
     src/renderer/MaterialCBLayout.cpp
     src/renderer/VertexLayoutContract.cpp)

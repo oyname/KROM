@@ -22,6 +22,7 @@ bool FrameExtractionStage::Execute(const FrameExtractionStageContext& context,
     stepCtx.assetRegistry = context.assetRegistry;
     stepCtx.materials = context.materials;
     stepCtx.frameId = context.frameId;
+    stepCtx.timeSeconds = context.timeSeconds;
 
     using Clock = std::chrono::steady_clock;
     size_t timingIndex = 0u;

@@ -1598,7 +1598,10 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 json += ",\"rayAlpha\":{\"materials\":" + std::to_string(alpha.materials) +
                         ",\"layers\":" + std::to_string(alpha.layers) +
                         ",\"capacity\":" + std::to_string(alpha.capacity) +
-                        ",\"unsupported\":" + std::to_string(alpha.unsupported) + "}";
+                        ",\"unsupported\":" + std::to_string(alpha.unsupported) +
+                        ",\"animated\":" + std::to_string(alpha.animated) +
+                        ",\"baked\":" + std::to_string(alpha.baked) +
+                        ",\"baking\":" + std::to_string(alpha.baking) + "}";
                 // Skinned meshes in the scene BVH (pass SceneBvhSkin).
                 const auto skinned = m_sceneBvhResources->GetSkinnedStats();
                 json += ",\"raySkinned\":{\"instances\":" + std::to_string(skinned.instances) +

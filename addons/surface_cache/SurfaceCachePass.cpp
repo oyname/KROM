@@ -1355,7 +1355,11 @@ void SurfaceCacheComputePass::BuildPass(const PassBuildContext& ctx) const
                     res->validation.state = SurfaceCacheValidation::State::Dispatched;
                     res->validation.waitFrames = SurfaceCacheValidation::kReadbackFrames;
                     res->validation.world = frame->world;
-                    res->validation.version = frame->world->scene->bvh.Scene().GeometryVersion();
+                    const collision::SceneBvh& traced = frame->world->scene->bvh.Scene();
+                    res->validation.version = traced.GeometryVersion();
+                    res->validation.instances.clear();
+                    if (traced.AlphaMotionVersion() != 0u)
+                        res->validation.instances = traced.WideInstances();
                 }
             });
     }

@@ -33,6 +33,7 @@ struct SceneExtractionContext
     const assets::AssetRegistry* assetRegistry = nullptr;
     const class MaterialSystem* materials = nullptr;
     uint64_t frameId = 0u;
+    float timeSeconds = 0.f;   // timeData.x of the frame's shaders
 
     SceneExtractionContext(const ecs::World& w,
                            RenderSceneSnapshot& snap,

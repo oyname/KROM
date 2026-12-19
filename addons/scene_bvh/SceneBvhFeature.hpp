@@ -34,6 +34,7 @@ struct SceneBvhGpu
     uint64_t uploadedGeometryVersion = UINT64_MAX;
     uint32_t tlasUploads = 0u;
     uint64_t uploadedVersion = UINT64_MAX;
+    uint64_t uploadedAlphaMotion = 0u;   // SceneBvh::AlphaMotionVersion() in the instances
     uint64_t uploadedBlasVersion = UINT64_MAX;
     // BLAS pool the uploaded instances point into (their wide node offsets follow its layout).
     uint64_t uploadedInstanceBlasVersion = UINT64_MAX;
@@ -41,6 +42,7 @@ struct SceneBvhGpu
     uint32_t instanceCount = 0u;
     uint64_t triangleCount = 0u;       // over all instances
     uint32_t uploads = 0u;             // instance uploads so far (diagnostics)
+    uint32_t alphaMotionUploads = 0u;  // ... of a part, for animated holes alone
     uint32_t blasUploads = 0u;
 };
 

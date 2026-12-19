@@ -1,7 +1,8 @@
 # Plan: Strahl-Schatten für Material-Graphen mit Löchern
 
-Stand: 2026-12-18. **Nur Plan, nichts gebaut.** Grundlage: `main` mit PR #143 und
-PR #144. Jeder Schritt beginnt erst nach Freigabe durch den Nutzer.
+Stand: 2026-12-19. **Alle drei Schritte sind gebaut** (Branch
+`feat/rt-material-graph-shadows`). Was gebaut und gemessen wurde, steht unter
+„Umsetzung“ am Ende; der Plan darüber ist unverändert.
 
 ## Ziel
 
@@ -109,3 +110,43 @@ unverändert.
 | CPU-Rechnung und Shader laufen auseinander | Test gegen WARP mit denselben Graphen |
 | Ein Graph wird fälschlich als einfach erkannt | Im Zweifel geschlossen und gemeldet, wie heute |
 | Zeitversatz zwischen Bild und Schatten (F) | Eine gemeinsame Zeitquelle; Vergleich `Map` gegen `Ray` |
+
+## Umsetzung (2026-12-19)
+
+**Auswertung** (`renderer/MaterialGraphOpacity.hpp`): `EvaluateMaterialGraphOpacity`
+rechnet den Graphen symbolisch durch und liefert eine von vier Antworten: geschlossen,
+eine Textur mit Skalierung und Verschiebung, backen, nicht unterstützt (mit Grund).
+
+**Schritt 1 und 2** (`AlphaMaterials`, `SceneBvh::MoveAlpha`): Auch ein konstanter Anteil
+einer Textur (Mix) passt, er verschiebt nur die Schwelle. Animierte Werte werden pro Frame
+mit der Zeit des Bildes neu ausgerechnet, nicht nur lineares Scrollen. Sie ändern weder
+`Version()` noch die Änderungsliste; hochgeladen wird nur der Bereich zwischen der ersten
+und der letzten bewegten Instanz.
+
+**Schritt 3**: Ein Worker-Job rechnet den Graphen in eine 512 × 512-Ebene. Materialien mit
+derselben Form (Farben zählen nicht) teilen sie. Bis der Job fertig ist, behält das Material
+seine bisherigen Löcher. Wiederholt sich der Graph nicht mit den UVs, gilt die Ebene nur für
+Meshes, deren UVs in 0 bis 1 liegen; andere bleiben geschlossen und werden gemeldet.
+
+**Geprüft**
+
+| Prüfung | Ergebnis |
+|---|---|
+| Zufällige Graphen: Strahl gegen Schatten-Shader auf WARP | 20 Startwerte, rund 27.000 Graphen, keine Abweichung |
+| `CutTest`, `Map` gegen `Ray`, DX11 und Vulkan | gleiche Formen; Unterschiede nur an Kanten, auch bei A ohne Graph |
+| GI-Prüfung GPU gegen CPU mit scrollenden Löchern | rund 1.200 Läufe je Backend mit 256 Strahlen, 0 Abweichungen |
+
+Frame-Zeit mit 5.000 Instanzen, davon 100 mit Löchern über die ganze Liste verteilt
+(ungünstigster Fall, fast alles wird hochgeladen), Löcher stehend gegen scrollend:
+
+| | `scene_bvh.extract` | Frame |
+|---|---|---|
+| Vulkan | 0,01 → 0,29 ms | 13,47 → 13,47 ms (vom Takt begrenzt) |
+| DX11 | 0,01 → 0,22 ms | 7,00 → 6,95 ms |
+
+**Grenzen**
+
+- Geschlossen bleiben zusätzlich: Löcher aus einer Normal Map, Animation von mehr als Ort
+  und Größe einer Textur, Box-Projektion mit bewegter Textur.
+- `pow(0, 0)` ist in HLSL nicht festgelegt. Löcher, die daran hängen, können abweichen.
+- Eine gebackene Ebene hat 512 × 512 Texel; feinere Muster werden gemittelt.

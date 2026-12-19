@@ -9,6 +9,7 @@
 #include "ecs/World.hpp"
 #include "jobs/JobSystem.hpp"
 #include "renderer/MaterialSystem.hpp"
+#include <algorithm>
 
 namespace engine::mesh_renderer {
 
@@ -41,6 +42,17 @@ std::shared_ptr<const std::vector<collision::BvhTriangleUv>> MakeAlphaUvs(const 
     return uvs;
 }
 
+// Within 0..1, give or take what rounding in an exporter leaves.
+bool StaysInUnitSquare(const std::vector<collision::BvhTriangleUv>& uvs)
+{
+    const auto inside = [](const float uv[2]) {
+        return uv[0] >= -1e-4f && uv[0] <= 1.0001f && uv[1] >= -1e-4f && uv[1] <= 1.0001f;
+    };
+    return std::all_of(uvs.begin(), uvs.end(), [&](const collision::BvhTriangleUv& t) {
+        return inside(t.uv0) && inside(t.uv1) && inside(t.uv2);
+    });
+}
+
 } // namespace
 
 MeshSceneBvh::MeshSceneBvh(jobs::JobSystem* jobs)
@@ -68,6 +80,7 @@ void MeshSceneBvh::Clear()
     m_descs.clear();
     m_missingCasters.clear();
     m_alphaMaterialsUsed.clear();
+    m_animatedAlpha.clear();
     m_skinnedInstances.clear();
     m_bones.clear();
     m_skinnedBlas.clear();
@@ -155,6 +168,18 @@ bool MeshSceneBvh::CollectFinishedBuilds()
     return !done.empty();
 }
 
+// Every update, also while the scene rests: holes that move are not a change of
+// the scene (SceneBvh::MoveAlpha).
+void MeshSceneBvh::MoveAnimatedAlpha(IAlphaMaterials* alphaMaterials)
+{
+    if (!alphaMaterials || m_animatedAlpha.empty())
+        return;
+    m_alphaMoves.clear();
+    for (const AnimatedAlpha& animated : m_animatedAlpha)
+        m_alphaMoves.push_back({ animated.key, alphaMaterials->Resolve(animated.material) });
+    m_scene.MoveAlpha(m_alphaMoves);
+}
+
 void MeshSceneBvh::Update(const ecs::World& world, const assets::AssetRegistry& registry,
                           const renderer::MaterialSystem* materialSystem, IAlphaMaterials* alphaMaterials,
                           SkinnedSupport skinnedSupport)
@@ -173,6 +198,7 @@ void MeshSceneBvh::Update(const ecs::World& world, const assets::AssetRegistry& 
     {
         if (alphaMaterials)
             alphaMaterials->Touch(m_alphaMaterialsUsed);
+        MoveAnimatedAlpha(alphaMaterials);
         return;
     }
     m_hasLastUpdate = true;
@@ -190,6 +216,7 @@ void MeshSceneBvh::Update(const ecs::World& world, const assets::AssetRegistry& 
     m_descs.clear();
     m_missingCasters.clear();
     m_alphaMaterialsUsed.clear();
+    m_animatedAlpha.clear();
     m_skinnedInstances.clear();
     m_bones.clear();
     m_skinnedCastersSeen = false;
@@ -310,8 +337,16 @@ void MeshSceneBvh::Update(const ecs::World& world, const assets::AssetRegistry& 
                     {
                         // A mesh without coordinates stays opaque (SceneBvh::Update).
                         if (!entry.alphaUvs)
+                        {
                             entry.alphaUvs = MakeAlphaUvs(*entry.bvh, asset->submeshes[sub]);
+                            entry.unitUvs = entry.alphaUvs && StaysInUnitSquare(*entry.alphaUvs);
+                        }
                         desc.alphaUvs = entry.alphaUvs;
+                        if (desc.alpha.unitUv && entry.alphaUvs && !entry.unitUvs)
+                        {
+                            alphaMaterials->ReportNoRepeat(materials[sub]);
+                            desc.alpha = {};
+                        }
                     }
                 }
             }
@@ -359,7 +394,12 @@ void MeshSceneBvh::Update(const ecs::World& world, const assets::AssetRegistry& 
 
     std::erase_if(m_skinnedBlas, [&](const auto& item) { return item.second.lastUpdate != m_updateCounter; });
 
+    for (const collision::SceneBvhInstanceDesc& desc : m_descs)
+        if (desc.alpha.animation != 0u)
+            m_animatedAlpha.push_back({ desc.key, MaterialHandle(desc.materialId) });
+
     m_scene.Update(m_descs);
+    MoveAnimatedAlpha(alphaMaterials);
 }
 
 } // namespace engine::mesh_renderer

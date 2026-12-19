@@ -1373,7 +1373,7 @@ namespace engine::assets {
                 }
             }
 
-            m_registry.SetGpuTextureAsset(it->second, h);
+            m_registry.SetGpuTextureAsset(it->second, h, td.format == Format::RGBA8_UNORM_SRGB);
             a.gpuStatus.uploaded = true;
             a.gpuStatus.dirty = false;
             });

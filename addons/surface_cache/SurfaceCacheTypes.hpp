@@ -373,6 +373,8 @@ struct SurfaceCacheValidation
     uint32_t waitFrames = 0u;
     std::weak_ptr<SurfaceCacheWorldState> world;
     uint64_t version = 0u;          // SceneBvh::GeometryVersion() the GPU traced
+    // The instances it traced, while animated holes move on before the readback.
+    std::vector<collision::GpuBvhInstance> instances;
     std::string result;             // last result line
 };
 

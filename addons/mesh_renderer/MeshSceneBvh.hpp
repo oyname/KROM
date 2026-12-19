@@ -49,7 +49,10 @@ public:
     [[nodiscard]] virtual collision::SceneBvhAlpha Resolve(MaterialHandle material) = 0;
     // The materials an update without changes still uses.
     virtual void Touch(const std::vector<MaterialHandle>& used) = 0;
-    // Changes whenever Resolve() may give something else for a material.
+    // A mesh whose coordinates leave the range of the material's opacity (SceneBvhAlpha::unitUv).
+    virtual void ReportNoRepeat(MaterialHandle) {}
+    // Changes whenever Resolve() may give something else for a material, apart
+    // from animated holes that moved on (SceneBvhAlpha::animation).
     [[nodiscard]] virtual uint64_t Version() const noexcept = 0;
 };
 
@@ -154,6 +157,7 @@ private:
         uint32_t unusedUpdates = 0u;
         // For alpha-tested instances, made when the first one asks.
         std::shared_ptr<const std::vector<collision::BvhTriangleUv>> alphaUvs;
+        bool     unitUvs = false;                        // alphaUvs stay within 0..1
         // For skinned instances, likewise; skinChecked without a source: the
         // submesh has no skinning data and is drawn rigid.
         std::shared_ptr<const collision::SkinnedBvhSource> skin;
@@ -168,6 +172,7 @@ private:
     };
 
     bool CollectFinishedBuilds();   // true when a build was applied
+    void MoveAnimatedAlpha(IAlphaMaterials* alphaMaterials);
     void ApplyBuild(BuildResult result);
     void RequestBlas(uint64_t key, uint64_t revision, const std::vector<float>& positions,
                      const std::vector<uint32_t>& indices);
@@ -180,6 +185,14 @@ private:
     std::vector<MissingCaster>               m_missingCasters;
     std::vector<MaterialHandle>              m_alphaMaterialsUsed;
     uint64_t                                 m_lastAlphaVersion = 0u;
+    // Instances of the last full update with animated holes.
+    struct AnimatedAlpha
+    {
+        uint64_t key = 0u;
+        MaterialHandle material;
+    };
+    std::vector<AnimatedAlpha>               m_animatedAlpha;
+    std::vector<collision::SceneBvh::AlphaMove> m_alphaMoves;
     std::vector<SkinnedInstance>             m_skinnedInstances;
     std::vector<collision::GpuBoneMatrix>    m_bones;
     std::unordered_map<uint64_t, SkinnedBlas> m_skinnedBlas;   // by instance key

@@ -608,11 +608,20 @@ public:
     // Materials refer to GPU textures: this leads back to the asset (its
     // pixelData). An asset uploaded again gets a new GPU texture, while materials
     // may keep the one before: every GPU texture it ever had stays known.
-    void SetGpuTextureAsset(TextureHandle gpuTexture, TextureHandle asset) { m_texByGpuTexture[gpuTexture] = asset; }
+    // srgb: the GPU decodes its color when it is sampled (one asset can have both kinds).
+    void SetGpuTextureAsset(TextureHandle gpuTexture, TextureHandle asset, bool srgb = false)
+    {
+        m_texByGpuTexture[gpuTexture] = GpuTextureSource{ asset, srgb };
+    }
     [[nodiscard]] const TextureAsset* FindTextureByGpuTexture(TextureHandle gpuTexture) const
     {
         const auto it = m_texByGpuTexture.find(gpuTexture);
-        return it != m_texByGpuTexture.end() ? textures.Get(it->second) : nullptr;
+        return it != m_texByGpuTexture.end() ? textures.Get(it->second.asset) : nullptr;
+    }
+    [[nodiscard]] bool IsGpuTextureSrgb(TextureHandle gpuTexture) const
+    {
+        const auto it = m_texByGpuTexture.find(gpuTexture);
+        return it != m_texByGpuTexture.end() && it->second.srgb;
     }
     [[nodiscard]] MaterialHandle FindMaterialByPath(const std::string& path) const
     {
@@ -660,7 +669,12 @@ public:
 private:
     std::unordered_map<std::string, MeshHandle>     m_meshByPath;
     std::unordered_map<std::string, TextureHandle>  m_texByPath;
-    std::unordered_map<TextureHandle, TextureHandle> m_texByGpuTexture;
+    struct GpuTextureSource
+    {
+        TextureHandle asset;
+        bool srgb = false;
+    };
+    std::unordered_map<TextureHandle, GpuTextureSource> m_texByGpuTexture;
     std::unordered_map<std::string, ShaderHandle>   m_shaderByPath;
     std::unordered_map<std::string, MaterialHandle> m_materialByPath;
     std::unordered_map<std::string, SkeletonHandle>  m_skeletonByPath;

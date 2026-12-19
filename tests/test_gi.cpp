@@ -57,6 +57,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iterator>
 #include <memory>
 #include <random>
@@ -2293,7 +2294,7 @@ void TestAlphaMaterials(test::TestContext& ctx)
     static uint32_t graphWarnings = 0u;
     graphWarnings = 0u;
     Debug::SetLogObserver([](LogLevel level, const char* message) {
-        if (level == LogLevel::Warning && std::strstr(message, "'GraphLeaf'"))
+        if (level == LogLevel::Warning && std::strstr(message, "'GraphWorld'"))
             ++graphWarnings;
     });
     const LogLevel oldLevel = Debug::MinLevel;
@@ -2371,8 +2372,8 @@ void TestAlphaMaterials(test::TestContext& ctx)
     const MaterialHandle untextured = add("Untextured", TextureHandle::Invalid(), pbrShadow);
     const MaterialHandle flat = add("Unlit", cut, unlitShadow);
     const MaterialHandle flatUnused = add("UnlitUnusedTexture", cut, unlitShadow, true, nullptr, MaterialFeatureFlags::None);
-    // Material graphs: only one that changes the opacity or its coordinates
-    // cannot be copied. A plain color is opaque, whatever the texture holds.
+    // Material graphs: a plain color is opaque, whatever the texture holds; a
+    // texture that is not bound is white; only the position in the world is out of reach.
     using GraphNode = assets::MaterialNodeType;
     assets::MaterialGraph graph;
     graph.nodes = { { 1u, GraphNode::Texture, 0u, 0u, {}, {}, "leaf" }, { 2u, GraphNode::Color },
@@ -2386,6 +2387,10 @@ void TestAlphaMaterials(test::TestContext& ctx)
     graph.baseColor = 0u;
     graph.uvScaleLink = 3u;
     const MaterialHandle graphUv = add("GraphUv", cut, litShadow, true, &graph);
+    assets::MaterialGraph worldGraph;
+    worldGraph.nodes = { { 1u, GraphNode::Position }, { 2u, GraphNode::Texture, 1u, 0u, {}, {}, "leaf" } };
+    worldGraph.baseColor = 2u;
+    const MaterialHandle graphWorld = add("GraphWorld", cut, pbrShadow, true, &worldGraph);
 
     using Mode = collision::SceneBvhAlphaMode;
     sb::AlphaMaterials alpha;
@@ -2410,13 +2415,17 @@ void TestAlphaMaterials(test::TestContext& ctx)
     CHECK(ctx, alpha.Resolve(graphColor).mode == Mode::Opaque);
     CHECK_EQ(ctx, alpha.GetStats().unsupported, 2u);
     CHECK(ctx, alpha.Resolve(graphLeaf).mode == Mode::Opaque);
-    CHECK(ctx, alpha.Resolve(graphUv).mode == Mode::Opaque);
-    CHECK_EQ(ctx, alpha.GetStats().unsupported, 4u);
+    const auto linkedUv = alpha.Resolve(graphUv);
+    CHECK(ctx, linkedUv.mode == Mode::MeshUv && linkedUv.layer == a.layer && linkedUv.uvScale[0] == 2.f &&
+               linkedUv.uvScale[1] == 2.f && linkedUv.animation == 0u);
+    CHECK_EQ(ctx, alpha.GetStats().unsupported, 2u);
+    CHECK(ctx, alpha.Resolve(graphWorld).mode == Mode::Opaque);
+    CHECK_EQ(ctx, alpha.GetStats().unsupported, 3u);
     // One warning per material, also when it is evaluated again.
     CHECK_EQ(ctx, graphWarnings, 1u);
-    materials.SetFloat(graphLeaf, "alphaCutoff", 0.3f);
+    materials.SetFloat(graphWorld, "alphaCutoff", 0.3f);
     alpha.BeginUpdate(&materials, &registry, ++frame);
-    CHECK(ctx, alpha.Resolve(graphLeaf).mode == Mode::Opaque);
+    CHECK(ctx, alpha.Resolve(graphWorld).mode == Mode::Opaque);
     CHECK_EQ(ctx, graphWarnings, 1u);
     Debug::MinLevel = oldLevel;
     Debug::SetLogObserver(nullptr);
@@ -2483,6 +2492,322 @@ void TestAlphaMaterials(test::TestContext& ctx)
     version = alpha.Version();
     alpha.Release(device);
     CHECK(ctx, !alpha.Texture().IsValid() && alpha.Version() != version);
+    device.Shutdown();
+}
+
+// Graphs whose holes move, and graphs that are evaluated into a layer: what
+// changes with a frame, an edit, a finished job.
+void TestAlphaMaterialsGraphs(test::TestContext& ctx)
+{
+    namespace sb = engine::renderer::addons::scene_bvh;
+    using Mode = collision::SceneBvhAlphaMode;
+    using Node = assets::MaterialNodeType;
+    null_backend::NullDevice device;
+    CHECK(ctx, device.Initialize({}));
+    assets::AssetRegistry registry;
+    const auto addTexture = [&](uint32_t gpu, assets::TextureFormat format) {
+        auto asset = std::make_unique<assets::TextureAsset>();
+        asset->state = assets::AssetState::Loaded;
+        asset->width = asset->height = 8u;
+        asset->format = format;
+        for (uint32_t i = 0u; i < 64u; ++i)
+            asset->pixelData.insert(asset->pixelData.end(), { 255, 255, 255, static_cast<uint8_t>(i % 8u < 4u ? 0u : 255u) });
+        registry.SetGpuTextureAsset(TextureHandle::Make(gpu, 1u), registry.textures.Add(std::move(asset)));
+        return TextureHandle::Make(gpu, 1u);
+    };
+    const TextureHandle leaf = addTexture(701u, assets::TextureFormat::RGBA8_UNORM);
+    const TextureHandle packed = addTexture(702u, assets::TextureFormat::BC3);
+    auto shader = std::make_unique<assets::ShaderAsset>();
+    shader->debugName = "shaders/shadow.ps.hlsl";
+    MaterialRuntimeDesc runtime{};
+    runtime.shadowFragmentShader = registry.GetOrAddShader("shaders/shadow.ps.hlsl", std::move(shader));
+    MaterialSystem materials;
+    const auto add = [&](const assets::MaterialGraph& graph, TextureHandle texture) {
+        MaterialDesc desc{};
+        desc.name = "Graph";
+        desc.renderPolicy.alphaTest = true;
+        desc.renderPolicy.alphaCutoff = 0.5f;
+        MaterialParam cutoff{};
+        cutoff.name = "alphaCutoff";
+        cutoff.type = MaterialParam::Type::Float;
+        cutoff.value.f[0] = 0.5f;
+        desc.parameters = { cutoff };
+        AddMaterialGraphParameters(desc);
+        const MaterialHandle material = MaterialRuntimeBridge::RegisterMaterial(materials, std::move(desc), runtime);
+        const auto compiled = assets::CompileMaterialGraph(graph);
+        CHECK(ctx, compiled.Active());
+        std::array<TextureHandle, assets::kMaterialGraphMaxTextures> textures{};
+        for (size_t i = 0u; i < textures.size(); ++i)
+            if (!compiled.textures[i].empty())
+                textures[i] = texture;
+        SetMaterialGraph(materials, material, compiled, textures);
+        return material;
+    };
+    assets::MaterialGraph scroll;
+    scroll.nodes = { { 1u, Node::Texture, 0u, 0u, {}, {}, "leaf" } };
+    scroll.nodes[0].uvScroll = { 0.25f, 0.f };
+    scroll.baseColor = 1u;
+    assets::MaterialGraph both;   // two samples of different tiling, tinted
+    both.nodes = { { 1u, Node::Texture, 0u, 0u, {}, {}, "leaf" }, { 2u, Node::Texture, 0u, 0u, {}, {}, "leaf" },
+                   { 3u, Node::Multiply, 1u, 2u }, { 4u, Node::Color }, { 5u, Node::Multiply, 3u, 4u } };
+    both.nodes[1].uvScale = { 2.f, 1.f };
+    both.baseColor = 5u;
+
+    sb::AlphaMaterials alpha;
+    uint64_t frame = 1u;
+    alpha.BeginUpdate(&materials, &registry, frame, 1.f);
+    const MaterialHandle moving = add(scroll, leaf);
+    const auto first = alpha.Resolve(moving);
+    CHECK(ctx, first.mode == Mode::MeshUv && first.animation != 0u && first.uvOffset[0] == 0.25f);
+    CHECK_EQ(ctx, alpha.GetStats().animated, 1u);
+    // The next frame: another place, the same holes, no new version.
+    uint64_t version = alpha.Version();
+    alpha.BeginUpdate(&materials, &registry, ++frame, 3.f);
+    const auto later = alpha.Resolve(moving);
+    CHECK(ctx, later.uvOffset[0] == 0.75f && later == first && !later.SamePlace(first));
+    CHECK_EQ(ctx, alpha.Version(), version);
+    // An edit that leaves the shape alone, and one that does not.
+    materials.SetVec4(moving, "graphNode7", math::Vec4{ 1.f, 2.f, 3.f, 0.f });
+    alpha.BeginUpdate(&materials, &registry, ++frame, 3.f);
+    CHECK(ctx, alpha.Resolve(moving) == first && alpha.Version() == version);
+    materials.SetFloat(moving, "alphaCutoff", 0.25f);
+    alpha.BeginUpdate(&materials, &registry, ++frame, 3.f);
+    CHECK(ctx, !(alpha.Resolve(moving) == first) && alpha.Version() != version);
+
+    // Evaluated in place without workers; two materials that differ in color share the layer.
+    const auto baked = alpha.Resolve(add(both, leaf));
+    CHECK(ctx, baked.mode == Mode::MeshUv && baked.animation == 0u && !baked.unitUv);
+    both.nodes[3].value = { 1.f, 0.f, 0.f };
+    const MaterialHandle tinted = add(both, leaf);
+    CHECK(ctx, alpha.Resolve(tinted) == baked);
+    CHECK_EQ(ctx, alpha.GetStats().baked, 1u);
+    // Open: the right half of the texture, and there the second and fourth quarter.
+    const auto texel = [&](const collision::SceneBvhAlpha& a, float u) {
+        const auto layers = alpha.CpuLayers();
+        return uint32_t(layers.layers[(size_t(a.layer) * layers.layerSize + 100u) * layers.layerSize + size_t(u * float(layers.layerSize))]);
+    };
+    CHECK(ctx, texel(baked, 0.375f) == 0u && texel(baked, 0.625f) == 0u && texel(baked, 0.875f) == 255u);
+    // Compressed: reported, opaque.
+    CHECK(ctx, alpha.Resolve(add(both, packed)).mode == Mode::Opaque);
+    CHECK(ctx, alpha.Resolve(add(scroll, packed)).mode == Mode::Opaque);
+    CHECK_EQ(ctx, alpha.GetStats().unsupported, 2u);
+    CHECK(ctx, alpha.Commit(device));
+
+    // With workers the material keeps its holes until the new layer is there.
+    jobs::JobSystem jobSystem;
+    jobSystem.Initialize(1u);
+    alpha.SetJobSystem(&jobSystem);
+    std::promise<void> gate;
+    std::shared_future<void> open = gate.get_future().share();
+    CHECK(ctx, jobSystem.Dispatch([open] { open.wait(); }));
+    both.nodes[1].uvScale = { 4.f, 1.f };
+    SetMaterialGraph(materials, tinted, assets::CompileMaterialGraph(both), { leaf, leaf });
+    version = alpha.Version();
+    for (int i = 0; i < 3; ++i)
+    {
+        alpha.BeginUpdate(&materials, &registry, ++frame);
+        CHECK(ctx, alpha.Resolve(tinted) == baked && alpha.Version() == version);
+        CHECK_EQ(ctx, alpha.GetStats().baking, 1u);
+    }
+    const auto fresh = alpha.Resolve(add(both, leaf));   // waits for the same job
+    CHECK(ctx, fresh.mode == Mode::Opaque);
+    CHECK_EQ(ctx, alpha.GetStats().baking, 1u);
+    gate.set_value();
+    jobSystem.WaitIdle();
+    alpha.BeginUpdate(&materials, &registry, ++frame);
+    const auto replaced = alpha.Resolve(tinted);
+    CHECK(ctx, replaced.mode == Mode::MeshUv && replaced.layer != baked.layer && alpha.Version() != version);
+    CHECK_EQ(ctx, alpha.GetStats().baking, 0u);
+    CHECK_EQ(ctx, alpha.GetStats().baked, 2u);
+
+    // Released while a job runs: the job ends on its own.
+    std::promise<void> last;
+    std::shared_future<void> opened = last.get_future().share();
+    CHECK(ctx, jobSystem.Dispatch([opened] { opened.wait(); }));
+    both.nodes[1].uvScale = { 5.f, 1.f };
+    (void)alpha.Resolve(add(both, leaf));
+    CHECK_EQ(ctx, alpha.GetStats().baking, 1u);
+    alpha.Release(device);
+    last.set_value();
+    jobSystem.WaitIdle();
+    jobSystem.Shutdown();
+    device.Shutdown();
+}
+
+// Holes that move do not keep the scene awake, and the GPU gets the instances
+// between the first and the last of them.
+void TestAnimatedAlpha(test::TestContext& ctx)
+{
+    namespace sb = engine::renderer::addons::scene_bvh;
+    class CaptureDevice final : public null_backend::NullDevice
+    {
+    public:
+        bool UploadBufferData(BufferHandle handle, const void* data, size_t size, size_t offset = 0u) override
+        {
+            uploads.push_back({ handle, offset, size });
+            if (handle == fail)
+                return false;
+            return NullDevice::UploadBufferData(handle, data, size, offset);
+        }
+        struct Upload { BufferHandle handle; size_t offset, size; };
+        std::vector<Upload> uploads;
+        BufferHandle fail;
+    };
+    CaptureDevice device;
+    CHECK(ctx, device.Initialize({}));
+    ecs::ComponentMetaRegistry components;
+    RegisterCoreComponents(components);
+    RegisterMeshRendererComponents(components);
+    ecs::World world(components);
+    Scene scene(world);
+    assets::AssetRegistry registry;
+    const auto addMesh = [&](const char* name, float uvMax) {
+        auto asset = std::make_unique<assets::MeshAsset>();
+        asset->state = assets::AssetState::Loaded;
+        auto& sub = asset->submeshes.emplace_back();
+        sub.positions = { 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f };
+        sub.indices = { 0u, 1u, 2u };
+        sub.uvs = { 0.f, 0.f, uvMax, 0.f, 0.f, uvMax };
+        return registry.GetOrAddMesh(name, std::move(asset));
+    };
+    const MeshHandle unit = addMesh("unit.mesh", 1.f), wide = addMesh("wide.mesh", 2.f);
+    auto image = std::make_unique<assets::TextureAsset>();
+    image->state = assets::AssetState::Loaded;
+    image->width = image->height = 8u;
+    image->format = assets::TextureFormat::RGBA8_UNORM;
+    for (uint32_t i = 0u; i < 64u; ++i)
+        image->pixelData.insert(image->pixelData.end(), { 255, 255, 255, static_cast<uint8_t>(i % 8u < 4u ? 0u : 255u) });
+    const TextureHandle leaf = TextureHandle::Make(801u, 1u);
+    registry.SetGpuTextureAsset(leaf, registry.textures.Add(std::move(image)));
+    auto shader = std::make_unique<assets::ShaderAsset>();
+    shader->debugName = "shaders/shadow.ps.hlsl";
+    MaterialRuntimeDesc runtime{};
+    runtime.shadowFragmentShader = registry.GetOrAddShader("shaders/shadow.ps.hlsl", std::move(shader));
+    MaterialSystem materials;
+    using Node = assets::MaterialNodeType;
+    const auto addMaterial = [&](const assets::MaterialGraph* graph) {
+        MaterialDesc desc{};
+        desc.name = "Moving";
+        if (graph)
+        {
+            desc.renderPolicy.alphaTest = true;
+            desc.renderPolicy.alphaCutoff = 0.5f;
+            AddMaterialGraphParameters(desc);
+        }
+        const MaterialHandle material = MaterialRuntimeBridge::RegisterMaterial(materials, std::move(desc), runtime);
+        if (graph)
+            SetMaterialGraph(materials, material, assets::CompileMaterialGraph(*graph), { leaf, leaf });
+        return material;
+    };
+    assets::MaterialGraph scroll;
+    scroll.nodes = { { 1u, Node::Texture, 0u, 0u, {}, {}, "leaf" } };
+    scroll.nodes[0].uvScroll = { 0.5f, 0.f };
+    scroll.baseColor = 1u;
+    assets::MaterialGraph uneven;   // does not repeat outside of 0..1
+    uneven.nodes = { { 1u, Node::Texture, 0u, 0u, {}, {}, "leaf" }, { 2u, Node::Texture, 0u, 0u, {}, {}, "leaf" },
+                     { 3u, Node::Multiply, 1u, 2u } };
+    uneven.nodes[1].uvScale = { 1.5f, 1.f };
+    uneven.baseColor = 3u;
+    const MaterialHandle solid = addMaterial(nullptr), moving = addMaterial(&scroll), bent = addMaterial(&uneven);
+    std::vector<EntityID> entities;
+    const auto place = [&](MeshHandle mesh, MaterialHandle material) {
+        const EntityID id = scene.CreateEntity("caster");
+        world.Add<MeshComponent>(id, mesh);
+        world.Add<MaterialComponent>(id, material);
+        scene.SetLocalPosition(id, Vec3{ 3.f * float(entities.size()), 0.f, 0.f });
+        entities.push_back(id);
+    };
+    for (uint32_t i = 0u; i < 10u; ++i)
+        place(unit, i == 4u || i == 6u ? moving : solid);
+    place(unit, bent);
+    place(wide, bent);
+    scene.PropagateTransforms();
+
+    RenderSceneSnapshot snapshot;
+    RenderView view{};
+    view.enableDepthPrepass = true;
+    SceneExtractionContext extraction(world, snapshot, &view);
+    extraction.assetRegistry = &registry;
+    extraction.materials = &materials;
+    extraction.frameId = 1u;
+    sb::SceneBvhResources resources;
+    resources.RegisterUser(sb::User::Shadows, [] { return true; });
+    const auto step = [&](float time) {
+        ++extraction.frameId;
+        extraction.timeSeconds = time;
+        device.uploads.clear();
+        return resources.Update(device, extraction);
+    };
+    auto shared = step(0.f);
+    CHECK(ctx, shared && shared->gpu.instanceCount == 12u);
+    if (!shared)
+        return;
+    const SceneBvh& bvh = shared->bvh.Scene();
+    const auto index = [&](size_t i) { return bvh.FindInstance(mesh_renderer::MeshSceneBvh::InstanceKey(entities[i], 0u)); };
+    const auto mode = [&](size_t i) { return (bvh.Instances()[index(i)].flags >> collision::kSceneBvhAlphaModeShift) & 3u; };
+    // The graph that does not repeat fits the mesh inside 0..1 only.
+    CHECK_EQ(ctx, mode(10u), static_cast<uint32_t>(collision::SceneBvhAlphaMode::MeshUv));
+    CHECK_EQ(ctx, mode(11u), static_cast<uint32_t>(collision::SceneBvhAlphaMode::Opaque));
+    CHECK_EQ(ctx, resources.AlphaStats().unsupported, 1u);
+
+    // Moving holes: no change list, the scene comes to rest.
+    for (uint32_t i = 1u; i <= SceneBvh::kRestingFrames + 1u; ++i)
+    {
+        (void)step(0.01f * float(i));
+        CHECK(ctx, bvh.Changes().empty());
+    }
+    CHECK(ctx, bvh.Settled());
+    const uint64_t version = bvh.Version();
+    const uint32_t uploads = shared->gpu.uploads, motions = shared->gpu.alphaMotionUploads;
+    (void)step(1.5f);
+    CHECK(ctx, bvh.Changes().empty() && bvh.Settled() && bvh.Version() == version);
+    const uint32_t low = std::min(index(4u), index(6u)), high = std::max(index(4u), index(6u));
+    CHECK_EQ(ctx, bvh.Instances()[low].alphaUvOffsetU, 0.75f);
+    CHECK_EQ(ctx, bvh.WideInstances()[high].alphaUvOffsetU, 0.75f);
+    CHECK_EQ(ctx, shared->gpu.uploads, uploads);
+    CHECK_EQ(ctx, shared->gpu.alphaMotionUploads, motions + 1u);
+    CHECK_EQ(ctx, device.uploads.size(), size_t(1));
+    if (device.uploads.size() == 1u)
+    {
+        CHECK(ctx, device.uploads[0].handle == shared->gpu.instances);
+        CHECK_EQ(ctx, device.uploads[0].offset, low * sizeof(collision::GpuBvhInstance));
+        CHECK_EQ(ctx, device.uploads[0].size, (high + 1u - low) * sizeof(collision::GpuBvhInstance));
+    }
+    // A ray through the holes: the left half of the texture is open, half a turn later it is closed.
+    collision::BvhAlphaContext alpha = resources.Alpha().CpuLayers();
+    alpha.uvs = bvh.AlphaUvs().data();
+    const auto blocked = [&] { return bvh.TraceAny(Vec3{ 12.2f, 0.2f, 1.f }, Vec3{ 0.f, 0.f, -1.f }, 0.f, 10.f, nullptr, &alpha); };
+    (void)step(2.f);
+    CHECK(ctx, !blocked());
+    (void)step(3.f);
+    CHECK(ctx, blocked());
+    // The time stands still: nothing to upload.
+    (void)step(3.f);
+    CHECK(ctx, device.uploads.empty());
+    // A failed upload is caught up with, whole.
+    device.fail = shared->gpu.instances;
+    CHECK(ctx, !step(4.f));
+    CHECK(ctx, !step(4.5f));
+    device.fail = {};
+    CHECK(ctx, step(5.f) == shared);
+    CHECK(ctx, device.uploads.size() == 1u && device.uploads[0].offset == 0u &&
+               device.uploads[0].size == 12u * sizeof(collision::GpuBvhInstance));
+
+    // Something else moves meanwhile: one change, and it is not the holes.
+    scene.SetLocalPosition(entities[0], Vec3{ 0.f, 5.f, 0.f });
+    scene.PropagateTransforms();
+    (void)step(5.5f);
+    CHECK(ctx, bvh.Changes().size() == 1u && bvh.Changes()[0].entity == entities[0].value);
+    CHECK_EQ(ctx, bvh.Instances()[index(4u)].alphaUvOffsetU, 0.75f);
+    CHECK_EQ(ctx, bvh.WideInstances()[index(4u)].alphaUvOffsetU, 0.75f);
+    // Other holes are a change.
+    materials.SetFloat(moving, "alphaCutoff", 0.4f);
+    scroll.nodes[0].uvScale = { 2.f, 2.f };
+    SetMaterialGraph(materials, moving, assets::CompileMaterialGraph(scroll), { leaf });
+    (void)step(5.6f);
+    CHECK_EQ(ctx, bvh.Changes().size(), size_t(2));
+    CHECK(ctx, !bvh.Changes().empty() && bvh.Changes()[0].kind == SceneBvhChangeKind::Appearance);
+    resources.Release(device);
     device.Shutdown();
 }
 
@@ -5505,6 +5830,8 @@ int RunGiTests()
          .Add("Scene BVH alpha test: CPU, wide and WARP against brute force", TestSceneBvhAlphaTest)
          .Add("Scene BVH opacity layers follow the materials", TestAlphaMaterials)
          .Add("Scene BVH opacity survives a second upload of the texture", TestAlphaMaterialsSharedTexture)
+         .Add("Scene BVH opacity of material graphs", TestAlphaMaterialsGraphs)
+         .Add("Scene BVH holes move without waking the scene", TestAnimatedAlpha)
          .Add("Surface cache trace kernel on WARP: deep trees, no hit lost", TestWideBvhDeepTreesOnWarp)
          .Add("Emitter selection on WARP: the strongest 64, the same every run", TestEmitterSelectionOnWarp)
          .Add("Radiance cache settles in a closed box (furnace, WARP)", TestSurfaceCacheFurnaceOnWarp)
