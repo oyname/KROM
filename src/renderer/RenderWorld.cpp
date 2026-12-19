@@ -118,6 +118,7 @@ namespace {
         && a.material == b.material
         && a.submeshIndex == b.submeshIndex
         && a.gpuVertexBuffer == b.gpuVertexBuffer
+        && a.geometryLod == b.geometryLod
         && a.gpuIndexBuffer == b.gpuIndexBuffer
         && a.gpuIndexCount == b.gpuIndexCount
         && a.gpuVertexStride == b.gpuVertexStride
@@ -191,6 +192,30 @@ void OptimizeRenderQueueForInstancing(RenderQueue& queue,
         const RenderPassSortMode passSortMode = RenderPassSort(renderPassRegistry, list.passId);
         MaterialHandle lastMaterial = MaterialHandle::Invalid();
         bool lastInstanced = false;
+
+        // Preserve the order of materials and of equal-LOD instances. Only
+        // regroup an otherwise mergeable opaque run, never transparent draws.
+        if (list.passId == StandardRenderPasses::Opaque() && passSortMode == RenderPassSortMode::FrontToBack)
+        {
+            for (auto begin = list.items.begin(); begin != list.items.end(); )
+            {
+                auto end = begin + 1;
+                bool mixed = false;
+                while (end != list.items.end() && end->mesh == begin->mesh && end->material == begin->material &&
+                       end->submeshIndex == begin->submeshIndex && end->gpuVertexBuffer == begin->gpuVertexBuffer &&
+                       !end->boneBuffer.IsValid() && end->hasGpuData())
+                {
+                    mixed |= begin->geometryLod != end->geometryLod;
+                    ++end;
+                }
+                if (mixed && CanMergeInstancedDraw(*begin, passSortMode, structuredPerObjectEnabled) &&
+                    UsesInstancedShader(*begin, materials))
+                    std::stable_sort(begin, end, [](const DrawItem& a, const DrawItem& b) {
+                        return a.geometryLod < b.geometryLod;
+                    });
+                begin = end;
+            }
+        }
 
         for (DrawItem item : list.items)
         {

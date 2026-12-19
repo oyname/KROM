@@ -33,7 +33,13 @@ public:
         bool graphicsQueue = false;
     };
 
-    // GPU-Repräsentation eines hochgeladenen Submesh
+    struct LodIndexBuffer
+    {
+        BufferHandle buffer{};
+        uint32_t count = 0u;
+        uint64_t revision = 0u;
+    };
+
     struct GpuMeshEntry
     {
         BufferHandle vertexBuffer;
@@ -194,7 +200,7 @@ public:
     // nullptr, wenn das Submesh keine Meshlets hat oder der Upload scheitert.
     [[nodiscard]] const GpuMeshletEntry* GetOrUploadMeshlets(
         MeshHandle mesh, uint32_t submeshIndex,
-        assets::AssetRegistry& registry);
+        assets::AssetRegistry& registry, uint32_t lod = 0u);
 
     // Meshlet-Debugansicht: Index-Buffer von Submeshes mit Meshlets in Meshlet-Reihenfolge,
     // jedes Meshlet auf kMeshletMaxTriangles aufgefüllt (Meshlet = SV_PrimitiveID / 124).
@@ -206,7 +212,7 @@ public:
     // the mesh's current geometryRevision, else nullptr. Only looks up: frame passes
     // must not upload (their copies would come after the frame's upload copies).
     [[nodiscard]] const GpuMeshletEntry* FindMeshlets(MeshHandle mesh, uint32_t submeshIndex,
-                                                      const assets::AssetRegistry& registry) const;
+                                                      const assets::AssetRegistry& registry, uint32_t lod = 0u) const;
     // Die Buffer des Meshlet-Pools (ungültig, solange nichts hochgeladen wurde).
     [[nodiscard]] const MeshletPoolBuffers& GetMeshletPool() const noexcept { return m_meshletPool; }
     // Asks the next CommitUploads, of whichever view comes first, to upload the
@@ -216,8 +222,18 @@ public:
     {
         MeshHandle mesh;
         uint32_t submeshIndex = 0u;
+        uint32_t lod = 0u;
+        bool operator==(const MeshletUploadRequest& rhs) const noexcept = default;
+        bool operator<(const MeshletUploadRequest& rhs) const noexcept
+        {
+            if (mesh.value != rhs.mesh.value) return mesh.value < rhs.mesh.value;
+            return submeshIndex == rhs.submeshIndex ? lod < rhs.lod : submeshIndex < rhs.submeshIndex;
+        }
     };
-    void RequestMeshletUpload(MeshHandle mesh, uint32_t submeshIndex);
+    // Each level shares the VB with LOD 0. Index data is independent of the vertex layout.
+    [[nodiscard]] LodIndexBuffer GetOrUploadLodIndices(MeshHandle mesh, uint32_t submeshIndex,
+                                                       uint32_t lod, const assets::AssetRegistry& registry);
+    void RequestMeshletUpload(MeshHandle mesh, uint32_t submeshIndex, uint32_t lod = 0u);
     // The requests since the last call, each submesh once.
     [[nodiscard]] std::vector<MeshletUploadRequest> ConsumeMeshletUploadRequests();
 
@@ -377,9 +393,16 @@ private:
     // Key enthält layoutHash, sodass verschiedene Layouts separate VBs erhalten.
     std::unordered_map<MeshCacheKey, GpuMeshEntry, MeshCacheKeyHash> m_meshCache;
 
-    // Meshlet-GPU-Cache, Key = (meshHandleValue << 32) | submeshIndex.
-    std::unordered_map<uint64_t, GpuMeshletEntry> m_meshletCache;
+    struct MeshletKeyHash
+    {
+        size_t operator()(const MeshletUploadRequest& k) const noexcept
+        {
+            return MeshCacheKeyHash{}({k.mesh.value, k.submeshIndex, k.lod});
+        }
+    };
+    std::unordered_map<MeshletUploadRequest, GpuMeshletEntry, MeshletKeyHash> m_meshletCache;
 
+    std::unordered_map<MeshletUploadRequest, LodIndexBuffer, MeshletKeyHash> m_lodIndexCache;
     Stats m_stats{};
     bool  m_meshletDebugOrder = false;
     struct MeshletPoolState
@@ -408,7 +431,7 @@ private:
     MeshletPoolState   m_meshletPoolState;
     std::vector<RetiringMeshletRanges> m_retiringMeshletRanges;
     std::mutex m_meshletRequestMutex;
-    std::vector<uint64_t> m_meshletUploadRequests;   // keys as m_meshletCache
+    std::vector<MeshletUploadRequest> m_meshletUploadRequests;   // keys as m_meshletCache
 };
 
 } // namespace engine::renderer

@@ -61,6 +61,10 @@ struct DrawItem
     bool       hasBounds = false;
     bool       realBounds = false;   // RenderProxy::realBounds (GPU occlusion only)
 
+    uint8_t geometryLod = 0u; // independent of material slot and visibility ID
+    uint32_t fullIndexCount = 0u;
+    float lodTolerance = 0.f; // object-space error matching this view's pixel budget
+
     [[nodiscard]] bool hasGpuData() const noexcept
     {
         return gpuVertexBuffer.IsValid() && gpuIndexBuffer.IsValid() && gpuIndexCount > 0u;

@@ -444,6 +444,7 @@ private:
     // BRDF options of the PBR shaders; filled from EditorState::shading.
     std::shared_ptr<renderer::addons::forward::ShadingSettings>  m_shadingSettings =
         std::make_shared<renderer::addons::forward::ShadingSettings>();
+    float m_meshLodErrorPixels = 0.75f;
     std::shared_ptr<renderer::addons::forward::GpuDrawSettings>  m_gpuDrawSettings =
         std::make_shared<renderer::addons::forward::GpuDrawSettings>();
     RenderTargetHandle                          m_previewRT;

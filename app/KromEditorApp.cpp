@@ -3516,6 +3516,7 @@ int KromEditorApp::Run(IAppScene& scene)
         }
 
         view.enableDepthPrepass = true;   // runs only when an add-on needs it
+        view.meshLodErrorPixels = m_meshLodErrorPixels;
         view.debugFlags = context.debugFlags | m_editorState.editorDebugFlags;
         if (m_editorState.editorDebugFlags != 0u)
             view.enableBloom = false;
@@ -3542,6 +3543,7 @@ int KromEditorApp::Run(IAppScene& scene)
             if (editorViewOffscreen)
                 editorOffscreenView = view;
             gameView.debugFlags = view.debugFlags;
+            gameView.meshLodErrorPixels = view.meshLodErrorPixels;
             view = gameView;
         }
         // Ansicht der Editor-Kamera dieses Frames (Gizmo-Linien, Partikel-Vorschau).

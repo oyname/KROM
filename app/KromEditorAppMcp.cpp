@@ -1464,6 +1464,9 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 }
                 AddSample(state.countSum, {
                     {"proxies", rs.totalProxyCount}, {"visibleProxies", rs.visibleProxyCount}, {"extractViews", rs.extractViews},
+                    {"lodFullTriangles", static_cast<double>(rs.lodFullTriangles)},
+                    {"lodTriangles", static_cast<double>(rs.lodTriangles)},
+                    {"lodReduced", rs.lodReduced}, {"lodInstanced", rs.lodInstanced},
                     {"opaqueDraws", rs.opaqueDraws}, {"transparentDraws", rs.transparentDraws},
                     {"shadowDraws", rs.shadowDraws}, {"shadowViews", rs.shadowPass.views},
                     {"shadowCasterDrawn", rs.shadowPass.drawn}, {"shadowCasterCulled", rs.shadowPass.culled},
@@ -1909,11 +1912,14 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         "of a few frames ago (candidates, phase1, phase2, occluded) once they exist. 'meshlets' adds the "
         "second stage (needs 'occlusion'): opaque objects with one instance and meshlets are culled per "
         "meshlet (frustum, back-facing cone, Hi-Z). 'path' selects auto, mesh, compute or direct. "
+        "'lod' enables automatic static geometry LOD, 'lodPixels' sets the projected error budget (0 disables it). "
+        "'lodMemory' adds CPU storage and the payload of all generated levels across loaded mesh assets. "
         "Unsupported draws fall back. Mesh shader draws and pipeline fallbacks are cumulative. The answer "
         "then gives meshletItems, meshletOverBudget and, a few frames old, meshletsTested, meshletsCulled, "
         "trianglesTested, trianglesDrawn. 'reset' drops the culling history. Viewport settings, not saved.",
         R"j({"type":"object","properties":{"indirect":{"type":"boolean"},"occlusion":{"type":"boolean"},)j"
         R"j("path":{"type":"string","enum":["auto","mesh","compute","direct"]},)j"
+        R"j("lodMemory":{"type":"boolean"},"lod":{"type":"boolean"},"lodPixels":{"type":"number","minimum":0,"maximum":4},)j"
         R"j("freeze":{"type":"boolean"},"meshlets":{"type":"boolean"},"reset":{"type":"boolean"}}})j",
         [this](McpCall& call) {
             renderer::IDevice* device = m_renderLoop.GetRenderSystem().GetDevice();
@@ -1937,6 +1943,15 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                                       path == "direct" ? Path::Direct : Path::Auto;
                     if (m_gpuDrawSettings->meshletPath.exchange(mode) != mode)
                         m_gpuDrawSettings->occlusionResetGeneration.fetch_add(1u);
+                }
+                const float current = m_meshLodErrorPixels > 0.f ? m_meshLodErrorPixels : 0.75f;
+                const bool enabled = call.ArgBool("lod", m_meshLodErrorPixels > 0.f);
+                const float pixels = static_cast<float>(
+                    std::clamp(call.ArgNumber("lodPixels", enabled ? current : 0.f), 0.0, 4.0));
+                if (m_meshLodErrorPixels != pixels)
+                {
+                    m_meshLodErrorPixels = pixels;
+                    m_gpuDrawSettings->occlusionResetGeneration.fetch_add(1u);
                 }
                 m_editorState.gpuIndirectOpaque = call.ArgBool("indirect", m_editorState.gpuIndirectOpaque);
                 m_gpuDrawSettings->indirectOpaque.store(m_editorState.gpuIndirectOpaque, std::memory_order_relaxed);
@@ -1975,6 +1990,37 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                           ",\"occluded\":" + std::to_string(g.occlusionOccluded.load());
             result += std::string(",\"meshlets\":") + (m_editorState.gpuMeshletCulling ? "true" : "false");
             using Path = renderer::addons::forward::MeshletPath;
+            result += std::string(",\"lod\":") + (m_meshLodErrorPixels > 0.f ? "true" : "false") +
+                      ",\"lodPixels\":" + std::to_string(m_meshLodErrorPixels);
+            if (call.ArgBool("lodMemory", false))
+            {
+                // Capacity includes unused vector space. Payload is the data if
+                // all levels were uploaded, not the device allocator's VRAM use.
+                uint64_t levels = 0, cpuBytes = 0, indices = 0, meshlets = 0;
+                m_assetRegistry.meshes.ForEach([&](auto, const auto& asset) {
+                    for (const auto& sub : asset.submeshes)
+                    {
+                        levels += sub.lods.size();
+                        cpuBytes += sub.lods.capacity() * sizeof(assets::MeshLod);
+                        const auto add = [&](const auto& buffer, uint64_t& payload) {
+                            cpuBytes += buffer.capacity() * sizeof(buffer[0]);
+                            payload += buffer.size() * sizeof(buffer[0]);
+                        };
+                        for (const auto& level : sub.lods)
+                        {
+                            add(level.indices, indices);
+                            add(level.meshlets.meshlets, meshlets);
+                            add(level.meshlets.bounds, meshlets);
+                            add(level.meshlets.meshletVertices, meshlets);
+                            add(level.meshlets.meshletTriangles, meshlets);
+                        }
+                    }
+                });
+                result += ",\"lodLevels\":" + std::to_string(levels) +
+                          ",\"lodCpuCapacityBytes\":" + std::to_string(cpuBytes) +
+                          ",\"lodIndexPayloadBytes\":" + std::to_string(indices) +
+                          ",\"lodMeshletPayloadBytes\":" + std::to_string(meshlets);
+            }
             const auto mode = g.meshletPath.load();
             const bool direct = mode == Path::Direct || !g.occlusionCulling.load();
             const auto mesh = direct || !g.meshletCulling.load() ? 0u : g.meshShaderItems.load();

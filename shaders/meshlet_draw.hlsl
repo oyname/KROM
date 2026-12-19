@@ -3,6 +3,20 @@
 #define KROM_DRAW_MESHLETS 1
 #include "meshlet_common.hlsl"
 
+// Every group of a draw, including all depth passes, makes the same
+// decision. flags.yzw address the coarser level in the same pool.
+MeshletJob SelectDrawLod(MeshletJob job)
+{
+    if (job.scale.y > 0.0f && job.scale.z <= job.scale.w)
+    {
+        job.meshletCount = uint(job.scale.y);
+        job.meshletFirst = job.flags.y;
+        job.vertexFirst = job.flags.z;
+        job.triangleByteOffset = job.flags.w;
+    }
+    return job;
+}
+
 struct MeshPayload
 {
     uint job;
@@ -24,7 +38,7 @@ groupshared uint survivors;
 [numthreads(32, 1, 1)]
 void main(uint lane : SV_GroupIndex, uint3 group : SV_GroupID)
 {
-    const MeshletJob job = gJobs[draw.job];
+    const MeshletJob job = SelectDrawLod(gJobs[draw.job]);
     const uint record = RecordAddress(draw.region, job.itemIndex);
     if (lane == 0u)
     {
@@ -66,7 +80,7 @@ KROM_BUFFER_SRV(ByteAddressBuffer, vertexData, 6);
 void main(uint lane : SV_GroupIndex, uint3 group : SV_GroupID, in payload MeshPayload data,
           out vertices VSOutput vertices[64], out indices uint3 triangles[124])
 {
-    const MeshletJob job = gJobs[data.job];
+    const MeshletJob job = SelectDrawLod(gJobs[data.job]);
     const Meshlet m = gMeshlets[job.meshletFirst + data.local[group.x]];
     SetMeshOutputCounts(m.vertexCount, m.triangleCount);
     for (uint i = lane; i < m.vertexCount; i += 32u)

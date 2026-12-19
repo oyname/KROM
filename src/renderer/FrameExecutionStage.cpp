@@ -632,10 +632,23 @@ bool FrameExecutionStage::Execute(const FrameExecutionStageContext& context,
     uint32_t instancedDraws = 0u;
     uint32_t instancedObjects = 0u;
     uint32_t instancingSavedDraws = 0u;
+    result.stats.lodFullTriangles = result.stats.lodTriangles = 0u;
+    result.stats.lodReduced = result.stats.lodInstanced = 0u;
     for (const DrawList& list : context.snapshot.GetQueue().GetLists())
     {
         for (const DrawItem& item : list.items)
         {
+            if (list.passId == StandardRenderPasses::Opaque())
+            {
+                result.stats.lodFullTriangles += uint64_t(item.fullIndexCount / 3u) * item.instanceCount;
+                result.stats.lodTriangles += uint64_t(item.gpuIndexCount / 3u) * item.instanceCount;
+                if (item.geometryLod)
+                {
+                    result.stats.lodReduced += item.instanceCount;
+                    if (item.instanceCount > 1u)
+                        result.stats.lodInstanced += item.instanceCount;
+                }
+            }
             if (item.instanceCount <= 1u)
                 continue;
             ++instancedDraws;

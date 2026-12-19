@@ -147,6 +147,17 @@ public:
             bool coneAllowed = false;
             uint32_t meshVariant = 0u;
             uint32_t uvOffset = 0u;
+            // Optional second level for a task shader. Indexed fallback and
+            // compute always use the selected entry above.
+            struct TaskLevel
+            {
+                uint32_t meshletFirst = 0u;
+                uint32_t vertexFirst = 0u;
+                uint32_t triangleByteOffset = 0u;
+                uint32_t count = 0u;
+            };
+            TaskLevel fine, coarse;
+            float coarseError = 0.f;
         };
         std::vector<MeshletSource> meshlets;
         struct MeshletPool

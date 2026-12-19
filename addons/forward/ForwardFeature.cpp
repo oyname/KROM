@@ -77,16 +77,17 @@ namespace engine::renderer::addons::forward {
             // FindMeshlets returns only entries of the current pool.
             const GpuResourceRuntime::MeshletPoolBuffers& pool = gpu->GetMeshletPool();
             input.meshletPool = { pool.meshlets, pool.bounds, pool.vertices, pool.triangles };
-            const bool tryMesh = device.MaxMeshTaskGroups() &&
-                settings->meshletPath.load(std::memory_order_relaxed) != MeshletPath::Compute;
+            const auto path = settings->meshletPath.load(std::memory_order_relaxed);
+            const bool tryMesh = device.MaxMeshTaskGroups() && path != MeshletPath::Compute;
             for (size_t i = 0u; i < list.items.size(); ++i)
             {
                 const DrawItem& item = list.items[i];
                 if (!input.cullable[i] || item.instanceCount != 1u || item.boneBuffer.IsValid() ||
+                    PreferIndexedLod(path, item.geometryLod, item.gpuIndexCount) ||
                     item.firstInstance >= queue.instanceObjectConstants.size())
                     continue;
                 const GpuResourceRuntime::GpuMeshletEntry* entry =
-                    gpu->FindMeshlets(item.mesh, item.submeshIndex, *registry);
+                    gpu->FindMeshlets(item.mesh, item.submeshIndex, *registry, item.geometryLod);
                 const MaterialRuntimeDesc* material =
                     MaterialRuntimeBridge::GetRuntimeDesc(*runtime.material.materials, item.material);
                 if (!entry)
@@ -95,7 +96,7 @@ namespace engine::renderer::addons::forward {
                     const assets::MeshAsset* mesh = registry->meshes.Get(item.mesh);
                     if (mesh && item.submeshIndex < mesh->submeshes.size() &&
                         !mesh->submeshes[item.submeshIndex].meshlets.Empty())
-                        gpu->RequestMeshletUpload(item.mesh, item.submeshIndex);
+                        gpu->RequestMeshletUpload(item.mesh, item.submeshIndex, item.geometryLod);
                     continue;
                 }
                 if (!material)
@@ -110,6 +111,32 @@ namespace engine::renderer::addons::forward {
                             device.GetMaxShaderBufferBytes())
                         src.meshVariant = MeshVertexVariant(shader->sourceCode, material->vertexLayout,
                                                            item.gpuVertexStride, src.uvOffset);
+                }
+                // Supply adjacent levels to the task shader. The indexed draw
+                // remains usable on a pipeline miss, even mid-transition.
+                if (src.meshVariant && item.geometryLod && item.lodTolerance > 0.f)
+                {
+                    const auto& levels = registry->meshes.Get(item.mesh)->submeshes[item.submeshIndex].lods;
+                    const uint32_t fine = (item.geometryLod - 1u) / 2u * 2u + 1u;
+                    const uint32_t coarse = fine + 1u;
+                    if (coarse <= levels.size())
+                    {
+                        const uint32_t other = item.geometryLod == fine ? coarse : fine;
+                        const auto* adjacent = gpu->FindMeshlets(item.mesh, item.submeshIndex, *registry, other);
+                        if (!adjacent)
+                            gpu->RequestMeshletUpload(item.mesh, item.submeshIndex, other);
+                        else if (adjacent->fitsMeshShader &&
+                                 (adjacent->meshletCount + 31u) / 32u <= device.MaxMeshTaskGroups())
+                        {
+                            const auto level = [](const GpuResourceRuntime::GpuMeshletEntry& e) {
+                                return GpuOcclusion::FrameInput::MeshletSource::TaskLevel{
+                                    e.meshletFirst, e.vertexFirst, e.triangleByteOffset, e.meshletCount};
+                            };
+                            src.fine = level(item.geometryLod == fine ? *entry : *adjacent);
+                            src.coarse = level(item.geometryLod == coarse ? *entry : *adjacent);
+                            src.coarseError = levels[coarse - 1u].error;
+                        }
+                    }
                 }
                 src.meshletFirst = entry->meshletFirst;
                 src.vertexFirst = entry->vertexFirst;

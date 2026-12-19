@@ -934,6 +934,11 @@ void TestMeshPathSelection(test::TestContext& ctx)
     p.meshOutputPerVertexGranularity = 256u;
     CHECK_EQ(ctx, MeshTaskGroupLimit(true, true, p), 0u);
     using Mode = mc::MeshletPath;
+    CHECK(ctx, mc::PreferIndexedLod(Mode::Auto, 1u, 3072u));
+    CHECK(ctx, !mc::PreferIndexedLod(Mode::Auto, 1u, 3075u));
+    CHECK(ctx, !mc::PreferIndexedLod(Mode::Auto, 0u, 3072u));
+    CHECK(ctx, !mc::PreferIndexedLod(Mode::Mesh, 2u, 96u));
+    CHECK(ctx, !mc::PreferIndexedLod(Mode::Compute, 2u, 96u));
     CHECK_EQ(ctx, mc::MeshDrawGroups(Mode::Auto, 32u, 1u), 1u);
     CHECK_EQ(ctx, mc::MeshDrawGroups(Mode::Mesh, 33u, 1u), 0u);
     CHECK_EQ(ctx, mc::MeshDrawGroups(Mode::Mesh, 33u, 2u), 2u);

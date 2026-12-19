@@ -180,13 +180,84 @@ bool BuildMeshlets(const SubMeshData& subMesh, SubMeshMeshlets& out, const Meshl
     return true;
 }
 
+namespace {
+
+// Rebuild from LOD 0 at each target so the error is relative to the original.
+// Preserve open boundaries (including material borders) and reuse the exact
+// vertex stream. No change to the kmesh format or to physics and ray queries.
+void BuildLods(SubMeshData& sub, const MeshletBuildOptions& options)
+{
+    const size_t vertices = sub.positions.size() / 3u;
+    const size_t triangles = sub.indices.size() / 3u;
+    if (triangles < kMeshletMinSubmeshTriangles || IsSkinned(sub) ||
+        !HasValidGeometry(sub) || !sub.colors.empty() ||
+        !std::all_of(sub.positions.begin(), sub.positions.end(), [](float x) { return std::isfinite(x); }))
+        return;
+
+    constexpr size_t stride = sizeof(float) * 3u;
+    const float extent = meshopt_simplifyScale(sub.positions.data(), vertices, stride);
+    if (!(extent > 0.f) || !std::isfinite(extent))
+        return;
+
+    const bool normals = sub.normals.size() == vertices * 3u;
+    const bool uv = sub.uvs.size() == vertices * 2u;
+    constexpr float weights[] = {0.025f, 0.025f, 0.025f, 0.1f, 0.1f};
+    std::vector<float> attributes(vertices * 5u, 0.f);
+    for (size_t i = 0; i < vertices; ++i)
+    {
+        if (normals) std::copy_n(&sub.normals[i * 3u], 3u, &attributes[i * 5u]);
+        if (uv) std::copy_n(&sub.uvs[i * 2u], 2u, &attributes[i * 5u + 3u]);
+    }
+    if (!std::all_of(attributes.begin(), attributes.end(), [](float x) { return std::isfinite(x); }))
+        return;
+
+    SubMeshData scratch;
+    scratch.positions = sub.positions;
+    size_t previous = sub.indices.size();
+    for (const size_t divisor : {2u, 5u, 14u, 48u})
+    {
+        const size_t target = std::max<size_t>(32u, triangles / divisor) * 3u;
+        if (target >= previous)
+            continue;
+        scratch.indices.resize(sub.indices.size());
+        float relative = 0.f;
+        const size_t count = meshopt_simplifyWithAttributes(
+            scratch.indices.data(), sub.indices.data(), sub.indices.size(), sub.positions.data(),
+            vertices, stride, attributes.data(), 5u * sizeof(float), weights, 5u, nullptr,
+            target, 0.12f, meshopt_SimplifyLockBorder, &relative);
+        if (!count || count >= previous - previous / 10u || !std::isfinite(relative))
+            break;
+        scratch.indices.resize(count);
+        MeshLod level;
+        // A flat mesh can have zero geometric error. Keep dense geometry up
+        // close for interpolation, and avoid using tiny triangles at distance.
+        const float floor = 0.0025f * static_cast<float>(divisor);
+        level.error = std::max(relative, floor) * extent;
+        if (!sub.lods.empty())
+            level.error = std::max(level.error, sub.lods.back().error);
+        if (!BuildMeshlets(scratch, level.meshlets, options))
+            break;
+        level.indices.assign(scratch.indices.begin(), scratch.indices.end());
+        sub.lods.push_back(std::move(level));
+        previous = count;
+        if (count > target + target / 10u)
+            break; // reached a topology or error limit
+    }
+}
+
+} // namespace
+
 bool EnsureMeshlets(SubMeshData& subMesh, const MeshletBuildOptions& options)
 {
-    if (!subMesh.meshlets.Empty())
-        return true;
-    if (!IsMeshletEligible(subMesh, options))
-        return false;
-    return BuildMeshlets(subMesh, subMesh.meshlets, options);
+    if (subMesh.meshlets.Empty())
+    {
+        subMesh.lods.clear();
+        if (!IsMeshletEligible(subMesh, options) || !BuildMeshlets(subMesh, subMesh.meshlets, options))
+            return false;
+    }
+    if (subMesh.lods.empty())
+        BuildLods(subMesh, options);
+    return true;
 }
 
 uint32_t EnsureMeshlets(std::vector<SubMeshData>& subMeshes, const MeshletBuildOptions& options)

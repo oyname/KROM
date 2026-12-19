@@ -66,3 +66,45 @@ In dieser Ansicht lieferte Mesh rund 10,4 % mehr FPS. Die CPU benötigte für di
 Bei je drei Läufen über 120 Frames lag der Median bei 11,6 FPS für Compute und 22,1 FPS für Mesh. Die GPU-Zeit betrug 25,89 bzw. 21,28 ms. Die separate GPU-Timeline über acht Frames ergab 23,98 bzw. 21,86 ms für den Grafik-Command-Buffer. Beim Anlaufen des Mesh-Pfads wurden 1.080 Pipeline-Rückfälle gezählt. Der Zähler blieb während aller Messläufe konstant. Ohne Validierung blieb er bei null. Kein Meshlet-Job überschritt das Budget.
 
 Bei den Projekteinstellungen unterschieden sich im ersten Bildpaar 2.608 von 895.680 Pixeln um mehr als vier RGB-Stufen. Zwei Aufnahmen desselben Pfads unterschieden sich an 2.429 bzw. 1.031 Pixeln. Im Vergleich der Medianbilder aus je neun Aufnahmen lagen 374 Pixel über der Schwelle. An vier Pixeln lagen die beobachteten Wertebereiche mindestens eines Kanals um mehr als vier Stufen auseinander. Die Ursache dieser Restabweichung ist offen.
+
+## Automatische Detailstufen für statische Meshes
+
+Beim Laden erzeugt `EnsureMeshlets` mit meshoptimizer bis zu vier vereinfachte Indexlisten und die zugehörigen Meshlets pro geeignetem Teilmodell. Alle Stufen referenzieren dieselben Vertices. Offene Ränder bleiben fixiert. Der Fehler wird relativ zum Original ermittelt, mit Gewichtung für Normalen und UVs. Bestehende `.kmesh`-Dateien bleiben lesbar. Die zusätzlichen Stufen werden beim Laden neu erzeugt. Das kostet Ladezeit und RAM.
+
+Die Auswahl berücksichtigt Auflösung, Projektion ohne TAA-Versatz, vordere Grenze der Welt-Bounding-Box, Abstand zur Bildmitte und Skalierung. Standard sind 0,75 Pixel geschätzter Fehler. Das ist keine Garantie für identische Pixel an Kanten. Mit `gpu_draw_settings` lässt sich der Wert über `lodPixels` zwischen 0 und 4 einstellen. `lod:false` oder 0 zeichnet die Originalgeometrie. Der Schalter gibt bereits angelegte Daten nicht frei.
+
+Die CPU wählt die Stufe vor dem Instancing. Nahe und entfernte Instanzen desselben Modells können unterschiedliche Stufen nutzen. Gleiche Stufen werden innerhalb kompatibler Gruppen zusammengefasst. Für einzelne Mesh-Draws kann der Task-Shader zwischen zwei benachbarten Stufen im Pool wählen. Dafür verwendet er denselben Fehlerwert wie die CPU. Die Auswahl gilt auch für die Tiefenpässe. Im Modus `auto` werden vereinfachte Teilmodelle mit höchstens 1.024 Dreiecken direkt über ihren Indexpuffer gezeichnet. Die Verdeckungsprüfung pro Objekt bleibt aktiv. Bei erzwungenem `mesh` und `compute` entfällt diese Schwelle.
+
+Der indexierte Pfad funktioniert auch ohne Mesh-Shader. Bei fehlendem LOD-Indexpuffer bleibt die volle Geometrie erhalten. Berücksichtigt werden opake Dreieckslisten mit den markierten Standardshadern. Unter anderem behalten Skinning, Vertexfarben, Alpha-Test, eigene Vertextransformationen, Meshlet-Debugansicht sowie Teilmodelle unter 256 Dreiecken die Originalgeometrie. Die Geometrie für Schatten, Physik und GI bleibt unverändert.
+
+### Level 3 mit 500 Drachen und 500 Autos
+
+MCP im unsichtbaren Vulkan-Editor, GTX 1660, 1244 × 720, unbegrenzte Bildrate, normale Projektbeleuchtung, keine Validierung während der Zeitmessung. Isolierte Szenenkopie mit stillstehenden Modellen. Startkamera am Ursprung. Fernkamera bei (114,874 / 56,1573 / −158,24), Quaternion (−0,088088 / 0,885252 / 0,187198 / 0,416565), FOV 60°.
+
+Je Kamera im selben Build abwechselnd LOD aus, an, an, aus. Je Lauf mindestens 36 Frames Aufwärmzeit und 90 Messframes. Die FPS ergeben sich aus der mittleren Framezeit je Lauf. Bei Zeiten zählt der Median je Lauf. Angegeben ist jeweils der Mittelwert der zwei Läufe. Die Geometriezeit umfasst beide Culling- und Tiefenpässe sowie den Opaque-Pass.
+
+| Kamera und Modus | FPS aus → an | GPU gesamt in ms | GPU Geometrie in ms | CPU Befehlsaufzeichnung in ms |
+|---|---:|---:|---:|---:|
+| Start, Auto | 39,2 → 51,5 | 23,47 → 18,63 | 9,98 → 5,41 | 13,14 → 12,09 |
+| Ferne, Auto | 64,2 → 73,0 | 11,92 → 8,06 | 6,81 → 3,16 | 12,70 → 10,51 |
+| Ferne, Compute | 72,1 → 74,6 | 12,51 → 6,35 | 7,76 → 1,82 | 10,93 → 10,52 |
+| Ferne, direkt | 95,7 → 93,4 | 9,60 → 5,65 | 4,95 → 1,25 | 7,86 → 7,95 |
+
+Die erzwungenen Pfade wurden vor Einführung der nur für Auto geltenden Schwelle gemessen. Ohne diese Schwelle sank in der Fernansicht die GPU-Zeit bei Auto von 10,54 auf 7,22 ms, während die Bildrate von 70,6 auf 69,3 FPS fiel. Beim direkten Zeichnen sinkt die GPU-Zeit deutlich, die Bildrate fällt leicht. In der Fernansicht verdecken sich kaum Objekte. Der direkte Pfad umgeht auch die GPU-Verdeckungsprüfung.
+
+Ein einzelner Referenzlauf mit dem alten Editor vor dem Umbau ergab 42,2 FPS am Start und 52,4 FPS in der Ferne. Die CPU-Zeiten schwankten zwischen Sitzungen, und der Editor rundete die gespeicherte Fernkamera beim Laden geringfügig. Der Vergleich in der Tabelle verwendet innerhalb jeder Folge exakt dieselbe Kameratransformation.
+
+| Vor der GPU-Sichtprüfung | Originaldreiecke | Ausgewählte Dreiecke | Reduzierte Teilmodellinstanzen | Davon in Instanzgruppen | Opaque-Draws aus → an |
+|---|---:|---:|---:|---:|---:|
+| Start | 7.694.360 | 1.786.240 | 1.465 | 1.140 | 485 → 487 |
+| Ferne | 6.858.660 | 1.094.690 | 1.361 | 1.000 | 485 → 490 |
+
+Bei deaktivierter Erweiterung meldete Auto in der Fernansicht 0 Mesh- und 121 Compute-Jobs mit derselben Dreieckszahl wie oben. Auch der direkte Pfad lief ohne Erweiterung. Die Vulkan-Validierung meldete in beiden Konfigurationen keine Fehler. Dieser Test auf derselben GTX 1660 simuliert die fehlende Erweiterung. Er misst keine andere Grafikkarte.
+
+### Bild und Speicher
+
+Ohne GI, SSR, GTAO, Kontaktschatten, TAA und Mehrfachabtastung waren die Fernbilder mit LOD in den Modi Auto, Mesh, Compute und direkt RGB-identisch. Zwischen Original und LOD unterschieden sich dabei 12.015 von 895.680 Pixeln um mehr als vier Stufen in mindestens einem Kanal (1,34 %). Der mittlere absolute Unterschied betrug 0,32 von 255 pro Kanal. Mit den Projekteinstellungen waren es im ersten Fernbildpaar 15.985 Pixel, bei zwei Aufnahmen ohne LOD 3.438 Pixel.
+
+Mit `gpu_draw_settings` und `lodMemory:true` wurden für alle geladenen Mesh-Assets 16 zusätzliche Stufen mit 250.616 Byte CPU-Vektorkapazität gemessen. Darin stecken 150.696 Byte Indizes und 97.872 Byte Meshlet-Daten. Die Daten werden pro Teilmodell geteilt. Die GPU lädt Stufen nach Bedarf. Der tatsächliche VRAM-Verbrauch hängt unter anderem von Poolgrößen und Ausrichtung ab.
+
+Die separaten Compute-Indexpuffer A/B belegten im frischen Fernlauf mit LOD 25.504.560 Byte, bei voller Geometrie 166.093.200 Byte. Nach erneutem Einschalten von LOD blieben die größeren Puffer reserviert. Der reine Mesh-Pfad brauchte keine A/B-Puffer. Diese Werte betreffen nur die genannten Daten und erlauben keine Aussage zum gesamten VRAM-Verbrauch.

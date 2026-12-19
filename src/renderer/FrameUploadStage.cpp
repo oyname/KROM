@@ -1,10 +1,12 @@
 #include "renderer/FrameUploadStage.hpp"
+#include "renderer/MeshLod.hpp"
 #include "renderer/runtime/MaterialRuntimeBridge.hpp"
 #include "renderer/runtime/MaterialRuntimeDesc.hpp"
 #include "renderer/RenderFrameConstants.hpp"
 #include "core/Debug.hpp"
 #include <cstring>
 #include <functional>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -100,12 +102,18 @@ bool FrameUploadStage::CommitUploads(const FrameUploadStageContext& context,
     {
         // Frame-lokaler Cache: vermeidet doppelte GetOrUploadMesh-Aufrufe für
         // dasselbe (Mesh, Material)-Paar über opaque- und shadow-Listen hinweg.
-        // Key = (mesh.value << 32) | material.value — eindeutig pro Layout-Kombination.
-        std::unordered_map<FrameMeshCacheKey,
-                           const GpuResourceRuntime::GpuMeshEntry*,
-                           FrameMeshCacheKeyHash> frameLocalMeshCache;
+        struct Binding
+        {
+            const GpuResourceRuntime::GpuMeshEntry* gpu = nullptr;
+            const assets::SubMeshData* lodSource = nullptr;
+        };
+        std::unordered_map<FrameMeshCacheKey, Binding, FrameMeshCacheKeyHash> frameLocalMeshCache;
         frameLocalMeshCache.reserve(64);
 
+        auto& q = context.snapshot.GetQueue();
+        const auto& screen = context.frameData.frameConstants.screenSize;
+        const bool lodEnabled = context.view.meshLodErrorPixels > 0.f &&
+            !context.gpuRuntime.GetMeshletDebugOrder();
         auto bindGpuBuffers = [&](DrawList& list)
         {
             for (auto& item : list.items)
@@ -113,42 +121,66 @@ bool FrameUploadStage::CommitUploads(const FrameUploadStageContext& context,
                 if (!item.mesh.IsValid())
                     continue;
 
-                // Key: Bits 63-32 = mesh, Bits 31-8 = material, Bits 7-0 = submesh.
-                // Eindeutig pro (Mesh, Vertex-Layout, Submesh)-Kombination.
-                const FrameMeshCacheKey cacheKey{
-                    item.mesh.value,
-                    item.material.value,
-                    item.submeshIndex
-                };
-                auto cacheIt = frameLocalMeshCache.find(cacheKey);
-                if (cacheIt != frameLocalMeshCache.end())
+                const FrameMeshCacheKey cacheKey{item.mesh.value, item.material.value, item.submeshIndex};
+                auto [it, added] = frameLocalMeshCache.try_emplace(cacheKey);
+                auto& binding = it->second;
+                if (added)
                 {
-                    const GpuResourceRuntime::GpuMeshEntry* cached = cacheIt->second;
-                    if (!cached) continue;
-                    item.gpuVertexBuffer = cached->vertexBuffer;
-                    item.gpuIndexBuffer  = cached->indexBuffer;
-                    item.gpuIndexCount   = cached->indexCount;
-                    item.gpuVertexStride = cached->vertexStride;
-                    continue;
+                    const auto* mat = MaterialRuntimeBridge::GetRuntimeDesc(context.materials, item.material);
+                    binding.gpu = (mat && !mat->vertexLayout.attributes.empty())
+                        ? context.gpuRuntime.GetOrUploadMesh(item.mesh, item.submeshIndex, mat->vertexLayout, *assetReg)
+                        : context.gpuRuntime.GetOrUploadMesh(item.mesh, item.submeshIndex, *assetReg);
+                    const auto* asset = assetReg->meshes.Get(item.mesh);
+                    if (lodEnabled && asset && item.submeshIndex < asset->submeshes.size() &&
+                        mat && mat->topology == PrimitiveTopology::TriangleList &&
+                        !HasFlag(MaterialRuntimeBridge::BuildShaderVariantFlags(context.materials, item.material),
+                                 ShaderVariantFlag::AlphaTest))
+                    {
+                        const auto& sub = asset->submeshes[item.submeshIndex];
+                        const auto* shader = assetReg->shaders.Get(mat->vertexShader);
+                        if (!sub.lods.empty() && sub.boneIndices.empty() && sub.boneWeights.empty() && shader)
+                        {
+                            const auto source = std::string_view(shader->sourceCode).substr(0, 128);
+                            if (source.find("// KROM_MESH_VARIANT_PBR") != source.npos ||
+                                source.find("// KROM_MESH_VARIANT_LIT") != source.npos ||
+                                source.find("// KROM_MESH_VARIANT_UNLIT") != source.npos)
+                                binding.lodSource = &sub;
+                        }
+                    }
                 }
-
-                const MaterialRuntimeDesc* matRuntime = MaterialRuntimeBridge::GetRuntimeDesc(context.materials, item.material);
-                const GpuResourceRuntime::GpuMeshEntry* gpuMesh =
-                    (matRuntime && !matRuntime->vertexLayout.attributes.empty())
-                    ? context.gpuRuntime.GetOrUploadMesh(item.mesh, item.submeshIndex, matRuntime->vertexLayout, *assetReg)
-                    : context.gpuRuntime.GetOrUploadMesh(item.mesh, item.submeshIndex, *assetReg);
-
-                frameLocalMeshCache.emplace(cacheKey, gpuMesh);
+                const auto* gpuMesh = binding.gpu;
                 if (!gpuMesh)
                     continue;
                 item.gpuVertexBuffer = gpuMesh->vertexBuffer;
                 item.gpuIndexBuffer  = gpuMesh->indexBuffer;
                 item.gpuIndexCount   = gpuMesh->indexCount;
+                item.fullIndexCount  = gpuMesh->indexCount;
                 item.gpuVertexStride = gpuMesh->vertexStride;
+                item.geometryLod = 0u;
+                item.lodTolerance = 0.f;
+
+                // Only static opaque draws. Shadow projections and custom
+                // displacement need different error bounds.
+                if (!binding.lodSource || list.passId != StandardRenderPasses::Opaque() ||
+                    item.boneBuffer.IsValid() || item.cbOffset >= q.objectConstants.size())
+                    continue;
+
+                const float tolerance = MeshLodTolerance(context.view, screen[0], screen[1], item,
+                                                         q.objectConstants[item.cbOffset].worldMatrix);
+                const uint8_t level = SelectMeshLod(*binding.lodSource, tolerance);
+                if (level != 0u)
+                {
+                    const auto ib = context.gpuRuntime.GetOrUploadLodIndices(item.mesh, item.submeshIndex, level, *assetReg);
+                    if (!ib.buffer.IsValid() || !ib.count)
+                        continue; // full detail if the optional index buffer is unavailable
+                    item.geometryLod = level;
+                    item.gpuIndexBuffer = ib.buffer;
+                    item.gpuIndexCount = ib.count;
+                }
+                item.lodTolerance = tolerance;
             }
         };
 
-        auto& q = context.snapshot.GetQueue();
         for (DrawList& list : q.GetLists())
             bindGpuBuffers(list);
 
@@ -158,7 +190,7 @@ bool FrameUploadStage::CommitUploads(const FrameUploadStageContext& context,
         // may be another view's.
         for (const GpuResourceRuntime::MeshletUploadRequest& request :
              context.gpuRuntime.ConsumeMeshletUploadRequests())
-            (void)context.gpuRuntime.GetOrUploadMeshlets(request.mesh, request.submeshIndex, *assetReg);
+            (void)context.gpuRuntime.GetOrUploadMeshlets(request.mesh, request.submeshIndex, *assetReg, request.lod);
         OptimizeRenderQueueForInstancing(q,
                                          context.materials,
                                          context.renderPassRegistry,

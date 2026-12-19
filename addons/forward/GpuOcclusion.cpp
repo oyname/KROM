@@ -1031,7 +1031,8 @@ void GpuOcclusion::RecordMeshletPhase1(IDevice& device, ICommandList& cmd, View&
         if (!in.cullable[i] || item.instanceCount != 1u || src.meshletCount == 0u || src.triangleCount == 0u ||
             src.triangleCount > item.gpuIndexCount / 3u)
             continue;
-        const uint32_t groups = MeshDrawGroups(mode, src.meshletCount, maxGroups);
+        const auto tasks = std::max({src.meshletCount, src.fine.count, src.coarse.count});
+        const uint32_t groups = MeshDrawGroups(mode, tasks, maxGroups);
         if (groups && src.meshVariant > 0u && src.meshVariant < m_gpu->drawShaders.size())
         {
             const MeshShaderPair pair{ drawShader(0u), drawShader(src.meshVariant) };
@@ -1138,6 +1139,21 @@ void GpuOcclusion::RecordMeshletPhase1(IDevice& device, ICommandList& cmd, View&
         job.firstIndex = src.uvOffset;
         job.capacity = items[i].gpuVertexStride;
         (void)MeshletJobSetObject(job, src.world, src.coneAllowed, coneView);
+        if (src.coarse.count)
+        {
+            // Use the reserved lanes of the existing 128-byte job. Counts
+            // are bounded to 24 bits by the meshlet pool, exact in a float.
+            job.meshletFirst = src.fine.meshletFirst;
+            job.vertexFirst = src.fine.vertexFirst;
+            job.triangleByteOffset = src.fine.triangleByteOffset;
+            job.meshletCount = src.fine.count;
+            job.pad[0] = src.coarse.meshletFirst;
+            job.pad[1] = src.coarse.vertexFirst;
+            job.pad[2] = src.coarse.triangleByteOffset;
+            job.scale[1] = static_cast<float>(src.coarse.count);
+            job.scale[2] = src.coarseError;
+            job.scale[3] = items[i].lodTolerance;
+        }
         draw.job = static_cast<uint32_t>(ms.cpuJobs.size());
         ms.cpuJobs.push_back(job);
     }

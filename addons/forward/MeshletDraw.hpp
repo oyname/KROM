@@ -47,6 +47,13 @@ inline uint32_t MeshVertexVariant(std::string_view source, const VertexLayout& l
     return position && normal && tangent && uv ? variant : 0u;
 }
 
+// A small simplified draw often costs more to dispatch and cull than
+// to draw indexed. Keep object occlusion and honour explicit path tests.
+inline bool PreferIndexedLod(MeshletPath path, uint8_t level, uint32_t indexCount) noexcept
+{
+    return path == MeshletPath::Auto && level != 0u && indexCount <= 3u * 1024u;
+}
+
 inline uint32_t MeshDrawGroups(MeshletPath mode, uint32_t count, uint32_t limit) noexcept
 {
     if (!count || mode == MeshletPath::Compute || mode == MeshletPath::Direct)
