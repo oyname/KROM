@@ -10,7 +10,7 @@
 //                            (shaders/scene_bvh_trace.hlsl, package 2), and
 //                            the resolve for shading into kSurfaceCacheGiResource
 //                            (half resolution, opaque input on
-//                            TexSlots::GlobalIllumination, package 4)
+//                            engine::renderer::bindings::surface_cache::kIrradianceTexture, package 4)
 //   SurfaceCacheOverlayPass  (AfterPostProcess) shows the debug view over the
 //                            finished image, blended by SurfaceCacheSettings::overlay
 //
@@ -44,7 +44,7 @@ extern const char* const kGatherPlaceNames[2];
 // Render-graph resource of the GI texture the PBR shaders read (RGBA32F).
 inline constexpr std::string_view kSurfaceCacheGiResource = "SurfaceCacheGI";
 // Far shadows of the sun (shaders/surface_cache_far_shadow.hlsl), read by the
-// opaque pass on TexSlots::FarShadow.
+// opaque pass on engine::renderer::bindings::surface_cache::kFarShadowTexture.
 inline constexpr std::string_view kSurfaceCacheFarShadowResource = "SurfaceCacheFarShadow";
 
 // The light the far shadows belong to: the first directional light with
@@ -97,6 +97,7 @@ public:
         : m_resources(std::move(resources)) {}
 
     uint32_t  GetContributorId() const noexcept override { return 0x5CAC0001u; }
+    PipelineCapabilities RequiredInputs() const noexcept override { return {.depthPrepass = true}; }
     PassPhase GetPhase()         const noexcept override { return PassPhase::AfterDepthPrepass; }
     bool      DeclaresResource(std::string_view name) const noexcept override;
     uint64_t  GetStructureRevision() const noexcept override;
@@ -117,6 +118,7 @@ public:
         : m_resources(std::move(resources)) {}
 
     uint32_t  GetContributorId() const noexcept override { return 0x5CAC0002u; }
+    PipelineCapabilities RequiredInputs() const noexcept override { return {.depthPrepass = true}; }
     PassPhase GetPhase()         const noexcept override { return PassPhase::AfterPostProcess; }
     uint64_t  GetStructureRevision() const noexcept override;
     void      BuildPass(const PassBuildContext& ctx) const override;

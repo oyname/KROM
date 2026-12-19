@@ -675,8 +675,10 @@ void SetAssetRoot(const std::filesystem::path& path)
     state.assetRoot = path;
     state.prefabCache.clear();   // relative asset paths of the cached prefabs refer to the old root
     state.game.SetAssetRoot(path);
+#ifndef KROM_NO_PROBES
     if (state.render.probeRuntime)
         state.render.probeRuntime->SetAssetRoot(PathToUtf8(path));
+#endif
     if (state.assetPipeline)
         state.assetPipeline->SetAssetRoot(path);
 

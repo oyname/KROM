@@ -164,8 +164,12 @@ void TestLateUpdateSeesPhysicsPoseOfFrame(test::TestContext& ctx)
         CHECK(ctx, lastUpdate != raw->calls.rend());
         CHECK(ctx, std::find(raw->calls.rbegin(), lastUpdate, std::string("fixed")) != lastUpdate);
     }
+#ifdef KROM_TESTS_HAVE_PHYSICS
     // The body fell during the frame: late sees the new height, update the old one.
     CHECK(ctx, raw->lateY < raw->updateY - 1e-4f);
+#else
+    CHECK(ctx, raw->updateY == 10.f && raw->lateY == 10.f);
+#endif
     CHECK(ctx, std::abs(raw->lateY - transformYBeforeSystem) < 1e-5f);
     game.Shutdown();
 }
@@ -293,9 +297,13 @@ void TestNoFixedUpdateScriptsKeepPhysicsResult(test::TestContext& ctx)
     CHECK(ctx, !needsWithout);
     CHECK_EQ(ctx, callsWith, 80);           // 40 frames x 2 steps
     (void)callsWithout;
+#ifdef KROM_TESTS_HAVE_PHYSICS
     // The floor was lowered by OnUpdate in both runs: the body fell below 1 (it
     // would rest at about 1 on the old floor) and lands at the same height.
     CHECK(ctx, yWith < 0.9f);
+#else
+    CHECK(ctx, yWith == 2.f);
+#endif
     CHECK(ctx, std::abs(yWith - yWithout) < 1e-4f);
 }
 

@@ -512,6 +512,9 @@ bool GpuOcclusion::Active(IDevice& device)
 
 bool GpuOcclusion::EnsureMeshletGpu(IDevice& device)
 {
+#ifdef KROM_NO_MESHLET_CULLING
+    return false;
+#else
     if (m_gpu->meshletAttempted)
         return m_gpu->meshletReady;
     m_gpu->meshletAttempted = true;
@@ -531,10 +534,14 @@ bool GpuOcclusion::EnsureMeshletGpu(IDevice& device)
     if (!ok)
         Debug::LogError("GpuOcclusion.cpp: meshlet culling shaders failed, meshlet culling stays off");
     return ok;
+#endif
 }
 
 bool GpuOcclusion::MeshletsPossible(IDevice& device)
 {
+#ifdef KROM_NO_MESHLET_CULLING
+    return false;
+#else
     std::lock_guard<std::mutex> lock(m_mutex);
     const ComputeRuntimeDesc compute = device.GetComputeRuntime();
     if (!device.SupportsDrawIndirect() || !compute.computePipelinesSupported || !compute.computeDispatchSupported)
@@ -546,6 +553,7 @@ bool GpuOcclusion::MeshletsPossible(IDevice& device)
         return false;
     }
     return EnsureGpu(device) && EnsureMeshletGpu(device);
+#endif
 }
 
 void GpuOcclusion::ReadCounters(IDevice& device, View& view, uint64_t frame)
@@ -945,6 +953,9 @@ void GpuOcclusion::RecordPhase2(IDevice& device, ICommandList& cmd, uint64_t vie
 
 void GpuOcclusion::RecordMeshletPhase1(IDevice& device, ICommandList& cmd, View& view, const FrameInput& in)
 {
+#ifdef KROM_NO_MESHLET_CULLING
+    return;
+#else
     MeshletViewState& ms = view.meshlet;
     ms.active = false;
     ms.itemJobs.clear();
@@ -1120,10 +1131,14 @@ void GpuOcclusion::RecordMeshletPhase1(IDevice& device, ICommandList& cmd, View&
     ms.activeFrame = device.GetGpuTimestampFrameId();
     if (storeStats)
         m_settings->meshletItems.store(jobCount, std::memory_order_relaxed);
+#endif
 }
 
 void GpuOcclusion::RecordMeshletPhase2(ICommandList& cmd, View& view)
 {
+#ifdef KROM_NO_MESHLET_CULLING
+    return;
+#else
     MeshletViewState& ms = view.meshlet;
     if (!ms.active)
         return;
@@ -1147,6 +1162,7 @@ void GpuOcclusion::RecordMeshletPhase2(ICommandList& cmd, View& view)
     cmd.Dispatch(Groups(jobCount), 1u, 1u);
     UnbindMeshlet(cmd);
     cmd.TransitionResource(ms.b, ResourceState::UnorderedAccess, ResourceState::IndexBuffer);
+#endif
 }
 
 GpuOcclusion::DrawSource GpuOcclusion::ForPass(uint64_t viewKey, GpuCullPass pass)

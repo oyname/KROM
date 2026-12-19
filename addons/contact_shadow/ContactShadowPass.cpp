@@ -1,5 +1,7 @@
+#include "addons/contact_shadow/Bindings.hpp"
 #include "ContactShadowPass.hpp"
-#include "addons/forward/StandardFramePipeline.hpp"
+#include "renderer/StandardFrameResources.hpp"
+#include "renderer/RenderPipelineRecipe.hpp"
 #include "addons/scene_bvh/SceneBvhFeature.hpp"
 #include "assets/AssetRegistry.hpp"
 #include "renderer/IDevice.hpp"
@@ -16,7 +18,7 @@
 namespace engine::renderer::addons::contact_shadow {
 
 static constexpr std::string_view kResContactShadowRaw    = "ContactShadowRaw";
-// Read by the opaque pass on TexSlots::ContactShadow (FrameRecipe::opaqueInputs).
+// Read by the opaque pass on engine::renderer::bindings::contact_shadow::kContactTexture (FrameRecipe::opaqueInputs).
 static constexpr std::string_view kResContactShadowOutput = "ContactShadowOutput";
 static constexpr std::string_view kExecTrace              = "frame.contact_shadow_trace";
 static constexpr std::string_view kExecBlur               = "frame.contact_shadow_blur";
@@ -635,7 +637,7 @@ void ContactShadowPass::BuildPass(const PassBuildContext& ctx) const
         FrameRecipePassDesc pass{};
         pass.name         = "ContactShadowTrace";
         pass.executorName = std::string(kExecTrace);
-        pass.accesses.push_back({ StandardFrameRecipeBuilder::kOpaqueDepthResource, FrameRecipeAccessKind::ReadDepthStencil });
+        pass.accesses.push_back({ StandardFrameResources::OpaqueDepth, FrameRecipeAccessKind::ReadDepthStencil });
         pass.accesses.push_back({ std::string(kResContactShadowRaw),               FrameRecipeAccessKind::WriteRenderTarget });
         pass.renderPass.enabled            = true;
         pass.renderPass.targetResourceName = std::string(kResContactShadowRaw);
@@ -657,7 +659,7 @@ void ContactShadowPass::BuildPass(const PassBuildContext& ctx) const
         pass.renderPass.clearColor         = false;
         ctx.recipe.passes.push_back(std::move(pass));
     }
-    ctx.recipe.opaqueInputs.push_back({ std::string(kResContactShadowOutput), TexSlots::ContactShadow });
+    ctx.recipe.opaqueInputs.push_back({ std::string(kResContactShadowOutput), engine::renderer::bindings::contact_shadow::kContactTexture });
 
     auto res        = m_resources;
     auto rtBindings = ctx.frame.runtimeBindings;
@@ -667,15 +669,17 @@ void ContactShadowPass::BuildPass(const PassBuildContext& ctx) const
         {
             if (!ec.cmd || !res || !res->initialized || !ec.resources) return;
             const TextureHandle depthTex = ec.GetTexture(
-                FindResourceId(*ec.resources, StandardFrameRecipeBuilder::kOpaqueDepthResource));
+                FindResourceId(*ec.resources, StandardFrameResources::OpaqueDepth));
             if (!depthTex.IsValid()) return;
 
             // Hybrid / Ray with this frame's scene BVH of the view's world (published
             // by the scene BVH extraction while User::Contacts asks for it).
             const scene_bvh::SceneBvhWorld* world = nullptr;
+#ifndef KROM_NO_SCENE_BVH
             if (rtBindings)
                 if (const auto* frameBvh = rtBindings->scene.frameData.GetFrameData<scene_bvh::SceneBvhFrameData>())
                     world = frameBvh->world.get();
+#endif
             const ContactShadowMode mode = EffectiveContactShadowMode(
                 res->settings, res->bvhReady && ec.device != nullptr, world ? world->gpu.tlasNodeCount : 0u);
             BufferHandle passCb{};
@@ -715,7 +719,9 @@ void ContactShadowPass::BuildPass(const PassBuildContext& ctx) const
             if (bvh)
             {
                 ec.cmd->SetConstantBuffer(CBSlots::PerPass, passCb, ShaderStageMask::Fragment);
+#ifndef KROM_NO_SCENE_BVH
                 scene_bvh::BindSceneBvh(*ec.cmd, world->gpu, ShaderStageMask::Fragment);
+#endif
             }
             ec.cmd->Draw(3u, 1u, 0u, 0u);
             if (bvh)

@@ -13,6 +13,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# MSBuild limits projects with -j2. Keep cl.exe from spawning extra workers per project.
+env:
+  _CL_: /MP1
+
 jobs:
   windows:
     name: Windows (MSVC, Debug)
@@ -36,12 +40,42 @@ jobs:
           -DKROM_USE_GLFW=OFF
 
       - name: Build tests
-        run: cmake --build build --config Debug --target krom_tests --parallel
+        run: cmake --build build --config Debug --target krom_tests krom_addon_tests -j2
 
       - name: Run tests
-        shell: pwsh
-        run: |
-          $exe = Get-ChildItem -Recurse -Filter krom_tests.exe build | Select-Object -First 1
-          if (-not $exe) { throw "krom_tests.exe nicht gefunden" }
-          & $exe.FullName
-          if ($LASTEXITCODE -ne 0) { throw "Tests fehlgeschlagen ($LASTEXITCODE)" }
+        run: ctest --test-dir build -C Debug --output-on-failure
+
+  profiles:
+    name: Add-ons (${{ matrix.name }})
+    runs-on: windows-2022
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Null only
+            flags: -DKROM_MINIMAL=ON -DKROM_BUILD_DX11=OFF
+            targets: krom_addon_tests
+          - name: Basic runtime
+            flags: >-
+              -DKROM_WITH_SCENE_BVH=OFF -DKROM_WITH_SHADOWS=OFF -DKROM_WITH_CONTACT_SHADOWS=OFF
+              -DKROM_WITH_GTAO=OFF -DKROM_WITH_SSR=OFF -DKROM_WITH_PROBES=OFF -DKROM_WITH_HIZ=OFF
+            targets: krom_addon_tests krom_tests editor_scene_runtime_dx11
+          - name: Raster shadows and linear SSR
+            flags: -DKROM_WITH_SCENE_BVH=OFF -DKROM_WITH_HIZ=OFF
+            targets: krom_addon_tests krom_tests editor_scene_runtime_dx11
+          - name: Runtime without editor
+            flags: -DKROM_WITH_RADIANCE_CASCADES=OFF
+            targets: krom_addon_tests krom_tests editor_scene_runtime_dx11
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: >
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+          -DKROM_BUILD_VULKAN=OFF -DKROM_USE_GLFW=OFF -DKROM_BUILD_EDITOR=OFF
+          -DKROM_WITH_UI=OFF -DKROM_WITH_PARTICLES=OFF -DKROM_WITH_AUDIO=OFF
+          -DKROM_WITH_PHYSICS=OFF ${{ matrix.flags }}
+      - name: Build profile
+        run: cmake --build build --config Release --target ${{ matrix.targets }} -j2
+      - name: Check contracts and enabled suites
+        run: ctest --test-dir build -C Release --output-on-failure

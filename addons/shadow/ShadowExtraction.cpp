@@ -1,3 +1,4 @@
+#include "renderer/SceneLightingBindings.hpp"
 #include "ecs/HierarchyState.hpp"
 #include "addons/shadow/ShadowExtraction.hpp"
 
@@ -842,6 +843,9 @@ void ExtractShadow(const renderer::SceneExtractionContext& context,
                    ShadowExtractionConfig config,
                    ShadowExtractionTemporalState* temporalState)
 {
+    auto& bindings = context.GetOrCreateFrameData<renderer::SceneLightingBindings>(
+        renderer::SceneLightingBindings::kFrameDataName);
+    bindings.gpu = {};
     DecayUnusedRetentions(temporalState);
     // maxShadowViews 0 still allows ray-traced lights (they need no views); map
     // lights then fail the view budget below.

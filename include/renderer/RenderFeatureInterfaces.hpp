@@ -1,6 +1,7 @@
 #pragma once
 
 #include "renderer/FeatureID.hpp"
+#include "renderer/RendererTypes.hpp"
 #include "renderer/RenderPipelineFeatureTypes.hpp"
 #include <memory>
 #include <string_view>
@@ -26,6 +27,16 @@ using SceneExtractionStepPtr = std::shared_ptr<const ISceneExtractionStep>;
 using FrameConstantsContributorPtr = std::shared_ptr<const IFrameConstantsContributor>;
 using PassContributorPtr = std::shared_ptr<IPassContributor>;
 
+// Exclusive scene SRV claims. DX11 shares the t-register namespace for
+// textures and structured buffers. Compute-only scratch slots are pass-local.
+struct SceneBindingClaim
+{
+    DescriptorType type;
+    uint32_t first;
+    uint32_t count = 1u;
+    ShaderStageMask stages = ShaderStageMask::Fragment;
+};
+
 struct FeatureRegistrationContext;
 struct FeatureInitializationContext
 {
@@ -48,6 +59,8 @@ public:
     virtual std::string_view GetName() const noexcept = 0;
     virtual FeatureID GetID() const noexcept = 0;
     virtual std::vector<FeatureID> GetDependencies() const noexcept { return {}; }
+    // Order after these providers when installed. Absence permits a fallback.
+    virtual std::vector<FeatureID> GetOptionalDependencies() const { return {}; }
     virtual void Register(FeatureRegistrationContext& context) = 0;
     virtual bool Initialize(const FeatureInitializationContext& context) = 0;
     virtual void Shutdown(const FeatureShutdownContext& context) = 0;
@@ -75,6 +88,7 @@ struct FeatureRegistrationContext
     bool RegisterRenderPipeline(RenderPipelinePtr pipeline, bool makeDefault = false) const noexcept;
     bool RegisterPassContributor(PassContributorPtr contributor) const noexcept;
     // Claims a slot range of FrameConstants::featureParams; fails on overlap or out of range.
+    bool RegisterSceneBinding(SceneBindingClaim claim) const;
     bool RegisterFrameParameterBlock(const FrameParameterBlockDesc& block) const noexcept;
 
     [[nodiscard]] bool HadError() const noexcept { return m_hadError; }

@@ -14,7 +14,10 @@ target_link_libraries(engine_contact_shadow
         engine_rendergraph_layer
         engine_renderer_runtime_layer
         engine_shader_layer
-        engine_forward
         engine_lighting
-        engine_scene_bvh
 )
+if(TARGET engine_scene_bvh)
+    target_link_libraries(engine_contact_shadow PUBLIC engine_scene_bvh)
+else()
+    target_compile_definitions(engine_contact_shadow PRIVATE KROM_NO_SCENE_BVH=1)
+endif()

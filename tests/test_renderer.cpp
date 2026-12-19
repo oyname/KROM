@@ -1,3 +1,6 @@
+#include "addons/contact_shadow/Bindings.hpp"
+#include "addons/scene_bvh/Bindings.hpp"
+#include "addons/surface_cache/Bindings.hpp"
 #include "ForwardFeature.hpp"
 #include "ForwardPlusLighting.hpp"
 // =============================================================================
@@ -24,6 +27,8 @@
 #include "scene/BoundsSystem.hpp"
 #include "scene/Scene.hpp"
 #include "addons/shadow/ShadowAtlasCache.hpp"
+#include "addons/shadow/ShadowShaderVariants.hpp"
+#include "renderer/SceneLightingBindings.hpp"
 #include "addons/shadow/ShadowAtlasLayout.hpp"
 #include "addons/shadow/ShadowDenoise.hpp"
 #include "addons/shadow/ShadowMaskChannels.hpp"
@@ -2136,11 +2141,11 @@ static void TestContactShadowPassRecipe(test::TestContext& ctx)
     CHECK(ctx, IsFrameParameterBlockInRange(cs::kContactShadowFrameParameterBlock));
     CHECK_EQ(ctx, cs::kContactShadowFrameParameterBlock.firstSlot, 3u);
     CHECK_EQ(ctx, cs::kContactShadowFrameParameterBlock.slotCount, 2u);
-    CHECK_EQ(ctx, TexSlots::ContactShadow, 20u);
-    CHECK(ctx, TexSlots::ContactShadow < TexSlots::LowCount);
-    CHECK(ctx, BindingRegisterRanges::SRV(TexSlots::ContactShadow) < BindingRegisterRanges::SamplerBase);
-    CHECK_EQ(ctx, TexSlots::FarShadow, 22u);
-    CHECK(ctx, TexSlots::FarShadow < TexSlots::LowCount);
+    CHECK_EQ(ctx, engine::renderer::bindings::contact_shadow::kContactTexture, 20u);
+    CHECK(ctx, engine::renderer::bindings::contact_shadow::kContactTexture < TexSlots::LowCount);
+    CHECK(ctx, BindingRegisterRanges::SRV(engine::renderer::bindings::contact_shadow::kContactTexture) < BindingRegisterRanges::SamplerBase);
+    CHECK_EQ(ctx, engine::renderer::bindings::surface_cache::kFarShadowTexture, 22u);
+    CHECK(ctx, engine::renderer::bindings::surface_cache::kFarShadowTexture < TexSlots::LowCount);
     CHECK(ctx, BindingRegisterRanges::SRV(TexSlots::LowCount - 1u) < BindingRegisterRanges::SamplerBase);
     {
         FrameConstants fc{};
@@ -2586,6 +2591,12 @@ static void TestShadowQualityOverridesLightResolutionAndFilter(test::TestContext
     ShaderRuntime shaderRuntime;
     CHECK(ctx, shaderRuntime.Initialize(device));
     CHECK(ctx, registry.InitializeAll(FeatureInitializationContext{device, shaderRuntime, nullptr}));
+
+    bool requiresDepth = false;
+    for (const auto* contributor : registry.GetPassContributors())
+        if (contributor->GetPhase() == PassPhase::AfterDepthPrepass)
+            requiresDepth = contributor->RequiredInputs().depthPrepass;
+    CHECK(ctx, requiresDepth);
 
     renderer::RenderView view{};
     view.view = math::Mat4::LookAtRH({ 0.f, 2.f, -8.f }, { 0.f, 0.f, 0.f }, math::Vec3::Up());
@@ -3497,10 +3508,10 @@ static void TestShaderBindingModel(test::TestContext& ctx)
             for (uint32_t k = 0u; k < layout.ranges[i].descriptorCount; ++k, ++total)
                 bindings.insert(layout.ranges[i].registerBase + k);
         CHECK_EQ(ctx, bindings.size(), size_t(total));
-        CHECK_EQ(ctx, BindingRegisterRanges::SRV(TexSlots::SceneBvhOpacity), 44u);
-        CHECK_EQ(ctx, BindingRegisterRanges::BufSRV(BufSRVSlots::SceneBvhAlphaUvs), 93u);
+        CHECK_EQ(ctx, BindingRegisterRanges::SRV(engine::renderer::bindings::scene_bvh::kOpacityTexture), 44u);
+        CHECK_EQ(ctx, BindingRegisterRanges::BufSRV(engine::renderer::bindings::scene_bvh::kAlphaBuffer), 93u);
         for (uint32_t t = 0u; t < TexSlots::COUNT; ++t)
-            CHECK_EQ(ctx, bindings.count(BindingRegisterRanges::SRV(t)) != 0u && (t < TexSlots::LowCount || t == TexSlots::SceneBvhOpacity),
+            CHECK_EQ(ctx, bindings.count(BindingRegisterRanges::SRV(t)) != 0u && (t < TexSlots::LowCount || t == engine::renderer::bindings::scene_bvh::kOpacityTexture),
                      TexSlots::IsDeclared(t));
         for (uint32_t t = TexSlots::LowCount; t < TexSlots::COUNT; ++t)
             CHECK(ctx, !TexSlots::IsDeclared(t) || !BufSRVSlots::IsDeclared(t));
@@ -5872,6 +5883,7 @@ static void TestShadowFrameConstantsRayLightFirst(test::TestContext& ctx)
         void Extract(const SceneExtractionContext& c) const override
         {
             RenderExtractionView extraction = c.extractionView;
+            (void)extraction.GetOrCreateFrameData<SceneLightingBindings>(SceneLightingBindings::kFrameDataName);
             auto& data = extraction.GetOrCreateFrameData<shadow::ShadowFrameData>("shadow.frame_data");
             data.Reset();
             shadow::ShadowRequest ray{};
@@ -5961,20 +5973,28 @@ static void TestShadowFrameConstantsRayLightFirst(test::TestContext& ctx)
         CHECK(ctx, shadowData != nullptr);
         if (!shadowData)
             continue;
+        const auto* inputs = snapshot.GetFrameDataView().GetFrameData<SceneLightingBindings>();
+        CHECK(ctx, inputs != nullptr);
+        if (!inputs)
+            continue;
+        constexpr auto firstBuffer = engine::renderer::bindings::scene_bvh::kFirstBuffer;
+        CHECK(ctx, (inputs->gpu.bufferMask & (1u << firstBuffer)) != 0u);
+        CHECK(ctx, inputs->gpu.buffers[firstBuffer] == shadowData->gpu.sceneBvh[0]);
+        CHECK(ctx, inputs->gpu.buffers[firstBuffer + 3u] == shadowData->gpu.sceneBvh[3]);
         if (pass == 0)
         {
             CHECK_EQ(ctx, fc.shadowBufferLightCount, 2u);
             CHECK_EQ(ctx, shadowData->gpu.rayLightCount, 1u);
             CHECK(ctx, shadowData->gpu.sceneBvh[0] == bvh->gpu.tlasNodes);
             CHECK(ctx, shadowData->gpu.sceneBvh[3] == bvh->gpu.instances);
-            CHECK(ctx, shaderRuntime.IsShadowRayActive());
+            CHECK(ctx, static_cast<engine::addons::shadow::ShadowShaderVariants&>(*shaderRuntime.VariantContributor()).ray);
         }
         else
         {
             CHECK_EQ(ctx, fc.shadowBufferLightCount, 1u);
             CHECK_EQ(ctx, shadowData->gpu.rayLightCount, 0u);
             CHECK(ctx, !shadowData->gpu.sceneBvh[0].IsValid());
-            CHECK(ctx, !shaderRuntime.IsShadowRayActive());
+            CHECK(ctx, !static_cast<engine::addons::shadow::ShadowShaderVariants&>(*shaderRuntime.VariantContributor()).ray);
         }
     }
 
@@ -8847,6 +8867,8 @@ static void TestForwardVariantFallbacks(test::TestContext& ctx)
         CHECK(ctx, device.Initialize(renderer::IDevice::DeviceDesc{}));
         ShaderRuntime runtime;
         CHECK(ctx, runtime.Initialize(device));
+        auto variants = std::make_shared<engine::addons::shadow::ShadowShaderVariants>();
+        CHECK(ctx, runtime.RegisterVariantContributor(variants));
         runtime.SetAssetRegistry(&assets);
         CHECK(ctx, runtime.PrepareAllShaderAssets());
         CHECK(ctx, runtime.PrepareMaterial(source, mat));
@@ -8854,7 +8876,7 @@ static void TestForwardVariantFallbacks(test::TestContext& ctx)
         const ShaderHandle mainPs = runtime.GetMaterialState(mat)->fragmentShader;
 
         runtime.SetTargetExtraColorFormats(&ssrFormat, 1u);
-        runtime.SetShadowMaskActive(true);
+        variants->SetMask(true);
         device.failShaders = failing;
         CHECK(ctx, runtime.BindMaterial(*cmd, source, mat, {}, {}));
         device.failShaders = 0u;
@@ -8890,6 +8912,8 @@ static void TestForwardVariantFallbacks(test::TestContext& ctx)
         CHECK(ctx, device.Initialize(renderer::IDevice::DeviceDesc{}));
         ShaderRuntime runtime;
         CHECK(ctx, runtime.Initialize(device));
+        auto variants = std::make_shared<engine::addons::shadow::ShadowShaderVariants>();
+        CHECK(ctx, runtime.RegisterVariantContributor(variants));
         runtime.SetAssetRegistry(&assets);
         const auto pump = [&] {
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
@@ -8911,7 +8935,7 @@ static void TestForwardVariantFallbacks(test::TestContext& ctx)
         pump();
         CHECK(ctx, runtime.RequestForwardVariants(partial, ShaderVariantFlag::ShadowRay) == ShaderVariantSetStatus::Ready);
 
-        runtime.SetShadowMaskActive(true);
+        variants->SetMask(true);
         device.last = {};
         CHECK(ctx, runtime.BindMaterial(*cmd, source, mat, {}, {}));
         // The pipeline cache may already hold the main pipeline: then nothing is created.
@@ -8920,13 +8944,13 @@ static void TestForwardVariantFallbacks(test::TestContext& ctx)
         CHECK(ctx, runtime.BindMaterial(*cmd, source, mat, {}, {}));
         CHECK_EQ(ctx, device.LastFragment(), runtime.GetOrCreateVariant(psAsset, ShaderPassType::Main, mask));
 
-        runtime.SetShadowMaskPartial(true, true, false);
+        variants->SetMask(true, true, true, false);
         CHECK(ctx, runtime.BindMaterial(*cmd, source, mat, {}, {}));
         CHECK_EQ(ctx, device.LastFragment(), runtime.GetOrCreateVariant(psAsset, ShaderPassType::Main, partial));
 
         // Off again (per view): also the partial state goes.
-        runtime.SetShadowMaskActive(false);
-        CHECK(ctx, !runtime.IsShadowMaskPartial());
+        variants->SetMask(false);
+        CHECK(ctx, !variants->partial);
         runtime.Shutdown();
         pool.Shutdown();
         device.Shutdown();
@@ -9214,6 +9238,7 @@ static void TestInheritedMeshState(test::TestContext& ctx)
     CHECK(ctx, !world.Get<MeshComponent>(hidden)->visible);
 }
 
+#if defined(KROM_TESTS_HAVE_EDITOR)
 static void TestCachedEditorPassUsesCurrentQueue(test::TestContext& ctx)
 {
     FeatureRegistry registry;
@@ -9239,6 +9264,7 @@ static void TestCachedEditorPassUsesCurrentQueue(test::TestContext& ctx)
         if (contributor->GetContributorId() == 0xED170001u)
         {
             CHECK(ctx, contributor->GetPhase() == PassPhase::AfterPostProcess);
+            CHECK(ctx, contributor->RequiredInputs().sceneColor);
             contributor->BuildPass(context);
         }
     StandardFrameRecipeBuilder::BuildParams params{};
@@ -9287,6 +9313,7 @@ static void TestCachedEditorPassUsesCurrentQueue(test::TestContext& ctx)
     shaderRuntime.Shutdown();
     device.Shutdown();
 }
+#endif
 
 static void TestSelectionOutlinePerViewAndCache(test::TestContext& ctx)
 {
@@ -10766,7 +10793,9 @@ int RunRendererTests()
         .Add("Selection outline respects view and graph cache", TestSelectionOutlinePerViewAndCache)
         .Add("Frame graph stage caches one graph per view", TestFrameGraphStageCachesGraphPerView)
         .Add("PipelineKey determinism",     TestPipelineKeyDeterminism)
+#if defined(KROM_TESTS_HAVE_EDITOR)
         .Add("Cached editor pass uses current queue", TestCachedEditorPassUsesCurrentQueue)
+#endif
         .Add("PipelineKey no padding",      TestPipelineKeyNoPadding)
         .Add("SortKey ordering",            TestSortKeyOrdering)
         .Add("MaterialSystem",              TestMaterialSystem)

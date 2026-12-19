@@ -1,3 +1,7 @@
+#include "renderer/SceneLightingBindings.hpp"
+#include "addons/scene_bvh/Bindings.hpp"
+#include "addons/shadow/Bindings.hpp"
+#include "addons/shadow/ShadowShaderVariants.hpp"
 #include "addons/shadow/ShadowDenoise.hpp"
 #include "addons/shadow/ShadowFeature.hpp"
 
@@ -221,9 +225,11 @@ class ShadowFrameConstantsContributor final : public renderer::IFrameConstantsCo
 {
 public:
     explicit ShadowFrameConstantsContributor(std::shared_ptr<ShadowAtlasCache> atlasCache,
-                                             std::shared_ptr<ShadowRayState> rayState)
+                                             std::shared_ptr<ShadowRayState> rayState,
+                                             std::shared_ptr<ShadowShaderVariants> variants)
         : m_atlasCache(std::move(atlasCache))
         , m_rayState(std::move(rayState))
+        , m_variants(std::move(variants))
     {
     }
 
@@ -258,9 +264,9 @@ public:
         m_device = context.device;
         if (m_shaderRuntime)
         {
-            m_shaderRuntime->SetShadowPcssActive(false);
-            m_shaderRuntime->SetShadowMaskActive(false);
-            m_shaderRuntime->SetShadowRayActive(false);
+            auto& variants = *m_variants;
+            variants.pcss = variants.ray = false;
+            variants.SetMask(false);
         }
         // The scene BVH of this view's world, the one its extraction chose
         // RayTraced with (main views only).
@@ -383,7 +389,7 @@ public:
                 const uint32_t filterMode = std::min(static_cast<uint32_t>(atlasRequest.settings.filter),
                                                      static_cast<uint32_t>(kShadowFilterMax));
                 if (filterMode == static_cast<uint32_t>(ShadowFilter::PCSS) && m_shaderRuntime)
-                    m_shaderRuntime->SetShadowPcssActive(true);
+                    m_variants->pcss = true;
                 if (legacyLightIndex < renderer::kMaxShadowLightsPerFrame)
                 {
                     const uint32_t l = legacyLightIndex;
@@ -435,7 +441,7 @@ public:
         fc.shadowBufferLightCount = static_cast<uint32_t>(gpuLights.size());
         fc.shadowBufferViewCount = static_cast<uint32_t>(gpuViews.size());
         if (rayLightCount > 0u && m_shaderRuntime)
-            m_shaderRuntime->SetShadowRayActive(true);
+            m_variants->ray = true;
         PlanShadowMask(context, mutableShadow, rayLightCount);
         if (mutableShadow)
         {
@@ -469,6 +475,19 @@ public:
             mutableShadow->gpu.sceneBvh[3] = bvhGpu ? bvhGpu->instances : BufferHandle::Invalid();
             mutableShadow->gpu.sceneBvhOpacity = bvhGpu ? bvhGpu->opacity : TextureHandle::Invalid();
             mutableShadow->gpu.sceneBvhAlphaUvs = bvhGpu ? bvhGpu->alphaUvs : BufferHandle::Invalid();
+            if (const auto* scene = context.GetFrameData<renderer::SceneLightingBindings>())
+            {
+                namespace slots = renderer::bindings::scene_bvh;
+                const auto& gpu = mutableShadow->gpu;
+                for (uint32_t i = 0u; i < slots::kBufferCount; ++i)
+                    scene->gpu.Set(slots::kFirstBuffer + i, gpu.sceneBvh[i]);
+                scene->gpu.Set(slots::kAlphaBuffer, gpu.sceneBvhAlphaUvs);
+                scene->gpu.Set(slots::kOpacityTexture, gpu.sceneBvhOpacity);
+                if (gpu.lightBuffer.IsValid())
+                    scene->gpu.Set(renderer::BufSRVSlots::ShadowLights, gpu.lightBuffer);
+                if (gpu.viewBuffer.IsValid())
+                    scene->gpu.Set(renderer::BufSRVSlots::ShadowViews, gpu.viewBuffer);
+            }
         }
 
         if (!request || !selectedView)
@@ -738,6 +757,7 @@ public:
     std::shared_ptr<ShadowAtlasCache> m_atlasCache;
     std::shared_ptr<ShadowRayState> m_rayState;
     mutable renderer::IDevice* m_device = nullptr;
+    std::shared_ptr<ShadowShaderVariants> m_variants;
     mutable renderer::ShaderRuntime* m_shaderRuntime = nullptr;
     mutable std::shared_ptr<ShadowMaskGpu> m_shadowMaskGpu;
     mutable renderer::FrameRingBuffer m_shadowLightBuffers;
@@ -1401,14 +1421,15 @@ public:
     static constexpr std::string_view kBlurExecutor     = "frame.shadow_denoise_blur";
     static constexpr std::string_view kResolveExecutor  = "frame.shadow_denoise_resolve";
 
-    explicit ShadowMaskPassContributor(std::shared_ptr<ShadowMaskGpu> gpu)
-        : m_gpu(std::move(gpu))
+    ShadowMaskPassContributor(std::shared_ptr<ShadowMaskGpu> gpu, std::shared_ptr<ShadowShaderVariants> variants)
+        : m_gpu(std::move(gpu)), m_variants(std::move(variants))
     {
     }
 
     void SetShaderRuntime(renderer::ShaderRuntime* shaderRuntime) const noexcept { m_shaderRuntime = shaderRuntime; }
 
     uint32_t GetContributorId() const noexcept override { return kId; }
+    renderer::PipelineCapabilities RequiredInputs() const noexcept override { return {.depthPrepass = true}; }
     renderer::PassPhase GetPhase() const noexcept override { return renderer::PassPhase::AfterDepthPrepass; }
     bool DeclaresResource(std::string_view name) const noexcept override
     {
@@ -1481,12 +1502,12 @@ public:
         const DenoiseView denoiseView{ ctx.frame.viewKey, w, h, std::max(ctx.frame.msaaSamples, 1u) };
         if (denoise)
             AddDenoisePasses(ctx, runtime, denoiseView);
-        ctx.recipe.opaqueInputs.push_back({ std::string(kMaskResource), renderer::TexSlots::ShadowMask });
+        ctx.recipe.opaqueInputs.push_back({ std::string(kMaskResource), engine::renderer::bindings::shadow::kMaskTexture });
 
         auto gpu = m_gpu;
         renderer::ShaderRuntime* shaderRuntime = m_shaderRuntime;
         ctx.callbacks.Register(kExecutor,
-            [gpu, runtime, msaa, hasAtlas, denoise, denoiseView, shaderRuntime](const rendergraph::RGExecContext& ec)
+            [gpu, runtime, msaa, hasAtlas, denoise, denoiseView, shaderRuntime, variants = m_variants](const rendergraph::RGExecContext& ec)
             {
                 if (gpu)
                     gpu->maskDrawn = false;
@@ -1534,15 +1555,15 @@ public:
                 ec.cmd->SetPipeline(pipeline);
                 if (ray)
                 {
-                    for (uint32_t b = 0u; b < renderer::BufSRVSlots::SceneBvhCount; ++b)
-                        ec.cmd->SetShaderResource(renderer::BufSRVSlots::SceneBvhTlasNodes + b,
+                    for (uint32_t b = 0u; b < engine::renderer::bindings::scene_bvh::kBufferCount; ++b)
+                        ec.cmd->SetShaderResource(engine::renderer::bindings::scene_bvh::kFirstBuffer + b,
                                                   shadow->gpu.sceneBvh[b], fs);
-                    ec.cmd->SetShaderResource(renderer::BufSRVSlots::SceneBvhAlphaUvs, shadow->gpu.sceneBvhAlphaUvs, fs);
-                    ec.cmd->SetShaderResource(renderer::TexSlots::SceneBvhOpacity, shadow->gpu.sceneBvhOpacity, fs);
+                    ec.cmd->SetShaderResource(engine::renderer::bindings::scene_bvh::kAlphaBuffer, shadow->gpu.sceneBvhAlphaUvs, fs);
+                    ec.cmd->SetShaderResource(engine::renderer::bindings::scene_bvh::kOpacityTexture, shadow->gpu.sceneBvhOpacity, fs);
                 }
                 ec.cmd->SetConstantBuffer(renderer::CBSlots::PerFrame, runtime->resources.perFrameCB,
                                           renderer::ShaderStageMask::Vertex | fs);
-                ec.cmd->SetShaderResource(renderer::TexSlots::ShadowMask, depthTex, fs);
+                ec.cmd->SetShaderResource(engine::renderer::bindings::shadow::kMaskTexture, depthTex, fs);
                 ec.cmd->SetShaderResource(renderer::TexSlots::ShadowMap, shadowTex, fs);
                 ec.cmd->SetSampler(renderer::SamplerSlots::LinearClamp, renderer::SamplerSlots::LinearClamp, fs);
                 ec.cmd->SetSampler(renderer::SamplerSlots::PointClamp, renderer::SamplerSlots::PointClamp, fs);
@@ -1557,15 +1578,15 @@ public:
                     return;   // the mask is there after ShadowDenoiseResolve
                 // The opaque pass of this view reads the mask (reset per view
                 // by ShadowFrameConstantsContributor::Contribute).
-                ActivateMask(*shaderRuntime, *shadow);
+                ActivateMask(*variants, *shadow);
             });
     }
 
 private:
-    static void ActivateMask(renderer::ShaderRuntime& shaderRuntime, const ShadowFrameData& shadow)
+    static void ActivateMask(ShadowShaderVariants& variants, const ShadowFrameData& shadow)
     {
-        shaderRuntime.SetShadowMaskActive(true);
-        shaderRuntime.SetShadowMaskPartial(shadow.mask.partial, shadow.mask.unmaskedRay, shadow.mask.unmaskedPcss);
+        variants.SetMask(
+            true, shadow.mask.partial, shadow.mask.unmaskedRay, shadow.mask.unmaskedPcss);
     }
 
     // What the denoiser needs to know of the view beside the textures.
@@ -1626,7 +1647,7 @@ private:
         resolve.accesses.push_back({ std::string(kMaskResource), Access::WriteRenderTarget });
         ctx.recipe.passes.push_back(std::move(resolve));
 
-        const auto draw = [gpu = m_gpu, runtime, view, shaderRuntime = m_shaderRuntime](const rendergraph::RGExecContext& ec, bool first)
+        const auto draw = [gpu = m_gpu, runtime, view, shaderRuntime = m_shaderRuntime, variants = m_variants](const rendergraph::RGExecContext& ec, bool first)
         {
             const auto* shadow = runtime ? runtime->scene.frameData.GetFrameData<ShadowFrameData>() : nullptr;
             if (!ec.cmd || !ec.device || !gpu || !gpu->maskDrawn || !shaderRuntime || !shadow || !shadow->mask.denoise)
@@ -1642,7 +1663,7 @@ private:
             else if (DrawShadowDenoiseResolve(*ec.device, *ec.cmd, gpu->denoise, in,
                                               ec.GetRenderTarget(FindShadowMaskResource(ec, kMaskResource))))
             {
-                ActivateMask(*shaderRuntime, *shadow);
+                ActivateMask(*variants, *shadow);
                 return;
             }
             else
@@ -1656,6 +1677,7 @@ private:
 
     std::shared_ptr<ShadowMaskGpu>            m_gpu;
     mutable renderer::ShaderRuntime*          m_shaderRuntime = nullptr;
+    std::shared_ptr<ShadowShaderVariants> m_variants;
 };
 
 class ShadowFeature final : public renderer::IEngineFeature
@@ -1674,10 +1696,10 @@ public:
                   .ray = config.sceneBvh ? m_rayState : nullptr
               }))
         , m_atlasCache(std::make_shared<ShadowAtlasCache>())
-        , m_frameContributor(std::make_shared<ShadowFrameConstantsContributor>(m_atlasCache, m_rayState))
+        , m_frameContributor(std::make_shared<ShadowFrameConstantsContributor>(m_atlasCache, m_rayState, m_variants))
         , m_passContributor(std::make_shared<ShadowPassContributor>(m_atlasCache))
         , m_maskGpu(std::make_shared<ShadowMaskGpu>())
-        , m_maskContributor(std::make_shared<ShadowMaskPassContributor>(m_maskGpu))
+        , m_maskContributor(std::make_shared<ShadowMaskPassContributor>(m_maskGpu, m_variants))
     {
         static_cast<const ShadowFrameConstantsContributor&>(*m_frameContributor).SetShadowMaskGpu(m_maskGpu);
     }
@@ -1701,6 +1723,9 @@ public:
 
     void Register(renderer::FeatureRegistrationContext& context) override
     {
+        using namespace engine::renderer;
+        context.RegisterSceneBinding({DescriptorType::ShaderResource, bindings::shadow::kMaskTexture});
+
         context.RegisterSceneExtractionStep(m_extractionStep);
         context.RegisterFrameParameterBlock(kShadowFilterFrameParameterBlock);
         context.RegisterFrameConstantsContributor(m_frameContributor);
@@ -1710,6 +1735,9 @@ public:
 
     bool Initialize(const renderer::FeatureInitializationContext& context) override
     {
+        if (!context.shaderRuntime.RegisterVariantContributor(m_variants))
+            return false;
+        m_runtime = &context.shaderRuntime;
         const ShadowHardwareDepthBias bias = GetShadowHardwareDepthBias(context.device);
         context.shaderRuntime.SetShadowDepthBias(bias.constantFactor, bias.slopeFactor);
         static_cast<const ShadowFrameConstantsContributor&>(*m_frameContributor).SetShaderRuntime(&context.shaderRuntime);
@@ -1722,6 +1750,7 @@ public:
                                       compute.computeDispatchSupported,
                                   std::memory_order_relaxed);
         m_rayState->checkShaders.store(true, std::memory_order_relaxed);
+#ifndef KROM_NO_SCENE_BVH
         if (m_sceneBvh)
             m_sceneBvh->RegisterUser(renderer::addons::scene_bvh::User::Shadows,
                                      [weak = std::weak_ptr(m_rayState)] {
@@ -1729,14 +1758,20 @@ public:
                                          return state && state->capable.load(std::memory_order_relaxed) &&
                                                 ShadowRayRequested(state.get());
                                      });
+#endif
         return true;
     }
 
     void Shutdown(const renderer::FeatureShutdownContext& context) override
     {
         (void)context;
+        if (m_runtime)
+            m_runtime->UnregisterVariantContributor(*m_variants);
+        m_runtime = nullptr;
+#ifndef KROM_NO_SCENE_BVH
         if (m_sceneBvh)
             m_sceneBvh->UnregisterUser(renderer::addons::scene_bvh::User::Shadows);
+#endif
         m_rayState->capable.store(false, std::memory_order_relaxed);
         m_rayState->requestFrame.store(ShadowRayState::kNever, std::memory_order_relaxed);
         m_rayState->shadersFailed.store(false, std::memory_order_relaxed);
@@ -1755,6 +1790,8 @@ public:
     }
 
 private:
+    renderer::ShaderRuntime* m_runtime = nullptr;
+    std::shared_ptr<ShadowShaderVariants> m_variants = std::make_shared<ShadowShaderVariants>();
     std::shared_ptr<ShadowRayState>        m_rayState;
     std::shared_ptr<renderer::addons::scene_bvh::SceneBvhResources> m_sceneBvh;
     bool                                   m_forwardPlus = true;

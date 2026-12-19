@@ -120,9 +120,9 @@ private:
     SkinnedStats m_skinnedStats{};
 };
 
-// firstSlot 0: compute passes (t0..t3); BufSRVSlots::SceneBvhTlasNodes:
+// firstSlot 0: compute passes (t0..t3); engine::renderer::bindings::scene_bvh::kFirstBuffer:
 // material passes (KROM_SCENE_BVH_HIGH_SLOTS). The alpha test takes the same
-// slots in all of them (BufSRVSlots::SceneBvhAlphaUvs, TexSlots::SceneBvhOpacity).
+// slots in all of them (engine::renderer::bindings::scene_bvh::kAlphaBuffer, engine::renderer::bindings::scene_bvh::kOpacityTexture).
 void BindSceneBvh(ICommandList& cmd, const SceneBvhGpu& gpu, ShaderStageMask stage, uint32_t firstSlot = 0u);
 bool EnsureStructuredBuffer(IDevice& device, BufferHandle& buffer, uint64_t& capacity, uint64_t count,
                             uint32_t stride, bool unorderedAccess, const char* debugName);

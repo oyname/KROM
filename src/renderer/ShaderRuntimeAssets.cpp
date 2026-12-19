@@ -92,19 +92,6 @@ namespace engine::renderer {
         return ShaderHandle::Invalid();
     }
 
-    ShaderVariantFlag ShaderRuntime::SupportedShadowFlags(ShaderHandle fragmentShaderAsset,
-                                                          ShaderVariantFlag flags) const
-    {
-        ShaderVariantFlag out = ShaderVariantFlag::None;
-        if (HasFlag(flags, ShaderVariantFlag::ShadowMask) && SupportsShadowMask(fragmentShaderAsset))
-            out = out | ShaderVariantFlag::ShadowMask | (flags & ShaderVariantFlag::ShadowMaskPartial);
-        if (HasFlag(flags, ShaderVariantFlag::ShadowPcss) && SupportsShadowPcss(fragmentShaderAsset))
-            out = out | ShaderVariantFlag::ShadowPcss;
-        if (HasFlag(flags, ShaderVariantFlag::ShadowRay) && SupportsShadowRay(fragmentShaderAsset))
-            out = out | ShaderVariantFlag::ShadowRay;
-        return out;
-    }
-
     ShaderHandle ShaderRuntime::ResolveForwardVariant(ShaderHandle fragmentShaderAsset,
                                                       ShaderVariantFlag baseFlags,
                                                       const ShaderVariantFlag* candidates,
@@ -149,7 +136,9 @@ namespace engine::renderer {
                     continue;
                 used = true;
                 const ShaderVariantFlag extra =
-                    SupportedShadowFlags(use.fragmentShader, (pass & 1u) == 0u ? opaqueFlags : transparentFlags);
+                    m_variants ? m_variants->Supported(m_assets, use.fragmentShader,
+                                                       (pass & 1u) == 0u ? opaqueFlags : transparentFlags)
+                               : ShaderVariantFlag::None;
                 if (extra == ShaderVariantFlag::None)
                     continue;
                 bool variantPending = false;

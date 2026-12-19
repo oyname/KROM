@@ -24,10 +24,14 @@ public:
     bool RegisterFrameConstantsContributor(const IEngineFeature& owner, FrameConstantsContributorPtr contributor) noexcept;
     bool RegisterRenderPipeline(const IEngineFeature& owner, RenderPipelinePtr pipeline, bool makeDefault) noexcept;
     bool RegisterPassContributor(const IEngineFeature& owner, PassContributorPtr contributor) noexcept;
+    bool RegisterSceneBinding(const IEngineFeature& owner, SceneBindingClaim claim);
     bool RegisterFrameParameterBlock(const IEngineFeature& owner, const FrameParameterBlockDesc& block) noexcept;
 
     [[nodiscard]] const std::vector<const ISceneExtractionStep*>& GetSceneExtractionSteps() const noexcept;
     [[nodiscard]] const std::vector<const IFrameConstantsContributor*>& GetFrameConstantsContributors() const noexcept;
+    // Select on the render thread after initialization, before submitting frames.
+    // Missing or ambiguous names leave the active pipeline untouched.
+    [[nodiscard]] bool SetActiveRenderPipeline(std::string_view name) noexcept;
     [[nodiscard]] const IRenderPipeline* GetActiveRenderPipeline() const noexcept;
     [[nodiscard]] const std::vector<const IPassContributor*>& GetPassContributors() const noexcept;
 
@@ -97,6 +101,8 @@ private:
     mutable std::vector<RegisteredPassContributor> m_registeredPassContributors;
     mutable std::vector<const IPassContributor*> m_passContributors;
     std::vector<RegisteredFrameParameterBlock> m_registeredFrameParameterBlocks;
+    std::unordered_map<uint32_t, FeatureID> m_sceneSlots;
+    std::vector<SceneBindingClaim> m_bindingClaims;
     mutable size_t m_activeRenderPipelineIndex = kInvalidRegistrationIndex;
     std::vector<IEngineFeature*> m_initOrder;
     bool m_initialized = false;

@@ -24,6 +24,7 @@ class EditorGizmoOverlayPass final : public IFramePass
 {
 public:
     uint32_t  GetContributorId() const noexcept override { return 0xED170001u; }
+    PipelineCapabilities RequiredInputs() const noexcept override { return {.sceneColor = true}; }
     PassPhase GetPhase()         const noexcept override { return PassPhase::AfterPostProcess; }
 
     void BuildPass(const PassBuildContext& ctx) const override

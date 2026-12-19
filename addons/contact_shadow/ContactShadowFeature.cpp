@@ -1,3 +1,4 @@
+#include "addons/contact_shadow/Bindings.hpp"
 #include "ContactShadowFeature.hpp"
 #include "ContactShadowPass.hpp"
 #include "addons/lighting/LightingFrameData.hpp"
@@ -84,9 +85,18 @@ public:
 
     std::string_view GetName() const noexcept override { return "krom-contact-shadow"; }
     FeatureID GetID() const noexcept override { return FeatureID::FromString("krom-contact-shadow"); }
+    std::vector<FeatureID> GetDependencies() const noexcept override
+    {
+        if (!m_resources || !m_resources->sceneBvh)
+            return {};
+        return { FeatureID::FromString("krom-scene-bvh") };
+    }
 
     void Register(FeatureRegistrationContext& context) override
     {
+        using namespace engine::renderer;
+        context.RegisterSceneBinding({DescriptorType::ShaderResource, bindings::contact_shadow::kContactTexture});
+
         context.RegisterPassContributor(m_pass);
         if (context.RegisterFrameParameterBlock(kContactShadowFrameParameterBlock))
             context.RegisterFrameConstantsContributor(m_contributor);
@@ -97,19 +107,23 @@ public:
         m_device = &context.device;
         if (!InitializeContactShadowResources(context.device, *m_resources))
             return false;
+#ifndef KROM_NO_SCENE_BVH
         // The scene BVH is built only while a user asks; screen space needs none.
         if (m_resources->sceneBvh)
             m_resources->sceneBvh->RegisterUser(scene_bvh::User::Contacts, [weak = std::weak_ptr(m_resources)] {
                 const auto res = weak.lock();
                 return res && ContactShadowWantsSceneBvh(*res);
             });
+#endif
         return true;
     }
 
     void Shutdown(const FeatureShutdownContext& /*context*/) override
     {
+#ifndef KROM_NO_SCENE_BVH
         if (m_resources && m_resources->sceneBvh)
             m_resources->sceneBvh->UnregisterUser(scene_bvh::User::Contacts);
+#endif
         if (m_device && m_resources && m_resources->initialized)
             DestroyContactShadowResources(*m_device, *m_resources);
         m_pass.reset();

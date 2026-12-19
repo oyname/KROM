@@ -178,6 +178,10 @@ bool FrameGraphStage::Execute(const FrameGraphStageContext& context,
             context.enableDepthPrepass
         };
         RenderPipelineBuildResult pipelineResult{};
+        const auto available = context.activePipeline->Capabilities();
+        std::erase_if(pipelineContext.passContributors, [&](const IPassContributor* pass) {
+            return !pass || !available.Supports(pass->RequiredInputs());
+        });
         if (!context.activePipeline->Build(pipelineContext, pipelineResult))
         {
             Debug::LogError("FrameGraphStage: render pipeline build failed: %s",

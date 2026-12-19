@@ -1,5 +1,6 @@
 #include "HiZFeature.hpp"
-#include "addons/forward/StandardFramePipeline.hpp"
+#include "renderer/StandardFrameResources.hpp"
+#include "renderer/RenderPipelineRecipe.hpp"
 #include "core/Debug.hpp"
 #include "renderer/IDevice.hpp"
 #include "renderer/RenderFramePassInterfaces.hpp"
@@ -39,6 +40,7 @@ public:
     explicit HiZBuildPass(std::shared_ptr<HiZResources> res) : m_res(std::move(res)) {}
 
     uint32_t  GetContributorId() const noexcept override { return 0x412Au; }
+    PipelineCapabilities RequiredInputs() const noexcept override { return {.depthPrepass = true}; }
     PassPhase GetPhase() const noexcept override { return PassPhase::BeforeTransparent; }
     bool DeclaresResource(std::string_view name) const noexcept override
     {
@@ -72,7 +74,7 @@ public:
         FrameRecipePassDesc pass{};
         pass.name = "HiZBuild";
         pass.executorName = std::string(kExecBuild);
-        pass.accesses.push_back({ std::string(StandardFrameRecipeBuilder::kOpaqueDepthResource),
+        pass.accesses.push_back({ std::string(StandardFrameResources::OpaqueDepth),
                                   FrameRecipeAccessKind::ReadDepthStencil });
         pass.accesses.push_back({ std::string(kResHiZ), FrameRecipeAccessKind::WriteRenderTarget });
         pass.renderPass.enabled = false;   // compute only
@@ -85,7 +87,7 @@ public:
                 if (!ec.cmd || !ec.device || !ec.resources || !res)
                     return;
                 const TextureHandle depth = ec.GetTexture(
-                    FindResourceId(*ec.resources, StandardFrameRecipeBuilder::kOpaqueDepthResource));
+                    FindResourceId(*ec.resources, StandardFrameResources::OpaqueDepth));
                 if (!depth.IsValid())
                     return;
                 const uint64_t frame = res->frame.fetch_add(1u, std::memory_order_relaxed) + 1u;
@@ -136,6 +138,7 @@ public:
     explicit HiZDebugPass(std::shared_ptr<HiZResources> res) : m_res(std::move(res)) {}
 
     uint32_t  GetContributorId() const noexcept override { return 0x412Bu; }
+    PipelineCapabilities RequiredInputs() const noexcept override { return {.depthPrepass = true}; }
     PassPhase GetPhase() const noexcept override { return PassPhase::AfterPostProcess; }
     uint64_t GetStructureRevision() const noexcept override
     {

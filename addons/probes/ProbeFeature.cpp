@@ -1,6 +1,6 @@
 #include "addons/probes/ProbeFeature.hpp"
 
-#include "addons/forward/ForwardSceneBindings.hpp"
+#include "renderer/SceneBindings.hpp"
 #include "addons/probes/ProbeComponents.hpp"
 #include "addons/probes/ProbeData.hpp"
 #include "core/Debug.hpp"
@@ -448,8 +448,8 @@ public:
     {
         auto& frame = ctx.extractionView.GetOrCreateFrameData<ProbeFrameData>("probes.frame_data");
         frame = ProbeFrameData{};
-        auto& bindings = ctx.extractionView.GetOrCreateFrameData<renderer::addons::forward::ForwardSceneBindings>(
-            renderer::addons::forward::ForwardSceneBindings::kFrameDataName);
+        auto& bindings = ctx.extractionView.GetOrCreateFrameData<renderer::SceneBindings>(
+            renderer::SceneBindings::kFrameDataName);
 
         TextureHandle cubeArray = TextureHandle::Invalid();
         TextureHandle data = TextureHandle::Invalid();
@@ -548,6 +548,9 @@ public:
 
     void Register(renderer::FeatureRegistrationContext& context) override
     {
+        using namespace engine::renderer;
+        context.RegisterSceneBinding({DescriptorType::ShaderResource, TexSlots::FeatureCubeArray, 2u});
+
         context.RegisterSceneExtractionStep(m_extraction);
         if (context.RegisterFrameParameterBlock(kProbeFrameParameterBlock))
             context.RegisterFrameConstantsContributor(m_contributor);

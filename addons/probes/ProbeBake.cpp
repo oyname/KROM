@@ -1,6 +1,7 @@
 #include "addons/probes/ProbeBake.hpp"
 
-#include "addons/forward/StandardFramePipeline.hpp"
+#include "renderer/StandardFrameResources.hpp"
+#include "renderer/RenderPipelineRecipe.hpp"
 #include "addons/probes/ProbeData.hpp"
 #include "assets/AssetRegistry.hpp"
 #include "core/Debug.hpp"

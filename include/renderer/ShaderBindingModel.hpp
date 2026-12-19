@@ -88,35 +88,9 @@ struct TexSlots
     static constexpr uint32_t FeatureCubeArray = 18u;
     static constexpr uint32_t FeatureTexture   = 19u;
 
-    // Screen-space contact shadows of the main light (contact shadow add-on,
-    // opaque pass only). t14/t15 are taken by the shadow buffers (BufSRVSlots)
-    // in Forward+, so this is the first free register.
-    static constexpr uint32_t ContactShadow    = 20u;
-
-    // Indirect diffuse irradiance of the surface cache GI (surface cache add-on,
-    // opaque pass only; doc/PLAN_GI.md, package 4). RGBA32F in full or half
-    // resolution: rgb = irradiance E, a = view depth and surface normal of the
-    // texel in one number (shaders/gi_texel.hlsl; negative where the cache had
-    // no cell and the far field filled in). Vulkan binding 16 + 21 = 37.
-    static constexpr uint32_t GlobalIllumination = 21u;
-
-    // Far shadows of the sun beyond the shadow distance of the cascades (surface
-    // cache add-on, opaque pass only; shaders/surface_cache_far_shadow.hlsl).
-    // RG16F in full resolution: r = visibility, g = view depth.
-    // Vulkan binding 16 + 22 = 38.
-    static constexpr uint32_t FarShadow       = 22u;
-
-    // Shadow mask of up to four shadow lights per pixel (shadow add-on; opaque
-    // pass only, KROM_SHADOW_MASK). RGBA8 in full resolution, one light per
-    // channel. Vulkan binding 16 + 23 = 39, the last one before the samplers.
-    static constexpr uint32_t ShadowMask      = 23u;
-
-    // Opacity of the alpha-tested materials in the scene BVH: a 2D array, one
-    // R8 layer per texture (scene BVH add-on, every pass that traces rays).
-    // Above t24..t27, which the scene BVH buffers take in the material passes
-    // (DX11 has one register space for both). Vulkan binding 16 + 28 = 44,
-    // between the samplers and the UAVs.
-    static constexpr uint32_t SceneBvhOpacity = 28u;
+    // Scene extension range, fixed by the cross-backend descriptor layout.
+    static constexpr uint32_t Feature2DBase    = 20u; // t20..23
+    static constexpr uint32_t FeatureArray    = 28u; // Texture2DArray
 
     static constexpr uint32_t LowCount        = 24u;
     static constexpr uint32_t COUNT           = 29u;
@@ -124,7 +98,7 @@ struct TexSlots
     static constexpr uint32_t DeclaredCount   = LowCount + 1u;
     [[nodiscard]] static constexpr bool IsDeclared(uint32_t slot) noexcept
     {
-        return slot < LowCount || slot == SceneBvhOpacity;
+        return slot < LowCount || slot == FeatureArray;
     }
 };
 
@@ -167,15 +141,10 @@ struct BufSRVSlots
     static constexpr uint32_t ShadowLights   = 14u;  // StructuredBuffer<GpuShadowLightData> - Fragment
     static constexpr uint32_t ShadowViews    = 15u;  // StructuredBuffer<GpuShadowViewData>  - Fragment
 
-    // Scene BVH in the Forward+ passes (ray-traced point/spot shadows,
-    // KROM_SHADOW_RAY): TLAS nodes, BLAS nodes, BLAS triangles, instances.
-    // Above the texture slots (t0..t23), which the material passes use; compute
-    // passes keep them at t0..t3 (shaders/scene_bvh_trace.hlsl).
-    static constexpr uint32_t SceneBvhTlasNodes = 24u;   // ..27
-    static constexpr uint32_t SceneBvhCount     = 4u;
-    // Texture coordinates of its alpha-tested triangles, in every pass that
-    // traces rays (t28 is TexSlots::SceneBvhOpacity).
-    static constexpr uint32_t SceneBvhAlphaUvs  = 29u;
+    // Additional fragment buffers, then one shared fragment/compute buffer.
+    static constexpr uint32_t FeatureBase    = 24u;
+    static constexpr uint32_t FeatureCount   = 4u;
+    static constexpr uint32_t FeatureShared  = 29u;
 
     static constexpr uint32_t COUNT          = 30u;
 
@@ -184,18 +153,18 @@ struct BufSRVSlots
     // t16..t23 stay free, so a stage needs no more storage buffers than
     // necessary (devices with 32).
     static constexpr uint32_t LowCount       = 16u;
-    static constexpr uint32_t DeclaredCount  = LowCount + SceneBvhCount + 1u;
+    static constexpr uint32_t DeclaredCount  = LowCount + FeatureCount + 1u;
     [[nodiscard]] static constexpr bool IsDeclared(uint32_t slot) noexcept
     {
-        return slot < LowCount || (slot >= SceneBvhTlasNodes && slot < SceneBvhTlasNodes + SceneBvhCount) ||
-               slot == SceneBvhAlphaUvs;
+        return slot < LowCount || (slot >= FeatureBase && slot < FeatureBase + FeatureCount) ||
+               slot == FeatureShared;
     }
 };
 // DX11 has one register space: the scene BVH must not share one with a texture.
-static_assert(BufSRVSlots::SceneBvhTlasNodes >= TexSlots::LowCount &&
-              BufSRVSlots::SceneBvhTlasNodes + BufSRVSlots::SceneBvhCount <= TexSlots::SceneBvhOpacity &&
-              BufSRVSlots::SceneBvhAlphaUvs > TexSlots::SceneBvhOpacity &&
-              BufSRVSlots::SceneBvhAlphaUvs < BufSRVSlots::COUNT);
+static_assert(BufSRVSlots::FeatureBase >= TexSlots::LowCount &&
+              BufSRVSlots::FeatureBase + BufSRVSlots::FeatureCount <= TexSlots::FeatureArray &&
+              BufSRVSlots::FeatureShared > TexSlots::FeatureArray &&
+              BufSRVSlots::FeatureShared < BufSRVSlots::COUNT);
 
 
 // ---------------------------------------------------------------------------
@@ -867,10 +836,10 @@ struct DescriptorRuntimeLayoutDesc
     desc.ranges[6] = BindingRangeDesc{ DescriptorType::StorageBuffer,   0u, BindingRegisterRanges::BufSRV(0u), BufSRVSlots::LowCount, BindingRegisterRanges::RegisterSpace, ShaderStageMask::Vertex | ShaderStageMask::Fragment | ShaderStageMask::Compute, false };
     // Scene BVH of the material passes (ray-traced shadows), bindings 88..91,
     // fragment only; 80..87 are not declared (BufSRVSlots::IsDeclared).
-    desc.ranges[7] = BindingRangeDesc{ DescriptorType::StorageBuffer,   BufSRVSlots::SceneBvhTlasNodes, BindingRegisterRanges::BufSRV(BufSRVSlots::SceneBvhTlasNodes), BufSRVSlots::SceneBvhCount, BindingRegisterRanges::RegisterSpace, ShaderStageMask::Fragment, false };
+    desc.ranges[7] = BindingRangeDesc{ DescriptorType::StorageBuffer,   BufSRVSlots::FeatureBase, BindingRegisterRanges::BufSRV(BufSRVSlots::FeatureBase), BufSRVSlots::FeatureCount, BindingRegisterRanges::RegisterSpace, ShaderStageMask::Fragment, false };
     // Alpha test of the scene BVH, for every stage that traces rays.
-    desc.ranges[8] = BindingRangeDesc{ DescriptorType::StorageBuffer,   BufSRVSlots::SceneBvhAlphaUvs, BindingRegisterRanges::BufSRV(BufSRVSlots::SceneBvhAlphaUvs), 1u, BindingRegisterRanges::RegisterSpace, ShaderStageMask::Fragment | ShaderStageMask::Compute, false };
-    desc.ranges[9] = BindingRangeDesc{ DescriptorType::ShaderResource,  TexSlots::SceneBvhOpacity, BindingRegisterRanges::SRV(TexSlots::SceneBvhOpacity), 1u, BindingRegisterRanges::RegisterSpace, ShaderStageMask::Fragment | ShaderStageMask::Compute, false };
+    desc.ranges[8] = BindingRangeDesc{ DescriptorType::StorageBuffer,   BufSRVSlots::FeatureShared, BindingRegisterRanges::BufSRV(BufSRVSlots::FeatureShared), 1u, BindingRegisterRanges::RegisterSpace, ShaderStageMask::Fragment | ShaderStageMask::Compute, false };
+    desc.ranges[9] = BindingRangeDesc{ DescriptorType::ShaderResource,  TexSlots::FeatureArray, BindingRegisterRanges::SRV(TexSlots::FeatureArray), 1u, BindingRegisterRanges::RegisterSpace, ShaderStageMask::Fragment | ShaderStageMask::Compute, false };
     // Sampler last so that resource-heap ranges 0..9 are contiguous for table[0].
     // Visible to compute too: the surface cache GI reads the IBL cube maps (doc/PLAN_GI.md, finding 11).
     desc.ranges[10] = BindingRangeDesc{ DescriptorType::Sampler, 0u, BindingRegisterRanges::SMP(0u), SamplerSlots::COUNT, BindingRegisterRanges::RegisterSpace, ShaderStageMask::Fragment | ShaderStageMask::Compute, false };

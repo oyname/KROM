@@ -1,5 +1,7 @@
 #include "renderer/FeatureRegistry.hpp"
+#include "renderer/IDevice.hpp"
 #include "core/Debug.hpp"
+#include <algorithm>
 #include <queue>
 #include <unordered_map>
 
@@ -30,6 +32,36 @@ bool FeatureRegistrationContext::RegisterPassContributor(PassContributorPtr cont
 {
     const bool ok = registry.RegisterPassContributor(owner, std::move(contributor));
     return ok;
+}
+
+bool FeatureRegistrationContext::RegisterSceneBinding(SceneBindingClaim claim) const
+{
+    const bool ok = registry.RegisterSceneBinding(owner, claim);
+    if (!ok) m_hadError = true;
+    return ok;
+}
+
+bool FeatureRegistry::RegisterSceneBinding(const IEngineFeature& owner, SceneBindingClaim claim)
+{
+    if (!IsKnownFeature(owner) || !claim.count || claim.first >= BufSRVSlots::COUNT ||
+        claim.count > BufSRVSlots::COUNT - claim.first || claim.stages == ShaderStageMask::None)
+        return false;
+    for (uint32_t slot = claim.first; slot < claim.first + claim.count; ++slot)
+    {
+        const bool available = slot >= TexSlots::FeatureCubeArray &&
+            ((claim.type == DescriptorType::ShaderResource && TexSlots::IsDeclared(slot)) ||
+             (claim.type == DescriptorType::StorageBuffer && BufSRVSlots::IsDeclared(slot)));
+        if (!available || m_sceneSlots.contains(slot))
+        {
+            Debug::LogError("FeatureRegistry: unavailable scene binding t%u for '%s'",
+                            slot, std::string(owner.GetName()).c_str());
+            return false;
+        }
+    }
+    for (uint32_t slot = claim.first; slot < claim.first + claim.count; ++slot)
+        m_sceneSlots.emplace(slot, owner.GetID());
+    m_bindingClaims.push_back(claim);
+    return true;
 }
 
 bool FeatureRegistrationContext::RegisterFrameParameterBlock(const FrameParameterBlockDesc& block) const noexcept
@@ -96,7 +128,11 @@ bool FeatureRegistry::TopologicallySorted(std::vector<IEngineFeature*>& outSorte
     for (const auto& f : m_features)
     {
         const FeatureID featureId = f->GetID();
-        for (const FeatureID dep : f->GetDependencies())
+        auto dependencies = f->GetDependencies();
+        for (FeatureID dep : f->GetOptionalDependencies())
+            if (m_featuresById.contains(dep))
+                dependencies.push_back(dep);
+        for (const FeatureID dep : dependencies)
         {
             const auto depIt = m_featuresById.find(dep);
             if (depIt == m_featuresById.end())
@@ -179,8 +215,10 @@ bool FeatureRegistry::InitializeAll(const FeatureInitializationContext& context)
     m_initOrder.clear();
     m_initOrder.reserve(sorted.size());
 
+    const auto layout = context.device.GetDescriptorRuntimeLayout().bindingLayout;
     for (auto* feature : sorted)
     {
+        const size_t firstClaim = m_bindingClaims.size();
         FeatureRegistrationContext registration{*this, *feature};
         feature->Register(registration);
         if (registration.HadError())
@@ -189,6 +227,24 @@ bool FeatureRegistry::InitializeAll(const FeatureInitializationContext& context)
                             std::string(feature->GetName()).c_str());
             ShutdownAll(FeatureShutdownContext{context.eventBus});
             return false;
+        }
+        for (size_t i = firstClaim; i < m_bindingClaims.size(); ++i)
+        {
+            const auto& claim = m_bindingClaims[i];
+            const bool supported = layout.rangeCount <= layout.ranges.size() &&
+                std::any_of(layout.ranges.begin(), layout.ranges.begin() + layout.rangeCount,
+                    [&](const BindingRangeDesc& range) {
+                        return range.type == claim.type && range.logicalBaseSlot <= claim.first &&
+                               claim.first - range.logicalBaseSlot + claim.count <= range.descriptorCount &&
+                               (range.visibility & claim.stages) == claim.stages;
+                    });
+            if (!supported)
+            {
+                Debug::LogError("FeatureRegistry: backend lacks binding t%u for '%s'",
+                                claim.first, std::string(feature->GetName()).c_str());
+                ShutdownAll(FeatureShutdownContext{context.eventBus});
+                return false;
+            }
         }
         if (!feature->Initialize(context))
         {
@@ -352,6 +408,27 @@ const std::vector<const IFrameConstantsContributor*>& FeatureRegistry::GetFrameC
     return m_frameConstantsContributors;
 }
 
+bool FeatureRegistry::SetActiveRenderPipeline(std::string_view name) noexcept
+{
+    if (!m_initialized || name.empty())
+        return false;
+    RefreshRenderPipelineViews();
+    size_t selected = kInvalidRegistrationIndex;
+    for (size_t i = 0; i < m_renderPipelines.size(); ++i)
+    {
+        if (m_renderPipelines[i]->GetName() != name)
+            continue;
+        if (selected != kInvalidRegistrationIndex)
+            return false;
+        selected = i;
+    }
+    if (selected == kInvalidRegistrationIndex)
+        return false;
+    m_activeRenderPipelineIndex = selected;
+    m_activeRenderPipeline = m_renderPipelines[selected];
+    return true;
+}
+
 const IRenderPipeline* FeatureRegistry::GetActiveRenderPipeline() const noexcept
 {
     RefreshRenderPipelineViews();
@@ -398,6 +475,8 @@ bool FeatureRegistry::RegisterFrameParameterBlock(const IEngineFeature& owner,
 
 void FeatureRegistry::ClearRegistrations() noexcept
 {
+    m_sceneSlots.clear();
+    m_bindingClaims.clear();
     m_registeredFrameParameterBlocks.clear();
     m_registeredSceneExtractionSteps.clear();
     m_sceneExtractionSteps.clear();

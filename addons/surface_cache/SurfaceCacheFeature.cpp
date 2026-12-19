@@ -1,3 +1,4 @@
+#include "addons/surface_cache/Bindings.hpp"
 #include "SurfaceCacheFeature.hpp"
 #include "SurfaceCachePass.hpp"
 #include "addons/lighting/LightingFrameData.hpp"
@@ -260,9 +261,18 @@ public:
 
     std::string_view GetName() const noexcept override { return "krom-surface-cache"; }
     FeatureID GetID() const noexcept override { return FeatureID::FromString("krom-surface-cache"); }
+    std::vector<FeatureID> GetDependencies() const noexcept override
+    {
+        if (m_privateScene)
+            return {};
+        return { FeatureID::FromString("krom-scene-bvh") };
+    }
 
     void Register(FeatureRegistrationContext& context) override
     {
+        using namespace engine::renderer;
+        context.RegisterSceneBinding({DescriptorType::ShaderResource, bindings::surface_cache::kIrradianceTexture, 2u});
+
         if (m_privateScene)
             m_privateScene->Register(context);
         context.RegisterSceneExtractionStep(m_extraction);
