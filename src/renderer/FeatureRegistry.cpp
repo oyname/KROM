@@ -408,6 +408,27 @@ const std::vector<const IFrameConstantsContributor*>& FeatureRegistry::GetFrameC
     return m_frameConstantsContributors;
 }
 
+bool FeatureRegistry::SetActiveRenderPipeline(std::string_view name) noexcept
+{
+    if (!m_initialized || name.empty())
+        return false;
+    RefreshRenderPipelineViews();
+    size_t selected = kInvalidRegistrationIndex;
+    for (size_t i = 0; i < m_renderPipelines.size(); ++i)
+    {
+        if (m_renderPipelines[i]->GetName() != name)
+            continue;
+        if (selected != kInvalidRegistrationIndex)
+            return false;
+        selected = i;
+    }
+    if (selected == kInvalidRegistrationIndex)
+        return false;
+    m_activeRenderPipelineIndex = selected;
+    m_activeRenderPipeline = m_renderPipelines[selected];
+    return true;
+}
+
 const IRenderPipeline* FeatureRegistry::GetActiveRenderPipeline() const noexcept
 {
     RefreshRenderPipelineViews();

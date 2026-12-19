@@ -33,6 +33,7 @@ public:
     virtual ~IFramePass() = default;
     virtual uint32_t GetContributorId() const noexcept = 0;
     virtual PassPhase GetPhase() const noexcept = 0;
+    virtual PipelineCapabilities RequiredInputs() const noexcept { return {}; }
     virtual bool DeclaresResource(std::string_view /*name*/) const noexcept { return false; }
     // Changes whenever BuildPass would add other resources or passes (e.g. the
     // contributor was switched on or off); the frame graph is rebuilt then.

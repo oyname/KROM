@@ -1,5 +1,8 @@
 // This target is intentionally independent of all production render features.
 #include "NullDevice.hpp"
+#include "renderer/MaterialSystem.hpp"
+#include "renderer/RenderPipelineInterfaces.hpp"
+#include "renderer/RenderPipelineTypes.hpp"
 #include "renderer/FeatureRegistry.hpp"
 #include "renderer/ShaderRuntime.hpp"
 #include <cstdio>
@@ -37,6 +40,32 @@ struct Feature : IEngineFeature
 };
 
 #define REQUIRE(expr) do { if (!(expr)) { std::fprintf(stderr, "line %d: %s\n", __LINE__, #expr); return false; } } while (false)
+
+struct Pipeline : IRenderPipeline
+{
+    explicit Pipeline(std::string_view id) : name(id) {}
+    std::string_view name;
+    std::string_view GetName() const noexcept override { return name; }
+    PipelineCapabilities Capabilities() const noexcept override { return {.sceneColor = true}; }
+    bool Build(const RenderPipelineBuildContext& ctx, RenderPipelineBuildResult& result) const override
+    {
+        result.backbuffer = ctx.renderGraph.ImportBackbuffer(ctx.backbufferRT, ctx.backbufferTex,
+                                                           ctx.viewportWidth, ctx.viewportHeight);
+        ctx.renderGraph.AddPass("TestColor").WriteRenderTarget(result.backbuffer)
+            .Execute([](const engine::rendergraph::RGExecContext&) {});
+        return true;
+    }
+};
+
+struct Pipelines : Feature
+{
+    using Feature::Feature;
+    void Register(FeatureRegistrationContext& context) override
+    {
+        context.RegisterRenderPipeline(std::make_shared<Pipeline>("first"), true);
+        context.RegisterRenderPipeline(std::make_shared<Pipeline>("alternative"));
+    }
+};
 
 bool CheckRegistry(const FeatureInitializationContext& context)
 {
@@ -95,6 +124,27 @@ bool CheckRegistry(const FeatureInitializationContext& context)
     REQUIRE(!accept({DescriptorType::ShaderResource, 24u}));
     REQUIRE(accept({DescriptorType::StorageBuffer, 24u, 4u}));
     REQUIRE(!accept({DescriptorType::StorageBuffer, 24u, 1u, ShaderStageMask::Compute}));
+
+    FeatureRegistry pipelines;
+    REQUIRE(pipelines.AddFeature(std::make_unique<Pipelines>("pipelines", trace)));
+    REQUIRE(pipelines.InitializeAll(context));
+    REQUIRE(pipelines.GetActiveRenderPipeline()->GetName() == "first");
+    REQUIRE(pipelines.SetActiveRenderPipeline("alternative"));
+    REQUIRE(!pipelines.SetActiveRenderPipeline("unknown"));
+    const auto* active = pipelines.GetActiveRenderPipeline();
+    REQUIRE(active && active->GetName() == "alternative");
+    REQUIRE(!active->Capabilities().Supports({.depthPrepass = true}));
+    engine::rendergraph::RenderGraph graph;
+    RenderQueue queue;
+    MaterialSystem materials;
+    FramePipelineCallbacks callbacks;
+    RenderPipelineBuildContext build{graph, 64, 64, {1}, {2}, true, queue, context.shaderRuntime,
+                                     materials, {}, {}, nullptr, nullptr, callbacks, {}};
+    RenderPipelineBuildResult result;
+    REQUIRE(active->Build(build, result));
+    REQUIRE(graph.Compile());
+    pipelines.ShutdownAll({});
+    REQUIRE(!pipelines.GetActiveRenderPipeline());
     return true;
 }
 } // namespace

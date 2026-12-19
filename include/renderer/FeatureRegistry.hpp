@@ -29,6 +29,9 @@ public:
 
     [[nodiscard]] const std::vector<const ISceneExtractionStep*>& GetSceneExtractionSteps() const noexcept;
     [[nodiscard]] const std::vector<const IFrameConstantsContributor*>& GetFrameConstantsContributors() const noexcept;
+    // Select on the render thread after initialization, before submitting frames.
+    // Missing or ambiguous names leave the active pipeline untouched.
+    [[nodiscard]] bool SetActiveRenderPipeline(std::string_view name) noexcept;
     [[nodiscard]] const IRenderPipeline* GetActiveRenderPipeline() const noexcept;
     [[nodiscard]] const std::vector<const IPassContributor*>& GetPassContributors() const noexcept;
 

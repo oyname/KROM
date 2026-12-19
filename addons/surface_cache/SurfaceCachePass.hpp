@@ -97,6 +97,7 @@ public:
         : m_resources(std::move(resources)) {}
 
     uint32_t  GetContributorId() const noexcept override { return 0x5CAC0001u; }
+    PipelineCapabilities RequiredInputs() const noexcept override { return {.depthPrepass = true}; }
     PassPhase GetPhase()         const noexcept override { return PassPhase::AfterDepthPrepass; }
     bool      DeclaresResource(std::string_view name) const noexcept override;
     uint64_t  GetStructureRevision() const noexcept override;
@@ -117,6 +118,7 @@ public:
         : m_resources(std::move(resources)) {}
 
     uint32_t  GetContributorId() const noexcept override { return 0x5CAC0002u; }
+    PipelineCapabilities RequiredInputs() const noexcept override { return {.depthPrepass = true}; }
     PassPhase GetPhase()         const noexcept override { return PassPhase::AfterPostProcess; }
     uint64_t  GetStructureRevision() const noexcept override;
     void      BuildPass(const PassBuildContext& ctx) const override;

@@ -1282,6 +1282,11 @@ float4 main(PSInput IN) : SV_TARGET
                     : "forward";
             }
 
+            PipelineCapabilities Capabilities() const noexcept override
+            {
+                return {.sceneColor = true, .depthPrepass = true, .extraColorTargets = true};
+            }
+
             bool Build(const RenderPipelineBuildContext& context,
                 RenderPipelineBuildResult& result) const override
             {

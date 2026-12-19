@@ -1072,6 +1072,10 @@ if(WIN32 AND TARGET engine_editor)
     target_link_libraries(krom_tests PRIVATE krom_editor_build_tools)
     add_library(script_module_fixture SHARED tests/script_module_fixture/Fixture.cpp addons/script/ScriptModuleEntry.cpp)
     target_link_libraries(script_module_fixture PRIVATE engine_script)
+    # The swap test checks the DLL's embedded PDB path in every configuration.
+    if(MSVC)
+        target_link_options(script_module_fixture PRIVATE /DEBUG:FULL)
+    endif()
     target_compile_definitions(script_module_fixture PRIVATE KROM_HAS_GAME_SCRIPTS=1
         KROM_SCRIPT_PROJECT_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/tests/script_module_fixture")
     add_dependencies(krom_tests script_module_fixture)

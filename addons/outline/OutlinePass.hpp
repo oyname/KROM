@@ -41,6 +41,7 @@ public:
     ~OutlinePass() override = default;
 
     uint32_t  GetContributorId()  const noexcept override { return m_id; }
+    PipelineCapabilities RequiredInputs() const noexcept override { return {.sceneColor = true}; }
     PassPhase GetPhase()          const noexcept override { return PassPhase::AfterOpaque; }
     bool      DeclaresResource(std::string_view name) const noexcept override;
     void      BuildPass(const PassBuildContext& ctx) const override;

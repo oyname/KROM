@@ -40,6 +40,7 @@ public:
     explicit HiZBuildPass(std::shared_ptr<HiZResources> res) : m_res(std::move(res)) {}
 
     uint32_t  GetContributorId() const noexcept override { return 0x412Au; }
+    PipelineCapabilities RequiredInputs() const noexcept override { return {.depthPrepass = true}; }
     PassPhase GetPhase() const noexcept override { return PassPhase::BeforeTransparent; }
     bool DeclaresResource(std::string_view name) const noexcept override
     {
@@ -137,6 +138,7 @@ public:
     explicit HiZDebugPass(std::shared_ptr<HiZResources> res) : m_res(std::move(res)) {}
 
     uint32_t  GetContributorId() const noexcept override { return 0x412Bu; }
+    PipelineCapabilities RequiredInputs() const noexcept override { return {.depthPrepass = true}; }
     PassPhase GetPhase() const noexcept override { return PassPhase::AfterPostProcess; }
     uint64_t GetStructureRevision() const noexcept override
     {
