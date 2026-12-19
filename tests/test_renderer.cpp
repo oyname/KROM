@@ -9214,6 +9214,7 @@ static void TestInheritedMeshState(test::TestContext& ctx)
     CHECK(ctx, !world.Get<MeshComponent>(hidden)->visible);
 }
 
+#if defined(KROM_TESTS_HAVE_EDITOR)
 static void TestCachedEditorPassUsesCurrentQueue(test::TestContext& ctx)
 {
     FeatureRegistry registry;
@@ -9287,6 +9288,7 @@ static void TestCachedEditorPassUsesCurrentQueue(test::TestContext& ctx)
     shaderRuntime.Shutdown();
     device.Shutdown();
 }
+#endif
 
 static void TestSelectionOutlinePerViewAndCache(test::TestContext& ctx)
 {
@@ -10766,7 +10768,9 @@ int RunRendererTests()
         .Add("Selection outline respects view and graph cache", TestSelectionOutlinePerViewAndCache)
         .Add("Frame graph stage caches one graph per view", TestFrameGraphStageCachesGraphPerView)
         .Add("PipelineKey determinism",     TestPipelineKeyDeterminism)
+#if defined(KROM_TESTS_HAVE_EDITOR)
         .Add("Cached editor pass uses current queue", TestCachedEditorPassUsesCurrentQueue)
+#endif
         .Add("PipelineKey no padding",      TestPipelineKeyNoPadding)
         .Add("SortKey ordering",            TestSortKeyOrdering)
         .Add("MaterialSystem",              TestMaterialSystem)

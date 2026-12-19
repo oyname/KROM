@@ -381,6 +381,20 @@ else()
     message(STATUS "  Win32 platform: disabled (not Windows)")
 endif()
 
+# The minimal profile compiles and tests the renderer contract without importing
+# the editor, a production pipeline, a graphics SDK or gameplay dependencies.
+option(KROM_MINIMAL "Only build core and the Null contract test" OFF)
+add_subdirectory(addons/null)
+# The minimal renderer test must link without a production pipeline or editor.
+add_executable(krom_addon_tests tests/test_addon_contracts.cpp)
+target_link_libraries(krom_addon_tests PRIVATE engine_renderer_orchestration_layer engine_null)
+enable_testing()
+add_test(NAME addon_contracts COMMAND krom_addon_tests)
+
+if(KROM_MINIMAL)
+    return()
+endif()
+
 # ── Jolt Physics (nur fuer addons/physics) ────────────────────
 # Wird ausschliesslich PRIVATE von engine_physics gelinkt; kein anderer Teil
 # der Engine sieht Jolt-Header.
@@ -432,7 +446,6 @@ add_subdirectory(addons/camera)
 add_subdirectory(addons/lighting)
 add_subdirectory(addons/mesh_renderer)
 add_subdirectory(addons/particles)
-add_subdirectory(addons/null)
 add_subdirectory(addons/dx11)
 add_subdirectory(addons/vulkan)
 add_subdirectory(addons/forward)
@@ -887,12 +900,6 @@ message(STATUS "===================================================")
 # =============================================================================
 # Tests
 # =============================================================================
-# The minimal renderer test must link without a production pipeline or editor.
-add_executable(krom_addon_tests tests/test_addon_contracts.cpp)
-target_link_libraries(krom_addon_tests PRIVATE engine_renderer_orchestration_layer engine_null)
-enable_testing()
-add_test(NAME addon_contracts COMMAND krom_addon_tests)
-
 # Built with everything so it keeps compiling; run it by hand (it probes the real
 # Visual Studio installation and builds a small project, which takes seconds).
 add_executable(krom_build_tools_tests tests/test_build_tools.cpp)
@@ -904,11 +911,11 @@ target_include_directories(krom_sdk_abi_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DI
 target_link_libraries(krom_engine_paths_tests PRIVATE krom_editor_paths)
 target_compile_definitions(krom_engine_paths_tests PRIVATE KROM_TEST_BUILD_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 
-if(TARGET engine_platform_win32 AND TARGET engine_vulkan)
+if(KROM_BUILD_EDITOR AND KROM_BUILD_VULKAN AND TARGET engine_platform_win32 AND TARGET engine_vulkan)
     krom_add_editor(krom_editor_loading_tests engine_platform_win32 engine_vulkan
         KROM_APP_BACKEND_VULKAN tests/test_editor_loading_runtime.cpp)
     set_target_properties(krom_editor_loading_tests PROPERTIES EXCLUDE_FROM_ALL TRUE)
-elseif(TARGET engine_platform_glfw AND TARGET engine_vulkan)
+elseif(KROM_BUILD_EDITOR AND KROM_BUILD_VULKAN AND TARGET engine_platform_glfw AND TARGET engine_vulkan)
     krom_add_editor(krom_editor_loading_tests engine_platform_glfw engine_vulkan
         KROM_APP_BACKEND_VULKAN tests/test_editor_loading_runtime.cpp)
     set_target_properties(krom_editor_loading_tests PROPERTIES EXCLUDE_FROM_ALL TRUE)
@@ -922,7 +929,7 @@ foreach(_backend IN ITEMS dx11)
     endif()
 endforeach()
 # Optionaler Runtime-Integrationstest: braucht DX11, laeuft mit unsichtbarem Fenster.
-if(TARGET engine_krom_wrapper_win32 AND TARGET engine_dx11)
+if(KROM_BUILD_DX11 AND TARGET engine_krom_wrapper_win32 AND TARGET engine_dx11)
     add_executable(krom_scene_lifetime_tests EXCLUDE_FROM_ALL tests/test_runtime_scene_lifetime.cpp)
     target_link_libraries(krom_scene_lifetime_tests PRIVATE engine_krom_wrapper_win32)
     krom_link_self_registering_addon(krom_scene_lifetime_tests engine_dx11)
@@ -969,7 +976,6 @@ add_executable(krom_tests
     tests/main.cpp
     tests/test_ecs.cpp
     tests/test_jobs.cpp
-    tests/test_renderer.cpp
     tests/test_rendergraph.cpp
     tests/test_platform.cpp
     tests/test_serialization.cpp
@@ -977,25 +983,12 @@ add_executable(krom_tests
     tests/test_events.cpp
     tests/test_module_system.cpp
     tests/test_animation.cpp
-    tests/test_prefab.cpp
     tests/test_gltf_importer.cpp
     tests/test_script.cpp
-    tests/test_script_module.cpp
     tests/test_text.cpp
-    tests/test_particles.cpp
     tests/test_ui.cpp
-    tests/test_probes.cpp
     tests/test_postprocess.cpp
-    tests/test_editor_commands.cpp
-    tests/test_editor_close.cpp
-    tests/test_gi.cpp
-    tests/test_hiz.cpp
-    tests/test_gpu_draw.cpp
-    tests/test_mcp.cpp
-    tests/test_editor_assistant.cpp
-    tests/test_ai_agent.cpp
-    tests/test_meshlets.cpp
-    tests/test_alpha_cutout.cpp)
+    tests/test_meshlets.cpp)
 # test_renderer.cpp has more sections than a plain object file holds (C1128 in Debug).
 target_compile_options(krom_tests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/bigobj>)
 # The example scripts and layouts of the game UI run in test_ui.cpp.
@@ -1027,25 +1020,54 @@ target_link_libraries(krom_tests PRIVATE
     engine_pbr
     engine_unlit
     engine_lit
-    engine_shadow
-    engine_hiz
-    engine_ssr
-    engine_contact_shadow
-    engine_surface_cache
-    engine_radiance_cascades
     engine_animation
     engine_prefab
     engine_script
     engine_text
     engine_outline
-    engine_particles
-    engine_ui
-    engine_editor
-    engine_mcp
-    engine_ai_agent
     engine_debug_draw
 )
-if(WIN32)
+if(TARGET engine_editor AND TARGET engine_mcp AND TARGET engine_ai_agent)
+    target_sources(krom_tests PRIVATE tests/test_prefab.cpp tests/test_script_module.cpp tests/test_editor_commands.cpp tests/test_editor_close.cpp tests/test_mcp.cpp tests/test_editor_assistant.cpp tests/test_ai_agent.cpp)
+    target_link_libraries(krom_tests PRIVATE engine_editor engine_mcp engine_ai_agent)
+    target_compile_definitions(krom_tests PRIVATE KROM_TESTS_HAVE_EDITOR=1)
+endif()
+if(TARGET engine_particles)
+    target_sources(krom_tests PRIVATE tests/test_particles.cpp)
+    target_link_libraries(krom_tests PRIVATE engine_particles)
+    target_compile_definitions(krom_tests PRIVATE KROM_TESTS_HAVE_PARTICLES=1)
+endif()
+if(TARGET engine_probes)
+    target_sources(krom_tests PRIVATE tests/test_probes.cpp)
+    target_link_libraries(krom_tests PRIVATE engine_probes)
+    target_compile_definitions(krom_tests PRIVATE KROM_TESTS_HAVE_PROBES=1)
+endif()
+if(TARGET engine_shadow AND TARGET engine_contact_shadow AND TARGET engine_surface_cache AND TARGET engine_radiance_cascades)
+    target_sources(krom_tests PRIVATE tests/test_gi.cpp)
+    target_link_libraries(krom_tests PRIVATE engine_shadow engine_contact_shadow engine_surface_cache engine_radiance_cascades)
+    target_compile_definitions(krom_tests PRIVATE KROM_TESTS_HAVE_GI=1)
+endif()
+if(TARGET engine_shadow AND TARGET engine_contact_shadow)
+    target_sources(krom_tests PRIVATE tests/test_renderer.cpp)
+    target_link_libraries(krom_tests PRIVATE engine_shadow engine_contact_shadow)
+    target_compile_definitions(krom_tests PRIVATE KROM_TESTS_HAVE_RENDERER=1)
+endif()
+if(TARGET engine_hiz AND TARGET engine_ssr)
+    target_sources(krom_tests PRIVATE tests/test_hiz.cpp)
+    target_link_libraries(krom_tests PRIVATE engine_hiz engine_ssr)
+    target_compile_definitions(krom_tests PRIVATE KROM_TESTS_HAVE_HIZ=1)
+endif()
+if(TARGET engine_scene_bvh AND TARGET engine_shadow)
+    target_sources(krom_tests PRIVATE tests/test_alpha_cutout.cpp)
+    target_link_libraries(krom_tests PRIVATE engine_scene_bvh engine_shadow)
+    target_compile_definitions(krom_tests PRIVATE KROM_TESTS_HAVE_CUTOUT=1)
+endif()
+if(TARGET engine_hiz_core)
+    target_sources(krom_tests PRIVATE tests/test_gpu_draw.cpp)
+    target_link_libraries(krom_tests PRIVATE engine_hiz_core)
+    target_compile_definitions(krom_tests PRIVATE KROM_TESTS_HAVE_GPU_DRAW=1)
+endif()
+if(WIN32 AND TARGET engine_editor)
     target_sources(krom_tests PRIVATE app/editor/ScriptModuleHost.cpp)
     target_link_libraries(krom_tests PRIVATE krom_editor_build_tools)
     add_library(script_module_fixture SHARED tests/script_module_fixture/Fixture.cpp addons/script/ScriptModuleEntry.cpp)
@@ -1073,6 +1095,7 @@ if(TARGET engine_physics)
     target_link_libraries(krom_tests PRIVATE engine_physics)
     target_compile_definitions(krom_tests PRIVATE KROM_TESTS_HAVE_PHYSICS=1)
 endif()
+add_test(NAME engine_suites COMMAND krom_tests)
 krom_link_self_registering_addon(krom_tests engine_null)
 krom_link_self_registering_addon(krom_tests engine_dx11)
 endif()

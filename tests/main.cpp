@@ -62,16 +62,26 @@ int main(int argc, char** argv)
     const char* deathCase = std::getenv("KROM_ECS_DEATH_TEST");
     if (deathCase != nullptr && deathCase[0] != '\0')
         return RunECSReadPhaseDeathTest(deathCase);
+#if defined(KROM_TESTS_HAVE_PROBES)
     if (argc > 1 && std::strcmp(argv[1], "--probes") == 0)
         return RunProbeTests();
+#endif
+#if defined(KROM_TESTS_HAVE_GI)
     if (argc > 1 && std::strcmp(argv[1], "--gi") == 0)
         return RunGiTests();
+#endif
+#if defined(KROM_TESTS_HAVE_CUTOUT)
     if (argc > 1 && std::strcmp(argv[1], "--cutout") == 0)
         return RunAlphaCutoutTests();
+#endif
+#if defined(KROM_TESTS_HAVE_HIZ)
     if (argc > 1 && std::strcmp(argv[1], "--hiz") == 0)
         return RunHiZTests();
+#endif
+#if defined(KROM_TESTS_HAVE_GPU_DRAW)
     if (argc > 1 && std::strcmp(argv[1], "--gpudraw") == 0)
         return RunGpuDrawTests();
+#endif
 
     std::fprintf(stdout, "TAP version 14\n");
     std::fprintf(stdout, "# KROM Engine Tests\n");
@@ -79,7 +89,9 @@ int main(int argc, char** argv)
     int failures = 0;
     failures += RunECSTests();
     failures += RunJobsTests();
+#if defined(KROM_TESTS_HAVE_RENDERER)
     failures += RunRendererTests();
+#endif
     failures += RunRenderGraphTests();
     failures += RunPlatformTests();
     failures += RunSerializationTests();
@@ -87,25 +99,51 @@ int main(int argc, char** argv)
     failures += RunEventTests();
     failures += RunModuleSystemTests();
     failures += RunAnimationTests();
+#if defined(KROM_TESTS_HAVE_EDITOR)
     failures += RunPrefabTests();
+#endif
     failures += RunGltfImporterTests();
     failures += RunScriptTests();
+#if defined(KROM_TESTS_HAVE_EDITOR)
     failures += RunScriptModuleTests();
+#endif
     failures += RunTextTests();
+#if defined(KROM_TESTS_HAVE_PARTICLES)
     failures += RunParticleTests();
+#endif
+#if defined(KROM_TESTS_HAVE_PROBES)
     failures += RunProbeTests();
+#endif
     failures += RunPostProcessTests();
     failures += RunUiTests();
+#if defined(KROM_TESTS_HAVE_EDITOR)
     failures += RunEditorCommandTests();
+#endif
+#if defined(KROM_TESTS_HAVE_EDITOR)
     failures += RunEditorCloseTests();
+#endif
+#if defined(KROM_TESTS_HAVE_GI)
     failures += RunGiTests();
+#endif
+#if defined(KROM_TESTS_HAVE_HIZ)
     failures += RunHiZTests();
+#endif
+#if defined(KROM_TESTS_HAVE_GPU_DRAW)
     failures += RunGpuDrawTests();
+#endif
     failures += RunMeshletTests();
+#if defined(KROM_TESTS_HAVE_CUTOUT)
     failures += RunAlphaCutoutTests();
+#endif
+#if defined(KROM_TESTS_HAVE_EDITOR)
     failures += RunMcpTests();
+#endif
+#if defined(KROM_TESTS_HAVE_EDITOR)
     failures += RunEditorAssistantTests();
+#endif
+#if defined(KROM_TESTS_HAVE_EDITOR)
     failures += RunAiAgentTests();
+#endif
 #if defined(KROM_TESTS_HAVE_PHYSICS)
     failures += RunPhysicsTests();
 #endif
