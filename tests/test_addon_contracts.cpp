@@ -45,14 +45,15 @@ struct Pipeline : IRenderPipeline
 {
     explicit Pipeline(std::string_view id) : name(id) {}
     std::string_view name;
+    mutable bool executed = false;
     std::string_view GetName() const noexcept override { return name; }
     PipelineCapabilities Capabilities() const noexcept override { return {.sceneColor = true}; }
     bool Build(const RenderPipelineBuildContext& ctx, RenderPipelineBuildResult& result) const override
     {
         result.backbuffer = ctx.renderGraph.ImportBackbuffer(ctx.backbufferRT, ctx.backbufferTex,
                                                            ctx.viewportWidth, ctx.viewportHeight);
-        ctx.renderGraph.AddPass("TestColor").WriteRenderTarget(result.backbuffer)
-            .Execute([](const engine::rendergraph::RGExecContext&) {});
+        ctx.renderGraph.AddPass("TestColor").Present(result.backbuffer)
+            .Execute([this](const engine::rendergraph::RGExecContext&) { executed = true; });
         return true;
     }
 };
@@ -138,11 +139,15 @@ bool CheckRegistry(const FeatureInitializationContext& context)
     RenderQueue queue;
     MaterialSystem materials;
     FramePipelineCallbacks callbacks;
-    RenderPipelineBuildContext build{graph, 64, 64, {1}, {2}, true, queue, context.shaderRuntime,
+    RenderPipelineBuildContext build{graph, 64, 64, engine::RenderTargetHandle::Make(1u, 1u),
+                                     engine::TextureHandle::Make(1u, 1u), true, queue, context.shaderRuntime,
                                      materials, {}, {}, nullptr, nullptr, callbacks, {}};
     RenderPipelineBuildResult result;
     REQUIRE(active->Build(build, result));
     REQUIRE(graph.Compile());
+    engine::rendergraph::RGExecContext exec{};
+    graph.Execute(exec);
+    REQUIRE(static_cast<const Pipeline*>(active)->executed);
     pipelines.ShutdownAll({});
     REQUIRE(!pipelines.GetActiveRenderPipeline());
     return true;

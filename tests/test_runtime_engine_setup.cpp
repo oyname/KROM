@@ -4,7 +4,7 @@
 //   krom_engine_setup_tests            features off; Graphics() again after Shutdown()
 //   krom_engine_setup_tests on         features on (Forward+)
 //   krom_engine_setup_tests noassets   Graphics() without an asset root
-// Start from the repository directory; the DX11 window stays hidden. The checks
+// Append vulkan after the mode to run with Vulkan instead of DX11. The checks
 // document the current behaviour of the wrapper, oddities included (marked
 // "current behaviour").
 #include "krom.h"
@@ -24,6 +24,7 @@
 namespace {
 
 int g_failures = 0;
+int g_backend = Krom::Renderer::DX11;
 void Check(bool ok, const char* message)
 {
     std::printf("%s: %s\n", ok ? "PASS" : "FAIL", message);
@@ -33,7 +34,7 @@ void Check(bool ok, const char* message)
 Krom::GraphicsConfig HiddenConfig()
 {
     Krom::GraphicsConfig config{};
-    config.backend = Krom::Renderer::DX11;
+    config.backend = g_backend;
     config.visible = false;
     config.audioDevice = false;
     config.width = 64;
@@ -96,7 +97,11 @@ int RunFeatureMode(const std::filesystem::path& sourceRoot)
     Krom::SetSsrEnabled(false);
     const bool ssrOff = !Krom::GetSsrEnabled();
     Krom::SetSsrEnabled(true);
-    Check(ssrOff && Krom::GetSsrEnabled(), "SSR is always registered and can be switched");
+#ifdef KROM_NO_SSR
+    Check(ssrOff && !Krom::GetSsrEnabled(), "SSR stays off when omitted from the build");
+#else
+    Check(ssrOff && Krom::GetSsrEnabled(), "SSR is registered and can be switched");
+#endif
     Krom::SetReflectionProbesEnabled(true);
     Check(Krom::GetMsaa() >= 1u, "MSAA readable");
     Check(RenderFrames(4), "four frames render with the features off (tonemap material present)");
@@ -126,8 +131,21 @@ int RunFeaturesOnMode(const std::filesystem::path& sourceRoot)
     Krom::SetGtaoEnabled(true);
     Krom::SetContactShadowsEnabled(true);
     Krom::SetGlobalIlluminationEnabled(true);
-    Check(Krom::GetGtaoEnabled() && Krom::GetContactShadowsEnabled() && Krom::GetGlobalIlluminationEnabled(),
-          "with their features GTAO, contact shadows and GI can be switched on");
+#ifdef KROM_NO_GTAO
+    Check(!Krom::GetGtaoEnabled(), "GTAO omitted");
+#else
+    Check(Krom::GetGtaoEnabled(), "GTAO on");
+#endif
+#ifdef KROM_NO_CONTACT_SHADOWS
+    Check(!Krom::GetContactShadowsEnabled(), "contact shadows omitted");
+#else
+    Check(Krom::GetContactShadowsEnabled(), "contact shadows on");
+#endif
+#ifdef KROM_NO_SURFACE_CACHE
+    Check(!Krom::GetGlobalIlluminationEnabled(), "GI omitted");
+#else
+    Check(Krom::GetGlobalIlluminationEnabled(), "GI on");
+#endif
     Krom::SetGtaoEnabled(false);
     Krom::SetContactShadowsEnabled(false);
     Krom::SetGlobalIlluminationEnabled(false);
@@ -157,6 +175,8 @@ int RunNoAssetsMode()
 int main(int argc, char** argv)
 {
     const auto sourceRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
+    if (argc > 2 && std::strcmp(argv[2], "vulkan") == 0)
+        g_backend = Krom::Renderer::Vulkan;
     const char* mode = argc > 1 ? argv[1] : "";
     const int result = std::strcmp(mode, "noassets") == 0 ? RunNoAssetsMode()
                      : std::strcmp(mode, "on") == 0       ? RunFeaturesOnMode(sourceRoot)

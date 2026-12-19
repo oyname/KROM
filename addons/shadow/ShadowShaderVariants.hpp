@@ -10,6 +10,16 @@ class ShadowShaderVariants final : public renderer::IShaderVariantContributor
     using Flag = renderer::ShaderVariantFlag;
     using Pass = renderer::SceneVariantPass;
 
+    struct Support
+    {
+        const assets::AssetRegistry* registry = nullptr;
+        uint64_t stamp = 0;
+        const char* data = nullptr;
+        size_t size = 0;
+        Flag flags = Flag::None;
+    };
+    mutable std::unordered_map<ShaderHandle, Support> m_support;
+
 public:
     bool pcss = false;
     bool ray = false;
@@ -41,15 +51,23 @@ public:
         const auto* asset = registry->shaders.Get(shader);
         if (!asset || asset->sourceLanguage != assets::ShaderSourceLanguage::HLSL)
             return Flag::None;
+        // A warmup request visits many materials sharing the same shader.
+        // Scan once per source revision, including when a registry is replaced.
+        auto& entry = m_support[shader];
         const auto& text = asset->sourceCode;
-        Flag out = Flag::None;
-        if (HasFlag(requested, Flag::ShadowMask) && text.find("KROM_SHADOW_MASK") != std::string::npos)
-            out = out | Flag::ShadowMask | (requested & Flag::ShadowMaskPartial);
-        if (HasFlag(requested, Flag::ShadowPcss) && text.find("KROM_SHADOW_PCSS") != std::string::npos)
-            out = out | Flag::ShadowPcss;
-        if (HasFlag(requested, Flag::ShadowRay) && text.find("KROM_SHADOW_RAY") != std::string::npos)
-            out = out | Flag::ShadowRay;
-        return out;
+        if (entry.registry != registry || entry.stamp != asset->lastModifiedTimestamp ||
+            entry.data != text.data() || entry.size != text.size())
+        {
+            Flag supported = Flag::None;
+            if (text.find("KROM_SHADOW_MASK") != std::string::npos)
+                supported = supported | Flag::ShadowMask | Flag::ShadowMaskPartial;
+            if (text.find("KROM_SHADOW_PCSS") != std::string::npos)
+                supported = supported | Flag::ShadowPcss;
+            if (text.find("KROM_SHADOW_RAY") != std::string::npos)
+                supported = supported | Flag::ShadowRay;
+            entry = {registry, asset->lastModifiedTimestamp, text.data(), text.size(), supported};
+        }
+        return requested & entry.flags;
     }
 
     renderer::ShaderVariantCandidates Candidates(const assets::AssetRegistry* assets, ShaderHandle shader,

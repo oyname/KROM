@@ -36,37 +36,64 @@ inline bool RegisterStandardRenderFeatures(renderer::RenderSystem& system,
                                            bool gtao, bool contacts, bool gi)
 {
     namespace features = renderer::addons;
+#ifndef KROM_NO_SCENE_BVH
     resources.scene = std::make_shared<features::scene_bvh::SceneBvhResources>();
     shadow.sceneBvh = resources.scene;
+#endif
+#ifndef KROM_NO_HIZ
     if (!resources.hiz)
         resources.hiz = std::make_shared<features::hiz::HiZResources>();
     forward.hizResources = resources.hiz;
+#else
+    resources.hiz.reset();
+    forward.hizResources.reset();
+#endif
 
     if (!system.RegisterFeature(addons::mesh_renderer::CreateMeshRendererFeature()) ||
         !system.RegisterFeature(addons::lighting::CreateLightingFeature()) ||
+#ifndef KROM_NO_SHADOWS
         !system.RegisterFeature(addons::shadow::CreateShadowFeature(shadow)) ||
+#endif
         !system.RegisterFeature(features::forward::CreateForwardFeature(forward)))
         return false;
+#ifndef KROM_NO_GTAO
     if (gtao && !system.RegisterFeature(features::gtao::CreateGtaoFeature(&resources.gtao)))
         return false;
+#endif
+#ifndef KROM_NO_SCENE_BVH
     if (!system.RegisterFeature(features::scene_bvh::CreateSceneBvhFeature(resources.scene)))
         return false;
+#endif
+#ifndef KROM_NO_CONTACT_SHADOWS
     if (contacts && !system.RegisterFeature(features::contact_shadow::CreateContactShadowFeature(
             &resources.contacts, resources.scene)))
         return false;
+#endif
+#ifndef KROM_NO_SURFACE_CACHE
     if (gi && !system.RegisterFeature(features::surface_cache::CreateSurfaceCacheFeature(
             &resources.cache, resources.scene)))
         return false;
+#endif
+#ifndef KROM_NO_RADIANCE_CASCADES
     if (gi && resources.cache && !system.RegisterFeature(features::radiance_cascades::CreateRadianceCascadesFeature(
             resources.cache, &resources.cascades)))
         return false;
+#endif
+#ifndef KROM_NO_HIZ
     if (!system.RegisterFeature(features::hiz::CreateHiZFeature(&resources.hiz)))
         return false;
+#endif
+#ifndef KROM_NO_SSR
     if (!system.RegisterFeature(features::ssr::CreateSsrFeature(&resources.ssr)))
         return false;
     if (resources.ssr)
         resources.ssr->hiz = resources.hiz;
+#endif
+#ifndef KROM_NO_PROBES
     return system.RegisterFeature(addons::probes::CreateProbeFeature(&resources.probes));
+#else
+    return true;
+#endif
 }
 
 } // namespace engine::app

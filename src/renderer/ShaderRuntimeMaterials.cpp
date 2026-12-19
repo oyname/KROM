@@ -561,7 +561,12 @@ PipelineHandle ShaderRuntime::ResolvePipelineForPass(const IShaderMaterialSource
         {
             const ShaderVariantFlag none = ShaderVariantFlag::None;
             if (variants)
+            {
                 candidates = variants->Candidates(m_assets, runtime->fragmentShader, variantPass);
+                // Keep one entry for the base fallback even with a custom policy.
+                if (candidates.count >= candidates.flags.size())
+                    return PipelineHandle::Invalid();
+            }
             if (opaquePass || transparentPass)
             {
                 MaterialGpuState::ForwardUse& use = state.forwardUse[useIndex];

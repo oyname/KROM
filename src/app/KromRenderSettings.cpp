@@ -108,12 +108,14 @@ void ApplyProjectRenderSettings(RenderSettingsState& render,
         cs.mode      = static_cast<engine::renderer::addons::contact_shadow::ContactShadowMode>(
             std::min(rendering.contactShadowMode, engine::renderer::addons::contact_shadow::kContactShadowModeCount - 1u));
     }
+#ifndef KROM_NO_PROBES
     if (render.probeRuntime)
     {
         engine::addons::probes::ProbeSettings probeSettings = render.probeRuntime->GetSettings();
         probeSettings.specularOcclusion = rendering.specularOcclusion;
         render.probeRuntime->SetSettings(probeSettings);
     }
+#endif
     if (render.shadowQuality)
     {
         render.shadowQuality->directionalResolution = rendering.shadowSunResolution;
@@ -156,9 +158,15 @@ void TickGlobalIllumination(RenderSettingsState& render, const engine::renderer:
         gi.exposureEv = render.autoExposureStatus->currentEv.load(std::memory_order_relaxed);
     else
         gi.exposureEv = render.effectiveTonemapSettings ? render.effectiveTonemapSettings->exposureEv : 0.0f;
+#ifndef KROM_NO_SURFACE_CACHE
     engine::renderer::addons::surface_cache::TickSurfaceCache(*render.surfaceCacheResources, report);
+#else
+    (void)report;
+#endif
+#ifndef KROM_NO_RADIANCE_CASCADES
     if (render.radianceCascades)
         engine::renderer::addons::radiance_cascades::TickRadianceCascades(*render.radianceCascades);
+#endif
 }
 
 void ApplySceneRenderSettings(RenderSettingsState& render,
@@ -177,14 +185,18 @@ void ApplySceneRenderSettings(RenderSettingsState& render,
     }
     if (render.autoExposureStatus)
         render.autoExposureStatus->RequestReset();   // the new scene starts at its own exposure
+#ifndef KROM_NO_SURFACE_CACHE
     if (render.surfaceCacheResources)   // ... and without the indirect light of the old one
         engine::renderer::addons::surface_cache::RequestSurfaceCacheReset(*render.surfaceCacheResources);
+#endif
+#ifndef KROM_NO_PROBES
     if (render.probeRuntime)
     {
         engine::addons::probes::ProbeSettings probeSettings = render.probeRuntime->GetSettings();
         probeSettings.bakePasses = probeBakePasses;
         render.probeRuntime->SetSettings(probeSettings);
     }
+#endif
 }
 
 void ApplyRenderEnvironmentOverrides(RenderSettingsState& render)
@@ -448,6 +460,7 @@ engine::renderer::addons::forward::ShadingSettings GetShading(const RenderSettin
     return render.shadingSettings ? *render.shadingSettings : engine::renderer::addons::forward::ShadingSettings{};
 }
 
+#ifndef KROM_NO_PROBES
 void SetReflectionProbesEnabled(RenderSettingsState& render, bool enabled)
 {
     if (render.probeRuntime)
@@ -477,6 +490,13 @@ void SetProbeDebugView(RenderSettingsState& render, uint32_t view)
     render.probeRuntime->SetSettings(settings);
 }
 
+#else
+void SetReflectionProbesEnabled(RenderSettingsState&, bool) {}
+void SetSpecularOcclusion(RenderSettingsState&, bool) {}
+bool GetSpecularOcclusion(const RenderSettingsState&) { return false; }
+void SetProbeDebugView(RenderSettingsState&, uint32_t) {}
+
+#endif
 // =============================================================================
 // Script API
 // =============================================================================

@@ -107,19 +107,23 @@ public:
         m_device = &context.device;
         if (!InitializeContactShadowResources(context.device, *m_resources))
             return false;
+#ifndef KROM_NO_SCENE_BVH
         // The scene BVH is built only while a user asks; screen space needs none.
         if (m_resources->sceneBvh)
             m_resources->sceneBvh->RegisterUser(scene_bvh::User::Contacts, [weak = std::weak_ptr(m_resources)] {
                 const auto res = weak.lock();
                 return res && ContactShadowWantsSceneBvh(*res);
             });
+#endif
         return true;
     }
 
     void Shutdown(const FeatureShutdownContext& /*context*/) override
     {
+#ifndef KROM_NO_SCENE_BVH
         if (m_resources && m_resources->sceneBvh)
             m_resources->sceneBvh->UnregisterUser(scene_bvh::User::Contacts);
+#endif
         if (m_device && m_resources && m_resources->initialized)
             DestroyContactShadowResources(*m_device, *m_resources);
         m_pass.reset();

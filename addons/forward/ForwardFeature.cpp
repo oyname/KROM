@@ -1,4 +1,3 @@
-#include "addons/scene_bvh/Bindings.hpp"
 #include "ForwardFeature.hpp"
 #include "addons/forward/ForwardAutoExposure.hpp"
 #include "addons/forward/ForwardPlusLighting.hpp"
@@ -9,7 +8,7 @@
 #include "addons/forward/ForwardSceneBindings.hpp"
 #include "addons/forward/StandardFramePipeline.hpp"
 #include "addons/lighting/LightingFrameData.hpp"
-#include "addons/shadow/ShadowFrameData.hpp"
+#include "renderer/SceneLightingBindings.hpp"
 #include "renderer/RenderExtractionContext.hpp"
 #include "renderer/FrameRingBuffer.hpp"
 #include "renderer/GpuResourceRuntime.hpp"
@@ -36,23 +35,6 @@
 namespace engine::renderer::addons::forward {
     namespace {
 
-        // Ray-traced point/spot shadows (KROM_SHADOW_RAY): the scene BVH the
-        // shadow feature took for this view, at t24..t27. Without ray lights
-        // the slots are cleared, so no buffer of another frame stays bound.
-        void BindShadowRaySceneBvh(ICommandList& cmd, const engine::addons::shadow::ShadowFrameData& shadow)
-        {
-            for (uint32_t b = 0u; b < engine::renderer::bindings::scene_bvh::kBufferCount; ++b)
-                cmd.SetShaderResource(engine::renderer::bindings::scene_bvh::kFirstBuffer + b,
-                                      shadow.gpu.rayLightCount > 0u ? shadow.gpu.sceneBvh[b] : BufferHandle::Invalid(),
-                                      ShaderStageMask::Fragment);
-            cmd.SetShaderResource(engine::renderer::bindings::scene_bvh::kAlphaBuffer,
-                                  shadow.gpu.rayLightCount > 0u ? shadow.gpu.sceneBvhAlphaUvs : BufferHandle::Invalid(),
-                                  ShaderStageMask::Fragment);
-            cmd.SetShaderResource(engine::renderer::bindings::scene_bvh::kOpacityTexture,
-                                  shadow.gpu.rayLightCount > 0u ? shadow.gpu.sceneBvhOpacity : TextureHandle::Invalid(),
-                                  ShaderStageMask::Fragment);
-        }
-
         bool CanUseStructuredPerObject(const DrawItem& item,
                                        RenderPassID passId,
                                        const MaterialSystem& materials,
@@ -70,6 +52,7 @@ namespace engine::renderer::addons::forward {
         // here as well would z-fight with that second draw as soon as TAA offsets
         // this frame's projection by a sub-pixel amount. GPU culling prepares the
         // same list, so the item order must match the draws.
+#ifndef KROM_NO_MESHLET_CULLING
         // Meshlet culling (GpuDrawSettings::meshletCulling): the meshlet data of the
         // opaque items GPU occlusion culls, for its second stage. Only items with one
         // instance and without bones; off while the meshlet debug view is shown (its
@@ -126,6 +109,7 @@ namespace engine::renderer::addons::forward {
             }
         }
 
+#endif
         [[nodiscard]] DrawList SceneDrawList(const DrawList& list)
         {
             DrawList sceneList{};
@@ -1623,7 +1607,7 @@ float4 main(PSInput IN) : SV_TARGET
                     // Forward+ and shadow buffers the opaque pass bound this frame;
                     // the transparent pass binds them again (a pass in between, such
                     // as SSR, may have used the same registers).
-                    std::array<BufferHandle, 5> forwardPlusBuffers{};
+                    std::array<BufferHandle, 3> forwardPlusBuffers{};
                 };
                 auto pipelineState = std::make_shared<PipelineState>();
 
@@ -1758,7 +1742,9 @@ float4 main(PSInput IN) : SV_TARGET
                             input.cameraForward = fc.cameraForward;
                             input.depthWidth = depthWidth;
                             input.depthHeight = depthHeight;
+#ifndef KROM_NO_MESHLET_CULLING
                             FillMeshletSources(input, sceneList, *runtime, gpuDraw.get(), *occlusion, *ec.device);
+#endif
                             occlusion->RecordPhase1(*ec.device, *ec.cmd, input);
                         });
                     callbacks.Register(StandardFrameRecipeBuilder::kGpuCullPhase2Executor,
@@ -1953,16 +1939,11 @@ float4 main(PSInput IN) : SV_TARGET
                                 pipelineState->forwardPlusBuffers = {};
                                 if (forwardPlusReady)
                                 {
-                                    const auto* shadowData =
-                                        runtime->scene.frameData.GetFrameData<engine::addons::shadow::ShadowFrameData>();
                                     pipelineState->forwardPlusBuffers = {
                                         lightBuffer, m_forwardPlusResources->tileHeaderBuffer,
-                                        m_forwardPlusResources->tileIndexBuffer,
-                                        shadowData ? shadowData->gpu.lightBuffer : BufferHandle::Invalid(),
-                                        shadowData ? shadowData->gpu.viewBuffer : BufferHandle::Invalid() };
-                                    // Ray-traced point/spot shadows: the scene BVH they trace.
-                                    if (shadowData)
-                                        BindShadowRaySceneBvh(*execCtx.cmd, *shadowData);
+                                        m_forwardPlusResources->tileIndexBuffer };
+                                    if (const auto* inputs = runtime->scene.frameData.GetFrameData<SceneLightingBindings>())
+                                        inputs->gpu.Bind(*execCtx.cmd);
                                     if (lightBuffer.IsValid())
                                         execCtx.cmd->SetShaderResource(BufSRVSlots::LightBuffer,
                                                                        lightBuffer,
@@ -1975,17 +1956,6 @@ float4 main(PSInput IN) : SV_TARGET
                                         execCtx.cmd->SetShaderResource(BufSRVSlots::LightIndices,
                                                                        m_forwardPlusResources->tileIndexBuffer,
                                                                        ShaderStageMask::Fragment);
-                                    const auto* shadow =
-                                        runtime->scene.frameData.GetFrameData<engine::addons::shadow::ShadowFrameData>();
-                                    if (shadow && shadow->gpu.lightBuffer.IsValid())
-                                        execCtx.cmd->SetShaderResource(BufSRVSlots::ShadowLights,
-                                                                       shadow->gpu.lightBuffer,
-                                                                       ShaderStageMask::Fragment);
-                                    if (shadow && shadow->gpu.viewBuffer.IsValid())
-                                        execCtx.cmd->SetShaderResource(BufSRVSlots::ShadowViews,
-                                                                       shadow->gpu.viewBuffer,
-                                                                       ShaderStageMask::Fragment);
-
                                     if (++m_metricsLogFrameCounter >= 300u)
                                     {
                                         m_metricsLogFrameCounter = 0u;
@@ -2044,20 +2014,16 @@ float4 main(PSInput IN) : SV_TARGET
                                     execCtx.cmd->SetShaderResource(binding.slot, binding.texture, ShaderStageMask::Fragment);
                                 }
                             }
-                            constexpr uint32_t kForwardPlusSlots[5] = { BufSRVSlots::LightBuffer, BufSRVSlots::TileHeaders,
-                                                                        BufSRVSlots::LightIndices, BufSRVSlots::ShadowLights,
-                                                                        BufSRVSlots::ShadowViews };
+                            constexpr uint32_t kForwardPlusSlots[] = {
+                                BufSRVSlots::LightBuffer, BufSRVSlots::TileHeaders, BufSRVSlots::LightIndices };
                             static_assert(std::size(kForwardPlusSlots) == std::tuple_size_v<decltype(pipelineState->forwardPlusBuffers)>);
                             for (size_t i = 0u; i < std::size(kForwardPlusSlots); ++i)
                                 if (pipelineState->forwardPlusBuffers[i].IsValid())
                                     execCtx.cmd->SetShaderResource(kForwardPlusSlots[i], pipelineState->forwardPlusBuffers[i],
                                                                    ShaderStageMask::Fragment);
-                            // The scene BVH of ray-traced shadows from this frame's
-                            // shadow data (not a copy the opaque pass left behind).
                             if (pipelineState->forwardPlusBuffers[0].IsValid())
-                                if (const auto* shadowData =
-                                        runtime->scene.frameData.GetFrameData<engine::addons::shadow::ShadowFrameData>())
-                                    BindShadowRaySceneBvh(*execCtx.cmd, *shadowData);
+                                if (const auto* inputs = runtime->scene.frameData.GetFrameData<SceneLightingBindings>())
+                                    inputs->gpu.Bind(*execCtx.cmd);
                             executeSceneDrawList(*list, execCtx,
                                 pipelineState->sceneComposite ? 1u : msaaSamples, SceneDepthMode::Material);
                         });

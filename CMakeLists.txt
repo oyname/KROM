@@ -25,16 +25,36 @@ option(KROM_USE_GLFW "Build GLFW platform layer when GLFW is available" ON)
 option(KROM_PREFER_GLFW_PLATFORM "Use GLFW for Vulkan executables even when native Win32 is available" OFF)
 option(KROM_BUILD_DX11 "Build DX11 backend" ${WIN32})
 option(KROM_BUILD_VULKAN "Build Vulkan backend" ON)
+option(KROM_MINIMAL "Only build core and the Null contract test" OFF)
 option(KROM_BUILD_EDITOR "Build in-app ImGui editor" ON)
 option(KROM_WITH_PHYSICS "Build physics addon (fetches Jolt Physics)" ON)
 option(KROM_WITH_AUDIO "Build audio addon (fetches miniaudio)" ON)
 option(KROM_WITH_PARTICLES "Build particle rendering (engine_particles); simulation is always built" ON)
-if(KROM_BUILD_EDITOR AND NOT KROM_WITH_PARTICLES)
+if(KROM_BUILD_EDITOR AND NOT KROM_MINIMAL AND NOT KROM_WITH_PARTICLES)
     message(FATAL_ERROR "The editor draws particles: KROM_BUILD_EDITOR needs KROM_WITH_PARTICLES=ON")
 endif()
 option(KROM_WITH_UI "Build drawing of game UI layouts (engine_ui); layouts themselves are always built" ON)
-if(KROM_BUILD_EDITOR AND NOT KROM_WITH_UI)
+if(KROM_BUILD_EDITOR AND NOT KROM_MINIMAL AND NOT KROM_WITH_UI)
     message(FATAL_ERROR "The editor draws game UI: KROM_BUILD_EDITOR needs KROM_WITH_UI=ON")
+endif()
+include(CMakeDependentOption)
+option(KROM_WITH_SHADOWS "Shadow maps and shadow masks" ON)
+option(KROM_WITH_SCENE_BVH "GPU scene BVH and ray queries" ON)
+option(KROM_WITH_GTAO "Ground-truth ambient occlusion" ON)
+option(KROM_WITH_HIZ "Hi-Z passes and occlusion culling" ON)
+option(KROM_WITH_SSR "Screen-space reflections" ON)
+option(KROM_WITH_CONTACT_SHADOWS "Contact shadows" ON)
+option(KROM_WITH_PROBES "Reflection probe rendering and baking" ON)
+cmake_dependent_option(KROM_WITH_SURFACE_CACHE "Dynamic GI" ON "KROM_WITH_SCENE_BVH" OFF)
+cmake_dependent_option(KROM_WITH_RADIANCE_CASCADES "Radiance cascades" ON "KROM_WITH_SURFACE_CACHE" OFF)
+cmake_dependent_option(KROM_WITH_MESHLET_CULLING "GPU meshlet culling" ON "KROM_WITH_HIZ" OFF)
+if(KROM_BUILD_EDITOR AND NOT KROM_MINIMAL)
+    # The editor's baking, diagnostics and debug views use these concrete APIs.
+    foreach(_feature IN ITEMS SHADOWS PROBES SURFACE_CACHE RADIANCE_CASCADES HIZ CONTACT_SHADOWS)
+        if(NOT KROM_WITH_${_feature})
+            message(FATAL_ERROR "The full editor requires KROM_WITH_${_feature}. For a reduced runtime set KROM_BUILD_EDITOR=OFF.")
+        endif()
+    endforeach()
 endif()
 option(KROM_SHOW_CONSOLE "Show a console window alongside the engine window (logs always go to logs/<exe>.log)" OFF)
 
@@ -45,6 +65,9 @@ function(krom_apply_console_option target)
     endif()
 endfunction()
 
+if(KROM_MINIMAL AND KROM_BUILD_SDK)
+    message(FATAL_ERROR "KROM_MINIMAL is a Null test profile and cannot package a runtime SDK")
+endif()
 include(cmake/KromSdkBuild.cmake)
 
 find_package(Threads REQUIRED)
@@ -383,15 +406,16 @@ endif()
 
 # The minimal profile compiles and tests the renderer contract without importing
 # the editor, a production pipeline, a graphics SDK or gameplay dependencies.
-option(KROM_MINIMAL "Only build core and the Null contract test" OFF)
 add_subdirectory(addons/null)
 # The minimal renderer test must link without a production pipeline or editor.
 add_executable(krom_addon_tests tests/test_addon_contracts.cpp)
 target_link_libraries(krom_addon_tests PRIVATE engine_renderer_orchestration_layer engine_null)
 enable_testing()
 add_test(NAME addon_contracts COMMAND krom_addon_tests)
+add_test(NAME addon_boundaries COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_SOURCE_DIR}/cmake/CheckAddonBoundaries.cmake")
 
 if(KROM_MINIMAL)
+    include(cmake/KromAddonChecks.cmake)
     return()
 endif()
 
@@ -455,15 +479,31 @@ add_subdirectory(addons/ui)
 add_subdirectory(addons/pbr)
 add_subdirectory(addons/unlit)
 add_subdirectory(addons/lit)
-add_subdirectory(addons/shadow)
-add_subdirectory(addons/gtao)
-add_subdirectory(addons/hiz)
-add_subdirectory(addons/contact_shadow)
-add_subdirectory(addons/scene_bvh)
-add_subdirectory(addons/surface_cache)
-add_subdirectory(addons/radiance_cascades)
-add_subdirectory(addons/ssr)
-add_subdirectory(addons/probes)
+# Render features used by the stock hosts. Keep data readers (probe scene
+# fields) and the Hi-Z math shared by Forward/SSR available independently.
+add_library(engine_render_features INTERFACE)
+function(krom_render_addon name switch)
+    if(KROM_WITH_${switch} OR name STREQUAL "probes" OR name STREQUAL "hiz")
+        add_subdirectory(addons/${name})
+    endif()
+    if(TARGET engine_${name})
+        target_link_libraries(engine_render_features INTERFACE engine_${name})
+        message(STATUS "  Render add-on ${name}: enabled")
+    else()
+        target_compile_definitions(engine_render_features INTERFACE KROM_NO_${switch}=1)
+        message(STATUS "  Render add-on ${name}: disabled")
+    endif()
+endfunction()
+krom_render_addon(scene_bvh SCENE_BVH)
+krom_render_addon(shadow SHADOWS)
+krom_render_addon(gtao GTAO)
+krom_render_addon(hiz HIZ)
+krom_render_addon(contact_shadow CONTACT_SHADOWS)
+krom_render_addon(surface_cache SURFACE_CACHE)
+krom_render_addon(radiance_cascades RADIANCE_CASCADES)
+krom_render_addon(ssr SSR)
+krom_render_addon(probes PROBES)
+target_link_libraries(engine_render_features INTERFACE engine_probes_data)
 add_subdirectory(addons/postprocess)
 add_subdirectory(addons/outline)
 add_subdirectory(addons/animation)
@@ -478,6 +518,8 @@ if(KROM_BUILD_EDITOR)
     add_subdirectory(addons/mcp)
     add_subdirectory(addons/ai_agent)
 endif()
+
+include(cmake/KromAddonChecks.cmake)
 
 if(TARGET engine_platform_win32)
     add_library(engine_krom_wrapper_win32 STATIC
@@ -508,14 +550,7 @@ if(TARGET engine_platform_win32)
             engine_unlit
             engine_pbr
             engine_mesh_renderer
-            engine_shadow
-            engine_gtao
-            engine_hiz
-            engine_contact_shadow
-            engine_surface_cache
-            engine_radiance_cascades
-            engine_ssr
-            engine_probes
+            engine_render_features
             engine_animation
             engine_prefab
     )
@@ -572,14 +607,7 @@ if(TARGET engine_platform_glfw)
             engine_unlit
             engine_pbr
             engine_mesh_renderer
-            engine_shadow
-            engine_gtao
-            engine_hiz
-            engine_contact_shadow
-            engine_surface_cache
-            engine_radiance_cascades
-            engine_ssr
-            engine_probes
+            engine_render_features
             engine_animation
             engine_prefab
             engine_platform_glfw
@@ -750,14 +778,7 @@ function(krom_add_editor target platform_target backend_addon backend_define)
         engine_pbr
         engine_unlit
         engine_lit
-        engine_shadow
-        engine_gtao
-        engine_hiz
-        engine_contact_shadow
-        engine_surface_cache
-        engine_radiance_cascades
-        engine_ssr
-        engine_probes
+        engine_render_features
         engine_outline
         engine_animation
         engine_prefab
@@ -856,7 +877,9 @@ if(KROM_BUILD_DX11 AND TARGET engine_dx11 AND TARGET engine_platform_win32)
     krom_add_wrapper_example_src(textured_quad_dx11   engine_platform_win32 engine_dx11 KROM_APP_BACKEND_DX11 examples/textured_quad.cpp)
     krom_add_wrapper_example_src(textured_cube_dx11   engine_platform_win32 engine_dx11 KROM_APP_BACKEND_DX11 examples/textured_cube.cpp)
     krom_add_wrapper_example_src(ibl_sphere_dx11      engine_platform_win32 engine_dx11 KROM_APP_BACKEND_DX11 examples/ibl_sphere.cpp)
-    krom_add_wrapper_example_src(reflection_probe_dx11 engine_platform_win32 engine_dx11 KROM_APP_BACKEND_DX11 examples/reflection_probe.cpp)
+    if(KROM_WITH_PROBES)
+        krom_add_wrapper_example_src(reflection_probe_dx11 engine_platform_win32 engine_dx11 KROM_APP_BACKEND_DX11 examples/reflection_probe.cpp)
+    endif()
     krom_add_wrapper_example_src(editor_scene_runtime_dx11 engine_platform_win32 engine_dx11 KROM_APP_BACKEND_DX11 examples/editor_scene_runtime.cpp)
     krom_add_project_runtimes_for_backend(engine_platform_win32 engine_dx11 KROM_APP_BACKEND_DX11 dx11)
 endif()
@@ -872,7 +895,9 @@ if(KROM_BUILD_VULKAN AND TARGET engine_vulkan)
         krom_add_wrapper_example_src(textured_quad_vulkan  engine_platform_win32 engine_vulkan KROM_APP_BACKEND_VULKAN examples/textured_quad.cpp)
         krom_add_wrapper_example_src(textured_cube_vulkan  engine_platform_win32 engine_vulkan KROM_APP_BACKEND_VULKAN examples/textured_cube.cpp)
         krom_add_wrapper_example_src(ibl_sphere_vulkan     engine_platform_win32 engine_vulkan KROM_APP_BACKEND_VULKAN examples/ibl_sphere.cpp)
-        krom_add_wrapper_example_src(reflection_probe_vulkan engine_platform_win32 engine_vulkan KROM_APP_BACKEND_VULKAN examples/reflection_probe.cpp)
+        if(KROM_WITH_PROBES)
+            krom_add_wrapper_example_src(reflection_probe_vulkan engine_platform_win32 engine_vulkan KROM_APP_BACKEND_VULKAN examples/reflection_probe.cpp)
+        endif()
         krom_add_wrapper_example_src(editor_scene_runtime_vulkan engine_platform_win32 engine_vulkan KROM_APP_BACKEND_VULKAN examples/editor_scene_runtime.cpp)
         krom_add_project_runtimes_for_backend(engine_platform_win32 engine_vulkan KROM_APP_BACKEND_VULKAN vulkan)
     elseif(TARGET engine_platform_glfw)
@@ -885,7 +910,9 @@ if(KROM_BUILD_VULKAN AND TARGET engine_vulkan)
         krom_add_wrapper_example_src(textured_quad_vulkan  engine_platform_glfw engine_vulkan KROM_APP_BACKEND_VULKAN examples/textured_quad.cpp)
         krom_add_wrapper_example_src(textured_cube_vulkan  engine_platform_glfw engine_vulkan KROM_APP_BACKEND_VULKAN examples/textured_cube.cpp)
         krom_add_wrapper_example_src(ibl_sphere_vulkan     engine_platform_glfw engine_vulkan KROM_APP_BACKEND_VULKAN examples/ibl_sphere.cpp)
-        krom_add_wrapper_example_src(reflection_probe_vulkan engine_platform_glfw engine_vulkan KROM_APP_BACKEND_VULKAN examples/reflection_probe.cpp)
+        if(KROM_WITH_PROBES)
+            krom_add_wrapper_example_src(reflection_probe_vulkan engine_platform_glfw engine_vulkan KROM_APP_BACKEND_VULKAN examples/reflection_probe.cpp)
+        endif()
         krom_add_wrapper_example_src(editor_scene_runtime_vulkan engine_platform_glfw engine_vulkan KROM_APP_BACKEND_VULKAN examples/editor_scene_runtime.cpp)
         krom_add_project_runtimes_for_backend(engine_platform_glfw engine_vulkan KROM_APP_BACKEND_VULKAN vulkan)
     endif()
@@ -957,6 +984,10 @@ if(KROM_BUILD_DX11 AND TARGET engine_krom_wrapper_win32 AND TARGET engine_dx11)
     add_executable(krom_engine_setup_tests EXCLUDE_FROM_ALL tests/test_runtime_engine_setup.cpp)
     target_link_libraries(krom_engine_setup_tests PRIVATE engine_krom_wrapper_win32)
     krom_link_self_registering_addon(krom_engine_setup_tests engine_dx11)
+    if(KROM_BUILD_VULKAN AND TARGET engine_vulkan)
+        krom_link_self_registering_addon(krom_engine_setup_tests engine_vulkan)
+    endif()
+    krom_copy_assets(krom_engine_setup_tests)
     add_executable(krom_project_state_tests EXCLUDE_FROM_ALL tests/test_runtime_project_state.cpp)
     target_link_libraries(krom_project_state_tests PRIVATE engine_krom_wrapper_win32)
     krom_link_self_registering_addon(krom_project_state_tests engine_dx11)
@@ -1047,7 +1078,7 @@ if(TARGET engine_shadow AND TARGET engine_contact_shadow AND TARGET engine_surfa
     target_link_libraries(krom_tests PRIVATE engine_shadow engine_contact_shadow engine_surface_cache engine_radiance_cascades)
     target_compile_definitions(krom_tests PRIVATE KROM_TESTS_HAVE_GI=1)
 endif()
-if(TARGET engine_shadow AND TARGET engine_contact_shadow)
+if(TARGET engine_shadow AND TARGET engine_contact_shadow AND TARGET engine_scene_bvh)
     target_sources(krom_tests PRIVATE tests/test_renderer.cpp)
     target_link_libraries(krom_tests PRIVATE engine_shadow engine_contact_shadow)
     target_compile_definitions(krom_tests PRIVATE KROM_TESTS_HAVE_RENDERER=1)
@@ -1062,7 +1093,7 @@ if(TARGET engine_scene_bvh AND TARGET engine_shadow)
     target_link_libraries(krom_tests PRIVATE engine_scene_bvh engine_shadow)
     target_compile_definitions(krom_tests PRIVATE KROM_TESTS_HAVE_CUTOUT=1)
 endif()
-if(TARGET engine_hiz_core)
+if(TARGET engine_hiz AND KROM_WITH_MESHLET_CULLING)
     target_sources(krom_tests PRIVATE tests/test_gpu_draw.cpp)
     target_link_libraries(krom_tests PRIVATE engine_hiz_core)
     target_compile_definitions(krom_tests PRIVATE KROM_TESTS_HAVE_GPU_DRAW=1)

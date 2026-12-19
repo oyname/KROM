@@ -91,8 +91,10 @@ bool RegisterEngineFeatures(const EngineSetupContext& ctx)
              r.radianceCascades, r.hizResources, r.ssrResources, r.probeRuntime},
             ctx.config.enableGtao, ctx.config.enableContactShadows, ctx.config.enableGlobalIllumination))
         return false;
+#ifndef KROM_NO_PROBES
     if (ctx.render.probeRuntime && !ctx.assetRoot.empty())
         ctx.render.probeRuntime->SetAssetRoot(PathToUtf8(ctx.assetRoot));
+#endif
     // GTAO and the probes exist only now; LoadProject may have run before.
     if (ctx.projectSettings.renderingStored)
         ApplyProjectRenderSettings(ctx.render, ctx.projectSettings.rendering, ctx.editorLiveStateEnabled);

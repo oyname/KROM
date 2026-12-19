@@ -675,9 +675,11 @@ void ContactShadowPass::BuildPass(const PassBuildContext& ctx) const
             // Hybrid / Ray with this frame's scene BVH of the view's world (published
             // by the scene BVH extraction while User::Contacts asks for it).
             const scene_bvh::SceneBvhWorld* world = nullptr;
+#ifndef KROM_NO_SCENE_BVH
             if (rtBindings)
                 if (const auto* frameBvh = rtBindings->scene.frameData.GetFrameData<scene_bvh::SceneBvhFrameData>())
                     world = frameBvh->world.get();
+#endif
             const ContactShadowMode mode = EffectiveContactShadowMode(
                 res->settings, res->bvhReady && ec.device != nullptr, world ? world->gpu.tlasNodeCount : 0u);
             BufferHandle passCb{};
@@ -717,7 +719,9 @@ void ContactShadowPass::BuildPass(const PassBuildContext& ctx) const
             if (bvh)
             {
                 ec.cmd->SetConstantBuffer(CBSlots::PerPass, passCb, ShaderStageMask::Fragment);
+#ifndef KROM_NO_SCENE_BVH
                 scene_bvh::BindSceneBvh(*ec.cmd, world->gpu, ShaderStageMask::Fragment);
+#endif
             }
             ec.cmd->Draw(3u, 1u, 0u, 0u);
             if (bvh)

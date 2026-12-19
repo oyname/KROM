@@ -28,6 +28,7 @@
 #include "scene/Scene.hpp"
 #include "addons/shadow/ShadowAtlasCache.hpp"
 #include "addons/shadow/ShadowShaderVariants.hpp"
+#include "renderer/SceneLightingBindings.hpp"
 #include "addons/shadow/ShadowAtlasLayout.hpp"
 #include "addons/shadow/ShadowDenoise.hpp"
 #include "addons/shadow/ShadowMaskChannels.hpp"
@@ -5876,6 +5877,7 @@ static void TestShadowFrameConstantsRayLightFirst(test::TestContext& ctx)
         void Extract(const SceneExtractionContext& c) const override
         {
             RenderExtractionView extraction = c.extractionView;
+            (void)extraction.GetOrCreateFrameData<SceneLightingBindings>(SceneLightingBindings::kFrameDataName);
             auto& data = extraction.GetOrCreateFrameData<shadow::ShadowFrameData>("shadow.frame_data");
             data.Reset();
             shadow::ShadowRequest ray{};
@@ -5965,6 +5967,14 @@ static void TestShadowFrameConstantsRayLightFirst(test::TestContext& ctx)
         CHECK(ctx, shadowData != nullptr);
         if (!shadowData)
             continue;
+        const auto* inputs = snapshot.GetFrameDataView().GetFrameData<SceneLightingBindings>();
+        CHECK(ctx, inputs != nullptr);
+        if (!inputs)
+            continue;
+        constexpr auto firstBuffer = engine::renderer::bindings::scene_bvh::kFirstBuffer;
+        CHECK(ctx, (inputs->gpu.bufferMask & (1u << firstBuffer)) != 0u);
+        CHECK(ctx, inputs->gpu.buffers[firstBuffer] == shadowData->gpu.sceneBvh[0]);
+        CHECK(ctx, inputs->gpu.buffers[firstBuffer + 3u] == shadowData->gpu.sceneBvh[3]);
         if (pass == 0)
         {
             CHECK_EQ(ctx, fc.shadowBufferLightCount, 2u);

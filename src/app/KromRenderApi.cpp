@@ -40,6 +40,7 @@ engine::renderer::EnvironmentHandle CreateEnvironmentFromHDR(const RenderApiCont
 
 bool BakeReflectionProbe(const RenderApiContext& ctx, LPENTITY entity, const char* sceneName)
 {
+#ifndef KROM_NO_PROBES
     if (!ctx.world || !ctx.world->IsAlive(entity) || !ctx.render.probeRuntime)
     {
         engine::Debug::LogError("krom.h: BakeReflectionProbe needs a live entity and the probe feature");
@@ -85,6 +86,10 @@ bool BakeReflectionProbe(const RenderApiContext& ctx, LPENTITY entity, const cha
         }
     }
     return true;
+#else
+    (void)ctx; (void)entity; (void)sceneName;
+    return false;
+#endif
 }
 
 bool SetPostProcessWeight(engine::ecs::World* world, LPENTITY entity, float weight)

@@ -16,6 +16,9 @@ target_link_libraries(engine_hiz_core
         engine_shader_layer
 )
 
+if(NOT KROM_WITH_HIZ)
+    return()
+endif()
 add_library(engine_hiz STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/HiZFeature.cpp
 )

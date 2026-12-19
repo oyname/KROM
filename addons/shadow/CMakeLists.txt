@@ -22,5 +22,9 @@ target_link_libraries(engine_shadow
         engine_material_layer
         engine_lighting
         engine_mesh_renderer
-        engine_scene_bvh
 )
+if(TARGET engine_scene_bvh)
+    target_link_libraries(engine_shadow PUBLIC engine_scene_bvh)
+else()
+    target_compile_definitions(engine_shadow PRIVATE KROM_NO_SCENE_BVH=1)
+endif()
