@@ -1,3 +1,4 @@
+#include "addons/shadow/ShadowDenoise.hpp"
 #include "addons/shadow/ShadowFeature.hpp"
 
 #include "addons/lighting/LightingFrameData.hpp"
@@ -66,7 +67,9 @@ struct alignas(16) GpuShadowLightData
 {
     float meta[4];
     float extra[4];
-    float params[4];   // x = ShadowFilter, y = lightSize (per light; Forward+), z = shadow mask channel (-1: none)
+    // x = ShadowFilter (ray-traced: rays per pixel), y = lightSize (per light; Forward+),
+    // z = shadow mask channel (-1: none), w = TLAS node count of a ray-traced light
+    float params[4];
 };
 static_assert(sizeof(GpuShadowLightData) == 48u, "GpuShadowLightData must match shaders/pbr_forward_plus.ps.hlsl");
 static_assert(static_cast<uint32_t>(engine::kShadowFilterMax) < 16u, "filterModes packs 4 bits per light");
@@ -141,6 +144,8 @@ struct ShadowMaskGpu
     // KROM_SHADOW_RAY variants (ray-traced point/spot lights), made on first use.
     ShaderHandle    psRay[2];
     PipelineHandle  pipelineRay[2];
+    PipelineHandle  pipelineRayDenoise[2];   // same shader, also writes the denoiser's inputs
+    ShadowDenoiseGpu denoise;
     bool                      failed = false;
     bool                      rayFailed[2] = { false, false };   // per variant ([1] MSAA)
     // Background compile of a ray variant; it owns everything it touches.
@@ -160,11 +165,17 @@ struct ShadowMaskGpu
     // its mask pass reads no atlas. Written by the frame constants step, read
     // by the frame graph build of the same view.
     bool                      rayOnlyView = false;
+    // It has soft ray-traced lights in the mask: its graph gets the denoiser.
+    bool                      denoiseView = false;
+    // The mask pass of the view being drawn ran, so the denoiser has its inputs.
+    bool                      maskDrawn = false;
 
     void Release() noexcept
     {
         if (device)
         {
+            ReleaseShadowDenoise(*device, denoise);
+            for (auto& p : pipelineRayDenoise) if (p.IsValid()) device->DestroyPipeline(p);
             for (auto& p : pipeline)    if (p.IsValid()) device->DestroyPipeline(p);
             for (auto& p : pipelineRay) if (p.IsValid()) device->DestroyPipeline(p);
             for (auto& sh : ps)         if (sh.IsValid()) device->DestroyShader(sh);
@@ -173,6 +184,7 @@ struct ShadowMaskGpu
         }
         pipeline[0] = pipeline[1] = PipelineHandle::Invalid();
         pipelineRay[0] = pipelineRay[1] = PipelineHandle::Invalid();
+        pipelineRayDenoise[0] = pipelineRayDenoise[1] = PipelineHandle::Invalid();
         ps[0] = ps[1] = ShaderHandle::Invalid();
         psRay[0] = psRay[1] = ShaderHandle::Invalid();
         vs = ShaderHandle::Invalid();
@@ -182,6 +194,8 @@ struct ShadowMaskGpu
         rayCompile[0].reset();
         rayCompile[1].reset();
         rayOnlyView = false;
+        denoiseView = false;
+        maskDrawn = false;
     }
 };
 
@@ -341,7 +355,8 @@ public:
                                atlasRequest.settings.strength, gpuLight.meta);
                     FillFloat4(0.0f, 0.0f, atlasRequest.settings.maxDistance, 0.0f, gpuLight.extra);
                     // The mask channel as for map lights: the mask pass traces them.
-                    FillFloat4(0.0f, atlasRequest.settings.lightSize, static_cast<float>(atlasRequest.maskChannel),
+                    // Rays per pixel and noise frame follow once the mask is planned.
+                    FillFloat4(1.0f, atlasRequest.settings.lightSize, static_cast<float>(atlasRequest.maskChannel),
                                static_cast<float>(rayWorld->gpu.tlasNodeCount), gpuLight.params);
                     gpuLights.push_back(gpuLight);
                     ++rayLightCount;
@@ -420,8 +435,21 @@ public:
         // shaders must not read past them.
         fc.shadowBufferLightCount = static_cast<uint32_t>(gpuLights.size());
         fc.shadowBufferViewCount = static_cast<uint32_t>(gpuViews.size());
+        if (rayLightCount > 0u && m_shaderRuntime)
+            m_shaderRuntime->SetShadowRayActive(true);
+        PlanShadowMask(context, fc, mutableShadow, rayLightCount);
         if (mutableShadow)
         {
+            // One ray per pixel where the denoiser follows, with new noise each
+            // frame; elsewhere several, with noise that stands still.
+            for (GpuShadowLightData& light : gpuLights)
+            {
+                if (light.params[3] <= 0.0f || light.params[1] <= 0.0f)
+                    continue;
+                const bool denoised = mutableShadow->mask.denoise && light.params[2] >= 0.0f;
+                light.params[0] = denoised ? 1.0f : static_cast<float>(kShadowRaysWithoutDenoiser);
+                light.extra[3] = denoised ? static_cast<float>(mutableShadow->mask.frame % kShadowDenoiseFrames) : 0.0f;
+            }
             UpdateGpuBuffers(*mutableShadow, gpuLights, gpuViews);
             mutableShadow->gpu.rayLightCount = rayLightCount;
             const renderer::addons::scene_bvh::SceneBvhGpu* bvhGpu = rayLightCount > 0u ? &rayWorld->gpu : nullptr;
@@ -432,9 +460,6 @@ public:
             mutableShadow->gpu.sceneBvhOpacity = bvhGpu ? bvhGpu->opacity : TextureHandle::Invalid();
             mutableShadow->gpu.sceneBvhAlphaUvs = bvhGpu ? bvhGpu->alphaUvs : BufferHandle::Invalid();
         }
-        if (rayLightCount > 0u && m_shaderRuntime)
-            m_shaderRuntime->SetShadowRayActive(true);
-        PlanShadowMask(context, mutableShadow, rayLightCount);
 
         if (!request || !selectedView)
         {
@@ -474,6 +499,7 @@ public:
             if (request.maskChannel >= 0)
             {
                 plan.maskedRay = plan.maskedRay || ray;
+                plan.maskedSoftRay = plan.maskedSoftRay || (ray && request.settings.lightSize > 0.0f);
                 continue;
             }
             plan.partial = true;
@@ -515,7 +541,7 @@ public:
     // partial, and reports to the extraction whether ray-traced lights can be
     // drawn. Both wait for their shader variants on the path used so far.
     void PlanShadowMask(const renderer::FrameConstantsContributionContext& context,
-                        ShadowFrameData* shadow, uint32_t rayLightCount) const
+                        const renderer::FrameConstants& fc, ShadowFrameData* shadow, uint32_t rayLightCount) const
     {
         using renderer::ShaderVariantFlag;
         using Status = renderer::ShaderVariantSetStatus;
@@ -523,6 +549,9 @@ public:
             return;
         const bool hasAtlas = context.GetActiveShadowResolution() > 0u;
         m_shadowMaskGpu->rayOnlyView = !hasAtlas && rayLightCount > 0u;
+        m_shadowMaskGpu->denoiseView = false;
+        if (m_shadowMaskGpu->device)
+            TrimShadowDenoiseViews(*m_shadowMaskGpu->device, m_shadowMaskGpu->denoise, context.timing.GetFrameCount());
         if (!shadow)
             return;
         shadow->mask = {};
@@ -585,7 +614,14 @@ public:
                 (!plan.partial ||
                  m_shaderRuntime->RequestForwardVariants(MaskFlags(plan), ShaderVariantFlag::None) == Status::Ready);
             if (plan.active)
+            {
+                plan.denoise = plan.maskedSoftRay && context.device->SupportsFeature("mrt") &&
+                    EnsureShadowDenoise(*context.device, m_shadowMaskGpu->denoise, m_shadowMaskGpu->vs);
+                plan.frame = context.timing.GetFrameCount();
+                std::memcpy(plan.viewProj, fc.viewProjMatrix, sizeof(plan.viewProj));
                 shadow->mask = plan;
+                m_shadowMaskGpu->denoiseView = plan.denoise;
+            }
         }
 
         if (context.view.enableDepthPrepass)
@@ -603,6 +639,7 @@ public:
             stats.active = shadow->mask.active;
             stats.partial = shadow->mask.partial;
             stats.rayOnly = m_shadowMaskGpu->rayOnlyView;
+            stats.denoised = shadow->mask.denoise;
             ShadowMaskStatsState& state = MaskStatsState();
             const std::lock_guard lock(state.mutex);
             state.stats = stats;
@@ -1206,7 +1243,7 @@ std::atomic<bool>& ShadowMaskEnabledFlag() noexcept
 }
 
 [[nodiscard]] PipelineHandle CreateShadowMaskPipeline(renderer::IDevice& device, ShaderHandle vs, ShaderHandle ps,
-                                                      const char* debugName)
+                                                      const char* debugName, bool denoiseOutputs = false)
 {
     if (!vs.IsValid() || !ps.IsValid())
         return PipelineHandle::Invalid();
@@ -1215,6 +1252,12 @@ std::atomic<bool>& ShadowMaskEnabledFlag() noexcept
     desc.shaderStages.push_back({ ps, renderer::ShaderStageMask::Fragment });
     desc.topology                 = renderer::PrimitiveTopology::TriangleList;
     desc.colorFormat              = renderer::Format::RGBA8_UNORM;
+    if (denoiseOutputs)
+    {
+        desc.extraColorFormats[0] = kShadowPenumbraFormat;
+        desc.extraColorFormats[1] = kShadowSurfaceFormat;
+        desc.extraColorCount = 2u;
+    }
     desc.depthFormat              = renderer::Format::Unknown;
     desc.sampleCount              = 1u;
     desc.rasterizer.cullMode      = renderer::CullMode::None;
@@ -1281,6 +1324,8 @@ renderer::ShaderVariantSetStatus EnsureShadowMaskRayPipeline(renderer::IDevice& 
     {
         gpu.psRay[i] = CreateShadowMaskShader(device, compile->asset, compile->artifact);
         gpu.pipelineRay[i] = CreateShadowMaskPipeline(device, gpu.vs, gpu.psRay[i], kNames[i]);
+        if (device.SupportsFeature("mrt"))
+            gpu.pipelineRayDenoise[i] = CreateShadowMaskPipeline(device, gpu.vs, gpu.psRay[i], kNames[i], true);
     }
     const bool ok = gpu.pipelineRay[i].IsValid();
     if (!ok)
@@ -1351,6 +1396,14 @@ public:
     static constexpr std::string_view kMaskResource  = "ShadowMask";
     static constexpr std::string_view kDepthResource = "OpaqueDepth"; // StandardFrameRecipeBuilder::kOpaqueDepthResource
     static constexpr std::string_view kExecutor      = "frame.shadow_mask";
+    // Denoiser of soft ray-traced lights (ShadowDenoise.hpp).
+    static constexpr std::string_view kRawResource      = "ShadowMaskRaw";
+    static constexpr std::string_view kPenumbraResource = "ShadowPenumbra";
+    static constexpr std::string_view kSurfaceResource  = "ShadowSurface";
+    static constexpr std::string_view kBlurResource     = "ShadowMaskBlur";
+    static constexpr std::string_view kRadiusResource   = "ShadowBlurRadius";
+    static constexpr std::string_view kBlurExecutor     = "frame.shadow_denoise_blur";
+    static constexpr std::string_view kResolveExecutor  = "frame.shadow_denoise_resolve";
 
     explicit ShadowMaskPassContributor(std::shared_ptr<ShadowMaskGpu> gpu)
         : m_gpu(std::move(gpu))
@@ -1366,12 +1419,12 @@ public:
         return ShadowMaskEnabledFlag().load(std::memory_order_relaxed) && name == kMaskResource;
     }
     // A switch rebuilds the frame graphs; a view with ray-traced shadows only
-    // has a mask pass without the atlas.
+    // has a mask pass without the atlas, one with soft ray-traced lights the denoiser.
     uint64_t GetStructureRevision() const noexcept override
     {
         if (!ShadowMaskEnabledFlag().load(std::memory_order_relaxed))
             return 0u;
-        return m_gpu && m_gpu->rayOnlyView ? 2u : 1u;
+        return 1u + (m_gpu && m_gpu->rayOnlyView ? 1u : 0u) + (m_gpu && m_gpu->denoiseView ? 2u : 0u);
     }
 
     void BuildPass(const renderer::PassBuildContext& ctx) const override
@@ -1391,9 +1444,23 @@ public:
         const uint32_t h = ctx.frame.viewportHeight;
         const bool msaa = ctx.frame.msaaSamples > 1u;
         m_gpu->layoutUsed[msaa ? 1 : 0] = true;
-        ctx.recipe.resources.push_back(renderer::FrameRecipeResourceDesc{
-            std::string(kMaskResource), false, w, h, renderer::Format::RGBA8_UNORM,
-            rendergraph::RGResourceKind::ColorTexture });
+        const bool denoise = m_gpu->denoiseView;
+        const auto addTexture = [&](std::string_view name, renderer::Format format)
+        {
+            ctx.recipe.resources.push_back(renderer::FrameRecipeResourceDesc{
+                std::string(name), false, w, h, format, rendergraph::RGResourceKind::ColorTexture });
+        };
+        addTexture(kMaskResource, renderer::Format::RGBA8_UNORM);
+        if (denoise)
+        {
+            addTexture(kRawResource, renderer::Format::RGBA8_UNORM);
+            addTexture(kPenumbraResource, kShadowPenumbraFormat);
+            addTexture(kSurfaceResource, kShadowSurfaceFormat);
+            addTexture(kBlurResource, renderer::Format::RGBA8_UNORM);
+            addTexture(kRadiusResource, kShadowPenumbraFormat);
+        }
+        // The mask pass draws into the raw mask when the denoiser follows.
+        const std::string_view maskTarget = denoise ? kRawResource : kMaskResource;
 
         renderer::FrameRecipePassDesc pass{};
         pass.name         = "ShadowMask";
@@ -1401,20 +1468,31 @@ public:
         pass.accesses.push_back({ std::string(kDepthResource), renderer::FrameRecipeAccessKind::ReadDepthStencil });
         if (hasAtlas)
             pass.accesses.push_back({ "ShadowMap", renderer::FrameRecipeAccessKind::ReadDepthStencil });
-        pass.accesses.push_back({ std::string(kMaskResource), renderer::FrameRecipeAccessKind::WriteRenderTarget });
+        pass.accesses.push_back({ std::string(maskTarget), renderer::FrameRecipeAccessKind::WriteRenderTarget });
         pass.renderPass.enabled            = true;
-        pass.renderPass.targetResourceName = std::string(kMaskResource);
+        pass.renderPass.targetResourceName = std::string(maskTarget);
         pass.renderPass.viewportWidth      = w;
         pass.renderPass.viewportHeight     = h;
         pass.renderPass.clearColor         = false; // the fullscreen triangle covers every pixel
+        pass.renderPass.clearExtraColors   = false;
+        if (denoise)
+            for (std::string_view name : { kPenumbraResource, kSurfaceResource })
+            {
+                pass.accesses.push_back({ std::string(name), renderer::FrameRecipeAccessKind::WriteRenderTarget });
+                pass.renderPass.extraColorTargets.push_back({ std::string(name) });
+            }
         ctx.recipe.passes.push_back(std::move(pass));
+        if (denoise)
+            AddDenoisePasses(ctx, runtime);
         ctx.recipe.opaqueInputs.push_back({ std::string(kMaskResource), renderer::TexSlots::ShadowMask });
 
         auto gpu = m_gpu;
         renderer::ShaderRuntime* shaderRuntime = m_shaderRuntime;
         ctx.callbacks.Register(kExecutor,
-            [gpu, runtime, msaa, hasAtlas, shaderRuntime](const rendergraph::RGExecContext& ec)
+            [gpu, runtime, msaa, hasAtlas, denoise, shaderRuntime](const rendergraph::RGExecContext& ec)
             {
+                if (gpu)
+                    gpu->maskDrawn = false;
                 if (!ec.cmd || !gpu || !runtime || !shaderRuntime)
                     return;
                 const TextureHandle depthTex  = ec.GetTexture(FindShadowMaskResource(ec, kDepthResource));
@@ -1437,9 +1515,11 @@ public:
                 // for this view then, the opaque pass traces them (its
                 // KROM_SHADOW_RAY variant, SetShadowMaskActive stays false).
                 const bool ray = shadow->gpu.rayLightCount > 0u;
-                if (ray && !gpu->pipelineRay[msaa ? 1 : 0].IsValid())
+                const PipelineHandle pipeline = denoise ? gpu->pipelineRayDenoise[msaa ? 1 : 0]
+                    : (ray ? gpu->pipelineRay[msaa ? 1 : 0] : gpu->pipeline[msaa ? 1 : 0]);
+                if (!pipeline.IsValid() || (denoise && !(ray && shadow->mask.denoise)))
                     return;
-                ec.cmd->SetPipeline(ray ? gpu->pipelineRay[msaa ? 1 : 0] : gpu->pipeline[msaa ? 1 : 0]);
+                ec.cmd->SetPipeline(pipeline);
                 if (ray)
                 {
                     for (uint32_t b = 0u; b < renderer::BufSRVSlots::SceneBvhCount; ++b)
@@ -1459,6 +1539,7 @@ public:
                 ec.cmd->SetShaderResource(renderer::BufSRVSlots::ShadowLights, shadow->gpu.lightBuffer, fs);
                 ec.cmd->SetShaderResource(renderer::BufSRVSlots::ShadowViews, shadow->gpu.viewBuffer, fs);
                 ec.cmd->Draw(3u, 1u, 0u, 0u);
+                gpu->maskDrawn = true;
                 // The opaque pass of this view reads the mask (reset per view
                 // by ShadowFrameConstantsContributor::Contribute).
                 shaderRuntime->SetShadowMaskActive(true);
@@ -1468,6 +1549,63 @@ public:
     }
 
 private:
+    // Blur, then second blur with history into the mask the opaque pass reads.
+    void AddDenoisePasses(const renderer::PassBuildContext& ctx,
+                          const std::shared_ptr<renderer::FrameGraphRuntimeBindings>& runtime) const
+    {
+        using Access = renderer::FrameRecipeAccessKind;
+        const uint32_t w = ctx.frame.viewportWidth;
+        const uint32_t h = ctx.frame.viewportHeight;
+        renderer::FrameRecipePassDesc blur{};
+        blur.name = "ShadowDenoiseBlur";
+        blur.executorName = std::string(kBlurExecutor);
+        for (std::string_view name : { kRawResource, kPenumbraResource, kSurfaceResource })
+            blur.accesses.push_back({ std::string(name), Access::ReadTexture });
+        for (std::string_view name : { kBlurResource, kRadiusResource })
+            blur.accesses.push_back({ std::string(name), Access::WriteRenderTarget });
+        blur.renderPass.enabled = true;
+        blur.renderPass.targetResourceName = std::string(kBlurResource);
+        blur.renderPass.extraColorTargets.push_back({ std::string(kRadiusResource) });
+        blur.renderPass.clearExtraColors = false;
+        blur.renderPass.viewportWidth = w;
+        blur.renderPass.viewportHeight = h;
+        ctx.recipe.passes.push_back(std::move(blur));
+
+        // Opens its own render pass: the history target is not the graph's.
+        renderer::FrameRecipePassDesc resolve{};
+        resolve.name = "ShadowDenoiseResolve";
+        resolve.executorName = std::string(kResolveExecutor);
+        for (std::string_view name : { kBlurResource, kRadiusResource, kSurfaceResource })
+            resolve.accesses.push_back({ std::string(name), Access::ReadTexture });
+        resolve.accesses.push_back({ std::string(kMaskResource), Access::WriteRenderTarget });
+        ctx.recipe.passes.push_back(std::move(resolve));
+
+        const uint64_t viewKey = ctx.frame.viewKey;
+        const auto draw = [gpu = m_gpu, runtime, w, h, viewKey](const rendergraph::RGExecContext& ec, bool first)
+        {
+            const auto* shadow = runtime ? runtime->scene.frameData.GetFrameData<ShadowFrameData>() : nullptr;
+            if (!ec.cmd || !ec.device || !gpu || !gpu->maskDrawn || !shadow || !shadow->mask.denoise)
+                return;
+            ShadowDenoiseInputs in{};
+            in.mask = ec.GetTexture(FindShadowMaskResource(ec, first ? kRawResource : kBlurResource));
+            in.radius = ec.GetTexture(FindShadowMaskResource(ec, first ? kPenumbraResource : kRadiusResource));
+            in.surface = ec.GetTexture(FindShadowMaskResource(ec, kSurfaceResource));
+            in.perFrame = runtime->resources.perFrameCB;
+            in.viewProj = shadow->mask.viewProj;
+            in.viewKey = viewKey;
+            in.width = w;
+            in.height = h;
+            in.frame = shadow->mask.frame;
+            if (first)
+                DrawShadowDenoiseBlur(*ec.device, *ec.cmd, gpu->denoise, in);
+            else
+                DrawShadowDenoiseResolve(*ec.device, *ec.cmd, gpu->denoise, in,
+                                         ec.GetRenderTarget(FindShadowMaskResource(ec, kMaskResource)));
+        };
+        ctx.callbacks.Register(kBlurExecutor, [draw](const rendergraph::RGExecContext& ec) { draw(ec, true); });
+        ctx.callbacks.Register(kResolveExecutor, [draw](const rendergraph::RGExecContext& ec) { draw(ec, false); });
+    }
+
     std::shared_ptr<ShadowMaskGpu>            m_gpu;
     mutable renderer::ShaderRuntime*          m_shaderRuntime = nullptr;
 };

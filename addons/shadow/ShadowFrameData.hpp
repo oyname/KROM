@@ -79,6 +79,10 @@ struct ShadowFrameData
         bool maskedRay = false;      // a light with a channel is ray-traced
         bool unmaskedRay = false;    // one without is
         bool unmaskedPcss = false;   // one without uses PCSS
+        bool maskedSoftRay = false;  // a ray-traced light with a channel has a size
+        bool denoise = false;        // the mask pass traces one ray per pixel, the denoiser follows
+        uint64_t frame = 0u;
+        float viewProj[16] = {};     // of this view, for the denoiser's history
     };
     MaskPlan mask;
 

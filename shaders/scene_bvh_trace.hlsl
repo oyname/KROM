@@ -462,14 +462,17 @@ bool TraceShadow(float3 origin, float3 direction, float tMin, float tMax, uint t
 // both faces, RenderPassRegistry). Point/spot ray shadows use it, so a
 // single-sided or open mesh (a lamp housing, a wall plane) shadows as it does
 // in the shadow map. The light's own lamp mesh is left to the caller's tMax.
+// distanceToHit is that of the hit found first, not necessarily the nearest (the
+// traversal goes near to far, so it is close to it): enough for a penumbra width.
 bool TraceShadowBothFaces(float3 origin, float3 direction, float tMin, float tMax, uint tlasNodeCount,
-                          inout TraceStats stats)
+                          out float distanceToHit, inout TraceStats stats)
 {
+    distanceToHit = tMax;
     if (tlasNodeCount == 0u)
         return false;
     const float3 invDir = BvhSafeInverse(direction);
     const float closest = tMax;
-    BVH4_TRAVERSE(BVH_QUERY_CONTACT, return true;)
+    BVH4_TRAVERSE(BVH_QUERY_CONTACT, distanceToHit = t; return true;)
     return false;
 }
 

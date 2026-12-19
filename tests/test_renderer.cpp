@@ -25,6 +25,7 @@
 #include "scene/Scene.hpp"
 #include "addons/shadow/ShadowAtlasCache.hpp"
 #include "addons/shadow/ShadowAtlasLayout.hpp"
+#include "addons/shadow/ShadowDenoise.hpp"
 #include "addons/shadow/ShadowMaskChannels.hpp"
 #include "addons/shadow/ShadowCasterCulling.hpp"
 #include "addons/shadow/ShadowExtraction.hpp"
@@ -10166,6 +10167,23 @@ static void TestForwardPlusShadowRayVariantsCompile(test::TestContext& ctx)
             if (!ok)
                 Debug::LogError("Shadow mask KROM_SHADOW_RAY pass (%s) failed: %s",
                                 ShaderCompiler::ToString(target), error.c_str());
+            CHECK(ctx, ok);
+            ++checked;
+        }
+        // Denoiser of the soft ray-traced shadows.
+        for (const char* source : { engine::addons::shadow::kShadowDenoiseBlurPs, engine::addons::shadow::kShadowDenoiseResolvePs })
+        {
+            assets::ShaderAsset denoise{};
+            denoise.debugName = "shadow_denoise.ps";
+            denoise.stage = assets::ShaderStage::Fragment;
+            denoise.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
+            denoise.entryPoint = "main";
+            denoise.sourceCode = source;
+            assets::CompiledShaderArtifact artifact{};
+            std::string error;
+            const bool ok = ShaderCompiler::CompileForTarget(denoise, target, artifact, &error);
+            if (!ok)
+                Debug::LogError("Shadow denoiser (%s) failed: %s", ShaderCompiler::ToString(target), error.c_str());
             CHECK(ctx, ok);
             ++checked;
         }

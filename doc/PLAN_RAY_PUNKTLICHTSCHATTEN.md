@@ -61,6 +61,7 @@ Entscheidungen des Users:
 
 - Skinned Meshes: seit Phase 4 in der BVH (doc/PLAN_STRAHL_SKINNED.md); GI sieht sie nicht.
 - Alpha-Masken zählen als undurchsichtig.
+- (Überholt durch `PLAN_STRAHL_WEICH.md`: Light Size macht sie weich.)
 - Nur harte Schatten; Filter und Light Size gelten für `Ray` nicht, Bias und
   Normal Bias ebenfalls nicht.
 - Nur Haupt-Views haben die BVH; in anderen Views (Vorschau) nehmen Strahl-Lichter
