@@ -887,6 +887,12 @@ message(STATUS "===================================================")
 # =============================================================================
 # Tests
 # =============================================================================
+# The minimal renderer test must link without a production pipeline or editor.
+add_executable(krom_addon_tests tests/test_addon_contracts.cpp)
+target_link_libraries(krom_addon_tests PRIVATE engine_renderer_orchestration_layer engine_null)
+enable_testing()
+add_test(NAME addon_contracts COMMAND krom_addon_tests)
+
 # Built with everything so it keeps compiling; run it by hand (it probes the real
 # Visual Studio installation and builds a small project, which takes seconds).
 add_executable(krom_build_tools_tests tests/test_build_tools.cpp)
