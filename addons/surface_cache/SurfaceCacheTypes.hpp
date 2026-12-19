@@ -372,8 +372,21 @@ struct SurfaceCacheValidation
     State    state = State::Idle;
     uint32_t waitFrames = 0u;
     std::weak_ptr<SurfaceCacheWorldState> world;
-    uint64_t version = 0u;          // SceneBvh::GeometryVersion() the GPU traced
+    uint64_t version = 0u;          // SceneBvh::Version() the GPU traced: offsets into its tables too
+    // The instances it traced, while animated holes move on before the readback.
+    std::vector<collision::GpuBvhInstance> instances;
     std::string result;             // last result line
+
+    void Capture(const collision::SceneBvh& scene)
+    {
+        version = scene.Version();
+        // The first MoveAlpha can happen during readback, without changing Version().
+        instances = scene.WideInstances();
+    }
+    [[nodiscard]] bool Matches(const collision::SceneBvh& scene) const
+    {
+        return version == scene.Version() && instances.size() == scene.WideInstances().size();
+    }
 };
 
 class ISurfaceCacheGather;   // SurfaceCacheGather.hpp

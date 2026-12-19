@@ -477,8 +477,8 @@ BufferHandle NextConstants(IDevice& device, SurfaceCacheGpuResources& res, const
     }
     res.constantIndex = (res.constantIndex + 1u) % kConstantCopies;
     const BufferHandle cb = res.constants[res.constantIndex];
-    if (cb.IsValid())
-        device.UploadBufferData(cb, data, size);
+    if (cb.IsValid() && !device.UploadBufferData(cb, data, size))
+        return {};
     return cb;
 }
 
@@ -496,7 +496,7 @@ rendergraph::RGResourceID FindResourceId(const rendergraph::RGExecContext& ec, s
 }
 
 // One compute dispatch of the trace kernel with every buffer bound.
-void DispatchTrace(const rendergraph::RGExecContext& ec, SurfaceCacheGpuResources& res,
+bool DispatchTrace(const rendergraph::RGExecContext& ec, SurfaceCacheGpuResources& res,
                    const FrameGraphRuntimeBindings& bindings, const scene_bvh::SceneBvhGpu& scene,
                    SurfaceCacheRayKind kind, uint32_t width, uint32_t height, float tMax, uint32_t primaryBase,
                    uint32_t statsSlot)
@@ -514,7 +514,7 @@ void DispatchTrace(const rendergraph::RGExecContext& ec, SurfaceCacheGpuResource
     constants.statsSlot = statsSlot;
     const BufferHandle cb = NextConstants(device, res, &constants, sizeof(constants));
     if (!cb.IsValid())
-        return;
+        return false;
 
     const BufferHandle uavs[4] = { res.primary, res.benchOut, res.stats, res.validate };
     for (const BufferHandle uav : uavs)
@@ -535,6 +535,7 @@ void DispatchTrace(const rendergraph::RGExecContext& ec, SurfaceCacheGpuResource
         cmd.SetShaderResource(i, BufferHandle::Invalid(), ShaderStageMask::Compute);
     for (const BufferHandle uav : uavs)
         cmd.TransitionResource(uav, ResourceState::UnorderedAccess, ResourceState::ShaderRead);
+    return true;
 }
 
 bool BenchDispatching(const SurfaceCacheBench& bench) noexcept
@@ -568,23 +569,25 @@ bool CreateGridBuffer(IDevice& device, BufferHandle& buffer, uint64_t count, uin
     return buffer.IsValid();
 }
 
-void ClearGrid(IDevice& device, SurfaceCacheGrid& g)
+bool ClearGrid(IDevice& device, SurfaceCacheGrid& g)
 {
     const uint64_t n = SurfaceCacheGrid::kCapacity;
     const uint64_t accumBytes = n * SurfaceCacheGrid::kAccumWords * 4u;
     const std::vector<uint8_t> zeros(accumBytes, 0u);
-    device.UploadBufferData(g.keys, zeros.data(), n * 4u);
-    device.UploadBufferData(g.cellA, zeros.data(), n * 16u);
-    device.UploadBufferData(g.cellB, zeros.data(), n * 16u);
-    device.UploadBufferData(g.cellFrame, zeros.data(), n * 4u);
-    device.UploadBufferData(g.accum, zeros.data(), accumBytes);
-    device.UploadBufferData(g.activeList, zeros.data(), n * 4u);
-    device.UploadBufferData(g.pending, zeros.data(), n * 4u);
-    device.UploadBufferData(g.counters, zeros.data(), SurfaceCacheGrid::kCounterWords * 4u);
+    if (!device.UploadBufferData(g.keys, zeros.data(), n * 4u) ||
+        !device.UploadBufferData(g.cellA, zeros.data(), n * 16u) ||
+        !device.UploadBufferData(g.cellB, zeros.data(), n * 16u) ||
+        !device.UploadBufferData(g.cellFrame, zeros.data(), n * 4u) ||
+        !device.UploadBufferData(g.accum, zeros.data(), accumBytes) ||
+        !device.UploadBufferData(g.activeList, zeros.data(), n * 4u) ||
+        !device.UploadBufferData(g.pending, zeros.data(), n * 4u) ||
+        !device.UploadBufferData(g.counters, zeros.data(), SurfaceCacheGrid::kCounterWords * 4u))
+        return false;
     g.frame = 0u;
     g.pendingBoxes.clear();
     g.lastCounters = {};
     g.lastCountersFrame = 0u;
+    return true;
 }
 
 bool EnsureGrid(IDevice& device, SurfaceCacheGrid& g)
@@ -613,12 +616,11 @@ bool EnsureGrid(IDevice& device, SurfaceCacheGrid& g)
         g.readback = device.CreateBuffer(desc);
         ok = g.readback.IsValid();
     }
-    if (!ok)
+    if (!ok || !ClearGrid(device, g))
     {
         ReleaseSurfaceCacheGrid(device, g);
         return false;
     }
-    ClearGrid(device, g);
     g.ready = true;
     Debug::Log("SurfaceCachePass.cpp: radiance cache created (%u cells, %.1f MB)", SurfaceCacheGrid::kCapacity,
                static_cast<double>(n * (4u + 16u + 16u + 4u + 16u + 4u + 4u)) / (1024.0 * 1024.0));
@@ -731,15 +733,16 @@ SurfaceCacheConstants MakeCacheConstants(const SurfaceCacheGpuResources& res, co
     return c;
 }
 
-void DispatchCache(const rendergraph::RGExecContext& ec, SurfaceCacheGpuResources& res, uint32_t kernel,
+bool DispatchCache(const rendergraph::RGExecContext& ec, SurfaceCacheGpuResources& res, uint32_t kernel,
                    const SurfaceCacheConstants& constants, uint32_t groupsX, uint32_t groupsY = 1u)
 {
     const BufferHandle cb = NextConstants(*ec.device, res, &constants, sizeof(constants));
     if (!cb.IsValid() || !res.cachePipelines[kernel].IsValid())
-        return;
+        return false;
     ec.cmd->SetPipeline(res.cachePipelines[kernel]);
     ec.cmd->SetConstantBuffer(CBSlots::PerPass, cb, ShaderStageMask::Compute);
     ec.cmd->Dispatch(groupsX, groupsY, 1u);
+    return true;
 }
 
 // ─── Radiance cache: material table ─────────────────────────────────────────
@@ -825,7 +828,8 @@ void UpdateMaterialTable(const rendergraph::RGExecContext& ec, SurfaceCacheGpuRe
         }
         cmd.SetShaderResource(TexSlots::PassSRV0, albedoTex, ShaderStageMask::Compute);
         cmd.SetShaderResource(TexSlots::PassSRV1, emissionTex, ShaderStageMask::Compute);
-        DispatchCache(ec, res, SurfaceCacheGpuResources::kMaterial, c, 1u);
+        if (!DispatchCache(ec, res, SurfaceCacheGpuResources::kMaterial, c, 1u))
+            break;   // leave this entry dirty for the next update
         entry.revision = revision;
         entry.dirty = false;
         ++updates;
@@ -855,7 +859,11 @@ void ExecuteCacheStep(const rendergraph::RGExecContext& ec, SurfaceCacheGpuResou
             return;
         if (res.resetRequested)
         {
-            ClearGrid(device, g);
+            if (!ClearGrid(device, g))
+            {
+                ReleaseSurfaceCacheGrid(device, g);
+                return;
+            }
             res.resetRequested = false;
             Debug::Log("SurfaceCachePass.cpp: radiance cache cleared");
         }
@@ -901,17 +909,18 @@ void ExecuteCacheStep(const rendergraph::RGExecContext& ec, SurfaceCacheGpuResou
             desc.initialState = ResourceState::ShaderRead;
             desc.debugName = "SurfaceCache_DirtyBoxes";
             const BufferHandle buffer = g.dirtyBoxes.Next(device, desc);
-            if (buffer.IsValid())
+            if (buffer.IsValid() && device.UploadBufferData(buffer, g.pendingBoxes.data(),
+                    boxes * SurfaceCacheGrid::kDirtyBoxFloats * sizeof(float)))
             {
-                device.UploadBufferData(buffer, g.pendingBoxes.data(), boxes * SurfaceCacheGrid::kDirtyBoxFloats * sizeof(float));
                 ec.cmd->SetShaderResource(kDirtyBoxesSlot, buffer, ShaderStageMask::Compute);
                 c.dirtyBoxCount = boxes;
                 g.frameDirtyBoxes = buffer;
                 g.frameDirtyBoxCount = boxes;
             }
         }
-        g.pendingBoxes.clear();
-        DispatchCache(ec, res, SurfaceCacheGpuResources::kAge, c, LinearGroups(SurfaceCacheGrid::kCapacity));
+        if (DispatchCache(ec, res, SurfaceCacheGpuResources::kAge, c, LinearGroups(SurfaceCacheGrid::kCapacity)) &&
+            g.frameDirtyBoxCount == boxes)
+            g.pendingBoxes.clear();
         break;
     }
     }
@@ -1101,7 +1110,11 @@ bool EnsureSurfaceCachePrograms(IDevice& device, SurfaceCacheGpuResources& res)
         return false;
     }
     const std::array<uint32_t, SurfaceCacheGpuResources::kStatsWords> zeros{};
-    device.UploadBufferData(res.stats, zeros.data(), sizeof(zeros));
+    if (!device.UploadBufferData(res.stats, zeros.data(), sizeof(zeros)))
+    {
+        ReleaseSurfaceCacheGpu(device, res);
+        return false;
+    }
     return true;
 }
 
@@ -1344,8 +1357,9 @@ void SurfaceCacheComputePass::BuildPass(const PassBuildContext& ctx) const
                     !scene_bvh::EnsureStructuredBuffer(device, res->benchOut, res->benchCapacity, std::max<uint64_t>(benchPixels, 1u),
                                             sizeof(uint32_t), true, "SurfaceCache_BenchOut"))
                     return;
-                DispatchTrace(ec, *res, *bindings, frame->world->scene->gpu, job.kind, job.width, job.height,
-                              job.tMax, job.primaryBase, job.statsSlot);
+                if (!DispatchTrace(ec, *res, *bindings, frame->world->scene->gpu, job.kind, job.width, job.height,
+                                  job.tMax, job.primaryBase, job.statsSlot))
+                    return;
                 if (job.kind == SurfaceCacheRayKind::Validate)
                 {
                     ec.cmd->TransitionResource(res->validate, ResourceState::ShaderRead, ResourceState::CopySource);
@@ -1355,7 +1369,7 @@ void SurfaceCacheComputePass::BuildPass(const PassBuildContext& ctx) const
                     res->validation.state = SurfaceCacheValidation::State::Dispatched;
                     res->validation.waitFrames = SurfaceCacheValidation::kReadbackFrames;
                     res->validation.world = frame->world;
-                    res->validation.version = frame->world->scene->bvh.Scene().GeometryVersion();
+                    res->validation.Capture(frame->world->scene->bvh.Scene());
                 }
             });
     }

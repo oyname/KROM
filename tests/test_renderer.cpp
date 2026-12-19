@@ -11594,6 +11594,7 @@ static void TestShaderRuntimePartialEnvironmentUsesFallbacks(test::TestContext& 
     MaterialDesc d;
     MaterialRuntimeDesc dRuntime;
     d.name = "EnvPartialMaterial";
+    AddMaterialGraphParameters(d);
     dRuntime.renderPass = StandardRenderPasses::Opaque();
     dRuntime.vertexShader = vsAsset;
     dRuntime.fragmentShader = psAsset;
@@ -11632,6 +11633,9 @@ static void TestShaderRuntimePartialEnvironmentUsesFallbacks(test::TestContext& 
     CHECK_EQ(ctx, findTextureAtSlot(*state, TexSlots::IBLIrradiance), env.irradiance);
     CHECK(ctx, findTextureAtSlot(*state, TexSlots::IBLPrefiltered).IsValid());
     CHECK(ctx, findTextureAtSlot(*state, TexSlots::BRDFLUT).IsValid());
+    // Textures of a material graph that are not bound are white, all four.
+    for (const uint32_t slot : {13u, 9u, TexSlots::GraphTexture2, TexSlots::GraphTexture3})
+        CHECK(ctx, findTextureAtSlot(*state, slot) == runtime.GetWhiteFallbackTexture());
 
     runtime.Shutdown();
     device.Shutdown();

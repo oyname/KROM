@@ -26,6 +26,7 @@ struct FrameExtractionStageContext
     const assets::AssetRegistry* assetRegistry = nullptr;
     const class MaterialSystem* materials = nullptr;
     uint64_t frameId = 0u;
+    float timeSeconds = 0.f;
 
     FrameExtractionStageContext(const ecs::World& worldIn,
                                 const std::vector<const ISceneExtractionStep*>& extractionStepsIn,

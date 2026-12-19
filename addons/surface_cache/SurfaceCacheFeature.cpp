@@ -430,7 +430,7 @@ void FinishValidation(SurfaceCacheGpuResources& res)
     SurfaceCacheValidation& v = res.validation;
     v.state = SurfaceCacheValidation::State::Idle;
     const std::shared_ptr<SurfaceCacheWorldState> world = v.world.lock();
-    if (!world || world->scene->bvh.Scene().GeometryVersion() != v.version)
+    if (!world || !v.Matches(world->scene->bvh.Scene()))
     {
         v.result = "SurfaceCacheFeature.cpp: GPU/CPU check skipped, the scene changed meanwhile - run it again";
         Debug::LogWarning("%s", v.result.c_str());
@@ -450,6 +450,9 @@ void FinishValidation(SurfaceCacheGpuResources& res)
     const auto asFloat = [](uint32_t u) { float f; std::memcpy(&f, &u, sizeof(f)); return f; };
     collision::BvhAlphaContext alpha = res.sceneBvh->Alpha().CpuLayers();
     alpha.uvs = world->scene->bvh.Scene().AlphaUvs().data();
+    const collision::SceneBvh& scene = world->scene->bvh.Scene();
+    const std::vector<collision::GpuBvhInstance> traced = std::move(v.instances);
+    v.instances.clear();
     uint32_t hits = 0u, mismatches = 0u, gpuOverflows = 0u;
     float maxDiff = 0.0f;
     for (uint32_t i = 0u; i < SurfaceCacheValidation::kRays; ++i)
@@ -460,7 +463,19 @@ void FinishValidation(SurfaceCacheGpuResources& res)
         const bool gpuHit = w[6] != 0xFFFFFFFFu;
         gpuOverflows += w[11];
         collision::SceneRayHit cpu{};
-        const bool cpuHit = world->scene->bvh.Scene().TraceClosest(origin, dir, 0.0f, 1e30f, cpu, nullptr, &alpha);
+        bool cpuHit = false;
+        if (traced.empty())
+            cpuHit = scene.TraceClosest(origin, dir, 0.0f, 1e30f, cpu, nullptr, &alpha);
+        else
+        {
+            // Holes have moved since: with the instances of the traced frame.
+            collision::WideBvhHit hit{};
+            cpuHit = collision::WideBvhTraceClosest(scene.WideTlasNodes().data(), static_cast<uint32_t>(scene.WideTlasNodes().size()),
+                scene.WideBlasNodes().data(), scene.BlasTriangles().data(), traced.data(), origin, dir, 0.0f, 1e30f, hit,
+                nullptr, &alpha);
+            cpu.distance = hit.t;
+            cpu.entity = cpuHit ? traced[hit.instance].entity : 0u;
+        }
         hits += gpuHit ? 1u : 0u;
         if (gpuHit != cpuHit)
         {
@@ -515,7 +530,12 @@ void StartSurfaceCacheBench(SurfaceCacheGpuResources& res, std::string backend, 
     if (res.device && res.stats.IsValid())
     {
         const std::array<uint32_t, SurfaceCacheGpuResources::kStatsWords> zeros{};
-        res.device->UploadBufferData(res.stats, zeros.data(), sizeof(zeros));
+        if (!res.device->UploadBufferData(res.stats, zeros.data(), sizeof(zeros)))
+        {
+            bench.state = SurfaceCacheBench::State::Idle;
+            Debug::LogError("SurfaceCacheFeature.cpp: GI bench could not reset the counters");
+            return;
+        }
     }
     Debug::Log("SurfaceCacheFeature.cpp: GI bench started (%u passes, %u warm-up + %u frames)",
                static_cast<uint32_t>(bench.passes.size()), SurfaceCacheBench::kWarmupFrames, SurfaceCacheBench::kFrames);

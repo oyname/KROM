@@ -293,6 +293,50 @@ void SceneBvh::WriteGpuInstance(uint32_t index)
     }
 }
 
+void SceneBvh::MoveAlpha(const std::vector<AlphaMove>& moves)
+{
+    uint32_t begin = UINT32_MAX, end = 0u;
+    for (const AlphaMove& move : moves)
+    {
+        const auto it = m_indexByKey.find(move.key);
+        if (it == m_indexByKey.end())
+            continue;
+        const uint32_t index = it->second;
+        SceneBvhAlpha& alpha = m_instances[index].alpha;
+        if (alpha.animation == 0u || !(alpha == move.alpha) || alpha.SamePlace(move.alpha))
+            continue;
+        alpha = move.alpha;
+        const auto write = [&](GpuBvhInstance& g) {
+            g.alphaThreshold = alpha.threshold;
+            g.alphaUvScale[0] = alpha.uvScale[0];
+            g.alphaUvScale[1] = alpha.uvScale[1];
+            g.alphaUvOffsetU = alpha.uvOffset[0];
+            g.alphaUvOffsetV = alpha.uvOffset[1];
+        };
+        // Only the mesh coordinates leave these fields free (WriteGpuInstance);
+        // a box projection moves nothing but the threshold.
+        if (alpha.mode == SceneBvhAlphaMode::MeshUv)
+        {
+            write(m_gpuInstances[index]);
+            if (index < m_wideInstances.size())
+                write(m_wideInstances[index]);   // rebuilt anyway where it is out of date
+        }
+        else
+        {
+            m_gpuInstances[index].alphaThreshold = alpha.threshold;
+            if (index < m_wideInstances.size())
+                m_wideInstances[index].alphaThreshold = alpha.threshold;
+        }
+        begin = std::min(begin, index);
+        end = std::max(end, index + 1u);
+    }
+    if (begin >= end)
+        return;
+    m_alphaMotionBegin = begin;
+    m_alphaMotionEnd = end;
+    ++m_alphaMotionVersion;
+}
+
 // Packs the texture coordinates the instances use when the set of them changed.
 void SceneBvh::RebuildAlphaUvs()
 {

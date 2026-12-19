@@ -86,7 +86,11 @@ bool AddDispatches(IDevice& device, SkinnedBvhGpu& gpu, uint32_t first, uint32_t
         const BufferHandle cb = device.CreateBuffer(desc);
         if (!cb.IsValid())
             return false;
-        device.UploadBufferData(cb, &constants, sizeof(constants));
+        if (!device.UploadBufferData(cb, &constants, sizeof(constants)))
+        {
+            device.DestroyBuffer(cb);
+            return false;
+        }
         gpu.dispatches.push_back({ cb, (now + jobsPerGroup - 1u) / jobsPerGroup, refit });
         first += now;
         count -= now;
@@ -99,9 +103,7 @@ bool UploadArray(IDevice& device, BufferHandle& buffer, uint64_t& capacity, cons
 {
     if (!EnsureStructuredBuffer(device, buffer, capacity, data.size(), sizeof(T), false, name))
         return false;
-    if (!data.empty())
-        device.UploadBufferData(buffer, data.data(), data.size() * sizeof(T));
-    return true;
+    return data.empty() || device.UploadBufferData(buffer, data.data(), data.size() * sizeof(T));
 }
 
 // New set of instances, or the BLAS pool was packed anew: where everything goes.
@@ -241,9 +243,13 @@ bool PrepareSkinnedBvh(IDevice& device, SkinnedBvhGpu& gpu, const mesh_renderer:
     desc.initialState = ResourceState::ShaderRead;
     desc.debugName = "SceneBvh_SkinBones";
     const BufferHandle buffer = gpu.bones.Next(device, desc);
-    if (!buffer.IsValid())
+    if (!buffer.IsValid() || !device.UploadBufferData(buffer, bones.data(), bytes))
+    {
+        // Next advanced the ring. Even the previous pose needs another upload now.
+        gpu.pending = false;
+        gpu.uploadedBones.clear();
         return false;
-    device.UploadBufferData(buffer, bones.data(), bytes);
+    }
     gpu.uploadedBones = bones;
     gpu.pending = true;
     return true;

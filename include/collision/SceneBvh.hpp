@@ -56,7 +56,27 @@ struct SceneBvhAlpha
     float    uvScale[2] = { 1.f, 1.f };
     float    uvOffset[2] = { 0.f, 0.f };
     float    boxTileSize = 0.f;        // BoxUv: world size of one tile
-    bool operator==(const SceneBvhAlpha&) const = default;
+    // Not 0: the material moves its holes. threshold, uvScale and uvOffset are
+    // those of the current frame (SceneBvh::MoveAlpha); the same number later
+    // means the same material with the same holes, moved on.
+    uint64_t animation = 0u;
+    // Number of the content of the layer: a layer that is free gets another one.
+    uint64_t content = 0u;
+    // The layer holds the mesh coordinates 0..1 and does not repeat outside of
+    // them (MeshSceneBvh makes meshes that leave them opaque).
+    bool     unitUv = false;
+
+    // The same holes: those of an animation stay the same while they move.
+    bool operator==(const SceneBvhAlpha& o) const noexcept
+    {
+        return mode == o.mode && layer == o.layer && content == o.content && animation == o.animation && unitUv == o.unitUv &&
+               boxTileSize == o.boxTileSize && (animation != 0u || SamePlace(o));
+    }
+    [[nodiscard]] bool SamePlace(const SceneBvhAlpha& o) const noexcept
+    {
+        return threshold == o.threshold && uvScale[0] == o.uvScale[0] && uvScale[1] == o.uvScale[1] &&
+               uvOffset[0] == o.uvOffset[0] && uvOffset[1] == o.uvOffset[1];
+    }
 };
 
 // One instance as the caller describes it.
@@ -171,6 +191,16 @@ public:
     static constexpr float    kBlasPoolMaxWaste       = 0.5f;
 
     void Update(const std::vector<SceneBvhInstanceDesc>& instances);
+    // The place of animated holes in this frame. No entry in the change list and
+    // no new Version(): the holes move all the time, and users that wait for the
+    // scene to rest would wait forever. AlphaMotionVersion() changes instead.
+    // Entries without an instance, or of another animation than it has, do nothing.
+    struct AlphaMove
+    {
+        uint64_t key = 0u;
+        SceneBvhAlpha alpha{};
+    };
+    void MoveAlpha(const std::vector<AlphaMove>& moves);
     void Clear();
 
     [[nodiscard]] uint64_t Version() const noexcept { return m_version; }
@@ -182,6 +212,11 @@ public:
     // the version changes with the array.
     [[nodiscard]] const std::vector<BvhTriangleUv>& AlphaUvs() const noexcept { return m_alphaUvs; }
     [[nodiscard]] uint64_t AlphaUvVersion() const noexcept { return m_alphaUvVersion; }
+    // Changes when MoveAlpha() moved something: of the instances
+    // [AlphaMotionBegin(), AlphaMotionEnd()) in its last call that did.
+    [[nodiscard]] uint64_t AlphaMotionVersion() const noexcept { return m_alphaMotionVersion; }
+    [[nodiscard]] uint32_t AlphaMotionBegin() const noexcept { return m_alphaMotionBegin; }
+    [[nodiscard]] uint32_t AlphaMotionEnd() const noexcept { return m_alphaMotionEnd; }
     [[nodiscard]] const std::vector<SceneBvhChange>& Changes() const noexcept { return m_changes; }
     // True when the last update changed nothing and every instance is resting:
     // another update with the same list would change nothing either.
@@ -267,6 +302,9 @@ private:
     // address is never reused while it is a key.
     std::unordered_map<std::shared_ptr<const std::vector<BvhTriangleUv>>, uint32_t> m_alphaUvOffset;
     uint64_t                    m_alphaUvVersion = 0u;
+    uint64_t                    m_alphaMotionVersion = 0u;
+    uint32_t                    m_alphaMotionBegin = 0u;
+    uint32_t                    m_alphaMotionEnd = 0u;
 
     // Wide form, derived on demand (WideTlasNodes() and friends).
     mutable std::vector<Bvh4Node> m_wideTlas;

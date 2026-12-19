@@ -237,7 +237,7 @@ std::vector<ResolvedMaterialBinding> ShaderRuntime::ResolveBindings(const IShade
                 case TexSlots::ORM:      texture = m_fallbackTextures.ormNeutral; break;
                 case TexSlots::Emissive: texture = m_fallbackTextures.black; break;
                 default:
-                    if (slot.Name() == "graphTexture0" || slot.Name() == "graphTexture1")
+                    if (slot.Name().starts_with("graphTexture"))
                         texture = m_fallbackTextures.white;
                     break;
                 }

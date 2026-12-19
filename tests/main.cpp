@@ -66,6 +66,8 @@ int main(int argc, char** argv)
         return RunProbeTests();
     if (argc > 1 && std::strcmp(argv[1], "--gi") == 0)
         return RunGiTests();
+    if (argc > 1 && std::strcmp(argv[1], "--cutout") == 0)
+        return RunAlphaCutoutTests();
     if (argc > 1 && std::strcmp(argv[1], "--hiz") == 0)
         return RunHiZTests();
     if (argc > 1 && std::strcmp(argv[1], "--gpudraw") == 0)
