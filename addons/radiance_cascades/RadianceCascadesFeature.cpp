@@ -1,6 +1,7 @@
 #include "RadianceCascadesFeature.hpp"
 
-#include "addons/forward/StandardFramePipeline.hpp"
+#include "renderer/StandardFrameResources.hpp"
+#include "renderer/RenderPipelineRecipe.hpp"
 #include "addons/surface_cache/SurfaceCacheGather.hpp"
 #include "addons/surface_cache/SurfaceCachePass.hpp"
 #include "core/Debug.hpp"
@@ -388,7 +389,7 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
 {
     constexpr ShaderStageMask stage = ShaderStageMask::Compute;
     ICommandList& cmd = *ec.cmd;
-    const TextureHandle depth = sc::SurfaceCacheFrameTexture(ec, StandardFrameRecipeBuilder::kOpaqueDepthResource);
+    const TextureHandle depth = sc::SurfaceCacheFrameTexture(ec, StandardFrameResources::OpaqueDepth);
     if (!depth.IsValid())
         return;
     const auto now = std::chrono::steady_clock::now();
@@ -501,7 +502,7 @@ void ExecuteOutput(const rendergraph::RGExecContext& ec, Res& res, sc::SurfaceCa
 {
     ICommandList& cmd = *ec.cmd;
     constexpr ShaderStageMask stage = ShaderStageMask::Fragment;
-    const TextureHandle depth = sc::SurfaceCacheFrameTexture(ec, StandardFrameRecipeBuilder::kOpaqueDepthResource);
+    const TextureHandle depth = sc::SurfaceCacheFrameTexture(ec, StandardFrameResources::OpaqueDepth);
     if (!depth.IsValid())
         return;
     cmd.SetPipeline(res.outputPipelines[Res::kOutput + (msaa ? 1u : 0u)]);
@@ -607,7 +608,7 @@ void ExecuteFilter(const rendergraph::RGExecContext& ec, const Res& res,
     ICommandList& cmd = *ec.cmd;
     constexpr ShaderStageMask stage = ShaderStageMask::Fragment;
     const bool withDepth = output >= Res::kUpsample;
-    const TextureHandle depth = withDepth ? sc::SurfaceCacheFrameTexture(ec, StandardFrameRecipeBuilder::kOpaqueDepthResource)
+    const TextureHandle depth = withDepth ? sc::SurfaceCacheFrameTexture(ec, StandardFrameResources::OpaqueDepth)
                                           : TextureHandle::Invalid();
     if ((withDepth && !depth.IsValid()) || !light.IsValid())
         return;
@@ -646,7 +647,7 @@ public:
             pass.name = name;
             pass.executorName = executor;
             pass.accesses.push_back({ resolveToken, FrameRecipeAccessKind::ReadTexture });
-            pass.accesses.push_back({ StandardFrameRecipeBuilder::kOpaqueDepthResource, FrameRecipeAccessKind::ReadDepthStencil });
+            pass.accesses.push_back({ StandardFrameResources::OpaqueDepth, FrameRecipeAccessKind::ReadDepthStencil });
             pass.accesses.push_back({ output, FrameRecipeAccessKind::WriteRenderTarget });
             pass.renderPass.enabled = true;
             pass.renderPass.targetResourceName = output;

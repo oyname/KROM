@@ -1,6 +1,7 @@
 #include "OutlinePass.hpp"
 
-#include "addons/forward/StandardFramePipeline.hpp"
+#include "renderer/StandardFrameResources.hpp"
+#include "renderer/RenderPipelineRecipe.hpp"
 #include "renderer/IDevice.hpp"
 #include "renderer/RenderPipelineRecipe.hpp"
 #include "renderer/RenderRuntimeFrameBindings.hpp"

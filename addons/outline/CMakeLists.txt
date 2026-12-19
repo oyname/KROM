@@ -14,5 +14,4 @@ target_link_libraries(engine_outline
         engine_rendergraph_layer
         engine_renderer_runtime_layer
         engine_shader_layer
-        engine_forward
 )

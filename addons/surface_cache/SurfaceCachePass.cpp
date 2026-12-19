@@ -1,11 +1,12 @@
 #include "SurfaceCachePass.hpp"
 #include "SurfaceCacheGather.hpp"
 
-#include "addons/forward/StandardFramePipeline.hpp"
+#include "renderer/StandardFrameResources.hpp"
+#include "renderer/RenderPipelineRecipe.hpp"
 #include "addons/scene_bvh/MaterialParameters.hpp"
 #include "assets/AssetRegistry.hpp"
 #include "core/Debug.hpp"
-#include "addons/forward/ForwardSceneBindings.hpp"
+#include "renderer/SceneBindings.hpp"
 #include "renderer/Environment.hpp"
 #include "renderer/MaterialSystem.hpp"
 #include "renderer/RenderPipelineRecipe.hpp"
@@ -642,7 +643,7 @@ uint32_t BindFarField(ICommandList& cmd, const FrameGraphRuntimeBindings& bindin
         }
     }
     cmd.SetSampler(SamplerSlots::LinearClamp, SamplerSlots::LinearClamp, stage);
-    if (const auto* scene = bindings.scene.frameData.GetFrameData<forward::ForwardSceneBindings>())
+    if (const auto* scene = bindings.scene.frameData.GetFrameData<SceneBindings>())
         for (uint32_t i = 0u; i < scene->textureCount; ++i)
             if (scene->textures[i].slot == TexSlots::FeatureTexture && scene->textures[i].texture.IsValid())
             {
@@ -1486,7 +1487,7 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
     pass.executorName = std::string(kExecPrefix) + "gather_output";
     pass.preRenderPassExecutorName = std::string(kExecPrefix) + "gather";
     pass.accesses.push_back({ resolveToken, FrameRecipeAccessKind::ReadTexture });
-    pass.accesses.push_back({ StandardFrameRecipeBuilder::kOpaqueDepthResource, FrameRecipeAccessKind::ReadDepthStencil });
+    pass.accesses.push_back({ StandardFrameResources::OpaqueDepth, FrameRecipeAccessKind::ReadDepthStencil });
     pass.accesses.push_back({ std::string(kSurfaceCacheGiResource), FrameRecipeAccessKind::WriteRenderTarget });
     pass.renderPass.enabled = true;
     pass.renderPass.targetResourceName = std::string(kSurfaceCacheGiResource);
@@ -1512,7 +1513,7 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
             SurfaceCacheWorldState& world = *frame->world;
             IDevice& device = *ec.device;
             ICommandList& cmd = *ec.cmd;
-            const TextureHandle depth = ec.GetTexture(FindResourceId(ec, StandardFrameRecipeBuilder::kOpaqueDepthResource));
+            const TextureHandle depth = ec.GetTexture(FindResourceId(ec, StandardFrameResources::OpaqueDepth));
             if (!depth.IsValid() || !EnsureViewTargets(device, view, w, h, ProbeSpacingOf(res->settings)))
                 return;
             const uint32_t variant = msaa ? 1u : 0u;
@@ -1746,7 +1747,7 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
                 frame->view->width != w || frame->view->height != h)
                 return;
             const SurfaceCacheViewState& view = *frame->view;
-            const TextureHandle depth = ec.GetTexture(FindResourceId(ec, StandardFrameRecipeBuilder::kOpaqueDepthResource));
+            const TextureHandle depth = ec.GetTexture(FindResourceId(ec, StandardFrameResources::OpaqueDepth));
             const PipelineHandle pipeline = res->gatherPipelines[SurfaceCacheGpuResources::kGatherOutput * 2u + (msaa ? 1u : 0u)];
             const TextureHandle result = ec.device->GetRenderTargetColorTexture(view.history[view.parity]);
             if (!depth.IsValid() || !pipeline.IsValid() || !result.IsValid())
@@ -1785,7 +1786,7 @@ void SurfaceCacheComputePass::BuildApplyPass(const PassBuildContext& ctx, const 
     pass.name = "SurfaceCacheApply";
     pass.executorName = std::string(kExecPrefix) + "apply";
     pass.accesses.push_back({ resolveToken, FrameRecipeAccessKind::ReadTexture });
-    pass.accesses.push_back({ StandardFrameRecipeBuilder::kOpaqueDepthResource, FrameRecipeAccessKind::ReadDepthStencil });
+    pass.accesses.push_back({ StandardFrameResources::OpaqueDepth, FrameRecipeAccessKind::ReadDepthStencil });
     pass.accesses.push_back({ std::string(kSurfaceCacheGiResource), FrameRecipeAccessKind::WriteRenderTarget });
     pass.renderPass.enabled = true;
     pass.renderPass.targetResourceName = std::string(kSurfaceCacheGiResource);
@@ -1807,7 +1808,7 @@ void SurfaceCacheComputePass::BuildApplyPass(const PassBuildContext& ctx, const 
             const auto* frame = bindings->scene.frameData.GetFrameData<SurfaceCacheFrameData>();
             if (!frame || !frame->world || !frame->world->grid.ready)
                 return;
-            const TextureHandle depth = ec.GetTexture(FindResourceId(ec, StandardFrameRecipeBuilder::kOpaqueDepthResource));
+            const TextureHandle depth = ec.GetTexture(FindResourceId(ec, StandardFrameResources::OpaqueDepth));
             const PipelineHandle pipeline = res->applyPipelines[msaa ? 1u : 0u];
             if (!depth.IsValid() || !pipeline.IsValid())
                 return;
@@ -1850,7 +1851,7 @@ void SurfaceCacheComputePass::BuildFarShadowPass(const PassBuildContext& ctx) co
     FrameRecipePassDesc pass{};
     pass.name = "SurfaceCacheFarShadow";
     pass.executorName = std::string(kExecPrefix) + "far_shadow";
-    pass.accesses.push_back({ StandardFrameRecipeBuilder::kOpaqueDepthResource, FrameRecipeAccessKind::ReadDepthStencil });
+    pass.accesses.push_back({ StandardFrameResources::OpaqueDepth, FrameRecipeAccessKind::ReadDepthStencil });
     pass.accesses.push_back({ std::string(kSurfaceCacheFarShadowResource), FrameRecipeAccessKind::WriteRenderTarget });
     pass.renderPass.enabled = true;
     pass.renderPass.targetResourceName = std::string(kSurfaceCacheFarShadowResource);
@@ -1872,7 +1873,7 @@ void SurfaceCacheComputePass::BuildFarShadowPass(const PassBuildContext& ctx) co
             const auto* frame = bindings->scene.frameData.GetFrameData<SurfaceCacheFrameData>();
             if (!frame || !frame->world || frame->world->scene->gpu.tlasNodeCount == 0u)
                 return;
-            const TextureHandle depth = ec.GetTexture(FindResourceId(ec, StandardFrameRecipeBuilder::kOpaqueDepthResource));
+            const TextureHandle depth = ec.GetTexture(FindResourceId(ec, StandardFrameResources::OpaqueDepth));
             const PipelineHandle pipeline = res->farShadowPipelines[msaa ? 1u : 0u];
             if (!depth.IsValid() || !pipeline.IsValid())
                 return;

@@ -1,5 +1,6 @@
 #include "ContactShadowPass.hpp"
-#include "addons/forward/StandardFramePipeline.hpp"
+#include "renderer/StandardFrameResources.hpp"
+#include "renderer/RenderPipelineRecipe.hpp"
 #include "addons/scene_bvh/SceneBvhFeature.hpp"
 #include "assets/AssetRegistry.hpp"
 #include "renderer/IDevice.hpp"
@@ -635,7 +636,7 @@ void ContactShadowPass::BuildPass(const PassBuildContext& ctx) const
         FrameRecipePassDesc pass{};
         pass.name         = "ContactShadowTrace";
         pass.executorName = std::string(kExecTrace);
-        pass.accesses.push_back({ StandardFrameRecipeBuilder::kOpaqueDepthResource, FrameRecipeAccessKind::ReadDepthStencil });
+        pass.accesses.push_back({ StandardFrameResources::OpaqueDepth, FrameRecipeAccessKind::ReadDepthStencil });
         pass.accesses.push_back({ std::string(kResContactShadowRaw),               FrameRecipeAccessKind::WriteRenderTarget });
         pass.renderPass.enabled            = true;
         pass.renderPass.targetResourceName = std::string(kResContactShadowRaw);
@@ -667,7 +668,7 @@ void ContactShadowPass::BuildPass(const PassBuildContext& ctx) const
         {
             if (!ec.cmd || !res || !res->initialized || !ec.resources) return;
             const TextureHandle depthTex = ec.GetTexture(
-                FindResourceId(*ec.resources, StandardFrameRecipeBuilder::kOpaqueDepthResource));
+                FindResourceId(*ec.resources, StandardFrameResources::OpaqueDepth));
             if (!depthTex.IsValid()) return;
 
             // Hybrid / Ray with this frame's scene BVH of the view's world (published

@@ -20,7 +20,6 @@ target_link_libraries(engine_probes
         engine_renderer_runtime_layer
         engine_renderer_orchestration_layer
         engine_shader_layer
-        engine_forward
         engine_lighting
         engine_mesh_renderer
 )

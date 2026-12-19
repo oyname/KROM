@@ -1,5 +1,6 @@
 #include "GtaoPass.hpp"
-#include "addons/forward/StandardFramePipeline.hpp"
+#include "renderer/StandardFrameResources.hpp"
+#include "renderer/RenderPipelineRecipe.hpp"
 #include "assets/AssetRegistry.hpp"
 #include "renderer/IDevice.hpp"
 #include "renderer/RenderPipelineRecipe.hpp"
@@ -517,7 +518,7 @@ void GtaoPass::BuildPass(const PassBuildContext& ctx) const
         FrameRecipePassDesc pass{};
         pass.name         = "GtaoLinearizeDepth";
         pass.executorName = std::string(kExecLinearize);
-        pass.accesses.push_back({ StandardFrameRecipeBuilder::kOpaqueDepthResource, FrameRecipeAccessKind::ReadDepthStencil });
+        pass.accesses.push_back({ StandardFrameResources::OpaqueDepth, FrameRecipeAccessKind::ReadDepthStencil });
         pass.accesses.push_back({ std::string(kResSceneLinearDepth),                  FrameRecipeAccessKind::WriteRenderTarget });
         pass.renderPass.enabled            = true;
         pass.renderPass.targetResourceName = std::string(kResSceneLinearDepth);
@@ -570,7 +571,7 @@ void GtaoPass::BuildPass(const PassBuildContext& ctx) const
             if (!ec.cmd || !ec.resources) return;
 
             const TextureHandle depthTex = ec.GetTexture(
-                FindResourceId(*ec.resources, StandardFrameRecipeBuilder::kOpaqueDepthResource));
+                FindResourceId(*ec.resources, StandardFrameResources::OpaqueDepth));
             if (!depthTex.IsValid()) return;
 
             ec.cmd->SetPipeline(msaa ? res->pipelineLinearizeMS : res->pipelineLinearize);

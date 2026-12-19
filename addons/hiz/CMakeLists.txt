@@ -29,5 +29,4 @@ target_link_libraries(engine_hiz
     PUBLIC
         engine_hiz_core
         engine_rendergraph_layer
-        engine_forward
 )

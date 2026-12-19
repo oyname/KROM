@@ -1,5 +1,6 @@
 #include "HiZFeature.hpp"
-#include "addons/forward/StandardFramePipeline.hpp"
+#include "renderer/StandardFrameResources.hpp"
+#include "renderer/RenderPipelineRecipe.hpp"
 #include "core/Debug.hpp"
 #include "renderer/IDevice.hpp"
 #include "renderer/RenderFramePassInterfaces.hpp"
@@ -72,7 +73,7 @@ public:
         FrameRecipePassDesc pass{};
         pass.name = "HiZBuild";
         pass.executorName = std::string(kExecBuild);
-        pass.accesses.push_back({ std::string(StandardFrameRecipeBuilder::kOpaqueDepthResource),
+        pass.accesses.push_back({ std::string(StandardFrameResources::OpaqueDepth),
                                   FrameRecipeAccessKind::ReadDepthStencil });
         pass.accesses.push_back({ std::string(kResHiZ), FrameRecipeAccessKind::WriteRenderTarget });
         pass.renderPass.enabled = false;   // compute only
@@ -85,7 +86,7 @@ public:
                 if (!ec.cmd || !ec.device || !ec.resources || !res)
                     return;
                 const TextureHandle depth = ec.GetTexture(
-                    FindResourceId(*ec.resources, StandardFrameRecipeBuilder::kOpaqueDepthResource));
+                    FindResourceId(*ec.resources, StandardFrameResources::OpaqueDepth));
                 if (!depth.IsValid())
                     return;
                 const uint64_t frame = res->frame.fetch_add(1u, std::memory_order_relaxed) + 1u;
