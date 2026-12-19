@@ -1429,6 +1429,7 @@ public:
     void SetShaderRuntime(renderer::ShaderRuntime* shaderRuntime) const noexcept { m_shaderRuntime = shaderRuntime; }
 
     uint32_t GetContributorId() const noexcept override { return kId; }
+    renderer::PipelineCapabilities RequiredInputs() const noexcept override { return {.depthPrepass = true}; }
     renderer::PassPhase GetPhase() const noexcept override { return renderer::PassPhase::AfterDepthPrepass; }
     bool DeclaresResource(std::string_view name) const noexcept override
     {

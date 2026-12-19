@@ -2592,6 +2592,12 @@ static void TestShadowQualityOverridesLightResolutionAndFilter(test::TestContext
     CHECK(ctx, shaderRuntime.Initialize(device));
     CHECK(ctx, registry.InitializeAll(FeatureInitializationContext{device, shaderRuntime, nullptr}));
 
+    bool requiresDepth = false;
+    for (const auto* contributor : registry.GetPassContributors())
+        if (contributor->GetPhase() == PassPhase::AfterDepthPrepass)
+            requiresDepth = contributor->RequiredInputs().depthPrepass;
+    CHECK(ctx, requiresDepth);
+
     renderer::RenderView view{};
     view.view = math::Mat4::LookAtRH({ 0.f, 2.f, -8.f }, { 0.f, 0.f, 0.f }, math::Vec3::Up());
     view.projection = math::Mat4::PerspectiveFovRH(60.f * math::DEG_TO_RAD, 16.f / 9.f, 0.1f, 100.f);
@@ -9258,6 +9264,7 @@ static void TestCachedEditorPassUsesCurrentQueue(test::TestContext& ctx)
         if (contributor->GetContributorId() == 0xED170001u)
         {
             CHECK(ctx, contributor->GetPhase() == PassPhase::AfterPostProcess);
+            CHECK(ctx, contributor->RequiredInputs().sceneColor);
             contributor->BuildPass(context);
         }
     StandardFrameRecipeBuilder::BuildParams params{};
