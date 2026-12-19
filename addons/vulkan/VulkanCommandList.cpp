@@ -181,18 +181,24 @@ uint64_t HashDescriptorMaterializationState(const DescriptorMaterializationState
         hash = HashBindingModelValue(hash, cb.buffer.value);
         hash = HashBindingModelValue(hash, (static_cast<uint64_t>(cb.offset) << 32u) | cb.size);
     }
+    // Independent chains avoid serializing every slot on one accumulator.
+    // The full descriptor state is still compared on a hash hit.
+    uint64_t textures = 0u;
+    uint64_t revisions = 0u;
+    uint64_t buffers = 0u;
     for (uint32_t i = 0u; i < TexSlots::COUNT; ++i)
     {
-        hash = HashBindingModelValue(hash, state.textures[i].value);
-        hash = HashBindingModelValue(hash, state.textureRevisionKeys[i]);
-        hash = HashBindingModelValue(hash, static_cast<uint64_t>(state.textureStates[i]));
+        textures = HashBindingModelValue(textures, (static_cast<uint64_t>(state.textureStates[i]) << 32u)
+                                                  | state.textures[i].value);
+        revisions = HashBindingModelValue(revisions, state.textureRevisionKeys[i]);
     }
     for (const uint32_t sampler : state.samplers)
         hash = HashBindingModelValue(hash, sampler);
     for (const BufferHandle uav : state.unorderedAccessBuffers)
         hash = HashBindingModelValue(hash, uav.value);
     for (const BufferHandle srv : state.bufferSRVs)
-        hash = HashBindingModelValue(hash, srv.value);
+        buffers = HashBindingModelValue(buffers, srv.value);
+    hash = HashBindingModelValue(HashBindingModelValue(hash, buffers), HashBindingModelValue(textures, revisions));
     return hash;
 }
 
@@ -691,9 +697,12 @@ void VulkanCommandList::BuildDescriptorMaterializationState(DescriptorMaterializ
             continue;
         }
 
+        // Use the state after any transition. Reuse the same lookup and layout
+        // for validation and the persistent descriptor key.
+        const VkImageLayout layout = EnsureSampledTextureLayout(textureHandle, *tex);
         bindings.textureStates[i] = tex->stateRecord.currentState;
         bindings.textureRevisionKeys[i] = (static_cast<uint64_t>(bindings.textureStates[i]) << 32u)
-                                        ^ static_cast<uint64_t>(ResolveDescriptorImageLayout(textureHandle));
+                                        ^ static_cast<uint64_t>(layout);
     }
 
     for (uint32_t i = 0u; i < SamplerSlots::COUNT; ++i)
@@ -731,16 +740,6 @@ VkImageLayout VulkanCommandList::ResolveDescriptorImageLayout(TextureHandle text
         return VK_IMAGE_LAYOUT_UNDEFINED;
 
     return m_device->GetAuthoritativeTextureLayout(*tex);
-}
-
-bool VulkanCommandList::BindingStateMatches(const FrameContext& frame, const DescriptorBindingState& candidate) const
-{
-    return DescriptorBindingStatesEqual(frame.bindingState, candidate);
-}
-
-bool VulkanCommandList::MaterializationStateMatches(const FrameContext& frame, const DescriptorMaterializationState& candidate) const
-{
-    return DescriptorMaterializationStatesEqual(frame.materializationState, candidate);
 }
 
 void VulkanCommandList::Begin()
@@ -864,12 +863,26 @@ void VulkanCommandList::End()
     }
 }
 
+// Clearing the dense list at Begin() also invalidates old indices. Compare
+// the full handle because a resource slot can be reused with a new generation.
+template<class HandleT>
+static void TrackUsage(HandleT handle, std::vector<HandleT>& touched, std::vector<uint32_t>& indices)
+{
+    if (!handle.IsValid())
+        return;
+    const uint32_t slot = handle.Index();
+    if (slot >= indices.size())
+        indices.resize(slot + 1u);
+    const uint32_t index = indices[slot];
+    if (index < touched.size() && touched[index] == handle)
+        return;
+    indices[slot] = static_cast<uint32_t>(touched.size());
+    touched.push_back(handle);
+}
+
 void VulkanCommandList::MarkTextureUsage(TextureHandle texture)
 {
-    if (!texture.IsValid())
-        return;
-    if (std::find(m_touchedTextures.begin(), m_touchedTextures.end(), texture) == m_touchedTextures.end())
-        m_touchedTextures.push_back(texture);
+    TrackUsage(texture, m_touchedTextures, m_textureUsageIndex);
 }
 
 void VulkanCommandList::MarkRenderTargetUsage(RenderTargetHandle rt)
@@ -890,10 +903,7 @@ void VulkanCommandList::MarkRenderTargetUsage(RenderTargetHandle rt)
 
 void VulkanCommandList::MarkBufferUsage(BufferHandle buffer)
 {
-    if (!buffer.IsValid())
-        return;
-    if (std::find(m_touchedBuffers.begin(), m_touchedBuffers.end(), buffer) == m_touchedBuffers.end())
-        m_touchedBuffers.push_back(buffer);
+    TrackUsage(buffer, m_touchedBuffers, m_bufferUsageIndex);
 }
 
 void VulkanCommandList::StampSubmittedUsage(uint64_t submittedFenceValue)
@@ -1015,21 +1025,18 @@ void VulkanCommandList::TransitionTexture(TextureHandle texture, VkImageLayout n
                                            tex->stateRecord.lastSubmissionFenceValue);
 }
 
-void VulkanCommandList::EnsureSampledTextureLayout(TextureHandle texture)
+VkImageLayout VulkanCommandList::EnsureSampledTextureLayout(TextureHandle texture, const VulkanTextureEntry& entry)
 {
-    auto* tex = m_resources->textures.Get(texture);
-    if (!tex)
-        return;
-    if (tex->stateRecord.authoritativeOwner == ResourceStateAuthority::ExternalSwapchain)
-        return;
-    const bool isDepthTexture = (AspectMaskForFormat(tex->format) & VK_IMAGE_ASPECT_DEPTH_BIT) != 0u;
+    const VkImageLayout actualLayout = m_device->GetAuthoritativeTextureLayout(entry);
+    if (entry.stateRecord.authoritativeOwner == ResourceStateAuthority::ExternalSwapchain)
+        return actualLayout;
+    const bool isDepthTexture = (AspectMaskForFormat(entry.format) & VK_IMAGE_ASPECT_DEPTH_BIT) != 0u;
     const VkImageLayout sampledLayout = isDepthTexture
         ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
         : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     const ResourceState sampledState = isDepthTexture
         ? ResourceState::DepthRead
         : ResourceState::ShaderRead;
-    const VkImageLayout actualLayout = m_device->GetAuthoritativeTextureLayout(*tex);
     // Both SHADER_READ_ONLY_OPTIMAL and DEPTH_STENCIL_READ_ONLY_OPTIMAL are valid
     // sampling layouts for depth textures. Accepting both avoids emitting a
     // layout-change barrier inside an active render pass when the RenderGraph
@@ -1041,7 +1048,7 @@ void VulkanCommandList::EnsureSampledTextureLayout(TextureHandle texture)
            actualLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
         : (actualLayout == sampledLayout);
     if (alreadySamplable)
-        return;
+        return actualLayout;
 
     static bool warnedInsideRendering = false;
     if (m_insideRendering && !warnedInsideRendering)
@@ -1055,6 +1062,7 @@ void VulkanCommandList::EnsureSampledTextureLayout(TextureHandle texture)
                       VK_ACCESS_SHADER_READ_BIT,
                       VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                       sampledState);
+    return m_device->GetAuthoritativeTextureLayout(entry);
 }
 
 void VulkanCommandList::BeginRenderPass(const RenderPassBeginInfo& info)
@@ -1134,8 +1142,8 @@ void VulkanCommandList::BeginRenderPass(const RenderPassBeginInfo& info)
         // (VUID-vkCmdPipelineBarrier-None-09553 / oldLayout-01181).
         for (uint32_t i = 0u; i < TexSlots::COUNT; ++i)
         {
-            if (m_textures[i].IsValid())
-                EnsureSampledTextureLayout(m_textures[i]);
+            if (const auto* tex = m_resources->textures.Get(m_textures[i]))
+                EnsureSampledTextureLayout(m_textures[i], *tex);
         }
     }
 
@@ -1476,30 +1484,6 @@ void VulkanCommandList::FlushDescriptors()
     VkDescriptorSet descriptorSet = frame.materializedDescriptorSet;
     if (frame.descriptorsDirty || allocationChanged)
     {
-        std::array<VkDescriptorBufferInfo, CBSlots::COUNT> cbInfos{};
-        std::array<VkDescriptorImageInfo, TexSlots::COUNT + SamplerSlots::COUNT> imageInfos{};
-        std::array<VkDescriptorBufferInfo, UAVSlots::COUNT> uavInfos{};
-        std::array<VkDescriptorBufferInfo, BufSRVSlots::COUNT> bufSRVInfos{};
-
-        // BuildDescriptor*State() start by assigning the default state, so a
-        // plain value-initialised object is enough here.
-        DescriptorBindingState currentSnapshot{};
-        BuildDescriptorBindingState(currentSnapshot);
-
-        // Sampled-image layout validation belongs to descriptor/material changes,
-        // not to every draw. BeginRenderPass invalidates RT slots before they can
-        // be sampled again, so a later SetShaderResource will route through here.
-        for (uint32_t i = 0u; i < TexSlots::COUNT; ++i)
-        {
-            if (!TexSlots::IsDeclared(i))
-                continue;
-            const TextureHandle boundTexture = currentSnapshot.textures[i].IsValid()
-                ? currentSnapshot.textures[i]
-                : ResolveTextureFallbackForSlot(i, m_fallbackTexture, m_fallbackCubeTexture, m_fallbackCubeArrayTexture,
-                                             m_fallback2DArrayTexture);
-            EnsureSampledTextureLayout(boundTexture);
-        }
-
         DescriptorMaterializationState currentMaterialized{};
         BuildDescriptorMaterializationState(currentMaterialized);
 
@@ -1518,7 +1502,8 @@ void VulkanCommandList::FlushDescriptors()
         if (traceInvalidation)
         {
             DescriptorBindingState previousBoundStateForComparison = frame.bindingState;
-            DescriptorBindingState currentBoundStateForComparison = currentSnapshot;
+            BuildDescriptorBindingState(frame.bindingState);
+            DescriptorBindingState currentBoundStateForComparison = frame.bindingState;
             for (uint32_t i = 0u; i < CBSlots::COUNT; ++i)
             {
                 if (UsesDynamicOffsetForConstantBufferSlot(bindingLayout, i))
@@ -1534,6 +1519,7 @@ void VulkanCommandList::FlushDescriptors()
                                                                       currentMaterialized,
                                                                       allocationChanged,
                                                                       frame.descriptorsDirty);
+            frame.materializationState = currentMaterialized;
         }
         frame.lastInvalidationReason = invalidationReason;
         frame.descriptorsDirty = invalidationReason != DescriptorBindingInvalidationReason::None;
@@ -1551,8 +1537,6 @@ void VulkanCommandList::FlushDescriptors()
                 descriptorSet = cachedSet;
                 frame.materializedDescriptorSet = descriptorSet;
                 frame.materializedAllocationEpoch = frame.descriptorArena.allocationEpoch;
-                frame.bindingState = currentSnapshot;
-                frame.materializationState = currentMaterialized;
                 frame.descriptorsDirty = false;
             }
             else
@@ -1572,6 +1556,10 @@ void VulkanCommandList::FlushDescriptors()
                     Debug::LogError("VulkanCommandList: failed to allocate descriptor set");
                     return;
                 }
+                std::array<VkDescriptorBufferInfo, CBSlots::COUNT> cbInfos{};
+                std::array<VkDescriptorImageInfo, TexSlots::COUNT + SamplerSlots::COUNT> imageInfos{};
+                std::array<VkDescriptorBufferInfo, UAVSlots::COUNT> uavInfos{};
+                std::array<VkDescriptorBufferInfo, BufSRVSlots::COUNT> bufSRVInfos{};
                 // At most one write per slot, so a fixed-size stack array holds all
                 // writes without a heap allocation per flush. The info arrays above
                 // stay alive until vkUpdateDescriptorSets returns.
@@ -1714,8 +1702,6 @@ void VulkanCommandList::FlushDescriptors()
                     m_retiredDescriptorSets.push_back(RetiredDescriptorSet{ descriptorSet, descriptorPool, 0u });
                 frame.materializedDescriptorSet = descriptorSet;
                 frame.materializedAllocationEpoch = frame.descriptorArena.allocationEpoch;
-                frame.bindingState = currentSnapshot;
-                frame.materializationState = currentMaterialized;
                 frame.descriptorsDirty = false;
             }
         }

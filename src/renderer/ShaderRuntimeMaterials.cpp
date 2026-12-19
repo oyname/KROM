@@ -503,9 +503,24 @@ PipelineHandle ShaderRuntime::ResolvePipelineForPass(const IShaderMaterialSource
         static_cast<uint32_t>(pass.value) | (sampleCount << 16u) |
         (extraColorCount << 24u) | (static_cast<uint32_t>(depthMode) << 28u) |
         (pass == StandardRenderPasses::EditorGizmo() ? static_cast<uint32_t>(m_editorGizmoColorFormat) << 8u : 0u);
-    const auto cachedIt = state.resolvedPipelines.find(passKey);
-    if (!mesh && cachedIt != state.resolvedPipelines.end())
-        return cachedIt->second;
+    MaterialGpuState::MeshPipeline* meshEntry = nullptr;
+    if (mesh)
+    {
+        if (!mesh->task.IsValid() || !mesh->mesh.IsValid() || !m_device || !m_device->MaxMeshTaskGroups())
+            return PipelineHandle::Invalid();
+        for (auto& entry : state.resolvedMeshPipelines)
+        {
+            if (entry.passKey != passKey)
+                continue;
+            if (entry.shaders.task == mesh->task && entry.shaders.mesh == mesh->mesh &&
+                (extraColorCount == 0u || entry.formats == m_targetExtraColorFormats))
+                return entry.pipeline;
+            meshEntry = &entry;
+            break;
+        }
+    }
+    else if (const auto it = state.resolvedPipelines.find(passKey); it != state.resolvedPipelines.end())
+        return it->second;
 
     const MaterialDesc* desc = materials.GetDesc(material);
     const MaterialRuntimeDesc* runtime = materials.GetRuntimeDesc(material);
@@ -641,8 +656,6 @@ PipelineHandle ShaderRuntime::ResolvePipelineForPass(const IShaderMaterialSource
     PipelineDesc pd = BuildPipelineDescForPass(materials, material, vs, ps, pass);
     if (mesh)
     {
-        if (!mesh->task.IsValid() || !mesh->mesh.IsValid() || !m_device->MaxMeshTaskGroups())
-            return PipelineHandle::Invalid();
         for (auto& stage : pd.shaderStages)
             if (stage.stage == ShaderStageMask::Vertex)
                 stage = { mesh->mesh, ShaderStageMask::Mesh, "main" };
@@ -672,7 +685,15 @@ PipelineHandle ShaderRuntime::ResolvePipelineForPass(const IShaderMaterialSource
     }
     const PipelineKey key = PipelineKey::From(pd, pass);
     const PipelineHandle handle = m_pipelineCache.GetOrCreate(key, [this, &pd](const PipelineKey&) { return m_device->CreatePipeline(pd); });
-    if (cacheResult && !mesh)
+    if (cacheResult && mesh && handle.IsValid())
+    {
+        const MaterialGpuState::MeshPipeline entry{passKey, *mesh, m_targetExtraColorFormats, handle};
+        if (meshEntry)
+            *meshEntry = entry;
+        else
+            state.resolvedMeshPipelines.push_back(entry);
+    }
+    else if (cacheResult && !mesh)
         state.resolvedPipelines.emplace(passKey, handle);
     return handle;
 }

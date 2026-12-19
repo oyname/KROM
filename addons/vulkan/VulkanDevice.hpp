@@ -484,11 +484,9 @@ namespace engine::renderer::vulkan {
         void BuildDescriptorBindingState(DescriptorBindingState& state) const;
         void BuildDescriptorMaterializationState(DescriptorMaterializationState& state);
         [[nodiscard]] VkImageLayout ResolveDescriptorImageLayout(TextureHandle texture) const;
-        bool MaterializationStateMatches(const FrameContext& frame, const DescriptorMaterializationState& candidate) const;
-        bool BindingStateMatches(const FrameContext& frame, const DescriptorBindingState& candidate) const;
         void ResetDescriptorState(FrameContext& frame);
         void TransitionTexture(TextureHandle texture, VkImageLayout newLayout, VkAccessFlags dstAccess, VkPipelineStageFlags dstStage, ResourceState targetState);
-        void EnsureSampledTextureLayout(TextureHandle texture);
+        VkImageLayout EnsureSampledTextureLayout(TextureHandle texture, const VulkanTextureEntry& entry);
         void MarkTextureUsage(TextureHandle texture);
         void MarkRenderTargetUsage(RenderTargetHandle rt);
         void MarkBufferUsage(BufferHandle buffer);
@@ -543,6 +541,9 @@ namespace engine::renderer::vulkan {
         std::vector<TextureHandle> m_touchedTextures;
         std::vector<RenderTargetHandle> m_touchedRenderTargets;
         std::vector<BufferHandle> m_touchedBuffers;
+        // Sparse indices into the current recording's dense usage lists.
+        std::vector<uint32_t> m_textureUsageIndex;
+        std::vector<uint32_t> m_bufferUsageIndex;
     };
 
     class VulkanDevice final : public IDevice
