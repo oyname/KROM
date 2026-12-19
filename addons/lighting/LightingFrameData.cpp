@@ -84,10 +84,10 @@ public:
 
         const uint32_t extractedLightCount = static_cast<uint32_t>(lighting->lights.size());
         lighting->gpu.lightCount = extractedLightCount;
+        // Only a buffer that holds this frame's lights is published.
+        lighting->gpu.lightBuffer = BufferHandle::Invalid();
         if (!lighting->lights.empty())
             EnsureLightBuffer(*lighting);
-        else
-            lighting->gpu.lightBuffer = BufferHandle::Invalid();
 
         lighting->packedCount = static_cast<uint32_t>(
             std::min(lighting->lights.size(), static_cast<size_t>(kMaxLightsPerFrame)));
@@ -132,7 +132,8 @@ private:
         for (uint32_t i = 0u; i < requiredLights; ++i)
             PackLightData(lighting.lights[i], packedLights[i]);
 
-        m_device->UploadBufferData(lightBuffer, packedLights.data(), packedLights.size() * sizeof(GpuLightData));
+        if (!m_device->UploadBufferData(lightBuffer, packedLights.data(), packedLights.size() * sizeof(GpuLightData)))
+            return;
         lighting.gpu.lightBuffer = lightBuffer;
         lighting.gpu.lightCount = requiredLights;
         lighting.gpu.lightCapacity = static_cast<uint32_t>(m_lightBuffers.CurrentByteSize() / sizeof(GpuLightData));

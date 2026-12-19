@@ -75,8 +75,20 @@ bool FrameUploadStage::CommitUploads(const FrameUploadStageContext& context,
 
     result.perFrameCB = context.gpuRuntime.AllocateUploadBuffer(
         sizeof(FrameConstants), BufferType::Constant, "PerFrameCB");
-    if (result.perFrameCB.IsValid())
-        context.gpuRuntime.UploadBuffer(result.perFrameCB, &context.frameData.frameConstants, sizeof(FrameConstants));
+    // Without this frame's camera or object constants the passes would draw with
+    // whatever the buffers held before: no frame then.
+    const auto uploadFailed = [&result](const char* what)
+    {
+        Debug::LogError("FrameUploadStage: upload of the %s constants failed", what);
+        result.perFrameCB = {};
+        result.perObjectArena = {};
+        result.perObjectStructured = {};
+        result.perObjectStride = 0u;
+        return false;
+    };
+    // UploadBuffer also fails for a buffer that could not be allocated.
+    if (!context.gpuRuntime.UploadBuffer(result.perFrameCB, &context.frameData.frameConstants, sizeof(FrameConstants)))
+        return uploadFailed("frame");
 
     const IDevice* device = context.shaderRuntime.GetDevice();
     const bool supportsStructuredPerObject = device &&
@@ -170,11 +182,11 @@ bool FrameUploadStage::CommitUploads(const FrameUploadStageContext& context,
             ResourceUsage::ShaderResource,
             ResourceState::ShaderRead,
             "PerObjectStructured");
-        if (result.perObjectStructured.IsValid())
-            context.gpuRuntime.UploadBuffer(result.perObjectStructured,
-                                            instanceObjectConstants.data(),
-                                            sizeof(PerObjectConstants) * instanceObjectConstants.size(),
-                                            0u);
+        if (!context.gpuRuntime.UploadBuffer(result.perObjectStructured,
+                                             instanceObjectConstants.data(),
+                                             sizeof(PerObjectConstants) * instanceObjectConstants.size(),
+                                             0u))
+            return uploadFailed("instance");
     }
 
     if (needsPerObjectArena && !objectConstants.empty())
@@ -184,20 +196,20 @@ bool FrameUploadStage::CommitUploads(const FrameUploadStageContext& context,
             static_cast<uint32_t>(objectConstants.size()),
             "PerObjectCBArena");
 
-        if (arena.buffer.IsValid())
+        if (!arena.buffer.IsValid())
+            return uploadFailed("object");
+        std::vector<uint8_t> staging(
+            static_cast<size_t>(arena.alignedStride) * objectConstants.size(), 0u);
+        for (size_t i = 0u; i < objectConstants.size(); ++i)
         {
-            std::vector<uint8_t> staging(
-                static_cast<size_t>(arena.alignedStride) * objectConstants.size(), 0u);
-            for (size_t i = 0u; i < objectConstants.size(); ++i)
-            {
-                std::memcpy(staging.data() + i * arena.alignedStride,
-                            &objectConstants[i],
-                            sizeof(PerObjectConstants));
-            }
-            context.gpuRuntime.UploadBuffer(arena.buffer, staging.data(), staging.size(), 0u);
-            result.perObjectArena = arena.buffer;
-            result.perObjectStride = arena.alignedStride;
+            std::memcpy(staging.data() + i * arena.alignedStride,
+                        &objectConstants[i],
+                        sizeof(PerObjectConstants));
         }
+        if (!context.gpuRuntime.UploadBuffer(arena.buffer, staging.data(), staging.size(), 0u))
+            return uploadFailed("object");
+        result.perObjectArena = arena.buffer;
+        result.perObjectStride = arena.alignedStride;
     }
 
     return true;

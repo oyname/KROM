@@ -442,7 +442,7 @@ void VulkanSwapchain::Destroy()
 
     DestroySwapchainResources();
     if (m_surface)
-        vkDestroySurfaceKHR(m_device->GetInstance(), m_surface, nullptr);
+        m_device->RetireSurface(m_surface);
     m_surface = VK_NULL_HANDLE;
 
     if (m_device->GetActiveSwapchain() == this)
@@ -1028,15 +1028,21 @@ void VulkanSwapchain::DestroyPresentProxy()
     if (!m_device)
         return;
     const bool any = m_blitPool != VK_NULL_HANDLE || m_proxyRT.IsValid();
-    if (any)
-        vkDeviceWaitIdle(m_device->GetVkDevice());   // rare (mode switch, resize): frame and copies may still use it
-    for (VkFence fence : m_blitFences)
-        if (fence)
-            vkDestroyFence(m_device->GetVkDevice(), fence, nullptr);
+    // Rare (mode switch, resize): frame and copies may still use it.
+    if (any && !m_device->WaitDeviceIdle())
+    {
+        m_device->ParkUnfinishedSubmit(m_blitPool, std::move(m_blitFences));
+    }
+    else
+    {
+        for (VkFence fence : m_blitFences)
+            if (fence)
+                vkDestroyFence(m_device->GetVkDevice(), fence, nullptr);
+        if (m_blitPool)
+            vkDestroyCommandPool(m_device->GetVkDevice(), m_blitPool, nullptr);
+    }
     m_blitFences.clear();
     m_blitCommands.clear();
-    if (m_blitPool)
-        vkDestroyCommandPool(m_device->GetVkDevice(), m_blitPool, nullptr);
     m_blitPool = VK_NULL_HANDLE;
     if (m_proxyRT.IsValid())
         m_device->DestroyRenderTarget(m_proxyRT);

@@ -1091,7 +1091,7 @@
   "light.shadow_method": "Method",
   "light.shadow_method_map": "Map",
   "light.shadow_method_ray": "Ray",
-  "light.shadow_method_tip": "Map: shadow from the shadow map in the atlas (point light: six cube faces). Ray (experimental): one ray per pixel through the scene BVH to the light, no atlas space. The shadow gets softer with the light size (0 = hard) and is denoised; where more than four shadow lights overlap, the extra ones use more rays and no denoiser. Skinned meshes cast their shadow in the current pose. Alpha masks are respected; materials with their own shadow shader or a compressed texture count as opaque. Without compute or without Forward+, Map applies.",
+  "light.shadow_method_tip": "Map: shadow from the shadow map in the atlas (point light: six cube faces). Ray (experimental): one ray per pixel through the scene BVH to the light, no atlas space. The shadow gets softer with the light size (0 = hard) and is denoised; if more than four ray-traced lights overlap, there is no denoiser and soft lights use four rays per pixel (hard ones still one). Skinned meshes cast their shadow in the current pose. Alpha masks are respected; materials with their own shadow shader or a compressed texture count as opaque. Without compute or without Forward+, Map applies.",
   "history.shadow_method": "Shadow method changed",
   "light.cascades": "Cascades",
   "light.cascade_split": "Cascade Split",

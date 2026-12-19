@@ -189,7 +189,8 @@ public:
     virtual std::unique_ptr<IFence> CreateFence(uint64_t initialValue = 0u) = 0;
 
     // --- Daten-Upload (vereinfachter Staging-Pfad) ---------------------------
-    virtual void UploadBufferData(BufferHandle handle, const void* data, size_t byteSize, size_t dstOffset = 0u) = 0;
+    // False: the buffer does not hold the data (no buffer, out of memory, device lost).
+    virtual bool UploadBufferData(BufferHandle handle, const void* data, size_t byteSize, size_t dstOffset = 0u) = 0;
     virtual void UploadTextureData(TextureHandle handle, const void* data, size_t byteSize,
                                    uint32_t mipLevel = 0u, uint32_t arraySlice = 0u) = 0;
 

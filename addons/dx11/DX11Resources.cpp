@@ -356,6 +356,16 @@ RenderTargetHandle DX11Device::CreateRenderTarget(const RenderTargetDesc& desc)
 {
 #ifdef _WIN32
     DX11RenderTargetEntry entry;
+    // A target without one of its views would be bound as nothing and read as black.
+    const auto fail = [&](const char* what)
+    {
+        Debug::LogError("DX11Device.cpp: CreateRenderTarget '%s' -- %s FAILED", desc.debugName.c_str(), what);
+        if (entry.colorHandle.IsValid())
+            m_resources.textures.Remove(entry.colorHandle);
+        SafeRelease(entry.depthSRV); SafeRelease(entry.dsv); SafeRelease(entry.depthTex);
+        SafeRelease(entry.colorSRV); SafeRelease(entry.rtv); SafeRelease(entry.colorTex);
+        return RenderTargetHandle::Invalid();
+    };
     entry.colorHandle = TextureHandle::Invalid();
     entry.depthHandle = TextureHandle::Invalid();
 
@@ -371,18 +381,18 @@ RenderTargetHandle DX11Device::CreateRenderTarget(const RenderTargetDesc& desc)
         td.Usage            = D3D11_USAGE_DEFAULT;
         td.BindFlags        = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
 
-        if (FAILED(m_device->CreateTexture2D(&td, nullptr, &entry.colorTex))) {
-            Debug::LogError("DX11Device.cpp: CreateRenderTarget '%s' -- color tex FAILED", desc.debugName.c_str());
-            return RenderTargetHandle::Invalid();
-        }
-        m_device->CreateRenderTargetView(entry.colorTex, nullptr, &entry.rtv);
+        if (FAILED(m_device->CreateTexture2D(&td, nullptr, &entry.colorTex)))
+            return fail("color texture");
+        if (FAILED(m_device->CreateRenderTargetView(entry.colorTex, nullptr, &entry.rtv)))
+            return fail("color render target view");
 
         D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
         sd.Format             = td.Format;
         // Multisampled targets are read as Texture2DMS (e.g. by a resolve shader).
         sd.ViewDimension      = desc.sampleCount > 1u ? D3D11_SRV_DIMENSION_TEXTURE2DMS : D3D11_SRV_DIMENSION_TEXTURE2D;
         sd.Texture2D.MipLevels = 1;
-        m_device->CreateShaderResourceView(entry.colorTex, &sd, &entry.colorSRV);
+        if (FAILED(m_device->CreateShaderResourceView(entry.colorTex, &sd, &entry.colorSRV)))
+            return fail("color shader resource view");
 
         // Color-Texture als separaten TextureHandle registrieren
         DX11TextureEntry te; te.tex = entry.colorTex; te.srv = entry.colorSRV; te.engineFormat = desc.colorFormat;
@@ -412,23 +422,21 @@ RenderTargetHandle DX11Device::CreateRenderTarget(const RenderTargetDesc& desc)
         td.Usage            = D3D11_USAGE_DEFAULT;
         td.BindFlags        = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
 
-        if (FAILED(m_device->CreateTexture2D(&td, nullptr, &entry.depthTex))) {
-            Debug::LogError("DX11Device.cpp: CreateRenderTarget '%s' -- depth tex FAILED", desc.debugName.c_str());
-            // Color-Ressourcen freigeben
-            SafeRelease(entry.colorSRV); SafeRelease(entry.rtv); SafeRelease(entry.colorTex);
-            return RenderTargetHandle::Invalid();
-        }
+        if (FAILED(m_device->CreateTexture2D(&td, nullptr, &entry.depthTex)))
+            return fail("depth texture");
 
         D3D11_DEPTH_STENCIL_VIEW_DESC dd{};
         dd.Format        = dsvFmt;
         dd.ViewDimension = desc.sampleCount > 1u ? D3D11_DSV_DIMENSION_TEXTURE2DMS : D3D11_DSV_DIMENSION_TEXTURE2D;
-        m_device->CreateDepthStencilView(entry.depthTex, &dd, &entry.dsv);
+        if (FAILED(m_device->CreateDepthStencilView(entry.depthTex, &dd, &entry.dsv)))
+            return fail("depth stencil view");
 
         D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
         sd.Format             = srvFmt;
         sd.ViewDimension      = desc.sampleCount > 1u ? D3D11_SRV_DIMENSION_TEXTURE2DMS : D3D11_SRV_DIMENSION_TEXTURE2D;
         sd.Texture2D.MipLevels = 1;
-        m_device->CreateShaderResourceView(entry.depthTex, &sd, &entry.depthSRV);
+        if (FAILED(m_device->CreateShaderResourceView(entry.depthTex, &sd, &entry.depthSRV)))
+            return fail("depth shader resource view");
 
         DX11TextureEntry te; te.tex = entry.depthTex; te.srv = entry.depthSRV;
         entry.depthHandle = m_resources.textures.Add(std::move(te));
@@ -851,21 +859,23 @@ uint32_t DX11Device::CreateSampler(const SamplerDesc& desc)
 // Upload
 // =============================================================================
 
-void DX11Device::UploadBufferData(BufferHandle h, const void* data, size_t sz, size_t dstOff)
+bool DX11Device::UploadBufferData(BufferHandle h, const void* data, size_t sz, size_t dstOff)
 {
 #ifdef _WIN32
     auto* e = m_resources.buffers.Get(h);
-    if (!e || !e->buffer || !data) return;
+    if (!e || !e->buffer || !data) return false;
 
     if (e->dynamic) {
         // Dynamic Buffer: Map/Discard (Offset wird nicht unterstuetzt)
         D3D11_MAPPED_SUBRESOURCE ms{};
-        if (SUCCEEDED(m_context->Map(e->buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms)))
+        if (dstOff + sz > e->byteSize || FAILED(m_context->Map(e->buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms)))
         {
-            if (dstOff + sz <= e->byteSize)
-                std::memcpy(static_cast<uint8_t*>(ms.pData) + dstOff, data, sz);
-            m_context->Unmap(e->buffer, 0);
+            Debug::LogError("DX11Device.cpp: UploadBufferData failed (size=%zu offset=%zu capacity=%zu)",
+                            sz, dstOff, static_cast<size_t>(e->byteSize));
+            return false;
         }
+        std::memcpy(static_cast<uint8_t*>(ms.pData) + dstOff, data, sz);
+        m_context->Unmap(e->buffer, 0);
     } else {
         D3D11_BUFFER_DESC desc{};
         e->buffer->GetDesc(&desc);
@@ -882,8 +892,10 @@ void DX11Device::UploadBufferData(BufferHandle h, const void* data, size_t sz, s
             m_context->UpdateSubresource(e->buffer, 0, &box, data, 0, 0);
         }
     }
+    return true;
 #else
     (void)h; (void)data; (void)sz; (void)dstOff;
+    return false;
 #endif
 }
 

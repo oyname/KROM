@@ -127,6 +127,8 @@ struct ShadowRequest
     // Channel of the shadow mask (ShadowMaskChannels.hpp) for the requests drawn
     // this frame; -1: none free, the opaque pass filters or traces this light.
     int32_t maskChannel = -1;
+    // Number of a soft ray-traced light within its channel (DescribeSoftShadowLights).
+    uint32_t maskLightNumber = 0u;
     bool cacheable = false;
     bool needsUpdate = true;
 };

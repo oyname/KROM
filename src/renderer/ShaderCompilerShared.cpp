@@ -29,6 +29,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <sstream>
@@ -290,13 +291,49 @@ static std::filesystem::path GetExecutableDir()
     return std::filesystem::current_path();
 }
 
-static std::filesystem::path g_shaderCacheDir;
-static std::filesystem::path g_engineAssetDir;
+// Background jobs compile while the editor opens another project and sets new
+// folders: the set is replaced as a whole, and a compile keeps the one it
+// started with for all its includes, names and files.
+struct CompilerPaths
+{
+    std::filesystem::path shaderCacheDir;
+    std::filesystem::path engineAssetDir;
+};
+
+static std::mutex g_compilerPathsMutex;
+static std::shared_ptr<const CompilerPaths> g_compilerPaths = std::make_shared<CompilerPaths>();
+static thread_local std::shared_ptr<const CompilerPaths> t_compilePaths;   // of the compile running on this thread
+
+static std::shared_ptr<const CompilerPaths> CurrentCompilerPaths()
+{
+    if (t_compilePaths)
+        return t_compilePaths;
+    const std::lock_guard lock(g_compilerPathsMutex);
+    return g_compilerPaths;
+}
+
+template <class Change>
+static void ChangeCompilerPaths(Change&& change)
+{
+    const std::lock_guard lock(g_compilerPathsMutex);
+    auto next = std::make_shared<CompilerPaths>(*g_compilerPaths);
+    change(*next);
+    g_compilerPaths = std::move(next);
+}
+
+struct CompilePathsScope
+{
+    std::shared_ptr<const CompilerPaths> outer = t_compilePaths;
+    CompilePathsScope() { t_compilePaths = CurrentCompilerPaths(); }
+    ~CompilePathsScope() { t_compilePaths = std::move(outer); }
+    CompilePathsScope(const CompilePathsScope&) = delete;
+    CompilePathsScope& operator=(const CompilePathsScope&) = delete;
+};
 
 static std::filesystem::path GetEngineAssetDirectory()
 {
-    if (!g_engineAssetDir.empty())
-        return g_engineAssetDir;
+    if (const auto paths = CurrentCompilerPaths(); !paths->engineAssetDir.empty())
+        return paths->engineAssetDir;
 
     const auto packagedShaders = GetExecutableDir() / "shaders";
     if (std::filesystem::is_directory(packagedShaders))
@@ -306,8 +343,8 @@ static std::filesystem::path GetEngineAssetDirectory()
 
 static std::filesystem::path GetShaderCacheRoot()
 {
-    if (!g_shaderCacheDir.empty())
-        return g_shaderCacheDir;
+    if (const auto paths = CurrentCompilerPaths(); !paths->shaderCacheDir.empty())
+        return paths->shaderCacheDir;
     if (const char* explicitDir = std::getenv("KROM_SHADER_CACHE_DIR"))
         return std::filesystem::path(explicitDir) / "shader_artifacts";
     return GetExecutableDir() / "shader_artifacts";
@@ -900,30 +937,39 @@ static bool SaveArtifactToDisk(const std::filesystem::path& cachePath,
             if (!entry.is_regular_file(ec) || entry.path() == cachePath)
                 continue;
             const std::string name = PathToUtf8(entry.path().filename());
-            if (name.rfind(logicalPrefix, 0u) == 0u && entry.path().extension() == ".bin")
+            if (name.rfind(logicalPrefix, 0u) != 0u)
+                continue;
+            // A temporary file may be another worker's, about to be published:
+            // only one left behind long ago (crash) goes.
+            std::error_code timeError;
+            const auto written = entry.last_write_time(timeError);
+            const bool leftBehind = entry.path().extension() == ".tmp" && !timeError &&
+                written < std::filesystem::file_time_type::clock::now() - std::chrono::hours(1);
+            if (entry.path().extension() == ".bin" || leftBehind)
                 std::filesystem::remove(entry.path(), ec);
         }
     }
 
-    std::filesystem::path tempPath = cachePath;
-    tempPath += L".tmp";
-    {
-        std::ofstream out(tempPath, std::ios::binary | std::ios::trunc);
-        if (!out)
-            return false;
-        out.write(reinterpret_cast<const char*>(writer.bytes.data()),
-                  static_cast<std::streamsize>(writer.bytes.size()));
-        if (!out)
-            return false;
-    }
-    std::filesystem::rename(tempPath, cachePath, ec);
-    if (ec)
-    {
-        std::filesystem::remove(cachePath, ec);
-        ec.clear();
+    // Two workers (or editors) may compile the same shader at once: each writes its
+    // own file, and the rename replaces the published one as a whole. If it fails
+    // (someone reads the published file just now) that file stays; it is never
+    // deleted to make room.
+    const std::filesystem::path tempPath =
+        cachePath.parent_path() / PathFromUtf8(MakeUniqueTempStem(newName) + ".tmp");
+    std::ofstream out(tempPath, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(writer.bytes.data()),
+              static_cast<std::streamsize>(writer.bytes.size()));
+    out.close();
+    ec.clear();
+    if (out)
         std::filesystem::rename(tempPath, cachePath, ec);
+    if (!out || ec)
+    {
+        std::error_code ignored;
+        std::filesystem::remove(tempPath, ignored);
+        return false;
     }
-    return !ec;
+    return true;
 }
 
 // -----------------------------------------------------------------------------
@@ -976,6 +1022,7 @@ bool CacheFirstCompile(const assets::ShaderAsset& asset,
 {
     using Clock = std::chrono::steady_clock;
     const auto compileStart = Clock::now();
+    const CompilePathsScope pathsOfThisCompile;
     const ShaderBinaryFormat   binaryFormat    = ShaderCompiler::ResolveBinaryFormat(target);
     const ShaderInterfaceLayout interfaceLayout = BuildEngineInterfaceLayout(asset.stage);
     SourceBundle bundle{};
@@ -1100,7 +1147,7 @@ bool CacheFirstCompile(const assets::ShaderAsset& asset,
 namespace engine::renderer {
 void ShaderCompiler::SetCacheDirectory(const std::filesystem::path& dir) noexcept
 {
-    internal::g_shaderCacheDir = dir;
+    internal::ChangeCompilerPaths([&](internal::CompilerPaths& paths) { paths.shaderCacheDir = dir; });
 }
 
 std::filesystem::path ShaderCompiler::GetCacheDirectory()
@@ -1110,6 +1157,6 @@ std::filesystem::path ShaderCompiler::GetCacheDirectory()
 
 void ShaderCompiler::SetEngineAssetDirectory(const std::filesystem::path& dir) noexcept
 {
-    internal::g_engineAssetDir = dir;
+    internal::ChangeCompilerPaths([&](internal::CompilerPaths& paths) { paths.engineAssetDir = dir; });
 }
 } // namespace engine::renderer

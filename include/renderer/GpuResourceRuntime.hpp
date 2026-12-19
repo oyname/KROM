@@ -126,7 +126,10 @@ public:
     void BeginFrame(uint64_t completedFenceValue, IFence* frameFence = nullptr);
     void EndFrame(uint64_t submittedFenceValue);
 
-    void AllocateTransientTargets(rendergraph::RenderGraph& rg);
+    // False: a target could not be created; the graph then holds none at all.
+    bool AllocateTransientTargets(rendergraph::RenderGraph& rg);
+    // Takes the targets back from a graph that will not run.
+    void CancelTransientTargets(rendergraph::RenderGraph& rg);
     void ReleaseTransientTargets(const rendergraph::CompiledFrame& frame,
                                  uint64_t retirementFenceValue);
 
@@ -139,7 +142,8 @@ public:
                                      ResourceUsage usage,
                                      ResourceState initialState,
                                      const char* debugName = "FrameBuffer");
-    void UploadBuffer(BufferHandle dst, const void* data,
+    // false: dst does not hold the data and must not be used for it.
+    bool UploadBuffer(BufferHandle dst, const void* data,
                       size_t byteSize, size_t dstOffset = 0u);
     // false: nothing queued (no staging memory, invalid arguments). dstStateBeforeCopy:
     // the state of dst when the copy runs (CopyDest for a new buffer).

@@ -1101,6 +1101,19 @@ void ExtractShadow(const renderer::SceneExtractionContext& context,
             if (channels[k] < 0)
                 shadowData.maskChannelsComplete = false;
         }
+        std::vector<ShadowMaskSoftLight> softLights;
+        std::vector<size_t> softRequests;
+        for (size_t requestIndex : shadowData.currentRenderPath.requestIndices)
+        {
+            const ShadowRequest& request = shadowData.requests[requestIndex];
+            if (request.technique != ShadowTechnique::RayTraced || request.settings.lightSize <= 0.0f)
+                continue;
+            softLights.push_back({ request.maskChannel, request.lightEntity.value });
+            softRequests.push_back(requestIndex);
+        }
+        shadowData.maskChannelKeys = DescribeSoftShadowLights(softLights, world.InstanceId());
+        for (size_t k = 0u; k < softLights.size(); ++k)
+            shadowData.requests[softRequests[k]].maskLightNumber = softLights[k].number;
         if (history)
             history->lights.clear();
         if (history && !shadowData.maskChannelsComplete)

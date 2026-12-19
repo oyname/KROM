@@ -462,18 +462,21 @@ bool TraceShadow(float3 origin, float3 direction, float tMin, float tMax, uint t
 // both faces, RenderPassRegistry). Point/spot ray shadows use it, so a
 // single-sided or open mesh (a lamp housing, a wall plane) shadows as it does
 // in the shadow map. The light's own lamp mesh is left to the caller's tMax.
-// distanceToHit is that of the hit found first, not necessarily the nearest (the
-// traversal goes near to far, so it is close to it): enough for a penumbra width.
+// nearest: distanceToHit is the distance to the nearest hit (a penumbra width
+// needs it); otherwise the search ends at the first hit found, which may lie
+// far behind the nearest, and distanceToHit is that one's. A parameter instead
+// of a second function, so fxc inlines one traversal for both.
 bool TraceShadowBothFaces(float3 origin, float3 direction, float tMin, float tMax, uint tlasNodeCount,
-                          out float distanceToHit, inout TraceStats stats)
+                          bool nearest, out float distanceToHit, inout TraceStats stats)
 {
     distanceToHit = tMax;
     if (tlasNodeCount == 0u)
         return false;
     const float3 invDir = BvhSafeInverse(direction);
-    const float closest = tMax;
-    BVH4_TRAVERSE(BVH_QUERY_CONTACT, distanceToHit = t; return true;)
-    return false;
+    float closest = tMax;
+    bool found = false;
+    BVH4_TRAVERSE(BVH_QUERY_CONTACT, closest = t; distanceToHit = t; found = true; if (!nearest) return true;)
+    return found;
 }
 
 // Distance for contact falloff, without a normal or barycentrics.

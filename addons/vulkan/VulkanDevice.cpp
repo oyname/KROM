@@ -1,4 +1,5 @@
 #include "VulkanDevice.hpp"
+#include "VulkanIdle.hpp"
 #include "VKShaderReflector.hpp"
 #include "core/Debug.hpp"
 #include "core/PathUtf8.hpp"
@@ -12,6 +13,7 @@
 #include <fstream>
 #include <iterator>
 #include <string_view>
+#include <thread>
 
 #if defined(KROM_VULKAN_HAS_GLFW) && KROM_VULKAN_HAS_GLFW
 #   define GLFW_INCLUDE_NONE
@@ -344,8 +346,8 @@ namespace engine::renderer::vulkan {
     {
         if (enabled == m_timeline.IsEnabled())
             return;
-        if (m_device != VK_NULL_HANDLE)
-            vkDeviceWaitIdle(m_device);  // frames in flight may still use the pool
+        if (!WaitDeviceIdle())
+            return;  // frames in flight may still use the pool
         m_timeline.SetEnabled(enabled);
     }
 
@@ -353,8 +355,8 @@ namespace engine::renderer::vulkan {
     {
         if (enabled == m_passTimestampsEnabled)
             return;
-        if (m_device != VK_NULL_HANDLE)
-            vkDeviceWaitIdle(m_device);  // frames in flight may still use the pool
+        if (!WaitDeviceIdle())
+            return;  // frames in flight may still use the pool
         if (!enabled)
         {
             DestroyPassQueryPool();
@@ -969,6 +971,11 @@ namespace engine::renderer::vulkan {
     {
         if (m_initialized)
             return true;
+        if (m_abandoned)
+        {
+            Debug::LogError("VulkanDevice: cannot start again, GPU work of the last device never ended");
+            return false;
+        }
 
         if (!CreateInstance(desc))
             return false;
@@ -1102,7 +1109,8 @@ namespace engine::renderer::vulkan {
         if (desiredFrames == m_framesInFlight && !m_frameContexts.empty())
             return;
 
-        WaitIdle();
+        if (!TryWaitIdle())
+            return;  // the GPU may still use the old ones: they stay
         if (!InitializeFrameContexts(desiredFrames))
             Debug::LogError("VulkanDevice: failed to rebuild frame contexts for %u swapchain images", swapchainImageCount);
     }
@@ -1324,27 +1332,72 @@ namespace engine::renderer::vulkan {
         return semaphore;
     }
 
+    // The end of the GPU work could not be confirmed: destroying anything it may use
+    // is not allowed, so all of it is left to the end of the process.
+    void VulkanDevice::AbandonDevice() noexcept
+    {
+        Debug::LogError("VulkanDevice: GPU work did not end for certain, its resources are not released");
+        m_resources.pipelines.Clear();
+        m_resources.shaders.Clear();
+        m_resources.renderTargets.Clear();
+        m_resources.textures.Clear();
+        m_resources.buffers.Clear();
+        m_resources.samplers.clear();
+        m_pendingBufferDestroys.clear();
+        m_pendingTextureDestroys.clear();
+        m_pendingObjectDestroys.clear();
+        m_unfinishedSubmits.clear();
+        m_retiredSurfaces.clear();
+        m_submissionSignalSemaphores.clear();
+        m_queuedUploads = {};
+        m_immediateUploadBuffer = {};
+        m_immediateUploadCapacity = 0u;
+        m_frameContexts.clear();
+        DestroyDebugMessenger(m_instance, m_debugMessenger);   // not used by the GPU
+        m_device = VK_NULL_HANDLE;
+        m_instance = VK_NULL_HANDLE;
+        m_physicalDevice = VK_NULL_HANDLE;
+        m_graphicsQueue = VK_NULL_HANDLE;
+        m_debugMessenger = VK_NULL_HANDLE;
+        m_activeSwapchain = nullptr;
+        m_initialized = false;
+        m_abandoned = true;
+    }
+
+    void VulkanDevice::RetireSurface(VkSurfaceKHR surface)
+    {
+        // A surface outlives its swapchains, and one of them may still wait for its fence.
+        const bool swapchainPending = std::any_of(m_pendingObjectDestroys.begin(), m_pendingObjectDestroys.end(),
+            [](const PendingObjectDestroy& pending) { return pending.kind == PendingObjectKind::Swapchain; });
+        if (swapchainPending)
+            m_retiredSurfaces.push_back(surface);
+        else
+            vkDestroySurfaceKHR(m_instance, surface, nullptr);
+    }
+
     void VulkanDevice::Shutdown()
     {
-        WaitIdle();
-        RefreshCompletedFrameFences();
-        m_completedFenceValue = std::max(m_completedFenceValue, m_lastSubmittedFenceValue);
-        ProcessPendingBufferDestroys();
-        ProcessPendingTextureDestroys();
-        ProcessPendingObjectDestroys();
-        DestroyImmediateUploadBuffer();
-        DestroyQueuedUploads();
-
-        if (!m_initialized)
-            return;
-
         if (m_activeSwapchain)
         {
             m_activeSwapchain->Destroy();
             m_activeSwapchain = nullptr;
         }
 
-        WaitIdle();
+        // Two seconds at most, and only if the wait itself fails.
+        if (!TryWaitIdle(200u))
+        {
+            AbandonDevice();
+            return;
+        }
+        DestroyImmediateUploadBuffer();
+        DestroyQueuedUploads();
+
+        if (!m_initialized)
+            return;
+
+        for (VkSurfaceKHR surface : m_retiredSurfaces)
+            vkDestroySurfaceKHR(m_instance, surface, nullptr);
+        m_retiredSurfaces.clear();
 
         m_resources.pipelines.ForEach([&](VulkanPipelineEntry& p) {
             if (p.pipeline) vkDestroyPipeline(m_device, p.pipeline, nullptr);
@@ -1662,12 +1715,35 @@ namespace engine::renderer::vulkan {
         m_pipelineCache = VK_NULL_HANDLE;
     }
 
-    void VulkanDevice::WaitIdle()
+    static_assert(kVkSuccess == VK_SUCCESS && kVkErrorDeviceLost == VK_ERROR_DEVICE_LOST);
+
+    bool VulkanDevice::WaitDeviceIdle(uint32_t attempts) noexcept
     {
         if (!m_device)
-            return;
+            return true;
+        const int32_t result = WaitForGpuWork(attempts, [this] { return vkDeviceWaitIdle(m_device); },
+                                              [] { std::this_thread::sleep_for(std::chrono::milliseconds(10)); });
+        if (result != VK_SUCCESS)
+            Debug::LogError("VulkanDevice: vkDeviceWaitIdle failed (%d)", result);
+        return IsGpuWorkFinished(result);
+    }
 
-        vkDeviceWaitIdle(m_device);
+    void VulkanDevice::WaitIdle()
+    {
+        (void)TryWaitIdle();
+    }
+
+    bool VulkanDevice::TryWaitIdle(uint32_t attempts)
+    {
+        if (!m_device)
+            return true;
+        if (!WaitDeviceIdle(attempts))
+        {
+            RefreshCompletedFrameFences();   // only what the fences themselves confirm
+            return false;
+        }
+
+        (void)ReleaseUnfinishedSubmits(true);
         m_completedFenceValue = std::max(m_completedFenceValue, m_lastSubmittedFenceValue);
         for (FrameContext& frame : m_frameContexts)
         {
@@ -1686,6 +1762,7 @@ namespace engine::renderer::vulkan {
         ProcessPendingBufferDestroys();
         ProcessPendingTextureDestroys();
         ProcessPendingObjectDestroys();
+        return true;
     }
 
     std::unique_ptr<ISwapchain> VulkanDevice::CreateSwapchain(const SwapchainDesc& desc)
@@ -2068,6 +2145,11 @@ namespace engine::renderer::vulkan {
         RefreshCompletedFrameFences();
 
         const uint64_t retireAfterFence = std::max({ m_completedFenceValue, m_lastSubmittedFenceValue, entry.stateRecord.lastSubmissionFenceValue });
+        if (!ReleaseUnfinishedSubmits())
+        {
+            m_unfinishedSubmits.back().buffers.push_back({ entry, retireAfterFence });
+            return;
+        }
         if (retireAfterFence == 0u || retireAfterFence <= m_completedFenceValue)
         {
             if (entry.mapped)
@@ -2318,6 +2400,11 @@ namespace engine::renderer::vulkan {
 
         RefreshCompletedFrameFences();
         const uint64_t retireAfterFence = std::max({ m_completedFenceValue, m_lastSubmittedFenceValue, entry.stateRecord.lastSubmissionFenceValue });
+        if (!ReleaseUnfinishedSubmits())
+        {
+            m_unfinishedSubmits.back().textures.push_back({ entry, retireAfterFence });
+            return;
+        }
         if (retireAfterFence == 0u || retireAfterFence <= m_completedFenceValue)
         {
             if (entry.sampleView && entry.sampleView != entry.view) vkDestroyImageView(m_device, entry.sampleView, nullptr);
@@ -2351,7 +2438,12 @@ namespace engine::renderer::vulkan {
             td.sampleCount = std::max(1u, desc.sampleCount);
             td.usage = ResourceUsage::RenderTarget | ResourceUsage::ShaderResource | ResourceUsage::CopySource | ResourceUsage::CopyDest;
             rt.colorHandle = CreateTexture(td);
-            rt.hasColor = rt.colorHandle.IsValid();
+            if (!rt.colorHandle.IsValid())
+            {
+                // As in the DX11 device: no target without its texture.
+                Debug::LogError("VulkanDevice: CreateRenderTarget '%s' - colour texture failed", desc.debugName.c_str());
+                return RenderTargetHandle::Invalid();
+            }
         }
 
         if (desc.hasDepth)
@@ -2364,7 +2456,13 @@ namespace engine::renderer::vulkan {
             td.sampleCount = std::max(1u, desc.sampleCount);
             td.usage = ResourceUsage::DepthStencil | ResourceUsage::ShaderResource;
             rt.depthHandle = CreateTexture(td);
-            rt.hasDepth = rt.depthHandle.IsValid();
+            if (!rt.depthHandle.IsValid())
+            {
+                Debug::LogError("VulkanDevice: CreateRenderTarget '%s' - depth texture failed", desc.debugName.c_str());
+                if (rt.colorHandle.IsValid())
+                    DestroyTexture(rt.colorHandle);
+                return RenderTargetHandle::Invalid();
+            }
         }
 
         return m_resources.renderTargets.Add(rt);
@@ -2845,67 +2943,118 @@ namespace engine::renderer::vulkan {
         return queueFrame.owner == owner && queueFrame.lifecycleState == QueueFrameLifecycleState::Executable;
     }
 
-    void VulkanDevice::ImmediateSubmit(const std::function<void(VkCommandBuffer)>& fn)
+    void VulkanDevice::ParkUnfinishedSubmit(VkCommandPool pool, std::vector<VkFence> fences)
     {
-        ImmediateSubmit(QueueType::Graphics, fn);
+        UnfinishedSubmit& submit = m_unfinishedSubmits.emplace_back();
+        submit.queue = m_graphicsQueue;
+        submit.pool = pool;
+        submit.fences = std::move(fences);
     }
 
-    void VulkanDevice::ImmediateSubmit(QueueType queueType, const std::function<void(VkCommandBuffer)>& fn)
+    bool VulkanDevice::ReleaseUnfinishedSubmits(bool deviceIdle) noexcept
     {
-        const uint32_t queueFamilyIndex = GetQueueFamilyIndex(queueType);
+        while (!m_unfinishedSubmits.empty())
+        {
+            UnfinishedSubmit& submit = m_unfinishedSubmits.front();
+            if (!deviceIdle && !IsGpuWorkFinished(vkQueueWaitIdle(submit.queue)))
+                return false;
+            vkDestroyCommandPool(m_device, submit.pool, nullptr);
+            for (VkFence fence : submit.fences)
+                vkDestroyFence(m_device, fence, nullptr);
+            // Frames may use them as well: from here on as any other destroyed resource.
+            m_pendingBufferDestroys.insert(m_pendingBufferDestroys.end(), submit.buffers.begin(), submit.buffers.end());
+            m_pendingTextureDestroys.insert(m_pendingTextureDestroys.end(), submit.textures.begin(), submit.textures.end());
+            m_unfinishedSubmits.erase(m_unfinishedSubmits.begin());
+        }
+        return true;
+    }
+
+    bool VulkanDevice::ImmediateSubmit(const std::function<void(VkCommandBuffer)>& fn)
+    {
+        return ImmediateSubmit(QueueType::Graphics, fn);
+    }
+
+    bool VulkanDevice::ImmediateSubmit(QueueType queueType, const std::function<void(VkCommandBuffer)>& fn)
+    {
         const VkQueue queueHandle = GetQueueHandle(queueType);
+        (void)ReleaseUnfinishedSubmits();
 
         VkCommandPoolCreateInfo poolInfo{ VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
-        poolInfo.queueFamilyIndex = queueFamilyIndex;
+        poolInfo.queueFamilyIndex = GetQueueFamilyIndex(queueType);
         poolInfo.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
 
         VkCommandPool pool = VK_NULL_HANDLE;
-        vkCreateCommandPool(m_device, &poolInfo, nullptr, &pool);
+        const auto succeeded = [](VkResult result, const char* what)
+        {
+            if (result != VK_SUCCESS)
+                Debug::LogError("VulkanDevice: ImmediateSubmit %s failed (%d)", what, static_cast<int>(result));
+            return result == VK_SUCCESS;
+        };
+        if (!succeeded(vkCreateCommandPool(m_device, &poolInfo, nullptr, &pool), "vkCreateCommandPool"))
+            return false;
 
         VkCommandBufferAllocateInfo allocInfo{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
         allocInfo.commandPool = pool;
         allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         allocInfo.commandBufferCount = 1u;
 
-        VkCommandBuffer cmd = VK_NULL_HANDLE;
-        vkAllocateCommandBuffers(m_device, &allocInfo, &cmd);
-
         VkCommandBufferBeginInfo beginInfo{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
         beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        vkBeginCommandBuffer(cmd, &beginInfo);
-        fn(cmd);
-        vkEndCommandBuffer(cmd);
 
-        VkSubmitInfo submit{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
-        submit.commandBufferCount = 1u;
-        submit.pCommandBuffers = &cmd;
-        const VkResult submitResult = vkQueueSubmit(queueHandle, 1u, &submit, VK_NULL_HANDLE);
-        if (submitResult != VK_SUCCESS)
-            Debug::LogError("VulkanDevice: ImmediateSubmit vkQueueSubmit failed (%d)", static_cast<int>(submitResult));
-        m_timeline.Event("immediateSubmit");
-        const auto waitStart = std::chrono::steady_clock::now();
-        const VkResult waitResult = vkQueueWaitIdle(queueHandle);
-        m_timeline.Event("immediateWaitIdleDone");
-        AddBackendCpuStall(std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - waitStart).count());
-        if (waitResult != VK_SUCCESS)
-            Debug::LogError("VulkanDevice: ImmediateSubmit vkQueueWaitIdle failed (%d)", static_cast<int>(waitResult));
+        VkCommandBuffer cmd = VK_NULL_HANDLE;
+        bool ok = succeeded(vkAllocateCommandBuffers(m_device, &allocInfo, &cmd), "vkAllocateCommandBuffers") &&
+                  succeeded(vkBeginCommandBuffer(cmd, &beginInfo), "vkBeginCommandBuffer");
+        if (ok)
+        {
+            fn(cmd);
+            ok = succeeded(vkEndCommandBuffer(cmd), "vkEndCommandBuffer");
+        }
+        if (ok)
+        {
+            VkSubmitInfo submit{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
+            submit.commandBufferCount = 1u;
+            submit.pCommandBuffers = &cmd;
+            ok = succeeded(vkQueueSubmit(queueHandle, 1u, &submit, VK_NULL_HANDLE), "vkQueueSubmit");
+        }
+        if (ok)
+        {
+            m_timeline.Event("immediateSubmit");
+            const auto waitStart = std::chrono::steady_clock::now();
+            const VkResult waitResult = vkQueueWaitIdle(queueHandle);
+            ok = succeeded(waitResult, "vkQueueWaitIdle");
+            m_timeline.Event("immediateWaitIdleDone");
+            AddBackendCpuStall(std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - waitStart).count());
+            // Out of memory says nothing about the GPU: the commands may still run.
+            // The staging buffer goes along, the next upload must not write into it.
+            // A lost device (and an idle queue) runs nothing any more: freed below.
+            if (!IsGpuWorkFinished(waitResult))
+            {
+                UnfinishedSubmit& submit = m_unfinishedSubmits.emplace_back();
+                submit.queue = queueHandle;
+                submit.pool = pool;
+                submit.buffers.push_back({ m_immediateUploadBuffer, 0u });
+                m_immediateUploadBuffer = {};
+                m_immediateUploadCapacity = 0u;
+                return false;
+            }
+        }
 
-        vkFreeCommandBuffers(m_device, pool, 1u, &cmd);
-        vkDestroyCommandPool(m_device, pool, nullptr);
+        vkDestroyCommandPool(m_device, pool, nullptr);   // frees cmd
+        return ok;
     }
 
-    void VulkanDevice::UploadBufferData(BufferHandle handle, const void* data, size_t byteSize, size_t dstOffset)
+    bool VulkanDevice::UploadBufferData(BufferHandle handle, const void* data, size_t byteSize, size_t dstOffset)
     {
         auto* dstBuffer = m_resources.buffers.Get(handle);
         if (!dstBuffer || !data || byteSize == 0u)
-            return;
+            return false;
         if ((dstOffset + byteSize) > dstBuffer->byteSize)
         {
             Debug::LogError("VulkanDevice: UploadBufferData out of bounds (size=%zu offset=%zu capacity=%llu)",
                 byteSize,
                 dstOffset,
                 static_cast<unsigned long long>(dstBuffer->byteSize));
-            return;
+            return false;
         }
 
         const bool hostVisible = (dstBuffer->memoryFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0u;
@@ -2922,20 +3071,20 @@ namespace engine::renderer::vulkan {
 
             void* mapped = MapBuffer(handle);
             if (!mapped)
-                return;
+                return false;
             std::memcpy(static_cast<uint8_t*>(mapped) + dstOffset, data, byteSize);
-            return;
+            return true;
         }
 
         // Waiting for the queue to run empty cost a third of the frame rate as
         // soon as anything moved (the surface cache uploads its TLAS then).
         if (QueueBufferUpload(*dstBuffer, data, static_cast<VkDeviceSize>(byteSize), static_cast<VkDeviceSize>(dstOffset)))
-            return;
+            return true;
 
         if (!EnsureImmediateUploadBuffer(static_cast<VkDeviceSize>(byteSize)))
         {
             Debug::LogError("VulkanDevice: failed to allocate persistent immediate upload buffer");
-            return;
+            return false;
         }
 
         std::memcpy(m_immediateUploadBuffer.mapped, data, byteSize);
@@ -2944,7 +3093,7 @@ namespace engine::renderer::vulkan {
         if (!dstBufferFresh || m_immediateUploadBuffer.buffer == VK_NULL_HANDLE)
         {
             Debug::LogError("VulkanDevice: buffer upload lost resource entry before submit");
-            return;
+            return false;
         }
 
         const VkBuffer dstVkBuffer = dstBufferFresh->buffer;
@@ -2952,7 +3101,7 @@ namespace engine::renderer::vulkan {
         const ResourceState dstState = dstBufferFresh->stateRecord.currentState;
         const VkBuffer stagingVkBuffer = m_immediateUploadBuffer.buffer;
 
-        ImmediateSubmit(QueueType::Graphics, [=](VkCommandBuffer cmd)
+        return ImmediateSubmit(QueueType::Graphics, [=](VkCommandBuffer cmd)
             {
                 VkBufferMemoryBarrier acquireDst{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER };
                 acquireDst.srcAccessMask = ToVkAccessFlags(dstState);
@@ -3041,7 +3190,7 @@ namespace engine::renderer::vulkan {
         const VkImage image = tex->image;
         const VkImageAspectFlags aspect = AspectMaskForVkFormat(tex->format);
         const VkImageLayout layout = GetAuthoritativeTextureLayout(*tex);
-        ImmediateSubmit(QueueType::Graphics, [=](VkCommandBuffer cmd) {
+        const bool copied = ImmediateSubmit(QueueType::Graphics, [=](VkCommandBuffer cmd) {
             // Alle vorherigen Schreibzugriffe abwarten, kopieren, Layout wiederherstellen.
             VkImageMemoryBarrier toCopy{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
             toCopy.oldLayout = layout;
@@ -3072,8 +3221,18 @@ namespace engine::renderer::vulkan {
                                  0u, 0u, nullptr, 0u, nullptr, 1u, &back);
         });
 
+        if (!copied && !m_unfinishedSubmits.empty())
+        {
+            // The copy may still write into the buffer.
+            VulkanBufferEntry entry{};
+            entry.buffer = buffer;
+            entry.memory = memory;
+            m_unfinishedSubmits.back().buffers.push_back({ entry, 0u });
+            return false;
+        }
+
         void* mapped = nullptr;
-        const bool ok = vkMapMemory(m_device, memory, 0u, byteSize, 0u, &mapped) == VK_SUCCESS && mapped;
+        const bool ok = copied && vkMapMemory(m_device, memory, 0u, byteSize, 0u, &mapped) == VK_SUCCESS && mapped;
         if (ok)
         {
             outWidth = width;
@@ -3145,7 +3304,7 @@ namespace engine::renderer::vulkan {
             ? GetAuthoritativeTextureLayout(*texFresh)
             : VK_IMAGE_LAYOUT_UNDEFINED;
 
-        ImmediateSubmit(QueueType::Graphics, [=](VkCommandBuffer cmd) {
+        const bool uploaded = ImmediateSubmit(QueueType::Graphics, [=](VkCommandBuffer cmd) {
             const uint32_t mipW = std::max(1u, width >> mipLevel);
             const uint32_t mipH = std::max(1u, height >> mipLevel);
 
@@ -3217,6 +3376,8 @@ namespace engine::renderer::vulkan {
                 0u, nullptr,
                 1u, &toFinal);
             });
+        if (!uploaded)
+            return;   // the texture keeps its state and does not count as filled
 
         auto* texAfterUpload = m_resources.textures.Get(handle);
         if (texAfterUpload)

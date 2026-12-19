@@ -62,7 +62,7 @@ struct PassBuildContext
         bool hasSceneOutput = false;
         Format outputColorFormat = Format::RGBA8_UNORM_SRGB;
         // Tells views apart that share one frame graph stage (scene view,
-        // game view): their own scene target, 0 for the backbuffer view.
+        // game view): RenderViewKey, 0 for the backbuffer view.
         uint64_t viewKey = 0u;
 
         [[nodiscard]] uint32_t ActiveShadowResolution() const noexcept
