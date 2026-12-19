@@ -873,6 +873,17 @@ static void DrawViewportViewMenu(EditorFrameContext& ctx)
     ImGui::MenuItem(Translate("toolbar.preview"), nullptr, &state.showCameraPreview);
     ImGui::SetItemTooltip("%s", Translate("toolbar.preview_tip"));
     ImGui::MenuItem(Translate("settings.show_performance"), nullptr, &state.showPerfOverlay);
+    if (ImGui::BeginMenu(Translate("settings.perf_position")))
+    {
+        auto position = [](const char* axis, float& fraction) {
+            float percent = fraction * 100.f;
+            if (value_ui::SliderFloat(axis, &percent, 0.f, 100.f, "%.0f%%", ImGuiSliderFlags_AlwaysClamp))
+                fraction = percent / 100.f;
+        };
+        position("X", state.perfOverlayX);
+        position("Y", state.perfOverlayY);
+        ImGui::EndMenu();
+    }
 
     ImGui::SeparatorText(Translate("toolbar.particles"));
     ImGui::MenuItem(Translate("view.play_particles"), nullptr, &state.playAllParticles);

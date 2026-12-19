@@ -399,6 +399,7 @@
   "camera.speed": "Geschwindigkeit",
   "settings.enable_ibl": "IBL aktiv",
   "settings.show_skybox": "Skybox anzeigen",
+  "settings.perf_position": "Position der FPS-Anzeige",
   "settings.show_performance": "FPS-Anzeige im Viewport",
   "settings.show_profiler": "Profiler-Fenster anzeigen",
   "profiler.title": "Profiler",

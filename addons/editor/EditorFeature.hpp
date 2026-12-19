@@ -340,6 +340,8 @@ struct EditorState
         "","","","","","","","","","","","","","","","","","","","","","","",""
     }};
     bool layerNamesWindowOpen = false;
+    float perfOverlayX = 1.f; // normalized travel within the active viewport
+    float perfOverlayY = 1.f;
     bool showPerfOverlay      = false;   // one-line FPS overlay in the viewport
     bool showSelectionOutline = true;
     // Live render values, handed to the renderer every frame. Operator, MSAA,

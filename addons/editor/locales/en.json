@@ -399,6 +399,7 @@
   "camera.speed": "Speed",
   "settings.enable_ibl": "Enable IBL",
   "settings.show_skybox": "Show Skybox",
+  "settings.perf_position": "FPS Overlay Position",
   "settings.show_performance": "FPS Overlay in Viewport",
   "settings.show_profiler": "Show Profiler Window",
   "profiler.title": "Profiler",

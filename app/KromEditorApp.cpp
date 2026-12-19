@@ -1287,6 +1287,8 @@ std::string EditorSettingsJson(const renderer::addons::editor::EditorState& stat
       << "    \"playAllParticles\":" << (state.playAllParticles ? "true" : "false") << ",\n"
       << "    \"showIcons\":" << (state.showEditorIcons ? "true" : "false") << ",\n"
       << "    \"showCameraPreview\":" << (state.showCameraPreview ? "true" : "false") << ",\n"
+      << "    \"perfOverlayX\":" << state.perfOverlayX << ",\n"
+      << "    \"perfOverlayY\":" << state.perfOverlayY << ",\n"
       << "    \"showPerfOverlay\":" << (state.showPerfOverlay ? "true" : "false") << ",\n"
       << "    \"showProfiler\":" << (state.showProfiler ? "true" : "false") << ",\n"
       << "    \"profilerSections\":" << state.profilerSections << ",\n"
@@ -1436,6 +1438,10 @@ void LoadEditorSettings(const std::filesystem::path& projectRoot,
             state.showEditorIcons = v->AsBool();
         if (const auto* v = viewport->Get("showCameraPreview"); v && v->IsBool())
             state.showCameraPreview = v->AsBool();
+        if (const auto* v = viewport->Get("perfOverlayX"); v && v->IsNumber())
+            state.perfOverlayX = std::clamp(v->AsFloat(), 0.f, 1.f);
+        if (const auto* v = viewport->Get("perfOverlayY"); v && v->IsNumber())
+            state.perfOverlayY = std::clamp(v->AsFloat(), 0.f, 1.f);
         if (const auto* v = viewport->Get("showPerfOverlay"); v && v->IsBool())
             state.showPerfOverlay = v->AsBool();
         // "showGpuPassTiming": the GPU window of older settings, now part of the profiler.

@@ -538,6 +538,35 @@ void KromEditorApp::ProcessMcpTimelineReleases()
 
 void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
 {
+    server.AddTool({"fps_overlay",
+        "Read or change the FPS overlay. x and y range from 0 (left/top) to 1 (right/bottom).",
+        R"j({"type":"object","properties":{"visible":{"type":"boolean"},"x":{"type":"number","minimum":0,"maximum":1},"y":{"type":"number","minimum":0,"maximum":1}}})j",
+        [this](McpCall& call) {
+            auto& state = m_editorState;
+            state.showPerfOverlay = call.ArgBool("visible", state.showPerfOverlay);
+            state.perfOverlayX = static_cast<float>(std::clamp(call.ArgNumber("x", state.perfOverlayX), 0.0, 1.0));
+            state.perfOverlayY = static_cast<float>(std::clamp(call.ArgNumber("y", state.perfOverlayY), 0.0, 1.0));
+            call.Finish(JsonResult(std::string("{\"visible\":") + (state.showPerfOverlay ? "true" : "false") +
+                ",\"x\":" + std::to_string(state.perfOverlayX) + ",\"y\":" + std::to_string(state.perfOverlayY) + "}"));
+            return true;
+        }});
+
+    if (!m_config.visible)
+        server.AddTool({"editor_close_hidden",
+            "Close this hidden editor after stopping Play. Refuses unsaved scene changes or an active build.",
+            R"j({"type":"object","properties":{}})j",
+            [this](McpCall& call) {
+                if (m_playActive || m_runtimeBuildJob || m_sceneLoadJob || IsEditorSceneModified() ||
+                    !m_editorFrameCtx->requestClose)
+                {
+                    call.Fail("Editor is busy or has unsaved changes.");
+                    return true;
+                }
+                call.Finish(JsonResult("{\"closing\":true}"));
+                m_editorFrameCtx->requestClose();
+                return true;
+            }});
+
     // ------------------------------------------------------------------ status
     server.AddTool({"editor_status",
         "Project, open scene, render backend, play state, scene view size, debug view flags and "

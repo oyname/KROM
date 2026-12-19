@@ -25,10 +25,21 @@ The server only listens on 127.0.0.1. Requests whose `Origin` header names
 another host are refused. When two editors run with the server switched on,
 only the first one gets the port; the second logs a warning.
 
+## Background runs
+
+Start the editor with `--hidden` for an off-screen 1920 × 1040 editor window.
+The MCP server and its scene-edit permission follow the same preferences as
+a visible session. Use `project_open`, `scene_open` and `play_start` to run a level.
+Play saves the scene and may build scripts. Stop Play before closing.
+Use the scene or game view for screenshots. A capture of the whole hidden
+window can be black because the operating system does not display it.
+
 ## Tools
 
 | Tool | Result |
 |---|---|
+| `fps_overlay` | Reads the FPS overlay settings. Optional `visible`, `x` and `y` update them. Both axes run from 0 to 1 within the available space in the scene or game view. |
+| `editor_close_hidden` | Only offered by hidden editors. Closes the editor when Play is stopped and the scene is clean. |
 | `editor_status` | Project, scene, backend, Debug/Release build, play state, view sizes, debug view flags, frame number, the project's scenes and whether the open scene has unsaved changes |
 | `project_open` | Opens a project while none is open (`path`, default the last project) and waits until its start scene is loaded; refused while another project is open. Writes nothing |
 | `scene_open` | Opens a scene by name (`editor_status` lists them) and waits until it is loaded. Only when the open scene has no unsaved changes; it is then left without saving. Camera moves are not changes |

@@ -4,8 +4,9 @@
 #include "core/LogFile.hpp"
 
 #include <cstdlib>
+#include <string_view>
 
-int main()
+int main(int argc, char** argv)
 {
     using namespace engine;
 
@@ -19,6 +20,14 @@ int main()
     config.width       = 1060u;
     config.height      = 620u;
     config.windowMode  = engine::platform::WindowMode::Windowed;
+
+    // Use the normal renderer and MCP preferences without opening a desktop window.
+    if (argc == 2 && std::string_view(argv[1]) == "--hidden")
+    {
+        config.visible = false;
+        config.width = 1920u;
+        config.height = 1040u;
+    }
 
     // KROM_VALIDATION=1: Validierungsschicht des Backends (z. B. Vulkan) einschalten.
     config.enableDebugLayer  = std::getenv("KROM_VALIDATION") != nullptr;
