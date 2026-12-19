@@ -44,6 +44,8 @@ std::string StageToToolStageArg(assets::ShaderStage stage)
     case assets::ShaderStage::Geometry: return "geom";
     case assets::ShaderStage::Hull:     return "tesc";
     case assets::ShaderStage::Domain:   return "tese";
+    case assets::ShaderStage::Task:   return "task";
+    case assets::ShaderStage::Mesh:   return "mesh";
     default:                            return "";
     }
 }

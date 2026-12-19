@@ -209,6 +209,13 @@ void DrawProfilerWindow(EditorFrameContext& ctx, const EditorUiTimings& ui);
 void DrawAssistantWindow(EditorFrameContext& ctx);
 void DrawPerfMiniOverlay(const EditorFrameContext& ctx);
 
+inline float PerfOverlayOffset(float viewport, float overlay, float fraction) noexcept
+{
+    // DrawPerfMiniOverlay already adds eight pixels at the near edge.
+    const float travel = viewport - overlay - 16.f;
+    return travel > 0.f ? travel * fraction : 0.f;
+}
+
 // ── EditorUIInspector.cpp ─────────────────────────────────────────────────
 // True while C++ script files are being dragged from the asset browser.
 bool IsScriptFileDragActive();

@@ -70,6 +70,8 @@ VkShaderStageFlagBits ToVkShaderStage(ShaderStageMask stage) noexcept
     case ShaderStageMask::Geometry: return VK_SHADER_STAGE_GEOMETRY_BIT;
     case ShaderStageMask::Hull:     return VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT;
     case ShaderStageMask::Domain:   return VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT;
+    case ShaderStageMask::Task:   return VK_SHADER_STAGE_TASK_BIT_EXT;
+    case ShaderStageMask::Mesh:   return VK_SHADER_STAGE_MESH_BIT_EXT;
     default:                        return VK_SHADER_STAGE_VERTEX_BIT;
     }
 }

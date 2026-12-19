@@ -1,5 +1,6 @@
 #include "GpuOcclusion.hpp"
 #include "MeshletCull.hpp"
+#include "MeshletDraw.hpp"
 #include "assets/AssetRegistry.hpp"
 #include "core/Debug.hpp"
 #include "renderer/FrameRingBuffer.hpp"
@@ -72,11 +73,14 @@ struct alignas(16) CullConstants
 };
 
 ShaderHandle CompileCull(IDevice& device, const char* define, const char* debugName,
-                         const char* file = "gpu_cull.hlsl")
+                         const char* file = "gpu_cull.hlsl",
+                         assets::ShaderStage stage = assets::ShaderStage::Compute)
 {
     assets::ShaderAsset shader{};
     shader.debugName = debugName;
-    shader.stage = assets::ShaderStage::Compute;
+    shader.stage = stage;
+    const auto mask = stage == assets::ShaderStage::Task ? ShaderStageMask::Task :
+                      stage == assets::ShaderStage::Mesh ? ShaderStageMask::Mesh : ShaderStageMask::Compute;
     shader.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
     shader.entryPoint = "main";
     shader.sourceCode = std::string("#define ") + define + " 1\n#include \"" + file + "\"\n";
@@ -88,10 +92,10 @@ ShaderHandle CompileCull(IDevice& device, const char* define, const char* debugN
         return ShaderHandle::Invalid();
     }
     return compiled.bytecode.empty()
-        ? device.CreateShaderFromSource(compiled.sourceText, ShaderStageMask::Compute,
+        ? device.CreateShaderFromSource(compiled.sourceText, mask,
                                         compiled.entryPoint.empty() ? "main" : compiled.entryPoint, debugName)
         : device.CreateShaderFromBytecode(compiled.bytecode.data(), compiled.bytecode.size(),
-                                          ShaderStageMask::Compute, debugName);
+                                          mask, debugName);
 }
 
 PipelineHandle MakePipeline(IDevice& device, ShaderHandle shader, const char* debugName)
@@ -118,14 +122,14 @@ struct GrowBuffer
 
     // True when the buffer was (re)made.
     bool Ensure(IDevice& device, uint64_t size, uint32_t stride, BufferType type, ResourceUsage usage,
-                ResourceState state, const char* name, bool& failed)
+                ResourceState state, const char* name, bool& failed, uint64_t maxBytes = ~0ull)
     {
-        if (handle.IsValid() && byteSize >= size)
+        if (handle.IsValid() && byteSize >= size && byteSize <= maxBytes)
             return false;
         if (handle.IsValid())
             device.DestroyBuffer(handle);
         // Some headroom so a growing scene does not remake it every frame.
-        const uint64_t want = std::max<uint64_t>(size + size / 4u, 256u);
+        const uint64_t want = std::min(maxBytes, std::max<uint64_t>(size + size / 4u, 256u));
         BufferDesc desc{};
         desc.byteSize = stride > 0u ? (want + stride - 1u) / stride * stride : want;
         desc.stride = stride;
@@ -293,6 +297,9 @@ struct GpuOcclusion::Gpu
 
     std::array<ShaderHandle, kMeshletKernelCount> meshletShaders{};
     std::array<PipelineHandle, kMeshletKernelCount> meshletPipelines{};
+    // 0 = shared task shader, 1..3 = PBR, lit, unlit.
+    std::array<ShaderHandle, 4> drawShaders{};
+    std::array<bool, 4> drawAttempted{};
     bool meshletAttempted = false;
     bool meshletReady = false;
     bool meshletWarned = false;
@@ -314,6 +321,9 @@ struct MeshletViewState
     BufferHandle a;
     BufferHandle b;
     std::vector<MeshletCullJob> cpuJobs;
+    std::vector<GpuOcclusion::MeshDraw> meshDraws;
+    uint32_t computeJobs = 0u;
+    uint32_t loggedPaths = ~0u;
     std::vector<uint8_t> itemJobs;    // per item: 1 = draws from a / b
     bool active = false;              // jobs prepared this frame
     uint64_t activeFrame = ~0ull;     // frame of the last preparation
@@ -328,6 +338,7 @@ struct MeshletViewState
         jobs.Release(device);
         viewConstants.Release(device);
         cpuJobs.clear();
+        meshDraws.clear();
         itemJobs.clear();
         pool = {};
         threads = 0u;
@@ -552,7 +563,7 @@ bool GpuOcclusion::MeshletsPossible(IDevice& device)
         m_gpu->meshletWarned = true;
         return false;
     }
-    return EnsureGpu(device) && EnsureMeshletGpu(device);
+    return EnsureGpu(device) && (device.MaxMeshTaskGroups() || EnsureMeshletGpu(device));
 #endif
 }
 
@@ -837,6 +848,17 @@ bool GpuOcclusion::RecordPhase1(IDevice& device, ICommandList& cmd, const FrameI
     // Second stage: the meshlets of the items drawn in phase 1 (args still writable).
     view.itemCount = itemCount;
     RecordMeshletPhase1(device, cmd, view, in);
+    if (m_settings)
+    {
+        uint64_t bytes = 0u;
+        for (const auto& pair : m_views)
+            if (pair.second)
+            {
+                for (const auto& buffer : pair.second->meshlet.indicesA) bytes += buffer.byteSize;
+                for (const auto& buffer : pair.second->meshlet.indicesB) bytes += buffer.byteSize;
+            }
+        m_settings->meshletIndexBytes.store(bytes, std::memory_order_relaxed);
+    }
     cmd.TransitionResource(view.args.handle, ResourceState::UnorderedAccess, ResourceState::IndirectArg);
     for (GrowBuffer* b : { &view.compacted1, &view.compacted2, &view.visibility, &view.state[cur], &view.counters })
         cmd.TransitionResource(b->handle, ResourceState::UnorderedAccess, ResourceState::ShaderRead);
@@ -959,9 +981,12 @@ void GpuOcclusion::RecordMeshletPhase1(IDevice& device, ICommandList& cmd, View&
     MeshletViewState& ms = view.meshlet;
     ms.active = false;
     ms.itemJobs.clear();
+    ms.meshDraws.clear();
+    ms.computeJobs = 0u;
     const bool storeStats = m_settings != nullptr;
     if (storeStats)
     {
+        m_settings->meshShaderItems.store(0u, std::memory_order_relaxed);
         m_settings->meshletItems.store(0u, std::memory_order_relaxed);
         m_settings->meshletOverBudget.store(0u, std::memory_order_relaxed);
     }
@@ -974,7 +999,7 @@ void GpuOcclusion::RecordMeshletPhase1(IDevice& device, ICommandList& cmd, View&
         ms.Release(&device);
         return;
     }
-    if (in.meshlets.size() != items.size() || !EnsureMeshletGpu(device))
+    if (in.meshlets.size() != items.size())
         return;
 
     // Jobs: cullable items with one instance and meshlet data that matches the
@@ -984,6 +1009,19 @@ void GpuOcclusion::RecordMeshletPhase1(IDevice& device, ICommandList& cmd, View&
         return;
     // One dispatch: the plan also keeps its threads (the meshlets of all jobs)
     // within the group limit.
+    const MeshletPath mode = m_settings ? m_settings->meshletPath.load(std::memory_order_relaxed) : MeshletPath::Auto;
+    const uint32_t maxGroups = device.MaxMeshTaskGroups();
+    const auto drawShader = [&](uint32_t slot) {
+        static constexpr const char* names[] = { "KROM_DRAW_TASK", "KROM_DRAW_PBR", "KROM_DRAW_LIT", "KROM_DRAW_UNLIT" };
+        if (!m_gpu->drawAttempted[slot])
+        {
+            m_gpu->drawAttempted[slot] = true;
+            m_gpu->drawShaders[slot] = CompileCull(device, names[slot], names[slot], "meshlet_draw.hlsl",
+                slot == 0u ? assets::ShaderStage::Task : assets::ShaderStage::Mesh);
+        }
+        return m_gpu->drawShaders[slot];
+    };
+    uint32_t meshCount = 0u;
     std::vector<uint32_t> capacities(items.size(), 0u);
     std::vector<uint32_t> threads(items.size(), 0u);
     for (size_t i = 0u; i < items.size(); ++i)
@@ -993,30 +1031,57 @@ void GpuOcclusion::RecordMeshletPhase1(IDevice& device, ICommandList& cmd, View&
         if (!in.cullable[i] || item.instanceCount != 1u || src.meshletCount == 0u || src.triangleCount == 0u ||
             src.triangleCount > item.gpuIndexCount / 3u)
             continue;
+        const auto tasks = std::max({src.meshletCount, src.fine.count, src.coarse.count});
+        const uint32_t groups = MeshDrawGroups(mode, tasks, maxGroups);
+        if (groups && src.meshVariant > 0u && src.meshVariant < m_gpu->drawShaders.size())
+        {
+            const MeshShaderPair pair{ drawShader(0u), drawShader(src.meshVariant) };
+            if (pair.task.IsValid() && pair.mesh.IsValid())
+            {
+                if (ms.meshDraws.empty())
+                    ms.meshDraws.resize(items.size());
+                ms.meshDraws[i] = { pair, 0u, groups };
+                ++meshCount;
+                continue;
+            }
+        }
         capacities[i] = src.triangleCount * 3u;
         threads[i] = src.meshletCount;
     }
-    const MeshletRangePlan plan = PlanMeshletRanges(capacities, in.meshletIndexBudget, &threads);
+    const uint64_t budget = std::min(in.meshletIndexBudget, device.GetMaxShaderBufferBytes() / sizeof(uint32_t));
+    const MeshletRangePlan plan = PlanMeshletRanges(capacities, budget, &threads);
     if (storeStats)
         m_settings->meshletOverBudget.store(plan.overBudget, std::memory_order_relaxed);
-    if (plan.placed == 0u)
-        return;
+    if (!plan.placed)
+    {
+        for (auto& index : ms.indicesA) index.Release(&device);
+        for (auto& index : ms.indicesB) index.Release(&device);
+        if (!meshCount)
+            return;
+    }
 
     const uint32_t copy = static_cast<uint32_t>(device.GetGpuTimestampFrameId() % kMeshletIndexCopies);
-    bool failed = false;
-    const ResourceUsage indexUsage = ResourceUsage::IndexBuffer | ResourceUsage::UnorderedAccess;
-    ms.indicesA[copy].Ensure(device, plan.totalIndices * sizeof(uint32_t), sizeof(uint32_t), BufferType::Raw, indexUsage,
-                             ResourceState::IndexBuffer, "MeshletCull_IndicesA", failed);
-    ms.indicesB[copy].Ensure(device, plan.totalIndices * sizeof(uint32_t), sizeof(uint32_t), BufferType::Raw, indexUsage,
-                             ResourceState::IndexBuffer, "MeshletCull_IndicesB", failed);
+    bool failed = plan.placed && !EnsureMeshletGpu(device);
+    if (plan.placed && !failed)
+    {
+        const auto usage = ResourceUsage::IndexBuffer | ResourceUsage::UnorderedAccess;
+        const uint64_t bytes = plan.totalIndices * sizeof(uint32_t);
+        const uint64_t cap = budget * sizeof(uint32_t);
+        ms.indicesA[copy].Ensure(device, bytes, sizeof(uint32_t), BufferType::Raw, usage,
+                                 ResourceState::IndexBuffer, "MeshletCull_IndicesA", failed, cap);
+        if (!failed)
+            ms.indicesB[copy].Ensure(device, bytes, sizeof(uint32_t), BufferType::Raw, usage,
+                                     ResourceState::IndexBuffer, "MeshletCull_IndicesB", failed, cap);
+    }
     if (failed)
     {
-        // Every item draws as before; the next frame tries again.
+        // Keep mesh jobs. All other items retain their original indirect records.
         ms.indicesA[copy].Release(&device);
         ms.indicesB[copy].Release(&device);
         if (storeStats)
             m_settings->meshletOverBudget.store(plan.overBudget + plan.placed, std::memory_order_relaxed);
-        return;
+        if (!meshCount)
+            return;
     }
 
     ms.cpuJobs.clear();
@@ -1039,7 +1104,7 @@ void GpuOcclusion::RecordMeshletPhase1(IDevice& device, ICommandList& cmd, View&
     coneView.projection = MeshletClassifyProjection(cullViewProj, view.meshletForward, coneView.viewDirection);
     for (size_t i = 0u; i < items.size(); ++i)
     {
-        if (plan.firstIndex[i] == kMeshletNoRange)
+        if (failed || plan.firstIndex[i] == kMeshletNoRange)
             continue;
         const FrameInput::MeshletSource& src = in.meshlets[i];
         MeshletCullJob job{};
@@ -1055,11 +1120,50 @@ void GpuOcclusion::RecordMeshletPhase1(IDevice& device, ICommandList& cmd, View&
         ms.threads += src.meshletCount;
         ms.cpuJobs.push_back(job);
     }
+    // Only the prefix is visible to compute. Mesh draws index the suffix
+    // directly and retain the original indirect records for a pipeline failure.
     const uint32_t jobCount = static_cast<uint32_t>(ms.cpuJobs.size());
+    ms.computeJobs = jobCount;
+    for (size_t i = 0; i < ms.meshDraws.size(); ++i)
+    {
+        MeshDraw& draw = ms.meshDraws[i];
+        if (!draw.groups)
+            continue;
+        const auto& src = in.meshlets[i];
+        MeshletCullJob job{};
+        job.itemIndex = static_cast<uint32_t>(i);
+        job.meshletCount = src.meshletCount;
+        job.meshletFirst = src.meshletFirst;
+        job.vertexFirst = src.vertexFirst;
+        job.triangleByteOffset = src.triangleByteOffset;
+        job.firstIndex = src.uvOffset;
+        job.capacity = items[i].gpuVertexStride;
+        (void)MeshletJobSetObject(job, src.world, src.coneAllowed, coneView);
+        if (src.coarse.count)
+        {
+            // Use the reserved lanes of the existing 128-byte job. Counts
+            // are bounded to 24 bits by the meshlet pool, exact in a float.
+            job.meshletFirst = src.fine.meshletFirst;
+            job.vertexFirst = src.fine.vertexFirst;
+            job.triangleByteOffset = src.fine.triangleByteOffset;
+            job.meshletCount = src.fine.count;
+            job.pad[0] = src.coarse.meshletFirst;
+            job.pad[1] = src.coarse.vertexFirst;
+            job.pad[2] = src.coarse.triangleByteOffset;
+            job.scale[1] = static_cast<float>(src.coarse.count);
+            job.scale[2] = src.coarseError;
+            job.scale[3] = items[i].lodTolerance;
+        }
+        draw.job = static_cast<uint32_t>(ms.cpuJobs.size());
+        ms.cpuJobs.push_back(job);
+    }
+    const uint32_t totalJobs = jobCount + meshCount;
 
     // Upload the jobs (with their object data) and the view.
     BufferDesc jobsDesc{};
-    jobsDesc.byteSize = GpuCullBufferBytes(jobCount * sizeof(MeshletCullJob), sizeof(MeshletCullJob));
+    jobsDesc.byteSize = GpuCullBufferBytes(totalJobs * sizeof(MeshletCullJob), sizeof(MeshletCullJob));
+    if (jobsDesc.byteSize > device.GetMaxShaderBufferBytes())
+        return;
     jobsDesc.stride = sizeof(MeshletCullJob);
     jobsDesc.type = BufferType::Structured;
     jobsDesc.usage = ResourceUsage::ShaderResource | ResourceUsage::CopyDest;
@@ -1081,7 +1185,9 @@ void GpuOcclusion::RecordMeshletPhase1(IDevice& device, ICommandList& cmd, View&
     vc.cameraPosition[0] = view.meshletCamera[0];
     vc.cameraPosition[1] = view.meshletCamera[1];
     vc.cameraPosition[2] = view.meshletCamera[2];
-    ms.stats = in.meshletStats;
+    // Compute counters describe only the indexed jobs. Never expose a
+    // partial count as the statistics for the entire view.
+    ms.stats = in.meshletStats && meshCount == 0u;
     vc.counts[0] = jobCount;
     vc.counts[1] = view.itemCount;
     vc.counts[2] = (ms.stats ? kMeshletViewStats : 0u) | (view.frozenThisFrame ? kMeshletViewNoHiZ : 0u);
@@ -1095,11 +1201,32 @@ void GpuOcclusion::RecordMeshletPhase1(IDevice& device, ICommandList& cmd, View&
     ms.viewBuffer = uploaded ? ms.viewConstants.Next(device, cbDesc) : BufferHandle::Invalid();
     if (!ms.viewBuffer.IsValid())
         return;
-    device.UploadBufferData(ms.jobsBuffer, ms.cpuJobs.data(), jobCount * sizeof(MeshletCullJob));
+    device.UploadBufferData(ms.jobsBuffer, ms.cpuJobs.data(), totalJobs * sizeof(MeshletCullJob));
     device.UploadBufferData(ms.viewBuffer, &vc, sizeof(vc));
 
-    ms.a = ms.indicesA[copy].handle;
-    ms.b = ms.indicesB[copy].handle;
+    ms.a = jobCount ? ms.indicesA[copy].handle : BufferHandle::Invalid();
+    ms.b = jobCount ? ms.indicesB[copy].handle : BufferHandle::Invalid();
+    ms.itemJobs.assign(items.size(), 0u);
+    for (uint32_t i = 0; i < jobCount; ++i)
+        ms.itemJobs[ms.cpuJobs[i].itemIndex] = 1u;
+    ms.active = true;
+    ms.activeFrame = device.GetGpuTimestampFrameId();
+    if (storeStats)
+    {
+        m_settings->meshletItems.store(totalJobs, std::memory_order_relaxed);
+        m_settings->meshShaderItems.store(meshCount, std::memory_order_relaxed);
+    }
+    const uint32_t paths = (meshCount ? 1u : 0u) | (jobCount ? 2u : 0u) |
+        (failed || plan.overBudget ? 4u : 0u) | (static_cast<uint32_t>(mode) << 3u);
+    if (ms.loggedPaths != paths)
+    {
+        ms.loggedPaths = paths;
+        Debug::Log("Meshlets: %u mesh, %u compute, %u over budget. Indexed reason: %s",
+            meshCount, jobCount, plan.overBudget, failed ? "allocation" : !maxGroups ? "device" :
+            mode == MeshletPath::Compute ? "forced compute" : jobCount ? "material/layout/limits or shader" : "none");
+    }
+    if (!jobCount)
+        return;
 
     // Dispatches: init over the jobs, phase 1 per job, clamp.
     // An earlier pass may still have a cull index buffer bound for input (D3D11
@@ -1124,13 +1251,6 @@ void GpuOcclusion::RecordMeshletPhase1(IDevice& device, ICommandList& cmd, View&
     UnbindMeshlet(cmd);
     cmd.TransitionResource(ms.a, ResourceState::UnorderedAccess, ResourceState::IndexBuffer);
 
-    ms.itemJobs.assign(items.size(), 0u);
-    for (const MeshletCullJob& job : ms.cpuJobs)
-        ms.itemJobs[job.itemIndex] = 1u;
-    ms.active = true;
-    ms.activeFrame = device.GetGpuTimestampFrameId();
-    if (storeStats)
-        m_settings->meshletItems.store(jobCount, std::memory_order_relaxed);
 #endif
 }
 
@@ -1140,9 +1260,9 @@ void GpuOcclusion::RecordMeshletPhase2(ICommandList& cmd, View& view)
     return;
 #else
     MeshletViewState& ms = view.meshlet;
-    if (!ms.active)
+    if (!ms.active || !ms.computeJobs)
         return;
-    const uint32_t jobCount = static_cast<uint32_t>(ms.cpuJobs.size());
+    const uint32_t jobCount = ms.computeJobs;
     // An earlier pass may still have a cull index buffer bound for input (D3D11
     // keeps that across frames); it is written here.
     cmd.SetIndexBuffer(BufferHandle::Invalid());
@@ -1182,6 +1302,15 @@ GpuOcclusion::DrawSource GpuOcclusion::ForPass(uint64_t viewKey, GpuCullPass pas
     if (view.meshlet.active && view.meshlet.itemJobs.size() == view.cullable.size())
     {
         source.meshletJobs = &view.meshlet.itemJobs;
+        if (!view.meshlet.meshDraws.empty())
+        {
+            source.meshDraws = &view.meshlet.meshDraws;
+            source.pool = view.meshlet.pool;
+            source.jobs = view.meshlet.jobsBuffer;
+            source.viewConstants = view.meshlet.viewBuffer;
+            source.pyramid = view.pyramid.buffer;
+            source.region = region;
+        }
         source.meshletIndices = pass == GpuCullPass::Phase1 ? view.meshlet.a : view.meshlet.b;
     }
     return source;
@@ -1206,13 +1335,16 @@ void GpuOcclusion::ReleaseViews(IDevice* device)
         if (view)
             view->Release(device);
     m_views.clear();
+    if (m_settings)
+        m_settings->meshletIndexBytes.store(0u, std::memory_order_relaxed);
 }
 
 void GpuOcclusion::ReleaseUnused(IDevice& device)
 {
     if (!m_settings)
         return;
-    const bool occlusion = m_settings->occlusionCulling.load(std::memory_order_relaxed);
+    const bool occlusion = m_settings->occlusionCulling.load(std::memory_order_relaxed) &&
+                           m_settings->meshletPath.load(std::memory_order_relaxed) != MeshletPath::Direct;
     const bool meshlets = occlusion && m_settings->meshletCulling.load(std::memory_order_relaxed);
     if (meshlets)
         return;
@@ -1246,6 +1378,8 @@ void GpuOcclusion::ReleaseMeshletBuffers(IDevice* device)
     for (auto& [key, view] : m_views)
         if (view)
             view->meshlet.Release(device);
+    if (m_settings)
+        m_settings->meshletIndexBytes.store(0u, std::memory_order_relaxed);
 }
 
 void GpuOcclusion::Release(IDevice* device)
@@ -1266,6 +1400,9 @@ void GpuOcclusion::Release(IDevice* device)
         for (PipelineHandle& p : m_gpu->meshletPipelines)
             if (p.IsValid())
                 device->DestroyPipeline(p);
+        for (ShaderHandle& s : m_gpu->drawShaders)
+            if (s.IsValid())
+                device->DestroyShader(s);
         for (ShaderHandle& s : m_gpu->meshletShaders)
             if (s.IsValid())
                 device->DestroyShader(s);

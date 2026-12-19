@@ -1287,6 +1287,8 @@ std::string EditorSettingsJson(const renderer::addons::editor::EditorState& stat
       << "    \"playAllParticles\":" << (state.playAllParticles ? "true" : "false") << ",\n"
       << "    \"showIcons\":" << (state.showEditorIcons ? "true" : "false") << ",\n"
       << "    \"showCameraPreview\":" << (state.showCameraPreview ? "true" : "false") << ",\n"
+      << "    \"perfOverlayX\":" << state.perfOverlayX << ",\n"
+      << "    \"perfOverlayY\":" << state.perfOverlayY << ",\n"
       << "    \"showPerfOverlay\":" << (state.showPerfOverlay ? "true" : "false") << ",\n"
       << "    \"showProfiler\":" << (state.showProfiler ? "true" : "false") << ",\n"
       << "    \"profilerSections\":" << state.profilerSections << ",\n"
@@ -1436,6 +1438,10 @@ void LoadEditorSettings(const std::filesystem::path& projectRoot,
             state.showEditorIcons = v->AsBool();
         if (const auto* v = viewport->Get("showCameraPreview"); v && v->IsBool())
             state.showCameraPreview = v->AsBool();
+        if (const auto* v = viewport->Get("perfOverlayX"); v && v->IsNumber())
+            state.perfOverlayX = std::clamp(v->AsFloat(), 0.f, 1.f);
+        if (const auto* v = viewport->Get("perfOverlayY"); v && v->IsNumber())
+            state.perfOverlayY = std::clamp(v->AsFloat(), 0.f, 1.f);
         if (const auto* v = viewport->Get("showPerfOverlay"); v && v->IsBool())
             state.showPerfOverlay = v->AsBool();
         // "showGpuPassTiming": the GPU window of older settings, now part of the profiler.
@@ -2415,9 +2421,12 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
         m_projectSettings.renderingStored = true;
         if (SaveProjectFile(false))
         {
-            // During play, scripts may have changed the options; StopEditorPlay applies these.
+            // LOD is also live in Play. Leave the other script-driven values alone.
             if (!m_playActive)
                 ApplyProjectRenderSettings();
+            else
+                m_meshLodErrorPixels = settings.rendering.automaticMeshLod ? kDefaultMeshLodPixels : 0.f;
+            m_editorFrameCtx->meshLodPreview.reset();
             return true;
         }
         m_projectSettings = std::move(previous);
@@ -3510,6 +3519,13 @@ int KromEditorApp::Run(IAppScene& scene)
         }
 
         view.enableDepthPrepass = true;   // runs only when an add-on needs it
+        view.meshLodErrorPixels = EffectiveMeshLodPixels();
+        if (m_lastMeshLodPixels != view.meshLodErrorPixels)
+        {
+            m_lastMeshLodPixels = view.meshLodErrorPixels;
+            if (m_gpuDrawSettings)
+                m_gpuDrawSettings->occlusionResetGeneration.fetch_add(1u);
+        }
         view.debugFlags = context.debugFlags | m_editorState.editorDebugFlags;
         if (m_editorState.editorDebugFlags != 0u)
             view.enableBloom = false;
@@ -3536,6 +3552,7 @@ int KromEditorApp::Run(IAppScene& scene)
             if (editorViewOffscreen)
                 editorOffscreenView = view;
             gameView.debugFlags = view.debugFlags;
+            gameView.meshLodErrorPixels = view.meshLodErrorPixels;
             view = gameView;
         }
         // Ansicht der Editor-Kamera dieses Frames (Gizmo-Linien, Partikel-Vorschau).
@@ -3583,6 +3600,7 @@ int KromEditorApp::Run(IAppScene& scene)
                 // was die Vorschau ohne Schatten/AO/IBL deutlich blaustichig und flach wirken liess
                 // im Vergleich zum Hauptviewport. Die Vorschau soll wie im Spiel aussehen.
                 cameraPreviewView.debugFlags = context.debugFlags;
+                cameraPreviewView.meshLodErrorPixels = view.meshLodErrorPixels;
                 // applyEditorEnvironmentViewSettings() NICHT aufrufen: die Kamera-Vorschau soll
                 // das backgroundMode/clearColor der ausgewaehlten CameraComponent zeigen (so wie
                 // es im Spiel aussieht), nicht den globalen Editor-Viewport-Hintergrund. Vorher
@@ -6650,6 +6668,13 @@ void KromEditorApp::SetEditorPlayPaused(bool paused)
     }
 }
 
+float KromEditorApp::EffectiveMeshLodPixels() const
+{
+    if (m_editorFrameCtx && m_editorFrameCtx->meshLodPreview.has_value())
+        return *m_editorFrameCtx->meshLodPreview ? kDefaultMeshLodPixels : 0.f;
+    return m_meshLodErrorPixels;
+}
+
 // Project settings -> the values the editor hands to the renderer every frame.
 void KromEditorApp::ApplyProjectRenderSettings()
 {
@@ -6667,6 +6692,7 @@ void KromEditorApp::ApplyProjectRenderSettings()
     // Culling: the view menu changes it until the next load, save or reset.
     m_editorState.gpuOcclusion = rendering.occlusionCulling;
     m_editorState.gpuMeshletCulling = rendering.meshletCulling;
+    m_meshLodErrorPixels = rendering.automaticMeshLod ? kDefaultMeshLodPixels : 0.f;
     m_editorState.ssrEnabled = rendering.ssrEnabled;
     m_editorState.ssrIntensity = rendering.ssrIntensity;
     m_editorState.ssrMaxRoughness = rendering.ssrMaxRoughness;

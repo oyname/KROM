@@ -43,6 +43,15 @@ struct GpuUploadStatus
 // =============================================================================
 // Mesh-Asset (CPU)
 // =============================================================================
+// Derived on import, including loads from older kmesh caches. Each level
+// references the original vertices, retaining the layout and material slots.
+struct MeshLod
+{
+    std::vector<uint32_t> indices;
+    SubMeshMeshlets meshlets;
+    float error = 0.f; // absolute object-space simplification error
+};
+
 struct SubMeshData
 {
     std::vector<float>    positions;  // 3 floats per vertex
@@ -63,6 +72,7 @@ struct SubMeshData
     // Meshlets für GPU-Culling (leer: Submesh nutzt den klassischen Draw-Pfad).
     // Referenzieren Indizes in positions/rawInterleavedBytes; siehe MeshletBuilder.
     SubMeshMeshlets      meshlets;
+    std::vector<MeshLod> lods; // additional levels, ordered fine to coarse
 };
 
 struct MeshAsset : AssetBase
@@ -227,6 +237,8 @@ enum class ShaderStage : uint8_t
     Geometry = 3,
     Hull     = 4,
     Domain   = 5,
+    Task     = 6,
+    Mesh     = 7,
 };
 
 enum class ShaderSourceLanguage : uint8_t

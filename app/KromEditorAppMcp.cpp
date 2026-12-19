@@ -538,6 +538,35 @@ void KromEditorApp::ProcessMcpTimelineReleases()
 
 void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
 {
+    server.AddTool({"fps_overlay",
+        "Read or change the FPS overlay. x and y range from 0 (left/top) to 1 (right/bottom).",
+        R"j({"type":"object","properties":{"visible":{"type":"boolean"},"x":{"type":"number","minimum":0,"maximum":1},"y":{"type":"number","minimum":0,"maximum":1}}})j",
+        [this](McpCall& call) {
+            auto& state = m_editorState;
+            state.showPerfOverlay = call.ArgBool("visible", state.showPerfOverlay);
+            state.perfOverlayX = static_cast<float>(std::clamp(call.ArgNumber("x", state.perfOverlayX), 0.0, 1.0));
+            state.perfOverlayY = static_cast<float>(std::clamp(call.ArgNumber("y", state.perfOverlayY), 0.0, 1.0));
+            call.Finish(JsonResult(std::string("{\"visible\":") + (state.showPerfOverlay ? "true" : "false") +
+                ",\"x\":" + std::to_string(state.perfOverlayX) + ",\"y\":" + std::to_string(state.perfOverlayY) + "}"));
+            return true;
+        }});
+
+    if (!m_config.visible)
+        server.AddTool({"editor_close_hidden",
+            "Close this hidden editor after stopping Play. Refuses unsaved scene changes or an active build.",
+            R"j({"type":"object","properties":{}})j",
+            [this](McpCall& call) {
+                if (m_playActive || m_runtimeBuildJob || m_sceneLoadJob || IsEditorSceneModified() ||
+                    !m_editorFrameCtx->requestClose)
+                {
+                    call.Fail("Editor is busy or has unsaved changes.");
+                    return true;
+                }
+                call.Finish(JsonResult("{\"closing\":true}"));
+                m_editorFrameCtx->requestClose();
+                return true;
+            }});
+
     // ------------------------------------------------------------------ status
     server.AddTool({"editor_status",
         "Project, open scene, render backend, play state, scene view size, debug view flags and "
@@ -1435,6 +1464,9 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 }
                 AddSample(state.countSum, {
                     {"proxies", rs.totalProxyCount}, {"visibleProxies", rs.visibleProxyCount}, {"extractViews", rs.extractViews},
+                    {"lodFullTriangles", static_cast<double>(rs.lodFullTriangles)},
+                    {"lodTriangles", static_cast<double>(rs.lodTriangles)},
+                    {"lodReduced", rs.lodReduced}, {"lodInstanced", rs.lodInstanced},
                     {"opaqueDraws", rs.opaqueDraws}, {"transparentDraws", rs.transparentDraws},
                     {"shadowDraws", rs.shadowDraws}, {"shadowViews", rs.shadowPass.views},
                     {"shadowCasterDrawn", rs.shadowPass.drawn}, {"shadowCasterCulled", rs.shadowPass.culled},
@@ -1879,10 +1911,15 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         "pyramid), 'freeze' keeps the visible set of the moment. The answer gives the culling counters "
         "of a few frames ago (candidates, phase1, phase2, occluded) once they exist. 'meshlets' adds the "
         "second stage (needs 'occlusion'): opaque objects with one instance and meshlets are culled per "
-        "meshlet (frustum, back-facing cone, Hi-Z) and drawn from a GPU-written index buffer; the answer "
+        "meshlet (frustum, back-facing cone, Hi-Z). 'path' selects auto, mesh, compute or direct. "
+        "'lod' enables automatic static geometry LOD, 'lodPixels' sets the projected error budget (0 disables it). "
+        "'lodMemory' adds CPU storage and the payload of all generated levels across loaded mesh assets. "
+        "Unsupported draws fall back. Mesh shader draws and pipeline fallbacks are cumulative. The answer "
         "then gives meshletItems, meshletOverBudget and, a few frames old, meshletsTested, meshletsCulled, "
         "trianglesTested, trianglesDrawn. 'reset' drops the culling history. Viewport settings, not saved.",
         R"j({"type":"object","properties":{"indirect":{"type":"boolean"},"occlusion":{"type":"boolean"},)j"
+        R"j("path":{"type":"string","enum":["auto","mesh","compute","direct"]},)j"
+        R"j("lodMemory":{"type":"boolean"},"lod":{"type":"boolean"},"lodPixels":{"type":"number","minimum":0,"maximum":4},)j"
         R"j("freeze":{"type":"boolean"},"meshlets":{"type":"boolean"},"reset":{"type":"boolean"}}})j",
         [this](McpCall& call) {
             renderer::IDevice* device = m_renderLoop.GetRenderSystem().GetDevice();
@@ -1893,6 +1930,25 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             }
             if (!call.state)
             {
+                using Path = renderer::addons::forward::MeshletPath;
+                const auto path = call.ArgString("path", "");
+                if (!path.empty())
+                {
+                    if (path != "auto" && path != "mesh" && path != "compute" && path != "direct")
+                    {
+                        call.Fail("path must be auto, mesh, compute or direct");
+                        return true;
+                    }
+                    const auto mode = path == "mesh" ? Path::Mesh : path == "compute" ? Path::Compute :
+                                      path == "direct" ? Path::Direct : Path::Auto;
+                    if (m_gpuDrawSettings->meshletPath.exchange(mode) != mode)
+                        m_gpuDrawSettings->occlusionResetGeneration.fetch_add(1u);
+                }
+                const float current = m_meshLodErrorPixels > 0.f ? m_meshLodErrorPixels : kDefaultMeshLodPixels;
+                const bool enabled = call.ArgBool("lod", m_meshLodErrorPixels > 0.f);
+                const float pixels = static_cast<float>(
+                    std::clamp(call.ArgNumber("lodPixels", enabled ? current : 0.f), 0.0, 4.0));
+                m_meshLodErrorPixels = pixels;
                 m_editorState.gpuIndirectOpaque = call.ArgBool("indirect", m_editorState.gpuIndirectOpaque);
                 m_gpuDrawSettings->indirectOpaque.store(m_editorState.gpuIndirectOpaque, std::memory_order_relaxed);
                 m_editorState.gpuOcclusion = call.ArgBool("occlusion", m_editorState.gpuOcclusion);
@@ -1929,7 +1985,53 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                           ",\"phase2\":" + std::to_string(g.occlusionPhase2.load()) +
                           ",\"occluded\":" + std::to_string(g.occlusionOccluded.load());
             result += std::string(",\"meshlets\":") + (m_editorState.gpuMeshletCulling ? "true" : "false");
-            if (g.meshletCulling.load())
+            using Path = renderer::addons::forward::MeshletPath;
+            const float lodPixels = EffectiveMeshLodPixels();
+            result += std::string(",\"lod\":") + (lodPixels > 0.f ? "true" : "false") +
+                      ",\"lodPixels\":" + std::to_string(lodPixels) +
+                      ",\"projectAutomaticMeshLod\":" + (m_projectSettings.rendering.automaticMeshLod ? "true" : "false");
+            if (call.ArgBool("lodMemory", false))
+            {
+                // Capacity includes unused vector space. Payload is the data if
+                // all levels were uploaded, not the device allocator's VRAM use.
+                uint64_t levels = 0, cpuBytes = 0, indices = 0, meshlets = 0;
+                m_assetRegistry.meshes.ForEach([&](auto, const auto& asset) {
+                    for (const auto& sub : asset.submeshes)
+                    {
+                        levels += sub.lods.size();
+                        cpuBytes += sub.lods.capacity() * sizeof(assets::MeshLod);
+                        const auto add = [&](const auto& buffer, uint64_t& payload) {
+                            cpuBytes += buffer.capacity() * sizeof(buffer[0]);
+                            payload += buffer.size() * sizeof(buffer[0]);
+                        };
+                        for (const auto& level : sub.lods)
+                        {
+                            add(level.indices, indices);
+                            add(level.meshlets.meshlets, meshlets);
+                            add(level.meshlets.bounds, meshlets);
+                            add(level.meshlets.meshletVertices, meshlets);
+                            add(level.meshlets.meshletTriangles, meshlets);
+                        }
+                    }
+                });
+                result += ",\"lodLevels\":" + std::to_string(levels) +
+                          ",\"lodCpuCapacityBytes\":" + std::to_string(cpuBytes) +
+                          ",\"lodIndexPayloadBytes\":" + std::to_string(indices) +
+                          ",\"lodMeshletPayloadBytes\":" + std::to_string(meshlets);
+            }
+            const auto mode = g.meshletPath.load();
+            const bool direct = mode == Path::Direct || !g.occlusionCulling.load();
+            const auto mesh = direct || !g.meshletCulling.load() ? 0u : g.meshShaderItems.load();
+            const auto indexed = direct || !g.meshletCulling.load() ? 0u : g.meshletItems.load() - mesh;
+            result += ",\"path\":" + JsonQuote(mode == Path::Mesh ? "mesh" : mode == Path::Compute ? "compute" :
+                                              mode == Path::Direct ? "direct" : "auto") +
+                      ",\"meshSupported\":" + (device->MaxMeshTaskGroups() ? "true" : "false") +
+                      ",\"meshShaderItems\":" + std::to_string(mesh) +
+                      ",\"computeItems\":" + std::to_string(indexed) +
+                      ",\"meshShaderDraws\":" + std::to_string(g.meshShaderDraws.load()) +
+                      ",\"meshPipelineFallbacks\":" + std::to_string(g.meshShaderFallbacks.load()) +
+                      ",\"meshletIndexBytes\":" + std::to_string(g.meshletIndexBytes.load());
+            if (!direct && g.meshletCulling.load())
             {
                 result += ",\"meshletItems\":" + std::to_string(g.meshletItems.load()) +
                           ",\"meshletOverBudget\":" + std::to_string(g.meshletOverBudget.load());
@@ -2103,6 +2205,8 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                                    (m_contactShadowResources && m_contactShadowResources->bvhReady ? "true" : "false") +
                                    ",\"occlusionCulling\":" + (m_editorState.gpuOcclusion ? "true" : "false") +
                                    ",\"meshletCulling\":" + (m_editorState.gpuMeshletCulling ? "true" : "false") +
+                                   ",\"automaticMeshLod\":" + (EffectiveMeshLodPixels() > 0.f ? "true" : "false") +
+                                   ",\"projectAutomaticMeshLod\":" + (project.automaticMeshLod ? "true" : "false") +
                                    ",\"projectOcclusionCulling\":" + (project.occlusionCulling ? "true" : "false") +
                                    ",\"projectMeshletCulling\":" + (project.meshletCulling ? "true" : "false") +
                                    ",\"note\":\"exposure and auto exposure come from the scene; occlusionCulling and "

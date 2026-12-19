@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstdlib>
+#include <string_view>
 #include <cstdint>
 #include <mutex>
 #include <vector>
@@ -12,8 +14,29 @@ namespace engine::renderer::addons::forward {
 
 // Switches of the GPU-driven draw path, shared with the owner (editor, app) like
 // the tonemap settings and read every frame.
+enum class MeshletPath : uint8_t { Auto, Mesh, Compute, Direct };
+
+inline MeshletPath InitialMeshletPath() noexcept
+{
+#ifdef _MSC_VER
+    char value[16]{};
+    size_t size = 0;
+    if (getenv_s(&size, value, sizeof(value), "KROM_MESHLET_PATH") != 0)
+        return MeshletPath::Auto;
+    const std::string_view mode(value);
+#else
+    const char* value = std::getenv("KROM_MESHLET_PATH");
+    const std::string_view mode(value ? value : "");
+#endif
+    if (mode == "mesh") return MeshletPath::Mesh;
+    if (mode == "compute") return MeshletPath::Compute;
+    if (mode == "direct" || mode == "direkt") return MeshletPath::Direct;
+    return MeshletPath::Auto;
+}
+
 struct GpuDrawSettings
 {
+    std::atomic<MeshletPath> meshletPath{ InitialMeshletPath() };
     // Debug: the opaque items of every view are drawn with DrawIndexedIndirect,
     // with arguments the CPU writes (the same values as the direct draw). Only
     // on devices that report SupportsDrawIndirect(); off by default.
@@ -50,6 +73,10 @@ struct GpuDrawSettings
     // Last view culled: items culled per meshlet and those over the budget (this
     // frame), meshlets and triangles of the opaque pass (a few frames old).
     std::atomic<uint32_t> meshletItems{ 0u };
+    std::atomic<uint32_t> meshShaderItems{ 0u };
+    std::atomic<uint64_t> meshletIndexBytes{ 0u };
+    std::atomic<uint64_t> meshShaderDraws{ 0u };
+    std::atomic<uint64_t> meshShaderFallbacks{ 0u };
     std::atomic<uint32_t> meshletOverBudget{ 0u };
     std::atomic<uint32_t> meshletTested{ 0u };
     std::atomic<uint32_t> meshletCulled{ 0u };

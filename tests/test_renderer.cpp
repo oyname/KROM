@@ -4311,6 +4311,47 @@ static void TestDrawListInstancingMergesIdenticalRuns(test::TestContext& ctx)
     }
 }
 
+static void TestInstancingWithLods(test::TestContext& ctx)
+{
+    MaterialSystem materials;
+    RenderPassRegistry passes;
+    const auto material = RegisterInstancingTestMaterial(materials, "LodInstances",
+        MaterialFeatureFlags::Instanced, StandardRenderPasses::Opaque());
+    RenderQueue queue;
+    auto& list = queue.GetOrCreateList(StandardRenderPasses::Opaque());
+    for (uint32_t i = 0; i < 8u; ++i)
+    {
+        queue.objectConstants.push_back(MakeInstancingTestConstants(static_cast<float>(i)));
+        auto item = MakeInstancingTestItem(material, i);
+        item.geometryLod = static_cast<uint8_t>(i % 2u);
+        item.gpuIndexBuffer = BufferHandle::Make(21u + item.geometryLod, 1u);
+        item.gpuIndexCount = item.geometryLod ? 12u : 36u;
+        item.realBounds = item.hasBounds = true;
+        item.boundsCenter.x = static_cast<float>(i);
+        list.items.push_back(item);
+    }
+    OptimizeRenderQueueForInstancing(queue, materials, passes, true);
+    CHECK_EQ(ctx, list.items.size(), size_t(2));
+    CHECK_EQ(ctx, queue.instanceEntities.size(), size_t(8));
+    if (list.items.size() != 2u || queue.instanceEntities.size() != 8u)
+        return;
+    for (uint32_t group = 0; group < 2u; ++group)
+    {
+        const auto& draw = list.items[group];
+        CHECK_EQ(ctx, draw.instanceCount, 4u);
+        CHECK_EQ(ctx, draw.firstInstance, group * 4u);
+        CHECK_EQ(ctx, draw.gpuIndexCount, group ? 12u : 36u);
+        for (uint32_t j = 0; j < 4u; ++j)
+        {
+            const uint32_t slot = draw.firstInstance + j;
+            const uint32_t source = group + j * 2u;
+            CHECK_EQ(ctx, queue.instanceEntities[slot], EntityID::Make(source + 1u, 1u));
+            CHECK_EQ(ctx, queue.instanceObjectConstants[slot].entityId[0], static_cast<float>(source));
+            CHECK_EQ(ctx, queue.instanceBounds[slot].center.x, static_cast<float>(source));
+        }
+    }
+}
+
 static void TestDrawListInstancingMergesBoundsForCulling(test::TestContext& ctx)
 {
     MaterialSystem materials;
@@ -8226,6 +8267,44 @@ static void TestMeshletPoolEdges(test::TestContext& ctx)
         return registry.GetOrAddMesh("meshlet_edge_" + std::to_string(meshNumber++) + ".mesh", std::move(mesh));
     };
 
+    // LODs have separate pool ranges and index buffers, including on reload.
+    {
+        RecordingComputeDevice device;
+        CHECK(ctx, device.Initialize(IDevice::DeviceDesc{}));
+        GpuResourceRuntime runtime;
+        CHECK(ctx, runtime.Initialize(device, 2u));
+        runtime.BeginFrame(0u);
+        const auto mesh = addMesh(grid);
+        runtime.RequestMeshletUpload(mesh, 0u, 1u);
+        runtime.RequestMeshletUpload(mesh, 0u, 0u);
+        runtime.RequestMeshletUpload(mesh, 0u, 1u);
+        CHECK_EQ(ctx, runtime.ConsumeMeshletUploadRequests().size(), size_t(2));
+        CHECK(ctx, !runtime.GetOrUploadLodIndices(mesh, 0u, 99u, registry).buffer.IsValid());
+        device.stagingCreatesBeforeFail = 0u;
+        CHECK(ctx, !runtime.GetOrUploadLodIndices(mesh, 0u, 1u, registry).buffer.IsValid());
+        device.stagingCreatesBeforeFail = ~0u;
+        const auto ib = runtime.GetOrUploadLodIndices(mesh, 0u, 1u, registry);
+        CHECK(ctx, ib.buffer.IsValid() && ib.count < grid.indices.size());
+        CHECK(ctx, runtime.GetOrUploadLodIndices(mesh, 0u, 1u, registry).buffer == ib.buffer);
+        const auto* original = runtime.GetOrUploadMeshlets(mesh, 0u, registry);
+        const auto* lod = runtime.GetOrUploadMeshlets(mesh, 0u, registry, 1u);
+        CHECK(ctx, original && lod && original->meshletFirst != lod->meshletFirst);
+        CHECK(ctx, lod && lod->triangleCount * 3u == ib.count);
+        CHECK(ctx, runtime.FindMeshlets(mesh, 0u, registry, 1u) == lod);
+        runtime.ClearPendingUploads();
+        runtime.EndFrame(5u);
+        runtime.BeginFrame(4u);
+        registry.NotifyMeshReloaded(mesh);
+        CHECK(ctx, !runtime.FindMeshlets(mesh, 0u, registry, 1u));
+        const auto replaced = runtime.GetOrUploadLodIndices(mesh, 0u, 1u, registry);
+        CHECK(ctx, replaced.buffer.IsValid() && replaced.buffer != ib.buffer);
+        runtime.BeginFrame(5u); // aborted before the replacement was copied
+        const auto retriedLod = runtime.GetOrUploadLodIndices(mesh, 0u, 1u, registry);
+        CHECK(ctx, retriedLod.buffer.IsValid() && retriedLod.buffer != replaced.buffer);
+        runtime.Shutdown();
+        device.Shutdown();
+    }
+
     // 1. The first upload of a new pool fails on staging: the retry starts every
     //    copy from CopyDest again (the GPU never wrote the buffers).
     {
@@ -10862,6 +10941,7 @@ int RunRendererTests()
         .Add("Tonemap operator names", TestTonemapOperatorNames)
         .Add("Shading settings flags", TestShadingSettingsFlags)
         .Add("MSAA recipe", TestMsaaRecipe)
+        .Add("DrawList instancing groups LODs and retains object identities", TestInstancingWithLods)
         .Add("DrawList instancing merges identical runs", TestDrawListInstancingMergesIdenticalRuns)
         .Add("DrawList instancing merges bounds for culling", TestDrawListInstancingMergesBoundsForCulling)
         .Add("DrawList instancing skips unsafe draws", TestDrawListInstancingSkipsMaterialSkinningAndBackToFront)

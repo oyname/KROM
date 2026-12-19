@@ -361,6 +361,8 @@ enum class ShaderStageMask : uint8_t
     Geometry = 1 << 3,
     Hull     = 1 << 4,
     Domain   = 1 << 5,
+    Task     = 1 << 6,
+    Mesh     = 1 << 7,
 };
 inline ShaderStageMask operator|(ShaderStageMask a, ShaderStageMask b)
 { return static_cast<ShaderStageMask>(static_cast<uint8_t>(a) | static_cast<uint8_t>(b)); }
@@ -652,11 +654,19 @@ struct SortKey
 // Hier in RendererTypes definiert (nicht in MaterialSystem.hpp) damit Backends
 // ohne das vollständige Materialsystem auskommen.
 // =============================================================================
+struct MeshShaderPair
+{
+    ShaderHandle task;
+    ShaderHandle mesh;
+};
+
 struct PipelineKey
 {
     uint32_t vertexShader     = 0u;
     uint32_t fragmentShader   = 0u;
     uint32_t computeShader    = 0u;
+    uint32_t taskShader       = 0u;
+    uint32_t meshShader       = 0u;
 
     uint8_t  fillMode         = 0u;
     uint8_t  cullMode         = 0u;

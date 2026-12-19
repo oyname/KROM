@@ -4,6 +4,8 @@
 // =============================================================================
 #include "TestFramework.hpp"
 #include "assets/MeshletBuilder.hpp"
+#include "renderer/MeshLod.hpp"
+#include <limits>
 #include "assets/KMeshFormat.hpp"
 #include "assets/KMeshSerializer.hpp"
 
@@ -581,12 +583,102 @@ void TestKMeshRejectsTriangleCountBeyondIndexBuffer(test::TestContext& ctx)
     CHECK(ctx, !KMeshTryLoad(path, loaded));
 }
 
+void TestAutomaticLods(test::TestContext& ctx)
+{
+    auto grid = MakeGrid(32u, 32u);
+    const auto original = grid.indices;
+    CHECK(ctx, EnsureMeshlets(grid));
+    CHECK(ctx, grid.indices == original);
+    CHECK(ctx, !grid.lods.empty() && grid.lods.size() <= 4u);
+    size_t previous = original.size();
+    float error = 0.f;
+    for (const auto& level : grid.lods)
+    {
+        CHECK(ctx, level.indices.size() < previous && !level.indices.empty());
+        CHECK(ctx, level.error >= error && std::isfinite(level.error));
+        CHECK(ctx, !level.meshlets.Empty());
+        size_t triangles = 0u;
+        for (const auto& m : level.meshlets.meshlets)
+            triangles += m.triangleCount;
+        CHECK_EQ(ctx, triangles * 3u, level.indices.size());
+        CHECK(ctx, std::all_of(level.indices.begin(), level.indices.end(),
+            [&](uint32_t i) { return i < grid.positions.size() / 3u; }));
+        CHECK(ctx, std::all_of(level.meshlets.meshletVertices.begin(), level.meshlets.meshletVertices.end(),
+            [&](uint32_t i) { return i < grid.positions.size() / 3u; }));
+        previous = level.indices.size();
+        error = level.error;
+    }
+    const auto count = grid.lods.size();
+    CHECK(ctx, EnsureMeshlets(grid));
+    CHECK_EQ(ctx, grid.lods.size(), count);
+    const auto path = TempKMeshPath("lod_rebuild.kmesh");
+    CHECK(ctx, KMeshSave(path, {grid}));
+    std::vector<SubMeshData> loaded;
+    CHECK(ctx, KMeshTryLoad(path, loaded));
+    CHECK_EQ(ctx, EnsureMeshlets(loaded), 1u);
+    if (!loaded.empty())
+    {
+        CHECK_EQ(ctx, loaded[0].lods.size(), count);
+        if (!loaded[0].lods.empty() && count)
+            CHECK(ctx, loaded[0].lods.back().indices == grid.lods.back().indices);
+    }
+
+    auto skinned = MakeGrid(20u, 20u);
+    skinned.boneWeights.resize(441u * 4u);
+    MeshletBuildOptions opts;
+    opts.skipSkinned = false;
+    CHECK(ctx, EnsureMeshlets(skinned, opts) && skinned.lods.empty());
+    auto small = MakeGrid(3u, 3u);
+    CHECK(ctx, !EnsureMeshlets(small) && small.lods.empty());
+}
+
+void TestLodProjection(test::TestContext& ctx)
+{
+    using namespace engine::renderer;
+    RenderView view;
+    view.projection = engine::math::Mat4::PerspectiveFovRH(1.57079633f, 1.f, .1f, 500.f);
+    view.meshLodErrorPixels = 1.f;
+    DrawItem draw;
+    draw.boundsExtents = {1.f, 1.f, 1.f};
+    draw.realBounds = draw.hasBounds = true;
+    auto world = engine::math::Mat4::Identity();
+    auto tolerance = [&]() { return MeshLodTolerance(view, 1000.f, 1000.f, draw, world.Data()); };
+    SubMeshData sub;
+    sub.lods.resize(2);
+    sub.lods[0].error = .01f;
+    sub.lods[1].error = .1f;
+    draw.boundsCenter.z = -1.f;
+    CHECK_EQ(ctx, tolerance(), 0.f);
+    draw.boundsCenter.z = -11.f;
+    CHECK(ctx, SelectMeshLod(sub, tolerance()) == 1u);
+    draw.boundsCenter.z = -101.f;
+    CHECK(ctx, SelectMeshLod(sub, tolerance()) == 2u);
+    CHECK(ctx, SelectMeshLod(sub, .1f) == 2u);
+    CHECK(ctx, SelectMeshLod(sub, std::numeric_limits<float>::quiet_NaN()) == 0u);
+    CHECK(ctx, SelectMeshLod(sub, MeshLodTolerance(view, 3000.f, 3000.f, draw, world.Data())) == 1u);
+    world.m[0][0] = -4.f;
+    CHECK(ctx, SelectMeshLod(sub, tolerance()) == 1u);
+    world.m[1][0] = 4.f;
+    CHECK(ctx, tolerance() < 0.05f);
+    view.projection = engine::math::Mat4::OrthoRH(-10.f, 10.f, -10.f, 10.f, .1f, 500.f);
+    const float ortho = tolerance();
+    draw.boundsCenter.z = -5.f;
+    CHECK(ctx, ortho > 0.f && ortho == tolerance());
+    draw.realBounds = false;
+    CHECK_EQ(ctx, tolerance(), 0.f);
+    draw.realBounds = true;
+    view.meshLodErrorPixels = 0.f;
+    CHECK_EQ(ctx, tolerance(), 0.f);
+}
+
 } // namespace
 
 int RunMeshletTests()
 {
     test::TestSuite suite("Meshlets");
-    suite.Add("Every triangle appears exactly once", TestEveryTriangleExactlyOnce)
+    suite.Add("Static mesh LODs preserve source and rebuild from kmesh", TestAutomaticLods)
+        .Add("LOD error, distance, projection and scale", TestLodProjection)
+        .Add("Every triangle appears exactly once", TestEveryTriangleExactlyOnce)
         .Add("Empty and malformed input", TestEmptyAndMalformedInput)
         .Add("Degenerate triangles are dropped", TestDegenerateTriangles)
         .Add("Zero-area meshlet keeps conservative bounds", TestZeroAreaMeshletKeepsConservativeBounds)

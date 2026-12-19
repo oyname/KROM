@@ -537,6 +537,12 @@ void GpuResourceRuntime::Shutdown()
             m_device->DestroyBuffer(entry.indexBuffer);
         }
     }
+    for (auto& [key, level] : m_lodIndexCache)
+    {
+        TrackRelease(uint64_t(level.count) * sizeof(uint32_t), m_device->QueryBufferAllocation(level.buffer));
+        m_device->DestroyBuffer(level.buffer);
+    }
+    m_lodIndexCache.clear();
     m_meshCache.clear();
     m_meshletCache.clear();
     m_retiringMeshletRanges.clear();
@@ -572,6 +578,23 @@ void GpuResourceRuntime::BeginFrame(uint64_t completedFenceValue, IFence* frameF
     // its execution, which clears them). Entries of the meshlet pool would point at
     // data that never arrived and the pool buffers' states would be off, from the
     // very next lookup on: drop the pool now.
+    auto& pendingCopies = m_frameSlots[m_currentFrameSlot].pendingBufferUploads;
+    // A cancelled frame may have cached an index buffer whose upload never
+    // ran. Only discard those buffers, leaving other resident levels intact.
+    if (!pendingCopies.empty() && !m_lodIndexCache.empty())
+    {
+        std::erase_if(m_lodIndexCache, [&](const auto& pair) {
+            const auto& level = pair.second;
+            if (!std::erase_if(pendingCopies, [&](const PendingBufferUpload& copy) {
+                return copy.destinationBuffer == level.buffer;
+            }))
+                return false;
+            TrackRelease(uint64_t(level.count) * sizeof(uint32_t), m_device->QueryBufferAllocation(level.buffer));
+            ScheduleDestroy(level.buffer, GetRetirementFenceForCurrentFrame());
+            --m_stats.liveMeshBuffers;
+            return true;
+        });
+    }
     DiscardMeshletPoolIfCopiesPending(m_frameSlots[m_currentFrameSlot]);
 
     m_currentFrameSlot = static_cast<uint32_t>((m_currentFrameSlot + 1u) % m_frameSlots.size());
@@ -1330,6 +1353,8 @@ const GpuResourceRuntime::GpuMeshEntry* GpuResourceRuntime::GetOrUploadMeshImpl(
     vbDesc.stride       = stride;
     vbDesc.type         = BufferType::Vertex;
     vbDesc.usage        = ResourceUsage::VertexBuffer;
+    if (m_device->MaxMeshTaskGroups() && !sub.meshlets.Empty() && vbDesc.byteSize <= m_device->GetMaxShaderBufferBytes())
+        vbDesc.usage = vbDesc.usage | ResourceUsage::ShaderResource;
     vbDesc.access       = MemoryAccess::GpuOnly;
     vbDesc.initialState = ResourceState::CopyDest;
     vbDesc.debugName    = meshAsset->debugName + "_VB";
@@ -1706,7 +1731,7 @@ GpuResourceRuntime::MeshletGrowResult GpuResourceRuntime::GrowMeshletPool(
 }
 
 const GpuResourceRuntime::GpuMeshletEntry* GpuResourceRuntime::GetOrUploadMeshlets(
-    MeshHandle mesh, uint32_t submeshIndex, assets::AssetRegistry& registry)
+    MeshHandle mesh, uint32_t submeshIndex, assets::AssetRegistry& registry, uint32_t lod)
 {
     if (!RequireRenderThread("GetOrUploadMeshlets"))
         return nullptr;
@@ -1717,7 +1742,7 @@ const GpuResourceRuntime::GpuMeshletEntry* GpuResourceRuntime::GetOrUploadMeshle
     if (!meshAsset || submeshIndex >= meshAsset->submeshes.size())
         return nullptr;
 
-    const uint64_t key = (static_cast<uint64_t>(mesh.value) << 32u) | submeshIndex;
+    const MeshletUploadRequest key{mesh, submeshIndex, lod};
     auto it = m_meshletCache.find(key);
     if (it != m_meshletCache.end() && it->second.uploaded
         && it->second.geometryRevision == meshAsset->geometryRevision
@@ -1731,7 +1756,10 @@ const GpuResourceRuntime::GpuMeshletEntry* GpuResourceRuntime::GetOrUploadMeshle
         m_meshletCache.erase(it);
     }
 
-    const assets::SubMeshMeshlets& src = meshAsset->submeshes[submeshIndex].meshlets;
+    const auto& sub = meshAsset->submeshes[submeshIndex];
+    if (lod > sub.lods.size())
+        return nullptr;
+    const auto& src = lod ? sub.lods[lod - 1u].meshlets : sub.meshlets;
     if (src.Empty() || src.meshletVertices.empty() || src.meshletTriangles.empty()
         || src.bounds.size() != src.meshlets.size()
         || (src.meshletTriangles.size() & 3u) != 0u
@@ -1829,8 +1857,14 @@ const GpuResourceRuntime::GpuMeshletEntry* GpuResourceRuntime::GetOrUploadMeshle
     entry.meshletCount = meshletCount;
     entry.vertexRefCount = vertexCount;
     entry.triangleWords = triangleWords;
+    entry.fitsMeshShader = true;
     for (const assets::Meshlet& m : src.meshlets)
+    {
         entry.triangleCount += m.triangleCount;
+        if (!m.vertexCount || m.vertexCount > assets::kMeshletMaxVertices ||
+            !m.triangleCount || m.triangleCount > assets::kMeshletMaxTriangles)
+            entry.fitsMeshShader = false;
+    }
     entry.poolGeneration = pool.generation;
     entry.geometryRevision = meshAsset->geometryRevision;
     entry.uploaded = true;
@@ -1843,45 +1877,82 @@ const GpuResourceRuntime::GpuMeshletEntry* GpuResourceRuntime::GetOrUploadMeshle
     return &cached;
 }
 
-void GpuResourceRuntime::RequestMeshletUpload(MeshHandle mesh, uint32_t submeshIndex)
+GpuResourceRuntime::LodIndexBuffer GpuResourceRuntime::GetOrUploadLodIndices(
+    MeshHandle mesh, uint32_t submeshIndex, uint32_t lod, const assets::AssetRegistry& registry)
+{
+    if (!lod || !mesh.IsValid() || !m_device || !RequireRenderThread("GetOrUploadLodIndices"))
+        return {};
+    const auto* asset = registry.meshes.Get(mesh);
+    if (!asset || submeshIndex >= asset->submeshes.size())
+        return {};
+    const auto& levels = asset->submeshes[submeshIndex].lods;
+    if (lod > levels.size())
+        return {};
+    const MeshletUploadRequest key{mesh, submeshIndex, lod};
+    auto it = m_lodIndexCache.find(key);
+    if (it != m_lodIndexCache.end() && it->second.revision == asset->geometryRevision)
+        return it->second;
+    const auto& indices = levels[lod - 1u].indices;
+    if (indices.empty() || indices.size() > UINT32_MAX / sizeof(uint32_t))
+        return {};
+    BufferDesc desc{};
+    desc.byteSize = indices.size() * sizeof(uint32_t);
+    desc.stride = sizeof(uint32_t);
+    desc.type = BufferType::Index;
+    desc.usage = ResourceUsage::IndexBuffer;
+    desc.access = MemoryAccess::GpuOnly;
+    desc.initialState = ResourceState::CopyDest;
+    desc.debugName = asset->debugName + "_LOD" + std::to_string(lod);
+    const auto buffer = m_device->CreateBuffer(desc);
+    if (!buffer.IsValid())
+        return {};
+    if (!EnqueueBufferUpload(buffer, indices.data(), static_cast<size_t>(desc.byteSize), 0u,
+                             ResourceState::IndexBuffer, desc.debugName.c_str()))
+    {
+        m_device->DestroyBuffer(buffer);
+        return {};
+    }
+    if (it != m_lodIndexCache.end())
+    {
+        const auto& old = it->second;
+        TrackRelease(uint64_t(old.count) * sizeof(uint32_t), m_device->QueryBufferAllocation(old.buffer));
+        ScheduleDestroy(old.buffer, GetRetirementFenceForCurrentFrame());
+    }
+    else
+        ++m_stats.liveMeshBuffers;
+    TrackAllocation(desc.byteSize, m_device->QueryBufferAllocation(buffer));
+    return m_lodIndexCache[key] = {buffer, static_cast<uint32_t>(indices.size()), asset->geometryRevision};
+}
+
+void GpuResourceRuntime::RequestMeshletUpload(MeshHandle mesh, uint32_t submeshIndex, uint32_t lod)
 {
     if (!mesh.IsValid())
         return;
-    const uint64_t key = (static_cast<uint64_t>(mesh.value) << 32u) | submeshIndex;
     std::lock_guard<std::mutex> lock(m_meshletRequestMutex);
-    m_meshletUploadRequests.push_back(key);
+    m_meshletUploadRequests.push_back({mesh, submeshIndex, lod});
 }
 
 std::vector<GpuResourceRuntime::MeshletUploadRequest> GpuResourceRuntime::ConsumeMeshletUploadRequests()
 {
-    std::vector<uint64_t> keys;
+    std::vector<MeshletUploadRequest> requests;
     {
         std::lock_guard<std::mutex> lock(m_meshletRequestMutex);
-        keys.swap(m_meshletUploadRequests);
+        requests.swap(m_meshletUploadRequests);
     }
-    std::sort(keys.begin(), keys.end());
-    keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
-    std::vector<MeshletUploadRequest> requests;
-    requests.reserve(keys.size());
-    for (const uint64_t key : keys)
-    {
-        MeshletUploadRequest request{};
-        request.mesh.value = static_cast<uint32_t>(key >> 32u);
-        request.submeshIndex = static_cast<uint32_t>(key & 0xFFFFFFFFu);
-        requests.push_back(request);
-    }
+    std::sort(requests.begin(), requests.end());
+    requests.erase(std::unique(requests.begin(), requests.end()), requests.end());
     return requests;
 }
 
 const GpuResourceRuntime::GpuMeshletEntry* GpuResourceRuntime::FindMeshlets(
-    MeshHandle mesh, uint32_t submeshIndex, const assets::AssetRegistry& registry) const
+    MeshHandle mesh, uint32_t submeshIndex, const assets::AssetRegistry& registry, uint32_t lod) const
 {
     if (!mesh.IsValid())
         return nullptr;
     const auto* meshAsset = registry.meshes.Get(mesh);
     if (!meshAsset || submeshIndex >= meshAsset->submeshes.size())
         return nullptr;
-    const uint64_t key = (static_cast<uint64_t>(mesh.value) << 32u) | submeshIndex;
+    const MeshletUploadRequest key{mesh, submeshIndex, lod};
     const auto it = m_meshletCache.find(key);
     if (it == m_meshletCache.end() || !it->second.uploaded ||
         it->second.geometryRevision != meshAsset->geometryRevision ||

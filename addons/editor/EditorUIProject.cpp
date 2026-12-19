@@ -873,6 +873,17 @@ static void DrawViewportViewMenu(EditorFrameContext& ctx)
     ImGui::MenuItem(Translate("toolbar.preview"), nullptr, &state.showCameraPreview);
     ImGui::SetItemTooltip("%s", Translate("toolbar.preview_tip"));
     ImGui::MenuItem(Translate("settings.show_performance"), nullptr, &state.showPerfOverlay);
+    if (ImGui::BeginMenu(Translate("settings.perf_position")))
+    {
+        auto position = [](const char* axis, float& fraction) {
+            float percent = fraction * 100.f;
+            if (value_ui::SliderFloat(axis, &percent, 0.f, 100.f, "%.0f%%", ImGuiSliderFlags_AlwaysClamp))
+                fraction = percent / 100.f;
+        };
+        position("X", state.perfOverlayX);
+        position("Y", state.perfOverlayY);
+        ImGui::EndMenu();
+    }
 
     ImGui::SeparatorText(Translate("toolbar.particles"));
     ImGui::MenuItem(Translate("view.play_particles"), nullptr, &state.playAllParticles);
@@ -1776,6 +1787,14 @@ static void DrawProjectRenderSettings(EditorFrameContext& ctx)
         SettingsHint("quality.hint");
     }, "settings.rendering_runtime_hint");
 
+    SettingsSection("##settings_geometry", "mesh_lod.title", ICON_LC_BOX, [&] {
+        if (value_ui::Checkbox(TranslateLabel("mesh_lod.automatic", "Automatic LOD").c_str(),
+                               &rendering.automaticMeshLod))
+            ctx.meshLodPreview = rendering.automaticMeshLod;
+        ImGui::SetItemTooltip("%s", Translate("mesh_lod.tip"));
+        SettingsHint("mesh_lod.hint");
+    });
+
     // Shadow maps: resolution and filter for all lights (part of the quality
     // level, as in Unity/Unreal); lights keep distance, cascades, bias.
     SettingsSection("##settings_shadows", "shadow_quality.title", ICON_LC_SUN, [&] {
@@ -2269,7 +2288,10 @@ void DrawProjectSettingsDialog(EditorFrameContext& ctx)
     if (!ImGui::BeginPopupModal(title.c_str(),
                                 &dialogOpen,
                                 ImGuiWindowFlags_NoCollapse))
+    {
+        ctx.meshLodPreview.reset();
         return;
+    }
 
     static int page = 0;
     static std::array<char, 64> search{};
@@ -2313,7 +2335,10 @@ void DrawProjectSettingsDialog(EditorFrameContext& ctx)
     ImGui::SameLine(0.f, spacing);
     if (EditorActionButton(LocalizedLabel("common.close").c_str(), buttonSize) ||
         (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !ImGui::IsAnyItemActive()))
+    {
+        ctx.meshLodPreview.reset();
         ImGui::CloseCurrentPopup();
+    }
 
     if (g_requestExportDialog)
     {

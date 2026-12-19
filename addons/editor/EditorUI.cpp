@@ -1736,7 +1736,28 @@ void DrawEditorPanels(EditorFrameContext& ctx)
     }
     DrawProfilerWindow(ctx, g_uiTimings);
     DrawAssistantWindow(ctx);
-    DrawPerfMiniOverlay(ctx);
+    if (ctx.state.showPerfOverlay)
+    {
+        // The profiler uses the scene origin as its anchor. Supply the active
+        // view's anchor just for this draw, preserving the picking rectangle.
+        const bool game = ctx.gameViewVisible && (ctx.playActive || !ctx.sceneViewVisible);
+        const auto* overlay = ImGui::FindWindowByName("##perfoverlay");
+        const auto savedX = ctx.sceneViewX;
+        const auto savedY = ctx.sceneViewY;
+        const bool savedValid = ctx.sceneViewRectValid;
+        if (overlay && (game || savedValid))
+        {
+            ctx.sceneViewRectValid = true;
+            ctx.sceneViewX = (game ? ctx.gameViewX : savedX) + PerfOverlayOffset(
+                game ? ctx.gameViewWidth : ctx.sceneViewWidth, overlay->Size.x, ctx.state.perfOverlayX);
+            ctx.sceneViewY = (game ? ctx.gameViewY : savedY) + PerfOverlayOffset(
+                game ? ctx.gameViewHeight : ctx.sceneViewHeight, overlay->Size.y, ctx.state.perfOverlayY);
+        }
+        DrawPerfMiniOverlay(ctx);
+        ctx.sceneViewX = savedX;
+        ctx.sceneViewY = savedY;
+        ctx.sceneViewRectValid = savedValid;
+    }
     DrawEditorStatusBar(ctx);
 
     if (!ImGui::IsAnyItemActive() && !ImGui::IsMouseDown(ImGuiMouseButton_Left))

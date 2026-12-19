@@ -1,3 +1,4 @@
+// KROM_MESH_VARIANT_UNLIT
 // =============================================================================
 // KROM Engine — shaders/quad_unlit.vs.hlsl
 // Vertex Shader: Unlit Quad (HLSL)

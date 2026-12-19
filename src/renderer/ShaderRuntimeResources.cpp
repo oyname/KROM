@@ -13,6 +13,8 @@ ShaderStageMask ShaderRuntime::ToStageMask(assets::ShaderStage stage) noexcept
     case assets::ShaderStage::Geometry: return ShaderStageMask::Geometry;
     case assets::ShaderStage::Hull: return ShaderStageMask::Hull;
     case assets::ShaderStage::Domain: return ShaderStageMask::Domain;
+    case assets::ShaderStage::Task: return ShaderStageMask::Task;
+    case assets::ShaderStage::Mesh: return ShaderStageMask::Mesh;
     default: return ShaderStageMask::None;
     }
 }

@@ -2,6 +2,8 @@
 #include "TestFramework.hpp"
 
 #include "addons/editor/EditorComponents.hpp"
+#include "addons/editor/EditorIcons.hpp"
+#include "addons/editor/EditorLocalization.hpp"
 #include "addons/editor/EditorUIInternal.hpp"
 #include "assets/AssetRegistry.hpp"
 #include "ecs/Components.hpp"
@@ -156,11 +158,81 @@ static void TestEditorCloseAsksAboutUnsavedScene(test::TestContext& ctx)
     ImGui::SetCurrentContext(previous);
 }
 
+static void TestProjectLodPreview(test::TestContext& ctx)
+{
+    ComponentMetaRegistry meta;
+    RegisterCoreComponents(meta);
+    RegisterEditorComponents(meta);
+    World world(meta);
+    MaterialSystem materials;
+    assets::AssetRegistry registry;
+    EditorState state;
+    EditorFrameContext editor{world, materials, registry, state};
+    editor.currentProjectName = "Project";
+    editor.playActive = true;
+    editor.drawIndirectAvailable = false;
+    ProjectSettings saved;
+    editor.resetProjectSettingsDraft = [&] { editor.projectSettings = saved; };
+    editor.saveProjectSettings = [&](const ProjectSettings& draft) {
+        saved = draft;
+        return true;
+    };
+
+    auto* previous = ImGui::GetCurrentContext();
+    auto* gui = ImGui::CreateContext();
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = {1280.f, 900.f};
+    io.DeltaTime = 1.f / 60.f;
+    unsigned char* pixels = nullptr;
+    int width = 0, height = 0;
+    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    const auto frame = [&] {
+        ImGui::NewFrame();
+        ui::DrawProjectSettingsDialog(editor);
+        ImGui::Render();
+    };
+    const auto activate = [&](ImGuiID id) {
+        ImGui::ActivateItemByID(id);
+        frame();
+        frame();
+    };
+    state.settingsWindowOpen = true;
+    frame();
+    frame();
+    ImGuiWindow* dialog = ImGui::FindWindowByName("###ProjectSettings");
+    CHECK(ctx, dialog && dialog->DC.ChildWindows.Size >= 2);
+    if (dialog && dialog->DC.ChildWindows.Size >= 2)
+    {
+        const std::string page = std::string(ICON_LC_SUN "   ") + Translate("settings.rendering") + "##page2";
+        activate(dialog->DC.ChildWindows[0]->GetID(page.c_str()));
+        const auto pageId = dialog->DC.ChildWindows[1]->GetID("settings.rendering");
+        const auto checkbox = ImHashStr("###Automatic LOD", 0, pageId);
+        activate(checkbox);
+        CHECK(ctx, editor.meshLodPreview.has_value() && !*editor.meshLodPreview);
+        CHECK(ctx, !editor.projectSettings.rendering.automaticMeshLod);
+        CHECK(ctx, saved.rendering.automaticMeshLod);
+        activate(dialog->GetID("###common.close"));
+        CHECK(ctx, !editor.meshLodPreview.has_value() && saved.rendering.automaticMeshLod);
+        state.settingsWindowOpen = true;
+        frame();
+        frame();
+        CHECK(ctx, editor.projectSettings.rendering.automaticMeshLod);
+        activate(checkbox);
+        activate(dialog->GetID("###settings.apply"));
+        activate(dialog->GetID("###common.close"));
+        CHECK(ctx, !editor.meshLodPreview.has_value() && !saved.rendering.automaticMeshLod);
+    }
+    ImGui::DestroyContext(gui);
+    ImGui::SetCurrentContext(previous);
+}
+
 } // namespace
 
 int RunEditorCloseTests()
 {
     test::TestSuite suite("EditorClose");
     suite.Add("Closing the editor asks about unsaved changes", TestEditorCloseAsksAboutUnsavedScene);
+    suite.Add("Project LOD preview in Play is discarded on Close unless applied", TestProjectLodPreview);
     return suite.Run();
 }

@@ -483,7 +483,8 @@ PipelineHandle ShaderRuntime::ResolvePipelineForPass(const IShaderMaterialSource
                                                      MaterialHandle material,
                                                      MaterialGpuState& state,
                                                      RenderPassID pass,
-                                                     SceneDepthMode depthMode)
+                                                     SceneDepthMode depthMode,
+                                                     const MeshShaderPair* mesh)
 {
     // Per-Pass-Cache: verhindert BuildPipelineDescForPass + heap-alloc pro Draw.
     const bool shadowPassKey = pass == StandardRenderPasses::Shadow();
@@ -503,7 +504,7 @@ PipelineHandle ShaderRuntime::ResolvePipelineForPass(const IShaderMaterialSource
         (extraColorCount << 24u) | (static_cast<uint32_t>(depthMode) << 28u) |
         (pass == StandardRenderPasses::EditorGizmo() ? static_cast<uint32_t>(m_editorGizmoColorFormat) << 8u : 0u);
     const auto cachedIt = state.resolvedPipelines.find(passKey);
-    if (cachedIt != state.resolvedPipelines.end())
+    if (!mesh && cachedIt != state.resolvedPipelines.end())
         return cachedIt->second;
 
     const MaterialDesc* desc = materials.GetDesc(material);
@@ -638,6 +639,16 @@ PipelineHandle ShaderRuntime::ResolvePipelineForPass(const IShaderMaterialSource
     }
 
     PipelineDesc pd = BuildPipelineDescForPass(materials, material, vs, ps, pass);
+    if (mesh)
+    {
+        if (!mesh->task.IsValid() || !mesh->mesh.IsValid() || !m_device->MaxMeshTaskGroups())
+            return PipelineHandle::Invalid();
+        for (auto& stage : pd.shaderStages)
+            if (stage.stage == ShaderStageMask::Vertex)
+                stage = { mesh->mesh, ShaderStageMask::Mesh, "main" };
+        pd.shaderStages.push_back({ mesh->task, ShaderStageMask::Task, "main" });
+        pd.vertexLayout = {};
+    }
     pd.sampleCount = sampleCount;
     if (pass == StandardRenderPasses::EditorGizmo() && m_editorGizmoColorFormat != Format::Unknown)
         pd.colorFormat = m_editorGizmoColorFormat;
@@ -661,7 +672,7 @@ PipelineHandle ShaderRuntime::ResolvePipelineForPass(const IShaderMaterialSource
     }
     const PipelineKey key = PipelineKey::From(pd, pass);
     const PipelineHandle handle = m_pipelineCache.GetOrCreate(key, [this, &pd](const PipelineKey&) { return m_device->CreatePipeline(pd); });
-    if (cacheResult)
+    if (cacheResult && !mesh)
         state.resolvedPipelines.emplace(passKey, handle);
     return handle;
 }
@@ -912,7 +923,8 @@ bool ShaderRuntime::BindMaterialWithRange(ICommandList& cmd,
                                           BufferBinding perPassBinding,
                                           const PerObjectConstants* perObjectConstants,
                                           RenderPassID passOverride,
-                                          SceneDepthMode depthMode)
+                                          SceneDepthMode depthMode,
+                                          const MeshShaderPair* mesh)
 {
     if (!m_device)
         return false;
@@ -934,7 +946,7 @@ bool ShaderRuntime::BindMaterialWithRange(ICommandList& cmd,
     }
 
     MaterialGpuState& state = it->second;
-    const PipelineHandle pipeline = ResolvePipelineForPass(materials, material, state, passOverride, depthMode);
+    const PipelineHandle pipeline = ResolvePipelineForPass(materials, material, state, passOverride, depthMode, mesh);
     if (!pipeline.IsValid())
         return false;
     if (depthMode != SceneDepthMode::Material)
@@ -943,7 +955,7 @@ bool ShaderRuntime::BindMaterialWithRange(ICommandList& cmd,
             ? SceneDepthMode::ReadOnly : SceneDepthMode::Prepass;
         // Async shader compilation can leave either pipeline pending. Draw both
         // passes together so an unshaded depth writer cannot hide other draws.
-        if (!ResolvePipelineForPass(materials, material, state, passOverride, pairedMode).IsValid())
+        if (!ResolvePipelineForPass(materials, material, state, passOverride, pairedMode, mesh).IsValid())
             return false;
     }
 

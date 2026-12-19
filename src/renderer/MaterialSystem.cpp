@@ -638,6 +638,10 @@ PipelineKey PipelineKey::From(const PipelineDesc& desc, RenderPassID pass) noexc
             key.fragmentShader = stage.handle.value;
         else if (stage.stage == ShaderStageMask::Compute)
             key.computeShader = stage.handle.value;
+        else if (stage.stage == ShaderStageMask::Task)
+            key.taskShader = stage.handle.value;
+        else if (stage.stage == ShaderStageMask::Mesh)
+            key.meshShader = stage.handle.value;
     }
 
     key.fillMode = static_cast<uint8_t>(desc.rasterizer.fillMode);

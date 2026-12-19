@@ -150,6 +150,8 @@ std::string StageToGlslangSuffix(assets::ShaderStage stage)
     case assets::ShaderStage::Geometry: return ".geom.glsl";
     case assets::ShaderStage::Hull:     return ".tesc.glsl";
     case assets::ShaderStage::Domain:   return ".tese.glsl";
+    case assets::ShaderStage::Task:   return ".task.glsl";
+    case assets::ShaderStage::Mesh:   return ".mesh.glsl";
     default:                            return ".glsl";
     }
 }
@@ -166,6 +168,8 @@ std::string StageToToolExtension(assets::ShaderStage stage, assets::ShaderSource
         case assets::ShaderStage::Geometry: return ".geom.hlsl";
         case assets::ShaderStage::Hull:     return ".tesc.hlsl";
         case assets::ShaderStage::Domain:   return ".tese.hlsl";
+        case assets::ShaderStage::Task:   return ".task.hlsl";
+        case assets::ShaderStage::Mesh:   return ".mesh.hlsl";
         default:                            return ".shader.hlsl";
         }
     }
@@ -982,6 +986,12 @@ static bool CompileBackendArtifact(const assets::ShaderAsset& asset,
                                    assets::CompiledShaderArtifact& outCompiled,
                                    std::string* outError)
 {
+    if ((asset.stage == assets::ShaderStage::Task || asset.stage == assets::ShaderStage::Mesh) &&
+        target != assets::ShaderTargetProfile::Vulkan_SPIRV)
+    {
+        SetError(outError, "Task and mesh stages require the Vulkan shader target");
+        return false;
+    }
     switch (target)
     {
     case assets::ShaderTargetProfile::Vulkan_SPIRV:

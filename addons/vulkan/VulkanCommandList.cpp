@@ -103,6 +103,8 @@ VkShaderStageFlags ToVkStageFlags(ShaderStageMask mask) noexcept
     if (HasFlag(mask, ShaderStageMask::Geometry)) flags |= VK_SHADER_STAGE_GEOMETRY_BIT;
     if (HasFlag(mask, ShaderStageMask::Hull))     flags |= VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT;
     if (HasFlag(mask, ShaderStageMask::Domain))   flags |= VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT;
+    if (HasFlag(mask, ShaderStageMask::Task))   flags |= VK_SHADER_STAGE_TASK_BIT_EXT;
+    if (HasFlag(mask, ShaderStageMask::Mesh))   flags |= VK_SHADER_STAGE_MESH_BIT_EXT;
     return flags;
 }
 
@@ -1827,6 +1829,15 @@ void VulkanCommandList::DrawIndirect(BufferHandle args, uint64_t byteOffset, uin
     m_draws += drawCount;
 }
 
+void VulkanCommandList::DrawMeshTasks(uint32_t groups)
+{
+    if (!m_recording || !groups || groups > m_device->MaxMeshTaskGroups())
+        return;
+    FlushDescriptors();
+    m_device->DrawMeshTasksProc()(GetCurrentFrameContext().commandBuffer, groups, 1u, 1u);
+    ++m_draws;
+}
+
 void VulkanCommandList::DrawIndexedIndirect(BufferHandle args, uint64_t byteOffset, uint32_t drawCount, uint32_t stride)
 {
     MarkBufferUsage(args);   // a later upload into it must wait for this draw
@@ -1868,7 +1879,9 @@ void VulkanCommandList::Dispatch(uint32_t groupsX, uint32_t groupsY, uint32_t gr
     vkCmdPipelineBarrier(cmd,
                          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-                             VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+                             VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT |
+                             (m_device->MaxMeshTaskGroups() ? VK_PIPELINE_STAGE_TASK_SHADER_BIT_EXT |
+                                                               VK_PIPELINE_STAGE_MESH_SHADER_BIT_EXT : 0u),
                          0u,
                          1u, &uavBarrier,
                          0u, nullptr,
@@ -1889,8 +1902,8 @@ void VulkanCommandList::TransitionResource(BufferHandle buffer, ResourceState be
         return;
 
     VkBufferMemoryBarrier barrier{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER };
-    barrier.srcAccessMask = ToVkAccessFlags(beforeState);
-    barrier.dstAccessMask = ToVkAccessFlags(after);
+    barrier.srcAccessMask = BufferAccess(beforeState, m_device->MaxMeshTaskGroups() != 0);
+    barrier.dstAccessMask = BufferAccess(after, m_device->MaxMeshTaskGroups() != 0);
     barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.buffer = entry->buffer;
@@ -1898,8 +1911,8 @@ void VulkanCommandList::TransitionResource(BufferHandle buffer, ResourceState be
     barrier.size = entry->byteSize;
 
     vkCmdPipelineBarrier(GetCurrentFrameContext().commandBuffer,
-                         ToVkPipelineStage(beforeState),
-                         ToVkPipelineStage(after),
+                         BufferStages(beforeState, m_device->MaxMeshTaskGroups() != 0),
+                         BufferStages(after, m_device->MaxMeshTaskGroups() != 0),
                          0u,
                          0u, nullptr,
                          1u, &barrier,
@@ -2036,7 +2049,7 @@ void VulkanCommandList::ReleaseQueueOwnership(BufferHandle buffer, QueueType dst
         return;
 
     VkBufferMemoryBarrier barrier{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER };
-    barrier.srcAccessMask = ToVkAccessFlags(state);
+    barrier.srcAccessMask = BufferAccess(state, m_device->MaxMeshTaskGroups() != 0);
     barrier.dstAccessMask = 0u;
     barrier.srcQueueFamilyIndex = srcFamily;
     barrier.dstQueueFamilyIndex = dstFamily;
@@ -2045,7 +2058,7 @@ void VulkanCommandList::ReleaseQueueOwnership(BufferHandle buffer, QueueType dst
     barrier.size = entry->byteSize;
 
     vkCmdPipelineBarrier(GetCurrentFrameContext().commandBuffer,
-                         ToVkPipelineStage(state),
+                         BufferStages(state, m_device->MaxMeshTaskGroups() != 0),
                          VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
                          0u,
                          0u, nullptr,
@@ -2071,7 +2084,7 @@ void VulkanCommandList::AcquireQueueOwnership(BufferHandle buffer, QueueType src
 
     VkBufferMemoryBarrier barrier{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER };
     barrier.srcAccessMask = 0u;
-    barrier.dstAccessMask = ToVkAccessFlags(state);
+    barrier.dstAccessMask = BufferAccess(state, m_device->MaxMeshTaskGroups() != 0);
     barrier.srcQueueFamilyIndex = srcFamily;
     barrier.dstQueueFamilyIndex = dstFamily;
     barrier.buffer = entry->buffer;
@@ -2080,7 +2093,7 @@ void VulkanCommandList::AcquireQueueOwnership(BufferHandle buffer, QueueType src
 
     vkCmdPipelineBarrier(GetCurrentFrameContext().commandBuffer,
                          VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                         ToVkPipelineStage(state),
+                         BufferStages(state, m_device->MaxMeshTaskGroups() != 0),
                          0u,
                          0u, nullptr,
                          1u, &barrier,

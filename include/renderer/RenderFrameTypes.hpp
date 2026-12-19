@@ -56,6 +56,7 @@ struct RenderView
     bool enableSelectionOutline = true;
     // Screen-space reflections (SSR add-on); off for captures and previews.
     bool enableScreenSpaceReflections = true;
+    float meshLodErrorPixels = 0.75f; // 0 keeps the original geometry
 };
 
 struct RenderPassTiming
@@ -105,6 +106,10 @@ struct RenderStats
     uint32_t instancedDraws = 0u;
     uint32_t instancedObjects = 0u;
     uint32_t instancingSavedDraws = 0u;
+    uint64_t lodFullTriangles = 0u;    // opaque, before GPU visibility tests
+    uint64_t lodTriangles = 0u;
+    uint32_t lodReduced = 0u;
+    uint32_t lodInstanced = 0u;
     uint32_t graphPassCount = 0u;
     uint32_t graphTransitionCount = 0u;
     uint32_t pooledTransientTargets = 0u;

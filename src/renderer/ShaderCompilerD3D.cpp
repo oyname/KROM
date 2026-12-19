@@ -174,6 +174,8 @@ std::string GetHlslTargetProfile(assets::ShaderStage stage, assets::ShaderTarget
     case assets::ShaderStage::Geometry: suffix = target == assets::ShaderTargetProfile::DirectX12_SM6 ? "gs_6_0" : "gs_5_0"; break;
     case assets::ShaderStage::Hull:     suffix = target == assets::ShaderTargetProfile::DirectX12_SM6 ? "hs_6_0" : "hs_5_0"; break;
     case assets::ShaderStage::Domain:   suffix = target == assets::ShaderTargetProfile::DirectX12_SM6 ? "ds_6_0" : "ds_5_0"; break;
+    case assets::ShaderStage::Task: return "as_6_5";
+    case assets::ShaderStage::Mesh: return "ms_6_5";
     }
     return suffix;
 }

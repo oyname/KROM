@@ -4,6 +4,8 @@
 #include "TestFramework.hpp"
 #include "addons/forward/GpuOcclusion.hpp"
 #include "addons/forward/MeshletCull.hpp"
+#include "addons/forward/MeshletDraw.hpp"
+#include "addons/vulkan/VulkanMeshShader.hpp"
 #include "addons/hiz/HiZ.hpp"
 #include "addons/null/NullDevice.hpp"
 #include "assets/AssetRegistry.hpp"
@@ -902,6 +904,95 @@ void TestMeshletCullHiZ(test::TestContext& ctx)
     CHECK(ctx, mc::MeshletCullCpu(m, b, world, 1.0f, true, view) == mc::MeshletCullResult::Visible);
 }
 
+void TestMeshPathSelection(test::TestContext& ctx)
+{
+    struct Limits
+    {
+        uint32_t maxMeshOutputVertices = 64u, maxMeshOutputPrimitives = 124u, maxMeshOutputComponents = 32u;
+        uint32_t meshOutputPerVertexGranularity = 32u, meshOutputPerPrimitiveGranularity = 32u;
+        uint32_t maxMeshOutputMemorySize = 16384u, maxMeshPayloadAndOutputMemorySize = 16384u;
+        uint32_t maxTaskWorkGroupSize[1] = {32u}, maxTaskWorkGroupInvocations = 32u;
+        uint32_t maxMeshWorkGroupSize[1] = {32u}, maxMeshWorkGroupInvocations = 32u;
+        uint32_t maxMeshWorkGroupCount[1] = {32u}, maxMeshWorkGroupTotalCount = 32u;
+        uint32_t maxTaskPayloadSize = 136u, maxTaskSharedMemorySize = 4u;
+        uint32_t maxTaskPayloadAndSharedMemorySize = 140u, maxMeshPayloadAndSharedMemorySize = 136u;
+        uint32_t maxTaskWorkGroupCount[1] = {4u}, maxTaskWorkGroupTotalCount = 3u;
+    } p;
+    using engine::renderer::vulkan::MeshTaskGroupLimit;
+    CHECK_EQ(ctx, MeshTaskGroupLimit(true, true, p), 3u);
+    CHECK_EQ(ctx, MeshTaskGroupLimit(false, true, p), 0u);
+    CHECK_EQ(ctx, MeshTaskGroupLimit(true, false, p), 0u);
+    CHECK_EQ(ctx, MeshTaskGroupLimit(false, false, p), 0u);
+    for (auto field : { &Limits::maxMeshOutputVertices, &Limits::maxMeshOutputPrimitives,
+                         &Limits::maxTaskPayloadSize, &Limits::maxMeshWorkGroupInvocations,
+                         &Limits::maxTaskPayloadAndSharedMemorySize })
+    {
+        auto reduced = p;
+        --(reduced.*field);
+        CHECK_EQ(ctx, MeshTaskGroupLimit(true, true, reduced), 0u);
+    }
+    p.meshOutputPerVertexGranularity = 256u;
+    CHECK_EQ(ctx, MeshTaskGroupLimit(true, true, p), 0u);
+    using Mode = mc::MeshletPath;
+    CHECK(ctx, mc::PreferIndexedLod(Mode::Auto, 1u, 3072u));
+    CHECK(ctx, !mc::PreferIndexedLod(Mode::Auto, 1u, 3075u));
+    CHECK(ctx, !mc::PreferIndexedLod(Mode::Auto, 0u, 3072u));
+    CHECK(ctx, !mc::PreferIndexedLod(Mode::Mesh, 2u, 96u));
+    CHECK(ctx, !mc::PreferIndexedLod(Mode::Compute, 2u, 96u));
+    CHECK_EQ(ctx, mc::MeshDrawGroups(Mode::Auto, 32u, 1u), 1u);
+    CHECK_EQ(ctx, mc::MeshDrawGroups(Mode::Mesh, 33u, 1u), 0u);
+    CHECK_EQ(ctx, mc::MeshDrawGroups(Mode::Mesh, 33u, 2u), 2u);
+    CHECK_EQ(ctx, mc::MeshDrawGroups(Mode::Mesh, 1u, 0u), 0u);
+    CHECK_EQ(ctx, mc::MeshDrawGroups(Mode::Compute, 10u, 1u), 0u);
+    CHECK_EQ(ctx, mc::MeshDrawGroups(Mode::Direct, 10u, 1u), 0u);
+    CHECK_EQ(ctx, mc::MeshDrawGroups(Mode::Auto, 0u, 1u), 0u);
+    CHECK_EQ(ctx, mc::MeshDrawGroups(Mode::Mesh, ~0u, ~0u), 1u << 27u);
+
+    VertexLayout layout{};
+    layout.bindings.push_back({ 0u, 48u });
+    layout.attributes = { { VertexSemantic::Position, Format::RGB32_FLOAT, 0u, 0u },
+                          { VertexSemantic::Normal, Format::RGB32_FLOAT, 0u, 12u },
+                          { VertexSemantic::Tangent, Format::RGBA32_FLOAT, 0u, 24u },
+                          { VertexSemantic::TexCoord0, Format::RG32_FLOAT, 0u, 40u } };
+    uint32_t uv = 0u;
+    CHECK_EQ(ctx, mc::MeshVertexVariant("// KROM_MESH_VARIANT_PBR", layout, 48u, uv), 1u);
+    CHECK_EQ(ctx, uv, 40u);
+    CHECK_EQ(ctx, mc::MeshVertexVariant("custom", layout, 48u, uv), 0u);
+    layout.attributes.back().offset = 44u;
+    CHECK_EQ(ctx, mc::MeshVertexVariant("// KROM_MESH_VARIANT_LIT", layout, 48u, uv), 0u);
+    const auto mixed = mc::PlanMeshletRanges({ 0u, 30u, 3u }, 30u);
+    CHECK_EQ(ctx, mixed.placed, 1u);
+    CHECK_EQ(ctx, mixed.overBudget, 1u);
+    CHECK_EQ(ctx, mixed.firstIndex[0], mc::kMeshletNoRange);
+    CHECK_EQ(ctx, mixed.firstIndex[1], 0u);
+    CHECK_EQ(ctx, mixed.firstIndex[2], mc::kMeshletNoRange);
+    CHECK_EQ(ctx, mc::PlanMeshletRanges({ 30u }, 29u).placed, 0u);
+}
+
+void TestMeshShaders(test::TestContext& ctx)
+{
+    PipelineDesc pd{};
+    pd.shaderStages.push_back({ ShaderHandle{1u}, ShaderStageMask::Task });
+    pd.shaderStages.push_back({ ShaderHandle{2u}, ShaderStageMask::Mesh });
+    const auto key = PipelineKey::From(pd, {});
+    pd.shaderStages[0].handle.value++;
+    CHECK(ctx, !(key == PipelineKey::From(pd, {})));
+    pd.shaderStages[0].handle.value--;
+    pd.shaderStages[1].handle.value++;
+    CHECK(ctx, key.Hash() != PipelineKey::From(pd, {}).Hash());
+
+    if (FindShaderTool(ShaderTool::Dxc).path.empty())
+        return;
+    for (const char* define : { "KROM_DRAW_TASK", "KROM_DRAW_PBR", "KROM_DRAW_LIT", "KROM_DRAW_UNLIT" })
+    {
+        const auto stage = std::strcmp(define, "KROM_DRAW_TASK") == 0 ? assets::ShaderStage::Task : assets::ShaderStage::Mesh;
+        const std::string source = std::string("#define ") + define + " 1\n#include \"meshlet_draw.hlsl\"\n";
+        assets::CompiledShaderArtifact spv{};
+        CHECK(ctx, Compile(source.c_str(), stage, assets::ShaderTargetProfile::Vulkan_SPIRV, spv, define));
+        CHECK(ctx, !spv.bytecode.empty() && spv.stage == stage);
+    }
+}
+
 void TestMeshletRanges(test::TestContext& ctx)
 {
     // Budget 600: the second does not fit, the fourth still does; zero = no job.
@@ -1366,6 +1457,8 @@ int RunGpuDrawTests()
          .Add("Meshlets: projection classification, orthographic cone", TestMeshletProjection)
          .Add("Meshlets: culled meshlets hold no visible front face", TestMeshletCullConservative)
          .Add("Meshlets: Hi-Z test", TestMeshletCullHiZ)
+         .Add("Mesh shaders: device limits, fallback and mixed jobs", TestMeshPathSelection)
+         .Add("Mesh shaders: pipeline identity and SPIR-V variants", TestMeshShaders)
          .Add("Meshlets: index ranges within the budget, the rest falls back", TestMeshletRanges)
          .Add("Meshlets: culling shaders compile (Vulkan, DX11)", TestMeshletShadersCompile)
          .Add("Meshlets: kernels on WARP equal the CPU reference", TestMeshletKernelsOnWarp)

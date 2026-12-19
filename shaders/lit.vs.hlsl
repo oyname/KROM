@@ -1,3 +1,4 @@
+// KROM_MESH_VARIANT_LIT
 // =============================================================================
 // KROM Engine — shaders/lit.vs.hlsl
 // Vertex Shader: Lit (HLSL)

@@ -25,10 +25,21 @@ The server only listens on 127.0.0.1. Requests whose `Origin` header names
 another host are refused. When two editors run with the server switched on,
 only the first one gets the port; the second logs a warning.
 
+## Background runs
+
+Start the editor with `--hidden` for an off-screen 1920 × 1040 editor window.
+The MCP server and its scene-edit permission follow the same preferences as
+a visible session. Use `project_open`, `scene_open` and `play_start` to run a level.
+Play saves the scene and may build scripts. Stop Play before closing.
+Use the scene or game view for screenshots. A capture of the whole hidden
+window can be black because the operating system does not display it.
+
 ## Tools
 
 | Tool | Result |
 |---|---|
+| `fps_overlay` | Reads the FPS overlay settings. Optional `visible`, `x` and `y` update them. Both axes run from 0 to 1 within the available space in the scene or game view. |
+| `editor_close_hidden` | Only offered by hidden editors. Closes the editor when Play is stopped and the scene is clean. |
 | `editor_status` | Project, scene, backend, Debug/Release build, play state, view sizes, debug view flags, frame number, the project's scenes and whether the open scene has unsaved changes |
 | `project_open` | Opens a project while none is open (`path`, default the last project) and waits until its start scene is loaded; refused while another project is open. Writes nothing |
 | `scene_open` | Opens a scene by name (`editor_status` lists them) and waits until it is loaded. Only when the open scene has no unsaved changes; it is then left without saving. Camera moves are not changes |
@@ -36,6 +47,9 @@ only the first one gets the port; the second logs a warning.
 | `entity_get` | All components of one entity (`id` or `name`) in the scene file format, plus world position and children |
 | `selection_get` | Selected entities |
 | `camera_get` | Editor camera (position, pitch/yaw, FOV, near/far, speed) |
+| `gpu_draw_settings` | Set `path` to `auto`, `mesh`, `compute` or `direct` at runtime. Enable `occlusion` and `meshlets` for meshlet draws. `meshSupported` is the device capability. `meshShaderItems` and `computeItems` count planned jobs in the last view. `meshShaderDraws` and `meshPipelineFallbacks` are cumulative. `meshletIndexBytes` counts A/B buffers across views and frame slots, excluding retired buffers. Detailed culling counters apply to compute-only views. |
+| `gpu_draw_settings` (LOD) | `lod` switches static geometry simplification on or off. `lodPixels` sets the projected error in pixels (0–4, default 0.75, 0 disables, overrides `lod`). Settings are live. `lod` reports the effective value including the project dialog preview. `projectAutomaticMeshLod` reports the saved value (default on). `render_settings_set` with `reset:true` restores the project settings. `lodMemory:true` counts all generated levels across loaded mesh assets. `lodCpuCapacityBytes` includes unused vector capacity. `lodIndexPayloadBytes` and `lodMeshletPayloadBytes` describe all levels before GPU allocation or alignment. `meshletIndexBytes` reports separate compute scratch buffers. |
+| `frame_stats` (LOD) | In `counts`, `lodFullTriangles` and `lodTriangles` count opaque triangles before GPU visibility tests, weighted by instance count, for full and selected geometry. `lodReduced` counts reduced submesh instances. `lodInstanced` counts those included in multi-instance draws. |
 | `gpu_timeline` | Vulkan with calibrated timestamps. Captures 2–30 consecutive frames (`frames`, default 6) with CPU events, queue submissions, GPU execution, passes and gaps over 0.5 ms on a shared clock. Enabling capture waits once for the GPU. |
 | `screenshot` | PNG of a view (`view`): `scene`, `game`, `animation` (the animation window's preview) or `window` (the whole editor window with all panels, also when other windows cover it), scaled to `maxWidth` (default 1280). With `frames` > 1 the view is taken `frames` times, `intervalMs` apart, as one grid (`columns`) with the time of each image, to see motion. `cameraStep` (`position` [dx,dy,dz], `yawDeg`, `pitchDeg`) moves the editor camera after each image of the scene view, so the grid shows consecutive frames of a camera moving at a constant rate (use `intervalMs` 16 to take every rendered frame); the camera returns to its start afterwards. `entityStep` (`id`, `position` [dx,dy,dz]) moves an object the same way, for artefacts on moving objects without play mode; it needs *Allow Scene Changes* |
 | `log_tail` | Latest console lines; `lines`, minimum `level`, `contains` |

@@ -7208,6 +7208,12 @@ int RunEditorCommandTests()
 
 
     test::TestSuite suite("EditorCommands");
+    suite.Add("FPS overlay stays within the viewport", [](test::TestContext& ctx) {
+        CHECK(ctx, engine::renderer::addons::editor::detail::PerfOverlayOffset(516.f, 100.f, 0.f) == 0.f);
+        CHECK(ctx, engine::renderer::addons::editor::detail::PerfOverlayOffset(516.f, 100.f, 0.5f) == 200.f);
+        CHECK(ctx, engine::renderer::addons::editor::detail::PerfOverlayOffset(516.f, 100.f, 1.f) == 400.f);
+        CHECK(ctx, engine::renderer::addons::editor::detail::PerfOverlayOffset(80.f, 100.f, 1.f) == 0.f);
+    });
     suite.Add("PBR Specular input defaults, serialization and graph links", TestPbrSpecularMaterialInput);
     suite.Add("Hierarchy state and folder focus", TestHierarchyStateAndFolderFocus);
     suite.Add("Scripts are read from their declarations", TestScriptsAreReadFromDeclarations);
