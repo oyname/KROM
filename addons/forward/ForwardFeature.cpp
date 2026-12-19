@@ -1,3 +1,4 @@
+#include "addons/scene_bvh/Bindings.hpp"
 #include "ForwardFeature.hpp"
 #include "addons/forward/ForwardAutoExposure.hpp"
 #include "addons/forward/ForwardPlusLighting.hpp"
@@ -40,14 +41,14 @@ namespace engine::renderer::addons::forward {
         // the slots are cleared, so no buffer of another frame stays bound.
         void BindShadowRaySceneBvh(ICommandList& cmd, const engine::addons::shadow::ShadowFrameData& shadow)
         {
-            for (uint32_t b = 0u; b < BufSRVSlots::SceneBvhCount; ++b)
-                cmd.SetShaderResource(BufSRVSlots::SceneBvhTlasNodes + b,
+            for (uint32_t b = 0u; b < engine::renderer::bindings::scene_bvh::kBufferCount; ++b)
+                cmd.SetShaderResource(engine::renderer::bindings::scene_bvh::kFirstBuffer + b,
                                       shadow.gpu.rayLightCount > 0u ? shadow.gpu.sceneBvh[b] : BufferHandle::Invalid(),
                                       ShaderStageMask::Fragment);
-            cmd.SetShaderResource(BufSRVSlots::SceneBvhAlphaUvs,
+            cmd.SetShaderResource(engine::renderer::bindings::scene_bvh::kAlphaBuffer,
                                   shadow.gpu.rayLightCount > 0u ? shadow.gpu.sceneBvhAlphaUvs : BufferHandle::Invalid(),
                                   ShaderStageMask::Fragment);
-            cmd.SetShaderResource(TexSlots::SceneBvhOpacity,
+            cmd.SetShaderResource(engine::renderer::bindings::scene_bvh::kOpacityTexture,
                                   shadow.gpu.rayLightCount > 0u ? shadow.gpu.sceneBvhOpacity : TextureHandle::Invalid(),
                                   ShaderStageMask::Fragment);
         }

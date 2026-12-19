@@ -42,9 +42,9 @@ struct ShadowFrameData
         uint32_t viewCapacity = 0u;
         // Ray-traced point/spot lights this frame and the scene BVH they trace
         // (TLAS nodes, BLAS nodes, BLAS triangles, instances). The Forward+
-        // passes bind them at BufSRVSlots::SceneBvhTlasNodes.. (t24..t27).
+        // passes bind them at engine::renderer::bindings::scene_bvh::kFirstBuffer.. (t24..t27).
         uint32_t rayLightCount = 0u;
-        // With its alpha test: TexSlots::SceneBvhOpacity, BufSRVSlots::SceneBvhAlphaUvs.
+        // With its alpha test: engine::renderer::bindings::scene_bvh::kOpacityTexture, engine::renderer::bindings::scene_bvh::kAlphaBuffer.
         TextureHandle sceneBvhOpacity{};
         BufferHandle sceneBvhAlphaUvs{};
         BufferHandle sceneBvh[4] = { BufferHandle::Invalid(), BufferHandle::Invalid(),

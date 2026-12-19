@@ -1,3 +1,5 @@
+#include "addons/scene_bvh/Bindings.hpp"
+#include "addons/shadow/Bindings.hpp"
 #include "addons/shadow/ShadowShaderVariants.hpp"
 #include "addons/shadow/ShadowDenoise.hpp"
 #include "addons/shadow/ShadowFeature.hpp"
@@ -1482,7 +1484,7 @@ public:
         const DenoiseView denoiseView{ ctx.frame.viewKey, w, h, std::max(ctx.frame.msaaSamples, 1u) };
         if (denoise)
             AddDenoisePasses(ctx, runtime, denoiseView);
-        ctx.recipe.opaqueInputs.push_back({ std::string(kMaskResource), renderer::TexSlots::ShadowMask });
+        ctx.recipe.opaqueInputs.push_back({ std::string(kMaskResource), engine::renderer::bindings::shadow::kMaskTexture });
 
         auto gpu = m_gpu;
         renderer::ShaderRuntime* shaderRuntime = m_shaderRuntime;
@@ -1535,15 +1537,15 @@ public:
                 ec.cmd->SetPipeline(pipeline);
                 if (ray)
                 {
-                    for (uint32_t b = 0u; b < renderer::BufSRVSlots::SceneBvhCount; ++b)
-                        ec.cmd->SetShaderResource(renderer::BufSRVSlots::SceneBvhTlasNodes + b,
+                    for (uint32_t b = 0u; b < engine::renderer::bindings::scene_bvh::kBufferCount; ++b)
+                        ec.cmd->SetShaderResource(engine::renderer::bindings::scene_bvh::kFirstBuffer + b,
                                                   shadow->gpu.sceneBvh[b], fs);
-                    ec.cmd->SetShaderResource(renderer::BufSRVSlots::SceneBvhAlphaUvs, shadow->gpu.sceneBvhAlphaUvs, fs);
-                    ec.cmd->SetShaderResource(renderer::TexSlots::SceneBvhOpacity, shadow->gpu.sceneBvhOpacity, fs);
+                    ec.cmd->SetShaderResource(engine::renderer::bindings::scene_bvh::kAlphaBuffer, shadow->gpu.sceneBvhAlphaUvs, fs);
+                    ec.cmd->SetShaderResource(engine::renderer::bindings::scene_bvh::kOpacityTexture, shadow->gpu.sceneBvhOpacity, fs);
                 }
                 ec.cmd->SetConstantBuffer(renderer::CBSlots::PerFrame, runtime->resources.perFrameCB,
                                           renderer::ShaderStageMask::Vertex | fs);
-                ec.cmd->SetShaderResource(renderer::TexSlots::ShadowMask, depthTex, fs);
+                ec.cmd->SetShaderResource(engine::renderer::bindings::shadow::kMaskTexture, depthTex, fs);
                 ec.cmd->SetShaderResource(renderer::TexSlots::ShadowMap, shadowTex, fs);
                 ec.cmd->SetSampler(renderer::SamplerSlots::LinearClamp, renderer::SamplerSlots::LinearClamp, fs);
                 ec.cmd->SetSampler(renderer::SamplerSlots::PointClamp, renderer::SamplerSlots::PointClamp, fs);
@@ -1702,6 +1704,9 @@ public:
 
     void Register(renderer::FeatureRegistrationContext& context) override
     {
+        using namespace engine::renderer;
+        context.RegisterSceneBinding({DescriptorType::ShaderResource, bindings::shadow::kMaskTexture});
+
         context.RegisterSceneExtractionStep(m_extractionStep);
         context.RegisterFrameParameterBlock(kShadowFilterFrameParameterBlock);
         context.RegisterFrameConstantsContributor(m_frameContributor);

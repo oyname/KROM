@@ -548,6 +548,9 @@ public:
 
     void Register(renderer::FeatureRegistrationContext& context) override
     {
+        using namespace engine::renderer;
+        context.RegisterSceneBinding({DescriptorType::ShaderResource, TexSlots::FeatureCubeArray, 2u});
+
         context.RegisterSceneExtractionStep(m_extraction);
         if (context.RegisterFrameParameterBlock(kProbeFrameParameterBlock))
             context.RegisterFrameConstantsContributor(m_contributor);

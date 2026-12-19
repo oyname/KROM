@@ -116,7 +116,7 @@ struct SurfaceCacheFrameParams
 };
 static_assert(sizeof(SurfaceCacheFrameParams) == 16u, "SurfaceCacheFrameParams layout");
 inline constexpr uint32_t kSurfaceCacheShadeFlagEnabled = 1u << 0u;
-// The opaque pass reads the far shadow (TexSlots::FarShadow) for the light in
+// The opaque pass reads the far shadow (engine::renderer::bindings::surface_cache::kFarShadowTexture) for the light in
 // bits kSurfaceCacheShadeFarLightShift.. (8 bits). Independent of Enabled.
 inline constexpr uint32_t kSurfaceCacheShadeFlagFarShadow = 1u << 1u;
 inline constexpr uint32_t kSurfaceCacheShadeFarLightShift = 8u;

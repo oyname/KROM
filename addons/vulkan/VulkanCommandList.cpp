@@ -129,7 +129,7 @@ TextureHandle ResolveTextureFallbackForSlot(uint32_t slot,
         return defaultCube.IsValid() ? defaultCube : default2D;
     case TexSlots::FeatureCubeArray:
         return defaultCubeArray.IsValid() ? defaultCubeArray : default2D;
-    case TexSlots::SceneBvhOpacity:
+    case TexSlots::FeatureArray:
         return default2DArray;
     default:
         return default2D;

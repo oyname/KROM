@@ -1,3 +1,6 @@
+#include "addons/contact_shadow/Bindings.hpp"
+#include "addons/scene_bvh/Bindings.hpp"
+#include "addons/surface_cache/Bindings.hpp"
 #include "ForwardFeature.hpp"
 #include "ForwardPlusLighting.hpp"
 // =============================================================================
@@ -2137,11 +2140,11 @@ static void TestContactShadowPassRecipe(test::TestContext& ctx)
     CHECK(ctx, IsFrameParameterBlockInRange(cs::kContactShadowFrameParameterBlock));
     CHECK_EQ(ctx, cs::kContactShadowFrameParameterBlock.firstSlot, 3u);
     CHECK_EQ(ctx, cs::kContactShadowFrameParameterBlock.slotCount, 2u);
-    CHECK_EQ(ctx, TexSlots::ContactShadow, 20u);
-    CHECK(ctx, TexSlots::ContactShadow < TexSlots::LowCount);
-    CHECK(ctx, BindingRegisterRanges::SRV(TexSlots::ContactShadow) < BindingRegisterRanges::SamplerBase);
-    CHECK_EQ(ctx, TexSlots::FarShadow, 22u);
-    CHECK(ctx, TexSlots::FarShadow < TexSlots::LowCount);
+    CHECK_EQ(ctx, engine::renderer::bindings::contact_shadow::kContactTexture, 20u);
+    CHECK(ctx, engine::renderer::bindings::contact_shadow::kContactTexture < TexSlots::LowCount);
+    CHECK(ctx, BindingRegisterRanges::SRV(engine::renderer::bindings::contact_shadow::kContactTexture) < BindingRegisterRanges::SamplerBase);
+    CHECK_EQ(ctx, engine::renderer::bindings::surface_cache::kFarShadowTexture, 22u);
+    CHECK(ctx, engine::renderer::bindings::surface_cache::kFarShadowTexture < TexSlots::LowCount);
     CHECK(ctx, BindingRegisterRanges::SRV(TexSlots::LowCount - 1u) < BindingRegisterRanges::SamplerBase);
     {
         FrameConstants fc{};
@@ -3498,10 +3501,10 @@ static void TestShaderBindingModel(test::TestContext& ctx)
             for (uint32_t k = 0u; k < layout.ranges[i].descriptorCount; ++k, ++total)
                 bindings.insert(layout.ranges[i].registerBase + k);
         CHECK_EQ(ctx, bindings.size(), size_t(total));
-        CHECK_EQ(ctx, BindingRegisterRanges::SRV(TexSlots::SceneBvhOpacity), 44u);
-        CHECK_EQ(ctx, BindingRegisterRanges::BufSRV(BufSRVSlots::SceneBvhAlphaUvs), 93u);
+        CHECK_EQ(ctx, BindingRegisterRanges::SRV(engine::renderer::bindings::scene_bvh::kOpacityTexture), 44u);
+        CHECK_EQ(ctx, BindingRegisterRanges::BufSRV(engine::renderer::bindings::scene_bvh::kAlphaBuffer), 93u);
         for (uint32_t t = 0u; t < TexSlots::COUNT; ++t)
-            CHECK_EQ(ctx, bindings.count(BindingRegisterRanges::SRV(t)) != 0u && (t < TexSlots::LowCount || t == TexSlots::SceneBvhOpacity),
+            CHECK_EQ(ctx, bindings.count(BindingRegisterRanges::SRV(t)) != 0u && (t < TexSlots::LowCount || t == engine::renderer::bindings::scene_bvh::kOpacityTexture),
                      TexSlots::IsDeclared(t));
         for (uint32_t t = TexSlots::LowCount; t < TexSlots::COUNT; ++t)
             CHECK(ctx, !TexSlots::IsDeclared(t) || !BufSRVSlots::IsDeclared(t));

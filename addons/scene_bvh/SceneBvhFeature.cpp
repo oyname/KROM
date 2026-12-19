@@ -1,3 +1,4 @@
+#include "addons/scene_bvh/Bindings.hpp"
 #include "SceneBvhFeature.hpp"
 #include "core/Debug.hpp"
 #include "renderer/RenderExtractionContext.hpp"
@@ -49,6 +50,11 @@ public:
     FeatureID GetID() const noexcept override { return FeatureID::FromString("krom-scene-bvh"); }
     void Register(FeatureRegistrationContext& context) override
     {
+        using namespace engine::renderer;
+        context.RegisterSceneBinding({DescriptorType::StorageBuffer, bindings::scene_bvh::kFirstBuffer, bindings::scene_bvh::kBufferCount});
+        context.RegisterSceneBinding({DescriptorType::StorageBuffer, bindings::scene_bvh::kAlphaBuffer, 1u, ShaderStageMask::Fragment | ShaderStageMask::Compute});
+        context.RegisterSceneBinding({DescriptorType::ShaderResource, bindings::scene_bvh::kOpacityTexture, 1u, ShaderStageMask::Fragment | ShaderStageMask::Compute});
+
         context.RegisterSceneExtractionStep(m_step);
         context.RegisterPassContributor(m_skinnedPass);
     }
@@ -81,8 +87,8 @@ void BindSceneBvh(ICommandList& cmd, const SceneBvhGpu& gpu, ShaderStageMask sta
     cmd.SetShaderResource(firstSlot + 1u, gpu.blasNodes, stage);
     cmd.SetShaderResource(firstSlot + 2u, gpu.blasTriangles, stage);
     cmd.SetShaderResource(firstSlot + 3u, gpu.instances, stage);
-    cmd.SetShaderResource(BufSRVSlots::SceneBvhAlphaUvs, gpu.alphaUvs, stage);
-    cmd.SetShaderResource(TexSlots::SceneBvhOpacity, gpu.opacity, stage);
+    cmd.SetShaderResource(engine::renderer::bindings::scene_bvh::kAlphaBuffer, gpu.alphaUvs, stage);
+    cmd.SetShaderResource(engine::renderer::bindings::scene_bvh::kOpacityTexture, gpu.opacity, stage);
 }
 
 bool EnsureStructuredBuffer(IDevice& device, BufferHandle& buffer, uint64_t& capacity, uint64_t count,

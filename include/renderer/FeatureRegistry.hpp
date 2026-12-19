@@ -24,6 +24,7 @@ public:
     bool RegisterFrameConstantsContributor(const IEngineFeature& owner, FrameConstantsContributorPtr contributor) noexcept;
     bool RegisterRenderPipeline(const IEngineFeature& owner, RenderPipelinePtr pipeline, bool makeDefault) noexcept;
     bool RegisterPassContributor(const IEngineFeature& owner, PassContributorPtr contributor) noexcept;
+    bool RegisterSceneBinding(const IEngineFeature& owner, SceneBindingClaim claim);
     bool RegisterFrameParameterBlock(const IEngineFeature& owner, const FrameParameterBlockDesc& block) noexcept;
 
     [[nodiscard]] const std::vector<const ISceneExtractionStep*>& GetSceneExtractionSteps() const noexcept;
@@ -97,6 +98,8 @@ private:
     mutable std::vector<RegisteredPassContributor> m_registeredPassContributors;
     mutable std::vector<const IPassContributor*> m_passContributors;
     std::vector<RegisteredFrameParameterBlock> m_registeredFrameParameterBlocks;
+    std::unordered_map<uint32_t, FeatureID> m_sceneSlots;
+    std::vector<SceneBindingClaim> m_bindingClaims;
     mutable size_t m_activeRenderPipelineIndex = kInvalidRegistrationIndex;
     std::vector<IEngineFeature*> m_initOrder;
     bool m_initialized = false;

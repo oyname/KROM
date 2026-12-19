@@ -1,3 +1,4 @@
+#include "addons/contact_shadow/Bindings.hpp"
 #include "ContactShadowPass.hpp"
 #include "renderer/StandardFrameResources.hpp"
 #include "renderer/RenderPipelineRecipe.hpp"
@@ -17,7 +18,7 @@
 namespace engine::renderer::addons::contact_shadow {
 
 static constexpr std::string_view kResContactShadowRaw    = "ContactShadowRaw";
-// Read by the opaque pass on TexSlots::ContactShadow (FrameRecipe::opaqueInputs).
+// Read by the opaque pass on engine::renderer::bindings::contact_shadow::kContactTexture (FrameRecipe::opaqueInputs).
 static constexpr std::string_view kResContactShadowOutput = "ContactShadowOutput";
 static constexpr std::string_view kExecTrace              = "frame.contact_shadow_trace";
 static constexpr std::string_view kExecBlur               = "frame.contact_shadow_blur";
@@ -658,7 +659,7 @@ void ContactShadowPass::BuildPass(const PassBuildContext& ctx) const
         pass.renderPass.clearColor         = false;
         ctx.recipe.passes.push_back(std::move(pass));
     }
-    ctx.recipe.opaqueInputs.push_back({ std::string(kResContactShadowOutput), TexSlots::ContactShadow });
+    ctx.recipe.opaqueInputs.push_back({ std::string(kResContactShadowOutput), engine::renderer::bindings::contact_shadow::kContactTexture });
 
     auto res        = m_resources;
     auto rtBindings = ctx.frame.runtimeBindings;

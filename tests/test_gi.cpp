@@ -14,6 +14,8 @@
 // the DX11 bytecode on WARP and checks the result, and checks that the SPIR-V
 // contains OpAtomicCompareExchange.
 // =============================================================================
+#include "addons/scene_bvh/Bindings.hpp"
+#include "addons/shadow/Bindings.hpp"
 #include "TestFramework.hpp"
 #include "addons/animation/AnimationComponents.hpp"
 #include "addons/contact_shadow/ContactShadowPass.hpp"
@@ -2053,7 +2055,7 @@ void main(uint3 id : SV_DispatchThreadID)
              makeSrv(alpha->uvs, alphaUvCount, sizeof(collision::BvhTriangleUv), uvBuffer, alphaSrv[1]);
         CHECK(ctx, ok);
         ID3D11ShaderResourceView* alphaViews[2] = { alphaSrv[0].Get(), alphaSrv[1].Get() };
-        command->CSSetShaderResources(TexSlots::SceneBvhOpacity, 2u, alphaViews);
+        command->CSSetShaderResources(engine::renderer::bindings::scene_bvh::kOpacityTexture, 2u, alphaViews);
     }
     command->Dispatch((rayCount + 63u) / 64u, 1u, 1u);
     command->CopyResource(staging.Get(), out.Get());
@@ -3540,7 +3542,7 @@ bool RunWarpDenoiseResolve(test::TestContext& ctx, const DenoiseResolveCase& c, 
     command->PSSetShader(ps.Get(), nullptr, 0u);
     command->PSSetConstantBuffers(0u, 1u, cb0.GetAddressOf());
     command->PSSetConstantBuffers(3u, 1u, cb3.GetAddressOf());
-    const UINT slots[5] = { TexSlots::PassSRV0, TexSlots::PassSRV1, TexSlots::PassSRV2, TexSlots::HistoryBuffer, TexSlots::ShadowMask };
+    const UINT slots[5] = { TexSlots::PassSRV0, TexSlots::PassSRV1, TexSlots::PassSRV2, TexSlots::HistoryBuffer, engine::renderer::bindings::shadow::kMaskTexture };
     for (uint32_t i = 0u; i < 5u; ++i)
         command->PSSetShaderResources(slots[i], 1u, srvs[i].GetAddressOf());
     command->Draw(3u, 0u);

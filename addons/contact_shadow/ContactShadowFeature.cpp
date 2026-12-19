@@ -1,3 +1,4 @@
+#include "addons/contact_shadow/Bindings.hpp"
 #include "ContactShadowFeature.hpp"
 #include "ContactShadowPass.hpp"
 #include "addons/lighting/LightingFrameData.hpp"
@@ -93,6 +94,9 @@ public:
 
     void Register(FeatureRegistrationContext& context) override
     {
+        using namespace engine::renderer;
+        context.RegisterSceneBinding({DescriptorType::ShaderResource, bindings::contact_shadow::kContactTexture});
+
         context.RegisterPassContributor(m_pass);
         if (context.RegisterFrameParameterBlock(kContactShadowFrameParameterBlock))
             context.RegisterFrameConstantsContributor(m_contributor);

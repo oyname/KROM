@@ -1,3 +1,4 @@
+#include "addons/surface_cache/Bindings.hpp"
 #include "SurfaceCachePass.hpp"
 #include "SurfaceCacheGather.hpp"
 
@@ -1496,7 +1497,7 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
     // Cleared to 0 (= sky, not applied) in case the executor has nothing to draw.
     pass.renderPass.clearColor = true;
     ctx.recipe.passes.push_back(std::move(pass));
-    ctx.recipe.opaqueInputs.push_back({ std::string(kSurfaceCacheGiResource), TexSlots::GlobalIllumination });
+    ctx.recipe.opaqueInputs.push_back({ std::string(kSurfaceCacheGiResource), engine::renderer::bindings::surface_cache::kIrradianceTexture });
 
     auto res = m_resources;
     auto bindings = ctx.frame.runtimeBindings;
@@ -1771,7 +1772,7 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
 }
 
 // Resolve for shading (package 4): after the cache steps of this frame, before
-// the opaque pass, which reads the result on TexSlots::GlobalIllumination.
+// the opaque pass, which reads the result on engine::renderer::bindings::surface_cache::kIrradianceTexture.
 void SurfaceCacheComputePass::BuildApplyPass(const PassBuildContext& ctx, const std::string& resolveToken) const
 {
     const uint32_t w = std::max(ctx.frame.viewportWidth, 1u);
@@ -1795,7 +1796,7 @@ void SurfaceCacheComputePass::BuildApplyPass(const PassBuildContext& ctx, const 
     // Cleared to 0 (= sky, not applied) in case the executor has nothing to draw.
     pass.renderPass.clearColor = true;
     ctx.recipe.passes.push_back(std::move(pass));
-    ctx.recipe.opaqueInputs.push_back({ std::string(kSurfaceCacheGiResource), TexSlots::GlobalIllumination });
+    ctx.recipe.opaqueInputs.push_back({ std::string(kSurfaceCacheGiResource), engine::renderer::bindings::surface_cache::kIrradianceTexture });
 
     auto res = m_resources;
     auto bindings = ctx.frame.runtimeBindings;
@@ -1838,7 +1839,7 @@ void SurfaceCacheComputePass::BuildApplyPass(const PassBuildContext& ctx, const 
 
 // Far shadows of the sun (shaders/surface_cache_far_shadow.hlsl): after the
 // depth prepass, before the opaque pass, which reads them on
-// TexSlots::FarShadow. Needs only the scene BVH, not the cache steps of this
+// engine::renderer::bindings::surface_cache::kFarShadowTexture. Needs only the scene BVH, not the cache steps of this
 // frame. Cleared to visibility 1 and depth 0 (= lit, no surface) in case the
 // executor has nothing to draw.
 void SurfaceCacheComputePass::BuildFarShadowPass(const PassBuildContext& ctx) const
@@ -1860,7 +1861,7 @@ void SurfaceCacheComputePass::BuildFarShadowPass(const PassBuildContext& ctx) co
     pass.renderPass.clearColor = true;
     pass.renderPass.clearColorValue = { 1.0f, 0.0f, 0.0f, 0.0f };
     ctx.recipe.passes.push_back(std::move(pass));
-    ctx.recipe.opaqueInputs.push_back({ std::string(kSurfaceCacheFarShadowResource), TexSlots::FarShadow });
+    ctx.recipe.opaqueInputs.push_back({ std::string(kSurfaceCacheFarShadowResource), engine::renderer::bindings::surface_cache::kFarShadowTexture });
 
     auto res = m_resources;
     auto bindings = ctx.frame.runtimeBindings;

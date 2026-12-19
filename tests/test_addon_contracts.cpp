@@ -22,7 +22,12 @@ struct Feature : IEngineFeature
     std::string_view GetName() const noexcept override { return name; }
     FeatureID GetID() const noexcept override { return FeatureID::FromString(name); }
     std::vector<FeatureID> GetDependencies() const noexcept override { return required; }
-    void Register(FeatureRegistrationContext&) override {}
+    std::vector<SceneBindingClaim> claims;
+    void Register(FeatureRegistrationContext& context) override
+    {
+        for (auto claim : claims)
+            context.RegisterSceneBinding(claim);
+    }
     bool Initialize(const FeatureInitializationContext&) override
     {
         trace.push_back(name);
@@ -70,6 +75,26 @@ bool CheckRegistry(const FeatureInitializationContext& context)
     REQUIRE(cycle.AddFeature(std::move(first)));
     REQUIRE(cycle.AddFeature(std::move(second)));
     REQUIRE(!cycle.InitializeAll(context));
+
+    auto accept = [&](SceneBindingClaim claim) {
+        FeatureRegistry bindings;
+        auto a = std::make_unique<Feature>("a", trace);
+        auto b = std::make_unique<Feature>("b", trace);
+        a->claims.push_back({DescriptorType::ShaderResource, 18u, 2u});
+        b->claims.push_back(claim);
+        if (!bindings.AddFeature(std::move(a)) || !bindings.AddFeature(std::move(b)))
+            return false;
+        const bool ok = bindings.InitializeAll(context);
+        bindings.ShutdownAll({});
+        return ok;
+    };
+    REQUIRE(accept({DescriptorType::ShaderResource, 20u, 4u}));
+    REQUIRE(!accept({DescriptorType::ShaderResource, 19u, 2u}));
+    REQUIRE(!accept({DescriptorType::ShaderResource, 17u}));
+    REQUIRE(!accept({DescriptorType::ShaderResource, 20u, UINT32_MAX}));
+    REQUIRE(!accept({DescriptorType::ShaderResource, 24u}));
+    REQUIRE(accept({DescriptorType::StorageBuffer, 24u, 4u}));
+    REQUIRE(!accept({DescriptorType::StorageBuffer, 24u, 1u, ShaderStageMask::Compute}));
     return true;
 }
 } // namespace

@@ -1,3 +1,4 @@
+#include "addons/surface_cache/Bindings.hpp"
 #include "RadianceCascadesFeature.hpp"
 
 #include "renderer/StandardFrameResources.hpp"
@@ -666,7 +667,7 @@ public:
             ctx.recipe.passes.back().accesses.push_back({ kHalfResources[i], FrameRecipeAccessKind::ReadTexture });
         }
         ctx.recipe.passes.back().preRenderPassExecutorName = kTemporalExecutor;
-        ctx.recipe.opaqueInputs.push_back({ target, TexSlots::GlobalIllumination });
+        ctx.recipe.opaqueInputs.push_back({ target, engine::renderer::bindings::surface_cache::kIrradianceTexture });
 
         auto res = m_resources;
         auto bindings = ctx.frame.runtimeBindings;

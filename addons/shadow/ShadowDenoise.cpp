@@ -1,3 +1,4 @@
+#include "addons/shadow/Bindings.hpp"
 #include "addons/shadow/ShadowDenoise.hpp"
 
 #include "core/Debug.hpp"
@@ -132,14 +133,14 @@ void BindInputs(ICommandList& cmd, const ShadowDenoiseInputs& in, TextureHandle 
     if (history.IsValid())
     {
         cmd.SetShaderResource(TexSlots::HistoryBuffer, historySurface, fs);
-        cmd.SetShaderResource(TexSlots::ShadowMask, history, fs);
+        cmd.SetShaderResource(engine::renderer::bindings::shadow::kMaskTexture, history, fs);
     }
 }
 
 void UnbindInputs(ICommandList& cmd)
 {
     for (uint32_t slot : { TexSlots::PassSRV0, TexSlots::PassSRV1, TexSlots::PassSRV2, TexSlots::HistoryBuffer,
-                           TexSlots::ShadowMask })
+                           engine::renderer::bindings::shadow::kMaskTexture })
         cmd.SetShaderResource(slot, TextureHandle::Invalid(), ShaderStageMask::Fragment);
 }
 
