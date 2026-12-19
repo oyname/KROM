@@ -227,6 +227,8 @@ enum class ShaderStage : uint8_t
     Geometry = 3,
     Hull     = 4,
     Domain   = 5,
+    Task     = 6,
+    Mesh     = 7,
 };
 
 enum class ShaderSourceLanguage : uint8_t

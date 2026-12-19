@@ -1,3 +1,4 @@
+// KROM_MESH_VARIANT_PBR
 // =============================================================================
 // KROM Engine — shaders/pbr_lit.vs.hlsl
 // Vertex Shader: PBR-Lit (HLSL)

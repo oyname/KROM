@@ -361,6 +361,8 @@ public:
 
     // ICommandList::DrawIndirect / DrawIndexedIndirect draw, with arguments
     // written by compute (see there for firstInstance).
+    // Zero disables the optional task + mesh path. Limit for a 1D dispatch.
+    [[nodiscard]] virtual uint32_t MaxMeshTaskGroups() const noexcept { return 0u; }
     [[nodiscard]] virtual bool SupportsDrawIndirect() const noexcept { return false; }
 
     // Largest buffer a shader may read or write as a whole (structured, raw or storage
@@ -512,6 +514,7 @@ public:
     {
         (void)args; (void)byteOffset; (void)drawCount; (void)stride;
     }
+    virtual void DrawMeshTasks(uint32_t /*groups*/) {}
     virtual void DrawIndexedIndirect(BufferHandle args, uint64_t byteOffset, uint32_t drawCount = 1u,
                                      uint32_t stride = sizeof(DrawIndexedIndirectArgs))
     {

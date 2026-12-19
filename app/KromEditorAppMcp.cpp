@@ -1879,10 +1879,12 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         "pyramid), 'freeze' keeps the visible set of the moment. The answer gives the culling counters "
         "of a few frames ago (candidates, phase1, phase2, occluded) once they exist. 'meshlets' adds the "
         "second stage (needs 'occlusion'): opaque objects with one instance and meshlets are culled per "
-        "meshlet (frustum, back-facing cone, Hi-Z) and drawn from a GPU-written index buffer; the answer "
+        "meshlet (frustum, back-facing cone, Hi-Z). 'path' selects auto, mesh, compute or direct. "
+        "Unsupported draws fall back. Mesh shader draws and pipeline fallbacks are cumulative. The answer "
         "then gives meshletItems, meshletOverBudget and, a few frames old, meshletsTested, meshletsCulled, "
         "trianglesTested, trianglesDrawn. 'reset' drops the culling history. Viewport settings, not saved.",
         R"j({"type":"object","properties":{"indirect":{"type":"boolean"},"occlusion":{"type":"boolean"},)j"
+        R"j("path":{"type":"string","enum":["auto","mesh","compute","direct"]},)j"
         R"j("freeze":{"type":"boolean"},"meshlets":{"type":"boolean"},"reset":{"type":"boolean"}}})j",
         [this](McpCall& call) {
             renderer::IDevice* device = m_renderLoop.GetRenderSystem().GetDevice();
@@ -1893,6 +1895,20 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             }
             if (!call.state)
             {
+                using Path = renderer::addons::forward::MeshletPath;
+                const auto path = call.ArgString("path", "");
+                if (!path.empty())
+                {
+                    if (path != "auto" && path != "mesh" && path != "compute" && path != "direct")
+                    {
+                        call.Fail("path must be auto, mesh, compute or direct");
+                        return true;
+                    }
+                    const auto mode = path == "mesh" ? Path::Mesh : path == "compute" ? Path::Compute :
+                                      path == "direct" ? Path::Direct : Path::Auto;
+                    if (m_gpuDrawSettings->meshletPath.exchange(mode) != mode)
+                        m_gpuDrawSettings->occlusionResetGeneration.fetch_add(1u);
+                }
                 m_editorState.gpuIndirectOpaque = call.ArgBool("indirect", m_editorState.gpuIndirectOpaque);
                 m_gpuDrawSettings->indirectOpaque.store(m_editorState.gpuIndirectOpaque, std::memory_order_relaxed);
                 m_editorState.gpuOcclusion = call.ArgBool("occlusion", m_editorState.gpuOcclusion);
@@ -1929,7 +1945,20 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                           ",\"phase2\":" + std::to_string(g.occlusionPhase2.load()) +
                           ",\"occluded\":" + std::to_string(g.occlusionOccluded.load());
             result += std::string(",\"meshlets\":") + (m_editorState.gpuMeshletCulling ? "true" : "false");
-            if (g.meshletCulling.load())
+            using Path = renderer::addons::forward::MeshletPath;
+            const auto mode = g.meshletPath.load();
+            const bool direct = mode == Path::Direct || !g.occlusionCulling.load();
+            const auto mesh = direct || !g.meshletCulling.load() ? 0u : g.meshShaderItems.load();
+            const auto indexed = direct || !g.meshletCulling.load() ? 0u : g.meshletItems.load() - mesh;
+            result += ",\"path\":" + JsonQuote(mode == Path::Mesh ? "mesh" : mode == Path::Compute ? "compute" :
+                                              mode == Path::Direct ? "direct" : "auto") +
+                      ",\"meshSupported\":" + (device->MaxMeshTaskGroups() ? "true" : "false") +
+                      ",\"meshShaderItems\":" + std::to_string(mesh) +
+                      ",\"computeItems\":" + std::to_string(indexed) +
+                      ",\"meshShaderDraws\":" + std::to_string(g.meshShaderDraws.load()) +
+                      ",\"meshPipelineFallbacks\":" + std::to_string(g.meshShaderFallbacks.load()) +
+                      ",\"meshletIndexBytes\":" + std::to_string(g.meshletIndexBytes.load());
+            if (!direct && g.meshletCulling.load())
             {
                 result += ",\"meshletItems\":" + std::to_string(g.meshletItems.load()) +
                           ",\"meshletOverBudget\":" + std::to_string(g.meshletOverBudget.load());

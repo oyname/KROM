@@ -269,7 +269,12 @@ bool CompileHlslToSpirvWithDxc(const assets::ShaderAsset& asset,
     args.push_back(L"-T");       args.push_back(targetW.c_str());
     args.push_back(L"-E");       args.push_back(entryW.c_str());
     args.push_back(L"-spirv");
-            args.push_back(L"-fvk-use-dx-layout");
+    if (asset.stage == assets::ShaderStage::Task || asset.stage == assets::ShaderStage::Mesh)
+    {
+        args.push_back(L"-fspv-target-env=vulkan1.2");
+        args.push_back(L"-fspv-extension=SPV_EXT_mesh_shader");
+    }
+    args.push_back(L"-fvk-use-dx-layout");
 args.push_back(L"-fvk-b-shift"); args.push_back(cbShiftW.c_str());  args.push_back(spaceW.c_str());
     args.push_back(L"-fvk-t-shift"); args.push_back(srvShiftW.c_str()); args.push_back(spaceW.c_str());
     args.push_back(L"-fvk-s-shift"); args.push_back(smpShiftW.c_str()); args.push_back(spaceW.c_str());
@@ -316,6 +321,8 @@ args.push_back(L"-fvk-b-shift"); args.push_back(cbShiftW.c_str());  args.push_ba
         arguments.push_back("-D");
         arguments.push_back(d + "=1");
     }
+    if (asset.stage == assets::ShaderStage::Task || asset.stage == assets::ShaderStage::Mesh)
+        arguments.insert(arguments.end(), { "-fspv-target-env=vulkan1.2", "-fspv-extension=SPV_EXT_mesh_shader" });
     arguments.push_back(PathToUtf8(srcPath));
 
     const intptr_t rc = RunTool(toolPath, arguments);

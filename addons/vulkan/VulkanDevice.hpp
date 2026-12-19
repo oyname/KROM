@@ -366,6 +366,7 @@ namespace engine::renderer::vulkan {
         void Draw(uint32_t vertexCount, uint32_t instanceCount = 1u, uint32_t firstVertex = 0u, uint32_t firstInstance = 0u) override;
         void DrawIndexed(uint32_t indexCount, uint32_t instanceCount = 1u, uint32_t firstIndex = 0u, int32_t vertexOffset = 0, uint32_t firstInstance = 0u) override;
         void DrawIndirect(BufferHandle args, uint64_t byteOffset, uint32_t drawCount, uint32_t stride) override;
+        void DrawMeshTasks(uint32_t groups) override;
         void DrawIndexedIndirect(BufferHandle args, uint64_t byteOffset, uint32_t drawCount, uint32_t stride) override;
         void Dispatch(uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ) override;
         void TransitionResource(BufferHandle buffer, ResourceState before, ResourceState after) override;
@@ -599,6 +600,8 @@ namespace engine::renderer::vulkan {
         [[nodiscard]] uint64_t GetGpuTimestampFrameId() const noexcept override { return m_frameIndex; }
         void TakeCompletedGpuTimestamps(std::vector<GpuTimestampFrame>& out) override;
         [[nodiscard]] uint32_t GetDrawCallCount() const override { return m_totalDrawCalls; }
+        [[nodiscard]] uint32_t MaxMeshTaskGroups() const noexcept override { return m_maxMeshTaskGroups; }
+        PFN_vkCmdDrawMeshTasksEXT DrawMeshTasksProc() const noexcept { return m_drawMeshTasks; }
         [[nodiscard]] bool SupportsDrawIndirect() const noexcept override { return m_drawIndirectFirstInstance; }
         [[nodiscard]] uint64_t GetMaxShaderBufferBytes() const noexcept override { return m_maxStorageBufferRange; }
         [[nodiscard]] bool SupportsMultiDrawIndirect() const noexcept { return m_multiDrawIndirect; }
@@ -941,6 +944,8 @@ namespace engine::renderer::vulkan {
         // Per-attachment blend states (MRT with masked extra targets).
         bool m_independentBlendSupported = false;
         bool m_imageCubeArraySupported = false;
+        uint32_t m_maxMeshTaskGroups = 0u;
+        PFN_vkCmdDrawMeshTasksEXT m_drawMeshTasks = nullptr;
         bool m_drawIndirectFirstInstance = false;
         bool m_multiDrawIndirect = false;
         bool m_geometryShaderSupported = false;
@@ -991,5 +996,22 @@ namespace engine::renderer::vulkan {
     VkImageLayout ToVkImageLayout(ResourceState state) noexcept;
     VkAccessFlags ToVkAccessFlags(ResourceState state) noexcept;
     VkPipelineStageFlags ToVkPipelineStage(ResourceState state) noexcept;
+
+    inline bool MeshBufferRead(ResourceState state, bool mesh) noexcept
+    {
+        return mesh && (state == ResourceState::ShaderRead || state == ResourceState::VertexBuffer ||
+                        state == ResourceState::IndirectArg || state == ResourceState::ConstantBuffer);
+    }
+
+    inline VkAccessFlags BufferAccess(ResourceState state, bool mesh) noexcept
+    {
+        return ToVkAccessFlags(state) | (MeshBufferRead(state, mesh) ? VK_ACCESS_SHADER_READ_BIT : 0u);
+    }
+
+    inline VkPipelineStageFlags BufferStages(ResourceState state, bool mesh) noexcept
+    {
+        return ToVkPipelineStage(state) | (MeshBufferRead(state, mesh)
+            ? VK_PIPELINE_STAGE_TASK_SHADER_BIT_EXT | VK_PIPELINE_STAGE_MESH_SHADER_BIT_EXT : 0u);
+    }
 
 } // namespace engine::renderer::vulkan

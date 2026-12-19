@@ -69,6 +69,7 @@ public:
         uint32_t     triangleByteOffset = 0u;   // Byte in triangles, 4-Byte-aligned
         uint32_t     meshletCount  = 0u;
         uint32_t     triangleCount = 0u;
+        bool         fitsMeshShader = false;
         uint32_t     vertexRefCount = 0u;
         uint32_t     triangleWords  = 0u;       // uint32 in triangles
         uint32_t     poolGeneration = 0u;

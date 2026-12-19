@@ -189,6 +189,8 @@ namespace engine::assets {
         case ShaderStage::Geometry: return ShaderStageMask::Geometry;
         case ShaderStage::Hull: return ShaderStageMask::Hull;
         case ShaderStage::Domain: return ShaderStageMask::Domain;
+        case ShaderStage::Task: return ShaderStageMask::Task;
+        case ShaderStage::Mesh: return ShaderStageMask::Mesh;
         default: return ShaderStageMask::Vertex;
         }
     }

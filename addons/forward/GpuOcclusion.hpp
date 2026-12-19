@@ -145,6 +145,8 @@ public:
             uint32_t triangleCount = 0u;
             float world[16]{};
             bool coneAllowed = false;
+            uint32_t meshVariant = 0u;
+            uint32_t uvOffset = 0u;
         };
         std::vector<MeshletSource> meshlets;
         struct MeshletPool
@@ -165,6 +167,12 @@ public:
 
     // What the draws of a pass use; valid only for the frame RecordPhase1
     // prepared (the view's opaque list, item by item).
+    struct MeshDraw
+    {
+        MeshShaderPair shaders;
+        uint32_t job = 0u;
+        uint32_t groups = 0u;
+    };
     struct DrawSource
     {
         bool active = false;
@@ -177,6 +185,10 @@ public:
         // holds that buffer's index count and first index); empty = none.
         const std::vector<uint8_t>* meshletJobs = nullptr;
         BufferHandle meshletIndices;
+        const std::vector<MeshDraw>* meshDraws = nullptr;
+        FrameInput::MeshletPool pool{};
+        BufferHandle jobs, viewConstants, pyramid;
+        uint32_t region = 0u;
     };
     [[nodiscard]] DrawSource ForPass(uint64_t viewKey, GpuCullPass pass);
     // No culling for the view this frame (its passes draw directly); the next

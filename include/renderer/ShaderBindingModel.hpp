@@ -132,6 +132,10 @@ struct UAVSlots
 // ---------------------------------------------------------------------------
 struct BufSRVSlots
 {
+    // Graphics buffer slots below the object and Forward+ bindings.
+    static constexpr uint32_t MeshletBase = 0u;   // meshlets, bounds, references, triangles, Hi-Z, jobs
+    static constexpr uint32_t MeshVertices = 6u;
+    static constexpr uint32_t MeshArgs = 7u;
     static constexpr uint32_t ObjectConstants = 9u;   // StructuredBuffer<PerObject>     - Vertex
     static constexpr uint32_t LightBuffer    = 10u;  // StructuredBuffer<GpuLightData>  — Fragment/Compute
     static constexpr uint32_t TileHeaders    = 11u;  // StructuredBuffer<uint4>           — Fragment/Compute

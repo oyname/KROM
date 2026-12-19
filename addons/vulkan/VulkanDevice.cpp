@@ -26,6 +26,8 @@
 #   include <windows.h>
 #endif
 
+#include "VulkanMeshShader.hpp"
+
 namespace engine::renderer::vulkan {
     namespace {
 
@@ -53,6 +55,8 @@ namespace engine::renderer::vulkan {
             if (HasFlag(mask, ShaderStageMask::Geometry)) flags |= VK_SHADER_STAGE_GEOMETRY_BIT;
             if (HasFlag(mask, ShaderStageMask::Hull))     flags |= VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT;
             if (HasFlag(mask, ShaderStageMask::Domain))   flags |= VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT;
+            if (HasFlag(mask, ShaderStageMask::Task))   flags |= VK_SHADER_STAGE_TASK_BIT_EXT;
+            if (HasFlag(mask, ShaderStageMask::Mesh))   flags |= VK_SHADER_STAGE_MESH_BIT_EXT;
             return flags;
         }
 
@@ -758,6 +762,44 @@ namespace engine::renderer::vulkan {
                                   VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
         }
 
+        m_maxMeshTaskGroups = 0u;
+        m_drawMeshTasks = nullptr;
+        VkPhysicalDeviceMeshShaderFeaturesEXT meshFeatures{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT };
+        const char* disableMesh = std::getenv("KROM_DISABLE_MESH_SHADER");
+        VkPhysicalDeviceProperties adapter{};
+        vkGetPhysicalDeviceProperties(m_physicalDevice, &adapter);
+        if (adapter.apiVersion >= VK_API_VERSION_1_2 && m_drawIndirectFirstInstance &&
+            !(disableMesh && disableMesh[0] == '1'))
+        {
+            uint32_t count = 0u;
+            vkEnumerateDeviceExtensionProperties(m_physicalDevice, nullptr, &count, nullptr);
+            std::vector<VkExtensionProperties> available(count);
+            vkEnumerateDeviceExtensionProperties(m_physicalDevice, nullptr, &count, available.data());
+            if (std::any_of(available.begin(), available.end(), [](const auto& e) {
+                return std::string_view(e.extensionName) == VK_EXT_MESH_SHADER_EXTENSION_NAME;
+            }))
+            {
+                VkPhysicalDeviceFeatures2 features{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+                features.pNext = &meshFeatures;
+                vkGetPhysicalDeviceFeatures2(m_physicalDevice, &features);
+                VkPhysicalDeviceMeshShaderPropertiesEXT limits{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_PROPERTIES_EXT };
+                VkPhysicalDeviceProperties2 props{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
+                props.pNext = &limits;
+                vkGetPhysicalDeviceProperties2(m_physicalDevice, &props);
+                m_maxMeshTaskGroups = MeshTaskGroupLimit(meshFeatures.taskShader != 0, meshFeatures.meshShader != 0, limits);
+                if (m_maxMeshTaskGroups)
+                {
+                    extensions.push_back(VK_EXT_MESH_SHADER_EXTENSION_NAME);
+                    meshFeatures = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT };
+                    meshFeatures.meshShader = meshFeatures.taskShader = VK_TRUE;
+                    meshFeatures.pNext = descriptorIndexing.pNext;
+                    descriptorIndexing.pNext = &meshFeatures;
+                    Debug::Log("Vulkan mesh shader: preferred group %u, using 32, task group limit %u",
+                               limits.maxPreferredMeshWorkGroupInvocations, m_maxMeshTaskGroups);
+                }
+            }
+        }
+
         VkPhysicalDeviceDynamicRenderingFeatures dynamicRendering{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES };
         dynamicRendering.dynamicRendering = VK_TRUE;
         dynamicRendering.pNext = &descriptorIndexing;
@@ -779,12 +821,28 @@ namespace engine::renderer::vulkan {
         ci.ppEnabledExtensionNames = extensions.data();
         ci.pEnabledFeatures = &enabledFeatures;
 
-        if (vkCreateDevice(m_physicalDevice, &ci, nullptr, &m_device) != VK_SUCCESS)
+        VkResult created = vkCreateDevice(m_physicalDevice, &ci, nullptr, &m_device);
+        if (created != VK_SUCCESS && m_maxMeshTaskGroups)
+        {
+            descriptorIndexing.pNext = meshFeatures.pNext;
+            --ci.enabledExtensionCount; // mesh was appended last
+            m_maxMeshTaskGroups = 0u;
+            created = vkCreateDevice(m_physicalDevice, &ci, nullptr, &m_device);
+        }
+        if (created != VK_SUCCESS)
         {
             Debug::LogError("VulkanDevice: vkCreateDevice failed");
             return false;
         }
 
+        if (m_maxMeshTaskGroups)
+        {
+            m_drawMeshTasks = reinterpret_cast<PFN_vkCmdDrawMeshTasksEXT>(vkGetDeviceProcAddr(m_device, "vkCmdDrawMeshTasksEXT"));
+            if (!m_drawMeshTasks)
+                m_maxMeshTaskGroups = 0u;
+        }
+        if (!m_maxMeshTaskGroups)
+            Debug::Log("Vulkan mesh shaders disabled or unsupported. Using indexed draws.");
         vkGetDeviceQueue(m_device, m_graphicsQueueFamily, 0u, &m_graphicsQueue);
         vkGetDeviceQueue(m_device, m_computeQueueFamily, 0u, &m_computeQueue);
         vkGetDeviceQueue(m_device, m_transferQueueFamily, 0u, &m_transferQueue);
@@ -885,6 +943,12 @@ namespace engine::renderer::vulkan {
                 binding.descriptorType = descriptorType;
                 binding.descriptorCount = 1u;
                 binding.stageFlags = stageFlags;
+                if (m_maxMeshTaskGroups && (descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
+                    descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC ||
+                    (descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER &&
+                     binding.binding >= BindingRegisterRanges::BufSRV(0u) &&
+                     binding.binding <= BindingRegisterRanges::BufSRV(BufSRVSlots::ObjectConstants))))
+                    binding.stageFlags |= VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT;
                 bindings.push_back(binding);
             }
         }
@@ -946,8 +1010,9 @@ namespace engine::renderer::vulkan {
         pushRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
         pushRange.offset = 0u;
         pushRange.size = static_cast<uint32_t>(sizeof(VulkanPerObjectPushConstants));
-        pipelineInfo.pushConstantRangeCount = 1u;
-        pipelineInfo.pPushConstantRanges = &pushRange;
+        const VkPushConstantRange ranges[] = { pushRange, { VK_SHADER_STAGE_TASK_BIT_EXT, pushRange.size, 8u } };
+        pipelineInfo.pushConstantRangeCount = m_maxMeshTaskGroups ? 2u : 1u;
+        pipelineInfo.pPushConstantRanges = ranges;
         if (vkCreatePipelineLayout(m_device, &pipelineInfo, nullptr, &m_pipelineLayout) != VK_SUCCESS)
         {
             Debug::LogError("VulkanDevice: vkCreatePipelineLayout failed");
@@ -2532,6 +2597,9 @@ namespace engine::renderer::vulkan {
 
     PipelineHandle VulkanDevice::CreatePipeline(const PipelineDesc& desc)
     {
+        bool meshPipeline = false;
+        bool taskStage = false;
+        bool vertexStage = false;
         std::vector<VkPipelineShaderStageCreateInfo> stages;
         const std::vector<uint32_t>* vertexInputLocations = nullptr;
         for (const auto& stageDesc : desc.shaderStages)
@@ -2541,6 +2609,9 @@ namespace engine::renderer::vulkan {
                 continue;
             VkPipelineShaderStageCreateInfo sci{ VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO };
             sci.stage = ToVkShaderStage(stageDesc.stage);
+            meshPipeline |= sci.stage == VK_SHADER_STAGE_MESH_BIT_EXT;
+            taskStage |= sci.stage == VK_SHADER_STAGE_TASK_BIT_EXT;
+            vertexStage |= sci.stage == VK_SHADER_STAGE_VERTEX_BIT;
             sci.module = shader->module;
             if (sci.stage == VK_SHADER_STAGE_VERTEX_BIT && shader->vertexInputLocations)
                 vertexInputLocations = &*shader->vertexInputLocations;
@@ -2548,6 +2619,8 @@ namespace engine::renderer::vulkan {
             stages.push_back(sci);
         }
 
+        if ((meshPipeline || taskStage) && (!m_maxMeshTaskGroups || !meshPipeline || !taskStage || vertexStage))
+            return PipelineHandle::Invalid();
         if (stages.empty())
         {
             Debug::LogError("VulkanDevice: pipeline creation failed - no shader stages");
@@ -2731,8 +2804,8 @@ namespace engine::renderer::vulkan {
         pci.pNext = &rendering;
         pci.stageCount = static_cast<uint32_t>(stages.size());
         pci.pStages = stages.data();
-        pci.pVertexInputState = &vertexInput;
-        pci.pInputAssemblyState = &ia;
+        pci.pVertexInputState = meshPipeline ? nullptr : &vertexInput;
+        pci.pInputAssemblyState = meshPipeline ? nullptr : &ia;
         pci.pViewportState = &viewportState;
         pci.pRasterizationState = &rs;
         pci.pMultisampleState = &ms;
@@ -3100,11 +3173,13 @@ namespace engine::renderer::vulkan {
         const VkDeviceSize dstVkSize = dstBufferFresh->byteSize;
         const ResourceState dstState = dstBufferFresh->stateRecord.currentState;
         const VkBuffer stagingVkBuffer = m_immediateUploadBuffer.buffer;
+        const auto stages = BufferStages(dstState, m_maxMeshTaskGroups != 0);
+        const auto access = BufferAccess(dstState, m_maxMeshTaskGroups != 0);
 
         return ImmediateSubmit(QueueType::Graphics, [=](VkCommandBuffer cmd)
             {
                 VkBufferMemoryBarrier acquireDst{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER };
-                acquireDst.srcAccessMask = ToVkAccessFlags(dstState);
+                acquireDst.srcAccessMask = access;
                 acquireDst.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
                 acquireDst.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
                 acquireDst.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -3112,7 +3187,7 @@ namespace engine::renderer::vulkan {
                 acquireDst.offset = 0u;
                 acquireDst.size = dstVkSize;
                 vkCmdPipelineBarrier(cmd,
-                    ToVkPipelineStage(dstState),
+                    stages,
                     VK_PIPELINE_STAGE_TRANSFER_BIT,
                     0u,
                     0u, nullptr,
@@ -3127,7 +3202,7 @@ namespace engine::renderer::vulkan {
 
                 VkBufferMemoryBarrier releaseDst{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER };
                 releaseDst.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-                releaseDst.dstAccessMask = ToVkAccessFlags(dstState);
+                releaseDst.dstAccessMask = access;
                 releaseDst.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
                 releaseDst.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
                 releaseDst.buffer = dstVkBuffer;
@@ -3135,7 +3210,7 @@ namespace engine::renderer::vulkan {
                 releaseDst.size = dstVkSize;
                 vkCmdPipelineBarrier(cmd,
                     VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    ToVkPipelineStage(dstState),
+                    stages,
                     0u,
                     0u, nullptr,
                     1u, &releaseDst,

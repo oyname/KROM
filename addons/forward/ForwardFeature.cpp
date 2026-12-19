@@ -5,6 +5,7 @@
 #include "addons/forward/ForwardTaa.hpp"
 #include "addons/forward/GpuOcclusion.hpp"
 #include "addons/forward/MeshletCull.hpp"
+#include "addons/forward/MeshletDraw.hpp"
 #include "addons/forward/ForwardSceneBindings.hpp"
 #include "addons/forward/StandardFramePipeline.hpp"
 #include "addons/lighting/LightingFrameData.hpp"
@@ -76,6 +77,8 @@ namespace engine::renderer::addons::forward {
             // FindMeshlets returns only entries of the current pool.
             const GpuResourceRuntime::MeshletPoolBuffers& pool = gpu->GetMeshletPool();
             input.meshletPool = { pool.meshlets, pool.bounds, pool.vertices, pool.triangles };
+            const bool tryMesh = device.MaxMeshTaskGroups() &&
+                settings->meshletPath.load(std::memory_order_relaxed) != MeshletPath::Compute;
             for (size_t i = 0u; i < list.items.size(); ++i)
             {
                 const DrawItem& item = list.items[i];
@@ -98,6 +101,16 @@ namespace engine::renderer::addons::forward {
                 if (!material)
                     continue;
                 GpuOcclusion::FrameInput::MeshletSource& src = input.meshlets[i];
+                if (tryMesh && entry->fitsMeshShader && material->topology == PrimitiveTopology::TriangleList)
+                {
+                    const auto* shader = registry->shaders.Get(material->vertexShader);
+                    const auto* mesh = registry->meshes.Get(item.mesh);
+                    if (shader && mesh && item.submeshIndex < mesh->submeshes.size() &&
+                        mesh->submeshes[item.submeshIndex].positions.size() / 3u * item.gpuVertexStride <=
+                            device.GetMaxShaderBufferBytes())
+                        src.meshVariant = MeshVertexVariant(shader->sourceCode, material->vertexLayout,
+                                                           item.gpuVertexStride, src.uvOffset);
+                }
                 src.meshletFirst = entry->meshletFirst;
                 src.vertexFirst = entry->vertexFirst;
                 src.triangleByteOffset = entry->triangleByteOffset;
@@ -1256,6 +1269,7 @@ float4 main(PSInput IN) : SV_TARGET
             [[nodiscard]] bool OcclusionWanted() const noexcept
             {
                 return m_occlusion && m_config.gpuDrawSettings &&
+                       m_config.gpuDrawSettings->meshletPath.load(std::memory_order_relaxed) != MeshletPath::Direct &&
                        m_config.gpuDrawSettings->occlusionCulling.load(std::memory_order_relaxed);
             }
 
@@ -1401,6 +1415,7 @@ float4 main(PSInput IN) : SV_TARGET
                         BufferHandle indirectArgs = BufferHandle::Invalid();
                         IDevice* drawDevice = runtime->material.shaderRuntime->GetDevice();
                         if (gpuDraw && argsPool && drawDevice && list.passId == StandardRenderPasses::Opaque() &&
+                            gpuDraw->meshletPath.load(std::memory_order_relaxed) != MeshletPath::Direct &&
                             gpuDraw->indirectOpaque.load(std::memory_order_relaxed) && drawDevice->SupportsDrawIndirect())
                         {
                             std::vector<DrawIndexedIndirectArgs> args(list.items.size());
@@ -1425,6 +1440,7 @@ float4 main(PSInput IN) : SV_TARGET
                         // → VK_ERROR_DEVICE_LOST.
                         MaterialHandle lastMaterial  = MaterialHandle::Invalid();
                         bool           materialBound = false;
+                        ShaderHandle   lastMeshShader = ShaderHandle::Invalid();
                         BufferHandle   lastVertexBuffer = BufferHandle::Invalid();
                         BufferHandle   lastIndexBuffer  = BufferHandle::Invalid();
                         // Bone palette slot is set for every draw whose palette differs,
@@ -1479,12 +1495,16 @@ float4 main(PSInput IN) : SV_TARGET
                                 };
                             }
 
-                            if (!materialBound || item.material != lastMaterial)
+                            const auto* meshDraw = culledItem && cull->meshDraws && structuredPerObject &&
+                                (*cull->meshDraws)[drawIndex].groups ? &(*cull->meshDraws)[drawIndex] : nullptr;
+                            const ShaderHandle meshShader = meshDraw ? meshDraw->shaders.mesh : ShaderHandle::Invalid();
+                            if (!materialBound || item.material != lastMaterial || meshShader != lastMeshShader)
                             {
                                 if (profileOpaque)
                                     ++runtime->opaqueCpu.materialBinds;
                                 const MaterialSystemShaderMaterialSource materialSource(*runtime->material.materials);
-                                if (!runtime->material.shaderRuntime->BindMaterialWithRange(*execCtx.cmd,
+                                const auto bind = [&](const MeshShaderPair* pair) {
+                                    return runtime->material.shaderRuntime->BindMaterialWithRange(*execCtx.cmd,
                                     materialSource,
                                     item.material,
                                     runtime->resources.perFrameCB,
@@ -1492,7 +1512,15 @@ float4 main(PSInput IN) : SV_TARGET
                                     perObjBinding,
                                     {},
                                     perObjectConstants,
-                                    list.passId, depthMode))
+                                    list.passId, depthMode, pair);
+                                };
+                                if (meshDraw && !bind(&meshDraw->shaders))
+                                {
+                                    if (gpuDraw)
+                                        gpuDraw->meshShaderFallbacks.fetch_add(1u, std::memory_order_relaxed);
+                                    meshDraw = nullptr; // original GPU instance records are still intact
+                                }
+                                if (!meshDraw && !bind(nullptr))
                                 {
                                     // Binding fehlgeschlagen → Pipeline-Status unbekannt.
                                     // Beim nächsten Item neu versuchen statt lastMaterial
@@ -1503,6 +1531,7 @@ float4 main(PSInput IN) : SV_TARGET
                                         runtime->opaqueCpu.materialMs += std::chrono::duration<float, std::milli>(CpuClock::now() - materialStart).count();
                                     continue;
                                 }
+                                lastMeshShader = meshDraw ? meshShader : ShaderHandle::Invalid();
                                 lastMaterial  = item.material;
                                 materialBound = true;
                             }
@@ -1525,6 +1554,31 @@ float4 main(PSInput IN) : SV_TARGET
                                                                ShaderStageMask::Vertex);
                             }
 
+                            if (meshDraw)
+                            {
+                                auto& cmd = *execCtx.cmd;
+                                const auto stages = ShaderStageMask::Task | ShaderStageMask::Mesh;
+                                const BufferHandle buffers[] = { cull->pool.meshlets, cull->pool.bounds,
+                                    cull->pool.vertices, cull->pool.triangles, cull->pyramid, cull->jobs };
+                                for (uint32_t slot = 0u; slot < 6u; ++slot)
+                                    cmd.SetShaderResource(BufSRVSlots::MeshletBase + slot, buffers[slot], stages);
+                                cmd.SetShaderResource(BufSRVSlots::MeshVertices, item.gpuVertexBuffer, ShaderStageMask::Mesh);
+                                cmd.SetShaderResource(BufSRVSlots::MeshArgs, cull->args, ShaderStageMask::Task);
+                                cmd.SetConstantBuffer(CBSlots::PerPass, cull->viewConstants, ShaderStageMask::Task);
+                                const uint32_t params[] = { meshDraw->job, cull->region };
+                                cmd.SetPushConstants(sizeof(VulkanPerObjectPushConstants), params, sizeof(params),
+                                                     ShaderStageMask::Task);
+                                cmd.DrawMeshTasks(meshDraw->groups);
+                                if (gpuDraw)
+                                    gpuDraw->meshShaderDraws.fetch_add(1u, std::memory_order_relaxed);
+                                if (profileOpaque)
+                                {
+                                    runtime->opaqueCpu.drawMs += std::chrono::duration<float, std::milli>(
+                                        CpuClock::now() - drawStart).count();
+                                    ++runtime->opaqueCpu.draws;
+                                }
+                                continue;
+                            }
                             if (item.gpuVertexBuffer != lastVertexBuffer)
                             {
                                 execCtx.cmd->SetVertexBuffer(0u, item.gpuVertexBuffer, 0u);

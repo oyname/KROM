@@ -1330,6 +1330,8 @@ const GpuResourceRuntime::GpuMeshEntry* GpuResourceRuntime::GetOrUploadMeshImpl(
     vbDesc.stride       = stride;
     vbDesc.type         = BufferType::Vertex;
     vbDesc.usage        = ResourceUsage::VertexBuffer;
+    if (m_device->MaxMeshTaskGroups() && !sub.meshlets.Empty() && vbDesc.byteSize <= m_device->GetMaxShaderBufferBytes())
+        vbDesc.usage = vbDesc.usage | ResourceUsage::ShaderResource;
     vbDesc.access       = MemoryAccess::GpuOnly;
     vbDesc.initialState = ResourceState::CopyDest;
     vbDesc.debugName    = meshAsset->debugName + "_VB";
@@ -1829,8 +1831,14 @@ const GpuResourceRuntime::GpuMeshletEntry* GpuResourceRuntime::GetOrUploadMeshle
     entry.meshletCount = meshletCount;
     entry.vertexRefCount = vertexCount;
     entry.triangleWords = triangleWords;
+    entry.fitsMeshShader = true;
     for (const assets::Meshlet& m : src.meshlets)
+    {
         entry.triangleCount += m.triangleCount;
+        if (!m.vertexCount || m.vertexCount > assets::kMeshletMaxVertices ||
+            !m.triangleCount || m.triangleCount > assets::kMeshletMaxTriangles)
+            entry.fitsMeshShader = false;
+    }
     entry.poolGeneration = pool.generation;
     entry.geometryRevision = meshAsset->geometryRevision;
     entry.uploaded = true;
