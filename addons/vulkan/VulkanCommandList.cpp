@@ -1,4 +1,5 @@
 #include "VulkanDevice.hpp"
+#include "VulkanSwapchainSync.hpp"
 #include "core/Debug.hpp"
 #include <algorithm>
 #include <array>
@@ -831,7 +832,9 @@ void VulkanCommandList::End()
     if (m_insideRendering)
         EndRenderPass();
 
-    if (auto* swapchain = m_device->GetActiveSwapchain())
+    // Only graphics submissions participate in swapchain synchronization.
+    // An upload command buffer must not transition the acquired backbuffer.
+    if (auto* swapchain = m_device->GetActiveSwapchain(); swapchain && m_queueType == QueueType::Graphics)
     {
         const TextureHandle backbuffer = swapchain->GetBackbufferTexture(swapchain->GetCurrentBackbufferIndex());
         if (backbuffer.IsValid())
@@ -975,6 +978,10 @@ void VulkanCommandList::TransitionTexture(TextureHandle texture, VkImageLayout n
     VkImageMemoryBarrier barrier{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
     VkPipelineStageFlags srcStage = allowDiscardTransition ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : StageMaskForLayout(oldLayout);
     VkAccessFlags srcAccess = allowDiscardTransition ? 0u : AccessMaskForLayout(oldLayout);
+    // Even a transition from UNDEFINED writes the acquired image. Chain it to
+    // the semaphore wait in Submit, including the first use after a resize.
+    if (m_queueType == QueueType::Graphics && tex->stateRecord.authoritativeOwner == ResourceStateAuthority::ExternalSwapchain)
+        srcStage |= VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     if (reuse && !allowDiscardTransition && srcStage == VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT)
     {
         // The last use left no layout that names its stages (GENERAL,
@@ -2219,8 +2226,8 @@ void VulkanCommandList::Submit(const CommandSubmissionDesc& submission)
 
     VkSubmitInfo submit{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
     submit.commandBufferCount = 1u;
-    VkCommandBuffer commandBuffer = frame.commandBuffer;
-    submit.pCommandBuffers = &commandBuffer;
+    VkCommandBuffer commands[] = { frame.commandBuffer, VK_NULL_HANDLE };
+    submit.pCommandBuffers = commands;
 
     std::vector<VkSemaphore> waitSemaphores;
     std::vector<VkPipelineStageFlags> waitStages;
@@ -2235,16 +2242,27 @@ void VulkanCommandList::Submit(const CommandSubmissionDesc& submission)
         waitStages.push_back(waitStage);
     }
 
-    const bool useSwapchainSync = queueType == QueueType::Graphics && submission.waitForSwapchainAcquire;
-    if (useSwapchainSync && swapchain && swapchain->HasAcquiredImage())
+    const auto sync = SwapchainSyncForSubmission(submission.waitForSwapchainAcquire,
+                                                 submission.signalSwapchainReady,
+                                                 swapchain && swapchain->HasDeferredAcquire());
+    const bool useSwapchainSync = queueType == QueueType::Graphics && swapchain && (sync.waitForImage || sync.signalPresent);
+    uint32_t copySpan = VulkanGpuTimeline::kNoSpan;
+    if (useSwapchainSync && sync.copyToImage)
+    {
+        // The slot fence covers both commands and the wait on its acquire semaphore.
+        commands[1] = swapchain->PrepareDeferredCopy(copySpan);
+        if (commands[1])
+            submit.commandBufferCount = 2u;
+    }
+    if (useSwapchainSync && swapchain->HasAcquiredImage())
     {
         const VkSemaphore acquireSemaphore = swapchain->GetImageAvailableSemaphore();
-        if (acquireSemaphore != VK_NULL_HANDLE)
+        if (sync.waitForImage && acquireSemaphore != VK_NULL_HANDLE)
         {
             waitSemaphores.push_back(acquireSemaphore);
-            waitStages.push_back(waitStage);
+            waitStages.push_back(commands[1] ? VK_PIPELINE_STAGE_TRANSFER_BIT : waitStage);
         }
-        if (submission.signalSwapchainReady)
+        if (sync.signalPresent)
         {
             const VkSemaphore renderFinished = swapchain->GetRenderFinishedSemaphore();
             if (renderFinished != VK_NULL_HANDLE)
@@ -2276,7 +2294,7 @@ void VulkanCommandList::Submit(const CommandSubmissionDesc& submission)
     // dry; never running dry, it ran out of images every few frames and the acquire
     // waited for the whole queue (stress scene: 55 ms GPU gaps every fifth frame).
     // Recording still overlaps the GPU; the queue is only empty for the wake-up.
-    if (useSwapchainSync && swapchain && swapchain->DrainsBeforeSubmit() && swapchain->m_lastFrameSubmitFence != 0u)
+    if (useSwapchainSync && sync.waitForImage && swapchain->DrainsBeforeSubmit() && swapchain->m_lastFrameSubmitFence != 0u)
     {
         m_device->GetTimeline().Event("drainWaitBegin");
         m_device->WaitForFenceValue(swapchain->m_lastFrameSubmitFence);
@@ -2304,6 +2322,8 @@ void VulkanCommandList::Submit(const CommandSubmissionDesc& submission)
         m_device->GetTimeline().MarkSubmit(m_timelineSpan);
     else    // no GPU timestamps here (transfer queue): at least the CPU mark
         m_device->GetTimeline().Event(queueType == QueueType::Transfer ? "transferSubmit" : "untimedSubmit");
+    if (copySpan != VulkanGpuTimeline::kNoSpan)
+        m_device->GetTimeline().MarkSubmit(copySpan);
     m_timelineSpan = VulkanGpuTimeline::kNoSpan;
     const uint64_t submittedFenceValue = m_device->AllocateSubmittedFenceValue(queueType);
     m_lastSubmittedFenceValue = submittedFenceValue;
@@ -2313,11 +2333,11 @@ void VulkanCommandList::Submit(const CommandSubmissionDesc& submission)
         if (retired.retireAfterFence == 0u)
             retired.retireAfterFence = submittedFenceValue;
     m_device->MarkCurrentFrameSubmitted(queueType, submittedFenceValue);
-    if (useSwapchainSync && swapchain)
+    if (useSwapchainSync)
         swapchain->m_lastFrameSubmitFence = submittedFenceValue;
     m_device->AddSubmittedDrawCalls(m_draws);
     m_draws = 0u;
-    if (useSwapchainSync && swapchain && swapchain->HasAcquiredImage())
+    if (useSwapchainSync && swapchain->HasAcquiredImage())
         swapchain->NotifyCurrentImageSubmitted(submittedFenceValue);
     if (m_device)
     {
