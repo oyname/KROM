@@ -246,6 +246,22 @@ void TestGraphOpacityAnalysis(test::TestContext& ctx)
     CHECK(ctx, SameGraphValues(plain, glow) && usedRed == usedBlue);
     isTexture(EvaluateMaterialGraphOpacity(glow, 12.f), 1.f, 1.f, 0.2f, 0.6f);
 
+    // A texture used only for emission can precede a direct-UV texture.
+    Graph displaced = MakeGraph({leafNode(1), {2, Node::Separate, 1}}, 0u);
+    displaced.uvOffsetLink = 2u;
+    Graph emissive = displaced;
+    emissive.nodes.push_back({3, Node::Texture, 0, 0, {}, {}, "glow"});
+    emissive.emissive = 3u;
+    GraphTextureSlots slots{};
+    const auto offsetShape = CanonicalGraphShape(values(displaced), usedRed);
+    auto withEmission = values(emissive);
+    withEmission.directOffset = {42.f, 42.f};   // overridden by the link
+    const auto sameOffset = CanonicalGraphShape(withEmission, usedBlue, &slots);
+    CHECK(ctx, SameGraphValues(offsetShape, sameOffset) && usedRed == usedBlue);
+    CHECK(ctx, assets::CompileMaterialGraph(emissive).textures[slots[0]] == "leaf");
+    withEmission.directScale.x = 2.f;
+    CHECK(ctx, !SameGraphValues(offsetShape, CanonicalGraphShape(withEmission, usedBlue)));
+
     // A sine that nearly repeats does not repeat: the difference decides here.
     Graph nearly = MakeGraph({{1, Node::UV, 0, 0, {0.000009f, 1.f, 0.f}}, {2, Node::Sine, 1, 0, {1.f, 0.f, 0.f}},
                               {3, Node::Remap, 2, 0, {0.f, -10000.f, 10000.f}}, leafNode(4), {5, Node::Color},
@@ -800,6 +816,19 @@ void TestRaysCutLikeTheShadowMap(test::TestContext& ctx)
     addImage("albedo", true, 0.4f);   // not at the cutoff in a corner
     addImage("leaf", true, 0.9f);
     addImage("mask", false, 2.1f);
+    for (const uint32_t size : {8u, 1024u})
+    {
+        auto asset = std::make_unique<assets::TextureAsset>();
+        asset->state = assets::AssetState::Loaded;
+        asset->format = assets::TextureFormat::RGBA8_UNORM;
+        asset->width = asset->height = size;
+        asset->pixelData.resize(size * size * 4u, 255u);
+        for (uint32_t i = 0u; i < size * size; ++i)
+            asset->pixelData[i * 4u + 3u] = (size == 8u ? i % 8u >= 4u : i % 2u == 0u) ? 255u : 0u;
+        const TextureHandle handle = TextureHandle::Make(nextHandle++, 1u);
+        images[size == 8u ? "binary" : "stripes"] = {handle, renderer.Texture8(asset->pixelData, size, false)};
+        registry.SetGpuTextureAsset(handle, registry.textures.Add(std::move(asset)));
+    }
     const auto addShader = [&](const char* path) {
         auto asset = std::make_unique<assets::ShaderAsset>();
         asset->debugName = path;
@@ -809,14 +838,16 @@ void TestRaysCutLikeTheShadowMap(test::TestContext& ctx)
     const ShaderHandle litShadow = addShader("shaders/shadow.ps.hlsl");
 
     MaterialSystem materials;
-    const auto addMaterial = [&](const Graph& graph, bool pbr, bool albedo) {
+    enum class Path { Lit, Pbr, Unlit, Box };
+    const ShaderHandle unlitShadow = addShader("shaders/quad_unlit.ps.hlsl");
+    const auto addMaterial = [&](const Graph& graph, Path path, bool albedo) {
         const auto compiled = assets::CompileMaterialGraph(graph);
         GraphTextures textures{};
         for (size_t i = 0u; i < textures.size(); ++i)
             if (!compiled.textures[i].empty())
                 textures[i] = images.at(compiled.textures[i]).handle;
         MaterialHandle material;
-        if (pbr)
+        if (path == Path::Pbr || path == Path::Box)
         {
             pbr::PbrMasterMaterial::Config config{};
             config.materialGraph = true;
@@ -824,8 +855,21 @@ void TestRaysCutLikeTheShadowMap(test::TestContext& ctx)
             material = pbr::PbrMasterMaterial::Create(materials, config).CreateInstance("RayPbr").AlphaTest(0.5f).Build();
             materials.SetVec2(material, "uvScale", {2.f, 1.f});
             materials.SetVec2(material, "uvOffset", {0.f, 0.25f});
+            if (path == Path::Box)
+                materials.SetFloat(material, "boxTileSize", 2.f);
             MaterialRuntimeBridge::SetRuntimeDesc(materials, material, *MaterialRuntimeBridge::GetRuntimeDesc(
                 materials, materials.GetInstance(material)->materialDefinition));
+        }
+        else if (path == Path::Unlit)
+        {
+            unlit::UnlitMaterialCreateInfo info{};
+            info.name = "RayUnlit";
+            info.alphaTest = true;
+            info.alphaCutoff = 0.5f;
+            info.enableBaseColorMap = albedo;
+            info.shadowFragmentShader = unlitShadow;
+            info.materialGraph = true;
+            material = unlit::UnlitMaterial::Register(materials, info);
         }
         else
         {
@@ -850,8 +894,10 @@ void TestRaysCutLikeTheShadowMap(test::TestContext& ctx)
     uint64_t frame = 0u;
     uint32_t byTexture = 0u, byBake = 0u, animated = 0u, judged = 0u, unsure = 0u;
     // Pixels where the two differ, and not just by a hair; SIZE_MAX: rays do not see this graph.
-    const auto compare = [&](const Graph& graph, bool pbr, bool albedo, float time) {
-        const MaterialHandle material = addMaterial(graph, pbr, albedo);
+    const auto compare = [&](const Graph& graph, Path path, bool albedo, float time, bool strict = false, float cutoff = 0.5f) {
+        const bool pbr = path == Path::Pbr || path == Path::Box;
+        const MaterialHandle material = addMaterial(graph, path, albedo);
+        materials.SetFloat(material, "alphaCutoff", cutoff);
         frame += sb::AlphaMaterials::kKeepFrames + 1u;   // frees the layers of the graphs before
         alpha.BeginUpdate(&materials, &registry, frame, time - 0.5f);
         const uint32_t before = alpha.GetStats().unsupported;
@@ -868,14 +914,16 @@ void TestRaysCutLikeTheShadowMap(test::TestContext& ctx)
 
         renderer.SetTime(time);
         const bool graphVariant = GetMaterialGraphCutout(materials, material).active;
-        const std::string mesh = a.unitUv ? "c" : "(c * 1.7 - 0.3)";
+        const std::string mesh = a.unitUv || strict ? "c" : "(c * 1.7 - 0.3)";
         std::vector<bool> raster;
-        const bool drawn = renderer.Draw(pbr ? "shadow_pbr.ps.hlsl" : "shadow.ps.hlsl",
+        const bool drawn = renderer.Draw(pbr ? "shadow_pbr.ps.hlsl" : path == Path::Unlit ? "quad_unlit.ps.hlsl" : "shadow.ps.hlsl",
             ShaderVariantFlag::AlphaTest | ShaderVariantFlag::ShadowPass |
                 (graphVariant ? ShaderVariantFlag::MaterialGraph : ShaderVariantFlag::None),
             pbr ? "float2 uv : TEXCOORD0; float3 l : TEXCOORD1; float2 m : TEXCOORD2; float3 w : TEXCOORD3;"
-                : "float2 uv : TEXCOORD0; float3 w : TEXCOORD1;",
-            pbr ? "o.m = " + mesh + "; o.uv = o.m * float2(2, 1) + float2(0, 0.25);" : "o.uv = " + mesh + ";",
+                : path == Path::Unlit ? "float3 w : TEXCOORD1; float3 n : TEXCOORD2; float2 uv : TEXCOORD0;"
+                                      : "float2 uv : TEXCOORD0; float3 w : TEXCOORD1;",
+            pbr ? "o.m = " + mesh + "; o.uv = o.m * float2(2, 1) + float2(0, 0.25); o.l = float3(o.m * 2, 0);"
+                : "o.uv = " + mesh + ";",
             materials.GetCBData(material), albedo ? images.at("albedo").view.Get() : nullptr, nullptr, raster);
         CHECK(ctx, drawn);
         if (!drawn)
@@ -898,14 +946,18 @@ void TestRaysCutLikeTheShadowMap(test::TestContext& ctx)
             }
             collision::BvhAlphaContext context = layers;
             context.uvs = &uv;
-            return collision::BvhAlphaHit(g, collision::BvhTriangle{}, 0u, {}, 0.f, 0.f, context);
+            collision::BvhTriangle triangle{};
+            triangle.v1[0] = triangle.v2[1] = 1.f;
+            if (a.mode == collision::SceneBvhAlphaMode::BoxUv)
+                g.alphaUvScale[0] = g.alphaUvScale[1] = g.alphaUvOffsetU = 1.f / a.boxTileSize;
+            return collision::BvhAlphaHit(g, triangle, 0u, {2.f * u, 2.f * v, 0.f}, 0.f, 0.f, context);
         };
         size_t different = 0u;
         for (uint32_t y = 0u; y < kTargetSize; ++y)
             for (uint32_t x = 0u; x < kTargetSize; ++x)
             {
                 float u = (float(x) + 0.5f) / kTargetSize, v = 1.f - (float(y) + 0.5f) / kTargetSize;
-                if (!a.unitUv)
+                if (!a.unitUv && !strict)
                 {
                     u = u * 1.7f - 0.3f;
                     v = v * 1.7f - 0.3f;
@@ -916,7 +968,7 @@ void TestRaysCutLikeTheShadowMap(test::TestContext& ctx)
                     clear = clear && ray(u + d, v, 0.f) == hit && ray(u, v + d, 0.f) == hit;
                 if (a.unitUv && (u < 0.01f || v < 0.01f || u > 0.99f || v > 0.99f))
                     clear = false;   // the layer wraps there, the graph does not
-                if (!clear)
+                if (!strict && !clear)
                 {
                     ++unsure;
                     continue;
@@ -934,19 +986,32 @@ void TestRaysCutLikeTheShadowMap(test::TestContext& ctx)
     linked.uvScaleLink = 1u;
     Graph scroll = tiled;
     scroll.nodes[0].uvScroll = {0.13f, -0.07f};
-    for (const bool pbr : {false, true})
+    for (const Path path : {Path::Lit, Path::Pbr})
     {
-        CHECK_EQ(ctx, compare(tiled, pbr, true, 1.f), size_t(0));
-        CHECK_EQ(ctx, compare(linked, pbr, true, 1.f), size_t(0));
+        CHECK_EQ(ctx, compare(tiled, path, true, 1.f), size_t(0));
+        CHECK_EQ(ctx, compare(linked, path, true, 1.f), size_t(0));
         for (const float time : {1.f, 7.3f, 4000.5f})
-            CHECK_EQ(ctx, compare(scroll, pbr, true, time), size_t(0));
+            CHECK_EQ(ctx, compare(scroll, path, true, time), size_t(0));
     }
     CHECK_EQ(ctx, byBake, 0u);
     CHECK_EQ(ctx, animated, 6u);
+    CHECK_EQ(ctx, compare(tiled, Path::Box, true, 1.f), size_t(0));
+    CHECK_EQ(ctx, compare(linked, Path::Box, true, 1.f), size_t(0));
+    CHECK_EQ(ctx, compare(scroll, Path::Unlit, false, 1.f), size_t(0));
+    // No threshold margin here: all fully white texels must survive cutoff 1.
+    Graph faint = MakeGraph({{1, Node::Texture, 0, 0, {}, {}, "binary"}, {2, Node::Color},
+                             {3, Node::Mix, 1, 2, {1.f, 1.f, 0.99f}}, {4, Node::Mix, 3, 2, {1.f, 1.f, 0.99f}}}, 4u);
+    CHECK_EQ(ctx, compare(faint, Path::Lit, false, 1.f, true, 1.f), size_t(0));
+    faint.nodes[0].uvScroll = {0.125f, 0.f};
+    CHECK_EQ(ctx, compare(faint, Path::Lit, false, 1.f, true, 1.f), size_t(0));
+    Graph fixed = MakeGraph({{1, Node::Texture, 0, 0, {}, {}, "stripes"}, {2, Node::Multiply, 1, 1}}, 2u);
+    fixed.nodes[0].uvScale = {0.f, 0.f};
+    fixed.nodes[0].uvOffset = {0.5f / 1024.f, 0.5f / 1024.f};
+    CHECK_EQ(ctx, compare(fixed, Path::Lit, false, 0.f, true), size_t(0));
     // Uniform within 0..1, but not outside: the albedo at uv * uv * 0.1.
     Graph bent = MakeGraph({{1, Node::UV, 0, 0, {0.1f, 0.1f, 0.f}}}, 0u);
     bent.uvScaleLink = 1u;
-    const MaterialHandle bentMaterial = addMaterial(bent, false, true);
+    const MaterialHandle bentMaterial = addMaterial(bent, Path::Lit, true);
     alpha.BeginUpdate(&materials, &registry, ++frame, 0.f);
     const collision::SceneBvhAlpha bentAlpha = alpha.Resolve(bentMaterial);
     CHECK(ctx, bentAlpha.mode == collision::SceneBvhAlphaMode::MeshUv && bentAlpha.unitUv);
@@ -1005,7 +1070,19 @@ void TestRaysCutLikeTheShadowMap(test::TestContext& ctx)
             continue;
         ++tested;
         const float time = pick({0.f, 0.4f, 3.7f});
-        const size_t different = compare(graph, rng() % 2u != 0u, true, time);
+        const Path path = rng() % 2u != 0u ? Path::Pbr : Path::Lit;
+        const size_t different = compare(graph, path, true, time);
+        if (round % 4u == 0u)
+        {
+            const Path extra = round % 8u == 0u ? Path::Unlit : Path::Box;
+            const size_t delta = compare(graph, extra, true, time);
+            if (delta != SIZE_MAX && delta > 5u)
+            {
+                ++wrongGraphs;
+                std::fprintf(stderr, "Rays against shadow map, %s graph %u: %zu pixels differ\n",
+                             extra == Path::Unlit ? "unlit" : "box", round, delta);
+            }
+        }
         if (different == SIZE_MAX)
         {
             ++closed;

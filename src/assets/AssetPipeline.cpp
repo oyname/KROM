@@ -321,12 +321,18 @@ namespace engine::assets {
 
         for (auto& [_, tex] : m_gpuTextures)
             if (tex.IsValid())
+            {
+                m_registry.ForgetGpuTexture(tex);
                 m_device->DestroyTexture(tex);
+            }
         m_gpuTextures.clear();
 
         for (TextureHandle tex : m_retiredGpuTextures)
             if (tex.IsValid())
+            {
+                m_registry.ForgetGpuTexture(tex);
                 m_device->DestroyTexture(tex);
+            }
         m_retiredGpuTextures.clear();
     }
 
@@ -507,6 +513,7 @@ namespace engine::assets {
             loaded.lastModifiedTimestamp = stats.lastModifiedTimestamp;
             loaded.gpuStatus.dirty = true;
             loaded.gpuStatus.uploaded = false;
+            m_registry.KeepReplacedTexture(h);
             *target = std::move(loaded);
             return true;
         };

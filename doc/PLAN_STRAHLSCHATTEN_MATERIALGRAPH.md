@@ -155,8 +155,40 @@ Frame-Zeit mit 5.000 Instanzen, davon 100 mit Löchern über die ganze Liste ver
 - „Wiederholt sich“ heißt genau ganzzahlig. Stehende und bewegte Löcher haben dieselbe
   Schwelle, auch bei winzigem Anteil der Textur.
 - Nach dem Neuladen einer Texturdatei behält die alte GPU-Textur ihre alten Texel (eine
-  Mip-Stufe als Kopie), solange die Registry sie kennt.
+  Mip-Stufe als Kopie). Das gilt auch beim zweiten Import derselben Datei für eine andere
+  Texturrolle. Beim Zerstören der GPU-Textur gibt die Pipeline die Zuordnung frei.
 - Der Schlüssel einer Ebene enthält nur die Knoten, von denen die Löcher abhängen.
+
+**Nachprüfung von f57f830**
+
+Release-Build von `krom_tests` mit den Folgekorrekturen am 19.12.2026. Gesamtlauf
+bestanden, GI 45 von 45, Cutout jeweils 7 von 7. Die Startwerte 4711, 573830, 271828,
+922713 und 190926 ergaben zusammen 6.798 Zufallsgraphen. Der Vergleich prüft zusätzlich
+eine Auswahl mit Unlit und Box-Projektion. Die festen Fälle für Mix bei Schwelle 1
+und für einen einzelnen Texel ohne Mips prüfen alle Pixel ohne Toleranzbereich.
+Die Frame-Zeiten weiter oben stammen aus der ursprünglichen Messung.
+
+- Die GI-Prüfung speichert die Instanzen beim Abschicken der Prüfstrahlen. Damit bleibt
+  auch die erste Alpha-Bewegung während der vier Frames bis zum Auslesen vergleichbar.
+  Ändert sich die Instanztabelle etwa durch das Ruhe-Flag, verwirft die Prüfung den Lauf.
+- Der Schlüssel nummeriert auch die benutzten Texturplätze neu. Verlinkte UV-Werte
+  verdrängen die zugehörigen Vorgaben. Die Bindungen kommen weiter aus dem Original.
+- Bei Mix mit Weiß bleibt ein weißer Texel auch bei Schwelle 1 sichtbar. Die schnelle
+  Entscheidung für eine ganze Ebene und die Strahlen verwenden dieselbe Schwelle.
+- Für die Graph-Auswertung bleibt die gewählte Mip-Stufe im Quellformat. Die Abtastung
+  erfolgt an den UVs des Graphen. Auch bei großen Bildern ohne Mips kann ein konstanter
+  UV-Wert so einen einzelnen Texel auswählen. Die vier Proben pro Ausgabetexel werden
+  erst nach der Graph-Auswertung gemittelt.
+- Pro AlphaMaterials dürfen höchstens vier Auswertungen laufen, auch nach einem Wechsel
+  der Registry oder einem Release. Laufende und noch benötigte fertige Auswertungen
+  reservieren je eine der 64 Ebenen. Ein Fehler oder eine Exception beendet das Warten.
+- Für die Kopien der Quell-Mips aller laufenden Jobs zusammen gelten 256 MiB. Gleiche
+  GPU-Handles innerhalb eines Jobs teilen die Kopie. Weitere Jobs warten, bis Platz ist.
+  Ein einzelner zu großer Graph bleibt geschlossen und wird gemeldet. Die 64 fertigen
+  R8-Ebenen benötigen zusammen höchstens 16 MiB. GPU-Texturen, die Original-Assets und
+  Kopien für alte GPU-Handles sind im Budget der Jobs nicht enthalten.
+- Fehlgeschlagene Uploads von Skinned-BVH-Daten und Instanzen werden wiederholt.
+  Die GI-Prüfung liest nur nach erfolgreichem Dispatch zurück.
 
 **Grenzen**
 
@@ -166,4 +198,8 @@ Frame-Zeit mit 5.000 Instanzen, davon 100 mit Löchern über die ganze Liste ver
 - Eine gebackene Ebene hat 512 × 512 Texel; feinere Muster werden gemittelt.
 - Negative Faktoren, bei denen die Textur noch entscheidet, und Parameter, die keine Zahl
   sind, werden gemeldet; das Material bleibt geschlossen.
+- R8-Ebenen setzen Alpha in 0 bis 1 voraus. Bei negativem Faktor kann eine einzelne
+  RGBA16F-Textur auch außerhalb dieses Bereichs ein eindeutiges Ergebnis liefern.
+  Dafür werden die tatsächlichen Alpha-Grenzen geprüft. Nicht darstellbare Fälle bleiben
+  geschlossen und werden gemeldet.
 - UVs dürfen 0 bis 1 um 0,0001 überschreiten (0,05 Texel einer Ebene).

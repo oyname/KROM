@@ -19,6 +19,7 @@
 #include "addons/contact_shadow/ContactShadowPass.hpp"
 #include "addons/null/NullDevice.hpp"
 #include "addons/scene_bvh/SceneBvhFeature.hpp"
+#include "addons/scene_bvh/OpacityBakeResult.hpp"
 #include "addons/shadow/ShadowDenoise.hpp"
 #include "renderer/MaterialGraphBinding.hpp"
 #include "renderer/MaterialSystem.hpp"
@@ -2265,21 +2266,27 @@ void TestSceneBvhAlphaTest(test::TestContext& ctx)
     // Changes: other holes in place are reported, the geometry stays; the same again is nothing.
     const uint64_t geometry = scene.GeometryVersion(), pool = scene.BlasPoolVersion(), uvVersion = scene.AlphaUvVersion();
     uint64_t version = scene.Version();
+    engine::renderer::addons::surface_cache::SurfaceCacheValidation validation;
+    validation.Capture(scene);
+    CHECK(ctx, validation.Matches(scene));
     descs[1].alpha.threshold = 0.6f;
     scene.Update(descs);
     CHECK_EQ(ctx, scene.Changes().size(), 1u);
     CHECK(ctx, !scene.Changes().empty() && scene.Changes()[0].kind == SceneBvhChangeKind::Appearance &&
                scene.Changes()[0].entity == 2u);
+    CHECK(ctx, !validation.Matches(scene));
     CHECK(ctx, scene.Version() > version && scene.GeometryVersion() == geometry && scene.BlasPoolVersion() == pool &&
                scene.AlphaUvVersion() == uvVersion);
     version = scene.Version();
     scene.Update(descs);
     CHECK(ctx, scene.Changes().empty() && scene.Version() == version);
+    validation.Capture(scene);
     // Nobody needs the coordinates any more.
     for (auto& d : descs)
         d.alpha = SceneBvhAlpha{};
     scene.Update(descs);
     CHECK(ctx, scene.AlphaUvs().empty() && scene.AlphaUvVersion() > uvVersion);
+    CHECK(ctx, !validation.Matches(scene));
     // Coordinates that do not fit the BLAS: opaque instead of a read past them.
     descs[1].alpha = checker;
     descs[1].alphaUvs = std::make_shared<std::vector<BvhTriangleUv>>(3u);
@@ -2462,6 +2469,11 @@ void TestAlphaMaterials(test::TestContext& ctx)
     materials.SetFloat(leaf, "boxTileSize", 1.5f);
     alpha.BeginUpdate(&materials, &registry, ++frame);
     CHECK(ctx, alpha.Resolve(leaf).mode == Mode::BoxUv && alpha.Resolve(leaf).boxTileSize == 1.5f);
+
+    const auto badUv = add("BadUv", cut, pbrShadow, true, &graph);
+    materials.SetVec2(badUv, "uvOffset", { std::numeric_limits<float>::infinity(), 0.f });
+    CHECK(ctx, alpha.Resolve(badUv).mode == Mode::Opaque);
+    CHECK_EQ(ctx, alpha.GetStats().unsupported, 4u);
 
     // More textures than layers: the rest stays opaque until layers are free.
     std::vector<MaterialHandle> many;
@@ -2709,6 +2721,15 @@ void TestAlphaMaterialsEdges(test::TestContext& ctx)
     CHECK(ctx, still.mode == Mode::MeshUv && still.threshold > 0.f && still.threshold <= 1.f);
     CHECK(ctx, moving.animation != 0u && moving.threshold == still.threshold);
 
+    faint.nodes[0].uvScroll = {};
+    faint.nodes[2].value.z = faint.nodes[3].value.z = 0.99f;
+    const auto nearWhite = alpha.Resolve(add(faint, 1.f));
+    CHECK(ctx, nearWhite.mode == Mode::MeshUv && nearWhite.threshold == 1.f);
+    CHECK(ctx, alpha.Resolve(add(faint, 1.01f)).mode == Mode::Invisible);
+    faint.baseColor = 3u;
+    faint.nodes[2].value.z = 0.9999995f;
+    CHECK(ctx, alpha.Resolve(add(faint, 1.f)).mode == Mode::MeshUv);
+
     // Negative factors: 0 * -1 >= 0 keeps the open texels, which no threshold can say.
     CHECK(ctx, alpha.Resolve(add(tiled, 0.5f, -1.f)).mode == Mode::Invisible);
     CHECK(ctx, alpha.Resolve(add(tiled, -1.f, -1.f)).mode == Mode::Opaque);
@@ -2720,6 +2741,28 @@ void TestAlphaMaterialsEdges(test::TestContext& ctx)
     materials.SetVec4(broken, "graphUV0", math::Vec4{ std::nanf(""), 1.f, 0.f, 0.f });
     CHECK(ctx, alpha.Resolve(broken).mode == Mode::Opaque);
     CHECK_EQ(ctx, alpha.GetStats().unsupported, 2u);
+
+    // Half-float alpha is not necessarily in [0,1]. Do not infer invisible
+    // from a negative factor or convert NaN to a byte.
+    const auto halfTexture = [&](uint32_t id, uint8_t high) {
+        auto image = std::make_unique<assets::TextureAsset>();
+        image->width = image->height = 1u;
+        image->format = assets::TextureFormat::RGBA16F;
+        image->pixelData = { 0, 0, 0, 0, 0, 0, 0, high };
+        const auto texture = TextureHandle::Make(id, 1u);
+        registry.SetGpuTextureAsset(texture, registry.textures.Add(std::move(image)));
+        return texture;
+    };
+    CHECK(ctx, alpha.Resolve(add(tiled, 0.5f, -1.f, halfTexture(713u, 0xbcu))).mode == Mode::Opaque);
+    CHECK(ctx, alpha.Resolve(add(tiled, -1.f, -1.f, halfTexture(714u, 0x40u))).mode == Mode::Invisible);
+    CHECK(ctx, alpha.Resolve(add(tiled, 0.5f, 1.f, halfTexture(715u, 0x7eu))).mode == Mode::Opaque);
+    CHECK_EQ(ctx, alpha.GetStats().unsupported, 3u);
+    assets::MaterialGraph failed = tiled;
+    failed.nodes.push_back({ 2u, Node::Multiply, 1u, 1u });
+    failed.baseColor = 2u;
+    const auto invalid = add(failed, 0.5f, 1.f, halfTexture(716u, 0x7eu));
+    CHECK(ctx, alpha.Resolve(invalid).mode == Mode::Opaque);
+    CHECK(ctx, alpha.GetStats().unsupported == 4u && alpha.GetStats().baking == 0u);
 
     // A layer that gets other texels is another one, also with the same number.
     const uint32_t layersBefore = alpha.GetStats().layers;
@@ -2741,6 +2784,26 @@ void TestAlphaMaterialsEdges(test::TestContext& ctx)
     both.nodes = { { 1u, Node::Texture, 0u, 0u, {}, {}, "leaf" }, { 2u, Node::Texture, 0u, 0u, {}, {}, "leaf" },
                    { 3u, Node::Multiply, 1u, 2u } };
     both.baseColor = 3u;
+    // Exceptions in a background evaluation must publish failure, too.
+    sb::detail::OpacityBakeResult failedJob;
+    CHECK(ctx, jobSystem.Dispatch([&] {
+        failedJob.Run([]() -> std::vector<uint8_t> { throw std::bad_alloc{}; });
+    }, jobs::JobPriority::Background));
+    // A queued bake owns the last layer, even when a direct texture arrives.
+    for (uint32_t i = 0; i < sb::AlphaMaterials::kMaxLayers - 2u; ++i)
+        CHECK(ctx, alpha.Resolve(add(tiled, 0.5f, 1.f, addTexture(800u + i))).mode == Mode::MeshUv);
+    const auto reserved = add(both);
+    (void)alpha.Resolve(reserved);
+    CHECK_EQ(ctx, alpha.GetStats().bakeJobs, 1u);
+    CHECK(ctx, alpha.Resolve(add(tiled)).mode == Mode::Opaque);
+    CHECK_EQ(ctx, alpha.GetStats().layers, sb::AlphaMaterials::kMaxLayers - 1u);
+    // Registry changes and Release cannot bypass the worker limit.
+    alpha.BeginUpdate(nullptr, nullptr, ++frame);
+    CHECK_EQ(ctx, alpha.GetStats().bakeJobs, 1u);
+    alpha.Release(device);
+    CHECK_EQ(ctx, alpha.GetStats().bakeJobs, 1u);
+    alpha.SetJobSystem(&jobSystem);
+    alpha.BeginUpdate(&materials, &registry, ++frame);
     std::vector<MaterialHandle> many;
     // The scrolling one becomes such a graph too: its old holes keep moving while it waits.
     assets::MaterialGraph scroll = tiled;
@@ -2769,6 +2832,7 @@ void TestAlphaMaterialsEdges(test::TestContext& ctx)
     };
     for (uint32_t i = 0u; i < 40u; ++i)
         useAll();
+    CHECK(ctx, failedJob.Done() && failedJob.texels.empty());
     const auto stats = alpha.GetStats();
     CHECK_EQ(ctx, stats.layers, sb::AlphaMaterials::kMaxLayers);
     CHECK_EQ(ctx, stats.baking, 0u);
@@ -2776,7 +2840,7 @@ void TestAlphaMaterialsEdges(test::TestContext& ctx)
     alpha.Release(device);
     jobSystem.Shutdown();
 
-    // Without mips a large image is averaged down in whole blocks.
+    // A fixed graph UV can select a single texel even without smaller mips.
     assets::TextureAsset large{};
     large.width = 2048u;
     large.height = 1024u;
@@ -2786,7 +2850,9 @@ void TestAlphaMaterialsEdges(test::TestContext& ctx)
         large.pixelData[i] = i % 4u < 2u ? 255u : 0u;
     MaterialGraphImage reduced{};
     CHECK(ctx, sb::ReadGraphImage(large, 512u, false, reduced));
-    CHECK(ctx, reduced.width == 512u && reduced.height == 512u && std::fabs(reduced.texels[1000u].x - 0.5f) < 1e-3f);
+    CHECK(ctx, reduced.width == 2048u && reduced.height == 1024u);
+    CHECK_EQ(ctx, reduced.Sample(0.5f / 2048.f, 0.5f).x, 1.f);
+    CHECK_EQ(ctx, reduced.Sample(2.5f / 2048.f, 0.5f).x, 0.f);
     device.Shutdown();
 }
 
@@ -2801,14 +2867,13 @@ void TestAnimatedAlpha(test::TestContext& ctx)
         bool UploadBufferData(BufferHandle handle, const void* data, size_t size, size_t offset = 0u) override
         {
             uploads.push_back({ handle, offset, size });
-            if (handle == fail || failAll)
+            if (handle == fail)
                 return false;
             return NullDevice::UploadBufferData(handle, data, size, offset);
         }
         struct Upload { BufferHandle handle; size_t offset, size; };
         std::vector<Upload> uploads;
         BufferHandle fail;
-        bool failAll = false;
     };
     CaptureDevice device;
     CHECK(ctx, device.Initialize({}));
@@ -2907,11 +2972,22 @@ void TestAnimatedAlpha(test::TestContext& ctx)
     CHECK_EQ(ctx, mode(11u), static_cast<uint32_t>(collision::SceneBvhAlphaMode::Opaque));
     CHECK_EQ(ctx, resources.AlphaStats().unsupported, 1u);
 
+    // Validation started before the first motion must keep that frame.
+    engine::renderer::addons::surface_cache::SurfaceCacheValidation validation;
+    CHECK_EQ(ctx, bvh.AlphaMotionVersion(), 0u);
+    validation.Capture(bvh);
     // Moving holes: no change list, the scene comes to rest.
     for (uint32_t i = 1u; i <= SceneBvh::kRestingFrames + 1u; ++i)
     {
         (void)step(0.01f * float(i));
         CHECK(ctx, bvh.Changes().empty());
+        if (i == validation.kReadbackFrames)
+        {
+            const auto moved = index(4u);
+            CHECK(ctx, validation.Matches(bvh));
+            CHECK(ctx, validation.instances.size() > moved && validation.instances[moved].alphaUvOffsetU == 0.f);
+            CHECK(ctx, bvh.WideInstances()[moved].alphaUvOffsetU > 0.f);
+        }
     }
     CHECK(ctx, bvh.Settled());
     const uint64_t version = bvh.Version();
@@ -2921,6 +2997,7 @@ void TestAnimatedAlpha(test::TestContext& ctx)
     const uint32_t low = std::min(index(4u), index(6u)), high = std::max(index(4u), index(6u));
     CHECK_EQ(ctx, bvh.Instances()[low].alphaUvOffsetU, 0.75f);
     CHECK_EQ(ctx, bvh.WideInstances()[high].alphaUvOffsetU, 0.75f);
+    CHECK(ctx, !validation.Matches(bvh));   // resting flags have since changed
     CHECK_EQ(ctx, shared->gpu.uploads, uploads);
     CHECK_EQ(ctx, shared->gpu.alphaMotionUploads, motions + 1u);
     CHECK_EQ(ctx, device.uploads.size(), size_t(1));
@@ -2955,12 +3032,12 @@ void TestAnimatedAlpha(test::TestContext& ctx)
     scene.PropagateTransforms();
     (void)step(5.5f);
     // (checked below; a whole upload that fails is done again, not only its moved part)
-    device.failAll = true;
+    device.fail = shared->gpu.instances;
     scene.SetLocalPosition(entities[1], Vec3{ 3.f, 5.f, 0.f });
     scene.PropagateTransforms();
     const uint32_t wholeUploads = shared->gpu.uploads;
     CHECK(ctx, !step(5.5f));
-    device.failAll = false;
+    device.fail = {};
     CHECK(ctx, step(5.5f) == shared);
     CHECK(ctx, std::any_of(device.uploads.begin(), device.uploads.end(), [&](const auto& u) {
         return u.handle == shared->gpu.instances && u.offset == 0u && u.size == 12u * sizeof(collision::GpuBvhInstance);
@@ -3095,6 +3172,37 @@ void TestAlphaMaterialsSharedTexture(test::TestContext& ctx)
         CHECK_EQ(ctx, alpha.GetStats().unsupported, 1u);
         alpha.Release(device);
     }
+    // The second role reuses the already decoded image. Both old GPU
+    // handles must still resolve to their own pixels across repeated reloads.
+    assets::AssetRegistry snapshots;
+    TextureHandle oldColor{}, oldData{};
+    {
+        assets::AssetPipeline pipeline(snapshots, &device);
+        pipeline.SetAssetRoot(root);
+        const auto load = [&](uint8_t red, int seconds) {
+            uint8_t bmp[58] = { 'B','M',58,0,0,0,0,0,0,0,54,0,0,0,40,0,0,0,1,0,0,0,1,0,0,0,1,0,24,0 };
+            bmp[56] = red;
+            std::ofstream(root / "roles.bmp", std::ios::binary).write(reinterpret_cast<const char*>(bmp), sizeof(bmp));
+            fs::last_write_time(root / "roles.bmp", stamp + std::chrono::seconds(seconds));
+            const auto color = pipeline.LoadTexture("roles.bmp");
+            const auto linear = pipeline.LoadTexture("roles.bmp", assets::TextureLoadRole::LinearData);
+            pipeline.UploadPendingGpuAssets();
+            return std::pair{ pipeline.GetGpuTexture(color), pipeline.GetGpuTexture(linear) };
+        };
+        const auto red = [&](TextureHandle handle) {
+            const auto* asset = snapshots.FindTextureByGpuTexture(handle);
+            return asset && !asset->pixelData.empty() ? int(asset->pixelData.front()) : -1;
+        };
+        const auto first = load(50, 0);
+        oldColor = first.first;
+        oldData = first.second;
+        const auto second = load(190, 5);
+        const auto third = load(230, 10);
+        CHECK(ctx, red(oldColor) == 50 && red(oldData) == 50);
+        CHECK(ctx, red(second.first) == 190 && red(second.second) == 190);
+        CHECK(ctx, red(third.first) == 230 && red(third.second) == 230);
+    }
+    CHECK(ctx, !snapshots.FindTextureByGpuTexture(oldColor) && !snapshots.FindTextureByGpuTexture(oldData));
     device.Shutdown();
     fs::remove_all(root, ec);
 }
@@ -5783,10 +5891,26 @@ void TestSkinnedMeshSceneBvh(test::TestContext& ctx)
     for (const auto& instance : bvh.Scene().Instances())
         CHECK(ctx, (instance.flags & collision::kSceneBvhInstanceShadowOnly) != 0u);
 
-    // The pass: jobs once, the palette when the pose changes.
-    null_backend::NullDevice device;
+    // Fail an array upload, a dispatch constant and the palette in turn.
+    class SkinDevice final : public null_backend::NullDevice
+    {
+    public:
+        int failAfter = -1;
+        bool UploadBufferData(BufferHandle handle, const void* data, size_t size, size_t offset = 0u) override
+        {
+            if (failAfter >= 0 && failAfter-- == 0)
+                return false;
+            return NullDevice::UploadBufferData(handle, data, size, offset);
+        }
+    } device;
     CHECK(ctx, device.Initialize(IDevice::DeviceDesc{}));
     sb::SkinnedBvhGpu gpu;
+    for (int fail : { 0, 3 })
+    {
+        device.failAfter = fail;
+        CHECK(ctx, !sb::PrepareSkinnedBvh(device, gpu, bvh, 1u));
+        CHECK(ctx, !gpu.pending && gpu.entries.empty());
+    }
     CHECK(ctx, sb::PrepareSkinnedBvh(device, gpu, bvh, 1u));
     CHECK(ctx, gpu.pending && !gpu.dispatches.empty() && !gpu.dispatches.front().refit && gpu.dispatches.back().refit);
     CHECK_EQ(ctx, gpu.triangleCount, static_cast<uint32_t>(2u * tube.mesh.indices.size() / 3u));
@@ -5798,6 +5922,8 @@ void TestSkinnedMeshSceneBvh(test::TestContext& ctx)
     const BufferHandle jobs = gpu.dispatches.front().constants;
     world.Get<SkinComponent>(figures[1])->bonePalette = RandomPose(rng, 3u);
     update();
+    device.failAfter = 0;
+    CHECK(ctx, !sb::PrepareSkinnedBvh(device, gpu, bvh, 1u) && !gpu.pending);
     CHECK(ctx, sb::PrepareSkinnedBvh(device, gpu, bvh, 1u) && gpu.pending);
     CHECK(ctx, gpu.dispatches.front().constants == jobs);
     CHECK_EQ(ctx, bvh.Scene().BlasPoolVersion(), pool);

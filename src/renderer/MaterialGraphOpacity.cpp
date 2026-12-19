@@ -717,7 +717,8 @@ MaterialGraphOpacity EvaluateMaterialGraphOpacity(const MaterialGraphValues& gra
     return out;
 }
 
-MaterialGraphValues CanonicalGraphShape(const MaterialGraphValues& graph, uint32_t& usedTextures) noexcept
+MaterialGraphValues CanonicalGraphShape(const MaterialGraphValues& graph, uint32_t& usedTextures,
+                                        GraphTextureSlots* originalSlots) noexcept
 {
     const uint32_t opaque = MaterialGraphOpaqueNodes(graph);
     const MaterialGraphShapeNeeds needs = MaterialGraphShape(graph, opaque);
@@ -727,6 +728,11 @@ MaterialGraphValues CanonicalGraphShape(const MaterialGraphValues& graph, uint32
     // Only the instructions the shape depends on, numbered anew. A link to
     // another one becomes none: both stand for alpha 1.
     std::array<int, assets::kMaterialGraphMaxNodes> number{};   // + 1, as in a link
+    GraphTextureSlots slots{};
+    slots.fill(kGraphOpacityTextures);
+    size_t nextSlot = 0u;
+    if (originalSlots)
+        (*originalSlots)[kGraphOpacityAlbedo] = kGraphOpacityAlbedo;
     int kept = 0;
     const auto link = [&](float encoded, int shift) {
         const int i = Link(encoded, shift);
@@ -743,10 +749,33 @@ MaterialGraphValues CanonicalGraphShape(const MaterialGraphValues& graph, uint32
         const int op = Op(node);
         if (op == 1 || op == 15 || op == 17)
         {
-            const size_t slot = static_cast<size_t>(Slot(node));
-            out.uv[slot * 2u] = graph.uv[slot * 2u];
-            out.uv[slot * 2u + 1u].x = graph.uv[slot * 2u + 1u].x;
-            out.uv[slot * 2u + 1u].y = graph.uv[slot * 2u + 1u].y;
+            const size_t original = static_cast<size_t>(Slot(node));
+            size_t& slot = slots[original];
+            if (slot == kGraphOpacityTextures)
+            {
+                slot = nextSlot++;
+                if (originalSlots)
+                    (*originalSlots)[slot] = original;
+            }
+            node.x = static_cast<float>(slot);
+            // A linked transform overrides that part of the slot's defaults.
+            const Vec4& local = graph.uv[original * 2u];
+            Vec4& uv = out.uv[slot * 2u];
+            if (Link(node.z) < 0)
+            {
+                uv.x = local.x;
+                uv.y = local.y;
+            }
+            if (Link(node.z, 5) < 0)
+            {
+                uv.z = local.z;
+                uv.w = local.w;
+            }
+            if (Link(node.z, 10) < 0)
+            {
+                out.uv[slot * 2u + 1u].x = graph.uv[original * 2u + 1u].x;
+                out.uv[slot * 2u + 1u].y = graph.uv[original * 2u + 1u].y;
+            }
             if (op != 15)
                 usedTextures |= 1u << slot;
             node.y = static_cast<float>(link(node.y, 0));
@@ -771,8 +800,10 @@ MaterialGraphValues CanonicalGraphShape(const MaterialGraphValues& graph, uint32
         usedTextures |= 1u << kGraphOpacityAlbedo;
         out.uv[1].z = static_cast<float>(link(graph.uv[1].z, 0));
         out.uv[1].w = static_cast<float>(link(graph.uv[1].w, 0));
-        out.directScale = graph.directScale;
-        out.directOffset = graph.directOffset;
+        if (out.uv[1].z == 0.f)
+            out.directScale = graph.directScale;
+        if (out.uv[1].w == 0.f)
+            out.directOffset = graph.directOffset;
         out.hasAlbedo = graph.hasAlbedo;
     }
     return out;
@@ -788,7 +819,7 @@ bool SameGraphValues(const MaterialGraphValues& a, const MaterialGraphValues& b)
 
 math::Vec4 MaterialGraphImage::Sample(float u, float v) const noexcept
 {
-    if (texels.empty())
+    if (!texel)
         return {1.f, 1.f, 1.f, 1.f};
     if (!std::isfinite(u) || !std::isfinite(v))
         return {};
@@ -800,8 +831,8 @@ math::Vec4 MaterialGraphImage::Sample(float u, float v) const noexcept
     };
     const uint32_t x0 = wrap(x, width), y0 = wrap(y, height);
     const uint32_t x1 = (x0 + 1u) % width, y1 = (y0 + 1u) % height;
-    const auto at = [&](uint32_t cx, uint32_t cy) -> const math::Vec4& {
-        return texels[static_cast<size_t>(cy) * width + cx];
+    const auto at = [&](uint32_t cx, uint32_t cy) {
+        return texel(static_cast<size_t>(cy) * width + cx);
     };
     return (at(x0, y0) * (1.f - fx) + at(x1, y0) * fx) * (1.f - fy) +
            (at(x0, y1) * (1.f - fx) + at(x1, y1) * fx) * fy;

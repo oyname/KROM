@@ -1,5 +1,6 @@
 #include "AlphaMaterials.hpp"
 #include "MaterialParameters.hpp"
+#include "OpacityBakeResult.hpp"
 #include "assets/AssetRegistry.hpp"
 #include "core/Debug.hpp"
 #include "assets/TextureMips.hpp"
@@ -9,7 +10,6 @@
 #include "renderer/runtime/MaterialRuntimeBridge.hpp"
 #include "src/renderer/FloatConvert.hpp"
 #include <algorithm>
-#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <exception>
@@ -56,9 +56,46 @@ static_assert(AlphaMaterials::kLayerSize <= assets::AssetRegistry::kReplacedText
 // bias >= cutoff. Without a share of the texture the level alone decides.
 [[nodiscard]] float Threshold(float cutoff, float gain, float bias)
 {
-    if (gain > 0.f)
-        return (cutoff - bias) / gain;
-    return bias >= cutoff ? -1.f : 2.f;
+    if (gain <= 0.f)
+        return bias >= cutoff ? -1.f : 2.f;
+    // Every simple mix interpolates between the sample and white. Both
+    // endpoints are exactly white for a white texel. Inverting a rounded
+    // bias near 1 can otherwise put the threshold above 1.
+    if (cutoff > 1.f)
+        return 2.f;
+    if (cutoff == 1.f)
+        return 1.f;
+    if (cutoff <= 0.f)
+        return 0.f;
+    return gain < 0.5f ? static_cast<float>(1.0 - (1.0 - cutoff) / gain) : (cutoff - bias) / gain;
+}
+
+// R8 opacity layers and the sign shortcuts assume normalized alpha. HDR
+// colour is fine, but an out-of-range alpha cannot be represented this way.
+[[nodiscard]] bool HalfAlphaRange(const assets::TextureAsset& texture, const assets::TextureMipChoice& mip,
+                                  float& low, float& high)
+{
+    const size_t count = static_cast<size_t>(mip.width) * mip.height;
+    if (!count || mip.offset > texture.pixelData.size() || count > (texture.pixelData.size() - mip.offset) / 8u)
+        return false;
+    for (size_t i = 0u; i < count; ++i)
+    {
+        uint16_t bits;
+        std::memcpy(&bits, texture.pixelData.data() + mip.offset + i * 8u + 6u, sizeof(bits));
+        const float a = internal::HalfToFloat(bits);
+        if (!std::isfinite(a))
+            return false;
+        low = i == 0u ? a : std::min(low, a);
+        high = i == 0u ? a : std::max(high, a);
+    }
+    return true;
+}
+
+[[nodiscard]] bool NormalizedAlpha(const assets::TextureAsset& texture, const assets::TextureMipChoice& mip)
+{
+    float low = 0.f, high = 1.f;
+    return texture.format != assets::TextureFormat::RGBA16F ||
+           (HalfAlphaRange(texture, mip, low, high) && low >= 0.f && high <= 1.f);
 }
 
 // A parameter that is not a number has no defined result in the shaders.
@@ -80,12 +117,13 @@ struct AlphaMaterials::Bake
     GraphShape shape{};
     std::array<assets::TextureAsset, kGraphOpacityTextures> sources{};   // copies: one mip each
     std::array<bool, kGraphOpacityTextures> srgb{};
-    std::vector<uint8_t> texels;   // empty when it failed
-    std::atomic<bool> done{ false };
-    uint64_t lastUsed = 0u;   // render thread
+    std::array<size_t, kGraphOpacityTextures> sourceSlots{};
+    detail::OpacityBakeResult result;
+    size_t bytes = 0u;         // immutable after dispatch
+    bool retired = false;      // render thread only, no longer reserves a layer
 };
 
-bool ReadGraphImage(const assets::TextureAsset& texture, uint32_t size, bool srgb, MaterialGraphImage& out)
+bool ReadGraphImage(assets::TextureAsset texture, uint32_t size, bool srgb, MaterialGraphImage& out)
 {
     const size_t texelBytes = assets::ReadableTexelBytes(texture.format);
     if (texelBytes == 0u || texture.width == 0u || texture.height == 0u || size == 0u || texture.isCubemap)
@@ -93,14 +131,21 @@ bool ReadGraphImage(const assets::TextureAsset& texture, uint32_t size, bool srg
     const bool half = texture.format == assets::TextureFormat::RGBA16F;
     const size_t channels = half ? 4u : texelBytes;
     const assets::TextureMipChoice mip = assets::ChooseTextureMip(texture, size, texelBytes);
-    if (texture.pixelData.size() < mip.offset + static_cast<size_t>(mip.width) * mip.height * texelBytes)
+    if (mip.offset > texture.pixelData.size() ||
+        static_cast<size_t>(mip.width) * mip.height > (texture.pixelData.size() - mip.offset) / texelBytes ||
+        !NormalizedAlpha(texture, mip))
         return false;
     std::array<float, 256> color{};
     for (size_t i = 0u; i < color.size(); ++i)
         color[i] = srgb ? SrgbToLinear(static_cast<float>(i) / 255.f) : static_cast<float>(i) / 255.f;
-    const auto read = [&](uint32_t x, uint32_t y) -> math::Vec4
+    // Apply the graph's UV transform before filtering. A constant UV may
+    // address just one texel of a large image, even for a 512-square bake.
+    out.width = mip.width;
+    out.height = mip.height;
+    auto pixels = std::make_shared<const std::vector<uint8_t>>(std::move(texture.pixelData));
+    out.texel = [pixels, mip, texelBytes, half, color, channels](size_t i) -> math::Vec4
     {
-        const uint8_t* source = texture.pixelData.data() + mip.offset + (static_cast<size_t>(y) * mip.width + x) * texelBytes;
+        const uint8_t* source = pixels->data() + mip.offset + i * texelBytes;
         if (half)
         {
             uint16_t bits[4] = {};
@@ -111,28 +156,6 @@ bool ReadGraphImage(const assets::TextureAsset& texture, uint32_t size, bool srg
         return { color[source[0]], channels > 1u ? color[source[1]] : 0.f, channels > 2u ? color[source[2]] : 0.f,
                  channels > 3u ? static_cast<float>(source[3]) / 255.f : 1.f };
     };
-    // Whole blocks, so that the image still repeats without a seam.
-    const auto block = [&](uint32_t extent)
-    {
-        uint32_t n = std::max(1u, extent / size);
-        while (extent % n != 0u)
-            --n;
-        return n;
-    };
-    const uint32_t blockX = block(mip.width), blockY = block(mip.height);
-    const float weight = 1.f / static_cast<float>(blockX * blockY);
-    out.width = mip.width / blockX;
-    out.height = mip.height / blockY;
-    out.texels.resize(static_cast<size_t>(out.width) * out.height);
-    for (uint32_t y = 0u; y < out.height; ++y)
-        for (uint32_t x = 0u; x < out.width; ++x)
-        {
-            math::Vec4 sum{ 0.f, 0.f, 0.f, 0.f };
-            for (uint32_t by = 0u; by < blockY; ++by)
-                for (uint32_t bx = 0u; bx < blockX; ++bx)
-                    sum = sum + read(x * blockX + bx, y * blockY + by);
-            out.texels[static_cast<size_t>(y) * out.width + x] = sum * weight;
-        }
     return true;
 }
 
@@ -152,7 +175,8 @@ bool ResampleAlpha(const assets::TextureAsset& texture, uint32_t size, uint8_t* 
     const assets::TextureMipChoice mip = assets::ChooseTextureMip(texture, size, texelBytes);
     const uint32_t width = mip.width, height = mip.height;
     const size_t offset = mip.offset;
-    if (texture.pixelData.size() < offset + static_cast<size_t>(width) * height * texelBytes)
+    if (offset > texture.pixelData.size() || static_cast<size_t>(width) * height > (texture.pixelData.size() - offset) / texelBytes ||
+        !NormalizedAlpha(texture, mip))
         return false;
     const uint8_t* source = texture.pixelData.data() + offset;
     const auto alpha = [&](uint32_t x, uint32_t y) -> float
@@ -210,7 +234,7 @@ void AlphaMaterials::BeginUpdate(const MaterialSystem* materials, const assets::
         // Handles of another material system mean other materials.
         m_entries.clear();
         m_reported.clear();
-        m_bakes.clear();
+        RetireBakes();
         for (Layer& layer : m_layers)
             layer.Clear();
         m_materials = materials;
@@ -234,14 +258,10 @@ void AlphaMaterials::BeginUpdate(const MaterialSystem* materials, const assets::
     for (const auto& [id, entry] : m_entries)
         if (entry.layer >= 0)
             m_layers[static_cast<size_t>(entry.layer)].lastUsed = frame;
-    bool free = m_layers.size() < kMaxLayers;
     for (Layer& layer : m_layers)
-    {
         if (!layer.Free() && frame > layer.lastUsed + kKeepFrames)
             layer.Clear();
-        free |= layer.Free();
-    }
-    std::erase_if(m_bakes, [&](const auto& bake) { return frame > bake->lastUsed + kKeepFrames; });
+    const bool free = HasSpace();
     if (!m_materials)
         return;
     for (auto& [id, entry] : m_entries)
@@ -313,6 +333,8 @@ void AlphaMaterials::Evaluate(MaterialHandle material, Entry& entry)
     entry.unsupported = false;
     entry.noLayer = false;
     entry.baking = false;
+    // Keep an outstanding result alive across unrelated material revisions.
+    auto pending = std::move(entry.pending);
     const MaterialInstance* inst = m_materials->GetInstance(material);
     const CompiledMaterialDesc* compiled = m_materials->GetCompiledDesc(material);
     const MaterialParameterLayout* layout = m_materials->GetParameterLayout(material);
@@ -351,6 +373,11 @@ void AlphaMaterials::Evaluate(MaterialHandle material, Entry& entry)
     MaterialGraphOpacity source{};
     GraphShape shape{};
     MaterialGraphValues values = ReadMaterialGraphValues(*inst);
+    if (pbr)
+    {
+        values.directScale = { ReadFloat(*inst, "uvScale", 1.f, 0u), ReadFloat(*inst, "uvScale", 1.f, 1u) };
+        values.directOffset = { ReadFloat(*inst, "uvOffset", 0.f, 0u), ReadFloat(*inst, "uvOffset", 0.f, 1u) };
+    }
     if (!IsFinite(values) || !std::isfinite(factor) || !std::isfinite(cutoff) || !std::isfinite(tile))
     {
         unsupported("a parameter is not a number");
@@ -359,18 +386,14 @@ void AlphaMaterials::Evaluate(MaterialHandle material, Entry& entry)
     if (GetMaterialGraphCutout(*m_materials, material).active)
     {
         values.boxProjection = tile > 0.f;
-        if (pbr)
-        {
-            values.directScale = { ReadFloat(*inst, "uvScale", 1.f, 0u), ReadFloat(*inst, "uvScale", 1.f, 1u) };
-            values.directOffset = { ReadFloat(*inst, "uvOffset", 0.f, 0u), ReadFloat(*inst, "uvOffset", 0.f, 1u) };
-        }
-        source = EvaluateMaterialGraphOpacity(values, m_time);
         uint32_t used = 0u;
-        shape.values = CanonicalGraphShape(values, used);
+        GraphTextureSlots original{};
+        shape.values = CanonicalGraphShape(values, used, &original);
+        source = EvaluateMaterialGraphOpacity(shape.values, m_time);
         for (size_t slot = 0u; slot < kGraphOpacityTextures; ++slot)
             if ((used >> slot) & 1u)
-                shape.textures[slot] = MaterialTexture(*layout, *inst, slot < kGraphTextureSlots.size()
-                                                       ? kGraphTextureSlots[slot] : TexSlots::Albedo);
+                shape.textures[slot] = MaterialTexture(*layout, *inst, original[slot] < kGraphTextureSlots.size()
+                                                       ? kGraphTextureSlots[original[slot]] : TexSlots::Albedo);
     }
     else if (sampled)
     {
@@ -379,8 +402,8 @@ void AlphaMaterials::Evaluate(MaterialHandle material, Entry& entry)
         shape.textures[kGraphOpacityAlbedo] = MaterialTexture(*layout, *inst, TexSlots::Albedo);
         if (pbr && !(tile > 0.f))
         {
-            source.uvScale = { ReadFloat(*inst, "uvScale", 1.f, 0u), ReadFloat(*inst, "uvScale", 1.f, 1u) };
-            source.uvOffset = { ReadFloat(*inst, "uvOffset", 0.f, 0u), ReadFloat(*inst, "uvOffset", 0.f, 1u) };
+            source.uvScale = values.directScale;
+            source.uvOffset = values.directOffset;
         }
     }
     using Source = MaterialGraphOpacity::Source;
@@ -392,8 +415,44 @@ void AlphaMaterials::Evaluate(MaterialHandle material, Entry& entry)
         constant(factor);
         return;
     }
+    if (source.source == Source::Unsupported)
+    {
+        unsupported(source.reason);
+        return;
+    }
     if (factor < 0.f)
     {
+        for (const TextureHandle texture : shape.textures)
+        {
+            if (!texture.IsValid() || (source.source == Source::Texture &&
+                texture != shape.textures[static_cast<size_t>(source.slot)]))
+                continue;
+            const auto* asset = m_registry->FindTextureByGpuTexture(texture);
+            float low = 0.f, high = 1.f;
+            if (!asset || (asset->format == assets::TextureFormat::RGBA16F &&
+                           !HalfAlphaRange(*asset, assets::ChooseTextureMip(*asset, kLayerSize, 8u), low, high)))
+            {
+                unsupported("its alpha range is unknown");
+                return;
+            }
+            if (low < 0.f || high > 1.f)
+            {
+                // For a single sample the actual extrema can still prove a
+                // constant result. A negative factor reverses their order.
+                if (source.source == Source::Texture && !source.animatedLevel)
+                {
+                    const float minimum = (high * source.gain + source.bias) * factor;
+                    const float maximum = (low * source.gain + source.bias) * factor;
+                    if (minimum >= cutoff || maximum < cutoff)
+                    {
+                        constant(minimum);
+                        return;
+                    }
+                }
+                unsupported("its alpha is outside [0,1] with a negative opacity factor");
+                return;
+            }
+        }
         // The opacity is between the factor and 0, and the texture counts the wrong way round.
         if (cutoff <= factor || cutoff > 0.f)
             constant(factor);
@@ -401,11 +460,8 @@ void AlphaMaterials::Evaluate(MaterialHandle material, Entry& entry)
             unsupported("its opacity factor is negative");
         return;
     }
-    if (source.source == Source::Unsupported)
-    {
-        unsupported(source.reason);
-        return;
-    }
+    if (pending && !(pending->shape == shape))
+        pending.reset();
 
     if (source.source == Source::Baked)
     {
@@ -414,7 +470,7 @@ void AlphaMaterials::Evaluate(MaterialHandle material, Entry& entry)
             unsupported("its material graph does not repeat like its box projection");
             return;
         }
-        switch (AcquireBaked(shape, entry.layer))
+        switch (AcquireBaked(shape, entry))
         {
         case Acquired::Yes:
             break;
@@ -433,6 +489,9 @@ void AlphaMaterials::Evaluate(MaterialHandle material, Entry& entry)
             return;
         case Acquired::No:
             unsupported("a texture of its material graph cannot be read (compressed or packed)");
+            return;
+        case Acquired::TooLarge:
+            unsupported("its source mips exceed the opacity bake memory budget");
             return;
         case Acquired::Failed:
             unsupported("its material graph could not be evaluated");
@@ -461,11 +520,12 @@ void AlphaMaterials::Evaluate(MaterialHandle material, Entry& entry)
     const bool unitUv = source.source == Source::Baked && !source.repeats;
     // Filtering cannot leave the range of the texels: no lookup where they all decide alike.
     // A graph that does not repeat may decide differently outside of the layer.
-    const float lowest = (static_cast<float>(layer.minimum) / 255.f * source.gain + source.bias) * factor;
-    const float highest = (static_cast<float>(layer.maximum) / 255.f * source.gain + source.bias) * factor;
-    if (!source.animatedLevel && !unitUv && (lowest >= cutoff || highest < cutoff))
+    const float threshold = Threshold(cutoff / factor, source.gain, source.bias);
+    const float lowest = static_cast<float>(layer.minimum) / 255.f;
+    const float highest = static_cast<float>(layer.maximum) / 255.f;
+    if (!source.animatedLevel && !unitUv && (lowest >= threshold || highest < threshold))
     {
-        constant(lowest);
+        entry.alpha.mode = lowest >= threshold ? SceneBvhAlphaMode::Opaque : SceneBvhAlphaMode::Invisible;
         return;
     }
     SceneBvhAlpha& alpha = entry.alpha;
@@ -484,7 +544,7 @@ void AlphaMaterials::Evaluate(MaterialHandle material, Entry& entry)
         Animate(entry);
         return;
     }
-    alpha.threshold = Threshold(cutoff / factor, source.gain, source.bias);
+    alpha.threshold = threshold;
     if (alpha.mode != SceneBvhAlphaMode::MeshUv)
         return;
     alpha.uvScale[0] = source.uvScale.x;
@@ -501,13 +561,13 @@ int32_t AlphaMaterials::AcquireLayer(TextureHandle source, bool& outFull)
             m_layers[i].lastUsed = m_frame;
             return static_cast<int32_t>(i);
         }
-    std::vector<uint8_t> texels(kLayerTexels);
-    const int32_t layer = FreeLayer();
+    const int32_t layer = HasSpace() ? FreeLayer() : -1;
     if (layer < 0)
     {
         outFull = true;
         return -1;
     }
+    std::vector<uint8_t> texels(kLayerTexels);
     if (!Decode(source, texels.data()))
         return -1;
     FillLayer(layer, texels.data());
@@ -517,8 +577,29 @@ int32_t AlphaMaterials::AcquireLayer(TextureHandle source, bool& outFull)
 
 uint32_t AlphaMaterials::RunningBakes() const noexcept
 {
-    return static_cast<uint32_t>(std::count_if(m_bakes.begin(), m_bakes.end(),
-        [](const auto& bake) { return !bake->done.load(std::memory_order_acquire); }));
+    uint32_t count = 0u;
+    for (const auto& weak : m_bakes)
+        if (auto bake = weak.lock(); bake && !bake->result.Done())
+            ++count;
+    return count;
+}
+
+bool AlphaMaterials::HasSpace() const noexcept
+{
+    size_t used = static_cast<size_t>(std::count_if(m_layers.begin(), m_layers.end(),
+        [](const Layer& layer) { return !layer.Free(); }));
+    for (const auto& weak : m_bakes)
+        if (auto bake = weak.lock(); bake && !bake->retired)
+            ++used;
+    return used < kMaxLayers;
+}
+
+void AlphaMaterials::RetireBakes()
+{
+    // Detached workers still count towards the concurrency and memory limits.
+    for (const auto& weak : m_bakes)
+        if (auto bake = weak.lock())
+            bake->retired = true;
 }
 
 int32_t AlphaMaterials::FreeLayer()
@@ -548,93 +629,130 @@ void AlphaMaterials::FillLayer(int32_t layer, const uint8_t* texels)
     std::memcpy(m_texels.data() + index * kLayerTexels, texels, kLayerTexels);
 }
 
-AlphaMaterials::Acquired AlphaMaterials::AcquireBaked(const GraphShape& shape, int32_t& outLayer)
+AlphaMaterials::Acquired AlphaMaterials::AcquireBaked(const GraphShape& shape, Entry& entry)
 {
     for (size_t i = 0u; i < m_layers.size(); ++i)
         if (m_layers[i].shape && *m_layers[i].shape == shape)
         {
             m_layers[i].lastUsed = m_frame;
-            outLayer = static_cast<int32_t>(i);
+            entry.layer = static_cast<int32_t>(i);
             return Acquired::Yes;
         }
-    auto it = std::find_if(m_bakes.begin(), m_bakes.end(), [&](const auto& bake) { return bake->shape == shape; });
-    if (it == m_bakes.end())
+    std::erase_if(m_bakes, [](const auto& weak) {
+        const auto bake = weak.lock();
+        return !bake || (bake->retired && bake->result.Done());
+    });
+    std::shared_ptr<Bake> bake;
+    for (const auto& weak : m_bakes)
+        if (auto candidate = weak.lock(); candidate && !candidate->retired && candidate->shape == shape)
+        {
+            bake = std::move(candidate);
+            break;
+        }
+    if (!bake)
     {
-        // Each one at work has a free layer waiting for it.
-        const size_t used = static_cast<size_t>(std::count_if(m_layers.begin(), m_layers.end(),
-            [](const Layer& layer) { return !layer.Free(); }));
-        if (used + m_bakes.size() >= kMaxLayers)
+        if (!HasSpace())
             return Acquired::Full;
         if (RunningBakes() >= kMaxBakes)
             return Acquired::Pending;
-        std::shared_ptr<Bake> bake = StartBake(shape);
-        if (!bake)
-            return Acquired::No;
-        it = m_bakes.insert(m_bakes.end(), std::move(bake));
+        try
+        {
+            const Acquired started = StartBake(shape, bake);
+            if (started != Acquired::Yes)
+                return started;
+        }
+        catch (const std::exception& e)
+        {
+            Debug::LogError("AlphaMaterials.cpp: starting a bake failed: %s", e.what());
+            return Acquired::Failed;
+        }
     }
-    Bake& bake = **it;
-    bake.lastUsed = m_frame;
-    if (!bake.done.load(std::memory_order_acquire))
-        return Acquired::Pending;
-    if (bake.texels.empty())
+    if (!bake->result.Done())
     {
-        m_bakes.erase(it);
-        return Acquired::Failed;
+        entry.pending = std::move(bake);
+        return Acquired::Pending;
     }
+    if (bake->result.texels.empty())
+        return Acquired::Failed;
     const int32_t layer = FreeLayer();
     if (layer < 0)
         return Acquired::Full;
-    FillLayer(layer, bake.texels.data());
-    m_layers[static_cast<size_t>(layer)].shape = std::make_shared<const GraphShape>(bake.shape);
-    m_bakes.erase(it);
-    outLayer = layer;
+    FillLayer(layer, bake->result.texels.data());
+    m_layers[static_cast<size_t>(layer)].shape = std::make_shared<const GraphShape>(bake->shape);
+    bake->retired = true;
+    entry.layer = layer;
     return Acquired::Yes;
 }
 
-std::shared_ptr<AlphaMaterials::Bake> AlphaMaterials::StartBake(const GraphShape& shape) const
+AlphaMaterials::Acquired AlphaMaterials::StartBake(const GraphShape& shape, std::shared_ptr<Bake>& bake)
 {
-    auto bake = std::make_shared<Bake>();
+    bake = std::make_shared<Bake>();
     bake->shape = shape;
-    // Copied here: the asset may be reloaded while the job runs.
+    std::array<const assets::TextureAsset*, kGraphOpacityTextures> sources{};
     for (size_t slot = 0u; slot < shape.textures.size(); ++slot)
     {
         const TextureHandle texture = shape.textures[slot];
         if (!texture.IsValid())
             continue;
-        const assets::TextureAsset* asset = m_registry->FindTextureByGpuTexture(texture);
-        if (!asset)
-            return nullptr;
-        bake->sources[slot] = assets::CopyTextureForReading(*asset, kLayerSize);
+        // The same image may be sampled at several different UVs.
+        const auto first = std::find(shape.textures.begin(), shape.textures.end(), texture);
+        bake->sourceSlots[slot] = static_cast<size_t>(first - shape.textures.begin());
+        if (bake->sourceSlots[slot] != slot)
+            continue;
+        const auto* asset = m_registry->FindTextureByGpuTexture(texture);
+        if (!asset || asset->isCubemap || !asset->width || !asset->height)
+            return Acquired::No;
+        const size_t stride = assets::ReadableTexelBytes(asset->format);
+        if (!stride)
+            return Acquired::No;
+        const auto mip = assets::ChooseTextureMip(*asset, kLayerSize, stride);
+        const size_t count = static_cast<size_t>(mip.width) * mip.height;
+        if (count > (kMaxBakeBytes - bake->bytes) / stride)
+            return Acquired::TooLarge;
+        bake->bytes += count * stride;
+        sources[slot] = asset;
+    }
+    size_t bytes = bake->bytes;
+    for (const auto& weak : m_bakes)
+        if (auto other = weak.lock(); other && !other->result.Done())
+            bytes += other->bytes;
+    if (bytes > kMaxBakeBytes)
+        return Acquired::Pending;
+    // Copied here: the asset may be reloaded while the job runs.
+    for (size_t slot = 0u; slot < shape.textures.size(); ++slot)
+    {
+        const TextureHandle texture = shape.textures[slot];
+        if (!sources[slot])
+            continue;
+        bake->sources[slot] = assets::CopyTextureForReading(*sources[slot], kLayerSize);
         if (bake->sources[slot].pixelData.empty())
-            return nullptr;
+            return Acquired::No;
         bake->srgb[slot] = m_registry->IsGpuTextureSrgb(texture);
     }
     auto run = [bake]
     {
-        try
-        {
+        bake->result.Run([&]() -> std::vector<uint8_t> {
+            // Release every source, including unread ones, before publishing completion.
+            auto inputs = std::move(bake->sources);
             MaterialGraphImages images{};
-            bool read = true;
-            for (size_t slot = 0u; slot < images.size() && read; ++slot)
-                if (bake->shape.textures[slot].IsValid())
-                    read = ReadGraphImage(bake->sources[slot], kLayerSize, bake->srgb[slot], images[slot]);
-            if (read)
+            for (size_t slot = 0u; slot < images.size(); ++slot)
             {
-                std::vector<uint8_t> texels(kLayerTexels);
-                BakeMaterialGraphOpacity(bake->shape.values, images, kLayerSize, texels.data());
-                bake->texels = std::move(texels);
+                if (!bake->shape.textures[slot].IsValid())
+                    continue;
+                if (bake->sourceSlots[slot] != slot)
+                    images[slot] = images[bake->sourceSlots[slot]];
+                else if (!ReadGraphImage(std::move(inputs[slot]), kLayerSize, bake->srgb[slot], images[slot]))
+                    return {};
             }
-        }
-        catch (const std::exception& e)
-        {
-            Debug::LogError("AlphaMaterials.cpp: evaluating a material graph failed: %s", e.what());
-        }
-        bake->sources = {};
-        bake->done.store(true, std::memory_order_release);
+            std::vector<uint8_t> texels(kLayerTexels);
+            BakeMaterialGraphOpacity(bake->shape.values, images, kLayerSize, texels.data());
+            return texels;
+        });
     };
+    m_bakes.emplace_back(bake);
     if (!m_jobs || !m_jobs->IsParallel() || !m_jobs->Dispatch(run, jobs::JobPriority::Background))
         run();
-    return bake;
+    return Acquired::Yes;
 }
 
 bool AlphaMaterials::Decode(TextureHandle source, uint8_t* out) const
@@ -702,7 +820,10 @@ void AlphaMaterials::Release(IDevice& device)
         if (texture.IsValid())
             device.DestroyTexture(texture);
     const uint64_t version = m_version, animation = m_lastAnimation, content = m_lastContent;
+    RetireBakes();
+    auto bakes = std::move(m_bakes);
     *this = AlphaMaterials{};
+    m_bakes = std::move(bakes);
     m_version = version + 1u;
     m_lastContent = content;
     m_lastAnimation = animation;   // a scene BVH may still know the old numbers

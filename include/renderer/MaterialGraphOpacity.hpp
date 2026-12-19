@@ -13,7 +13,7 @@
 #include "renderer/MaterialInstance.hpp"
 #include <array>
 #include <cstdint>
-#include <vector>
+#include <functional>
 
 namespace engine::renderer {
 
@@ -79,8 +79,11 @@ struct MaterialGraphOpacity
 
 // Only what the shape depends on; the rest is zero. Two materials (or one
 // before and after an edit) with the same shape compare equal. usedTextures:
-// bit per slot (kGraphOpacityAlbedo included).
-[[nodiscard]] MaterialGraphValues CanonicalGraphShape(const MaterialGraphValues& graph, uint32_t& usedTextures) noexcept;
+// bit per compact slot (kGraphOpacityAlbedo included). originalSlots maps
+// those slots back to material bindings.
+using GraphTextureSlots = std::array<size_t, kGraphOpacityTextures>;
+[[nodiscard]] MaterialGraphValues CanonicalGraphShape(const MaterialGraphValues& graph, uint32_t& usedTextures,
+                                                      GraphTextureSlots* originalSlots = nullptr) noexcept;
 [[nodiscard]] bool SameGraphValues(const MaterialGraphValues& a, const MaterialGraphValues& b) noexcept;
 
 // One texture for the bake: linear color, repeated. Empty: white, as an unbound one.
@@ -88,7 +91,7 @@ struct MaterialGraphImage
 {
     uint32_t width = 0u;
     uint32_t height = 0u;
-    std::vector<math::Vec4> texels;
+    std::function<math::Vec4(size_t)> texel;   // owns the selected mip in its native format
     [[nodiscard]] math::Vec4 Sample(float u, float v) const noexcept;   // bilinear
 };
 using MaterialGraphImages = std::array<MaterialGraphImage, kGraphOpacityTextures>;

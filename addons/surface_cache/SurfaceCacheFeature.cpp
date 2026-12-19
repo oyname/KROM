@@ -430,7 +430,7 @@ void FinishValidation(SurfaceCacheGpuResources& res)
     SurfaceCacheValidation& v = res.validation;
     v.state = SurfaceCacheValidation::State::Idle;
     const std::shared_ptr<SurfaceCacheWorldState> world = v.world.lock();
-    if (!world || world->scene->bvh.Scene().Version() != v.version)
+    if (!world || !v.Matches(world->scene->bvh.Scene()))
     {
         v.result = "SurfaceCacheFeature.cpp: GPU/CPU check skipped, the scene changed meanwhile - run it again";
         Debug::LogWarning("%s", v.result.c_str());
@@ -530,7 +530,12 @@ void StartSurfaceCacheBench(SurfaceCacheGpuResources& res, std::string backend, 
     if (res.device && res.stats.IsValid())
     {
         const std::array<uint32_t, SurfaceCacheGpuResources::kStatsWords> zeros{};
-        res.device->UploadBufferData(res.stats, zeros.data(), sizeof(zeros));
+        if (!res.device->UploadBufferData(res.stats, zeros.data(), sizeof(zeros)))
+        {
+            bench.state = SurfaceCacheBench::State::Idle;
+            Debug::LogError("SurfaceCacheFeature.cpp: GI bench could not reset the counters");
+            return;
+        }
     }
     Debug::Log("SurfaceCacheFeature.cpp: GI bench started (%u passes, %u warm-up + %u frames)",
                static_cast<uint32_t>(bench.passes.size()), SurfaceCacheBench::kWarmupFrames, SurfaceCacheBench::kFrames);

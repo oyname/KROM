@@ -376,6 +376,17 @@ struct SurfaceCacheValidation
     // The instances it traced, while animated holes move on before the readback.
     std::vector<collision::GpuBvhInstance> instances;
     std::string result;             // last result line
+
+    void Capture(const collision::SceneBvh& scene)
+    {
+        version = scene.Version();
+        // The first MoveAlpha can happen during readback, without changing Version().
+        instances = scene.WideInstances();
+    }
+    [[nodiscard]] bool Matches(const collision::SceneBvh& scene) const
+    {
+        return version == scene.Version() && instances.size() == scene.WideInstances().size();
+    }
 };
 
 class ISurfaceCacheGather;   // SurfaceCacheGather.hpp

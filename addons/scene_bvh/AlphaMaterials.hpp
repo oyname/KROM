@@ -50,6 +50,7 @@ public:
     static constexpr uint64_t kKeepFrames = 120u;
     // Graphs evaluated at a time; the others wait. Each holds copies of its textures.
     static constexpr uint32_t kMaxBakes = 4u;
+    static constexpr size_t kMaxBakeBytes = 256u * 1024u * 1024u;   // source mips, all workers together
 
     struct Stats
     {
@@ -109,6 +110,7 @@ private:
         bool     unsupported = false;
         bool     noLayer = false;     // the array was full: tried again when a layer is free
         bool     baking = false;      // tried again every frame
+        std::shared_ptr<Bake> pending;   // reserves a layer until the last consumer leaves
         std::unique_ptr<Animation> animation;   // set while alpha.animation is
     };
     struct Layer
@@ -123,7 +125,7 @@ private:
         [[nodiscard]] bool Free() const noexcept { return !source.IsValid() && !shape; }
         void Clear() noexcept { source = TextureHandle::Invalid(); shape.reset(); }
     };
-    enum class Acquired : uint8_t { Yes, No, Failed, Full, Pending };
+    enum class Acquired : uint8_t { Yes, No, Failed, Full, Pending, TooLarge };
 
     void Evaluate(MaterialHandle material, Entry& entry);
     // The alpha at m_time of an entry with an animation. threshold and transform only.
@@ -131,8 +133,10 @@ private:
     // Layer of a texture, or -1: unsupported, or (outFull) no layer free.
     int32_t AcquireLayer(TextureHandle source, bool& outFull);
     // Layer of an evaluated graph; starts the evaluation where there is none.
-    Acquired AcquireBaked(const GraphShape& shape, int32_t& outLayer);
-    std::shared_ptr<Bake> StartBake(const GraphShape& shape) const;
+    Acquired AcquireBaked(const GraphShape& shape, Entry& entry);
+    Acquired StartBake(const GraphShape& shape, std::shared_ptr<Bake>& bake);
+    [[nodiscard]] bool HasSpace() const noexcept;
+    void RetireBakes();
     [[nodiscard]] uint32_t RunningBakes() const noexcept;
     // A layer nobody uses, or a new one; -1 when the array is full.
     int32_t FreeLayer();
@@ -145,7 +149,7 @@ private:
     float m_time = 0.f;
     uint64_t m_lastAnimation = 0u;
     uint64_t m_lastContent = 0u;
-    std::vector<std::shared_ptr<Bake>> m_bakes;      // running, or waiting for a layer
+    std::vector<std::weak_ptr<Bake>> m_bakes;   // owned by workers and waiting entries
     uint64_t m_frame = 0u;
     uint64_t m_version = 0u;
     std::unordered_map<uint32_t, Entry> m_entries;   // by MaterialHandle::value
@@ -165,8 +169,8 @@ private:
 [[nodiscard]] bool ResampleAlpha(const assets::TextureAsset& texture, uint32_t size, uint8_t* out);
 
 // Linear color of an R8, RG8, RGBA8 or RGBA16F image: its smallest mip that is
-// not below size, averaged down where that is still much larger (no mips).
+// not below size. Keep its original coordinates even for images without mips.
 // srgb: the GPU decodes the color. False: cannot be read.
-[[nodiscard]] bool ReadGraphImage(const assets::TextureAsset& texture, uint32_t size, bool srgb, MaterialGraphImage& out);
+[[nodiscard]] bool ReadGraphImage(assets::TextureAsset texture, uint32_t size, bool srgb, MaterialGraphImage& out);
 
 } // namespace engine::renderer::addons::scene_bvh

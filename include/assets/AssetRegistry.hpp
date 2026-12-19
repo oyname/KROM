@@ -607,13 +607,14 @@ public:
     }
     // Materials refer to GPU textures: this leads back to the asset (its
     // pixelData). An asset uploaded again gets a new GPU texture, while materials
-    // may keep the one before: every GPU texture it ever had stays known, with
+    // may keep the one before: each live GPU texture stays known, with
     // the texels it was made from (KeepReplacedTexture).
     // srgb: the GPU decodes its color when it is sampled (one asset can have both kinds).
     void SetGpuTextureAsset(TextureHandle gpuTexture, TextureHandle asset, bool srgb = false)
     {
         m_texByGpuTexture[gpuTexture] = GpuTextureSource{ asset, srgb, nullptr };
     }
+    void ForgetGpuTexture(TextureHandle gpuTexture) { m_texByGpuTexture.erase(gpuTexture); }
     [[nodiscard]] const TextureAsset* FindTextureByGpuTexture(TextureHandle gpuTexture) const
     {
         const auto it = m_texByGpuTexture.find(gpuTexture);
