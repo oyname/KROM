@@ -271,6 +271,11 @@ bool SceneBvhResources::Upload(IDevice& device, SceneBvhWorld& world)
         g.triangleCount = scene.InstancedTriangleCount();
         ++g.tlasUploads;
     }
+    // Match BvhAlphaMode in scene_bvh_trace.hlsl. Invisible instances also
+    // require the general shader, even if they have no opacity texture.
+    const auto opaque = [](const collision::GpuBvhInstance& instance) {
+        return ((instance.flags >> collision::kSceneBvhAlphaModeShift) & 3u) == 0u;
+    };
     if (scene.Version() != g.uploadedVersion || scene.BlasPoolVersion() != g.uploadedInstanceBlasVersion)
     {
         m_scratch = scene.WideInstances();
@@ -278,6 +283,7 @@ bool SceneBvhResources::Upload(IDevice& device, SceneBvhWorld& world)
             instance.materialId = materialIndex(instance.materialId);
         if (!upload(g.instances, g.instanceCapacity, m_scratch, "SceneBvh_Instances"))
             return false;
+        g.opaqueOnly = std::all_of(m_scratch.begin(), m_scratch.end(), opaque);
         g.uploadedVersion = scene.Version();
         g.uploadedInstanceBlasVersion = scene.BlasPoolVersion();
         g.uploadedAlphaMotion = scene.AlphaMotionVersion();
@@ -301,6 +307,8 @@ bool SceneBvhResources::Upload(IDevice& device, SceneBvhWorld& world)
                                      begin * sizeof(m_scratch[0])))
             return false;
         g.uploadedAlphaMotion = scene.AlphaMotionVersion();
+        // A partial upload can disqualify the fast path, never enable it.
+        g.opaqueOnly = g.opaqueOnly && std::all_of(m_scratch.begin(), m_scratch.end(), opaque);
         ++g.alphaMotionUploads;
     }
     return !world.skinned || PrepareSkinnedBvh(device, *world.skinned, world.bvh, g.blasUploads);

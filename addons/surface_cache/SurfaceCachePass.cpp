@@ -304,6 +304,8 @@ const char* const kCacheKernelHlsl[SurfaceCacheGpuResources::kCacheKernelCount] 
     "#define SC_KERNEL_AGE 1\n#include \"surface_cache_update.hlsl\"\n",
     "#define SC_KERNEL_MATERIAL 1\n#include \"surface_cache_update.hlsl\"\n",
     "#define SC_KERNEL_PENDING 1\n#include \"surface_cache_update.hlsl\"\n",
+    "#define KROM_SCENE_BVH_NO_ALPHA_TEST 1\n#define SC_KERNEL_REGISTER 1\n#include \"surface_cache_update.hlsl\"\n",
+    "#define KROM_SCENE_BVH_NO_ALPHA_TEST 1\n#define SC_KERNEL_TRACE 1\n#include \"surface_cache_update.hlsl\"\n",
 };
 // Resolve for shading (package 4): [0] depth, [1] MSAA depth (sample 0).
 const char* const kApplyPsHlsl[2] = {
@@ -345,6 +347,7 @@ const char* const kGatherNames[SurfaceCacheGpuResources::kGatherPassCount * 2u] 
 const char* const kCacheKernelNames[SurfaceCacheGpuResources::kCacheKernelCount] = {
     "surface_cache_begin.cs", "surface_cache_register.cs", "surface_cache_raytrace.cs",
     "surface_cache_resolve.cs", "surface_cache_age.cs", "surface_cache_material.cs", "surface_cache_pending.cs",
+    "surface_cache_register_opaque.cs", "surface_cache_raytrace_opaque.cs",
 };
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -877,6 +880,10 @@ void ExecuteCacheStep(const rendergraph::RGExecContext& ec, SurfaceCacheGpuResou
 
     const CacheBinding binding = BindCache(ec, res, bindings, world, step == CacheStep::Trace);
     SurfaceCacheConstants c = MakeCacheConstants(res, world, width, height, binding.flags);
+    using Kernels = SurfaceCacheGpuResources;
+    const auto selectKernel = [&](uint32_t general, uint32_t opaque) {
+        return world.scene->gpu.opaqueOnly && res.cachePipelines[opaque].IsValid() ? opaque : general;
+    };
     switch (step)
     {
     case CacheStep::Register:
@@ -884,13 +891,13 @@ void ExecuteCacheStep(const rendergraph::RGExecContext& ec, SurfaceCacheGpuResou
         DispatchCache(ec, res, SurfaceCacheGpuResources::kBegin, c, 1u);
         const uint32_t gridW = (width + c.registerStep - 1u) / c.registerStep;
         const uint32_t gridH = (height + c.registerStep - 1u) / c.registerStep;
-        DispatchCache(ec, res, SurfaceCacheGpuResources::kRegister, c, Groups(gridW), Groups(gridH));
+        DispatchCache(ec, res, selectKernel(Kernels::kRegister, Kernels::kRegisterOpaque), c, Groups(gridW), Groups(gridH));
         // Cells last frame's cache rays hit outside the view.
         DispatchCache(ec, res, SurfaceCacheGpuResources::kPending, c, LinearGroups(SurfaceCacheGrid::kCapacity));
         break;
     }
     case CacheStep::Trace:
-        DispatchCache(ec, res, SurfaceCacheGpuResources::kTrace, c, LinearGroups(c.rayBudget));
+        DispatchCache(ec, res, selectKernel(Kernels::kTrace, Kernels::kTraceOpaque), c, LinearGroups(c.rayBudget));
         break;
     case CacheStep::Resolve:
     {
@@ -1079,7 +1086,8 @@ bool EnsureSurfaceCachePrograms(IDevice& device, SurfaceCacheGpuResources& res)
     {
         res.cacheShaders[k] = CompileShader(device, target, assets::ShaderStage::Compute, kCacheKernelHlsl[k], kCacheKernelNames[k]);
         res.cachePipelines[k] = CreateComputePipeline(device, res.cacheShaders[k], kCacheKernelNames[k]);
-        cacheReady = cacheReady && res.cachePipelines[k].IsValid();
+        if (k != SurfaceCacheGpuResources::kRegisterOpaque && k != SurfaceCacheGpuResources::kTraceOpaque)
+            cacheReady = cacheReady && res.cachePipelines[k].IsValid();
     }
     // Statistics, check results and their CPU copies.
     uint64_t statsCapacity = 0u, validateCapacity = 0u;

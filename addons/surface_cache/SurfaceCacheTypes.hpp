@@ -425,7 +425,7 @@ struct SurfaceCacheGpuResources
     std::array<ShaderHandle, kGatherPassCount * 2u>   psGather{};
     std::array<PipelineHandle, kGatherPassCount * 2u> gatherPipelines{};
     // Radiance cache kernels (shaders/surface_cache_update.hlsl).
-    enum CacheKernel : uint32_t { kBegin = 0, kRegister, kTrace, kResolve, kAge, kMaterial, kPending, kCacheKernelCount };
+    enum CacheKernel : uint32_t { kBegin = 0, kRegister, kTrace, kResolve, kAge, kMaterial, kPending, kRegisterOpaque, kTraceOpaque, kCacheKernelCount };
     std::array<ShaderHandle, kCacheKernelCount>   cacheShaders{};
     std::array<PipelineHandle, kCacheKernelCount> cachePipelines{};
     SurfaceCacheMaterialTable materials;

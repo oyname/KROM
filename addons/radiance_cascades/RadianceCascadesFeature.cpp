@@ -33,6 +33,8 @@ const char* const kRadianceCascadesKernelHlsl[Res::kKernelCount] = {
     RC_KERNEL("RC_ACCUMULATE"), RC_KERNEL("RC_MERGE"), RC_KERNEL("RC_IRRADIANCE"), RC_KERNEL("RC_EMITTERS"),
     RC_KERNEL("RC_EMISSIVE"), RC_KERNEL("RC_REDUCE"), RC_KERNEL("RC_EMITTER_POWER"), RC_KERNEL("RC_EMITTER_SELECT"),
     RC_KERNEL("RC_EMITTER_SORT"),
+    "#define KROM_SCENE_BVH_NO_ALPHA_TEST 1\n" RC_KERNEL("RC_TRACE"),
+    "#define KROM_SCENE_BVH_NO_ALPHA_TEST 1\n" RC_KERNEL_MS("RC_TRACE"),
 };
 const char* const kRadianceCascadesKernelNames[Res::kKernelCount] = {
     "radiance_cascades_clear.cs", "radiance_cascades_mark.cs", "radiance_cascades_mark_ms.cs",
@@ -42,6 +44,7 @@ const char* const kRadianceCascadesKernelNames[Res::kKernelCount] = {
     "radiance_cascades_emitters.cs", "radiance_cascades_emissive.cs", "radiance_cascades_reduce.cs",
     "radiance_cascades_emitter_power.cs", "radiance_cascades_emitter_select.cs",
     "radiance_cascades_emitter_sort.cs",
+    "radiance_cascades_trace_opaque.cs", "radiance_cascades_trace_opaque_ms.cs",
 };
 const char* const kRadianceCascadesOutputHlsl[Res::kOutputCount] = {
     RC_KERNEL("RC_OUTPUT"), RC_KERNEL_MS("RC_OUTPUT"), RC_KERNEL("RC_BLUR_X"), RC_KERNEL("RC_BLUR_Y"),
@@ -219,7 +222,8 @@ bool Create(Res& res)
         const char* name = kRadianceCascadesKernelNames[k];
         res.shaders[k] = sc::CompileSurfaceCacheShader(device, assets::ShaderStage::Compute, kRadianceCascadesKernelHlsl[k], name);
         res.pipelines[k] = sc::CreateSurfaceCacheCompute(device, res.shaders[k], name);
-        ok = ok && res.pipelines[k].IsValid();
+        if (k != Res::kTraceOpaque && k != Res::kTraceOpaqueMs)
+            ok = ok && res.pipelines[k].IsValid();
     }
     res.vsFullscreen = sc::CompileSurfaceCacheShader(device, assets::ShaderStage::Vertex, sc::kFullscreenVsHlsl,
                                                      "radiance_cascades_fullscreen.vs");
@@ -385,7 +389,7 @@ RadianceCascadesConstants MakeConstants(const Res& res, const float camera[3], u
 
 // Fills the probes of the view from one ray per half-resolution texel. The surface
 // cache is bound.
-void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view, uint32_t tlasNodeCount, const float camera[3],
+void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view, const scene_bvh::SceneBvhGpu& scene, const float camera[3],
                  uint32_t w, uint32_t h, bool msaa)
 {
     constexpr ShaderStageMask stage = ShaderStageMask::Compute;
@@ -411,11 +415,15 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
         cmd.SetUnorderedAccess(i, uavs[i], stage);
     }
     cmd.SetShaderResource(kStateSlot, view.states[view.current ^ 1u], stage);
+    const uint32_t tlasNodeCount = scene.tlasNodeCount;
     const auto run = [&](uint32_t kernel, uint32_t cascade, uint32_t x, uint32_t y = 1u)
     {
         const bool withDepth = kernel == Res::kMark || kernel == Res::kCount || kernel == Res::kTrace;
         c.cascade = cascade;
-        cmd.SetPipeline(res.pipelines[kernel + (withDepth && msaa ? 1u : 0u)]);
+        const uint32_t variant = withDepth && msaa ? 1u : 0u;
+        if (kernel == Res::kTrace && scene.opaqueOnly && res.pipelines[Res::kTraceOpaque + variant].IsValid())
+            kernel = Res::kTraceOpaque;
+        cmd.SetPipeline(res.pipelines[kernel + variant]);
         if (withDepth)
             cmd.SetShaderResource(TexSlots::PassSRV0, depth, stage);
         cmd.SetShaderResource(kParamsSlot, UploadConstants(res, c), stage);
@@ -468,7 +476,7 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
     {
         for (uint32_t i = Res::kCascades; i-- > 0u;)
         {
-            run(Res::kMerge, i, Bins(i) / 32u);
+            run(Res::kMerge, i, Bins(i) / 128u);   // RC_MERGE shares parents across 128 directions
             if (i > 0u)
                 run(Res::kReduce, i, Bins(i) / 4u / 32u);   // for the merge of cascade i - 1
         }
@@ -494,7 +502,7 @@ void ExecuteTrace(const rendergraph::RGExecContext& ec, Res& res, sc::SurfaceCac
     auto* view = UseView(res, frame);
     if (!view || !sc::BindSurfaceCacheForTracing(ec, cache, bindings, *frame.world, stage, w, h, true))
         return;
-    TraceProbes(ec, res, *view, frame.world->scene->gpu.tlasNodeCount, frame.view->current.camera, w, h, msaa);
+    TraceProbes(ec, res, *view, frame.world->scene->gpu, frame.view->current.camera, w, h, msaa);
     sc::UnbindSurfaceCacheForTracing(ec, stage, true);
 }
 

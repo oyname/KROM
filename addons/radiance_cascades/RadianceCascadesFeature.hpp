@@ -62,7 +62,7 @@ struct RadianceCascadesResources
     {
         kClear = 0, kMark, kMarkMs, kCount, kCountMs, kGather, kChain, kClearBins, kTrace, kTraceMs,
         kAccumulate, kMerge, kIrradiance, kEmitters, kEmissive, kReduce, kEmitterPower, kEmitterSelect, kEmitterSort,
-        kKernelCount
+        kTraceOpaque, kTraceOpaqueMs, kKernelCount
     };
     enum Output : uint32_t
     {

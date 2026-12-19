@@ -1270,13 +1270,43 @@ float3 RcProbeOrigin(uint c, int3 g, uint lod, uint slot, out float count, out f
     const float3 mean = float3((int)gBins[sums], (int)gBins[sums + 1u], (int)gBins[sums + 2u]) / (RC_SUM_SCALE * max(count, 1.0f));
     return ((float3)(g * (int)(1u << c)) + RC_SHIFT + mean) * (rcSpacing * (float)(1u << lod));
 }
-// The light from a direction from the start of cascade rcCascade on.
-[numthreads(32, 1, 1)]
-void main(uint3 id : SV_DispatchThreadID)
+// Every probe has a multiple of 128 directions. One group therefore
+// shares one probe and the same eight neighbours, even at cascade 0.
+groupshared float4 gsParentOrigin[8];  // xyz, ray count
+groupshared uint gsParentSlot[8];
+groupshared float gsParentWeight[8];
+
+[numthreads(128, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID, uint thread : SV_GroupIndex)
 {
     const uint directions = RcDirections(rcCascade);
     const uint slot = id.x / directions;
-    if (slot >= min(gWork[rcCascade], RC_POOL[rcCascade]))
+    const bool used = slot < min(gWork[rcCascade], RC_POOL[rcCascade]);
+    const bool hasParents = rcCascade + 1u < RC_CASCADES;
+    uint key = 0u;
+    if (used && hasParents)
+    {
+        key = gState[RC_TABLE + RC_POOL_BASE[rcCascade] + slot];
+        if (thread < 8u)
+        {
+            const int3 coord = RcKeyCoord(key);
+            const int3 base = (coord - 1) >> 1;
+            const int3 pg = base + int3(RcCorner(thread));
+            const uint level = key & 3u;
+            const uint up = gState[RcTableIndex(pg, rcCascade + 1u, level)];
+            gsParentSlot[thread] = up;
+            if (up != 0u && up != RC_NONE)
+            {
+                const float3 f = float3(coord - base * 2) * 0.5f - 0.25f;
+                gsParentWeight[thread] = RcCornerWeight(f, thread);
+                float rays; float3 unusedNormal;
+                const float3 parent = RcProbeOrigin(rcCascade + 1u, pg, level, up - 1u, rays, unusedNormal);
+                gsParentOrigin[thread] = float4(parent, rays);
+            }
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (!used)
         return;
     const uint bin = RC_BIN_BASE[rcCascade] + id.x;
     const uint counts = gState[RC_SUMS + bin * 2u + 1u];
@@ -1287,13 +1317,9 @@ void main(uint3 id : SV_DispatchThreadID)
     }
     float3 light = ScUnpackRgb9e5(gState[RC_SUMS + bin * 2u]);
     const float passed = f16tof32(counts);
-    if (rcCascade + 1u < RC_CASCADES && passed > 1e-3f)
+    if (hasParents && passed > 1e-3f)
     {
-        // The 4 directions of the 8 probes of the next cascade around this one.
-        const uint key = gState[RC_TABLE + RC_POOL_BASE[rcCascade] + slot];
         const int3 g = RcKeyCoord(key);
-        const int3 base = (g - 1) >> 1;
-        const float3 f = float3(g - base * 2) * 0.5f - 0.25f;
         const uint2 side = RcSides(rcCascade);
         const uint2 texel = uint2((id.x % directions) % side.x, (id.x % directions) / side.x);
         // Lumen's occlusion test (LumenRadianceCache.usf, spatial filter): a parent counts
@@ -1311,14 +1337,13 @@ void main(uint3 id : SV_DispatchThreadID)
         float4 seen = float4(0.0f, 0.0f, 0.0f, 0.0f);
         [loop] for (uint i = 0u; i < 8u; ++i)
         {
-            const int3 pg = base + int3(RcCorner(i));
-            const uint up = gState[RcTableIndex(pg, rcCascade + 1u, lod)];
+            const uint up = gsParentSlot[i];
             if (up == 0u || up == RC_NONE)
                 continue;
-            const float w = RcCornerWeight(f, i);
+            const float w = gsParentWeight[i];
             bool visible = true;
-            float parentCount; float3 parentNormal;
-            const float3 parent = RcProbeOrigin(rcCascade + 1u, pg, lod, up - 1u, parentCount, parentNormal);
+            const float parentCount = gsParentOrigin[i].w;
+            const float3 parent = gsParentOrigin[i].xyz;
             const float3 toPoint = parent + dir * reach - origin;
             const float distance = length(toPoint);
             if (count > 0.5f && parentCount > 0.5f && distance > 1e-4f)
