@@ -24,6 +24,7 @@
 #include "scene/BoundsSystem.hpp"
 #include "scene/Scene.hpp"
 #include "addons/shadow/ShadowAtlasCache.hpp"
+#include "addons/shadow/ShadowShaderVariants.hpp"
 #include "addons/shadow/ShadowAtlasLayout.hpp"
 #include "addons/shadow/ShadowDenoise.hpp"
 #include "addons/shadow/ShadowMaskChannels.hpp"
@@ -5967,14 +5968,14 @@ static void TestShadowFrameConstantsRayLightFirst(test::TestContext& ctx)
             CHECK_EQ(ctx, shadowData->gpu.rayLightCount, 1u);
             CHECK(ctx, shadowData->gpu.sceneBvh[0] == bvh->gpu.tlasNodes);
             CHECK(ctx, shadowData->gpu.sceneBvh[3] == bvh->gpu.instances);
-            CHECK(ctx, shaderRuntime.IsShadowRayActive());
+            CHECK(ctx, static_cast<engine::addons::shadow::ShadowShaderVariants&>(*shaderRuntime.VariantContributor()).ray);
         }
         else
         {
             CHECK_EQ(ctx, fc.shadowBufferLightCount, 1u);
             CHECK_EQ(ctx, shadowData->gpu.rayLightCount, 0u);
             CHECK(ctx, !shadowData->gpu.sceneBvh[0].IsValid());
-            CHECK(ctx, !shaderRuntime.IsShadowRayActive());
+            CHECK(ctx, !static_cast<engine::addons::shadow::ShadowShaderVariants&>(*shaderRuntime.VariantContributor()).ray);
         }
     }
 
@@ -8847,6 +8848,8 @@ static void TestForwardVariantFallbacks(test::TestContext& ctx)
         CHECK(ctx, device.Initialize(renderer::IDevice::DeviceDesc{}));
         ShaderRuntime runtime;
         CHECK(ctx, runtime.Initialize(device));
+        auto variants = std::make_shared<engine::addons::shadow::ShadowShaderVariants>();
+        CHECK(ctx, runtime.RegisterVariantContributor(variants));
         runtime.SetAssetRegistry(&assets);
         CHECK(ctx, runtime.PrepareAllShaderAssets());
         CHECK(ctx, runtime.PrepareMaterial(source, mat));
@@ -8854,7 +8857,7 @@ static void TestForwardVariantFallbacks(test::TestContext& ctx)
         const ShaderHandle mainPs = runtime.GetMaterialState(mat)->fragmentShader;
 
         runtime.SetTargetExtraColorFormats(&ssrFormat, 1u);
-        runtime.SetShadowMaskActive(true);
+        variants->SetMask(true);
         device.failShaders = failing;
         CHECK(ctx, runtime.BindMaterial(*cmd, source, mat, {}, {}));
         device.failShaders = 0u;
@@ -8890,6 +8893,8 @@ static void TestForwardVariantFallbacks(test::TestContext& ctx)
         CHECK(ctx, device.Initialize(renderer::IDevice::DeviceDesc{}));
         ShaderRuntime runtime;
         CHECK(ctx, runtime.Initialize(device));
+        auto variants = std::make_shared<engine::addons::shadow::ShadowShaderVariants>();
+        CHECK(ctx, runtime.RegisterVariantContributor(variants));
         runtime.SetAssetRegistry(&assets);
         const auto pump = [&] {
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
@@ -8911,7 +8916,7 @@ static void TestForwardVariantFallbacks(test::TestContext& ctx)
         pump();
         CHECK(ctx, runtime.RequestForwardVariants(partial, ShaderVariantFlag::ShadowRay) == ShaderVariantSetStatus::Ready);
 
-        runtime.SetShadowMaskActive(true);
+        variants->SetMask(true);
         device.last = {};
         CHECK(ctx, runtime.BindMaterial(*cmd, source, mat, {}, {}));
         // The pipeline cache may already hold the main pipeline: then nothing is created.
@@ -8920,13 +8925,13 @@ static void TestForwardVariantFallbacks(test::TestContext& ctx)
         CHECK(ctx, runtime.BindMaterial(*cmd, source, mat, {}, {}));
         CHECK_EQ(ctx, device.LastFragment(), runtime.GetOrCreateVariant(psAsset, ShaderPassType::Main, mask));
 
-        runtime.SetShadowMaskPartial(true, true, false);
+        variants->SetMask(true, true, true, false);
         CHECK(ctx, runtime.BindMaterial(*cmd, source, mat, {}, {}));
         CHECK_EQ(ctx, device.LastFragment(), runtime.GetOrCreateVariant(psAsset, ShaderPassType::Main, partial));
 
         // Off again (per view): also the partial state goes.
-        runtime.SetShadowMaskActive(false);
-        CHECK(ctx, !runtime.IsShadowMaskPartial());
+        variants->SetMask(false);
+        CHECK(ctx, !variants->partial);
         runtime.Shutdown();
         pool.Shutdown();
         device.Shutdown();

@@ -993,7 +993,7 @@ add_executable(krom_tests
 target_compile_options(krom_tests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/bigobj>)
 # The example scripts and layouts of the game UI run in test_ui.cpp.
 target_sources(krom_tests PRIVATE assets/examples/GameMenu.cpp assets/examples/HudExample.cpp assets/examples/NameEntry.cpp)
-target_compile_definitions(krom_tests PRIVATE KROM_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets/examples")
+target_compile_definitions(krom_tests PRIVATE KROM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}" KROM_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets/examples")
 target_include_directories(krom_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/tests
     ${CMAKE_CURRENT_SOURCE_DIR}/addons/forward
