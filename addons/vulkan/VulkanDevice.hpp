@@ -138,7 +138,7 @@ namespace engine::renderer::vulkan {
         // Written as an attachment since its last barrier: the next use needs one,
         // also in the same layout (a second pass that loads or blends onto it).
         bool           attachmentWritten = false;
-        // Stand-in backbuffer of a swapchain under heavy load (VulkanSwapchain): its
+        // Stand-in backbuffer of a mailbox swapchain (VulkanSwapchain): its
         // "Present" state is TRANSFER_SRC (PRESENT_SRC is for swapchain images only).
         bool           presentProxy = false;
         uint32_t       uploadedMipMask = 0u;   // bit N set = at least one subresource of mip N has been uploaded
@@ -207,7 +207,7 @@ namespace engine::renderer::vulkan {
         void Resize(uint32_t width, uint32_t height) override;
         void AcquireNextImage();
 
-        [[nodiscard]] uint32_t GetCurrentBackbufferIndex() const override { return HasUsableBackbuffer() && !m_proxyActive ? m_currentImageIndex : 0u; }
+        [[nodiscard]] uint32_t GetCurrentBackbufferIndex() const override { return HasUsableBackbuffer() && !UsesProxy() ? m_currentImageIndex : 0u; }
         [[nodiscard]] TextureHandle GetBackbufferTexture(uint32_t index) const override;
         [[nodiscard]] RenderTargetHandle GetBackbufferRenderTarget(uint32_t index) const override;
         [[nodiscard]] uint32_t GetWidth() const override { return m_width; }
@@ -222,6 +222,8 @@ namespace engine::renderer::vulkan {
         [[nodiscard]] VkSwapchainKHR GetSwapchain() const noexcept { return m_swapchain; }
         [[nodiscard]] VkSemaphore GetImageAvailableSemaphore() const noexcept;
         [[nodiscard]] VkSemaphore GetRenderFinishedSemaphore() const noexcept;
+        [[nodiscard]] VkCommandBuffer PrepareDeferredCopy(uint32_t& timelineSpan);
+        [[nodiscard]] bool HasDeferredAcquire() const noexcept { return m_deferredAcquire; }
         void NotifyCurrentImageSubmitted(uint64_t fenceValue) noexcept;
         [[nodiscard]] VkFormat GetColorFormat() const noexcept { return m_colorFormat; }
         [[nodiscard]] uint32_t GetBufferCount() const noexcept { return m_bufferCount; }
@@ -235,7 +237,7 @@ namespace engine::renderer::vulkan {
         static constexpr uint32_t kInvalidImageIndex = UINT32_MAX;
         [[nodiscard]] bool HasUsableBackbuffer() const noexcept
         {
-            if (m_proxyActive)   // the stand-in needs no acquired image
+            if (UsesProxy())
                 return m_swapchain != VK_NULL_HANDLE && m_proxyRT.IsValid() && m_proxyTexture.IsValid();
             return m_swapchain != VK_NULL_HANDLE
                 && m_hasAcquiredImage
@@ -245,6 +247,7 @@ namespace engine::renderer::vulkan {
         }
         void InvalidateCurrentImage() noexcept
         {
+            m_deferredAcquire = false;
             m_currentImageIndex = kInvalidImageIndex;
             m_hasAcquiredImage = false;
         }
@@ -300,7 +303,12 @@ namespace engine::renderer::vulkan {
         // acquires the swapchain image only then, copies the stand-in into it and
         // presents. A blocking acquire then waits while the GPU already has the frame,
         // instead of before the frame is recorded (stress scene: 50 ms GPU gaps).
-        bool m_proxyActive = false;
+        bool m_acquireAtPresent = false;
+        // Unlimited mailbox: use the stand-in only when a nonblocking acquire misses.
+        bool m_deferredAcquire = false;
+        [[nodiscard]] bool UsesProxy() const noexcept { return m_acquireAtPresent || m_deferredAcquire; }
+        void AcquireBackbuffer(bool tryOnly);
+        bool RecordProxyCopy(uint32_t imageIndex, uint32_t& timelineSpan);
         RenderTargetHandle m_proxyRT = RenderTargetHandle::Invalid();
         TextureHandle m_proxyTexture = TextureHandle::Invalid();
         VkCommandPool m_blitPool = VK_NULL_HANDLE;

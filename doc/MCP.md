@@ -36,6 +36,7 @@ only the first one gets the port; the second logs a warning.
 | `entity_get` | All components of one entity (`id` or `name`) in the scene file format, plus world position and children |
 | `selection_get` | Selected entities |
 | `camera_get` | Editor camera (position, pitch/yaw, FOV, near/far, speed) |
+| `gpu_timeline` | Vulkan with calibrated timestamps. Captures 2–30 consecutive frames (`frames`, default 6) with CPU events, queue submissions, GPU execution, passes and gaps over 0.5 ms on a shared clock. Enabling capture waits once for the GPU. |
 | `screenshot` | PNG of a view (`view`): `scene`, `game`, `animation` (the animation window's preview) or `window` (the whole editor window with all panels, also when other windows cover it), scaled to `maxWidth` (default 1280). With `frames` > 1 the view is taken `frames` times, `intervalMs` apart, as one grid (`columns`) with the time of each image, to see motion. `cameraStep` (`position` [dx,dy,dz], `yawDeg`, `pitchDeg`) moves the editor camera after each image of the scene view, so the grid shows consecutive frames of a camera moving at a constant rate (use `intervalMs` 16 to take every rendered frame); the camera returns to its start afterwards. `entityStep` (`id`, `position` [dx,dy,dz]) moves an object the same way, for artefacts on moving objects without play mode; it needs *Allow Scene Changes* |
 | `log_tail` | Latest console lines; `lines`, minimum `level`, `contains` |
 | `frame_stats` | Measures `frames` frames (default 60): CPU frame time, CPU split into stages, slowest recorded passes, render counters (draws, shadow views/casters, proxies), GPU time per pass (steps inside a pass with `partOf`), `swapchain` (`mode` = VSync mode of the window: `vsync`, `smooth_vsync`, `unlimited`; `presentMode` = what the backend uses, e.g. `fifo_present_wait`; `images`; `refreshesPerFrame`), `transientTargets` (the render targets of the transient pool: `count`, `mb` and per size and format `groups` with `name` of the first user, `size`, `colorFormat`/`depthFormat` as enum values, `samples`, `count`, `mb`; the pool keeps up to one per frame in flight), `shadersCompiling` (material shader variants, the mask pass of ray-traced lights or its denoiser still compile in the background: wait before measuring), `shadowMask` (last scene view: `active` = the opaque pass reads the mask, `partial` = more lights overlap than it has channels (used only if every ray-traced light has one, otherwise `active` is false), `rayOnly` = no shadow atlas, `denoised` = soft ray-traced shadows go through the denoiser, `lights`/`rayLights`/`unmasked` = drawn shadow lights, of these ray-traced, of these without a channel), `rayAlpha` (alpha-tested `materials` in the scene BVH, opacity `layers` in use of `capacity`, `unsupported` materials that rays see as opaque, `animated` materials whose holes move, `baked` layers evaluated from a material graph, `baking` materials that still wait for one: wait before comparing shadows), `raySkinned` (skinned `instances`, their `triangles` and `bones` in the scene BVH, `runs` = frames so far that moved them on the GPU). `series` true adds every frame in order (`frameMs`, `acquireMs`, `presentMs`, `beginFrameMs`, `editorUiMs`, `recordMs`, `notMeasuredMs`, `stallMs`/`stalls` = CPU blocked on the GPU outside the frame pacing, reported one frame late, Vulkan only; `platformWindowsMs` for detached editor windows; `gpuFrameMs` = the GPU frame time frame pacing uses, Vulkan; `gpuSpanMs`/`gpuPassSumMs` = first pass begin to last pass end and the pass sum of the newest finished frame, unsmoothed; `refreshes` = refreshes per frame the frame pacer chose) to see the frame pacing. `gpuPasses` true (with `series`) adds `gpuPassMs`: every pass per frame, unsmoothed |
@@ -99,6 +100,16 @@ runs, including across undo/redo, but not across editor restarts.
   the part of the frame no stage covers, mostly waiting (VSync, GPU). Entries
   with a dot (`opaque.draws`) and `buildGraph`, `uploads`, `parallelSection`
   are parts of the stages, not extra time.
+- On Vulkan, `backend.beginFrame` includes `backend.acquire`. Use
+  `gpu_timeline` to separate the slot wait (`beginFrame` to `slotWaited`),
+  display wait (`presentWaitBegin` to `presentWaitEnd`) and Smooth VSync
+  timer (until `pacingSleepEnd`). In Unlimited mailbox mode,
+  `acquireDeferred` means no image was available immediately. Recording
+  continues on a stand-in. The retry from `lateAcquire` to `acquired`
+  counts toward `renderSubmit`. The final copy has its own command buffer
+  in the timeline and falls outside the render pass timings. To check for
+  overlap, compare the next frame's `recorded` time with the previous
+  frame's last `gpuEnd`.
 - GPU passes may report their own steps: an executor wraps a step in
   `RGExecContext::BeginGpuPart`/`EndGpuPart` (active only while GPU timing is
   on). They appear as `<pass>.<part>` with `partOf` in `frame_stats` and

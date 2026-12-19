@@ -38,6 +38,7 @@
 #include "addons/shadow/ShadowFrameData.hpp"
 #include "addons/shadow/ShadowViewBuilder.hpp"
 #include "addons/vulkan/VulkanIdle.hpp"
+#include "addons/vulkan/VulkanSwapchainSync.hpp"
 #include "addons/scene_bvh/SceneBvhFeature.hpp"
 #include "addons/editor/EditorFeature.hpp"
 #include "addons/outline/OutlinePass.hpp"
@@ -10438,6 +10439,28 @@ static void TestShaderCacheWrittenByManyWorkers(test::TestContext& ctx)
 #endif
 }
 
+static void TestVulkanSwapchainSubmissionSync(test::TestContext& ctx)
+{
+    using engine::renderer::vulkan::SwapchainSyncForSubmission;
+    for (bool deferred : {false, true})
+    {
+        const auto single = SwapchainSyncForSubmission(true, true, deferred);
+        CHECK(ctx, single.waitForImage && single.signalPresent);
+        CHECK_EQ(ctx, single.copyToImage, deferred);
+
+        // A split frame still consumes the binary semaphore exactly once.
+        const auto first = SwapchainSyncForSubmission(true, false, deferred);
+        const auto last = SwapchainSyncForSubmission(false, true, deferred);
+        CHECK(ctx, first.waitForImage != last.waitForImage);
+        CHECK(ctx, !first.copyToImage && !first.signalPresent && last.signalPresent);
+        CHECK_EQ(ctx, last.waitForImage, deferred);
+        CHECK_EQ(ctx, last.copyToImage, deferred);
+
+        const auto offscreen = SwapchainSyncForSubmission(false, false, deferred);
+        CHECK(ctx, !offscreen.waitForImage && !offscreen.copyToImage && !offscreen.signalPresent);
+    }
+}
+
 // Only a wait that succeeded, or a lost device, says that the GPU is done; out of
 // memory is tried again, and stays unconfirmed if it does not go away.
 static void TestVulkanIdleWaitNeedsConfirmation(test::TestContext& ctx)
@@ -10828,6 +10851,7 @@ int RunRendererTests()
         .Add("Soft ray-traced shadows: rays, history and failures of the denoiser", TestShadowDenoisePlanning)
         .Add("Shader compiler folders change while shaders compile", TestShaderCompilerPathsWhileCompiling)
         .Add("Vulkan: GPU work counts as finished only when confirmed", TestVulkanIdleWaitNeedsConfirmation)
+        .Add("Vulkan: direct and deferred swapchain submissions", TestVulkanSwapchainSubmissionSync)
         .Add("Shader cache written by several workers at once", TestShaderCacheWrittenByManyWorkers)
         .Add("Failed uploads of the frame constants stop the frame", TestFrameUploadStageReportsFailedUploads)
         .Add("Transient target that cannot be created releases the others", TestTransientTargetFailureReleasesAll)

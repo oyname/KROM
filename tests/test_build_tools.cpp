@@ -243,14 +243,15 @@ int wmain(int argc, wchar_t** argv)
             "cmake_minimum_required(VERSION 3.22)\nproject(BuildProbe LANGUAGES CXX)\nadd_executable(probe main.cpp)\n";
         std::ofstream(source / "main.cpp") << "int main() { return 17; }\n";
         const auto configured = CaptureProcessOutput({tools.cmake,
-            {"-S", PathToUtf8(source), "-B", PathToUtf8(build), "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Debug",
+            {"-S", PathToUtf8(source), "-B", PathToUtf8(build), "-G", "Ninja", "-DCMAKE_BUILD_TYPE=RelWithDebInfo",
              "-DCMAKE_CXX_COMPILER=" + PathToGenericUtf8(tools.compiler),
              "-DCMAKE_MAKE_PROGRAM=" + PathToGenericUtf8(tools.ninja)}, source, tools.environment}, output);
         if (!configured.Succeeded()) std::cout << output << '\n';
         Check(configured.Succeeded(), "CMake configures a real C++ project in a Unicode path with the captured developer environment");
         if (configured.Succeeded())
         {
-            const auto built = CaptureProcessOutput({tools.ninja, {"-C", PathToUtf8(build), "probe"}, source, tools.environment}, output);
+            const auto built = CaptureProcessOutput(
+                {tools.ninja, NinjaBuildArguments(build, "probe", kDefaultBuildJobs), source, tools.environment}, output);
             if (!built.Succeeded()) std::cout << output << '\n';
             Check(built.Succeeded(), "Ninja compiles and links directly without a batch build script");
             if (built.Succeeded())
