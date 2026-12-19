@@ -101,12 +101,11 @@ public:
                 }
                 const BufferHandle buffer = gpu->AllocateUploadBuffer(sizeof(FrameConstants), BufferType::Constant,
                                                                       "EditorGizmoFrameCB");
-                if (!buffer.IsValid())
+                if (!gpu->UploadBuffer(buffer, overlay, sizeof(FrameConstants)))
                 {
                     drawObjects(list, exec);
                     return;
                 }
-                gpu->UploadBuffer(buffer, overlay, sizeof(FrameConstants));
                 const BufferBinding previous = bindings->resources.perFrameBinding;
                 bindings->resources.perFrameBinding = BufferBinding{ buffer, 0u, static_cast<uint32_t>(sizeof(FrameConstants)) };
                 drawObjects(list, exec);

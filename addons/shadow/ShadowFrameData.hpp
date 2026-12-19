@@ -6,6 +6,7 @@
 // in den Atlas-Renderer (Multi-Light, Multi-View, CSM).
 // Directional Lights erzeugen bei cascadeCount > 1 mehrere Views (CSM).
 // =============================================================================
+#include "addons/shadow/ShadowMaskChannels.hpp"
 #include "addons/shadow/ShadowTypes.hpp"
 #include "renderer/RendererTypes.hpp"
 #include <cstddef>
@@ -60,6 +61,8 @@ struct ShadowFrameData
     // overlapping lights for the four channels), the mask holds the lights with
     // a channel and the opaque pass filters/traces the others itself.
     bool maskChannelsComplete = true;
+    // Soft ray-traced lights per mask channel (DescribeSoftShadowLights).
+    ShadowMaskChannelKeys maskChannelKeys{};
     // What the shadow mask pass and the opaque pass do in this view, decided
     // once before both (ShadowFeature.cpp). Inactive: the opaque pass filters
     // and traces every light itself.
@@ -82,7 +85,6 @@ struct ShadowFrameData
         bool maskedSoftRay = false;  // a ray-traced light with a channel has a size
         bool denoise = false;        // the mask pass traces one ray per pixel, the denoiser follows
         uint64_t frame = 0u;
-        float viewProj[16] = {};     // of this view, for the denoiser's history
     };
     MaskPlan mask;
 
@@ -105,6 +107,7 @@ struct ShadowFrameData
         culledReceiverCount = 0u;
         culledBudgetCount = 0u;
         maskChannelsComplete = true;
+        maskChannelKeys = {};
         mask = {};
     }
 

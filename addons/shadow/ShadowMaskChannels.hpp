@@ -1,5 +1,6 @@
 #pragma once
 #include "core/Math.hpp"
+#include <array>
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -43,5 +44,23 @@ struct ShadowMaskChannelLight
 // none gets kShadowMaskNoChannel and the opaque pass shades it itself.
 [[nodiscard]] std::vector<int32_t> AssignShadowMaskChannels(std::span<const ShadowMaskChannelLight> lights,
                                                             uint32_t channelCount = kShadowMaskChannelCount);
+
+// Which soft ray-traced lights each channel holds (0 = none), for the denoiser's
+// history: another key, other lights.
+using ShadowMaskChannelKeys = std::array<uint64_t, kShadowMaskChannelCount>;
+// Numbers of the lights within a channel (shadow_penumbra_code.hlsl).
+inline constexpr uint32_t kShadowMaskLightNumbers = 8u;
+
+struct ShadowMaskSoftLight
+{
+    int32_t  channel = kShadowMaskNoChannel;
+    uint32_t entity = 0u;
+    // Out: tells this light from the others of its channel; the same as long
+    // as the channel's key is. More than kShadowMaskLightNumbers repeat.
+    uint32_t number = 0u;
+};
+// Numbers the lights and returns the keys, which do not depend on their order.
+[[nodiscard]] ShadowMaskChannelKeys DescribeSoftShadowLights(std::span<ShadowMaskSoftLight> lights,
+                                                             uint64_t world) noexcept;
 
 } // namespace engine::addons::shadow

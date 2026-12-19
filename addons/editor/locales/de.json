@@ -1091,7 +1091,7 @@
   "light.shadow_method": "Verfahren",
   "light.shadow_method_map": "Map",
   "light.shadow_method_ray": "Strahl",
-  "light.shadow_method_tip": "Map: Schatten aus der Shadow-Map im Atlas (Punktlicht: sechs Cube-Seiten). Strahl (experimentell): pro Pixel ein Strahl durch die Szenen-BVH zum Licht, kein Atlas-Platz. Der Schatten wird mit der Lichtgröße weicher (0 = hart) und wird entrauscht; überlappen sich mehr als vier Schattenlichter, rechnen die überzähligen mit mehr Strahlen und ohne Entrauschen. Skinned Meshes werfen ihren Schatten in der aktuellen Pose. Alpha-Masken werden beachtet; Materialien mit eigenem Shadow-Shader oder komprimierter Textur zählen als undurchsichtig. Ohne Compute oder ohne Forward+ gilt Map.",
+  "light.shadow_method_tip": "Map: Schatten aus der Shadow-Map im Atlas (Punktlicht: sechs Cube-Seiten). Strahl (experimentell): pro Pixel ein Strahl durch die Szenen-BVH zum Licht, kein Atlas-Platz. Der Schatten wird mit der Lichtgröße weicher (0 = hart) und wird entrauscht; überlappen sich mehr als vier Strahl-Lichter, entfällt das Entrauschen und weiche Lichter nehmen vier Strahlen pro Pixel (harte weiter einen). Skinned Meshes werfen ihren Schatten in der aktuellen Pose. Alpha-Masken werden beachtet; Materialien mit eigenem Shadow-Shader oder komprimierter Textur zählen als undurchsichtig. Ohne Compute oder ohne Forward+ gilt Map.",
   "history.shadow_method": "Schattenverfahren geändert",
   "light.cascades": "Kaskaden",
   "light.cascade_split": "Kaskadenverteilung",

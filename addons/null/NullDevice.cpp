@@ -318,9 +318,10 @@ std::unique_ptr<IFence> NullDevice::CreateFence(uint64_t initialValue)
     return std::make_unique<NullFence>(initialValue);
 }
 
-void NullDevice::UploadBufferData(BufferHandle h, const void*, size_t sz, size_t off)
+bool NullDevice::UploadBufferData(BufferHandle h, const void*, size_t sz, size_t off)
 {
     Debug::LogVerbose("null_device.cpp: UploadBufferData %u, %zu bytes @ %zu", h.value, sz, off);
+    return true;
 }
 
 void NullDevice::UploadTextureData(TextureHandle h, const void*, size_t sz,

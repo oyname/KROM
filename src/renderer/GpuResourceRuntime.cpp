@@ -717,12 +717,28 @@ bool GpuResourceRuntime::Matches(const RenderTargetDesc& a, const RenderTargetDe
         && a.hasColor == b.hasColor;
 }
 
-void GpuResourceRuntime::AllocateTransientTargets(rendergraph::RenderGraph& rg)
+void GpuResourceRuntime::CancelTransientTargets(rendergraph::RenderGraph& rg)
+{
+    if (!RequireRenderThread("CancelTransientTargets"))
+        return;
+    // Nothing was recorded with them: free again without a fence.
+    for (const auto& res : rg.GetResources())
+    {
+        if (res.lifetime != rendergraph::RGResourceLifetime::Transient || !res.renderTarget.IsValid())
+            continue;
+        for (PooledTransientRT& pooled : m_transientRTPool)
+            if (pooled.renderTarget == res.renderTarget)
+                pooled.inUse = false;
+    }
+    rg.ClearTransientResourceBindings();
+}
+
+bool GpuResourceRuntime::AllocateTransientTargets(rendergraph::RenderGraph& rg)
 {
     if (!RequireRenderThread("AllocateTransientTargets"))
-        return;
+        return false;
     if (!m_device)
-        return;
+        return false;
 
     auto buildDesc = [](const rendergraph::RGResourceDesc& res)
     {
@@ -872,6 +888,14 @@ void GpuResourceRuntime::AllocateTransientTargets(rendergraph::RenderGraph& rg)
             PooledTransientRT pooled;
             pooled.desc = desc;
             pooled.renderTarget = m_device->CreateRenderTarget(desc);
+            if (!pooled.renderTarget.IsValid())
+            {
+                Debug::LogError("GpuResourceRuntime: transient target '%s' (%ux%u) could not be created",
+                                desc.debugName.c_str(), desc.width, desc.height);
+                CancelTransientTargets(rg);
+                m_stats.pooledTransientTargets = static_cast<uint32_t>(m_transientRTPool.size());
+                return false;
+            }
             pooled.colorTexture = desc.hasColor
                 ? m_device->GetRenderTargetColorTexture(pooled.renderTarget)
                 : m_device->GetRenderTargetDepthTexture(pooled.renderTarget);
@@ -901,6 +925,7 @@ void GpuResourceRuntime::AllocateTransientTargets(rendergraph::RenderGraph& rg)
     }
 
     m_stats.pooledTransientTargets = static_cast<uint32_t>(m_transientRTPool.size());
+    return true;
 }
 
 void GpuResourceRuntime::ReleaseTransientTargets(const rendergraph::CompiledFrame& frame,
@@ -1006,16 +1031,18 @@ BufferHandle GpuResourceRuntime::AllocateSlotBuffer(const BufferDesc& desc)
     return handle;
 }
 
-void GpuResourceRuntime::UploadBuffer(BufferHandle dst, const void* data, size_t byteSize, size_t dstOffset)
+bool GpuResourceRuntime::UploadBuffer(BufferHandle dst, const void* data, size_t byteSize, size_t dstOffset)
 {
     if (!RequireRenderThread("UploadBuffer"))
-        return;
+        return false;
     if (!m_device || !dst.IsValid() || !data || byteSize == 0u)
-        return;
+        return false;
 
-    m_device->UploadBufferData(dst, data, byteSize, dstOffset);
+    if (!m_device->UploadBufferData(dst, data, byteSize, dstOffset))
+        return false;
     m_stats.uploadedBytesThisFrame += static_cast<uint64_t>(byteSize);
     m_stats.uploadedBytesTotal     += static_cast<uint64_t>(byteSize);
+    return true;
 }
 
 bool GpuResourceRuntime::EnqueueBufferUpload(BufferHandle dst,
@@ -1039,7 +1066,8 @@ bool GpuResourceRuntime::EnqueueBufferUpload(BufferHandle dst,
     if (!staging.IsValid())
         return false;
 
-    UploadBuffer(staging, data, byteSize, 0u);
+    if (!UploadBuffer(staging, data, byteSize, 0u))
+        return false;   // the copy would fill dst with whatever staging held
     m_frameSlots[m_currentFrameSlot].pendingBufferUploads.push_back(PendingBufferUpload{
         staging,
         dst,
@@ -1352,13 +1380,26 @@ const GpuResourceRuntime::GpuMeshEntry* GpuResourceRuntime::GetOrUploadMeshImpl(
         m_device->DestroyBuffer(vb);
         return nullptr;
     }
+    const size_t pendingBefore = GetPendingBufferUploads().size();
+    if (!EnqueueBufferUpload(vb, vbData.data(), vbData.size(), 0u,
+                             ResourceState::VertexBuffer, vbDesc.debugName.c_str()) ||
+        !EnqueueBufferUpload(ib, uploadIndices.data(),
+                             static_cast<size_t>(ibDesc.byteSize), 0u,
+                             ResourceState::IndexBuffer, ibDesc.debugName.c_str()))
+    {
+        // Not cached: the next frame tries again.
+        Debug::LogError("GpuResourceRuntime: upload of mesh '%s' failed", meshAsset->debugName.c_str());
+        if (m_currentFrameSlot < m_frameSlots.size())
+        {
+            auto& pending = m_frameSlots[m_currentFrameSlot].pendingBufferUploads;
+            pending.erase(pending.begin() + static_cast<std::ptrdiff_t>(pendingBefore), pending.end());
+        }
+        m_device->DestroyBuffer(vb);
+        m_device->DestroyBuffer(ib);
+        return nullptr;
+    }
     TrackAllocation(vbDesc.byteSize, m_device->QueryBufferAllocation(vb));
-    EnqueueBufferUpload(vb, vbData.data(), vbData.size(), 0u,
-                        ResourceState::VertexBuffer, vbDesc.debugName.c_str());
     TrackAllocation(ibDesc.byteSize, m_device->QueryBufferAllocation(ib));
-    EnqueueBufferUpload(ib, uploadIndices.data(),
-                        static_cast<size_t>(ibDesc.byteSize), 0u,
-                        ResourceState::IndexBuffer, ibDesc.debugName.c_str());
 
     GpuMeshEntry entry;
     entry.vertexBuffer = vb;

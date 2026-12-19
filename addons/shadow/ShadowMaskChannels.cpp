@@ -94,4 +94,25 @@ std::vector<int32_t> AssignShadowMaskChannels(std::span<const ShadowMaskChannelL
     return channels;
 }
 
+ShadowMaskChannelKeys DescribeSoftShadowLights(std::span<ShadowMaskSoftLight> lights, uint64_t world) noexcept
+{
+    ShadowMaskChannelKeys keys{};
+    for (ShadowMaskSoftLight& light : lights)
+    {
+        if (light.channel < 0 || light.channel >= static_cast<int32_t>(kShadowMaskChannelCount))
+            continue;
+        const auto c = static_cast<size_t>(light.channel);
+        // By rank, not by place in the list: the same lights keep their numbers,
+        // which the history remembers per pixel, whatever order they come in.
+        light.number = static_cast<uint32_t>(std::count_if(lights.begin(), lights.end(),
+            [&](const ShadowMaskSoftLight& other) { return other.channel == light.channel && other.entity < light.entity; }))
+            % kShadowMaskLightNumbers;
+        uint64_t h = (world << 32u) ^ light.entity ^ 0x9E3779B97F4A7C15ull;
+        h = (h ^ (h >> 30u)) * 0xBF58476D1CE4E5B9ull;
+        h = (h ^ (h >> 27u)) * 0x94D049BB133111EBull;
+        keys[c] += (h ^ (h >> 31u)) | 1ull;
+    }
+    return keys;
+}
+
 } // namespace engine::addons::shadow

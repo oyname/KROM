@@ -18,8 +18,10 @@ struct GpuShadowLightData
     float4 meta;
     float4 extra;
     float4 params;   // x = ShadowFilter, y = lightSize, z = shadow mask channel or -1,
-                     // w = TLAS node count of a ray-traced light (no views): x = rays per pixel
-                     // then, extra.w = frame number of the noise (addons/shadow/ShadowFeature.cpp)
+                     // w = TLAS node count of a ray-traced light (no views). Then x = rays per
+                     // pixel where the light is traced while shading, and for the shadow mask
+                     // pass extra.x = rays per pixel, extra.z = number of the light in its
+                     // channel, extra.w = frame of the noise (addons/shadow/ShadowDenoise.hpp)
 };
 
 struct GpuShadowViewData
@@ -793,8 +795,17 @@ float KromEvaluateLightShadow(uint shadowIndex, GpuLightData light, float type, 
     {
         // Any-hit rays through the scene BVH to random points of the light, a
         // disk facing the surface (lightSize = its diameter, 0 = hard shadow).
-        // In the mask one ray is enough, its denoiser averages the pixels
-        // around and the frames before; elsewhere params.x asks for more.
+        // Only the mask pass may take a single ray with new noise each frame:
+        // its denoiser averages the pixels around and the frames before. A
+        // pass that shades directly has none (transparent surfaces, no mask in
+        // this view), so it takes several with noise that stands still.
+#ifdef KROM_SHADOW_MASK_PASS
+        const float raysWanted = shadowExtra.x;
+        const float noiseFrame = shadowExtra.w;
+#else
+        const float raysWanted = shadowLight.params.x;
+        const float noiseFrame = 0.0f;
+#endif
         const float3 toLight = light.positionWS.xyz - positionWS;
         const float lightDistance = length(toLight);
         if (lightDistance > 1e-3f)
@@ -818,13 +829,20 @@ float KromEvaluateLightShadow(uint shadowIndex, GpuLightData light, float type, 
             // Two noise values per pixel that differ from frame to frame (R2 sequence).
             const float2 rayNoise = frac(float2(KromInterleavedGradientNoise(gKromShadowPixelPos),
                                                 KromInterleavedGradientNoise(gKromShadowPixelPos.yx + 61.0f)) +
-                                         shadowExtra.w * float2(0.75487766f, 0.56984029f));
-            const uint rayCount = clamp((uint)(shadowLight.params.x + 0.5f), 1u, 8u);
+                                         noiseFrame * float2(0.75487766f, 0.56984029f));
+            const uint rayCount = clamp((uint)(raysWanted + 0.5f), 1u, 8u);
             // A light larger than the near limit below is a ball of that size:
             // its own lamp mesh must not shadow.
             const float lightMargin = max(0.1f, lightRadius);
             float blocked = 0.0f;
             float penumbra = 0.0f;
+            // The penumbra widens with the distance of the occluder: the one
+            // ray of the mask needs the nearest, the others any.
+#ifdef KROM_SHADOW_MASK_PASS
+            const bool nearest = rayCount == 1u && lightRadius > 0.0f;
+#else
+            const bool nearest = false;
+#endif
             // Stop short of the light, which often sits inside its lamp mesh
             // (the shadow maps clip it with their 0.1 near plane). Both faces
             // count, as in the shadow maps (the shadow pass draws both).
@@ -841,7 +859,7 @@ float KromEvaluateLightShadow(uint shadowIndex, GpuLightData light, float type, 
                 float hitDistance;
                 if (rayLength > 1e-4f &&
                     TraceShadowBothFaces(origin, originToLight / rayLength, 0.0f, tMax, rayTlasNodeCount,
-                                         hitDistance, rayStats))
+                                         nearest, hitDistance, rayStats))
                 {
                     blocked += 1.0f;
                     penumbra += 2.0f * lightRadius * hitDistance / max(rayLength - hitDistance, 1e-3f);
@@ -1395,12 +1413,13 @@ struct MaskOutput
     float4 mask : SV_Target0;
 #ifdef KROM_SHADOW_RAY
     // For the denoiser (shadow_denoise.hlsl); not bound without one.
-    float4 penumbra : SV_Target1;   // per channel: width, -1 = soft light without a hit, 0 = nothing to denoise
+    float4 penumbra : SV_Target1;   // per channel: soft light and its width (shadow_penumbra_code.hlsl)
     float2 surface  : SV_Target2;   // x: device depth (0 = sky), y: packed face normal
 #endif
 };
 
 #ifdef KROM_SHADOW_RAY
+#include "shadow_penumbra_code.hlsl"
 // Octahedral, 12 bits per axis: exact in a 32 bit float.
 float KromPackMaskNormal(float3 n)
 {
@@ -1492,9 +1511,9 @@ MaskOutput main(float4 positionCS : SV_POSITION)
 #ifdef KROM_SHADOW_RAY
         if (shadowLights[shadowIndex].params.w > 0.5f && shadowLights[shadowIndex].params.y > 0.0f)
         {
-            const float width = gKromShadowRayPenumbra > 0.0f ? gKromShadowRayPenumbra : -1.0f;
-            o.penumbra = float4(channel == 0 ? width : o.penumbra.x, channel == 1 ? width : o.penumbra.y,
-                                channel == 2 ? width : o.penumbra.z, channel == 3 ? width : o.penumbra.w);
+            const float code = KromEncodePenumbra(shadowLights[shadowIndex].extra.z, gKromShadowRayPenumbra);
+            o.penumbra = float4(channel == 0 ? code : o.penumbra.x, channel == 1 ? code : o.penumbra.y,
+                                channel == 2 ? code : o.penumbra.z, channel == 3 ? code : o.penumbra.w);
         }
         gKromShadowRayPenumbra = 0.0f;
 #endif

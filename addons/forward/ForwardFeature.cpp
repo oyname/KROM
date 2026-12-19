@@ -1657,7 +1657,8 @@ float4 main(PSInput IN) : SV_TARGET
                 // GPU occlusion culling of this view (main views with a depth
                 // prepass): phase 1 before the prepass, phase 2 and a late
                 // prepass after it, the opaque pass draws both sets.
-                const uint64_t viewKey = static_cast<uint64_t>(context.sceneOutputRT.value);
+                const uint64_t viewKey = RenderViewKey(context.sceneOutputRT, context.backbufferRT, context.backbufferTex, context.presentOutput,
+                                                       context.enableDepthPrepass);
                 const bool occlusionWanted = OcclusionWanted() && buildDevice && context.enableDepthPrepass &&
                                              m_occlusion->Active(*buildDevice);
                 if (m_config.hizResources)
@@ -2454,7 +2455,8 @@ float4 main(PSInput IN) : SV_TARGET
                             MaterialRuntimeBridge::GetRuntimeDesc(*context.tonemapMaterialSystem, context.defaultTonemapMaterial)
                             ? MaterialRuntimeBridge::GetRuntimeDesc(*context.tonemapMaterialSystem, context.defaultTonemapMaterial)->colorFormat
                             : Format::RGBA8_UNORM_SRGB,
-                        static_cast<uint64_t>(context.sceneOutputRT.value)
+                        RenderViewKey(context.sceneOutputRT, context.backbufferRT, context.backbufferTex, context.presentOutput,
+                                      context.enableDepthPrepass)
                     };
                     const auto buildPhase = [&](PassPhase phase, FrameRecipe& recipe)
                     {

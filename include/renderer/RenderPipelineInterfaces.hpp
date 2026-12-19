@@ -24,6 +24,24 @@ class ShaderRuntime;
 struct FrameGraphRuntimeBindings;
 struct RenderQueue;
 
+// Tells the views of a frame apart whose add-ons keep data from frame to frame
+// (PassFrameView::viewKey): the target their scene goes to, 0 for the one drawn
+// into the backbuffer. An offscreen view has no scene target of its own, its
+// output is that (a request may name only its texture); views without a depth
+// prepass (previews, captures) keep nothing.
+[[nodiscard]] inline uint64_t RenderViewKey(RenderTargetHandle sceneOutputRT, RenderTargetHandle outputRT,
+                                            TextureHandle outputTex, bool present, bool enableDepthPrepass) noexcept
+{
+    if (sceneOutputRT.IsValid())
+        return static_cast<uint64_t>(sceneOutputRT.value);
+    if (present || !enableDepthPrepass)
+        return 0u;
+    if (outputRT.IsValid())
+        return static_cast<uint64_t>(outputRT.value);
+    // Texture and target handles count on their own: a bit above both tells them apart.
+    return outputTex.IsValid() ? (1ull << 32u) | static_cast<uint64_t>(outputTex.value) : 0u;
+}
+
 struct RenderPipelineBuildContext
 {
     rendergraph::RenderGraph& renderGraph;

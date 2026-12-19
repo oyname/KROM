@@ -141,7 +141,7 @@ public:
     std::unique_ptr<ICommandList> CreateCommandList(QueueType queue) override;
     std::unique_ptr<IFence>       CreateFence(uint64_t initialValue) override;
 
-    void UploadBufferData(BufferHandle handle, const void* data,
+    bool UploadBufferData(BufferHandle handle, const void* data,
                           size_t byteSize, size_t dstOffset) override;
     void UploadTextureData(TextureHandle handle, const void* data,
                            size_t byteSize, uint32_t mipLevel,

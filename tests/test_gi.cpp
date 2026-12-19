@@ -19,6 +19,7 @@
 #include "addons/contact_shadow/ContactShadowPass.hpp"
 #include "addons/null/NullDevice.hpp"
 #include "addons/scene_bvh/SceneBvhFeature.hpp"
+#include "addons/shadow/ShadowDenoise.hpp"
 #include "renderer/MaterialGraphBinding.hpp"
 #include "renderer/MaterialSystem.hpp"
 #include "renderer/runtime/MaterialRuntimeBridge.hpp"
@@ -1902,11 +1903,21 @@ void main(uint3 id : SV_DispatchThreadID)
     float distanceToHit;
 #ifdef TEST_CONTACT
     const bool closest = TraceContactClosest(r.o, r.d, 0.0f, r.tMax, gTlasNodeCount, distanceToHit, s);
+    // Soft ray-traced shadows: the same distance.
+    float nearestDistance;
+    const bool nearest = TraceShadowBothFaces(r.o, r.d, 0.0f, r.tMax, gTlasNodeCount, true, nearestDistance, s);
+    const bool sameHit = nearest == closest && nearestDistance == distanceToHit;
+    // The first hit may lie behind the nearest: told apart from it in bit 1 of z.
+    float firstDistance;
+    const bool first = TraceShadowBothFaces(r.o, r.d, 0.0f, r.tMax, gTlasNodeCount, false, firstDistance, s);
+    const uint behind = first && firstDistance > nearestDistance ? 2u : 0u;
 #else
+    const bool sameHit = true;
+    const uint behind = 0u;
     const bool closest = TraceShadowClosest(r.o, r.d, 0.0f, r.tMax, gTlasNodeCount, distanceToHit, s);
 #endif
     const bool any = TraceShadow(r.o, r.d, 0.0f, r.tMax, gTlasNodeCount, s);
-    gOut[id.x] = uint4(closest ? asuint(distanceToHit) : 0xFFFFFFFFu, 0u, any ? 1u : 0u, s.overflows);
+    gOut[id.x] = uint4(closest ? asuint(distanceToHit) : 0xFFFFFFFFu, sameHit ? 0u : 1u, (any ? 1u : 0u) | behind, s.overflows);
 #else
     TraceHit h;
     const bool closest = TraceClosest(r.o, r.d, 0.0f, r.tMax, gTlasNodeCount, h, s);
@@ -2235,6 +2246,16 @@ void TestSceneBvhAlphaTest(test::TestContext& ctx)
                 wrong += (out4[i * 4u] != 0xFFFFFFFFu ? out4[i * 4u + 1u] : 0u) != cpuEntity[i] ? 1u : 0u;
             if (query != 1)   // shadow queries see one side only
                 wrong += (out4[i * 4u] != 0xFFFFFFFFu) != (cpuEntity[i] != 0u) ? 1u : 0u;
+            if (query != 0)
+                wrong += out4[i * 4u + 1u];   // TraceShadowBothFaces(nearest) differs from TraceContactClosest
+            if (query == 2 && cpuEntity[i] != 0u && out4[i * 4u] != 0xFFFFFFFFu)
+            {
+                // Independent of any traversal: the instance of entity n lies in the plane z = n - 1.
+                float distance = 0.f;
+                std::memcpy(&distance, &out4[i * 4u], sizeof(distance));
+                const float want = (float(cpuEntity[i] - 1u) - origins[i].z) / directions[i].z;
+                wrong += std::fabs(distance - want) > 1e-3f ? 1u : 0u;
+            }
         }
         CHECK_EQ(ctx, wrong, 0u);
     }
@@ -2619,7 +2640,7 @@ void TestShadowQueries(test::TestContext& ctx)
         const float expected = cases[i].expected;
         const uint32_t* g = result.data() + i * 4u;
         CHECK_EQ(ctx, g[0] != 0xFFFFFFFFu, expected >= 0.f);
-        CHECK_EQ(ctx, g[2] != 0u, expected >= 0.f);
+        CHECK_EQ(ctx, (g[2] & 1u) != 0u, expected >= 0.f);
         CHECK_EQ(ctx, g[3], 0u);
         float distance = 0.f;
         std::memcpy(&distance, g, sizeof(distance));
@@ -2688,6 +2709,51 @@ void TestContactQueries(test::TestContext& ctx)
         if (shadowHit)
             CHECK(ctx, std::fabs(shadow.t - r.shadow) < 1e-5f);
     }
+    // Walls one behind the other in one BLAS, in both orders: the nearest hit
+    // (penumbra width of a soft ray-traced shadow) does not depend on it. The
+    // slanted wall has the nearest box, so it is tested early, but is hit at 5.16.
+    uint32_t firstBehind = 0u;   // runs whose first hit was not the nearest
+    for (int reversed = 0; reversed < 2; ++reversed)
+    {
+        constexpr uint32_t kWalls = 9u;
+        TestMesh walls{};
+        for (uint32_t i = 0u; i < kWalls; ++i)
+        {
+            const float z = float(reversed ? kWalls - i : i + 1u);
+            const auto base = static_cast<uint32_t>(walls.positions.size() / 3u);
+            walls.positions.insert(walls.positions.end(), { -3.f, -3.f, z, 3.f, -3.f, z, 0.f, 4.f, z });
+            walls.indices.insert(walls.indices.end(), { base, base + 1u, base + 2u });
+        }
+        {
+            const auto base = static_cast<uint32_t>(walls.positions.size() / 3u);
+            walls.positions.insert(walls.positions.end(), { -3.f, -3.f, 0.2f, 3.f, -3.f, 9.8f, 0.f, 4.f, 5.f });   // z = 5 + 1.6 x
+            walls.indices.insert(walls.indices.end(), { base, base + 1u, base + 2u });
+        }
+        SceneBvh wallScene;
+        wallScene.Update(std::vector<SceneBvhInstanceDesc>{ MakeInstance(1u, BuildShared(walls), Mat4::Identity()) });
+        const Vec3 o{ 0.1f, 0.2f, 0.f }, d{ 0.f, 0.f, 1.f };
+        collision::WideBvhHit hit{};
+        CHECK(ctx, collision::WideBvhTraceContactClosest(
+            wallScene.WideTlasNodes().data(), static_cast<uint32_t>(wallScene.WideTlasNodes().size()),
+            wallScene.WideBlasNodes().data(), wallScene.BlasTriangles().data(), wallScene.WideInstances().data(),
+            o, d, 0.f, 20.f, hit));
+        CHECK(ctx, std::fabs(hit.t - 1.f) < 1e-5f);
+#if defined(_WIN32) && defined(KROM_DX11_BACKEND)
+        std::vector<uint32_t> result;
+        if (RunWarpTrace(ctx, wallScene.WideTlasNodes(), wallScene.WideBlasNodes(), wallScene.BlasTriangles(),
+                         wallScene.WideInstances(), { { { o.x, o.y, o.z }, 20.f, { d.x, d.y, d.z }, 0u } }, result, 2))
+        {
+            float distance = 0.f;
+            std::memcpy(&distance, result.data(), sizeof(distance));
+            CHECK(ctx, std::fabs(distance - 1.f) < 1e-5f);
+            CHECK_EQ(ctx, result[1], 0u);
+            firstBehind += result[2] >> 1u;
+        }
+#endif
+    }
+#if defined(_WIN32) && defined(KROM_DX11_BACKEND)
+    CHECK(ctx, firstBehind > 0u);   // otherwise the walls prove nothing
+#endif
     // The visibility query still sees the non-caster.
     CHECK(ctx, scene.TraceAny(Vec3{ 0.1f, 0.2f, 1.f }, Vec3{ 0.f, 0.f, 1.f }, 0.f, 4.f));
 #if defined(_WIN32) && defined(KROM_DX11_BACKEND)
@@ -2701,7 +2767,8 @@ void TestContactQueries(test::TestContext& ctx)
     {
         const uint32_t* g = result.data() + i * 4u;
         CHECK_EQ(ctx, g[0] != 0xFFFFFFFFu, cases[i].contact >= 0.f);
-        CHECK_EQ(ctx, g[2] != 0u, cases[i].shadow >= 0.f);   // TraceShadow (any hit)
+        CHECK_EQ(ctx, (g[2] & 1u) != 0u, cases[i].shadow >= 0.f);   // TraceShadow (any hit)
+        CHECK_EQ(ctx, g[1], 0u);   // TraceShadowBothFaces(nearest) agrees
         CHECK_EQ(ctx, g[3], 0u);
         float distance = 0.f;
         std::memcpy(&distance, g, sizeof(distance));
@@ -2712,6 +2779,257 @@ void TestContactQueries(test::TestContext& ctx)
 }
 
 #if defined(_WIN32) && defined(KROM_DX11_BACKEND)
+// The resolve pass of the shadow denoiser on WARP. The "world" is clip space: a
+// plane z = 3 + slope * y in front of the camera, 16 x 16 pixels.
+#if defined(_WIN32) && defined(KROM_DX11_BACKEND)
+struct DenoiseResolveCase
+{
+    float slope = 0.f;
+    float codes[4] = {};                       // of the penumbra texture, everywhere
+    float historyLight[2][4] = {};             // in even and odd columns
+    float historyFrames[2][4] = {};
+    float historyValue[2][4] = {};
+    float offset[2] = {}, previousOffset[2] = {};
+    float shiftPixels = 0.f;                   // the picture moved to the left since the last frame
+    const float* assumedPreviousOffset = nullptr;   // what the shader is told, if not the truth
+};
+
+// Pixel (8, 8): mask[4], then light and frames of the new history.
+bool RunWarpDenoiseResolve(test::TestContext& ctx, const DenoiseResolveCase& c, float (&mask)[4], float (&light)[4],
+                           float (&frames)[4])
+{
+    namespace sh = engine::addons::shadow;
+    using Microsoft::WRL::ComPtr;
+    constexpr uint32_t N = 16u;
+    const auto compile = [&](const char* source, assets::ShaderStage stage, assets::CompiledShaderArtifact& out) {
+        assets::ShaderAsset asset{};
+        asset.debugName = "denoise_resolve_warp";
+        asset.stage = stage;
+        asset.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
+        asset.entryPoint = "main";
+        asset.sourceCode = source;
+        std::string error;
+        const bool ok = ShaderCompiler::CompileForTarget(asset, assets::ShaderTargetProfile::DirectX11_SM5, out, &error);
+        if (!ok)
+            std::fprintf(stderr, "test_gi.cpp: denoise_resolve_warp: %s\n", error.c_str());
+        CHECK(ctx, ok);
+        return ok;
+    };
+    assets::CompiledShaderArtifact vsCode{}, psCode{};
+    if (!compile(engine::renderer::addons::contact_shadow::ContactShadowFullscreenVsSource(), assets::ShaderStage::Vertex, vsCode) ||
+        !compile(sh::kShadowDenoiseResolvePs, assets::ShaderStage::Fragment, psCode))
+        return false;
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> command;
+    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &command)))
+    {
+        CHECK(ctx, false);
+        return false;
+    }
+    ComPtr<ID3D11VertexShader> vs;
+    ComPtr<ID3D11PixelShader> ps;
+    bool ok = SUCCEEDED(device->CreateVertexShader(vsCode.bytecode.data(), vsCode.bytecode.size(), nullptr, &vs)) &&
+              SUCCEEDED(device->CreatePixelShader(psCode.bytecode.data(), psCode.bytecode.size(), nullptr, &ps));
+
+    const Mat4 identity = Mat4::Identity();
+    const float shift = c.shiftPixels * 2.f / N;
+    const Mat4 previous = Mat4::Translation(Vec3{ shift, 0.f, 0.f }), previousInverse = Mat4::Translation(Vec3{ -shift, 0.f, 0.f });
+    FrameConstants fc{};
+    for (float* m : { fc.viewMatrix, fc.projMatrix, fc.viewProjMatrix, fc.invViewProjMatrix })
+        std::memcpy(m, identity.Data(), sizeof(fc.viewMatrix));
+    sh::ShadowDenoiseConstants pass{};
+    std::memcpy(pass.previousViewProj, previous.Data(), sizeof(pass.previousViewProj));
+    std::memcpy(pass.previousInvViewProj, previousInverse.Data(), sizeof(pass.previousInvViewProj));
+    std::fill(std::begin(pass.channelAge), std::end(pass.channelAge), 20.f);
+    std::copy(std::begin(c.offset), std::end(c.offset), pass.sampleOffset);
+    const float* told = c.assumedPreviousOffset ? c.assumedPreviousOffset : c.previousOffset;
+    std::copy(told, told + 2, pass.previousSampleOffset);
+    const auto makeCb = [&](const void* data, uint32_t size, ComPtr<ID3D11Buffer>& buffer) {
+        D3D11_BUFFER_DESC desc{};
+        desc.ByteWidth = (size + 15u) & ~15u;
+        desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        std::vector<uint8_t> bytes(desc.ByteWidth, 0u);
+        std::memcpy(bytes.data(), data, size);
+        D3D11_SUBRESOURCE_DATA init{ bytes.data(), 0u, 0u };
+        return SUCCEEDED(device->CreateBuffer(&desc, &init, &buffer));
+    };
+    ComPtr<ID3D11Buffer> cb0, cb3;
+    ok = ok && makeCb(&fc, sizeof(fc), cb0) && makeCb(&pass, sizeof(pass), cb3);
+
+    // Mask, penumbra, surface, history surface, history; all as float4.
+    std::vector<float> texels[5];
+    for (auto& t : texels)
+        t.assign(size_t(N) * N * 4u, 0.f);
+    // Octahedral normal of the plane, 12 bits per axis (KromPackMaskNormal).
+    const float ny = -c.slope / (std::fabs(c.slope) + 1.f);
+    const float packed = std::floor(0.5f * 4095.f + 0.5f) * 4096.f + std::floor((ny * 0.5f + 0.5f) * 4095.f + 0.5f);
+    for (uint32_t y = 0u; y < N; ++y)
+        for (uint32_t x = 0u; x < N; ++x)
+        {
+            const auto depth = [&](const float* offset) { return 3.f + c.slope * (1.f - (float(y) + 0.5f + offset[1]) / N * 2.f); };
+            const size_t i = (size_t(y) * N + x) * 4u;
+            float history = 0.f, scale = 1.f;
+            for (uint32_t k = 0u; k < 4u; ++k, scale *= 64.f)
+            {
+                texels[0][i + k] = 1.f;
+                texels[1][i + k] = c.codes[k];
+                texels[4][i + k] = c.historyValue[x & 1u][k];
+                history += (c.historyLight[x & 1u][k] * 8.f + c.historyFrames[x & 1u][k]) * scale;
+            }
+            texels[2][i] = depth(c.offset);
+            texels[2][i + 1u] = packed;
+            texels[3][i] = depth(c.previousOffset);
+            texels[3][i + 1u] = history;
+        }
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = td.Height = N;
+    td.MipLevels = td.ArraySize = 1u;
+    td.SampleDesc.Count = 1u;
+    td.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    ComPtr<ID3D11Texture2D> textures[5], targets[3], staging;
+    ComPtr<ID3D11ShaderResourceView> srvs[5];
+    for (uint32_t i = 0u; i < 5u && ok; ++i)
+    {
+        D3D11_SUBRESOURCE_DATA init{ texels[i].data(), N * 16u, 0u };
+        ok = SUCCEEDED(device->CreateTexture2D(&td, &init, &textures[i])) &&
+             SUCCEEDED(device->CreateShaderResourceView(textures[i].Get(), nullptr, &srvs[i]));
+    }
+    td.BindFlags = D3D11_BIND_RENDER_TARGET;
+    ComPtr<ID3D11RenderTargetView> rtvs[3];
+    for (uint32_t i = 0u; i < 3u && ok; ++i)
+        ok = SUCCEEDED(device->CreateTexture2D(&td, nullptr, &targets[i])) &&
+             SUCCEEDED(device->CreateRenderTargetView(targets[i].Get(), nullptr, &rtvs[i]));
+    td.BindFlags = 0u;
+    td.Usage = D3D11_USAGE_STAGING;
+    td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ok = ok && SUCCEEDED(device->CreateTexture2D(&td, nullptr, &staging));
+    D3D11_RASTERIZER_DESC rd{};
+    rd.FillMode = D3D11_FILL_SOLID;
+    rd.CullMode = D3D11_CULL_NONE;
+    rd.DepthClipEnable = TRUE;
+    ComPtr<ID3D11RasterizerState> raster;
+    ok = ok && SUCCEEDED(device->CreateRasterizerState(&rd, &raster));
+    CHECK(ctx, ok);
+    if (!ok)
+        return false;
+    const D3D11_VIEWPORT viewport{ 0.f, 0.f, float(N), float(N), 0.f, 1.f };
+    ID3D11RenderTargetView* targetViews[3] = { rtvs[0].Get(), rtvs[1].Get(), rtvs[2].Get() };
+    command->OMSetRenderTargets(3u, targetViews, nullptr);
+    command->RSSetViewports(1u, &viewport);
+    command->RSSetState(raster.Get());
+    command->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    command->VSSetShader(vs.Get(), nullptr, 0u);
+    command->PSSetShader(ps.Get(), nullptr, 0u);
+    command->PSSetConstantBuffers(0u, 1u, cb0.GetAddressOf());
+    command->PSSetConstantBuffers(3u, 1u, cb3.GetAddressOf());
+    const UINT slots[5] = { TexSlots::PassSRV0, TexSlots::PassSRV1, TexSlots::PassSRV2, TexSlots::HistoryBuffer, TexSlots::ShadowMask };
+    for (uint32_t i = 0u; i < 5u; ++i)
+        command->PSSetShaderResources(slots[i], 1u, srvs[i].GetAddressOf());
+    command->Draw(3u, 0u);
+    const auto read = [&](uint32_t target, float (&out)[4]) {
+        command->CopyResource(staging.Get(), targets[target].Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        const bool mappedOk = SUCCEEDED(command->Map(staging.Get(), 0u, D3D11_MAP_READ, 0u, &mapped));
+        CHECK(ctx, mappedOk);
+        if (!mappedOk)
+            return;
+        std::memcpy(out, static_cast<const uint8_t*>(mapped.pData) + 8u * mapped.RowPitch + 8u * 16u, sizeof(out));
+        command->Unmap(staging.Get(), 0u);
+    };
+    float surface[4] = {};
+    read(1u, mask);
+    read(2u, surface);
+    for (uint32_t k = 0u; k < 4u; ++k)
+    {
+        const uint32_t bits = (static_cast<uint32_t>(surface[1]) >> (6u * k)) & 63u;
+        light[k] = float(bits >> 3u);
+        frames[k] = float(bits & 7u);
+    }
+    return true;
+}
+#endif
+
+// The history of a pixel counts per channel, only for the light that the channel
+// holds there now, and from the sample position it was written at.
+void TestShadowDenoiseHistoryOnWarp(test::TestContext& ctx)
+{
+#if defined(_WIN32) && defined(KROM_DX11_BACKEND)
+    float mask[4] = {}, light[4] = {}, frames[4] = {};
+    const auto close = [](float a, float b) { return std::fabs(a - b) < 1e-3f; };
+    // 0.985 lies within the slack around the current mask (1), so it is blended as it is.
+    constexpr float kOld = 0.985f;
+    // Channel 0: last frame another light. 1: the same one for long. 2: the same
+    // for one frame. 3: the highest number, full packing.
+    DenoiseResolveCase c{};
+    const float lights[4] = { 0.f, 3.f, 0.f, 7.f }, oldLights[4] = { 1.f, 3.f, 0.f, 7.f }, oldFrames[4] = { 7.f, 7.f, 1.f, 7.f };
+    for (uint32_t k = 0u; k < 4u; ++k)
+    {
+        c.codes[k] = lights[k] * 256.f + 1.f;
+        for (uint32_t side = 0u; side < 2u; ++side)
+        {
+            c.historyLight[side][k] = oldLights[k];
+            c.historyFrames[side][k] = oldFrames[k];
+            c.historyValue[side][k] = kOld;
+        }
+    }
+    if (!RunWarpDenoiseResolve(ctx, c, mask, light, frames))
+        return;
+    CHECK(ctx, close(mask[0], 1.f));
+    CHECK(ctx, close(mask[1], 1.f - 0.9f * (1.f - kOld)));
+    CHECK(ctx, close(mask[2], 1.f - 0.5f * (1.f - kOld)));
+    CHECK(ctx, close(mask[3], 1.f - 0.9f * (1.f - kOld)));
+    const float wantFrames[4] = { 1.f, 7.f, 2.f, 7.f };
+    for (uint32_t k = 0u; k < 4u; ++k)
+    {
+        CHECK_EQ(ctx, light[k], lights[k]);
+        CHECK_EQ(ctx, frames[k], wantFrames[k]);
+    }
+
+    // Between two columns that held different lights: only the one with this
+    // light counts, with its full value. Channel 1 finds it in both, 2 in none.
+    c = {};
+    c.shiftPixels = 0.5f;
+    for (uint32_t k = 0u; k < 4u; ++k)
+        c.codes[k] = 2.f * 256.f + 1.f;
+    for (uint32_t side = 0u; side < 2u; ++side)
+        for (uint32_t k = 0u; k < 4u; ++k)
+        {
+            const bool same = k == 1u || (k == 0u && side == 0u) || (k == 3u && side == 1u);
+            c.historyLight[side][k] = same ? 2.f : 5.f;
+            c.historyFrames[side][k] = 7.f;
+            c.historyValue[side][k] = same ? kOld : 0.f;
+        }
+    if (!RunWarpDenoiseResolve(ctx, c, mask, light, frames))
+        return;
+    for (const uint32_t k : { 0u, 1u, 3u })
+        CHECK(ctx, close(mask[k], 1.f - 0.9f * (1.f - kOld)));
+    CHECK(ctx, close(mask[2], 1.f) && frames[2] == 1.f);
+
+    // MSAA 1 -> 4 on a steep surface, nothing moved: the history still fits ...
+    c = {};
+    c.slope = 2.f;
+    const std::array<float, 2> four = engine::addons::shadow::ShadowMaskSampleOffset(4u);
+    c.offset[0] = four[0];
+    c.offset[1] = four[1];
+    for (uint32_t side = 0u; side < 2u; ++side)
+    {
+        c.historyFrames[side][0] = 7.f;
+        c.historyValue[side][0] = kOld;
+    }
+    c.codes[0] = 1.f;
+    if (!RunWarpDenoiseResolve(ctx, c, mask, light, frames))
+        return;
+    CHECK(ctx, close(mask[0], 1.f - 0.9f * (1.f - kOld)));
+    // ... but not if it is taken for one of the new sample position.
+    c.assumedPreviousOffset = c.offset;
+    if (RunWarpDenoiseResolve(ctx, c, mask, light, frames))
+        CHECK(ctx, close(mask[0], 1.f));
+#else
+    (void)ctx;
+#endif
+}
+
 // Draws the contact shadow trace (ContactShadowPass.cpp) on WARP over a depth
 // buffer from the test, with the scene BVH bound as the pass binds it.
 // out2: per pixel the shader's float2 (visibility, linear depth).
@@ -3197,7 +3515,7 @@ void TestSurfaceCacheTraceOnWarp(test::TestContext& ctx)
         const bool gpuHit = g[0] != 0xFFFFFFFFu;
         overflows += g[3];
         hits += cpuHit ? 1u : 0u;
-        if (cpuAny != (g[2] != 0u))
+        if (cpuAny != ((g[2] & 1u) != 0u))
             ++anyMismatches;
         if (cpuHit != gpuHit)
         {
@@ -3278,7 +3596,7 @@ void TestWideBvhDeepTreesOnWarp(test::TestContext& ctx)
             float t = 0.f;
             std::memcpy(&t, &g[0], sizeof(t));
             const bool gpuHit = g[0] != 0xFFFFFFFFu;
-            if (gpuHit != (ref >= 0.f) || (gpuHit && std::fabs(t - ref) > 1e-3f * std::max(1.f, ref)) || (g[2] != 0u) != (ref >= 0.f))
+            if (gpuHit != (ref >= 0.f) || (gpuHit && std::fabs(t - ref) > 1e-3f * std::max(1.f, ref)) || ((g[2] & 1u) != 0u) != (ref >= 0.f))
                 ++mismatches;
         }
         std::fprintf(stdout, "  # test_gi.cpp: WARP staggered, %u instance(s): %zu rays, %zu hits, %zu mismatches, %zu overflows\n",
@@ -5196,6 +5514,7 @@ int RunGiTests()
          .Add("Closed room larger than the ray length stays black (WARP)", TestSurfaceCacheDarkRoomShortRaysOnWarp)
          .Add("Short rays with nothing ahead still take the sky (WARP)", TestSurfaceCacheOpenSkyShortRaysOnWarp)
          .Add("GI resolve and upsampling: interpolation, holes, fallbacks (WARP)", TestSurfaceCacheApplyOnWarp)
+         .Add("Shadow denoiser history: lights, channels, sample position (WARP)", TestShadowDenoiseHistoryOnWarp)
          .Add("GI dims the environment reflection where it is darker (WARP)", TestGiSpecularScaleOnWarp);
     return suite.Run();
 }

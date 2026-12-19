@@ -32,6 +32,7 @@
 #include "addons/shadow/ShadowFeature.hpp"
 #include "addons/shadow/ShadowFrameData.hpp"
 #include "addons/shadow/ShadowViewBuilder.hpp"
+#include "addons/vulkan/VulkanIdle.hpp"
 #include "addons/scene_bvh/SceneBvhFeature.hpp"
 #include "addons/editor/EditorFeature.hpp"
 #include "addons/outline/OutlinePass.hpp"
@@ -222,7 +223,7 @@ public:
     uint32_t CreateSampler(const SamplerDesc&) override { return 0u; }
     std::unique_ptr<ICommandList> CreateCommandList(QueueType) override { return nullptr; }
     std::unique_ptr<IFence> CreateFence(uint64_t) override { return nullptr; }
-    void UploadBufferData(BufferHandle, const void*, size_t, size_t) override {}
+    bool UploadBufferData(BufferHandle, const void*, size_t, size_t) override { return true; }
     void UploadTextureData(TextureHandle, const void*, size_t, uint32_t, uint32_t) override {}
     void BeginFrame() override {}
     void EndFrame() override {}
@@ -686,6 +687,10 @@ public:
     // Staging buffers (frame transient, copy source) still created before every
     // further one fails; ~0u = never fail.
     uint32_t stagingCreatesBeforeFail = ~0u;
+    uint32_t uploadsBeforeFail = ~0u;   // the same for buffer uploads
+    std::string failBuffersNamed;       // buffers of this debug name cannot be created
+    assets::ShaderTargetProfile shaderTarget = assets::ShaderTargetProfile::Null;
+    [[nodiscard]] assets::ShaderTargetProfile GetShaderTargetProfile() const override { return shaderTarget; }
 
     // Device buffers (GPU only) larger than this fail as on a full device; and how
     // many were asked for.
@@ -694,6 +699,8 @@ public:
 
     BufferHandle CreateBuffer(const BufferDesc& desc) override
     {
+        if (!failBuffersNamed.empty() && desc.debugName == failBuffersNamed)
+            return BufferHandle::Invalid();
         if (desc.access == MemoryAccess::GpuOnly)
         {
             ++gpuBufferCreates;
@@ -778,11 +785,15 @@ public:
     std::unique_ptr<ICommandList> CreateCommandList(QueueType) override { return nullptr; }
     std::unique_ptr<IFence> CreateFence(uint64_t) override { return nullptr; }
 
-    void UploadBufferData(BufferHandle handle, const void* data, size_t byteSize, size_t dstOffset) override
+    bool UploadBufferData(BufferHandle handle, const void* data, size_t byteSize, size_t dstOffset) override
     {
         auto it = m_buffers.find(handle.value);
         if (it == m_buffers.end())
-            return;
+            return false;
+        if (uploadsBeforeFail == 0u)
+            return false;
+        if (uploadsBeforeFail != ~0u)
+            --uploadsBeforeFail;
         ++it->second.uploadCount;
         auto& bytes = it->second.uploadedData;
         const size_t requiredSize = dstOffset + byteSize;
@@ -790,6 +801,7 @@ public:
             bytes.resize(requiredSize);
         if (data && byteSize > 0u)
             std::memcpy(bytes.data() + dstOffset, data, byteSize);
+        return true;
     }
 
     void UploadTextureData(TextureHandle, const void*, size_t, uint32_t, uint32_t) override {}
@@ -2513,6 +2525,10 @@ static void TestForwardPlusShaderClampsTileLightCountToStoredRange(test::TestCon
     CHECK(ctx, shaderSource.find("constGpuShadowLightDatashadowLight=shadowLights[shadowIndex];") != std::string::npos);
     CHECK(ctx, shaderSource.find("constGpuShadowViewDatashadowView=shadowViews[viewIndex];") != std::string::npos);
     CHECK(ctx, shaderSource.find("shadowIndex<shadowBufferLightCount") != std::string::npos);
+    // Only the mask pass takes the rays and the moving noise of the denoiser.
+    CHECK(ctx, shaderSource.find("#ifdefKROM_SHADOW_MASK_PASSconstfloatraysWanted=shadowExtra.x;"
+                                 "constfloatnoiseFrame=shadowExtra.w;#elseconstfloatraysWanted=shadowLight.params.x;"
+                                 "constfloatnoiseFrame=0.0f;#endif") != std::string::npos);
 }
 
 // The quality level (project setting) replaces resolution and filter of every
@@ -2760,6 +2776,22 @@ static void TestForwardPlusShadowBuffersPackMoreThanFourShadowLights(test::TestC
         }
     }
     CHECK(ctx, ((packedFilters & 0xFu) != ((packedFilters >> 4u) & 0xFu)));
+
+    // A failed upload: the buffers hold older lights, none of them is published and
+    // the shaders look up no shadow. Fails at the light list, then at the shadow
+    // lights, then at their views.
+    for (const uint32_t uploads : { 0u, 1u, 2u, ~0u })
+    {
+        device.uploadsBeforeFail = uploads;
+        FrameConstantsResult result{};
+        CHECK(ctx, constantStage.PrepareFrameData(constantContext, result));
+        const auto* lighting = snapshot.GetFrameDataView().GetFrameData<engine::addons::lighting::LightingFrameData>();
+        const bool all = uploads == ~0u;
+        CHECK(ctx, lighting && lighting->gpu.lightBuffer.IsValid() == (uploads > 0u));
+        CHECK(ctx, shadow && shadow->gpu.lightBuffer.IsValid() == all && shadow->gpu.viewBuffer.IsValid() == all);
+        CHECK_EQ(ctx, result.frameConstants.shadowBufferLightCount, all ? 5u : 0u);
+        CHECK_EQ(ctx, result.frameConstants.shadowBufferViewCount, all ? 5u : 0u);
+    }
 
     registry.ShutdownAll(FeatureShutdownContext{});
     shaderRuntime.Shutdown();
@@ -7803,7 +7835,84 @@ static void TestGpuResourceRuntimeSeparatesMeshBuffersByLayout(test::TestContext
     }
     CHECK_EQ(ctx, runtime.GetStats().liveMeshBuffers, 4u);
 
+    // A failed upload, of the vertices or of the indices: no mesh with older
+    // content, no copy left in the queue, and the next try gets it.
+    auto second = std::make_unique<assets::MeshAsset>();
+    second->debugName = "UploadFailureMesh";
+    second->state = assets::AssetState::Loaded;
+    second->submeshes.push_back(sm);
+    const MeshHandle secondHandle = registry.GetOrAddMesh("upload_failure.mesh", std::move(second));
+    const size_t pending = runtime.GetPendingBufferUploads().size();
+    for (const uint32_t uploads : { 0u, 1u })
+    {
+        device.uploadsBeforeFail = uploads;
+        CHECK(ctx, runtime.GetOrUploadMesh(secondHandle, 0u, staticLayout, registry) == nullptr);
+        CHECK_EQ(ctx, runtime.GetPendingBufferUploads().size(), pending);
+        CHECK_EQ(ctx, runtime.GetStats().liveMeshBuffers, 4u);
+    }
+    device.uploadsBeforeFail = ~0u;
+    CHECK(ctx, runtime.GetOrUploadMesh(secondHandle, 0u, staticLayout, registry) != nullptr);
+    CHECK_EQ(ctx, runtime.GetPendingBufferUploads().size(), pending + 2u);
+
     runtime.Shutdown();
+    device.Shutdown();
+}
+
+// Camera or object constants that could not be uploaded: no frame instead of one
+// with those of an earlier frame.
+static void TestFrameUploadStageReportsFailedUploads(test::TestContext& ctx)
+{
+    RecordingComputeDevice device;
+    CHECK(ctx, device.Initialize(IDevice::DeviceDesc{}));
+    ShaderRuntime shaderRuntime;
+    CHECK(ctx, shaderRuntime.Initialize(device));
+    GpuResourceRuntime runtime;
+    CHECK(ctx, runtime.Initialize(device, 2u));
+    runtime.BeginFrame(0u);
+    RenderSceneSnapshot snapshot;
+    snapshot.GetQueue().objectConstants.resize(1u);
+    const renderer::RenderView view{};
+    const FrameConstantsResult constants{};
+    const MaterialSystem materials{};
+    const RenderPassRegistry passes{};
+    const FrameUploadStageContext context{ snapshot, view, constants, runtime, materials, shaderRuntime, passes };
+    const FrameUploadStage stage{};
+    for (const uint32_t uploads : { 0u, 1u, ~0u })
+    {
+        device.uploadsBeforeFail = uploads;
+        const uint64_t before = runtime.GetStats().uploadedBytesThisFrame;
+        FrameUploadResult result{};
+        const bool all = uploads == ~0u;
+        CHECK(ctx, stage.CommitUploads(context, result) == all);
+        CHECK(ctx, result.perFrameCB.IsValid() == all && result.perObjectArena.IsValid() == all);
+        CHECK(ctx, (runtime.GetStats().uploadedBytesThisFrame > before) == (uploads > 0u));
+    }
+
+    // The same when a buffer cannot even be allocated; with instancing the instance
+    // buffer is needed too, without instances it is not. A new frame each time:
+    // buffers of a finished one would be used again.
+    device.shaderTarget = assets::ShaderTargetProfile::DirectX11_SM5;
+    uint64_t frame = 1u;
+    for (const bool instances : { false, true })
+    {
+        snapshot.GetQueue().instanceObjectConstants.resize(instances ? 2u : 0u);
+        for (const char* name : { "PerFrameCB", "PerObjectCBArena", "PerObjectStructured", "" })
+        {
+            runtime.Shutdown();
+            CHECK(ctx, runtime.Initialize(device, 2u));
+            runtime.BeginFrame(frame++);
+            device.failBuffersNamed = name;
+            const std::string_view failing = name;
+            const bool ok = failing.empty() || (failing == "PerObjectStructured" && !instances);
+            FrameUploadResult result{};
+            CHECK(ctx, stage.CommitUploads(context, result) == ok);
+            CHECK(ctx, result.perFrameCB.IsValid() == ok && result.perObjectArena.IsValid() == ok);
+            CHECK(ctx, result.perObjectStructured.IsValid() == (ok && instances));
+        }
+    }
+    device.failBuffersNamed.clear();
+    runtime.Shutdown();
+    shaderRuntime.Shutdown();
     device.Shutdown();
 }
 
@@ -10191,6 +10300,377 @@ static void TestForwardPlusShadowRayVariantsCompile(test::TestContext& ctx)
     CHECK(ctx, checked >= 5u);
 }
 
+// The editor opens another project while shaders compile in the background: every
+// compile sees one set of folders, the old or the new one, for all its includes.
+static void TestShaderCompilerPathsWhileCompiling(test::TestContext& ctx)
+{
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / ("krom_compiler_paths_" + std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count()));
+    // The second include only fits the first one of its own folder.
+    for (const char* id : { "1", "2" })
+    {
+        const fs::path dir = root / (std::string("project_with_a_long_folder_name_") + id) / "shaders";
+        fs::create_directories(dir);
+        std::ofstream(dir / "krom_paths_a.hlsl") << "#define KROM_PATHS_ID " << id << "\n";
+        std::ofstream(dir / "krom_paths_b.hlsl") << "#if KROM_PATHS_ID != " << id << "\n#error mixed folders\n#endif\n";
+    }
+    const fs::path engine[2] = { root / "project_with_a_long_folder_name_1" / "shaders",
+                                 root / "project_with_a_long_folder_name_2" / "shaders" };
+    const fs::path cache[2] = { engine[0].parent_path() / "cache", engine[1].parent_path() / "cache" };
+    ShaderCompiler::SetEngineAssetDirectory(engine[0]);
+    ShaderCompiler::SetCacheDirectory(cache[0]);
+    std::atomic<bool> stop{ false };
+    std::atomic<uint32_t> tornPaths{ 0u }, failed{ 0u }, compiles{ 0u };
+    std::vector<std::thread> workers;
+    for (int i = 0; i < 2; ++i)
+        workers.emplace_back([&] {
+            assets::ShaderAsset shader{};
+            shader.debugName = "compiler_paths.ps";
+            shader.stage = assets::ShaderStage::Fragment;
+            shader.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
+            shader.entryPoint = "main";
+            shader.sourceCode = "#include \"krom_paths_a.hlsl\"\n#include \"krom_paths_b.hlsl\"\n"
+                                "float4 main() : SV_Target0 { return KROM_PATHS_ID; }\n";
+            while (!stop.load())
+            {
+                const fs::path seen = ShaderCompiler::GetCacheDirectory();
+                tornPaths += seen != cache[0] && seen != cache[1] ? 1u : 0u;
+#if defined(_WIN32) && defined(KROM_DX11_BACKEND)
+                assets::CompiledShaderArtifact artifact{};
+                std::string error;
+                failed += ShaderCompiler::CompileForTarget(shader, assets::ShaderTargetProfile::DirectX11_SM5, artifact, &error) ? 0u : 1u;
+#endif
+                ++compiles;
+            }
+        });
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
+    for (uint32_t i = 1u; std::chrono::steady_clock::now() < end; ++i)
+    {
+        ShaderCompiler::SetEngineAssetDirectory(engine[i & 1u]);
+        ShaderCompiler::SetCacheDirectory(cache[i & 1u]);
+    }
+    stop = true;
+    for (std::thread& worker : workers)
+        worker.join();
+    ShaderCompiler::SetEngineAssetDirectory({});
+    ShaderCompiler::SetCacheDirectory({});
+    CHECK_EQ(ctx, tornPaths.load(), 0u);
+    CHECK_EQ(ctx, failed.load(), 0u);
+    CHECK(ctx, compiles.load() > 10u);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+// Several workers compile the same new shader at once: all of them get it, and
+// afterwards the cache holds one whole file and no temporary ones.
+static void TestShaderCacheWrittenByManyWorkers(test::TestContext& ctx)
+{
+#if defined(_WIN32) && defined(KROM_DX11_BACKEND)
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / ("krom_shader_cache_" + std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count()));
+    ShaderCompiler::SetCacheDirectory(root);
+    constexpr uint32_t kWorkers = 4u, kRounds = 24u;
+    for (uint32_t round = 0u; round < kRounds; ++round)
+    {
+        assets::ShaderAsset shader{};
+        shader.debugName = "cache_race_" + std::to_string(round) + ".ps";
+        shader.stage = assets::ShaderStage::Fragment;
+        shader.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
+        shader.entryPoint = "main";
+        shader.sourceCode = "float4 main() : SV_Target0 { return " + std::to_string(round + 1u) + ".0f; }\n";
+        std::atomic<uint32_t> waiting{ kWorkers }, failed{ 0u };
+        std::vector<std::thread> workers;
+        for (uint32_t i = 0u; i < kWorkers; ++i)
+            workers.emplace_back([&] {
+                --waiting;
+                while (waiting.load() != 0u)
+                    std::this_thread::yield();
+                assets::CompiledShaderArtifact artifact{};
+                std::string error;
+                if (!ShaderCompiler::CompileForTarget(shader, assets::ShaderTargetProfile::DirectX11_SM5, artifact, &error) ||
+                    artifact.bytecode.empty())
+                    ++failed;
+            });
+        for (std::thread& worker : workers)
+            worker.join();
+        CHECK_EQ(ctx, failed.load(), 0u);
+    }
+    uint32_t published = 0u, others = 0u;
+    std::error_code ec;
+    for (const auto& entry : fs::recursive_directory_iterator(root, ec))
+        if (entry.is_regular_file())
+            ++(entry.path().extension() == ".bin" && entry.file_size() > 0u ? published : others);
+    CHECK_EQ(ctx, published, kRounds);
+    CHECK_EQ(ctx, others, 0u);
+    ShaderCompiler::SetCacheDirectory({});
+    fs::remove_all(root, ec);
+#else
+    (void)ctx;
+#endif
+}
+
+// Only a wait that succeeded, or a lost device, says that the GPU is done; out of
+// memory is tried again, and stays unconfirmed if it does not go away.
+static void TestVulkanIdleWaitNeedsConfirmation(test::TestContext& ctx)
+{
+    using namespace engine::renderer::vulkan;
+    constexpr int32_t kOutOfHostMemory = -1, kOutOfDeviceMemory = -2;
+    struct Case
+    {
+        std::vector<int32_t> results;   // the last one repeats
+        bool finished;
+        uint32_t waits;
+    };
+    const Case cases[] = {
+        { { kVkSuccess }, true, 1u },
+        { { kVkErrorDeviceLost }, true, 1u },
+        { { kOutOfHostMemory, kVkSuccess }, true, 2u },
+        { { kOutOfDeviceMemory, kOutOfHostMemory, kVkErrorDeviceLost }, true, 3u },
+        { { kOutOfHostMemory }, false, 4u },
+        { { kOutOfDeviceMemory }, false, 4u },
+    };
+    for (const Case& c : cases)
+    {
+        uint32_t waits = 0u, pauses = 0u;
+        const int32_t result = WaitForGpuWork(4u,
+            [&] { return c.results[std::min<size_t>(waits++, c.results.size() - 1u)]; }, [&] { ++pauses; });
+        CHECK_EQ(ctx, IsGpuWorkFinished(result), c.finished);
+        CHECK_EQ(ctx, waits, c.waits);
+        CHECK_EQ(ctx, pauses, c.waits - 1u);
+    }
+}
+
+// A transient target that cannot be created: the graph gets none at all, the pool
+// keeps no broken entry and the targets already taken are free for the next try.
+static void TestTransientTargetFailureReleasesAll(test::TestContext& ctx)
+{
+    class FailingDevice final : public null_backend::NullDevice
+    {
+    public:
+        RenderTargetHandle CreateRenderTarget(const RenderTargetDesc& desc) override
+        {
+            return desc.width == failWidth ? RenderTargetHandle::Invalid() : null_backend::NullDevice::CreateRenderTarget(desc);
+        }
+        uint32_t failWidth = 32u;
+    };
+    FailingDevice device;
+    CHECK(ctx, device.Initialize(IDevice::DeviceDesc{}));
+    GpuResourceRuntime runtime;
+    CHECK(ctx, runtime.Initialize(device, 3u));
+    runtime.BeginFrame(0u);
+    const auto build = [](rendergraph::RenderGraph& rg) {
+        const auto a = rg.CreateTransientRenderTarget("A", 64u, 64u, Format::RGBA16_FLOAT, rendergraph::RGResourceKind::ColorTexture);
+        const auto b = rg.CreateTransientRenderTarget("B", 32u, 32u, Format::RGBA16_FLOAT, rendergraph::RGResourceKind::ColorTexture);
+        const auto bb = rg.ImportBackbuffer(RenderTargetHandle::Make(100u, 1u), TextureHandle::Make(100u, 1u), 64u, 64u);
+        rg.AddPass("A").WriteRenderTarget(a).Execute([](const rendergraph::RGExecContext&) {});
+        rg.AddPass("B").ReadTexture(a).WriteRenderTarget(b).Execute([](const rendergraph::RGExecContext&) {});
+        rg.AddPass("Out").ReadTexture(b).Present(bb).Execute([](const rendergraph::RGExecContext&) {});
+        return rg.Compile();
+    };
+    rendergraph::RenderGraph rg;
+    CHECK(ctx, build(rg));
+    for (int attempt = 0; attempt < 3; ++attempt)
+    {
+        CHECK(ctx, !runtime.AllocateTransientTargets(rg));
+        CHECK_EQ(ctx, runtime.GetStats().pooledTransientTargets, 1u);   // A, not one more per try
+        for (const auto& res : rg.GetResources())
+            CHECK(ctx, res.lifetime != rendergraph::RGResourceLifetime::Transient || !res.renderTarget.IsValid());
+    }
+    device.failWidth = 0u;
+    rendergraph::CompiledFrame frame;
+    CHECK(ctx, runtime.AllocateTransientTargets(rg));
+    CHECK(ctx, rg.ResolveCompiledFrame(frame));
+    CHECK_EQ(ctx, runtime.GetStats().pooledTransientTargets, 2u);
+    // A graph that does not run after all gives its targets back at once.
+    runtime.CancelTransientTargets(rg);
+    rendergraph::RenderGraph again;
+    CHECK(ctx, build(again));
+    CHECK(ctx, runtime.AllocateTransientTargets(again));
+    CHECK_EQ(ctx, runtime.GetStats().pooledTransientTargets, 2u);
+    runtime.CancelTransientTargets(again);
+    runtime.Shutdown();
+    device.Shutdown();
+}
+
+// Planning of the soft ray-traced shadows and their denoiser's resources.
+static void TestShadowDenoisePlanning(test::TestContext& ctx)
+{
+    using namespace engine::addons::shadow;
+    // A pass that shades directly never gets the single ray, denoiser or not.
+    for (const bool denoised : { false, true })
+    {
+        const ShadowRaySampling soft = SelectShadowRaySampling(0.1f, denoised, 70u);
+        CHECK_EQ(ctx, soft.directRays, static_cast<float>(kShadowRaysWithoutDenoiser));
+        CHECK_EQ(ctx, soft.maskRays, denoised ? 1.f : static_cast<float>(kShadowRaysWithoutDenoiser));
+        CHECK_EQ(ctx, soft.noiseFrame, denoised ? 6.f : 0.f);
+        const ShadowRaySampling hard = SelectShadowRaySampling(0.f, denoised, 70u);
+        CHECK(ctx, hard.directRays == 1.f && hard.maskRays == 1.f && hard.noiseFrame == 0.f);
+    }
+    // More Ray lights at one place than channels: no mask at all (tooltip of
+    // the light's shadow method); map lights left over keep it.
+    ShadowFrameData::MaskPlan plan{};
+    plan.maskedRay = true;
+    CHECK(ctx, plan.Worthwhile());
+    plan.partial = plan.unmaskedPcss = true;
+    CHECK(ctx, plan.Worthwhile());
+    plan.unmaskedRay = true;
+    CHECK(ctx, !plan.Worthwhile());
+
+    // Keys: independent of the order, different for other lights and worlds.
+    const auto keysOf = [](std::vector<ShadowMaskSoftLight> lights, uint64_t world = 1u) {
+        return DescribeSoftShadowLights(lights, world);
+    };
+    const ShadowMaskChannelKeys keys = keysOf({ { 0, 5u }, { 0, 6u }, { 2, 7u }, { kShadowMaskNoChannel, 8u } });
+    CHECK(ctx, keys == keysOf({ { 2, 7u }, { 0, 6u }, { 0, 5u } }));
+    CHECK(ctx, keys[0] != 0u && keys[1] == 0u && keys[2] != 0u && keys[3] == 0u);
+    CHECK(ctx, keysOf({ { 0, 5u } })[0] != keysOf({ { 0, 6u } })[0]);
+    CHECK(ctx, keysOf({ { 0, 5u } })[0] != keysOf({ { 0, 5u } }, 2u)[0]);
+    std::vector<ShadowMaskSoftLight> numbered{ { 0, 5u }, { 1, 6u }, { 0, 7u } };
+    (void)DescribeSoftShadowLights(numbered, 1u);
+    CHECK(ctx, numbered[0].number == 0u && numbered[1].number == 0u && numbered[2].number == 1u);
+
+    // The history remembers them per pixel: the same lights in another order keep theirs.
+    std::vector<ShadowMaskSoftLight> reordered{ { 0, 7u }, { 1, 6u }, { 0, 5u } };
+    CHECK(ctx, DescribeSoftShadowLights(reordered, 1u) == DescribeSoftShadowLights(numbered, 1u));
+    CHECK(ctx, reordered[0].number == 1u && reordered[1].number == 0u && reordered[2].number == 0u);
+
+    // Another light in a channel drops the history of that channel only.
+    using Ages = std::array<float, kShadowMaskChannelCount>;
+    const Ages ages{ 3.f, 0.f, 64.f, 0.f };
+    CHECK(ctx, NextShadowChannelAges(ages, keys, keys, true, 10u, 11u) == (Ages{ 4.f, 0.f, 64.f, 0.f }));
+    ShadowMaskChannelKeys other = keys;
+    other[0] = 99u;
+    CHECK(ctx, NextShadowChannelAges(ages, keys, other, true, 10u, 11u) == (Ages{ 0.f, 0.f, 64.f, 0.f }));
+    CHECK(ctx, NextShadowChannelAges(ages, keys, keys, true, 10u, 11u + kShadowHistoryMaxAge) == Ages{});
+    CHECK(ctx, NextShadowChannelAges(ages, keys, keys, false, 10u, 11u) == Ages{});
+
+    // Views keep apart what they remember: offscreen views by their output.
+    const RenderTargetHandle a = RenderTargetHandle::Make(1u, 1u), b = RenderTargetHandle::Make(2u, 1u);
+    CHECK_EQ(ctx, RenderViewKey({}, a, {}, true, true), 0u);
+    CHECK(ctx, RenderViewKey({}, a, {}, false, true) != RenderViewKey({}, b, {}, false, true));
+    CHECK_EQ(ctx, RenderViewKey({}, a, {}, false, true), RenderViewKey(a, b, {}, true, true));
+    CHECK_EQ(ctx, RenderViewKey({}, a, {}, false, false), 0u);
+    // A request may name only a texture; its handle may have the number of another view's target.
+    const TextureHandle ta = TextureHandle::Make(1u, 1u), tb = TextureHandle::Make(2u, 1u);
+    CHECK(ctx, RenderViewKey({}, {}, ta, false, true) != 0u);
+    CHECK(ctx, RenderViewKey({}, {}, ta, false, true) != RenderViewKey({}, {}, tb, false, true));
+    CHECK(ctx, RenderViewKey({}, {}, ta, false, true) != RenderViewKey({}, a, ta, false, true));
+    CHECK_EQ(ctx, RenderViewKey({}, {}, ta, true, true), 0u);
+
+    class FailingDevice final : public null_backend::NullDevice
+    {
+    public:
+        RenderTargetHandle CreateRenderTarget(const RenderTargetDesc& desc) override
+        {
+            ++created;
+            return null_backend::NullDevice::CreateRenderTarget(desc);
+        }
+        // A handle without a texture behind it, as a failed allocation may leave.
+        TextureHandle GetRenderTargetColorTexture(RenderTargetHandle rt) const override
+        {
+            return noColour ? TextureHandle::Invalid() : null_backend::NullDevice::GetRenderTargetColorTexture(rt);
+        }
+        BufferHandle CreateBuffer(const BufferDesc& desc) override
+        {
+            return noBuffers ? BufferHandle::Invalid() : null_backend::NullDevice::CreateBuffer(desc);
+        }
+        bool UploadBufferData(BufferHandle, const void* data, size_t byteSize, size_t) override
+        {
+            if (noUploads)
+                return false;
+            if (byteSize == sizeof(constants))
+                std::memcpy(&constants, data, byteSize);
+            return true;
+        }
+        bool noColour = false;
+        bool noBuffers = false;
+        bool noUploads = false;
+        ShadowDenoiseConstants constants{};   // uploaded last
+        uint32_t created = 0u;
+    };
+    FailingDevice device;
+    CHECK(ctx, device.Initialize(IDevice::DeviceDesc{}));
+    const auto cmd = device.CreateCommandList(QueueType::Graphics);
+    const RenderTargetHandle mask = device.CreateRenderTarget({});
+    device.created = 0u;
+    ShadowDenoiseGpu gpu{};
+    const float matrix[16] = {};
+    ShadowDenoiseInputs in{};
+    in.mask = in.radius = in.surface = TextureHandle::Make(9u, 1u);
+    in.perFrame = BufferHandle::Make(9u, 1u);
+    in.viewProj = in.invViewProj = matrix;
+    in.channelKeys = keys;
+    in.width = 64u;
+    in.height = 32u;
+    in.frame = 1u;
+    CHECK(ctx, !PrepareShadowDenoise(device, gpu, in));   // no pipelines yet
+    gpu.blur = PipelineHandle::Make(1u, 1u);
+    gpu.resolve = PipelineHandle::Make(2u, 1u);
+    device.noColour = true;
+    CHECK(ctx, !PrepareShadowDenoise(device, gpu, in));
+    CHECK(ctx, !DrawShadowDenoiseBlur(device, *cmd, gpu, in));
+    CHECK(ctx, !DrawShadowDenoiseResolve(device, *cmd, gpu, in, mask));
+    const uint32_t tried = device.created;
+    CHECK(ctx, !PrepareShadowDenoise(device, gpu, in));
+    CHECK_EQ(ctx, device.created, tried);   // not again every frame
+    device.noColour = false;
+    in.width = 128u;                        // but at another size
+    device.noBuffers = true;
+    CHECK(ctx, !PrepareShadowDenoise(device, gpu, in));
+    device.noBuffers = false;
+    device.noUploads = true;                // the buffer is there, its content is not
+    CHECK(ctx, !PrepareShadowDenoise(device, gpu, in));
+    CHECK(ctx, !DrawShadowDenoiseBlur(device, *cmd, gpu, in));
+    CHECK(ctx, !DrawShadowDenoiseResolve(device, *cmd, gpu, in, mask));
+    device.noUploads = false;
+
+    const auto frame = [&](uint64_t view) {
+        in.viewKey = view;
+        CHECK(ctx, PrepareShadowDenoise(device, gpu, in));
+        CHECK(ctx, DrawShadowDenoiseBlur(device, *cmd, gpu, in));
+        CHECK(ctx, DrawShadowDenoiseResolve(device, *cmd, gpu, in, mask));
+        return gpu.views.at(view).channelAges[0];
+    };
+    CHECK_EQ(ctx, frame(0u), 0.f);
+    ++in.frame;
+    CHECK_EQ(ctx, frame(0u), 1.f);
+    CHECK_EQ(ctx, frame(7u), 0.f);   // a second view starts its own history
+    CHECK(ctx, gpu.views.at(0u).history[0].value != gpu.views.at(7u).history[0].value);
+    ++in.frame;
+    CHECK_EQ(ctx, frame(0u), 2.f);
+    CHECK_EQ(ctx, frame(7u), 1.f);
+    // Another MSAA level at the same size: the history stays, seen from the
+    // sample position it was written at.
+    for (const uint32_t samples : { 4u, 4u })
+    {
+        const std::array<float, 2> before = gpu.views.at(0u).previousSampleOffset, now = ShadowMaskSampleOffset(samples);
+        ++in.frame;
+        in.samples = samples;
+        CHECK(ctx, frame(0u) > 0.f);
+        CHECK(ctx, device.constants.sampleOffset[0] == now[0] && device.constants.sampleOffset[1] == now[1]);
+        CHECK(ctx, device.constants.previousSampleOffset[0] == before[0] &&
+                   device.constants.previousSampleOffset[1] == before[1]);
+        CHECK(ctx, gpu.views.at(0u).previousSampleOffset == now);
+    }
+    // A mask that was not written leaves no history behind.
+    ++in.frame;
+    in.viewKey = 0u;
+    CHECK(ctx, PrepareShadowDenoise(device, gpu, in));
+    CHECK(ctx, !DrawShadowDenoiseResolve(device, *cmd, gpu, in, {}));
+    ++in.frame;
+    CHECK_EQ(ctx, frame(0u), 0.f);
+    ++in.frame;
+    in.height = 64u;                 // resize
+    CHECK_EQ(ctx, frame(0u), 0.f);
+    TrimShadowDenoiseViews(device, gpu, in.frame + 10000u);
+    CHECK(ctx, gpu.views.empty());
+    gpu.blur = gpu.resolve = {};
+    ReleaseShadowDenoise(device, gpu);
+    device.Shutdown();
+}
+
 // Four shadow mask channels: a sun and three overlapping point lights fit, a
 // fourth point light finds none. Then the mask is marked incomplete, exactly the
 // lights over four have no channel, and the opaque pass shades those itself.
@@ -10316,6 +10796,12 @@ int RunRendererTests()
         .Add("RenderWorld extract+cull",    TestRenderWorldExtract)
         .Add("RenderWorld parallel draw lists match serial", TestRenderWorldParallelDrawListsMatchSerial)
         .Add("Shadow atlas packs tiles of different sizes", TestShadowAtlasLayout)
+        .Add("Soft ray-traced shadows: rays, history and failures of the denoiser", TestShadowDenoisePlanning)
+        .Add("Shader compiler folders change while shaders compile", TestShaderCompilerPathsWhileCompiling)
+        .Add("Vulkan: GPU work counts as finished only when confirmed", TestVulkanIdleWaitNeedsConfirmation)
+        .Add("Shader cache written by several workers at once", TestShaderCacheWrittenByManyWorkers)
+        .Add("Failed uploads of the frame constants stop the frame", TestFrameUploadStageReportsFailedUploads)
+        .Add("Transient target that cannot be created releases the others", TestTransientTargetFailureReleasesAll)
         .Add("Shadow mask channels are shared by lights apart", TestShadowMaskChannels)
         .Add("Shadow quality overrides light resolution and filter", TestShadowQualityOverridesLightResolutionAndFilter)
         .Add("GPU pass profiler", TestGpuPassProfiler)

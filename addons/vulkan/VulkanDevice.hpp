@@ -135,6 +135,9 @@ namespace engine::renderer::vulkan {
         bool           ownsImage = true;
         bool           contentsUndefined = false;
         bool           reuseBarrierPending = false;   // see ICommandList::BeginTransientReuse
+        // Written as an attachment since its last barrier: the next use needs one,
+        // also in the same layout (a second pass that loads or blends onto it).
+        bool           attachmentWritten = false;
         // Stand-in backbuffer of a swapchain under heavy load (VulkanSwapchain): its
         // "Present" state is TRANSFER_SRC (PRESENT_SRC is for swapchain images only).
         bool           presentProxy = false;
@@ -571,7 +574,7 @@ namespace engine::renderer::vulkan {
         std::unique_ptr<IFence> CreateFence(uint64_t initialValue = 0u) override;
         [[nodiscard]] CommandListRuntimeDesc GetCommandListRuntime() const override;
 
-        void UploadBufferData(BufferHandle handle, const void* data, size_t byteSize, size_t dstOffset = 0u) override;
+        bool UploadBufferData(BufferHandle handle, const void* data, size_t byteSize, size_t dstOffset = 0u) override;
         void UploadTextureData(TextureHandle handle, const void* data, size_t byteSize, uint32_t mipLevel = 0u, uint32_t arraySlice = 0u) override;
         bool ReadTexturePixels(TextureHandle handle, std::vector<uint8_t>& outRgba,
                                uint32_t& outWidth, uint32_t& outHeight) override;
@@ -698,8 +701,22 @@ namespace engine::renderer::vulkan {
         void WaitForQueuedUploads(VkBuffer dst) noexcept;
         void DestroyQueuedUploads() noexcept;
         void DestroyImmediateUploadBuffer() noexcept;
-        void ImmediateSubmit(const std::function<void(VkCommandBuffer)>& fn);
-        void ImmediateSubmit(QueueType queueType, const std::function<void(VkCommandBuffer)>& fn);
+        // False: the commands did not run (or not to the end).
+        [[nodiscard]] bool ImmediateSubmit(const std::function<void(VkCommandBuffer)>& fn);
+        [[nodiscard]] bool ImmediateSubmit(QueueType queueType, const std::function<void(VkCommandBuffer)>& fn);
+        // Releases what m_unfinishedSubmits holds as soon as its queue is idle.
+        // False: some of it may still run. deviceIdle: the caller knows that nothing does.
+        bool ReleaseUnfinishedSubmits(bool deviceIdle = false) noexcept;
+        // Objects of the graphics queue whose last use may still run.
+        void ParkUnfinishedSubmit(VkCommandPool pool, std::vector<VkFence> fences);
+        // Waits for all queues. False: it is not known whether they are done (the wait
+        // failed, also when repeated), nothing in use may be destroyed. A lost device
+        // counts as done.
+        [[nodiscard]] bool WaitDeviceIdle(uint32_t attempts = 5u) noexcept;
+        // The same, and marks all frames finished, but only if they are.
+        bool TryWaitIdle(uint32_t attempts = 5u);
+        void AbandonDevice() noexcept;
+        void RetireSurface(VkSurfaceKHR surface);
         void SetActiveSwapchain(VulkanSwapchain* swapchain) noexcept { m_activeSwapchain = swapchain; }
         [[nodiscard]] uint32_t GetFramesInFlight() const noexcept { return m_framesInFlight; }
         void EnsureFrameContextsForSwapchainImages(uint32_t swapchainImageCount);
@@ -897,6 +914,19 @@ namespace engine::renderer::vulkan {
         // A slot's staging buffer far larger than the upload in it is given back.
         static constexpr VkDeviceSize kQueuedUploadKeepBytes = 1u * 1024u * 1024u;
         std::array<QueuedUpload, 16u> m_queuedUploads{};
+        // An ImmediateSubmit whose end could not be waited for (out of memory): the
+        // GPU may still run it. Its pool and all it may read or write stay alive here.
+        struct UnfinishedSubmit
+        {
+            VkQueue       queue = VK_NULL_HANDLE;
+            VkCommandPool pool = VK_NULL_HANDLE;
+            std::vector<VkFence> fences;
+            std::vector<PendingBufferDestroy>  buffers;    // destroyed meanwhile
+            std::vector<PendingTextureDestroy> textures;
+        };
+        std::vector<UnfinishedSubmit> m_unfinishedSubmits;
+        std::vector<VkSurfaceKHR> m_retiredSurfaces;   // a swapchain of theirs was still pending
+        bool m_abandoned = false;                      // see AbandonDevice
         uint32_t m_nextQueuedUpload = 0u;
         bool m_samplerAnisotropySupported = false;
         bool m_depthClampSupported = false;

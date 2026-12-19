@@ -38,6 +38,9 @@ uint64_t FrameGraphStage::ComputeStructureKey(const FrameGraphStageContext& cont
     HashCombine(key, static_cast<uint64_t>(context.backbufferHeight));
     HashCombine(key, static_cast<uint64_t>(context.sceneOutputRT.value));
     HashCombine(key, static_cast<uint64_t>(context.sceneOutputTex.value));
+    // The passes of a graph keep the key of their view.
+    HashCombine(key, RenderViewKey(context.sceneOutputRT, context.backbufferRT, context.backbufferTex, context.presentOutput,
+                                   context.enableDepthPrepass));
     for (float c : context.clearColor)
         HashCombine(key, static_cast<uint64_t>(c * 100000.0f));
     for (const FramePipelineCallbackEntry& entry : context.callbacks.Entries())
@@ -188,9 +191,13 @@ bool FrameGraphStage::Execute(const FrameGraphStageContext& context,
             return false;
         // With the pass order known, resources whose passes do not overlap can
         // share a transient target.
-        context.gpuRuntime.AllocateTransientTargets(entry.renderGraph);
-        if (!entry.renderGraph.ResolveCompiledFrame(result.compiledFrame))
+        if (!context.gpuRuntime.AllocateTransientTargets(entry.renderGraph))
             return false;
+        if (!entry.renderGraph.ResolveCompiledFrame(result.compiledFrame))
+        {
+            context.gpuRuntime.CancelTransientTargets(entry.renderGraph);
+            return false;
+        }
 
         entry.compileValid = true;
         cached = &entry;
@@ -206,10 +213,14 @@ bool FrameGraphStage::Execute(const FrameGraphStageContext& context,
         if (cached->backbufferResource != rendergraph::RG_INVALID_RESOURCE)
             cached->renderGraph.SetResourceBinding(cached->backbufferResource, context.backbufferRT, context.backbufferTex);
         cached->renderGraph.ClearTransientResourceBindings();
-        context.gpuRuntime.AllocateTransientTargets(cached->renderGraph);
+        if (!context.gpuRuntime.AllocateTransientTargets(cached->renderGraph))
+            return false;
         cached->renderGraph.SyncImportedResourceStates(context.device);
         if (!cached->renderGraph.ResolveCompiledFrame(result.compiledFrame))
+        {
+            context.gpuRuntime.CancelTransientTargets(cached->renderGraph);
             return false;
+        }
         Debug::LogVerbose("FrameGraphStage: Reuse - structureKey=0x%llx",
                    static_cast<unsigned long long>(structureKey));
     }

@@ -64,6 +64,7 @@ struct ShadowMaskStats
     bool     partial = false;  // and shades the unmasked lights itself
     bool     rayOnly = false;  // no shadow atlas in this view
     bool     denoised = false; // soft ray-traced shadows go through the denoiser
+    bool     compiling = false; // shaders of the mask or its denoiser are not there yet
 };
 [[nodiscard]] ShadowMaskStats GetShadowMaskStats() noexcept;
 

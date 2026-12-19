@@ -1578,7 +1578,8 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             }
             // Until then materials draw with fallback variants: do not measure yet.
             json += ",\"shadersCompiling\":" +
-                    std::string(m_renderLoop.GetRenderSystem().GetShaderRuntime().HasPendingShaderCompiles() ? "true" : "false");
+                    std::string(m_renderLoop.GetRenderSystem().GetShaderRuntime().HasPendingShaderCompiles() ||
+                                engine::addons::shadow::GetShadowMaskStats().compiling ? "true" : "false");
             {
                 // What the shadow mask did in the last scene view.
                 const auto mask = engine::addons::shadow::GetShadowMaskStats();

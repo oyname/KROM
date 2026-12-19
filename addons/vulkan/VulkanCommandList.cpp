@@ -959,7 +959,9 @@ void VulkanCommandList::TransitionTexture(TextureHandle texture, VkImageLayout n
 
     const bool reuse = tex->reuseBarrierPending;
     tex->reuseBarrierPending = false;
-    if (oldLayout == newLayout && !tex->contentsUndefined && !reuse)
+    // Inside a render pass its own attachments need (and allow) no barrier.
+    const bool written = tex->attachmentWritten && !m_insideRendering;
+    if (oldLayout == newLayout && !tex->contentsUndefined && !reuse && !written)
     {
         m_device->SetAuthoritativeTextureState(*tex,
                                                targetState,
@@ -997,6 +999,7 @@ void VulkanCommandList::TransitionTexture(TextureHandle texture, VkImageLayout n
                          dstStage,
                          0u, 0u, nullptr, 0u, nullptr, 1u, &barrier);
     tex->contentsUndefined = false;
+    tex->attachmentWritten = false;
     m_device->SetAuthoritativeTextureState(*tex,
                                            targetState,
                                            ResourceStateAuthority::BackendResource,
@@ -1139,9 +1142,11 @@ void VulkanCommandList::BeginRenderPass(const RenderPassBeginInfo& info)
     auto fillColorAttachment = [&](VkRenderingAttachmentInfo& attachment, TextureHandle handle,
                                    const ClearValue& clear, bool clearIt) {
         auto* color = m_resources->textures.Get(handle);
+        // LOAD_OP_LOAD and blending read the attachment as well as write it.
         TransitionTexture(handle, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                          VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                          ToVkAccessFlags(ResourceState::RenderTarget), ToVkPipelineStage(ResourceState::RenderTarget),
                           ResourceState::RenderTarget);
+        color->attachmentWritten = true;
 
         attachment.imageView = color->view;
         attachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -1162,11 +1167,13 @@ void VulkanCommandList::BeginRenderPass(const RenderPassBeginInfo& info)
 
     if (hasDepth)
     {
-        const auto* depth = m_resources->textures.Get(depthTarget->depthHandle);
+        auto* depth = m_resources->textures.Get(depthTarget->depthHandle);
         const ResourceState depthState = info.readOnlyDepth ? ResourceState::DepthRead : ResourceState::DepthWrite;
         const VkImageLayout depthLayout = ToVkImageLayout(depthState);
         TransitionTexture(depthTarget->depthHandle, depthLayout, ToVkAccessFlags(depthState),
                           ToVkPipelineStage(depthState), depthState);
+        if (!info.readOnlyDepth)
+            depth->attachmentWritten = true;
 
         depthAttachment.imageView = depth->view;
         depthAttachment.imageLayout = depthLayout;
