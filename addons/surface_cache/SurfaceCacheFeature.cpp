@@ -430,7 +430,7 @@ void FinishValidation(SurfaceCacheGpuResources& res)
     SurfaceCacheValidation& v = res.validation;
     v.state = SurfaceCacheValidation::State::Idle;
     const std::shared_ptr<SurfaceCacheWorldState> world = v.world.lock();
-    if (!world || world->scene->bvh.Scene().GeometryVersion() != v.version)
+    if (!world || world->scene->bvh.Scene().Version() != v.version)
     {
         v.result = "SurfaceCacheFeature.cpp: GPU/CPU check skipped, the scene changed meanwhile - run it again";
         Debug::LogWarning("%s", v.result.c_str());
@@ -464,7 +464,7 @@ void FinishValidation(SurfaceCacheGpuResources& res)
         gpuOverflows += w[11];
         collision::SceneRayHit cpu{};
         bool cpuHit = false;
-        if (traced.size() != scene.InstanceCount())
+        if (traced.empty())
             cpuHit = scene.TraceClosest(origin, dir, 0.0f, 1e30f, cpu, nullptr, &alpha);
         else
         {

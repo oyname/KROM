@@ -607,17 +607,24 @@ public:
     }
     // Materials refer to GPU textures: this leads back to the asset (its
     // pixelData). An asset uploaded again gets a new GPU texture, while materials
-    // may keep the one before: every GPU texture it ever had stays known.
+    // may keep the one before: every GPU texture it ever had stays known, with
+    // the texels it was made from (KeepReplacedTexture).
     // srgb: the GPU decodes its color when it is sampled (one asset can have both kinds).
     void SetGpuTextureAsset(TextureHandle gpuTexture, TextureHandle asset, bool srgb = false)
     {
-        m_texByGpuTexture[gpuTexture] = GpuTextureSource{ asset, srgb };
+        m_texByGpuTexture[gpuTexture] = GpuTextureSource{ asset, srgb, nullptr };
     }
     [[nodiscard]] const TextureAsset* FindTextureByGpuTexture(TextureHandle gpuTexture) const
     {
         const auto it = m_texByGpuTexture.find(gpuTexture);
-        return it != m_texByGpuTexture.end() ? textures.Get(it->second.asset) : nullptr;
+        if (it == m_texByGpuTexture.end())
+            return nullptr;
+        return it->second.replaced ? it->second.replaced.get() : textures.Get(it->second.asset);
     }
+    // Before the asset gets other texels: what its GPU textures so far hold.
+    // Only the mip readers on the CPU take, at kReplacedTextureSize.
+    static constexpr uint32_t kReplacedTextureSize = 512u;
+    void KeepReplacedTexture(TextureHandle asset);
     [[nodiscard]] bool IsGpuTextureSrgb(TextureHandle gpuTexture) const
     {
         const auto it = m_texByGpuTexture.find(gpuTexture);
@@ -673,6 +680,7 @@ private:
     {
         TextureHandle asset;
         bool srgb = false;
+        std::shared_ptr<const TextureAsset> replaced;   // set when the asset has other texels now
     };
     std::unordered_map<TextureHandle, GpuTextureSource> m_texByGpuTexture;
     std::unordered_map<std::string, ShaderHandle>   m_shaderByPath;

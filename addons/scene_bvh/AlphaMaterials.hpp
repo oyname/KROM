@@ -48,6 +48,8 @@ public:
     // A material no scene BVH used for this many frames is dropped, its layer
     // with the last one. Longer than any frame is in flight.
     static constexpr uint64_t kKeepFrames = 120u;
+    // Graphs evaluated at a time; the others wait. Each holds copies of its textures.
+    static constexpr uint32_t kMaxBakes = 4u;
 
     struct Stats
     {
@@ -57,7 +59,8 @@ public:
         uint32_t unsupported = 0u;   // materials that stay opaque
         uint32_t animated = 0u;      // materials whose holes move
         uint32_t baked = 0u;         // layers evaluated from a graph
-        uint32_t baking = 0u;        // ... not finished yet
+        uint32_t baking = 0u;        // materials that wait for such a layer
+        uint32_t bakeJobs = 0u;      // evaluations at work
     };
 
     // Evaluates graphs on the workers; without one, in place.
@@ -116,10 +119,11 @@ private:
         uint8_t  maximum = 0u;
         bool     dirty = true;
         uint64_t lastUsed = 0u;
+        uint64_t content = 0u;        // SceneBvhAlpha::content
         [[nodiscard]] bool Free() const noexcept { return !source.IsValid() && !shape; }
         void Clear() noexcept { source = TextureHandle::Invalid(); shape.reset(); }
     };
-    enum class Acquired : uint8_t { Yes, No, Full, Pending };
+    enum class Acquired : uint8_t { Yes, No, Failed, Full, Pending };
 
     void Evaluate(MaterialHandle material, Entry& entry);
     // The alpha at m_time of an entry with an animation. threshold and transform only.
@@ -129,6 +133,7 @@ private:
     // Layer of an evaluated graph; starts the evaluation where there is none.
     Acquired AcquireBaked(const GraphShape& shape, int32_t& outLayer);
     std::shared_ptr<Bake> StartBake(const GraphShape& shape) const;
+    [[nodiscard]] uint32_t RunningBakes() const noexcept;
     // A layer nobody uses, or a new one; -1 when the array is full.
     int32_t FreeLayer();
     void FillLayer(int32_t layer, const uint8_t* texels);
@@ -139,6 +144,7 @@ private:
     jobs::JobSystem* m_jobs = nullptr;
     float m_time = 0.f;
     uint64_t m_lastAnimation = 0u;
+    uint64_t m_lastContent = 0u;
     std::vector<std::shared_ptr<Bake>> m_bakes;      // running, or waiting for a layer
     uint64_t m_frame = 0u;
     uint64_t m_version = 0u;
@@ -159,7 +165,8 @@ private:
 [[nodiscard]] bool ResampleAlpha(const assets::TextureAsset& texture, uint32_t size, uint8_t* out);
 
 // Linear color of an R8, RG8, RGBA8 or RGBA16F image: its smallest mip that is
-// not below size. srgb: the GPU decodes the color. False: cannot be read.
+// not below size, averaged down where that is still much larger (no mips).
+// srgb: the GPU decodes the color. False: cannot be read.
 [[nodiscard]] bool ReadGraphImage(const assets::TextureAsset& texture, uint32_t size, bool srgb, MaterialGraphImage& out);
 
 } // namespace engine::renderer::addons::scene_bvh

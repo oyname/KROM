@@ -27,8 +27,8 @@ namespace engine::renderer::addons::scene_bvh {
     return param ? param->value.f[component] : fallback;
 }
 
-// The texture of a slot: from the parameter list (the blob gets it only with
-// the material's first draw), else what the blob holds.
+// The texture of a slot: from the parameter list, also when it holds none (the
+// blob follows only with the next draw), else what the blob holds.
 [[nodiscard]] inline TextureHandle MaterialTexture(const MaterialParameterLayout& layout, const MaterialInstance& inst,
                                                    uint32_t binding)
 {
@@ -36,7 +36,7 @@ namespace engine::renderer::addons::scene_bvh {
     if (index < 0)
         return TextureHandle::Invalid();
     if (const MaterialParam* param = FindParameter(inst, layout.slots[static_cast<uint32_t>(index)].Name());
-        param && param->texture.IsValid())
+        param)
         return param->texture;
     return inst.parameters.GetTexture(static_cast<uint32_t>(index));
 }

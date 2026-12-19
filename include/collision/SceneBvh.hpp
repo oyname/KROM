@@ -60,6 +60,8 @@ struct SceneBvhAlpha
     // those of the current frame (SceneBvh::MoveAlpha); the same number later
     // means the same material with the same holes, moved on.
     uint64_t animation = 0u;
+    // Number of the content of the layer: a layer that is free gets another one.
+    uint64_t content = 0u;
     // The layer holds the mesh coordinates 0..1 and does not repeat outside of
     // them (MeshSceneBvh makes meshes that leave them opaque).
     bool     unitUv = false;
@@ -67,7 +69,7 @@ struct SceneBvhAlpha
     // The same holes: those of an animation stay the same while they move.
     bool operator==(const SceneBvhAlpha& o) const noexcept
     {
-        return mode == o.mode && layer == o.layer && animation == o.animation && unitUv == o.unitUv &&
+        return mode == o.mode && layer == o.layer && content == o.content && animation == o.animation && unitUv == o.unitUv &&
                boxTileSize == o.boxTileSize && (animation != 0u || SamePlace(o));
     }
     [[nodiscard]] bool SamePlace(const SceneBvhAlpha& o) const noexcept

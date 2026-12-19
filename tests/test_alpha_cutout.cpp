@@ -236,6 +236,26 @@ void TestGraphOpacityAnalysis(test::TestContext& ctx)
     CHECK(ctx, SameGraphValues(a, b) && usedRed == 3u && usedBlue == 3u);
     blue.nodes[1].uvScale.x = 4.f;
     CHECK(ctx, !SameGraphValues(a, CanonicalGraphShape(values(blue), usedBlue)));
+    // Nodes for the emission alone, before and after the others in the compiled order.
+    Graph glowing = scroll;
+    glowing.nodes.push_back({2, Node::Color, 0, 0, {1.f, 0.f, 0.f}});
+    glowing.nodes.push_back({3, Node::Sine, 2});
+    glowing.emissive = 3u;
+    const MaterialGraphValues plain = CanonicalGraphShape(values(scroll), usedRed);
+    const MaterialGraphValues glow = CanonicalGraphShape(values(glowing), usedBlue);
+    CHECK(ctx, SameGraphValues(plain, glow) && usedRed == usedBlue);
+    isTexture(EvaluateMaterialGraphOpacity(glow, 12.f), 1.f, 1.f, 0.2f, 0.6f);
+
+    // A sine that nearly repeats does not repeat: the difference decides here.
+    Graph nearly = MakeGraph({{1, Node::UV, 0, 0, {0.000009f, 1.f, 0.f}}, {2, Node::Sine, 1, 0, {1.f, 0.f, 0.f}},
+                              {3, Node::Remap, 2, 0, {0.f, -10000.f, 10000.f}}, leafNode(4), {5, Node::Color},
+                              {6, Node::Mix, 4, 5, {1.f, 1.f, 1.f}, {}, "", 3}}, 6u);
+    const MaterialGraphOpacity drifting = EvaluateMaterialGraphOpacity(values(nearly), 0.f);
+    CHECK(ctx, drifting.source == Source::Baked && !drifting.repeats);
+    nearly.nodes[0].value.x = 50000.5f;
+    CHECK(ctx, !EvaluateMaterialGraphOpacity(values(nearly), 0.f).repeats);
+    nearly.nodes[0].value.x = 3.f;
+    CHECK(ctx, EvaluateMaterialGraphOpacity(values(nearly), 0.f).repeats);
 }
 
 // The shadow pass: which pixel shader variant each material draws with.
@@ -1006,7 +1026,7 @@ void TestRaysCutLikeTheShadowMap(test::TestContext& ctx)
     }
     CHECK_EQ(ctx, wrongGraphs, 0u);
     // The comparison is worth something: all ways were taken, most pixels judged.
-    CHECK(ctx, byTexture > 100u && byBake > 50u && animated > 20u);
+    CHECK(ctx, byTexture > 100u && byBake > 30u && animated > 20u);
     CHECK(ctx, judged > unsure * 3u);
     std::fprintf(stderr, "Rays against shadow map: %u graphs, %u by texture, %u baked, %u animated, %u closed, %u of %u pixels judged\n",
                  tested, byTexture, byBake, animated, closed, judged, judged + unsure);

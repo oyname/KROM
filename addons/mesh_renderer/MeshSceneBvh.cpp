@@ -42,7 +42,8 @@ std::shared_ptr<const std::vector<collision::BvhTriangleUv>> MakeAlphaUvs(const 
     return uvs;
 }
 
-// Within 0..1, give or take what rounding in an exporter leaves.
+// Within 0..1, give or take what rounding in an exporter leaves: 0.05 texels of
+// an opacity layer, where the filter wraps around anyway.
 bool StaysInUnitSquare(const std::vector<collision::BvhTriangleUv>& uvs)
 {
     const auto inside = [](const float uv[2]) {

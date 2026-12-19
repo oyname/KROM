@@ -144,9 +144,26 @@ Frame-Zeit mit 5.000 Instanzen, davon 100 mit Löchern über die ganze Liste ver
 | Vulkan | 0,01 → 0,29 ms | 13,47 → 13,47 ms (vom Takt begrenzt) |
 | DX11 | 0,01 → 0,22 ms | 7,00 → 6,95 ms |
 
+**Nach dem Review korrigiert**
+
+- Die GI-Prüfung vergleicht `SceneBvh::Version()`: Umgepackte UV-Tabellen zählen mit.
+- Eine entfernte Graph-Textur gilt sofort als entfernt. Alle vier Graph-Texturen haben den
+  weißen Ersatz.
+- Höchstens vier Graphen werden gleichzeitig gebacken, die anderen warten. Ein
+  fehlgeschlagener Job wird gemeldet, das Material bleibt geschlossen.
+- Ein fehlgeschlagener Upload wird vollständig wiederholt.
+- „Wiederholt sich“ heißt genau ganzzahlig. Stehende und bewegte Löcher haben dieselbe
+  Schwelle, auch bei winzigem Anteil der Textur.
+- Nach dem Neuladen einer Texturdatei behält die alte GPU-Textur ihre alten Texel (eine
+  Mip-Stufe als Kopie), solange die Registry sie kennt.
+- Der Schlüssel einer Ebene enthält nur die Knoten, von denen die Löcher abhängen.
+
 **Grenzen**
 
 - Geschlossen bleiben zusätzlich: Löcher aus einer Normal Map, Animation von mehr als Ort
   und Größe einer Textur, Box-Projektion mit bewegter Textur.
 - `pow(0, 0)` ist in HLSL nicht festgelegt. Löcher, die daran hängen, können abweichen.
 - Eine gebackene Ebene hat 512 × 512 Texel; feinere Muster werden gemittelt.
+- Negative Faktoren, bei denen die Textur noch entscheidet, und Parameter, die keine Zahl
+  sind, werden gemeldet; das Material bleibt geschlossen.
+- UVs dürfen 0 bis 1 um 0,0001 überschreiten (0,05 Texel einer Ebene).

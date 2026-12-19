@@ -2611,7 +2611,8 @@ void TestAlphaMaterialsGraphs(test::TestContext& ctx)
     }
     const auto fresh = alpha.Resolve(add(both, leaf));   // waits for the same job
     CHECK(ctx, fresh.mode == Mode::Opaque);
-    CHECK_EQ(ctx, alpha.GetStats().baking, 1u);
+    CHECK_EQ(ctx, alpha.GetStats().baking, 2u);
+    CHECK_EQ(ctx, alpha.GetStats().bakeJobs, 1u);
     gate.set_value();
     jobSystem.WaitIdle();
     alpha.BeginUpdate(&materials, &registry, ++frame);
@@ -2634,6 +2635,161 @@ void TestAlphaMaterialsGraphs(test::TestContext& ctx)
     device.Shutdown();
 }
 
+// What the review of the graph shadows found.
+void TestAlphaMaterialsEdges(test::TestContext& ctx)
+{
+    namespace sb = engine::renderer::addons::scene_bvh;
+    using Mode = collision::SceneBvhAlphaMode;
+    using Node = assets::MaterialNodeType;
+    null_backend::NullDevice device;
+    CHECK(ctx, device.Initialize({}));
+    assets::AssetRegistry registry;
+    const auto addTexture = [&](uint32_t gpu) {
+        auto asset = std::make_unique<assets::TextureAsset>();
+        asset->state = assets::AssetState::Loaded;
+        asset->width = asset->height = 8u;
+        for (uint32_t i = 0u; i < 64u; ++i)
+            asset->pixelData.insert(asset->pixelData.end(), { 255, 255, 255, static_cast<uint8_t>(i % 8u < 4u ? 0u : 255u) });
+        registry.SetGpuTextureAsset(TextureHandle::Make(gpu, 1u), registry.textures.Add(std::move(asset)));
+        return TextureHandle::Make(gpu, 1u);
+    };
+    const TextureHandle leaf = addTexture(711u);
+    auto shader = std::make_unique<assets::ShaderAsset>();
+    shader->debugName = "shaders/shadow.ps.hlsl";
+    MaterialRuntimeDesc runtime{};
+    runtime.shadowFragmentShader = registry.GetOrAddShader("shaders/shadow.ps.hlsl", std::move(shader));
+    MaterialSystem materials;
+    const auto add = [&](const assets::MaterialGraph& graph, float cutoff = 0.5f, float factor = 1.f, TextureHandle texture = {}) {
+        MaterialDesc desc{};
+        desc.name = "Edge";
+        desc.renderPolicy.alphaTest = true;
+        for (const auto& [name, value] : { std::pair{ "alphaCutoff", cutoff }, std::pair{ "opacityFactor", factor } })
+        {
+            MaterialParam param{};
+            param.name = name;
+            param.type = MaterialParam::Type::Float;
+            param.value.f[0] = value;
+            desc.parameters.push_back(param);
+        }
+        AddMaterialGraphParameters(desc);
+        const MaterialHandle material = MaterialRuntimeBridge::RegisterMaterial(materials, std::move(desc), runtime);
+        const auto compiled = assets::CompileMaterialGraph(graph);
+        CHECK(ctx, compiled.Active());
+        std::array<TextureHandle, assets::kMaterialGraphMaxTextures> textures{};
+        for (size_t i = 0u; i < textures.size(); ++i)
+            if (!compiled.textures[i].empty())
+                textures[i] = texture.IsValid() ? texture : leaf;
+        SetMaterialGraph(materials, material, compiled, textures);
+        return material;
+    };
+    assets::MaterialGraph tiled;
+    tiled.nodes = { { 1u, Node::Texture, 0u, 0u, {}, {}, "leaf" } };
+    tiled.baseColor = 1u;
+    sb::AlphaMaterials alpha;
+    uint64_t frame = 1u;
+    alpha.BeginUpdate(&materials, &registry, frame);
+
+    // A texture that is taken away after a draw: white from then on.
+    const MaterialHandle bare = add(tiled);
+    CHECK(ctx, alpha.Resolve(bare).mode == Mode::MeshUv);
+    (void)materials.GetCBData(bare);
+    materials.SetTexture(bare, "graphTexture0", TextureHandle::Invalid());
+    alpha.BeginUpdate(&materials, &registry, ++frame);
+    CHECK(ctx, alpha.Resolve(bare).mode == Mode::Opaque);
+    CHECK_EQ(ctx, alpha.GetStats().unsupported, 0u);
+
+    // A tiny share of the texture still decides, and moving it changes nothing about that.
+    assets::MaterialGraph faint;
+    faint.nodes = { { 1u, Node::Texture, 0u, 0u, {}, {}, "leaf" }, { 2u, Node::Color },
+                    { 3u, Node::Mix, 1u, 2u, { 1.f, 1.f, 0.9995f } }, { 4u, Node::Mix, 3u, 2u, { 1.f, 1.f, 0.9995f } } };
+    faint.baseColor = 4u;
+    const auto still = alpha.Resolve(add(faint, 1.f));
+    faint.nodes[0].uvScroll = { 0.1f, 0.f };
+    const auto moving = alpha.Resolve(add(faint, 1.f));
+    CHECK(ctx, still.mode == Mode::MeshUv && still.threshold > 0.f && still.threshold <= 1.f);
+    CHECK(ctx, moving.animation != 0u && moving.threshold == still.threshold);
+
+    // Negative factors: 0 * -1 >= 0 keeps the open texels, which no threshold can say.
+    CHECK(ctx, alpha.Resolve(add(tiled, 0.5f, -1.f)).mode == Mode::Invisible);
+    CHECK(ctx, alpha.Resolve(add(tiled, -1.f, -1.f)).mode == Mode::Opaque);
+    CHECK_EQ(ctx, alpha.GetStats().unsupported, 0u);
+    CHECK(ctx, alpha.Resolve(add(tiled, 0.f, -1.f)).mode == Mode::Opaque);
+    CHECK_EQ(ctx, alpha.GetStats().unsupported, 1u);
+    // Not a number: reported, and asked for once.
+    const MaterialHandle broken = add(tiled);
+    materials.SetVec4(broken, "graphUV0", math::Vec4{ std::nanf(""), 1.f, 0.f, 0.f });
+    CHECK(ctx, alpha.Resolve(broken).mode == Mode::Opaque);
+    CHECK_EQ(ctx, alpha.GetStats().unsupported, 2u);
+
+    // A layer that gets other texels is another one, also with the same number.
+    const uint32_t layersBefore = alpha.GetStats().layers;
+    const auto before = alpha.Resolve(add(tiled));
+    frame += sb::AlphaMaterials::kKeepFrames + 1u;
+    alpha.BeginUpdate(&materials, &registry, frame);
+    CHECK(ctx, layersBefore > 0u && alpha.GetStats().layers == 0u);
+    const auto after = alpha.Resolve(add(tiled, 0.5f, 1.f, addTexture(712u)));
+    CHECK(ctx, after.layer == before.layer && after.threshold == before.threshold && !(after == before));
+
+    // Many graphs at once: a few at work, the others wait, and no more than there are layers.
+    jobs::JobSystem jobSystem;
+    jobSystem.Initialize(1u);
+    alpha.SetJobSystem(&jobSystem);
+    std::promise<void> gate;
+    std::shared_future<void> open = gate.get_future().share();
+    CHECK(ctx, jobSystem.Dispatch([open] { open.wait(); }));
+    assets::MaterialGraph both;
+    both.nodes = { { 1u, Node::Texture, 0u, 0u, {}, {}, "leaf" }, { 2u, Node::Texture, 0u, 0u, {}, {}, "leaf" },
+                   { 3u, Node::Multiply, 1u, 2u } };
+    both.baseColor = 3u;
+    std::vector<MaterialHandle> many;
+    // The scrolling one becomes such a graph too: its old holes keep moving while it waits.
+    assets::MaterialGraph scroll = tiled;
+    scroll.nodes[0].uvScroll = { 0.25f, 0.f };
+    const MaterialHandle changing = add(scroll);
+    CHECK(ctx, alpha.Resolve(changing).uvOffset[0] == 0.f);
+    for (uint32_t i = 0u; i < sb::AlphaMaterials::kMaxLayers + 6u; ++i)
+    {
+        both.nodes[1].uvScale = { 2.f + float(i), 1.f };
+        many.push_back(add(both));
+        CHECK(ctx, alpha.Resolve(many.back()).mode == Mode::Opaque);
+        CHECK(ctx, alpha.GetStats().bakeJobs <= sb::AlphaMaterials::kMaxBakes);
+    }
+    CHECK_EQ(ctx, alpha.GetStats().bakeJobs, sb::AlphaMaterials::kMaxBakes);
+    SetMaterialGraph(materials, changing, assets::CompileMaterialGraph(both), { leaf, leaf });
+    alpha.BeginUpdate(&materials, &registry, ++frame, 1.f);
+    CHECK(ctx, alpha.Resolve(changing).uvOffset[0] == 0.25f);
+    alpha.BeginUpdate(&materials, &registry, ++frame, 2.f);
+    CHECK(ctx, alpha.Resolve(changing).uvOffset[0] == 0.5f);
+    gate.set_value();
+    const auto useAll = [&] {
+        alpha.Touch(many);
+        alpha.BeginUpdate(&materials, &registry, ++frame);
+        CHECK(ctx, alpha.GetStats().bakeJobs <= sb::AlphaMaterials::kMaxBakes);
+        jobSystem.WaitIdle();
+    };
+    for (uint32_t i = 0u; i < 40u; ++i)
+        useAll();
+    const auto stats = alpha.GetStats();
+    CHECK_EQ(ctx, stats.layers, sb::AlphaMaterials::kMaxLayers);
+    CHECK_EQ(ctx, stats.baking, 0u);
+    CHECK(ctx, stats.unsupported >= 6u && stats.unsupported <= 10u);
+    alpha.Release(device);
+    jobSystem.Shutdown();
+
+    // Without mips a large image is averaged down in whole blocks.
+    assets::TextureAsset large{};
+    large.width = 2048u;
+    large.height = 1024u;
+    large.format = assets::TextureFormat::R8_UNORM;
+    large.pixelData.resize(size_t(large.width) * large.height);
+    for (size_t i = 0u; i < large.pixelData.size(); ++i)
+        large.pixelData[i] = i % 4u < 2u ? 255u : 0u;
+    MaterialGraphImage reduced{};
+    CHECK(ctx, sb::ReadGraphImage(large, 512u, false, reduced));
+    CHECK(ctx, reduced.width == 512u && reduced.height == 512u && std::fabs(reduced.texels[1000u].x - 0.5f) < 1e-3f);
+    device.Shutdown();
+}
+
 // Holes that move do not keep the scene awake, and the GPU gets the instances
 // between the first and the last of them.
 void TestAnimatedAlpha(test::TestContext& ctx)
@@ -2645,13 +2801,14 @@ void TestAnimatedAlpha(test::TestContext& ctx)
         bool UploadBufferData(BufferHandle handle, const void* data, size_t size, size_t offset = 0u) override
         {
             uploads.push_back({ handle, offset, size });
-            if (handle == fail)
+            if (handle == fail || failAll)
                 return false;
             return NullDevice::UploadBufferData(handle, data, size, offset);
         }
         struct Upload { BufferHandle handle; size_t offset, size; };
         std::vector<Upload> uploads;
         BufferHandle fail;
+        bool failAll = false;
     };
     CaptureDevice device;
     CHECK(ctx, device.Initialize({}));
@@ -2797,6 +2954,21 @@ void TestAnimatedAlpha(test::TestContext& ctx)
     scene.SetLocalPosition(entities[0], Vec3{ 0.f, 5.f, 0.f });
     scene.PropagateTransforms();
     (void)step(5.5f);
+    // (checked below; a whole upload that fails is done again, not only its moved part)
+    device.failAll = true;
+    scene.SetLocalPosition(entities[1], Vec3{ 3.f, 5.f, 0.f });
+    scene.PropagateTransforms();
+    const uint32_t wholeUploads = shared->gpu.uploads;
+    CHECK(ctx, !step(5.5f));
+    device.failAll = false;
+    CHECK(ctx, step(5.5f) == shared);
+    CHECK(ctx, std::any_of(device.uploads.begin(), device.uploads.end(), [&](const auto& u) {
+        return u.handle == shared->gpu.instances && u.offset == 0u && u.size == 12u * sizeof(collision::GpuBvhInstance);
+    }));
+    CHECK_EQ(ctx, shared->gpu.uploads, wholeUploads + 1u);
+    scene.SetLocalPosition(entities[0], Vec3{ 0.f, 6.f, 0.f });
+    scene.PropagateTransforms();
+    (void)step(5.5f);
     CHECK(ctx, bvh.Changes().size() == 1u && bvh.Changes()[0].entity == entities[0].value);
     CHECK_EQ(ctx, bvh.Instances()[index(4u)].alphaUvOffsetU, 0.75f);
     CHECK_EQ(ctx, bvh.WideInstances()[index(4u)].alphaUvOffsetU, 0.75f);
@@ -2908,6 +3080,15 @@ void TestAlphaMaterialsSharedTexture(test::TestContext& ctx)
         CHECK(ctx, changed.mode == Mode::MeshUv);
         if (changed.mode == Mode::MeshUv)
             CHECK(ctx, holeTexels(changed) > 112u && holeTexels(changed) < 144u);   // a quarter
+
+        // The GPU texture from before the reload keeps the texels it was made from.
+        for (const auto& [texture, holes] : { std::pair{ first, 4u }, std::pair{ second, 4u }, std::pair{ third, 2u } })
+        {
+            const assets::TextureAsset* source = registry.FindTextureByGpuTexture(texture);
+            std::vector<uint8_t> texels(64u);
+            CHECK(ctx, source && sb::ResampleAlpha(*source, 8u, texels.data()));
+            CHECK_EQ(ctx, static_cast<uint32_t>(std::count(texels.begin(), texels.begin() + 8, uint8_t{ 0 })), holes);
+        }
 
         // A GPU texture no asset was uploaded to still has no alpha to read.
         CHECK(ctx, alpha.Resolve(addMaterial("Unknown", TextureHandle::Make(4000u, 1u))).mode == Mode::Opaque);
@@ -5831,6 +6012,7 @@ int RunGiTests()
          .Add("Scene BVH opacity layers follow the materials", TestAlphaMaterials)
          .Add("Scene BVH opacity survives a second upload of the texture", TestAlphaMaterialsSharedTexture)
          .Add("Scene BVH opacity of material graphs", TestAlphaMaterialsGraphs)
+         .Add("Scene BVH opacity of material graphs: edge cases", TestAlphaMaterialsEdges)
          .Add("Scene BVH holes move without waking the scene", TestAnimatedAlpha)
          .Add("Surface cache trace kernel on WARP: deep trees, no hit lost", TestWideBvhDeepTreesOnWarp)
          .Add("Emitter selection on WARP: the strongest 64, the same every run", TestEmitterSelectionOnWarp)

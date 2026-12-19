@@ -102,10 +102,8 @@ Channel Sum(const Channel& a, const Channel& b) noexcept
     return Settle(Channel{a.cu + b.cu, a.cv + b.cv, a.c0 + b.c0, a.traits | b.traits});
 }
 
-bool WholeNumber(float value) noexcept
-{
-    return std::fabs(value - std::round(value)) <= 1e-5f * std::max(1.f, std::fabs(value));
-}
+// Exactly: a small remainder adds up with every repetition.
+bool WholeNumber(float value) noexcept { return value == std::round(value); }
 
 // Is a function of the value the same in every unit square?
 bool Repeats(const Channel& c) noexcept
@@ -393,9 +391,9 @@ private:
 
         if (a.alpha.One() && b.alpha.One())
             return out;
-        if (uniform && !timed && f <= 1e-6f)
+        if (uniform && !timed && f <= 0.f)
             out.alpha = a.alpha;
-        else if (uniform && !timed && f >= 1.f - 1e-6f)
+        else if (uniform && !timed && f >= 1.f)
             out.alpha = b.alpha;
         else if (uniform && !a.alpha.curved && !b.alpha.curved &&
                  (a.alpha.sample < 0 || b.alpha.sample < 0 || a.alpha.sample == b.alpha.sample))
@@ -726,25 +724,22 @@ MaterialGraphValues CanonicalGraphShape(const MaterialGraphValues& graph, uint32
     MaterialGraphValues out{};
     usedTextures = 0u;
     const int count = graph.NodeCount(), base = graph.BaseColor();
-    out.outputs = {static_cast<float>(base), -1.f, static_cast<float>(count), 0.f};
-    out.boxProjection = graph.boxProjection;
-    if (base < 0)
-    {
-        usedTextures |= 1u << kGraphOpacityAlbedo;
-        out.uv[1].z = graph.uv[1].z;
-        out.uv[1].w = graph.uv[1].w;
-        out.directScale = graph.directScale;
-        out.directOffset = graph.directOffset;
-        out.hasAlbedo = graph.hasAlbedo;
-    }
+    // Only the instructions the shape depends on, numbered anew. A link to
+    // another one becomes none: both stand for alpha 1.
+    std::array<int, assets::kMaterialGraphMaxNodes> number{};   // + 1, as in a link
+    int kept = 0;
+    const auto link = [&](float encoded, int shift) {
+        const int i = Link(encoded, shift);
+        return i >= 0 && i < count ? number[static_cast<size_t>(i)] << shift : 0;
+    };
     for (int i = 0; i < count; ++i)
     {
         const size_t at = static_cast<size_t>(i);
         const bool value = ((needs.values >> i) & 1u) != 0u;
         const bool alpha = ((needs.alpha >> i) & 1u) != 0u && ((opaque >> i) & 1u) == 0u;
         if (!value && !alpha)
-            continue;   // stays a constant: alpha 1
-        math::Vec4& node = out.nodes[at] = graph.nodes[at];
+            continue;
+        math::Vec4 node = graph.nodes[at];
         const int op = Op(node);
         if (op == 1 || op == 15 || op == 17)
         {
@@ -754,9 +749,31 @@ MaterialGraphValues CanonicalGraphShape(const MaterialGraphValues& graph, uint32
             out.uv[slot * 2u + 1u].y = graph.uv[slot * 2u + 1u].y;
             if (op != 15)
                 usedTextures |= 1u << slot;
+            node.y = static_cast<float>(link(node.y, 0));
+            node.z = static_cast<float>(link(node.z, 0) | link(node.z, 5) | link(node.z, 10));
         }
-        else if (!value && op != 5)
-            node.y = node.z = 0.f;   // factors of the color
+        else if (op != 0 && op != 12 && op != 13 && op != 14)
+        {
+            node.x = static_cast<float>(link(node.x, 0) | link(node.x, 5) | link(node.x, 10));
+            if (!value && op != 5)
+                node.y = node.z = 0.f;   // factors of the color
+        }
+        number[at] = kept + 1;
+        out.nodes[static_cast<size_t>(kept++)] = node;
+    }
+    if (base >= 0 && number[static_cast<size_t>(base)] == 0)
+        number[static_cast<size_t>(base)] = ++kept;   // opaque: a constant, alpha 1
+    out.outputs = {base >= 0 ? static_cast<float>(number[static_cast<size_t>(base)] - 1) : -1.f, -1.f,
+                   static_cast<float>(kept), 0.f};
+    out.boxProjection = graph.boxProjection;
+    if (base < 0)
+    {
+        usedTextures |= 1u << kGraphOpacityAlbedo;
+        out.uv[1].z = static_cast<float>(link(graph.uv[1].z, 0));
+        out.uv[1].w = static_cast<float>(link(graph.uv[1].w, 0));
+        out.directScale = graph.directScale;
+        out.directOffset = graph.directOffset;
+        out.hasAlbedo = graph.hasAlbedo;
     }
     return out;
 }

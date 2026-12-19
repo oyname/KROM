@@ -1356,7 +1356,7 @@ void SurfaceCacheComputePass::BuildPass(const PassBuildContext& ctx) const
                     res->validation.waitFrames = SurfaceCacheValidation::kReadbackFrames;
                     res->validation.world = frame->world;
                     const collision::SceneBvh& traced = frame->world->scene->bvh.Scene();
-                    res->validation.version = traced.GeometryVersion();
+                    res->validation.version = traced.Version();
                     res->validation.instances.clear();
                     if (traced.AlphaMotionVersion() != 0u)
                         res->validation.instances = traced.WideInstances();

@@ -231,9 +231,7 @@ bool SceneBvhResources::Upload(IDevice& device, SceneBvhWorld& world)
         const uint32_t stride = sizeof(data[0]);
         if (!EnsureStructuredBuffer(device, buffer, capacity, data.size(), stride, unorderedAccess, name))
             return false;
-        if (!data.empty())
-            device.UploadBufferData(buffer, data.data(), data.size() * stride);
-        return true;
+        return data.empty() || device.UploadBufferData(buffer, data.data(), data.size() * stride);
     };
     const auto materialIndex = [&](uint32_t id)
     {

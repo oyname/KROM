@@ -1,4 +1,5 @@
 #include "assets/AssetPipeline.hpp"
+#include "assets/TextureMips.hpp"
 #include "assets/KMeshSerializer.hpp"
 #include "assets/MeshTangents.hpp"
 #include "assets/MeshletBuilder.hpp"
@@ -762,6 +763,22 @@ namespace engine::assets {
         return true;
     }
 
+    void AssetRegistry::KeepReplacedTexture(TextureHandle asset)
+    {
+        std::shared_ptr<const TextureAsset> kept;
+        for (auto& [gpuTexture, source] : m_texByGpuTexture)
+        {
+            if (source.asset != asset || source.replaced)
+                continue;
+            const TextureAsset* texture = textures.Get(asset);
+            if (!texture)
+                return;
+            if (!kept)
+                kept = std::make_shared<const TextureAsset>(CopyTextureForReading(*texture, kReplacedTextureSize));
+            source.replaced = kept;
+        }
+    }
+
     bool AssetPipeline::ReloadTexture(TextureHandle handle, const fs::path& path)
     {
         auto* tex = m_registry.textures.Get(handle);
@@ -786,6 +803,7 @@ namespace engine::assets {
         loaded.gpuStatus.dirty = true;
         loaded.gpuStatus.uploaded = false;
 
+        m_registry.KeepReplacedTexture(handle);
         *tex = std::move(loaded);
         return true;
     }
