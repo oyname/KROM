@@ -208,10 +208,11 @@ struct EditorUiTimings { double materials = 0, menus = 0, gizmos = 0, assets = 0
 void DrawProfilerWindow(EditorFrameContext& ctx, const EditorUiTimings& ui);
 void DrawAssistantWindow(EditorFrameContext& ctx);
 void DrawPerfMiniOverlay(const EditorFrameContext& ctx);
+void DrawViewportPerformance(const EditorFrameContext& ctx);
 
 inline float PerfOverlayOffset(float viewport, float overlay, float fraction) noexcept
 {
-    // DrawPerfMiniOverlay already adds eight pixels at the near edge.
+    // The overlay already adds eight pixels at the near edge.
     const float travel = viewport - overlay - 16.f;
     return travel > 0.f ? travel * fraction : 0.f;
 }

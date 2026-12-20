@@ -233,7 +233,8 @@ public:
                                              const PerObjectConstants* perObjectConstants = nullptr,
                                              RenderPassID   passOverride = StandardRenderPasses::Opaque(),
                                              SceneDepthMode depthMode = SceneDepthMode::Material,
-                                             const MeshShaderPair* mesh = nullptr);
+                                             const MeshShaderPair* mesh = nullptr,
+                                             bool wireframe = false);
 
     // Aktualisiert nur die per-Object-Bindung (Push Constants auf Vulkan, CB-Range sonst).
     // Setzt keine Pipeline, kein Material, keine Texturen — nur für consecutive Draws
@@ -428,7 +429,8 @@ private:
                                                         MaterialGpuState& state,
                                                         RenderPassID pass,
                                                         SceneDepthMode depthMode = SceneDepthMode::Material,
-                                                        const MeshShaderPair* mesh = nullptr);
+                                                        const MeshShaderPair* mesh = nullptr,
+                                                        bool wireframe = false);
     void CreateDefaultSamplers();
     void CreateFallbackTextures();
     [[nodiscard]] bool NeedsMaterialRebuild(const IShaderMaterialSource& materials,

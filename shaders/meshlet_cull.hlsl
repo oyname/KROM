@@ -33,6 +33,38 @@ RWByteAddressBuffer      gIndices  : register(u1);
 // 6 triangles tested, 7 triangles drawn (phase 2 only: the set of the opaque pass)
 RWStructuredBuffer<uint> gCounters : register(u2);
 
+#if defined(KROM_MESHLET_DRAW_STATS)
+// Only when requested. Reproduce the opaque task shader's visibility decisions
+// from the same LOD, indirect records and Hi-Z. The compute jobs at the start
+// of gJobs already counted themselves. No index expansion or extra draw.
+[numthreads(KROM_MESHLET_GROUP, 1, 1)]
+void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
+{
+    const uint drawIndex = group.y * 65535u + group.x;
+    if (drawIndex >= (uint)gDepthSize.z)
+        return;
+    const MeshletJob job = SelectDrawLod(gJobs[gViewCounts.x + drawIndex]);
+    if (gArgs.Load(RecordAddress(2u, job.itemIndex) + 4u) == 0u)
+        return;
+
+    uint4 counts = 0u;
+    for (uint local = lane; local < job.meshletCount; local += KROM_MESHLET_GROUP)
+    {
+        const uint index = job.meshletFirst + local;
+        const Meshlet m = gMeshlets[index];
+        const bool visible = MeshletVisible(job, m, gBounds[index], true);
+        counts += uint4(1u, visible ? 0u : 1u, m.triangleCount, visible ? m.triangleCount : 0u);
+    }
+    if (counts.x != 0u)
+    {
+        InterlockedAdd(gCounters[4], counts.x);
+        InterlockedAdd(gCounters[5], counts.y);
+        InterlockedAdd(gCounters[6], counts.z);
+        InterlockedAdd(gCounters[7], counts.w);
+    }
+}
+#endif
+
 #if defined(KROM_MESHLET_INIT)
 [numthreads(KROM_MESHLET_GROUP, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)

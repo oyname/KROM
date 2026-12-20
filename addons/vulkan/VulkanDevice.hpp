@@ -942,6 +942,7 @@ namespace engine::renderer::vulkan {
         uint32_t m_nextQueuedUpload = 0u;
         bool m_samplerAnisotropySupported = false;
         bool m_depthClampSupported = false;
+        bool m_wireframeSupported = false;
         // Per-attachment blend states (MRT with masked extra targets).
         bool m_independentBlendSupported = false;
         bool m_imageCubeArraySupported = false;

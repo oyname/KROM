@@ -3,20 +3,6 @@
 #define KROM_DRAW_MESHLETS 1
 #include "meshlet_common.hlsl"
 
-// Every group of a draw, including all depth passes, makes the same
-// decision. flags.yzw address the coarser level in the same pool.
-MeshletJob SelectDrawLod(MeshletJob job)
-{
-    if (job.scale.y > 0.0f && job.scale.z <= job.scale.w)
-    {
-        job.meshletCount = uint(job.scale.y);
-        job.meshletFirst = job.flags.y;
-        job.vertexFirst = job.flags.z;
-        job.triangleByteOffset = job.flags.w;
-    }
-    return job;
-}
-
 struct MeshPayload
 {
     uint job;

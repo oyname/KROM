@@ -484,7 +484,8 @@ PipelineHandle ShaderRuntime::ResolvePipelineForPass(const IShaderMaterialSource
                                                      MaterialGpuState& state,
                                                      RenderPassID pass,
                                                      SceneDepthMode depthMode,
-                                                     const MeshShaderPair* mesh)
+                                                     const MeshShaderPair* mesh,
+                                                     bool wireframe)
 {
     // Per-Pass-Cache: verhindert BuildPipelineDescForPass + heap-alloc pro Draw.
     const bool shadowPassKey = pass == StandardRenderPasses::Shadow();
@@ -493,6 +494,7 @@ PipelineHandle ShaderRuntime::ResolvePipelineForPass(const IShaderMaterialSource
     const uint32_t extraColorCount = shadowPassKey || prepass ? 0u : m_targetExtraColorCount;
     const bool opaquePass = pass == StandardRenderPasses::Opaque() && !prepass;
     const bool transparentPass = pass == StandardRenderPasses::Transparent() && !prepass;
+    wireframe = wireframe && (opaquePass || transparentPass || (prepass && pass == StandardRenderPasses::Opaque()));
     const auto variantPass = opaquePass ? SceneVariantPass::Opaque :
         transparentPass ? SceneVariantPass::Transparent : SceneVariantPass::Other;
     const auto* variants = shadowPassKey || prepass ? nullptr : m_variants.get();
@@ -502,6 +504,7 @@ PipelineHandle ShaderRuntime::ResolvePipelineForPass(const IShaderMaterialSource
     const uint64_t passKey = (static_cast<uint64_t>(variants ? variants->Key(variantPass) : 0u) << 32u) |
         static_cast<uint32_t>(pass.value) | (sampleCount << 16u) |
         (extraColorCount << 24u) | (static_cast<uint32_t>(depthMode) << 28u) |
+        (wireframe ? 1u << 31u : 0u) |
         (pass == StandardRenderPasses::EditorGizmo() ? static_cast<uint32_t>(m_editorGizmoColorFormat) << 8u : 0u);
     MaterialGpuState::MeshPipeline* meshEntry = nullptr;
     if (mesh)
@@ -654,6 +657,8 @@ PipelineHandle ShaderRuntime::ResolvePipelineForPass(const IShaderMaterialSource
     }
 
     PipelineDesc pd = BuildPipelineDescForPass(materials, material, vs, ps, pass);
+    if (wireframe)
+        pd.rasterizer.fillMode = FillMode::Wireframe;
     if (mesh)
     {
         for (auto& stage : pd.shaderStages)
@@ -945,7 +950,8 @@ bool ShaderRuntime::BindMaterialWithRange(ICommandList& cmd,
                                           const PerObjectConstants* perObjectConstants,
                                           RenderPassID passOverride,
                                           SceneDepthMode depthMode,
-                                          const MeshShaderPair* mesh)
+                                          const MeshShaderPair* mesh,
+                                          bool wireframe)
 {
     if (!m_device)
         return false;
@@ -967,7 +973,7 @@ bool ShaderRuntime::BindMaterialWithRange(ICommandList& cmd,
     }
 
     MaterialGpuState& state = it->second;
-    const PipelineHandle pipeline = ResolvePipelineForPass(materials, material, state, passOverride, depthMode, mesh);
+    const PipelineHandle pipeline = ResolvePipelineForPass(materials, material, state, passOverride, depthMode, mesh, wireframe);
     if (!pipeline.IsValid())
         return false;
     if (depthMode != SceneDepthMode::Material)
@@ -976,7 +982,7 @@ bool ShaderRuntime::BindMaterialWithRange(ICommandList& cmd,
             ? SceneDepthMode::ReadOnly : SceneDepthMode::Prepass;
         // Async shader compilation can leave either pipeline pending. Draw both
         // passes together so an unshaded depth writer cannot hide other draws.
-        if (!ResolvePipelineForPass(materials, material, state, passOverride, pairedMode, mesh).IsValid())
+        if (!ResolvePipelineForPass(materials, material, state, passOverride, pairedMode, mesh, wireframe).IsValid())
             return false;
     }
 

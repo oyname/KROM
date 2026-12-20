@@ -563,6 +563,7 @@ namespace engine::renderer::vulkan {
         vkGetPhysicalDeviceFeatures(m_physicalDevice, &deviceFeatures);
         m_samplerAnisotropySupported = deviceFeatures.samplerAnisotropy == VK_TRUE;
         m_depthClampSupported = deviceFeatures.depthClamp == VK_TRUE;
+        m_wireframeSupported = deviceFeatures.fillModeNonSolid == VK_TRUE;
         m_independentBlendSupported = deviceFeatures.independentBlend == VK_TRUE;
         m_imageCubeArraySupported = deviceFeatures.imageCubeArray == VK_TRUE;
         m_drawIndirectFirstInstance = deviceFeatures.drawIndirectFirstInstance == VK_TRUE;
@@ -807,6 +808,7 @@ namespace engine::renderer::vulkan {
         VkPhysicalDeviceFeatures enabledFeatures{};
         enabledFeatures.samplerAnisotropy = m_samplerAnisotropySupported ? VK_TRUE : VK_FALSE;
         enabledFeatures.depthClamp = m_depthClampSupported ? VK_TRUE : VK_FALSE;
+        enabledFeatures.fillModeNonSolid = m_wireframeSupported ? VK_TRUE : VK_FALSE;
         enabledFeatures.independentBlend = m_independentBlendSupported ? VK_TRUE : VK_FALSE;
         enabledFeatures.imageCubeArray = m_imageCubeArraySupported ? VK_TRUE : VK_FALSE;
         enabledFeatures.drawIndirectFirstInstance = m_drawIndirectFirstInstance ? VK_TRUE : VK_FALSE;
@@ -2718,7 +2720,7 @@ namespace engine::renderer::vulkan {
         viewportState.scissorCount = 1u;
 
         VkPipelineRasterizationStateCreateInfo rs{ VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO };
-        rs.polygonMode = (desc.rasterizer.fillMode == FillMode::Wireframe) ? VK_POLYGON_MODE_LINE : VK_POLYGON_MODE_FILL;
+        rs.polygonMode = (m_wireframeSupported && desc.rasterizer.fillMode == FillMode::Wireframe) ? VK_POLYGON_MODE_LINE : VK_POLYGON_MODE_FILL;
         rs.cullMode = ToVkCullMode(desc.rasterizer.cullMode);
         rs.frontFace = ToVkFrontFace(desc.rasterizer.frontFace);
         rs.lineWidth = 1.0f;
@@ -3794,6 +3796,7 @@ namespace engine::renderer::vulkan {
     {
         if (!feature) return false;
         const std::string f(feature);
+        if (f == "wireframe") return m_wireframeSupported;
         if (f == "mrt")
             return m_independentBlendSupported;   // extra targets have their own blend state
         return f == "dynamic_rendering" || f == "spirv";

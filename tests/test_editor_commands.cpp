@@ -7199,6 +7199,61 @@ static void TestPbrSpecularMaterialInput(test::TestContext& ctx)
     CHECK(ctx, !assets::CompileMaterialGraph(material.graph).valid);
 }
 
+static void TestViewportPerformanceRows(test::TestContext& ctx)
+{
+    auto meta = CreateEditorCommandsRegistry();
+    World world(meta);
+    MaterialSystem materials;
+    assets::AssetRegistry registry;
+    EditorState state;
+    auto editor = CreateEditorContext(world, materials, registry, state);
+    engine::renderer::RenderStats stats{};
+    stats.backendGpuFrameMs = 4.1f;
+    editor.renderStats = &stats;
+    editor.overlayCpuMs = 2.3;
+    editor.occlusionStatsValid = editor.meshletStatsValid = true;
+    editor.occlusionStats[0] = 531;
+    editor.meshletStats[0] = 876;
+    state.showPerfOverlay = true;
+
+    auto* previous = ImGui::GetCurrentContext();
+    auto* gui = ImGui::CreateContext();
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = {800.f, 700.f};
+    io.DeltaTime = 1.f / 60.f;
+    unsigned char* pixels;
+    int width, height;
+    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    auto frame = [&] {
+        ImGui::NewFrame();
+        ImGui::LogToBuffer();
+        engine::renderer::addons::editor::detail::DrawViewportPerformance(editor);
+        std::string text = gui->LogBuffer.c_str();
+        ImGui::LogFinish();
+        ImGui::Render();
+        text.erase(std::remove(text.begin(), text.end(), '\r'), text.end());
+        return text;
+    };
+    frame();
+    const auto compact = frame();
+    CHECK(ctx, compact.find("FPS\nGPU 4.1 ms\nCPU 2.3 ms") != std::string::npos);
+    CHECK(ctx, compact.find("531") == std::string::npos && compact.find("876") == std::string::npos);
+    state.showOcclusionStats = true;
+    const auto candidates = frame();
+    CHECK(ctx, candidates.find("531") != std::string::npos && candidates.find("876") == std::string::npos);
+    state.showMeshletStats = true;
+    const auto both = frame();
+    CHECK(ctx, both.find("531") != std::string::npos && both.find("876") != std::string::npos);
+    state.showOcclusionStats = false;
+    const auto meshlets = frame();
+    CHECK(ctx, meshlets.find("531") == std::string::npos && meshlets.find("876") != std::string::npos);
+    state.showPerfOverlay = false;
+    CHECK(ctx, frame().empty());
+    ImGui::DestroyContext(gui);
+    ImGui::SetCurrentContext(previous);
+}
+
 int RunEditorCommandTests()
 
 {
@@ -7208,6 +7263,7 @@ int RunEditorCommandTests()
 
 
     test::TestSuite suite("EditorCommands");
+    suite.Add("FPS overlay has separate GPU and CPU rows and independent counters", TestViewportPerformanceRows);
     suite.Add("FPS overlay stays within the viewport", [](test::TestContext& ctx) {
         CHECK(ctx, engine::renderer::addons::editor::detail::PerfOverlayOffset(516.f, 100.f, 0.f) == 0.f);
         CHECK(ctx, engine::renderer::addons::editor::detail::PerfOverlayOffset(516.f, 100.f, 0.5f) == 200.f);

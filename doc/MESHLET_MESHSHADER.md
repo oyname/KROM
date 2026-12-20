@@ -10,6 +10,12 @@ Der Task-Shader nutzt die Instanzzahl und den Objektindex aus der jeweiligen Reg
 
 Im Jobpuffer belegt Compute den vorderen Teil. Nur diese Jobs bekommen Bereiche in den Indexpuffern A/B und durchlaufen die FINISH-Kernel. Mesh-Draws lesen den hinteren Teil über einen Jobindex. Die ursprünglichen Argumente bleiben für einen Rückfall bei fehlender Pipeline erhalten. Schattenpässe, Skinning, mehrere Instanzen und eigene Vertex-Transformationen wie Morphing bleiben auf dem bisherigen Pfad. DX11 läuft weiter über Compute oder direkte Draws.
 
+## Zähler im Editor
+
+Im Ansichtsmenü oben rechts schaltet **Meshlet-Zähler** die Statistik in der verschiebbaren FPS-Anzeige ein. Die Anzeige zählt die nach dem Culling verbleibenden Meshlets des undurchsichtigen Hauptpasses. Schatten, Tiefenvorpässe und direkt gezeichnete Objekte zählen nicht mit. Die farbige Ansicht **Meshlets** verwendet einen eigenen Indexpuffer und deaktiviert das Meshlet-Culling. **Drahtgitter (Wireframe)** zeigt unabhängig davon die Dreieckskanten der Szene.
+
+Die Zahlen stammen aus dem verzögerten GPU-Readback. Der Compute-Pfad erfasst seine Werte während der zweiten Phase. Für Task-Shader wiederholt ein Diagnose-Kernel die Sichtbarkeitsprüfung mit derselben LOD-Wahl, dem gleichen Argumentpuffer und der gleichen Hi-Z-Pyramide. Er erzeugt keine Geometrie. Der zusätzliche Rechenaufwand fällt nur bei eingeschaltetem Zähler oder einer MCP-Abfrage an. Bei einem Rückfall auf die reguläre Pipeline werden unsichere Zahlen ausgeblendet.
+
 ## Prüfung
 
 1. Im Editor die Testkamera setzen und die Szene unverändert lassen. Mit `gpu_draw_settings` die Optionen `occlusion` und `meshlets` einschalten. Für jeden Wechsel `reset` setzen und die Aufwärmphase abwarten.

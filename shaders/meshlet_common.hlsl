@@ -37,13 +37,27 @@ struct MeshletJob          // 128 bytes, MeshletCullJob (addons/forward/MeshletC
     float4 scale;              // x bound of the largest stretch of the world matrix
 };
 
+// Every group of a draw, including all depth passes, makes the same
+// decision. flags.yzw address the coarser level in the same pool.
+MeshletJob SelectDrawLod(MeshletJob job)
+{
+    if (job.scale.y > 0.0f && job.scale.z <= job.scale.w)
+    {
+        job.meshletCount = uint(job.scale.y);
+        job.meshletFirst = job.flags.y;
+        job.vertexFirst = job.flags.z;
+        job.triangleByteOffset = job.flags.w;
+    }
+    return job;
+}
+
 cbuffer MeshletView : register(b3)
 {
     float4x4  gViewProj;      // FrameConstants::viewProjMatrix
     float4    gPlanes[6];     // normalized, inside: dot(xyz, p) + w >= 0
     float4    gCameraPos;     // xyz
     uint4     gViewCounts;    // x jobs, y items (records per region), z flags, w threads
-    float4    gDepthSize;     // xy depth size of the pyramid
+    float4    gDepthSize;     // xy depth size of the pyramid, z task jobs for statistics
     HiZLayout gLayout;        // pyramid of the phase 1 depth
 };
 

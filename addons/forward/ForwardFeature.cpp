@@ -1439,6 +1439,8 @@ float4 main(PSInput IN) : SV_TARGET
                         // Debug (GpuDrawSettings::indirectOpaque): the opaque items drawn
                         // with DrawIndexedIndirect from arguments written here, one record
                         // per item in list order, the same values as the direct draw.
+                        const bool wireframe = runtime->scene.perFrameConstantsData &&
+                            (runtime->scene.perFrameConstantsData->debugFlags & DBG_VIEW_WIREFRAME) != 0u;
                         BufferHandle indirectArgs = BufferHandle::Invalid();
                         IDevice* drawDevice = runtime->material.shaderRuntime->GetDevice();
                         if (gpuDraw && argsPool && drawDevice && list.passId == StandardRenderPasses::Opaque() &&
@@ -1539,7 +1541,7 @@ float4 main(PSInput IN) : SV_TARGET
                                     perObjBinding,
                                     {},
                                     perObjectConstants,
-                                    list.passId, depthMode, pair);
+                                    list.passId, depthMode, pair, wireframe);
                                 };
                                 if (meshDraw && !bind(&meshDraw->shaders))
                                 {

@@ -44,6 +44,7 @@ enum DebugFlags : uint32_t
     DBG_VIEW_SHADOW_CASCADE    = 1u << 24,
     // Each meshlet in its own colour (index buffer in meshlet order, see GpuResourceRuntime).
     DBG_VIEW_MESHLETS          = 1u << 25,
+    DBG_VIEW_WIREFRAME         = 1u << 26,   // scene material passes only
 };
 
 struct alignas(16) FrameConstants

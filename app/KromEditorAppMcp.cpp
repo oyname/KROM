@@ -308,6 +308,7 @@ constexpr DebugViewName kDebugViews[] = {
     {"ibl_specular",        renderer::DBG_VIEW_IBL_SPEC,           ""},
     {"fresnel_f0",          renderer::DBG_VIEW_FRESNEL_F0,         ""},
     {"meshlets",            renderer::DBG_VIEW_MESHLETS,           ""},
+    {"wireframe",           renderer::DBG_VIEW_WIREFRAME,          ""},
 };
 
 std::string DebugViewNameOf(uint32_t flags)
@@ -539,14 +540,19 @@ void KromEditorApp::ProcessMcpTimelineReleases()
 void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
 {
     server.AddTool({"fps_overlay",
-        "Read or change the FPS overlay. x and y range from 0 (left/top) to 1 (right/bottom).",
-        R"j({"type":"object","properties":{"visible":{"type":"boolean"},"x":{"type":"number","minimum":0,"maximum":1},"y":{"type":"number","minimum":0,"maximum":1}}})j",
+        "Read or change the FPS overlay and optional culling and meshlet counters. x and y range from 0 (left/top) to 1 (right/bottom).",
+        R"j({"type":"object","properties":{"visible":{"type":"boolean"},"candidates":{"type":"boolean"},"meshlets":{"type":"boolean"},"x":{"type":"number","minimum":0,"maximum":1},"y":{"type":"number","minimum":0,"maximum":1}}})j",
         [this](McpCall& call) {
             auto& state = m_editorState;
-            state.showPerfOverlay = call.ArgBool("visible", state.showPerfOverlay);
+            state.showOcclusionStats = call.ArgBool("candidates", state.showOcclusionStats);
+            state.showMeshletStats = call.ArgBool("meshlets", state.showMeshletStats);
+            state.showPerfOverlay = call.ArgBool("visible", state.showPerfOverlay ||
+                call.ArgBool("candidates", false) || call.ArgBool("meshlets", false));
             state.perfOverlayX = static_cast<float>(std::clamp(call.ArgNumber("x", state.perfOverlayX), 0.0, 1.0));
             state.perfOverlayY = static_cast<float>(std::clamp(call.ArgNumber("y", state.perfOverlayY), 0.0, 1.0));
             call.Finish(JsonResult(std::string("{\"visible\":") + (state.showPerfOverlay ? "true" : "false") +
+                ",\"candidates\":" + (state.showOcclusionStats ? "true" : "false") +
+                ",\"meshlets\":" + (state.showMeshletStats ? "true" : "false") +
                 ",\"x\":" + std::to_string(state.perfOverlayX) + ",\"y\":" + std::to_string(state.perfOverlayY) + "}"));
             return true;
         }});
@@ -1769,7 +1775,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         R"j({"type":"object","properties":{)j"
         R"j("view":{"type":"string","enum":["none","depth","gtao","contact_shadow","gtao_off","contact_shadow_off",)j"
         R"j("normals","ao","roughness","metallic","shadow","shadow_cascades","nol","direct_diffuse",)j"
-        R"j("direct_specular","ibl_diffuse","ibl_specular","fresnel_f0"]}}})j",
+        R"j("direct_specular","ibl_diffuse","ibl_specular","fresnel_f0","meshlets","wireframe"]}}})j",
         [this](McpCall& call) {
             const auto result = [this]() {
                 std::string list;
@@ -1796,6 +1802,14 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                     call.Fail("unknown view '" + name + "'");
                     return true;
                 }
+                if (found->flags == renderer::DBG_VIEW_WIREFRAME && !m_editorFrameCtx->wireframeAvailable)
+                {
+                    call.Fail("wireframe is not supported on this device");
+                    return true;
+                }
+                m_editorState.hizDebugView = false;
+                m_editorState.probeDebugView = 0u;
+                m_editorState.surfaceCacheDebugView = 0u;
                 m_editorState.editorDebugFlags = found->flags;
                 if (m_editorFrameCtx->setEditorDebugFlags)
                     m_editorFrameCtx->setEditorDebugFlags(found->flags);
@@ -1915,7 +1929,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         "'lod' enables automatic static geometry LOD, 'lodPixels' sets the projected error budget (0 disables it). "
         "'lodMemory' adds CPU storage and the payload of all generated levels across loaded mesh assets. "
         "Unsupported draws fall back. Mesh shader draws and pipeline fallbacks are cumulative. The answer "
-        "then gives meshletItems, meshletOverBudget and, a few frames old, meshletsTested, meshletsCulled, "
+        "then gives meshletItems, meshletOverBudget and, a few frames old, meshletsTested, meshletsCulled, meshletsDrawn, "
         "trianglesTested, trianglesDrawn. 'reset' drops the culling history. Viewport settings, not saved.",
         R"j({"type":"object","properties":{"indirect":{"type":"boolean"},"occlusion":{"type":"boolean"},)j"
         R"j("path":{"type":"string","enum":["auto","mesh","compute","direct"]},)j"
@@ -2035,12 +2049,19 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             {
                 result += ",\"meshletItems\":" + std::to_string(g.meshletItems.load()) +
                           ",\"meshletOverBudget\":" + std::to_string(g.meshletOverBudget.load());
-                if (g.meshletStatsValid.load())
-                    result += ",\"meshletsTested\":" + std::to_string(g.meshletTested.load()) +
-                              ",\"meshletsCulled\":" + std::to_string(g.meshletCulled.load()) +
+                if (g.meshletItems.load() > 0u && g.meshletStatsValid.load())
+                {
+                    const uint32_t tested = g.meshletTested.load();
+                    const uint32_t culled = g.meshletCulled.load();
+                    result += ",\"meshletsTested\":" + std::to_string(tested) +
+                              ",\"meshletsCulled\":" + std::to_string(culled) +
+                              ",\"meshletsDrawn\":" + std::to_string(tested - std::min(tested, culled)) +
                               ",\"trianglesTested\":" + std::to_string(g.meshletTrianglesTested.load()) +
                               ",\"trianglesDrawn\":" + std::to_string(g.meshletTrianglesDrawn.load());
+                }
             }
+            if (mesh == 0u && indexed == 0u)
+                result += ",\"meshletsDrawn\":0";
             m_mcpMeshletStatsUsers.fetch_sub(1u);
             call.Finish(JsonResult(result + "}"));
             return true;
