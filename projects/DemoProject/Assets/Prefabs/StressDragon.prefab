@@ -1,0 +1,106 @@
+{
+  "type": "KromPrefab",
+  "version": 2,
+  "name": "StressDragon",
+  "rootIndex": 0,
+  "records": [
+    {
+      "id": "legacy-0",
+      "sourceGuid": "prefab-stressdragon-1",
+      "name": "StressDragon",
+      "parentIndex": -1,
+      "localPosition": [
+        0,
+        0,
+        0
+      ],
+      "localRotation": [
+        0,
+        0,
+        0,
+        1
+      ],
+      "localScale": [
+        1,
+        1,
+        1
+      ],
+      "inheritParentScale": true,
+      "meshVisible": true,
+      "castShadows": true,
+      "receiveShadows": true,
+      "layerMask": 1,
+      "materialSubmeshIndex": 0,
+      "active": true,
+      "addBounds": false,
+      "addObb": false,
+      "playAnimation": false,
+      "loopAnimation": true,
+      "scripts": [
+        {
+          "class": "StressSpin",
+          "fields": []
+        }
+      ]
+    },
+    {
+      "id": "legacy-1",
+      "sourceGuid": "prefab-stressdragon-2",
+      "name": "Model",
+      "parentIndex": 0,
+      "localPosition": [
+        0.0,
+        -0.505757,
+        0.366376
+      ],
+      "localRotation": [
+        0,
+        0,
+        0,
+        1
+      ],
+      "localScale": [
+        0.115,
+        0.115,
+        0.115
+      ],
+      "inheritParentScale": true,
+      "meshVisible": true,
+      "castShadows": true,
+      "receiveShadows": true,
+      "layerMask": 1,
+      "materialSubmeshIndex": 0,
+      "meshAssetPath": "Models/Dragon.glb#mesh/0",
+      "materialAssetPath": "Materials/Testraum/Tuer.mat",
+      "slotOverrides": [
+        {
+          "submeshIndex": 0,
+          "materialAssetPath": "Materials/drache_haut.mat"
+        },
+        {
+          "submeshIndex": 1,
+          "materialAssetPath": "Materials/hoerner.mat"
+        },
+        {
+          "submeshIndex": 2,
+          "materialAssetPath": "Materials/auge.mat"
+        }
+      ],
+      "active": true,
+      "addBounds": true,
+      "boundsCenterLocal": [
+        0,
+        4.39789,
+        -3.18588
+      ],
+      "boundsExtentsLocal": [
+        5.53144,
+        4.92781,
+        11.622
+      ],
+      "addObb": false,
+      "playAnimation": false,
+      "loopAnimation": true
+    }
+  ]
+}

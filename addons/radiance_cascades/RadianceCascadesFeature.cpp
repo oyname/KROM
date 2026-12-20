@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <sstream>
@@ -75,9 +76,10 @@ constexpr uint32_t kLastViewVectors = 10u;
 constexpr uint32_t kParamsSlot = 7u;        // every pass
 constexpr uint32_t kUavCount = 3u;          // state, work, bins
 // + RC_EMITTER_COUNT, _LIST, _HISTOGRAM, _CUT, _PARTIAL, _REMAIN, _KEY_FINE, _KEY_INDEX, _KEY_LIMIT, _KEY_HISTOGRAM
-constexpr uint32_t kWorkWords = 16u + 4u * Res::kSlots + 1u + 64u * 17u + 256u + 6u + 5u * 256u;
+constexpr uint32_t kWorkWords = 16u + 4u * Res::kSlots + 1u + 64u * 17u + 256u + 6u + 5u * 256u +
+                                4u * Res::kPool[0];   // RC_GUIDE_COUNTS
 constexpr uint64_t kStateWords = uint64_t(Res::kTableWords) + Res::kSlots + 2ull * Res::kBins + Res::kDepthBins +   // + RC_DEPTHS
-                                 2ull * 64u * Res::kPool[0];                                                    // + RC_NEE
+                                 (2ull * 64u + 4u) * Res::kPool[0];   // + RC_NEE, RC_GUIDE
 constexpr uint64_t kIrradianceWords = 2ull * 64u * Res::kPool[0];
 // RC_MERGED and RC_IRR of the shader: in the sums of light of the bins, unused after
 // RC_ACCUMULATE.
@@ -401,6 +403,23 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
     RadianceCascadesConstants c = MakeConstants(res, camera, w, h);
     const float elapsed = std::chrono::duration<float>(now - view.traced).count();
     c.decay = view.known && res.settings.smoothing > 0.0f && elapsed < 0.5f ? std::exp(-elapsed / res.settings.smoothing) : 0.0f;
+    // A/B switch for the test branch. A view keeps its own guide in the same
+    // double-buffered state and with the same invalidation as its irradiance.
+    static const uint32_t sampling = []() -> uint32_t
+    {
+#ifdef _MSC_VER
+        char value[16]{};
+        size_t size = 0;
+        if (getenv_s(&size, value, sizeof(value), "KROM_RC_ADAPTIVE") != 0 || !size)
+            return 2u;
+#else
+        const char* value = std::getenv("KROM_RC_ADAPTIVE");
+        if (!value)
+            return 2u;
+#endif
+        return std::strcmp(value, "0") == 0 ? 0u : (std::strcmp(value, "measure") == 0 ? 1u : 2u);
+    }();
+    c.emitterSampling = sampling;
     c.frame = ++view.frame;
     c.stats = res.debugCopy.state == Res::DebugCopy::State::Requested ? 1u : 0u;
     view.current ^= 1u;
@@ -443,8 +462,8 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
         run(Res::kCount, 0u, gx, gy);
         for (uint32_t i = 1u; i < Res::kCascades; ++i)
             run(Res::kGather, i, Groups(Res::kPool[i]));
-        for (uint32_t i = 0u; i + 1u < Res::kCascades; ++i)
-            run(Res::kChain, i, Groups(Res::kPool[i]));
+        // Gather already assigned the ranges. Flatten once per launching probe.
+        run(Res::kChain, 0u, Groups(Res::kPool[0]));
         for (uint32_t i = 0u; i < Res::kCascades; ++i)
             run(Res::kClearBins, i, Groups(Bins(i)));
     });
@@ -1027,6 +1046,8 @@ std::string RadianceCascadesProbeReport(const Res& res, const float P[3], const 
     out << ",\"lod\":" << lod << ",\"next\":" << F(next) << ",\"probesCascade0\":" << std::min(work[0], 4096u);
 
     // The octahedral texels of n (RcIrradiance).
+    out << ",\"emitterStats\":{\"hemisphereRays\":" << work[12] << ",\"aimedRays\":" << work[13]
+        << ",\"hits\":" << work[14] << ",\"guidedRays\":" << work[15] << "}";
     const float an = std::abs(n[0]) + std::abs(n[1]) + std::abs(n[2]);
     const float mx = n[0] / an, my = n[1] / an, mz = n[2] / an;
     float ox = mx, oy = my;

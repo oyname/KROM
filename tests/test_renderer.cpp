@@ -677,6 +677,7 @@ public:
         BufferDesc desc{};
         std::vector<uint8_t> uploadedData;
         uint32_t uploadCount = 0u;
+        size_t lastUploadBytes = 0u;
     };
 
     bool Initialize(const DeviceDesc&) override { return true; }
@@ -801,6 +802,7 @@ public:
         if (uploadsBeforeFail != ~0u)
             --uploadsBeforeFail;
         ++it->second.uploadCount;
+        it->second.lastUploadBytes = byteSize;
         auto& bytes = it->second.uploadedData;
         const size_t requiredSize = dstOffset + byteSize;
         if (bytes.size() < requiredSize)
@@ -2810,6 +2812,88 @@ static void TestForwardPlusShadowBuffersPackMoreThanFourShadowLights(test::TestC
     device.Shutdown();
 }
 
+static void TestForwardPlusClippedLightSpheres(test::TestContext& ctx)
+{
+    using namespace engine::renderer::addons::forward;
+    using namespace engine::addons::lighting;
+    RecordingComputeDevice device;
+    RenderWorld world;
+    auto& lighting = world.GetOrCreateFeatureData<LightingFrameData>("lighting");
+    constexpr uint32_t width = 1301u, height = 683u;
+    FrameConstants frame{};
+    frame.nearPlane = 0.05f;
+    frame.farPlane = 3000.f;
+    const auto identity = math::Mat4::Identity();
+    std::memcpy(frame.viewMatrix, identity.Data(), sizeof(frame.viewMatrix));
+    auto proj = math::Mat4::PerspectiveFovRH(1.04719755f, float(width) / height, frame.nearPlane, frame.farPlane);
+    ForwardPlusGpuResources resources{};
+    ExtractedLight sun{};
+    sun.type = ExtractedLightType::Directional;
+    lighting.gpu.lightCount = 2u;
+
+    const auto checkSphere = [&](math::Vec3 center, float radius, bool shared, ExtractedLightType type) {
+        std::memcpy(frame.projMatrix, proj.Data(), sizeof(frame.projMatrix));
+        std::memcpy(frame.viewProjMatrix, proj.Data(), sizeof(frame.viewProjMatrix));
+        ExtractedLight local{};
+        local.type = type;
+        local.positionWorld = center;
+        local.range = radius;
+        lighting.lights = {sun, local};
+        CHECK(ctx, UpdateForwardPlusResources(device, world.GetFrameDataView(), frame,
+                                              width, height, resources, true) == shared);
+        if (!shared)
+            CHECK(ctx, UpdateForwardPlusResources(device, world.GetFrameDataView(), frame,
+                                                  width, height, resources));
+        const auto* headers = device.GetBuffer(resources.tileHeaderBuffer);
+        const auto* indices = device.GetBuffer(resources.tileIndexBuffer);
+        CHECK(ctx, headers && indices);
+        if (!headers || !indices) return;
+        if (shared)
+        {
+            // Ring slots can retain storage from a previous mixed list.
+            uint32_t pair[2]{};
+            CHECK(ctx, indices->lastUploadBytes == sizeof(pair));
+            if (indices->uploadedData.size() >= sizeof(pair))
+                std::memcpy(pair, indices->uploadedData.data(), sizeof(pair));
+            CHECK(ctx, pair[0] == 0u && pair[1] == 1u);
+            CHECK(ctx, resources.metrics.totalLightAssignments == 2u * resources.metrics.tileCount);
+        }
+        else
+            CHECK(ctx, resources.metrics.minLightsPerTile == 1u);
+        CHECK(ctx, resources.metrics.maxLightsPerTile == 2u);
+
+        // Independent oracle: each pixel ray that hits the sphere after the near
+        // plane must see its light in the tile. Include the partial edge tiles.
+        bool covered = true;
+        for (uint32_t y = 0; y < height; y += 2)
+            for (uint32_t x = 0; x < width; x += 2)
+            {
+                const float u = (2.f * (x + .5f) / width - 1.f + proj.m[2][0]) / proj.m[0][0];
+                const float v = (1.f - 2.f * (y + .5f) / height + proj.m[2][1]) / proj.m[1][1];
+                const float t = std::clamp((u*center.x + v*center.y - center.z) / (u*u + v*v + 1.f),
+                                           frame.nearPlane, frame.farPlane);
+                const float dx = u*t - center.x, dy = v*t - center.y, dz = -t - center.z;
+                if (dx*dx + dy*dy + dz*dz >= radius*radius) continue;
+                const auto tile = (y / kForwardPlusTileSize) * resources.tileCountX + x / kForwardPlusTileSize;
+                ForwardPlusTileHeaderGpu header{};
+                if ((tile + 1u) * sizeof(header) > headers->uploadedData.size()) { covered = false; continue; }
+                std::memcpy(&header, headers->uploadedData.data() + tile * sizeof(header), sizeof(header));
+                covered &= header.reserved0 == 2u && (!shared || header.offset == 0u);
+            }
+        CHECK(ctx, covered);
+    };
+    // Two Room 2 views, one outside and one inside the point light.
+    checkSphere({-2.68859f, 1.16395f, -5.41844f}, 6.1f, true, ExtractedLightType::Point);
+    checkSphere({-2.53362f, 1.31527f, -5.05949f}, 6.1f, true, ExtractedLightType::Point);
+    proj.m[2][0] = 0.04f;
+    proj.m[2][1] = -0.02f;
+    checkSphere({2.7f, -1.2f, -4.f}, 1.5f, false, ExtractedLightType::Spot);
+    checkSphere({-.12f, .05f, -.08f}, .09f, false, ExtractedLightType::Point);
+    checkSphere({.09f, 0.f, .015f}, .1f, false, ExtractedLightType::Point);
+    checkSphere({0.f, 0.f, 0.f}, 2.f, true, ExtractedLightType::Point);
+    DestroyForwardPlusGpuResources(device, resources);
+}
+
 static void TestForwardPlusCpuTileListPreservesLightOrder(test::TestContext& ctx)
 {
     using namespace engine::renderer::addons::forward;
@@ -3762,7 +3846,14 @@ static void TestShadingSettingsFlags(test::TestContext& ctx)
     filterParams.lightSizes[2] = 0.5f;
     filterParams.filterModes = (static_cast<uint32_t>(engine::ShadowFilter::PCSS) << 0u) |
                                (static_cast<uint32_t>(engine::ShadowFilter::Tent7x7) << 8u);
+    filterParams.SetMaskChannel(0u, 3);
+    filterParams.SetMaskChannel(2u, -1);
+    filterParams.SetMaskChannel(9u, 0);
+    filterParams.SetMaskChannel(10u, 2);
     CHECK(ctx, WriteFrameParameterBlock(fc, kShadowFilterFrameParameterBlock, filterParams));
+    uint32_t channels = 0u;
+    std::memcpy(&channels, &fc.featureParams[6][2], sizeof(channels));
+    CHECK_EQ(ctx, channels, 4u | (1u << 27u));
     CHECK_EQ(ctx, fc.featureParams[6][0], 0.25f);
     CHECK_EQ(ctx, fc.featureParams[5][2], 0.5f);
     uint32_t packedFilters = 0u;
@@ -10917,6 +11008,7 @@ int RunRendererTests()
         .Add("Forward+ shader clamps tile light count to stored range", TestForwardPlusShaderClampsTileLightCountToStoredRange)
         .Add("Forward+ shadow buffers pack more than four shadow lights", TestForwardPlusShadowBuffersPackMoreThanFourShadowLights)
         .Add("Forward+ compute cull transitions tile buffers", TestForwardPlusComputeCullDispatchTransitionsTileBuffers)
+        .Add("Forward+ clipped spheres retain every lit tile", TestForwardPlusClippedLightSpheres)
         .Add("Forward+ CPU tile lists preserve light order and clear stale counts", TestForwardPlusCpuTileListPreservesLightOrder)
         .Add("PipelineCache",               TestPipelineCache)
         .Add("CbLayout HLSL packing",       TestCbLayout)

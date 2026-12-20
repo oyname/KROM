@@ -30,13 +30,21 @@ struct ShadowFeatureConfig
 //                        (constant-buffer order, shadowLightMeta)
 //   featureParams[6].x = lightSize of the first shadow-casting light (legacy lit)
 //   featureParams[6].y = filterModes: ShadowFilter per shadow light 0..3, 4 bits each
+//   featureParams[6].z = mask channel + 1 per visible light 0..9, 3 bits each (0 = no shadow)
 // Forward+ reads filter and light size per light from GpuShadowLightData::params.
 struct ShadowFilterFrameParams
 {
     float    lightSizes[4] = { 0.f, 0.f, 0.f, 0.f };
     float    lightSize = 0.f;
     uint32_t filterModes = 0u;
-    float    _pad[2] = { 0.f, 0.f };
+    uint32_t maskChannels = 0u;
+    float    _pad = 0.f;
+
+    void SetMaskChannel(uint32_t lightIndex, int32_t channel) noexcept
+    {
+        if (lightIndex < 10u && channel >= 0 && channel < 4)
+            maskChannels |= static_cast<uint32_t>(channel + 1) << (3u * lightIndex);
+    }
 };
 static_assert(sizeof(ShadowFilterFrameParams) == 32u, "ShadowFilterFrameParams must fill two slots");
 static_assert(renderer::kMaxShadowLightsPerFrame <= 4u, "filterModes and lightSizes hold 4 lights");

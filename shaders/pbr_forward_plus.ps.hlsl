@@ -1107,33 +1107,48 @@ float4 KROM_PBR_ENTRY(PSInput IN, uint kromPrimitiveId : SV_PrimitiveID) : SV_Ta
         gKromShadowToLight = L;
         if (!(debugFlags & DBG_DISABLE_SHADOWS) && shadowBufferLightCount > 0u && type < 2.5f)
         {
-            const uint shadowEntry = KromFindShadowEntry(lightIndex);
-            if (shadowEntry != KROM_NO_SHADOW_ENTRY)
+#if defined(KROM_SHADOW_MASK) && !defined(KROM_SHADOW_MASK_PARTIAL)
+            // Complete mask: the frame block already maps the first ten visible
+            // lights to channels. Avoid walking shadowLights for every pixel.
+            const uint channels = asuint(featureParams[6].z);
+            [branch]
+            if (lightIndex < 10u && channels != 0u)
             {
+                const uint channelPlusOne = (channels >> (3u * lightIndex)) & 7u;
+                if (channelPlusOne != 0u)
+                    shadowVisibility = shadowMaskTexel[channelPlusOne - 1u];
+            }
+            else
+#endif
+            {
+                const uint shadowEntry = KromFindShadowEntry(lightIndex);
+                if (shadowEntry != KROM_NO_SHADOW_ENTRY)
+                {
 #ifdef KROM_SHADOW_MASK
-                const int maskChannel = KromShadowMaskChannel(shadowLights[shadowEntry]);
-                if (maskChannel >= 0 && maskChannel <= 3)
-                    shadowVisibility = shadowMaskTexel[maskChannel];
+                    const int maskChannel = KromShadowMaskChannel(shadowLights[shadowEntry]);
+                    if (maskChannel >= 0 && maskChannel <= 3)
+                        shadowVisibility = shadowMaskTexel[maskChannel];
 #endif
 #if defined(KROM_SHADOW_MASK) && defined(KROM_SHADOW_MASK_PARTIAL)
-                else
+                    else
 #endif
 #if !defined(KROM_SHADOW_MASK) || defined(KROM_SHADOW_MASK_PARTIAL)
-                {
-                    uint lightDbgCascade;
-                    float4 lightDbgPosLCS;
-                    uint lightDbgViewIndex;
-                    shadowVisibility = KromEvaluateLightShadow(shadowEntry, light, type, IN.positionWS, geomN, L,
-                                                               lightDbgCascade, lightDbgPosLCS, lightDbgViewIndex);
-                    if (dbgShadowCascade == 0xFFFFFFFFu && lightDbgCascade != 0xFFFFFFFFu)
                     {
-                        dbgShadowCascade = lightDbgCascade;
-                        dbgShadowPosLCS = lightDbgPosLCS;
-                        dbgShadowViewIndex = lightDbgViewIndex;
-                        dbgShadowVisibility = shadowVisibility;
+                        uint lightDbgCascade;
+                        float4 lightDbgPosLCS;
+                        uint lightDbgViewIndex;
+                        shadowVisibility = KromEvaluateLightShadow(shadowEntry, light, type, IN.positionWS, geomN, L,
+                                                                   lightDbgCascade, lightDbgPosLCS, lightDbgViewIndex);
+                        if (dbgShadowCascade == 0xFFFFFFFFu && lightDbgCascade != 0xFFFFFFFFu)
+                        {
+                            dbgShadowCascade = lightDbgCascade;
+                            dbgShadowPosLCS = lightDbgPosLCS;
+                            dbgShadowViewIndex = lightDbgViewIndex;
+                            dbgShadowVisibility = shadowVisibility;
+                        }
                     }
-                }
 #endif
+                }
             }
         }
         // Far shadow: the cascades fade out by strength * fade, the far shadow

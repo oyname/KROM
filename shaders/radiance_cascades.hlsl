@@ -28,9 +28,8 @@
 //   RC_COUNT        compute, the same: counts the rays of each probe of cascade 0
 //                   and sums its origins and normals.
 //   RC_GATHER       compute, a thread per probe of rcCascade (1-3): the sums of
-//                   the origins and normals of its 8 children.
-//   RC_CHAIN        compute, a thread per probe of rcCascade: gives the rays below
-//                   it a stretch of those of the probe above it.
+//                   its children and their ray ranges in corner order.
+//   RC_CHAIN        compute, a thread per leaf: start its sequence counter.
 //   RC_CLEAR_BINS   compute, a thread per direction of the probes of rcCascade.
 //   RC_EMITTER_POWER  compute, a thread per leaf slot of the TLAS: the glowing
 //                   instances counted by their strength from the camera
@@ -75,8 +74,9 @@ struct RadianceCascadeParams
     uint   cascade;   // of the dispatch
     uint   frame;     // of the view; turns the rays from frame to frame
     float  decay;     // weight of the sums of the last frames; 0: none
-    uint   stats;     // 1: RC_ACCUMULATE measures the fullest bins (rc_probe_debug)
-    uint2  pad;
+    uint   stats;     // 1: count actual rays and measure the fullest bins (rc_probe_debug)
+    uint   emitterSampling; // 0: uniform, 1: measure only, 2: guide
+    uint   pad;
 };
 KROM_BUFFER_SRV(StructuredBuffer<RadianceCascadeParams>, gParams, 7);
 
@@ -86,6 +86,7 @@ KROM_BUFFER_SRV(StructuredBuffer<RadianceCascadeParams>, gParams, 7);
 #define rcCascade (gParams[0].cascade)
 #define rcFrame   (gParams[0].frame)
 #define rcDecay   (gParams[0].decay)
+#define rcSampling (gParams[0].emitterSampling)
 #define rcStats   (gParams[0].stats)
 
 #if !defined(RC_BLUR_X) && !defined(RC_BLUR_Y) && !defined(RC_TEMPORAL) && !defined(RC_UPSAMPLE)
@@ -173,6 +174,10 @@ static const uint RC_STAT_LIGHT = 8u;
 static const uint RC_STAT_DEPTH_RAYS = 9u;
 static const uint RC_STAT_LIGHT_OVERFLOW = 10u;
 static const uint RC_STAT_DEPTH_OVERFLOW = 11u;
+static const uint RC_STAT_HEMISPHERE = 12u;
+static const uint RC_STAT_AIMED = 13u;
+static const uint RC_STAT_HITS = 14u;
+static const uint RC_STAT_GUIDED = 15u;
 static const uint RC_EMITTER_LIST = RC_EMITTER_COUNT + 1u;
 // After the list: the histogram of RC_EMITTER_POWER, then the cut of RC_EMITTER_SELECT
 // (the weakest class listed), whether that class is listed only in part, how many of
@@ -189,6 +194,19 @@ static const uint RC_EMITTER_KEY_LIMIT = RC_EMITTER_CUT + 5u;
 static const uint RC_EMITTER_KEY_LEVELS = 5u;
 static const uint RC_EMITTER_KEY_HISTOGRAM = RC_EMITTER_CUT + 6u;       // RC_EMITTER_KEY_LEVELS * 256 words
 static const uint RC_NEE = RC_DEPTHS + RC_DEPTH_BINS;
+// Per cascade-0 probe: instance, thin axis, four visibility bytes, four
+// confidence bytes. RC_MARK restores the previous frame by key, RC_TRACE
+// reads a frozen distribution and RC_EMISSIVE commits the next one.
+static const uint RC_GUIDE = RC_NEE + 2u * 64u * 4096u;
+static const uint RC_GUIDE_COUNTS = RC_EMITTER_KEY_HISTOGRAM + RC_EMITTER_KEY_LEVELS * 256u;
+uint RcGuide(uint slot) { return RC_GUIDE + 4u * slot; }
+uint RcTrials(uint slot) { return RC_GUIDE_COUNTS + 4u * slot; }
+float4 RcBytes(uint word) { return float4((word >> uint4(0, 8, 16, 24)) & 255u); }
+uint RcPackBytes(float4 v)
+{
+    const uint4 q = (uint4)round(clamp(v, 0.0f, 255.0f));
+    return q.x | (q.y << 8u) | (q.z << 16u) | (q.w << 24u);
+}
 // The rays and the aimed samples are weighted against each other (multiple importance
 // sampling, balance heuristic): a ray that hits a listed emitter keeps the share
 // q_ray / (q_ray + q_nee) of its glow, an aimed sample q_nee / (q_ray + q_nee), with the
@@ -260,7 +278,8 @@ uint RcBin(uint c, uint slot, float2 u)
     const uint2 t = min((uint2)(u * float2(s)), s - 1u);
     return RC_BIN_BASE[c] + slot * RcDirections(c) + t.y * s.x + t.x;
 }
-// gWork per probe: its rays, their offset within those of its parent, the parent, the next ray.
+// gWork per probe: primary ray count, sibling prefix (then leaf counter),
+// parent slot, validated previous slot. RC_NONE denotes a missing slot.
 uint RcReducedIndex(uint parentCascade, uint slot, uint direction)
 {
     return RC_REDUCED + 2u * ((RC_BIN_BASE[parentCascade] - RC_BIN_BASE[1]) / 4u + slot * RcDirections(parentCascade - 1u) + direction);
@@ -277,6 +296,32 @@ RWStructuredBuffer<uint> gState  : register(u0);
 RWStructuredBuffer<uint> gWork   : register(u1);   // counters per cascade, then RcInfo
 RWStructuredBuffer<uint> gBins   : register(u2);   // red, green, blue, passed << 16 | rays; later RC_MERGED, RC_IRR
 KROM_BUFFER_SRV(StructuredBuffer<uint>, gLast, 6); // the state of the last frame
+
+uint RcRayOffset(uint slot)
+{
+    uint offset = 0u;
+    [unroll] for (uint level = 0u; level < RC_CASCADES - 1u; ++level)
+    {
+        if (slot == RC_NONE)
+            break;
+        const uint info = RcInfo(level, slot);
+        offset += gWork[info + 1u];
+        if (level + 2u < RC_CASCADES)
+            slot = gWork[info + 2u];
+    }
+    return offset;
+}
+
+float2 RcFoldRay(float2 u0, float3 n, out float3 dir)
+{
+    dir = RcDirection(u0);
+    // Opposite direction on the equal-area sphere. Keep the azimuth in
+    // [0,1) without a round trip through atan2 (also at the half turn).
+    const bool flip = dot(dir, n) < 0.0f;
+    if (flip)
+        dir = -dir;
+    return flip ? float2(u0.x < 0.5f ? u0.x + 0.5f : u0.x - 0.5f, 1.0f - u0.y) : u0;
+}
 
 uint RcEmitterCount() { return min(gWork[RC_EMITTER_COUNT], RC_MAX_EMITTERS); }
 struct RcEmitter
@@ -299,10 +344,54 @@ RcEmitter RcLoadEmitter(uint e)
     r.area = asfloat(gWork[at + 16u]);
     return r;
 }
-// Solid-angle density of the directions RcSampleBox makes from o: a direction meets the
-// surface of the box twice (in, out), and each point was picked by area.
-float RcBoxPdf(RcEmitter em, float3 o, float3 d)
+// Split only the two large faces. The other four faces retain their
+// uniform density. Both large faces use the same local (u,v) convention.
+struct RcProposal
 {
+    uint axis;   // 3: uniform, including emitters that straddle the horizon
+    float4 mass;
+};
+RcProposal RcProposalFor(RcEmitter em, uint slot, float3 origin, float3 normal)
+{
+    RcProposal p;
+    p.axis = 3u;
+    p.mass = 0.25f;
+    if (rcSampling == 0u)
+        return p;
+    const uint at = RcGuide(slot);
+    if (gState[at] != em.instance)
+        return p;
+    const float extent = abs(dot(em.axis[0], normal)) + abs(dot(em.axis[1], normal)) + abs(dot(em.axis[2], normal));
+    if (dot(em.centre - origin, normal) <= extent + 1e-5f)
+        return p; // remapping cannot turn a skipped ray into a traced one
+    p.axis = gState[at + 1u];
+    if (rcSampling == 2u)
+    {
+        const float4 v = RcBytes(gState[at + 2u]) / 255.0f;
+        const float4 confidence = RcBytes(gState[at + 3u]);
+        const float4 w = lerp(0.5f, v, saturate(confidence * 0.125f));
+        const float sum = dot(w, 1.0f);
+        // Keep 25% uniform for newly exposed quadrants. No signal: baseline.
+        const float spread = max(max(w.x, w.y), max(w.z, w.w)) - min(min(w.x, w.y), min(w.z, w.w));
+        if (spread > 0.1f)
+            p.mass = 0.0625f + 0.75f * w / sum;
+    }
+    return p;
+}
+uint RcQuadrant(float2 uv) { return (uv.x >= 0.5f ? 1u : 0u) | (uv.y >= 0.5f ? 2u : 0u); }
+float RcFaceScale(RcProposal p, uint face, float3 local)
+{
+    if (face != p.axis)
+        return 1.0f;
+    const float2 uv = float2(local[(face + 1u) % 3u], local[(face + 2u) % 3u]);
+    return 4.0f * p.mass[RcQuadrant(0.5f + 0.5f * uv)];
+}
+// Solid-angle density of the directions RcSampleBox makes from o: a direction meets the
+// surface twice (in, out). Each end can fall into a different quadrant.
+float RcBoxPdf(RcEmitter em, float3 o, float3 d, RcProposal p)
+{
+    float3 localO = 0.0f, localD = 0.0f;
+    uint enterFace = 4u, exitFace = 4u;
     float tin = -1e30f, tout = 1e30f;
     float3 nin = float3(0.0f, 0.0f, 0.0f), nout = nin;
     [unroll] for (uint k = 0u; k < 3u; ++k)
@@ -310,6 +399,8 @@ float RcBoxPdf(RcEmitter em, float3 o, float3 d)
         const float len2 = max(dot(em.axis[k], em.axis[k]), 1e-12f);
         const float od = dot(o - em.centre, em.axis[k]) / len2;
         const float dd = dot(d, em.axis[k]) / len2;
+        localO[k] = od;
+        localD[k] = dd;
         if (abs(dd) < 1e-9f)
         {
             if (abs(od) > 1.0f)
@@ -319,14 +410,14 @@ float RcBoxPdf(RcEmitter em, float3 o, float3 d)
         const float t1 = (-1.0f - od) / dd, t2 = (1.0f - od) / dd;
         const float n1 = min(t1, t2), n2 = max(t1, t2);
         const float3 axisN = em.axis[k] * rsqrt(len2);
-        if (n1 > tin) { tin = n1; nin = axisN; }
-        if (n2 < tout) { tout = n2; nout = axisN; }
+        if (n1 > tin) { tin = n1; nin = axisN; enterFace = k; }
+        if (n2 < tout) { tout = n2; nout = axisN; exitFace = k; }
     }
     if (tout <= max(tin, 0.0f))
         return 0.0f;
-    float pdf = tout * tout / (em.area * max(abs(dot(d, nout)), 1e-4f));
+    float pdf = RcFaceScale(p, exitFace, localO + localD * tout) * tout * tout / (em.area * max(abs(dot(d, nout)), 1e-4f));
     if (tin > 0.0f)
-        pdf += tin * tin / (em.area * max(abs(dot(d, nin)), 1e-4f));
+        pdf += RcFaceScale(p, enterFace, localO + localD * tin) * tin * tin / (em.area * max(abs(dot(d, nin)), 1e-4f));
     return pdf;
 }
 
@@ -336,14 +427,14 @@ float RcEmitterPower(RcEmitter em, float3 o)
     return dot(em.emission, float3(0.2126f, 0.7152f, 0.0722f)) * em.area / max(dot(v, v), 1e-2f);
 }
 // q_nee of the direction d from o toward the listed emitter e.
-float RcAimedDensity(uint e, float3 o, float3 d)
+float RcAimedDensity(uint e, float3 o, float3 d, uint slot, float3 aimOrigin, float3 normal)
 {
     const uint count = RcEmitterCount();
     float total = 0.0f;
     [loop] for (uint i = 0u; i < count; ++i)
         total += RcEmitterPower(RcLoadEmitter(i), o);
     const RcEmitter em = RcLoadEmitter(e);
-    return RcEmitterPower(em, o) / max(total, 1e-12f) * RcBoxPdf(em, o, d);
+    return RcEmitterPower(em, o) / max(total, 1e-12f) * RcBoxPdf(em, o, d, RcProposalFor(em, slot, aimOrigin, normal));
 }
 float RcHash(uint x)
 {
@@ -351,7 +442,7 @@ float RcHash(uint x)
     return (float)(x >> 8u) / 16777216.0f;
 }
 // A point on the surface of the box, picked by area.
-float3 RcSampleBox(RcEmitter em, float3 u)
+float3 RcSampleBox(RcEmitter em, float3 u, RcProposal p, out uint quadrant, out float3 original)
 {
     float faces[3];
     [unroll] for (uint f = 0u; f < 3u; ++f)
@@ -362,8 +453,24 @@ float3 RcSampleBox(RcEmitter em, float3 u)
     else if (pick < faces[0] + faces[1]) k = 1u;
     const float local = pick - (k > 0u ? faces[0] : 0.0f) - (k > 1u ? faces[1] : 0.0f);
     const float side = local < 0.5f * faces[k] ? -1.0f : 1.0f;   // the face pair: either side
-    return em.centre + em.axis[k] * side + em.axis[(k + 1u) % 3u] * (u.y * 2.0f - 1.0f) +
-           em.axis[(k + 2u) % 3u] * (u.z * 2.0f - 1.0f);
+    const float3 centre = em.centre + em.axis[k] * side;
+    const float3 a = em.axis[(k + 1u) % 3u], b = em.axis[(k + 2u) % 3u];
+    original = centre + a * (u.y * 2.0f - 1.0f) + b * (u.z * 2.0f - 1.0f);
+    quadrant = 4u;
+    if (k == p.axis)
+    {
+        quadrant = RcQuadrant(u.yz);
+        if (any(p.mass != 0.25f))
+        {
+            // Invert the discrete CDF, recycling the residual for uniform jitter.
+            const float3 cdf = float3(p.mass.x, p.mass.x + p.mass.y, 1.0f - p.mass.w);
+            quadrant = u.y < cdf.x ? 0u : (u.y < cdf.y ? 1u : (u.y < cdf.z ? 2u : 3u));
+            const float start = float4(0.0f, cdf)[quadrant];
+            u.y = saturate((u.y - start) / p.mass[quadrant]);
+            u.yz = 0.5f * (u.yz + float2(quadrant & 1u, quadrant >> 1u));
+        }
+    }
+    return centre + a * (u.y * 2.0f - 1.0f) + b * (u.z * 2.0f - 1.0f);
 }
 uint RcPackDirection(float3 d)
 {
@@ -448,7 +555,7 @@ float3 RcDirectLight(float3 P, float3 n, float side, ScKey centreKey, uint centr
 // The light a ray brings from what it hits, as ScGatherHitRadiance: albedo * indirect
 // / pi + own, the indirect light from the cell of the surface cache. width: how much
 // wider the part of the directions the ray stands for gets per metre.
-float3 RcHitRadiance(float3 o, float3 dir, TraceHit hit, float width, float rayDensity)
+float3 RcHitRadiance(float3 o, float3 dir, TraceHit hit, float width, float rayDensity, uint probe, float3 aimOrigin, float3 normal)
 {
     const BvhInstance inst = gInstances[hit.instance];
     float3 albedo = float3(0.5f, 0.5f, 0.5f);
@@ -462,7 +569,7 @@ float3 RcHitRadiance(float3 o, float3 dir, TraceHit hit, float width, float rayD
     {
         const uint e = RcFindEmitter(hit.instance);
         if (e < RC_MAX_EMITTERS)   // RC_EMISSIVE aims at it: the rays' share
-            own *= rayDensity / max(rayDensity + RcAimedDensity(e, o, dir), 1e-12f);
+            own *= rayDensity / max(rayDensity + RcAimedDensity(e, o, dir, probe, aimOrigin, normal), 1e-12f);
     }
     const float3 n = dot(hit.normalWS, dir) > 0.0f ? -hit.normalWS : hit.normalWS;
     const float3 P = o + dir * hit.t;
@@ -581,26 +688,42 @@ void main(uint3 id : SV_DispatchThreadID)
 }
 
 #elif defined(RC_MARK)
-void RcInsert(int3 g, uint c, uint lod)
+bool RcInsert(int3 g, uint c, uint lod)
 {
     const uint at = RcTableIndex(g, c, lod);
     if (gState[at] != 0u)
-        return;
+        return false;
     uint old;
     InterlockedCompareExchange(gState[at], 0u, RC_NONE, old);
     if (old != 0u)
-        return;
+        return false;
     uint slot;
     InterlockedAdd(gWork[c], 1u, slot);
     if (slot >= RC_POOL[c])
-        return;   // full: the place stays RC_NONE, its pixels take the cells
+        return true;   // Leave RC_NONE here, still try the coarser pools.
     const uint info = RcInfo(c, slot);
-    gWork[info] = 0u; gWork[info + 1u] = 0u; gWork[info + 2u] = 0u; gWork[info + 3u] = 0u;
+    gWork[info] = 0u; gWork[info + 1u] = 0u; gWork[info + 2u] = RC_NONE;
     const uint sums = RcProbeSums(c, slot);
     [unroll] for (uint i = 0u; i < 8u; ++i)
         gBins[sums + i] = 0u;
-    gState[RC_TABLE + RC_POOL_BASE[c] + slot] = RcKey(g, lod);
+    const uint key = RcKey(g, lod);
+    gState[RC_TABLE + RC_POOL_BASE[c] + slot] = key;
+    // Resolve history once per probe, including the key check for a ring wrap.
+    const uint prior = rcDecay > 0.0f ? gLast[at] : 0u;
+    const uint previousSlot = min(max(prior, 1u), RC_POOL[c]) - 1u;
+    const bool valid = prior > 0u && prior <= RC_POOL[c] && gLast[RC_TABLE + RC_POOL_BASE[c] + previousSlot] == key;
+    gWork[info + 3u] = valid ? previousSlot : RC_NONE;
+    if (c == 0u && rcSampling != 0u)
+    {
+        const uint base = RcGuide(slot);
+        [unroll] for (uint j = 0u; j < 4u; ++j)
+        {
+            gState[base + j] = valid ? gLast[RcGuide(previousSlot) + j] : RC_NONE;
+            gWork[RcTrials(slot) + j] = 0u;
+        }
+    }
     gState[at] = slot + 1u;
+    return true;
 }
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
@@ -614,8 +737,11 @@ void main(uint3 id : SV_DispatchThreadID)
     [loop] for (uint l = lod; l <= last; ++l)
     {
         const int3 g = RcCoord(P, l);
+        // The thread that claimed a cell also inserts its ancestors,
+        // even if its own pool was full. No other texel needs to.
         [loop] for (uint c = 0u; c < RC_CASCADES; ++c)
-            RcInsert(g >> c, c, l);
+            if (!RcInsert(g >> c, c, l))
+                break;
     }
 }
 
@@ -628,9 +754,6 @@ void main(uint3 id : SV_DispatchThreadID)
     uint lod; float next;
     if (any(id.xy >= rcSize) || !RcSurface(id.xy, P, n, viewDepth) || !RcLod(P, lod, next))
         return;
-    const uint slot = gState[RcTableIndex(RcCoord(P, lod), 0u, lod)];
-    if (slot != 0u && slot != RC_NONE)
-        InterlockedAdd(gWork[RcInfo(0u, slot - 1u)], 1u);
     // Origin and normal into the sums of the probes of cascade 0; RC_GATHER passes them up.
     const int3 qn = (int3)round(n * RC_SUM_SCALE);
     const uint last = next > 0.0f ? lod + 1u : lod;
@@ -640,6 +763,9 @@ void main(uint3 id : SV_DispatchThreadID)
         const uint s = gState[RcTableIndex(g, 0u, l)];
         if (s == 0u || s == RC_NONE)
             continue;
+        // Secondary LODs receive the same ray but do not launch one.
+        if (l == lod)
+            InterlockedAdd(gWork[RcInfo(0u, s - 1u)], 1u);
         const int3 q = (int3)round(((P + n * RC_ORIGIN_LIFT) / (rcSpacing * (float)(1u << l)) - RC_SHIFT - (float3)g) * RC_SUM_SCALE);
         const uint sums = RcProbeSums(0u, s - 1u);
         InterlockedAdd(gBins[sums], asuint(q.x));
@@ -663,6 +789,10 @@ void main(uint3 id : SV_DispatchThreadID)
     const uint key = gState[RC_TABLE + RC_POOL_BASE[rcCascade] + id.x];
     const int3 g = RcKeyCoord(key);
     const uint lod = key & 3u;
+    // Assign contiguous ranges in spatial order, independent of the order
+    // in which workgroups claimed probe slots. Only this parent owns the
+    // eight child addresses (the ring dimensions halve at each level).
+    uint prefix = 0u;
     int sums[7] = { 0, 0, 0, 0, 0, 0, 0 };
     [loop] for (uint i = 0u; i < 8u; ++i)
     {
@@ -670,6 +800,10 @@ void main(uint3 id : SV_DispatchThreadID)
         const uint s = gState[RcTableIndex(g * 2 + corner, rcCascade - 1u, lod)];
         if (s == 0u || s == RC_NONE)
             continue;
+        const uint child = RcInfo(rcCascade - 1u, s - 1u);
+        gWork[child + 1u] = prefix;
+        gWork[child + 2u] = id.x;
+        prefix += gWork[child];
         const uint from = RcProbeSums(rcCascade - 1u, s - 1u);
         const int count = (int)gBins[from + 3u];
         const int3 shift = corner * (int)(1u << (rcCascade - 1u)) * (int)RC_SUM_SCALE * count;
@@ -681,31 +815,21 @@ void main(uint3 id : SV_DispatchThreadID)
         sums[5] += (int)gBins[from + 5u];
         sums[6] += (int)gBins[from + 6u];
     }
+    gWork[RcInfo(rcCascade, id.x)] = prefix;
     const uint to = RcProbeSums(rcCascade, id.x);
     [unroll] for (uint k = 0u; k < 7u; ++k)
         gBins[to + k] = asuint(sums[k]);
 }
 
 #elif defined(RC_CHAIN)
-// The rays of the probes below one probe of the next cascade get one stretch of its
-// sequence each, so together they cover its directions evenly.
+// Flatten the offsets once per leaf. A missing parent ends the chain.
+// Only this leaf reads its own prefix before replacing it with the counter.
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
-    if (id.x >= min(gWork[rcCascade], RC_POOL[rcCascade]))
+    if (id.x >= min(gWork[0], RC_POOL[0]))
         return;
-    const uint key = gState[RC_TABLE + RC_POOL_BASE[rcCascade] + id.x];
-    const uint parent = gState[RcTableIndex(RcKeyCoord(key) >> 1, rcCascade + 1u, key & 3u)];
-    const uint info = RcInfo(rcCascade, id.x);
-    if (parent == 0u || parent == RC_NONE)
-    {
-        gWork[info + 2u] = RC_NONE;
-        return;
-    }
-    uint offset;
-    InterlockedAdd(gWork[RcInfo(rcCascade + 1u, parent - 1u)], gWork[info], offset);
-    gWork[info + 1u] = offset;
-    gWork[info + 2u] = parent - 1u;
+    gWork[RcInfo(0u, id.x) + 1u] = RcRayOffset(id.x);
 }
 
 #elif defined(RC_CLEAR_BINS)
@@ -714,12 +838,17 @@ void main(uint3 id : SV_DispatchThreadID)
 {
     if (id.x / RcDirections(rcCascade) >= min(gWork[rcCascade], RC_POOL[rcCascade]))
         return;
-    const uint at = (RC_BIN_BASE[rcCascade] + id.x) * 4u;
-    gBins[at] = 0u; gBins[at + 1u] = 0u; gBins[at + 2u] = 0u; gBins[at + 3u] = 0u;
+    // Each group owns 64 complete bins (even the smallest probe has 128).
+    // Clear consecutive words per instruction, leaving the atomic layout intact.
+    const uint first = RC_BIN_BASE[rcCascade] + (id.x & ~63u);
+    const uint lane = id.x & 63u;
+    [unroll] for (uint i = 0u; i < 4u; ++i)
+        gBins[first * 4u + lane + i * 64u] = 0u;
     if (rcCascade + 1u < RC_CASCADES)
     {
-        const uint depth = RC_FRAME_DEPTH + (RC_BIN_BASE[rcCascade] + id.x) * 2u;
-        gBins[depth] = 0u; gBins[depth + 1u] = 0u;
+        const uint depth = RC_FRAME_DEPTH + first * 2u + lane;
+        gBins[depth] = 0u;
+        gBins[depth + 64u] = 0u;
     }
 }
 
@@ -961,6 +1090,58 @@ void main(uint thread : SV_GroupIndex)
 
 #elif defined(RC_EMISSIVE)
 // The aimed samples of RC_TRACE, per normal of the 8 x 8 octahedron.
+// One lane per listed emitter. The strongest thin box near this probe
+// becomes next frame's guide. The list is stable by instance on ties.
+groupshared float gsPower[64];
+groupshared uint gsAxis[64];
+void RcGuideCandidate(uint slot, uint lane)
+{
+    float power = 0.0f;
+    uint axis = 3u;
+    if (lane < RcEmitterCount())
+    {
+        const RcEmitter em = RcLoadEmitter(lane);
+        const float3 size = float3(dot(em.axis[0], em.axis[0]), dot(em.axis[1], em.axis[1]), dot(em.axis[2], em.axis[2]));
+        axis = size.x < size.y ? 0u : 1u;
+        if (size.z < size[axis]) axis = 2u;
+        const float other = min(size[(axis + 1u) % 3u], size[(axis + 2u) % 3u]);
+        if (size[axis] >= 1e-12f && size[axis] <= other * 0.0625f)
+        {
+            const uint key = gState[RC_TABLE + slot];
+            const float stepSize = rcSpacing * (float)(1u << (key & 3u));
+            float3 cell = (float3)RcKeyCoord(key) + RC_SHIFT + 0.5f;
+            const float3 period = float3(2048.0f, 256.0f, 2048.0f);
+            cell += round((rcCamera / stepSize - cell) / period) * period;
+            power = RcEmitterPower(em, cell * stepSize);
+        }
+    }
+    gsPower[lane] = power;
+    gsAxis[lane] = axis;
+}
+void RcUpdateGuide(uint slot, uint count)
+{
+    uint best = 0u;
+    [loop] for (uint i = 1u; i < count; ++i)
+        if (gsPower[i] > gsPower[best]) best = i;
+    const uint at = RcGuide(slot);
+    const uint instance = count > 0u && gsPower[best] > 0.0f ? gWork[RC_EMITTER_LIST + best * RC_EMITTER_WORDS] : RC_NONE;
+    float4 rate = 0.5f, confidence = 0.0f;
+    if (instance != RC_NONE && instance == gState[at] && gsAxis[best] == gState[at + 1u])
+    {
+        const float4 old = RcBytes(gState[at + 2u]) / 255.0f;
+        const float4 kept = floor(RcBytes(gState[at + 3u]) * min(rcDecay, 0.95f));
+        uint4 samples;
+        [unroll] for (uint j = 0u; j < 4u; ++j)
+            samples[j] = gWork[RcTrials(slot) + j];
+        const float4 total = kept + float4(samples & 65535u);
+        rate = (old * kept + float4(samples >> 16u)) / max(total, 1.0f);
+        confidence = min(total, 64.0f);
+    }
+    gState[at] = instance;
+    gState[at + 1u] = gsAxis[best];
+    gState[at + 2u] = RcPackBytes(rate * 255.0f);
+    gState[at + 3u] = RcPackBytes(confidence);
+}
 groupshared float4 gsAim[RC_NEE_SAMPLES];      // direction, 1 / the texels that could aim this way
 groupshared float3 gsNormal[RC_NEE_SAMPLES];
 groupshared float3 gsLight[RC_NEE_SAMPLES];
@@ -975,6 +1156,8 @@ void main(uint3 gid : SV_GroupID, uint thread : SV_GroupIndex)
     // Without emitters every sample is dark (RC_TRACE does not write them): the frame
     // adds nothing but its weight, so the history fades as with dark samples.
     const uint lit = RcEmitterCount() > 0u ? samples : 0u;
+    if (used && rcSampling != 0u)
+        RcGuideCandidate(slot, thread); // shared data ready at the first barrier below
     [unroll] for (uint h = 0u; h < RC_NEE_SAMPLES / 64u; ++h)
     {
         const uint k = thread + h * 64u;
@@ -1004,6 +1187,8 @@ void main(uint3 gid : SV_GroupID, uint thread : SV_GroupIndex)
     GroupMemoryBarrierWithGroupSync();
     if (!used)
         return;   // after the barriers
+    if (thread == 0u && rcSampling != 0u)
+        RcUpdateGuide(slot, RcEmitterCount());
     const uint key = gState[RC_TABLE + RC_POOL_BASE[0] + slot];
     const float2 oct = (float2(thread & 7u, thread >> 3u) + 0.5f) / 4.0f - 1.0f;
     float3 n = float3(oct, 1.0f - abs(oct.x) - abs(oct.y));
@@ -1045,12 +1230,13 @@ void main(uint3 id : SV_DispatchThreadID)
     const uint originSlot = gState[RcTableIndex(originCell, 0u, lod)];
     if (originSlot == 0u || originSlot == RC_NONE)
         return;
-    uint slot = originSlot - 1u;
+    const uint slot = originSlot - 1u;
     // q_ray: one ray over the hemisphere.
     const float rayDensity = 1.0f / (2.0f * SC_PI);
-    // The place of the ray in the sequence of the probe of the last cascade above it.
+    // A workgroup can change which texel gets which index, but the
+    // probe's range is stable for the same spatial distribution of rays.
     uint ray;
-    InterlockedAdd(gWork[RcInfo(0u, slot) + 3u], 1u, ray);
+    InterlockedAdd(gWork[RcInfo(0u, slot) + 1u], 1u, ray);
 
     // The aimed sample of this texel, for the probes of cascade 0 of its LODs (RC_EMISSIVE
     // sums them).
@@ -1099,18 +1285,48 @@ void main(uint3 id : SV_DispatchThreadID)
             }
             const RcEmitter em = RcLoadEmitter(chosen);
             const float chance = power[chosen] / max(total, 1e-12f);
-            const float3 p = RcSampleBox(em, float3(RcHash(seed ^ 0x68bc21ebu), RcHash(seed ^ 0x02e5be93u), RcHash(seed ^ 0x967a889bu)));
+            const RcProposal proposal = RcProposalFor(em, slot, ao, n);
+            uint quadrant;
+            float3 original;
+            const float3 random = float3(RcHash(seed ^ 0x68bc21ebu), RcHash(seed ^ 0x02e5be93u), RcHash(seed ^ 0x967a889bu));
+            const float3 p = RcSampleBox(em, random, proposal, quadrant, original);
+            // At grazing edges floating point slab tests occasionally reject the
+            // original point. Never spend a ray the uniform sampler would skip.
+            const bool guided = quadrant < 4u && any(proposal.mass != 0.25f);
+            bool allowed = true;
+            if (guided)
+            {
+                RcProposal uniformBox;
+                uniformBox.axis = 3u;
+                uniformBox.mass = 0.25f;
+                const float3 before = normalize(original - ao);
+                allowed = dot(before, n) > 0.0f && chance * RcBoxPdf(em, ao, before, uniformBox) > 0.0f;
+            }
             const float3 d = normalize(p - ao);
-            const float aimed = chance * RcBoxPdf(em, ao, d);   // RcAimedDensity
+            const float aimed = chance * RcBoxPdf(em, ao, d, proposal);   // RcAimedDensity
             const float rays = rayDensity;   // as RcHitRadiance, so that both weights add up to one
             TraceHit aimHit;
             TraceStats aimStats = TraceStatsZero();
             // Behind the texel it could not aim (RC_EMISSIVE does not count it for that way).
-            if (aimed > 0.0f && dot(d, n) > 0.0f && TraceClosest(ao, d, 0.0f, 1e30f, scTlasNodeCount, aimHit, aimStats) && aimHit.instance == em.instance)
+            if (allowed && aimed > 0.0f && dot(d, n) > 0.0f)
             {
-                // Balance heuristic: f / (q_nee + q_ray).
-                light = ScPackRgb9e5(em.emission / (aimed + rays));
-                direction = RcPackDirection(d);
+                const bool found = TraceClosest(ao, d, 0.0f, 1e30f, scTlasNodeCount, aimHit, aimStats) && aimHit.instance == em.instance;
+                // Only the primary probe learns. Both LODs still share this one ray.
+                // At most 128 trials per probe, so the two half words cannot carry.
+                if (quadrant < 4u && places[0] < RC_NEE_SAMPLES)
+                    InterlockedAdd(gWork[RcTrials(slot) + quadrant], found ? 65537u : 1u);
+                if (rcStats != 0u || rcSampling == 1u)
+                {
+                    InterlockedAdd(gWork[RC_STAT_AIMED], 1u);
+                    if (found) InterlockedAdd(gWork[RC_STAT_HITS], 1u);
+                    if (guided) InterlockedAdd(gWork[RC_STAT_GUIDED], 1u);
+                }
+                if (found)
+                {
+                    // Balance heuristic: f / (q_nee + q_ray).
+                    light = ScPackRgb9e5(em.emission / (aimed + rays));
+                    direction = RcPackDirection(d);
+                }
             }
         }
         // Without emitters RC_EMISSIVE needs the number of samples only (word 7 of the
@@ -1125,30 +1341,20 @@ void main(uint3 id : SV_DispatchThreadID)
                 gBins[at + 2u] = normal;
             }
     }
-    // The slot of the last cascade is not needed to form the ray index.
-    [unroll] for (uint level = 0u; level < RC_CASCADES - 1u; ++level)
-    {
-        if (slot == RC_NONE)
-            break;
-        const uint info = RcInfo(level, slot);
-        ray += gWork[info + 1u];
-        if (level + 2u < RC_CASCADES)
-            slot = gWork[info + 2u];
-    }
     const int3 top = originCell >> 3;
     ray += (uint)(top.x * 7919 + top.y * 104729 + top.z * 1299709 + 40000000) + rcFrame * 9973u;
     // R2 sequence, in 32-bit fractions.
     const float2 u0 = float2(uint2(ray * 3242174889u, ray * 2447445414u) >> 8u) / 16777216.0f;
-    float3 dir = RcDirection(u0);
-    if (dot(dir, n) < 0.0f)
-        dir = -dir;
-    const float2 u = RcDirectionUv(dir);
+    float3 dir;
+    const float2 u = RcFoldRay(u0, n, dir);
     const float3 o = P + n * max(0.005f, 0.002f * viewDepth);
 
     float3 light;
     float t = 1e30f;
     TraceHit hit;
     TraceStats stats = TraceStatsZero();
+    if (rcStats != 0u || rcSampling == 1u)
+        InterlockedAdd(gWork[RC_STAT_HEMISPHERE], 1u);
     if (TraceClosest(o, dir, 0.0f, 1e30f, scTlasNodeCount, hit, stats))
     {
         t = hit.t;
@@ -1156,7 +1362,7 @@ void main(uint3 id : SV_DispatchThreadID)
         uint at = 0u;
         [unroll] for (uint i = 0u; i < RC_CASCADES - 1u; ++i)
             at += m > RcEnd(i) ? 1u : 0u;
-        light = RcHitRadiance(o, dir, hit, sqrt(4.0f * SC_PI / (float)RcDirections(at)), rayDensity);
+        light = RcHitRadiance(o, dir, hit, sqrt(4.0f * SC_PI / (float)RcDirections(at)), rayDensity, originSlot - 1u, P + n * RC_ORIGIN_LIFT, n);
     }
     else
         light = ScFarFieldIrradiance(o + dir * 1e4f, dir, true) * (1.0f / SC_PI);
@@ -1223,7 +1429,6 @@ void main(uint3 id : SV_DispatchThreadID)
     float3 light = float3(gBins[bin * 4u], gBins[bin * 4u + 1u], gBins[bin * 4u + 2u]) / RC_SCALE;
     float passed = (float)(packed >> 16u);
     float rays = (float)(packed & 0xFFFFu);
-    const uint key = gState[RC_TABLE + RC_POOL_BASE[rcCascade] + slot];
     const bool withDepth = rcCascade + 1u < RC_CASCADES;
     const uint frameRays = withDepth ? gBins[RC_FRAME_DEPTH + bin * 2u + 1u] : 0u;
     float depthSum = withDepth ? (float)gBins[RC_FRAME_DEPTH + bin * 2u] * 0.01f : 0.0f;
@@ -1237,23 +1442,20 @@ void main(uint3 id : SV_DispatchThreadID)
         if (withDepth)
             InterlockedMax(gWork[RC_STAT_DEPTH_RAYS], frameRays);
     }
-    if (rcDecay > 0.0f)
+    const uint old = gWork[RcInfo(rcCascade, slot) + 3u];
+    if (old != RC_NONE)
     {
-        // The same probe in the last frame, if it had one.
-        const uint old = gLast[RcTableIndex(RcKeyCoord(key), rcCascade, key & 3u)];
-        if (old != 0u && old != RC_NONE && gLast[RC_TABLE + RC_POOL_BASE[rcCascade] + old - 1u] == key)
-        {
-            const uint at = RC_SUMS + (RC_BIN_BASE[rcCascade] + (old - 1u) * directions + id.x % directions) * 2u;
-            const uint counts = gLast[at + 1u];
-            const float oldRays = f16tof32(counts >> 16u) * rcDecay;
-            light += ScUnpackRgb9e5(gLast[at]) * oldRays;
-            passed += f16tof32(counts) * oldRays;
-            rays += oldRays;
-            const uint oldDepth = withDepth ? gLast[RC_DEPTHS + RC_BIN_BASE[rcCascade] + (old - 1u) * directions + id.x % directions] : 0u;
-            const float oldWeight = f16tof32(oldDepth >> 16u) * rcDecay;
-            depthSum += f16tof32(oldDepth) * oldWeight;
-            depthWeight += oldWeight;
-        }
+        const uint previousBin = RC_BIN_BASE[rcCascade] + old * directions + id.x % directions;
+        const uint at = RC_SUMS + previousBin * 2u;
+        const uint counts = gLast[at + 1u];
+        const float oldRays = f16tof32(counts >> 16u) * rcDecay;
+        light += ScUnpackRgb9e5(gLast[at]) * oldRays;
+        passed += f16tof32(counts) * oldRays;
+        rays += oldRays;
+        const uint oldDepth = withDepth ? gLast[RC_DEPTHS + previousBin] : 0u;
+        const float oldWeight = f16tof32(oldDepth >> 16u) * rcDecay;
+        depthSum += f16tof32(oldDepth) * oldWeight;
+        depthWeight += oldWeight;
     }
     const float share = 1.0f / max(rays, 1e-6f);
     const uint to = RC_SUMS + bin * 2u;

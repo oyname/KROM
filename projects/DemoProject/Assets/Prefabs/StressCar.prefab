@@ -1,0 +1,92 @@
+{
+  "type": "KromPrefab",
+  "version": 2,
+  "name": "StressCar",
+  "rootIndex": 0,
+  "records": [
+    {
+      "id": "legacy-0",
+      "sourceGuid": "prefab-stresscar-1",
+      "name": "StressCar",
+      "parentIndex": -1,
+      "localPosition": [
+        0,
+        0,
+        0
+      ],
+      "localRotation": [
+        0,
+        0,
+        0,
+        1
+      ],
+      "localScale": [
+        1,
+        1,
+        1
+      ],
+      "inheritParentScale": true,
+      "meshVisible": true,
+      "castShadows": true,
+      "receiveShadows": true,
+      "layerMask": 1,
+      "materialSubmeshIndex": 0,
+      "active": true,
+      "addBounds": false,
+      "addObb": false,
+      "playAnimation": false,
+      "loopAnimation": true,
+      "scripts": [
+        {
+          "class": "StressSpin",
+          "fields": []
+        }
+      ]
+    },
+    {
+      "id": "legacy-1",
+      "sourceGuid": "prefab-stresscar-2",
+      "name": "Model",
+      "parentIndex": 0,
+      "localPosition": [
+        0.0,
+        -0.034713,
+        -0.079336
+      ],
+      "localRotation": [
+        0,
+        0,
+        0,
+        1
+      ],
+      "localScale": [
+        0.19,
+        0.19,
+        0.19
+      ],
+      "inheritParentScale": true,
+      "meshVisible": true,
+      "castShadows": true,
+      "receiveShadows": true,
+      "layerMask": 1,
+      "materialSubmeshIndex": 0,
+      "meshAssetPath": "Models/car.glb#mesh/0",
+      "materialAssetPath": "Materials/Rot.mat",
+      "active": true,
+      "addBounds": true,
+      "boundsCenterLocal": [
+        0,
+        0.1827,
+        0.417559
+      ],
+      "boundsExtentsLocal": [
+        3.00486,
+        1.72006,
+        5.96111
+      ],
+      "addObb": false,
+      "playAnimation": false,
+      "loopAnimation": true
+    }
+  ]
+}

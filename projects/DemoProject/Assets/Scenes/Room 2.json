@@ -1,84 +1,24 @@
 
 {
   "scene": "EditorScene",
-  "entityCount": 98,
+  "entityCount": 99,
   "entities": [
     {
-      "entityId": 3336,
-      "entityIndex": 13,
-      "entityGeneration": 8,
+      "entityId": 258,
+      "entityIndex": 1,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
-          "name": "wuerfel Kopie"
+          "name": "mixamorig:LeftHandRing3"
         },
         {
           "type": "GuidComponent",
-          "guid": "prefab-484320368658000-1"
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-9.07995, 1.49, -16.19],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [0.0001, 3.02, 0.48],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0, 0, 0],
-          "extentsLocal": [0.5, 0.5, 0.5]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "slots": [
-            {
-              "submeshIndex": 0,
-              "materialAssetPath": "Materials/Rot.mat"
-            }
-          ]
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-0"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 6
-        }
-      ]
-    },
-    {
-      "entityId": 3848,
-      "entityIndex": 15,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "mixamorig:LeftUpLeg"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-161"
+          "guid": "prefab-238724135946100-119"
         },
         {
           "type": "ParentComponent",
-          "parentId": 17416
+          "parentId": 15618
         },
         {
           "type": "ActiveComponent",
@@ -86,8 +26,8 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [9.12387, -6.65718, -0.055403],
-          "localRotation": [-0.163415, -0.286511, -0.943925, 0.0145966],
+          "localPosition": [-3.73477e-06, 3.30733, 1.39646e-06],
+          "localRotation": [0.0433054, 1.38724e-07, -0.00522592, 0.999048],
           "localScale": [1, 1, 1],
           "inheritParentScale": true
         },
@@ -97,18 +37,186 @@
         },
         {
           "type": "PrefabSourceComponent",
-          "recordId": "legacy-58"
+          "recordId": "legacy-16"
         },
         {
           "type": "EditorHierarchyComponent",
-          "order": 1
+          "order": 0
         }
       ]
     },
     {
-      "entityId": 4105,
-      "entityIndex": 16,
-      "entityGeneration": 9,
+      "entityId": 514,
+      "entityIndex": 2,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "mixamorig:RightHandRing2"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-144"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 11266
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-3.51023e-06, 3.60119, -1.1427e-06],
+          "localRotation": [0.086515, 1.50837e-07, 0.0105436, 0.996195],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-41"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 770,
+      "entityIndex": 3,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "mixamorig:RightUpLeg"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-166"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 2306
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-9.12503, -6.6556, -0.0553527],
+          "localRotation": [0.179858, -0.101688, -0.978065, 0.0264422],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-63"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 2
+        }
+      ]
+    },
+    {
+      "entityId": 1026,
+      "entityIndex": 4,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "mixamorig:RightHandMiddle4"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-138"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 22274
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [2.49713e-05, 3.68018, -3.7898e-06],
+          "localRotation": [-5.08366e-05, -0.00669516, -0.00170831, 0.999976],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-35"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 1282,
+      "entityIndex": 5,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "mixamorig:Spine1"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-155"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 9474
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [4.45563e-10, 11.732, 1.06736e-08],
+          "localRotation": [0.0258944, 0.0270736, -0.0120368, 0.999225],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-52"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 1538,
+      "entityIndex": 6,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -120,7 +228,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 3848
+          "parentId": 3842
         },
         {
           "type": "ActiveComponent",
@@ -148,21 +256,17 @@
       ]
     },
     {
-      "entityId": 4360,
-      "entityIndex": 17,
-      "entityGeneration": 8,
+      "entityId": 1794,
+      "entityIndex": 7,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
-          "name": "mixamorig:RightHandRing4"
+          "name": "Directional Light"
         },
         {
           "type": "GuidComponent",
-          "guid": "prefab-238724135946100-142"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 10504
+          "guid": "0e0de944-7f70-8b07-14e8-88c15d874386"
         },
         {
           "type": "ActiveComponent",
@@ -170,104 +274,56 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [2.2441e-05, 3.66011, 6.32786e-06],
-          "localRotation": [-6.06572e-05, -0.00761346, -0.000300362, 0.999971],
-          "localScale": [1, 1, 1],
+          "localPosition": [0, 6.13535, -1.08183],
+          "localRotation": [-0.382683, 0, 0, 0.92388],
+          "localScale": [1.00027, 1.00035, 1.00052],
           "inheritParentScale": true
         },
         {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-39"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 4616,
-      "entityIndex": 18,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Alpha_Surface"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-169"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 15624
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [0, 2.08644e-05, 44.0057],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 0.999929, 0.999929],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [-1.37091e-06, 0.902265, 0.0216234],
-          "extentsLocal": [0.973425, 0.902367, 0.182134]
-        },
-        {
-          "type": "SkinComponent",
-          "skeletonAssetPath": "Models/ybotanim.glb#skeleton/0"
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/ybotanim.glb#mesh/1",
-          "visible": true,
+          "type": "LightComponent",
+          "lightType": 0,
+          "color": [0.953307, 0.699945, 0.456252],
+          "intensity": 2,
+          "range": 100,
+          "spotInnerDeg": 18,
+          "spotOuterDeg": 35,
           "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "materialAssetPath": "Models/ybotanim.glb#material/1"
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-66"
+          "layerMask": 4294967295,
+          "shadowEnabled": true,
+          "shadowFilter": 2,
+          "shadowResolution": 4096,
+          "shadowBias": 0.0005,
+          "shadowNormalBiasTexels": 1,
+          "shadowMaxDistance": 15,
+          "shadowStrength": 1,
+          "shadowCascadeCount": 4,
+          "shadowCascadeLambda": 0.4,
+          "shadowLightSize": 0,
+          "contactShadows": true,
+          "shadowMethod": 0
         },
         {
           "type": "EditorHierarchyComponent",
-          "order": 2
+          "order": 0
         }
       ]
     },
     {
-      "entityId": 4872,
-      "entityIndex": 19,
-      "entityGeneration": 8,
+      "entityId": 2050,
+      "entityIndex": 8,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
-          "name": "mixamorig:LeftHandPinky4"
+          "name": "mixamorig:LeftForeArm"
         },
         {
           "type": "GuidComponent",
-          "guid": "prefab-238724135946100-122"
+          "guid": "prefab-238724135946100-127"
         },
         {
           "type": "ParentComponent",
-          "parentId": 22024
+          "parentId": 2562
         },
         {
           "type": "ActiveComponent",
@@ -275,8 +331,8 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-1.87397e-06, 2.92387, 1.06887e-05],
-          "localRotation": [-2.87117e-06, 0.00409959, -0.000575393, 0.999991],
+          "localPosition": [6.32774e-06, 27.4047, -4.05361e-06],
+          "localRotation": [6.46046e-07, -5.03111e-08, 0.167502, 0.985872],
           "localScale": [1, 1, 1],
           "inheritParentScale": true
         },
@@ -286,7 +342,7 @@
         },
         {
           "type": "PrefabSourceComponent",
-          "recordId": "legacy-19"
+          "recordId": "legacy-24"
         },
         {
           "type": "EditorHierarchyComponent",
@@ -295,9 +351,177 @@
       ]
     },
     {
-      "entityId": 5128,
-      "entityIndex": 20,
-      "entityGeneration": 8,
+      "entityId": 2306,
+      "entityIndex": 9,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "mixamorig:Hips"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-167"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 13058
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-6.57917, -8.73333, -99.1365],
+          "localRotation": [-0.679689, -0.0231379, 0.0356781, 0.732267],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-64"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 2562,
+      "entityIndex": 10,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "mixamorig:LeftArm"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-128"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 20994
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [3.21035e-06, 12.9223, 6.01365e-06],
+          "localRotation": [0.339997, 0.370987, 0.415783, 0.757559],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-25"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 2818,
+      "entityIndex": 11,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "mixamorig:RightToeBase"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-163"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 7938
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-1.00972e-06, 15.7216, -1.29399e-07],
+          "localRotation": [0.227709, 0.0321196, 0.0152579, 0.97308],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-60"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 3074,
+      "entityIndex": 12,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "mixamorig:LeftHandIndex1"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-113"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 11522
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-2.82204, 12.2666, 0.231831],
+          "localRotation": [0.0865277, -1.86684e-08, -0.0104425, 0.996195],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-10"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 1
+        }
+      ]
+    },
+    {
+      "entityId": 3330,
+      "entityIndex": 13,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -309,7 +533,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 11784
+          "parentId": 8706
         },
         {
           "type": "ActiveComponent",
@@ -363,1325 +587,9 @@
       ]
     },
     {
-      "entityId": 5384,
-      "entityIndex": 21,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "mixamorig:RightHandPinky4"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-146"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 27400
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-1.86168e-06, 2.92388, 8.83446e-06],
-          "localRotation": [-8.30082e-05, -0.00849884, 0.0022062, 0.999961],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-43"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 5640,
-      "entityIndex": 22,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "mixamorig:RightHandRing2"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-144"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 9480
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-3.51023e-06, 3.60119, -1.1427e-06],
-          "localRotation": [0.086515, 1.50837e-07, 0.0105436, 0.996195],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-41"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 5896,
-      "entityIndex": 23,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "mixamorig:LeftToeBase"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-158"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 6152
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [1.03802e-07, 15.7216, 1.55471e-06],
-          "localRotation": [0.227692, -0.0325216, -0.0153655, 0.973069],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-55"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 6152,
-      "entityIndex": 24,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "mixamorig:LeftFoot"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-159"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 4105
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [1.5606e-06, 42.099, 5.45642e-07],
-          "localRotation": [0.551845, -0.0210625, -0.0292962, 0.833166],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-56"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 6408,
-      "entityIndex": 25,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Steine Wand West"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-41123907837300-2"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 11784
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-9.54, 1.39, -15.5],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [0.92, 3.5, 10],
-          "inheritParentScale": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0, 0, 0],
-          "extentsLocal": [0.5, 0.5, 0.5]
-        },
-        {
-          "type": "ColliderComponent",
-          "showInEditor": true,
-          "shapes": [
-            {
-              "shape": 0,
-              "centerOffset": [0, 0, 0],
-              "orientation": [0, 0, 0, 1],
-              "halfExtents": [0.5, 0.5, 0.5]
-            }
-          ]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "slots": [
-            {
-              "submeshIndex": 0,
-              "materialAssetPath": "Materials/Material_Boden.mat"
-            }
-          ]
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 3
-        }
-      ]
-    },
-    {
-      "entityId": 6664,
-      "entityIndex": 26,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Rampe"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "25902630-f22e-5c21-adf7-634e2ecb441a"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 11784
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-6, 0.6542, -1.5287],
-          "localRotation": [0.145213, 0, 0, 0.9894],
-          "localScale": [2, 0.2, 5.2202],
-          "inheritParentScale": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0, 0, 0],
-          "extentsLocal": [0.5, 0.5, 0.5]
-        },
-        {
-          "type": "ColliderComponent",
-          "showInEditor": true,
-          "shapes": [
-            {
-              "shape": 0,
-              "centerOffset": [0, 0, 0],
-              "orientation": [0, 0, 0, 1],
-              "halfExtents": [0.5, 0.5, 0.5]
-            }
-          ]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "slots": [
-            {
-              "submeshIndex": 0,
-              "materialAssetPath": "Materials/Testraum/Rampe.mat"
-            }
-          ]
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 15
-        }
-      ]
-    },
-    {
-      "entityId": 6920,
-      "entityIndex": 27,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "mixamorig:RightHandMiddle1"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-141"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 20744
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [2.04149e-05, 12.7755, 7.53092e-06],
-          "localRotation": [0.0865161, 1.18934e-07, 0.0105431, 0.996195],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-38"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 2
-        }
-      ]
-    },
-    {
-      "entityId": 7176,
-      "entityIndex": 28,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "mixamorig:LeftHandPinky1"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-125"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 15112
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [4.72583, 10.9082, 0.22614],
-          "localRotation": [0.0820371, 0.00310732, -0.0456742, 0.995577],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-22"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 4
-        }
-      ]
-    },
-    {
-      "entityId": 7432,
-      "entityIndex": 29,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "mixamorig:LeftHandMiddle3"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-115"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 7688
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [3.04866e-05, 3.45976, 8.0635e-06],
-          "localRotation": [0.0433058, 1.35826e-08, -0.00522616, 0.999048],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-12"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 7688,
-      "entityIndex": 30,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "mixamorig:LeftHandMiddle2"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-116"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 18952
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [2.49929e-08, 3.61397, -7.05804e-07],
-          "localRotation": [0.086667, -9.90693e-08, -0.010459, 0.996182],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-13"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 7944,
-      "entityIndex": 31,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "mixamorig:LeftHandThumb2"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-108"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 8968
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [5.00679e-06, 4.74499, 3.0506e-06],
-          "localRotation": [-0.0351113, -0.0274149, -0.155407, 0.986846],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-5"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 8200,
-      "entityIndex": 32,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "mixamorig:LeftToe_End"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-157"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 5896
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [2.23517e-07, 10, 5.96045e-08],
-          "localRotation": [1.66183e-08, 4.26371e-08, -5.0517e-08, 1],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-54"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 8456,
-      "entityIndex": 33,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "mixamorig:RightHandIndex1"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-137"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 20744
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [2.82204, 12.2666, 0.231836],
-          "localRotation": [0.0865149, 7.44106e-08, 0.0105431, 0.996195],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-34"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 1
-        }
-      ]
-    },
-    {
-      "entityId": 8712,
-      "entityIndex": 34,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "mixamorig:RightHandThumb3"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-131"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 24328
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-2.86104e-06, 4.38214, -7.02251e-06],
-          "localRotation": [-0.0319895, 0.0135191, 0.033406, 0.998838],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-28"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 8968,
-      "entityIndex": 35,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "mixamorig:LeftHandThumb1"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-109"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 15112
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-3.00297, 3.78882, 2.16716],
-          "localRotation": [0.18037, -0.0815543, 0.11372, 0.973593],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-6"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 9224,
-      "entityIndex": 36,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Wand Nord Sturz"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "52eaa6f9-4b7f-54d4-9df0-df816d975235"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 11784
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [0, 3.5, -10.25],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [2, 1, 0.5],
-          "inheritParentScale": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0, 0, 0],
-          "extentsLocal": [0.5, 0.5, 0.5]
-        },
-        {
-          "type": "ColliderComponent",
-          "showInEditor": true,
-          "shapes": [
-            {
-              "shape": 0,
-              "centerOffset": [0, 0, 0],
-              "orientation": [0, 0, 0, 1],
-              "halfExtents": [0.5, 0.5, 0.5]
-            }
-          ]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "slots": [
-            {
-              "submeshIndex": 0,
-              "materialAssetPath": "Materials/Weiss.mat"
-            }
-          ]
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 13
-        }
-      ]
-    },
-    {
-      "entityId": 9480,
-      "entityIndex": 37,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "mixamorig:RightHandRing1"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-145"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 20744
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-2.21663, 12.147, -0.00998239],
-          "localRotation": [0.0865163, 1.69564e-07, 0.010544, 0.996195],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-42"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 3
-        }
-      ]
-    },
-    {
-      "entityId": 9736,
-      "entityIndex": 38,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "mixamorig:LeftHandIndex4"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-110"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 21768
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [5.88777e-08, 3.07801, -1.39685e-06],
-          "localRotation": [2.384e-06, 0.00400152, 2.26979e-05, 0.999992],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-7"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 9992,
-      "entityIndex": 39,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "mixamorig:RightHandThumb1"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-133"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 20744
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [3.00297, 3.7888, 2.16716],
-          "localRotation": [0.176007, 0.082571, -0.115249, 0.974126],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-30"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 10248,
-      "entityIndex": 40,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Stufe 4"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "5a71ac6e-84fc-5e71-b437-b415fcb562f6"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 11784
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [6, 0.6, -3.7],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [2, 1.2, 0.6],
-          "inheritParentScale": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0, 0, 0],
-          "extentsLocal": [0.5, 0.5, 0.5]
-        },
-        {
-          "type": "ColliderComponent",
-          "showInEditor": true,
-          "shapes": [
-            {
-              "shape": 0,
-              "centerOffset": [0, 0, 0],
-              "orientation": [0, 0, 0, 1],
-              "halfExtents": [0.5, 0.5, 0.5]
-            }
-          ]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "slots": [
-            {
-              "submeshIndex": 0,
-              "materialAssetPath": "Materials/Testraum/Rampe.mat"
-            }
-          ]
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 10504,
-      "entityIndex": 41,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "mixamorig:RightHandRing3"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-143"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 5640
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [2.48921e-06, 3.3073, -3.09893e-06],
-          "localRotation": [0.0432989, 1.9256e-07, 0.00527681, 0.999048],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-40"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 10760,
-      "entityIndex": 42,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "mixamorig:LeftForeArm"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-127"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 17672
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [6.32774e-06, 27.4047, -4.05361e-06],
-          "localRotation": [6.46046e-07, -5.03111e-08, 0.167502, 0.985872],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-24"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 11016,
-      "entityIndex": 43,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Steine Wand West Kopie"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-41123907837300-3"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 11784
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [9.53, 1.39, -15.5],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [0.92, 3.5, 10],
-          "inheritParentScale": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0, 0, 0],
-          "extentsLocal": [0.5, 0.5, 0.5]
-        },
-        {
-          "type": "ColliderComponent",
-          "showInEditor": true,
-          "shapes": [
-            {
-              "shape": 0,
-              "centerOffset": [0, 0, 0],
-              "orientation": [0, 0, 0, 1],
-              "halfExtents": [0.5, 0.5, 0.5]
-            }
-          ]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "slots": [
-            {
-              "submeshIndex": 0,
-              "materialAssetPath": "Materials/Material_Boden.mat"
-            }
-          ]
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 4
-        }
-      ]
-    },
-    {
-      "entityId": 11272,
-      "entityIndex": 44,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "mixamorig:RightToeBase"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-163"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 14088
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-1.00972e-06, 15.7216, -1.29399e-07],
-          "localRotation": [0.227709, 0.0321196, 0.0152579, 0.97308],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-60"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 11528,
-      "entityIndex": 45,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "mixamorig:LeftHandPinky2"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-124"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 7176
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [1.41078e-06, 4.13665, -5.65261e-07],
-          "localRotation": [0.090909, 0.00310663, 0.0248029, 0.995545],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-21"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 11784,
-      "entityIndex": 46,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Szene"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "695917ca-28bd-66aa-7356-ad70bf347e8a"
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "FolderComponent"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 1
-        }
-      ]
-    },
-    {
-      "entityId": 12040,
-      "entityIndex": 47,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Wand West"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "92dee6b4-1ab7-52f7-8dc5-4e76f4c5f7a8"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 11784
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-10.25, 2, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [0.5, 4, 21],
-          "inheritParentScale": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0, 0, 0],
-          "extentsLocal": [0.5, 0.5, 0.5]
-        },
-        {
-          "type": "ColliderComponent",
-          "showInEditor": true,
-          "shapes": [
-            {
-              "shape": 0,
-              "centerOffset": [0, -0.205929, 0],
-              "orientation": [0, 0, 0, 1],
-              "halfExtents": [0.5, 0.294071, 0.5]
-            }
-          ]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "slots": [
-            {
-              "submeshIndex": 0,
-              "materialAssetPath": "Materials/Testraum/Wand.mat"
-            }
-          ]
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 9
-        }
-      ]
-    },
-    {
-      "entityId": 12296,
-      "entityIndex": 48,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "mixamorig:LeftHandThumb4"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-106"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 14600
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-5.16267e-06, 3.4591, -2.66619e-05],
-          "localRotation": [0.00914624, 0.125638, 0.0720726, 0.989412],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-3"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 12552,
-      "entityIndex": 49,
-      "entityGeneration": 8,
+      "entityId": 3586,
+      "entityIndex": 14,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -1693,7 +601,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 11784
+          "parentId": 8706
         },
         {
           "type": "ActiveComponent",
@@ -1747,9 +655,51 @@
       ]
     },
     {
-      "entityId": 12808,
-      "entityIndex": 50,
-      "entityGeneration": 8,
+      "entityId": 3842,
+      "entityIndex": 15,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "mixamorig:LeftUpLeg"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-161"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 2306
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [9.12387, -6.65718, -0.055403],
+          "localRotation": [-0.163415, -0.286511, -0.943925, 0.0145966],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-58"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 1
+        }
+      ]
+    },
+    {
+      "entityId": 4098,
+      "entityIndex": 16,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -1761,7 +711,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 6920
+          "parentId": 14594
         },
         {
           "type": "ActiveComponent",
@@ -1789,21 +739,21 @@
       ]
     },
     {
-      "entityId": 13064,
-      "entityIndex": 51,
-      "entityGeneration": 8,
+      "entityId": 4354,
+      "entityIndex": 17,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
-          "name": "mixamorig:LeftHandMiddle4"
+          "name": "mixamorig:LeftHandPinky1"
         },
         {
           "type": "GuidComponent",
-          "guid": "prefab-238724135946100-114"
+          "guid": "prefab-238724135946100-125"
         },
         {
           "type": "ParentComponent",
-          "parentId": 7432
+          "parentId": 11522
         },
         {
           "type": "ActiveComponent",
@@ -1811,8 +761,8 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-3.20397e-05, 3.68018, 3.61469e-06],
-          "localRotation": [-1.14595e-06, 0.0045795, -0.000654135, 0.999989],
+          "localPosition": [4.72583, 10.9082, 0.22614],
+          "localRotation": [0.0820371, 0.00310732, -0.0456742, 0.995577],
           "localScale": [1, 1, 1],
           "inheritParentScale": true
         },
@@ -1822,635 +772,7 @@
         },
         {
           "type": "PrefabSourceComponent",
-          "recordId": "legacy-11"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 13320,
-      "entityIndex": 52,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Plattform West"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "a84c9de2-c593-549e-bb49-61cc4405b032"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 11784
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-6, 0.75, -6],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [4, 1.5, 4],
-          "inheritParentScale": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0, 0, 0],
-          "extentsLocal": [0.5, 0.5, 0.5]
-        },
-        {
-          "type": "ColliderComponent",
-          "showInEditor": true,
-          "shapes": [
-            {
-              "shape": 0,
-              "centerOffset": [0, 0, 0],
-              "orientation": [0, 0, 0, 1],
-              "halfExtents": [0.5, 0.5, 0.5]
-            }
-          ]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "slots": [
-            {
-              "submeshIndex": 0,
-              "materialAssetPath": "Materials/Testraum/Rampe.mat"
-            }
-          ]
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 14
-        }
-      ]
-    },
-    {
-      "entityId": 13576,
-      "entityIndex": 53,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "mixamorig:Neck"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-105"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 26632
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [2.54798e-05, 15.0278, 0.877908],
-          "localRotation": [-0.0799645, -0.00429251, 0.00807375, 0.996756],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-2"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 13832,
-      "entityIndex": 54,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "mixamorig:RightShoulder"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-153"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 26632
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-6.10569, 9.10636, 0.75707],
-          "localRotation": [0.512456, -0.505329, 0.576688, 0.386603],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-50"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 2
-        }
-      ]
-    },
-    {
-      "entityId": 14088,
-      "entityIndex": 55,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "mixamorig:RightFoot"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-164"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 25096
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-6.93404e-07, 42.099, 2.83779e-07],
-          "localRotation": [0.663834, -0.0193855, -0.0397794, 0.74657],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-61"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 14344,
-      "entityIndex": 56,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "mixamorig:Spine"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-156"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 17416
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [0.000860739, 9.92345, -1.22733],
-          "localRotation": [-0.0163093, 0.0337502, 0.000554414, 0.999297],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-53"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 14600,
-      "entityIndex": 57,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "mixamorig:LeftHandThumb3"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-107"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 7944
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [3.21866e-06, 4.38213, 6.43286e-09],
-          "localRotation": [-0.036079, -0.0133921, -0.0495189, 0.998031],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-4"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 14856,
-      "entityIndex": 58,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Wand Nord Rechts"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "c44853b1-1fc4-5896-8f79-f18a0de9af31"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 11784
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [5.5, 2, -10.25],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [9, 4, 0.5],
-          "inheritParentScale": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0, 0, 0],
-          "extentsLocal": [0.5, 0.5, 0.5]
-        },
-        {
-          "type": "ColliderComponent",
-          "showInEditor": true,
-          "shapes": [
-            {
-              "shape": 0,
-              "centerOffset": [0, -0.143057, 0],
-              "orientation": [0, 0, 0, 1],
-              "halfExtents": [0.5, 0.356943, 0.5]
-            }
-          ]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "slots": [
-            {
-              "submeshIndex": 0,
-              "materialAssetPath": "Materials/Weiss.mat"
-            }
-          ]
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 12
-        }
-      ]
-    },
-    {
-      "entityId": 15112,
-      "entityIndex": 59,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "mixamorig:LeftHand"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-126"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 10760
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [2.60122e-07, 27.6145, 5.76459e-06],
-          "localRotation": [0.0484457, -0.398653, 0.137871, 0.905384],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-23"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 15368,
-      "entityIndex": 60,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Wand Ost"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "efe81b08-e54e-574c-b1a1-5eb7020638f4"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 11784
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [10.25, 2, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [0.5, 4, 21],
-          "inheritParentScale": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0, 0, 0],
-          "extentsLocal": [0.5, 0.5, 0.5]
-        },
-        {
-          "type": "ColliderComponent",
-          "showInEditor": true,
-          "shapes": [
-            {
-              "shape": 0,
-              "centerOffset": [0, 0, 0],
-              "orientation": [0, 0, 0, 1],
-              "halfExtents": [0.5, 0.5, 0.5]
-            }
-          ]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "slots": [
-            {
-              "submeshIndex": 0,
-              "materialAssetPath": "Materials/Testraum/Wand.mat"
-            }
-          ]
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 10
-        }
-      ]
-    },
-    {
-      "entityId": 15624,
-      "entityIndex": 61,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "ybotanim"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-170"
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [3.12099e-07, 4.25577e-07, 3.57],
-          "localRotation": [3.09086e-08, -0.707107, 0.707107, 3.09087e-08],
-          "localScale": [0.0100004, 0.00999789, 0.00999791],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "AnimationPlayerComponent",
-          "clipAssetPath": "Models/ybotanim.glb#animation/0",
-          "controllerAssetPath": "Animations/Y Bot Locomotion.animctrl",
-          "playing": true,
-          "looping": true,
-          "speed": 1
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-67"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 2
-        }
-      ]
-    },
-    {
-      "entityId": 15880,
-      "entityIndex": 62,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "mixamorig:RightForeArm"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-151"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 26888
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-1.55726e-07, 27.4047, 2.16601e-06],
-          "localRotation": [2.219e-07, 8.32947e-08, -0.252542, 0.967586],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-48"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 16136,
-      "entityIndex": 63,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "mixamorig:HeadTop_End"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-103"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 21256
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [0.000155469, 18.4747, 6.6364],
-          "localRotation": [7.45058e-09, 1.86246e-09, 2.56114e-09, 1],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-0"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 16392,
-      "entityIndex": 64,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "mixamorig:RightHandPinky1"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-149"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 20744
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-4.72583, 10.9082, 0.22614],
-          "localRotation": [0.086516, 1.26355e-07, 0.0105439, 0.996195],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-46"
+          "recordId": "legacy-22"
         },
         {
           "type": "EditorHierarchyComponent",
@@ -2459,21 +781,21 @@
       ]
     },
     {
-      "entityId": 16648,
-      "entityIndex": 65,
-      "entityGeneration": 8,
+      "entityId": 4610,
+      "entityIndex": 18,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
-          "name": "Boden"
+          "name": "mixamorig:RightHandIndex4"
         },
         {
           "type": "GuidComponent",
-          "guid": "1417cca0-270b-5c11-b374-8b2c752631e9"
+          "guid": "prefab-238724135946100-134"
         },
         {
           "type": "ParentComponent",
-          "parentId": 11784
+          "parentId": 20482
         },
         {
           "type": "ActiveComponent",
@@ -2481,76 +803,8 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [0, -1, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [21, 2, 21],
-          "inheritParentScale": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0, 0, 0],
-          "extentsLocal": [0.5, 0.5, 0.5]
-        },
-        {
-          "type": "ColliderComponent",
-          "showInEditor": true,
-          "shapes": [
-            {
-              "shape": 0,
-              "centerOffset": [0, 0, 0],
-              "orientation": [0, 0, 0, 1],
-              "halfExtents": [0.5, 0.5, 0.5]
-            }
-          ]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "slots": [
-            {
-              "submeshIndex": 0,
-              "materialAssetPath": "Materials/NewMaterial.mat"
-            }
-          ]
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 1
-        }
-      ]
-    },
-    {
-      "entityId": 16904,
-      "entityIndex": 66,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "mixamorig:RightHandMiddle4"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-138"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 25352
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [2.49713e-05, 3.68018, -3.7898e-06],
-          "localRotation": [-5.08366e-05, -0.00669516, -0.00170831, 0.999976],
+          "localPosition": [-1.77238e-06, 3.07799, -4.97811e-07],
+          "localRotation": [-7.2579e-05, -0.00670919, 0.00137472, 0.999977],
           "localScale": [1, 1, 1],
           "inheritParentScale": true
         },
@@ -2560,7 +814,7 @@
         },
         {
           "type": "PrefabSourceComponent",
-          "recordId": "legacy-35"
+          "recordId": "legacy-31"
         },
         {
           "type": "EditorHierarchyComponent",
@@ -2569,135 +823,9 @@
       ]
     },
     {
-      "entityId": 17160,
-      "entityIndex": 67,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "mixamorig:Spine1"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-155"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 14344
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [4.45563e-10, 11.732, 1.06736e-08],
-          "localRotation": [0.0258944, 0.0270736, -0.0120368, 0.999225],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-52"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 17416,
-      "entityIndex": 68,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "mixamorig:Hips"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-167"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 15624
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-6.57917, -8.73333, -99.1365],
-          "localRotation": [-0.679689, -0.0231379, 0.0356781, 0.732267],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-64"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 17672,
-      "entityIndex": 69,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "mixamorig:LeftArm"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-128"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 24072
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [3.21035e-06, 12.9223, 6.01365e-06],
-          "localRotation": [0.339997, 0.370987, 0.415783, 0.757559],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-25"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 17928,
-      "entityIndex": 70,
-      "entityGeneration": 8,
+      "entityId": 4866,
+      "entityIndex": 19,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -2709,7 +837,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 11784
+          "parentId": 8706
         },
         {
           "type": "ActiveComponent",
@@ -2763,21 +891,21 @@
       ]
     },
     {
-      "entityId": 18184,
-      "entityIndex": 71,
-      "entityGeneration": 8,
+      "entityId": 5122,
+      "entityIndex": 20,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
-          "name": "mixamorig:RightUpLeg"
+          "name": "Steine Wand West Kopie"
         },
         {
           "type": "GuidComponent",
-          "guid": "prefab-238724135946100-166"
+          "guid": "prefab-41123907837300-3"
         },
         {
           "type": "ParentComponent",
-          "parentId": 17416
+          "parentId": 8706
         },
         {
           "type": "ActiveComponent",
@@ -2785,187 +913,9 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-9.12503, -6.6556, -0.0553527],
-          "localRotation": [0.179858, -0.101688, -0.978065, 0.0264422],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-63"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 2
-        }
-      ]
-    },
-    {
-      "entityId": 18440,
-      "entityIndex": 72,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Directional Light"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "0e0de944-7f70-8b07-14e8-88c15d874386"
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [0, 6.13535, -1.08183],
-          "localRotation": [-0.382683, 0, 0, 0.92388],
-          "localScale": [1.00027, 1.00035, 1.00052],
-          "inheritParentScale": true
-        },
-        {
-          "type": "LightComponent",
-          "lightType": 0,
-          "color": [0.953307, 0.699945, 0.456252],
-          "intensity": 2,
-          "range": 100,
-          "spotInnerDeg": 18,
-          "spotOuterDeg": 35,
-          "castShadows": true,
-          "layerMask": 4294967295,
-          "shadowEnabled": true,
-          "shadowFilter": 2,
-          "shadowResolution": 4096,
-          "shadowBias": 0.0005,
-          "shadowNormalBiasTexels": 1,
-          "shadowMaxDistance": 15,
-          "shadowStrength": 1,
-          "shadowCascadeCount": 4,
-          "shadowCascadeLambda": 0.4,
-          "shadowLightSize": 0,
-          "contactShadows": true
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 18696,
-      "entityIndex": 73,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "mixamorig:RightHandIndex4"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-134"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 23560
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-1.77238e-06, 3.07799, -4.97811e-07],
-          "localRotation": [-7.2579e-05, -0.00670919, 0.00137472, 0.999977],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-31"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
-        }
-      ]
-    },
-    {
-      "entityId": 18952,
-      "entityIndex": 74,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "mixamorig:LeftHandMiddle1"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-238724135946100-117"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 15112
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [-1.79483e-05, 12.7755, 4.48357e-06],
-          "localRotation": [0.0863874, 1.48001e-07, -0.0104252, 0.996207],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "VisibilityComponent",
-          "visible": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-14"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 2
-        }
-      ]
-    },
-    {
-      "entityId": 19208,
-      "entityIndex": 75,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Plattform Ost"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "9bc419c5-11a9-57b6-a797-139378f14c52"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 11784
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [6, 0.75, -6],
+          "localPosition": [9.53, 1.39, -15.5],
           "localRotation": [0, 0, 0, 1],
-          "localScale": [4, 1.5, 4],
+          "localScale": [0.92, 3.5, 10],
           "inheritParentScale": true
         },
         {
@@ -2979,9 +929,9 @@
           "shapes": [
             {
               "shape": 0,
-              "centerOffset": [-0.0044286, 0, 0],
+              "centerOffset": [0, 0, 0],
               "orientation": [0, 0, 0, 1],
-              "halfExtents": [0.495571, 0.5, 0.5]
+              "halfExtents": [0.5, 0.5, 0.5]
             }
           ]
         },
@@ -2998,61 +948,9 @@
           "slots": [
             {
               "submeshIndex": 0,
-              "materialAssetPath": "Materials/Testraum/Rampe.mat"
+              "materialAssetPath": "Materials/Material_Boden.mat"
             }
           ]
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 16
-        }
-      ]
-    },
-    {
-      "entityId": 19464,
-      "entityIndex": 76,
-      "entityGeneration": 8,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Point Light"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "62558dd4-04dc-1849-482e-d6e7b6321a6d"
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [8.93, 2.73, -11.06],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "LightComponent",
-          "lightType": 1,
-          "color": [1, 0.98, 0.92],
-          "intensity": 5,
-          "range": 6.1,
-          "spotInnerDeg": 18,
-          "spotOuterDeg": 35,
-          "castShadows": true,
-          "layerMask": 4294967295,
-          "shadowEnabled": true,
-          "shadowFilter": 2,
-          "shadowResolution": 1024,
-          "shadowBias": 0.0001,
-          "shadowNormalBiasTexels": 0.5,
-          "shadowMaxDistance": 17.5,
-          "shadowStrength": 1,
-          "shadowCascadeCount": 1,
-          "shadowCascadeLambda": 0.75,
-          "shadowLightSize": 0.1,
-          "contactShadows": true
         },
         {
           "type": "EditorHierarchyComponent",
@@ -3061,21 +959,21 @@
       ]
     },
     {
-      "entityId": 19720,
-      "entityIndex": 77,
-      "entityGeneration": 8,
+      "entityId": 5378,
+      "entityIndex": 21,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
-          "name": "mixamorig:LeftHandRing2"
+          "name": "mixamorig:LeftHandMiddle4"
         },
         {
           "type": "GuidComponent",
-          "guid": "prefab-238724135946100-120"
+          "guid": "prefab-238724135946100-114"
         },
         {
           "type": "ParentComponent",
-          "parentId": 21512
+          "parentId": 5890
         },
         {
           "type": "ActiveComponent",
@@ -3083,8 +981,8 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [1.93882e-06, 3.60118, 1.2271e-06],
-          "localRotation": [0.0865289, -1.58345e-07, -0.0104425, 0.996195],
+          "localPosition": [-3.20397e-05, 3.68018, 3.61469e-06],
+          "localRotation": [-1.14595e-06, 0.0045795, -0.000654135, 0.999989],
           "localScale": [1, 1, 1],
           "inheritParentScale": true
         },
@@ -3094,7 +992,7 @@
         },
         {
           "type": "PrefabSourceComponent",
-          "recordId": "legacy-17"
+          "recordId": "legacy-11"
         },
         {
           "type": "EditorHierarchyComponent",
@@ -3103,21 +1001,21 @@
       ]
     },
     {
-      "entityId": 19976,
-      "entityIndex": 78,
-      "entityGeneration": 8,
+      "entityId": 5634,
+      "entityIndex": 22,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
-          "name": "mixamorig:LeftHandRing3"
+          "name": "mixamorig:RightHandThumb1"
         },
         {
           "type": "GuidComponent",
-          "guid": "prefab-238724135946100-119"
+          "guid": "prefab-238724135946100-133"
         },
         {
           "type": "ParentComponent",
-          "parentId": 19720
+          "parentId": 17666
         },
         {
           "type": "ActiveComponent",
@@ -3125,8 +1023,8 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-3.73477e-06, 3.30733, 1.39646e-06],
-          "localRotation": [0.0433054, 1.38724e-07, -0.00522592, 0.999048],
+          "localPosition": [3.00297, 3.7888, 2.16716],
+          "localRotation": [0.176007, 0.082571, -0.115249, 0.974126],
           "localScale": [1, 1, 1],
           "inheritParentScale": true
         },
@@ -3136,7 +1034,7 @@
         },
         {
           "type": "PrefabSourceComponent",
-          "recordId": "legacy-16"
+          "recordId": "legacy-30"
         },
         {
           "type": "EditorHierarchyComponent",
@@ -3145,9 +1043,51 @@
       ]
     },
     {
-      "entityId": 20232,
-      "entityIndex": 79,
-      "entityGeneration": 8,
+      "entityId": 5890,
+      "entityIndex": 23,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "mixamorig:LeftHandMiddle3"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-115"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 6914
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [3.04866e-05, 3.45976, 8.0635e-06],
+          "localRotation": [0.0433058, 1.35826e-08, -0.00522616, 0.999048],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-12"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 6146,
+      "entityIndex": 24,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -3159,7 +1099,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 15624
+          "parentId": 13058
         },
         {
           "type": "ActiveComponent",
@@ -3214,21 +1154,21 @@
       ]
     },
     {
-      "entityId": 20488,
-      "entityIndex": 80,
-      "entityGeneration": 8,
+      "entityId": 6402,
+      "entityIndex": 25,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
-          "name": "mixamorig:LeftHandIndex1"
+          "name": "Plattform West"
         },
         {
           "type": "GuidComponent",
-          "guid": "prefab-238724135946100-113"
+          "guid": "a84c9de2-c593-549e-bb49-61cc4405b032"
         },
         {
           "type": "ParentComponent",
-          "parentId": 15112
+          "parentId": 8706
         },
         {
           "type": "ActiveComponent",
@@ -3236,8 +1176,76 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [-2.82204, 12.2666, 0.231831],
-          "localRotation": [0.0865277, -1.86684e-08, -0.0104425, 0.996195],
+          "localPosition": [-6, 0.75, -6],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [4, 1.5, 4],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "ColliderComponent",
+          "showInEditor": true,
+          "shapes": [
+            {
+              "shape": 0,
+              "centerOffset": [0, 0, 0],
+              "orientation": [0, 0, 0, 1],
+              "halfExtents": [0.5, 0.5, 0.5]
+            }
+          ]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/Testraum/Rampe.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 14
+        }
+      ]
+    },
+    {
+      "entityId": 6658,
+      "entityIndex": 26,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "mixamorig:Neck"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-105"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 23554
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [2.54798e-05, 15.0278, 0.877908],
+          "localRotation": [-0.0799645, -0.00429251, 0.00807375, 0.996756],
           "localScale": [1, 1, 1],
           "inheritParentScale": true
         },
@@ -3247,7 +1255,327 @@
         },
         {
           "type": "PrefabSourceComponent",
-          "recordId": "legacy-10"
+          "recordId": "legacy-2"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 6914,
+      "entityIndex": 27,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "mixamorig:LeftHandMiddle2"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-116"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 8194
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [2.49929e-08, 3.61397, -7.05804e-07],
+          "localRotation": [0.086667, -9.90693e-08, -0.010459, 0.996182],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-13"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 7170,
+      "entityIndex": 28,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "mixamorig:RightHandRing4"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-142"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 9218
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [2.2441e-05, 3.66011, 6.32786e-06],
+          "localRotation": [-6.06572e-05, -0.00761346, -0.000300362, 0.999971],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-39"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 7426,
+      "entityIndex": 29,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "mixamorig:RightShoulder"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-153"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 23554
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-6.10569, 9.10636, 0.75707],
+          "localRotation": [0.512456, -0.505329, 0.576688, 0.386603],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-50"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 2
+        }
+      ]
+    },
+    {
+      "entityId": 7682,
+      "entityIndex": 30,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "mixamorig:RightHandPinky4"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-146"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 24322
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-1.86168e-06, 2.92388, 8.83446e-06],
+          "localRotation": [-8.30082e-05, -0.00849884, 0.0022062, 0.999961],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-43"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 7938,
+      "entityIndex": 31,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "mixamorig:RightFoot"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-164"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 22018
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-6.93404e-07, 42.099, 2.83779e-07],
+          "localRotation": [0.663834, -0.0193855, -0.0397794, 0.74657],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-61"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 8194,
+      "entityIndex": 32,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "mixamorig:LeftHandMiddle1"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-117"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 11522
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-1.79483e-05, 12.7755, 4.48357e-06],
+          "localRotation": [0.0863874, 1.48001e-07, -0.0104252, 0.996207],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-14"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 2
+        }
+      ]
+    },
+    {
+      "entityId": 8450,
+      "entityIndex": 33,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "mixamorig:LeftToeBase"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-158"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 16898
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [1.03802e-07, 15.7216, 1.55471e-06],
+          "localRotation": [0.227692, -0.0325216, -0.0153655, 0.973069],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-55"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 8706,
+      "entityIndex": 34,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Szene"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "695917ca-28bd-66aa-7356-ad70bf347e8a"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "FolderComponent"
         },
         {
           "type": "EditorHierarchyComponent",
@@ -3256,9 +1584,1749 @@
       ]
     },
     {
-      "entityId": 20744,
-      "entityIndex": 81,
-      "entityGeneration": 8,
+      "entityId": 8962,
+      "entityIndex": 35,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "mixamorig:RightHandThumb3"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-131"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 21250
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-2.86104e-06, 4.38214, -7.02251e-06],
+          "localRotation": [-0.0319895, 0.0135191, 0.033406, 0.998838],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-28"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 9218,
+      "entityIndex": 36,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "mixamorig:RightHandRing3"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-143"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 514
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [2.48921e-06, 3.3073, -3.09893e-06],
+          "localRotation": [0.0432989, 1.9256e-07, 0.00527681, 0.999048],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-40"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 9474,
+      "entityIndex": 37,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "mixamorig:Spine"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-156"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 2306
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0.000860739, 9.92345, -1.22733],
+          "localRotation": [-0.0163093, 0.0337502, 0.000554414, 0.999297],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-53"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 9730,
+      "entityIndex": 38,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Alpha_Surface"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-169"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 13058
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0, 2.08644e-05, 44.0057],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 0.999929, 0.999929],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [-1.37091e-06, 0.902265, 0.0216234],
+          "extentsLocal": [0.973425, 0.902367, 0.182134]
+        },
+        {
+          "type": "SkinComponent",
+          "skeletonAssetPath": "Models/ybotanim.glb#skeleton/0"
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/ybotanim.glb#mesh/1",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "materialAssetPath": "Models/ybotanim.glb#material/1",
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/dpad_weiss.mat"
+            }
+          ]
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-66"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 2
+        }
+      ]
+    },
+    {
+      "entityId": 9986,
+      "entityIndex": 39,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "mixamorig:LeftHandIndex4"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-110"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 18690
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [5.88777e-08, 3.07801, -1.39685e-06],
+          "localRotation": [2.384e-06, 0.00400152, 2.26979e-05, 0.999992],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-7"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 10242,
+      "entityIndex": 40,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "mixamorig:LeftHandPinky4"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-122"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 18946
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-1.87397e-06, 2.92387, 1.06887e-05],
+          "localRotation": [-2.87117e-06, 0.00409959, -0.000575393, 0.999991],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-19"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 10498,
+      "entityIndex": 41,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "mixamorig:LeftHandThumb2"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-108"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 13314
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [5.00679e-06, 4.74499, 3.0506e-06],
+          "localRotation": [-0.0351113, -0.0274149, -0.155407, 0.986846],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-5"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 10754,
+      "entityIndex": 42,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "mixamorig:LeftHandThumb3"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-107"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 10498
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [3.21866e-06, 4.38213, 6.43286e-09],
+          "localRotation": [-0.036079, -0.0133921, -0.0495189, 0.998031],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-4"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 11010,
+      "entityIndex": 43,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Wand Nord Rechts"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "c44853b1-1fc4-5896-8f79-f18a0de9af31"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 8706
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [5.5, 2, -10.25],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [9, 4, 0.5],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "ColliderComponent",
+          "showInEditor": true,
+          "shapes": [
+            {
+              "shape": 0,
+              "centerOffset": [0, -0.143057, 0],
+              "orientation": [0, 0, 0, 1],
+              "halfExtents": [0.5, 0.356943, 0.5]
+            }
+          ]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/Weiss.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 12
+        }
+      ]
+    },
+    {
+      "entityId": 11266,
+      "entityIndex": 44,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "mixamorig:RightHandRing1"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-145"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 17666
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-2.21663, 12.147, -0.00998239],
+          "localRotation": [0.0865163, 1.69564e-07, 0.010544, 0.996195],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-42"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 3
+        }
+      ]
+    },
+    {
+      "entityId": 11522,
+      "entityIndex": 45,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "mixamorig:LeftHand"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-126"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 2050
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [2.60122e-07, 27.6145, 5.76459e-06],
+          "localRotation": [0.0484457, -0.398653, 0.137871, 0.905384],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-23"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 11778,
+      "entityIndex": 46,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "mixamorig:LeftToe_End"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-157"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 8450
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [2.23517e-07, 10, 5.96045e-08],
+          "localRotation": [1.66183e-08, 4.26371e-08, -5.0517e-08, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-54"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 12034,
+      "entityIndex": 47,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Wand Ost"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "efe81b08-e54e-574c-b1a1-5eb7020638f4"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 8706
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [10.25, 2, 0],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [0.5, 4, 21],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "ColliderComponent",
+          "showInEditor": true,
+          "shapes": [
+            {
+              "shape": 0,
+              "centerOffset": [0, 0, 0],
+              "orientation": [0, 0, 0, 1],
+              "halfExtents": [0.5, 0.5, 0.5]
+            }
+          ]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/Testraum/Wand.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 10
+        }
+      ]
+    },
+    {
+      "entityId": 12290,
+      "entityIndex": 48,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Plattform Ost"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "9bc419c5-11a9-57b6-a797-139378f14c52"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 8706
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [6, 0.75, -6],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [4, 1.5, 4],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "ColliderComponent",
+          "showInEditor": true,
+          "shapes": [
+            {
+              "shape": 0,
+              "centerOffset": [-0.0044286, 0, 0],
+              "orientation": [0, 0, 0, 1],
+              "halfExtents": [0.495571, 0.5, 0.5]
+            }
+          ]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/Testraum/Rampe.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 16
+        }
+      ]
+    },
+    {
+      "entityId": 12546,
+      "entityIndex": 49,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "mixamorig:LeftHandThumb4"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-106"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 10754
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-5.16267e-06, 3.4591, -2.66619e-05],
+          "localRotation": [0.00914624, 0.125638, 0.0720726, 0.989412],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-3"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 12802,
+      "entityIndex": 50,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "mixamorig:LeftHandPinky2"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-124"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 4354
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [1.41078e-06, 4.13665, -5.65261e-07],
+          "localRotation": [0.090909, 0.00310663, 0.0248029, 0.995545],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-21"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 13058,
+      "entityIndex": 51,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "ybotanim"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-170"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [3.12099e-07, 4.25577e-07, 3.57],
+          "localRotation": [3.09086e-08, -0.707107, 0.707107, 3.09087e-08],
+          "localScale": [0.0100004, 0.00999789, 0.00999791],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "AnimationPlayerComponent",
+          "clipAssetPath": "Models/ybotanim.glb#animation/0",
+          "controllerAssetPath": "Animations/Y Bot Locomotion.animctrl",
+          "playing": true,
+          "looping": true,
+          "speed": 1
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-67"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 2
+        }
+      ]
+    },
+    {
+      "entityId": 13314,
+      "entityIndex": 52,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "mixamorig:LeftHandThumb1"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-109"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 11522
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-3.00297, 3.78882, 2.16716],
+          "localRotation": [0.18037, -0.0815543, 0.11372, 0.973593],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-6"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 13570,
+      "entityIndex": 53,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "mixamorig:RightForeArm"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-151"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 23810
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-1.55726e-07, 27.4047, 2.16601e-06],
+          "localRotation": [2.219e-07, 8.32947e-08, -0.252542, 0.967586],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-48"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 13826,
+      "entityIndex": 54,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "mixamorig:HeadTop_End"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-103"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 18178
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0.000155469, 18.4747, 6.6364],
+          "localRotation": [7.45058e-09, 1.86246e-09, 2.56114e-09, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-0"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 14082,
+      "entityIndex": 55,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Stufe 4"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "5a71ac6e-84fc-5e71-b437-b415fcb562f6"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 8706
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [6, 0.6, -3.7],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [2, 1.2, 0.6],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "ColliderComponent",
+          "showInEditor": true,
+          "shapes": [
+            {
+              "shape": 0,
+              "centerOffset": [0, 0, 0],
+              "orientation": [0, 0, 0, 1],
+              "halfExtents": [0.5, 0.5, 0.5]
+            }
+          ]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/Testraum/Rampe.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 14338,
+      "entityIndex": 56,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Point Light"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "62558dd4-04dc-1849-482e-d6e7b6321a6d"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [8.93, 2.73, -11.06],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "LightComponent",
+          "lightType": 1,
+          "color": [1, 0.98, 0.92],
+          "intensity": 5,
+          "range": 6.1,
+          "spotInnerDeg": 18,
+          "spotOuterDeg": 35,
+          "castShadows": true,
+          "layerMask": 4294967295,
+          "shadowEnabled": true,
+          "shadowFilter": 2,
+          "shadowResolution": 1024,
+          "shadowBias": 0.0001,
+          "shadowNormalBiasTexels": 0.5,
+          "shadowMaxDistance": 17.5,
+          "shadowStrength": 1,
+          "shadowCascadeCount": 1,
+          "shadowCascadeLambda": 0.75,
+          "shadowLightSize": 0.1,
+          "contactShadows": true,
+          "shadowMethod": 0
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 4
+        }
+      ]
+    },
+    {
+      "entityId": 14594,
+      "entityIndex": 57,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "mixamorig:RightHandMiddle1"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-141"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 17666
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [2.04149e-05, 12.7755, 7.53092e-06],
+          "localRotation": [0.0865161, 1.18934e-07, 0.0105431, 0.996195],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-38"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 2
+        }
+      ]
+    },
+    {
+      "entityId": 14850,
+      "entityIndex": 58,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "mixamorig:RightHandPinky1"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-149"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 17666
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-4.72583, 10.9082, 0.22614],
+          "localRotation": [0.086516, 1.26355e-07, 0.0105439, 0.996195],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-46"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 4
+        }
+      ]
+    },
+    {
+      "entityId": 15106,
+      "entityIndex": 59,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Rampe"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "25902630-f22e-5c21-adf7-634e2ecb441a"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 8706
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-6, 0.6542, -1.5287],
+          "localRotation": [0.145213, 0, 0, 0.9894],
+          "localScale": [2, 0.2, 5.2202],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "ColliderComponent",
+          "showInEditor": true,
+          "shapes": [
+            {
+              "shape": 0,
+              "centerOffset": [0, 0, 0],
+              "orientation": [0, 0, 0, 1],
+              "halfExtents": [0.5, 0.5, 0.5]
+            }
+          ]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/Testraum/Rampe.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 15
+        }
+      ]
+    },
+    {
+      "entityId": 15362,
+      "entityIndex": 60,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Boden"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "1417cca0-270b-5c11-b374-8b2c752631e9"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 8706
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0, -1, 0],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [21, 2, 21],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "ColliderComponent",
+          "showInEditor": true,
+          "shapes": [
+            {
+              "shape": 0,
+              "centerOffset": [0, 0, 0],
+              "orientation": [0, 0, 0, 1],
+              "halfExtents": [0.5, 0.5, 0.5]
+            }
+          ]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/NewMaterial.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 1
+        }
+      ]
+    },
+    {
+      "entityId": 15618,
+      "entityIndex": 61,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "mixamorig:LeftHandRing2"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-120"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 18434
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [1.93882e-06, 3.60118, 1.2271e-06],
+          "localRotation": [0.0865289, -1.58345e-07, -0.0104425, 0.996195],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-17"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 15874,
+      "entityIndex": 62,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "mixamorig:RightHandIndex1"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-137"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 17666
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [2.82204, 12.2666, 0.231836],
+          "localRotation": [0.0865149, 7.44106e-08, 0.0105431, 0.996195],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-34"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 1
+        }
+      ]
+    },
+    {
+      "entityId": 16130,
+      "entityIndex": 63,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Wand West"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "92dee6b4-1ab7-52f7-8dc5-4e76f4c5f7a8"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 8706
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-10.25, 2, 0],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [0.5, 4, 21],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "ColliderComponent",
+          "showInEditor": true,
+          "shapes": [
+            {
+              "shape": 0,
+              "centerOffset": [0, -0.205929, 0],
+              "orientation": [0, 0, 0, 1],
+              "halfExtents": [0.5, 0.294071, 0.5]
+            }
+          ]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/Testraum/Wand.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 9
+        }
+      ]
+    },
+    {
+      "entityId": 16386,
+      "entityIndex": 64,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Wand Nord Sturz"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "52eaa6f9-4b7f-54d4-9df0-df816d975235"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 8706
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0, 3.5, -10.25],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [2, 1, 0.5],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "ColliderComponent",
+          "showInEditor": true,
+          "shapes": [
+            {
+              "shape": 0,
+              "centerOffset": [0, 0, 0],
+              "orientation": [0, 0, 0, 1],
+              "halfExtents": [0.5, 0.5, 0.5]
+            }
+          ]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/Weiss.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 13
+        }
+      ]
+    },
+    {
+      "entityId": 16642,
+      "entityIndex": 65,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Steine Wand West"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-41123907837300-2"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 8706
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-9.54, 1.39, -15.5],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [0.92, 3.5, 10],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "ColliderComponent",
+          "showInEditor": true,
+          "shapes": [
+            {
+              "shape": 0,
+              "centerOffset": [0, 0, 0],
+              "orientation": [0, 0, 0, 1],
+              "halfExtents": [0.5, 0.5, 0.5]
+            }
+          ]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/Material_Boden.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 3
+        }
+      ]
+    },
+    {
+      "entityId": 16898,
+      "entityIndex": 66,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "mixamorig:LeftFoot"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-238724135946100-159"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 1538
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [1.5606e-06, 42.099, 5.45642e-07],
+          "localRotation": [0.551845, -0.0210625, -0.0292962, 0.833166],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-56"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 17154,
+      "entityIndex": 67,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "wuerfel Kopie Kopie"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-26353668490900-1"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0.00999999, 2.58, 3.57],
+          "localRotation": [0, 0, -0.71325, 0.700909],
+          "localScale": [0.0001, 0.850001, 0.48],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/Rot.mat"
+            }
+          ]
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-0"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 8
+        }
+      ]
+    },
+    {
+      "entityId": 17410,
+      "entityIndex": 68,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "wuerfel Kopie"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-484320368658000-1"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-5.69, 1.49, -15.26],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [0.74, 2.64, 0.92],
+          "inheritParentScale": true
+        },
+        {
+          "type": "VisibilityComponent",
+          "visible": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/Rot.mat"
+            }
+          ]
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-0"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 6
+        }
+      ]
+    },
+    {
+      "entityId": 17666,
+      "entityIndex": 69,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -3270,7 +3338,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 15880
+          "parentId": 13570
         },
         {
           "type": "ActiveComponent",
@@ -3298,9 +3366,9 @@
       ]
     },
     {
-      "entityId": 21000,
-      "entityIndex": 82,
-      "entityGeneration": 8,
+      "entityId": 17922,
+      "entityIndex": 70,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -3312,7 +3380,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 11784
+          "parentId": 8706
         },
         {
           "type": "ActiveComponent",
@@ -3366,9 +3434,9 @@
       ]
     },
     {
-      "entityId": 21256,
-      "entityIndex": 83,
-      "entityGeneration": 8,
+      "entityId": 18178,
+      "entityIndex": 71,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -3380,7 +3448,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 13576
+          "parentId": 6658
         },
         {
           "type": "ActiveComponent",
@@ -3408,9 +3476,9 @@
       ]
     },
     {
-      "entityId": 21512,
-      "entityIndex": 84,
-      "entityGeneration": 8,
+      "entityId": 18434,
+      "entityIndex": 72,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -3422,7 +3490,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 15112
+          "parentId": 11522
         },
         {
           "type": "ActiveComponent",
@@ -3450,9 +3518,9 @@
       ]
     },
     {
-      "entityId": 21768,
-      "entityIndex": 85,
-      "entityGeneration": 8,
+      "entityId": 18690,
+      "entityIndex": 73,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -3464,7 +3532,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 22280
+          "parentId": 19202
         },
         {
           "type": "ActiveComponent",
@@ -3492,9 +3560,9 @@
       ]
     },
     {
-      "entityId": 22024,
-      "entityIndex": 86,
-      "entityGeneration": 8,
+      "entityId": 18946,
+      "entityIndex": 74,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -3506,7 +3574,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 11528
+          "parentId": 12802
         },
         {
           "type": "ActiveComponent",
@@ -3534,9 +3602,9 @@
       ]
     },
     {
-      "entityId": 22280,
-      "entityIndex": 87,
-      "entityGeneration": 8,
+      "entityId": 19202,
+      "entityIndex": 75,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -3548,7 +3616,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 20488
+          "parentId": 3074
         },
         {
           "type": "ActiveComponent",
@@ -3576,9 +3644,9 @@
       ]
     },
     {
-      "entityId": 22536,
-      "entityIndex": 88,
-      "entityGeneration": 8,
+      "entityId": 19458,
+      "entityIndex": 76,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -3590,7 +3658,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 27656
+          "parentId": 24578
         },
         {
           "type": "ActiveComponent",
@@ -3633,9 +3701,9 @@
       ]
     },
     {
-      "entityId": 22792,
-      "entityIndex": 89,
-      "entityGeneration": 8,
+      "entityId": 19714,
+      "entityIndex": 77,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -3647,7 +3715,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 11784
+          "parentId": 8706
         },
         {
           "type": "ActiveComponent",
@@ -3701,9 +3769,9 @@
       ]
     },
     {
-      "entityId": 23048,
-      "entityIndex": 90,
-      "entityGeneration": 8,
+      "entityId": 19970,
+      "entityIndex": 78,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -3774,9 +3842,9 @@
       ]
     },
     {
-      "entityId": 23304,
-      "entityIndex": 91,
-      "entityGeneration": 8,
+      "entityId": 20226,
+      "entityIndex": 79,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -3788,7 +3856,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 11784
+          "parentId": 8706
         },
         {
           "type": "ActiveComponent",
@@ -3842,9 +3910,9 @@
       ]
     },
     {
-      "entityId": 23560,
-      "entityIndex": 92,
-      "entityGeneration": 8,
+      "entityId": 20482,
+      "entityIndex": 80,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -3856,7 +3924,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 24840
+          "parentId": 21762
         },
         {
           "type": "ActiveComponent",
@@ -3884,9 +3952,9 @@
       ]
     },
     {
-      "entityId": 23816,
-      "entityIndex": 93,
-      "entityGeneration": 8,
+      "entityId": 20738,
+      "entityIndex": 81,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -3898,7 +3966,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 11784
+          "parentId": 8706
         },
         {
           "type": "ActiveComponent",
@@ -3952,9 +4020,9 @@
       ]
     },
     {
-      "entityId": 24072,
-      "entityIndex": 94,
-      "entityGeneration": 8,
+      "entityId": 20994,
+      "entityIndex": 82,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -3966,7 +4034,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 26632
+          "parentId": 23554
         },
         {
           "type": "ActiveComponent",
@@ -3994,9 +4062,9 @@
       ]
     },
     {
-      "entityId": 24328,
-      "entityIndex": 95,
-      "entityGeneration": 8,
+      "entityId": 21250,
+      "entityIndex": 83,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -4008,7 +4076,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 9992
+          "parentId": 5634
         },
         {
           "type": "ActiveComponent",
@@ -4036,9 +4104,9 @@
       ]
     },
     {
-      "entityId": 24584,
-      "entityIndex": 96,
-      "entityGeneration": 8,
+      "entityId": 21506,
+      "entityIndex": 84,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -4050,7 +4118,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 8712
+          "parentId": 8962
         },
         {
           "type": "ActiveComponent",
@@ -4078,9 +4146,9 @@
       ]
     },
     {
-      "entityId": 24840,
-      "entityIndex": 97,
-      "entityGeneration": 8,
+      "entityId": 21762,
+      "entityIndex": 85,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -4092,7 +4160,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 8456
+          "parentId": 15874
         },
         {
           "type": "ActiveComponent",
@@ -4120,9 +4188,9 @@
       ]
     },
     {
-      "entityId": 25096,
-      "entityIndex": 98,
-      "entityGeneration": 8,
+      "entityId": 22018,
+      "entityIndex": 86,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -4134,7 +4202,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 18184
+          "parentId": 770
         },
         {
           "type": "ActiveComponent",
@@ -4162,9 +4230,9 @@
       ]
     },
     {
-      "entityId": 25352,
-      "entityIndex": 99,
-      "entityGeneration": 8,
+      "entityId": 22274,
+      "entityIndex": 87,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -4176,7 +4244,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 12808
+          "parentId": 4098
         },
         {
           "type": "ActiveComponent",
@@ -4204,9 +4272,9 @@
       ]
     },
     {
-      "entityId": 25608,
-      "entityIndex": 100,
-      "entityGeneration": 8,
+      "entityId": 22530,
+      "entityIndex": 88,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -4218,7 +4286,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 19976
+          "parentId": 258
         },
         {
           "type": "ActiveComponent",
@@ -4246,9 +4314,9 @@
       ]
     },
     {
-      "entityId": 25864,
-      "entityIndex": 101,
-      "entityGeneration": 8,
+      "entityId": 22786,
+      "entityIndex": 89,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -4260,7 +4328,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 11272
+          "parentId": 2818
         },
         {
           "type": "ActiveComponent",
@@ -4288,9 +4356,9 @@
       ]
     },
     {
-      "entityId": 26120,
-      "entityIndex": 102,
-      "entityGeneration": 8,
+      "entityId": 23042,
+      "entityIndex": 90,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -4302,7 +4370,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 11784
+          "parentId": 8706
         },
         {
           "type": "ActiveComponent",
@@ -4356,9 +4424,9 @@
       ]
     },
     {
-      "entityId": 26376,
-      "entityIndex": 103,
-      "entityGeneration": 8,
+      "entityId": 23298,
+      "entityIndex": 91,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -4370,7 +4438,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 16392
+          "parentId": 14850
         },
         {
           "type": "ActiveComponent",
@@ -4398,9 +4466,9 @@
       ]
     },
     {
-      "entityId": 26632,
-      "entityIndex": 104,
-      "entityGeneration": 8,
+      "entityId": 23554,
+      "entityIndex": 92,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -4412,7 +4480,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 17160
+          "parentId": 1282
         },
         {
           "type": "ActiveComponent",
@@ -4440,9 +4508,9 @@
       ]
     },
     {
-      "entityId": 26888,
-      "entityIndex": 105,
-      "entityGeneration": 8,
+      "entityId": 23810,
+      "entityIndex": 93,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -4454,7 +4522,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 13832
+          "parentId": 7426
         },
         {
           "type": "ActiveComponent",
@@ -4482,9 +4550,9 @@
       ]
     },
     {
-      "entityId": 27144,
-      "entityIndex": 106,
-      "entityGeneration": 8,
+      "entityId": 24066,
+      "entityIndex": 94,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -4496,7 +4564,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 11784
+          "parentId": 8706
         },
         {
           "type": "ActiveComponent",
@@ -4550,9 +4618,9 @@
       ]
     },
     {
-      "entityId": 27400,
-      "entityIndex": 107,
-      "entityGeneration": 8,
+      "entityId": 24322,
+      "entityIndex": 95,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -4564,7 +4632,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 26376
+          "parentId": 23298
         },
         {
           "type": "ActiveComponent",
@@ -4592,9 +4660,9 @@
       ]
     },
     {
-      "entityId": 27656,
-      "entityIndex": 108,
-      "entityGeneration": 8,
+      "entityId": 24578,
+      "entityIndex": 96,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -4647,9 +4715,9 @@
       ]
     },
     {
-      "entityId": 27912,
-      "entityIndex": 109,
-      "entityGeneration": 8,
+      "entityId": 24834,
+      "entityIndex": 97,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -4678,7 +4746,7 @@
           "type": "PrefabInstanceComponent",
           "prefabAssetPath": "Prefabs/Testraum/Staubwolke.prefab",
           "overrideTransform": true,
-          "baselinePrefabJson": "\n{\n  \"type\": \"KromPrefab\",\n  \"version\": 2,\n  \"name\": \"Staubwolke\",\n  \"rootIndex\": 0,\n  \"records\": [\n    {\n      \"id\": \"legacy-0\",\n      \"sourceGuid\": \"prefab-277446770167100-10\",\n      \"name\": \"Staubwolke\",\n      \"parentIndex\": -1,\n      \"localPosition\": [0, 0, 0],\n      \"localRotation\": [0, 0, 0, 1],\n      \"localScale\": [1, 1, 1],\n      \"inheritParentScale\": true,\n      \"meshVisible\": true,\n      \"castShadows\": true,\n      \"receiveShadows\": true,\n      \"layerMask\": 1,\n      \"materialSubmeshIndex\": 0,\n      \"active\": true,\n      \"visible\": true,\n      \"addBounds\": false,\n      \"addObb\": false,\n      \"playAnimation\": false,\n      \"loopAnimation\": true\n    },\n    {\n      \"id\": \"legacy-2\",\n      \"sourceGuid\": \"prefab-277446770167100-12\",\n      \"name\": \"Steinchen\",\n      \"parentIndex\": 0,\n      \"localPosition\": [0, 0, 0],\n      \"localRotation\": [0, 0, 0, 1],\n      \"localScale\": [1, 1, 1],\n      \"inheritParentScale\": true,\n      \"meshVisible\": true,\n      \"castShadows\": true,\n      \"receiveShadows\": true,\n      \"layerMask\": 1,\n      \"materialSubmeshIndex\": 0,\n      \"active\": true,\n      \"visible\": true,\n      \"addBounds\": false,\n      \"addObb\": false,\n      \"playAnimation\": false,\n      \"loopAnimation\": true,\n      \"particleEmitter\": {\n        \"maxParticles\": 1000,\n        \"emitRate\": 0,\n        \"burstCount\": 500,\n        \"particleLifetime\": 1.6,\n        \"lifetimeRandom\": 0.3,\n        \"emitterRadius\": 0.5,\n        \"spawnShape\": \"plane\",\n        \"boxSize\": [1, 0.22, 1],\n        \"torusRadius\": 1,\n        \"torusTubeRadius\": 0.25,\n        \"planeWidth\": 1,\n        \"planeDepth\": 1,\n        \"initialVelocity\": [0, 2.6, 0],\n        \"velocityRandom\": [1.6, 0.8, 1.6],\n        \"gravity\": [0, -6.5, 0],\n        \"drag\": 0.2,\n        \"startSize\": 0.09,\n        \"endSize\": 0.07,\n        \"startColor\": [1, 0.5, 0],\n        \"startAlpha\": 1,\n        \"endColor\": [1, 0, 0],\n        \"endAlpha\": 1,\n        \"intensity\": 5.85,\n        \"blendMode\": \"alpha\",\n        \"texturePath\": \"\",\n        \"flipbookColumns\": 1,\n        \"flipbookRows\": 1,\n        \"frameAnimation\": \"overLifetime\",\n        \"frameFirst\": 0,\n        \"frameLast\": 4294967295,\n        \"frameFps\": 12,\n        \"frameLoop\": true,\n        \"frameRandomStart\": false,\n        \"collideWithFloor\": true,\n        \"floorHeight\": -0.05,\n        \"floorRelative\": true,\n        \"bounce\": 0.67,\n        \"floorFriction\": 0.43,\n        \"dieOnFloor\": false,\n        \"looping\": true,\n        \"duration\": 0.1,\n        \"playing\": true,\n        \"prewarm\": false\n      }\n    },\n    {\n      \"id\": \"legacy-1\",\n      \"sourceGuid\": \"prefab-277446770167100-11\",\n      \"name\": \"Staub\",\n      \"parentIndex\": 0,\n      \"localPosition\": [0, 0, 0],\n      \"localRotation\": [0, 0, 0, 1],\n      \"localScale\": [1, 1, 1],\n      \"inheritParentScale\": true,\n      \"meshVisible\": true,\n      \"castShadows\": true,\n      \"receiveShadows\": true,\n      \"layerMask\": 1,\n      \"materialSubmeshIndex\": 0,\n      \"active\": true,\n      \"visible\": true,\n      \"addBounds\": false,\n      \"addObb\": false,\n      \"playAnimation\": false,\n      \"loopAnimation\": true,\n      \"particleEmitter\": {\n        \"maxParticles\": 2000,\n        \"emitRate\": 0,\n        \"burstCount\": 200,\n        \"particleLifetime\": 1.2,\n        \"lifetimeRandom\": 0.3,\n        \"emitterRadius\": 0.12,\n        \"spawnShape\": \"plane\",\n        \"boxSize\": [1, 1, 1],\n        \"torusRadius\": 1,\n        \"torusTubeRadius\": 0.25,\n        \"planeWidth\": 1,\n        \"planeDepth\": 3.2,\n        \"initialVelocity\": [0, 0.8, 0],\n        \"velocityRandom\": [1.2, 0.3, 1.2],\n        \"gravity\": [0, -0.3, 0],\n        \"drag\": 2,\n        \"startSize\": 0.2,\n        \"endSize\": 0.55,\n        \"startColor\": [0.72, 0.67, 0.6],\n        \"startAlpha\": 0.55,\n        \"endColor\": [0.6, 0.57, 0.52],\n        \"endAlpha\": 0,\n        \"intensity\": 10,\n        \"blendMode\": \"additive\",\n        \"texturePath\": \"\",\n        \"flipbookColumns\": 1,\n        \"flipbookRows\": 1,\n        \"frameAnimation\": \"rate\",\n        \"frameFirst\": 0,\n        \"frameLast\": 4294967295,\n        \"frameFps\": 24,\n        \"frameLoop\": true,\n        \"frameRandomStart\": false,\n        \"clips\": [\n          {\n            \"name\": \"Clip\",\n            \"first\": 0,\n            \"last\": 4294967295,\n            \"timing\": \"rate\",\n            \"fps\": 12,\n            \"loop\": false\n          }\n        ],\n        \"collideWithFloor\": true,\n        \"floorHeight\": 0,\n        \"floorRelative\": true,\n        \"bounce\": 0,\n        \"floorFriction\": 0.3,\n        \"dieOnFloor\": false,\n        \"looping\": true,\n        \"duration\": 0.1,\n        \"playing\": true,\n        \"prewarm\": false\n      }\n    }\n  ]\n}",
+          "baselinePrefabJson": "\n{\n  \"type\": \"KromPrefab\",\n  \"version\": 2,\n  \"name\": \"Staubwolke\",\n  \"rootIndex\": 0,\n  \"records\": [\n    {\n      \"id\": \"legacy-0\",\n      \"sourceGuid\": \"prefab-277446770167100-10\",\n      \"name\": \"Staubwolke\",\n      \"parentIndex\": -1,\n      \"localPosition\": [0, 0, 0],\n      \"localRotation\": [0, 0, 0, 1],\n      \"localScale\": [1, 1, 1],\n      \"inheritParentScale\": true,\n      \"meshVisible\": true,\n      \"castShadows\": true,\n      \"receiveShadows\": true,\n      \"layerMask\": 1,\n      \"materialSubmeshIndex\": 0,\n      \"active\": true,\n      \"visible\": true,\n      \"addBounds\": false,\n      \"addObb\": false,\n      \"playAnimation\": false,\n      \"loopAnimation\": true\n    },\n    {\n      \"id\": \"legacy-2\",\n      \"sourceGuid\": \"prefab-277446770167100-12\",\n      \"name\": \"Steinchen\",\n      \"parentIndex\": 0,\n      \"localPosition\": [0, 0, 0],\n      \"localRotation\": [0, 0, 0, 1],\n      \"localScale\": [1, 1, 1],\n      \"inheritParentScale\": true,\n      \"meshVisible\": true,\n      \"castShadows\": true,\n      \"receiveShadows\": true,\n      \"layerMask\": 1,\n      \"materialSubmeshIndex\": 0,\n      \"active\": true,\n      \"visible\": true,\n      \"addBounds\": false,\n      \"addObb\": false,\n      \"playAnimation\": false,\n      \"loopAnimation\": true,\n      \"particleEmitter\": {\n        \"maxParticles\": 1000,\n        \"emitRate\": 0,\n        \"burstCount\": 500,\n        \"particleLifetime\": 1.6,\n        \"lifetimeRandom\": 0.3,\n        \"emitterRadius\": 0.5,\n        \"spawnShape\": \"plane\",\n        \"boxSize\": [1, 0.22, 1],\n        \"torusRadius\": 1,\n        \"torusTubeRadius\": 0.25,\n        \"planeWidth\": 1,\n        \"planeDepth\": 1,\n        \"initialVelocity\": [0, 2.6, 0],\n        \"velocityRandom\": [1.6, 0.8, 1.6],\n        \"gravity\": [0, -6.5, 0],\n        \"drag\": 0.2,\n        \"sizeOverLifetime\": [\n          {\n            \"time\": 0,\n            \"value\": 0.09\n          },\n          {\n            \"time\": 1,\n            \"value\": 0.07\n          }\n        ],\n        \"colorOverLifetime\": [\n          {\n            \"time\": 0,\n            \"color\": [1, 0.5, 0]\n          },\n          {\n            \"time\": 1,\n            \"color\": [1, 0, 0]\n          }\n        ],\n        \"alphaOverLifetime\": [\n          {\n            \"time\": 0,\n            \"value\": 1\n          },\n          {\n            \"time\": 1,\n            \"value\": 1\n          }\n        ],\n        \"speedOverLifetime\": [\n          {\n            \"time\": 0,\n            \"value\": 1\n          },\n          {\n            \"time\": 1,\n            \"value\": 1\n          }\n        ],\n        \"intensity\": 5.85,\n        \"blendMode\": \"alpha\",\n        \"texturePath\": \"\",\n        \"flipbookColumns\": 1,\n        \"flipbookRows\": 1,\n        \"frameAnimation\": \"overLifetime\",\n        \"frameFirst\": 0,\n        \"frameLast\": 4294967295,\n        \"frameFps\": 12,\n        \"frameLoop\": true,\n        \"frameRandomStart\": false,\n        \"collideWithFloor\": true,\n        \"floorHeight\": -0.05,\n        \"floorRelative\": true,\n        \"bounce\": 0.67,\n        \"floorFriction\": 0.43,\n        \"dieOnFloor\": false,\n        \"looping\": true,\n        \"duration\": 0.1,\n        \"playing\": true,\n        \"prewarm\": false\n      }\n    },\n    {\n      \"id\": \"legacy-1\",\n      \"sourceGuid\": \"prefab-277446770167100-11\",\n      \"name\": \"Staub\",\n      \"parentIndex\": 0,\n      \"localPosition\": [0, 0, 0],\n      \"localRotation\": [0, 0, 0, 1],\n      \"localScale\": [1, 1, 1],\n      \"inheritParentScale\": true,\n      \"meshVisible\": true,\n      \"castShadows\": true,\n      \"receiveShadows\": true,\n      \"layerMask\": 1,\n      \"materialSubmeshIndex\": 0,\n      \"active\": true,\n      \"visible\": true,\n      \"addBounds\": false,\n      \"addObb\": false,\n      \"playAnimation\": false,\n      \"loopAnimation\": true,\n      \"particleEmitter\": {\n        \"maxParticles\": 2000,\n        \"emitRate\": 0,\n        \"burstCount\": 200,\n        \"particleLifetime\": 1.2,\n        \"lifetimeRandom\": 0.3,\n        \"emitterRadius\": 0.12,\n        \"spawnShape\": \"plane\",\n        \"boxSize\": [1, 1, 1],\n        \"torusRadius\": 1,\n        \"torusTubeRadius\": 0.25,\n        \"planeWidth\": 1,\n        \"planeDepth\": 3.2,\n        \"initialVelocity\": [0, 0.8, 0],\n        \"velocityRandom\": [1.2, 0.3, 1.2],\n        \"gravity\": [0, -0.3, 0],\n        \"drag\": 2,\n        \"sizeOverLifetime\": [\n          {\n            \"time\": 0,\n            \"value\": 0.2\n          },\n          {\n            \"time\": 1,\n            \"value\": 0.55\n          }\n        ],\n        \"colorOverLifetime\": [\n          {\n            \"time\": 0,\n            \"color\": [0.72, 0.67, 0.6]\n          },\n          {\n            \"time\": 1,\n            \"color\": [0.6, 0.57, 0.52]\n          }\n        ],\n        \"alphaOverLifetime\": [\n          {\n            \"time\": 0,\n            \"value\": 0.55\n          },\n          {\n            \"time\": 1,\n            \"value\": 0\n          }\n        ],\n        \"speedOverLifetime\": [\n          {\n            \"time\": 0,\n            \"value\": 1\n          },\n          {\n            \"time\": 1,\n            \"value\": 1\n          }\n        ],\n        \"intensity\": 10,\n        \"blendMode\": \"additive\",\n        \"texturePath\": \"\",\n        \"flipbookColumns\": 1,\n        \"flipbookRows\": 1,\n        \"frameAnimation\": \"rate\",\n        \"frameFirst\": 0,\n        \"frameLast\": 4294967295,\n        \"frameFps\": 24,\n        \"frameLoop\": true,\n        \"frameRandomStart\": false,\n        \"clips\": [\n          {\n            \"name\": \"Clip\",\n            \"first\": 0,\n            \"last\": 4294967295,\n            \"timing\": \"rate\",\n            \"fps\": 12,\n            \"loop\": false\n          }\n        ],\n        \"collideWithFloor\": true,\n        \"floorHeight\": 0,\n        \"floorRelative\": true,\n        \"bounce\": 0,\n        \"floorFriction\": 0.3,\n        \"dieOnFloor\": false,\n        \"looping\": true,\n        \"duration\": 0.1,\n        \"playing\": true,\n        \"prewarm\": false\n      }\n    }\n  ]\n}",
           "bindings": [
             {
               "recordId": "legacy-0",
@@ -4722,9 +4790,9 @@
       ]
     },
     {
-      "entityId": 28168,
-      "entityIndex": 110,
-      "entityGeneration": 8,
+      "entityId": 25090,
+      "entityIndex": 98,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -4736,7 +4804,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 27912
+          "parentId": 24834
         },
         {
           "type": "ActiveComponent",
@@ -4775,12 +4843,46 @@
           "velocityRandom": [1.6, 0.8, 1.6],
           "gravity": [0, -6.5, 0],
           "drag": 0.2,
-          "startSize": 0.09,
-          "endSize": 0.07,
-          "startColor": [1, 0.5, 0],
-          "startAlpha": 1,
-          "endColor": [1, 0, 0],
-          "endAlpha": 1,
+          "sizeOverLifetime": [
+            {
+              "time": 0,
+              "value": 0.09
+            },
+            {
+              "time": 1,
+              "value": 0.07
+            }
+          ],
+          "colorOverLifetime": [
+            {
+              "time": 0,
+              "color": [1, 0.5, 0]
+            },
+            {
+              "time": 1,
+              "color": [1, 0, 0]
+            }
+          ],
+          "alphaOverLifetime": [
+            {
+              "time": 0,
+              "value": 1
+            },
+            {
+              "time": 1,
+              "value": 1
+            }
+          ],
+          "speedOverLifetime": [
+            {
+              "time": 0,
+              "value": 1
+            },
+            {
+              "time": 1,
+              "value": 1
+            }
+          ],
           "intensity": 5.85,
           "blendMode": "alpha",
           "texturePath": "",
@@ -4810,9 +4912,9 @@
       ]
     },
     {
-      "entityId": 28424,
-      "entityIndex": 111,
-      "entityGeneration": 8,
+      "entityId": 25346,
+      "entityIndex": 99,
+      "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
@@ -4824,7 +4926,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 27912
+          "parentId": 24834
         },
         {
           "type": "ActiveComponent",
@@ -4863,12 +4965,46 @@
           "velocityRandom": [1.2, 0.3, 1.2],
           "gravity": [0, 1, 0],
           "drag": 5,
-          "startSize": 0.2,
-          "endSize": 0.55,
-          "startColor": [0.72, 0.67, 0.6],
-          "startAlpha": 0.55,
-          "endColor": [0.6, 0.57, 0.52],
-          "endAlpha": 0,
+          "sizeOverLifetime": [
+            {
+              "time": 0,
+              "value": 0.2
+            },
+            {
+              "time": 1,
+              "value": 0.55
+            }
+          ],
+          "colorOverLifetime": [
+            {
+              "time": 0,
+              "color": [0.72, 0.67, 0.6]
+            },
+            {
+              "time": 1,
+              "color": [0.6, 0.57, 0.52]
+            }
+          ],
+          "alphaOverLifetime": [
+            {
+              "time": 0,
+              "value": 0.55
+            },
+            {
+              "time": 1,
+              "value": 0
+            }
+          ],
+          "speedOverLifetime": [
+            {
+              "time": 0,
+              "value": 1
+            },
+            {
+              "time": 1,
+              "value": 1
+            }
+          ],
           "intensity": 10,
           "blendMode": "alpha",
           "texturePath": "",
@@ -4910,9 +5046,9 @@
   ]
 ,
   "editorCamera":{
-    "position":[-4.38523531, 1.0761106, -18.5805931],
-    "pitchDeg":-5.60000753,
-    "yawDeg":-407.549713,
+    "position":[6.2278266, 1.58931708, -14.5676451],
+    "pitchDeg":-4.65003252,
+    "yawDeg":-561.224426,
     "moveSpeed":2,
     "fovDeg":60,
     "nearPlane":0.0500000007,
@@ -4923,7 +5059,7 @@
     "enableIBL":true,
     "removeSunFromLighting":true,
     "showSkybox":true,
-    "iblIntensity":0.5,
+    "iblIntensity":0.0500000007,
     "backgroundColor":[0, 0, 0, 1],
     "ambientColor":[0.933852136, 0.933852136, 0.933852136],
     "ambientIntensity":2,

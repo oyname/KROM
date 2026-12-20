@@ -44,10 +44,6 @@ struct alignas(16) ForwardPlusComputeParamsGpu
 };
 
 constexpr uint32_t kForwardPlusComputeGroupSize = 64u;
-constexpr float kForwardPlusCullMinDepthPadding = 0.5f;
-constexpr float kForwardPlusCullRangePaddingScale = 0.05f;
-constexpr float kForwardPlusCullScreenPaddingPx = static_cast<float>(kForwardPlusTileSize);
-constexpr float kForwardPlusNearSpotAllTilesDepth = 2.0f;
 
 constexpr const char* kForwardPlusCullCsHlsl = R"(#include "krom_platform.hlsl"
 
@@ -118,6 +114,21 @@ cbuffer ForwardPlusParams : register(b3)
     uint fpPad1;
 };
 
+// Project the two tangent rays of the circle in the axis/depth plane.
+// A tangent before the near plane is replaced by the corresponding end
+// of the near-plane chord. This also handles a camera inside the sphere.
+float2 SphereAxis(float c, float depth, float r, float nearZ, float halfChord)
+{
+    const float d2 = c*c + depth*depth;
+    const float s = sqrt(max(d2 - r*r, 0.0f));
+    const float2 rayZ = depth*s + float2(c*r, -c*r);
+    const float2 rayX = c*s + float2(-depth*r, depth*r);
+    const float2 chord = (c + float2(-halfChord, halfChord)) / nearZ;
+    const float2 slope = rayX / max(rayZ, 1e-20f);
+    return float2(rayZ.x*s > nearZ*d2 ? slope.x : chord.x,
+                  rayZ.y*s > nearZ*d2 ? slope.y : chord.y);
+}
+
 [numthreads(64, 1, 1)]
 void main(uint3 dispatchThreadID : SV_DispatchThreadID)
 {
@@ -126,87 +137,45 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID)
         return;
 
     const GpuLightData light = forwardPlusLights[lightIndex];
-    const float type = light.params.w;
-    if (type < 0.5f)
+    uint2 tileLo = 0u;
+    uint2 tileHi = uint2(fpTileCountX, fpTileCountY) - 1u;
+    if (light.params.w >= 0.5f)
     {
-        for (uint tileY = 0u; tileY < fpTileCountY; ++tileY)
+        const float3 center = mul(viewMatrix, float4(light.positionWS.xyz, 1.0f)).xyz;
+        const float depth = -center.z;
+        const float r = max(light.params.z, 0.001f);
+        if (depth + r < nearPlane || depth - r > farPlane)
+            return;
+
+        float2 x, y;
+        if (projMatrix[3][3] == 0.0f)
         {
-            for (uint tileX = 0u; tileX < fpTileCountX; ++tileX)
-            {
-                const uint tileLinearIndex = tileY * fpTileCountX + tileX;
-                uint writeIndex = 0u;
-                InterlockedAdd(outTileHeaders[tileLinearIndex].count, 1u, writeIndex);
-                if (writeIndex < fpMaxLightsPerTile)
-                {
-                    outLightIndices[outTileHeaders[tileLinearIndex].offset + writeIndex] = lightIndex;
-                    InterlockedMax(outTileHeaders[tileLinearIndex].reserved0, writeIndex + 1u);
-                }
-            }
+            const float nearZ = max(nearPlane, 1e-6f);
+            const float dz = nearZ - depth;
+            const float h = sqrt(max(r*r - dz*dz, 0.0f));
+            x = SphereAxis(center.x, depth, r, nearZ, h) * projMatrix[0][0] - projMatrix[0][2];
+            y = SphereAxis(center.y, depth, r, nearZ, h) * projMatrix[1][1] - projMatrix[1][2];
         }
-        return;
+        else
+        {
+            x = (center.x + float2(-r, r)) * projMatrix[0][0] + projMatrix[0][3];
+            y = (center.y + float2(-r, r)) * projMatrix[1][1] + projMatrix[1][3];
+        }
+
+        const float2 size = float2(fpViewportWidth, fpViewportHeight);
+        const float2 a = (float2(x.x, -y.x) * 0.5f + 0.5f) * size;
+        const float2 b = (float2(x.y, -y.y) * 0.5f + 0.5f) * size;
+        const float2 lo = min(a, b) - 1.0f;
+        const float2 hi = max(a, b) + 1.0f;
+        if (any(hi < 0.0f) || any(lo > size))
+            return;
+        tileLo = min(tileHi, uint2(max(lo, 0.0f) / 16.0f));
+        tileHi = min(tileHi, uint2(min(hi, size) / 16.0f));
     }
 
-    const float4 viewSpace = mul(viewMatrix, float4(light.positionWS.xyz, 1.0f));
-    const float viewDepthSigned = -viewSpace.z;
-    const float lightRange = max(light.params.z, 0.05f);
-    const float cullRange = lightRange + max(0.5f, lightRange * 0.05f);
-    if (viewDepthSigned + cullRange <= nearPlane)
-        return;
-    if (viewDepthSigned - cullRange > farPlane)
-        return;
-
-    if (viewDepthSigned <= 0.0f || (type > 1.5f && viewDepthSigned < nearPlane + 2.0f))
+    for (uint tileY = tileLo.y; tileY <= tileHi.y; ++tileY)
     {
-        for (uint tileY = 0u; tileY < fpTileCountY; ++tileY)
-        {
-            for (uint tileX = 0u; tileX < fpTileCountX; ++tileX)
-            {
-                const uint tileLinearIndex = tileY * fpTileCountX + tileX;
-                uint writeIndex = 0u;
-                InterlockedAdd(outTileHeaders[tileLinearIndex].count, 1u, writeIndex);
-                if (writeIndex < fpMaxLightsPerTile)
-                {
-                    outLightIndices[outTileHeaders[tileLinearIndex].offset + writeIndex] = lightIndex;
-                    InterlockedMax(outTileHeaders[tileLinearIndex].reserved0, writeIndex + 1u);
-                }
-            }
-        }
-        return;
-    }
-
-    const float projX = abs(projMatrix[0][0]);
-    const float projY = abs(projMatrix[1][1]);
-    const float projDepth = max(viewDepthSigned, nearPlane);
-    const float radiusPxX = projX * cullRange / projDepth * float(fpViewportWidth) * 0.5f;
-    const float radiusPxY = projY * cullRange / projDepth * float(fpViewportHeight) * 0.5f;
-
-    const float4 clip = mul(viewProjMatrix, float4(light.positionWS.xyz, 1.0f));
-    if (clip.w <= 0.0f)
-        return;
-
-    const float invW = 1.0f / clip.w;
-    const float ndcX = clip.x * invW;
-    const float ndcY = clip.y * invW;
-    const float screenX = (ndcX * 0.5f + 0.5f) * float(fpViewportWidth);
-    const float screenY = (1.0f - (ndcY * 0.5f + 0.5f)) * float(fpViewportHeight);
-
-    const float screenPaddingPx = 16.0f;
-    const float minPx = screenX - radiusPxX - screenPaddingPx;
-    const float maxPx = screenX + radiusPxX + screenPaddingPx;
-    const float minPy = screenY - radiusPxY - screenPaddingPx;
-    const float maxPy = screenY + radiusPxY + screenPaddingPx;
-    if (maxPx < 0.0f || maxPy < 0.0f || minPx > float(fpViewportWidth) || minPy > float(fpViewportHeight))
-        return;
-
-    const float tileSize = 16.0f;
-    const uint tileMinX = min(fpTileCountX - 1u, (uint)max(0.0f, floor(minPx / tileSize)));
-    const uint tileMaxX = min(fpTileCountX - 1u, (uint)max(0.0f, floor(maxPx / tileSize)));
-    const uint tileMinY = min(fpTileCountY - 1u, (uint)max(0.0f, floor(minPy / tileSize)));
-    const uint tileMaxY = min(fpTileCountY - 1u, (uint)max(0.0f, floor(maxPy / tileSize)));
-
-    for (uint tileY = tileMinY; tileY <= tileMaxY; ++tileY)
-    {
-        for (uint tileX = tileMinX; tileX <= tileMaxX; ++tileX)
+        for (uint tileX = tileLo.x; tileX <= tileHi.x; ++tileX)
         {
             const uint tileLinearIndex = tileY * fpTileCountX + tileX;
             uint writeIndex = 0u;
@@ -289,6 +258,35 @@ void BuildFixedOffsetTileHeaders(uint32_t tileCount,
         outHeaders[tileIndex].offset = tileIndex * maxLightsPerTile;
 }
 
+// Keep in sync with SphereAxis in the compute shader. The unnormalised
+// tangent direction is (c*s +/- depth*r, depth*s -/+ c*r), where s is the
+// tangent length. The point of contact is at rayZ*s/d2 along the depth axis.
+struct AxisBounds { float lo, hi; };
+
+[[nodiscard]] AxisBounds ProjectSphereAxis(float c, float depth, float r, float nearZ,
+                                            float halfChord, const math::Mat4& proj,
+                                            int axis, float extent)
+{
+    float lo = c - r, hi = c + r;
+    float offset = proj.m[3][axis];
+    if (proj.m[3][3] == 0.0f)
+    {
+        const float d2 = c*c + depth*depth;
+        const float s = std::sqrt(std::max(d2 - r*r, 0.0f));
+        const float z0 = depth*s + c*r;
+        const float z1 = depth*s - c*r;
+        lo = z0*s > nearZ*d2 ? (c*s - depth*r) / z0 : (c - halfChord) / nearZ;
+        hi = z1*s > nearZ*d2 ? (c*s + depth*r) / z1 : (c + halfChord) / nearZ;
+        offset = -proj.m[2][axis];
+    }
+
+    const float scale = axis == 0 ? 0.5f : -0.5f;
+    const float a = ((lo * proj.m[axis][axis] + offset) * scale + 0.5f) * extent;
+    const float b = ((hi * proj.m[axis][axis] + offset) * scale + 0.5f) * extent;
+    // One pixel of numerical guard, independent of light size and tile size.
+    return {std::min(a, b) - 1.0f, std::max(a, b) + 1.0f};
+}
+
 [[nodiscard]] bool BuildForwardPlusTileList(
     const engine::addons::lighting::LightingFrameData& lighting,
     const FrameConstants& frameConstants,
@@ -298,21 +296,28 @@ void BuildFixedOffsetTileHeaders(uint32_t tileCount,
     uint32_t tileCountY,
     std::vector<ForwardPlusTileHeaderGpu>& outHeaders,
     std::vector<uint32_t>&                outIndices,
-    ForwardPlusTileMetrics&               outMetrics)
+    ForwardPlusTileMetrics&               outMetrics,
+    bool fullCoverageOnly)
 {
-    outHeaders.assign(static_cast<size_t>(tileCountX) * static_cast<size_t>(tileCountY), {});
     outIndices.clear();
     outMetrics             = {};
     outMetrics.tileCount   = tileCountX * tileCountY;
 
     if (lighting.lights.empty() || tileCountX == 0u || tileCountY == 0u)
-        return true;
+    {
+        outHeaders.assign(outMetrics.tileCount, {});
+        return !fullCoverageOnly;
+    }
 
     const math::Mat4 viewMatrix     = BuildMat4FromArray(frameConstants.viewMatrix);
-    const math::Mat4 viewProjMatrix = BuildMat4FromArray(frameConstants.viewProjMatrix);
-    const math::Mat4 projMatrix     = BuildMat4FromArray(frameConstants.projMatrix);
-    const float projX = std::abs(projMatrix.m[0][0]);
-    const float projY = std::abs(projMatrix.m[1][1]);
+    const math::Mat4 projMatrix = BuildMat4FromArray(frameConstants.projMatrix);
+    const float nearZ = std::max(frameConstants.nearPlane, 1e-6f);
+    const float width = static_cast<float>(viewportWidth);
+    const float height = static_cast<float>(viewportHeight);
+    const auto tile = [](float pixel, uint32_t count) {
+        return std::min(count - 1u, static_cast<uint32_t>(std::max(pixel, 0.0f) / kForwardPlusTileSize));
+    };
+    bool allFull = true;
 
     // Keep one rectangle per visible light instead of allocating a vector for
     // every tile. Count first, then fill a single compact index array.
@@ -333,69 +338,50 @@ void BuildFixedOffsetTileHeaders(uint32_t tileCount,
             continue;
         }
 
-        const math::Vec4 viewSpace      = viewMatrix * math::Vec4(light.positionWorld, 1.0f);
-        const float      viewDepthSigned = -viewSpace.z;
-        const float      lightRange      = std::max(light.range, 0.05f);
-        const float      cullRange       = lightRange + std::max(kForwardPlusCullMinDepthPadding,
-                                                                  lightRange * kForwardPlusCullRangePaddingScale);
-
-        if (viewDepthSigned + cullRange <= frameConstants.nearPlane)
-            continue;
-        if (viewDepthSigned - cullRange > frameConstants.farPlane)
-            continue;
-
-        // Licht hinter Kamera, aber Sphere schneidet Near-Plane → alle Tiles konservativ
-        const bool nearSpotLight =
-            light.type == engine::addons::lighting::ExtractedLightType::Spot &&
-            viewDepthSigned < frameConstants.nearPlane + kForwardPlusNearSpotAllTilesDepth;
-
-        if (viewDepthSigned <= 0.0f || nearSpotLight)
+        const math::Vec4 center = viewMatrix * math::Vec4(light.positionWorld, 1.0f);
+        const float depth = -center.z;
+        const float r = std::max(light.range, 0.001f);
+        if (depth + r < frameConstants.nearPlane || depth - r > frameConstants.farPlane)
         {
-            ranges.push_back({lightIndex, 0u, tileCountX - 1u, 0u, tileCountY - 1u});
+            if (fullCoverageOnly) return false;
             continue;
         }
 
-        // Divisor klemmen: extremen Pixel-Radius für Lichter nahe an der Near-Plane verhindern
-        const float projDepth = std::max(viewDepthSigned, frameConstants.nearPlane);
-        const float radiusPxX = projX * cullRange / projDepth * static_cast<float>(viewportWidth)  * 0.5f;
-        const float radiusPxY = projY * cullRange / projDepth * static_cast<float>(viewportHeight) * 0.5f;
-
-        const math::Vec4 clip = viewProjMatrix * math::Vec4(light.positionWorld, 1.0f);
-        if (clip.w <= 0.0f)
-            continue;
-
-        const float invW    = 1.0f / clip.w;
-        const float ndcX    = clip.x * invW;
-        const float ndcY    = clip.y * invW;
-        const float screenX = (ndcX * 0.5f + 0.5f) * static_cast<float>(viewportWidth);
-        // Y invertiert: NDC +1 = oben = Screen-Y 0
-        const float screenY = (1.0f - (ndcY * 0.5f + 0.5f)) * static_cast<float>(viewportHeight);
-
-        const float minPx = screenX - radiusPxX - kForwardPlusCullScreenPaddingPx;
-        const float maxPx = screenX + radiusPxX + kForwardPlusCullScreenPaddingPx;
-        const float minPy = screenY - radiusPxY - kForwardPlusCullScreenPaddingPx;
-        const float maxPy = screenY + radiusPxY + kForwardPlusCullScreenPaddingPx;
-
-        if (maxPx < 0.0f || maxPy < 0.0f ||
-            minPx > static_cast<float>(viewportWidth) ||
-            minPy > static_cast<float>(viewportHeight))
+        const float dz = nearZ - depth;
+        const float h = std::sqrt(std::max(r*r - dz*dz, 0.0f));
+        const auto x = ProjectSphereAxis(center.x, depth, r, nearZ, h, projMatrix, 0, width);
+        const auto y = ProjectSphereAxis(center.y, depth, r, nearZ, h, projMatrix, 1, height);
+        if (x.hi < 0.0f || y.hi < 0.0f || x.lo > width || y.lo > height)
         {
+            if (fullCoverageOnly) return false;
             continue;
         }
 
-        const float tileF = static_cast<float>(kForwardPlusTileSize);
-        const uint32_t tileMinX = std::min(tileCountX - 1u,
-            static_cast<uint32_t>(std::max(0.0f, std::floor(minPx / tileF))));
-        const uint32_t tileMaxX = std::min(tileCountX - 1u,
-            static_cast<uint32_t>(std::max(0.0f, std::floor(maxPx / tileF))));
-        const uint32_t tileMinY = std::min(tileCountY - 1u,
-            static_cast<uint32_t>(std::max(0.0f, std::floor(minPy / tileF))));
-        const uint32_t tileMaxY = std::min(tileCountY - 1u,
-            static_cast<uint32_t>(std::max(0.0f, std::floor(maxPy / tileF))));
-
-        ranges.push_back({lightIndex, tileMinX, tileMaxX, tileMinY, tileMaxY});
+        const LightTileRange range{lightIndex, tile(x.lo, tileCountX), tile(std::min(x.hi, width), tileCountX),
+                                   tile(y.lo, tileCountY), tile(std::min(y.hi, height), tileCountY)};
+        allFull &= range.minX == 0u && range.maxX == tileCountX - 1u &&
+                   range.minY == 0u && range.maxY == tileCountY - 1u;
+        if (fullCoverageOnly && !allFull) return false;
+        ranges.push_back(range);
     }
 
+    // With identical lists the existing pixel shader can read offset zero
+    // everywhere. Avoid the header reset, compute dispatch and per-tile atomics.
+    if (allFull && ranges.size() == lighting.lights.size())
+    {
+        const auto count = static_cast<uint32_t>(ranges.size());
+        outHeaders.assign(outMetrics.tileCount, ForwardPlusTileHeaderGpu{0u, count, count, 0u});
+        outIndices.reserve(count);
+        for (const auto& range : ranges)
+            outIndices.push_back(range.lightIndex);
+        outMetrics.minLightsPerTile = outMetrics.maxLightsPerTile = count;
+        outMetrics.avgLightsPerTile = static_cast<float>(count);
+        outMetrics.totalLightAssignments = static_cast<uint32_t>(
+            std::min<uint64_t>(static_cast<uint64_t>(count) * outMetrics.tileCount, UINT32_MAX));
+        return true;
+    }
+
+    outHeaders.assign(outMetrics.tileCount, {});
     for (const auto& range : ranges)
         for (uint32_t y = range.minY; y <= range.maxY; ++y)
             for (uint32_t x = range.minX; x <= range.maxX; ++x)
@@ -471,11 +457,12 @@ bool UpdateForwardPlusResources(IDevice& device,
                                 const FrameConstants& frameConstants,
                                 uint32_t viewportWidth,
                                 uint32_t viewportHeight,
-                                ForwardPlusGpuResources& resources)
+                                ForwardPlusGpuResources& resources,
+                                bool fullCoverageOnly)
 {
     const auto* lighting =
         frameData.GetFrameData<engine::addons::lighting::LightingFrameData>();
-    if (!lighting)
+    if (!lighting || (fullCoverageOnly && lighting->gpu.lightCount != lighting->lights.size()))
         return false;
 
     resources.tileCountX = std::max(1u,
@@ -490,7 +477,7 @@ bool UpdateForwardPlusResources(IDevice& device,
                                   viewportWidth, viewportHeight,
                                   resources.tileCountX, resources.tileCountY,
                                   tileHeaders, tileIndices,
-                                  resources.metrics))
+                                  resources.metrics, fullCoverageOnly))
         return false;
 
     resources.tileHeaderBuffer = resources.cpuTileHeaders.Next(

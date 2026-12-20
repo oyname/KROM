@@ -180,6 +180,8 @@ extern "C" void KromRegisterGameScripts(engine::script::ScriptRegistry& registry
     registry.RegisterField<Shuttle>("Shuttle", "range", engine::script::ScriptFieldType::Float, &Shuttle::range);
     registry.Register<StressSpawner>("StressSpawner");
     registry.RegisterField<StressSpawner>("StressSpawner", "cubePrefab", engine::script::ScriptFieldType::Prefab, &StressSpawner::cubePrefab);
+    registry.RegisterField<StressSpawner>("StressSpawner", "secondPrefab", engine::script::ScriptFieldType::Prefab, &StressSpawner::secondPrefab);
+    registry.RegisterField<StressSpawner>("StressSpawner", "variedModels", engine::script::ScriptFieldType::Int, &StressSpawner::variedModels);
     registry.RegisterField<StressSpawner>("StressSpawner", "count", engine::script::ScriptFieldType::Int, &StressSpawner::count);
     registry.RegisterField<StressSpawner>("StressSpawner", "areaSize", engine::script::ScriptFieldType::Vec3, &StressSpawner::areaSize);
     registry.RegisterField<StressSpawner>("StressSpawner", "seed", engine::script::ScriptFieldType::Int, &StressSpawner::seed);
