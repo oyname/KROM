@@ -3504,7 +3504,6 @@ void TestContactQueries(test::TestContext& ctx)
 #if defined(_WIN32) && defined(KROM_DX11_BACKEND)
 // The resolve pass of the shadow denoiser on WARP. The "world" is clip space: a
 // plane z = 3 + slope * y in front of the camera, 16 x 16 pixels.
-#if defined(_WIN32) && defined(KROM_DX11_BACKEND)
 struct DenoiseResolveCase
 {
     float slope = 0.f;
@@ -3753,6 +3752,7 @@ void TestShadowDenoiseHistoryOnWarp(test::TestContext& ctx)
 #endif
 }
 
+#if defined(_WIN32) && defined(KROM_DX11_BACKEND)
 // Draws the contact shadow trace (ContactShadowPass.cpp) on WARP over a depth
 // buffer from the test, with the scene BVH bound as the pass binds it.
 // out2: per pixel the shader's float2 (visibility, linear depth).

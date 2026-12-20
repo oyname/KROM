@@ -11,13 +11,15 @@ namespace engine::renderer::addons::hiz {
 
 // ─── Shaders ─────────────────────────────────────────────────────────────────
 
-#define KROM_HIZ_BUILD_CB R"(
-cbuffer HiZBuild : register(b3)
-{
-    uint4 gDims;    // x, y = source size, z, w = destination size
-    uint4 gFirst;   // x = first source element, y = first destination element
-};
-)"
+// Plain literals with line continuations: GCC does not accept a raw string
+// that spans several lines inside a #define.
+#define KROM_HIZ_BUILD_CB \
+    "cbuffer HiZBuild : register(b3)\n" \
+    "{\n" \
+    "    uint4 gDims;    // x, y = source size, z, w = destination size\n" \
+    "    uint4 gFirst;   // x = first source element, y = first destination element\n" \
+    "};\n" \
+    "\n"
 
 // Mip 0 from the depth texture. Each texel takes the 2x2 depth pixels it covers;
 // an odd last column or row takes the one pixel left (min clamps the second to it).
