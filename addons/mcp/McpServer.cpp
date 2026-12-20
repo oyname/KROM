@@ -21,6 +21,15 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <cerrno>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
 #endif
 
 namespace engine::mcp {
@@ -377,24 +386,168 @@ void McpServer::Pump(uint32_t maxNewCalls)
     }
 }
 
-#ifdef _WIN32
-
+// Sockets: the HTTP code below is shared; only this thin layer differs
+// between Winsock and POSIX (Linux).
 namespace {
 
-bool SendAll(SOCKET socket, const std::string& data)
+#ifdef _WIN32
+
+using NativeSocket = SOCKET;
+using SocketLength = int;
+constexpr NativeSocket kInvalidSocket = INVALID_SOCKET;
+constexpr int kShutdownSend = SD_SEND;
+constexpr int kShutdownBoth = SD_BOTH;
+
+bool NetStartup()
+{
+    WSADATA wsa{};
+    return WSAStartup(MAKEWORD(2, 2), &wsa) == 0;
+}
+
+void NetCleanup() { WSACleanup(); }
+
+void CloseNativeSocket(NativeSocket socket) { closesocket(socket); }
+
+NativeSocket OpenListenSocket()
+{
+    const NativeSocket listenSocket = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (listenSocket != kInvalidSocket)
+    {
+        // Refuse a second editor on the same port instead of sharing it.
+        BOOL exclusive = TRUE;
+        setsockopt(listenSocket, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&exclusive),
+                   sizeof(exclusive));
+    }
+    return listenSocket;
+}
+
+NativeSocket AcceptClient(NativeSocket listenSocket) { return accept(listenSocket, nullptr, nullptr); }
+
+// True when the socket has something to read (a connection to accept).
+bool WaitReadable(NativeSocket socket, int timeoutMs)
+{
+    fd_set readSet;
+    FD_ZERO(&readSet);
+    FD_SET(socket, &readSet);
+    timeval timeout{0, timeoutMs * 1000};
+    return select(0, &readSet, nullptr, nullptr, &timeout) > 0;
+}
+
+void SetReceiveTimeout(NativeSocket socket, uint32_t timeoutMs)
+{
+    DWORD receiveTimeout = timeoutMs;
+    setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&receiveTimeout),
+               sizeof(receiveTimeout));
+}
+
+long SendSome(NativeSocket socket, const char* data, size_t size)
+{
+    return send(socket, data, static_cast<int>(size), 0);
+}
+
+long ReceiveSome(NativeSocket socket, char* buffer, size_t size)
+{
+    return recv(socket, buffer, static_cast<int>(size), 0);
+}
+
+#else // POSIX
+
+using NativeSocket = int;
+using SocketLength = socklen_t;
+constexpr NativeSocket kInvalidSocket = -1;
+constexpr int kShutdownSend = SHUT_WR;
+constexpr int kShutdownBoth = SHUT_RDWR;
+
+bool NetStartup() { return true; }
+void NetCleanup() {}
+
+void CloseNativeSocket(NativeSocket socket) { ::close(socket); }
+
+NativeSocket OpenListenSocket()
+{
+    // CLOEXEC: processes the editor starts (script builds, the code editor)
+    // must not inherit the socket, or they would keep the port after the
+    // editor quit.
+    const NativeSocket listenSocket = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, IPPROTO_TCP);
+    if (listenSocket != kInvalidSocket)
+    {
+        // Lets a restarted editor take the port while connections of the last
+        // run still linger in TIME_WAIT. Linux still refuses a second socket
+        // listening on the same port, so a second editor fails as on Windows.
+        int reuse = 1;
+        setsockopt(listenSocket, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+    }
+    return listenSocket;
+}
+
+NativeSocket AcceptClient(NativeSocket listenSocket)
+{
+#ifdef __linux__
+    return accept4(listenSocket, nullptr, nullptr, SOCK_CLOEXEC);
+#else
+    const NativeSocket client = accept(listenSocket, nullptr, nullptr);
+    if (client != kInvalidSocket)
+        fcntl(client, F_SETFD, FD_CLOEXEC);
+    return client;
+#endif
+}
+
+// poll instead of select: select cannot watch descriptors at or above
+// FD_SETSIZE, which an editor with many open files can reach.
+bool WaitReadable(NativeSocket socket, int timeoutMs)
+{
+    pollfd entry{};
+    entry.fd = socket;
+    entry.events = POLLIN;
+    return poll(&entry, 1, timeoutMs) > 0 && (entry.revents & POLLIN) != 0;
+}
+
+void SetReceiveTimeout(NativeSocket socket, uint32_t timeoutMs)
+{
+    timeval timeout{};
+    timeout.tv_sec = static_cast<time_t>(timeoutMs / 1000u);
+    timeout.tv_usec = static_cast<suseconds_t>((timeoutMs % 1000u) * 1000u);
+    setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+}
+
+long SendSome(NativeSocket socket, const char* data, size_t size)
+{
+    // MSG_NOSIGNAL: a client that hung up must not end the editor with SIGPIPE.
+    for (;;)
+    {
+        const ssize_t n = send(socket, data, size, MSG_NOSIGNAL);
+        if (n < 0 && errno == EINTR)
+            continue;
+        return static_cast<long>(n);
+    }
+}
+
+long ReceiveSome(NativeSocket socket, char* buffer, size_t size)
+{
+    for (;;)
+    {
+        const ssize_t n = recv(socket, buffer, size, 0);
+        if (n < 0 && errno == EINTR)
+            continue;
+        return static_cast<long>(n);
+    }
+}
+
+#endif
+
+bool SendAll(NativeSocket socket, const std::string& data)
 {
     size_t sent = 0u;
     while (sent < data.size())
     {
-        const int chunk = static_cast<int>(std::min<size_t>(data.size() - sent, 1u << 20));
-        const int n = send(socket, data.data() + sent, chunk, 0);
+        const long n = SendSome(socket, data.data() + sent, std::min<size_t>(data.size() - sent, 1u << 20));
         if (n <= 0) return false;
         sent += static_cast<size_t>(n);
     }
     return true;
 }
 
-void SendHttp(SOCKET socket, int status, const char* reason, const std::string& body,
+void SendHttp(NativeSocket socket, int status, const char* reason, const std::string& body,
               const char* contentType = "application/json", const char* extraHeaders = "")
 {
     std::string response = "HTTP/1.1 " + std::to_string(status) + " " + reason + "\r\n";
@@ -413,37 +566,33 @@ bool McpServer::Start(uint16_t port, std::string& outError)
 {
     if (m_running.load())
         return true;
-    WSADATA wsa{};
-    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
+    if (!NetStartup())
     {
         outError = "WSAStartup failed";
         return false;
     }
-    const SOCKET listenSocket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (listenSocket == INVALID_SOCKET)
+    const NativeSocket listenSocket = OpenListenSocket();
+    if (listenSocket == kInvalidSocket)
     {
         outError = "socket() failed";
-        WSACleanup();
+        NetCleanup();
         return false;
     }
-    // Refuse a second editor on the same port instead of sharing it.
-    BOOL exclusive = TRUE;
-    setsockopt(listenSocket, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&exclusive), sizeof(exclusive));
     sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_port = htons(port);
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    if (bind(listenSocket, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == SOCKET_ERROR ||
-        listen(listenSocket, 8) == SOCKET_ERROR)
+    if (bind(listenSocket, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0 ||
+        listen(listenSocket, 8) != 0)
     {
         outError = "port " + std::to_string(port) + " is not available (another editor running?)";
-        closesocket(listenSocket);
-        WSACleanup();
+        CloseNativeSocket(listenSocket);
+        NetCleanup();
         return false;
     }
     // Port 0 picks a free port (tests); report the one actually bound.
     sockaddr_in bound{};
-    int boundSize = sizeof(bound);
+    SocketLength boundSize = sizeof(bound);
     if (getsockname(listenSocket, reinterpret_cast<sockaddr*>(&bound), &boundSize) == 0)
         port = ntohs(bound.sin_port);
     m_listenSocket = static_cast<uintptr_t>(listenSocket);
@@ -467,15 +616,18 @@ void McpServer::Stop()
         m_queue.clear();
         // Wakes connection threads blocked in recv(); they close their sockets.
         for (const uintptr_t open : m_openSockets)
-            shutdown(static_cast<SOCKET>(open), SD_BOTH);
+            shutdown(static_cast<NativeSocket>(open), kShutdownBoth);
     }
     for (auto& entry : m_active)
         entry.call->Fail("editor MCP server stopped");
     m_active.clear();
 
-    closesocket(static_cast<SOCKET>(m_listenSocket));
+    // The accept loop sees m_stopping within its 200 ms wait. Close the
+    // listening socket only after it ended, so it never waits on a closed
+    // (and possibly reused) descriptor.
     if (m_acceptThread.joinable())
         m_acceptThread.join();
+    CloseNativeSocket(static_cast<NativeSocket>(m_listenSocket));
     m_listenSocket = ~uintptr_t(0);
 
     // Connection threads finish quickly once their calls failed.
@@ -483,27 +635,23 @@ void McpServer::Stop()
     while (m_activeConnections.load() > 0u && std::chrono::steady_clock::now() < deadline)
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     if (m_activeConnections.load() == 0u)
-        WSACleanup();
+        NetCleanup();
     m_running = false;
     Debug::Log("McpServer.cpp: stopped");
 }
 
 void McpServer::AcceptLoop()
 {
-    const SOCKET listenSocket = static_cast<SOCKET>(m_listenSocket);
+    const NativeSocket listenSocket = static_cast<NativeSocket>(m_listenSocket);
     while (!m_stopping.load())
     {
-        fd_set readSet;
-        FD_ZERO(&readSet);
-        FD_SET(listenSocket, &readSet);
-        timeval timeout{0, 200 * 1000};
-        const int ready = select(0, &readSet, nullptr, nullptr, &timeout);
+        const bool ready = WaitReadable(listenSocket, 200);
         if (m_stopping.load())
             break;
-        if (ready <= 0)
+        if (!ready)
             continue;
-        const SOCKET client = accept(listenSocket, nullptr, nullptr);
-        if (client == INVALID_SOCKET)
+        const NativeSocket client = AcceptClient(listenSocket);
+        if (client == kInvalidSocket)
             continue;
         ++m_activeConnections;
         {
@@ -516,7 +664,7 @@ void McpServer::AcceptLoop()
                 std::lock_guard lock(m_queueMutex);
                 std::erase(m_openSockets, static_cast<uintptr_t>(client));
             }
-            closesocket(client);
+            CloseNativeSocket(client);
             --m_activeConnections;
         }).detach();
     }
@@ -524,16 +672,15 @@ void McpServer::AcceptLoop()
 
 void McpServer::HandleConnection(uintptr_t socketValue)
 {
-    const SOCKET socket = static_cast<SOCKET>(socketValue);
-    DWORD receiveTimeout = 10000;
-    setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&receiveTimeout), sizeof(receiveTimeout));
+    const NativeSocket socket = static_cast<NativeSocket>(socketValue);
+    SetReceiveTimeout(socket, 10000u);
 
     std::string data;
     size_t headerEnd = std::string::npos;
     char buffer[16384];
     while (headerEnd == std::string::npos)
     {
-        const int n = recv(socket, buffer, sizeof(buffer), 0);
+        const long n = ReceiveSome(socket, buffer, sizeof(buffer));
         if (n <= 0 || data.size() > kMaxHeaderBytes)
             return;
         data.append(buffer, static_cast<size_t>(n));
@@ -600,7 +747,7 @@ void McpServer::HandleConnection(uintptr_t socketValue)
     std::string body = data.substr(headerEnd + 4u);
     while (body.size() < contentLength)
     {
-        const int n = recv(socket, buffer, sizeof(buffer), 0);
+        const long n = ReceiveSome(socket, buffer, sizeof(buffer));
         if (n <= 0)
             return;
         body.append(buffer, static_cast<size_t>(n));
@@ -612,25 +759,7 @@ void McpServer::HandleConnection(uintptr_t socketValue)
         SendHttp(socket, 202, "Accepted", {});
     else
         SendHttp(socket, 200, "OK", response);
-    shutdown(socket, SD_SEND);
+    shutdown(socket, kShutdownSend);
 }
-
-#else // !_WIN32
-
-bool McpServer::Start(uint16_t, std::string& outError)
-{
-    outError = "the editor MCP server is only implemented for Windows so far";
-    return false;
-}
-
-void McpServer::Stop()
-{
-    m_running = false;
-}
-
-void McpServer::AcceptLoop() {}
-void McpServer::HandleConnection(uintptr_t) {}
-
-#endif
 
 } // namespace engine::mcp
