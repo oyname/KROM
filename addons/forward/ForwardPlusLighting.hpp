@@ -72,13 +72,15 @@ struct ForwardPlusGpuResources
 void DestroyForwardPlusGpuResources(IDevice& device, ForwardPlusGpuResources& resources);
 
 // Baut Tile-Listen auf der CPU, lädt Buffer hoch und schreibt Metriken in
-// resources.metrics. Gibt false zurück wenn keine LightingFrameData vorhanden.
+// resources.metrics. With fullCoverageOnly, decline mixed lists immediately
+// so the caller can dispatch compute culling instead.
 bool UpdateForwardPlusResources(IDevice& device,
                                 RenderFrameDataView frameData,
                                 const FrameConstants& frameConstants,
                                 uint32_t viewportWidth,
                                 uint32_t viewportHeight,
-                                ForwardPlusGpuResources& resources);
+                                ForwardPlusGpuResources& resources,
+                                bool fullCoverageOnly = false);
 
 bool EnsureForwardPlusComputePipeline(IDevice& device,
                                       ForwardPlusGpuResources& resources);

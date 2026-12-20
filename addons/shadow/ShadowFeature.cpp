@@ -363,6 +363,7 @@ public:
                     FillFloat4(1.0f, 0.0f, static_cast<float>(atlasRequest.maskLightNumber), 0.0f, gpuLight.extra);
                     FillFloat4(1.0f, atlasRequest.settings.lightSize, static_cast<float>(atlasRequest.maskChannel),
                                static_cast<float>(rayWorld->gpu.tlasNodeCount), gpuLight.params);
+                    filterParams.SetMaskChannel(atlasRequest.visibleLightIndex, atlasRequest.maskChannel);
                     gpuLights.push_back(gpuLight);
                     ++rayLightCount;
                     continue;
@@ -404,6 +405,7 @@ public:
                 std::memcpy(gpuLight.extra, lightExtra, sizeof(gpuLight.extra));
                 FillFloat4(static_cast<float>(filterMode), atlasRequest.settings.lightSize,
                            static_cast<float>(atlasRequest.maskChannel), 0.0f, gpuLight.params);
+                filterParams.SetMaskChannel(atlasRequest.visibleLightIndex, atlasRequest.maskChannel);
                 gpuLights.push_back(gpuLight);
 
                 for (uint32_t viewIndex = 0u; viewIndex < requestViewCount; ++viewIndex, ++atlasViewIndex)

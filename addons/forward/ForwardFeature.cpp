@@ -1937,7 +1937,15 @@ float4 main(PSInput IN) : SV_TARGET
                                     ? lighting->gpu.lightBuffer
                                     : BufferHandle::Invalid();
 
-                                if (*m_effectiveCullingMode == ForwardPlusCullingMode::Compute)
+                                const bool compute = *m_effectiveCullingMode == ForwardPlusCullingMode::Compute;
+                                forwardPlusReady = UpdateForwardPlusResources(*execCtx.device,
+                                                                              runtime->scene.frameData,
+                                                                              *runtime->scene.perFrameConstantsData,
+                                                                              viewportWidth,
+                                                                              viewportHeight,
+                                                                              *m_forwardPlusResources,
+                                                                              compute);
+                                if (compute && !forwardPlusReady)
                                 {
                                     forwardPlusReady = lightBuffer.IsValid() &&
                                         PrepareForwardPlusComputeResources(*execCtx.device,
@@ -2008,15 +2016,6 @@ float4 main(PSInput IN) : SV_TARGET
                                             ResourceState::UnorderedAccess,
                                             ResourceState::ShaderRead);
                                     }
-                                }
-                                else
-                                {
-                                    forwardPlusReady = UpdateForwardPlusResources(*execCtx.device,
-                                                                                  runtime->scene.frameData,
-                                                                                  *runtime->scene.perFrameConstantsData,
-                                                                                  viewportWidth,
-                                                                                  viewportHeight,
-                                                                                  *m_forwardPlusResources);
                                 }
 
                                 pipelineState->forwardPlusBuffers = {};
