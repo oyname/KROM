@@ -139,6 +139,21 @@ KROM_BUFFER_SRV(StructuredBuffer<float4>, gDirtyBoxes, 11);   // 3 per box: min 
 
 SC_DEFINE_FIND(ScFind, gCellKeys)
 
+// During a cold start the look-around rays depend only on frame and camera,
+// unlike bounces whose order depends on the active list. Elect a real hit,
+// preserving both position and normal even on curved or perforated surfaces.
+static const uint SC_LOOK_AROUND_RAYS = 8192u;
+static const uint SC_ELECT_FRAMES = 32u;
+static const uint SC_ELECT_BIT = 0x40000000u;
+static const uint SC_RAY_MASK = SC_LOOK_AROUND_RAYS - 1u;
+
+// The active list is read-only during trace/resolve. Only use its unused
+// tail when all 8192 four-word records fit above the last active index.
+uint ScHitRecord(uint index)
+{
+    return scCapacityMask + 1u - 4u * (index + 1u);
+}
+
 // Slot of the cell, inserted if missing; SC_NONE if the probing range is full.
 // inserted: true if this call created the key.
 uint ScFindOrInsert(ScKey k, out bool inserted)
@@ -390,11 +405,13 @@ void ScStartHitCell(uint slot, float3 p, float3 n)
 
 // Stamps the cell with this frame: it stays alive while rays hit it, and is
 // queued for the next frame once.
-void ScQueueHitCell(uint slot)
+void ScQueueHitCell(uint slot, uint stamp)
 {
+    // One atomic as before. A bounce must not overwrite an elected ray.
+    // Age restores the real timestamp before the next registration.
     uint lastFrame;
-    InterlockedExchange(gCellFrame[slot], scFrame, lastFrame);
-    if (lastFrame == scFrame)
+    InterlockedMax(gCellFrame[slot], stamp, lastFrame);
+    if (lastFrame >= scFrame)
         return;
     uint index;
     InterlockedAdd(gCounters[SC_COUNTER_PENDING], 1u, index);
@@ -410,7 +427,6 @@ void ScQueueHitCell(uint slot)
 // change within a second 3.6 -> 1.2 of 255 (slow turn), 2.1 -> 0.8 (fast turn),
 // flicker 0.37 -> 0.31; a known room stays as it was. GTX 1660, Vulkan: 0.12 ms
 // more in the trace pass in Room 2, 0.3 ms in car and Room 0.
-static const uint SC_LOOK_AROUND_RAYS = 8192u;
 
 void ScLookAround(uint ray)
 {
@@ -434,7 +450,30 @@ void ScLookAround(uint ray)
     }
     if (inserted)
         ScStartHitCell(slot, p, n);
-    ScQueueHitCell(slot);
+    uint stamp = scFrame;
+    [branch] if (scFrame <= SC_ELECT_FRAMES &&
+                 gCounters[SC_COUNTER_ACTIVE] + 4u * SC_LOOK_AROUND_RAYS <= scCapacityMask + 1u)
+    {
+        const uint index = ray & SC_RAY_MASK;
+        const uint offset = ScHitRecord(index);
+        gActiveList[offset] = asuint(p.x);
+        gActiveList[offset + 1u] = asuint(p.y);
+        gActiveList[offset + 2u] = asuint(p.z);
+        gActiveList[offset + 3u] = ScOctEncode(n);
+
+        // ScCellOf uses the normal bucket to shift the cell by 1/4 cell.
+        // Match that grid, including negative positions and all levels.
+        const float size = ScCellSizeOfLevel(ScLevel(p));
+        const uint bucket = ScNormalBucket(n);
+        const int3 q = ScCellOf(p, bucket, size);
+        const float3 d = p / size - (float3(q) + 0.5f);
+        // d is bounded by (0.75, 0.5, 0.5) up to permutation.
+        const uint distCode = (uint)round(saturate(dot(d, d) * (16.0f / 17.0f)) * 131071.0f);
+        // 17 bits for distance, 13 for a stable tie break. Max selects
+        // the closest hit and then the smallest ray index.
+        stamp = SC_ELECT_BIT | ((131071u - distCode) << 13u) | (SC_RAY_MASK - index);
+    }
+    ScQueueHitCell(slot, stamp);
 }
 
 [numthreads(64, 1, 1)]
@@ -552,7 +591,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
                 storedDirect = gAccum[hitSlot * SC_ACCUM_WORDS + SC_ACCUM_DIRECT];
             }
             if (fromScreen)
-                ScQueueHitCell(hitSlot);
+                ScQueueHitCell(hitSlot, scFrame);
         }
         float3 direct;
         [branch] if (storedDirect != 0u)
@@ -668,6 +707,16 @@ void main(uint3 dtid : SV_DispatchThreadID)
     const float3 e = lerp(old, mean, alpha);
     gCellA[slot] = uint4(asuint(e), weight);
 
+    // Display and direct lighting use the same surface point. Resolve its
+    // level once, before writing the neighbour flags back to the slot.
+    const uint4 cellB = gCellB[slot];
+    const float3 p = asfloat(cellB.xyz);
+    const float3 n = ScOctDecode(cellB.w);
+    const uint bucket = ScNormalBucket(n);
+    const uint level = ScLevelOfCell(slot, p, bucket);
+    const float size = ScCellSizeOfLevel(level);
+    const float lift = 2e-3f + 2e-4f * length(p - cameraPositionWS.xyz);
+
     // Display value (read by the resolve for shading, not by the cache rays):
     // this cell averaged with its four neighbours in the plane of the surface,
     // each at half weight. The cells' noise is independent, so this about
@@ -676,15 +725,8 @@ void main(uint3 dtid : SV_DispatchThreadID)
     // (near this cell's tangent plane, facing alike) and with a free line to
     // it: no light through a wall that stands between two floor cells.
     {
-        const uint4 cellB = gCellB[slot];
-        const float3 p = asfloat(cellB.xyz);
-        const float3 n = ScOctDecode(cellB.w);
-        const uint bucket = ScNormalBucket(n);
-        const uint level = ScLevelOfCell(slot, p, bucket);
-        const float size = ScCellSizeOfLevel(level);
         const int3 q = ScCellOf(p, bucket, size);
         const uint axis = bucket / 2u;
-        const float lift = 2e-3f + 2e-4f * length(p - cameraPositionWS.xyz);
         const float3 po = p + n * lift;
         const float self = min((float)weight, SC_CONFIDENT_SAMPLES);
         float3 sum = e * self;
@@ -787,14 +829,9 @@ void main(uint3 dtid : SV_DispatchThreadID)
     // itself stands in.
     {
         gBvhIgnoreAlpha = false;
-        const uint4 cellB = gCellB[slot];
-        const float3 p = asfloat(cellB.xyz);
-        const float3 n = ScOctDecode(cellB.w);
-        const float size = ScCellSizeOfLevel(ScLevelOfCell(slot, p, ScNormalBucket(n)));
-        const float lift = 2e-3f + 2e-4f * length(p - cameraPositionWS.xyz) + 0.02f * size;
         const float3 t = normalize(abs(n.x) > 0.5f ? cross(n, float3(0.0f, 1.0f, 0.0f)) : cross(n, float3(1.0f, 0.0f, 0.0f)));
         const float3 b = cross(n, t);
-        const float3 from = p + n * lift;
+        const float3 from = p + n * (lift + 0.02f * size);
         // The points follow the R2 sequence from a start per cell, so the points of
         // the frames the value averages over cover the cell evenly. Plain random
         // points made a cell on the edge of a sunlit patch jump from frame to
@@ -840,10 +877,32 @@ void main(uint3 dtid : SV_DispatchThreadID)
 void main(uint3 dtid : SV_DispatchThreadID)
 {
     const uint slot = dtid.x;
-    if (slot > scCapacityMask || gCellKeys[slot] == 0u || gCellKeys[slot] == SC_TOMBSTONE)
+    if (slot > scCapacityMask)
+        return;
+    const uint key = gCellKeys[slot];
+    if (key == 0u || key == SC_TOMBSTONE)
         return;
     uint previous;
-    const uint last = gCellFrame[slot];
+    uint last = gCellFrame[slot];
+    [branch] if (scFrame <= SC_ELECT_FRAMES && (last & 0xc0000000u) == SC_ELECT_BIT)
+    {
+        const uint anchor = slot * SC_ACCUM_WORDS + SC_ACCUM_ANCHOR;
+        // Use the 131072 floats immediately below SC_ANCHOR_FREE for
+        // off-screen ranks. They still yield to the first camera hit.
+        // Leave camera distances and negative (dirty) anchors untouched.
+        const uint rank = ((last ^ SC_ELECT_BIT) >> 13u) + 1u;
+        const uint score = asuint(SC_ANCHOR_FREE) - rank;
+        const uint old = gAccum[anchor];
+        if (old <= asuint(SC_ANCHOR_FREE) && score < old)
+        {
+            const uint offset = ScHitRecord(SC_RAY_MASK - (last & SC_RAY_MASK));
+            gCellB[slot] = uint4(gActiveList[offset], gActiveList[offset + 1u],
+                                 gActiveList[offset + 2u], gActiveList[offset + 3u]);
+            gAccum[anchor] = score;
+        }
+        last = scFrame;
+        gCellFrame[slot] = last;
+    }
     if (last != 0u && scFrame - last > scMaxAge)
     {
         // Free the slot. A tombstone, not an empty slot: an empty one would end

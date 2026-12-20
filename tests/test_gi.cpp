@@ -4735,7 +4735,10 @@ void RunSurfaceCacheFurnace(test::TestContext& ctx, uint32_t rayBudget, uint32_t
         return ok;
     };
 
-    constexpr uint32_t kCapacity = 1u << 14u;
+    // Leave room for the look-around hit records in the fixed-camera case.
+    // The small grids in the other tests also exercise the fallback.
+    const bool checkAnchor = fixedCamera && !outside && emission > 0.f && rayBudget == 16384u;
+    const uint32_t kCapacity = checkAnchor ? 1u << 16u : 1u << 14u;
     const float materials[8] = { 0.5f, 0.5f, 0.5f, 1.f, emission, emission, emission, 0.f };   // albedo, emission
     const float dirtyBox[12] = {};   // one box: three float4
     // As the add-on uploads them: material id = index into the material table.
@@ -4812,6 +4815,7 @@ void RunSurfaceCacheFurnace(test::TestContext& ctx, uint32_t rayBudget, uint32_t
     const Mat4 proj = Mat4::PerspectiveFovRH(1.6f, 1.f, 0.05f, 100.f);
     uint32_t backCells = 0u;   // settled cells on the wall x = -2 (behind a fixed camera)
     double backSum = 0.0;
+    bool foundAnchor = false;
     const auto readCells = [&](double& mean, double& minE, double& maxE, uint32_t& cells, uint32_t& counter2)
     {
         D3D11_BUFFER_DESC desc{};
@@ -4835,6 +4839,7 @@ void RunSurfaceCacheFurnace(test::TestContext& ctx, uint32_t rayBudget, uint32_t
         const uint32_t* cb = static_cast<const uint32_t*>(mb.pData);
         backCells = 0u;
         backSum = 0.0;
+        foundAnchor = false;
         command->Map(stagingKeys.Get(), 0u, D3D11_MAP_READ, 0u, &mk);
         command->Map(stagingCounters.Get(), 0u, D3D11_MAP_READ, 0u, &mc);
         const uint32_t* a = static_cast<const uint32_t*>(ma.pData);
@@ -4858,6 +4863,16 @@ void RunSurfaceCacheFurnace(test::TestContext& ctx, uint32_t rayBudget, uint32_t
                 continue;
             float px = 0.f;
             std::memcpy(&px, &cb[i * 4u], sizeof(px));
+            if (checkAnchor && std::abs(px + 2.f) < 1e-4f)
+            {
+                // Independent intersection of the first 32 frames of ScLookAround
+                // with x = -2: ray 14629 in frame 29 is closest to the centre
+                // of the back-wall patch with y and z in [0, 0.5).
+                float yz[2];
+                std::memcpy(yz, &cb[i * 4u + 1u], sizeof(yz));
+                if (std::abs(yz[0] - 0.27346925f) < 1e-4f && std::abs(yz[1] - 0.25126271f) < 1e-4f)
+                    foundAnchor = true;
+            }
             for (uint32_t ch = 0u; ch < 3u; ++ch)
             {
                 float e = 0.f;
@@ -4876,6 +4891,8 @@ void RunSurfaceCacheFurnace(test::TestContext& ctx, uint32_t rayBudget, uint32_t
         command->Unmap(stagingB.Get(), 0u);
         command->Unmap(stagingKeys.Get(), 0u);
         command->Unmap(stagingCounters.Get(), 0u);
+        if (checkAnchor)
+            CHECK(ctx, foundAnchor);
         mean = cells > 0u ? sum / (3.0 * cells) : 0.0;
     };
 
