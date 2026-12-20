@@ -462,8 +462,8 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
         run(Res::kCount, 0u, gx, gy);
         for (uint32_t i = 1u; i < Res::kCascades; ++i)
             run(Res::kGather, i, Groups(Res::kPool[i]));
-        for (uint32_t i = 0u; i + 1u < Res::kCascades; ++i)
-            run(Res::kChain, i, Groups(Res::kPool[i]));
+        // Gather already assigned the ranges. Flatten once per launching probe.
+        run(Res::kChain, 0u, Groups(Res::kPool[0]));
         for (uint32_t i = 0u; i < Res::kCascades; ++i)
             run(Res::kClearBins, i, Groups(Bins(i)));
     });

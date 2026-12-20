@@ -28,9 +28,8 @@
 //   RC_COUNT        compute, the same: counts the rays of each probe of cascade 0
 //                   and sums its origins and normals.
 //   RC_GATHER       compute, a thread per probe of rcCascade (1-3): the sums of
-//                   the origins and normals of its 8 children.
-//   RC_CHAIN        compute, a thread per probe of rcCascade: gives the rays below
-//                   it a stretch of those of the probe above it.
+//                   its children and their ray ranges in corner order.
+//   RC_CHAIN        compute, a thread per leaf: start its sequence counter.
 //   RC_CLEAR_BINS   compute, a thread per direction of the probes of rcCascade.
 //   RC_EMITTER_POWER  compute, a thread per leaf slot of the TLAS: the glowing
 //                   instances counted by their strength from the camera
@@ -279,7 +278,8 @@ uint RcBin(uint c, uint slot, float2 u)
     const uint2 t = min((uint2)(u * float2(s)), s - 1u);
     return RC_BIN_BASE[c] + slot * RcDirections(c) + t.y * s.x + t.x;
 }
-// gWork per probe: its rays, their offset within those of its parent, the parent, the next ray.
+// gWork per probe: primary ray count, sibling prefix (then leaf counter),
+// parent slot, validated previous slot. RC_NONE denotes a missing slot.
 uint RcReducedIndex(uint parentCascade, uint slot, uint direction)
 {
     return RC_REDUCED + 2u * ((RC_BIN_BASE[parentCascade] - RC_BIN_BASE[1]) / 4u + slot * RcDirections(parentCascade - 1u) + direction);
@@ -296,6 +296,32 @@ RWStructuredBuffer<uint> gState  : register(u0);
 RWStructuredBuffer<uint> gWork   : register(u1);   // counters per cascade, then RcInfo
 RWStructuredBuffer<uint> gBins   : register(u2);   // red, green, blue, passed << 16 | rays; later RC_MERGED, RC_IRR
 KROM_BUFFER_SRV(StructuredBuffer<uint>, gLast, 6); // the state of the last frame
+
+uint RcRayOffset(uint slot)
+{
+    uint offset = 0u;
+    [unroll] for (uint level = 0u; level < RC_CASCADES - 1u; ++level)
+    {
+        if (slot == RC_NONE)
+            break;
+        const uint info = RcInfo(level, slot);
+        offset += gWork[info + 1u];
+        if (level + 2u < RC_CASCADES)
+            slot = gWork[info + 2u];
+    }
+    return offset;
+}
+
+float2 RcFoldRay(float2 u0, float3 n, out float3 dir)
+{
+    dir = RcDirection(u0);
+    // Opposite direction on the equal-area sphere. Keep the azimuth in
+    // [0,1) without a round trip through atan2 (also at the half turn).
+    const bool flip = dot(dir, n) < 0.0f;
+    if (flip)
+        dir = -dir;
+    return flip ? float2(u0.x < 0.5f ? u0.x + 0.5f : u0.x - 0.5f, 1.0f - u0.y) : u0;
+}
 
 uint RcEmitterCount() { return min(gWork[RC_EMITTER_COUNT], RC_MAX_EMITTERS); }
 struct RcEmitter
@@ -662,31 +688,34 @@ void main(uint3 id : SV_DispatchThreadID)
 }
 
 #elif defined(RC_MARK)
-void RcInsert(int3 g, uint c, uint lod)
+bool RcInsert(int3 g, uint c, uint lod)
 {
     const uint at = RcTableIndex(g, c, lod);
     if (gState[at] != 0u)
-        return;
+        return false;
     uint old;
     InterlockedCompareExchange(gState[at], 0u, RC_NONE, old);
     if (old != 0u)
-        return;
+        return false;
     uint slot;
     InterlockedAdd(gWork[c], 1u, slot);
     if (slot >= RC_POOL[c])
-        return;   // full: the place stays RC_NONE, its pixels take the cells
+        return true;   // Leave RC_NONE here, still try the coarser pools.
     const uint info = RcInfo(c, slot);
-    gWork[info] = 0u; gWork[info + 1u] = 0u; gWork[info + 2u] = 0u; gWork[info + 3u] = 0u;
+    gWork[info] = 0u; gWork[info + 1u] = 0u; gWork[info + 2u] = RC_NONE;
     const uint sums = RcProbeSums(c, slot);
     [unroll] for (uint i = 0u; i < 8u; ++i)
         gBins[sums + i] = 0u;
-    gState[RC_TABLE + RC_POOL_BASE[c] + slot] = RcKey(g, lod);
+    const uint key = RcKey(g, lod);
+    gState[RC_TABLE + RC_POOL_BASE[c] + slot] = key;
+    // Resolve history once per probe, including the key check for a ring wrap.
+    const uint prior = rcDecay > 0.0f ? gLast[at] : 0u;
+    const uint previousSlot = min(max(prior, 1u), RC_POOL[c]) - 1u;
+    const bool valid = prior > 0u && prior <= RC_POOL[c] && gLast[RC_TABLE + RC_POOL_BASE[c] + previousSlot] == key;
+    gWork[info + 3u] = valid ? previousSlot : RC_NONE;
     if (c == 0u && rcSampling != 0u)
     {
         const uint base = RcGuide(slot);
-        const uint prior = rcDecay > 0.0f ? gLast[at] : 0u;
-        const uint previousSlot = min(max(prior, 1u), RC_POOL[0]) - 1u;
-        const bool valid = prior > 0u && prior <= RC_POOL[0] && gLast[RC_TABLE + previousSlot] == RcKey(g, lod);
         [unroll] for (uint j = 0u; j < 4u; ++j)
         {
             gState[base + j] = valid ? gLast[RcGuide(previousSlot) + j] : RC_NONE;
@@ -694,6 +723,7 @@ void RcInsert(int3 g, uint c, uint lod)
         }
     }
     gState[at] = slot + 1u;
+    return true;
 }
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
@@ -707,8 +737,11 @@ void main(uint3 id : SV_DispatchThreadID)
     [loop] for (uint l = lod; l <= last; ++l)
     {
         const int3 g = RcCoord(P, l);
+        // The thread that claimed a cell also inserts its ancestors,
+        // even if its own pool was full. No other texel needs to.
         [loop] for (uint c = 0u; c < RC_CASCADES; ++c)
-            RcInsert(g >> c, c, l);
+            if (!RcInsert(g >> c, c, l))
+                break;
     }
 }
 
@@ -721,9 +754,6 @@ void main(uint3 id : SV_DispatchThreadID)
     uint lod; float next;
     if (any(id.xy >= rcSize) || !RcSurface(id.xy, P, n, viewDepth) || !RcLod(P, lod, next))
         return;
-    const uint slot = gState[RcTableIndex(RcCoord(P, lod), 0u, lod)];
-    if (slot != 0u && slot != RC_NONE)
-        InterlockedAdd(gWork[RcInfo(0u, slot - 1u)], 1u);
     // Origin and normal into the sums of the probes of cascade 0; RC_GATHER passes them up.
     const int3 qn = (int3)round(n * RC_SUM_SCALE);
     const uint last = next > 0.0f ? lod + 1u : lod;
@@ -733,6 +763,9 @@ void main(uint3 id : SV_DispatchThreadID)
         const uint s = gState[RcTableIndex(g, 0u, l)];
         if (s == 0u || s == RC_NONE)
             continue;
+        // Secondary LODs receive the same ray but do not launch one.
+        if (l == lod)
+            InterlockedAdd(gWork[RcInfo(0u, s - 1u)], 1u);
         const int3 q = (int3)round(((P + n * RC_ORIGIN_LIFT) / (rcSpacing * (float)(1u << l)) - RC_SHIFT - (float3)g) * RC_SUM_SCALE);
         const uint sums = RcProbeSums(0u, s - 1u);
         InterlockedAdd(gBins[sums], asuint(q.x));
@@ -756,6 +789,10 @@ void main(uint3 id : SV_DispatchThreadID)
     const uint key = gState[RC_TABLE + RC_POOL_BASE[rcCascade] + id.x];
     const int3 g = RcKeyCoord(key);
     const uint lod = key & 3u;
+    // Assign contiguous ranges in spatial order, independent of the order
+    // in which workgroups claimed probe slots. Only this parent owns the
+    // eight child addresses (the ring dimensions halve at each level).
+    uint prefix = 0u;
     int sums[7] = { 0, 0, 0, 0, 0, 0, 0 };
     [loop] for (uint i = 0u; i < 8u; ++i)
     {
@@ -763,6 +800,10 @@ void main(uint3 id : SV_DispatchThreadID)
         const uint s = gState[RcTableIndex(g * 2 + corner, rcCascade - 1u, lod)];
         if (s == 0u || s == RC_NONE)
             continue;
+        const uint child = RcInfo(rcCascade - 1u, s - 1u);
+        gWork[child + 1u] = prefix;
+        gWork[child + 2u] = id.x;
+        prefix += gWork[child];
         const uint from = RcProbeSums(rcCascade - 1u, s - 1u);
         const int count = (int)gBins[from + 3u];
         const int3 shift = corner * (int)(1u << (rcCascade - 1u)) * (int)RC_SUM_SCALE * count;
@@ -774,31 +815,21 @@ void main(uint3 id : SV_DispatchThreadID)
         sums[5] += (int)gBins[from + 5u];
         sums[6] += (int)gBins[from + 6u];
     }
+    gWork[RcInfo(rcCascade, id.x)] = prefix;
     const uint to = RcProbeSums(rcCascade, id.x);
     [unroll] for (uint k = 0u; k < 7u; ++k)
         gBins[to + k] = asuint(sums[k]);
 }
 
 #elif defined(RC_CHAIN)
-// The rays of the probes below one probe of the next cascade get one stretch of its
-// sequence each, so together they cover its directions evenly.
+// Flatten the offsets once per leaf. A missing parent ends the chain.
+// Only this leaf reads its own prefix before replacing it with the counter.
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
-    if (id.x >= min(gWork[rcCascade], RC_POOL[rcCascade]))
+    if (id.x >= min(gWork[0], RC_POOL[0]))
         return;
-    const uint key = gState[RC_TABLE + RC_POOL_BASE[rcCascade] + id.x];
-    const uint parent = gState[RcTableIndex(RcKeyCoord(key) >> 1, rcCascade + 1u, key & 3u)];
-    const uint info = RcInfo(rcCascade, id.x);
-    if (parent == 0u || parent == RC_NONE)
-    {
-        gWork[info + 2u] = RC_NONE;
-        return;
-    }
-    uint offset;
-    InterlockedAdd(gWork[RcInfo(rcCascade + 1u, parent - 1u)], gWork[info], offset);
-    gWork[info + 1u] = offset;
-    gWork[info + 2u] = parent - 1u;
+    gWork[RcInfo(0u, id.x) + 1u] = RcRayOffset(id.x);
 }
 
 #elif defined(RC_CLEAR_BINS)
@@ -807,12 +838,17 @@ void main(uint3 id : SV_DispatchThreadID)
 {
     if (id.x / RcDirections(rcCascade) >= min(gWork[rcCascade], RC_POOL[rcCascade]))
         return;
-    const uint at = (RC_BIN_BASE[rcCascade] + id.x) * 4u;
-    gBins[at] = 0u; gBins[at + 1u] = 0u; gBins[at + 2u] = 0u; gBins[at + 3u] = 0u;
+    // Each group owns 64 complete bins (even the smallest probe has 128).
+    // Clear consecutive words per instruction, leaving the atomic layout intact.
+    const uint first = RC_BIN_BASE[rcCascade] + (id.x & ~63u);
+    const uint lane = id.x & 63u;
+    [unroll] for (uint i = 0u; i < 4u; ++i)
+        gBins[first * 4u + lane + i * 64u] = 0u;
     if (rcCascade + 1u < RC_CASCADES)
     {
-        const uint depth = RC_FRAME_DEPTH + (RC_BIN_BASE[rcCascade] + id.x) * 2u;
-        gBins[depth] = 0u; gBins[depth + 1u] = 0u;
+        const uint depth = RC_FRAME_DEPTH + first * 2u + lane;
+        gBins[depth] = 0u;
+        gBins[depth + 64u] = 0u;
     }
 }
 
@@ -1194,12 +1230,13 @@ void main(uint3 id : SV_DispatchThreadID)
     const uint originSlot = gState[RcTableIndex(originCell, 0u, lod)];
     if (originSlot == 0u || originSlot == RC_NONE)
         return;
-    uint slot = originSlot - 1u;
+    const uint slot = originSlot - 1u;
     // q_ray: one ray over the hemisphere.
     const float rayDensity = 1.0f / (2.0f * SC_PI);
-    // The place of the ray in the sequence of the probe of the last cascade above it.
+    // A workgroup can change which texel gets which index, but the
+    // probe's range is stable for the same spatial distribution of rays.
     uint ray;
-    InterlockedAdd(gWork[RcInfo(0u, slot) + 3u], 1u, ray);
+    InterlockedAdd(gWork[RcInfo(0u, slot) + 1u], 1u, ray);
 
     // The aimed sample of this texel, for the probes of cascade 0 of its LODs (RC_EMISSIVE
     // sums them).
@@ -1304,24 +1341,12 @@ void main(uint3 id : SV_DispatchThreadID)
                 gBins[at + 2u] = normal;
             }
     }
-    // The slot of the last cascade is not needed to form the ray index.
-    [unroll] for (uint level = 0u; level < RC_CASCADES - 1u; ++level)
-    {
-        if (slot == RC_NONE)
-            break;
-        const uint info = RcInfo(level, slot);
-        ray += gWork[info + 1u];
-        if (level + 2u < RC_CASCADES)
-            slot = gWork[info + 2u];
-    }
     const int3 top = originCell >> 3;
     ray += (uint)(top.x * 7919 + top.y * 104729 + top.z * 1299709 + 40000000) + rcFrame * 9973u;
     // R2 sequence, in 32-bit fractions.
     const float2 u0 = float2(uint2(ray * 3242174889u, ray * 2447445414u) >> 8u) / 16777216.0f;
-    float3 dir = RcDirection(u0);
-    if (dot(dir, n) < 0.0f)
-        dir = -dir;
-    const float2 u = RcDirectionUv(dir);
+    float3 dir;
+    const float2 u = RcFoldRay(u0, n, dir);
     const float3 o = P + n * max(0.005f, 0.002f * viewDepth);
 
     float3 light;
@@ -1404,7 +1429,6 @@ void main(uint3 id : SV_DispatchThreadID)
     float3 light = float3(gBins[bin * 4u], gBins[bin * 4u + 1u], gBins[bin * 4u + 2u]) / RC_SCALE;
     float passed = (float)(packed >> 16u);
     float rays = (float)(packed & 0xFFFFu);
-    const uint key = gState[RC_TABLE + RC_POOL_BASE[rcCascade] + slot];
     const bool withDepth = rcCascade + 1u < RC_CASCADES;
     const uint frameRays = withDepth ? gBins[RC_FRAME_DEPTH + bin * 2u + 1u] : 0u;
     float depthSum = withDepth ? (float)gBins[RC_FRAME_DEPTH + bin * 2u] * 0.01f : 0.0f;
@@ -1418,23 +1442,20 @@ void main(uint3 id : SV_DispatchThreadID)
         if (withDepth)
             InterlockedMax(gWork[RC_STAT_DEPTH_RAYS], frameRays);
     }
-    if (rcDecay > 0.0f)
+    const uint old = gWork[RcInfo(rcCascade, slot) + 3u];
+    if (old != RC_NONE)
     {
-        // The same probe in the last frame, if it had one.
-        const uint old = gLast[RcTableIndex(RcKeyCoord(key), rcCascade, key & 3u)];
-        if (old != 0u && old != RC_NONE && gLast[RC_TABLE + RC_POOL_BASE[rcCascade] + old - 1u] == key)
-        {
-            const uint at = RC_SUMS + (RC_BIN_BASE[rcCascade] + (old - 1u) * directions + id.x % directions) * 2u;
-            const uint counts = gLast[at + 1u];
-            const float oldRays = f16tof32(counts >> 16u) * rcDecay;
-            light += ScUnpackRgb9e5(gLast[at]) * oldRays;
-            passed += f16tof32(counts) * oldRays;
-            rays += oldRays;
-            const uint oldDepth = withDepth ? gLast[RC_DEPTHS + RC_BIN_BASE[rcCascade] + (old - 1u) * directions + id.x % directions] : 0u;
-            const float oldWeight = f16tof32(oldDepth >> 16u) * rcDecay;
-            depthSum += f16tof32(oldDepth) * oldWeight;
-            depthWeight += oldWeight;
-        }
+        const uint previousBin = RC_BIN_BASE[rcCascade] + old * directions + id.x % directions;
+        const uint at = RC_SUMS + previousBin * 2u;
+        const uint counts = gLast[at + 1u];
+        const float oldRays = f16tof32(counts >> 16u) * rcDecay;
+        light += ScUnpackRgb9e5(gLast[at]) * oldRays;
+        passed += f16tof32(counts) * oldRays;
+        rays += oldRays;
+        const uint oldDepth = withDepth ? gLast[RC_DEPTHS + previousBin] : 0u;
+        const float oldWeight = f16tof32(oldDepth >> 16u) * rcDecay;
+        depthSum += f16tof32(oldDepth) * oldWeight;
+        depthWeight += oldWeight;
     }
     const float share = 1.0f / max(rays, 1e-6f);
     const uint to = RC_SUMS + bin * 2u;

@@ -275,6 +275,51 @@ void TestHashInsertCompareExchangeDx11(test::TestContext& ctx)
                   [&](const uint32_t* keys, const uint32_t* counts) { CheckHashTable(ctx, keys, counts); });
 }
 
+// Check the production ray prefix and sphere fold on WARP. Leaf slot 3 has
+// two ancestors. Slot 7 is an orphan, e.g. after exhausting a parent pool.
+void TestRcRayRanges(test::TestContext& ctx)
+{
+    assets::ShaderAsset cs{};
+    cs.debugName = "RcRayRangesCS";
+    cs.stage = assets::ShaderStage::Compute;
+    cs.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
+    cs.entryPoint = "main";
+    cs.sourceCode = R"(#include "radiance_cascades.hlsl"
+[numthreads(1, 1, 1)]
+void main()
+{
+    const uint leaf = RcInfo(0u, 3u);
+    const uint parent = RcInfo(1u, 6u);
+    const uint above = RcInfo(2u, 1u);
+    gWork[leaf + 1u] = 11u;
+    gWork[leaf + 2u] = 6u;
+    gWork[parent + 1u] = 23u;
+    gWork[parent + 2u] = 1u;
+    gWork[above + 1u] = 71u;
+    gWork[RcInfo(0u, 7u) + 2u] = RC_NONE;
+    gState[0] = RcRayOffset(3u);
+    gState[1] = RcRayOffset(7u);
+    [loop] for (uint i = 0u; i < 128u; ++i)
+    {
+        const float2 uv = (float2(i & 15u, i >> 4u) + 0.5f) / float2(16, 8);
+        float3 d;
+        const float2 u = RcFoldRay(uv, float3(0, 1, 0), d);
+        gState[2u + i] = d.y > 0 && dot(d, RcDirection(u)) > 0.99999f ? RcBin(0u, 0u, u) : RC_NONE;
+    }
+    float3 flipped;
+    gState[130] = RcFoldRay(float2(0.5f, 0.25f), float3(0, 1, 0), flipped).x == 0.0f ? 1u : 0u;
+}
+)";
+    RunGiUintPair(ctx, cs, 16u + 4u * 6784u, 1u, [&](const uint32_t* results, const uint32_t*)
+    {
+        CHECK_EQ(ctx, results[0], 105u);
+        CHECK_EQ(ctx, results[1], 0u);
+        for (uint32_t i = 0u; i < 128u; ++i)
+            CHECK_EQ(ctx, results[2u + i], i < 64u ? (7u - i / 16u) * 16u + ((i + 8u) % 16u) : i);
+        CHECK_EQ(ctx, results[130], 1u);
+    });
+}
+
 // Exercise the production sampler and solid-angle PDF. The centre line crosses
 // two opposite quadrants of a thin box. Missing either PDF term biases MIS.
 void TestRcEmitterSampling(test::TestContext& ctx)
@@ -6204,6 +6249,7 @@ int RunGiTests()
          .Add("Contact shadows: screen, hybrid and ray on WARP", TestContactShadowModesOnWarp)
          .Add("Scene BVH timings (1000 / 10000 instances)", TestSceneBvhTimings)
          .Add("Surface cache shaders compile for DX11 and Vulkan", TestSurfaceCacheShadersCompile)
+         .Add("Radiance cascades: ray prefixes and hemisphere bins", TestRcRayRanges)
          .Add("Radiance cascades: adaptive emitter quadrants and MIS density", TestRcEmitterSampling)
          .Add("Radiance cascades: sizes match the shader, memory bounded", TestRadianceCascadesSizes)
          .Add("Surface cache trace kernel on WARP against the CPU BVH", TestSurfaceCacheTraceOnWarp)
