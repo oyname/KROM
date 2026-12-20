@@ -1931,6 +1931,11 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
         renderer::ShaderCompiler::SetEngineAssetDirectory(paths.shadersDir);
         m_renderLoop.GetRenderSystem().SetEnvironmentCacheDirectory(PathToUtf8(paths.userDataDir / "cache" / "ibl"));
     }
+    // Load editor-preferences.json now: loading applies the DXC/glslang
+    // overrides, and render feature initialization compiles shaders (sky)
+    // before any editor UI would read the preferences.
+    (void)renderer::addons::editor::GetEditorPreferences();
+
     // The preference directory is shared with editor-preferences.json. Never
     // fall back to the installation or current directory when it is unavailable.
     const auto preferencesDir = renderer::addons::editor::EditorPreferencesDirectory();
