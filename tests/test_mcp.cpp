@@ -25,6 +25,11 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
 #endif
 
 using namespace engine;
@@ -185,9 +190,16 @@ void TestPng(test::TestContext& ctx)
 }
 
 #ifdef _WIN32
+using TestSocket = SOCKET;
+void CloseTestSocket(TestSocket s) { closesocket(s); }
+#else
+using TestSocket = int;
+void CloseTestSocket(TestSocket s) { close(s); }
+#endif
+
 std::string HttpRequest(uint16_t port, const std::string& request)
 {
-    const SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    const TestSocket s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_port = htons(port);
@@ -197,11 +209,11 @@ std::string HttpRequest(uint16_t port, const std::string& request)
     {
         send(s, request.data(), static_cast<int>(request.size()), 0);
         char buffer[4096];
-        int n = 0;
-        while ((n = recv(s, buffer, sizeof(buffer), 0)) > 0)
+        long n = 0;
+        while ((n = static_cast<long>(recv(s, buffer, sizeof(buffer), 0))) > 0)
             response.append(buffer, static_cast<size_t>(n));
     }
-    closesocket(s);
+    CloseTestSocket(s);
     return response;
 }
 
@@ -244,10 +256,24 @@ void TestHttp(test::TestContext& ctx)
     McpServer other("krom-test", "1.0");
     std::string otherError;
     CHECK(ctx, !other.Start(server.Port(), otherError));
+    const uint16_t port = server.Port();
     server.Stop();
     CHECK(ctx, !server.IsRunning());
+
+    // A restarted editor gets its port back although the connections above
+    // may still linger in TIME_WAIT.
+    McpServer restarted("krom-test", "1.0");
+    AddTestTools(restarted);
+    std::string restartError;
+    CHECK(ctx, restarted.Start(port, restartError));
+    if (restarted.IsRunning())
+    {
+        PumpThread pump(restarted);
+        const std::string ping = Post(port, R"({"jsonrpc":"2.0","id":1,"method":"ping"})");
+        CHECK(ctx, ping.rfind("HTTP/1.1 200", 0) == 0);
+    }
+    restarted.Stop();
 }
-#endif
 
 } // namespace
 
@@ -258,9 +284,7 @@ int RunMcpTests()
         .Add("JSON-RPC protocol",               TestProtocol)
         .Add("Tool calls via the main thread",  TestToolCalls)
         .Add("JSON dump",                       TestJsonDump)
-        .Add("PNG encoding",                    TestPng);
-#ifdef _WIN32
-    suite.Add("HTTP on loopback", TestHttp);
-#endif
+        .Add("PNG encoding",                    TestPng)
+        .Add("HTTP on loopback",                TestHttp);
     return suite.Run();
 }

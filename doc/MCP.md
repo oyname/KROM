@@ -95,7 +95,7 @@ runs, including across undo/redo, but not across editor restarts.
 
 ## How it works
 
-- `addons/mcp` (`engine_mcp`): HTTP on a background thread (Winsock, one short
+- `addons/mcp` (`engine_mcp`): HTTP on a background thread (Winsock on Windows, POSIX sockets on Linux; one short
   connection per request), JSON-RPC (`initialize`, `ping`, `tools/list`,
   `tools/call`), a queue for tool calls and a small PNG encoder. The transport
   is MCP "Streamable HTTP" with plain JSON responses; GET returns 405 because
