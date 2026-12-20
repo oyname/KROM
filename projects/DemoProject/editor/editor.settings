@@ -38,7 +38,7 @@
     "prefab-238724135946100-153": false,
     "prefab-238724135946100-161": false,
     "prefab-238724135946100-166": false,
-    "prefab-238724135946100-170": false,
+    "prefab-238724135946100-170": true,
     "prefab-33399249515600-34": false
   },
   "car": {
@@ -49,6 +49,7 @@
     "prefab-1219236775500-5": true,
     "prefab-181548400935600-10": true,
     "prefab-33399249515600-68": true,
+    "prefab-51008682747000-1": true,
     "prefab-51008682747000-10": true,
     "prefab-8837162749800-6": true
   }
@@ -81,7 +82,11 @@
     "playAllParticles":true,
     "showIcons":true,
     "showCameraPreview":false,
+    "perfOverlayX":1,
+    "perfOverlayY":1,
     "showPerfOverlay":true,
+    "showOcclusionStats":false,
+    "showMeshletStats":false,
     "showProfiler":false,
     "profilerSections":31,
     "showSelectionOutline":true

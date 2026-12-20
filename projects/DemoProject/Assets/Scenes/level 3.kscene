@@ -60,10 +60,12 @@
             {
               "class": "StressSpawner",
               "fields": {
-                "cubePrefab": "Prefabs/StressCube.prefab",
+                "cubePrefab": "Prefabs/StressDragon.prefab",
+                "secondPrefab": "Prefabs/StressCar.prefab",
+                "variedModels": 240,
                 "seed": 1,
-                "count": 5000,
-                "areaSize": [120, 40, 120]
+                "count": 1000,
+                "areaSize": [23, 24, 155]
               }
             }
           ]

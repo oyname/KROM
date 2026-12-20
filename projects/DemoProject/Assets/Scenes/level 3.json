@@ -4,17 +4,21 @@
   "entityCount": 5,
   "entities": [
     {
-      "entityId": 2560258,
-      "entityIndex": 10001,
+      "entityId": 512258,
+      "entityIndex": 2001,
       "entityGeneration": 2,
       "components": [
         {
           "type": "NameComponent",
-          "name": "Stresstest"
+          "name": "Sphere"
         },
         {
           "type": "GuidComponent",
-          "guid": "5b1e7c42-9a3d-4f60-8c21-6d0e2f9a4b17"
+          "guid": "prefab-184522712264500-2"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 513026
         },
         {
           "type": "ActiveComponent",
@@ -28,62 +32,40 @@
           "inheritParentScale": true
         },
         {
-          "type": "ScriptList",
-          "scripts": [
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [1, 1, 1]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/sphere.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
             {
-              "class": "StressSpawner",
-              "fields": {
-                "cubePrefab": "Prefabs/StressCube.prefab",
-                "seed": 1,
-                "count": 5000,
-                "areaSize": [120, 40, 120]
-              }
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/Schwarz.mat"
             }
           ]
         },
         {
-          "type": "EditorHierarchyComponent",
-          "order": 2
-        }
-      ]
-    },
-    {
-      "entityId": 2560514,
-      "entityIndex": 10002,
-      "entityGeneration": 2,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "sphere"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-184522712264500-1"
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [0, 0, -4.25],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
           "type": "PrefabSourceComponent",
-          "recordId": "legacy-0"
+          "recordId": "legacy-1"
         },
         {
           "type": "EditorHierarchyComponent",
-          "order": 1
+          "order": 0
         }
       ]
     },
     {
-      "entityId": 2560770,
-      "entityIndex": 10003,
+      "entityId": 512514,
+      "entityIndex": 2002,
       "entityGeneration": 2,
       "components": [
         {
@@ -145,8 +127,88 @@
       ]
     },
     {
-      "entityId": 2561026,
-      "entityIndex": 10004,
+      "entityId": 512770,
+      "entityIndex": 2003,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Stresstest"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "5b1e7c42-9a3d-4f60-8c21-6d0e2f9a4b17"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0, 0, 0],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "ScriptList",
+          "scripts": [
+            {
+              "class": "StressSpawner",
+              "fields": {
+                "cubePrefab": "Prefabs/StressDragon.prefab",
+                "secondPrefab": "Prefabs/StressCar.prefab",
+                "variedModels": 240,
+                "seed": 1,
+                "count": 1000,
+                "areaSize": [23, 24, 155]
+              }
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 2
+        }
+      ]
+    },
+    {
+      "entityId": 513026,
+      "entityIndex": 2004,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "sphere"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-184522712264500-1"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0, 0, -4.25],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-0"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 1
+        }
+      ]
+    },
+    {
+      "entityId": 513282,
+      "entityIndex": 2005,
       "entityGeneration": 2,
       "components": [
         {
@@ -188,71 +250,12 @@
           "shadowCascadeCount": 2,
           "shadowCascadeLambda": 0.9,
           "shadowLightSize": 0.1,
-          "contactShadows": false
+          "contactShadows": false,
+          "shadowMethod": 0
         },
         {
           "type": "EditorHierarchyComponent",
           "order": 3
-        }
-      ]
-    },
-    {
-      "entityId": 2561282,
-      "entityIndex": 10005,
-      "entityGeneration": 2,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Sphere"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-184522712264500-2"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 2560514
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [0, 0, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "BoundsComponent",
-          "centerLocal": [0, 0, 0],
-          "extentsLocal": [1, 1, 1]
-        },
-        {
-          "type": "MeshComponent",
-          "meshAssetPath": "Models/sphere.glb#mesh/0",
-          "visible": true,
-          "castShadows": true,
-          "layerMask": 1
-        },
-        {
-          "type": "MaterialComponent",
-          "submeshIndex": 0,
-          "slots": [
-            {
-              "submeshIndex": 0,
-              "materialAssetPath": "Materials/Schwarz.mat"
-            }
-          ]
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-1"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 0
         }
       ]
     }
@@ -260,8 +263,8 @@
 ,
   "editorCamera":{
     "position":[7.34339237, 35.8494186, 71.5796509],
-    "pitchDeg":-38.6014214,
-    "yawDeg":351.747223,
+    "pitchDeg":-28.7014027,
+    "yawDeg":368.247131,
     "moveSpeed":5,
     "fovDeg":60,
     "nearPlane":0.0500000007,
