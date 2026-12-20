@@ -182,14 +182,15 @@ bool SpirvHasOpcode(const std::vector<uint8_t>& bytecode, uint16_t opcode)
     return false;
 }
 
-void TestHashInsertCompareExchangeDx11(test::TestContext& ctx)
+// Shared WARP harness for small compute tests with two uint output buffers.
+template<class Verify>
+void RunGiUintPair(test::TestContext& ctx, const assets::ShaderAsset& cs, uint32_t words, uint32_t groups, Verify verify)
 {
-    const assets::ShaderAsset cs = MakeHashInsertShader();
     assets::CompiledShaderArtifact compiled{};
     std::string error;
     const bool ok = ShaderCompiler::CompileForTarget(cs, assets::ShaderTargetProfile::DirectX11_SM5, compiled, &error);
     if (!ok)
-        std::fprintf(stderr, "test_gi.cpp: DX11 compile of GiHashInsertCS failed: %s\n", error.c_str());
+        std::fprintf(stderr, "test_gi.cpp: DX11 compile of %s failed: %s\n", cs.debugName.c_str(), error.c_str());
     CHECK(ctx, ok);
     CHECK(ctx, !compiled.bytecode.empty());
     if (!ok || compiled.bytecode.empty())
@@ -215,19 +216,19 @@ void TestHashInsertCompareExchangeDx11(test::TestContext& ctx)
                                 ComPtr<ID3D11Buffer>& staging) -> bool
     {
         D3D11_BUFFER_DESC desc{};
-        desc.ByteWidth = kGiHashTableSize * sizeof(uint32_t);
+        desc.ByteWidth = words * sizeof(uint32_t);
         desc.Usage = D3D11_USAGE_DEFAULT;
         desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
         desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
         desc.StructureByteStride = sizeof(uint32_t);
-        const std::vector<uint32_t> zeros(kGiHashTableSize, 0u);
+        const std::vector<uint32_t> zeros(words, 0u);
         D3D11_SUBRESOURCE_DATA init{ zeros.data(), 0u, 0u };
         if (FAILED(device->CreateBuffer(&desc, &init, &buffer)))
             return false;
         D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
         uavDesc.Format = DXGI_FORMAT_UNKNOWN;
         uavDesc.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-        uavDesc.Buffer.NumElements = kGiHashTableSize;
+        uavDesc.Buffer.NumElements = words;
         if (FAILED(device->CreateUnorderedAccessView(buffer.Get(), &uavDesc, &uav)))
             return false;
         D3D11_BUFFER_DESC stagingDesc = desc;
@@ -249,7 +250,7 @@ void TestHashInsertCompareExchangeDx11(test::TestContext& ctx)
     ID3D11UnorderedAccessView* uavs[2] = { keysUav.Get(), countsUav.Get() };
     command->CSSetShader(shader.Get(), nullptr, 0u);
     command->CSSetUnorderedAccessViews(0u, 2u, uavs, nullptr);
-    command->Dispatch(kGiHashThreads / 64u, 1u, 1u);
+    command->Dispatch(groups, 1u, 1u);
     ID3D11UnorderedAccessView* nullUavs[2] = {};
     command->CSSetUnorderedAccessViews(0u, 2u, nullUavs, nullptr);
     command->CopyResource(keysStaging.Get(), keys.Get());
@@ -260,13 +261,72 @@ void TestHashInsertCompareExchangeDx11(test::TestContext& ctx)
                         SUCCEEDED(command->Map(countsStaging.Get(), 0u, D3D11_MAP_READ, 0u, &mappedCounts));
     CHECK(ctx, mapped);
     if (mapped)
-        CheckHashTable(ctx, static_cast<const uint32_t*>(mappedKeys.pData),
-                       static_cast<const uint32_t*>(mappedCounts.pData));
-    command->Unmap(keysStaging.Get(), 0u);
-    command->Unmap(countsStaging.Get(), 0u);
+        verify(static_cast<const uint32_t*>(mappedKeys.pData), static_cast<const uint32_t*>(mappedCounts.pData));
+    if (mappedKeys.pData) command->Unmap(keysStaging.Get(), 0u);
+    if (mappedCounts.pData) command->Unmap(countsStaging.Get(), 0u);
 #else
     std::fprintf(stdout, "  # test_gi.cpp: no DX11 backend, WARP run skipped\n");
 #endif
+}
+
+void TestHashInsertCompareExchangeDx11(test::TestContext& ctx)
+{
+    RunGiUintPair(ctx, MakeHashInsertShader(), kGiHashTableSize, kGiHashThreads / 64u,
+                  [&](const uint32_t* keys, const uint32_t* counts) { CheckHashTable(ctx, keys, counts); });
+}
+
+// Exercise the production sampler and solid-angle PDF. The centre line crosses
+// two opposite quadrants of a thin box. Missing either PDF term biases MIS.
+void TestRcEmitterSampling(test::TestContext& ctx)
+{
+    assets::ShaderAsset cs{};
+    cs.debugName = "RcEmitterSamplingCS";
+    cs.stage = assets::ShaderStage::Compute;
+    cs.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
+    cs.entryPoint = "main";
+    cs.sourceCode = R"(#include "radiance_cascades.hlsl"
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    RcEmitter e = (RcEmitter)0;
+    e.axis[0] = float3(1,0,0);
+    e.axis[1] = float3(0,1,0);
+    e.axis[2] = float3(0,0,0.125f);
+    e.area = 10.0f;
+    RcProposal p;
+    p.axis = 2u;
+    p.mass = float4(7,1,7,1) / 16.0f;
+    const float3 u = float3(0.9f, (float(id.x) + 0.5f) / 256.0f, 0.5f);
+    uint quadrant;
+    float3 original;
+    const float3 pos = RcSampleBox(e, u, p, quadrant, original);
+    gState[id.x] = quadrant | (RcQuadrant(0.5f + 0.5f * pos.xy) << 4u);
+    const float3 o = float3(-2,0.5f,-2);
+    const float3 d = normalize(float3(1,0,1));
+    const float guided = RcBoxPdf(e, o, d, p);
+    p.axis = 3u;
+    const float3 plain = RcSampleBox(e, u, p, quadrant, original);
+    const float pdf = RcBoxPdf(e, o, d, p);
+    gWork[id.x] = all(plain == original) ? asuint(guided / pdf) : 0u;
+}
+)";
+    RunGiUintPair(ctx, cs, 256u, 4u, [&](const uint32_t* quadrants, const uint32_t* ratios)
+    {
+        uint32_t counts[4] = {};
+        for (uint32_t i = 0; i < 256u; ++i)
+        {
+            CHECK_EQ(ctx, quadrants[i] & 15u, quadrants[i] >> 4u);
+            ++counts[quadrants[i] & 3u];
+            float ratio;
+            std::memcpy(&ratio, &ratios[i], sizeof(ratio));
+            const float expected = (1.75f * 15.f * 15.f + 0.25f * 17.f * 17.f) / (15.f * 15.f + 17.f * 17.f);
+            CHECK(ctx, std::abs(ratio - expected) < 1e-5f);
+        }
+        CHECK_EQ(ctx, counts[0], 112u);
+        CHECK_EQ(ctx, counts[1], 16u);
+        CHECK_EQ(ctx, counts[2], 112u);
+        CHECK_EQ(ctx, counts[3], 16u);
+    });
 }
 
 void TestHashInsertCompareExchangeVulkan(test::TestContext& ctx)
@@ -6144,6 +6204,7 @@ int RunGiTests()
          .Add("Contact shadows: screen, hybrid and ray on WARP", TestContactShadowModesOnWarp)
          .Add("Scene BVH timings (1000 / 10000 instances)", TestSceneBvhTimings)
          .Add("Surface cache shaders compile for DX11 and Vulkan", TestSurfaceCacheShadersCompile)
+         .Add("Radiance cascades: adaptive emitter quadrants and MIS density", TestRcEmitterSampling)
          .Add("Radiance cascades: sizes match the shader, memory bounded", TestRadianceCascadesSizes)
          .Add("Surface cache trace kernel on WARP against the CPU BVH", TestSurfaceCacheTraceOnWarp)
          .Add("Scene BVH alpha test: CPU, wide and WARP against brute force", TestSceneBvhAlphaTest)
