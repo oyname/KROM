@@ -461,6 +461,11 @@ void main(uint3 dtid : SV_DispatchThreadID)
     const uint raysPerCell = clamp(scMaxRaysPerCell, 1u, 255u);   // fixed-point headroom (SC_ACCUM_SCALE)
     const uint onScreenRays = min(cellBudget, onScreen * raysPerCell);
     const uint hitRays = min(cellBudget - onScreenRays, fromHits * max(raysPerCell / 4u, 1u));
+    // Every cell ray below contributes exactly once. The begin pass
+    // already zeroed this counter for the empty-list case. Look-around
+    // rays are excluded, as before.
+    if (dtid.x == 0u)
+        gCounters[SC_COUNTER_RAYS] = onScreenRays + hitRays;
     if (dtid.x >= onScreenRays + hitRays)
         return;
     // More cells than rays: a different share of the cells every frame.
@@ -576,7 +581,6 @@ void main(uint3 dtid : SV_DispatchThreadID)
     InterlockedAdd(gAccum[slot * SC_ACCUM_WORDS + 1u], fixedPoint.y, previous);
     InterlockedAdd(gAccum[slot * SC_ACCUM_WORDS + 2u], fixedPoint.z, previous);
     InterlockedAdd(gAccum[slot * SC_ACCUM_WORDS + 3u], 1u, previous);
-    InterlockedAdd(gCounters[SC_COUNTER_RAYS], 1u, previous);
 }
 
 #elif defined(SC_KERNEL_RESOLVE)

@@ -82,7 +82,9 @@ uint RecordAddress(uint region, uint item)
 [numthreads(KROM_CULL_GROUP, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
-    if (id.x < 4u)
+    // Also clear the four meshlet counters for task-only views, which
+    // have no indexed meshlet jobs and never run KROM_MESHLET_INIT.
+    if (id.x < 8u)
         gCounters[id.x] = 0u;
     if (id.x >= gCounts.y)
         return;

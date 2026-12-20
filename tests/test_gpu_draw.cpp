@@ -1057,7 +1057,7 @@ void TestMeshletShadersCompile(test::TestContext& ctx)
 
     const bool dxc = !FindShaderTool(ShaderTool::Dxc).path.empty();
     for (const char* define : { "KROM_MESHLET_INIT", "KROM_MESHLET_PHASE1", "KROM_MESHLET_PHASE2",
-                                "KROM_MESHLET_FINISH1", "KROM_MESHLET_FINISH2" })
+                                "KROM_MESHLET_FINISH1", "KROM_MESHLET_FINISH2", "KROM_MESHLET_DRAW_STATS" })
     {
         const std::string source = std::string("#define ") + define + " 1\n#include \"meshlet_cull.hlsl\"\n";
         assets::CompiledShaderArtifact cs{};
@@ -1150,11 +1150,11 @@ void TestMeshletKernelsOnWarp(test::TestContext& ctx)
 #if defined(_WIN32) && defined(KROM_DX11_BACKEND)
     using Microsoft::WRL::ComPtr;
     const auto target = assets::ShaderTargetProfile::DirectX11_SM5;
-    std::array<assets::CompiledShaderArtifact, 5> compiled{};
-    const char* const kDefines[5] = { "KROM_MESHLET_INIT", "KROM_MESHLET_PHASE1", "KROM_MESHLET_PHASE2",
-                                      "KROM_MESHLET_FINISH1", "KROM_MESHLET_FINISH2" };
+    std::array<assets::CompiledShaderArtifact, 6> compiled{};
+    const char* const kDefines[6] = { "KROM_MESHLET_INIT", "KROM_MESHLET_PHASE1", "KROM_MESHLET_PHASE2",
+                                      "KROM_MESHLET_FINISH1", "KROM_MESHLET_FINISH2", "KROM_MESHLET_DRAW_STATS" };
     bool compiledOk = true;
-    for (size_t i = 0u; i < 5u; ++i)
+    for (size_t i = 0u; i < compiled.size(); ++i)
     {
         const std::string source = std::string("#define ") + kDefines[i] + " 1\n#include \"meshlet_cull.hlsl\"\n";
         compiledOk = compiledOk && Compile(source.c_str(), assets::ShaderStage::Compute, target, compiled[i], kDefines[i]);
@@ -1169,8 +1169,8 @@ void TestMeshletKernelsOnWarp(test::TestContext& ctx)
         CHECK(ctx, false);
         return;
     }
-    std::array<ComPtr<ID3D11ComputeShader>, 5> shaders;
-    for (size_t i = 0u; i < 5u; ++i)
+    std::array<ComPtr<ID3D11ComputeShader>, 6> shaders;
+    for (size_t i = 0u; i < compiled.size(); ++i)
         w.ok = w.ok && SUCCEEDED(w.device->CreateComputeShader(compiled[i].bytecode.data(), compiled[i].bytecode.size(),
                                                                nullptr, &shaders[i]));
 
@@ -1299,7 +1299,9 @@ void TestMeshletKernelsOnWarp(test::TestContext& ctx)
         ID3D11UnorderedAccessView* uavs[3] = { argsUav.Get(), indicesUav.Get(), countersUav.Get() };
         w.context->CSSetUnorderedAccessViews(0u, 3u, uavs, nullptr);
         w.context->CSSetShader(shaders[kernel].Get(), nullptr, 0u);
-        if (kernel == 1u || kernel == 2u)
+        if (kernel == 5u)
+            w.context->Dispatch(3u, 1u, 1u);  // include a padded group
+        else if (kernel == 1u || kernel == 2u)
             w.context->Dispatch((3u * meshletCount + 63u) / 64u, 1u, 1u);   // all jobs at once
         else
             w.context->Dispatch(1u, 1u, 1u);
@@ -1384,6 +1386,39 @@ void TestMeshletKernelsOnWarp(test::TestContext& ctx)
     CHECK_EQ(ctx, record(a, 2u, 1u)[0], 0u);
     CHECK_EQ(ctx, record(a, 1u, 1u)[0], 0u);
     CHECK_EQ(ctx, record(a, 2u, 1u)[1], 1u);
+
+    // Task counters: skip the compute prefix, skip the invisible item, and
+    // use the selected coarse LOD on the remaining job. Leave args intact.
+    viewConstants.counts[0] = 1u;
+    viewConstants.depthSize[2] = 2.f;
+    viewCb = w.Make(&viewConstants, static_cast<UINT>((sizeof(viewConstants) + 15u) & ~size_t(15u)),
+                    D3D11_BIND_CONSTANT_BUFFER, 0u, 0u);
+    auto taskJobs = jobs;
+    taskJobs[2].meshletCount = 1u;
+    taskJobs[2].pad[0] = kMeshletPad;
+    taskJobs[2].scale[1] = static_cast<float>(meshletCount);
+    taskJobs[2].scale[2] = 1.f;
+    taskJobs[2].scale[3] = 1.f;
+    auto taskBuffer = w.Make(taskJobs.data(), static_cast<UINT>(sizeof(taskJobs)), srvBind, structMisc,
+                             static_cast<UINT>(sizeof(mc::MeshletCullJob)));
+    auto indexedSrv = jobsSrv;
+    jobsSrv = w.Srv(taskBuffer.Get(), 3u, false);
+    run(0u, skySrv.Get());
+    const auto originalArgs = w.Read(args.Get(), argsBytes);
+    run(5u, skySrv.Get());
+    auto stats = w.Read(counters.Get(), 32u);
+    CHECK_EQ(ctx, stats[4], meshletCount);
+    CHECK_EQ(ctx, stats[5], culledMeshlets);
+    CHECK_EQ(ctx, stats[6], triangles);
+    CHECK_EQ(ctx, stats[7], static_cast<uint32_t>(expected.size()));
+    CHECK(ctx, w.Read(args.Get(), argsBytes) == originalArgs);
+    run(5u, wallSrv.Get());
+    stats = w.Read(counters.Get(), 32u);
+    CHECK_EQ(ctx, stats[4], 2u * meshletCount);
+    CHECK_EQ(ctx, stats[5], culledMeshlets + meshletCount);
+    CHECK_EQ(ctx, stats[7], static_cast<uint32_t>(expected.size()));
+    jobsSrv = indexedSrv;
+    viewConstants.counts[0] = 3u;
 
     // Frozen culling: no Hi-Z test, the wall no longer hides anything; planes and
     // cone still cull (the same set as against the sky).

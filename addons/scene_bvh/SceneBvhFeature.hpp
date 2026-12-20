@@ -40,6 +40,7 @@ struct SceneBvhGpu
     uint64_t uploadedInstanceBlasVersion = UINT64_MAX;
     uint32_t tlasNodeCount = 0u;
     uint32_t instanceCount = 0u;
+    bool opaqueOnly = false;  // True only after checking the uploaded instance flags.
     uint64_t triangleCount = 0u;       // over all instances
     uint32_t uploads = 0u;             // instance uploads so far (diagnostics)
     uint32_t alphaMotionUploads = 0u;  // ... of a part, for animated holes alone

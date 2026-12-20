@@ -300,6 +300,9 @@ struct GpuOcclusion::Gpu
     // 0 = shared task shader, 1..3 = PBR, lit, unlit.
     std::array<ShaderHandle, 4> drawShaders{};
     std::array<bool, 4> drawAttempted{};
+    ShaderHandle drawStatsShader;
+    PipelineHandle drawStatsPipeline;
+    bool drawStatsAttempted = false;
     bool meshletAttempted = false;
     bool meshletReady = false;
     bool meshletWarned = false;
@@ -384,6 +387,7 @@ struct GpuOcclusion::View
     std::array<BufferHandle, kReadbackCopies> readback{};
     std::array<bool, kReadbackCopies> readbackWritten{};
     std::array<bool, kReadbackCopies> readbackMeshlets{};    // the copy holds meshlet counters
+    std::array<uint64_t, kReadbackCopies> readbackFallbacks{};
     std::array<uint64_t, kReadbackCopies> readbackFrame{};   // frame of the copy
     uint32_t readbackIndex = 0u;
     hiz::HiZPyramid pyramid;   // of the phase 1 depth
@@ -586,14 +590,18 @@ void GpuOcclusion::ReadCounters(IDevice& device, View& view, uint64_t frame)
         m_settings->occlusionPhase2.store(c[2], std::memory_order_relaxed);
         m_settings->occlusionOccluded.store(c[3], std::memory_order_relaxed);
         m_settings->occlusionStatsValid.store(true, std::memory_order_relaxed);
-        if (view.readbackMeshlets[slot])
+        // An indexed fallback in the actual opaque draw invalidates a
+        // predicted task count. Never present it as a completed mesh draw.
+        const bool validMeshlets = view.readbackMeshlets[slot] &&
+            view.readbackFallbacks[slot] == m_settings->meshShaderFallbacks.load(std::memory_order_relaxed);
+        if (validMeshlets)
         {
             m_settings->meshletTested.store(c[4], std::memory_order_relaxed);
             m_settings->meshletCulled.store(c[5], std::memory_order_relaxed);
             m_settings->meshletTrianglesTested.store(c[6], std::memory_order_relaxed);
             m_settings->meshletTrianglesDrawn.store(c[7], std::memory_order_relaxed);
         }
-        m_settings->meshletStatsValid.store(view.readbackMeshlets[slot], std::memory_order_relaxed);
+        m_settings->meshletStatsValid.store(validMeshlets, std::memory_order_relaxed);
     }
 }
 
@@ -613,6 +621,14 @@ bool GpuOcclusion::RecordPhase1(IDevice& device, ICommandList& cmd, const FrameI
         }
         else
             ++it;
+    }
+    // Early exits (including an empty scene) must not leave the previous
+    // view's meshlet totals on screen.
+    if (m_settings)
+    {
+        m_settings->meshShaderItems.store(0u, std::memory_order_relaxed);
+        m_settings->meshletItems.store(0u, std::memory_order_relaxed);
+        m_settings->meshletOverBudget.store(0u, std::memory_order_relaxed);
     }
     View& view = ViewFor(in.viewKey);
     if (view.lastSeen == frame)
@@ -965,6 +981,8 @@ void GpuOcclusion::RecordPhase2(IDevice& device, ICommandList& cmd, uint64_t vie
         cmd.TransitionResource(view.counters.handle, ResourceState::CopySource, ResourceState::ShaderRead);
         view.readbackWritten[slot] = true;
         view.readbackMeshlets[slot] = view.meshlet.active && view.meshlet.stats;
+        if (m_settings)
+            view.readbackFallbacks[slot] = m_settings->meshShaderFallbacks.load(std::memory_order_relaxed);
         view.readbackFrame[slot] = device.GetGpuTimestampFrameId();
     }
     else
@@ -984,12 +1002,6 @@ void GpuOcclusion::RecordMeshletPhase1(IDevice& device, ICommandList& cmd, View&
     ms.meshDraws.clear();
     ms.computeJobs = 0u;
     const bool storeStats = m_settings != nullptr;
-    if (storeStats)
-    {
-        m_settings->meshShaderItems.store(0u, std::memory_order_relaxed);
-        m_settings->meshletItems.store(0u, std::memory_order_relaxed);
-        m_settings->meshletOverBudget.store(0u, std::memory_order_relaxed);
-    }
     const std::vector<DrawItem>& items = in.opaque->items;
     if (in.meshlets.empty())
     {
@@ -1185,15 +1197,23 @@ void GpuOcclusion::RecordMeshletPhase1(IDevice& device, ICommandList& cmd, View&
     vc.cameraPosition[0] = view.meshletCamera[0];
     vc.cameraPosition[1] = view.meshletCamera[1];
     vc.cameraPosition[2] = view.meshletCamera[2];
-    // Compute counters describe only the indexed jobs. Never expose a
-    // partial count as the statistics for the entire view.
-    ms.stats = in.meshletStats && meshCount == 0u;
+    // The task path keeps its draw shaders read-only. Count the same
+    // survivors separately only for the overlay or a diagnostic request.
+    if (in.meshletStats && meshCount && !m_gpu->drawStatsAttempted)
+    {
+        m_gpu->drawStatsAttempted = true;
+        m_gpu->drawStatsShader = CompileCull(device, "KROM_MESHLET_DRAW_STATS", "MeshletDrawStats", "meshlet_cull.hlsl");
+        m_gpu->drawStatsPipeline = MakePipeline(device, m_gpu->drawStatsShader, "MeshletDrawStats");
+    }
+    ms.stats = in.meshletStats && (!meshCount || m_gpu->drawStatsPipeline.IsValid());
     vc.counts[0] = jobCount;
     vc.counts[1] = view.itemCount;
     vc.counts[2] = (ms.stats ? kMeshletViewStats : 0u) | (view.frozenThisFrame ? kMeshletViewNoHiZ : 0u);
     vc.counts[3] = ms.threads;
     vc.depthSize[0] = static_cast<float>(in.depthWidth);
     vc.depthSize[1] = static_cast<float>(in.depthHeight);
+    // One group per task job, including when a second dispatch row is needed.
+    vc.depthSize[2] = static_cast<float>(meshCount);
     vc.layout = hiz::MakeHiZLayoutConstants(hiz::ComputeHiZLayout(in.depthWidth, in.depthHeight));
     cbDesc.byteSize = (sizeof(MeshletCullViewConstants) + kConstantBufferAlignment - 1u) / kConstantBufferAlignment *
                       kConstantBufferAlignment;
@@ -1260,9 +1280,25 @@ void GpuOcclusion::RecordMeshletPhase2(ICommandList& cmd, View& view)
     return;
 #else
     MeshletViewState& ms = view.meshlet;
-    if (!ms.active || !ms.computeJobs)
+    if (!ms.active)
         return;
     const uint32_t jobCount = ms.computeJobs;
+    const uint32_t meshCount = static_cast<uint32_t>(ms.cpuJobs.size()) - jobCount;
+    if (ms.stats && meshCount)
+    {
+        cmd.SetPipeline(m_gpu->drawStatsPipeline);
+        cmd.SetConstantBuffer(kMeshletCbView, ms.viewBuffer, ShaderStageMask::Compute);
+        cmd.SetShaderResource(kMeshletSrvJobs, ms.jobsBuffer, ShaderStageMask::Compute);
+        cmd.SetShaderResource(kMeshletSrvPyramid, view.pyramid.buffer, ShaderStageMask::Compute);
+        cmd.SetShaderResource(kMeshletSrvMeshlets, ms.pool.meshlets, ShaderStageMask::Compute);
+        cmd.SetShaderResource(kMeshletSrvBounds, ms.pool.bounds, ShaderStageMask::Compute);
+        cmd.SetUnorderedAccess(kMeshletUavArgs, view.args.handle, ShaderStageMask::Compute);
+        cmd.SetUnorderedAccess(kMeshletUavCounters, view.counters.handle, ShaderStageMask::Compute);
+        cmd.Dispatch(std::min(meshCount, 65535u), (meshCount + 65534u) / 65535u, 1u);
+        UnbindMeshlet(cmd);
+    }
+    if (!jobCount)
+        return;
     // An earlier pass may still have a cull index buffer bound for input (D3D11
     // keeps that across frames); it is written here.
     cmd.SetIndexBuffer(BufferHandle::Invalid());
@@ -1319,6 +1355,12 @@ GpuOcclusion::DrawSource GpuOcclusion::ForPass(uint64_t viewKey, GpuCullPass pas
 void GpuOcclusion::Skip(uint64_t viewKey)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_settings)
+    {
+        m_settings->meshShaderItems.store(0u, std::memory_order_relaxed);
+        m_settings->meshletItems.store(0u, std::memory_order_relaxed);
+        m_settings->meshletStatsValid.store(false, std::memory_order_relaxed);
+    }
     const auto it = m_views.find(viewKey);
     if (it != m_views.end() && it->second)
     {
@@ -1400,6 +1442,10 @@ void GpuOcclusion::Release(IDevice* device)
         for (PipelineHandle& p : m_gpu->meshletPipelines)
             if (p.IsValid())
                 device->DestroyPipeline(p);
+        if (m_gpu->drawStatsPipeline.IsValid())
+            device->DestroyPipeline(m_gpu->drawStatsPipeline);
+        if (m_gpu->drawStatsShader.IsValid())
+            device->DestroyShader(m_gpu->drawStatsShader);
         for (ShaderHandle& s : m_gpu->drawShaders)
             if (s.IsValid())
                 device->DestroyShader(s);

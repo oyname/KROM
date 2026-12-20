@@ -91,6 +91,20 @@ struct MaterialGpuState
     // Per-Pass-Pipeline-Cache: erspart BuildPipelineDescForPass + heap-alloc pro Draw.
     // Key: pass id, sample count, extra attachment count and scene depth mode.
     std::unordered_map<uint64_t, PipelineHandle> resolvedPipelines;
+    // Keep the most recent mesh variant per pass, separate from indexed draws.
+    struct MeshPipeline
+    {
+        uint64_t passKey;
+        MeshShaderPair shaders;
+        std::array<Format, kMaxExtraColorTargets> formats;
+        PipelineHandle pipeline;
+    };
+    std::vector<MeshPipeline> resolvedMeshPipelines;
+    void ClearResolvedPipelines()
+    {
+        resolvedPipelines.clear();
+        resolvedMeshPipelines.clear();
+    }
     // A shader of this material is still compiling in the background: the
     // material is not drawn and is prepared again once a compile has finished.
     bool waitingForShaders = false;
@@ -219,7 +233,8 @@ public:
                                              const PerObjectConstants* perObjectConstants = nullptr,
                                              RenderPassID   passOverride = StandardRenderPasses::Opaque(),
                                              SceneDepthMode depthMode = SceneDepthMode::Material,
-                                             const MeshShaderPair* mesh = nullptr);
+                                             const MeshShaderPair* mesh = nullptr,
+                                             bool wireframe = false);
 
     // Aktualisiert nur die per-Object-Bindung (Push Constants auf Vulkan, CB-Range sonst).
     // Setzt keine Pipeline, kein Material, keine Texturen — nur für consecutive Draws
@@ -263,7 +278,7 @@ public:
             return false;
         m_variants = std::move(contributor);
         for (auto& [_, state] : m_materialStates)
-            state.resolvedPipelines.clear();
+            state.ClearResolvedPipelines();
         return true;
     }
     void UnregisterVariantContributor(const IShaderVariantContributor& owner)
@@ -272,7 +287,7 @@ public:
             return;
         m_variants.reset();
         for (auto& [_, state] : m_materialStates)
-            state.resolvedPipelines.clear();
+            state.ClearResolvedPipelines();
     }
     [[nodiscard]] IShaderVariantContributor* VariantContributor() const noexcept { return m_variants.get(); }
     // Warm up the same feature flags used during drawing, including MRT draws.
@@ -414,7 +429,8 @@ private:
                                                         MaterialGpuState& state,
                                                         RenderPassID pass,
                                                         SceneDepthMode depthMode = SceneDepthMode::Material,
-                                                        const MeshShaderPair* mesh = nullptr);
+                                                        const MeshShaderPair* mesh = nullptr,
+                                                        bool wireframe = false);
     void CreateDefaultSamplers();
     void CreateFallbackTextures();
     [[nodiscard]] bool NeedsMaterialRebuild(const IShaderMaterialSource& materials,

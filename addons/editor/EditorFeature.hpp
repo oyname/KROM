@@ -343,7 +343,9 @@ struct EditorState
     bool layerNamesWindowOpen = false;
     float perfOverlayX = 1.f; // normalized travel within the active viewport
     float perfOverlayY = 1.f;
-    bool showPerfOverlay      = false;   // one-line FPS overlay in the viewport
+    bool showPerfOverlay      = false;
+    bool showOcclusionStats   = false;   // optional candidates and occlusion phases
+    bool showMeshletStats     = false;   // optional GPU counters in the FPS overlay
     bool showSelectionOutline = true;
     // Live render values, handed to the renderer every frame. Operator, MSAA,
     // specular occlusion and the BRDF options come from the
@@ -422,6 +424,7 @@ struct EditorShaderCompileStatus
 struct EditorFrameContext
 {
     std::array<double, 6> appCpuTimings{};
+    double overlayCpuMs = -1.0;   // completed editor frame, excluding backend begin and present
     double                 editorUiMs = 0.0;   // CPU time of the editor UI panels in the last frame
     ecs::World&            world;
     MaterialSystem&        materials;
@@ -605,12 +608,13 @@ struct EditorFrameContext
     bool surfaceCacheAvailable = false;
     bool hizAvailable = false;
     bool drawIndirectAvailable = false;
+    bool wireframeAvailable = false;
     // Occlusion culling counters (candidates, phase 1, phase 2, occluded), a few
     // frames old; valid only while culling is on.
     bool occlusionStatsValid = false;
     uint32_t occlusionStats[4] = {};
-    // Meshlet culling: items culled per meshlet, meshlets tested, meshlets culled,
-    // triangles tested, triangles drawn (the last four a few frames old); valid
+    // Meshlet culling: meshlets drawn, tested and culled, triangles tested
+    // and drawn (all from one delayed opaque pass readback); valid
     // only while it is on.
     bool meshletStatsValid = false;
     uint32_t meshletStats[5] = {};

@@ -1041,10 +1041,11 @@ void main(uint3 id : SV_DispatchThreadID)
     uint lod; float next;
     if (any(id.xy >= rcSize) || !RcSurface(id.xy, P, n, viewDepth) || !RcLod(P, lod, next))
         return;
-    uint slot = gState[RcTableIndex(RcCoord(P, lod), 0u, lod)];
-    if (slot == 0u || slot == RC_NONE)
+    const int3 originCell = RcCoord(P, lod);
+    const uint originSlot = gState[RcTableIndex(originCell, 0u, lod)];
+    if (originSlot == 0u || originSlot == RC_NONE)
         return;
-    --slot;
+    uint slot = originSlot - 1u;
     // q_ray: one ray over the hemisphere.
     const float rayDensity = 1.0f / (2.0f * SC_PI);
     // The place of the ray in the sequence of the probe of the last cascade above it.
@@ -1062,7 +1063,7 @@ void main(uint3 id : SV_DispatchThreadID)
         const uint l = lod + pl;
         if (l > lastLod)
             break;
-        const uint s0 = gState[RcTableIndex(RcCoord(P, l), 0u, l)];
+        const uint s0 = pl == 0u ? originSlot : gState[RcTableIndex(RcCoord(P, l), 0u, l)];
         if (s0 == 0u || s0 == RC_NONE)
             continue;
         probes[pl] = s0 - 1u;
@@ -1124,13 +1125,17 @@ void main(uint3 id : SV_DispatchThreadID)
                 gBins[at + 2u] = normal;
             }
     }
-    uint c;
-    [loop] for (c = 0u; c < RC_CASCADES - 1u && slot != RC_NONE; ++c)
+    // The slot of the last cascade is not needed to form the ray index.
+    [unroll] for (uint level = 0u; level < RC_CASCADES - 1u; ++level)
     {
-        ray += gWork[RcInfo(c, slot) + 1u];
-        slot = gWork[RcInfo(c, slot) + 2u];
+        if (slot == RC_NONE)
+            break;
+        const uint info = RcInfo(level, slot);
+        ray += gWork[info + 1u];
+        if (level + 2u < RC_CASCADES)
+            slot = gWork[info + 2u];
     }
-    const int3 top = RcCoord(P, lod) >> 3;
+    const int3 top = originCell >> 3;
     ray += (uint)(top.x * 7919 + top.y * 104729 + top.z * 1299709 + 40000000) + rcFrame * 9973u;
     // R2 sequence, in 32-bit fractions.
     const float2 u0 = float2(uint2(ray * 3242174889u, ray * 2447445414u) >> 8u) / 16777216.0f;
@@ -1165,27 +1170,27 @@ void main(uint3 id : SV_DispatchThreadID)
         // The depth goes into the probes of cascades 0-2 whether the ray ends there or
         // not: RC_MERGE tests their parents against it.
         const uint depth = (uint)(min(t, 655.0f) * 100.0f);
-        [loop] for (c = 0u; c + 1u < RC_CASCADES; ++c)
-        {
-            const uint s = gState[RcTableIndex(g >> c, c, l)];
-            if (s != 0u && s != RC_NONE)
-            {
-                const uint at = RC_FRAME_DEPTH + RcBin(c, s - 1u, u) * 2u;
-                uint before;
-                InterlockedAdd(gBins[at], depth, before);
-                InterlockedAdd(gBins[at + 1u], 1u);
-                if (before > 0xFFFFFFFFu - depth)
-                    InterlockedAdd(gWork[RC_STAT_DEPTH_OVERFLOW], 1u);
-            }
-        }
-        [loop] for (c = 0u; c < RC_CASCADES; ++c)
+        // A ray always contributes depth to the first three cascades. Reuse
+        // their table lookup and direction bin for light until the ray ends.
+        bool passed = true;
+        [unroll] for (uint c = 0u; c < RC_CASCADES; ++c)
         {
             const bool ends = c == RC_CASCADES - 1u || m <= RcEnd(c);
             const uint s = gState[RcTableIndex(g >> c, c, l)];
             if (s != 0u && s != RC_NONE)
             {
-                const uint at = RcBin(c, s - 1u, u) * 4u;
-                if (ends)
+                const uint bin = RcBin(c, s - 1u, u);
+                if (c + 1u < RC_CASCADES)
+                {
+                    const uint depthAt = RC_FRAME_DEPTH + bin * 2u;
+                    uint oldDepth;
+                    InterlockedAdd(gBins[depthAt], depth, oldDepth);
+                    InterlockedAdd(gBins[depthAt + 1u], 1u);
+                    if (oldDepth > 0xFFFFFFFFu - depth)
+                        InterlockedAdd(gWork[RC_STAT_DEPTH_OVERFLOW], 1u);
+                }
+                const uint at = bin * 4u;
+                if (passed && ends)
                 {
                     uint3 before;
                     InterlockedAdd(gBins[at], add.r, before.r);
@@ -1195,11 +1200,10 @@ void main(uint3 id : SV_DispatchThreadID)
                     if (any(before > 0xFFFFFFFFu - add))
                         InterlockedAdd(gWork[RC_STAT_LIGHT_OVERFLOW], 1u);
                 }
-                else
+                else if (passed)
                     InterlockedAdd(gBins[at + 3u], 0x10001u);   // passed, rays
             }
-            if (ends)
-                break;
+            passed = passed && !ends;
         }
     }
 }
@@ -1270,13 +1274,43 @@ float3 RcProbeOrigin(uint c, int3 g, uint lod, uint slot, out float count, out f
     const float3 mean = float3((int)gBins[sums], (int)gBins[sums + 1u], (int)gBins[sums + 2u]) / (RC_SUM_SCALE * max(count, 1.0f));
     return ((float3)(g * (int)(1u << c)) + RC_SHIFT + mean) * (rcSpacing * (float)(1u << lod));
 }
-// The light from a direction from the start of cascade rcCascade on.
-[numthreads(32, 1, 1)]
-void main(uint3 id : SV_DispatchThreadID)
+// Every probe has a multiple of 128 directions. One group therefore
+// shares one probe and the same eight neighbours, even at cascade 0.
+groupshared float4 gsParentOrigin[8];  // xyz, ray count
+groupshared uint gsParentSlot[8];
+groupshared float gsParentWeight[8];
+
+[numthreads(128, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID, uint thread : SV_GroupIndex)
 {
     const uint directions = RcDirections(rcCascade);
     const uint slot = id.x / directions;
-    if (slot >= min(gWork[rcCascade], RC_POOL[rcCascade]))
+    const bool used = slot < min(gWork[rcCascade], RC_POOL[rcCascade]);
+    const bool hasParents = rcCascade + 1u < RC_CASCADES;
+    uint key = 0u;
+    if (used && hasParents)
+    {
+        key = gState[RC_TABLE + RC_POOL_BASE[rcCascade] + slot];
+        if (thread < 8u)
+        {
+            const int3 coord = RcKeyCoord(key);
+            const int3 base = (coord - 1) >> 1;
+            const int3 pg = base + int3(RcCorner(thread));
+            const uint level = key & 3u;
+            const uint up = gState[RcTableIndex(pg, rcCascade + 1u, level)];
+            gsParentSlot[thread] = up;
+            if (up != 0u && up != RC_NONE)
+            {
+                const float3 f = float3(coord - base * 2) * 0.5f - 0.25f;
+                gsParentWeight[thread] = RcCornerWeight(f, thread);
+                float rays; float3 unusedNormal;
+                const float3 parent = RcProbeOrigin(rcCascade + 1u, pg, level, up - 1u, rays, unusedNormal);
+                gsParentOrigin[thread] = float4(parent, rays);
+            }
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (!used)
         return;
     const uint bin = RC_BIN_BASE[rcCascade] + id.x;
     const uint counts = gState[RC_SUMS + bin * 2u + 1u];
@@ -1287,13 +1321,9 @@ void main(uint3 id : SV_DispatchThreadID)
     }
     float3 light = ScUnpackRgb9e5(gState[RC_SUMS + bin * 2u]);
     const float passed = f16tof32(counts);
-    if (rcCascade + 1u < RC_CASCADES && passed > 1e-3f)
+    if (hasParents && passed > 1e-3f)
     {
-        // The 4 directions of the 8 probes of the next cascade around this one.
-        const uint key = gState[RC_TABLE + RC_POOL_BASE[rcCascade] + slot];
         const int3 g = RcKeyCoord(key);
-        const int3 base = (g - 1) >> 1;
-        const float3 f = float3(g - base * 2) * 0.5f - 0.25f;
         const uint2 side = RcSides(rcCascade);
         const uint2 texel = uint2((id.x % directions) % side.x, (id.x % directions) / side.x);
         // Lumen's occlusion test (LumenRadianceCache.usf, spatial filter): a parent counts
@@ -1311,14 +1341,13 @@ void main(uint3 id : SV_DispatchThreadID)
         float4 seen = float4(0.0f, 0.0f, 0.0f, 0.0f);
         [loop] for (uint i = 0u; i < 8u; ++i)
         {
-            const int3 pg = base + int3(RcCorner(i));
-            const uint up = gState[RcTableIndex(pg, rcCascade + 1u, lod)];
+            const uint up = gsParentSlot[i];
             if (up == 0u || up == RC_NONE)
                 continue;
-            const float w = RcCornerWeight(f, i);
+            const float w = gsParentWeight[i];
             bool visible = true;
-            float parentCount; float3 parentNormal;
-            const float3 parent = RcProbeOrigin(rcCascade + 1u, pg, lod, up - 1u, parentCount, parentNormal);
+            const float parentCount = gsParentOrigin[i].w;
+            const float3 parent = gsParentOrigin[i].xyz;
             const float3 toPoint = parent + dir * reach - origin;
             const float distance = length(toPoint);
             if (count > 0.5f && parentCount > 0.5f && distance > 1e-4f)

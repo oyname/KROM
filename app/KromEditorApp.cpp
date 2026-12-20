@@ -1290,6 +1290,8 @@ std::string EditorSettingsJson(const renderer::addons::editor::EditorState& stat
       << "    \"perfOverlayX\":" << state.perfOverlayX << ",\n"
       << "    \"perfOverlayY\":" << state.perfOverlayY << ",\n"
       << "    \"showPerfOverlay\":" << (state.showPerfOverlay ? "true" : "false") << ",\n"
+      << "    \"showOcclusionStats\":" << (state.showOcclusionStats ? "true" : "false") << ",\n"
+      << "    \"showMeshletStats\":" << (state.showMeshletStats ? "true" : "false") << ",\n"
       << "    \"showProfiler\":" << (state.showProfiler ? "true" : "false") << ",\n"
       << "    \"profilerSections\":" << state.profilerSections << ",\n"
       << "    \"showSelectionOutline\":" << (state.showSelectionOutline ? "true" : "false") << "\n"
@@ -1444,6 +1446,10 @@ void LoadEditorSettings(const std::filesystem::path& projectRoot,
             state.perfOverlayY = std::clamp(v->AsFloat(), 0.f, 1.f);
         if (const auto* v = viewport->Get("showPerfOverlay"); v && v->IsBool())
             state.showPerfOverlay = v->AsBool();
+        if (const auto* v = viewport->Get("showOcclusionStats"); v && v->IsBool())
+            state.showOcclusionStats = v->AsBool();
+        if (const auto* v = viewport->Get("showMeshletStats"); v && v->IsBool())
+            state.showMeshletStats = v->AsBool();
         // "showGpuPassTiming": the GPU window of older settings, now part of the profiler.
         if (const auto* v = viewport->Get("showGpuPassTiming"); v && v->IsBool())
             state.showProfiler = v->AsBool();
@@ -3233,7 +3239,8 @@ int KromEditorApp::Run(IAppScene& scene)
     while (!m_renderLoop.ShouldExit())
     {
 #ifdef KROM_EDITOR_HAS_IMGUI
-        auto appCpuMark = std::chrono::steady_clock::now();
+        const auto appCpuStart = std::chrono::steady_clock::now();
+        auto appCpuMark = appCpuStart;
         auto measureAppCpu = [&](size_t index) {
             const auto now = std::chrono::steady_clock::now();
             if (m_editorFrameCtx) m_editorFrameCtx->appCpuTimings[index] =
@@ -3937,12 +3944,21 @@ int KromEditorApp::Run(IAppScene& scene)
         if (m_editorFrameCtx)
         {
             measureAppCpu(5);
-            m_editorFrameCtx->renderStats = &m_renderLoop.GetRenderSystem().GetStats();
+            const auto& stats = m_renderLoop.GetRenderSystem().GetStats();
+            m_editorFrameCtx->renderStats = &stats;
+            // The UI runs inside Tick. Only now is the current CPU sample
+            // complete. Exclude frame begin and presentation (frame pacing).
+            const double elapsedMs = std::chrono::duration<double, std::milli>(appCpuMark - appCpuStart).count();
+            const double sample = std::max(0.0, elapsedMs - stats.backendBeginFrameMs - stats.executePresentMs);
+            double& cpuMs = m_editorFrameCtx->overlayCpuMs;
+            const double blend = 1.0 - std::exp(-std::max(0.f, m_editorFrameCtx->deltaSeconds) / 0.25);
+            cpuMs = cpuMs < 0.0 ? sample : cpuMs + (sample - cpuMs) * blend;
             UpdateSurfaceCache();
             UpdateHiZ();
             ProcessMcpTimelineReleases();
             m_renderLoop.GetRenderSystem().SetGpuPassTimingEnabled(
                 m_editorState.profilerGpuTiming || m_mcpGpuTimingUsers.load() > 0u ||
+                (m_editorState.showPerfOverlay && m_config.backend == renderer::DeviceFactory::BackendType::DirectX11) ||
                 (m_surfaceCacheResources && renderer::addons::surface_cache::SurfaceCacheWantsGpuTimings(*m_surfaceCacheResources)));
             // Post-process volumes over the scene cards and project values. The
             // stored values (m_editorState, project settings) stay unchanged.
@@ -3973,7 +3989,8 @@ int KromEditorApp::Run(IAppScene& scene)
                                                     std::memory_order_relaxed);
             // The shader counts meshlets only while someone reads the numbers.
             m_gpuDrawSettings->meshletStatsWanted.store(
-                m_editorState.showPerfOverlay || m_mcpMeshletStatsUsers.load() > 0u, std::memory_order_relaxed);
+                (m_editorState.showPerfOverlay && m_editorState.showMeshletStats) ||
+                m_mcpMeshletStatsUsers.load() > 0u, std::memory_order_relaxed);
             if (m_ssrResources)
             {
                 renderer::addons::ssr::SsrSettings& ssr = m_ssrResources->settings;
@@ -4723,6 +4740,7 @@ void KromEditorApp::UpdateHiZ()
     {
         renderer::IDevice* device = m_renderLoop.GetRenderSystem().GetDevice();
         ctx->drawIndirectAvailable = device && device->SupportsDrawIndirect();
+        ctx->wireframeAvailable = device && device->SupportsFeature("wireframe");
     }
     ctx->occlusionStatsValid = false;
     if (m_gpuDrawSettings && m_editorState.gpuOcclusion &&
@@ -4736,14 +4754,19 @@ void KromEditorApp::UpdateHiZ()
     }
     if (m_gpuDrawSettings && !m_editorState.gpuOcclusion)
         m_gpuDrawSettings->occlusionStatsValid.store(false, std::memory_order_relaxed);
-    ctx->meshletStatsValid = false;
-    if (m_gpuDrawSettings && m_editorState.gpuOcclusion && m_editorState.gpuMeshletCulling &&
-        m_gpuDrawSettings->meshletStatsValid.load(std::memory_order_relaxed))
+    const bool meshletsActive = m_gpuDrawSettings && m_editorState.gpuOcclusion && m_editorState.gpuMeshletCulling &&
+        m_editorState.editorDebugFlags != renderer::DBG_VIEW_MESHLETS &&
+        m_gpuDrawSettings->meshletPath.load() != renderer::addons::forward::MeshletPath::Direct &&
+        m_gpuDrawSettings->meshletItems.load(std::memory_order_relaxed) > 0u;
+    ctx->meshletStatsValid = ctx->drawIndirectAvailable && m_editorState.showMeshletStats &&
+        (!meshletsActive || m_gpuDrawSettings->meshletStatsValid.load(std::memory_order_relaxed));
+    if (!meshletsActive)
+        std::fill_n(ctx->meshletStats, 5, 0u);
+    else if (ctx->meshletStatsValid)
     {
-        ctx->meshletStatsValid = true;
-        ctx->meshletStats[0] = m_gpuDrawSettings->meshletItems.load(std::memory_order_relaxed);
         ctx->meshletStats[1] = m_gpuDrawSettings->meshletTested.load(std::memory_order_relaxed);
         ctx->meshletStats[2] = m_gpuDrawSettings->meshletCulled.load(std::memory_order_relaxed);
+        ctx->meshletStats[0] = ctx->meshletStats[1] - std::min(ctx->meshletStats[1], ctx->meshletStats[2]);
         ctx->meshletStats[3] = m_gpuDrawSettings->meshletTrianglesTested.load(std::memory_order_relaxed);
         ctx->meshletStats[4] = m_gpuDrawSettings->meshletTrianglesDrawn.load(std::memory_order_relaxed);
     }

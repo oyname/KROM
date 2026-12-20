@@ -10,6 +10,12 @@ Der Task-Shader nutzt die Instanzzahl und den Objektindex aus der jeweiligen Reg
 
 Im Jobpuffer belegt Compute den vorderen Teil. Nur diese Jobs bekommen Bereiche in den Indexpuffern A/B und durchlaufen die FINISH-Kernel. Mesh-Draws lesen den hinteren Teil über einen Jobindex. Die ursprünglichen Argumente bleiben für einen Rückfall bei fehlender Pipeline erhalten. Schattenpässe, Skinning, mehrere Instanzen und eigene Vertex-Transformationen wie Morphing bleiben auf dem bisherigen Pfad. DX11 läuft weiter über Compute oder direkte Draws.
 
+## Zähler im Editor
+
+Im Ansichtsmenü oben rechts schaltet **Meshlet-Zähler** die Statistik in der verschiebbaren FPS-Anzeige ein. Die Anzeige zählt die nach dem Culling verbleibenden Meshlets des undurchsichtigen Hauptpasses. Schatten, Tiefenvorpässe und direkt gezeichnete Objekte zählen nicht mit. Die farbige Ansicht **Meshlets** verwendet einen eigenen Indexpuffer und deaktiviert das Meshlet-Culling. **Drahtgitter (Wireframe)** zeigt unabhängig davon die Dreieckskanten der Szene.
+
+Die Zahlen stammen aus dem verzögerten GPU-Readback. Der Compute-Pfad erfasst seine Werte während der zweiten Phase. Für Task-Shader wiederholt ein Diagnose-Kernel die Sichtbarkeitsprüfung mit derselben LOD-Wahl, dem gleichen Argumentpuffer und der gleichen Hi-Z-Pyramide. Er erzeugt keine Geometrie. Der zusätzliche Rechenaufwand fällt nur bei eingeschaltetem Zähler oder einer MCP-Abfrage an. Bei einem Rückfall auf die reguläre Pipeline werden unsichere Zahlen ausgeblendet.
+
 ## Prüfung
 
 1. Im Editor die Testkamera setzen und die Szene unverändert lassen. Mit `gpu_draw_settings` die Optionen `occlusion` und `meshlets` einschalten. Für jeden Wechsel `reset` setzen und die Aufwärmphase abwarten.
@@ -110,3 +116,29 @@ Ohne GI, SSR, GTAO, Kontaktschatten, TAA und Mehrfachabtastung waren die Fernbil
 Mit `gpu_draw_settings` und `lodMemory:true` wurden für alle geladenen Mesh-Assets 16 zusätzliche Stufen mit 250.616 Byte CPU-Vektorkapazität gemessen. Darin stecken 150.696 Byte Indizes und 97.872 Byte Meshlet-Daten. Die Daten werden pro Teilmodell geteilt. Die GPU lädt Stufen nach Bedarf. Der tatsächliche VRAM-Verbrauch hängt unter anderem von Poolgrößen und Ausrichtung ab.
 
 Die separaten Compute-Indexpuffer A/B belegten im frischen Fernlauf mit LOD 25.504.560 Byte, bei voller Geometrie 166.093.200 Byte. Nach erneutem Einschalten von LOD blieben die größeren Puffer reserviert. Der reine Mesh-Pfad brauchte keine A/B-Puffer. Diese Werte betreffen nur die genannten Daten und erlauben keine Aussage zum gesamten VRAM-Verbrauch.
+
+## Vulkan-CPU-Zeit für Renderbefehle in Level 3
+
+Die Messung verwendet die beiden Kameras und die isolierte Szenenkopie aus dem LOD-Test. Ausgangspunkt ist `c18e0f5`. Der Vulkan-Editor lief jeweils einzeln mit `--hidden` und MCP, RelWithDebInfo, GTX 1660, 1244 × 720, unbegrenzte Bildrate. Auto-Pfad, Meshlets, Verdeckungsprüfung, LOD bei 0,75 Pixeln, GI, 2× MSAA, TAA, SSR, GTAO und Kontaktschatten blieben für alle Zeitmessungen aktiv.
+
+Pro Zeile und Kamera wurden zweimal 90 Frames mit `frame_stats` und `series=true` erfasst, jeweils nach mindestens 45 Aufwärmframes. CPU ist der Median von `recordMs` in Millisekunden. Die FPS ergeben sich aus 1000 geteilt durch den Mittelwert von `frameMs`. Die Schritte bauen aufeinander auf.
+
+| Stand | CPU Start (ms) | FPS Start | CPU Ferne (ms) | FPS Ferne |
+|---|---:|---:|---:|---:|
+| Ausgangspunkt | 11,34 | 49,49 | 10,68 | 70,97 |
+| 1. Mesh-Pipelines pro Material und Pass wiederverwenden | 9,22 | 45,62 | 8,91 | 84,96 |
+| 2. Bereits verwendete Texturen und Puffer über Handle-Index finden | 8,81 | 39,75 | 8,36 | 89,55 |
+| 3. Texturlayout einmal auflösen und Deskriptorprüfung vereinfachen | 8,00 | 49,19 | 7,62 | 95,53 |
+| Versuch mit verzögerter Materialbindung, verworfen | 7,94 | 37,11 | 7,58 | 95,91 |
+| Schritt 3 nach Rücknahme, neuer Prozess | 7,79 | 35,33 | 7,55 | 96,00 |
+| Schritt 3 erneut, neuer Prozess | 7,98 | 48,27 | 7,40 | 97,93 |
+
+Die drei Messungen des Endstands umfassen zusammen 540 Frames je Kamera. Am Start sinkt der CPU-Median um 30,2 % auf 7,92 ms, das 95. Perzentil von 13,56 auf 9,11 ms. In der Ferne sinkt der Median um 29,4 % auf 7,54 ms, das 95. Perzentil von 13,58 auf 7,98 ms. Die Fernansicht erreicht 96,48 FPS (+35,9 %).
+
+Am Start sinkt die zusammengefasste Bildrate auf 43,26 FPS (−12,6 %). Ein 90-Frame-Block erreichte bei 7,78 ms CPU-Zeit nur 27,25 FPS. Die GPU-Zeit stieg in diesem Block von etwa 18 auf 39 ms. Die GPU-Messungen zeigen hohe Zeiten für `SurfaceCacheRayTrace` und `RadianceCascades`. In drei zusätzlichen Blöcken zu je 90 Frames am Ende des letzten Starttests lagen die FPS bei 53,62, 54,00 und 55,90. Diese längere Stichprobe zählt separat. Die Ursache des sporadischen GPU-Einbruchs ist offen. Die Messung belegt keinen FPS-Gewinn am Start.
+
+### Bildkontrolle
+
+Kamera, Projekteinstellungen, sichtbare Proxys, LOD-Dreiecke, Instancing und Opaque-Draws stimmten mit dem Ausgangspunkt überein. Beide Tiefendurchgänge blieben erhalten. Mit den zeitabhängigen Effekten betrug der mittlere absolute RGB-Unterschied der ersten Aufnahmen zum Ausgangspunkt am Ende höchstens 0,136 von 255 am Start und 0,051 in der Ferne. Auch zwei Aufnahmen desselben Builds unterscheiden sich.
+
+Eine separate Bildkontrolle ohne GI, SSR, GTAO, Kontaktschatten, TAA und Mehrfachabtastung ergab nach jedem Schritt in beiden Ansichten exakt gleiche RGB-Werte. Die Kontrollbilder und der zusätzliche Lauf mit aktivierter Vulkan-Validierung fließen nicht in die Leistungsmessung ein. Die Validierung meldete keine Fehler.

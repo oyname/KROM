@@ -1622,6 +1622,65 @@ void DrawEditorDockSpace(EditorFrameContext& ctx)
     UpdateEditorDockSpace(ctx);
 }
 
+void detail::DrawViewportPerformance(const EditorFrameContext& ctx)
+{
+    const auto& state = ctx.state;
+    if (!state.showPerfOverlay)
+        return;
+
+    constexpr const char* name = "##perfoverlay";
+    const bool game = ctx.gameViewVisible && (ctx.playActive || !ctx.sceneViewVisible);
+    const auto* overlay = ImGui::FindWindowByName(name);
+    ImVec2 pos = EditorWindowPos(8.f, kEditorTopHeight * ImGui::GetStyle().FontScaleMain + 8.f);
+    if (game || ctx.sceneViewRectValid)
+    {
+        const float width = game ? ctx.gameViewWidth : ctx.sceneViewWidth;
+        const float height = game ? ctx.gameViewHeight : ctx.sceneViewHeight;
+        pos.x = (game ? ctx.gameViewX : ctx.sceneViewX) + 8.f +
+            PerfOverlayOffset(width, overlay ? overlay->Size.x : 0.f, state.perfOverlayX);
+        pos.y = (game ? ctx.gameViewY : ctx.sceneViewY) + 8.f +
+            PerfOverlayOffset(height, overlay ? overlay->Size.y : 0.f, state.perfOverlayY);
+    }
+    KeepNextWindowInMainViewport(name);
+    ImGui::SetNextWindowPos(pos);
+    ImGui::SetNextWindowBgAlpha(0.55f);
+    constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
+        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings |
+        ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_AlwaysAutoResize;
+    if (ImGui::Begin(name, nullptr, flags))
+    {
+        const float fps = ImGui::GetIO().Framerate;
+        const auto color = fps >= 60.f / 1.05f ? theme::kSuccess :
+                           fps >= 30.f / 1.05f ? theme::kWarning : theme::kDanger;
+        ImGui::TextColored(color, "%.0f FPS", fps);
+        ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32_WHITE);
+        const auto timeRow = [](const char* label, double ms) {
+            if (ms >= 0.0)
+                ImGui::Text("%s %.1f ms", label, ms);
+            else
+                ImGui::Text("%s --", label);
+        };
+        const auto& passes = ctx.gpuPassTimings;
+        const float gpuMs = ctx.renderStats && ctx.renderStats->backendGpuFrameMs > 0.f
+            ? ctx.renderStats->backendGpuFrameMs
+            : passes.enabled && !passes.passes.empty() ? passes.totalMs : -1.f;
+        timeRow("GPU", gpuMs);
+        timeRow("CPU", ctx.overlayCpuMs);
+        if (state.showOcclusionStats && ctx.occlusionStatsValid)
+        {
+            const auto& c = ctx.occlusionStats;
+            ImGui::Text(Translate("gpu_draw.stats"), c[0], c[1], c[2], c[3]);
+        }
+        if (state.showMeshletStats && ctx.meshletStatsValid)
+        {
+            const auto& m = ctx.meshletStats;
+            ImGui::Text(Translate("gpu_draw.meshlet_stats"), m[0], m[2], m[1], m[3] - std::min(m[4], m[3]), m[3]);
+        }
+        ImGui::PopStyleColor();
+    }
+    ImGui::End();
+}
+
 void DrawEditorPanels(EditorFrameContext& ctx)
 {
     if (!ctx.state.pendingStartProjectFile.empty())
@@ -1736,28 +1795,7 @@ void DrawEditorPanels(EditorFrameContext& ctx)
     }
     DrawProfilerWindow(ctx, g_uiTimings);
     DrawAssistantWindow(ctx);
-    if (ctx.state.showPerfOverlay)
-    {
-        // The profiler uses the scene origin as its anchor. Supply the active
-        // view's anchor just for this draw, preserving the picking rectangle.
-        const bool game = ctx.gameViewVisible && (ctx.playActive || !ctx.sceneViewVisible);
-        const auto* overlay = ImGui::FindWindowByName("##perfoverlay");
-        const auto savedX = ctx.sceneViewX;
-        const auto savedY = ctx.sceneViewY;
-        const bool savedValid = ctx.sceneViewRectValid;
-        if (overlay && (game || savedValid))
-        {
-            ctx.sceneViewRectValid = true;
-            ctx.sceneViewX = (game ? ctx.gameViewX : savedX) + PerfOverlayOffset(
-                game ? ctx.gameViewWidth : ctx.sceneViewWidth, overlay->Size.x, ctx.state.perfOverlayX);
-            ctx.sceneViewY = (game ? ctx.gameViewY : savedY) + PerfOverlayOffset(
-                game ? ctx.gameViewHeight : ctx.sceneViewHeight, overlay->Size.y, ctx.state.perfOverlayY);
-        }
-        DrawPerfMiniOverlay(ctx);
-        ctx.sceneViewX = savedX;
-        ctx.sceneViewY = savedY;
-        ctx.sceneViewRectValid = savedValid;
-    }
+    DrawViewportPerformance(ctx);
     DrawEditorStatusBar(ctx);
 
     if (!ImGui::IsAnyItemActive() && !ImGui::IsMouseDown(ImGuiMouseButton_Left))

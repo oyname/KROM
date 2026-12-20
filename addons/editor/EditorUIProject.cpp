@@ -782,6 +782,10 @@ static void DrawViewportViewMenu(EditorFrameContext& ctx)
         ImGui::SetItemTooltip("%s", Translate("settings.shadow_cascade_debug_tip"));
         ImGui::EndMenu();
     }
+    const bool wireframe = state.editorDebugFlags == DBG_VIEW_WIREFRAME;
+    if (ImGui::MenuItem(Translate("view.wireframe"), nullptr, wireframe, ctx.wireframeAvailable))
+        pick(wireframe ? 0u : DBG_VIEW_WIREFRAME, 0u, 0u);
+    ImGui::SetItemTooltip("%s", Translate("view.wireframe_tip"));
     if (ImGui::MenuItem(Translate("view.meshlets"), nullptr, state.editorDebugFlags == DBG_VIEW_MESHLETS))
         pick(DBG_VIEW_MESHLETS, 0u, 0u);
     ImGui::SetItemTooltip("%s", Translate("view.meshlets_tip"));
@@ -873,6 +877,18 @@ static void DrawViewportViewMenu(EditorFrameContext& ctx)
     ImGui::MenuItem(Translate("toolbar.preview"), nullptr, &state.showCameraPreview);
     ImGui::SetItemTooltip("%s", Translate("toolbar.preview_tip"));
     ImGui::MenuItem(Translate("settings.show_performance"), nullptr, &state.showPerfOverlay);
+    const auto overlayDetail = [&](const char* label, const char* tip, bool& enabled) {
+        const bool showing = state.showPerfOverlay && enabled;
+        if (ImGui::MenuItem(Translate(label), nullptr, showing, ctx.drawIndirectAvailable))
+        {
+            enabled = !showing;
+            if (enabled)
+                state.showPerfOverlay = true;
+        }
+        ImGui::SetItemTooltip("%s", Translate(tip));
+    };
+    overlayDetail("gpu_draw.occlusion_counter", "gpu_draw.occlusion_counter_tip", state.showOcclusionStats);
+    overlayDetail("gpu_draw.meshlet_counter", "gpu_draw.meshlet_counter_tip", state.showMeshletStats);
     if (ImGui::BeginMenu(Translate("settings.perf_position")))
     {
         auto position = [](const char* axis, float& fraction) {

@@ -1641,6 +1641,8 @@ void TestSharedSceneBvh(test::TestContext& ctx)
     CHECK(ctx, !resources.MaterialIds().empty() && resources.MaterialIds()[0] == material.value);
     const auto mask = collision::kSceneBvhInstanceDoubleSided | collision::kSceneBvhInstanceAlphaTest;
     CHECK_EQ(ctx, bvh.WideInstances()[0].flags & mask, mask);
+    // No opacity map here. The uploaded mode decides even with the material flag.
+    CHECK(ctx, first->gpu.opaqueOnly);
     gi = true;
     RenderView other = view;
     SceneExtractionContext second(world, snapshot, &other);
@@ -1795,16 +1797,11 @@ void TestSurfaceCacheShadersCompile(test::TestContext& ctx)
         { "surface_cache_trace.cs", sc::kTraceCsHlsl, assets::ShaderStage::Compute },
         { "surface_cache_overlay.ps", sc::kOverlayPsHlsl, assets::ShaderStage::Fragment },
         { "surface_cache_fullscreen.vs", sc::kFullscreenVsHlsl, assets::ShaderStage::Vertex },
-        { sc::kCacheKernelNames[0], sc::kCacheKernelHlsl[0], assets::ShaderStage::Compute },
-        { sc::kCacheKernelNames[1], sc::kCacheKernelHlsl[1], assets::ShaderStage::Compute },
-        { sc::kCacheKernelNames[2], sc::kCacheKernelHlsl[2], assets::ShaderStage::Compute },
-        { sc::kCacheKernelNames[3], sc::kCacheKernelHlsl[3], assets::ShaderStage::Compute },
-        { sc::kCacheKernelNames[4], sc::kCacheKernelHlsl[4], assets::ShaderStage::Compute },
-        { sc::kCacheKernelNames[5], sc::kCacheKernelHlsl[5], assets::ShaderStage::Compute },
-        { sc::kCacheKernelNames[6], sc::kCacheKernelHlsl[6], assets::ShaderStage::Compute },
         { "surface_cache_apply.ps", sc::kApplyPsHlsl[0], assets::ShaderStage::Fragment },
         { "surface_cache_apply_ms.ps", sc::kApplyPsHlsl[1], assets::ShaderStage::Fragment },
     };
+    for (uint32_t i = 0u; i < sc::SurfaceCacheGpuResources::kCacheKernelCount; ++i)
+        shaders.push_back({ sc::kCacheKernelNames[i], sc::kCacheKernelHlsl[i], assets::ShaderStage::Compute });
     // Final gather (package 5, screen probes): every pass, plain and MSAA depth.
     for (uint32_t i = 0u; i < sc::SurfaceCacheGpuResources::kGatherPassCount * 2u; ++i)
         shaders.push_back({ sc::kGatherNames[i], sc::kGatherPsHlsl[i], assets::ShaderStage::Fragment });
@@ -2974,6 +2971,7 @@ void TestAnimatedAlpha(test::TestContext& ctx)
     const auto mode = [&](size_t i) { return (bvh.Instances()[index(i)].flags >> collision::kSceneBvhAlphaModeShift) & 3u; };
     // The graph that does not repeat fits the mesh inside 0..1 only.
     CHECK_EQ(ctx, mode(10u), static_cast<uint32_t>(collision::SceneBvhAlphaMode::MeshUv));
+    CHECK(ctx, !shared->gpu.opaqueOnly);
     CHECK_EQ(ctx, mode(11u), static_cast<uint32_t>(collision::SceneBvhAlphaMode::Opaque));
     CHECK_EQ(ctx, resources.AlphaStats().unsupported, 1u);
 
@@ -3005,6 +3003,7 @@ void TestAnimatedAlpha(test::TestContext& ctx)
     CHECK(ctx, !validation.Matches(bvh));   // resting flags have since changed
     CHECK_EQ(ctx, shared->gpu.uploads, uploads);
     CHECK_EQ(ctx, shared->gpu.alphaMotionUploads, motions + 1u);
+    CHECK(ctx, !shared->gpu.opaqueOnly);
     CHECK_EQ(ctx, device.uploads.size(), size_t(1));
     if (device.uploads.size() == 1u)
     {
@@ -4735,7 +4734,15 @@ void RunSurfaceCacheFurnace(test::TestContext& ctx, uint32_t rayBudget, uint32_t
         command->Map(stagingCounters.Get(), 0u, D3D11_MAP_READ, 0u, &mc);
         const uint32_t* a = static_cast<const uint32_t*>(ma.pData);
         const uint32_t* k = static_cast<const uint32_t*>(mk.pData);
-        counter2 = static_cast<const uint32_t*>(mc.pData)[2];
+        const auto* counters = static_cast<const uint32_t*>(mc.pData);
+        counter2 = counters[2];
+        // Count only cell rays, including the quarter-rate offscreen cells.
+        const uint32_t cellBudget = rayBudget - std::min(8192u, rayBudget / 8u);
+        const uint32_t pending = counters[13];
+        CHECK(ctx, pending <= counters[0]);
+        const uint32_t requested = (counters[0] - pending) * c.maxRaysPerCell +
+                                   pending * std::max(1u, c.maxRaysPerCell / 4u);
+        CHECK_EQ(ctx, counters[3], std::min(cellBudget, requested));
         double sum = 0.0;
         cells = 0u;
         minE = 1e30;
