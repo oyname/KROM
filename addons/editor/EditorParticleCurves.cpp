@@ -58,7 +58,11 @@ int InsertSorted(std::vector<Key>& keys, const Key& key)
 {
     const auto at = std::upper_bound(keys.begin(), keys.end(), key.time,
                                      [](float t, const Key& k) { return t < k.time; });
-    return static_cast<int>(keys.insert(at, key) - keys.begin());
+    // Insertion can reallocate the vector. Compute the index while both
+    // iterators still refer to the same storage.
+    const int index = static_cast<int>(at - keys.begin());
+    keys.insert(at, key);
+    return index;
 }
 
 // A number field that takes typed values right away (a click starts typing).
