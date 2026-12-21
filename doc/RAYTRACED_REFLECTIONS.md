@@ -4,13 +4,19 @@ Unter **Projekteinstellungen → Rendering → Spiegelungen → Trace** lässt s
 
 ## Funktionsweise und Grenzen
 
-* Der SSR-Pass verfolgt für jedes geeignete Pixel einen reflektierten Strahl durch die gemeinsame Scene BVH. Das läuft in einem Pixelshader ohne Hardware-RT. Eine Szene ohne Alpha-Tests kann bei aktiver GI den günstigeren Shader ohne Alpha-Texturzugriffe verwenden. Ohne verfügbare BVH, Surface-Cache-Add-on oder passende Pipeline bleibt der lineare Pfad verfügbar.
+* Der SSR-Pass verfolgt für ausgewählte Pixel je einen reflektierten Strahl durch die gemeinsame Scene BVH. Das läuft in einem Pixelshader ohne Hardware-RT. Eine Szene ohne Alpha-Tests kann bei aktiver GI den günstigeren Shader ohne Alpha-Texturzugriffe verwenden. Ohne verfügbare BVH, Surface-Cache-Add-on oder passende Pipeline bleibt der lineare Pfad verfügbar.
 * Die Sichtbarkeit folgt der Geometrie im aktuellen Frame. Der Startpunkt liegt um eine projizierte Pixelhöhe über der Fläche, um Selbsttreffer durch den Versatz der MSAA-Tiefenprobe zu vermeiden. Die Reichweite und Rauheitsgrenze gelten für alle Modi. Die Dicke betrifft nur die Bildschirmraumsuche.
 * Ein sichtbarer Treffer nutzt die HDR-Farbe nach Prüfung von Tiefe und Blickrichtung. Am Bildrand und bei Verdeckung übernimmt die Schätzung aus mittlerer Materialfarbe, Emission und Beleuchtung. Bei GI interpoliert der Shader vier Cache-Zellen auf der Trefferebene, verwirft entfernte Anker und blendet zwischen Auflösungsstufen. Ohne GI nutzt er Materialdaten, Umgebungslicht und direkte Lichtquellen. Die Materialtabelle benötigt dabei kein GI-Gitter.
 * Ein Fehlschuss lässt Probe oder IBL stehen. Die bestehenden Filter und Materialgewichte bestimmen die Stärke der Spiegelung. TAA arbeitet danach wie bisher. Es gibt keine eigene Reflexionshistorie.
 * Die Schätzung außerhalb des Bildes enthält keine hochaufgelösten Texturen oder blickabhängigen Glanzlichter. Verdeckte Flächen können dunkler oder fleckig wirken. Bei fehlenden Cache-Daten ist die direkte Ersatzbeleuchtung unverschattet. Die Sichtbarkeit ist auf die Geometrie der Scene BVH begrenzt, insbesondere bei Figuren mit Skelettanimation auf die dort vorhandenen Schattenwerfer. Es gibt keine rekursiven Spiegelstrahlen.
 
-## Messung auf der GTX 1660
+## Adaptive Abtastung
+
+* Glatte Spiegel erhalten weiterhin einen Strahl pro Pixel. Ab einer Rauheit von 0,24 und mindestens der halben eingestellten Rauheitsgrenze kann ein Pixel die Probe links oben in seinem 2×2-Block mitnutzen. Die Tiefenwerte müssen um weniger als 1 % abweichen, die Rauheit um weniger als 0,02 und das Skalarprodukt der Normalen muss über 0,998 liegen. Unter 1 % verbleibender Stärke aus Rauheitsausblendung und Intensität entfällt der Strahl.
+* Negative Konfidenz kennzeichnet ausgelassene Proben. Der separierbare Filter lässt sie bei der Normierung aus und rekonstruiert fehlende Zeilen im vertikalen Durchlauf. Ein echter Fehlschuss zählt weiterhin mit Konfidenz null in der Normierung. Bei rauen Flächen können feine Reflexionsdetails verloren gehen.
+* Die Radiance Cascades vergleichen Schwerpunkt, mittlere Normale und Abdeckung jeder Probe mit dem vorigen Update im selben Weltgitter. Nach vier stabilen Updates ab 16 abgedeckten Texeln wird jeder zweite 8×4-Block verfolgt, nach zwölf ab 128 Texeln jeder vierte. Die Blöcke wechseln pro Update. Neue oder deutlich veränderte Empfänger und Proben ohne belastbare Historie behalten die volle Rate. Die beiden Zustandsbuffer benötigen zusammen 64 KiB zusätzlich pro Ansicht. Diese GI-Optimierung gilt auch bei abgeschalteten Spiegelungen. Ein neu einfallender Lichtbeitrag auf einem stabilen Empfänger kann einzelne Blöcke verzögert erreichen.
+
+## Messung auf der GTX 1660 (vor adaptiver Abtastung)
 
 Vulkan, Treiber 610.88, RelWithDebInfo, unsichtbarer Editor, 1181 × 720, unbegrenzte Bildrate, 2× MSAA, TAA, GTAO und Kontaktschatten. GI auf Hoch mit Radiance Cascades, 0,25 m Abstand, 128.000 Strahlen, 0,5 m Zellen. Spiegelungen mit 10 m Reichweite, Rauheitsgrenze 0,5 und Stärke 0,82. Basis des lokalen Branches war `9b93449`.
 
@@ -32,3 +38,16 @@ Die gesamte GPU-Zeit schwankt auch außerhalb der Reflexionspässe. Im bewegten 
 * Level 3 lief im Spielmodus mit der vorhandenen Spiegelkugel bei (0, 0, −4,25). Der StressSpawner startete im Modus PerScript mit 500 Drachen und 500 Autos. Zwei zusätzliche rotierende Quader bei (±2, 0, 0,9) hinter der Kamera am Ursprung trugen rote und türkise emittierende Materialien. Nur im Raytracing-Modus waren ihre Spiegelbilder erkennbar. Die Drehungen liefen während der Messungen weiter. Die Aufnahmen zeigen daher verschiedene Phasen.
 * Für die Kamerafahrt im Szenenfenster blieben die Objekte stehen. Sechs Aufnahmen mit je 0,13 m seitlichem Kameraschritt zeigten beide Spiegelbilder durchgehend. Auch bei ausgeschalteter GI blieben beide Quader sichtbar.
 * Room 2 erhielt dieselbe Kugel mit Skalierung 0,6 bei (5,7, 2,1, −13,7). Die Kamera bei (6,36, 2,37, −15,73) blickte auf die Kugel. Im Szenenfenster erschien die verdeckte Raumgeometrie. Die Interpolation milderte das zunächst deutliche Zellraster auf den Wänden.
+
+## Vorher und nachher mit adaptiver Abtastung
+
+Jeweils neu gebauter Stand 0bd4a39 und anschließend die optimierte Fassung, mit obigem Testprojekt und unveränderten Einstellungen. Je Szene und Build drei aufeinanderfolgende Blöcke mit je 55 Aufwärmframes und 120 Messframes, ausschließlich Raytracing. Beide Durchläufe öffneten zuerst Room 2, dann Level 3 im Spielmodus und danach Room 2 mit derselben Szenenkamera. Zeitangaben in ms. P95 bezieht sich hier auf die komplette Framezeit.
+
+| Szene | Stand | FPS | Frame P95 | GPU gesamt | Spiegelungen | GI gesamt | davon RadianceCascades.Rays |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Level 3 | Vorher | 57,06 | 23,41 | 16,18 | 1,68 | 7,88 | 2,51 |
+| Level 3 | Nachher | 56,20 | 22,06 | 16,58 | 1,74 | 7,70 | 2,09 |
+| Room 2 | Vorher | 76,76 | 19,39 | 12,28 | 1,87 | 4,04 | 1,52 |
+| Room 2 | Nachher | 78,89 | 19,76 | 11,42 | 1,74 | 3,09 | 0,86 |
+
+Der erste Basislauf vor den Umbauten mit direktem Einstieg in Level 3 ergab 64,42 bzw. 86,16 FPS. Auch innerhalb des letzten Vergleichs streuten die Blöcke deutlich. In Level 3 waren es vorher 52,33 bis 59,88 und nachher 53,95 bis 58,45 FPS. In Room 2 waren es vorher 75,94 bis 78,23 und nachher 71,72 bis 83,77 FPS. Damit ist kein allgemeiner FPS-Gewinn belegt. Der Strahlenpass der Radiance Cascades war in beiden Szenen günstiger. Die Spiegelung beider farbigen Objekte hinter der Kamera blieb in Level 3 sichtbar. Die Aufnahmen zeigen unterschiedliche Rotationsphasen.

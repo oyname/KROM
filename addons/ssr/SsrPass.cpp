@@ -369,6 +369,25 @@ float4 main(PSInput IN) : SV_TARGET
     if (depth <= 0.0f)   // sky (reversed depth: far = 0)
         return float4(0.0f, 0.0f, 0.0f, 0.0f);
 
+#ifdef KROM_SSR_RAY
+    // A real miss has zero confidence. Negative confidence marks a sample
+    // omitted from the filter, so sharing never attenuates the reflection.
+    const float fade = 1.0f - smoothstep(ssrMaxRoughness * 0.6f, ssrMaxRoughness, nr.z);
+    if (fade * ssrIntensity < 0.01f)
+        return 0.0f;
+    // Keep mirrors and detail at full rate. Share only with a valid, traced
+    // top-left pixel on the same surface. This also handles odd framebuffer sizes.
+    const int2 anchor = pixel & ~1;
+    [branch] if (nr.z >= 0.24f && nr.z >= 0.5f * ssrMaxRoughness && any(pixel != anchor))
+    {
+        const float4 other = tNormalRoughness.Load(int3(anchor, 0));
+        const float z = tSceneDepth.Load(int3(anchor, 0));
+        const float otherFade = 1.0f - smoothstep(ssrMaxRoughness * 0.6f, ssrMaxRoughness, other.z);
+        if (other.w >= 0.5f && abs(nr.z - other.z) < 0.02f && otherFade * ssrIntensity >= 0.01f &&
+            abs(z - depth) < depth * 0.01f && dot(OctDecode(nr.xy), OctDecode(other.xy)) > 0.998f)
+            return float4(0.0f, 0.0f, 0.0f, -1.0f);
+    }
+#endif
     const float2 uv = (float2(pixel) + 0.5f) / max(screenSize.xy, float2(1.0f, 1.0f));
     const float3 P = WorldFromDepth(uv, depth);
     const float3 V = normalize(P - cameraPositionWS.xyz);
@@ -591,16 +610,18 @@ float4 FilterReflection(int2 pixel, float4 nr, int2 axis)
         if (any(p < int2(0, 0)) || any(p > maxPixel))
             continue;
         const float4 n2 = tNormalRoughness.Load(int3(p, 0));
-        if (n2.w < 0.5f)
+        const float4 sampleValue = tReflection.Load(int3(p, 0));
+        if (n2.w < 0.5f || sampleValue.a < 0.0f)
             continue;
         const float normalW = pow(saturate(dot(N, OctDecode(n2.xy))), 8.0f);
         const float dz = (LinearDepthAt(p) - centerZ) / max(centerZ * 0.05f, 0.02f);
         const float x = float(i) / sigma;
         const float w = normalW * exp(-dz * dz - 0.5f * x * x);
-        sum += tReflection.Load(int3(p, 0)) * w;
+        sum += sampleValue * w;
         weightSum += w;
     }
-    return weightSum > 1e-5f ? sum / weightSum : float4(0.0f, 0.0f, 0.0f, 0.0f);
+    // A whole row may be absent. Let the vertical pass interpolate it.
+    return weightSum > 1e-5f ? sum / weightSum : float4(0.0f, 0.0f, 0.0f, -1.0f);
 }
 )";
 

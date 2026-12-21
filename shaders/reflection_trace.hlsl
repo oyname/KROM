@@ -1,4 +1,4 @@
-// One deterministic world-space reflection per eligible pixel. The screen
+// One deterministic world-space reflection per selected pixel. The screen
 // supplies shading only, never visibility, so crossing a screen edge or
 // moving behind the reflector does not change the first intersection.
 #include "surface_cache_lighting.hlsl"
