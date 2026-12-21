@@ -20,7 +20,7 @@
 // the next at its border.
 //
 // Takes from the surface cache add-on: the scene BVH and the light of the cell a
-// ray hits. The includer defines exactly one pass:
+// ray hits. Define one pass for a shader, or none to include only the helpers.
 //
 //   RC_CLEAR        compute: empties the table of probes and the counters.
 //   RC_MARK         compute, a thread per half-resolution texel: enters the probes
@@ -1866,7 +1866,7 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
     return float4(light, GiTexelEncode(viewDepth, n));
 }
 
-#else // RC_BLUR_X, RC_BLUR_Y, RC_TEMPORAL, RC_UPSAMPLE
+#elif defined(RC_BLUR_X) || defined(RC_BLUR_Y) || defined(RC_TEMPORAL) || defined(RC_UPSAMPLE)
 
 #include "gi_texel.hlsl"
 

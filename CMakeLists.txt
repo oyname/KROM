@@ -453,14 +453,15 @@ endif()
 # Single-Header-Bibliothek; nur die Quellen werden geholt, kein eigenes CMake.
 if(KROM_WITH_AUDIO)
     include(FetchContent)
+    set(KROM_MINIAUDIO_VERSION 0.11.26)
     FetchContent_Declare(miniaudio
         GIT_REPOSITORY https://github.com/mackron/miniaudio.git
-        GIT_TAG        0.11.22
+        GIT_TAG        ${KROM_MINIAUDIO_VERSION}
         GIT_SHALLOW    TRUE
         SOURCE_SUBDIR  _krom_no_cmake)
     FetchContent_MakeAvailable(miniaudio)
     set(KROM_MINIAUDIO_DIR "${miniaudio_SOURCE_DIR}")
-    message(STATUS "  Audio (miniaudio 0.11.22): ENABLED")
+    message(STATUS "  Audio (miniaudio ${KROM_MINIAUDIO_VERSION}): ENABLED")
 else()
     message(STATUS "  Audio: disabled")
 endif()
