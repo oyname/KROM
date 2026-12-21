@@ -374,6 +374,7 @@ void SceneBvh::Update(const std::vector<SceneBvhInstanceDesc>& descs)
 
     bool structural = false;
     bool tableChanged = false;
+    uint32_t displaced = 0u;
     std::vector<uint32_t> moved;
     std::vector<InstanceState> added;
     std::unordered_set<uint64_t> addedKeys;
@@ -489,7 +490,22 @@ void SceneBvh::Update(const std::vector<SceneBvhInstanceDesc>& descs)
             change.entity = s.entity;
             change.submesh = s.submesh;
             change.oldBounds = listedBefore ? s.worldBounds : kInvalidBox;
+            const AABB previousBounds = s.worldBounds;
             s.worldBounds = TransformAABB(s.localBounds, s.objectToWorld);
+            // Small rotations and translations preserve spatial locality. Count
+            // only moves of at least a quarter of the old span on an axis for
+            // the bulk rebuild heuristic. All changed leaves are still refitted
+            // and the SAH and refit-count guards still bound tree degradation.
+            const auto shifted = [](float lo, float hi, float newLo, float newHi) {
+                const float delta = std::abs((newLo - lo) + (newHi - hi));
+                return delta > 0.f && delta >= 0.5f * (hi - lo);
+            };
+            const auto& a = previousBounds;
+            const auto& b = s.worldBounds;
+            if (shifted(a.min.x, a.max.x, b.min.x, b.max.x) ||
+                shifted(a.min.y, a.max.y, b.min.y, b.max.y) ||
+                shifted(a.min.z, a.max.z, b.min.z, b.max.z))
+                ++displaced;
             change.newBounds = listed ? s.worldBounds : kInvalidBox;
             if (listed || listedBefore)
                 m_changes.push_back(change);
@@ -544,6 +560,7 @@ void SceneBvh::Update(const std::vector<SceneBvhInstanceDesc>& descs)
     }
     stats.moved = static_cast<uint32_t>(moved.size());
 
+    float refitCost = 0.f;
     const auto tlasStart = std::chrono::steady_clock::now();
     if (structural)
     {
@@ -571,7 +588,7 @@ void SceneBvh::Update(const std::vector<SceneBvhInstanceDesc>& descs)
     {
         for (const uint32_t index : moved)
             WriteGpuInstance(index);
-        const float movedFraction = static_cast<float>(moved.size()) / static_cast<float>(m_instances.size());
+        const float movedFraction = static_cast<float>(displaced) / static_cast<float>(m_instances.size());
         if (movedFraction > kRefitMaxMovedFraction || m_refitsSinceRebuild >= kRefitMaxCount)
         {
             RebuildTlas();
@@ -582,7 +599,8 @@ void SceneBvh::Update(const std::vector<SceneBvhInstanceDesc>& descs)
             RefitTlas();
             ++m_refitsSinceRebuild;
             stats.kind = SceneBvhUpdateKind::Refit;
-            if (BvhSahCost(m_tlasNodes) > kRefitMaxSahGrowth * m_sahCostAtRebuild)
+            refitCost = BvhSahCost(m_tlasNodes);
+            if (refitCost > kRefitMaxSahGrowth * m_sahCostAtRebuild)
             {
                 RebuildTlas();
                 stats.kind = SceneBvhUpdateKind::Rebuild;
@@ -603,7 +621,8 @@ void SceneBvh::Update(const std::vector<SceneBvhInstanceDesc>& descs)
 
     stats.refitsSinceRebuild = m_refitsSinceRebuild;
     stats.sahCostAtRebuild = m_sahCostAtRebuild;
-    stats.sahCost = stats.kind == SceneBvhUpdateKind::None ? m_lastUpdate.sahCost : BvhSahCost(m_tlasNodes);
+    stats.sahCost = stats.kind == SceneBvhUpdateKind::None ? m_lastUpdate.sahCost
+                  : stats.kind == SceneBvhUpdateKind::Refit ? refitCost : m_sahCostAtRebuild;
     stats.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     m_lastUpdate = stats;
 }

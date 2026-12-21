@@ -98,6 +98,7 @@ struct SurfaceCacheSettings
     // them the sun shines into enclosed rooms seen from further away than the
     // shadow distance. Editor: "GI: far shadows".
     bool     farShadows = true;
+    bool operator==(const SurfaceCacheSettings&) const = default;
 };
 
 // The debug views the PBR shaders draw themselves (giDebugView, pbr_gi.hlsl).
@@ -214,7 +215,7 @@ struct SurfaceCacheBenchPass
     float               tMax = 0.0f;  // 0 = unbounded
 };
 
-// The radiance cache of one world (package 3): an open-addressing hash grid in
+// The world-space radiance cache of one output (package 3): an open-addressing hash grid in
 // persistent buffers, held by the add-on (the render graph has no buffer
 // import, doc/PLAN_GI.md finding 5).
 struct SurfaceCacheGrid
@@ -257,8 +258,78 @@ struct SurfaceCacheGrid
     uint32_t lastCountersFrame = 0u;
 };
 
+// Shared by the three grid passes and the external gather. Only world-space
+// data can be reused. Depth, shading and the image history advance every frame.
+struct SurfaceCacheReuse
+{
+    struct Camera
+    {
+        std::array<float, 12> orientation{};
+        std::array<float, 16> projection{};
+        std::array<float, 4> ambient{};
+        uint32_t layers = 0u;
+        float lodError = 0.f;
+        bool shadows = false;
+        bool operator==(const Camera&) const = default;
+    };
+    struct Inputs
+    {
+        Camera camera;
+        std::array<std::byte, kFrameFeaturePayloadBytes> lights{};
+        uint32_t lightCount = 0u, shadowCount = 0u, shadowFilter = 0u, debug = 0u;
+        float shadowStrength = 0.f, shadowBias = 0.f, shadowNormalBias = 0.f;
+        SurfaceCacheSettings settings;
+        uint64_t geometry = 0u, instances = 0u, materials = 0u;
+        uint32_t width = 0u, height = 0u, samples = 0u, shadowSize = 0u;
+        uint32_t irradiance = 0u, probes = 0u;
+        float intensity = 0.f, reach = 0.f, smoothing = 0.f;
+        bool operator==(const Inputs&) const = default;
+    };
+    Inputs previous{};
+    math::Vec3 gridOrigin{}, probeOrigin{}, pendingOrigin{};
+    uint32_t lastFrame = 0u;
+    uint32_t stable = 0u;
+    bool updateGrid = true, updateProbes = true;
+
+    // Start with full-rate history. A stride coprime to the eight TAA offsets
+    // visits all subpixel positions. Separate the two costly updates by one
+    // frame, so each new probe field reads the newly resolved grid.
+    // The gather publishes it two frames after tracing (accumulate, merge).
+    static constexpr float kMaxRelativeChange = 0.01f;
+    static constexpr uint32_t kWarmup = 96u;
+    static constexpr uint32_t kPeriod = 5u;
+    [[nodiscard]] bool Staggered() const noexcept { return stable >= kWarmup; }
+    void Plan(const Inputs& inputs, uint32_t frame, bool eligible, const math::Vec3& eye, float radius)
+    {
+        // Both fields are in world space. Bound displacement from each actual
+        // update, not just from the preceding frame. As in ScProbeDistance,
+        // vertical motion counts twice.
+        const auto close = [&](const math::Vec3& origin)
+        {
+            const math::Vec3 d = eye - origin;
+            return std::abs(d.x) <= radius && std::abs(d.y) <= radius * 0.5f && std::abs(d.z) <= radius;
+        };
+        if (!eligible || frame != lastFrame + 1u || inputs != previous || !close(gridOrigin) || !close(probeOrigin))
+            stable = 0u;
+        else if (++stable == kWarmup + kPeriod)
+            stable = kWarmup;
+        previous = inputs;
+        lastFrame = frame;
+        updateGrid = stable <= kWarmup;
+        updateProbes = stable < kWarmup || stable == kWarmup + 1u;
+        if (updateGrid)
+            gridOrigin = eye;
+        if (updateProbes)
+            pendingOrigin = eye;
+        if (stable < kWarmup || stable == kWarmup + 3u)
+            probeOrigin = pendingOrigin;
+    }
+};
+
 struct SurfaceCacheWorldState
 {
+    SurfaceCacheReuse reuse;
+    bool resetRequested = false;
     std::shared_ptr<const scene_bvh::SceneBvhWorld> scene;
     uint64_t collectedUpdate = 0u;
     SurfaceCacheGrid            grid;
@@ -281,6 +352,7 @@ struct SurfaceCacheMaterialTable
     BufferHandle buffer;               // 2 float4 per entry
     uint64_t     capacity = 0u;        // float4 elements
     std::vector<Entry> entries;
+    uint64_t revision = 0u;
 
 };
 
@@ -316,6 +388,7 @@ struct SurfaceCacheViewState
     };
     View current;                  // set by the frame constants contributor
     View previous;                 // the view of the frame history[parity] was gathered in
+    SurfaceCacheReuse::Camera camera;
     bool currentKnown = false;
     uint32_t idleExtractions = 0u;
 };
@@ -432,7 +505,6 @@ struct SurfaceCacheGpuResources
     std::array<ShaderHandle, kCacheKernelCount>   cacheShaders{};
     std::array<PipelineHandle, kCacheKernelCount> cachePipelines{};
     SurfaceCacheMaterialTable materials;
-    bool resetRequested = false;       // clear every cache on the next update
     std::unordered_map<uint32_t, PipelineHandle> overlayPipelines;   // by output Format
 
     // Per-pixel results and statistics.
@@ -452,8 +524,7 @@ struct SurfaceCacheGpuResources
     uint32_t     constantIndex = 0u;
 
     std::shared_ptr<scene_bvh::SceneBvhResources> sceneBvh;
-    std::unordered_map<const ecs::World*, std::shared_ptr<SurfaceCacheWorldState>> worlds;
-    // Final gather state per view: world and scene output target (0: the backbuffer).
+    // PLAY and VIEW share scene geometry, but each output owns its light grid and history.
     struct ViewKey
     {
         const ecs::World* world = nullptr;
@@ -467,6 +538,7 @@ struct SurfaceCacheGpuResources
             return std::hash<const void*>()(k.world) ^ (std::hash<uint32_t>()(k.target) * 0x9E3779B97F4A7C15ull);
         }
     };
+    std::unordered_map<ViewKey, std::shared_ptr<SurfaceCacheWorldState>, ViewKeyHash> worlds;
     std::unordered_map<ViewKey, std::shared_ptr<SurfaceCacheViewState>, ViewKeyHash> views;
     uint32_t frameCounter = 0u;
 

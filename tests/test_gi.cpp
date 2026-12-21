@@ -285,6 +285,72 @@ void TestHashInsertCompareExchangeDx11(test::TestContext& ctx)
 
 // Exercise the actual lookup math on planes of both signs, arbitrary slopes
 // and circular arcs. A parallel surface can carry the same encoded normal.
+void TestScCachePressure(test::TestContext& ctx)
+{
+    assets::ShaderAsset cs{};
+    cs.debugName = "ScCachePressureCS";
+    cs.stage = assets::ShaderStage::Compute;
+    cs.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
+    cs.entryPoint = "main";
+    cs.sourceCode = R"(#include "radiance_cascades.hlsl"
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    const uint j = id.x;
+    const uint keep = ScRetention(3600u, j, 1024u);
+    const uint prev = ScRetention(3600u, max(j, 1u) - 1u, 1024u);
+    gState[j] = keep >= 1u && keep <= prev && (j > 384u || keep == 3600u) &&
+                (j < 768u || keep <= 4u) && ScRetention(1u, j, 1024u) == 1u ? 1u : 0u;
+    uint visited = 0u;
+    [unroll] for (uint i = 0u; i < SC_MAX_PROBE; ++i)
+        visited |= 1u << ScProbeSlot(j, i, 15u);
+    gWork[j] = visited;
+}
+)";
+    RunGiUintPair(ctx, cs, 1024u, 16u, [&](const uint32_t* ages, const uint32_t* slots)
+    {
+        for (uint32_t i = 0; i < 1024u; ++i)
+        {
+            CHECK_EQ(ctx, ages[i], 1u);
+            CHECK_EQ(ctx, slots[i], 65535u);
+        }
+    });
+}
+
+// Sample the shader's ray distribution before folding onto a surface.
+// Both equal-area coordinates should explore at least seven of eight
+// bands over 16 frames, regardless of spatial phase or frame wrap.
+void TestRcRayCoverage(test::TestContext& ctx)
+{
+    assets::ShaderAsset cs{};
+    cs.debugName = "RcRayCoverageCS";
+    cs.stage = assets::ShaderStage::Compute;
+    cs.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
+    cs.entryPoint = "main";
+    cs.sourceCode = R"(#include "radiance_cascades.hlsl"
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    uint2 seen = uint2(0u, 0u);
+    [unroll] for (uint f = 0u; f < 16u; ++f)
+    {
+        const float2 uv = RcRayUv(id.x * 7919u, id.x - 8u + f);
+        seen |= uint2(1u, 1u) << uint2(uv * 8.0f);
+    }
+    gState[id.x] = countbits(seen.x);
+    gWork[id.x] = countbits(seen.y);
+}
+)";
+    RunGiUintPair(ctx, cs, 1024u, 16u, [&](const uint32_t* azimuth, const uint32_t* elevation)
+    {
+        for (uint32_t i = 0; i < 1024u; ++i)
+        {
+            CHECK(ctx, azimuth[i] >= 7u);
+            CHECK(ctx, elevation[i] >= 7u);
+        }
+    });
+}
+
 void TestRcSurfaceTaps(test::TestContext& ctx)
 {
     assets::ShaderAsset cs{};
@@ -317,7 +383,16 @@ void main(uint3 id : SV_DispatchThreadID)
     const uint4 arc = uint4(asuint(P + size * (m - n)), ScOctEncode(m));
     const uint4 opposite = uint4(asuint(P), ScOctEncode(-n));
     gState[j] = abs(total - 1.0f) < 1e-5f && local >= 0.24999f ? 1u : 0u;
-    gWork[j] = RcSurfaceWeight(P, n, size, flat) == 1.0f &&
+    const float4 missing = float4(0, 0, 0, 0);
+    const float4 dark = float4(0, 0, 0, 1);
+    const float4 lit = float4(1, 2, 3, 0.5f);
+    const float4 value = float4(2, 4, 6, 1);
+    const bool valid = all(RcResolveLight(missing, missing, 1, 1) == missing) &&
+                       all(RcResolveLight(missing, dark, 1, 1) == dark) &&
+                       all(RcResolveLight(lit, missing, 1, 1) == value) &&
+                       all(RcResolveLight(missing, lit, 1, 1) == value) &&
+                       all(RcResolveLight(dark, lit, 0.5f, 1) == float4(1, 2, 3, 1));
+    gWork[j] = valid && RcSurfaceWeight(P, n, size, flat) == 1.0f &&
                RcSurfaceWeight(P, n, size, arc) == 1.0f &&
                RcSurfaceWeight(P, n, size, layer) == 0.0f &&
                RcSurfaceWeight(P, n, size, opposite) == 0.0f ? 1u : 0u;
@@ -476,6 +551,80 @@ void main(uint3 id : SV_DispatchThreadID)
     });
 }
 
+void TestSurfaceCacheReuse(test::TestContext& ctx)
+{
+    using Reuse = engine::renderer::addons::surface_cache::SurfaceCacheReuse;
+    Reuse state;
+    Reuse::Inputs inputs{};
+    inputs.width = 1280u;
+    inputs.height = 720u;
+    inputs.smoothing = 0.1f;
+    uint32_t frame = 0u;
+    Vec3 eye{};
+    const auto step = [&](bool eligible = true)
+    {
+        state.Plan(inputs, ++frame, eligible, eye, 0.125f);
+    };
+    const auto full = [&] { return state.updateGrid && state.updateProbes; };
+    const auto settle = [&]
+    {
+        state = {};
+        bool warming = true;
+        for (uint32_t i = 0; i < Reuse::kWarmup; ++i)
+        {
+            step();
+            warming = warming && full();
+        }
+        CHECK(ctx, warming);
+        step();
+        CHECK(ctx, state.updateGrid && !state.updateProbes);
+    };
+    settle();
+    for (uint32_t cycle = 0; cycle < 3u; ++cycle)
+    {
+        step();
+        CHECK(ctx, !state.updateGrid && state.updateProbes);
+        for (uint32_t i = 2; i < Reuse::kPeriod; ++i)
+        {
+            step();
+            CHECK(ctx, !state.updateGrid && !state.updateProbes);
+        }
+        step();
+        CHECK(ctx, state.updateGrid && !state.updateProbes);
+    }
+    const auto invalidate = [&](auto change)
+    {
+        settle();
+        step();
+        change();
+        step();
+        CHECK(ctx, full());
+    };
+    invalidate([&] { ++inputs.instances; });
+    invalidate([&] { ++inputs.materials; });
+    invalidate([&] { inputs.lights[0] = std::byte{1}; });
+    invalidate([&] { ++inputs.irradiance; });
+    invalidate([&] { ++inputs.width; });
+    invalidate([&] { ++inputs.settings.rayBudget; });
+    invalidate([&] { inputs.camera.projection[0] = 2.f; });
+    invalidate([&] { inputs.camera.orientation[1] = 0.1f; });
+    invalidate([&] { ++frame; });
+    invalidate([&] { eye.y += 0.07f; });
+    settle();
+    step(false);
+    CHECK(ctx, full());
+    settle();
+    for (int i = 0; i < 3; ++i)
+    {
+        eye.x += 0.04f;
+        step();
+        CHECK(ctx, !state.updateGrid);
+    }
+    eye.x += 0.04f; // combined motion crosses the grid's limit
+    step();
+    CHECK(ctx, full());
+}
+
 void TestCacheLightChanges(test::TestContext& ctx)
 {
     namespace sc = engine::renderer::addons::surface_cache;
@@ -524,6 +673,59 @@ void TestCacheLightChanges(test::TestContext& ctx)
         light.intensity = 0.f;
     f.lights.push_back(sun);
     CHECK_EQ(ctx, Lights::Capture(&f).count, 0u);
+}
+
+// A wall can separate two hits with identical cache keys. Exercise all
+// scales and normal buckets, including an obstruction away from the receiver.
+void TestScPartition(test::TestContext& ctx)
+{
+    assets::ShaderAsset cs{};
+    cs.debugName = "ScPartitionCS";
+    cs.stage = assets::ShaderStage::Compute;
+    cs.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
+    cs.entryPoint = "main";
+    cs.sourceCode = R"(#include "surface_cache_update.hlsl"
+[numthreads(24, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    const uint level = id.x / 6u;
+    const uint bucket = id.x % 6u;
+    const uint axis = bucket / 2u;
+    const float3 a = float3(axis == 0u, axis == 1u, axis == 2u);
+    const float3 n = normalize(a.yzx + a.zxy) * ((bucket & 1u) ? -1.0f : 1.0f);
+    const float size = 0.5f * exp2((float)level);
+    const float3 origin = float3(-3.5f, 4.5f, -0.5f) * size;
+    const float3 nearP = origin + n * (0.25f * size);
+    const float3 farP = origin - n * (0.25f * size);
+    const int3 q = ScCellOf(nearP, bucket, size);
+    const ScKey other = ScPartitionKey(q, level, bucket, n);
+    uint flags = 0u;
+    if (all(q == ScCellOf(farP, bucket, size))) flags |= 1u;
+    if (ScNeedsSegment(0.0f, n, farP - origin, bucket, 0u, true)) flags |= 2u;
+    if (!ScNeedsSegment(0.0f, n, nearP - origin, bucket, 0xffffu, true)) flags |= 4u;
+    uint evidence = ScOcclusionHistory(0xffffu, 1u << ScQuadrant(origin - nearP, bucket));
+    if (ScNeedsSegment(0.0f, -n, farP - origin, bucket, evidence, true)) flags |= 128u;
+    if (ScPartitionKey(q, level, bucket, -n).key == other.key) flags |= 256u;
+    if (ScNeedsSegment(0.0f, n, nearP - origin, bucket, evidence, true)) flags |= 8u;
+    [unroll] for (uint frame = 0u; frame < 3u; ++frame)
+        evidence = ScOcclusionHistory(evidence, 0u);
+    if (ScNeedsSegment(0.0f, n, nearP - origin, bucket, evidence, true)) flags |= 16u;
+    if (!ScNeedsSegment(0.0f, n, nearP - origin, bucket, ScOcclusionHistory(evidence, 0u), true)) flags |= 32u;
+    bool distinct = true;
+    [unroll] for (uint l = 0u; l <= SC_MAX_LEVEL; ++l)
+    {
+        if (other.key == ScMakeKeyAt(q, l, bucket).key) distinct = false;
+        if (l != level && other.key == ScPartitionKey(q, l, bucket, n).key) distinct = false;
+    }
+    if (distinct) flags |= 64u;
+    gCellKeys[id.x] = flags;
+}
+)";
+    RunGiUintPair(ctx, cs, 24u, 1u, [&](const uint32_t* result, const uint32_t*)
+    {
+        for (uint32_t i = 0; i < 24u; ++i)
+            CHECK_EQ(ctx, result[i], 127u);
+    });
 }
 
 // Run the trace kernel's actual allocation helpers. Exercise a saturated
@@ -618,6 +820,51 @@ void main(uint3 id : SV_DispatchThreadID)
         CHECK_EQ(ctx, refreshed, 63u);
         CHECK_EQ(ctx, first[79], 0u);
         CHECK_EQ(ctx, first[159], 0u);
+    });
+}
+
+// Exercise the two LOD links, depth and both modes at the scratch limit.
+void TestRcRayStorage(test::TestContext& ctx)
+{
+    assets::ShaderAsset cs{};
+    cs.debugName = "RcRayStorageCS";
+    cs.stage = assets::ShaderStage::Compute;
+    cs.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
+    cs.entryPoint = "main";
+    cs.sourceCode = R"(#include "radiance_cascades.hlsl"
+[numthreads(1, 1, 1)]
+void main()
+{
+    const uint capacity = (RC_PROBE_SUMS - RC_BINS) / RC_RECORD_WORDS;
+    gState[0] = RcRecordsFit(uint2(1u, capacity)) && !RcRecordsFit(uint2(1u, capacity + 1u)) &&
+                RcRecord(capacity - 1u) + RC_RECORD_WORDS <= RC_PROBE_SUMS ? 1u : 0u;
+    gState[1] = RcRecordsFit(uint2(1280,720)) && !RcRecordsFit(uint2(1920,1080)) ? 1u : 0u;
+    uint flags = 0u;
+    [unroll] for (uint i = 0u; i < 8u; ++i)
+        flags |= RcContribution(i, i % 3u != 0u, i % 3u == 1u);
+    const uint info = (flags << 16u) | 65500u;
+    bool ok = (info & 65535u) == 65500u;
+    [unroll] for (uint j = 0u; j < 8u; ++j)
+        ok = ok && RcContributionKind(info, j) == j % 3u;
+    gState[2] = ok ? 1u : 0u;
+    // Exact representable powers, exponent rollover, zero and clamp.
+    gState[3] = ScPackRgb9e5(float3(0,0,0));
+    gState[4] = ScPackRgb9e5(float3(1,0,0));
+    gState[5] = ScPackRgb9e5(float3(511.5f/512.0f,0,0));
+    gState[6] = ScPackRgb9e5(float3(99999,0,0));
+    gState[7] = all(ScUnpackRgb9e5(ScPackRgb9e5(float3(1,0.5f,0.25f))) == float3(1,0.5f,0.25f)) ? 1u : 0u;
+}
+)";
+    RunGiUintPair(ctx, cs, 8u, 1u, [&](const uint32_t* result, const uint32_t*)
+    {
+        CHECK_EQ(ctx, result[0], 1u);
+        CHECK_EQ(ctx, result[1], 1u);
+        CHECK_EQ(ctx, result[2], 1u);
+        CHECK_EQ(ctx, result[3], 0u);
+        CHECK_EQ(ctx, result[4], (16u << 27u) | 256u);
+        CHECK_EQ(ctx, result[5], result[4]);
+        CHECK_EQ(ctx, result[6], (31u << 27u) | 511u);
+        CHECK_EQ(ctx, result[7], 1u);
     });
 }
 
@@ -1286,6 +1533,37 @@ void TestSceneBvhMoveRefitAndRebuild(test::TestContext& ctx)
     }
     CHECK_EQ(ctx, differ, static_cast<size_t>(0u));
     CHECK(ctx, CompareSceneWithBruteForce(scene, brute, keys, rays3) * 1000u <= rays3.size());
+}
+
+void TestSceneBvhLocalMotion(test::TestContext& ctx)
+{
+    const TestMesh cube = MakeCube(0.5f);
+    const auto blas = BuildShared(cube);
+    std::vector<SceneBvhInstanceDesc> descs;
+    std::vector<BruteInstance> brute;
+    std::vector<uint64_t> keys;
+    for (uint32_t i = 0u; i < 64u; ++i)
+    {
+        const auto m = Mat4::Translation({ 2.f * (i % 8u), 0.f, 2.f * (i / 8u) });
+        descs.push_back(MakeInstance(i + 1u, blas, m));
+        brute.push_back({ &cube, m });
+        keys.push_back(i + 1u);
+    }
+    SceneBvh scene;
+    scene.Update(descs);
+    for (uint32_t i = 0u; i < descs.size(); ++i)
+    {
+        descs[i].objectToWorld = Mat4::TRS({ 2.f * (i % 8u) + 0.05f, 0.f, 2.f * (i / 8u) },
+                                          Quat::FromEulerDeg(0.f, 4.f, 0.f), { 1.f, 1.f, 1.f });
+        ++descs[i].transformVersion;
+        brute[i].objectToWorld = descs[i].objectToWorld;
+    }
+    scene.Update(descs);
+    CHECK(ctx, scene.LastUpdate().kind == SceneBvhUpdateKind::Refit);
+    CHECK_EQ(ctx, scene.LastUpdate().moved, 64u);
+    CHECK_EQ(ctx, scene.Changes().size(), descs.size());
+    const auto rays = MakeRays(SceneBounds(scene), 1500u, 926u);
+    CHECK(ctx, CompareSceneWithBruteForce(scene, brute, keys, rays) * 1000u <= rays.size());
 }
 
 void TestSceneBvhUnchangedScene(test::TestContext& ctx)
@@ -2166,6 +2444,43 @@ void TestSharedSceneBvh(test::TestContext& ctx)
     ++extraction.frameId;
     CHECK(ctx, extract());
     CHECK_EQ(ctx, shared->WorldCount(), 1u);
+
+    // Two outputs of the same ECS world share geometry but never GI state.
+    namespace sc = engine::renderer::addons::surface_cache;
+    cache->settings.enabled = true;
+    cache->supported = true;
+    cache->programsReady = true; // extraction only, no compute dispatch on NullDevice
+    const auto output = [&](uint32_t target) {
+        view.sceneOutputRT.value = target;
+        extract();
+        const auto* data = extraction.extractionView.GetFrameData<sc::SurfaceCacheFrameData>();
+        return data ? *data : sc::SurfaceCacheFrameData{};
+    };
+    ++extraction.frameId;
+    const auto editor = output(11u);
+    const auto game = output(22u);
+    CHECK(ctx, editor.world && game.world && editor.view && game.view);
+    if (editor.world && game.world && editor.view && game.view)
+    {
+        CHECK(ctx, editor.world != game.world && editor.view != game.view);
+        CHECK(ctx, editor.world->scene == game.world->scene);
+        game.world->grid.frame = 17u;
+        CHECK_EQ(ctx, editor.world->grid.frame, 0u);
+        CHECK(ctx, output(22u).world == game.world);
+        editor.view->historyValid = game.view->historyValid = true;
+        game.world->reuse.stable = 42u;
+        sc::RequestSurfaceCacheReset(*cache);
+        CHECK(ctx, editor.world->resetRequested && game.world->resetRequested);
+        CHECK(ctx, !editor.view->historyValid && !game.view->historyValid);
+        CHECK_EQ(ctx, game.world->reuse.stable, 0u);
+        editor.world->resetRequested = false;
+        CHECK(ctx, game.world->resetRequested);
+        ++extraction.frameId;
+        output(22u);
+        ++extraction.frameId;
+        output(11u);
+        CHECK(ctx, editor.world->resetRequested);
+    }
     features.ShutdownAll(FeatureShutdownContext{});
     CHECK_EQ(ctx, shared->WorldCount(), 0u);
     device.Shutdown();
@@ -2320,6 +2635,7 @@ void TestRadianceCascadesSizes(test::TestContext& ctx)
         bins += Res::kPool[c] * Res::Directions(c);
     CHECK_EQ(ctx, bins, Res::kBins);
     CHECK(ctx, source.find("RC_DEPTH_BINS = " + std::to_string(Res::kDepthBins) + "u;") != std::string::npos);
+    CHECK(ctx, source.find("RC_IRR = RC_NEE_LIST + 3u * RC_NEE_SAMPLES * 4096u;") != std::string::npos);
     CHECK(ctx, rc::RadianceCascadesMemory(1u) < 175ull * 1048576ull);
     CHECK(ctx, rc::RadianceCascadesMemory(2u) < 260ull * 1048576ull);
 }
@@ -4610,6 +4926,50 @@ void TestSurfaceCacheTraceOnWarp(test::TestContext& ctx)
 #endif
 }
 
+// Keep different lanes at different hierarchy depths. A ray that misses
+// the near meshes must resume TLAS traversal with the world-space ray.
+// Every other decoy is shadow-only, so skipped leaves must also restore it.
+void TestSurfaceCacheMixedTraversal(test::TestContext& ctx)
+{
+#if defined(_WIN32) && defined(KROM_DX11_BACKEND)
+    constexpr uint32_t depth = 64u;
+    auto s = MakeDeepBvhScene(depth, collision::kWideTlasOptions, collision::kWideBlasOptions);
+    for (uint32_t j = 1u; j < depth; j += 2u)
+        s.instances[j].flags |= collision::kSceneBvhInstanceShadowOnly;
+    std::vector<WarpTraceRay> rays;
+    for (uint32_t j = 0u; j < 32u; ++j)
+    {
+        rays.push_back({ { -0.5f, -0.5f, -1.f }, 1e30f, { 0.f, 0.f, 1.f }, 0u });
+        rays.push_back({ {  0.5f,  0.5f, -1.f }, 1e30f, { 0.f, 0.f, 1.f }, 0u });
+        rays.push_back({ {  0.5f,  0.5f, -1.f }, 5000.f, { 0.f, 0.f, 1.f }, 0u });
+        rays.push_back({ { -0.5f, -0.5f, 550.f }, 1e30f, { 0.f, 0.f, -1.f }, 0u });
+    }
+    std::vector<uint32_t> result;
+    if (!RunWarpTrace(ctx, s.tlas, s.blas, s.triangles, s.instances, rays, result))
+        return;
+    // The nearest decoy at z=106.25 is shadow-only. Next is z=112.5.
+    const uint32_t entity[] = { depth - 2u, depth, 0xffffffffu, 0u };
+    const float distance[] = { 113.5f, 5001.f, 0.f, 50.f };
+    for (size_t i = 0; i < rays.size(); ++i)
+    {
+        const auto* hit = result.data() + 4u * i;
+        CHECK_EQ(ctx, hit[1], entity[i % 4u]);
+        CHECK_EQ(ctx, hit[2], i % 4u == 2u ? 0u : 1u);
+        CHECK_EQ(ctx, hit[3], 0u);
+        if (i % 4u == 2u)
+            CHECK_EQ(ctx, hit[0], 0xffffffffu);
+        else
+        {
+            float t = 0.f;
+            std::memcpy(&t, hit, sizeof(t));
+            CHECK(ctx, std::fabs(t - distance[i % 4u]) < 0.001f);
+        }
+    }
+#else
+    (void)ctx;
+#endif
+}
+
 // The deep chains of TestWideBvhDeepTreesKeepHits on the GPU traversal: the
 // shader has the same stack (KROM_BVH4_STACK_SIZE) and must find the target in
 // the farthest leaf without an overflow.
@@ -5605,7 +5965,7 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
                     uint32_t slot = UINT32_MAX;
                     for (uint32_t i = 0u; i < 16u; ++i)
                     {
-                        const uint32_t s = (k.start + i) & (kCapacity - 1u);
+                        const uint32_t s = (k.start + i * (i + 1u) / 2u) & (kCapacity - 1u);
                         if (keys[s] == 0u) { slot = s; break; }
                     }
                     if (slot == UINT32_MAX) { ++full; continue; }
@@ -6653,6 +7013,7 @@ int RunGiTests()
          .Add("BVH: degenerate triangles and empty meshes", TestBvhDegenerateAndEmpty)
          .Add("Scene BVH: instances with rotation and non-uniform scale", TestSceneBvhInstancesVsBruteForce)
          .Add("Scene BVH: move, refit and rebuild", TestSceneBvhMoveRefitAndRebuild)
+         .Add("Scene BVH: many small rotations preserve hits", TestSceneBvhLocalMotion)
          .Add("Scene BVH: unchanged scene keeps its version", TestSceneBvhUnchangedScene)
          .Add("Scene BVH: change list for move, add, remove", TestSceneBvhChangeList)
          .Add("Scene BVH: empty scene", TestSceneBvhEmpty)
@@ -6670,9 +7031,14 @@ int RunGiTests()
          .Add("Contact shadows: screen, hybrid and ray on WARP", TestContactShadowModesOnWarp)
          .Add("Scene BVH timings (1000 / 10000 instances)", TestSceneBvhTimings)
          .Add("Surface cache shaders compile for DX11 and Vulkan", TestSurfaceCacheShadersCompile)
+         .Add("Surface cache: world-space reuse and invalidation", TestSurfaceCacheReuse)
          .Add("Surface cache: light changes and packed prefix", TestCacheLightChanges)
+         .Add("Surface cache: partition keys and occlusion history at every scale", TestScPartition)
          .Add("Surface cache: bounded hit refresh and rotation", TestScRayDistribution)
+         .Add("Surface cache: retention and collision chains under pressure", TestScCachePressure)
+         .Add("Radiance cascades: temporal ray coverage", TestRcRayCoverage)
          .Add("Radiance cascades: surface taps on slopes and arcs", TestRcSurfaceTaps)
+         .Add("Radiance cascades: sparse ray layout and RGB9E5", TestRcRayStorage)
          .Add("Radiance cascades: adaptive far GI and transition", TestAdaptiveFarGi)
          .Add("Radiance cascades: ray prefixes and hemisphere bins", TestRcRayRanges)
          .Add("Radiance cascades: adaptive emitter quadrants and MIS density", TestRcEmitterSampling)
@@ -6686,6 +7052,7 @@ int RunGiTests()
          .Add("Scene BVH opacity of material graphs", TestAlphaMaterialsGraphs)
          .Add("Scene BVH opacity of material graphs: edge cases", TestAlphaMaterialsEdges)
          .Add("Scene BVH holes move without waking the scene", TestAnimatedAlpha)
+         .Add("Surface cache: mixed TLAS and BLAS traversal on WARP", TestSurfaceCacheMixedTraversal)
          .Add("Surface cache trace kernel on WARP: deep trees, no hit lost", TestWideBvhDeepTreesOnWarp)
          .Add("Emitter selection on WARP: the strongest 64, the same every run", TestEmitterSelectionOnWarp)
          .Add("Radiance cache settles in a closed box (furnace, WARP)", TestSurfaceCacheFurnaceOnWarp)

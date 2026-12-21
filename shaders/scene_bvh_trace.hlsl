@@ -20,7 +20,7 @@
 // in collision::BvhAlphaHit). KROM_SCENE_BVH_NO_ALPHA_TEST leaves the test and
 // its two resources out: every hit counts.
 //
-// One fixed stack for both levels: the BLAS loop of a leaf instance uses the
+// One fixed stack and one traversal loop for both levels. A BLAS uses the
 // entries above the TLAS entries. Nearest child first; leaf slots go on the
 // stack as references so they keep that order. The build bounds the tree depth
 // so the stack cannot overflow (collision/WideBvh.hpp, depth bound); the
@@ -277,9 +277,11 @@ float3 BvhRowsDirection(float4 r[3], float3 d)
 }
 
 // The hit slots of a wide node, farthest first (the nearest is pushed last and
-// popped first). Inner slots give their node index, leaf slots a leaf reference
-// (node << 2 | slot | BVH4_LEAF_REF). Returns the number of hit slots.
-uint Bvh4HitOrder(Bvh4Node n, uint nodeIndex, float3 o, float3 inv, float tMin, float tMax, out uint4 refs)
+// popped first). Inner slots give their node index, leaves set BVH4_LEAF_REF. In the TLAS
+// the payload is the instance itself (at most 4^10 instances). A BLAS
+// leaf needs both first and count, so its payload is node << 2 | slot.
+// Returns the number of hit slots.
+uint Bvh4HitOrder(Bvh4Node n, uint nodeIndex, bool tlas, float3 o, float3 inv, float tMin, float tMax, out uint4 refs)
 {
     const float4 ax = (n.minX - o.x) * inv.x, bx = (n.maxX - o.x) * inv.x;
     const float4 ay = (n.minY - o.y) * inv.y, by = (n.maxY - o.y) * inv.y;
@@ -293,7 +295,8 @@ uint Bvh4HitOrder(Bvh4Node n, uint nodeIndex, float3 o, float3 inv, float tMin, 
     [unroll] for (uint i = 0u; i < 4u; ++i)
     {
         key[i] = hit[i] != 0u ? t0[i] : -3.0e38f;
-        refs[i] = n.count[i] > 0u ? (leafBase | i) : n.child[i];
+        const uint leaf = tlas ? (BVH4_LEAF_REF | n.child[i]) : (leafBase | i);
+        refs[i] = n.count[i] > 0u ? leaf : n.child[i];
     }
     // Sorting network, keys descending.
     BVH4_SWAP_DESC(key, refs, x, y)
@@ -338,72 +341,81 @@ static const uint BVH_SHADOW_ONLY = 1u << 6u;   // skinned meshes: not for GI
 #define BVH_QUERY_SHADOW     1
 #define BVH_QUERY_CONTACT    2
 
-#define BVH4_TRAVERSE(SHADOW, CLOSEST)                                                        \
-    uint stack[KROM_BVH4_STACK_SIZE];                                                 \
-    uint sp = 0u;                                                                     \
-    stack[sp++] = 0u;                                                                 \
-    [loop] while (sp > 0u)                                                            \
-    {                                                                                 \
-        const uint entry = stack[--sp];                                               \
-        if ((entry & BVH4_LEAF_REF) == 0u)                                            \
-        {                                                                             \
-            stats.nodesVisited++;                                                     \
-            uint4 refs;                                                               \
-            const uint hits = Bvh4HitOrder(gTlasNodes[entry], entry, origin, invDir, tMin, closest, refs); \
-            BVH4_PUSH(refs, hits)                                                     \
-            continue;                                                                 \
-        }                                                                             \
-        /* Leaf slot of the TLAS: one instance. Ray into object space, then its BLAS. */ \
-        const uint instanceIndex = gTlasNodes[(entry & ~BVH4_LEAF_REF) >> 2u].child[entry & 3u]; \
-        const BvhInstance inst = gInstances[instanceIndex];                           \
-        if (SHADOW != BVH_QUERY_VISIBILITY && (inst.flags & BVH_NO_SHADOW) != 0u) continue; \
-        if (SHADOW == BVH_QUERY_VISIBILITY && (inst.flags & BVH_SHADOW_ONLY) != 0u) continue; \
-        const uint alphaMode = gBvhIgnoreAlpha ? BVH_ALPHA_OPAQUE : BvhAlphaMode(inst.flags); \
-        if (alphaMode == BVH_ALPHA_INVISIBLE) continue;                               \
-        const bool ignoreFront = SHADOW == BVH_QUERY_SHADOW ? (inst.flags & BVH_DOUBLE_SIDED) == 0u \
-                               : (SHADOW == BVH_QUERY_CONTACT ? false : gBvhIgnoreFrontFaces); \
-        const float3 lo = BvhRowsPoint(inst.worldToObject, origin);                   \
-        const float3 ld = BvhRowsDirection(inst.worldToObject, direction);            \
-        const float3 linv = BvhSafeInverse(ld);                                       \
-        const uint nodeOffset = inst.blasNodeOffset;                                  \
-        if (sp >= (uint)KROM_BVH4_STACK_SIZE)                                         \
-        {                                                                             \
-            stats.overflows++;                                                        \
-            continue;                                                                 \
-        }                                                                             \
-        const uint base = sp;                                                         \
-        stack[sp++] = 0u;                                                             \
-        [loop] while (sp > base)                                                      \
-        {                                                                             \
-            const uint be = stack[--sp];                                              \
-            if ((be & BVH4_LEAF_REF) == 0u)                                           \
-            {                                                                         \
-                stats.nodesVisited++;                                                 \
-                uint4 refs;                                                           \
-                const uint hits = Bvh4HitOrder(gBlasNodes[nodeOffset + be], be, lo, linv, tMin, closest, refs); \
-                BVH4_PUSH(refs, hits)                                                 \
-                continue;                                                             \
-            }                                                                         \
-            const Bvh4Node leaf = gBlasNodes[nodeOffset + ((be & ~BVH4_LEAF_REF) >> 2u)]; \
-            const uint slot = be & 3u;                                                \
-            const uint first = inst.blasTriangleOffset + leaf.child[slot];            \
-            const uint count = leaf.count[slot];                                      \
-            for (uint i = 0u; i < count; ++i)                                         \
-            {                                                                         \
-                float t, u, v;                                                        \
-                const BvhTriangle bvhTri = gBlasTriangles[first + i];                 \
-                if (BvhRayTriangle(bvhTri, lo, ld, tMin, closest, ignoreFront, t, u, v)) \
-                {                                                                     \
-                    bool bvhCounts = true;                                            \
-                    [branch] if (alphaMode != BVH_ALPHA_OPAQUE)                       \
-                        bvhCounts = BVH_ALPHA_TEST(inst, bvhTri, leaf.child[slot] + i, lo + ld * t, u, v); \
-                    if (bvhCounts)                                                    \
-                    {                                                                 \
-                        CLOSEST                                                       \
-                    }                                                                 \
-                }                                                                     \
-            }                                                                         \
-        }                                                                             \
+// Keep lanes tracing the scene and lanes tracing a mesh in the same loop.
+// Stack indices below blasBase belong to the TLAS. After the last mesh
+// entry is consumed, restore the sentinel before the TLAS can push children.
+// Entering a BLAS replaces a popped leaf with its root, so it always fits.
+// This preserves the near-first order, including equal-distance hits.
+// Keep the three cases mutually exclusive. FXC can drop the leaf paths
+// when the inner-node path ends with an early continue.
+#define BVH4_TRAVERSE(SHADOW, CLOSEST)                                                  \
+    uint stack[KROM_BVH4_STACK_SIZE];                                                   \
+    uint sp = 0u;                                                                       \
+    stack[sp++] = 0u;                                                                   \
+    uint blasBase = KROM_BVH4_STACK_SIZE;                                               \
+    uint instanceIndex = 0u;                                                            \
+    BvhInstance inst = (BvhInstance)0;                                                  \
+    float3 lo = 0.0f, ld = 0.0f, linv = 0.0f;                                           \
+    uint alphaMode = BVH_ALPHA_OPAQUE;                                                  \
+    bool ignoreFront = false;                                                           \
+    [loop] while (sp > 0u)                                                              \
+    {                                                                                   \
+        --sp;                                                                           \
+        const uint entry = stack[sp];                                                   \
+        const bool tlas = sp < blasBase;                                                \
+        if (tlas) blasBase = KROM_BVH4_STACK_SIZE;                                      \
+        if ((entry & BVH4_LEAF_REF) == 0u)                                              \
+        {                                                                               \
+            stats.nodesVisited++;                                                       \
+            uint4 refs;                                                                 \
+            Bvh4Node node;                                                              \
+            [branch] if (tlas)                                                          \
+                node = gTlasNodes[entry];                                               \
+            else                                                                        \
+                node = gBlasNodes[inst.blasNodeOffset + entry];                         \
+            const uint hits = Bvh4HitOrder(node, entry, tlas, tlas ? origin : lo,       \
+                                           tlas ? invDir : linv, tMin, closest, refs);  \
+            BVH4_PUSH(refs, hits)                                                       \
+        }                                                                               \
+        else if (tlas)                                                                  \
+        {                                                                               \
+            instanceIndex = entry & ~BVH4_LEAF_REF;                                     \
+            inst = gInstances[instanceIndex];                                           \
+            if (SHADOW != BVH_QUERY_VISIBILITY && (inst.flags & BVH_NO_SHADOW) != 0u) continue;\
+            if (SHADOW == BVH_QUERY_VISIBILITY && (inst.flags & BVH_SHADOW_ONLY) != 0u) continue;\
+            alphaMode = gBvhIgnoreAlpha ? BVH_ALPHA_OPAQUE : BvhAlphaMode(inst.flags);  \
+            if (alphaMode == BVH_ALPHA_INVISIBLE) continue;                             \
+            ignoreFront = SHADOW == BVH_QUERY_SHADOW ? (inst.flags & BVH_DOUBLE_SIDED) == 0u\
+                        : (SHADOW == BVH_QUERY_CONTACT ? false : gBvhIgnoreFrontFaces); \
+            lo = BvhRowsPoint(inst.worldToObject, origin);                              \
+            ld = BvhRowsDirection(inst.worldToObject, direction);                       \
+            linv = BvhSafeInverse(ld);                                                  \
+            blasBase = sp;                                                              \
+            stack[sp++] = 0u;                                                           \
+        }                                                                               \
+        else                                                                            \
+        {                                                                               \
+            const uint nodeOffset = inst.blasNodeOffset;                                \
+            const Bvh4Node leaf = gBlasNodes[nodeOffset + ((entry & ~BVH4_LEAF_REF) >> 2u)];\
+            const uint slot = entry & 3u;                                               \
+            const uint first = inst.blasTriangleOffset + leaf.child[slot];              \
+            const uint count = leaf.count[slot];                                        \
+            for (uint i = 0u; i < count; ++i)                                           \
+            {                                                                           \
+                float t, u, v;                                                          \
+                const BvhTriangle bvhTri = gBlasTriangles[first + i];                   \
+                if (BvhRayTriangle(bvhTri, lo, ld, tMin, closest, ignoreFront, t, u, v))\
+                {                                                                       \
+                    bool bvhCounts = true;                                              \
+                    [branch] if (alphaMode != BVH_ALPHA_OPAQUE)                         \
+                        bvhCounts = BVH_ALPHA_TEST(inst, bvhTri, leaf.child[slot] + i, lo + ld * t, u, v);\
+                    if (bvhCounts)                                                      \
+                    {                                                                   \
+                        CLOSEST                                                         \
+                    }                                                                   \
+                }                                                                       \
+            }                                                                           \
+        }                                                                               \
     }
 
 // Closest hit with t in [tMin, tMax]. tlasNodeCount 0 = empty scene.

@@ -81,22 +81,18 @@ constexpr uint32_t kWorkWords = 16u + 4u * Res::kSlots + 1u + 64u * 17u + 256u +
 constexpr uint64_t kStateWords = uint64_t(Res::kTableWords) + Res::kSlots + 2ull * Res::kBins + Res::kDepthBins +   // + RC_DEPTHS
                                  (2ull * 64u + 4u) * Res::kPool[0];   // + RC_NEE, RC_GUIDE
 constexpr uint64_t kIrradianceWords = 2ull * 64u * Res::kPool[0];
-// RC_MERGED and RC_IRR of the shader: in the sums of light of the bins, unused after
-// RC_ACCUMULATE.
+// Merge and reduction alias the frame sums after accumulation.
 constexpr uint64_t kMergedOffset = 0u;
-constexpr uint64_t kIrradianceOffset = Res::kBins;
-static_assert(kIrradianceOffset + kIrradianceWords <= 4ull * Res::kBins);
-// RC_REDUCED: two words per probe of cascades 1-3 and direction of the cascade below.
-constexpr uint64_t kReducedOffset = kIrradianceOffset + kIrradianceWords;   // RC_REDUCED
-static_assert(kReducedOffset == uint64_t(Res::kBins) + 2ull * 64u * 4096u);
+constexpr uint64_t kReducedOffset = Res::kBins;
 static_assert(kReducedOffset + 2ull * (uint64_t(Res::kBins) - 4096u * 128u) / 4u <= 4ull * Res::kBins);
 
 uint32_t Groups(uint32_t threads) { return (threads + kGroup - 1u) / kGroup; }
 uint32_t Bins(uint32_t cascade) { return Res::kPool[cascade] * Res::Directions(cascade); }
 static_assert(Res::kBins == 4096u * 128u + 2048u * 512u + 512u * 2048u + 128u * 8192u);
 static_assert(Res::kDepthBins == Res::kBins - 128u * 8192u);
-constexpr uint64_t kBinWords = 4ull * Res::kBins + 2ull * Res::kDepthBins + 8ull * Res::kSlots +   // + RC_FRAME_DEPTH, RC_PROBE_SUMS
+constexpr uint64_t kIrradianceOffset = 4ull * Res::kBins + 2ull * Res::kDepthBins + 8ull * Res::kSlots +   // + RC_FRAME_DEPTH, RC_PROBE_SUMS
                                3ull * 128u * Res::kPool[0];                           // + RC_NEE_LIST
+constexpr uint64_t kBinWords = kIrradianceOffset + kIrradianceWords;
 
 BufferHandle CreateStorage(IDevice& device, uint64_t count, const char* name)
 {
@@ -391,7 +387,7 @@ RadianceCascadesConstants MakeConstants(const Res& res, const float camera[3], u
 
 // Fills the probes of the view from one ray per half-resolution texel. The surface
 // cache is bound.
-void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view, const scene_bvh::SceneBvhGpu& scene, const float camera[3],
+void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view, const scene_bvh::SceneBvhGpu& scene, Res::Phase phase, const float camera[3],
                  uint32_t w, uint32_t h, bool msaa)
 {
     constexpr ShaderStageMask stage = ShaderStageMask::Compute;
@@ -420,21 +416,25 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
         return std::strcmp(value, "0") == 0 ? 0u : (std::strcmp(value, "measure") == 0 ? 1u : 2u);
     }();
     c.emitterSampling = sampling;
-    c.frame = ++view.frame;
+    c.frame = view.frame + 1u;
     c.stats = res.debugCopy.state == Res::DebugCopy::State::Requested ? 1u : 0u;
-    view.current ^= 1u;
+    const bool rays = phase == Res::Phase::Full || phase == Res::Phase::Rays;
+    const bool publish = phase == Res::Phase::Full || phase == Res::Phase::Merge;
+    if (!rays)
+        c = res.pending;   // same camera, sequence number and decay as the rays
     view.traced = now;
-    view.known = true;
-    res.traced = &view;
-
-    const BufferHandle uavs[kUavCount] = { view.states[view.current], res.work, res.bins };
+    const uint32_t next = view.current ^ 1u;
+    const BufferHandle uavs[kUavCount] = { view.states[next], res.work, res.bins };
     for (uint32_t i = 0u; i < kUavCount; ++i)
     {
         cmd.TransitionResource(uavs[i], ResourceState::ShaderRead, ResourceState::UnorderedAccess);
         cmd.SetUnorderedAccess(i, uavs[i], stage);
     }
-    cmd.SetShaderResource(kStateSlot, view.states[view.current ^ 1u], stage);
+    cmd.SetShaderResource(kStateSlot, view.states[view.current], stage);
     const uint32_t tlasNodeCount = scene.tlasNodeCount;
+    // Only the cascade word changes between dispatches. Reuse the same
+    // immutable upload for every pass with that index within this invocation.
+    std::array<BufferHandle, Res::kCascades> params{};
     const auto run = [&](uint32_t kernel, uint32_t cascade, uint32_t x, uint32_t y = 1u)
     {
         const bool withDepth = kernel == Res::kMark || kernel == Res::kCount || kernel == Res::kTrace;
@@ -445,7 +445,14 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
         cmd.SetPipeline(res.pipelines[kernel + variant]);
         if (withDepth)
             cmd.SetShaderResource(TexSlots::PassSRV0, depth, stage);
-        cmd.SetShaderResource(kParamsSlot, UploadConstants(res, c), stage);
+        BufferHandle cb = cascade < params.size() ? params[cascade] : BufferHandle::Invalid();
+        if (!cb.IsValid())
+        {
+            cb = UploadConstants(res, c);
+            if (cascade < params.size())
+                params[cascade] = cb;
+        }
+        cmd.SetShaderResource(kParamsSlot, cb, stage);
         cmd.Dispatch(x, y, 1u);   // the backends put a UAV barrier after every dispatch
     };
     const auto timed = [&](const char* name, auto&& body)
@@ -455,52 +462,64 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
         ec.EndGpuPart(name, part);
     };
     const uint32_t gx = (c.size[0] + 7u) / 8u, gy = (c.size[1] + 7u) / 8u;
-    timed("Probes", [&]
+    if (rays)
     {
-        run(Res::kClear, 0u, Groups(Res::kTableWords));
-        run(Res::kMark, 0u, gx, gy);
-        run(Res::kCount, 0u, gx, gy);
-        for (uint32_t i = 1u; i < Res::kCascades; ++i)
-            run(Res::kGather, i, Groups(Res::kPool[i]));
-        for (uint32_t i = 0u; i < Res::kCascades; ++i)
-            run(Res::kClearBins, i, Groups(Bins(i)));
-    });
-    timed("Rays", [&]
-    {
-        // A thread per leaf slot of the wide TLAS (RC_EMITTER_POWER, RC_EMITTERS). The
-        // classes, then one pass pair per key level for the class at the limit (they
-        // return at once when it fits whole), the list, its order.
-        const uint32_t leafGroups = std::max(Groups(tlasNodeCount * 4u), 1u);
-        run(Res::kEmitterPower, 0u, leafGroups);
-        run(Res::kEmitterSelect, 0u, 1u);
-        const uint32_t keyLevels = 1u + RadianceCascadesEmitterIndexLevels(tlasNodeCount);
-        for (uint32_t level = 0u; level < keyLevels; ++level)
+        timed("Probes", [&]
         {
-            run(Res::kEmitterPower, 1u + level, leafGroups);
-            run(Res::kEmitterSelect, 1u + level, 1u);
-        }
-        run(Res::kEmitters, 0u, leafGroups);
-        run(Res::kEmitterSort, 0u, 1u);
-        // Flatten the ray ranges and prepare light selection from this frame's sorted list.
-        run(Res::kChain, 0u, Groups(Res::kPool[0]));
-        run(Res::kTrace, 0u, gx, gy);
-    });
-    timed("Emissive", [&] { run(Res::kEmissive, 0u, Res::kPool[0]); });
-    timed("Accumulate", [&]
-    {
-        for (uint32_t i = 0u; i < Res::kCascades; ++i)
-            run(Res::kAccumulate, i, Groups(Bins(i)));
-    });
-    timed("Merge", [&]
-    {
-        for (uint32_t i = Res::kCascades; i-- > 0u;)
+            run(Res::kClear, 0u, Groups(Res::kTableWords));
+            run(Res::kMark, 0u, gx, gy);
+            run(Res::kCount, 0u, gx, gy);
+            for (uint32_t i = 1u; i < Res::kCascades; ++i)
+                run(Res::kGather, i, Groups(Res::kPool[i]));
+            for (uint32_t i = 0u; i < Res::kCascades; ++i)
+                run(Res::kClearBins, i, Groups(Bins(i)));
+        });
+        timed("Rays", [&]
         {
-            run(Res::kMerge, i, Bins(i) / 128u);   // RC_MERGE shares parents across 128 directions
-            if (i > 0u)
-                run(Res::kReduce, i, Bins(i) / 4u / 32u);   // for the merge of cascade i - 1
-        }
-    });
-    timed("Irradiance", [&] { run(Res::kIrradiance, 0u, Res::kPool[0]); });
+            // A thread per leaf slot of the wide TLAS (RC_EMITTER_POWER, RC_EMITTERS). The
+            // classes, then one pass pair per key level for the class at the limit (they
+            // return at once when it fits whole), the list, its order.
+            const uint32_t leafGroups = std::max(Groups(tlasNodeCount * 4u), 1u);
+            run(Res::kEmitterPower, 0u, leafGroups);
+            run(Res::kEmitterSelect, 0u, 1u);
+            const uint32_t keyLevels = 1u + RadianceCascadesEmitterIndexLevels(tlasNodeCount);
+            for (uint32_t level = 0u; level < keyLevels; ++level)
+            {
+                run(Res::kEmitterPower, 1u + level, leafGroups);
+                run(Res::kEmitterSelect, 1u + level, 1u);
+            }
+            run(Res::kEmitters, 0u, leafGroups);
+            run(Res::kEmitterSort, 0u, 1u);
+            // Flatten the ray ranges and prepare light selection from this frame's sorted list.
+            run(Res::kChain, 0u, Groups(Res::kPool[0]));
+            run(Res::kTrace, 0u, gx, gy);
+        });
+        timed("Emissive", [&] { run(Res::kEmissive, 0u, Res::kPool[0]); });
+    }
+    if (phase == Res::Phase::Full || phase == Res::Phase::Accumulate)
+    {
+        timed("Accumulate", [&]
+        {
+            for (uint32_t i = 0u; i < Res::kCascades; ++i)
+                run(Res::kAccumulate, i, Groups(Bins(i)));
+        });
+    }
+    if (publish)
+    {
+        timed("Merge", [&]
+        {
+            for (uint32_t i = Res::kCascades; i-- > 0u;)
+            {
+                // The outermost level has no parent. Reduce its stored
+                // radiance directly, except when dumping all merged bins.
+                if (i + 1u < Res::kCascades || c.stats != 0u)
+                    run(Res::kMerge, i, Bins(i) / 128u);
+                if (i > 0u)
+                    run(Res::kReduce, i, Bins(i) / 4u / 32u);   // for the merge of cascade i - 1
+            }
+        });
+        timed("Irradiance", [&] { run(Res::kIrradiance, 0u, Res::kPool[0]); });
+    }
     for (uint32_t i = 0u; i < kUavCount; ++i)
     {
         cmd.SetUnorderedAccess(i, BufferHandle::Invalid(), stage);
@@ -509,6 +528,16 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
     cmd.SetShaderResource(kStateSlot, BufferHandle::Invalid(), stage);
     cmd.SetShaderResource(kParamsSlot, BufferHandle::Invalid(), stage);
     cmd.SetShaderResource(TexSlots::PassSRV0, TextureHandle::Invalid(), stage);
+    if (!publish)
+    {
+        res.pending = c;
+        res.nextPhase = rays ? Res::Phase::Accumulate : Res::Phase::Merge;
+        return;
+    }
+    view.current = next;
+    view.frame = c.frame;
+    view.known = true;
+    res.traced = &view;
     if (res.debugCopy.state == Res::DebugCopy::State::Requested)
         CopyForDebug(cmd, res, view, c);
 }
@@ -517,11 +546,30 @@ void ExecuteTrace(const rendergraph::RGExecContext& ec, Res& res, sc::SurfaceCac
                   const FrameGraphRuntimeBindings& bindings, const sc::SurfaceCacheFrameData& frame, uint32_t w, uint32_t h, bool msaa)
 {
     constexpr ShaderStageMask stage = ShaderStageMask::Compute;
-    res.traced = nullptr;
     auto* view = UseView(res, frame);
+    // A view change, interrupted sequence or changed input discards the
+    // partial state. Never publish bins belonging to another view.
+    const auto& plan = frame.world->reuse;
+    auto phase = Res::Phase::Full;
+    if (view && res.traced == view && view->known && view->image.valid && plan.Staggered())
+    {
+        if (plan.updateProbes)
+            phase = Res::Phase::Rays;
+        else if (res.nextPhase != Res::Phase::Full)
+            phase = res.nextPhase;
+        else
+        {
+            // No new rays, so keep the weight of the previous samples.
+            view->traced = view->time;
+            return;
+        }
+    }
+    res.nextPhase = Res::Phase::Full;
+    if (phase == Res::Phase::Full)
+        res.traced = nullptr;
     if (!view || !sc::BindSurfaceCacheForTracing(ec, cache, bindings, *frame.world, stage, w, h, true))
         return;
-    TraceProbes(ec, res, *view, frame.world->scene->gpu, frame.view->current.camera, w, h, msaa);
+    TraceProbes(ec, res, *view, frame.world->scene->gpu, phase, frame.view->current.camera, w, h, msaa);
     sc::UnbindSurfaceCacheForTracing(ec, stage, true);
 }
 
@@ -658,6 +706,12 @@ public:
 
     bool IsActive() const noexcept override { return m_resources->ready; }
     float ProbeReach() const noexcept override { return kLastLodReach * SpacingOf(*m_resources); }
+
+    float ReuseRadius() const noexcept override { return 0.5f * SpacingOf(*m_resources); }
+    float ReuseSmoothing() const noexcept override
+    {
+        return m_resources->debugCopy.state == Res::DebugCopy::State::Requested ? 0.f : m_resources->settings.smoothing;
+    }
 
     void BuildGather(const PassBuildContext& ctx, const std::string& resolveToken) const override
     {

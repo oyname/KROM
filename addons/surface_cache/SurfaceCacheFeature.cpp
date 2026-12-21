@@ -51,6 +51,18 @@ void CollectDirtyBoxes(SurfaceCacheWorldState& state)
     {
         return box.min.x <= box.max.x && box.min.y <= box.max.y && box.min.z <= box.max.z;
     };
+    // Once over capacity, reduce in place as boxes arrive. Do not append
+    // thousands of moving bounds only to read them back for the same union.
+    bool merged = false;
+    const auto extend = [&](const float* values)
+    {
+        boxes[3] = std::max(boxes[3], values[3]);
+        for (size_t k = 0u; k < 3u; ++k)
+        {
+            boxes[k] = std::min(boxes[k], values[k]);
+            boxes[4u + k] = std::max(boxes[4u + k], values[4u + k]);
+        }
+    };
     const auto push = [&](const collision::AABB& box, float shift, bool current, const float step[3])
     {
         if (!valid(box))
@@ -62,7 +74,18 @@ void CollectDirtyBoxes(SurfaceCacheWorldState& state)
         const float values[kFloats] = { box.min.x - margin, box.min.y - margin, box.min.z - margin, shift,
                                         box.max.x + margin, box.max.y + margin, box.max.z + margin, current ? 1.0f : 0.0f,
                                         step[0], step[1], step[2], margin };
-        boxes.insert(boxes.end(), values, values + kFloats);
+        if (!merged && boxes.size() >= SurfaceCacheGrid::kMaxDirtyBoxes * kFloats)
+        {
+            for (size_t i = kFloats; i < boxes.size(); i += kFloats)
+                extend(boxes.data() + i);
+            boxes.resize(kFloats);
+            std::fill(boxes.begin() + 7, boxes.end(), 0.f);
+            merged = true;
+        }
+        if (merged)
+            extend(values);
+        else
+            boxes.insert(boxes.end(), values, values + kFloats);
     };
     for (const collision::SceneBvhChange& c : changes)
     {
@@ -81,23 +104,6 @@ void CollectDirtyBoxes(SurfaceCacheWorldState& state)
         }
         push(c.oldBounds, shift, false, step);
         push(c.newBounds, shift, moved, step);
-    }
-    const size_t count = boxes.size() / kFloats;
-    if (count > SurfaceCacheGrid::kMaxDirtyBoxes)
-    {
-        // One box around all of them: nothing to follow.
-        float merged[kFloats] = { boxes[0], boxes[1], boxes[2], boxes[3], boxes[4], boxes[5], boxes[6], 0.0f,
-                                  0.0f, 0.0f, 0.0f, 0.0f };
-        for (size_t i = 1u; i < count; ++i)
-        {
-            merged[3] = std::max(merged[3], boxes[i * kFloats + 3u]);
-            for (size_t k = 0u; k < 3u; ++k)
-            {
-                merged[k] = std::min(merged[k], boxes[i * kFloats + k]);
-                merged[4u + k] = std::max(merged[4u + k], boxes[i * kFloats + 4u + k]);
-            }
-        }
-        boxes.assign(merged, merged + kFloats);
     }
 }
 
@@ -139,16 +145,27 @@ public:
         if (!frameBvh || !frameBvh->world)
             return;
         const auto& shared = frameBvh->world;
-        auto& slot = res->worlds[&ctx.world];
+        const SurfaceCacheGpuResources::ViewKey key{ &ctx.world, ctx.view->sceneOutputRT.value };
+        auto& viewSlot = res->views[key];
+        if (!viewSlot)
+            viewSlot = std::make_shared<SurfaceCacheViewState>();
+        auto& slot = res->worlds[key];
         if (!slot || slot->scene != shared)
         {
             if (slot)
                 ReleaseSurfaceCacheGrid(device, slot->grid);
             slot = std::make_shared<SurfaceCacheWorldState>();
             slot->scene = shared;
+            viewSlot->historyValid = false;
+        }
+        else if (shared->updates > slot->collectedUpdate + 1u)
+        {
+            // A hidden output missed scene changes. Only the latest change list is available.
+            slot->resetRequested = true;
+            slot->reuse = {};
+            viewSlot->historyValid = false;
         }
         slot->idleExtractions = 0u;
-        // The second view of a world sees the same Changes() list.
         if (slot->collectedUpdate != shared->updates)
         {
             CollectDirtyBoxes(*slot);
@@ -160,11 +177,6 @@ public:
         while (entries.size() < ids.size())
             entries.push_back(SurfaceCacheMaterialTable::Entry{ids[entries.size()]});
         frame.world = slot;
-        // Final gather: the state of this view (history textures, last frame's view).
-        std::shared_ptr<SurfaceCacheViewState>& viewSlot =
-            res->views[SurfaceCacheGpuResources::ViewKey{ &ctx.world, ctx.view->sceneOutputRT.value }];
-        if (!viewSlot)
-            viewSlot = std::make_shared<SurfaceCacheViewState>();
         viewSlot->idleExtractions = 0u;
         frame.view = viewSlot;
 
@@ -213,6 +225,15 @@ public:
                 view.forward[1] = forward.y;
                 view.forward[2] = forward.z;
                 view.forward[3] = 0.0f;
+                // The raster projection in fc includes the per-frame TAA offset.
+                // Compare the original camera, including roll and lens changes.
+                auto& camera = frame->view->camera;
+                std::copy_n(ctx.view.view.Data(), 12u, camera.orientation.begin());
+                std::copy_n(ctx.view.projection.Data(), 16u, camera.projection.begin());
+                std::copy_n(fc.ambientColor, 4u, camera.ambient.begin());
+                camera.layers = ctx.view.visibilityLayerMask;
+                camera.shadows = ctx.view.enableShadows;
+                camera.lodError = ctx.view.meshLodErrorPixels;
                 frame->view->currentKnown = true;
             }
             if (s.apply && res->programsReady && frame && frame->world && frame->world->grid.ready)
@@ -534,7 +555,7 @@ void StartSurfaceCacheBench(SurfaceCacheGpuResources& res, std::string backend, 
     bench.backend = std::move(backend);
     bench.label = std::move(label);
     // The cache starts empty, so the run also shows how fast it settles.
-    res.resetRequested = true;
+    RequestSurfaceCacheReset(res);
     res.statsReadbackPending = false;
     res.statsCopied = false;
     if (res.device && res.stats.IsValid())
@@ -553,7 +574,13 @@ void StartSurfaceCacheBench(SurfaceCacheGpuResources& res, std::string backend, 
 
 void RequestSurfaceCacheReset(SurfaceCacheGpuResources& res)
 {
-    res.resetRequested = true;
+    // A hidden output consumes its own reset when it renders again.
+    for (auto& [key, state] : res.worlds)
+        if (state)
+        {
+            state->resetRequested = true;
+            state->reuse = {};
+        }
     // The final gather keeps the old light in its own history as well.
     for (auto& [key, view] : res.views)
         if (view)
@@ -592,7 +619,7 @@ void TickSurfaceCache(SurfaceCacheGpuResources& res, const GpuPassTimingReport& 
 {
     ++res.frameCounter;
 
-    // Worlds no view traced for a while (closed preview, ended Play) give their data back.
+    // Release grids of outputs that have been idle for a while (e.g. ended Play).
     if (res.device)
         for (auto it = res.worlds.begin(); it != res.worlds.end();)
         {

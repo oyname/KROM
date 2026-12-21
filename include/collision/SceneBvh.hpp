@@ -181,7 +181,7 @@ class SceneBvh
 {
 public:
     // Thresholds of the update policy.
-    static constexpr float    kRefitMaxMovedFraction  = 0.10f; // more moved instances: rebuild
+    static constexpr float    kRefitMaxMovedFraction  = 0.10f; // fraction displaced by >= 1/4 of their extent
     static constexpr float    kRefitMaxSahGrowth      = 1.30f; // refitted cost / cost at rebuild
     static constexpr uint32_t kRefitMaxCount          = 240u;  // refits in a row before a rebuild
     static constexpr uint32_t kRestingFrames          = 30u;   // unmoved updates until "resting"

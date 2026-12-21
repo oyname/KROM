@@ -18,6 +18,7 @@
 #include "rendergraph/CompiledFrame.hpp"
 #include "rendergraph/RenderGraph.hpp"
 #include <algorithm>
+#include <bit>
 #include <array>
 #include <cstring>
 #include <string>
@@ -592,7 +593,13 @@ bool ClearGrid(IDevice& device, SurfaceCacheGrid& g)
         !device.UploadBufferData(g.counters, zeros.data(), SurfaceCacheGrid::kCounterWords * 4u))
         return false;
     g.frame = 0u;
+    g.previousLights = {};
+    g.frameDirtyBoxes = {};
+    g.frameDirtyBoxCount = 0u;
     g.pendingBoxes.clear();
+    g.readbackPending = false;
+    g.readbackWait = 0u;
+    g.readbackFrameOfCopy = 0u;
     g.lastCounters = {};
     g.lastCountersFrame = 0u;
     return true;
@@ -838,6 +845,7 @@ void UpdateMaterialTable(const rendergraph::RGExecContext& ec, SurfaceCacheGpuRe
         }
         cmd.SetShaderResource(TexSlots::PassSRV0, albedoTex, ShaderStageMask::Compute);
         cmd.SetShaderResource(TexSlots::PassSRV1, emissionTex, ShaderStageMask::Compute);
+        ++table.revision;
         if (!DispatchCache(ec, res, SurfaceCacheGpuResources::kMaterial, c, 1u))
             break;   // leave this entry dirty for the next update
         entry.revision = revision;
@@ -857,9 +865,71 @@ void UpdateMaterialTable(const rendergraph::RGExecContext& ec, SurfaceCacheGpuRe
 
 enum class CacheStep : uint8_t { Register, Trace, Resolve };
 
+void PlanCacheUpdate(const SurfaceCacheGpuResources& res, const FrameGraphRuntimeBindings& bindings,
+                     SurfaceCacheWorldState& world, uint32_t width, uint32_t height, uint32_t samples, uint32_t shadowSize)
+{
+    const auto* frame = bindings.scene.frameData.GetFrameData<SurfaceCacheFrameData>();
+    const auto& g = world.grid;
+    const auto& scene = *world.scene;
+    const auto* fc = bindings.scene.perFrameConstantsData;
+    const float smoothing = ExternalGatherActive(res) ? res.externalGather->ReuseSmoothing() : 0.f;
+    // Wait for measured convergence. Local probes (scProbeCount in
+    // surface_cache_common.hlsl) can be rebaked in place, without a new handle.
+    if (!fc || !frame || !frame->view || !frame->view->currentKnown || !frame->view->historyValid ||
+        g.lastCounters.resolved == 0u || g.lastCounters.change > SurfaceCacheReuse::kMaxRelativeChange ||
+        fc->timeData[1] > smoothing ||
+        std::bit_cast<uint32_t>(fc->featureParams[1][0]) != 0u ||
+        !res.settings.apply || smoothing <= 0.f || res.settings.debugView != SurfaceCacheDebugView::None ||
+        res.bench.state != SurfaceCacheBench::State::Idle || res.validation.state != SurfaceCacheValidation::State::Idle ||
+        g.frame == 0u || !g.pendingBoxes.empty() || !scene.gpu.opaqueOnly || scene.bvh.PendingBlasBuilds() != 0u ||
+        (scene.skinned && !scene.skinned->entries.empty()))
+    {
+        world.reuse = {};
+        return;
+    }
+    SurfaceCacheReuse::Inputs inputs{};
+    inputs.camera = frame->view->camera;
+    inputs.settings = res.settings;
+    inputs.width = width;
+    inputs.height = height;
+    inputs.samples = samples;
+    inputs.shadowSize = shadowSize;
+    inputs.geometry = scene.gpu.uploadedGeometryVersion;
+    inputs.instances = scene.gpu.uploadedVersion;
+    inputs.materials = res.materials.revision;
+    inputs.reach = res.externalGather->ProbeReach();
+    inputs.smoothing = smoothing;
+    if (bindings.material.shaderRuntime)
+    {
+        const auto& env = bindings.material.shaderRuntime->GetEnvironmentState();
+        if (env.active)
+        {
+            inputs.irradiance = env.irradiance.value;
+            inputs.intensity = env.intensity;
+        }
+    }
+    if (const auto* resources = bindings.scene.frameData.GetFrameData<SceneBindings>())
+        for (uint32_t i = 0u; i < resources->textureCount; ++i)
+            if (resources->textures[i].slot == TexSlots::FeatureTexture)
+                inputs.probes = resources->textures[i].texture.value;
+
+    // Compare the actual packed lights, including order and shadow settings.
+    std::copy_n(fc->featurePayload, inputs.lights.size(), inputs.lights.begin());
+    inputs.lightCount = fc->featureCount0;
+    inputs.shadowCount = fc->shadowViewCount;
+    inputs.shadowStrength = fc->shadowStrength;
+    inputs.shadowFilter = fc->shadowFilterMode;
+    inputs.shadowBias = fc->shadowBias;
+    inputs.shadowNormalBias = fc->shadowNormalBias;
+    inputs.debug = fc->debugFlags;
+    const float* eye = frame->view->current.camera;
+    const float radius = std::min(res.settings.cellSize * 0.25f, res.externalGather->ReuseRadius());
+    world.reuse.Plan(inputs, res.frameCounter, radius > 0.f, { eye[0], eye[1], eye[2] }, radius);
+}
+
 void ExecuteCacheStep(const rendergraph::RGExecContext& ec, SurfaceCacheGpuResources& res,
                       const FrameGraphRuntimeBindings& bindings, SurfaceCacheWorldState& world, CacheStep step,
-                      uint32_t width, uint32_t height)
+                      uint32_t width, uint32_t height, uint32_t samples, uint32_t shadowSize)
 {
     IDevice& device = *ec.device;
     SurfaceCacheGrid& g = world.grid;
@@ -867,20 +937,22 @@ void ExecuteCacheStep(const rendergraph::RGExecContext& ec, SurfaceCacheGpuResou
     {
         if (!EnsureGrid(device, g))
             return;
-        if (res.resetRequested)
+        if (world.resetRequested)
         {
-            if (!ClearGrid(device, g))
+            if (g.frame != 0u && !ClearGrid(device, g))
             {
                 ReleaseSurfaceCacheGrid(device, g);
                 return;
             }
-            res.resetRequested = false;
+            world.resetRequested = false;
             Debug::Log("SurfaceCachePass.cpp: radiance cache cleared");
         }
         UpdateMaterialTable(ec, res, bindings);
-        g.frame = g.frame + 1u == 0u ? 1u : g.frame + 1u;
+        PlanCacheUpdate(res, bindings, world, width, height, samples, shadowSize);
+        if (world.reuse.updateGrid)
+            g.frame = g.frame + 1u == 0u ? 1u : g.frame + 1u;
     }
-    if (!g.ready || g.frame == 0u)
+    if (!world.reuse.updateGrid || !g.ready || g.frame == 0u)
         return;
 
     const CacheBinding binding = BindCache(ec, res, bindings, world, step == CacheStep::Trace);
@@ -1351,7 +1423,8 @@ void SurfaceCacheComputePass::BuildPass(const PassBuildContext& ctx) const
         previous = token;
 
         ctx.callbacks.Register(std::string(kExecPrefix) + job.name,
-            [res, bindings, job](const rendergraph::RGExecContext& ec)
+            [res, bindings, job, samples = ctx.frame.msaaSamples,
+             shadowSize = ctx.frame.ActiveShadowResolution()](const rendergraph::RGExecContext& ec)
             {
                 if (!ec.cmd || !ec.device || !res || !res->programsReady || !bindings)
                     return;
@@ -1374,7 +1447,7 @@ void SurfaceCacheComputePass::BuildPass(const PassBuildContext& ctx) const
                 };
                 if (job.jobKind == JobKind::Cache)
                 {
-                    ExecuteCacheStep(ec, *res, *bindings, *frame->world, job.step, job.width, job.height);
+                    ExecuteCacheStep(ec, *res, *bindings, *frame->world, job.step, job.width, job.height, samples, shadowSize);
                     if (job.step == CacheStep::Resolve)
                         copyStats();
                     return;

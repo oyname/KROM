@@ -112,6 +112,10 @@ struct RadianceCascadesResources
     };
     std::array<View, 2> views{};     // the second gets its buffers when a second view asks
     uint32_t viewsWanted = 1u;
+    // Pending work uses the other state. Only completion publishes it.
+    RadianceCascadesConstants pending{};
+    enum class Phase { Full, Rays, Accumulate, Merge };
+    Phase nextPhase = Phase::Full;
     const View* traced = nullptr;    // whose probes the shared buffers hold
     std::array<BufferHandle, 128> constants{};   // used round-robin
     uint32_t constantIndex = 0u;
