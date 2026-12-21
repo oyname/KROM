@@ -17,6 +17,7 @@
 #include "addons/scene_bvh/Bindings.hpp"
 #include "addons/shadow/Bindings.hpp"
 #include "TestFramework.hpp"
+#include "ShaderTestTargets.hpp"
 #include "addons/animation/AnimationComponents.hpp"
 #include "addons/contact_shadow/ContactShadowPass.hpp"
 #include "addons/null/NullDevice.hpp"
@@ -186,11 +187,18 @@ bool SpirvHasOpcode(const std::vector<uint8_t>& bytecode, uint16_t opcode)
 template<class Verify>
 void RunGiUintPair(test::TestContext& ctx, const assets::ShaderAsset& cs, uint32_t words, uint32_t groups, Verify verify)
 {
+    // WARP executes DXBC on Windows. Other hosts can still compile
+    // these same compute test kernels to SPIR-V.
+#if defined(_WIN32)
+    constexpr auto target = assets::ShaderTargetProfile::DirectX11_SM5;
+#else
+    constexpr auto target = assets::ShaderTargetProfile::Vulkan_SPIRV;
+#endif
     assets::CompiledShaderArtifact compiled{};
     std::string error;
-    const bool ok = ShaderCompiler::CompileForTarget(cs, assets::ShaderTargetProfile::DirectX11_SM5, compiled, &error);
+    const bool ok = ShaderCompiler::CompileForTarget(cs, target, compiled, &error);
     if (!ok)
-        std::fprintf(stderr, "test_gi.cpp: DX11 compile of %s failed: %s\n", cs.debugName.c_str(), error.c_str());
+        std::fprintf(stderr, "test_gi.cpp: %s compile of %s failed: %s\n", ShaderCompiler::ToString(target), cs.debugName.c_str(), error.c_str());
     CHECK(ctx, ok);
     CHECK(ctx, !compiled.bytecode.empty());
     if (!ok || compiled.bytecode.empty())
@@ -2276,8 +2284,7 @@ void TestSurfaceCacheShadersCompile(test::TestContext& ctx)
         shader.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
         shader.entryPoint = "main";
         shader.sourceCode = entry.source;
-        for (const assets::ShaderTargetProfile target : { assets::ShaderTargetProfile::DirectX11_SM5,
-                                                          assets::ShaderTargetProfile::Vulkan_SPIRV })
+        for (const auto target : test::kShaderTargets)
         {
             if (target == assets::ShaderTargetProfile::Vulkan_SPIRV && !haveDxc)
             {

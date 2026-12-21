@@ -8,6 +8,7 @@
 // Renderer-Tests: PipelineKey, SortKey, MaterialSystem, RenderWorld
 // =============================================================================
 #include "TestFramework.hpp"
+#include "ShaderTestTargets.hpp"
 #include "addons/animation/AnimationComponents.hpp"
 #include "addons/animation/SkinningSystem.hpp"
 #include "addons/camera/CameraComponents.hpp"
@@ -1517,8 +1518,7 @@ static void TestTaaRecipeAndShaders(test::TestContext& ctx)
         ps.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
         ps.entryPoint = "main";
         ps.sourceCode = shader.source;
-        for (const assets::ShaderTargetProfile target : { assets::ShaderTargetProfile::DirectX11_SM5,
-                                                          assets::ShaderTargetProfile::Vulkan_SPIRV })
+        for (const auto target : test::kShaderTargets)
         {
             assets::CompiledShaderArtifact artifact{};
             std::string error;
@@ -1560,8 +1560,7 @@ static void TestSmaaShadersAndLookupTextures(test::TestContext& ctx)
         ps.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
         ps.entryPoint = "main";
         ps.sourceCode = shader.source;
-        for (const assets::ShaderTargetProfile target : { assets::ShaderTargetProfile::DirectX11_SM5,
-                                                          assets::ShaderTargetProfile::Vulkan_SPIRV })
+        for (const auto target : test::kShaderTargets)
         {
             assets::CompiledShaderArtifact artifact{};
             std::string error;
@@ -1864,8 +1863,7 @@ static void TestAutoExposureShadersCompile(test::TestContext& ctx)
     const bool haveDxc = !FindShaderTool(ShaderTool::Dxc).path.empty();
     const auto compile = [&](assets::ShaderAsset& shader)
     {
-        for (const assets::ShaderTargetProfile target : { assets::ShaderTargetProfile::DirectX11_SM5,
-                                                          assets::ShaderTargetProfile::Vulkan_SPIRV })
+        for (const auto target : test::kShaderTargets)
         {
             if (target == assets::ShaderTargetProfile::Vulkan_SPIRV && !haveDxc)
                 continue;
@@ -9967,7 +9965,7 @@ static void TestNormalGraphShaders(test::TestContext& ctx)
         ps.stage = assets::ShaderStage::Fragment;
         ps.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
         ps.resolvedPath = PathToUtf8(root / file);
-        for (const auto target : {assets::ShaderTargetProfile::DirectX11_SM5, assets::ShaderTargetProfile::Vulkan_SPIRV})
+        for (const auto target : test::kShaderTargets)
         {
             if (target == assets::ShaderTargetProfile::Vulkan_SPIRV && !haveDxc)
                 continue;
@@ -10363,7 +10361,7 @@ static void TestDepthMaskShadersCompile(test::TestContext& ctx)
         ps.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
         ps.entryPoint = "main";
         ps.resolvedPath = PathToUtf8(root / file);
-        for (const auto target : {assets::ShaderTargetProfile::DirectX11_SM5, assets::ShaderTargetProfile::Vulkan_SPIRV})
+        for (const auto target : test::kShaderTargets)
         {
             if (target == assets::ShaderTargetProfile::Vulkan_SPIRV && !haveDxc)
                 continue;
@@ -10395,8 +10393,7 @@ static void TestPbrShadersCompileSsrOutput(test::TestContext& ctx)
         ps.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
         ps.entryPoint = "main";
         ps.resolvedPath = PathToUtf8(source / file);
-        for (const assets::ShaderTargetProfile target : { assets::ShaderTargetProfile::DirectX11_SM5,
-                                                          assets::ShaderTargetProfile::Vulkan_SPIRV })
+        for (const auto target : test::kShaderTargets)
         {
             if (target == assets::ShaderTargetProfile::Vulkan_SPIRV && !haveDxc)
                 continue;
@@ -10429,8 +10426,7 @@ static void TestForwardPlusShadowRayVariantsCompile(test::TestContext& ctx)
     const std::filesystem::path source = PathFromUtf8(KROM_SOURCE_DIR) / "shaders";
     const bool haveDxc = !FindShaderTool(ShaderTool::Dxc).path.empty();
     size_t checked = 0u;
-    for (const assets::ShaderTargetProfile target : { assets::ShaderTargetProfile::DirectX11_SM5,
-                                                      assets::ShaderTargetProfile::Vulkan_SPIRV })
+    for (const auto target : test::kShaderTargets)
     {
         if (target == assets::ShaderTargetProfile::Vulkan_SPIRV && !haveDxc)
             continue;
@@ -11535,8 +11531,7 @@ static void TestCompiledPerMaterialReflection(test::TestContext& ctx)
     ps.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
     ps.sourceCode = kReorderedPerMaterialPS;
 
-    for (const assets::ShaderTargetProfile target : { assets::ShaderTargetProfile::DirectX11_SM5,
-                                                      assets::ShaderTargetProfile::Vulkan_SPIRV })
+    for (const auto target : test::kShaderTargets)
     {
         assets::CompiledShaderArtifact artifact{};
         std::string error;
@@ -11647,8 +11642,7 @@ static void TestCustomVertexShadersCompileInstanced(test::TestContext& ctx)
             vs.entryPoint = "main";
             vs.resolvedPath = PathToUtf8(entry.path());
 
-            for (const assets::ShaderTargetProfile target : { assets::ShaderTargetProfile::DirectX11_SM5,
-                                                              assets::ShaderTargetProfile::Vulkan_SPIRV })
+            for (const auto target : test::kShaderTargets)
             {
                 if (target == assets::ShaderTargetProfile::Vulkan_SPIRV && !haveDxc)
                     continue;
@@ -11755,8 +11749,7 @@ static void TestCustomTextureRegisterFromReflection(test::TestContext& ctx)
     ps.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
     ps.sourceCode = kCustomTexturePS;
 
-    for (const assets::ShaderTargetProfile target : { assets::ShaderTargetProfile::DirectX11_SM5,
-                                                      assets::ShaderTargetProfile::Vulkan_SPIRV })
+    for (const auto target : test::kShaderTargets)
     {
         assets::CompiledShaderArtifact artifact{};
         if (!ShaderCompiler::CompileForTarget(ps, target, artifact, &error))

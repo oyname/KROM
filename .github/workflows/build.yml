@@ -30,6 +30,15 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ninja-build libglfw3-dev libvulkan-dev glslang-tools
+      - name: Install DXC for HLSL to SPIR-V tests
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o dxc.tar.gz https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2602.24/linux_dxc_2026_05_26.x86_64.tar.gz
+          echo "928b3e9986d11dc4279050e02340950c29bcbd1e5efb9d3ded9669dade37639d  dxc.tar.gz" | sha256sum --check
+          mkdir dxc
+          tar -xzf dxc.tar.gz -C dxc
+          ./dxc/bin/dxc --version
+          echo "DXC_PATH=$RUNNER_TEMP/dxc/bin/dxc" >> "$GITHUB_ENV"
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DKROM_BUILD_VULKAN=ON -DKROM_USE_GLFW=ON
       - name: Build Vulkan editor and tests
