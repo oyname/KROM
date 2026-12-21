@@ -1934,10 +1934,13 @@ static void DrawProjectRenderSettings(EditorFrameContext& ctx)
         value_ui::SliderFloat(TranslateLabel("ssr.thickness", "Thickness").c_str(), &rendering.ssrThickness, 0.01f, 5.0f, "%.2f",
                            ImGuiSliderFlags_Logarithmic);
         ImGui::SetItemTooltip("%s", Translate("ssr.thickness_tip"));
-        const char* traceModes[] = { Translate("ssr.trace_linear"), Translate("ssr.trace_hiz") };
-        int traceMode = rendering.ssrHiZTrace ? 1 : 0;
+        const char* traceModes[] = { Translate("ssr.trace_linear"), Translate("ssr.trace_hiz"), Translate("ssr.trace_ray") };
+        int traceMode = rendering.ssrRayTraced ? 2 : rendering.ssrHiZTrace ? 1 : 0;
         if (value_ui::Segmented(TranslateLabel("ssr.trace_mode", "Trace").c_str(), &traceMode, traceModes, IM_ARRAYSIZE(traceModes)))
+        {
             rendering.ssrHiZTrace = traceMode == 1;
+            rendering.ssrRayTraced = traceMode == 2;
+        }
         ImGui::SetItemTooltip("%s", Translate("ssr.trace_mode_tip"));
         ImGui::PopID();
     }, "ssr.enabled_tip");

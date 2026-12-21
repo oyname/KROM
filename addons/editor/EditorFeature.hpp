@@ -363,6 +363,7 @@ struct EditorState
     float    ssrMaxRoughness = 0.6f;
     float    ssrMaxDistance = 30.0f;
     float    ssrThickness = 0.3f;
+    bool     ssrRayTraced = false;
     bool     ssrHiZTrace = false;   // SSR trace mode Hi-Z instead of linear
     // Reflection probes: debug view (viewport setting, not saved).
     uint32_t probeDebugView = 0u;

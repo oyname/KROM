@@ -43,6 +43,11 @@ bool BindSurfaceCacheForTracing(const rendergraph::RGExecContext& ec, SurfaceCac
                                 ShaderStageMask stage, uint32_t width, uint32_t height, bool withFarField);
 void UnbindSurfaceCacheForTracing(const rendergraph::RGExecContext& ec, ShaderStageMask stage, bool withFarField);
 
+// Separate resources for consumers tracing without GI. Only the material
+// kernel runs, no grid is created. Release with ReleaseSurfaceCacheGpu.
+bool PrepareTraceMaterials(const rendergraph::RGExecContext& ec, SurfaceCacheGpuResources& res,
+                           const FrameGraphRuntimeBindings& bindings, const std::vector<uint32_t>& ids);
+
 // Shader and pipeline helpers of this add-on.
 [[nodiscard]] ShaderHandle CompileSurfaceCacheShader(IDevice& device, assets::ShaderStage stage,
                                                      const char* source, const char* debugName);

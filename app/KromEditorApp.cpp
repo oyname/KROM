@@ -4004,7 +4004,8 @@ int KromEditorApp::Run(IAppScene& scene)
                 ssr.maxRoughness = m_editorState.ssrMaxRoughness;
                 ssr.maxDistance  = m_editorState.ssrMaxDistance;
                 ssr.thickness    = m_editorState.ssrThickness;
-                ssr.traceMode    = m_editorState.ssrHiZTrace ? renderer::addons::ssr::SsrTraceMode::HiZ
+                ssr.traceMode    = m_editorState.ssrRayTraced ? renderer::addons::ssr::SsrTraceMode::RayTraced
+                                 : m_editorState.ssrHiZTrace ? renderer::addons::ssr::SsrTraceMode::HiZ
                                                              : renderer::addons::ssr::SsrTraceMode::Linear;
             }
             if (m_gtaoResources)
@@ -6726,6 +6727,7 @@ void KromEditorApp::ApplyProjectRenderSettings()
     m_editorState.ssrMaxRoughness = rendering.ssrMaxRoughness;
     m_editorState.ssrMaxDistance = rendering.ssrMaxDistance;
     m_editorState.ssrThickness = rendering.ssrThickness;
+    m_editorState.ssrRayTraced = rendering.ssrRayTraced;
     m_editorState.ssrHiZTrace = rendering.ssrHiZTrace;
     m_editorState.gtaoSettings.enabled = rendering.gtaoEnabled;
     m_editorState.gtaoSettings.radius = rendering.gtaoRadius;

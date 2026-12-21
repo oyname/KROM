@@ -453,20 +453,27 @@ void TestSsrHiZTraceOpenSpace(test::TestContext& ctx)
     }
 }
 
-// Both trace variants compile for Vulkan and DX11 (DX11 shares t registers
+// All trace variants compile for Vulkan and DX11 (DX11 shares t registers
 // between textures and buffers, Vulkan does not: an overlap shows only there).
 void TestSsrTraceShadersCompile(test::TestContext& ctx)
 {
     using engine::renderer::addons::ssr::SsrTraceMode;
     const bool dxc = !FindShaderTool(ShaderTool::Dxc).path.empty();
-    for (const SsrTraceMode mode : { SsrTraceMode::Linear, SsrTraceMode::HiZ })
+    using Resources = engine::renderer::addons::ssr::SsrGpuResources;
+    struct Variant { SsrTraceMode mode; Resources::RayVariant rays; const char* name; };
+    for (const auto& variant : {
+        Variant{SsrTraceMode::Linear, Resources::MaterialOnly, "ssr_trace.ps"},
+        Variant{SsrTraceMode::HiZ, Resources::MaterialOnly, "ssr_trace_hiz.ps"},
+        Variant{SsrTraceMode::RayTraced, Resources::MaterialOnly, "reflection.ps"},
+        Variant{SsrTraceMode::RayTraced, Resources::Cached, "reflection_cache.ps"},
+        Variant{SsrTraceMode::RayTraced, Resources::CachedOpaque, "reflection_cache_opaque.ps"} })
     {
         assets::ShaderAsset shader{};
-        shader.debugName = mode == SsrTraceMode::HiZ ? "ssr_trace_hiz.ps" : "ssr_trace.ps";
+        shader.debugName = variant.name;
         shader.stage = assets::ShaderStage::Fragment;
         shader.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
         shader.entryPoint = "main";
-        shader.sourceCode = engine::renderer::addons::ssr::SsrTraceShaderSource(mode);
+        shader.sourceCode = engine::renderer::addons::ssr::SsrTraceShaderSource(variant.mode, variant.rays);
         std::vector<assets::ShaderTargetProfile> targets;
         if (dxc)
             targets.push_back(assets::ShaderTargetProfile::Vulkan_SPIRV);

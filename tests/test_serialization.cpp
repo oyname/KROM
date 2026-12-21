@@ -454,6 +454,7 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
     settings.rendering.occlusionCulling = false;
     settings.rendering.meshletCulling = false;
     settings.rendering.automaticMeshLod = false;
+    settings.rendering.ssrRayTraced = true;
     settings.rendering.gtaoEnabled = false;
     settings.rendering.gtaoRadius = 1.5f;   // above the old 1.0 m limit
     settings.rendering.contactShadowsEnabled = false;
@@ -486,6 +487,7 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
         R"({"settings":{"rendering":{"msaaSamples":2,"gtaoReprojection":true}}})", error));
     CHECK(ctx, error.empty());
     CHECK(ctx, oldProject.renderingStored);
+    CHECK(ctx, !oldProject.rendering.ssrRayTraced);
     CHECK_EQ(ctx, oldProject.rendering.msaaSamples, 2u);
     CHECK_EQ(ctx, oldProject.rendering.postAA, std::string("off"));   // missing key: post-AA off
     CHECK(ctx, oldProject.rendering.gtaoEnabled);   // missing key: GTAO stays on
@@ -584,6 +586,7 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
     CHECK(ctx, !result.rendering.meshletCulling);
     CHECK(ctx, !result.rendering.automaticMeshLod);
     CHECK(ctx, !result.rendering.gtaoEnabled);
+    CHECK(ctx, result.rendering.ssrRayTraced);
     CHECK_EQ(ctx, result.rendering.gtaoRadius, 1.5f);
     CHECK(ctx, !result.rendering.contactShadowsEnabled);
     CHECK_EQ(ctx, result.rendering.contactShadowLength, 0.8f);

@@ -1051,6 +1051,33 @@ bool ExternalGatherActive(const SurfaceCacheGpuResources& res) noexcept
     return res.externalGather && res.externalGather->IsActive();
 }
 
+bool PrepareTraceMaterials(const rendergraph::RGExecContext& ec, SurfaceCacheGpuResources& res,
+                           const FrameGraphRuntimeBindings& bindings, const std::vector<uint32_t>& ids)
+{
+    constexpr auto k = SurfaceCacheGpuResources::kMaterial;
+    if (ids.empty() || res.programsFailed)
+        return false;
+    if (!res.cachePipelines[k].IsValid())
+    {
+        res.cacheShaders[k] = CompileSurfaceCacheShader(*ec.device, assets::ShaderStage::Compute,
+                                                       kCacheKernelHlsl[k], kCacheKernelNames[k]);
+        res.cachePipelines[k] = CreateSurfaceCacheCompute(*ec.device, res.cacheShaders[k], kCacheKernelNames[k]);
+        if (!res.cachePipelines[k].IsValid())
+        {
+            res.programsFailed = true;
+            return false;
+        }
+    }
+    // A BVH released while reflections were off can reuse the same indices.
+    auto& entries = res.materials.entries;
+    entries.resize(ids.size());
+    for (size_t i = 0; i < ids.size(); ++i)
+        if (entries[i].materialId != ids[i])
+            entries[i] = SurfaceCacheMaterialTable::Entry{ids[i]};
+    UpdateMaterialTable(ec, res, bindings);
+    return res.materials.buffer.IsValid();
+}
+
 bool BindSurfaceCacheForTracing(const rendergraph::RGExecContext& ec, SurfaceCacheGpuResources& res,
                                 const FrameGraphRuntimeBindings& bindings, const SurfaceCacheWorldState& world,
                                 ShaderStageMask stage, uint32_t width, uint32_t height, bool withFarField)

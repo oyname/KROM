@@ -105,6 +105,23 @@ int main()
         check(Krom::internal::GetMsaa(loaded) == 4u, "project options alone when started from the editor");
     }
 
+    // Reflections use the project mode even when diffuse GI is off.
+    {
+        namespace ssr = engine::renderer::addons::ssr;
+        RenderSettingsState render;
+        render.ssrResources = std::make_shared<ssr::SsrGpuResources>();
+        engine::ProjectRenderSettings project{};
+        project.ssrHiZTrace = true;
+        project.ssrRayTraced = true;
+        Krom::internal::ApplyProjectRenderSettings(render, project, true);
+        check(render.ssrResources->settings.traceMode == ssr::SsrTraceMode::RayTraced,
+              "ray tracing takes precedence over the legacy Hi-Z switch");
+        project.ssrRayTraced = false;
+        Krom::internal::ApplyProjectRenderSettings(render, project, true);
+        check(render.ssrResources->settings.traceMode == ssr::SsrTraceMode::HiZ,
+              "legacy Hi-Z projects keep their trace mode");
+    }
+
     // --- GI values of the project reach the add-on settings (no device) ---------
     {
         namespace sc = engine::renderer::addons::surface_cache;

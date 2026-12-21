@@ -69,7 +69,7 @@ inline constexpr std::string_view kFrameName = "scene_bvh.frame";
 
 // One bit per consumer. Predicates are sampled on the extraction thread before
 // any consumer runs. Capture feature resources weakly to allow independent shutdown.
-enum class User : uint32_t { Gi = 1u, Shadows = 2u, Contacts = 4u, Debug = 8u };
+enum class User : uint32_t { Gi = 1u, Shadows = 2u, Contacts = 4u, Debug = 8u, Reflections = 16u };
 
 class SceneBvhResources
 {

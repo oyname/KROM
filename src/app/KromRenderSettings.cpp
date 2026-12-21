@@ -86,7 +86,8 @@ void ApplyProjectRenderSettings(RenderSettingsState& render,
         ssr.maxRoughness = rendering.ssrMaxRoughness;
         ssr.maxDistance  = rendering.ssrMaxDistance;
         ssr.thickness    = rendering.ssrThickness;
-        ssr.traceMode    = rendering.ssrHiZTrace ? engine::renderer::addons::ssr::SsrTraceMode::HiZ
+        ssr.traceMode    = rendering.ssrRayTraced ? engine::renderer::addons::ssr::SsrTraceMode::RayTraced
+                         : rendering.ssrHiZTrace ? engine::renderer::addons::ssr::SsrTraceMode::HiZ
                                                  : engine::renderer::addons::ssr::SsrTraceMode::Linear;
     }
     if (render.gtaoResources)

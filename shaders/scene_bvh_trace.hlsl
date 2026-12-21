@@ -337,9 +337,11 @@ static const uint BVH_SHADOW_ONLY = 1u << 6u;   // skinned meshes: not for GI
 //                         the ray leaves through (as the shadow maps see them)
 //   BVH_QUERY_CONTACT     casters only, both faces: the point where the ray
 //                         enters the occluder (contact shadow falloff)
+//   BVH_QUERY_REFLECTION  all instances, including skinned and non-casters
 #define BVH_QUERY_VISIBILITY 0
 #define BVH_QUERY_SHADOW     1
 #define BVH_QUERY_CONTACT    2
+#define BVH_QUERY_REFLECTION 3
 
 // Keep lanes tracing the scene and lanes tracing a mesh in the same loop.
 // Stack indices below blasBase belong to the TLAS. After the last mesh
@@ -381,7 +383,8 @@ static const uint BVH_SHADOW_ONLY = 1u << 6u;   // skinned meshes: not for GI
         {                                                                               \
             instanceIndex = entry & ~BVH4_LEAF_REF;                                     \
             inst = gInstances[instanceIndex];                                           \
-            if (SHADOW != BVH_QUERY_VISIBILITY && (inst.flags & BVH_NO_SHADOW) != 0u) continue;\
+            if ((SHADOW == BVH_QUERY_SHADOW || SHADOW == BVH_QUERY_CONTACT) &&       \
+                (inst.flags & BVH_NO_SHADOW) != 0u) continue;\
             if (SHADOW == BVH_QUERY_VISIBILITY && (inst.flags & BVH_SHADOW_ONLY) != 0u) continue;\
             alphaMode = gBvhIgnoreAlpha ? BVH_ALPHA_OPAQUE : BvhAlphaMode(inst.flags);  \
             if (alphaMode == BVH_ALPHA_INVISIBLE) continue;                             \
@@ -430,7 +433,13 @@ bool TraceClosest(float3 origin, float3 direction, float tMin, float tMax, uint 
     float closest = tMax;
     bool found = false;
 
-    BVH4_TRAVERSE(BVH_QUERY_VISIBILITY, closest = t; hit.t = t; hit.u = u; hit.v = v; hit.instance = instanceIndex; hit.triangleIndex = first + i; found = true;)
+    // Reflections can see the posed triangles too. GI keeps ignoring them.
+#ifdef KROM_BVH_REFLECTION
+    const uint query = BVH_QUERY_REFLECTION;
+#else
+    const uint query = BVH_QUERY_VISIBILITY;
+#endif
+    BVH4_TRAVERSE(query, closest = t; hit.t = t; hit.u = u; hit.v = v; hit.instance = instanceIndex; hit.triangleIndex = first + i; found = true;)
 
     if (found)
     {
