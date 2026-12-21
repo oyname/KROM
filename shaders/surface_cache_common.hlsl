@@ -6,7 +6,7 @@
 // The cache stores irradiance E (W/m^2 like the IBL irradiance cube) per cell.
 // A cell is (position quantised to the cell size, level, dominant normal axis);
 // the cell size doubles with each doubling of the camera distance beyond
-// scLevelDistance. Open addressing with linear probing: the start slot comes
+// scLevelDistance. Open addressing with triangular probing: the start slot comes
 // from one hash, a second 32-bit hash (never 0 or SC_TOMBSTONE) is stored as the key.
 //
 // Buffers (UAV slots of the cache kernels, BufSRV slots of the overlay):
@@ -116,7 +116,7 @@ static const uint SC_FLAG_APPLY_HALF = 1u << 3;   // resolve for shading in half
 static const uint SC_FLAG_FINAL_GATHER = 1u << 4; // the image gathers (surface_cache_gather.hlsl): no walls, no display average needed
 
 static const uint  SC_NONE        = 0xFFFFFFFFu;
-static const uint  SC_MAX_PROBE   = 16u;          // linear probing steps
+static const uint  SC_MAX_PROBE   = 16u;          // probing steps
 // A slot the age kernel freed. The search goes past it (only an empty slot ends a
 // chain), so cells behind it in their chain stay found; a new cell takes it again.
 static const uint  SC_TOMBSTONE   = 0xFFFFFFFFu;
@@ -228,20 +228,22 @@ uint ScPackRgb9e5(float3 c)
 {
     c = clamp(c, 0.0f, 65408.0f);
     const float largest = max(max(c.r, c.g), c.b);
-    float exponent = max(-16.0f, floor(log2(max(largest, 1e-30f)))) + 1.0f + 15.0f;
-    float scale = exp2(exponent - 15.0f - 9.0f);
-    if (floor(largest / scale + 0.5f) >= 512.0f)
+    // IEEE-754 biased exponent, clamped to the minimum RGB9E5 scale.
+    // 511.5 rounds up and needs one extra exponent bit.
+    uint exponent = max(asuint(largest) >> 23u, 111u) - 111u;
+    float invScale = asfloat((151u - exponent) << 23u);
+    if (largest * invScale >= 511.5f)
     {
-        exponent += 1.0f;
-        scale *= 2.0f;
+        ++exponent;
+        invScale *= 0.5f;
     }
-    const uint3 m = (uint3)floor(c / scale + 0.5f);
-    return m.r | (m.g << 9u) | (m.b << 18u) | ((uint)exponent << 27u);
+    const uint3 m = (uint3)(c * invScale + 0.5f);
+    return m.r | (m.g << 9u) | (m.b << 18u) | (exponent << 27u);
 }
 
 float3 ScUnpackRgb9e5(uint v)
 {
-    const float scale = exp2((float)(v >> 27u) - 15.0f - 9.0f);
+    const float scale = asfloat(((v >> 27u) + 103u) << 23u);
     return float3((float)(v & 511u), (float)((v >> 9u) & 511u), (float)((v >> 18u) & 511u)) * scale;
 }
 
@@ -425,13 +427,30 @@ ScKey ScMakeKey(float3 p, float3 n)
     return ScMakeKeyAt(ScCellOf(p, bucket, ScCellSizeOfLevel(level)), level, bucket);
 }
 
+// Power-of-two table: triangular offsets visit distinct slots, keeping the
+// first probes local without sharing an entire chain with adjacent keys.
+uint ScProbeSlot(uint start, uint i, uint mask)
+{
+    return (start + ((i * (i + 1u)) >> 1u)) & mask;
+}
+
+// Keep long history while there is space. As occupancy rises, shorten the
+// lifetime of *inactive* cells only. Leave room for a sudden turn and give
+// newly queued bounce hits at least one frame to enter the active list.
+uint ScRetention(uint maxAge, uint occupied, uint capacity)
+{
+    const uint pressure = min(occupied, capacity) * 32u / capacity;
+    const uint shift = clamp(pressure, 12u, 22u) - 12u;
+    return max(1u, maxAge >> shift);
+}
+
 // Slot of an existing cell or SC_NONE. Works on RW and read-only key buffers.
 #define SC_DEFINE_FIND(NAME, KEYS)                                                     \
 uint NAME(ScKey k)                                                                     \
 {                                                                                      \
     [loop] for (uint i = 0u; i < SC_MAX_PROBE; ++i)                                    \
     {                                                                                  \
-        const uint slot = (k.start + i) & scCapacityMask;                              \
+        const uint slot = ScProbeSlot(k.start, i, scCapacityMask);                              \
         const uint stored = KEYS[slot];                                                \
         if (stored == k.key)                                                           \
             return slot;                                                               \

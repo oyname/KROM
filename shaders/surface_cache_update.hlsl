@@ -19,7 +19,7 @@
 //                       rays look around from the camera (ScLookAround)
 //   SC_KERNEL_RESOLVE   per active cell: mean of this frame's rays blended into
 //                       the stored irradiance (weight capped at scMaxSamples)
-//   SC_KERNEL_AGE       per slot: frees cells not registered for scMaxAge
+//   SC_KERNEL_AGE       per slot: frees inactive cells after at most scMaxAge
 //                       frames, lowers the weight in changed regions
 //   SC_KERNEL_MATERIAL  one group: mean albedo/emission of one material from
 //                       the smallest mips of its textures
@@ -147,6 +147,39 @@ static const uint SC_ELECT_FRAMES = 32u;
 static const uint SC_ELECT_BIT = 0x40000000u;
 static const uint SC_RAY_MASK = SC_LOOK_AROUND_RAYS - 1u;
 
+// Four quadrants on the hit surface, independent of world orientation.
+// The same chart serves for the existing direct-light samples and hits.
+uint ScQuadrant(float3 delta, uint bucket)
+{
+    const uint axis = bucket / 2u;
+    const float2 d = axis == 0u ? delta.yz : (axis == 1u ? delta.zx : delta.xy);
+    return (d.x < 0.0f ? 1u : 0u) | (d.y < 0.0f ? 2u : 0u);
+}
+
+// Final gather does not need the four neighbour cuts. In their place
+// keep four updates of obstruction evidence per direction. Ordinary
+// resolve continues to use the original neighbour cuts as a coarse hint.
+uint ScOcclusionHistory(uint packed, uint blocked)
+{
+    return ((packed << 4u) & 0xfff00000u) | (blocked << SC_WALL_SHIFT);
+}
+
+bool ScNeedsSegment(float3 toOrigin, float3 n, float3 toAnchor, uint bucket, uint packed, bool gather)
+{
+    if (dot(toAnchor - toOrigin, n) < -1e-4f)
+        return true;
+    const uint hints = packed >> SC_WALL_SHIFT;
+    return gather ? (hints & (0x1111u << ScQuadrant(-toAnchor, bucket))) != 0u : hints != 0u;
+}
+
+// Extra slots are created only after a real obstruction. Opposite
+// approaches to a cell must not fight for the same secondary anchor.
+ScKey ScPartitionKey(int3 q, uint level, uint bucket, float3 side)
+{
+    const uint tagLevel = level + (SC_MAX_LEVEL + 1u) * (1u + ScNormalBucket(side));
+    return ScMakeKeyAt(q, tagLevel, bucket);
+}
+
 // Visible cells normally take priority. Once they fill the budget a hit
 // can keep a cell alive indefinitely without ever updating its lighting.
 // Reserve at most 1/128 of the cell rays for progress, not extra rays.
@@ -201,16 +234,25 @@ uint ScHitRecord(uint index)
 uint ScFindOrInsert(ScKey k, out bool inserted)
 {
     inserted = false;
-    // The cell may sit behind freed slots: look along its chain first.
-    const uint found = ScFind(k);
-    if (found != SC_NONE)
-        return found;
-    // Then the first freed or empty slot. Threads with the same key walk the same
-    // slots, and a slot only goes from free to a key within the pass, so they all
-    // stop at the same one.
-    [loop] for (uint i = 0u; i < SC_MAX_PROBE; ++i)
+    // Remember the first reusable place while looking past tombstones.
+    // Avoid a second walk with atomic writes on already occupied slots.
+    uint first = SC_MAX_PROBE;
+    [loop] for (uint probe = 0u; probe < SC_MAX_PROBE; ++probe)
     {
-        const uint slot = (k.start + i) & scCapacityMask;
+        const uint slot = ScProbeSlot(k.start, probe, scCapacityMask);
+        const uint stored = gCellKeys[slot];
+        if (stored == k.key)
+            return slot;
+        if (stored == SC_TOMBSTONE || stored == 0u)
+            first = min(first, probe);
+        if (stored == 0u)
+            break;
+    }
+    // A competing insertion can take our candidate. No slots are freed
+    // during registration or tracing, so retry only from that place on.
+    [loop] for (uint i = first; i < SC_MAX_PROBE; ++i)
+    {
+        const uint slot = ScProbeSlot(k.start, i, scCapacityMask);
         uint previous;
         InterlockedCompareExchange(gCellKeys[slot], 0u, k.key, previous);
         if (previous == SC_TOMBSTONE)
@@ -219,7 +261,7 @@ uint ScFindOrInsert(ScKey k, out bool inserted)
         {
             inserted = true;
             [loop] for (uint j = i + 1u; j < SC_MAX_PROBE; ++j)
-                if (gCellKeys[(k.start + j) & scCapacityMask] == k.key)
+                if (gCellKeys[ScProbeSlot(k.start, j, scCapacityMask)] == k.key)
                 {
                     uint counted;
                     InterlockedAdd(gCounters[SC_COUNTER_CHAIN_BREAK], 1u, counted);
@@ -639,8 +681,11 @@ void main(uint3 dtid : SV_DispatchThreadID)
 
     // A single closest-hit query also answers sky visibility. Keep the
     // local radius for registration and for cells outside the far gather.
-    const float reachWeight = listIndex < onScreen ?
-        ScRemoteWeight(ScProbeDistance(origin - cameraPositionWS.xyz), scProbeReach) : 0.0f;
+    // Look-around and visible rays update the same irradiance history.
+    // Keep the same distance response when a cell leaves the screen, or
+    // pending updates erase its distant bounce until it is visible again.
+    // Remote hits still only read existing cells (see fromScreen below).
+    const float reachWeight = ScRemoteWeight(ScProbeDistance(origin - cameraPositionWS.xyz), scProbeReach);
     TraceStats stats = TraceStatsZero();
     TraceHit hit;
     float3 radiance;
@@ -673,7 +718,39 @@ void main(uint3 dtid : SV_DispatchThreadID)
         const bool fromScreen = listIndex < onScreen && !remote;
         bool inserted = false;
         const ScKey hitKey = ScMakeKey(hp, hn);
-        const uint hitSlot = fromScreen ? ScFindOrInsert(hitKey, inserted) : ScFind(hitKey);
+        uint hitSlot = fromScreen ? ScFindOrInsert(hitKey, inserted) : ScFind(hitKey);
+        bool partitioned = false;
+        [branch] if (!inserted && hitSlot != SC_NONE)
+        {
+            const uint bucket = ScNormalBucket(hn);
+            const bool gather = (scFlags & SC_FLAG_FINAL_GATHER) != 0u;
+            const uint4 candidate = gCellB[hitSlot];
+            const float3 way = asfloat(candidate.xyz) - hp;
+            [branch] if (ScNeedsSegment(origin - hp, n, way, bucket, candidate.w, gather))
+            {
+                const float span = length(way);
+                [branch] if (span > 1e-4f && TraceAny(hpo, way / span, 0.0f, span, scTlasNodeCount, stats))
+                {
+                    partitioned = true;
+                    const uint level = ScLevel(hp);
+                    const int3 q = ScCellOf(hp, bucket, ScCellSizeOfLevel(level));
+                    const float3 facing = dot(asfloat(candidate.xyz) - origin, n) < -1e-4f ? n : -way;
+                    const ScKey side = ScPartitionKey(q, level, bucket, facing);
+                    hitSlot = fromScreen ? ScFindOrInsert(side, inserted) : ScFind(side);
+                    if (!inserted && hitSlot != SC_NONE)
+                    {
+                        const uint4 other = gCellB[hitSlot];
+                        const float3 next = asfloat(other.xyz) - hp;
+                        [branch] if (ScNeedsSegment(origin - hp, n, next, bucket, other.w, gather))
+                        {
+                            const float distToOther = length(next);
+                            if (distToOther > 1e-4f && TraceAny(hpo, next / distToOther, 0.0f, distToOther, scTlasNodeCount, stats))
+                                hitSlot = SC_NONE;
+                        }
+                    }
+                }
+            }
+        }
         float3 indirect;
         // The direct light of the hit: what its cell has stored (SC_ACCUM_DIRECT),
         // else this ray's own sample.
@@ -687,7 +764,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
             // The far field stays only for a full probing range.
             indirect = float3(0.0f, 0.0f, 0.0f);
             uint full;
-            if (fromScreen)
+            if (fromScreen && !partitioned)
             {
                 indirect = ScFarFieldIrradiance(hp, hn);
                 InterlockedAdd(gCounters[SC_COUNTER_FULL], 1u, full);
@@ -842,6 +919,8 @@ void main(uint3 dtid : SV_DispatchThreadID)
     const float size = ScCellSizeOfLevel(level);
     const float lift = 2e-3f + 2e-4f * length(p - cameraPositionWS.xyz);
 
+    uint walls = 0u;
+    uint blockedDirections = 0u;
     // Display value (read by the resolve for shading, not by the cache rays):
     // this cell averaged with its four neighbours in the plane of the surface,
     // each at half weight. The cells' noise is independent, so this about
@@ -856,7 +935,6 @@ void main(uint3 dtid : SV_DispatchThreadID)
         const float self = min((float)weight, SC_CONFIDENT_SAMPLES);
         float3 sum = e * self;
         float total = self;
-        uint walls = 0u;
         TraceStats stats = TraceStatsZero();
         // An anchor in doubt says nothing about walls or neighbours, this
         // cell's or the other's.
@@ -937,7 +1015,6 @@ void main(uint3 dtid : SV_DispatchThreadID)
             sum += asfloat(otherA.xyz) * w;
             total += w;
         }
-        gCellB[slot] = uint4(cellB.xyz, (cellB.w & SC_NORMAL_MASK) | walls);
         const float3 display = sum / max(total, 1e-6f);
         gAccum[a + SC_ACCUM_DISPLAY + 0u] = asuint(display.x);
         gAccum[a + SC_ACCUM_DISPLAY + 1u] = asuint(display.y);
@@ -987,7 +1064,10 @@ void main(uint3 dtid : SV_DispatchThreadID)
             const float dist = length(way);
             gBvhIgnoreAlpha = true;   // the same side of a wall, with or without holes
             if (dist > 1e-4f && TraceAny(from, way / dist, 0.0f, dist, scTlasNodeCount, stats))
+            {
                 at = from;
+                blockedDirections |= 1u << ScQuadrant(way, bucket);
+            }
             gBvhIgnoreAlpha = false;
             sum += ScSunIrradiance(at, n, stats) + ScLocalLightsAll(at, n, stats);
         }
@@ -1002,6 +1082,9 @@ void main(uint3 dtid : SV_DispatchThreadID)
     }
 
 #endif
+    if ((scFlags & SC_FLAG_FINAL_GATHER) != 0u)
+        walls = ScOcclusionHistory(cellB.w, blockedDirections);
+    gCellB[slot] = uint4(cellB.xyz, (cellB.w & SC_NORMAL_MASK) | walls);
     const float lumNew = dot(e, luma);
     const float change = abs(lumNew - lumOld) / max(max(lumOld, lumNew), 1e-3f);
     uint previous;
@@ -1042,7 +1125,9 @@ void main(uint3 dtid : SV_DispatchThreadID)
         last = scFrame;
         gCellFrame[slot] = last;
     }
-    if (last != 0u && scFrame - last > scMaxAge)
+    const uint occupied = gCounters[SC_COUNTER_PREVIOUS + SC_COUNTER_OCCUPIED] + gCounters[SC_COUNTER_NEW];
+    const uint keep = ScRetention(scMaxAge, occupied, scCapacityMask + 1u);
+    if (last != 0u && scFrame - last > keep)
     {
         // Free the slot. A tombstone, not an empty slot: an empty one would end
         // the search there, and cells behind it in their chain would start anew.
