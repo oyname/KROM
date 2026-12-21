@@ -102,7 +102,7 @@ cbuffer SurfaceCacheParams : register(b3)
     float  scGatherMaxRayRadiance;   // final gather: bound of a ray's radiance
     float  scGatherPlaceSpacing;     // adaptive probe placement: the grid of this pass (0 = clear the lists)
     uint   scGatherProbeSpacing;     // pixels per screen probe tile (16, or 8 for the quality 'very high')
-    float  scGatherPad;
+    float  scProbeReach;              // zero without an external probe volume
     float  scFarShadowDistance;   // far shadows: shadow distance of the light (m)
     float  scFarShadowStrength;   // far shadows: shadow strength of the light
     float2 scFarShadowPad;
@@ -298,6 +298,33 @@ float3 ScCosineDirection(float3 n, inout uint seed)
     const float3 t = normalize(abs(n.x) > 0.5f ? cross(n, float3(0.0f, 1.0f, 0.0f)) : cross(n, float3(1.0f, 0.0f, 0.0f)));
     const float3 b = cross(n, t);
     return normalize(t * (r * cos(phi)) + b * (r * sin(phi)) + n * sqrt(max(0.0f, 1.0f - u1)));
+}
+
+// Same box metric for the cache rays and the external gather. Start filling
+// the far contribution before the last probe level fades to the cache.
+float ScProbeDistance(float3 delta)
+{
+    const float3 d = abs(delta);
+    return max(max(d.x, d.z), 2.0f * d.y);
+}
+
+float ScRemoteWeight(float distanceToCamera, float reach)
+{
+    return reach > 0.0f ? smoothstep(0.55f * reach, 0.78f * reach, distanceToCamera) : 0.0f;
+}
+
+float ScCacheWeight(float distanceToCamera, float reach)
+{
+    return reach > 0.0f ? smoothstep(0.82f * reach, reach, distanceToCamera) : 0.0f;
+}
+
+// Keep the full set of direct-light tests on fresh, near or changing cells.
+// In the outer volume a settled cell accumulates the same R2 sequence over
+// twice as many frames, leaving time for distant hits and the transition.
+uint ScDirectPointCount(float distanceToCamera, float reach, uint history, uint samples, float evidence)
+{
+    const bool settled = history > samples * SC_SHORT_HISTORY_FRAMES && evidence < SC_CHANGE_EVIDENCE;
+    return reach > 0.0f && distanceToCamera >= 0.78f * reach && settled ? SC_DIRECT_POINTS / 2u : SC_DIRECT_POINTS;
 }
 
 // Level of the cell at p: 0 up to scLevelDistance from the camera, then one

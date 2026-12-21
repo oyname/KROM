@@ -77,7 +77,7 @@ constexpr uint32_t kParamsSlot = 7u;        // every pass
 constexpr uint32_t kUavCount = 3u;          // state, work, bins
 // + RC_EMITTER_COUNT, _LIST, _HISTOGRAM, _CUT, _PARTIAL, _REMAIN, _KEY_FINE, _KEY_INDEX, _KEY_LIMIT, _KEY_HISTOGRAM
 constexpr uint32_t kWorkWords = 16u + 4u * Res::kSlots + 1u + 64u * 17u + 256u + 6u + 5u * 256u +
-                                4u * Res::kPool[0];   // RC_GUIDE_COUNTS
+                                (4u + 64u) * Res::kPool[0];   // RC_GUIDE_COUNTS and RC_LIGHT_CDF
 constexpr uint64_t kStateWords = uint64_t(Res::kTableWords) + Res::kSlots + 2ull * Res::kBins + Res::kDepthBins +   // + RC_DEPTHS
                                  (2ull * 64u + 4u) * Res::kPool[0];   // + RC_NEE, RC_GUIDE
 constexpr uint64_t kIrradianceWords = 2ull * 64u * Res::kPool[0];
@@ -462,8 +462,6 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
         run(Res::kCount, 0u, gx, gy);
         for (uint32_t i = 1u; i < Res::kCascades; ++i)
             run(Res::kGather, i, Groups(Res::kPool[i]));
-        // Gather already assigned the ranges. Flatten once per launching probe.
-        run(Res::kChain, 0u, Groups(Res::kPool[0]));
         for (uint32_t i = 0u; i < Res::kCascades; ++i)
             run(Res::kClearBins, i, Groups(Bins(i)));
     });
@@ -483,6 +481,8 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
         }
         run(Res::kEmitters, 0u, leafGroups);
         run(Res::kEmitterSort, 0u, 1u);
+        // Flatten the ray ranges and prepare light selection from this frame's sorted list.
+        run(Res::kChain, 0u, Groups(Res::kPool[0]));
         run(Res::kTrace, 0u, gx, gy);
     });
     timed("Emissive", [&] { run(Res::kEmissive, 0u, Res::kPool[0]); });
@@ -657,6 +657,7 @@ public:
     explicit RadianceCascadesGather(std::shared_ptr<Res> resources) : m_resources(std::move(resources)) {}
 
     bool IsActive() const noexcept override { return m_resources->ready; }
+    float ProbeReach() const noexcept override { return kLastLodReach * SpacingOf(*m_resources); }
 
     void BuildGather(const PassBuildContext& ctx, const std::string& resolveToken) const override
     {

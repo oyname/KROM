@@ -306,6 +306,8 @@ const char* const kCacheKernelHlsl[SurfaceCacheGpuResources::kCacheKernelCount] 
     "#define SC_KERNEL_PENDING 1\n#include \"surface_cache_update.hlsl\"\n",
     "#define KROM_SCENE_BVH_NO_ALPHA_TEST 1\n#define SC_KERNEL_REGISTER 1\n#include \"surface_cache_update.hlsl\"\n",
     "#define KROM_SCENE_BVH_NO_ALPHA_TEST 1\n#define SC_KERNEL_TRACE 1\n#include \"surface_cache_update.hlsl\"\n",
+    "#define SC_KERNEL_PENDING 1\n#define SC_RELIGHT 1\n#include \"surface_cache_update.hlsl\"\n",
+    "#define SC_KERNEL_RESOLVE 1\n#define SC_UNLIT 1\n#include \"surface_cache_update.hlsl\"\n",
 };
 // Resolve for shading (package 4): [0] depth, [1] MSAA depth (sample 0).
 const char* const kApplyPsHlsl[2] = {
@@ -348,6 +350,7 @@ const char* const kCacheKernelNames[SurfaceCacheGpuResources::kCacheKernelCount]
     "surface_cache_begin.cs", "surface_cache_register.cs", "surface_cache_raytrace.cs",
     "surface_cache_resolve.cs", "surface_cache_age.cs", "surface_cache_material.cs", "surface_cache_pending.cs",
     "surface_cache_register_opaque.cs", "surface_cache_raytrace_opaque.cs",
+    "surface_cache_pending_relight.cs", "surface_cache_resolve_unlit.cs",
 };
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -726,6 +729,8 @@ SurfaceCacheConstants MakeCacheConstants(const SurfaceCacheGpuResources& res, co
     c.cellSize = std::max(s.cellSize, 0.01f);
     c.levelDistance = std::max(s.levelDistance, 0.1f);
     c.rayLength = std::max(s.rayLength, 0.0f);
+    if (s.apply && ExternalGatherActive(res))
+        c.probeReach = res.externalGather->ProbeReach();
     c.maxRaysPerCell = std::max(s.maxRaysPerCell, 1u);
     c.viewportWidth = width;
     c.viewportHeight = height;
@@ -893,7 +898,22 @@ void ExecuteCacheStep(const rendergraph::RGExecContext& ec, SurfaceCacheGpuResou
         const uint32_t gridH = (height + c.registerStep - 1u) / c.registerStep;
         DispatchCache(ec, res, selectKernel(Kernels::kRegister, Kernels::kRegisterOpaque), c, Groups(gridW), Groups(gridH));
         // Cells last frame's cache rays hit outside the view.
-        DispatchCache(ec, res, SurfaceCacheGpuResources::kPending, c, LinearGroups(SurfaceCacheGrid::kCapacity));
+        // The pending dispatch already covers the entire grid before tracing.
+        // Leave the normal kernel untouched on frames with unchanged lighting.
+        const auto* lights = bindings.scene.frameData.GetFrameData<engine::addons::lighting::LightingFrameData>();
+        const CacheLights current = CacheLights::Capture(lights);
+        const auto change = g.frame == 1u ? CacheLightChange{} : CacheLightChange::Compare(g.previousLights, current);
+        const bool changed = change.mode != CacheLightChange::None;
+        if (changed)
+        {
+            // The material fields are unused by Pending. Reuse the same 320-byte layout.
+            c.materialIndex = change.mode;
+            std::copy_n(change.oldArea.xyzr, 4, c.albedoFactor);
+            std::copy_n(change.newArea.xyzr, 4, c.emissionFactor);
+        }
+        if (DispatchCache(ec, res, changed ? Kernels::kPendingRelight : Kernels::kPending,
+                          c, LinearGroups(SurfaceCacheGrid::kCapacity)))
+            g.previousLights = current;
         break;
     }
     case CacheStep::Trace:
@@ -901,7 +921,8 @@ void ExecuteCacheStep(const rendergraph::RGExecContext& ec, SurfaceCacheGpuResou
         break;
     case CacheStep::Resolve:
     {
-        DispatchCache(ec, res, SurfaceCacheGpuResources::kResolve, c, LinearGroups(SurfaceCacheGrid::kCapacity));
+        const auto resolve = g.previousLights.count ? Kernels::kResolve : Kernels::kResolveUnlit;
+        DispatchCache(ec, res, resolve, c, LinearGroups(SurfaceCacheGrid::kCapacity));
         // Changed regions of the scene BVH since the last update.
         const uint32_t boxes = std::min<uint32_t>(static_cast<uint32_t>(g.pendingBoxes.size() / SurfaceCacheGrid::kDirtyBoxFloats),
                                                   SurfaceCacheGrid::kMaxDirtyBoxes);
@@ -975,13 +996,14 @@ bool BindSurfaceCacheForTracing(const rendergraph::RGExecContext& ec, SurfaceCac
     cmd.SetShaderResource(kMaterialsSlot, res.materials.buffer, stage);
     cmd.SetShaderResource(kApplyKeysSlot, world.grid.keys, stage);
     cmd.SetShaderResource(kApplyCellASlot, world.grid.cellA, stage);
+    cmd.SetShaderResource(kApplyCellBSlot, world.grid.cellB, stage);
     cmd.SetShaderResource(kApplyAccumSlot, world.grid.accum, stage);
     return true;
 }
 
 void UnbindSurfaceCacheForTracing(const rendergraph::RGExecContext& ec, ShaderStageMask stage, bool withFarField)
 {
-    for (uint32_t slot : { 0u, 1u, 2u, 3u, kMaterialsSlot, kApplyKeysSlot, kApplyCellASlot, kApplyAccumSlot })
+    for (uint32_t slot : { 0u, 1u, 2u, 3u, kMaterialsSlot, kApplyKeysSlot, kApplyCellASlot, kApplyCellBSlot, kApplyAccumSlot })
         ec.cmd->SetShaderResource(slot, BufferHandle::Invalid(), stage);
     if (withFarField)
         for (uint32_t slot : { TexSlots::IBLIrradiance, TexSlots::FeatureTexture })

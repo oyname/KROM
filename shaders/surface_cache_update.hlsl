@@ -147,6 +147,48 @@ static const uint SC_ELECT_FRAMES = 32u;
 static const uint SC_ELECT_BIT = 0x40000000u;
 static const uint SC_RAY_MASK = SC_LOOK_AROUND_RAYS - 1u;
 
+// Visible cells normally take priority. Once they fill the budget a hit
+// can keep a cell alive indefinitely without ever updating its lighting.
+// Reserve at most 1/128 of the cell rays for progress, not extra rays.
+// Spare capacity still goes to hits, up to their usual quarter rate.
+uint2 ScRaySplit(uint budget, uint visible, uint hits, uint perCell)
+{
+    const uint demand = hits * max(perCell / 4u, 1u);
+    const uint reserve = min(demand, budget / 128u);
+    const uint screen = min(visible * perCell, budget - reserve);
+    return uint2(screen, min(budget - screen, demand));
+}
+
+// A single sample also triggers a full resolve (including direct lighting).
+// Pack partial hit allocations into whole cells and rotate the window.
+// A pending cell may recur only every other frame, so advance after both
+// parities have had a turn. List positions can change between frames.
+uint ScRayListIndex(uint ray, uint frame, uint visible, uint hits, uint perCell, uint2 split)
+{
+    [branch] if (ray < split.x)
+    {
+        // With spare capacity preserve the original assignment. Under
+        // pressure, rotate a gap in the visible list as well. Limit it
+        // to one eighth and never exceed the per-cell sample cap. The
+        // skipped cells keep their history until their next turn.
+        [branch] if (hits != 0u && split.x < visible * perCell && split.x > visible)
+        {
+            const uint needed = (split.x + perCell - 1u) / perCell;
+            const uint width = max(needed, visible - visible / 8u);
+            const uint start = (frame * (visible - width)) % visible;
+            const uint index = start + ray % width;
+            return index < visible ? index : index - visible;
+        }
+        return (ray + frame * split.x) % visible;
+    }
+    const uint localRay = ray - split.x;
+    const uint perHit = max(perCell / 4u, 1u);
+    if (split.y == hits * perHit)
+        return visible + (localRay + frame * split.y) % hits;
+    const uint width = (split.y + perHit - 1u) / perHit;
+    return visible + ((frame / 2u) * width + localRay / perHit) % hits;
+}
+
 // The active list is read-only during trace/resolve. Only use its unused
 // tail when all 8192 four-word records fit above the last active index.
 uint ScHitRecord(uint index)
@@ -319,6 +361,76 @@ void main(uint3 dtid : SV_DispatchThreadID)
 }
 
 #elif defined(SC_KERNEL_PENDING)
+#ifdef SC_RELIGHT
+// CacheLightChange::Mode in scMaterialIndex. The pending queue reads keys
+// and stamps, while each slot's own thread exclusively updates light data.
+float ScLightDistance(float3 p, float4 area)
+{
+    if (area.w < 0.0f)
+        return -1.0f;
+    return area.w == 0.0f ? 1e30f : length(p - area.xyz) - area.w;
+}
+
+// No shadow query here. Only reject provably unreachable light sources.
+bool ScMayReceiveLight(float3 p, float pad, float3 n)
+{
+    [loop] for (uint i = 0u; i < min(lightCount, 7u); ++i)
+    {
+        if (lights[i].colorIntensity.w <= 0.0f)
+            continue;
+        if (lights[i].params.w < 0.5f)
+        {
+            if (dot(n, -lights[i].positionWS.xyz) > 0.0f)
+                return true;
+        }
+        else if (length(lights[i].positionWS.xyz - p) <= max(lights[i].params.z, 0.001f) + pad)
+            return true;
+    }
+    return false;
+}
+
+void ScRelightSlot(uint slot)
+{
+    if (slot > scCapacityMask)
+        return;
+    const uint key = gCellKeys[slot];
+    if (key == 0u || key == SC_TOMBSTONE)
+        return;
+    const uint4 cell = gCellA[slot];
+    const uint a = slot * SC_ACCUM_WORDS;
+    const float3 p = asfloat(gCellB[slot].xyz);
+    // The four R2 points lie within half the diagonal of the tangent square.
+    // Use the largest level, including for dormant cells at an old camera LOD.
+    const float pad = 0.73f * ScCellSizeOfLevel(SC_MAX_LEVEL) + 0.002f + 0.0002f * length(p - cameraPositionWS.xyz);
+    const float d = min(ScLightDistance(p, scAlbedoFactor), ScLightDistance(p, scEmissionFactor)) - pad;
+    if (d > 0.0f || scMaterialIndex == 1u)
+    {
+        // A nearby bounce or a continuous change: cap the old confidence.
+        // Receivers in the outer volume can read a more distant lit cell.
+        if (scRayLength == 0.0f || d <= scRayLength ||
+            ScRemoteWeight(ScProbeDistance(p - cameraPositionWS.xyz), scProbeReach) > 0.0f)
+        {
+            const uint limit = SC_SHORT_HISTORY_FRAMES * scMaxRaysPerCell;
+            if (cell.w > limit)
+                gCellA[slot] = uint4(cell.xyz, limit);
+        }
+        return;
+    }
+
+    // Zero weight already gates BOUNCE, DISPLAY, noise and the long mean in
+    // all readers. No need to clear those words. Keep anchors and wall masks.
+    gCellA[slot] = uint4(0u, 0u, 0u, 0u);
+    // When other lights remain we have only their combined RGB. Keep it
+    // until the next regular resolve replaces it without blending. With no
+    // light, write known black now, including for never-sampled slots. A
+    // zero word would request an extra shadow trace at every hit.
+    [branch] if (scMaterialIndex == 3u)
+        gAccum[a + SC_ACCUM_DIRECT] = 1u << 27u;
+    else if (!ScMayReceiveLight(p, pad, ScOctDecode(gCellB[slot].w)))
+        gAccum[a + SC_ACCUM_DIRECT] = 1u << 27u;
+}
+#endif
+
 
 // Cells last frame's cache rays hit outside the view (count in the previous
 // counters, the begin kernel moved it there): active from this frame on,
@@ -326,6 +438,9 @@ void main(uint3 dtid : SV_DispatchThreadID)
 [numthreads(64, 1, 1)]
 void main(uint3 dtid : SV_DispatchThreadID)
 {
+#ifdef SC_RELIGHT
+    ScRelightSlot(dtid.x);
+#endif
     if (dtid.x >= gCounters[SC_COUNTER_PREVIOUS + SC_COUNTER_PENDING] || dtid.x > scCapacityMask)
         return;
     const uint slot = gPending[dtid.x];
@@ -488,18 +603,16 @@ void main(uint3 dtid : SV_DispatchThreadID)
         return;
     }
 
-    // Active list: the cells camera rays registered (first), then the cells
-    // activated from the pending list (outside the view, seen only through
-    // bounces): those get a quarter of the rays per cell and the budget that
-    // is left.
+    // The pending pass appends the hit-only cells after the visible ones.
     const uint active = gCounters[SC_COUNTER_ACTIVE];
     if (active == 0u)
         return;
     const uint fromHits = min(gCounters[SC_COUNTER_FROM_HITS], active);
     const uint onScreen = active - fromHits;
     const uint raysPerCell = clamp(scMaxRaysPerCell, 1u, 255u);   // fixed-point headroom (SC_ACCUM_SCALE)
-    const uint onScreenRays = min(cellBudget, onScreen * raysPerCell);
-    const uint hitRays = min(cellBudget - onScreenRays, fromHits * max(raysPerCell / 4u, 1u));
+    const uint2 split = ScRaySplit(cellBudget, onScreen, fromHits, raysPerCell);
+    const uint onScreenRays = split.x;
+    const uint hitRays = split.y;
     // Every cell ray below contributes exactly once. The begin pass
     // already zeroed this counter for the empty-list case. Look-around
     // rays are excluded, as before.
@@ -507,27 +620,33 @@ void main(uint3 dtid : SV_DispatchThreadID)
         gCounters[SC_COUNTER_RAYS] = onScreenRays + hitRays;
     if (dtid.x >= onScreenRays + hitRays)
         return;
-    // More cells than rays: a different share of the cells every frame.
-    const uint listIndex = dtid.x < onScreenRays
-        ? (dtid.x + scFrame * onScreenRays) % onScreen
-        : onScreen + (dtid.x - onScreenRays + scFrame * hitRays) % fromHits;
+    // Transpose complete allocations so adjacent lanes trace from the same
+    // cell. Keep the original logical ray for the seed and the rotating
+    // window. A partial allocation has no rectangular layout.
+    uint ray = dtid.x;
+    if (ray < onScreenRays && onScreenRays == onScreen * raysPerCell)
+        ray = (ray % raysPerCell) * onScreen + ray / raysPerCell;
+    const uint listIndex = ScRayListIndex(ray, scFrame, onScreen, fromHits, raysPerCell, split);
     const uint slot = gActiveList[listIndex];
     const uint4 cell = gCellB[slot];
     const float3 origin = asfloat(cell.xyz);
     const float3 n = ScOctDecode(cell.w);
-    uint seed = ScPcg(dtid.x ^ ScPcg(scFrame * 0x9E3779B9u + slot));
+    uint seed = ScPcg(ray ^ ScPcg(scFrame * 0x9E3779B9u + slot));
     const float3 dir = ScCosineDirection(n, seed);
     const float dist = length(origin - cameraPositionWS.xyz);
     const float3 o = origin + n * (2e-3f + 2e-4f * dist);
     const float tMax = scRayLength > 0.0f ? scRayLength : 1e30f;
 
+    // A single closest-hit query also answers sky visibility. Keep the
+    // local radius for registration and for cells outside the far gather.
+    const float reachWeight = listIndex < onScreen ?
+        ScRemoteWeight(ScProbeDistance(origin - cameraPositionWS.xyz), scProbeReach) : 0.0f;
     TraceStats stats = TraceStatsZero();
     TraceHit hit;
     float3 radiance;
-    float hitDistance = -1.0f;
-    if (TraceClosest(o, dir, 0.0f, tMax, scTlasNodeCount, hit, stats))
+    const bool found = TraceClosest(o, dir, 0.0f, 1e30f, scTlasNodeCount, hit, stats);
+    if (found && (hit.t <= tMax || reachWeight > 0.0f))
     {
-        hitDistance = hit.t;
         const BvhInstance inst = gInstances[hit.instance];
         float3 albedo = float3(0.5f, 0.5f, 0.5f);
         float3 emission = float3(0.0f, 0.0f, 0.0f);
@@ -548,7 +667,10 @@ void main(uint3 dtid : SV_DispatchThreadID)
         // came from the pending list only look up (one step out of the view;
         // otherwise chains of such cells spread through the scene and keep
         // themselves alive inside closed meshes).
-        const bool fromScreen = listIndex < onScreen;
+        const bool remote = hit.t > tMax;
+        // Beyond the local radius, read existing cells without registration,
+        // pending work or shadow rays. Never turn a blocked ray into sky.
+        const bool fromScreen = listIndex < onScreen && !remote;
         bool inserted = false;
         const ScKey hitKey = ScMakeKey(hp, hn);
         const uint hitSlot = fromScreen ? ScFindOrInsert(hitKey, inserted) : ScFind(hitKey);
@@ -588,29 +710,32 @@ void main(uint3 dtid : SV_DispatchThreadID)
                 indirect = gCellA[hitSlot].w > 0u
                     ? ScUnpackRgb9e5(gAccum[hitSlot * SC_ACCUM_WORDS + SC_ACCUM_BOUNCE])
                     : float3(0.0f, 0.0f, 0.0f);
-                storedDirect = gAccum[hitSlot * SC_ACCUM_WORDS + SC_ACCUM_DIRECT];
+                if (!remote || gCellA[hitSlot].w > 0u)
+                    storedDirect = gAccum[hitSlot * SC_ACCUM_WORDS + SC_ACCUM_DIRECT];
             }
             if (fromScreen)
                 ScQueueHitCell(hitSlot, scFrame);
         }
-        float3 direct;
+        float3 direct = 0.0f;
         [branch] if (storedDirect != 0u)
             direct = ScUnpackRgb9e5(storedDirect);
-        else
+        else if (!remote)
             direct = ScDirectIrradiance(hpo, hn, seed, stats);
         radiance = emission + albedo * (1.0f / SC_PI) * (direct + indirect);
+        if (remote)
+        {
+            // Crossfade the previous local-probe fallback, never add both.
+            float3 local = 0.0f;
+            if ((scFlags & SC_FLAG_PROBES) != 0u)
+                local = ScFarFieldIrradiance(o + dir * min(tMax, 1e4f), dir, false) * (1.0f / SC_PI);
+            radiance = lerp(local, radiance, reachWeight);
+        }
     }
     else
     {
-        // No hit up to tMax: radiance of the far field in the ray direction
-        // (irradiance of a surface facing it, / pi). Only a ray that is free
-        // all the way has left the scene and sees the sky. A ray that ended at
-        // scRayLength asks an occlusion ray for the rest of its way; with
-        // geometry ahead only the local probes count (an enclosed room larger
-        // than the ray length filled with sky light otherwise).
-        bool seesSky = true;
-        if (scRayLength > 0.0f)
-            seesSky = !TraceAny(o, dir, tMax, 1e30f, scTlasNodeCount, stats);
+        // A distant blocker still excludes global sky even when this
+        // receiver only uses the bounded, local gather.
+        const bool seesSky = !found;
         radiance = ScFarFieldIrradiance(o + dir * min(tMax, 1e4f), dir, seesSky) * (1.0f / SC_PI);
     }
     radiance = min(max(radiance, 0.0f), SC_MAX_RADIANCE);
@@ -819,6 +944,10 @@ void main(uint3 dtid : SV_DispatchThreadID)
         gAccum[a + SC_ACCUM_DISPLAY + 2u] = asuint(display.z);
     }
 
+#ifdef SC_UNLIT
+    // No contributing analytic light. Skip all four offset visibility tests.
+    gAccum[a + SC_ACCUM_DIRECT] = 1u << 27u;
+#else
     // Direct light of the cell (SC_ACCUM_DIRECT): what rays that hit this cell
     // take as its direct light, instead of a shadow ray of their own. Every
     // light with its own occlusion ray, at SC_DIRECT_POINTS points a frame
@@ -841,9 +970,15 @@ void main(uint3 dtid : SV_DispatchThreadID)
         const float2 start2 = float2(ScRandom(seed), ScRandom(seed));
         TraceStats stats = TraceStatsZero();
         float3 sum = float3(0.0f, 0.0f, 0.0f);
-        [loop] for (uint k = 0u; k < SC_DIRECT_POINTS; ++k)
+        // For a lone directional light, all four points share the same
+        // normal. A back-facing patch needs no offset visibility tests.
+        const bool darkSide = lightCount == 1u && lights[0].params.w < 0.5f &&
+                              dot(n, -lights[0].positionWS.xyz) <= 0.0f;
+        const uint points = ScDirectPointCount(ScProbeDistance(p - cameraPositionWS.xyz), scProbeReach,
+                                                cell.w, samples, max(sumAbove, sumBelow));
+        [loop] for (uint k = 0u; k < (darkSide ? 0u : points); ++k)
         {
-            const float index = (float)((scFrame * SC_DIRECT_POINTS + k) & 65535u);
+            const float index = (float)((scFrame * points + k) & 65535u);
             const float2 even2 = frac(start2 + index * float2(0.7548777f, 0.5698403f));
             const float u = (even2.x - 0.5f) * size;
             const float v = (even2.y - 0.5f) * size;
@@ -856,13 +991,17 @@ void main(uint3 dtid : SV_DispatchThreadID)
             gBvhIgnoreAlpha = false;
             sum += ScSunIrradiance(at, n, stats) + ScLocalLightsAll(at, n, stats);
         }
-        const float3 now = sum * (1.0f / (float)SC_DIRECT_POINTS);
+        const float3 now = sum * (1.0f / (float)points);
         const uint stored = gAccum[a + SC_ACCUM_DIRECT];
-        const float3 direct = stored != 0u ? lerp(ScUnpackRgb9e5(stored), now, 1.0f / (float)SC_DIRECT_FRAMES) : now;
+        // A hard lighting change clears confidence even for cells skipped by
+        // this frame's allocation. Their first regular update replaces stale RGB.
+        const float3 direct = cell.w != 0u && stored != 0u
+            ? lerp(ScUnpackRgb9e5(stored), now, (float)points / (float)(SC_DIRECT_FRAMES * SC_DIRECT_POINTS)) : now;
         // Never 0: that means "not known yet" (exponent 1 with no mantissa is black).
         gAccum[a + SC_ACCUM_DIRECT] = max(ScPackRgb9e5(min(direct, SC_MAX_DIRECT)), 1u << 27u);
     }
 
+#endif
     const float lumNew = dot(e, luma);
     const float change = abs(lumNew - lumOld) / max(max(lumOld, lumNew), 1e-3f);
     uint previous;

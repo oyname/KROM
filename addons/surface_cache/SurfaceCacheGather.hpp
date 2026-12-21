@@ -23,6 +23,8 @@ public:
     virtual ~ISurfaceCacheGather() = default;
     // Programs and buffers are there and it is switched on. Changes only between frames.
     [[nodiscard]] virtual bool IsActive() const noexcept = 0;
+    // Extent of the last probe level. Zero leaves the bounded cache unchanged.
+    [[nodiscard]] virtual float ProbeReach() const noexcept { return 0.0f; }
     // Adds the pass that writes kSurfaceCacheGiResource. It has to read resolveToken
     // (the radiance cache of this frame is done).
     virtual void BuildGather(const PassBuildContext& ctx, const std::string& resolveToken) const = 0;
