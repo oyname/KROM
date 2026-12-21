@@ -79,7 +79,7 @@ constexpr uint32_t kUavCount = 3u;          // state, work, bins
 constexpr uint32_t kWorkWords = 16u + 4u * Res::kSlots + 1u + 64u * 17u + 256u + 6u + 5u * 256u +
                                 (4u + 64u) * Res::kPool[0];   // RC_GUIDE_COUNTS and RC_LIGHT_CDF
 constexpr uint64_t kStateWords = uint64_t(Res::kTableWords) + Res::kSlots + 2ull * Res::kBins + Res::kDepthBins +   // + RC_DEPTHS
-                                 (2ull * 64u + 4u) * Res::kPool[0];   // + RC_NEE, RC_GUIDE
+                                 (2ull * 64u + 4u + 2u) * Res::kPool[0];   // + RC_NEE, RC_GUIDE, RC_RECEIVER
 constexpr uint64_t kIrradianceWords = 2ull * 64u * Res::kPool[0];
 // Merge and reduction alias the frame sums after accumulation.
 constexpr uint64_t kMergedOffset = 0u;

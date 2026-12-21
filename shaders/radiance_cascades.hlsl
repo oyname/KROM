@@ -202,6 +202,8 @@ static const uint RC_NEE = RC_DEPTHS + RC_DEPTH_BINS;
 // confidence bytes. RC_MARK restores the previous frame by key, RC_TRACE
 // reads a frozen distribution and RC_EMISSIVE commits the next one.
 static const uint RC_GUIDE = RC_NEE + 2u * 64u * 4096u;
+// Two words per leaf, mean receiver position and normal with history age.
+static const uint RC_RECEIVER = RC_GUIDE + 4u * 4096u;
 static const uint RC_GUIDE_COUNTS = RC_EMITTER_KEY_HISTOGRAM + RC_EMITTER_KEY_LEVELS * 256u;
 // One row per prefix for coalesced writes from adjacent slots. The last row
 // holds the normalization, zero for an exact per-origin selection.
@@ -980,7 +982,34 @@ void main(uint3 id : SV_DispatchThreadID)
 {
     if (id.x >= min(gWork[0], RC_POOL[0]))
         return;
-    gWork[RcInfo(0u, id.x) + 1u] = RcRayOffset(id.x);
+    const uint info = RcInfo(0u, id.x);
+    gWork[info + 1u] = RcRayOffset(id.x);
+
+    // Reuse only receivers with stable coverage in the same world cell.
+    // RC_MARK checked the key and invalidated history on a reset. Compare
+    // the local centroid and the mean normal, including its length (corners).
+    const uint sums = RcProbeSums(0u, id.x);
+    const uint coverage = gBins[sums + 3u];
+    const float scaleInv = 1.0f / (RC_SUM_SCALE * max(float(coverage), 1.0f));
+    const float3 p = float3(asint(gBins[sums]), asint(gBins[sums + 1u]), asint(gBins[sums + 2u])) * scaleInv;
+    const float3 n = float3(asint(gBins[sums + 4u]), asint(gBins[sums + 5u]), asint(gBins[sums + 6u])) * scaleInv;
+    const float4 pos = float4(p * 128.0f + 64.0f, log2(max(float(coverage), 1.0f)) * 8.0f);
+    const float3 norm = n * 127.0f + 128.0f;
+    const uint old = gWork[info + 3u];
+    float age = 0.0f;
+    if (old != RC_NONE && rcDecay > 0.8f && coverage >= 16u)
+    {
+        const float4 prev = RcBytes(gLast[RC_RECEIVER + 2u * old]);
+        const float4 prevN = RcBytes(gLast[RC_RECEIVER + 2u * old + 1u]);
+        if (all(abs(pos - prev) < float4(8, 8, 8, 2)) && all(abs(norm - prevN.xyz) < 10.0f))
+            age = min(prevN.w + 1.0f, 255.0f);
+    }
+    gState[RC_RECEIVER + 2u * id.x] = RcPackBytes(pos);
+    gState[RC_RECEIVER + 2u * id.x + 1u] = RcPackBytes(float4(norm, age));
+    // The parent link is dead after RcRayOffset. Use it for the trace rate.
+    // Densely covered receivers can amortize samples across four frames
+    // when stable. Small and moving receivers stay at full rate.
+    gWork[info + 2u] = age >= 12.0f && coverage >= 128u ? 3u : (age >= 4.0f ? 1u : 0u);
     const uint count = RcEmitterCount();
     if (count >= RC_LIGHT_MIN_COUNT)
     {
@@ -1389,6 +1418,11 @@ void main(uint3 id : SV_DispatchThreadID)
     if (originSlot == 0u || originSlot == RC_NONE)
         return;
     const uint slot = originSlot - 1u;
+    // Cycle over 8x4 blocks (one 32-lane warp). Keep the aimed and
+    // hemisphere samples paired, including the secondary LOD.
+    const uint phase = id.x / 8u + id.y / 4u + rcFrame;
+    if ((phase & gWork[RcInfo(0u, slot) + 2u]) != 0u)
+        return;
     // q_ray: one ray over the hemisphere.
     const float rayDensity = 1.0f / (2.0f * SC_PI);
     // A workgroup can change which texel gets which index, but the
