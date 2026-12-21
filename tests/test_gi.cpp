@@ -853,10 +853,26 @@ void main()
     gState[5] = ScPackRgb9e5(float3(511.5f/512.0f,0,0));
     gState[6] = ScPackRgb9e5(float3(99999,0,0));
     gState[7] = all(ScUnpackRgb9e5(ScPackRgb9e5(float3(1,0.5f,0.25f))) == float3(1,0.5f,0.25f)) ? 1u : 0u;
+    // Check every texel at the last probe of each cascade, including row wraps.
+    bool layout = true;
+    [loop] for (uint c = 0u; c < RC_CASCADES; ++c)
+    {
+        const uint slot = RC_POOL[c] - 1u;
+        const uint2 side = RcSides(c);
+        const uint count = side.x * side.y;
+        [loop] for (uint d = 0u; d < count; ++d)
+        {
+            const uint bin = slot * count + d;
+            const uint2 xy = RcDirectionTexel(RcBinDirection(bin, c), c);
+            layout = layout && RcBinSlot(bin, c) == slot && all(xy < side) && xy.y * side.x + xy.x == d;
+        }
+    }
+    gState[8] = layout ? 1u : 0u;
 }
 )";
-    RunGiUintPair(ctx, cs, 8u, 1u, [&](const uint32_t* result, const uint32_t*)
+    RunGiUintPair(ctx, cs, 9u, 1u, [&](const uint32_t* result, const uint32_t*)
     {
+        CHECK_EQ(ctx, result[8], 1u);
         CHECK_EQ(ctx, result[0], 1u);
         CHECK_EQ(ctx, result[1], 1u);
         CHECK_EQ(ctx, result[2], 1u);

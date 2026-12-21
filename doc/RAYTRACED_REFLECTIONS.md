@@ -51,3 +51,18 @@ Jeweils neu gebauter Stand 0bd4a39 und anschließend die optimierte Fassung, mit
 | Room 2 | Nachher | 78,89 | 19,76 | 11,42 | 1,74 | 3,09 | 0,86 |
 
 Der erste Basislauf vor den Umbauten mit direktem Einstieg in Level 3 ergab 64,42 bzw. 86,16 FPS. Auch innerhalb des letzten Vergleichs streuten die Blöcke deutlich. In Level 3 waren es vorher 52,33 bis 59,88 und nachher 53,95 bis 58,45 FPS. In Room 2 waren es vorher 75,94 bis 78,23 und nachher 71,72 bis 83,77 FPS. Damit ist kein allgemeiner FPS-Gewinn belegt. Der Strahlenpass der Radiance Cascades war in beiden Szenen günstiger. Die Spiegelung beider farbigen Objekte hinter der Kamera blieb in Level 3 sichtbar. Die Aufnahmen zeigen unterschiedliche Rotationsphasen.
+
+## GI-Kaskaden mit unveränderter Abtastung
+
+Ausgehend von `46fb51c` teilen sich je 128 Threads den Ursprung und die Normale der Probe sowie die Startadressen der acht Nachbarn. Der Merge-Shader liest deren Richtungsdaten vor den Sichtbarkeitstests. Reihenfolge der Beiträge, Strahlzahl und Reflexionsfilter bleiben gleich.
+
+Isolierter Vulkan-Test auf der GTX 1660 mit synthetischen Eingabepuffern bei laufendem Editor. GPU-Zeitstempel pro Dispatch-Serie, zehn Aufwärmpaare und 80 Messpaare mit wechselnder Reihenfolge. Die ersten beiden Zeitspalten zeigen separate Mediane, die letzte den Median der Differenzen innerhalb der Paare. Die Messung umfasst nur RC_MERGE der drei inneren Kaskaden. Sie liefert keine Editor-FPS.
+
+| Aktive Proben | Nachbartabelle | Vorher (ms) | Nachher (ms) | Ersparnis je Paar (ms) |
+|---|---|---:|---:|---:|
+| 100 % | vollständig | 1,069 | 0,912 | 0,158 |
+| 25 % | vollständig | 0,283 | 0,260 | 0,024 |
+| 100 % | mit Lücken | 0,764 | 0,667 | 0,093 |
+| 25 % | mit Lücken | 0,216 | 0,197 | 0,020 |
+
+Die verglichenen Ausgabepuffer von RC_CLEAR_BINS, RC_ACCUMULATE, RC_REDUCE und RC_MERGE waren in diesen vier Tests bitgleich. Für die drei anderen Pässe allein zeigte sich kein nennenswerter Zeitgewinn.

@@ -252,7 +252,13 @@ float2 RcRayUv(uint ray, uint frameIndex)
     return float2(uint2(ray * 3242174889u, ray * 2447445414u) >> 8u) / 16777216.0f;
 }
 
-uint RcDirections(uint c) { return 128u << (2u * c); }
+// The direction grid doubles along both axes in every cascade. Split a
+// linear bin into its probe and texel without variable integer division.
+uint RcDirectionBits(uint c) { return 7u + 2u * c; }
+uint RcDirections(uint c) { return 1u << RcDirectionBits(c); }
+uint RcBinSlot(uint bin, uint c) { return bin >> RcDirectionBits(c); }
+uint RcBinDirection(uint bin, uint c) { return bin & (RcDirections(c) - 1u); }
+uint2 RcDirectionTexel(uint d, uint c) { return uint2(d & ((16u << c) - 1u), d >> (4u + c)); }
 uint2 RcSides(uint c) { return uint2(16u, 8u) << c; }
 float RcEnd(uint c) { return RC_LENGTH * (float)(1u << (2u * c)); }
 int3 RcCoord(float3 P, uint lod) { return (int3)floor(P / (rcSpacing * (float)(1u << lod)) - RC_SHIFT); }   // cascade 0
@@ -1024,7 +1030,7 @@ void main(uint3 id : SV_DispatchThreadID)
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
-    if (id.x / RcDirections(rcCascade) >= min(gWork[rcCascade], RC_POOL[rcCascade]))
+    if (RcBinSlot(id.x, rcCascade) >= min(gWork[rcCascade], RC_POOL[rcCascade]))
         return;
     if (RcSparseBins())
     {
@@ -1643,7 +1649,7 @@ void main(uint3 id : SV_DispatchThreadID)
 void main(uint3 id : SV_DispatchThreadID)
 {
     const uint directions = RcDirections(rcCascade);
-    const uint slot = id.x / directions;
+    const uint slot = RcBinSlot(id.x, rcCascade);
     if (slot >= min(gWork[rcCascade], RC_POOL[rcCascade]))
         return;
     const uint bin = RC_BIN_BASE[rcCascade] + id.x;
@@ -1709,7 +1715,7 @@ void main(uint3 id : SV_DispatchThreadID)
     const uint old = gWork[RcInfo(rcCascade, slot) + 3u];
     if (old != RC_NONE)
     {
-        const uint previousBin = RC_BIN_BASE[rcCascade] + old * directions + id.x % directions;
+        const uint previousBin = RC_BIN_BASE[rcCascade] + old * directions + RcBinDirection(id.x, rcCascade);
         const uint at = RC_SUMS + previousBin * 2u;
         const uint counts = gLast[at + 1u];
         const float oldRays = f16tof32(counts >> 16u) * rcDecay;
@@ -1743,14 +1749,15 @@ float3 RcProbeOrigin(uint c, int3 g, uint lod, uint slot, out float count, out f
 // Every probe has a multiple of 128 directions. One group therefore
 // shares one probe and the same eight neighbours, even at cascade 0.
 groupshared float4 gsParentOrigin[8];  // xyz, ray count
-groupshared uint gsParentSlot[8];
+groupshared uint gsParentBase[8];
+groupshared float4 gsOrigin;
+groupshared float3 gsNormal;
 groupshared float gsParentWeight[8];
 
 [numthreads(128, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID, uint thread : SV_GroupIndex)
 {
-    const uint directions = RcDirections(rcCascade);
-    const uint slot = id.x / directions;
+    const uint slot = RcBinSlot(id.x, rcCascade);
     const bool used = slot < min(gWork[rcCascade], RC_POOL[rcCascade]);
     const bool hasParents = rcCascade + 1u < RC_CASCADES;
     uint key = 0u;
@@ -1764,9 +1771,19 @@ void main(uint3 id : SV_DispatchThreadID, uint thread : SV_GroupIndex)
             const int3 pg = base + int3(RcCorner(thread));
             const uint level = key & 3u;
             const uint up = gState[RcTableIndex(pg, rcCascade + 1u, level)];
-            gsParentSlot[thread] = up;
+            // Every direction in this group uses the same receiver and
+            // parent rows. Resolve their bases only once per group.
+            if (thread == 0u)
+            {
+                float samples; float3 normal;
+                const float3 p = RcProbeOrigin(rcCascade, coord, level, slot, samples, normal);
+                gsOrigin = float4(p, samples);
+                gsNormal = normal;
+            }
+            gsParentBase[thread] = RC_NONE;
             if (up != 0u && up != RC_NONE)
             {
+                gsParentBase[thread] = RcReducedIndex(rcCascade + 1u, up - 1u, 0u);
                 const float3 f = float3(coord - base * 2) * 0.5f - 0.25f;
                 gsParentWeight[thread] = RcCornerWeight(f, thread);
                 float rays; float3 unusedNormal;
@@ -1794,9 +1811,9 @@ void main(uint3 id : SV_DispatchThreadID, uint thread : SV_GroupIndex)
     }
     float3 light = ScUnpackRgb9e5(packedLight);
     {
-        const int3 g = RcKeyCoord(key);
         const uint2 side = RcSides(rcCascade);
-        const uint2 texel = uint2((id.x % directions) % side.x, (id.x % directions) / side.x);
+        const uint d = RcBinDirection(id.x, rcCascade);
+        const uint2 texel = RcDirectionTexel(d, rcCascade);
         // Lumen's occlusion test (LumenRadianceCache.usf, spatial filter): a parent counts
         // only if this probe's own rays reach a point beside it along the direction. The
         // point lies half a parent cell diagonal out; further out, only parents with a
@@ -1804,20 +1821,29 @@ void main(uint3 id : SV_DispatchThreadID, uint thread : SV_GroupIndex)
         // no ray in that direction, the side of the surface decides. If no parent passes,
         // all are taken, as without the test.
         const uint lod = key & 3u;
-        float count; float3 normal;
-        const float3 origin = RcProbeOrigin(rcCascade, g, lod, slot, count, normal);
+        const float count = gsOrigin.w;
+        const float3 normal = gsNormal;
+        const float3 origin = gsOrigin.xyz;
         const float3 dir = RcDirection((float2(texel) + 0.5f) / float2(side));
         const float reach = 0.8660254f * (float)(2u << rcCascade) * rcSpacing * (float)(1u << lod);
         float4 sum = float4(0.0f, 0.0f, 0.0f, 0.0f);
         float4 seen = float4(0.0f, 0.0f, 0.0f, 0.0f);
-        [loop] for (uint i = 0u; i < 8u; ++i)
+        // Issue independent reads before the depth tests. A missing row
+        // has zero coverage, exactly like an empty direction.
+        uint2 parentBins[8];
+        [unroll] for (uint j = 0u; j < 8u; ++j)
         {
-            const uint up = gsParentSlot[i];
-            if (up == 0u || up == RC_NONE)
-                continue;
-            // An empty parent direction cannot contribute, visible or not.
-            const uint r = RcReducedIndex(rcCascade + 1u, up - 1u, id.x % directions);
-            const float known = (float)gBins[r + 1u];
+            parentBins[j] = 0u;
+            const uint base = gsParentBase[j];
+            if (base != RC_NONE)
+            {
+                const uint r = base + 2u * d;
+                parentBins[j] = uint2(gBins[r], gBins[r + 1u]);
+            }
+        }
+        [unroll] for (uint i = 0u; i < 8u; ++i)
+        {
+            const float known = (float)parentBins[i].y;
             if (known == 0.0f)
                 continue;
             const float w = gsParentWeight[i];
@@ -1832,7 +1858,7 @@ void main(uint3 id : SV_DispatchThreadID, uint thread : SV_GroupIndex)
                 visible = f16tof32(depth >> 16u) > 1e-3f ? f16tof32(depth) >= distance : dot(toPoint, normal) >= 0.0f;
             }
             // The 4 directions of the parent in this one, as RC_REDUCE averaged them.
-            const float4 add = float4(ScUnpackRgb9e5(gBins[r]) * known, known) * w;
+            const float4 add = float4(ScUnpackRgb9e5(parentBins[i].x) * known, known) * w;
             sum += add;
             seen += visible ? add : float4(0.0f, 0.0f, 0.0f, 0.0f);
         }
@@ -1858,12 +1884,12 @@ void main(uint3 id : SV_DispatchThreadID, uint thread : SV_GroupIndex)
 void main(uint3 id : SV_DispatchThreadID)
 {
     const uint directions = RcDirections(rcCascade - 1u);
-    const uint slot = id.x / directions;
+    const uint slot = RcBinSlot(id.x, rcCascade - 1u);
     if (slot >= min(gWork[rcCascade], RC_POOL[rcCascade]))
         return;
     const uint2 side = RcSides(rcCascade - 1u);
-    const uint d = id.x % directions;
-    const uint2 texel = uint2(d % side.x, d / side.x);
+    const uint d = RcBinDirection(id.x, rcCascade - 1u);
+    const uint2 texel = RcDirectionTexel(d, rcCascade - 1u);
     const uint first = RC_BIN_BASE[rcCascade] + slot * directions * 4u;
     float4 sum = float4(0.0f, 0.0f, 0.0f, 0.0f);
     [unroll] for (uint k = 0u; k < 4u; ++k)
