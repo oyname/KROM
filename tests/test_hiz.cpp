@@ -184,6 +184,7 @@ void TestHiZShadersCompileVulkan(test::TestContext& ctx)
 // CPU reference for odd sizes (7x5, 1x1, 1x9, 33x17).
 void TestHiZBuildOnWarp(test::TestContext& ctx)
 {
+#if defined(_WIN32) && defined(KROM_DX11_BACKEND)
     assets::CompiledShaderArtifact fromDepth{}, downsample{};
     const bool compiled =
         CompileCs(kHiZFromDepthCsHlsl, assets::ShaderTargetProfile::DirectX11_SM5, fromDepth, "HiZFromDepthCS") &&
@@ -197,7 +198,6 @@ void TestHiZBuildOnWarp(test::TestContext& ctx)
                              assets::ShaderTargetProfile::DirectX11_SM5, ms, "HiZFromDepthMsCS"));
     }
 
-#if defined(_WIN32) && defined(KROM_DX11_BACKEND)
     using Microsoft::WRL::ComPtr;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> command;

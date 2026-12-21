@@ -20,7 +20,7 @@
 // the next at its border.
 //
 // Takes from the surface cache add-on: the scene BVH and the light of the cell a
-// ray hits. The includer defines exactly one pass:
+// ray hits. Define one pass for a shader, or none to include only the helpers.
 //
 //   RC_CLEAR        compute: empties the table of probes and the counters.
 //   RC_MARK         compute, a thread per half-resolution texel: enters the probes
@@ -29,7 +29,6 @@
 //                   and sums its origins and normals.
 //   RC_GATHER       compute, a thread per probe of rcCascade (1-3): the sums of
 //                   its children and their ray ranges in corner order.
-//   RC_CHAIN        compute, a thread per leaf: start its sequence counter.
 //   RC_CLEAR_BINS   compute, a thread per direction of the probes of rcCascade.
 //   RC_EMITTER_POWER  compute, a thread per leaf slot of the TLAS: the glowing
 //                   instances counted by their strength from the camera
@@ -40,6 +39,7 @@
 //   RC_EMITTERS     compute, a thread per leaf slot: the list of the strongest
 //                   instances that glow.
 //   RC_EMITTER_SORT compute, one group: the list in the order of the instances.
+//   RC_CHAIN        compute, a thread per leaf: sequence counter and light distribution.
 //   RC_EMISSIVE     compute, 64 threads per probe of cascade 0: sums the samples
 //                   RC_TRACE aimed at the emitters of the list (next event
 //                   estimation) per normal.
@@ -199,6 +199,12 @@ static const uint RC_NEE = RC_DEPTHS + RC_DEPTH_BINS;
 // reads a frozen distribution and RC_EMISSIVE commits the next one.
 static const uint RC_GUIDE = RC_NEE + 2u * 64u * 4096u;
 static const uint RC_GUIDE_COUNTS = RC_EMITTER_KEY_HISTOGRAM + RC_EMITTER_KEY_LEVELS * 256u;
+// One row per prefix for coalesced writes from adjacent slots. The last row
+// holds the normalization, zero for an exact per-origin selection.
+static const uint RC_LIGHT_CDF = RC_GUIDE_COUNTS + 4u * 4096u;
+static const uint RC_LIGHT_TICKS = 1u << 24u;   // RcHash uses 24 random bits
+static const uint RC_LIGHT_MIN_COUNT = 8u;
+uint RcLightWord(uint slot, uint row) { return RC_LIGHT_CDF + row * RC_POOL[0] + slot; }
 uint RcGuide(uint slot) { return RC_GUIDE + 4u * slot; }
 uint RcTrials(uint slot) { return RC_GUIDE_COUNTS + 4u * slot; }
 float4 RcBytes(uint word) { return float4((word >> uint4(0, 8, 16, 24)) & 255u); }
@@ -250,7 +256,14 @@ uint RcKey(int3 g, uint lod)
     return lod | (u.x << 2u) | (u.y << 13u) | (u.z << 21u);
 }
 int3 RcKeyCoord(uint k) { return int3((k >> 2u) & 2047u, (k >> 13u) & 255u, k >> 21u) - int3(1024, 128, 1024); }
-float RcMeasure(float3 P) { const float3 d = abs(P - rcCamera); return max(max(d.x, d.z), 2.0f * d.y) / (rcSpacing * RC_REACH); }
+float3 RcLeafCentre(uint key, float stepSize)
+{
+    float3 cell = (float3)RcKeyCoord(key) + RC_SHIFT + 0.5f;
+    const float3 period = float3(2048.0f, 256.0f, 2048.0f);
+    cell += round((rcCamera / stepSize - cell) / period) * period;
+    return cell * stepSize;
+}
+float RcMeasure(float3 P) { return ScProbeDistance(P - rcCamera) / (rcSpacing * RC_REACH); }
 // Level of detail of P and the share of the next one; false beyond the last.
 bool RcLod(float3 P, out uint lod, out float next)
 {
@@ -286,6 +299,34 @@ uint RcReducedIndex(uint parentCascade, uint slot, uint direction)
 }
 uint RcInfo(uint c, uint slot) { return 16u + (RC_POOL_BASE[c] + slot) * 4u; }
 uint RcProbeSums(uint c, uint slot) { return RC_PROBE_SUMS + 8u * (RC_POOL_BASE[c] + slot); }
+// The dominant axis gives a stable 2D chart for any orientation. For each
+// bilinear tap, intersect its column with the local tangent plane. In P's
+// own column keep the registered cell even when the centre crosses a layer.
+int3 RcSurfaceTap(float3 P, float3 n, float size, uint bucket, uint i, out float weight)
+{
+    const uint axis = bucket / 2u;
+    const float3 a = float3(axis == 0u, axis == 1u, axis == 2u);
+    const float3 grid = P / size;
+    const float3 offset = a.zxy * float(i & 1u) + a.yzx * float(i >> 1u);
+    const float3 delta = (offset - frac(grid - 0.5f)) * (1.0f - a);
+    const float3 w = 1.0f - abs(delta);
+    weight = w.x * w.y * w.z;
+    const float3 centre = grid + delta;
+    const bool home = all(floor(centre) == floor(grid));
+    const float height = home ? 0.0f : dot(n, delta) / dot(n, a);
+    return ScCellOf((centre - a * height) * size, bucket, size);
+}
+
+// A chord on a circular surface is perpendicular to the sum of its end
+// normals. The symmetric distance therefore tolerates curvature while two
+// parallel sheets stay separated. Fade over the last half of the tolerance.
+float RcSurfaceWeight(float3 P, float3 n, float size, uint4 anchor)
+{
+    const float3 m = ScOctDecode(anchor.w);
+    const float separation = abs(dot(asfloat(anchor.xyz) - P, n + m));
+    return saturate(2.0f - separation * (8.0f / size)) * saturate(4.0f * dot(n, m) - 2.0f);
+}
+
 uint3 RcCorner(uint i) { return uint3(i & 1u, (i >> 1u) & 1u, (i >> 2u) & 1u); }
 float RcCornerWeight(float3 f, uint i) { const float3 w = lerp(1.0f - f, f, float3(RcCorner(i))); return w.x * w.y * w.z; }
 
@@ -426,15 +467,82 @@ float RcEmitterPower(RcEmitter em, float3 o)
     const float3 v = em.centre - o;
     return dot(em.emission, float3(0.2126f, 0.7152f, 0.0722f)) * em.area / max(dot(v, v), 1e-2f);
 }
+// Bound each weight at every possible lifted origin inside this leaf.
+// For q_i = upper_i / sum(upper), the per-origin probability p_i satisfies
+// p_i / q_i <= sum(upper) / sum(lower) before 24-bit quantization. This
+// controls proposal quality, not visibility. Keep exact selection near
+// dominant lights and where a table would not amortize.
+float RcBuildLightCdf(uint slot, uint count, float3 centre, float stepSize)
+{
+    if (gWork[RcInfo(0u, slot)] < 4u)
+        return 0.0f;
+    const float halfSize = 0.5f * stepSize + RC_ORIGIN_LIFT;
+    float lower = 0.0f, upper = 0.0f;
+    [loop] for (uint i = 0u; i < count; ++i)
+    {
+        const RcEmitter em = RcLoadEmitter(i);
+        const float strength = dot(em.emission, float3(0.2126f, 0.7152f, 0.0722f)) * em.area;
+        const float3 delta = abs(em.centre - centre);
+        const float3 nearD = max(delta - halfSize, 0.0f);
+        const float3 farD = delta + halfSize;
+        upper += strength / max(dot(nearD, nearD), 1e-2f);
+        lower += strength / max(dot(farD, farD), 1e-2f);
+        if (i + 1u < count)
+            gWork[RcLightWord(slot, i)] = asuint(upper);
+    }
+    return lower > 1e-12f && upper <= 1.125f * lower ? (float)(RC_LIGHT_TICKS - count) / upper : 0.0f;
+}
+// Give each listed light at least one tick even if its float prefix rounded
+// to the preceding one. The two MIS paths use the same integer intervals.
+float RcLightScale(uint slot, uint count)
+{
+    return count >= RC_LIGHT_MIN_COUNT ? asfloat(gWork[RcLightWord(slot, RC_MAX_EMITTERS - 1u)]) : 0.0f;
+}
+uint RcLightEnd(uint slot, uint e, uint count, float scale)
+{
+    if (e + 1u >= count)
+        return RC_LIGHT_TICKS;
+    float prefix = asfloat(gWork[RcLightWord(slot, e)]);
+    return e + 1u + min((uint)(prefix * scale), RC_LIGHT_TICKS - count);
+}
+float RcLightChance(uint slot, uint e, uint count, float scale)
+{
+    uint lo = e == 0u ? 0u : RcLightEnd(slot, max(e, 1u) - 1u, count, scale);
+    return (float)(RcLightEnd(slot, e, count, scale) - lo) / (float)RC_LIGHT_TICKS;
+}
+uint RcPickLight(uint slot, uint count, float scale, float u, out float chance)
+{
+    const uint tick = (uint)(u * (float)RC_LIGHT_TICKS);
+    uint chosen = 0u;
+    [unroll] for (uint stride = RC_MAX_EMITTERS / 2u; stride > 0u; stride >>= 1u)
+    {
+        const uint next = chosen + stride;
+        if (RcLightEnd(slot, next - 1u, count, scale) <= tick)
+            chosen = next;
+    }
+    chance = RcLightChance(slot, chosen, count, scale);
+    return chosen;
+}
 // q_nee of the direction d from o toward the listed emitter e.
 float RcAimedDensity(uint e, float3 o, float3 d, uint slot, float3 aimOrigin, float3 normal)
 {
     const uint count = RcEmitterCount();
-    float total = 0.0f;
-    [loop] for (uint i = 0u; i < count; ++i)
-        total += RcEmitterPower(RcLoadEmitter(i), o);
     const RcEmitter em = RcLoadEmitter(e);
-    return RcEmitterPower(em, o) / max(total, 1e-12f) * RcBoxPdf(em, o, d, RcProposalFor(em, slot, aimOrigin, normal));
+    const float scale = RcLightScale(slot, count);
+    float chance;
+    [branch] if (scale > 0.0f)
+        chance = RcLightChance(slot, e, count, scale);
+    else
+    {
+        // Short lists use the original MIS weights at the hemisphere ray's
+        // origin. A rejected adaptive table still uses the aimed origin.
+        const float3 weightOrigin = count < RC_LIGHT_MIN_COUNT ? o : aimOrigin;
+        float total = 0.0f;
+        [loop] for (uint i = 0u; i < count; ++i)
+            total += RcEmitterPower(RcLoadEmitter(i), weightOrigin);
+        chance = RcEmitterPower(em, weightOrigin) / max(total, 1e-12f);
+    }
+    return chance * RcBoxPdf(em, o, d, RcProposalFor(em, slot, aimOrigin, normal));
 }
 float RcHash(uint x)
 {
@@ -507,6 +615,7 @@ KROM_BUFFER_SRV(StructuredBuffer<uint>, gIrr, 5);   // gBins: RC_IRR
 KROM_BUFFER_SRV(StructuredBuffer<float4>, gMaterials, 10);
 KROM_BUFFER_SRV(StructuredBuffer<uint>,   gCellKeys,  12);
 KROM_BUFFER_SRV(StructuredBuffer<uint4>,  gCellA,     13);
+KROM_BUFFER_SRV(StructuredBuffer<uint4>,  gCellB,     14);
 KROM_BUFFER_SRV(StructuredBuffer<uint>,   gCellAccum, 15);
 SC_DEFINE_FIND(RcFindCell, gCellKeys)
 #endif
@@ -830,6 +939,14 @@ void main(uint3 id : SV_DispatchThreadID)
     if (id.x >= min(gWork[0], RC_POOL[0]))
         return;
     gWork[RcInfo(0u, id.x) + 1u] = RcRayOffset(id.x);
+    const uint count = RcEmitterCount();
+    if (count >= RC_LIGHT_MIN_COUNT)
+    {
+        const uint key = gState[RC_TABLE + id.x];
+        const float stepSize = rcSpacing * (float)(1u << (key & 3u));
+        const float scale = RcBuildLightCdf(id.x, count, RcLeafCentre(key, stepSize), stepSize);
+        gWork[RcLightWord(id.x, RC_MAX_EMITTERS - 1u)] = asuint(scale);
+    }
 }
 
 #elif defined(RC_CLEAR_BINS)
@@ -1109,10 +1226,7 @@ void RcGuideCandidate(uint slot, uint lane)
         {
             const uint key = gState[RC_TABLE + slot];
             const float stepSize = rcSpacing * (float)(1u << (key & 3u));
-            float3 cell = (float3)RcKeyCoord(key) + RC_SHIFT + 0.5f;
-            const float3 period = float3(2048.0f, 256.0f, 2048.0f);
-            cell += round((rcCamera / stepSize - cell) / period) * period;
-            power = RcEmitterPower(em, cell * stepSize);
+            power = RcEmitterPower(em, RcLeafCentre(key, stepSize));
         }
     }
     gsPower[lane] = power;
@@ -1262,29 +1376,37 @@ void main(uint3 id : SV_DispatchThreadID)
         {
             const float3 ao = P + n * RC_ORIGIN_LIFT;
             const uint seed = (id.x * 73856093u) ^ (id.y * 19349663u) ^ (rcFrame * 83492791u);
-            // Each power is loaded and computed once; the pick walks the kept values in
-            // the same order, so it chooses as before.
-            float power[RC_MAX_EMITTERS];
-            float total = 0.0f;
-            [loop] for (uint e = 0u; e < emitters; ++e)
+            uint chosen;
+            float chance;
+            const float scale = RcLightScale(slot, emitters);
+            [branch] if (scale > 0.0f)
+                chosen = RcPickLight(slot, emitters, scale, RcHash(seed), chance);
+            else
             {
-                power[e] = RcEmitterPower(RcLoadEmitter(e), ao);
-                total += power[e];
-            }
-            float pick = RcHash(seed) * total;
-            uint chosen = emitters - 1u;
-            [loop] for (uint e2 = 0u; e2 < emitters; ++e2)
-            {
-                const float w = power[e2];
-                if (pick < w)
+                // Each power is loaded and computed once; the pick walks the kept values in
+                // the same order, so it chooses as before.
+                float power[RC_MAX_EMITTERS];
+                float total = 0.0f;
+                [loop] for (uint e = 0u; e < emitters; ++e)
                 {
-                    chosen = e2;
-                    break;
+                    power[e] = RcEmitterPower(RcLoadEmitter(e), ao);
+                    total += power[e];
                 }
-                pick -= w;
+                float pick = RcHash(seed) * total;
+                chosen = emitters - 1u;
+                [loop] for (uint e2 = 0u; e2 < emitters; ++e2)
+                {
+                    const float w = power[e2];
+                    if (pick < w)
+                    {
+                        chosen = e2;
+                        break;
+                    }
+                    pick -= w;
+                }
+                chance = power[chosen] / max(total, 1e-12f);
             }
             const RcEmitter em = RcLoadEmitter(chosen);
-            const float chance = power[chosen] / max(total, 1e-12f);
             const RcProposal proposal = RcProposalFor(em, slot, ao, n);
             uint quadrant;
             float3 original;
@@ -1653,24 +1775,27 @@ void main(uint3 id : SV_DispatchThreadID, uint texel : SV_GroupIndex)
 
 #elif defined(RC_OUTPUT)
 #include "gi_texel.hlsl"
-// The light the surface cache holds around P, between the cells' centres. Not just
-// that of the cell P lies in: a lamp far away had bright squares around it.
-float3 RcCellIrradiance(float3 P, float3 n)
+// Outside probe coverage interpolate along the surface, never blindly
+// across both depth layers of the old eight-corner volume.
+float4 RcCellIrradiance(float3 P, float3 n)
 {
     const uint level = ScLevel(P);
-    const float3 g = P / ScCellSizeOfLevel(level) - 0.5f;
-    const float3 base = floor(g);
+    const float size = ScCellSizeOfLevel(level);
+    const uint bucket = ScNormalBucket(n);
     float4 sum = float4(0.0f, 0.0f, 0.0f, 0.0f);
-    [loop] for (uint i = 0u; i < 8u; ++i)
+    [loop] for (uint i = 0u; i < 4u; ++i)
     {
-        const uint slot = RcFindCell(ScMakeKeyAt((int3)base + (int3)RcCorner(i), level, ScNormalBucket(n)));
+        float w;
+        const int3 q = RcSurfaceTap(P, n, size, bucket, i, w);
+        const uint slot = RcFindCell(ScMakeKeyAt(q, level, bucket));
         if (slot == SC_NONE || gCellA[slot].w == 0u)
             continue;
+        w *= RcSurfaceWeight(P, n, size, gCellB[slot]);
         const uint word = slot * SC_ACCUM_WORDS + SC_ACCUM_DISPLAY;
         const float3 light = asfloat(uint3(gCellAccum[word], gCellAccum[word + 1u], gCellAccum[word + 2u]));
-        sum += float4(light, 1.0f) * RcCornerWeight(g - base, i);
+        sum += float4(light, 1.0f) * w;
     }
-    return sum.rgb / max(sum.a, 1e-4f);
+    return float4(sum.rgb / max(sum.a, 1e-4f), sum.a);
 }
 
 uint RcOctTexel(int2 t)
@@ -1728,12 +1853,20 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
                 a = a.a > 1e-6f ? lerp(a / a.a, b / b.a, next) : b;
         }
     }
-    // Beyond the last level, and where no probe could be kept (the pool was full).
-    const float3 light = a.a > 1e-6f ? a.rgb / a.a : RcCellIrradiance(P, n);
+    // Only the outer band needs both lookups. Keep probe-only pixels
+    // when the surface has not been registered in the cache yet.
+    const float weight = a.a > 1e-6f ? ScCacheWeight(ScProbeDistance(P - rcCamera), scProbeReach) : 1.0f;
+    float3 light = a.rgb / max(a.a, 1e-6f);
+    [branch] if (weight > 0.0f)
+    {
+        const float4 cached = RcCellIrradiance(P, n);
+        if (cached.a > 1e-6f)
+            light = lerp(light, cached.rgb, weight);
+    }
     return float4(light, GiTexelEncode(viewDepth, n));
 }
 
-#else // RC_BLUR_X, RC_BLUR_Y, RC_TEMPORAL, RC_UPSAMPLE
+#elif defined(RC_BLUR_X) || defined(RC_BLUR_Y) || defined(RC_TEMPORAL) || defined(RC_UPSAMPLE)
 
 #include "gi_texel.hlsl"
 

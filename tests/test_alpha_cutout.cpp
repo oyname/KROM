@@ -4,6 +4,7 @@
 // the shadow map: material graphs, opacity factor, animated shapes.
 // =============================================================================
 #include "TestFramework.hpp"
+#include "ShaderTestTargets.hpp"
 #include "LitMaterial.hpp"
 #include "NullDevice.hpp"
 #include "PbrInstanceBuilder.hpp"
@@ -450,7 +451,7 @@ void TestShadowCutoutShadersCompile(test::TestContext& ctx)
         asset.stage = assets::ShaderStage::Fragment;
         asset.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
         asset.resolvedPath = PathToUtf8(PathFromUtf8(KROM_SOURCE_DIR) / "shaders" / file);
-        for (const auto target : {assets::ShaderTargetProfile::DirectX11_SM5, assets::ShaderTargetProfile::Vulkan_SPIRV})
+        for (const auto target : test::kShaderTargets)
         {
             if (target == assets::ShaderTargetProfile::Vulkan_SPIRV && !haveDxc)
                 continue;

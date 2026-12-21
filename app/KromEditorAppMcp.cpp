@@ -1831,7 +1831,8 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         "instead of the final gather ('radianceCascades', 'cascadeSpacing' = metres between its finest probes) and the GI debug view ('view': none, cells, irradiance, samples, "
         "shaded_irradiance, shaded_indirect, shaded_coverage, shaded_specular). 'reset': true "
         "clears the radiance cache. Without arguments it only reports. The answer also has the "
-        "cache's cells in use, registered last frame and refused for lack of room, and its capacity. Nothing is "
+        "cache's latest counts (active, from hits, resolved, refused and occupied), capacity and cell rays "
+        "(excluding look-around). Nothing is "
         "written to the project (its GI values: Project settings > Rendering, krom-project.json 'gi*'): loading the "
         "project, saving the project settings and stopping play bring them back. 'apply' is kept in editor.settings.",
         R"j({"type":"object","properties":{)j"
@@ -1909,6 +1910,9 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 ",\"view\":" + JsonQuote(kGiViews[view]) +
                 ",\"cells\":" + std::to_string(counters.occupied) +
                 ",\"cellsActive\":" + std::to_string(counters.active) +
+                ",\"cellsFromHits\":" + std::to_string(counters.fromHits) +
+                ",\"cellsResolved\":" + std::to_string(counters.resolved) +
+                ",\"cellRays\":" + std::to_string(counters.rays) +
                 ",\"cellsRefused\":" + std::to_string(counters.full) +
                 ",\"cellsCreated\":" + std::to_string(counters.created) +
                 ",\"cellsEvicted\":" + std::to_string(counters.evicted) +

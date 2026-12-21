@@ -19,12 +19,6 @@ constexpr float kPad = 6.f;         // keeps the end points inside the frame
 constexpr float kPickRadius = 7.f;  // pixels around a point that pick it
 constexpr size_t kMaxKeys = 64u;    // as many as a file keeps
 
-// The picked point of a widget, -1 for none.
-int& Picked(ImGuiID id)
-{
-    return *ImGui::GetStateStorage()->GetIntRef(id, -1);
-}
-
 // 1, 2 or 5 times a power of ten, at least 'value'.
 float NiceCeil(float value)
 {
@@ -64,7 +58,11 @@ int InsertSorted(std::vector<Key>& keys, const Key& key)
 {
     const auto at = std::upper_bound(keys.begin(), keys.end(), key.time,
                                      [](float t, const Key& k) { return t < k.time; });
-    return static_cast<int>(keys.insert(at, key) - keys.begin());
+    // Insertion can reallocate the vector. Compute the index while both
+    // iterators still refer to the same storage.
+    const int index = static_cast<int>(at - keys.begin());
+    keys.insert(at, key);
+    return index;
 }
 
 // A number field that takes typed values right away (a click starts typing).
@@ -124,8 +122,11 @@ bool DrawParticleCurve(const char* label, const char* id, std::vector<ParticleCu
     // unless the curve was asked for.
     const bool flat = keys.empty() || std::all_of(keys.begin(), keys.end(),
                                                   [&](const ParticleCurveKey& k) { return k.value == keys.front().value; });
-    bool& wantsCurve = *ImGui::GetStateStorage()->GetBoolRef(ImGui::GetID("##wants_curve"), false);
-    bool curve = !flat || wantsCurve;
+    // ImGuiStorage may move entries on any insertion. Keep values across
+    // widget calls, never references into the storage.
+    ImGuiStorage* storage = ImGui::GetStateStorage();
+    const ImGuiID modeId = ImGui::GetID("##wants_curve");
+    bool curve = !flat || storage->GetBool(modeId, false);
     const float arrow = ImGui::GetFrameHeight();
     const float spacing = ImGui::GetStyle().ItemSpacing.x;
     const ImVec2 rowStart = ImGui::GetCursorScreenPos();
@@ -133,7 +134,7 @@ bool DrawParticleCurve(const char* label, const char* id, std::vector<ParticleCu
     ImGui::SetCursorScreenPos({rowStart.x + fieldWidth + spacing, rowStart.y});
     if (ModeButton(curve))
     {
-        wantsCurve = curve;
+        storage->SetBool(modeId, curve);
         if (!curve)
         {
             const float value = keys.empty() ? std::max(minValue, 0.f) : keys.front().value;
@@ -163,18 +164,19 @@ bool DrawParticleCurve(const char* label, const char* id, std::vector<ParticleCu
     ImGui::InvisibleButton("##curve", ImVec2(width, height), ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
     const ImGuiID item = ImGui::GetItemID();
     const bool active = ImGui::IsItemActive();
-    int& picked = Picked(item);
+    int picked = storage->GetInt(item, -1);
     if (picked >= static_cast<int>(keys.size()))
         picked = -1;
 
     // The scale holds still while a point is dragged; it fits again on release.
-    float& top = *ImGui::GetStateStorage()->GetFloatRef(item + 1u, 0.f);
+    float top = storage->GetFloat(item + 1u, 0.f);
     if (!active || !(top > minValue))
     {
         float highest = minTop;
         for (const auto& key : keys)
             highest = std::max(highest, key.value);
         top = std::max(NiceCeil(highest), minValue + 1e-3f);
+        storage->SetFloat(item + 1u, top);
     }
     const float bottom = minValue;
     const auto toX = [&](float t) { return p0.x + kPad + t * (width - 2.f * kPad); };
@@ -258,6 +260,8 @@ bool DrawParticleCurve(const char* label, const char* id, std::vector<ParticleCu
     }
     draw->AddRect(p0, p1, theme::U32(theme::kBorder), ImGui::GetStyle().FrameRounding);
 
+    storage->SetInt(item, picked);
+
     // The picked point's exact values, typed in: time over the life and the value.
     if (picked >= 0)
     {
@@ -300,8 +304,9 @@ bool DrawParticleGradient(const char* label, const char* id, std::vector<Particl
                            ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
     const ImGuiID item = ImGui::GetItemID();
     const bool active = ImGui::IsItemActive();
-    int& pickedColor = Picked(item);
-    int& pickedAlpha = Picked(item + 1u);
+    ImGuiStorage* storage = ImGui::GetStateStorage();
+    int pickedColor = storage->GetInt(item, -1);
+    int pickedAlpha = storage->GetInt(item + 1u, -1);
     if (pickedColor >= static_cast<int>(colors.size()))
         pickedColor = -1;
     if (pickedAlpha >= static_cast<int>(alphas.size()))
@@ -426,6 +431,8 @@ bool DrawParticleGradient(const char* label, const char* id, std::vector<Particl
 
     const float spacing = ImGui::GetStyle().ItemSpacing.x;
     const float locationWidth = std::max(50.f, ImGui::CalcTextSize("100 %").x + ImGui::GetStyle().FramePadding.x * 4.f);
+    storage->SetInt(item, pickedColor);
+    storage->SetInt(item + 1u, pickedAlpha);
     if (pickedColor >= 0)
     {
         auto& key = colors[static_cast<size_t>(pickedColor)];

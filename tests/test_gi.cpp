@@ -17,6 +17,7 @@
 #include "addons/scene_bvh/Bindings.hpp"
 #include "addons/shadow/Bindings.hpp"
 #include "TestFramework.hpp"
+#include "ShaderTestTargets.hpp"
 #include "addons/animation/AnimationComponents.hpp"
 #include "addons/contact_shadow/ContactShadowPass.hpp"
 #include "addons/null/NullDevice.hpp"
@@ -186,11 +187,18 @@ bool SpirvHasOpcode(const std::vector<uint8_t>& bytecode, uint16_t opcode)
 template<class Verify>
 void RunGiUintPair(test::TestContext& ctx, const assets::ShaderAsset& cs, uint32_t words, uint32_t groups, Verify verify)
 {
+    // WARP executes DXBC on Windows. Other hosts can still compile
+    // these same compute test kernels to SPIR-V.
+#if defined(_WIN32)
+    constexpr auto target = assets::ShaderTargetProfile::DirectX11_SM5;
+#else
+    constexpr auto target = assets::ShaderTargetProfile::Vulkan_SPIRV;
+#endif
     assets::CompiledShaderArtifact compiled{};
     std::string error;
-    const bool ok = ShaderCompiler::CompileForTarget(cs, assets::ShaderTargetProfile::DirectX11_SM5, compiled, &error);
+    const bool ok = ShaderCompiler::CompileForTarget(cs, target, compiled, &error);
     if (!ok)
-        std::fprintf(stderr, "test_gi.cpp: DX11 compile of %s failed: %s\n", cs.debugName.c_str(), error.c_str());
+        std::fprintf(stderr, "test_gi.cpp: %s compile of %s failed: %s\n", ShaderCompiler::ToString(target), cs.debugName.c_str(), error.c_str());
     CHECK(ctx, ok);
     CHECK(ctx, !compiled.bytecode.empty());
     if (!ok || compiled.bytecode.empty())
@@ -273,6 +281,100 @@ void TestHashInsertCompareExchangeDx11(test::TestContext& ctx)
 {
     RunGiUintPair(ctx, MakeHashInsertShader(), kGiHashTableSize, kGiHashThreads / 64u,
                   [&](const uint32_t* keys, const uint32_t* counts) { CheckHashTable(ctx, keys, counts); });
+}
+
+// Exercise the actual lookup math on planes of both signs, arbitrary slopes
+// and circular arcs. A parallel surface can carry the same encoded normal.
+void TestRcSurfaceTaps(test::TestContext& ctx)
+{
+    assets::ShaderAsset cs{};
+    cs.debugName = "RcSurfaceTapsCS";
+    cs.stage = assets::ShaderStage::Compute;
+    cs.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
+    cs.entryPoint = "main";
+    cs.sourceCode = R"(#include "radiance_cascades.hlsl"
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    const uint j = id.x;
+    const float size = 0.5f * float(1u << (j & 3u));
+    const float3 P = (float3(-11.0f, 4.0f, -7.0f) + frac(float(j) * float3(0.137f, 0.231f, 0.419f))) * size;
+    const float3 n = RcDirection(frac(float(j) * float2(0.618034f, 0.141421f)));
+    const float3 t = normalize(cross(n, abs(n.y) < 0.9f ? float3(0,1,0) : float3(1,0,0)));
+    const uint bucket = ScNormalBucket(n);
+    const int3 home = ScCellOf(P, bucket, size);
+    float total = 0.0f, local = 0.0f;
+    [unroll] for (uint i = 0u; i < 4u; ++i)
+    {
+        float w;
+        const int3 q = RcSurfaceTap(P, n, size, bucket, i, w);
+        total += w;
+        if (all(q == home)) local += w;
+    }
+    const float3 m = n * 0.8f + t * 0.6f;
+    const uint4 flat = uint4(asuint(P + size * t), ScOctEncode(n));
+    const uint4 layer = uint4(asuint(P + size * (t - n * 0.25f)), ScOctEncode(n));
+    const uint4 arc = uint4(asuint(P + size * (m - n)), ScOctEncode(m));
+    const uint4 opposite = uint4(asuint(P), ScOctEncode(-n));
+    gState[j] = abs(total - 1.0f) < 1e-5f && local >= 0.24999f ? 1u : 0u;
+    gWork[j] = RcSurfaceWeight(P, n, size, flat) == 1.0f &&
+               RcSurfaceWeight(P, n, size, arc) == 1.0f &&
+               RcSurfaceWeight(P, n, size, layer) == 0.0f &&
+               RcSurfaceWeight(P, n, size, opposite) == 0.0f ? 1u : 0u;
+}
+)";
+    RunGiUintPair(ctx, cs, 1024u, 16u, [&](const uint32_t* grid, const uint32_t* surface)
+    {
+        for (uint32_t i = 0; i < 1024u; ++i)
+        {
+            CHECK_EQ(ctx, grid[i], 1u);
+            CHECK_EQ(ctx, surface[i], 1u);
+        }
+    });
+}
+
+// Validate the shader's transition for different spacings and all axes.
+// The cache must have full remote lighting before it contributes to output.
+void TestAdaptiveFarGi(test::TestContext& ctx)
+{
+    assets::ShaderAsset cs{};
+    cs.debugName = "AdaptiveFarGiCS";
+    cs.stage = assets::ShaderStage::Compute;
+    cs.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
+    cs.entryPoint = "main";
+    cs.sourceCode = R"(#include "radiance_cascades.hlsl"
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    const uint i = id.x;
+    const float reach = RC_REACH * float(1u << (RC_LODS - 1u)) * (0.25f * float(1u + i / 256u));
+    const float x = float(i & 255u) * (1.0f / 200.0f);
+    const float d = x * reach;
+    const float blend = ScCacheWeight(d, reach);
+    const float remote = ScRemoteWeight(d, reach);
+    const bool metric = ScProbeDistance(float3(-d, 0, 0)) == d &&
+                        ScProbeDistance(float3(0, -0.5f * d, 0)) == d &&
+                        ScProbeDistance(float3(0, 0, d)) == d;
+    gState[i] = metric && (x > 0.5f || remote == 0.0f) && (blend == 0.0f || remote == 1.0f) &&
+                (x < 1.0f || blend == 1.0f) && ScCacheWeight(d, 0.0f) == 0.0f &&
+                ScRemoteWeight(d, 0.0f) == 0.0f && blend >= ScCacheWeight(d - reach * 0.005f, reach)
+                ? 1u : 0u;
+    const uint count = ScDirectPointCount(d, reach, 1024u, 32u, 0.0f);
+    gWork[i] = ScDirectPointCount(d, reach, 0u, 32u, 0.0f) == SC_DIRECT_POINTS &&
+               ScDirectPointCount(d, reach, 1024u, 32u, SC_CHANGE_EVIDENCE) == SC_DIRECT_POINTS &&
+               ScDirectPointCount(d, 0.0f, 1024u, 32u, 0.0f) == SC_DIRECT_POINTS &&
+               count > 0u && count <= SC_DIRECT_POINTS && (x < 1.0f || count == SC_DIRECT_POINTS / 2u) &&
+               (x > 0.5f || count == SC_DIRECT_POINTS) ? 1u : 0u;
+}
+)";
+    RunGiUintPair(ctx, cs, 1024u, 16u, [&](const uint32_t* weights, const uint32_t* counts)
+    {
+        for (uint32_t i = 0u; i < 1024u; ++i)
+        {
+            CHECK_EQ(ctx, weights[i], 1u);
+            CHECK_EQ(ctx, counts[i], 1u);
+        }
+    });
 }
 
 // Check the production ray prefix and sphere fold on WARP. Leaf slot 3 has
@@ -371,6 +473,249 @@ void main(uint3 id : SV_DispatchThreadID)
         CHECK_EQ(ctx, counts[1], 16u);
         CHECK_EQ(ctx, counts[2], 112u);
         CHECK_EQ(ctx, counts[3], 16u);
+    });
+}
+
+void TestCacheLightChanges(test::TestContext& ctx)
+{
+    namespace sc = engine::renderer::addons::surface_cache;
+    using Change = sc::CacheLightChange;
+    using Lights = sc::CacheLights;
+    engine::addons::lighting::LightingFrameData f;
+    Lights::Light sun{};
+    sun.entity = EntityID(1u);
+    sun.type = Lights::Type::Directional;
+    sun.color = Vec3(1.f);
+    sun.directionWorld = { 0.f, -1.f, 0.f };
+    auto point = sun;
+    point.entity = EntityID(2u);
+    point.type = Lights::Type::Point;
+    point.positionWorld = { 10.f, 2.f, 3.f };
+    point.range = 4.f;
+    f.lights = { sun, point };
+    const auto both = Lights::Capture(&f);
+    const auto diff = [&] { return Change::Compare(both, Lights::Capture(&f)); };
+    CHECK(ctx, diff().mode == Change::None);
+    std::swap(f.lights[0], f.lights[1]);
+    f.lights[0].directionWorld.x = 1.f; // irrelevant for points
+    f.lights[1].positionWorld.x = 1.f;  // irrelevant for directional lights
+    CHECK(ctx, diff().mode == Change::None);
+    f.lights[0].positionWorld.x += 0.1f;
+    CHECK(ctx, diff().mode == Change::Gradual);
+    f.lights[0].positionWorld.x = -20.f;
+    auto d = diff();
+    CHECK(ctx, d.mode == Change::Abrupt);
+    CHECK_EQ(ctx, d.oldArea.xyzr[0], 10.f);
+    CHECK_EQ(ctx, d.newArea.xyzr[0], -20.f);
+    f.lights[0].intensity = 0.f;
+    d = diff();
+    CHECK(ctx, d.mode == Change::Abrupt);
+    CHECK_EQ(ctx, d.oldArea.xyzr[3], 4.f);
+    CHECK_EQ(ctx, d.newArea.xyzr[3], 0.f);
+    f.lights.clear();
+    CHECK(ctx, diff().mode == Change::Unlit && diff().oldArea.xyzr[3] < 0.f);
+    point.type = Lights::Type::Spot;
+    f.lights = { point };
+    const auto spot = Lights::Capture(&f);
+    f.lights[0].spotOuter += 0.01f;
+    CHECK(ctx, Change::Compare(spot, Lights::Capture(&f)).mode == Change::Gradual);
+    f.lights.resize(engine::addons::lighting::kMaxLightsPerFrame);
+    for (auto& light : f.lights)
+        light.intensity = 0.f;
+    f.lights.push_back(sun);
+    CHECK_EQ(ctx, Lights::Capture(&f).count, 0u);
+}
+
+// Run the trace kernel's actual allocation helpers. Exercise a saturated
+// list, both parities of the pending queue and a partial final packet.
+void TestScRayDistribution(test::TestContext& ctx)
+{
+    assets::ShaderAsset cs{};
+    cs.debugName = "ScRayDistributionCS";
+    cs.stage = assets::ShaderStage::Compute;
+    cs.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
+    cs.entryPoint = "main";
+    cs.sourceCode = R"(#include "surface_cache_update.hlsl"
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    const uint r = id.x;
+    const uint2 full = ScRaySplit(119808u, 4344u, 879u, 32u);
+    if (r == 0u)
+    {
+        gCellKeys[0] = full.x;
+        gCellKeys[1] = full.y;
+        const uint2 spare = ScRaySplit(119808u, 3433u, 864u, 32u);
+        gCellKeys[2] = spare.x;
+        gCellKeys[3] = spare.y;
+        gCellKeys[4] = ScRaySplit(119808u, 5000u, 0u, 32u).x;
+        gCellKeys[5] = ScRaySplit(119808u, 0u, 32u, 32u).y;
+    }
+    // At higher pressure the visible gap rotates, leaving room for
+    // pending resolves. No cell may exceed 32 samples or miss both frames.
+    const uint2 crowded = ScRaySplit(1920u, 72u, 7u, 32u);
+    [unroll] for (uint j = 0u; j < 2u; ++j)
+    {
+        const uint ix = ScRayListIndex(r, j + 1u, 72u, 7u, 32u, crowded);
+        InterlockedAdd(gCellKeys[552u + j * 80u + min(ix, 79u)], 1u);
+    }
+    // 1920 rays, 60 visible, 7 hit cells. The reserve of 15 rays
+    // should cover two hit cells at a time and wrap after the seventh.
+    const uint2 small = ScRaySplit(1920u, 60u, 7u, 32u);
+    if (r >= small.x + small.y)
+        return;
+    [unroll] for (uint frame = 2u; frame < 10u; ++frame)
+    {
+        const uint ix = ScRayListIndex(r, frame, 60u, 7u, 32u, small);
+        InterlockedAdd(gCellKeys[8u + (frame - 2u) * 68u + min(ix, 67u)], 1u);
+    }
+}
+)";
+    RunGiUintPair(ctx, cs, 8u + 8u * 68u + 2u * 80u, 30u, [&](const uint32_t* result, const uint32_t*)
+    {
+        CHECK_EQ(ctx, result[0] + result[1], 119808u);
+        CHECK_EQ(ctx, result[1], 936u);
+        CHECK_EQ(ctx, result[2], 3433u * 32u);
+        CHECK_EQ(ctx, result[3], 864u * 8u);
+        CHECK_EQ(ctx, result[4], 119808u);
+        CHECK_EQ(ctx, result[5], 256u);
+        uint32_t seen[2]{};
+        for (uint32_t i = 0u; i < 8u; ++i)
+        {
+            const uint32_t* counts = result + 8u + i * 68u;
+            uint32_t sum = 0u, hits = 0u, resolved = 0u;
+            for (uint32_t j = 0u; j < 60u; ++j)
+            {
+                CHECK(ctx, counts[j] == 31u || counts[j] == 32u);
+                sum += counts[j];
+            }
+            for (uint32_t j = 0u; j < 7u; ++j)
+            {
+                const uint32_t n = counts[60u + j];
+                CHECK(ctx, n <= 8u);
+                hits += n;
+                if (n > 0u)
+                {
+                    ++resolved;
+                    seen[i % 2u] |= 1u << j;
+                }
+            }
+            CHECK_EQ(ctx, sum + hits, 1920u);
+            CHECK_EQ(ctx, hits, 15u);
+            CHECK_EQ(ctx, resolved, 2u);
+            CHECK_EQ(ctx, counts[67], 0u);
+        }
+        CHECK_EQ(ctx, seen[0], 127u);
+        CHECK_EQ(ctx, seen[1], 127u);
+        const uint32_t* first = result + 8u + 8u * 68u;
+        uint32_t refreshed = 0u;
+        for (uint32_t j = 0u; j < 72u; ++j)
+        {
+            CHECK(ctx, first[j] <= 32u && first[j + 80u] <= 32u);
+            CHECK(ctx, first[j] + first[j + 80u] > 0u);
+            refreshed += first[j] > 0u ? 1u : 0u;
+        }
+        CHECK_EQ(ctx, refreshed, 63u);
+        CHECK_EQ(ctx, first[79], 0u);
+        CHECK_EQ(ctx, first[159], 0u);
+    });
+}
+
+// Exercise the actual SM5 lookup at both boundaries of every interval,
+// including non-power-of-two lists and a weight lost in float addition.
+void TestRcLightCdf(test::TestContext& ctx)
+{
+    assets::ShaderAsset cs{};
+    cs.debugName = "RcLightCdfCS";
+    cs.stage = assets::ShaderStage::Compute;
+    cs.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
+    cs.entryPoint = "main";
+    cs.sourceCode = R"(#include "radiance_cascades.hlsl"
+[numthreads(1, 1, 1)]
+void main()
+{
+    [loop] for (uint e = 0u; e < 64u; ++e)
+    {
+        const uint at = RC_EMITTER_LIST + e * RC_EMITTER_WORDS;
+        gWork[at + 1u] = asuint(e == 5u ? 1e-10f : 1.0f);
+        gWork[at + 6u] = asuint(100.0f);
+        gWork[at + 16u] = asuint(1.0f);
+    }
+    gWork[RcInfo(0u, 0u)] = 32u;
+    gState[0] = RcBuildLightCdf(0u, 64u, float3(0,0,100), 0.5f) == 0.0f ? 1u : 0u;
+    gState[1] = RcBuildLightCdf(1u, 64u, float3(0,0,0), 0.5f) == 0.0f ? 1u : 0u;
+    [loop] for (uint count = 8u; count <= 64u; ++count)
+    {
+        const float scale = RcBuildLightCdf(0u, count, float3(0,0,0), 0.5f);
+        gWork[RcLightWord(0u, 63u)] = asuint(scale);
+        uint begin = 0u;
+        bool ok = scale > 0.0f && RcLightScale(0u, count) == scale && RcLightScale(0u, 7u) == 0.0f;
+        [loop] for (uint i = 0u; i < count; ++i)
+        {
+            const uint end = RcLightEnd(0u, i, count, scale);
+            float a, b;
+            const uint first = RcPickLight(0u, count, scale, float(begin) / RC_LIGHT_TICKS, a);
+            const uint last = RcPickLight(0u, count, scale, float(end - 1u) / RC_LIGHT_TICKS, b);
+            ok = ok && first == i && last == i && end > begin && a == b && a * RC_LIGHT_TICKS == float(end - begin);
+            begin = end;
+        }
+        gState[count] = ok && begin == RC_LIGHT_TICKS ? 1u : 0u;
+    }
+}
+)";
+    RunGiUintPair(ctx, cs, 320u * 1024u, 1u, [&](const uint32_t* result, const uint32_t*)
+    {
+        CHECK_EQ(ctx, result[0], 1u);
+        CHECK_EQ(ctx, result[1], 1u);
+        for (uint32_t count = 8u; count <= 64u; ++count)
+            CHECK_EQ(ctx, result[count], 1u);
+    });
+}
+
+// Distinguish the two origins in the production MIS density. The first
+// light is 2 m from the ray and 1 m from the aimed origin, the others
+// 4 m and 3 m respectively. Keep the box term constant in both cases.
+void TestRcShortListDensity(test::TestContext& ctx)
+{
+    assets::ShaderAsset cs{};
+    cs.debugName = "RcShortListDensityCS";
+    cs.stage = assets::ShaderStage::Compute;
+    cs.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
+    cs.entryPoint = "main";
+    cs.sourceCode = R"(#include "radiance_cascades.hlsl"
+[numthreads(1, 1, 1)]
+void main()
+{
+    [loop] for (uint i = 0u; i < 8u; ++i)
+    {
+        const uint at = RC_EMITTER_LIST + i * RC_EMITTER_WORDS;
+        gWork[at + 1u] = asuint(1.0f);
+        gWork[at + 6u] = asuint(i == 0u ? 2.0f : 4.0f);
+        gWork[at + 7u] = gWork[at + 11u] = gWork[at + 15u] = asuint(0.5f);
+        gWork[at + 16u] = asuint(6.0f);
+    }
+    const float3 o = float3(0,0,0);
+    const float3 d = float3(0,0,1);
+    // With fewer than eight emitters even a leftover table must be ignored.
+    [loop] for (uint count = 1u; count <= 8u; ++count)
+    {
+        gWork[RC_EMITTER_COUNT] = count;
+        gWork[RcLightWord(0u, 63u)] = asuint(count < 8u ? 1.0f : 0.0f);
+        gState[count] = asuint(RcAimedDensity(0u, o, d, 0u, d, d));
+    }
+}
+)";
+    RunGiUintPair(ctx, cs, 320u * 1024u, 1u, [&](const uint32_t* result, const uint32_t*)
+    {
+        constexpr float boxPdf = (1.5f * 1.5f + 2.5f * 2.5f) / 6.f;
+        for (uint32_t count = 1u; count <= 8u; ++count)
+        {
+            float density;
+            std::memcpy(&density, &result[count], sizeof(density));
+            const float ratio = count < 8u ? 4.f : 9.f;
+            const float expected = boxPdf * ratio / (ratio + static_cast<float>(count - 1u));
+            CHECK(ctx, std::abs(density - expected) < 1e-5f);
+        }
     });
 }
 
@@ -1939,8 +2284,7 @@ void TestSurfaceCacheShadersCompile(test::TestContext& ctx)
         shader.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
         shader.entryPoint = "main";
         shader.sourceCode = entry.source;
-        for (const assets::ShaderTargetProfile target : { assets::ShaderTargetProfile::DirectX11_SM5,
-                                                          assets::ShaderTargetProfile::Vulkan_SPIRV })
+        for (const auto target : test::kShaderTargets)
         {
             if (target == assets::ShaderTargetProfile::Vulkan_SPIRV && !haveDxc)
             {
@@ -4680,11 +5024,13 @@ void RunSurfaceCacheFurnace(test::TestContext& ctx, uint32_t rayBudget, uint32_t
         return;
 
     // The kernels of the add-on, compiled with FXC.
-    enum { kBegin = 0, kRegister, kTrace, kResolve, kAge, kMaterial, kPending, kKernels };
+    using Kernels = sc::SurfaceCacheGpuResources;
+    enum { kBegin = 0, kRegister, kTrace, kResolve, kAge, kMaterial, kPending,
+           kRelight = Kernels::kPendingRelight, kKernels = kRelight + 1 };
     ComPtr<ID3D11ComputeShader> kernels[kKernels];
     for (int k = 0; k < kKernels; ++k)
     {
-        if (k == kMaterial)
+        if (k == kMaterial || (k > kPending && (k != kRelight || !fixedCamera)))
             continue;
         assets::ShaderAsset cs{};
         cs.debugName = sc::kCacheKernelNames[k];
@@ -4975,6 +5321,64 @@ void RunSurfaceCacheFurnace(test::TestContext& ctx, uint32_t rayBudget, uint32_t
             CHECK(ctx, backMean < 1e-4);
     }
     CHECK_EQ(ctx, full, 0u);
+
+    if (checkAnchor)
+    {
+        // Two occupied slots with no pending work. Relighting must reach the
+        // dormant near slot, leave the distant one alone and preserve geometry.
+        const auto upload = [&](int index, const void* data, uint32_t bytes)
+        {
+            D3D11_BOX box{ 0, 0, 0, bytes, 1, 1 };
+            command->UpdateSubresource(grid[index].Get(), 0u, &box, data, 0u, 0u);
+        };
+        const uint32_t keys[] = { 42u, 43u };
+        const uint32_t sampleCells[] = { 0u, 0u, 0u, 512u, 0u, 0u, 0u, 512u };
+        const float anchors[] = { 0, 0, 0, 0, 100, 0, 0, 0 };
+        constexpr uint32_t words = sc::SurfaceCacheGrid::kAccumWords;
+        uint32_t accum[2 * words]{};
+        accum[11] = 77u;
+        accum[12] = accum[words + 12] = 0x81000000u;
+        upload(0, keys, sizeof(keys));
+        upload(1, sampleCells, sizeof(sampleCells));
+        upload(2, anchors, sizeof(anchors));
+        upload(4, accum, sizeof(accum));
+        const UINT zero[4]{};
+        command->ClearUnorderedAccessViewUint(gridViews[6].Get(), zero);
+        c.capacityMask = 1u;
+        c.materialIndex = sc::CacheLightChange::Unlit;
+        c.albedoFactor[0] = c.albedoFactor[1] = c.albedoFactor[2] = 0.f;
+        c.albedoFactor[3] = 2.f;
+        c.rayLength = 10.f;
+        command->UpdateSubresource(params.Get(), 0u, nullptr, &c, 0u, 0u);
+        command->CSSetShader(kernels[kRelight].Get(), nullptr, 0u);
+        command->Dispatch(1u, 1u, 1u);
+        const auto read = [&](int index, uint32_t* values, uint32_t bytes)
+        {
+            D3D11_BUFFER_DESC desc{};
+            desc.ByteWidth = bytes;
+            desc.Usage = D3D11_USAGE_STAGING;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            ComPtr<ID3D11Buffer> buffer;
+            if (FAILED(device->CreateBuffer(&desc, nullptr, &buffer)))
+                return false;
+            D3D11_BOX box{ 0, 0, 0, bytes, 1, 1 };
+            command->CopySubresourceRegion(buffer.Get(), 0u, 0u, 0u, 0u, grid[index].Get(), 0u, &box);
+            D3D11_MAPPED_SUBRESOURCE mapped{};
+            if (FAILED(command->Map(buffer.Get(), 0u, D3D11_MAP_READ, 0u, &mapped)))
+                return false;
+            std::memcpy(values, mapped.pData, bytes);
+            command->Unmap(buffer.Get(), 0u);
+            return true;
+        };
+        uint32_t result[8]{};
+        CHECK(ctx, read(1, result, sizeof(result)));
+        CHECK(ctx, read(4, accum, sizeof(accum)));
+        CHECK_EQ(ctx, result[3], 0u);
+        CHECK_EQ(ctx, result[7], 512u);
+        CHECK_EQ(ctx, accum[11], 77u);
+        CHECK_EQ(ctx, accum[12], 1u << 27u);
+        CHECK_EQ(ctx, accum[words + 12], 0x81000000u);
+    }
 #else
     (void)ctx;
     (void)rayBudget;
@@ -6266,8 +6670,14 @@ int RunGiTests()
          .Add("Contact shadows: screen, hybrid and ray on WARP", TestContactShadowModesOnWarp)
          .Add("Scene BVH timings (1000 / 10000 instances)", TestSceneBvhTimings)
          .Add("Surface cache shaders compile for DX11 and Vulkan", TestSurfaceCacheShadersCompile)
+         .Add("Surface cache: light changes and packed prefix", TestCacheLightChanges)
+         .Add("Surface cache: bounded hit refresh and rotation", TestScRayDistribution)
+         .Add("Radiance cascades: surface taps on slopes and arcs", TestRcSurfaceTaps)
+         .Add("Radiance cascades: adaptive far GI and transition", TestAdaptiveFarGi)
          .Add("Radiance cascades: ray prefixes and hemisphere bins", TestRcRayRanges)
          .Add("Radiance cascades: adaptive emitter quadrants and MIS density", TestRcEmitterSampling)
+         .Add("Radiance cascades: adaptive light CDF, fallback and probability mass", TestRcLightCdf)
+         .Add("Radiance cascades: short-list MIS origin and adaptive fallback", TestRcShortListDensity)
          .Add("Radiance cascades: sizes match the shader, memory bounded", TestRadianceCascadesSizes)
          .Add("Surface cache trace kernel on WARP against the CPU BVH", TestSurfaceCacheTraceOnWarp)
          .Add("Scene BVH alpha test: CPU, wide and WARP against brute force", TestSceneBvhAlphaTest)

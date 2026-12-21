@@ -13,6 +13,7 @@
 // graph; switching it off releases every GPU object again.
 // =============================================================================
 #include "addons/scene_bvh/SceneBvhFeature.hpp"
+#include "SurfaceCacheLights.hpp"
 #include "renderer/FrameRingBuffer.hpp"
 #include "renderer/IDevice.hpp"
 #include "renderer/RenderFrameConstants.hpp"
@@ -160,7 +161,7 @@ struct SurfaceCacheConstants
     float    gatherMaxRayRadiance = 1e30f;   // final gather: bound of a ray's radiance (Lumen MaxRayIntensity / exposure)
     float    gatherPlaceSpacing = 0.0f;    // adaptive probe placement: the grid of this pass (0 = clear the lists)
     uint32_t gatherProbeSpacing = 16u;     // pixels per screen probe tile (SC_PROBE_SPACING)
-    float    gatherPad = 0.0f;
+    float    probeReach = 0.0f;          // XZ extent of the external gather, half that vertically
     // Far shadows (surface_cache_far_shadow.hlsl): the light's shadow distance
     // and strength (also when its cascades have nothing to draw this frame).
     float    farShadowDistance = 0.0f;
@@ -218,6 +219,7 @@ struct SurfaceCacheBenchPass
 // import, doc/PLAN_GI.md finding 5).
 struct SurfaceCacheGrid
 {
+    CacheLights previousLights{};
     static constexpr uint32_t kCapacity = 1u << 18u;   // slots (power of two)
     static constexpr uint32_t kMaxDirtyBoxes = 64u;
     static constexpr uint32_t kDirtyBoxFloats = 12u;   // three float4 per box (CollectDirtyBoxes)
@@ -425,7 +427,8 @@ struct SurfaceCacheGpuResources
     std::array<ShaderHandle, kGatherPassCount * 2u>   psGather{};
     std::array<PipelineHandle, kGatherPassCount * 2u> gatherPipelines{};
     // Radiance cache kernels (shaders/surface_cache_update.hlsl).
-    enum CacheKernel : uint32_t { kBegin = 0, kRegister, kTrace, kResolve, kAge, kMaterial, kPending, kRegisterOpaque, kTraceOpaque, kCacheKernelCount };
+    enum CacheKernel : uint32_t { kBegin = 0, kRegister, kTrace, kResolve, kAge, kMaterial, kPending, kRegisterOpaque, kTraceOpaque,
+                                  kPendingRelight, kResolveUnlit, kCacheKernelCount };
     std::array<ShaderHandle, kCacheKernelCount>   cacheShaders{};
     std::array<PipelineHandle, kCacheKernelCount> cachePipelines{};
     SurfaceCacheMaterialTable materials;

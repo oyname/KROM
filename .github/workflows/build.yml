@@ -1,5 +1,5 @@
-# KROM Engine — baut die Engine und laesst die Tests laufen (Windows, MSVC).
-# Vulkan und GLFW sind optional und werden hier ausgelassen (kein SDK noetig).
+# KROM Engine — baut die Engine und laesst die Tests laufen (Windows/MSVC und Linux/GCC).
+# Der Linux-Job baut auch den Vulkan-Editor mit GLFW.
 # Jolt Physics und miniaudio holt CMake per FetchContent.
 name: Build & Test
 
@@ -18,6 +18,34 @@ env:
   _CL_: /MP1
 
 jobs:
+  linux:
+    name: Linux (GCC, Vulkan, Debug)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build libglfw3-dev libvulkan-dev glslang-tools
+      - name: Install DXC for HLSL to SPIR-V tests
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o dxc.tar.gz https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2602.24/linux_dxc_2026_05_26.x86_64.tar.gz
+          echo "928b3e9986d11dc4279050e02340950c29bcbd1e5efb9d3ded9669dade37639d  dxc.tar.gz" | sha256sum --check
+          mkdir dxc
+          tar -xzf dxc.tar.gz -C dxc
+          ./dxc/bin/dxc --version
+          echo "DXC_PATH=$RUNNER_TEMP/dxc/bin/dxc" >> "$GITHUB_ENV"
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DKROM_BUILD_VULKAN=ON -DKROM_USE_GLFW=ON
+      - name: Build Vulkan editor and tests
+        run: cmake --build build --target krom_editor_vulkan krom_tests krom_addon_tests -j2
+      - name: Run tests
+        run: ctest --test-dir build --output-on-failure
+
   windows:
     name: Windows (MSVC, Debug)
     runs-on: windows-2022
