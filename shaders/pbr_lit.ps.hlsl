@@ -776,7 +776,8 @@ LocalProbeIBL localProbes;
             float3 prefilt  = SamplePrefilteredIBL(R, roughness);
             if (probeCount != 0u)
                 prefilt = localProbes.specular + prefilt * localProbes.remaining;
-            iblSpecularWeight = (F_a * brdfLut.x + F90 * brdfLut.y) * energyCompensation;
+            // The LUT already holds the Fresnel term over NoV (split sum): F0, not F_a.
+            iblSpecularWeight = (F0 * brdfLut.x + F90 * brdfLut.y) * energyCompensation;
             iblSpecular     = prefilt * iblSpecularWeight;
         }
     }
