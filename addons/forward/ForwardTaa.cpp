@@ -11,7 +11,10 @@
 #include "renderer/RenderExtractionContext.hpp"
 #include "renderer/RenderFrameConstants.hpp"
 #include "renderer/RenderFrameTypes.hpp"
+#include "renderer/RenderPassRegistry.hpp"
 #include "renderer/RenderRuntimeFrameBindings.hpp"
+#include "renderer/RenderWorldViews.hpp"
+#include "renderer/runtime/MaterialRuntimeBridge.hpp"
 #include "renderer/ShaderBindingModel.hpp"
 #include "renderer/ShaderCompiler.hpp"
 #include <algorithm>
@@ -23,6 +26,8 @@ namespace engine::renderer::addons::forward {
 namespace {
 
 constexpr const char* kTaaFrameDataName = "forward.taa";
+// Skinned vertices end with BoneWeight (RGBA32F) and BoneIndex (RGBA32U).
+constexpr uint32_t kSkinStreamBytes = 32u;
 // Views nobody extracted for this many extraction calls give their history back.
 constexpr uint32_t kViewIdleExtractions = 600u;
 constexpr uint32_t kConstantCopies = 4u;   // several views per frame, none waits for the last frame's copy
@@ -43,7 +48,7 @@ struct TaaConstants
     float historyValid = 0.0f;
     float currentWeight = kCurrentWeight;
     float varianceGamma = kVarianceGamma;
-    float pad = 0.0f;
+    float motionWritten = 0.0f;
 };
 static_assert(sizeof(TaaConstants) == 144u, "TaaConstants must match TaaParams in the resolve shader");
 
@@ -60,19 +65,20 @@ VSOutput main(uint id : SV_VertexID)
 )";
 
 // Resolve: this frame's colour blended into the reprojected history.
-//  - Motion comes from the scene depth and the two cameras (static scene);
-//    the depth nearest to the camera in 3 x 3 is used, so edges keep the
-//    motion of the object in front.
+//  - Motion comes from the scene depth and the two cameras, for moved objects
+//    from the motion target; the depth nearest to the camera in 3 x 3 is used,
+//    so edges keep the motion of the object in front.
 //  - The history is read with a Catmull-Rom filter (bilinear would blur a
 //    little more every frame) and clipped to the colours around the pixel
 //    (mean +- gamma * deviation, inside min/max), which removes what no longer
-//    belongs there: uncovered background, moved objects, changed light.
+//    belongs there: uncovered background, deformed meshes, changed light.
 //  - All colour maths runs in YCoCg scaled by 1 / (1 + luma), so one very
 //    bright pixel does not dominate the box or the blend.
 constexpr const char* kResolvePsHlsl = R"(
 Texture2D    tDepth   : register(t8);
 Texture2D    tColor   : register(t9);
 Texture2D    tHistory : register(t10);
+Texture2D    tMotion  : register(t11);   // moved objects, > 100 = none
 SamplerState sLinear  : register(s1);
 
 cbuffer PerFrame : register(b0)
@@ -87,7 +93,7 @@ cbuffer TaaParams : register(b3)
 {
     float4x4 taaCurrentViewProj;    // without the sub-pixel offset
     float4x4 taaPreviousViewProj;   // without the sub-pixel offset
-    float4   taaParams;             // x: history valid, y: weight of this frame, z: box width
+    float4   taaParams;             // x: history valid, y: weight of this frame, z: box width, w: motion target written
 };
 
 struct PSInput { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
@@ -200,7 +206,14 @@ float4 main(PSInput IN) : SV_TARGET
     const float4 clipLast = mul(taaPreviousViewProj, float4(positionWS, 1.0f));
     if (clipNow.w <= 1e-4f || clipLast.w <= 1e-4f)
         return current;
-    const float2 historyUv = uv - (UvOfClip(clipNow) - UvOfClip(clipLast));
+    float2 motion = UvOfClip(clipNow) - UvOfClip(clipLast);
+    if (taaParams.w > 0.5f)
+    {
+        const float2 objectMotion = tMotion.Load(int3(clamp(pixel + nearestOffset, int2(0, 0), maxPixel), 0)).rg;
+        if (objectMotion.x < 100.0f)
+            motion = objectMotion;
+    }
+    const float2 historyUv = uv - motion;
     if (any(historyUv < 0.0f) || any(historyUv > 1.0f))
         return current;
 
@@ -225,6 +238,121 @@ float4 main(PSInput IN) : SV_TARGET
 }
 )";
 
+// Moved objects once more: from where this frame's camera sees the surface to where
+// the last frame's camera saw it. Tested against the scene depth, which stays as it is.
+constexpr const char* kMotionVsHlsl = R"(
+#include "krom_platform.hlsl"
+
+cbuffer PerFrame : register(b0)
+{
+    float4x4 viewMatrix;
+    float4x4 projMatrix;
+    float4x4 viewProjMatrix;        // with this frame's sub-pixel offset, like the scene
+    float4x4 invViewProjMatrix;
+    float4   cameraPositionWS;
+};
+
+cbuffer TaaParams : register(b3)
+{
+    float4x4 taaCurrentViewProj;
+    float4x4 taaPreviousViewProj;
+    float4   taaParams;
+};
+
+struct MotionInstance
+{
+    float4x4 world;
+    float4x4 previousWorld;
+};
+KROM_BUFFER_SRV(StructuredBuffer<MotionInstance>, gMotion, 9);
+
+#ifndef __spirv__
+cbuffer MotionDraw : register(b1)   // SV_InstanceID counts from 0 on DX11
+{
+    uint4 motionFirstInstance;
+};
+#endif
+
+struct VSOutput
+{
+    float4 pos      : SV_POSITION;
+    float4 clipNow  : TEXCOORD0;
+    float4 clipLast : TEXCOORD1;
+};
+
+VSOutput Motion(float3 position, uint instanceId)
+{
+#ifdef __spirv__
+    const MotionInstance data = gMotion[instanceId];
+#else
+    const MotionInstance data = gMotion[motionFirstInstance.x + instanceId];
+#endif
+    const float4 now = mul(data.world, float4(position, 1.0f));
+    const float4 last = mul(data.previousWorld, float4(position, 1.0f));
+    VSOutput o;
+    o.pos = mul(viewProjMatrix, now);
+    // Depth of a point slightly nearer to the camera: the scene may show a finer or
+    // coarser level of the mesh (GPU-driven levels) than the one drawn here.
+    const float4 nearer = mul(viewProjMatrix, float4(lerp(now.xyz, cameraPositionWS.xyz, 0.004f), 1.0f));
+    if (nearer.w > 1e-4f && o.pos.w > 1e-4f)
+        o.pos.z = nearer.z / max(nearer.w, 1e-4f) * o.pos.w;
+    o.clipNow = mul(taaCurrentViewProj, now);
+    o.clipLast = mul(taaPreviousViewProj, last);
+    return o;
+}
+
+#ifdef KROM_SKINNED
+// Same palette and rules as skinned_shadow.vs.hlsl. This frame's pose for both ends:
+// only the movement of the whole object counts.
+KROM_BUFFER_SRV(StructuredBuffer<float4x4>, g_bonePalette, 13);
+
+float3 SkinPosition(float3 pos, uint4 idx, float4 w)
+{
+    uint count = 0u;
+    uint stride = 0u;
+    g_bonePalette.GetDimensions(count, stride);
+    if (!all(idx < uint4(count, count, count, count)))
+        return pos;
+    const float4 p = float4(pos, 1.0f);
+    return (w.x * mul(g_bonePalette[idx.x], p)
+          + w.y * mul(g_bonePalette[idx.y], p)
+          + w.z * mul(g_bonePalette[idx.z], p)
+          + w.w * mul(g_bonePalette[idx.w], p)).xyz;
+}
+
+VSOutput main(VK_LOC(0) float3 position : POSITION,
+              VK_LOC(7) float4 boneWeight : BLENDWEIGHT,
+              VK_LOC(8) uint4  boneIndex  : BLENDINDICES,
+              uint instanceId : SV_InstanceID)
+{
+    return Motion(SkinPosition(position, boneIndex, boneWeight), instanceId);
+}
+#else
+VSOutput main(VK_LOC(0) float3 position : POSITION, uint instanceId : SV_InstanceID)
+{
+    return Motion(position, instanceId);
+}
+#endif
+)";
+
+constexpr const char* kMotionPsHlsl = R"(
+struct PSInput
+{
+    float4 pos      : SV_POSITION;
+    float4 clipNow  : TEXCOORD0;
+    float4 clipLast : TEXCOORD1;
+};
+
+float2 main(PSInput IN) : SV_TARGET
+{
+    if (IN.clipNow.w <= 1e-4f || IN.clipLast.w <= 1e-4f)
+        return float2(1000.0f, 1000.0f);   // not in the last picture: no object motion
+    const float2 now = IN.clipNow.xy / max(IN.clipNow.w, 1e-4f);
+    const float2 last = IN.clipLast.xy / max(IN.clipLast.w, 1e-4f);
+    return float2(now.x - last.x, last.y - now.y) * 0.5f;   // clip to texture coordinates
+}
+)";
+
 constexpr const char* kCopyPsHlsl = R"(
 Texture2D tResolved : register(t8);
 struct PSInput { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
@@ -235,7 +363,8 @@ float4 main(PSInput IN) : SV_TARGET
 )";
 
 ShaderHandle CompileTaaShader(IDevice& device, assets::ShaderTargetProfile target,
-                              assets::ShaderStage stage, const char* source, const char* debugName)
+                              assets::ShaderStage stage, const char* source, const char* debugName,
+                              const char* define = nullptr)
 {
     assets::ShaderAsset asset{};
     asset.debugName      = debugName;
@@ -243,6 +372,8 @@ ShaderHandle CompileTaaShader(IDevice& device, assets::ShaderTargetProfile targe
     asset.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
     asset.entryPoint     = "main";
     asset.sourceCode     = source;
+    if (define)
+        asset.sourceCode = std::string("#define ") + define + "\n" + source;
 
     const ShaderStageMask stageMask = stage == assets::ShaderStage::Vertex
         ? ShaderStageMask::Vertex : ShaderStageMask::Fragment;
@@ -256,7 +387,7 @@ ShaderHandle CompileTaaShader(IDevice& device, assets::ShaderTargetProfile targe
     }
     if (!compiled.bytecode.empty())
         return device.CreateShaderFromBytecode(compiled.bytecode.data(), compiled.bytecode.size(), stageMask, debugName);
-    return device.CreateShaderFromSource(compiled.sourceText.empty() ? source : compiled.sourceText,
+    return device.CreateShaderFromSource(compiled.sourceText.empty() ? asset.sourceCode : compiled.sourceText,
                                          stageMask,
                                          compiled.entryPoint.empty() ? "main" : compiled.entryPoint.c_str(),
                                          debugName);
@@ -287,6 +418,17 @@ void ReleaseView(IDevice& device, TaaViewState& view)
             device.DestroyRenderTarget(target);
         target = RenderTargetHandle{};
     }
+    if (view.motion.IsValid())
+        device.DestroyRenderTarget(view.motion);
+    view.motion = RenderTargetHandle{};
+    for (TaaViewState::MotionBuffers& buffers : view.motionBuffers)
+    {
+        for (BufferHandle buffer : { buffers.instances, buffers.draws })
+            if (buffer.IsValid())
+                device.DestroyBuffer(buffer);
+        buffers = {};
+    }
+    view.tracker.Clear();
     view.width = 0u;
     view.height = 0u;
     view.historyValid = false;
@@ -308,7 +450,15 @@ bool EnsureViewTargets(IDevice& device, TaaViewState& view, uint32_t width, uint
         desc.debugName = i == 0u ? "ForwardTaa_History0" : "ForwardTaa_History1";
         view.history[i] = device.CreateRenderTarget(desc);
     }
-    if (!view.history[0].IsValid() || !view.history[1].IsValid())
+    RenderTargetDesc motionDesc{};
+    motionDesc.width = width;
+    motionDesc.height = height;
+    motionDesc.colorFormat = Format::RG16_FLOAT;
+    motionDesc.hasDepth = false;
+    motionDesc.hasColor = true;
+    motionDesc.debugName = "ForwardTaa_Motion";
+    view.motion = device.CreateRenderTarget(motionDesc);
+    if (!view.history[0].IsValid() || !view.history[1].IsValid() || !view.motion.IsValid())
     {
         Debug::LogError("ForwardTaa.cpp: history targets (%u x %u) could not be created", width, height);
         ReleaseView(device, view);
@@ -317,6 +467,198 @@ bool EnsureViewTargets(IDevice& device, TaaViewState& view, uint32_t width, uint
     view.width = width;
     view.height = height;
     return true;
+}
+
+// The moved objects of one frame.
+struct MotionInstance
+{
+    float world[16];
+    float previousWorld[16];
+};
+
+struct MotionDraws
+{
+    struct Draw
+    {
+        const DrawItem* item = nullptr;
+        uint32_t first = 0u;
+        uint32_t count = 0u;
+    };
+    std::vector<MotionInstance> instances;
+    std::vector<Draw> draws;
+};
+
+// Every opaque object is noted for the next frame, the moved ones are returned.
+MotionDraws CollectMotion(TaaViewState& view, const RenderQueue* queue)
+{
+    MotionDraws result;
+    view.tracker.BeginFrame();
+    if (!queue)
+        return result;
+    for (const DrawList& list : queue->GetLists())
+    {
+        if (list.passId != StandardRenderPasses::Opaque() && list.passId != StandardRenderPasses::AlphaCutout())
+            continue;
+        for (const DrawItem& item : list.items)
+        {
+            if (!item.hasGpuData())
+                continue;
+            const bool range = item.instanceCount > 1u &&
+                item.firstInstance <= queue->instanceObjectConstants.size() &&
+                item.instanceCount <= queue->instanceObjectConstants.size() - item.firstInstance &&
+                item.firstInstance <= queue->instanceEntities.size() &&
+                item.instanceCount <= queue->instanceEntities.size() - item.firstInstance;
+            if (!range && item.cbOffset >= queue->objectConstants.size())
+                continue;
+            const uint32_t first = static_cast<uint32_t>(result.instances.size());
+            for (uint32_t i = 0u; i < (range ? item.instanceCount : 1u); ++i)
+            {
+                const EntityID entity = range ? queue->instanceEntities[item.firstInstance + i] : item.entity;
+                const PerObjectConstants& object = range ? queue->instanceObjectConstants[item.firstInstance + i]
+                                                         : queue->objectConstants[item.cbOffset];
+                const float* previous = view.tracker.Track(entity, object.worldMatrix);
+                if (!previous)
+                    continue;
+                MotionInstance& instance = result.instances.emplace_back();
+                std::memcpy(instance.world, object.worldMatrix, sizeof(instance.world));
+                std::memcpy(instance.previousWorld, previous, sizeof(instance.previousWorld));
+            }
+            const uint32_t count = static_cast<uint32_t>(result.instances.size()) - first;
+            if (count != 0u)
+                result.draws.push_back({ &item, first, count });
+        }
+    }
+    return result;
+}
+
+bool EnsureMotionBuffer(IDevice& device, BufferHandle& buffer, uint32_t& capacity, uint32_t count, uint32_t stride,
+                        BufferType type, ResourceUsage usage, ResourceState state, const char* name)
+{
+    if (buffer.IsValid() && capacity >= count)
+        return true;
+    if (buffer.IsValid())
+        device.DestroyBuffer(buffer);
+    capacity = std::max({ 16u, count, capacity * 2u });
+    BufferDesc desc{};
+    desc.byteSize     = static_cast<uint64_t>(capacity) * stride;
+    desc.stride       = stride;
+    desc.type         = type;
+    desc.usage        = usage;
+    desc.access       = MemoryAccess::CpuWrite;
+    desc.initialState = state;
+    desc.debugName    = name;
+    buffer = device.CreateBuffer(desc);
+    if (!buffer.IsValid())
+        capacity = 0u;
+    return buffer.IsValid();
+}
+
+bool NeedsFirstInstanceConstant(IDevice& device)
+{
+    return device.GetShaderTargetProfile() != assets::ShaderTargetProfile::Vulkan_SPIRV;
+}
+
+bool UploadMotion(IDevice& device, TaaViewState& view, const MotionDraws& motion)
+{
+    TaaViewState::MotionBuffers& buffers =
+        view.motionBuffers[device.GetGpuTimestampFrameId() % TaaViewState::kMotionBufferFrames];
+    if (!EnsureMotionBuffer(device, buffers.instances, buffers.instanceCapacity,
+                            static_cast<uint32_t>(motion.instances.size()), sizeof(MotionInstance), BufferType::Structured,
+                            ResourceUsage::ShaderResource, ResourceState::ShaderRead, "ForwardTaa_MotionInstances"))
+        return false;
+    device.UploadBufferData(buffers.instances, motion.instances.data(), motion.instances.size() * sizeof(MotionInstance));
+    if (!NeedsFirstInstanceConstant(device))
+        return true;
+    if (!EnsureMotionBuffer(device, buffers.draws, buffers.drawCapacity, static_cast<uint32_t>(motion.draws.size()),
+                            kConstantBufferAlignment, BufferType::Constant, ResourceUsage::ConstantBuffer,
+                            ResourceState::ConstantBuffer, "ForwardTaa_MotionDraws"))
+        return false;
+    std::vector<uint8_t> bytes(motion.draws.size() * kConstantBufferAlignment, 0u);
+    for (size_t i = 0u; i < motion.draws.size(); ++i)
+        std::memcpy(bytes.data() + i * kConstantBufferAlignment, &motion.draws[i].first, sizeof(uint32_t));
+    device.UploadBufferData(buffers.draws, bytes.data(), bytes.size());
+    return true;
+}
+
+PipelineHandle MotionPipeline(IDevice& device, TaaGpuResources& res, uint32_t stride, bool skinned,
+                              const RasterizerState& material)
+{
+    const uint64_t key = (static_cast<uint64_t>(material.frontFace) << 48u) |
+                         (static_cast<uint64_t>(material.cullMode) << 40u) |
+                         (static_cast<uint64_t>(skinned) << 32u) | stride;
+    if (const auto it = res.motionPipelines.find(key); it != res.motionPipelines.end())
+        return it->second;
+    PipelineDesc desc{};
+    const ShaderHandle vs = skinned ? res.motionSkinnedVertexShader : res.motionVertexShader;
+    PipelineHandle pipeline;
+    if (vs.IsValid() && res.motionPixelShader.IsValid())
+    {
+        desc.shaderStages.push_back({ vs, ShaderStageMask::Vertex });
+        desc.shaderStages.push_back({ res.motionPixelShader, ShaderStageMask::Fragment });
+        desc.vertexLayout.bindings.push_back(VertexBinding{ 0u, stride, VertexInputRate::PerVertex });
+        desc.vertexLayout.attributes.push_back(VertexAttribute{ VertexSemantic::Position, Format::RGB32_FLOAT, 0u, 0u });
+        if (skinned)
+        {
+            desc.vertexLayout.attributes.push_back(VertexAttribute{
+                VertexSemantic::BoneWeight, Format::RGBA32_FLOAT, 0u, stride - kSkinStreamBytes });
+            desc.vertexLayout.attributes.push_back(VertexAttribute{
+                VertexSemantic::BoneIndex, Format::RGBA32_UINT, 0u, stride - kSkinStreamBytes + 16u });
+        }
+        desc.topology                 = PrimitiveTopology::TriangleList;
+        desc.colorFormat              = Format::RG16_FLOAT;
+        desc.depthFormat              = kSceneDepthFormat;
+        desc.sampleCount              = 1u;
+        desc.rasterizer.cullMode      = material.cullMode;
+        desc.rasterizer.frontFace     = material.frontFace;
+        desc.depthStencil.depthEnable = true;
+        desc.depthStencil.depthWrite  = false;
+        desc.depthStencil.depthFunc   = DepthFunc::LessEqual;
+        desc.debugName                = skinned ? "ForwardTaaMotionSkinned_Pipeline" : "ForwardTaaMotion_Pipeline";
+        pipeline = device.CreatePipeline(desc);
+    }
+    res.motionPipelines.emplace(key, pipeline);   // also a failure: not tried every frame
+    return pipeline;
+}
+
+void DrawMotion(ICommandList& cmd, IDevice& device, TaaGpuResources& res, const TaaViewState& view,
+                const MotionDraws& motion, const MaterialSystem* materials, BufferHandle perFrame, BufferHandle constants)
+{
+    const TaaViewState::MotionBuffers& buffers =
+        view.motionBuffers[device.GetGpuTimestampFrameId() % TaaViewState::kMotionBufferFrames];
+    const bool firstInstanceConstant = NeedsFirstInstanceConstant(device);
+    PipelineHandle bound;
+    for (size_t i = 0u; i < motion.draws.size(); ++i)
+    {
+        const MotionDraws::Draw& draw = motion.draws[i];
+        const DrawItem& item = *draw.item;
+        const bool skinned = item.boneBuffer.IsValid() && item.gpuVertexStride >= 12u + kSkinStreamBytes;
+        const MaterialRuntimeDesc* material =
+            materials ? MaterialRuntimeBridge::GetRuntimeDesc(*materials, item.material) : nullptr;
+        RasterizerState rasterizer{};
+        rasterizer.cullMode = CullMode::None;
+        if (material)
+            rasterizer = material->rasterizer;
+        const PipelineHandle pipeline = MotionPipeline(device, res, item.gpuVertexStride, skinned, rasterizer);
+        if (!pipeline.IsValid())
+            continue;
+        if (pipeline != bound)
+        {
+            cmd.SetPipeline(pipeline);
+            cmd.SetConstantBuffer(CBSlots::PerFrame, perFrame, ShaderStageMask::Vertex);
+            cmd.SetConstantBuffer(CBSlots::PerPass, constants, ShaderStageMask::Vertex);
+            cmd.SetShaderResource(BufSRVSlots::ObjectConstants, buffers.instances, ShaderStageMask::Vertex);
+            bound = pipeline;
+        }
+        if (skinned)
+            cmd.SetShaderResource(BufSRVSlots::BonePalette, item.boneBuffer, ShaderStageMask::Vertex);
+        if (firstInstanceConstant)
+            cmd.SetConstantBufferRange(CBSlots::PerObject,
+                BufferBinding{ buffers.draws, static_cast<uint32_t>(i) * kConstantBufferAlignment, kConstantBufferAlignment },
+                ShaderStageMask::Vertex);
+        cmd.SetVertexBuffer(0u, item.gpuVertexBuffer, 0u);
+        cmd.SetIndexBuffer(item.gpuIndexBuffer, true, 0u);
+        cmd.DrawIndexed(item.gpuIndexCount, draw.count, 0u, 0, firstInstanceConstant ? 0u : draw.first);
+    }
 }
 
 BufferHandle NextConstants(IDevice& device, TaaGpuResources& res, const TaaConstants& constants)
@@ -454,6 +796,28 @@ private:
 
 const char* TaaResolvePixelShaderHlsl() noexcept { return kResolvePsHlsl; }
 const char* TaaCopyPixelShaderHlsl() noexcept { return kCopyPsHlsl; }
+const char* TaaMotionVertexShaderHlsl() noexcept { return kMotionVsHlsl; }
+const char* TaaMotionPixelShaderHlsl() noexcept { return kMotionPsHlsl; }
+
+const float* TaaMotionTracker::Track(EntityID entity, const float* world)
+{
+    const size_t index = entity.Index();
+    if (!entity.IsValid() || !world)
+        return nullptr;
+    if (index >= m_entries.size())
+        m_entries.resize(std::max(index + 1u, m_entries.size() * 2u));
+    Entry& entry = m_entries[index];
+    if (entry.entity == entity.value && entry.frame == m_frame)
+        return entry.moved ? entry.previous : nullptr;
+    entry.moved = entry.entity == entity.value && entry.frame + 1u == m_frame &&
+                  std::memcmp(entry.world, world, sizeof(entry.world)) != 0;
+    if (entry.moved)
+        std::memcpy(entry.previous, entry.world, sizeof(entry.previous));
+    std::memcpy(entry.world, world, sizeof(entry.world));
+    entry.entity = entity.value;
+    entry.frame = m_frame;
+    return entry.moved ? entry.previous : nullptr;
+}
 
 bool EnsureTaaResources(IDevice& device, TaaGpuResources& res)
 {
@@ -464,6 +828,11 @@ bool EnsureTaaResources(IDevice& device, TaaGpuResources& res)
     res.vertexShader = CompileTaaShader(device, target, assets::ShaderStage::Vertex, kFullscreenVsHlsl, "ForwardTaaVS");
     res.resolveShader = CompileTaaShader(device, target, assets::ShaderStage::Fragment, kResolvePsHlsl, "ForwardTaaResolvePS");
     res.copyShader = CompileTaaShader(device, target, assets::ShaderStage::Fragment, kCopyPsHlsl, "ForwardTaaCopyPS");
+    // Without these, moved objects only lose their motion (DrawMotion skips them).
+    res.motionVertexShader = CompileTaaShader(device, target, assets::ShaderStage::Vertex, kMotionVsHlsl, "ForwardTaaMotionVS");
+    res.motionSkinnedVertexShader = CompileTaaShader(device, target, assets::ShaderStage::Vertex, kMotionVsHlsl,
+                                                     "ForwardTaaMotionSkinnedVS", "KROM_SKINNED");
+    res.motionPixelShader = CompileTaaShader(device, target, assets::ShaderStage::Fragment, kMotionPsHlsl, "ForwardTaaMotionPS");
     if (res.vertexShader.IsValid() && res.resolveShader.IsValid() && res.copyShader.IsValid())
     {
         res.resolvePipeline = CreateFullscreenPipeline(device, res.vertexShader, res.resolveShader,
@@ -491,9 +860,14 @@ void DestroyTaaResources(IDevice& device, TaaGpuResources& res)
         if (cb.IsValid())
             device.DestroyBuffer(cb);
     res.constants.clear();
+    for (auto& [key, pipeline] : res.motionPipelines)
+        if (pipeline.IsValid())
+            device.DestroyPipeline(pipeline);
+    res.motionPipelines.clear();
     for (PipelineHandle* pipeline : { &res.resolvePipeline, &res.copyPipeline })
         if (pipeline->IsValid()) { device.DestroyPipeline(*pipeline); *pipeline = {}; }
-    for (ShaderHandle* shader : { &res.vertexShader, &res.resolveShader, &res.copyShader })
+    for (ShaderHandle* shader : { &res.vertexShader, &res.resolveShader, &res.copyShader, &res.motionVertexShader,
+                                   &res.motionSkinnedVertexShader, &res.motionPixelShader })
         if (shader->IsValid()) { device.DestroyShader(*shader); *shader = {}; }
     res.attempted = false;
 }
@@ -538,9 +912,13 @@ void ExecuteTaa(const rendergraph::RGExecContext& ec, TaaGpuResources& res,
     std::memcpy(constants.currentViewProj, view.currentViewProj, sizeof(constants.currentViewProj));
     std::memcpy(constants.previousViewProj, view.previousViewProj, sizeof(constants.previousViewProj));
     constants.historyValid = view.historyValid ? 1.0f : 0.0f;
+    const MotionDraws motionDraws = CollectMotion(view, bindings.scene.renderQueue);
+    const bool motionReady = !motionDraws.draws.empty() && UploadMotion(device, view, motionDraws);
+    constants.motionWritten = motionReady ? 1.0f : 0.0f;
     const BufferHandle cb = NextConstants(device, res, constants);
     if (!cb.IsValid())
         return;
+    const TextureHandle motionTex = device.GetRenderTargetColorTexture(view.motion);
 
     const auto beginPass = [&](RenderTargetHandle target)
     {
@@ -554,7 +932,7 @@ void ExecuteTaa(const rendergraph::RGExecContext& ec, TaaGpuResources& res,
     };
     const auto unbind = [&]
     {
-        for (uint32_t slot : { TexSlots::PassSRV0, TexSlots::PassSRV1, TexSlots::PassSRV2 })
+        for (uint32_t slot : { TexSlots::PassSRV0, TexSlots::PassSRV1, TexSlots::PassSRV2, TexSlots::HistoryBuffer })
             cmd.SetShaderResource(slot, TextureHandle::Invalid(), ShaderStageMask::Fragment);
     };
 
@@ -562,7 +940,26 @@ void ExecuteTaa(const rendergraph::RGExecContext& ec, TaaGpuResources& res,
     // as render target (this pass is declared as its writer); it is read here
     // and written again below. Barriers come before the render pass (Vulkan),
     // textures are bound again inside it (DX11 unbinds them when a pass opens).
+    if (motionReady)
+    {
+        cmd.TransitionResource(motionTex, ResourceState::Unknown, ResourceState::RenderTarget);
+        ICommandList::RenderPassBeginInfo rp{};
+        rp.renderTarget = view.motion;
+        rp.depthTarget = hdrRT;
+        rp.readOnlyDepth = true;
+        rp.clearColor = true;
+        for (float& channel : rp.colorClear.color)
+            channel = 1000.0f;   // no object motion
+        rp.clearDepth = false;
+        cmd.BeginRenderPass(rp);
+        cmd.SetViewport(0.f, 0.f, static_cast<float>(width), static_cast<float>(height), 0.f, 1.f);
+        cmd.SetScissor(0, 0, width, height);
+        DrawMotion(cmd, device, res, view, motionDraws, bindings.material.materials,
+                   bindings.resources.perFrameCB, cb);
+        cmd.EndRenderPass();
+    }
     cmd.TransitionResource(depth, ResourceState::Unknown, ResourceState::ShaderRead);
+    cmd.TransitionResource(motionTex, ResourceState::Unknown, ResourceState::ShaderRead);
     cmd.TransitionResource(sourceTex, ResourceState::Unknown, ResourceState::ShaderRead);
     cmd.TransitionResource(lastTex, ResourceState::Unknown, ResourceState::ShaderRead);
     const auto bindResolveInputs = [&]
@@ -570,6 +967,7 @@ void ExecuteTaa(const rendergraph::RGExecContext& ec, TaaGpuResources& res,
         cmd.SetShaderResource(TexSlots::PassSRV0, depth, ShaderStageMask::Fragment);
         cmd.SetShaderResource(TexSlots::PassSRV1, sourceTex, ShaderStageMask::Fragment);
         cmd.SetShaderResource(TexSlots::PassSRV2, lastTex, ShaderStageMask::Fragment);
+        cmd.SetShaderResource(TexSlots::HistoryBuffer, motionTex, ShaderStageMask::Fragment);
     };
     bindResolveInputs();
     beginPass(view.history[next]);

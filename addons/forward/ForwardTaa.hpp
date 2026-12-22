@@ -4,10 +4,13 @@
 // Temporal anti-aliasing of the forward pipeline (PostAAMode::Taa): the camera
 // projection is shifted by a sub-pixel offset every frame, and a pass before
 // bloom blends the HDR image into a history that is reprojected with the scene
-// depth and the last frame's camera. Moving objects have no motion vectors yet;
-// the history is clipped to the colours around the pixel instead.
+// depth and the last frame's camera. Objects whose world matrix changed are drawn
+// once more into a motion target, so their history follows them; without any the
+// target is not touched. Deformation by bones is not part of the motion: there the
+// history is only clipped to the colours around the pixel.
 // =============================================================================
 #include "ForwardAntiAliasing.hpp"
+#include "core/Types.hpp"
 #include "renderer/RenderFeatureInterfaces.hpp"
 #include "renderer/RendererTypes.hpp"
 #include "rendergraph/RenderGraph.hpp"
@@ -24,6 +27,30 @@ namespace engine::rendergraph { struct RGExecContext; }
 
 namespace engine::renderer::addons::forward {
 
+// World matrices of the last resolved frame, per entity.
+class TaaMotionTracker
+{
+public:
+    void BeginFrame() noexcept { ++m_frame; }
+    // Notes the matrix (16 floats) of this frame. Returns the one of the last frame
+    // if the entity was drawn there and has moved since, else nullptr. The pointer
+    // holds until the next call. Several submeshes of an entity get the same answer.
+    [[nodiscard]] const float* Track(EntityID entity, const float* world);
+    void Clear() noexcept { m_entries.clear(); }
+
+private:
+    struct Entry
+    {
+        uint32_t entity = 0u;   // EntityID::value, with generation
+        uint32_t frame = 0u;
+        bool     moved = false;
+        float    world[16] = {};
+        float    previous[16] = {};
+    };
+    std::vector<Entry> m_entries;   // by entity index
+    uint32_t m_frame = 1u;
+};
+
 // History of one view (scene view, game view): two targets written in turn.
 struct TaaViewState
 {
@@ -38,6 +65,18 @@ struct TaaViewState
     float    currentViewProj[16] = {};
     float    previousViewProj[16] = {};
     uint32_t idleExtractions = 0u;
+    // Moved objects: screen-space motion of this frame (RG16F) and the buffers of the draws.
+    TaaMotionTracker tracker;
+    RenderTargetHandle motion;
+    struct MotionBuffers
+    {
+        BufferHandle instances;   // two matrices per moved instance
+        BufferHandle draws;       // DX11: first instance per draw (256 bytes each)
+        uint32_t instanceCapacity = 0u;
+        uint32_t drawCapacity = 0u;
+    };
+    static constexpr uint32_t kMotionBufferFrames = 3u;
+    MotionBuffers motionBuffers[kMotionBufferFrames];
 };
 
 // Frame data of a view that is resolved temporally this frame.
@@ -56,6 +95,10 @@ struct TaaGpuResources
     ShaderHandle copyShader;
     PipelineHandle resolvePipeline;   // -> history (RGBA16F, no depth)
     PipelineHandle copyPipeline;      // -> scene target (RGBA16F + D24S8)
+    ShaderHandle motionVertexShader;
+    ShaderHandle motionSkinnedVertexShader;
+    ShaderHandle motionPixelShader;
+    std::unordered_map<uint64_t, PipelineHandle> motionPipelines;   // by vertex stride, skinning and culling
     std::vector<BufferHandle> constants;
     uint32_t constantIndex = 0u;
     // Key: RenderView::sceneOutputRT (0 = the view drawn into the backbuffer).
@@ -68,6 +111,9 @@ struct TaaGpuResources
 // HLSL of the two pixel shaders (resolve, copy back), for tests.
 [[nodiscard]] const char* TaaResolvePixelShaderHlsl() noexcept;
 [[nodiscard]] const char* TaaCopyPixelShaderHlsl() noexcept;
+// Motion of moved objects; the vertex shader also with KROM_SKINNED.
+[[nodiscard]] const char* TaaMotionVertexShaderHlsl() noexcept;
+[[nodiscard]] const char* TaaMotionPixelShaderHlsl() noexcept;
 
 // Shaders and pipelines, created once. False: TAA stays off.
 bool EnsureTaaResources(IDevice& device, TaaGpuResources& res);

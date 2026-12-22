@@ -1509,15 +1509,19 @@ static void TestTaaRecipeAndShaders(test::TestContext& ctx)
             CHECK(ctx, order[n - 1u] < order[n]);
     }
 
-    const struct { const char* name; const char* source; } shaders[] = {
-        { "TaaResolvePS", TaaResolvePixelShaderHlsl() },
-        { "TaaCopyPS", TaaCopyPixelShaderHlsl() },
+    const std::string skinned = std::string("#define KROM_SKINNED\n") + TaaMotionVertexShaderHlsl();
+    const struct { const char* name; const char* source; assets::ShaderStage stage; } shaders[] = {
+        { "TaaResolvePS", TaaResolvePixelShaderHlsl(), assets::ShaderStage::Fragment },
+        { "TaaCopyPS", TaaCopyPixelShaderHlsl(), assets::ShaderStage::Fragment },
+        { "TaaMotionVS", TaaMotionVertexShaderHlsl(), assets::ShaderStage::Vertex },
+        { "TaaMotionSkinnedVS", skinned.c_str(), assets::ShaderStage::Vertex },
+        { "TaaMotionPS", TaaMotionPixelShaderHlsl(), assets::ShaderStage::Fragment },
     };
     for (const auto& shader : shaders)
     {
         assets::ShaderAsset ps{};
         ps.debugName = shader.name;
-        ps.stage = assets::ShaderStage::Fragment;
+        ps.stage = shader.stage;
         ps.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
         ps.entryPoint = "main";
         ps.sourceCode = shader.source;
@@ -1539,6 +1543,41 @@ static void TestTaaRecipeAndShaders(test::TestContext& ctx)
             CHECK(ctx, !artifact.bytecode.empty());
         }
     }
+}
+
+// Motion of objects under TAA: only an entity drawn in the last frame that moved
+// since has a last matrix, the same one for all its submeshes.
+static void TestTaaMotionTracker(test::TestContext& ctx)
+{
+    engine::renderer::addons::forward::TaaMotionTracker tracker;
+    const EntityID a = EntityID::Make(5u, 1u);
+    float world[16] = {};
+    world[12] = 1.f;
+    tracker.BeginFrame();
+    CHECK(ctx, tracker.Track(a, world) == nullptr);         // new
+    tracker.BeginFrame();
+    CHECK(ctx, tracker.Track(a, world) == nullptr);         // at rest
+    tracker.BeginFrame();
+    world[12] = 2.f;
+    for (int submesh = 0; submesh < 2; ++submesh)
+    {
+        const float* last = tracker.Track(a, world);
+        CHECK(ctx, last != nullptr && last[12] == 1.f);
+    }
+    tracker.BeginFrame();
+    CHECK(ctx, tracker.Track(a, world) == nullptr);         // stopped
+    tracker.BeginFrame();                                   // not drawn
+    tracker.BeginFrame();
+    world[12] = 3.f;
+    CHECK(ctx, tracker.Track(a, world) == nullptr);         // back in view: no last matrix
+    tracker.BeginFrame();
+    world[12] = 4.f;
+    CHECK(ctx, tracker.Track(EntityID::Make(5u, 2u), world) == nullptr);   // index used by a new entity
+    CHECK(ctx, tracker.Track(EntityID{}, world) == nullptr);
+    tracker.BeginFrame();
+    tracker.Clear();
+    world[12] = 5.f;
+    CHECK(ctx, tracker.Track(EntityID::Make(5u, 2u), world) == nullptr);
 }
 
 // SMAA 1x: the three pixel shaders compile for DX11 (FXC) and Vulkan (SPIR-V),
@@ -11226,6 +11265,7 @@ int RunRendererTests()
         .Add("Post-AA recipe", TestPostAARecipe)
         .Add("SMAA shaders and lookup textures", TestSmaaShadersAndLookupTextures)
         .Add("TAA recipe and shaders", TestTaaRecipeAndShaders)
+        .Add("TAA motion of moved objects", TestTaaMotionTracker)
         .Add("Auto-exposure settings", TestAutoExposureSettings)
         .Add("Auto-exposure scene keys", TestAutoExposureSceneJson)
         .Add("Colour grading constants", TestColorGradingConstants)
