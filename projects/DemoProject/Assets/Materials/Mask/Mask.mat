@@ -9,6 +9,7 @@ emissiveFactor 0 0 0
 metallicFactor 0.56
 roughnessFactor 0.5
 normalScale 0.994
+normalMapFormat opengl
 occlusionStrength 0.93
 baseColorTexture Textures/Color.png
 normalTexture Textures/normal_mask.png

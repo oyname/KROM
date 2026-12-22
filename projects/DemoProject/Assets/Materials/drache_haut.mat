@@ -10,6 +10,7 @@ emissiveFactor 0 0 0
 metallicFactor 0
 roughnessFactor 0.800000012
 normalScale 4
+normalMapFormat opengl
 occlusionStrength 1
 uvScale 2 2
 uvOffset 0 0
