@@ -189,12 +189,23 @@ bool KromSampleGI(float2 pixelPos, float3 positionWS, float3 normalWS, out float
 // probe/IBL); in an enclosed room the cache is dark and so is the reflection.
 // strength 0 leaves the reflection as it was. SSR replaces the base reflection
 // where it hits and is not affected.
-float KromGiSpecularScale(float3 giIrradiance, float3 baseIrradiance, float strength)
+// The probes of the GI differ from the IBL by up to about 20 % in the open. A mirror
+// showed that as patches and a vertical edge, since only the darker ones count. So
+// on smooth surfaces the reflection counts as not occluded from GI_SPECULAR_OPEN on;
+// up to GI_SPECULAR_OCCLUDED it follows the ratio as it is. Rough ones hide the
+// patches and always follow it: the steeper curve would amplify the noise on walls.
+static const float GI_SPECULAR_OCCLUDED = 0.5f;
+static const float GI_SPECULAR_OPEN = 0.8f;
+static const float GI_SPECULAR_SMOOTH = 0.15f;   // roughness: full effect up to here,
+static const float GI_SPECULAR_ROUGH = 0.35f;    // none from here on
+float KromGiSpecularScale(float3 giIrradiance, float3 baseIrradiance, float strength, float roughness)
 {
     const float3 luma = float3(0.2126f, 0.7152f, 0.0722f);
     const float base = dot(baseIrradiance, luma);
     const float ratio = base > 1e-5f ? saturate(dot(giIrradiance, luma) / base) : 1.0f;
-    return lerp(1.0f, ratio, saturate(strength));
+    const float open = smoothstep(GI_SPECULAR_OCCLUDED, GI_SPECULAR_OPEN, ratio) *
+                       (1.0f - smoothstep(GI_SPECULAR_SMOOTH, GI_SPECULAR_ROUGH, roughness));
+    return lerp(1.0f, lerp(ratio, 1.0f, open), saturate(strength));
 }
 
 // Debug view colour of the coverage: green = cache, red = far field, blue = not applied.

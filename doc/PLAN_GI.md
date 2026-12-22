@@ -960,6 +960,11 @@ Zweiter Nachtrag (2026-11-26): Spiegelungen mit GI dämpfen
   1. Wirkt auf `iblSpecular` (IBL und Probes) und die Clearcoat-Spiegelung; SSR nicht (ersetzt
   die Basisspiegelung, wo es trifft). Im Freien stimmen beide überein (das Fernfeld des Caches
   ist dieselbe Probe/IBL), in geschlossenen Räumen geht die Spiegelung mit dem Cache gegen 0.
+- Nachtrag 2026-12-22, nur glatte Flächen (Rauheit bis 0,15, auslaufend bis 0,35): Ab 80 % der Irradiance (`GI_SPECULAR_OPEN`) wird nicht mehr gedämpft, bis 50 %
+  (`GI_SPECULAR_OCCLUDED`) gilt das Verhältnis unverändert, dazwischen weicher Übergang. Die Sonden der Radiance
+  Cascades weichen auch im Freien um bis zu rund 20 % von der IBL ab. Weil nur dunklere Werte zählten, zeigte die
+  glatte Kugel in Level 3 Flecken und eine senkrechte Kante. Auf rauen Wänden bleibt alles wie zuvor; dort
+  verstärkte die steilere Kurve das Restflimmern (Room 2, ruhig: 0,44 statt 0,38).
 - Debug-Ansicht „Bild: Spiegelungs-Dämpfung“ (`giDebugView` 4). Test „GI dims the environment
   reflection“ (WARP, acht Fälle). Suite „GI“ 21/21.
 - Bilder im Raum des Nutzers mit **fester** Belichtung (in der Projektkopie umgestellt): mittlerer

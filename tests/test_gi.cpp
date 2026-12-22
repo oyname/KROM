@@ -6676,7 +6676,7 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
 
 
 // KromGiSpecularScale (pbr_gi.hlsl) on WARP: the environment reflection keeps
-// its strength where the GI matches the probe/IBL irradiance, follows the
+// its strength where the GI about matches the probe/IBL irradiance, follows the
 // ratio where the GI is darker, is never brightened, and strength 0 or a black
 // environment leave it alone.
 void TestGiSpecularScaleOnWarp(test::TestContext& ctx)
@@ -6687,26 +6687,27 @@ void TestGiSpecularScaleOnWarp(test::TestContext& ctx)
 struct Case { float4 gi; float4 base; };
 StructuredBuffer<Case> gCases : register(t0);
 RWStructuredBuffer<float> gOut : register(u0);
-[numthreads(8, 1, 1)]
+[numthreads(9, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
     const Case c = gCases[id.x];
-    gOut[id.x] = KromGiSpecularScale(c.gi.rgb, c.base.rgb, c.gi.w);
+    gOut[id.x] = KromGiSpecularScale(c.gi.rgb, c.base.rgb, c.gi.w, c.base.w);
 }
 )";
     struct Case { float gi[4]; float base[4]; };
-    // gi rgb + strength, base rgb; expected
-    const Case cases[8] = {
-        { { 1.f, 1.f, 1.f, 1.f }, { 1.f, 1.f, 1.f, 0.f } },        // equal -> 1
+    // gi rgb + strength, base rgb + roughness; expected
+    const Case cases[9] = {
+        { { 0.8f, 0.8f, 0.8f, 1.f }, { 1.f, 1.f, 1.f, 0.f } },     // smooth, about equal (noise of the probes) -> 1
         { { 0.25f, 0.25f, 0.25f, 1.f }, { 1.f, 1.f, 1.f, 0.f } },  // a quarter -> 0.25
         { { 0.f, 0.f, 0.f, 1.f }, { 2.f, 2.f, 2.f, 0.f } },        // dark room -> 0
-        { { 4.f, 4.f, 4.f, 1.f }, { 1.f, 1.f, 1.f, 0.f } },        // brighter -> 1
+        { { 0.8f, 0.8f, 0.8f, 1.f }, { 1.f, 1.f, 1.f, 0.6f } },    // the same on a rough surface -> 0.8
         { { 0.f, 0.f, 0.f, 0.f }, { 2.f, 2.f, 2.f, 0.f } },        // strength 0 -> 1
         { { 0.f, 0.f, 0.f, 0.5f }, { 2.f, 2.f, 2.f, 0.f } },       // strength 0.5 -> 0.5
-        { { 0.5f, 0.5f, 0.5f, 1.f }, { 0.f, 0.f, 0.f, 0.f } },     // black environment -> 1
+        { { 4.f, 4.f, 4.f, 1.f }, { 1.f, 1.f, 1.f, 0.6f } },       // brighter -> 1
         { { 0.f, 1.f, 0.f, 1.f }, { 0.f, 2.f, 0.f, 0.f } },        // luminance ratio -> 0.5
+        { { 0.5f, 0.5f, 0.5f, 1.f }, { 0.f, 0.f, 0.f, 0.f } },     // black environment -> 1
     };
-    const float expected[8] = { 1.f, 0.25f, 0.f, 1.f, 1.f, 0.5f, 1.f, 0.5f };
+    const float expected[9] = { 1.f, 0.25f, 0.f, 0.8f, 1.f, 0.5f, 1.f, 0.5f, 1.f };
 
     assets::ShaderAsset shader{};
     shader.debugName = "gi_specular_scale_test.cs";
@@ -6746,13 +6747,13 @@ void main(uint3 id : SV_DispatchThreadID)
     ComPtr<ID3D11UnorderedAccessView> uav;
     bool ok = SUCCEEDED(device->CreateBuffer(&desc, &init, &in)) &&
               SUCCEEDED(device->CreateShaderResourceView(in.Get(), nullptr, &srv));
-    desc.ByteWidth = 8u * sizeof(float);
+    desc.ByteWidth = 9u * sizeof(float);
     desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
     desc.StructureByteStride = sizeof(float);
     ok = ok && SUCCEEDED(device->CreateBuffer(&desc, nullptr, &out)) &&
          SUCCEEDED(device->CreateUnorderedAccessView(out.Get(), nullptr, &uav));
     D3D11_BUFFER_DESC stagingDesc{};
-    stagingDesc.ByteWidth = 8u * sizeof(float);
+    stagingDesc.ByteWidth = 9u * sizeof(float);
     stagingDesc.Usage = D3D11_USAGE_STAGING;
     stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     ok = ok && SUCCEEDED(device->CreateBuffer(&stagingDesc, nullptr, &staging));
@@ -6771,7 +6772,7 @@ void main(uint3 id : SV_DispatchThreadID)
     if (!mapped.pData)
         return;
     const float* result = static_cast<const float*>(mapped.pData);
-    for (int i = 0; i < 8; ++i)
+    for (int i = 0; i < 9; ++i)
     {
         if (std::fabs(result[i] - expected[i]) > 1e-4f)
             std::fprintf(stderr, "test_gi.cpp: specular scale case %d: %.5f, expected %.5f\n", i, result[i], expected[i]);

@@ -790,6 +790,7 @@ LocalProbeIBL localProbes;
     float giCoverage = 0.0f;
     const bool giApplied = KromSampleGI(IN.positionCS.xy, IN.positionWS, geomN, giIrradiance, giCoverage);
     float giSpecularScale = 1.0f;
+    float giCoatScale = 1.0f;
     if (giApplied)
     {
         // Same weight as the path it replaces: Lambert with kD under IBL, the
@@ -802,7 +803,8 @@ LocalProbeIBL localProbes;
         iblDiffuse = max(lerp(iblDiffuse, giDiffuseWeight * giIrradiance / PI, giStrength), 0.0f);
         // Where the cache sees less light than the probe/IBL path (an enclosed
         // room, under an overhang) the environment reflection is occluded alike.
-        giSpecularScale = KromGiSpecularScale(giIrradiance, giBaseIrradiance, giStrength);
+        giSpecularScale = KromGiSpecularScale(giIrradiance, giBaseIrradiance, giStrength, roughness);
+        giCoatScale = KromGiSpecularScale(giIrradiance, giBaseIrradiance, giStrength, coatRoughness);
         iblSpecular *= giSpecularScale;
     }
     // Clear coat: its own reflection on top, the base IBL attenuated by 1 - Fc.
@@ -873,7 +875,7 @@ LocalProbeIBL localProbes;
     // --- Direct Lighting ---
     // The coat reflection takes the same specular occlusion as the base; SSR
     // replaces only the base reflection (KromStoreSsrInputs below).
-    ambientIBL += coatIBL * (specularOcclusion * giSpecularScale);
+    ambientIBL += coatIBL * (specularOcclusion * giCoatScale);
 
     float3 totalDirectDiffuse  = float3(0.0f, 0.0f, 0.0f);
     float3 totalDirectSpecular = float3(0.0f, 0.0f, 0.0f);
