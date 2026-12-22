@@ -1056,6 +1056,7 @@ namespace engine::assets {
             else if (parts[0] == "specularFactor" && parts.size() >= 2) loaded.specularFactor = std::stof(parts[1]);
             else if (parts[0] == "alphaCutoff" && parts.size() >= 2) loaded.alphaCutoff = std::stof(parts[1]);
             else if (parts[0] == "normalScale" && parts.size() >= 2) loaded.normalScale = std::stof(parts[1]);
+            else if (parts[0] == "normalMapFormat" && parts.size() >= 2) loaded.normalMapOpenGL = parts[1] == "opengl";
             else if (parts[0] == "occlusionStrength" && parts.size() >= 2) loaded.occlusionStrength = std::stof(parts[1]);
             else if (parts[0] == "emissiveStrength" && parts.size() >= 2) loaded.emissiveStrength = std::stof(parts[1]);
             else if (parts[0] == "uvScale" && parts.size() >= 3)

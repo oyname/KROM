@@ -28,11 +28,12 @@ float3 KromGraphSafeNormal(float3 n)
     return len2 > 1e-12f ? n * rsqrt(len2) : float3(0.0f, 0.0f, 1.0f);
 }
 
+// A negative strength marks OpenGL maps (green up) and flips green.
 float3 KromGraphNormalStrength(float3 n, float strength)
 {
     n = KromGraphSafeNormal(n);
     // Slope scaling preserves the direction at strength one, including steep RNM results.
-    return KromGraphSafeNormal(float3(n.xy * strength, max(n.z, 1e-5f)));
+    return KromGraphSafeNormal(float3(n.xy * float2(abs(strength), strength), max(n.z, 1e-5f)));
 }
 
 // Build two UV frames on the same geometric plane. This rotates/mirrors each

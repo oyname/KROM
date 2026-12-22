@@ -768,7 +768,7 @@ RuntimeMaterialResult CreateRuntimeMaterialForMesh(
                             if (!srcMat->normalTexture.path.empty())
                             {
                                 if (const TextureHandle tex = LoadRuntimeTexture(ctx, PathFromUtf8(srcMat->normalTexture.path)); tex.IsValid())
-                                    builder.Normal(tex, srcMat->normalScale);
+                                    builder.Normal(tex, srcMat->PbrNormalStrength());
                             }
                             if (!srcMat->emissiveTexture.path.empty())
                             {
@@ -825,7 +825,7 @@ RuntimeMaterialResult CreateRuntimeMaterialForMesh(
     info.vertexLayout       = layout;
     info.baseColorFactor    = srcMat ? srcMat->baseColorFactor : kDefaultColor;
     info.roughnessFactor    = srcMat ? srcMat->roughnessFactor : 0.6f;
-    info.normalStrength     = srcMat ? srcMat->normalScale : 1.0f;
+    info.normalStrength     = srcMat ? srcMat->PbrNormalStrength() : 1.0f;
     info.specularStrength   = 0.3f;
     info.enableBaseColorMap = true;
     info.enableNormalMap    = hasLegacyNormalMap;

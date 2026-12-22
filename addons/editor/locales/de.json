@@ -998,6 +998,8 @@
   "material.specular": "Specular",
   "material.specular_tip": "Reflexionsstärke bei Nichtmetallen: 0 = aus, 0,5 = Standard (4 % F0), 1 = 8 % F0. Roughness steuert die Unschärfe. Metalle und Klarlack behalten ihre eigene Reflexion.",
   "material.normal_strength": "Normalenstärke",
+  "material.normal_opengl": "Normal-Map: OpenGL",
+  "material.normal_opengl_tip": "Für Normal-Maps im OpenGL-Format (Grün zeigt nach oben, z. B. aus Blender oder glTF). Aus = DirectX-Format. Wirken Vertiefungen wie Beulen, hier umschalten.",
   "material.occlusion": "Verdeckung",
   "material.clearcoat": "Klarlack",
   "material.clearcoat_strength": "Stärke",

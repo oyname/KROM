@@ -355,6 +355,7 @@ struct MaterialAsset : AssetBase
     MaterialTextureRef        occlusionTexture;
     MaterialTextureRef        emissiveTexture;
     float                     normalScale = 1.f;
+    bool                      normalMapOpenGL = false; // green points up (OpenGL, glTF); default: down (DirectX)
     float                     occlusionStrength = 1.f;
     math::Vec2                uvScale{1.f, 1.f};
     math::Vec2                uvOffset{0.f, 0.f};
@@ -375,7 +376,12 @@ struct MaterialAsset : AssetBase
         const float value = graph.ResolveValue(graph.specular, specularFactor, 1.f);
         return std::isfinite(value) ? std::clamp(value, 0.f, 1.f) : 0.5f;
     }
-    [[nodiscard]] float PbrNormalStrength() const { return graph.ResolveValue(graph.normalStrength, normalScale, 4.f); }
+    // Negative for OpenGL normal maps: the shaders flip green by the sign.
+    [[nodiscard]] float PbrNormalStrength() const
+    {
+        const float strength = graph.ResolveValue(graph.normalStrength, normalScale, 4.f);
+        return normalMapOpenGL ? -strength : strength;
+    }
     [[nodiscard]] float PbrOcclusion() const { return graph.ResolveValue(graph.occlusion, occlusionStrength, 4.f); }
     [[nodiscard]] float PbrEmissiveStrength() const { return graph.ResolveValue(graph.emissiveStrength, emissiveStrength, kHardScalarMaximum); }
 

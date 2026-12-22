@@ -57,6 +57,8 @@ inline std::string SerializeMaterialProperties(const assets::MaterialAsset& asse
     if (asset.templateName == "pbr-lit")
         out << "specularFactor " << asset.specularFactor << "\n";
     out << "normalScale " << asset.normalScale << "\n";
+    if (asset.normalMapOpenGL)
+        out << "normalMapFormat opengl\n";
     out << "occlusionStrength " << asset.occlusionStrength << "\n";
     out << "emissiveStrength " << asset.emissiveStrength << "\n";
         out << "uvScale " << asset.uvScale.x << " " << asset.uvScale.y << "\n";

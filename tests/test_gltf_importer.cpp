@@ -128,8 +128,8 @@ static void TestGltfImporterImportsPbrMaterials(test::TestContext& ctx)
         out <<
             "{\n"
             "  \"asset\": { \"version\": \"2.0\" },\n"
-            "  \"images\": [ { \"uri\": \"textures/base.png\" }, { \"uri\": \"textures/mr.png\" } ],\n"
-            "  \"textures\": [ { \"source\": 0 }, { \"source\": 1 } ],\n"
+            "  \"images\": [ { \"uri\": \"textures/base.png\" }, { \"uri\": \"textures/mr.png\" }, { \"uri\": \"textures/n.png\" } ],\n"
+            "  \"textures\": [ { \"source\": 0 }, { \"source\": 1 }, { \"source\": 2 } ],\n"
             "  \"materials\": [ {\n"
             "    \"name\": \"Paint\",\n"
             "    \"pbrMetallicRoughness\": {\n"
@@ -139,6 +139,7 @@ static void TestGltfImporterImportsPbrMaterials(test::TestContext& ctx)
             "      \"baseColorTexture\": { \"index\": 0 },\n"
             "      \"metallicRoughnessTexture\": { \"index\": 1 }\n"
             "    },\n"
+            "    \"normalTexture\": { \"index\": 2, \"scale\": 0.5 },\n"
             "    \"emissiveFactor\": [0.1, 0.2, 0.3],\n"
             "    \"alphaMode\": \"BLEND\",\n"
             "    \"doubleSided\": true\n"
@@ -162,6 +163,7 @@ static void TestGltfImporterImportsPbrMaterials(test::TestContext& ctx)
         CHECK(ctx, mat.alphaMode == MaterialAlphaMode::Blend);
         CHECK(ctx, mat.transparent);
         CHECK(ctx, mat.doubleSided);
+        CHECK(ctx, Near(mat.PbrNormalStrength(), -0.5f));   // glTF normal maps are OpenGL maps
         CHECK(ctx, mat.baseColorTexture.path.find("textures") != std::string::npos);
         CHECK(ctx, mat.metallicRoughnessTexture.path.find("mr.png") != std::string::npos);
     }

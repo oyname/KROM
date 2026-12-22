@@ -737,6 +737,7 @@ bool ParseEditorMaterialAssetSource(const std::string& source,
         else if (parts[0] == "specularFactor" && parts.size() >= 2) loaded.specularFactor = std::stof(parts[1]);
         else if (parts[0] == "alphaCutoff" && parts.size() >= 2) loaded.alphaCutoff = std::stof(parts[1]);
         else if (parts[0] == "normalScale" && parts.size() >= 2) loaded.normalScale = std::stof(parts[1]);
+        else if (parts[0] == "normalMapFormat" && parts.size() >= 2) loaded.normalMapOpenGL = parts[1] == "opengl";
         else if (parts[0] == "occlusionStrength" && parts.size() >= 2) loaded.occlusionStrength = std::stof(parts[1]);
         else if (parts[0] == "emissiveStrength" && parts.size() >= 2) loaded.emissiveStrength = std::stof(parts[1]);
         else if (parts[0] == "uvScale" && parts.size() >= 3) loaded.uvScale = { std::stof(parts[1]), std::stof(parts[2]) };
@@ -822,6 +823,7 @@ bool ParseEditorMaterialAssetSource(const std::string& source,
     outAsset.occlusionTexture         = std::move(loaded.occlusionTexture);
     outAsset.emissiveTexture          = std::move(loaded.emissiveTexture);
     outAsset.normalScale              = loaded.normalScale;
+    outAsset.normalMapOpenGL          = loaded.normalMapOpenGL;
     outAsset.occlusionStrength        = loaded.occlusionStrength;
     outAsset.uvScale                  = loaded.uvScale;
     outAsset.uvOffset                 = loaded.uvOffset;
@@ -2840,6 +2842,12 @@ bool DrawSurfaceScalars(EditorFrameContext& ctx, assets::MaterialAsset& asset, E
             scalarField(TranslateLabel("material.specular", "Specular").c_str(), asset.specularFactor, 1.f)) dirty = true;
         if ((supports("normalScale") || (isCustom && declared.count("normalStrength"))) &&
             scalarField(TranslateLabel("material.normal_strength", "Normal Strength"), asset.normalScale, 4.f)) dirty = true;
+        if (!isCustom)
+        {
+            if (value_ui::Checkbox(TranslateLabel("material.normal_opengl", "Normal Map: OpenGL").c_str(), &asset.normalMapOpenGL))
+                dirty = true;
+            ImGui::SetItemTooltip("%s", Translate("material.normal_opengl_tip"));
+        }
         if (supports("occlusionStrength") &&
             scalarField(TranslateLabel("material.occlusion", "Occlusion"), asset.occlusionStrength, 4.f)) dirty = true;
     }

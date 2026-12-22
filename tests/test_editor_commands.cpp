@@ -2484,6 +2484,8 @@ static void TestIndependentMaterialInstances(test::TestContext& ctx)
     asset.boxProjection = true;
     asset.boxTileSize = 0.5f;
     asset.clearcoatFactor = 0.75f;
+    asset.normalScale = 1.5f;
+    asset.normalMapOpenGL = true;
     asset.clearcoatRoughness = 0.25f;
 
     state.selectedMaterialAssetData = asset;
@@ -2523,6 +2525,12 @@ static void TestIndependentMaterialInstances(test::TestContext& ctx)
     CHECK_EQ(ctx, registry.materials.Get(other)->uvScale.x, 2.f);
 
     CHECK(ctx, !registry.materials.Get(other)->boxProjection);
+    // OpenGL normal maps reach the shaders as a negative strength; DirectX is the default and not written.
+    CHECK(ctx, registry.materials.Get(parsed)->normalMapOpenGL);
+    CHECK_EQ(ctx, registry.materials.Get(parsed)->PbrNormalStrength(), -1.5f);
+    CHECK(ctx, !registry.materials.Get(other)->normalMapOpenGL);
+    CHECK_EQ(ctx, registry.materials.Get(other)->PbrNormalStrength(), 1.f);
+    CHECK(ctx, assets::SerializeMaterialProperties(*registry.materials.Get(other)).find("normalMapFormat") == std::string::npos);
     // No clear coat keys: no layer, and a material without one writes none.
     CHECK_EQ(ctx, registry.materials.Get(other)->ClearcoatStrength(), 0.f);
     CHECK(ctx, assets::SerializeMaterialProperties(*registry.materials.Get(other)).find("clearcoat") == std::string::npos);

@@ -998,6 +998,8 @@
   "material.specular": "Specular",
   "material.specular_tip": "Reflection strength for non-metals: 0 = off, 0.5 = default (4% F0), 1 = 8% F0. Roughness controls blur. Metals and clear coat keep their own reflectance.",
   "material.normal_strength": "Normal Strength",
+  "material.normal_opengl": "Normal Map: OpenGL",
+  "material.normal_opengl_tip": "For normal maps in OpenGL format (green points up, e.g. from Blender or glTF). Off = DirectX format. Switch it when dents look like bumps.",
   "material.occlusion": "Occlusion",
   "material.clearcoat": "Clear coat",
   "material.clearcoat_strength": "Strength",

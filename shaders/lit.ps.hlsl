@@ -104,13 +104,13 @@ float3 SampleNormal(float2 uv, float3 baseNormalWS, float4 tangentWS, float3 pos
     float3 mapN;
 #ifdef KROM_MATERIAL_GRAPH
     if (KromGraphHasNormal())
-        mapN = KromGraphNormalStrength(KromGraphNormal(), normalStrength);
+        mapN = KromGraphNormalStrength(KromGraphNormal(), normalStrength);   // negative: OpenGL maps
     else
 #endif
     {
 #ifdef KROM_NORMAL_MAP
         mapN = SafeNormalize(normalMap.Sample(sLinear, uv).xyz * 2.0f - 1.0f);
-        mapN.xy *= normalStrength;
+        mapN.xy *= float2(abs(normalStrength), normalStrength);   // negative: OpenGL map, green up
         mapN.z = sqrt(saturate(1.0f - dot(mapN.xy, mapN.xy)));
         mapN = SafeNormalize(mapN);
 #else

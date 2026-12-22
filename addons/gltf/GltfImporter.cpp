@@ -316,6 +316,7 @@ assets::MaterialAsset ImportMaterial(const cgltf_material& mat,
     out.occlusionTexture = ImportTextureRef(mat.occlusion_texture, filePath);
     out.emissiveTexture = ImportTextureRef(mat.emissive_texture, filePath);
     out.normalScale = mat.normal_texture.scale;
+    out.normalMapOpenGL = !out.normalTexture.path.empty();   // fixed by the glTF spec: +Y up
     out.occlusionStrength = mat.occlusion_texture.scale;
     return out;
 }
