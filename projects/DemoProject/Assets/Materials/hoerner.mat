@@ -9,8 +9,7 @@ baseColorFactor 1 1 1 1
 emissiveFactor 0.00999999978 0.00999999978 0.00999999978
 metallicFactor 0.47299999
 roughnessFactor 0.472000003
-normalScale 4
-normalMapFormat opengl
+normalScale 1
 occlusionStrength 0
 emissiveStrength 1
 uvScale 5 5

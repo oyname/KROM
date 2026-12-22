@@ -9,8 +9,7 @@ baseColorFactor 0.279412001 0.258866996 0.258866996 0
 emissiveFactor 0 0 0
 metallicFactor 0
 roughnessFactor 0.649999976
-normalScale 1.95500004
-normalMapFormat opengl
+normalScale 1
 occlusionStrength 1.94700003
 emissiveStrength 1
 uvScale 1 1
@@ -23,5 +22,5 @@ normalTexture Textures/normal.png
 occlusionTexture 
 emissiveTexture 
 graphOutputs 3 0 1 0 0 0 0 0 0
-graphNode 1 0 0 0 1 1 1 7 209.5 "Textures/hoerner_normal.png" 0 1 1 0 0 0 0
+graphNode 1 0 0 0 1 1 1 7 209.5 "Textures/hoerner_normal.png" 0 8 8 0 0 0 0
 graphNode 3 0 0 0 1 1 1 12 2.5 "Textures/hoerner_albedo.png" 0 8 8 0 0 0 0
