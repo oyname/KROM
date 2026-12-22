@@ -136,6 +136,7 @@ int main()
         project.giGatherHistory = 23u;
         project.giStrength = 1.25f;
         project.giFarShadows = false;
+        project.giMovingReceiversOnly = true;
         project.giQuality = "very_high";
         project.giRayLength = 10.0f;
         project.giRayBudgetK = 64u;
@@ -144,15 +145,17 @@ int main()
         Krom::internal::ApplyProjectRenderSettings(render, project, true);
         const sc::SurfaceCacheSettings& gi = render.surfaceCacheResources->settings;
         check(gi.enabled && gi.apply && gi.finalGather && gi.probeSpacing == 8u && gi.gatherMaxHistory == 23u &&
-              gi.strength == 1.25f && !gi.farShadows && gi.rayLength == 10.0f && gi.rayBudget == 64000u &&
+              gi.strength == 1.25f && gi.movingReceiversOnly && !gi.farShadows && gi.rayLength == 10.0f && gi.rayBudget == 64000u &&
               gi.cellSize == 0.75f && gi.maxSamples == 512u &&
               gi.debugView == sc::SurfaceCacheDebugView::None,
               "project GI values reach the surface cache");
         check(!render.radianceCascades->settings.enabled && render.radianceCascades->settings.spacing == 0.5f,
               "screen probes: radiance cascades off, spacing kept");
         project.giGather = "cascades";
+        project.giMovingReceiversOnly = false;
         Krom::internal::ApplyProjectRenderSettings(render, project, true);
         check(render.radianceCascades->settings.enabled, "cascades gather");
+        check(!gi.movingReceiversOnly, "restore full GI for moving objects");
         check(Krom::internal::GetGlobalIlluminationEnabled(render), "GI switch reads the add-on");
         Krom::internal::SetQualityLevel(render, RenderQualityLevel::Medium, true, "Test");
         check(!Krom::internal::GetGlobalIlluminationEnabled(render), "Medium switches the GI off");

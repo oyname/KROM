@@ -137,6 +137,7 @@ void ApplyProjectRenderSettings(RenderSettingsState& render,
         gi.cellSize         = rendering.giCellSize;
         gi.maxSamples       = rendering.giCacheHistory;
         gi.farShadows       = rendering.giFarShadows;
+        gi.movingReceiversOnly = rendering.giMovingReceiversOnly;
         gi.gatherMaxHistory = rendering.giGatherHistory;
         gi.probeSpacing     = rendering.giQuality == "very_high" ? 8u : 16u;
         gi.strength         = rendering.giStrength;

@@ -1949,6 +1949,9 @@ static void DrawProjectRenderSettings(EditorFrameContext& ctx)
     // only its checks and debug views.
     SettingsToggleSection("##settings_gi", "gi.title", ICON_LC_LIGHTBULB, rendering.giEnabled, ctx.surfaceCacheAvailable, [&] {
         ImGui::PushID("gi");
+        value_ui::Checkbox(TranslateLabel("surface_cache.moving_receivers", "Moving objects receive GI only").c_str(),
+                           &rendering.giMovingReceiversOnly);
+        ImGui::SetItemTooltip("%s", Translate("surface_cache.moving_receivers_tip"));
         bool cascades = rendering.giGather != "screen_probes";
         if (value_ui::Checkbox(TranslateLabel("radiance_cascades.enabled", "Radiance cascades").c_str(), &cascades))
             rendering.giGather = cascades ? "cascades" : "screen_probes";

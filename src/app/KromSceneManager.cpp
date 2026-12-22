@@ -359,59 +359,7 @@ static void ResolveSerializedSceneAssetBindings(const SceneContext& ctx,
         ctx.assetRegistry,
         *ctx.world);
 
-    internal::ImportedMaterialCache importedMaterialCache;
-
-    for (const LPENTITY entity : loadedEntities)
-    {
-        if (!ctx.world->IsAlive(entity))
-            continue;
-
-        if (const auto* mesh = ctx.world->Get<engine::MeshComponent>(entity))
-        {
-            if (!mesh->mesh.IsValid() && mesh->meshAssetPath.empty())
-            {
-                const auto* name = ctx.world->Get<engine::NameComponent>(entity);
-                engine::Debug::LogWarning(
-                    "krom.h: Entity '%s' hat MeshComponent ohne meshAssetPath; "
-                    "alte meshHandle-Werte koennen in der Runtime nicht neu geladen werden",
-                    name ? name->name.c_str() : "<unnamed>");
-            }
-        }
-
-        // Erst GLB-Import-Materialien in Runtime-Materialien uebersetzen.
-        // DefaultLit greift nur, wenn danach immer noch kein Material existiert.
-        internal::ApplyImportedMeshMaterialsForEntity(ctx.materials, entity, importedMaterialCache);
-        internal::EnsureDefaultMaterialForEntity(ctx.materials, entity);
-        // "<model>#material/<n>" keys are no files: built from the model import.
-        internal::ApplyImportedMaterialKeysForEntity(ctx.materials, entity, importedMaterialCache);
-
-        auto* material = ctx.world->Get<engine::MaterialComponent>(entity);
-        if (!material)
-            continue;
-
-        if (!material->materialAssetPath.empty() &&
-            !internal::IsImportedMaterialKey(material->materialAssetPath, material->materialOverrideSource))
-        {
-            const LPMATERIAL assetMaterial = material->materialOverrideSource.empty()
-                ? Krom::LoadMaterial(material->materialAssetPath.c_str())
-                : ctx.assetPipeline->LoadMaterialSource(material->materialOverrideSource);
-            if (assetMaterial.IsValid())
-                material->material = internal::RealizeMaterialForEntity(ctx.materials, entity, assetMaterial);
-        }
-
-        for (engine::MaterialComponent::SlotOverride& slot : material->slotOverrides)
-        {
-            if (slot.materialAssetPath.empty() ||
-                internal::IsImportedMaterialKey(slot.materialAssetPath, slot.materialOverrideSource))
-                continue;
-
-            const LPMATERIAL assetMaterial = slot.materialOverrideSource.empty()
-                ? Krom::LoadMaterial(slot.materialAssetPath.c_str())
-                : ctx.assetPipeline->LoadMaterialSource(slot.materialOverrideSource);
-            if (assetMaterial.IsValid())
-                slot.material = internal::RealizeMaterialForEntity(ctx.materials, entity, assetMaterial);
-        }
-    }
+    ResolveRuntimeMaterialBindings(ctx.materials, loadedEntities);
 }
 
 static bool LoadComponentSerializedScene(const SceneContext& ctx,

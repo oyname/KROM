@@ -163,6 +163,7 @@ void SceneBvh::Clear()
     m_alphaUvs.clear();
     m_alphaUvOffset.clear();
     m_changes.clear();
+    m_movingCount = 0u;
     m_settlingInstances = 0u;
     m_lastUpdate = {};
     m_sahCostAtRebuild = 0.f;
@@ -171,6 +172,7 @@ void SceneBvh::Clear()
     {
         ++m_version;
         ++m_geometryVersion;
+        ++m_stationaryVersion;
         ++m_blasPoolVersion;
         ++m_alphaUvVersion;
     }
@@ -374,6 +376,7 @@ void SceneBvh::Update(const std::vector<SceneBvhInstanceDesc>& descs)
 
     bool structural = false;
     bool tableChanged = false;
+    bool stationaryChanged = false;
     uint32_t displaced = 0u;
     std::vector<uint32_t> moved;
     std::vector<InstanceState> added;
@@ -511,6 +514,8 @@ void SceneBvh::Update(const std::vector<SceneBvhInstanceDesc>& descs)
                 m_changes.push_back(change);
             if (s.unmovedUpdates >= kRestingFrames)
                 ++stats.restingChanged;
+            stationaryChanged |= !s.moving;
+            s.moving = true;
             s.unmovedUpdates = 0u;
             moved.push_back(index);
         }
@@ -519,6 +524,8 @@ void SceneBvh::Update(const std::vector<SceneBvhInstanceDesc>& descs)
             if (++s.unmovedUpdates == kRestingFrames)
             {
                 ++stats.restingChanged;
+                stationaryChanged |= s.moving;
+                s.moving = false;
                 tableChanged = true;
                 WriteGpuInstance(index);
             }
@@ -615,9 +622,15 @@ void SceneBvh::Update(const std::vector<SceneBvhInstanceDesc>& descs)
         ++m_geometryVersion;
     CompactBlasPoolIfWasteful();
     RebuildAlphaUvs();
+    if (structural || stationaryChanged)
+        ++m_stationaryVersion;
     m_settlingInstances = 0u;
+    m_movingCount = 0u;
     for (const InstanceState& s : m_instances)
+    {
         m_settlingInstances += s.unmovedUpdates < kRestingFrames ? 1u : 0u;
+        m_movingCount += s.moving ? 1u : 0u;
+    }
 
     stats.refitsSinceRebuild = m_refitsSinceRebuild;
     stats.sahCostAtRebuild = m_sahCostAtRebuild;
@@ -630,25 +643,41 @@ void SceneBvh::Update(const std::vector<SceneBvhInstanceDesc>& descs)
 void SceneBvh::RebuildTlas()
 {
     m_refitsSinceRebuild = 0u;
-    m_tlasNodes.clear();
-    const uint32_t count = static_cast<uint32_t>(m_instances.size());
-    m_leafOfInstance.assign(count, 0u);
-    if (count == 0u)
-    {
-        m_sahCostAtRebuild = 0.f;
+    BuildTlas(m_tlasNodes, &m_leafOfInstance, false);
+    m_sahCostAtRebuild = m_tlasNodes.empty() ? 0.f : BvhSahCost(m_tlasNodes);
+}
+
+std::vector<Bvh4Node> SceneBvh::BuildStationaryTlas() const
+{
+    std::vector<BvhNode> nodes;
+    BuildTlas(nodes, nullptr, true);
+    std::vector<Bvh4Node> wide;
+    AppendWideBvh(nodes, wide, kWideTlasOptions);
+    return wide;
+}
+
+void SceneBvh::BuildTlas(std::vector<BvhNode>& nodes, std::vector<uint32_t>* leafOfInstance, bool stationaryOnly) const
+{
+    nodes.clear();
+    const uint32_t count = InstanceCount() - (stationaryOnly ? m_movingCount : 0u);
+    if (leafOfInstance)
+        leafOfInstance->assign(count, 0u);
+    if (!count)
         return;
-    }
 
     std::vector<InstanceBox> boxes(count);
-    for (uint32_t i = 0u; i < count; ++i)
+    uint32_t next = 0u;
+    for (uint32_t i = 0u; i < InstanceCount(); ++i)
     {
+        if (stationaryOnly && m_instances[i].moving)
+            continue;
         const AABB& b = m_instances[i].worldBounds;
-        boxes[i] = InstanceBox{ { b.min.x, b.min.y, b.min.z }, { b.max.x, b.max.y, b.max.z },
+        boxes[next++] = InstanceBox{ { b.min.x, b.min.y, b.min.z }, { b.max.x, b.max.y, b.max.z },
                                 { (b.min.x + b.max.x) * 0.5f, (b.min.y + b.max.y) * 0.5f, (b.min.z + b.max.z) * 0.5f }, i };
     }
     // The boxes themselves are partitioned (not an index list): contiguous reads.
-    m_tlasNodes.reserve(static_cast<size_t>(count) * 2u);
-    m_tlasNodes.emplace_back();
+    nodes.reserve(static_cast<size_t>(count) * 2u);
+    nodes.emplace_back();
 
     struct Task { uint32_t node, begin, end; };
     std::vector<Task> tasks;
@@ -679,7 +708,7 @@ void SceneBvh::RebuildTlas()
                 cmax[k] = std::max(cmax[k], b.centroid[k]);
             }
         }
-        BvhNode& node = m_tlasNodes[task.node];
+        BvhNode& node = nodes[task.node];
         for (int k = 0; k < 3; ++k)
         {
             node.min[k] = nmin[k];
@@ -690,7 +719,8 @@ void SceneBvh::RebuildTlas()
         {
             node.a = boxes[task.begin].instance;
             node.count = 1u;
-            m_leafOfInstance[boxes[task.begin].instance] = task.node;
+            if (leafOfInstance)
+                (*leafOfInstance)[boxes[task.begin].instance] = task.node;
             continue;
         }
 
@@ -704,11 +734,11 @@ void SceneBvh::RebuildTlas()
             const uint32_t mid = task.begin + n / 2u;
             std::nth_element(boxes.begin() + task.begin, boxes.begin() + mid, boxes.begin() + task.end,
                 [axis](const InstanceBox& a, const InstanceBox& b) { return a.centroid[axis] < b.centroid[axis]; });
-            const uint32_t left = static_cast<uint32_t>(m_tlasNodes.size());
-            m_tlasNodes.emplace_back();
-            m_tlasNodes.emplace_back();
-            m_tlasNodes[task.node].a = left;
-            m_tlasNodes[task.node].count = 0u;
+            const uint32_t left = static_cast<uint32_t>(nodes.size());
+            nodes.emplace_back();
+            nodes.emplace_back();
+            nodes[task.node].a = left;
+            nodes[task.node].count = 0u;
             tasks.push_back({ left + 1u, mid, task.end });
             tasks.push_back({ left, task.begin, mid });
             continue;
@@ -788,15 +818,14 @@ void SceneBvh::RebuildTlas()
         if (mid == task.begin || mid == task.end)
             mid = task.begin + n / 2u;
 
-        const uint32_t left = static_cast<uint32_t>(m_tlasNodes.size());
-        m_tlasNodes.emplace_back();
-        m_tlasNodes.emplace_back();
-        m_tlasNodes[task.node].a = left;
-        m_tlasNodes[task.node].count = 0u;
+        const uint32_t left = static_cast<uint32_t>(nodes.size());
+        nodes.emplace_back();
+        nodes.emplace_back();
+        nodes[task.node].a = left;
+        nodes[task.node].count = 0u;
         tasks.push_back({ left + 1u, mid, task.end });
         tasks.push_back({ left, task.begin, mid });
     }
-    m_sahCostAtRebuild = BvhSahCost(m_tlasNodes);
 }
 
 void SceneBvh::RefitTlas()

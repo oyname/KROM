@@ -158,13 +158,15 @@ public:
             slot->scene = shared;
             viewSlot->historyValid = false;
         }
-        else if (shared->updates > slot->collectedUpdate + 1u)
+        else if (shared->updates > slot->collectedUpdate + 1u ||
+                 slot->movingReceiversOnly != res->settings.movingReceiversOnly)
         {
-            // A hidden output missed scene changes. Only the latest change list is available.
+            // A hidden output missed scene changes or the GI visibility policy changed.
             slot->resetRequested = true;
             slot->reuse = {};
             viewSlot->historyValid = false;
         }
+        slot->movingReceiversOnly = res->settings.movingReceiversOnly;
         slot->idleExtractions = 0u;
         if (slot->collectedUpdate != shared->updates)
         {
@@ -313,6 +315,10 @@ public:
             const auto res = weak.lock();
             return res && res->settings.enabled && res->supported && !res->programsFailed;
         });
+        m_resources->sceneBvh->RegisterUser(scene_bvh::User::StationaryGi, [weak = std::weak_ptr(m_resources)] {
+            const auto res = weak.lock();
+            return res && res->settings.enabled && res->supported && !res->programsFailed && res->settings.movingReceiversOnly;
+        });
         m_resources->device = &context.device;
         const ComputeRuntimeDesc compute = context.device.GetComputeRuntime();
         m_resources->supported = compute.computePipelinesSupported && compute.computeDispatchSupported;
@@ -323,6 +329,7 @@ public:
 
     void Shutdown(const FeatureShutdownContext& context) override
     {
+        m_resources->sceneBvh->UnregisterUser(scene_bvh::User::StationaryGi);
         m_resources->sceneBvh->UnregisterUser(scene_bvh::User::Gi);
         if (m_privateScene)
             m_privateScene->Shutdown(context);

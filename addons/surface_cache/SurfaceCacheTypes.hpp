@@ -98,6 +98,7 @@ struct SurfaceCacheSettings
     // them the sun shines into enclosed rooms seen from further away than the
     // shadow distance. Editor: "GI: far shadows".
     bool     farShadows = true;
+    bool     movingReceiversOnly = false;
     bool operator==(const SurfaceCacheSettings&) const = default;
 };
 
@@ -329,6 +330,7 @@ struct SurfaceCacheReuse
 struct SurfaceCacheWorldState
 {
     SurfaceCacheReuse reuse;
+    bool movingReceiversOnly = false;
     bool resetRequested = false;
     std::shared_ptr<const scene_bvh::SceneBvhWorld> scene;
     uint64_t collectedUpdate = 0u;

@@ -514,7 +514,9 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
                 // radiance directly, except when dumping all merged bins.
                 if (i + 1u < Res::kCascades || c.stats != 0u)
                     run(Res::kMerge, i, Bins(i) / 128u);
-                if (i > 0u)
+                // Intermediate levels reduce in the merge workgroup. The
+                // outermost has no merge and reads accumulated sums directly.
+                if (i + 1u == Res::kCascades)
                     run(Res::kReduce, i, Bins(i) / 4u / 32u);   // for the merge of cascade i - 1
             }
         });
@@ -569,7 +571,7 @@ void ExecuteTrace(const rendergraph::RGExecContext& ec, Res& res, sc::SurfaceCac
         res.traced = nullptr;
     if (!view || !sc::BindSurfaceCacheForTracing(ec, cache, bindings, *frame.world, stage, w, h, true))
         return;
-    TraceProbes(ec, res, *view, frame.world->scene->gpu, phase, frame.view->current.camera, w, h, msaa);
+    TraceProbes(ec, res, *view, frame.world->scene->GiGpu(), phase, frame.view->current.camera, w, h, msaa);
     sc::UnbindSurfaceCacheForTracing(ec, stage, true);
 }
 

@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -56,6 +57,10 @@ void GenerateMissingNormals(engine::assets::MeshAsset& mesh);
                                                                         engine::assets::MeshAsset& mesh,
                                                                         const engine::assets::MaterialAsset* asset,
                                                                         const char* name);
+
+// Resolve both the default material and per-submesh overrides before scripts can
+// edit them. Applies to loaded scenes and newly instantiated prefab entities.
+void ResolveRuntimeMaterialBindings(const RuntimeMaterialContext& ctx, std::span<const LPENTITY> loadedEntities);
 
 // Returns a MaterialSystem handle: if material is an AssetRegistry handle (a
 // MaterialAsset exists) and the entity has a mesh, the runtime material for

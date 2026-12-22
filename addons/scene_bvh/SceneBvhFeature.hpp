@@ -51,6 +51,21 @@ struct SceneBvhWorld
 {
     mesh_renderer::MeshSceneBvh bvh;
     SceneBvhGpu gpu;
+    // Only the top level is separate. All leaf indices still address gpu.instances.
+    BufferHandle stationaryTlas;
+    uint64_t stationaryCapacity = 0u;
+    uint64_t stationaryVersion = UINT64_MAX;
+    uint32_t stationaryNodes = 0u;
+    [[nodiscard]] SceneBvhGpu GiGpu() const
+    {
+        SceneBvhGpu result = gpu;
+        if (stationaryTlas.IsValid() && stationaryVersion == bvh.Scene().StationaryVersion())
+        {
+            result.tlasNodes = stationaryTlas;
+            result.tlasNodeCount = stationaryNodes;
+        }
+        return result;
+    }
     // Poses of the skinned meshes; written by the pass that executes them, so
     // also through a const world.
     std::shared_ptr<SkinnedBvhGpu> skinned = std::make_shared<SkinnedBvhGpu>();
@@ -69,7 +84,7 @@ inline constexpr std::string_view kFrameName = "scene_bvh.frame";
 
 // One bit per consumer. Predicates are sampled on the extraction thread before
 // any consumer runs. Capture feature resources weakly to allow independent shutdown.
-enum class User : uint32_t { Gi = 1u, Shadows = 2u, Contacts = 4u, Debug = 8u, Reflections = 16u };
+enum class User : uint32_t { Gi = 1u, Shadows = 2u, Contacts = 4u, Debug = 8u, Reflections = 16u, StationaryGi = 32u };
 
 class SceneBvhResources
 {
@@ -108,7 +123,7 @@ public:
     [[nodiscard]] const SkinnedBvhPrograms& SkinnedPrograms() const noexcept { return m_skinnedPrograms; }
 
 private:
-    bool Upload(IDevice& device, SceneBvhWorld& world);
+    bool Upload(IDevice& device, SceneBvhWorld& world, bool stationaryGi);
     std::unordered_map<User, std::function<bool()>> m_users;
     std::unordered_map<uint64_t, std::shared_ptr<SceneBvhWorld>> m_worlds;
     std::unordered_map<uint32_t, uint32_t> m_indexById;

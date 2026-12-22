@@ -48,8 +48,8 @@
 //                   the last frames.
 //   RC_MERGE        compute, the same, from the last cascade to the first. Takes
 //                   only the parents the probe sees (Lumen's occlusion test).
-//   RC_REDUCE       compute, after RC_MERGE of cascades 3-1: the mean of every 2 x 2
-//                   merged directions of a probe, for the merge of the cascade below.
+//                   Intermediate cascades also reduce their 2 x 2 directions locally.
+//   RC_REDUCE       compute, the same reduction for the outermost cascade from RC_SUMS.
 //   RC_IRRADIANCE   compute, 64 threads per probe of cascade 0: its light per
 //                   normal, in an 8 x 8 octahedron.
 //   RC_OUTPUT       pixel shader at half resolution: the light of a texel from the
@@ -1754,60 +1754,23 @@ groupshared float4 gsOrigin;
 groupshared float3 gsNormal;
 groupshared float gsParentWeight[8];
 
-[numthreads(128, 1, 1)]
-void main(uint3 id : SV_DispatchThreadID, uint thread : SV_GroupIndex)
+// Cascades 1 and 2 have rows of 32 and 64 directions. Each 128-lane
+// group contains whole row pairs, so all four children are already local.
+groupshared uint gsMergedLight[128];
+
+uint RcMergeLight(uint3 id, uint slot, uint key, bool hasParents)
 {
-    const uint slot = RcBinSlot(id.x, rcCascade);
-    const bool used = slot < min(gWork[rcCascade], RC_POOL[rcCascade]);
-    const bool hasParents = rcCascade + 1u < RC_CASCADES;
-    uint key = 0u;
-    if (used && hasParents)
-    {
-        key = gState[RC_TABLE + RC_POOL_BASE[rcCascade] + slot];
-        if (thread < 8u)
-        {
-            const int3 coord = RcKeyCoord(key);
-            const int3 base = (coord - 1) >> 1;
-            const int3 pg = base + int3(RcCorner(thread));
-            const uint level = key & 3u;
-            const uint up = gState[RcTableIndex(pg, rcCascade + 1u, level)];
-            // Every direction in this group uses the same receiver and
-            // parent rows. Resolve their bases only once per group.
-            if (thread == 0u)
-            {
-                float samples; float3 normal;
-                const float3 p = RcProbeOrigin(rcCascade, coord, level, slot, samples, normal);
-                gsOrigin = float4(p, samples);
-                gsNormal = normal;
-            }
-            gsParentBase[thread] = RC_NONE;
-            if (up != 0u && up != RC_NONE)
-            {
-                gsParentBase[thread] = RcReducedIndex(rcCascade + 1u, up - 1u, 0u);
-                const float3 f = float3(coord - base * 2) * 0.5f - 0.25f;
-                gsParentWeight[thread] = RcCornerWeight(f, thread);
-                float rays; float3 unusedNormal;
-                const float3 parent = RcProbeOrigin(rcCascade + 1u, pg, level, up - 1u, rays, unusedNormal);
-                gsParentOrigin[thread] = float4(parent, rays);
-            }
-        }
-    }
-    GroupMemoryBarrierWithGroupSync();
-    if (!used)
-        return;
     const uint bin = RC_BIN_BASE[rcCascade] + id.x;
     const uint counts = gState[RC_SUMS + bin * 2u + 1u];
     if (f16tof32(counts >> 16u) < 1e-3f)
     {
-        gBins[RC_MERGED + bin] = RC_NONE;
-        return;
+        return RC_NONE;
     }
     const uint packedLight = gState[RC_SUMS + bin * 2u];
     const float passed = f16tof32(counts);
     if (!hasParents || passed <= 1e-3f)
     {
-        gBins[RC_MERGED + bin] = packedLight;
-        return;
+        return packedLight;
     }
     float3 light = ScUnpackRgb9e5(packedLight);
     {
@@ -1870,15 +1833,103 @@ void main(uint3 id : SV_DispatchThreadID, uint thread : SV_GroupIndex)
             light /= 1.0f - passed;   // nothing known beyond: as much as what ended here
         else
         {
-            gBins[RC_MERGED + bin] = RC_NONE;
-            return;
+            return RC_NONE;
         }
     }
-    gBins[RC_MERGED + bin] = ScPackRgb9e5(light);
+    return ScPackRgb9e5(light);
+}
+
+[numthreads(128, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID, uint thread : SV_GroupIndex)
+{
+    const uint slot = RcBinSlot(id.x, rcCascade);
+    // A group never straddles a probe. FXC cannot prove that the UAV
+    // read is uniform, so keep its inactive groups through both barriers.
+#ifdef __spirv__
+    if (slot >= min(gWork[rcCascade], RC_POOL[rcCascade]))
+        return;
+#else
+    const bool used = slot < min(gWork[rcCascade], RC_POOL[rcCascade]);
+#endif
+    const bool hasParents = rcCascade + 1u < RC_CASCADES;
+    uint key = 0u;
+#ifdef __spirv__
+    if (hasParents)
+#else
+    if (used && hasParents)
+#endif
+    {
+        key = gState[RC_TABLE + RC_POOL_BASE[rcCascade] + slot];
+        if (thread < 8u)
+        {
+            const int3 coord = RcKeyCoord(key);
+            const int3 base = (coord - 1) >> 1;
+            const int3 pg = base + int3(RcCorner(thread));
+            const uint level = key & 3u;
+            const uint up = gState[RcTableIndex(pg, rcCascade + 1u, level)];
+            // Every direction in this group uses the same receiver and
+            // parent rows. Resolve their bases only once per group.
+            if (thread == 0u)
+            {
+                float samples; float3 normal;
+                const float3 p = RcProbeOrigin(rcCascade, coord, level, slot, samples, normal);
+                gsOrigin = float4(p, samples);
+                gsNormal = normal;
+            }
+            gsParentBase[thread] = RC_NONE;
+            if (up != 0u && up != RC_NONE)
+            {
+                gsParentBase[thread] = RcReducedIndex(rcCascade + 1u, up - 1u, 0u);
+                const float3 f = float3(coord - base * 2) * 0.5f - 0.25f;
+                gsParentWeight[thread] = RcCornerWeight(f, thread);
+                float rays; float3 unusedNormal;
+                const float3 parent = RcProbeOrigin(rcCascade + 1u, pg, level, up - 1u, rays, unusedNormal);
+                gsParentOrigin[thread] = float4(parent, rays);
+            }
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+#ifdef __spirv__
+    const uint light = RcMergeLight(id, slot, key, hasParents);
+    if (rcCascade == 0u || rcStats != 0u)
+#else
+    uint light = RC_NONE;
+    if (used)
+        light = RcMergeLight(id, slot, key, hasParents);
+    if (used && (rcCascade == 0u || rcStats != 0u))
+#endif
+        gBins[RC_MERGED + RC_BIN_BASE[rcCascade] + id.x] = light;
+    if (rcCascade == 0u || !hasParents)
+        return;
+
+    gsMergedLight[thread] = light;
+    GroupMemoryBarrierWithGroupSync();
+#ifndef __spirv__
+    if (!used)
+        return;
+#endif
+    if (thread >= 32u)
+        return;
+
+    // Keep RC_REDUCE's packed precision, child order and coverage.
+    const uint width = RcSides(rcCascade).x;
+    const uint first = 2u * thread + (thread / (width >> 1u)) * width;
+    float4 sum = 0.0f;
+    [unroll] for (uint k = 0u; k < 4u; ++k)
+    {
+        const uint v = gsMergedLight[first + (k & 1u) + (k >> 1u) * width];
+        if (v != RC_NONE)
+            sum += float4(ScUnpackRgb9e5(v), 1.0f);
+    }
+    const uint direction = RcBinDirection((id.x - thread) / 4u + thread, rcCascade - 1u);
+    const uint at = RcReducedIndex(rcCascade, slot, direction);
+    gBins[at] = sum.a > 0.0f ? ScPackRgb9e5(sum.rgb / sum.a) : RC_NONE;
+    gBins[at + 1u] = (uint)sum.a;
 }
 
 #elif defined(RC_REDUCE)
-// rcCascade 1-3, from merged light (outermost from RC_SUMS): a thread per probe and direction of the cascade
+// Outermost cascade from RC_SUMS: a thread per probe and direction of the cascade
 // below, the mean of the probe's 4 merged directions in it (RC_REDUCED).
 [numthreads(32, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)

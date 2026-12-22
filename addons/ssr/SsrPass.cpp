@@ -887,7 +887,7 @@ static PipelineHandle BindReflectionTrace(const rendergraph::RGExecContext& ec, 
         frame->world->scene == bvh->world && frame->world->grid.ready && res.cache->materials.buffer.IsValid())
     {
         if (surface_cache::BindSurfaceCacheForTracing(ec, *res.cache, bindings, *frame->world,
-                                                     ShaderStageMask::Fragment, w, h, true))
+                                                     ShaderStageMask::Fragment, w, h, true, surface_cache::TracePurpose::Reflections))
             return bvh->world->gpu.opaqueOnly && res.pipelineRay[SsrGpuResources::CachedOpaque].IsValid()
                 ? res.pipelineRay[SsrGpuResources::CachedOpaque] : res.pipelineRay[SsrGpuResources::Cached];
         return {};
@@ -898,7 +898,7 @@ static PipelineHandle BindReflectionTrace(const rendergraph::RGExecContext& ec, 
     world.scene = bvh->world;
     if (surface_cache::PrepareTraceMaterials(ec, *res.materialOnly, bindings, res.scene->MaterialIds()) &&
         surface_cache::BindSurfaceCacheForTracing(ec, *res.materialOnly, bindings, world,
-                                                 ShaderStageMask::Fragment, w, h, true))
+                                                 ShaderStageMask::Fragment, w, h, true, surface_cache::TracePurpose::Reflections))
         return res.pipelineRay[SsrGpuResources::MaterialOnly];
     return {};
 }

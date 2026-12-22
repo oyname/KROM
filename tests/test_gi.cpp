@@ -1625,6 +1625,56 @@ void TestSceneBvhUnchangedScene(test::TestContext& ctx)
              collision::kSceneBvhInstanceResting);
 }
 
+void TestSceneBvhStationaryTlas(test::TestContext& ctx)
+{
+    const auto blas = BuildShared(MakeCube(0.5f));
+    std::vector<SceneBvhInstanceDesc> descs;
+    for (uint32_t i = 0u; i < 3u; ++i)
+        descs.push_back(MakeInstance(i + 1u, blas, Mat4::Translation({ 2.f * i, 0.f, 0.f })));
+    SceneBvh scene;
+    scene.Update(descs);
+    const auto leaves = [](const auto& nodes) {
+        uint32_t mask = 0u;
+        for (const auto& node : nodes)
+            for (unsigned i = 0; i < 4; ++i)
+                if (node.count[i] && node.child[i] < 32u)
+                    mask |= 1u << node.child[i];
+        return mask;
+    };
+    CHECK_EQ(ctx, leaves(scene.BuildStationaryTlas()), 7u);
+    const auto move = [&](uint32_t i, float y) {
+        descs[i].objectToWorld = Mat4::Translation({ 2.f * i, y, 0.f });
+        ++descs[i].transformVersion;
+    };
+    move(1u, 1.f);
+    scene.Update(descs);
+    CHECK_EQ(ctx, leaves(scene.BuildStationaryTlas()), 5u);
+    CHECK_EQ(ctx, leaves(scene.WideTlasNodes()), 7u);
+    const auto version = scene.StationaryVersion();
+    move(1u, 2.f);
+    scene.Update(descs);
+    CHECK_EQ(ctx, scene.StationaryVersion(), version);
+    for (uint32_t i = 1u; i < SceneBvh::kRestingFrames; ++i)
+        scene.Update(descs);
+    CHECK_EQ(ctx, scene.MovingCount(), 1u);
+    scene.Update(descs);
+    CHECK(ctx, scene.StationaryVersion() != version);
+    CHECK_EQ(ctx, leaves(scene.BuildStationaryTlas()), 7u);
+    move(0u, 3.f);
+    move(1u, 3.f);
+    move(2u, 3.f);
+    scene.Update(descs);
+    CHECK(ctx, scene.BuildStationaryTlas().empty());
+    CHECK_EQ(ctx, leaves(scene.WideTlasNodes()), 7u);
+    descs.erase(descs.begin());
+    descs.push_back(MakeInstance(4u, blas, Mat4::Identity()));
+    scene.Update(descs);
+    CHECK_EQ(ctx, leaves(scene.BuildStationaryTlas()), 4u);
+    scene.Clear();
+    CHECK_EQ(ctx, scene.MovingCount(), 0u);
+    CHECK(ctx, scene.BuildStationaryTlas().empty());
+}
+
 void TestSceneBvhChangeList(test::TestContext& ctx)
 {
     const auto blas = BuildShared(MakeCube(0.5f));
@@ -2650,6 +2700,26 @@ void TestRadianceCascadesSizes(test::TestContext& ctx)
     for (uint32_t c = 0u; c < Res::kCascades; ++c)
         bins += Res::kPool[c] * Res::Directions(c);
     CHECK_EQ(ctx, bins, Res::kBins);
+    // Fused RC_MERGE must read exactly the same four packed directions,
+    // in the same order as the separate RC_REDUCE pass.
+    for (uint32_t c = 1u; c + 1u < Res::kCascades; ++c)
+    {
+        const uint32_t width = 16u << c;
+        bool identical = true;
+        for (uint32_t d = 0; d < Res::Directions(c - 1u); ++d)
+        {
+            const uint32_t thread = d % 32u;
+            const uint32_t first = 2u * thread + thread / (width / 2u) * width;
+            const uint32_t x = d % (width / 2u), y = d / (width / 2u);
+            for (uint32_t k = 0; k < 4u; ++k)
+            {
+                const uint32_t local = first + (k & 1u) + (k >> 1u) * width;
+                const uint32_t reference = (2u * y + (k >> 1u)) * width + 2u * x + (k & 1u);
+                identical &= local < 128u && (d / 32u) * 128u + local == reference;
+            }
+        }
+        CHECK(ctx, identical);
+    }
     CHECK(ctx, source.find("RC_DEPTH_BINS = " + std::to_string(Res::kDepthBins) + "u;") != std::string::npos);
     CHECK(ctx, source.find("RC_IRR = RC_NEE_LIST + 3u * RC_NEE_SAMPLES * 4096u;") != std::string::npos);
     CHECK(ctx, rc::RadianceCascadesMemory(1u) < 175ull * 1048576ull);
@@ -7031,6 +7101,7 @@ int RunGiTests()
          .Add("Scene BVH: move, refit and rebuild", TestSceneBvhMoveRefitAndRebuild)
          .Add("Scene BVH: many small rotations preserve hits", TestSceneBvhLocalMotion)
          .Add("Scene BVH: unchanged scene keeps its version", TestSceneBvhUnchangedScene)
+         .Add("Scene BVH: stationary GI preserves reflection instances", TestSceneBvhStationaryTlas)
          .Add("Scene BVH: change list for move, add, remove", TestSceneBvhChangeList)
          .Add("Scene BVH: empty scene", TestSceneBvhEmpty)
          .Add("Wide BVH: same hits as the binary BVH, fewer nodes", TestWideBvhMatchesBinary)

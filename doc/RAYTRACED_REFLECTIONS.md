@@ -10,6 +10,14 @@ Unter **Projekteinstellungen → Rendering → Spiegelungen → Trace** lässt s
 * Ein Fehlschuss lässt Probe oder IBL stehen. Die bestehenden Filter und Materialgewichte bestimmen die Stärke der Spiegelung. TAA arbeitet danach wie bisher. Es gibt keine eigene Reflexionshistorie.
 * Die Schätzung außerhalb des Bildes enthält keine hochaufgelösten Texturen oder blickabhängigen Glanzlichter. Verdeckte Flächen können dunkler oder fleckig wirken. Bei fehlenden Cache-Daten ist die direkte Ersatzbeleuchtung unverschattet. Die Sichtbarkeit ist auf die Geometrie der Scene BVH begrenzt, insbesondere bei Figuren mit Skelettanimation auf die dort vorhandenen Schattenwerfer. Es gibt keine rekursiven Spiegelstrahlen.
 
+## Bewegte Objekte und indirektes Licht
+
+Unter **Projekteinstellungen → Rendering → Globale Beleuchtung (GI) → Bewegte Objekte empfangen GI nur** lässt sich der Beitrag bewegter Modelle zum indirekten Licht abschalten. Der Projektschlüssel `giMovingReceiversOnly` ist standardmäßig aus. Der Schalter gilt für Radiance Cascades und Screen Probes.
+
+Bei aktivierter Option empfangen bewegte Modelle weiterhin indirektes Licht. GI-Strahlen passieren sie, sodass sie kein indirektes Licht verdecken und keine Farbe auf benachbarte Flächen übertragen. Eine neue Instanz trägt sofort zur Beleuchtung bei. Nach einer Bewegung kehrt sie nach 30 unveränderten BVH-Aktualisierungen in die GI zurück. Für Szenen mit vielen rotierenden Objekten kann das viel Zeit sparen. Bei beweglichen Türen oder großen leuchtenden Objekten kann die volle GI sichtbar besser aussehen.
+
+Die GI erhält dafür einen zweiten, kompakten Baum über die ruhenden Instanzen. Er verwendet dieselben Instanzindizes, Mesh-Daten und Materialien wie der vollständige Baum. Solange dieselben Objekte in Bewegung bleiben, muss die Engine den kleineren Baum nicht erneut hochladen. Reflexionen und direkte Schatten verfolgen weiterhin Strahlen durch den vollständigen Baum. Die Beleuchtung eines Spiegelbilds kann sich durch die geänderte GI trotzdem ändern.
+
 ## Adaptive Abtastung
 
 * Glatte Spiegel erhalten weiterhin einen Strahl pro Pixel. Ab einer Rauheit von 0,24 und mindestens der halben eingestellten Rauheitsgrenze kann ein Pixel die Probe links oben in seinem 2×2-Block mitnutzen. Die Tiefenwerte müssen um weniger als 1 % abweichen, die Rauheit um weniger als 0,02 und das Skalarprodukt der Normalen muss über 0,998 liegen. Unter 1 % verbleibender Stärke aus Rauheitsausblendung und Intensität entfällt der Strahl.

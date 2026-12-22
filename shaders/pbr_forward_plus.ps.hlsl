@@ -1,4 +1,5 @@
 // =============================================================================
+// KROM_PBR_INSTANCE_PARAMS
 // KROM Engine - shaders/pbr_forward_plus.ps.hlsl
 // Pixel Shader: PBR-Lit Forward+ (HLSL)
 // =============================================================================
@@ -147,6 +148,9 @@ struct PSInput
     float2 meshUV : TEXCOORD5;
     // Object origin in world space, constant per draw (meshlet debug colour).
     nointerpolation float3 objectOriginWS : TEXCOORD6;
+#ifdef KROM_INSTANCED
+    nointerpolation float3 instanceTint : TEXCOORD7;
+#endif
 };
 
 static const float PI = 3.14159265358979323846f;
@@ -946,10 +950,14 @@ float4 KROM_PBR_ENTRY(PSInput IN, uint kromPrimitiveId : SV_PrimitiveID) : SV_Ta
     if (boxTileSize <= 0.0f)
         uv = KromGraphDirectUV(uv, IN.meshUV, uvScale, uvOffset);
 #endif
+    float4 tint = baseColorFactor;
+#ifdef KROM_INSTANCED
+    tint.rgb = IN.instanceTint;
+#endif
 #ifdef KROM_BASECOLOR_MAP
-    float4 albedo4 = albedo.Sample(sLinear, uv) * baseColorFactor;
+    float4 albedo4 = albedo.Sample(sLinear, uv) * tint;
 #else
-    float4 albedo4 = baseColorFactor;
+    float4 albedo4 = tint;
 #endif
 #ifdef KROM_MATERIAL_GRAPH
     float3 graphEmission;

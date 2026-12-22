@@ -8,6 +8,7 @@
 // Renderer-Tests: PipelineKey, SortKey, MaterialSystem, RenderWorld
 // =============================================================================
 #include "TestFramework.hpp"
+#include "renderer/PbrInstanceBatch.hpp"
 #include "ShaderTestTargets.hpp"
 #include "addons/animation/AnimationComponents.hpp"
 #include "addons/animation/SkinningSystem.hpp"
@@ -4398,6 +4399,105 @@ static void TestDrawListInstancingMergesIdenticalRuns(test::TestContext& ctx)
         CHECK_EQ(ctx, queue.instanceObjectConstants[0].entityId[0], 37.f);
         CHECK_EQ(ctx, queue.instanceObjectConstants[199].entityId[0], 36.f);
     }
+}
+
+static void TestPbrInstanceOverrides(test::TestContext& ctx)
+{
+    assets::AssetRegistry assets;
+    MaterialSystem materials;
+    RenderPassRegistry passes;
+    auto shader = [&](assets::ShaderStage stage) {
+        auto asset = std::make_unique<assets::ShaderAsset>();
+        asset->stage = stage;
+        asset->sourceCode = "// KROM_PBR_INSTANCE_PARAMS";
+        return assets.shaders.Add(std::move(asset));
+    };
+    MaterialRuntimeDesc runtime{};
+    runtime.vertexShader = shader(assets::ShaderStage::Vertex);
+    runtime.fragmentShader = shader(assets::ShaderStage::Fragment);
+    MaterialDesc desc{};
+    desc.name = "Paint";
+    desc.features = MaterialFeatureFlags::Instanced | MaterialFeatureFlags::PbrMetalRough;
+    desc.parameters = {{"uvScale", MaterialValueType::Vec2}, {"uvOffset", MaterialValueType::Vec2},
+                       {"baseColorFactor", MaterialValueType::Vec4}, {"roughnessFactor", MaterialValueType::Float},
+                       {"albedo", MaterialValueType::Texture}, {"graphUV1", MaterialValueType::Vec4}};
+    desc.parameters[2].value.f[3] = 1.f;
+    const auto base = MaterialRuntimeBridge::RegisterMaterial(materials, std::move(desc), runtime);
+    // The bridge stores explicit runtime descriptors by handle across material
+    // systems. Exercise reuse after a custom instance, with a fresh generation.
+    const auto custom = materials.CreateInstance(base);
+    MaterialRuntimeBridge::SetRuntimeDesc(materials, custom, runtime);
+    materials.DestroyMaterial(custom);
+    const auto paint = materials.CreateInstance(base);
+    CHECK(ctx, MaterialRuntimeBridge::GetRuntimeDesc(materials, paint) ==
+               MaterialRuntimeBridge::GetRuntimeDesc(materials, base));
+    materials.SetVec2(paint, "uvScale", {2.f, 3.f});
+    materials.SetVec2(paint, "uvOffset", {0.25f, 0.75f});
+    materials.SetVec4(paint, "baseColorFactor", {0.1f, 0.2f, 0.3f, 1.f});
+
+    auto makeQueue = [&](RenderPassID pass) {
+        RenderQueue q;
+        auto& list = q.GetOrCreateList(pass);
+        for (auto handle : {base, paint})
+        {
+            auto item = MakeInstancingTestItem(handle, static_cast<uint32_t>(list.items.size()));
+            item.sortKey = SortKey::ForFrontToBack(pass, 0, 0, handle.Index(), float(item.cbOffset));
+            list.items.push_back(item);
+            auto object = MakeInstancingTestConstants(float(item.cbOffset));
+            object.worldMatrixInvT[5] = 0.5f;
+            q.objectConstants.push_back(object);
+        }
+        BatchPbrMaterialInstances(q, materials, assets, passes);
+        OptimizeRenderQueueForInstancing(q, materials, passes, true);
+        return q;
+    };
+    const auto opaque = StandardRenderPasses::Opaque();
+    const auto q = makeQueue(opaque);
+    CHECK_EQ(ctx, q.lists.front().items.size(), size_t{1});
+    CHECK_EQ(ctx, q.instanceObjectConstants.size(), size_t{2});
+    if (q.instanceObjectConstants.size() == 2)
+    {
+        const auto& data = q.instanceObjectConstants[1];
+        CHECK_EQ(ctx, q.instanceObjectConstants[0].entityId[3], 0.f);
+        CHECK_EQ(ctx, data.entityId[0], 1.f);
+        CHECK_EQ(ctx, data.entityId[3], 1.f);
+        CHECK_EQ(ctx, data.worldMatrixInvT[5], 0.5f);
+        CHECK_EQ(ctx, data.worldMatrixInvT[12], 2.f);
+        CHECK_EQ(ctx, data.worldMatrixInvT[13], 3.f);
+        CHECK_EQ(ctx, data.worldMatrixInvT[14], 0.25f);
+        CHECK_EQ(ctx, data.worldMatrixInvT[15], 0.75f);
+        CHECK_EQ(ctx, data.worldMatrixInvT[3], 0.1f);
+        CHECK_EQ(ctx, data.worldMatrixInvT[7], 0.2f);
+        CHECK_EQ(ctx, data.worldMatrixInvT[11], 0.3f);
+    }
+    const auto draws = [&] { return makeQueue(opaque).lists.front().items.size(); };
+    CHECK_EQ(ctx, makeQueue(StandardRenderPasses::Transparent()).lists.front().items.size(), size_t{2});
+    materials.SetFloat(paint, "roughnessFactor", 0.5f);
+    CHECK_EQ(ctx, draws(), size_t{2});
+    materials.SetFloat(paint, "roughnessFactor", 0.f);
+    materials.SetTexture(paint, "albedo", TextureHandle::Make(5u, 1u));
+    CHECK_EQ(ctx, draws(), size_t{2});
+    materials.SetTexture(paint, "albedo", TextureHandle::Invalid());
+    materials.SetVec4(paint, "baseColorFactor", {1.f, 0.f, 0.f, 0.5f});
+    CHECK_EQ(ctx, draws(), size_t{2});
+    materials.SetVec4(paint, "baseColorFactor", {1.f, 0.f, 0.f, 1.f});
+    CHECK_EQ(ctx, draws(), size_t{1});
+    // A cached match must also expire on an edit to the parent alone.
+    materials.SetFloat(base, "roughnessFactor", 0.8f);
+    CHECK_EQ(ctx, draws(), size_t{2});
+    materials.SetFloat(base, "roughnessFactor", 0.f);
+    CHECK_EQ(ctx, draws(), size_t{1});
+    materials.SetVec2(paint, "uvOffset", {0.5f, 0.125f});
+    const auto edited = makeQueue(opaque);
+    if (edited.instanceObjectConstants.size() == 2u)
+        CHECK_EQ(ctx, edited.instanceObjectConstants[1].worldMatrixInvT[15], 0.125f);
+    for (auto handle : {base, paint})
+        materials.SetVec4(handle, "graphUV1", {0.f, 0.f, 1.f, 0.f});
+    CHECK_EQ(ctx, draws(), size_t{2});
+    for (auto handle : {base, paint})
+        materials.SetVec4(handle, "graphUV1", {});
+    assets.shaders.Get(runtime.fragmentShader)->sourceCode = "// custom";
+    CHECK_EQ(ctx, draws(), size_t{2});
 }
 
 static void TestInstancingWithLods(test::TestContext& ctx)
@@ -10384,6 +10484,21 @@ static void TestPbrShadersCompileSsrOutput(test::TestContext& ctx)
 {
     const std::filesystem::path source = PathFromUtf8(KROM_SOURCE_DIR) / "shaders";
     const bool haveDxc = !FindShaderTool(ShaderTool::Dxc).path.empty();
+    if (haveDxc)
+    {
+        assets::ShaderAsset vs{};
+        vs.stage = assets::ShaderStage::Vertex;
+        vs.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
+        vs.entryPoint = "main";
+        vs.resolvedPath = PathToUtf8(source / "pbr_lit.vs.hlsl");
+        for (auto extra : {ShaderVariantFlag::None, ShaderVariantFlag::Instanced})
+        {
+            assets::CompiledShaderArtifact artifact{};
+            std::string error;
+            CHECK(ctx, ShaderCompiler::CompileVariant(vs, assets::ShaderTargetProfile::Vulkan_SPIRV,
+                ShaderVariantFlag::DepthPrepass | extra, artifact, &error));
+        }
+    }
     size_t checked = 0u;
     for (const char* file : { "pbr_lit.ps.hlsl", "pbr_forward_plus.ps.hlsl" })
     {
@@ -11030,6 +11145,7 @@ int RunRendererTests()
         .Add("Shading settings flags", TestShadingSettingsFlags)
         .Add("MSAA recipe", TestMsaaRecipe)
         .Add("DrawList instancing groups LODs and retains object identities", TestInstancingWithLods)
+        .Add("PBR instance overrides preserve UVs, colors and incompatible materials", TestPbrInstanceOverrides)
         .Add("DrawList instancing merges identical runs", TestDrawListInstancingMergesIdenticalRuns)
         .Add("DrawList instancing merges bounds for culling", TestDrawListInstancingMergesBoundsForCulling)
         .Add("DrawList instancing skips unsafe draws", TestDrawListInstancingSkipsMaterialSkinningAndBackToFront)

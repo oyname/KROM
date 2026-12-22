@@ -15,7 +15,7 @@ namespace {
 void DestroyWorld(IDevice& device, SceneBvhWorld& state)
 {
     for (BufferHandle handle : {state.gpu.tlasNodes, state.gpu.blasNodes, state.gpu.blasTriangles, state.gpu.instances,
-                                state.gpu.alphaUvs})
+                                state.gpu.alphaUvs, state.stationaryTlas})
         if (handle.IsValid())
             device.DestroyBuffer(handle);
     if (state.skinned)
@@ -175,7 +175,8 @@ void SceneBvhResources::Release(IDevice& device)
 
 std::shared_ptr<const SceneBvhWorld> SceneBvhResources::Update(IDevice& device, const SceneExtractionContext& ctx)
 {
-    if (!Requests())
+    const uint32_t requests = Requests();
+    if (!requests)
     {
         if (!m_worlds.empty() || !m_materialIds.empty())
             Release(device);
@@ -216,7 +217,8 @@ std::shared_ptr<const SceneBvhWorld> SceneBvhResources::Update(IDevice& device, 
         // when the frame graph has the pass too.
         if (skinnedPossible && world->bvh.SkinnedCastersSeen())
             EnsureSkinnedBvhPrograms(device, m_skinnedPrograms);
-        world->ready = m_alpha.Commit(device) && Upload(device, *world);
+        const bool stationaryGi = (requests & static_cast<uint32_t>(User::StationaryGi)) != 0u;
+        world->ready = m_alpha.Commit(device) && Upload(device, *world, stationaryGi);
         std::lock_guard<std::mutex> lock(m_alphaStatsMutex);
         m_alphaStats = m_alpha.GetStats();
         m_skinnedStats = { static_cast<uint32_t>(world->bvh.SkinnedInstances().size()), world->skinned->triangleCount,
@@ -225,7 +227,7 @@ std::shared_ptr<const SceneBvhWorld> SceneBvhResources::Update(IDevice& device, 
     return world->ready ? world : nullptr;
 }
 
-bool SceneBvhResources::Upload(IDevice& device, SceneBvhWorld& world)
+bool SceneBvhResources::Upload(IDevice& device, SceneBvhWorld& world, bool stationaryGi)
 {
     const collision::SceneBvh& scene = world.bvh.Scene();
     SceneBvhGpu& g = world.gpu;
@@ -270,6 +272,27 @@ bool SceneBvhResources::Upload(IDevice& device, SceneBvhWorld& world)
         g.tlasNodeCount = static_cast<uint32_t>(nodes.size());
         g.triangleCount = scene.InstancedTriangleCount();
         ++g.tlasUploads;
+    }
+    // Reuse the full tree in a stationary scene. A continuously rotating object
+    // invalidates the full TLAS every frame, but the filtered one only once.
+    if (!stationaryGi || scene.MovingCount() == 0u)
+    {
+        if (world.stationaryTlas.IsValid())
+            device.DestroyBuffer(world.stationaryTlas);
+        world.stationaryTlas = {};
+        world.stationaryCapacity = 0u;
+        world.stationaryVersion = UINT64_MAX;
+    }
+    else if (scene.StationaryVersion() != world.stationaryVersion)
+    {
+        const auto nodes = scene.BuildStationaryTlas();
+        // On allocation/upload failure GiGpu falls back to the full tree. Other
+        // consumers must remain available, and we retry on the next update.
+        if (upload(world.stationaryTlas, world.stationaryCapacity, nodes, "SceneBvh_StationaryTlas"))
+        {
+            world.stationaryVersion = scene.StationaryVersion();
+            world.stationaryNodes = static_cast<uint32_t>(nodes.size());
+        }
     }
     // Match BvhAlphaMode in scene_bvh_trace.hlsl. Invisible instances also
     // require the general shader, even if they have no opacity texture.

@@ -473,6 +473,7 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
     settings.rendering.giGatherHistory = 23u;
     settings.rendering.giStrength = 1.5f;
     settings.rendering.giFarShadows = false;
+    settings.rendering.giMovingReceiversOnly = true;
     settings.rendering.giQuality = "very_high";
     settings.rendering.giRayLength = 10.0f;
     settings.rendering.giRayBudgetK = 256u;
@@ -511,6 +512,7 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
     CHECK_EQ(ctx, oldProject.rendering.giGather, std::string("cascades"));
     CHECK_EQ(ctx, oldProject.rendering.giCascadeSpacing, 0.25f);
     CHECK_EQ(ctx, oldProject.rendering.giGatherHistory, 20u);
+    CHECK(ctx, !oldProject.rendering.giMovingReceiversOnly);
     // No shadow keys, options of Low: the project stays Low (shadows of Low).
     const auto lowProject = ReadProjectSettings(JsonParser::Parse(
         R"({"settings":{"rendering":{"msaaSamples":1,"postAA":"fxaa","gtaoEnabled":false,"ssrEnabled":false,"contactShadowsEnabled":false}}})",
@@ -602,6 +604,7 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
     CHECK_EQ(ctx, result.rendering.giGatherHistory, 23u);
     CHECK_EQ(ctx, result.rendering.giStrength, 1.5f);
     CHECK(ctx, !result.rendering.giFarShadows);
+    CHECK(ctx, result.rendering.giMovingReceiversOnly);
     CHECK_EQ(ctx, result.rendering.giQuality, std::string("very_high"));
     CHECK_EQ(ctx, result.rendering.giRayLength, 10.0f);
     CHECK_EQ(ctx, result.rendering.giRayBudgetK, 256u);
