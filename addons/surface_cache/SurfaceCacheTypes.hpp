@@ -18,6 +18,7 @@
 #include "renderer/IDevice.hpp"
 #include "renderer/RenderFrameConstants.hpp"
 #include "renderer/RenderPipelineTypes.hpp"
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -98,6 +99,12 @@ struct SurfaceCacheSettings
     // them the sun shines into enclosed rooms seen from further away than the
     // shadow distance. Editor: "GI: far shadows".
     bool     farShadows = true;
+
+    // Fast mode: half the ray budget, and the radiance cascades spread their work over
+    // two frames while something moves (RadianceCascadesResources::NextPhase) with a
+    // bound of rays per probe. Faster, but light follows a change more slowly.
+    bool     fast = false;
+    [[nodiscard]] uint32_t FrameRays() const noexcept { return std::max(fast ? rayBudget / 2u : rayBudget, 1u); }
     bool operator==(const SurfaceCacheSettings&) const = default;
 };
 

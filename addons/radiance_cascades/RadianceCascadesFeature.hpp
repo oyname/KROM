@@ -44,7 +44,7 @@ struct RadianceCascadesConstants
     float    decay = 0.0f;      // weight of the sums of the last frames
     uint32_t stats = 0u;        // 1: RC_ACCUMULATE measures the fullest bins (a diagnosis copy is taken)
     uint32_t emitterSampling = 0u; // 0: uniform, 1: measure only, 2: guide
-    uint32_t pad = 0u;
+    uint32_t rayCap = 0u;       // about so many rays per probe of cascade 0 and frame; 0: one per texel
 };
 static_assert(sizeof(RadianceCascadesConstants) == 48u, "RadianceCascadesConstants layout");
 
@@ -99,6 +99,8 @@ struct RadianceCascadesResources
         bool known = false;                     // the other state holds the last frame of this view
         float spacing = 0.0f;                   // of the probes in the states: a key means another place under another one
         float camera[3] = {};                   // of the last frame: a jump beyond the probes drops what they kept
+        float raysCamera[3] = {};               // of the newest rays, and where it looked (SeesProbes)
+        float raysForward[3] = {};
         std::chrono::steady_clock::time_point traced{};
         // Half-resolution light of the last frames, made by TickRadianceCascades in
         // the size the passes asked for.
@@ -121,7 +123,22 @@ struct RadianceCascadesResources
     uint32_t viewsWanted = 1u;
     // Pending work uses the other state. Only completion publishes it.
     RadianceCascadesConstants pending{};
-    enum class Phase { Full, Rays, Accumulate, Merge };
+    // Finish: Accumulate and Merge. Skip: no work, the probes stay as they are.
+    enum class Phase { Full, Rays, Accumulate, Merge, Finish, Skip };
+    // What a frame does. usable: this view has complete probes in the shared buffers.
+    // staggered, updateProbes: the plan of a resting scene (SurfaceCacheReuse).
+    // spread: fast mode, and the camera still sees what the newest rays saw: rays in
+    // one frame, the rest in the next, about the same cost each. pending: what the
+    // work begun waits for (Full: nothing).
+    [[nodiscard]] static constexpr Phase NextPhase(bool usable, bool staggered, bool updateProbes, bool spread, Phase pending)
+    {
+        if (!usable || (!staggered && !spread))
+            return Phase::Full;
+        if (staggered)
+            return updateProbes ? Phase::Rays : pending != Phase::Full ? pending : Phase::Skip;
+        return pending == Phase::Full ? Phase::Rays : pending == Phase::Accumulate ? Phase::Finish : pending;
+    }
+    static constexpr uint32_t kFastRayCap = 512u;   // rays per probe of cascade 0 in the fast mode
     Phase nextPhase = Phase::Full;
     const View* traced = nullptr;    // whose probes the shared buffers hold
     std::array<BufferHandle, 128> constants{};   // used round-robin
@@ -163,6 +180,13 @@ extern const char* const kRadianceCascadesOutputNames[RadianceCascadesResources:
         ++bits;
     return (bits + 7u) / 8u;
 }
+
+// Do probes made from one camera still cover another one? Then they may be shown a
+// frame later (fast mode). The levels of detail overlap by a tenth of their reach, so
+// a smaller step finds its probes; a turn uncovers a strip at the edge of the image,
+// which reads the cells of the surface cache until the next rays.
+[[nodiscard]] bool RadianceCascadesSeesProbes(const float camera[3], const float forward[3],
+                                              const float raysCamera[3], const float raysForward[3], float spacing);
 
 // Bytes of GPU memory the add-on holds with the given number of views.
 [[nodiscard]] uint64_t RadianceCascadesMemory(uint32_t views);

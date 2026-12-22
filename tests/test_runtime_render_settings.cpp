@@ -119,6 +119,7 @@ int main()
         project.giGatherHistory = 23u;
         project.giStrength = 1.25f;
         project.giFarShadows = false;
+        project.giFast = true;
         project.giQuality = "very_high";
         project.giRayLength = 10.0f;
         project.giRayBudgetK = 64u;
@@ -128,6 +129,7 @@ int main()
         const sc::SurfaceCacheSettings& gi = render.surfaceCacheResources->settings;
         check(gi.enabled && gi.apply && gi.finalGather && gi.probeSpacing == 8u && gi.gatherMaxHistory == 23u &&
               gi.strength == 1.25f && !gi.farShadows && gi.rayLength == 10.0f && gi.rayBudget == 64000u &&
+              gi.fast && gi.FrameRays() == 32000u &&
               gi.cellSize == 0.75f && gi.maxSamples == 512u &&
               gi.debugView == sc::SurfaceCacheDebugView::None,
               "project GI values reach the surface cache");

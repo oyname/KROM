@@ -1587,6 +1587,8 @@
   "surface_cache.check": "Check GPU against CPU",
   "surface_cache.check_tip": "Traces 256 camera rays on the GPU and compares them with the CPU BVH.",
   "surface_cache.status": "Instances %u, triangles %llu, pending BLAS %u, version %llu, uploads %u",
+  "surface_cache.fast": "GI: fast mode",
+  "surface_cache.fast_tip": "Half the rays for the cache, a bound of rays per probe, and the radiance cascades spread their work over two frames while something moves. Costs clearly less GPU time; light follows a change more slowly, and surfaces that just came into view start with coarser light.",
   "surface_cache.far_shadows": "GI: far shadows",
   "surface_cache.far_shadows_tip": "Beyond the sun's shadow distance a ray through the scene tests whether the sun reaches a point (like Unreal's distance field shadows). Without them the cascades fade out there and the sun shines into enclosed rooms seen from afar.",
   "radiance_cascades.enabled": "GI: radiance cascades",

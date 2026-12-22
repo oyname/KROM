@@ -731,7 +731,7 @@ SurfaceCacheConstants MakeCacheConstants(const SurfaceCacheGpuResources& res, co
     SurfaceCacheConstants c{};
     c.capacityMask = SurfaceCacheGrid::kCapacity - 1u;
     c.frame = world.grid.frame;
-    c.rayBudget = std::max(s.rayBudget, 1u);
+    c.rayBudget = s.FrameRays();
     c.tlasNodeCount = world.scene->gpu.tlasNodeCount;
     c.cellSize = std::max(s.cellSize, 0.01f);
     c.levelDistance = std::max(s.levelDistance, 0.1f);

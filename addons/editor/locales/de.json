@@ -1587,6 +1587,8 @@
   "surface_cache.check": "GPU gegen CPU prüfen",
   "surface_cache.check_tip": "Verfolgt 256 Kamerastrahlen auf der GPU und vergleicht sie mit der CPU-BVH.",
   "surface_cache.status": "Instanzen %u, Dreiecke %llu, BLAS ausstehend %u, Version %llu, Uploads %u",
+  "surface_cache.fast": "GI: schneller Modus",
+  "surface_cache.fast_tip": "Halb so viele Strahlen für den Cache, eine Obergrenze je Sonde, und die Radiance Cascades verteilen ihre Arbeit bei Bewegung auf zwei Bilder. Kostet deutlich weniger GPU-Zeit; Licht folgt Änderungen langsamer, und gerade sichtbar gewordene Flächen beginnen mit gröberem Licht.",
   "surface_cache.far_shadows": "GI: Fernschatten",
   "surface_cache.far_shadows_tip": "Hinter der Schattendistanz der Sonne prüft ein Strahl durch die Szene, ob die Sonne einen Punkt erreicht (wie die Distance Field Shadows in Unreal). Ohne sie blenden die Kaskaden dort aus und die Sonne scheint aus der Ferne in geschlossene Räume.",
   "radiance_cascades.enabled": "GI: Radiance Cascades",

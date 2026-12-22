@@ -1828,7 +1828,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         "applied to the scene, strength, the frames a pixel of the final gather averages over "
         "('gatherHistory', 4..63), the quality ('quality': high = a screen probe per 16 pixels, "
         "very_high = per 8 pixels, calmer at 2.5 times the cost), split radiance cascades "
-        "instead of the final gather ('radianceCascades', 'cascadeSpacing' = metres between its finest probes) and the GI debug view ('view': none, cells, irradiance, samples, "
+        "instead of the final gather ('radianceCascades', 'cascadeSpacing' = metres between its finest probes), the fast mode ('fast': fewer rays, spread over two frames) and the GI debug view ('view': none, cells, irradiance, samples, "
         "shaded_irradiance, shaded_indirect, shaded_coverage, shaded_specular). 'reset': true "
         "clears the radiance cache. Without arguments it only reports. The answer also has the "
         "cache's latest counts (active, from hits, resolved, refused and occupied), capacity and cell rays "
@@ -1840,7 +1840,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         R"j("strength":{"type":"number","minimum":0,"maximum":2},)j"
         R"j("gatherHistory":{"type":"integer","minimum":4,"maximum":63},)j"
         R"j("quality":{"type":"string","enum":["high","very_high"]},)j"
-        R"j("radianceCascades":{"type":"boolean"},"cascadeSpacing":{"type":"number","minimum":0.25,"maximum":1},)j"
+        R"j("fast":{"type":"boolean"},"radianceCascades":{"type":"boolean"},"cascadeSpacing":{"type":"number","minimum":0.25,"maximum":1},)j"
         R"j("view":{"type":"string","enum":["none","normal","distance","instance","nodes","cells","irradiance",)j"
         R"j("samples","shaded_irradiance","shaded_indirect","shaded_coverage","shaded_specular"]},)j"
         R"j("reset":{"type":"boolean","description":"Clear the radiance cache (every cell starts again)"}}})j",
@@ -1877,6 +1877,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 if (const double v = call.ArgNumber("gatherHistory", -1.0); v >= 0.0)
                     m_editorState.surfaceCacheGatherHistory = std::clamp(static_cast<int>(v), 4, 63);
                 m_editorState.radianceCascades = call.ArgBool("radianceCascades", m_editorState.radianceCascades);
+                m_editorState.surfaceCacheFast = call.ArgBool("fast", m_editorState.surfaceCacheFast);
                 if (const double v = call.ArgNumber("cascadeSpacing", -1.0); v >= 0.0)
                     m_editorState.radianceCascadesSpacing = std::clamp(static_cast<float>(v), 0.25f, 1.0f);
                 if (const std::string quality = call.ArgString("quality"); !quality.empty())
@@ -1906,6 +1907,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 ",\"gatherHistory\":" + std::to_string(m_editorState.surfaceCacheGatherHistory) +
                 ",\"quality\":\"" + (m_editorState.surfaceCacheQuality >= 1 ? "very_high" : "high") + "\"" +
                 ",\"radianceCascades\":" + (m_editorState.radianceCascades ? "true" : "false") +
+                ",\"fast\":" + (m_editorState.surfaceCacheFast ? "true" : "false") +
                 ",\"cascadeSpacing\":" + std::to_string(m_editorState.radianceCascadesSpacing) +
                 ",\"view\":" + JsonQuote(kGiViews[view]) +
                 ",\"cells\":" + std::to_string(counters.occupied) +

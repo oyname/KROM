@@ -78,7 +78,7 @@ struct RadianceCascadeParams
     float  decay;     // weight of the sums of the last frames; 0: none
     uint   stats;     // 1: count actual rays and measure the fullest bins (rc_probe_debug)
     uint   emitterSampling; // 0: uniform, 1: measure only, 2: guide
-    uint   pad;
+    uint   rayCap;    // about so many rays per probe of cascade 0 and frame (fast mode); 0: one per texel
 };
 KROM_BUFFER_SRV(StructuredBuffer<RadianceCascadeParams>, gParams, 7);
 
@@ -90,6 +90,7 @@ KROM_BUFFER_SRV(StructuredBuffer<RadianceCascadeParams>, gParams, 7);
 #define rcDecay   (gParams[0].decay)
 #define rcSampling (gParams[0].emitterSampling)
 #define rcStats   (gParams[0].stats)
+#define rcRayCap  (gParams[0].rayCap)
 
 #if !defined(RC_BLUR_X) && !defined(RC_BLUR_Y) && !defined(RC_TEMPORAL) && !defined(RC_UPSAMPLE)
 
@@ -1408,6 +1409,16 @@ void main(uint3 id : SV_DispatchThreadID)
     if (originSlot == 0u || originSlot == RC_NONE)
         return;
     const uint slot = originSlot - 1u;
+    // Fast mode: a probe seen up close covers thousands of texels. Only a share of them
+    // sends rays, evenly spread over the image and changing from frame to frame. The
+    // bins and the aimed samples average over the rays there are.
+    if (rcRayCap != 0u)
+    {
+        const float order = frac(52.9829189f * frac(dot(float2(id.xy), float2(0.06711056f, 0.00583715f))) +
+                                 0.61803399f * (float)(rcFrame & 1023u));
+        if (order * (float)gWork[RcInfo(0u, slot)] >= (float)rcRayCap)
+            return;
+    }
     // q_ray: one ray over the hemisphere.
     const float rayDensity = 1.0f / (2.0f * SC_PI);
     // A workgroup can change which texel gets which index, but the

@@ -625,6 +625,70 @@ void TestSurfaceCacheReuse(test::TestContext& ctx)
     CHECK(ctx, full());
 }
 
+// What the radiance cascades do per frame: at full rate, in a resting scene, and in
+// the fast mode while something moves.
+void TestRadianceCascadesPhases(test::TestContext& ctx)
+{
+    namespace rc = engine::renderer::addons::radiance_cascades;
+    using Res = rc::RadianceCascadesResources;
+    using Phase = Res::Phase;
+    // As TraceProbes: a phase that does not publish leaves work behind.
+    const auto after = [](Phase p)
+    { return p == Phase::Rays ? Phase::Accumulate : p == Phase::Accumulate ? Phase::Merge : Phase::Full; };
+    // Off, or without probes to show: everything in every frame, whatever is pending.
+    for (const Phase pending : { Phase::Full, Phase::Accumulate, Phase::Merge })
+    {
+        CHECK(ctx, Res::NextPhase(true, false, true, false, pending) == Phase::Full);
+        CHECK(ctx, Res::NextPhase(false, false, true, true, pending) == Phase::Full);
+        CHECK(ctx, Res::NextPhase(false, true, true, true, pending) == Phase::Full);
+    }
+    // Fast: rays, then the rest, so new probes every second frame.
+    Phase pending = Phase::Full;
+    for (uint32_t i = 0u; i < 6u; ++i)
+    {
+        const Phase p = Res::NextPhase(true, false, true, true, pending);
+        CHECK(ctx, p == (i % 2u == 0u ? Phase::Rays : Phase::Finish));
+        pending = after(p);
+    }
+    // A camera cut between the two drops the work begun.
+    pending = after(Res::NextPhase(true, false, true, true, Phase::Full));
+    CHECK(ctx, Res::NextPhase(true, false, true, false, pending) == Phase::Full);
+    // The scene comes to rest in between: the work begun is finished first, with
+    // and without the fast mode as before.
+    for (const bool spread : { false, true })
+    {
+        CHECK(ctx, Res::NextPhase(true, true, false, spread, Phase::Accumulate) == Phase::Accumulate);
+        CHECK(ctx, Res::NextPhase(true, true, false, spread, Phase::Merge) == Phase::Merge);
+        CHECK(ctx, Res::NextPhase(true, true, false, spread, Phase::Full) == Phase::Skip);
+        CHECK(ctx, Res::NextPhase(true, true, true, spread, Phase::Full) == Phase::Rays);
+    }
+    // And it moves again after the accumulation: the merge is all that is left.
+    CHECK(ctx, Res::NextPhase(true, false, true, true, Phase::Merge) == Phase::Merge);
+
+    const float origin[3] = { 10.f, 2.f, -4.f }, ahead[3] = { 0.f, 0.f, 1.f };
+    const auto sees = [&](float dx, float dy, float degrees)
+    {
+        const float camera[3] = { origin[0] + dx, origin[1] + dy, origin[2] };
+        const float a = degrees * 3.14159265f / 180.f;
+        const float forward[3] = { std::sin(a), 0.f, std::cos(a) };
+        return rc::RadianceCascadesSeesProbes(camera, forward, origin, ahead, 0.25f);
+    };
+    CHECK(ctx, sees(0.f, 0.f, 0.f));
+    CHECK(ctx, sees(0.6f, 0.f, 6.f));
+    CHECK(ctx, !sees(0.8f, 0.f, 0.f));    // 2.8 probe distances
+    CHECK(ctx, !sees(0.f, 0.4f, 0.f));    // height counts twice
+    CHECK(ctx, !sees(0.f, 0.f, 10.f));
+    CHECK(ctx, !sees(0.f, 0.f, 180.f));
+
+    engine::renderer::addons::surface_cache::SurfaceCacheSettings settings;
+    CHECK(ctx, !settings.fast);
+    CHECK_EQ(ctx, settings.FrameRays(), settings.rayBudget);
+    settings.fast = true;
+    CHECK_EQ(ctx, settings.FrameRays(), settings.rayBudget / 2u);
+    settings.rayBudget = 1u;
+    CHECK_EQ(ctx, settings.FrameRays(), 1u);
+}
+
 void TestCacheLightChanges(test::TestContext& ctx)
 {
     namespace sc = engine::renderer::addons::surface_cache;
@@ -7118,6 +7182,7 @@ int RunGiTests()
          .Add("Radiance cascades: adaptive light CDF, fallback and probability mass", TestRcLightCdf)
          .Add("Radiance cascades: short-list MIS origin and adaptive fallback", TestRcShortListDensity)
          .Add("Radiance cascades: sizes match the shader, memory bounded", TestRadianceCascadesSizes)
+         .Add("Radiance cascades: phases of the fast mode", TestRadianceCascadesPhases)
          .Add("Surface cache trace kernel on WARP against the CPU BVH", TestSurfaceCacheTraceOnWarp)
          .Add("Scene BVH alpha test: CPU, wide and WARP against brute force", TestSceneBvhAlphaTest)
          .Add("Scene BVH opacity layers follow the materials", TestAlphaMaterials)

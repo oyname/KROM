@@ -457,6 +457,15 @@ Sichtprüfung des Nutzers (2026-12-09): Flächen an der Lampe nicht zu hell, fah
   über `ICommandList::DispatchIndirect` statt über den ganzen Vorrat. Ohne `SupportsDispatchIndirect()` wie bisher.
 - GPU-Zeiten (vorher/nachher) und DX11 sind noch nicht gemessen bzw. geprüft.
 
+**Schneller Modus (`giFast`, 2026-12-22), ab Werk aus:**
+- Bei Bewegung verteilt sich eine Aktualisierung auf zwei Frames (`NextPhase`): erst Strahlen, dann Accumulate und Merge. Dreht sich
+  die Kamera seit den letzten Strahlen um mehr als 8 Grad oder bewegt sie sich weiter als 2,8 Sondenabstände, rechnet der Frame alles.
+- Höchstens rund 512 Strahlen je Sonde der Stufe 0 (`kFastRayCap`), gleichmäßig über das Bild gestreut und je Frame wechselnd.
+- Surface Cache mit halbem Strahlbudget (`SurfaceCacheSettings::FrameRays`).
+- Preis: Licht folgt Änderungen etwa halb so schnell, frisch sichtbare Flächen beginnen mit gröberem Licht.
+- Nicht gemessen: GPU-Zeiten, Flackern und Bildvergleich in Bewegung; DX11 nicht geprüft. Ferne Stufen werden nicht seltener
+  erneuert als nahe.
+
 Qualitätsstufen (Abstand, Zahl der Entfernungsstufen) folgen, wenn das Verfahren steht.
 
 ## Einschränkungen, die bleiben

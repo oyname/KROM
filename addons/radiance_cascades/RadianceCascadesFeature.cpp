@@ -400,8 +400,8 @@ RadianceCascadesConstants MakeConstants(const Res& res, const float camera[3], u
 
 // Fills the probes of the view from one ray per half-resolution texel. The surface
 // cache is bound.
-void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view, const scene_bvh::SceneBvhGpu& scene, Res::Phase phase, const float camera[3],
-                 uint32_t w, uint32_t h, bool msaa)
+void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view, const scene_bvh::SceneBvhGpu& scene, Res::Phase phase, const sc::SurfaceCacheViewState::View& from,
+                 uint32_t rayCap, uint32_t w, uint32_t h, bool msaa)
 {
     constexpr ShaderStageMask stage = ShaderStageMask::Compute;
     ICommandList& cmd = *ec.cmd;
@@ -409,7 +409,10 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
     if (!depth.IsValid())
         return;
     const auto now = std::chrono::steady_clock::now();
-    RadianceCascadesConstants c = MakeConstants(res, camera, w, h);
+    RadianceCascadesConstants c = MakeConstants(res, from.camera, w, h);
+    c.rayCap = rayCap;
+    // After Finish (fast mode) that is one frame for the two of an update: the probes
+    // keep the weight of as many rays as at full rate and follow a change half as fast.
     const float elapsed = std::chrono::duration<float>(now - view.traced).count();
     c.decay = view.known && res.settings.smoothing > 0.0f && elapsed < 0.5f ? std::exp(-elapsed / res.settings.smoothing) : 0.0f;
     // A/B switch for the test branch. A view keeps its own guide in the same
@@ -432,9 +435,15 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
     c.frame = view.frame + 1u;
     c.stats = res.debugCopy.state == Res::DebugCopy::State::Requested ? 1u : 0u;
     const bool rays = phase == Res::Phase::Full || phase == Res::Phase::Rays;
-    const bool publish = phase == Res::Phase::Full || phase == Res::Phase::Merge;
+    const bool accumulate = phase == Res::Phase::Full || phase == Res::Phase::Accumulate || phase == Res::Phase::Finish;
+    const bool publish = phase == Res::Phase::Full || phase == Res::Phase::Merge || phase == Res::Phase::Finish;
     if (!rays)
         c = res.pending;   // same camera, sequence number and decay as the rays
+    else
+    {
+        std::copy_n(from.camera, 3u, view.raysCamera);
+        std::copy_n(from.forward, 3u, view.raysForward);
+    }
     view.traced = now;
     const uint32_t next = view.current ^ 1u;
     const BufferHandle uavs[kUavCount] = { view.states[next], res.work, res.bins };
@@ -532,7 +541,7 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
         });
         timed("Emissive", [&] { runProbes(Res::kEmissive, 0u, Res::kArgsProbes, Res::kPool[0]); });
     }
-    if (phase == Res::Phase::Full || phase == Res::Phase::Accumulate)
+    if (accumulate)
     {
         timed("Accumulate", [&]
         {
@@ -586,26 +595,24 @@ void ExecuteTrace(const rendergraph::RGExecContext& ec, Res& res, sc::SurfaceCac
     // A view change, interrupted sequence or changed input discards the
     // partial state. Never publish bins belonging to another view.
     const auto& plan = frame.world->reuse;
-    auto phase = Res::Phase::Full;
-    if (view && res.traced == view && view->known && view->image.valid && plan.Staggered())
+    const auto& now = frame.view->current;
+    const bool fast = cache.settings.fast;
+    const bool usable = view && res.traced == view && view->known && view->image.valid;
+    const bool spread = fast && usable && res.debugCopy.state != Res::DebugCopy::State::Requested &&
+                        RadianceCascadesSeesProbes(now.camera, now.forward, view->raysCamera, view->raysForward, view->spacing);
+    const auto phase = Res::NextPhase(usable, plan.Staggered(), plan.updateProbes, spread, res.nextPhase);
+    if (phase == Res::Phase::Skip)
     {
-        if (plan.updateProbes)
-            phase = Res::Phase::Rays;
-        else if (res.nextPhase != Res::Phase::Full)
-            phase = res.nextPhase;
-        else
-        {
-            // No new rays, so keep the weight of the previous samples.
-            view->traced = view->time;
-            return;
-        }
+        // No new rays, so keep the weight of the previous samples.
+        view->traced = view->time;
+        return;
     }
     res.nextPhase = Res::Phase::Full;
     if (phase == Res::Phase::Full)
         res.traced = nullptr;
     if (!view || !sc::BindSurfaceCacheForTracing(ec, cache, bindings, *frame.world, stage, w, h, true))
         return;
-    TraceProbes(ec, res, *view, frame.world->scene->gpu, phase, frame.view->current.camera, w, h, msaa);
+    TraceProbes(ec, res, *view, frame.world->scene->gpu, phase, now, fast ? Res::kFastRayCap : 0u, w, h, msaa);
     sc::UnbindSurfaceCacheForTracing(ec, stage, true);
 }
 
@@ -867,6 +874,16 @@ private:
 };
 
 } // namespace
+
+bool RadianceCascadesSeesProbes(const float camera[3], const float forward[3],
+                                const float raysCamera[3], const float raysForward[3], float spacing)
+{
+    // As ScProbeDistance: height counts twice. 2.8: a tenth of RC_REACH.
+    const float moved = std::max({ std::abs(camera[0] - raysCamera[0]), std::abs(camera[2] - raysCamera[2]),
+                                   2.0f * std::abs(camera[1] - raysCamera[1]) });
+    const float turned = forward[0] * raysForward[0] + forward[1] * raysForward[1] + forward[2] * raysForward[2];
+    return moved <= 2.8f * spacing && turned >= 0.99f;   // 8 degrees
+}
 
 uint64_t RadianceCascadesMemory(uint32_t views)
 {

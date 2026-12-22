@@ -382,6 +382,7 @@ struct EditorState
     bool     gpuMeshletCulling = false;    // second stage of the occlusion culling: per meshlet
     bool     surfaceCacheApply = true;     // the PBR shaders take the cache as indirect diffuse light
     bool     surfaceCacheFarShadows = true;    // sun shadows beyond the cascades from rays (surface_cache_far_shadow.hlsl)
+    bool     surfaceCacheFast = false;         // fewer GI rays, spread over two frames (SurfaceCacheSettings::fast)
     bool     surfaceCacheFinalGather = true;   // the image gathers its light with rays (off: reads the cache at the pixel)
     int      surfaceCacheGatherHistory = 20;   // frames a pixel of the final gather averages over (4..63)
     int      surfaceCacheQuality = 0;          // 0 = high (a screen probe per 16 pixels), 1 = very high (per 8 pixels)

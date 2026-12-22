@@ -1950,6 +1950,8 @@ static void DrawProjectRenderSettings(EditorFrameContext& ctx)
         if (value_ui::Checkbox(TranslateLabel("radiance_cascades.enabled", "Radiance cascades").c_str(), &cascades))
             rendering.giGather = cascades ? "cascades" : "screen_probes";
         ImGui::SetItemTooltip("%s", Translate("radiance_cascades.enabled_tip"));
+        value_ui::Checkbox(TranslateLabel("surface_cache.fast", "Fast mode").c_str(), &rendering.giFast);
+        ImGui::SetItemTooltip("%s", Translate("surface_cache.fast_tip"));
         if (cascades)
         {
             value_ui::SliderFloat(TranslateLabel("radiance_cascades.spacing", "Probe distance").c_str(),

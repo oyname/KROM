@@ -4810,6 +4810,7 @@ void KromEditorApp::UpdateSurfaceCache()
     res.settings.apply = m_editorState.surfaceCacheApply;
     res.settings.finalGather = m_editorState.surfaceCacheFinalGather;
     res.settings.farShadows = m_editorState.surfaceCacheFarShadows;
+    res.settings.fast = m_editorState.surfaceCacheFast;
     res.settings.gatherMaxHistory = static_cast<uint32_t>(std::clamp(m_editorState.surfaceCacheGatherHistory, 4, 63));
     res.settings.probeSpacing = m_editorState.surfaceCacheQuality >= 1 ? 8u : 16u;
     res.settings.strength = std::clamp(m_editorState.surfaceCacheStrength, 0.0f, 2.0f);
@@ -6764,6 +6765,7 @@ void KromEditorApp::ApplyProjectGiSettings()
     m_editorState.surfaceCacheGatherHistory = static_cast<int>(rendering.giGatherHistory);
     m_editorState.surfaceCacheStrength = rendering.giStrength;
     m_editorState.surfaceCacheFarShadows = rendering.giFarShadows;
+    m_editorState.surfaceCacheFast = rendering.giFast;
     m_editorState.surfaceCacheQuality = rendering.giQuality == "very_high" ? 1 : 0;
     m_editorState.surfaceCacheRayLength = rendering.giRayLength;
     m_editorState.surfaceCacheRayBudgetK = static_cast<int>(rendering.giRayBudgetK);
@@ -6781,6 +6783,7 @@ void KromEditorApp::MoveEditorGiSettingsToProject()
     rendering.giGatherHistory = static_cast<uint32_t>(std::clamp(state.surfaceCacheGatherHistory, 4, 63));
     rendering.giStrength = std::clamp(state.surfaceCacheStrength, 0.0f, 2.0f);
     rendering.giFarShadows = state.surfaceCacheFarShadows;
+    rendering.giFast = state.surfaceCacheFast;
     rendering.giQuality = state.surfaceCacheQuality >= 1 ? "very_high" : "high";
     rendering.giRayLength = std::clamp(state.surfaceCacheRayLength, 0.0f, 100.0f);
     rendering.giRayBudgetK = static_cast<uint32_t>(std::clamp(state.surfaceCacheRayBudgetK, 16, 1024));
