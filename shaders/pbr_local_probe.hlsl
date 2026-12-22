@@ -30,12 +30,14 @@ struct LocalProbeIBL
     int    firstProbe;   // -1 = none
 };
 
-// Same mip bias as SamplePrefilteredIBL. Uses screen derivatives: call it
-// only in uniform control flow.
-float LocalProbeReflectionMipBias(float3 R)
+// Mip bias of the environment reflection where a normal map scatters it. Rg is the
+// reflection about the mesh normal: only the part added by the normal map counts, so
+// smooth curved surfaces stay sharp up to their edge. Uses screen derivatives: call
+// it only in uniform control flow.
+float ReflectionMipBias(float3 R, float3 Rg)
 {
-    float3 dRdx = ddx(R);
-    float3 dRdy = ddy(R);
+    float3 dRdx = ddx(R - Rg);
+    float3 dRdy = ddy(R - Rg);
     float reflectionVariance = max(dot(dRdx, dRdx), dot(dRdy, dRdy));
     return clamp(0.5f * log2(1.0f + reflectionVariance * 512.0f), 0.0f, 2.0f);
 }

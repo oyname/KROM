@@ -330,11 +330,8 @@ float3 SampleNormal(float2 uv, float3 baseNormalWS, float4 tangentWS, float3 pos
 static const float kSpecularAAVariance = 0.15915494f; // screen-space filter variance (1 / 2 pi)
 static const float kSpecularAAMaxAlpha2 = 0.18f;      // upper bound of the added alpha^2
 
-float ApplySpecularAA(float3 shadingNormalWS, float roughness)
+float ApplySpecularAADerivatives(float3 dndx, float3 dndy, float roughness)
 {
-    // Derivatives outside the option branch (quad-uniform anyway).
-    float3 dndx = ddx(shadingNormalWS);
-    float3 dndy = ddy(shadingNormalWS);
     float kernelAlpha2 = min(2.0f * kSpecularAAVariance * (dot(dndx, dndx) + dot(dndy, dndy)),
                              kSpecularAAMaxAlpha2);
     // Degenerate derivatives (NaN) keep the material roughness.
@@ -345,6 +342,21 @@ float ApplySpecularAA(float3 shadingNormalWS, float roughness)
     if (!(aaRoughness >= 0.0f))
         return roughness;
     return clamp(aaRoughness, roughness, 1.0f);
+}
+
+// For the lights: a highlight may be narrower than a pixel on curved geometry too.
+float ApplySpecularAA(float3 shadingNormalWS, float roughness)
+{
+    return ApplySpecularAADerivatives(ddx(shadingNormalWS), ddy(shadingNormalWS), roughness);
+}
+
+// For the environment reflection: only the relief of the normal map counts. The
+// curvature of the mesh is smooth from pixel to pixel; filtering it as well laid a
+// dull rim around every round object.
+float ApplySpecularAARelief(float3 shadingNormalWS, float3 geometryNormalWS, float roughness)
+{
+    const float3 relief = shadingNormalWS - geometryNormalWS;
+    return ApplySpecularAADerivatives(ddx(relief), ddy(relief), roughness);
 }
 
 #include "light_attenuation.hlsl"
@@ -578,12 +590,8 @@ float3 EvalSpecularGGX(float3 N, float3 V, float3 L, float3 F0, float F90, float
     return max(specular, 0.0f.xxx);
 }
 
-float3 SamplePrefilteredIBL(float3 R, float roughness)
+float3 SamplePrefilteredIBL(float3 R, float roughness, float reflectionMipBias)
 {
-    float3 dRdx = ddx(R);
-    float3 dRdy = ddy(R);
-    float reflectionVariance = max(dot(dRdx, dRdx), dot(dRdy, dRdy));
-    float reflectionMipBias = clamp(0.5f * log2(1.0f + reflectionVariance * 512.0f), 0.0f, 2.0f);
     float lod = roughness * max(iblPrefilterLevels - 1.0f, 0.0f) + reflectionMipBias;
     return tIBLPrefiltered.SampleLevel(sClamp, SafeNormalize(R), lod).rgb;
 }
@@ -707,6 +715,7 @@ float4 KROM_PBR_ENTRY(PSInput IN, uint kromPrimitiveId : SV_PrimitiveID) : SV_Ta
     float3 N = (debugFlags & DBG_DISABLE_NORMALMAP)
                    ? geomN
                    : SampleNormal(normalUV, geomN, tangentWS, IN.positionWS);
+    const float reflectionRoughness = ApplySpecularAARelief(N, geomN, roughness);
     roughness = ApplySpecularAA(N, roughness);
 
     // --- View / BRDF-Basisgroessen ---
@@ -735,7 +744,7 @@ float4 KROM_PBR_ENTRY(PSInput IN, uint kromPrimitiveId : SV_PrimitiveID) : SV_Ta
 #ifdef KROM_IBL
     const bool iblSpecularActive = !(debugFlags & (DBG_DISABLE_IBL | DBG_DISABLE_IBL_SPEC));
     if (shadingMultiScatter || iblSpecularActive)
-        brdfLut = tBRDFLut.SampleLevel(sClamp, float2(NoV, roughness), 0).rg;
+        brdfLut = tBRDFLut.SampleLevel(sClamp, float2(NoV, reflectionRoughness), 0).rg;
     if (shadingMultiScatter)
         energyCompensation = KromEnergyCompensation(F0, brdfLut);
 #endif
@@ -763,8 +772,8 @@ LocalProbeIBL localProbes;
         if (probeCount != 0u)
         {
             const float3 probeR = reflect(-V, N);
-            localProbes = EvaluateLocalProbes(IN.positionWS, N, probeR, roughness,
-                                              LocalProbeReflectionMipBias(probeR));
+            localProbes = EvaluateLocalProbes(IN.positionWS, N, probeR, reflectionRoughness,
+                                              ReflectionMipBias(probeR, reflect(-V, geomN)));
             irradiance = localProbes.irradiance + irradiance * localProbes.remaining;
         }
         // Lambert: irradiance E times albedo / pi, as for the direct light.
@@ -773,7 +782,7 @@ LocalProbeIBL localProbes;
         if (!(debugFlags & DBG_DISABLE_IBL_SPEC))
         {
             float3 R        = reflect(-V, N);
-            float3 prefilt  = SamplePrefilteredIBL(R, roughness);
+            float3 prefilt  = SamplePrefilteredIBL(R, reflectionRoughness, ReflectionMipBias(R, reflect(-V, geomN)));
             if (probeCount != 0u)
                 prefilt = localProbes.specular + prefilt * localProbes.remaining;
             // The LUT already holds the Fresnel term over NoV (split sum): F0, not F_a.
@@ -804,7 +813,7 @@ LocalProbeIBL localProbes;
         iblDiffuse = max(lerp(iblDiffuse, giDiffuseWeight * giIrradiance / PI, giStrength), 0.0f);
         // Where the cache sees less light than the probe/IBL path (an enclosed
         // room, under an overhang) the environment reflection is occluded alike.
-        giSpecularScale = KromGiSpecularScale(giIrradiance, giBaseIrradiance, giStrength, roughness);
+        giSpecularScale = KromGiSpecularScale(giIrradiance, giBaseIrradiance, giStrength, reflectionRoughness);
         giCoatScale = KromGiSpecularScale(giIrradiance, giBaseIrradiance, giStrength, coatRoughness);
         iblSpecular *= giSpecularScale;
     }
@@ -816,11 +825,11 @@ LocalProbeIBL localProbes;
         if (!(debugFlags & DBG_DISABLE_IBL_SPEC))
         {
             const float3 coatR = reflect(-V, coatN);
-            float3 coatPrefilt = SamplePrefilteredIBL(coatR, coatRoughness);
+            float3 coatPrefilt = SamplePrefilteredIBL(coatR, clamp(clearcoatRoughness, 0.04f, 1.0f), 0.0f);
             if (probeCount != 0u)
             {
-                const LocalProbeIBL coatProbes = EvaluateLocalProbes(IN.positionWS, coatN, coatR, coatRoughness,
-                                                                     LocalProbeReflectionMipBias(coatR));
+                const LocalProbeIBL coatProbes = EvaluateLocalProbes(IN.positionWS, coatN, coatR, clamp(clearcoatRoughness, 0.04f, 1.0f),
+                                                                     0.0f);
                 coatPrefilt = coatProbes.specular + coatPrefilt * coatProbes.remaining;
             }
             coatIBL = coatPrefilt * coatFv;
@@ -869,7 +878,7 @@ LocalProbeIBL localProbes;
     float specularOcclusion = ao * gtaoFactor;
     if (probeSpecularOcclusionEnabled)
     {
-        specularOcclusion = ComputeSpecularOcclusion(NoV, ao * gtaoFactor, roughness);
+        specularOcclusion = ComputeSpecularOcclusion(NoV, ao * gtaoFactor, reflectionRoughness);
         ambientIBL = iblDiffuse * ao * gtaoDiffuse + iblSpecular * specularOcclusion;
     }
 
@@ -1154,7 +1163,7 @@ LocalProbeIBL localProbes;
 
 #ifdef KROM_SSR_OUTPUT
     // Specular environment light as added above (incl. specular occlusion).
-    KromStoreSsrInputs(N, roughness, iblSpecularWeight * specularOcclusion, iblSpecular * specularOcclusion);
+    KromStoreSsrInputs(N, reflectionRoughness, iblSpecularWeight * specularOcclusion, iblSpecular * specularOcclusion);
 #endif
     return float4(finalColor, opacity);
 #endif // KROM_DEPTH_PREPASS
