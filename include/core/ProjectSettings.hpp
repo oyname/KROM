@@ -46,6 +46,7 @@ struct ProjectRenderSettings
     float ssrMaxRoughness = 0.6f;
     float ssrMaxDistance = 30.0f;
     float ssrThickness = 0.3f;
+    bool  ssrRayTraced = false;   // Takes precedence over the legacy Hi-Z switch.
     bool  ssrHiZTrace = false;   // SsrTraceMode::HiZ (skips open space with the Hi-Z pyramid)
     // Ambient occlusion (GTAO add-on); defaults = GtaoSettings.
     // Off also drops the depth prepass unless another add-on needs it.
@@ -87,6 +88,7 @@ struct ProjectRenderSettings
     bool        giAdaptiveHemisphere = false;   // cascades: half of the rays go where the light comes from
     uint32_t    giAdaptiveRayDivisor = 1u;  // with it: 1 all rays, 2 half, 4 a quarter
     bool        giFast = false;             // fewer GI rays, spread over two frames: faster, reacts later
+    bool        giMovingReceiversOnly = false;  // moving models receive indirect light but GI rays pass through
     std::string giQuality = "high";         // screen probes: high (per 16 px), very_high (per 8 px)
     float       giRayLength = 0.0f;         // m, 0 = unbounded
     uint32_t    giRayBudgetK = 128u;        // thousands of cache rays per frame
@@ -267,6 +269,7 @@ inline void ReadRenderSettingKeys(const serialization::JsonValue& object, Projec
     number("ssrMaxRoughness", out.ssrMaxRoughness, 0.05f, 1.0f);
     number("ssrMaxDistance", out.ssrMaxDistance, 0.5f, 500.0f);
     number("ssrThickness", out.ssrThickness, 0.01f, 5.0f);
+    flag("ssrRayTraced", out.ssrRayTraced);
     flag("ssrHiZTrace", out.ssrHiZTrace);
     flag("gtaoEnabled", out.gtaoEnabled);
     number("gtaoRadius", out.gtaoRadius, 0.01f, 2.0f);
@@ -303,6 +306,7 @@ inline void ReadRenderSettingKeys(const serialization::JsonValue& object, Projec
     count("giAdaptiveRayDivisor", out.giAdaptiveRayDivisor, 1.0, 4.0);
     if (out.giAdaptiveRayDivisor == 3u)
         out.giAdaptiveRayDivisor = 2u;
+    flag("giMovingReceiversOnly", out.giMovingReceiversOnly);
     if (const auto* v = object.Get("giQuality"); v && v->IsString())
         out.giQuality = v->AsString() == "very_high" ? "very_high" : "high";
     number("giRayLength", out.giRayLength, 0.0f, 100.0f);
@@ -481,6 +485,7 @@ inline void WriteProjectSettings(serialization::JsonWriter& out, const ProjectSe
     out.WriteFloat("ssrMaxRoughness", settings.rendering.ssrMaxRoughness);
     out.WriteFloat("ssrMaxDistance", settings.rendering.ssrMaxDistance);
     out.WriteFloat("ssrThickness", settings.rendering.ssrThickness);
+    out.WriteBool("ssrRayTraced", settings.rendering.ssrRayTraced);
     out.WriteBool("ssrHiZTrace", settings.rendering.ssrHiZTrace);
     out.WriteBool("gtaoEnabled", settings.rendering.gtaoEnabled);
     out.WriteFloat("gtaoRadius", settings.rendering.gtaoRadius);
@@ -507,6 +512,7 @@ inline void WriteProjectSettings(serialization::JsonWriter& out, const ProjectSe
     out.WriteBool("giFast", settings.rendering.giFast);
     out.WriteBool("giAdaptiveHemisphere", settings.rendering.giAdaptiveHemisphere);
     out.WriteUint("giAdaptiveRayDivisor", settings.rendering.giAdaptiveRayDivisor);
+    out.WriteBool("giMovingReceiversOnly", settings.rendering.giMovingReceiversOnly);
     out.WriteString("giQuality", settings.rendering.giQuality);
     out.WriteFloat("giRayLength", settings.rendering.giRayLength);
     out.WriteUint("giRayBudgetK", settings.rendering.giRayBudgetK);

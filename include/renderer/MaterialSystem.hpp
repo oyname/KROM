@@ -55,6 +55,7 @@ public:
     [[nodiscard]] uint64_t GetRevision(MaterialHandle h) const noexcept;
 
 private:
+    friend struct PbrParameterCache;
     struct InstanceDerivedData
     {
         MaterialParameterLayout layout{};
@@ -62,6 +63,18 @@ private:
         std::vector<uint8_t> cbData;
         bool cbDirty = true;
         bool layoutDirty = true;
+
+        // Only the render thread populates this during upload. Lifetime and
+        // generation follow the material slot, including DestroyMaterial.
+        struct PbrParameters
+        {
+            MaterialHandle parent;
+            uint64_t revision = 0, parentRevision = 0;
+            bool compatible = false;
+            float scale[2]{}, offset[2]{}, tint[3]{};
+        };
+        mutable PbrParameters pbr;
+
     };
 
     struct DescSlot

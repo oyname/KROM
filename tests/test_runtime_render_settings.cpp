@@ -105,6 +105,23 @@ int main()
         check(Krom::internal::GetMsaa(loaded) == 4u, "project options alone when started from the editor");
     }
 
+    // Reflections use the project mode even when diffuse GI is off.
+    {
+        namespace ssr = engine::renderer::addons::ssr;
+        RenderSettingsState render;
+        render.ssrResources = std::make_shared<ssr::SsrGpuResources>();
+        engine::ProjectRenderSettings project{};
+        project.ssrHiZTrace = true;
+        project.ssrRayTraced = true;
+        Krom::internal::ApplyProjectRenderSettings(render, project, true);
+        check(render.ssrResources->settings.traceMode == ssr::SsrTraceMode::RayTraced,
+              "ray tracing takes precedence over the legacy Hi-Z switch");
+        project.ssrRayTraced = false;
+        Krom::internal::ApplyProjectRenderSettings(render, project, true);
+        check(render.ssrResources->settings.traceMode == ssr::SsrTraceMode::HiZ,
+              "legacy Hi-Z projects keep their trace mode");
+    }
+
     // --- GI values of the project reach the add-on settings (no device) ---------
     {
         namespace sc = engine::renderer::addons::surface_cache;
@@ -122,6 +139,7 @@ int main()
         project.giFast = true;
         project.giAdaptiveHemisphere = true;
         project.giAdaptiveRayDivisor = 2u;
+        project.giMovingReceiversOnly = true;
         project.giQuality = "very_high";
         project.giRayLength = 10.0f;
         project.giRayBudgetK = 64u;
@@ -130,7 +148,7 @@ int main()
         Krom::internal::ApplyProjectRenderSettings(render, project, true);
         const sc::SurfaceCacheSettings& gi = render.surfaceCacheResources->settings;
         check(gi.enabled && gi.apply && gi.finalGather && gi.probeSpacing == 8u && gi.gatherMaxHistory == 23u &&
-              gi.strength == 1.25f && !gi.farShadows && gi.rayLength == 10.0f && gi.rayBudget == 64000u &&
+              gi.strength == 1.25f && gi.movingReceiversOnly && !gi.farShadows && gi.rayLength == 10.0f && gi.rayBudget == 64000u &&
               gi.fast && gi.FrameRays() == 32000u &&
               gi.cellSize == 0.75f && gi.maxSamples == 512u &&
               gi.debugView == sc::SurfaceCacheDebugView::None,
@@ -139,8 +157,10 @@ int main()
               "screen probes: radiance cascades off, spacing kept");
         check(render.radianceCascades->settings.adaptiveHemisphere && render.radianceCascades->settings.rayDivisor == 2u, "project adaptive hemisphere reaches the cascades");
         project.giGather = "cascades";
+        project.giMovingReceiversOnly = false;
         Krom::internal::ApplyProjectRenderSettings(render, project, true);
         check(render.radianceCascades->settings.enabled, "cascades gather");
+        check(!gi.movingReceiversOnly, "restore full GI for moving objects");
         check(Krom::internal::GetGlobalIlluminationEnabled(render), "GI switch reads the add-on");
         Krom::internal::SetQualityLevel(render, RenderQualityLevel::Medium, true, "Test");
         check(!Krom::internal::GetGlobalIlluminationEnabled(render), "Medium switches the GI off");

@@ -105,6 +105,7 @@ struct SurfaceCacheSettings
     // bound of rays per probe. Faster, but light follows a change more slowly.
     bool     fast = false;
     [[nodiscard]] uint32_t FrameRays() const noexcept { return std::max(fast ? rayBudget / 2u : rayBudget, 1u); }
+    bool     movingReceiversOnly = false;
     bool operator==(const SurfaceCacheSettings&) const = default;
 };
 
@@ -336,6 +337,7 @@ struct SurfaceCacheReuse
 struct SurfaceCacheWorldState
 {
     SurfaceCacheReuse reuse;
+    bool movingReceiversOnly = false;
     bool resetRequested = false;
     std::shared_ptr<const scene_bvh::SceneBvhWorld> scene;
     uint64_t collectedUpdate = 0u;

@@ -185,8 +185,9 @@ void OptimizeRenderQueueForInstancing(RenderQueue& queue,
         if (list.items.empty())
             continue;
 
-        std::vector<DrawItem> optimized;
-        optimized.reserve(list.items.size());
+        // Each source contributes at most one draw. Compact into the consumed
+        // prefix, retaining list capacity and avoiding a second draw array.
+        size_t drawCount = 0u;
         // Per list: the sort mode of its pass; per material (sorted lists keep a
         // material together): whether it uses the instanced shader.
         const RenderPassSortMode passSortMode = RenderPassSort(renderPassRegistry, list.passId);
@@ -245,9 +246,9 @@ void OptimizeRenderQueueForInstancing(RenderQueue& queue,
 
             const bool canMerge = usesStructuredPerObject &&
                 CanMergeInstancedDraw(item, passSortMode, structuredPerObjectEnabled);
-            if (canMerge && !optimized.empty())
+            if (canMerge && drawCount != 0u)
             {
-                DrawItem& previous = optimized.back();
+                DrawItem& previous = list.items[drawCount - 1u];
                 const uint32_t expectedNext = previous.firstInstance + previous.instanceCount;
                 if (previous.instanceCount > 0u &&
                     expectedNext == item.firstInstance &&
@@ -267,10 +268,10 @@ void OptimizeRenderQueueForInstancing(RenderQueue& queue,
                 queue.objectConstants.push_back(instanceDrawMeta);
             }
 
-            optimized.push_back(item);
+            list.items[drawCount++] = item;
         }
 
-        list.items.swap(optimized);
+        list.items.resize(drawCount);
         list.sorted = true;
     }
 }
@@ -392,8 +393,16 @@ struct MaterialDrawInfo
     uint32_t           pipeHash = 0u;
 };
 
+struct DrawPipelineCache
+{
+    const MaterialRuntimeDesc* runtime = nullptr;
+    uint64_t layout = 0;
+    uint32_t hash = 0;
+};
+
 MaterialDrawInfo MakeMaterialDrawInfo(MaterialHandle material, const MaterialSystem& materials,
-                                      const RenderPassRegistry& renderPassRegistry) noexcept
+                                      const RenderPassRegistry& renderPassRegistry,
+                                      DrawPipelineCache* pipelines = nullptr) noexcept
 {
     MaterialDrawInfo info;
     info.material = material;
@@ -403,8 +412,21 @@ MaterialDrawInfo MakeMaterialDrawInfo(MaterialHandle material, const MaterialSys
     info.opaquePass = runtime ? runtime->renderPass : StandardRenderPasses::Opaque();
     info.opaqueSort = RenderPassSort(renderPassRegistry, info.opaquePass);
     info.shadowSort = RenderPassSort(renderPassRegistry, StandardRenderPasses::Shadow());
-    info.pipeHash = material.IsValid()
-        ? static_cast<uint32_t>(MaterialRuntimeBridge::BuildPipelineKey(materials, material).Hash()) : 0u;
+    // BuildPipelineKey depends only on the resolved runtime and layout hash.
+    // Reuse it across siblings within this worker's immutable extraction batch.
+    const auto* layout = materials.GetParameterLayout(material);
+    if (pipelines && runtime && layout)
+    {
+        auto& entry = pipelines[std::hash<const MaterialRuntimeDesc*>{}(runtime) % 17u];
+        if (entry.runtime != runtime || entry.layout != layout->layoutHash)
+        {
+            entry = {runtime, layout->layoutHash,
+                     static_cast<uint32_t>(MaterialRuntimeBridge::BuildPipelineKey(materials, material).Hash())};
+        }
+        info.pipeHash = entry.hash;
+    }
+    else if (material.IsValid())
+        info.pipeHash = static_cast<uint32_t>(MaterialRuntimeBridge::BuildPipelineKey(materials, material).Hash());
     return info;
 }
 
@@ -420,7 +442,7 @@ public:
         Entry& e = m_entries[material.Index() & (kEntries - 1u)];
         if (!e.used || e.info.material != material)
         {
-            e.info = MakeMaterialDrawInfo(material, m_materials, m_registry);
+            e.info = MakeMaterialDrawInfo(material, m_materials, m_registry, m_pipelines);
             e.used = true;
         }
         return e.info;
@@ -432,6 +454,7 @@ private:
     const MaterialSystem& m_materials;
     const RenderPassRegistry& m_registry;
     Entry m_entries[kEntries];
+    DrawPipelineCache m_pipelines[17];
 };
 
 DrawItem MakeDrawItem(const RenderProxy& proxy, const MaterialDrawInfo& info, float linearDepth,

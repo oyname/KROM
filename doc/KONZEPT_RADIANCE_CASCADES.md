@@ -484,6 +484,9 @@ Sichtprüfung des Nutzers (2026-12-09): Flächen an der Lampe nicht zu hell, fah
   (`RC_RAYS_LEAST`); Sonden ohne Verlauf und die gezielten Strahlen zu Leuchtkörpern bleiben bei voller Zahl. Gerechnet mit 192
   Strahlen, Rauschen gleichmäßig → Hälfte → Viertel: Fenster 2,7 → 1,2 → 2,1 %, Sonnenfleck 4,2 → 1,1 → 1,5 %, helle Fläche dicht am
   Boden 5,4 → 4,9 → 6,9 %. Neues Licht in den ersten 8 Frames: Hälfte wie bisher, Viertel bis etwa 1,5-mal so unruhig.
+- Zusammen mit der Kürzung bei stabiler Abdeckung (doc/RAYTRACED_REFLECTIONS.md, „Adaptive Abtastung“) kürzt immer nur eine
+  von beiden. Gerechnet mit 192 Strahlen, Rauschen Fenster / Sonnenfleck / helle Fläche dicht am Boden: alle Strahlen 2,8 / 3,9 / 4,1 %,
+  stabile Abdeckung (Viertel) 4,7 / 5,7 / 9,8 %, dazu die Lenkung 2,0 / 1,4 / 6,7 %, beide Kürzungen zugleich 3,2 / 4,4 / 13,4 %.
 - Ohne Wirkung über 1,35 Millionen Halbauflösungs-Texel (4K): dort gibt es keine Records (`RecordsFit`).
 - Nicht gemessen: GPU-Zeiten und Flackern im Bild; DX11/FXC nicht geprüft.
 

@@ -29,6 +29,9 @@
 #include <string>
 #include <string_view>
 
+namespace engine::renderer::addons::scene_bvh { class SceneBvhResources; }
+namespace engine::renderer::addons::surface_cache { struct SurfaceCacheGpuResources; }
+
 namespace engine::renderer::addons::ssr {
 
 // How SsrTrace walks the ray. Linear: 48 steps growing with distance, each one
@@ -37,7 +40,7 @@ namespace engine::renderer::addons::ssr {
 // the hit search itself is unchanged). Finer, but slower than Linear in the
 // scenes measured (see kTracePsHlsl); experimental. Falls back to Linear while
 // no pyramid of the view's size exists.
-enum class SsrTraceMode : uint8_t { Linear = 0, HiZ = 1 };
+enum class SsrTraceMode : uint8_t { Linear = 0, HiZ = 1, RayTraced = 2 };
 
 struct SsrSettings
 {
@@ -72,6 +75,13 @@ struct SsrGpuResources
     ShaderHandle   psResolve;
     ShaderHandle   psTrace;
     ShaderHandle   psTraceHiZ;
+    // A verified opaque BVH can skip the traversal's UV and alpha tests.
+    enum RayVariant : uint32_t { MaterialOnly, Cached, CachedOpaque, RayVariantCount };
+    ShaderHandle   psRay[RayVariantCount]{};
+    PipelineHandle pipelineRay[RayVariantCount]{};
+    std::shared_ptr<scene_bvh::SceneBvhResources> scene;
+    std::shared_ptr<surface_cache::SurfaceCacheGpuResources> cache;
+    std::shared_ptr<surface_cache::SurfaceCacheGpuResources> materialOnly;
     ShaderHandle   psFilter;
     ShaderHandle   psComposite;
     ShaderHandle   psCopy;
@@ -89,8 +99,9 @@ struct SsrGpuResources
 
 bool InitializeSsrResources(IDevice& device, SsrGpuResources& res);
 void DestroySsrResources(IDevice& device, SsrGpuResources& res);
-// Source of the SsrTrace fragment shader of a mode (tests compile both).
-[[nodiscard]] const std::string& SsrTraceShaderSource(SsrTraceMode mode);
+// Source of the SsrTrace fragment shader of a mode (tests compile all).
+[[nodiscard]] const std::string& SsrTraceShaderSource(
+    SsrTraceMode mode, SsrGpuResources::RayVariant variant = SsrGpuResources::Cached);
 
 class SsrPass final : public IFramePass
 {

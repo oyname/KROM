@@ -169,6 +169,7 @@ LPENTITY InstantiatePrefabForScript(const PrefabSpawnContext& ctx,
             ctx.assetRegistry,
             *ctx.world,
             std::span<const LPENTITY>(instance.entities));
+        ResolveRuntimeMaterialBindings(ctx.materials, instance.entities);
     }
 
     for (const LPENTITY entity : instance.entities)

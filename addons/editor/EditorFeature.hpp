@@ -363,6 +363,7 @@ struct EditorState
     float    ssrMaxRoughness = 0.6f;
     float    ssrMaxDistance = 30.0f;
     float    ssrThickness = 0.3f;
+    bool     ssrRayTraced = false;
     bool     ssrHiZTrace = false;   // SSR trace mode Hi-Z instead of linear
     // Reflection probes: debug view (viewport setting, not saved).
     uint32_t probeDebugView = 0u;
@@ -381,6 +382,7 @@ struct EditorState
     bool     gpuOcclusionFreeze = false;   // debug: keep the visible set of the moment
     bool     gpuMeshletCulling = false;    // second stage of the occlusion culling: per meshlet
     bool     surfaceCacheApply = true;     // the PBR shaders take the cache as indirect diffuse light
+    bool     surfaceCacheMovingReceiversOnly = false;
     bool     surfaceCacheFarShadows = true;    // sun shadows beyond the cascades from rays (surface_cache_far_shadow.hlsl)
     bool     surfaceCacheFast = false;         // fewer GI rays, spread over two frames (SurfaceCacheSettings::fast)
     bool     surfaceCacheFinalGather = true;   // the image gathers its light with rays (off: reads the cache at the pixel)

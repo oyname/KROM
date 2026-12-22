@@ -1,5 +1,8 @@
 #include "SsrFeature.hpp"
 #include "SsrPass.hpp"
+#ifdef KROM_SSR_RAYS
+#include "addons/scene_bvh/SceneBvhFeature.hpp"
+#endif
 #include "renderer/RenderFeatureInterfaces.hpp"
 #include "renderer/RenderExtractionContext.hpp"
 #include "renderer/RenderFrameTypes.hpp"
@@ -53,7 +56,8 @@ public:
     FeatureID GetID() const noexcept override { return FeatureID::FromString("krom-ssr"); }
     std::vector<FeatureID> GetOptionalDependencies() const override
     {
-        return { FeatureID::FromString("krom-hiz"), FeatureID::FromString("krom-gtao") };
+        return { FeatureID::FromString("krom-hiz"), FeatureID::FromString("krom-gtao"),
+                 FeatureID::FromString("krom-scene-bvh") };
     }
 
     void Register(FeatureRegistrationContext& context) override
@@ -72,11 +76,25 @@ public:
             return true;   // not fatal; the pass stays inactive
         }
         m_device = &context.device;
-        return InitializeSsrResources(context.device, *m_resources);
+        if (!InitializeSsrResources(context.device, *m_resources))
+            return false;
+#ifdef KROM_SSR_RAYS
+        if (m_resources->scene)
+            m_resources->scene->RegisterUser(scene_bvh::User::Reflections, [weak = std::weak_ptr(m_resources)] {
+                const auto res = weak.lock();
+                return res && res->settings.enabled && res->settings.intensity > 0.f &&
+                       res->settings.traceMode == SsrTraceMode::RayTraced && res->pipelineRay[SsrGpuResources::MaterialOnly].IsValid();
+            });
+#endif
+        return true;
     }
 
     void Shutdown(const FeatureShutdownContext& /*context*/) override
     {
+#ifdef KROM_SSR_RAYS
+        if (m_resources && m_resources->scene)
+            m_resources->scene->UnregisterUser(scene_bvh::User::Reflections);
+#endif
         if (m_device && m_resources && m_resources->initialized)
             DestroySsrResources(*m_device, *m_resources);
         m_pass.reset();

@@ -232,6 +232,11 @@ public:
     // WideInstances() is Instances() with blasNodeOffset pointing into WideBlasNodes();
     // triangles stay BlasTriangles(). Version() / BlasPoolVersion() tell when to upload.
     [[nodiscard]] const std::vector<Bvh4Node>& WideTlasNodes() const;
+    // Same instance indices and BLAS as the full tree. Newly loaded geometry participates
+    // immediately. A mover rejoins after kRestingFrames consecutive stationary updates.
+    [[nodiscard]] std::vector<Bvh4Node> BuildStationaryTlas() const;
+    [[nodiscard]] uint64_t StationaryVersion() const noexcept { return m_stationaryVersion; }
+    [[nodiscard]] uint32_t MovingCount() const noexcept { return m_movingCount; }
     [[nodiscard]] const std::vector<Bvh4Node>& WideBlasNodes() const;
     [[nodiscard]] const std::vector<GpuBvhInstance>& WideInstances() const;
     [[nodiscard]] uint32_t InstanceCount() const noexcept { return static_cast<uint32_t>(m_instances.size()); }
@@ -270,6 +275,7 @@ private:
         AABB     worldBounds{};
         uint32_t unmovedUpdates = 0u;
         bool     seen = false;
+        bool     moving = false;
     };
     struct BlasPoolEntry
     {
@@ -280,6 +286,7 @@ private:
     };
 
     void RebuildTlas();
+    void BuildTlas(std::vector<BvhNode>& nodes, std::vector<uint32_t>* leafOfInstance, bool stationaryOnly) const;
     void RefitTlas();
     void WriteGpuInstance(uint32_t index);
     BlasPoolEntry& AcquireBlas(const std::shared_ptr<const MeshBvh>& blas);
@@ -324,6 +331,8 @@ private:
     uint64_t                    m_version = 0u;
     uint64_t                    m_blasPoolVersion = 0u;
     uint64_t                    m_geometryVersion = 0u;
+    uint64_t                    m_stationaryVersion = 0u;
+    uint32_t                    m_movingCount = 0u;
 };
 
 // World AABB of a box under an affine matrix (8 corners).

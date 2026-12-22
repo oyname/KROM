@@ -1,4 +1,8 @@
 #include "SsrPass.hpp"
+#ifdef KROM_SSR_RAYS
+#include "addons/surface_cache/SurfaceCacheGather.hpp"
+#include "addons/surface_cache/SurfaceCachePass.hpp"
+#endif
 #include "renderer/StandardFrameResources.hpp"
 #include "renderer/RenderPipelineRecipe.hpp"
 #include "assets/AssetRegistry.hpp"
@@ -47,6 +51,12 @@ VSOutput main(uint id : SV_VertexID)
 
 // PerFrame layout (FrameConstants) plus the SSR block and shared helpers.
 constexpr const char* kCommonHlsl = R"(
+#ifdef KROM_SSR_RAY
+#define KROM_BVH_REFLECTION
+#define SC_WITH_ENVIRONMENT
+#include "scene_bvh_trace.hlsl"
+#include "surface_cache_common.hlsl"
+#else
 struct GpuLightData
 {
     float4 positionWS;
@@ -89,6 +99,8 @@ cbuffer PerFrame : register(b0)
     float2       _shadowArrayPad;
     float4       featureParams[9]; // add-on parameter blocks (FrameConstants::featureParams)
 };
+
+#endif
 
 // SSR add-on block (krom-ssr, featureParams slot 7, see kSsrFrameParameterBlock).
 #define ssrMaxDistance  (featureParams[7].x)
@@ -188,8 +200,13 @@ PSOutput main(PSInput IN)
 const std::string kTracePsHlsl = std::string(kCommonHlsl) + R"(
 Texture2D<float>  tSceneDepth      : register(t8);
 Texture2D<float4> tSceneColor      : register(t9);
+#ifdef KROM_SSR_RAY
+Texture2D<float4> tNormalRoughness : register(t11); // materials occupy t10
+#include "reflection_trace.hlsl"
+#else
 Texture2D<float4> tNormalRoughness : register(t10);
 SamplerState      sLinear          : register(s1);
+#endif
 SamplerState      sPoint           : register(s2);
 
 #ifdef KROM_SSR_HIZ
@@ -352,6 +369,25 @@ float4 main(PSInput IN) : SV_TARGET
     if (depth <= 0.0f)   // sky (reversed depth: far = 0)
         return float4(0.0f, 0.0f, 0.0f, 0.0f);
 
+#ifdef KROM_SSR_RAY
+    // A real miss has zero confidence. Negative confidence marks a sample
+    // omitted from the filter, so sharing never attenuates the reflection.
+    const float fade = 1.0f - smoothstep(ssrMaxRoughness * 0.6f, ssrMaxRoughness, nr.z);
+    if (fade * ssrIntensity < 0.01f)
+        return 0.0f;
+    // Keep mirrors and detail at full rate. Share only with a valid, traced
+    // top-left pixel on the same surface. This also handles odd framebuffer sizes.
+    const int2 anchor = pixel & ~1;
+    [branch] if (nr.z >= 0.24f && nr.z >= 0.5f * ssrMaxRoughness && any(pixel != anchor))
+    {
+        const float4 other = tNormalRoughness.Load(int3(anchor, 0));
+        const float z = tSceneDepth.Load(int3(anchor, 0));
+        const float otherFade = 1.0f - smoothstep(ssrMaxRoughness * 0.6f, ssrMaxRoughness, other.z);
+        if (other.w >= 0.5f && abs(nr.z - other.z) < 0.02f && otherFade * ssrIntensity >= 0.01f &&
+            abs(z - depth) < depth * 0.01f && dot(OctDecode(nr.xy), OctDecode(other.xy)) > 0.998f)
+            return float4(0.0f, 0.0f, 0.0f, -1.0f);
+    }
+#endif
     const float2 uv = (float2(pixel) + 0.5f) / max(screenSize.xy, float2(1.0f, 1.0f));
     const float3 P = WorldFromDepth(uv, depth);
     const float3 V = normalize(P - cameraPositionWS.xyz);
@@ -365,6 +401,14 @@ float4 main(PSInput IN) : SV_TARGET
     const float rayRise = dot(R, Ng);
     if (rayRise <= 0.02f)
         return float4(0.0f, 0.0f, 0.0f, 0.0f);
+#ifdef KROM_SSR_RAY
+    // The resolved MSAA depth can come from a sample displaced from the
+    // pixel centre. Lift by one projected pixel to clear the source triangle
+    // at grazing angles, scaling with both field of view and resolution.
+    const float pixelHeight = 2.0f * abs(ViewDepth(P)) / max(abs(projMatrix[1][1]) * screenSize.y, 1.0f);
+    const float bias = max(0.001f, pixelHeight);
+    return TraceReflection(P + Ng * bias, R, nr.z, bias);
+#else
     const float bias = max(0.01f, ViewDepth(P) * 0.003f);
     const float3 origin = P + Ng * bias;
     const float jitter = StepJitter(IN.pos.xy);
@@ -512,11 +556,16 @@ float4 main(PSInput IN) : SV_TARGET
     const float3 color = max(tSceneColor.SampleLevel(sLinear, hitUV, 0).rgb, 0.0f);
     confidence = saturate(confidence);
     return float4(color * (confidence / (1.0f + Luminance(color))), confidence);
+#endif
 }
 )";
 
 const std::string kTraceHiZPsHlsl = std::string("#define KROM_SSR_HIZ 1\n#include \"krom_platform.hlsl\"\n"
                                                   "#include \"hiz_common.hlsl\"\n") + kTracePsHlsl;
+
+const std::string kRayPsHlsl = "#define KROM_SSR_RAY 1\n" + kTracePsHlsl;
+const std::string kRayCachePsHlsl = "#define KROM_SSR_CACHE 1\n" + kRayPsHlsl;
+const std::string kRayOpaquePsHlsl = "#define KROM_SCENE_BVH_NO_ALPHA_TEST 1\n" + kRayCachePsHlsl;
 
 // Rougher surfaces gather the hits over a wider footprint (normal- and
 // depth-aware): SsrFilter along x, SsrComposite along y. Every pixel within the
@@ -561,16 +610,18 @@ float4 FilterReflection(int2 pixel, float4 nr, int2 axis)
         if (any(p < int2(0, 0)) || any(p > maxPixel))
             continue;
         const float4 n2 = tNormalRoughness.Load(int3(p, 0));
-        if (n2.w < 0.5f)
+        const float4 sampleValue = tReflection.Load(int3(p, 0));
+        if (n2.w < 0.5f || sampleValue.a < 0.0f)
             continue;
         const float normalW = pow(saturate(dot(N, OctDecode(n2.xy))), 8.0f);
         const float dz = (LinearDepthAt(p) - centerZ) / max(centerZ * 0.05f, 0.02f);
         const float x = float(i) / sigma;
         const float w = normalW * exp(-dz * dz - 0.5f * x * x);
-        sum += tReflection.Load(int3(p, 0)) * w;
+        sum += sampleValue * w;
         weightSum += w;
     }
-    return weightSum > 1e-5f ? sum / weightSum : float4(0.0f, 0.0f, 0.0f, 0.0f);
+    // A whole row may be absent. Let the vertical pass interpolate it.
+    return weightSum > 1e-5f ? sum / weightSum : float4(0.0f, 0.0f, 0.0f, -1.0f);
 }
 )";
 
@@ -744,6 +795,22 @@ bool InitializeSsrResources(IDevice& device, SsrGpuResources& res)
         res.pipelineTraceHiZ = device.CreatePipeline(
             FullscreenPipelineDesc(res.vsFullscreen, res.psTraceHiZ, Format::RGBA16_FLOAT, Format::Unknown, "SsrTraceHiZ"));
 
+#ifdef KROM_SSR_RAYS
+    if (res.scene && device.GetComputeRuntime().computePipelinesSupported)
+    {
+        const auto createRay = [&](SsrGpuResources::RayVariant variant, const char* name)
+        {
+            const auto& source = SsrTraceShaderSource(SsrTraceMode::RayTraced, variant);
+            res.psRay[variant] = CompileSsrShader(device, target, assets::ShaderStage::Fragment, source.c_str(), name);
+            if (res.psRay[variant].IsValid())
+                res.pipelineRay[variant] = device.CreatePipeline(FullscreenPipelineDesc(
+                    res.vsFullscreen, res.psRay[variant], kInputFormat, Format::Unknown, name));
+        };
+        createRay(SsrGpuResources::MaterialOnly, "reflection.ps");
+        createRay(SsrGpuResources::Cached, "reflection_cache.ps");
+        createRay(SsrGpuResources::CachedOpaque, "reflection_cache_opaque.ps");
+    }
+#endif
     res.pipelineFilter = device.CreatePipeline(
         FullscreenPipelineDesc(res.vsFullscreen, res.psFilter, Format::RGBA16_FLOAT, Format::Unknown, "SsrFilter"));
 
@@ -772,13 +839,27 @@ bool InitializeSsrResources(IDevice& device, SsrGpuResources& res)
     return true;
 }
 
-const std::string& SsrTraceShaderSource(SsrTraceMode mode)
+const std::string& SsrTraceShaderSource(SsrTraceMode mode, SsrGpuResources::RayVariant variant)
 {
+    if (mode == SsrTraceMode::RayTraced)
+        return variant == SsrGpuResources::CachedOpaque ? kRayOpaquePsHlsl
+             : variant == SsrGpuResources::Cached ? kRayCachePsHlsl : kRayPsHlsl;
     return mode == SsrTraceMode::HiZ ? kTraceHiZPsHlsl : kTracePsHlsl;
 }
 
 void DestroySsrResources(IDevice& device, SsrGpuResources& res)
 {
+#ifdef KROM_SSR_RAYS
+    if (res.materialOnly)
+    {
+        surface_cache::ReleaseSurfaceCacheGpu(device, *res.materialOnly);
+        res.materialOnly.reset();
+    }
+#endif
+    for (auto& pipeline : res.pipelineRay)
+        if (pipeline.IsValid()) { device.DestroyPipeline(pipeline); pipeline = {}; }
+    for (auto& shader : res.psRay)
+        if (shader.IsValid()) { device.DestroyShader(shader); shader = {}; }
     for (PipelineHandle* p : { &res.pipelineResolve, &res.pipelineTrace, &res.pipelineTraceHiZ, &res.pipelineFilter,
                                &res.pipelineComposite, &res.pipelineCopy })
         if (p->IsValid()) { device.DestroyPipeline(*p); *p = {}; }
@@ -787,6 +868,41 @@ void DestroySsrResources(IDevice& device, SsrGpuResources& res)
         if (s->IsValid()) { device.DestroyShader(*s); *s = {}; }
     res.initialized = false;
 }
+
+#ifdef KROM_SSR_RAYS
+// Bind before BeginRenderPass: the environment can need a transition and
+// without GI the material averages may need a compute dispatch.
+static PipelineHandle BindReflectionTrace(const rendergraph::RGExecContext& ec, SsrGpuResources& res,
+                                          const FrameGraphRuntimeBindings& bindings, uint32_t w, uint32_t h)
+{
+    if (!res.scene || !res.pipelineRay[SsrGpuResources::MaterialOnly].IsValid() || res.settings.traceMode != SsrTraceMode::RayTraced)
+        return {};
+    const auto& data = bindings.scene.frameData;
+    const auto* bvh = data.GetFrameData<scene_bvh::SceneBvhFrameData>();
+    if (!bvh || !bvh->world || !bvh->world->ready || !bvh->world->gpu.tlasNodeCount)
+        return {};
+
+    const auto* frame = data.GetFrameData<surface_cache::SurfaceCacheFrameData>();
+    if (res.cache && res.pipelineRay[SsrGpuResources::Cached].IsValid() && frame && frame->world &&
+        frame->world->scene == bvh->world && frame->world->grid.ready && res.cache->materials.buffer.IsValid())
+    {
+        if (surface_cache::BindSurfaceCacheForTracing(ec, *res.cache, bindings, *frame->world,
+                                                     ShaderStageMask::Fragment, w, h, true, surface_cache::TracePurpose::Reflections))
+            return bvh->world->gpu.opaqueOnly && res.pipelineRay[SsrGpuResources::CachedOpaque].IsValid()
+                ? res.pipelineRay[SsrGpuResources::CachedOpaque] : res.pipelineRay[SsrGpuResources::Cached];
+        return {};
+    }
+    if (!res.materialOnly)
+        res.materialOnly = std::make_shared<surface_cache::SurfaceCacheGpuResources>();
+    surface_cache::SurfaceCacheWorldState world{};
+    world.scene = bvh->world;
+    if (surface_cache::PrepareTraceMaterials(ec, *res.materialOnly, bindings, res.scene->MaterialIds()) &&
+        surface_cache::BindSurfaceCacheForTracing(ec, *res.materialOnly, bindings, world,
+                                                 ShaderStageMask::Fragment, w, h, true, surface_cache::TracePurpose::Reflections))
+        return res.pipelineRay[SsrGpuResources::MaterialOnly];
+    return {};
+}
+#endif
 
 // ─── SsrPass ─────────────────────────────────────────────────────────────────
 
@@ -941,6 +1057,11 @@ void SsrPass::BuildPass(const PassBuildContext& ctx) const
                 if (!hdrColor.IsValid() || !depth.IsValid() || !nr.IsValid() || !out.IsValid())
                     return;
 
+                PipelineHandle ray{};
+#ifdef KROM_SSR_RAYS
+                if (rtBindings)
+                    ray = BindReflectionTrace(ec, *res, *rtBindings, w, h);
+#endif
                 // Hi-Z mode with this view's pyramid of the same size; otherwise linear.
                 std::shared_ptr<hiz::HiZPyramid> pyramid;
                 if (hizToken && res->hiz && res->settings.traceMode == SsrTraceMode::HiZ)
@@ -958,7 +1079,7 @@ void SsrPass::BuildPass(const PassBuildContext& ctx) const
                 ec.cmd->BeginRenderPass(rp);
                 ec.cmd->SetViewport(0.f, 0.f, static_cast<float>(w), static_cast<float>(h), 0.f, 1.f);
                 ec.cmd->SetScissor(0, 0, w, h);
-                ec.cmd->SetPipeline(pyramid ? res->pipelineTraceHiZ : res->pipelineTrace);
+                ec.cmd->SetPipeline(ray.IsValid() ? ray : pyramid ? res->pipelineTraceHiZ : res->pipelineTrace);
                 BindPerFrame(ec, rtBindings);
                 if (pyramid)
                 {
@@ -967,11 +1088,15 @@ void SsrPass::BuildPass(const PassBuildContext& ctx) const
                 }
                 ec.cmd->SetShaderResource(TexSlots::PassSRV0, depth, ShaderStageMask::Fragment);
                 ec.cmd->SetShaderResource(TexSlots::PassSRV1, hdrColor, ShaderStageMask::Fragment);
-                ec.cmd->SetShaderResource(TexSlots::PassSRV2, nr, ShaderStageMask::Fragment);
+                ec.cmd->SetShaderResource(ray.IsValid() ? 11u : TexSlots::PassSRV2, nr, ShaderStageMask::Fragment);
                 ec.cmd->SetSampler(SamplerSlots::LinearClamp, SamplerSlots::LinearClamp, ShaderStageMask::Fragment);
                 ec.cmd->SetSampler(SamplerSlots::PointClamp, SamplerSlots::PointClamp, ShaderStageMask::Fragment);
                 ec.cmd->Draw(3u, 1u, 0u, 0u);
                 ec.cmd->EndRenderPass();
+#ifdef KROM_SSR_RAYS
+                if (ray.IsValid())
+                    surface_cache::UnbindSurfaceCacheForTracing(ec, ShaderStageMask::Fragment, true);
+#endif
                 if (pyramid)   // the next build writes it as a UAV
                     ec.cmd->SetShaderResource(11u, BufferHandle::Invalid(), ShaderStageMask::Fragment);
                 ec.cmd->TransitionResource(depth, ResourceState::Unknown, ResourceState::DepthWrite);

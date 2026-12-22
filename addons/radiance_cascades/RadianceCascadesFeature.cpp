@@ -81,7 +81,7 @@ constexpr uint32_t kArgsUav = 3u;           // RC_ARGS
 constexpr uint32_t kWorkWords = 16u + 4u * Res::kSlots + 1u + 64u * 17u + 256u + 6u + 5u * 256u +
                                 (4u + 64u) * Res::kPool[0];   // RC_GUIDE_COUNTS and RC_LIGHT_CDF
 constexpr uint64_t kStateWords = uint64_t(Res::kTableWords) + Res::kSlots + 2ull * Res::kBins + Res::kDepthBins +   // + RC_DEPTHS
-                                 (2ull * 64u + 4u + Res::kRayGuideWords) * Res::kPool[0];   // + RC_NEE, RC_GUIDE, RC_RAY_GUIDE
+                                 (2ull * 64u + 4u + Res::kRayGuideWords + 2u) * Res::kPool[0];   // + RC_NEE, RC_GUIDE, RC_RAY_GUIDE, RC_RECEIVER
 constexpr uint64_t kIrradianceWords = 2ull * 64u * Res::kPool[0];
 // Merge and reduction alias the frame sums after accumulation.
 constexpr uint64_t kMergedOffset = 0u;
@@ -458,6 +458,9 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
     }
     cmd.SetShaderResource(kStateSlot, view.states[view.current], stage);
     const uint32_t tlasNodeCount = scene.tlasNodeCount;
+    // Of the whole instance table: the TLAS can leave out the moving instances.
+    const uint32_t indexLevels = RadianceCascadesEmitterIndexLevels(tlasNodeCount, scene.instanceCount);
+    c.flags = (c.flags & ~(15u << RadianceCascadesConstants::kIndexLevelsShift)) | (indexLevels << RadianceCascadesConstants::kIndexLevelsShift);
     // Only the cascade word changes between dispatches. Reuse the same
     // immutable upload for every pass with that index within this invocation.
     std::array<BufferHandle, Res::kCascades> params{};
@@ -531,7 +534,7 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
             const uint32_t leafGroups = std::max(Groups(tlasNodeCount * 4u), 1u);
             run(Res::kEmitterPower, 0u, leafGroups);
             run(Res::kEmitterSelect, 0u, 1u);
-            const uint32_t keyLevels = 1u + RadianceCascadesEmitterIndexLevels(tlasNodeCount);
+            const uint32_t keyLevels = 1u + indexLevels;
             for (uint32_t level = 0u; level < keyLevels; ++level)
             {
                 run(Res::kEmitterPower, 1u + level, leafGroups);
@@ -563,7 +566,7 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
                 // radiance directly, except when dumping all merged bins.
                 if (i + 1u < Res::kCascades || (c.flags & RadianceCascadesConstants::kStats) != 0u)
                     runProbes(Res::kMerge, i, Res::kArgsBins128 + i, Bins(i) / 128u);
-                if (i > 0u)
+                if (i + 1u == Res::kCascades)
                     runProbes(Res::kReduce, i, Res::kArgsBins128 + i, Bins(i) / 4u / 32u);   // for the merge of cascade i - 1
             }
         });
@@ -617,7 +620,7 @@ void ExecuteTrace(const rendergraph::RGExecContext& ec, Res& res, sc::SurfaceCac
         res.traced = nullptr;
     if (!view || !sc::BindSurfaceCacheForTracing(ec, cache, bindings, *frame.world, stage, w, h, true))
         return;
-    TraceProbes(ec, res, *view, frame.world->scene->gpu, phase, now, fast ? Res::kFastRayCap : 0u, w, h, msaa);
+    TraceProbes(ec, res, *view, frame.world->scene->GiGpu(), phase, now, fast ? Res::kFastRayCap : 0u, w, h, msaa);
     sc::UnbindSurfaceCacheForTracing(ec, stage, true);
 }
 

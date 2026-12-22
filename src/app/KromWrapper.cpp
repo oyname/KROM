@@ -391,7 +391,7 @@ internal::PrefabSpawnContext MakePrefabSpawnContext(State& state)
 {
     return internal::PrefabSpawnContext{
         state.world.get(), state.assetPipeline.get(), state.assetRegistry, state.assetRoot,
-        state.scriptAddonRegistry, state.prefabCache};
+        state.scriptAddonRegistry, state.prefabCache, MakeMaterialContext(state)};
 }
 
 internal::ProjectStateContext MakeProjectStateContext(State& state)

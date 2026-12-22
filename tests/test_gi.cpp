@@ -923,10 +923,26 @@ void main()
     gState[5] = ScPackRgb9e5(float3(511.5f/512.0f,0,0));
     gState[6] = ScPackRgb9e5(float3(99999,0,0));
     gState[7] = all(ScUnpackRgb9e5(ScPackRgb9e5(float3(1,0.5f,0.25f))) == float3(1,0.5f,0.25f)) ? 1u : 0u;
+    // Check every texel at the last probe of each cascade, including row wraps.
+    bool layout = true;
+    [loop] for (uint c = 0u; c < RC_CASCADES; ++c)
+    {
+        const uint slot = RC_POOL[c] - 1u;
+        const uint2 side = RcSides(c);
+        const uint count = side.x * side.y;
+        [loop] for (uint d = 0u; d < count; ++d)
+        {
+            const uint bin = slot * count + d;
+            const uint2 xy = RcDirectionTexel(RcBinDirection(bin, c), c);
+            layout = layout && RcBinSlot(bin, c) == slot && all(xy < side) && xy.y * side.x + xy.x == d;
+        }
+    }
+    gState[8] = layout ? 1u : 0u;
 }
 )";
-    RunGiUintPair(ctx, cs, 8u, 1u, [&](const uint32_t* result, const uint32_t*)
+    RunGiUintPair(ctx, cs, 9u, 1u, [&](const uint32_t* result, const uint32_t*)
     {
+        CHECK_EQ(ctx, result[8], 1u);
         CHECK_EQ(ctx, result[0], 1u);
         CHECK_EQ(ctx, result[1], 1u);
         CHECK_EQ(ctx, result[2], 1u);
@@ -1736,6 +1752,56 @@ void TestSceneBvhUnchangedScene(test::TestContext& ctx)
     CHECK_EQ(ctx, scene.Instances()[scene.FindInstance(4u)].flags & collision::kSceneBvhInstanceResting, 0u);
     CHECK_EQ(ctx, scene.Instances()[scene.FindInstance(5u)].flags & collision::kSceneBvhInstanceResting,
              collision::kSceneBvhInstanceResting);
+}
+
+void TestSceneBvhStationaryTlas(test::TestContext& ctx)
+{
+    const auto blas = BuildShared(MakeCube(0.5f));
+    std::vector<SceneBvhInstanceDesc> descs;
+    for (uint32_t i = 0u; i < 3u; ++i)
+        descs.push_back(MakeInstance(i + 1u, blas, Mat4::Translation({ 2.f * i, 0.f, 0.f })));
+    SceneBvh scene;
+    scene.Update(descs);
+    const auto leaves = [](const auto& nodes) {
+        uint32_t mask = 0u;
+        for (const auto& node : nodes)
+            for (unsigned i = 0; i < 4; ++i)
+                if (node.count[i] && node.child[i] < 32u)
+                    mask |= 1u << node.child[i];
+        return mask;
+    };
+    CHECK_EQ(ctx, leaves(scene.BuildStationaryTlas()), 7u);
+    const auto move = [&](uint32_t i, float y) {
+        descs[i].objectToWorld = Mat4::Translation({ 2.f * i, y, 0.f });
+        ++descs[i].transformVersion;
+    };
+    move(1u, 1.f);
+    scene.Update(descs);
+    CHECK_EQ(ctx, leaves(scene.BuildStationaryTlas()), 5u);
+    CHECK_EQ(ctx, leaves(scene.WideTlasNodes()), 7u);
+    const auto version = scene.StationaryVersion();
+    move(1u, 2.f);
+    scene.Update(descs);
+    CHECK_EQ(ctx, scene.StationaryVersion(), version);
+    for (uint32_t i = 1u; i < SceneBvh::kRestingFrames; ++i)
+        scene.Update(descs);
+    CHECK_EQ(ctx, scene.MovingCount(), 1u);
+    scene.Update(descs);
+    CHECK(ctx, scene.StationaryVersion() != version);
+    CHECK_EQ(ctx, leaves(scene.BuildStationaryTlas()), 7u);
+    move(0u, 3.f);
+    move(1u, 3.f);
+    move(2u, 3.f);
+    scene.Update(descs);
+    CHECK(ctx, scene.BuildStationaryTlas().empty());
+    CHECK_EQ(ctx, leaves(scene.WideTlasNodes()), 7u);
+    descs.erase(descs.begin());
+    descs.push_back(MakeInstance(4u, blas, Mat4::Identity()));
+    scene.Update(descs);
+    CHECK_EQ(ctx, leaves(scene.BuildStationaryTlas()), 4u);
+    scene.Clear();
+    CHECK_EQ(ctx, scene.MovingCount(), 0u);
+    CHECK(ctx, scene.BuildStationaryTlas().empty());
 }
 
 void TestSceneBvhChangeList(test::TestContext& ctx)
@@ -2835,6 +2901,30 @@ void TestRadianceCascadesSizes(test::TestContext& ctx)
     for (uint32_t c = 0u; c < Res::kCascades; ++c)
         bins += Res::kPool[c] * Res::Directions(c);
     CHECK_EQ(ctx, bins, Res::kBins);
+    // A TLAS of a few resting instances still names instances of the whole table.
+    CHECK_EQ(ctx, rc::RadianceCascadesEmitterIndexLevels(4u), 1u);
+    CHECK_EQ(ctx, rc::RadianceCascadesEmitterIndexLevels(4u, 256u), 1u);
+    CHECK_EQ(ctx, rc::RadianceCascadesEmitterIndexLevels(4u, 257u), 2u);
+    // Fused RC_MERGE must read exactly the same four packed directions,
+    // in the same order as the separate RC_REDUCE pass.
+    for (uint32_t c = 1u; c + 1u < Res::kCascades; ++c)
+    {
+        const uint32_t width = 16u << c;
+        bool identical = true;
+        for (uint32_t d = 0; d < Res::Directions(c - 1u); ++d)
+        {
+            const uint32_t thread = d % 32u;
+            const uint32_t first = 2u * thread + thread / (width / 2u) * width;
+            const uint32_t x = d % (width / 2u), y = d / (width / 2u);
+            for (uint32_t k = 0; k < 4u; ++k)
+            {
+                const uint32_t local = first + (k & 1u) + (k >> 1u) * width;
+                const uint32_t reference = (2u * y + (k >> 1u)) * width + 2u * x + (k & 1u);
+                identical &= local < 128u && (d / 32u) * 128u + local == reference;
+            }
+        }
+        CHECK(ctx, identical);
+    }
     CHECK(ctx, source.find("RC_DEPTH_BINS = " + std::to_string(Res::kDepthBins) + "u;") != std::string::npos);
     CHECK(ctx, source.find("RC_IRR = RC_NEE_LIST + 3u * RC_NEE_SAMPLES * 4096u;") != std::string::npos);
     // The adaptive hemisphere needs the records of RC_TRACE.
@@ -7224,6 +7314,7 @@ int RunGiTests()
          .Add("Scene BVH: move, refit and rebuild", TestSceneBvhMoveRefitAndRebuild)
          .Add("Scene BVH: many small rotations preserve hits", TestSceneBvhLocalMotion)
          .Add("Scene BVH: unchanged scene keeps its version", TestSceneBvhUnchangedScene)
+         .Add("Scene BVH: stationary GI preserves reflection instances", TestSceneBvhStationaryTlas)
          .Add("Scene BVH: change list for move, add, remove", TestSceneBvhChangeList)
          .Add("Scene BVH: empty scene", TestSceneBvhEmpty)
          .Add("Wide BVH: same hits as the binary BVH, fewer nodes", TestWideBvhMatchesBinary)

@@ -4004,7 +4004,8 @@ int KromEditorApp::Run(IAppScene& scene)
                 ssr.maxRoughness = m_editorState.ssrMaxRoughness;
                 ssr.maxDistance  = m_editorState.ssrMaxDistance;
                 ssr.thickness    = m_editorState.ssrThickness;
-                ssr.traceMode    = m_editorState.ssrHiZTrace ? renderer::addons::ssr::SsrTraceMode::HiZ
+                ssr.traceMode    = m_editorState.ssrRayTraced ? renderer::addons::ssr::SsrTraceMode::RayTraced
+                                 : m_editorState.ssrHiZTrace ? renderer::addons::ssr::SsrTraceMode::HiZ
                                                              : renderer::addons::ssr::SsrTraceMode::Linear;
             }
             if (m_gtaoResources)
@@ -4811,6 +4812,7 @@ void KromEditorApp::UpdateSurfaceCache()
     res.settings.finalGather = m_editorState.surfaceCacheFinalGather;
     res.settings.farShadows = m_editorState.surfaceCacheFarShadows;
     res.settings.fast = m_editorState.surfaceCacheFast;
+    res.settings.movingReceiversOnly = m_editorState.surfaceCacheMovingReceiversOnly;
     res.settings.gatherMaxHistory = static_cast<uint32_t>(std::clamp(m_editorState.surfaceCacheGatherHistory, 4, 63));
     res.settings.probeSpacing = m_editorState.surfaceCacheQuality >= 1 ? 8u : 16u;
     res.settings.strength = std::clamp(m_editorState.surfaceCacheStrength, 0.0f, 2.0f);
@@ -6729,6 +6731,7 @@ void KromEditorApp::ApplyProjectRenderSettings()
     m_editorState.ssrMaxRoughness = rendering.ssrMaxRoughness;
     m_editorState.ssrMaxDistance = rendering.ssrMaxDistance;
     m_editorState.ssrThickness = rendering.ssrThickness;
+    m_editorState.ssrRayTraced = rendering.ssrRayTraced;
     m_editorState.ssrHiZTrace = rendering.ssrHiZTrace;
     m_editorState.gtaoSettings.enabled = rendering.gtaoEnabled;
     m_editorState.gtaoSettings.radius = rendering.gtaoRadius;
@@ -6770,6 +6773,7 @@ void KromEditorApp::ApplyProjectGiSettings()
     m_editorState.surfaceCacheFast = rendering.giFast;
     m_editorState.radianceCascadesAdaptive = rendering.giAdaptiveHemisphere;
     m_editorState.radianceCascadesRayDivisor = static_cast<int>(rendering.giAdaptiveRayDivisor);
+    m_editorState.surfaceCacheMovingReceiversOnly = rendering.giMovingReceiversOnly;
     m_editorState.surfaceCacheQuality = rendering.giQuality == "very_high" ? 1 : 0;
     m_editorState.surfaceCacheRayLength = rendering.giRayLength;
     m_editorState.surfaceCacheRayBudgetK = static_cast<int>(rendering.giRayBudgetK);
@@ -6790,6 +6794,7 @@ void KromEditorApp::MoveEditorGiSettingsToProject()
     rendering.giFast = state.surfaceCacheFast;
     rendering.giAdaptiveHemisphere = state.radianceCascadesAdaptive;
     rendering.giAdaptiveRayDivisor = static_cast<uint32_t>(std::clamp(state.radianceCascadesRayDivisor, 1, 4));
+    rendering.giMovingReceiversOnly = state.surfaceCacheMovingReceiversOnly;
     rendering.giQuality = state.surfaceCacheQuality >= 1 ? "very_high" : "high";
     rendering.giRayLength = std::clamp(state.surfaceCacheRayLength, 0.0f, 100.0f);
     rendering.giRayBudgetK = static_cast<uint32_t>(std::clamp(state.surfaceCacheRayBudgetK, 16, 1024));

@@ -617,11 +617,28 @@ PipelineHandle ShaderRuntime::ResolvePipelineForPass(const IShaderMaterialSource
 
     if (prepass)
     {
-        // Use the exact main VS, including custom vertex deformation and skinning.
+        // Only opt-in shaders can omit non-position outputs. While the variant
+        // compiles, draw with the original VS and retry on the next frame.
         // Masked built-in shaders keep their graph/UV/opacity evaluation and clip.
         if (!HasFlag(baseFlags, ShaderVariantFlag::AlphaTest))
         {
             ps = ShaderHandle::Invalid();
+            if (!mesh && !HasFlag(baseFlags, ShaderVariantFlag::Skinned) && m_assets &&
+                m_device->GetShaderTargetProfile() == assets::ShaderTargetProfile::Vulkan_SPIRV)
+            {
+                const auto* vertex = m_assets->shaders.Get(runtime->vertexShader);
+                if (vertex && std::string_view(vertex->sourceCode).substr(0, 128).find("// KROM_POSITION_ONLY_DEPTH")
+                                  != std::string_view::npos)
+                {
+                    bool pending = false;
+                    const auto depthVS = GetOrCreateVariant(runtime->vertexShader, ShaderPassType::Main,
+                        baseFlags | ShaderVariantFlag::DepthPrepass, &pending);
+                    if (depthVS.IsValid())
+                        vs = depthVS;
+                    if (pending)
+                        cacheResult = false;
+                }
+            }
         }
         else if (const auto* asset = m_assets ? m_assets->shaders.Get(runtime->fragmentShader) : nullptr;
                  asset && asset->sourceLanguage == assets::ShaderSourceLanguage::HLSL &&

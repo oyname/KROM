@@ -1,4 +1,6 @@
 // KROM_MESH_VARIANT_PBR
+// KROM_PBR_INSTANCE_PARAMS
+// KROM_POSITION_ONLY_DEPTH
 // =============================================================================
 // KROM Engine — shaders/pbr_lit.vs.hlsl
 // Vertex Shader: PBR-Lit (HLSL)
@@ -84,9 +86,17 @@ struct VSInput
 #endif
 };
 
+// The depth prepass and the main pass use different variants of this shader and the main
+// pass compares depths for equality: both positions need SPIR-V's Invariant (18).
+#ifdef __spirv__
+#define KROM_INVARIANT [[vk::ext_decorate(18)]]
+#else
+#define KROM_INVARIANT
+#endif
+
 struct VSOutput
 {
-    float4 positionCS     : SV_POSITION;
+    KROM_INVARIANT float4 positionCS : SV_POSITION;
     float3 positionWS     : TEXCOORD1;
     float3 normalWS       : TEXCOORD2;
     float4 tangentWS      : TEXCOORD3;
@@ -95,6 +105,9 @@ struct VSOutput
     float2 meshUV : TEXCOORD5;
     // Object origin in world space, constant per draw (meshlet debug colour).
     nointerpolation float3 objectOriginWS : TEXCOORD6;
+#ifdef KROM_INSTANCED
+    nointerpolation float3 instanceTint : TEXCOORD7;
+#endif
 };
 
 float3 SafeNormalizeVS(float3 v)
@@ -103,6 +116,25 @@ float3 SafeNormalizeVS(float3 v)
     return (len2 > 1e-12f) ? (v * rsqrt(len2)) : float3(1.0f, 0.0f, 0.0f);
 }
 
+// The opaque depth pass must use exactly the same position arithmetic.
+#if defined(KROM_DEPTH_PREPASS) && !defined(KROM_ALPHA_TEST)
+struct DepthOutput
+{
+    KROM_INVARIANT float4 positionCS : SV_POSITION;
+};
+
+DepthOutput main(VSInput IN)
+{
+    DepthOutput OUT;
+#ifdef KROM_INSTANCED
+    float4 posWS = KromObjectPositionWS(IN.position, IN.instanceId);
+#else
+    float4 posWS = KromObjectPositionWS(IN.position);
+#endif
+    OUT.positionCS = mul(viewProjMatrix, posWS);
+    return OUT;
+}
+#else
 VSOutput main(VSInput IN)
 {
     VSOutput OUT;
@@ -121,7 +153,20 @@ VSOutput main(VSInput IN)
     OUT.positionWS      = posWS.xyz;
     OUT.normalWS        = N;
     OUT.tangentWS       = float4(T, IN.tangent.w);
-    OUT.texCoord        = IN.texCoord * uvScale + uvOffset;
+    float2 scale = uvScale;
+    float2 offset = uvOffset;
+#ifdef KROM_INSTANCED
+    // See PbrInstanceBinding::Pack. The normal transform uses only the 3x3.
+    const KromPerObjectData data = g_kromPerObjects[KromObjectIndex(objectIndex)];
+    const bool varied = data.entityId.w == 1.0f;
+    if (varied)
+    {
+        scale = data.worldMatrixInvT._m03_m13;
+        offset = data.worldMatrixInvT._m23_m33;
+    }
+    OUT.instanceTint = varied ? data.worldMatrixInvT[3].xyz : baseColorFactor.rgb;
+#endif
+    OUT.texCoord        = IN.texCoord * scale + offset;
     OUT.meshUV          = IN.texCoord;
 #ifdef KROM_INSTANCED
     OUT.objectOriginWS  = KromObjectPositionWS(float3(0.0f, 0.0f, 0.0f), objectIndex).xyz;
@@ -135,3 +180,4 @@ VSOutput main(VSInput IN)
 #endif
     return OUT;
 }
+#endif

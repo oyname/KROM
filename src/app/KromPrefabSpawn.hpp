@@ -1,6 +1,7 @@
 #pragma once
 #include "krom.h"
 #include "KromAssetApi.hpp"
+#include "KromRuntimeMaterials.hpp"
 
 #include "addons/prefab/Prefab.hpp"
 #include "addons/script/ScriptRegistry.hpp"
@@ -57,6 +58,7 @@ struct PrefabSpawnContext
     const std::filesystem::path& assetRoot;
     engine::script::ScriptRegistry& scriptAddonRegistry;
     PrefabCache& prefabCache;
+    RuntimeMaterialContext materials;
 };
 
 struct WarmupContext

@@ -2266,7 +2266,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         R"j("specularOcclusion":{"type":"boolean"},"heightCorrelatedVisibility":{"type":"boolean"},)j"
         R"j("perLightDiffuseFresnel":{"type":"boolean"},"multiScatterCompensation":{"type":"boolean"},)j"
         R"j("specularAntiAliasing":{"type":"boolean"},"burleyDiffuse":{"type":"boolean"},)j"
-        R"j("ssrTrace":{"type":"string","enum":["linear","hiz"],"description":"SSR trace mode for this session; reset brings back the project value"},)j"
+        R"j("ssrTrace":{"type":"string","enum":["linear","hiz","raytraced"],"description":"SSR trace mode for this session; reset brings back the project value"},)j"
         R"j("contactShadowMode":{"type":"string","enum":["screen","hybrid","ray"],"description":"Contact shadow trace for this session (hybrid and ray use the scene BVH); reset brings back the project value"},)j"
         R"j("shadowMask":{"type":"boolean","description":"Shadow mask pass before the opaque pass; reset brings back the start value"},)j"
         R"j("occlusionCulling":{"type":"boolean","description":"GPU occlusion culling of the opaque objects (live value; reset brings back the project value)"},)j"
@@ -2345,9 +2345,12 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                         if (m_contactShadowResources)
                             m_contactShadowResources->settings.mode = parsed;
                     }
-                    if (const std::string trace = call.ArgString("ssrTrace"); trace == "linear" || trace == "hiz")
+                    if (const std::string trace = call.ArgString("ssrTrace"); trace == "linear" || trace == "hiz" || trace == "raytraced")
+                    {
                         // The live value only; reset (ApplyProjectRenderSettings) brings back the project one.
                         m_editorState.ssrHiZTrace = trace == "hiz";
+                        m_editorState.ssrRayTraced = trace == "raytraced";
+                    }
                     engine::addons::shadow::SetShadowMaskEnabled(
                         call.ArgBool("shadowMask", engine::addons::shadow::IsShadowMaskEnabled()));
                     m_editorState.gpuOcclusion = call.ArgBool("occlusionCulling", m_editorState.gpuOcclusion);
@@ -2362,7 +2365,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 return false;
             call.Finish(JsonResult("{\"live\":" + RenderSettingsJson(LiveRenderSettings().Get(), m_editorState.surfaceCacheEnabled) +
                                    ",\"shadowMask\":" + (engine::addons::shadow::IsShadowMaskEnabled() ? "true" : "false") +
-                                   ",\"ssrTrace\":" + (m_editorState.ssrHiZTrace ? "\"hiz\"" : "\"linear\"") +
+                                   ",\"ssrTrace\":" + (m_editorState.ssrRayTraced ? "\"raytraced\"" : m_editorState.ssrHiZTrace ? "\"hiz\"" : "\"linear\"") +
                                    ",\"contactShadowMode\":" + ContactShadowModeJson(m_contactShadowResources) +
                                    ",\"occlusionCulling\":" + (m_editorState.gpuOcclusion ? "true" : "false") +
                                    ",\"meshletCulling\":" + (m_editorState.gpuMeshletCulling ? "true" : "false") + "}"));

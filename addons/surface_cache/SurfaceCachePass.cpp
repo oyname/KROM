@@ -686,7 +686,7 @@ CacheBinding BindCache(const rendergraph::RGExecContext& ec, SurfaceCacheGpuReso
     for (uint32_t i = 0u; i < kGridUavCount; ++i)
         cmd.SetUnorderedAccess(i, uavs[i], ShaderStageMask::Compute);
     cmd.SetConstantBuffer(CBSlots::PerFrame, bindings.resources.perFrameCB, ShaderStageMask::Compute);
-    scene_bvh::BindSceneBvh(cmd, world.scene->gpu, ShaderStageMask::Compute);
+    scene_bvh::BindSceneBvh(cmd, world.scene->GiGpu(), ShaderStageMask::Compute);
     cmd.SetShaderResource(kMaterialsSlot, res.materials.buffer, ShaderStageMask::Compute);
     b.flags |= BindFarField(cmd, bindings, ShaderStageMask::Compute);
     if (withShadowMap && res.settings.useCascades)
@@ -732,7 +732,7 @@ SurfaceCacheConstants MakeCacheConstants(const SurfaceCacheGpuResources& res, co
     c.capacityMask = SurfaceCacheGrid::kCapacity - 1u;
     c.frame = world.grid.frame;
     c.rayBudget = s.FrameRays();
-    c.tlasNodeCount = world.scene->gpu.tlasNodeCount;
+    c.tlasNodeCount = world.scene->GiGpu().tlasNodeCount;
     c.cellSize = std::max(s.cellSize, 0.01f);
     c.levelDistance = std::max(s.levelDistance, 0.1f);
     c.rayLength = std::max(s.rayLength, 0.0f);
@@ -1051,20 +1051,50 @@ bool ExternalGatherActive(const SurfaceCacheGpuResources& res) noexcept
     return res.externalGather && res.externalGather->IsActive();
 }
 
+bool PrepareTraceMaterials(const rendergraph::RGExecContext& ec, SurfaceCacheGpuResources& res,
+                           const FrameGraphRuntimeBindings& bindings, const std::vector<uint32_t>& ids)
+{
+    constexpr auto k = SurfaceCacheGpuResources::kMaterial;
+    if (ids.empty() || res.programsFailed)
+        return false;
+    if (!res.cachePipelines[k].IsValid())
+    {
+        res.cacheShaders[k] = CompileSurfaceCacheShader(*ec.device, assets::ShaderStage::Compute,
+                                                       kCacheKernelHlsl[k], kCacheKernelNames[k]);
+        res.cachePipelines[k] = CreateSurfaceCacheCompute(*ec.device, res.cacheShaders[k], kCacheKernelNames[k]);
+        if (!res.cachePipelines[k].IsValid())
+        {
+            res.programsFailed = true;
+            return false;
+        }
+    }
+    // A BVH released while reflections were off can reuse the same indices.
+    auto& entries = res.materials.entries;
+    entries.resize(ids.size());
+    for (size_t i = 0; i < ids.size(); ++i)
+        if (entries[i].materialId != ids[i])
+            entries[i] = SurfaceCacheMaterialTable::Entry{ids[i]};
+    UpdateMaterialTable(ec, res, bindings);
+    return res.materials.buffer.IsValid();
+}
+
 bool BindSurfaceCacheForTracing(const rendergraph::RGExecContext& ec, SurfaceCacheGpuResources& res,
                                 const FrameGraphRuntimeBindings& bindings, const SurfaceCacheWorldState& world,
-                                ShaderStageMask stage, uint32_t width, uint32_t height, bool withFarField)
+                                ShaderStageMask stage, uint32_t width, uint32_t height, bool withFarField,
+                                TracePurpose purpose)
 {
     ICommandList& cmd = *ec.cmd;
+    const auto scene = purpose == TracePurpose::Reflections ? world.scene->gpu : world.scene->GiGpu();
     const uint32_t flags = withFarField ? BindFarField(cmd, bindings, stage) : 0u;
     SurfaceCacheConstants c = MakeCacheConstants(res, world, width, height, flags);
+    c.tlasNodeCount = scene.tlasNodeCount;
     c.gatherMaxRayRadiance = MaxRayRadiance(res.settings);
     const BufferHandle cb = NextConstants(*ec.device, res, &c, sizeof(c));
     if (!cb.IsValid())
         return false;
     cmd.SetConstantBuffer(CBSlots::PerFrame, bindings.resources.perFrameCB, stage);
     cmd.SetConstantBuffer(CBSlots::PerPass, cb, stage);
-    scene_bvh::BindSceneBvh(cmd, world.scene->gpu, stage);
+    scene_bvh::BindSceneBvh(cmd, scene, stage);
     cmd.SetShaderResource(kMaterialsSlot, res.materials.buffer, stage);
     cmd.SetShaderResource(kApplyKeysSlot, world.grid.keys, stage);
     cmd.SetShaderResource(kApplyCellASlot, world.grid.cellA, stage);
@@ -1706,7 +1736,7 @@ void SurfaceCacheComputePass::BuildGatherPass(const PassBuildContext& ctx, const
                 if (trace)
                 {
                     const SurfaceCacheGrid& g = world.grid;
-                    scene_bvh::BindSceneBvh(cmd, world.scene->gpu, ShaderStageMask::Fragment);
+                    scene_bvh::BindSceneBvh(cmd, world.scene->GiGpu(), ShaderStageMask::Fragment);
                     cmd.SetShaderResource(kMaterialsSlot, res->materials.buffer, ShaderStageMask::Fragment);
                     cmd.SetShaderResource(kApplyKeysSlot, g.keys, ShaderStageMask::Fragment);
                     cmd.SetShaderResource(kApplyCellASlot, g.cellA, ShaderStageMask::Fragment);
@@ -1988,6 +2018,7 @@ void SurfaceCacheComputePass::BuildFarShadowPass(const PassBuildContext& ctx) co
             if (light < 0)
                 return;
             SurfaceCacheConstants c = MakeCacheConstants(*res, world, w, h, 0u);
+            c.tlasNodeCount = world.scene->gpu.tlasNodeCount;
             c.farShadowDistance = lighting->lights[static_cast<size_t>(light)].shadowMaxDistance;
             c.farShadowStrength = lighting->lights[static_cast<size_t>(light)].shadowStrength;
             const BufferHandle cb = NextConstants(*ec.device, *res, &c, sizeof(c));

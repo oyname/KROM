@@ -454,6 +454,7 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
     settings.rendering.occlusionCulling = false;
     settings.rendering.meshletCulling = false;
     settings.rendering.automaticMeshLod = false;
+    settings.rendering.ssrRayTraced = true;
     settings.rendering.gtaoEnabled = false;
     settings.rendering.gtaoRadius = 1.5f;   // above the old 1.0 m limit
     settings.rendering.contactShadowsEnabled = false;
@@ -475,6 +476,7 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
     settings.rendering.giFast = true;
     settings.rendering.giAdaptiveHemisphere = true;
     settings.rendering.giAdaptiveRayDivisor = 4u;
+    settings.rendering.giMovingReceiversOnly = true;
     settings.rendering.giQuality = "very_high";
     settings.rendering.giRayLength = 10.0f;
     settings.rendering.giRayBudgetK = 256u;
@@ -489,6 +491,7 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
         R"({"settings":{"rendering":{"msaaSamples":2,"gtaoReprojection":true}}})", error));
     CHECK(ctx, error.empty());
     CHECK(ctx, oldProject.renderingStored);
+    CHECK(ctx, !oldProject.rendering.ssrRayTraced);
     CHECK_EQ(ctx, oldProject.rendering.msaaSamples, 2u);
     CHECK_EQ(ctx, oldProject.rendering.postAA, std::string("off"));   // missing key: post-AA off
     CHECK(ctx, oldProject.rendering.gtaoEnabled);   // missing key: GTAO stays on
@@ -515,6 +518,7 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
     CHECK_EQ(ctx, oldProject.rendering.giAdaptiveRayDivisor, 1u);
     CHECK_EQ(ctx, oldProject.rendering.giCascadeSpacing, 0.25f);
     CHECK_EQ(ctx, oldProject.rendering.giGatherHistory, 20u);
+    CHECK(ctx, !oldProject.rendering.giMovingReceiversOnly);
     // No shadow keys, options of Low: the project stays Low (shadows of Low).
     const auto lowProject = ReadProjectSettings(JsonParser::Parse(
         R"({"settings":{"rendering":{"msaaSamples":1,"postAA":"fxaa","gtaoEnabled":false,"ssrEnabled":false,"contactShadowsEnabled":false}}})",
@@ -590,6 +594,7 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
     CHECK(ctx, !result.rendering.meshletCulling);
     CHECK(ctx, !result.rendering.automaticMeshLod);
     CHECK(ctx, !result.rendering.gtaoEnabled);
+    CHECK(ctx, result.rendering.ssrRayTraced);
     CHECK_EQ(ctx, result.rendering.gtaoRadius, 1.5f);
     CHECK(ctx, !result.rendering.contactShadowsEnabled);
     CHECK_EQ(ctx, result.rendering.contactShadowLength, 0.8f);
@@ -608,6 +613,7 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
     CHECK(ctx, result.rendering.giFast);
     CHECK(ctx, result.rendering.giAdaptiveHemisphere);
     CHECK_EQ(ctx, result.rendering.giAdaptiveRayDivisor, 4u);
+    CHECK(ctx, result.rendering.giMovingReceiversOnly);
     CHECK_EQ(ctx, result.rendering.giQuality, std::string("very_high"));
     CHECK_EQ(ctx, result.rendering.giRayLength, 10.0f);
     CHECK_EQ(ctx, result.rendering.giRayBudgetK, 256u);

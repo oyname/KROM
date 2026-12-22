@@ -131,6 +131,9 @@ struct VSOutput
     float2 meshUV : TEXCOORD5;
     // Object origin in world space, constant per draw (meshlet debug colour).
     nointerpolation float3 objectOriginWS : TEXCOORD6;
+#ifdef KROM_INSTANCED
+    nointerpolation float3 instanceTint : TEXCOORD7;
+#endif
 };
 
 float3 SafeNormalizeVS(float3 v)
@@ -160,6 +163,9 @@ VSOutput main(VSInput IN)
     OUT.positionWS      = posWS.xyz;
     OUT.normalWS        = N;
     OUT.tangentWS       = float4(T, IN.tangent.w);
+#ifdef KROM_INSTANCED
+    OUT.instanceTint = baseColorFactor.rgb;
+#endif
     OUT.texCoord        = IN.texCoord * uvScale + uvOffset;
     OUT.meshUV          = IN.texCoord;
 #ifdef KROM_INSTANCED

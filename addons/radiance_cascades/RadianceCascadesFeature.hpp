@@ -14,6 +14,7 @@
 // =============================================================================
 #include "addons/surface_cache/SurfaceCacheTypes.hpp"
 #include "renderer/RenderFeatureInterfaces.hpp"
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -58,6 +59,7 @@ struct RadianceCascadesConstants
         kStats = 1u,        // RC_ACCUMULATE measures the fullest bins (a diagnosis copy is taken)
         kGuideLearn = 2u,   // RC_IRRADIANCE keeps where the light came from (adaptive hemisphere)
         kGuideRays = 4u,    // RC_TRACE aims by what the last state kept
+        kIndexLevelsShift = 4u,  // 4 bits: RadianceCascadesEmitterIndexLevels
         kRayDivisorShift = 8u,   // the bits above: RadianceCascadesSettings::rayDivisor
     };
 };
@@ -194,12 +196,13 @@ extern const char* const kRadianceCascadesOutputHlsl[RadianceCascadesResources::
 extern const char* const kRadianceCascadesOutputNames[RadianceCascadesResources::kOutputCount];
 
 // Index bytes of the emitter key (RcEmitterIndexLevels in the shader): enough for
-// every instance index below the leaf slots of a TLAS of tlasNodeCount wide nodes.
+// every instance index below the leaf slots of a TLAS of tlasNodeCount wide nodes and
+// below instanceCount (a TLAS of the resting instances alone has fewer slots).
 // The emitter selection runs RC_EMITTER_POWER and RC_EMITTER_SELECT once more per
 // key level: 1 (strength within the class) + this many.
-[[nodiscard]] constexpr uint32_t RadianceCascadesEmitterIndexLevels(uint32_t tlasNodeCount)
+[[nodiscard]] constexpr uint32_t RadianceCascadesEmitterIndexLevels(uint32_t tlasNodeCount, uint32_t instanceCount = 0u)
 {
-    const uint64_t slots = uint64_t(tlasNodeCount) * 4u;
+    const uint64_t slots = std::max(uint64_t(tlasNodeCount) * 4u, uint64_t(instanceCount));
     uint32_t bits = 1u;
     while (bits < 32u && (uint64_t(1) << bits) < slots)
         ++bits;

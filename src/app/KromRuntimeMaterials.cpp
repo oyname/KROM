@@ -641,6 +641,66 @@ static engine::MaterialHandle CreateRuntimePbrMaterialFromAssets(const RuntimeMa
     return material;
 }
 
+void ResolveRuntimeMaterialBindings(const RuntimeMaterialContext& ctx, std::span<const LPENTITY> loadedEntities)
+{
+    if (!ctx.world || !ctx.assetPipeline)
+        return;
+
+    ImportedMaterialCache importedMaterialCache;
+
+    for (const LPENTITY entity : loadedEntities)
+    {
+        if (!ctx.world->IsAlive(entity))
+            continue;
+
+        if (const auto* mesh = ctx.world->Get<engine::MeshComponent>(entity))
+        {
+            if (!mesh->mesh.IsValid() && mesh->meshAssetPath.empty())
+            {
+                const auto* name = ctx.world->Get<engine::NameComponent>(entity);
+                engine::Debug::LogWarning(
+                    "krom.h: Entity '%s' hat MeshComponent ohne meshAssetPath; "
+                    "alte meshHandle-Werte koennen in der Runtime nicht neu geladen werden",
+                    name ? name->name.c_str() : "<unnamed>");
+            }
+        }
+
+        // Erst GLB-Import-Materialien in Runtime-Materialien uebersetzen.
+        // DefaultLit greift nur, wenn danach immer noch kein Material existiert.
+        ApplyImportedMeshMaterialsForEntity(ctx, entity, importedMaterialCache);
+        EnsureDefaultMaterialForEntity(ctx, entity);
+        // "<model>#material/<n>" keys are no files: built from the model import.
+        ApplyImportedMaterialKeysForEntity(ctx, entity, importedMaterialCache);
+
+        auto* material = ctx.world->Get<engine::MaterialComponent>(entity);
+        if (!material)
+            continue;
+
+        if (!material->materialAssetPath.empty() &&
+            !IsImportedMaterialKey(material->materialAssetPath, material->materialOverrideSource))
+        {
+            const LPMATERIAL assetMaterial = material->materialOverrideSource.empty()
+                ? Krom::LoadMaterial(material->materialAssetPath.c_str())
+                : ctx.assetPipeline->LoadMaterialSource(material->materialOverrideSource);
+            if (assetMaterial.IsValid())
+                material->material = RealizeMaterialForEntity(ctx, entity, assetMaterial);
+        }
+
+        for (engine::MaterialComponent::SlotOverride& slot : material->slotOverrides)
+        {
+            if (slot.materialAssetPath.empty() ||
+                IsImportedMaterialKey(slot.materialAssetPath, slot.materialOverrideSource))
+                continue;
+
+            const LPMATERIAL assetMaterial = slot.materialOverrideSource.empty()
+                ? Krom::LoadMaterial(slot.materialAssetPath.c_str())
+                : ctx.assetPipeline->LoadMaterialSource(slot.materialOverrideSource);
+            if (assetMaterial.IsValid())
+                slot.material = RealizeMaterialForEntity(ctx, entity, assetMaterial);
+        }
+    }
+}
+
 LPMATERIAL RealizeMaterialForEntity(const RuntimeMaterialContext& ctx, LPENTITY entity, LPMATERIAL material)
 {
     if (!ctx.world || !material.IsValid())

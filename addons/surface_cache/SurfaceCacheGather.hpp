@@ -38,10 +38,17 @@ public:
 // Binds what shaders/scene_bvh_trace.hlsl and surface_cache_common.hlsl read:
 // PerFrame, the dispatch constants, the scene BVH, the materials and the cells;
 // withFarField also the sky and the local probes (not inside a render pass).
+enum class TracePurpose { IndirectLight, Reflections };
 bool BindSurfaceCacheForTracing(const rendergraph::RGExecContext& ec, SurfaceCacheGpuResources& res,
                                 const FrameGraphRuntimeBindings& bindings, const SurfaceCacheWorldState& world,
-                                ShaderStageMask stage, uint32_t width, uint32_t height, bool withFarField);
+                                ShaderStageMask stage, uint32_t width, uint32_t height, bool withFarField,
+                                TracePurpose purpose = TracePurpose::IndirectLight);
 void UnbindSurfaceCacheForTracing(const rendergraph::RGExecContext& ec, ShaderStageMask stage, bool withFarField);
+
+// Separate resources for consumers tracing without GI. Only the material
+// kernel runs, no grid is created. Release with ReleaseSurfaceCacheGpu.
+bool PrepareTraceMaterials(const rendergraph::RGExecContext& ec, SurfaceCacheGpuResources& res,
+                           const FrameGraphRuntimeBindings& bindings, const std::vector<uint32_t>& ids);
 
 // Shader and pipeline helpers of this add-on.
 [[nodiscard]] ShaderHandle CompileSurfaceCacheShader(IDevice& device, assets::ShaderStage stage,

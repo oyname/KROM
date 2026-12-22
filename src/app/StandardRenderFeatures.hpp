@@ -87,7 +87,11 @@ inline bool RegisterStandardRenderFeatures(renderer::RenderSystem& system,
     if (!system.RegisterFeature(features::ssr::CreateSsrFeature(&resources.ssr)))
         return false;
     if (resources.ssr)
+    {
         resources.ssr->hiz = resources.hiz;
+        resources.ssr->scene = resources.scene;
+        resources.ssr->cache = resources.cache;
+    }
 #endif
 #ifndef KROM_NO_PROBES
     return system.RegisterFeature(addons::probes::CreateProbeFeature(&resources.probes));

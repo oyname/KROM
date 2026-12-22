@@ -16,3 +16,7 @@ target_link_libraries(engine_ssr
         engine_shader_layer
         engine_hiz_core
 )
+if(TARGET engine_surface_cache)
+    target_link_libraries(engine_ssr PRIVATE engine_surface_cache)
+    target_compile_definitions(engine_ssr PRIVATE KROM_SSR_RAYS=1)
+endif()
