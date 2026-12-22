@@ -448,6 +448,15 @@ Seit 2026-12-09 ist RC der Standard, sobald die GI an ist (Nutzerurteil: deutlic
 
 Sichtprüfung des Nutzers (2026-12-09): Flächen an der Lampe nicht zu hell, fahrender Würfel ohne Schlieren und ohne Probleme. Offen bleibt nur Play mit bewegten Figuren.
 
+**Schneller bei gleichem Bild (2026-12-22):**
+- Gezielter Strahl zur Lampe: `TraceReaches` (`shaders/scene_bvh_trace.hlsl`, Gegenstück `WideBvhTraceReaches`) fragt nur, ob
+  die Lampe der erste Treffer ist. Hinter ihrer Box wird nicht gesucht, ein Treffer davor beendet die Suche. Testszene mit
+  40 000 Strahlen: keine Abweichung zum nächsten Treffer, 8,8 statt 13,4 Knoten und 3,7 statt 5,6 Dreiecke je Strahl [M].
+  Hilft nur in Szenen mit leuchtenden Objekten.
+- `RC_ARGS` schreibt die Gruppenzahlen der vorhandenen Sonden; Leeren, Einsammeln, Merge, Reduce, Emissive und Irradiance laufen
+  über `ICommandList::DispatchIndirect` statt über den ganzen Vorrat. Ohne `SupportsDispatchIndirect()` wie bisher.
+- GPU-Zeiten (vorher/nachher) und DX11 sind noch nicht gemessen bzw. geprüft.
+
 Qualitätsstufen (Abstand, Zahl der Entfernungsstufen) folgen, wenn das Verfahren steht.
 
 ## Einschränkungen, die bleiben

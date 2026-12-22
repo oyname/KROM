@@ -269,6 +269,7 @@ public:
     void DrawIndirect(BufferHandle args, uint64_t byteOffset, uint32_t drawCount, uint32_t stride) override;
     void DrawIndexedIndirect(BufferHandle args, uint64_t byteOffset, uint32_t drawCount, uint32_t stride) override;
     void Dispatch(uint32_t gx, uint32_t gy, uint32_t gz) override;
+    void DispatchIndirect(BufferHandle args, uint64_t byteOffset) override;
     void TransitionResource(BufferHandle  buf, ResourceState b, ResourceState a) override;
     void TransitionResource(TextureHandle tex, ResourceState b, ResourceState a) override;
     void TransitionRenderTarget(RenderTargetHandle rt, ResourceState b, ResourceState a) override;
@@ -369,6 +370,7 @@ public:
 
     [[nodiscard]] uint32_t    GetDrawCallCount() const override;
     [[nodiscard]] bool        SupportsDrawIndirect() const noexcept override { return true; }
+    [[nodiscard]] bool        SupportsDispatchIndirect() const noexcept override { return true; }
     [[nodiscard]] const char* GetBackendName()   const override { return "DirectX11"; }
     [[nodiscard]] engine::renderer::AdapterInfo GetAdapterInfo() const noexcept override { return m_adapterInfo; }
     [[nodiscard]] assets::ShaderTargetProfile GetShaderTargetProfile() const override

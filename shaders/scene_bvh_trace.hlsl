@@ -2,7 +2,7 @@
 // KROM Engine - shaders/scene_bvh_trace.hlsl
 // Ray traversal of the scene BVH.
 //
-// HLSL port of collision::WideBvhTraceClosest / WideBvhTraceAny
+// HLSL port of collision::WideBvhTraceClosest / WideBvhTraceAny / WideBvhTraceReaches
 // (src/collision/WideBvh.cpp); keep both in step. Data layout:
 // include/collision/WideBvh.hpp, MeshBvh.hpp, SceneBvh.hpp (WideTlasNodes(),
 // WideBlasNodes(), WideInstances()).
@@ -457,6 +457,41 @@ bool TraceAny(float3 origin, float3 direction, float tMin, float tMax, uint tlas
     BVH4_TRAVERSE(BVH_QUERY_VISIBILITY, return true;)
 
     return false;
+}
+
+// Is instance `target` the first thing a ray from origin meets? The answer of
+// TraceClosest (hit.instance == target) for less work: nothing behind the box of the
+// target is searched, and a hit in front of that box ends the search. The box is the
+// one of the target's BLAS in object space, so it holds for every affine transform.
+bool TraceReaches(float3 origin, float3 direction, uint target, uint tlasNodeCount, inout TraceStats stats)
+{
+    if (tlasNodeCount == 0u)
+        return false;
+    float tEnter, closest;
+    {
+        const BvhInstance goal = gInstances[target];
+        float3 goalMin, goalMax;
+        Bvh4NodeBounds(gBlasNodes[goal.blasNodeOffset], goalMin, goalMax);
+        const float3 goalOrigin = BvhRowsPoint(goal.worldToObject, origin);
+        const float3 goalInv = BvhSafeInverse(BvhRowsDirection(goal.worldToObject, direction));
+        const float3 tA = (goalMin - goalOrigin) * goalInv;
+        const float3 tB = (goalMax - goalOrigin) * goalInv;
+        const float3 tLo = min(tA, tB);
+        const float3 tHi = max(tA, tB);
+        tEnter = max(tLo.x, max(tLo.y, tLo.z));
+        closest = min(tHi.x, min(tHi.y, tHi.z));
+        // The distance to a triangle rounds differently from that to its box.
+        const float slack = 1e-3f + 1e-3f * abs(closest);
+        tEnter -= slack;
+        closest += slack;
+    }
+    if (closest < max(tEnter, 0.0f))
+        return false;   // the ray misses the box
+    const float3 invDir = BvhSafeInverse(direction);
+    const float tMin = 0.0f;
+    bool reached = false;
+    BVH4_TRAVERSE(BVH_QUERY_VISIBILITY, if (t < tEnter && instanceIndex != target) return false; closest = t; reached = instanceIndex == target;)
+    return reached;
 }
 
 // Direct shadows only. Ordinary visibility and GI still see non-casters.

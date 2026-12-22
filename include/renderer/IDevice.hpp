@@ -364,6 +364,8 @@ public:
     // Zero disables the optional task + mesh path. Limit for a 1D dispatch.
     [[nodiscard]] virtual uint32_t MaxMeshTaskGroups() const noexcept { return 0u; }
     [[nodiscard]] virtual bool SupportsDrawIndirect() const noexcept { return false; }
+    // ICommandList::DispatchIndirect runs.
+    [[nodiscard]] virtual bool SupportsDispatchIndirect() const noexcept { return false; }
 
     // Largest buffer a shader may read or write as a whole (structured, raw or storage
     // buffer view). Default: what every backend guarantees (Vulkan's minimum of
@@ -523,6 +525,14 @@ public:
 
     // --- Compute -------------------------------------------------------------
     virtual void Dispatch(uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ) = 0;
+    // The group counts (DispatchIndirectArgs) lie at byteOffset (a multiple of 4) of a
+    // buffer made with ResourceUsage::IndirectArgs, in ResourceState::IndirectArg and
+    // not bound as a UAV. Only when IDevice::SupportsDispatchIndirect(); elsewhere
+    // nothing runs.
+    virtual void DispatchIndirect(BufferHandle args, uint64_t byteOffset)
+    {
+        (void)args; (void)byteOffset;
+    }
 
     // --- Resource Barriers (vereinfacht) -------------------------------------
     virtual void TransitionResource(BufferHandle  buffer,  ResourceState before, ResourceState after) = 0;

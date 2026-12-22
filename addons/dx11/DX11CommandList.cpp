@@ -453,6 +453,17 @@ void DX11CommandList::Dispatch(uint32_t gx, uint32_t gy, uint32_t gz)
 #endif
 }
 
+void DX11CommandList::DispatchIndirect(BufferHandle args, uint64_t byteOffset)
+{
+#ifdef _WIN32
+    const auto* entry = m_res->buffers.Get(args);
+    if (entry && entry->buffer)
+        m_ctx->DispatchIndirect(entry->buffer, static_cast<UINT>(byteOffset));
+#else
+    (void)args; (void)byteOffset;
+#endif
+}
+
 // Transitions: DX11 ist implizit -- RT->SRV wird durch EndRenderPass abgedeckt.
 void DX11CommandList::TransitionResource(BufferHandle, ResourceState, ResourceState) {}
 void DX11CommandList::TransitionResource(TextureHandle tex, ResourceState before, ResourceState after)

@@ -114,7 +114,7 @@ enum class ResourceUsage : uint32_t
     DepthStencil    = 1 << 6,
     CopySource      = 1 << 7,
     CopyDest        = 1 << 8,
-    // Arguments of DrawIndirect/DrawIndexedIndirect. Use BufferType::Raw (DX11
+    // Arguments of DrawIndirect/DrawIndexedIndirect/DispatchIndirect. Use BufferType::Raw (DX11
     // cannot combine indirect arguments with a structured buffer); compute writes
     // them through a RWByteAddressBuffer.
     IndirectArgs    = 1 << 9,
@@ -572,6 +572,15 @@ struct DrawIndexedIndirectArgs
     uint32_t firstInstance = 0u;
 };
 static_assert(sizeof(DrawIndexedIndirectArgs) == 20u);
+
+// The record of ICommandList::DispatchIndirect.
+struct DispatchIndirectArgs
+{
+    uint32_t groupsX = 0u;
+    uint32_t groupsY = 0u;
+    uint32_t groupsZ = 0u;
+};
+static_assert(sizeof(DispatchIndirectArgs) == 12u);
 
 // =============================================================================
 // Swapchain Runtime (API-neutraler Frame-Ressourcenvertrag)

@@ -371,10 +371,12 @@ constexpr int kTraceVisibility = 0;
 constexpr int kTraceShadow = 1;
 constexpr int kTraceContact = 2;
 
-template <bool kAny, int kQuery = kTraceVisibility>
+// kReach: only whether `target` is the nearest hit; a hit before tEnter that is not on it ends the search.
+template <bool kAny, int kQuery = kTraceVisibility, bool kReach = false>
 bool Trace(const Bvh4Node* tlas, uint32_t tlasNodeCount, const Bvh4Node* blasNodes, const BvhTriangle* triangles,
            const GpuBvhInstance* instances, const math::Vec3& origin, const math::Vec3& direction,
-           float tMin, float tMax, WideBvhHit* outHit, BvhTraversalStats* stats, const BvhAlphaContext* alpha)
+           float tMin, float tMax, WideBvhHit* outHit, BvhTraversalStats* stats, const BvhAlphaContext* alpha,
+           [[maybe_unused]] uint32_t target = 0u, [[maybe_unused]] float tEnter = 0.f)
 {
     if (tlasNodeCount == 0u)
         return false;
@@ -446,6 +448,9 @@ bool Trace(const Bvh4Node* tlas, uint32_t tlasNodeCount, const Bvh4Node* blasNod
                 {
                     if constexpr (kAny)
                         return true;
+                    if constexpr (kReach)
+                        if (t < tEnter && instanceIndex != target)
+                            return false;
                     closest = t;
                     best = WideBvhHit{ t, u, v, instanceIndex, triIndex };
                     found = true;
@@ -501,6 +506,34 @@ bool WideBvhTraceAny(const Bvh4Node* tlas, uint32_t tlasNodeCount, const Bvh4Nod
                      BvhTraversalStats* stats, const BvhAlphaContext* alpha)
 {
     return Trace<true>(tlas, tlasNodeCount, blasNodes, triangles, instances, origin, direction, tMin, tMax, nullptr, stats, alpha);
+}
+
+bool WideBvhTraceReaches(const Bvh4Node* tlas, uint32_t tlasNodeCount, const Bvh4Node* blasNodes,
+                         const BvhTriangle* triangles, const GpuBvhInstance* instances,
+                         const math::Vec3& origin, const math::Vec3& direction, uint32_t target,
+                         BvhTraversalStats* stats, const BvhAlphaContext* alpha)
+{
+    if (tlasNodeCount == 0u)
+        return false;
+    // The stretch of the ray inside the box of the target, in its object space.
+    const GpuBvhInstance& goal = instances[target];
+    const AABB box = WideBvhNodeBounds(blasNodes[goal.blasNodeOffset]);
+    const math::Vec3 o = RowsPoint(goal.worldToObject, origin);
+    const math::Vec3 inv = BvhSafeInverse(RowsDirection(goal.worldToObject, direction));
+    const float a[3] = { (box.min.x - o.x) * inv.x, (box.min.y - o.y) * inv.y, (box.min.z - o.z) * inv.z };
+    const float b[3] = { (box.max.x - o.x) * inv.x, (box.max.y - o.y) * inv.y, (box.max.z - o.z) * inv.z };
+    float tEnter = std::max({ std::min(a[0], b[0]), std::min(a[1], b[1]), std::min(a[2], b[2]) });
+    float tExit = std::min({ std::max(a[0], b[0]), std::max(a[1], b[1]), std::max(a[2], b[2]) });
+    // The distance to a triangle rounds differently from that to its box.
+    const float slack = 1e-3f + 1e-3f * std::fabs(tExit);
+    tEnter -= slack;
+    tExit += slack;
+    if (tExit < std::max(tEnter, 0.f))
+        return false;
+    WideBvhHit hit{};
+    return Trace<false, kTraceVisibility, true>(tlas, tlasNodeCount, blasNodes, triangles, instances, origin, direction,
+                                                0.f, tExit, &hit, stats, alpha, target, tEnter) &&
+           hit.instance == target;
 }
 
 // Shadow queries skip non-casters and respect the material's sidedness.

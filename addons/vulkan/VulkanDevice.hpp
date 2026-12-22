@@ -369,6 +369,8 @@ namespace engine::renderer::vulkan {
         void DrawMeshTasks(uint32_t groups) override;
         void DrawIndexedIndirect(BufferHandle args, uint64_t byteOffset, uint32_t drawCount, uint32_t stride) override;
         void Dispatch(uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ) override;
+        void DispatchIndirect(BufferHandle args, uint64_t byteOffset) override;
+        void BarrierAfterDispatch();
         void TransitionResource(BufferHandle buffer, ResourceState before, ResourceState after) override;
         void TransitionResource(TextureHandle texture, ResourceState before, ResourceState after) override;
         void TransitionRenderTarget(RenderTargetHandle rt, ResourceState before, ResourceState after) override;
@@ -604,6 +606,7 @@ namespace engine::renderer::vulkan {
         [[nodiscard]] uint32_t MaxMeshTaskGroups() const noexcept override { return m_maxMeshTaskGroups; }
         PFN_vkCmdDrawMeshTasksEXT DrawMeshTasksProc() const noexcept { return m_drawMeshTasks; }
         [[nodiscard]] bool SupportsDrawIndirect() const noexcept override { return m_drawIndirectFirstInstance; }
+        [[nodiscard]] bool SupportsDispatchIndirect() const noexcept override { return true; }   // core
         [[nodiscard]] uint64_t GetMaxShaderBufferBytes() const noexcept override { return m_maxStorageBufferRange; }
         [[nodiscard]] bool SupportsMultiDrawIndirect() const noexcept { return m_multiDrawIndirect; }
         [[nodiscard]] const char* GetBackendName() const override { return "Vulkan"; }

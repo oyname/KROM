@@ -29,6 +29,8 @@
 //                   and sums its origins and normals.
 //   RC_GATHER       compute, a thread per probe of rcCascade (1-3): the sums of
 //                   its children and their ray ranges in corner order.
+//   RC_ARGS         compute, one thread: the group counts of the passes below that run
+//                   per probe or per direction, for the probes there are.
 //   RC_CLEAR_BINS   compute, a thread per direction of the probes of rcCascade.
 //   RC_EMITTER_POWER  compute, a thread per leaf slot of the TLAS: the glowing
 //                   instances counted by their strength from the camera
@@ -991,6 +993,23 @@ void main(uint3 id : SV_DispatchThreadID)
     }
 }
 
+#elif defined(RC_ARGS)
+// DispatchIndirect arguments, 3 words each (RadianceCascadesFeature.hpp, IndirectArgs):
+// per cascade its directions in groups of 64, per cascade in groups of 128 (also the
+// 32 threads per 4 directions of RC_REDUCE), then a group per probe of cascade 0.
+RWByteAddressBuffer gArgs : register(u3);
+[numthreads(1, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    [unroll] for (uint c = 0u; c < RC_CASCADES; ++c)
+    {
+        const uint groups = min(gWork[c], RC_POOL[c]) * (RcDirections(c) / 64u);
+        gArgs.Store3(c * 12u, uint3(groups, 1u, 1u));
+        gArgs.Store3((RC_CASCADES + c) * 12u, uint3(groups / 2u, 1u, 1u));
+    }
+    gArgs.Store3(2u * RC_CASCADES * 12u, uint3(min(gWork[0], RC_POOL[0]), 1u, 1u));
+}
+
 #elif defined(RC_CLEAR_BINS)
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)
@@ -1471,12 +1490,11 @@ void main(uint3 id : SV_DispatchThreadID)
             const float3 d = normalize(p - ao);
             const float aimed = chance * RcBoxPdf(em, ao, d, proposal);   // RcAimedDensity
             const float rays = rayDensity;   // as RcHitRadiance, so that both weights add up to one
-            TraceHit aimHit;
             TraceStats aimStats = TraceStatsZero();
             // Behind the texel it could not aim (RC_EMISSIVE does not count it for that way).
             if (allowed && aimed > 0.0f && dot(d, n) > 0.0f)
             {
-                const bool found = TraceClosest(ao, d, 0.0f, 1e30f, scTlasNodeCount, aimHit, aimStats) && aimHit.instance == em.instance;
+                const bool found = TraceReaches(ao, d, em.instance, scTlasNodeCount, aimStats);
                 // Only the primary probe learns. Both LODs still share this one ray.
                 // At most 128 trials per probe, so the two half words cannot carry.
                 if (quadrant < 4u && places[0] < RC_NEE_SAMPLES)

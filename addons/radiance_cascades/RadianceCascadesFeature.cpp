@@ -36,6 +36,7 @@ const char* const kRadianceCascadesKernelHlsl[Res::kKernelCount] = {
     RC_KERNEL("RC_EMITTER_SORT"),
     "#define KROM_SCENE_BVH_NO_ALPHA_TEST 1\n" RC_KERNEL("RC_TRACE"),
     "#define KROM_SCENE_BVH_NO_ALPHA_TEST 1\n" RC_KERNEL_MS("RC_TRACE"),
+    RC_KERNEL("RC_ARGS"),
 };
 const char* const kRadianceCascadesKernelNames[Res::kKernelCount] = {
     "radiance_cascades_clear.cs", "radiance_cascades_mark.cs", "radiance_cascades_mark_ms.cs",
@@ -45,7 +46,7 @@ const char* const kRadianceCascadesKernelNames[Res::kKernelCount] = {
     "radiance_cascades_emitters.cs", "radiance_cascades_emissive.cs", "radiance_cascades_reduce.cs",
     "radiance_cascades_emitter_power.cs", "radiance_cascades_emitter_select.cs",
     "radiance_cascades_emitter_sort.cs",
-    "radiance_cascades_trace_opaque.cs", "radiance_cascades_trace_opaque_ms.cs",
+    "radiance_cascades_trace_opaque.cs", "radiance_cascades_trace_opaque_ms.cs", "radiance_cascades_args.cs",
 };
 const char* const kRadianceCascadesOutputHlsl[Res::kOutputCount] = {
     RC_KERNEL("RC_OUTPUT"), RC_KERNEL_MS("RC_OUTPUT"), RC_KERNEL("RC_BLUR_X"), RC_KERNEL("RC_BLUR_Y"),
@@ -75,6 +76,7 @@ constexpr uint32_t kLastViewSlot = 6u;      // the temporal pass
 constexpr uint32_t kLastViewVectors = 10u;
 constexpr uint32_t kParamsSlot = 7u;        // every pass
 constexpr uint32_t kUavCount = 3u;          // state, work, bins
+constexpr uint32_t kArgsUav = 3u;           // RC_ARGS
 // + RC_EMITTER_COUNT, _LIST, _HISTOGRAM, _CUT, _PARTIAL, _REMAIN, _KEY_FINE, _KEY_INDEX, _KEY_LIMIT, _KEY_HISTOGRAM
 constexpr uint32_t kWorkWords = 16u + 4u * Res::kSlots + 1u + 64u * 17u + 256u + 6u + 5u * 256u +
                                 (4u + 64u) * Res::kPool[0];   // RC_GUIDE_COUNTS and RC_LIGHT_CDF
@@ -130,7 +132,7 @@ void Release(Res& res)
     for (ShaderHandle& h : res.shaders) shader(h);
     for (ShaderHandle& h : res.psOutput) shader(h);
     shader(res.vsFullscreen);
-    for (BufferHandle* h : { &res.work, &res.bins })
+    for (BufferHandle* h : { &res.args, &res.work, &res.bins })
         buffer(*h);
     for (auto& view : res.views)
     {
@@ -220,7 +222,7 @@ bool Create(Res& res)
         const char* name = kRadianceCascadesKernelNames[k];
         res.shaders[k] = sc::CompileSurfaceCacheShader(device, assets::ShaderStage::Compute, kRadianceCascadesKernelHlsl[k], name);
         res.pipelines[k] = sc::CreateSurfaceCacheCompute(device, res.shaders[k], name);
-        if (k != Res::kTraceOpaque && k != Res::kTraceOpaqueMs)
+        if (k != Res::kTraceOpaque && k != Res::kTraceOpaqueMs && k != Res::kArgs)
             ok = ok && res.pipelines[k].IsValid();
     }
     res.vsFullscreen = sc::CompileSurfaceCacheShader(device, assets::ShaderStage::Vertex, sc::kFullscreenVsHlsl,
@@ -237,6 +239,17 @@ bool Create(Res& res)
     for (BufferHandle h : { res.work, res.bins })
         ok = ok && h.IsValid();
     ok = ok && CreateView(device, res.views[0]);
+    if (device.SupportsDispatchIndirect() && res.pipelines[Res::kArgs].IsValid())
+    {
+        BufferDesc desc{};
+        desc.byteSize = Res::kArgsCount * sizeof(DispatchIndirectArgs);
+        desc.type = BufferType::Raw;
+        desc.usage = ResourceUsage::UnorderedAccess | ResourceUsage::IndirectArgs;
+        desc.access = MemoryAccess::GpuOnly;
+        desc.initialState = ResourceState::IndirectArg;
+        desc.debugName = "RadianceCascades_Args";
+        res.args = device.CreateBuffer(desc);
+    }
     const auto createParams = [&](BufferHandle& cb, uint32_t stride, uint32_t count, const char* name)
     {
         BufferDesc desc{};
@@ -435,7 +448,7 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
     // Only the cascade word changes between dispatches. Reuse the same
     // immutable upload for every pass with that index within this invocation.
     std::array<BufferHandle, Res::kCascades> params{};
-    const auto run = [&](uint32_t kernel, uint32_t cascade, uint32_t x, uint32_t y = 1u)
+    const auto prepare = [&](uint32_t kernel, uint32_t cascade)
     {
         const bool withDepth = kernel == Res::kMark || kernel == Res::kCount || kernel == Res::kTrace;
         c.cascade = cascade;
@@ -453,7 +466,22 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
                 params[cascade] = cb;
         }
         cmd.SetShaderResource(kParamsSlot, cb, stage);
-        cmd.Dispatch(x, y, 1u);   // the backends put a UAV barrier after every dispatch
+    };
+    // The backends put a UAV barrier after every dispatch.
+    const auto run = [&](uint32_t kernel, uint32_t cascade, uint32_t x, uint32_t y = 1u)
+    {
+        prepare(kernel, cascade);
+        cmd.Dispatch(x, y, 1u);
+    };
+    // For the probes there are (record of RC_ARGS); without it for the whole pool, where
+    // the threads beyond the last probe return at once. The same result either way.
+    const auto runProbes = [&](uint32_t kernel, uint32_t cascade, uint32_t record, uint32_t wholePool)
+    {
+        prepare(kernel, cascade);
+        if (res.args.IsValid())
+            cmd.DispatchIndirect(res.args, record * sizeof(DispatchIndirectArgs));
+        else
+            cmd.Dispatch(wholePool, 1u, 1u);
     };
     const auto timed = [&](const char* name, auto&& body)
     {
@@ -471,8 +499,16 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
             run(Res::kCount, 0u, gx, gy);
             for (uint32_t i = 1u; i < Res::kCascades; ++i)
                 run(Res::kGather, i, Groups(Res::kPool[i]));
+            if (res.args.IsValid())
+            {
+                cmd.TransitionResource(res.args, ResourceState::IndirectArg, ResourceState::UnorderedAccess);
+                cmd.SetUnorderedAccess(kArgsUav, res.args, stage);
+                run(Res::kArgs, 0u, 1u);
+                cmd.SetUnorderedAccess(kArgsUav, BufferHandle::Invalid(), stage);
+                cmd.TransitionResource(res.args, ResourceState::UnorderedAccess, ResourceState::IndirectArg);
+            }
             for (uint32_t i = 0u; i < Res::kCascades; ++i)
-                run(Res::kClearBins, i, Groups(Bins(i)));
+                runProbes(Res::kClearBins, i, Res::kArgsBins64 + i, Groups(Bins(i)));
         });
         timed("Rays", [&]
         {
@@ -494,14 +530,14 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
             run(Res::kChain, 0u, Groups(Res::kPool[0]));
             run(Res::kTrace, 0u, gx, gy);
         });
-        timed("Emissive", [&] { run(Res::kEmissive, 0u, Res::kPool[0]); });
+        timed("Emissive", [&] { runProbes(Res::kEmissive, 0u, Res::kArgsProbes, Res::kPool[0]); });
     }
     if (phase == Res::Phase::Full || phase == Res::Phase::Accumulate)
     {
         timed("Accumulate", [&]
         {
             for (uint32_t i = 0u; i < Res::kCascades; ++i)
-                run(Res::kAccumulate, i, Groups(Bins(i)));
+                runProbes(Res::kAccumulate, i, Res::kArgsBins64 + i, Groups(Bins(i)));
         });
     }
     if (publish)
@@ -513,12 +549,12 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
                 // The outermost level has no parent. Reduce its stored
                 // radiance directly, except when dumping all merged bins.
                 if (i + 1u < Res::kCascades || c.stats != 0u)
-                    run(Res::kMerge, i, Bins(i) / 128u);
+                    runProbes(Res::kMerge, i, Res::kArgsBins128 + i, Bins(i) / 128u);
                 if (i > 0u)
-                    run(Res::kReduce, i, Bins(i) / 4u / 32u);   // for the merge of cascade i - 1
+                    runProbes(Res::kReduce, i, Res::kArgsBins128 + i, Bins(i) / 4u / 32u);   // for the merge of cascade i - 1
             }
         });
-        timed("Irradiance", [&] { run(Res::kIrradiance, 0u, Res::kPool[0]); });
+        timed("Irradiance", [&] { runProbes(Res::kIrradiance, 0u, Res::kArgsProbes, Res::kPool[0]); });
     }
     for (uint32_t i = 0u; i < kUavCount; ++i)
     {

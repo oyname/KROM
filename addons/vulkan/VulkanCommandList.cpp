@@ -1853,9 +1853,28 @@ void VulkanCommandList::Dispatch(uint32_t groupsX, uint32_t groupsY, uint32_t gr
     }
 
     FlushDescriptors();
-    VkCommandBuffer cmd = GetCurrentFrameContext().commandBuffer;
-    vkCmdDispatch(cmd, groupsX, groupsY, groupsZ);
+    vkCmdDispatch(GetCurrentFrameContext().commandBuffer, groupsX, groupsY, groupsZ);
+    BarrierAfterDispatch();
+}
 
+void VulkanCommandList::DispatchIndirect(BufferHandle args, uint64_t byteOffset)
+{
+    const auto* pipeline = m_resources->pipelines.Get(m_currentPipeline);
+    const auto* buffer = m_resources->buffers.Get(args);
+    if (!pipeline || pipeline->pipelineClass != PipelineClass::Compute || !buffer || buffer->buffer == VK_NULL_HANDLE)
+    {
+        Debug::LogWarning("VulkanCommandList: DispatchIndirect ignored without bound compute pipeline or arguments");
+        return;
+    }
+    MarkBufferUsage(args);   // a later upload into it must wait for this dispatch
+    FlushDescriptors();
+    vkCmdDispatchIndirect(GetCurrentFrameContext().commandBuffer, buffer->buffer, byteOffset);
+    BarrierAfterDispatch();
+}
+
+void VulkanCommandList::BarrierAfterDispatch()
+{
+    VkCommandBuffer cmd = GetCurrentFrameContext().commandBuffer;
     VkMemoryBarrier uavBarrier{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
     uavBarrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
     // Later dispatches, fragment and vertex shaders and indirect draws read the

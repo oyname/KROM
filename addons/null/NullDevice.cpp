@@ -86,6 +86,11 @@ void NullCommandList::Dispatch(uint32_t gx, uint32_t gy, uint32_t gz)
     Debug::LogVerbose("null_cmd.cpp: Dispatch %ux%ux%u", gx, gy, gz);
 }
 
+void NullCommandList::DispatchIndirect(BufferHandle, uint64_t byteOffset)
+{
+    Debug::LogVerbose("null_cmd.cpp: DispatchIndirect offset=%llu", static_cast<unsigned long long>(byteOffset));
+}
+
 void NullCommandList::TransitionResource(BufferHandle buf, ResourceState before, ResourceState after)
 {
     Debug::LogVerbose("null_cmd.cpp: Transition Buffer %u: %u→%u",

@@ -1729,6 +1729,78 @@ void CheckWideTreeCoversLeaves(test::TestContext& ctx, const std::vector<collisi
     CHECK(ctx, visited <= binary.size() / 2u + 1u);
 }
 
+// WideBvhTraceReaches (the ray at a lamp of the radiance cascades) answers exactly
+// what the closest hit does: "is it this instance", for less work.
+void TestWideBvhReaches(test::TestContext& ctx)
+{
+    const auto gridBlas = BuildShared(MakeGrid(24u, 6.f));
+    const auto cubeBlas = BuildShared(MakeCube(0.5f));
+    const auto sphereBlas = BuildShared(MakeSphere(12u, 24u, 0.7f));
+    const auto triangleBlas = BuildShared(MakeTriangle());
+    std::vector<SceneBvhInstanceDesc> descs;
+    // Floor and ceiling: flat boxes, one of them carrying lamps that touch it.
+    descs.push_back(MakeInstance(1u, gridBlas, Mat4::Identity()));
+    descs.push_back(MakeInstance(2u, gridBlas, Mat4::Translation(Vec3{ 0.f, 5.f, 0.f })));
+    for (uint32_t i = 0u; i < 80u; ++i)
+    {
+        const float f = static_cast<float>(i);
+        const auto& blas = (i % 4u == 0u) ? cubeBlas : (i % 4u == 1u) ? sphereBlas : (i % 4u == 2u) ? triangleBlas : gridBlas;
+        const float size = (i % 4u == 3u) ? 0.08f : 1.f;
+        const Vec3 scale = (i % 7u == 0u) ? Vec3{ -size, 0.3f * size, 1.3f * size } : Vec3{ size, size, 0.6f * size };
+        Mat4 world = Mat4::TRS(Vec3{ static_cast<float>(i % 10u) * 1.1f - 5.f, 0.1f + 0.7f * static_cast<float>(i % 7u),
+                                     static_cast<float>(i / 10u) * 1.1f - 4.f },
+                               Quat::FromEulerDeg(13.f * f, 29.f * f, 7.f * f), scale);
+        // A sheared one now and then (parent scaled, child turned).
+        if (i % 5u == 0u)
+            world = Mat4::TRS(Vec3{}, Quat::Identity(), Vec3{ 1.f, 0.5f, 1.2f }) * world;
+        descs.push_back(MakeInstance(10u + i, blas, world));
+    }
+    SceneBvh scene;
+    scene.Update(descs);
+    const auto& tlas = scene.WideTlasNodes();
+    const auto& blas = scene.WideBlasNodes();
+    const auto& instances = scene.WideInstances();
+    const uint32_t tlasCount = static_cast<uint32_t>(tlas.size());
+
+    const std::vector<TestRay> rays = MakeRays(SceneBounds(scene), 40000u, 91u);
+    size_t mismatches = 0u, reached = 0u, blocked = 0u;
+    collision::BvhTraversalStats full{}, reach{};
+    for (size_t i = 0u; i < rays.size(); ++i)
+    {
+        const uint32_t target = static_cast<uint32_t>(i % instances.size());
+        Vec3 dir = rays[i].dir;
+        if (i % 4u != 0u)   // aimed into the target, as RC_TRACE does; the rest go anywhere
+        {
+            const collision::AABB box = collision::WideBvhNodeBounds(blas[instances[target].blasNodeOffset]);
+            const Vec3 c = (box.min + box.max) * 0.5f + (box.max - box.min) * (0.3f * rays[i].dir.x);
+            const auto& m = instances[target].worldToObject;
+            // Solve worldToObject * p = c for the world point (Cramer).
+            const Vec3 r0{ m[0], m[1], m[2] }, r1{ m[4], m[5], m[6] }, r2{ m[8], m[9], m[10] };
+            const Vec3 b{ c.x - m[3], c.y - m[7], c.z - m[11] };
+            const Vec3 c12 = Vec3::Cross(r1, r2), c20 = Vec3::Cross(r2, r0), c01 = Vec3::Cross(r0, r1);
+            const Vec3 p = (c12 * b.x + c20 * b.y + c01 * b.z) * (1.f / Vec3::Dot(r0, c12));
+            dir = (p - rays[i].origin).Normalized();
+        }
+        collision::WideBvhHit hit{};
+        const bool expected = collision::WideBvhTraceClosest(tlas.data(), tlasCount, blas.data(), scene.BlasTriangles().data(),
+                                                             instances.data(), rays[i].origin, dir, 0.f, 1e30f, hit, &full);
+        const bool onTarget = expected && hit.instance == target;
+        const bool got = collision::WideBvhTraceReaches(tlas.data(), tlasCount, blas.data(), scene.BlasTriangles().data(),
+                                                        instances.data(), rays[i].origin, dir, target, &reach);
+        mismatches += got != onTarget ? 1u : 0u;
+        (onTarget ? reached : blocked) += 1u;
+    }
+    const double n = static_cast<double>(rays.size());
+    std::fprintf(stdout, "  # test_gi.cpp: ray at an instance: %zu reach it, %zu do not, %zu mismatches; per ray %.1f nodes %.1f triangles (closest hit %.1f / %.1f)\n",
+                 reached, blocked, mismatches, reach.nodesVisited / n, reach.triangleTests / n, full.nodesVisited / n, full.triangleTests / n);
+    CHECK_EQ(ctx, mismatches, static_cast<size_t>(0u));
+    CHECK(ctx, reached > rays.size() / 10u);
+    CHECK(ctx, blocked > rays.size() / 10u);
+    CHECK(ctx, reach.nodesVisited < full.nodesVisited);
+    CHECK(ctx, !collision::WideBvhTraceReaches(tlas.data(), 0u, blas.data(), scene.BlasTriangles().data(), instances.data(),
+                                               Vec3{}, Vec3{ 0.f, 0.f, 1.f }, 0u));
+}
+
 void TestWideBvhMatchesBinary(test::TestContext& ctx)
 {
     using collision::Bvh4Node;
@@ -7018,6 +7090,7 @@ int RunGiTests()
          .Add("Scene BVH: change list for move, add, remove", TestSceneBvhChangeList)
          .Add("Scene BVH: empty scene", TestSceneBvhEmpty)
          .Add("Wide BVH: same hits as the binary BVH, fewer nodes", TestWideBvhMatchesBinary)
+         .Add("Wide BVH: ray at an instance, same answer as the closest hit", TestWideBvhReaches)
          .Add("Wide BVH: deep trees stay within the stack, no hit lost", TestWideBvhDeepTreesKeepHits)
          .Add("Wide BVH: deep trees of KROM's builders, no hit lost", TestWideBvhStaggeredBuildsKeepHits)
          .Add("Scene BVH from the ECS (MeshSceneBvh)", TestMeshSceneBvhFromWorld)

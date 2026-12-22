@@ -63,7 +63,13 @@ struct RadianceCascadesResources
     {
         kClear = 0, kMark, kMarkMs, kCount, kCountMs, kGather, kChain, kClearBins, kTrace, kTraceMs,
         kAccumulate, kMerge, kIrradiance, kEmitters, kEmissive, kReduce, kEmitterPower, kEmitterSelect, kEmitterSort,
-        kTraceOpaque, kTraceOpaqueMs, kKernelCount
+        kTraceOpaque, kTraceOpaqueMs, kArgs, kKernelCount
+    };
+    // The records RC_ARGS writes (DispatchIndirectArgs): the directions of the probes a
+    // cascade has, in groups of 64 and of 128, and a group per probe of cascade 0.
+    enum IndirectArgs : uint32_t
+    {
+        kArgsBins64 = 0, kArgsBins128 = kCascades, kArgsProbes = 2u * kCascades, kArgsCount
     };
     enum Output : uint32_t
     {
@@ -82,6 +88,7 @@ struct RadianceCascadesResources
     std::array<ShaderHandle, kOutputCount>   psOutput{};
     std::array<PipelineHandle, kOutputCount> outputPipelines{};
     // What starts and ends in one frame of a view, shared by the views.
+    BufferHandle args;         // IndirectArgs of the traced probes, as work; invalid: every pass covers the whole pools
     BufferHandle work, bins;   // bins: after RC_ACCUMULATE also the merged light and the irradiance
     // What a view keeps from frame to frame (scene, game).
     struct View

@@ -930,6 +930,8 @@ static void TestIndirectDrawNullCounts(test::TestContext& ctx)
     IDevice::DeviceDesc desc{};
     CHECK(ctx, device.Initialize(desc));
     CHECK(ctx, !device.SupportsDrawIndirect());
+    CHECK(ctx, !device.SupportsDispatchIndirect());
+    CHECK_EQ(ctx, sizeof(DispatchIndirectArgs), size_t(12u));
     auto cmd = device.CreateCommandList(QueueType::Graphics);
     CHECK(ctx, cmd != nullptr);
     if (!cmd)

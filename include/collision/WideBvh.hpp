@@ -116,6 +116,12 @@ bool WideBvhTraceAny(const Bvh4Node* tlas, uint32_t tlasNodeCount, const Bvh4Nod
                      const BvhTriangle* triangles, const GpuBvhInstance* instances,
                      const math::Vec3& origin, const math::Vec3& direction, float tMin, float tMax,
                      BvhTraversalStats* stats = nullptr, const BvhAlphaContext* alpha = nullptr);
+// Is instance `target` the first hit of the ray? As WideBvhTraceClosest and a look at the
+// instance, but the search ends at the box of the target and at the first hit in front of it.
+bool WideBvhTraceReaches(const Bvh4Node* tlas, uint32_t tlasNodeCount, const Bvh4Node* blasNodes,
+                         const BvhTriangle* triangles, const GpuBvhInstance* instances,
+                         const math::Vec3& origin, const math::Vec3& direction, uint32_t target,
+                         BvhTraversalStats* stats = nullptr, const BvhAlphaContext* alpha = nullptr);
 
 // Shadow queries skip non-casters and respect the material's sidedness.
 bool WideBvhTraceShadowClosest(const Bvh4Node* tlas, uint32_t tlasNodeCount, const Bvh4Node* blasNodes,
