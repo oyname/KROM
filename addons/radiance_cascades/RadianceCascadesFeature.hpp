@@ -31,6 +31,10 @@ struct RadianceCascadesSettings
     // the last a pixel reads the cells of the surface cache.
     float spacing = 0.25f;
     float smoothing = 0.1f;   // s the probes, and then the image, take to follow a change (time constant); 0: at once
+    // Half of the rays of a probe go where its light came from in the last frame instead
+    // of evenly over the hemisphere: less noise from as many rays. Without effect
+    // above RadianceCascadesResources::RecordsFit.
+    bool  adaptiveHemisphere = false;
 };
 
 // GPU layout of RadianceCascadeParams (shaders/radiance_cascades.hlsl).
@@ -42,9 +46,16 @@ struct RadianceCascadesConstants
     uint32_t cascade = 0u;
     uint32_t frame = 0u;
     float    decay = 0.0f;      // weight of the sums of the last frames
-    uint32_t stats = 0u;        // 1: RC_ACCUMULATE measures the fullest bins (a diagnosis copy is taken)
+    uint32_t flags = 0u;        // Flags
     uint32_t emitterSampling = 0u; // 0: uniform, 1: measure only, 2: guide
     uint32_t rayCap = 0u;       // about so many rays per probe of cascade 0 and frame; 0: one per texel
+
+    enum Flags : uint32_t
+    {
+        kStats = 1u,        // RC_ACCUMULATE measures the fullest bins (a diagnosis copy is taken)
+        kGuideLearn = 2u,   // RC_IRRADIANCE keeps where the light came from (adaptive hemisphere)
+        kGuideRays = 4u,    // RC_TRACE aims by what the last state kept
+    };
 };
 static_assert(sizeof(RadianceCascadesConstants) == 48u, "RadianceCascadesConstants layout");
 
@@ -58,6 +69,15 @@ struct RadianceCascadesResources
     static constexpr uint32_t kBins = 3670016u;                                    // RC_BIN_BASE[3] + 128 * 8192
     static constexpr uint32_t kDepthBins = 2621440u;                               // RC_DEPTH_BINS: cascades 0-2
     static constexpr uint32_t Directions(uint32_t cascade) { return 128u << (2u * cascade); }
+
+    static constexpr uint32_t kRayGuideWords = 16u;                                // per probe of cascade 0, RC_RAY_GUIDE
+
+    // RcRecordsFit: a record per half-resolution texel fits into the bins. The adaptive
+    // hemisphere keeps the weight of a ray there. Up to 1.35 million texels, so not in 4K.
+    static constexpr bool RecordsFit(uint32_t width, uint32_t height)
+    {
+        return uint64_t(width) * height <= (3ull * kBins + 2ull * kDepthBins) / 12u;
+    }
 
     enum Kernel : uint32_t
     {
@@ -97,6 +117,7 @@ struct RadianceCascadesResources
         uint32_t current = 0u;                  // the newest of states
         uint32_t frame = 0u;
         bool known = false;                     // the other state holds the last frame of this view
+        bool guided = false;                    // and where its light came from (kGuideLearn)
         float spacing = 0.0f;                   // of the probes in the states: a key means another place under another one
         float camera[3] = {};                   // of the last frame: a jump beyond the probes drops what they kept
         float raysCamera[3] = {};               // of the newest rays, and where it looked (SeesProbes)

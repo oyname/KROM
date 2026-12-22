@@ -84,6 +84,7 @@ struct ProjectRenderSettings
     uint32_t    giGatherHistory = 20u;      // frames a pixel of the final gather averages over (4..63)
     float       giStrength = 1.0f;          // 0 = probes/IBL only, 1 = GI
     bool        giFarShadows = true;        // sun shadows beyond the cascades from BVH rays
+    bool        giAdaptiveHemisphere = false;   // cascades: half of the rays go where the light comes from
     bool        giFast = false;             // fewer GI rays, spread over two frames: faster, reacts later
     std::string giQuality = "high";         // screen probes: high (per 16 px), very_high (per 8 px)
     float       giRayLength = 0.0f;         // m, 0 = unbounded
@@ -297,6 +298,7 @@ inline void ReadRenderSettingKeys(const serialization::JsonValue& object, Projec
     number("giStrength", out.giStrength, 0.0f, 2.0f);
     flag("giFarShadows", out.giFarShadows);
     flag("giFast", out.giFast);
+    flag("giAdaptiveHemisphere", out.giAdaptiveHemisphere);
     if (const auto* v = object.Get("giQuality"); v && v->IsString())
         out.giQuality = v->AsString() == "very_high" ? "very_high" : "high";
     number("giRayLength", out.giRayLength, 0.0f, 100.0f);
@@ -499,6 +501,7 @@ inline void WriteProjectSettings(serialization::JsonWriter& out, const ProjectSe
     out.WriteFloat("giStrength", settings.rendering.giStrength);
     out.WriteBool("giFarShadows", settings.rendering.giFarShadows);
     out.WriteBool("giFast", settings.rendering.giFast);
+    out.WriteBool("giAdaptiveHemisphere", settings.rendering.giAdaptiveHemisphere);
     out.WriteString("giQuality", settings.rendering.giQuality);
     out.WriteFloat("giRayLength", settings.rendering.giRayLength);
     out.WriteUint("giRayBudgetK", settings.rendering.giRayBudgetK);

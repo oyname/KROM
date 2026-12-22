@@ -1591,6 +1591,8 @@
   "surface_cache.fast_tip": "Half the rays for the cache, a bound of rays per probe, and the radiance cascades spread their work over two frames while something moves. Costs clearly less GPU time; light follows a change more slowly, and surfaces that just came into view start with coarser light.",
   "surface_cache.far_shadows": "GI: far shadows",
   "surface_cache.far_shadows_tip": "Beyond the sun's shadow distance a ray through the scene tests whether the sun reaches a point (like Unreal's distance field shadows). Without them the cascades fade out there and the sun shines into enclosed rooms seen from afar.",
+  "radiance_cascades.adaptive": "GI: adaptive hemisphere",
+  "radiance_cascades.adaptive_tip": "Half of the rays of a probe go where its light came from in the last frame, the other half stays evenly spread over the hemisphere and finds new light. Less noise from as many rays. Without effect in 4K.",
   "radiance_cascades.enabled": "GI: radiance cascades",
   "radiance_cascades.enabled_tip": "Gathers the indirect light with split radiance cascades instead of screen probes: probes only on visible surfaces, fed by one ray per 2 x 2 pixels and sorted by distance into four cascades. Probes and image are smoothed over about 0.1 s. Four levels of detail, each with twice the probe distance; beyond them the cache is read directly. Off: the earlier GI with screen probes.",
   "radiance_cascades.spacing": "GI: probe distance",

@@ -473,6 +473,7 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
     settings.rendering.giStrength = 1.5f;
     settings.rendering.giFarShadows = false;
     settings.rendering.giFast = true;
+    settings.rendering.giAdaptiveHemisphere = true;
     settings.rendering.giQuality = "very_high";
     settings.rendering.giRayLength = 10.0f;
     settings.rendering.giRayBudgetK = 256u;
@@ -509,6 +510,7 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
     CHECK(ctx, !oldProject.rendering.giEnabled);
     CHECK_EQ(ctx, oldProject.rendering.giGather, std::string("cascades"));
     CHECK(ctx, !oldProject.rendering.giFast);
+    CHECK(ctx, !oldProject.rendering.giAdaptiveHemisphere);
     CHECK_EQ(ctx, oldProject.rendering.giCascadeSpacing, 0.25f);
     CHECK_EQ(ctx, oldProject.rendering.giGatherHistory, 20u);
     // No shadow keys, options of Low: the project stays Low (shadows of Low).
@@ -602,6 +604,7 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
     CHECK_EQ(ctx, result.rendering.giStrength, 1.5f);
     CHECK(ctx, !result.rendering.giFarShadows);
     CHECK(ctx, result.rendering.giFast);
+    CHECK(ctx, result.rendering.giAdaptiveHemisphere);
     CHECK_EQ(ctx, result.rendering.giQuality, std::string("very_high"));
     CHECK_EQ(ctx, result.rendering.giRayLength, 10.0f);
     CHECK_EQ(ctx, result.rendering.giRayBudgetK, 256u);

@@ -1957,6 +1957,8 @@ static void DrawProjectRenderSettings(EditorFrameContext& ctx)
             value_ui::SliderFloat(TranslateLabel("radiance_cascades.spacing", "Probe distance").c_str(),
                                &rendering.giCascadeSpacing, 0.25f, 1.0f, "%.2f m", ImGuiSliderFlags_AlwaysClamp);
             ImGui::SetItemTooltip("%s", Translate("radiance_cascades.spacing_tip"));
+            value_ui::Checkbox(TranslateLabel("radiance_cascades.adaptive", "Adaptive hemisphere").c_str(), &rendering.giAdaptiveHemisphere);
+            ImGui::SetItemTooltip("%s", Translate("radiance_cascades.adaptive_tip"));
         }
         else
         {

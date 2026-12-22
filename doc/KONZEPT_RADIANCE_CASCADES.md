@@ -466,6 +466,23 @@ Sichtprüfung des Nutzers (2026-12-09): Flächen an der Lampe nicht zu hell, fah
 - Nicht gemessen: GPU-Zeiten, Flackern und Bildvergleich in Bewegung; DX11 nicht geprüft. Ferne Stufen werden nicht seltener
   erneuert als nahe.
 
+**Angepasste Halbkugel (`giAdaptiveHemisphere`, 2026-12-22), ab Werk aus:**
+- Die Hälfte der Strahlen einer Sonde bleibt gleichmäßig, die andere geht dorthin, wo im letzten Frame ihr Licht herkam
+  (`RcGuideUv`). `RC_IRRADIANCE` merkt sich dafür je Sonde der Stufe 0 das zusammengeführte Licht ihrer 128 Richtungen, mal Kosinus,
+  als 64 Paare gegenüberliegender Bins (`RC_RAY_GUIDE`, 16 Wörter). Paare, weil `RcFoldRay` Strahlen auf die Gegenseite klappt:
+  so ist die Dichte in jeder Bin aller Stufen konstant, bei jeder Normale.
+- Jeder Strahl zählt in den Bins mit 1 / Dichte (in den freien oberen Bytes seines Records). Ohne das überstimmen in den groben
+  Stufen Sonden, die zum Licht zielen, jene, die es nicht sehen: zu hell.
+- Die MIS-Gewichte der Leuchtkörper bleiben bei der Dichte des gleichmäßigen Strahls. Da die Bins über ihre Strahlen mitteln,
+  müssen sich die Gewichte nur zu eins ergänzen. Mit der tatsächlichen Dichte tun sie das nicht mehr, wo Sonden mit
+  verschiedener Lenkung sich eine Bin teilen (gerechnet: bis 6,5 % Fehler je Sonde statt 0,4 %).
+- Rechnung auf der CPU (`tests/test_gi_adaptive_hemisphere.cpp`, 48 Strahlen je Sonde): Mittelwert gleich (unter 1 %), Rauschen
+  bei Fenster 4,1 → 1,7 %, Sonnenfleck 5,6 → 1,8 %, Boden mit Wand 7,9 → 1,9 %. Kaum Gewinn, wo es schon ruhig ist, und keiner bei
+  gelisteten Leuchtkörpern (die gezielten Strahlen tragen sie schon). Neues Licht außerhalb der Lenkung: in den ersten Frames etwa
+  so unruhig wie bisher, danach ruhiger. Bei nur 16 Strahlen je Sonde an einer harten Schattenkante im Mittel 2,5 % zu hell.
+- Ohne Wirkung über 1,35 Millionen Halbauflösungs-Texel (4K): dort gibt es keine Records (`RecordsFit`).
+- Nicht gemessen: GPU-Zeiten und Flackern im Bild; DX11/FXC nicht geprüft.
+
 Qualitätsstufen (Abstand, Zahl der Entfernungsstufen) folgen, wenn das Verfahren steht.
 
 ## Einschränkungen, die bleiben

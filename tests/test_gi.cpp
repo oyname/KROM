@@ -80,6 +80,11 @@
 using namespace engine;
 using namespace engine::renderer;
 
+// test_gi_adaptive_hemisphere.cpp
+void TestAdaptiveHemisphereRest(test::TestContext& ctx);
+void TestAdaptiveHemisphereWeights(test::TestContext& ctx);
+void TestAdaptiveHemisphereNewLight(test::TestContext& ctx);
+
 namespace {
 
 constexpr uint32_t kGiHashTableSize = 64u;
@@ -1026,6 +1031,65 @@ void main()
             const float ratio = count < 8u ? 4.f : 9.f;
             const float expected = boxPdf * ratio / (ratio + static_cast<float>(count - 1u));
             CHECK(ctx, std::abs(density - expected) < 1e-5f);
+        }
+    });
+}
+
+// The warp of the adaptive hemisphere: the rays per pair of directions are those the
+// bytes ask for, the ratio is their density, and the weight survives the record.
+void TestRcGuideUv(test::TestContext& ctx)
+{
+    assets::ShaderAsset cs{};
+    cs.debugName = "RcGuideUvCS";
+    cs.stage = assets::ShaderStage::Compute;
+    cs.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
+    cs.entryPoint = "main";
+    cs.sourceCode = R"(#include "radiance_cascades.hlsl"
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    // Byte of pair i: 1 + 3 * i, 191 at most. Even groups: all the same, no warp.
+    const bool even = (id.x & 1u) == 0u;
+    RcRayGuide g;
+    g.total = 0u;
+    [unroll] for (uint w = 0u; w < 16u; ++w)
+    {
+        const uint i = w * 4u;
+        g.words[w] = even ? 0x07070707u : (1u + 3u * i) | ((4u + 3u * i) << 8u) | ((7u + 3u * i) << 16u) | ((10u + 3u * i) << 24u);
+        g.total += RcByteSum(g.words[w]);
+    }
+    const float2 u0 = RcRayUv(id.x >> 1u, 3u);
+    float ratio;
+    const float2 u = RcGuideUv(g, u0, ratio);
+    const uint pair = min((uint)(u.y * 8.0f), 7u) * 8u + min((uint)(u.x * 16.0f), 15u);
+    const uint expected = even ? 448u : 6112u;
+    bool good = g.total == expected && all(u >= 0.0f) && u.x < 0.5f && u.y < 1.0f && pair < 64u;
+    if (even)
+    {
+        const float2 same = u0.x < 0.5f ? u0 : float2(u0.x - 0.5f, 1.0f - u0.y);
+        good = good && all(abs(u - same) < 1e-4f) && abs(ratio - 1.0f) < 1e-6f;
+    }
+    else
+    {
+        good = good && abs(ratio - 64.0f * (float)(1u + 3u * pair) / 6112.0f) < 1e-4f;
+        InterlockedAdd(gWork[min(pair, 63u)], 1u);
+    }
+    const uint2 packed = RcPackRayWeight(max(ratio, 0.4f)) | 0x400000u;
+    good = good && abs(RcRayWeight(packed.x, packed.y) - 1.0f / max(ratio, 0.4f)) < 1e-4f && (packed.x & 0xFFFFFFu) == 0x400000u;
+    gState[id.x] = good ? 1u : 0u;
+}
+)";
+    constexpr uint32_t kRays = 32768u;   // half of them warped
+    RunGiUintPair(ctx, cs, kRays, kRays / 64u, [&](const uint32_t* good, const uint32_t* counts)
+    {
+        uint32_t passed = 0u;
+        for (uint32_t i = 0u; i < kRays; ++i)
+            passed += good[i];
+        CHECK_EQ(ctx, passed, kRays);
+        for (uint32_t pair = 0u; pair < 64u; ++pair)
+        {
+            const float expected = 0.5f * kRays * static_cast<float>(1u + 3u * pair) / 6112.f;
+            CHECK(ctx, std::abs(static_cast<float>(counts[pair]) - expected) < 4.f + 0.1f * expected);
         }
     });
 }
@@ -2772,6 +2836,14 @@ void TestRadianceCascadesSizes(test::TestContext& ctx)
     CHECK_EQ(ctx, bins, Res::kBins);
     CHECK(ctx, source.find("RC_DEPTH_BINS = " + std::to_string(Res::kDepthBins) + "u;") != std::string::npos);
     CHECK(ctx, source.find("RC_IRR = RC_NEE_LIST + 3u * RC_NEE_SAMPLES * 4096u;") != std::string::npos);
+    // The adaptive hemisphere needs the records of RC_TRACE.
+    CHECK(ctx, source.find("size.x * size.y <= (RC_PROBE_SUMS - RC_BINS) / RC_RECORD_WORDS") != std::string::npos);
+    CHECK(ctx, source.find("RC_RECORD_WORDS = 12u;") != std::string::npos);
+    CHECK(ctx, source.find("RC_PROBE_SUMS = 4u * RC_BINS + 2u * RC_DEPTH_BINS;") != std::string::npos);
+    CHECK(ctx, source.find("RC_RAY_GUIDE = RC_GUIDE + 4u * 4096u;") != std::string::npos);
+    CHECK(ctx, Res::RecordsFit(1280u, 720u));     // 2560 x 1440
+    CHECK(ctx, !Res::RecordsFit(1920u, 1080u));   // 3840 x 2160
+    CHECK(ctx, !rc::RadianceCascadesSettings{}.adaptiveHemisphere);
     CHECK(ctx, rc::RadianceCascadesMemory(1u) < 175ull * 1048576ull);
     CHECK(ctx, rc::RadianceCascadesMemory(2u) < 260ull * 1048576ull);
 }
@@ -7183,6 +7255,10 @@ int RunGiTests()
          .Add("Radiance cascades: short-list MIS origin and adaptive fallback", TestRcShortListDensity)
          .Add("Radiance cascades: sizes match the shader, memory bounded", TestRadianceCascadesSizes)
          .Add("Radiance cascades: phases of the fast mode", TestRadianceCascadesPhases)
+         .Add("Adaptive hemisphere: warp of the rays and their weight", TestRcGuideUv)
+         .Add("Adaptive hemisphere: same light, less noise at rest", TestAdaptiveHemisphereRest)
+         .Add("Adaptive hemisphere: weights of the rays and of listed lamps", TestAdaptiveHemisphereWeights)
+         .Add("Adaptive hemisphere: light that appears and goes", TestAdaptiveHemisphereNewLight)
          .Add("Surface cache trace kernel on WARP against the CPU BVH", TestSurfaceCacheTraceOnWarp)
          .Add("Scene BVH alpha test: CPU, wide and WARP against brute force", TestSceneBvhAlphaTest)
          .Add("Scene BVH opacity layers follow the materials", TestAlphaMaterials)

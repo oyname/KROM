@@ -81,7 +81,7 @@ constexpr uint32_t kArgsUav = 3u;           // RC_ARGS
 constexpr uint32_t kWorkWords = 16u + 4u * Res::kSlots + 1u + 64u * 17u + 256u + 6u + 5u * 256u +
                                 (4u + 64u) * Res::kPool[0];   // RC_GUIDE_COUNTS and RC_LIGHT_CDF
 constexpr uint64_t kStateWords = uint64_t(Res::kTableWords) + Res::kSlots + 2ull * Res::kBins + Res::kDepthBins +   // + RC_DEPTHS
-                                 (2ull * 64u + 4u) * Res::kPool[0];   // + RC_NEE, RC_GUIDE
+                                 (2ull * 64u + 4u + Res::kRayGuideWords) * Res::kPool[0];   // + RC_NEE, RC_GUIDE, RC_RAY_GUIDE
 constexpr uint64_t kIrradianceWords = 2ull * 64u * Res::kPool[0];
 // Merge and reduction alias the frame sums after accumulation.
 constexpr uint64_t kMergedOffset = 0u;
@@ -433,7 +433,10 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
     }();
     c.emitterSampling = sampling;
     c.frame = view.frame + 1u;
-    c.stats = res.debugCopy.state == Res::DebugCopy::State::Requested ? 1u : 0u;
+    using Constants = RadianceCascadesConstants;
+    c.flags = res.debugCopy.state == Res::DebugCopy::State::Requested ? Constants::kStats : 0u;
+    if (res.settings.adaptiveHemisphere && Res::RecordsFit(c.size[0], c.size[1]))
+        c.flags |= Constants::kGuideLearn | (view.known && view.guided ? Constants::kGuideRays : 0u);
     const bool rays = phase == Res::Phase::Full || phase == Res::Phase::Rays;
     const bool accumulate = phase == Res::Phase::Full || phase == Res::Phase::Accumulate || phase == Res::Phase::Finish;
     const bool publish = phase == Res::Phase::Full || phase == Res::Phase::Merge || phase == Res::Phase::Finish;
@@ -557,7 +560,7 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
             {
                 // The outermost level has no parent. Reduce its stored
                 // radiance directly, except when dumping all merged bins.
-                if (i + 1u < Res::kCascades || c.stats != 0u)
+                if (i + 1u < Res::kCascades || (c.flags & RadianceCascadesConstants::kStats) != 0u)
                     runProbes(Res::kMerge, i, Res::kArgsBins128 + i, Bins(i) / 128u);
                 if (i > 0u)
                     runProbes(Res::kReduce, i, Res::kArgsBins128 + i, Bins(i) / 4u / 32u);   // for the merge of cascade i - 1
@@ -582,6 +585,7 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
     view.current = next;
     view.frame = c.frame;
     view.known = true;
+    view.guided = (c.flags & Constants::kGuideLearn) != 0u;
     res.traced = &view;
     if (res.debugCopy.state == Res::DebugCopy::State::Requested)
         CopyForDebug(cmd, res, view, c);

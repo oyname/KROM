@@ -76,7 +76,7 @@ struct RadianceCascadeParams
     uint   cascade;   // of the dispatch
     uint   frame;     // of the view; turns the rays from frame to frame
     float  decay;     // weight of the sums of the last frames; 0: none
-    uint   stats;     // 1: count actual rays and measure the fullest bins (rc_probe_debug)
+    uint   flags;     // rcStats, rcGuideLearn, rcGuideRays
     uint   emitterSampling; // 0: uniform, 1: measure only, 2: guide
     uint   rayCap;    // about so many rays per probe of cascade 0 and frame (fast mode); 0: one per texel
 };
@@ -89,7 +89,9 @@ KROM_BUFFER_SRV(StructuredBuffer<RadianceCascadeParams>, gParams, 7);
 #define rcFrame   (gParams[0].frame)
 #define rcDecay   (gParams[0].decay)
 #define rcSampling (gParams[0].emitterSampling)
-#define rcStats   (gParams[0].stats)
+#define rcStats   (gParams[0].flags & 1u)       // count actual rays and measure the fullest bins (rc_probe_debug)
+#define rcGuideLearn (gParams[0].flags & 2u)    // RC_IRRADIANCE keeps where the light of a probe comes from
+#define rcGuideRays  (gParams[0].flags & 4u)    // RC_TRACE aims its rays by that of the last frame
 #define rcRayCap  (gParams[0].rayCap)
 
 #if !defined(RC_BLUR_X) && !defined(RC_BLUR_Y) && !defined(RC_TEMPORAL) && !defined(RC_UPSAMPLE)
@@ -205,6 +207,12 @@ static const uint RC_NEE = RC_DEPTHS + RC_DEPTH_BINS;
 // confidence bytes. RC_MARK restores the previous frame by key, RC_TRACE
 // reads a frozen distribution and RC_EMISSIVE commits the next one.
 static const uint RC_GUIDE = RC_NEE + 2u * 64u * 4096u;
+// Adaptive hemisphere (rcGuideLearn, rcGuideRays): where the rays of a probe go. 16 words
+// per probe of cascade 0, a byte per pair of opposite directions of its 16 x 8 bins:
+// the share of its rays relative to the other bytes. See RcGuideUv.
+static const uint RC_RAY_GUIDE = RC_GUIDE + 4u * 4096u;
+static const float RC_RAY_GUIDE_EVEN = 0.5f;   // share of the rays that stays even over the hemisphere
+static const float RC_RAY_GUIDE_MOST = 16.0f;  // bound of the rays of a pair, in even shares
 static const uint RC_GUIDE_COUNTS = RC_EMITTER_KEY_HISTOGRAM + RC_EMITTER_KEY_LEVELS * 256u;
 // One row per prefix for coalesced writes from adjacent slots. The last row
 // holds the normalization, zero for an exact per-origin selection.
@@ -403,6 +411,69 @@ float2 RcFoldRay(float2 u0, float3 n, out float3 dir)
         dir = -dir;
     return flip ? float2(u0.x < 0.5f ? u0.x + 0.5f : u0.x - 0.5f, 1.0f - u0.y) : u0;
 }
+
+// The adaptive hemisphere: half of the rays of a probe stay even, the others go where its
+// light came from in the last frame. A ray is folded onto the hemisphere of its texel
+// (RcFoldRay), and the opposite of a bin of cascade 0 is again a whole bin: choosing among
+// the 64 pairs therefore gives one density over both bins of a pair, whatever the
+// normal. The bins of the other cascades are parts of those of cascade 0, so within
+// any bin the rays of a probe stay even. Probes with different guides share the bins of
+// the coarser cascades: there a ray counts 1 / ratio, or the probes that aim at a light
+// would outvote those that do not see it, and the bin would be too bright.
+struct RcRayGuide
+{
+    uint words[16];   // a row of 8 pairs in two words
+    uint total;
+};
+uint RcByteSum(uint w)
+{
+    const uint two = (w & 0x00FF00FFu) + ((w >> 8u) & 0x00FF00FFu);
+    return (two & 0xFFFFu) + (two >> 16u);
+}
+// ratio: the density of the ray against an even one. The warp is monotonic along both
+// axes, so the R2 sequence stays spread out.
+float2 RcGuideUv(RcRayGuide g, float2 u0, out float ratio)
+{
+    const bool fold = u0.x >= 0.5f;
+    const float2 v = float2(fold ? u0.x * 2.0f - 1.0f : u0.x * 2.0f, fold ? 1.0f - u0.y : u0.y);
+    float at = v.y * (float)g.total;
+    uint row = 0u;
+    uint sum = RcByteSum(g.words[0]) + RcByteSum(g.words[1]);
+    [loop] while (row < 7u && at >= (float)sum)
+    {
+        at -= (float)sum;
+        ++row;
+        sum = RcByteSum(g.words[row * 2u]) + RcByteSum(g.words[row * 2u + 1u]);
+    }
+    const float y = min(at / (float)sum, 0.9999f);
+    at = v.x * (float)sum;
+    uint column = 0u;
+    uint share = g.words[row * 2u] & 255u;
+    [loop] while (column < 7u && at >= (float)share)
+    {
+        at -= (float)share;
+        ++column;
+        share = (g.words[row * 2u + (column >> 2u)] >> ((column & 3u) * 8u)) & 255u;
+    }
+    const float x = min(at / (float)share, 0.9999f);
+    ratio = 64.0f * (float)share / (float)g.total;
+    return float2(((float)column + x) / 16.0f, ((float)row + y) / 8.0f);
+}
+// The byte of a pair from its share of the light of the probe (0 to 1) and the largest one.
+uint RcGuideByte(float share, float largest)
+{
+    const float2 rays = min(RC_RAY_GUIDE_EVEN + (1.0f - RC_RAY_GUIDE_EVEN) * 64.0f * float2(share, largest), RC_RAY_GUIDE_MOST);
+    return (uint)clamp(round(255.0f * rays.x / rays.y), 1.0f, 255.0f);
+}
+// The weight 1 / ratio of a ray in the free upper bytes of the light in its record
+// (the light needs 23 bits, RC_MOST * RC_SCALE).
+static const float RC_WEIGHT_SCALE = 16384.0f;
+uint2 RcPackRayWeight(float ratio)
+{
+    const uint w = (uint)clamp(RC_WEIGHT_SCALE / ratio + 0.5f, 1.0f, 65535.0f);
+    return uint2(w & 255u, w >> 8u) << 24u;
+}
+float RcRayWeight(uint red, uint green) { return (float)((red >> 24u) | ((green >> 24u) << 8u)) / RC_WEIGHT_SCALE; }
 
 uint RcEmitterCount() { return min(gWork[RC_EMITTER_COUNT], RC_MAX_EMITTERS); }
 struct RcEmitter
@@ -1419,7 +1490,9 @@ void main(uint3 id : SV_DispatchThreadID)
         if (order * (float)gWork[RcInfo(0u, slot)] >= (float)rcRayCap)
             return;
     }
-    // q_ray: one ray over the hemisphere.
+    // q_ray: one ray over the hemisphere. Also with the adaptive hemisphere: the bins
+    // average over their rays, so the weights of both sides only have to add up to one,
+    // and with one density they do so too where probes with different guides share a bin.
     const float rayDensity = 1.0f / (2.0f * SC_PI);
     // A workgroup can change which texel gets which index, but the
     // probe's range is stable for the same spatial distribution of rays.
@@ -1538,7 +1611,23 @@ void main(uint3 id : SV_DispatchThreadID)
     }
     const int3 top = originCell >> 3;
     ray += (uint)(top.x * 7919 + top.y * 104729 + top.z * 1299709 + 40000000);
-    const float2 u0 = RcRayUv(ray, rcFrame);
+    float2 u0 = RcRayUv(ray, rcFrame);
+    float ratio = 1.0f;
+    [branch] if (rcGuideRays != 0u)
+    {
+        const uint previous = gWork[RcInfo(0u, slot) + 3u];
+        if (previous != RC_NONE)
+        {
+            RcRayGuide guide;
+            guide.total = 0u;
+            [unroll] for (uint gw = 0u; gw < 16u; ++gw)
+            {
+                guide.words[gw] = gLast[RC_RAY_GUIDE + previous * 16u + gw];
+                guide.total += RcByteSum(guide.words[gw]);
+            }
+            u0 = RcGuideUv(guide, u0, ratio);
+        }
+    }
     float3 dir;
     const float2 u = RcFoldRay(u0, n, dir);
     const float3 o = P + n * max(0.005f, 0.002f * viewDepth);
@@ -1624,8 +1713,9 @@ void main(uint3 id : SV_DispatchThreadID)
     }
     if (RcSparseBins())
     {
-        gBins[record] = add.r;
-        gBins[record + 1u] = add.g;
+        const uint2 weight = rcGuideRays != 0u ? RcPackRayWeight(ratio) : uint2(0u, 0u);
+        gBins[record] = add.r | weight.x;
+        gBins[record + 1u] = add.g | weight.y;
         gBins[record + 2u] = add.b;
         gBins[record + 3u] = (flags << 16u) | (uint)(min(t, 655.0f) * 100.0f);
     }
@@ -1645,6 +1735,10 @@ void main(uint3 id : SV_DispatchThreadID)
     const bool withDepth = rcCascade + 1u < RC_CASCADES;
     uint4 sum = 0u;
     uint totalDepth = 0u, frameRays = 0u;
+    // The same with the weights of the adaptive hemisphere (needs the records).
+    float4 weighted = 0.0f;   // light, rays
+    float weightedPassed = 0.0f;
+    float2 weightedDepth = 0.0f;   // cm, rays
     [branch] if (RcSparseBins())
     {
         // Only this thread reads the list after the trace barrier.
@@ -1659,6 +1753,18 @@ void main(uint3 id : SV_DispatchThreadID)
             const uint info = gBins[record + 3u];
             const uint kind = RcContributionKind(info, index);
             head = gBins[record + 4u + index];
+            const uint3 add = uint3(gBins[record], gBins[record + 1u], gBins[record + 2u]) & 0xFFFFFFu;
+            if (rcGuideRays != 0u)
+            {
+                const float w = RcRayWeight(gBins[record], gBins[record + 1u]);
+                weightedDepth += float2((float)(info & 65535u), 1.0f) * w;
+                if (kind == 1u)
+                    weighted.rgb += float3(add) * w;
+                if (kind == 2u)
+                    weightedPassed += w;
+                if (kind != 0u)
+                    weighted.w += w;
+            }
             if (withDepth)
             {
                 const uint depth = info & 65535u;
@@ -1669,7 +1775,6 @@ void main(uint3 id : SV_DispatchThreadID)
             }
             if (kind == 1u)
             {
-                const uint3 add = uint3(gBins[record], gBins[record + 1u], gBins[record + 2u]);
                 sum.rgb += add;
                 if (any(sum.rgb < add))
                     ++lightOverflows;
@@ -1694,6 +1799,14 @@ void main(uint3 id : SV_DispatchThreadID)
     float rays = (float)(sum.w & 0xFFFFu);
     float depthSum = (float)totalDepth * 0.01f;
     float depthWeight = (float)frameRays;
+    if (rcGuideRays != 0u)
+    {
+        light = weighted.rgb / RC_SCALE;
+        rays = weighted.w;
+        passed = weightedPassed;
+        depthSum = weightedDepth.x * 0.01f;
+        depthWeight = weightedDepth.y;
+    }
     if (rcStats != 0u)
     {
         InterlockedMax(gWork[RC_STAT_RAYS + rcCascade], sum.w & 0xFFFFu);
@@ -1887,6 +2000,51 @@ void main(uint3 id : SV_DispatchThreadID)
 // probe and their light are the same for all 64 normals: the group loads them once.
 groupshared float3 gsDirection[128];
 groupshared uint gsMerged[128];
+// Per pair of opposite directions the light it brings the surfaces of the probe, for
+// RcGuideUv of the next frame; -1: not known. By the light, not by its cosine alone,
+// and never without the cosine: a direction along the surface is worth few rays.
+groupshared float gsPairLight[64];
+float RcPairLight(uint slot, uint2 cell)
+{
+    const uint sums = RcProbeSums(0u, slot);
+    const float3 normal = float3((int)gBins[sums + 4u], (int)gBins[sums + 5u], (int)gBins[sums + 6u]) /
+                          (RC_SUM_SCALE * max((float)gBins[sums + 3u], 1.0f));
+    float light = -1.0f;
+    [unroll] for (uint side = 0u; side < 2u; ++side)
+    {
+        const uint2 at = side == 0u ? cell : uint2(cell.x + 8u, 7u - cell.y);
+        const uint v = gBins[RC_MERGED + slot * 128u + at.y * 16u + at.x];
+        if (v != RC_NONE)
+            light = max(light, 0.0f) + dot(ScUnpackRgb9e5(v), float3(0.2126f, 0.7152f, 0.0722f)) *
+                    (saturate(dot(normal, RcDirection((float2(at) + 0.5f) / float2(16.0f, 8.0f)))) + 0.1f);
+    }
+    return light;
+}
+void RcWriteRayGuide(uint slot, uint word)
+{
+    float sum = 0.0f, known = 0.0f, largest = 0.0f;
+    [loop] for (uint i = 0u; i < 64u; ++i)
+        if (gsPairLight[i] >= 0.0f)
+        {
+            sum += gsPairLight[i];
+            known += 1.0f;
+            largest = max(largest, gsPairLight[i]);
+        }
+    uint bytes = 0x01010101u;   // dark: even
+    if (sum > 1e-8f)
+    {
+        // An unknown pair counts as the average one.
+        const float mean = sum / known;
+        const float scale = 1.0f / (mean * 64.0f);
+        bytes = 0u;
+        [unroll] for (uint k = 0u; k < 4u; ++k)
+        {
+            const float light = gsPairLight[word * 4u + k];
+            bytes |= RcGuideByte((light >= 0.0f ? light : mean) * scale, largest * scale) << (k * 8u);
+        }
+    }
+    gState[RC_RAY_GUIDE + slot * 16u + word] = bytes;
+}
 
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID, uint texel : SV_GroupIndex)
@@ -1900,9 +2058,14 @@ void main(uint3 id : SV_DispatchThreadID, uint texel : SV_GroupIndex)
         gsDirection[i] = RcDirection((float2(i & 15u, i >> 4u) + 0.5f) / float2(16.0f, 8.0f));
         gsMerged[i] = used ? gBins[RC_MERGED + slot * 128u + i] : RC_NONE;
     }
+    gsPairLight[texel] = -1.0f;
+    if (used && rcGuideLearn != 0u)
+        gsPairLight[texel] = RcPairLight(slot, uint2(texel & 7u, texel >> 3u));
     GroupMemoryBarrierWithGroupSync();
     if (!used)
         return;   // after the barrier
+    if (rcGuideLearn != 0u && texel < 16u)
+        RcWriteRayGuide(slot, texel);
     const float2 oct = (float2(texel & 7u, texel >> 3u) + 0.5f) / 4.0f - 1.0f;
     float3 n = float3(oct, 1.0f - abs(oct.x) - abs(oct.y));
     if (n.z < 0.0f)

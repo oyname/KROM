@@ -145,6 +145,7 @@ void ApplyProjectRenderSettings(RenderSettingsState& render,
     {
         render.radianceCascades->settings.enabled = rendering.giGather != "screen_probes";
         render.radianceCascades->settings.spacing = rendering.giCascadeSpacing;
+        render.radianceCascades->settings.adaptiveHemisphere = rendering.giAdaptiveHemisphere;
     }
 }
 
