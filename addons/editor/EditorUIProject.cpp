@@ -1959,6 +1959,15 @@ static void DrawProjectRenderSettings(EditorFrameContext& ctx)
             ImGui::SetItemTooltip("%s", Translate("radiance_cascades.spacing_tip"));
             value_ui::Checkbox(TranslateLabel("radiance_cascades.adaptive", "Adaptive hemisphere").c_str(), &rendering.giAdaptiveHemisphere);
             ImGui::SetItemTooltip("%s", Translate("radiance_cascades.adaptive_tip"));
+            if (rendering.giAdaptiveHemisphere)
+            {
+                const char* shares[] = { Translate("radiance_cascades.rays_all"), Translate("radiance_cascades.rays_half"),
+                                         Translate("radiance_cascades.rays_quarter") };
+                int share = rendering.giAdaptiveRayDivisor >= 4u ? 2 : rendering.giAdaptiveRayDivisor >= 2u ? 1 : 0;
+                if (ImGui::Combo(TranslateLabel("radiance_cascades.rays", "Rays").c_str(), &share, shares, 3))
+                    rendering.giAdaptiveRayDivisor = 1u << share;
+                ImGui::SetItemTooltip("%s", Translate("radiance_cascades.rays_tip"));
+            }
         }
         else
         {

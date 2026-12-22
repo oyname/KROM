@@ -4826,6 +4826,7 @@ void KromEditorApp::UpdateSurfaceCache()
         m_radianceCascades->settings.enabled = m_editorState.radianceCascades;
         m_radianceCascades->settings.spacing = std::clamp(m_editorState.radianceCascadesSpacing, 0.25f, 1.0f);
         m_radianceCascades->settings.adaptiveHemisphere = m_editorState.radianceCascadesAdaptive;
+        m_radianceCascades->settings.rayDivisor = static_cast<uint32_t>(std::clamp(m_editorState.radianceCascadesRayDivisor, 1, 4));
         renderer::addons::radiance_cascades::TickRadianceCascades(*m_radianceCascades);
     }
 
@@ -6768,6 +6769,7 @@ void KromEditorApp::ApplyProjectGiSettings()
     m_editorState.surfaceCacheFarShadows = rendering.giFarShadows;
     m_editorState.surfaceCacheFast = rendering.giFast;
     m_editorState.radianceCascadesAdaptive = rendering.giAdaptiveHemisphere;
+    m_editorState.radianceCascadesRayDivisor = static_cast<int>(rendering.giAdaptiveRayDivisor);
     m_editorState.surfaceCacheQuality = rendering.giQuality == "very_high" ? 1 : 0;
     m_editorState.surfaceCacheRayLength = rendering.giRayLength;
     m_editorState.surfaceCacheRayBudgetK = static_cast<int>(rendering.giRayBudgetK);
@@ -6787,6 +6789,7 @@ void KromEditorApp::MoveEditorGiSettingsToProject()
     rendering.giFarShadows = state.surfaceCacheFarShadows;
     rendering.giFast = state.surfaceCacheFast;
     rendering.giAdaptiveHemisphere = state.radianceCascadesAdaptive;
+    rendering.giAdaptiveRayDivisor = static_cast<uint32_t>(std::clamp(state.radianceCascadesRayDivisor, 1, 4));
     rendering.giQuality = state.surfaceCacheQuality >= 1 ? "very_high" : "high";
     rendering.giRayLength = std::clamp(state.surfaceCacheRayLength, 0.0f, 100.0f);
     rendering.giRayBudgetK = static_cast<uint32_t>(std::clamp(state.surfaceCacheRayBudgetK, 16, 1024));

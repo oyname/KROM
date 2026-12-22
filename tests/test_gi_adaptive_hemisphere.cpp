@@ -75,6 +75,7 @@ struct Mode
 {
     bool guided = false;
     Weights weights = Weights::Shader;
+    double divisor = 1.0;   // rcRayDivisor
 };
 
 struct Guide   // RcRayGuide
@@ -158,9 +159,16 @@ public:
                 index[i] += probes[c][s].prefix;
                 s = probes[c][s].parent;
             }
-        for (const Texel& t : texels)
+        for (size_t i = 0; i < texels.size(); ++i)
         {
+            const Texel& t = texels[i];
             Probe& own = probes[0][t.probe];
+            const double turn = i * 0.7548776662 + frame * 0.61803399;   // stands for the pattern over the image
+            if (own.guide.total > 0u && (turn - std::floor(turn)) * own.rays >= std::max(own.rays / mode.divisor, 32.0))
+            {
+                Aim(own, t, t.p + t.n * 0.005);
+                continue;
+            }
             const uint32_t ray = index[t.probe]++ + 40000000u + frame * 482476385u;   // RcRayUv
             double ux = ((ray * 3242174889u) >> 8u) / 16777216.0, uy = ((ray * 2447445414u) >> 8u) / 16777216.0;
             const double ratio = own.guide.total > 0u ? own.guide.Warp(ux, uy) : 1.0;
@@ -467,6 +475,29 @@ void TestAdaptiveHemisphereRest(test::TestContext& ctx)
                     100.0 * (guided.average / even.average - 1.0), 100.0 * even.noise, 100.0 * guided.noise);
         CHECK(ctx, std::abs(guided.average / even.average - 1.0) < 0.015);
         CHECK(ctx, guided.noise < c.most * even.noise + 1e-4);   // even light has no noise at all
+    }
+}
+
+// A half and a quarter of the rays against all of them, even.
+void TestAdaptiveHemisphereFewerRays(test::TestContext& ctx)
+{
+    struct Case { const char* name; Room room; bool corner; };
+    const Case cases[] = {
+        { "window", { { kWindow } }, false }, { "sun spot", { { kSun } }, false },
+        { "window, floor and wall", { { kWindow } }, true },
+        { "bright spot close to the floor", { { { 1, 0.5, 1.9, 2.3, 1.9, 2.3, 10.0 } } }, false },
+        { "window as a listed lamp", { { kWindow }, 0 }, false },
+    };
+    for (const Case& c : cases)
+    {
+        const Result even = Rest(c.room, {}, c.corner, 192, 250);
+        const Result half = Rest(c.room, { true, Weights::Shader, 2.0 }, c.corner, 192, 250);
+        const Result quarter = Rest(c.room, { true, Weights::Shader, 4.0 }, c.corner, 192, 250);
+        std::printf("  # %s: noise %.2f %%, half %.2f %% (light %+.2f %%), a quarter %.2f %% (light %+.2f %%)\n", c.name, 100.0 * even.noise,
+                    100.0 * half.noise, 100.0 * (half.average / even.average - 1.0),
+                    100.0 * quarter.noise, 100.0 * (quarter.average / even.average - 1.0));
+        CHECK(ctx, std::abs(half.average / even.average - 1.0) < 0.02);
+        CHECK(ctx, std::abs(quarter.average / even.average - 1.0) < 0.02);
     }
 }
 

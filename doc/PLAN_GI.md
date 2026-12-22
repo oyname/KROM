@@ -2117,7 +2117,7 @@ sahen dunkler aus als der Editor. Jetzt:
 - **Projekteinstellung.** Die Werte, die das Bild bestimmen, stehen im `rendering`-Block von
   `krom-project.json` (`ProjectRenderSettings`, `include/core/ProjectSettings.hpp`): `giEnabled`,
   `giGather` (`cascades`/`screen_probes`), `giCascadeSpacing`, `giGatherHistory`, `giStrength`,
-  `giFarShadows`, `giFast` und `giAdaptiveHemisphere` (seit 2026-12-22, `doc/KONZEPT_RADIANCE_CASCADES.md`), `giQuality`, `giRayLength`, `giRayBudgetK`, `giCellSize`, `giCacheHistory`. Neue
+  `giFarShadows`, `giFast`, `giAdaptiveHemisphere` und `giAdaptiveRayDivisor` (seit 2026-12-22, `doc/KONZEPT_RADIANCE_CASCADES.md`), `giQuality`, `giRayLength`, `giRayBudgetK`, `giCellSize`, `giCacheHistory`. Neue
   Projekte: GI aus. Editor: Projekteinstellungen → Rendering → „Globale Beleuchtung (GI)“.
 - **editor.settings** behält nur Prüfschalter (`apply`, `finalGather`); Debug-Ansicht, Messlauf,
   GPU/CPU-Prüfung und Leeren bleiben in den Ansichtseinstellungen. Ein älteres `editor.settings` mit den

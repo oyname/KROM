@@ -76,7 +76,7 @@ struct RadianceCascadeParams
     uint   cascade;   // of the dispatch
     uint   frame;     // of the view; turns the rays from frame to frame
     float  decay;     // weight of the sums of the last frames; 0: none
-    uint   flags;     // rcStats, rcGuideLearn, rcGuideRays
+    uint   flags;     // rcStats, rcGuideLearn, rcGuideRays, rcRayDivisor
     uint   emitterSampling; // 0: uniform, 1: measure only, 2: guide
     uint   rayCap;    // about so many rays per probe of cascade 0 and frame (fast mode); 0: one per texel
 };
@@ -92,6 +92,7 @@ KROM_BUFFER_SRV(StructuredBuffer<RadianceCascadeParams>, gParams, 7);
 #define rcStats   (gParams[0].flags & 1u)       // count actual rays and measure the fullest bins (rc_probe_debug)
 #define rcGuideLearn (gParams[0].flags & 2u)    // RC_IRRADIANCE keeps where the light of a probe comes from
 #define rcGuideRays  (gParams[0].flags & 4u)    // RC_TRACE aims its rays by that of the last frame
+#define rcRayDivisor (gParams[0].flags >> 8u)   // with rcGuideRays: a probe sends one of so many rays; 0, 1: all
 #define rcRayCap  (gParams[0].rayCap)
 
 #if !defined(RC_BLUR_X) && !defined(RC_BLUR_Y) && !defined(RC_TEMPORAL) && !defined(RC_UPSAMPLE)
@@ -213,6 +214,7 @@ static const uint RC_GUIDE = RC_NEE + 2u * 64u * 4096u;
 static const uint RC_RAY_GUIDE = RC_GUIDE + 4u * 4096u;
 static const float RC_RAY_GUIDE_EVEN = 0.5f;   // share of the rays that stays even over the hemisphere
 static const float RC_RAY_GUIDE_MOST = 16.0f;  // bound of the rays of a pair, in even shares
+static const float RC_RAYS_LEAST = 32.0f;      // rays of a probe rcRayDivisor leaves alone
 static const uint RC_GUIDE_COUNTS = RC_EMITTER_KEY_HISTOGRAM + RC_EMITTER_KEY_LEVELS * 256u;
 // One row per prefix for coalesced writes from adjacent slots. The last row
 // holds the normalization, zero for an exact per-origin selection.
@@ -1480,24 +1482,29 @@ void main(uint3 id : SV_DispatchThreadID)
     if (originSlot == 0u || originSlot == RC_NONE)
         return;
     const uint slot = originSlot - 1u;
+    // The place of the texel in an order spread evenly over the image, another one
+    // every frame.
+    const float order = frac(52.9829189f * frac(dot(float2(id.xy), float2(0.06711056f, 0.00583715f))) +
+                             0.61803399f * (float)(rcFrame & 1023u)) * (float)gWork[RcInfo(0u, slot)];
     // Fast mode: a probe seen up close covers thousands of texels. Only a share of them
     // sends rays, evenly spread over the image and changing from frame to frame. The
     // bins and the aimed samples average over the rays there are.
-    if (rcRayCap != 0u)
-    {
-        const float order = frac(52.9829189f * frac(dot(float2(id.xy), float2(0.06711056f, 0.00583715f))) +
-                                 0.61803399f * (float)(rcFrame & 1023u));
-        if (order * (float)gWork[RcInfo(0u, slot)] >= (float)rcRayCap)
-            return;
-    }
+    if (rcRayCap != 0u && order >= (float)rcRayCap)
+        return;
+    // Fewer rays with the adaptive hemisphere. Not for a probe without a guide (just come
+    // into view), and the texel still aims at the lamps, which the guide does not help.
+    const uint previous = rcGuideRays != 0u ? gWork[RcInfo(0u, slot) + 3u] : RC_NONE;
+    const bool sends = previous == RC_NONE || rcRayDivisor < 2u ||
+                       order < max((float)gWork[RcInfo(0u, slot)] / (float)max(rcRayDivisor, 1u), RC_RAYS_LEAST);
     // q_ray: one ray over the hemisphere. Also with the adaptive hemisphere: the bins
     // average over their rays, so the weights of both sides only have to add up to one,
     // and with one density they do so too where probes with different guides share a bin.
     const float rayDensity = 1.0f / (2.0f * SC_PI);
     // A workgroup can change which texel gets which index, but the
     // probe's range is stable for the same spatial distribution of rays.
-    uint ray;
-    InterlockedAdd(gWork[RcInfo(0u, slot) + 1u], 1u, ray);
+    uint ray = 0u;
+    if (sends)
+        InterlockedAdd(gWork[RcInfo(0u, slot) + 1u], 1u, ray);
 
     // The aimed sample of this texel, for the probes of cascade 0 of its LODs (RC_EMISSIVE
     // sums them).
@@ -1609,24 +1616,22 @@ void main(uint3 id : SV_DispatchThreadID)
                 gBins[at + 2u] = normal;
             }
     }
+    if (!sends)
+        return;
     const int3 top = originCell >> 3;
     ray += (uint)(top.x * 7919 + top.y * 104729 + top.z * 1299709 + 40000000);
     float2 u0 = RcRayUv(ray, rcFrame);
     float ratio = 1.0f;
-    [branch] if (rcGuideRays != 0u)
+    [branch] if (previous != RC_NONE)
     {
-        const uint previous = gWork[RcInfo(0u, slot) + 3u];
-        if (previous != RC_NONE)
+        RcRayGuide guide;
+        guide.total = 0u;
+        [unroll] for (uint gw = 0u; gw < 16u; ++gw)
         {
-            RcRayGuide guide;
-            guide.total = 0u;
-            [unroll] for (uint gw = 0u; gw < 16u; ++gw)
-            {
-                guide.words[gw] = gLast[RC_RAY_GUIDE + previous * 16u + gw];
-                guide.total += RcByteSum(guide.words[gw]);
-            }
-            u0 = RcGuideUv(guide, u0, ratio);
+            guide.words[gw] = gLast[RC_RAY_GUIDE + previous * 16u + gw];
+            guide.total += RcByteSum(guide.words[gw]);
         }
+        u0 = RcGuideUv(guide, u0, ratio);
     }
     float3 dir;
     const float2 u = RcFoldRay(u0, n, dir);

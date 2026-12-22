@@ -480,6 +480,10 @@ Sichtprüfung des Nutzers (2026-12-09): Flächen an der Lampe nicht zu hell, fah
   bei Fenster 4,1 → 1,7 %, Sonnenfleck 5,6 → 1,8 %, Boden mit Wand 7,9 → 1,9 %. Kaum Gewinn, wo es schon ruhig ist, und keiner bei
   gelisteten Leuchtkörpern (die gezielten Strahlen tragen sie schon). Neues Licht außerhalb der Lenkung: in den ersten Frames etwa
   so unruhig wie bisher, danach ruhiger. Bei nur 16 Strahlen je Sonde an einer harten Schattenkante im Mittel 2,5 % zu hell.
+- Weniger Strahlen (`giAdaptiveRayDivisor` 1, 2, 4; `rcRayDivisor`): erst das spart Zeit. Mindestens 32 je Sonde
+  (`RC_RAYS_LEAST`); Sonden ohne Verlauf und die gezielten Strahlen zu Leuchtkörpern bleiben bei voller Zahl. Gerechnet mit 192
+  Strahlen, Rauschen gleichmäßig → Hälfte → Viertel: Fenster 2,7 → 1,2 → 2,1 %, Sonnenfleck 4,2 → 1,1 → 1,5 %, helle Fläche dicht am
+  Boden 5,4 → 4,9 → 6,9 %. Neues Licht in den ersten 8 Frames: Hälfte wie bisher, Viertel bis etwa 1,5-mal so unruhig.
 - Ohne Wirkung über 1,35 Millionen Halbauflösungs-Texel (4K): dort gibt es keine Records (`RecordsFit`).
 - Nicht gemessen: GPU-Zeiten und Flackern im Bild; DX11/FXC nicht geprüft.
 

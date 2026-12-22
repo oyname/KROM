@@ -121,6 +121,7 @@ int main()
         project.giFarShadows = false;
         project.giFast = true;
         project.giAdaptiveHemisphere = true;
+        project.giAdaptiveRayDivisor = 2u;
         project.giQuality = "very_high";
         project.giRayLength = 10.0f;
         project.giRayBudgetK = 64u;
@@ -136,7 +137,7 @@ int main()
               "project GI values reach the surface cache");
         check(!render.radianceCascades->settings.enabled && render.radianceCascades->settings.spacing == 0.5f,
               "screen probes: radiance cascades off, spacing kept");
-        check(render.radianceCascades->settings.adaptiveHemisphere, "project adaptive hemisphere reaches the cascades");
+        check(render.radianceCascades->settings.adaptiveHemisphere && render.radianceCascades->settings.rayDivisor == 2u, "project adaptive hemisphere reaches the cascades");
         project.giGather = "cascades";
         Krom::internal::ApplyProjectRenderSettings(render, project, true);
         check(render.radianceCascades->settings.enabled, "cascades gather");

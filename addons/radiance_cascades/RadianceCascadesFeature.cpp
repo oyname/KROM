@@ -436,7 +436,8 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
     using Constants = RadianceCascadesConstants;
     c.flags = res.debugCopy.state == Res::DebugCopy::State::Requested ? Constants::kStats : 0u;
     if (res.settings.adaptiveHemisphere && Res::RecordsFit(c.size[0], c.size[1]))
-        c.flags |= Constants::kGuideLearn | (view.known && view.guided ? Constants::kGuideRays : 0u);
+        c.flags |= Constants::kGuideLearn | (view.known && view.guided ? Constants::kGuideRays : 0u) |
+                   (std::clamp(res.settings.rayDivisor, 1u, 4u) << Constants::kRayDivisorShift);
     const bool rays = phase == Res::Phase::Full || phase == Res::Phase::Rays;
     const bool accumulate = phase == Res::Phase::Full || phase == Res::Phase::Accumulate || phase == Res::Phase::Finish;
     const bool publish = phase == Res::Phase::Full || phase == Res::Phase::Merge || phase == Res::Phase::Finish;

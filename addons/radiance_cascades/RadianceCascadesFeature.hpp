@@ -35,6 +35,9 @@ struct RadianceCascadesSettings
     // of evenly over the hemisphere: less noise from as many rays. Without effect
     // above RadianceCascadesResources::RecordsFit.
     bool  adaptiveHemisphere = false;
+    // 2, 4: with it a probe sends a half or a quarter of its rays (at least 32): faster
+    // instead of calmer. The rays aimed at listed lamps stay.
+    uint32_t rayDivisor = 1u;
 };
 
 // GPU layout of RadianceCascadeParams (shaders/radiance_cascades.hlsl).
@@ -55,6 +58,7 @@ struct RadianceCascadesConstants
         kStats = 1u,        // RC_ACCUMULATE measures the fullest bins (a diagnosis copy is taken)
         kGuideLearn = 2u,   // RC_IRRADIANCE keeps where the light came from (adaptive hemisphere)
         kGuideRays = 4u,    // RC_TRACE aims by what the last state kept
+        kRayDivisorShift = 8u,   // the bits above: RadianceCascadesSettings::rayDivisor
     };
 };
 static_assert(sizeof(RadianceCascadesConstants) == 48u, "RadianceCascadesConstants layout");

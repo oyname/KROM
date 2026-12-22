@@ -82,6 +82,7 @@ using namespace engine::renderer;
 
 // test_gi_adaptive_hemisphere.cpp
 void TestAdaptiveHemisphereRest(test::TestContext& ctx);
+void TestAdaptiveHemisphereFewerRays(test::TestContext& ctx);
 void TestAdaptiveHemisphereWeights(test::TestContext& ctx);
 void TestAdaptiveHemisphereNewLight(test::TestContext& ctx);
 
@@ -7257,6 +7258,7 @@ int RunGiTests()
          .Add("Radiance cascades: phases of the fast mode", TestRadianceCascadesPhases)
          .Add("Adaptive hemisphere: warp of the rays and their weight", TestRcGuideUv)
          .Add("Adaptive hemisphere: same light, less noise at rest", TestAdaptiveHemisphereRest)
+         .Add("Adaptive hemisphere: a half and a quarter of the rays", TestAdaptiveHemisphereFewerRays)
          .Add("Adaptive hemisphere: weights of the rays and of listed lamps", TestAdaptiveHemisphereWeights)
          .Add("Adaptive hemisphere: light that appears and goes", TestAdaptiveHemisphereNewLight)
          .Add("Surface cache trace kernel on WARP against the CPU BVH", TestSurfaceCacheTraceOnWarp)

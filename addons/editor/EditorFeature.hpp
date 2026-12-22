@@ -389,6 +389,7 @@ struct EditorState
     bool     radianceCascades = true;          // the radiance cascades add-on gathers (off: the screen probes of the final gather)
     float    radianceCascadesSpacing = 0.25f;  // m between its finest probes
     bool     radianceCascadesAdaptive = false; // half of its rays go where the light comes from (adaptiveHemisphere)
+    int      radianceCascadesRayDivisor = 1;   // with it: 1 all rays, 2 half, 4 a quarter
     float    surfaceCacheStrength = 1.0f;  // 0 = probe/IBL, 1 = GI, > 1 exaggerates the difference
     float    surfaceCacheOverlay = 1.0f;
     float    surfaceCacheDistance = 50.0f;
