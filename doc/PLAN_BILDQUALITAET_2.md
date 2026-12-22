@@ -49,7 +49,7 @@ Qualitätsstufen und Post-Process-Volumes. Zeitliche Verfahren (TAA) kommen zule
 | 8 | Post-Process-Volume: Bedienablauf abstimmen | erledigt (2026-11-19) |
 | 9 | Post-Process-Volume: Umsetzung | erledigt (2026-11-19), Review offen |
 | 10 | Motion Vectors (optional, später entscheiden) | offen |
-| 11 | TAA und zeitliche Akkumulation für GTAO/SSR (optional) | TAA Stufe 1 gebaut (2026-12-05), Rest offen |
+| 11 | TAA und zeitliche Akkumulation für GTAO/SSR (optional) | TAA Stufe 1 gebaut (2026-12-05), Bewegung pro Objekt (2026-12-22), Rest offen |
 | 12 | Weiteres: 3D-LUT, HDR-Display-Ausgabe, Shading-Models, Flächenlichter (optional) | offen |
 
 Reihenfolge: 1 → 2 → 3 → 4, dann 5 und 6 (unabhängig voneinander), dann 7 → 8 → 9.
@@ -607,3 +607,38 @@ Mögliche weitere Schritte (nicht begonnen):
   dieses Flimmern; Gewicht nach Geschwindigkeit, „AddAliasing“ – nicht gemessen): nur bei Bedarf gegen
   Bewegungsunschärfe.
 - Motion Vectors + TSR gegen die Bewegungsunschärfe (groß).
+
+### Nachtrag 2026-12-22: Reflexionen, Normal-Maps, Himmelsdrehung, Bewegung im TAA
+
+Anlass: Vergleich mit Godot 4.8 (Level 3, gleiche Kamera). Eine glatte Kugel wirkte in KROM flacher
+und hatte einen hellen Randstreifen.
+
+- **Fresnel der Umgebungsspiegelung** (`pbr_lit`, `pbr_forward_plus`): Gewicht jetzt
+  `F0 * lut.x + F90 * lut.y`. Vorher war F schon mit dem Blickwinkel gewichtet und ging noch einmal
+  durch die LUT, bei flachem Blick bis 2,3-fach zu hell. Gegen numerische GGX-Integration geprüft
+  (12 Fälle, gleich auf 4 Stellen). Folge: Räume mit viel flachem Blick werden dunkler (`Room 2`
+  mittlere Helligkeit 63,3 → 56,7).
+- **Glanzfilter bei Spiegelungen**: Der Specular-AA-Filter verbreitert die Rauheit für Lichter wie
+  bisher. Für Spiegelungen zählt nur noch das Relief der Normal-Map (`ApplySpecularAARelief`), nicht
+  die Krümmung der Form; die deckt der Mip-Bias aus den Ableitungen ab (`ReflectionMipBias`).
+- **Normal-Map-Format je Material**: `normalMapFormat opengl` (Grün nach oben), Schalter im
+  Materialeditor, Vorgabe DirectX. Der glTF-Import setzt es (glTF schreibt OpenGL vor). Im Shader
+  ist es das Vorzeichen der Normalenstärke.
+- **Himmelsdrehung**: Szenenschlüssel `skyRotationDeg` (nur geschrieben, wenn ungleich 0), Regler
+  unter Umgebung. Dreht Himmel und Licht zusammen; Drehung geht in den Schlüssel des IBL-Caches ein.
+- **Bewegung pro Objekt im TAA** (`ForwardTaa`): Objekte, deren Weltmatrix sich seit dem letzten Bild
+  geändert hat, werden vor dem Resolve noch einmal in ein RG16F-Ziel gezeichnet (Tiefentest gegen die
+  Szene, nur lesend). Der Resolve holt den Verlauf dort, wo das Objekt vorher war. Ohne bewegte
+  Objekte entfällt der Pass. Grenze: reine Knochenbewegung hat keine Vektoren; dort wird der Verlauf
+  weiter nur an die Umgebung geklippt.
+
+Messung (Vulkan, GTX 1660):
+
+| | vorher | nachher |
+|---|---|---|
+| `Room 2`, langsame Fahrt, Pixel mit Sprung > 4 | 1,8 % | 0,47 % |
+| `Room 2`, Stand | 0,027 % | 0,024 % |
+| `car`, Wand außen, Stand, mittlerer Sprung (0–255) | 0,26–0,36 | 0,27–0,37 |
+| Level 3, `TaaPass` (alle Objekte drehen sich, 2,2 Mio. Dreiecke) | 0,52 ms | 1,13 ms |
+
+Die Wand in `car` hat etwa 5 % mehr Musterkontrast; der Sprung wächst im selben Maß.
