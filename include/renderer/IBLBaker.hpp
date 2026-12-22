@@ -55,6 +55,7 @@ struct IBLBakeParams
     jobs::JobSystem* jobSystem  = nullptr;
     IBLBakeDiagnostics* diagnostics = nullptr;
     bool removeSunFromLighting = true;
+    float rotationDeg = 0.f;   // BakeFromTexture: yaw of the sky
 };
 
 class IBLBaker
@@ -64,9 +65,10 @@ public:
     // Hashing — deterministic 64-bit source identifiers for cache key.
     // -------------------------------------------------------------------------
 
-    // Hash of raw asset pixel bytes, intensity and sun-removal mode (FNV-1a chained).
+    // Hash of raw asset pixel bytes, intensity, sun-removal mode and rotation (FNV-1a chained).
     [[nodiscard]] static uint64_t HashTextureSource(
-        const assets::TextureAsset& asset, float intensity, bool removeSunFromLighting = true) noexcept;
+        const assets::TextureAsset& asset, float intensity, bool removeSunFromLighting = true,
+        float rotationDeg = 0.f) noexcept;
 
     // Hash of each ProceduralSkyDesc field individually in a fixed order.
     // Does NOT hash raw struct bytes — padding-safe and layout-stable.

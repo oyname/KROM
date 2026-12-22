@@ -93,6 +93,9 @@ struct EnvironmentDesc
     bool              enableIBL     = true;
     // HDR texture skies: keep the sun visible but remove its disc from lighting.
     bool              removeSunFromLighting = true;
+    // HDR texture skies: turns sky and lighting about the vertical axis, in the sense
+    // of an entity's yaw. Baked in, so it costs nothing per frame.
+    float             rotationDeg   = 0.0f;
 
     // Texture mode
     TextureHandle     sourceTexture = TextureHandle::Invalid();

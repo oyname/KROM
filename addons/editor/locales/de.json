@@ -1637,6 +1637,8 @@
   "settings.shadow_cascade_debug_tip": "Färbt den Sonnenschatten nach Kaskade (rot 0, grün 1, blau 2, gelb 3) und zeigt die Texel der Shadow Map als Schachbrett. Dunkler = im Schatten. Tastenkürzel: Umschalt+F9.",
   "environment.remove_sun": "Sonne aus Umgebungslicht entfernen",
   "environment.remove_sun_tip": "Die Sonne bleibt am Himmel sichtbar, ihre Scheibe wird aus der Umgebungsbeleuchtung entfernt. Ausschalten, wenn der HDR-Himmel die einzige Sonnenlichtquelle ist.",
+  "environment.rotation": "Himmel drehen",
+  "environment.rotation_tip": "Dreht Himmel und Umgebungslicht um die Hochachse. Wird beim Loslassen neu berechnet und kostet im Spiel nichts.",
   "probe.debug_none": "Aus",
   "probe.debug_index": "Genutzte Probe",
   "probe.debug_weight": "Überblendgewicht",

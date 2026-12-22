@@ -619,7 +619,8 @@ namespace engine::renderer {
         // =====================================================================
         [[nodiscard]] static FloatCubeImage BuildEnvironmentCube(const FloatImage& src,
                                                                uint32_t size,
-                                                               jobs::JobSystem* js)
+                                                               jobs::JobSystem* js,
+                                                               float turns = 0.f)
         {
             FloatCubeImage cube{ size, std::vector<Float3>(static_cast<size_t>(kCubeFaceCount)*size*size) };
 
@@ -635,7 +636,7 @@ namespace engine::renderer {
                                 (static_cast<float>(x)+0.5f)/static_cast<float>(size),
                                 (static_cast<float>(y)+0.5f)/static_cast<float>(size));
                             const Float2 eq = EquirectFromDirection(d);
-                            cube.pixels[CubeIndex(face,x,y,size)] = SanitizeFinite(SampleBilinear(src, eq.x, eq.y));
+                            cube.pixels[CubeIndex(face,x,y,size)] = SanitizeFinite(SampleBilinear(src, eq.x + turns, eq.y));
                         }
                 }
             };
@@ -747,8 +748,10 @@ namespace engine::renderer {
                                                           const FloatImage& lighting,
                                                           const IBLBakeParams& params)
         {
-            const FloatCubeImage visibleCube = BuildEnvironmentCube(visible, params.environmentSize, params.jobSystem);
-            const FloatCubeImage lightingCube = BuildEnvironmentCube(lighting, params.environmentSize, params.jobSystem);
+            // u grows against the yaw (DirectionFromEquirect), so a positive yaw samples ahead.
+            const float turns = std::isfinite(params.rotationDeg) ? params.rotationDeg / 360.f : 0.f;
+            const FloatCubeImage visibleCube = BuildEnvironmentCube(visible, params.environmentSize, params.jobSystem, turns);
+            const FloatCubeImage lightingCube = BuildEnvironmentCube(lighting, params.environmentSize, params.jobSystem, turns);
             return BakeFromEnvironmentCube(lightingCube, params, &visibleCube);
         }
 
@@ -792,7 +795,8 @@ namespace engine::renderer {
     // IBLBaker — public API
     // =========================================================================
 
-    uint64_t IBLBaker::HashTextureSource(const assets::TextureAsset& asset, float intensity, bool removeSunFromLighting) noexcept
+    uint64_t IBLBaker::HashTextureSource(const assets::TextureAsset& asset, float intensity, bool removeSunFromLighting,
+                                         float rotationDeg) noexcept
     {
         uint64_t h = FNV1a(asset.pixelData.data(), asset.pixelData.size());
         h = FNV1a(&intensity,     sizeof(intensity),     h);
@@ -802,6 +806,8 @@ namespace engine::renderer {
         h = FNV1a(&fmt,           sizeof(fmt),           h);
         const uint8_t removeSun = removeSunFromLighting ? 1u : 0u;
         h = FNV1a(&removeSun, sizeof(removeSun), h);
+        if (rotationDeg != 0.f)   // unrotated skies keep their cache files
+            h = FNV1aFloat(rotationDeg, h);
         return h;
     }
 

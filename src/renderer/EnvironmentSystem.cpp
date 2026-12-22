@@ -323,7 +323,8 @@ namespace engine::renderer {
         // -----------------------------------------------------------------
         // Cache key
         // -----------------------------------------------------------------
-        const IBLBakeParams params{ .jobSystem = m_jobSystem, .removeSunFromLighting = desc.removeSunFromLighting };
+        const IBLBakeParams params{ .jobSystem = m_jobSystem, .removeSunFromLighting = desc.removeSunFromLighting,
+                                    .rotationDeg = desc.mode == EnvironmentMode::Texture ? desc.rotationDeg : 0.f };
         IBLCacheKey key{};
         key.environmentSize = params.environmentSize;
         key.irradianceSize  = params.irradianceSize;
@@ -331,7 +332,8 @@ namespace engine::renderer {
         key.mipCount        = params.prefilterMipCount;
 
         if (desc.mode == EnvironmentMode::Texture)
-            key.sourceHash = IBLBaker::HashTextureSource(*sourceAsset, desc.intensity, desc.removeSunFromLighting);
+            key.sourceHash = IBLBaker::HashTextureSource(*sourceAsset, desc.intensity, desc.removeSunFromLighting,
+                                                          desc.rotationDeg);
         else
             key.sourceHash = IBLBaker::HashProceduralSky(desc.skyDesc, desc.intensity);
 

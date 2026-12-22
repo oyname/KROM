@@ -85,6 +85,8 @@ static KromSceneData ParseKscene(const std::string& json)
                 data.environmentEnableIBL = enable->AsBool();
             if (const auto* removeSun = env->Get("removeSunFromLighting"); removeSun && removeSun->IsBool())
                 data.environmentRemoveSunFromLighting = removeSun->AsBool();
+            if (const auto* rotation = env->Get("skyRotationDeg"); rotation && rotation->IsNumber())
+                data.environmentRotationDeg = rotation->AsFloat();
             if (const auto* intensity = env->Get("iblIntensity"); intensity && intensity->IsNumber())
                 data.environmentIntensity = std::max(0.0f, intensity->AsFloat());
             if (const auto* bg = env->Get("backgroundColor"); bg && bg->IsArray() && bg->arrayVal.size() >= 3u)
@@ -457,6 +459,7 @@ static void ApplySceneEnvironment(const SceneContext& ctx, const KromSceneData& 
             envDesc.intensity     = data.environmentIntensity;
             envDesc.enableIBL     = data.environmentEnableIBL;
             envDesc.removeSunFromLighting = data.environmentRemoveSunFromLighting;
+            envDesc.rotationDeg   = data.environmentRotationDeg;
 
             engine::renderer::RenderSystem& rs = ctx.renderSystem;
             const engine::renderer::EnvironmentHandle next = rs.CreateEnvironment(envDesc);

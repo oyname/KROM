@@ -48,6 +48,7 @@ struct KromSceneData
     bool hasEnvironment = false;
     bool environmentEnableIBL = false;
     bool environmentRemoveSunFromLighting = true;
+    float environmentRotationDeg = 0.f;
     float environmentIntensity = 1.0f;
     std::array<float, 4> backgroundColor{0.f, 0.f, 0.f, 1.f};
     bool hasBackgroundColor = false;

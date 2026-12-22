@@ -1637,6 +1637,8 @@
   "settings.shadow_cascade_debug_tip": "Tints the sun shadow by cascade (red 0, green 1, blue 2, yellow 3) and shows the shadow-map texels as a checkerboard. Darker = shadowed. Shortcut: Shift+F9.",
   "environment.remove_sun": "Remove sun from lighting",
   "environment.remove_sun_tip": "Keep the sun visible in the sky, but remove its disc from environment lighting. Disable when the HDR sky is the only sun light source.",
+  "environment.rotation": "Rotate Sky",
+  "environment.rotation_tip": "Turns the sky and its lighting about the vertical axis. Baked again on release, free at run time.",
   "probe.debug_none": "Off",
   "probe.debug_index": "Probe used",
   "probe.debug_weight": "Blend weight",

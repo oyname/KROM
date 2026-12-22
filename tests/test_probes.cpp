@@ -27,6 +27,7 @@
 #include <iterator>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <vector>
 
 using namespace engine;
@@ -392,6 +393,52 @@ void TestSunRemovalSwitchAndSkyRegions(test::TestContext& ctx)
     }
 }
 
+// A yaw of 90 degrees turns +X to -Z, for the visible sky and the lighting alike.
+void TestSkyRotation(test::TestContext& ctx)
+{
+    const auto source = SyntheticSunTexture(true);   // sun near azimuth +X, 45 degrees up
+    auto params = SunTestParams();
+    params.removeSunFromLighting = false;
+    const auto plain = renderer::IBLBaker::BakeFromTexture(source, 1.f, params);
+    params.rotationDeg = 90.f;
+    const auto turned = renderer::IBLBaker::BakeFromTexture(source, 1.f, params);
+    params.rotationDeg = 360.f;
+    const auto full = renderer::IBLBaker::BakeFromTexture(source, 1.f, params);
+
+    // Energy of one cube face (order +X -X +Y -Y +Z -Z).
+    const auto face = [](const std::vector<uint8_t>& bytes, uint32_t size, uint32_t index) {
+        const size_t pixels = static_cast<size_t>(size) * size;
+        double sum = 0.0;
+        for (size_t i = 0u; i < pixels; ++i)
+        {
+            uint16_t h;
+            std::memcpy(&h, bytes.data() + (index * pixels + i) * 8u, 2u);
+            sum += HalfToFloatTest(h);
+        }
+        return sum / static_cast<double>(pixels);
+    };
+    for (const auto& [before, after, size] : {
+             std::tuple{ &plain.environmentData, &turned.environmentData, params.environmentSize },
+             std::tuple{ &plain.irradianceData, &turned.irradianceData, params.irradianceSize },
+             std::tuple{ &plain.prefilterData, &turned.prefilterData, params.prefilterBaseSize } })
+    {
+        // The sun side is now at -Z, and +X looks like the side it had at its left.
+        const double sunSide = face(*before, size, 0u);
+        const double darkSide = face(*before, size, 5u);
+        CHECK_GT(ctx, sunSide, darkSide);
+        CHECK(ctx, std::fabs(face(*after, size, 5u) - sunSide) < 0.1 * (sunSide - darkSide));
+        CHECK(ctx, std::fabs(face(*after, size, 0u) - face(*before, size, 4u)) < 0.1 * (sunSide - darkSide));
+    }
+    CHECK(ctx, std::fabs(face(full.environmentData, params.environmentSize, 0u)
+                         / face(plain.environmentData, params.environmentSize, 0u) - 1.0) < 0.001);
+
+    // Unrotated skies keep the hash (and cache file) they had.
+    CHECK_EQ(ctx, renderer::IBLBaker::HashTextureSource(source, 1.f, true),
+                  renderer::IBLBaker::HashTextureSource(source, 1.f, true, 0.f));
+    CHECK_NE(ctx, renderer::IBLBaker::HashTextureSource(source, 1.f, true),
+                  renderer::IBLBaker::HashTextureSource(source, 1.f, true, 90.f));
+}
+
 void TestInputHash(test::TestContext& ctx)
 {
     auto makeWorld = [](bool reversed, float meshX, ecs::World*& out, EntityID& outProbe,
@@ -577,6 +624,7 @@ int RunProbeTests()
         .Add("Separate visible sky and lighting", TestSeparateVisibleSkyAndLighting)
         .Add("Procedural sun only in visible sky", TestProceduralSunOnlyInVisibleSky)
         .Add("Sun removal switch, broad clouds, seams and poles", TestSunRemovalSwitchAndSkyRegions)
+        .Add("Sky rotation turns sky and lighting", TestSkyRotation)
         .Add("Input hash",                     TestInputHash)
         .Add("Fit box from scene triangles",   TestFitProbeBox)
         .Add("Probe data path",                TestProbeDataPath)

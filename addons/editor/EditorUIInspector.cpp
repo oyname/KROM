@@ -5357,6 +5357,13 @@ static void DrawEnvironmentInspector(EditorFrameContext& ctx)
                                &ctx.state.environmentRemoveSunFromLighting))
             ApplyEnvironmentFromState(ctx);
         ImGui::SetItemTooltip("%s", Translate("environment.remove_sun_tip"));
+
+        value_ui::RowLabel(Translate("environment.rotation"));
+        value_ui::DragFloat("##environmentRotation", &ctx.state.environmentRotationDeg, 0.5f, -180.f, 180.f, "%.1f°",
+                            ImGuiSliderFlags_AlwaysClamp);
+        if (ImGui::IsItemDeactivatedAfterEdit())   // bakes the lighting again: only on release
+            ApplyEnvironmentFromState(ctx);
+        ImGui::SetItemTooltip("%s", Translate("environment.rotation_tip"));
     }
     card::End(skyboxCard);
 
@@ -5744,7 +5751,8 @@ void ApplyEnvironmentFromState(EditorFrameContext& ctx)
     if (ctx.setEditorEnvironment(ctx.state.environmentTexturePath,
                                  ctx.state.environmentIntensity,
                                  ctx.state.environmentEnableIBL,
-                                 ctx.state.environmentRemoveSunFromLighting))
+                                 ctx.state.environmentRemoveSunFromLighting,
+                                 ctx.state.environmentRotationDeg))
     {
         ctx.lastFileMessage = Translate("environment.updated");
     }
