@@ -323,6 +323,53 @@ void main(uint3 id : SV_DispatchThreadID)
     });
 }
 
+// The sun's two shadows across the fade band at the shadow distance, rounded as
+// their textures are (mask 8 bits, far shadow 16 bits) and with a depth that
+// differs a little from the material's. Full shadow stays full shadow, however
+// strong the sun is: faded before rounding, the two left up to half a step of
+// the mask, a bright strip on a wall in the shade.
+void TestSunShadowFadeKeepsFullShadow(test::TestContext& ctx)
+{
+    assets::ShaderAsset cs{};
+    cs.debugName = "SunShadowFadeCS";
+    cs.stage = assets::ShaderStage::Compute;
+    cs.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
+    cs.entryPoint = "main";
+    cs.sourceCode = R"(#include "radiance_cascades.hlsl"
+#define farPlane 1000.0f
+#define viewMatrix float4x4(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)
+#include "shadow_csm_lookup.hlsl"
+static const float kDistance = 21.5f;
+float Sun(float depth, float prepassDepth, bool shaded, float strength)
+{
+    const float cascades = 1.0f - (shaded ? KromCascadeStrength(float3(0.0f, 0.0f, -prepassDepth), kDistance, strength) : 0.0f);
+    const float mask = floor(cascades * 255.0f + 0.5f) / 255.0f;
+    const bool traced = KromShadowFadePosition(prepassDepth, kDistance) > -kKromShadowFadeMargin;
+    const float farShadow = f16tof32(f32tof16(traced && shaded ? 1.0f - strength : 1.0f));
+    return KromFadeSunShadow(mask, farShadow, KromShadowDistanceFade(float3(0.0f, 0.0f, -depth), kDistance));
+}
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    const float depth = 16.0f + 8.0f * float(id.x) / 1024.0f;
+    const float other = depth + ((id.x & 1u) != 0u ? 0.5f : -0.5f);
+    // Left over in full shadow, in millionths.
+    gState[id.x] = (uint)(max(Sun(depth, depth, true, 1.0f), Sun(depth, other, true, 1.0f)) * 1e6f);
+    // Bit 0: lit stays lit; bit 1: half strength stays half (one step of the mask).
+    gWork[id.x] = (Sun(depth, other, false, 1.0f) == 1.0f ? 1u : 0u) |
+                  (abs(Sun(depth, other, true, 0.5f) - 0.5f) < 1.0f / 255.0f ? 2u : 0u);
+}
+)";
+    RunGiUintPair(ctx, cs, 1024u, 16u, [&](const uint32_t* leak, const uint32_t* other)
+    {
+        for (uint32_t i = 0; i < 1024u; ++i)
+        {
+            CHECK_EQ(ctx, leak[i], 0u);
+            CHECK_EQ(ctx, other[i], 3u);
+        }
+    });
+}
+
 // Sample the shader's ray distribution before folding onto a surface.
 // Both equal-area coordinates should explore at least seven of eight
 // bands over 16 frames, regardless of spatial phase or frame wrap.
@@ -7384,6 +7431,7 @@ int RunGiTests()
          .Add("Radiance cascades: adaptive light CDF, fallback and probability mass", TestRcLightCdf)
          .Add("Radiance cascades: short-list MIS origin and adaptive fallback", TestRcShortListDensity)
          .Add("Radiance cascades: sizes match the shader, memory bounded", TestRadianceCascadesSizes)
+         .Add("Sun shadow: cascades and far shadow add up to full shadow", TestSunShadowFadeKeepsFullShadow)
          .Add("Radiance cascades: phases of the fast mode", TestRadianceCascadesPhases)
          .Add("Adaptive hemisphere: warp of the rays and their weight", TestRcGuideUv)
          .Add("Adaptive hemisphere: same light, less noise at rest", TestAdaptiveHemisphereRest)

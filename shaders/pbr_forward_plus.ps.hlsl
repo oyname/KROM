@@ -795,10 +795,9 @@ float KromEvaluateLightShadow(uint shadowIndex, GpuLightData light, float type, 
         }
         shadowBiasSel = shadowMeta.y;
         shadowNormalBiasSel = shadowMeta.z;
-        // Directional shadows fade out over the last part of the shadow
-        // distance instead of ending in a hard line.
-        shadowStrengthSel = shadowMeta.w *
-            (type < 0.5f ? 1.0f - KromShadowDistanceFade(positionWS, shadowExtra.z) : 1.0f);
+        // Without the fade at the shadow distance: the opaque pass applies it
+        // (KromFadeSunShadow), the mask is too coarse for it.
+        shadowStrengthSel = type < 0.5f ? KromCascadeStrength(positionWS, shadowExtra.z, shadowMeta.w) : shadowMeta.w;
         KromSelectShadowFilter(shadowLight.params);
     }
 
@@ -1122,8 +1121,25 @@ float4 KROM_PBR_ENTRY(PSInput IN, uint kromPrimitiveId : SV_PrimitiveID) : SV_Ta
         }
 
         gKromShadowToLight = L;
+        // Without an entry (seen from beyond its shadow distance) the sun has no
+        // cascades, only the far shadow.
+        float sunShadowFade = 1.0f;
         if (!(debugFlags & DBG_DISABLE_SHADOWS) && shadowBufferLightCount > 0u && type < 2.5f)
         {
+            if (type < 0.5f)
+            {
+                // One sun: its shadow distance is in the frame block (0 = no
+                // cascades), so no pixel has to search shadowLights for it.
+                float sunShadowDistance = featureParams[6].w;
+                [branch]
+                if (sunShadowDistance < 0.0f)
+                {
+                    const uint sunEntry = KromFindShadowEntry(lightIndex);
+                    sunShadowDistance = sunEntry != KROM_NO_SHADOW_ENTRY ? shadowLights[sunEntry].extra.z : 0.0f;
+                }
+                if (sunShadowDistance > 0.0f)
+                    sunShadowFade = KromShadowDistanceFade(IN.positionWS, sunShadowDistance);
+            }
 #if defined(KROM_SHADOW_MASK) && !defined(KROM_SHADOW_MASK_PARTIAL)
             // Complete mask: the frame block already maps the first ten visible
             // lights to channels. Avoid walking shadowLights for every pixel.
@@ -1168,10 +1184,11 @@ float4 KROM_PBR_ENTRY(PSInput IN, uint kromPrimitiveId : SV_PrimitiveID) : SV_Ta
                 }
             }
         }
-        // Far shadow: the cascades fade out by strength * fade, the far shadow
-        // fades in by it, so the occlusions add up (1 - visibility each).
-        if (lightIndex + 1u == farShadowLightPlusOne)
-            shadowVisibility = saturate(shadowVisibility + farShadowVisibility - 1.0f);
+        // Over the last part of the shadow distance the cascades hand over to the
+        // far shadow (or to no shadow without one) instead of ending in a hard line.
+        if (type < 0.5f)
+            shadowVisibility = KromFadeSunShadow(shadowVisibility,
+                lightIndex + 1u == farShadowLightPlusOne ? farShadowVisibility : 1.0f, sunShadowFade);
         // Contact shadows multiply onto the shadow map of the main light only.
         if (lightIndex + 1u == contactShadowLightPlusOne && !(debugFlags & DBG_DISABLE_SHADOWS))
             shadowVisibility *= contactShadowFactor;

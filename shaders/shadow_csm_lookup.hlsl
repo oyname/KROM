@@ -24,12 +24,41 @@ static const float kKromCascadeBlendBand = 0.2f;
 // Fraction of the shadow distance over which directional shadows fade out.
 static const float kKromShadowFadeBand = 0.1f;
 
+// Both shadows of the sun are evaluated this much of the band past their end of
+// it: they take their depth from the prepass (one sample), the material fades by
+// its own position, and the two differ a little on steep surfaces and at edges.
+static const float kKromShadowFadeMargin = 0.5f;
+
+// Position in the fade band: 0 at its start, 1 at the shadow distance (camera
+// view depth), not clamped.
+float KromShadowFadePosition(float viewDepth, float maxShadowDistance)
+{
+    const float shadowEnd = max(min(farPlane, maxShadowDistance), 1e-3f);
+    return (viewDepth - shadowEnd * (1.0f - kKromShadowFadeBand)) / (shadowEnd * kKromShadowFadeBand);
+}
+
 // 0 inside the shadow distance, rising to 1 at its end (camera view depth).
 float KromShadowDistanceFade(float3 positionWS, float maxShadowDistance)
 {
     const float viewDepth = -mul(viewMatrix, float4(positionWS, 1.0f)).z;
-    const float shadowEnd = max(min(farPlane, maxShadowDistance), 1e-3f);
-    return saturate((viewDepth - shadowEnd * (1.0f - kKromShadowFadeBand)) / (shadowEnd * kKromShadowFadeBand));
+    return saturate(KromShadowFadePosition(viewDepth, maxShadowDistance));
+}
+
+// Strength of the cascades before the fade: full through the band and its
+// margin, 0 beyond (no filtering there).
+float KromCascadeStrength(float3 positionWS, float maxShadowDistance, float strength)
+{
+    const float viewDepth = -mul(viewMatrix, float4(positionWS, 1.0f)).z;
+    return KromShadowFadePosition(viewDepth, maxShadowDistance) < 1.0f + kKromShadowFadeMargin ? strength : 0.0f;
+}
+
+// Shadow of the sun from the cascades and the far shadow (1 without one). Both
+// come without the fade, which is applied here in full precision: the shadow
+// mask has 8 bits and the far shadow 16, and two faded and rounded values did
+// not add up to full shadow, so a strong sun shone through in the band.
+float KromFadeSunShadow(float cascadeVisibility, float farVisibility, float fade)
+{
+    return lerp(cascadeVisibility, farVisibility, fade);
 }
 
 uint ChooseCascadeIndexFromViewDepth(float3 positionWS, uint viewCount, float maxShadowDistance,

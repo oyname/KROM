@@ -406,6 +406,8 @@ public:
                 FillFloat4(static_cast<float>(filterMode), atlasRequest.settings.lightSize,
                            static_cast<float>(atlasRequest.maskChannel), 0.0f, gpuLight.params);
                 filterParams.SetMaskChannel(atlasRequest.visibleLightIndex, atlasRequest.maskChannel);
+                if (atlasRequest.lightType == LightType::Directional)
+                    filterParams.AddSunShadowDistance(atlasRequest.settings.maxDistance);
                 gpuLights.push_back(gpuLight);
 
                 for (uint32_t viewIndex = 0u; viewIndex < requestViewCount; ++viewIndex, ++atlasViewIndex)

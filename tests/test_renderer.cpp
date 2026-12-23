@@ -3890,12 +3890,20 @@ static void TestShadingSettingsFlags(test::TestContext& ctx)
     filterParams.SetMaskChannel(2u, -1);
     filterParams.SetMaskChannel(9u, 0);
     filterParams.SetMaskChannel(10u, 2);
+    CHECK_EQ(ctx, filterParams.sunShadowDistance, 0.f);
+    filterParams.AddSunShadowDistance(21.5f);
     CHECK(ctx, WriteFrameParameterBlock(fc, kShadowFilterFrameParameterBlock, filterParams));
     uint32_t channels = 0u;
     std::memcpy(&channels, &fc.featureParams[6][2], sizeof(channels));
     CHECK_EQ(ctx, channels, 4u | (1u << 27u));
     CHECK_EQ(ctx, fc.featureParams[6][0], 0.25f);
+    CHECK_EQ(ctx, fc.featureParams[6][3], 21.5f);
     CHECK_EQ(ctx, fc.featureParams[5][2], 0.5f);
+    // Several suns: negative, the shader looks up each one's own distance.
+    filterParams.AddSunShadowDistance(50.f);
+    CHECK(ctx, filterParams.sunShadowDistance < 0.f);
+    filterParams.AddSunShadowDistance(80.f);
+    CHECK(ctx, filterParams.sunShadowDistance < 0.f);
     uint32_t packedFilters = 0u;
     std::memcpy(&packedFilters, &fc.featureParams[6][1], sizeof(packedFilters));
     CHECK_EQ(ctx, packedFilters & 0xFu, 4u);
