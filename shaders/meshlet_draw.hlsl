@@ -53,18 +53,34 @@ void main(uint lane : SV_GroupIndex, uint3 group : SV_GroupID)
 #define main TransformVertex
 #if defined(KROM_DRAW_PBR)
 #include "pbr_lit.vs.hlsl"
+// VSOutput with its position, flat: DXC crashes on a nested struct here.
+struct MeshVertex
+{
+    KROM_INVARIANT float4 positionCS : SV_POSITION;
+    float3 positionWS : TEXCOORD1;
+    float3 normalWS : TEXCOORD2;
+    float4 tangentWS : TEXCOORD3;
+    float2 texCoord : TEXCOORD0;
+    float3 scaledLocalPosition : TEXCOORD4;
+    float2 meshUV : TEXCOORD5;
+    nointerpolation float3 objectOriginWS : TEXCOORD6;
+    nointerpolation float3 instanceTint : TEXCOORD7;
+};
 #elif defined(KROM_DRAW_LIT)
 #include "lit.vs.hlsl"
 #else
 #include "quad_unlit.vs.hlsl"
 #endif
 #undef main
+#ifndef KROM_DRAW_PBR
+#define MeshVertex VSOutput
+#endif
 
 KROM_BUFFER_SRV(ByteAddressBuffer, vertexData, 6);
 [outputtopology("triangle")]
 [numthreads(32, 1, 1)]
 void main(uint lane : SV_GroupIndex, uint3 group : SV_GroupID, in payload MeshPayload data,
-          out vertices VSOutput vertices[64], out indices uint3 triangles[124])
+          out vertices MeshVertex vertices[64], out indices uint3 triangles[124])
 {
     const MeshletJob job = SelectDrawLod(gJobs[data.job]);
     const Meshlet m = gMeshlets[job.meshletFirst + data.local[group.x]];
@@ -82,7 +98,22 @@ void main(uint lane : SV_GroupIndex, uint3 group : SV_GroupID, in payload MeshPa
 #endif
         v.texCoord = asfloat(vertexData.Load2(offset + job.firstIndex));
         v.instanceId = data.instance;
+#ifdef KROM_DRAW_PBR
+        float4 positionCS;
+        VSOutput surface;
+        TransformVertex(v, positionCS, surface);
+        vertices[i].positionCS = positionCS;
+        vertices[i].positionWS = surface.positionWS;
+        vertices[i].normalWS = surface.normalWS;
+        vertices[i].tangentWS = surface.tangentWS;
+        vertices[i].texCoord = surface.texCoord;
+        vertices[i].scaledLocalPosition = surface.scaledLocalPosition;
+        vertices[i].meshUV = surface.meshUV;
+        vertices[i].objectOriginWS = surface.objectOriginWS;
+        vertices[i].instanceTint = surface.instanceTint;
+#else
         vertices[i] = TransformVertex(v);
+#endif
     }
     for (uint t = lane; t < m.triangleCount; t += 32u)
     {

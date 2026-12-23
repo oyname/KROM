@@ -88,15 +88,17 @@ struct VSInput
 
 // The depth prepass and the main pass use different variants of this shader and the main
 // pass compares depths for equality: both positions need SPIR-V's Invariant (18).
+// Only on an output of the entry point, never on a member of VSOutput: unoptimized
+// SPIR-V keeps local copies of that struct, where the decoration is invalid.
 #ifdef __spirv__
 #define KROM_INVARIANT [[vk::ext_decorate(18)]]
 #else
 #define KROM_INVARIANT
 #endif
 
+// Everything but the position, which has to come first in the interface.
 struct VSOutput
 {
-    KROM_INVARIANT float4 positionCS : SV_POSITION;
     float3 positionWS     : TEXCOORD1;
     float3 normalWS       : TEXCOORD2;
     float4 tangentWS      : TEXCOORD3;
@@ -118,26 +120,18 @@ float3 SafeNormalizeVS(float3 v)
 
 // The opaque depth pass must use exactly the same position arithmetic.
 #if defined(KROM_DEPTH_PREPASS) && !defined(KROM_ALPHA_TEST)
-struct DepthOutput
+void main(VSInput IN, KROM_INVARIANT out float4 positionCS : SV_POSITION)
 {
-    KROM_INVARIANT float4 positionCS : SV_POSITION;
-};
-
-DepthOutput main(VSInput IN)
-{
-    DepthOutput OUT;
 #ifdef KROM_INSTANCED
     float4 posWS = KromObjectPositionWS(IN.position, IN.instanceId);
 #else
     float4 posWS = KromObjectPositionWS(IN.position);
 #endif
-    OUT.positionCS = mul(viewProjMatrix, posWS);
-    return OUT;
+    positionCS = mul(viewProjMatrix, posWS);
 }
 #else
-VSOutput main(VSInput IN)
+void main(VSInput IN, KROM_INVARIANT out float4 positionCS : SV_POSITION, out VSOutput OUT)
 {
-    VSOutput OUT;
 #ifdef KROM_INSTANCED
     const uint objectIndex = IN.instanceId;
     float4 posWS   = KromObjectPositionWS(IN.position, objectIndex);
@@ -149,7 +143,7 @@ VSOutput main(VSInput IN)
     float3 T = SafeNormalizeVS(KromObjectTangentWS(IN.tangent.xyz));
 #endif
     T = SafeNormalizeVS(T - N * dot(N, T));
-    OUT.positionCS      = mul(viewProjMatrix, posWS);
+    positionCS          = mul(viewProjMatrix, posWS);
     OUT.positionWS      = posWS.xyz;
     OUT.normalWS        = N;
     OUT.tangentWS       = float4(T, IN.tangent.w);
@@ -178,6 +172,5 @@ VSOutput main(VSInput IN)
 #else
     OUT.scaledLocalPosition = boxTileSize > 0.0f ? KromScaledLocalPosition(IN.position) : 0.0f;
 #endif
-    return OUT;
 }
 #endif
