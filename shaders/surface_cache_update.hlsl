@@ -1119,7 +1119,11 @@ void main(uint3 dtid : SV_DispatchThreadID)
             const float3 way = at - from;
             const float dist = length(way);
             gBvhIgnoreAlpha = true;   // the same side of a wall, with or without holes
-            if (dist > 1e-4f && TraceAny(from, way / dist, 0.0f, dist, scTlasNodeCount, stats))
+            // Not one condition: FXC evaluates both sides of &&, and way / 0 is a NaN ray.
+            bool blocked = false;
+            [branch] if (dist > 1e-4f)
+                blocked = TraceAny(from, way / dist, 0.0f, dist, scTlasNodeCount, stats);
+            if (blocked)
             {
                 at = from;
                 blockedDirections |= 1u << ScQuadrant(way, bucket);
