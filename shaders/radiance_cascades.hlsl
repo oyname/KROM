@@ -671,6 +671,14 @@ float RcHash(uint x)
     x ^= x >> 16u; x *= 0x7feb352du; x ^= x >> 15u; x *= 0x846ca68bu; x ^= x >> 16u;
     return (float)(x >> 8u) / 16777216.0f;
 }
+// Four numbers for the aimed ray 'index' of a probe: consecutive rays cover light and box
+// evenly (R4 sequence), 'probe' shifts them per probe. Integers keep every bit.
+float4 RcAimedUv(uint index, uint probe)
+{
+    const uint4 shift = uint4(RcHash(probe) * 16777216.0f, RcHash(probe ^ 0x68bc21ebu) * 16777216.0f,
+                              RcHash(probe ^ 0x02e5be93u) * 16777216.0f, RcHash(probe ^ 0x967a889bu) * 16777216.0f) << 8u;
+    return float4((index * uint4(0xdb4f0b91u, 0xbbe05633u, 0xa0f2ec77u, 0x89e18285u) + shift) >> 8u) / 16777216.0f;
+}
 // A point on the surface of the box, picked by area.
 float3 RcSampleBox(RcEmitter em, float3 u, RcProposal p, out uint quadrant, out float3 original)
 {
@@ -1572,7 +1580,13 @@ void main(uint3 id : SV_DispatchThreadID)
         if (s0 == 0u || s0 == RC_NONE)
             continue;
         probes[pl] = s0 - 1u;
-        InterlockedAdd(gBins[RcProbeSums(0u, s0 - 1u) + 7u], 1u, places[pl]);
+        // The list keeps the first texels that arrive, whole tiles of them. Thin them out
+        // to what fits, evenly over the screen, or the lit spot of a probe jumps about.
+        const uint sums = RcProbeSums(0u, s0 - 1u);
+        const uint dither = id.x * 0xc13fa9a9u + id.y * 0x91e10da5u + rcFrame * 0x9e3779b9u;
+        const float fits = 0.9f * (float)RC_NEE_SAMPLES * (float)(gWork[RcInfo(0u, slot) + 2u] + 1u);
+        if ((float)(dither >> 8u) / 16777216.0f * (float)gBins[sums + 3u] < fits)
+            InterlockedAdd(gBins[sums + 7u], 1u, places[pl]);
     }
     if (places[0] < RC_NEE_SAMPLES || places[1] < RC_NEE_SAMPLES)
     {
@@ -1580,12 +1594,14 @@ void main(uint3 id : SV_DispatchThreadID)
         if (emitters > 0u)
         {
             const float3 ao = P + n * RC_ORIGIN_LIFT;
-            const uint seed = (id.x * 73856093u) ^ (id.y * 19349663u) ^ (rcFrame * 83492791u);
+            const uint first = places[0] < RC_NEE_SAMPLES ? 0u : 1u;
+            const uint3 cell = (uint3)originCell * uint3(73856093u, 19349663u, 83492791u);
+            const float4 aim = RcAimedUv(places[first] + rcFrame * RC_NEE_SAMPLES, cell.x ^ cell.y ^ cell.z ^ (lod + first));
             uint chosen;
             float chance;
             const float scale = RcLightScale(slot, emitters);
             [branch] if (scale > 0.0f)
-                chosen = RcPickLight(slot, emitters, scale, RcHash(seed), chance);
+                chosen = RcPickLight(slot, emitters, scale, aim.w, chance);
             else
             {
                 // Each power is loaded and computed once; the pick walks the kept values in
@@ -1597,7 +1613,7 @@ void main(uint3 id : SV_DispatchThreadID)
                     power[e] = RcEmitterPower(RcLoadEmitter(e), ao);
                     total += power[e];
                 }
-                float pick = RcHash(seed) * total;
+                float pick = aim.w * total;
                 chosen = emitters - 1u;
                 [loop] for (uint e2 = 0u; e2 < emitters; ++e2)
                 {
@@ -1615,7 +1631,7 @@ void main(uint3 id : SV_DispatchThreadID)
             const RcProposal proposal = RcProposalFor(em, slot, ao, n);
             uint quadrant;
             float3 original;
-            const float3 random = float3(RcHash(seed ^ 0x68bc21ebu), RcHash(seed ^ 0x02e5be93u), RcHash(seed ^ 0x967a889bu));
+            const float3 random = aim.zxy;
             const float3 p = RcSampleBox(em, random, proposal, quadrant, original);
             // At grazing edges floating point slab tests occasionally reject the
             // original point. Never spend a ray the uniform sampler would skip.

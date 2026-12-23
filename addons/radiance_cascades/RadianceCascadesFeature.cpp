@@ -12,6 +12,7 @@
 #include "renderer/RenderRuntimeFrameBindings.hpp"
 #include "renderer/ShaderBindingModel.hpp"
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -20,6 +21,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <string_view>
 
 namespace engine::renderer::addons::radiance_cascades {
 
@@ -398,10 +400,31 @@ RadianceCascadesConstants MakeConstants(const Res& res, const float camera[3], u
     return c;
 }
 
+// Everything the light of the probes depends on but the camera, for RadianceCascadesCalm.
+uint64_t LitScene(const sc::SurfaceCacheGpuResources& cache, const FrameGraphRuntimeBindings& bindings, const scene_bvh::SceneBvhWorld& scene)
+{
+    uint64_t hash = 0u;
+    const auto mix = [&hash](uint64_t v) { hash = (hash ^ v) * 0x9e3779b97f4a7c15ull; hash ^= hash >> 32u; };
+    mix(scene.gpu.uploadedGeometryVersion);
+    mix(cache.materials.revision);
+    if (const auto* fc = bindings.scene.perFrameConstantsData)
+    {
+        mix(std::hash<std::string_view>{}({ reinterpret_cast<const char*>(fc->featurePayload), sizeof(fc->featurePayload) }));
+        mix(fc->featureCount0);
+    }
+    if (bindings.material.shaderRuntime)
+    {
+        const auto& env = bindings.material.shaderRuntime->GetEnvironmentState();
+        mix(env.active ? env.irradiance.value : 0u);
+        mix(env.active ? std::bit_cast<uint32_t>(env.intensity) : 0u);
+    }
+    return hash;
+}
+
 // Fills the probes of the view from one ray per half-resolution texel. The surface
 // cache is bound.
 void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view, const scene_bvh::SceneBvhGpu& scene, Res::Phase phase, const sc::SurfaceCacheViewState::View& from,
-                 uint32_t rayCap, uint32_t w, uint32_t h, bool msaa)
+                 uint32_t rayCap, uint64_t litScene, uint32_t w, uint32_t h, bool msaa)
 {
     constexpr ShaderStageMask stage = ShaderStageMask::Compute;
     ICommandList& cmd = *ec.cmd;
@@ -414,7 +437,11 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
     // After Finish (fast mode) that is one frame for the two of an update: the probes
     // keep the weight of as many rays as at full rate and follow a change half as fast.
     const float elapsed = std::chrono::duration<float>(now - view.traced).count();
-    c.decay = view.known && res.settings.smoothing > 0.0f && elapsed < 0.5f ? std::exp(-elapsed / res.settings.smoothing) : 0.0f;
+    const bool rays = phase == Res::Phase::Full || phase == Res::Phase::Rays;
+    if (!view.known || res.settings.smoothing <= 0.0f || elapsed >= 0.5f)
+        view.calm = {};
+    else if (rays)
+        c.decay = view.calm.Decay(litScene, elapsed, res.settings.smoothing, res.settings.calmSmoothing);
     // A/B switch for the test branch. A view keeps its own guide in the same
     // double-buffered state and with the same invalidation as its irradiance.
     static const uint32_t sampling = []() -> uint32_t
@@ -438,7 +465,6 @@ void TraceProbes(const rendergraph::RGExecContext& ec, Res& res, Res::View& view
     if (res.settings.adaptiveHemisphere && Res::RecordsFit(c.size[0], c.size[1]))
         c.flags |= Constants::kGuideLearn | (view.known && view.guided ? Constants::kGuideRays : 0u) |
                    (std::clamp(res.settings.rayDivisor, 1u, 4u) << Constants::kRayDivisorShift);
-    const bool rays = phase == Res::Phase::Full || phase == Res::Phase::Rays;
     const bool accumulate = phase == Res::Phase::Full || phase == Res::Phase::Accumulate || phase == Res::Phase::Finish;
     const bool publish = phase == Res::Phase::Full || phase == Res::Phase::Merge || phase == Res::Phase::Finish;
     if (!rays)
@@ -620,7 +646,8 @@ void ExecuteTrace(const rendergraph::RGExecContext& ec, Res& res, sc::SurfaceCac
         res.traced = nullptr;
     if (!view || !sc::BindSurfaceCacheForTracing(ec, cache, bindings, *frame.world, stage, w, h, true))
         return;
-    TraceProbes(ec, res, *view, frame.world->scene->GiGpu(), phase, now, fast ? Res::kFastRayCap : 0u, w, h, msaa);
+    TraceProbes(ec, res, *view, frame.world->scene->GiGpu(), phase, now, fast ? Res::kFastRayCap : 0u,
+                LitScene(cache, bindings, *frame.world->scene), w, h, msaa);
     sc::UnbindSurfaceCacheForTracing(ec, stage, true);
 }
 
