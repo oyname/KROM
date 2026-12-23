@@ -106,6 +106,12 @@ cbuffer SurfaceCacheParams : register(b3)
     float  scFarShadowDistance;   // far shadows: shadow distance of the light (m)
     float  scFarShadowStrength;   // far shadows: shadow strength of the light
     float2 scFarShadowPad;
+#ifdef SC_KERNEL_MATERIAL
+    // The material graph (SurfaceCacheMaterialConstants).
+    float4 graphOutputs;
+    float4 graphNodes[16];
+    float4 graphUV[8];
+#endif
 };
 
 static const uint SC_FLAG_IBL        = 1u << 0;   // tIBLIrradiance is bound
