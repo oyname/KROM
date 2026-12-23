@@ -179,6 +179,15 @@ struct SurfaceCacheConstants
 };
 static_assert(sizeof(SurfaceCacheConstants) == 320u, "SurfaceCacheConstants layout");
 
+// The material kernel also gets the graph of the material.
+struct SurfaceCacheMaterialConstants : SurfaceCacheConstants
+{
+    float graphOutputs[4] = { -1.0f, -1.0f, 0.0f, 0.0f };
+    float graphNodes[16][4] = {};
+    float graphUV[8][4] = {};
+};
+static_assert(sizeof(SurfaceCacheMaterialConstants) == 720u, "SurfaceCacheMaterialConstants layout");
+
 inline constexpr uint32_t kSurfaceCacheFlagIbl       = 1u << 0u;
 inline constexpr uint32_t kSurfaceCacheFlagShadowMap = 1u << 1u;
 inline constexpr uint32_t kSurfaceCacheFlagProbes    = 1u << 2u;
@@ -355,14 +364,17 @@ struct SurfaceCacheMaterialTable
         uint32_t materialId = 0u;      // MaterialHandle value (MaterialSystem)
         uint64_t revision = UINT64_MAX;
         bool     dirty = true;
+        bool     animated = false;     // its graph changes colour with the time
     };
     static constexpr uint32_t kUpdatesPerFrame = 64u;
+    // Animated entries take turns: they would keep the others from their update.
+    static constexpr uint32_t kAnimatedUpdatesPerFrame = 16u;
 
     BufferHandle buffer;               // 2 float4 per entry
     uint64_t     capacity = 0u;        // float4 elements
     std::vector<Entry> entries;
     uint64_t revision = 0u;
-
+    uint32_t nextAnimated = 0u;
 };
 
 // Final gather of one view (package 5, screen probes): the textures that outlive the frame
