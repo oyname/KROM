@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -32,6 +33,7 @@ struct RadianceCascadesSettings
     // the last a pixel reads the cells of the surface cache.
     float spacing = 0.25f;
     float smoothing = 0.1f;   // s the probes, and then the image, take to follow a change (time constant); 0: at once
+    float calmSmoothing = 0.3f;   // s for the probes while the scene rests (RadianceCascadesCalm)
     // Half of the rays of a probe go where its light came from in the last frame instead
     // of evenly over the hemisphere: less noise from as many rays. Without effect
     // above RadianceCascadesResources::RecordsFit.
@@ -39,6 +41,32 @@ struct RadianceCascadesSettings
     // 2, 4: with it a probe sends a half or a quarter of its rays (at least 32): faster
     // instead of calmer. The rays aimed at listed lamps stay.
     uint32_t rayDivisor = 1u;
+};
+
+// Averages the probes longer while nothing that lights the scene changes: less flicker
+// from as many rays. A change is followed as fast as with the short time at once.
+struct RadianceCascadesCalm
+{
+    static constexpr float kRest = 0.5f;   // s without a change before the long time
+
+    uint64_t scene = 0u;    // of the last frame, see Decay
+    float    rested = 0.0f;
+    bool     known = false, calm = false;
+
+    // The weight of the last frames after 'elapsed' s. 'now' names geometry, materials and
+    // lights of this frame.
+    [[nodiscard]] float Decay(uint64_t now, float elapsed, float shortTime, float longTime) noexcept
+    {
+        rested = known && now == scene ? std::min(rested + elapsed, kRest) : 0.0f;
+        scene = now;
+        known = true;
+        const bool rests = rested >= kRest && longTime > shortTime;
+        float decay = std::exp(-elapsed / (rests ? longTime : shortTime));
+        if (calm && !rests)
+            decay *= shortTime / longTime;   // the sums hold that many more frames
+        calm = rests;
+        return decay;
+    }
 };
 
 // GPU layout of RadianceCascadeParams (shaders/radiance_cascades.hlsl).
@@ -129,6 +157,7 @@ struct RadianceCascadesResources
         float raysCamera[3] = {};               // of the newest rays, and where it looked (SeesProbes)
         float raysForward[3] = {};
         std::chrono::steady_clock::time_point traced{};
+        RadianceCascadesCalm calm;
         // Half-resolution light of the last frames, made by TickRadianceCascades in
         // the size the passes asked for.
         struct Image

@@ -490,6 +490,27 @@ Sichtprüfung des Nutzers (2026-12-09): Flächen an der Lampe nicht zu hell, fah
 - Ohne Wirkung über 1,35 Millionen Halbauflösungs-Texel (4K): dort gibt es keine Records (`RecordsFit`).
 - Nicht gemessen: GPU-Zeiten und Flackern im Bild; DX11/FXC nicht geprüft.
 
+### Flecken auf beleuchteten Wänden (2026-12-23)
+
+Auf der weißen Wand neben dem Leuchtquader in Room 2 waberten weiche Flecken, auch bei stehender Kamera. Ohne GI waren
+sie weg [M]. Drei Ursachen, zwei Änderungen:
+
+- Eine Sonde zielt höchstens 128 Strahlen je Bild auf Leuchtobjekte. Sie nahm die ersten Texel, die ankamen, also ganze
+  Kacheln von wechselnden Stellen, und würfelte die Ziele unabhängig. Jetzt werden die Texel gleichmäßig ausgedünnt und
+  die Ziele folgen einer R4-Folge. Einzeln brachte keins von beiden etwas, zusammen 1,81 → 1,06 bei gleicher GPU-Zeit [M].
+- Ruht die Szene 0,5 s (Geometrie, Materialien, Lichter, Umgebung), mitteln die Sonden über 0,3 statt 0,1 s
+  (`RadianceCascadesCalm`). Bei einer Änderung zählt der alte Verlauf sofort nur noch wie bei 0,1 s. Das Bild selbst
+  bleibt bei 0,1 s.
+- Die Ersparnis an Strahlen in ruhigen Sonden bleibt: ohne sie 1,05 statt 1,81, aber 1,6 ms mehr GPU-Zeit [M].
+
+| Room 2, Vulkan, Editor [M] | vorher | jetzt |
+|---|---|---|
+| Schwankung der Wand je 16 x 16 Pixel über 24 Bilder | 2,22 | 0,57 |
+| halber Lichtwechsel hinter dem bewegten Leuchtquader | 8,5 Bilder | 8,7 Bilder |
+
+Bewegt sich ständig etwas (Play), bleibt es bei 0,1 s; dann wirkt nur die gleichmäßige Verteilung. In `car` kommt das
+Rauschen nicht von Leuchtobjekten, dort hilft nur die längere Mittelung.
+
 Qualitätsstufen (Abstand, Zahl der Entfernungsstufen) folgen, wenn das Verfahren steht.
 
 ## Einschränkungen, die bleiben
@@ -497,5 +518,5 @@ Qualitätsstufen (Abstand, Zahl der Entfernungsstufen) folgen, wenn das Verfahre
 - Nur diffuses Licht. Scharfe Spiegelungen bleiben bei SSR und Probes [Q4 bestätigt die Grenze].
 - Details kleiner als der feinste Sondenabstand gehen verloren; GTAO und Kontaktschatten ergänzen sie.
 - Mehrfach reflektiertes Licht kommt aus dem Surface Cache und reagiert langsamer als der erste Sprung.
-- „Ohne zeitliche Glättung“ ist möglich, aber sichtbar unruhiger. Sonden und Bild werden über je 0,1 s geglättet;
+- „Ohne zeitliche Glättung“ ist möglich, aber sichtbar unruhiger. Sonden (in Ruhe 0,3 s) und Bild werden über je 0,1 s geglättet;
   Lichtänderungen kommen entsprechend verzögert an, in den äußeren Stufen langsamer.

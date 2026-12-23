@@ -557,6 +557,42 @@ void main(uint3 id : SV_DispatchThreadID)
     });
 }
 
+void TestRadianceCascadesCalm(test::TestContext& ctx)
+{
+    using Calm = engine::renderer::addons::radiance_cascades::RadianceCascadesCalm;
+    constexpr float dt = 0.01f, fast = 0.1f, slow = 0.3f;
+    // One probe as the shader keeps it: a weighted sum, one unit of rays per frame.
+    const auto follow = [&](Calm calm, float slowTime, uint32_t settle, uint32_t frames)
+    {
+        float light = 0.f, weight = 0.f;
+        const auto step = [&](uint64_t scene, float target)
+        {
+            const float old = weight * calm.Decay(scene, dt, fast, slowTime);
+            weight = old + 1.f;
+            light = (light * old + target) / weight;
+        };
+        for (uint32_t i = 0; i < settle; ++i) step(1u, 0.f);
+        for (uint32_t i = 0; i < frames; ++i) step(2u + i, 1.f);   // moves in every frame
+        return light;
+    };
+    // A change after a long rest arrives as fast as with the short time alone.
+    for (uint32_t frames : { 1u, 5u, 10u, 30u })
+        CHECK(ctx, std::abs(follow({}, slow, 1000u, frames) - follow({}, fast, 1000u, frames)) < 0.03f);
+
+    Calm calm;
+    const float quick = std::exp(-dt / fast), long_ = std::exp(-dt / slow);
+    for (uint32_t i = 0; i < 45u; ++i)
+        CHECK(ctx, calm.Decay(7u, dt, fast, slow) == quick);
+    for (uint32_t i = 0; i < 10u; ++i) (void)calm.Decay(7u, dt, fast, slow);
+    CHECK(ctx, calm.Decay(7u, dt, fast, slow) == long_);
+    CHECK(ctx, std::abs(calm.Decay(8u, dt, fast, slow) - quick * fast / slow) < 1e-6f);
+    CHECK(ctx, calm.Decay(8u, dt, fast, slow) == quick);
+    // Without a longer time nothing changes.
+    calm = {};
+    for (uint32_t i = 0; i < 200u; ++i)
+        CHECK(ctx, calm.Decay(7u, dt, fast, 0.f) == quick);
+}
+
 void TestSurfaceCacheReuse(test::TestContext& ctx)
 {
     using Reuse = engine::renderer::addons::surface_cache::SurfaceCacheReuse;
@@ -7334,6 +7370,7 @@ int RunGiTests()
          .Add("Scene BVH timings (1000 / 10000 instances)", TestSceneBvhTimings)
          .Add("Surface cache shaders compile for DX11 and Vulkan", TestSurfaceCacheShadersCompile)
          .Add("Surface cache: world-space reuse and invalidation", TestSurfaceCacheReuse)
+         .Add("Radiance cascades: longer average while the scene rests", TestRadianceCascadesCalm)
          .Add("Surface cache: light changes and packed prefix", TestCacheLightChanges)
          .Add("Surface cache: partition keys and occlusion history at every scale", TestScPartition)
          .Add("Surface cache: bounded hit refresh and rotation", TestScRayDistribution)
