@@ -801,10 +801,13 @@ float KromEvaluateLightShadow(uint shadowIndex, GpuLightData light, float type, 
                 const float3 originToLight = originToCentre + (side * c + upward * s) * r;
                 const float rayLength = length(originToLight);
                 const float tMax = rayLength - min(lightMargin, 0.5f * rayLength);
-                float hitDistance;
-                if (rayLength > 1e-4f &&
-                    TraceShadowBothFaces(origin, originToLight / rayLength, 0.0f, tMax, rayTlasNodeCount,
-                                         nearest, hitDistance, rayStats))
+                float hitDistance = 0.0f;
+                // Not one condition: FXC evaluates both sides of &&, and a zero length is a NaN ray.
+                bool hitCaster = false;
+                [branch] if (rayLength > 1e-4f)
+                    hitCaster = TraceShadowBothFaces(origin, originToLight / rayLength, 0.0f, tMax, rayTlasNodeCount,
+                                                     nearest, hitDistance, rayStats);
+                if (hitCaster)
                 {
                     blocked += 1.0f;
                     penumbra += 2.0f * lightRadius * hitDistance / max(rayLength - hitDistance, 1e-3f);

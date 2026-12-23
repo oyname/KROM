@@ -785,7 +785,11 @@ void main(uint3 dtid : SV_DispatchThreadID)
             [branch] if (ScNeedsSegment(origin - hp, n, way, bucket, candidate.w, gather))
             {
                 const float span = length(way);
-                [branch] if (span > 1e-4f && TraceAny(hpo, way / span, 0.0f, span, scTlasNodeCount, stats))
+                // Not one condition: FXC evaluates both sides of &&, and way / 0 is a NaN ray.
+                bool parted = false;
+                [branch] if (span > 1e-4f)
+                    parted = TraceAny(hpo, way / span, 0.0f, span, scTlasNodeCount, stats);
+                [branch] if (parted)
                 {
                     partitioned = true;
                     const uint level = ScLevel(hp);
@@ -800,8 +804,12 @@ void main(uint3 dtid : SV_DispatchThreadID)
                         [branch] if (ScNeedsSegment(origin - hp, n, next, bucket, other.w, gather))
                         {
                             const float distToOther = length(next);
-                            if (distToOther > 1e-4f && TraceAny(hpo, next / distToOther, 0.0f, distToOther, scTlasNodeCount, stats))
-                                hitSlot = SC_NONE;
+                            // Nested for the same reason: no NaN ray.
+                            [branch] if (distToOther > 1e-4f)
+                            {
+                                if (TraceAny(hpo, next / distToOther, 0.0f, distToOther, scTlasNodeCount, stats))
+                                    hitSlot = SC_NONE;
+                            }
                         }
                     }
                 }
@@ -1027,7 +1035,10 @@ void main(uint3 dtid : SV_DispatchThreadID)
             TraceHit wall;
             // Geometry alone: which cells a wall parts does not hang on the holes in a fence.
             gBvhIgnoreAlpha = true;
-            const bool blocked = dist > 1e-4f && TraceClosest(from, toOther / dist, 0.0f, dist, scTlasNodeCount, wall, stats);
+            // Not one condition: FXC evaluates both sides of &&, and toOther / 0 is a NaN ray.
+            bool blocked = false;
+            [branch] if (dist > 1e-4f)
+                blocked = TraceClosest(from, toOther / dist, 0.0f, dist, scTlasNodeCount, wall, stats);
             if (blocked)
             {
                 // A wall is only what parts the cell over its whole width. The
