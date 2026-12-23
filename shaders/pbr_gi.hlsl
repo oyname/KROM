@@ -35,8 +35,8 @@ static const uint GI_FLAG_ENABLED = 1u;
 
 // Far shadows of the sun (shaders/surface_cache_far_shadow.hlsl): beyond the
 // shadow distance of the cascades a ray through the scene BVH. Full resolution
-// on TexSlots::FarShadow, r = visibility (already faded in and weighted with
-// the shadow strength), g = view depth. Bit 1 of giFlags; bits
+// on TexSlots::FarShadow, r = visibility (weighted with the shadow
+// strength, not faded in: KromFadeSunShadow does that), g = view depth. Bit 1 of giFlags; bits
 // 8..15 the light. Independent of GI_FLAG_ENABLED (the GI may be off for the
 // image while the cache keeps tracing).
 Texture2D farShadowTex : register(t22);

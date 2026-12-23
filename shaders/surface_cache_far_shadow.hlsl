@@ -11,15 +11,19 @@
 // a door a few pixels wide seen from 50 m showed the lit wall around it
 // instead of the room behind it.
 // Rays only where the cascades fade out (the last kKromShadowFadeBand of the
-// shadow distance) or beyond them; everything nearer costs a depth load.
+// shadow distance, and a margin before it) or beyond them; everything nearer
+// costs a depth load.
 //
-// Output (RG16F): r = visibility of the sun, already weighted with the fade-in
-// and the light's shadow strength (1 = lit: in front of the fade band, for the
-// sky and wherever this pass did not run); g = view depth (0 = sky).
+// Output (RG16F): r = visibility of the sun, weighted with the light's shadow
+// strength but not with the fade-in, which the material applies in full
+// precision (KromFadeSunShadow, shaders/shadow_csm_lookup.hlsl); 1 = lit: in
+// front of the fade band, for the sky and wherever this pass did not run;
+// g = view depth (0 = sky).
 // =============================================================================
 
 #include "scene_bvh_trace.hlsl"
 #include "surface_cache_common.hlsl"
+#include "shadow_csm_lookup.hlsl"
 
 #ifdef SC_APPLY_MSAA
 Texture2DMS<float> tFarDepth : register(t8);
@@ -31,9 +35,6 @@ Texture2D<float>   tFarDepth : register(t8);
 // bit 1 far shadows on, bits 8..15 the index of their light.
 static const uint SC_SHADE_FLAG_FAR_SHADOW = 1u << 1u;
 static const uint SC_SHADE_FAR_LIGHT_SHIFT = 8u;
-// As kKromShadowFadeBand (shaders/shadow_csm_lookup.hlsl): the cascades fade
-// out over this part of the shadow distance, the far shadow fades in.
-static const float SC_FAR_FADE_BAND = 0.1f;
 
 static int2 gFarDepthSize;
 
@@ -105,9 +106,7 @@ float2 main(float4 pos : SV_POSITION) : SV_Target
     const float strength = saturate(scFarShadowStrength);
     if (strength <= 0.0f || shadowDistance <= 0.0f)
         return float2(1.0f, viewDepth);
-    const float shadowEnd = max(min(farPlane, shadowDistance), 1e-3f);
-    const float fade = saturate((viewDepth - shadowEnd * (1.0f - SC_FAR_FADE_BAND)) / (shadowEnd * SC_FAR_FADE_BAND));
-    if (fade <= 0.0f)
+    if (KromShadowFadePosition(viewDepth, shadowDistance) <= -kKromShadowFadeMargin)
         return float2(1.0f, viewDepth);
 
     const float3 L = normalize(-lights[lightIndex].positionWS.xyz);
@@ -121,5 +120,5 @@ float2 main(float4 pos : SV_POSITION) : SV_Target
         TraceStats stats = TraceStatsZero();
         occluded = TraceShadow(P + n * offset, L, 0.0f, 1e30f, scTlasNodeCount, stats);
     }
-    return float2(occluded ? 1.0f - fade * strength : 1.0f, viewDepth);
+    return float2(occluded ? 1.0f - strength : 1.0f, viewDepth);
 }

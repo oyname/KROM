@@ -922,6 +922,9 @@ LocalProbeIBL localProbes;
 
     #if !defined(KROM_SHADOWS_NONE)
         gKromShadowToLight = L;
+        // Without an entry (seen from beyond its shadow distance) the sun has no
+        // cascades, only the far shadow.
+        float sunShadowFade = 1.0f;
         if (!(debugFlags & DBG_DISABLE_SHADOWS) && shadowLightCount > 0u && type < 2.5f)
         {
             // Each branch below only picks the shadow view; the filter runs once
@@ -1042,10 +1045,12 @@ LocalProbeIBL localProbes;
                                                            shadowViewRect[firstViewIndex]);
                 }
                 shadowBiasSel = shadowLightMeta[shadowIndex].y;
-                // Directional shadows fade out over the last part of the shadow
-                // distance instead of ending in a hard line.
-                shadowStrengthSel = shadowLightMeta[shadowIndex].w *
-                    (type < 0.5f ? 1.0f - KromShadowDistanceFade(IN.positionWS, shadowLightExtra[shadowIndex].z) : 1.0f);
+                shadowStrengthSel = shadowLightMeta[shadowIndex].w;
+                if (type < 0.5f)
+                {
+                    sunShadowFade = KromShadowDistanceFade(IN.positionWS, shadowLightExtra[shadowIndex].z);
+                    shadowStrengthSel = KromCascadeStrength(IN.positionWS, shadowLightExtra[shadowIndex].z, shadowStrengthSel);
+                }
                 KromSelectShadowFilterFromFrame(shadowIndex);
                 break;
             }
@@ -1080,10 +1085,11 @@ LocalProbeIBL localProbes;
                 }
             }
         }
-        // Far shadow: the cascades fade out by strength * fade, the far shadow
-        // fades in by it, so the occlusions add up (1 - visibility each).
-        if (i + 1u == farShadowLightPlusOne)
-            shadowVisibility = saturate(shadowVisibility + farShadowVisibility - 1.0f);
+        // Over the last part of the shadow distance the cascades hand over to the
+        // far shadow (or to no shadow without one) instead of ending in a hard line.
+        if (type < 0.5f)
+            shadowVisibility = KromFadeSunShadow(shadowVisibility,
+                i + 1u == farShadowLightPlusOne ? farShadowVisibility : 1.0f, sunShadowFade);
         // Contact shadows multiply onto the shadow map of the main light only.
         if (i + 1u == contactShadowLightPlusOne && !(debugFlags & DBG_DISABLE_SHADOWS))
             shadowVisibility *= contactShadowFactor;
