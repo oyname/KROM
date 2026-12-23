@@ -7,7 +7,6 @@
 #include <fstream>
 #include <vector>
 #ifdef _WIN32
-#   include <process.h>
 #   include <windows.h>
 #   include <fileapi.h>
 #endif
@@ -113,8 +112,7 @@ bool CompileToSpirvWithTool(const assets::ShaderAsset& asset,
     if (asset.sourceLanguage == assets::ShaderSourceLanguage::HLSL)
         args.push_back(L"-D");
     args.push_back(srcW.c_str());
-    args.push_back(nullptr);
-    rc = _wspawnv(_P_WAIT, toolW.c_str(), args.data());
+    rc = RunShaderToolProcess(args);
 #else
     std::string command = "\"" + PathToUtf8(toolPath) + "\" -V --target-env vulkan1.2 -e \"" + entryPoint + "\" -o \"" + PathToUtf8(spvPath) + "\" ";
     if (asset.sourceLanguage == assets::ShaderSourceLanguage::HLSL)

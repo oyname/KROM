@@ -10,6 +10,17 @@
 #include "platform/IFilesystem.hpp"
 #include "platform/IPlatformTiming.hpp"
 #include "platform/NullPlatform.hpp"
+#if defined(_WIN32)
+#include "../src/renderer/ShaderCompilerInternal.hpp"
+#include <atomic>
+#include <iterator>
+#include <thread>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shellapi.h>
+#endif
 
 using namespace engine::platform;
 
@@ -202,6 +213,90 @@ static void TestStdTiming(test::TestContext& ctx)
     CHECK(ctx, t.GetRawTimestampSeconds() >= t.GetTimeSeconds());
 }
 
+#if defined(_WIN32)
+// ==========================================================================
+// RunShaderToolProcess - the test program starts itself as the tool
+// ==========================================================================
+static constexpr const wchar_t* kToolArguments[] = {
+    L"--tool-process-arguments", L"-D", L"NAME=1", L"", L"C:\\with space\\", L"say \"hi\"",
+    L"back\\\"slash", L"C:\\Gr\u00F6\u00DFe\\\u65E5.hlsl", L"tab\there"};
+static constexpr int kToolExitCode = 7;
+
+static std::wstring TestProgramPath()
+{
+    std::wstring path(32768u, L'\0');
+    path.resize(::GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size())));
+    return path;
+}
+
+static int RunSelfAsTool(const wchar_t* mode)
+{
+    const std::wstring program = TestProgramPath();
+    return engine::renderer::internal::RunShaderToolProcess({program.c_str(), mode});
+}
+
+int RunToolProcessChild(const char* mode)
+{
+    const std::string_view name(mode);
+    if (name == "--tool-process-arguments")
+    {
+        int count = 0;
+        wchar_t** arguments = ::CommandLineToArgvW(::GetCommandLineW(), &count);
+        bool same = arguments && count == static_cast<int>(std::size(kToolArguments)) + 1;
+        for (int i = 1; same && i < count; ++i)
+            same = std::wstring_view(arguments[i]) == kToolArguments[i - 1];
+        ::LocalFree(arguments);
+        return same ? kToolExitCode : 1;
+    }
+    if (name == "--tool-process-host") // started without a console
+        return ::GetConsoleCP() == 0u ? RunSelfAsTool(L"--tool-process-window") : 2;
+    if (name == "--tool-process-window")
+        return ::IsWindowVisible(::GetConsoleWindow()) ? 1 : kToolExitCode;
+    return 3;
+}
+
+static void TestToolProcessArguments(test::TestContext& ctx)
+{
+    const std::wstring program = TestProgramPath();
+    std::vector<const wchar_t*> arguments = {program.c_str()};
+    arguments.insert(arguments.end(), std::begin(kToolArguments), std::end(kToolArguments));
+
+    std::atomic<int> succeeded{0};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 4; ++t)
+        threads.emplace_back([&] {
+            for (int i = 0; i < 4; ++i)
+                if (engine::renderer::internal::RunShaderToolProcess(arguments) == kToolExitCode)
+                    ++succeeded;
+        });
+    for (std::thread& thread : threads)
+        thread.join();
+    CHECK_EQ(ctx, succeeded.load(), 16);
+    CHECK_EQ(ctx, engine::renderer::internal::RunShaderToolProcess({L"Z:\\missing\\tool.exe"}), -1);
+}
+
+// The editor has no console: a tool it starts must not open a window.
+static void TestToolProcessOpensNoWindow(test::TestContext& ctx)
+{
+    const std::wstring program = TestProgramPath();
+    std::wstring commandLine = L"\"" + program + L"\" --tool-process-host";
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process{};
+    const bool started = ::CreateProcessW(program.c_str(), commandLine.data(), nullptr, nullptr, FALSE,
+                                          DETACHED_PROCESS, nullptr, nullptr, &startup, &process) != FALSE;
+    CHECK(ctx, started);
+    if (!started)
+        return;
+    ::WaitForSingleObject(process.hProcess, INFINITE);
+    DWORD exitCode = 0u;
+    ::GetExitCodeProcess(process.hProcess, &exitCode);
+    ::CloseHandle(process.hThread);
+    ::CloseHandle(process.hProcess);
+    CHECK_EQ(ctx, static_cast<int>(exitCode), kToolExitCode);
+}
+#endif
+
 // ==========================================================================
 // Run all platform tests
 // ==========================================================================
@@ -219,6 +314,11 @@ int RunPlatformTests()
         .Add("NullTiming",                   TestNullTiming)
         .Add("FixedTiming deterministic",    TestFixedTiming)
         .Add("StdTiming sanity",             TestStdTiming);
+#if defined(_WIN32)
+    suite
+        .Add("Shader tool process arguments", TestToolProcessArguments)
+        .Add("Shader tool process no window", TestToolProcessOpensNoWindow);
+#endif
 
     return suite.Run();
 }
