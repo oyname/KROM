@@ -10,6 +10,7 @@
 #include "addons/gtao/GtaoPass.hpp"
 #include "addons/editor/EditorAnimationWindow.hpp"
 #include "addons/editor/EditorAssetBrowser.hpp"
+#include "addons/editor/EditorThumbnailCache.hpp"
 #include "addons/editor/EditorCommands.hpp"
 #include "addons/editor/EditorLocalization.hpp"
 #include "addons/editor/EditorMaterialLibrary.hpp"
@@ -2131,6 +2132,149 @@ struct EditorLoadingSmokeTest final : IAppScene
     }
     bool Build(AppSceneContext&) override { return true; }
 
+    // --asset-thumbnails: preview images while their shaders still compile. The
+    // project is new, so its shader cache is empty and every variant is missing.
+    bool assetThumbnails = false;
+    int thumbnailStage = 0;
+    bool thumbnailSceneSwitched = false;
+    std::chrono::steady_clock::time_point thumbnailStarted{};
+    std::chrono::steady_clock::time_point thumbnailLastCompile{};
+    static constexpr uint64_t kThumbnailTestStamp = 77u;
+
+    static void WriteThumbnailTestAssets(const std::filesystem::path& root)
+    {
+        const auto materials = root / "Assets/Materials";
+        const auto shaders = root / "Assets/Shader";
+        std::filesystem::create_directories(materials);
+        std::filesystem::create_directories(shaders);
+        std::ofstream(materials / "gone.mat") << "template pbr-lit\nalphaMode mask\nbaseColorFactor 1 1 1 1\n";
+        std::ofstream(materials / "lit.mat") << "template legacy-lit\nbaseColorFactor 0 1 0.3 1\n";
+        std::ofstream(materials / "pbr.mat") << "template pbr-lit\nbaseColorFactor 1 0.4 0.1 1\n";
+        std::ofstream(materials / "unlit.mat") << "template unlit\nbaseColorFactor 0.2 0.4 1 1\n";
+        std::ofstream(materials / "black.mat") << "template unlit\nbaseColorFactor 0 0 0 1\n";
+        std::ofstream(materials / "broken.mat") <<
+            "template custom\nvertex Shader/broken.vs.hlsl\nfragment Shader/broken.ps.hlsl\n";
+        std::filesystem::copy_file(PathFromUtf8(KROM_SOURCE_DIR) / "shaders/quad_unlit.vs.hlsl", shaders / "broken.vs.hlsl");
+        std::ofstream(shaders / "broken.ps.hlsl") <<
+            "float4 main() : SV_Target { return this_function_does_not_exist(); }\n";
+        std::filesystem::copy_file(
+            PathFromUtf8(KROM_SOURCE_DIR) / "projects/DemoProject/Assets/Models/wuerfel.glb", materials / "cube.glb");
+    }
+
+    bool UpdateAssetThumbnails(AppSceneContext& context)
+    {
+        using namespace renderer::addons::editor;
+        auto& ui = *app.m_editorFrameCtx;
+        auto& thumbnails = ui.state.assetBrowser->assetPreviewThumbnails;
+        const auto& runtime = context.renderLoop.GetRenderSystem().GetShaderRuntime();
+        const auto pathOf = [&](const char* name) { return app.m_projectRoot / "Assets/Materials" / name; };
+        const auto keyOf = [&](const char* name) { return PathToGenericUtf8(pathOf(name).lexically_normal()); };
+        const auto queue = [&](const char* name) {
+            auto& thumb = thumbnails[keyOf(name)];
+            thumb.kind = std::string_view(name).ends_with(".glb") ? AssetBrowserState::PreviewKind::Model
+                                                                  : AssetBrowserState::PreviewKind::Material;
+            thumb.fileStamp = kThumbnailTestStamp;
+            thumb.status = AssetBrowserState::PreviewStatus::Queued;
+        };
+        const auto isCached = [&](const char* name) {
+            return std::filesystem::exists(ThumbnailCacheFile(app.m_projectRoot, std::string("Materials/") + name));
+        };
+        constexpr const char* kAll[] = {"lit.mat", "pbr.mat", "unlit.mat", "black.mat", "cube.glb", "broken.mat"};
+        const auto now = std::chrono::steady_clock::now();
+        const bool pending = runtime.HasPendingShaderCompiles();
+        const auto finish = [&] { context.renderLoop.GetWindow()->RequestClose(); return true; };
+
+        if (thumbnailStage == 0)
+        {
+            // Nothing else compiles any more: only the preview asks for its variants.
+            if (frames < 10 || pending)
+                return true;
+            queue("gone.mat");
+            thumbnailStarted = now;
+            thumbnailStage = 1;
+            return true;
+        }
+        if (thumbnailStage == 1)
+        {
+            if (!pending)
+            {
+                if (now - thumbnailStarted < std::chrono::seconds(10))
+                    return true;
+                Check(false, "the preview material asks for a missing shader variant");
+                return finish();
+            }
+            Check(thumbnails.at(keyOf("gone.mat")).status == AssetBrowserState::PreviewStatus::Rendering,
+                  "a thumbnail without its shader is not ready");
+            std::filesystem::remove(pathOf("gone.mat"));
+            for (const char* name : kAll)
+                queue(name);
+            thumbnailStarted = thumbnailLastCompile = now;
+            thumbnailStage = 2;
+            return true;
+        }
+        if (thumbnailStage == 2)
+        {
+            bool open = false;
+            bool rendering = false;
+            for (const char* name : kAll)
+            {
+                const auto status = thumbnails.at(keyOf(name)).status;
+                rendering = rendering || status == AssetBrowserState::PreviewStatus::Rendering;
+                open = open || (status != AssetBrowserState::PreviewStatus::Ready &&
+                                status != AssetBrowserState::PreviewStatus::Failed);
+            }
+            if (rendering && pending && !thumbnailSceneSwitched)
+            {
+                thumbnailSceneSwitched = true;
+                Check(Switch("Two"), "switch the scene while a thumbnail waits");
+            }
+            // Compiling takes minutes at worst; without it a queue of six is done at once.
+            if (pending || app.m_editorFrameCtx->sceneLoadActive)
+                thumbnailLastCompile = now;
+            if (open && now - thumbnailLastCompile < std::chrono::seconds(10) &&
+                now - thumbnailStarted < std::chrono::seconds(300))
+                return true;
+            Check(!open, "no thumbnail stays grey");
+            std::printf("THUMBNAILS done after %.1f s\n", std::chrono::duration<double>(now - thumbnailStarted).count());
+            thumbnailStage = 3;
+            thumbnailStarted = now;
+            frames = 1000;
+            return true;
+        }
+        if (frames < 1005) // The images are saved in the frame after the render.
+            return true;
+        Check(thumbnailSceneSwitched, "the scene was switched while a thumbnail waited");
+        renderer::IDevice* device = context.renderLoop.GetRenderSystem().GetDevice();
+        for (const char* name : kAll)
+        {
+            const auto& thumb = thumbnails.at(keyOf(name));
+            const std::string label(name);
+            if (label == "broken.mat")
+            {
+                Check(thumb.status == AssetBrowserState::PreviewStatus::Failed, "a shader that does not compile ends as failed");
+                Check(!isCached(name), "a failed thumbnail is not saved");
+                continue;
+            }
+            Check(thumb.status == AssetBrowserState::PreviewStatus::Ready, (label + " is ready").c_str());
+            Check(isCached(name), (label + " is saved").c_str());
+            std::vector<uint8_t> pixels;
+            uint32_t width = 0u;
+            uint32_t height = 0u;
+            const bool read = device->ReadTexturePixels(thumb.gpuTexture, pixels, width, height);
+            uint8_t brightest = 0u;
+            for (size_t i = 0u; i < pixels.size(); ++i)
+                if (i % 4u != 3u)
+                    brightest = std::max(brightest, pixels[i]);
+            std::printf("THUMBNAIL %s brightest=%u\n", name, brightest);
+            if (label != "black.mat")
+                Check(read && brightest > 60u, (label + " shows the asset").c_str());
+        }
+        Check(thumbnails.at(keyOf("gone.mat")).status == AssetBrowserState::PreviewStatus::Empty,
+              "a deleted asset leaves the queue");
+        Check(!isCached("gone.mat"), "a deleted asset is not saved");
+        return finish();
+    }
+
     // --dock-drag: Hierarchie-Panel im vollstaendigen Editor am Dock-Reiter herausziehen.
     bool dockDrag = false;
     ImVec2 dockGrab{};
@@ -3799,6 +3943,7 @@ struct EditorLoadingSmokeTest final : IAppScene
             return true;
         }
         if (materialUi) return UpdateMaterialUi(context);
+        if (assetThumbnails) return UpdateAssetThumbnails(context);
         if (animationUi) return UpdateAnimationUi(context);
         if (playUi) return UpdatePlayUi(context);
         if (!reloadProject.empty()) return UpdateScriptReload(context);
@@ -3883,6 +4028,8 @@ struct EditorLoadingSmokeTest final : IAppScene
                 {"name":"Thumbnail Emitter","parentIndex":-1,"particleEmitter":{"playing":true,"burstCount":10}}
             ]})";
         }
+        if (assetThumbnails)
+            WriteThumbnailTestAssets(root);
         if (!reloadProject.empty())
         {
             reloadRoot = root;
@@ -4152,6 +4299,7 @@ int main(int argc, char** argv)
     test.dockDrag = argc > 1 && std::string_view(argv[1]) == "--dock-drag";
     test.detachedWindow = argc > 1 && std::string_view(argv[1]) == "--detached-window";
     test.materialUi = argc > 1 && std::string_view(argv[1]) == "--material-ui";
+    test.assetThumbnails = argc > 1 && std::string_view(argv[1]) == "--asset-thumbnails";
     test.playUi = argc > 1 && std::string_view(argv[1]) == "--play-ui";
     test.animationUi = argc > 1 && std::string_view(argv[1]) == "--animation-ui";
     test.settingsUi = argc > 1 && std::string_view(argv[1]) == "--settings-ui";

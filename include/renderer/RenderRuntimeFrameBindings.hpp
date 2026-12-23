@@ -14,6 +14,7 @@ struct FrameGraphRuntimeBindings
     FrameGraphMaterialBindings material{};
     OpaqueCpuTimings opaqueCpu{};
     ShadowDrawStats shadowPass{};
+    SceneDrawCounts sceneDraws{};
 };
 
 } // namespace engine::renderer

@@ -1,4 +1,5 @@
 #include "addons/animation/AnimationComponents.hpp"
+#include "addons/animation/SkinningSystem.hpp"
 #include "TestFramework.hpp"
 #include <limits>
 
@@ -40,6 +41,7 @@
 
 #include "addons/editor/EditorThumbnailCache.hpp"
 #include "addons/editor/EditorThumbnailFraming.hpp"
+#include "addons/editor/EditorThumbnailRender.hpp"
 
 #include "addons/audio/AudioComponents.hpp"
 
@@ -1507,6 +1509,48 @@ static void TestDuplicateAndComponentClipboard(test::TestContext& ctx)
 
 
 
+// A thumbnail is only ready when no shader is pending and its objects were drawn.
+static void TestAssetThumbnailRenderOutcome(test::TestContext& ctx)
+{
+    using renderer::OffscreenRenderResult;
+    const auto result = [](bool pending, uint32_t drawn, uint32_t skipped) {
+        OffscreenRenderResult out{};
+        out.rendered = true;
+        out.shadersPending = pending;
+        out.draws = {drawn, skipped};
+        return out;
+    };
+
+    // Compiling can take any number of frames and does not use up the retries,
+    // also when a fallback variant was drawn meanwhile.
+    uint32_t renders = 0u;
+    for (int i = 0; i < 100; ++i)
+    {
+        CHECK(ctx, EvaluateThumbnailRender(result(true, 0u, 1u), true, renders) == ThumbnailOutcome::Retry);
+        CHECK(ctx, EvaluateThumbnailRender(result(true, 1u, 0u), true, renders) == ThumbnailOutcome::Retry);
+        CHECK(ctx, EvaluateThumbnailRender(OffscreenRenderResult{}, true, renders) == ThumbnailOutcome::Retry);
+    }
+    CHECK_EQ(ctx, renders, 0u);
+    CHECK(ctx, EvaluateThumbnailRender(result(false, 1u, 0u), true, renders) == ThumbnailOutcome::Complete);
+
+    // The shader finished in the same frame, after the view had skipped it.
+    CHECK(ctx, EvaluateThumbnailRender(result(false, 0u, 1u), true, renders) == ThumbnailOutcome::Retry);
+    CHECK(ctx, EvaluateThumbnailRender(result(false, 1u, 0u), true, renders) == ThumbnailOutcome::Complete);
+
+    const auto lastOutcome = [&](const OffscreenRenderResult& repeated) {
+        uint32_t count = 0u;
+        for (uint32_t i = 1u; i < kMaxIncompleteThumbnailRenders; ++i)
+            CHECK(ctx, EvaluateThumbnailRender(repeated, true, count) == ThumbnailOutcome::Retry);
+        return EvaluateThumbnailRender(repeated, true, count);
+    };
+    CHECK(ctx, lastOutcome(result(false, 0u, 1u)) == ThumbnailOutcome::Failed);     // broken shader
+    CHECK(ctx, lastOutcome(result(false, 0u, 0u)) == ThumbnailOutcome::Failed);     // mesh missing
+    CHECK(ctx, lastOutcome(result(false, 3u, 1u)) == ThumbnailOutcome::Incomplete); // one broken part
+
+    // A prefab without meshes has nothing to draw.
+    CHECK(ctx, EvaluateThumbnailRender(result(false, 0u, 0u), false, renders) == ThumbnailOutcome::Complete);
+}
+
 // Vorschaubilder auf der Platte: ein Bild je Asset, Stand, Umbenennen, Aufraeumen.
 
 static void TestAssetThumbnailMeshFraming(test::TestContext& ctx)
@@ -1582,6 +1626,55 @@ static void TestAssetThumbnailMeshFraming(test::TestContext& ctx)
     world.Get<MeshComponent>(root)->visible = false;
     world.Add<ActiveComponent>(child, ActiveComponent{false});
     CHECK(ctx, !FitAssetThumbnailCamera(world, registry, entities, origin, center, eyeOffset));
+}
+
+// Mixamo/Blender rigs: the armature object is scaled by 0.01 and the inverse bind matrices
+// by 100. The model is drawn at full size, so it must be framed like the plain mesh.
+static void TestAssetThumbnailSkinnedFraming(test::TestContext& ctx)
+{
+    auto meta = CreateEditorCommandsRegistry();
+    RegisterMeshRendererComponents(meta);
+    RegisterAnimationComponents(meta);
+    World world(meta);
+    assets::AssetRegistry registry;
+    auto asset = std::make_unique<assets::MeshAsset>();
+    asset->submeshes.emplace_back().positions = {-0.75f, 0.f, -0.75f, 0.75f, 4.5f, 0.75f};
+    const auto mesh = registry.GetOrAddMesh("thumbnail-rigged-column", std::move(asset));
+    auto skeleton = std::make_unique<assets::SkeletonAsset>();
+    auto& bone = skeleton->bones.emplace_back();
+    bone.name = "Hips";
+    bone.inverseBindMatrix = math::Mat4::Scaling(math::Vec3{100.f, 100.f, 100.f});
+    const SkeletonHandle skeletonHandle = registry.skeletons.Add(std::move(skeleton));
+
+    const auto add = [&](const char* name, EntityID parent) {
+        const EntityID entity = world.CreateEntity();
+        world.Add<NameComponent>(entity).name = name;
+        world.Add<TransformComponent>(entity);
+        world.Add<WorldTransformComponent>(entity);
+        if (parent.IsValid())
+            world.Add<ParentComponent>(entity, ParentComponent{parent});
+        return entity;
+    };
+    const EntityID armature = add("Armature", NULL_ENTITY);
+    world.Get<TransformComponent>(armature)->localScale = {0.01f, 0.01f, 0.01f};
+    (void)add("Hips", armature);
+    const EntityID body = add("Body", armature);
+    world.Add<MeshComponent>(body, MeshComponent{mesh});
+    world.Add<engine::SkinComponent>(body).skeleton = skeletonHandle;
+    const EntityID plain = add("Plain", NULL_ENTITY);
+    world.Add<MeshComponent>(plain, MeshComponent{mesh});
+
+    TransformSystem transforms;
+    transforms.Update(world);
+    renderer::null_backend::NullDevice device;
+    engine::addons::animation::SkinningSystem skinning(device, &registry);
+    skinning.Upload(world);
+
+    math::Vec3 center{}, eye{}, plainCenter{}, plainEye{};
+    CHECK(ctx, FitAssetThumbnailCamera(world, registry, std::vector<EntityID>{plain}, {}, plainCenter, plainEye));
+    CHECK(ctx, FitAssetThumbnailCamera(world, registry, std::vector<EntityID>{armature, body}, {}, center, eye));
+    CHECK(ctx, (center - plainCenter).Length() < 0.01f);
+    CHECK(ctx, (eye - plainEye).Length() < 0.01f);
 }
 
 static std::string ReadWholeFile(const std::filesystem::path& path)
@@ -1780,12 +1873,13 @@ static void TestThumbnailDiskCache(test::TestContext& ctx)
 
 
 
-    // Old lighting and camera settings are invalid even when the source asset did not change.
+    // Old lighting and camera settings and images saved before their shaders were
+    // compiled are invalid even when the source asset did not change.
     for (const char* path : {"Materials/rot.mat", "tower.prefab", "tower.glb", "tower.gltf"})
     {
         CHECK(ctx, SaveCachedThumbnail(project, path, 111u, 4u, 4u, pixels));
         std::fstream old(ThumbnailCacheFile(project, path), std::ios::binary | std::ios::in | std::ios::out);
-        const uint32_t oldVersion = std::string_view(path) == "tower.prefab" ? 5u : 3u;
+        const uint32_t oldVersion = std::string_view(path).starts_with("tower") ? 6u : 5u;
         old.seekp(4);
         old.write(reinterpret_cast<const char*>(&oldVersion), sizeof(oldVersion));
         old.close();
@@ -7361,7 +7455,9 @@ int RunEditorCommandTests()
     suite.Add("Thumbnail disk cache", TestThumbnailDiskCache);
     suite.Add("Asset references follow moves, fragments, folders and nested JSON", TestAssetReferenceRelocation);
     suite.Add("Asset move, rename and delete are undoable with UTF-8 names and conflicts", TestAssetFileHistory);
+    suite.Add("Asset thumbnail render outcome", TestAssetThumbnailRenderOutcome);
     suite.Add("Asset thumbnail fits mesh geometry and hierarchy", TestAssetThumbnailMeshFraming);
+    suite.Add("Asset thumbnail fits a skinned mesh where its bones draw it", TestAssetThumbnailSkinnedFraming);
 
     suite.Add("Particle prefab live link survives snapshots", TestParticlePrefabLiveLink);
     suite.Add("Particle curve and gradient widgets: set, drag, remove", TestParticleCurveWidgets);
