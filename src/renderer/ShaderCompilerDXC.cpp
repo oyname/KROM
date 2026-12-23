@@ -9,7 +9,6 @@
 #include <fstream>
 #include <vector>
 #ifdef _WIN32
-#   include <process.h>
 #   include <windows.h>
 #   include <fileapi.h>
 #else
@@ -156,9 +155,8 @@ bool CompileToDxilWithTool(const assets::ShaderAsset& asset,
         args.push_back(d.c_str());
     }
     args.push_back(srcW.c_str());
-    args.push_back(nullptr);
 
-    const intptr_t rc = _wspawnv(_P_WAIT, toolW.c_str(), args.data());
+    const int rc = RunShaderToolProcess(args);
     if (rc != 0 || !fs::exists(dxilPath))
     {
         SetError(outError, "dxc.exe failed to compile DirectX12 SM6/DXIL artifact");
@@ -294,9 +292,8 @@ args.push_back(L"-fvk-b-shift"); args.push_back(cbShiftW.c_str());  args.push_ba
         args.push_back(d.c_str());
     }
     args.push_back(srcW.c_str());
-    args.push_back(nullptr);
 
-    const intptr_t rc = _wspawnv(_P_WAIT, toolW.c_str(), args.data());
+    const int rc = RunShaderToolProcess(args);
 #else
     std::vector<std::string> arguments = {
         "-T", targetProfile,

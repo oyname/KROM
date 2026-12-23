@@ -23,6 +23,7 @@
 #endif
 #include <cctype>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -125,6 +126,105 @@ bool WriteFileNoInherit(const std::filesystem::path& path, const std::string& co
     const bool ok = std::fwrite(content.data(), 1u, content.size(), file) == content.size();
     return (std::fclose(file) == 0) && ok;
 }
+
+#if defined(_WIN32)
+// Quotes one argument the way the C runtime of the child splits the command line.
+static void AppendQuotedArgument(std::wstring& commandLine, std::wstring_view argument)
+{
+    if (!commandLine.empty())
+        commandLine += L' ';
+    if (!argument.empty() && argument.find_first_of(L" \t\n\v\"") == std::wstring_view::npos)
+    {
+        commandLine += argument;
+        return;
+    }
+    commandLine += L'"';
+    size_t backslashes = 0u;
+    for (const wchar_t ch : argument)
+    {
+        if (ch == L'\\')
+        {
+            ++backslashes;
+            continue;
+        }
+        commandLine.append(ch == L'"' ? backslashes * 2u + 1u : backslashes, L'\\');
+        commandLine += ch;
+        backslashes = 0u;
+    }
+    commandLine.append(backslashes * 2u, L'\\');
+    commandLine += L'"';
+}
+
+int RunShaderToolProcess(const std::vector<const wchar_t*>& arguments)
+{
+    if (arguments.empty())
+        return -1;
+
+    std::wstring commandLine;
+    for (const wchar_t* argument : arguments)
+        AppendQuotedArgument(commandLine, argument);
+
+    // The tool prints its diagnostics to our standard streams. Only those handles are
+    // inherited: many threads compile at once, and any other inheritable handle would
+    // stay open in the tools they start.
+    std::array<HANDLE, 3> streams = {
+        ::GetStdHandle(STD_INPUT_HANDLE), ::GetStdHandle(STD_OUTPUT_HANDLE), ::GetStdHandle(STD_ERROR_HANDLE)};
+    std::vector<HANDLE> inherited; // the list must not contain duplicates
+    for (HANDLE& stream : streams)
+    {
+        DWORD flags = 0u;
+        if (!stream || stream == INVALID_HANDLE_VALUE ||
+            !::GetHandleInformation(stream, &flags) || !(flags & HANDLE_FLAG_INHERIT))
+            stream = nullptr;
+        else if (std::find(inherited.begin(), inherited.end(), stream) == inherited.end())
+            inherited.push_back(stream);
+    }
+
+    STARTUPINFOEXW startup{};
+    startup.StartupInfo.cb = sizeof(startup);
+    std::vector<std::byte> attributeStorage;
+    if (!inherited.empty())
+    {
+        SIZE_T size = 0u;
+        ::InitializeProcThreadAttributeList(nullptr, 1u, 0u, &size);
+        attributeStorage.resize(size);
+        const auto attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributeStorage.data());
+        if (!::InitializeProcThreadAttributeList(attributes, 1u, 0u, &size))
+            return -1;
+        startup.lpAttributeList = attributes;
+        if (!::UpdateProcThreadAttribute(attributes, 0u, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited.data(),
+                                         inherited.size() * sizeof(HANDLE), nullptr, nullptr))
+        {
+            ::DeleteProcThreadAttributeList(attributes);
+            return -1;
+        }
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        startup.StartupInfo.hStdInput = streams[0];
+        startup.StartupInfo.hStdOutput = streams[1];
+        startup.StartupInfo.hStdError = streams[2];
+    }
+
+    // A console program shares its console with the tool, so diagnostics stay visible there.
+    // Without a console Windows would open a new window for every tool.
+    const DWORD windowFlag = ::GetConsoleCP() == 0u ? CREATE_NO_WINDOW : 0u;
+    PROCESS_INFORMATION process{};
+    const BOOL started = ::CreateProcessW(arguments[0], commandLine.data(), nullptr, nullptr,
+                                          inherited.empty() ? FALSE : TRUE,
+                                          EXTENDED_STARTUPINFO_PRESENT | windowFlag,
+                                          nullptr, nullptr, &startup.StartupInfo, &process);
+    if (startup.lpAttributeList)
+        ::DeleteProcThreadAttributeList(startup.lpAttributeList);
+    if (!started)
+        return -1;
+
+    ::CloseHandle(process.hThread);
+    DWORD exitCode = 0u;
+    const bool finished = ::WaitForSingleObject(process.hProcess, INFINITE) == WAIT_OBJECT_0 &&
+                          ::GetExitCodeProcess(process.hProcess, &exitCode);
+    ::CloseHandle(process.hProcess);
+    return finished ? static_cast<int>(exitCode) : -1;
+}
+#endif
 
 void SetError(std::string* outError, const std::string& msg)
 {

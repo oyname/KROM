@@ -48,6 +48,9 @@ int RunPhysicsTests();
 int RunAudioTests();
 #endif
 int RunECSReadPhaseDeathTest(const char* caseName);
+#if defined(_WIN32)
+int RunToolProcessChild(const char* mode);
+#endif
 
 int main(int argc, char** argv)
 {
@@ -62,6 +65,10 @@ int main(int argc, char** argv)
     const char* deathCase = std::getenv("KROM_ECS_DEATH_TEST");
     if (deathCase != nullptr && deathCase[0] != '\0')
         return RunECSReadPhaseDeathTest(deathCase);
+#if defined(_WIN32)
+    if (argc > 1 && std::strncmp(argv[1], "--tool-process-", 15) == 0)
+        return RunToolProcessChild(argv[1]);
+#endif
 #if defined(KROM_TESTS_HAVE_PROBES)
     if (argc > 1 && std::strcmp(argv[1], "--probes") == 0)
         return RunProbeTests();

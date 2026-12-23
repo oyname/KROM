@@ -36,10 +36,15 @@ std::string Hex64(uint64_t value);
 // Eindeutiger Dateiname-Stamm fuer temporaere Compiler-Dateien: contentKey + Prozess + Zaehler.
 // Parallele Kompilierungen (auch identischer Shader) duerfen sich nie eine Datei teilen.
 std::string MakeUniqueTempStem(const std::string& contentKey);
-// Schreibt eine Datei mit NICHT vererbbarem Handle. Wichtig, weil der Compiler per
-// _wspawnv gestartet wird: vererbbare Handles paralleler Threads landen sonst in
-// fremden dxc-Prozessen und sperren deren Temp-Dateien ("von anderem Prozess verwendet").
+// Writes a file through a handle that child processes do not inherit. A process started
+// by another thread would otherwise keep the temporary file open ("used by another process").
 bool WriteFileNoInherit(const std::filesystem::path& path, const std::string& content);
+#ifdef _WIN32
+// Runs a shader tool without opening a console window and waits for it.
+// arguments[0] is the path of the executable; the arguments are quoted here.
+// Returns the exit code, -1 if the process could not be started.
+int RunShaderToolProcess(const std::vector<const wchar_t*>& arguments);
+#endif
 std::string ToLower(std::string s);
 std::string StageToGlslangSuffix(assets::ShaderStage stage);
 std::string StageToToolExtension(assets::ShaderStage stage, assets::ShaderSourceLanguage language);
