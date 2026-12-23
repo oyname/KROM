@@ -48,10 +48,6 @@ struct MaterialGraphShapeNeeds
 [[nodiscard]] uint32_t MaterialGraphOpaqueNodes(const MaterialGraphValues& graph) noexcept;
 [[nodiscard]] MaterialGraphShapeNeeds MaterialGraphShape(const MaterialGraphValues& graph, uint32_t opaque) noexcept;
 
-// Whether the mean colour, emission or metallic share changes with the time.
-// Textures that only move over the surface keep their mean and do not count.
-[[nodiscard]] bool MaterialGraphLightAnimated(const MaterialGraphValues& graph) noexcept;
-
 // Texture slots of the opacity: the graph's own, then the albedo texture.
 inline constexpr int kGraphOpacityAlbedo = static_cast<int>(assets::kMaterialGraphMaxTextures);
 inline constexpr size_t kGraphOpacityTextures = assets::kMaterialGraphMaxTextures + 1u;

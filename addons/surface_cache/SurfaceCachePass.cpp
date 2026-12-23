@@ -9,7 +9,6 @@
 #include "core/Debug.hpp"
 #include "renderer/SceneBindings.hpp"
 #include "renderer/Environment.hpp"
-#include "renderer/MaterialGraphOpacity.hpp"
 #include "renderer/MaterialSystem.hpp"
 #include "renderer/RenderPipelineRecipe.hpp"
 #include "renderer/RenderRuntimeFrameBindings.hpp"
@@ -476,7 +475,7 @@ BufferHandle NextConstants(IDevice& device, SurfaceCacheGpuResources& res, const
         for (BufferHandle& cb : res.constants)
         {
             BufferDesc desc{};
-            desc.byteSize     = 3u * kConstantBufferAlignment;   // SurfaceCacheMaterialConstants is 720 bytes
+            desc.byteSize     = 2u * kConstantBufferAlignment;   // SurfaceCacheConstants is 288 bytes
             desc.type         = BufferType::Constant;
             desc.usage        = ResourceUsage::ConstantBuffer | ResourceUsage::CopyDest;
             desc.access       = MemoryAccess::CpuWrite;
@@ -751,9 +750,8 @@ SurfaceCacheConstants MakeCacheConstants(const SurfaceCacheGpuResources& res, co
     return c;
 }
 
-template<class Constants>
 bool DispatchCache(const rendergraph::RGExecContext& ec, SurfaceCacheGpuResources& res, uint32_t kernel,
-                   const Constants& constants, uint32_t groupsX, uint32_t groupsY = 1u)
+                   const SurfaceCacheConstants& constants, uint32_t groupsX, uint32_t groupsY = 1u)
 {
     const BufferHandle cb = NextConstants(*ec.device, res, &constants, sizeof(constants));
     if (!cb.IsValid() || !res.cachePipelines[kernel].IsValid())
@@ -767,7 +765,6 @@ bool DispatchCache(const rendergraph::RGExecContext& ec, SurfaceCacheGpuResource
 // ─── Radiance cache: material table ─────────────────────────────────────────
 
 using scene_bvh::FindParameter;
-using scene_bvh::kGraphTextureSlots;
 using scene_bvh::MaterialTexture;
 using scene_bvh::ReadFloat;
 
@@ -809,21 +806,19 @@ void UpdateMaterialTable(const rendergraph::RGExecContext& ec, SurfaceCacheGpuRe
     ICommandList& cmd = *ec.cmd;
     uint32_t updates = 0u;
     bool bound = false;
-    const auto update = [&](uint32_t i, bool animated) -> bool
+    for (uint32_t i = 0u; i < table.entries.size() && updates < SurfaceCacheMaterialTable::kUpdatesPerFrame; ++i)
     {
         SurfaceCacheMaterialTable::Entry& entry = table.entries[i];
         const MaterialHandle handle(entry.materialId);
         const uint64_t revision = materials && handle.IsValid() ? materials->GetRevision(handle) : 0u;
-        if (animated ? !entry.animated : !entry.dirty && revision == entry.revision)
-            return true;
-        SurfaceCacheMaterialConstants c{};
+        if (!entry.dirty && revision == entry.revision)
+            continue;
+        SurfaceCacheConstants c{};
         c.materialIndex = i;
         // Unknown material: mid grey, no emission.
         float4Value albedo{ { 0.5f, 0.5f, 0.5f, 0.0f } };
         float4Value emission{ { 0.0f, 0.0f, 0.0f, 0.0f } };
         TextureHandle albedoTex, emissionTex;
-        std::array<TextureHandle, assets::kMaterialGraphMaxTextures> graphTex{};
-        entry.animated = false;
         const MaterialInstance* inst = materials && handle.IsValid() ? materials->GetInstance(handle) : nullptr;
         const MaterialParameterLayout* layout = materials && handle.IsValid() ? materials->GetParameterLayout(handle) : nullptr;
         if (inst && layout)
@@ -834,17 +829,6 @@ void UpdateMaterialTable(const rendergraph::RGExecContext& ec, SurfaceCacheGpuRe
             emission = ReadVec4(*inst, "emissiveFactor", float4Value{ { 0.0f, 0.0f, 0.0f, 0.0f } });
             albedoTex = MaterialTexture(*layout, *inst, TexSlots::Albedo);
             emissionTex = MaterialTexture(*layout, *inst, TexSlots::Emissive);
-            const MaterialGraphValues graph = ReadMaterialGraphValues(*inst);
-            if (graph.NodeCount() > 0)
-            {
-                static_assert(sizeof(graph.nodes) == sizeof(c.graphNodes) && sizeof(graph.uv) == sizeof(c.graphUV));
-                std::memcpy(c.graphOutputs, &graph.outputs, sizeof(c.graphOutputs));
-                std::memcpy(c.graphNodes, graph.nodes.data(), sizeof(c.graphNodes));
-                std::memcpy(c.graphUV, graph.uv.data(), sizeof(c.graphUV));
-                for (size_t k = 0u; k < graphTex.size(); ++k)
-                    graphTex[k] = MaterialTexture(*layout, *inst, kGraphTextureSlots[k]);
-                entry.animated = MaterialGraphLightAnimated(graph);
-            }
         }
         for (int k = 0; k < 3; ++k)
         {
@@ -857,41 +841,21 @@ void UpdateMaterialTable(const rendergraph::RGExecContext& ec, SurfaceCacheGpuRe
         {
             cmd.TransitionResource(table.buffer, ResourceState::ShaderRead, ResourceState::UnorderedAccess);
             cmd.SetUnorderedAccess(0u, table.buffer, ShaderStageMask::Compute);
-            cmd.SetConstantBuffer(CBSlots::PerFrame, bindings.resources.perFrameCB, ShaderStageMask::Compute);
-            cmd.SetSampler(SamplerSlots::LinearWrap, SamplerSlots::LinearWrap, ShaderStageMask::Compute);
             bound = true;
         }
         cmd.SetShaderResource(TexSlots::PassSRV0, albedoTex, ShaderStageMask::Compute);
-        cmd.SetShaderResource(TexSlots::PassSRV2, emissionTex, ShaderStageMask::Compute);
-        for (size_t k = 0u; k < graphTex.size(); ++k)
-            cmd.SetShaderResource(kGraphTextureSlots[k], graphTex[k], ShaderStageMask::Compute);
+        cmd.SetShaderResource(TexSlots::PassSRV1, emissionTex, ShaderStageMask::Compute);
         ++table.revision;
         if (!DispatchCache(ec, res, SurfaceCacheGpuResources::kMaterial, c, 1u))
-            return false;   // leave this entry dirty for the next update
+            break;   // leave this entry dirty for the next update
         entry.revision = revision;
         entry.dirty = false;
         ++updates;
-        return true;
-    };
-    const auto count = static_cast<uint32_t>(table.entries.size());
-    bool ok = true;
-    for (uint32_t i = 0u; i < count && ok && updates < SurfaceCacheMaterialTable::kUpdatesPerFrame; ++i)
-        ok = update(i, false);
-    const uint32_t end = std::min(updates + SurfaceCacheMaterialTable::kAnimatedUpdatesPerFrame,
-                                  SurfaceCacheMaterialTable::kUpdatesPerFrame);
-    const uint32_t first = table.nextAnimated;
-    for (uint32_t n = 0u; n < count && ok && updates < end; ++n)
-    {
-        const uint32_t i = (first + n) % count;
-        ok = update(i, true);
-        table.nextAnimated = i + 1u;
     }
     if (bound)
     {
         cmd.SetShaderResource(TexSlots::PassSRV0, TextureHandle::Invalid(), ShaderStageMask::Compute);
-        cmd.SetShaderResource(TexSlots::PassSRV2, TextureHandle::Invalid(), ShaderStageMask::Compute);
-        for (const uint32_t slot : kGraphTextureSlots)
-            cmd.SetShaderResource(slot, TextureHandle::Invalid(), ShaderStageMask::Compute);
+        cmd.SetShaderResource(TexSlots::PassSRV1, TextureHandle::Invalid(), ShaderStageMask::Compute);
         cmd.SetUnorderedAccess(0u, BufferHandle::Invalid(), ShaderStageMask::Compute);
         cmd.TransitionResource(table.buffer, ResourceState::UnorderedAccess, ResourceState::ShaderRead);
     }

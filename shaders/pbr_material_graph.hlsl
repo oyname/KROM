@@ -22,15 +22,6 @@ cbuffer PerFrame : register(b0)
 static float4 gKromGraphValues[16];
 static float2 gKromGraphMeshUV;
 
-#ifdef KROM_GRAPH_COMPUTE
-// Compute has no screen derivatives. The caller evaluates the graph at the
-// two neighbours of a point first (pass 0 and 1) and at the point last (2);
-// the distance of the texture coordinates then selects the mip.
-static int gKromGraphPass;
-static int gKromGraphNode;
-static float2 gKromGraphPassUV[48];
-#endif
-
 float3 KromGraphSafeNormal(float3 n)
 {
     float len2 = dot(n, n);
@@ -45,7 +36,6 @@ float3 KromGraphNormalStrength(float3 n, float strength)
     return KromGraphSafeNormal(float3(n.xy * float2(abs(strength), strength), max(n.z, 1e-5f)));
 }
 
-#ifndef KROM_GRAPH_COMPUTE
 // Build two UV frames on the same geometric plane. This rotates/mirrors each
 // normal sample into the mesh UV frame before layers with different UVs combine.
 bool KromGraphUVFrame(float2 uv, float3 dp1, float3 dp2, float3 n, out float3 t, out float3 b)
@@ -72,7 +62,6 @@ float3 KromGraphReorientSample(float3 mapN, float2 sampleUV, float2 meshUV, floa
     float3 worldXY = sampleT * mapN.x + sampleB * mapN.y;
     return KromGraphSafeNormal(float3(dot(worldXY, meshT), dot(worldXY, meshB), mapN.z));
 }
-#endif
 
 // Inputs and output use encoded RGB (0..1), so Mix and Math can also feed Normal.
 float3 KromGraphBlendNormals(float3 encodedA, float3 encodedB, float strengthA, float strengthB)
@@ -103,36 +92,8 @@ float2 KromGraphTextureUV(float4 node, float2 meshUV)
     return uv * scale + offset + scroll * timeData.x;
 }
 
-#ifdef KROM_GRAPH_COMPUTE
-float4 KromGraphSampleLevel(Texture2D tex, float2 uv)
-{
-    const int node = gKromGraphNode;
-    gKromGraphPassUV[gKromGraphPass * 16 + node] = uv;
-    float level = 0.0f;
-    if (gKromGraphPass == 2)
-    {
-        uint w, h, levels;
-        tex.GetDimensions(0u, w, h, levels);
-        const float2 size = float2(w, h);
-        const float2 du = (gKromGraphPassUV[node] - uv) * size;
-        const float2 dv = (gKromGraphPassUV[16 + node] - uv) * size;
-        level = 0.5f * log2(max(max(dot(du, du), dot(dv, dv)), 1.0f));
-    }
-    return tex.SampleLevel(sLinear, uv, level);
-}
-#endif
-
 float4 KromGraphSample(int slot, float2 transformed)
 {
-#ifdef KROM_GRAPH_COMPUTE
-    if (slot == 0)
-        return KromGraphSampleLevel(graphTexture0, transformed);
-    if (slot == 1)
-        return KromGraphSampleLevel(graphTexture1, transformed);
-    if (slot == 2)
-        return KromGraphSampleLevel(graphTexture2, transformed);
-    return KromGraphSampleLevel(graphTexture3, transformed);
-#else
     if (slot == 0)
         return graphTexture0.Sample(sLinear, transformed);
     if (slot == 1)
@@ -140,7 +101,6 @@ float4 KromGraphSample(int slot, float2 transformed)
     if (slot == 2)
         return graphTexture2.Sample(sLinear, transformed);
     return graphTexture3.Sample(sLinear, transformed);
-#endif
 }
 
 // The material compiler orders inputs before the nodes that consume them.
@@ -156,9 +116,6 @@ void EvaluateMaterialGraph(float2 uv, float3 positionWS)
     {
         const float4 node = graphNodes[i];
         const int op = (int)node.w;
-#ifdef KROM_GRAPH_COMPUTE
-        gKromGraphNode = i;
-#endif
         if (op == 0)
             gKromGraphValues[i] = float4(node.rgb, 1.0f);
         else if (op == 1)
@@ -169,9 +126,7 @@ void EvaluateMaterialGraph(float2 uv, float3 positionWS)
             float2 xy = KromGraphSample((int)(node.x), sampleUV).rg * 2.0f - 1.0f;
             // Both RGB and BC5 normal textures describe the upper tangent hemisphere.
             float3 mapN = KromGraphSafeNormal(float3(xy, sqrt(saturate(1.0f - dot(xy, xy)))));
-#ifndef KROM_GRAPH_COMPUTE
             mapN = KromGraphReorientSample(mapN, sampleUV, uv, positionWS);
-#endif
             gKromGraphValues[i] = float4(mapN * 0.5f + 0.5f, 1.0f);
         }
         else if (op == 12)
@@ -236,7 +191,6 @@ void EvaluateMaterialGraph(float2 uv, float3 positionWS)
     }
 }
 
-#ifndef KROM_GRAPH_COMPUTE
 void ApplyMaterialGraph(inout float4 baseColor, out float3 emission)
 {
     if (graphOutputs.x >= 0.0f)
@@ -246,7 +200,6 @@ void ApplyMaterialGraph(inout float4 baseColor, out float3 emission)
     }
     emission = graphOutputs.y >= 0.0f ? gKromGraphValues[max((int)graphOutputs.y, 0)].rgb : 0.0f;
 }
-#endif
 
 // Call after graph evaluation. The vertex-transformed UV remains the PBR fallback.
 float2 KromGraphDirectUV(float2 uv, float2 meshUV, float2 scale, float2 offset)

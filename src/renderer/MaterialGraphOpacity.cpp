@@ -583,36 +583,6 @@ uint32_t MaterialGraphOpaqueNodes(const MaterialGraphValues& graph) noexcept
     return opaque;
 }
 
-bool MaterialGraphLightAnimated(const MaterialGraphValues& graph) noexcept
-{
-    const int count = graph.NodeCount();
-    uint32_t needed = 0u;
-    const auto add = [&](int i) { if (i >= 0 && i < count) needed |= 1u << i; };
-    add(static_cast<int>(graph.outputs.x));
-    add(static_cast<int>(graph.outputs.y));
-    add(Link(graph.outputs.w));   // metallic
-    add(Link(graph.uv[7].w));     // specular
-    for (int i = count - 1; i >= 0; --i)
-    {
-        if (((needed >> i) & 1u) == 0u)
-            continue;
-        const Vec4& node = graph.nodes[static_cast<size_t>(i)];
-        switch (Op(node))
-        {
-        case 12: // Time
-            return true;
-        case 0: case 1: case 13: case 14: case 15: case 17: // constants, samples, coordinates
-            break;
-        default:
-            add(Link(node.x));
-            add(Link(node.x, 5));
-            add(Link(node.x, 10));
-            break;
-        }
-    }
-    return false;
-}
-
 MaterialGraphShapeNeeds MaterialGraphShape(const MaterialGraphValues& graph, uint32_t opaque) noexcept
 {
     MaterialGraphShapeNeeds needs{};
