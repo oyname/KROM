@@ -79,6 +79,7 @@ struct AssetBrowserState
         void*              imguiId = nullptr;
         uint64_t           fileStamp = 0u;
         uint32_t           schemaVersion = 0u;
+        uint32_t           incompleteRenders = 0u; // see EvaluateThumbnailRender
         // Prefab enthaelt Partikel-Emitter (Typ-Symbol "Partikel"); gilt fuer contentStamp.
         uint64_t           contentStamp = 0u;
         bool               hasParticles = false;

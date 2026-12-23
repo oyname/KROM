@@ -9101,6 +9101,115 @@ static void TestShaderRuntimeCompilesVariantsInBackground(test::TestContext& ctx
     std::filesystem::remove_all(cacheDir, ec);
 }
 
+// An offscreen view asks for its shader variants only while it renders: the
+// result tells that its first image misses the object, and when it is complete.
+static void TestOffscreenResultReportsSkippedDraws(test::TestContext& ctx)
+{
+    const std::filesystem::path cacheDir = std::filesystem::temp_directory_path() /
+        ("krom_offscreen_result_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    ShaderCompiler::SetCacheDirectory(cacheDir);
+    RegisterRendererTestComponents();
+
+    assets::AssetRegistry assets;
+    auto vs = std::make_unique<assets::ShaderAsset>();
+    vs->debugName = "VS_Offscreen";
+    vs->stage = assets::ShaderStage::Vertex;
+    vs->entryPoint = "VSMain";
+    vs->sourceCode = "float4 VSMain() : SV_Position { return float4(0,0,0,1); }";
+    auto ps = std::make_unique<assets::ShaderAsset>();
+    ps->debugName = "PS_Offscreen";
+    ps->stage = assets::ShaderStage::Fragment;
+    ps->entryPoint = "PSMain";
+    ps->sourceCode = "float4 PSMain() : SV_Target { return float4(0,0,0,1); }";
+    auto meshAsset = std::make_unique<assets::MeshAsset>();
+    auto& part = meshAsset->submeshes.emplace_back();
+    part.positions = {-0.5f, -0.5f, 0.f, 0.5f, -0.5f, 0.f, 0.f, 0.5f, 0.f};
+    part.indices = {0u, 1u, 2u};
+    const MeshHandle mesh = assets.GetOrAddMesh("offscreen-triangle", std::move(meshAsset));
+
+    MaterialSystem ms;
+    MaterialDesc desc;
+    MaterialRuntimeDesc runtimeDesc;
+    desc.name = "OffscreenMaterial";
+    runtimeDesc.renderPass = StandardRenderPasses::Opaque();
+    runtimeDesc.vertexShader = assets.GetOrAddShader("shaders/offscreen_vs.hlsl", std::move(vs));
+    runtimeDesc.fragmentShader = assets.GetOrAddShader("shaders/offscreen_ps.hlsl", std::move(ps));
+    const MaterialHandle mat = MaterialRuntimeBridge::RegisterMaterial(ms, std::move(desc), runtimeDesc);
+
+    ecs::ComponentMetaRegistry componentRegistry = CreateRendererTestRegistry();
+    ecs::World world(componentRegistry);
+    const EntityID entity = world.CreateEntity();
+    world.Add<TransformComponent>(entity);
+    world.Add<WorldTransformComponent>(entity);
+    world.Add<MeshComponent>(entity, mesh);
+    world.Add<MaterialComponent>(entity, mat);
+    world.Add<BoundsComponent>(entity, BoundsComponent{
+        .centerWorld={0.f, 0.f, 0.f}, .extentsWorld={0.5f, 0.5f, 0.5f}, .boundingSphere=0.87f});
+
+    jobs::JobSystem pool;
+    pool.Initialize(2u);
+    auto window = platform::CreateHeadlessWindow();
+    CHECK(ctx, window->Create({.width=320u, .height=180u, .title="Headless"}));
+    renderer::RenderSystem renderer;
+    renderer.SetAssetRegistry(&assets);
+    CHECK(ctx, renderer.RegisterFeature(engine::addons::mesh_renderer::CreateMeshRendererFeature()));
+    CHECK(ctx, renderer.RegisterFeature(engine::addons::lighting::CreateLightingFeature()));
+    CHECK(ctx, renderer.RegisterFeature(engine::renderer::addons::forward::CreateForwardFeature()));
+    renderer::IDevice::DeviceDesc dd;
+    dd.appName = "OffscreenResult";
+    CHECK(ctx, renderer.Initialize(renderer::DeviceFactory::BackendType::Null, *window, platform::WindowDesc{}, nullptr, dd));
+    renderer.GetShaderRuntime().SetAsyncShaderCompileJobs(&pool);
+
+    renderer::RenderView view;
+    view.view = math::Mat4::LookAtRH({0.f, 0.f, -5.f}, {0.f, 0.f, 0.f}, math::Vec3::Up());
+    view.projection = math::Mat4::PerspectiveFovRH(60.f * math::DEG_TO_RAD, 1.f, 0.1f, 100.f);
+    view.cameraPosition = {0.f, 0.f, -5.f};
+    view.cameraForward = {0.f, 0.f, 1.f};
+    renderer::RenderTargetDesc targetDesc{};
+    targetDesc.width = targetDesc.height = 64u;
+    targetDesc.hasDepth = true;
+    const RenderTargetHandle target = renderer.GetDevice()->CreateRenderTarget(targetDesc);
+    renderer::OffscreenRenderResult result{};
+    renderer::OffscreenRenderRequest request{};
+    request.view = &view;
+    request.outputRT = target;
+    request.outputTex = renderer.GetDevice()->GetRenderTargetColorTexture(target);
+    request.viewportWidth = request.viewportHeight = 64u;
+    request.result = &result;
+    platform::FixedTiming timing(1.0 / 60.0);
+    const auto render = [&] {
+        timing.BeginFrame();
+        result = {};
+        return renderer.RenderFrame(world, ms, view, timing, {}, std::span<const renderer::OffscreenRenderRequest>(&request, 1u));
+    };
+
+    // Nothing compiles before this frame, yet its image is empty.
+    CHECK(ctx, !renderer.GetShaderRuntime().HasPendingShaderCompiles());
+    CHECK(ctx, render());
+    CHECK(ctx, result.rendered);
+    CHECK(ctx, result.shadersPending);
+    CHECK_EQ(ctx, result.draws.drawn, 0u);
+    CHECK_EQ(ctx, result.draws.skipped, 1u);
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while ((result.shadersPending || result.draws.skipped > 0u) && std::chrono::steady_clock::now() < deadline)
+    {
+        CHECK(ctx, render());
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(ctx, !result.shadersPending);
+    CHECK_EQ(ctx, result.draws.drawn, 1u);
+    CHECK_EQ(ctx, result.draws.skipped, 0u);
+
+    renderer.GetDevice()->DestroyRenderTarget(target);
+    renderer.Shutdown();
+    pool.Shutdown();
+    window->Destroy();
+    ShaderCompiler::SetCacheDirectory({});
+    std::error_code ec;
+    std::filesystem::remove_all(cacheDir, ec);
+}
+
 // Shadow and SSR variants that are pending or cannot be built: the pass falls
 // back to shadow only, SSR only and then the material's main variant with the
 // SSR targets masked, never to the bare base shader with SSR outputs enabled.
@@ -11281,6 +11390,7 @@ int RunRendererTests()
         .Add("Auto-exposure recipe", TestAutoExposureRecipe)
         .Add("Recipe pre-render-pass executor", TestRecipePreRenderPassExecutor)
         .Add("Auto-exposure shaders compile", TestAutoExposureShadersCompile)
+        .Add("Offscreen result reports skipped draws", TestOffscreenResultReportsSkippedDraws)
         .Add("Forward pipeline: opaque input enables depth prepass", TestForwardPipelineOpaqueInputEnablesDepthPrepass)
         .Add("Contact shadow pass recipe", TestContactShadowPassRecipe)
         .Add("GTAO depth pipeline states", TestGtaoDepthPipelineStates)

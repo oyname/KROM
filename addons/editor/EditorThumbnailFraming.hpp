@@ -1,5 +1,6 @@
 #pragma once
 
+#include "addons/animation/AnimationComponents.hpp"
 #include "addons/mesh_renderer/MeshRendererComponents.hpp"
 #include <utility>
 #include "assets/AssetRegistry.hpp"
@@ -14,7 +15,23 @@ namespace engine::renderer::addons::editor {
 
 inline constexpr float kAssetThumbnailFov = 35.f * math::DEG_TO_RAD;
 
-// Call after resolving mesh bindings and updating the hierarchy's world transforms.
+// Where a mesh's vertices are drawn relative to its object. A skinned mesh follows its
+// bones: the inverse bind matrices may hold the rig's scale (Blender/Mixamo: 0.01), so
+// the object's transform alone would put the camera inside the model.
+inline math::Mat4 ThumbnailMeshToLocal(const ecs::World& world,
+                                       const assets::AssetRegistry& registry, EntityID entity)
+{
+    const auto* skin = world.Get<engine::SkinComponent>(entity);
+    const auto* skeleton = skin ? registry.skeletons.Get(skin->skeleton) : nullptr;
+    if (skeleton)
+        for (size_t i = 0; i < skeleton->bones.size() && i < skin->bonePalette.size(); ++i)
+            if (skeleton->bones[i].parentIndex < 0)
+                return skin->skeletonToMesh * skin->bonePalette[i];
+    return math::Mat4::Identity();
+}
+
+// Call after resolving mesh bindings, updating the hierarchy's world transforms and
+// SkinningSystem::Upload (rest pose of new skinned meshes).
 inline bool FitAssetThumbnailCamera(const ecs::World& world,
                                     const assets::AssetRegistry& registry,
                                     std::span<const EntityID> entities,
@@ -45,11 +62,12 @@ inline bool FitAssetThumbnailCamera(const ecs::World& world,
         if (localMin.x > localMax.x || localMin.y > localMax.y || localMin.z > localMax.z)
             continue;
 
+        const math::Mat4 meshToWorld = transform->matrix * ThumbnailMeshToLocal(world, registry, entity);
         for (float x : {localMin.x, localMax.x})
             for (float y : {localMin.y, localMax.y})
                 for (float z : {localMin.z, localMax.z})
                 {
-                    const math::Vec3 point = transform->matrix.TransformPoint({x, y, z}) - origin;
+                    const math::Vec3 point = meshToWorld.TransformPoint({x, y, z}) - origin;
                     if (!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z))
                         continue;
                     const float h = math::Vec3::Dot(point, right);

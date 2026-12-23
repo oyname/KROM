@@ -18,8 +18,9 @@ constexpr char     kMagic[4] = {'K', 'T', 'H', 'B'};
 // 2: thumbnails are lit by the preview light rig; version 1 images were rendered unlit.
 // 3: prefab thumbnails frame the resolved mesh hierarchy instead of unit boxes.
 constexpr uint32_t kDefaultVersion = 3u;
-constexpr uint32_t kMaterialVersion = 5u; // Single backlight for material spheres.
-constexpr uint32_t kGeometryVersion = 6u; // Tight three-quarter framing for models and prefabs.
+// Material 6, geometry 7: older images could be saved black, before their shaders were compiled.
+constexpr uint32_t kMaterialVersion = 6u;
+constexpr uint32_t kGeometryVersion = 7u;
 constexpr uint32_t kMaxDimension = 1024u;
 
 uint32_t ThumbnailVersion(const std::string& assetRelPath)

@@ -20,6 +20,16 @@
 
 namespace engine::renderer {
 
+// What an offscreen view really drew (OffscreenRenderRequest::result).
+struct OffscreenRenderResult
+{
+    bool rendered = false;
+    // Shader variants compile in the background after this view asked for its
+    // own: its image may miss materials or show a fallback variant.
+    bool shadersPending = false;
+    SceneDrawCounts draws{};
+};
+
 struct OffscreenRenderRequest
 {
     const RenderView* view = nullptr;
@@ -28,6 +38,7 @@ struct OffscreenRenderRequest
     uint32_t viewportWidth = 0u;
     uint32_t viewportHeight = 0u;
     const FramePipelineCallbacks* callbacks = nullptr;
+    OffscreenRenderResult* result = nullptr;   // optional, written by RenderFrame
 };
 
 class RenderSystem

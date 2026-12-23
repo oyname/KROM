@@ -184,6 +184,11 @@ private:
     bool LeavePrefabMode();
     [[nodiscard]] bool BuildPrefabPreviewRenderView(renderer::RenderView& outView) const noexcept;
     void ProcessAssetThumbnailQueue();
+    // After the frame: ready, failed or render again (see EvaluateThumbnailRender).
+    void FinishAssetThumbnailRender(const renderer::OffscreenRenderResult& result);
+    // Takes the active thumbnail off the renderer. One still waiting for its image
+    // gets this status, so it never stays in Rendering.
+    void ReleaseActiveAssetThumbnail(renderer::addons::editor::AssetBrowserState::PreviewStatus status);
     // Bild eines Panels (Viewport, Game-Reiter): eigenes Ziel in Panelgroesse.
     struct PanelTarget
     {

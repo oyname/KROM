@@ -193,6 +193,12 @@ bool RenderSystem::RenderFrame(const ecs::World& world,
         ++extractViews;
         frameBegun = true;
         allOffscreenOk = allOffscreenOk && ok;
+        if (request.result)
+        {
+            request.result->rendered = ok;
+            request.result->shadersPending = m_shaderRuntime.HasPendingShaderCompiles();
+            request.result->draws = offscreenState.execution.stats.sceneDraws;
+        }
     }
 
     RenderFrameExecutionState frameState{};

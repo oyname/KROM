@@ -281,6 +281,7 @@ bool FrameExecutionStage::Execute(const FrameExecutionStageContext& context,
     {
         context.runtimeBindings->opaqueCpu = {};
         context.runtimeBindings->shadowPass = {};
+        context.runtimeBindings->sceneDraws = {};
     }
 
     CommandSubmissionPlan fallbackPlan{};
@@ -606,6 +607,7 @@ bool FrameExecutionStage::Execute(const FrameExecutionStageContext& context,
     {
         result.stats.opaqueCpu = context.runtimeBindings->opaqueCpu;
         result.stats.shadowPass = context.runtimeBindings->shadowPass;
+        result.stats.sceneDraws = context.runtimeBindings->sceneDraws;
     }
     result.stats.executeSubmitMs = submitMs;
     result.stats.executePresentMs =
