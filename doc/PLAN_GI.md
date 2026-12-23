@@ -243,8 +243,13 @@ werden erst in Paket 3 (Sampler für Compute) und Paket 4 (Textur-Slot 21) nöti
   dekodieren lohnt nicht. Ein winziger Compute-Pass liest pro Material den kleinsten Mip mit
   `Load` (kein Sampler nötig) und schreibt in die Materialtabelle. Nur bei neuem Material oder
   geänderter Material-Revision.
-- Vermutung, nicht geprüft: Prozedurale Graph-Knoten ohne Textur (Rauschen, Verläufe) fallen
-  dabei auf den Basisfarb-Faktor zurück. Für diffuse GI akzeptabel.
+- Materialgraphen (2026-12-23): Der Pass wertet den Graphen mit demselben Shader-Code aus wie
+  das sichtbare Bild (`shaders/pbr_material_graph.hlsl`, `KROM_GRAPH_COMPUTE`), an 8 × 8 Punkten
+  über die Mesh-Koordinaten, und mittelt Farbe, Emission, Metall- und Specular-Anteil. Vorher
+  zählten nur die Faktoren des Materials: Ein Würfel mit Graph-Textur warf das Licht einer alten
+  Grundfarbe zurück. Graphen, deren Farbe von der Zeit abhängt, werden laufend neu berechnet
+  (höchstens 16 pro Frame), nur wandernde Texturen nicht. Grenzen: Positions-Knoten werden über
+  64 m gemittelt statt am Ort des Objekts, ausgestanzte Flächen zählen mit.
 
 ### 8. Addon-Muster (Vorlage GTAO / Kontaktschatten)
 
@@ -390,7 +395,7 @@ Neues Addon `addons/surface_cache`:
 | Rekonstruierte Normale zu unruhig | gering | Normalen-Ausgabe im Prepass (Befund 4) |
 | Weiß-Fallback für die GI-Textur | sicher, wenn übersehen | Freigabe-Bit im Parameterblock (Befund 3) |
 | Doppelte Abdunklung GI + GTAO | mittel | Paket 5 (GTAO-Stärke anpassen) |
-| Materialgraph-Näherung (prozedural) | gering | Mittelwert per GPU, Rückfall Basisfarbe |
+| Materialgraph-Näherung (prozedural) | gering | erledigt: Mittelwert des Graphen per GPU |
 
 ## Ort der BVH (für Paket 1)
 

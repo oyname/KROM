@@ -22,7 +22,7 @@
 //   SC_KERNEL_AGE       per slot: frees inactive cells after at most scMaxAge
 //                       frames, lowers the weight in changed regions
 //   SC_KERNEL_MATERIAL  one group: mean albedo/emission of one material from
-//                       the smallest mips of its textures
+//                       the smallest mips of its textures and its graph
 //
 // UAVs of the cache kernels: u0 keys, u1 cellA, u2 cellB, u3 cellFrame,
 // u4 accum (22 uint per slot: rgb sums, sample count, change detector, display value, anchor distance, direct light,
@@ -58,10 +58,31 @@
 #include "surface_cache_common.hlsl"
 
 Texture2D<float4> tMaterialAlbedo   : register(t8);
-Texture2D<float4> tMaterialEmission : register(t9);
+Texture2D<float4> tMaterialEmission : register(t10);   // t9: graph texture
 RWStructuredBuffer<float4> gMaterials : register(u0);   // 2 per material: albedo, emission
 
+SamplerState sLinear : register(s0);
+#define KROM_MATERIAL_GRAPH 1
+#define KROM_GRAPH_COMPUTE 1
+#include "pbr_material_graph.hlsl"
+
 groupshared float4 gsSum[64];
+
+// Sum of the values of the group.
+float4 GroupSum(float4 value, uint gi)
+{
+    gsSum[gi] = value;
+    GroupMemoryBarrierWithGroupSync();
+    [unroll] for (uint stride = 32u; stride > 0u; stride >>= 1u)
+    {
+        if (gi < stride)
+            gsSum[gi] += gsSum[gi + stride];
+        GroupMemoryBarrierWithGroupSync();
+    }
+    const float4 total = gsSum[0];
+    GroupMemoryBarrierWithGroupSync();
+    return total;
+}
 
 // Mean of the mip with at most 8 x 8 texels (Load: no sampler, BC formats
 // decode in the texture unit; sRGB views return linear values).
@@ -78,17 +99,39 @@ float4 MeanOfSmallestMip(Texture2D<float4> tex, uint2 gtid, uint gi)
     [loop] for (uint y = gtid.y; y < mh; y += 8u)
         [loop] for (uint x = gtid.x; x < mw; x += 8u)
             sum += float4(tex.Load(int3(int(x), int(y), int(mip))).rgb, 1.0f);
-    gsSum[gi] = sum;
-    GroupMemoryBarrierWithGroupSync();
-    [unroll] for (uint stride = 32u; stride > 0u; stride >>= 1u)
-    {
-        if (gi < stride)
-            gsSum[gi] += gsSum[gi + stride];
-        GroupMemoryBarrierWithGroupSync();
-    }
-    const float4 total = gsSum[0];
-    GroupMemoryBarrierWithGroupSync();
+    const float4 total = GroupSum(sum, gi);
     return total.w > 0.0f ? float4(total.rgb / total.w, 1.0f) : float4(1.0f, 1.0f, 1.0f, 1.0f);
+}
+
+// The diffuse reflectance of the surface as Lumen stores it in its surface
+// cache (UE 5.3, LumenCardPixelShader.usf and BRDF.ush EnvBRDFApproxFullyRough):
+// base colour without the metallic share plus the specular colour of a fully
+// rough surface, at most 0.99 (LumenSurfaceCache.ush DecodeSurfaceCacheAlbedo:
+// "don't allow it to reach 1 as multi-bounce would explode"). The base colour
+// alone (the version before) let a white wall (1.0) give back all its light at
+// every bounce, metallic or not.
+float3 MaterialReflectance(float3 baseColor, float metallic, float specular)
+{
+    metallic = saturate(metallic);
+    const float3 specularColor = lerp((0.08f * saturate(specular)).xxx, saturate(baseColor), metallic);
+    return min(saturate(baseColor) * (1.0f - metallic) + specularColor * 0.45f, 0.99f);
+}
+
+// Extent of the world positions a graph with a position node is averaged over.
+#define SC_MATERIAL_WORLD_EXTENT 64.0f
+
+// The graph at one of 8 x 8 points spread over the mesh coordinates. In world
+// space every plane (xz, xy, zy) gets its own complete set of points.
+void EvaluateGraphAt(uint2 cell)
+{
+    [loop] for (int step = 0; step < 3; ++step)
+    {
+        const uint2 c = cell + uint2(step == 0 ? 1u : 0u, step == 1 ? 1u : 0u);
+        const float2 uv = (float2(c) + 0.5f) / 8.0f;
+        const float z = (float((cell.x + cell.y) & 7u) + (step < 2 ? 1.5f : 0.5f)) / 8.0f;
+        gKromGraphPass = step;
+        EvaluateMaterialGraph(uv, float3(uv, z) * SC_MATERIAL_WORLD_EXTENT);
+    }
 }
 
 [numthreads(8, 8, 1)]
@@ -98,17 +141,30 @@ void main(uint3 gtid : SV_GroupThreadID, uint gi : SV_GroupIndex)
     const float3 albedoMean = MeanOfSmallestMip(tMaterialAlbedo, gtid.xy, gi).rgb;
     const float3 emissionMean = MeanOfSmallestMip(tMaterialEmission, gtid.xy, gi).rgb;
     const float3 baseColor = scAlbedoFactor.rgb * (scAlbedoFactor.w > 0.5f ? albedoMean : float3(1.0f, 1.0f, 1.0f));
-    // The diffuse reflectance of the surface as Lumen stores it in its surface
-    // cache (UE 5.3, LumenCardPixelShader.usf and BRDF.ush EnvBRDFApproxFullyRough):
-    // base colour without the metallic share plus the specular colour of a fully
-    // rough surface, at most 0.99 (LumenSurfaceCache.ush DecodeSurfaceCacheAlbedo:
-    // "don't allow it to reach 1 as multi-bounce would explode"). The base colour
-    // alone (the version before) let a white wall (1.0) give back all its light at
-    // every bounce, metallic or not.
-    const float metallic = saturate(scMaterialMetallic);
-    const float3 specularColor = lerp((0.08f * saturate(scMaterialSpecular)).xxx, saturate(baseColor), metallic);
-    const float3 albedo = min(saturate(baseColor) * (1.0f - metallic) + specularColor * 0.45f, 0.99f);
-    const float3 emission = scEmissionFactor.rgb * (scEmissionFactor.w > 0.5f ? emissionMean : float3(1.0f, 1.0f, 1.0f));
+    float3 albedo = MaterialReflectance(baseColor, scMaterialMetallic, scMaterialSpecular);
+    float3 emission = scEmissionFactor.rgb * (scEmissionFactor.w > 0.5f ? emissionMean : float3(1.0f, 1.0f, 1.0f));
+
+    // What the graph sets replaces the factors and maps, as in the material
+    // shaders (ApplyMaterialGraph, KromGraphMetallic, KromGraphSpecular).
+    const bool graph = graphOutputs.z > 0.0f;
+    float3 graphAlbedo = albedo;
+    float3 graphEmission = emission;
+    if (graph)
+    {
+        EvaluateGraphAt(gtid.xy);
+        const float3 color = graphOutputs.x >= 0.0f ? gKromGraphValues[max((int)graphOutputs.x, 0)].rgb : baseColor;
+        graphAlbedo = MaterialReflectance(color, KromGraphMetallic(scMaterialMetallic), KromGraphSpecular(scMaterialSpecular));
+        if (graphOutputs.y >= 0.0f)
+            graphEmission = scEmissionFactor.rgb * gKromGraphValues[max((int)graphOutputs.y, 0)].rgb;
+    }
+    // Finite, so that one bad point cannot spoil the mean.
+    const float3 albedoSum = GroupSum(float4(saturate(graphAlbedo), 0.0f), gi).rgb;
+    const float3 emissionSum = GroupSum(float4(clamp(graphEmission, 0.0f, 65504.0f), 0.0f), gi).rgb;
+    if (graph)
+    {
+        albedo = albedoSum / 64.0f;
+        emission = emissionSum / 64.0f;
+    }
     if (gi == 0u)
     {
         gMaterials[scMaterialIndex * 2u + 0u] = float4(saturate(albedo), 1.0f);

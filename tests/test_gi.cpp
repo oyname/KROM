@@ -828,6 +828,179 @@ void TestCacheLightChanges(test::TestContext& ctx)
     CHECK_EQ(ctx, Lights::Capture(&f).count, 0u);
 }
 
+void TestMaterialGraphLightAnimated(test::TestContext& ctx)
+{
+    using engine::renderer::MaterialGraphLightAnimated;
+    engine::renderer::MaterialGraphValues g{};
+    CHECK(ctx, !MaterialGraphLightAnimated(g));
+    g.outputs = { 2.f, -1.f, 3.f, 0.f };
+    g.nodes[0] = { 0.f, 1.f, 0.f, 12.f };              // time
+    g.nodes[1] = { 0.f, 0.f, 32.f * 32.f, 1.f };       // texture, scroll linked to the time
+    g.nodes[2] = { 2.f, 1.f, 1.f, 3.f };               // sample * constant
+    CHECK(ctx, !MaterialGraphLightAnimated(g));
+    g.nodes[2].x = 2.f + 32.f;                         // sample * time
+    CHECK(ctx, MaterialGraphLightAnimated(g));
+    g.outputs = { 1.f, -1.f, 3.f, 0.f };
+    CHECK(ctx, !MaterialGraphLightAnimated(g));
+    g.outputs.y = 2.f;
+    CHECK(ctx, MaterialGraphLightAnimated(g));
+    g.outputs.y = -1.f;
+    g.outputs.w = 3.f;                                 // metallic: instruction 2
+    CHECK(ctx, MaterialGraphLightAnimated(g));
+}
+
+// The light a material reflects follows its graph, not the factors the graph
+// replaces. Runs the real kernel on a red and blue checker.
+void TestScMaterialGraph(test::TestContext& ctx)
+{
+    namespace sc = engine::renderer::addons::surface_cache;
+    assets::ShaderAsset cs{};
+    cs.debugName = "ScMaterialCS";
+    cs.stage = assets::ShaderStage::Compute;
+    cs.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
+    cs.entryPoint = "main";
+    cs.sourceCode = sc::kCacheKernelHlsl[sc::SurfaceCacheGpuResources::kMaterial];
+#if defined(_WIN32)
+    constexpr auto target = assets::ShaderTargetProfile::DirectX11_SM5;
+#else
+    constexpr auto target = assets::ShaderTargetProfile::Vulkan_SPIRV;
+#endif
+    assets::CompiledShaderArtifact compiled{};
+    std::string error;
+    const bool ok = ShaderCompiler::CompileForTarget(cs, target, compiled, &error);
+    if (!ok)
+        std::fprintf(stderr, "test_gi.cpp: %s\n", error.c_str());
+    CHECK(ctx, ok && !compiled.bytecode.empty());
+    if (!ok || compiled.bytecode.empty())
+        return;
+#if defined(_WIN32) && defined(KROM_DX11_BACKEND)
+    using Microsoft::WRL::ComPtr;
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> command;
+    ComPtr<ID3D11ComputeShader> shader;
+    bool ready = SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
+                                             D3D11_SDK_VERSION, &device, nullptr, &command)) &&
+                 SUCCEEDED(device->CreateComputeShader(compiled.bytecode.data(), compiled.bytecode.size(), nullptr, &shader));
+    // 16 x 16 texels in blocks of 8: red, blue / blue, red; one mip.
+    std::array<uint32_t, 256> texels{};
+    for (uint32_t i = 0u; i < 256u; ++i)
+        texels[i] = ((i % 16u) / 8u + i / 128u) % 2u ? 0xffff0000u : 0xff0000ffu;
+    D3D11_TEXTURE2D_DESC td{ 16u, 16u, 1u, 1u, DXGI_FORMAT_R8G8B8A8_UNORM, { 1u, 0u }, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0u, 0u };
+    D3D11_SUBRESOURCE_DATA pixels{ texels.data(), 64u, 0u };
+    ComPtr<ID3D11Texture2D> texture;
+    ComPtr<ID3D11ShaderResourceView> srv;
+    D3D11_SAMPLER_DESC sd{};
+    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+    sd.MaxLOD = D3D11_FLOAT32_MAX;
+    ComPtr<ID3D11SamplerState> sampler;
+    D3D11_BUFFER_DESC cd{ sizeof(sc::SurfaceCacheMaterialConstants), D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0u, 0u, 0u };
+    D3D11_BUFFER_DESC bd{ 32u, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0u, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, 16u };
+    D3D11_BUFFER_DESC rd{ 32u, D3D11_USAGE_STAGING, 0u, D3D11_CPU_ACCESS_READ, 0u, 0u };
+    ComPtr<ID3D11Buffer> cb, frame, out, read;
+    ComPtr<ID3D11UnorderedAccessView> uav;
+    ready = ready && SUCCEEDED(device->CreateTexture2D(&td, &pixels, &texture)) &&
+            SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, &srv)) &&
+            SUCCEEDED(device->CreateSamplerState(&sd, &sampler)) && SUCCEEDED(device->CreateBuffer(&cd, nullptr, &cb)) &&
+            SUCCEEDED(device->CreateBuffer(&bd, nullptr, &out)) && SUCCEEDED(device->CreateBuffer(&rd, nullptr, &read)) &&
+            SUCCEEDED(device->CreateUnorderedAccessView(out.Get(), nullptr, &uav));
+    // PerFrame up to timeData (x = 0.5); the kernel reads nothing behind it.
+    std::vector<float> frameData(1024u, 0.f);
+    frameData[offsetof(engine::renderer::FrameConstants, timeData) / sizeof(float)] = 0.5f;
+    D3D11_BUFFER_DESC fd = cd;
+    fd.ByteWidth = 4096u;
+    D3D11_SUBRESOURCE_DATA fi{ frameData.data(), 0u, 0u };
+    ready = ready && SUCCEEDED(device->CreateBuffer(&fd, &fi, &frame));
+    CHECK(ctx, ready);
+    if (!ready)
+        return;
+    const auto run = [&](const sc::SurfaceCacheMaterialConstants& c, UINT slot)
+    {
+        std::array<float, 8> result{};
+        command->UpdateSubresource(cb.Get(), 0u, nullptr, &c, 0u, 0u);
+        command->CSSetShader(shader.Get(), nullptr, 0u);
+        command->CSSetConstantBuffers(0u, 1u, frame.GetAddressOf());
+        command->CSSetConstantBuffers(3u, 1u, cb.GetAddressOf());
+        command->CSSetSamplers(0u, 1u, sampler.GetAddressOf());
+        command->CSSetShaderResources(slot, 1u, srv.GetAddressOf());
+        command->CSSetUnorderedAccessViews(0u, 1u, uav.GetAddressOf(), nullptr);
+        command->Dispatch(1u, 1u, 1u);
+        command->ClearState();
+        command->CopyResource(read.Get(), out.Get());
+        D3D11_MAPPED_SUBRESOURCE map{};
+        const bool mapped = SUCCEEDED(command->Map(read.Get(), 0u, D3D11_MAP_READ, 0u, &map));
+        CHECK(ctx, mapped);
+        if (mapped)
+        {
+            std::memcpy(result.data(), map.pData, sizeof(result));
+            command->Unmap(read.Get(), 0u);
+        }
+        return result;
+    };
+    const auto near3 = [&](const float* v, float r, float g, float b) {
+        CHECK(ctx, std::abs(v[0] - r) < 0.01f);
+        CHECK(ctx, std::abs(v[1] - g) < 0.01f);
+        CHECK(ctx, std::abs(v[2] - b) < 0.01f);
+    };
+    sc::SurfaceCacheMaterialConstants c{};
+    c.materialSpecular = 0.f;
+    c.albedoFactor[0] = 0.4f;
+    c.albedoFactor[2] = 0.f;
+    const auto node = [&](int i, float x, float y, float z, float w) {
+        const float v[4] = { x, y, z, w };
+        std::copy_n(v, 4u, c.graphNodes[i]);
+    };
+    // No graph: the factor, alone and times the bound map.
+    near3(run(c, 8u).data(), 0.4f, 0.99f, 0.f);
+    c.albedoFactor[3] = 1.f;
+    near3(run(c, 8u).data(), 0.2f, 0.f, 0.f);
+    c.albedoFactor[3] = 0.f;
+    // One texture: every slot, at several scales, one that lands on the same
+    // texture coordinate at all 64 points included.
+    c.graphOutputs[0] = 0.f;
+    c.graphOutputs[2] = 1.f;
+    const UINT slots[4] = { 13u, 9u, 16u, 17u };
+    for (int s = 0; s < 4; ++s)
+        for (const float scale : { 1.f, 3.f, 8.f, 16.f })
+        {
+            node(0, static_cast<float>(s), 0.f, 0.f, 1.f);
+            c.graphUV[s * 2][0] = c.graphUV[s * 2][1] = scale;
+            const auto r = run(c, slots[s]);
+            // At 8 and 16 one mip is left to blur with: without a chain the
+            // points may agree, but the colours stay those of the texture.
+            CHECK(ctx, r[1] < 0.01f);
+            if (scale < 8.f)
+                near3(r.data(), 0.5f, 0.f, 0.5f);
+        }
+    // Metallic from the graph (1), emission from the graph times the factor.
+    node(0, 0.2f, 0.4f, 0.6f, 0.f);
+    node(1, 1.f, 1.f, 1.f, 0.f);
+    c.graphOutputs[1] = 0.f;
+    c.graphOutputs[2] = 2.f;
+    c.graphOutputs[3] = 2.f;
+    c.emissionFactor[0] = c.emissionFactor[1] = c.emissionFactor[2] = 5.f;
+    auto r = run(c, 13u);
+    near3(r.data(), 0.09f, 0.18f, 0.27f);
+    near3(r.data() + 4, 1.f, 2.f, 3.f);
+    // Time as the colour; the world position repeats over the averaged extent.
+    c.graphOutputs[1] = -1.f;
+    c.graphOutputs[3] = 0.f;
+    c.graphOutputs[2] = 1.f;
+    node(0, 0.f, 1.f, 0.f, 12.f);
+    near3(run(c, 13u).data(), 0.5f, 0.5f, 0.5f);
+    // Texture over each world plane.
+    c.graphOutputs[0] = 1.f;
+    c.graphOutputs[2] = 2.f;
+    c.graphUV[0][0] = c.graphUV[0][1] = 1.f;
+    node(1, 0.f, 1.f, 0.f, 1.f);
+    for (int plane = 0; plane < 3; ++plane)
+    {
+        node(0, 1.f / 64.f, static_cast<float>(plane), 0.f, 14.f);
+        near3(run(c, 13u).data(), 0.5f, 0.f, 0.5f);
+    }
+#endif
+}
+
 // A wall can separate two hits with identical cache keys. Exercise all
 // scales and normal buckets, including an obstruction away from the receiver.
 void TestScPartition(test::TestContext& ctx)
@@ -7419,6 +7592,8 @@ int RunGiTests()
          .Add("Surface cache: world-space reuse and invalidation", TestSurfaceCacheReuse)
          .Add("Radiance cascades: longer average while the scene rests", TestRadianceCascadesCalm)
          .Add("Surface cache: light changes and packed prefix", TestCacheLightChanges)
+         .Add("Surface cache: materials follow their graph", TestScMaterialGraph)
+         .Add("Material graph: light that changes with the time", TestMaterialGraphLightAnimated)
          .Add("Surface cache: partition keys and occlusion history at every scale", TestScPartition)
          .Add("Surface cache: bounded hit refresh and rotation", TestScRayDistribution)
          .Add("Surface cache: retention and collision chains under pressure", TestScCachePressure)

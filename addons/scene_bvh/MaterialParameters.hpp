@@ -1,11 +1,18 @@
 #pragma once
 // Reads material values and textures for passes that do not draw with the
 // material (surface cache materials, alpha test of the scene BVH).
+#include "assets/MaterialGraph.hpp"
 #include "renderer/MaterialSystem.hpp"
+#include "renderer/ShaderBindingModel.hpp"
+#include <array>
 #include <cstdint>
 #include <string_view>
 
 namespace engine::renderer::addons::scene_bvh {
+
+// Where a graph's textures are in the material (AddMaterialGraphParameters).
+inline constexpr std::array<uint32_t, assets::kMaterialGraphMaxTextures> kGraphTextureSlots{
+    13u, 9u, TexSlots::GraphTexture2, TexSlots::GraphTexture3 };
 
 // The values of a material live in its parameter list (parameterOverrides). The
 // parameter blob holds no constants: MaterialSystem::GetCBData fills the
