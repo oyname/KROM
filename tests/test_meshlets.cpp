@@ -632,6 +632,112 @@ void TestAutomaticLods(test::TestContext& ctx)
     CHECK(ctx, !EnsureMeshlets(small) && small.lods.empty());
 }
 
+// A cube with rounded edges and smooth normals. No level may smear the normals of the
+// rounded edges over the flat faces: they are then shaded as if in shadow.
+void TestLodsKeepNormalsOfFlatFaces(test::TestContext& ctx)
+{
+    constexpr float kRadius = 0.2f, kInner = 1.f - kRadius;
+    // Per axis of a face: the corner it belongs to and its direction there.
+    std::vector<std::array<float, 2>> steps;
+    for (const float t : { 1.f, 0.41421356f })
+        steps.push_back({ -kInner, -t });
+    for (int i = -2; i <= 2; ++i)
+        steps.push_back({ kInner * 0.5f * float(i), 0.f });
+    for (const float t : { 0.41421356f, 1.f })
+        steps.push_back({ kInner, t });
+
+    SubMeshData sub;
+    const auto vertex = [&](uint32_t axis, float side, const std::array<float, 2>& u, const std::array<float, 2>& v)
+    {
+        float origin[3], normal[3];
+        origin[axis] = side * kInner;
+        normal[axis] = side;
+        origin[(axis + 1u) % 3u] = u[0];
+        normal[(axis + 1u) % 3u] = u[1];
+        origin[(axis + 2u) % 3u] = v[0];
+        normal[(axis + 2u) % 3u] = v[1];
+        const float length = std::sqrt(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
+        for (uint32_t k = 0u; k < 3u; ++k)
+        {
+            normal[k] /= length;
+            origin[k] += kRadius * normal[k];
+        }
+        // The faces share the vertices where they meet, so the mesh is closed.
+        const uint32_t count = static_cast<uint32_t>(sub.positions.size() / 3u);
+        for (uint32_t i = 0u; i < count; ++i)
+        {
+            const float* p = &sub.positions[i * 3u];
+            if (std::abs(p[0] - origin[0]) + std::abs(p[1] - origin[1]) + std::abs(p[2] - origin[2]) < 1e-4f)
+                return i;
+        }
+        sub.positions.insert(sub.positions.end(), origin, origin + 3);
+        sub.normals.insert(sub.normals.end(), normal, normal + 3);
+        sub.uvs.insert(sub.uvs.end(), { 0.f, 0.f });
+        return count;
+    };
+    for (uint32_t axis = 0u; axis < 3u; ++axis)
+        for (const float side : { -1.f, 1.f })
+            for (size_t i = 0u; i + 1u < steps.size(); ++i)
+                for (size_t j = 0u; j + 1u < steps.size(); ++j)
+                {
+                    const uint32_t a = vertex(axis, side, steps[i], steps[j]);
+                    uint32_t b = vertex(axis, side, steps[i + 1u], steps[j]);
+                    const uint32_t c = vertex(axis, side, steps[i + 1u], steps[j + 1u]);
+                    uint32_t d = vertex(axis, side, steps[i], steps[j + 1u]);
+                    if (side < 0.f)
+                        std::swap(b, d);
+                    sub.indices.insert(sub.indices.end(), { a, b, c, a, c, d });
+                }
+    MeshletBuildOptions options;
+    CHECK(ctx, EnsureMeshlets(sub, options) && sub.lods.size() >= 2u);
+
+    // The share of the area whose normal is over 20 degrees off the rounded cube's own.
+    const auto badShare = [&](const auto& indices)
+    {
+        constexpr float kPoints[][3] = { { 0.34f, 0.33f, 0.33f }, { 0.6f, 0.2f, 0.2f }, { 0.2f, 0.6f, 0.2f }, { 0.2f, 0.2f, 0.6f } };
+        float bad = 0.f, all = 0.f;
+        for (size_t t = 0u; t + 2u < indices.size(); t += 3u)
+        {
+            const float* p[3];
+            const float* n[3];
+            for (size_t k = 0u; k < 3u; ++k)
+            {
+                p[k] = &sub.positions[indices[t + k] * 3u];
+                n[k] = &sub.normals[indices[t + k] * 3u];
+            }
+            float e[2][3];
+            for (size_t k = 0u; k < 3u; ++k)
+            {
+                e[0][k] = p[1][k] - p[0][k];
+                e[1][k] = p[2][k] - p[0][k];
+            }
+            const float c[3] = { e[0][1] * e[1][2] - e[0][2] * e[1][1], e[0][2] * e[1][0] - e[0][0] * e[1][2],
+                                 e[0][0] * e[1][1] - e[0][1] * e[1][0] };
+            const float area = std::sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]);
+            for (const auto& w : kPoints)
+            {
+                float normal2 = 0.f, wanted2 = 0.f, along = 0.f;
+                for (size_t k = 0u; k < 3u; ++k)
+                {
+                    const float at     = w[0] * p[0][k] + w[1] * p[1][k] + w[2] * p[2][k];
+                    const float normal = w[0] * n[0][k] + w[1] * n[1][k] + w[2] * n[2][k];
+                    const float wanted = at - std::clamp(at, -kInner, kInner);   // from the inner cube outwards
+                    normal2 += normal * normal;
+                    wanted2 += wanted * wanted;
+                    along += normal * wanted;
+                }
+                all += area;
+                if (along < 0.94f * std::sqrt(normal2 * wanted2))
+                    bad += area;
+            }
+        }
+        return all > 0.f ? bad / all : 1.f;
+    };
+    CHECK(ctx, badShare(sub.indices) < 0.01f);
+    for (const auto& level : sub.lods)
+        CHECK(ctx, badShare(level.indices) < 0.01f);
+}
+
 void TestLodProjection(test::TestContext& ctx)
 {
     using namespace engine::renderer;
@@ -677,6 +783,7 @@ int RunMeshletTests()
 {
     test::TestSuite suite("Meshlets");
     suite.Add("Static mesh LODs preserve source and rebuild from kmesh", TestAutomaticLods)
+        .Add("LODs keep the normals of flat faces beside a bevel", TestLodsKeepNormalsOfFlatFaces)
         .Add("LOD error, distance, projection and scale", TestLodProjection)
         .Add("Every triangle appears exactly once", TestEveryTriangleExactlyOnce)
         .Add("Empty and malformed input", TestEmptyAndMalformedInput)

@@ -201,7 +201,10 @@ void BuildLods(SubMeshData& sub, const MeshletBuildOptions& options)
 
     const bool normals = sub.normals.size() == vertices * 3u;
     const bool uv = sub.uvs.size() == vertices * 2u;
-    constexpr float weights[] = {0.025f, 0.025f, 0.025f, 0.1f, 0.1f};
+    // Normals weigh enough that dropping the vertices beside a bevel or an edge counts
+    // as an error: otherwise its normal spreads over the flat face next to it and
+    // shades it like a shadow that appears at the switch.
+    constexpr float weights[] = {0.5f, 0.5f, 0.5f, 0.1f, 0.1f};
     std::vector<float> attributes(vertices * 5u, 0.f);
     for (size_t i = 0; i < vertices; ++i)
     {
