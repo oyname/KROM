@@ -46,6 +46,10 @@ constexpr size_t kLayerTexels = static_cast<size_t>(AlphaMaterials::kLayerSize) 
     return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
 }
 
+// Where a graph's textures are in the material (AddMaterialGraphParameters).
+constexpr std::array<uint32_t, assets::kMaterialGraphMaxTextures> kGraphTextureSlots{
+    13u, 9u, TexSlots::GraphTexture2, TexSlots::GraphTexture3 };
+
 static_assert(AlphaMaterials::kLayerSize <= assets::AssetRegistry::kReplacedTextureSize);
 
 // The value of the texture from which on a material is there: gain * value +
