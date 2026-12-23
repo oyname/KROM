@@ -203,18 +203,6 @@ float G_Smith(float NoV, float NoL, float roughness)
 
 #include "pbr_specular.hlsl"
 
-float3 DecodeNormalRGB(float4 encodedNormal)
-{
-    return encodedNormal.xyz * 2.0f - 1.0f;
-}
-
-float3 DecodeNormalBC5(float4 encodedNormal)
-{
-    float2 xy = encodedNormal.rg * 2.0f - 1.0f;
-    float z = sqrt(saturate(1.0f - dot(xy, xy)));
-    return float3(xy, z);
-}
-
 float SampleChannel(float4 v, int ch)
 {
     float4 mask = float4(ch == 0 ? 1.0f : 0.0f,
@@ -224,16 +212,7 @@ float SampleChannel(float4 v, int ch)
     return dot(v, mask);
 }
 
-float3 SampleDecodedNormal(Texture2D normalTex, SamplerState samp, float2 uv)
-{
-    const float4 encodedNormal = normalTex.Sample(samp, uv);
-#if defined(KROM_NORMALMAP_BC5)
-    return DecodeNormalBC5(encodedNormal);
-#else
-    return DecodeNormalRGB(encodedNormal);
-#endif
-}
-
+#include "normal_map.hlsl"
 #include "pbr_material_graph.hlsl"
 
 float3 SampleNormal(float2 uv, float3 baseNormalWS, float4 tangentWS, float3 positionWS)
@@ -248,7 +227,7 @@ float3 SampleNormal(float2 uv, float3 baseNormalWS, float4 tangentWS, float3 pos
 #endif
     {
 #ifdef KROM_NORMAL_MAP
-        mapN = SafeNormalize(SampleDecodedNormal(normal, sLinear, uv));
+        mapN = SafeNormalize(KromDecodeNormal(normal.Sample(sLinear, uv)));
         mapN.xy *= float2(abs(normalStrength), normalStrength);   // negative: OpenGL map, green up
         mapN.z = sqrt(saturate(1.0f - dot(mapN.xy, mapN.xy)));
         mapN = SafeNormalize(mapN);
@@ -453,8 +432,6 @@ uint ChoosePointShadowFace(float3 lightToPoint)
 
 #include "pbr_shadow_poisson.hlsl"
 
-#include "shadow_receiver.hlsl"
-
 float SampleShadowAtlas(float4 positionLightCS, float biasValue, float strengthValue, float4 atlasRect, float4x4 shadowVP)
 {
     float result = 1.0f;
@@ -480,8 +457,8 @@ float SampleShadowAtlas(float4 positionLightCS, float biasValue, float strengthV
             depth = min(depth, 0.9999f);
             float2 atlasUv = atlasRect.xy + localUv * atlasRect.zw;
 
-            // Set by the caller (gKromShadowGradient), see KromShadowGradientFor.
-            float2 dDepth_dUV = gKromShadowGradient;
+            // Only project the derivatives for a view that will actually be filtered.
+            const float2 dDepth_dUV = KromShadowGradientFor(positionLightCS, shadowVP, atlasRect);
             // Nur ein winziger Epsilon-Floor gegen reines Z-Fighting — der konstante
             // Bias wird vom Slider gesteuert. Acne faengt der slope-scaled Term
             // (dDepth_dUV) adaptiv ab; ein grosser Floor wuerde Peter-Panning erzwingen.
@@ -529,11 +506,15 @@ float SampleShadowAtlas(float4 positionLightCS, float biasValue, float strengthV
 // F0/F90 come from the caller, computed once per pixel instead of per light.
 float3 EvalSpecularGGX(float3 N, float3 V, float3 L, float3 F0, float F90, float roughness)
 {
-    float3 H = SafeNormalize(V + L);
+    const float3 Hraw = V + L;
+    const float hLen2 = dot(Hraw, Hraw);
+    if (!(hLen2 > 1e-10f))
+        return 0.0f.xxx;
+    float3 H = Hraw * rsqrt(hLen2);
     float NoV = max(dot(N, V), 1e-4f);
     float NoL = max(dot(N, L), 0.0f);
     float NoH = max(dot(N, H), 0.0f);
-    float HoV = max(dot(H, V), 0.0f);
+    float HoV = saturate(dot(H, V));
     float3 F = F_Schlick(HoV, F0, F90);
     float D = D_GGX(N, H, NoH, roughness);
     if (shadingHeightCorrelatedVisibility)
@@ -849,7 +830,6 @@ float KromEvaluateLightShadow(uint shadowIndex, GpuLightData light, float type, 
             const float4 samplePos = shadowSample == 0u ? shadowPosLCS
                 : ComputeShadowReceiverCS(positionWS, geomN, sampleView.viewProj, shadowNormalBiasSel, sampleView.rect);
             const float sampleWeight = shadowSample == 0u ? 1.0f - shadowBlendWeight : shadowBlendWeight;
-            gKromShadowGradient = KromShadowGradientFor(samplePos, sampleView.viewProj, sampleView.rect);
             KromPreparePcss(sampleView.viewProj, sampleView.rect, positionWS, L);
             blendedVisibility += sampleWeight *
                 SampleShadowAtlas(samplePos, shadowBiasSel, shadowStrengthSel, sampleView.rect, sampleView.viewProj);
@@ -899,8 +879,8 @@ float4 KROM_PBR_ENTRY(PSInput IN, uint kromPrimitiveId : SV_PrimitiveID) : SV_Ta
         return float4((0.25f + 0.75f * c) * shade, 1.0f);
     }
 #endif
+#ifndef KROM_SHADOWS_NONE
     gKromShadowPixelPos = IN.positionCS.xy;
-#if !defined(KROM_SHADOWS_NONE)
     gKromShadowDpdx = ddx(IN.positionWS);
     gKromShadowDpdy = ddy(IN.positionWS);
 #endif
@@ -996,8 +976,9 @@ float4 KROM_PBR_ENTRY(PSInput IN, uint kromPrimitiveId : SV_PrimitiveID) : SV_Ta
     // specular lobe. It is applied to the summed direct specular after the light
     // loop, so the BRDF LUT is read once there for it and the IBL specular.
 
-    // Contact shadow of the main light; 1 without the add-on (the slot is then unbound).
     float contactShadowFactor = 1.0f;
+#ifndef KROM_SHADOWS_NONE
+    // Contact shadow of the main light; 1 without the add-on (the slot is then unbound).
     if (contactShadowLightPlusOne != 0u && !(debugFlags & DBG_DISABLE_CONTACT_SHADOW))
     {
         uint csWidth, csHeight;
@@ -1011,6 +992,7 @@ float4 KROM_PBR_ENTRY(PSInput IN, uint kromPrimitiveId : SV_PrimitiveID) : SV_Ta
     float farShadowVisibility = 1.0f;
     if (farShadowLightPlusOne != 0u && !(debugFlags & DBG_DISABLE_SHADOWS))
         farShadowVisibility = KromSampleFarShadow(IN.positionCS.xy);
+#endif
 
     float3 totalDirectDiffuse = float3(0.0f, 0.0f, 0.0f);
     float3 totalDirectSpecular = float3(0.0f, 0.0f, 0.0f);   // base lobe, without energy compensation
@@ -1032,7 +1014,7 @@ float4 KROM_PBR_ENTRY(PSInput IN, uint kromPrimitiveId : SV_PrimitiveID) : SV_Ta
     // Lichter das Tile beanspruchen als Platz ist. tileHeader.y begrenzt auch nicht korrekt auf
     // lightCount aus dem PerFrame-CB (max 7 Inline-Lichter ≠ Forward+-Puffer-Größe).
     uint storedLightCount = tileHeader.z;
-#ifdef KROM_SHADOW_MASK
+#if defined(KROM_SHADOW_MASK) && !defined(KROM_SHADOWS_NONE)
     const float4 shadowMaskTexel = shadowMaskTex.Load(int3(int2(IN.positionCS.xy), 0));
 #endif
 
@@ -1073,7 +1055,7 @@ float4 KROM_PBR_ENTRY(PSInput IN, uint kromPrimitiveId : SV_PrimitiveID) : SV_Ta
             continue;
         }
 
-#if !defined(KROM_SHADOWS_NONE)
+#ifndef KROM_SHADOWS_NONE
         gKromShadowToLight = L;
         // Without an entry (seen from beyond its shadow distance) the sun has no
         // cascades, only the far shadow.
@@ -1336,7 +1318,7 @@ LocalProbeIBL localProbes;
     if (debugFlags & DBG_VIEW_AO)          return float4(ao.xxx, 1.0f);
     if (debugFlags & DBG_VIEW_SHADOW)      return float4(firstShadowVisibility.xxx, 1.0f);
     if (debugFlags & DBG_VIEW_DIRECT_DIFF) return float4(totalDirectDiffuse, 1.0f);
-    if (debugFlags & DBG_VIEW_DIRECT_SPEC) return float4(totalDirectSpecular, 1.0f);
+    if (debugFlags & DBG_VIEW_DIRECT_SPEC) return float4(min(totalDirectSpecular, 65504.0f), 1.0f);
     if (debugFlags & DBG_VIEW_IBL_DIFF)    return float4(iblDiffuse, 1.0f);
     if (debugFlags & DBG_VIEW_IBL_SPEC)    return float4(iblSpecular, 1.0f);
     if (debugFlags & DBG_VIEW_FRESNEL_F0)  return float4(F0, 1.0f);

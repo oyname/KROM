@@ -113,21 +113,21 @@ VSOutput main(VSInput IN)
 
 #ifdef KROM_INSTANCED
     const uint objectIndex = IN.instanceId;
+    const float tangentSign = KromObjectTangentSign(IN.tangent.w, objectIndex);
     const float4 posWS  = KromObjectPositionWS(skinnedPos.xyz, objectIndex);
     const float3 N = normalize(KromObjectNormalWS(skinnedNorm, objectIndex));
     float3 T = normalize(KromObjectTangentWS(skinnedTan, objectIndex));
-    const float handedness = KromObjectHandedness(objectIndex);
 #else
+    const float tangentSign = KromObjectTangentSign(IN.tangent.w);
     const float4 posWS  = KromObjectPositionWS(skinnedPos.xyz);
     const float3 N = normalize(KromObjectNormalWS(skinnedNorm));
     float3 T = normalize(KromObjectTangentWS(skinnedTan));
-    const float handedness = KromObjectHandedness();
 #endif
     T = normalize(T - N * dot(N, T));
     OUT.positionCS      = mul(viewProjMatrix, posWS);
     OUT.positionWS      = posWS.xyz;
     OUT.normalWS        = N;
     OUT.texCoord        = IN.texCoord;
-    OUT.tangentWS       = float4(T, IN.tangent.w * handedness);
+    OUT.tangentWS       = float4(T, tangentSign);
     return OUT;
 }

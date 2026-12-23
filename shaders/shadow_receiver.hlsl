@@ -1,26 +1,11 @@
 #ifndef KROM_SHADOW_RECEIVER_HLSL
 #define KROM_SHADOW_RECEIVER_HLSL
 
-// Shared by Lit, PBR and Forward+.
-
-// Depth gradient per UV from the screen steps of the UV (dx, dy) and of the depth
-// (dz). UV axes need not match screen axes; 0 when the UV does not span an area.
-float2 KromSolveShadowGradient(float2 dx, float2 dy, float2 dz)
-{
-    const float det = dx.x * dy.y - dx.y * dy.x;
-    const float scale = max(length(dx) * length(dy), 1e-20f);
-    if (abs(det) <= 1e-5f * scale)
-        return float2(0.0f, 0.0f);
-    return float2(dy.y * dz.x - dx.y * dz.y,
-                  dx.x * dz.y - dy.x * dz.x) / det;
-}
-
 // Receiver-plane depth gradient (depth change per atlas UV) for one shadow view.
 // Computed analytically from the screen derivatives of the world position
 // (gKromShadowDpdx/Dpdy, taken once at the top of main) instead of ddx/ddy of
 // the shadow coordinates: neighbouring pixels may use different cascades, and
 // derivatives across that seam (or inside the per-pixel sampling loop) are wrong.
-static float2 gKromShadowGradient = float2(0.0f, 0.0f);
 static float3 gKromShadowDpdx = float3(0.0f, 0.0f, 0.0f);
 static float3 gKromShadowDpdy = float3(0.0f, 0.0f, 0.0f);
 
@@ -35,7 +20,12 @@ float2 KromShadowGradientFor(float4 positionLightCS, float4x4 shadowVP, float4 a
     const float2 dx = float2(0.5f * ndcDx.x * atlasRect.z, -0.5f * ndcDx.y * atlasRect.w);
     const float2 dy = float2(0.5f * ndcDy.x * atlasRect.z, -0.5f * ndcDy.y * atlasRect.w);
     const float2 dz = float2(ndcDx.z, ndcDy.z);
-    return KromSolveShadowGradient(dx, dy, dz);
+    const float det = dx.x * dy.y - dx.y * dy.x;
+    const float scale = max(length(dx) * length(dy), 1e-20f);
+    if (abs(det) <= 1e-5f * scale)
+        return float2(0.0f, 0.0f);
+    return float2(dy.y * dz.x - dx.y * dz.y,
+                  dx.x * dz.y - dy.x * dz.x) / det;
 }
 
 float KromShadowReceiverBias(float biasValue, float4x4 shadowVP)
