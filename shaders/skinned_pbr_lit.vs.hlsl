@@ -153,16 +153,18 @@ VSOutput main(VSInput IN)
     float4 posWS   = KromObjectPositionWS(skinnedPos, objectIndex);
     float3 N = SafeNormalizeVS(KromObjectNormalWS(skinnedNrm, objectIndex));
     float3 T = SafeNormalizeVS(KromObjectTangentWS(skinnedTan, objectIndex));
+    const float handedness = KromObjectHandedness(objectIndex);
 #else
     float4 posWS   = KromObjectPositionWS(skinnedPos);
     float3 N = SafeNormalizeVS(KromObjectNormalWS(skinnedNrm));
     float3 T = SafeNormalizeVS(KromObjectTangentWS(skinnedTan));
+    const float handedness = KromObjectHandedness();
 #endif
     T = SafeNormalizeVS(T - N * dot(N, T));
     OUT.positionCS      = mul(viewProjMatrix, posWS);
     OUT.positionWS      = posWS.xyz;
     OUT.normalWS        = N;
-    OUT.tangentWS       = float4(T, IN.tangent.w);
+    OUT.tangentWS       = float4(T, IN.tangent.w * handedness);
 #ifdef KROM_INSTANCED
     OUT.instanceTint = baseColorFactor.rgb;
 #endif

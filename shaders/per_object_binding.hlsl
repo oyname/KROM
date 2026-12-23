@@ -122,6 +122,27 @@ float4 KromObjectEntityId()
 }
 #endif
 
+// -1 for a mirrored object (negative determinant), else 1. The normal and tangent
+// transforms keep their sides under a mirror, cross(N, T) does not: the bitangent
+// sign of the vertex has to flip with it.
+#ifdef KROM_INSTANCED
+float KromObjectHandedness(uint instanceId)
+{
+    const float3 x = KromObjectTangentWS(float3(1, 0, 0), instanceId);
+    const float3 y = KromObjectTangentWS(float3(0, 1, 0), instanceId);
+    const float3 z = KromObjectTangentWS(float3(0, 0, 1), instanceId);
+    return dot(cross(x, y), z) < 0.0f ? -1.0f : 1.0f;
+}
+#else
+float KromObjectHandedness()
+{
+    const float3 x = KromObjectTangentWS(float3(1, 0, 0));
+    const float3 y = KromObjectTangentWS(float3(0, 1, 0));
+    const float3 z = KromObjectTangentWS(float3(0, 0, 1));
+    return dot(cross(x, y), z) < 0.0f ? -1.0f : 1.0f;
+}
+#endif
+
 #ifdef KROM_INSTANCED
 float3 KromScaledLocalPosition(float3 p, uint instanceId)
 {

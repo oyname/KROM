@@ -92,10 +92,12 @@ VSOutput main(VSInput IN)
     float4 posWS       = KromObjectPositionWS(IN.position, objectIndex);
     float3 N = normalize(KromObjectNormalWS(IN.normal, objectIndex));
     float3 T = normalize(KromObjectTangentWS(IN.tangent.xyz, objectIndex));
+    const float handedness = KromObjectHandedness(objectIndex);
 #else
     float4 posWS       = KromObjectPositionWS(IN.position);
     float3 N = normalize(KromObjectNormalWS(IN.normal));
     float3 T = normalize(KromObjectTangentWS(IN.tangent.xyz));
+    const float handedness = KromObjectHandedness();
 #endif
     OUT.positionCS     = mul(viewProjMatrix, posWS);
     OUT.positionWS     = posWS.xyz;
@@ -103,6 +105,6 @@ VSOutput main(VSInput IN)
 
     T = normalize(T - N * dot(N, T));
     OUT.normalWS    = N;
-    OUT.tangentWS   = float4(T, IN.tangent.w);
+    OUT.tangentWS   = float4(T, IN.tangent.w * handedness);
     return OUT;
 }

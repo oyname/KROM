@@ -119,6 +119,7 @@ namespace {
         && a.submeshIndex == b.submeshIndex
         && a.gpuVertexBuffer == b.gpuVertexBuffer
         && a.geometryLod == b.geometryLod
+        && a.flipFrontFace == b.flipFrontFace
         && a.gpuIndexBuffer == b.gpuIndexBuffer
         && a.gpuIndexCount == b.gpuIndexCount
         && a.gpuVertexStride == b.gpuVertexStride
@@ -203,7 +204,8 @@ void OptimizeRenderQueueForInstancing(RenderQueue& queue,
                 auto end = begin + 1;
                 bool mixed = false;
                 while (end != list.items.end() && end->mesh == begin->mesh && end->material == begin->material &&
-                       end->submeshIndex == begin->submeshIndex && end->gpuVertexBuffer == begin->gpuVertexBuffer &&
+                       end->submeshIndex == begin->submeshIndex && end->flipFrontFace == begin->flipFrontFace &&
+                       end->gpuVertexBuffer == begin->gpuVertexBuffer &&
                        !end->boneBuffer.IsValid() && end->hasGpuData())
                 {
                     mixed |= begin->geometryLod != end->geometryLod;
@@ -391,6 +393,7 @@ struct MaterialDrawInfo
     RenderPassSortMode opaqueSort = RenderPassSortMode::FrontToBack;
     RenderPassSortMode shadowSort = RenderPassSortMode::FrontToBack;
     uint32_t           pipeHash = 0u;
+    bool               culled = false;       // culls faces: mirrored objects need the other front face
 };
 
 struct DrawPipelineCache
@@ -409,6 +412,7 @@ MaterialDrawInfo MakeMaterialDrawInfo(MaterialHandle material, const MaterialSys
     if (const MaterialDesc* desc = materials.GetDesc(material))
         info.castShadows = desc->renderPolicy.castShadows;
     const MaterialRuntimeDesc* runtime = MaterialRuntimeBridge::GetRuntimeDesc(materials, material);
+    info.culled = runtime && runtime->rasterizer.cullMode != CullMode::None;
     info.opaquePass = runtime ? runtime->renderPass : StandardRenderPasses::Opaque();
     info.opaqueSort = RenderPassSort(renderPassRegistry, info.opaquePass);
     info.shadowSort = RenderPassSort(renderPassRegistry, StandardRenderPasses::Shadow());
@@ -457,6 +461,13 @@ private:
     DrawPipelineCache m_pipelines[17];
 };
 
+[[nodiscard]] bool IsMirrored(const math::Mat4& world) noexcept
+{
+    const float* m = world.Data(); // column-major
+    return m[0] * (m[5] * m[10] - m[6] * m[9]) - m[4] * (m[1] * m[10] - m[2] * m[9]) +
+           m[8] * (m[1] * m[6] - m[2] * m[5]) < 0.f;
+}
+
 DrawItem MakeDrawItem(const RenderProxy& proxy, const MaterialDrawInfo& info, float linearDepth,
                       bool isShadow, uint32_t submissionOrder) noexcept
 {
@@ -471,6 +482,8 @@ DrawItem MakeDrawItem(const RenderProxy& proxy, const MaterialDrawInfo& info, fl
     item.boundsExtents = proxy.boundsExtents;
     item.hasBounds     = true;
     item.realBounds    = proxy.realBounds;
+    // The shadow pass never culls: no split of its instanced draws there.
+    item.flipFrontFace = !isShadow && info.culled && IsMirrored(proxy.worldMatrix);
 
     const RenderPassID pass = isShadow ? StandardRenderPasses::Shadow() : info.opaquePass;
     const uint32_t materialKey = proxy.material.IsValid() ? proxy.material.Index() : 0u;
@@ -485,7 +498,9 @@ DrawItem MakeDrawItem(const RenderProxy& proxy, const MaterialDrawInfo& info, fl
         break;
     case RenderPassSortMode::FrontToBack:
     default:
-        item.sortKey = SortKey::ForFrontToBack(pass, layer, info.pipeHash, materialKey, linearDepth);
+        item.sortKey = SortKey::ForFrontToBack(pass, layer,
+            info.pipeHash ^ (item.flipFrontFace ? 1u : 0u), // its own pipeline: keeps instances together
+            materialKey, linearDepth);
         break;
     }
 

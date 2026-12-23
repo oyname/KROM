@@ -61,6 +61,10 @@ struct DrawItem
     bool       hasBounds = false;
     bool       realBounds = false;   // RenderProxy::realBounds (GPU occlusion only)
 
+    // Mirrored object (negative determinant) drawn with face culling: its triangles
+    // wind the other way, so the pipeline needs the opposite front face.
+    bool flipFrontFace = false;
+
     uint8_t geometryLod = 0u; // independent of material slot and visibility ID
     uint32_t fullIndexCount = 0u;
     float lodTolerance = 0.f; // object-space error matching this view's pixel budget

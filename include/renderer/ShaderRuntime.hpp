@@ -234,7 +234,8 @@ public:
                                              RenderPassID   passOverride = StandardRenderPasses::Opaque(),
                                              SceneDepthMode depthMode = SceneDepthMode::Material,
                                              const MeshShaderPair* mesh = nullptr,
-                                             bool wireframe = false);
+                                             bool wireframe = false,
+                                             bool flipFrontFace = false);   // DrawItem::flipFrontFace
 
     // Aktualisiert nur die per-Object-Bindung (Push Constants auf Vulkan, CB-Range sonst).
     // Setzt keine Pipeline, kein Material, keine Texturen — nur für consecutive Draws
@@ -430,7 +431,8 @@ private:
                                                         RenderPassID pass,
                                                         SceneDepthMode depthMode = SceneDepthMode::Material,
                                                         const MeshShaderPair* mesh = nullptr,
-                                                        bool wireframe = false);
+                                                        bool wireframe = false,
+                                                        bool flipFrontFace = false);
     void CreateDefaultSamplers();
     void CreateFallbackTextures();
     [[nodiscard]] bool NeedsMaterialRebuild(const IShaderMaterialSource& materials,

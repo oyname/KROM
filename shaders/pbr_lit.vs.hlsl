@@ -137,16 +137,18 @@ void main(VSInput IN, KROM_INVARIANT out float4 positionCS : SV_POSITION, out VS
     float4 posWS   = KromObjectPositionWS(IN.position, objectIndex);
     float3 N = SafeNormalizeVS(KromObjectNormalWS(IN.normal, objectIndex));
     float3 T = SafeNormalizeVS(KromObjectTangentWS(IN.tangent.xyz, objectIndex));
+    const float handedness = KromObjectHandedness(objectIndex);
 #else
     float4 posWS   = KromObjectPositionWS(IN.position);
     float3 N = SafeNormalizeVS(KromObjectNormalWS(IN.normal));
     float3 T = SafeNormalizeVS(KromObjectTangentWS(IN.tangent.xyz));
+    const float handedness = KromObjectHandedness();
 #endif
     T = SafeNormalizeVS(T - N * dot(N, T));
     positionCS          = mul(viewProjMatrix, posWS);
     OUT.positionWS      = posWS.xyz;
     OUT.normalWS        = N;
-    OUT.tangentWS       = float4(T, IN.tangent.w);
+    OUT.tangentWS       = float4(T, IN.tangent.w * handedness);
     float2 scale = uvScale;
     float2 offset = uvOffset;
 #ifdef KROM_INSTANCED

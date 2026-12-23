@@ -638,6 +638,8 @@ void DrawMotion(ICommandList& cmd, IDevice& device, TaaGpuResources& res, const 
         rasterizer.cullMode = CullMode::None;
         if (material)
             rasterizer = material->rasterizer;
+        if (item.flipFrontFace)
+            rasterizer.frontFace = Opposite(rasterizer.frontFace);
         const PipelineHandle pipeline = MotionPipeline(device, res, item.gpuVertexStride, skinned, rasterizer);
         if (!pipeline.IsValid())
             continue;

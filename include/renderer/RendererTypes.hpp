@@ -261,6 +261,10 @@ struct SamplerDesc
 enum class FillMode    : uint8_t { Solid, Wireframe };
 enum class CullMode    : uint8_t { None, Front, Back };
 enum class WindingOrder : uint8_t { CW, CCW };
+[[nodiscard]] constexpr WindingOrder Opposite(WindingOrder order) noexcept
+{
+    return order == WindingOrder::CW ? WindingOrder::CCW : WindingOrder::CW;
+}
 enum class BlendFactor : uint8_t { Zero, One, SrcColor, InvSrcColor, DstColor, InvDstColor, SrcAlpha, InvSrcAlpha, DstAlpha, InvDstAlpha };
 enum class BlendOp     : uint8_t { Add, Subtract, RevSubtract, Min, Max };
 enum class DepthFunc   : uint8_t { Never, Less, Equal, LessEqual, Greater, NotEqual, GreaterEqual, Always };

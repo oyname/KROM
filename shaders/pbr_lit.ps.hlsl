@@ -162,14 +162,6 @@ float3 SafeNormalize(float3 v)
 
 #include "pbr_shading_options.hlsl"
 
-float D_GGX(float NoH, float roughness)
-{
-    float a = roughness * roughness;
-    float a2 = a * a;
-    float d = (NoH * a2 - NoH) * NoH + 1.0f;
-    return a2 / max(PI * d * d, 1e-6f);
-}
-
 float G_SchlickGGX(float NoV, float roughness)
 {
     float r = roughness + 1.0f;
@@ -183,17 +175,6 @@ float G_Smith(float NoV, float NoL, float roughness)
 }
 
 #include "pbr_specular.hlsl"
-
-float3 F_Schlick(float HoV, float3 F0, float F90)
-{
-    return F0 + (F90 - F0) * pow(1.0f - HoV, 5.0f);
-}
-
-float3 F_SchlickRoughness(float NoV, float3 F0, float roughness, float F90)
-{
-    float3 inv = max(((1.0f - roughness) * F90).xxx, F0);
-    return F0 + (inv - F0) * pow(1.0f - NoV, 5.0f);
-}
 
 
 float3 DecodeNormalRGB(float4 encodedNormal)
@@ -460,34 +441,6 @@ uint ChoosePointShadowFace(float3 lightToPoint)
 
 #include "shadow_receiver.hlsl"
 
-// Receiver-plane depth gradient (depth change per atlas UV) for one shadow view.
-// Computed analytically from the screen derivatives of the world position
-// (gKromShadowDpdx/Dpdy, taken once at the top of main) instead of ddx/ddy of
-// the shadow coordinates: neighbouring pixels may use different cascades, and
-// derivatives across that seam (or inside the per-pixel sampling loop) are wrong.
-static float2 gKromShadowGradient = float2(0.0f, 0.0f);
-static float3 gKromShadowDpdx = float3(0.0f, 0.0f, 0.0f);
-static float3 gKromShadowDpdy = float3(0.0f, 0.0f, 0.0f);
-
-float2 KromShadowGradientFor(float4 positionLightCS, float4x4 shadowVP, float4 atlasRect)
-{
-    const float w = abs(positionLightCS.w) > 1e-6f ? positionLightCS.w : 1e-6f;
-    const float3 ndc = positionLightCS.xyz / w;
-    const float4 cx = mul(shadowVP, float4(gKromShadowDpdx, 0.0f));
-    const float4 cy = mul(shadowVP, float4(gKromShadowDpdy, 0.0f));
-    const float3 ndcDx = (cx.xyz - ndc * cx.w) / w;
-    const float3 ndcDy = (cy.xyz - ndc * cy.w) / w;
-    const float2 dx = float2(0.5f * ndcDx.x * atlasRect.z, -0.5f * ndcDx.y * atlasRect.w);
-    const float2 dy = float2(0.5f * ndcDy.x * atlasRect.z, -0.5f * ndcDy.y * atlasRect.w);
-    const float2 dz = float2(ndcDx.z, ndcDy.z);
-    const float det = dx.x * dy.y - dx.y * dy.x;
-    const float scale = max(length(dx) * length(dy), 1e-20f);
-    if (abs(det) <= 1e-5f * scale)
-        return float2(0.0f, 0.0f);
-    return float2(dy.y * dz.x - dx.y * dz.y,
-                  dx.x * dz.y - dy.x * dz.x) / det;
-}
-
 float SampleShadowAtlas(float4 positionLightCS, float biasValue, float strengthValue, float4 atlasRect, float4x4 shadowVP)
 {
     float result = 1.0f;
@@ -579,7 +532,7 @@ float3 EvalSpecularGGX(float3 N, float3 V, float3 L, float3 F0, float F90, float
     float HoV = saturate(dot(H, V));
 
     float3 F = F_Schlick(HoV, F0, F90);
-    float D = D_GGX(NoH, roughness);
+    float D = D_GGX(N, H, NoH, roughness);
     if (shadingHeightCorrelatedVisibility)
         return max(D * V_SmithGGXCorrelated(NoV, NoL, roughness) * F * NoL, 0.0f.xxx);
     float G = G_Smith(NoV, NoL, roughness);
@@ -1171,7 +1124,7 @@ LocalProbeIBL localProbes;
     // Specular environment light as added above (incl. specular occlusion).
     KromStoreSsrInputs(N, reflectionRoughness, iblSpecularWeight * specularOcclusion, iblSpecular * specularOcclusion);
 #endif
-    return float4(finalColor, opacity);
+    return float4(KromSceneColor(finalColor), opacity);
 #endif // KROM_DEPTH_PREPASS
 }
 
