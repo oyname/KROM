@@ -219,6 +219,10 @@ bool CompileToD3DBytecode(const assets::ShaderAsset& asset,
 
     UINT flags = D3DCOMPILE_ENABLE_STRICTNESS;
     flags |= D3DCOMPILE_OPTIMIZATION_LEVEL1;
+    // Opt-in per shader. FXC flattens the branches of a ray traversal otherwise,
+    // [branch] included: every step then loads a node of both levels, leaves too.
+    if (sourceText.find("KROM_FXC_PREFER_FLOW_CONTROL") != std::string::npos)
+        flags |= D3DCOMPILE_PREFER_FLOW_CONTROL;
 
     ID3DBlob* code = nullptr;
     ID3DBlob* errors = nullptr;

@@ -563,7 +563,7 @@ float4 main(PSInput IN) : SV_TARGET
 const std::string kTraceHiZPsHlsl = std::string("#define KROM_SSR_HIZ 1\n#include \"krom_platform.hlsl\"\n"
                                                   "#include \"hiz_common.hlsl\"\n") + kTracePsHlsl;
 
-const std::string kRayPsHlsl = "#define KROM_SSR_RAY 1\n" + kTracePsHlsl;
+const std::string kRayPsHlsl = "#define KROM_FXC_PREFER_FLOW_CONTROL 1\n#define KROM_SSR_RAY 1\n" + kTracePsHlsl;
 const std::string kRayCachePsHlsl = "#define KROM_SSR_CACHE 1\n" + kRayPsHlsl;
 const std::string kRayOpaquePsHlsl = "#define KROM_SCENE_BVH_NO_ALPHA_TEST 1\n" + kRayCachePsHlsl;
 
@@ -871,8 +871,31 @@ void DestroySsrResources(IDevice& device, SsrGpuResources& res)
 
 #ifdef KROM_SSR_RAYS
 // Bind before BeginRenderPass: the environment can need a transition and
-// without GI the material averages may need a compute dispatch.
-static PipelineHandle BindReflectionTrace(const rendergraph::RGExecContext& ec, SsrGpuResources& res,
+// without GI the material averages may need a compute dispatch. Inside the render
+// pass RebindReflectionTrace binds the shader resources again (DX11 clears them).
+struct ReflectionTrace
+{
+    PipelineHandle pipeline{};
+    const surface_cache::SurfaceCacheWorldState* world = nullptr;   // null: material averages only, no cells
+    std::shared_ptr<const scene_bvh::SceneBvhWorld> scene;
+};
+
+static void RebindReflectionTrace(const rendergraph::RGExecContext& ec, const SsrGpuResources& res,
+                                  const FrameGraphRuntimeBindings& bindings, const ReflectionTrace& trace)
+{
+    if (trace.world)
+    {
+        surface_cache::RebindSurfaceCacheForTracing(ec, *res.cache, bindings, *trace.world, ShaderStageMask::Fragment,
+                                                    true, surface_cache::TracePurpose::Reflections);
+        return;
+    }
+    surface_cache::SurfaceCacheWorldState world{};
+    world.scene = trace.scene;
+    surface_cache::RebindSurfaceCacheForTracing(ec, *res.materialOnly, bindings, world, ShaderStageMask::Fragment,
+                                                true, surface_cache::TracePurpose::Reflections);
+}
+
+static ReflectionTrace BindReflectionTrace(const rendergraph::RGExecContext& ec, SsrGpuResources& res,
                                           const FrameGraphRuntimeBindings& bindings, uint32_t w, uint32_t h)
 {
     if (!res.scene || !res.pipelineRay[SsrGpuResources::MaterialOnly].IsValid() || res.settings.traceMode != SsrTraceMode::RayTraced)
@@ -888,8 +911,9 @@ static PipelineHandle BindReflectionTrace(const rendergraph::RGExecContext& ec, 
     {
         if (surface_cache::BindSurfaceCacheForTracing(ec, *res.cache, bindings, *frame->world,
                                                      ShaderStageMask::Fragment, w, h, true, surface_cache::TracePurpose::Reflections))
-            return bvh->world->gpu.opaqueOnly && res.pipelineRay[SsrGpuResources::CachedOpaque].IsValid()
-                ? res.pipelineRay[SsrGpuResources::CachedOpaque] : res.pipelineRay[SsrGpuResources::Cached];
+            return { bvh->world->gpu.opaqueOnly && res.pipelineRay[SsrGpuResources::CachedOpaque].IsValid()
+                         ? res.pipelineRay[SsrGpuResources::CachedOpaque] : res.pipelineRay[SsrGpuResources::Cached],
+                     &*frame->world, bvh->world };
         return {};
     }
     if (!res.materialOnly)
@@ -899,7 +923,7 @@ static PipelineHandle BindReflectionTrace(const rendergraph::RGExecContext& ec, 
     if (surface_cache::PrepareTraceMaterials(ec, *res.materialOnly, bindings, res.scene->MaterialIds()) &&
         surface_cache::BindSurfaceCacheForTracing(ec, *res.materialOnly, bindings, world,
                                                  ShaderStageMask::Fragment, w, h, true, surface_cache::TracePurpose::Reflections))
-        return res.pipelineRay[SsrGpuResources::MaterialOnly];
+        return { res.pipelineRay[SsrGpuResources::MaterialOnly], nullptr, bvh->world };
     return {};
 }
 #endif
@@ -1059,8 +1083,10 @@ void SsrPass::BuildPass(const PassBuildContext& ctx) const
 
                 PipelineHandle ray{};
 #ifdef KROM_SSR_RAYS
+                ReflectionTrace trace;
                 if (rtBindings)
-                    ray = BindReflectionTrace(ec, *res, *rtBindings, w, h);
+                    trace = BindReflectionTrace(ec, *res, *rtBindings, w, h);
+                ray = trace.pipeline;
 #endif
                 // Hi-Z mode with this view's pyramid of the same size; otherwise linear.
                 std::shared_ptr<hiz::HiZPyramid> pyramid;
@@ -1081,6 +1107,10 @@ void SsrPass::BuildPass(const PassBuildContext& ctx) const
                 ec.cmd->SetScissor(0, 0, w, h);
                 ec.cmd->SetPipeline(ray.IsValid() ? ray : pyramid ? res->pipelineTraceHiZ : res->pipelineTrace);
                 BindPerFrame(ec, rtBindings);
+#ifdef KROM_SSR_RAYS
+                if (ray.IsValid())
+                    RebindReflectionTrace(ec, *res, *rtBindings, trace);
+#endif
                 if (pyramid)
                 {
                     ec.cmd->SetConstantBuffer(CBSlots::PerPass, pyramid->layoutConstants, ShaderStageMask::Fragment);
