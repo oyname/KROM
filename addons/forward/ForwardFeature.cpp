@@ -1469,6 +1469,7 @@ float4 main(PSInput IN) : SV_TARGET
                         // → VK_ERROR_DEVICE_LOST.
                         MaterialHandle lastMaterial  = MaterialHandle::Invalid();
                         bool           materialBound = false;
+                        bool           lastFlipped   = false;
                         ShaderHandle   lastMeshShader = ShaderHandle::Invalid();
                         BufferHandle   lastVertexBuffer = BufferHandle::Invalid();
                         BufferHandle   lastIndexBuffer  = BufferHandle::Invalid();
@@ -1527,7 +1528,8 @@ float4 main(PSInput IN) : SV_TARGET
                             const auto* meshDraw = culledItem && cull->meshDraws && structuredPerObject &&
                                 (*cull->meshDraws)[drawIndex].groups ? &(*cull->meshDraws)[drawIndex] : nullptr;
                             const ShaderHandle meshShader = meshDraw ? meshDraw->shaders.mesh : ShaderHandle::Invalid();
-                            if (!materialBound || item.material != lastMaterial || meshShader != lastMeshShader)
+                            if (!materialBound || item.material != lastMaterial || meshShader != lastMeshShader ||
+                                item.flipFrontFace != lastFlipped)
                             {
                                 if (profileOpaque)
                                     ++runtime->opaqueCpu.materialBinds;
@@ -1541,7 +1543,7 @@ float4 main(PSInput IN) : SV_TARGET
                                     perObjBinding,
                                     {},
                                     perObjectConstants,
-                                    list.passId, depthMode, pair, wireframe);
+                                    list.passId, depthMode, pair, wireframe, item.flipFrontFace);
                                 };
                                 if (meshDraw && !bind(&meshDraw->shaders))
                                 {
@@ -1562,6 +1564,7 @@ float4 main(PSInput IN) : SV_TARGET
                                 }
                                 lastMeshShader = meshDraw ? meshShader : ShaderHandle::Invalid();
                                 lastMaterial  = item.material;
+                                lastFlipped   = item.flipFrontFace;
                                 materialBound = true;
                             }
                             else

@@ -5,7 +5,7 @@
 // dielectric coat (IOR 1.5, F0 = 0.04) with its own GGX lobe on top of the
 // base. The coat uses the geometric normal (no coat normal map yet), so it
 // stays smooth over a normal-mapped base. The base is attenuated by 1 - Fc.
-// Include after D_GGX and SafeNormalize.
+// Include after pbr_specular.hlsl and SafeNormalize.
 // =============================================================================
 
 // Coat Fresnel for F0 = 0.04, scaled by the coat strength.
@@ -33,5 +33,5 @@ float KromClearcoatSpecular(float3 coatN, float3 V, float3 L, float coatRoughnes
     float NoH = saturate(dot(coatN, H));
     float LoH = saturate(dot(L, H));
     Fc = KromClearcoatFresnel(LoH, strength);
-    return D_GGX(NoH, coatRoughness) * V_Kelemen(LoH) * Fc * NoL;
+    return D_GGX(coatN, H, NoH, coatRoughness) * V_Kelemen(LoH) * Fc * NoL;
 }

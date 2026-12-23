@@ -113,10 +113,12 @@ VSOutput main(VSInput IN)
 
 #ifdef KROM_INSTANCED
     const uint objectIndex = IN.instanceId;
+    const float tangentSign = KromObjectTangentSign(IN.tangent.w, objectIndex);
     const float4 posWS  = KromObjectPositionWS(skinnedPos.xyz, objectIndex);
     const float3 N = normalize(KromObjectNormalWS(skinnedNorm, objectIndex));
     float3 T = normalize(KromObjectTangentWS(skinnedTan, objectIndex));
 #else
+    const float tangentSign = KromObjectTangentSign(IN.tangent.w);
     const float4 posWS  = KromObjectPositionWS(skinnedPos.xyz);
     const float3 N = normalize(KromObjectNormalWS(skinnedNorm));
     float3 T = normalize(KromObjectTangentWS(skinnedTan));
@@ -126,6 +128,6 @@ VSOutput main(VSInput IN)
     OUT.positionWS      = posWS.xyz;
     OUT.normalWS        = N;
     OUT.texCoord        = IN.texCoord;
-    OUT.tangentWS       = float4(T, IN.tangent.w);
+    OUT.tangentWS       = float4(T, tangentSign);
     return OUT;
 }

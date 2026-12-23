@@ -10100,6 +10100,17 @@ static void TestGtaoDepthPipelineStates(test::TestContext& ctx)
         CHECK(ctx, legacy->depthStencil.depthWrite);
         CHECK_EQ(ctx, legacy->depthStencil.depthFunc, DepthFunc::Less);
     }
+    // Mirrored draw: another pipeline with the opposite front face; the cached
+    // normal one is still there afterwards.
+    const auto frontFace = [&](bool flip)
+    {
+        CHECK(ctx, runtime.BindMaterialWithRange(cmd, source, material, {}, {}, {}, {}, nullptr,
+            StandardRenderPasses::Opaque(), SceneDepthMode::Material, nullptr, false, flip));
+        return device.GetPipeline(cmd.events.back().pipeline)->rasterizer.frontFace;
+    };
+    CHECK_EQ(ctx, frontFace(false), desc.rasterizer.frontFace);
+    CHECK_EQ(ctx, frontFace(true), Opposite(desc.rasterizer.frontFace));
+    CHECK_EQ(ctx, frontFace(false), desc.rasterizer.frontFace);
     runtime.Shutdown();
 }
 
@@ -10393,109 +10404,364 @@ float4 main(float4 pixel : SV_Position) : SV_Target
 #endif
 }
 
+#if defined(_WIN32) && defined(KROM_DX11_BACKEND)
+// Draws a 4x4 target with a pixel shader on WARP. b1/b2: constants of that slot,
+// normalMap: the single texel of t1.
+static bool RunPixelShaderOnWarp(test::TestContext& ctx, const std::string& source, math::Vec4 (&out)[16],
+                                 const std::vector<float>& b1 = {}, const std::vector<float>& b2 = {},
+                                 const math::Vec4* normalMap = nullptr)
+{
+    using Microsoft::WRL::ComPtr;
+    assets::ShaderAsset vs{}, ps{};
+    vs.debugName = "WarpFullscreenVS";
+    ps.debugName = "WarpPS";
+    vs.stage = assets::ShaderStage::Vertex;
+    ps.stage = assets::ShaderStage::Fragment;
+    vs.sourceLanguage = ps.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
+    vs.sourceCode = "float4 main(uint id : SV_VertexID) : SV_POSITION { return float4(id == 2 ? 3 : -1, id == 1 ? 3 : -1, 0, 1); }";
+    ps.sourceCode = source;
+    assets::CompiledShaderArtifact vsCode{}, psCode{};
+    std::string error;
+    const auto target = assets::ShaderTargetProfile::DirectX11_SM5;
+    const bool compiled = ShaderCompiler::CompileForTarget(vs, target, vsCode, &error) &&
+                          ShaderCompiler::CompileForTarget(ps, target, psCode, &error);
+    if (!compiled)
+        std::fprintf(stderr, "WARP pixel shader: %s\n", error.c_str());
+    CHECK(ctx, compiled);
+    if (!compiled)
+        return false;
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> cmd;
+    const auto ok = [&](HRESULT hr) { CHECK(ctx, SUCCEEDED(hr)); return SUCCEEDED(hr); };
+    if (!ok(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &cmd)))
+        return false;
+    ComPtr<ID3D11VertexShader> vertex;
+    ComPtr<ID3D11PixelShader> pixel;
+    if (!ok(device->CreateVertexShader(vsCode.bytecode.data(), vsCode.bytecode.size(), nullptr, &vertex)) ||
+        !ok(device->CreatePixelShader(psCode.bytecode.data(), psCode.bytecode.size(), nullptr, &pixel)))
+        return false;
+    const std::vector<float>* constants[] = { &b1, &b2 };
+    for (UINT i = 0; i < 2u; ++i)
+    {
+        if (constants[i]->empty())
+            continue;
+        D3D11_BUFFER_DESC desc{};
+        desc.ByteWidth = static_cast<UINT>((constants[i]->size() * sizeof(float) + 15u) / 16u * 16u);
+        desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        std::vector<float> padded(*constants[i]);
+        padded.resize(desc.ByteWidth / sizeof(float));
+        const D3D11_SUBRESOURCE_DATA data{padded.data(), 0, 0};
+        ComPtr<ID3D11Buffer> buffer;
+        if (!ok(device->CreateBuffer(&desc, &data, &buffer)))
+            return false;
+        cmd->PSSetConstantBuffers(i + 1u, 1, buffer.GetAddressOf());
+    }
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = desc.Height = desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+    desc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    if (normalMap)
+    {
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        const D3D11_SUBRESOURCE_DATA data{normalMap, sizeof(math::Vec4), 0};
+        ComPtr<ID3D11Texture2D> texture;
+        ComPtr<ID3D11ShaderResourceView> view;
+        if (!ok(device->CreateTexture2D(&desc, &data, &texture)) ||
+            !ok(device->CreateShaderResourceView(texture.Get(), nullptr, &view)))
+            return false;
+        cmd->PSSetShaderResources(1, 1, view.GetAddressOf());
+    }
+    desc.Width = desc.Height = 4;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+    ComPtr<ID3D11Texture2D> color, staging;
+    ComPtr<ID3D11RenderTargetView> rtv;
+    if (!ok(device->CreateTexture2D(&desc, nullptr, &color)) || !ok(device->CreateRenderTargetView(color.Get(), nullptr, &rtv)))
+        return false;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    D3D11_RASTERIZER_DESC rasterDesc{};
+    rasterDesc.FillMode = D3D11_FILL_SOLID;
+    rasterDesc.CullMode = D3D11_CULL_NONE;
+    rasterDesc.DepthClipEnable = TRUE;
+    ComPtr<ID3D11RasterizerState> raster;
+    if (!ok(device->CreateTexture2D(&desc, nullptr, &staging)) || !ok(device->CreateRasterizerState(&rasterDesc, &raster)))
+        return false;
+    cmd->VSSetShader(vertex.Get(), nullptr, 0);
+    cmd->PSSetShader(pixel.Get(), nullptr, 0);
+    cmd->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    cmd->RSSetState(raster.Get());
+    const D3D11_VIEWPORT viewport{0, 0, 4, 4, 0, 1};
+    cmd->RSSetViewports(1, &viewport);
+    cmd->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr);
+    cmd->Draw(3, 0);
+    cmd->OMSetRenderTargets(0, nullptr, nullptr);
+    cmd->CopyResource(staging.Get(), color.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (!ok(cmd->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)))
+        return false;
+    for (size_t y = 0; y < 4u; ++y)
+        std::memcpy(&out[y * 4u], static_cast<const uint8_t*>(mapped.pData) + y * mapped.RowPitch, 4u * sizeof(math::Vec4));
+    cmd->Unmap(staging.Get(), 0);
+    return true;
+}
+
+template<class CheckPixel>
+static void CheckShaderMathOnWarp(test::TestContext& ctx, const std::string& source, CheckPixel checkPixel)
+{
+    math::Vec4 out[16]{};
+    if (!RunPixelShaderOnWarp(ctx, source, out))
+        return;
+    for (uint32_t i = 0; i < 16u; ++i)
+        checkPixel(i % 4u, i / 4u, out[i]);
+}
+#endif
+
 static void TestShadowReceiverMathOnWarp(test::TestContext& ctx)
 {
     RenderPassRegistry passes;
     const auto* locks = passes.GetLocks(StandardRenderPasses::Shadow());
     CHECK(ctx, locks && locks->cullModeLocked && locks->cullModeValue == CullMode::None);
 #if defined(_WIN32) && defined(KROM_DX11_BACKEND)
-    assets::ShaderAsset vs{}, ps{};
-    vs.stage = assets::ShaderStage::Vertex;
-    vs.sourceLanguage = ps.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
-    vs.sourceCode = "float4 main(uint id : SV_VertexID) : SV_POSITION { return float4(id == 2 ? 3 : -1, id == 1 ? 3 : -1, 0, 1); }";
-    ps.stage = assets::ShaderStage::Fragment;
-    ps.sourceCode = "#include \"" + PathToUtf8(PathFromUtf8(KROM_SOURCE_DIR) / "shaders/shadow_receiver.hlsl") + "\"\n" + R"(
+    const std::string source = "#include \"" + PathToUtf8(PathFromUtf8(KROM_SOURCE_DIR) / "shaders/shadow_receiver.hlsl") + "\"\n" + R"(
 float4 main(float4 pixel : SV_Position) : SV_Target
 {
     // Rotated and sheared UVs: the old component-wise division gives (5,-7).
     float2 uv = float2(pixel.x + pixel.y, -pixel.x + pixel.y) * 0.01;
     if (pixel.y >= 2) uv = (pixel.x * 0.01).xx; // singular Jacobian
     float depth = 2 * uv.x - 3 * uv.y;
-    float2 gradient = KromShadowDepthGradient(depth, uv);
+    // Neighbours use different atlas origins, even within a derivative quad.
+    // The projected gradient must depend only on this pixel's shadow view.
+    float3 world = float3(uv, depth);
+    gKromShadowDpdx = ddx(world);
+    gKromShadowDpdy = ddy(world);
+    float4 rect = float4(((uint)pixel.x & 1u) * 0.5, 0, 0.5, 1);
+    float4x4 vp = float4x4(4,0,0,0, 0,-2,0,0, 0,0,1,0, 0,0,0,1);
+    float2 gradient = KromShadowGradientFor(mul(vp, float4(world, 1)), vp, rect);
     float4x4 a = float4x4(1,0,0,0, 0,1,0,0, 0,0,-0.01,0.5, 0,0,0,1);
     float4x4 b = float4x4(1,0,0,0, 0,1,0,0, 0,-0.0006,-0.0008,0.5, 0,0,0,1);
     return float4(gradient, KromShadowReceiverBias(0.01, a) * 100,
                             KromShadowReceiverBias(0.01, b) * 1000);
 }
 )";
-    assets::CompiledShaderArtifact vsCode{}, psCode{};
-    std::string error;
-    const bool vsOk = ShaderCompiler::CompileForTarget(vs, assets::ShaderTargetProfile::DirectX11_SM5, vsCode, &error);
-    const bool psOk = ShaderCompiler::CompileForTarget(ps, assets::ShaderTargetProfile::DirectX11_SM5, psCode, &error);
-    if (!psOk) std::fprintf(stderr, "Shadow receiver shader: %s\n", error.c_str());
-    CHECK(ctx, vsOk && psOk);
-    if (!vsOk || !psOk) return;
-    using Microsoft::WRL::ComPtr;
-    ComPtr<ID3D11Device> device;
-    ComPtr<ID3D11DeviceContext> command;
-    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
-        D3D11_SDK_VERSION, &device, nullptr, &command);
-    CHECK(ctx, SUCCEEDED(hr));
-    if (FAILED(hr)) return;
-    ComPtr<ID3D11VertexShader> vertex;
-    ComPtr<ID3D11PixelShader> pixel;
-    hr = device->CreateVertexShader(vsCode.bytecode.data(), vsCode.bytecode.size(), nullptr, &vertex);
-    CHECK(ctx, SUCCEEDED(hr));
-    if (FAILED(hr)) return;
-    hr = device->CreatePixelShader(psCode.bytecode.data(), psCode.bytecode.size(), nullptr, &pixel);
-    CHECK(ctx, SUCCEEDED(hr));
-    if (FAILED(hr)) return;
-    D3D11_TEXTURE2D_DESC desc{};
-    desc.Width = desc.Height = 4;
-    desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
-    desc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
-    desc.BindFlags = D3D11_BIND_RENDER_TARGET;
-    ComPtr<ID3D11Texture2D> target, staging;
-    hr = device->CreateTexture2D(&desc, nullptr, &target);
-    CHECK(ctx, SUCCEEDED(hr));
-    if (FAILED(hr)) return;
-    ComPtr<ID3D11RenderTargetView> rtv;
-    hr = device->CreateRenderTargetView(target.Get(), nullptr, &rtv);
-    CHECK(ctx, SUCCEEDED(hr));
-    if (FAILED(hr)) return;
-    desc.Usage = D3D11_USAGE_STAGING;
-    desc.BindFlags = 0;
-    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    hr = device->CreateTexture2D(&desc, nullptr, &staging);
-    CHECK(ctx, SUCCEEDED(hr));
-    if (FAILED(hr)) return;
-    D3D11_RASTERIZER_DESC rasterDesc{};
-    rasterDesc.FillMode = D3D11_FILL_SOLID;
-    rasterDesc.CullMode = D3D11_CULL_NONE;
-    rasterDesc.DepthClipEnable = TRUE;
-    ComPtr<ID3D11RasterizerState> raster;
-    hr = device->CreateRasterizerState(&rasterDesc, &raster);
-    CHECK(ctx, SUCCEEDED(hr));
-    if (FAILED(hr)) return;
-    command->VSSetShader(vertex.Get(), nullptr, 0);
-    command->PSSetShader(pixel.Get(), nullptr, 0);
-    command->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    command->RSSetState(raster.Get());
-    D3D11_VIEWPORT viewport{0, 0, 4, 4, 0, 1};
-    command->RSSetViewports(1, &viewport);
-    auto* renderTarget = rtv.Get();
-    command->OMSetRenderTargets(1, &renderTarget, nullptr);
-    command->Draw(3, 0);
-    command->OMSetRenderTargets(0, nullptr, nullptr);
-    command->CopyResource(staging.Get(), target.Get());
-    D3D11_MAPPED_SUBRESOURCE mapped{};
-    hr = command->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
-    CHECK(ctx, SUCCEEDED(hr));
-    if (FAILED(hr)) return;
-    for (uint32_t y = 0; y < 4; ++y)
-    {
-        const auto* row = reinterpret_cast<const math::Vec4*>(static_cast<const uint8_t*>(mapped.pData) + y * mapped.RowPitch);
-        for (uint32_t x = 0; x < 4; ++x)
-        {
-            CHECK(ctx, std::fabs(row[x].x - (y < 2 ? 2.f : 0.f)) < 0.0001f);
-            CHECK(ctx, std::fabs(row[x].y - (y < 2 ? -3.f : 0.f)) < 0.0001f);
-            // Same world-space offset for 100- and 1000-unit depth spans and a rotated light.
-            CHECK(ctx, std::fabs(row[x].z - 0.01f) < 1e-6f);
-            CHECK(ctx, std::fabs(row[x].w - 0.01f) < 1e-6f);
-        }
-    }
-    command->Unmap(staging.Get(), 0);
+    CheckShaderMathOnWarp(ctx, source, [&](uint32_t, uint32_t y, const math::Vec4& value) {
+        CHECK(ctx, std::fabs(value.x - (y < 2 ? 2.f : 0.f)) < 0.0001f);
+        CHECK(ctx, std::fabs(value.y - (y < 2 ? -3.f : 0.f)) < 0.0001f);
+        // Same world-space offset for 100- and 1000-unit depth spans and a rotated light.
+        CHECK(ctx, std::fabs(value.z - 0.01f) < 1e-6f);
+        CHECK(ctx, std::fabs(value.w - 0.01f) < 1e-6f);
+    });
 #endif
+}
+
+static void TestSurfaceMathOnWarp(test::TestContext& ctx)
+{
+#if defined(_WIN32) && defined(KROM_DX11_BACKEND)
+    const auto root = PathFromUtf8(KROM_SOURCE_DIR) / "shaders";
+    std::string source = "#define KROM_NORMALMAP_BC5 1\nstatic const float PI = 3.14159265359f;\n";
+    for (const char* file : {"normal_map.hlsl", "per_object_binding.hlsl", "pbr_specular.hlsl"})
+        source += "#include \"" + PathToUtf8(root / file) + "\"\n";
+    source += R"(
+float4 main(float4 pixel : SV_Position) : SV_Target
+{
+    const float r = pixel.x < 1 ? 0.04 : pixel.x < 2 ? 0.1 : pixel.x < 3 ? 0.16 : 0.5;
+    const float3 n = KromDecodeNormal(float4(0.8, 0.5, 0, 1));
+    const float3x3 world = float3x3(pixel.y < 2 ? -2 : 2,0,0, 0,3,0, 0,0,4);
+    return float4(D_GGX(float3(0, 0, 1), float3(0, 0, 1), 1, r), n.x, n.z, KromTangentHandedness(pixel.x < 2 ? 1 : -1, world));
+}
+)";
+    CheckShaderMathOnWarp(ctx, source, [&](uint32_t x, uint32_t y, const math::Vec4& value) {
+        const float roughness[] = {0.04f, 0.1f, 0.16f, 0.5f};
+        const float a = roughness[x] * roughness[x];
+        CHECK(ctx, std::fabs(value.x * 3.14159265f * a * a - 1.f) < 1e-4f);
+        CHECK(ctx, std::fabs(value.y - 0.6f) < 1e-5f);
+        CHECK(ctx, std::fabs(value.z - 0.8f) < 1e-5f);
+        CHECK(ctx, value.w == ((x < 2) == (y < 2) ? -1.f : 1.f));
+    });
+#endif
+}
+
+// The GGX lobe keeps its peak and its energy down to the smallest roughness used,
+// and what a smooth highlight reaches still fits the RGBA16F scene target.
+static void TestGgxLobeOnWarp(test::TestContext& ctx)
+{
+#if defined(_WIN32) && defined(KROM_DX11_BACKEND)
+    math::Vec4 out[16];
+    const std::string source = "static const float PI = 3.14159265358979323846f;\n#include \"" +
+        PathToUtf8(PathFromUtf8(KROM_SOURCE_DIR) / "shaders/pbr_specular.hlsl") + "\"\n" + R"(
+static const float kRoughness[8] = { 0.04, 0.05, 0.075, 0.1, 0.15, 0.2, 0.5, 1.0 };
+float4 main(float4 pixel : SV_Position) : SV_Target
+{
+    const uint index = uint(pixel.x) + 4u * uint(pixel.y);
+    if (index >= 8u)
+        return float4(KromSceneColor(float3(1e9, 65504.0, 0.25)), F_Schlick(1.0000001, 0.04, 1.0).x);
+    const float r = kRoughness[index];
+    const float3 N = float3(0, 0, 1);
+    // Integral of D * NoH over the hemisphere, in steps of log(theta).
+    const float lo = log(1e-6), hi = log(0.5 * PI), h = (hi - lo) / 4096.0;
+    float energy = 0;
+    [loop] for (uint i = 0u; i < 4096u; ++i)
+    {
+        const float t = exp(lo + (i + 0.5) * h);
+        energy += D_GGX(N, float3(sin(t), 0, cos(t)), cos(t), r) * cos(t) * sin(t) * 2.0 * PI * t * h;
+    }
+    return float4(energy, D_GGX(N, N, 1.0, r) * PI * r * r * r * r, D_GGX(N, float3(1, 0, 0), 0.0, r), 0);
+}
+)";
+    if (!RunPixelShaderOnWarp(ctx, source, out))
+        return;
+    for (size_t i = 0; i < 8u; ++i)
+    {
+        CHECK(ctx, std::fabs(out[i].x - 1.f) < 0.01f);
+        CHECK(ctx, std::fabs(out[i].y - 1.f) < 0.001f);
+        CHECK(ctx, std::isfinite(out[i].z));
+    }
+    CHECK_EQ(ctx, out[8].x, 65504.f);
+    CHECK_EQ(ctx, out[8].y, 65504.f);
+    CHECK_EQ(ctx, out[8].z, 0.25f);
+    CHECK(ctx, std::fabs(out[8].w - 0.04f) < 1e-5f); // not NaN
+#endif
+}
+
+// The bitangent the pixel shaders build from cross(N, T) and the sign of the
+// vertex shader follows the object's matrix, mirrored or not.
+static void TestMirroredTangentFrameOnWarp(test::TestContext& ctx)
+{
+#if defined(_WIN32) && defined(KROM_DX11_BACKEND)
+    const std::string source = "#include \"" +
+        PathToUtf8(PathFromUtf8(KROM_SOURCE_DIR) / "shaders/per_object_binding.hlsl") + "\"\n" + R"(
+float4 main(float4 pixel : SV_Position) : SV_Target
+{
+    const float3 n = normalize(float3(1, 2, 3)), t = normalize(cross(n, float3(0, 1, 0))), b = cross(n, t);
+    const float3 N = normalize(KromObjectNormalWS(n));
+    float3 T = normalize(KromObjectTangentWS(t));
+    T = normalize(T - N * dot(N, T));
+    return float4(dot(cross(N, T) * KromObjectTangentSign(1), KromObjectTangentWS(b)), KromObjectTangentSign(1), 0, 1);
+}
+)";
+    const math::Vec3 scales[] = { {1, 1, 1}, {-1, 1, 1}, {1, -2, 0.5f}, {-1, -1, 1}, {-1, -3, -0.2f} };
+    for (const math::Vec3& scale : scales)
+    {
+        const math::Mat4 world = math::Mat4::TRS({1, 2, 3}, math::Quat::FromEulerDeg(20.f, 50.f, -35.f), scale);
+        const math::Mat4 invT = world.Inverse().Transposed();
+        std::vector<float> constants(world.Data(), world.Data() + 16);
+        constants.insert(constants.end(), invT.Data(), invT.Data() + 16);
+        constants.resize(36);
+        math::Vec4 out[16];
+        if (!RunPixelShaderOnWarp(ctx, source, out, constants))
+            return;
+        CHECK(ctx, out[0].x > 0.f);
+        CHECK_EQ(ctx, out[0].y, scale.x * scale.y * scale.z < 0.f ? -1.f : 1.f);
+    }
+#endif
+}
+
+// lit.ps.hlsl: two-channel normal maps, and the frame derived from the screen
+// (no tangent) points along the UV axes like in the PBR shaders.
+static void TestLitNormalMapsOnWarp(test::TestContext& ctx)
+{
+#if defined(_WIN32) && defined(KROM_DX11_BACKEND)
+    const auto source = [](bool bc5, const char* tangent)
+    {
+        return std::string("#define KROM_NORMAL_MAP\n") + (bc5 ? "#define KROM_NORMALMAP_BC5\n" : "") +
+            "#define main LitMain\n#include \"" + PathToUtf8(PathFromUtf8(KROM_SOURCE_DIR) / "shaders/lit.ps.hlsl") +
+            "\"\n#undef main\nfloat4 main(float4 pixel : SV_Position) : SV_Target\n{\n"
+            "    const float3 pos = float3(pixel.x, -pixel.y, 0);\n"
+            "    return float4(SampleNormal(pos.xy * 0.1, float3(0, 0, 1), " + tangent + ", pos), 1);\n}\n";
+    };
+    std::vector<float> material(20, 0.f);
+    material[10] = 1.f; // normalStrength
+    const math::Vec4 rg{0.8f, 0.5f, 0.f, 1.f}, rgb{0.8f, 0.5f, 0.9f, 1.f};
+    for (const bool bc5 : {false, true})
+        for (const char* tangent : {"float4(1, 0, 0, 1)", "float4(0, 0, 0, 0)"})
+        {
+            math::Vec4 out[16];
+            if (!RunPixelShaderOnWarp(ctx, source(bc5, tangent), out, {}, material, bc5 ? &rg : &rgb))
+                return;
+            CHECK(ctx, std::fabs(out[5].x - 0.6f) < 1e-3f);
+            CHECK(ctx, std::fabs(out[5].y) < 1e-3f);
+            CHECK(ctx, std::fabs(out[5].z - 0.8f) < 1e-3f);
+        }
+#endif
+}
+
+static void TestShadowlessShadersCompile(test::TestContext& ctx)
+{
+    const bool haveDxc = !FindShaderTool(ShaderTool::Dxc).path.empty();
+    for (const char* file : {"pbr_lit.ps.hlsl", "pbr_forward_plus.ps.hlsl"})
+        for (const auto target : test::kShaderTargets)
+        {
+            if (target == assets::ShaderTargetProfile::Vulkan_SPIRV && !haveDxc)
+                continue;
+            assets::ShaderAsset ps{};
+            ps.debugName = file;
+            ps.stage = assets::ShaderStage::Fragment;
+            ps.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
+            ps.resolvedPath = PathToUtf8(PathFromUtf8(KROM_SOURCE_DIR) / "shaders" / file);
+            assets::CompiledShaderArtifact artifact{};
+            std::string error;
+            const bool ok = ShaderCompiler::CompileVariant(ps, target, ShaderVariantFlag::Shadowless, artifact, &error);
+            if (!ok)
+                std::fprintf(stderr, "Shadowless %s (%s): %s\n", file, ShaderCompiler::ToString(target), error.c_str());
+            CHECK(ctx, ok);
+        }
+}
+
+// Mirrored objects draw with the opposite front face, instanced among themselves;
+// nothing changes for double-sided materials and in the shadow pass (no culling).
+static void TestMirroredDrawsFlipFrontFace(test::TestContext& ctx)
+{
+    RenderPassRegistry passes;
+    for (const bool culled : {true, false})
+    {
+        // Runtime descriptions are stored globally by handle: a second handle left
+        // behind here would be found by later tests for their material instances.
+        MaterialSystem materials;
+        MaterialDesc desc{};
+        desc.name = culled ? "MirroredCulled" : "MirroredDoubleSided";
+        desc.features = MaterialFeatureFlags::Instanced;
+        desc.renderPolicy.castShadows = true;
+        MaterialRuntimeDesc runtime{};
+        runtime.renderPass = StandardRenderPasses::Opaque();
+        runtime.vertexShader = ShaderHandle::Make(1u, 1u);
+        runtime.fragmentShader = ShaderHandle::Make(2u, 1u);
+        desc.renderPolicy.cull.mode = MaterialCullMode::Back;
+        desc.renderPolicy.cull.doubleSided = !culled;
+        const MaterialHandle material = MaterialRuntimeBridge::RegisterMaterial(materials, std::move(desc), runtime);
+
+        RenderSceneStorage scene;
+        for (uint32_t i = 0u; i < 8u; ++i)
+        {
+            const math::Mat4 world = math::Mat4::TRS({}, math::Quat::FromEulerDeg(0.f, 30.f, 0.f),
+                                                     math::Vec3{ i % 2u ? -1.f : 1.f, 1.f, 1.f });
+            scene.AddRenderable(EntityID::Make(i + 1u, 1u), MeshHandle::Make(10u, 1u), material, world,
+                                world.Inverse().Transposed(), {}, math::Vec3{ 0.1f, 0.1f, 0.1f }, 0.2f, 0xFFFFFFFFu, true);
+        }
+        scene.BuildDrawLists(math::Mat4::Identity(), math::Mat4::Identity(), 0.1f, 10.f, materials, passes, 0xFFFFFFFFu);
+        auto& queue = scene.GetQueue();
+        for (DrawList& list : queue.GetLists())
+            for (DrawItem& item : list.items)
+            {
+                item.gpuVertexBuffer = BufferHandle::Make(20u, 1u);
+                item.gpuIndexBuffer = BufferHandle::Make(21u, 1u);
+                item.gpuIndexCount = 36u;
+            }
+        OptimizeRenderQueueForInstancing(queue, materials, passes, true);
+        for (const DrawList& list : queue.GetLists())
+        {
+            const bool split = culled && list.passId == StandardRenderPasses::Opaque();
+            CHECK_EQ(ctx, list.items.size(), split ? size_t(2) : size_t(1));
+            for (const DrawItem& item : list.items)
+            {
+                CHECK_EQ(ctx, item.instanceCount, split ? 4u : 8u);
+                for (uint32_t i = 0u; i < item.instanceCount; ++i)
+                {
+                    const uint32_t source = queue.instanceEntities[item.firstInstance + i].Index() - 1u;
+                    CHECK_EQ(ctx, item.flipFrontFace, split && source % 2u != 0u);
+                }
+            }
+        }
+        CHECK_EQ(ctx, queue.GetLists().size(), size_t(2));
+    }
 }
 
 static void TestDepthMaskShadersCompile(test::TestContext& ctx)
@@ -11137,7 +11403,13 @@ int RunRendererTests()
 
     test::TestSuite suite("Renderer");
     suite.Add("Normal graph shaders and normal blend math on WARP", TestNormalGraphShaders);
+    suite.Add("GGX lobe keeps peak and energy on smooth surfaces on WARP", TestGgxLobeOnWarp);
+    suite.Add("Mirrored objects keep their tangent frame on WARP", TestMirroredTangentFrameOnWarp);
+    suite.Add("Lit normal maps: BC5 and derived frame on WARP", TestLitNormalMapsOnWarp);
+    suite.Add("PBR shaders compile without shadows", TestShadowlessShadersCompile);
+    suite.Add("Mirrored draws flip the front face", TestMirroredDrawsFlipFrontFace);
     suite.Add("Shadow receiver math and world bias on WARP", TestShadowReceiverMathOnWarp);
+    suite.Add("GGX, BC5 and mirrored tangent frames on WARP", TestSurfaceMathOnWarp);
     suite.Add("Inherited mesh activation and visibility", TestInheritedMeshState);
     suite
         .Add("Skinning uploads only changed palettes", TestSkinningUploadsOnlyChangedPalettes)
