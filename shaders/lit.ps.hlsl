@@ -95,6 +95,7 @@ float3 SafeNormalize(float3 v)
     return (len2 > 1e-12f) ? (v * rsqrt(len2)) : float3(0.0f, 0.0f, 1.0f);
 }
 
+#include "normal_map.hlsl"
 #include "pbr_material_graph.hlsl"
 
 float3 SampleNormal(float2 uv, float3 baseNormalWS, float4 tangentWS, float3 positionWS)
@@ -109,7 +110,7 @@ float3 SampleNormal(float2 uv, float3 baseNormalWS, float4 tangentWS, float3 pos
 #endif
     {
 #ifdef KROM_NORMAL_MAP
-        mapN = SafeNormalize(normalMap.Sample(sLinear, uv).xyz * 2.0f - 1.0f);
+        mapN = SafeNormalize(KromDecodeNormal(normalMap.Sample(sLinear, uv)));
         mapN.xy *= float2(abs(normalStrength), normalStrength);   // negative: OpenGL map, green up
         mapN.z = sqrt(saturate(1.0f - dot(mapN.xy, mapN.xy)));
         mapN = SafeNormalize(mapN);
@@ -312,7 +313,7 @@ float SampleShadowAtlas(float4 positionLightCS, float biasValue, float strengthV
             // Slope-scaled Receiver-Plane Depth Bias:
             // Verhindert Shadow Acne auf schrägen Flächen ohne übermäßiges Peter-Panning.
 
-            float2 dDepth_dUV = KromShadowDepthGradient(depth, uv);
+            float2 dDepth_dUV = KromShadowGradientFor(positionLightCS, shadowVP, atlasRect);
             float baseBias = KromShadowReceiverBias(biasValue, shadowVP);
             gKromShadowPlaneLimit = KromShadowPlaneLimit(shadowVP, atlasRect.z / max(shadowTexelSize, 1e-8f), depth);
 
@@ -345,6 +346,10 @@ void main(PSInput IN)
 float4 main(PSInput IN) : SV_Target
 #endif
 {
+#if !defined(KROM_DEPTH_PREPASS) && !defined(KROM_SHADOWS_NONE)
+    gKromShadowDpdx = ddx(IN.positionWS);
+    gKromShadowDpdy = ddy(IN.positionWS);
+#endif
     float2 uv = IN.texCoord;
 #ifdef KROM_MATERIAL_GRAPH
     EvaluateMaterialGraph(IN.texCoord, IN.positionWS);
@@ -418,6 +423,7 @@ float4 main(PSInput IN) : SV_Target
                                                    lights[i].params.x, lights[i].params.y);
         }
 
+#ifndef KROM_SHADOWS_NONE
         gKromShadowToLight = L;
         if (!(debugFlags & DBG_DISABLE_SHADOWS) && shadowLightCount > 0u && type < 2.5f)
         {
@@ -493,6 +499,7 @@ float4 main(PSInput IN) : SV_Target
                 break;
             }
         }
+#endif
         attenuation *= shadowVisibility;
 
         float NoL = max(dot(N, L), 0.0f);

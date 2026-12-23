@@ -89,10 +89,12 @@ VSOutput main(VSInput IN)
     VSOutput OUT;
 #ifdef KROM_INSTANCED
     const uint objectIndex = IN.instanceId;
+    const float tangentSign = KromObjectTangentSign(IN.tangent.w, objectIndex);
     float4 posWS       = KromObjectPositionWS(IN.position, objectIndex);
     float3 N = normalize(KromObjectNormalWS(IN.normal, objectIndex));
     float3 T = normalize(KromObjectTangentWS(IN.tangent.xyz, objectIndex));
 #else
+    const float tangentSign = KromObjectTangentSign(IN.tangent.w);
     float4 posWS       = KromObjectPositionWS(IN.position);
     float3 N = normalize(KromObjectNormalWS(IN.normal));
     float3 T = normalize(KromObjectTangentWS(IN.tangent.xyz));
@@ -103,6 +105,6 @@ VSOutput main(VSInput IN)
 
     T = normalize(T - N * dot(N, T));
     OUT.normalWS    = N;
-    OUT.tangentWS   = float4(T, IN.tangent.w);
+    OUT.tangentWS   = float4(T, tangentSign);
     return OUT;
 }

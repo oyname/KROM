@@ -122,6 +122,33 @@ float4 KromObjectEntityId()
 }
 #endif
 
+// A reflection reverses the bitangent reconstructed from cross(N, T).
+// Only the linear transform counts, never the packed instance parameters.
+float KromTangentHandedness(float meshSign, float3x3 world)
+{
+    const float signUV = abs(meshSign) > 0.5f ? meshSign : 1.0f;
+    return determinant(world) < 0.0f ? -signUV : signUV;
+}
+
+#ifdef KROM_INSTANCED
+float KromObjectTangentSign(float meshSign, uint instanceId)
+{
+    return KromTangentHandedness(meshSign, (float3x3)g_kromPerObjects[KromObjectIndex(instanceId)].worldMatrix);
+}
+#else
+float KromObjectTangentSign(float meshSign)
+{
+#ifdef KROM_VULKAN_PUSH_PER_OBJECT
+    const float3x3 world = float3x3(g_kromPerObjectPush.worldRow0.xyz,
+                                    g_kromPerObjectPush.worldRow1.xyz,
+                                    g_kromPerObjectPush.worldRow2.xyz);
+    return KromTangentHandedness(meshSign, world);
+#else
+    return KromTangentHandedness(meshSign, (float3x3)worldMatrix);
+#endif
+}
+#endif
+
 #ifdef KROM_INSTANCED
 float3 KromScaledLocalPosition(float3 p, uint instanceId)
 {

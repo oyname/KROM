@@ -10393,36 +10393,21 @@ float4 main(float4 pixel : SV_Position) : SV_Target
 #endif
 }
 
-static void TestShadowReceiverMathOnWarp(test::TestContext& ctx)
-{
-    RenderPassRegistry passes;
-    const auto* locks = passes.GetLocks(StandardRenderPasses::Shadow());
-    CHECK(ctx, locks && locks->cullModeLocked && locks->cullModeValue == CullMode::None);
 #if defined(_WIN32) && defined(KROM_DX11_BACKEND)
+template<class CheckPixel>
+static void CheckShaderMathOnWarp(test::TestContext& ctx, const std::string& source, CheckPixel checkPixel)
+{
     assets::ShaderAsset vs{}, ps{};
     vs.stage = assets::ShaderStage::Vertex;
     vs.sourceLanguage = ps.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
     vs.sourceCode = "float4 main(uint id : SV_VertexID) : SV_POSITION { return float4(id == 2 ? 3 : -1, id == 1 ? 3 : -1, 0, 1); }";
     ps.stage = assets::ShaderStage::Fragment;
-    ps.sourceCode = "#include \"" + PathToUtf8(PathFromUtf8(KROM_SOURCE_DIR) / "shaders/shadow_receiver.hlsl") + "\"\n" + R"(
-float4 main(float4 pixel : SV_Position) : SV_Target
-{
-    // Rotated and sheared UVs: the old component-wise division gives (5,-7).
-    float2 uv = float2(pixel.x + pixel.y, -pixel.x + pixel.y) * 0.01;
-    if (pixel.y >= 2) uv = (pixel.x * 0.01).xx; // singular Jacobian
-    float depth = 2 * uv.x - 3 * uv.y;
-    float2 gradient = KromShadowDepthGradient(depth, uv);
-    float4x4 a = float4x4(1,0,0,0, 0,1,0,0, 0,0,-0.01,0.5, 0,0,0,1);
-    float4x4 b = float4x4(1,0,0,0, 0,1,0,0, 0,-0.0006,-0.0008,0.5, 0,0,0,1);
-    return float4(gradient, KromShadowReceiverBias(0.01, a) * 100,
-                            KromShadowReceiverBias(0.01, b) * 1000);
-}
-)";
+    ps.sourceCode = source;
     assets::CompiledShaderArtifact vsCode{}, psCode{};
     std::string error;
     const bool vsOk = ShaderCompiler::CompileForTarget(vs, assets::ShaderTargetProfile::DirectX11_SM5, vsCode, &error);
     const bool psOk = ShaderCompiler::CompileForTarget(ps, assets::ShaderTargetProfile::DirectX11_SM5, psCode, &error);
-    if (!psOk) std::fprintf(stderr, "Shadow receiver shader: %s\n", error.c_str());
+    if (!psOk) std::fprintf(stderr, "WARP math shader: %s\n", error.c_str());
     CHECK(ctx, vsOk && psOk);
     if (!vsOk || !psOk) return;
     using Microsoft::WRL::ComPtr;
@@ -10487,14 +10472,74 @@ float4 main(float4 pixel : SV_Position) : SV_Target
         const auto* row = reinterpret_cast<const math::Vec4*>(static_cast<const uint8_t*>(mapped.pData) + y * mapped.RowPitch);
         for (uint32_t x = 0; x < 4; ++x)
         {
-            CHECK(ctx, std::fabs(row[x].x - (y < 2 ? 2.f : 0.f)) < 0.0001f);
-            CHECK(ctx, std::fabs(row[x].y - (y < 2 ? -3.f : 0.f)) < 0.0001f);
-            // Same world-space offset for 100- and 1000-unit depth spans and a rotated light.
-            CHECK(ctx, std::fabs(row[x].z - 0.01f) < 1e-6f);
-            CHECK(ctx, std::fabs(row[x].w - 0.01f) < 1e-6f);
+            checkPixel(x, y, row[x]);
         }
     }
     command->Unmap(staging.Get(), 0);
+}
+#endif
+
+static void TestShadowReceiverMathOnWarp(test::TestContext& ctx)
+{
+    RenderPassRegistry passes;
+    const auto* locks = passes.GetLocks(StandardRenderPasses::Shadow());
+    CHECK(ctx, locks && locks->cullModeLocked && locks->cullModeValue == CullMode::None);
+#if defined(_WIN32) && defined(KROM_DX11_BACKEND)
+    const std::string source = "#include \"" + PathToUtf8(PathFromUtf8(KROM_SOURCE_DIR) / "shaders/shadow_receiver.hlsl") + "\"\n" + R"(
+float4 main(float4 pixel : SV_Position) : SV_Target
+{
+    // Rotated and sheared UVs: the old component-wise division gives (5,-7).
+    float2 uv = float2(pixel.x + pixel.y, -pixel.x + pixel.y) * 0.01;
+    if (pixel.y >= 2) uv = (pixel.x * 0.01).xx; // singular Jacobian
+    float depth = 2 * uv.x - 3 * uv.y;
+    // Neighbours use different atlas origins, even within a derivative quad.
+    // The projected gradient must depend only on this pixel's shadow view.
+    float3 world = float3(uv, depth);
+    gKromShadowDpdx = ddx(world);
+    gKromShadowDpdy = ddy(world);
+    float4 rect = float4(((uint)pixel.x & 1u) * 0.5, 0, 0.5, 1);
+    float4x4 vp = float4x4(4,0,0,0, 0,-2,0,0, 0,0,1,0, 0,0,0,1);
+    float2 gradient = KromShadowGradientFor(mul(vp, float4(world, 1)), vp, rect);
+    float4x4 a = float4x4(1,0,0,0, 0,1,0,0, 0,0,-0.01,0.5, 0,0,0,1);
+    float4x4 b = float4x4(1,0,0,0, 0,1,0,0, 0,-0.0006,-0.0008,0.5, 0,0,0,1);
+    return float4(gradient, KromShadowReceiverBias(0.01, a) * 100,
+                            KromShadowReceiverBias(0.01, b) * 1000);
+}
+)";
+    CheckShaderMathOnWarp(ctx, source, [&](uint32_t, uint32_t y, const math::Vec4& value) {
+        CHECK(ctx, std::fabs(value.x - (y < 2 ? 2.f : 0.f)) < 0.0001f);
+        CHECK(ctx, std::fabs(value.y - (y < 2 ? -3.f : 0.f)) < 0.0001f);
+        // Same world-space offset for 100- and 1000-unit depth spans and a rotated light.
+        CHECK(ctx, std::fabs(value.z - 0.01f) < 1e-6f);
+        CHECK(ctx, std::fabs(value.w - 0.01f) < 1e-6f);
+    });
+#endif
+}
+
+static void TestSurfaceMathOnWarp(test::TestContext& ctx)
+{
+#if defined(_WIN32) && defined(KROM_DX11_BACKEND)
+    const auto root = PathFromUtf8(KROM_SOURCE_DIR) / "shaders";
+    std::string source = "#define KROM_NORMALMAP_BC5 1\nstatic const float PI = 3.14159265359f;\n";
+    for (const char* file : {"normal_map.hlsl", "per_object_binding.hlsl", "pbr_specular.hlsl"})
+        source += "#include \"" + PathToUtf8(root / file) + "\"\n";
+    source += R"(
+float4 main(float4 pixel : SV_Position) : SV_Target
+{
+    const float r = pixel.x < 1 ? 0.04 : pixel.x < 2 ? 0.1 : pixel.x < 3 ? 0.16 : 0.5;
+    const float3 n = KromDecodeNormal(float4(0.8, 0.5, 0, 1));
+    const float3x3 world = float3x3(pixel.y < 2 ? -2 : 2,0,0, 0,3,0, 0,0,4);
+    return float4(D_GGX(1, r), n.x, n.z, KromTangentHandedness(pixel.x < 2 ? 1 : -1, world));
+}
+)";
+    CheckShaderMathOnWarp(ctx, source, [&](uint32_t x, uint32_t y, const math::Vec4& value) {
+        const float roughness[] = {0.04f, 0.1f, 0.16f, 0.5f};
+        const float a = roughness[x] * roughness[x];
+        CHECK(ctx, std::fabs(value.x * 3.14159265f * a * a - 1.f) < 1e-4f);
+        CHECK(ctx, std::fabs(value.y - 0.6f) < 1e-5f);
+        CHECK(ctx, std::fabs(value.z - 0.8f) < 1e-5f);
+        CHECK(ctx, value.w == ((x < 2) == (y < 2) ? -1.f : 1.f));
+    });
 #endif
 }
 
@@ -11138,6 +11183,7 @@ int RunRendererTests()
     test::TestSuite suite("Renderer");
     suite.Add("Normal graph shaders and normal blend math on WARP", TestNormalGraphShaders);
     suite.Add("Shadow receiver math and world bias on WARP", TestShadowReceiverMathOnWarp);
+    suite.Add("GGX, BC5 and mirrored tangent frames on WARP", TestSurfaceMathOnWarp);
     suite.Add("Inherited mesh activation and visibility", TestInheritedMeshState);
     suite
         .Add("Skinning uploads only changed palettes", TestSkinningUploadsOnlyChangedPalettes)
