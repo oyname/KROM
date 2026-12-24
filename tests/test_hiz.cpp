@@ -499,6 +499,25 @@ void TestSsrTraceShadersCompile(test::TestContext& ctx)
     }
 }
 
+// The ray list only takes views its buffers and packed coordinates can hold.
+void TestSsrRayComputeFits(test::TestContext& ctx)
+{
+    using namespace engine::renderer::addons::ssr;
+    const uint64_t minimum = 128ull << 20u;   // Vulkan's guaranteed maxStorageBufferRange
+    CHECK(ctx, SsrRayComputeFits(3840u, 2160u, minimum));
+    CHECK(ctx, SsrRayComputeFits(4096u, 4096u, minimum));    // exactly 128 MiB
+    CHECK(ctx, !SsrRayComputeFits(4097u, 4096u, minimum));
+    CHECK(ctx, !SsrRayComputeFits(7680u, 4320u, minimum));
+    CHECK(ctx, SsrRayComputeFits(7680u, 4320u, 4ull << 30u));
+    CHECK(ctx, SsrRayComputeFits(65536u, 1u, minimum));
+    CHECK(ctx, !SsrRayComputeFits(65537u, 1u, minimum));
+    CHECK(ctx, !SsrRayComputeFits(1u, 65537u, minimum));
+    // Both dimensions of the indirect dispatch stay below the guaranteed 65535.
+    const uint64_t groups = 65536ull * 65536ull / 64u;
+    CHECK(ctx, kSsrRayGroupsPerRow <= 65535u && 16384ull * 16384ull / 64u / kSsrRayGroupsPerRow <= 65535u);
+    CHECK(ctx, groups / kSsrRayGroupsPerRow <= 65535u);
+}
+
 // The constructed cases: hit on a flat floor, hit on a wall at the expected
 // distance, a ray leaving the screen, and a ray passing behind a thin object
 // (no hit on it). Both modes agree in every case.
@@ -587,6 +606,7 @@ int RunHiZTests()
          .Add("SSR Hi-Z trace equals the linear march with the same steps", TestSsrHiZTraceMatchesLinear)
          .Add("SSR Hi-Z trace skips open space, loop bound holds", TestSsrHiZTraceOpenSpace)
          .Add("SSR Hi-Z trace: floor, wall, screen edge, behind a thin object", TestSsrHiZTraceCases)
-         .Add("SSR trace shaders compile (Vulkan, DX11)", TestSsrTraceShadersCompile);
+         .Add("SSR trace shaders compile (Vulkan, DX11)", TestSsrTraceShadersCompile)
+         .Add("SSR ray compute limits", TestSsrRayComputeFits);
     return suite.Run();
 }

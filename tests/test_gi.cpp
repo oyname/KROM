@@ -2496,6 +2496,46 @@ DeepBvhScene MakeDeepBvhScene(uint32_t depth, const collision::WideBvhBuildOptio
     return s;
 }
 
+// Two coinciding triangles and one behind them. The later of two equally far hits
+// counts, so the order of equal keys picks the material: it must be that of the
+// sorting network in Bvh4HitOrder (scene_bvh_trace.hlsl), which visits slot 1 last.
+void TestWideBvhTiesMatchShader(test::TestContext& ctx)
+{
+    const auto slot = [](collision::Bvh4Node& n, uint32_t i, float z, uint32_t child, uint32_t count)
+    {
+        n.minX[i] = 0.f; n.minY[i] = 0.f; n.minZ[i] = z;
+        n.maxX[i] = 1.f; n.maxY[i] = 1.f; n.maxZ[i] = z;
+        n.child[i] = child;
+        n.count[i] = count;
+    };
+    const auto empty = []
+    {
+        collision::Bvh4Node n{};
+        for (uint32_t i = 0u; i < 4u; ++i)
+            n.child[i] = collision::kBvh4EmptyChild;
+        return n;
+    };
+    collision::Bvh4Node tlas = empty(), blas = empty();
+    slot(blas, 0u, 0.f, 0u, 1u);
+    collision::BvhTriangle tri{};
+    tri.v1[0] = 1.f;
+    tri.v2[1] = 1.f;
+    collision::GpuBvhInstance instances[3]{};
+    const float z[3] = { 1.f, 1.f, 5.f };
+    for (uint32_t i = 0u; i < 3u; ++i)
+    {
+        slot(tlas, i, z[i], i, 1u);
+        for (uint32_t r = 0u; r < 3u; ++r)
+            instances[i].worldToObject[r * 5u] = 1.f;
+        instances[i].worldToObject[11] = -z[i];
+    }
+    collision::WideBvhHit hit{};
+    CHECK(ctx, collision::WideBvhTraceClosest(&tlas, 1u, &blas, &tri, instances, Vec3{ 0.25f, 0.25f, 0.f },
+                                              Vec3{ 0.f, 0.f, 1.f }, 0.f, 10.f, hit));
+    CHECK(ctx, hit.t == 1.f);
+    CHECK_EQ(ctx, hit.instance, 1u);
+}
+
 void TestWideBvhDeepTreesKeepHits(test::TestContext& ctx)
 {
     using collision::WideBvhHit;
@@ -7577,6 +7617,7 @@ int RunGiTests()
          .Add("Wide BVH: same hits as the binary BVH, fewer nodes", TestWideBvhMatchesBinary)
          .Add("Wide BVH: ray at an instance, same answer as the closest hit", TestWideBvhReaches)
          .Add("Wide BVH: deep trees stay within the stack, no hit lost", TestWideBvhDeepTreesKeepHits)
+         .Add("Wide BVH: equal distances order as in the shader", TestWideBvhTiesMatchShader)
          .Add("Wide BVH: deep trees of KROM's builders, no hit lost", TestWideBvhStaggeredBuildsKeepHits)
          .Add("Scene BVH from the ECS (MeshSceneBvh)", TestMeshSceneBvhFromWorld)
          .Add("Scene BVH: shared worlds, flag uploads and last user release", TestSharedSceneBvh)

@@ -329,13 +329,31 @@ uint32_t HitChildren(const Bvh4Node& n, const math::Vec3& o, const math::Vec3& i
 void PushChildren(const Bvh4Node& n, uint32_t nodeIndex, uint32_t mask, const float tNear[4],
                   uint32_t* stack, uint32_t& sp, BvhTraversalStats* stats) noexcept
 {
-    uint32_t order[4];
+    uint32_t order[4] = { 0u, 1u, 2u, 3u };
     uint32_t hits = 0u;
+    float key[4];
     for (uint32_t i = 0u; i < 4u; ++i)
-        if (mask & (1u << i))
-            order[hits++] = i;
-    // Farthest first, so the nearest ends up on top.
-    std::sort(order, order + hits, [&](uint32_t a, uint32_t b) { return tNear[a] > tNear[b]; });
+    {
+        const bool hit = (mask & (1u << i)) != 0u;
+        key[i] = hit ? tNear[i] : -3.0e38f;
+        hits += hit ? 1u : 0u;
+    }
+    // Farthest first, so the nearest ends up on top. The sorting network of
+    // Bvh4HitOrder (shaders/scene_bvh_trace.hlsl), not std::sort: at equal distances
+    // the order decides which of two coinciding triangles is the hit.
+    const auto swapDesc = [&](uint32_t a, uint32_t b)
+    {
+        if (key[a] < key[b])
+        {
+            std::swap(key[a], key[b]);
+            std::swap(order[a], order[b]);
+        }
+    };
+    swapDesc(0u, 1u);
+    swapDesc(2u, 3u);
+    swapDesc(0u, 2u);
+    swapDesc(1u, 3u);
+    swapDesc(1u, 2u);
     uint32_t skip = 0u;
     if (sp + hits > kBvh4TraversalStackSize)
     {
