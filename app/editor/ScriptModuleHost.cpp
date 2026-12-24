@@ -22,6 +22,10 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#else
+#include <cerrno>
+#include <csignal>
+#include <unistd.h>
 #endif
 
 namespace engine::app {
@@ -108,22 +112,38 @@ void ForwardLog(LogLevel level, const char* message)
     Debug::NotifyLog(level, message);
 }
 
+uint64_t CurrentProcessId()
+{
 #ifdef _WIN32
+    return GetCurrentProcessId();
+#else
+    return uint64_t(::getpid());
+#endif
+}
+
 bool SessionOwnerMayBeAlive(const fs::path& directory)
 {
     const auto name = PathToUtf8(directory.filename());
     const auto end = name.find('_', 8);
     if (end == std::string::npos) return true;
+#ifdef _WIN32
     DWORD pid = 0;
+#else
+    pid_t pid = 0;
+#endif
     const auto parsed = std::from_chars(name.data() + 8, name.data() + end, pid);
     if (parsed.ec != std::errc{} || parsed.ptr != name.data() + end) return true;
+#ifdef _WIN32
     HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, pid);
     if (!process) return GetLastError() != ERROR_INVALID_PARAMETER;
     const bool alive = WaitForSingleObject(process, 0) != WAIT_OBJECT_0;
     CloseHandle(process);
     return alive;
-}
+#else
+    // Only "no such process" counts as gone (EPERM: alive, owned by another user).
+    return pid <= 0 || ::kill(pid, 0) == 0 || errno != ESRCH;
 #endif
+}
 }
 
 ScriptModuleHost::~ScriptModuleHost()
@@ -291,7 +311,9 @@ std::vector<fs::path> ScriptModuleHost::FindSharedEngineHeaders(
     };
     std::unordered_set<std::string> editorObjects;
     forEachLine(editorInputs, [&](std::string_view line) {
-        if (line.size() > 4 && line.substr(line.size() - 4) == ".obj")
+        // MSVC objects end in .obj, GCC/Clang objects in .o.
+        if ((line.size() > 4 && line.substr(line.size() - 4) == ".obj") ||
+            (line.size() > 2 && line.substr(line.size() - 2) == ".o"))
             editorObjects.insert(NinjaPathKey(line));
     });
     // Header der Script-DLL und der in die Editor-EXE gelinkten Objekte getrennt sammeln.
@@ -413,13 +435,7 @@ void WriteSharedHeaderCache(const fs::path& file, const std::string& key, const 
     fs::create_directories(file.parent_path(), ec);
     // Write beside the target and rename: editors sharing a build folder never read half a file.
     auto temp = file;
-    temp += PathFromUtf8(".tmp" + std::to_string(
-#ifdef _WIN32
-        GetCurrentProcessId()
-#else
-        0
-#endif
-    ));
+    temp += PathFromUtf8(".tmp" + std::to_string(CurrentProcessId()));
     {
         std::ofstream out(temp, std::ios::binary | std::ios::trunc);
         if (!out) return;
@@ -433,22 +449,69 @@ void WriteSharedHeaderCache(const fs::path& file, const std::string& key, const 
 }
 }
 
+std::vector<std::string> ScriptModuleHost::ParseNinjaQueryInputs(std::string_view text)
+{
+    std::vector<std::string> inputs;
+    bool inInputs = false;
+    while (!text.empty())
+    {
+        const auto end = text.find('\n');
+        auto line = text.substr(0, end);
+        text = end == std::string_view::npos ? std::string_view{} : text.substr(end + 1);
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        if (line.starts_with("  input:")) { inInputs = true; continue; }
+        if (!line.starts_with("    ")) { inInputs = false; continue; }
+        if (!inInputs) continue;
+        line.remove_prefix(4);
+        if (line.starts_with("|| ")) continue; // order-only: not linked
+        if (line.starts_with("| ")) line.remove_prefix(2);
+        if (!line.empty()) inputs.emplace_back(line);
+    }
+    return inputs;
+}
+
+std::string ScriptModuleHost::CollectNinjaInputs(const std::string& target,
+    const std::function<bool(const std::vector<std::string>& targets, std::string& output)>& query)
+{
+    const std::string_view suffix = build::StaticLibrarySuffix;
+    std::unordered_set<std::string> seen{target};
+    std::vector<std::string> pending{target};
+    std::string inputs;
+    while (!pending.empty())
+    {
+        std::string output;
+        if (!query(pending, output)) return {};
+        pending.clear();
+        for (auto& input : ParseNinjaQueryInputs(output))
+        {
+            if (!seen.insert(input).second) continue;
+            inputs += input + "\n";
+            if (!suffix.empty() && input.size() > suffix.size() && input.ends_with(suffix)) pending.push_back(input);
+        }
+    }
+    return inputs;
+}
+
 bool ScriptModuleHost::CheckSharedEngineHeaders(const fs::path& ninja, const fs::path& buildDir,
     const fs::path& sourceDir, const fs::path& editorExe, const std::string& scriptTarget, std::string& error,
     const fs::path& projectRoot)
 {
-#ifdef _WIN32
     std::error_code ec;
     if (!fs::exists(ninja, ec)) return true;
     const NinjaDependencyQuery query = [&](const fs::path& exe, std::string& inputs, std::string& deps) {
-        return build::CaptureProcessOutput({ninja, {"-C", PathToUtf8(buildDir), "-t", "inputs", PathToGenericUtf8(exe)}, buildDir}, inputs).Succeeded() &&
-            build::CaptureProcessOutput({ninja, {"-C", PathToUtf8(buildDir), "-t", "deps"}, buildDir}, deps).Succeeded();
+        if (!build::CaptureProcessOutput({ninja, {"-C", PathToUtf8(buildDir), "-t", "inputs", PathToGenericUtf8(exe)}, buildDir}, inputs).Succeeded())
+        {
+            // Ninja before 1.11 has no inputs tool (Ubuntu 22.04: 1.10).
+            inputs = CollectNinjaInputs(PathToGenericUtf8(exe), [&](const std::vector<std::string>& targets, std::string& output) {
+                build::ProcessCommand command{ninja, {"-C", PathToUtf8(buildDir), "-t", "query"}, buildDir};
+                command.arguments.insert(command.arguments.end(), targets.begin(), targets.end());
+                return build::CaptureProcessOutput(command, output).Succeeded();
+            });
+            if (inputs.empty()) return false;
+        }
+        return build::CaptureProcessOutput({ninja, {"-C", PathToUtf8(buildDir), "-t", "deps"}, buildDir}, deps).Succeeded();
     };
     return CheckSharedEngineHeadersWith(query, buildDir, sourceDir, editorExe, scriptTarget, error, projectRoot);
-#else
-    (void)ninja; (void)buildDir; (void)sourceDir; (void)editorExe; (void)scriptTarget; (void)error; (void)projectRoot;
-    return true;
-#endif
 }
 
 bool ScriptModuleHost::CheckSharedEngineHeadersWith(const NinjaDependencyQuery& query, const fs::path& buildDir,
@@ -501,7 +564,6 @@ bool ScriptModuleHost::CheckSharedEngineHeadersWith(const NinjaDependencyQuery& 
 bool ScriptModuleHost::Swap(const fs::path& library, ecs::World& world,
                             script::ScriptRegistry& registry, std::string& error, const fs::path& projectRoot)
 {
-#ifdef _WIN32
     void* candidate = nullptr;
     script::ScriptRegistry candidateRegistry;
     fs::path copyDirectory;
@@ -519,7 +581,7 @@ bool ScriptModuleHost::Swap(const fs::path& library, ecs::World& world,
         const auto copyRoot = library.parent_path().parent_path() / "script_modules" / library.stem();
         fs::create_directories(copyRoot);
         // Nur verwaiste Kopien dieses Projekts entfernen. Geladene Dateien sind unter
-        // Windows gesperrt; deren Verzeichnisse bleiben fuer andere Editoren bestehen.
+        // Windows gesperrt; Verzeichnisse lebender Editoren bleiben ueberall bestehen.
         if (!m_module)
             for (const auto& entry : fs::directory_iterator(copyRoot))
             {
@@ -528,7 +590,7 @@ bool ScriptModuleHost::Swap(const fs::path& library, ecs::World& world,
                 std::error_code ignored;
                 fs::remove_all(entry.path(), ignored);
             }
-        copyDirectory = copyRoot / ("session_" + std::to_string(GetCurrentProcessId()) + "_" +
+        copyDirectory = copyRoot / ("session_" + std::to_string(CurrentProcessId()) + "_" +
             std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "_" + std::to_string(++serial));
         fs::create_directories(copyDirectory);
         const auto copy = copyDirectory / library.filename();
@@ -587,11 +649,6 @@ bool ScriptModuleHost::Swap(const fs::path& library, ecs::World& world,
     CloseModule(candidate);
     if (!copyDirectory.empty()) { std::error_code ignored; fs::remove_all(copyDirectory, ignored); }
     return false;
-#else
-    (void)library; (void)world; (void)registry;
-    error = Translate("script.dll_windows_only");
-    return false;
-#endif
 }
 
 void ScriptModuleHost::Unload(ecs::World* world, script::ScriptRegistry& registry)

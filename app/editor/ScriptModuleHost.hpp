@@ -62,6 +62,14 @@ public:
                                          const std::filesystem::path& editorExe,
                                          const std::string& scriptTarget, std::string& error,
                                          const std::filesystem::path& projectRoot = {});
+    // Explicit and implicit inputs ("| x", not order-only "|| x") of the targets in
+    // `ninja -t query` output, one per line.
+    static std::vector<std::string> ParseNinjaQueryInputs(std::string_view queryOutput);
+    // Transitive inputs like `ninja -t inputs` (Ninja 1.11+) for older Ninja: queries
+    // the target, then every static library among its inputs. `query` runs
+    // `ninja -t query <targets>`; empty result when a query fails.
+    static std::string CollectNinjaInputs(const std::string& target,
+        const std::function<bool(const std::vector<std::string>& targets, std::string& output)>& query);
     // Fills `inputs` (`ninja -t inputs <exe>`, exe relative to the build folder) and
     // `deps` (`ninja -t deps`); false when the query failed.
     using NinjaDependencyQuery = std::function<bool(const std::filesystem::path& exe,

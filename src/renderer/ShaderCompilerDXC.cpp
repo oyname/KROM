@@ -5,6 +5,7 @@
 #include <cerrno>
 #include <cstdlib>
 #include <string>
+#include <string_view>
 #include <filesystem>
 #include <fstream>
 #include <vector>
@@ -58,8 +59,32 @@ static int RunTool(const std::filesystem::path& tool, const std::vector<std::str
         argv.push_back(const_cast<char*>(argument.c_str()));
     argv.push_back(nullptr);
 
+    // An exported game ships dxc with libdxcompiler.so in tools/; dxc's own RPATH
+    // ($ORIGIN/../lib) does not reach it there.
+    std::vector<std::string> environment;
+    std::vector<char*> envp;
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(tool.parent_path() / "libdxcompiler.so", ec))
+    {
+        const std::string prefix = "LD_LIBRARY_PATH=";
+        std::string libraryPath = prefix + PathToUtf8(tool.parent_path());
+        for (char** entry = environ; *entry; ++entry)
+        {
+            if (std::string_view(*entry).rfind(prefix, 0) == 0)
+            {
+                if ((*entry)[prefix.size()] != '\0') libraryPath += ":" + std::string(*entry + prefix.size());
+                continue;
+            }
+            environment.emplace_back(*entry);
+        }
+        environment.push_back(std::move(libraryPath));
+        for (auto& entry : environment) envp.push_back(entry.data());
+        envp.push_back(nullptr);
+    }
+
     pid_t pid = 0;
-    if (::posix_spawn(&pid, toolUtf8.c_str(), nullptr, nullptr, argv.data(), environ) != 0)
+    if (::posix_spawn(&pid, toolUtf8.c_str(), nullptr, nullptr, argv.data(),
+                      envp.empty() ? environ : envp.data()) != 0)
         return -1;
     int status = 0;
     while (::waitpid(pid, &status, 0) < 0)

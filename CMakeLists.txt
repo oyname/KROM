@@ -7,6 +7,11 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
+if(NOT WIN32)
+    # The editor's script modules (krom_scripts_<project>.so) link the engine's
+    # static libraries; a shared object needs them position independent.
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+endif()
 
 if(MSVC)
     add_compile_options(/W4 /permissive- /Zc:__cplusplus /utf-8 /MP /wd4100 /wd4201)
@@ -701,7 +706,7 @@ endfunction()
 
 
 
-if(WIN32 AND KROM_BUILD_EDITOR)
+if(KROM_BUILD_EDITOR)
     foreach(_root IN LISTS KROM_PROJECT_ROOTS)
         krom_add_project_script_module("${_root}")
     endforeach()
@@ -822,9 +827,7 @@ function(krom_add_editor target platform_target backend_addon backend_define)
         target_compile_definitions(${target} PRIVATE KROM_APP_USE_GLFW_PLATFORM=1)
     endif()
 
-    if(NOT WIN32)
-        krom_link_project_scripts(${target})
-    endif()
+    # Project scripts come from krom_scripts_<project> (built and loaded at Play).
 
     krom_copy_assets(${target})
     if("${backend_define}" STREQUAL "KROM_APP_BACKEND_DX11")
@@ -928,10 +931,14 @@ message(STATUS "===================================================")
 # =============================================================================
 # Tests
 # =============================================================================
-# Built with everything so it keeps compiling; run it by hand (it probes the real
-# Visual Studio installation and builds a small project, which takes seconds).
+# Built with everything so it keeps compiling. Windows: run it by hand (it probes the
+# real Visual Studio installation and builds a small project, which takes seconds).
 add_executable(krom_build_tools_tests tests/test_build_tools.cpp)
 target_link_libraries(krom_build_tools_tests PRIVATE krom_editor_build_tools)
+if(NOT WIN32)
+    # Linux: processes and the tools from PATH (CMake, Ninja, c++) take a few seconds.
+    add_test(NAME build_tools COMMAND krom_build_tools_tests)
+endif()
 
 add_executable(krom_engine_paths_tests tests/test_engine_paths.cpp)
 add_executable(krom_sdk_abi_tests tests/test_sdk_abi.cpp)
@@ -1099,9 +1106,10 @@ if(TARGET engine_hiz AND KROM_WITH_MESHLET_CULLING)
     target_link_libraries(krom_tests PRIVATE engine_hiz_core)
     target_compile_definitions(krom_tests PRIVATE KROM_TESTS_HAVE_GPU_DRAW=1)
 endif()
-if(WIN32 AND TARGET engine_editor)
+if(TARGET engine_editor)
     target_sources(krom_tests PRIVATE app/editor/ScriptModuleHost.cpp)
     target_link_libraries(krom_tests PRIVATE krom_editor_build_tools)
+    target_compile_definitions(krom_tests PRIVATE KROM_TESTS_HAVE_SCRIPT_MODULES=1)
     add_library(script_module_fixture SHARED tests/script_module_fixture/Fixture.cpp addons/script/ScriptModuleEntry.cpp)
     target_link_libraries(script_module_fixture PRIVATE engine_script)
     # The swap test checks the DLL's embedded PDB path in every configuration.
@@ -1110,12 +1118,17 @@ if(WIN32 AND TARGET engine_editor)
     endif()
     target_compile_definitions(script_module_fixture PRIVATE KROM_HAS_GAME_SCRIPTS=1
         KROM_SCRIPT_PROJECT_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/tests/script_module_fixture")
+    krom_script_module_options(script_module_fixture)
     add_dependencies(krom_tests script_module_fixture)
     add_library(script_module_preinit SHARED tests/script_module_fixture/Fixture.cpp addons/script/ScriptModuleEntry.cpp)
     target_link_libraries(script_module_preinit PRIVATE engine_script)
     target_compile_definitions(script_module_preinit PRIVATE KROM_HAS_GAME_SCRIPTS=1 FIXTURE_PREINIT=1)
+    krom_script_module_options(script_module_preinit)
     add_library(script_module_bad_abi SHARED tests/script_module_fixture/BadAbi.cpp)
     target_link_libraries(script_module_bad_abi PRIVATE engine_script)
+    krom_script_module_options(script_module_bad_abi)
+    # Same file names as the project modules: no "lib" prefix on Linux.
+    set_target_properties(script_module_fixture script_module_preinit script_module_bad_abi PROPERTIES PREFIX "")
     add_dependencies(krom_tests script_module_preinit script_module_bad_abi)
 endif()
 if(TARGET engine_gltf)

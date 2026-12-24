@@ -30,7 +30,8 @@ ProcessResult RunProcess(const ProcessCommand& command, const ProcessOutput& out
                          const std::atomic<bool>* cancel = nullptr,
                          std::chrono::milliseconds timeout = {});
 ProcessResult CaptureProcessOutput(const ProcessCommand& command, std::string& output);
-// Launch a game without waiting or retaining a kill-on-close build job.
+// Launch a game without waiting or retaining a kill-on-close build job. Windows
+// requires an empty (inherited) environment; Linux accepts an explicit one.
 ProcessResult LaunchProcess(const ProcessCommand& command);
 #ifdef _WIN32
 // Quotes one argument for a Windows command line (CommandLineToArgvW rules).

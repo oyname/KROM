@@ -6,6 +6,16 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#else
+#include <cerrno>
+#include <csignal>
+#include <cstring>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/prctl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern char** environ;
 #endif
 
 namespace engine::app::build {
@@ -143,18 +153,176 @@ std::wstring QuoteWindowsArgument(const std::wstring& argument)
 }
 #endif
 
+#ifdef _WIN32
 ProcessResult RunProcess(const ProcessCommand& command, const ProcessOutput& output,
                          const std::atomic<bool>* cancel, std::chrono::milliseconds timeout)
 {
-#ifdef _WIN32
     auto commandLine = QuoteArgument(command.executable.wstring());
     for (const auto& argument : command.arguments) commandLine += L" " + QuoteArgument(WideFromUtf8(argument));
     return RunWindowsProcess(command, std::move(commandLine), output, cancel, timeout);
-#else
-    (void)command; (void)output; (void)cancel; (void)timeout;
-    return {-1, false, "Build process execution is not implemented for this platform yet"};
-#endif
 }
+#else
+namespace {
+// Everything the child needs, built before fork: between fork and exec only
+// async-signal-safe calls are allowed.
+struct PosixLaunch
+{
+    std::string executable;
+    std::string directory;
+    std::vector<std::string> arguments;
+    std::vector<std::string> environment;
+    std::vector<char*> argv;
+    std::vector<char*> envp;
+
+    explicit PosixLaunch(const ProcessCommand& command)
+    {
+        std::error_code ec;
+        auto absolute = std::filesystem::absolute(command.executable, ec);
+        executable = PathToUtf8(ec ? command.executable : absolute);
+        directory = PathToUtf8(command.workingDirectory);
+        arguments.reserve(command.arguments.size() + 1);
+        arguments.push_back(executable);
+        arguments.insert(arguments.end(), command.arguments.begin(), command.arguments.end());
+        for (auto& argument : arguments) argv.push_back(argument.data());
+        argv.push_back(nullptr);
+        environment = command.environment;
+        for (auto& entry : environment) envp.push_back(entry.data());
+        envp.push_back(nullptr);
+    }
+    char* const* Environment() const { return environment.empty() ? environ : const_cast<char* const*>(envp.data()); }
+};
+
+// In the child: stdin from /dev/null, optional stdout/stderr redirection, working
+// directory, exec. On failure the errno goes through errorPipe (close-on-exec).
+[[noreturn]] void ExecChild(const PosixLaunch& launch, int outputFd, int errorPipe)
+{
+    const int null = ::open("/dev/null", O_RDONLY);
+    if (null >= 0) { ::dup2(null, STDIN_FILENO); if (null != STDIN_FILENO) ::close(null); }
+    if (outputFd >= 0)
+    {
+        ::dup2(outputFd, STDOUT_FILENO);
+        ::dup2(outputFd, STDERR_FILENO);
+        if (outputFd != STDOUT_FILENO && outputFd != STDERR_FILENO) ::close(outputFd);
+    }
+    if (!launch.directory.empty() && ::chdir(launch.directory.c_str()) != 0)
+    {
+        const int error = errno;
+        (void)!::write(errorPipe, &error, sizeof(error));
+        ::_exit(127);
+    }
+    ::execve(launch.executable.c_str(), launch.argv.data(), launch.Environment());
+    const int error = errno;
+    (void)!::write(errorPipe, &error, sizeof(error));
+    ::_exit(127);
+}
+
+// Reads the child's exec errno; 0 once the pipe closed because exec succeeded.
+int ReadExecError(int errorPipe)
+{
+    int error = 0;
+    ssize_t count;
+    do count = ::read(errorPipe, &error, sizeof(error));
+    while (count < 0 && errno == EINTR);
+    return count == sizeof(error) ? error : 0;
+}
+
+struct Fd
+{
+    int value = -1;
+    ~Fd() { Close(); }
+    void Close() { if (value >= 0) ::close(value); value = -1; }
+};
+
+std::string ErrnoText(const char* operation, int error)
+{
+    return std::string(operation) + " (" + std::strerror(error) + ")";
+}
+} // namespace
+
+ProcessResult RunProcess(const ProcessCommand& command, const ProcessOutput& output,
+                         const std::atomic<bool>* cancel, std::chrono::milliseconds timeout)
+{
+    ProcessResult result;
+    if (cancel && cancel->load(std::memory_order_acquire))
+    {
+        result.cancelled = true;
+        return result;
+    }
+    const PosixLaunch launch(command);
+    int outputPipe[2], errorPipe[2];
+    if (::pipe2(outputPipe, O_CLOEXEC) != 0) { result.error = ErrnoText("pipe", errno); return result; }
+    Fd readEnd{outputPipe[0]}, writeEnd{outputPipe[1]};
+    if (::pipe2(errorPipe, O_CLOEXEC) != 0) { result.error = ErrnoText("pipe", errno); return result; }
+    Fd errorRead{errorPipe[0]}, errorWrite{errorPipe[1]};
+    const pid_t parent = ::getpid();
+    const pid_t pid = ::fork();
+    if (pid < 0) { result.error = ErrnoText("fork", errno); return result; }
+    if (pid == 0)
+    {
+        // Own process group: cancel stops ninja and the compilers it started.
+        ::setpgid(0, 0);
+        // Like the Windows kill-on-close job: the build ends with the editor.
+        ::prctl(PR_SET_PDEATHSIG, SIGKILL);
+        if (::getppid() != parent) ::_exit(127);
+        ExecChild(launch, writeEnd.value, errorWrite.value);
+    }
+    ::setpgid(pid, pid);
+    writeEnd.Close();
+    errorWrite.Close();
+    if (const int error = ReadExecError(errorRead.value))
+    {
+        int status = 0;
+        while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+        result.error = ErrnoText(("exec " + launch.executable).c_str(), error);
+        return result;
+    }
+    ::fcntl(readEnd.value, F_SETFL, ::fcntl(readEnd.value, F_GETFL) | O_NONBLOCK);
+    const auto started = std::chrono::steady_clock::now();
+    std::vector<char> buffer(64u * 1024u);
+    // Reads what is in the pipe now; false at end of file.
+    auto drain = [&] {
+        for (;;)
+        {
+            const ssize_t count = ::read(readEnd.value, buffer.data(), buffer.size());
+            if (count > 0) { if (output) output(std::string(buffer.data(), size_t(count))); continue; }
+            if (count < 0 && errno == EINTR) continue;
+            return count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK);
+        }
+    };
+    int status = 0;
+    bool open = true;
+    for (;;)
+    {
+        if ((cancel && cancel->load(std::memory_order_acquire)) ||
+            (timeout.count() > 0 && std::chrono::steady_clock::now() - started >= timeout))
+        {
+            result.cancelled = true;
+            if (!(cancel && cancel->load(std::memory_order_acquire))) result.error = "Process timed out";
+            ::kill(-pid, SIGKILL);
+            while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+            return result;
+        }
+        if (open)
+        {
+            pollfd poll{readEnd.value, POLLIN, 0};
+            if (::poll(&poll, 1, 25) > 0) open = drain();
+        }
+        else
+            ::usleep(25000);
+        const pid_t done = ::waitpid(pid, &status, WNOHANG);
+        if (done == pid)
+        {
+            // Output still buffered in the pipe belongs to the process; a grandchild
+            // that keeps the pipe open must not keep the build waiting.
+            if (open) drain();
+            break;
+        }
+        if (done < 0 && errno != EINTR) { result.error = ErrnoText("waitpid", errno); return result; }
+    }
+    result.exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+    return result;
+}
+#endif
 
 ProcessResult CaptureProcessOutput(const ProcessCommand& command, std::string& output)
 {
@@ -181,8 +349,33 @@ ProcessResult LaunchProcess(const ProcessCommand& command)
     CloseHandle(process.hProcess);
     return {0, false, {}};
 #else
-    (void)command;
-    return {-1, false, "Process launch is not implemented for this platform yet"};
+    // Detached like CreateProcess without a job: the game outlives the editor, gets
+    // its own session and is reaped by init (double fork, no zombie in the editor).
+    const PosixLaunch launch(command);
+    int errorPipe[2];
+    if (::pipe2(errorPipe, O_CLOEXEC) != 0) return {-1, false, ErrnoText("pipe", errno)};
+    Fd errorRead{errorPipe[0]}, errorWrite{errorPipe[1]};
+    const pid_t pid = ::fork();
+    if (pid < 0) return {-1, false, ErrnoText("fork", errno)};
+    if (pid == 0)
+    {
+        ::setsid();
+        const pid_t game = ::fork();
+        if (game < 0)
+        {
+            const int error = errno;
+            (void)!::write(errorWrite.value, &error, sizeof(error));
+            ::_exit(127);
+        }
+        if (game > 0) ::_exit(0);
+        ExecChild(launch, -1, errorWrite.value);
+    }
+    errorWrite.Close();
+    int status = 0;
+    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    if (const int error = ReadExecError(errorRead.value))
+        return {-1, false, ErrnoText(("exec " + launch.executable).c_str(), error)};
+    return {0, false, {}};
 #endif
 }
 

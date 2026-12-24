@@ -166,6 +166,12 @@ int main(int argc, char** argv)
         config.audioDevice = false;
         config.windowMode = engine::platform::WindowMode::Windowed;
         config.presentMode = engine::platform::PresentMode::Unlimited;
+        // Shader variants do not depend on the window size: small screen targets
+        // leave GPU memory to the editor that runs the warm-up (Linux drivers do
+        // not page video memory out; a full-size warm-up next to the editor fails).
+        config.useSystemResolution = false;
+        config.width = 640u;
+        config.height = 360u;
     }
 
     if (!Krom::Graphics(config))
@@ -188,12 +194,21 @@ int main(int argc, char** argv)
         // fxc needs seconds per PBR variant: compile on all cores instead of one
         // after another on the render thread.
         Krom::SetParallelShaderCompiles(true);
+        // Small shadow maps, same filter (the filter selects shader variants, the
+        // resolution does not): a 6144 atlas next to the editor exhausts the GPU.
+        auto smallShadows = [] {
+            uint32_t sun = 0, local = 0;
+            uint8_t filter = 0;
+            Krom::GetShadowQuality(sun, local, filter);
+            Krom::SetShadowQuality(256u, 256u, filter);
+        };
+        smallShadows();
         const int sceneCount = Krom::GetSceneCount();
         ReportWarmupScene(firstScene, sceneCount);
         int frame = 0;
         int quietFrames = 0;
         int sceneIndex = firstScene;
-        return Krom::Run([&frame, &quietFrames, &sceneIndex, sceneCount](float)
+        return Krom::Run([&frame, &quietFrames, &sceneIndex, sceneCount, smallShadows](float)
         {
             ++frame;
             quietFrames = Krom::ShaderCompilesPending() ? 0 : quietFrames + 1;
@@ -207,6 +222,7 @@ int main(int argc, char** argv)
                 return;
             }
             ReportWarmupScene(sceneIndex, sceneCount);
+            smallShadows();
             (void)Krom::SpawnShaderWarmupAssets();
         });
     }

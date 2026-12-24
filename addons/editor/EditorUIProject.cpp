@@ -3154,7 +3154,9 @@ static void DrawEditorBuildToolSettings(EditorFrameContext& ctx)
 {
     auto& preferences = ctx.state.editorPreferences;
     SettingsSection("##settings_build_tools", "settings.build_tools", ICON_LC_WRENCH, [&] {
+#ifdef _WIN32
         DrawToolPathRow(ctx, "settings.tool_visual_studio", "tool_vs", preferences.toolVisualStudio, true);
+#endif
         DrawToolPathRow(ctx, "settings.tool_cmake", "tool_cmake", preferences.toolCMake, false);
         DrawToolPathRow(ctx, "settings.tool_ninja", "tool_ninja", preferences.toolNinja, false);
         DrawToolPathRow(ctx, "settings.tool_dxc", "tool_dxc", preferences.toolDxc, false);

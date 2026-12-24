@@ -224,6 +224,26 @@ function(krom_link_project_scripts target)
     message(STATUS "  ${target}: Projekt-Scripts eingebunden aus ${_krom_project_root}")
 endfunction()
 
+# Shared objects the editor loads, swaps and unloads at runtime (also the test fixtures).
+function(krom_script_module_options target)
+    if(MSVC)
+        return()
+    endif()
+    # Next to the executables like a DLL: the editor finds bin/<module> and the
+    # engine libraries in ../lib.
+    if(CMAKE_RUNTIME_OUTPUT_DIRECTORY)
+        set_target_properties(${target} PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
+    endif()
+    # GCC gives inline statics STB_GNU_UNIQUE binding: they would be shared by the
+    # old and the new module during a swap and keep the module from unloading.
+    target_compile_options(${target} PRIVATE $<$<CXX_COMPILER_ID:GNU>:-fno-gnu-unique>)
+    if(NOT APPLE)
+        # Like a DLL: the engine copy linked in stays private (no exported archive
+        # symbols, own definitions bound locally), only the Krom* entry points are seen.
+        target_link_options(${target} PRIVATE -Wl,--exclude-libs,ALL -Wl,-Bsymbolic)
+    endif()
+endfunction()
+
 function(krom_add_project_script_module project_root)
     krom_read_project_runtime_target("${project_root}" _project)
     set(_target "krom_scripts_${_project}")
@@ -249,6 +269,7 @@ function(krom_add_project_script_module project_root)
     target_link_libraries(${_target} PRIVATE ${KROM_TARGET_NAMESPACE}engine_script)
     target_compile_definitions(${_target} PRIVATE KROM_SCRIPT_PROJECT_ROOT="${project_root}")
     set_target_properties(${_target} PROPERTIES PREFIX "")
+    krom_script_module_options(${_target})
     if(_bindings)
         target_compile_definitions(${_target} PRIVATE KROM_HAS_GAME_SCRIPTS=1)
     endif()
