@@ -932,7 +932,15 @@ void ParticleRenderer::Flush(const renderer::RGExecContext& execCtx)
         }
         if (!bound.IsValid())
         {
-            cmd.SetSampler(renderer::SamplerSlots::LinearWrap, renderer::SamplerSlots::LinearWrap, kFragment);
+            if (m_gpu.repeatSampler == UINT32_MAX)
+            {
+                renderer::SamplerDesc repeat{};
+                repeat.addressU = repeat.addressV = repeat.addressW = renderer::WrapMode::Repeat;
+                repeat.minFilter = repeat.magFilter = repeat.mipFilter = renderer::FilterMode::Linear;
+                repeat.maxAniso = 8u;
+                m_gpu.repeatSampler = device.CreateSampler(repeat);
+            }
+            cmd.SetSampler(renderer::SamplerSlots::LinearWrap, m_gpu.repeatSampler, kFragment);
             cmd.SetSampler(renderer::SamplerSlots::LinearClamp, renderer::SamplerSlots::LinearClamp, kFragment);
             if (scene.depth.IsValid())
                 cmd.SetShaderResource(kSceneDepthSlot, scene.depth, kFragment);

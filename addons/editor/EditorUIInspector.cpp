@@ -4422,7 +4422,7 @@ static void DrawEmitterFrameAnimation(ParticleEmitterComponent& emitter)
         value_ui::Checkbox(TranslateLabel("particles.random_start", "Random Start##random_start").c_str(), &emitter.frameRandomStart);
     }
     // Clips of single particles can play in every mode, so the row stays.
-    value_ui::Checkbox(TranslateLabel("particles.frame_blend", "Smooth Frames##frame_blend").c_str(), &emitter.frameBlend);
+    value_ui::Checkbox(TranslateLabel("particles.frame_blend", "Crossfade##frame_blend").c_str(), &emitter.frameBlend);
     value_ui::RowHint(Translate("particles.frame_blend_tip"), ICON_LC_INFO);
     ImGui::PopID();
 }

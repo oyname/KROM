@@ -167,6 +167,8 @@ private:
         TextureHandle defaultTexture = TextureHandle::Invalid();   // weiche Scheibe
         TextureHandle premultipliedDisc = TextureHandle::Invalid();   // the same, color times opacity
         TextureHandle whiteTexture = TextureHandle::Invalid();
+        // Own handle: a sampler slot is not a handle on every device. Lives as long as the device.
+        uint32_t repeatSampler = UINT32_MAX;
         bool vertexShaderFailed = false;
     };
 

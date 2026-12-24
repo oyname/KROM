@@ -757,7 +757,7 @@
   "particles.duration": "Duration (s)",
   "particles.start_delay": "Start Delay (s)",
   "particles.start_delay_tip": "Waits this long after the start before the first particle, once and not on every loop.\nNo effect with Prewarm.",
-  "particles.frame_blend": "Smooth Frames",
+  "particles.frame_blend": "Crossfade",
   "particles.frame_blend_tip": "Fades each frame into the next instead of switching. Makes sequences with few frames look fluid.",
   "particles.emission": "Emission",
   "particles.rate": "Rate (per s)",
