@@ -1,0 +1,117 @@
+
+{
+  "type": "KromPrefab",
+  "version": 2,
+  "name": "m_ring",
+  "rootIndex": 0,
+  "records": [
+    {
+      "id": "pe-d28db2d6fc302468",
+      "sourceGuid": "",
+      "name": "m_ring",
+      "parentIndex": -1,
+      "localPosition": [0, 0, 0],
+      "localRotation": [0, 0, 0, 1],
+      "localScale": [1, 1, 1],
+      "inheritParentScale": true,
+      "meshVisible": true,
+      "castShadows": true,
+      "receiveShadows": true,
+      "layerMask": 1,
+      "materialSubmeshIndex": 0,
+      "active": true,
+      "visible": true,
+      "addBounds": false,
+      "addObb": false,
+      "playAnimation": false,
+      "loopAnimation": true,
+      "particleEmitter": {
+        "maxParticles": 1000,
+        "emitRate": 8,
+        "burstCount": 0,
+        "particleLifetime": 3,
+        "lifetimeRandom": 0,
+        "emitterRadius": 0.8,
+        "spawnShape": "sphere",
+        "boxSize": [1, 1, 1],
+        "torusRadius": 1,
+        "torusTubeRadius": 0.25,
+        "planeWidth": 1,
+        "planeDepth": 1,
+        "initialVelocity": [0, 0.2, 0],
+        "velocityRandom": [0, 0, 0],
+        "gravity": [0, 0, 0],
+        "drag": 0,
+        "noiseStrength": 0,
+        "noiseFrequency": 0.5,
+        "noiseScroll": 0.5,
+        "sizeOverLifetime": [
+          {
+            "time": 0,
+            "value": 0.8
+          }
+        ],
+        "colorOverLifetime": [
+          {
+            "time": 0,
+            "color": [1, 0.5, 0.1]
+          }
+        ],
+        "alphaOverLifetime": [
+          {
+            "time": 0,
+            "value": 1
+          }
+        ],
+        "speedOverLifetime": [
+          {
+            "time": 0,
+            "value": 1
+          },
+          {
+            "time": 1,
+            "value": 1
+          }
+        ],
+        "intensity": 1,
+        "blendMode": "alpha",
+        "sizeRandom": 0,
+        "colorVariation": [1, 1, 1],
+        "startRotation": 0,
+        "rotationRandom": 0,
+        "rotationSpeed": 0,
+        "rotationSpeedRandom": 0,
+        "velocityStretch": 0,
+        "localSpace": false,
+        "softDistance": 0.6,
+        "lit": true,
+        "surface": false,
+        "renderMode": "image",
+        "modelPath": "",
+        "tumble": false,
+        "startDelay": 0,
+        "materialPath": "PartikelPruef/ring.mat",
+        "texturePath": "",
+        "flipbookColumns": 1,
+        "flipbookRows": 1,
+        "frameAnimation": "overLifetime",
+        "frameFirst": 0,
+        "frameLast": 4294967295,
+        "frameFps": 12,
+        "frameLoop": true,
+        "frameRandomStart": false,
+        "frameBlend": false,
+        "collideWithFloor": false,
+        "floorHeight": 0,
+        "floorRelative": true,
+        "bounce": 0.4,
+        "floorFriction": 0.2,
+        "dieOnFloor": false,
+        "looping": true,
+        "duration": 1,
+        "playing": true,
+        "prewarm": false
+      }
+    }
+  ]
+}

@@ -1,0 +1,154 @@
+{
+  "type": "KromPrefab",
+  "version": 2,
+  "name": "kugel_glas",
+  "rootIndex": 0,
+  "records": [
+    {
+      "id": "pe-d86ed208e9548896",
+      "sourceGuid": "",
+      "name": "kugel_glas",
+      "parentIndex": -1,
+      "localPosition": [
+        0,
+        0,
+        0
+      ],
+      "localRotation": [
+        0.9205960403433213,
+        0.25107164736636034,
+        0,
+        0.29910860635050246
+      ],
+      "localScale": [
+        1,
+        1,
+        1
+      ],
+      "inheritParentScale": true,
+      "meshVisible": true,
+      "castShadows": true,
+      "receiveShadows": true,
+      "layerMask": 1,
+      "materialSubmeshIndex": 0,
+      "active": true,
+      "visible": true,
+      "addBounds": false,
+      "addObb": false,
+      "playAnimation": false,
+      "loopAnimation": true,
+      "particleEmitter": {
+        "maxParticles": 4,
+        "emitRate": 0,
+        "burstCount": 4,
+        "particleLifetime": 1,
+        "lifetimeRandom": 0,
+        "emitterRadius": 1.2,
+        "spawnShape": "sphere",
+        "boxSize": [
+          1,
+          1,
+          1
+        ],
+        "torusRadius": 1,
+        "torusTubeRadius": 0.25,
+        "planeWidth": 1,
+        "planeDepth": 1,
+        "initialVelocity": [
+          0,
+          0,
+          0
+        ],
+        "velocityRandom": [
+          0,
+          0,
+          0
+        ],
+        "gravity": [
+          0,
+          0,
+          0
+        ],
+        "drag": 0,
+        "sizeOverLifetime": [
+          {
+            "time": 0,
+            "value": 1.4
+          },
+          {
+            "time": 1,
+            "value": 1.4
+          }
+        ],
+        "colorOverLifetime": [
+          {
+            "time": 0,
+            "color": [
+              1,
+              1,
+              1
+            ]
+          }
+        ],
+        "alphaOverLifetime": [
+          {
+            "time": 0,
+            "value": 0.35
+          },
+          {
+            "time": 1,
+            "value": 0.35
+          }
+        ],
+        "speedOverLifetime": [
+          {
+            "time": 0,
+            "value": 1
+          },
+          {
+            "time": 1,
+            "value": 1
+          }
+        ],
+        "intensity": 1,
+        "blendMode": "alpha",
+        "sizeRandom": 0,
+        "colorVariation": [
+          1,
+          1,
+          1
+        ],
+        "startRotation": 0,
+        "rotationRandom": 0,
+        "rotationSpeed": 0,
+        "rotationSpeedRandom": 0,
+        "velocityStretch": 0,
+        "localSpace": true,
+        "softDistance": 0,
+        "lit": true,
+        "materialPath": "PartikelPruef/glas.mat",
+        "texturePath": "",
+        "flipbookColumns": 1,
+        "flipbookRows": 1,
+        "frameAnimation": "overLifetime",
+        "frameFirst": 0,
+        "frameLast": 4294967295,
+        "frameFps": 12,
+        "frameLoop": true,
+        "frameRandomStart": false,
+        "collideWithFloor": false,
+        "floorHeight": 0,
+        "floorRelative": true,
+        "bounce": 0.4,
+        "floorFriction": 0.2,
+        "dieOnFloor": false,
+        "looping": false,
+        "duration": 0.1,
+        "playing": true,
+        "prewarm": false,
+        "renderMode": "sphere",
+        "surface": true
+      }
+    }
+  ]
+}
