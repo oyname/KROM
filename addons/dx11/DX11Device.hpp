@@ -126,6 +126,7 @@ struct DX11TextureEntry {
 struct DX11RenderTargetEntry {
     ID3D11RenderTargetView*   rtv      = nullptr;
     ID3D11DepthStencilView*   dsv      = nullptr;
+    ID3D11DepthStencilView*   dsvReadOnly = nullptr;   // optional (D32 only)
     ID3D11Texture2D*          colorTex = nullptr;
     ID3D11Texture2D*          depthTex = nullptr;
     ID3D11ShaderResourceView* colorSRV = nullptr;

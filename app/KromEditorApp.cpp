@@ -2699,6 +2699,12 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
     };
     m_editorFrameCtx->restartAnimationParticles = [this](EntityID entity) { m_animationParticles.Restart(entity); };
     m_editorFrameCtx->animationParticleCount = [this](EntityID entity) { return m_animationParticles.ParticleCount(entity); };
+    m_editorFrameCtx->particleMaterialError = [this](const std::string& path) {
+        for (particles::ParticleView* view : {&m_particleWindowView, &m_particleView, &m_animationParticleView})
+            if (std::string error = view->Renderer().MaterialError(path); !error.empty())
+                return error;
+        return std::string{};
+    };
     m_editorFrameCtx->particleCount = [this](EntityID entity) {
         return m_particles.ParticleCount(entity);
     };

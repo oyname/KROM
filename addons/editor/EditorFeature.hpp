@@ -501,6 +501,8 @@ struct EditorFrameContext
     std::function<void(EntityID)> restartParticleEmitter;
     // Lebende Partikel eines Emitters in der Editor-Vorschau (Viewport-Leiste).
     std::function<uint32_t(EntityID)> particleCount;
+    // Why the material of an emitter is not shown (file missing, shader error); empty = fine.
+    std::function<std::string(const std::string&)> particleMaterialError;
     std::function<void(EntityID)> restartAnimationParticles;
     std::function<uint32_t(EntityID)> animationParticleCount;
     // Main OS window without its own frame (project launcher): the UI draws the

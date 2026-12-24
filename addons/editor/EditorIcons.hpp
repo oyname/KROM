@@ -18,6 +18,7 @@
 #define ICON_LC_CAMERA          "\xEE\x81\xA8" // U+E068
 #define ICON_LC_CHEVRON_DOWN    "\xEE\x81\xB1" // U+E071
 #define ICON_LC_CHEVRON_RIGHT   "\xEE\x81\xB3" // U+E073
+#define ICON_LC_CHEVRON_UP      "\xEE\x81\xB4" // U+E074
 #define ICON_LC_CIRCLE_HELP     "\xEE\x82\x82" // U+E082
 #define ICON_LC_CLOUD           "\xEE\x82\x8C" // U+E08C
 #define ICON_LC_CODE            "\xEE\x82\x97" // U+E097

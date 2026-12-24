@@ -35,6 +35,10 @@ ParticleEmitterComponent Flames()
     e.alphaOverLifetime = {{0.f, 0.45f}, {1.f, 0.f}};
     e.intensity = 1.2f;
     e.blendMode = ParticleBlendMode::Additive;
+    e.sizeRandom = 0.25f;
+    e.rotationRandom = 180.f;
+    e.rotationSpeedRandom = 60.f;
+    e.softDistance = 0.2f;
     return e;
 }
 
@@ -55,6 +59,8 @@ ParticleEmitterComponent Embers()
     e.alphaOverLifetime = {{0.f, 1.f}, {1.f, 0.f}};
     e.intensity = 4.f;
     e.blendMode = ParticleBlendMode::Additive;
+    e.sizeRandom = 0.5f;
+    e.velocityStretch = 0.02f;
     return e;
 }
 
@@ -74,6 +80,12 @@ ParticleEmitterComponent Smoke()
     e.colorOverLifetime = {{0.f, {0.16f, 0.16f, 0.17f}}, {0.15f, {0.18f, 0.18f, 0.19f}}, {1.f, {0.32f, 0.32f, 0.34f}}};
     e.alphaOverLifetime = {{0.f, 0.f}, {0.15f, 0.7f}, {1.f, 0.f}};
     e.blendMode = ParticleBlendMode::Alpha;
+    e.sizeRandom = 0.25f;
+    e.rotationRandom = 180.f;
+    e.rotationSpeedRandom = 25.f;
+    e.colorVariation = {0.75f, 0.75f, 0.75f};
+    e.softDistance = 0.5f;
+    e.lit = true;
     return e;
 }
 
@@ -93,6 +105,8 @@ ParticleEmitterComponent Sparks()
     e.alphaOverLifetime = {{0.f, 1.f}, {1.f, 0.f}};
     e.intensity = 5.f;
     e.blendMode = ParticleBlendMode::Additive;
+    e.sizeRandom = 0.4f;
+    e.velocityStretch = 0.04f;
     e.collideWithFloor = true;
     e.bounce = 0.35f;
     return e;
@@ -124,6 +138,8 @@ ParticleEmitterComponent ExplosionFlash()
     e.alphaOverLifetime = {{0.f, 1.f}, {1.f, 0.f}};
     e.intensity = 6.f;
     e.blendMode = ParticleBlendMode::Additive;
+    e.rotationRandom = 180.f;
+    e.softDistance = 0.5f;
     return e;
 }
 
@@ -140,6 +156,10 @@ ParticleEmitterComponent ExplosionFireball()
     e.alphaOverLifetime = {{0.f, 0.5f}, {1.f, 0.f}};
     e.intensity = 1.5f;
     e.blendMode = ParticleBlendMode::Additive;
+    e.sizeRandom = 0.25f;
+    e.rotationRandom = 180.f;
+    e.rotationSpeedRandom = 90.f;
+    e.softDistance = 0.3f;
     return e;
 }
 
@@ -155,6 +175,12 @@ ParticleEmitterComponent ExplosionSmoke()
     e.colorOverLifetime = {{0.f, {0.2f, 0.2f, 0.2f}}, {0.1f, {0.2f, 0.2f, 0.2f}}, {1.f, {0.4f, 0.4f, 0.4f}}};
     e.alphaOverLifetime = {{0.f, 0.f}, {0.1f, 0.6f}, {1.f, 0.f}};
     e.blendMode = ParticleBlendMode::Alpha;
+    e.sizeRandom = 0.25f;
+    e.rotationRandom = 180.f;
+    e.rotationSpeedRandom = 30.f;
+    e.colorVariation = {0.7f, 0.7f, 0.7f};
+    e.softDistance = 0.6f;
+    e.lit = true;
     return e;
 }
 
@@ -170,6 +196,8 @@ ParticleEmitterComponent ExplosionSparks()
     e.alphaOverLifetime = {{0.f, 1.f}, {1.f, 0.f}};
     e.intensity = 5.f;
     e.blendMode = ParticleBlendMode::Additive;
+    e.sizeRandom = 0.4f;
+    e.velocityStretch = 0.03f;
     e.collideWithFloor = true;
     e.floorHeight = -0.5f;   // the ground below the emitter
     e.bounce = 0.3f;
@@ -188,10 +216,11 @@ ParticleEmitterComponent Rain()
     e.planeDepth = 10.f;
     e.initialVelocity = {0.f, -8.f, 0.f};
     e.velocityRandom = {0.1f, 1.f, 0.1f};
-    e.sizeOverLifetime = {{0.f, 0.05f}, {1.f, 0.05f}};
+    e.sizeOverLifetime = {{0.f, 0.02f}, {1.f, 0.02f}};
     e.colorOverLifetime = {{0.f, {0.85f, 0.9f, 1.f}}, {1.f, {0.85f, 0.9f, 1.f}}};
     e.alphaOverLifetime = {{0.f, 0.85f}, {1.f, 0.7f}};
     e.blendMode = ParticleBlendMode::Alpha;
+    e.velocityStretch = 0.05f;   // drops as streaks
     e.collideWithFloor = true;
     e.floorRelative = false;   // the ground of the world, not the height of the clouds
     e.floorHeight = 0.f;

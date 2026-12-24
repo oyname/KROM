@@ -104,6 +104,7 @@ struct WindowState
     int steps = 0;                            // simulated steps since the start
     bool simStarted = false;                  // the update at time 0 (prewarm, first burst) ran
     float time = 0.f;                         // playhead, seconds
+    double passed = 0.;                       // finished runs of the timeline before it (endless repeat)
     bool playing = true;
     bool repeat = true;
     int speed = 3;                            // index in kSpeeds
@@ -512,11 +513,14 @@ float EffectLength(EditorFrameContext& ctx)
     return std::clamp(length, 0.5f, 600.f);
 }
 
+void SetPlayhead(float time);
+
 void RestartSimulation()
 {
     WindowState& w = W();
     w.sim = std::make_unique<particles::ParticleSystem>(kSeed);
     w.steps = 0;
+    w.passed = 0.;
     w.simStarted = false;
 }
 
@@ -526,9 +530,10 @@ void Simulate(EditorFrameContext& ctx)
     WindowState& w = W();
     if (w.copyAge < 2)
         return;   // world transforms of a new copy exist from the next transform update on
-    const int target = static_cast<int>(std::floor(w.time / kStep + 1e-3f));
-    if (!w.sim || target < w.steps)
+    const auto stepAt = [&] { return static_cast<int>(std::floor((w.passed + w.time) / kStep + 1e-3)); };
+    if (!w.sim || stepAt() < w.steps)
         RestartSimulation();
+    const int target = stepAt();
     const auto start = std::chrono::steady_clock::now();
     // Time 0 is the start as in the scene: prewarm and the first burst happen in an
     // update without time. Without it the effect would be empty at 0 (and blink when looping).
@@ -1168,7 +1173,7 @@ void DrawTimeline(EditorFrameContext& ctx)
                    Translate(w.playing ? "particle_editor.pause" : "particle_editor.play"), false))
     {
         if (!w.playing && w.time >= length - 1e-3f)
-            w.time = 0.f;
+            SetPlayhead(0.f);
         w.playing = !w.playing;
     }
     ImGui::SameLine();
@@ -1190,7 +1195,7 @@ void DrawTimeline(EditorFrameContext& ctx)
     std::snprintf(format, sizeof(format), "/ %.2f s", length);
     if (ImGui::SliderFloat("##pe_time", &time, 0.f, length, format, ImGuiSliderFlags_NoInput))
     {
-        w.time = std::clamp(time, 0.f, length);
+        SetPlayhead(std::clamp(time, 0.f, length));
         w.playing = false;
     }
     ImGui::SameLine();
@@ -1228,6 +1233,26 @@ void DrawTimeline(EditorFrameContext& ctx)
     value_ui::TextDisabled(Translate("particle_editor.stats"), count, maximum, static_cast<uint32_t>(w.emitters.size()), w.simMs);
 }
 
+// Does an emitter of the preview emit without end? Starting it again at the end of
+// the timeline would interrupt a steady fire each time.
+bool ContinuesAtEnd(EditorFrameContext& ctx)
+{
+    const WindowState& w = W();
+    return w.sim && w.simStarted && std::any_of(w.simulated.begin(), w.simulated.end(), [&](EntityID id) {
+        const auto* emitter = std::as_const(ctx.world).Get<ParticleEmitterComponent>(id);
+        return emitter && emitter->playing && emitter->looping;
+    });
+}
+
+// The picture at a time is always the one of the first run.
+void SetPlayhead(float time)
+{
+    WindowState& w = W();
+    if (w.passed > 0.)
+        RestartSimulation();
+    w.time = time;
+}
+
 void Advance(EditorFrameContext& ctx)
 {
     WindowState& w = W();
@@ -1237,7 +1262,16 @@ void Advance(EditorFrameContext& ctx)
     w.time += std::min(ImGui::GetIO().DeltaTime, 0.1f) * kSpeeds[static_cast<size_t>(w.speed)];
     if (w.time >= length)
     {
-        if (w.repeat)
+        if (w.repeat && ContinuesAtEnd(ctx))
+        {
+            // Emitters that emit without end play on; the others start again.
+            w.passed += length;
+            w.time = std::fmod(w.time, length);
+            for (const EntityID id : w.simulated)
+                if (const auto* emitter = std::as_const(ctx.world).Get<ParticleEmitterComponent>(id); emitter && !emitter->looping)
+                    w.sim->Restart(id);
+        }
+        else if (w.repeat)
         {
             w.time = 0.f;
             RestartSimulation();
@@ -1365,7 +1399,7 @@ void DrawTabs(EditorFrameContext& ctx)
     {
         w.active = shown->id;
         w.framed = false;
-        w.time = 0.f;
+        SetPlayhead(0.f);
         w.playing = true;
     }
     ImGui::PushID(static_cast<int>(shown->id));
@@ -1494,8 +1528,9 @@ void RelocateOpenParticleEffects(const AssetPathRelocation& relocation)
     {
         for (auto& record : doc->prefab.records)
             if (record.particleEmitter)
-                if (auto moved = RelocateAssetReference(record.particleEmitter->texturePath, relocation))
-                    record.particleEmitter->texturePath = *moved;
+                for (std::string* path : {&record.particleEmitter->texturePath, &record.particleEmitter->materialPath})
+                    if (auto moved = RelocateAssetReference(*path, relocation))
+                        *path = *moved;
         if (auto path = RelocateAssetReference(doc->path, relocation))
         {
             std::filesystem::path root = doc->file;
@@ -1655,7 +1690,7 @@ float ParticleWindowLength()
 void SetParticleWindowTime(float seconds)
 {
     WindowState& w = W();
-    w.time = std::isfinite(seconds) ? std::clamp(seconds, 0.f, ParticleWindowLength()) : 0.f;
+    SetPlayhead(std::isfinite(seconds) ? std::clamp(seconds, 0.f, ParticleWindowLength()) : 0.f);
     w.playing = false;
 }
 

@@ -17,6 +17,7 @@
 #include "ecs/Components.hpp"
 #include "ecs/World.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -56,6 +57,9 @@ struct Particle
     FrameMode frameMode = FrameMode::Emitter;
     bool loop = false, paused = false, motion = true;
     uint32_t randomFrameIndex = 0u;
+    // Fixed random values of this particle in [0, 1): size, color, start angle,
+    // turning speed, and the random number for materials.
+    std::array<float, 5> random{};
 };
 
 // Ein Partikel fuer den Renderer: Weltposition, Kantenlaenge, lineare Farbe
@@ -73,6 +77,15 @@ struct ParticleBillboard
     std::shared_ptr<const ParticleLook> look;
     uint32_t frame = 0u;
     bool gridAspect = false;
+    ParticleBlendMode blendMode = ParticleBlendMode::Alpha;
+    // Material path, lives as long as texture; nullptr = none.
+    const std::string* material = nullptr;
+    float rotation = 0.f;        // radians, counterclockwise in the image plane
+    math::Vec3 stretch{};        // added length along the flight (world); zero = off
+    float age = 0.f;             // 0 = born, 1 = dies
+    float random = 0.f;          // [0, 1), fixed per particle
+    float softDistance = 0.f;    // meters, 0 = hard edge
+    bool lit = false;
 };
 
 class ParticleSystem
@@ -132,7 +145,8 @@ public:
     [[nodiscard]] uint32_t ParticleCount(EntityID entity) const noexcept;
     [[nodiscard]] const std::vector<Particle>* Particles(EntityID entity) const noexcept;
 
-    // alpha: von hinten nach vorn sortiert (Abstand zu cameraPosition).
+    // alpha: alle Blend-Modes ausser Additiv, von hinten nach vorn sortiert
+    // (Abstand zu cameraPosition).
     // additive: unsortiert. Beide Listen werden vorher geleert.
     void CollectBillboards(const math::Vec3& cameraPosition,
                            std::vector<ParticleBillboard>& alpha,
@@ -151,6 +165,10 @@ private:
         bool  seen            = false;   // in diesem Update noch vorhanden
         EntityID entity = NULL_ENTITY;
         std::shared_ptr<const ParticleLook> look;
+        // Emitter placement of the last update (localSpace carries particles along).
+        bool       placed = false;
+        math::Vec3 lastPosition{};
+        math::Quat lastRotation = math::Quat::Identity();
     };
 
     struct Slot
@@ -170,6 +188,7 @@ private:
     void EmitParticles(EmitterState& state, const WorldTransformComponent& transform, float dt);
     void Emit(EmitterState& state, const WorldTransformComponent& transform, float dt);
     void Prewarm(EmitterState& state, const WorldTransformComponent& transform);
+    static void FollowEmitter(EmitterState& state, const WorldTransformComponent& transform);
     void Simulate(EmitterState& state, float dt, size_t firstParticle = 0u);
     static void UpdateFrame(Particle& particle);
     static math::Vec2 ParticleSize(const Particle& particle, const ParticleEmitterComponent& params);
@@ -186,6 +205,9 @@ private:
     std::vector<uint32_t> m_freeSlots;
     uint32_t m_system;
     uint32_t m_rng;
+    // Own sequence for the look of the particles, so that it never shifts the
+    // sequence that places them.
+    uint32_t m_lookRng;
 };
 
 // sRGB → linear fuer eine Farbkomponente (Alpha bleibt linear).

@@ -22,6 +22,21 @@ constexpr double kMaxPrewarmDuration = 600.;
 // Unterhalb davon gilt ein Aufprall als Ruhe (kein endloses Mini-Huepfen).
 constexpr float kRestSpeed = 0.15f;
 
+// xorshift32: schnell, reproduzierbar, fuer Optik ausreichend.
+float NextRandom01(uint32_t& state) noexcept
+{
+    state ^= state << 13u;
+    state ^= state >> 17u;
+    state ^= state << 5u;
+    return static_cast<float>(state >> 8u) * (1.f / 16777216.f);
+}
+
+// Finite value or 0 (files and scripts can hold anything).
+float FiniteOrZero(float value) noexcept
+{
+    return std::isfinite(value) ? value : 0.f;
+}
+
 uint32_t NextSystemID() noexcept
 {
     static std::atomic<uint64_t> next{1u};
@@ -51,7 +66,7 @@ float SrgbToLinear(float c) noexcept
 }
 
 ParticleSystem::ParticleSystem(uint32_t seed) noexcept
-    : m_system(NextSystemID()), m_rng(seed != 0u ? seed : 1u)
+    : m_system(NextSystemID()), m_rng(seed != 0u ? seed : 1u), m_lookRng((m_rng ^ 0x9E3779B9u) | 1u)
 {}
 
 uint32_t ParticleLook::FrameCount() const noexcept
@@ -135,6 +150,9 @@ ParticleID ParticleSystem::SpawnParticle(const ecs::World& world, EntityID emitt
     if (const auto* source = std::as_const(world).Get<WorldTransformComponent>(emitter))
         transform = *source;
     state.floorY = FloorHeight(*params, transform.position);
+    // Existing particles first: else the next update would carry the new one along
+    // with a movement that happened before it was born.
+    FollowEmitter(state, transform);
     transform.position = position;
     return Spawn(state, transform, true);
 }
@@ -306,6 +324,12 @@ math::Vec2 ParticleSystem::ParticleSize(const Particle& particle, const Particle
 {
     const float s = EvaluateParticleCurve(params.sizeOverLifetime, std::clamp(particle.age / particle.lifetime, 0.f, 1.f), 0.f);
     math::Vec2 size = particle.sizeOverride.x > 0.f ? particle.sizeOverride : math::Vec2{s, s};
+    if (particle.sizeOverride.x <= 0.f && params.sizeRandom > 0.f)
+    {
+        const float factor = 1.f + std::min(params.sizeRandom, 1.f) * (particle.random[0] * 2.f - 1.f);
+        size.x *= factor;
+        size.y *= factor;
+    }
     if (!particle.look->frames.empty())
     {
         const auto& ref = particle.look->frames.front();
@@ -326,11 +350,7 @@ float ParticleSystem::FloorOffset(const Particle& particle, const ParticleEmitte
 
 float ParticleSystem::Random01() noexcept
 {
-    // xorshift32: schnell, reproduzierbar, fuer Optik ausreichend.
-    m_rng ^= m_rng << 13u;
-    m_rng ^= m_rng >> 17u;
-    m_rng ^= m_rng << 5u;
-    return static_cast<float>(m_rng >> 8u) * (1.f / 16777216.f);
+    return NextRandom01(m_rng);
 }
 
 float ParticleSystem::RandomSigned() noexcept
@@ -524,6 +544,8 @@ ParticleID ParticleSystem::Spawn(EmitterState& state, const WorldTransformCompon
         std::isfinite(animation.fps) && animation.fps > 0.f)
         particle.animTime = random * range.Count() / animation.fps;
     UpdateFrame(particle);
+    for (float& value : particle.random)
+        value = NextRandom01(m_lookRng);
     // Born below the floor (a floor raised above the emitter): start on it, as the
     // simulation would put it there one step later. Else it shows below for a frame.
     if (p.collideWithFloor)
@@ -624,6 +646,25 @@ void ParticleSystem::Prewarm(EmitterState& state, const WorldTransformComponent&
     state.burstDone = true;
 }
 
+void ParticleSystem::FollowEmitter(EmitterState& state, const WorldTransformComponent& transform)
+{
+    const bool moved = state.placed && (!(state.lastPosition == transform.position) ||
+        state.lastRotation.x != transform.rotation.x || state.lastRotation.y != transform.rotation.y ||
+        state.lastRotation.z != transform.rotation.z || state.lastRotation.w != transform.rotation.w);
+    if (moved && state.params.localSpace)
+    {
+        const math::Quat turn = transform.rotation * state.lastRotation.Conjugate();
+        for (Particle& particle : state.particles)
+        {
+            particle.position = transform.position + turn.Rotate(particle.position - state.lastPosition);
+            particle.velocity = turn.Rotate(particle.velocity);
+        }
+    }
+    state.placed = true;
+    state.lastPosition = transform.position;
+    state.lastRotation = transform.rotation;
+}
+
 void ParticleSystem::Simulate(EmitterState& state, float dt, size_t firstParticle)
 {
     const ParticleEmitterComponent& p = state.params;
@@ -701,6 +742,7 @@ void ParticleSystem::Update(const ecs::World& world, float dt,
         state.entity = id;
         RefreshLook(state);
         state.seen = true;
+        FollowEmitter(state, transform);
         const bool active = IsEntityActiveInHierarchy(world, id);
         state.renderVisible = active && IsEntityVisibleInHierarchy(world, id);
         if (!active) return;
@@ -767,14 +809,31 @@ void ParticleSystem::CollectBillboards(const math::Vec3& cameraPosition,
         linearColors.clear();
         for (const ParticleColorKey& key : p.colorOverLifetime)
             linearColors.push_back({key.time, {SrgbToLinear(key.color.x), SrgbToLinear(key.color.y), SrgbToLinear(key.color.z)}});
-        auto& target = p.blendMode == ParticleBlendMode::Additive ? additive : alpha;
+        auto& target = IsParticleBlendSorted(p.blendMode) ? alpha : additive;
+        const math::Vec3 variation{SrgbToLinear(p.colorVariation.x), SrgbToLinear(p.colorVariation.y),
+                                   SrgbToLinear(p.colorVariation.z)};
+        const bool varied = !(p.colorVariation == math::Vec3{1.f, 1.f, 1.f});
+        constexpr float kRadians = math::TWO_PI / 360.f;
+        const float startRotation = FiniteOrZero(p.startRotation) * kRadians;
+        const float rotationRandom = FiniteOrZero(p.rotationRandom) * kRadians;
+        const float rotationSpeed = FiniteOrZero(p.rotationSpeed) * kRadians;
+        const float rotationSpeedRandom = FiniteOrZero(p.rotationSpeedRandom) * kRadians;
+        const float stretch = std::max(FiniteOrZero(p.velocityStretch), 0.f);
+        const float softDistance = std::max(FiniteOrZero(p.softDistance), 0.f);
         for (const Particle& particle : state.particles)
         {
             const float t = std::clamp(particle.age / particle.lifetime, 0.f, 1.f);
             ParticleBillboard billboard{};
             billboard.position = particle.position;
             billboard.size = ParticleSize(particle, p);
-            const math::Vec3 color = EvaluateParticleColor(linearColors, t);
+            math::Vec3 color = EvaluateParticleColor(linearColors, t);
+            if (varied)
+            {
+                const float share = particle.random[1];
+                color.x *= 1.f + (variation.x - 1.f) * share;
+                color.y *= 1.f + (variation.y - 1.f) * share;
+                color.z *= 1.f + (variation.z - 1.f) * share;
+            }
             billboard.color = math::Vec4{
                 color.x * p.intensity,
                 color.y * p.intensity,
@@ -784,6 +843,20 @@ void ParticleSystem::CollectBillboards(const math::Vec3& cameraPosition,
             if (billboard.size.x <= 0.f || billboard.size.y <= 0.f || billboard.color.w <= 0.f)
                 continue;
             billboard.look = particle.look;
+            billboard.blendMode = p.blendMode;
+            billboard.material = p.materialPath.empty() ? nullptr : &p.materialPath;
+            billboard.age = t;
+            billboard.random = particle.random[4];
+            billboard.softDistance = softDistance;
+            billboard.lit = p.lit;
+            billboard.rotation = startRotation + rotationRandom * (particle.random[2] * 2.f - 1.f) +
+                (rotationSpeed + rotationSpeedRandom * (particle.random[3] * 2.f - 1.f)) * particle.age;
+            if (stretch > 0.f && particle.motion)
+            {
+                // The way flown per second, as Simulate moves the particle.
+                const float speed = std::max(0.f, EvaluateParticleCurve(p.speedOverLifetime, t, 1.f));
+                billboard.stretch = particle.velocity * (speed * stretch);
+            }
             billboard.frame = particle.frame;
             billboard.texture = particle.look->texture.empty() ? nullptr : &particle.look->texture;
             if (particle.look->frames.empty())

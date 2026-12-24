@@ -148,6 +148,34 @@ const char* FrameAnimationName(ParticleFrameAnimation mode)
     }
 }
 
+const char* BlendModeName(ParticleBlendMode mode)
+{
+    switch (mode)
+    {
+    case ParticleBlendMode::Additive: return "additive";
+    case ParticleBlendMode::Premultiplied: return "premultiplied";
+    case ParticleBlendMode::Multiply: return "multiply";
+    default: return "alpha";
+    }
+}
+
+ParticleBlendMode ReadBlendMode(const std::string& name)
+{
+    for (const auto mode : {ParticleBlendMode::Additive, ParticleBlendMode::Premultiplied, ParticleBlendMode::Multiply})
+        if (name == BlendModeName(mode))
+            return mode;
+    return ParticleBlendMode::Alpha;
+}
+
+// Like ReadFloat, but a value that is not finite keeps the current one.
+void ReadFinite(const serialization::JsonValue& v, const char* key, float& out, float minimum, float maximum)
+{
+    float value = out;
+    ReadFloat(v, key, value);
+    if (std::isfinite(value))
+        out = std::clamp(value, minimum, maximum);
+}
+
 const char* SpawnShapeName(ParticleSpawnShape shape)
 {
     switch (shape)
@@ -241,7 +269,18 @@ void WriteParticleEmitterFields(serialization::JsonWriter& w, const ParticleEmit
     WriteCurve(w, "alphaOverLifetime", c.alphaOverLifetime);
     WriteCurve(w, "speedOverLifetime", c.speedOverLifetime);
     w.WriteFloat("intensity",        c.intensity);
-    w.WriteString("blendMode",       c.blendMode == ParticleBlendMode::Additive ? "additive" : "alpha");
+    w.WriteString("blendMode",       BlendModeName(c.blendMode));
+    w.WriteFloat("sizeRandom",       c.sizeRandom);
+    w.WriteVec3 ("colorVariation",   c.colorVariation);
+    w.WriteFloat("startRotation",    c.startRotation);
+    w.WriteFloat("rotationRandom",   c.rotationRandom);
+    w.WriteFloat("rotationSpeed",    c.rotationSpeed);
+    w.WriteFloat("rotationSpeedRandom", c.rotationSpeedRandom);
+    w.WriteFloat("velocityStretch",  c.velocityStretch);
+    w.WriteBool ("localSpace",       c.localSpace);
+    w.WriteFloat("softDistance",     c.softDistance);
+    w.WriteBool ("lit",              c.lit);
+    w.WriteString("materialPath",    c.materialPath);
     w.WriteString("texturePath",     c.texturePath);
     w.WriteUint ("flipbookColumns",  c.flipbookColumns);
     w.WriteUint ("flipbookRows",     c.flipbookRows);
@@ -338,7 +377,26 @@ void ReadParticleEmitterFields(const serialization::JsonValue& v, ParticleEmitte
     (void)ReadCurve(v, "speedOverLifetime", c.speedOverLifetime);
     ReadFloat(v, "intensity",        c.intensity);
     if (const auto* n = v.Get("blendMode"); n && n->IsString())
-        c.blendMode = n->AsString() == "additive" ? ParticleBlendMode::Additive : ParticleBlendMode::Alpha;
+        c.blendMode = ReadBlendMode(n->AsString());
+    // Absent in older files: the defaults look as before.
+    constexpr float kMaxAngle = 36000.f;
+    ReadFinite(v, "sizeRandom",      c.sizeRandom, 0.f, 1.f);
+    if (math::Vec3 tint = c.colorVariation; v.Get("colorVariation"))
+    {
+        ReadVec3(v, "colorVariation", tint);
+        if (std::isfinite(tint.x) && std::isfinite(tint.y) && std::isfinite(tint.z))
+            c.colorVariation = tint;
+    }
+    ReadFinite(v, "startRotation",   c.startRotation, -kMaxAngle, kMaxAngle);
+    ReadFinite(v, "rotationRandom",  c.rotationRandom, 0.f, kMaxAngle);
+    ReadFinite(v, "rotationSpeed",   c.rotationSpeed, -kMaxAngle, kMaxAngle);
+    ReadFinite(v, "rotationSpeedRandom", c.rotationSpeedRandom, 0.f, kMaxAngle);
+    ReadFinite(v, "velocityStretch", c.velocityStretch, 0.f, 10.f);
+    ReadBool (v, "localSpace",       c.localSpace);
+    ReadFinite(v, "softDistance",    c.softDistance, 0.f, 1000.f);
+    ReadBool (v, "lit",              c.lit);
+    if (const auto* n = v.Get("materialPath"); n && n->IsString())
+        c.materialPath = n->AsString();
     if (const auto* n = v.Get("texturePath"); n && n->IsString())
         c.texturePath = n->AsString();
     ReadUint (v, "flipbookColumns",  c.flipbookColumns);

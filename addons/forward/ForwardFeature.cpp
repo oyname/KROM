@@ -2127,6 +2127,53 @@ float4 main(PSInput IN) : SV_TARGET
                         });
                 }
 
+                // The particle add-on draws itself; it only finds the inputs of the
+                // scene bound (frame block, lights, shadow map, sky, probes).
+                if (const FramePipelinePassCallback* particles = context.externalCallbacks.Find(StandardFrameExecutors::Particles))
+                {
+                    callbacks.Register(StandardFrameExecutors::Particles,
+                        [runtime, pipelineState, draw = *particles](const rendergraph::RGExecContext& execCtx)
+                        {
+                            rendergraph::RGExecContext ctx = execCtx;
+                            if (runtime && runtime->material.shaderRuntime && runtime->resources.perFrameCB.IsValid() && ctx.cmd)
+                            {
+                                ctx.cmd->SetConstantBuffer(CBSlots::PerFrame, runtime->resources.perFrameCB,
+                                                           ShaderStageMask::Vertex | ShaderStageMask::Fragment);
+                                ctx.sceneInputs.frameConstants = true;
+                                if (pipelineState->resources.shadowMap != rendergraph::RG_INVALID_RESOURCE)
+                                {
+                                    const TextureHandle shadow = ctx.GetTexture(pipelineState->resources.shadowMap);
+                                    ctx.cmd->SetShaderResource(TexSlots::ShadowMap, shadow, ShaderStageMask::Fragment);
+                                    ctx.sceneInputs.shadowMap = shadow.IsValid();
+                                }
+                                const EnvironmentRuntimeState& environment = runtime->material.shaderRuntime->GetEnvironmentState();
+                                if (environment.active && environment.irradiance.IsValid())
+                                {
+                                    ctx.cmd->SetShaderResource(TexSlots::IBLIrradiance, environment.irradiance, ShaderStageMask::Fragment);
+                                    ctx.sceneInputs.environment = true;
+                                }
+                                if (const auto* scene = runtime->scene.frameData.GetFrameData<ForwardSceneBindings>())
+                                    for (uint32_t i = 0u; i < scene->textureCount; ++i)
+                                        ctx.cmd->SetShaderResource(scene->textures[i].slot, scene->textures[i].texture,
+                                                                   ShaderStageMask::Fragment);
+                                const auto& tiles = pipelineState->forwardPlusBuffers;
+                                if (tiles[0].IsValid() && tiles[1].IsValid() && tiles[2].IsValid())
+                                {
+                                    ctx.cmd->SetShaderResource(BufSRVSlots::LightBuffer, tiles[0], ShaderStageMask::Fragment);
+                                    ctx.cmd->SetShaderResource(BufSRVSlots::TileHeaders, tiles[1], ShaderStageMask::Fragment);
+                                    ctx.cmd->SetShaderResource(BufSRVSlots::LightIndices, tiles[2], ShaderStageMask::Fragment);
+                                    if (const auto* inputs = runtime->scene.frameData.GetFrameData<SceneLightingBindings>())
+                                        inputs->gpu.Bind(*ctx.cmd);
+                                    ctx.sceneInputs.lightTiles = true;
+                                }
+                                if (ctx.device && pipelineState->resources.hdrSceneColor != rendergraph::RG_INVALID_RESOURCE)
+                                    if (const RenderTargetHandle scene = ctx.GetRenderTarget(pipelineState->resources.hdrSceneColor); scene.IsValid())
+                                        ctx.sceneInputs.depth = ctx.device->GetRenderTargetDepthTexture(scene);
+                            }
+                            draw(ctx);
+                        });
+                }
+
                 if (msaaSamples > 1u && !callbacks.Has(StandardFrameRecipeBuilder::kMsaaResolveExecutor))
                 {
                     auto resolveResources = m_resolveResources;

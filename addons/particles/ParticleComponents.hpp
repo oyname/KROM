@@ -27,7 +27,17 @@ enum class ParticleBlendMode : uint8_t
 {
     Alpha    = 0,   // Rauch, Staub: nach Tiefe sortiert, ueberdeckend
     Additive = 1,   // Feuer, Funken, Magie: addiert Licht, keine Sortierung
+    // Bilder, deren Farbe schon mit Alpha multipliziert ist: Alpha 0 mit Farbe
+    // leuchtet, Alpha 1 deckt - Feuer und Rauch in einem Emitter.
+    Premultiplied = 2,
+    Multiply = 3,   // dunkelt ab bzw. toent, was dahinter liegt (Weiss = nichts)
 };
+
+// Everything but Additive depends on the order and is sorted by depth.
+[[nodiscard]] constexpr bool IsParticleBlendSorted(ParticleBlendMode mode) noexcept
+{
+    return mode != ParticleBlendMode::Additive;
+}
 
 enum class ParticleSpawnShape : uint8_t
 {
@@ -137,6 +147,28 @@ struct ParticleEmitterComponent
     std::vector<ParticleCurveKey> alphaOverLifetime { {0.f, 1.f}, {1.f, 0.f} };   // linear opacity
     std::vector<ParticleCurveKey> speedOverLifetime { {0.f, 1.f}, {1.f, 1.f} };
     float         intensity        = 1.f;
+    // Per particle, fixed at birth. The defaults change nothing.
+    float         sizeRandom       = 0.f;      // ± share of the size (0..1)
+    math::Vec3    colorVariation   { 1.f, 1.f, 1.f };   // sRGB; each particle is tinted between white and this
+    // Rotation of the image in its plane, in degrees (positive = counterclockwise).
+    float         startRotation    = 0.f;
+    float         rotationRandom   = 0.f;      // ± degrees
+    float         rotationSpeed    = 0.f;      // degrees per second
+    float         rotationSpeedRandom = 0.f;   // ± degrees per second
+    // Stretches the image along the flight: seconds of flight added to its length
+    // (rain, sparks). 0 = off; a stretched particle points along its velocity
+    // and ignores the rotation.
+    float         velocityStretch  = 0.f;
+    // Particles follow the emitter (shield, aura) instead of staying in the world.
+    bool          localSpace       = false;
+    // Fades out where the image cuts into the scene, over this distance in meters. 0 = hard edge.
+    float         softDistance     = 0.f;
+    // Lit by the lights of the scene with their shadows; off = shines by itself.
+    bool          lit              = false;
+    // Material (.mat, relative to the asset root); empty = image times color.
+    // Its graph or its own fragment shader decides the look, the emitter keeps
+    // color, image, blending, soft edges and light (doc/PARTICLE_MATERIALS.md).
+    std::string   materialPath;
     ParticleBlendMode blendMode    = ParticleBlendMode::Alpha;
     // Bild relativ zum Asset-Root; leer = weiche Scheibe. Farbe multipliziert.
     std::string   texturePath;

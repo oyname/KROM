@@ -20,6 +20,7 @@ if(NOT KROM_WITH_PARTICLES)
     return()
 endif()
 add_library(engine_particles STATIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/ParticleMaterial.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ParticleRenderer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ParticleView.cpp
 )

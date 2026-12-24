@@ -25,6 +25,7 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <unordered_set>
 
 namespace engine::app {
 
@@ -373,13 +374,24 @@ void KromEditorApp::RegisterMcpParticleTools(engine::mcp::McpServer& server)
             const std::vector<std::string> names = ed::ParticleWindowObjects();
             for (size_t i = 0; i < names.size(); ++i)
                 objects += std::string(i > 0u ? "," : "") + JsonQuote(names[i]);
+            // Materials the emitters cannot show; they are drawn with their normal look.
+            std::string materialErrors;
+            std::unordered_set<std::string> checked;
+            if (const prefab::PrefabAsset* effect = ed::ParticleEffectWorkingCopy(*m_editorFrameCtx, state.path))
+                for (const auto& record : effect->records)
+                    if (record.particleEmitter && !record.particleEmitter->materialPath.empty() &&
+                        checked.insert(record.particleEmitter->materialPath).second)
+                        if (const std::string problem = m_particleWindowView.Renderer().MaterialError(record.particleEmitter->materialPath);
+                            !problem.empty())
+                            materialErrors += std::string(materialErrors.empty() ? "" : ",") + "{\"material\":" +
+                                JsonQuote(record.particleEmitter->materialPath) + ",\"error\":" + JsonQuote(problem) + "}";
             McpToolResult result;
             result.text = "{\"path\":" + JsonQuote(state.path) +
                           ",\"time\":" + Num(ed::ParticleWindowTime()) +
                           ",\"length\":" + Num(ed::ParticleWindowLength()) +
                           ",\"playing\":" + (ed::ParticleWindowPlaying() ? "true" : "false") +
                           ",\"particles\":" + std::to_string(ed::ParticleWindowParticleCount()) +
-                          ",\"objects\":[" + objects + "],\"selected\":" + std::to_string(ed::SelectedParticleWindowObject()) +
+                          ",\"materialErrors\":[" + materialErrors + "],\"objects\":[" + objects + "],\"selected\":" + std::to_string(ed::SelectedParticleWindowObject()) +
                           ",\"unsavedChanges\":" + (ed::ParticleEffectDirty(state.path) ? "true" : "false") +
                           ",\"width\":" + std::to_string(outWidth) + ",\"height\":" + std::to_string(outHeight) + "}";
             result.imagePngBase64 = engine::mcp::Base64Encode(engine::mcp::EncodePngRgb(shaped, outWidth, outHeight));
@@ -441,7 +453,8 @@ void KromEditorApp::RegisterMcpParticleTools(engine::mcp::McpServer& server)
         "named by id, by a name that exists once, or by index (particle_get). Operations: "
         "{op:add, template:empty|fire|smoke|sparks|explosion|rain, name} adds the template's emitters below the root; "
         "{op:set, object, fields:{emitter fields in the file format}, position:[x,y,z], rotation:[x,y,z,w] or rotationDeg:[pitch,yaw,roll], name} "
-        "(fields on an object without emitter give it one); {op:rename, object, name}; {op:duplicate, object, name}; "
+        "(fields on an object without emitter give it one; blendMode alpha|additive|premultiplied|multiply, rotations in degrees, "
+        "velocityStretch in seconds, softDistance in meters, lit, localSpace, materialPath of a .mat); {op:rename, object, name}; {op:duplicate, object, name}; "
         "{op:remove, object} (not the root); {op:move, object, before} (before an object as its sibling; without before: "
         "last below the root); {op:select, object}; {op:hide, object, hidden} (preview only, not saved, no undo). "
         "Returns the objects, 'created' names and 'ignored' fields the emitter did not take (out of range).",

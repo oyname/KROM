@@ -21,6 +21,7 @@
 #include "addons/editor/EditorAnimationWindow.hpp"
 #include "addons/editor/EditorControllerGraph.hpp"
 #include "addons/editor/EditorUiWindow.hpp"
+#include "addons/editor/EditorIcons.hpp"
 #include "addons/editor/EditorParticleWindow.hpp"
 #include "addons/editor/EditorParticleTemplates.hpp"
 #include "addons/editor/EditorParticleCurves.hpp"
@@ -4519,6 +4520,27 @@ static void TestParticleWindow(test::TestContext& ctx)
     CHECK(ctx, positions() == first);
     CHECK(ctx, !ParticleWindowPlaying());
 
+    // A steady effect plays on over the end of the timeline instead of starting empty.
+    SetParticleWindowPlaying(true);
+    float before = ParticleWindowTime();
+    int turns = 0;
+    uint32_t fewest = UINT32_MAX;
+    for (int i = 0; i < 400 && turns < 2; ++i)
+    {
+        frame();
+        if (ParticleWindowTime() < before)
+            ++turns;
+        before = ParticleWindowTime();
+        fewest = std::min(fewest, ParticleWindowParticleCount());
+    }
+    CHECK_EQ(ctx, turns, 2);
+    CHECK(ctx, fewest + 10u >= atOne);
+    // Going to a time still shows the picture of the first run.
+    SetParticleWindowTime(1.f);
+    frame();
+    CHECK_EQ(ctx, ParticleWindowParticleCount(), atOne);
+    CHECK(ctx, positions() == first);
+
     // An edit in the card is one undo step of the window, saved into the prefab.
     CHECK(ctx, !CanUndoEditorHistory(state));
     world.Get<ParticleEmitterComponent>(copyEmitters().front())->emitRate = 5.f;
@@ -6108,7 +6130,7 @@ static void TestParticleAtlasDragAndUndo(test::TestContext& ctx)
         const ImGuiID clipsScope = ImHashStr("Clips##pe_clips", 0, atlasScope);
         ImGui::ActivateItemByID(clipsScope);
         frame();
-        ImGui::ActivateItemByID(ImHashStr("Add Clip##add", 0, clipsScope));
+        ImGui::ActivateItemByID(ImHashStr("+ Add Clip##add", 0, clipsScope));
         frame(); frame();
         auto* clips = &world.Get<ParticleEmitterComponent>(state.selectedEntity)->clips;
         CHECK_EQ(ctx, clips->size(), size_t(1));
@@ -6116,7 +6138,7 @@ static void TestParticleAtlasDragAndUndo(test::TestContext& ctx)
         {
             const int zero = 0, one = 1;
             const ImGuiID rowZero = ImHashData(&zero, sizeof(zero), clipsScope);
-            ImGui::ActivateItemByID(ImHashStr("Duplicate##duplicate", 0, rowZero));
+            ImGui::ActivateItemByID(ImHashStr(ICON_LC_COPY "##duplicate", 0, rowZero));
             frame(); frame();
             CHECK_EQ(ctx, clips->size(), size_t(2));
             if (clips->size() == 2u)
@@ -6124,7 +6146,7 @@ static void TestParticleAtlasDragAndUndo(test::TestContext& ctx)
                 const std::string duplicateName = clips->back().name;
                 CHECK_NE(ctx, clips->front().name, duplicateName);
                 const ImGuiID rowOne = ImHashData(&one, sizeof(one), clipsScope);
-                ImGui::ActivateItemByID(ImHashStr("Move Up##up", 0, rowOne));
+                ImGui::ActivateItemByID(ImHashStr(ICON_LC_CHEVRON_UP "##up", 0, rowOne));
                 frame(); frame();
                 CHECK_EQ(ctx, clips->front().name, duplicateName);
                 CHECK_EQ(ctx, inspector->StateStorage.GetInt(ImHashStr("##preview_source", 0, atlasScope), -1), 0);
@@ -6132,7 +6154,7 @@ static void TestParticleAtlasDragAndUndo(test::TestContext& ctx)
                 ImGui::ActivateItemByID(ImHashStr("Play / Pause##play_pause", 0, atlasScope));
                 frame(); frame();
                 CHECK(ctx, *world.Get<ParticleEmitterComponent>(state.selectedEntity) == beforePreview);
-                ImGui::ActivateItemByID(ImHashStr("Delete##delete", 0, rowZero));
+                ImGui::ActivateItemByID(ImHashStr(ICON_LC_TRASH_2 "##delete", 0, rowZero));
                 frame(); frame();
                 CHECK_EQ(ctx, clips->size(), size_t(1));
                 CHECK(ctx, UndoEditorHistory(editor));
