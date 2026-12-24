@@ -4,7 +4,10 @@
 #include <algorithm>
 #include <cmath>
 #include <atomic>
+#include <bit>
+#include <cstddef>
 #include <cstdlib>
+#include <functional>
 #include <limits>
 #include <utility>
 
@@ -908,6 +911,23 @@ bool ParticleSystem::MoveIntoStep(Particle& particle, const EmitterState& state,
     return true;
 }
 
+// Value in [0, 1) that picks the model of a particle. Mixed from its fixed random
+// values instead of drawing one more, which would change the look of every effect.
+static float ModelChoice(const Particle& particle) noexcept
+{
+    uint32_t h = 0x9E3779B9u;
+    for (const float value : particle.random)
+    {
+        h ^= std::bit_cast<uint32_t>(value);
+        h ^= h >> 16;
+        h *= 0x85EBCA6Bu;
+        h ^= h >> 13;
+        h *= 0xC2B2AE35u;
+        h ^= h >> 16;
+    }
+    return static_cast<float>(h >> 8) * (1.f / 16777216.f);
+}
+
 void ParticleSystem::CollectBillboards(const math::Vec3& cameraPosition,
                                        std::vector<ParticleBillboard>& alpha,
                                        std::vector<ParticleBillboard>& additive) const
@@ -935,6 +955,8 @@ void ParticleSystem::CollectBillboards(const math::Vec3& cameraPosition,
         const float rotationSpeedRandom = FiniteOrZero(p.rotationSpeedRandom) * kRadians;
         const float stretch = std::max(FiniteOrZero(p.velocityStretch), 0.f);
         const float softDistance = std::max(FiniteOrZero(p.softDistance), 0.f);
+        const size_t firstOfEmitter = target.size();
+        const ParticleModelPicker models(p.models);
         for (const Particle& simulated : state.particles)
         {
             Particle moved;
@@ -973,7 +995,9 @@ void ParticleSystem::CollectBillboards(const math::Vec3& cameraPosition,
             billboard.softDistance = softDistance;
             billboard.lit = p.lit;
             billboard.mode = p.renderMode;
-            billboard.model = p.renderMode == ParticleRenderMode::Model ? &p.modelPath : nullptr;
+            if (p.renderMode == ParticleRenderMode::Model)
+                if (const ParticleModel* model = models.Pick(ModelChoice(particle)))
+                    billboard.model = &model->path;
             billboard.rotation = startRotation + rotationRandom * (particle.random[2] * 2.f - 1.f) +
                 (rotationSpeed + rotationSpeedRandom * (particle.random[3] * 2.f - 1.f)) * particle.age;
             if (stretch > 0.f && particle.motion)
@@ -1013,6 +1037,10 @@ void ParticleSystem::CollectBillboards(const math::Vec3& cameraPosition,
             }
             target.push_back(billboard);
         }
+        // Blending that needs no order: equal models together, one draw call each.
+        if (&target == &additive && p.renderMode == ParticleRenderMode::Model && p.models.size() > 1u)
+            std::stable_sort(target.begin() + static_cast<std::ptrdiff_t>(firstOfEmitter), target.end(),
+                             [](const ParticleBillboard& a, const ParticleBillboard& b) { return std::less<>{}(a.model, b.model); });
     };
 
     for (const auto& [id, state] : m_emitters)

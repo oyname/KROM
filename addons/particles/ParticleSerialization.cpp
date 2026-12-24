@@ -299,7 +299,15 @@ void WriteParticleEmitterFields(serialization::JsonWriter& w, const ParticleEmit
     w.WriteFloat("softDistance",     c.softDistance);
     w.WriteBool ("lit",              c.lit);
     w.WriteString("renderMode",      RenderModeName(c.renderMode));
-    w.WriteString("modelPath",       c.modelPath);
+    w.BeginArray("models");
+    for (const ParticleModel& model : c.models)
+    {
+        w.BeginObject();
+        w.WriteString("path", model.path);
+        w.WriteFloat("weight", model.weight);
+        w.EndObject();
+    }
+    w.EndArray();
     w.WriteBool ("tumble",           c.tumble);
     w.WriteFloat("startDelay",       c.startDelay);
     w.WriteString("materialPath",    c.materialPath);
@@ -425,8 +433,22 @@ void ReadParticleEmitterFields(const serialization::JsonValue& v, ParticleEmitte
     ReadBool (v, "lit",              c.lit);
     if (const auto* n = v.Get("renderMode"); n && n->IsString())
         c.renderMode = ReadRenderMode(n->AsString());
-    if (const auto* n = v.Get("modelPath"); n && n->IsString())
-        c.modelPath = n->AsString();
+    c.models.clear();
+    if (const auto* models = v.Get("models"); models && models->IsArray())
+    {
+        for (const auto& source : models->arrayVal)
+        {
+            const auto* path = source.IsObject() ? source.Get("path") : nullptr;
+            if (!path || !path->IsString())
+                continue;
+            ParticleModel model;
+            model.path = path->AsString();
+            ReadFinite(source, "weight", model.weight, 0.f, kMaxParticleModelWeight);
+            c.models.push_back(std::move(model));
+        }
+    }
+    else if (const auto* n = v.Get("modelPath"); n && n->IsString() && !n->AsString().empty())   // older files: one model
+        c.models.push_back({n->AsString()});
     ReadBool (v, "tumble",           c.tumble);
     if (const auto* n = v.Get("materialPath"); n && n->IsString())
         c.materialPath = n->AsString();

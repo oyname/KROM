@@ -1686,7 +1686,7 @@ void TestLookSerialization(test::TestContext& ctx)
     e.softDistance = 0.4f;
     e.lit = true;
     e.renderMode = ParticleRenderMode::Model;
-    e.modelPath = "Models/Stein.glb#mesh/1";
+    e.models = {{"Models/Stein.glb#mesh/1", 6.f}, {"Models/Tuer.glb", 0.5f}};
     e.tumble = true;
     e.startDelay = 0.3f;
     e.frameBlend = true;
@@ -1727,6 +1727,14 @@ void TestLookSerialization(test::TestContext& ctx)
     expected.emitRate = 7.f;
     expected.blendMode = ParticleBlendMode::Additive;
     CHECK(ctx, old == expected);
+    // Files with one model, and broken entries of the list.
+    ParticleEmitterComponent oneModel;
+    ReadParticleEmitterFields(serialization::JsonParser::Parse(R"({"modelPath":"Models/car.glb"})", error), oneModel);
+    CHECK(ctx, (oneModel.models == std::vector<ParticleModel>{{"Models/car.glb", 1.f}}));
+    ParticleEmitterComponent someModels;
+    ReadParticleEmitterFields(serialization::JsonParser::Parse(
+        R"({"models":[{"path":"a.glb"},{"weight":2},5,{"path":"b.glb","weight":-4}]})", error), someModels);
+    CHECK(ctx, (someModels.models == std::vector<ParticleModel>{{"a.glb", 1.f}, {"b.glb", 0.f}}));
     ParticleEmitterComponent broken;
     ReadParticleEmitterFields(serialization::JsonParser::Parse(
         R"({"sizeRandom":5,"softDistance":-3,"velocityStretch":1e9,"blendMode":"unknown"})", error), broken);
@@ -2116,6 +2124,56 @@ void TestSpheresAndModels(test::TestContext& ctx)
                batches[2].model == stone && batches[2].firstInstance == 2u && batches[3].firstInstance == 3u);
 }
 
+// Several models in one emitter: each particle keeps one, as often as its weight says.
+void TestSeveralModels(test::TestContext& ctx)
+{
+    const std::vector<ParticleModel> models{{"door", 6.f}, {"", 5.f}, {"never", 0.f}, {"wheel", 3.f}};
+    const ParticleModelPicker picker(models);
+    const auto name = [&](float value) {
+        const ParticleModel* model = picker.Pick(value);
+        return model ? model->path : std::string{};
+    };
+    CHECK(ctx, name(0.f) == "door" && name(0.66f) == "door" && name(0.67f) == "wheel" && name(0.99999994f) == "wheel");
+    const std::vector<ParticleModel> none, never{{"never", 0.f}};
+    CHECK(ctx, !ParticleModelPicker(none).Pick(0.5f) && !ParticleModelPicker(never).Pick(0.f));
+
+    for (const ParticleBlendMode blend : {ParticleBlendMode::Alpha, ParticleBlendMode::Additive})
+    {
+        auto reg = MakeParticleRegistry();
+        ecs::World world(reg);
+        ParticleEmitterComponent e = MakeQuietEmitter();
+        e.maxParticles = 3000u;
+        e.burstCount = 3000u;
+        e.particleLifetime = 10.f;
+        e.renderMode = ParticleRenderMode::Model;
+        e.blendMode = blend;
+        e.models = models;
+        (void)AddEmitter(world, e);
+        ParticleSystem system;
+        std::vector<ParticleBillboard> alpha, additive;
+        const auto look = [&](size_t& doors, size_t& wheels, size_t& changes) {
+            system.Update(world, 0.01f);
+            system.CollectBillboards(math::Vec3{}, alpha, additive);
+            const auto& shown = blend == ParticleBlendMode::Alpha ? alpha : additive;
+            doors = wheels = changes = 0u;
+            for (size_t i = 0; i < shown.size(); ++i)
+            {
+                doors += shown[i].model && *shown[i].model == "door";
+                wheels += shown[i].model && *shown[i].model == "wheel";
+                changes += i > 0u && shown[i].model != shown[i - 1u].model;
+            }
+        };
+        size_t doors = 0u, wheels = 0u, changes = 0u, doorsLater = 0u, wheelsLater = 0u;
+        look(doors, wheels, changes);
+        CHECK_EQ(ctx, doors + wheels, 3000u);
+        CHECK(ctx, doors > 1880u && doors < 2120u);   // 2 of 3, 26 is one standard deviation
+        if (blend == ParticleBlendMode::Additive)
+            CHECK_EQ(ctx, changes, 1u);               // grouped: one draw call per model
+        look(doorsLater, wheelsLater, changes);
+        CHECK(ctx, doorsLater == doors && wheelsLater == wheels);
+    }
+}
+
 #if defined(_WIN32) && defined(KROM_DX11_BACKEND)
 // Draws one pixel with a particle fragment shader on WARP.
 class ParticlePixel
@@ -2499,7 +2557,8 @@ int RunParticleTests()
         .Add("Blending between frames", TestFrameBlending)
         .Add("Start delay and picture between steps", TestStartDelayAndSmoothPicture)
         .Add("Turbulence", TestTurbulence)
-        .Add("Spheres and models", TestSpheresAndModels);
+        .Add("Spheres and models", TestSpheresAndModels)
+        .Add("Several models in one emitter", TestSeveralModels);
 #if defined(_WIN32) && defined(KROM_DX11_BACKEND)
     suite.Add("Particle shaders: blend modes, soft edge, light, graph", TestShaderPixels);
 #endif

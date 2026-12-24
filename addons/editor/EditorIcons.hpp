@@ -16,6 +16,7 @@
 #define ICON_LC_BOOK_OPEN       "\xEE\x81\xA3" // U+E063
 #define ICON_LC_BOX             "\xEE\x81\xA5" // U+E065
 #define ICON_LC_CAMERA          "\xEE\x81\xA8" // U+E068
+#define ICON_LC_CHECK           "\xEE\x81\xB0" // U+E070
 #define ICON_LC_CHEVRON_DOWN    "\xEE\x81\xB1" // U+E071
 #define ICON_LC_CHEVRON_RIGHT   "\xEE\x81\xB3" // U+E073
 #define ICON_LC_CHEVRON_UP      "\xEE\x81\xB4" // U+E074
@@ -76,6 +77,7 @@
 #define ICON_LC_SUN             "\xEE\x85\xBC" // U+E17C
 #define ICON_LC_TERMINAL        "\xEE\x86\x85" // U+E185
 #define ICON_LC_TRASH_2         "\xEE\x86\x8E" // U+E18E
+#define ICON_LC_TRIANGLE_ALERT  "\xEE\x86\x93" // U+E193
 #define ICON_LC_TYPE            "\xEE\x86\x98" // U+E198
 #define ICON_LC_TEXT_CURSOR_INPUT "\xEE\x89\xA5" // U+E265
 #define ICON_LC_UNDO_2          "\xEE\x8A\xA1" // U+E2A1

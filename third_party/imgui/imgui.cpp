@@ -12985,7 +12985,10 @@ void ImGui::SetTooltipV(const char* fmt, va_list args)
 {
     if (!BeginTooltipEx(ImGuiTooltipFlags_OverridePrevious, ImGuiWindowFlags_None))
         return;
+    // KROM-PATCH: wrap, a long text would otherwise be one line across the screen.
+    PushTextWrapPos(GetFontSize() * 28.0f);
     TextV(fmt, args);
+    PopTextWrapPos();
     EndTooltip();
 }
 

@@ -19,6 +19,7 @@
 #include <cmath>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace engine {
@@ -28,7 +29,7 @@ enum class ParticleRenderMode : uint8_t
 {
     Image  = 0,   // flat image that always faces the camera
     Sphere = 1,   // ball with the diameter of the particle
-    Model  = 2,   // 3D model (modelPath), its size times the particle size
+    Model  = 2,   // 3D model (models), its size times the particle size
 };
 
 enum class ParticleBlendMode : uint8_t
@@ -53,6 +54,44 @@ enum class ParticleSpawnShape : uint8_t
     Box,
     Torus,
     Plane,
+};
+
+// One of the 3D models of an emitter. A particle picks one at birth: weight is
+// how often, relative to the other models (6 and 3: twice as often). 0 = never.
+struct ParticleModel
+{
+    std::string path;       // .glb/.gltf/.kmesh, "#mesh/N" picks a mesh of the file
+    float       weight = 1.f;
+    bool operator==(const ParticleModel&) const = default;
+};
+
+inline constexpr float kMaxParticleModelWeight = 1000.f;
+
+// Picks the model of a particle; made once for all particles of an emitter, so a
+// long list costs little. Models without a file or with weight 0 are left out.
+class ParticleModelPicker
+{
+public:
+    explicit ParticleModelPicker(const std::vector<ParticleModel>& models)
+    {
+        float sum = 0.f;
+        for (const ParticleModel& model : models)
+            if (!model.path.empty() && model.weight > 0.f)
+                m_ends.push_back({sum += model.weight, &model});
+    }
+    // value: [0, 1), fixed per particle. Null without a usable model.
+    [[nodiscard]] const ParticleModel* Pick(float value) const noexcept
+    {
+        if (m_ends.empty())
+            return nullptr;
+        const float at = value * m_ends.back().first;
+        const auto it = std::upper_bound(m_ends.begin(), m_ends.end(), at,
+                                         [](float x, const auto& end) { return x < end.first; });
+        return it == m_ends.end() ? m_ends.back().second : it->second;
+    }
+
+private:
+    std::vector<std::pair<float, const ParticleModel*>> m_ends;   // running sum of the weights
 };
 
 // A point of a curve over the particle's life: time 0 = born, 1 = dies.
@@ -186,7 +225,7 @@ struct ParticleEmitterComponent
     // of the emitter at birth, startRotation and rotationSpeed turn them about their
     // own up axis, or with tumble about a random axis per particle.
     ParticleRenderMode renderMode  = ParticleRenderMode::Image;
-    std::string   modelPath;       // .glb/.gltf/.kmesh, "#mesh/N" picks a mesh of the file
+    std::vector<ParticleModel> models;   // Model only: each particle shows one of them
     bool          tumble           = false;
     // Material (.mat, relative to the asset root); empty = image times color.
     // Its graph or its own fragment shader decides the look, the emitter keeps

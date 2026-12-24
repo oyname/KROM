@@ -24,7 +24,7 @@ vorher.
 | `frameBlend` | Überblenden | blendet jedes Einzelbild in das nächste über |
 | `lit` | Beleuchtet | Sonne, Lampen, Schatten und Umgebungslicht färben das Partikel; nur ohne Material, sonst entscheidet das Material |
 | `renderMode` | Zeigt | `image` flaches Bild, `sphere` Kugel, `model` 3D-Modell |
-| `modelPath` | Modell | `.glb`, `.gltf` oder `.kmesh` relativ zu `Assets`; `#mesh/2` am Ende wählt ein Mesh der Datei |
+| `models` | Modell, Häufigkeit | Liste aus `path` und `weight`. `path`: `.glb`, `.gltf` oder `.kmesh` relativ zu `Assets`; `#mesh/2` am Ende wählt ein Mesh der Datei. Jedes Partikel zeigt zufällig eines davon, `weight` sagt im Verhältnis zu den anderen, wie oft (0 = nie). Ältere Dateien mit `modelPath` werden als Liste mit einem Modell gelesen. Füllen im Editor: „+ Modell hinzufügen“ (Auswahl mit Suche) oder Dateien und ganze Ordner aus dem Asset-Browser auf die Liste ziehen |
 | `tumble` | Taumeln | Kugeln und Modelle drehen sich um eine zufällige Achse statt um ihre Hochachse |
 | `materialPath` | Material | `.mat` relativ zu `Assets` |
 

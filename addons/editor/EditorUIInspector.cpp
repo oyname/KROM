@@ -414,9 +414,11 @@ static bool DrawEntityField(EditorFrameContext& ctx, const char* id, EntityID cu
     ImGui::PopStyleVar();
     if (ImGui::BeginItemTooltip())
     {
+        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 28.f);
         if (tooltip && tooltip[0] != '\0')
             ImGui::TextUnformatted(tooltip);
         ImGui::TextDisabled("%s", Translate(readOnly ? "entity_field.tip_live" : "entity_field.tip"));
+        ImGui::PopTextWrapPos();
         ImGui::EndTooltip();
     }
     if (ImGui::BeginPopupContextItem("##entity_field_ctx"))
@@ -729,6 +731,8 @@ struct AssetFieldOptions
     bool actionEnabled = true;
     std::function<void()> menu;          // further right-click items (remove, copy, ...)
     std::function<void()> afterField;    // runs with the field as last item (custom drops)
+    float rightWidth = 0.f;              // room for `right`, values between the field and the icon
+    std::function<void()> right;
 };
 
 struct AssetFieldResult
@@ -748,7 +752,8 @@ static AssetFieldResult DrawAssetField(EditorFrameContext& ctx, const char* labe
     const ImGuiStyle& style = ImGui::GetStyle();
     const float iconWidth = options.actionIcon ? ImGui::GetFrameHeight() : 0.f;
     const float fieldWidth = std::max(1.f, ImGui::GetContentRegionAvail().x -
-                                               (options.actionIcon ? iconWidth + style.ItemSpacing.x : 0.f));
+                                               (options.actionIcon ? iconWidth + style.ItemSpacing.x : 0.f) -
+                                               (options.right ? options.rightWidth + style.ItemSpacing.x : 0.f));
     const bool empty = path.empty();
     ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.f, 0.5f));
     ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_FrameBg));
@@ -760,9 +765,11 @@ static AssetFieldResult DrawAssetField(EditorFrameContext& ctx, const char* labe
     ImGui::PopStyleVar();
     if (ImGui::BeginItemTooltip())
     {
+        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 28.f);
         if (!empty)
             ImGui::TextUnformatted(path.c_str());
         ImGui::TextDisabled("%s", options.hint ? options.hint : Translate(empty ? "asset.field_drop_tip" : "asset.field_tip"));
+        ImGui::PopTextWrapPos();
         ImGui::EndTooltip();
     }
     if ((!empty || options.menu) && ImGui::BeginPopupContextItem("##asset_field_ctx"))
@@ -789,6 +796,11 @@ static AssetFieldResult DrawAssetField(EditorFrameContext& ctx, const char* labe
     if (result.clicked)
         (void)RevealAssetInBrowser(ctx, path);
 
+    if (options.right)
+    {
+        ImGui::SameLine();
+        options.right();
+    }
     if (options.actionIcon)
     {
         ImGui::SameLine();
@@ -1343,9 +1355,7 @@ static void DrawTransformSection(EditorFrameContext& ctx, EntityID entity)
                 CommitPendingComponentEdit(ctx, key);
             }
             if (ImGui::IsItemHovered())
-                ImGui::SetItemTooltip(
-                    "An: Dieses Objekt skaliert mit dem Parent mit.\n"
-                    "Aus: Dieses Objekt behaelt seine eigene Weltgroesse.");
+                ImGui::SetItemTooltip("%s", Translate("transform.inherit_scale_tip"));
         }
     }
     else
@@ -1752,11 +1762,13 @@ static void DrawReflectionProbeSection(EditorFrameContext& ctx, EntityID entity)
         ImGui::PopStyleColor();
         if (ImGui::BeginItemTooltip())
         {
+            ImGui::PushTextWrapPos(ImGui::GetFontSize() * 28.f);
             static constexpr const char* kStatusTips[] = { "probe.status_not_baked", "probe.status_baked",
                                                            "probe.status_outdated", "probe.status_baking" };
             ImGui::TextUnformatted(Translate(kStatusTips[status]));
             if (!probe->bakedDataPath.empty())
                 ImGui::TextDisabled("%s%s", Translate("probe.file_name"), probe->bakedDataPath.c_str());
+            ImGui::PopTextWrapPos();
             ImGui::EndTooltip();
         }
 
@@ -2256,16 +2268,11 @@ static void DrawLightSection(EditorFrameContext& ctx, EntityID entity)
         {
             if (light->type == LightType::Directional)
             {
-                ImGui::SetItemTooltip(
-                    "Maximale Kameradistanz, bis zu der Directional-Schatten berechnet werden.\n"
-                    "Directional Lights haben keine Range; diese Distanz begrenzt den Schattenbereich vor der Kamera.");
+                ImGui::SetItemTooltip("%s", Translate("light.shadow_distance_sun_tip"));
             }
             else
             {
-                ImGui::SetItemTooltip(
-                    "Maximale Entfernung, bis zu der dieses lokale Licht Schatten berechnet.\n"
-                    "Neue Point/Spot-Lights starten mit Shadow Distanz = Range.\n"
-                    "Wenn die Distanz noch der Range folgt, wird sie bei Range-Aenderung automatisch mitgezogen.");
+                ImGui::SetItemTooltip("%s", Translate("light.shadow_distance_local_tip"));
             }
         }
 
@@ -2281,12 +2288,7 @@ static void DrawLightSection(EditorFrameContext& ctx, EntityID entity)
             if (ImGui::IsItemDeactivatedAfterEdit())
                 CommitPendingComponentEdit(ctx, cascadeKey);
             if (ImGui::IsItemHovered())
-                ImGui::SetItemTooltip(
-                    "Cascaded Shadow Maps: Anzahl der Schatten-Stufen.\n"
-                    "1 = eine einzelne Map ueber die ganze Distanz (nah = unscharf,\n"
-                    "wenn die Distanz gross ist). 2-4 = nahe Bereiche bekommen eine\n"
-                    "eigene, scharfe Map, ferne eine groebere. Behebt unscharfe\n"
-                    "Schatten in Kameranaehe bei grosser Shadow-Distanz.");
+                ImGui::SetItemTooltip("%s", Translate("light.cascades_tip"));
 
             if (light->shadowSettings.cascadeCount > 1u)
             {
@@ -2297,11 +2299,7 @@ static void DrawLightSection(EditorFrameContext& ctx, EntityID entity)
                 if (ImGui::IsItemDeactivatedAfterEdit())
                     CommitPendingComponentEdit(ctx, lambdaKey);
                 if (ImGui::IsItemHovered())
-                    ImGui::SetItemTooltip(
-                        "Verteilung der Cascade-Grenzen ueber die Shadow-Distanz.\n"
-                        "0.0 = gleichmaessig (uniform) — ferne Cascades scharf, nahe groeber.\n"
-                        "1.0 = logarithmisch — nahe Cascades sehr scharf (klein), ferne groeber.\n"
-                        "Hoeher stellen, wenn Schatten direkt vor der Kamera noch unscharf sind.");
+                    ImGui::SetItemTooltip("%s", Translate("light.cascade_split_tip"));
             }
         }
 
@@ -4965,35 +4963,238 @@ static bool DrawParticleMaterialRow(EditorFrameContext& ctx, ParticleEmitterComp
     return edited;
 }
 
-// Model of an emitter that shows one: a file dropped on the field replaces it.
-static bool DrawParticleModelRow(EditorFrameContext& ctx, ParticleEmitterComponent& emitter)
+// "Stone.glb", for one part of a file "Stone.glb #3".
+static std::string ParticleModelName(const std::string& path)
 {
-    bool edited = false, clear = false;
-    AssetFieldOptions options;
-    options.hint = Translate("mesh.drop_model");
-    if (!emitter.modelPath.empty())
-        options.menu = [&] { clear = ImGui::MenuItem(TranslateLabel("common.remove", "Remove").c_str()); };
-    options.afterField = [&] {
-        if (const auto path = AcceptModelAssetDrop(ctx); !path.empty() && ctx.assetPipeline)
+    const size_t hash = path.rfind('#');
+    std::string name = PathToUtf8(PathFromUtf8(path.substr(0u, hash)).filename());
+    if (hash != std::string::npos)
+        if (const size_t slash = path.find('/', hash); slash != std::string::npos)
+            name += " #" + path.substr(slash + 1u);
+    return name;
+}
+
+static bool IsModelOfFile(const ParticleModel& model, const std::string& file)
+{
+    return model.path == file || (model.path.size() > file.size() && model.path.starts_with(file) && model.path[file.size()] == '#');
+}
+
+// Adds a model file to the list, once.
+static void AddParticleModelFile(EditorFrameContext& ctx, ParticleEmitterComponent& emitter, const std::filesystem::path& path)
+{
+    const std::string file = ctx.assetPipeline->ToAssetRelative(path);
+    std::erase_if(emitter.models, [](const ParticleModel& model) { return model.path.empty(); });
+    if (std::none_of(emitter.models.begin(), emitter.models.end(), [&](const ParticleModel& model) { return IsModelOfFile(model, file); }))
+        emitter.models.push_back({file});
+}
+
+// Popup of "+ Add model": the models of the project with a search field. A click
+// adds or removes a file, the popup stays open for the next one.
+static bool DrawParticleModelPicker(EditorFrameContext& ctx, ParticleEmitterComponent& emitter, bool open, float width)
+{
+    static std::vector<std::filesystem::path> files;
+    static std::array<char, 64> filter{};
+    if (open)
+    {
+        files = FindModelFiles(ctx.assetPipeline->GetAssetRoot());
+        filter.fill('\0');
+        ImGui::OpenPopup("##pe_model_picker");
+    }
+    if (!ImGui::BeginPopup("##pe_model_picker"))
+        return false;
+    bool edited = false;
+    const float listWidth = std::max(260.f, width - 2.f * ImGui::GetStyle().WindowPadding.x);
+    if (open)
+        ImGui::SetKeyboardFocusHere();
+    ImGui::SetNextItemWidth(listWidth);
+    ImGui::InputTextWithHint("##filter", Translate("settings.search"), filter.data(), filter.size());
+    const std::string needle = value_ui::LowerAscii(filter.data());
+    std::vector<const std::filesystem::path*> shown;
+    for (const auto& file : files)
+        if (needle.empty() || value_ui::LowerAscii(ctx.assetPipeline->ToAssetRelative(file)).find(needle) != std::string::npos)
+            shown.push_back(&file);
+
+    constexpr float kRows = 12.f;
+    if (shown.empty())
+        value_ui::TextDisabled(Translate("particles.model_no_files"));
+    else if (ImGui::BeginChild("##files", ImVec2(listWidth, std::min(kRows, static_cast<float>(shown.size())) *
+                                                                ImGui::GetFrameHeightWithSpacing())))
+    {
+        ImGuiListClipper clipper;
+        clipper.Begin(static_cast<int>(shown.size()), ImGui::GetFrameHeightWithSpacing());
+        while (clipper.Step())
+            for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i)
+            {
+                const std::filesystem::path& path = *shown[static_cast<size_t>(i)];
+                const std::string file = ctx.assetPipeline->ToAssetRelative(path);
+                const bool used = std::any_of(emitter.models.begin(), emitter.models.end(),
+                                              [&](const ParticleModel& model) { return IsModelOfFile(model, file); });
+                ImGui::PushID(i);
+                const ImVec2 at = ImGui::GetCursorScreenPos();
+                const float rowHeight = ImGui::GetFrameHeight();
+                if (ImGui::Selectable("##file", used, ImGuiSelectableFlags_NoAutoClosePopups, ImVec2(0.f, rowHeight)))
+                {
+                    if (used)
+                        std::erase_if(emitter.models, [&](const ParticleModel& model) { return IsModelOfFile(model, file); });
+                    else
+                        AddParticleModelFile(ctx, emitter, path);
+                    edited = true;
+                }
+                const float textY = at.y + (rowHeight - ImGui::GetTextLineHeight()) * 0.5f;
+                const ImU32 ink = ImGui::GetColorU32(ImGuiCol_Text);
+                if (used)
+                    ImGui::GetWindowDrawList()->AddText(ImVec2(at.x + 4.f, textY), ink, ICON_LC_CHECK);
+                ImGui::GetWindowDrawList()->AddText(ImVec2(at.x + 4.f + ImGui::GetFontSize() * 1.5f, textY), ink,
+                                                    PathToUtf8(path.filename()).c_str());
+                ImGui::SetItemTooltip("%s", file.c_str());
+                ImGui::PopID();
+            }
+    }
+    if (!shown.empty())
+    {
+        ImGui::EndChild();
+        // For many models: narrow down by name or folder, then take them all.
+        // Not without a search, one click would load the whole project.
+        if (!needle.empty() && EditorSectionButton((TranslateWithValue("particles.model_add_all", std::to_string(shown.size())) + "###add_all").c_str(), listWidth))
         {
-            emitter.modelPath = ctx.assetPipeline->ToAssetRelative(path);
+            for (const auto* path : shown)
+                AddParticleModelFile(ctx, emitter, *path);
+            edited = true;
+        }
+    }
+    ImGui::EndPopup();
+    return edited;
+}
+
+// Models of an emitter that shows some. One model is a plain asset field; several
+// are a list with one line each: file, how often, its share, remove.
+static bool DrawParticleModelRows(EditorFrameContext& ctx, ParticleEmitterComponent& emitter)
+{
+    if (!ctx.assetPipeline)
+        return false;
+    bool edited = false, removeAll = false;
+    constexpr size_t kNone = std::numeric_limits<size_t>::max();
+    size_t remove = kNone;
+    const auto addDropped = [&] {
+        for (const auto& file : AcceptModelAssetsDrop(ctx))
+        {
+            AddParticleModelFile(ctx, emitter, file);
             edited = true;
         }
     };
-    const std::string shown = emitter.modelPath.empty() ? std::string(Translate("particles.model_none"))
-                                                        : PathToUtf8(PathFromUtf8(emitter.modelPath).filename());
-    (void)DrawAssetField(ctx, (std::string(Translate("particles.model")) + "##pe_model").c_str(), shown, emitter.modelPath, options);
-    if (clear)
+    const auto broken = [&](const std::string& path) {
+        return !path.empty() && ctx.particleMaterialError && !ctx.particleMaterialError(path).empty();
+    };
+    if (emitter.models.size() <= 1u)
     {
-        emitter.modelPath.clear();
-        edited = true;
+        const bool exists = !emitter.models.empty();
+        const std::string path = exists ? emitter.models.front().path : std::string{};
+        AssetFieldOptions options;
+        options.hint = Translate("mesh.drop_model");
+        if (exists)
+        {
+            options.actionIcon = ICON_LC_TRASH_2;
+            options.actionTip = Translate("common.remove");
+        }
+        options.afterField = [&] {
+            if (!exists)
+                addDropped();
+            else if (const auto file = AcceptModelAssetDrop(ctx); !file.empty())
+            {
+                emitter.models.front().path = ctx.assetPipeline->ToAssetRelative(file);
+                edited = true;
+            }
+        };
+        const std::string shown = path.empty() ? std::string(Translate("particles.model_none")) : ParticleModelName(path);
+        if (DrawAssetField(ctx, (std::string(Translate("particles.model")) + "##pe_model").c_str(), shown, path, options).action)
+            remove = 0u;
+        if (broken(path))
+        {
+            ImGui::PushStyleColor(ImGuiCol_Text, theme::kWarning);
+            ImGui::TextWrapped("%s", Translate("particles.model_error"));
+            ImGui::PopStyleColor();
+        }
     }
-    if (!emitter.modelPath.empty() && ctx.particleMaterialError && !ctx.particleMaterialError(emitter.modelPath).empty())
+    else
     {
-        ImGui::PushStyleColor(ImGuiCol_Text, theme::kWarning);
-        ImGui::TextWrapped("%s", Translate("particles.model_error"));
-        ImGui::PopStyleColor();
+        constexpr size_t kVisibleRows = 8u;
+        const size_t count = emitter.models.size();
+        const ImGuiStyle& style = ImGui::GetStyle();
+        const float weightWidth = ImGui::GetFontSize() * 3.6f, shareWidth = ImGui::GetFontSize() * 2.8f;
+        const float rightWidth = weightWidth + style.ItemSpacing.x + shareWidth;
+        const float scrollbar = count > kVisibleRows ? style.ScrollbarSize : 0.f;
+
+        // Head of the list: the number of models, and what the numbers mean.
+        value_ui::RowLabel((std::string(Translate("particles.models")) + " (" + std::to_string(count) + ")").c_str());
+        ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), ImGui::GetContentRegionMax().x - scrollbar - ImGui::GetFrameHeight() -
+                                                                  style.ItemSpacing.x - rightWidth));
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("%s", Translate("particles.model_weight"));
+        value_ui::RowHint(Translate("particles.model_weight_tip"), ICON_LC_INFO);
+
+        float sum = 0.f;
+        for (const ParticleModel& model : emitter.models)
+            sum += model.path.empty() ? 0.f : model.weight;
+        const float height = static_cast<float>(std::min(count, kVisibleRows)) * ImGui::GetFrameHeightWithSpacing();
+        if (ImGui::BeginChild("##pe_models", ImVec2(0.f, height)))
+        {
+            ImGuiListClipper clipper;
+            clipper.Begin(static_cast<int>(count), ImGui::GetFrameHeightWithSpacing());
+            while (clipper.Step())
+                for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row)
+                {
+                    ParticleModel& model = emitter.models[static_cast<size_t>(row)];
+                    const std::string path = model.path;
+                    const bool failed = broken(path);
+                    ImGui::PushID(row);
+                    AssetFieldOptions options;
+                    options.hint = Translate(failed ? "particles.model_error" : "mesh.drop_model");
+                    options.actionIcon = ICON_LC_TRASH_2;
+                    options.actionTip = Translate("common.remove");
+                    options.menu = [&] {
+                        if (ImGui::MenuItem(TranslateLabel("particles.model_remove_all", "Remove all").c_str()))
+                            removeAll = true;
+                    };
+                    options.afterField = [&] {
+                        if (const auto file = AcceptModelAssetDrop(ctx); !file.empty())
+                        {
+                            model.path = ctx.assetPipeline->ToAssetRelative(file);
+                            edited = true;
+                        }
+                    };
+                    options.rightWidth = rightWidth;
+                    options.right = [&] {
+                        ImGui::SetNextItemWidth(weightWidth);
+                        value_ui::DragFloat("##weight", &model.weight, 0.05f, 0.f, kMaxParticleModelWeight, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                        ImGui::SameLine();
+                        const float share = sum > 0.f && !path.empty() ? 100.f * model.weight / sum : 0.f;
+                        const std::string text = share > 0.f && share < 1.f ? std::string("<1 %")
+                                                                             : std::to_string(static_cast<int>(share + 0.5f)) + " %";
+                        const float x = ImGui::GetCursorPosX();
+                        ImGui::SetCursorPosX(x + std::max(0.f, shareWidth - ImGui::CalcTextSize(text.c_str()).x));
+                        ImGui::AlignTextToFramePadding();
+                        ImGui::TextDisabled("%s", text.c_str());
+                    };
+                    const std::string name = path.empty() ? std::string(Translate("particles.model_none")) : ParticleModelName(path);
+                    if (DrawAssetField(ctx, "##pe_model", failed ? std::string(ICON_LC_TRIANGLE_ALERT) + " " + name : name, path, options).action)
+                        remove = static_cast<size_t>(row);
+                    ImGui::PopID();
+                }
+        }
+        ImGui::EndChild();
+        addDropped();
     }
+    if (removeAll)
+        emitter.models.clear();
+    else if (remove < emitter.models.size())
+        emitter.models.erase(emitter.models.begin() + static_cast<std::ptrdiff_t>(remove));
+    edited |= removeAll || remove != kNone;
+
+    const float width = ImGui::GetContentRegionAvail().x;
+    const bool open = EditorSectionButton(TranslateLabel("particles.model_add", "+ Add model##pe_model_add").c_str(), -1.f);
+    ImGui::SetItemTooltip("%s", Translate("particles.model_add_tip"));
+    addDropped();
+    edited |= DrawParticleModelPicker(ctx, emitter, open, width);
     return edited;
 }
 
@@ -5169,7 +5370,7 @@ static void DrawParticleEmitterSection(EditorFrameContext& ctx, EntityID entity,
         emitter->renderMode = static_cast<ParticleRenderMode>(renderMode);
     value_ui::RowHint(Translate("particles.render_mode_tip"), ICON_LC_INFO);
     if (emitter->renderMode == ParticleRenderMode::Model)
-        discreteEdit |= DrawParticleModelRow(ctx, *emitter);
+        discreteEdit |= DrawParticleModelRows(ctx, *emitter);
     int blend = static_cast<int>(emitter->blendMode);
     const char* blendModes[] = { Translate("particles.alpha"), Translate("particles.additive"),
                                  Translate("particles.premultiplied"), Translate("particles.multiply") };
@@ -6803,8 +7004,10 @@ void DrawInspector(EditorFrameContext& ctx)
                           ComponentColor(headIcon));
         if (ImGui::BeginItemTooltip())
         {
+            ImGui::PushTextWrapPos(ImGui::GetFontSize() * 28.f);
             ImGui::Text(Translate("inspector.type"), PrimaryEntityType(ctx, selected));
             ImGui::Text(Translate("inspector.components"), ComponentSummary(ctx, selected).c_str());
+            ImGui::PopTextWrapPos();
             ImGui::EndTooltip();
         }
         ImGui::SameLine();
