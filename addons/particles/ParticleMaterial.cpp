@@ -186,6 +186,27 @@ std::vector<uint8_t> PackParticleMaterialConstants(const assets::MaterialAsset& 
     return bytes;
 }
 
+std::vector<ParticleMaterialValue> CollectParticleMaterialValues(const assets::MaterialAsset& asset,
+                                                                 const renderer::ReflectedConstantBuffer& layout)
+{
+    std::vector<ParticleMaterialValue> values;
+    for (const assets::MaterialParam& param : asset.params)
+        if (param.type == assets::MaterialParam::Type::Float &&
+            std::any_of(layout.fields.begin(), layout.fields.end(), [&](const auto& field) { return field.name == param.name; }))
+            values.push_back({param.name, param.value.f[0]});
+    return values;
+}
+
+void SetParticleMaterialValues(std::span<uint8_t> constants, const renderer::ReflectedConstantBuffer& layout,
+                               std::span<const ParticleMaterialValue> values)
+{
+    for (const ParticleMaterialValue& value : values)
+        for (const renderer::ReflectedCBField& field : layout.fields)
+            if (field.name == value.name && field.byteSize == sizeof(float) &&
+                size_t(field.byteOffset) + sizeof(float) <= constants.size())
+                std::memcpy(constants.data() + field.byteOffset, &value.value, sizeof(float));
+}
+
 std::vector<ParticleMaterialTexture> CollectParticleMaterialTextures(
     const assets::MaterialAsset& asset, const renderer::ReflectedTextureBindings& bindings,
     const ParticleTextureResolver& resolve)

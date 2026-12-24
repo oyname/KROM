@@ -27,9 +27,8 @@ namespace engine {
 // What a particle shows.
 enum class ParticleRenderMode : uint8_t
 {
-    Image  = 0,   // flat image that always faces the camera
-    Sphere = 1,   // ball with the diameter of the particle
-    Model  = 2,   // 3D model (models), its size times the particle size
+    Image = 0,   // flat image that always faces the camera
+    Model = 1,   // 3D model (models), its size times the particle size
 };
 
 enum class ParticleBlendMode : uint8_t
@@ -47,6 +46,15 @@ enum class ParticleBlendMode : uint8_t
 {
     return mode != ParticleBlendMode::Additive;
 }
+
+// How a flat image stands in the world.
+enum class ParticleAlignment : uint8_t
+{
+    Camera = 0,   // faces the camera
+    Flight = 1,   // its up axis points along the flight
+    Upright = 2,  // stands upright, turns to the camera about the vertical
+    Flat = 3,     // lies flat on the ground
+};
 
 enum class ParticleSpawnShape : uint8_t
 {
@@ -66,6 +74,8 @@ struct ParticleModel
 };
 
 inline constexpr float kMaxParticleModelWeight = 1000.f;
+// Path of the ball that effects saved with the former render mode "sphere" show.
+inline constexpr const char* kParticleSphereModel = "sphere";
 
 // Picks the model of a particle; made once for all particles of an emitter, so a
 // long list costs little. Models without a file or with weight 0 are left out.
@@ -168,11 +178,20 @@ inline void SortParticleCurve(std::vector<Key>& keys)
     std::stable_sort(keys.begin(), keys.end(), [](const Key& l, const Key& r) { return l.time < r.time; });
 }
 
+// A number of the emitter's material (.mat "float") with another value for this emitter.
+struct ParticleMaterialValue
+{
+    std::string name;
+    float       value = 0.f;
+    bool operator==(const ParticleMaterialValue&) const = default;
+};
+
 struct ParticleEmitterComponent
 {
     uint32_t      maxParticles     = 1000u;
     float         emitRate         = 50.f;     // Partikel pro Sekunde
     uint32_t      burstCount       = 0u;       // einmalig beim Start
+    uint32_t      burstCountMax    = 0u;       // above burstCount: each burst has a random count between both
     float         particleLifetime = 2.f;      // Sekunden
     float         lifetimeRandom   = 0.2f;     // ± Anteil der Lebensdauer (0..1)
     float         emitterRadius    = 0.f;      // Startpunkt zufaellig in dieser Kugel
@@ -195,16 +214,21 @@ struct ParticleEmitterComponent
     float         noiseFrequency   = 0.5f;
     float         noiseScroll      = 0.5f;
     // Over the particle's life (0 = born, 1 = dies):
-    // size = edge length in meters, color = sRGB + alpha, speed = factor on the
+    // size = factor on startSize, color = sRGB + alpha, speed = factor on the
     // distance flown per second (1 = as the velocity says; gravity and drag keep acting).
-    std::vector<ParticleCurveKey> sizeOverLifetime  { {0.f, 0.1f}, {1.f, 0.f} };
+    float         startSize        = 0.1f;     // meters
+    std::vector<ParticleCurveKey> sizeOverLifetime  { {0.f, 1.f}, {1.f, 0.f} };
     std::vector<ParticleColorKey> colorOverLifetime { {0.f, {1.f, 1.f, 1.f}}, {1.f, {1.f, 1.f, 1.f}} };
     std::vector<ParticleCurveKey> alphaOverLifetime { {0.f, 1.f}, {1.f, 0.f} };   // linear opacity
     std::vector<ParticleCurveKey> speedOverLifetime { {0.f, 1.f}, {1.f, 1.f} };
     float         intensity        = 1.f;
     // Per particle, fixed at birth. The defaults change nothing.
     float         sizeRandom       = 0.f;      // ± share of the size (0..1)
-    math::Vec3    colorVariation   { 1.f, 1.f, 1.f };   // sRGB; each particle is tinted between white and this
+    // sRGB; each particle is tinted with a random color between these two.
+    math::Vec3    tint             { 1.f, 1.f, 1.f };
+    math::Vec3    colorVariation   { 1.f, 1.f, 1.f };
+    // Images only; a stretched image facing the camera points along its flight too.
+    ParticleAlignment alignment    = ParticleAlignment::Camera;
     // Rotation of the image in its plane, in degrees (positive = counterclockwise).
     float         startRotation    = 0.f;
     float         rotationRandom   = 0.f;      // ± degrees
@@ -221,7 +245,7 @@ struct ParticleEmitterComponent
     // Without a material: lit by the lights of the scene with their shadows; off = shines
     // by itself. With a material its template or shader decides.
     bool          lit              = false;
-    // Sphere and Model are real geometry: they stand in the scene with the rotation
+    // Models are real geometry: they stand in the scene with the rotation
     // of the emitter at birth, startRotation and rotationSpeed turn them about their
     // own up axis, or with tumble about a random axis per particle.
     ParticleRenderMode renderMode  = ParticleRenderMode::Image;
@@ -231,6 +255,7 @@ struct ParticleEmitterComponent
     // Its graph or its own fragment shader decides the look, the emitter keeps
     // color, image, blending, soft edges and light (doc/PARTICLE_MATERIALS.md).
     std::string   materialPath;
+    std::vector<ParticleMaterialValue> materialValues;
     ParticleBlendMode blendMode    = ParticleBlendMode::Alpha;
     // Bild relativ zum Asset-Root; leer = weiche Scheibe. Farbe multipliziert.
     std::string   texturePath;
@@ -271,6 +296,22 @@ struct ParticleEmitterComponent
     }
     bool operator==(const ParticleEmitterComponent&) const = default;
 };
+
+// Splits a size curve in meters into the size at birth and factors on it, without
+// changing how the particles look. A curve that starts (almost) at zero takes its largest value.
+inline void NormalizeParticleSize(ParticleEmitterComponent& emitter)
+{
+    float largest = 0.f;
+    for (const ParticleCurveKey& key : emitter.sizeOverLifetime)
+        largest = std::max(largest, key.value);
+    if (emitter.sizeOverLifetime.empty() || !std::isfinite(largest) || largest <= 0.f)
+        return;
+    const float first = emitter.sizeOverLifetime.front().value;
+    const float unit = first >= largest * 0.05f ? first : largest;
+    for (ParticleCurveKey& key : emitter.sizeOverLifetime)
+        key.value /= unit;
+    emitter.startSize *= unit;
+}
 
 // Wurzel eines per Script gestarteten Effekts (IScriptContext::SpawnEffect):
 // wird samt Kindern entfernt, sobald alle Emitter darunter fertig sind (wie

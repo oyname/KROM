@@ -1195,6 +1195,29 @@ static EntityID CreateLightEntityRaw(EditorFrameContext& ctx, LightType type, En
     return entity;
 }
 
+static EntityID CreateMeshEntityRaw(EditorFrameContext& ctx, assets::BuiltinMesh shape, EntityID parent)
+{
+    const EntityID entity = ctx.world.CreateEntity();
+    ctx.world.Add<NameComponent>(entity, NameComponent{MakeUniqueEntityName(ctx, assets::BuiltinMeshName(shape))});
+    ctx.world.Add<TransformComponent>(entity, MakeEditorPlacedTransform(ctx));
+    ctx.world.Add<WorldTransformComponent>(entity);
+    ctx.world.Add<ActiveComponent>(entity, ActiveComponent{true});
+    PlaceNewEntityInHierarchy(ctx, entity, parent);
+    ctx.world.Add<MeshComponent>(entity, MeshComponent{}).meshAssetPath = assets::BuiltinMeshPath(shape);
+    ctx.world.Add<BoundsComponent>(entity);
+    if (ctx.assetPipeline)
+    {
+        const std::span<const EntityID> target{&entity, 1u};
+        engine::addons::mesh_renderer::ResolveMeshAssetBindings(*ctx.assetPipeline, ctx.registry, ctx.world, target);
+        ResolveMaterialAssetBindings(ctx, target);
+        engine::mesh_renderer::UpdateLocalBoundsForEntity(ctx.world, entity, ctx.registry);
+    }
+
+    ClearMultiSelection(ctx);
+    ctx.state.selectedEntity = entity;
+    return entity;
+}
+
 static EntityID CreatePostProcessVolumeEntityRaw(EditorFrameContext& ctx, EntityID parent)
 {
     const EntityID entity = ctx.world.CreateEntity();
@@ -2569,6 +2592,11 @@ EntityID CreateCameraEntity(EditorFrameContext& ctx, EntityID parent)
 EntityID CreateLightEntity(EditorFrameContext& ctx, LightType type, EntityID parent)
 {
     return CreateEntityTree(ctx, "history.create_light", [&] { return CreateLightEntityRaw(ctx, type, parent); });
+}
+
+EntityID CreateMeshEntity(EditorFrameContext& ctx, assets::BuiltinMesh shape, EntityID parent)
+{
+    return CreateEntityTree(ctx, "history.create_mesh", [&] { return CreateMeshEntityRaw(ctx, shape, parent); });
 }
 
 EntityID CreatePostProcessVolumeEntity(EditorFrameContext& ctx, EntityID parent)

@@ -132,6 +132,16 @@ static void HashCombine(uint64_t& h, uint64_t v) noexcept
     h ^= v + 0x9e3779b97f4a7c15ull + (h << 6u) + (h >> 2u);
 }
 
+static void DrawCreateMeshMenu(EditorFrameContext& ctx, EntityID parent)
+{
+    if (!ImGui::BeginMenu(TranslateLabel("hierarchy.mesh_objects", "3D Objects").c_str()))
+        return;
+    for (const assets::BuiltinMesh shape : assets::kBuiltinMeshes)
+        if (ImGui::MenuItem((BuiltinMeshLabel(shape) + "##" + assets::BuiltinMeshName(shape)).c_str()))
+            CreateMeshEntity(ctx, shape, parent);
+    ImGui::EndMenu();
+}
+
 void DrawEntityList(EditorFrameContext& ctx)
 {
     auto& highlighted = ctx.state.hierarchyHighlightedEntity;
@@ -760,6 +770,7 @@ void DrawEntityList(EditorFrameContext& ctx)
                     CreateEmptyEntity(ctx, "Entity", createParent);
                 if (ImGui::MenuItem(TranslateLabel("hierarchy.folder", "Ordner").c_str()))
                     CreateFolderEntity(ctx, Translate("hierarchy.folder_name"), createParent);
+                DrawCreateMeshMenu(ctx, createParent);
                 ImGui::Separator();
                 if (ImGui::MenuItem(TranslateLabel("component.camera", "Camera").c_str()))
                     CreateCameraEntity(ctx, createParent);
@@ -1012,6 +1023,7 @@ void DrawEntityList(EditorFrameContext& ctx)
                 CreateEmptyEntity(ctx, "Entity", createParent);
             if (ImGui::MenuItem(TranslateLabel("hierarchy.folder", "Ordner").c_str()))
                 CreateFolderEntity(ctx, Translate("hierarchy.folder_name"), createParent);
+            DrawCreateMeshMenu(ctx, createParent);
 
             ImGui::Separator();
             if (ImGui::MenuItem(TranslateLabel("component.camera", "Camera").c_str()))

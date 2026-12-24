@@ -61,7 +61,7 @@ struct ParticleVertex
     uint32_t textureHeight, const math::Vec3& right, const math::Vec3& up,
     std::array<ParticleVertex, 6>& vertices, const ParticleFrame* rectangle = nullptr);
 
-// One sphere or model for the GPU, ParticleInstance in the vertex shader.
+// One model for the GPU, ParticleInstance in the vertex shader.
 struct ParticleInstance
 {
     math::Vec4 axisX, axisY, axisZ;        // xyz: axis of the mesh in the world, scaled; w: position
@@ -114,6 +114,7 @@ struct ParticleDrawBatch
     bool        requiresTexture = false;
     bool        scene = false;     // soft edges or light: reads depth and lights of the scene
     std::string material;          // leer = eingebautes Aussehen
+    std::vector<ParticleMaterialValue> materialValues;   // numbers of the emitter for its material
     std::string texture;           // leer = weiche Scheibe
     uint32_t    firstVertex = 0u;
     uint32_t    vertexCount = 0u;
@@ -123,6 +124,18 @@ struct ParticleDrawBatch
     uint32_t    firstInstance = 0u;
     uint32_t    instanceCount = 0u;
 };
+
+// Camera as the images need it.
+struct ParticleCamera
+{
+    math::Vec3 right{1.f, 0.f, 0.f};
+    math::Vec3 up{0.f, 1.f, 0.f};
+    math::Vec3 eye{};
+    bool perspective = false;   // false: the same view direction everywhere, eye does not count
+};
+
+// Axes of an image in the world by its alignment, for BuildParticleQuad.
+void ParticleImageAxes(const ParticleBillboard& billboard, const ParticleCamera& camera, math::Vec3& right, math::Vec3& up);
 
 class ParticleRenderer
 {
@@ -164,6 +177,8 @@ public:
     [[nodiscard]] std::string MaterialError(const std::string& path) const;
     // Does the scene light particles with this material? Empty = not loaded or broken.
     [[nodiscard]] std::optional<bool> MaterialLit(const std::string& path) const;
+    // Numbers of the material's own shader an emitter can set; empty = none or not loaded.
+    [[nodiscard]] std::vector<ParticleMaterialValue> MaterialValues(const std::string& path) const;
 
 private:
     static constexpr size_t kBlendModes = 4u;
@@ -204,7 +219,7 @@ private:
         std::string error;
         std::vector<uint8_t> constants;
         std::vector<ParticleMaterialTexture> textures;
-        uint32_t constantsOffset = 0u;
+        std::vector<ParticleMaterialValue> values;   // numbers of the file its own shader reads
         // Custom shader.
         uint64_t shaderKey = 0u;   // source the program was built from, 0 = none
         Program program;
@@ -224,7 +239,6 @@ private:
         renderer::FrameRingBuffer vertexBuffers;
         renderer::FrameRingBuffer constantsBuffers;
         renderer::FrameRingBuffer instanceBuffers;
-        Mesh sphere;
         TextureHandle defaultTexture = TextureHandle::Invalid();   // weiche Scheibe
         TextureHandle premultipliedDisc = TextureHandle::Invalid();   // the same, color times opacity
         TextureHandle whiteTexture = TextureHandle::Invalid();
@@ -252,8 +266,7 @@ private:
 
     math::Mat4 m_viewProjection = math::Mat4::Identity();
     math::Vec4 m_depthParams{0.f, 0.f, 0.f, 1.f};
-    math::Vec3 m_cameraRight{1.f, 0.f, 0.f};
-    math::Vec3 m_cameraUp{0.f, 1.f, 0.f};
+    ParticleCamera m_camera;
     std::vector<ParticleVertex> m_vertices;
     std::vector<ParticleInstance> m_instances;
     std::vector<ParticleDrawBatch> m_batches;

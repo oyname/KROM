@@ -104,12 +104,12 @@ struct ParticleFrame
 
 ## 3. Size and pivot
 
-- The size curve (`sizeOverLifetime`) and `SetParticleSize` describe the
+- `startSize` (meters) times the curve `sizeOverLifetime`, and `SetParticleSize`, describe the
   world size of the **reference frame** = frame 0.
 - Every other frame is scaled by its pixel size relative to frame 0:
   `worldSize = particleSize × (frame.width / ref.width, frame.height / ref.height)`.
   So frames of different sizes keep their pixel proportions.
-- Scalar size from the curve `s` → `particleSize = (s × ref.width / ref.height, s)`.
+- Scalar size `s` = `startSize` × curve → `particleSize = (s × ref.width / ref.height, s)`.
   For square cells this is the edge length `s`, so the current behaviour
   stays the same. Grids with non-square cells are no longer stretched to a square.
 - The particle position is the pivot point. The quad is offset in the camera

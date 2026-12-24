@@ -4375,19 +4375,22 @@ static uint32_t ParticleAtlasFrameCount(const ParticleEmitterComponent& emitter)
 
 static void DrawParticleRange(uint32_t& first, uint32_t& last, uint32_t count)
 {
-    const uint32_t min = 0u, max = UINT32_MAX;
-    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * .55f);
-    ImGui::DragScalar(TranslateLabel("particles.frame_first", "First Frame##first").c_str(),
-        ImGuiDataType_U32, &first, .2f, &min, &max, "%u", ImGuiSliderFlags_AlwaysClamp);
-    bool toLast = last == kLastParticleFrame;
-    if (value_ui::Checkbox(TranslateLabel("particles.to_last_frame", "To Last Frame##to_last").c_str(), &toLast))
-        last = toLast ? kLastParticleFrame : count - 1u;
-    if (!toLast)
-    {
-        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * .55f);
-        ImGui::DragScalar(TranslateLabel("particles.frame_last", "Last Frame##last").c_str(),
-            ImGuiDataType_U32, &last, .2f, &min, &max, "%u", ImGuiSliderFlags_AlwaysClamp);
-    }
+    // The last image of the grid is kept as "last", so it follows a changed grid.
+    const int end = static_cast<int>(std::min(count, uint32_t(INT_MAX))) - 1;
+    const auto shown = [&](uint32_t frame) { return frame == kLastParticleFrame ? end : static_cast<int>(std::min(frame, uint32_t(INT_MAX))); };
+    int from = shown(first), to = shown(last);
+    value_ui::RowLabel(Translate("particles.frame_range"), nullptr, false);
+    const float spacing = ImGui::GetStyle().ItemSpacing.x;
+    const float half = std::max(1.f, std::floor((ImGui::GetContentRegionAvail().x - spacing) * 0.5f));
+    ImGui::SetNextItemWidth(half);
+    if (value_ui::DragInt("##first", &from, .2f, 0, end, "%d", ImGuiSliderFlags_AlwaysClamp))
+        first = static_cast<uint32_t>(std::max(from, 0));
+    ImGui::SetItemTooltip("%s", Translate("particles.frame_first"));
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (value_ui::DragInt("##last", &to, .2f, 0, end, "%d", ImGuiSliderFlags_AlwaysClamp))
+        last = to >= end ? kLastParticleFrame : static_cast<uint32_t>(std::max(to, 0));
+    ImGui::SetItemTooltip("%s", Translate("particles.frame_last"));
     if ((first >= count && first != kLastParticleFrame) || (last >= count && last != kLastParticleFrame))
     {
         ImGui::PushStyleColor(ImGuiCol_Text, theme::kWarning);
@@ -4406,7 +4409,6 @@ static void DrawParticleRate(float& fps, bool& loop)
 
 static void DrawEmitterFrameAnimation(ParticleEmitterComponent& emitter)
 {
-    ImGui::SeparatorText(Translate("particles.frame_animation"));
     ImGui::PushID("EmitterFrameAnimation");
     const char* modes[] = {Translate("particles.animation_lifetime"), Translate("particles.animation_rate"),
         Translate("particles.animation_fixed"), Translate("particles.animation_random")};
@@ -4931,6 +4933,7 @@ static bool DrawParticleMaterialRow(EditorFrameContext& ctx, ParticleEmitterComp
     const auto assign = [&](const std::filesystem::path& path) {
         emitter.materialPath = ctx.assetPipeline ? ctx.assetPipeline->ToAssetRelative(path.lexically_normal())
                                                  : PathToGenericUtf8(path.lexically_normal());
+        emitter.materialValues.clear();   // they belong to the old one
         edited = true;
     };
     if (!field.dropped.empty())
@@ -4938,6 +4941,7 @@ static bool DrawParticleMaterialRow(EditorFrameContext& ctx, ParticleEmitterComp
     else if (clear)
     {
         emitter.materialPath.clear();
+        emitter.materialValues.clear();
         edited = true;
     }
     else if (field.action && assigned)
@@ -4963,9 +4967,56 @@ static bool DrawParticleMaterialRow(EditorFrameContext& ctx, ParticleEmitterComp
     return edited;
 }
 
+// "edgeSoftness" and "edge_softness" read "Edge Softness".
+static std::string ParameterLabel(const std::string& name)
+{
+    std::string label;
+    for (const char c : name)
+    {
+        const bool upper = c >= 'A' && c <= 'Z';
+        if (c == '_' || c == ' ')
+        {
+            if (!label.empty() && label.back() != ' ')
+                label.push_back(' ');
+            continue;
+        }
+        if (upper && !label.empty() && label.back() >= 'a' && label.back() <= 'z')
+            label.push_back(' ');
+        label.push_back(c >= 'a' && c <= 'z' && (label.empty() || label.back() == ' ') ? static_cast<char>(c - 'a' + 'A') : c);
+    }
+    return label;
+}
+
+// The numbers of the material's own shader: a value here counts for this emitter
+// only, the material's own value is not kept.
+static void DrawParticleMaterialValues(EditorFrameContext& ctx, ParticleEmitterComponent& emitter)
+{
+    if (emitter.materialPath.empty() || !ctx.particleMaterialValues)
+        return;
+    for (const ParticleMaterialValue& own : ctx.particleMaterialValues(emitter.materialPath))
+    {
+        const auto set = std::find_if(emitter.materialValues.begin(), emitter.materialValues.end(),
+                                      [&](const ParticleMaterialValue& value) { return value.name == own.name; });
+        float value = set != emitter.materialValues.end() ? set->value : own.value;
+        if (value_ui::DragFloat((ParameterLabel(own.name) + "##pe_value_" + own.name).c_str(), &value, 0.01f, 0.f, 0.f, "%.2f"))
+        {
+            if (set != emitter.materialValues.end())
+                emitter.materialValues.erase(set);
+            if (value != own.value)
+                emitter.materialValues.push_back({own.name, value});
+        }
+        char standard[32];
+        std::snprintf(standard, sizeof(standard), "%.2f", own.value);
+        value_ui::RowHint(TranslateWithValue("particles.material_value_tip", standard).c_str(), ICON_LC_INFO);
+    }
+}
+
 // "Stone.glb", for one part of a file "Stone.glb #3".
 static std::string ParticleModelName(const std::string& path)
 {
+    for (const assets::BuiltinMesh shape : assets::kBuiltinMeshes)
+        if (path == assets::BuiltinMeshPath(shape))
+            return BuiltinMeshLabel(shape);
     const size_t hash = path.rfind('#');
     std::string name = PathToUtf8(PathFromUtf8(path.substr(0u, hash)).filename());
     if (hash != std::string::npos)
@@ -4996,7 +5047,11 @@ static bool DrawParticleModelPicker(EditorFrameContext& ctx, ParticleEmitterComp
     static std::array<char, 64> filter{};
     if (open)
     {
-        files = FindModelFiles(ctx.assetPipeline->GetAssetRoot());
+        files.clear();   // the engine's own shapes first
+        for (const assets::BuiltinMesh shape : assets::kBuiltinMeshes)
+            files.push_back(PathFromUtf8(assets::BuiltinMeshPath(shape)));
+        const auto found = FindModelFiles(ctx.assetPipeline->GetAssetRoot());
+        files.insert(files.end(), found.begin(), found.end());
         filter.fill('\0');
         ImGui::OpenPopup("##pe_model_picker");
     }
@@ -5011,7 +5066,8 @@ static bool DrawParticleModelPicker(EditorFrameContext& ctx, ParticleEmitterComp
     const std::string needle = value_ui::LowerAscii(filter.data());
     std::vector<const std::filesystem::path*> shown;
     for (const auto& file : files)
-        if (needle.empty() || value_ui::LowerAscii(ctx.assetPipeline->ToAssetRelative(file)).find(needle) != std::string::npos)
+        if (needle.empty() || value_ui::LowerAscii(ctx.assetPipeline->ToAssetRelative(file)).find(needle) != std::string::npos ||
+            value_ui::LowerAscii(ParticleModelName(PathToGenericUtf8(file))).find(needle) != std::string::npos)
             shown.push_back(&file);
 
     constexpr float kRows = 12.f;
@@ -5045,8 +5101,9 @@ static bool DrawParticleModelPicker(EditorFrameContext& ctx, ParticleEmitterComp
                 if (used)
                     ImGui::GetWindowDrawList()->AddText(ImVec2(at.x + 4.f, textY), ink, ICON_LC_CHECK);
                 ImGui::GetWindowDrawList()->AddText(ImVec2(at.x + 4.f + ImGui::GetFontSize() * 1.5f, textY), ink,
-                                                    PathToUtf8(path.filename()).c_str());
-                ImGui::SetItemTooltip("%s", file.c_str());
+                                                    ParticleModelName(file).c_str());
+                if (!assets::IsBuiltinMeshPath(file))
+                    ImGui::SetItemTooltip("%s", file.c_str());
                 ImGui::PopID();
             }
     }
@@ -5267,82 +5324,108 @@ static void DrawParticleEmitterSection(EditorFrameContext& ctx, EntityID entity,
     ImGui::EndDisabled();
     ImGui::SetItemTooltip("%s", Translate("particles.restart_tip"));
 
+    // The parts below fold like the components. Which ones are open counts for all
+    // emitters, not only for the selected one.
+    const ImU32 iconColor = IM_COL32(235, 160, 105, 255);
+    const auto beginPart = [&](card::Card& part, const char* id, const char* titleKey, const char* glyph,
+                               bool defaultOpen = true, bool* enabled = nullptr) {
+        ImGui::PushOverrideID(ImHashStr("particle_parts"));
+        const bool shown = enabled ? card::BeginToggle(part, id, Translate(titleKey), glyph, iconColor, enabled)
+                                   : card::Begin(part, id, Translate(titleKey), glyph, iconColor, 0.f, defaultOpen);
+        ImGui::PopID();
+        return shown;
+    };
+
     // Emission
-    ImGui::SeparatorText(Translate("particles.emission"));
-    value_ui::DragFloat(TranslateLabel("particles.rate", "Rate (pro s)##pe_rate").c_str(), &emitter->emitRate, 0.5f, 0.f, 10000.f, "%.1f");
-    int burst = static_cast<int>(emitter->burstCount);
-    if (value_ui::DragInt(TranslateLabel("particles.initial_burst", "Burst beim Start##pe_burst").c_str(), &burst, 1.f, 0, 100000))
-        emitter->burstCount = static_cast<uint32_t>(std::max(burst, 0));
-    int maxParticles = static_cast<int>(emitter->maxParticles);
-    if (value_ui::DragInt(TranslateLabel("particles.max_count", "Max. Partikel##pe_max").c_str(), &maxParticles, 10.f, 1, 100000))
-        emitter->maxParticles = static_cast<uint32_t>(std::max(maxParticles, 1));
-    value_ui::DragFloat(TranslateLabel("particles.lifetime", "Lebensdauer (s)##pe_life").c_str(), &emitter->particleLifetime, 0.01f, 0.01f, 60.f, "%.2f");
-    value_ui::SliderFloat(TranslateLabel("particles.lifetime_random", "Lebensdauer-Zufall##pe_liferand").c_str(), &emitter->lifetimeRandom, 0.f, 1.f, "%.2f");
-    int spawnShape = static_cast<int>(emitter->spawnShape);
-    const char* shapes[] = {Translate("particles.shape_sphere"), Translate("particles.shape_box"),
-                            Translate("particles.shape_torus"), Translate("particles.shape_plane")};
-    if (value_ui::Segmented(TranslateLabel("particles.spawn_shape", "Spawn Shape##pe_shape").c_str(),
-                        &spawnShape, shapes, IM_ARRAYSIZE(shapes)))
-        emitter->spawnShape = static_cast<ParticleSpawnShape>(spawnShape);
-    // In the particle window the root shows this as its position.
-    if (withHeader || ctx.world.Has<ParentComponent>(entity))
+    card::Card emission;
+    if (beginPart(emission, "##pe_part_emission", "particles.emission", ICON_LC_SPARKLES))
     {
-        value_ui::DragFloat3(TranslateLabel("particles.spawn_offset", "Start Point##pe_offset").c_str(), &emitter->spawnOffset.x, 0.01f, 0.f, 0.f, "%.3f");
-        value_ui::RowHint(Translate("particles.spawn_offset_tip"), ICON_LC_INFO);
+        value_ui::DragFloat(TranslateLabel("particles.rate", "Rate (pro s)##pe_rate").c_str(), &emitter->emitRate, 0.5f, 0.f, 10000.f, "%.1f");
+        discreteEdit |= DrawParticleCountRow(Translate("particles.initial_burst"), "pe_burst", emitter->burstCount, emitter->burstCountMax, 100000);
+        int maxParticles = static_cast<int>(emitter->maxParticles);
+        if (value_ui::DragInt(TranslateLabel("particles.max_count", "Max. Partikel##pe_max").c_str(), &maxParticles, 10.f, 1, 100000))
+            emitter->maxParticles = static_cast<uint32_t>(std::max(maxParticles, 1));
+        discreteEdit |= DrawParticleRangeRow(Translate("particles.lifetime"), "pe_life", &emitter->particleLifetime, &emitter->lifetimeRandom,
+                                             {.speed = 0.01f, .min = 0.01f, .max = 60.f, .relative = true});
     }
-    switch (emitter->spawnShape)
+    card::End(emission);
+
+    // Shape
+    card::Card shape;
+    if (beginPart(shape, "##pe_part_shape", "particles.shape", ICON_LC_CUBOID))
     {
-    case ParticleSpawnShape::Sphere:
-        value_ui::DragFloat(TranslateLabel("field.radius", "Radius##pe_radius").c_str(), &emitter->emitterRadius, 0.01f, 0.f, 100.f, "%.2f");
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip(Translate("particles.radius_tip"));
-        break;
-    case ParticleSpawnShape::Box:
-        value_ui::DragFloat3(TranslateLabel("particles.box_size", "Size##pe_box").c_str(), &emitter->boxSize.x, 0.01f, 0.f, 200.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-        break;
-    case ParticleSpawnShape::Torus:
-    {
-        const bool ringChanged = value_ui::DragFloat(TranslateLabel("particles.torus_radius", "Ring Radius##pe_ring").c_str(), &emitter->torusRadius, 0.01f, 0.f, 100.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-        const bool tubeChanged = value_ui::DragFloat(TranslateLabel("particles.torus_tube_radius", "Tube Radius##pe_tube").c_str(), &emitter->torusTubeRadius, 0.01f, 0.f, std::max(emitter->torusRadius, 0.f), "%.2f", ImGuiSliderFlags_AlwaysClamp);
-        if (ringChanged || tubeChanged)
-            emitter->torusTubeRadius = std::clamp(emitter->torusTubeRadius, 0.f, std::max(emitter->torusRadius, 0.f));
-        break;
+        int spawnShape = static_cast<int>(emitter->spawnShape);
+        const char* shapes[] = {Translate("particles.shape_sphere"), Translate("particles.shape_box"),
+                                Translate("particles.shape_torus"), Translate("particles.shape_plane")};
+        if (value_ui::Segmented(TranslateLabel("particles.spawn_shape", "Spawn Shape##pe_shape").c_str(),
+                            &spawnShape, shapes, IM_ARRAYSIZE(shapes)))
+            emitter->spawnShape = static_cast<ParticleSpawnShape>(spawnShape);
+        // In the particle window the root shows this as its position.
+        if (withHeader || ctx.world.Has<ParentComponent>(entity))
+        {
+            value_ui::DragFloat3(TranslateLabel("particles.spawn_offset", "Start Point##pe_offset").c_str(), &emitter->spawnOffset.x, 0.01f, 0.f, 0.f, "%.3f");
+            value_ui::RowHint(Translate("particles.spawn_offset_tip"), ICON_LC_INFO);
+        }
+        switch (emitter->spawnShape)
+        {
+        case ParticleSpawnShape::Sphere:
+            value_ui::DragFloat(TranslateLabel("field.radius", "Radius##pe_radius").c_str(), &emitter->emitterRadius, 0.01f, 0.f, 100.f, "%.2f");
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip(Translate("particles.radius_tip"));
+            break;
+        case ParticleSpawnShape::Box:
+            value_ui::DragFloat3(TranslateLabel("particles.box_size", "Size##pe_box").c_str(), &emitter->boxSize.x, 0.01f, 0.f, 200.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            break;
+        case ParticleSpawnShape::Torus:
+        {
+            const bool ringChanged = value_ui::DragFloat(TranslateLabel("particles.torus_radius", "Ring Radius##pe_ring").c_str(), &emitter->torusRadius, 0.01f, 0.f, 100.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            const bool tubeChanged = value_ui::DragFloat(TranslateLabel("particles.torus_tube_radius", "Tube Radius##pe_tube").c_str(), &emitter->torusTubeRadius, 0.01f, 0.f, std::max(emitter->torusRadius, 0.f), "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            if (ringChanged || tubeChanged)
+                emitter->torusTubeRadius = std::clamp(emitter->torusTubeRadius, 0.f, std::max(emitter->torusRadius, 0.f));
+            break;
+        }
+        case ParticleSpawnShape::Plane:
+            value_ui::DragFloat(TranslateLabel("particles.plane_width", "Width (X)##pe_plane_width").c_str(), &emitter->planeWidth, 0.01f, 0.f, 200.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            value_ui::DragFloat(TranslateLabel("particles.plane_depth", "Depth (Z)##pe_plane_depth").c_str(), &emitter->planeDepth, 0.01f, 0.f, 200.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            break;
+        }
     }
-    case ParticleSpawnShape::Plane:
-        value_ui::DragFloat(TranslateLabel("particles.plane_width", "Width (X)##pe_plane_width").c_str(), &emitter->planeWidth, 0.01f, 0.f, 200.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-        value_ui::DragFloat(TranslateLabel("particles.plane_depth", "Depth (Z)##pe_plane_depth").c_str(), &emitter->planeDepth, 0.01f, 0.f, 200.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-        break;
-    }
+    card::End(shape);
 
     // Bewegung
-    ImGui::SeparatorText(Translate("particles.motion"));
-    value_ui::DragFloat3(TranslateLabel("particles.velocity", "Startgeschwindigkeit##pe_vel").c_str(), &emitter->initialVelocity.x, 0.05f, -1000.f, 1000.f, "%.2f");
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip(Translate("particles.local_velocity_tip"));
-    value_ui::DragFloat3(TranslateLabel("particles.velocity_random", "Geschw.-Zufall (+/-)##pe_velrand").c_str(), &emitter->velocityRandom.x, 0.05f, 0.f, 1000.f, "%.2f");
-    value_ui::DragFloat3(TranslateLabel("particles.gravity", "Schwerkraft##pe_gravity").c_str(), &emitter->gravity.x, 0.05f, -1000.f, 1000.f, "%.2f");
-    value_ui::DragFloat(TranslateLabel("particles.drag", "Luftwiderstand##pe_drag").c_str(), &emitter->drag, 0.01f, 0.f, 50.f, "%.2f");
-    value_ui::DragFloat(TranslateLabel("particles.noise", "Turbulence##pe_noise").c_str(), &emitter->noiseStrength, 0.02f, 0.f, 1000.f, "%.2f m/s", ImGuiSliderFlags_AlwaysClamp);
-    value_ui::RowHint(Translate("particles.noise_tip"), ICON_LC_INFO);
-    ImGui::BeginDisabled(emitter->noiseStrength <= 0.f);
-    value_ui::DragFloat(TranslateLabel("particles.noise_frequency", "Swerves per m##pe_noisefreq").c_str(), &emitter->noiseFrequency, 0.01f, 0.f, 100.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("%s", Translate("particles.noise_frequency_tip"));
-    value_ui::DragFloat(TranslateLabel("particles.noise_scroll", "Flow##pe_noisescroll").c_str(), &emitter->noiseScroll, 0.01f, 0.f, 100.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("%s", Translate("particles.noise_scroll_tip"));
-    ImGui::EndDisabled();
-    value_ui::Checkbox(TranslateLabel("particles.local_space", "Follow Emitter##pe_local").c_str(), &emitter->localSpace);
-    value_ui::RowHint(Translate("particles.local_space_tip"), ICON_LC_INFO);
-    discreteEdit |= DrawParticleCurve(Translate("particles.speed_curve"), "pe_speed_curve", emitter->speedOverLifetime, 0.f, 2.f, "%.2fx",
-                                      Translate("particles.speed_curve_tip"));
+    card::Card motion;
+    if (beginPart(motion, "##pe_part_motion", "particles.motion", ICON_LC_MOVE))
+    {
+        discreteEdit |= DrawParticleRangeRow(Translate("particles.velocity"), "pe_vel", &emitter->initialVelocity.x, &emitter->velocityRandom.x,
+                                             {.components = 3, .speed = 0.05f, .min = -1000.f, .max = 1000.f});
+        value_ui::RowHint(Translate("particles.local_velocity_tip"), ICON_LC_INFO);
+        value_ui::DragFloat3(TranslateLabel("particles.gravity", "Schwerkraft##pe_gravity").c_str(), &emitter->gravity.x, 0.05f, -1000.f, 1000.f, "%.2f");
+        value_ui::DragFloat(TranslateLabel("particles.drag", "Luftwiderstand##pe_drag").c_str(), &emitter->drag, 0.01f, 0.f, 50.f, "%.2f");
+        value_ui::Checkbox(TranslateLabel("particles.local_space", "Follow Emitter##pe_local").c_str(), &emitter->localSpace);
+        value_ui::RowHint(Translate("particles.local_space_tip"), ICON_LC_INFO);
+        discreteEdit |= DrawParticleCurve(Translate("particles.speed_curve"), "pe_speed_curve", emitter->speedOverLifetime, 0.f, 2.f, "%.2fx",
+                                          Translate("particles.speed_curve_tip"));
+    }
+    card::End(motion);
+
+    // Noise
+    card::Card noise;
+    if (beginPart(noise, "##pe_part_noise", "particles.noise", ICON_LC_ACTIVITY, false))
+    {
+        value_ui::DragFloat(TranslateLabel("particles.noise_strength", "Strength##pe_noise").c_str(), &emitter->noiseStrength, 0.02f, 0.f, 1000.f, "%.2f m/s", ImGuiSliderFlags_AlwaysClamp);
+        value_ui::RowHint(Translate("particles.noise_tip"), ICON_LC_INFO);
+        ImGui::BeginDisabled(emitter->noiseStrength <= 0.f);
+        value_ui::DragFloat(TranslateLabel("particles.noise_frequency", "Frequency##pe_noisefreq").c_str(), &emitter->noiseFrequency, 0.01f, 0.f, 100.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        value_ui::RowHint(Translate("particles.noise_frequency_tip"), ICON_LC_INFO);
+        value_ui::DragFloat(TranslateLabel("particles.noise_scroll", "Scroll Speed##pe_noisescroll").c_str(), &emitter->noiseScroll, 0.01f, 0.f, 100.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        value_ui::RowHint(Translate("particles.noise_scroll_tip"), ICON_LC_INFO);
+        ImGui::EndDisabled();
+    }
+    card::End(noise);
 
     // Boden
-    ImGui::SeparatorText(Translate("particles.floor"));
-    value_ui::Checkbox(TranslateLabel("particles.floor_collision", "Bodenkollision##pe_floor").c_str(), &emitter->collideWithFloor);
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip(Translate("particles.floor_tip"));
-    if (emitter->collideWithFloor)
+    card::Card floor;
+    if (beginPart(floor, "##pe_part_floor", "particles.floor_collision", ICON_LC_SQUARE_DASHED, true, &emitter->collideWithFloor))
     {
         value_ui::Checkbox(TranslateLabel("particles.relative_floor", "Relativ zum Emitter##pe_floor_rel").c_str(), &emitter->floorRelative);
         if (ImGui::IsItemHovered())
@@ -5360,157 +5443,186 @@ static void DrawParticleEmitterSection(EditorFrameContext& ctx, EntityID entity,
                 ImGui::SetTooltip(Translate("particles.floor_friction_tip"));
         }
     }
+    card::HeaderHint(floor, Translate("particles.floor_tip"));
+    card::End(floor);
 
     // Aussehen
-    ImGui::SeparatorText(Translate("particles.appearance"));
-    int renderMode = static_cast<int>(emitter->renderMode);
-    const char* renderModes[] = { Translate("particles.render_image"), Translate("particles.render_sphere"),
-                                  Translate("particles.render_model") };
-    if (value_ui::Combo(TranslateLabel("particles.render_mode", "Shows##pe_rendermode").c_str(), &renderMode, renderModes, IM_ARRAYSIZE(renderModes)))
-        emitter->renderMode = static_cast<ParticleRenderMode>(renderMode);
-    value_ui::RowHint(Translate("particles.render_mode_tip"), ICON_LC_INFO);
-    if (emitter->renderMode == ParticleRenderMode::Model)
-        discreteEdit |= DrawParticleModelRows(ctx, *emitter);
-    int blend = static_cast<int>(emitter->blendMode);
-    const char* blendModes[] = { Translate("particles.alpha"), Translate("particles.additive"),
-                                 Translate("particles.premultiplied"), Translate("particles.multiply") };
-    if (value_ui::Combo(TranslateLabel("particles.blending", "Mischung##pe_blend").c_str(), &blend, blendModes, IM_ARRAYSIZE(blendModes)))
-        emitter->blendMode = static_cast<ParticleBlendMode>(blend);
-    value_ui::RowHint(Translate("particles.blending_tip"), ICON_LC_INFO);
-    discreteEdit |= DrawParticleMaterialRow(ctx, *emitter);
-    // Over the particle's life: left = born, right = dies.
-    discreteEdit |= DrawParticleCurve(Translate("particles.size_curve"), "pe_size_curve", emitter->sizeOverLifetime, 0.f, 0.1f, "%.3f m");
-    value_ui::SliderFloat(TranslateLabel("particles.size_random", "Size Random##pe_sizerand").c_str(), &emitter->sizeRandom, 0.f, 1.f, "%.2f");
-    value_ui::RowHint(Translate("particles.size_random_tip"), ICON_LC_INFO);
-    discreteEdit |= DrawParticleGradient(Translate("particles.color_curve"), "pe_color_curve", emitter->colorOverLifetime,
-                                         emitter->alphaOverLifetime);
-    value_ui::ColorEdit3(TranslateLabel("particles.color_variation", "Color Variation##pe_colorvar").c_str(), &emitter->colorVariation.x);
-    value_ui::RowHint(Translate("particles.color_variation_tip"), ICON_LC_INFO);
-    value_ui::DragFloat(TranslateLabel("field.intensity", "Intensitaet##pe_intensity").c_str(), &emitter->intensity, 0.05f, 0.f, 100.f, "%.2f");
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip(Translate("particles.bloom_tip"));
-    value_ui::DragFloat(TranslateLabel("particles.soft_distance", "Soft Edge##pe_soft").c_str(), &emitter->softDistance, 0.01f, 0.f, 1000.f, "%.2f m", ImGuiSliderFlags_AlwaysClamp);
-    value_ui::RowHint(Translate("particles.soft_distance_tip"), ICON_LC_INFO);
-    // A material decides itself: the row then shows what it does.
-    const bool materialDecides = !emitter->materialPath.empty();
-    bool lit = emitter->lit;
-    if (materialDecides && ctx.particleMaterialLit)
-        lit = ctx.particleMaterialLit(emitter->materialPath).value_or(emitter->lit);
-    ImGui::BeginDisabled(materialDecides);
-    value_ui::Checkbox(TranslateLabel("particles.lit", "Lit by the Scene##pe_lit").c_str(), &lit);
-    ImGui::EndDisabled();
-    if (!materialDecides)
-        emitter->lit = lit;
-    value_ui::RowHint(Translate(materialDecides ? "particles.lit_material_tip" : "particles.lit_tip"), ICON_LC_INFO);
-
-    // Ausrichtung des Bildes
-    ImGui::SeparatorText(Translate("particles.orientation"));
-    value_ui::DragFloat(TranslateLabel("particles.stretch", "Stretch along Flight##pe_stretch").c_str(), &emitter->velocityStretch, 0.001f, 0.f, 10.f, "%.3f s", ImGuiSliderFlags_AlwaysClamp);
-    value_ui::RowHint(Translate("particles.stretch_tip"), ICON_LC_INFO);
-    // A stretched image points along the flight.
-    ImGui::BeginDisabled(emitter->velocityStretch > 0.f);
-    const auto angle = [&](const char* key, const char* fallback, float& value, float min, float max, const char* format) {
-        value_ui::DragFloat(TranslateLabel(key, fallback).c_str(), &value, 1.f, min, max, format, ImGuiSliderFlags_AlwaysClamp);
-        if (emitter->velocityStretch > 0.f && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            ImGui::SetTooltip("%s", Translate("particles.rotation_stretched_tip"));
-    };
-    angle("particles.start_rotation", "Start Angle##pe_rot", emitter->startRotation, -360.f, 360.f, "%.0f°");
-    angle("particles.rotation_random", "Angle Random (+/-)##pe_rotrand", emitter->rotationRandom, 0.f, 180.f, "%.0f°");
-    angle("particles.rotation_speed", "Turning Speed##pe_rotspeed", emitter->rotationSpeed, -3600.f, 3600.f, "%.0f°/s");
-    angle("particles.rotation_speed_random", "Turning Random (+/-)##pe_rotspeedrand", emitter->rotationSpeedRandom, 0.f, 3600.f, "%.0f°/s");
-    if (emitter->renderMode != ParticleRenderMode::Image)
+    card::Card appearance;
+    if (beginPart(appearance, "##pe_part_appearance", "particles.appearance", ICON_LC_PALETTE))
     {
-        value_ui::Checkbox(TranslateLabel("particles.tumble", "Tumble##pe_tumble").c_str(), &emitter->tumble);
-        value_ui::RowHint(Translate("particles.tumble_tip"), ICON_LC_INFO);
+        int renderMode = static_cast<int>(emitter->renderMode);
+        const char* renderModes[] = { Translate("particles.render_image"), Translate("particles.render_model") };
+        if (value_ui::Combo(TranslateLabel("particles.render_mode", "Shows##pe_rendermode").c_str(), &renderMode, renderModes, IM_ARRAYSIZE(renderModes)))
+            emitter->renderMode = static_cast<ParticleRenderMode>(renderMode);
+        value_ui::RowHint(Translate("particles.render_mode_tip"), ICON_LC_INFO);
+        if (emitter->renderMode == ParticleRenderMode::Model)
+            discreteEdit |= DrawParticleModelRows(ctx, *emitter);
+        int blend = static_cast<int>(emitter->blendMode);
+        const char* blendModes[] = { Translate("particles.alpha"), Translate("particles.additive"),
+                                     Translate("particles.premultiplied"), Translate("particles.multiply") };
+        if (value_ui::Combo(TranslateLabel("particles.blending", "Mischung##pe_blend").c_str(), &blend, blendModes, IM_ARRAYSIZE(blendModes)))
+            emitter->blendMode = static_cast<ParticleBlendMode>(blend);
+        value_ui::RowHint(Translate("particles.blending_tip"), ICON_LC_INFO);
+        discreteEdit |= DrawParticleMaterialRow(ctx, *emitter);
+        DrawParticleMaterialValues(ctx, *emitter);
+        discreteEdit |= DrawParticleRangeRow(Translate("particles.start_size"), "pe_startsize", &emitter->startSize, &emitter->sizeRandom,
+                                             {.speed = 0.005f, .min = 0.f, .max = 10000.f, .format = "%.3f m", .relative = true});
+        // Over the particle's life: left = born, right = dies.
+        discreteEdit |= DrawParticleCurve(Translate("particles.size_curve"), "pe_size_curve", emitter->sizeOverLifetime, 0.f, 1.f, "%.2fx",
+                                          Translate("particles.size_curve_tip"));
+        discreteEdit |= DrawParticleGradient(Translate("particles.color_curve"), "pe_color_curve", emitter->colorOverLifetime,
+                                             emitter->alphaOverLifetime);
+        discreteEdit |= DrawParticleTintRow(Translate("particles.color_variation"), "pe_tint", emitter->tint, emitter->colorVariation);
+        value_ui::RowHint(Translate("particles.color_variation_tip"), ICON_LC_INFO);
+        value_ui::DragFloat(TranslateLabel("field.intensity", "Intensitaet##pe_intensity").c_str(), &emitter->intensity, 0.05f, 0.f, 100.f, "%.2f");
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip(Translate("particles.bloom_tip"));
+        value_ui::DragFloat(TranslateLabel("particles.soft_distance", "Soft Edge##pe_soft").c_str(), &emitter->softDistance, 0.01f, 0.f, 1000.f, "%.2f m", ImGuiSliderFlags_AlwaysClamp);
+        value_ui::RowHint(Translate("particles.soft_distance_tip"), ICON_LC_INFO);
+        // A material decides itself: the row then shows what it does.
+        const bool materialDecides = !emitter->materialPath.empty();
+        bool lit = emitter->lit;
+        if (materialDecides && ctx.particleMaterialLit)
+            lit = ctx.particleMaterialLit(emitter->materialPath).value_or(emitter->lit);
+        ImGui::BeginDisabled(materialDecides);
+        value_ui::Checkbox(TranslateLabel("particles.lit", "Lit by the Scene##pe_lit").c_str(), &lit);
+        ImGui::EndDisabled();
+        if (!materialDecides)
+            emitter->lit = lit;
+        value_ui::RowHint(Translate(materialDecides ? "particles.lit_material_tip" : "particles.lit_tip"), ICON_LC_INFO);
     }
-    ImGui::EndDisabled();
+    card::End(appearance);
+
+    // Ausrichtung
+    card::Card orientation;
+    if (beginPart(orientation, "##pe_part_orientation", "particles.orientation", ICON_LC_ROTATE_CW))
+    {
+        if (emitter->renderMode == ParticleRenderMode::Image)
+        {
+            int alignment = static_cast<int>(emitter->alignment);
+            const char* alignments[] = {Translate("particles.align_camera"), Translate("particles.align_flight"),
+                                        Translate("particles.align_upright"), Translate("particles.align_flat")};
+            if (value_ui::Segmented(TranslateLabel("particles.align", "Align##pe_align").c_str(), &alignment, alignments, IM_ARRAYSIZE(alignments)))
+                emitter->alignment = static_cast<ParticleAlignment>(alignment);
+            value_ui::RowHint(Translate("particles.align_tip"), ICON_LC_INFO);
+        }
+        value_ui::DragFloat(TranslateLabel("particles.stretch", "Stretch along Flight##pe_stretch").c_str(), &emitter->velocityStretch, 0.001f, 0.f, 10.f, "%.3f s", ImGuiSliderFlags_AlwaysClamp);
+        value_ui::RowHint(Translate("particles.stretch_tip"), ICON_LC_INFO);
+        // An image along the flight has no angle of its own.
+        const bool alongFlight = emitter->velocityStretch > 0.f ||
+            (emitter->renderMode == ParticleRenderMode::Image && emitter->alignment == ParticleAlignment::Flight);
+        ImGui::BeginDisabled(alongFlight);
+        discreteEdit |= DrawParticleRangeRow(Translate("particles.start_rotation"), "pe_rot", &emitter->startRotation, &emitter->rotationRandom,
+                                             {.speed = 1.f, .min = -360.f, .max = 360.f, .format = "%.0f°"});
+        if (alongFlight)
+            value_ui::RowHint(Translate("particles.rotation_stretched_tip"), ICON_LC_INFO);
+        discreteEdit |= DrawParticleRangeRow(Translate("particles.rotation_speed"), "pe_rotspeed", &emitter->rotationSpeed, &emitter->rotationSpeedRandom,
+                                             {.speed = 1.f, .min = -3600.f, .max = 3600.f, .format = "%.0f°/s"});
+        if (alongFlight)
+            value_ui::RowHint(Translate("particles.rotation_stretched_tip"), ICON_LC_INFO);
+        if (emitter->renderMode != ParticleRenderMode::Image)
+        {
+            value_ui::Checkbox(TranslateLabel("particles.tumble", "Tumble##pe_tumble").c_str(), &emitter->tumble);
+            value_ui::RowHint(Translate("particles.tumble_tip"), ICON_LC_INFO);
+        }
+        ImGui::EndDisabled();
+    }
+    card::End(orientation);
 
     // Textur: Textfeld + Drop-Ziel fuer Bilder aus dem Asset-Browser.
     // Custom frames are pixel rectangles of the old texture, so a new texture
     // starts again with the regular grid (one undo step restores them).
     const std::string previousTexture = emitter->texturePath;
-    ImGui::SeparatorText(Translate("field.texture"));
+    card::Card texture;
+    if (beginPart(texture, "##pe_part_texture", "field.texture", ICON_LC_IMAGE))
     {
-        bool clear = false;
-        AssetFieldOptions options;
-        options.payload = "KROM_ASSET_TEXTURE";
-        if (!emitter->texturePath.empty())
-            options.menu = [&] { clear = ImGui::MenuItem(TranslateLabel("common.remove", "Remove").c_str()); };
-        const std::string shown = emitter->texturePath.empty() ? std::string(Translate("particles.default_texture"))
-                                                               : PathToUtf8(PathFromUtf8(emitter->texturePath).filename());
-        const AssetFieldResult field = DrawAssetField(ctx, (std::string(Translate("field.file")) + "##pe_texture").c_str(),
-                                                      shown, emitter->texturePath, options);
-        if (!field.dropped.empty())
         {
-            const std::filesystem::path dropped = PathFromUtf8(field.dropped).lexically_normal();
-            emitter->texturePath = ctx.assetPipeline ? ctx.assetPipeline->ToAssetRelative(dropped)
-                                                     : PathToGenericUtf8(dropped);
-            discreteEdit = true;
-        }
-        if (clear)
-        {
-            emitter->texturePath.clear();
-            discreteEdit = true;
-        }
-    }
-    if (!emitter->texturePath.empty())
-    {
-        if (const auto* thumbnail = GetAssetTextureThumbnail(ctx, emitter->texturePath))
-        {
-            // The whole texture across the card, its flipbook cells marked by dashed lines.
-            const float available = std::max(ImGui::GetContentRegionAvail().x, 1.f);
-            const float aspect = std::max(thumbnail->aspect, 0.01f);
-            float drawWidth = available, drawHeight = available / aspect;
-            if (drawHeight > 240.f)
+            bool clear = false;
+            AssetFieldOptions options;
+            options.payload = "KROM_ASSET_TEXTURE";
+            if (!emitter->texturePath.empty())
+                options.menu = [&] { clear = ImGui::MenuItem(TranslateLabel("common.remove", "Remove").c_str()); };
+            const std::string shown = emitter->texturePath.empty() ? std::string(Translate("particles.default_texture"))
+                                                                   : PathToUtf8(PathFromUtf8(emitter->texturePath).filename());
+            const AssetFieldResult field = DrawAssetField(ctx, (std::string(Translate("field.file")) + "##pe_texture").c_str(),
+                                                          shown, emitter->texturePath, options);
+            if (!field.dropped.empty())
             {
-                drawHeight = 240.f;
-                drawWidth = drawHeight * aspect;
+                const std::filesystem::path dropped = PathFromUtf8(field.dropped).lexically_normal();
+                emitter->texturePath = ctx.assetPipeline ? ctx.assetPipeline->ToAssetRelative(dropped)
+                                                         : PathToGenericUtf8(dropped);
+                discreteEdit = true;
             }
-            const ImVec2 size(drawWidth, drawHeight);
-            const ImVec2 min = ImGui::GetCursorScreenPos();
-            ImGui::RenderColorRectWithAlphaCheckerboard(ImGui::GetWindowDrawList(), min,
-                ImVec2(min.x + size.x, min.y + size.y), IM_COL32(30, 34, 40, 155), 8.f, ImVec2(0.f, 0.f));
-            ImGui::Image(reinterpret_cast<ImTextureID>(thumbnail->imguiId), size);
-            const bool openFrames = ImGui::IsItemClicked();
-            DrawFlipbookCells(*emitter, *thumbnail, min, size);
-            DrawParticleFrameEditor(*emitter, *thumbnail, openFrames, discreteEdit);
+            if (clear)
+            {
+                emitter->texturePath.clear();
+                discreteEdit = true;
+            }
         }
-    }
+        if (!emitter->texturePath.empty())
+        {
+            if (const auto* thumbnail = GetAssetTextureThumbnail(ctx, emitter->texturePath))
+            {
+                // The whole texture across the card, its flipbook cells marked by dashed lines.
+                const float available = std::max(ImGui::GetContentRegionAvail().x, 1.f);
+                const float aspect = std::max(thumbnail->aspect, 0.01f);
+                float drawWidth = available, drawHeight = available / aspect;
+                if (drawHeight > 240.f)
+                {
+                    drawHeight = 240.f;
+                    drawWidth = drawHeight * aspect;
+                }
+                const ImVec2 size(drawWidth, drawHeight);
+                const ImVec2 min = ImGui::GetCursorScreenPos();
+                ImGui::RenderColorRectWithAlphaCheckerboard(ImGui::GetWindowDrawList(), min,
+                    ImVec2(min.x + size.x, min.y + size.y), IM_COL32(30, 34, 40, 155), 8.f, ImVec2(0.f, 0.f));
+                ImGui::Image(reinterpret_cast<ImTextureID>(thumbnail->imguiId), size);
+                const bool openFrames = ImGui::IsItemClicked();
+                DrawFlipbookCells(*emitter, *thumbnail, min, size);
+                DrawParticleFrameEditor(*emitter, *thumbnail, openFrames, discreteEdit);
+            }
+        }
 
-    if (emitter->texturePath != previousTexture && !emitter->frames.empty())
-        emitter->frames.clear();
+        if (emitter->texturePath != previousTexture && !emitter->frames.empty())
+            emitter->frames.clear();
 
-    // Always editable: changing the grid while custom frames exist switches
-    // back to the grid, like "Use Grid" in the frame editor.
-    int columns = static_cast<int>(emitter->flipbookColumns);
-    int rows = static_cast<int>(emitter->flipbookRows);
-    const bool customFrames = !emitter->frames.empty();
-    bool gridChanged = false;
-    std::string flipbookRowsId;
-    const char* flipbookRowsLabel = value_ui::RowId(TranslateLabel("particles.flipbook", "Flipbook (Spalten x Zeilen)##pe_fb_rows").c_str(), flipbookRowsId);
-    const float flipbookFieldWidth = std::max(1.f, (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f);
-    ImGui::SetNextItemWidth(flipbookFieldWidth);
-    if (value_ui::DragInt("##pe_fb_cols", &columns, 0.1f, 1, 64))
-    {
-        emitter->flipbookColumns = static_cast<uint32_t>(std::clamp(columns, 1, 64));
-        gridChanged = true;
+        // Always editable: changing the grid while custom frames exist switches
+        // back to the grid, like "Use Grid" in the frame editor.
+        int columns = static_cast<int>(emitter->flipbookColumns);
+        int rows = static_cast<int>(emitter->flipbookRows);
+        const bool customFrames = !emitter->frames.empty();
+        bool gridChanged = false;
+        std::string flipbookRowsId;
+        const char* flipbookRowsLabel = value_ui::RowId(TranslateLabel("particles.flipbook", "Flipbook (Spalten x Zeilen)##pe_fb_rows").c_str(), flipbookRowsId);
+        const float flipbookFieldWidth = std::max(1.f, (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f);
+        ImGui::SetNextItemWidth(flipbookFieldWidth);
+        if (value_ui::DragInt("##pe_fb_cols", &columns, 0.1f, 1, 64))
+        {
+            emitter->flipbookColumns = static_cast<uint32_t>(std::clamp(columns, 1, 64));
+            gridChanged = true;
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip(Translate(customFrames ? "particles.flipbook_custom_tip" : "particles.flipbook_tip"));
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(flipbookFieldWidth);
+        if (value_ui::DragInt(flipbookRowsLabel, &rows, 0.1f, 1, 64))
+        {
+            emitter->flipbookRows = static_cast<uint32_t>(std::clamp(rows, 1, 64));
+            gridChanged = true;
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip(Translate(customFrames ? "particles.flipbook_custom_tip" : "particles.flipbook_tip"));
+        if (gridChanged && customFrames)
+            emitter->frames.clear();
+        if (customFrames && !gridChanged)
+            value_ui::TextDisabled(Translate("particles.flipbook_custom_active"));
     }
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip(Translate(customFrames ? "particles.flipbook_custom_tip" : "particles.flipbook_tip"));
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(flipbookFieldWidth);
-    if (value_ui::DragInt(flipbookRowsLabel, &rows, 0.1f, 1, 64))
-    {
-        emitter->flipbookRows = static_cast<uint32_t>(std::clamp(rows, 1, 64));
-        gridChanged = true;
-    }
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip(Translate(customFrames ? "particles.flipbook_custom_tip" : "particles.flipbook_tip"));
-    if (gridChanged && customFrames)
-        emitter->frames.clear();
-    if (customFrames && !gridChanged)
-        value_ui::TextDisabled(Translate("particles.flipbook_custom_active"));
-    DrawEmitterFrameAnimation(*emitter);
+    card::End(texture);
+
+    card::Card animation;
+    if (beginPart(animation, "##pe_part_animation", "particles.frame_animation", ICON_LC_PLAY))
+        DrawEmitterFrameAnimation(*emitter);
+    card::End(animation);
     if (discreteEdit) undo.CommitOnExit();
 }
 

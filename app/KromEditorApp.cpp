@@ -2711,6 +2711,12 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
                 return lit;
         return std::nullopt;
     };
+    m_editorFrameCtx->particleMaterialValues = [this](const std::string& path) {
+        for (particles::ParticleView* view : {&m_particleWindowView, &m_particleView, &m_animationParticleView})
+            if (auto values = view->Renderer().MaterialValues(path); !values.empty())
+                return values;
+        return std::vector<ParticleMaterialValue>{};
+    };
     m_editorFrameCtx->particleCount = [this](EntityID entity) {
         return m_particles.ParticleCount(entity);
     };

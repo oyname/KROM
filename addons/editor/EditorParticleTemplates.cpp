@@ -30,7 +30,8 @@ ParticleEmitterComponent Flames()
     e.velocityRandom = {0.25f, 0.4f, 0.25f};
     e.gravity = {0.f, 0.8f, 0.f};   // hot air rises
     e.drag = 0.5f;
-    e.sizeOverLifetime = {{0.f, 0.3f}, {0.25f, 0.5f}, {1.f, 0.1f}};
+    e.startSize = 0.3f;
+    e.sizeOverLifetime = {{0.f, 1.f}, {0.25f, 1.667f}, {1.f, 0.3333f}};
     e.colorOverLifetime = {{0.f, {1.f, 0.3f, 0.03f}}, {1.f, {0.6f, 0.04f, 0.f}}};   // many overlap: each adds little
     e.alphaOverLifetime = {{0.f, 0.45f}, {1.f, 0.f}};
     e.intensity = 1.2f;
@@ -54,7 +55,8 @@ ParticleEmitterComponent Embers()
     e.velocityRandom = {0.5f, 0.8f, 0.5f};
     e.gravity = {0.f, 0.5f, 0.f};
     e.drag = 0.3f;
-    e.sizeOverLifetime = {{0.f, 0.04f}, {1.f, 0.f}};
+    e.startSize = 0.04f;
+    e.sizeOverLifetime = {{0.f, 1.f}, {1.f, 0.f}};
     e.colorOverLifetime = {{0.f, {1.f, 0.7f, 0.3f}}, {1.f, {1.f, 0.3f, 0.05f}}};
     e.alphaOverLifetime = {{0.f, 1.f}, {1.f, 0.f}};
     e.intensity = 4.f;
@@ -76,7 +78,8 @@ ParticleEmitterComponent Smoke()
     e.velocityRandom = {0.2f, 0.2f, 0.2f};
     e.gravity = {0.f, 0.15f, 0.f};
     e.drag = 0.3f;
-    e.sizeOverLifetime = {{0.f, 0.6f}, {1.f, 2.f}};
+    e.startSize = 0.6f;
+    e.sizeOverLifetime = {{0.f, 1.f}, {1.f, 3.333f}};
     e.colorOverLifetime = {{0.f, {0.16f, 0.16f, 0.17f}}, {0.15f, {0.18f, 0.18f, 0.19f}}, {1.f, {0.32f, 0.32f, 0.34f}}};
     e.alphaOverLifetime = {{0.f, 0.f}, {0.15f, 0.7f}, {1.f, 0.f}};
     e.blendMode = ParticleBlendMode::Alpha;
@@ -100,7 +103,8 @@ ParticleEmitterComponent Sparks()
     e.initialVelocity = {0.f, 3.5f, 0.f};
     e.velocityRandom = {2.f, 1.2f, 2.f};
     e.drag = 0.2f;
-    e.sizeOverLifetime = {{0.f, 0.05f}, {1.f, 0.01f}};
+    e.startSize = 0.05f;
+    e.sizeOverLifetime = {{0.f, 1.f}, {1.f, 0.2f}};
     e.colorOverLifetime = {{0.f, {1.f, 0.85f, 0.5f}}, {1.f, {1.f, 0.35f, 0.05f}}};
     e.alphaOverLifetime = {{0.f, 1.f}, {1.f, 0.f}};
     e.intensity = 5.f;
@@ -133,7 +137,8 @@ ParticleEmitterComponent ExplosionFlash()
     e.initialVelocity = {0.f, 0.f, 0.f};
     e.velocityRandom = {1.f, 1.f, 1.f};
     e.gravity = {0.f, 0.f, 0.f};
-    e.sizeOverLifetime = {{0.f, 1.2f}, {1.f, 2.5f}};
+    e.startSize = 1.2f;
+    e.sizeOverLifetime = {{0.f, 1.f}, {1.f, 2.083f}};
     e.colorOverLifetime = {{0.f, {1.f, 0.9f, 0.6f}}, {1.f, {1.f, 0.5f, 0.1f}}};
     e.alphaOverLifetime = {{0.f, 1.f}, {1.f, 0.f}};
     e.intensity = 6.f;
@@ -151,7 +156,8 @@ ParticleEmitterComponent ExplosionFireball()
     e.velocityRandom = {3.f, 3.f, 3.f};
     e.gravity = {0.f, 1.f, 0.f};
     e.drag = 2.5f;
-    e.sizeOverLifetime = {{0.f, 0.7f}, {1.f, 1.4f}};
+    e.startSize = 0.7f;
+    e.sizeOverLifetime = {{0.f, 1.f}, {1.f, 2.f}};
     e.colorOverLifetime = {{0.f, {1.f, 0.32f, 0.04f}}, {1.f, {0.5f, 0.05f, 0.f}}};
     e.alphaOverLifetime = {{0.f, 0.5f}, {1.f, 0.f}};
     e.intensity = 1.5f;
@@ -171,6 +177,7 @@ ParticleEmitterComponent ExplosionSmoke()
     e.velocityRandom = {1.5f, 1.f, 1.5f};
     e.gravity = {0.f, 0.4f, 0.f};
     e.drag = 1.2f;
+    e.startSize = 1.f;
     e.sizeOverLifetime = {{0.f, 1.f}, {1.f, 3.f}};
     e.colorOverLifetime = {{0.f, {0.2f, 0.2f, 0.2f}}, {0.1f, {0.2f, 0.2f, 0.2f}}, {1.f, {0.4f, 0.4f, 0.4f}}};
     e.alphaOverLifetime = {{0.f, 0.f}, {0.1f, 0.6f}, {1.f, 0.f}};
@@ -191,7 +198,8 @@ ParticleEmitterComponent ExplosionSparks()
     e.initialVelocity = {0.f, 0.f, 0.f};
     e.velocityRandom = {7.f, 7.f, 7.f};
     e.drag = 0.5f;
-    e.sizeOverLifetime = {{0.f, 0.06f}, {1.f, 0.f}};
+    e.startSize = 0.06f;
+    e.sizeOverLifetime = {{0.f, 1.f}, {1.f, 0.f}};
     e.colorOverLifetime = {{0.f, {1.f, 0.8f, 0.4f}}, {1.f, {1.f, 0.3f, 0.f}}};
     e.alphaOverLifetime = {{0.f, 1.f}, {1.f, 0.f}};
     e.intensity = 5.f;
@@ -216,7 +224,8 @@ ParticleEmitterComponent Rain()
     e.planeDepth = 10.f;
     e.initialVelocity = {0.f, -8.f, 0.f};
     e.velocityRandom = {0.1f, 1.f, 0.1f};
-    e.sizeOverLifetime = {{0.f, 0.02f}, {1.f, 0.02f}};
+    e.startSize = 0.02f;
+    e.sizeOverLifetime = {{0.f, 1.f}, {1.f, 1.f}};
     e.colorOverLifetime = {{0.f, {0.85f, 0.9f, 1.f}}, {1.f, {0.85f, 0.9f, 1.f}}};
     e.alphaOverLifetime = {{0.f, 0.85f}, {1.f, 0.7f}};
     e.blendMode = ParticleBlendMode::Alpha;

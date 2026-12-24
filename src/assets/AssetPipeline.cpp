@@ -1,4 +1,5 @@
 #include "assets/AssetPipeline.hpp"
+#include "assets/BuiltinMeshes.hpp"
 #include "assets/TextureMips.hpp"
 #include "assets/KMeshSerializer.hpp"
 #include "assets/MeshTangents.hpp"
@@ -436,6 +437,21 @@ namespace engine::assets {
     {
         auto asset = std::make_unique<MeshAsset>();
         const MeshHandle h = m_registry.GetOrAddMesh(path, std::move(asset));
+        if (IsBuiltinMeshPath(path))
+        {
+            // No file behind it: made once.
+            if (auto* mesh = m_registry.meshes.Get(h); mesh && mesh->state != AssetState::Loaded)
+            {
+                if (MakeBuiltinMesh(path, *mesh))
+                    EnsureMeshlets(mesh->submeshes);
+                else
+                {
+                    mesh->state = AssetState::Failed;
+                    Debug::LogError("AssetPipeline: unknown built-in mesh '%s'", path.c_str());
+                }
+            }
+            return h;
+        }
         ReloadMesh(h, Resolve(path));
         return h;
     }

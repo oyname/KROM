@@ -155,6 +155,7 @@ endif()
 
 add_library(engine_asset_pipeline STATIC
     src/assets/AssetPipeline.cpp
+    src/assets/BuiltinMeshes.cpp
     src/assets/KMeshSerializer.cpp
     src/assets/ImageDecoder.cpp
     src/assets/TextureImporter.cpp

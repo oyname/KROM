@@ -808,7 +808,7 @@ void FrameEffect(EditorFrameContext& ctx)
                 for (const particles::Particle& particle : *list)
                 {
                     const float half = emitter && particle.lifetime > 0.f
-                        ? 0.5f * std::max(0.f, EvaluateParticleCurve(emitter->sizeOverLifetime, particle.age / particle.lifetime, 0.f))
+                        ? 0.5f * std::max(0.f, emitter->startSize * EvaluateParticleCurve(emitter->sizeOverLifetime, particle.age / particle.lifetime, 0.f))
                         : 0.f;
                     grow(particle.position - math::Vec3{half, half, half});
                     grow(particle.position + math::Vec3{half, half, half});

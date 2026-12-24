@@ -401,7 +401,8 @@ math::Quat GeometryOrientation(const Particle& particle, bool tumble, float angl
 
 math::Vec2 ParticleSystem::ParticleSize(const Particle& particle, const ParticleEmitterComponent& params)
 {
-    const float s = EvaluateParticleCurve(params.sizeOverLifetime, std::clamp(particle.age / particle.lifetime, 0.f, 1.f), 0.f);
+    const float s = params.startSize *
+        EvaluateParticleCurve(params.sizeOverLifetime, std::clamp(particle.age / particle.lifetime, 0.f, 1.f), 0.f);
     math::Vec2 size = particle.sizeOverride.x > 0.f ? particle.sizeOverride : math::Vec2{s, s};
     if (particle.sizeOverride.x <= 0.f && params.sizeRandom > 0.f)
     {
@@ -664,7 +665,10 @@ void ParticleSystem::EmitParticles(EmitterState& state, const WorldTransformComp
     const auto& emitter = state.params;
     if (!state.burstDone)
     {
-        SpawnMany(state, transform, emitter.burstCount);
+        uint32_t count = emitter.burstCount;
+        if (emitter.burstCountMax > count)
+            count += static_cast<uint32_t>(double(Random01()) * (double(emitter.burstCountMax - count) + 1.));
+        SpawnMany(state, transform, count);
         state.burstDone = true;
     }
 
@@ -947,7 +951,8 @@ void ParticleSystem::CollectBillboards(const math::Vec3& cameraPosition,
         auto& target = IsParticleBlendSorted(p.blendMode) ? alpha : additive;
         const math::Vec3 variation{SrgbToLinear(p.colorVariation.x), SrgbToLinear(p.colorVariation.y),
                                    SrgbToLinear(p.colorVariation.z)};
-        const bool varied = !(p.colorVariation == math::Vec3{1.f, 1.f, 1.f});
+        const math::Vec3 tint{SrgbToLinear(p.tint.x), SrgbToLinear(p.tint.y), SrgbToLinear(p.tint.z)};
+        const bool varied = !(p.colorVariation == math::Vec3{1.f, 1.f, 1.f} && p.tint == p.colorVariation);
         constexpr float kRadians = math::TWO_PI / 360.f;
         const float startRotation = FiniteOrZero(p.startRotation) * kRadians;
         const float rotationRandom = FiniteOrZero(p.rotationRandom) * kRadians;
@@ -975,9 +980,9 @@ void ParticleSystem::CollectBillboards(const math::Vec3& cameraPosition,
             if (varied)
             {
                 const float share = particle.random[1];
-                color.x *= 1.f + (variation.x - 1.f) * share;
-                color.y *= 1.f + (variation.y - 1.f) * share;
-                color.z *= 1.f + (variation.z - 1.f) * share;
+                color.x *= tint.x + (variation.x - tint.x) * share;
+                color.y *= tint.y + (variation.y - tint.y) * share;
+                color.z *= tint.z + (variation.z - tint.z) * share;
             }
             billboard.color = math::Vec4{
                 color.x * p.intensity,
@@ -990,6 +995,7 @@ void ParticleSystem::CollectBillboards(const math::Vec3& cameraPosition,
             billboard.look = particle.look;
             billboard.blendMode = p.blendMode;
             billboard.material = p.materialPath.empty() ? nullptr : &p.materialPath;
+            billboard.materialValues = p.materialPath.empty() || p.materialValues.empty() ? nullptr : &p.materialValues;
             billboard.age = t;
             billboard.random = particle.random[4];
             billboard.softDistance = softDistance;
@@ -1000,11 +1006,20 @@ void ParticleSystem::CollectBillboards(const math::Vec3& cameraPosition,
                     billboard.model = &model->path;
             billboard.rotation = startRotation + rotationRandom * (particle.random[2] * 2.f - 1.f) +
                 (rotationSpeed + rotationSpeedRandom * (particle.random[3] * 2.f - 1.f)) * particle.age;
-            if (stretch > 0.f && particle.motion)
+            const bool alongFlight = p.renderMode == ParticleRenderMode::Image && p.alignment == ParticleAlignment::Flight;
+            if (p.renderMode == ParticleRenderMode::Image)
+                billboard.alignment = p.alignment;
+            if ((stretch > 0.f || alongFlight) && particle.motion)
             {
                 // The way flown per second, as Simulate moves the particle.
                 const float speed = std::max(0.f, EvaluateParticleCurve(p.speedOverLifetime, t, 1.f));
-                billboard.stretch = (particle.velocity * speed + ParticleNoise(p, particle.position, particle.age)) * stretch;
+                const math::Vec3 flight = particle.velocity * speed + ParticleNoise(p, particle.position, particle.age);
+                billboard.stretch = flight * stretch;
+                if (alongFlight)
+                {
+                    billboard.flight = flight;
+                    billboard.rotation = 0.f;
+                }
             }
             if (p.renderMode != ParticleRenderMode::Image)
                 billboard.orientation = GeometryOrientation(particle, p.tumble, billboard.rotation, billboard.stretch);

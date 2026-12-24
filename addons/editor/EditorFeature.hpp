@@ -17,6 +17,7 @@
 #include "jobs/JobSystem.hpp"
 #include "addons/script/ScriptRegistry.hpp"
 #include "addons/gtao/GtaoPass.hpp"
+#include "addons/particles/ParticleComponents.hpp"
 #include "addons/forward/ForwardTonemap.hpp"
 #include "addons/forward/ForwardAntiAliasing.hpp"
 #include "addons/forward/ForwardShading.hpp"
@@ -505,6 +506,8 @@ struct EditorFrameContext
     std::function<std::string(const std::string&)> particleMaterialError;
     // Does the scene light particles with this material? Empty = not known (not loaded, broken).
     std::function<std::optional<bool>(const std::string&)> particleMaterialLit;
+    // Numbers of a material's own shader an emitter can set, with the material's values.
+    std::function<std::vector<ParticleMaterialValue>(const std::string&)> particleMaterialValues;
     std::function<void(EntityID)> restartAnimationParticles;
     std::function<uint32_t(EntityID)> animationParticleCount;
     // Main OS window without its own frame (project launcher): the UI draws the

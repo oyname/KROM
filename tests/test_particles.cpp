@@ -11,8 +11,12 @@
 #include "addons/particles/ParticleSerialization.hpp"
 #include "addons/particles/ParticleSystem.hpp"
 #include "addons/script/ScriptList.hpp"
+#include "assets/AssetPipeline.hpp"
 #include "assets/AssetRegistry.hpp"
+#include "assets/BuiltinMeshes.hpp"
+#include "assets/MeshTangents.hpp"
 #include "core/Debug.hpp"
+#include "core/PathUtf8.hpp"
 #include "ecs/Components.hpp"
 #include "ecs/World.hpp"
 #include "renderer/ShaderBindingModel.hpp"
@@ -651,6 +655,7 @@ void TestBillboardsColorAndSort(test::TestContext& ctx)
     ParticleEmitterComponent smoke = MakeQuietEmitter();
     smoke.burstCount = 1u;
     smoke.particleLifetime = 1.f;
+    smoke.startSize = 1.f;
     smoke.sizeOverLifetime = {{0.f, 1.f}, {1.f, 3.f}};
     smoke.colorOverLifetime = {{0.f, {1.f, 0.5f, 0.f}}};
     smoke.alphaOverLifetime = {{0.f, 1.f}, {1.f, 0.f}};
@@ -1094,6 +1099,7 @@ void TestParticleLookSizeAndMotion(test::TestContext& ctx)
     ecs::World world(registry);
     auto emitter = MakeQuietEmitter();
     emitter.playing = false;
+    emitter.startSize = 1.f;
     emitter.sizeOverLifetime = {{0.f, 1.f}};
     emitter.gravity = {0.f, -10.f, 0.f};
     emitter.collideWithFloor = true;
@@ -1426,7 +1432,8 @@ void TestCurvesOverLifetime(test::TestContext& ctx)
     ParticleEmitterComponent legacy;
     ReadParticleEmitterFields(serialization::JsonParser::Parse(
         "{\"startSize\":0.5,\"endSize\":2,\"startColor\":[1,0,0],\"startAlpha\":0.8,\"endAlpha\":0}", error), legacy);
-    CHECK(ctx, (legacy.sizeOverLifetime == std::vector<ParticleCurveKey>{{0.f, 0.5f}, {1.f, 2.f}}));
+    CHECK(ctx, legacy.startSize == 0.5f);
+    CHECK(ctx, (legacy.sizeOverLifetime == std::vector<ParticleCurveKey>{{0.f, 1.f}, {1.f, 4.f}}));
     CHECK_EQ(ctx, legacy.colorOverLifetime.size(), size_t(2));
     if (legacy.colorOverLifetime.size() == 2u)
     {
@@ -1449,7 +1456,13 @@ void TestCurvesOverLifetime(test::TestContext& ctx)
     ReadParticleEmitterFields(serialization::JsonParser::Parse(
         "{\"sizeOverLifetime\":[{\"time\":1,\"value\":3},{\"time\":0,\"value\":1},{\"time\":0.5}],"
         "\"speedOverLifetime\":[]}", error), read);
+    CHECK(ctx, read.startSize == 1.f);
     CHECK(ctx, (read.sizeOverLifetime == std::vector<ParticleCurveKey>{{0.f, 1.f}, {1.f, 3.f}}));
+    // A curve in meters that starts at nothing counts from its largest value.
+    ParticleEmitterComponent growing;
+    ReadParticleEmitterFields(serialization::JsonParser::Parse(
+        "{\"sizeOverLifetime\":[{\"time\":0,\"value\":0},{\"time\":1,\"value\":4}]}", error), growing);
+    CHECK(ctx, growing.startSize == 4.f && growing.sizeOverLifetime.back().value == 1.f);
     CHECK(ctx, (read.speedOverLifetime == ParticleEmitterComponent{}.speedOverLifetime));
 
     ParticleEmitterComponent emitter;
@@ -1461,7 +1474,8 @@ void TestCurvesOverLifetime(test::TestContext& ctx)
     writer.BeginObject();
     WriteParticleEmitterFields(writer, emitter);
     writer.EndObject();
-    CHECK(ctx, writer.GetString().find("startSize") == std::string::npos);
+    CHECK(ctx, writer.GetString().find("startSize") != std::string::npos);
+    CHECK(ctx, writer.GetString().find("endSize") == std::string::npos);
     ParticleEmitterComponent restored;
     ReadParticleEmitterFields(serialization::JsonParser::Parse(writer.GetString(), error), restored);
     CHECK(ctx, restored == emitter);
@@ -1631,6 +1645,180 @@ void TestTurnedAndStretchedQuads(test::TestContext& ctx)
         CHECK(ctx, vertex.normal.z > 0.f);
 }
 
+// How images stand: along the flight as seen from the eye, upright, flat.
+void TestImageAlignment(test::TestContext& ctx)
+{
+    using math::Vec3;
+    ParticleCamera camera;   // looks straight up from the ground, as at rain
+    camera.right = {1.f, 0.f, 0.f};
+    camera.up = {0.f, 0.f, 1.f};
+    camera.perspective = true;
+    ParticleBillboard rain;
+    rain.position = {3.f, 10.f, 2.f};
+    rain.stretch = {0.f, -0.5f, 0.f};
+    Vec3 right, up;
+    ParticleImageAxes(rain, camera, right, up);
+    const Vec3 view = rain.position.Normalized();
+    // The streak lies in the plane through the eye and the drop's way: on the screen
+    // it runs along that way. It faces the eye.
+    CHECK(ctx, std::fabs(Vec3::Dot(Vec3::Cross(view, {0.f, -1.f, 0.f}), up)) < 1e-5f);
+    CHECK(ctx, std::fabs(Vec3::Dot(up, view)) < 1e-5f && std::fabs(Vec3::Dot(right, view)) < 1e-5f);
+    CHECK(ctx, Vec3::Dot(up, {0.f, -1.f, 0.f}) > 0.f && Vec3::Dot(Vec3::Cross(right, up), view) < -0.999f);
+    // Exactly along the view there is no direction: the camera's axes stay.
+    rain.position = {0.f, 10.f, 0.f};
+    ParticleImageAxes(rain, camera, right, up);
+    CHECK(ctx, right == camera.right && up == camera.up);
+
+    ParticleBillboard image;
+    image.position = {3.f, 10.f, 2.f};
+    ParticleImageAxes(image, camera, right, up);
+    CHECK(ctx, right == camera.right && up == camera.up);
+    image.alignment = ParticleAlignment::Upright;
+    ParticleImageAxes(image, camera, right, up);
+    CHECK(ctx, (up == Vec3{0.f, 1.f, 0.f}) && right.y == 0.f);
+    image.alignment = ParticleAlignment::Flat;
+    ParticleImageAxes(image, camera, right, up);
+    CHECK(ctx, (Vec3::Cross(right, up) == Vec3{0.f, 1.f, 0.f}));
+
+    // Flight turns the image without making it longer.
+    auto registry = MakeParticleRegistry();
+    ecs::World world(registry);
+    auto emitter = MakeQuietEmitter();
+    emitter.burstCount = 1u;
+    emitter.particleLifetime = 10.f;
+    emitter.initialVelocity = {2.f, 0.f, 0.f};
+    emitter.startRotation = 40.f;
+    emitter.alignment = ParticleAlignment::Flight;
+    AddEmitter(world, emitter);
+    ParticleSystem system;
+    system.Update(world, 0.01f);
+    std::vector<ParticleBillboard> alpha, additive;
+    system.CollectBillboards({0.f, 0.f, 5.f}, alpha, additive);
+    CHECK_EQ(ctx, alpha.size(), size_t(1));
+    if (!alpha.empty())
+        CHECK(ctx, alpha[0].stretch == Vec3{} && alpha[0].rotation == 0.f && std::fabs(alpha[0].flight.x - 2.f) < 1e-4f);
+}
+
+// Values between two ends: the burst's count and the tint.
+void TestRandomBetweenTwoValues(test::TestContext& ctx)
+{
+    size_t fewest = SIZE_MAX, most = 0u;
+    for (uint32_t run = 0u; run < 40u; ++run)
+    {
+        auto registry = MakeParticleRegistry();
+        ecs::World world(registry);
+        auto emitter = MakeQuietEmitter();
+        emitter.burstCount = 5u;
+        emitter.burstCountMax = 8u;
+        emitter.particleLifetime = 10.f;
+        emitter.duration = 0.05f;
+        emitter.looping = true;
+        emitter.tint = {1.f, 0.f, 0.f};
+        emitter.colorVariation = {0.f, 0.f, 1.f};
+        const EntityID entity = AddEmitter(world, emitter);
+        ParticleSystem system;
+        size_t before = 0u;
+        for (uint32_t i = 0u; i < run + 1u; ++i)
+        {
+            before = system.ParticleCount(entity);
+            system.Update(world, 0.06f);
+        }
+        const size_t count = system.ParticleCount(entity) - before;
+        if (count > 0u)
+        {
+            fewest = std::min(fewest, count);
+            most = std::max(most, count);
+        }
+        std::vector<ParticleBillboard> alpha, additive;
+        system.CollectBillboards({0.f, 0.f, 5.f}, alpha, additive);
+        for (const auto& billboard : alpha)
+            CHECK(ctx, billboard.color.y == 0.f && std::fabs(billboard.color.x + billboard.color.z - 1.f) < 1e-4f);
+    }
+    CHECK(ctx, fewest == 5u && most == 8u);
+}
+
+// Numbers of a material's own shader with another value for one emitter.
+void TestMaterialValues(test::TestContext& ctx)
+{
+    assets::MaterialAsset asset;
+    assets::MaterialParam softness;
+    softness.name = "edgeSoftness";
+    softness.type = assets::MaterialParam::Type::Float;
+    softness.value.f[0] = 0.8f;
+    assets::MaterialParam unused = softness;
+    unused.name = "notInShader";
+    asset.params = {softness, unused};
+    renderer::ReflectedConstantBuffer layout;
+    layout.byteSize = 32u;
+    layout.fields = {{"baseColorFactor", 0u, 16u}, {"edgeSoftness", 16u, 4u}};
+    CHECK(ctx, (CollectParticleMaterialValues(asset, layout) == std::vector<ParticleMaterialValue>{{"edgeSoftness", 0.8f}}));
+    std::vector<uint8_t> bytes = PackParticleMaterialConstants(asset, layout);
+    const std::vector<ParticleMaterialValue> values{{"edgeSoftness", 0.25f}, {"baseColorFactor", 7.f}, {"unknown", 9.f}};
+    SetParticleMaterialValues(bytes, layout, values);
+    float softnessValue = 0.f, red = 0.f;
+    std::memcpy(&softnessValue, bytes.data() + 16u, sizeof(float));
+    std::memcpy(&red, bytes.data(), sizeof(float));
+    CHECK(ctx, softnessValue == 0.25f && red == 1.f);
+
+    // Another value needs a draw of its own.
+    const std::string material = "Materials/Smoke.mat";
+    ParticleBillboard plain;
+    plain.material = &material;
+    ParticleBillboard changed = plain;
+    changed.materialValues = &values;
+    ParticleRenderer renderer;
+    renderer.Submit(std::array{plain, plain, changed, changed, plain}, {});
+    const auto batches = renderer.PendingBatches();
+    CHECK(ctx, batches.size() == 3u && batches[0].materialValues.empty() && batches[1].materialValues == values);
+}
+
+void TestBuiltinMeshes(test::TestContext& ctx)
+{
+    for (const assets::BuiltinMesh shape : assets::kBuiltinMeshes)
+    {
+        assets::MeshAsset asset;
+        CHECK(ctx, assets::MakeBuiltinMesh(assets::BuiltinMeshPath(shape), asset));
+        CHECK(ctx, asset.submeshes.size() == 1u && asset.state == assets::AssetState::Loaded);
+        const assets::SubMeshData& mesh = asset.submeshes.front();
+        const size_t count = mesh.positions.size() / 3u;
+        CHECK(ctx, count > 0u && mesh.normals.size() == count * 3u && mesh.uvs.size() == count * 2u && mesh.tangents.size() == count * 4u);
+        CHECK(ctx, assets::HasValidTangents(mesh));
+        CHECK(ctx, std::all_of(mesh.uvs.begin(), mesh.uvs.end(), [](float uv) { return uv >= -1e-6f && uv <= 1.00001f; }));
+        const auto point = [](const std::vector<float>& values, uint32_t i) {
+            return math::Vec3{values[i * 3u], values[i * 3u + 1u], values[i * 3u + 2u]};
+        };
+        bool valid = !mesh.indices.empty() && mesh.indices.size() % 3u == 0u, facing = true, unmirrored = true;
+        for (const uint32_t i : mesh.indices)
+            valid &= i < count;
+        for (size_t t = 0u; valid && t < mesh.indices.size(); t += 3u)
+        {
+            const uint32_t a = mesh.indices[t], b = mesh.indices[t + 1u], c = mesh.indices[t + 2u];
+            const math::Vec3 face = math::Vec3::Cross(point(mesh.positions, b) - point(mesh.positions, a),
+                                                      point(mesh.positions, c) - point(mesh.positions, a));
+            for (const uint32_t i : {a, b, c})
+                facing &= math::Vec3::Dot(face, point(mesh.normals, i)) > 0.f;
+            // v runs down, so a readable image turns the other way round than the triangle.
+            const float u0 = mesh.uvs[a * 2u], v0 = mesh.uvs[a * 2u + 1u];
+            unmirrored &= (mesh.uvs[b * 2u] - u0) * (mesh.uvs[c * 2u + 1u] - v0) -
+                          (mesh.uvs[c * 2u] - u0) * (mesh.uvs[b * 2u + 1u] - v0) < 0.f;
+        }
+        CHECK(ctx, valid);
+        CHECK(ctx, facing);
+        CHECK(ctx, unmirrored);
+    }
+    assets::MeshAsset none;
+    CHECK(ctx, !assets::MakeBuiltinMesh("@builtin/teapot", none));
+    CHECK(ctx, IsPortableAssetPath(assets::BuiltinMeshPath(assets::BuiltinMesh::Cube)));
+
+    // Through the pipeline as every other mesh, made once.
+    assets::AssetRegistry registry;
+    assets::AssetPipeline pipeline(registry);
+    const MeshHandle cube = pipeline.LoadMesh("@builtin/cube");
+    const auto* loaded = registry.meshes.Get(cube);
+    CHECK(ctx, loaded && loaded->state == assets::AssetState::Loaded && loaded->submeshes.size() == 1u);
+    CHECK(ctx, pipeline.LoadMesh("@builtin/cube") == cube);
+}
+
 void TestLocalSpaceFollowsEmitter(test::TestContext& ctx)
 {
     auto reg = MakeParticleRegistry();
@@ -1674,6 +1862,12 @@ void TestLocalSpaceFollowsEmitter(test::TestContext& ctx)
 void TestLookSerialization(test::TestContext& ctx)
 {
     ParticleEmitterComponent e{};
+    e.startSize = 0.7f;
+    e.burstCount = 5u;
+    e.burstCountMax = 12u;
+    e.tint = {0.9f, 0.5f, 0.4f};
+    e.alignment = ParticleAlignment::Upright;
+    e.materialValues = {{"edgeSoftness", 0.3f}};
     e.sizeRandom = 0.25f;
     e.colorVariation = {0.1f, 0.2f, 0.3f};
     e.spawnOffset = {1.f, -2.f, 0.5f};
@@ -1735,6 +1929,12 @@ void TestLookSerialization(test::TestContext& ctx)
     ReadParticleEmitterFields(serialization::JsonParser::Parse(
         R"({"models":[{"path":"a.glb"},{"weight":2},5,{"path":"b.glb","weight":-4}]})", error), someModels);
     CHECK(ctx, (someModels.models == std::vector<ParticleModel>{{"a.glb", 1.f}, {"b.glb", 0.f}}));
+    // The former mode "sphere": the ball as a model, others besides it stay but do not show.
+    ParticleEmitterComponent ball;
+    ReadParticleEmitterFields(serialization::JsonParser::Parse(
+        R"({"renderMode":"sphere","models":[{"path":"a.glb","weight":3}]})", error), ball);
+    CHECK(ctx, ball.renderMode == ParticleRenderMode::Model &&
+               (ball.models == std::vector<ParticleModel>{{kParticleSphereModel, 1.f}, {"a.glb", 0.f}}));
     ParticleEmitterComponent broken;
     ReadParticleEmitterFields(serialization::JsonParser::Parse(
         R"({"sizeRandom":5,"softDistance":-3,"velocityStretch":1e9,"blendMode":"unknown"})", error), broken);
@@ -2040,7 +2240,8 @@ void TestSpheresAndModels(test::TestContext& ctx)
         ParticleEmitterComponent e = MakeQuietEmitter();
         e.burstCount = 1u;
         e.particleLifetime = 10.f;
-        e.renderMode = ParticleRenderMode::Sphere;
+        e.renderMode = ParticleRenderMode::Model;
+        e.models = {{kParticleSphereModel}};
         e.localSpace = local;
         const EntityID id = AddEmitter(world, e);
         world.Get<WorldTransformComponent>(id)->rotation = quarter;
@@ -2050,7 +2251,7 @@ void TestSpheresAndModels(test::TestContext& ctx)
         CHECK_EQ(ctx, shown.size(), size_t(1));
         if (shown.empty())
             continue;
-        CHECK(ctx, shown[0].mode == ParticleRenderMode::Sphere && Near(forward(shown[0]), quarter.Rotate({0.f, 0.f, -1.f}), 1e-3f));
+        CHECK(ctx, shown[0].mode == ParticleRenderMode::Model && Near(forward(shown[0]), quarter.Rotate({0.f, 0.f, -1.f}), 1e-3f));
         world.Get<WorldTransformComponent>(id)->rotation = quarter * quarter;
         system.Update(world, 0.01f);
         shown = collect(system);
@@ -2065,7 +2266,8 @@ void TestSpheresAndModels(test::TestContext& ctx)
         ParticleEmitterComponent e = MakeQuietEmitter();
         e.burstCount = 1u;
         e.particleLifetime = 10.f;
-        e.renderMode = ParticleRenderMode::Sphere;
+        e.renderMode = ParticleRenderMode::Model;
+        e.models = {{kParticleSphereModel}};
         e.initialVelocity = flight;
         e.velocityStretch = 0.5f;
         (void)AddEmitter(world, e);
@@ -2080,7 +2282,8 @@ void TestSpheresAndModels(test::TestContext& ctx)
         ParticleEmitterComponent e = MakeQuietEmitter();
         e.burstCount = 2u;
         e.particleLifetime = 10.f;
-        e.renderMode = ParticleRenderMode::Sphere;
+        e.renderMode = ParticleRenderMode::Model;
+        e.models = {{kParticleSphereModel}};
         e.startRotation = 90.f;
         const EntityID id = AddEmitter(world, e);
         ParticleSystem system;
@@ -2096,7 +2299,9 @@ void TestSpheresAndModels(test::TestContext& ctx)
 
     // What the GPU gets, and draws only shared by equal looks.
     ParticleBillboard ball{};
-    ball.mode = ParticleRenderMode::Sphere;
+    const std::string sphereModel = kParticleSphereModel;
+    ball.mode = ParticleRenderMode::Model;
+    ball.model = &sphereModel;
     ball.position = {1.f, 2.f, 3.f};
     ball.size = {2.f, 4.f};
     ball.orientation = quarter;
@@ -2113,7 +2318,7 @@ void TestSpheresAndModels(test::TestContext& ctx)
     image.size = {1.f, 1.f};
     image.color = {1.f, 1.f, 1.f, 1.f};
     ParticleBillboard rock = ball;
-    rock.mode = ParticleRenderMode::Model;
+    rock.model = nullptr;
     ParticleBillboard empty = rock;   // no model chosen: nothing to draw
     rock.model = &stone;
     const std::array list{ball, ball, image, rock, empty, ball};
@@ -2550,6 +2755,10 @@ int RunParticleTests()
         .Add("Spawn on a raised floor, prewarm at the particle limit", TestSpawnOnRaisedFloorAndPrewarmAtLimit);
     suite.Add("Randomness of the look leaves the simulation alone", TestLookRandomness)
         .Add("Turned and stretched quads", TestTurnedAndStretchedQuads)
+        .Add("Images along the flight, upright and flat", TestImageAlignment)
+        .Add("Random between two values", TestRandomBetweenTwoValues)
+        .Add("Material numbers per emitter", TestMaterialValues)
+        .Add("Built-in shapes", TestBuiltinMeshes)
         .Add("Local space follows the emitter", TestLocalSpaceFollowsEmitter)
         .Add("Look, blend modes and material round trip", TestLookSerialization)
         .Add("Batches split by material, scene input and blend mode", TestMaterialBatches)

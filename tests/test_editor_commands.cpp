@@ -6976,6 +6976,7 @@ static void TestPostProcessVolumeEditing(test::TestContext& ctx)
     namespace ui = engine::renderer::addons::editor::detail;
     auto meta = CreateEditorCommandsRegistry();
     RegisterPostProcessComponents(meta);
+    RegisterMeshRendererComponents(meta);
     RegisterCameraComponents(meta);
     World world(meta);
     MaterialSystem materials;
@@ -7002,6 +7003,12 @@ static void TestPostProcessVolumeEditing(test::TestContext& ctx)
     CHECK(ctx, isPlaced(CreateCameraEntity(editor, NULL_ENTITY), inFront));
     for (const LightType type : {LightType::Directional, LightType::Point, LightType::Spot})
         CHECK(ctx, isPlaced(CreateLightEntity(editor, type, NULL_ENTITY), inFront));
+    for (const assets::BuiltinMesh shape : assets::kBuiltinMeshes)
+    {
+        const EntityID object = CreateMeshEntity(editor, shape, NULL_ENTITY);
+        const auto* mesh = world.Get<MeshComponent>(object);
+        CHECK(ctx, isPlaced(object, inFront) && mesh && mesh->meshAssetPath == assets::BuiltinMeshPath(shape));
+    }
     // Children start at the parent's origin with its orientation.
     CHECK(ctx, isPlaced(CreateLightEntity(editor, LightType::Spot, empty), {0.f, 0.f, 0.f}));
 
@@ -7180,7 +7187,7 @@ static void TestParticleCurveWidgets(test::TestContext& ctx)
     std::vector<ParticleColorKey> color{{0.f, {1.f, 0.f, 0.f}}, {1.f, {0.f, 0.f, 1.f}}};
     std::vector<ParticleCurveKey> opacity{{0.f, 1.f}, {1.f, 0.f}};
     std::vector<ParticleCurveKey> constant{{0.f, 1.f}, {1.f, 1.f}};
-    ImRect curveRect, gradientRect, constantRect;
+    ImRect curveRect, endRect, gradientRect, constantRect;
     auto frame = [&] {
         ImGui::NewFrame();
         ImGui::SetNextWindowPos({0.f, 0.f});
@@ -7188,7 +7195,15 @@ static void TestParticleCurveWidgets(test::TestContext& ctx)
         ImGui::Begin("curves", nullptr, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize);
         (void)DrawParticleCurve("Size", "size", size, 0.f, 0.1f, "%.3f");
         if (curveRect.GetWidth() <= 0.f)
-            curveRect = {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()};   // nothing picked yet: the graph is last
+        {
+            // Nothing picked yet: the field of the last value is the last item, the graph
+            // stands above it and leaves room for the mode arrow.
+            endRect = {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()};
+            const ImVec2 spacing = ImGui::GetStyle().ItemSpacing;
+            const float bottom = endRect.Min.y - spacing.y;
+            curveRect = {{ImGui::GetCursorScreenPos().x + ImGui::CalcTextSize("Size").x + spacing.x, bottom - std::round(ImGui::GetFrameHeight() * 3.f)},
+                         {endRect.Max.x - ImGui::GetFrameHeight() - spacing.x, bottom}};
+        }
         ImGui::End();
         // Its own window: the picked point's row below the curve does not move it.
         ImGui::SetNextWindowPos({400.f, 0.f});
@@ -7243,6 +7258,19 @@ static void TestParticleCurveWidgets(test::TestContext& ctx)
     io.AddMouseButtonEvent(ImGuiMouseButton_Right, false); frame();
     CHECK_EQ(ctx, size.size(), size_t(2));
 
+    // The last value is typed in without picking its point.
+    const auto type = [&](const char* text) {
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false); frame();
+        io.AddKeyEvent(ImGuiMod_Ctrl, true); io.AddKeyEvent(ImGuiKey_A, true); frame();
+        io.AddKeyEvent(ImGuiKey_A, false); io.AddKeyEvent(ImGuiMod_Ctrl, false); frame();
+        io.AddInputCharactersUTF8(text); frame();
+        io.AddKeyEvent(ImGuiKey_Enter, true); frame();
+        io.AddKeyEvent(ImGuiKey_Enter, false); frame();
+    };
+    click({endRect.Min.x + 10.f, (endRect.Min.y + endRect.Max.y) * 0.5f}, ImGuiMouseButton_Left);
+    type("0.07");
+    CHECK(ctx, size.size() == 2u && size.back().value == 0.07f && size.front().value == 0.1f);
+
     // Gradient: below the bar a click adds the color found there, above it the opacity.
     const float midX = gradientRect.Min.x + 6.f + 0.5f * (gradientRect.GetWidth() - 12.f);
     const float below = gradientRect.Max.y - 4.f, above = gradientRect.Min.y + 4.f;
@@ -7269,12 +7297,7 @@ static void TestParticleCurveWidgets(test::TestContext& ctx)
     // A flat curve shows as one typed value, as Unity's constant.
     CHECK(ctx, constantRect.GetWidth() > 50.f && constantRect.GetHeight() < 40.f);
     click({constantRect.Min.x + 10.f, (constantRect.Min.y + constantRect.Max.y) * 0.5f}, ImGuiMouseButton_Left);
-    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false); frame();
-    io.AddKeyEvent(ImGuiMod_Ctrl, true); io.AddKeyEvent(ImGuiKey_A, true); frame();
-    io.AddKeyEvent(ImGuiKey_A, false); io.AddKeyEvent(ImGuiMod_Ctrl, false); frame();
-    io.AddInputCharactersUTF8("0.5"); frame();
-    io.AddKeyEvent(ImGuiKey_Enter, true); frame();
-    io.AddKeyEvent(ImGuiKey_Enter, false); frame();
+    type("0.5");
     CHECK(ctx, (constant == std::vector<ParticleCurveKey>{{0.f, 0.5f}, {1.f, 0.5f}}));
 
     ImGui::DestroyContext(gui);

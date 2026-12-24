@@ -489,6 +489,14 @@ std::optional<bool> ParticleRenderer::MaterialLit(const std::string& path) const
     return it->second.lit;
 }
 
+std::vector<ParticleMaterialValue> ParticleRenderer::MaterialValues(const std::string& path) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const auto it = m_materials.find(path);
+    return it != m_materials.end() && it->second.loaded && it->second.custom ? it->second.values
+                                                                             : std::vector<ParticleMaterialValue>{};
+}
+
 void ParticleRenderer::SetCamera(const math::Mat4& viewProjection, const math::Mat4& view,
                                  const math::Mat4& projection) noexcept
 {
@@ -496,8 +504,11 @@ void ParticleRenderer::SetCamera(const math::Mat4& viewProjection, const math::M
     m_depthParams = {projection.m[2][2], projection.m[3][2], projection.m[2][3], projection.m[3][3]};
     m_viewProjection = viewProjection;
     // Zeilen der View-Rotation = Kamera-Achsen im Weltraum (m[Spalte][Zeile]).
-    m_cameraRight = math::Vec3{view.m[0][0], view.m[1][0], view.m[2][0]}.Normalized();
-    m_cameraUp    = math::Vec3{view.m[0][1], view.m[1][1], view.m[2][1]}.Normalized();
+    m_camera.right = math::Vec3{view.m[0][0], view.m[1][0], view.m[2][0]}.Normalized();
+    m_camera.up    = math::Vec3{view.m[0][1], view.m[1][1], view.m[2][1]}.Normalized();
+    const math::Vec3 back = math::Vec3::Cross(m_camera.right, m_camera.up);
+    m_camera.eye = m_camera.right * -view.m[3][0] - m_camera.up * view.m[3][1] - back * view.m[3][2];
+    m_camera.perspective = projection.m[2][3] != 0.f;
 }
 
 namespace {
@@ -555,6 +566,44 @@ bool ResolveImageRect(const ParticleBillboard& b, uint32_t textureWidth, uint32_
 }
 
 } // namespace
+
+void ParticleImageAxes(const ParticleBillboard& b, const ParticleCamera& camera, math::Vec3& right, math::Vec3& up)
+{
+    right = camera.right;
+    up = camera.up;
+    if (b.alignment == ParticleAlignment::Flat)
+    {
+        right = {1.f, 0.f, 0.f};
+        up = {0.f, 0.f, -1.f};
+        return;
+    }
+    if (b.alignment == ParticleAlignment::Upright)
+    {
+        math::Vec3 side{camera.right.x, 0.f, camera.right.z};
+        if (side.Length() < 1e-3f)   // camera lies on its side
+            side = math::Vec3::Cross({0.f, 1.f, 0.f}, math::Vec3::Cross(camera.right, camera.up));
+        if (side.Length() < 1e-3f)
+            return;
+        right = side.Normalized();
+        up = {0.f, 1.f, 0.f};
+        return;
+    }
+    // Along the flight as the eye sees it at this place. The camera plane would be
+    // the same for all particles and turn those beside the middle of the picture.
+    const math::Vec3 flight = b.alignment == ParticleAlignment::Flight ? b.flight : b.stretch;
+    if (flight == math::Vec3{})
+        return;
+    math::Vec3 back = math::Vec3::Cross(camera.right, camera.up);
+    if (camera.perspective)
+        if (const math::Vec3 toEye = camera.eye - b.position; toEye.Length() > 1e-4f)
+            back = toEye.Normalized();
+    const math::Vec3 across = flight - back * math::Vec3::Dot(flight, back);
+    const float length = across.Length();
+    if (!std::isfinite(length) || length <= 1e-6f)
+        return;
+    up = across * (1.f / length);
+    right = math::Vec3::Cross(up, back).Normalized();
+}
 
 bool BuildParticleQuad(const ParticleBillboard& b, uint32_t textureWidth, uint32_t textureHeight,
     const math::Vec3& right, const math::Vec3& up, std::array<ParticleVertex, 6>& vertices, const ParticleFrame* rectangle)
@@ -725,15 +774,24 @@ void ParticleRenderer::AppendQuads(std::span<const ParticleBillboard> billboards
             continue;   // nothing chosen yet
         std::array<ParticleVertex, 6> quad;
         ParticleInstance instance;
+        math::Vec3 right, up;
+        if (!geometry)
+            ParticleImageAxes(b, m_camera, right, up);
         if (geometry ? !BuildParticleInstance(b, width, height, instance)
-                     : !BuildParticleQuad(b, width, height, m_cameraRight, m_cameraUp, quad))
+                     : !BuildParticleQuad(b, width, height, right, up, quad))
             continue;
+        // Seen from below a lying image is lit from below.
+        if (!geometry && b.alignment == ParticleAlignment::Flat && m_camera.perspective && m_camera.eye.y < b.position.y)
+            for (ParticleVertex& vertex : quad)
+                vertex.normal.y = -vertex.normal.y;
         const bool requiresTexture = b.look && !b.look->frames.empty() && !texture.empty();
         const ParticleBlendMode blend = additive ? ParticleBlendMode::Additive
             : b.blendMode == ParticleBlendMode::Additive ? ParticleBlendMode::Alpha : b.blendMode;
         const bool scene = b.lit || b.softDistance > 0.f;
         const std::string_view material = b.material ? std::string_view(*b.material) : std::string_view{};
-        if (m_batches.empty() || m_batches.back().blend != blend || m_batches.back().texture != texture ||
+        const bool sameValues = !m_batches.empty() && (b.materialValues ? m_batches.back().materialValues == *b.materialValues
+                                                                        : m_batches.back().materialValues.empty());
+        if (!sameValues || m_batches.back().blend != blend || m_batches.back().texture != texture ||
             m_batches.back().requiresTexture != requiresTexture || m_batches.back().scene != scene ||
             m_batches.back().material != material ||
             m_batches.back().mode != b.mode || m_batches.back().model != model)
@@ -742,6 +800,8 @@ void ParticleRenderer::AppendQuads(std::span<const ParticleBillboard> billboards
             batch.blend = blend;
             batch.scene = scene;
             batch.material = std::string(material);
+            if (b.materialValues)
+                batch.materialValues = *b.materialValues;
             batch.requiresTexture = requiresTexture;
             batch.texture = std::string(texture);
             batch.firstVertex = static_cast<uint32_t>(m_vertices.size());
@@ -855,15 +915,19 @@ void ParticleRenderer::Prepare(renderer::IDevice& device)
             prepared.push_back(&batch.material);
             PrepareMaterial(device, batch.material, m_materials[batch.material]);
         }
-        if (batch.mode == ParticleRenderMode::Sphere && m_gpu.sphere.indexCount == 0u)
-            UploadMesh(device, MakeParticleSphere(), "ParticleSphere", m_gpu.sphere);
-        else if (batch.mode == ParticleRenderMode::Model)
+        if (batch.mode == ParticleRenderMode::Model)
             PrepareModel(device, batch.model);
     }
 }
 
 void ParticleRenderer::PrepareModel(renderer::IDevice& device, const std::string& path)
 {
+    if (path == kParticleSphereModel)
+    {
+        if (const auto [ball, added] = m_models.try_emplace(path); added)
+            UploadMesh(device, MakeParticleSphere(), "ParticleSphere", ball->second);
+        return;
+    }
     const assets::MeshAsset* source = m_materialSource ? m_materialSource->Model(path) : nullptr;
     const auto [entry, inserted] = m_models.try_emplace(path);
     Mesh& mesh = entry->second;
@@ -947,6 +1011,7 @@ void ParticleRenderer::PrepareMaterial(renderer::IDevice& device, const std::str
         {
             material.lit = material.bindings.contains("tIBLIrradiance");   // only there if the shader uses the light
             material.constants = PackParticleMaterialConstants(*data.asset, material.layout);
+            material.values = CollectParticleMaterialValues(*data.asset, material.layout);
             material.textures = CollectParticleMaterialTextures(*data.asset, material.bindings,
                 [this](const std::string& file, assets::TextureLoadRole role) { return m_materialSource->Texture(file, role); });
         }
@@ -1194,17 +1259,31 @@ void ParticleRenderer::Flush(const renderer::RGExecContext& execCtx)
     renderer::ICommandList& cmd = *execCtx.cmd;
     const rendergraph::RGSceneInputs& scene = execCtx.sceneInputs;
 
-    // One pass block per blend mode, then the block of every material in use.
+    // One pass block per blend mode, then the block of every material in use, one
+    // per set of numbers the emitters give it.
     uint32_t constantBytes = static_cast<uint32_t>(kBlendModes) * AlignConstants(sizeof(ParticlePassConstants));
-    std::vector<Material*> used;
-    for (const ParticleDrawBatch& batch : batches)
+    struct MaterialBlock
     {
+        const Material* material;
+        const std::vector<ParticleMaterialValue>* values;
+        uint32_t offset;
+    };
+    std::vector<MaterialBlock> blocks;
+    std::vector<size_t> blockOfBatch(batches.size(), SIZE_MAX);
+    for (size_t i = 0u; i < batches.size(); ++i)
+    {
+        const ParticleDrawBatch& batch = batches[i];
         const auto it = batch.material.empty() ? m_materials.end() : m_materials.find(batch.material);
-        if (it == m_materials.end() || !it->second.loaded || std::find(used.begin(), used.end(), &it->second) != used.end())
+        if (it == m_materials.end() || !it->second.loaded)
             continue;
-        it->second.constantsOffset = constantBytes;
+        const auto block = std::find_if(blocks.begin(), blocks.end(), [&](const MaterialBlock& known) {
+            return known.material == &it->second && *known.values == batch.materialValues;
+        });
+        blockOfBatch[i] = static_cast<size_t>(block - blocks.begin());
+        if (block != blocks.end())
+            continue;
+        blocks.push_back({&it->second, &batch.materialValues, constantBytes});
         constantBytes += AlignConstants(it->second.constants.size());
-        used.push_back(&it->second);
     }
     // What the batches draw. Meshes carry their place in the instance buffer in a pass
     // block of their own: the first instance of a draw call counts differently on
@@ -1226,8 +1305,7 @@ void ParticleRenderer::Flush(const renderer::RGExecContext& execCtx)
             continue;
         }
         const auto model = m_models.find(batch.model);
-        const Mesh* mesh = batch.mode == ParticleRenderMode::Sphere ? &m_gpu.sphere
-                         : model != m_models.end() ? &model->second : nullptr;
+        const Mesh* mesh = model != m_models.end() ? &model->second : nullptr;
         if (!mesh || mesh->indexCount == 0u)
             continue;
         const auto it = batch.material.empty() ? m_materials.end() : m_materials.find(batch.material);
@@ -1273,9 +1351,14 @@ void ParticleRenderer::Flush(const renderer::RGExecContext& execCtx)
             pass.firstInstance = draw.firstInstance;
             std::memcpy(constants.data() + draw.passOffset, &pass, sizeof(pass));
         }
-    for (const Material* material : used)
-        if (!material->constants.empty())
-            std::memcpy(constants.data() + material->constantsOffset, material->constants.data(), material->constants.size());
+    for (const MaterialBlock& block : blocks)
+        if (const auto& source = block.material->constants; !source.empty())
+        {
+            const std::span target(constants.data() + block.offset, source.size());
+            std::memcpy(target.data(), source.data(), source.size());
+            if (block.material->custom)
+                SetParticleMaterialValues(target, block.material->layout, *block.values);
+        }
 
     if (vertexCount > 0u)
         device.UploadBufferData(m_gpu.vertexBuffer, vertices.data(),
@@ -1288,7 +1371,7 @@ void ParticleRenderer::Flush(const renderer::RGExecContext& execCtx)
     PipelineHandle bound = PipelineHandle::Invalid();
     uint32_t boundPass = UINT32_MAX;
     const Mesh* boundMesh = nullptr;
-    const Material* boundMaterial = nullptr;
+    size_t boundBlock = SIZE_MAX;
     for (const DrawItem& draw : draws)
     {
         const ParticleDrawBatch& batch = *draw.batch;
@@ -1351,18 +1434,19 @@ void ParticleRenderer::Flush(const renderer::RGExecContext& execCtx)
             boundPass = draw.passOffset;
             boundMesh = draw.mesh;
         }
-        if (material && material != boundMaterial)
+        const size_t block = blockOfBatch[static_cast<size_t>(draw.batch - batches.data())];
+        if (material && block != boundBlock)
         {
             if (!material->constants.empty())
                 cmd.SetConstantBufferRange(renderer::CBSlots::PerMaterial,
-                    renderer::BufferBinding{m_gpu.constantsBuffer, material->constantsOffset,
+                    renderer::BufferBinding{m_gpu.constantsBuffer, blocks[block].offset,
                                             AlignConstants(material->constants.size())}, kFragment);
             // For KROM_PARTICLE_SURFACE; a custom shader may have its own texture there.
             if (scene.environmentSpecular.IsValid())
                 cmd.SetShaderResource(renderer::TexSlots::IBLPrefiltered, scene.environmentSpecular, kFragment);
             for (const ParticleMaterialTexture& texture : material->textures)
                 cmd.SetShaderResource(texture.slot, texture.texture.IsValid() ? texture.texture : m_gpu.whiteTexture, kFragment);
-            boundMaterial = material;
+            boundBlock = block;
         }
         cmd.SetShaderResource(renderer::TexSlots::PassSRV0, ResolveTexture(batch, material), kFragment);
         if (draw.mesh)
@@ -1390,7 +1474,6 @@ void ParticleRenderer::DestroyGpuResources(renderer::IDevice& device) noexcept
     m_gpu.vertexBuffers.Release(&device);
     m_gpu.constantsBuffers.Release(&device);
     m_gpu.instanceBuffers.Release(&device);
-    DestroyMesh(device, m_gpu.sphere);
     for (auto& [path, mesh] : m_models)
         DestroyMesh(device, mesh);
     m_models.clear();

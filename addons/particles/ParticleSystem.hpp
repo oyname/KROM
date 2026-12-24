@@ -85,8 +85,11 @@ struct ParticleBillboard
     ParticleBlendMode blendMode = ParticleBlendMode::Alpha;
     // Material path, lives as long as texture; nullptr = none.
     const std::string* material = nullptr;
+    const std::vector<ParticleMaterialValue>* materialValues = nullptr;   // nullptr = as the material says
     float rotation = 0.f;        // radians, counterclockwise in the image plane
     math::Vec3 stretch{};        // added length along the flight (world); zero = off
+    ParticleAlignment alignment = ParticleAlignment::Camera;   // images
+    math::Vec3 flight{};         // way flown per second (world), for ParticleAlignment::Flight
     float age = 0.f;             // 0 = born, 1 = dies
     float random = 0.f;          // [0, 1), fixed per particle
     float softDistance = 0.f;    // meters, 0 = hard edge

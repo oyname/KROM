@@ -9,13 +9,16 @@ vorher.
 | Feld in der Datei | Im Editor | Wirkung |
 |---|---|---|
 | `blendMode` | Mischmodus | `alpha`, `additive`, `premultiplied`, `multiply` |
-| `sizeRandom` | Größe ± | ± Anteil der Größe (0..1) |
-| `colorVariation` | Tönung ± | feste Tönung je Partikel zwischen Weiß und dieser Farbe (sRGB) |
-| `startRotation`, `rotationRandom` | Startwinkel, Startwinkel ± | Grad, gegen den Uhrzeigersinn |
-| `rotationSpeed`, `rotationSpeedRandom` | Drehtempo, Drehtempo ± | Grad pro Sekunde |
-| `noiseStrength` | Turbulenz | Meter pro Sekunde, um die Partikel weich zur Seite schlenkern (in Unity „Noise“); 0 = aus |
-| `noiseFrequency` | Schlenker pro m | klein = weite Bögen, groß = Zittern |
-| `noiseScroll` | Fluss | wie schnell sich die Schlenker mit der Zeit ändern |
+| `startSize`, `sizeRandom` | Startgröße | Meter; `sizeRandom` = ± Anteil davon (0..1) |
+| `sizeOverLifetime` | Größe über Lebensdauer | Faktor auf die Startgröße, 1 = unverändert. Ältere Dateien ohne `startSize` haben hier Meter und werden beim Laden umgerechnet, das Bild bleibt gleich |
+| `burstCount`, `burstCountMax` | Burst beim Start | Anzahl; ist `burstCountMax` größer, zufällig zwischen beiden |
+| `tint`, `colorVariation` | Tönung | feste Tönung je Partikel, zufällig zwischen den beiden Farben (sRGB) |
+| `startRotation`, `rotationRandom` | Startwinkel | Grad, gegen den Uhrzeigersinn |
+| `rotationSpeed`, `rotationSpeedRandom` | Drehtempo | Grad pro Sekunde |
+| `alignment` | Ausrichten | `camera` zur Kamera, `flight` entlang der Flugrichtung, `upright` steht und dreht sich nur um die Hochachse, `flat` liegt am Boden |
+| `noiseStrength` | Noise: Stärke | Meter pro Sekunde, um die Partikel weich zur Seite schlenkern; 0 = aus |
+| `noiseFrequency` | Noise: Frequenz | klein = weite Bögen, groß = Zittern |
+| `noiseScroll` | Noise: Scroll-Tempo | wie schnell sich die Schlenker mit der Zeit ändern |
 | `velocityStretch` | Strecken | Sekunden Flug, um die das Bild länger wird; 0 = aus. Gestreckte Partikel drehen sich nicht. |
 | `spawnOffset` | Startpunkt (Hauptobjekt: Position) | Mitte der Spawn-Form in Metern, in den Achsen des Emitters; bleibt beim Platzieren in der Szene erhalten |
 | `localSpace` | Mitbewegen | vorhandene Partikel folgen Position und Drehung des Emitters |
@@ -23,10 +26,14 @@ vorher.
 | `startDelay` | Startverzögerung | Sekunden bis zum ersten Partikel, einmal nach dem Start; mit Vorwärmen ohne Wirkung |
 | `frameBlend` | Überblenden | blendet jedes Einzelbild in das nächste über |
 | `lit` | Beleuchtet | Sonne, Lampen, Schatten und Umgebungslicht färben das Partikel; nur ohne Material, sonst entscheidet das Material |
-| `renderMode` | Zeigt | `image` flaches Bild, `sphere` Kugel, `model` 3D-Modell |
-| `models` | Modell, Häufigkeit | Liste aus `path` und `weight`. `path`: `.glb`, `.gltf` oder `.kmesh` relativ zu `Assets`; `#mesh/2` am Ende wählt ein Mesh der Datei. Jedes Partikel zeigt zufällig eines davon, `weight` sagt im Verhältnis zu den anderen, wie oft (0 = nie). Ältere Dateien mit `modelPath` werden als Liste mit einem Modell gelesen. Füllen im Editor: „+ Modell hinzufügen“ (Auswahl mit Suche) oder Dateien und ganze Ordner aus dem Asset-Browser auf die Liste ziehen |
-| `tumble` | Taumeln | Kugeln und Modelle drehen sich um eine zufällige Achse statt um ihre Hochachse |
+| `renderMode` | Zeigt | `image` flaches Bild, `model` 3D-Modell. Ältere Dateien mit `sphere` werden als Modell `sphere` gelesen und sehen gleich aus |
+| `models` | Modell, Häufigkeit | Liste aus `path` und `weight`. `path`: `.glb`, `.gltf` oder `.kmesh` relativ zu `Assets`, oder eine eingebaute Form (`@builtin/cube`, `sphere`, `cylinder`, `capsule`, `cone`, `plane`, `quad`); `#mesh/2` am Ende wählt ein Mesh der Datei. Jedes Partikel zeigt zufällig eines davon, `weight` sagt im Verhältnis zu den anderen, wie oft (0 = nie). Ältere Dateien mit `modelPath` werden als Liste mit einem Modell gelesen. Füllen im Editor: „+ Modell hinzufügen“ (Auswahl mit Suche) oder Dateien und ganze Ordner aus dem Asset-Browser auf die Liste ziehen |
+| `tumble` | Taumeln | Modelle drehen sich um eine zufällige Achse statt um ihre Hochachse |
 | `materialPath` | Material | `.mat` relativ zu `Assets` |
+| `materialValues` | Zeilen unter „Material“ | Liste aus `name` und `value`: Zahlen (`float`) eines Materials mit eigenem Shader, die nur dieser Emitter anders hat |
+
+Im Editor stellt der Pfeil rechts in der Zeile um: **Konstant** oder **Zufall
+zwischen zwei Werten**. In der Datei bleibt es Mitte und Abstand (`…Random`).
 
 ### Blend-Modes
 
@@ -37,13 +44,13 @@ vorher.
   und Rauch in einem Bild. Sortiert.
 - **Multiplizieren:** dunkelt ab oder tönt, Weiß ändert nichts. Sortiert.
 
-### Kugeln und 3D-Modelle
+### 3D-Modelle
 
 Sie sind echte Körper und sehen von allen Seiten richtig aus: Schutzschild,
 Energiekugel, Trümmer, Ringe.
 
-- Die Kugel hat den Durchmesser der Partikelgröße. Ein Modell behält seine Maße aus
-  der Datei, mal Partikelgröße (Breite und Tiefe `x`, Höhe `y`).
+- Ein Modell behält seine Maße aus der Datei, mal Partikelgröße (Breite und
+  Tiefe `x`, Höhe `y`).
 - Sie stehen mit der Drehung, die der Emitter bei ihrer Entstehung hatte; mit
   **Mitbewegen** drehen sie sich mit ihm. Mit **Strecken** zeigt ihre
   Vorwärtsachse (-Z) in Flugrichtung.
@@ -122,7 +129,7 @@ float4 main(KromParticleInput IN) : SV_TARGET
 ## Grenzen
 
 - Clear Coat und Box-Projektion wirken auf Partikel nicht.
-- Kugeln und Modelle sind durchscheinend wie alle Partikel: Sie werfen keinen
+- Modelle sind durchscheinend wie alle Partikel: Sie werfen keinen
   Schatten, spiegeln sich nicht und schreiben keine Tiefe. Bei verschachtelten
   Modellen können Teile in falscher Reihenfolge erscheinen.
 - Lichter, deren Schatten per Raytracing entsteht, werfen keinen Schatten auf

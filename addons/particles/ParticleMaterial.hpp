@@ -11,6 +11,7 @@
 // See doc/PARTICLE_MATERIALS.md.
 // =============================================================================
 
+#include "addons/particles/ParticleComponents.hpp"
 #include "assets/AssetRegistry.hpp"
 #include "core/Types.hpp"
 #include "renderer/MaterialTypes.hpp"
@@ -81,6 +82,14 @@ struct ParticleMaterialData
 // and the other standard fields); unknown names stay 0.
 [[nodiscard]] std::vector<uint8_t> PackParticleMaterialConstants(const assets::MaterialAsset& asset,
                                                                  const renderer::ReflectedConstantBuffer& layout);
+
+// Numbers (.mat "float") of the file which the shader reads.
+[[nodiscard]] std::vector<ParticleMaterialValue> CollectParticleMaterialValues(const assets::MaterialAsset& asset,
+                                                                               const renderer::ReflectedConstantBuffer& layout);
+
+// Writes other values for such numbers into the constant block; unknown names are left out.
+void SetParticleMaterialValues(std::span<uint8_t> constants, const renderer::ReflectedConstantBuffer& layout,
+                               std::span<const ParticleMaterialValue> values);
 
 // Textures of a custom shader by name: the texture parameters of the file and
 // the standard ones (albedo, normal, orm, emissive). resolve gives the GPU

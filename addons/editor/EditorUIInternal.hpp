@@ -61,6 +61,12 @@
 
 namespace engine::renderer::addons::editor::detail {
 
+inline std::string BuiltinMeshLabel(assets::BuiltinMesh shape)
+{
+    const std::string path = assets::BuiltinMeshPath(shape);
+    return Translate(("mesh_shape." + path.substr(assets::kBuiltinMeshPrefix.size())).c_str());
+}
+
 enum class EditorButtonTone { Neutral, Primary, Danger };
 
 inline bool EditorActionButton(const char* label, ImVec2 size,
