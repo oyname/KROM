@@ -114,6 +114,13 @@ struct PSInput { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 // Valid flag (w) of a normal whose surface is not the one in the scene depth.
 #define KROM_SSR_OTHER_DEPTH 0.625f
 bool HasOwnDepth(float4 nr) { return nr.w > 0.75f; }
+// Reflections fade out towards the roughness limit. The ray mode traces nothing
+// where less than one percent is left.
+bool ReflectsVisibly(float roughness)
+{
+    const float fade = 1.0f - smoothstep(ssrMaxRoughness * 0.6f, ssrMaxRoughness, roughness);
+    return fade * ssrIntensity >= 0.01f;
+}
 
 // Inverse of KromOctEncode (shaders/pbr_ssr_output.hlsl).
 float3 OctDecode(float2 e)
@@ -386,8 +393,7 @@ bool NeedsRay(int2 pixel, out float omitted)
 #ifdef KROM_SSR_RAY
     // A real miss has zero confidence. Negative confidence marks a sample
     // omitted from the filter, so sharing never attenuates the reflection.
-    const float fade = 1.0f - smoothstep(ssrMaxRoughness * 0.6f, ssrMaxRoughness, nr.z);
-    if (fade * ssrIntensity < 0.01f)
+    if (!ReflectsVisibly(nr.z))
         return false;
     // Keep mirrors and detail at full rate. Share only with a valid, traced
     // top-left pixel on the same surface. This also handles odd framebuffer sizes.
@@ -396,8 +402,7 @@ bool NeedsRay(int2 pixel, out float omitted)
     {
         const float4 other = tNormalRoughness.Load(int3(anchor, 0));
         const float z = tSceneDepth.Load(int3(anchor, 0));
-        const float otherFade = 1.0f - smoothstep(ssrMaxRoughness * 0.6f, ssrMaxRoughness, other.z);
-        if (HasOwnDepth(other) && abs(nr.z - other.z) < 0.02f && otherFade * ssrIntensity >= 0.01f &&
+        if (HasOwnDepth(other) && abs(nr.z - other.z) < 0.02f && ReflectsVisibly(other.z) &&
             abs(z - depth) < depth * 0.01f && dot(OctDecode(nr.xy), OctDecode(other.xy)) > 0.998f)
         {
             omitted = -1.0f;
@@ -723,49 +728,60 @@ bool HasReflection(float4 nr)
     return nr.w >= 0.5f && ssrIntensity > 0.0f && nr.z < ssrMaxRoughness;
 }
 
-// The nearest pixels first: direct neighbours, then diagonal ones, then the ring around them.
+// Sorted by distance, the closest first.
 static const int2 kSourceOffsets[24] = {
     int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1), int2(-1, -1), int2(1, -1), int2(-1, 1), int2(1, 1),
     int2(-2, 0), int2(2, 0), int2(0, -2), int2(0, 2), int2(-2, -1), int2(-2, 1), int2(2, -1), int2(2, 1),
     int2(-1, -2), int2(1, -2), int2(-1, 2), int2(1, 2), int2(-2, -2), int2(2, -2), int2(-2, 2), int2(2, 2) };
 
-// A pixel without a depth of its own shows the reflection of one neighbour. One, not
-// an average: the neighbours can lie on surfaces far apart, and nothing tells which
-// depth would be the right one for weights. It is the one most alike in normal and
-// roughness, among equals the nearest to the camera. False without one: the
-// probe/IBL reflection stays.
+// A pixel without a depth of its own shows the filtered reflection of one neighbour,
+// exactly as that one does. Not an average: the neighbours can lie on surfaces far
+// apart, and nothing tells which depth would be the right one for weights.
+// Candidates have a depth and a reflection of their own and about the same normal.
+// Of all 24, those within 0.02 of the smallest difference in normal and roughness
+// count as equal; of these, the ones within 2 % of the nearest to the camera; of
+// these, the closest pixel. Each step looks at all of them, so their order does not
+// matter. False without a candidate: the probe/IBL reflection stays.
 bool ReflectionSource(int2 pixel, float4 nr, out int2 source, out float4 sourceNr)
 {
     source = pixel;
     sourceNr = nr;
     const float3 N = OctDecode(nr.xy);
     const int2 maxPixel = int2(screenSize.xy) - 1;
-    bool found = false;
-    float bestCost = 0.0f, bestDepth = 0.0f;
+    float cost[24];
+    float depth[24];
+    float least = 1e9f;
+    int i;
     [loop]
-    for (int i = 0; i < 24; ++i)
+    for (i = 0; i < 24; ++i)
     {
-        if (i == 8 && found)
-            break;
+        cost[i] = 1e9f;
+        depth[i] = 0.0f;
         const int2 p = pixel + kSourceOffsets[i];
         if (any(p < int2(0, 0)) || any(p > maxPixel))
             continue;
         const float4 n2 = tNormalRoughness.Load(int3(p, 0));
+        const float z = tSceneDepth.Load(int3(p, 0));   // reversed: larger is nearer
         const float facing = dot(N, OctDecode(n2.xy));
-        if (!HasOwnDepth(n2) || !HasReflection(n2) || facing <= 0.9f)
+        if (!HasOwnDepth(n2) || !HasReflection(n2) || !ReflectsVisibly(n2.z) || z <= 0.0f || facing <= 0.9f)
             continue;
-        const float cost = 4.0f * (1.0f - facing) + abs(n2.z - nr.z);
-        const float depth = tSceneDepth.Load(int3(p, 0));   // reversed: larger is nearer
-        if (!found || cost < bestCost - 0.02f || (cost <= bestCost + 0.02f && depth > bestDepth * 1.02f))
-        {
-            found = true;
-            bestCost = cost;
-            bestDepth = depth;
-            source = p;
-            sourceNr = n2;
-        }
+        cost[i] = 4.0f * (1.0f - facing) + abs(n2.z - nr.z);
+        depth[i] = z;
+        least = min(least, cost[i]);
     }
-    return found;
+    if (least >= 1e9f || !ReflectsVisibly(nr.z))
+        return false;
+    float nearest = 0.0f;
+    [loop]
+    for (i = 0; i < 24; ++i)
+        if (cost[i] <= least + 0.02f)
+            nearest = max(nearest, depth[i]);
+    [loop]
+    for (i = 23; i >= 0; --i)
+        if (cost[i] <= least + 0.02f && depth[i] * 1.02f >= nearest)
+            source = pixel + kSourceOffsets[i];
+    sourceNr = tNormalRoughness.Load(int3(source, 0));
+    return true;
 }
 
 // For pixels with a depth of their own (HasOwnDepth).

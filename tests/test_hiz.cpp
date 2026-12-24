@@ -10,6 +10,7 @@
 #include "renderer/ShaderToolPaths.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -574,10 +575,10 @@ struct SsrFilterCase
         reflection[i] = { { r, g, 0.0f, 1.0f } };
         depth[i] = rawDepth;
     }
-    void SetMarked(uint32_t x, uint32_t y)
+    void SetMarked(uint32_t x, uint32_t y, float roughness = 0.02f)
     {
         const uint32_t i = y * kSize + x;
-        normal[i] = { { 1.0f, 1.0f, 0.02f, 0.625f } };
+        normal[i] = { { 1.0f, 1.0f, roughness, 0.625f } };
         reflection[i] = { { 0.0f, 0.0f, 0.0f, -1.0f } };
         depth[i] = 0.5f;
     }
@@ -766,6 +767,119 @@ void TestSsrFilterEdgePixels(test::TestContext& ctx)
     single.SetMarked(m, m);
     if (RunSsrFilterWarp(ctx, single, out))
         CHECK(ctx, out[center].v[0] == 0.0f && out[center].v[1] == 0.0f);
+    // A neighbour under the roughness limit whose reflection has faded out gets no ray:
+    // it does not hide the other one either.
+    for (const float roughness : { 0.49f, 0.499f, 0.4999f })
+    {
+        SsrFilterCase faded;
+        faded.SetMarked(m, m, 0.4f);
+        faded.Set(m - 1u, m, 0.2f, 0.4f, 0.0f, 0.12f);
+        faded.Set(m + 1u, m, 0.2f, 0.0f, 0.0f, roughness);
+        if (roughness > 0.495f)
+            faded.reflection[center + 1u] = {};
+        else
+            faded.normal[center + 1u] = {};
+        if (!RunSsrFilterWarp(ctx, faded, out))
+            return;
+        CHECK(ctx, out[center].v[0] > 0.1f && out[center].v[0] == out[center - 1u].v[0]);
+    }
+    // The better match two pixels away wins over a worse one next to it.
+    SsrFilterCase better;
+    better.SetMarked(m, m, 0.1f);
+    better.Set(m + 2u, m, 0.2f, 0.0f, 0.4f, 0.1f);
+    better.Set(m - 1u, m, 0.2f, 0.4f, 0.0f, 0.23f);
+    if (!RunSsrFilterWarp(ctx, better, out))
+        return;
+    CHECK(ctx, out[center].v[1] > 0.1f && out[center].v[1] == out[center + 2u].v[1] && out[center].v[0] == out[center + 2u].v[0]);
+
+    // Random neighbourhoods, also at the border: the pixel shows exactly what the
+    // neighbour chosen by the rule shows (CPU form of ReflectionSource).
+    std::mt19937 rng(20261224u);
+    const auto pick = [&](const std::vector<float>& v) { return v[rng() % v.size()]; };
+    const std::vector<float> roughness{ 0.02f, 0.1f, 0.13f, 0.23f, 0.4f, 0.47f, 0.499f, 0.6f }, depths{ 0.05f, 0.2f, 0.201f, 0.21f, 0.9f };
+    // Octahedral normals about 0, 12, 20 and 50 degrees from (0, 0, -1).
+    const std::vector<float> tilt{ 1.0f, 0.83f, 0.74f, 0.45f };
+    uint32_t taken = 0u, none = 0u;
+    for (uint32_t run = 0u; run < 300u; ++run)
+    {
+        constexpr int n = int(SsrFilterCase::kSize);
+        SsrFilterCase c;
+        const uint32_t density = 1u + rng() % 6u;
+        for (uint32_t i = 0u; i < uint32_t(n * n); ++i)
+        {
+            if (rng() % 6u >= density)
+                continue;
+            if (rng() % 6u == 0u)
+                c.SetMarked(i % n, i / n, pick(roughness));
+            else
+                c.Set(i % n, i / n, rng() % 12u == 0u ? 0.0f : pick(depths), float(rng() % 100u) / 200.0f, float(rng() % 100u) / 200.0f, pick(roughness));
+            c.normal[i].v[1] = pick(tilt);
+            if (c.depth[i] == 0.0f || c.normal[i].v[2] == 0.499f)
+                c.reflection[i] = {};
+        }
+        const int cx = run % 4u == 0u ? int(rng() % n) : int(m), cy = run % 4u == 0u ? int(rng() % n) : int(m);
+        const uint32_t at = uint32_t(cy * n + cx);
+        c.SetMarked(uint32_t(cx), uint32_t(cy), pick(roughness));
+        c.normal[at].v[1] = pick(tilt);
+
+        const auto decode = [](const SsrFilterCase::Texel& t)
+        {
+            float x = t.v[0], y = t.v[1];
+            const float z = 1.0f - std::abs(x) - std::abs(y);
+            if (z < 0.0f)
+            {
+                const float ox = x;
+                x = (1.0f - std::abs(y)) * (x >= 0.0f ? 1.0f : -1.0f);
+                y = (1.0f - std::abs(ox)) * (y >= 0.0f ? 1.0f : -1.0f);
+            }
+            const float len = std::sqrt(x * x + y * y + z * z);
+            return std::array<float, 3>{ x / len, y / len, z / len };
+        };
+        const auto visible = [](float r)
+        {
+            const float t = std::clamp((r - 0.3f) / 0.2f, 0.0f, 1.0f);
+            return r < 0.5f && 1.0f - t * t * (3.0f - 2.0f * t) >= 0.01f;
+        };
+        struct Candidate { uint32_t i; float cost, depth; int distance; };
+        std::vector<Candidate> all;
+        const auto center3 = decode(c.normal[at]);
+        for (int y = std::max(cy - 2, 0); y <= std::min(cy + 2, n - 1); ++y)
+            for (int x = std::max(cx - 2, 0); x <= std::min(cx + 2, n - 1); ++x)
+            {
+                const uint32_t i = uint32_t(y * n + x);
+                const auto& nr = c.normal[i].v;
+                const auto d = decode(c.normal[i]);
+                const float facing = d[0] * center3[0] + d[1] * center3[1] + d[2] * center3[2];
+                if (nr[3] == 1.0f && visible(nr[2]) && c.depth[i] > 0.0f && facing > 0.9f)
+                    all.push_back({ i, 4.0f * (1.0f - facing) + std::abs(nr[2] - c.normal[at].v[2]), c.depth[i],
+                                    (x - cx) * (x - cx) + (y - cy) * (y - cy) });
+            }
+        if (!RunSsrFilterWarp(ctx, c, out))
+            return;
+        const auto& got = out[at].v;
+        if (all.empty() || !visible(c.normal[at].v[2]))
+        {
+            CHECK(ctx, got[0] == 0.0f && got[1] == 0.0f);
+            ++none;
+            continue;
+        }
+        float least = 1e9f, nearest = 0.0f;
+        for (const auto& a : all)
+            least = std::min(least, a.cost);
+        std::erase_if(all, [&](const Candidate& a) { return a.cost > least + 0.02f; });
+        for (const auto& a : all)
+            nearest = std::max(nearest, a.depth);
+        std::erase_if(all, [&](const Candidate& a) { return a.depth * 1.02f < nearest; });
+        int closest = 99;
+        for (const auto& a : all)
+            closest = std::min(closest, a.distance);
+        // Several can be equally close: one of them.
+        CHECK(ctx, std::any_of(all.begin(), all.end(), [&](const Candidate& a)
+            { return a.distance == closest && got[0] == out[a.i].v[0] && got[1] == out[a.i].v[1]; }));
+        ++taken;
+    }
+    CHECK(ctx, taken > 150u && none > 10u);
+
     // Pixels with a depth of their own keep their own reflection, whatever lies next
     // to them (FXC evaluates both sides of &&: the search must not run for them).
     SsrFilterCase own;
