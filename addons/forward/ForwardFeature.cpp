@@ -1479,11 +1479,20 @@ float4 main(PSInput IN) : SV_TARGET
                         BufferHandle   lastBoneBuffer   = BufferHandle::Invalid();
                         bool           boneSlotSet      = false;
 
+                        const bool countDraws = depthMode != SceneDepthMode::Prepass &&
+                            (list.passId == StandardRenderPasses::Opaque() ||
+                             list.passId == StandardRenderPasses::Transparent());
+                        SceneDrawCounts& drawCounts = runtime->sceneDraws;
+
                         for (const auto& item : list.items)
                         {
                             const size_t drawIndex = itemIndex++;
                             if (!item.hasGpuData())
+                            {
+                                if (countDraws)
+                                    ++drawCounts.skipped;
                                 continue;
+                            }
                             const bool culledItem = culling && (*cull->cullable)[drawIndex] != 0u;
                             if (culling && cull->onlyCullable && !culledItem)
                                 continue;
@@ -1558,6 +1567,8 @@ float4 main(PSInput IN) : SV_TARGET
                                     // als "gebunden" zu markieren.
                                     materialBound = false;
                                     lastMaterial  = MaterialHandle::Invalid();
+                                    if (countDraws)
+                                        ++drawCounts.skipped;
                                     if (profileOpaque)
                                         runtime->opaqueCpu.materialMs += std::chrono::duration<float, std::milli>(CpuClock::now() - materialStart).count();
                                     continue;
@@ -1574,6 +1585,8 @@ float4 main(PSInput IN) : SV_TARGET
                                     perObjectConstants);
                             }
 
+                            if (countDraws)
+                                ++drawCounts.drawn;
                             const auto drawStart = CpuClock::now();
                             if (profileOpaque)
                                 runtime->opaqueCpu.materialMs += std::chrono::duration<float, std::milli>(drawStart - materialStart).count();

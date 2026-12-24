@@ -43,6 +43,13 @@ bool BindSurfaceCacheForTracing(const rendergraph::RGExecContext& ec, SurfaceCac
                                 const FrameGraphRuntimeBindings& bindings, const SurfaceCacheWorldState& world,
                                 ShaderStageMask stage, uint32_t width, uint32_t height, bool withFarField,
                                 TracePurpose purpose = TracePurpose::IndirectLight);
+// The shader resources of the call above again, without transitions or uploads.
+// For a pass that opens its render pass after it: DX11 clears every shader
+// resource in BeginRenderPass, constants and samplers stay.
+void RebindSurfaceCacheForTracing(const rendergraph::RGExecContext& ec, const SurfaceCacheGpuResources& res,
+                                  const FrameGraphRuntimeBindings& bindings, const SurfaceCacheWorldState& world,
+                                  ShaderStageMask stage, bool withFarField,
+                                  TracePurpose purpose = TracePurpose::IndirectLight);
 void UnbindSurfaceCacheForTracing(const rendergraph::RGExecContext& ec, ShaderStageMask stage, bool withFarField);
 
 // Separate resources for consumers tracing without GI. Only the material

@@ -28,16 +28,18 @@ namespace engine::renderer::addons::radiance_cascades {
 namespace sc = surface_cache;
 using Res = RadianceCascadesResources;
 
+// Real branches in the ray traversal on DX11 (ShaderCompilerD3D.cpp).
+#define RC_FLOW "#define KROM_FXC_PREFER_FLOW_CONTROL 1\n"
 #define RC_KERNEL(define) "#define " define " 1\n#include \"radiance_cascades.hlsl\"\n"
 #define RC_KERNEL_MS(define) "#define " define " 1\n#define SC_APPLY_MSAA 1\n#include \"radiance_cascades.hlsl\"\n"
 const char* const kRadianceCascadesKernelHlsl[Res::kKernelCount] = {
     RC_KERNEL("RC_CLEAR"), RC_KERNEL("RC_MARK"), RC_KERNEL_MS("RC_MARK"), RC_KERNEL("RC_COUNT"), RC_KERNEL_MS("RC_COUNT"),
-    RC_KERNEL("RC_GATHER"), RC_KERNEL("RC_CHAIN"), RC_KERNEL("RC_CLEAR_BINS"), RC_KERNEL("RC_TRACE"), RC_KERNEL_MS("RC_TRACE"),
+    RC_KERNEL("RC_GATHER"), RC_KERNEL("RC_CHAIN"), RC_KERNEL("RC_CLEAR_BINS"), RC_FLOW RC_KERNEL("RC_TRACE"), RC_FLOW RC_KERNEL_MS("RC_TRACE"),
     RC_KERNEL("RC_ACCUMULATE"), RC_KERNEL("RC_MERGE"), RC_KERNEL("RC_IRRADIANCE"), RC_KERNEL("RC_EMITTERS"),
     RC_KERNEL("RC_EMISSIVE"), RC_KERNEL("RC_REDUCE"), RC_KERNEL("RC_EMITTER_POWER"), RC_KERNEL("RC_EMITTER_SELECT"),
     RC_KERNEL("RC_EMITTER_SORT"),
-    "#define KROM_SCENE_BVH_NO_ALPHA_TEST 1\n" RC_KERNEL("RC_TRACE"),
-    "#define KROM_SCENE_BVH_NO_ALPHA_TEST 1\n" RC_KERNEL_MS("RC_TRACE"),
+    RC_FLOW "#define KROM_SCENE_BVH_NO_ALPHA_TEST 1\n" RC_KERNEL("RC_TRACE"),
+    RC_FLOW "#define KROM_SCENE_BVH_NO_ALPHA_TEST 1\n" RC_KERNEL_MS("RC_TRACE"),
     RC_KERNEL("RC_ARGS"),
 };
 const char* const kRadianceCascadesKernelNames[Res::kKernelCount] = {

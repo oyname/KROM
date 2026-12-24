@@ -755,6 +755,7 @@ float MouseScrollDelta()
 #include "addons/editor/EditorFileHistory.hpp"
 #include "addons/editor/EditorThumbnailCache.hpp"
 #include "addons/editor/EditorThumbnailFraming.hpp"
+#include "addons/editor/EditorThumbnailRender.hpp"
 #include "addons/editor/EditorFeature.hpp"
 #include "addons/editor/EditorSerialization.hpp"
 #include "addons/editor/EditorMaterialLibrary.hpp"
@@ -3717,7 +3718,13 @@ int KromEditorApp::Run(IAppScene& scene)
         }
 
         // While shaders compile in the background, materials may be skipped:
-        // the thumbnail waits instead of being saved incomplete.
+        // the thumbnail waits instead of being saved incomplete. Its own variants
+        // are requested by this render, so the result is checked after the frame.
+        renderer::OffscreenRenderResult assetThumbnailResult{};
+        bool assetThumbnailRendered = false;
+        // Loading replaces objects and materials: build the preview again afterwards.
+        if (sceneLoading && m_activeAssetThumbnailRT.IsValid())
+            ReleaseActiveAssetThumbnail(renderer::addons::editor::AssetBrowserState::PreviewStatus::Queued);
         const bool shadersCompiling = m_renderLoop.GetRenderSystem().GetShaderRuntime().HasPendingShaderCompiles();
         if (!sceneLoading && !shadersCompiling && m_activeAssetThumbnailRT.IsValid() &&
             BuildAssetThumbnailRenderView(assetThumbnailView))
@@ -3731,20 +3738,8 @@ int KromEditorApp::Run(IAppScene& scene)
                 : TextureHandle::Invalid();
             request.viewportWidth = 160u;
             request.viewportHeight = 160u;
-
-            if (m_editorFrameCtx && m_editorFrameCtx->state.assetBrowser && !m_activeAssetThumbnailPath.empty())
-            {
-                const std::string key = PathToGenericUtf8(m_activeAssetThumbnailPath.lexically_normal());
-                auto& thumbnails = m_editorFrameCtx->state.assetBrowser->assetPreviewThumbnails;
-                if (auto it = thumbnails.find(key); it != thumbnails.end() &&
-                    it->second.status == renderer::addons::editor::AssetBrowserState::PreviewStatus::Rendering)
-                {
-                    it->second.status = renderer::addons::editor::AssetBrowserState::PreviewStatus::Ready;
-                    m_pendingThumbnailSaves.push_back(key);
-                }
-            }
-            m_activeAssetThumbnailRT = RenderTargetHandle::Invalid();
-            m_activeAssetThumbnailPath.clear();
+            request.result = &assetThumbnailResult;
+            assetThumbnailRendered = true;
         }
 
         measureAppCpu(2);
@@ -3920,6 +3915,8 @@ int KromEditorApp::Run(IAppScene& scene)
             return -5;
         }
 #ifdef KROM_EDITOR_HAS_IMGUI
+        if (assetThumbnailRendered)
+            FinishAssetThumbnailRender(assetThumbnailResult);
         if (m_probeCapture && m_probeCapture->IsActive())
         {
             renderer::RenderSystem& probeRenderSystem = m_renderLoop.GetRenderSystem();
@@ -5603,6 +5600,57 @@ bool KromEditorApp::BuildPrefabPreviewRenderView(renderer::RenderView& outView) 
     return true;
 }
 
+void KromEditorApp::ReleaseActiveAssetThumbnail(
+    renderer::addons::editor::AssetBrowserState::PreviewStatus status)
+{
+    using renderer::addons::editor::AssetBrowserState;
+    auto& thumbnails = m_assetBrowserState.assetPreviewThumbnails;
+    if (const auto it = thumbnails.find(PathToGenericUtf8(m_activeAssetThumbnailPath));
+        it != thumbnails.end() && it->second.status == AssetBrowserState::PreviewStatus::Rendering)
+    {
+        it->second.status = status;
+    }
+    m_activeAssetThumbnailRT = RenderTargetHandle::Invalid();
+    m_activeAssetThumbnailPath.clear();
+}
+
+void KromEditorApp::FinishAssetThumbnailRender(const renderer::OffscreenRenderResult& result)
+{
+    using namespace renderer::addons::editor;
+    using Status = AssetBrowserState::PreviewStatus;
+    const std::string key = PathToGenericUtf8(m_activeAssetThumbnailPath);
+    const auto it = m_assetBrowserState.assetPreviewThumbnails.find(key);
+    // The UI runs inside the frame: a changed file is already queued again.
+    if (it == m_assetBrowserState.assetPreviewThumbnails.end() || it->second.status != Status::Rendering)
+    {
+        ReleaseActiveAssetThumbnail(Status::Queued);
+        return;
+    }
+
+    const bool expectsObjects = std::any_of(
+        m_assetThumbnailEntities.begin(), m_assetThumbnailEntities.end(), [this](EntityID entity) {
+            const auto* mesh = m_world->IsAlive(entity) ? std::as_const(*m_world).Get<MeshComponent>(entity) : nullptr;
+            return mesh && (mesh->mesh.IsValid() || !mesh->meshAssetPath.empty());
+        });
+    switch (EvaluateThumbnailRender(result, expectsObjects, it->second.incompleteRenders))
+    {
+    case ThumbnailOutcome::Retry:
+        return;   // stays active
+    case ThumbnailOutcome::Complete:
+        m_pendingThumbnailSaves.push_back(key);
+        ReleaseActiveAssetThumbnail(Status::Ready);
+        return;
+    case ThumbnailOutcome::Incomplete:
+        Debug::LogWarning("KromEditorApp.cpp: thumbnail of '%s' misses parts and is not saved", key.c_str());
+        ReleaseActiveAssetThumbnail(Status::Ready);
+        return;
+    case ThumbnailOutcome::Failed:
+        Debug::LogWarning("KromEditorApp.cpp: thumbnail of '%s' cannot be drawn", key.c_str());
+        ReleaseActiveAssetThumbnail(Status::Failed);
+        return;
+    }
+}
+
 void KromEditorApp::ProcessAssetThumbnailQueue()
 {
     if (!m_world || !m_editorFrameCtx || !m_editorFrameCtx->state.assetBrowser)
@@ -5617,7 +5665,8 @@ void KromEditorApp::ProcessAssetThumbnailQueue()
         std::error_code ec;
         const std::filesystem::path rel =
             std::filesystem::relative(PathFromUtf8(key), m_projectRoot / "Assets", ec);
-        return (ec || rel.empty()) ? std::string{} : PathToGenericUtf8(rel);
+        // Outside: an image of the project that was open before.
+        return (ec || rel.empty() || *rel.begin() == "..") ? std::string{} : PathToGenericUtf8(rel);
     };
 
     // Im letzten Frame gerenderte Vorschaubilder zuruecklesen und speichern
@@ -5636,7 +5685,9 @@ void KromEditorApp::ProcessAssetThumbnailQueue()
             uint32_t width = 0u;
             uint32_t height = 0u;
             const std::string rel = assetRelPath(key);
-            if (!rel.empty() && cacheDevice->ReadTexturePixels(it->second.gpuTexture, pixels, width, height))
+            std::error_code existsEc; // deleted meanwhile: its cached image is gone too
+            if (!rel.empty() && std::filesystem::exists(PathFromUtf8(key), existsEc) &&
+                cacheDevice->ReadTexturePixels(it->second.gpuTexture, pixels, width, height))
             {
                 const std::vector<uint8_t> small = DownscaleRgba(pixels, width, height, 2u);
                 SaveCachedThumbnail(m_projectRoot, rel, it->second.fileStamp, width / 2u, height / 2u, small);
@@ -5680,6 +5731,25 @@ void KromEditorApp::ProcessAssetThumbnailQueue()
         }
     }
 
+    // One image at a time: the active one keeps its place until its shaders are
+    // compiled and it was drawn completely.
+    if (m_activeAssetThumbnailRT.IsValid())
+    {
+        const auto active = browser.assetPreviewThumbnails.find(PathToGenericUtf8(m_activeAssetThumbnailPath));
+        const bool wanted = active != browser.assetPreviewThumbnails.end() &&
+                            active->second.status == AssetBrowserState::PreviewStatus::Rendering;
+        std::error_code ec;
+        const bool exists = std::filesystem::exists(m_activeAssetThumbnailPath, ec);
+        // Scene and project changes can remove the preview objects.
+        const bool alive = std::all_of(m_assetThumbnailEntities.begin(), m_assetThumbnailEntities.end(),
+                                       [this](EntityID entity) { return m_world->IsAlive(entity); });
+        if (wanted && exists && alive)
+            return;
+        // Empty: queued again when the browser shows the file again (undo of a delete).
+        ReleaseActiveAssetThumbnail(exists ? AssetBrowserState::PreviewStatus::Queued
+                                           : AssetBrowserState::PreviewStatus::Empty);
+    }
+
     auto queuedIt = browser.assetPreviewThumbnails.end();
     for (auto it = browser.assetPreviewThumbnails.begin(); it != browser.assetPreviewThumbnails.end(); ++it)
     {
@@ -5696,16 +5766,15 @@ void KromEditorApp::ProcessAssetThumbnailQueue()
         if (entity.IsValid() && m_world->IsAlive(entity))
             m_world->DestroyEntity(entity);
     m_assetThumbnailEntities.clear();
-    m_activeAssetThumbnailRT = RenderTargetHandle::Invalid();
-    m_activeAssetThumbnailPath.clear();
 
     AssetBrowserState::AssetPreviewThumbnail& thumb = queuedIt->second;
     const std::filesystem::path path = PathFromUtf8(queuedIt->first);
     if (!std::filesystem::exists(path))
     {
-        thumb.status = AssetBrowserState::PreviewStatus::Failed;
+        thumb.status = AssetBrowserState::PreviewStatus::Empty;
         return;
     }
+    thumb.incompleteRenders = 0u;
 
     renderer::IDevice* device = m_renderLoop.GetRenderSystem().GetDevice();
     if (!device || !m_editorFrameCtx->editorTextureId)
@@ -5906,6 +5975,7 @@ void KromEditorApp::ProcessAssetThumbnailQueue()
     if (previewRoot.IsValid())
     {
         m_transformSystem.Update(*m_world);
+        UploadSkinning();   // rest pose of the new entities, needed to frame skinned meshes
         const auto* root = std::as_const(*m_world).Get<WorldTransformComponent>(previewRoot);
         FitAssetThumbnailCamera(*m_world, m_assetRegistry, m_assetThumbnailEntities,
                                 root ? root->position : math::Vec3{},

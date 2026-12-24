@@ -79,6 +79,23 @@ struct SsrGpuResources
     enum RayVariant : uint32_t { MaterialOnly, Cached, CachedOpaque, RayVariantCount };
     ShaderHandle   psRay[RayVariantCount]{};
     PipelineHandle pipelineRay[RayVariantCount]{};
+    // Compute path of the ray mode (Vulkan): RayReset clears the list and its dispatch
+    // arguments, RayList lists the pixels that need a ray, RayTrace (psRay and
+    // pipelineRay then hold these) traces them in full groups, and a fullscreen pass
+    // copies the results to SsrReflection. The same rays and results as the fragment
+    // shaders. The buffers take 12 bytes per pixel, made when the mode is first used.
+    enum RayKernel : uint32_t { RayReset, RayList, RayTrace };
+    bool           rayCompute = false;
+    ShaderHandle   csRayReset;
+    ShaderHandle   csRayList;
+    ShaderHandle   psRayOutput;
+    PipelineHandle pipelineRayReset;
+    PipelineHandle pipelineRayList;
+    PipelineHandle pipelineRayOutput;
+    BufferHandle   rayResult;
+    BufferHandle   rayList;
+    BufferHandle   rayArgs;
+    uint64_t       rayPixels = 0u;
     std::shared_ptr<scene_bvh::SceneBvhResources> scene;
     std::shared_ptr<surface_cache::SurfaceCacheGpuResources> cache;
     std::shared_ptr<surface_cache::SurfaceCacheGpuResources> materialOnly;
@@ -102,6 +119,8 @@ void DestroySsrResources(IDevice& device, SsrGpuResources& res);
 // Source of the SsrTrace fragment shader of a mode (tests compile all).
 [[nodiscard]] const std::string& SsrTraceShaderSource(
     SsrTraceMode mode, SsrGpuResources::RayVariant variant = SsrGpuResources::Cached);
+// Source of a compute shader of the ray mode (variant: RayTrace only).
+[[nodiscard]] std::string SsrRayComputeSource(SsrGpuResources::RayKernel kernel, SsrGpuResources::RayVariant variant);
 
 class SsrPass final : public IFramePass
 {

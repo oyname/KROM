@@ -460,8 +460,13 @@ void TestSsrTraceShadersCompile(test::TestContext& ctx)
     using engine::renderer::addons::ssr::SsrTraceMode;
     const bool dxc = !FindShaderTool(ShaderTool::Dxc).path.empty();
     using Resources = engine::renderer::addons::ssr::SsrGpuResources;
-    struct Variant { SsrTraceMode mode; Resources::RayVariant rays; const char* name; };
+    struct Variant { SsrTraceMode mode; Resources::RayVariant rays; const char* name; int kernel = -1; };
     for (const auto& variant : {
+        Variant{SsrTraceMode::RayTraced, Resources::MaterialOnly, "ssr_ray_reset.cs", Resources::RayReset},
+        Variant{SsrTraceMode::RayTraced, Resources::MaterialOnly, "ssr_ray_list.cs", Resources::RayList},
+        Variant{SsrTraceMode::RayTraced, Resources::MaterialOnly, "reflection.cs", Resources::RayTrace},
+        Variant{SsrTraceMode::RayTraced, Resources::Cached, "reflection_cache.cs", Resources::RayTrace},
+        Variant{SsrTraceMode::RayTraced, Resources::CachedOpaque, "reflection_cache_opaque.cs", Resources::RayTrace},
         Variant{SsrTraceMode::Linear, Resources::MaterialOnly, "ssr_trace.ps"},
         Variant{SsrTraceMode::HiZ, Resources::MaterialOnly, "ssr_trace_hiz.ps"},
         Variant{SsrTraceMode::RayTraced, Resources::MaterialOnly, "reflection.ps"},
@@ -470,10 +475,12 @@ void TestSsrTraceShadersCompile(test::TestContext& ctx)
     {
         assets::ShaderAsset shader{};
         shader.debugName = variant.name;
-        shader.stage = assets::ShaderStage::Fragment;
+        shader.stage = variant.kernel < 0 ? assets::ShaderStage::Fragment : assets::ShaderStage::Compute;
         shader.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
         shader.entryPoint = "main";
-        shader.sourceCode = engine::renderer::addons::ssr::SsrTraceShaderSource(variant.mode, variant.rays);
+        shader.sourceCode = variant.kernel < 0
+            ? engine::renderer::addons::ssr::SsrTraceShaderSource(variant.mode, variant.rays)
+            : engine::renderer::addons::ssr::SsrRayComputeSource(static_cast<Resources::RayKernel>(variant.kernel), variant.rays);
         std::vector<assets::ShaderTargetProfile> targets;
         if (dxc)
             targets.push_back(assets::ShaderTargetProfile::Vulkan_SPIRV);

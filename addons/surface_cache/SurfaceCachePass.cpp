@@ -645,7 +645,9 @@ bool EnsureGrid(IDevice& device, SurfaceCacheGrid& g)
 
 // Far field of ScFarFieldIrradiance (surface_cache_common.hlsl): IBL irradiance
 // (needs the sampler) and the local probes. Returns kSurfaceCacheFlag* bits.
-uint32_t BindFarField(ICommandList& cmd, const FrameGraphRuntimeBindings& bindings, ShaderStageMask stage)
+// transition false: inside a render pass, after a first call has made the transition.
+uint32_t BindFarField(ICommandList& cmd, const FrameGraphRuntimeBindings& bindings, ShaderStageMask stage,
+                      bool transition = true)
 {
     uint32_t flags = 0u;
     if (bindings.material.shaderRuntime)
@@ -662,7 +664,8 @@ uint32_t BindFarField(ICommandList& cmd, const FrameGraphRuntimeBindings& bindin
         for (uint32_t i = 0u; i < scene->textureCount; ++i)
             if (scene->textures[i].slot == TexSlots::FeatureTexture && scene->textures[i].texture.IsValid())
             {
-                cmd.TransitionResource(scene->textures[i].texture, ResourceState::Unknown, ResourceState::ShaderRead);
+                if (transition)
+                    cmd.TransitionResource(scene->textures[i].texture, ResourceState::Unknown, ResourceState::ShaderRead);
                 cmd.SetShaderResource(TexSlots::FeatureTexture, scene->textures[i].texture, stage);
                 flags |= kSurfaceCacheFlagProbes;
             }
@@ -1114,6 +1117,26 @@ bool PrepareTraceMaterials(const rendergraph::RGExecContext& ec, SurfaceCacheGpu
     return res.materials.buffer.IsValid();
 }
 
+static void BindTraceBuffers(ICommandList& cmd, const SurfaceCacheGpuResources& res, const SurfaceCacheWorldState& world,
+                             ShaderStageMask stage, TracePurpose purpose)
+{
+    scene_bvh::BindSceneBvh(cmd, purpose == TracePurpose::Reflections ? world.scene->gpu : world.scene->GiGpu(), stage);
+    cmd.SetShaderResource(kMaterialsSlot, res.materials.buffer, stage);
+    cmd.SetShaderResource(kApplyKeysSlot, world.grid.keys, stage);
+    cmd.SetShaderResource(kApplyCellASlot, world.grid.cellA, stage);
+    cmd.SetShaderResource(kApplyCellBSlot, world.grid.cellB, stage);
+    cmd.SetShaderResource(kApplyAccumSlot, world.grid.accum, stage);
+}
+
+void RebindSurfaceCacheForTracing(const rendergraph::RGExecContext& ec, const SurfaceCacheGpuResources& res,
+                                  const FrameGraphRuntimeBindings& bindings, const SurfaceCacheWorldState& world,
+                                  ShaderStageMask stage, bool withFarField, TracePurpose purpose)
+{
+    if (withFarField)
+        BindFarField(*ec.cmd, bindings, stage, false);
+    BindTraceBuffers(*ec.cmd, res, world, stage, purpose);
+}
+
 bool BindSurfaceCacheForTracing(const rendergraph::RGExecContext& ec, SurfaceCacheGpuResources& res,
                                 const FrameGraphRuntimeBindings& bindings, const SurfaceCacheWorldState& world,
                                 ShaderStageMask stage, uint32_t width, uint32_t height, bool withFarField,
@@ -1130,12 +1153,7 @@ bool BindSurfaceCacheForTracing(const rendergraph::RGExecContext& ec, SurfaceCac
         return false;
     cmd.SetConstantBuffer(CBSlots::PerFrame, bindings.resources.perFrameCB, stage);
     cmd.SetConstantBuffer(CBSlots::PerPass, cb, stage);
-    scene_bvh::BindSceneBvh(cmd, scene, stage);
-    cmd.SetShaderResource(kMaterialsSlot, res.materials.buffer, stage);
-    cmd.SetShaderResource(kApplyKeysSlot, world.grid.keys, stage);
-    cmd.SetShaderResource(kApplyCellASlot, world.grid.cellA, stage);
-    cmd.SetShaderResource(kApplyCellBSlot, world.grid.cellB, stage);
-    cmd.SetShaderResource(kApplyAccumSlot, world.grid.accum, stage);
+    BindTraceBuffers(cmd, res, world, stage, purpose);
     return true;
 }
 

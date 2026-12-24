@@ -82,6 +82,14 @@ struct OpaqueCpuTimings
     uint32_t draws = 0u;
 };
 
+// Opaque and transparent items of a view: submitted, or left out because their
+// material (shader still compiling or failed) or their mesh is not on the GPU.
+struct SceneDrawCounts
+{
+    uint32_t drawn = 0u;
+    uint32_t skipped = 0u;
+};
+
 // Shadow pass: draw items actually submitted over all shadow views and the
 // items skipped by per-view caster culling (a merged instanced draw counts once).
 struct ShadowDrawStats
@@ -132,6 +140,7 @@ struct RenderStats
     std::array<RenderPassTiming, 3> slowestPasses{};
     OpaqueCpuTimings opaqueCpu{};
     ShadowDrawStats shadowPass{};
+    SceneDrawCounts sceneDraws{};
     float executeSubmitMs = 0.0f;
     float executePresentMs = 0.0f;
     float backendBeginFrameMs = 0.0f;
