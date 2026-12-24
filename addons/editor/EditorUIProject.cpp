@@ -3100,6 +3100,10 @@ static void DrawEditorViewportSettings(EditorFrameContext& ctx)
         value_ui::SliderFloat(LocalizedLabel("settings.mouse_sensitivity").c_str(), &preferences.mouseSensitivity, .1f, 4.f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
         value_ui::Checkbox(LocalizedLabel("settings.invert_mouse_y").c_str(), &preferences.invertMouseY);
         value_ui::SliderFloat(LocalizedLabel("settings.gizmo_size").c_str(), &preferences.gizmoScale, .5f, 2.f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+        const char* tooltipModes[] = {Translate("settings.tooltips_always"), Translate("settings.tooltips_key"),
+                                      Translate("settings.tooltips_off")};
+        value_ui::Segmented(LocalizedLabel("settings.tooltips").c_str(), &preferences.tooltipMode, tooltipModes, IM_ARRAYSIZE(tooltipModes));
+        SettingsHint("settings.tooltips_tip");
     });
 }
 

@@ -2127,6 +2127,7 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
                     ini.clear();
                 }
                 ImGui::NewFrame();
+                renderer::addons::editor::theme::UpdateTooltipVisibility();
             };
             editorCbs.renderDrawData = [this](renderer::ICommandList&) {
                 ImGui::Render();
@@ -2238,6 +2239,7 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
                     ini.clear();
                 }
                 ImGui::NewFrame();
+                renderer::addons::editor::theme::UpdateTooltipVisibility();
             };
             editorCbs.renderDrawData = [this](renderer::ICommandList& cmd) {
                 ImGui::Render();
