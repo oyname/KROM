@@ -37,6 +37,41 @@ float FiniteOrZero(float value) noexcept
     return std::isfinite(value) ? value : 0.f;
 }
 
+// Smooth noise in about -1..1: a random value per whole coordinate, blended.
+float SmoothNoise(float x, float y, float z, uint32_t channel) noexcept
+{
+    const float fx = std::floor(x), fy = std::floor(y), fz = std::floor(z);
+    const auto ix = static_cast<int32_t>(fx), iy = static_cast<int32_t>(fy), iz = static_cast<int32_t>(fz);
+    const auto value = [&](int32_t dx, int32_t dy, int32_t dz) {
+        uint32_t h = static_cast<uint32_t>(ix + dx) * 0x8DA6B343u ^ static_cast<uint32_t>(iy + dy) * 0xD8163841u ^
+                     static_cast<uint32_t>(iz + dz) * 0xCB1AB31Fu ^ channel * 0x9E3779B9u;
+        h = (h ^ (h >> 15u)) * 0x2C1B3C6Du;
+        h = (h ^ (h >> 12u)) * 0x297A2D39u;
+        h ^= h >> 15u;
+        return static_cast<float>(h >> 8u) * (2.f / 16777216.f) - 1.f;
+    };
+    const auto ease = [](float t) { return t * t * t * (t * (t * 6.f - 15.f) + 10.f); };
+    const auto mix = [](float a, float b, float t) { return a + (b - a) * t; };
+    const float u = ease(x - fx), v = ease(y - fy), w = ease(z - fz);
+    return mix(mix(mix(value(0, 0, 0), value(1, 0, 0), u), mix(value(0, 1, 0), value(1, 1, 0), u), v),
+               mix(mix(value(0, 0, 1), value(1, 0, 1), u), mix(value(0, 1, 1), value(1, 1, 1), u), v), w);
+}
+
+// The swerve of a particle at this place and age, meters per second.
+math::Vec3 ParticleNoise(const ParticleEmitterComponent& p, const math::Vec3& position, float age) noexcept
+{
+    const float strength = FiniteOrZero(p.noiseStrength);
+    if (strength <= 0.f)
+        return {};
+    const math::Vec3 at = position * std::max(FiniteOrZero(p.noiseFrequency), 0.f);
+    const float flow = age * FiniteOrZero(p.noiseScroll);
+    constexpr float kLimit = 1e6f;   // whole numbers beyond have no steps in between
+    if (!(std::fabs(at.x) < kLimit && std::fabs(at.y) < kLimit && std::fabs(at.z) < kLimit && std::fabs(flow) < kLimit))
+        return {};
+    return math::Vec3{SmoothNoise(at.x, at.y + flow, at.z, 1u), SmoothNoise(at.x, at.y, at.z + flow, 2u),
+                      SmoothNoise(at.x + flow, at.y, at.z, 3u)} * strength;
+}
+
 uint32_t NextSystemID() noexcept
 {
     static std::atomic<uint64_t> next{1u};
@@ -297,27 +332,30 @@ std::optional<uint32_t> ParticleSystem::GetParticleFrame(ParticleID id) const
     return slot ? std::optional<uint32_t>(slot->pool->particles[slot->index].frame) : std::nullopt;
 }
 
-void ParticleSystem::UpdateFrame(Particle& p)
+ParticleFramePosition ParticleSystem::FramePosition(const Particle& p)
 {
     switch (p.frameMode)
     {
     case FrameMode::Emitter:
     {
         const auto& settings = p.look->animation;
-        p.frame = ResolveParticleFrame(settings.mode, settings.first, settings.last, settings.fps,
+        return ResolveParticleFramePosition(settings.mode, settings.first, settings.last, settings.fps,
             settings.loop, p.animTime, p.lifetime, p.look->FrameCount(), p.randomFrameIndex);
-        break;
     }
     case FrameMode::Rate:
-        p.frame = ResolveParticleFrame(ParticleFrameAnimation::Rate, p.firstFrame, p.lastFrame, p.fps,
+        return ResolveParticleFramePosition(ParticleFrameAnimation::Rate, p.firstFrame, p.lastFrame, p.fps,
             p.loop, p.animTime, p.animLength, p.look->FrameCount());
-        break;
     case FrameMode::OverLifetime:
-        p.frame = ResolveParticleFrame(ParticleFrameAnimation::OverLifetime, p.firstFrame, p.lastFrame, 0.,
+        return ResolveParticleFramePosition(ParticleFrameAnimation::OverLifetime, p.firstFrame, p.lastFrame, 0.,
             false, p.animTime, p.animLength, p.look->FrameCount());
-        break;
     default: break;
     }
+    return {p.frame, p.frame, 0.f};
+}
+
+void ParticleSystem::UpdateFrame(Particle& p)
+{
+    p.frame = FramePosition(p).frame;
 }
 
 math::Vec2 ParticleSystem::ParticleSize(const Particle& particle, const ParticleEmitterComponent& params)
@@ -376,6 +414,7 @@ void ParticleSystem::Restart(EntityID entity)
     ClearPool(state);
     state.emitAccumulator = 0.f;
     state.time = 0.f;
+    state.waited = 0.f;
     state.burstDone = false;
 }
 
@@ -695,7 +734,8 @@ void ParticleSystem::Simulate(EmitterState& state, float dt, size_t firstParticl
         const float speed = speedCurve
             ? std::max(0.f, EvaluateParticleCurve(p.speedOverLifetime, std::clamp(particle.age / particle.lifetime, 0.f, 1.f), 1.f))
             : 1.f;
-        particle.position = particle.position + particle.velocity * (dt * speed);
+        const math::Vec3 swerve = ParticleNoise(p, particle.position, particle.age);
+        particle.position = particle.position + particle.velocity * (dt * speed) + swerve * dt;
 
         if (p.collideWithFloor)
         {
@@ -770,7 +810,19 @@ void ParticleSystem::Update(const ecs::World& world, float dt,
         }
 
         if (!prewarm)
-            Emit(state, transform, dt);
+        {
+            float step = dt;
+            if (const float delay = emitter.EffectiveStartDelay(); state.waited < delay)
+            {
+                constexpr float kTolerance = 1e-4f;   // sums of time steps
+                state.waited += dt;
+                if (state.waited + kTolerance < delay)
+                    return;
+                step = std::clamp(state.waited - delay, 0.f, dt);
+                state.waited = delay;
+            }
+            Emit(state, transform, step);
+        }
     });
 
     for (auto it = m_emitters.begin(); it != m_emitters.end();)
@@ -791,6 +843,28 @@ void ParticleSystem::Update(const ecs::World& world, float dt,
     m_detached.erase(std::remove_if(m_detached.begin(), m_detached.end(),
                                     [](const auto& state) { return state->particles.empty(); }),
                      m_detached.end());
+}
+
+// Where Simulate(step) takes the particle, `ahead` seconds of it. false = it has died.
+bool ParticleSystem::MoveIntoStep(Particle& particle, const EmitterState& state, float ahead, float step)
+{
+    const ParticleEmitterComponent& p = state.params;
+    if (particle.age + ahead >= particle.lifetime)
+        return false;
+    if (particle.motion)
+    {
+        const math::Vec3 velocity = (particle.velocity + p.gravity * step) * std::max(0.f, 1.f - p.drag * step);
+        const float speed = std::max(0.f, EvaluateParticleCurve(p.speedOverLifetime,
+            std::clamp((particle.age + step) / particle.lifetime, 0.f, 1.f), 1.f));
+        particle.position += (velocity * speed + ParticleNoise(p, particle.position, particle.age + step)) * ahead;
+    }
+    particle.age += ahead;
+    if (!particle.paused)
+        particle.animTime += ahead;
+    UpdateFrame(particle);
+    if (particle.motion && p.collideWithFloor)
+        particle.position.y = std::max(particle.position.y, state.floorY + FloorOffset(particle, p));
+    return true;
 }
 
 void ParticleSystem::CollectBillboards(const math::Vec3& cameraPosition,
@@ -820,8 +894,16 @@ void ParticleSystem::CollectBillboards(const math::Vec3& cameraPosition,
         const float rotationSpeedRandom = FiniteOrZero(p.rotationSpeedRandom) * kRadians;
         const float stretch = std::max(FiniteOrZero(p.velocityStretch), 0.f);
         const float softDistance = std::max(FiniteOrZero(p.softDistance), 0.f);
-        for (const Particle& particle : state.particles)
+        for (const Particle& simulated : state.particles)
         {
+            Particle moved;
+            if (m_pictureAhead > 0.f)
+            {
+                moved = simulated;
+                if (!MoveIntoStep(moved, state, m_pictureAhead, m_pictureStep))
+                    continue;
+            }
+            const Particle& particle = m_pictureAhead > 0.f ? moved : simulated;
             const float t = std::clamp(particle.age / particle.lifetime, 0.f, 1.f);
             ParticleBillboard billboard{};
             billboard.position = particle.position;
@@ -855,18 +937,28 @@ void ParticleSystem::CollectBillboards(const math::Vec3& cameraPosition,
             {
                 // The way flown per second, as Simulate moves the particle.
                 const float speed = std::max(0.f, EvaluateParticleCurve(p.speedOverLifetime, t, 1.f));
-                billboard.stretch = particle.velocity * (speed * stretch);
+                billboard.stretch = (particle.velocity * speed + ParticleNoise(p, particle.position, particle.age)) * stretch;
             }
             billboard.frame = particle.frame;
+            if (p.frameBlend)
+                if (const ParticleFramePosition position = FramePosition(particle); position.frame == particle.frame)
+                {
+                    billboard.nextFrame = position.next;
+                    billboard.frameBlend = position.blend;
+                }
             billboard.texture = particle.look->texture.empty() ? nullptr : &particle.look->texture;
             if (particle.look->frames.empty())
             {
                 const uint32_t columns = particle.look->columns;
                 const float frameW = 1.f / float(columns);
                 const float frameH = 1.f / float(particle.look->rows);
-                const float u0 = float(particle.frame % columns) * frameW;
-                const float v0 = float(particle.frame / columns) * frameH;
-                billboard.uvRect = math::Vec4{u0, v0, u0 + frameW, v0 + frameH};
+                const auto cell = [&](uint32_t frame) {
+                    const float u0 = float(frame % columns) * frameW;
+                    const float v0 = float(frame / columns) * frameH;
+                    return math::Vec4{u0, v0, u0 + frameW, v0 + frameH};
+                };
+                billboard.uvRect = cell(particle.frame);
+                billboard.nextUvRect = cell(billboard.nextFrame);
                 billboard.gridAspect = particle.sizeOverride.x <= 0.f;
             }
             else

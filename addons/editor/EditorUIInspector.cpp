@@ -4421,6 +4421,9 @@ static void DrawEmitterFrameAnimation(ParticleEmitterComponent& emitter)
         DrawParticleRate(emitter.frameFps, emitter.frameLoop);
         value_ui::Checkbox(TranslateLabel("particles.random_start", "Random Start##random_start").c_str(), &emitter.frameRandomStart);
     }
+    // Clips of single particles can play in every mode, so the row stays.
+    value_ui::Checkbox(TranslateLabel("particles.frame_blend", "Smooth Frames##frame_blend").c_str(), &emitter.frameBlend);
+    value_ui::RowHint(Translate("particles.frame_blend_tip"), ICON_LC_INFO);
     ImGui::PopID();
 }
 
@@ -5017,6 +5020,11 @@ static void DrawParticleEmitterSection(EditorFrameContext& ctx, EntityID entity,
         ImGui::SetTooltip(emitter->looping
             ? Translate("particles.loop_duration_tip")
             : Translate("particles.duration_tip"));
+    ImGui::BeginDisabled(emitter->looping && emitter->prewarm);
+    value_ui::DragFloat(TranslateLabel("particles.start_delay", "Start Delay (s)##pe_delay").c_str(), &emitter->startDelay, 0.01f, 0.f, 600.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("%s", Translate("particles.start_delay_tip"));
+    ImGui::EndDisabled();
     // The playback action: full width under the playback rows (rule 4).
     const std::string restartLabel = std::string(ICON_LC_REFRESH_CW "  ") + Translate("common.restart") + "##pe_restart";
     ImGui::BeginDisabled(!ctx.restartParticleEmitter);
@@ -5074,6 +5082,16 @@ static void DrawParticleEmitterSection(EditorFrameContext& ctx, EntityID entity,
     value_ui::DragFloat3(TranslateLabel("particles.velocity_random", "Geschw.-Zufall (+/-)##pe_velrand").c_str(), &emitter->velocityRandom.x, 0.05f, 0.f, 1000.f, "%.2f");
     value_ui::DragFloat3(TranslateLabel("particles.gravity", "Schwerkraft##pe_gravity").c_str(), &emitter->gravity.x, 0.05f, -1000.f, 1000.f, "%.2f");
     value_ui::DragFloat(TranslateLabel("particles.drag", "Luftwiderstand##pe_drag").c_str(), &emitter->drag, 0.01f, 0.f, 50.f, "%.2f");
+    value_ui::DragFloat(TranslateLabel("particles.noise", "Turbulence##pe_noise").c_str(), &emitter->noiseStrength, 0.02f, 0.f, 1000.f, "%.2f m/s", ImGuiSliderFlags_AlwaysClamp);
+    value_ui::RowHint(Translate("particles.noise_tip"), ICON_LC_INFO);
+    ImGui::BeginDisabled(emitter->noiseStrength <= 0.f);
+    value_ui::DragFloat(TranslateLabel("particles.noise_frequency", "Swerves per m##pe_noisefreq").c_str(), &emitter->noiseFrequency, 0.01f, 0.f, 100.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("%s", Translate("particles.noise_frequency_tip"));
+    value_ui::DragFloat(TranslateLabel("particles.noise_scroll", "Flow##pe_noisescroll").c_str(), &emitter->noiseScroll, 0.01f, 0.f, 100.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("%s", Translate("particles.noise_scroll_tip"));
+    ImGui::EndDisabled();
     value_ui::Checkbox(TranslateLabel("particles.local_space", "Follow Emitter##pe_local").c_str(), &emitter->localSpace);
     value_ui::RowHint(Translate("particles.local_space_tip"), ICON_LC_INFO);
     discreteEdit |= DrawParticleCurve(Translate("particles.speed_curve"), "pe_speed_curve", emitter->speedOverLifetime, 0.f, 2.f, "%.2fx",

@@ -52,6 +52,7 @@ struct ParticleVertex
     math::Vec3 normal{0.f, 0.f, 1.f};      // bent over the image like a ball
     math::Vec4 particle{};                 // age, random number, soft distance, 1 = lit
     float texU = 0.f, texV = 0.f;          // 0..1 over the whole image, for materials
+    float nextU = 0.f, nextV = 0.f, frameBlend = 0.f;   // place in the next frame, share of it
 };
 
 // Converts one billboard to geometry, including atlas clipping, without a GPU.

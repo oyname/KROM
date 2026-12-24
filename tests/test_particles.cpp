@@ -1679,6 +1679,11 @@ void TestLookSerialization(test::TestContext& ctx)
     e.localSpace = true;
     e.softDistance = 0.4f;
     e.lit = true;
+    e.startDelay = 0.3f;
+    e.frameBlend = true;
+    e.noiseStrength = 1.5f;
+    e.noiseFrequency = 2.f;
+    e.noiseScroll = 0.25f;
     e.materialPath = "Materials/Rauch.mat";
     for (const auto blend : {ParticleBlendMode::Alpha, ParticleBlendMode::Additive, ParticleBlendMode::Premultiplied,
                              ParticleBlendMode::Multiply})
@@ -1802,6 +1807,160 @@ void TestMaterialDescription(test::TestContext& ctx)
     CHECK(ctx, textures.size() == 1u && textures[0].slot == 0u && asked == std::vector<std::string>{"Textures/a.png"});
 }
 
+void TestFrameBlending(test::TestContext& ctx)
+{
+    using enum ParticleFrameAnimation;
+    const auto is = [](const ParticleFramePosition& p, uint32_t frame, uint32_t next, float blend) {
+        return p.frame == frame && p.next == next && Near(p.blend, blend);
+    };
+    CHECK(ctx, is(ResolveParticleFramePosition(OverLifetime, 0u, 3u, 0., false, 0.375, 1., 4u), 1u, 2u, 0.5f));
+    CHECK(ctx, is(ResolveParticleFramePosition(OverLifetime, 0u, 3u, 0., false, 0.9, 1., 4u), 3u, 3u, 0.f));
+    CHECK(ctx, is(ResolveParticleFramePosition(OverLifetime, 3u, 0u, 0., false, 0.375, 1., 4u), 2u, 1u, 0.5f));
+    CHECK(ctx, is(ResolveParticleFramePosition(Rate, 0u, 3u, 10., true, 0.375, 1., 4u), 3u, 0u, 0.75f));
+    CHECK(ctx, is(ResolveParticleFramePosition(Rate, 0u, 3u, 10., false, 0.375, 1., 4u), 3u, 3u, 0.f));
+    CHECK(ctx, ResolveParticleFramePosition(Fixed, 2u, 3u, 10., true, 0.375, 1., 4u).blend == 0.f);
+    CHECK(ctx, is(ResolveParticleFramePosition(Rate, 1u, 3u, 10., true, std::numeric_limits<double>::quiet_NaN(), 1., 4u), 1u, 1u, 0.f));
+
+    // The quad carries the place in the next frame; without blending nothing changes.
+    ParticleBillboard b{};
+    b.size = {1.f, 1.f};
+    b.uvRect = {0.f, 0.f, 0.5f, 1.f};
+    b.nextUvRect = {0.5f, 0.f, 1.f, 1.f};
+    std::array<ParticleVertex, 6> q{};
+    CHECK(ctx, BuildParticleQuad(b, 64u, 64u, {1.f, 0.f, 0.f}, {0.f, 1.f, 0.f}, q));
+    CHECK(ctx, q[0].frameBlend == 0.f && Near(q[2].u, 0.5f));
+    b.frameBlend = 0.5f;
+    CHECK(ctx, BuildParticleQuad(b, 64u, 64u, {1.f, 0.f, 0.f}, {0.f, 1.f, 0.f}, q));
+    CHECK(ctx, q[0].frameBlend == 0.5f && Near(q[0].nextU, 0.5f) && Near(q[2].nextU, 1.f) && Near(q[2].nextV, 0.f));
+}
+
+void TestStartDelayAndSmoothPicture(test::TestContext& ctx)
+{
+    auto reg = MakeParticleRegistry();
+    ecs::World world(reg);
+    ParticleEmitterComponent emitter{};
+    emitter.looping = false;
+    emitter.duration = 0.1f;
+    emitter.emitRate = 0.f;
+    emitter.burstCount = 1u;
+    emitter.emitterRadius = 0.f;
+    emitter.particleLifetime = 1.f;
+    emitter.lifetimeRandom = 0.f;
+    emitter.initialVelocity = {6.f, 0.f, 0.f};
+    emitter.velocityRandom = {};
+    emitter.gravity = {0.f, -9.f, 0.f};
+    emitter.drag = 0.5f;
+    emitter.startDelay = 0.25f;
+    const EntityID id = AddEmitter(world, emitter);
+    constexpr float step = 1.f / 60.f;
+
+    ParticleSystem system(1u);
+    system.Update(world, 0.f);
+    for (int i = 0; i < 14; ++i)
+        system.Update(world, step);
+    CHECK(ctx, system.ParticleCount(id) == 0u && !system.IsFinished(id));   // waiting is not finished
+    system.Update(world, step);
+    CHECK_EQ(ctx, system.ParticleCount(id), 1u);
+    system.Restart(id);
+    system.Update(world, step);
+    CHECK_EQ(ctx, system.ParticleCount(id), 0u);   // waits again
+    for (int i = 0; i < 20; ++i)
+        system.Update(world, step);
+    CHECK_EQ(ctx, system.ParticleCount(id), 1u);
+    auto warm = emitter;
+    warm.looping = warm.prewarm = true;
+    CHECK(ctx, warm.EffectiveStartDelay() == 0.f && emitter.EffectiveStartDelay() == 0.25f);
+
+    // Between two steps the picture moves evenly and arrives where the next step is.
+    std::vector<ParticleBillboard> alpha, additive;
+    const auto place = [&](float ahead) {
+        system.SetPictureOffset(ahead, step);
+        system.CollectBillboards({}, alpha, additive);
+        const auto& all = alpha.empty() ? additive : alpha;
+        return all.empty() ? math::Vec3{} : all[0].position;
+    };
+    const math::Vec3 from = place(0.f), half = place(step * 0.5f), to = place(step);
+    CHECK(ctx, from.x < half.x && half.x < to.x && Near(half, (from + to) * 0.5f));
+    CHECK(ctx, Near((*system.Particles(id))[0].position, from));   // the simulation stays where it is
+    system.Update(world, step);
+    CHECK(ctx, Near(place(0.f), to));
+}
+
+// Turbulence bends the flight softly, repeatably and within its strength.
+void TestTurbulence(test::TestContext& ctx)
+{
+    auto reg = MakeParticleRegistry();
+    ParticleEmitterComponent emitter{};
+    emitter.looping = false;
+    emitter.emitRate = 0.f;
+    emitter.burstCount = 20u;
+    emitter.particleLifetime = 10.f;
+    emitter.lifetimeRandom = 0.f;
+    emitter.gravity = {};
+    constexpr float step = 1.f / 60.f;
+    const auto fly = [&](float strength) {
+        ecs::World world(reg);
+        ParticleEmitterComponent e = emitter;
+        e.noiseStrength = strength;
+        const EntityID id = AddEmitter(world, e);
+        ParticleSystem system(5u);
+        std::vector<std::vector<math::Vec3>> path;
+        for (int i = 0; i < 60; ++i)
+        {
+            system.Update(world, step);
+            path.emplace_back();
+            for (const Particle& particle : *system.Particles(id))
+                path.back().push_back(particle.position);
+        }
+        return path;
+    };
+    const auto calm = fly(0.f), bent = fly(2.f), again = fly(2.f);
+    bool same = true, bounded = true, soft = true, moved = true;
+    for (size_t p = 0u; p < calm[0].size(); ++p)
+    {
+        math::Vec3 last{};
+        for (size_t i = 0u; i < calm.size(); ++i)
+        {
+            same &= bent[i][p] == again[i][p];
+            if (i == 0u)
+                continue;
+            // The part of the velocity that is not the calm flight.
+            const math::Vec3 swerve = ((bent[i][p] - bent[i - 1u][p]) - (calm[i][p] - calm[i - 1u][p])) * (1.f / step);
+            bounded &= std::fabs(swerve.x) <= 2.01f && std::fabs(swerve.y) <= 2.01f && std::fabs(swerve.z) <= 2.01f;
+            if (i > 1u)
+                soft &= (swerve - last).LengthSq() < 0.6f * 0.6f;
+            last = swerve;
+        }
+        moved &= (bent.back()[p] - calm.back()[p]).LengthSq() > 1e-4f;
+    }
+    CHECK_EQ(ctx, calm[0].size(), size_t(20));
+    CHECK(ctx, same && bounded && soft && moved);
+
+    // The picture between steps follows the swerve too, and broken values do no harm.
+    ecs::World world(reg);
+    emitter.noiseStrength = 3.f;
+    const EntityID id = AddEmitter(world, emitter);
+    ParticleSystem system(5u);
+    system.Update(world, step);
+    system.Update(world, step);
+    std::vector<ParticleBillboard> alpha, additive;
+    system.SetPictureOffset(step, step);
+    system.CollectBillboards({}, alpha, additive);
+    system.Update(world, step);
+    const auto& shown = alpha.empty() ? additive : alpha;
+    bool meets = shown.size() == 20u;
+    for (const Particle& particle : *system.Particles(id))
+        meets &= std::any_of(shown.begin(), shown.end(), [&](const ParticleBillboard& b) { return Near(b.position, particle.position); });
+    CHECK(ctx, meets);
+    world.Get<ParticleEmitterComponent>(id)->noiseFrequency = 1e30f;
+    world.Get<ParticleEmitterComponent>(id)->noiseScroll = std::numeric_limits<float>::quiet_NaN();
+    system.Update(world, step);
+    bool finite = true;
+    for (const Particle& particle : *system.Particles(id))
+        finite &= std::isfinite(particle.position.x) && std::isfinite(particle.position.y) && std::isfinite(particle.position.z);
+    CHECK(ctx, finite);
+}
+
 #if defined(_WIN32) && defined(KROM_DX11_BACKEND)
 // Draws one pixel with a particle fragment shader on WARP.
 class ParticlePixel
@@ -1811,7 +1970,9 @@ public:
     {
         math::Vec4 color{1.f, 1.f, 1.f, 1.f};
         math::Vec4 particle{};                    // age, random, soft distance, lit
-        math::Vec4 image{1.f, 1.f, 1.f, 1.f};     // the only texel of the emitter image
+        math::Vec4 image{1.f, 1.f, 1.f, 1.f};     // the emitter image: this frame ..
+        math::Vec4 nextImage{1.f, 1.f, 1.f, 1.f}; // .. and the next one
+        float frameBlend = 0.f;
         ParticleBlendMode blend = ParticleBlendMode::Alpha;
         uint32_t scene = 0u;
         float pixelDepth = 0.5f, sceneDepth = 0.f;
@@ -1859,11 +2020,11 @@ public:
         // Outputs in the order of the vertex shader in ParticleRenderer.cpp.
         vs.sourceCode = R"(cbuffer C : register(b4) { float4 color; float4 particle; float4 depth; };
 struct V { float4 p : SV_POSITION; float3 w : TEXCOORD1; float3 n : TEXCOORD2; float2 t : TEXCOORD0; float2 i : TEXCOORD4;
-           float4 c : COLOR0; float4 d : TEXCOORD3; };
+           float4 c : COLOR0; float4 d : TEXCOORD3; float3 e : TEXCOORD5; };
 V main(uint id : SV_VertexID)
 {
     V o; o.p = float4(id == 2 ? 3 : -1, id == 1 ? 3 : -1, depth.x, 1); o.w = float3(0, 0, 0); o.n = float3(0, 1, 0);
-    o.t = o.i = float2(0.5, 0.5); o.c = color; o.d = particle; return o;
+    o.t = float2(0.5, 0.5); o.i = float2(0.25, 0.5); o.e = float3(0.75, 0.5, depth.y); o.c = color; o.d = particle; return o;
 })";
         assets::CompiledShaderArtifact v{}, p{};
         m_vertex.Reset();
@@ -1879,18 +2040,19 @@ V main(uint id : SV_VertexID)
         constexpr float bad = -12345.f;
         math::Vec4 result{bad, bad, bad, bad};
         const float vertex[12] = {in.color.x, in.color.y, in.color.z, in.color.w, in.particle.x, in.particle.y,
-                                  in.particle.z, in.particle.w, in.pixelDepth};
+                                  in.particle.z, in.particle.w, in.pixelDepth, in.frameBlend};
         struct Pass { math::Mat4 viewProjection; math::Vec4 depth; uint32_t blend, scene; float pad[2]; } pass{};
         pass.depth = in.depthParams;
         pass.blend = static_cast<uint32_t>(in.blend);
         pass.scene = in.scene;
         std::vector<float> frame = in.frame;
         frame.resize(16384u, 0.f);
+        const math::Vec4 frames[2] = {in.image, in.nextImage};
         const auto b0 = Buffer(frame.data(), frame.size() * sizeof(float));
         const auto b2 = Buffer(&in.material, sizeof(in.material));
         const auto b3 = Buffer(&pass, sizeof(pass));
         const auto b4 = Buffer(vertex, sizeof(vertex));
-        const auto image = Texel(&in.image, DXGI_FORMAT_R32G32B32A32_FLOAT, 16u);
+        const auto image = Texel(frames, DXGI_FORMAT_R32G32B32A32_FLOAT, 32u, 2u);
         const auto depth = Texel(&in.sceneDepth, DXGI_FORMAT_R32_FLOAT, 4u);
         if (!b0 || !b2 || !b3 || !b4 || !image || !depth || !m_pixel)
             return result;
@@ -1934,10 +2096,11 @@ private:
         (void)m_device->CreateBuffer(&desc, &init, &buffer);
         return buffer;
     }
-    ComPtr<ID3D11ShaderResourceView> Texel(const void* data, DXGI_FORMAT format, UINT size)
+    ComPtr<ID3D11ShaderResourceView> Texel(const void* data, DXGI_FORMAT format, UINT size, UINT width = 1u)
     {
         D3D11_TEXTURE2D_DESC desc{};
         desc.Width = desc.Height = desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1u;
+        desc.Width = width;
         desc.Format = format;
         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         const D3D11_SUBRESOURCE_DATA init{data, size, 0u};
@@ -1992,6 +2155,19 @@ void TestShaderPixels(test::TestContext& ctx)
         CHECK(ctx, Near(pixel.Draw(in), {0.5f, 0.25f, 0.125f, 0.25f}));
         in.blend = ParticleBlendMode::Multiply;        // white where nothing covers
         CHECK(ctx, Near(pixel.Draw(in), {1.f, 0.875f, 0.8125f, 1.f}));
+
+        // Between two frames: the share counts, clear parts bring no color.
+        auto between = base;
+        between.color = {1.f, 1.f, 1.f, 1.f};
+        between.image = {1.f, 0.f, 0.f, 1.f};
+        between.nextImage = {0.f, 0.f, 1.f, 1.f};
+        CHECK(ctx, Near(pixel.Draw(between), {1.f, 0.f, 0.f, 1.f}));
+        between.frameBlend = 0.25f;
+        CHECK(ctx, Near(pixel.Draw(between), {0.75f, 0.f, 0.25f, 1.f}));
+        between.nextImage = {0.f, 1.f, 0.f, 0.f};
+        CHECK(ctx, Near(pixel.Draw(between), {1.f, 0.f, 0.f, 0.75f}));
+        between.blend = ParticleBlendMode::Premultiplied;
+        CHECK(ctx, Near(pixel.Draw(between), {0.75f, 0.25f, 0.f, 0.75f}));
     }
 
     if (compile("#define KROM_PARTICLE_SCENE 1\n" + include))
@@ -2134,7 +2310,10 @@ int RunParticleTests()
         .Add("Local space follows the emitter", TestLocalSpaceFollowsEmitter)
         .Add("Look, blend modes and material round trip", TestLookSerialization)
         .Add("Batches split by material, scene input and blend mode", TestMaterialBatches)
-        .Add("Material constants, textures and particle nodes", TestMaterialDescription);
+        .Add("Material constants, textures and particle nodes", TestMaterialDescription)
+        .Add("Blending between frames", TestFrameBlending)
+        .Add("Start delay and picture between steps", TestStartDelayAndSmoothPicture)
+        .Add("Turbulence", TestTurbulence);
 #if defined(_WIN32) && defined(KROM_DX11_BACKEND)
     suite.Add("Particle shaders: blend modes, soft edge, light, graph", TestShaderPixels);
 #endif

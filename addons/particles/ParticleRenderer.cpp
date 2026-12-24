@@ -38,6 +38,7 @@ struct VSIn
     VK_LOC(4) float2 imageUV  : TEXCOORD0;
     VK_LOC(5) float2 texCoord : TEXCOORD1;
     VK_LOC(6) float4 color    : COLOR0;
+    VK_LOC(3) float3 nextImage : BITANGENT;
 };
 
 struct VSOut
@@ -49,6 +50,7 @@ struct VSOut
     float2 imageUV    : TEXCOORD4;
     float4 color      : COLOR0;
     float4 particle   : TEXCOORD3;
+    float3 nextImage  : TEXCOORD5;
 };
 
 VSOut main(VSIn input)
@@ -61,6 +63,7 @@ VSOut main(VSIn input)
     output.imageUV = input.imageUV;
     output.color = input.color;
     output.particle = input.particle;
+    output.nextImage = input.nextImage;
     return output;
 }
 )";
@@ -388,12 +391,16 @@ bool BuildParticleQuad(const ParticleBillboard& b, uint32_t textureWidth, uint32
     const math::Vec3& right, const math::Vec3& up, std::array<ParticleVertex, 6>& vertices, const ParticleFrame* rectangle)
 {
     math::Vec2 size = b.size;
-    math::Vec4 uv = b.uvRect;
+    math::Vec4 uv = b.uvRect, nextUv = b.nextUvRect;
+    float blend = std::clamp(b.frameBlend, 0.f, 1.f);
     float rightFraction = 1.f, bottomFraction = 1.f;
+    const ParticleFrame* next = nullptr;
     if (!rectangle && b.look && !b.look->frames.empty())
     {
         if (b.frame >= b.look->frames.size()) return false;
         rectangle = &b.look->frames[b.frame];
+        if (blend > 0.f && b.nextFrame < b.look->frames.size())
+            next = &b.look->frames[b.nextFrame];
     }
     if (rectangle)
     {
@@ -406,6 +413,14 @@ bool BuildParticleQuad(const ParticleBillboard& b, uint32_t textureWidth, uint32
         uv = {float(double(frame.x) / textureWidth), float(double(frame.y) / textureHeight),
             float((double(frame.x) + clippedWidth) / textureWidth),
             float((double(frame.y) + clippedHeight) / textureHeight)};
+        // Only between whole rectangles; a clipped one switches as without blending.
+        if (next && next->IsValid() && rightFraction == 1.f && bottomFraction == 1.f &&
+            uint64_t(next->x) + next->width <= textureWidth && uint64_t(next->y) + next->height <= textureHeight)
+            nextUv = {float(double(next->x) / textureWidth), float(double(next->y) / textureHeight),
+                float((double(next->x) + next->width) / textureWidth),
+                float((double(next->y) + next->height) / textureHeight)};
+        else
+            blend = 0.f;
     }
     else if (b.gridAspect && b.look && textureWidth > 0u && textureHeight > 0u)
         size.x *= float(double(textureWidth) * b.look->rows / (double(textureHeight) * b.look->columns));
@@ -441,6 +456,9 @@ bool BuildParticleQuad(const ParticleBillboard& b, uint32_t textureWidth, uint32
         vertex.particle = data;
         vertex.texU = x;
         vertex.texV = y;
+        vertex.nextU = nextUv.x + (nextUv.z - nextUv.x) * x;
+        vertex.nextV = nextUv.y + (nextUv.w - nextUv.y) * y;
+        vertex.frameBlend = blend;
         return vertex;
     };
     const ParticleVertex v00 = corner(left + bottom, uv.x, uv.w, 0.f, bottomFraction);
@@ -773,6 +791,7 @@ PipelineHandle ParticleRenderer::ProgramPipeline(renderer::IDevice& device, Prog
     attribute(VertexSemantic::Position, Format::RGB32_FLOAT, offsetof(ParticleVertex, position));
     attribute(VertexSemantic::Normal, Format::RGB32_FLOAT, offsetof(ParticleVertex, normal));
     attribute(VertexSemantic::Tangent, Format::RGBA32_FLOAT, offsetof(ParticleVertex, particle));
+    attribute(VertexSemantic::Bitangent, Format::RGB32_FLOAT, offsetof(ParticleVertex, nextU));   // three free floats
     attribute(VertexSemantic::TexCoord0, Format::RG32_FLOAT, offsetof(ParticleVertex, u));
     attribute(VertexSemantic::TexCoord1, Format::RG32_FLOAT, offsetof(ParticleVertex, texU));
     attribute(VertexSemantic::Color0, Format::RGBA32_FLOAT, offsetof(ParticleVertex, color));

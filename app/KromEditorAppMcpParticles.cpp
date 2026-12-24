@@ -454,7 +454,7 @@ void KromEditorApp::RegisterMcpParticleTools(engine::mcp::McpServer& server)
         "{op:add, template:empty|fire|smoke|sparks|explosion|rain, name} adds the template's emitters below the root; "
         "{op:set, object, fields:{emitter fields in the file format}, position:[x,y,z], rotation:[x,y,z,w] or rotationDeg:[pitch,yaw,roll], name} "
         "(fields on an object without emitter give it one; blendMode alpha|additive|premultiplied|multiply, rotations in degrees, "
-        "velocityStretch in seconds, softDistance in meters, lit, localSpace, materialPath of a .mat); {op:rename, object, name}; {op:duplicate, object, name}; "
+        "velocityStretch in seconds, softDistance in meters, lit, localSpace, startDelay in seconds, frameBlend (fades the frames of a flipbook), noiseStrength in meters per second with noiseFrequency and noiseScroll (turbulence), materialPath of a .mat); {op:rename, object, name}; {op:duplicate, object, name}; "
         "{op:remove, object} (not the root); {op:move, object, before} (before an object as its sibling; without before: "
         "last below the root); {op:select, object}; {op:hide, object, hidden} (preview only, not saved, no undo). "
         "Returns the objects, 'created' names and 'ignored' fields the emitter did not take (out of range).",

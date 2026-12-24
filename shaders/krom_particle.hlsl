@@ -31,6 +31,7 @@ struct KromParticleInput
     float2 imageUV    : TEXCOORD4;   // for the image of the emitter (its frame)
     float4 color      : COLOR0;      // linear color over lifetime times intensity, opacity
     float4 particle   : TEXCOORD3;   // x age 0..1, y random number 0..1, z soft distance, w 1 = lit
+    float3 nextImage  : TEXCOORD5;   // xy place in the next frame, z how far it is faded in
 };
 
 struct GpuLightData
@@ -107,7 +108,21 @@ Texture2D<float> tParticleSceneDepth : register(t22);
 // Image of the emitter at this pixel (the soft disc without one).
 float4 KromParticleImage(KromParticleInput IN)
 {
-    return tParticleImage.Sample(sClamp, IN.imageUV);
+    float4 image = tParticleImage.Sample(sClamp, IN.imageUV);
+    const float2 dx = ddx(IN.nextImage.xy), dy = ddy(IN.nextImage.xy);
+    [branch]
+    if (IN.nextImage.z > 0.0f)
+    {
+        const float4 next = tParticleImage.SampleGrad(sClamp, IN.nextImage.xy, dx, dy);
+        const float alpha = lerp(image.a, next.a, IN.nextImage.z);
+        // Clear parts have no color of their own that could shine through,
+        // except in premultiplied images.
+        float3 rgb = lerp(image.rgb, next.rgb, IN.nextImage.z);
+        if (particleBlendMode != KROM_PARTICLE_BLEND_PREMULTIPLIED)
+            rgb = lerp(image.rgb * image.a, next.rgb * next.a, IN.nextImage.z) / max(alpha, 1e-5f);
+        image = float4(rgb, alpha);
+    }
+    return image;
 }
 
 float KromParticleViewDepth(float depth)

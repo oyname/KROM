@@ -508,7 +508,7 @@ float EffectLength(EditorFrameContext& ctx)
         if (const auto* emitter = std::as_const(ctx.world).Get<ParticleEmitterComponent>(id))
         {
             const float lifetime = emitter->particleLifetime * (1.f + std::clamp(emitter->lifetimeRandom, 0.f, 1.f));
-            length = std::max(length, std::max(emitter->duration, 0.f) + std::max(lifetime, 0.f));
+            length = std::max(length, emitter->EffectiveStartDelay() + std::max(emitter->duration, 0.f) + std::max(lifetime, 0.f));
         }
     return std::clamp(length, 0.5f, 600.f);
 }
@@ -548,6 +548,8 @@ void Simulate(EditorFrameContext& ctx)
         w.sim->Update(ctx.world, kStep, &w.simulated);
         ++w.steps;
     }
+    // Screens are faster than the steps: the picture shows the exact time.
+    w.sim->SetPictureOffset(static_cast<float>(w.passed + w.time - double(w.steps) * kStep), kStep);
     w.simMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 }
 
@@ -1682,7 +1684,7 @@ float ParticleWindowLength()
     for (const auto& [id, emitter] : W().shown)
     {
         const float lifetime = emitter.particleLifetime * (1.f + std::clamp(emitter.lifetimeRandom, 0.f, 1.f));
-        length = std::max(length, std::max(emitter.duration, 0.f) + std::max(lifetime, 0.f));
+        length = std::max(length, emitter.EffectiveStartDelay() + std::max(emitter.duration, 0.f) + std::max(lifetime, 0.f));
     }
     return std::clamp(length, 0.5f, 600.f);
 }

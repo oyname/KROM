@@ -76,6 +76,10 @@ struct ParticleBillboard
     math::Vec4 uvRect{0.f, 0.f, 1.f, 1.f};   // u0, v0, u1, v1
     std::shared_ptr<const ParticleLook> look;
     uint32_t frame = 0u;
+    // The frame the image fades into: 0 = shows frame only.
+    uint32_t nextFrame = 0u;
+    float frameBlend = 0.f;
+    math::Vec4 nextUvRect{0.f, 0.f, 1.f, 1.f};   // as uvRect
     bool gridAspect = false;
     ParticleBlendMode blendMode = ParticleBlendMode::Alpha;
     // Material path, lives as long as texture; nullptr = none.
@@ -145,6 +149,15 @@ public:
     [[nodiscard]] uint32_t ParticleCount(EntityID entity) const noexcept;
     [[nodiscard]] const std::vector<Particle>* Particles(EntityID entity) const noexcept;
 
+    // For callers with a fixed time step: the pictures show the particles `ahead`
+    // seconds into the step that comes next (0..step), without simulating it.
+    // Else motion stutters on screens that are faster than the steps.
+    void SetPictureOffset(float ahead, float step) noexcept
+    {
+        m_pictureStep = std::isfinite(step) ? std::max(step, 0.f) : 0.f;
+        m_pictureAhead = std::isfinite(ahead) ? std::clamp(ahead, 0.f, m_pictureStep) : 0.f;
+    }
+
     // alpha: alle Blend-Modes ausser Additiv, von hinten nach vorn sortiert
     // (Abstand zu cameraPosition).
     // additive: unsortiert. Beide Listen werden vorher geleert.
@@ -159,6 +172,7 @@ private:
         std::vector<Particle> particles;
         float emitAccumulator = 0.f;
         float time            = 0.f;     // seit Start, fuer duration
+        float waited          = 0.f;     // since the start, for startDelay
         bool  burstDone       = false;
         float floorY          = 0.f;     // Welt-Hoehe der Bodenebene (collideWithFloor)
         bool  renderVisible   = true;
@@ -190,6 +204,9 @@ private:
     void Prewarm(EmitterState& state, const WorldTransformComponent& transform);
     static void FollowEmitter(EmitterState& state, const WorldTransformComponent& transform);
     void Simulate(EmitterState& state, float dt, size_t firstParticle = 0u);
+    [[nodiscard]] static bool MoveIntoStep(Particle& particle, const EmitterState& state, float ahead, float step);
+    float m_pictureAhead = 0.f, m_pictureStep = 0.f;
+    [[nodiscard]] static ParticleFramePosition FramePosition(const Particle& particle);
     static void UpdateFrame(Particle& particle);
     static math::Vec2 ParticleSize(const Particle& particle, const ParticleEmitterComponent& params);
     static float FloorOffset(const Particle& particle, const ParticleEmitterComponent& params);

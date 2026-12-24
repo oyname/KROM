@@ -139,6 +139,11 @@ struct ParticleEmitterComponent
     math::Vec3    velocityRandom   { 0.5f, 0.5f, 0.5f };  // ± je Achse
     math::Vec3    gravity          { 0.f, -9.81f, 0.f };  // Weltraum
     float         drag             = 0.f;      // Luftwiderstand pro Sekunde
+    // Turbulence: soft random swerves on top of the flight. Strength in meters per
+    // second (0 = off), frequency = swerves per meter, scroll = how fast they change.
+    float         noiseStrength    = 0.f;
+    float         noiseFrequency   = 0.5f;
+    float         noiseScroll      = 0.5f;
     // Over the particle's life (0 = born, 1 = dies):
     // size = edge length in meters, color = sRGB + alpha, speed = factor on the
     // distance flown per second (1 = as the velocity says; gravity and drag keep acting).
@@ -181,6 +186,8 @@ struct ParticleEmitterComponent
     uint32_t frameFirst = 0u, frameLast = kLastParticleFrame;
     float frameFps = 12.f;
     bool frameLoop = true, frameRandomStart = false;
+    // Fades each frame into the next one instead of switching (over lifetime and rate).
+    bool frameBlend = false;
     std::vector<ParticleClip> clips;
     // Bodenkollision mit einer waagrechten Ebene (billig, wie Unity "Planes").
     // floorRelative: floorHeight ist der Abstand zur Emitter-Hoehe, sonst Welt-Y.
@@ -192,11 +199,18 @@ struct ParticleEmitterComponent
     bool          dieOnFloor       = false;  // beim Aufprall verschwinden (z. B. Regen)
     bool          looping          = true;
     float         duration         = 1.f;      // Emissionsdauer; mit looping Laenge eines Durchgangs (Burst wiederholt sich)
+    // Seconds from the start until the first particle; once, not per loop.
+    // An emitter with prewarm starts at once.
+    float         startDelay       = 0.f;
     bool          playing          = true;
     bool          prewarm          = false;    // Partikel vor dem ersten Frame vorab simulieren (mit looping)
     [[nodiscard]] ParticleFrameSettings FrameSettings() const noexcept
     {
         return {frameAnimation, frameFirst, frameLast, frameFps, frameLoop, frameRandomStart};
+    }
+    [[nodiscard]] float EffectiveStartDelay() const noexcept
+    {
+        return (looping && prewarm) || !std::isfinite(startDelay) ? 0.f : std::max(startDelay, 0.f);
     }
     bool operator==(const ParticleEmitterComponent&) const = default;
 };

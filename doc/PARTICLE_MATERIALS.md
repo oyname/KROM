@@ -13,9 +13,14 @@ vorher.
 | `colorVariation` | Tönung ± | feste Tönung je Partikel zwischen Weiß und dieser Farbe (sRGB) |
 | `startRotation`, `rotationRandom` | Startwinkel, Startwinkel ± | Grad, gegen den Uhrzeigersinn |
 | `rotationSpeed`, `rotationSpeedRandom` | Drehtempo, Drehtempo ± | Grad pro Sekunde |
+| `noiseStrength` | Turbulenz | Meter pro Sekunde, um die Partikel weich zur Seite schlenkern (in Unity „Noise“); 0 = aus |
+| `noiseFrequency` | Schlenker pro m | klein = weite Bögen, groß = Zittern |
+| `noiseScroll` | Fluss | wie schnell sich die Schlenker mit der Zeit ändern |
 | `velocityStretch` | Strecken | Sekunden Flug, um die das Bild länger wird; 0 = aus. Gestreckte Partikel drehen sich nicht. |
 | `localSpace` | Mitbewegen | vorhandene Partikel folgen Position und Drehung des Emitters |
 | `softDistance` | Weiche Kante | Meter, auf denen das Partikel vor Boden und Wänden ausblendet |
+| `startDelay` | Startverzögerung | Sekunden bis zum ersten Partikel, einmal nach dem Start; mit Vorwärmen ohne Wirkung |
+| `frameBlend` | Überblenden | blendet jedes Einzelbild in das nächste über |
 | `lit` | Beleuchtet | Sonne, Lampen, Schatten und Umgebungslicht färben das Partikel |
 | `materialPath` | Material | `.mat` relativ zu `Assets` |
 

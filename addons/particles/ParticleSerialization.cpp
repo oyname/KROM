@@ -223,6 +223,7 @@ void ReadFrameAnimation(const serialization::JsonValue& value, ParticleEmitterCo
     ReadFloat(value, "frameFps", emitter.frameFps);
     ReadBool(value, "frameLoop", emitter.frameLoop);
     ReadBool(value, "frameRandomStart", emitter.frameRandomStart);
+    ReadBool(value, "frameBlend", emitter.frameBlend);
     if (!std::isfinite(emitter.frameFps) || emitter.frameFps <= 0.f) emitter.frameFps = 12.f;
     emitter.clips.clear();
     if (const auto* clips = value.Get("clips"); clips && clips->IsArray())
@@ -264,6 +265,9 @@ void WriteParticleEmitterFields(serialization::JsonWriter& w, const ParticleEmit
     w.WriteVec3 ("velocityRandom",   c.velocityRandom);
     w.WriteVec3 ("gravity",          c.gravity);
     w.WriteFloat("drag",             c.drag);
+    w.WriteFloat("noiseStrength",    c.noiseStrength);
+    w.WriteFloat("noiseFrequency",   c.noiseFrequency);
+    w.WriteFloat("noiseScroll",      c.noiseScroll);
     WriteCurve(w, "sizeOverLifetime", c.sizeOverLifetime);
     WriteGradient(w, "colorOverLifetime", c.colorOverLifetime);
     WriteCurve(w, "alphaOverLifetime", c.alphaOverLifetime);
@@ -280,6 +284,7 @@ void WriteParticleEmitterFields(serialization::JsonWriter& w, const ParticleEmit
     w.WriteBool ("localSpace",       c.localSpace);
     w.WriteFloat("softDistance",     c.softDistance);
     w.WriteBool ("lit",              c.lit);
+    w.WriteFloat("startDelay",       c.startDelay);
     w.WriteString("materialPath",    c.materialPath);
     w.WriteString("texturePath",     c.texturePath);
     w.WriteUint ("flipbookColumns",  c.flipbookColumns);
@@ -290,6 +295,7 @@ void WriteParticleEmitterFields(serialization::JsonWriter& w, const ParticleEmit
     w.WriteFloat("frameFps", c.frameFps);
     w.WriteBool("frameLoop", c.frameLoop);
     w.WriteBool("frameRandomStart", c.frameRandomStart);
+    w.WriteBool("frameBlend", c.frameBlend);
     if (!c.clips.empty())
     {
         w.BeginArray("clips");
@@ -352,6 +358,9 @@ void ReadParticleEmitterFields(const serialization::JsonValue& v, ParticleEmitte
     ReadVec3 (v, "velocityRandom",   c.velocityRandom);
     ReadVec3 (v, "gravity",          c.gravity);
     ReadFloat(v, "drag",             c.drag);
+    ReadFinite(v, "noiseStrength",   c.noiseStrength, 0.f, 1000.f);
+    ReadFinite(v, "noiseFrequency",  c.noiseFrequency, 0.f, 100.f);
+    ReadFinite(v, "noiseScroll",     c.noiseScroll, 0.f, 100.f);
     // Older files keep a start and an end value: they become a curve with two points.
     if (!ReadCurve(v, "sizeOverLifetime", c.sizeOverLifetime) && (v.Get("startSize") || v.Get("endSize")))
     {
@@ -394,6 +403,7 @@ void ReadParticleEmitterFields(const serialization::JsonValue& v, ParticleEmitte
     ReadFinite(v, "velocityStretch", c.velocityStretch, 0.f, 10.f);
     ReadBool (v, "localSpace",       c.localSpace);
     ReadFinite(v, "softDistance",    c.softDistance, 0.f, 1000.f);
+    ReadFinite(v, "startDelay",      c.startDelay, 0.f, 600.f);
     ReadBool (v, "lit",              c.lit);
     if (const auto* n = v.Get("materialPath"); n && n->IsString())
         c.materialPath = n->AsString();
