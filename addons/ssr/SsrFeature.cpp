@@ -82,8 +82,7 @@ public:
         if (m_resources->scene)
             m_resources->scene->RegisterUser(scene_bvh::User::Reflections, [weak = std::weak_ptr(m_resources)] {
                 const auto res = weak.lock();
-                return res && res->settings.enabled && res->settings.intensity > 0.f &&
-                       res->settings.traceMode == SsrTraceMode::RayTraced && res->pipelineRay[SsrGpuResources::MaterialOnly].IsValid();
+                return res && SsrRaysWanted(*res);
             });
 #endif
         return true;

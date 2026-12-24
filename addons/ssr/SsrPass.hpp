@@ -28,6 +28,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace engine::renderer::addons::scene_bvh { class SceneBvhResources; }
 namespace engine::renderer::addons::surface_cache { struct SurfaceCacheGpuResources; }
@@ -79,13 +80,17 @@ struct SsrGpuResources
     enum RayVariant : uint32_t { MaterialOnly, Cached, CachedOpaque, RayVariantCount };
     ShaderHandle   psRay[RayVariantCount]{};
     PipelineHandle pipelineRay[RayVariantCount]{};
+    bool           rayFragmentCreated = false;   // tried once, valid or not
     // Compute path of the ray mode (Vulkan): RayReset clears the list and its dispatch
-    // arguments, RayList lists the pixels that need a ray, RayTrace (psRay and
-    // pipelineRay then hold these) traces them in full groups, and a fullscreen pass
-    // copies the results to SsrReflection. The same rays and results as the fragment
-    // shaders. The buffers take 12 bytes per pixel, made when the mode is first used.
+    // arguments, RayList lists the pixels that need a ray, RayTrace traces them in
+    // full groups, and a fullscreen pass copies the results to SsrReflection. The same
+    // rays and results as the fragment shaders, which take over for a view the buffers
+    // cannot hold (SsrRayComputeFits) and are then compiled on first use. The buffers
+    // take 12 bytes per pixel, made when the mode is first used.
     enum RayKernel : uint32_t { RayReset, RayList, RayTrace };
     bool           rayCompute = false;
+    ShaderHandle   csRayTrace[RayVariantCount]{};
+    PipelineHandle pipelineRayTrace[RayVariantCount]{};
     ShaderHandle   csRayReset;
     ShaderHandle   csRayList;
     ShaderHandle   psRayOutput;
@@ -96,6 +101,9 @@ struct SsrGpuResources
     BufferHandle   rayList;
     BufferHandle   rayArgs;
     uint64_t       rayPixels = 0u;
+    uint64_t       rayPixelsFailed = UINT64_MAX;   // from this size on the allocation failed
+    std::vector<BufferHandle> rayRetired;          // outgrown while commands using them were recorded
+    uint64_t       rayRetiredFence = 0u;           // the command list's last submit at that time
     std::shared_ptr<scene_bvh::SceneBvhResources> scene;
     std::shared_ptr<surface_cache::SurfaceCacheGpuResources> cache;
     std::shared_ptr<surface_cache::SurfaceCacheGpuResources> materialOnly;
@@ -119,6 +127,20 @@ void DestroySsrResources(IDevice& device, SsrGpuResources& res);
 // Source of the SsrTrace fragment shader of a mode (tests compile all).
 [[nodiscard]] const std::string& SsrTraceShaderSource(
     SsrTraceMode mode, SsrGpuResources::RayVariant variant = SsrGpuResources::Cached);
+// Source of SsrFilter or SsrComposite.
+[[nodiscard]] const std::string& SsrFilterShaderSource(bool composite);
+// Whether SSR needs the scene BVH: the ray mode is on and any of its shaders, compute
+// or fragment, can trace. On Vulkan the fragment ones only exist once a view needs them.
+[[nodiscard]] bool SsrRaysWanted(const SsrGpuResources& res) noexcept;
+// The variant for a view with (cached) or without the light cells of the GI; invalid if it failed to build.
+[[nodiscard]] PipelineHandle SelectSsrRayPipeline(const PipelineHandle (&pipelines)[SsrGpuResources::RayVariantCount],
+                                                  bool cached, bool opaqueOnly) noexcept;
+// Groups of 64 rays per row of the ray list's dispatch; below the 65535 groups per
+// dimension every Vulkan device allows.
+inline constexpr uint32_t kSsrRayGroupsPerRow = 4096u;
+// Whether the compute path can hold a view: 8 bytes per pixel in one shader buffer
+// (IDevice::GetMaxShaderBufferBytes) and pixel coordinates of 16 bits.
+[[nodiscard]] bool SsrRayComputeFits(uint32_t width, uint32_t height, uint64_t maxBufferBytes) noexcept;
 // Source of a compute shader of the ray mode (variant: RayTrace only).
 [[nodiscard]] std::string SsrRayComputeSource(SsrGpuResources::RayKernel kernel, SsrGpuResources::RayVariant variant);
 

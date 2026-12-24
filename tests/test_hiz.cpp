@@ -10,6 +10,8 @@
 #include "renderer/ShaderToolPaths.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <random>
@@ -499,6 +501,400 @@ void TestSsrTraceShadersCompile(test::TestContext& ctx)
     }
 }
 
+// The ray list only takes views its buffers and packed coordinates can hold.
+void TestSsrRayComputeFits(test::TestContext& ctx)
+{
+    using namespace engine::renderer::addons::ssr;
+    const uint64_t minimum = 128ull << 20u;   // Vulkan's guaranteed maxStorageBufferRange
+    CHECK(ctx, SsrRayComputeFits(3840u, 2160u, minimum));
+    CHECK(ctx, SsrRayComputeFits(4096u, 4096u, minimum));    // exactly 128 MiB
+    CHECK(ctx, !SsrRayComputeFits(4097u, 4096u, minimum));
+    CHECK(ctx, !SsrRayComputeFits(7680u, 4320u, minimum));
+    CHECK(ctx, SsrRayComputeFits(7680u, 4320u, 4ull << 30u));
+    CHECK(ctx, SsrRayComputeFits(65536u, 1u, minimum));
+    CHECK(ctx, !SsrRayComputeFits(65537u, 1u, minimum));
+    CHECK(ctx, !SsrRayComputeFits(1u, 65537u, minimum));
+    // Both dimensions of the indirect dispatch stay below the guaranteed 65535.
+    const uint64_t groups = 65536ull * 65536ull / 64u;
+    CHECK(ctx, kSsrRayGroupsPerRow <= 65535u && 16384ull * 16384ull / 64u / kSsrRayGroupsPerRow <= 65535u);
+    CHECK(ctx, groups / kSsrRayGroupsPerRow <= 65535u);
+}
+
+// The ray mode asks for the scene BVH with any of its shaders, also while only the
+// compute ones exist (Vulkan), and one failed variant does not stop the others.
+void TestSsrRayPipelineChoice(test::TestContext& ctx)
+{
+    using namespace engine::renderer::addons::ssr;
+    using Res = SsrGpuResources;
+    const auto handle = [](uint32_t i) { return PipelineHandle::Make(i, 1u); };
+    Res res{};
+    res.settings.traceMode = SsrTraceMode::RayTraced;
+    CHECK(ctx, !SsrRaysWanted(res));
+    res.pipelineRayTrace[Res::MaterialOnly] = handle(1u);   // compute only
+    CHECK(ctx, SsrRaysWanted(res));
+    res.settings.traceMode = SsrTraceMode::Linear;
+    CHECK(ctx, !SsrRaysWanted(res));
+    res.settings.traceMode = SsrTraceMode::RayTraced;
+    res.settings.intensity = 0.f;
+    CHECK(ctx, !SsrRaysWanted(res));
+    res.settings.intensity = 1.f;
+    res.settings.enabled = false;
+    CHECK(ctx, !SsrRaysWanted(res));
+    res.settings.enabled = true;
+    res.pipelineRayTrace[Res::MaterialOnly] = {};
+    res.pipelineRay[Res::Cached] = handle(2u);              // fragment, material variant failed
+    CHECK(ctx, SsrRaysWanted(res));
+
+    // Every combination of failed variants: a view gets a variant that fits it, or none.
+    for (uint32_t mask = 0u; mask < 8u; ++mask)
+    {
+        PipelineHandle p[Res::RayVariantCount]{};
+        for (uint32_t i = 0u; i < 3u; ++i)
+            if (mask & (1u << i))
+                p[i] = handle(i + 1u);
+        const bool material = (mask & 1u) != 0u, cached = (mask & 2u) != 0u, opaque = (mask & 4u) != 0u;
+        CHECK(ctx, SelectSsrRayPipeline(p, false, true) == (material ? handle(1u) : PipelineHandle{}));
+        CHECK(ctx, SelectSsrRayPipeline(p, true, false) == (cached ? handle(2u) : PipelineHandle{}));
+        CHECK(ctx, SelectSsrRayPipeline(p, true, true) == (opaque ? handle(3u) : cached ? handle(2u) : PipelineHandle{}));
+    }
+}
+
+#if defined(_WIN32) && defined(KROM_DX11_BACKEND)
+struct SsrFilterCase
+{
+    static constexpr uint32_t kSize = 9u;
+    struct Texel { float v[4]; };
+    std::vector<Texel> normal = std::vector<Texel>(kSize * kSize, Texel{});
+    std::vector<Texel> reflection = std::vector<Texel>(kSize * kSize, Texel{});
+    std::vector<float> depth = std::vector<float>(kSize * kSize, 0.0f);
+    // A surface facing the camera, or without a depth of its own (w = 0.625).
+    void Set(uint32_t x, uint32_t y, float rawDepth, float r, float g, float roughness = 0.02f)
+    {
+        const uint32_t i = y * kSize + x;
+        normal[i] = { { 1.0f, 1.0f, roughness, 1.0f } };   // octahedral (0, 0, -1)
+        reflection[i] = { { r, g, 0.0f, 1.0f } };
+        depth[i] = rawDepth;
+    }
+    void SetMarked(uint32_t x, uint32_t y, float roughness = 0.02f)
+    {
+        const uint32_t i = y * kSize + x;
+        normal[i] = { { 1.0f, 1.0f, roughness, 0.625f } };
+        reflection[i] = { { 0.0f, 0.0f, 0.0f, -1.0f } };
+        depth[i] = 0.5f;
+    }
+};
+
+// SsrFilter and SsrComposite on WARP; out: what the composite adds per pixel.
+bool RunSsrFilterWarp(test::TestContext& ctx, const SsrFilterCase& c, std::vector<SsrFilterCase::Texel>& out)
+{
+    using Microsoft::WRL::ComPtr;
+    using namespace engine::renderer::addons::ssr;
+    constexpr uint32_t n = SsrFilterCase::kSize;
+    const auto compile = [&](const std::string& source, assets::ShaderStage stage, const char* name, assets::CompiledShaderArtifact& code)
+    {
+        assets::ShaderAsset asset{};
+        asset.debugName = name;
+        asset.stage = stage;
+        asset.sourceLanguage = assets::ShaderSourceLanguage::HLSL;
+        asset.entryPoint = "main";
+        asset.sourceCode = source;
+        std::string error;
+        const bool ok = ShaderCompiler::CompileForTarget(asset, assets::ShaderTargetProfile::DirectX11_SM5, code, &error);
+        if (!ok)
+            std::fprintf(stderr, "test_hiz.cpp: %s: %s\n", name, error.c_str());
+        return ok;
+    };
+    assets::CompiledShaderArtifact vsCode{}, psCode[2]{};
+    bool ok = compile("struct O { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };\n"
+                      "O main(uint id : SV_VertexID) { O o; o.uv = float2((id << 1) & 2, id & 2);\n"
+                      "o.pos = float4(o.uv.x * 2.0f - 1.0f, 1.0f - o.uv.y * 2.0f, 0.0f, 1.0f); return o; }",
+                      assets::ShaderStage::Vertex, "ssr_filter_test.vs", vsCode) &&
+              compile(SsrFilterShaderSource(false), assets::ShaderStage::Fragment, "ssr_filter.ps", psCode[0]) &&
+              compile(SsrFilterShaderSource(true), assets::ShaderStage::Fragment, "ssr_composite.ps", psCode[1]);
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> command;
+    ok = ok && SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &command));
+    CHECK(ctx, ok);
+    if (!ok)
+        return false;
+    ComPtr<ID3D11VertexShader> vs;
+    ComPtr<ID3D11PixelShader> ps[2];
+    ok = SUCCEEDED(device->CreateVertexShader(vsCode.bytecode.data(), vsCode.bytecode.size(), nullptr, &vs));
+    for (uint32_t i = 0u; i < 2u; ++i)
+        ok = ok && SUCCEEDED(device->CreatePixelShader(psCode[i].bytecode.data(), psCode[i].bytecode.size(), nullptr, &ps[i]));
+
+    // Column-major as the engine: x, y scaled by w; w = distance; depth = near / distance.
+    FrameConstants fc{};
+    constexpr float kNear = 0.1f;
+    fc.viewProjMatrix[0] = fc.viewProjMatrix[5] = 1.0f;
+    fc.viewProjMatrix[11] = 1.0f;
+    fc.viewProjMatrix[14] = kNear;
+    fc.invViewProjMatrix[0] = fc.invViewProjMatrix[5] = 1.0f;
+    fc.invViewProjMatrix[14] = 1.0f;
+    fc.invViewProjMatrix[11] = 1.0f / kNear;
+    fc.cameraForward[2] = 1.0f;
+    fc.screenSize[0] = fc.screenSize[1] = static_cast<float>(n);
+    fc.screenSize[2] = fc.screenSize[3] = 1.0f / static_cast<float>(n);
+    fc.featureParams[7][0] = 60.0f;
+    fc.featureParams[7][1] = 0.5f;
+    fc.featureParams[7][2] = 0.5f;
+    fc.featureParams[7][3] = 1.0f;
+    D3D11_BUFFER_DESC bd{};
+    bd.ByteWidth = sizeof(fc);
+    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    D3D11_SUBRESOURCE_DATA cbInit{ &fc, 0u, 0u };
+    ComPtr<ID3D11Buffer> cb;
+    ok = ok && SUCCEEDED(device->CreateBuffer(&bd, &cbInit, &cb));
+
+    struct Image { ComPtr<ID3D11Texture2D> tex; ComPtr<ID3D11ShaderResourceView> srv; ComPtr<ID3D11RenderTargetView> rtv; };
+    const auto image = [&](const void* data, DXGI_FORMAT format, uint32_t texel)
+    {
+        Image im;
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = td.Height = n;
+        td.MipLevels = td.ArraySize = td.SampleDesc.Count = 1u;
+        td.Format = format;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE | (data ? 0u : D3D11_BIND_RENDER_TARGET);
+        D3D11_SUBRESOURCE_DATA init{ data, n * texel, 0u };
+        ok = ok && SUCCEEDED(device->CreateTexture2D(&td, data ? &init : nullptr, &im.tex)) &&
+             SUCCEEDED(device->CreateShaderResourceView(im.tex.Get(), nullptr, &im.srv)) &&
+             (data || SUCCEEDED(device->CreateRenderTargetView(im.tex.Get(), nullptr, &im.rtv)));
+        return im;
+    };
+    const std::vector<SsrFilterCase::Texel> ones(n * n, { { 1.0f, 1.0f, 1.0f, 0.0f } }), zeros(n * n, SsrFilterCase::Texel{});
+    constexpr DXGI_FORMAT kRgba = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    const Image normal = image(c.normal.data(), kRgba, 16u), reflection = image(c.reflection.data(), kRgba, 16u);
+    const Image depth = image(c.depth.data(), DXGI_FORMAT_R32_FLOAT, 4u);
+    const Image weight = image(ones.data(), kRgba, 16u), light = image(zeros.data(), kRgba, 16u);
+    const Image filtered = image(nullptr, kRgba, 16u), result = image(nullptr, kRgba, 16u);
+    D3D11_TEXTURE2D_DESC sd{};
+    sd.Width = sd.Height = n;
+    sd.MipLevels = sd.ArraySize = sd.SampleDesc.Count = 1u;
+    sd.Format = kRgba;
+    sd.Usage = D3D11_USAGE_STAGING;
+    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> staging;
+    ok = ok && SUCCEEDED(device->CreateTexture2D(&sd, nullptr, &staging));
+    D3D11_RASTERIZER_DESC rd{};
+    rd.FillMode = D3D11_FILL_SOLID;
+    rd.CullMode = D3D11_CULL_NONE;
+    rd.DepthClipEnable = TRUE;
+    ComPtr<ID3D11RasterizerState> raster;
+    ok = ok && SUCCEEDED(device->CreateRasterizerState(&rd, &raster));
+    CHECK(ctx, ok);
+    if (!ok)
+        return false;
+
+    const D3D11_VIEWPORT viewport{ 0.f, 0.f, float(n), float(n), 0.f, 1.f };
+    command->RSSetViewports(1u, &viewport);
+    command->RSSetState(raster.Get());
+    command->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    command->VSSetShader(vs.Get(), nullptr, 0u);
+    command->PSSetConstantBuffers(0u, 1u, cb.GetAddressOf());
+    for (uint32_t pass = 0u; pass < 2u; ++pass)
+    {
+        ID3D11ShaderResourceView* none[5]{};
+        command->PSSetShaderResources(8u, 5u, none);
+        const Image& target = pass == 0u ? filtered : result;
+        command->OMSetRenderTargets(1u, target.rtv.GetAddressOf(), nullptr);
+        ID3D11ShaderResourceView* views[5] = { (pass == 0u ? reflection : filtered).srv.Get(), normal.srv.Get(),
+                                               weight.srv.Get(), light.srv.Get(), depth.srv.Get() };
+        command->PSSetShaderResources(8u, 5u, views);
+        command->PSSetShader(ps[pass].Get(), nullptr, 0u);
+        command->Draw(3u, 0u);
+    }
+    command->CopyResource(staging.Get(), result.tex.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    ok = SUCCEEDED(command->Map(staging.Get(), 0u, D3D11_MAP_READ, 0u, &mapped));
+    CHECK(ctx, ok);
+    if (!ok)
+        return false;
+    out.resize(n * n);
+    for (uint32_t y = 0u; y < n; ++y)
+        std::memcpy(out.data() + y * n, static_cast<const uint8_t*>(mapped.pData) + size_t(y) * mapped.RowPitch, n * 16u);
+    command->Unmap(staging.Get(), 0u);
+    return true;
+}
+#endif
+
+// A pixel whose normal belongs to another MSAA sample than the scene depth shows the
+// reflection of one neighbour: whichever side it is on, diagonal ones too, never a
+// mix of surfaces far apart and never one that has no reflection.
+void TestSsrFilterEdgePixels(test::TestContext& ctx)
+{
+#if defined(_WIN32) && defined(KROM_DX11_BACKEND)
+    constexpr uint32_t m = 4u, center = m * SsrFilterCase::kSize + m;
+    const auto close = [](float a, float b) { return std::abs(a - b) < 1e-3f; };
+    std::vector<SsrFilterCase::Texel> out;
+    float alone = 0.0f;
+    // One neighbour in each of the eight directions, then two pixels away.
+    const int dirs[12][2] = { {-1,0},{1,0},{0,-1},{0,1},{-1,-1},{1,-1},{-1,1},{1,1},{-2,0},{2,0},{0,-2},{0,2} };
+    for (const auto& d : dirs)
+    {
+        SsrFilterCase c;
+        c.SetMarked(m, m);
+        c.Set(uint32_t(int(m) + d[0]), uint32_t(int(m) + d[1]), 0.2f, 0.4f, 0.0f);
+        if (!RunSsrFilterWarp(ctx, c, out))
+            return;
+        const float neighbour = out[size_t((int(m) + d[1]) * int(SsrFilterCase::kSize) + int(m) + d[0])].v[0];
+        CHECK(ctx, neighbour > 0.1f && close(out[center].v[0], neighbour));
+        alone = neighbour;
+    }
+    // Two surfaces far apart, any two sides: the nearer one alone.
+    for (int a = 0; a < 8; ++a)
+        for (int b = 0; b < 8; ++b)
+        {
+            if (a == b)
+                continue;
+            SsrFilterCase c;
+            c.SetMarked(m, m);
+            c.Set(uint32_t(int(m) + dirs[a][0]), uint32_t(int(m) + dirs[a][1]), 0.9f, 0.4f, 0.0f);
+            c.Set(uint32_t(int(m) + dirs[b][0]), uint32_t(int(m) + dirs[b][1]), 0.2f, 0.0f, 0.4f);
+            if (!RunSsrFilterWarp(ctx, c, out))
+                return;
+            CHECK(ctx, close(out[center].v[0], alone) && close(out[center].v[1], 0.0f));
+        }
+    // A neighbour too rough for reflections does not hide the other one.
+    SsrFilterCase rough;
+    rough.SetMarked(m, m);
+    rough.Set(m - 1u, m, 0.2f, 0.4f, 0.0f);
+    rough.Set(m + 1u, m, 0.9f, 0.0f, 0.4f, 0.9f);
+    if (!RunSsrFilterWarp(ctx, rough, out))
+        return;
+    CHECK(ctx, close(out[center].v[0], alone) && close(out[center].v[1], 0.0f));
+    // Nobody to take it from: nothing is added, the probe reflection stays.
+    SsrFilterCase single;
+    single.SetMarked(m, m);
+    if (RunSsrFilterWarp(ctx, single, out))
+        CHECK(ctx, out[center].v[0] == 0.0f && out[center].v[1] == 0.0f);
+    // A neighbour under the roughness limit whose reflection has faded out gets no ray:
+    // it does not hide the other one either.
+    for (const float roughness : { 0.49f, 0.499f, 0.4999f })
+    {
+        SsrFilterCase faded;
+        faded.SetMarked(m, m, 0.4f);
+        faded.Set(m - 1u, m, 0.2f, 0.4f, 0.0f, 0.12f);
+        faded.Set(m + 1u, m, 0.2f, 0.0f, 0.0f, roughness);
+        if (roughness > 0.495f)
+            faded.reflection[center + 1u] = {};
+        else
+            faded.normal[center + 1u] = {};
+        if (!RunSsrFilterWarp(ctx, faded, out))
+            return;
+        CHECK(ctx, out[center].v[0] > 0.1f && out[center].v[0] == out[center - 1u].v[0]);
+    }
+    // The better match two pixels away wins over a worse one next to it.
+    SsrFilterCase better;
+    better.SetMarked(m, m, 0.1f);
+    better.Set(m + 2u, m, 0.2f, 0.0f, 0.4f, 0.1f);
+    better.Set(m - 1u, m, 0.2f, 0.4f, 0.0f, 0.23f);
+    if (!RunSsrFilterWarp(ctx, better, out))
+        return;
+    CHECK(ctx, out[center].v[1] > 0.1f && out[center].v[1] == out[center + 2u].v[1] && out[center].v[0] == out[center + 2u].v[0]);
+
+    // Random neighbourhoods, also at the border: the pixel shows exactly what the
+    // neighbour chosen by the rule shows (CPU form of ReflectionSource).
+    std::mt19937 rng(20261224u);
+    const auto pick = [&](const std::vector<float>& v) { return v[rng() % v.size()]; };
+    const std::vector<float> roughness{ 0.02f, 0.1f, 0.13f, 0.23f, 0.4f, 0.47f, 0.499f, 0.6f }, depths{ 0.05f, 0.2f, 0.201f, 0.21f, 0.9f };
+    // Octahedral normals about 0, 12, 20 and 50 degrees from (0, 0, -1).
+    const std::vector<float> tilt{ 1.0f, 0.83f, 0.74f, 0.45f };
+    uint32_t taken = 0u, none = 0u;
+    for (uint32_t run = 0u; run < 300u; ++run)
+    {
+        constexpr int n = int(SsrFilterCase::kSize);
+        SsrFilterCase c;
+        const uint32_t density = 1u + rng() % 6u;
+        for (uint32_t i = 0u; i < uint32_t(n * n); ++i)
+        {
+            if (rng() % 6u >= density)
+                continue;
+            if (rng() % 6u == 0u)
+                c.SetMarked(i % n, i / n, pick(roughness));
+            else
+                c.Set(i % n, i / n, rng() % 12u == 0u ? 0.0f : pick(depths), float(rng() % 100u) / 200.0f, float(rng() % 100u) / 200.0f, pick(roughness));
+            c.normal[i].v[1] = pick(tilt);
+            if (c.depth[i] == 0.0f || c.normal[i].v[2] == 0.499f)
+                c.reflection[i] = {};
+        }
+        const int cx = run % 4u == 0u ? int(rng() % n) : int(m), cy = run % 4u == 0u ? int(rng() % n) : int(m);
+        const uint32_t at = uint32_t(cy * n + cx);
+        c.SetMarked(uint32_t(cx), uint32_t(cy), pick(roughness));
+        c.normal[at].v[1] = pick(tilt);
+
+        const auto decode = [](const SsrFilterCase::Texel& t)
+        {
+            float x = t.v[0], y = t.v[1];
+            const float z = 1.0f - std::abs(x) - std::abs(y);
+            if (z < 0.0f)
+            {
+                const float ox = x;
+                x = (1.0f - std::abs(y)) * (x >= 0.0f ? 1.0f : -1.0f);
+                y = (1.0f - std::abs(ox)) * (y >= 0.0f ? 1.0f : -1.0f);
+            }
+            const float len = std::sqrt(x * x + y * y + z * z);
+            return std::array<float, 3>{ x / len, y / len, z / len };
+        };
+        const auto visible = [](float r)
+        {
+            const float t = std::clamp((r - 0.3f) / 0.2f, 0.0f, 1.0f);
+            return r < 0.5f && 1.0f - t * t * (3.0f - 2.0f * t) >= 0.01f;
+        };
+        struct Candidate { uint32_t i; float cost, depth; int distance; };
+        std::vector<Candidate> all;
+        const auto center3 = decode(c.normal[at]);
+        for (int y = std::max(cy - 2, 0); y <= std::min(cy + 2, n - 1); ++y)
+            for (int x = std::max(cx - 2, 0); x <= std::min(cx + 2, n - 1); ++x)
+            {
+                const uint32_t i = uint32_t(y * n + x);
+                const auto& nr = c.normal[i].v;
+                const auto d = decode(c.normal[i]);
+                const float facing = d[0] * center3[0] + d[1] * center3[1] + d[2] * center3[2];
+                if (nr[3] == 1.0f && visible(nr[2]) && c.depth[i] > 0.0f && facing > 0.9f)
+                    all.push_back({ i, 4.0f * (1.0f - facing) + std::abs(nr[2] - c.normal[at].v[2]), c.depth[i],
+                                    (x - cx) * (x - cx) + (y - cy) * (y - cy) });
+            }
+        if (!RunSsrFilterWarp(ctx, c, out))
+            return;
+        const auto& got = out[at].v;
+        if (all.empty() || !visible(c.normal[at].v[2]))
+        {
+            CHECK(ctx, got[0] == 0.0f && got[1] == 0.0f);
+            ++none;
+            continue;
+        }
+        float least = 1e9f, nearest = 0.0f;
+        for (const auto& a : all)
+            least = std::min(least, a.cost);
+        std::erase_if(all, [&](const Candidate& a) { return a.cost > least + 0.02f; });
+        for (const auto& a : all)
+            nearest = std::max(nearest, a.depth);
+        std::erase_if(all, [&](const Candidate& a) { return a.depth * 1.02f < nearest; });
+        int closest = 99;
+        for (const auto& a : all)
+            closest = std::min(closest, a.distance);
+        // Several can be equally close: one of them.
+        CHECK(ctx, std::any_of(all.begin(), all.end(), [&](const Candidate& a)
+            { return a.distance == closest && got[0] == out[a.i].v[0] && got[1] == out[a.i].v[1]; }));
+        ++taken;
+    }
+    CHECK(ctx, taken > 150u && none > 10u);
+
+    // Pixels with a depth of their own keep their own reflection, whatever lies next
+    // to them (FXC evaluates both sides of &&: the search must not run for them).
+    SsrFilterCase own;
+    for (uint32_t y = 0u; y < SsrFilterCase::kSize; ++y)
+        for (uint32_t x = 0u; x < SsrFilterCase::kSize; ++x)
+            own.Set(x, y, ((x + y) & 1u) ? 0.9f : 0.05f, ((x + y) & 1u) ? 0.4f : 0.0f, ((x + y) & 1u) ? 0.0f : 0.4f);
+    if (!RunSsrFilterWarp(ctx, own, out))
+        return;
+    for (uint32_t i = 0u; i < out.size(); ++i)
+        CHECK(ctx, (i & 1u) ? out[i].v[0] > 0.1f && out[i].v[1] < 1e-3f : out[i].v[1] > 0.1f && out[i].v[0] < 1e-3f);
+#else
+    (void)ctx;
+#endif
+}
+
 // The constructed cases: hit on a flat floor, hit on a wall at the expected
 // distance, a ray leaving the screen, and a ray passing behind a thin object
 // (no hit on it). Both modes agree in every case.
@@ -587,6 +983,9 @@ int RunHiZTests()
          .Add("SSR Hi-Z trace equals the linear march with the same steps", TestSsrHiZTraceMatchesLinear)
          .Add("SSR Hi-Z trace skips open space, loop bound holds", TestSsrHiZTraceOpenSpace)
          .Add("SSR Hi-Z trace: floor, wall, screen edge, behind a thin object", TestSsrHiZTraceCases)
-         .Add("SSR trace shaders compile (Vulkan, DX11)", TestSsrTraceShadersCompile);
+         .Add("SSR trace shaders compile (Vulkan, DX11)", TestSsrTraceShadersCompile)
+         .Add("SSR ray compute limits", TestSsrRayComputeFits)
+         .Add("SSR ray pipelines: BVH request, failed variants", TestSsrRayPipelineChoice)
+         .Add("SSR filter: edge pixels take one neighbour", TestSsrFilterEdgePixels);
     return suite.Run();
 }
