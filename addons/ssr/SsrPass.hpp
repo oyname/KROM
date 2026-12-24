@@ -28,6 +28,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace engine::renderer::addons::scene_bvh { class SceneBvhResources; }
 namespace engine::renderer::addons::surface_cache { struct SurfaceCacheGpuResources; }
@@ -101,6 +102,8 @@ struct SsrGpuResources
     BufferHandle   rayArgs;
     uint64_t       rayPixels = 0u;
     uint64_t       rayPixelsFailed = UINT64_MAX;   // from this size on the allocation failed
+    std::vector<BufferHandle> rayRetired;          // outgrown while commands using them were recorded
+    uint64_t       rayRetiredFence = 0u;           // the command list's last submit at that time
     std::shared_ptr<scene_bvh::SceneBvhResources> scene;
     std::shared_ptr<surface_cache::SurfaceCacheGpuResources> cache;
     std::shared_ptr<surface_cache::SurfaceCacheGpuResources> materialOnly;
@@ -124,6 +127,14 @@ void DestroySsrResources(IDevice& device, SsrGpuResources& res);
 // Source of the SsrTrace fragment shader of a mode (tests compile all).
 [[nodiscard]] const std::string& SsrTraceShaderSource(
     SsrTraceMode mode, SsrGpuResources::RayVariant variant = SsrGpuResources::Cached);
+// Source of SsrFilter or SsrComposite.
+[[nodiscard]] const std::string& SsrFilterShaderSource(bool composite);
+// Whether SSR needs the scene BVH: the ray mode is on and any of its shaders, compute
+// or fragment, can trace. On Vulkan the fragment ones only exist once a view needs them.
+[[nodiscard]] bool SsrRaysWanted(const SsrGpuResources& res) noexcept;
+// The variant for a view with (cached) or without the light cells of the GI; invalid if it failed to build.
+[[nodiscard]] PipelineHandle SelectSsrRayPipeline(const PipelineHandle (&pipelines)[SsrGpuResources::RayVariantCount],
+                                                  bool cached, bool opaqueOnly) noexcept;
 // Groups of 64 rays per row of the ray list's dispatch; below the 65535 groups per
 // dimension every Vulkan device allows.
 inline constexpr uint32_t kSsrRayGroupsPerRow = 4096u;

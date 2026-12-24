@@ -14,6 +14,7 @@
 #include "rendergraph/CompiledFrame.hpp"
 #include "core/Debug.hpp"
 #include <algorithm>
+#include <iterator>
 #include <string>
 
 namespace engine::renderer::addons::ssr {
@@ -722,10 +723,56 @@ bool HasReflection(float4 nr)
     return nr.w >= 0.5f && ssrIntensity > 0.0f && nr.z < ssrMaxRoughness;
 }
 
+// The nearest pixels first: direct neighbours, then diagonal ones, then the ring around them.
+static const int2 kSourceOffsets[24] = {
+    int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1), int2(-1, -1), int2(1, -1), int2(-1, 1), int2(1, 1),
+    int2(-2, 0), int2(2, 0), int2(0, -2), int2(0, 2), int2(-2, -1), int2(-2, 1), int2(2, -1), int2(2, 1),
+    int2(-1, -2), int2(1, -2), int2(-1, 2), int2(1, 2), int2(-2, -2), int2(2, -2), int2(-2, 2), int2(2, 2) };
+
+// A pixel without a depth of its own shows the reflection of one neighbour. One, not
+// an average: the neighbours can lie on surfaces far apart, and nothing tells which
+// depth would be the right one for weights. It is the one most alike in normal and
+// roughness, among equals the nearest to the camera. False without one: the
+// probe/IBL reflection stays.
+bool ReflectionSource(int2 pixel, float4 nr, out int2 source, out float4 sourceNr)
+{
+    source = pixel;
+    sourceNr = nr;
+    const float3 N = OctDecode(nr.xy);
+    const int2 maxPixel = int2(screenSize.xy) - 1;
+    bool found = false;
+    float bestCost = 0.0f, bestDepth = 0.0f;
+    [loop]
+    for (int i = 0; i < 24; ++i)
+    {
+        if (i == 8 && found)
+            break;
+        const int2 p = pixel + kSourceOffsets[i];
+        if (any(p < int2(0, 0)) || any(p > maxPixel))
+            continue;
+        const float4 n2 = tNormalRoughness.Load(int3(p, 0));
+        const float facing = dot(N, OctDecode(n2.xy));
+        if (!HasOwnDepth(n2) || !HasReflection(n2) || facing <= 0.9f)
+            continue;
+        const float cost = 4.0f * (1.0f - facing) + abs(n2.z - nr.z);
+        const float depth = tSceneDepth.Load(int3(p, 0));   // reversed: larger is nearer
+        if (!found || cost < bestCost - 0.02f || (cost <= bestCost + 0.02f && depth > bestDepth * 1.02f))
+        {
+            found = true;
+            bestCost = cost;
+            bestDepth = depth;
+            source = p;
+            sourceNr = n2;
+        }
+    }
+    return found;
+}
+
+// For pixels with a depth of their own (HasOwnDepth).
 float4 FilterReflection(int2 pixel, float4 nr, int2 axis)
 {
     const float3 N = OctDecode(nr.xy);
-    float centerZ = LinearDepthAt(pixel);
+    const float centerZ = LinearDepthAt(pixel);
     const float roughness01 = saturate(nr.z / max(ssrMaxRoughness, 1e-3f));
     // At least one pixel even for mirrors: the per-pixel step jitter makes hit and
     // miss alternate pixel by pixel where the ray only sometimes finds a
@@ -734,29 +781,6 @@ float4 FilterReflection(int2 pixel, float4 nr, int2 axis)
     const float sigma = max(roughness01 * 4.8f * max(screenSize.y / 1080.0f, 0.5f), 1.0f);
     const int range = int(ceil(1.5f * sigma));
     const int2 maxPixel = int2(screenSize.xy) - 1;
-
-    // The depth here belongs to another surface: take the one of the nearest
-    // neighbour with about the same normal instead. Without one along this axis
-    // the other pass has to find it.
-    [branch] if (!HasOwnDepth(nr))
-    {
-        bool found = false;
-        [loop]
-        for (int k = 2; k <= 2 * range + 1 && !found; ++k)
-        {
-            const int2 p = pixel + axis * ((k & 1) != 0 ? -(k >> 1) : (k >> 1));
-            if (any(p < int2(0, 0)) || any(p > maxPixel))
-                continue;
-            const float4 n2 = tNormalRoughness.Load(int3(p, 0));
-            if (HasOwnDepth(n2) && dot(N, OctDecode(n2.xy)) > 0.9f)
-            {
-                centerZ = LinearDepthAt(p);
-                found = true;
-            }
-        }
-        if (!found)
-            return tReflection.Load(int3(pixel, 0));
-    }
 
     float4 sum = float4(0.0f, 0.0f, 0.0f, 0.0f);
     float weightSum = 0.0f;
@@ -768,7 +792,7 @@ float4 FilterReflection(int2 pixel, float4 nr, int2 axis)
             continue;
         const float4 n2 = tNormalRoughness.Load(int3(p, 0));
         const float4 sampleValue = tReflection.Load(int3(p, 0));
-        if ((i != 0 && !HasOwnDepth(n2)) || sampleValue.a < 0.0f)
+        if (!HasOwnDepth(n2) || sampleValue.a < 0.0f)
             continue;
         const float normalW = pow(saturate(dot(N, OctDecode(n2.xy))), 8.0f);
         const float dz = i == 0 ? 0.0f : (LinearDepthAt(p) - centerZ) / max(centerZ * 0.05f, 0.02f);
@@ -789,6 +813,8 @@ float4 main(PSInput IN) : SV_TARGET
     const float4 nr = tNormalRoughness.Load(int3(pixel, 0));
     if (!HasReflection(nr))
         return float4(0.0f, 0.0f, 0.0f, 0.0f);
+    if (!HasOwnDepth(nr))   // SsrComposite takes a neighbour's
+        return float4(0.0f, 0.0f, 0.0f, -1.0f);
     return FilterReflection(pixel, nr, int2(1, 0));
 }
 )";
@@ -806,7 +832,15 @@ float4 main(PSInput IN) : SV_TARGET
     const float4 nr = tNormalRoughness.Load(int3(pixel, 0));
     if (!HasReflection(nr))
         return float4(0.0f, 0.0f, 0.0f, 0.0f);
-    const float4 filtered = FilterReflection(pixel, nr, int2(0, 1));
+    int2 source = pixel;
+    float4 sourceNr = nr;
+    // Nested: FXC evaluates both sides of &&, and the search writes source.
+    [branch] if (!HasOwnDepth(nr))
+    {
+        if (!ReflectionSource(pixel, nr, source, sourceNr))
+            return float4(0.0f, 0.0f, 0.0f, 0.0f);
+    }
+    const float4 filtered = FilterReflection(source, sourceNr, int2(0, 1));
     if (filtered.a <= 1e-5f)
         return float4(0.0f, 0.0f, 0.0f, 0.0f);
 
@@ -1005,6 +1039,29 @@ const std::string& SsrTraceShaderSource(SsrTraceMode mode, SsrGpuResources::RayV
     return mode == SsrTraceMode::HiZ ? kTraceHiZPsHlsl : kTracePsHlsl;
 }
 
+const std::string& SsrFilterShaderSource(bool composite)
+{
+    return composite ? kCompositePsHlsl : kFilterPsHlsl;
+}
+
+bool SsrRaysWanted(const SsrGpuResources& res) noexcept
+{
+    if (!res.settings.enabled || res.settings.intensity <= 0.f || res.settings.traceMode != SsrTraceMode::RayTraced)
+        return false;
+    const auto valid = [](PipelineHandle p) { return p.IsValid(); };
+    return std::any_of(std::begin(res.pipelineRayTrace), std::end(res.pipelineRayTrace), valid) ||
+           std::any_of(std::begin(res.pipelineRay), std::end(res.pipelineRay), valid);
+}
+
+PipelineHandle SelectSsrRayPipeline(const PipelineHandle (&pipelines)[SsrGpuResources::RayVariantCount],
+                                    bool cached, bool opaqueOnly) noexcept
+{
+    if (!cached)
+        return pipelines[SsrGpuResources::MaterialOnly];
+    return opaqueOnly && pipelines[SsrGpuResources::CachedOpaque].IsValid()
+        ? pipelines[SsrGpuResources::CachedOpaque] : pipelines[SsrGpuResources::Cached];
+}
+
 bool SsrRayComputeFits(uint32_t width, uint32_t height, uint64_t maxBufferBytes) noexcept
 {
     const uint64_t pixels = static_cast<uint64_t>(width) * height;
@@ -1091,17 +1148,29 @@ static void DestroyRayBuffers(IDevice& device, SsrGpuResources& res)
 {
     for (BufferHandle* b : { &res.rayResult, &res.rayList, &res.rayArgs })
         if (b->IsValid()) { device.DestroyBuffer(*b); *b = {}; }
+    for (BufferHandle b : res.rayRetired)
+        device.DestroyBuffer(b);
+    res.rayRetired.clear();
     res.rayPixels = 0u;
 }
 
 // Room for every pixel of the largest view; the views use them one after the other.
-static bool EnsureRayBuffers(IDevice& device, SsrGpuResources& res, uint64_t pixels)
+static bool EnsureRayBuffers(IDevice& device, const ICommandList& cmd, SsrGpuResources& res, uint64_t pixels)
 {
+    // The device keeps a destroyed buffer for the submitted commands, not for the ones
+    // still being recorded: an earlier view of this recording may use the smaller
+    // buffers. They go once it is submitted.
+    const uint64_t submitted = cmd.GetLastSubmittedFenceValue();
+    if (!res.rayRetired.empty() && submitted != res.rayRetiredFence)
+    {
+        for (BufferHandle b : res.rayRetired)
+            device.DestroyBuffer(b);
+        res.rayRetired.clear();
+    }
     if (res.rayPixels >= pixels)
         return true;
     if (pixels >= res.rayPixelsFailed)
         return false;
-    DestroyRayBuffers(device, res);
     const auto create = [&](uint64_t bytes, uint32_t stride, const char* name)
     {
         const bool args = stride == 0u;
@@ -1115,16 +1184,26 @@ static bool EnsureRayBuffers(IDevice& device, SsrGpuResources& res, uint64_t pix
         desc.debugName    = name;
         return device.CreateBuffer(desc);
     };
-    res.rayResult = create(pixels * 8u, 8u, "SsrRays_Result");
-    res.rayList   = create((pixels + 1u) * sizeof(uint32_t), sizeof(uint32_t), "SsrRays_List");
-    res.rayArgs   = create(sizeof(DispatchIndirectArgs), 0u, "SsrRays_Args");
-    if (!res.rayResult.IsValid() || !res.rayList.IsValid() || !res.rayArgs.IsValid())
+    const BufferHandle made[] = { create(pixels * 8u, 8u, "SsrRays_Result"),
+                                  create((pixels + 1u) * sizeof(uint32_t), sizeof(uint32_t), "SsrRays_List"),
+                                  create(sizeof(DispatchIndirectArgs), 0u, "SsrRays_Args") };
+    if (!made[0].IsValid() || !made[1].IsValid() || !made[2].IsValid())
     {
+        // The buffers of the smaller views stay.
         Debug::LogWarning("SsrPass: no memory for the ray list, tracing in the fragment shader");
-        DestroyRayBuffers(device, res);
+        for (BufferHandle b : made)
+            if (b.IsValid())
+                device.DestroyBuffer(b);
         res.rayPixelsFailed = pixels;
         return false;
     }
+    for (BufferHandle b : { res.rayResult, res.rayList, res.rayArgs })
+        if (b.IsValid())
+            res.rayRetired.push_back(b);
+    res.rayRetiredFence = submitted;
+    res.rayResult = made[0];
+    res.rayList   = made[1];
+    res.rayArgs   = made[2];
     res.rayPixels = pixels;
     return true;
 }
@@ -1194,25 +1273,26 @@ static ReflectionTrace BindReflectionTrace(const rendergraph::RGExecContext& ec,
     if (!bvh || !bvh->world || !bvh->world->ready || !bvh->world->gpu.tlasNodeCount)
         return {};
     const bool compute = res.rayCompute && SsrRayComputeFits(w, h, ec.device->GetMaxShaderBufferBytes()) &&
-                         EnsureRayBuffers(*ec.device, res, static_cast<uint64_t>(w) * h);
+                         EnsureRayBuffers(*ec.device, *ec.cmd, res, static_cast<uint64_t>(w) * h);
     if (!compute && res.rayCompute)
         CreateRayFragment(*ec.device, ShaderCompiler::ResolveTargetProfile(*ec.device), res);
-    const PipelineHandle* pipelines = compute ? res.pipelineRayTrace : res.pipelineRay;
+    const auto& pipelines = compute ? res.pipelineRayTrace : res.pipelineRay;
     const ShaderStageMask stage = compute ? ShaderStageMask::Compute : ShaderStageMask::Fragment;
-    if (!pipelines[SsrGpuResources::MaterialOnly].IsValid())
-        return {};
 
     const auto* frame = data.GetFrameData<surface_cache::SurfaceCacheFrameData>();
-    if (res.cache && pipelines[SsrGpuResources::Cached].IsValid() && frame && frame->world &&
+    // Each variant stands on its own: one that failed to build does not stop the others.
+    const PipelineHandle cached = SelectSsrRayPipeline(pipelines, true, bvh->world->gpu.opaqueOnly);
+    if (res.cache && cached.IsValid() && frame && frame->world &&
         frame->world->scene == bvh->world && frame->world->grid.ready && res.cache->materials.buffer.IsValid())
     {
         if (surface_cache::BindSurfaceCacheForTracing(ec, *res.cache, bindings, *frame->world,
                                                      stage, w, h, true, surface_cache::TracePurpose::Reflections))
-            return { bvh->world->gpu.opaqueOnly && pipelines[SsrGpuResources::CachedOpaque].IsValid()
-                         ? pipelines[SsrGpuResources::CachedOpaque] : pipelines[SsrGpuResources::Cached],
-                     &*frame->world, bvh->world, compute };
+            return { cached, &*frame->world, bvh->world, compute };
         return {};
     }
+    const PipelineHandle materialOnly = SelectSsrRayPipeline(pipelines, false, false);
+    if (!materialOnly.IsValid())
+        return {};
     if (!res.materialOnly)
         res.materialOnly = std::make_shared<surface_cache::SurfaceCacheGpuResources>();
     surface_cache::SurfaceCacheWorldState world{};
@@ -1220,7 +1300,7 @@ static ReflectionTrace BindReflectionTrace(const rendergraph::RGExecContext& ec,
     if (surface_cache::PrepareTraceMaterials(ec, *res.materialOnly, bindings, res.scene->MaterialIds()) &&
         surface_cache::BindSurfaceCacheForTracing(ec, *res.materialOnly, bindings, world,
                                                  stage, w, h, true, surface_cache::TracePurpose::Reflections))
-        return { pipelines[SsrGpuResources::MaterialOnly], nullptr, bvh->world, compute };
+        return { materialOnly, nullptr, bvh->world, compute };
     return {};
 }
 
