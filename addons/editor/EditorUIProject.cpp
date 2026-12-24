@@ -1491,7 +1491,8 @@ void DrawRuntimeBuildStatus(EditorFrameContext& ctx)
                 ImGui::ProgressBar(static_cast<float>(done) / static_cast<float>(total), ImVec2(-1.f, 0.f));
             else
                 ImGui::ProgressBar(-1.f * static_cast<float>(ImGui::GetTime()), ImVec2(-1.f, 0.f),
-                                   Translate("build.configuring"));
+                                   ctx.runtimeBuildIdleLabel.empty() ? Translate("build.configuring")
+                                                                     : ctx.runtimeBuildIdleLabel.c_str());
             if (!detail.empty())
             {
                 ImGui::PushTextWrapPos(0.f);

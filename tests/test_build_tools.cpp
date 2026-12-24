@@ -386,6 +386,13 @@ int main(int argc, char** argv)
         "runtime builds accept the same or a newer GCC");
     Check(!CompilerCompatible(20110400, 30150007, false), "Clang is a different family than GCC");
 
+    // --- Progress lines ---
+    Check(IsBuildProgressLine("[12/345] Building CXX object a.o") && IsBuildProgressLine("[1/8] Shader warm-up: scene 1 of 8"),
+        "Ninja and warm-up lines are progress");
+    Check(!IsBuildProgressLine("[ERR ] krom.h: model file not found: '/home/x/Content/a.glb'") &&
+          !IsBuildProgressLine("[Build] a/b") && !IsBuildProgressLine("[1/] x") && !IsBuildProgressLine("[/2] x") &&
+          !IsBuildProgressLine(""), "error lines with paths are not progress");
+
     // --- Build folders ---
     {
         const auto engine = scratch.path / "engine";

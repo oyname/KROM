@@ -469,6 +469,19 @@ std::vector<std::string> NinjaBuildArguments(const std::filesystem::path& buildD
     return {"-C", PathToUtf8(buildDirectory), "-j", std::to_string(std::clamp(jobs, 1, kMaxBuildJobs)), target};
 }
 
+bool IsBuildProgressLine(std::string_view line)
+{
+    auto digits = [&](size_t& position) {
+        const size_t start = position;
+        while (position < line.size() && line[position] >= '0' && line[position] <= '9') ++position;
+        return position > start;
+    };
+    size_t position = 1;
+    if (line.empty() || line[0] != '[' || !digits(position) || position >= line.size() || line[position] != '/') return false;
+    ++position;
+    return digits(position) && position < line.size() && line[position] == ']';
+}
+
 std::filesystem::path CachedMakeProgram(const std::filesystem::path& buildDirectory)
 {
     std::ifstream cache(buildDirectory / "CMakeCache.txt");

@@ -1,6 +1,7 @@
 #pragma once
 #include "app/editor/BuildProcess.hpp"
 #include <cstdint>
+#include <string_view>
 
 namespace engine::app::build {
 struct BuildTools
@@ -100,6 +101,8 @@ std::vector<std::string> NinjaBuildArguments(const std::filesystem::path& buildD
 // its Vulkan headers/library and the FetchContent sources it already downloaded
 // (FETCHCONTENT_SOURCE_DIR_<NAME>). Empty without a readable cache.
 std::vector<std::string> InheritedCacheOptions(const std::filesystem::path& engineBuildDir);
+// "[12/345] Building ..." (Ninja, or the warm-up's "[1/8] ...") - not "[ERR ] .../x".
+bool IsBuildProgressLine(std::string_view line);
 // Ninja recorded in an existing build folder's CMakeCache.txt (no discovery needed);
 // empty if the cache or the executable is missing.
 std::filesystem::path CachedMakeProgram(const std::filesystem::path& buildDirectory);

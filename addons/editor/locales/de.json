@@ -1078,6 +1078,7 @@
   "export.warmup_target": "Shader-Warm-up",
   "export.cancelled": "Export abgebrochen. Der bisherige Export ist unverändert.",
   "export.cancelled_incomplete": "Export abgebrochen. Shader-Cache unvollständig, der Export ist nicht fertig: ",
+  "export.warmup_bar": "Shader werden vorkompiliert …",
   "export.warmup_running": "Export: Shader werden vorkompiliert …",
   "export.warmup_failed": "Export fehlgeschlagen: Shader-Warm-up fehlgeschlagen.",
   "build.already_running": "Ein Runtime-Build läuft bereits.",

@@ -180,7 +180,10 @@ int main(int argc, char** argv)
     const int firstScene = launch.warmupShaders ? 1 : launch.sceneIndex;
     const LPSCENE scene = Krom::LoadScene(firstScene);
     if (!scene.IsValid())
+    {
+        Krom::Shutdown();
         return 2;
+    }
 
     if (launch.warmupShaders)
     {
@@ -208,7 +211,13 @@ int main(int argc, char** argv)
         int frame = 0;
         int quietFrames = 0;
         int sceneIndex = firstScene;
-        return Krom::Run([&frame, &quietFrames, &sceneIndex, sceneCount, smallShadows](float)
+        // Run creates a camera only for the first scene; the warm-up renders every
+        // scene, and one without a camera would end it with an error.
+        auto ensureCamera = [] {
+            if (!Krom::GetMainCamera().IsValid())
+                (void)Krom::CreateCamera("__WarmupCamera");
+        };
+        const int result = Krom::Run([&frame, &quietFrames, &sceneIndex, sceneCount, smallShadows, ensureCamera](float)
         {
             ++frame;
             quietFrames = Krom::ShaderCompilesPending() ? 0 : quietFrames + 1;
@@ -222,14 +231,22 @@ int main(int argc, char** argv)
                 return;
             }
             ReportWarmupScene(sceneIndex, sceneCount);
+            ensureCamera();
             smallShadows();
             (void)Krom::SpawnShaderWarmupAssets();
         });
+        // Background shader compiles may still run when Run returns (Quit or an
+        // error): Shutdown waits for them before the engine state goes away.
+        // Leaving that to static destruction let a worker hang the process.
+        Krom::Shutdown();
+        return result;
     }
 
-    return Krom::Run([](float)
+    const int result = Krom::Run([](float)
     {
         if (Krom::KeyHit(Krom::Key::Escape))
             Krom::Quit();
     });
+    Krom::Shutdown();
+    return result;
 }

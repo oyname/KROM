@@ -633,7 +633,7 @@ bool RunRuntimeBuildCommands(const std::vector<engine::app::build::ProcessComman
             if (line.empty()) return;
             if (lastLines.size() == 32) lastLines.pop_front();
             lastLines.push_back(line);
-            if (line.front() == '[' && line.find('/') != std::string::npos && line.find(']') != std::string::npos)
+            if (engine::app::build::IsBuildProgressLine(line))
                 progress(line);
             if (ShouldShowBuildOutputLine(line))
             {
@@ -8506,7 +8506,7 @@ bool KromEditorApp::FinishProjectExport(const ProjectExportPlan& plan)
     const std::filesystem::path warmupExe = exportDir / exe.filename();
     engine::app::build::ProcessCommand warmup{warmupExe,
         {PathToUtf8(exportDir / "krom-project.json"), "--warmup-shaders"}, exportDir, {}};
-    return StartBuildJob(Translate("export.warmup_target"), {std::move(warmup)},
+    const bool started = StartBuildJob(Translate("export.warmup_target"), {std::move(warmup)},
         [this, exportDir, warmupExe](bool ok) {
             ReportShaderWarmupLog(engine::LogFilePathForExecutable(warmupExe),
                                   m_editorFrameCtx ? &m_editorFrameCtx->state : nullptr);
@@ -8525,6 +8525,10 @@ bool KromEditorApp::FinishProjectExport(const ProjectExportPlan& plan)
             AddEditorConsoleLog(&m_editorFrameCtx->state, engine::LogLevel::Info,
                 "[Export] " + PathToUtf8(exportDir));
         }, Translate("export.warmup_running"));
+    // Until the first "[1/n]" scene line the bar would otherwise read "configuring".
+    if (started && m_editorFrameCtx)
+        m_editorFrameCtx->runtimeBuildIdleLabel = Translate("export.warmup_bar");
+    return started;
 }
 
 bool KromEditorApp::StartRuntimeBuild(const std::filesystem::path& buildDir,
@@ -8624,6 +8628,7 @@ void KromEditorApp::ActivateBuildJob(std::shared_ptr<RuntimeBuildJob> job,
         m_editorFrameCtx->cancelBuild = [job = m_runtimeBuildJob] { job->cancel.store(true, std::memory_order_release); };
         m_editorFrameCtx->runtimeBuildSuccessSeconds = 0.f;
         m_editorFrameCtx->runtimeBuildStatus = Translate("build.starting");
+        m_editorFrameCtx->runtimeBuildIdleLabel.clear();
         m_editorFrameCtx->lastFileMessage    = message;
     }
 }
