@@ -320,7 +320,8 @@ bool RenderFrameOrchestrator::Execute(const RenderFrameOrchestratorContext& cont
         sceneToOwnTarget ? context.view.sceneOutputTex : TextureHandle::Invalid(),
         context.view.enableSelectionOutline,
         context.view.enableScreenSpaceReflections,
-        context.view.enableDepthPrepass
+        context.view.enableDepthPrepass,
+        context.view.useSceneExposure
     };
     graphContext.overlayFrameConstantsData = &state.frameConstants.overlayFrameConstants;
     const auto buildGraphStart = Clock::now();

@@ -225,6 +225,7 @@ void TestSpawnShapes(test::TestContext& ctx)
     emitter.torusTubeRadius = 0.5f;
     emitter.planeWidth = 2.f;
     emitter.planeDepth = 6.f;
+    emitter.spawnOffset = {0.5f, 7.f, -1.f};   // turns with the emitter
 
     for (auto shape : {ParticleSpawnShape::Sphere, ParticleSpawnShape::Box,
                        ParticleSpawnShape::Torus, ParticleSpawnShape::Plane})
@@ -241,7 +242,7 @@ void TestSpawnShapes(test::TestContext& ctx)
         bool spread = false;
         for (const auto& particle : *particles)
         {
-            const auto local = inverse.Rotate(particle.position - origin);
+            const auto local = inverse.Rotate(particle.position - origin) - emitter.spawnOffset;
             spread |= (particle.position - particles->front().position).LengthSq() > 0.01f;
             switch (shape)
             {
@@ -1675,6 +1676,7 @@ void TestLookSerialization(test::TestContext& ctx)
     ParticleEmitterComponent e{};
     e.sizeRandom = 0.25f;
     e.colorVariation = {0.1f, 0.2f, 0.3f};
+    e.spawnOffset = {1.f, -2.f, 0.5f};
     e.startRotation = -45.f;
     e.rotationRandom = 10.f;
     e.rotationSpeed = 90.f;
@@ -1683,7 +1685,6 @@ void TestLookSerialization(test::TestContext& ctx)
     e.localSpace = true;
     e.softDistance = 0.4f;
     e.lit = true;
-    e.surface = true;
     e.renderMode = ParticleRenderMode::Model;
     e.modelPath = "Models/Stein.glb#mesh/1";
     e.tumble = true;
@@ -1763,6 +1764,13 @@ void TestMaterialDescription(test::TestContext& ctx)
     ParticleMaterialData data = DescribeParticleMaterial(asset);
     CHECK(ctx, !data.graph && !data.ownImage && data.constants.featureMask == 0 && data.constants.alphaCutoff < 0.f);
     CHECK(ctx, data.constants.baseColorFactor.y == 0.25f && data.constants.baseColorFactor.w == 0.75f);
+    CHECK(ctx, !data.lit);   // the template decides about the light
+    for (const char* name : {"lit", "pbr-lit"})
+    {
+        assets::MaterialAsset litAsset{};
+        litAsset.templateName = name;
+        CHECK(ctx, DescribeParticleMaterial(litAsset).lit);
+    }
     asset.baseColorTexture.path = "Textures/a.png";
     CHECK(ctx, DescribeParticleMaterial(asset).ownImage);
 
@@ -2357,6 +2365,9 @@ void TestShaderPixels(test::TestContext& ctx)
         CHECK(ctx, Near(pixel.Draw(lit), {0.25f, 0.125f, 1.f, 1.f}));
         lit.frame[light + 1u] = 1.f;                                  // from below: the far side
         CHECK(ctx, Near(pixel.Draw(lit), {0.25f, 0.125f, 0.f, 1.f}));
+        auto standIn = lit;                                           // for a material not there yet
+        standIn.particle.w = 2.f;
+        CHECK(ctx, Near(pixel.Draw(standIn), {1.f, 1.f, 1.f, 1.f}));
         lit.scene = 0u;                                               // frame without scene data
         CHECK(ctx, Near(pixel.Draw(lit), {1.f, 1.f, 1.f, 1.f}));
     }

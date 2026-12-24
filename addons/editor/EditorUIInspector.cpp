@@ -4948,7 +4948,8 @@ static bool DrawParticleMaterialRow(EditorFrameContext& ctx, ParticleEmitterComp
     else if (field.action)
     {
         std::filesystem::path created;
-        if (CreateMaterialAsset(ctx, ctx.assetPipeline->GetAssetRoot() / "Materials", "unlit", &created))
+        if (CreateMaterialAsset(ctx, ctx.assetPipeline->GetAssetRoot() / "Materials",
+                                emitter.lit ? "pbr-lit" : "unlit", &created))
             assign(created);
     }
     // Problem of the assigned file: the emitter shows its normal look meanwhile.
@@ -5082,6 +5083,12 @@ static void DrawParticleEmitterSection(EditorFrameContext& ctx, EntityID entity,
     if (value_ui::Segmented(TranslateLabel("particles.spawn_shape", "Spawn Shape##pe_shape").c_str(),
                         &spawnShape, shapes, IM_ARRAYSIZE(shapes)))
         emitter->spawnShape = static_cast<ParticleSpawnShape>(spawnShape);
+    // In the particle window the root shows this as its position.
+    if (withHeader || ctx.world.Has<ParentComponent>(entity))
+    {
+        value_ui::DragFloat3(TranslateLabel("particles.spawn_offset", "Start Point##pe_offset").c_str(), &emitter->spawnOffset.x, 0.01f, 0.f, 0.f, "%.3f");
+        value_ui::RowHint(Translate("particles.spawn_offset_tip"), ICON_LC_INFO);
+    }
     switch (emitter->spawnShape)
     {
     case ParticleSpawnShape::Sphere:
@@ -5183,12 +5190,17 @@ static void DrawParticleEmitterSection(EditorFrameContext& ctx, EntityID entity,
         ImGui::SetTooltip(Translate("particles.bloom_tip"));
     value_ui::DragFloat(TranslateLabel("particles.soft_distance", "Soft Edge##pe_soft").c_str(), &emitter->softDistance, 0.01f, 0.f, 1000.f, "%.2f m", ImGuiSliderFlags_AlwaysClamp);
     value_ui::RowHint(Translate("particles.soft_distance_tip"), ICON_LC_INFO);
-    value_ui::Checkbox(TranslateLabel("particles.lit", "Lit by the Scene##pe_lit").c_str(), &emitter->lit);
-    value_ui::RowHint(Translate("particles.lit_tip"), ICON_LC_INFO);
-    ImGui::BeginDisabled(!emitter->lit || emitter->materialPath.empty());
-    value_ui::Checkbox(TranslateLabel("particles.surface", "Material Gloss##pe_surface").c_str(), &emitter->surface);
+    // A material decides itself: the row then shows what it does.
+    const bool materialDecides = !emitter->materialPath.empty();
+    bool lit = emitter->lit;
+    if (materialDecides && ctx.particleMaterialLit)
+        lit = ctx.particleMaterialLit(emitter->materialPath).value_or(emitter->lit);
+    ImGui::BeginDisabled(materialDecides);
+    value_ui::Checkbox(TranslateLabel("particles.lit", "Lit by the Scene##pe_lit").c_str(), &lit);
     ImGui::EndDisabled();
-    value_ui::RowHint(Translate("particles.surface_tip"), ICON_LC_INFO);
+    if (!materialDecides)
+        emitter->lit = lit;
+    value_ui::RowHint(Translate(materialDecides ? "particles.lit_material_tip" : "particles.lit_tip"), ICON_LC_INFO);
 
     // Ausrichtung des Bildes
     ImGui::SeparatorText(Translate("particles.orientation"));
@@ -7240,9 +7252,41 @@ bool RemoveEditorComponent(EditorFrameContext& ctx, EntityID entity, std::string
     return ctx.world.Get(entity, typeId) == nullptr;
 }
 
+// Where the particles of the object start. The window's own undo covers the change.
+static void DrawParticleObjectPlace(EditorFrameContext& ctx, EntityID entity)
+{
+    auto* t = ctx.world.Get<TransformComponent>(entity);
+    if (!t)
+        return;
+    // The root is placed by the scene; its emitter carries the start point itself.
+    auto* emitter = ctx.world.Has<ParentComponent>(entity) ? nullptr : ctx.world.Get<ParticleEmitterComponent>(entity);
+    math::Vec3 position = emitter ? emitter->spawnOffset : t->localPosition;
+    if (value_ui::DragFloat3(TranslateLabel("transform.position", "Position##pe_position").c_str(), &position.x, 0.01f, 0.f, 0.f, "%.3f"))
+    {
+        if (emitter)
+            emitter->spawnOffset = position;
+        else
+        {
+            t->localPosition = position;
+            t->dirty = true;
+        }
+    }
+    value_ui::RowHint(Translate("particles.place_tip"), ICON_LC_INFO);
+    math::Quat rotation = t->localRotation;
+    math::Vec3 euler = PrepareRotationEditEuler(ctx, entity, EditorTransformSpace::Local, rotation);
+    if (value_ui::DragFloat3(TranslateLabel("transform.rotation", "Rotation##pe_rotation").c_str(), &euler.x, 1.f, 0.f, 360.f, "%.1f"))
+    {
+        rotation = math::Quat::FromEulerDeg(euler.x, euler.y, euler.z);
+        t->localRotation = rotation;
+        t->dirty = true;
+    }
+    CommitRotationEditState(ctx, entity, EditorTransformSpace::Local, euler, rotation);
+}
+
 // The emitter rows for the particle window's card (DrawParticleEffectCard).
 void ::engine::renderer::addons::editor::detail::DrawParticleEmitterComponent(EditorFrameContext& ctx, EntityID entity)
 {
+    DrawParticleObjectPlace(ctx, entity);
     DrawParticleEmitterSection(ctx, entity, false);
 }
 

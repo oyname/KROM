@@ -143,7 +143,7 @@ constexpr uint32_t kSceneSpecular = 32u;
 constexpr uint32_t kSceneDepthSlot = renderer::TexSlots::Feature2DBase + 2u;
 
 // Built-in variants of shaders/particle.ps.hlsl: scene + 2 * (material + graph),
-// 6 and 7: scene, material and lit surface, without and with graph.
+// 6 and 7: scene and lit material, without and with graph.
 constexpr size_t BuiltinProgram(bool scene, bool material, bool graph, bool surface = false) noexcept
 {
     if (scene && material && surface)
@@ -480,6 +480,15 @@ std::string ParticleRenderer::MaterialError(const std::string& path) const
     return model != m_models.end() && model->second.indexCount == 0u ? "cannot load the model" : std::string{};
 }
 
+std::optional<bool> ParticleRenderer::MaterialLit(const std::string& path) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const auto it = m_materials.find(path);
+    if (it == m_materials.end() || !it->second.loaded || !it->second.error.empty())
+        return std::nullopt;
+    return it->second.lit;
+}
+
 void ParticleRenderer::SetCamera(const math::Mat4& viewProjection, const math::Mat4& view,
                                  const math::Mat4& projection) noexcept
 {
@@ -504,7 +513,7 @@ struct ImageRect
 
 math::Vec4 ParticleData(const ParticleBillboard& b) noexcept
 {
-    return {b.age, b.random, b.softDistance, b.lit ? (b.surface ? 2.f : 1.f) : 0.f};
+    return {b.age, b.random, b.softDistance, b.lit ? 1.f : b.material ? 2.f : 0.f};
 }
 
 bool ResolveImageRect(const ParticleBillboard& b, uint32_t textureWidth, uint32_t textureHeight,
@@ -726,7 +735,7 @@ void ParticleRenderer::AppendQuads(std::span<const ParticleBillboard> billboards
         const std::string_view material = b.material ? std::string_view(*b.material) : std::string_view{};
         if (m_batches.empty() || m_batches.back().blend != blend || m_batches.back().texture != texture ||
             m_batches.back().requiresTexture != requiresTexture || m_batches.back().scene != scene ||
-            m_batches.back().material != material || m_batches.back().surface != b.surface ||
+            m_batches.back().material != material ||
             m_batches.back().mode != b.mode || m_batches.back().model != model)
         {
             ParticleDrawBatch batch{};
@@ -736,7 +745,6 @@ void ParticleRenderer::AppendQuads(std::span<const ParticleBillboard> billboards
             batch.requiresTexture = requiresTexture;
             batch.texture = std::string(texture);
             batch.firstVertex = static_cast<uint32_t>(m_vertices.size());
-            batch.surface = b.surface;
             batch.mode = b.mode;
             batch.model = std::string(model);
             batch.firstInstance = static_cast<uint32_t>(m_instances.size());
@@ -924,6 +932,7 @@ void ParticleRenderer::PrepareMaterial(renderer::IDevice& device, const std::str
     {
         material.graph = data.graph;
         material.ownImage = data.ownImage;
+        material.lit = data.lit;
         material.doubleSided = data.doubleSided;
         const bool customTemplate = data.asset && data.asset->templateName == "custom";
         if (customTemplate && data.shader)
@@ -936,6 +945,7 @@ void ParticleRenderer::PrepareMaterial(renderer::IDevice& device, const std::str
         }
         if (material.custom)
         {
+            material.lit = material.bindings.contains("tIBLIrradiance");   // only there if the shader uses the light
             material.constants = PackParticleMaterialConstants(*data.asset, material.layout);
             material.textures = CollectParticleMaterialTextures(*data.asset, material.bindings,
                 [this](const std::string& file, assets::TextureLoadRole role) { return m_materialSource->Texture(file, role); });
@@ -1296,9 +1306,12 @@ void ParticleRenderer::Flush(const renderer::RGExecContext& execCtx)
         if (material && material->custom)
             pipeline = ProgramPipeline(device, material->program, batch.blend, draw.geometry);
         else
-            pipeline = BuiltinPipeline(device, BuiltinProgram(batch.scene && scene.frameConstants, material != nullptr,
-                                                              material && material->graph, batch.surface),
+        {
+            const bool lit = material && material->lit;
+            pipeline = BuiltinPipeline(device, BuiltinProgram((batch.scene || lit) && scene.frameConstants, material != nullptr,
+                                                              material && material->graph, lit),
                                        batch.blend, draw.geometry);
+        }
         if (!pipeline.IsValid())
         {
             // The plain look needs the least and is the last resort.

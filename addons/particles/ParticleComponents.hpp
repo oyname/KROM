@@ -137,6 +137,9 @@ struct ParticleEmitterComponent
     float         particleLifetime = 2.f;      // Sekunden
     float         lifetimeRandom   = 0.2f;     // ± Anteil der Lebensdauer (0..1)
     float         emitterRadius    = 0.f;      // Startpunkt zufaellig in dieser Kugel
+    // Middle of the spawn shape in the axes of the emitter. Unlike the position of the
+    // object it belongs to the effect and stays when the effect is placed in a scene.
+    math::Vec3    spawnOffset      { 0.f, 0.f, 0.f };
     ParticleSpawnShape spawnShape = ParticleSpawnShape::Sphere;
     math::Vec3    boxSize          { 1.f, 1.f, 1.f }; // volle Kantenlaengen
     float         torusRadius      = 1.f;      // Abstand zur Mitte des Rohrs
@@ -176,11 +179,9 @@ struct ParticleEmitterComponent
     bool          localSpace       = false;
     // Fades out where the image cuts into the scene, over this distance in meters. 0 = hard edge.
     float         softDistance     = 0.f;
-    // Lit by the lights of the scene with their shadows; off = shines by itself.
+    // Without a material: lit by the lights of the scene with their shadows; off = shines
+    // by itself. With a material its template or shader decides.
     bool          lit              = false;
-    // With lit and a pbr material: its normal map, metallic, roughness, occlusion
-    // and reflections. Off = soft light without gloss, as for smoke.
-    bool          surface          = false;
     // Sphere and Model are real geometry: they stand in the scene with the rotation
     // of the emitter at birth, startRotation and rotationSpeed turn them about their
     // own up axis, or with tumble about a random axis per particle.

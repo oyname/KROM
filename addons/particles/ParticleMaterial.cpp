@@ -86,6 +86,7 @@ ParticleMaterialData DescribeParticleMaterial(const assets::MaterialAsset& asset
     c.roughnessFactor = asset.PbrRoughness();
     c.surfaceParams = {asset.PbrNormalStrength(), asset.PbrOcclusion(), asset.PbrSpecular(), 0.f};
     data.doubleSided = asset.doubleSided;
+    data.lit = asset.templateName != "unlit" && asset.templateName != "custom";
     c.alphaCutoff = asset.alphaMode == assets::MaterialAlphaMode::Mask ? asset.alphaCutoff : -1.f;
     c.uvTransform = {asset.uvScale.x, asset.uvScale.y, asset.uvOffset.x, asset.uvOffset.y};
     if (!asset.baseColorTexture.path.empty())

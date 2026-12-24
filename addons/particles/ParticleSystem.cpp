@@ -601,6 +601,7 @@ ParticleID ParticleSystem::Spawn(EmitterState& state, const WorldTransformCompon
     if (!exactPosition)
     {
         const math::Vec3 offset = SampleSpawnOffset(p);
+        particle.position += transform.rotation.Rotate(p.spawnOffset);
         particle.position += p.spawnShape == ParticleSpawnShape::Sphere ? offset : transform.rotation.Rotate(offset);
     }
 
@@ -971,7 +972,6 @@ void ParticleSystem::CollectBillboards(const math::Vec3& cameraPosition,
             billboard.random = particle.random[4];
             billboard.softDistance = softDistance;
             billboard.lit = p.lit;
-            billboard.surface = p.lit && p.surface;
             billboard.mode = p.renderMode;
             billboard.model = p.renderMode == ParticleRenderMode::Model ? &p.modelPath : nullptr;
             billboard.rotation = startRotation + rotationRandom * (particle.random[2] * 2.f - 1.f) +

@@ -269,6 +269,7 @@ void WriteParticleEmitterFields(serialization::JsonWriter& w, const ParticleEmit
     w.WriteFloat("lifetimeRandom",   c.lifetimeRandom);
     w.WriteFloat("emitterRadius",    c.emitterRadius);
     w.WriteString("spawnShape",      SpawnShapeName(c.spawnShape));
+    w.WriteVec3 ("spawnOffset",      c.spawnOffset);
     w.WriteVec3 ("boxSize",          c.boxSize);
     w.WriteFloat("torusRadius",      c.torusRadius);
     w.WriteFloat("torusTubeRadius",  c.torusTubeRadius);
@@ -297,7 +298,6 @@ void WriteParticleEmitterFields(serialization::JsonWriter& w, const ParticleEmit
     w.WriteBool ("localSpace",       c.localSpace);
     w.WriteFloat("softDistance",     c.softDistance);
     w.WriteBool ("lit",              c.lit);
-    w.WriteBool ("surface",          c.surface);
     w.WriteString("renderMode",      RenderModeName(c.renderMode));
     w.WriteString("modelPath",       c.modelPath);
     w.WriteBool ("tumble",           c.tumble);
@@ -366,6 +366,7 @@ void ReadParticleEmitterFields(const serialization::JsonValue& v, ParticleEmitte
     ReadFloat(v, "lifetimeRandom",   c.lifetimeRandom);
     ReadFloat(v, "emitterRadius",    c.emitterRadius);
     c.spawnShape = ReadSpawnShape(v);
+    ReadVec3 (v, "spawnOffset",      c.spawnOffset);
     ReadVec3 (v, "boxSize",          c.boxSize);
     ReadFloat(v, "torusRadius",      c.torusRadius);
     ReadFloat(v, "torusTubeRadius",  c.torusTubeRadius);
@@ -422,7 +423,6 @@ void ReadParticleEmitterFields(const serialization::JsonValue& v, ParticleEmitte
     ReadFinite(v, "softDistance",    c.softDistance, 0.f, 1000.f);
     ReadFinite(v, "startDelay",      c.startDelay, 0.f, 600.f);
     ReadBool (v, "lit",              c.lit);
-    ReadBool (v, "surface",          c.surface);
     if (const auto* n = v.Get("renderMode"); n && n->IsString())
         c.renderMode = ReadRenderMode(n->AsString());
     if (const auto* n = v.Get("modelPath"); n && n->IsString())

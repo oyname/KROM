@@ -892,6 +892,19 @@ float4 main(PSInput IN) : SV_TARGET
             bool initialized = false;
         };
 
+        // Settings of one view: an isolated preview keeps the look of the project, but
+        // not the exposure of the scene (RenderView::useSceneExposure).
+        [[nodiscard]] TonemapSettings ViewTonemapSettings(const TonemapSettings* shared, bool sceneExposure)
+        {
+            TonemapSettings settings = shared ? *shared : TonemapSettings{};
+            if (!sceneExposure)
+            {
+                settings.exposureMode = ExposureMode::Fixed;
+                settings.exposureEv = 0.0f;
+            }
+            return settings;
+        }
+
         // Same exposure as the tonemap pass. The automatic exposure is read from the
         // state buffer written last frame (the adaptation runs right before the tonemap).
         // All three bloom passes share one constant buffer, so they must build the same
@@ -1398,7 +1411,7 @@ float4 main(PSInput IN) : SV_TARGET
                     }
                 }
                 // Auto-exposure runs before the built-in tonemap draw (bakes bring their own).
-                if (AutoExposureWanted() && buildDevice && viewAutoExposure
+                if (AutoExposureWanted() && context.useSceneExposure && buildDevice && viewAutoExposure
                     && !context.externalCallbacks.Has(StandardFrameExecutors::Tonemap)
                     && context.defaultTonemapMaterial.IsValid() && context.tonemapMaterialSystem)
                 {
@@ -2252,7 +2265,7 @@ float4 main(PSInput IN) : SV_TARGET
                         auto autoExposureResources = params.autoExposureEnabled ? viewAutoExposure
                                                                                 : std::shared_ptr<AutoExposureGpuResources>{};
                         callbacks.Register(executor,
-                            [state, bloomResources, tonemapSettings, autoExposureResources, bloomBase, pipeline, source,
+                            [state, bloomResources, tonemapSettings, sceneExposure = context.useSceneExposure, autoExposureResources, bloomBase, pipeline, source,
                              bindsExposure](const rendergraph::RGExecContext& execCtx)
                             {
                                 if (!execCtx.cmd || !execCtx.device || !state->ready || !bloomResources ||
@@ -2270,7 +2283,7 @@ float4 main(PSInput IN) : SV_TARGET
                                 if (!sourceTex.IsValid())
                                     return;
 
-                                const TonemapSettings settings = tonemapSettings ? *tonemapSettings : TonemapSettings{};
+                                const TonemapSettings settings = ViewTonemapSettings(tonemapSettings.get(), sceneExposure);
                                 const BloomGpuConstants constants = BuildBloomGpuConstants(bloomBase, settings,
                                     autoExposureResources && autoExposureResources->ready);
                                 const bool readsAutoExposure = bindsExposure && constants.autoExposure > 0.5f;
@@ -2315,7 +2328,7 @@ float4 main(PSInput IN) : SV_TARGET
                     };
                     callbacks.Register(StandardFrameExecutors::Tonemap,
                         [state, runtimeTonemap, bloomResources, bloomConstants, tonemapResources, tonemapSettings,
-                         autoExposureResources](const rendergraph::RGExecContext& execCtx)
+                         sceneExposure = context.useSceneExposure, autoExposureResources](const rendergraph::RGExecContext& execCtx)
                         {
                             if (!execCtx.cmd || !state->ready)
                                 return;
@@ -2350,7 +2363,7 @@ float4 main(PSInput IN) : SV_TARGET
                             // Settings are read every frame: the owner may change them at any time.
                             TonemapPassConstants tonemapConstants{};
                             tonemapConstants.bloom = bloomConstants;
-                            const TonemapSettings settings = tonemapSettings ? *tonemapSettings : TonemapSettings{};
+                            const TonemapSettings settings = ViewTonemapSettings(tonemapSettings.get(), sceneExposure);
                             if (settings.bloomIntensity >= 0.0f)
                                 tonemapConstants.bloom.intensity = settings.bloomIntensity;
                             if (!bloomAvailable)
@@ -2414,11 +2427,11 @@ float4 main(PSInput IN) : SV_TARGET
                     const uint32_t width = params.viewportWidth;
                     const uint32_t height = params.viewportHeight;
                     callbacks.Register(StandardFrameExecutors::AutoExposure,
-                        [state, aeResources, tonemapSettings, status, publishStatus, width, height](const rendergraph::RGExecContext& execCtx)
+                        [state, aeResources, tonemapSettings, sceneExposure = context.useSceneExposure, status, publishStatus, width, height](const rendergraph::RGExecContext& execCtx)
                         {
                             if (!execCtx.cmd || !execCtx.device || !state->ready || !aeResources || !aeResources->ready)
                                 return;
-                            const TonemapSettings settings = tonemapSettings ? *tonemapSettings : TonemapSettings{};
+                            const TonemapSettings settings = ViewTonemapSettings(tonemapSettings.get(), sceneExposure);
                             if (settings.exposureMode != ExposureMode::Auto)
                                 return;
                             const rendergraph::RGResourceID srcId =

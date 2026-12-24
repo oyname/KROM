@@ -63,6 +63,7 @@ struct ParticleMaterialData
     // The material brings its own picture: an emitter without an image then
     // shows it uncut instead of through the soft disc.
     bool ownImage = false;
+    bool lit = false;           // light and gloss of the scene; "unlit" shines by itself
     bool doubleSided = false;   // spheres and models also show their inside
     ParticleMaterialConstants constants{};
     std::vector<ParticleMaterialTexture> textures;

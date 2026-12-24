@@ -503,6 +503,8 @@ struct EditorFrameContext
     std::function<uint32_t(EntityID)> particleCount;
     // Why the material of an emitter is not shown (file missing, shader error); empty = fine.
     std::function<std::string(const std::string&)> particleMaterialError;
+    // Does the scene light particles with this material? Empty = not known (not loaded, broken).
+    std::function<std::optional<bool>(const std::string&)> particleMaterialLit;
     std::function<void(EntityID)> restartAnimationParticles;
     std::function<uint32_t(EntityID)> animationParticleCount;
     // Main OS window without its own frame (project launcher): the UI draws the

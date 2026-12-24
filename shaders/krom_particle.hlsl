@@ -32,7 +32,7 @@ struct KromParticleInput
     float2 texCoord   : TEXCOORD0;   // for the textures of the material
     float2 imageUV    : TEXCOORD4;   // for the image of the emitter (its frame)
     float4 color      : COLOR0;      // linear color over lifetime times intensity, opacity
-    float4 particle   : TEXCOORD3;   // x age 0..1, y random number 0..1, z soft distance, w 1 = lit
+    float4 particle   : TEXCOORD3;   // x age 0..1, y random number 0..1, z soft distance, w above 0.5 = light, 2 = only through a material
     float3 nextImage  : TEXCOORD5;   // xy place in the next frame, z how far it is faded in
     float3 positionOS : TEXCOORD6;   // place on the image (-0.5..0.5, y up, z 0), sphere or model; -z = forward of the emitter
 };
@@ -396,7 +396,7 @@ float3 KromParticleLightAlways(KromParticleInput IN)
     return diffuseLight;
 }
 
-// The same, but white where the emitter does not switch the light on.
+// The same, but white for an emitter without material that is not lit.
 float3 KromParticleLight(KromParticleInput IN)
 {
     float3 light = float3(1.0f, 1.0f, 1.0f);

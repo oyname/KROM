@@ -2705,6 +2705,12 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
                 return error;
         return std::string{};
     };
+    m_editorFrameCtx->particleMaterialLit = [this](const std::string& path) -> std::optional<bool> {
+        for (particles::ParticleView* view : {&m_particleWindowView, &m_particleView, &m_animationParticleView})
+            if (const std::optional<bool> lit = view->Renderer().MaterialLit(path))
+                return lit;
+        return std::nullopt;
+    };
     m_editorFrameCtx->particleCount = [this](EntityID entity) {
         return m_particles.ParticleCount(entity);
     };
@@ -5542,6 +5548,9 @@ bool KromEditorApp::BuildParticlePreviewRenderView(renderer::RenderView& outView
     outView.lightLayerMask = renderer::LAYER_EDITOR_PARTICLE_PREVIEW;
     outView.lightLayerExcludeMask = ~renderer::LAYER_EDITOR_PARTICLE_PREVIEW;
     outView.backgroundMode = BackgroundMode::ClearColor;
+    // Else the automatic exposure takes the dark background for a dark room and
+    // brightens the effect until its colors are gone.
+    outView.useSceneExposure = false;
     // Bright particles glow as in the scene.
     outView.enableBloom = true;
     outView.enableShadows = false;

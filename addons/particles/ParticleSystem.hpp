@@ -91,7 +91,6 @@ struct ParticleBillboard
     float random = 0.f;          // [0, 1), fixed per particle
     float softDistance = 0.f;    // meters, 0 = hard edge
     bool lit = false;
-    bool surface = false;
     ParticleRenderMode mode = ParticleRenderMode::Image;
     const std::string* model = nullptr;   // path, lives as long as texture; Model only
     math::Quat orientation = math::Quat::Identity();   // Sphere and Model, rotation included

@@ -301,11 +301,12 @@ apart, as in Unity's gradient: `alphaOverLifetime` `[{"time", "value"}]` (0..1).
 A list replaces the whole curve; color points that still carry `"alpha"` give
 opacity points too. Older files with `startSize`/`endSize`,
 `startColor`/`endColor` and their alphas load as two points.
-The look: `blendMode` (`alpha`, `additive`, `premultiplied`, `multiply`),
+Where particles start: `spawnOffset` (meters, axes of the emitter; also moves the
+root, whose own position the scene decides). The look: `blendMode` (`alpha`, `additive`, `premultiplied`, `multiply`),
 `startRotation`, `rotationRandom`, `rotationSpeed`, `rotationSpeedRandom` (degrees),
 `sizeRandom`, `colorVariation`, `velocityStretch` (seconds of flight), `localSpace`,
 `softDistance` (meters), `startDelay` (seconds), `frameBlend`, `noiseStrength`
-(meters per second) with `noiseFrequency` and `noiseScroll`, `lit`, `surface`, `renderMode` (`image`, `sphere`, `model` with `modelPath`),
+(meters per second) with `noiseFrequency` and `noiseScroll`, `lit` (without a material; a material decides itself), `renderMode` (`image`, `sphere`, `model` with `modelPath`),
 `tumble` and `materialPath` (a `.mat`, also with an own shader), see `PARTICLE_MATERIALS.md`. `particle_preview` lists materials that
 cannot be shown in `materialErrors`.
 Objects from templates are named in the editor's language (the example below

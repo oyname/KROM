@@ -17,12 +17,12 @@ vorher.
 | `noiseFrequency` | Schlenker pro m | klein = weite Bögen, groß = Zittern |
 | `noiseScroll` | Fluss | wie schnell sich die Schlenker mit der Zeit ändern |
 | `velocityStretch` | Strecken | Sekunden Flug, um die das Bild länger wird; 0 = aus. Gestreckte Partikel drehen sich nicht. |
+| `spawnOffset` | Startpunkt (Hauptobjekt: Position) | Mitte der Spawn-Form in Metern, in den Achsen des Emitters; bleibt beim Platzieren in der Szene erhalten |
 | `localSpace` | Mitbewegen | vorhandene Partikel folgen Position und Drehung des Emitters |
 | `softDistance` | Weiche Kante | Meter, auf denen das Partikel vor Boden und Wänden ausblendet |
 | `startDelay` | Startverzögerung | Sekunden bis zum ersten Partikel, einmal nach dem Start; mit Vorwärmen ohne Wirkung |
 | `frameBlend` | Überblenden | blendet jedes Einzelbild in das nächste über |
-| `lit` | Beleuchtet | Sonne, Lampen, Schatten und Umgebungslicht färben das Partikel |
-| `surface` | Glanz | Normal-Map, Metallic, Roughness, Occlusion und Spiegelungen des Materials; braucht `lit` und ein Material der Vorlagen |
+| `lit` | Beleuchtet | Sonne, Lampen, Schatten und Umgebungslicht färben das Partikel; nur ohne Material, sonst entscheidet das Material |
 | `renderMode` | Zeigt | `image` flaches Bild, `sphere` Kugel, `model` 3D-Modell |
 | `modelPath` | Modell | `.glb`, `.gltf` oder `.kmesh` relativ zu `Assets`; `#mesh/2` am Ende wählt ein Mesh der Datei |
 | `tumble` | Taumeln | Kugeln und Modelle drehen sich um eine zufällige Achse statt um ihre Hochachse |
@@ -61,7 +61,13 @@ Ein Material kommt dazu:
   wird das Bild des Materials ohne die weiche Scheibe gezeigt.
 - **Vorlage `custom`:** der eigene Fragment-Shader, siehe unten.
 
-Den Blend-Mode, die weiche Kante und das Licht bestimmt immer der **Emitter**.
+Ob die Szene das Partikel beleuchtet, entscheidet das **Material**, wie in Unity und
+Unreal: `unlit` leuchtet mit seiner eigenen Farbe; `lit` und `pbr-lit` bekommen Licht,
+Schatten und Spiegelungen mit Normal-Map, Metallic, Roughness und Occlusion; ein eigener
+Shader bekommt Licht, wenn er `KromParticleLight` oder `KromParticleSurfaceLight` benutzt.
+Der Haken **Beleuchtet** ist dann gesperrt und zeigt nur den Stand.
+
+Den Blend-Mode und die weiche Kante bestimmt immer der **Emitter**.
 
 ### Nodes im Materialgraph
 
@@ -103,7 +109,7 @@ float4 main(KromParticleInput IN) : SV_TARGET
   `KromParticleSurfaceLight` benutzen (belegt zusätzlich t6), die Normale kommt aus
   `KromParticleNormal`.
 - `KromParticleImage` Bild des Emitters, `KromParticleSoftEdge` weiche Kante,
-  `KromParticleLight` Licht der Szene (Weiß, wenn der Emitter es nicht einschaltet).
+  `KromParticleLight` Licht der Szene.
 - Mit `KromParticleOutput` enden: Es bereitet das Ergebnis für **Multiplizieren** auf.
   Bei **Vormultipliziert** muss der Shader die Farbe selbst mit der Deckkraft
   multiplizieren.

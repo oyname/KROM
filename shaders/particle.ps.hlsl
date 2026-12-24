@@ -126,8 +126,10 @@ float4 main(KromParticleInput IN) : SV_TARGET
 #endif
     surface.normalWS = KromParticleNormal(IN, normalTexel, normalUV, normalStrength);
     rgb = KromParticleSurfaceLight(IN, surface);
-#else
-    rgb *= KromParticleLight(IN);
+#elif !defined(KROM_PARTICLE_MATERIAL)   // a material without surface light shines by itself
+    // 2: stands in for a material that is not there (yet), the emitter itself is not lit.
+    if (IN.particle.w < 1.5f)
+        rgb *= KromParticleLight(IN);
 #endif
 #endif
     rgb += emission;

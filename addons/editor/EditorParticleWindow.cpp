@@ -122,6 +122,11 @@ struct WindowState
     ImVec2 previewSize{1.f, 1.f};
     bool previewHovered = false;
     EntityID gizmoEntity = NULL_ENTITY;
+    // Stands at the spawn point of the root for the gizmo: the root itself stays at the
+    // origin, moving it changes the spawn offset of its emitter.
+    EntityID rootHandle = NULL_ENTITY;
+    math::Vec3 handlePosition{};   // as last set here; different = moved by the gizmo
+    math::Quat handleRotation{};
     bool orbitBlocked = false;                // the press started on a gizmo handle
 
     // Camera
@@ -400,6 +405,9 @@ void DestroyCopy(EditorFrameContext& ctx)
     WindowState& w = W();
     if (w.copyRoot.IsValid() && ctx.world.IsAlive(w.copyRoot) && ctx.world.Has<EditorRuntimeGizmoTag>(w.copyRoot))
         prefab::DestroyPrefabInstanceFromRoot(ctx.world, w.copyRoot);
+    if (w.rootHandle.IsValid() && ctx.world.IsAlive(w.rootHandle) && ctx.world.Has<EditorRuntimeGizmoTag>(w.rootHandle))
+        ctx.world.DestroyEntity(w.rootHandle);
+    w.rootHandle = NULL_ENTITY;
     w.copyRoot = NULL_ENTITY;
     w.copyDoc = 0u;
     w.list.clear();
@@ -653,17 +661,23 @@ bool TakeValuesFromCopy(EditorFrameContext& ctx, Document& doc)
             beginEdit();
             record->particleEmitter = *emitter;
         }
-        // Offset and turn from the gizmo (the root stands at the origin of the preview).
+        // Offset and turn from the gizmo (of the root only the turn: it stands at the origin of the preview).
         const auto* transform = std::as_const(ctx.world).Get<TransformComponent>(entry.entity);
-        if (entry.entity == w.copyRoot || !transform)
+        if (!transform)
             continue;
+        const bool root = entry.entity == w.copyRoot;
         const math::Quat& q = transform->localRotation;
         const math::Quat& r = record->localRotation;
-        const bool sameTurn = std::abs(q.x * r.x + q.y * r.y + q.z * r.z + q.w * r.w) >= 1.f - 1e-7f;
-        if (!near(transform->localPosition, record->localPosition) || !sameTurn)
+        // By components (q and -q are the same turn): the dot product of a loaded quaternion
+        // with itself may round to less than 1, which recorded an undo step every frame.
+        const float side = q.x * r.x + q.y * r.y + q.z * r.z + q.w * r.w < 0.f ? -1.f : 1.f;
+        const bool sameTurn = std::abs(q.x - side * r.x) <= 1e-6f && std::abs(q.y - side * r.y) <= 1e-6f &&
+            std::abs(q.z - side * r.z) <= 1e-6f && std::abs(q.w - side * r.w) <= 1e-6f;
+        if ((!root && !near(transform->localPosition, record->localPosition)) || !sameTurn)
         {
             beginEdit();
-            record->localPosition = transform->localPosition;
+            if (!root)
+                record->localPosition = transform->localPosition;
             record->localRotation = transform->localRotation;
         }
     }
@@ -812,8 +826,9 @@ void FrameEffect(EditorFrameContext& ctx)
             const float reach = std::max({emitter->emitterRadius, emitter->boxSize.x, emitter->boxSize.z,
                                           emitter->torusRadius, emitter->planeWidth * 0.5f, emitter->planeDepth * 0.5f, 0.25f}) +
                 emitter->initialVelocity.Length() * emitter->particleLifetime * 0.5f;
-            grow(world->position - math::Vec3{reach, reach, reach});
-            grow(world->position + math::Vec3{reach, reach, reach});
+            const math::Vec3 middle = world->position + world->rotation.Rotate(emitter->spawnOffset);
+            grow(middle - math::Vec3{reach, reach, reach});
+            grow(middle + math::Vec3{reach, reach, reach});
         }
     }
     if (!any)
@@ -1286,6 +1301,51 @@ void Advance(EditorFrameContext& ctx)
     }
 }
 
+// Gizmo of the root: moves the spawn point of its emitter, turns the root.
+EntityID RootHandle(EditorFrameContext& ctx)
+{
+    WindowState& w = W();
+    auto* root = ctx.world.Get<TransformComponent>(w.copyRoot);
+    const auto* shown = std::as_const(ctx.world).Get<ParticleEmitterComponent>(w.copyRoot);
+    if (!root || !shown)
+        return NULL_ENTITY;
+    if (!w.rootHandle.IsValid() || !ctx.world.IsAlive(w.rootHandle))
+    {
+        w.rootHandle = ctx.world.CreateEntity();
+        ctx.world.Add<EditorRuntimeGizmoTag>(w.rootHandle);
+        ctx.world.Add<TransformComponent>(w.rootHandle);
+        ctx.world.Add<WorldTransformComponent>(w.rootHandle);
+        root = ctx.world.Get<TransformComponent>(w.copyRoot);
+        shown = std::as_const(ctx.world).Get<ParticleEmitterComponent>(w.copyRoot);
+    }
+    else if (const auto* handle = std::as_const(ctx.world).Get<TransformComponent>(w.rootHandle))
+    {
+        const math::Quat& q = handle->localRotation;
+        const math::Quat& r = w.handleRotation;
+        const bool turned = q.x != r.x || q.y != r.y || q.z != r.z || q.w != r.w;
+        const math::Vec3 moved = handle->localPosition - w.handlePosition;
+        if (moved.LengthSq() > 0.f)
+            ctx.world.Get<ParticleEmitterComponent>(w.copyRoot)->spawnOffset =
+                root->localRotation.Conjugate().Rotate(handle->localPosition);
+        if (turned)
+        {
+            root->localRotation = q;
+            root->dirty = true;
+            if (!w.playing)
+                RestartSimulation();
+        }
+    }
+    w.handleRotation = root->localRotation;
+    w.handlePosition = root->localRotation.Rotate(shown->spawnOffset);
+    if (auto* handle = ctx.world.Get<TransformComponent>(w.rootHandle))
+    {
+        handle->localPosition = w.handlePosition;
+        handle->localRotation = w.handleRotation;
+        handle->dirty = true;
+    }
+    return w.rootHandle;
+}
+
 void DrawDocument(EditorFrameContext& ctx, Document& doc)
 {
     WindowState& w = W();
@@ -1295,9 +1355,9 @@ void DrawDocument(EditorFrameContext& ctx, Document& doc)
         return;
     }
     ++w.copyAge;
-    // The gizmo moves and turns the selected object (not the root: it stands at the origin).
-    if (const EntityID selected = SelectedEntity(doc); selected.IsValid() && selected != w.copyRoot && w.copyAge >= 2)
-        w.gizmoEntity = selected;
+    // The gizmo moves and turns the selected object.
+    if (const EntityID selected = SelectedEntity(doc); selected.IsValid() && w.copyAge >= 2)
+        w.gizmoEntity = selected == w.copyRoot ? RootHandle(ctx) : selected;
     UpdateSimulated(doc);
     FollowValues(ctx);
     Advance(ctx);
@@ -1655,7 +1715,11 @@ void DrawParticlePreviewGizmos(EditorFrameContext& ctx, engine::addons::debug_dr
         // The preview gizmo set of the animation window: only one preview owns it at a time.
         ctx.drawingAnimationPreviewGizmos = true;
         // The spawn shape and floor of the selected emitter, as in the scene view.
+        const EntityID handle = ctx.state.selectedEntity;
+        if (handle == W().rootHandle)
+            ctx.state.selectedEntity = W().copyRoot;
         detail::DrawParticleEmitterGizmo(ctx);
+        ctx.state.selectedEntity = handle;
         detail::DrawTransformGizmo(ctx);
         detail::DrawRotationGizmo(ctx);
         ctx.drawingAnimationPreviewGizmos = false;

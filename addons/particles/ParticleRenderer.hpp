@@ -28,6 +28,7 @@
 #include <memory>
 #include <mutex>
 #include <span>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -118,7 +119,6 @@ struct ParticleDrawBatch
     uint32_t    vertexCount = 0u;
     // Sphere and Model: instances instead of vertices.
     ParticleRenderMode mode = ParticleRenderMode::Image;
-    bool        surface = false;   // light with the material's normal map, metallic and roughness
     std::string model;
     uint32_t    firstInstance = 0u;
     uint32_t    instanceCount = 0u;
@@ -162,6 +162,8 @@ public:
     // Also for models: why the material of an emitter is not shown as intended (file missing, shader
     // does not compile); empty = no problem or not used yet.
     [[nodiscard]] std::string MaterialError(const std::string& path) const;
+    // Does the scene light particles with this material? Empty = not loaded or broken.
+    [[nodiscard]] std::optional<bool> MaterialLit(const std::string& path) const;
 
 private:
     static constexpr size_t kBlendModes = 4u;
@@ -196,6 +198,7 @@ private:
         bool graph = false;
         bool custom = false;       // program holds a working shader of its own
         bool ownImage = false;
+        bool lit = false;          // the look depends on the light of the scene
         bool doubleSided = false;
         uint32_t checkIn = 0u;     // frames until the files are looked at again
         std::string error;
