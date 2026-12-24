@@ -159,6 +159,19 @@ const char* BlendModeName(ParticleBlendMode mode)
     }
 }
 
+const char* RenderModeName(ParticleRenderMode mode)
+{
+    return mode == ParticleRenderMode::Sphere ? "sphere" : mode == ParticleRenderMode::Model ? "model" : "image";
+}
+
+ParticleRenderMode ReadRenderMode(const std::string& name)
+{
+    for (const auto mode : {ParticleRenderMode::Sphere, ParticleRenderMode::Model})
+        if (name == RenderModeName(mode))
+            return mode;
+    return ParticleRenderMode::Image;
+}
+
 ParticleBlendMode ReadBlendMode(const std::string& name)
 {
     for (const auto mode : {ParticleBlendMode::Additive, ParticleBlendMode::Premultiplied, ParticleBlendMode::Multiply})
@@ -284,6 +297,10 @@ void WriteParticleEmitterFields(serialization::JsonWriter& w, const ParticleEmit
     w.WriteBool ("localSpace",       c.localSpace);
     w.WriteFloat("softDistance",     c.softDistance);
     w.WriteBool ("lit",              c.lit);
+    w.WriteBool ("surface",          c.surface);
+    w.WriteString("renderMode",      RenderModeName(c.renderMode));
+    w.WriteString("modelPath",       c.modelPath);
+    w.WriteBool ("tumble",           c.tumble);
     w.WriteFloat("startDelay",       c.startDelay);
     w.WriteString("materialPath",    c.materialPath);
     w.WriteString("texturePath",     c.texturePath);
@@ -405,6 +422,12 @@ void ReadParticleEmitterFields(const serialization::JsonValue& v, ParticleEmitte
     ReadFinite(v, "softDistance",    c.softDistance, 0.f, 1000.f);
     ReadFinite(v, "startDelay",      c.startDelay, 0.f, 600.f);
     ReadBool (v, "lit",              c.lit);
+    ReadBool (v, "surface",          c.surface);
+    if (const auto* n = v.Get("renderMode"); n && n->IsString())
+        c.renderMode = ReadRenderMode(n->AsString());
+    if (const auto* n = v.Get("modelPath"); n && n->IsString())
+        c.modelPath = n->AsString();
+    ReadBool (v, "tumble",           c.tumble);
     if (const auto* n = v.Get("materialPath"); n && n->IsString())
         c.materialPath = n->AsString();
     if (const auto* n = v.Get("texturePath"); n && n->IsString())

@@ -22,6 +22,10 @@ vorher.
 | `startDelay` | Startverzögerung | Sekunden bis zum ersten Partikel, einmal nach dem Start; mit Vorwärmen ohne Wirkung |
 | `frameBlend` | Überblenden | blendet jedes Einzelbild in das nächste über |
 | `lit` | Beleuchtet | Sonne, Lampen, Schatten und Umgebungslicht färben das Partikel |
+| `surface` | Glanz | Normal-Map, Metallic, Roughness, Occlusion und Spiegelungen des Materials; braucht `lit` und ein Material der Vorlagen |
+| `renderMode` | Zeigt | `image` flaches Bild, `sphere` Kugel, `model` 3D-Modell |
+| `modelPath` | Modell | `.glb`, `.gltf` oder `.kmesh` relativ zu `Assets`; `#mesh/2` am Ende wählt ein Mesh der Datei |
+| `tumble` | Taumeln | Kugeln und Modelle drehen sich um eine zufällige Achse statt um ihre Hochachse |
 | `materialPath` | Material | `.mat` relativ zu `Assets` |
 
 ### Blend-Modes
@@ -32,6 +36,20 @@ vorher.
   Helle Stellen ohne Deckkraft leuchten, dunkle mit Deckkraft verdecken: Feuer
   und Rauch in einem Bild. Sortiert.
 - **Multiplizieren:** dunkelt ab oder tönt, Weiß ändert nichts. Sortiert.
+
+### Kugeln und 3D-Modelle
+
+Sie sind echte Körper und sehen von allen Seiten richtig aus: Schutzschild,
+Energiekugel, Trümmer, Ringe.
+
+- Die Kugel hat den Durchmesser der Partikelgröße. Ein Modell behält seine Maße aus
+  der Datei, mal Partikelgröße (Breite und Tiefe `x`, Höhe `y`).
+- Sie stehen mit der Drehung, die der Emitter bei ihrer Entstehung hatte; mit
+  **Mitbewegen** drehen sie sich mit ihm. Mit **Strecken** zeigt ihre
+  Vorwärtsachse (-Z) in Flugrichtung.
+- Das Bild des Emitters liegt über den UV-Koordinaten auf der Oberfläche. Die
+  Texturen in der Modelldatei werden nicht benutzt, sie gehören in ein Material.
+- Ist das Material **doppelseitig**, scheint die Rückseite durch.
 
 ## Material
 
@@ -78,6 +96,12 @@ float4 main(KromParticleInput IN) : SV_TARGET
 
 - `IN.color` Farbe über die Lebensdauer mal Intensität (linear), `IN.particle.x`
   Alter, `IN.particle.y` Zufallszahl, `timeData.x` Zeit in Sekunden.
+- `IN.positionOS` Stelle auf dem Körper in seinen eigenen Achsen (Kugel: Abstand 0,5
+  von der Mitte; Bild: -0,5..0,5). -Z ist die Vorwärtsachse des Emitters. So folgt
+  z. B. ein Einschlag der Drehung des Effekts.
+- Licht mit Glanz: vor dem `#include` `#define KROM_PARTICLE_SURFACE` setzen und
+  `KromParticleSurfaceLight` benutzen (belegt zusätzlich t6), die Normale kommt aus
+  `KromParticleNormal`.
 - `KromParticleImage` Bild des Emitters, `KromParticleSoftEdge` weiche Kante,
   `KromParticleLight` Licht der Szene (Weiß, wenn der Emitter es nicht einschaltet).
 - Mit `KromParticleOutput` enden: Es bereitet das Ergebnis für **Multiplizieren** auf.
@@ -91,7 +115,10 @@ float4 main(KromParticleInput IN) : SV_TARGET
 
 ## Grenzen
 
-- Metallic, Roughness, Occlusion und Normal-Map wirken auf Partikel nicht.
+- Clear Coat und Box-Projektion wirken auf Partikel nicht.
+- Kugeln und Modelle sind durchscheinend wie alle Partikel: Sie werfen keinen
+  Schatten, spiegeln sich nicht und schreiben keine Tiefe. Bei verschachtelten
+  Modellen können Teile in falscher Reihenfolge erscheinen.
 - Lichter, deren Schatten per Raytracing entsteht, werfen keinen Schatten auf
   Partikel (sie haben keine Schattenkarte).
 - Globales Licht aus dem Bild (GI) erreicht Partikel nicht, nur Himmel und Probes.

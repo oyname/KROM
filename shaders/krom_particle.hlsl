@@ -15,6 +15,8 @@
 //
 // Taken registers: b0, b3, s0..s3, t4, t5, t8, t10..t12, t14, t15, t18, t19, t22.
 // Free for your own textures: t0..t3, t6, t7, t9, t13, t16, t17, t20, t21, t23.
+// With #define KROM_PARTICLE_SURFACE before the include t6 is taken too, for the
+// reflections of KromParticleSurfaceLight.
 // Parameters go into cbuffer PerMaterial : register(b2).
 // =============================================================================
 #ifndef KROM_PARTICLE_HLSL
@@ -32,6 +34,7 @@ struct KromParticleInput
     float4 color      : COLOR0;      // linear color over lifetime times intensity, opacity
     float4 particle   : TEXCOORD3;   // x age 0..1, y random number 0..1, z soft distance, w 1 = lit
     float3 nextImage  : TEXCOORD5;   // xy place in the next frame, z how far it is faded in
+    float3 positionOS : TEXCOORD6;   // place on the image (-0.5..0.5, y up, z 0), sphere or model; -z = forward of the emitter
 };
 
 struct GpuLightData
@@ -85,7 +88,8 @@ cbuffer ParticlePass : register(b3)
     float4   particleDepthParams;   // z and w rows of the projection: zz, wz, zw, ww
     uint     particleBlendMode;     // ParticleBlendMode
     uint     particleSceneFlags;    // KROM_PARTICLE_SCENE_*
-    float2   _particlePad;
+    uint     particleFirstInstance;
+    float    _particlePad;
 };
 
 static const uint KROM_PARTICLE_BLEND_ALPHA         = 0u;
@@ -98,6 +102,7 @@ static const uint KROM_PARTICLE_SCENE_FRAME  = 2u;
 static const uint KROM_PARTICLE_SCENE_SHADOW = 4u;
 static const uint KROM_PARTICLE_SCENE_TILES  = 8u;
 static const uint KROM_PARTICLE_SCENE_SKY    = 16u;
+static const uint KROM_PARTICLE_SCENE_SPECULAR = 32u;
 
 SamplerState sLinear : register(s0);   // repeats
 SamplerState sClamp  : register(s1);
@@ -250,14 +255,25 @@ float KromParticleLocalShadow(float3 positionWS, float3 toLight, float dist, uin
     return 1.0f;
 }
 
-// Light that reaches the particle, for a white one. Light passes through smoke
-// and dust, so the side turned away is not black (half Lambert).
-float3 KromParticleLightAlways(KromParticleInput IN)
+#ifdef KROM_PARTICLE_SURFACE
+TextureCube tIBLPrefiltered : register(t6);
+#ifndef PI
+#define PI 3.14159265f
+#endif
+#include "pbr_specular.hlsl"
+#endif
+
+// The light of the scene on this pixel. surface false: soft, passing through the
+// particle; true: as on a mesh, with gloss (needs KROM_PARTICLE_SURFACE).
+void KromParticleSceneLight(KromParticleInput IN, float3 N, bool surface, float3 F0, float F90, float roughness, float occlusion,
+                            out float3 diffuseLight, out float3 specularLight)
 {
-    if ((particleSceneFlags & KROM_PARTICLE_SCENE_FRAME) == 0u)
-        return float3(1.0f, 1.0f, 1.0f);
-    const float n2 = dot(IN.normalWS, IN.normalWS);
-    const float3 N = n2 > 1e-8f ? IN.normalWS * rsqrt(n2) : float3(0.0f, 1.0f, 0.0f);
+#ifdef KROM_PARTICLE_SURFACE
+    const float3 V = normalize(cameraPositionWS.xyz - IN.positionWS);
+    const float NoV = max(dot(N, V), 1e-4f);
+#endif
+    diffuseLight = float3(0.0f, 0.0f, 0.0f);
+    specularLight = float3(0.0f, 0.0f, 0.0f);
     const float3 P = IN.positionWS;
     const bool shadows = (particleSceneFlags & KROM_PARTICLE_SCENE_SHADOW) != 0u && shadowCascadeCount != 0u &&
                          (debugFlags & (1u << 2)) == 0u;
@@ -275,7 +291,6 @@ float3 KromParticleLightAlways(KromParticleInput IN)
         count = header.z;
     }
 
-    float3 sum = float3(0.0f, 0.0f, 0.0f);
     [loop]
     for (uint i = 0u; i < count; ++i)
     {
@@ -319,8 +334,19 @@ float3 KromParticleLightAlways(KromParticleInput IN)
             else
                 visibility = KromParticleLocalShadow(P, L, dist, index);
         }
-        const float diffuse = 0.5f + 0.5f * dot(N, L);
-        sum += light.colorIntensity.rgb * (light.colorIntensity.w * atten * visibility * diffuse / 3.14159265f);
+        const float diffuse = surface ? saturate(dot(N, L)) : 0.5f + 0.5f * dot(N, L);
+        diffuseLight += light.colorIntensity.rgb * (light.colorIntensity.w * atten * visibility * diffuse / 3.14159265f);
+#ifdef KROM_PARTICLE_SURFACE
+        [branch]
+        if (surface && diffuse > 0.0f)
+        {
+            const float3 H = normalize(V + L);
+            const float a2 = roughness * roughness * roughness * roughness;
+            const float shadowing = diffuse * sqrt(NoV * NoV * (1.0f - a2) + a2) + NoV * sqrt(diffuse * diffuse * (1.0f - a2) + a2);
+            specularLight += light.colorIntensity.rgb * (light.colorIntensity.w * atten * visibility * diffuse) *
+                (D_GGX(N, H, saturate(dot(N, H)), roughness) * 0.5f / max(shadowing, 1e-5f)) * F_Schlick(saturate(dot(V, H)), F0, F90);
+        }
+#endif
     }
 
     float3 ambient = ambientColor.rgb * ambientColor.a;
@@ -336,7 +362,38 @@ float3 KromParticleLightAlways(KromParticleInput IN)
         }
         ambient = irradiance / 3.14159265f;
     }
-    return sum + ambient;
+    diffuseLight += ambient * occlusion;
+#ifdef KROM_PARTICLE_SURFACE
+    [branch]
+    if (surface && (particleSceneFlags & KROM_PARTICLE_SCENE_SPECULAR) != 0u && (debugFlags & ((1u << 1) | (1u << 0))) == 0u)
+    {
+        const float3 R = reflect(-V, N);
+        float3 reflection = tIBLPrefiltered.SampleLevel(sClamp, R, roughness * max(iblPrefilterLevels - 1.0f, 0.0f)).rgb;
+        [branch]
+        if (probeCount != 0u)
+        {
+            const LocalProbeIBL probes = EvaluateLocalProbes(P, N, R, roughness, 0.0f);
+            reflection = probes.specular + reflection * probes.remaining;
+        }
+        // Environment BRDF, analytic fit (Karis, "Physically Based Shading on Mobile").
+        const float4 r = roughness * float4(-1.0f, -0.0275f, -0.572f, 0.022f) + float4(1.0f, 0.0425f, 1.04f, -0.04f);
+        const float a = min(r.x * r.x, exp2(-9.28f * NoV)) * r.x + r.y;
+        specularLight += reflection * occlusion * (F0 * (-1.04f * a + r.z) + F90 * (1.04f * a + r.w));
+    }
+#endif
+}
+
+// Light that reaches the particle, for a white one. Light passes through smoke
+// and dust, so the side turned away is not black (half Lambert).
+float3 KromParticleLightAlways(KromParticleInput IN)
+{
+    if ((particleSceneFlags & KROM_PARTICLE_SCENE_FRAME) == 0u)
+        return float3(1.0f, 1.0f, 1.0f);
+    const float n2 = dot(IN.normalWS, IN.normalWS);
+    const float3 N = n2 > 1e-8f ? IN.normalWS * rsqrt(n2) : float3(0.0f, 1.0f, 0.0f);
+    float3 diffuseLight, specularLight;
+    KromParticleSceneLight(IN, N, false, float3(0.0f, 0.0f, 0.0f), 0.0f, 1.0f, 1.0f, diffuseLight, specularLight);
+    return diffuseLight;
 }
 
 // The same, but white where the emitter does not switch the light on.
@@ -348,6 +405,61 @@ float3 KromParticleLight(KromParticleInput IN)
         light = KromParticleLightAlways(IN);
     return light;
 }
+
+#ifdef KROM_PARTICLE_SURFACE
+struct KromParticleSurface
+{
+    float3 albedo;
+    float  metallic;
+    float  roughness;
+    float  specular;     // 0.5 = plastic, stone, wood
+    float  occlusion;    // 1 = open; acts on sky and reflections
+    float3 normalWS;     // KromParticleNormal
+};
+
+// Normal of the particle turned by a normal map. encoded: the sampled texel, uv: where
+// it was sampled. strength below 0: green points up (OpenGL).
+float3 KromParticleNormal(KromParticleInput IN, float4 encoded, float2 uv, float strength)
+{
+    const float n2 = dot(IN.normalWS, IN.normalWS);
+    float3 N = n2 > 1e-8f ? IN.normalWS * rsqrt(n2) : float3(0.0f, 1.0f, 0.0f);
+    // The inside of a sphere or model faces the camera as well.
+    if (dot(N, cameraPositionWS.xyz - IN.positionWS) < 0.0f)
+        N = -N;
+    const float2 xy = encoded.xy * 2.0f - 1.0f;   // two channels are enough, some formats store no more
+    const float3 mapN = float3(xy * float2(abs(strength), strength), sqrt(saturate(1.0f - dot(xy, xy))));
+    const float3 dpx = ddx(IN.positionWS), dpy = ddy(IN.positionWS);
+    const float2 dux = ddx(uv), duy = ddy(uv);
+    const float side = dux.x * duy.y - dux.y * duy.x < 0.0f ? -1.0f : 1.0f;
+    float3 T = (dpx * duy.y - dpy * dux.y) * side;
+    float3 B = (dpy * dux.x - dpx * duy.x) * side;
+    T -= N * dot(N, T);
+    B -= N * dot(N, B);
+    const float t2 = dot(T, T), b2 = dot(B, B);
+    float3 result = N;
+    if (t2 > 1e-20f && b2 > 1e-20f)
+        result = normalize(T * (rsqrt(t2) * mapN.x) + B * (rsqrt(b2) * mapN.y) + N * max(mapN.z, 1e-4f));
+    return result;
+}
+
+// Color of a surface under the light of the scene, with gloss and reflections.
+float3 KromParticleSurfaceLight(KromParticleInput IN, KromParticleSurface s)
+{
+    float3 result = s.albedo;
+    [branch]
+    if ((particleSceneFlags & KROM_PARTICLE_SCENE_FRAME) != 0u)
+    {
+        const float roughness = clamp(s.roughness, 0.045f, 1.0f);
+        const float metallic = saturate(s.metallic);
+        const float3 F0 = KromSpecularF0(s.albedo, metallic, s.specular);
+        float3 diffuseLight, specularLight;
+        KromParticleSceneLight(IN, s.normalWS, true, F0, KromSpecularF90(metallic, s.specular), roughness, s.occlusion,
+                               diffuseLight, specularLight);
+        result = KromSceneColor(s.albedo * (1.0f - metallic) * diffuseLight + specularLight);
+    }
+    return result;
+}
+#endif
 
 #endif // KROM_PARTICLE_NO_LIGHT
 

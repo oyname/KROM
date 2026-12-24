@@ -60,6 +60,7 @@ struct Particle
     // Fixed random values of this particle in [0, 1): size, color, start angle,
     // turning speed, and the random number for materials.
     std::array<float, 5> random{};
+    math::Quat orientation = math::Quat::Identity();   // of the emitter at birth, for spheres and models
 };
 
 // Ein Partikel fuer den Renderer: Weltposition, Kantenlaenge, lineare Farbe
@@ -90,6 +91,10 @@ struct ParticleBillboard
     float random = 0.f;          // [0, 1), fixed per particle
     float softDistance = 0.f;    // meters, 0 = hard edge
     bool lit = false;
+    bool surface = false;
+    ParticleRenderMode mode = ParticleRenderMode::Image;
+    const std::string* model = nullptr;   // path, lives as long as texture; Model only
+    math::Quat orientation = math::Quat::Identity();   // Sphere and Model, rotation included
 };
 
 class ParticleSystem

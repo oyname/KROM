@@ -15,6 +15,9 @@ namespace {
 constexpr int32_t kBaseTexture = 1;
 constexpr int32_t kEmissiveTexture = 2;
 constexpr int32_t kOwnColor = 4;
+constexpr int32_t kNormalTexture = 8;
+constexpr int32_t kOrmTexture = 16;
+constexpr int32_t kOcclusionTexture = 32;
 
 // Is type among the nodes that id depends on?
 bool GraphUses(const assets::MaterialGraph& graph, uint32_t id, assets::MaterialNodeType type)
@@ -79,14 +82,22 @@ ParticleMaterialData DescribeParticleMaterial(const assets::MaterialAsset& asset
     c.baseColorFactor = asset.baseColorFactor;
     const math::Vec3 emissive = asset.RuntimeEmissive();
     c.emissiveFactor = {emissive.x, emissive.y, emissive.z, 0.f};
-    c.metallicFactor = asset.metallicFactor;
-    c.roughnessFactor = asset.roughnessFactor;
+    c.metallicFactor = asset.PbrMetallic();
+    c.roughnessFactor = asset.PbrRoughness();
+    c.surfaceParams = {asset.PbrNormalStrength(), asset.PbrOcclusion(), asset.PbrSpecular(), 0.f};
+    data.doubleSided = asset.doubleSided;
     c.alphaCutoff = asset.alphaMode == assets::MaterialAlphaMode::Mask ? asset.alphaCutoff : -1.f;
     c.uvTransform = {asset.uvScale.x, asset.uvScale.y, asset.uvOffset.x, asset.uvOffset.y};
     if (!asset.baseColorTexture.path.empty())
         c.featureMask |= kBaseTexture;
     if (!asset.emissiveTexture.path.empty())
         c.featureMask |= kEmissiveTexture;
+    if (!asset.PbrNormalPath().empty())
+        c.featureMask |= kNormalTexture;
+    if (!asset.PbrOrmPath().empty())
+        c.featureMask |= kOrmTexture;
+    if (!asset.occlusionTexture.path.empty())
+        c.featureMask |= kOcclusionTexture;
 
     const assets::CompiledMaterialGraph graph = assets::CompileMaterialGraph(asset.graph);
     data.graph = asset.templateName != "custom" && graph.Active();
@@ -182,7 +193,7 @@ std::vector<ParticleMaterialTexture> CollectParticleMaterialTextures(
     std::vector<ParticleMaterialTexture> textures;
     for (const auto& [name, slot] : bindings)
     {
-        if (EngineOwnsSlot(slot))
+        if (EngineOwnsSlot(slot) || name == "tIBLPrefiltered")   // the latter: KROM_PARTICLE_SURFACE
             continue;
         using Role = assets::TextureLoadRole;
         std::string path;

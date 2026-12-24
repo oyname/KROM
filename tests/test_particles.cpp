@@ -1541,6 +1541,10 @@ bool Near(const math::Vec3& a, const math::Vec3& b, float eps = 1e-4f)
 {
     return Near(a.x, b.x, eps) && Near(a.y, b.y, eps) && Near(a.z, b.z, eps);
 }
+bool Near(const math::Vec4& a, const math::Vec4& b, float eps = 1e-3f)
+{
+    return Near(a.x, b.x, eps) && Near(a.y, b.y, eps) && Near(a.z, b.z, eps) && Near(a.w, b.w, eps);
+}
 
 // Values that belong to one particle never change the simulation, and the
 // defaults never change the picture.
@@ -1679,6 +1683,10 @@ void TestLookSerialization(test::TestContext& ctx)
     e.localSpace = true;
     e.softDistance = 0.4f;
     e.lit = true;
+    e.surface = true;
+    e.renderMode = ParticleRenderMode::Model;
+    e.modelPath = "Models/Stein.glb#mesh/1";
+    e.tumble = true;
     e.startDelay = 0.3f;
     e.frameBlend = true;
     e.noiseStrength = 1.5f;
@@ -1961,6 +1969,145 @@ void TestTurbulence(test::TestContext& ctx)
     CHECK(ctx, finite);
 }
 
+void TestSpheresAndModels(test::TestContext& ctx)
+{
+    // The ball: outward, counterclockwise from outside, image middle on -Z.
+    const ParticleMeshData sphere = MakeParticleSphere();
+    CHECK(ctx, !sphere.indices.empty() && sphere.indices.size() % 3u == 0u);
+    bool outward = true, valid = true;
+    for (size_t i = 0u; i + 2u < sphere.indices.size(); i += 3u)
+    {
+        valid &= std::max({sphere.indices[i], sphere.indices[i + 1u], sphere.indices[i + 2u]}) < sphere.vertices.size();
+        if (!valid)
+            break;
+        const math::Vec3 a = sphere.vertices[sphere.indices[i]].position, b = sphere.vertices[sphere.indices[i + 1u]].position,
+                         c = sphere.vertices[sphere.indices[i + 2u]].position;
+        outward &= math::Vec3::Dot(math::Vec3::Cross(b - a, c - a), a + b + c) > 0.f;
+    }
+    CHECK(ctx, valid && outward);
+    for (const auto& vertex : sphere.vertices)
+    {
+        CHECK(ctx, Near(vertex.position.Length(), 0.5f, 1e-4f) && Near(vertex.position * 2.f, vertex.normal, 1e-4f));
+        if (vertex.u == 0.5f && vertex.v == 0.5f)
+            CHECK(ctx, Near(vertex.normal, {0.f, 0.f, -1.f}, 1e-4f));
+    }
+
+    // Parts of a model become one mesh; a broken part is left out.
+    assets::MeshAsset asset{};
+    assets::SubMeshData part{};
+    part.positions = {0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f};
+    part.normals = {0.f, 0.f, 1.f, 0.f, 0.f, 1.f, 0.f, 0.f, 1.f};
+    part.uvs = {0.f, 0.f, 1.f, 0.f, 0.f, 1.f};
+    part.indices = {0u, 1u, 2u};
+    asset.submeshes = {part, part, part};
+    asset.submeshes[1].indices = {0u, 1u, 7u};
+    const ParticleMeshData model = MakeParticleMesh(asset);
+    CHECK(ctx, model.vertices.size() == 6u && model.indices == std::vector<uint32_t>({0u, 1u, 2u, 3u, 4u, 5u}));
+    CHECK(ctx, model.vertices.size() == 6u && model.vertices[4].u == 1.f && Near(model.vertices[4].normal, {0.f, 0.f, 1.f}));
+    asset.submeshes.resize(2u);
+    asset.submeshes.erase(asset.submeshes.begin());
+    CHECK(ctx, MakeParticleMesh(asset).vertices.empty());
+
+    // They stand as the emitter did at birth; with local space they turn with it.
+    const math::Quat quarter = math::Quat::FromEulerDeg(0.f, 90.f, 0.f);
+    const auto forward = [](const ParticleBillboard& b) { return b.orientation.Rotate({0.f, 0.f, -1.f}); };
+    const auto collect = [](ParticleSystem& system) {
+        std::vector<ParticleBillboard> alpha, additive;
+        system.CollectBillboards({0.f, 0.f, 10.f}, alpha, additive);
+        alpha.insert(alpha.end(), additive.begin(), additive.end());
+        return alpha;
+    };
+    for (const bool local : {false, true})
+    {
+        auto reg = MakeParticleRegistry();
+        ecs::World world(reg);
+        ParticleEmitterComponent e = MakeQuietEmitter();
+        e.burstCount = 1u;
+        e.particleLifetime = 10.f;
+        e.renderMode = ParticleRenderMode::Sphere;
+        e.localSpace = local;
+        const EntityID id = AddEmitter(world, e);
+        world.Get<WorldTransformComponent>(id)->rotation = quarter;
+        ParticleSystem system;
+        system.Update(world, 0.01f);
+        auto shown = collect(system);
+        CHECK_EQ(ctx, shown.size(), size_t(1));
+        if (shown.empty())
+            continue;
+        CHECK(ctx, shown[0].mode == ParticleRenderMode::Sphere && Near(forward(shown[0]), quarter.Rotate({0.f, 0.f, -1.f}), 1e-3f));
+        world.Get<WorldTransformComponent>(id)->rotation = quarter * quarter;
+        system.Update(world, 0.01f);
+        shown = collect(system);
+        CHECK(ctx, !shown.empty() && Near(forward(shown[0]), (local ? quarter * quarter : quarter).Rotate({0.f, 0.f, -1.f}), 1e-3f));
+    }
+
+    // Stretched: forward along the flight, also straight backwards. Tumbling: own axes.
+    for (const math::Vec3 flight : {math::Vec3{0.f, 3.f, 0.f}, math::Vec3{0.f, 0.f, 3.f}, math::Vec3{0.f, 0.f, -3.f}, math::Vec3{2.f, -1.f, 0.5f}})
+    {
+        auto reg = MakeParticleRegistry();
+        ecs::World world(reg);
+        ParticleEmitterComponent e = MakeQuietEmitter();
+        e.burstCount = 1u;
+        e.particleLifetime = 10.f;
+        e.renderMode = ParticleRenderMode::Sphere;
+        e.initialVelocity = flight;
+        e.velocityStretch = 0.5f;
+        (void)AddEmitter(world, e);
+        ParticleSystem system;
+        system.Update(world, 0.01f);
+        const auto shown = collect(system);
+        CHECK(ctx, shown.size() == 1u && Near(forward(shown[0]), flight * (1.f / flight.Length()), 1e-3f));
+    }
+    {
+        auto reg = MakeParticleRegistry();
+        ecs::World world(reg);
+        ParticleEmitterComponent e = MakeQuietEmitter();
+        e.burstCount = 2u;
+        e.particleLifetime = 10.f;
+        e.renderMode = ParticleRenderMode::Sphere;
+        e.startRotation = 90.f;
+        const EntityID id = AddEmitter(world, e);
+        ParticleSystem system;
+        system.Update(world, 0.01f);
+        auto shown = collect(system);
+        const math::Vec3 up{0.f, 1.f, 0.f};
+        CHECK(ctx, shown.size() == 2u && Near(shown[0].orientation.Rotate(up), up, 1e-3f) && Near(forward(shown[0]), {-1.f, 0.f, 0.f}, 1e-3f));
+        world.Get<ParticleEmitterComponent>(id)->tumble = true;
+        system.Update(world, 0.01f);
+        shown = collect(system);
+        CHECK(ctx, shown.size() == 2u && !Near(shown[0].orientation.Rotate(up), shown[1].orientation.Rotate(up), 1e-2f));
+    }
+
+    // What the GPU gets, and draws only shared by equal looks.
+    ParticleBillboard ball{};
+    ball.mode = ParticleRenderMode::Sphere;
+    ball.position = {1.f, 2.f, 3.f};
+    ball.size = {2.f, 4.f};
+    ball.orientation = quarter;
+    ball.color = {1.f, 1.f, 1.f, 1.f};
+    ball.uvRect = {0.5f, 0.f, 1.f, 0.5f};
+    ParticleInstance instance;
+    CHECK(ctx, BuildParticleInstance(ball, 0u, 0u, instance));
+    const math::Vec3 x = quarter.Rotate({2.f, 0.f, 0.f});
+    CHECK(ctx, Near(instance.axisX, {x.x, x.y, x.z, 1.f}) && Near(instance.axisY, {0.f, 4.f, 0.f, 2.f}) &&
+               instance.axisZ.w == 3.f && Near(instance.uvRect, {0.5f, 0.f, 1.f, 0.5f}));
+    ParticleRenderer renderer;
+    const std::string stone = "Models/Stein.glb";
+    ParticleBillboard image{};
+    image.size = {1.f, 1.f};
+    image.color = {1.f, 1.f, 1.f, 1.f};
+    ParticleBillboard rock = ball;
+    rock.mode = ParticleRenderMode::Model;
+    ParticleBillboard empty = rock;   // no model chosen: nothing to draw
+    rock.model = &stone;
+    const std::array list{ball, ball, image, rock, empty, ball};
+    renderer.Submit(list, {});
+    const auto batches = renderer.PendingBatches();
+    CHECK_EQ(ctx, renderer.PendingParticleCount(), 5u);
+    CHECK(ctx, batches.size() == 4u && batches[0].instanceCount == 2u && batches[1].vertexCount == 6u &&
+               batches[2].model == stone && batches[2].firstInstance == 2u && batches[3].firstInstance == 3u);
+}
+
 #if defined(_WIN32) && defined(KROM_DX11_BACKEND)
 // Draws one pixel with a particle fragment shader on WARP.
 class ParticlePixel
@@ -2020,11 +2167,11 @@ public:
         // Outputs in the order of the vertex shader in ParticleRenderer.cpp.
         vs.sourceCode = R"(cbuffer C : register(b4) { float4 color; float4 particle; float4 depth; };
 struct V { float4 p : SV_POSITION; float3 w : TEXCOORD1; float3 n : TEXCOORD2; float2 t : TEXCOORD0; float2 i : TEXCOORD4;
-           float4 c : COLOR0; float4 d : TEXCOORD3; float3 e : TEXCOORD5; };
+           float4 c : COLOR0; float4 d : TEXCOORD3; float3 e : TEXCOORD5; float3 f : TEXCOORD6; };
 V main(uint id : SV_VertexID)
 {
     V o; o.p = float4(id == 2 ? 3 : -1, id == 1 ? 3 : -1, depth.x, 1); o.w = float3(0, 0, 0); o.n = float3(0, 1, 0);
-    o.t = float2(0.5, 0.5); o.i = float2(0.25, 0.5); o.e = float3(0.75, 0.5, depth.y); o.c = color; o.d = particle; return o;
+    o.t = float2(0.5, 0.5); o.i = float2(0.25, 0.5); o.e = float3(0.75, 0.5, depth.y); o.c = color; o.d = particle; o.f = float3(0, 0, 0); return o;
 })";
         assets::CompiledShaderArtifact v{}, p{};
         m_vertex.Reset();
@@ -2120,11 +2267,6 @@ private:
     ComPtr<ID3D11VertexShader> m_vertex;
     ComPtr<ID3D11PixelShader> m_pixel;
 };
-
-bool Near(const math::Vec4& a, const math::Vec4& b, float eps = 1e-3f)
-{
-    return Near(a.x, b.x, eps) && Near(a.y, b.y, eps) && Near(a.z, b.z, eps) && Near(a.w, b.w, eps);
-}
 
 void TestShaderPixels(test::TestContext& ctx)
 {
@@ -2230,6 +2372,38 @@ void TestShaderPixels(test::TestContext& ctx)
         in.material.emissiveFactor = {1.f, 0.f, 0.f, 0.f};            // tinted by the particle
         CHECK(ctx, Near(pixel.Draw(in), {2.5f, 0.5f, 0.25f, 0.125f}));
     }
+    if (compile("#define KROM_PARTICLE_SCENE 1\n#define KROM_PARTICLE_MATERIAL 1\n#define KROM_PARTICLE_SURFACE 1\n" + include))
+    {
+        // Sun and camera straight above the surface.
+        auto in = base;
+        in.color = in.image = {1.f, 1.f, 1.f, 1.f};
+        in.scene = 2u;
+        in.particle.w = 2.f;
+        in.frame.resize(16384u, 0.f);
+        const size_t camera = 4u * 16u, counts = camera + 5u * 4u, light = counts + 4u;
+        const uint32_t one = 1u;
+        std::memcpy(&in.frame[counts], &one, sizeof(one));
+        in.frame[camera + 1u] = 5.f;
+        in.frame[light + 1u] = -1.f;
+        in.frame[light + 8u] = in.frame[light + 9u] = in.frame[light + 10u] = 1.f;
+        in.frame[light + 11u] = 3.14159265f;
+        assets::MaterialAsset look{};
+        look.templateName = "pbr-lit";
+        look.baseColorFactor = {0.5f, 0.25f, 1.f, 1.f};
+        look.roughnessFactor = 1.f;
+        // Facing: D = 1 / pi, V = 1 / 4, so the gloss is F0 / 4.
+        look.metallicFactor = 0.f;
+        in.material = DescribeParticleMaterial(look).constants;
+        CHECK(ctx, Near(pixel.Draw(in), {0.51f, 0.26f, 1.01f, 1.f}, 3e-3f));
+        look.metallicFactor = 1.f;
+        in.material = DescribeParticleMaterial(look).constants;
+        CHECK(ctx, Near(pixel.Draw(in), {0.125f, 0.0625f, 0.25f, 1.f}, 3e-3f));
+        look.roughnessFactor = 0.5f;                                  // sixteen times as tight
+        in.material = DescribeParticleMaterial(look).constants;
+        CHECK(ctx, Near(pixel.Draw(in), {2.f, 1.f, 4.f, 1.f}, 3e-2f));
+        in.frame[light + 1u] = 1.f;                                   // sun from below: dark
+        CHECK(ctx, Near(pixel.Draw(in), {0.f, 0.f, 0.f, 1.f}));
+    }
     if (compile("#define KROM_PARTICLE_MATERIAL 1\n#define KROM_MATERIAL_GRAPH 1\n" + include))
     {
         using Node = assets::MaterialNodeType;
@@ -2313,7 +2487,8 @@ int RunParticleTests()
         .Add("Material constants, textures and particle nodes", TestMaterialDescription)
         .Add("Blending between frames", TestFrameBlending)
         .Add("Start delay and picture between steps", TestStartDelayAndSmoothPicture)
-        .Add("Turbulence", TestTurbulence);
+        .Add("Turbulence", TestTurbulence)
+        .Add("Spheres and models", TestSpheresAndModels);
 #if defined(_WIN32) && defined(KROM_DX11_BACKEND)
     suite.Add("Particle shaders: blend modes, soft edge, light, graph", TestShaderPixels);
 #endif

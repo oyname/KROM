@@ -4964,6 +4964,38 @@ static bool DrawParticleMaterialRow(EditorFrameContext& ctx, ParticleEmitterComp
     return edited;
 }
 
+// Model of an emitter that shows one: a file dropped on the field replaces it.
+static bool DrawParticleModelRow(EditorFrameContext& ctx, ParticleEmitterComponent& emitter)
+{
+    bool edited = false, clear = false;
+    AssetFieldOptions options;
+    options.hint = Translate("mesh.drop_model");
+    if (!emitter.modelPath.empty())
+        options.menu = [&] { clear = ImGui::MenuItem(TranslateLabel("common.remove", "Remove").c_str()); };
+    options.afterField = [&] {
+        if (const auto path = AcceptModelAssetDrop(ctx); !path.empty() && ctx.assetPipeline)
+        {
+            emitter.modelPath = ctx.assetPipeline->ToAssetRelative(path);
+            edited = true;
+        }
+    };
+    const std::string shown = emitter.modelPath.empty() ? std::string(Translate("particles.model_none"))
+                                                        : PathToUtf8(PathFromUtf8(emitter.modelPath).filename());
+    (void)DrawAssetField(ctx, (std::string(Translate("particles.model")) + "##pe_model").c_str(), shown, emitter.modelPath, options);
+    if (clear)
+    {
+        emitter.modelPath.clear();
+        edited = true;
+    }
+    if (!emitter.modelPath.empty() && ctx.particleMaterialError && !ctx.particleMaterialError(emitter.modelPath).empty())
+    {
+        ImGui::PushStyleColor(ImGuiCol_Text, theme::kWarning);
+        ImGui::TextWrapped("%s", Translate("particles.model_error"));
+        ImGui::PopStyleColor();
+    }
+    return edited;
+}
+
 static void DrawParticleEmitterSection(EditorFrameContext& ctx, EntityID entity, bool withHeader);
 static void DrawParticleEmitterRows(EditorFrameContext& ctx, EntityID entity) { DrawParticleEmitterSection(ctx, entity, true); }
 
@@ -5123,6 +5155,14 @@ static void DrawParticleEmitterSection(EditorFrameContext& ctx, EntityID entity,
 
     // Aussehen
     ImGui::SeparatorText(Translate("particles.appearance"));
+    int renderMode = static_cast<int>(emitter->renderMode);
+    const char* renderModes[] = { Translate("particles.render_image"), Translate("particles.render_sphere"),
+                                  Translate("particles.render_model") };
+    if (value_ui::Combo(TranslateLabel("particles.render_mode", "Shows##pe_rendermode").c_str(), &renderMode, renderModes, IM_ARRAYSIZE(renderModes)))
+        emitter->renderMode = static_cast<ParticleRenderMode>(renderMode);
+    value_ui::RowHint(Translate("particles.render_mode_tip"), ICON_LC_INFO);
+    if (emitter->renderMode == ParticleRenderMode::Model)
+        discreteEdit |= DrawParticleModelRow(ctx, *emitter);
     int blend = static_cast<int>(emitter->blendMode);
     const char* blendModes[] = { Translate("particles.alpha"), Translate("particles.additive"),
                                  Translate("particles.premultiplied"), Translate("particles.multiply") };
@@ -5145,6 +5185,10 @@ static void DrawParticleEmitterSection(EditorFrameContext& ctx, EntityID entity,
     value_ui::RowHint(Translate("particles.soft_distance_tip"), ICON_LC_INFO);
     value_ui::Checkbox(TranslateLabel("particles.lit", "Lit by the Scene##pe_lit").c_str(), &emitter->lit);
     value_ui::RowHint(Translate("particles.lit_tip"), ICON_LC_INFO);
+    ImGui::BeginDisabled(!emitter->lit || emitter->materialPath.empty());
+    value_ui::Checkbox(TranslateLabel("particles.surface", "Material Gloss##pe_surface").c_str(), &emitter->surface);
+    ImGui::EndDisabled();
+    value_ui::RowHint(Translate("particles.surface_tip"), ICON_LC_INFO);
 
     // Ausrichtung des Bildes
     ImGui::SeparatorText(Translate("particles.orientation"));
@@ -5161,6 +5205,11 @@ static void DrawParticleEmitterSection(EditorFrameContext& ctx, EntityID entity,
     angle("particles.rotation_random", "Angle Random (+/-)##pe_rotrand", emitter->rotationRandom, 0.f, 180.f, "%.0f°");
     angle("particles.rotation_speed", "Turning Speed##pe_rotspeed", emitter->rotationSpeed, -3600.f, 3600.f, "%.0f°/s");
     angle("particles.rotation_speed_random", "Turning Random (+/-)##pe_rotspeedrand", emitter->rotationSpeedRandom, 0.f, 3600.f, "%.0f°/s");
+    if (emitter->renderMode != ParticleRenderMode::Image)
+    {
+        value_ui::Checkbox(TranslateLabel("particles.tumble", "Tumble##pe_tumble").c_str(), &emitter->tumble);
+        value_ui::RowHint(Translate("particles.tumble_tip"), ICON_LC_INFO);
+    }
     ImGui::EndDisabled();
 
     // Textur: Textfeld + Drop-Ziel fuer Bilder aus dem Asset-Browser.

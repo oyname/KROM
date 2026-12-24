@@ -123,6 +123,7 @@ struct RGSceneInputs
     bool lightTiles     = false;   // Forward+ lights, tile headers, indices and shadow buffers
     bool environment    = false;   // TexSlots::IBLIrradiance and the local probes
     TextureHandle depth = TextureHandle::Invalid();   // scene depth, readable while it is attached; not bound
+    TextureHandle environmentSpecular = TextureHandle::Invalid();   // prefiltered cube of the environment; not bound
 };
 
 struct RGExecContext

@@ -60,6 +60,39 @@ struct ParticleVertex
     uint32_t textureHeight, const math::Vec3& right, const math::Vec3& up,
     std::array<ParticleVertex, 6>& vertices, const ParticleFrame* rectangle = nullptr);
 
+// One sphere or model for the GPU, ParticleInstance in the vertex shader.
+struct ParticleInstance
+{
+    math::Vec4 axisX, axisY, axisZ;        // xyz: axis of the mesh in the world, scaled; w: position
+    math::Vec4 color;
+    math::Vec4 particle;                   // as in ParticleVertex
+    math::Vec4 uvRect{0.f, 0.f, 1.f, 1.f};
+    math::Vec4 nextUvRect{0.f, 0.f, 1.f, 1.f};
+    math::Vec4 blend{};                    // x: share of the next frame
+};
+
+// false: the frame shows nothing (as BuildParticleQuad).
+[[nodiscard]] bool BuildParticleInstance(const ParticleBillboard& billboard, uint32_t textureWidth,
+    uint32_t textureHeight, ParticleInstance& instance);
+
+struct ParticleMeshVertex
+{
+    math::Vec3 position;
+    math::Vec3 normal;
+    float u = 0.f, v = 0.f;
+};
+
+struct ParticleMeshData
+{
+    std::vector<ParticleMeshVertex> vertices;
+    std::vector<uint32_t> indices;
+};
+
+// Ball with diameter 1.
+[[nodiscard]] ParticleMeshData MakeParticleSphere();
+// All parts of a mesh in one; empty when it has no triangles.
+[[nodiscard]] ParticleMeshData MakeParticleMesh(const assets::MeshAsset& mesh);
+
 // Bild fuer eine Partikel-Textur: RGBA8, Zeile fuer Zeile von oben.
 struct ParticleImage
 {
@@ -83,6 +116,12 @@ struct ParticleDrawBatch
     std::string texture;           // leer = weiche Scheibe
     uint32_t    firstVertex = 0u;
     uint32_t    vertexCount = 0u;
+    // Sphere and Model: instances instead of vertices.
+    ParticleRenderMode mode = ParticleRenderMode::Image;
+    bool        surface = false;   // light with the material's normal map, metallic and roughness
+    std::string model;
+    uint32_t    firstInstance = 0u;
+    uint32_t    instanceCount = 0u;
 };
 
 class ParticleRenderer
@@ -120,22 +159,36 @@ public:
     void OnDeviceShutdown() noexcept;
     [[nodiscard]] renderer::FramePipelinePassCallback MakeFrameCallback();
 
-    // Why the material of an emitter is not shown as intended (file missing, shader
+    // Also for models: why the material of an emitter is not shown as intended (file missing, shader
     // does not compile); empty = no problem or not used yet.
     [[nodiscard]] std::string MaterialError(const std::string& path) const;
 
 private:
     static constexpr size_t kBlendModes = 4u;
 
+    // Quads, or meshes by the sides they show.
+    enum class Geometry : uint8_t { Quads, Outside, Inside, BothSides };
+    static constexpr size_t kGeometries = 4u;
+
     // One fragment shader with its pipelines, created on first use.
     struct Program
     {
         ShaderHandle fragmentShader = ShaderHandle::Invalid();
-        std::array<PipelineHandle, kBlendModes> pipelines{};
+        std::array<PipelineHandle, kBlendModes * kGeometries> pipelines{};
         bool failed = false;
     };
-    // Built-in variants: scene inputs times {none, material, material with graph}.
-    static constexpr size_t kBuiltinPrograms = 6u;
+    // Built-in variants: scene inputs times {none, material, material with graph},
+    // then the lit surface without and with graph.
+    static constexpr size_t kBuiltinPrograms = 8u;
+
+    struct Mesh
+    {
+        const assets::MeshAsset* source = nullptr;
+        uint64_t revision = 0u;
+        BufferHandle vertices = BufferHandle::Invalid();
+        BufferHandle indices = BufferHandle::Invalid();
+        uint32_t indexCount = 0u;   // 0 = not usable
+    };
 
     struct Material
     {
@@ -143,6 +196,7 @@ private:
         bool graph = false;
         bool custom = false;       // program holds a working shader of its own
         bool ownImage = false;
+        bool doubleSided = false;
         uint32_t checkIn = 0u;     // frames until the files are looked at again
         std::string error;
         std::vector<uint8_t> constants;
@@ -158,30 +212,38 @@ private:
     struct GpuResources
     {
         ShaderHandle vertexShader = ShaderHandle::Invalid();
+        ShaderHandle meshVertexShader = ShaderHandle::Invalid();
         std::array<Program, kBuiltinPrograms> programs{};
         // Copies used this frame; owned by the rings below.
         BufferHandle vertexBuffer = BufferHandle::Invalid();
         BufferHandle constantsBuffer = BufferHandle::Invalid();
+        BufferHandle instanceBuffer = BufferHandle::Invalid();
         renderer::FrameRingBuffer vertexBuffers;
         renderer::FrameRingBuffer constantsBuffers;
+        renderer::FrameRingBuffer instanceBuffers;
+        Mesh sphere;
         TextureHandle defaultTexture = TextureHandle::Invalid();   // weiche Scheibe
         TextureHandle premultipliedDisc = TextureHandle::Invalid();   // the same, color times opacity
         TextureHandle whiteTexture = TextureHandle::Invalid();
         // Own handle: a sampler slot is not a handle on every device. Lives as long as the device.
         uint32_t repeatSampler = UINT32_MAX;
         bool vertexShaderFailed = false;
+        bool meshVertexShaderFailed = false;
     };
 
     void AppendQuads(std::span<const ParticleBillboard> billboards, bool additive);
-    bool EnsureBuffers(renderer::IDevice& device, uint32_t requiredVertices, uint32_t constantBytes);
-    bool EnsureVertexShader(renderer::IDevice& device);
+    bool EnsureBuffers(renderer::IDevice& device, uint32_t requiredVertices, uint32_t requiredInstances, uint32_t constantBytes);
+    bool EnsureVertexShader(renderer::IDevice& device, bool mesh);
+    static void UploadMesh(renderer::IDevice& device, const ParticleMeshData& data, const char* name, Mesh& mesh);
+    static void DestroyMesh(renderer::IDevice& device, Mesh& mesh) noexcept;
+    void PrepareModel(renderer::IDevice& device, const std::string& path);
     bool EnsureDefaultTexture(renderer::IDevice& device);
     void PrepareMaterial(renderer::IDevice& device, const std::string& path, Material& material);
     void UpdateCustomProgram(renderer::IDevice& device, const ParticleMaterialData& data, Material& material);
     static void DestroyProgram(renderer::IDevice& device, Program& program) noexcept;
     // Pipeline for a batch; invalid when its shader does not compile.
-    [[nodiscard]] PipelineHandle BuiltinPipeline(renderer::IDevice& device, size_t program, ParticleBlendMode blend);
-    [[nodiscard]] PipelineHandle ProgramPipeline(renderer::IDevice& device, Program& program, ParticleBlendMode blend);
+    [[nodiscard]] PipelineHandle BuiltinPipeline(renderer::IDevice& device, size_t program, ParticleBlendMode blend, Geometry geometry);
+    [[nodiscard]] PipelineHandle ProgramPipeline(renderer::IDevice& device, Program& program, ParticleBlendMode blend, Geometry geometry);
     void DestroyGpuResources(renderer::IDevice& device) noexcept;
     [[nodiscard]] TextureHandle ResolveTexture(const ParticleDrawBatch& batch, const Material* material) const;
 
@@ -190,6 +252,7 @@ private:
     math::Vec3 m_cameraRight{1.f, 0.f, 0.f};
     math::Vec3 m_cameraUp{0.f, 1.f, 0.f};
     std::vector<ParticleVertex> m_vertices;
+    std::vector<ParticleInstance> m_instances;
     std::vector<ParticleDrawBatch> m_batches;
     ParticleTextureLoader m_loader;
     // Pfad -> GPU-Textur; Invalid = Laden fehlgeschlagen (nicht erneut versuchen).
@@ -197,6 +260,7 @@ private:
     std::unordered_map<std::string, ParticleImage> m_images;
     std::unique_ptr<ParticleMaterialSource> m_materialSource;
     std::unordered_map<std::string, Material> m_materials;
+    std::unordered_map<std::string, Mesh> m_models;
     std::vector<std::weak_ptr<const ParticleLook>> m_warnedLooks;
     GpuResources m_gpu{};
     renderer::IDevice* m_device = nullptr;

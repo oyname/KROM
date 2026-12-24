@@ -23,6 +23,14 @@
 
 namespace engine {
 
+// What a particle shows.
+enum class ParticleRenderMode : uint8_t
+{
+    Image  = 0,   // flat image that always faces the camera
+    Sphere = 1,   // ball with the diameter of the particle
+    Model  = 2,   // 3D model (modelPath), its size times the particle size
+};
+
 enum class ParticleBlendMode : uint8_t
 {
     Alpha    = 0,   // Rauch, Staub: nach Tiefe sortiert, ueberdeckend
@@ -170,6 +178,15 @@ struct ParticleEmitterComponent
     float         softDistance     = 0.f;
     // Lit by the lights of the scene with their shadows; off = shines by itself.
     bool          lit              = false;
+    // With lit and a pbr material: its normal map, metallic, roughness, occlusion
+    // and reflections. Off = soft light without gloss, as for smoke.
+    bool          surface          = false;
+    // Sphere and Model are real geometry: they stand in the scene with the rotation
+    // of the emitter at birth, startRotation and rotationSpeed turn them about their
+    // own up axis, or with tumble about a random axis per particle.
+    ParticleRenderMode renderMode  = ParticleRenderMode::Image;
+    std::string   modelPath;       // .glb/.gltf/.kmesh, "#mesh/N" picks a mesh of the file
+    bool          tumble           = false;
     // Material (.mat, relative to the asset root); empty = image times color.
     // Its graph or its own fragment shader decides the look, the emitter keeps
     // color, image, blending, soft edges and light (doc/PARTICLE_MATERIALS.md).

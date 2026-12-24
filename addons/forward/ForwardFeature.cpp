@@ -2151,6 +2151,7 @@ float4 main(PSInput IN) : SV_TARGET
                                 {
                                     ctx.cmd->SetShaderResource(TexSlots::IBLIrradiance, environment.irradiance, ShaderStageMask::Fragment);
                                     ctx.sceneInputs.environment = true;
+                                    ctx.sceneInputs.environmentSpecular = environment.prefiltered;
                                 }
                                 if (const auto* scene = runtime->scene.frameData.GetFrameData<ForwardSceneBindings>())
                                     for (uint32_t i = 0u; i < scene->textureCount; ++i)

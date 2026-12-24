@@ -42,11 +42,12 @@ struct ParticleMaterialConstants
     float      alphaCutoff = -1.f;
     int32_t    featureMask = 0;
     math::Vec4 uvTransform{1.f, 1.f, 0.f, 0.f};
+    math::Vec4 surfaceParams{1.f, 1.f, 0.5f, 0.f};   // normal strength (below 0: green up), occlusion strength, specular
     math::Vec4 graphOutputs{-1.f, -1.f, 0.f, 0.f};
     std::array<math::Vec4, assets::kMaterialGraphMaxNodes> graphNodes{};
     std::array<math::Vec4, assets::kMaterialGraphMaxTextures * 2u> graphUV{};
 };
-static_assert(sizeof(ParticleMaterialConstants) == 16u * (5u + assets::kMaterialGraphMaxNodes +
+static_assert(sizeof(ParticleMaterialConstants) == 16u * (6u + assets::kMaterialGraphMaxNodes +
                                                           assets::kMaterialGraphMaxTextures * 2u));
 
 struct ParticleMaterialTexture
@@ -62,6 +63,7 @@ struct ParticleMaterialData
     // The material brings its own picture: an emitter without an image then
     // shows it uncut instead of through the soft disc.
     bool ownImage = false;
+    bool doubleSided = false;   // spheres and models also show their inside
     ParticleMaterialConstants constants{};
     std::vector<ParticleMaterialTexture> textures;
 
@@ -96,6 +98,8 @@ public:
     // refresh: also look for a newer file on disk.
     virtual bool Load(const std::string& path, bool refresh, ParticleMaterialData& out, std::string& error) = 0;
     [[nodiscard]] virtual TextureHandle Texture(const std::string& path, assets::TextureLoadRole role) = 0;
+    // Model of an emitter; nullptr = missing or broken. Stays valid until the next call.
+    [[nodiscard]] virtual const assets::MeshAsset* Model(const std::string& path) { (void)path; return nullptr; }
 };
 
 } // namespace engine::particles

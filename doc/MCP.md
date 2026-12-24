@@ -305,8 +305,8 @@ The look: `blendMode` (`alpha`, `additive`, `premultiplied`, `multiply`),
 `startRotation`, `rotationRandom`, `rotationSpeed`, `rotationSpeedRandom` (degrees),
 `sizeRandom`, `colorVariation`, `velocityStretch` (seconds of flight), `localSpace`,
 `softDistance` (meters), `startDelay` (seconds), `frameBlend`, `noiseStrength`
-(meters per second) with `noiseFrequency` and `noiseScroll`, `lit` and `materialPath` (a `.mat`, also with an own
-shader), see `PARTICLE_MATERIALS.md`. `particle_preview` lists materials that
+(meters per second) with `noiseFrequency` and `noiseScroll`, `lit`, `surface`, `renderMode` (`image`, `sphere`, `model` with `modelPath`),
+`tumble` and `materialPath` (a `.mat`, also with an own shader), see `PARTICLE_MATERIALS.md`. `particle_preview` lists materials that
 cannot be shown in `materialErrors`.
 Objects from templates are named in the editor's language (the example below
 assumes English); `particle_get` shows the names.

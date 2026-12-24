@@ -358,6 +358,44 @@ void ParticleSystem::UpdateFrame(Particle& p)
     p.frame = FramePosition(p).frame;
 }
 
+namespace {
+
+math::Quat TurnAbout(const math::Vec3& axis, float angle) noexcept
+{
+    const float s = std::sin(angle * 0.5f);
+    return {axis.x * s, axis.y * s, axis.z * s, std::cos(angle * 0.5f)};
+}
+
+// How a sphere or model stands: as the emitter at birth, turned by angle
+// (radians), or with its forward axis (-Z) along the flight when it is stretched.
+math::Quat GeometryOrientation(const Particle& particle, bool tumble, float angle, const math::Vec3& stretch) noexcept
+{
+    if (const float length = stretch.Length(); std::isfinite(length) && length > 1e-6f)
+    {
+        const math::Vec3 flight = stretch * (1.f / length);
+        const math::Vec3 forward = particle.orientation.Rotate({0.f, 0.f, -1.f});
+        const float cosine = math::Vec3::Dot(forward, flight);
+        if (cosine < -0.9999f)   // opposite: half a turn about the up axis
+            return (particle.orientation * TurnAbout({0.f, 1.f, 0.f}, math::PI)).Normalized();
+        const math::Vec3 axis = math::Vec3::Cross(forward, flight);
+        return (math::Quat{axis.x, axis.y, axis.z, 1.f + cosine}.Normalized() * particle.orientation).Normalized();
+    }
+    if (angle == 0.f)
+        return particle.orientation;
+    math::Vec3 axis{0.f, 1.f, 0.f};
+    if (tumble)
+    {
+        // Even over all directions; own numbers, as the angle uses the others.
+        const float z = particle.random[4] * 2.f - 1.f;
+        const float around = std::fmod(particle.random[1] * 7.f + particle.random[0], 1.f) * math::TWO_PI;
+        const float r = std::sqrt(std::max(0.f, 1.f - z * z));
+        axis = {r * std::cos(around), z, r * std::sin(around)};
+    }
+    return (particle.orientation * TurnAbout(axis, angle)).Normalized();
+}
+
+} // namespace
+
 math::Vec2 ParticleSystem::ParticleSize(const Particle& particle, const ParticleEmitterComponent& params)
 {
     const float s = EvaluateParticleCurve(params.sizeOverLifetime, std::clamp(particle.age / particle.lifetime, 0.f, 1.f), 0.f);
@@ -572,6 +610,7 @@ ParticleID ParticleSystem::Spawn(EmitterState& state, const WorldTransformCompon
         p.initialVelocity.z + p.velocityRandom.z * RandomSigned(),
     };
     particle.velocity = transform.rotation.Rotate(localVelocity);
+    particle.orientation = transform.rotation;
 
     particle.look = state.look;
     const uint32_t frames = particle.look->FrameCount();
@@ -697,6 +736,7 @@ void ParticleSystem::FollowEmitter(EmitterState& state, const WorldTransformComp
         {
             particle.position = transform.position + turn.Rotate(particle.position - state.lastPosition);
             particle.velocity = turn.Rotate(particle.velocity);
+            particle.orientation = (turn * particle.orientation).Normalized();
         }
     }
     state.placed = true;
@@ -931,6 +971,9 @@ void ParticleSystem::CollectBillboards(const math::Vec3& cameraPosition,
             billboard.random = particle.random[4];
             billboard.softDistance = softDistance;
             billboard.lit = p.lit;
+            billboard.surface = p.lit && p.surface;
+            billboard.mode = p.renderMode;
+            billboard.model = p.renderMode == ParticleRenderMode::Model ? &p.modelPath : nullptr;
             billboard.rotation = startRotation + rotationRandom * (particle.random[2] * 2.f - 1.f) +
                 (rotationSpeed + rotationSpeedRandom * (particle.random[3] * 2.f - 1.f)) * particle.age;
             if (stretch > 0.f && particle.motion)
@@ -939,6 +982,8 @@ void ParticleSystem::CollectBillboards(const math::Vec3& cameraPosition,
                 const float speed = std::max(0.f, EvaluateParticleCurve(p.speedOverLifetime, t, 1.f));
                 billboard.stretch = (particle.velocity * speed + ParticleNoise(p, particle.position, particle.age)) * stretch;
             }
+            if (p.renderMode != ParticleRenderMode::Image)
+                billboard.orientation = GeometryOrientation(particle, p.tumble, billboard.rotation, billboard.stretch);
             billboard.frame = particle.frame;
             if (p.frameBlend)
                 if (const ParticleFramePosition position = FramePosition(particle); position.frame == particle.frame)
