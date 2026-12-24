@@ -1,3 +1,4 @@
+#include <cfloat>
 #include "collision/SceneBvh.hpp"
 
 #include <algorithm>
@@ -87,6 +88,45 @@ AABB TransformAABB(const AABB& box, const math::Mat4& m) noexcept
     for (int row = 0; row < 3; ++row)
         out[row] = std::fabs(m.m[0][row]) * e.x + std::fabs(m.m[1][row]) * e.y + std::fabs(m.m[2][row]) * e.z;
     return AABB{ wc - we, wc + we };
+}
+
+// World box of an instance. A rotated object box is up to sqrt(3) times wider
+// per axis than the geometry, so rays enter BLAS they cannot hit. The union of
+// the transformed boxes a few levels down the BLAS is still conservative and
+// much tighter; it is intersected with the plain transformed box. Skinned
+// instances (pose bounds) keep the plain box: their CPU BLAS holds the bind pose.
+constexpr uint32_t kTightBoundsDepth = 3u;   // up to 8 boxes per instance
+
+AABB InstanceWorldBounds(const MeshBvh& blas, const AABB& localBounds, bool poseBounds,
+                         const math::Mat4& m) noexcept
+{
+    const AABB plain = TransformAABB(localBounds, m);
+    const std::vector<BvhNode>& nodes = blas.Nodes();
+    if (poseBounds || nodes.empty())
+        return plain;
+    AABB tight{ math::Vec3{ FLT_MAX, FLT_MAX, FLT_MAX }, math::Vec3{ -FLT_MAX, -FLT_MAX, -FLT_MAX } };
+    struct Item { uint32_t node; uint32_t depth; };
+    Item stack[2u * kTightBoundsDepth + 2u];
+    uint32_t top = 0u;
+    stack[top++] = { 0u, 0u };
+    while (top > 0u)
+    {
+        const Item item = stack[--top];
+        const BvhNode& n = nodes[item.node];
+        if (n.count == 0u && item.depth < kTightBoundsDepth &&
+            n.a + 1u < static_cast<uint32_t>(nodes.size()))
+        {
+            stack[top++] = { n.a + 1u, item.depth + 1u };
+            stack[top++] = { n.a, item.depth + 1u };
+            continue;
+        }
+        const AABB box = TransformAABB(AABB{ math::Vec3{ n.min[0], n.min[1], n.min[2] },
+                                             math::Vec3{ n.max[0], n.max[1], n.max[2] } }, m);
+        tight.min = math::Vec3{ std::min(tight.min.x, box.min.x), std::min(tight.min.y, box.min.y), std::min(tight.min.z, box.min.z) };
+        tight.max = math::Vec3{ std::max(tight.max.x, box.max.x), std::max(tight.max.y, box.max.y), std::max(tight.max.z, box.max.z) };
+    }
+    return AABB{ math::Vec3{ std::max(tight.min.x, plain.min.x), std::max(tight.min.y, plain.min.y), std::max(tight.min.z, plain.min.z) },
+                 math::Vec3{ std::min(tight.max.x, plain.max.x), std::min(tight.max.y, plain.max.y), std::min(tight.max.z, plain.max.z) } };
 }
 
 bool BvhAlphaHit(const GpuBvhInstance& instance, const BvhTriangle& triangle, uint32_t localTriangle,
@@ -404,7 +444,8 @@ void SceneBvh::Update(const std::vector<SceneBvhInstanceDesc>& descs)
             s.objectToWorld = d.objectToWorld;
             s.transformVersion = d.transformVersion;
             s.localBounds = LocalBounds(d);
-            s.worldBounds = TransformAABB(s.localBounds, d.objectToWorld);
+            s.poseBounds = d.hasPoseBounds;
+            s.worldBounds = InstanceWorldBounds(*s.blas, s.localBounds, s.poseBounds, d.objectToWorld);
             s.seen = true;
             added.push_back(std::move(s));
             continue;
@@ -436,9 +477,10 @@ void SceneBvh::Update(const std::vector<SceneBvhInstanceDesc>& descs)
             }
         }
         const AABB localBounds = LocalBounds(d);
-        if (!SameBox(localBounds, s.localBounds))
+        if (!SameBox(localBounds, s.localBounds) || d.hasPoseBounds != s.poseBounds)
         {
             s.localBounds = localBounds;
+            s.poseBounds = d.hasPoseBounds;
             changed = true;
         }
         // Shadow-only instances do not exist for the users of the change list.
@@ -494,7 +536,7 @@ void SceneBvh::Update(const std::vector<SceneBvhInstanceDesc>& descs)
             change.submesh = s.submesh;
             change.oldBounds = listedBefore ? s.worldBounds : kInvalidBox;
             const AABB previousBounds = s.worldBounds;
-            s.worldBounds = TransformAABB(s.localBounds, s.objectToWorld);
+            s.worldBounds = InstanceWorldBounds(*s.blas, s.localBounds, s.poseBounds, s.objectToWorld);
             // Small rotations and translations preserve spatial locality. Count
             // only moves of at least a quarter of the old span on an axis for
             // the bulk rebuild heuristic. All changed leaves are still refitted

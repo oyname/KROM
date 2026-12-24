@@ -273,6 +273,7 @@ private:
         uint64_t transformVersion = 0u;
         AABB     localBounds{};
         AABB     worldBounds{};
+        bool     poseBounds = false;   // localBounds is a skinned pose box, not the BLAS box
         uint32_t unmovedUpdates = 0u;
         bool     seen = false;
         bool     moving = false;
