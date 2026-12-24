@@ -124,6 +124,7 @@ EditorPreferences LoadPreferences()
     result.fontSize = static_cast<float>(number("fontSize", 16, 12, 24));
     result.mouseSensitivity = static_cast<float>(number("mouseSensitivity", 1, .1, 4));
     result.gizmoScale = static_cast<float>(number("gizmoScale", 1, .5, 2));
+    result.tooltipMode = static_cast<int>(number("tooltipMode", kTooltipsAlways, 0, kTooltipModeCount - 1));
     result.presentMode = static_cast<int>(number("presentMode", 1, 0, engine::platform::kPresentModeCount - 1));
     result.assetIconScale = static_cast<float>(number("assetIconScale", 1, kAssetIconScaleMin, kAssetIconScaleMax));
     result.backupMinutes = static_cast<int>(number("backupMinutes", 0, 0, 120));
@@ -198,6 +199,7 @@ bool SaveEditorPreferences(const EditorPreferences& preferences)
     out.WriteFloat("mouseSensitivity", preferences.mouseSensitivity);
     out.WriteBool("invertMouseY", preferences.invertMouseY);
     out.WriteFloat("gizmoScale", preferences.gizmoScale);
+    out.WriteInt("tooltipMode", preferences.tooltipMode);
     out.WriteInt("presentMode", preferences.presentMode);
     out.WriteFloat("assetIconScale", preferences.assetIconScale);
     out.WriteInt("backupMinutes", preferences.backupMinutes);

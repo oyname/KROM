@@ -11,6 +11,12 @@
 
 #include <cmath>
 
+namespace ImGui {
+// Editor opt-in implemented in the vendored imgui.cpp: tooltips are begun but not
+// shown (drag and drop hints still are). Returns the previous value.
+bool SetKromTooltipsHidden(bool hidden);
+}
+
 namespace engine::renderer::addons::editor::theme {
 
 // Farbwert aus 0xRRGGBB (sRGB, wie in der Palette), optional mit Deckkraft.
@@ -61,6 +67,11 @@ inline ImU32 U32(const ImVec4& c) { return ImGui::ColorConvertFloat4ToU32(c); }
 // ImGui::CreateContext aufrufen.
 void ApplyEditorTheme();
 void RefreshEditorTheme();
+// Whether tooltips are hidden in this frame for an EditorTooltipMode (the key state
+// of the current frame), and that choice from the preferences handed to ImGui.
+// Call after ImGui::NewFrame.
+bool TooltipsHidden(int mode);
+void UpdateTooltipVisibility();
 
 } // namespace engine::renderer::addons::editor::theme
 
