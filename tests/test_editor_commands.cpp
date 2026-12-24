@@ -7196,13 +7196,13 @@ static void TestParticleCurveWidgets(test::TestContext& ctx)
         (void)DrawParticleCurve("Size", "size", size, 0.f, 0.1f, "%.3f");
         if (curveRect.GetWidth() <= 0.f)
         {
-            // Nothing picked yet: the field of the last value is the last item, the graph
-            // stands above it and leaves room for the mode arrow.
-            endRect = {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()};
-            const ImVec2 spacing = ImGui::GetStyle().ItemSpacing;
-            const float bottom = endRect.Min.y - spacing.y;
-            curveRect = {{ImGui::GetCursorScreenPos().x + ImGui::CalcTextSize("Size").x + spacing.x, bottom - std::round(ImGui::GetFrameHeight() * 3.f)},
-                         {endRect.Max.x - ImGui::GetFrameHeight() - spacing.x, bottom}};
+            // Nothing picked yet: the graph is the last item. Its bottom strip holds the
+            // fields of the first and last value (2 px in), the plotted area is above it.
+            const ImRect box{ImGui::GetItemRectMin(), ImGui::GetItemRectMax()};
+            const float strip = ImGui::GetFrameHeight() + 4.f;
+            curveRect = {box.Min, {box.Max.x, box.Max.y - strip}};
+            endRect = {{box.Max.x - 2.f - std::round(box.GetWidth() * 0.32f), box.Max.y - strip + 2.f},
+                       {box.Max.x - 2.f, box.Max.y - 2.f}};
         }
         ImGui::End();
         // Its own window: the picked point's row below the curve does not move it.
@@ -7233,6 +7233,13 @@ static void TestParticleCurveWidgets(test::TestContext& ctx)
     };
     frame(); frame();
     CHECK(ctx, curveRect.GetWidth() > 50.f && gradientRect.GetWidth() > 50.f);
+    // The value at death belongs to the curve: inside its frame, under the last point.
+    // A click there takes the field, not a new point.
+    click(endRect.GetCenter(), ImGuiMouseButton_Left);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false); frame();
+    CHECK_EQ(ctx, size.size(), size_t(2));
+    io.AddKeyEvent(ImGuiKey_Escape, true); frame();
+    io.AddKeyEvent(ImGuiKey_Escape, false); frame();
 
     // A click on free space sets a point there and drags it while held.
     click(curvePoint(0.5f, 0.05f), ImGuiMouseButton_Left);
