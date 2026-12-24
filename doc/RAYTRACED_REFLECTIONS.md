@@ -4,7 +4,7 @@ Unter **Projekteinstellungen → Rendering → Spiegelungen → Trace** lässt s
 
 ## Funktionsweise und Grenzen
 
-* Der SSR-Pass verfolgt für ausgewählte Pixel je einen reflektierten Strahl durch die gemeinsame Scene BVH. Das läuft in einem Pixelshader ohne Hardware-RT. Eine Szene ohne Alpha-Tests kann bei aktiver GI den günstigeren Shader ohne Alpha-Texturzugriffe verwenden. Ohne verfügbare BVH, Surface-Cache-Add-on oder passende Pipeline bleibt der lineare Pfad verfügbar.
+* Der SSR-Pass verfolgt für ausgewählte Pixel je einen reflektierten Strahl durch die gemeinsame Scene BVH. Das läuft ohne Hardware-RT, unter DX11 in einem Pixelshader, unter Vulkan in Compute-Shadern (siehe „Strahlliste unter Vulkan“). Eine Szene ohne Alpha-Tests kann bei aktiver GI den günstigeren Shader ohne Alpha-Texturzugriffe verwenden. Ohne verfügbare BVH, Surface-Cache-Add-on oder passende Pipeline bleibt der lineare Pfad verfügbar.
 * Die Sichtbarkeit folgt der Geometrie im aktuellen Frame. Der Startpunkt liegt um eine projizierte Pixelhöhe über der Fläche, um Selbsttreffer durch den Versatz der MSAA-Tiefenprobe zu vermeiden. Die Reichweite und Rauheitsgrenze gelten für alle Modi. Die Dicke betrifft nur die Bildschirmraumsuche.
 * Ein sichtbarer Treffer nutzt die HDR-Farbe nach Prüfung von Tiefe und Blickrichtung. Am Bildrand und bei Verdeckung übernimmt die Schätzung aus mittlerer Materialfarbe, Emission und Beleuchtung. Bei GI interpoliert der Shader vier Cache-Zellen auf der Trefferebene, verwirft entfernte Anker und blendet zwischen Auflösungsstufen. Ohne GI nutzt er Materialdaten, Umgebungslicht und direkte Lichtquellen. Die Materialtabelle benötigt dabei kein GI-Gitter.
 * Ein Fehlschuss lässt Probe oder IBL stehen. Die bestehenden Filter und Materialgewichte bestimmen die Stärke der Spiegelung. TAA arbeitet danach wie bisher. Es gibt keine eigene Reflexionshistorie.
@@ -74,3 +74,22 @@ Isolierter Vulkan-Test auf der GTX 1660 mit synthetischen Eingabepuffern bei lau
 | 25 % | mit Lücken | 0,216 | 0,197 | 0,020 |
 
 Die verglichenen Ausgabepuffer von RC_CLEAR_BINS, RC_ACCUMULATE, RC_REDUCE und RC_MERGE waren in diesen vier Tests bitgleich. Für die drei anderen Pässe allein zeigte sich kein nennenswerter Zeitgewinn.
+
+## Strahlliste unter Vulkan
+
+Im Pixelshader laufen Strahlen in den Gruppen, in denen die Pixel gerastert werden. Einzelne spiegelnde Pixel, etwa auf Kanten kleiner Objekte oder die geteilten Proben rauer Flächen, belegen dann jeweils fast leere Gruppen. In Level 3 kosteten so wenige verstreute Pixel fast so viel wie die ganze Spiegelkugel.
+
+Unter Vulkan sammelt der Pass deshalb zuerst die Pixel, die einen eigenen Strahl brauchen (`SsrTrace.List`), und verfolgt sie in vollen Gruppen zu 64 (`SsrTrace.Rays`). Ein Vollbild-Pass schreibt die Ergebnisse nach `SsrReflection`. Zahl, Reichweite und Berechnung der Strahlen sind dieselben wie im Pixelshader. Die Puffer belegen 12 Byte je Pixel der größten Ansicht und entstehen erst beim ersten Einsatz des Modus. Fehlt eine der Pipelines, verfolgt der Pixelshader die Strahlen wie zuvor. DX11 behält den Pixelshader, weil die Liste dort keinen belegten Gewinn brachte.
+
+Messung auf der GTX 1660, 1301 × 683, Spielansicht, 150 m Reichweite, alle Fassungen abwechselnd im selben Editorlauf, Median in ms:
+
+| Backend, Szene | Linear, Trace | Pixelshader, Trace | Strahlliste, Trace | GPU gesamt (Linear / Pixelshader / Strahlliste) |
+|---|---:|---:|---:|---:|
+| Vulkan, Level 3 | 0,36 | 0,78 | 0,44 | 5,04 / 5,51 / 4,96 |
+| Vulkan, Room 2 | 0,74 | 0,65 | 0,44 | 7,52 / 7,59 / 7,34 |
+| DX11, Level 3 | 0,47 | 0,61 | 0,66 | 5,39 / 5,49 / 5,72 |
+| DX11, Room 2 | 0,64 | 0,59 | 0,58 | 7,80 / 7,42 / 7,31 |
+
+Die gesamte GPU-Zeit schwankt um einige Zehntel, Unterschiede unter etwa 0,3 ms sind dort nicht belastbar.
+
+Zum Bildvergleich rechneten beide Fassungen im selben Frame, Abweichungen über 0,002 wurden grell markiert. Über je 16 Kamerapositionen gab es in Level 3 (Vulkan und DX11) und in Room 2 (DX11) keine Markierung, in Room 2 unter Vulkan in drei Bildern je höchstens 18 Pixel.
