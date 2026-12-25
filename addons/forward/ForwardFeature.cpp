@@ -1484,6 +1484,21 @@ float4 main(PSInput IN) : SV_TARGET
                              list.passId == StandardRenderPasses::Transparent());
                         SceneDrawCounts& drawCounts = runtime->sceneDraws;
 
+                        // TAA motion in the prepass (BeginTaaPrepassMotion): the draws that
+                        // write it go in a second round, after all others. The depth test
+                        // then lets only the surfaces in front leave their motion; a
+                        // later surface without motion of its own cannot cover one.
+                        TaaViewState* motionView = depthMode == SceneDepthMode::Prepass
+                            ? TaaPrepassMotionView(*runtime) : nullptr;
+                        bool lastWroteMotion = false;
+                        for (uint32_t round = 0u; round < (motionView ? 2u : 1u); ++round)
+                        {
+                        itemIndex = 0u;
+                        materialBound = false;
+                        lastMaterial = MaterialHandle::Invalid();
+                        if (round == 1u)   // mesh shader draws bind their own PerPass block
+                            execCtx.cmd->SetConstantBuffer(CBSlots::PerPass, motionView->prepassConstants,
+                                                           ShaderStageMask::Vertex);
                         for (const auto& item : list.items)
                         {
                             const size_t drawIndex = itemIndex++;
@@ -1577,12 +1592,20 @@ float4 main(PSInput IN) : SV_TARGET
                                 lastMaterial  = item.material;
                                 lastFlipped   = item.flipFrontFace;
                                 materialBound = true;
+                                lastWroteMotion = !meshDraw && runtime->material.shaderRuntime->LastBindWroteMotion();
                             }
                             else
                             {
                                 runtime->material.shaderRuntime->UpdatePerObjectBinding(*execCtx.cmd,
                                     perObjBinding,
                                     perObjectConstants);
+                            }
+                            if (motionView)
+                            {
+                                if (lastWroteMotion != (round == 1u))
+                                    continue;
+                                if (lastWroteMotion)
+                                    motionView->prepassCovered.insert(TaaPrepassItemKey(item));
                             }
 
                             if (countDraws)
@@ -1667,6 +1690,7 @@ float4 main(PSInput IN) : SV_TARGET
                                 runtime->opaqueCpu.drawMs += std::chrono::duration<float, std::milli>(CpuClock::now() - drawStart).count();
                                 ++runtime->opaqueCpu.draws;
                             }
+                        }
                         }
                     };
                 const auto executeSceneDrawList =
@@ -1792,17 +1816,42 @@ float4 main(PSInput IN) : SV_TARGET
                         sr->SetTargetExtraColorFormats(nullptr, 0u);
                     };
 
+                // TAA: the prepass also writes the motion of moved objects
+                // (BeginTaaPrepassMotion), in the scene target's depth.
+                const auto prepassWithMotion =
+                    [runtime, drawOpaqueList, taa = params.taaEnabled ? m_taaResources : nullptr, msaaSamples,
+                     width = context.viewportWidth, height = context.viewportHeight](
+                        const rendergraph::RGExecContext& ec, GpuCullPass cullPass)
+                    {
+                        RenderTargetHandle scene = RenderTargetHandle::Invalid();
+                        if (taa && ec.resources && ec.device)
+                        {
+                            const std::string_view name = msaaSamples > 1u
+                                ? std::string_view(StandardFrameRecipeBuilder::kHDRSceneColorMSResource)
+                                : StandardFrameResources::HDRSceneColor;
+                            for (const rendergraph::CompiledResourceSnapshot& snapshot : *ec.resources)
+                                if (snapshot.debugName == name)
+                                    scene = snapshot.renderTarget;
+                        }
+                        const bool motion = scene.IsValid() &&
+                            BeginTaaPrepassMotion(*ec.cmd, *ec.device, *taa, *runtime, scene, width, height,
+                                                  msaaSamples, cullPass == GpuCullPass::Phase2);
+                        drawOpaqueList(ec, SceneDepthMode::Prepass, cullPass);
+                        if (motion)
+                            EndTaaPrepassMotion(*ec.cmd, *ec.device, *runtime, scene, width, height);
+                    };
+
                 if (!callbacks.Has(StandardFrameExecutors::DepthPrepass))
                 {
                     callbacks.Register(StandardFrameExecutors::DepthPrepass,
-                        [runtime, drawOpaqueList](const rendergraph::RGExecContext& ec)
+                        [runtime, prepassWithMotion](const rendergraph::RGExecContext& ec)
                         {
                             if (runtime && runtime->scene.renderQueue && runtime->material.shaderRuntime)
                             {
                                 ec.cmd->SetShaderResource(TexSlots::PassSRV0,
                                     runtime->material.shaderRuntime->GetWhiteFallbackTexture(),
                                     ShaderStageMask::Fragment);
-                                drawOpaqueList(ec, SceneDepthMode::Prepass, GpuCullPass::Phase1);
+                                prepassWithMotion(ec, GpuCullPass::Phase1);
                             }
                         });
                 }
@@ -1862,14 +1911,14 @@ float4 main(PSInput IN) : SV_TARGET
                                 ec.cmd->TransitionResource(depth, ResourceState::DepthRead, ResourceState::DepthWrite);
                         });
                     callbacks.Register(StandardFrameRecipeBuilder::kDepthPrepassLateExecutor,
-                        [runtime, drawOpaqueList](const rendergraph::RGExecContext& ec)
+                        [runtime, prepassWithMotion](const rendergraph::RGExecContext& ec)
                         {
                             if (runtime && runtime->scene.renderQueue && runtime->material.shaderRuntime)
                             {
                                 ec.cmd->SetShaderResource(TexSlots::PassSRV0,
                                     runtime->material.shaderRuntime->GetWhiteFallbackTexture(),
                                     ShaderStageMask::Fragment);
-                                drawOpaqueList(ec, SceneDepthMode::Prepass, GpuCullPass::Phase2);
+                                prepassWithMotion(ec, GpuCullPass::Phase2);
                             }
                         });
                 }

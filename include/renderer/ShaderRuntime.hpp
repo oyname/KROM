@@ -271,6 +271,19 @@ public:
             m_targetExtraColorFormats[i] = formats[i];
     }
     [[nodiscard]] uint32_t GetTargetExtraColorCount() const noexcept { return m_targetExtraColorCount; }
+    // TAA motion in the depth prepass (Vulkan). While a pixel shader is set,
+    // prepass pipelines have one RG16F colour attachment (the motion target).
+    // Instanced shaders with KROM_POSITION_ONLY_DEPTH write it with their
+    // KROM_MOTION_VECTORS variant and this shader; all others leave it as it is
+    // (write mask 0), or, with `otherPixelShader` (late prepass), mark their
+    // pixels with it. The pass sets them around its draws and clears them afterwards.
+    void SetPrepassMotion(ShaderHandle pixelShader, ShaderHandle otherPixelShader) noexcept
+    {
+        m_prepassMotionPs = pixelShader;
+        m_prepassOtherPs = otherPixelShader;
+    }
+    // Whether the pipeline of the last BindMaterialWithRange writes the motion.
+    [[nodiscard]] bool LastBindWroteMotion() const noexcept { return m_lastBindWroteMotion; }
     // One policy owns the ordered alternatives for a scene draw. Its key must
     // distinguish every view state that changes the candidate list.
     bool RegisterVariantContributor(std::shared_ptr<IShaderVariantContributor> contributor)
@@ -354,6 +367,10 @@ private:
     uint32_t m_targetSampleCount = 1u;
     std::array<Format, kMaxExtraColorTargets> m_targetExtraColorFormats{};
     uint32_t m_targetExtraColorCount = 0u;
+    ShaderHandle m_prepassMotionPs;
+    ShaderHandle m_prepassOtherPs;
+    bool m_lastBindWroteMotion = false;
+    std::unordered_set<PipelineHandle> m_motionPipelines;   // prepass pipelines that write the motion
     std::shared_ptr<IShaderVariantContributor> m_variants;
     // Fragment shader assets whose source handles KROM_SSR_OUTPUT.
     mutable std::unordered_map<ShaderHandle, bool> m_ssrOutputSupport;

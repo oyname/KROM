@@ -45,6 +45,7 @@ std::vector<std::string> BuildVariantDefines(assets::ShaderTargetProfile target,
     if (HasFlag(flags, ShaderVariantFlag::ShadowMask))    defines.emplace_back("KROM_SHADOW_MASK");
     if (HasFlag(flags, ShaderVariantFlag::ShadowRay))     defines.emplace_back("KROM_SHADOW_RAY");
     if (HasFlag(flags, ShaderVariantFlag::ShadowMaskPartial)) defines.emplace_back("KROM_SHADOW_MASK_PARTIAL");
+    if (HasFlag(flags, ShaderVariantFlag::MotionVectors)) defines.emplace_back("KROM_MOTION_VECTORS");
     return defines;
 }
 

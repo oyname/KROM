@@ -492,6 +492,8 @@ PipelineHandle ShaderRuntime::ResolvePipelineForPass(const IShaderMaterialSource
     const bool shadowPassKey = pass == StandardRenderPasses::Shadow();
     const uint32_t sampleCount = shadowPassKey ? 1u : m_targetSampleCount;
     const bool prepass = depthMode == SceneDepthMode::Prepass;
+    // Prepass with the TAA motion target bound (SetPrepassMotion).
+    const bool prepassMotion = prepass && m_prepassMotionPs.IsValid() && !shadowPassKey;
     const uint32_t extraColorCount = shadowPassKey || prepass ? 0u : m_targetExtraColorCount;
     const bool opaquePass = pass == StandardRenderPasses::Opaque() && !prepass;
     const bool transparentPass = pass == StandardRenderPasses::Transparent() && !prepass;
@@ -506,6 +508,7 @@ PipelineHandle ShaderRuntime::ResolvePipelineForPass(const IShaderMaterialSource
         static_cast<uint32_t>(pass.value) | (sampleCount << 16u) |
         (extraColorCount << 24u) | (static_cast<uint32_t>(depthMode) << 28u) |
         (wireframe ? 1u << 31u : 0u) | (flipFrontFace ? 1u << 30u : 0u) |
+        (prepassMotion ? 1ull << 63u : 0ull) | (prepassMotion && m_prepassOtherPs.IsValid() ? 1ull << 62u : 0ull) |
         (pass == StandardRenderPasses::EditorGizmo() ? static_cast<uint32_t>(m_editorGizmoColorFormat) << 8u : 0u);
     MaterialGpuState::MeshPipeline* meshEntry = nullptr;
     if (mesh)
@@ -546,6 +549,7 @@ PipelineHandle ShaderRuntime::ResolvePipelineForPass(const IShaderMaterialSource
     const bool ssrOutput = extraColorCount > 0u && !shadowPass && runtime->fragmentShader.IsValid() &&
                            SupportsSsrOutput(runtime->fragmentShader);
     bool cacheResult = true;
+    bool writesMotion = false;
 
     if (shadowPass)
     {
@@ -632,10 +636,26 @@ PipelineHandle ShaderRuntime::ResolvePipelineForPass(const IShaderMaterialSource
                                   != std::string_view::npos)
                 {
                     bool pending = false;
-                    const auto depthVS = GetOrCreateVariant(runtime->vertexShader, ShaderPassType::Main,
-                        baseFlags | ShaderVariantFlag::DepthPrepass, &pending);
-                    if (depthVS.IsValid())
-                        vs = depthVS;
+                    // Instanced draws index the previous world matrices through their
+                    // per-object data; the others keep the motion to TAA's own pass.
+                    if (prepassMotion && HasFlag(baseFlags, ShaderVariantFlag::Instanced))
+                    {
+                        const auto motionVS = GetOrCreateVariant(runtime->vertexShader, ShaderPassType::Main,
+                            baseFlags | ShaderVariantFlag::DepthPrepass | ShaderVariantFlag::MotionVectors, &pending);
+                        if (motionVS.IsValid())
+                        {
+                            vs = motionVS;
+                            ps = m_prepassMotionPs;
+                            writesMotion = true;
+                        }
+                    }
+                    if (!writesMotion)
+                    {
+                        const auto depthVS = GetOrCreateVariant(runtime->vertexShader, ShaderPassType::Main,
+                            baseFlags | ShaderVariantFlag::DepthPrepass, &pending);
+                        if (depthVS.IsValid())
+                            vs = depthVS;
+                    }
                     if (pending)
                         cacheResult = false;
                 }
@@ -697,8 +717,22 @@ PipelineHandle ShaderRuntime::ResolvePipelineForPass(const IShaderMaterialSource
         pd.depthStencil.depthFunc = DepthFunc::LessEqual;
         if (prepass)
         {
-            pd.colorFormat = Format::Unknown;
-            pd.blendStates[0].writeMask = 0u;
+            pd.colorFormat = prepassMotion ? Format::RG16_FLOAT : Format::Unknown;
+            // Late prepass: draws without motion write "none" where they cover
+            // (shaders of their own, alpha test, keep their outputs).
+            bool marksNoMotion = false;
+            if (prepassMotion && !writesMotion && m_prepassOtherPs.IsValid() && !ps.IsValid())
+            {
+                ps = m_prepassOtherPs;
+                for (auto& stage : pd.shaderStages)
+                    if (stage.stage == ShaderStageMask::Fragment)
+                        stage.handle = ps;
+                if (std::none_of(pd.shaderStages.begin(), pd.shaderStages.end(),
+                                 [](const auto& s) { return s.stage == ShaderStageMask::Fragment; }))
+                    pd.shaderStages.push_back({ ps, ShaderStageMask::Fragment });
+                marksNoMotion = true;
+            }
+            pd.blendStates[0].writeMask = writesMotion || marksNoMotion ? 0xFu : 0u;
         }
     }
     if (extraColorCount > 0u && pd.colorFormat != Format::Unknown)
@@ -710,6 +744,8 @@ PipelineHandle ShaderRuntime::ResolvePipelineForPass(const IShaderMaterialSource
     }
     const PipelineKey key = PipelineKey::From(pd, pass);
     const PipelineHandle handle = m_pipelineCache.GetOrCreate(key, [this, &pd](const PipelineKey&) { return m_device->CreatePipeline(pd); });
+    if (writesMotion && handle.IsValid())
+        m_motionPipelines.insert(handle);
     if (cacheResult && mesh && handle.IsValid())
     {
         const MaterialGpuState::MeshPipeline entry{passKey, *mesh, m_targetExtraColorFormats, handle};
@@ -998,6 +1034,7 @@ bool ShaderRuntime::BindMaterialWithRange(ICommandList& cmd,
                                                            flipFrontFace);
     if (!pipeline.IsValid())
         return false;
+    m_lastBindWroteMotion = depthMode == SceneDepthMode::Prepass && m_motionPipelines.count(pipeline) != 0u;
     if (depthMode != SceneDepthMode::Material)
     {
         const SceneDepthMode pairedMode = depthMode == SceneDepthMode::Prepass

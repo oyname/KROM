@@ -385,6 +385,11 @@ bool FrameUploadStage::CommitUploads(const FrameUploadStageContext& context,
 
     if (supportsStructuredPerObject && !instanceObjectConstants.empty())
     {
+        // entityId.y: the entry's index + 1. GPU culling compacts the entries; TAA
+        // finds an entry's last world matrix by it (pbr_lit.vs.hlsl, KROM_MOTION_VECTORS).
+        auto& entries = context.snapshot.GetQueue().instanceObjectConstants;
+        for (size_t i = 0u; i < entries.size(); ++i)
+            entries[i].entityId[1] = static_cast<float>(i + 1u);
         result.perObjectStructured = context.gpuRuntime.AllocateFrameBuffer(
             static_cast<uint64_t>(sizeof(PerObjectConstants)) * instanceObjectConstants.size(),
             static_cast<uint32_t>(sizeof(PerObjectConstants)),
