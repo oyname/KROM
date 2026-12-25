@@ -29,6 +29,7 @@
         "maxParticles": 8,
         "emitRate": 0,
         "burstCount": 7,
+        "burstCountMax": 0,
         "particleLifetime": 0.725,
         "lifetimeRandom": 0.17,
         "emitterRadius": 0.3234,
@@ -46,18 +47,19 @@
         "noiseStrength": 0.294,
         "noiseFrequency": 0.714286,
         "noiseScroll": 0.5,
+        "startSize": 2.00655,
         "sizeOverLifetime": [
           {
             "time": 0,
-            "value": 2.00655
+            "value": 1
           },
           {
             "time": 0.25,
-            "value": 3.15315
+            "value": 1.57143
           },
           {
             "time": 1,
-            "value": 4.29975
+            "value": 2.14286
           }
         ],
         "colorOverLifetime": [
@@ -105,7 +107,9 @@
         "intensity": 1,
         "blendMode": "premultiplied",
         "sizeRandom": 0.18,
+        "tint": [1, 1, 1],
         "colorVariation": [1, 1, 1],
+        "alignment": "camera",
         "startRotation": 0,
         "rotationRandom": 180,
         "rotationSpeed": 0,
@@ -120,6 +124,8 @@
         "tumble": false,
         "startDelay": 0.02,
         "materialPath": "PartikelPruef/feuerball.mat",
+        "materialValues": [
+        ],
         "texturePath": "PartikelPruef/feuerball_8x4.png",
         "flipbookColumns": 8,
         "flipbookRows": 4,
@@ -166,6 +172,7 @@
         "maxParticles": 16,
         "emitRate": 0,
         "burstCount": 14,
+        "burstCountMax": 0,
         "particleLifetime": 0.6,
         "lifetimeRandom": 0.25,
         "emitterRadius": 0.2205,
@@ -183,18 +190,19 @@
         "noiseStrength": 0.294,
         "noiseFrequency": 0.714286,
         "noiseScroll": 0.5,
+        "startSize": 1.3377,
         "sizeOverLifetime": [
           {
             "time": 0,
-            "value": 1.3377
+            "value": 1
           },
           {
             "time": 0.25,
-            "value": 2.1021
+            "value": 1.57143
           },
           {
             "time": 1,
-            "value": 2.8665
+            "value": 2.14286
           }
         ],
         "colorOverLifetime": [
@@ -242,7 +250,9 @@
         "intensity": 1,
         "blendMode": "premultiplied",
         "sizeRandom": 0.23,
+        "tint": [1, 1, 1],
         "colorVariation": [1, 1, 1],
+        "alignment": "camera",
         "startRotation": 0,
         "rotationRandom": 180,
         "rotationSpeed": 0,
@@ -257,6 +267,8 @@
         "tumble": false,
         "startDelay": 0.04,
         "materialPath": "PartikelPruef/feuerball.mat",
+        "materialValues": [
+        ],
         "texturePath": "PartikelPruef/feuerball_8x4.png",
         "flipbookColumns": 8,
         "flipbookRows": 4,
@@ -303,6 +315,7 @@
         "maxParticles": 25,
         "emitRate": 0,
         "burstCount": 25,
+        "burstCountMax": 0,
         "particleLifetime": 1.5,
         "lifetimeRandom": 0.05,
         "emitterRadius": 0.05635,
@@ -315,19 +328,20 @@
         "planeDepth": 1,
         "initialVelocity": [0, 0, 0],
         "velocityRandom": [1.8515, 1.8515, 1.8515],
-        "gravity": [0, 0, 0],
+        "gravity": [2, 2, 2],
         "drag": 0,
         "noiseStrength": 0.245,
         "noiseFrequency": 2.3,
         "noiseScroll": 2.3,
+        "startSize": 1.14583,
         "sizeOverLifetime": [
           {
             "time": 0,
-            "value": 1.14583
+            "value": 1
           },
           {
             "time": 1,
-            "value": 2.8125
+            "value": 2.45455
           }
         ],
         "colorOverLifetime": [
@@ -383,7 +397,9 @@
         "intensity": 6,
         "blendMode": "alpha",
         "sizeRandom": 0.26,
+        "tint": [1, 1, 1],
         "colorVariation": [1, 1, 1],
+        "alignment": "camera",
         "startRotation": 0,
         "rotationRandom": 180,
         "rotationSpeed": 0,
@@ -398,6 +414,8 @@
         "tumble": false,
         "startDelay": 0.1,
         "materialPath": "PartikelPruef/bildfolge.mat",
+        "materialValues": [
+        ],
         "texturePath": "PartikelPruef/rauch_8x4.png",
         "flipbookColumns": 8,
         "flipbookRows": 4,
@@ -444,6 +462,7 @@
         "maxParticles": 1,
         "emitRate": 0,
         "burstCount": 1,
+        "burstCountMax": 0,
         "particleLifetime": 0.11,
         "lifetimeRandom": 0,
         "emitterRadius": 0,
@@ -461,10 +480,11 @@
         "noiseStrength": 0,
         "noiseFrequency": 0.5,
         "noiseScroll": 0.5,
+        "startSize": 4.48,
         "sizeOverLifetime": [
           {
             "time": 0,
-            "value": 4.48
+            "value": 1
           },
           {
             "time": 1,
@@ -504,7 +524,9 @@
         "intensity": 1,
         "blendMode": "additive",
         "sizeRandom": 0,
+        "tint": [1, 1, 1],
         "colorVariation": [1, 1, 1],
+        "alignment": "camera",
         "startRotation": 0,
         "rotationRandom": 180,
         "rotationSpeed": 0,
@@ -519,6 +541,8 @@
         "tumble": false,
         "startDelay": 0,
         "materialPath": "",
+        "materialValues": [
+        ],
         "texturePath": "PartikelPruef/blitz_glow.png",
         "flipbookColumns": 1,
         "flipbookRows": 1,
@@ -565,6 +589,7 @@
         "maxParticles": 1,
         "emitRate": 0,
         "burstCount": 1,
+        "burstCountMax": 0,
         "particleLifetime": 0.6,
         "lifetimeRandom": 0,
         "emitterRadius": 0,
@@ -582,10 +607,11 @@
         "noiseStrength": 0,
         "noiseFrequency": 0.5,
         "noiseScroll": 0.5,
+        "startSize": 7.644,
         "sizeOverLifetime": [
           {
             "time": 0,
-            "value": 7.644
+            "value": 1
           }
         ],
         "colorOverLifetime": [
@@ -621,7 +647,9 @@
         "intensity": 1,
         "blendMode": "additive",
         "sizeRandom": 0,
+        "tint": [1, 1, 1],
         "colorVariation": [1, 1, 1],
+        "alignment": "camera",
         "startRotation": 0,
         "rotationRandom": 180,
         "rotationSpeed": 0,
@@ -636,6 +664,8 @@
         "tumble": false,
         "startDelay": 0,
         "materialPath": "",
+        "materialValues": [
+        ],
         "texturePath": "PartikelPruef/blitz_glow.png",
         "flipbookColumns": 1,
         "flipbookRows": 1,
@@ -682,6 +712,7 @@
         "maxParticles": 1,
         "emitRate": 0,
         "burstCount": 1,
+        "burstCountMax": 0,
         "particleLifetime": 0.35,
         "lifetimeRandom": 0,
         "emitterRadius": 0,
@@ -699,14 +730,15 @@
         "noiseStrength": 0,
         "noiseFrequency": 0.5,
         "noiseScroll": 0.5,
+        "startSize": 2.8,
         "sizeOverLifetime": [
           {
             "time": 0,
-            "value": 2.8
+            "value": 1
           },
           {
             "time": 1,
-            "value": 5.25
+            "value": 1.875
           }
         ],
         "colorOverLifetime": [
@@ -742,7 +774,9 @@
         "intensity": 0.5,
         "blendMode": "additive",
         "sizeRandom": 0,
+        "tint": [1, 1, 1],
         "colorVariation": [1, 1, 1],
+        "alignment": "camera",
         "startRotation": 0,
         "rotationRandom": 180,
         "rotationSpeed": 0,
@@ -757,6 +791,8 @@
         "tumble": false,
         "startDelay": 0.05,
         "materialPath": "",
+        "materialValues": [
+        ],
         "texturePath": "PartikelPruef/druckwelle_3x3.png",
         "flipbookColumns": 3,
         "flipbookRows": 3,
@@ -803,6 +839,7 @@
         "maxParticles": 45,
         "emitRate": 0,
         "burstCount": 45,
+        "burstCountMax": 0,
         "particleLifetime": 1.3,
         "lifetimeRandom": 0.4,
         "emitterRadius": 0.1,
@@ -820,14 +857,15 @@
         "noiseStrength": 1.6,
         "noiseFrequency": 1.2,
         "noiseScroll": 1.2,
+        "startSize": 0.07,
         "sizeOverLifetime": [
           {
             "time": 0,
-            "value": 0.07
+            "value": 1
           },
           {
             "time": 0.7,
-            "value": 0.05
+            "value": 0.714286
           },
           {
             "time": 1,
@@ -875,7 +913,9 @@
         "intensity": 6,
         "blendMode": "additive",
         "sizeRandom": 0.4,
+        "tint": [1, 1, 1],
         "colorVariation": [1, 1, 1],
+        "alignment": "camera",
         "startRotation": 0,
         "rotationRandom": 180,
         "rotationSpeed": 0,
@@ -890,6 +930,8 @@
         "tumble": false,
         "startDelay": 0.02,
         "materialPath": "",
+        "materialValues": [
+        ],
         "texturePath": "PartikelPruef/blitz_glow.png",
         "flipbookColumns": 1,
         "flipbookRows": 1,

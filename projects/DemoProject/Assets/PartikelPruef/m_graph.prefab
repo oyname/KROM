@@ -29,10 +29,12 @@
         "maxParticles": 1000,
         "emitRate": 8,
         "burstCount": 0,
+        "burstCountMax": 0,
         "particleLifetime": 3,
         "lifetimeRandom": 0,
         "emitterRadius": 0.8,
         "spawnShape": "sphere",
+        "spawnOffset": [0, 0, 0],
         "boxSize": [1, 1, 1],
         "torusRadius": 1,
         "torusTubeRadius": 0.25,
@@ -45,10 +47,11 @@
         "noiseStrength": 0,
         "noiseFrequency": 0.5,
         "noiseScroll": 0.5,
+        "startSize": 0.8,
         "sizeOverLifetime": [
           {
             "time": 0,
-            "value": 0.8
+            "value": 1
           }
         ],
         "colorOverLifetime": [
@@ -60,6 +63,10 @@
         "alphaOverLifetime": [
           {
             "time": 0,
+            "value": 1
+          },
+          {
+            "time": 0.995825,
             "value": 1
           }
         ],
@@ -76,7 +83,9 @@
         "intensity": 1,
         "blendMode": "alpha",
         "sizeRandom": 0,
+        "tint": [1, 1, 1],
         "colorVariation": [1, 1, 1],
+        "alignment": "camera",
         "startRotation": 0,
         "rotationRandom": 0,
         "rotationSpeed": 0,
@@ -85,12 +94,14 @@
         "localSpace": false,
         "softDistance": 0.6,
         "lit": true,
-        "surface": false,
         "renderMode": "image",
-        "modelPath": "",
+        "models": [
+        ],
         "tumble": false,
         "startDelay": 0,
         "materialPath": "PartikelPruef/graph.mat",
+        "materialValues": [
+        ],
         "texturePath": "",
         "flipbookColumns": 1,
         "flipbookRows": 1,

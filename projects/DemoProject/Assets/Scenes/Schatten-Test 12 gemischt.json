@@ -1,3727 +1,2698 @@
+
 {
- "scene": "EditorScene",
- "entityCount": 51,
- "entities": [
-  {
-   "entityId": 257,
-   "entityIndex": 1,
-   "entityGeneration": 1,
-   "components": [
+  "scene": "EditorScene",
+  "entityCount": 51,
+  "entities": [
     {
-     "type": "NameComponent",
-     "name": "Floor"
+      "entityId": 2630408,
+      "entityIndex": 10275,
+      "entityGeneration": 8,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "L7"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "56fe09f7-de26-c45b-fad9-d3a90add12e3"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-4.33013, 3.2, -0.5],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "LightComponent",
+          "lightType": 1,
+          "color": [0.7, 0.7, 1],
+          "intensity": 5,
+          "range": 14,
+          "spotInnerDeg": 18,
+          "spotOuterDeg": 35,
+          "castShadows": true,
+          "layerMask": 4294967295,
+          "shadowEnabled": true,
+          "shadowFilter": 2,
+          "shadowResolution": 512,
+          "shadowBias": 0.0005,
+          "shadowNormalBiasTexels": 1.5,
+          "shadowMaxDistance": 100,
+          "shadowStrength": 1,
+          "shadowCascadeCount": 1,
+          "shadowCascadeLambda": 0.75,
+          "shadowLightSize": 0.1,
+          "contactShadows": false,
+          "shadowMethod": 0
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 47
+        }
+      ]
     },
     {
-     "type": "GuidComponent",
-     "guid": "21636369-8b52-9b4a-97b7-50923ceb3ffd"
+      "entityId": 2631944,
+      "entityIndex": 10281,
+      "entityGeneration": 8,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "L6"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "b09258ce-27fc-a832-436c-6d2a9c4792da"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-5, 3.2, 2],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "LightComponent",
+          "lightType": 1,
+          "color": [1, 0.8, 0.6],
+          "intensity": 5,
+          "range": 14,
+          "spotInnerDeg": 18,
+          "spotOuterDeg": 35,
+          "castShadows": true,
+          "layerMask": 4294967295,
+          "shadowEnabled": true,
+          "shadowFilter": 2,
+          "shadowResolution": 512,
+          "shadowBias": 0.0005,
+          "shadowNormalBiasTexels": 1.5,
+          "shadowMaxDistance": 100,
+          "shadowStrength": 1,
+          "shadowCascadeCount": 1,
+          "shadowCascadeLambda": 0.75,
+          "shadowLightSize": 0.1,
+          "contactShadows": false,
+          "shadowMethod": 1
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 46
+        }
+      ]
     },
     {
-     "type": "ActiveComponent",
-     "active": true
+      "entityId": 2634248,
+      "entityIndex": 10290,
+      "entityGeneration": 8,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "L5"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "4aa71c38-686e-80a9-f8af-8c793287d050"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-4.33013, 3.2, 4.5],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "LightComponent",
+          "lightType": 1,
+          "color": [0.5, 1, 1],
+          "intensity": 5,
+          "range": 14,
+          "spotInnerDeg": 18,
+          "spotOuterDeg": 35,
+          "castShadows": true,
+          "layerMask": 4294967295,
+          "shadowEnabled": true,
+          "shadowFilter": 2,
+          "shadowResolution": 512,
+          "shadowBias": 0.0005,
+          "shadowNormalBiasTexels": 1.5,
+          "shadowMaxDistance": 100,
+          "shadowStrength": 1,
+          "shadowCascadeCount": 1,
+          "shadowCascadeLambda": 0.75,
+          "shadowLightSize": 0.1,
+          "contactShadows": false,
+          "shadowMethod": 0
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 45
+        }
+      ]
     },
     {
-     "type": "TransformComponent",
-     "localPosition": [
-      0,
-      -0.1,
-      0
-     ],
-     "localRotation": [
-      0,
-      0.0,
-      0,
-      1.0
-     ],
-     "localScale": [
-      32.0,
-      0.2,
-      32.0
-     ],
-     "inheritParentScale": true
+      "entityId": 2634760,
+      "entityIndex": 10292,
+      "entityGeneration": 8,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "L4"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "f2ead0a8-0808-5f68-891b-a6ad998a0e31"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-2.5, 3.2, 6.33013],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "LightComponent",
+          "lightType": 1,
+          "color": [1, 0.5, 1],
+          "intensity": 5,
+          "range": 14,
+          "spotInnerDeg": 18,
+          "spotOuterDeg": 35,
+          "castShadows": true,
+          "layerMask": 4294967295,
+          "shadowEnabled": true,
+          "shadowFilter": 2,
+          "shadowResolution": 512,
+          "shadowBias": 0.0005,
+          "shadowNormalBiasTexels": 1.5,
+          "shadowMaxDistance": 100,
+          "shadowStrength": 1,
+          "shadowCascadeCount": 1,
+          "shadowCascadeLambda": 0.75,
+          "shadowLightSize": 0.1,
+          "contactShadows": false,
+          "shadowMethod": 1
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 44
+        }
+      ]
     },
     {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
+      "entityId": 2636040,
+      "entityIndex": 10297,
+      "entityGeneration": 8,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "L3"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "1badb4f5-13b4-5a39-01da-01354f468977"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [3.06162e-16, 3.2, 7],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "LightComponent",
+          "lightType": 1,
+          "color": [1, 1, 0.5],
+          "intensity": 5,
+          "range": 14,
+          "spotInnerDeg": 18,
+          "spotOuterDeg": 35,
+          "castShadows": true,
+          "layerMask": 4294967295,
+          "shadowEnabled": true,
+          "shadowFilter": 2,
+          "shadowResolution": 512,
+          "shadowBias": 0.0005,
+          "shadowNormalBiasTexels": 1.5,
+          "shadowMaxDistance": 100,
+          "shadowStrength": 1,
+          "shadowCascadeCount": 1,
+          "shadowCascadeLambda": 0.75,
+          "shadowLightSize": 0.1,
+          "contactShadows": false,
+          "shadowMethod": 0
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 43
+        }
+      ]
     },
     {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
+      "entityId": 2636296,
+      "entityIndex": 10298,
+      "entityGeneration": 8,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "L2"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "0938233c-ff9e-4840-3c67-523f81633acf"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [2.5, 3.2, 6.33013],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "LightComponent",
+          "lightType": 1,
+          "color": [0.5, 0.5, 1],
+          "intensity": 5,
+          "range": 14,
+          "spotInnerDeg": 18,
+          "spotOuterDeg": 35,
+          "castShadows": true,
+          "layerMask": 4294967295,
+          "shadowEnabled": true,
+          "shadowFilter": 2,
+          "shadowResolution": 512,
+          "shadowBias": 0.0005,
+          "shadowNormalBiasTexels": 1.5,
+          "shadowMaxDistance": 100,
+          "shadowStrength": 1,
+          "shadowCascadeCount": 1,
+          "shadowCascadeLambda": 0.75,
+          "shadowLightSize": 0.1,
+          "contactShadows": false,
+          "shadowMethod": 1
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 42
+        }
+      ]
     },
     {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Grau.mat"
-      }
-     ]
+      "entityId": 2636552,
+      "entityIndex": 10299,
+      "entityGeneration": 8,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "L1"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "47715c45-fb0a-f1e3-ec00-7b1be1830294"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [4.33013, 3.2, 4.5],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "LightComponent",
+          "lightType": 1,
+          "color": [0.4, 1, 0.5],
+          "intensity": 5,
+          "range": 14,
+          "spotInnerDeg": 18,
+          "spotOuterDeg": 35,
+          "castShadows": true,
+          "layerMask": 4294967295,
+          "shadowEnabled": true,
+          "shadowFilter": 2,
+          "shadowResolution": 512,
+          "shadowBias": 0.0005,
+          "shadowNormalBiasTexels": 1.5,
+          "shadowMaxDistance": 100,
+          "shadowStrength": 1,
+          "shadowCascadeCount": 1,
+          "shadowCascadeLambda": 0.75,
+          "shadowLightSize": 0.1,
+          "contactShadows": false,
+          "shadowMethod": 0
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 41
+        }
+      ]
     },
     {
-     "type": "EditorHierarchyComponent",
-     "order": 1
+      "entityId": 2638602,
+      "entityIndex": 10307,
+      "entityGeneration": 10,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "L0"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "8d04999d-54b9-693c-961c-adbcb7ebb70c"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [5, 3.2, 2],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "LightComponent",
+          "lightType": 1,
+          "color": [1, 0.5, 0.4],
+          "intensity": 5,
+          "range": 14,
+          "spotInnerDeg": 18,
+          "spotOuterDeg": 35,
+          "castShadows": true,
+          "layerMask": 4294967295,
+          "shadowEnabled": true,
+          "shadowFilter": 2,
+          "shadowResolution": 512,
+          "shadowBias": 0.0005,
+          "shadowNormalBiasTexels": 1.5,
+          "shadowMaxDistance": 100,
+          "shadowStrength": 1,
+          "shadowCascadeCount": 1,
+          "shadowCascadeLambda": 0.75,
+          "shadowLightSize": 0.1,
+          "contactShadows": false,
+          "shadowMethod": 1
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 40
+        }
+      ]
+    },
+    {
+      "entityId": 2639880,
+      "entityIndex": 10312,
+      "entityGeneration": 8,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "L11"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "ae541ad6-987c-88bb-dde8-bcb9a4d5e415"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [4.33013, 3.2, -0.5],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "LightComponent",
+          "lightType": 1,
+          "color": [1, 1, 0.5],
+          "intensity": 5,
+          "range": 14,
+          "spotInnerDeg": 18,
+          "spotOuterDeg": 35,
+          "castShadows": true,
+          "layerMask": 4294967295,
+          "shadowEnabled": true,
+          "shadowFilter": 2,
+          "shadowResolution": 512,
+          "shadowBias": 0.0005,
+          "shadowNormalBiasTexels": 1.5,
+          "shadowMaxDistance": 100,
+          "shadowStrength": 1,
+          "shadowCascadeCount": 1,
+          "shadowCascadeLambda": 0.75,
+          "shadowLightSize": 0.1,
+          "contactShadows": false,
+          "shadowMethod": 0
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 51
+        }
+      ]
+    },
+    {
+      "entityId": 2640138,
+      "entityIndex": 10313,
+      "entityGeneration": 10,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Fence"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "60b7d02b-0b81-3439-c2fa-7b1f9d5200ef"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [3, 1, -5],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [2.4, 2, 0.04],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Gitter.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 39
+        }
+      ]
+    },
+    {
+      "entityId": 2640650,
+      "entityIndex": 10315,
+      "entityGeneration": 10,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Fence"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "9ae085bf-0b50-0a3f-1e71-5c0bdf6da8e1"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0, 1, -5],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [2.4, 2, 0.04],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Gitter.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 38
+        }
+      ]
+    },
+    {
+      "entityId": 2640906,
+      "entityIndex": 10316,
+      "entityGeneration": 10,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Fence"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "6a4a5ed7-c4cf-8b96-6d59-298c4b3c74f7"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-3, 1, -5],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [2.4, 2, 0.04],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Gitter.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 37
+        }
+      ]
+    },
+    {
+      "entityId": 2641416,
+      "entityIndex": 10318,
+      "entityGeneration": 8,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "L10"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "62dd8a70-8523-80c4-deb1-35fa75dd67de"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [2.5, 3.2, -2.33013],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "LightComponent",
+          "lightType": 1,
+          "color": [0.5, 0.5, 1],
+          "intensity": 5,
+          "range": 14,
+          "spotInnerDeg": 18,
+          "spotOuterDeg": 35,
+          "castShadows": true,
+          "layerMask": 4294967295,
+          "shadowEnabled": true,
+          "shadowFilter": 2,
+          "shadowResolution": 512,
+          "shadowBias": 0.0005,
+          "shadowNormalBiasTexels": 1.5,
+          "shadowMaxDistance": 100,
+          "shadowStrength": 1,
+          "shadowCascadeCount": 1,
+          "shadowCascadeLambda": 0.75,
+          "shadowLightSize": 0.1,
+          "contactShadows": false,
+          "shadowMethod": 1
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 50
+        }
+      ]
+    },
+    {
+      "entityId": 2641672,
+      "entityIndex": 10319,
+      "entityGeneration": 8,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "L9"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "6072c48f-60b6-cbb1-dc98-da8ae58b7c6a"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-9.18485e-16, 3.2, -3],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "LightComponent",
+          "lightType": 1,
+          "color": [0.4, 1, 0.5],
+          "intensity": 5,
+          "range": 14,
+          "spotInnerDeg": 18,
+          "spotOuterDeg": 35,
+          "castShadows": true,
+          "layerMask": 4294967295,
+          "shadowEnabled": true,
+          "shadowFilter": 2,
+          "shadowResolution": 512,
+          "shadowBias": 0.0005,
+          "shadowNormalBiasTexels": 1.5,
+          "shadowMaxDistance": 100,
+          "shadowStrength": 1,
+          "shadowCascadeCount": 1,
+          "shadowCascadeLambda": 0.75,
+          "shadowLightSize": 0.1,
+          "contactShadows": false,
+          "shadowMethod": 0
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 49
+        }
+      ]
+    },
+    {
+      "entityId": 2641929,
+      "entityIndex": 10320,
+      "entityGeneration": 9,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "L8"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "236955e7-f56a-b44e-5c35-d7ed5057326c"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-2.5, 3.2, -2.33013],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "LightComponent",
+          "lightType": 1,
+          "color": [1, 0.5, 0.4],
+          "intensity": 5,
+          "range": 14,
+          "spotInnerDeg": 18,
+          "spotOuterDeg": 35,
+          "castShadows": true,
+          "layerMask": 4294967295,
+          "shadowEnabled": true,
+          "shadowFilter": 2,
+          "shadowResolution": 512,
+          "shadowBias": 0.0005,
+          "shadowNormalBiasTexels": 1.5,
+          "shadowMaxDistance": 100,
+          "shadowStrength": 1,
+          "shadowCascadeCount": 1,
+          "shadowCascadeLambda": 0.75,
+          "shadowLightSize": 0.1,
+          "contactShadows": false,
+          "shadowMethod": 1
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 48
+        }
+      ]
+    },
+    {
+      "entityId": 2642185,
+      "entityIndex": 10321,
+      "entityGeneration": 9,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Box"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "0526ef70-2698-8f4f-e5a8-181b691406be"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [4, 0.5, 8],
+          "localRotation": [0, -0.993691, 0, -0.112153],
+          "localScale": [0.7, 1, 0.7],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Grau.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 36
+        }
+      ]
+    },
+    {
+      "entityId": 2642698,
+      "entityIndex": 10323,
+      "entityGeneration": 10,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Box"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "110d7c25-ccf3-d0b3-5815-a3d516a91f39"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [4, 1, 6],
+          "localRotation": [0, -0.44252, 0, -0.896758],
+          "localScale": [0.7, 2, 0.7],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Grau.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 35
+        }
+      ]
+    },
+    {
+      "entityId": 2643211,
+      "entityIndex": 10325,
+      "entityGeneration": 11,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Box"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "7bc73a83-fd63-ed5b-a385-ac4bda9bf98c"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [4, 0.75, 4],
+          "localRotation": [0, 0.515501, 0, -0.856889],
+          "localScale": [0.7, 1.5, 0.7],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Grau.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 34
+        }
+      ]
+    },
+    {
+      "entityId": 2643466,
+      "entityIndex": 10326,
+      "entityGeneration": 10,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Box"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "7b6471e2-103e-f3c2-1fda-f62548f2f8ed"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [4, 0.5, 2],
+          "localRotation": [0, 0.999574, 0, -0.0291995],
+          "localScale": [0.7, 1, 0.7],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Grau.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 33
+        }
+      ]
+    },
+    {
+      "entityId": 2643979,
+      "entityIndex": 10328,
+      "entityGeneration": 11,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Box"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "445fad2a-92d3-043a-fcf2-49f3d4e441c3"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [4, 1, 0],
+          "localRotation": [0, 0.564642, 0, 0.825336],
+          "localScale": [0.7, 2, 0.7],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Grau.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 32
+        }
+      ]
+    },
+    {
+      "entityId": 2644233,
+      "entityIndex": 10329,
+      "entityGeneration": 9,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Box"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "a20ab57c-360c-4979-a7cf-94d7b6bcb64f"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [4, 0.75, -2],
+          "localRotation": [0, -0.389418, 0, 0.921061],
+          "localScale": [0.7, 1.5, 0.7],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Grau.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 31
+        }
+      ]
+    },
+    {
+      "entityId": 2644490,
+      "entityIndex": 10330,
+      "entityGeneration": 10,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Box"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "1aa4b640-91b1-078e-926b-aeafe79a27e6"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [4, 0.5, -4],
+          "localRotation": [0, -0.98545, 0, 0.169967],
+          "localScale": [0.7, 1, 0.7],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Grau.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 30
+        }
+      ]
+    },
+    {
+      "entityId": 2644746,
+      "entityIndex": 10331,
+      "entityGeneration": 10,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Box"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "8ab12c32-f6f2-2f41-538e-504edc52bdca"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [2, 1, 8],
+          "localRotation": [0, -0.916166, 0, -0.400799],
+          "localScale": [0.7, 2, 0.7],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Grau.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 29
+        }
+      ]
+    },
+    {
+      "entityId": 2645003,
+      "entityIndex": 10332,
+      "entityGeneration": 11,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Box"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "b2d87d5e-29c0-e596-b210-9307abd8952c"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [2, 0.75, 6],
+          "localRotation": [0, -0.157746, 0, -0.98748],
+          "localScale": [0.7, 1.5, 0.7],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Grau.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 28
+        }
+      ]
+    },
+    {
+      "entityId": 2645258,
+      "entityIndex": 10333,
+      "entityGeneration": 10,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Box"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "9b16f809-fdb1-7f54-4799-7b6bdb3d1150"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [2, 0.5, 4],
+          "localRotation": [0, 0.745705, 0, -0.666276],
+          "localScale": [0.7, 1, 0.7],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Grau.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 27
+        }
+      ]
+    },
+    {
+      "entityId": 2645771,
+      "entityIndex": 10335,
+      "entityGeneration": 11,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Box"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "07564931-edcf-6109-ea6d-5547ae966193"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [2, 1, 2],
+          "localRotation": [0, 0.963558, 0, 0.267499],
+          "localScale": [0.7, 2, 0.7],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Grau.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 26
+        }
+      ]
+    },
+    {
+      "entityId": 2646026,
+      "entityIndex": 10336,
+      "entityGeneration": 10,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Box"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "56363b4b-e779-c470-3b7d-ae0495918694"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [2, 0.75, 0],
+          "localRotation": [0, 0.29552, 0, 0.955337],
+          "localScale": [0.7, 1.5, 0.7],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Grau.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 25
+        }
+      ]
+    },
+    {
+      "entityId": 2646539,
+      "entityIndex": 10338,
+      "entityGeneration": 11,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Box"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "6856e45b-95c7-6ab4-88ba-fad959d54505"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [2, 0.5, -2],
+          "localRotation": [0, -0.644218, 0, 0.764842],
+          "localScale": [0.7, 1, 0.7],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Grau.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 24
+        }
+      ]
+    },
+    {
+      "entityId": 2647050,
+      "entityIndex": 10340,
+      "entityGeneration": 10,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Box"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "92f3277b-62c8-2185-d55e-c1a581daad10"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [2, 1, -4],
+          "localRotation": [0, -0.991665, 0, -0.128844],
+          "localScale": [0.7, 2, 0.7],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Grau.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 23
+        }
+      ]
+    },
+    {
+      "entityId": 2647306,
+      "entityIndex": 10341,
+      "entityGeneration": 10,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Box"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "6bd0638b-4d10-0d8f-daf0-105ba06c05a1"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0, 0.75, 8],
+          "localRotation": [0, -0.756802, 0, -0.653644],
+          "localScale": [0.7, 1.5, 0.7],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Grau.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 22
+        }
+      ]
+    },
+    {
+      "entityId": 2647819,
+      "entityIndex": 10343,
+      "entityGeneration": 11,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Box"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "c76abf43-6fa8-4dca-ac0a-e4e2f729b4c8"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0, 0.5, 6],
+          "localRotation": [0, 0.14112, 0, -0.989992],
+          "localScale": [0.7, 1, 0.7],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Grau.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 21
+        }
+      ]
+    },
+    {
+      "entityId": 2648074,
+      "entityIndex": 10344,
+      "entityGeneration": 10,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Box"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "420b0ebe-378c-74dc-7eb0-adf422cedafb"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0, 1, 4],
+          "localRotation": [0, 0.909297, 0, -0.416147],
+          "localScale": [0.7, 2, 0.7],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Grau.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 20
+        }
+      ]
+    },
+    {
+      "entityId": 2648330,
+      "entityIndex": 10345,
+      "entityGeneration": 10,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Box"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "092fdddf-18f2-c41c-5d92-b243e0fd67dd"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0, 0.75, 2],
+          "localRotation": [0, 0.841471, 0, 0.540302],
+          "localScale": [0.7, 1.5, 0.7],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Grau.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 19
+        }
+      ]
+    },
+    {
+      "entityId": 2648586,
+      "entityIndex": 10346,
+      "entityGeneration": 10,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Box"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "2257989f-ef82-9c88-f6ce-d90a71d2af72"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0, 0.5, 0],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [0.7, 1, 0.7],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Grau.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 18
+        }
+      ]
+    },
+    {
+      "entityId": 2648843,
+      "entityIndex": 10347,
+      "entityGeneration": 11,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Box"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "93b05a04-cd08-5b71-ba66-76b3651c5253"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0, 1, -2],
+          "localRotation": [0, -0.841471, 0, 0.540302],
+          "localScale": [0.7, 2, 0.7],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Grau.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 17
+        }
+      ]
+    },
+    {
+      "entityId": 2649099,
+      "entityIndex": 10348,
+      "entityGeneration": 11,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Box"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "6d4b9adb-ebcd-1f5e-c9c1-8070b6d13089"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0, 0.75, -4],
+          "localRotation": [0, -0.909297, 0, -0.416147],
+          "localScale": [0.7, 1.5, 0.7],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Grau.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 16
+        }
+      ]
+    },
+    {
+      "entityId": 2649610,
+      "entityIndex": 10350,
+      "entityGeneration": 10,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Box"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "633a50ee-e0f9-e038-eb8f-624fb804d820"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-2, 0.5, 8],
+          "localRotation": [0, -0.529836, 0, -0.8481],
+          "localScale": [0.7, 1, 0.7],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Grau.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 15
+        }
+      ]
+    },
+    {
+      "entityId": 2649867,
+      "entityIndex": 10351,
+      "entityGeneration": 11,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Box"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "98418117-7906-1596-44f9-794cdd933160"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-2, 1, 6],
+          "localRotation": [0, 0.42738, 0, -0.904072],
+          "localScale": [0.7, 2, 0.7],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Grau.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 14
+        }
+      ]
+    },
+    {
+      "entityId": 2650122,
+      "entityIndex": 10352,
+      "entityGeneration": 10,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Box"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "d2d58443-07f0-62ce-c7b3-17d94d1fe09f"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-2, 0.75, 4],
+          "localRotation": [0, 0.991665, 0, -0.128844],
+          "localScale": [0.7, 1.5, 0.7],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Grau.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 13
+        }
+      ]
+    },
+    {
+      "entityId": 2650634,
+      "entityIndex": 10354,
+      "entityGeneration": 10,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Box"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "0af438d2-9752-4d6a-f51e-8722c21b6092"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-2, 0.5, 2],
+          "localRotation": [0, 0.644218, 0, 0.764842],
+          "localScale": [0.7, 1, 0.7],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Grau.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 12
+        }
+      ]
+    },
+    {
+      "entityId": 2650891,
+      "entityIndex": 10355,
+      "entityGeneration": 11,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Box"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "28ce6f24-1064-5d51-c6f8-da3eabe19f58"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-2, 1, 0],
+          "localRotation": [0, -0.29552, 0, 0.955337],
+          "localScale": [0.7, 2, 0.7],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Grau.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 11
+        }
+      ]
+    },
+    {
+      "entityId": 2651146,
+      "entityIndex": 10356,
+      "entityGeneration": 10,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Box"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "03e0a813-bdc2-ae99-63d2-e49085ef3430"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-2, 0.75, -2],
+          "localRotation": [0, -0.963558, 0, 0.267499],
+          "localScale": [0.7, 1.5, 0.7],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Grau.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 10
+        }
+      ]
+    },
+    {
+      "entityId": 2651403,
+      "entityIndex": 10357,
+      "entityGeneration": 11,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Box"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "ed038db4-de38-3784-26d0-b944a2863a7f"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-2, 0.5, -4],
+          "localRotation": [0, -0.745705, 0, -0.666276],
+          "localScale": [0.7, 1, 0.7],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Grau.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 9
+        }
+      ]
+    },
+    {
+      "entityId": 2651659,
+      "entityIndex": 10358,
+      "entityGeneration": 11,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Box"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "3b5f3d86-268e-cc45-dc6b-f1e1a399f82a"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-4, 1, 8],
+          "localRotation": [0, -0.255541, 0, -0.966798],
+          "localScale": [0.7, 2, 0.7],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Grau.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 8
+        }
+      ]
+    },
+    {
+      "entityId": 2652171,
+      "entityIndex": 10360,
+      "entityGeneration": 11,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Box"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "65aa9c82-79f2-48b0-8cb4-a0d7d6225675"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-4, 0.75, 6],
+          "localRotation": [0, 0.675463, 0, -0.737394],
+          "localScale": [0.7, 1.5, 0.7],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Grau.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 7
+        }
+      ]
+    },
+    {
+      "entityId": 2652683,
+      "entityIndex": 10362,
+      "entityGeneration": 11,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Box"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "8a7d43b5-7863-3074-b797-0386fee29476"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-4, 0.5, 4],
+          "localRotation": [0, 0.98545, 0, 0.169967],
+          "localScale": [0.7, 1, 0.7],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Grau.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 6
+        }
+      ]
+    },
+    {
+      "entityId": 2652939,
+      "entityIndex": 10363,
+      "entityGeneration": 11,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Box"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "31162427-3bfd-1d33-8d00-38ec42650644"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-4, 1, 2],
+          "localRotation": [0, 0.389418, 0, 0.921061],
+          "localScale": [0.7, 2, 0.7],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Grau.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 5
+        }
+      ]
+    },
+    {
+      "entityId": 2653962,
+      "entityIndex": 10367,
+      "entityGeneration": 10,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Box"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "781f9c58-d664-5fa9-e8a8-529f035efa25"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-4, 0.75, 0],
+          "localRotation": [0, -0.564642, 0, 0.825336],
+          "localScale": [0.7, 1.5, 0.7],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Grau.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 4
+        }
+      ]
+    },
+    {
+      "entityId": 2654219,
+      "entityIndex": 10368,
+      "entityGeneration": 11,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Box"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "9b08923d-10c6-7fd9-94b2-b8fda02f34a6"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-4, 0.5, -2],
+          "localRotation": [0, -0.999574, 0, -0.0291995],
+          "localScale": [0.7, 1, 0.7],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Grau.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 3
+        }
+      ]
+    },
+    {
+      "entityId": 2654475,
+      "entityIndex": 10369,
+      "entityGeneration": 11,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Box"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "795b929e-9a9a-80fd-ea7b-5bf55eb561a4"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [-4, 1, -4],
+          "localRotation": [0, -0.515501, 0, -0.856889],
+          "localScale": [0.7, 2, 0.7],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Grau.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 2
+        }
+      ]
+    },
+    {
+      "entityId": 2654731,
+      "entityIndex": 10370,
+      "entityGeneration": 11,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Floor"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "21636369-8b52-9b4a-97b7-50923ceb3ffd"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0, -0.1, 0],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [32, 0.2, 32],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/wuerfel.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/SchattenTest/Grau.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 1
+        }
+      ]
     }
-   ]
+  ]
+,
+  "editorCamera":{
+    "position":[0, 7, -13],
+    "pitchDeg":-28,
+    "yawDeg":180,
+    "moveSpeed":4,
+    "fovDeg":60,
+    "nearPlane":0.0500000007,
+    "farPlane":500
   },
-  {
-   "entityId": 513,
-   "entityIndex": 2,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "Box"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "795b929e-9a9a-80fd-ea7b-5bf55eb561a4"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      -4,
-      1.0,
-      -4
-     ],
-     "localRotation": [
-      0,
-      -0.5155013718214642,
-      0,
-      -0.8568887533689473
-     ],
-     "localScale": [
-      0.7,
-      2.0,
-      0.7
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
-    },
-    {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
-    },
-    {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Grau.mat"
-      }
-     ]
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 2
-    }
-   ]
-  },
-  {
-   "entityId": 769,
-   "entityIndex": 3,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "Box"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "9b08923d-10c6-7fd9-94b2-b8fda02f34a6"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      -4,
-      0.5,
-      -2
-     ],
-     "localRotation": [
-      0,
-      -0.9995736030415051,
-      0,
-      -0.029199522301288815
-     ],
-     "localScale": [
-      0.7,
-      1.0,
-      0.7
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
-    },
-    {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
-    },
-    {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Grau.mat"
-      }
-     ]
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 3
-    }
-   ]
-  },
-  {
-   "entityId": 1025,
-   "entityIndex": 4,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "Box"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "781f9c58-d664-5fa9-e8a8-529f035efa25"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      -4,
-      0.75,
-      0
-     ],
-     "localRotation": [
-      0,
-      -0.5646424733950354,
-      0,
-      0.8253356149096783
-     ],
-     "localScale": [
-      0.7,
-      1.5,
-      0.7
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
-    },
-    {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
-    },
-    {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Grau.mat"
-      }
-     ]
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 4
-    }
-   ]
-  },
-  {
-   "entityId": 1281,
-   "entityIndex": 5,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "Box"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "31162427-3bfd-1d33-8d00-38ec42650644"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      -4,
-      1.0,
-      2
-     ],
-     "localRotation": [
-      0,
-      0.3894183423086505,
-      0,
-      0.9210609940028851
-     ],
-     "localScale": [
-      0.7,
-      2.0,
-      0.7
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
-    },
-    {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
-    },
-    {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Grau.mat"
-      }
-     ]
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 5
-    }
-   ]
-  },
-  {
-   "entityId": 1537,
-   "entityIndex": 6,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "Box"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "8a7d43b5-7863-3074-b797-0386fee29476"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      -4,
-      0.5,
-      4
-     ],
-     "localRotation": [
-      0,
-      0.9854497299884601,
-      0,
-      0.16996714290024104
-     ],
-     "localScale": [
-      0.7,
-      1.0,
-      0.7
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
-    },
-    {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
-    },
-    {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Grau.mat"
-      }
-     ]
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 6
-    }
-   ]
-  },
-  {
-   "entityId": 1793,
-   "entityIndex": 7,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "Box"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "65aa9c82-79f2-48b0-8cb4-a0d7d6225675"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      -4,
-      0.75,
-      6
-     ],
-     "localRotation": [
-      0,
-      0.675463180551151,
-      0,
-      -0.7373937155412454
-     ],
-     "localScale": [
-      0.7,
-      1.5,
-      0.7
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
-    },
-    {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
-    },
-    {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Grau.mat"
-      }
-     ]
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 7
-    }
-   ]
-  },
-  {
-   "entityId": 2049,
-   "entityIndex": 8,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "Box"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "3b5f3d86-268e-cc45-dc6b-f1e1a399f82a"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      -4,
-      1.0,
-      8
-     ],
-     "localRotation": [
-      0,
-      -0.2555411020268312,
-      0,
-      -0.9667981925794611
-     ],
-     "localScale": [
-      0.7,
-      2.0,
-      0.7
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
-    },
-    {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
-    },
-    {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Grau.mat"
-      }
-     ]
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 8
-    }
-   ]
-  },
-  {
-   "entityId": 2305,
-   "entityIndex": 9,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "Box"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "ed038db4-de38-3784-26d0-b944a2863a7f"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      -2,
-      0.5,
-      -4
-     ],
-     "localRotation": [
-      0,
-      -0.7457052121767203,
-      0,
-      -0.666276021279824
-     ],
-     "localScale": [
-      0.7,
-      1.0,
-      0.7
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
-    },
-    {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
-    },
-    {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Grau.mat"
-      }
-     ]
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 9
-    }
-   ]
-  },
-  {
-   "entityId": 2561,
-   "entityIndex": 10,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "Box"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "03e0a813-bdc2-ae99-63d2-e49085ef3430"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      -2,
-      0.75,
-      -2
-     ],
-     "localRotation": [
-      0,
-      -0.963558185417193,
-      0,
-      0.26749882862458735
-     ],
-     "localScale": [
-      0.7,
-      1.5,
-      0.7
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
-    },
-    {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
-    },
-    {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Grau.mat"
-      }
-     ]
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 10
-    }
-   ]
-  },
-  {
-   "entityId": 2817,
-   "entityIndex": 11,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "Box"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "28ce6f24-1064-5d51-c6f8-da3eabe19f58"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      -2,
-      1.0,
-      0
-     ],
-     "localRotation": [
-      0,
-      -0.29552020666133955,
-      0,
-      0.955336489125606
-     ],
-     "localScale": [
-      0.7,
-      2.0,
-      0.7
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
-    },
-    {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
-    },
-    {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Grau.mat"
-      }
-     ]
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 11
-    }
-   ]
-  },
-  {
-   "entityId": 3073,
-   "entityIndex": 12,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "Box"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "0af438d2-9752-4d6a-f51e-8722c21b6092"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      -2,
-      0.5,
-      2
-     ],
-     "localRotation": [
-      0,
-      0.644217687237691,
-      0,
-      0.7648421872844885
-     ],
-     "localScale": [
-      0.7,
-      1.0,
-      0.7
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
-    },
-    {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
-    },
-    {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Grau.mat"
-      }
-     ]
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 12
-    }
-   ]
-  },
-  {
-   "entityId": 3329,
-   "entityIndex": 13,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "Box"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "d2d58443-07f0-62ce-c7b3-17d94d1fe09f"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      -2,
-      0.75,
-      4
-     ],
-     "localRotation": [
-      0,
-      0.9916648104524686,
-      0,
-      -0.12884449429552464
-     ],
-     "localScale": [
-      0.7,
-      1.5,
-      0.7
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
-    },
-    {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
-    },
-    {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Grau.mat"
-      }
-     ]
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 13
-    }
-   ]
-  },
-  {
-   "entityId": 3585,
-   "entityIndex": 14,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "Box"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "98418117-7906-1596-44f9-794cdd933160"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      -2,
-      1.0,
-      6
-     ],
-     "localRotation": [
-      0,
-      0.4273798802338298,
-      0,
-      -0.9040721420170612
-     ],
-     "localScale": [
-      0.7,
-      2.0,
-      0.7
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
-    },
-    {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
-    },
-    {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Grau.mat"
-      }
-     ]
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 14
-    }
-   ]
-  },
-  {
-   "entityId": 3841,
-   "entityIndex": 15,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "Box"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "633a50ee-e0f9-e038-eb8f-624fb804d820"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      -2,
-      0.5,
-      8
-     ],
-     "localRotation": [
-      0,
-      -0.5298361409084934,
-      0,
-      -0.848100031710408
-     ],
-     "localScale": [
-      0.7,
-      1.0,
-      0.7
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
-    },
-    {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
-    },
-    {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Grau.mat"
-      }
-     ]
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 15
-    }
-   ]
-  },
-  {
-   "entityId": 4097,
-   "entityIndex": 16,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "Box"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "6d4b9adb-ebcd-1f5e-c9c1-8070b6d13089"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      0,
-      0.75,
-      -4
-     ],
-     "localRotation": [
-      0,
-      -0.9092974268256817,
-      0,
-      -0.4161468365471424
-     ],
-     "localScale": [
-      0.7,
-      1.5,
-      0.7
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
-    },
-    {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
-    },
-    {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Grau.mat"
-      }
-     ]
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 16
-    }
-   ]
-  },
-  {
-   "entityId": 4353,
-   "entityIndex": 17,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "Box"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "93b05a04-cd08-5b71-ba66-76b3651c5253"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      0,
-      1.0,
-      -2
-     ],
-     "localRotation": [
-      0,
-      -0.8414709848078965,
-      0,
-      0.5403023058681398
-     ],
-     "localScale": [
-      0.7,
-      2.0,
-      0.7
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
-    },
-    {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
-    },
-    {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Grau.mat"
-      }
-     ]
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 17
-    }
-   ]
-  },
-  {
-   "entityId": 4609,
-   "entityIndex": 18,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "Box"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "2257989f-ef82-9c88-f6ce-d90a71d2af72"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      0,
-      0.5,
-      0
-     ],
-     "localRotation": [
-      0,
-      0.0,
-      0,
-      1.0
-     ],
-     "localScale": [
-      0.7,
-      1.0,
-      0.7
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
-    },
-    {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
-    },
-    {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Grau.mat"
-      }
-     ]
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 18
-    }
-   ]
-  },
-  {
-   "entityId": 4865,
-   "entityIndex": 19,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "Box"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "092fdddf-18f2-c41c-5d92-b243e0fd67dd"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      0,
-      0.75,
-      2
-     ],
-     "localRotation": [
-      0,
-      0.8414709848078965,
-      0,
-      0.5403023058681398
-     ],
-     "localScale": [
-      0.7,
-      1.5,
-      0.7
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
-    },
-    {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
-    },
-    {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Grau.mat"
-      }
-     ]
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 19
-    }
-   ]
-  },
-  {
-   "entityId": 5121,
-   "entityIndex": 20,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "Box"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "420b0ebe-378c-74dc-7eb0-adf422cedafb"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      0,
-      1.0,
-      4
-     ],
-     "localRotation": [
-      0,
-      0.9092974268256817,
-      0,
-      -0.4161468365471424
-     ],
-     "localScale": [
-      0.7,
-      2.0,
-      0.7
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
-    },
-    {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
-    },
-    {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Grau.mat"
-      }
-     ]
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 20
-    }
-   ]
-  },
-  {
-   "entityId": 5377,
-   "entityIndex": 21,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "Box"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "c76abf43-6fa8-4dca-ac0a-e4e2f729b4c8"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      0,
-      0.5,
-      6
-     ],
-     "localRotation": [
-      0,
-      0.1411200080598672,
-      0,
-      -0.9899924966004454
-     ],
-     "localScale": [
-      0.7,
-      1.0,
-      0.7
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
-    },
-    {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
-    },
-    {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Grau.mat"
-      }
-     ]
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 21
-    }
-   ]
-  },
-  {
-   "entityId": 5633,
-   "entityIndex": 22,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "Box"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "6bd0638b-4d10-0d8f-daf0-105ba06c05a1"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      0,
-      0.75,
-      8
-     ],
-     "localRotation": [
-      0,
-      -0.7568024953079282,
-      0,
-      -0.6536436208636119
-     ],
-     "localScale": [
-      0.7,
-      1.5,
-      0.7
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
-    },
-    {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
-    },
-    {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Grau.mat"
-      }
-     ]
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 22
-    }
-   ]
-  },
-  {
-   "entityId": 5889,
-   "entityIndex": 23,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "Box"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "92f3277b-62c8-2185-d55e-c1a581daad10"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      2,
-      1.0,
-      -4
-     ],
-     "localRotation": [
-      0,
-      -0.9916648104524686,
-      0,
-      -0.12884449429552464
-     ],
-     "localScale": [
-      0.7,
-      2.0,
-      0.7
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
-    },
-    {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
-    },
-    {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Grau.mat"
-      }
-     ]
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 23
-    }
-   ]
-  },
-  {
-   "entityId": 6145,
-   "entityIndex": 24,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "Box"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "6856e45b-95c7-6ab4-88ba-fad959d54505"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      2,
-      0.5,
-      -2
-     ],
-     "localRotation": [
-      0,
-      -0.644217687237691,
-      0,
-      0.7648421872844885
-     ],
-     "localScale": [
-      0.7,
-      1.0,
-      0.7
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
-    },
-    {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
-    },
-    {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Grau.mat"
-      }
-     ]
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 24
-    }
-   ]
-  },
-  {
-   "entityId": 6401,
-   "entityIndex": 25,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "Box"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "56363b4b-e779-c470-3b7d-ae0495918694"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      2,
-      0.75,
-      0
-     ],
-     "localRotation": [
-      0,
-      0.29552020666133955,
-      0,
-      0.955336489125606
-     ],
-     "localScale": [
-      0.7,
-      1.5,
-      0.7
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
-    },
-    {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
-    },
-    {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Grau.mat"
-      }
-     ]
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 25
-    }
-   ]
-  },
-  {
-   "entityId": 6657,
-   "entityIndex": 26,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "Box"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "07564931-edcf-6109-ea6d-5547ae966193"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      2,
-      1.0,
-      2
-     ],
-     "localRotation": [
-      0,
-      0.963558185417193,
-      0,
-      0.26749882862458735
-     ],
-     "localScale": [
-      0.7,
-      2.0,
-      0.7
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
-    },
-    {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
-    },
-    {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Grau.mat"
-      }
-     ]
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 26
-    }
-   ]
-  },
-  {
-   "entityId": 6913,
-   "entityIndex": 27,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "Box"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "9b16f809-fdb1-7f54-4799-7b6bdb3d1150"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      2,
-      0.5,
-      4
-     ],
-     "localRotation": [
-      0,
-      0.7457052121767203,
-      0,
-      -0.666276021279824
-     ],
-     "localScale": [
-      0.7,
-      1.0,
-      0.7
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
-    },
-    {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
-    },
-    {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Grau.mat"
-      }
-     ]
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 27
-    }
-   ]
-  },
-  {
-   "entityId": 7169,
-   "entityIndex": 28,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "Box"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "b2d87d5e-29c0-e596-b210-9307abd8952c"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      2,
-      0.75,
-      6
-     ],
-     "localRotation": [
-      0,
-      -0.1577456941432482,
-      0,
-      -0.9874797699088649
-     ],
-     "localScale": [
-      0.7,
-      1.5,
-      0.7
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
-    },
-    {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
-    },
-    {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Grau.mat"
-      }
-     ]
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 28
-    }
-   ]
-  },
-  {
-   "entityId": 7425,
-   "entityIndex": 29,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "Box"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "8ab12c32-f6f2-2f41-538e-504edc52bdca"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      2,
-      1.0,
-      8
-     ],
-     "localRotation": [
-      0,
-      -0.9161659367494549,
-      0,
-      -0.40079917207997545
-     ],
-     "localScale": [
-      0.7,
-      2.0,
-      0.7
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
-    },
-    {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
-    },
-    {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Grau.mat"
-      }
-     ]
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 29
-    }
-   ]
-  },
-  {
-   "entityId": 7681,
-   "entityIndex": 30,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "Box"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "1aa4b640-91b1-078e-926b-aeafe79a27e6"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      4,
-      0.5,
-      -4
-     ],
-     "localRotation": [
-      0,
-      -0.9854497299884601,
-      0,
-      0.16996714290024104
-     ],
-     "localScale": [
-      0.7,
-      1.0,
-      0.7
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
-    },
-    {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
-    },
-    {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Grau.mat"
-      }
-     ]
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 30
-    }
-   ]
-  },
-  {
-   "entityId": 7937,
-   "entityIndex": 31,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "Box"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "a20ab57c-360c-4979-a7cf-94d7b6bcb64f"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      4,
-      0.75,
-      -2
-     ],
-     "localRotation": [
-      0,
-      -0.3894183423086505,
-      0,
-      0.9210609940028851
-     ],
-     "localScale": [
-      0.7,
-      1.5,
-      0.7
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
-    },
-    {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
-    },
-    {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Grau.mat"
-      }
-     ]
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 31
-    }
-   ]
-  },
-  {
-   "entityId": 8193,
-   "entityIndex": 32,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "Box"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "445fad2a-92d3-043a-fcf2-49f3d4e441c3"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      4,
-      1.0,
-      0
-     ],
-     "localRotation": [
-      0,
-      0.5646424733950354,
-      0,
-      0.8253356149096783
-     ],
-     "localScale": [
-      0.7,
-      2.0,
-      0.7
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
-    },
-    {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
-    },
-    {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Grau.mat"
-      }
-     ]
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 32
-    }
-   ]
-  },
-  {
-   "entityId": 8449,
-   "entityIndex": 33,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "Box"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "7b6471e2-103e-f3c2-1fda-f62548f2f8ed"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      4,
-      0.5,
-      2
-     ],
-     "localRotation": [
-      0,
-      0.9995736030415051,
-      0,
-      -0.029199522301288815
-     ],
-     "localScale": [
-      0.7,
-      1.0,
-      0.7
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
-    },
-    {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
-    },
-    {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Grau.mat"
-      }
-     ]
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 33
-    }
-   ]
-  },
-  {
-   "entityId": 8705,
-   "entityIndex": 34,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "Box"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "7bc73a83-fd63-ed5b-a385-ac4bda9bf98c"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      4,
-      0.75,
-      4
-     ],
-     "localRotation": [
-      0,
-      0.5155013718214642,
-      0,
-      -0.8568887533689473
-     ],
-     "localScale": [
-      0.7,
-      1.5,
-      0.7
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
-    },
-    {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
-    },
-    {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Grau.mat"
-      }
-     ]
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 34
-    }
-   ]
-  },
-  {
-   "entityId": 8961,
-   "entityIndex": 35,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "Box"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "110d7c25-ccf3-d0b3-5815-a3d516a91f39"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      4,
-      1.0,
-      6
-     ],
-     "localRotation": [
-      0,
-      -0.44252044329485246,
-      0,
-      -0.896758416334147
-     ],
-     "localScale": [
-      0.7,
-      2.0,
-      0.7
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
-    },
-    {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
-    },
-    {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Grau.mat"
-      }
-     ]
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 35
-    }
-   ]
-  },
-  {
-   "entityId": 9217,
-   "entityIndex": 36,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "Box"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "0526ef70-2698-8f4f-e5a8-181b691406be"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      4,
-      0.5,
-      8
-     ],
-     "localRotation": [
-      0,
-      -0.9936910036334644,
-      0,
-      -0.11215252693505487
-     ],
-     "localScale": [
-      0.7,
-      1.0,
-      0.7
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
-    },
-    {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
-    },
-    {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Grau.mat"
-      }
-     ]
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 36
-    }
-   ]
-  },
-  {
-   "entityId": 9473,
-   "entityIndex": 37,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "Fence"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "6a4a5ed7-c4cf-8b96-6d59-298c4b3c74f7"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      -3,
-      1,
-      -5
-     ],
-     "localRotation": [
-      0,
-      0.0,
-      0,
-      1.0
-     ],
-     "localScale": [
-      2.4,
-      2.0,
-      0.04
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
-    },
-    {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
-    },
-    {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Gitter.mat"
-      }
-     ]
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 37
-    }
-   ]
-  },
-  {
-   "entityId": 9729,
-   "entityIndex": 38,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "Fence"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "9ae085bf-0b50-0a3f-1e71-5c0bdf6da8e1"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      0,
-      1,
-      -5
-     ],
-     "localRotation": [
-      0,
-      0.0,
-      0,
-      1.0
-     ],
-     "localScale": [
-      2.4,
-      2.0,
-      0.04
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
-    },
-    {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
-    },
-    {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Gitter.mat"
-      }
-     ]
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 38
-    }
-   ]
-  },
-  {
-   "entityId": 9985,
-   "entityIndex": 39,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "Fence"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "60b7d02b-0b81-3439-c2fa-7b1f9d5200ef"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      3,
-      1,
-      -5
-     ],
-     "localRotation": [
-      0,
-      0.0,
-      0,
-      1.0
-     ],
-     "localScale": [
-      2.4,
-      2.0,
-      0.04
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "BoundsComponent",
-     "centerLocal": [
-      0,
-      0,
-      0
-     ],
-     "extentsLocal": [
-      0.5,
-      0.5,
-      0.5
-     ]
-    },
-    {
-     "type": "MeshComponent",
-     "meshAssetPath": "Models/wuerfel.glb#mesh/0",
-     "visible": true,
-     "castShadows": true,
-     "layerMask": 1
-    },
-    {
-     "type": "MaterialComponent",
-     "submeshIndex": 0,
-     "slots": [
-      {
-       "submeshIndex": 0,
-       "materialAssetPath": "Materials/SchattenTest/Gitter.mat"
-      }
-     ]
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 39
-    }
-   ]
-  },
-  {
-   "entityId": 10241,
-   "entityIndex": 40,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "L0"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "8d04999d-54b9-693c-961c-adbcb7ebb70c"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      5.0,
-      3.2,
-      2.0
-     ],
-     "localRotation": [
-      0,
-      0,
-      0,
-      1
-     ],
-     "localScale": [
-      1,
-      1,
-      1
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "LightComponent",
-     "lightType": 1,
-     "color": [
-      1,
-      0.5,
-      0.4
-     ],
-     "intensity": 5.0,
-     "range": 14,
-     "spotInnerDeg": 18,
-     "spotOuterDeg": 35,
-     "castShadows": true,
-     "layerMask": 4294967295,
-     "shadowEnabled": true,
-     "shadowFilter": 2,
-     "shadowResolution": 512,
-     "shadowBias": 0.0005,
-     "shadowNormalBiasTexels": 1.5,
-     "shadowMaxDistance": 100,
-     "shadowStrength": 1,
-     "shadowCascadeCount": 1,
-     "shadowCascadeLambda": 0.75,
-     "shadowLightSize": 0.1,
-     "contactShadows": false,
-     "shadowMethod": 1
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 40
-    }
-   ]
-  },
-  {
-   "entityId": 10497,
-   "entityIndex": 41,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "L1"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "47715c45-fb0a-f1e3-ec00-7b1be1830294"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      4.330127018922194,
-      3.2,
-      4.5
-     ],
-     "localRotation": [
-      0,
-      0,
-      0,
-      1
-     ],
-     "localScale": [
-      1,
-      1,
-      1
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "LightComponent",
-     "lightType": 1,
-     "color": [
-      0.4,
-      1,
-      0.5
-     ],
-     "intensity": 5.0,
-     "range": 14,
-     "spotInnerDeg": 18,
-     "spotOuterDeg": 35,
-     "castShadows": true,
-     "layerMask": 4294967295,
-     "shadowEnabled": true,
-     "shadowFilter": 2,
-     "shadowResolution": 512,
-     "shadowBias": 0.0005,
-     "shadowNormalBiasTexels": 1.5,
-     "shadowMaxDistance": 100,
-     "shadowStrength": 1,
-     "shadowCascadeCount": 1,
-     "shadowCascadeLambda": 0.75,
-     "shadowLightSize": 0.1,
-     "contactShadows": false,
-     "shadowMethod": 0
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 41
-    }
-   ]
-  },
-  {
-   "entityId": 10753,
-   "entityIndex": 42,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "L2"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "0938233c-ff9e-4840-3c67-523f81633acf"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      2.5000000000000004,
-      3.2,
-      6.330127018922193
-     ],
-     "localRotation": [
-      0,
-      0,
-      0,
-      1
-     ],
-     "localScale": [
-      1,
-      1,
-      1
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "LightComponent",
-     "lightType": 1,
-     "color": [
-      0.5,
-      0.5,
-      1
-     ],
-     "intensity": 5.0,
-     "range": 14,
-     "spotInnerDeg": 18,
-     "spotOuterDeg": 35,
-     "castShadows": true,
-     "layerMask": 4294967295,
-     "shadowEnabled": true,
-     "shadowFilter": 2,
-     "shadowResolution": 512,
-     "shadowBias": 0.0005,
-     "shadowNormalBiasTexels": 1.5,
-     "shadowMaxDistance": 100,
-     "shadowStrength": 1,
-     "shadowCascadeCount": 1,
-     "shadowCascadeLambda": 0.75,
-     "shadowLightSize": 0.1,
-     "contactShadows": false,
-     "shadowMethod": 1
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 42
-    }
-   ]
-  },
-  {
-   "entityId": 11009,
-   "entityIndex": 43,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "L3"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "1badb4f5-13b4-5a39-01da-01354f468977"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      3.061616997868383e-16,
-      3.2,
-      7.0
-     ],
-     "localRotation": [
-      0,
-      0,
-      0,
-      1
-     ],
-     "localScale": [
-      1,
-      1,
-      1
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "LightComponent",
-     "lightType": 1,
-     "color": [
-      1,
-      1,
-      0.5
-     ],
-     "intensity": 5.0,
-     "range": 14,
-     "spotInnerDeg": 18,
-     "spotOuterDeg": 35,
-     "castShadows": true,
-     "layerMask": 4294967295,
-     "shadowEnabled": true,
-     "shadowFilter": 2,
-     "shadowResolution": 512,
-     "shadowBias": 0.0005,
-     "shadowNormalBiasTexels": 1.5,
-     "shadowMaxDistance": 100,
-     "shadowStrength": 1,
-     "shadowCascadeCount": 1,
-     "shadowCascadeLambda": 0.75,
-     "shadowLightSize": 0.1,
-     "contactShadows": false,
-     "shadowMethod": 0
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 43
-    }
-   ]
-  },
-  {
-   "entityId": 11265,
-   "entityIndex": 44,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "L4"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "f2ead0a8-0808-5f68-891b-a6ad998a0e31"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      -2.499999999999999,
-      3.2,
-      6.330127018922194
-     ],
-     "localRotation": [
-      0,
-      0,
-      0,
-      1
-     ],
-     "localScale": [
-      1,
-      1,
-      1
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "LightComponent",
-     "lightType": 1,
-     "color": [
-      1,
-      0.5,
-      1
-     ],
-     "intensity": 5.0,
-     "range": 14,
-     "spotInnerDeg": 18,
-     "spotOuterDeg": 35,
-     "castShadows": true,
-     "layerMask": 4294967295,
-     "shadowEnabled": true,
-     "shadowFilter": 2,
-     "shadowResolution": 512,
-     "shadowBias": 0.0005,
-     "shadowNormalBiasTexels": 1.5,
-     "shadowMaxDistance": 100,
-     "shadowStrength": 1,
-     "shadowCascadeCount": 1,
-     "shadowCascadeLambda": 0.75,
-     "shadowLightSize": 0.1,
-     "contactShadows": false,
-     "shadowMethod": 1
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 44
-    }
-   ]
-  },
-  {
-   "entityId": 11521,
-   "entityIndex": 45,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "L5"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "4aa71c38-686e-80a9-f8af-8c793287d050"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      -4.330127018922194,
-      3.2,
-      4.5
-     ],
-     "localRotation": [
-      0,
-      0,
-      0,
-      1
-     ],
-     "localScale": [
-      1,
-      1,
-      1
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "LightComponent",
-     "lightType": 1,
-     "color": [
-      0.5,
-      1,
-      1
-     ],
-     "intensity": 5.0,
-     "range": 14,
-     "spotInnerDeg": 18,
-     "spotOuterDeg": 35,
-     "castShadows": true,
-     "layerMask": 4294967295,
-     "shadowEnabled": true,
-     "shadowFilter": 2,
-     "shadowResolution": 512,
-     "shadowBias": 0.0005,
-     "shadowNormalBiasTexels": 1.5,
-     "shadowMaxDistance": 100,
-     "shadowStrength": 1,
-     "shadowCascadeCount": 1,
-     "shadowCascadeLambda": 0.75,
-     "shadowLightSize": 0.1,
-     "contactShadows": false,
-     "shadowMethod": 0
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 45
-    }
-   ]
-  },
-  {
-   "entityId": 11777,
-   "entityIndex": 46,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "L6"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "b09258ce-27fc-a832-436c-6d2a9c4792da"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      -5.0,
-      3.2,
-      2.0000000000000004
-     ],
-     "localRotation": [
-      0,
-      0,
-      0,
-      1
-     ],
-     "localScale": [
-      1,
-      1,
-      1
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "LightComponent",
-     "lightType": 1,
-     "color": [
-      1,
-      0.8,
-      0.6
-     ],
-     "intensity": 5.0,
-     "range": 14,
-     "spotInnerDeg": 18,
-     "spotOuterDeg": 35,
-     "castShadows": true,
-     "layerMask": 4294967295,
-     "shadowEnabled": true,
-     "shadowFilter": 2,
-     "shadowResolution": 512,
-     "shadowBias": 0.0005,
-     "shadowNormalBiasTexels": 1.5,
-     "shadowMaxDistance": 100,
-     "shadowStrength": 1,
-     "shadowCascadeCount": 1,
-     "shadowCascadeLambda": 0.75,
-     "shadowLightSize": 0.1,
-     "contactShadows": false,
-     "shadowMethod": 1
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 46
-    }
-   ]
-  },
-  {
-   "entityId": 12033,
-   "entityIndex": 47,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "L7"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "56fe09f7-de26-c45b-fad9-d3a90add12e3"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      -4.3301270189221945,
-      3.2,
-      -0.49999999999999867
-     ],
-     "localRotation": [
-      0,
-      0,
-      0,
-      1
-     ],
-     "localScale": [
-      1,
-      1,
-      1
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "LightComponent",
-     "lightType": 1,
-     "color": [
-      0.7,
-      0.7,
-      1
-     ],
-     "intensity": 5.0,
-     "range": 14,
-     "spotInnerDeg": 18,
-     "spotOuterDeg": 35,
-     "castShadows": true,
-     "layerMask": 4294967295,
-     "shadowEnabled": true,
-     "shadowFilter": 2,
-     "shadowResolution": 512,
-     "shadowBias": 0.0005,
-     "shadowNormalBiasTexels": 1.5,
-     "shadowMaxDistance": 100,
-     "shadowStrength": 1,
-     "shadowCascadeCount": 1,
-     "shadowCascadeLambda": 0.75,
-     "shadowLightSize": 0.1,
-     "contactShadows": false,
-     "shadowMethod": 0
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 47
-    }
-   ]
-  },
-  {
-   "entityId": 12289,
-   "entityIndex": 48,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "L8"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "236955e7-f56a-b44e-5c35-d7ed5057326c"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      -2.500000000000002,
-      3.2,
-      -2.3301270189221928
-     ],
-     "localRotation": [
-      0,
-      0,
-      0,
-      1
-     ],
-     "localScale": [
-      1,
-      1,
-      1
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "LightComponent",
-     "lightType": 1,
-     "color": [
-      1,
-      0.5,
-      0.4
-     ],
-     "intensity": 5.0,
-     "range": 14,
-     "spotInnerDeg": 18,
-     "spotOuterDeg": 35,
-     "castShadows": true,
-     "layerMask": 4294967295,
-     "shadowEnabled": true,
-     "shadowFilter": 2,
-     "shadowResolution": 512,
-     "shadowBias": 0.0005,
-     "shadowNormalBiasTexels": 1.5,
-     "shadowMaxDistance": 100,
-     "shadowStrength": 1,
-     "shadowCascadeCount": 1,
-     "shadowCascadeLambda": 0.75,
-     "shadowLightSize": 0.1,
-     "contactShadows": false,
-     "shadowMethod": 1
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 48
-    }
-   ]
-  },
-  {
-   "entityId": 12545,
-   "entityIndex": 49,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "L9"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "6072c48f-60b6-cbb1-dc98-da8ae58b7c6a"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      -9.184850993605148e-16,
-      3.2,
-      -3.0
-     ],
-     "localRotation": [
-      0,
-      0,
-      0,
-      1
-     ],
-     "localScale": [
-      1,
-      1,
-      1
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "LightComponent",
-     "lightType": 1,
-     "color": [
-      0.4,
-      1,
-      0.5
-     ],
-     "intensity": 5.0,
-     "range": 14,
-     "spotInnerDeg": 18,
-     "spotOuterDeg": 35,
-     "castShadows": true,
-     "layerMask": 4294967295,
-     "shadowEnabled": true,
-     "shadowFilter": 2,
-     "shadowResolution": 512,
-     "shadowBias": 0.0005,
-     "shadowNormalBiasTexels": 1.5,
-     "shadowMaxDistance": 100,
-     "shadowStrength": 1,
-     "shadowCascadeCount": 1,
-     "shadowCascadeLambda": 0.75,
-     "shadowLightSize": 0.1,
-     "contactShadows": false,
-     "shadowMethod": 0
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 49
-    }
-   ]
-  },
-  {
-   "entityId": 12801,
-   "entityIndex": 50,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "L10"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "62dd8a70-8523-80c4-deb1-35fa75dd67de"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      2.5000000000000004,
-      3.2,
-      -2.3301270189221928
-     ],
-     "localRotation": [
-      0,
-      0,
-      0,
-      1
-     ],
-     "localScale": [
-      1,
-      1,
-      1
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "LightComponent",
-     "lightType": 1,
-     "color": [
-      0.5,
-      0.5,
-      1
-     ],
-     "intensity": 5.0,
-     "range": 14,
-     "spotInnerDeg": 18,
-     "spotOuterDeg": 35,
-     "castShadows": true,
-     "layerMask": 4294967295,
-     "shadowEnabled": true,
-     "shadowFilter": 2,
-     "shadowResolution": 512,
-     "shadowBias": 0.0005,
-     "shadowNormalBiasTexels": 1.5,
-     "shadowMaxDistance": 100,
-     "shadowStrength": 1,
-     "shadowCascadeCount": 1,
-     "shadowCascadeLambda": 0.75,
-     "shadowLightSize": 0.1,
-     "contactShadows": false,
-     "shadowMethod": 1
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 50
-    }
-   ]
-  },
-  {
-   "entityId": 13057,
-   "entityIndex": 51,
-   "entityGeneration": 1,
-   "components": [
-    {
-     "type": "NameComponent",
-     "name": "L11"
-    },
-    {
-     "type": "GuidComponent",
-     "guid": "ae541ad6-987c-88bb-dde8-bcb9a4d5e415"
-    },
-    {
-     "type": "ActiveComponent",
-     "active": true
-    },
-    {
-     "type": "TransformComponent",
-     "localPosition": [
-      4.330127018922192,
-      3.2,
-      -0.5000000000000022
-     ],
-     "localRotation": [
-      0,
-      0,
-      0,
-      1
-     ],
-     "localScale": [
-      1,
-      1,
-      1
-     ],
-     "inheritParentScale": true
-    },
-    {
-     "type": "LightComponent",
-     "lightType": 1,
-     "color": [
-      1,
-      1,
-      0.5
-     ],
-     "intensity": 5.0,
-     "range": 14,
-     "spotInnerDeg": 18,
-     "spotOuterDeg": 35,
-     "castShadows": true,
-     "layerMask": 4294967295,
-     "shadowEnabled": true,
-     "shadowFilter": 2,
-     "shadowResolution": 512,
-     "shadowBias": 0.0005,
-     "shadowNormalBiasTexels": 1.5,
-     "shadowMaxDistance": 100,
-     "shadowStrength": 1,
-     "shadowCascadeCount": 1,
-     "shadowCascadeLambda": 0.75,
-     "shadowLightSize": 0.1,
-     "contactShadows": false,
-     "shadowMethod": 0
-    },
-    {
-     "type": "EditorHierarchyComponent",
-     "order": 51
-    }
-   ]
+  "environment":{
+    "texturePath":"",
+    "enableIBL":false,
+    "removeSunFromLighting":false,
+    "showSkybox":false,
+    "iblIntensity":0,
+    "backgroundColor":[0.0199999996, 0.0199999996, 0.0299999993, 1],
+    "ambientColor":[1, 1, 1],
+    "ambientIntensity":0.0299999993,
+    "exposureEv":0,
+    "exposureMode":"fixed",
+    "autoExposureMinEv":-4,
+    "autoExposureMaxEv":4,
+    "autoExposureToBright":3,
+    "autoExposureToDark":1,
+    "probeBakePasses":2
   }
- ],
- "editorCamera": {
-  "position": [
-   0,
-   7,
-   -13
-  ],
-  "pitchDeg": -28,
-  "yawDeg": 180,
-  "moveSpeed": 4,
-  "fovDeg": 60,
-  "nearPlane": 0.05,
-  "farPlane": 500
- },
- "environment": {
-  "texturePath": "",
-  "enableIBL": false,
-  "removeSunFromLighting": false,
-  "showSkybox": false,
-  "iblIntensity": 0,
-  "backgroundColor": [
-   0.02,
-   0.02,
-   0.03,
-   1
-  ],
-  "ambientColor": [
-   1,
-   1,
-   1
-  ],
-  "ambientIntensity": 0.03,
-  "exposureEv": 0,
-  "exposureMode": "manual"
- }
 }
