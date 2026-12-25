@@ -1028,6 +1028,10 @@ add_executable(krom_tests
     tests/test_ui.cpp
     tests/test_postprocess.cpp
     tests/test_meshlets.cpp)
+if(NOT WIN32)
+    # ctest runs build_tools: build it with the test targets (CI builds only krom_tests).
+    add_dependencies(krom_tests krom_build_tools_tests)
+endif()
 # test_renderer.cpp has more sections than a plain object file holds (C1128 in Debug).
 target_compile_options(krom_tests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/bigobj>)
 # The example scripts and layouts of the game UI run in test_ui.cpp.
