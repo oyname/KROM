@@ -137,16 +137,20 @@ struct ParticleCamera
 // Axes of an image in the world by its alignment, for BuildParticleQuad.
 void ParticleImageAxes(const ParticleBillboard& billboard, const ParticleCamera& camera, math::Vec3& right, math::Vec3& up);
 
-class ParticleRenderer
+class ParticleRenderer final : public ParticleSizeSource
 {
 public:
     ParticleRenderer() = default;
-    ~ParticleRenderer();
+    ~ParticleRenderer() override;
 
     ParticleRenderer(const ParticleRenderer&) = delete;
     ParticleRenderer& operator=(const ParticleRenderer&) = delete;
 
     void SetTextureLoader(ParticleTextureLoader loader);
+
+    // Known once a particle with the file was submitted (models: prepared).
+    [[nodiscard]] std::optional<float> TextureAspect(const std::string& path) const override;
+    [[nodiscard]] std::optional<float> ModelRadius(const std::string& path) const override;
 
     // Materials of the emitters; without a source they are drawn without.
     void SetMaterialSource(std::unique_ptr<ParticleMaterialSource> source);
@@ -205,6 +209,7 @@ private:
         BufferHandle vertices = BufferHandle::Invalid();
         BufferHandle indices = BufferHandle::Invalid();
         uint32_t indexCount = 0u;   // 0 = not usable
+        float radius = 0.f;         // farthest vertex from the origin
     };
 
     struct Material

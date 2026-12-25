@@ -357,6 +357,7 @@ struct GameSimulation::Backends
 GameSimulation::GameSimulation()
     : m_backends(std::make_unique<Backends>())
 {
+    m_particles.SetPauseUnseen(true);
 }
 
 GameSimulation::~GameSimulation()

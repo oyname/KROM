@@ -77,6 +77,10 @@ int main(int argc, char** argv)
     if (argc > 1 && std::strcmp(argv[1], "--gi") == 0)
         return RunGiTests();
 #endif
+#if defined(KROM_TESTS_HAVE_PARTICLES)
+    if (argc > 1 && std::strcmp(argv[1], "--particles") == 0)
+        return RunParticleTests();
+#endif
 #if defined(KROM_TESTS_HAVE_CUTOUT)
     if (argc > 1 && std::strcmp(argv[1], "--cutout") == 0)
         return RunAlphaCutoutTests();
