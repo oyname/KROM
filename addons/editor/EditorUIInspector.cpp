@@ -4516,7 +4516,7 @@ static bool DrawParticleClips(ParticleEmitterComponent& emitter, uint32_t count,
         source = -1;
         discreteEdit = true;
     }
-    if (EditorSectionButton((std::string("+ ") + Translate("particles.add_clip") + "##add").c_str(), -1.f))
+    if (EditorSectionButton(("+ " + TranslateLabel("particles.add_clip", "+ Add Clip##add")).c_str(), -1.f))
     {
         ParticleClip clip;
         clip.name = UniqueParticleClipName(emitter);
