@@ -17,10 +17,13 @@
 #include <cstdint>
 #include <memory>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace engine::renderer {
 class IDevice;
+class ICommandList;
+struct DrawItem;
 struct FrameGraphRuntimeBindings;
 }
 namespace engine::rendergraph { struct RGExecContext; }
@@ -36,6 +39,9 @@ public:
     // if the entity was drawn there and has moved since, else nullptr. The pointer
     // holds until the next call. Several submeshes of an entity get the same answer.
     [[nodiscard]] const float* Track(EntityID entity, const float* world);
+    // Before this frame's Track calls: the matrix noted for the entity in the last
+    // frame, nullptr if it was not drawn there.
+    [[nodiscard]] const float* LastWorld(EntityID entity) const noexcept;
     void Clear() noexcept { m_entries.clear(); }
 
 private:
@@ -77,6 +83,21 @@ struct TaaViewState
     };
     static constexpr uint32_t kMotionBufferFrames = 3u;
     MotionBuffers motionBuffers[kMotionBufferFrames];
+
+    // Motion written by the depth prepass (BeginTaaPrepassMotion, Vulkan): its
+    // target has the scene's sample count; the draws of instanced shaders write
+    // it, the TAA pass draws only the moved objects of the others.
+    RenderTargetHandle prepassMotion;
+    uint32_t prepassMotionWidth = 0u;
+    uint32_t prepassMotionHeight = 0u;
+    uint32_t prepassMotionSamples = 0u;
+    BufferHandle previousWorld[kMotionBufferFrames];   // last world matrix per per-object entry
+    uint32_t previousWorldCapacity[kMotionBufferFrames] = {};
+    uint32_t previousWorldIndex = 0u;
+    BufferHandle prepassConstants;
+    bool prepassMotionActive = false;     // this frame's prepass writes prepassMotion
+    bool movedLastFrame = false;          // the last TAA pass found moved objects
+    std::unordered_set<uint64_t> prepassCovered;   // TaaPrepassItemKey of items written by the prepass
 };
 
 // Frame data of a view that is resolved temporally this frame.
@@ -98,6 +119,11 @@ struct TaaGpuResources
     ShaderHandle motionVertexShader;
     ShaderHandle motionSkinnedVertexShader;
     ShaderHandle motionPixelShader;
+    ShaderHandle noMotionPixelShader;        // late prepass: "no object motion" for the other draws
+    ShaderHandle resolvePrepassShader;       // resolve that also reads the prepass motion (1 sample)
+    ShaderHandle resolvePrepassMsShader;     // ... multisampled
+    PipelineHandle resolvePrepassPipeline;
+    PipelineHandle resolvePrepassMsPipeline;
     std::unordered_map<uint64_t, PipelineHandle> motionPipelines;   // by vertex stride, skinning and culling
     std::vector<BufferHandle> constants;
     uint32_t constantIndex = 0u;
@@ -123,6 +149,22 @@ void DestroyTaaResources(IDevice& device, TaaGpuResources& res);
 SceneExtractionStepPtr CreateTaaExtractionStep(std::shared_ptr<TaaGpuResources> resources);
 // Shifts the projection of such a view by the sub-pixel offset of this frame.
 FrameConstantsContributorPtr CreateTaaFrameConstantsContributor(std::shared_ptr<TaaGpuResources> resources);
+
+// Key of a draw item that survives the copies of the draw lists.
+[[nodiscard]] uint64_t TaaPrepassItemKey(const DrawItem& item) noexcept;
+// The view whose depth prepass writes the motion right now (between Begin and
+// End), else nullptr.
+[[nodiscard]] TaaViewState* TaaPrepassMotionView(const FrameGraphRuntimeBindings& bindings) noexcept;
+// Around the draws of the depth prepass (late: GPU culling's second one). Ends
+// the graph's depth-only pass, opens one with the motion target and the scene
+// depth `sceneTarget`, binds the motion inputs and sets the shader runtime's
+// motion pixel shader. False: the prepass draws as before. End restores the
+// depth-only pass the graph closes.
+bool BeginTaaPrepassMotion(ICommandList& cmd, IDevice& device, TaaGpuResources& res,
+                           const FrameGraphRuntimeBindings& bindings, RenderTargetHandle sceneTarget,
+                           uint32_t width, uint32_t height, uint32_t samples, bool late);
+void EndTaaPrepassMotion(ICommandList& cmd, IDevice& device, const FrameGraphRuntimeBindings& bindings,
+                         RenderTargetHandle sceneTarget, uint32_t width, uint32_t height);
 
 // Body of the "frame.taa" executor: resolves `source` (the scene colour all
 // scene passes have drawn into) with the history and writes the result back.

@@ -119,7 +119,37 @@ float3 SafeNormalizeVS(float3 v)
 }
 
 // The opaque depth pass must use exactly the same position arithmetic.
-#if defined(KROM_DEPTH_PREPASS) && !defined(KROM_ALPHA_TEST)
+#if defined(KROM_DEPTH_PREPASS) && !defined(KROM_ALPHA_TEST) && defined(KROM_MOTION_VECTORS) && defined(KROM_INSTANCED)
+// TAA motion written by the prepass (ForwardTaa.cpp, PrepareTaaPrepassMotion):
+// the camera of this and the last frame without the sub-pixel offset, and the
+// last world matrix of each per-object entry. entityId.y holds the entry's index
+// + 1 in the frame's per-object list, which GPU culling's compaction keeps.
+cbuffer KromMotionParams : register(b3)
+{
+    float4x4 kromMotionCurrentViewProj;
+    float4x4 kromMotionPreviousViewProj;
+    float4   kromMotionParams;
+};
+KROM_BUFFER_SRV(StructuredBuffer<float4x4>, g_kromPreviousWorld, 8);
+
+struct KromMotionOutput
+{
+    float4 clipNow  : TEXCOORD0;
+    float4 clipLast : TEXCOORD1;
+};
+
+void main(VSInput IN, KROM_INVARIANT out float4 positionCS : SV_POSITION, out KromMotionOutput OUT)
+{
+    float4 posWS = KromObjectPositionWS(IN.position, IN.instanceId);
+    positionCS = mul(viewProjMatrix, posWS);
+    const uint source = (uint)g_kromPerObjects[KromObjectIndex(IN.instanceId)].entityId.y;
+    float4 lastWS = posWS;
+    if (source != 0u)
+        lastWS = mul(g_kromPreviousWorld[source - 1u], float4(IN.position, 1.0f));
+    OUT.clipNow = mul(kromMotionCurrentViewProj, posWS);
+    OUT.clipLast = mul(kromMotionPreviousViewProj, lastWS);
+}
+#elif defined(KROM_DEPTH_PREPASS) && !defined(KROM_ALPHA_TEST)
 void main(VSInput IN, KROM_INVARIANT out float4 positionCS : SV_POSITION)
 {
 #ifdef KROM_INSTANCED

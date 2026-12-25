@@ -773,6 +773,9 @@ enum class ShaderVariantFlag : uint64_t
     // the others are filtered or traced by the opaque pass itself; ShadowPcss
     // and ShadowRay are then set only when one of those others needs them.
     ShadowMaskPartial = 1ull << 27,
+    // KROM_MOTION_VECTORS (with DepthPrepass): the depth prepass also writes the
+    // screen motion for TAA (ShaderRuntime::SetPrepassMotion).
+    MotionVectors    = 1ull << 28,
 };
 
 static_assert(static_cast<uint64_t>(ShaderVariantFlag::NormalMapBC5) == (1ull << 17),

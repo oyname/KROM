@@ -68,6 +68,7 @@ bool ShaderRuntime::NeedsMaterialRebuild(const IShaderMaterialSource& materials,
         m_shaderAssets.clear();
         m_materialStates.clear();
         m_pipelineCache.Clear();
+        m_motionPipelines.clear();
         m_variantCache.SetUploadFunction(
             [this](const assets::ShaderAsset&, const assets::CompiledShaderArtifact& artifact) -> ShaderHandle
             {
@@ -139,6 +140,7 @@ bool ShaderRuntime::NeedsMaterialRebuild(const IShaderMaterialSource& materials,
         m_shaderAssets.clear();
         m_variantCache.Clear();
         m_pipelineCache.Clear();
+        m_motionPipelines.clear();
         // Running jobs own their state and finish on their own; results are dropped.
         m_asyncCompiles.clear();
         m_failedAsyncVariants.clear();

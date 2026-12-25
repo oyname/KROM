@@ -17,6 +17,7 @@
 #include "renderer/runtime/MaterialRuntimeBridge.hpp"
 #include "renderer/ShaderBindingModel.hpp"
 #include "renderer/ShaderCompiler.hpp"
+#include "renderer/ShaderRuntime.hpp"
 #include <algorithm>
 #include <cstring>
 #include <string>
@@ -26,6 +27,8 @@ namespace engine::renderer::addons::forward {
 namespace {
 
 constexpr const char* kTaaFrameDataName = "forward.taa";
+// g_kromPreviousWorld in pbr_lit.vs.hlsl (KROM_MOTION_VECTORS).
+constexpr uint32_t kPreviousWorldSlot = 8u;
 // Skinned vertices end with BoneWeight (RGBA32F) and BoneIndex (RGBA32U).
 constexpr uint32_t kSkinStreamBytes = 32u;
 // Views nobody extracted for this many extraction calls give their history back.
@@ -79,6 +82,12 @@ Texture2D    tDepth   : register(t8);
 Texture2D    tColor   : register(t9);
 Texture2D    tHistory : register(t10);
 Texture2D    tMotion  : register(t11);   // moved objects, > 100 = none
+// Motion the depth prepass wrote (sample 0, like the resolved depth), > 100 = none.
+#if defined(TAA_PREPASS_MOTION_MS)
+Texture2DMS<float2> tPrepassMotion : register(t12);
+#elif defined(TAA_PREPASS_MOTION)
+Texture2D<float2>   tPrepassMotion : register(t12);
+#endif
 SamplerState sLinear  : register(s1);
 
 cbuffer PerFrame : register(b0)
@@ -207,12 +216,22 @@ float4 main(PSInput IN) : SV_TARGET
     if (clipNow.w <= 1e-4f || clipLast.w <= 1e-4f)
         return current;
     float2 motion = UvOfClip(clipNow) - UvOfClip(clipLast);
+    const int2 motionPixel = clamp(pixel + nearestOffset, int2(0, 0), maxPixel);
+#if defined(TAA_PREPASS_MOTION_MS)
+    float2 objectMotion = tPrepassMotion.Load(motionPixel, 0);
+#elif defined(TAA_PREPASS_MOTION)
+    float2 objectMotion = tPrepassMotion.Load(int3(motionPixel, 0));
+#else
+    float2 objectMotion = float2(1000.0f, 1000.0f);
+#endif
     if (taaParams.w > 0.5f)
     {
-        const float2 objectMotion = tMotion.Load(int3(clamp(pixel + nearestOffset, int2(0, 0), maxPixel), 0)).rg;
-        if (objectMotion.x < 100.0f)
-            motion = objectMotion;
+        const float2 drawn = tMotion.Load(int3(motionPixel, 0)).rg;
+        if (drawn.x < 100.0f)
+            objectMotion = drawn;
     }
+    if (objectMotion.x < 100.0f)
+        motion = objectMotion;
     const float2 historyUv = uv - motion;
     if (any(historyUv < 0.0f) || any(historyUv > 1.0f))
         return current;
@@ -353,6 +372,15 @@ float2 main(PSInput IN) : SV_TARGET
 }
 )";
 
+// Late depth prepass: draws without motion of their own mark their pixels as
+// "no object motion" (a surface drawn there before may have written some).
+constexpr const char* kNoMotionPsHlsl = R"(
+float2 main(float4 pos : SV_POSITION) : SV_TARGET
+{
+    return float2(1000.0f, 1000.0f);
+}
+)";
+
 constexpr const char* kCopyPsHlsl = R"(
 Texture2D tResolved : register(t8);
 struct PSInput { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
@@ -428,6 +456,20 @@ void ReleaseView(IDevice& device, TaaViewState& view)
                 device.DestroyBuffer(buffer);
         buffers = {};
     }
+    if (view.prepassMotion.IsValid())
+        device.DestroyRenderTarget(view.prepassMotion);
+    view.prepassMotion = RenderTargetHandle{};
+    view.prepassMotionWidth = view.prepassMotionHeight = view.prepassMotionSamples = 0u;
+    for (uint32_t i = 0u; i < TaaViewState::kMotionBufferFrames; ++i)
+    {
+        if (view.previousWorld[i].IsValid())
+            device.DestroyBuffer(view.previousWorld[i]);
+        view.previousWorld[i] = BufferHandle{};
+        view.previousWorldCapacity[i] = 0u;
+    }
+    view.prepassMotionActive = false;
+    view.movedLastFrame = false;
+    view.prepassCovered.clear();
     view.tracker.Clear();
     view.width = 0u;
     view.height = 0u;
@@ -493,6 +535,7 @@ MotionDraws CollectMotion(TaaViewState& view, const RenderQueue* queue)
 {
     MotionDraws result;
     view.tracker.BeginFrame();
+    view.movedLastFrame = false;
     if (!queue)
         return result;
     for (const DrawList& list : queue->GetLists())
@@ -511,6 +554,8 @@ MotionDraws CollectMotion(TaaViewState& view, const RenderQueue* queue)
             if (!range && item.cbOffset >= queue->objectConstants.size())
                 continue;
             const uint32_t first = static_cast<uint32_t>(result.instances.size());
+            // The depth prepass wrote the motion of this item (all its instances).
+            const bool covered = view.prepassMotionActive && view.prepassCovered.count(TaaPrepassItemKey(item)) != 0u;
             for (uint32_t i = 0u; i < (range ? item.instanceCount : 1u); ++i)
             {
                 const EntityID entity = range ? queue->instanceEntities[item.firstInstance + i] : item.entity;
@@ -518,6 +563,9 @@ MotionDraws CollectMotion(TaaViewState& view, const RenderQueue* queue)
                                                          : queue->objectConstants[item.cbOffset];
                 const float* previous = view.tracker.Track(entity, object.worldMatrix);
                 if (!previous)
+                    continue;
+                view.movedLastFrame = true;
+                if (covered)
                     continue;
                 MotionInstance& instance = result.instances.emplace_back();
                 std::memcpy(instance.world, object.worldMatrix, sizeof(instance.world));
@@ -821,6 +869,173 @@ const float* TaaMotionTracker::Track(EntityID entity, const float* world)
     return entry.moved ? entry.previous : nullptr;
 }
 
+const float* TaaMotionTracker::LastWorld(EntityID entity) const noexcept
+{
+    const size_t index = entity.Index();
+    if (!entity.IsValid() || index >= m_entries.size())
+        return nullptr;
+    const Entry& entry = m_entries[index];
+    return entry.entity == entity.value && entry.frame == m_frame ? entry.world : nullptr;
+}
+
+uint64_t TaaPrepassItemKey(const DrawItem& item) noexcept
+{
+    uint64_t h = 1469598103934665603ull;
+    const auto mix = [&h](uint64_t v) { h = (h ^ v) * 1099511628211ull; h ^= h >> 29u; };
+    mix(item.material.value);
+    mix(item.firstInstance);
+    mix(item.instanceCount);
+    mix(item.cbOffset);
+    mix(item.entity.value);
+    mix(item.submeshIndex);
+    return h;
+}
+
+TaaViewState* TaaPrepassMotionView(const FrameGraphRuntimeBindings& bindings) noexcept
+{
+    const auto* frame = bindings.scene.frameData.GetFrameData<TaaFrameData>();
+    return frame && frame->view && frame->view->prepassMotionActive ? frame->view.get() : nullptr;
+}
+
+bool BeginTaaPrepassMotion(ICommandList& cmd, IDevice& device, TaaGpuResources& res,
+                           const FrameGraphRuntimeBindings& bindings, RenderTargetHandle sceneTarget,
+                           uint32_t width, uint32_t height, uint32_t samples, bool late)
+{
+    const auto* frame = bindings.scene.frameData.GetFrameData<TaaFrameData>();
+    if (!frame || !frame->view)
+        return false;
+    TaaViewState& view = *frame->view;
+    ShaderRuntime* shaderRuntime = bindings.material.shaderRuntime;
+    const RenderQueue* queue = bindings.scene.renderQueue;
+    if (late)
+    {
+        if (!view.prepassMotionActive)
+            return false;
+    }
+    else
+    {
+        view.prepassMotionActive = false;
+        view.prepassCovered.clear();
+        // Only while objects move: a still scene keeps the depth-only prepass.
+        if (!view.movedLastFrame || !view.currentKnown || !res.Ready() || !res.motionPixelShader.IsValid() ||
+            !res.noMotionPixelShader.IsValid() || !sceneTarget.IsValid() || !shaderRuntime || !queue ||
+            !bindings.resources.perObjectStructured.IsValid() || queue->instanceObjectConstants.empty() ||
+            device.GetShaderTargetProfile() != assets::ShaderTargetProfile::Vulkan_SPIRV ||
+            (samples > 1u ? !res.resolvePrepassMsPipeline.IsValid() : !res.resolvePrepassPipeline.IsValid()))
+            return false;
+
+        if (!view.prepassMotion.IsValid() || view.prepassMotionWidth != width ||
+            view.prepassMotionHeight != height || view.prepassMotionSamples != samples)
+        {
+            if (view.prepassMotion.IsValid())
+                device.DestroyRenderTarget(view.prepassMotion);
+            RenderTargetDesc desc{};
+            desc.width = width;
+            desc.height = height;
+            desc.colorFormat = Format::RG16_FLOAT;
+            desc.sampleCount = std::max(samples, 1u);
+            desc.hasDepth = false;
+            desc.hasColor = true;
+            desc.debugName = "ForwardTaa_PrepassMotion";
+            view.prepassMotion = device.CreateRenderTarget(desc);
+            view.prepassMotionWidth = width;
+            view.prepassMotionHeight = height;
+            view.prepassMotionSamples = samples;
+            if (!view.prepassMotion.IsValid())
+            {
+                view.prepassMotionWidth = view.prepassMotionHeight = view.prepassMotionSamples = 0u;
+                return false;
+            }
+        }
+
+        // The last world matrix of every per-object entry, in the order of the
+        // frame's list (pbr_lit.vs.hlsl reads it by entityId.y). Entries not drawn
+        // in the last frame keep this frame's matrix: camera motion only.
+        const auto& entries = queue->instanceObjectConstants;
+        std::vector<float> previous(entries.size() * 16u);
+        for (size_t i = 0u; i < entries.size(); ++i)
+        {
+            const float* last = i < queue->instanceEntities.size() ? view.tracker.LastWorld(queue->instanceEntities[i])
+                                                                   : nullptr;
+            std::memcpy(&previous[i * 16u], last ? last : entries[i].worldMatrix, 16u * sizeof(float));
+        }
+        const uint32_t ring = device.GetGpuTimestampFrameId() % TaaViewState::kMotionBufferFrames;
+        BufferHandle& buffer = view.previousWorld[ring];
+        uint32_t& capacity = view.previousWorldCapacity[ring];
+        if (!buffer.IsValid() || capacity < entries.size())
+        {
+            if (buffer.IsValid())
+                device.DestroyBuffer(buffer);
+            capacity = std::max({ 64u, static_cast<uint32_t>(entries.size()), capacity * 2u });
+            BufferDesc desc{};
+            desc.byteSize     = static_cast<uint64_t>(capacity) * 16u * sizeof(float);
+            desc.stride       = 16u * sizeof(float);
+            desc.type         = BufferType::Structured;
+            desc.usage        = ResourceUsage::ShaderResource;
+            desc.access       = MemoryAccess::CpuWrite;
+            desc.initialState = ResourceState::ShaderRead;
+            desc.debugName    = "ForwardTaa_PreviousWorld";
+            buffer = device.CreateBuffer(desc);
+            if (!buffer.IsValid())
+            {
+                capacity = 0u;
+                return false;
+            }
+        }
+        device.UploadBufferData(buffer, previous.data(), previous.size() * sizeof(float));
+        view.previousWorldIndex = ring;
+
+        TaaConstants constants{};
+        std::memcpy(constants.currentViewProj, view.currentViewProj, sizeof(constants.currentViewProj));
+        std::memcpy(constants.previousViewProj, view.previousViewProj, sizeof(constants.previousViewProj));
+        view.prepassConstants = NextConstants(device, res, constants);
+        if (!view.prepassConstants.IsValid())
+            return false;
+        view.prepassMotionActive = true;
+    }
+
+    // The graph opened a depth-only pass (and cleared the depth): continue the
+    // depth in a pass that also has the motion target.
+    cmd.EndRenderPass();
+    const TextureHandle motionTex = device.GetRenderTargetColorTexture(view.prepassMotion);
+    cmd.TransitionResource(motionTex, ResourceState::Unknown, ResourceState::RenderTarget);
+    ICommandList::RenderPassBeginInfo rp{};
+    rp.renderTarget = view.prepassMotion;
+    rp.depthTarget = sceneTarget;
+    rp.clearColor = !late;
+    for (float& channel : rp.colorClear.color)
+        channel = 1000.0f;   // no object motion
+    rp.clearDepth = false;
+    cmd.BeginRenderPass(rp);
+    cmd.SetViewport(0.f, 0.f, static_cast<float>(width), static_cast<float>(height), 0.f, 1.f);
+    cmd.SetScissor(0, 0, width, height);
+    cmd.SetConstantBuffer(CBSlots::PerPass, view.prepassConstants, ShaderStageMask::Vertex);
+    cmd.SetShaderResource(kPreviousWorldSlot, view.previousWorld[view.previousWorldIndex], ShaderStageMask::Vertex);
+    shaderRuntime->SetPrepassMotion(res.motionPixelShader, late ? res.noMotionPixelShader : ShaderHandle{});
+    return true;
+}
+
+void EndTaaPrepassMotion(ICommandList& cmd, IDevice& device, const FrameGraphRuntimeBindings& bindings,
+                         RenderTargetHandle sceneTarget, uint32_t width, uint32_t height)
+{
+    TaaViewState* view = TaaPrepassMotionView(bindings);
+    if (bindings.material.shaderRuntime)
+        bindings.material.shaderRuntime->SetPrepassMotion({}, {});
+    cmd.EndRenderPass();
+    if (view)
+        cmd.TransitionResource(device.GetRenderTargetColorTexture(view->prepassMotion),
+                               ResourceState::Unknown, ResourceState::ShaderRead);
+    // Back to the depth-only pass the graph ends.
+    ICommandList::RenderPassBeginInfo rp{};
+    rp.renderTarget = sceneTarget;
+    rp.depthOnly = true;
+    rp.clearColor = false;
+    rp.clearDepth = false;
+    cmd.BeginRenderPass(rp);
+    cmd.SetViewport(0.f, 0.f, static_cast<float>(width), static_cast<float>(height), 0.f, 1.f);
+    cmd.SetScissor(0, 0, width, height);
+}
+
 bool EnsureTaaResources(IDevice& device, TaaGpuResources& res)
 {
     if (res.attempted)
@@ -835,10 +1050,26 @@ bool EnsureTaaResources(IDevice& device, TaaGpuResources& res)
     res.motionSkinnedVertexShader = CompileTaaShader(device, target, assets::ShaderStage::Vertex, kMotionVsHlsl,
                                                      "ForwardTaaMotionSkinnedVS", "KROM_SKINNED");
     res.motionPixelShader = CompileTaaShader(device, target, assets::ShaderStage::Fragment, kMotionPsHlsl, "ForwardTaaMotionPS");
+    // Motion from the depth prepass (Vulkan only, see BeginTaaPrepassMotion).
+    if (target == assets::ShaderTargetProfile::Vulkan_SPIRV)
+    {
+        res.noMotionPixelShader = CompileTaaShader(device, target, assets::ShaderStage::Fragment, kNoMotionPsHlsl,
+                                                   "ForwardTaaNoMotionPS");
+        res.resolvePrepassShader = CompileTaaShader(device, target, assets::ShaderStage::Fragment, kResolvePsHlsl,
+                                                    "ForwardTaaResolvePrepassPS", "TAA_PREPASS_MOTION 1");
+        res.resolvePrepassMsShader = CompileTaaShader(device, target, assets::ShaderStage::Fragment, kResolvePsHlsl,
+                                                      "ForwardTaaResolvePrepassMsPS", "TAA_PREPASS_MOTION_MS 1");
+    }
     if (res.vertexShader.IsValid() && res.resolveShader.IsValid() && res.copyShader.IsValid())
     {
         res.resolvePipeline = CreateFullscreenPipeline(device, res.vertexShader, res.resolveShader,
                                                        Format::Unknown, "ForwardTaaResolve_Pipeline");
+        if (res.resolvePrepassShader.IsValid())
+            res.resolvePrepassPipeline = CreateFullscreenPipeline(device, res.vertexShader, res.resolvePrepassShader,
+                                                                  Format::Unknown, "ForwardTaaResolvePrepass_Pipeline");
+        if (res.resolvePrepassMsShader.IsValid())
+            res.resolvePrepassMsPipeline = CreateFullscreenPipeline(device, res.vertexShader, res.resolvePrepassMsShader,
+                                                                    Format::Unknown, "ForwardTaaResolvePrepassMs_Pipeline");
         // The scene colour is a render target with D24S8 attached; the
         // pipeline depth format must match it (Vulkan VUID-08914).
         res.copyPipeline = CreateFullscreenPipeline(device, res.vertexShader, res.copyShader,
@@ -964,22 +1195,32 @@ void ExecuteTaa(const rendergraph::RGExecContext& ec, TaaGpuResources& res,
     cmd.TransitionResource(motionTex, ResourceState::Unknown, ResourceState::ShaderRead);
     cmd.TransitionResource(sourceTex, ResourceState::Unknown, ResourceState::ShaderRead);
     cmd.TransitionResource(lastTex, ResourceState::Unknown, ResourceState::ShaderRead);
+    // The prepass wrote the motion of the instanced draws (BeginTaaPrepassMotion).
+    const bool prepassMotion = view.prepassMotionActive && view.prepassMotion.IsValid();
+    const TextureHandle prepassMotionTex = prepassMotion ? device.GetRenderTargetColorTexture(view.prepassMotion)
+                                                         : TextureHandle::Invalid();
+    const PipelineHandle resolvePipeline = !prepassMotion ? res.resolvePipeline
+        : view.prepassMotionSamples > 1u ? res.resolvePrepassMsPipeline : res.resolvePrepassPipeline;
     const auto bindResolveInputs = [&]
     {
         cmd.SetShaderResource(TexSlots::PassSRV0, depth, ShaderStageMask::Fragment);
         cmd.SetShaderResource(TexSlots::PassSRV1, sourceTex, ShaderStageMask::Fragment);
         cmd.SetShaderResource(TexSlots::PassSRV2, lastTex, ShaderStageMask::Fragment);
         cmd.SetShaderResource(TexSlots::HistoryBuffer, motionTex, ShaderStageMask::Fragment);
+        if (prepassMotion)
+            cmd.SetShaderResource(TexSlots::BloomTexture, prepassMotionTex, ShaderStageMask::Fragment);
     };
     bindResolveInputs();
     beginPass(view.history[next]);
-    cmd.SetPipeline(res.resolvePipeline);
+    cmd.SetPipeline(resolvePipeline);
     cmd.SetConstantBuffer(CBSlots::PerFrame, bindings.resources.perFrameCB, ShaderStageMask::Vertex | ShaderStageMask::Fragment);
     cmd.SetConstantBuffer(CBSlots::PerPass, cb, ShaderStageMask::Fragment);
     bindResolveInputs();
     cmd.SetSampler(SamplerSlots::LinearClamp, SamplerSlots::LinearClamp, ShaderStageMask::Fragment);
     cmd.Draw(3u, 1u, 0u, 0u);
     unbind();
+    if (prepassMotion)
+        cmd.SetShaderResource(TexSlots::BloomTexture, TextureHandle::Invalid(), ShaderStageMask::Fragment);
     cmd.EndRenderPass();
 
     // Back into the scene colour, which bloom and tonemap read.
@@ -995,6 +1236,7 @@ void ExecuteTaa(const rendergraph::RGExecContext& ec, TaaGpuResources& res,
     cmd.EndRenderPass();
 
     view.parity = next;
+    view.prepassMotionActive = false;   // the next prepass decides again
     std::memcpy(view.previousViewProj, view.currentViewProj, sizeof(view.previousViewProj));
     view.historyValid = true;
 }

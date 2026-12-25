@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <vector>
 
 namespace engine::assets {
 
@@ -231,6 +232,17 @@ void BuildLods(SubMeshData& sub, const MeshletBuildOptions& options)
         if (!count || count >= previous - previous / 10u || !std::isfinite(relative))
             break;
         scratch.indices.resize(count);
+        // The simplifier keeps the source triangle order with holes, which the
+        // post-transform vertex cache handles poorly. Reordering keeps the
+        // triangles (same image) and saves vertex shader work in every pass.
+        {
+            // Keep the source order where it is already better (small parts).
+            std::vector<uint32_t> reordered(count);
+            meshopt_optimizeVertexCache(reordered.data(), scratch.indices.data(), count, vertices);
+            if (meshopt_analyzeVertexCache(reordered.data(), count, vertices, 32u, 0u, 0u).acmr <
+                meshopt_analyzeVertexCache(scratch.indices.data(), count, vertices, 32u, 0u, 0u).acmr)
+                std::copy(reordered.begin(), reordered.end(), scratch.indices.begin());
+        }
         MeshLod level;
         // A flat mesh can have zero geometric error. Keep dense geometry up
         // close for interpolation, and avoid using tiny triangles at distance.
