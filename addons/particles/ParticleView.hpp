@@ -34,7 +34,7 @@ public:
     void UseAssetTextures(const std::unique_ptr<assets::AssetPipeline>& pipeline,
                           const assets::AssetRegistry& registry);
 
-    // Collects the billboards of system for view and registers the particle
+    // Collects the billboards of system that view can see and registers the particle
     // pass in callbacks. Without particles nothing is registered (returns
     // false). Without a device the textures are not created this frame.
     bool Submit(const ParticleSystem& system, const renderer::RenderView& view,

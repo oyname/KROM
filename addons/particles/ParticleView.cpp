@@ -24,7 +24,8 @@ void ParticleView::UseAssetTextures(const std::unique_ptr<assets::AssetPipeline>
 bool ParticleView::Submit(const ParticleSystem& system, const renderer::RenderView& view,
                           renderer::IDevice* device, renderer::FramePipelineCallbacks& callbacks)
 {
-    system.CollectBillboards(view.cameraPosition, m_alpha, m_additive);
+    const ParticleFrustum frustum = ParticleFrustum::From(view.projection * view.view, &m_renderer);
+    system.CollectBillboards(view.cameraPosition, m_alpha, m_additive, &frustum);
     if (m_alpha.empty() && m_additive.empty())
         return false;
 

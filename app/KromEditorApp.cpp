@@ -2738,6 +2738,7 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
     m_editorFrameCtx->particleCount = [this](EntityID entity) {
         return m_particles.ParticleCount(entity);
     };
+    m_particles.SetPauseUnseen(true);   // as in the game
     // Partikel-Texturen relativ zum Asset-Root, ueber die Asset-Pipeline.
     m_particleView.UseAssetTextures(m_assetPipeline, m_assetRegistry);
     m_gameParticleView.UseAssetTextures(m_assetPipeline, m_assetRegistry);

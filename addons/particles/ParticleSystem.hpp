@@ -37,6 +37,9 @@ struct ParticleLook
     std::vector<ParticleFrame> frames;
     ParticleFrameSettings animation;
     std::vector<ParticleClip> clips;
+    // Largest picture of all frames, for the visibility test: edges of a particle of
+    // size 1 (by the emitter, or set by a script) and the pivot's share of them.
+    math::Vec2 maxSize{1.f, 1.f}, maxOverride{1.f, 1.f}, maxPivot{0.5f, 0.5f};
     [[nodiscard]] uint32_t FrameCount() const noexcept;
 };
 
@@ -56,6 +59,7 @@ struct Particle
     double fps = 0., animTime = 0., animLength = 0.;
     FrameMode frameMode = FrameMode::Emitter;
     bool loop = false, paused = false, motion = true;
+    bool byScript = false;   // made by SpawnParticle, a script may hold its ID
     uint32_t randomFrameIndex = 0u;
     // Fixed random values of this particle in [0, 1): size, color, start angle,
     // turning speed, and the random number for materials.
@@ -97,6 +101,26 @@ struct ParticleBillboard
     ParticleRenderMode mode = ParticleRenderMode::Image;
     const std::string* model = nullptr;   // path, lives as long as texture; Model only
     math::Quat orientation = math::Quat::Identity();   // Sphere and Model, rotation included
+};
+
+// Sizes of files the simulation does not read. nullopt = not loaded yet.
+class ParticleSizeSource
+{
+public:
+    virtual ~ParticleSizeSource() = default;
+    // Width divided by height of the texture; empty path = the soft disc.
+    [[nodiscard]] virtual std::optional<float> TextureAspect(const std::string& path) const = 0;
+    // Distance of the farthest vertex from the origin of the model.
+    [[nodiscard]] virtual std::optional<float> ModelRadius(const std::string& path) const = 0;
+};
+
+// What one camera sees. planes point inwards: xyz * position + w >= 0 is inside.
+struct ParticleFrustum
+{
+    std::array<math::Vec4, 6> planes{};
+    const ParticleSizeSource* sizes = nullptr;
+    // viewProjection in engine clip space (depth 0..1).
+    [[nodiscard]] static ParticleFrustum From(const math::Mat4& viewProjection, const ParticleSizeSource* sizes = nullptr) noexcept;
 };
 
 class ParticleSystem
@@ -168,9 +192,20 @@ public:
     // alpha: alle Blend-Modes ausser Additiv, von hinten nach vorn sortiert
     // (Abstand zu cameraPosition).
     // additive: unsortiert. Beide Listen werden vorher geleert.
+    // frustum: emitters whose particles are all outside of it are left out. Update
+    // learns from it which emitters no camera shows (SetPauseUnseen).
     void CollectBillboards(const math::Vec3& cameraPosition,
                            std::vector<ParticleBillboard>& alpha,
-                           std::vector<ParticleBillboard>& additive) const;
+                           std::vector<ParticleBillboard>& additive,
+                           const ParticleFrustum* frustum = nullptr) const;
+
+    // Like Unity's culling mode "Automatic": looping emitters stand still while no
+    // camera that collected with a frustum since the last update can see them. Others
+    // go on: one-shot effects (they have to end), moving emitters, stopped ones and
+    // those with particles a script made. An emitter runs once through the life of its
+    // particles before it may pause, so it is never seen half built up.
+    void SetPauseUnseen(bool enabled) noexcept { m_pauseUnseen = enabled; }
+    [[nodiscard]] bool IsPaused(EntityID entity) const noexcept;
 
 private:
     struct EmitterState
@@ -190,6 +225,11 @@ private:
         bool       placed = false;
         math::Vec3 lastPosition{};
         math::Quat lastRotation = math::Quat::Identity();
+        float runIn  = 0.f;      // seconds until the emitter may pause
+        bool  paused = false;
+        bool  unseen = false;    // no camera saw it in the last frame that was drawn
+        // Written by CollectBillboards: what the cameras found since the last update.
+        mutable bool tested = false, shown = false;
     };
 
     struct Slot
@@ -209,7 +249,13 @@ private:
     void EmitParticles(EmitterState& state, const WorldTransformComponent& transform, float dt);
     void Emit(EmitterState& state, const WorldTransformComponent& transform, float dt);
     void Prewarm(EmitterState& state, const WorldTransformComponent& transform);
-    static void FollowEmitter(EmitterState& state, const WorldTransformComponent& transform);
+    // true: the emitter is new or has moved.
+    static bool FollowEmitter(EmitterState& state, const WorldTransformComponent& transform);
+    [[nodiscard]] static bool MayPause(const EmitterState& state) noexcept;
+    // Can the particles there are be seen / any the emitter makes at its place?
+    [[nodiscard]] static bool SeesParticles(const EmitterState& state, const ParticleFrustum& frustum);
+    [[nodiscard]] static bool SeesReach(const EmitterState& state, const ParticleFrustum& frustum);
+    bool m_pauseUnseen = false;
     void Simulate(EmitterState& state, float dt, size_t firstParticle = 0u);
     [[nodiscard]] static bool MoveIntoStep(Particle& particle, const EmitterState& state, float ahead, float step);
     float m_pictureAhead = 0.f, m_pictureStep = 0.f;

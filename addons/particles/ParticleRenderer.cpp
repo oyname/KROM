@@ -470,6 +470,26 @@ void ParticleRenderer::SetMaterialSource(std::unique_ptr<ParticleMaterialSource>
     m_materialSource = std::move(source);
 }
 
+std::optional<float> ParticleRenderer::TextureAspect(const std::string& path) const
+{
+    if (path.empty())
+        return 1.f;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const auto it = m_images.find(path);
+    if (it == m_images.end())
+        return std::nullopt;
+    // Without an image the renderer leaves the size alone; the grid may widen it here.
+    const ParticleImage& image = it->second;
+    return image.width > 0u && image.height > 0u ? float(image.width) / float(image.height) : 1.f;
+}
+
+std::optional<float> ParticleRenderer::ModelRadius(const std::string& path) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const auto it = m_models.find(path);
+    return it != m_models.end() ? std::optional<float>(it->second.radius) : std::nullopt;
+}
+
 std::string ParticleRenderer::MaterialError(const std::string& path) const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -970,6 +990,10 @@ void ParticleRenderer::UploadMesh(renderer::IDevice& device, const ParticleMeshD
         return;
     }
     mesh.indexCount = static_cast<uint32_t>(data.indices.size());
+    float farthest = 0.f;
+    for (const ParticleMeshVertex& vertex : data.vertices)
+        farthest = std::max(farthest, vertex.position.LengthSq());
+    mesh.radius = std::sqrt(farthest);
 }
 
 void ParticleRenderer::DestroyMesh(renderer::IDevice& device, Mesh& mesh) noexcept

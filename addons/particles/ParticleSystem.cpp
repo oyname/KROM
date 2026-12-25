@@ -94,6 +94,98 @@ bool Finite(const math::Vec3& value) noexcept
     return p.floorRelative ? emitterPosition.y + p.floorHeight : p.floorHeight;
 }
 
+float LargestValue(const std::vector<ParticleCurveKey>& keys, float fallback) noexcept
+{
+    float largest = keys.empty() ? fallback : 0.f;
+    for (const ParticleCurveKey& key : keys)
+        largest = std::max(largest, std::fabs(key.value));
+    return largest;
+}
+
+float LongestLife(const ParticleEmitterComponent& p) noexcept
+{
+    return std::max(0.01f, p.particleLifetime * (1.f + std::clamp(p.lifetimeRandom, 0.f, 1.f)));
+}
+
+// How long an emitter runs before it looks as it always will.
+float RunInTime(const ParticleEmitterComponent& p) noexcept
+{
+    return p.EffectiveStartDelay() + LongestLife(p);
+}
+
+// Sizes the visibility test adds around the positions of an emitter's particles.
+struct ParticleExtent
+{
+    float size = 0.f;       // times the size of the particle (ParticleLook::maxSize not included)
+    float width = 1.f;      // aspect of the images
+    float stretch = 0.f;    // times the length added along the flight
+    bool  model = false;
+};
+
+// nullopt: a file is not loaded yet, so nobody knows how large the particles are.
+std::optional<ParticleExtent> ExtentOf(const ParticleEmitterComponent& p, const ParticleLook& look,
+                                       const ParticleSizeSource* sizes)
+{
+    ParticleExtent extent{};
+    if (p.renderMode == ParticleRenderMode::Model)
+    {
+        extent.model = true;
+        for (const ParticleModel& model : p.models)
+        {
+            if (model.path.empty() || !(model.weight > 0.f))
+                continue;
+            const std::optional<float> radius = sizes ? sizes->ModelRadius(model.path) : std::nullopt;
+            if (!radius)
+                return std::nullopt;
+            extent.size = std::max(extent.size, *radius);
+        }
+        extent.stretch = extent.size;
+        return extent;
+    }
+    extent.size = 1.f;
+    extent.stretch = look.maxPivot.y;
+    if (look.frames.empty())
+    {
+        const std::optional<float> aspect = sizes ? sizes->TextureAspect(look.texture) : std::nullopt;
+        if (!aspect)
+            return std::nullopt;
+        extent.width = std::max(*aspect * float(look.rows) / float(look.columns), 1.f);   // 1: the file is broken
+    }
+    return extent;
+}
+
+// Radius around the position of a particle that holds its picture. edges: width and height.
+float RadiusOf(const ParticleExtent& extent, const ParticleLook& look, const math::Vec2& edges, bool ownSize) noexcept
+{
+    if (extent.model)
+        return extent.size * std::max(edges.x, edges.y);
+    const float x = edges.x * look.maxPivot.x * (ownSize ? 1.f : extent.width), y = edges.y * look.maxPivot.y;
+    return std::sqrt(x * x + y * y);
+}
+
+// margin: how far outside still counts as inside.
+bool TouchesFrustum(const math::Vec3& low, const math::Vec3& high, float margin, const ParticleFrustum& frustum) noexcept
+{
+    const math::Vec3 center = (low + high) * 0.5f, half = (high - low) * 0.5f;
+    if (!Finite(center) || !Finite(half) || !std::isfinite(margin))
+        return true;
+    for (const math::Vec4& plane : frustum.planes)
+        if (plane.x * center.x + plane.y * center.y + plane.z * center.z + plane.w +
+            std::fabs(plane.x) * half.x + std::fabs(plane.y) * half.y + std::fabs(plane.z) * half.z + margin < 0.f)
+            return false;
+    return true;
+}
+
+// Half edges of the box around a turned box.
+math::Vec3 TurnedHalf(const math::Quat& rotation, const math::Vec3& half) noexcept
+{
+    const math::Vec3 x = rotation.Rotate({1.f, 0.f, 0.f}), y = rotation.Rotate({0.f, 1.f, 0.f}), z = rotation.Rotate({0.f, 0.f, 1.f});
+    const float a = std::fabs(half.x), b = std::fabs(half.y), c = std::fabs(half.z);
+    return {std::fabs(x.x) * a + std::fabs(y.x) * b + std::fabs(z.x) * c,
+            std::fabs(x.y) * a + std::fabs(y.y) * b + std::fabs(z.y) * c,
+            std::fabs(x.z) * a + std::fabs(y.z) * b + std::fabs(z.z) * c};
+}
+
 } // namespace
 
 float SrgbToLinear(float c) noexcept
@@ -101,6 +193,17 @@ float SrgbToLinear(float c) noexcept
     if (c <= 0.04045f)
         return std::max(c, 0.f) / 12.92f;
     return std::pow((c + 0.055f) / 1.055f, 2.4f);
+}
+
+ParticleFrustum ParticleFrustum::From(const math::Mat4& vp, const ParticleSizeSource* sizes) noexcept
+{
+    const auto row = [&](int r) { return math::Vec4{vp.m[0][r], vp.m[1][r], vp.m[2][r], vp.m[3][r]}; };
+    const math::Vec4 x = row(0), y = row(1), z = row(2), w = row(3);
+    ParticleFrustum frustum{{w + x, w + x * -1.f, w + y, w + y * -1.f, z, w + z * -1.f}, sizes};
+    for (math::Vec4& plane : frustum.planes)
+        if (const float length = std::sqrt(plane.x * plane.x + plane.y * plane.y + plane.z * plane.z); length > 1e-6f)
+            plane = plane * (1.f / length);
+    return frustum;
 }
 
 ParticleSystem::ParticleSystem(uint32_t seed) noexcept
@@ -167,6 +270,19 @@ void ParticleSystem::RefreshLook(EmitterState& state)
     look->clips = p.clips;
     if (std::all_of(p.frames.begin(), p.frames.end(), [](const ParticleFrame& frame) { return frame.IsValid(); }))
         look->frames = p.frames;
+    if (!look->frames.empty())
+    {
+        const ParticleFrame& ref = look->frames.front();
+        look->maxSize = look->maxOverride = look->maxPivot = {};
+        for (const ParticleFrame& frame : look->frames)
+        {
+            const float w = float(frame.width), h = float(frame.height);
+            look->maxSize = {std::max(look->maxSize.x, w / float(ref.height)), std::max(look->maxSize.y, h / float(ref.height))};
+            look->maxOverride = {std::max(look->maxOverride.x, w / float(ref.width)), std::max(look->maxOverride.y, h / float(ref.height))};
+            look->maxPivot = {std::max({look->maxPivot.x, std::fabs(frame.pivotX), std::fabs(1.f - frame.pivotX)}),
+                              std::max({look->maxPivot.y, std::fabs(frame.pivotY), std::fabs(1.f - frame.pivotY)})};
+        }
+    }
     state.look = std::move(look);
 }
 
@@ -190,9 +306,13 @@ ParticleID ParticleSystem::SpawnParticle(const ecs::World& world, EntityID emitt
     state.floorY = FloorHeight(*params, transform.position);
     // Existing particles first: else the next update would carry the new one along
     // with a movement that happened before it was born.
-    FollowEmitter(state, transform);
+    if (FollowEmitter(state, transform))
+        state.runIn = std::max(state.runIn, RunInTime(*params));
     transform.position = position;
-    return Spawn(state, transform, true);
+    const ParticleID id = Spawn(state, transform, true);
+    if (id.IsValid())
+        state.particles.back().byScript = true;
+    return id;
 }
 
 bool ParticleSystem::IsParticleAlive(ParticleID id) const { return FindSlot(id) != nullptr; }
@@ -458,6 +578,8 @@ void ParticleSystem::Restart(EntityID entity)
     state.time = 0.f;
     state.waited = 0.f;
     state.burstDone = false;
+    state.runIn = RunInTime(state.params);
+    state.paused = false;
 }
 
 void ParticleSystem::ClearParticles(EntityID entity)
@@ -732,8 +854,9 @@ void ParticleSystem::Prewarm(EmitterState& state, const WorldTransformComponent&
     state.burstDone = true;
 }
 
-void ParticleSystem::FollowEmitter(EmitterState& state, const WorldTransformComponent& transform)
+bool ParticleSystem::FollowEmitter(EmitterState& state, const WorldTransformComponent& transform)
 {
+    const bool isNew = !state.placed;
     const bool moved = state.placed && (!(state.lastPosition == transform.position) ||
         state.lastRotation.x != transform.rotation.x || state.lastRotation.y != transform.rotation.y ||
         state.lastRotation.z != transform.rotation.z || state.lastRotation.w != transform.rotation.w);
@@ -750,6 +873,127 @@ void ParticleSystem::FollowEmitter(EmitterState& state, const WorldTransformComp
     state.placed = true;
     state.lastPosition = transform.position;
     state.lastRotation = transform.rotation;
+    return isNew || moved;
+}
+
+bool ParticleSystem::MayPause(const EmitterState& state) noexcept
+{
+    const ParticleEmitterComponent& p = state.params;
+    return p.playing && p.looping && state.runIn <= 0.f &&
+        std::none_of(state.particles.begin(), state.particles.end(), [](const Particle& particle) { return particle.byScript; });
+}
+
+bool ParticleSystem::IsPaused(EntityID entity) const noexcept
+{
+    const auto it = m_emitters.find(entity);
+    return it != m_emitters.end() && it->second.paused;
+}
+
+bool ParticleSystem::SeesParticles(const EmitterState& state, const ParticleFrustum& frustum)
+{
+    if (state.particles.empty())
+        return false;
+    const ParticleEmitterComponent& p = state.params;
+    const float size = std::fabs(p.startSize) * LargestValue(p.sizeOverLifetime, 0.f) *
+        (1.f + std::clamp(p.sizeRandom, 0.f, 1.f));
+    const float stretch = std::max(FiniteOrZero(p.velocityStretch), 0.f);
+    math::Vec3 low = state.particles.front().position, high = low;
+    float fastest = 0.f, radius = 0.f, lengthened = 0.f;
+    const ParticleLook* look = nullptr;      // older particles keep the look they were born with
+    ParticleExtent extent{};
+    for (const Particle& particle : state.particles)
+    {
+        if (!Finite(particle.position))
+            return true;
+        low = {std::min(low.x, particle.position.x), std::min(low.y, particle.position.y), std::min(low.z, particle.position.z)};
+        high = {std::max(high.x, particle.position.x), std::max(high.y, particle.position.y), std::max(high.z, particle.position.z)};
+        if (particle.look.get() != look)
+        {
+            look = particle.look.get();
+            const std::optional<ParticleExtent> known = ExtentOf(p, *look, frustum.sizes);
+            if (!known)
+                return true;
+            extent = *known;
+            lengthened = std::max(lengthened, extent.stretch);
+            radius = std::max(radius, RadiusOf(extent, *look, look->maxSize * size, false));
+        }
+        if (particle.sizeOverride.x > 0.f)
+            radius = std::max(radius, RadiusOf(extent, *look, {particle.sizeOverride.x * look->maxOverride.x,
+                                                               particle.sizeOverride.y * look->maxOverride.y}, true));
+        if (stretch > 0.f)
+            fastest = std::max(fastest, particle.velocity.LengthSq());
+    }
+    if (stretch > 0.f)
+        radius += stretch * lengthened * (std::sqrt(fastest) * LargestValue(p.speedOverLifetime, 1.f) +
+                                              2.f * std::max(FiniteOrZero(p.noiseStrength), 0.f));
+    return TouchesFrustum(low, high, radius, frustum);
+}
+
+bool ParticleSystem::SeesReach(const EmitterState& state, const ParticleFrustum& frustum)
+{
+    const ParticleEmitterComponent& p = state.params;
+    const std::optional<ParticleExtent> extent = ExtentOf(p, *state.look, frustum.sizes);
+    if (!extent || !(p.drag >= 0.f))
+        return true;
+
+    math::Vec3 half{};
+    switch (p.spawnShape)
+    {
+    case ParticleSpawnShape::Sphere:
+        half = math::Vec3{1.f, 1.f, 1.f} * std::max(p.emitterRadius, 0.f);
+        break;
+    case ParticleSpawnShape::Box:
+        half = TurnedHalf(state.lastRotation, p.boxSize * 0.5f);
+        break;
+    case ParticleSpawnShape::Torus:
+    {
+        const float ring = std::max(p.torusRadius, 0.f), tube = std::clamp(p.torusTubeRadius, 0.f, ring);
+        half = TurnedHalf(state.lastRotation, {ring + tube, tube, ring + tube});
+        break;
+    }
+    case ParticleSpawnShape::Plane:
+        half = TurnedHalf(state.lastRotation, {p.planeWidth * 0.5f, 0.f, p.planeDepth * 0.5f});
+        break;
+    }
+
+    // The farthest a particle gets in its life. Drag ends a flight after velocity / drag
+    // and limits falling to gravity / drag; without it a fall is half g t squared, here
+    // with the longest time step on top.
+    const float life = LongestLife(p) + kMaxStep;
+    const float faster = LargestValue(p.speedOverLifetime, 1.f);
+    const float flightTime = (p.drag > 0.f ? std::min(life, 1.f / p.drag) : life) * faster;
+    const float fallTime = (p.drag > 0.f ? std::min(0.5f * life * (life + kMaxStep), life / p.drag)
+                                         : 0.5f * life * (life + kMaxStep)) * faster;
+    const float swerve = std::max(FiniteOrZero(p.noiseStrength), 0.f);
+    const math::Vec3 velocity = state.lastRotation.Rotate(p.initialVelocity) * flightTime;
+    const math::Vec3 spread = TurnedHalf(state.lastRotation, p.velocityRandom) * flightTime;
+    const math::Vec3 fall = p.gravity * fallTime;
+    const math::Vec3 start = state.lastPosition + state.lastRotation.Rotate(p.spawnOffset);
+    const float side = swerve * life;
+    const auto down = [&](float v, float s, float g) { return std::min(v - s, 0.f) + std::min(g, 0.f) - side; };
+    const auto up = [&](float v, float s, float g) { return std::max(v + s, 0.f) + std::max(g, 0.f) + side; };
+    math::Vec3 low = start - half + math::Vec3{down(velocity.x, spread.x, fall.x), down(velocity.y, spread.y, fall.y),
+                                              down(velocity.z, spread.z, fall.z)};
+    math::Vec3 high = start + half + math::Vec3{up(velocity.x, spread.x, fall.x), up(velocity.y, spread.y, fall.y),
+                                               up(velocity.z, spread.z, fall.z)};
+
+    const float size = std::fabs(p.startSize) * LargestValue(p.sizeOverLifetime, 0.f) *
+        (1.f + std::clamp(p.sizeRandom, 0.f, 1.f));
+    float margin = RadiusOf(*extent, *state.look, state.look->maxSize * size, false);
+    if (p.collideWithFloor)
+    {
+        // Lifted onto the floor and thrown back up, at most as far as it could fly down.
+        const float bounced = start.y + half.y - low.y;
+        low.y = std::max(low.y, std::min(state.floorY, high.y));
+        high.y = std::max(high.y, state.floorY + 2.f * margin) + (p.dieOnFloor ? 0.f : bounced);
+    }
+    if (const float stretch = std::max(FiniteOrZero(p.velocityStretch), 0.f); stretch > 0.f)
+        margin += stretch * extent->stretch * faster *
+            (p.initialVelocity.Length() + p.velocityRandom.Length() + p.gravity.Length() * life) +
+            stretch * extent->stretch * 2.f * swerve;
+    // Wakes up a little before it comes into the picture.
+    constexpr float kAhead = 0.5f;
+    return TouchesFrustum(low, high, margin * 1.1f + kAhead, frustum);
 }
 
 void ParticleSystem::Simulate(EmitterState& state, float dt, size_t firstParticle)
@@ -826,15 +1070,33 @@ void ParticleSystem::Update(const ecs::World& world, float dt,
         if (only && only->count(id) == 0u)
             return;
         EmitterState& state = m_emitters[id];
-        state.params = emitter;
+        // What the last picture was: without a new one the answer stays.
+        if (state.tested)
+            state.unseen = !state.shown;
+        state.tested = state.shown = false;
+        if (!(state.params == emitter))
+        {
+            // Particles of the old settings live on for a while.
+            if (state.placed)
+                state.runIn = std::max({state.runIn, RunInTime(state.params), RunInTime(emitter)});
+            state.params = emitter;
+        }
         state.entity = id;
         RefreshLook(state);
         state.seen = true;
-        FollowEmitter(state, transform);
+        if (FollowEmitter(state, transform))
+            state.runIn = std::max(state.runIn, RunInTime(emitter));
         const bool active = IsEntityActiveInHierarchy(world, id);
         state.renderVisible = active && IsEntityVisibleInHierarchy(world, id);
         if (!active) return;
         state.floorY = FloorHeight(emitter, transform.position);
+
+        if (m_pendingBursts.count(id) != 0u)
+            state.runIn = std::max(state.runIn, RunInTime(emitter));
+        state.paused = m_pauseUnseen && state.unseen && MayPause(state);
+        if (state.paused)
+            return;
+        state.runIn = std::max(state.runIn - dt, 0.f);
 
         // Bestehende Partikel altern lassen und bewegen.
         Simulate(state, dt);
@@ -934,7 +1196,8 @@ static float ModelChoice(const Particle& particle) noexcept
 
 void ParticleSystem::CollectBillboards(const math::Vec3& cameraPosition,
                                        std::vector<ParticleBillboard>& alpha,
-                                       std::vector<ParticleBillboard>& additive) const
+                                       std::vector<ParticleBillboard>& additive,
+                                       const ParticleFrustum* frustum) const
 {
     alpha.clear();
     additive.clear();
@@ -942,8 +1205,21 @@ void ParticleSystem::CollectBillboards(const math::Vec3& cameraPosition,
     std::vector<ParticleColorKey> linearColors;
     const auto collect = [&](const EmitterState& state)
     {
+        if (frustum)
+            state.tested = true;
         if (!state.renderVisible) return;
         const ParticleEmitterComponent& p = state.params;
+        // Between two steps the particles are ahead of the places tested here.
+        if (frustum && m_pictureAhead <= 0.f)
+        {
+            const bool seen = SeesParticles(state, *frustum);
+            // Only matters where the emitter could pause.
+            if (seen || !m_pauseUnseen || !p.looping || !p.playing || SeesReach(state, *frustum))
+                state.shown = true;
+            if (!seen) return;
+        }
+        else
+            state.shown = true;
         // The gradient is blended in linear space, as the renderer adds light.
         linearColors.clear();
         for (const ParticleColorKey& key : p.colorOverLifetime)

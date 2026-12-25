@@ -2714,6 +2714,271 @@ float4 main(KromParticleInput IN) : SV_TARGET
 }
 #endif
 
+// Sizes for the visibility test; the files are known unless a test says otherwise.
+struct TestSizes final : ParticleSizeSource
+{
+    float aspect = 1.f, radius = 0.5f;
+    bool known = true;
+    std::optional<float> TextureAspect(const std::string&) const override { return known ? std::optional<float>(aspect) : std::nullopt; }
+    std::optional<float> ModelRadius(const std::string&) const override { return known ? std::optional<float>(radius) : std::nullopt; }
+};
+
+// Camera at the origin that looks at the box from low to high.
+ParticleFrustum BoxFrustum(const math::Vec3& low, const math::Vec3& high, const ParticleSizeSource& sizes)
+{
+    return {{math::Vec4{1.f, 0.f, 0.f, -low.x}, math::Vec4{-1.f, 0.f, 0.f, high.x}, math::Vec4{0.f, 1.f, 0.f, -low.y},
+             math::Vec4{0.f, -1.f, 0.f, high.y}, math::Vec4{0.f, 0.f, 1.f, -low.z}, math::Vec4{0.f, 0.f, -1.f, high.z}}, &sizes};
+}
+
+// One frame of a game: a step, then the picture of each camera. Returns the pictures' particles.
+size_t PlayFrame(ParticleSystem& system, ecs::World& world, std::initializer_list<ParticleFrustum> cameras, float dt = 0.05f)
+{
+    std::vector<ParticleBillboard> alpha, additive;
+    size_t drawn = 0u;
+    system.Update(world, dt);
+    for (const ParticleFrustum& camera : cameras)
+    {
+        system.CollectBillboards({}, alpha, additive, &camera);
+        drawn += alpha.size() + additive.size();
+    }
+    return drawn;
+}
+
+// Looping emitters nobody sees stand still; everything that has to go on does.
+void TestPauseUnseenEmitters(test::TestContext& ctx)
+{
+    auto registry = MakeParticleRegistry();
+    ecs::World world(registry);
+    const TestSizes sizes;
+    const ParticleFrustum here = BoxFrustum({-5.f, -5.f, -5.f}, {5.f, 5.f, 5.f}, sizes);
+    const ParticleFrustum there = BoxFrustum({95.f, -5.f, -5.f}, {105.f, 5.f, 5.f}, sizes);
+    const math::Vec3 distant{100.f, 0.f, 0.f};
+
+    ParticleEmitterComponent fire = MakeQuietEmitter();
+    fire.emitRate = 40.f;
+    fire.particleLifetime = 0.5f;
+    const EntityID close = AddEmitter(world, fire), away = AddEmitter(world, fire, distant), moving = AddEmitter(world, fire, distant);
+    const EntityID hidden = AddEmitter(world, fire), scripted = AddEmitter(world, fire, distant);
+    ParticleEmitterComponent once = fire;
+    once.looping = false;
+    once.duration = 1.f;
+    const EntityID shot = AddEmitter(world, once, distant);
+    ParticleEmitterComponent off = fire;
+    const EntityID stopped = AddEmitter(world, off, distant);
+    world.Add<VisibilityComponent>(hidden, VisibilityComponent{});
+    world.Get<VisibilityComponent>(hidden)->visible = false;
+
+    ParticleSystem system;
+    system.SetPauseUnseen(true);
+    ParticleScriptService service(system, world);
+    PlayFrame(system, world, {here});
+    CHECK(ctx, !system.IsPaused(away));                  // first runs through a whole life
+    CHECK(ctx, service.Stop(stopped, false));
+    const ParticleID own = service.SpawnParticle(scripted, distant);
+    CHECK(ctx, own.IsValid());
+    const auto frame = [&](std::initializer_list<ParticleFrustum> cameras) {
+        world.Get<WorldTransformComponent>(moving)->position.z += 0.01f;
+        return PlayFrame(system, world, cameras);
+    };
+    for (int i = 0; i < 8; ++i)
+        (void)frame({here});
+    CHECK(ctx, !system.IsPaused(away) && !system.IsPaused(scripted) && system.IsParticleAlive(own));
+    for (int i = 0; i < 30; ++i)
+        (void)frame({here});
+    CHECK(ctx, system.IsPaused(away) && system.IsPaused(hidden));
+    CHECK(ctx, system.IsPaused(scripted) && !system.IsParticleAlive(own));   // its own particle ended first
+    CHECK(ctx, !system.IsPaused(close) && !system.IsPaused(moving));
+    CHECK(ctx, system.IsFinished(shot) && system.IsFinished(stopped));
+    CHECK(ctx, system.ParticleCount(away) >= 18u);       // stands still fully grown
+
+    // Nothing moves until a camera looks there; then all is there at once and goes on.
+    const Particle still = system.Particles(away)->front();
+    (void)frame({here});
+    CHECK(ctx, system.Particles(away)->front().id == still.id && system.Particles(away)->front().age == still.age);
+    CHECK(ctx, frame({there}) >= 18u);
+    (void)frame({there});
+    CHECK(ctx, !system.IsPaused(away) && system.IsPaused(close));
+
+    // Two views: one of them is enough. No view at all: nothing is known, nothing changes.
+    for (int i = 0; i < 20; ++i)
+        (void)frame({here, there});
+    CHECK(ctx, !system.IsPaused(away) && !system.IsPaused(close));
+    for (int i = 0; i < 20; ++i)
+        (void)frame({});
+    CHECK(ctx, !system.IsPaused(away) && !system.IsPaused(close));
+
+    // A script's burst, new settings and a restart wake an emitter until they are over.
+    const auto sleep = [&] { for (int i = 0; i < 30; ++i) (void)frame({here}); return system.IsPaused(away); };
+    CHECK(ctx, sleep());
+    CHECK(ctx, service.Burst(away, 3u));
+    (void)frame({here});
+    CHECK(ctx, !system.IsPaused(away) && sleep());
+    world.Get<ParticleEmitterComponent>(away)->emitRate = 20.f;
+    (void)frame({here});
+    CHECK(ctx, !system.IsPaused(away) && sleep());
+    CHECK(ctx, service.Play(away));
+    (void)frame({here});
+    CHECK(ctx, !system.IsPaused(away) && sleep());
+    const ParticleID late = service.SpawnParticle(away, distant);
+    (void)frame({here});
+    CHECK(ctx, late.IsValid() && !system.IsPaused(away));
+
+    // Off by default: the particle window plays its effect wherever its camera looks.
+    ParticleSystem always;
+    for (int i = 0; i < 30; ++i)
+        (void)PlayFrame(always, world, {here});
+    CHECK(ctx, !always.IsPaused(away));
+}
+
+// Whoever pauses can not be seen: for many kinds of emitters every particle that
+// comes into the picture belongs to one that runs, and none is left out of a picture.
+void TestVisibilityHoldsEveryParticle(test::TestContext& ctx)
+{
+    auto registry = MakeParticleRegistry();
+    TestSizes sizes;
+    sizes.aspect = 3.f;
+    sizes.radius = 1.7f;
+    uint32_t seed = 7u;
+    const auto random = [&](float low, float high) {
+        seed = seed * 1664525u + 1013904223u;
+        return low + (high - low) * float(seed >> 8u) / 16777216.f;
+    };
+    size_t left = 0u, paused = 0u, wrong = 0u;
+    for (int kind = 0; kind < 300; ++kind)
+    {
+        ecs::World world(registry);
+        ParticleEmitterComponent e{};
+        e.emitRate = random(5.f, 60.f);
+        e.burstCount = kind % 5 == 0 ? 10u : 0u;
+        e.duration = random(0.2f, 1.f);
+        e.particleLifetime = random(0.2f, 1.2f);
+        e.spawnShape = static_cast<ParticleSpawnShape>(kind % 4);
+        e.emitterRadius = random(0.f, 2.f);
+        e.boxSize = {random(0.f, 4.f), random(0.f, 4.f), random(0.f, 4.f)};
+        e.torusRadius = random(0.f, 2.f);
+        e.spawnOffset = {random(-1.f, 1.f), random(-1.f, 1.f), 0.f};
+        e.initialVelocity = {random(-4.f, 4.f), random(-4.f, 4.f), random(-4.f, 4.f)};
+        e.velocityRandom = {random(0.f, 2.f), random(0.f, 2.f), random(0.f, 2.f)};
+        e.gravity = {random(-3.f, 3.f), random(-10.f, 10.f), 0.f};
+        e.drag = kind % 3 == 0 ? random(0.f, 6.f) : 0.f;
+        e.noiseStrength = kind % 4 == 0 ? random(0.f, 2.f) : 0.f;
+        e.startSize = random(0.05f, 0.8f);
+        e.sizeRandom = random(0.f, 1.f);
+        e.sizeOverLifetime = {{0.f, 1.f}, {1.f, random(0.5f, 2.f)}};
+        e.speedOverLifetime = {{0.f, random(0.f, 2.f)}, {1.f, random(0.f, 2.f)}};
+        e.velocityStretch = kind % 3 == 1 ? random(0.f, 0.2f) : 0.f;
+        e.collideWithFloor = kind % 2 == 0;
+        e.floorHeight = random(-2.f, 1.f);
+        e.bounce = random(0.f, 1.f);
+        e.texturePath = "wide.png";
+        if (kind % 7 == 0)
+            e.frames = {{0u, 0u, 40u, 20u, 0.f, 1.5f}, {40u, 0u, 80u, 50u, 0.5f, 0.5f}};
+        if (kind % 6 == 5)
+        {
+            e.renderMode = ParticleRenderMode::Model;
+            e.models = {{"a.glb", 1.f}};
+        }
+        const EntityID id = AddEmitter(world, e);
+        world.Get<WorldTransformComponent>(id)->rotation =
+            math::Quat{random(-1.f, 1.f), random(-1.f, 1.f), random(-1.f, 1.f), 1.f}.Normalized();
+        // A slab beside the emitter, sometimes just in reach.
+        const float side = random(0.5f, 9.f);
+        const ParticleFrustum camera = kind % 2 == 0
+            ? BoxFrustum({side, -50.f, -50.f}, {side + 1.f, 50.f, 50.f}, sizes)
+            : BoxFrustum({-50.f, side, -50.f}, {50.f, side + 1.f, 50.f}, sizes);
+
+        // The same emitter with and without pausing. Up to the first pause both hold the
+        // same particles; afterwards the one that never pauses shows what would be missed.
+        ParticleSystem pausing(11u), running(11u);
+        pausing.SetPauseUnseen(true);
+        std::vector<ParticleBillboard> alpha, additive, all, none;
+        for (int step = 0; step < 120; ++step)
+        {
+            const float dt = step % 10 == 0 ? 0.1f : 1.f / 60.f;
+            pausing.Update(world, dt);
+            running.Update(world, dt);
+            pausing.CollectBillboards({}, alpha, additive, &camera);
+            running.CollectBillboards({}, all, none);
+            const bool isPaused = pausing.IsPaused(id);
+            paused += isPaused ? 1u : 0u;
+            if (!alpha.empty())
+                continue;
+            ++left;
+            // Nothing was drawn: no corner of any picture may lie inside.
+            for (const ParticleBillboard& b : all)
+            {
+                std::vector<math::Vec3> corners;
+                if (b.mode == ParticleRenderMode::Model)
+                {
+                    ParticleInstance instance;
+                    if (!BuildParticleInstance(b, 300u, 100u, instance))
+                        continue;
+                    for (const math::Vec3& v : {math::Vec3{1.7f, 0.f, 0.f}, math::Vec3{0.f, -1.7f, 0.f}, math::Vec3{0.f, 0.f, 1.7f},
+                                                math::Vec3{0.f, 0.f, -1.7f}, math::Vec3{-0.98f, 0.98f, 0.98f}})
+                        corners.push_back({b.position.x + instance.axisX.x * v.x + instance.axisY.x * v.y + instance.axisZ.x * v.z,
+                                           b.position.y + instance.axisX.y * v.x + instance.axisY.y * v.y + instance.axisZ.y * v.z,
+                                           b.position.z + instance.axisX.z * v.x + instance.axisY.z * v.y + instance.axisZ.z * v.z});
+                }
+                else
+                {
+                    std::array<ParticleVertex, 6> quad;
+                    if (!BuildParticleQuad(b, 300u, 100u, {1.f, 0.f, 0.f}, {0.f, 1.f, 0.f}, quad))
+                        continue;
+                    for (const ParticleVertex& vertex : quad)
+                        corners.push_back(vertex.position);
+                }
+                const bool inside = std::any_of(corners.begin(), corners.end(), [&](const math::Vec3& c) {
+                    return std::all_of(camera.planes.begin(), camera.planes.end(), [&](const math::Vec4& plane) {
+                        return plane.x * c.x + plane.y * c.y + plane.z * c.z + plane.w > 1e-3f;
+                    });
+                });
+                wrong += inside ? 1u : 0u;
+            }
+        }
+    }
+    CHECK_EQ(ctx, wrong, size_t(0));
+    CHECK(ctx, left > 1000u && paused > 1000u);   // the test sees both cases often
+}
+
+// A file that is not loaded yet has no size: its emitter is drawn, which loads it.
+void TestVisibilityWithUnknownFiles(test::TestContext& ctx)
+{
+    auto registry = MakeParticleRegistry();
+    ecs::World world(registry);
+    ParticleEmitterComponent emitter = MakeQuietEmitter();
+    emitter.emitRate = 40.f;
+    emitter.particleLifetime = 0.3f;
+    emitter.texturePath = "later.png";
+    const EntityID id = AddEmitter(world, emitter, {100.f, 0.f, 0.f});
+    TestSizes sizes;
+    sizes.known = false;
+    ParticleSystem system;
+    system.SetPauseUnseen(true);
+    size_t drawn = 0u;
+    for (int i = 0; i < 20; ++i)
+        drawn = PlayFrame(system, world, {BoxFrustum({-5.f, -5.f, -5.f}, {5.f, 5.f, 5.f}, sizes)});
+    CHECK(ctx, drawn > 0u && !system.IsPaused(id));
+    sizes.known = true;
+    for (int i = 0; i < 20; ++i)
+        drawn = PlayFrame(system, world, {BoxFrustum({-5.f, -5.f, -5.f}, {5.f, 5.f, 5.f}, sizes)});
+    CHECK(ctx, drawn == 0u && system.IsPaused(id));
+
+    // Planes of a real camera: at the origin, looking along -Z.
+    const ParticleFrustum camera = ParticleFrustum::From(
+        math::Mat4::PerspectiveFovRH(1.f, 1.f, 0.1f, 100.f) *
+        math::Mat4::LookAtRH({0.f, 0.f, 0.f}, {0.f, 0.f, -1.f}, {0.f, 1.f, 0.f}), &sizes);
+    const auto sees = [&](const math::Vec3& at) {
+        ecs::World place(registry);
+        ParticleEmitterComponent one = MakeQuietEmitter();
+        one.burstCount = 1u;
+        AddEmitter(place, one, at);
+        ParticleSystem single;
+        return PlayFrame(single, place, {camera}, 0.f) == 1u;
+    };
+    CHECK(ctx, sees({0.f, 0.f, -10.f}) && sees({4.f, -4.f, -10.f}));
+    CHECK(ctx, !sees({0.f, 0.f, 10.f}) && !sees({20.f, 0.f, -10.f}) && !sees({0.f, 20.f, -10.f}) && !sees({0.f, 0.f, -110.f}));
+}
+
 int RunParticleTests()
 {
     test::TestSuite suite("Particles");
@@ -2768,6 +3033,9 @@ int RunParticleTests()
         .Add("Turbulence", TestTurbulence)
         .Add("Spheres and models", TestSpheresAndModels)
         .Add("Several models in one emitter", TestSeveralModels);
+    suite.Add("Unseen looping emitters pause", TestPauseUnseenEmitters)
+        .Add("Visibility holds every particle", TestVisibilityHoldsEveryParticle)
+        .Add("Visibility with files not loaded yet", TestVisibilityWithUnknownFiles);
 #if defined(_WIN32) && defined(KROM_DX11_BACKEND)
     suite.Add("Particle shaders: blend modes, soft edge, light, graph", TestShaderPixels);
 #endif

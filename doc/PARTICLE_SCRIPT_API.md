@@ -60,6 +60,13 @@ A `ParticleID` becomes invalid when the particle:
 Particles spawned with `SpawnParticle` live in their emitter's pool, so they
 end together with the emitter, exactly like emitted particles.
 
+### Emitters nobody sees
+
+A looping emitter that no camera shows stands still and goes on when it comes into
+the picture; its `ParticleCount` does not change meanwhile. It keeps running while it
+moves, its settings change, or a particle from `SpawnParticle` lives. One-shot and
+stopped emitters always run to their end.
+
 ## 2. Texture and frames (emitter)
 
 | Function | Description |
