@@ -183,10 +183,47 @@ bool DrawParticleCurve(const char* label, const char* id, std::vector<ParticleCu
         return changed;
     }
 
+    // The values at birth and death sit in a strip at the bottom of the graph,
+    // below the plotted area, so they read as part of the curve and hide no point.
     const float width = fieldWidth;
-    const float height = std::round(ImGui::GetFrameHeight() * 3.f);
+    const float strip = ImGui::GetFrameHeight() + 4.f;
+    const float height = std::round(ImGui::GetFrameHeight() * 3.f) + strip;
     const ImVec2 p0 = rowStart;
     const ImVec2 p1{p0.x + width, p0.y + height};
+    const float plotBottom = p1.y - strip;
+    // Value at birth (left, under the first point) and at death (right, under the
+    // last one), typed in without picking a point first. They come before the graph
+    // so they get the mouse first, and are drawn on top of it.
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    ImDrawListSplitter layers;   // own splitter: the card around may split the list too
+    layers.Split(draw, 2);
+    layers.SetCurrentChannel(draw, 1);
+    if (!keys.empty())
+    {
+        const float inset = 2.f;
+        const float ends = std::max(1.f, std::min(std::round(width * 0.32f), (width - 2.f * inset - spacing) * 0.5f));
+        float first = keys.front().value, last = keys.back().value;
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, theme::kPanel);
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.f);
+        ImGui::SetCursorScreenPos({p0.x + inset, plotBottom + inset});
+        ImGui::SetNextItemWidth(ends);
+        const bool firstChanged = NumberField("##first", first, format);
+        ImGui::SetItemTooltip("%s", Translate("particles.curve_first_tip"));
+        ImGui::SetCursorScreenPos({p1.x - inset - ends, plotBottom + inset});
+        ImGui::SetNextItemWidth(ends);
+        const bool lastChanged = NumberField("##last", last, format);
+        ImGui::SetItemTooltip("%s", Translate("particles.curve_last_tip"));
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor();
+        ImGui::SetCursorScreenPos(p0);
+        if ((firstChanged || lastChanged) && keys.size() == 1u)
+            keys = {{0.f, keys.front().value}, {1.f, keys.front().value}};
+        if (firstChanged)
+            keys.front().value = std::max(minValue, first);
+        if (lastChanged)
+            keys.back().value = std::max(minValue, last);
+    }
+    layers.SetCurrentChannel(draw, 0);
     ImGui::InvisibleButton("##curve", ImVec2(width, height), ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
     const ImGuiID item = ImGui::GetItemID();
     const bool active = ImGui::IsItemActive();
@@ -206,9 +243,9 @@ bool DrawParticleCurve(const char* label, const char* id, std::vector<ParticleCu
     }
     const float bottom = minValue;
     const auto toX = [&](float t) { return p0.x + kPad + t * (width - 2.f * kPad); };
-    const auto toY = [&](float v) { return p1.y - kPad - (v - bottom) / (top - bottom) * (height - 2.f * kPad); };
+    const auto toY = [&](float v) { return plotBottom - kPad - (v - bottom) / (top - bottom) * (plotBottom - p0.y - 2.f * kPad); };
     const auto fromX = [&](float x) { return std::clamp((x - p0.x - kPad) / (width - 2.f * kPad), 0.f, 1.f); };
-    const auto fromY = [&](float y) { return bottom + (p1.y - kPad - y) / (height - 2.f * kPad) * (top - bottom); };
+    const auto fromY = [&](float y) { return bottom + (plotBottom - kPad - y) / (plotBottom - p0.y - 2.f * kPad) * (top - bottom); };
     const auto nearest = [&](const ImVec2& mouse) {
         int best = -1;
         float bestDistance = kPickRadius * kPickRadius;
@@ -251,11 +288,10 @@ bool DrawParticleCurve(const char* label, const char* id, std::vector<ParticleCu
     }
     Tooltip(tip);
 
-    ImDrawList* draw = ImGui::GetWindowDrawList();
     draw->AddRectFilled(p0, p1, ImGui::GetColorU32(ImGuiCol_FrameBg), ImGui::GetStyle().FrameRounding);
     const ImU32 grid = theme::U32(theme::kBorder);
     for (const float t : {0.25f, 0.5f, 0.75f})
-        draw->AddLine({toX(t), p0.y + 1.f}, {toX(t), p1.y - 1.f}, grid);
+        draw->AddLine({toX(t), p0.y + 1.f}, {toX(t), plotBottom}, grid);
     draw->AddLine({p0.x + 1.f, toY((top + bottom) * 0.5f)}, {p1.x - 1.f, toY((top + bottom) * 0.5f)}, grid);
     char scale[32];
     std::snprintf(scale, sizeof(scale), format, top);
@@ -284,30 +320,11 @@ bool DrawParticleCurve(const char* label, const char* id, std::vector<ParticleCu
             }
         }
     }
+    draw->AddLine({p0.x + 1.f, plotBottom}, {p1.x - 1.f, plotBottom}, grid);
     draw->AddRect(p0, p1, theme::U32(theme::kBorder), ImGui::GetStyle().FrameRounding);
+    layers.Merge(draw);
 
     storage->SetInt(item, picked);
-
-    // Value at birth and at death, typed in without picking a point first.
-    if (!keys.empty())
-    {
-        value_ui::RowLabel(Translate("particles.curve_ends"), nullptr, false);
-        const float half = (ImGui::GetContentRegionAvail().x - spacing) * 0.5f;
-        float first = keys.front().value, last = keys.back().value;
-        ImGui::SetNextItemWidth(half);
-        const bool firstChanged = NumberField("##first", first, format);
-        ImGui::SetItemTooltip("%s", Translate("particles.curve_first_tip"));
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        const bool lastChanged = NumberField("##last", last, format);
-        ImGui::SetItemTooltip("%s", Translate("particles.curve_last_tip"));
-        if ((firstChanged || lastChanged) && keys.size() == 1u)
-            keys = {{0.f, keys.front().value}, {1.f, keys.front().value}};
-        if (firstChanged)
-            keys.front().value = std::max(minValue, first);
-        if (lastChanged)
-            keys.back().value = std::max(minValue, last);
-    }
 
     // The picked point's exact values, typed in: time over the life and the value.
     if (picked >= 0)

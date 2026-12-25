@@ -806,7 +806,6 @@
   "particles.random_mode_tip": "Constant: one fixed value\nRandom: each particle gets a value in between",
   "particles.range_low": "Lowest value",
   "particles.range_high": "Highest value",
-  "particles.curve_ends": "Start / End",
   "particles.curve_first_tip": "Value at birth",
   "particles.curve_last_tip": "Value at death",
   "particles.shape": "Shape",
