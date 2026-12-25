@@ -2,6 +2,7 @@
 #include "core/PathUtf8.hpp"
 #include "addons/script/ScriptModuleAbiPolicy.hpp"
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <fstream>
 #include <iterator>
@@ -12,6 +13,8 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#else
+#include <cstdlib>
 #endif
 
 namespace engine::app::build {
@@ -77,6 +80,31 @@ bool ProbeCompiler(BuildTools& tools, std::string& error)
     while (begin < output.data() + output.size() && (*begin == ' ' || *begin == '\t')) ++begin;
     return std::from_chars(begin, output.data() + output.size(), tools.compilerVersion).ec == std::errc{} &&
         tools.compilerVersion != 0;
+}
+#endif
+
+#ifndef _WIN32
+std::string SystemEnvironment(const char* name)
+{
+    const char* value = std::getenv(name);
+    return value ? value : "";
+}
+
+// Compiler identity in the encoding of HostCompilerVersion(): the compiler's
+// predefined macros, read from its preprocessor output.
+bool ProbeCompiler(BuildTools& tools, std::string& error)
+{
+    ProcessCommand probe{tools.compiler, {"-dM", "-E", "-x", "c++", "/dev/null"}, {}, tools.environment};
+    std::string output;
+    const auto result = CaptureProcessOutput(probe, output);
+    if (!result.Succeeded())
+    {
+        error = result.error.empty() ? output : result.error;
+        return false;
+    }
+    tools.compilerVersion = CompilerVersionFromMacros(output);
+    if (!tools.compilerVersion) error = "No GCC or Clang version macros: " + PathToUtf8(tools.compiler);
+    return tools.compilerVersion != 0;
 }
 #endif
 
@@ -283,10 +311,77 @@ ToolDiscovery DiscoverBuildTools(uint32_t preferredCompiler, const BuildToolOver
     if (fallback) return *fallback;
     return firstFailure ? *firstFailure : fail("build.vs_cpp_missing", {});
 #else
-    (void)preferredCompiler;
-    (void)overrides;
-    return fail("build.windows_only", {});
+    (void)preferredCompiler; // GCC/Clang: one compiler from PATH, checked by the caller.
+    if (!overrides.cmake.empty() && !IsFile(overrides.cmake))
+        return fail("build.tool_override_missing", "CMake: " + PathToUtf8(overrides.cmake));
+    if (!overrides.ninja.empty() && !IsFile(overrides.ninja))
+        return fail("build.tool_override_missing", "Ninja: " + PathToUtf8(overrides.ninja));
+    auto& tools = discovery.tools;
+    const auto path = SystemEnvironment("PATH");
+    tools.cmake = overrides.cmake.empty() ? FindBuildExecutable({}, "cmake", path) : overrides.cmake;
+    tools.ninja = overrides.ninja.empty() ? FindBuildExecutable({}, "ninja", path) : overrides.ninja;
+    tools.compiler = FindCxxCompiler(SystemEnvironment("CXX"), path);
+    if (tools.cmake.empty()) return fail("build.cmake_missing", {});
+    if (tools.ninja.empty()) return fail("build.ninja_missing", {});
+    if (tools.compiler.empty()) return fail("build.compiler_missing", {});
+    // Empty: builds inherit the editor's environment (CC/CXX flags included, as in a shell build).
+    std::string error;
+    if (!ProbeCompiler(tools, error)) return fail("build.compiler_probe_failed", error);
+    return discovery;
 #endif
+}
+
+uint32_t CompilerVersionFromMacros(const std::string& macros)
+{
+    auto macro = [&](const char* name) -> std::optional<uint32_t> {
+        const std::string key = std::string("#define ") + name + " ";
+        size_t position = 0;
+        while ((position = macros.find(key, position)) != std::string::npos)
+        {
+            if (position == 0 || macros[position - 1] == '\n')
+            {
+                const char* begin = macros.data() + position + key.size();
+                const char* end = macros.data() + macros.size();
+                uint32_t value = 0;
+                if (std::from_chars(begin, end, value).ec == std::errc{}) return value;
+                return std::nullopt;
+            }
+            position += key.size();
+        }
+        return std::nullopt;
+    };
+    const bool clang = macro("__clang__").has_value();
+    const auto major = macro(clang ? "__clang_major__" : "__GNUC__");
+    const auto minor = macro(clang ? "__clang_minor__" : "__GNUC_MINOR__");
+    const auto patch = macro(clang ? "__clang_patchlevel__" : "__GNUC_PATCHLEVEL__");
+    if (!major || !minor || !patch || *major == 0 || *major > 99 || *minor > 99 || *patch > 99) return 0;
+    return (clang ? kClangCompilerFamily : kGccCompilerFamily) + *major * 10000 + *minor * 100 + *patch;
+}
+
+std::string CompilerVersionText(uint32_t version)
+{
+    if (!version) return "?";
+    const uint32_t family = version / 10000000;
+    if (family != kGccCompilerFamily / 10000000 && family != kClangCompilerFamily / 10000000)
+        return "_MSC_FULL_VER " + std::to_string(version);
+    const uint32_t number = version % 10000000;
+    return std::string(family == kGccCompilerFamily / 10000000 ? "GCC " : "Clang ") +
+        std::to_string(number / 10000) + "." + std::to_string(number / 100 % 100) + "." + std::to_string(number % 100);
+}
+
+std::filesystem::path FindCxxCompiler(const std::string& cxx, const std::string& searchPath)
+{
+    // CXX may name a path or a program in PATH, like CMake's own lookup. Flags in
+    // CXX ("g++ -m32") are not supported; such a value finds nothing.
+    if (!cxx.empty())
+    {
+        const auto named = PathFromUtf8(cxx);
+        if (named.is_absolute()) return IsFile(named) ? named : std::filesystem::path{};
+        return FindBuildExecutable({}, cxx, searchPath);
+    }
+    for (const char* name : {"c++", "g++", "clang++"})
+        if (auto found = FindBuildExecutable({}, name, searchPath); !found.empty()) return found;
+    return {};
 }
 
 ToolDiscovery GetBuildTools(uint32_t preferredCompiler, const BuildToolOverrides& overrides)
@@ -374,6 +469,19 @@ std::vector<std::string> NinjaBuildArguments(const std::filesystem::path& buildD
     return {"-C", PathToUtf8(buildDirectory), "-j", std::to_string(std::clamp(jobs, 1, kMaxBuildJobs)), target};
 }
 
+bool IsBuildProgressLine(std::string_view line)
+{
+    auto digits = [&](size_t& position) {
+        const size_t start = position;
+        while (position < line.size() && line[position] >= '0' && line[position] <= '9') ++position;
+        return position > start;
+    };
+    size_t position = 1;
+    if (line.empty() || line[0] != '[' || !digits(position) || position >= line.size() || line[position] != '/') return false;
+    ++position;
+    return digits(position) && position < line.size() && line[position] == ']';
+}
+
 std::filesystem::path CachedMakeProgram(const std::filesystem::path& buildDirectory)
 {
     std::ifstream cache(buildDirectory / "CMakeCache.txt");
@@ -389,6 +497,43 @@ std::filesystem::path CachedMakeProgram(const std::filesystem::path& buildDirect
         return IsFile(program) ? program : std::filesystem::path{};
     }
     return {};
+}
+
+std::vector<std::string> InheritedCacheOptions(const std::filesystem::path& engineBuildDir)
+{
+    std::ifstream cache(engineBuildDir / "CMakeCache.txt");
+    std::vector<std::pair<std::string, std::string>> values;
+    std::string line, fetchBase;
+    while (std::getline(cache, line))
+    {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty() || line[0] == '#' || line[0] == '/') continue;
+        const auto colon = line.find(':');
+        const auto equals = line.find('=', colon);
+        if (colon == std::string::npos || equals == std::string::npos) continue;
+        auto key = line.substr(0, colon);
+        auto value = line.substr(equals + 1);
+        if (value.empty() || value.ends_with("-NOTFOUND")) continue;
+        if (key == "FETCHCONTENT_BASE_DIR") fetchBase = value;
+        else if (key == "Vulkan_INCLUDE_DIR" || key == "Vulkan_LIBRARY" || key.starts_with("FETCHCONTENT_SOURCE_DIR_"))
+            values.emplace_back(std::move(key), std::move(value));
+    }
+    // Sources the engine build already downloaded: no second download per runtime folder.
+    std::error_code ec;
+    if (!fetchBase.empty())
+        for (const auto& entry : std::filesystem::directory_iterator(PathFromUtf8(fetchBase), ec))
+        {
+            const auto name = PathToUtf8(entry.path().filename());
+            if (!entry.is_directory(ec) || !name.ends_with("-src") || name.size() == 4) continue;
+            std::string key = "FETCHCONTENT_SOURCE_DIR_" + name.substr(0, name.size() - 4);
+            std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return char(std::toupper(c)); });
+            if (std::none_of(values.begin(), values.end(), [&](const auto& value) { return value.first == key; }))
+                values.emplace_back(std::move(key), PathToGenericUtf8(entry.path()));
+        }
+    std::sort(values.begin(), values.end());
+    std::vector<std::string> options;
+    for (const auto& [key, value] : values) options.push_back("-D" + key + "=" + value);
+    return options;
 }
 
 std::filesystem::path TargetPath(const std::filesystem::path& buildDirectory, const std::string& target)

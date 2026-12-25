@@ -1,4 +1,4 @@
-# C++-Scripts beim Start nachladen (Windows)
+# C++-Scripts beim Start nachladen (Windows und Linux)
 
 Der Editor laedt Projekt-Scripts aus `krom_scripts_<runtimeTarget>.dll`.
 Beim Oeffnen eines Projekts wird eine vorhandene kompatible DLL geladen, wenn
@@ -100,12 +100,37 @@ Verweist ein vorhandener CMake-Cache auf andere Compiler-/Ninja-Dateien oder
 einen anderen Generator, wird er mit einer Meldung abgewiesen. Der Editor
 wechselt die Werkzeuge eines vorhandenen Build-Ordners nicht stillschweigend.
 
+### Linux
+
+Unter Linux kommen CMake und Ninja aus den Editor-Einstellungen oder dem `PATH`,
+der C++-Compiler aus `CXX` (Pfad oder Programm im `PATH`), sonst `c++`, `g++`,
+`clang++`. Seine Version liest der Editor aus `c++ -dM -E` (GCC 11.4.0 ->
+`20110400`, Clang -> `3xxxxxxx`); Script-Module brauchen dieselbe Version wie der
+Editor, Runtime-Builds dieselbe Familie in derselben oder einer neueren Version.
+Builds erben die Umgebung des Editors. Ein neuer Runtime-Ordner (`out/runtime-<Konfig>`)
+uebernimmt aus dem CMake-Cache des Editor-Builds `Vulkan_INCLUDE_DIR`,
+`Vulkan_LIBRARY` und die bereits geladenen FetchContent-Quellen.
+
+Das Script-Modul ist `bin/krom_scripts_<Projekt>.so`. Damit es die statischen
+Engine-Bibliotheken linken kann, baut Linux alles mit `-fPIC`. Es wird mit
+`-fno-gnu-unique`, `--exclude-libs,ALL` und `-Bsymbolic` gelinkt: wie eine DLL
+behaelt es seine Engine-Kopie fuer sich, und ein altes Modul laesst sich beim
+Tausch wirklich entladen. Der Editor linkt die Projekt-Scripts unter Linux nicht
+mehr fest ein. Ninja vor 1.11 (Ubuntu 22.04) kennt `-t inputs` nicht; die
+Pruefung gemeinsamer Header fragt dann ueber `-t query` ab.
+
+Beim Export liegt `dxc` mit `libdxcompiler.so` (aus dem Ordner von `dxc` oder
+`../lib`) in `tools/`; die Runtime startet es mit diesem Ordner im
+`LD_LIBRARY_PATH`. "Im eigenen Fenster starten" gibt einen in den
+Editor-Einstellungen gewaehlten DXC als `DXC_PATH` an die Runtime weiter.
+
 ## Automatisierte Pruefung
 
 `krom_build_tools_tests` prueft Werkzeugsuche, PATH-Fallback, Compiler-Abgleich,
 Cache-Konflikte, native Prozessargumente, Unicode-Umgebung, Abbruch und Timeout.
-Auf Windows konfiguriert und baut es ausserdem ein kleines C++-Projekt in einem
-Pfad mit Leerzeichen und Umlaut mit den wirklich gefundenen Werkzeugen.
+Es konfiguriert und baut ausserdem ein kleines C++-Projekt in einem Pfad mit
+Leerzeichen und Umlaut mit den wirklich gefundenen Werkzeugen. Unter Linux laeuft
+es in `ctest` (`build_tools`); unter Windows wird es von Hand gestartet.
 
 `krom_tests` enthaelt Resolver-, Lifecycle-, ABI-, Zeitstempel- und echte DLL-Tests.
 Es prueft auch, dass DLLs mit falscher oder fehlender Projektkennung die

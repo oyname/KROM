@@ -1491,7 +1491,8 @@ void DrawRuntimeBuildStatus(EditorFrameContext& ctx)
                 ImGui::ProgressBar(static_cast<float>(done) / static_cast<float>(total), ImVec2(-1.f, 0.f));
             else
                 ImGui::ProgressBar(-1.f * static_cast<float>(ImGui::GetTime()), ImVec2(-1.f, 0.f),
-                                   Translate("build.configuring"));
+                                   ctx.runtimeBuildIdleLabel.empty() ? Translate("build.configuring")
+                                                                     : ctx.runtimeBuildIdleLabel.c_str());
             if (!detail.empty())
             {
                 ImGui::PushTextWrapPos(0.f);
@@ -3154,7 +3155,9 @@ static void DrawEditorBuildToolSettings(EditorFrameContext& ctx)
 {
     auto& preferences = ctx.state.editorPreferences;
     SettingsSection("##settings_build_tools", "settings.build_tools", ICON_LC_WRENCH, [&] {
+#ifdef _WIN32
         DrawToolPathRow(ctx, "settings.tool_visual_studio", "tool_vs", preferences.toolVisualStudio, true);
+#endif
         DrawToolPathRow(ctx, "settings.tool_cmake", "tool_cmake", preferences.toolCMake, false);
         DrawToolPathRow(ctx, "settings.tool_ninja", "tool_ninja", preferences.toolNinja, false);
         DrawToolPathRow(ctx, "settings.tool_dxc", "tool_dxc", preferences.toolDxc, false);

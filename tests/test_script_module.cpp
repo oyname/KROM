@@ -8,26 +8,46 @@
 #include "ecs/Components.hpp"
 #include "app/editor/ScriptModuleHost.hpp"
 #include "core/PathUtf8.hpp"
+#include "platform/DynamicModule.hpp"
+#include "BuildTargetNames.hpp"
 #include <filesystem>
 #include <fstream>
 #include <cmath>
 #include <chrono>
+#include <cstdio>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#endif
 
+#ifdef KROM_TESTS_HAVE_SCRIPT_MODULES
 namespace {
 using engine::renderer::addons::editor::Translate;
 using engine::renderer::addons::editor::TranslateWithValue;
 
-// Fixture DLLs are built next to krom_tests.exe: bin/ with Ninja, bin/<config>/
+// Fixture modules are built next to krom_tests: bin/ with Ninja, bin/<config>/
 // with Visual Studio. Locate them through the running executable.
 std::filesystem::path TestBinDir()
 {
+#ifdef _WIN32
     wchar_t path[MAX_PATH] = {};
     GetModuleFileNameW(nullptr, path, MAX_PATH);
     return std::filesystem::path(path).parent_path();
+#else
+    return std::filesystem::read_symlink("/proc/self/exe").parent_path();
+#endif
+}
+
+// script_module_fixture.dll / script_module_fixture.so
+std::filesystem::path Module(const std::filesystem::path& directory, const std::string& name)
+{
+    return directory / engine::PathFromUtf8(name + engine::app::build::ModuleSuffix);
+}
+
+std::string StaticLibrary(const std::string& name)
+{
+    return std::string(engine::app::build::StaticLibraryPrefix) + name + engine::app::build::StaticLibrarySuffix;
 }
 
 bool moduleLogged = false;
@@ -52,15 +72,16 @@ void TestDllComponentAccess(test::TestContext& ctx)
 
     for (int iteration = 0; iteration < 2; ++iteration)
     {
-        HMODULE dll = LoadLibraryW(L"script_module_fixture.dll");
+        std::string loadError;
+        void* dll = platform::LoadDynamicModule(Module(TestBinDir(), "script_module_fixture"), loadError);
         CHECK(ctx, dll != nullptr);
-        if (!dll) return;
-        auto abi = reinterpret_cast<ScriptModuleAbiFn>(GetProcAddress(dll, "KromScriptModuleAbi"));
-        auto init = reinterpret_cast<ScriptModuleInitFn>(GetProcAddress(dll, "KromScriptModuleInit"));
-        auto registerScripts = reinterpret_cast<RegisterGameScriptsFn>(GetProcAddress(dll, "KromRegisterGameScripts"));
-        auto version = reinterpret_cast<ScriptModuleVersionFn>(GetProcAddress(dll, "KromScriptModuleApiVersion"));
+        if (!dll) { std::printf("  load error: %s\n", loadError.c_str()); return; }
+        auto abi = reinterpret_cast<ScriptModuleAbiFn>(platform::FindDynamicSymbol(dll, "KromScriptModuleAbi"));
+        auto init = reinterpret_cast<ScriptModuleInitFn>(platform::FindDynamicSymbol(dll, "KromScriptModuleInit"));
+        auto registerScripts = reinterpret_cast<RegisterGameScriptsFn>(platform::FindDynamicSymbol(dll, "KromRegisterGameScripts"));
+        auto version = reinterpret_cast<ScriptModuleVersionFn>(platform::FindDynamicSymbol(dll, "KromScriptModuleApiVersion"));
         CHECK(ctx, version && version() == ScriptModuleAbiVersion && abi && init && registerScripts);
-        if (!version || version() != ScriptModuleAbiVersion || !abi || !init || !registerScripts) { FreeLibrary(dll); return; }
+        if (!version || version() != ScriptModuleAbiVersion || !abi || !init || !registerScripts) { platform::UnloadDynamicModule(dll); return; }
         CHECK(ctx, CompatibleScriptModuleAbi(abi()));
         auto wrongAbi = abi();
         ++wrongAbi.iteratorDebug;
@@ -91,7 +112,7 @@ void TestDllComponentAccess(test::TestContext& ctx)
             DetachScriptObjects(world, registry);
             registry.Clear();
         }
-        CHECK(ctx, FreeLibrary(dll) != 0);
+        platform::UnloadDynamicModule(dll);
     }
 }
 
@@ -109,7 +130,7 @@ void TestModuleHostSwap(test::TestContext& ctx)
     world.Add<TransformComponent>(entity);
     world.Add<NameComponent>(entity);
     world.Add<ScriptList>(entity).AddNameOnly("ModuleFixture");
-    const auto library = TestBinDir() / "script_module_fixture.dll";
+    const auto library = Module(TestBinDir(), "script_module_fixture");
     std::string error;
     CHECK(ctx, host.Swap(library, world, registry, error));
     CHECK(ctx, host.IsLoaded());
@@ -119,14 +140,14 @@ void TestModuleHostSwap(test::TestContext& ctx)
     CHECK_EQ(ctx, error, std::string(Translate("script.dll_wrong_project")));
     CHECK(ctx, host.IsLoaded() && registry.Has("ModuleFixture"));
     // Old modules with no ownership export are rejected when opening a project.
-    CHECK(ctx, !host.Swap(library.parent_path() / "script_module_bad_abi.dll", world, registry, error, fixtureProject));
+    CHECK(ctx, !host.Swap(Module(library.parent_path(), "script_module_bad_abi"), world, registry, error, fixtureProject));
     CHECK_EQ(ctx, error, std::string(Translate("script.dll_wrong_project")));
     CHECK(ctx, world.Get<ScriptList>(entity)->Instances()[0].script != nullptr);
-    CHECK(ctx, !host.Swap(library.parent_path() / "missing.dll", world, registry, error));
+    CHECK(ctx, !host.Swap(Module(library.parent_path(), "missing"), world, registry, error));
     CHECK(ctx, host.IsLoaded() && registry.Has("ModuleFixture"));
-    CHECK(ctx, !host.Swap(library.parent_path() / "script_module_bad_abi.dll", world, registry, error));
+    CHECK(ctx, !host.Swap(Module(library.parent_path(), "script_module_bad_abi"), world, registry, error));
     CHECK_EQ(ctx, error, std::string(Translate("script.dll_incompatible")));
-    CHECK(ctx, !host.Swap(library.parent_path() / "script_module_preinit.dll", world, registry, error));
+    CHECK(ctx, !host.Swap(Module(library.parent_path(), "script_module_preinit"), world, registry, error));
     CHECK_EQ(ctx, error, std::string(Translate("script.dll_init_failed")));
     CHECK(ctx, host.IsLoaded() && registry.Has("ModuleFixture"));
     ScriptServices services;
@@ -171,7 +192,7 @@ void TestCameraTargetAcrossModuleSwaps(test::TestContext& ctx)
     reference.stringValue = "follow-target-guid";
     reference.entityValue = target;
     list.Instances_Mutable()[0].fieldValues["target"] = reference;
-    const auto library = TestBinDir() / "script_module_fixture.dll";
+    const auto library = Module(TestBinDir(), "script_module_fixture");
     std::string error;
     ScriptServices services;
     services.world = &world;
@@ -231,8 +252,8 @@ void TestModuleFileTimestamps(test::TestContext& ctx)
     const auto exe = root / "bin/editor.exe";
     const auto library = root / "bin/scripts.dll";
     const auto header = root / "Assets/Scripts/Probe.hpp";
-    const auto core = root / "lib/engine_core.lib";
-    const auto script = root / "lib/engine_script.lib";
+    const auto core = root / "lib" / StaticLibrary("engine_core");
+    const auto script = root / "lib" / StaticLibrary("engine_script");
     for (const auto& file : {exe, library, header, core, script}) std::ofstream(file) << "fixture";
     const auto now = fs::file_time_type::clock::now();
     for (const auto& file : {header, core, script}) fs::last_write_time(file, now - std::chrono::seconds(10));
@@ -261,6 +282,36 @@ void TestModuleFileTimestamps(test::TestContext& ctx)
     fs::last_write_time(root / "Assets/Scripts/Neu", now + std::chrono::seconds(5));
     CHECK(ctx, host.NeedsBuild(root, library));
     fs::remove_all(root);
+}
+
+void TestNinjaQueryInputs(test::TestContext& ctx)
+{
+    using engine::app::ScriptModuleHost;
+    const std::string lib = "lib/" + StaticLibrary("engine_core");
+    const std::string exeQuery =
+        "ninja: Entering directory `out'\n"
+        "bin/editor:\n"
+        "  input: CXX_EXECUTABLE_LINKER__editor_Release\n"
+        "    CMakeFiles/editor.dir/app/Editor.cpp.o\n"
+        "    | " + lib + "\n"
+        "    || generated/stamp\n"
+        "  outputs:\n"
+        "    bin/other\n";
+    const auto parsed = ScriptModuleHost::ParseNinjaQueryInputs(exeQuery);
+    CHECK(ctx, parsed == std::vector<std::string>({"CMakeFiles/editor.dir/app/Editor.cpp.o", lib}));
+    std::vector<std::vector<std::string>> asked;
+    const auto inputs = ScriptModuleHost::CollectNinjaInputs("bin/editor",
+        [&](const std::vector<std::string>& targets, std::string& output) {
+            asked.push_back(targets);
+            output = targets.front() == "bin/editor" ? exeQuery :
+                lib + ":\n  input: CXX_STATIC_LIBRARY_LINKER__engine_core\n    CMakeFiles/engine_core.dir/src/World.cpp.o\n"
+                      "    CMakeFiles/editor.dir/app/Editor.cpp.o\n  outputs:\n    bin/editor\n";
+            return true;
+        });
+    CHECK_EQ(ctx, inputs, "CMakeFiles/editor.dir/app/Editor.cpp.o\n" + lib + "\nCMakeFiles/engine_core.dir/src/World.cpp.o\n");
+    CHECK(ctx, asked.size() == 2u && asked[1] == std::vector<std::string>({lib}));
+    CHECK(ctx, ScriptModuleHost::CollectNinjaInputs("bin/editor",
+        [](const std::vector<std::string>&, std::string&) { return false; }).empty());
 }
 
 void TestSharedEngineHeaderCheck(test::TestContext& ctx)
@@ -302,6 +353,18 @@ void TestSharedEngineHeaderCheck(test::TestContext& ctx)
     auto stale = app::ScriptModuleHost::FindStaleSharedHeaders(inputs, deps, "krom_scripts_P", build, source, exeTime);
     CHECK_EQ(ctx, stale.size(), size_t(1));
     if (!stale.empty()) CHECK(ctx, stale.front().filename() == "Components.hpp");
+    {
+        // GCC/Clang: the same graph with .o objects.
+        auto toGcc = [](std::string text) {
+            for (size_t pos = 0; (pos = text.find(".cpp.obj", pos)) != std::string::npos; pos += 6)
+                text.replace(pos, 8, ".cpp.o");
+            return text;
+        };
+        const auto gccStale = app::ScriptModuleHost::FindStaleSharedHeaders(toGcc(inputs), toGcc(deps),
+            "krom_scripts_P", build, source, exeTime);
+        CHECK_EQ(ctx, gccStale.size(), size_t(1));
+        if (!gccStale.empty()) CHECK(ctx, gccStale.front().filename() == "Components.hpp");
+    }
     // Editor neu gebaut: nichts mehr veraltet, auch nicht die nur von der DLL genutzte krom.h.
     stale = app::ScriptModuleHost::FindStaleSharedHeaders(inputs, deps, "krom_scripts_P", build, source,
         now + std::chrono::seconds(1));
@@ -436,6 +499,7 @@ void TestSharedEngineHeaderCache(test::TestContext& ctx)
     fs::remove_all(source, ignored);
 }
 
+#ifdef _WIN32
 void TestModulePdbCopyAndCleanup(test::TestContext& ctx)
 {
     using namespace engine;
@@ -472,20 +536,24 @@ void TestModulePdbCopyAndCleanup(test::TestContext& ctx)
     std::error_code ignored;
     fs::remove_all(root, ignored);
 }
+#endif
 }
 #endif
 
 int RunScriptModuleTests()
 {
     test::TestSuite suite("Script modules");
-#ifdef _WIN32
+#ifdef KROM_TESTS_HAVE_SCRIPT_MODULES
     suite.Add("DLL ECS access, logging and unload/reload", TestDllComponentAccess);
     suite.Add("Host swap preserves state and survives a bad candidate", TestModuleHostSwap);
     suite.Add("Camera follows target after DLL swaps and scene roundtrip", TestCameraTargetAcrossModuleSwaps);
     suite.Add("Script and engine timestamps gate builds and loading", TestModuleFileTimestamps);
+#ifdef _WIN32
     suite.Add("Swap copies only the DLL's PDB and removes stale link PDBs", TestModulePdbCopyAndCleanup);
+#endif
     suite.Add("Shared engine header list is cached, timestamps are always checked", TestSharedEngineHeaderCache);
     suite.Add("Only headers shared by editor and DLL block loading", TestSharedEngineHeaderCheck);
+    suite.Add("Ninja query output gives the editor's objects without the inputs tool", TestNinjaQueryInputs);
 #endif
     return suite.Run();
 }

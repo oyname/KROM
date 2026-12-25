@@ -597,6 +597,8 @@ struct EditorFrameContext
     bool                                                             scriptBuildActive = false;
     std::function<void()>                                            cancelBuild;
     std::string                                                      runtimeBuildStatus;
+    // Text in the progress bar until a "[n/m]" line arrives; empty: "configuring".
+    std::string                                                      runtimeBuildIdleLabel;
     float                                                            runtimeBuildSuccessSeconds = 0.f;
     // Shown in the status bar at the bottom of the main window while active.
     EditorShaderCompileStatus                                        shaderCompileStatus;

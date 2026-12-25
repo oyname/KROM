@@ -92,6 +92,9 @@
 #ifdef small
 #undef small
 #endif
+#else
+#include <unistd.h>
+extern char** environ;
 #endif
 #include <random>
 #include <regex>
@@ -532,11 +535,7 @@ bool ResolveRuntimeBuildCommands(RuntimeBuildRequest& request,
         log(engine::LogLevel::Error, BuildLogText(Translate(key.c_str()), detail));
         return false;
     };
-#ifdef _MSC_FULL_VER
-    constexpr uint32_t editorCompiler = _MSC_FULL_VER;
-#else
-    constexpr uint32_t editorCompiler = 0;
-#endif
+    constexpr uint32_t editorCompiler = HostCompilerVersion();
     const auto discovery = GetBuildTools(editorCompiler, request.toolOverrides);
     if (!discovery.Succeeded()) return fail(discovery.errorKey, discovery.detail);
     const auto& tools = discovery.tools;
@@ -558,7 +557,8 @@ bool ResolveRuntimeBuildCommands(RuntimeBuildRequest& request,
     }
     if (editorCompiler && !CompilerCompatible(editorCompiler, tools.compilerVersion, request.scriptBuild, paths.sdk))
         return fail(request.scriptBuild ? "build.script_compiler_mismatch" : "build.compiler_too_old",
-            "Editor: " + std::to_string(editorCompiler) + ", MSVC: " + std::to_string(tools.compilerVersion));
+            "Editor: " + CompilerVersionText(editorCompiler) + ", " + PathToUtf8(tools.compiler) + ": " +
+            CompilerVersionText(tools.compilerVersion));
     std::string key, detail;
     std::error_code ec;
     if (!CheckBuildCache(request.buildDir, tools, key, detail, request.sourceDir))
@@ -603,6 +603,12 @@ bool ResolveRuntimeBuildCommands(RuntimeBuildRequest& request,
             options = {"-G", "Ninja", "-DCMAKE_BUILD_TYPE=" + request.configuration,
                 "-DCMAKE_MAKE_PROGRAM=" + PathToGenericUtf8(tools.ninja),
                 "-DCMAKE_CXX_COMPILER=" + PathToGenericUtf8(tools.compiler)};
+#ifndef _WIN32
+        // A new runtime folder needs what the editor's build was configured with, e.g. a
+        // Vulkan_INCLUDE_DIR newer than the system headers.
+        if (needsConfigure && !paths.sdk && request.buildDir.lexically_normal() != paths.engineBuildDir.lexically_normal())
+            for (auto& option : InheritedCacheOptions(paths.engineBuildDir)) options.push_back(std::move(option));
+#endif
         options.push_back("-DKROM_PROJECT_ROOT=" + PathToGenericUtf8(request.projectRoot));
         if (paths.sdk) options.push_back("-DKrom_DIR=" + PathToGenericUtf8(paths.sdkCmakeDir));
         configure(std::move(options));
@@ -627,7 +633,7 @@ bool RunRuntimeBuildCommands(const std::vector<engine::app::build::ProcessComman
             if (line.empty()) return;
             if (lastLines.size() == 32) lastLines.pop_front();
             lastLines.push_back(line);
-            if (line.front() == '[' && line.find('/') != std::string::npos && line.find(']') != std::string::npos)
+            if (engine::app::build::IsBuildProgressLine(line))
                 progress(line);
             if (ShouldShowBuildOutputLine(line))
             {
@@ -692,6 +698,16 @@ bool LaunchRuntimeProcess(const std::filesystem::path& exePath,
     if (!std::filesystem::exists(exePath) || !std::filesystem::exists(projectFile)) return false;
     engine::app::build::ProcessCommand command{exePath, {PathToUtf8(projectFile), "1"}, exePath.parent_path()};
     if (editorLiveState) command.arguments.push_back("--editor-live-state");
+#ifndef _WIN32
+    // The runtime finds dxc through DXC_PATH, tools/, VULKAN_SDK or PATH, not through
+    // the editor settings: pass the editor's DXC on unless DXC_PATH is set already.
+    const auto dxc = engine::renderer::FindShaderTool(engine::renderer::ShaderTool::Dxc);
+    if (dxc.source == "override" && !dxc.path.empty() && !std::getenv("DXC_PATH"))
+    {
+        for (char** entry = environ; *entry; ++entry) command.environment.emplace_back(*entry);
+        command.environment.push_back("DXC_PATH=" + PathToUtf8(dxc.path));
+    }
+#endif
     return engine::app::build::LaunchProcess(command).Succeeded();
 }
 }
@@ -2778,7 +2794,11 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
             if (folder)
                 return platform::dialog::BrowseForFolder(Translate("settings.tool_visual_studio"), handle);
             const platform::dialog::FileFilter filters[] = {
+#ifdef _WIN32
                 { Translate("settings.tool_programs"), "*.exe" },
+#else
+                { Translate("settings.tool_programs"), "*" },
+#endif
                 { Translate("project.all_files"), "*.*" }
             };
             return platform::dialog::BrowseForFile(Translate("settings.tool_browse"), filters, 2, nullptr, handle);
@@ -2811,11 +2831,7 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
                 const auto dxcPath = PathFromUtf8(preferences.toolDxc);
                 const auto glslangPath = PathFromUtf8(preferences.toolGlslang);
                 std::thread([check, overrides, dxcPath, glslangPath] {
-#ifdef _MSC_FULL_VER
-                    auto discovery = build::DiscoverBuildTools(_MSC_FULL_VER, overrides);
-#else
-                    auto discovery = build::DiscoverBuildTools(0, overrides);
-#endif
+                    auto discovery = build::DiscoverBuildTools(build::HostCompilerVersion(), overrides);
                     auto dxc = renderer::FindShaderTool(renderer::ShaderTool::Dxc, dxcPath);
                     auto glslang = renderer::FindShaderTool(renderer::ShaderTool::Glslang, glslangPath);
                     std::lock_guard lock(check->mutex);
@@ -2842,18 +2858,21 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
             if (discovery.Succeeded())
             {
                 const auto& tools = discovery.tools;
+#ifdef _WIN32
                 line("Visual Studio", PathToUtf8(tools.installation) + " (" +
                     (discovery.installationOverridden ? Translate("settings.tool_source_override") : "vswhere") + ")");
                 line("MSVC", (tools.toolset.empty() ? std::string("default") : tools.toolset) +
                     ", _MSC_FULL_VER " + std::to_string(tools.compilerVersion));
-#ifdef _MSC_FULL_VER
-                if (!build::CompilerCompatible(_MSC_FULL_VER, tools.compilerVersion, true, GetEnginePaths().sdk))
+#else
+                line("C++", PathToUtf8(tools.compiler) + " (" + build::CompilerVersionText(tools.compilerVersion) + ")");
+#endif
+                constexpr uint32_t editorCompiler = build::HostCompilerVersion();
+                if (!build::CompilerCompatible(editorCompiler, tools.compilerVersion, true, GetEnginePaths().sdk))
                 {
                     ok = false;
                     report += Translate("build.script_compiler_mismatch") + std::string(" Editor: ") +
-                        std::to_string(_MSC_FULL_VER) + '\n';
+                        build::CompilerVersionText(editorCompiler) + '\n';
                 }
-#endif
                 line("CMake", PathToUtf8(tools.cmake));
                 line("Ninja", PathToUtf8(tools.ninja));
             }
@@ -4319,9 +4338,7 @@ bool KromEditorApp::LoadProjectFile(const std::string& projectPath, bool stageIn
         SaveEditorSettings(m_projectRoot, m_editorFrameCtx->state, m_currentSceneName);
 
     StopEditorPlay();
-#ifdef _WIN32
     m_scriptModule.Unload(m_world.get(), m_scriptRegistry);
-#endif
     m_projectRoot = projectRoot;
     m_lastRuntimeBuildDir.clear();
     m_projectName = name;
@@ -4677,9 +4694,7 @@ bool KromEditorApp::CreateEditorProject(const std::string& projectName,
 
     m_projectRoot = projectRoot;
     m_lastRuntimeBuildDir.clear();
-#ifdef _WIN32
     m_scriptModule.Unload(m_world.get(), m_scriptRegistry);
-#endif
     m_projectName = projectName;
     m_projectRuntimeTarget = runtimeTarget;
     m_projectBackend = backend;
@@ -6555,7 +6570,6 @@ bool KromEditorApp::ReloadProjectScriptModule(bool reportMissing)
         if (reportMissing) ReportScriptBuildError(Translate("build.sdk_unavailable"));
         return false;
     }
-#ifdef _WIN32
     if (!m_world || m_projectRoot.empty()) return true;
     const auto buildDir = GetEnginePaths().sdk ? m_lastRuntimeBuildDir : GetEnginePaths().engineBuildDir;
     if (buildDir.empty()) return !reportMissing;
@@ -6580,16 +6594,11 @@ bool KromEditorApp::ReloadProjectScriptModule(bool reportMissing)
     }
     engine::script::ResolveScriptEntityReferences(*m_world, m_scriptRegistry);
     return true;
-#else
-    (void)reportMissing;
-    return true;
-#endif
 }
 
 KromEditorApp::ScriptBuildStart KromEditorApp::StartProjectScriptBuild(std::function<void(bool ok)> onBuilt)
 {
     if (RejectUnavailableSdkBuild()) return ScriptBuildStart::Failed;
-#ifdef _WIN32
     if (!m_editorFrameCtx || !m_world || m_editorFrameCtx->sceneLoadActive || m_runtimeBuildJob)
         return ScriptBuildStart::Failed;
     if (m_projectRoot.empty()) { ReportScriptBuildError(Translate("project.no_project")); return ScriptBuildStart::Failed; }
@@ -6632,16 +6641,12 @@ KromEditorApp::ScriptBuildStart KromEditorApp::StartProjectScriptBuild(std::func
         if (m_scriptModule.SourceLibraryChanged(library) && !ReloadProjectScriptModule(true)) return ScriptBuildStart::Failed;
     }
     catch (const std::exception& exception) { ReportScriptBuildError(exception.what()); return ScriptBuildStart::Failed; }
-#else
-    (void)onBuilt;
-#endif
     return ScriptBuildStart::UpToDate;
 }
 
 bool KromEditorApp::StartEditorPlay()
 {
     if (RejectUnavailableSdkBuild()) return false;
-#ifdef _WIN32
     if (m_playActive) return true;
     if (!m_editorFrameCtx || !m_world || m_editorFrameCtx->sceneLoadActive || m_runtimeBuildJob)
         return false;
@@ -6653,7 +6658,6 @@ bool KromEditorApp::StartEditorPlay()
         case ScriptBuildStart::Building: return true;
         case ScriptBuildStart::UpToDate: break;
     }
-#endif
     return BeginEditorPlay();
 }
 
@@ -8451,15 +8455,27 @@ bool KromEditorApp::FinishProjectExport(const ProjectExportPlan& plan)
         {
             bundled = std::filesystem::copy_file(dxc.path, toolsDir / dxc.path.filename(),
                 std::filesystem::copy_options::overwrite_existing, ec) && !ec;
-            // dxcompiler.dll does the work; dxil.dll signs DXIL (DX12 only, optional).
-            for (const char* dll : {"dxcompiler.dll", "dxil.dll"})
+            // dxcompiler does the work; dxil signs DXIL (DX12 only, optional). Linux
+            // releases keep them in ../lib; the runtime finds them in tools/ (LD_LIBRARY_PATH).
+#ifdef _WIN32
+            const char* const libraries[] = {"dxcompiler.dll", "dxil.dll"};
+            const std::filesystem::path libraryDirs[] = {dxc.path.parent_path()};
+#else
+            const char* const libraries[] = {"libdxcompiler.so", "libdxil.so"};
+            const std::filesystem::path libraryDirs[] = {dxc.path.parent_path(), dxc.path.parent_path().parent_path() / "lib"};
+#endif
+            for (const char* library : libraries)
             {
-                const std::filesystem::path source = dxc.path.parent_path() / dll;
-                std::error_code dllEc;
-                if (std::filesystem::is_regular_file(source, dllEc))
-                    std::filesystem::copy_file(source, toolsDir / dll,
-                        std::filesystem::copy_options::overwrite_existing, dllEc);
-                else if (std::string_view(dll) == "dxcompiler.dll")
+                std::error_code libraryEc;
+                bool found = false;
+                for (const auto& directory : libraryDirs)
+                {
+                    const std::filesystem::path source = directory / library;
+                    if (found || !std::filesystem::is_regular_file(source, libraryEc)) continue;
+                    found = std::filesystem::copy_file(source, toolsDir / library,
+                        std::filesystem::copy_options::overwrite_existing, libraryEc) && !libraryEc;
+                }
+                if (!found && library == libraries[0])
                     bundled = false;
             }
         }
@@ -8490,7 +8506,7 @@ bool KromEditorApp::FinishProjectExport(const ProjectExportPlan& plan)
     const std::filesystem::path warmupExe = exportDir / exe.filename();
     engine::app::build::ProcessCommand warmup{warmupExe,
         {PathToUtf8(exportDir / "krom-project.json"), "--warmup-shaders"}, exportDir, {}};
-    return StartBuildJob(Translate("export.warmup_target"), {std::move(warmup)},
+    const bool started = StartBuildJob(Translate("export.warmup_target"), {std::move(warmup)},
         [this, exportDir, warmupExe](bool ok) {
             ReportShaderWarmupLog(engine::LogFilePathForExecutable(warmupExe),
                                   m_editorFrameCtx ? &m_editorFrameCtx->state : nullptr);
@@ -8509,6 +8525,10 @@ bool KromEditorApp::FinishProjectExport(const ProjectExportPlan& plan)
             AddEditorConsoleLog(&m_editorFrameCtx->state, engine::LogLevel::Info,
                 "[Export] " + PathToUtf8(exportDir));
         }, Translate("export.warmup_running"));
+    // Until the first "[1/n]" scene line the bar would otherwise read "configuring".
+    if (started && m_editorFrameCtx)
+        m_editorFrameCtx->runtimeBuildIdleLabel = Translate("export.warmup_bar");
+    return started;
 }
 
 bool KromEditorApp::StartRuntimeBuild(const std::filesystem::path& buildDir,
@@ -8608,6 +8628,7 @@ void KromEditorApp::ActivateBuildJob(std::shared_ptr<RuntimeBuildJob> job,
         m_editorFrameCtx->cancelBuild = [job = m_runtimeBuildJob] { job->cancel.store(true, std::memory_order_release); };
         m_editorFrameCtx->runtimeBuildSuccessSeconds = 0.f;
         m_editorFrameCtx->runtimeBuildStatus = Translate("build.starting");
+        m_editorFrameCtx->runtimeBuildIdleLabel.clear();
         m_editorFrameCtx->lastFileMessage    = message;
     }
 }
