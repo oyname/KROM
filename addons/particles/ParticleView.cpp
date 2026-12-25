@@ -18,6 +18,7 @@ void ParticleView::UseAssetTextures(const std::unique_ptr<assets::AssetPipeline>
     m_renderer.SetTextureLoader([&pipeline, &registry](const std::string& path, ParticleImage& image) {
         return pipeline && LoadParticleImage(*pipeline, registry, path, image);
     });
+    m_renderer.SetMaterialSource(MakeAssetMaterialSource(pipeline, registry));
 }
 
 bool ParticleView::Submit(const ParticleSystem& system, const renderer::RenderView& view,
@@ -28,7 +29,8 @@ bool ParticleView::Submit(const ParticleSystem& system, const renderer::RenderVi
         return false;
 
     const math::Mat4 clipAdjustment = device ? device->GetClipSpaceAdjustment() : math::Mat4::Identity();
-    m_renderer.SetCamera(clipAdjustment * view.projection * view.view, view.view);
+    const math::Mat4 projection = clipAdjustment * view.projection;
+    m_renderer.SetCamera(projection * view.view, view.view, projection);
     m_renderer.Submit(m_alpha, m_additive);
     // Create textures outside the render pass.
     if (device)

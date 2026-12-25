@@ -148,6 +148,63 @@ const char* FrameAnimationName(ParticleFrameAnimation mode)
     }
 }
 
+const char* BlendModeName(ParticleBlendMode mode)
+{
+    switch (mode)
+    {
+    case ParticleBlendMode::Additive: return "additive";
+    case ParticleBlendMode::Premultiplied: return "premultiplied";
+    case ParticleBlendMode::Multiply: return "multiply";
+    default: return "alpha";
+    }
+}
+
+const char* RenderModeName(ParticleRenderMode mode)
+{
+    return mode == ParticleRenderMode::Model ? "model" : "image";
+}
+
+ParticleRenderMode ReadRenderMode(const std::string& name)
+{
+    return name == "model" || name == "sphere" ? ParticleRenderMode::Model : ParticleRenderMode::Image;
+}
+
+const char* AlignmentName(ParticleAlignment alignment)
+{
+    switch (alignment)
+    {
+    case ParticleAlignment::Flight: return "flight";
+    case ParticleAlignment::Upright: return "upright";
+    case ParticleAlignment::Flat: return "flat";
+    default: return "camera";
+    }
+}
+
+ParticleAlignment ReadAlignment(const std::string& name)
+{
+    for (const auto alignment : {ParticleAlignment::Flight, ParticleAlignment::Upright, ParticleAlignment::Flat})
+        if (name == AlignmentName(alignment))
+            return alignment;
+    return ParticleAlignment::Camera;
+}
+
+ParticleBlendMode ReadBlendMode(const std::string& name)
+{
+    for (const auto mode : {ParticleBlendMode::Additive, ParticleBlendMode::Premultiplied, ParticleBlendMode::Multiply})
+        if (name == BlendModeName(mode))
+            return mode;
+    return ParticleBlendMode::Alpha;
+}
+
+// Like ReadFloat, but a value that is not finite keeps the current one.
+void ReadFinite(const serialization::JsonValue& v, const char* key, float& out, float minimum, float maximum)
+{
+    float value = out;
+    ReadFloat(v, key, value);
+    if (std::isfinite(value))
+        out = std::clamp(value, minimum, maximum);
+}
+
 const char* SpawnShapeName(ParticleSpawnShape shape)
 {
     switch (shape)
@@ -195,6 +252,7 @@ void ReadFrameAnimation(const serialization::JsonValue& value, ParticleEmitterCo
     ReadFloat(value, "frameFps", emitter.frameFps);
     ReadBool(value, "frameLoop", emitter.frameLoop);
     ReadBool(value, "frameRandomStart", emitter.frameRandomStart);
+    ReadBool(value, "frameBlend", emitter.frameBlend);
     if (!std::isfinite(emitter.frameFps) || emitter.frameFps <= 0.f) emitter.frameFps = 12.f;
     emitter.clips.clear();
     if (const auto* clips = value.Get("clips"); clips && clips->IsArray())
@@ -223,10 +281,12 @@ void WriteParticleEmitterFields(serialization::JsonWriter& w, const ParticleEmit
     w.WriteUint ("maxParticles",     c.maxParticles);
     w.WriteFloat("emitRate",         c.emitRate);
     w.WriteUint ("burstCount",       c.burstCount);
+    w.WriteUint ("burstCountMax",    c.burstCountMax);
     w.WriteFloat("particleLifetime", c.particleLifetime);
     w.WriteFloat("lifetimeRandom",   c.lifetimeRandom);
     w.WriteFloat("emitterRadius",    c.emitterRadius);
     w.WriteString("spawnShape",      SpawnShapeName(c.spawnShape));
+    w.WriteVec3 ("spawnOffset",      c.spawnOffset);
     w.WriteVec3 ("boxSize",          c.boxSize);
     w.WriteFloat("torusRadius",      c.torusRadius);
     w.WriteFloat("torusTubeRadius",  c.torusTubeRadius);
@@ -236,12 +296,50 @@ void WriteParticleEmitterFields(serialization::JsonWriter& w, const ParticleEmit
     w.WriteVec3 ("velocityRandom",   c.velocityRandom);
     w.WriteVec3 ("gravity",          c.gravity);
     w.WriteFloat("drag",             c.drag);
+    w.WriteFloat("noiseStrength",    c.noiseStrength);
+    w.WriteFloat("noiseFrequency",   c.noiseFrequency);
+    w.WriteFloat("noiseScroll",      c.noiseScroll);
+    w.WriteFloat("startSize",        c.startSize);
     WriteCurve(w, "sizeOverLifetime", c.sizeOverLifetime);
     WriteGradient(w, "colorOverLifetime", c.colorOverLifetime);
     WriteCurve(w, "alphaOverLifetime", c.alphaOverLifetime);
     WriteCurve(w, "speedOverLifetime", c.speedOverLifetime);
     w.WriteFloat("intensity",        c.intensity);
-    w.WriteString("blendMode",       c.blendMode == ParticleBlendMode::Additive ? "additive" : "alpha");
+    w.WriteString("blendMode",       BlendModeName(c.blendMode));
+    w.WriteFloat("sizeRandom",       c.sizeRandom);
+    w.WriteVec3 ("tint",             c.tint);
+    w.WriteVec3 ("colorVariation",   c.colorVariation);
+    w.WriteString("alignment",       AlignmentName(c.alignment));
+    w.WriteFloat("startRotation",    c.startRotation);
+    w.WriteFloat("rotationRandom",   c.rotationRandom);
+    w.WriteFloat("rotationSpeed",    c.rotationSpeed);
+    w.WriteFloat("rotationSpeedRandom", c.rotationSpeedRandom);
+    w.WriteFloat("velocityStretch",  c.velocityStretch);
+    w.WriteBool ("localSpace",       c.localSpace);
+    w.WriteFloat("softDistance",     c.softDistance);
+    w.WriteBool ("lit",              c.lit);
+    w.WriteString("renderMode",      RenderModeName(c.renderMode));
+    w.BeginArray("models");
+    for (const ParticleModel& model : c.models)
+    {
+        w.BeginObject();
+        w.WriteString("path", model.path);
+        w.WriteFloat("weight", model.weight);
+        w.EndObject();
+    }
+    w.EndArray();
+    w.WriteBool ("tumble",           c.tumble);
+    w.WriteFloat("startDelay",       c.startDelay);
+    w.WriteString("materialPath",    c.materialPath);
+    w.BeginArray("materialValues");
+    for (const ParticleMaterialValue& value : c.materialValues)
+    {
+        w.BeginObject();
+        w.WriteString("name", value.name);
+        w.WriteFloat("value", value.value);
+        w.EndObject();
+    }
+    w.EndArray();
     w.WriteString("texturePath",     c.texturePath);
     w.WriteUint ("flipbookColumns",  c.flipbookColumns);
     w.WriteUint ("flipbookRows",     c.flipbookRows);
@@ -251,6 +349,7 @@ void WriteParticleEmitterFields(serialization::JsonWriter& w, const ParticleEmit
     w.WriteFloat("frameFps", c.frameFps);
     w.WriteBool("frameLoop", c.frameLoop);
     w.WriteBool("frameRandomStart", c.frameRandomStart);
+    w.WriteBool("frameBlend", c.frameBlend);
     if (!c.clips.empty())
     {
         w.BeginArray("clips");
@@ -300,10 +399,12 @@ void ReadParticleEmitterFields(const serialization::JsonValue& v, ParticleEmitte
     ReadUint (v, "maxParticles",     c.maxParticles);
     ReadFloat(v, "emitRate",         c.emitRate);
     ReadUint (v, "burstCount",       c.burstCount);
+    ReadUint (v, "burstCountMax",    c.burstCountMax);
     ReadFloat(v, "particleLifetime", c.particleLifetime);
     ReadFloat(v, "lifetimeRandom",   c.lifetimeRandom);
     ReadFloat(v, "emitterRadius",    c.emitterRadius);
     c.spawnShape = ReadSpawnShape(v);
+    ReadVec3 (v, "spawnOffset",      c.spawnOffset);
     ReadVec3 (v, "boxSize",          c.boxSize);
     ReadFloat(v, "torusRadius",      c.torusRadius);
     ReadFloat(v, "torusTubeRadius",  c.torusTubeRadius);
@@ -313,14 +414,29 @@ void ReadParticleEmitterFields(const serialization::JsonValue& v, ParticleEmitte
     ReadVec3 (v, "velocityRandom",   c.velocityRandom);
     ReadVec3 (v, "gravity",          c.gravity);
     ReadFloat(v, "drag",             c.drag);
-    // Older files keep a start and an end value: they become a curve with two points.
-    if (!ReadCurve(v, "sizeOverLifetime", c.sizeOverLifetime) && (v.Get("startSize") || v.Get("endSize")))
+    ReadFinite(v, "noiseStrength",   c.noiseStrength, 0.f, 1000.f);
+    ReadFinite(v, "noiseFrequency",  c.noiseFrequency, 0.f, 100.f);
+    ReadFinite(v, "noiseScroll",     c.noiseScroll, 0.f, 100.f);
+    // Older files keep the size in meters: a start and an end value, or a curve without startSize.
+    if (ReadCurve(v, "sizeOverLifetime", c.sizeOverLifetime))
     {
-        float start = EvaluateParticleCurve(c.sizeOverLifetime, 0.f, 0.f);
-        float end = EvaluateParticleCurve(c.sizeOverLifetime, 1.f, 0.f);
+        if (v.Get("startSize"))
+            ReadFinite(v, "startSize", c.startSize, 0.f, 100000.f);
+        else
+        {
+            c.startSize = 1.f;
+            NormalizeParticleSize(c);
+        }
+    }
+    else if (v.Get("startSize") || v.Get("endSize"))
+    {
+        float start = c.startSize * EvaluateParticleCurve(c.sizeOverLifetime, 0.f, 0.f);
+        float end = c.startSize * EvaluateParticleCurve(c.sizeOverLifetime, 1.f, 0.f);
         ReadFloat(v, "startSize", start);
         ReadFloat(v, "endSize", end);
+        c.startSize = 1.f;
         c.sizeOverLifetime = {{0.f, start}, {1.f, end}};
+        NormalizeParticleSize(c);
     }
     if (!ReadGradient(v, "colorOverLifetime", c.colorOverLifetime, &c.alphaOverLifetime) &&
         (v.Get("startColor") || v.Get("startAlpha") || v.Get("endColor") || v.Get("endAlpha")))
@@ -338,7 +454,71 @@ void ReadParticleEmitterFields(const serialization::JsonValue& v, ParticleEmitte
     (void)ReadCurve(v, "speedOverLifetime", c.speedOverLifetime);
     ReadFloat(v, "intensity",        c.intensity);
     if (const auto* n = v.Get("blendMode"); n && n->IsString())
-        c.blendMode = n->AsString() == "additive" ? ParticleBlendMode::Additive : ParticleBlendMode::Alpha;
+        c.blendMode = ReadBlendMode(n->AsString());
+    // Absent in older files: the defaults look as before.
+    constexpr float kMaxAngle = 36000.f;
+    ReadFinite(v, "sizeRandom",      c.sizeRandom, 0.f, 1.f);
+    for (const auto& [key, color] : {std::pair{"tint", &c.tint}, std::pair{"colorVariation", &c.colorVariation}})
+    {
+        math::Vec3 read = *color;
+        ReadVec3(v, key, read);
+        if (std::isfinite(read.x) && std::isfinite(read.y) && std::isfinite(read.z))
+            *color = read;
+    }
+    if (const auto* n = v.Get("alignment"); n && n->IsString())
+        c.alignment = ReadAlignment(n->AsString());
+    ReadFinite(v, "startRotation",   c.startRotation, -kMaxAngle, kMaxAngle);
+    ReadFinite(v, "rotationRandom",  c.rotationRandom, 0.f, kMaxAngle);
+    ReadFinite(v, "rotationSpeed",   c.rotationSpeed, -kMaxAngle, kMaxAngle);
+    ReadFinite(v, "rotationSpeedRandom", c.rotationSpeedRandom, 0.f, kMaxAngle);
+    ReadFinite(v, "velocityStretch", c.velocityStretch, 0.f, 10.f);
+    ReadBool (v, "localSpace",       c.localSpace);
+    ReadFinite(v, "softDistance",    c.softDistance, 0.f, 1000.f);
+    ReadFinite(v, "startDelay",      c.startDelay, 0.f, 600.f);
+    ReadBool (v, "lit",              c.lit);
+    if (const auto* n = v.Get("renderMode"); n && n->IsString())
+        c.renderMode = ReadRenderMode(n->AsString());
+    c.models.clear();
+    if (const auto* models = v.Get("models"); models && models->IsArray())
+    {
+        for (const auto& source : models->arrayVal)
+        {
+            const auto* path = source.IsObject() ? source.Get("path") : nullptr;
+            if (!path || !path->IsString())
+                continue;
+            ParticleModel model;
+            model.path = path->AsString();
+            ReadFinite(source, "weight", model.weight, 0.f, kMaxParticleModelWeight);
+            c.models.push_back(std::move(model));
+        }
+    }
+    else if (const auto* n = v.Get("modelPath"); n && n->IsString() && !n->AsString().empty())   // older files: one model
+        c.models.push_back({n->AsString()});
+    // Older files: "sphere" was a mode of its own. Models chosen besides it were
+    // not shown; they stay in the list with weight 0.
+    if (const auto* n = v.Get("renderMode"); n && n->IsString() && n->AsString() == "sphere")
+    {
+        for (ParticleModel& model : c.models)
+            model.weight = 0.f;
+        c.models.insert(c.models.begin(), ParticleModel{kParticleSphereModel});
+    }
+    ReadBool (v, "tumble",           c.tumble);
+    if (const auto* n = v.Get("materialPath"); n && n->IsString())
+        c.materialPath = n->AsString();
+    if (const auto* values = v.Get("materialValues"); values && values->IsArray())
+    {
+        c.materialValues.clear();
+        for (const auto& source : values->arrayVal)
+        {
+            const auto* name = source.IsObject() ? source.Get("name") : nullptr;
+            ParticleMaterialValue value{{}, std::numeric_limits<float>::quiet_NaN()};
+            if (name && name->IsString())
+                value.name = name->AsString();
+            ReadFloat(source, "value", value.value);
+            if (!value.name.empty() && std::isfinite(value.value))
+                c.materialValues.push_back(std::move(value));
+        }
+    }
     if (const auto* n = v.Get("texturePath"); n && n->IsString())
         c.texturePath = n->AsString();
     ReadUint (v, "flipbookColumns",  c.flipbookColumns);

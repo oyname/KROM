@@ -892,6 +892,19 @@ float4 main(PSInput IN) : SV_TARGET
             bool initialized = false;
         };
 
+        // Settings of one view: an isolated preview keeps the look of the project, but
+        // not the exposure of the scene (RenderView::useSceneExposure).
+        [[nodiscard]] TonemapSettings ViewTonemapSettings(const TonemapSettings* shared, bool sceneExposure)
+        {
+            TonemapSettings settings = shared ? *shared : TonemapSettings{};
+            if (!sceneExposure)
+            {
+                settings.exposureMode = ExposureMode::Fixed;
+                settings.exposureEv = 0.0f;
+            }
+            return settings;
+        }
+
         // Same exposure as the tonemap pass. The automatic exposure is read from the
         // state buffer written last frame (the adaptation runs right before the tonemap).
         // All three bloom passes share one constant buffer, so they must build the same
@@ -1398,7 +1411,7 @@ float4 main(PSInput IN) : SV_TARGET
                     }
                 }
                 // Auto-exposure runs before the built-in tonemap draw (bakes bring their own).
-                if (AutoExposureWanted() && buildDevice && viewAutoExposure
+                if (AutoExposureWanted() && context.useSceneExposure && buildDevice && viewAutoExposure
                     && !context.externalCallbacks.Has(StandardFrameExecutors::Tonemap)
                     && context.defaultTonemapMaterial.IsValid() && context.tonemapMaterialSystem)
                 {
@@ -2176,6 +2189,54 @@ float4 main(PSInput IN) : SV_TARGET
                         });
                 }
 
+                // The particle add-on draws itself; it only finds the inputs of the
+                // scene bound (frame block, lights, shadow map, sky, probes).
+                if (const FramePipelinePassCallback* particles = context.externalCallbacks.Find(StandardFrameExecutors::Particles))
+                {
+                    callbacks.Register(StandardFrameExecutors::Particles,
+                        [runtime, pipelineState, draw = *particles](const rendergraph::RGExecContext& execCtx)
+                        {
+                            rendergraph::RGExecContext ctx = execCtx;
+                            if (runtime && runtime->material.shaderRuntime && runtime->resources.perFrameCB.IsValid() && ctx.cmd)
+                            {
+                                ctx.cmd->SetConstantBuffer(CBSlots::PerFrame, runtime->resources.perFrameCB,
+                                                           ShaderStageMask::Vertex | ShaderStageMask::Fragment);
+                                ctx.sceneInputs.frameConstants = true;
+                                if (pipelineState->resources.shadowMap != rendergraph::RG_INVALID_RESOURCE)
+                                {
+                                    const TextureHandle shadow = ctx.GetTexture(pipelineState->resources.shadowMap);
+                                    ctx.cmd->SetShaderResource(TexSlots::ShadowMap, shadow, ShaderStageMask::Fragment);
+                                    ctx.sceneInputs.shadowMap = shadow.IsValid();
+                                }
+                                const EnvironmentRuntimeState& environment = runtime->material.shaderRuntime->GetEnvironmentState();
+                                if (environment.active && environment.irradiance.IsValid())
+                                {
+                                    ctx.cmd->SetShaderResource(TexSlots::IBLIrradiance, environment.irradiance, ShaderStageMask::Fragment);
+                                    ctx.sceneInputs.environment = true;
+                                    ctx.sceneInputs.environmentSpecular = environment.prefiltered;
+                                }
+                                if (const auto* scene = runtime->scene.frameData.GetFrameData<ForwardSceneBindings>())
+                                    for (uint32_t i = 0u; i < scene->textureCount; ++i)
+                                        ctx.cmd->SetShaderResource(scene->textures[i].slot, scene->textures[i].texture,
+                                                                   ShaderStageMask::Fragment);
+                                const auto& tiles = pipelineState->forwardPlusBuffers;
+                                if (tiles[0].IsValid() && tiles[1].IsValid() && tiles[2].IsValid())
+                                {
+                                    ctx.cmd->SetShaderResource(BufSRVSlots::LightBuffer, tiles[0], ShaderStageMask::Fragment);
+                                    ctx.cmd->SetShaderResource(BufSRVSlots::TileHeaders, tiles[1], ShaderStageMask::Fragment);
+                                    ctx.cmd->SetShaderResource(BufSRVSlots::LightIndices, tiles[2], ShaderStageMask::Fragment);
+                                    if (const auto* inputs = runtime->scene.frameData.GetFrameData<SceneLightingBindings>())
+                                        inputs->gpu.Bind(*ctx.cmd);
+                                    ctx.sceneInputs.lightTiles = true;
+                                }
+                                if (ctx.device && pipelineState->resources.hdrSceneColor != rendergraph::RG_INVALID_RESOURCE)
+                                    if (const RenderTargetHandle scene = ctx.GetRenderTarget(pipelineState->resources.hdrSceneColor); scene.IsValid())
+                                        ctx.sceneInputs.depth = ctx.device->GetRenderTargetDepthTexture(scene);
+                            }
+                            draw(ctx);
+                        });
+                }
+
                 if (msaaSamples > 1u && !callbacks.Has(StandardFrameRecipeBuilder::kMsaaResolveExecutor))
                 {
                     auto resolveResources = m_resolveResources;
@@ -2253,7 +2314,7 @@ float4 main(PSInput IN) : SV_TARGET
                         auto autoExposureResources = params.autoExposureEnabled ? viewAutoExposure
                                                                                 : std::shared_ptr<AutoExposureGpuResources>{};
                         callbacks.Register(executor,
-                            [state, bloomResources, tonemapSettings, autoExposureResources, bloomBase, pipeline, source,
+                            [state, bloomResources, tonemapSettings, sceneExposure = context.useSceneExposure, autoExposureResources, bloomBase, pipeline, source,
                              bindsExposure](const rendergraph::RGExecContext& execCtx)
                             {
                                 if (!execCtx.cmd || !execCtx.device || !state->ready || !bloomResources ||
@@ -2271,7 +2332,7 @@ float4 main(PSInput IN) : SV_TARGET
                                 if (!sourceTex.IsValid())
                                     return;
 
-                                const TonemapSettings settings = tonemapSettings ? *tonemapSettings : TonemapSettings{};
+                                const TonemapSettings settings = ViewTonemapSettings(tonemapSettings.get(), sceneExposure);
                                 const BloomGpuConstants constants = BuildBloomGpuConstants(bloomBase, settings,
                                     autoExposureResources && autoExposureResources->ready);
                                 const bool readsAutoExposure = bindsExposure && constants.autoExposure > 0.5f;
@@ -2316,7 +2377,7 @@ float4 main(PSInput IN) : SV_TARGET
                     };
                     callbacks.Register(StandardFrameExecutors::Tonemap,
                         [state, runtimeTonemap, bloomResources, bloomConstants, tonemapResources, tonemapSettings,
-                         autoExposureResources](const rendergraph::RGExecContext& execCtx)
+                         sceneExposure = context.useSceneExposure, autoExposureResources](const rendergraph::RGExecContext& execCtx)
                         {
                             if (!execCtx.cmd || !state->ready)
                                 return;
@@ -2351,7 +2412,7 @@ float4 main(PSInput IN) : SV_TARGET
                             // Settings are read every frame: the owner may change them at any time.
                             TonemapPassConstants tonemapConstants{};
                             tonemapConstants.bloom = bloomConstants;
-                            const TonemapSettings settings = tonemapSettings ? *tonemapSettings : TonemapSettings{};
+                            const TonemapSettings settings = ViewTonemapSettings(tonemapSettings.get(), sceneExposure);
                             if (settings.bloomIntensity >= 0.0f)
                                 tonemapConstants.bloom.intensity = settings.bloomIntensity;
                             if (!bloomAvailable)
@@ -2415,11 +2476,11 @@ float4 main(PSInput IN) : SV_TARGET
                     const uint32_t width = params.viewportWidth;
                     const uint32_t height = params.viewportHeight;
                     callbacks.Register(StandardFrameExecutors::AutoExposure,
-                        [state, aeResources, tonemapSettings, status, publishStatus, width, height](const rendergraph::RGExecContext& execCtx)
+                        [state, aeResources, tonemapSettings, sceneExposure = context.useSceneExposure, status, publishStatus, width, height](const rendergraph::RGExecContext& execCtx)
                         {
                             if (!execCtx.cmd || !execCtx.device || !state->ready || !aeResources || !aeResources->ready)
                                 return;
-                            const TonemapSettings settings = tonemapSettings ? *tonemapSettings : TonemapSettings{};
+                            const TonemapSettings settings = ViewTonemapSettings(tonemapSettings.get(), sceneExposure);
                             if (settings.exposureMode != ExposureMode::Auto)
                                 return;
                             const rendergraph::RGResourceID srcId =

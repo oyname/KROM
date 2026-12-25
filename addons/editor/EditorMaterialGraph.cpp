@@ -203,6 +203,10 @@ const char* NodeLabel(MaterialNodeType type)
     case MaterialNodeType::Position: return Translate("material.graph_position");
     case MaterialNodeType::Vector2: return Translate("material.graph_vector2");
     case MaterialNodeType::Parameter: return Translate("material.graph_parameter");
+    case MaterialNodeType::ParticleColor: return Translate("material.graph_particle_color");
+    case MaterialNodeType::ParticleAge: return Translate("material.graph_particle_age");
+    case MaterialNodeType::ParticleRandom: return Translate("material.graph_particle_random");
+    case MaterialNodeType::Opacity: return Translate("material.graph_opacity");
     default: return Translate("material.graph_math");
     }
 }
@@ -710,7 +714,8 @@ bool DrawMaterialGraph(EditorFrameContext& ctx, MaterialAsset& asset,
                 (IsMath(node.type) && InputCount(node.type) == 1 && node.type != MaterialNodeType::Remap);
             const float height = step * (oneInputRow || node.type == MaterialNodeType::Parameter ||
                                          node.type == MaterialNodeType::Position ? 3.15f
-                : IsMath(node.type) || node.type == MaterialNodeType::Mix || node.type == MaterialNodeType::NormalBlend ? 4.15f
+                : IsMath(node.type) || node.type == MaterialNodeType::Mix || node.type == MaterialNodeType::NormalBlend ||
+                  node.type == MaterialNodeType::Opacity ? 4.15f
                 : node.type == MaterialNodeType::Texture ? (custom ? 2.9f : 5.85f) : 2.15f);
             cardHovered |= ImGui::IsMouseHoveringRect(At(pos, -Z(5.f), 0.f), At(pos, kNodeWidth + Z(5.f), height));
             DrawFrame(pos, height);
@@ -807,6 +812,13 @@ bool DrawMaterialGraph(EditorFrameContext& ctx, MaterialAsset& asset,
                 }
                 else if (node.type == MaterialNodeType::Time)
                     changed = ImGui::DragFloat(Translate("material.graph_speed"), &node.value.x, 0.01f) || changed;
+                else if (node.type == MaterialNodeType::ParticleColor || node.type == MaterialNodeType::ParticleAge ||
+                         node.type == MaterialNodeType::ParticleRandom)
+                {
+                    ImGui::TextDisabled("%s", node.type == MaterialNodeType::ParticleColor ? "RGB" : "0 – 1");
+                    ImGui::SetItemTooltip("%s", Translate(node.type == MaterialNodeType::ParticleColor ? "material.graph_particle_color_tip"
+                        : node.type == MaterialNodeType::ParticleAge ? "material.graph_particle_age_tip" : "material.graph_particle_random_tip"));
+                }
                 else if (node.type == MaterialNodeType::UV)
                 {
                     changed = ImGui::DragFloat2("##tiling", &node.value.x, 0.01f) || changed;
@@ -891,9 +903,11 @@ bool DrawMaterialGraph(EditorFrameContext& ctx, MaterialAsset& asset,
                         continue;
                     }
                     const bool mask = i == 2;
-                    const char* name = mask ? Translate("material.graph_mix_factor") : i == 0 ? "A" : "B";
+                    const bool opacity = node.type == MaterialNodeType::Opacity;
+                    const char* name = mask ? Translate("material.graph_mix_factor")
+                        : opacity ? Translate(i == 0 ? "material.graph_color" : "material.graph_opacity") : i == 0 ? "A" : "B";
                     ImGui::SetCursorScreenPos(field);
-                    ImGui::SetNextItemWidth(kNodeWidth - 5.f * kInset - (mask ? Z(32.f) : 0.f));
+                    ImGui::SetNextItemWidth(kNodeWidth - 5.f * kInset - (mask ? Z(32.f) : opacity ? Z(48.f) : 0.f));
                     auto* source = graph.Find(input);
                     if (mask && source && source->type != MaterialNodeType::Value && source->type != MaterialNodeType::Color)
                         ImGui::TextDisabled("%s", Translate("material.graph_driven"));
@@ -1070,6 +1084,7 @@ bool DrawMaterialGraph(EditorFrameContext& ctx, MaterialAsset& asset,
                 MaterialNodeType::Texture, MaterialNodeType::Value, MaterialNodeType::Color, MaterialNodeType::Multiply,
                 MaterialNodeType::Mix, MaterialNodeType::Separate, MaterialNodeType::Time, MaterialNodeType::Parameter,
                 MaterialNodeType::UV, MaterialNodeType::Position, MaterialNodeType::Vector2, MaterialNodeType::NormalBlend,
+                MaterialNodeType::Opacity, MaterialNodeType::ParticleColor, MaterialNodeType::ParticleAge, MaterialNodeType::ParticleRandom,
             };
             const char* labels[IM_ARRAYSIZE(types)];
             for (int i = 0; i < IM_ARRAYSIZE(types); ++i)

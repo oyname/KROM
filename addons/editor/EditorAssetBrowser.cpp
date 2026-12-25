@@ -1577,6 +1577,43 @@ std::filesystem::path AcceptModelAssetDrop(const EditorFrameContext& ctx)
     return dropped ? path : std::filesystem::path{};
 }
 
+std::vector<std::filesystem::path> FindModelFiles(const std::filesystem::path& folder)
+{
+    std::vector<std::filesystem::path> files;
+    std::error_code ec;
+    for (std::filesystem::recursive_directory_iterator it(folder, std::filesystem::directory_options::skip_permission_denied, ec), end;
+         !ec && it != end; it.increment(ec))
+    {
+        std::error_code ignored;
+        if (it->is_regular_file(ignored) && IsSupportedModel(it->path()) && !IsEditorInternalAsset(it->path()))
+            files.push_back(it->path());
+    }
+    std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) {
+        const auto lower = [](std::string name) {
+            std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            return name;
+        };
+        const std::string nameA = lower(PathToUtf8(a.filename())), nameB = lower(PathToUtf8(b.filename()));
+        return nameA != nameB ? nameA < nameB : a < b;
+    });
+    return files;
+}
+
+std::vector<std::filesystem::path> AcceptModelAssetsDrop(const EditorFrameContext& ctx)
+{
+    if (const auto file = AcceptModelAssetDrop(ctx); !file.empty())
+        return {file};
+    std::vector<std::filesystem::path> files;
+    if (const ImGuiPayload* active = ImGui::GetDragDropPayload();
+        active && active->IsDataType("KROM_MOVE_DIR") && ImGui::BeginDragDropTarget())
+    {
+        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("KROM_MOVE_DIR"))
+            files = FindModelFiles(ResolveAssetPayloadPath(ctx, static_cast<const char*>(payload->Data)));
+        ImGui::EndDragDropTarget();
+    }
+    return files;
+}
+
 bool IsParticleEffectPrefabJson(const std::string& json)
 {
     std::string error;

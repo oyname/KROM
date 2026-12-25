@@ -1,0 +1,514 @@
+
+{
+  "type": "KromPrefab",
+  "version": 2,
+  "name": "firestrike_explosion",
+  "rootIndex": 0,
+  "records": [
+    {
+      "id": "pe-fce273a056504bfa",
+      "sourceGuid": "",
+      "name": "firestrike_explosion",
+      "parentIndex": -1,
+      "localPosition": [0, 0, 0],
+      "localRotation": [0, 0, 0, 1],
+      "localScale": [1, 1, 1],
+      "inheritParentScale": true,
+      "meshVisible": true,
+      "castShadows": true,
+      "receiveShadows": true,
+      "layerMask": 1,
+      "materialSubmeshIndex": 0,
+      "active": true,
+      "visible": true,
+      "addBounds": false,
+      "addObb": false,
+      "playAnimation": false,
+      "loopAnimation": true
+    },
+    {
+      "id": "pe-f489e5078204135b",
+      "sourceGuid": "",
+      "name": "Blitz",
+      "parentIndex": 0,
+      "localPosition": [0, 0.5, 0],
+      "localRotation": [0, 0, 0, 1],
+      "localScale": [1, 1, 1],
+      "inheritParentScale": true,
+      "meshVisible": true,
+      "castShadows": true,
+      "receiveShadows": true,
+      "layerMask": 1,
+      "materialSubmeshIndex": 0,
+      "active": true,
+      "visible": true,
+      "addBounds": false,
+      "addObb": false,
+      "playAnimation": false,
+      "loopAnimation": true,
+      "particleEmitter": {
+        "maxParticles": 6,
+        "emitRate": 0,
+        "burstCount": 6,
+        "particleLifetime": 0.15,
+        "lifetimeRandom": 0.3,
+        "emitterRadius": 0.3,
+        "spawnShape": "sphere",
+        "spawnOffset": [0, 0, 0],
+        "boxSize": [1, 1, 1],
+        "torusRadius": 1,
+        "torusTubeRadius": 0.25,
+        "planeWidth": 1,
+        "planeDepth": 1,
+        "initialVelocity": [0, 0, 0],
+        "velocityRandom": [1, 1, 1],
+        "gravity": [0, 0, 0],
+        "drag": 0,
+        "noiseStrength": 0,
+        "noiseFrequency": 0.5,
+        "noiseScroll": 0.5,
+        "sizeOverLifetime": [
+          {
+            "time": 0,
+            "value": 1.2
+          },
+          {
+            "time": 1,
+            "value": 2.5
+          }
+        ],
+        "colorOverLifetime": [
+          {
+            "time": 0,
+            "color": [1, 0.9, 0.6]
+          },
+          {
+            "time": 1,
+            "color": [1, 0.5, 0.1]
+          }
+        ],
+        "alphaOverLifetime": [
+          {
+            "time": 0,
+            "value": 1
+          },
+          {
+            "time": 1,
+            "value": 0
+          }
+        ],
+        "speedOverLifetime": [
+          {
+            "time": 0,
+            "value": 1
+          },
+          {
+            "time": 1,
+            "value": 1
+          }
+        ],
+        "intensity": 1.5,
+        "blendMode": "additive",
+        "sizeRandom": 0,
+        "colorVariation": [1, 1, 1],
+        "startRotation": 0,
+        "rotationRandom": 180,
+        "rotationSpeed": 0,
+        "rotationSpeedRandom": 0,
+        "velocityStretch": 0,
+        "localSpace": false,
+        "softDistance": 0.5,
+        "lit": false,
+        "renderMode": "image",
+        "models": [
+        ],
+        "tumble": false,
+        "startDelay": 0,
+        "materialPath": "",
+        "texturePath": "",
+        "flipbookColumns": 1,
+        "flipbookRows": 1,
+        "frameAnimation": "overLifetime",
+        "frameFirst": 0,
+        "frameLast": 4294967295,
+        "frameFps": 12,
+        "frameLoop": true,
+        "frameRandomStart": false,
+        "frameBlend": false,
+        "collideWithFloor": false,
+        "floorHeight": 0,
+        "floorRelative": true,
+        "bounce": 0.4,
+        "floorFriction": 0.2,
+        "dieOnFloor": false,
+        "looping": false,
+        "duration": 0.1,
+        "playing": true,
+        "prewarm": false
+      }
+    },
+    {
+      "id": "pe-ba05c938627a8eeb",
+      "sourceGuid": "",
+      "name": "Feuerball",
+      "parentIndex": 0,
+      "localPosition": [0, 0.5, 0],
+      "localRotation": [0, 0, 0, 1],
+      "localScale": [1, 1, 1],
+      "inheritParentScale": true,
+      "meshVisible": true,
+      "castShadows": true,
+      "receiveShadows": true,
+      "layerMask": 1,
+      "materialSubmeshIndex": 0,
+      "active": true,
+      "visible": true,
+      "addBounds": false,
+      "addObb": false,
+      "playAnimation": false,
+      "loopAnimation": true,
+      "particleEmitter": {
+        "maxParticles": 2,
+        "emitRate": 0,
+        "burstCount": 2,
+        "particleLifetime": 1.4,
+        "lifetimeRandom": 0.15,
+        "emitterRadius": 0.35,
+        "spawnShape": "sphere",
+        "spawnOffset": [0, 0, 0],
+        "boxSize": [1, 1, 1],
+        "torusRadius": 1,
+        "torusTubeRadius": 0.25,
+        "planeWidth": 1,
+        "planeDepth": 1,
+        "initialVelocity": [0, 0.4, 0],
+        "velocityRandom": [0.4, 0.3, 0.4],
+        "gravity": [0, 0.3, 0],
+        "drag": 2.5,
+        "noiseStrength": 0,
+        "noiseFrequency": 0.5,
+        "noiseScroll": 0.5,
+        "sizeOverLifetime": [
+          {
+            "time": 0,
+            "value": 3
+          },
+          {
+            "time": 1,
+            "value": 4
+          }
+        ],
+        "colorOverLifetime": [
+          {
+            "time": 0,
+            "color": [1, 1, 1]
+          }
+        ],
+        "alphaOverLifetime": [
+          {
+            "time": 0,
+            "value": 1
+          },
+          {
+            "time": 1,
+            "value": 1
+          }
+        ],
+        "speedOverLifetime": [
+          {
+            "time": 0,
+            "value": 1
+          },
+          {
+            "time": 1,
+            "value": 1
+          }
+        ],
+        "intensity": 0.6,
+        "blendMode": "alpha",
+        "sizeRandom": 0.2,
+        "colorVariation": [1, 1, 1],
+        "startRotation": 0,
+        "rotationRandom": 180,
+        "rotationSpeed": 0,
+        "rotationSpeedRandom": 10,
+        "velocityStretch": 0,
+        "localSpace": false,
+        "softDistance": 0.5,
+        "lit": false,
+        "renderMode": "image",
+        "models": [
+        ],
+        "tumble": false,
+        "startDelay": 0,
+        "materialPath": "PartikelPruef/bildfolge.mat",
+        "texturePath": "PartikelPruef/feuerball_8x4.png",
+        "flipbookColumns": 8,
+        "flipbookRows": 4,
+        "frameAnimation": "overLifetime",
+        "frameFirst": 0,
+        "frameLast": 4294967295,
+        "frameFps": 12,
+        "frameLoop": true,
+        "frameRandomStart": false,
+        "frameBlend": true,
+        "collideWithFloor": false,
+        "floorHeight": 0,
+        "floorRelative": true,
+        "bounce": 0.4,
+        "floorFriction": 0.2,
+        "dieOnFloor": false,
+        "looping": false,
+        "duration": 0.1,
+        "playing": true,
+        "prewarm": false
+      }
+    },
+    {
+      "id": "pe-de0a44fdd3c4f66a",
+      "sourceGuid": "",
+      "name": "Rauch",
+      "parentIndex": 0,
+      "localPosition": [0, 0.5, 0],
+      "localRotation": [0, 0, 0, 1],
+      "localScale": [1, 1, 1],
+      "inheritParentScale": true,
+      "meshVisible": true,
+      "castShadows": true,
+      "receiveShadows": true,
+      "layerMask": 1,
+      "materialSubmeshIndex": 0,
+      "active": true,
+      "visible": true,
+      "addBounds": false,
+      "addObb": false,
+      "playAnimation": false,
+      "loopAnimation": true,
+      "particleEmitter": {
+        "maxParticles": 8,
+        "emitRate": 0,
+        "burstCount": 8,
+        "particleLifetime": 3.5,
+        "lifetimeRandom": 0.2,
+        "emitterRadius": 0.6,
+        "spawnShape": "sphere",
+        "spawnOffset": [0, 0, 0],
+        "boxSize": [1, 1, 1],
+        "torusRadius": 1,
+        "torusTubeRadius": 0.25,
+        "planeWidth": 1,
+        "planeDepth": 1,
+        "initialVelocity": [0, 0.9, 0],
+        "velocityRandom": [0.8, 0.4, 0.8],
+        "gravity": [0, 0.2, 0],
+        "drag": 0.8,
+        "noiseStrength": 0,
+        "noiseFrequency": 0.5,
+        "noiseScroll": 0.5,
+        "sizeOverLifetime": [
+          {
+            "time": 0,
+            "value": 2.5
+          },
+          {
+            "time": 1,
+            "value": 4.5
+          }
+        ],
+        "colorOverLifetime": [
+          {
+            "time": 0,
+            "color": [1, 1, 1]
+          }
+        ],
+        "alphaOverLifetime": [
+          {
+            "time": 0,
+            "value": 0
+          },
+          {
+            "time": 0.15,
+            "value": 0.7
+          },
+          {
+            "time": 0.5,
+            "value": 0.5
+          },
+          {
+            "time": 1,
+            "value": 0
+          }
+        ],
+        "speedOverLifetime": [
+          {
+            "time": 0,
+            "value": 1
+          },
+          {
+            "time": 1,
+            "value": 1
+          }
+        ],
+        "intensity": 0.8,
+        "blendMode": "alpha",
+        "sizeRandom": 0.25,
+        "colorVariation": [0.7, 0.7, 0.7],
+        "startRotation": 0,
+        "rotationRandom": 180,
+        "rotationSpeed": 0,
+        "rotationSpeedRandom": 12,
+        "velocityStretch": 0,
+        "localSpace": false,
+        "softDistance": 0.6,
+        "lit": true,
+        "renderMode": "image",
+        "models": [
+        ],
+        "tumble": false,
+        "startDelay": 0,
+        "materialPath": "PartikelPruef/bildfolge.mat",
+        "texturePath": "PartikelPruef/rauch_8x4.png",
+        "flipbookColumns": 8,
+        "flipbookRows": 4,
+        "frameAnimation": "overLifetime",
+        "frameFirst": 0,
+        "frameLast": 4294967295,
+        "frameFps": 12,
+        "frameLoop": true,
+        "frameRandomStart": false,
+        "frameBlend": true,
+        "collideWithFloor": false,
+        "floorHeight": 0,
+        "floorRelative": true,
+        "bounce": 0.4,
+        "floorFriction": 0.2,
+        "dieOnFloor": false,
+        "looping": false,
+        "duration": 0.1,
+        "playing": true,
+        "prewarm": false
+      }
+    },
+    {
+      "id": "pe-1b7ceca2b4f7aea6",
+      "sourceGuid": "",
+      "name": "Funken",
+      "parentIndex": 0,
+      "localPosition": [0, 0.5, 0],
+      "localRotation": [0, 0, 0, 1],
+      "localScale": [1, 1, 1],
+      "inheritParentScale": true,
+      "meshVisible": true,
+      "castShadows": true,
+      "receiveShadows": true,
+      "layerMask": 1,
+      "materialSubmeshIndex": 0,
+      "active": true,
+      "visible": true,
+      "addBounds": false,
+      "addObb": false,
+      "playAnimation": false,
+      "loopAnimation": true,
+      "particleEmitter": {
+        "maxParticles": 80,
+        "emitRate": 0,
+        "burstCount": 80,
+        "particleLifetime": 1.2,
+        "lifetimeRandom": 0.3,
+        "emitterRadius": 0.2,
+        "spawnShape": "sphere",
+        "spawnOffset": [0, 0, 0],
+        "boxSize": [1, 1, 1],
+        "torusRadius": 1,
+        "torusTubeRadius": 0.25,
+        "planeWidth": 1,
+        "planeDepth": 1,
+        "initialVelocity": [0, 0, 0],
+        "velocityRandom": [7, 7, 7],
+        "gravity": [0, -9.81, 0],
+        "drag": 0.5,
+        "noiseStrength": 0,
+        "noiseFrequency": 0.5,
+        "noiseScroll": 0.5,
+        "sizeOverLifetime": [
+          {
+            "time": 0,
+            "value": 0.06
+          },
+          {
+            "time": 1,
+            "value": 0
+          }
+        ],
+        "colorOverLifetime": [
+          {
+            "time": 0,
+            "color": [1, 0.8, 0.4]
+          },
+          {
+            "time": 1,
+            "color": [1, 0.3, 0]
+          }
+        ],
+        "alphaOverLifetime": [
+          {
+            "time": 0,
+            "value": 1
+          },
+          {
+            "time": 1,
+            "value": 0
+          }
+        ],
+        "speedOverLifetime": [
+          {
+            "time": 0,
+            "value": 1
+          },
+          {
+            "time": 1,
+            "value": 1
+          }
+        ],
+        "intensity": 5,
+        "blendMode": "additive",
+        "sizeRandom": 0.4,
+        "colorVariation": [1, 1, 1],
+        "startRotation": 0,
+        "rotationRandom": 0,
+        "rotationSpeed": 0,
+        "rotationSpeedRandom": 0,
+        "velocityStretch": 0.03,
+        "localSpace": false,
+        "softDistance": 0,
+        "lit": false,
+        "renderMode": "image",
+        "models": [
+        ],
+        "tumble": false,
+        "startDelay": 0,
+        "materialPath": "",
+        "texturePath": "",
+        "flipbookColumns": 1,
+        "flipbookRows": 1,
+        "frameAnimation": "overLifetime",
+        "frameFirst": 0,
+        "frameLast": 4294967295,
+        "frameFps": 12,
+        "frameLoop": true,
+        "frameRandomStart": false,
+        "frameBlend": false,
+        "collideWithFloor": true,
+        "floorHeight": -0.5,
+        "floorRelative": true,
+        "bounce": 0.3,
+        "floorFriction": 0.2,
+        "dieOnFloor": false,
+        "looping": false,
+        "duration": 0.1,
+        "playing": true,
+        "prewarm": false
+      }
+    }
+  ]
+}

@@ -56,6 +56,8 @@ struct RenderView
     bool enableSelectionOutline = true;
     // Screen-space reflections (SSR add-on); off for captures and previews.
     bool enableScreenSpaceReflections = true;
+    // false: neutral exposure (1) instead of the one of the scene, for isolated previews.
+    bool useSceneExposure = true;
     float meshLodErrorPixels = 0.75f; // 0 keeps the original geometry
 };
 

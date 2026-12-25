@@ -3250,14 +3250,15 @@ void FlushPendingMaterialOpen(EditorFrameContext& ctx)
     OpenMaterialAsset(ctx, pendingPath);
 }
 
-bool CreateMaterialAsset(EditorFrameContext& ctx, const std::filesystem::path& directory)
+bool CreateMaterialAsset(EditorFrameContext& ctx, const std::filesystem::path& directory,
+                         const std::string& templateName, std::filesystem::path* created)
 {
     const std::filesystem::path targetDir = directory.empty() ? AssetRoot(ctx) : directory;
     const std::filesystem::path materialPath =
         MakeUniqueFilesystemPath(targetDir, "NewMaterial", ".mat");
 
     assets::MaterialAsset asset{};
-    asset.templateName    = MaterialTemplateToken(ctx.state.newMaterialTemplate);
+    asset.templateName    = templateName.empty() ? MaterialTemplateToken(ctx.state.newMaterialTemplate) : templateName;
     asset.castShadows     = true;
     asset.doubleSided     = false;
     asset.transparent     = false;
@@ -3271,6 +3272,8 @@ bool CreateMaterialAsset(EditorFrameContext& ctx, const std::filesystem::path& d
     if (!SaveMaterialAssetFile(ctx, relativePath, asset))
         return false;
 
+    if (created)
+        *created = materialPath;
     OpenMaterialAsset(ctx, materialPath);
     ctx.state.selectedMaterialAssetDirty = false;
     return true;
@@ -3696,7 +3699,7 @@ void SelectMaterialAsset(EditorFrameContext&, const std::filesystem::path&) {}
 void OpenMaterialAsset(EditorFrameContext&, const std::filesystem::path&) {}
 void QueueOpenMaterialAsset(EditorFrameContext&, const std::filesystem::path&) {}
 void FlushPendingMaterialOpen(EditorFrameContext&) {}
-bool CreateMaterialAsset(EditorFrameContext&, const std::filesystem::path&) { return false; }
+bool CreateMaterialAsset(EditorFrameContext&, const std::filesystem::path&, const std::string&, std::filesystem::path*) { return false; }
 void ResolveMaterialAssetBindings(EditorFrameContext&, std::span<const EntityID>) {}
 bool ApplySelectedMaterialToEntity(EditorFrameContext&, EntityID) { return false; }
 bool ApplyMaterialAssetToEntity(EditorFrameContext&, EntityID, const std::filesystem::path&) { return false; }

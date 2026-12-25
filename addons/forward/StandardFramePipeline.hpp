@@ -633,6 +633,10 @@ namespace engine::renderer {
                 FrameRecipePassDesc particles = MakePass(StandardFramePassID::Particles, StandardFrameExecutorID::Particles);
                 AddAccess(particles, StandardFrameResourceID::HDRSceneColor, FrameRecipeAccessKind::WriteRenderTarget);
                 ConfigureRenderPass(particles, StandardFrameResourceID::HDRSceneColor, p.viewportWidth, p.viewportHeight);
+                // Tested against the depth, never written: soft edges read it as a texture.
+                particles.renderPass.readOnlyDepth = true;
+                if (p.shadowEnabled || p.shadowReadEnabled)
+                    AddAccess(particles, StandardFrameResourceID::ShadowMap, FrameRecipeAccessKind::ReadDepthStencil);
                 if (p.sceneCompositeEnabled)
                     UseCompositeTarget(particles);
                 recipe.passes.push_back(std::move(particles));

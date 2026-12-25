@@ -23,14 +23,19 @@ inline constexpr float kHardScalarMaximum = 1000.f;
 //   Position  world position projected to a plane (value.y: 0 XZ, 1 XY, 2 YZ)
 //             times a scale (value.x)
 //   Vector2   constant pair (value.xy)
+//   ParticleColor / ParticleAge / ParticleRandom   data of the particle drawn
+//             (color over lifetime; 0 = born, 1 = dies; a fixed number 0..1).
+//             On meshes: white, 0 and 0.
+//   Opacity   color from `a`, opacity from the value in `b`
 // Texture nodes transform either the UV input in `a` or the mesh UV.
 enum class MaterialNodeType
 {
     Texture, Value, Color, Add, Multiply, Mix, Separate,
     Subtract, Power, Invert, Clamp, Remap, Sine, Time, Parameter,
-    UV, Position, Vector2, NormalBlend
+    UV, Position, Vector2, NormalBlend,
+    ParticleColor, ParticleAge, ParticleRandom, Opacity
 };
-inline constexpr MaterialNodeType kLastMaterialNodeType = MaterialNodeType::NormalBlend;
+inline constexpr MaterialNodeType kLastMaterialNodeType = MaterialNodeType::Opacity;
 
 [[nodiscard]] constexpr int MaterialNodeInputCount(MaterialNodeType type) noexcept
 {
@@ -43,6 +48,7 @@ inline constexpr MaterialNodeType kLastMaterialNodeType = MaterialNodeType::Norm
     case MaterialNodeType::Subtract:
     case MaterialNodeType::Power:
     case MaterialNodeType::NormalBlend:
+    case MaterialNodeType::Opacity:
         return 2;
     case MaterialNodeType::Separate:
     case MaterialNodeType::Invert:
@@ -279,6 +285,8 @@ inline MaterialValueType MaterialGraphValueType(const MaterialGraph& graph, uint
     case MaterialNodeType::Value:
     case MaterialNodeType::Time:
     case MaterialNodeType::Separate:
+    case MaterialNodeType::ParticleAge:
+    case MaterialNodeType::ParticleRandom:
         return Type::Scalar;
     case MaterialNodeType::UV:
     case MaterialNodeType::Position:
@@ -288,6 +296,7 @@ inline MaterialValueType MaterialGraphValueType(const MaterialGraph& graph, uint
     case MaterialNodeType::Texture:
     case MaterialNodeType::Color:
     case MaterialNodeType::NormalBlend:
+    case MaterialNodeType::ParticleColor:
         return Type::Color;
     default:
         const auto a = MaterialGraphValueType(graph, node->a, remaining - 1);
@@ -448,7 +457,9 @@ inline CompiledMaterialGraph CompileMaterialGraph(const MaterialGraph& graph)
         const bool contextIndependent = node->type == MaterialNodeType::Value || node->type == MaterialNodeType::Color ||
             node->type == MaterialNodeType::Parameter || node->type == MaterialNodeType::Time ||
             node->type == MaterialNodeType::UV || node->type == MaterialNodeType::Position ||
-            node->type == MaterialNodeType::Vector2 || node->type == MaterialNodeType::NormalBlend;
+            node->type == MaterialNodeType::Vector2 || node->type == MaterialNodeType::NormalBlend ||
+            node->type == MaterialNodeType::ParticleColor || node->type == MaterialNodeType::ParticleAge ||
+            node->type == MaterialNodeType::ParticleRandom;
         auto& index = (visitingNormal && !contextIndependent ? normalIndices : indices)[static_cast<size_t>(node - graph.nodes.data())];
         if (index != -1)
             return index;
@@ -502,14 +513,22 @@ inline CompiledMaterialGraph CompileMaterialGraph(const MaterialGraph& graph)
         case MaterialNodeType::Sine:
         case MaterialNodeType::Mix:
         case MaterialNodeType::Separate:
+        case MaterialNodeType::Opacity:
         {
             const int inputCount = MaterialNodeInputCount(node->type);
             const bool mix = node->type == MaterialNodeType::Mix;
             const int a = self(self, node->a);
-            const int b = inputCount >= 2 ? self(self, node->b) : -1;
-            // A Mix mask is scalar data, even when mixing normal-map values.
             const bool wasNormal = visitingNormal;
             const bool wasData = visitingData;
+            if (node->type == MaterialNodeType::Opacity)
+            {
+                visitingNormal = false;
+                visitingData = true; // The opacity is scalar data, like a Mix mask.
+            }
+            const int b = inputCount >= 2 ? self(self, node->b) : -1;
+            visitingNormal = wasNormal;
+            visitingData = wasData;
+            // A Mix mask is scalar data, even when mixing normal-map values.
             if (mix)
             {
                 visitingNormal = false;
@@ -548,6 +567,7 @@ inline CompiledMaterialGraph CompileMaterialGraph(const MaterialGraph& graph)
             case MaterialNodeType::Invert: op = 8.f; break;
             case MaterialNodeType::Clamp: op = 9.f; break;
             case MaterialNodeType::Sine: op = 11.f; break;
+            case MaterialNodeType::Opacity: op = 19.f; break;
             case MaterialNodeType::Mix:
                 op = 4.f + std::clamp(node->c != 0 ? 1.f : node->value.z, 0.f, 1.f) * 0.999f;
                 break;
@@ -567,6 +587,15 @@ inline CompiledMaterialGraph CompileMaterialGraph(const MaterialGraph& graph)
             break;
         case MaterialNodeType::Position:
             instruction = {node->value.x, std::clamp(std::floor(node->value.y), 0.f, 2.f), 0.f, 14.f};
+            break;
+        case MaterialNodeType::ParticleColor:
+            instruction = {0.f, 0.f, 0.f, 18.f};
+            break;
+        case MaterialNodeType::ParticleAge:
+            instruction = {1.f, 0.f, 0.f, 18.f};
+            break;
+        case MaterialNodeType::ParticleRandom:
+            instruction = {2.f, 0.f, 0.f, 18.f};
             break;
         case MaterialNodeType::Vector2:
             instruction = {node->value.x, node->value.y, 0.f, 0.f};

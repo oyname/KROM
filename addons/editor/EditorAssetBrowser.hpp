@@ -150,6 +150,10 @@ void DrawEditorConsole(EditorFrameContext& ctx);
 #ifdef KROM_EDITOR_HAS_IMGUI
 // Accept a model from the Asset Browser on the last drawn ImGui item.
 std::filesystem::path AcceptModelAssetDrop(const EditorFrameContext& ctx);
+// The same for lists: also takes a folder, with all models below it.
+std::vector<std::filesystem::path> AcceptModelAssetsDrop(const EditorFrameContext& ctx);
+// Model files below a folder, sorted by name.
+std::vector<std::filesystem::path> FindModelFiles(const std::filesystem::path& folder);
 const AssetBrowserState::TextureThumbnail* GetAssetTextureThumbnail(EditorFrameContext& ctx,
                                                                    const std::string& assetPath);
 #endif

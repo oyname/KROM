@@ -63,7 +63,7 @@ void DX11Device::Shutdown()
         // Wie in DestroyRenderTarget entfernen, bevor die COM-Objekte freigegeben werden.
         m_resources.textures.Remove(rt.colorHandle);
         m_resources.textures.Remove(rt.depthHandle);
-        SafeRelease(rt.rtv); SafeRelease(rt.dsv); SafeRelease(rt.colorSRV); SafeRelease(rt.depthSRV);
+        SafeRelease(rt.rtv); SafeRelease(rt.dsv); SafeRelease(rt.dsvReadOnly); SafeRelease(rt.colorSRV); SafeRelease(rt.depthSRV);
         SafeRelease(rt.colorTex); SafeRelease(rt.depthTex);
     });
     m_resources.textures.ForEach([](DX11TextureEntry& t){ SafeRelease(t.uav); SafeRelease(t.srv); SafeRelease(t.tex); });

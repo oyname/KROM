@@ -106,6 +106,10 @@ Nach jedem Schritt halte ich an, du prüfst.
   linear dazwischen. Alte Dateien (start/end) laden als zwei Punkte, das Bild
   bleibt gleich. Emitter-Karte: Kurvengrafik bzw. Farbverlauf-Balken, Klick
   setzt/zieht, Rechtsklick löscht, Zeile „Punkt“ mit genauen Werten.
+- **Schritt 5** gebaut (2026-12-24): Drehung, Strecken, Zufall für Größe und Farbe,
+  Mitbewegen, weiche Kanten, Licht, Blend-Modes Vormultipliziert und Multiplizieren,
+  Material pro Emitter mit Graph-Nodes und eigenem Shader; Dauer-Effekte laufen in
+  der Vorschau am Ende der Zeitleiste weiter. Siehe doc/PARTICLE_MATERIALS.md.
 
 ## Risiken
 

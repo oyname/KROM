@@ -3102,8 +3102,9 @@ void DrawParticleEmitterGizmo(EditorFrameContext& ctx)
         return;
 
     engine::addons::debug_draw::DebugDrawRenderer& dd = *ctx.debugDraw;
-    const math::Vec3 pos = WorldPosition(ctx, selected);
     const math::Quat rot = WorldRotation(ctx, selected);
+    const math::Vec3 origin = WorldPosition(ctx, selected);
+    const math::Vec3 pos = origin + rot.Rotate(emitter->spawnOffset);
     const math::Vec4 col{1.f, 0.63f, 0.16f, 1.f};
 
     switch (emitter->spawnShape)
@@ -3159,7 +3160,7 @@ void DrawParticleEmitterGizmo(EditorFrameContext& ctx)
     if (emitter->collideWithFloor)
     {
         // Bodenebene als Gitter um den Emitter (1 m Raster, 4 x 4 m).
-        const float floorY = emitter->floorRelative ? pos.y + emitter->floorHeight : emitter->floorHeight;
+        const float floorY = emitter->floorRelative ? origin.y + emitter->floorHeight : emitter->floorHeight;
         constexpr float kHalf = 2.f;
         const math::Vec4 floorCol{1.f, 0.63f, 0.16f, 0.6f};
         for (int i = -2; i <= 2; ++i)

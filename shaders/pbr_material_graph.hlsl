@@ -21,6 +21,11 @@ cbuffer PerFrame : register(b0)
 
 static float4 gKromGraphValues[16];
 static float2 gKromGraphMeshUV;
+#ifdef KROM_PARTICLE
+// Set by the particle shader before the graph runs.
+static float3 gKromGraphParticleColor;
+static float2 gKromGraphParticle;   // age 0..1, random number 0..1
+#endif
 
 #ifdef KROM_GRAPH_COMPUTE
 // Compute has no screen derivatives. The caller evaluates the graph at the
@@ -147,6 +152,8 @@ float4 KromGraphSample(int slot, float2 transformed)
 // Constants have alpha 1; two-input math multiplies the alpha of its inputs.
 // Mix stores its constant factor in the fraction of the op code.
 // Ops 1 and 15 use the same texture UV transform, including optional graph inputs.
+// Op 18: particle data by node.x (0 color, 1 age, 2 random); meshes have none.
+// Op 19: color of input A with the red channel of input B as alpha.
 // Op 13: mesh UV times tiling. Op 14: world position projected to a plane.
 void EvaluateMaterialGraph(float2 uv, float3 positionWS)
 {
@@ -176,6 +183,15 @@ void EvaluateMaterialGraph(float2 uv, float3 positionWS)
         }
         else if (op == 12)
             gKromGraphValues[i] = float4((timeData.x * node.y).xxx, 1.0f);
+        else if (op == 18)
+        {
+#ifdef KROM_PARTICLE
+            gKromGraphValues[i] = float4(node.x < 0.5f ? gKromGraphParticleColor
+                                       : (node.x < 1.5f ? gKromGraphParticle.xxx : gKromGraphParticle.yyy), 1.0f);
+#else
+            gKromGraphValues[i] = float4((node.x < 0.5f ? 1.0f : 0.0f).xxx, 1.0f);
+#endif
+        }
         else if (op == 13)
             gKromGraphValues[i] = float4(uv * node.xy, 0.0f, 1.0f);
         else if (op == 14)
@@ -227,6 +243,8 @@ void EvaluateMaterialGraph(float2 uv, float3 positionWS)
                 result = float4(1.0f - lhs.rgb, lhs.a);
             else if (op == 9)
                 result = float4(saturate(lhs.rgb), lhs.a);
+            else if (op == 19)
+                result = float4(lhs.rgb, saturate(rhs.r));
             else if (op == 10)
                 result = float4(lerp(node.yyy, node.zzz, inputA.rgb), inputA.a);
             else
