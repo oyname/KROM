@@ -834,7 +834,7 @@
   "particles.speed_curve_tip": "Tempo über die Lebensdauer. 1 = normal.",
   "particles.bloom_tip": "Werte über 1 erzeugen Bloom.",
   "field.texture": "Textur",
-  "particles.default_texture": "Kein Bild: weiche Scheibe. Bild hierher ziehen.",
+  "particles.default_texture": "Leer: zeigt eine weiche runde Scheibe. Bild aus dem Asset-Browser hierher ziehen.",
   "particles.flipbook": "Flipbook (Spalten × Zeilen)",
   "particles.bar_all": "Alle",
   "particles.bar_emitters": "Emitter",

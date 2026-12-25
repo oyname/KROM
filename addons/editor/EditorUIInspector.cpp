@@ -5536,16 +5536,25 @@ static void DrawParticleEmitterSection(EditorFrameContext& ctx, EntityID entity,
     card::Card texture;
     if (beginPart(texture, "##pe_part_texture", "field.texture", ICON_LC_IMAGE))
     {
+        float fieldX = ImGui::GetCursorScreenPos().x;
         {
             bool clear = false;
             AssetFieldOptions options;
             options.payload = "KROM_ASSET_TEXTURE";
+            options.afterField = [&] { fieldX = ImGui::GetItemRectMin().x; };
             if (!emitter->texturePath.empty())
+            {
                 options.menu = [&] { clear = ImGui::MenuItem(TranslateLabel("common.remove", "Remove").c_str()); };
-            const std::string shown = emitter->texturePath.empty() ? std::string(Translate("particles.default_texture"))
+                options.actionIcon = ICON_LC_X;
+                options.actionTip = Translate("common.remove");
+            }
+            else if (emitter->renderMode == ParticleRenderMode::Image)
+                options.hint = Translate("particles.default_texture");
+            const std::string shown = emitter->texturePath.empty() ? std::string(Translate("common.none"))
                                                                    : PathToUtf8(PathFromUtf8(emitter->texturePath).filename());
             const AssetFieldResult field = DrawAssetField(ctx, (std::string(Translate("field.file")) + "##pe_texture").c_str(),
                                                           shown, emitter->texturePath, options);
+            clear |= field.action;
             if (!field.dropped.empty())
             {
                 const std::filesystem::path dropped = PathFromUtf8(field.dropped).lexically_normal();
@@ -5559,7 +5568,16 @@ static void DrawParticleEmitterSection(EditorFrameContext& ctx, EntityID entity,
                 discreteEdit = true;
             }
         }
-        if (!emitter->texturePath.empty())
+        if (emitter->texturePath.empty())
+        {
+            // Bare checkerboard under the field: no image set.
+            const float side = ImGui::GetFrameHeight() * 3.f;
+            const ImVec2 min(fieldX, ImGui::GetCursorScreenPos().y);
+            ImGui::RenderColorRectWithAlphaCheckerboard(ImGui::GetWindowDrawList(), min,
+                ImVec2(min.x + side, min.y + side), IM_COL32(30, 34, 40, 155), 8.f, ImVec2(0.f, 0.f));
+            ImGui::Dummy(ImVec2(side, side));
+        }
+        else
         {
             if (const auto* thumbnail = GetAssetTextureThumbnail(ctx, emitter->texturePath))
             {

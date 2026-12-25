@@ -834,7 +834,7 @@
   "particles.speed_curve_tip": "Speed over the lifetime. 1 = normal.",
   "particles.bloom_tip": "Values above 1 produce bloom.",
   "field.texture": "Texture",
-  "particles.default_texture": "No image: soft disc. Drag an image here.",
+  "particles.default_texture": "Empty: shows a soft round disc. Drag an image here from the Asset Browser.",
   "particles.flipbook": "Flipbook (Columns × Rows)",
   "particles.bar_all": "All",
   "particles.bar_emitters": "emitters",
