@@ -203,6 +203,20 @@ void RefreshEditorTheme()
         ApplyEditorTheme();
 }
 
+bool TooltipsHidden(int mode)
+{
+    if (mode == kTooltipsOff)
+        return true;
+    if (mode == kTooltipsWithKey)
+        return !(ImGui::GetIO().KeyShift && ImGui::IsKeyDown(ImGuiKey_A));
+    return false;
+}
+
+void UpdateTooltipVisibility()
+{
+    ImGui::SetKromTooltipsHidden(TooltipsHidden(GetEditorPreferences().tooltipMode));
+}
+
 } // namespace engine::renderer::addons::editor::theme
 
 #endif // KROM_EDITOR_HAS_IMGUI

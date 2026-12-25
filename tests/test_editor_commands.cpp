@@ -8,6 +8,7 @@
 #include "addons/editor/EditorCommands.hpp"
 #include "addons/editor/EditorFileHistory.hpp"
 #include "addons/editor/EditorPreferences.hpp"
+#include "addons/editor/EditorTheme.hpp"
 #include "addons/editor/EditorSerialization.hpp"
 #include "addons/editor/EditorAssetBrowser.hpp"
 #include "addons/editor/EditorAnimationControllers.hpp"
@@ -7170,6 +7171,63 @@ static void TestLiveScriptInspectorValues(test::TestContext& ctx)
     CHECK(ctx, !ReadLiveEditorScriptField(editor, instance, fields[0], value));
 }
 
+static void TestTooltipModes(test::TestContext& ctx)
+{
+    using engine::renderer::addons::editor::theme::TooltipsHidden;
+    auto* previous = ImGui::GetCurrentContext();
+    auto* gui = ImGui::CreateContext();
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = {800.f, 600.f};
+    io.DeltaTime = 1.f / 60.f;
+    io.Fonts->AddFontDefault();
+    unsigned char* pixels;
+    int width, height;
+    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    // Draw lists of one frame that shows a tooltip, with tooltips hidden or not.
+    const auto tooltipFrame = [&](bool hidden) {
+        ImGui::NewFrame();
+        const bool before = ImGui::SetKromTooltipsHidden(hidden);
+        ImGui::SetNextWindowPos({0.f, 0.f});
+        ImGui::Begin("tooltips");
+        ImGui::SetTooltip("%s", "hint");
+        ImGui::End();
+        ImGui::SetKromTooltipsHidden(before);
+        ImGui::Render();
+        return ImGui::GetDrawData()->CmdListsCount;
+    };
+
+    ImGui::NewFrame(); ImGui::Render();
+    CHECK(ctx, !TooltipsHidden(kTooltipsAlways));
+    CHECK(ctx, TooltipsHidden(kTooltipsOff));
+    CHECK(ctx, TooltipsHidden(kTooltipsWithKey));
+    // Shift+A held: shown; A alone or Shift alone: hidden.
+    io.AddKeyEvent(ImGuiKey_A, true);
+    ImGui::NewFrame();
+    CHECK(ctx, TooltipsHidden(kTooltipsWithKey));
+    ImGui::Render();
+    io.AddKeyEvent(ImGuiMod_Shift, true); io.AddKeyEvent(ImGuiKey_LeftShift, true);
+    ImGui::NewFrame();
+    CHECK(ctx, !TooltipsHidden(kTooltipsWithKey));
+    CHECK(ctx, TooltipsHidden(kTooltipsOff));
+    ImGui::Render();
+    io.AddKeyEvent(ImGuiKey_A, false);
+    ImGui::NewFrame();
+    CHECK(ctx, TooltipsHidden(kTooltipsWithKey));
+    ImGui::Render();
+    io.AddKeyEvent(ImGuiMod_Shift, false); io.AddKeyEvent(ImGuiKey_LeftShift, false);
+
+    // A hidden tooltip is not drawn, a shown one is (its own draw list).
+    (void)tooltipFrame(false); (void)tooltipFrame(true);
+    const int hidden = tooltipFrame(true);
+    (void)tooltipFrame(false);
+    const int shown = tooltipFrame(false);
+    CHECK_EQ(ctx, shown, hidden + 1);
+
+    ImGui::DestroyContext(gui);
+    ImGui::SetCurrentContext(previous);
+}
+
 static void TestParticleCurveWidgets(test::TestContext& ctx)
 {
     auto* previous = ImGui::GetCurrentContext();
@@ -7506,6 +7564,7 @@ int RunEditorCommandTests()
 
     suite.Add("Particle prefab live link survives snapshots", TestParticlePrefabLiveLink);
     suite.Add("Particle curve and gradient widgets: set, drag, remove", TestParticleCurveWidgets);
+    suite.Add("Tooltips: always, only with Shift+A, off", TestTooltipModes);
     suite.Add("Empty entity is placed upright in front of the camera", TestEmptyEntityPlacedUprightInFrontOfCamera);
 
     return suite.Run();
