@@ -125,6 +125,9 @@ Hinzufügen unter der Liste, Komponenten-Befehle im Kopfmenü.
   eine Erklärung zu einer Zeile ist ein ⓘ hinter dem Label
   (`value_ui::RowHint`), zu einem Abschnitt ein ⓘ hinter dem Titel
   (`card::HeaderHint`).
+- Tooltips sind kurz: ein bis zwei Zeilen, höchstens etwa 110 Zeichen. Bei
+  mehreren Modi eine knappe Zeile pro Modus. Sie sagen, was der Wert bewirkt,
+  nicht wie es intern gerechnet wird; das gehört in `doc/`.
 - Dateinamen und Pfade in den Tooltip, nicht als eigene Zeile.
 
 ## 6. Einstellungsfenster

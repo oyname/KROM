@@ -1,0 +1,17 @@
+template custom
+vertex Shader/animated_color.vs.hlsl
+fragment PartikelPruef/ring.ps.hlsl
+doubleSided false
+castShadows true
+instanced false
+transparent false
+alphaMode opaque
+alphaCutoff 0.5
+baseColorFactor 1 1 1 1
+emissiveFactor 0 0 0
+metallicFactor 0
+roughnessFactor 1
+normalScale 1
+occlusionStrength 1
+uvScale 1 1
+uvOffset 0 0

@@ -362,7 +362,7 @@ RenderTargetHandle DX11Device::CreateRenderTarget(const RenderTargetDesc& desc)
         Debug::LogError("DX11Device.cpp: CreateRenderTarget '%s' -- %s FAILED", desc.debugName.c_str(), what);
         if (entry.colorHandle.IsValid())
             m_resources.textures.Remove(entry.colorHandle);
-        SafeRelease(entry.depthSRV); SafeRelease(entry.dsv); SafeRelease(entry.depthTex);
+        SafeRelease(entry.depthSRV); SafeRelease(entry.dsv); SafeRelease(entry.dsvReadOnly); SafeRelease(entry.depthTex);
         SafeRelease(entry.colorSRV); SafeRelease(entry.rtv); SafeRelease(entry.colorTex);
         return RenderTargetHandle::Invalid();
     };
@@ -430,6 +430,13 @@ RenderTargetHandle DX11Device::CreateRenderTarget(const RenderTargetDesc& desc)
         dd.ViewDimension = desc.sampleCount > 1u ? D3D11_DSV_DIMENSION_TEXTURE2DMS : D3D11_DSV_DIMENSION_TEXTURE2D;
         if (FAILED(m_device->CreateDepthStencilView(entry.depthTex, &dd, &entry.dsv)))
             return fail("depth stencil view");
+        if (desc.depthFormat == Format::D32_FLOAT)
+        {
+            // Without it (feature level 10) read-only passes use the normal view.
+            dd.Flags = D3D11_DSV_READ_ONLY_DEPTH;
+            if (FAILED(m_device->CreateDepthStencilView(entry.depthTex, &dd, &entry.dsvReadOnly)))
+                entry.dsvReadOnly = nullptr;
+        }
 
         D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
         sd.Format             = srvFmt;
@@ -463,7 +470,7 @@ void DX11Device::DestroyRenderTarget(RenderTargetHandle h)
         m_resources.textures.Remove(e->depthHandle);
     }
 #ifdef _WIN32
-    SafeRelease(e->rtv); SafeRelease(e->dsv);
+    SafeRelease(e->rtv); SafeRelease(e->dsv); SafeRelease(e->dsvReadOnly);
     SafeRelease(e->colorSRV); SafeRelease(e->depthSRV);
     SafeRelease(e->colorTex); SafeRelease(e->depthTex);
 #endif

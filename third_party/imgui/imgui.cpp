@@ -12920,6 +12920,19 @@ bool ImGui::BeginItemTooltip()
     return BeginTooltipEx(ImGuiTooltipFlags_None, ImGuiWindowFlags_None);
 }
 
+// KROM-PATCH: the editor can hide tooltips (setting "Tooltips"). The window is still
+// begun, so every Begin/EndTooltip pair stays valid; drag and drop hints stay visible.
+static bool KromTooltipsHidden = false;
+namespace ImGui
+{
+bool SetKromTooltipsHidden(bool hidden)
+{
+    const bool previous = KromTooltipsHidden;
+    KromTooltipsHidden = hidden;
+    return previous;
+}
+}
+
 bool ImGui::BeginTooltipEx(ImGuiTooltipFlags tooltip_flags, ImGuiWindowFlags extra_window_flags)
 {
     ImGuiContext& g = *GImGui;
@@ -12959,6 +12972,8 @@ bool ImGui::BeginTooltipEx(ImGuiTooltipFlags tooltip_flags, ImGuiWindowFlags ext
     ImFormatString(window_name, IM_COUNTOF(window_name), window_name_template, g.TooltipOverrideCount);
     ImGuiWindowFlags flags = ImGuiWindowFlags_Tooltip | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDocking;
     Begin(window_name, NULL, flags | extra_window_flags);
+    if (KromTooltipsHidden && !is_dragdrop_tooltip) // KROM-PATCH: see KromTooltipsHidden
+        SetWindowHiddenAndSkipItemsForCurrentFrame(g.CurrentWindow);
     // 2023-03-09: Added bool return value to the API, but currently always returning true.
     // If this ever returns false we need to update BeginDragDropSource() accordingly.
     //if (!ret)
@@ -12985,7 +13000,10 @@ void ImGui::SetTooltipV(const char* fmt, va_list args)
 {
     if (!BeginTooltipEx(ImGuiTooltipFlags_OverridePrevious, ImGuiWindowFlags_None))
         return;
+    // KROM-PATCH: wrap, a long text would otherwise be one line across the screen.
+    PushTextWrapPos(GetFontSize() * 28.0f);
     TextV(fmt, args);
+    PopTextWrapPos();
     EndTooltip();
 }
 

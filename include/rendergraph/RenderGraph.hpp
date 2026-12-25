@@ -114,6 +114,18 @@ struct RGPlannedTransition
 // ---------------------------------------------------------------------------
 struct RGPass;
 
+// What the render pipeline bound for an external scene pass (e.g. particles),
+// on the slots of ShaderBindingModel.hpp. False = the shader must not read it.
+struct RGSceneInputs
+{
+    bool frameConstants = false;   // PerFrame block (b0), scene samplers
+    bool shadowMap      = false;   // TexSlots::ShadowMap
+    bool lightTiles     = false;   // Forward+ lights, tile headers, indices and shadow buffers
+    bool environment    = false;   // TexSlots::IBLIrradiance and the local probes
+    TextureHandle depth = TextureHandle::Invalid();   // scene depth, readable while it is attached; not bound
+    TextureHandle environmentSpecular = TextureHandle::Invalid();   // prefiltered cube of the environment; not bound
+};
+
 struct RGExecContext
 {
     IDevice*      device    = nullptr;
@@ -150,6 +162,9 @@ struct RGExecContext
 
 private:
     void CheckDeclared(RGResourceID id) const noexcept;
+
+public:
+    RGSceneInputs sceneInputs{};
 };
 
 // ---------------------------------------------------------------------------

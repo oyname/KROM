@@ -9,6 +9,7 @@
 #include "imgui_internal.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 
@@ -71,15 +72,15 @@ bool NumberField(const char* id, float& value, const char* format)
     return ImGui::InputFloat(id, &value, 0.f, 0.f, format);
 }
 
-// Unity's mode arrow at the right end of the row: Constant or Curve.
-// Returns true when the mode was switched.
-bool ModeButton(bool& curve)
+// Unity's mode arrow at the right end of the row: Constant, or the other way
+// the row can be filled. Returns true when the mode was switched.
+bool ModeButton(bool& curve, const char* other, const char* tip)
 {
     bool switched = false;
     if (ImGui::ArrowButton("##mode", ImGuiDir_Down))
         ImGui::OpenPopup("##mode_menu");
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s", Translate("particles.curve_mode_tip"));
+        ImGui::SetTooltip("%s", Translate(tip));
     if (ImGui::BeginPopup("##mode_menu"))
     {
         if (ImGui::MenuItem(Translate("particles.mode_constant"), nullptr, !curve) && curve)
@@ -87,7 +88,7 @@ bool ModeButton(bool& curve)
             curve = false;
             switched = true;
         }
-        if (ImGui::MenuItem(Translate("particles.mode_curve"), nullptr, curve) && !curve)
+        if (ImGui::MenuItem(Translate(other), nullptr, curve) && !curve)
         {
             curve = true;
             switched = true;
@@ -95,6 +96,31 @@ bool ModeButton(bool& curve)
         ImGui::EndPopup();
     }
     return switched;
+}
+
+// The arrow at the row's right end for values with one or two ends. Leaves the
+// cursor at the value column and gives the width that is left for the fields.
+struct RangeMode
+{
+    bool  random = false;
+    bool  switched = false;
+    float width = 0.f;
+};
+RangeMode DrawRangeMode(bool random)
+{
+    RangeMode mode;
+    ImGuiStorage* storage = ImGui::GetStateStorage();
+    const ImGuiID modeId = ImGui::GetID("##wants_random");
+    mode.random = random || storage->GetBool(modeId, false);
+    const float spacing = ImGui::GetStyle().ItemSpacing.x;
+    const ImVec2 start = ImGui::GetCursorScreenPos();
+    mode.width = std::max(60.f, ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight() - spacing);
+    ImGui::SetCursorScreenPos({start.x + mode.width + spacing, start.y});
+    mode.switched = ModeButton(mode.random, "particles.mode_random", "particles.random_mode_tip");
+    if (mode.switched)
+        storage->SetBool(modeId, mode.random);
+    ImGui::SetCursorScreenPos(start);
+    return mode;
 }
 
 void Tooltip(const char* tip = nullptr)
@@ -132,7 +158,7 @@ bool DrawParticleCurve(const char* label, const char* id, std::vector<ParticleCu
     const ImVec2 rowStart = ImGui::GetCursorScreenPos();
     const float fieldWidth = std::max(60.f, ImGui::GetContentRegionAvail().x - arrow - spacing);
     ImGui::SetCursorScreenPos({rowStart.x + fieldWidth + spacing, rowStart.y});
-    if (ModeButton(curve))
+    if (ModeButton(curve, "particles.mode_curve", "particles.curve_mode_tip"))
     {
         storage->SetBool(modeId, curve);
         if (!curve)
@@ -157,10 +183,47 @@ bool DrawParticleCurve(const char* label, const char* id, std::vector<ParticleCu
         return changed;
     }
 
+    // The values at birth and death sit in a strip at the bottom of the graph,
+    // below the plotted area, so they read as part of the curve and hide no point.
     const float width = fieldWidth;
-    const float height = std::round(ImGui::GetFrameHeight() * 3.f);
+    const float strip = ImGui::GetFrameHeight() + 4.f;
+    const float height = std::round(ImGui::GetFrameHeight() * 3.f) + strip;
     const ImVec2 p0 = rowStart;
     const ImVec2 p1{p0.x + width, p0.y + height};
+    const float plotBottom = p1.y - strip;
+    // Value at birth (left, under the first point) and at death (right, under the
+    // last one), typed in without picking a point first. They come before the graph
+    // so they get the mouse first, and are drawn on top of it.
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    ImDrawListSplitter layers;   // own splitter: the card around may split the list too
+    layers.Split(draw, 2);
+    layers.SetCurrentChannel(draw, 1);
+    if (!keys.empty())
+    {
+        const float inset = 2.f;
+        const float ends = std::max(1.f, std::min(std::round(width * 0.32f), (width - 2.f * inset - spacing) * 0.5f));
+        float first = keys.front().value, last = keys.back().value;
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, theme::kPanel);
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.f);
+        ImGui::SetCursorScreenPos({p0.x + inset, plotBottom + inset});
+        ImGui::SetNextItemWidth(ends);
+        const bool firstChanged = NumberField("##first", first, format);
+        ImGui::SetItemTooltip("%s", Translate("particles.curve_first_tip"));
+        ImGui::SetCursorScreenPos({p1.x - inset - ends, plotBottom + inset});
+        ImGui::SetNextItemWidth(ends);
+        const bool lastChanged = NumberField("##last", last, format);
+        ImGui::SetItemTooltip("%s", Translate("particles.curve_last_tip"));
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor();
+        ImGui::SetCursorScreenPos(p0);
+        if ((firstChanged || lastChanged) && keys.size() == 1u)
+            keys = {{0.f, keys.front().value}, {1.f, keys.front().value}};
+        if (firstChanged)
+            keys.front().value = std::max(minValue, first);
+        if (lastChanged)
+            keys.back().value = std::max(minValue, last);
+    }
+    layers.SetCurrentChannel(draw, 0);
     ImGui::InvisibleButton("##curve", ImVec2(width, height), ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
     const ImGuiID item = ImGui::GetItemID();
     const bool active = ImGui::IsItemActive();
@@ -180,9 +243,9 @@ bool DrawParticleCurve(const char* label, const char* id, std::vector<ParticleCu
     }
     const float bottom = minValue;
     const auto toX = [&](float t) { return p0.x + kPad + t * (width - 2.f * kPad); };
-    const auto toY = [&](float v) { return p1.y - kPad - (v - bottom) / (top - bottom) * (height - 2.f * kPad); };
+    const auto toY = [&](float v) { return plotBottom - kPad - (v - bottom) / (top - bottom) * (plotBottom - p0.y - 2.f * kPad); };
     const auto fromX = [&](float x) { return std::clamp((x - p0.x - kPad) / (width - 2.f * kPad), 0.f, 1.f); };
-    const auto fromY = [&](float y) { return bottom + (p1.y - kPad - y) / (height - 2.f * kPad) * (top - bottom); };
+    const auto fromY = [&](float y) { return bottom + (plotBottom - kPad - y) / (plotBottom - p0.y - 2.f * kPad) * (top - bottom); };
     const auto nearest = [&](const ImVec2& mouse) {
         int best = -1;
         float bestDistance = kPickRadius * kPickRadius;
@@ -225,11 +288,10 @@ bool DrawParticleCurve(const char* label, const char* id, std::vector<ParticleCu
     }
     Tooltip(tip);
 
-    ImDrawList* draw = ImGui::GetWindowDrawList();
     draw->AddRectFilled(p0, p1, ImGui::GetColorU32(ImGuiCol_FrameBg), ImGui::GetStyle().FrameRounding);
     const ImU32 grid = theme::U32(theme::kBorder);
     for (const float t : {0.25f, 0.5f, 0.75f})
-        draw->AddLine({toX(t), p0.y + 1.f}, {toX(t), p1.y - 1.f}, grid);
+        draw->AddLine({toX(t), p0.y + 1.f}, {toX(t), plotBottom}, grid);
     draw->AddLine({p0.x + 1.f, toY((top + bottom) * 0.5f)}, {p1.x - 1.f, toY((top + bottom) * 0.5f)}, grid);
     char scale[32];
     std::snprintf(scale, sizeof(scale), format, top);
@@ -258,7 +320,9 @@ bool DrawParticleCurve(const char* label, const char* id, std::vector<ParticleCu
             }
         }
     }
+    draw->AddLine({p0.x + 1.f, plotBottom}, {p1.x - 1.f, plotBottom}, grid);
     draw->AddRect(p0, p1, theme::U32(theme::kBorder), ImGui::GetStyle().FrameRounding);
+    layers.Merge(draw);
 
     storage->SetInt(item, picked);
 
@@ -282,6 +346,147 @@ bool DrawParticleCurve(const char* label, const char* id, std::vector<ParticleCu
     ImGui::PopID();
     ImGui::PopID();
     return changed;
+}
+
+bool DrawParticleRangeRow(const char* label, const char* id, float* value, float* random, const ParticleRangeRow& row)
+{
+    ImGui::PushID(id);
+    ImGui::PushID(value);   // the choice belongs to this emitter's value
+    value_ui::RowLabel(label, nullptr, false);
+    const int count = std::clamp(row.components, 1, 3);
+    const bool isRandom = std::any_of(random, random + count, [](float r) { return r > 0.f; });
+    const RangeMode mode = DrawRangeMode(isRandom);
+    if (mode.switched && !mode.random)
+        std::fill_n(random, count, 0.f);
+
+    const auto field = [&](const char* fieldId, float* shown, float width) {
+        ImGui::SetNextItemWidth(width);
+        return count == 3 ? value_ui::DragFloat3(fieldId, shown, row.speed, row.min, row.max, row.format, ImGuiSliderFlags_AlwaysClamp)
+                          : value_ui::DragFloat(fieldId, shown, row.speed, row.min, row.max, row.format, ImGuiSliderFlags_AlwaysClamp);
+    };
+    if (!mode.random)
+    {
+        (void)field("##value", value, mode.width);
+        ImGui::PopID();
+        ImGui::PopID();
+        return mode.switched;
+    }
+
+    float low[3]{}, high[3]{};
+    for (int i = 0; i < count; ++i)
+    {
+        const float distance = row.relative ? std::fabs(value[i]) * std::min(random[i], 1.f) : random[i];
+        low[i] = value[i] - distance;
+        high[i] = value[i] + distance;
+    }
+    const std::array shownLow = std::to_array(low), shownHigh = std::to_array(high);
+    const value_ui::LastRowInfo labelRow = value_ui::LastRow();
+    bool lowChanged = false, highChanged = false;
+    if (count == 3)   // two rows, X/Y/Z below each other
+    {
+        lowChanged = field("##low", low, mode.width);
+        ImGui::SetItemTooltip("%s", Translate("particles.range_low"));
+        ImGui::SetCursorScreenPos({labelRow.max.x + ImGui::GetStyle().ItemSpacing.x, ImGui::GetCursorScreenPos().y});
+        highChanged = field("##high", high, mode.width);
+        ImGui::SetItemTooltip("%s", Translate("particles.range_high"));
+    }
+    else
+    {
+        const float spacing = ImGui::GetStyle().ItemSpacing.x;
+        const float half = std::floor((mode.width - spacing) * 0.5f);
+        lowChanged = field("##low", low, half);
+        ImGui::SetItemTooltip("%s", Translate("particles.range_low"));
+        ImGui::SameLine();
+        highChanged = field("##high", high, mode.width - half - spacing);
+        ImGui::SetItemTooltip("%s", Translate("particles.range_high"));
+    }
+    if (lowChanged || highChanged)
+        for (int i = 0; i < count; ++i)
+        {
+            if (low[i] == shownLow[i] && high[i] == shownHigh[i])
+                continue;
+            // The end that is dragged takes the other one along.
+            if (lowChanged)
+                high[i] = std::max(high[i], low[i]);
+            else
+                low[i] = std::min(low[i], high[i]);
+            const float middle = (low[i] + high[i]) * 0.5f, distance = (high[i] - low[i]) * 0.5f;
+            value[i] = middle;
+            random[i] = !row.relative ? distance : middle > 0.f ? std::min(distance / middle, 1.f) : 0.f;
+        }
+    value_ui::LastRow() = labelRow;
+    ImGui::PopID();
+    ImGui::PopID();
+    return mode.switched;
+}
+
+bool DrawParticleCountRow(const char* label, const char* id, uint32_t& count, uint32_t& most, int max)
+{
+    ImGui::PushID(id);
+    ImGui::PushID(&count);
+    value_ui::RowLabel(label, nullptr, false);
+    const RangeMode mode = DrawRangeMode(most > count);
+    if (mode.switched)
+        most = 0u;
+    int low = static_cast<int>(std::min(count, static_cast<uint32_t>(max)));
+    if (!mode.random)
+    {
+        ImGui::SetNextItemWidth(mode.width);
+        if (value_ui::DragInt("##value", &low, 1.f, 0, max, "%d", ImGuiSliderFlags_AlwaysClamp))
+        {
+            count = static_cast<uint32_t>(std::max(low, 0));
+            most = 0u;
+        }
+    }
+    else
+    {
+        int high = static_cast<int>(std::min(std::max(count, most), static_cast<uint32_t>(max)));
+        const float spacing = ImGui::GetStyle().ItemSpacing.x;
+        const float half = std::floor((mode.width - spacing) * 0.5f);
+        ImGui::SetNextItemWidth(half);
+        const bool lowChanged = value_ui::DragInt("##low", &low, 1.f, 0, max, "%d", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SetItemTooltip("%s", Translate("particles.range_low"));
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(mode.width - half - spacing);
+        const bool highChanged = value_ui::DragInt("##high", &high, 1.f, 0, max, "%d", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SetItemTooltip("%s", Translate("particles.range_high"));
+        if (lowChanged || highChanged)
+        {
+            if (lowChanged)
+                high = std::max(high, low);
+            else
+                low = std::min(low, high);
+            count = static_cast<uint32_t>(std::max(low, 0));
+            most = high > low ? static_cast<uint32_t>(high) : 0u;
+        }
+    }
+    ImGui::PopID();
+    ImGui::PopID();
+    return mode.switched;
+}
+
+bool DrawParticleTintRow(const char* label, const char* id, math::Vec3& first, math::Vec3& second)
+{
+    ImGui::PushID(id);
+    ImGui::PushID(&first);
+    value_ui::RowLabel(label, nullptr, false);
+    const RangeMode mode = DrawRangeMode(!(first == second));
+    if (mode.switched && !mode.random)
+        first = second;
+    const value_ui::LastRowInfo labelRow = value_ui::LastRow();
+    ImGui::SetNextItemWidth(mode.width);
+    if (value_ui::ColorEdit3("##first", &first.x) && !mode.random)
+        second = first;
+    if (mode.random)
+    {
+        ImGui::SetCursorScreenPos({labelRow.max.x + ImGui::GetStyle().ItemSpacing.x, ImGui::GetCursorScreenPos().y});
+        ImGui::SetNextItemWidth(mode.width);
+        value_ui::ColorEdit3("##second", &second.x);
+    }
+    value_ui::LastRow() = labelRow;
+    ImGui::PopID();
+    ImGui::PopID();
+    return mode.switched;
 }
 
 // Unity's gradient: opacity points above the bar, color points below it.

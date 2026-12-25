@@ -4,9 +4,142 @@
   "entityCount": 5,
   "entities": [
     {
-      "entityId": 512258,
-      "entityIndex": 2001,
+      "entityId": 2,
+      "entityIndex": 0,
       "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Stresstest"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "5b1e7c42-9a3d-4f60-8c21-6d0e2f9a4b17"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0, 0, 0],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "ScriptList",
+          "scripts": [
+            {
+              "class": "StressSpawner",
+              "fields": {
+                "cubePrefab": "Prefabs/StressDragon.prefab",
+                "secondPrefab": "Prefabs/StressCar.prefab",
+                "variedModels": 240,
+                "seed": 1,
+                "count": 1000,
+                "areaSize": [23, 24, 155]
+              }
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 2
+        }
+      ]
+    },
+    {
+      "entityId": 257,
+      "entityIndex": 1,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "sphere"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-184522712264500-1"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0, 0, -4.25],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-0"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 1
+        }
+      ]
+    },
+    {
+      "entityId": 513,
+      "entityIndex": 2,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Sun"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "c3f4a8d1-27b6-4e95-b0a8-1f7d53e6c902"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0, 30, 0],
+          "localRotation": [-0.408218, -0.23457, -0.109382, 0.875426],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "LightComponent",
+          "lightType": 0,
+          "color": [1, 0.98, 0.94],
+          "intensity": 5,
+          "range": 100,
+          "spotInnerDeg": 18,
+          "spotOuterDeg": 35,
+          "castShadows": false,
+          "layerMask": 4294967295,
+          "shadowEnabled": false,
+          "shadowFilter": 2,
+          "shadowResolution": 2048,
+          "shadowBias": 0.0005,
+          "shadowNormalBiasTexels": 1,
+          "shadowMaxDistance": 46.5,
+          "shadowStrength": 1,
+          "shadowCascadeCount": 2,
+          "shadowCascadeLambda": 0.9,
+          "shadowLightSize": 0.1,
+          "contactShadows": false,
+          "shadowMethod": 0
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 3
+        }
+      ]
+    },
+    {
+      "entityId": 769,
+      "entityIndex": 3,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -18,7 +151,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 513026
+          "parentId": 257
         },
         {
           "type": "ActiveComponent",
@@ -64,9 +197,9 @@
       ]
     },
     {
-      "entityId": 512514,
-      "entityIndex": 2002,
-      "entityGeneration": 2,
+      "entityId": 1025,
+      "entityIndex": 4,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -125,146 +258,13 @@
           "order": 0
         }
       ]
-    },
-    {
-      "entityId": 512770,
-      "entityIndex": 2003,
-      "entityGeneration": 2,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Stresstest"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "5b1e7c42-9a3d-4f60-8c21-6d0e2f9a4b17"
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [0, 0, 0],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "ScriptList",
-          "scripts": [
-            {
-              "class": "StressSpawner",
-              "fields": {
-                "cubePrefab": "Prefabs/StressDragon.prefab",
-                "secondPrefab": "Prefabs/StressCar.prefab",
-                "variedModels": 240,
-                "seed": 1,
-                "count": 1000,
-                "areaSize": [23, 24, 155]
-              }
-            }
-          ]
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 2
-        }
-      ]
-    },
-    {
-      "entityId": 513026,
-      "entityIndex": 2004,
-      "entityGeneration": 2,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "sphere"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "prefab-184522712264500-1"
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [0, 0, -4.25],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "PrefabSourceComponent",
-          "recordId": "legacy-0"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 1
-        }
-      ]
-    },
-    {
-      "entityId": 513282,
-      "entityIndex": 2005,
-      "entityGeneration": 2,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Sun"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "c3f4a8d1-27b6-4e95-b0a8-1f7d53e6c902"
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [0, 30, 0],
-          "localRotation": [-0.408218, -0.23457, -0.109382, 0.875426],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "LightComponent",
-          "lightType": 0,
-          "color": [1, 0.98, 0.94],
-          "intensity": 5,
-          "range": 100,
-          "spotInnerDeg": 18,
-          "spotOuterDeg": 35,
-          "castShadows": false,
-          "layerMask": 4294967295,
-          "shadowEnabled": false,
-          "shadowFilter": 2,
-          "shadowResolution": 2048,
-          "shadowBias": 0.0005,
-          "shadowNormalBiasTexels": 1,
-          "shadowMaxDistance": 46.5,
-          "shadowStrength": 1,
-          "shadowCascadeCount": 2,
-          "shadowCascadeLambda": 0.9,
-          "shadowLightSize": 0.1,
-          "contactShadows": false,
-          "shadowMethod": 0
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 3
-        }
-      ]
     }
   ]
 ,
   "editorCamera":{
     "position":[7.34339237, 35.8494186, 71.5796509],
-    "pitchDeg":-28.7014027,
-    "yawDeg":368.247131,
+    "pitchDeg":-19.9014072,
+    "yawDeg":374.572388,
     "moveSpeed":5,
     "fovDeg":60,
     "nearPlane":0.0500000007,
@@ -285,6 +285,7 @@
     "autoExposureMaxEv":4,
     "autoExposureToBright":3,
     "autoExposureToDark":1,
+    "colorGrading":{"look":"punchy", "temperature":0, "tint":0, "colorFilter":[1, 1, 1], "hueShift":0, "contrast":1, "saturation":1, "lift":[1, 1, 1, 0], "gamma":[1, 1, 1, 0], "gain":[1, 1, 1, 0]},
     "probeBakePasses":2
   }
 }

@@ -295,19 +295,27 @@ Operations:
 are errors.
 Size, color and speed run over the particle's life as lists of points, time 0
 = born, 1 = dies, linear in between: `sizeOverLifetime` and `speedOverLifetime`
-`[{"time", "value"}]` (size in meters, speed as a factor on the distance flown),
+`[{"time", "value"}]` (size as a factor on `startSize`, which is in meters; speed as a factor on the distance flown),
 `colorOverLifetime` `[{"time", "color": [r, g, b] (sRGB)}]` and the opacity
 apart, as in Unity's gradient: `alphaOverLifetime` `[{"time", "value"}]` (0..1).
 A list replaces the whole curve; color points that still carry `"alpha"` give
-opacity points too. Older files with `startSize`/`endSize`,
-`startColor`/`endColor` and their alphas load as two points.
+opacity points too. Older files with sizes in meters (a curve without `startSize`, or
+`startSize`/`endSize`), `startColor`/`endColor` and their alphas are converted.
+Where particles start: `spawnOffset` (meters, axes of the emitter; also moves the
+root, whose own position the scene decides). The look: `blendMode` (`alpha`, `additive`, `premultiplied`, `multiply`),
+`startRotation`, `rotationRandom`, `rotationSpeed`, `rotationSpeedRandom` (degrees),
+`sizeRandom`, `tint` and `colorVariation` (random between both), `alignment` (`camera`, `flight`, `upright`, `flat`), `velocityStretch` (seconds of flight), `localSpace`,
+`softDistance` (meters), `startDelay` (seconds), `frameBlend`, `noiseStrength`
+(meters per second) with `noiseFrequency` and `noiseScroll`, `lit` (without a material; a material decides itself), `renderMode` (`image`, `model` with `models`: a list of `path` and `weight`),
+`burstCountMax` (above `burstCount`: random between both), `tumble`, `materialPath` (a `.mat`, also with an own shader) and `materialValues` (list of `name` and `value`: numbers of that shader for this emitter), see `PARTICLE_MATERIALS.md`. `particle_preview` lists materials that
+cannot be shown in `materialErrors`.
 Objects from templates are named in the editor's language (the example below
 assumes English); `particle_get` shows the names.
 
 ```json
 {"path": "Effects/Campfire.prefab", "create": "fire", "save": true, "operations": [
-  {"op": "set", "object": "Flames", "fields": {"emitRate": 120,
-    "sizeOverLifetime": [{"time": 0, "value": 0.3}, {"time": 0.3, "value": 0.7}, {"time": 1, "value": 0.1}]}},
+  {"op": "set", "object": "Flames", "fields": {"emitRate": 120, "startSize": 0.3,
+    "sizeOverLifetime": [{"time": 0, "value": 1}, {"time": 0.3, "value": 2.3}, {"time": 1, "value": 0.3}]}},
   {"op": "add", "template": "smoke"},
   {"op": "set", "object": "Smoke", "position": [0, 0.8, 0]}]}
 ```

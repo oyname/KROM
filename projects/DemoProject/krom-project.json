@@ -5,7 +5,7 @@
   "backend": "vulkan",
   "assetRoot": "Assets",
   "shaderCache": "shader-bin",
-  "editorScene": "Assets/Scenes/level 3.json",
+  "editorScene": "Assets/Scenes/car.json",
   "sceneOrder": [
     "Room 2",
     "car",
@@ -70,7 +70,7 @@
     "rendering": {
       "tonemapOperator": "agx",
       "msaaSamples": 2,
-      "postAA": "taa",
+      "postAA": "smaa",
       "brdfHeightCorrelated": true,
       "brdfPerLightFresnel": true,
       "brdfMultiScatter": true,
@@ -109,6 +109,10 @@
       "giGatherHistory": 23,
       "giStrength": 1,
       "giFarShadows": true,
+      "giFast": false,
+      "giAdaptiveHemisphere": false,
+      "giAdaptiveRayDivisor": 1,
+      "giMovingReceiversOnly": false,
       "giQuality": "high",
       "giRayLength": 10,
       "giRayBudgetK": 128,

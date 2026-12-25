@@ -1,0 +1,14 @@
+template pbr-lit
+doubleSided true
+castShadows true
+transparent false
+alphaMode opaque
+alphaCutoff 0.5
+baseColorFactor 0.4 0.8 1 1
+emissiveFactor 0 0 0
+metallicFactor 0
+roughnessFactor 0.2
+normalScale 1
+occlusionStrength 1
+uvScale 3 2
+uvOffset 0 0

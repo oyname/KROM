@@ -74,6 +74,7 @@ struct FrameGraphStageContext
     bool enableScreenSpaceReflections = true;
     // View allows a depth prepass (RenderView::enableDepthPrepass).
     bool enableDepthPrepass = false;
+    bool useSceneExposure = true;   // RenderView::useSceneExposure
     // Frame constants without the sub-pixel offset of temporal AA (overlay passes).
     const FrameConstants* overlayFrameConstantsData = nullptr;
 };

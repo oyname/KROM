@@ -17,6 +17,7 @@
 #include "ecs/Components.hpp"
 #include "ecs/World.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -56,6 +57,10 @@ struct Particle
     FrameMode frameMode = FrameMode::Emitter;
     bool loop = false, paused = false, motion = true;
     uint32_t randomFrameIndex = 0u;
+    // Fixed random values of this particle in [0, 1): size, color, start angle,
+    // turning speed, and the random number for materials.
+    std::array<float, 5> random{};
+    math::Quat orientation = math::Quat::Identity();   // of the emitter at birth, for spheres and models
 };
 
 // Ein Partikel fuer den Renderer: Weltposition, Kantenlaenge, lineare Farbe
@@ -72,7 +77,26 @@ struct ParticleBillboard
     math::Vec4 uvRect{0.f, 0.f, 1.f, 1.f};   // u0, v0, u1, v1
     std::shared_ptr<const ParticleLook> look;
     uint32_t frame = 0u;
+    // The frame the image fades into: 0 = shows frame only.
+    uint32_t nextFrame = 0u;
+    float frameBlend = 0.f;
+    math::Vec4 nextUvRect{0.f, 0.f, 1.f, 1.f};   // as uvRect
     bool gridAspect = false;
+    ParticleBlendMode blendMode = ParticleBlendMode::Alpha;
+    // Material path, lives as long as texture; nullptr = none.
+    const std::string* material = nullptr;
+    const std::vector<ParticleMaterialValue>* materialValues = nullptr;   // nullptr = as the material says
+    float rotation = 0.f;        // radians, counterclockwise in the image plane
+    math::Vec3 stretch{};        // added length along the flight (world); zero = off
+    ParticleAlignment alignment = ParticleAlignment::Camera;   // images
+    math::Vec3 flight{};         // way flown per second (world), for ParticleAlignment::Flight
+    float age = 0.f;             // 0 = born, 1 = dies
+    float random = 0.f;          // [0, 1), fixed per particle
+    float softDistance = 0.f;    // meters, 0 = hard edge
+    bool lit = false;
+    ParticleRenderMode mode = ParticleRenderMode::Image;
+    const std::string* model = nullptr;   // path, lives as long as texture; Model only
+    math::Quat orientation = math::Quat::Identity();   // Sphere and Model, rotation included
 };
 
 class ParticleSystem
@@ -132,7 +156,17 @@ public:
     [[nodiscard]] uint32_t ParticleCount(EntityID entity) const noexcept;
     [[nodiscard]] const std::vector<Particle>* Particles(EntityID entity) const noexcept;
 
-    // alpha: von hinten nach vorn sortiert (Abstand zu cameraPosition).
+    // For callers with a fixed time step: the pictures show the particles `ahead`
+    // seconds into the step that comes next (0..step), without simulating it.
+    // Else motion stutters on screens that are faster than the steps.
+    void SetPictureOffset(float ahead, float step) noexcept
+    {
+        m_pictureStep = std::isfinite(step) ? std::max(step, 0.f) : 0.f;
+        m_pictureAhead = std::isfinite(ahead) ? std::clamp(ahead, 0.f, m_pictureStep) : 0.f;
+    }
+
+    // alpha: alle Blend-Modes ausser Additiv, von hinten nach vorn sortiert
+    // (Abstand zu cameraPosition).
     // additive: unsortiert. Beide Listen werden vorher geleert.
     void CollectBillboards(const math::Vec3& cameraPosition,
                            std::vector<ParticleBillboard>& alpha,
@@ -145,12 +179,17 @@ private:
         std::vector<Particle> particles;
         float emitAccumulator = 0.f;
         float time            = 0.f;     // seit Start, fuer duration
+        float waited          = 0.f;     // since the start, for startDelay
         bool  burstDone       = false;
         float floorY          = 0.f;     // Welt-Hoehe der Bodenebene (collideWithFloor)
         bool  renderVisible   = true;
         bool  seen            = false;   // in diesem Update noch vorhanden
         EntityID entity = NULL_ENTITY;
         std::shared_ptr<const ParticleLook> look;
+        // Emitter placement of the last update (localSpace carries particles along).
+        bool       placed = false;
+        math::Vec3 lastPosition{};
+        math::Quat lastRotation = math::Quat::Identity();
     };
 
     struct Slot
@@ -170,7 +209,11 @@ private:
     void EmitParticles(EmitterState& state, const WorldTransformComponent& transform, float dt);
     void Emit(EmitterState& state, const WorldTransformComponent& transform, float dt);
     void Prewarm(EmitterState& state, const WorldTransformComponent& transform);
+    static void FollowEmitter(EmitterState& state, const WorldTransformComponent& transform);
     void Simulate(EmitterState& state, float dt, size_t firstParticle = 0u);
+    [[nodiscard]] static bool MoveIntoStep(Particle& particle, const EmitterState& state, float ahead, float step);
+    float m_pictureAhead = 0.f, m_pictureStep = 0.f;
+    [[nodiscard]] static ParticleFramePosition FramePosition(const Particle& particle);
     static void UpdateFrame(Particle& particle);
     static math::Vec2 ParticleSize(const Particle& particle, const ParticleEmitterComponent& params);
     static float FloorOffset(const Particle& particle, const ParticleEmitterComponent& params);
@@ -186,6 +229,9 @@ private:
     std::vector<uint32_t> m_freeSlots;
     uint32_t m_system;
     uint32_t m_rng;
+    // Own sequence for the look of the particles, so that it never shifts the
+    // sequence that places them.
+    uint32_t m_lookRng;
 };
 
 // sRGB → linear fuer eine Farbkomponente (Alpha bleibt linear).

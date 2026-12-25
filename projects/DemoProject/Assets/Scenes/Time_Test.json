@@ -4,9 +4,9 @@
   "entityCount": 8,
   "entities": [
     {
-      "entityId": 6921,
-      "entityIndex": 27,
-      "entityGeneration": 9,
+      "entityId": 2693892,
+      "entityIndex": 10523,
+      "entityGeneration": 4,
       "components": [
         {
           "type": "NameComponent",
@@ -94,9 +94,9 @@
       ]
     },
     {
-      "entityId": 15625,
-      "entityIndex": 61,
-      "entityGeneration": 9,
+      "entityId": 2694148,
+      "entityIndex": 10524,
+      "entityGeneration": 4,
       "components": [
         {
           "type": "NameComponent",
@@ -184,9 +184,9 @@
       ]
     },
     {
-      "entityId": 16393,
-      "entityIndex": 64,
-      "entityGeneration": 9,
+      "entityId": 2694404,
+      "entityIndex": 10525,
+      "entityGeneration": 4,
       "components": [
         {
           "type": "NameComponent",
@@ -222,9 +222,9 @@
       ]
     },
     {
-      "entityId": 22792,
-      "entityIndex": 89,
-      "entityGeneration": 8,
+      "entityId": 2694660,
+      "entityIndex": 10526,
+      "entityGeneration": 4,
       "components": [
         {
           "type": "NameComponent",
@@ -265,7 +265,8 @@
           "shadowCascadeCount": 2,
           "shadowCascadeLambda": 0.9,
           "shadowLightSize": 0.1,
-          "contactShadows": true
+          "contactShadows": true,
+          "shadowMethod": 0
         },
         {
           "type": "EditorHierarchyComponent",
@@ -274,9 +275,9 @@
       ]
     },
     {
-      "entityId": 23304,
-      "entityIndex": 91,
-      "entityGeneration": 8,
+      "entityId": 2694916,
+      "entityIndex": 10527,
+      "entityGeneration": 4,
       "components": [
         {
           "type": "NameComponent",
@@ -335,9 +336,9 @@
       ]
     },
     {
-      "entityId": 25095,
-      "entityIndex": 98,
-      "entityGeneration": 7,
+      "entityId": 2695172,
+      "entityIndex": 10528,
+      "entityGeneration": 4,
       "components": [
         {
           "type": "NameComponent",
@@ -413,9 +414,9 @@
       ]
     },
     {
-      "entityId": 27143,
-      "entityIndex": 106,
-      "entityGeneration": 7,
+      "entityId": 2695428,
+      "entityIndex": 10529,
+      "entityGeneration": 4,
       "components": [
         {
           "type": "NameComponent",
@@ -491,9 +492,9 @@
       ]
     },
     {
-      "entityId": 27399,
-      "entityIndex": 107,
-      "entityGeneration": 7,
+      "entityId": 2695684,
+      "entityIndex": 10530,
+      "entityGeneration": 4,
       "components": [
         {
           "type": "NameComponent",

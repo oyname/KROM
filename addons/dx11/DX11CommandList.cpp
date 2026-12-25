@@ -78,16 +78,21 @@ void DX11CommandList::BeginRenderPass(const RenderPassBeginInfo& info)
     m_activeRT = info.renderTarget;
     ID3D11RenderTargetView* rtv = nullptr;
     ID3D11DepthStencilView* dsv = nullptr;
+    // The read-only view lets shaders sample the same depth during the pass.
+    const auto selectDsv = [&info](const auto& target) {
+        return info.readOnlyDepth && !info.clearDepth && !info.clearStencil && target.dsvReadOnly
+            ? target.dsvReadOnly : target.dsv;
+    };
 
     if (info.renderTarget.IsValid())
     {
         auto* rt = m_res->renderTargets.Get(info.renderTarget);
-        if (rt) { rtv = info.depthOnly ? nullptr : rt->rtv; dsv = rt->dsv; }
+        if (rt) { rtv = info.depthOnly ? nullptr : rt->rtv; dsv = selectDsv(*rt); }
     }
     if (info.depthTarget.IsValid())
     {
         auto* depthTarget = m_res->renderTargets.Get(info.depthTarget);
-        dsv = depthTarget ? depthTarget->dsv : nullptr;
+        dsv = depthTarget ? selectDsv(*depthTarget) : nullptr;
     }
     // Textures and buffer SRVs share the t registers: clear up to the higher
     // end (the scene BVH of ray-traced shadows sits at t24..t27).

@@ -4,7 +4,10 @@
 #include <algorithm>
 #include <cmath>
 #include <atomic>
+#include <bit>
+#include <cstddef>
 #include <cstdlib>
+#include <functional>
 #include <limits>
 #include <utility>
 
@@ -21,6 +24,56 @@ constexpr double kMaxPrewarmDuration = 600.;
 
 // Unterhalb davon gilt ein Aufprall als Ruhe (kein endloses Mini-Huepfen).
 constexpr float kRestSpeed = 0.15f;
+
+// xorshift32: schnell, reproduzierbar, fuer Optik ausreichend.
+float NextRandom01(uint32_t& state) noexcept
+{
+    state ^= state << 13u;
+    state ^= state >> 17u;
+    state ^= state << 5u;
+    return static_cast<float>(state >> 8u) * (1.f / 16777216.f);
+}
+
+// Finite value or 0 (files and scripts can hold anything).
+float FiniteOrZero(float value) noexcept
+{
+    return std::isfinite(value) ? value : 0.f;
+}
+
+// Smooth noise in about -1..1: a random value per whole coordinate, blended.
+float SmoothNoise(float x, float y, float z, uint32_t channel) noexcept
+{
+    const float fx = std::floor(x), fy = std::floor(y), fz = std::floor(z);
+    const auto ix = static_cast<int32_t>(fx), iy = static_cast<int32_t>(fy), iz = static_cast<int32_t>(fz);
+    const auto value = [&](int32_t dx, int32_t dy, int32_t dz) {
+        uint32_t h = static_cast<uint32_t>(ix + dx) * 0x8DA6B343u ^ static_cast<uint32_t>(iy + dy) * 0xD8163841u ^
+                     static_cast<uint32_t>(iz + dz) * 0xCB1AB31Fu ^ channel * 0x9E3779B9u;
+        h = (h ^ (h >> 15u)) * 0x2C1B3C6Du;
+        h = (h ^ (h >> 12u)) * 0x297A2D39u;
+        h ^= h >> 15u;
+        return static_cast<float>(h >> 8u) * (2.f / 16777216.f) - 1.f;
+    };
+    const auto ease = [](float t) { return t * t * t * (t * (t * 6.f - 15.f) + 10.f); };
+    const auto mix = [](float a, float b, float t) { return a + (b - a) * t; };
+    const float u = ease(x - fx), v = ease(y - fy), w = ease(z - fz);
+    return mix(mix(mix(value(0, 0, 0), value(1, 0, 0), u), mix(value(0, 1, 0), value(1, 1, 0), u), v),
+               mix(mix(value(0, 0, 1), value(1, 0, 1), u), mix(value(0, 1, 1), value(1, 1, 1), u), v), w);
+}
+
+// The swerve of a particle at this place and age, meters per second.
+math::Vec3 ParticleNoise(const ParticleEmitterComponent& p, const math::Vec3& position, float age) noexcept
+{
+    const float strength = FiniteOrZero(p.noiseStrength);
+    if (strength <= 0.f)
+        return {};
+    const math::Vec3 at = position * std::max(FiniteOrZero(p.noiseFrequency), 0.f);
+    const float flow = age * FiniteOrZero(p.noiseScroll);
+    constexpr float kLimit = 1e6f;   // whole numbers beyond have no steps in between
+    if (!(std::fabs(at.x) < kLimit && std::fabs(at.y) < kLimit && std::fabs(at.z) < kLimit && std::fabs(flow) < kLimit))
+        return {};
+    return math::Vec3{SmoothNoise(at.x, at.y + flow, at.z, 1u), SmoothNoise(at.x, at.y, at.z + flow, 2u),
+                      SmoothNoise(at.x + flow, at.y, at.z, 3u)} * strength;
+}
 
 uint32_t NextSystemID() noexcept
 {
@@ -51,7 +104,7 @@ float SrgbToLinear(float c) noexcept
 }
 
 ParticleSystem::ParticleSystem(uint32_t seed) noexcept
-    : m_system(NextSystemID()), m_rng(seed != 0u ? seed : 1u)
+    : m_system(NextSystemID()), m_rng(seed != 0u ? seed : 1u), m_lookRng((m_rng ^ 0x9E3779B9u) | 1u)
 {}
 
 uint32_t ParticleLook::FrameCount() const noexcept
@@ -135,6 +188,9 @@ ParticleID ParticleSystem::SpawnParticle(const ecs::World& world, EntityID emitt
     if (const auto* source = std::as_const(world).Get<WorldTransformComponent>(emitter))
         transform = *source;
     state.floorY = FloorHeight(*params, transform.position);
+    // Existing particles first: else the next update would carry the new one along
+    // with a movement that happened before it was born.
+    FollowEmitter(state, transform);
     transform.position = position;
     return Spawn(state, transform, true);
 }
@@ -279,33 +335,81 @@ std::optional<uint32_t> ParticleSystem::GetParticleFrame(ParticleID id) const
     return slot ? std::optional<uint32_t>(slot->pool->particles[slot->index].frame) : std::nullopt;
 }
 
-void ParticleSystem::UpdateFrame(Particle& p)
+ParticleFramePosition ParticleSystem::FramePosition(const Particle& p)
 {
     switch (p.frameMode)
     {
     case FrameMode::Emitter:
     {
         const auto& settings = p.look->animation;
-        p.frame = ResolveParticleFrame(settings.mode, settings.first, settings.last, settings.fps,
+        return ResolveParticleFramePosition(settings.mode, settings.first, settings.last, settings.fps,
             settings.loop, p.animTime, p.lifetime, p.look->FrameCount(), p.randomFrameIndex);
-        break;
     }
     case FrameMode::Rate:
-        p.frame = ResolveParticleFrame(ParticleFrameAnimation::Rate, p.firstFrame, p.lastFrame, p.fps,
+        return ResolveParticleFramePosition(ParticleFrameAnimation::Rate, p.firstFrame, p.lastFrame, p.fps,
             p.loop, p.animTime, p.animLength, p.look->FrameCount());
-        break;
     case FrameMode::OverLifetime:
-        p.frame = ResolveParticleFrame(ParticleFrameAnimation::OverLifetime, p.firstFrame, p.lastFrame, 0.,
+        return ResolveParticleFramePosition(ParticleFrameAnimation::OverLifetime, p.firstFrame, p.lastFrame, 0.,
             false, p.animTime, p.animLength, p.look->FrameCount());
-        break;
     default: break;
     }
+    return {p.frame, p.frame, 0.f};
 }
+
+void ParticleSystem::UpdateFrame(Particle& p)
+{
+    p.frame = FramePosition(p).frame;
+}
+
+namespace {
+
+math::Quat TurnAbout(const math::Vec3& axis, float angle) noexcept
+{
+    const float s = std::sin(angle * 0.5f);
+    return {axis.x * s, axis.y * s, axis.z * s, std::cos(angle * 0.5f)};
+}
+
+// How a sphere or model stands: as the emitter at birth, turned by angle
+// (radians), or with its forward axis (-Z) along the flight when it is stretched.
+math::Quat GeometryOrientation(const Particle& particle, bool tumble, float angle, const math::Vec3& stretch) noexcept
+{
+    if (const float length = stretch.Length(); std::isfinite(length) && length > 1e-6f)
+    {
+        const math::Vec3 flight = stretch * (1.f / length);
+        const math::Vec3 forward = particle.orientation.Rotate({0.f, 0.f, -1.f});
+        const float cosine = math::Vec3::Dot(forward, flight);
+        if (cosine < -0.9999f)   // opposite: half a turn about the up axis
+            return (particle.orientation * TurnAbout({0.f, 1.f, 0.f}, math::PI)).Normalized();
+        const math::Vec3 axis = math::Vec3::Cross(forward, flight);
+        return (math::Quat{axis.x, axis.y, axis.z, 1.f + cosine}.Normalized() * particle.orientation).Normalized();
+    }
+    if (angle == 0.f)
+        return particle.orientation;
+    math::Vec3 axis{0.f, 1.f, 0.f};
+    if (tumble)
+    {
+        // Even over all directions; own numbers, as the angle uses the others.
+        const float z = particle.random[4] * 2.f - 1.f;
+        const float around = std::fmod(particle.random[1] * 7.f + particle.random[0], 1.f) * math::TWO_PI;
+        const float r = std::sqrt(std::max(0.f, 1.f - z * z));
+        axis = {r * std::cos(around), z, r * std::sin(around)};
+    }
+    return (particle.orientation * TurnAbout(axis, angle)).Normalized();
+}
+
+} // namespace
 
 math::Vec2 ParticleSystem::ParticleSize(const Particle& particle, const ParticleEmitterComponent& params)
 {
-    const float s = EvaluateParticleCurve(params.sizeOverLifetime, std::clamp(particle.age / particle.lifetime, 0.f, 1.f), 0.f);
+    const float s = params.startSize *
+        EvaluateParticleCurve(params.sizeOverLifetime, std::clamp(particle.age / particle.lifetime, 0.f, 1.f), 0.f);
     math::Vec2 size = particle.sizeOverride.x > 0.f ? particle.sizeOverride : math::Vec2{s, s};
+    if (particle.sizeOverride.x <= 0.f && params.sizeRandom > 0.f)
+    {
+        const float factor = 1.f + std::min(params.sizeRandom, 1.f) * (particle.random[0] * 2.f - 1.f);
+        size.x *= factor;
+        size.y *= factor;
+    }
     if (!particle.look->frames.empty())
     {
         const auto& ref = particle.look->frames.front();
@@ -326,11 +430,7 @@ float ParticleSystem::FloorOffset(const Particle& particle, const ParticleEmitte
 
 float ParticleSystem::Random01() noexcept
 {
-    // xorshift32: schnell, reproduzierbar, fuer Optik ausreichend.
-    m_rng ^= m_rng << 13u;
-    m_rng ^= m_rng >> 17u;
-    m_rng ^= m_rng << 5u;
-    return static_cast<float>(m_rng >> 8u) * (1.f / 16777216.f);
+    return NextRandom01(m_rng);
 }
 
 float ParticleSystem::RandomSigned() noexcept
@@ -356,6 +456,7 @@ void ParticleSystem::Restart(EntityID entity)
     ClearPool(state);
     state.emitAccumulator = 0.f;
     state.time = 0.f;
+    state.waited = 0.f;
     state.burstDone = false;
 }
 
@@ -504,6 +605,7 @@ ParticleID ParticleSystem::Spawn(EmitterState& state, const WorldTransformCompon
     if (!exactPosition)
     {
         const math::Vec3 offset = SampleSpawnOffset(p);
+        particle.position += transform.rotation.Rotate(p.spawnOffset);
         particle.position += p.spawnShape == ParticleSpawnShape::Sphere ? offset : transform.rotation.Rotate(offset);
     }
 
@@ -513,6 +615,7 @@ ParticleID ParticleSystem::Spawn(EmitterState& state, const WorldTransformCompon
         p.initialVelocity.z + p.velocityRandom.z * RandomSigned(),
     };
     particle.velocity = transform.rotation.Rotate(localVelocity);
+    particle.orientation = transform.rotation;
 
     particle.look = state.look;
     const uint32_t frames = particle.look->FrameCount();
@@ -524,6 +627,8 @@ ParticleID ParticleSystem::Spawn(EmitterState& state, const WorldTransformCompon
         std::isfinite(animation.fps) && animation.fps > 0.f)
         particle.animTime = random * range.Count() / animation.fps;
     UpdateFrame(particle);
+    for (float& value : particle.random)
+        value = NextRandom01(m_lookRng);
     // Born below the floor (a floor raised above the emitter): start on it, as the
     // simulation would put it there one step later. Else it shows below for a frame.
     if (p.collideWithFloor)
@@ -560,7 +665,10 @@ void ParticleSystem::EmitParticles(EmitterState& state, const WorldTransformComp
     const auto& emitter = state.params;
     if (!state.burstDone)
     {
-        SpawnMany(state, transform, emitter.burstCount);
+        uint32_t count = emitter.burstCount;
+        if (emitter.burstCountMax > count)
+            count += static_cast<uint32_t>(double(Random01()) * (double(emitter.burstCountMax - count) + 1.));
+        SpawnMany(state, transform, count);
         state.burstDone = true;
     }
 
@@ -624,6 +732,26 @@ void ParticleSystem::Prewarm(EmitterState& state, const WorldTransformComponent&
     state.burstDone = true;
 }
 
+void ParticleSystem::FollowEmitter(EmitterState& state, const WorldTransformComponent& transform)
+{
+    const bool moved = state.placed && (!(state.lastPosition == transform.position) ||
+        state.lastRotation.x != transform.rotation.x || state.lastRotation.y != transform.rotation.y ||
+        state.lastRotation.z != transform.rotation.z || state.lastRotation.w != transform.rotation.w);
+    if (moved && state.params.localSpace)
+    {
+        const math::Quat turn = transform.rotation * state.lastRotation.Conjugate();
+        for (Particle& particle : state.particles)
+        {
+            particle.position = transform.position + turn.Rotate(particle.position - state.lastPosition);
+            particle.velocity = turn.Rotate(particle.velocity);
+            particle.orientation = (turn * particle.orientation).Normalized();
+        }
+    }
+    state.placed = true;
+    state.lastPosition = transform.position;
+    state.lastRotation = transform.rotation;
+}
+
 void ParticleSystem::Simulate(EmitterState& state, float dt, size_t firstParticle)
 {
     const ParticleEmitterComponent& p = state.params;
@@ -654,7 +782,8 @@ void ParticleSystem::Simulate(EmitterState& state, float dt, size_t firstParticl
         const float speed = speedCurve
             ? std::max(0.f, EvaluateParticleCurve(p.speedOverLifetime, std::clamp(particle.age / particle.lifetime, 0.f, 1.f), 1.f))
             : 1.f;
-        particle.position = particle.position + particle.velocity * (dt * speed);
+        const math::Vec3 swerve = ParticleNoise(p, particle.position, particle.age);
+        particle.position = particle.position + particle.velocity * (dt * speed) + swerve * dt;
 
         if (p.collideWithFloor)
         {
@@ -701,6 +830,7 @@ void ParticleSystem::Update(const ecs::World& world, float dt,
         state.entity = id;
         RefreshLook(state);
         state.seen = true;
+        FollowEmitter(state, transform);
         const bool active = IsEntityActiveInHierarchy(world, id);
         state.renderVisible = active && IsEntityVisibleInHierarchy(world, id);
         if (!active) return;
@@ -728,7 +858,19 @@ void ParticleSystem::Update(const ecs::World& world, float dt,
         }
 
         if (!prewarm)
-            Emit(state, transform, dt);
+        {
+            float step = dt;
+            if (const float delay = emitter.EffectiveStartDelay(); state.waited < delay)
+            {
+                constexpr float kTolerance = 1e-4f;   // sums of time steps
+                state.waited += dt;
+                if (state.waited + kTolerance < delay)
+                    return;
+                step = std::clamp(state.waited - delay, 0.f, dt);
+                state.waited = delay;
+            }
+            Emit(state, transform, step);
+        }
     });
 
     for (auto it = m_emitters.begin(); it != m_emitters.end();)
@@ -751,6 +893,45 @@ void ParticleSystem::Update(const ecs::World& world, float dt,
                      m_detached.end());
 }
 
+// Where Simulate(step) takes the particle, `ahead` seconds of it. false = it has died.
+bool ParticleSystem::MoveIntoStep(Particle& particle, const EmitterState& state, float ahead, float step)
+{
+    const ParticleEmitterComponent& p = state.params;
+    if (particle.age + ahead >= particle.lifetime)
+        return false;
+    if (particle.motion)
+    {
+        const math::Vec3 velocity = (particle.velocity + p.gravity * step) * std::max(0.f, 1.f - p.drag * step);
+        const float speed = std::max(0.f, EvaluateParticleCurve(p.speedOverLifetime,
+            std::clamp((particle.age + step) / particle.lifetime, 0.f, 1.f), 1.f));
+        particle.position += (velocity * speed + ParticleNoise(p, particle.position, particle.age + step)) * ahead;
+    }
+    particle.age += ahead;
+    if (!particle.paused)
+        particle.animTime += ahead;
+    UpdateFrame(particle);
+    if (particle.motion && p.collideWithFloor)
+        particle.position.y = std::max(particle.position.y, state.floorY + FloorOffset(particle, p));
+    return true;
+}
+
+// Value in [0, 1) that picks the model of a particle. Mixed from its fixed random
+// values instead of drawing one more, which would change the look of every effect.
+static float ModelChoice(const Particle& particle) noexcept
+{
+    uint32_t h = 0x9E3779B9u;
+    for (const float value : particle.random)
+    {
+        h ^= std::bit_cast<uint32_t>(value);
+        h ^= h >> 16;
+        h *= 0x85EBCA6Bu;
+        h ^= h >> 13;
+        h *= 0xC2B2AE35u;
+        h ^= h >> 16;
+    }
+    return static_cast<float>(h >> 8) * (1.f / 16777216.f);
+}
+
 void ParticleSystem::CollectBillboards(const math::Vec3& cameraPosition,
                                        std::vector<ParticleBillboard>& alpha,
                                        std::vector<ParticleBillboard>& additive) const
@@ -767,14 +948,42 @@ void ParticleSystem::CollectBillboards(const math::Vec3& cameraPosition,
         linearColors.clear();
         for (const ParticleColorKey& key : p.colorOverLifetime)
             linearColors.push_back({key.time, {SrgbToLinear(key.color.x), SrgbToLinear(key.color.y), SrgbToLinear(key.color.z)}});
-        auto& target = p.blendMode == ParticleBlendMode::Additive ? additive : alpha;
-        for (const Particle& particle : state.particles)
+        auto& target = IsParticleBlendSorted(p.blendMode) ? alpha : additive;
+        const math::Vec3 variation{SrgbToLinear(p.colorVariation.x), SrgbToLinear(p.colorVariation.y),
+                                   SrgbToLinear(p.colorVariation.z)};
+        const math::Vec3 tint{SrgbToLinear(p.tint.x), SrgbToLinear(p.tint.y), SrgbToLinear(p.tint.z)};
+        const bool varied = !(p.colorVariation == math::Vec3{1.f, 1.f, 1.f} && p.tint == p.colorVariation);
+        constexpr float kRadians = math::TWO_PI / 360.f;
+        const float startRotation = FiniteOrZero(p.startRotation) * kRadians;
+        const float rotationRandom = FiniteOrZero(p.rotationRandom) * kRadians;
+        const float rotationSpeed = FiniteOrZero(p.rotationSpeed) * kRadians;
+        const float rotationSpeedRandom = FiniteOrZero(p.rotationSpeedRandom) * kRadians;
+        const float stretch = std::max(FiniteOrZero(p.velocityStretch), 0.f);
+        const float softDistance = std::max(FiniteOrZero(p.softDistance), 0.f);
+        const size_t firstOfEmitter = target.size();
+        const ParticleModelPicker models(p.models);
+        for (const Particle& simulated : state.particles)
         {
+            Particle moved;
+            if (m_pictureAhead > 0.f)
+            {
+                moved = simulated;
+                if (!MoveIntoStep(moved, state, m_pictureAhead, m_pictureStep))
+                    continue;
+            }
+            const Particle& particle = m_pictureAhead > 0.f ? moved : simulated;
             const float t = std::clamp(particle.age / particle.lifetime, 0.f, 1.f);
             ParticleBillboard billboard{};
             billboard.position = particle.position;
             billboard.size = ParticleSize(particle, p);
-            const math::Vec3 color = EvaluateParticleColor(linearColors, t);
+            math::Vec3 color = EvaluateParticleColor(linearColors, t);
+            if (varied)
+            {
+                const float share = particle.random[1];
+                color.x *= tint.x + (variation.x - tint.x) * share;
+                color.y *= tint.y + (variation.y - tint.y) * share;
+                color.z *= tint.z + (variation.z - tint.z) * share;
+            }
             billboard.color = math::Vec4{
                 color.x * p.intensity,
                 color.y * p.intensity,
@@ -784,16 +993,56 @@ void ParticleSystem::CollectBillboards(const math::Vec3& cameraPosition,
             if (billboard.size.x <= 0.f || billboard.size.y <= 0.f || billboard.color.w <= 0.f)
                 continue;
             billboard.look = particle.look;
+            billboard.blendMode = p.blendMode;
+            billboard.material = p.materialPath.empty() ? nullptr : &p.materialPath;
+            billboard.materialValues = p.materialPath.empty() || p.materialValues.empty() ? nullptr : &p.materialValues;
+            billboard.age = t;
+            billboard.random = particle.random[4];
+            billboard.softDistance = softDistance;
+            billboard.lit = p.lit;
+            billboard.mode = p.renderMode;
+            if (p.renderMode == ParticleRenderMode::Model)
+                if (const ParticleModel* model = models.Pick(ModelChoice(particle)))
+                    billboard.model = &model->path;
+            billboard.rotation = startRotation + rotationRandom * (particle.random[2] * 2.f - 1.f) +
+                (rotationSpeed + rotationSpeedRandom * (particle.random[3] * 2.f - 1.f)) * particle.age;
+            const bool alongFlight = p.renderMode == ParticleRenderMode::Image && p.alignment == ParticleAlignment::Flight;
+            if (p.renderMode == ParticleRenderMode::Image)
+                billboard.alignment = p.alignment;
+            if ((stretch > 0.f || alongFlight) && particle.motion)
+            {
+                // The way flown per second, as Simulate moves the particle.
+                const float speed = std::max(0.f, EvaluateParticleCurve(p.speedOverLifetime, t, 1.f));
+                const math::Vec3 flight = particle.velocity * speed + ParticleNoise(p, particle.position, particle.age);
+                billboard.stretch = flight * stretch;
+                if (alongFlight)
+                {
+                    billboard.flight = flight;
+                    billboard.rotation = 0.f;
+                }
+            }
+            if (p.renderMode != ParticleRenderMode::Image)
+                billboard.orientation = GeometryOrientation(particle, p.tumble, billboard.rotation, billboard.stretch);
             billboard.frame = particle.frame;
+            if (p.frameBlend)
+                if (const ParticleFramePosition position = FramePosition(particle); position.frame == particle.frame)
+                {
+                    billboard.nextFrame = position.next;
+                    billboard.frameBlend = position.blend;
+                }
             billboard.texture = particle.look->texture.empty() ? nullptr : &particle.look->texture;
             if (particle.look->frames.empty())
             {
                 const uint32_t columns = particle.look->columns;
                 const float frameW = 1.f / float(columns);
                 const float frameH = 1.f / float(particle.look->rows);
-                const float u0 = float(particle.frame % columns) * frameW;
-                const float v0 = float(particle.frame / columns) * frameH;
-                billboard.uvRect = math::Vec4{u0, v0, u0 + frameW, v0 + frameH};
+                const auto cell = [&](uint32_t frame) {
+                    const float u0 = float(frame % columns) * frameW;
+                    const float v0 = float(frame / columns) * frameH;
+                    return math::Vec4{u0, v0, u0 + frameW, v0 + frameH};
+                };
+                billboard.uvRect = cell(particle.frame);
+                billboard.nextUvRect = cell(billboard.nextFrame);
                 billboard.gridAspect = particle.sizeOverride.x <= 0.f;
             }
             else
@@ -803,6 +1052,10 @@ void ParticleSystem::CollectBillboards(const math::Vec3& cameraPosition,
             }
             target.push_back(billboard);
         }
+        // Blending that needs no order: equal models together, one draw call each.
+        if (&target == &additive && p.renderMode == ParticleRenderMode::Model && p.models.size() > 1u)
+            std::stable_sort(target.begin() + static_cast<std::ptrdiff_t>(firstOfEmitter), target.end(),
+                             [](const ParticleBillboard& a, const ParticleBillboard& b) { return std::less<>{}(a.model, b.model); });
     };
 
     for (const auto& [id, state] : m_emitters)

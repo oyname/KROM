@@ -17,6 +17,15 @@ enum EditorThemeKind : int
     kEditorThemeCount
 };
 
+// When the editor shows tooltips. Drag and drop hints always show.
+enum EditorTooltipMode : int
+{
+    kTooltipsAlways = 0,
+    kTooltipsWithKey = 1,   // only while Shift+A is held
+    kTooltipsOff = 2,
+    kTooltipModeCount
+};
+
 struct EditorPreferences
 {
     // Colour theme of the editor UI, see EditorThemeKind.
@@ -28,6 +37,8 @@ struct EditorPreferences
     float mouseSensitivity = 1.f;
     bool invertMouseY = false;
     float gizmoScale = 1.f;
+    // See EditorTooltipMode.
+    int tooltipMode = kTooltipsAlways;
     // Frames of the editor window: platform::PresentMode (0 VSync, 1 Smooth VSync,
     // 2 Unlimited). Applied at once, also in Play.
     int presentMode = 1;

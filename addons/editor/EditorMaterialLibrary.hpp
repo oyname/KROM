@@ -21,7 +21,9 @@ void SelectMaterialAsset(EditorFrameContext& ctx, const std::filesystem::path& p
 void OpenMaterialAsset(EditorFrameContext& ctx, const std::filesystem::path& path);
 void QueueOpenMaterialAsset(EditorFrameContext& ctx, const std::filesystem::path& path);
 void FlushPendingMaterialOpen(EditorFrameContext& ctx);
-bool CreateMaterialAsset(EditorFrameContext& ctx, const std::filesystem::path& directory);
+// templateName empty: the template chosen in the asset browser. created: the new file.
+bool CreateMaterialAsset(EditorFrameContext& ctx, const std::filesystem::path& directory,
+                         const std::string& templateName = {}, std::filesystem::path* created = nullptr);
 void ResolveMaterialAssetBindings(EditorFrameContext& ctx, std::span<const EntityID> entities = {});
 // Prueft pro Frame ob nachlaufend geladene Texturen (Normal, ORM, …) jetzt
 // verfuegbar sind und aktualisiert MaterialComponent.material-Handles.

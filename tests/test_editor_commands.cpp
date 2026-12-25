@@ -8,6 +8,7 @@
 #include "addons/editor/EditorCommands.hpp"
 #include "addons/editor/EditorFileHistory.hpp"
 #include "addons/editor/EditorPreferences.hpp"
+#include "addons/editor/EditorTheme.hpp"
 #include "addons/editor/EditorSerialization.hpp"
 #include "addons/editor/EditorAssetBrowser.hpp"
 #include "addons/editor/EditorAnimationControllers.hpp"
@@ -21,6 +22,7 @@
 #include "addons/editor/EditorAnimationWindow.hpp"
 #include "addons/editor/EditorControllerGraph.hpp"
 #include "addons/editor/EditorUiWindow.hpp"
+#include "addons/editor/EditorIcons.hpp"
 #include "addons/editor/EditorParticleWindow.hpp"
 #include "addons/editor/EditorParticleTemplates.hpp"
 #include "addons/editor/EditorParticleCurves.hpp"
@@ -4519,6 +4521,27 @@ static void TestParticleWindow(test::TestContext& ctx)
     CHECK(ctx, positions() == first);
     CHECK(ctx, !ParticleWindowPlaying());
 
+    // A steady effect plays on over the end of the timeline instead of starting empty.
+    SetParticleWindowPlaying(true);
+    float before = ParticleWindowTime();
+    int turns = 0;
+    uint32_t fewest = UINT32_MAX;
+    for (int i = 0; i < 400 && turns < 2; ++i)
+    {
+        frame();
+        if (ParticleWindowTime() < before)
+            ++turns;
+        before = ParticleWindowTime();
+        fewest = std::min(fewest, ParticleWindowParticleCount());
+    }
+    CHECK_EQ(ctx, turns, 2);
+    CHECK(ctx, fewest + 10u >= atOne);
+    // Going to a time still shows the picture of the first run.
+    SetParticleWindowTime(1.f);
+    frame();
+    CHECK_EQ(ctx, ParticleWindowParticleCount(), atOne);
+    CHECK(ctx, positions() == first);
+
     // An edit in the card is one undo step of the window, saved into the prefab.
     CHECK(ctx, !CanUndoEditorHistory(state));
     world.Get<ParticleEmitterComponent>(copyEmitters().front())->emitRate = 5.f;
@@ -6108,7 +6131,7 @@ static void TestParticleAtlasDragAndUndo(test::TestContext& ctx)
         const ImGuiID clipsScope = ImHashStr("Clips##pe_clips", 0, atlasScope);
         ImGui::ActivateItemByID(clipsScope);
         frame();
-        ImGui::ActivateItemByID(ImHashStr("Add Clip##add", 0, clipsScope));
+        ImGui::ActivateItemByID(ImHashStr("+ Add Clip##add", 0, clipsScope));
         frame(); frame();
         auto* clips = &world.Get<ParticleEmitterComponent>(state.selectedEntity)->clips;
         CHECK_EQ(ctx, clips->size(), size_t(1));
@@ -6116,7 +6139,7 @@ static void TestParticleAtlasDragAndUndo(test::TestContext& ctx)
         {
             const int zero = 0, one = 1;
             const ImGuiID rowZero = ImHashData(&zero, sizeof(zero), clipsScope);
-            ImGui::ActivateItemByID(ImHashStr("Duplicate##duplicate", 0, rowZero));
+            ImGui::ActivateItemByID(ImHashStr(ICON_LC_COPY "##duplicate", 0, rowZero));
             frame(); frame();
             CHECK_EQ(ctx, clips->size(), size_t(2));
             if (clips->size() == 2u)
@@ -6124,7 +6147,7 @@ static void TestParticleAtlasDragAndUndo(test::TestContext& ctx)
                 const std::string duplicateName = clips->back().name;
                 CHECK_NE(ctx, clips->front().name, duplicateName);
                 const ImGuiID rowOne = ImHashData(&one, sizeof(one), clipsScope);
-                ImGui::ActivateItemByID(ImHashStr("Move Up##up", 0, rowOne));
+                ImGui::ActivateItemByID(ImHashStr(ICON_LC_CHEVRON_UP "##up", 0, rowOne));
                 frame(); frame();
                 CHECK_EQ(ctx, clips->front().name, duplicateName);
                 CHECK_EQ(ctx, inspector->StateStorage.GetInt(ImHashStr("##preview_source", 0, atlasScope), -1), 0);
@@ -6132,7 +6155,7 @@ static void TestParticleAtlasDragAndUndo(test::TestContext& ctx)
                 ImGui::ActivateItemByID(ImHashStr("Play / Pause##play_pause", 0, atlasScope));
                 frame(); frame();
                 CHECK(ctx, *world.Get<ParticleEmitterComponent>(state.selectedEntity) == beforePreview);
-                ImGui::ActivateItemByID(ImHashStr("Delete##delete", 0, rowZero));
+                ImGui::ActivateItemByID(ImHashStr(ICON_LC_TRASH_2 "##delete", 0, rowZero));
                 frame(); frame();
                 CHECK_EQ(ctx, clips->size(), size_t(1));
                 CHECK(ctx, UndoEditorHistory(editor));
@@ -6145,6 +6168,15 @@ static void TestParticleAtlasDragAndUndo(test::TestContext& ctx)
     ImGui::SetCurrentContext(previous);
     std::error_code ec;
     std::filesystem::remove(image, ec);
+}
+
+static void TestAddParticleModelFiles(test::TestContext& ctx)
+{
+    // Each file once; a part of a file counts as the file, an empty line goes away.
+    ParticleEmitterComponent emitter;
+    emitter.models = {{"", 1.f}, {"a.glb#mesh/2", 3.f}};
+    engine::renderer::addons::editor::detail::AddParticleModelFiles(emitter, {"a.glb", "b.glb", "b.glb", "a.gl"});
+    CHECK(ctx, (emitter.models == std::vector<ParticleModel>{{"a.glb#mesh/2", 3.f}, {"b.glb", 1.f}, {"a.gl", 1.f}}));
 }
 
 static void TestInspectorCameraDeleteConfirmation(test::TestContext& ctx)
@@ -6193,6 +6225,7 @@ static void TestInspectorCameraDeleteConfirmation(test::TestContext& ctx)
         CHECK(ctx, world.IsAlive(camera));
         if (popup && popup->Active)
         {
+            CHECK(ctx, popup->Size.x <= 28.f * ImGui::GetFontSize());   // a small question, not a page
             ImGui::ActivateItemByID(popup->GetID("Abbrechen"));
             frame();
             frame();
@@ -6954,6 +6987,7 @@ static void TestPostProcessVolumeEditing(test::TestContext& ctx)
     namespace ui = engine::renderer::addons::editor::detail;
     auto meta = CreateEditorCommandsRegistry();
     RegisterPostProcessComponents(meta);
+    RegisterMeshRendererComponents(meta);
     RegisterCameraComponents(meta);
     World world(meta);
     MaterialSystem materials;
@@ -6980,6 +7014,12 @@ static void TestPostProcessVolumeEditing(test::TestContext& ctx)
     CHECK(ctx, isPlaced(CreateCameraEntity(editor, NULL_ENTITY), inFront));
     for (const LightType type : {LightType::Directional, LightType::Point, LightType::Spot})
         CHECK(ctx, isPlaced(CreateLightEntity(editor, type, NULL_ENTITY), inFront));
+    for (const assets::BuiltinMesh shape : assets::kBuiltinMeshes)
+    {
+        const EntityID object = CreateMeshEntity(editor, shape, NULL_ENTITY);
+        const auto* mesh = world.Get<MeshComponent>(object);
+        CHECK(ctx, isPlaced(object, inFront) && mesh && mesh->meshAssetPath == assets::BuiltinMeshPath(shape));
+    }
     // Children start at the parent's origin with its orientation.
     CHECK(ctx, isPlaced(CreateLightEntity(editor, LightType::Spot, empty), {0.f, 0.f, 0.f}));
 
@@ -7141,6 +7181,63 @@ static void TestLiveScriptInspectorValues(test::TestContext& ctx)
     CHECK(ctx, !ReadLiveEditorScriptField(editor, instance, fields[0], value));
 }
 
+static void TestTooltipModes(test::TestContext& ctx)
+{
+    using engine::renderer::addons::editor::theme::TooltipsHidden;
+    auto* previous = ImGui::GetCurrentContext();
+    auto* gui = ImGui::CreateContext();
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = {800.f, 600.f};
+    io.DeltaTime = 1.f / 60.f;
+    io.Fonts->AddFontDefault();
+    unsigned char* pixels;
+    int width, height;
+    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    // Draw lists of one frame that shows a tooltip, with tooltips hidden or not.
+    const auto tooltipFrame = [&](bool hidden) {
+        ImGui::NewFrame();
+        const bool before = ImGui::SetKromTooltipsHidden(hidden);
+        ImGui::SetNextWindowPos({0.f, 0.f});
+        ImGui::Begin("tooltips");
+        ImGui::SetTooltip("%s", "hint");
+        ImGui::End();
+        ImGui::SetKromTooltipsHidden(before);
+        ImGui::Render();
+        return ImGui::GetDrawData()->CmdListsCount;
+    };
+
+    ImGui::NewFrame(); ImGui::Render();
+    CHECK(ctx, !TooltipsHidden(kTooltipsAlways));
+    CHECK(ctx, TooltipsHidden(kTooltipsOff));
+    CHECK(ctx, TooltipsHidden(kTooltipsWithKey));
+    // Shift+A held: shown; A alone or Shift alone: hidden.
+    io.AddKeyEvent(ImGuiKey_A, true);
+    ImGui::NewFrame();
+    CHECK(ctx, TooltipsHidden(kTooltipsWithKey));
+    ImGui::Render();
+    io.AddKeyEvent(ImGuiMod_Shift, true); io.AddKeyEvent(ImGuiKey_LeftShift, true);
+    ImGui::NewFrame();
+    CHECK(ctx, !TooltipsHidden(kTooltipsWithKey));
+    CHECK(ctx, TooltipsHidden(kTooltipsOff));
+    ImGui::Render();
+    io.AddKeyEvent(ImGuiKey_A, false);
+    ImGui::NewFrame();
+    CHECK(ctx, TooltipsHidden(kTooltipsWithKey));
+    ImGui::Render();
+    io.AddKeyEvent(ImGuiMod_Shift, false); io.AddKeyEvent(ImGuiKey_LeftShift, false);
+
+    // A hidden tooltip is not drawn, a shown one is (its own draw list).
+    (void)tooltipFrame(false); (void)tooltipFrame(true);
+    const int hidden = tooltipFrame(true);
+    (void)tooltipFrame(false);
+    const int shown = tooltipFrame(false);
+    CHECK_EQ(ctx, shown, hidden + 1);
+
+    ImGui::DestroyContext(gui);
+    ImGui::SetCurrentContext(previous);
+}
+
 static void TestParticleCurveWidgets(test::TestContext& ctx)
 {
     auto* previous = ImGui::GetCurrentContext();
@@ -7158,7 +7255,7 @@ static void TestParticleCurveWidgets(test::TestContext& ctx)
     std::vector<ParticleColorKey> color{{0.f, {1.f, 0.f, 0.f}}, {1.f, {0.f, 0.f, 1.f}}};
     std::vector<ParticleCurveKey> opacity{{0.f, 1.f}, {1.f, 0.f}};
     std::vector<ParticleCurveKey> constant{{0.f, 1.f}, {1.f, 1.f}};
-    ImRect curveRect, gradientRect, constantRect;
+    ImRect curveRect, endRect, gradientRect, constantRect;
     auto frame = [&] {
         ImGui::NewFrame();
         ImGui::SetNextWindowPos({0.f, 0.f});
@@ -7166,7 +7263,15 @@ static void TestParticleCurveWidgets(test::TestContext& ctx)
         ImGui::Begin("curves", nullptr, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize);
         (void)DrawParticleCurve("Size", "size", size, 0.f, 0.1f, "%.3f");
         if (curveRect.GetWidth() <= 0.f)
-            curveRect = {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()};   // nothing picked yet: the graph is last
+        {
+            // Nothing picked yet: the graph is the last item. Its bottom strip holds the
+            // fields of the first and last value (2 px in), the plotted area is above it.
+            const ImRect box{ImGui::GetItemRectMin(), ImGui::GetItemRectMax()};
+            const float strip = ImGui::GetFrameHeight() + 4.f;
+            curveRect = {box.Min, {box.Max.x, box.Max.y - strip}};
+            endRect = {{box.Max.x - 2.f - std::round(box.GetWidth() * 0.32f), box.Max.y - strip + 2.f},
+                       {box.Max.x - 2.f, box.Max.y - 2.f}};
+        }
         ImGui::End();
         // Its own window: the picked point's row below the curve does not move it.
         ImGui::SetNextWindowPos({400.f, 0.f});
@@ -7196,6 +7301,13 @@ static void TestParticleCurveWidgets(test::TestContext& ctx)
     };
     frame(); frame();
     CHECK(ctx, curveRect.GetWidth() > 50.f && gradientRect.GetWidth() > 50.f);
+    // The value at death belongs to the curve: inside its frame, under the last point.
+    // A click there takes the field, not a new point.
+    click(endRect.GetCenter(), ImGuiMouseButton_Left);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false); frame();
+    CHECK_EQ(ctx, size.size(), size_t(2));
+    io.AddKeyEvent(ImGuiKey_Escape, true); frame();
+    io.AddKeyEvent(ImGuiKey_Escape, false); frame();
 
     // A click on free space sets a point there and drags it while held.
     click(curvePoint(0.5f, 0.05f), ImGuiMouseButton_Left);
@@ -7220,6 +7332,19 @@ static void TestParticleCurveWidgets(test::TestContext& ctx)
     click(curvePoint(size[1].time, size[1].value), ImGuiMouseButton_Right);
     io.AddMouseButtonEvent(ImGuiMouseButton_Right, false); frame();
     CHECK_EQ(ctx, size.size(), size_t(2));
+
+    // The last value is typed in without picking its point.
+    const auto type = [&](const char* text) {
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false); frame();
+        io.AddKeyEvent(ImGuiMod_Ctrl, true); io.AddKeyEvent(ImGuiKey_A, true); frame();
+        io.AddKeyEvent(ImGuiKey_A, false); io.AddKeyEvent(ImGuiMod_Ctrl, false); frame();
+        io.AddInputCharactersUTF8(text); frame();
+        io.AddKeyEvent(ImGuiKey_Enter, true); frame();
+        io.AddKeyEvent(ImGuiKey_Enter, false); frame();
+    };
+    click({endRect.Min.x + 10.f, (endRect.Min.y + endRect.Max.y) * 0.5f}, ImGuiMouseButton_Left);
+    type("0.07");
+    CHECK(ctx, size.size() == 2u && size.back().value == 0.07f && size.front().value == 0.1f);
 
     // Gradient: below the bar a click adds the color found there, above it the opacity.
     const float midX = gradientRect.Min.x + 6.f + 0.5f * (gradientRect.GetWidth() - 12.f);
@@ -7247,12 +7372,7 @@ static void TestParticleCurveWidgets(test::TestContext& ctx)
     // A flat curve shows as one typed value, as Unity's constant.
     CHECK(ctx, constantRect.GetWidth() > 50.f && constantRect.GetHeight() < 40.f);
     click({constantRect.Min.x + 10.f, (constantRect.Min.y + constantRect.Max.y) * 0.5f}, ImGuiMouseButton_Left);
-    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false); frame();
-    io.AddKeyEvent(ImGuiMod_Ctrl, true); io.AddKeyEvent(ImGuiKey_A, true); frame();
-    io.AddKeyEvent(ImGuiKey_A, false); io.AddKeyEvent(ImGuiMod_Ctrl, false); frame();
-    io.AddInputCharactersUTF8("0.5"); frame();
-    io.AddKeyEvent(ImGuiKey_Enter, true); frame();
-    io.AddKeyEvent(ImGuiKey_Enter, false); frame();
+    type("0.5");
     CHECK(ctx, (constant == std::vector<ParticleCurveKey>{{0.f, 0.5f}, {1.f, 0.5f}}));
 
     ImGui::DestroyContext(gui);
@@ -7378,6 +7498,7 @@ int RunEditorCommandTests()
     suite.Add("Inspector reveals script asset in browser", TestInspectorRevealsScriptAsset);
     suite.Add("Inspector entity reference reveals target and preserves dropdown assignment", TestInspectorRevealsEntityReference);
     suite.Add("Inspector script text field takes a dropped scene as its name", TestInspectorScriptFieldAcceptsScene);
+    suite.Add("Particle models are added once per file", TestAddParticleModelFiles);
     suite.Add("Camera deletion requires confirmation", TestInspectorCameraDeleteConfirmation);
     suite.Add("Delete shortcut removes the whole selection in one undo step", TestDeleteSelectionShortcut);
     suite.Add("Component fields are set in one undo step (MCP entity_set)", TestSetComponentFields);
@@ -7461,6 +7582,7 @@ int RunEditorCommandTests()
 
     suite.Add("Particle prefab live link survives snapshots", TestParticlePrefabLiveLink);
     suite.Add("Particle curve and gradient widgets: set, drag, remove", TestParticleCurveWidgets);
+    suite.Add("Tooltips: always, only with Shift+A, off", TestTooltipModes);
     suite.Add("Empty entity is placed upright in front of the camera", TestEmptyEntityPlacedUprightInFrontOfCamera);
 
     return suite.Run();

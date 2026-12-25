@@ -3,6 +3,7 @@
 #include "addons/editor/EditorFeature.hpp"
 #include "addons/editor/EditorComponents.hpp"
 #include "addons/lighting/LightingComponents.hpp"
+#include "assets/BuiltinMeshes.hpp"
 #include "serialization/SceneSerializer.hpp"
 #include <filesystem>
 #include <functional>
@@ -174,6 +175,8 @@ EntityID CreateFolderEntity(EditorFrameContext& ctx, const char* name = "Folder"
 EntityID CreateCameraEntity(EditorFrameContext& ctx, EntityID parent = NULL_ENTITY);
 EntityID CreateLightEntity(EditorFrameContext& ctx, LightType type, EntityID parent = NULL_ENTITY);
 // Entity with a PostProcessVolumeComponent (default box, no overrides yet).
+// One of the shapes every project has (cube, sphere, ...).
+EntityID CreateMeshEntity(EditorFrameContext& ctx, assets::BuiltinMesh shape, EntityID parent = NULL_ENTITY);
 EntityID CreatePostProcessVolumeEntity(EditorFrameContext& ctx, EntityID parent = NULL_ENTITY);
 EntityID DuplicateEntity(EditorFrameContext& ctx, EntityID source);
 // Copies selected hierarchies once, selects the corresponding copies and records one undo step.

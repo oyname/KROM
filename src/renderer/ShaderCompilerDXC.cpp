@@ -351,7 +351,19 @@ args.push_back(L"-fvk-b-shift"); args.push_back(cbShiftW.c_str());  args.push_ba
 #endif
     if (rc != 0 || !fs::exists(spvPath))
     {
-        SetError(outError, "dxc.exe failed to compile Vulkan SPIR-V artifact from HLSL");
+        std::string message = "dxc.exe failed to compile Vulkan SPIR-V artifact from HLSL";
+#ifdef _WIN32
+        // Once more with the messages in a file, so that the caller can show the reason.
+        const fs::path logPath = tempDir / PathFromUtf8(unique + ".log");
+        const std::wstring logW = ToShortPath(tempDir) + L"\\" + logPath.filename().wstring();
+        args.push_back(L"-Fe");
+        args.push_back(logW.c_str());
+        std::vector<uint8_t> log;
+        if (RunShaderToolProcess(args) != 0 && ReadBinaryFile(logPath, log) && !log.empty())
+            message += ":\n" + std::string(log.begin(), log.end());
+        fs::remove(logPath, ec);
+#endif
+        SetError(outError, message);
         fs::remove(srcPath, ec);
         fs::remove(spvPath, ec);
         return false;

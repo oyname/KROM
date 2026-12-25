@@ -34,6 +34,7 @@ uint64_t FrameGraphStage::ComputeStructureKey(const FrameGraphStageContext& cont
     HashCombine(key, context.enableSelectionOutline ? 1ull : 0ull);
     HashCombine(key, context.enableScreenSpaceReflections ? 1ull : 0ull);
     HashCombine(key, context.enableDepthPrepass ? 1ull : 0ull);
+    HashCombine(key, context.useSceneExposure ? 1ull : 0ull);
     HashCombine(key, static_cast<uint64_t>(context.backbufferWidth));
     HashCombine(key, static_cast<uint64_t>(context.backbufferHeight));
     HashCombine(key, static_cast<uint64_t>(context.sceneOutputRT.value));
@@ -175,7 +176,8 @@ bool FrameGraphStage::Execute(const FrameGraphStageContext& context,
             context.sceneOutputTex,
             context.enableSelectionOutline,
             context.enableScreenSpaceReflections,
-            context.enableDepthPrepass
+            context.enableDepthPrepass,
+            context.useSceneExposure
         };
         RenderPipelineBuildResult pipelineResult{};
         const auto available = context.activePipeline->Capabilities();

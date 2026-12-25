@@ -21,6 +21,13 @@ comment.
   labels that fit. The existing clipping, close action, and unsaved marker
   still use ImGui's layout and input handling.
 
+## Tooltip width
+
+`ImGui::SetTooltipV()` in `imgui.cpp` wraps its text at 28 font heights, so no
+tooltip runs across the whole screen. `SetTooltip()` and `SetItemTooltip()` use it.
+
+## Updating
+
 When updating ImGui, compare the new vendor baseline against the matching
 upstream docking tag. Port the marked blocks to the corresponding tab
 functions, keeping the context opt-in and the original drawing path for

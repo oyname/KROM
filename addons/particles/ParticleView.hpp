@@ -29,7 +29,7 @@ class ParticleView
 public:
     void SetTextureLoader(ParticleTextureLoader loader);
 
-    // Loads particle textures relative to the asset root through the asset
+    // Loads particle textures and materials relative to the asset root through the asset
     // pipeline. The pipeline is looked up per load, so it may be created later.
     void UseAssetTextures(const std::unique_ptr<assets::AssetPipeline>& pipeline,
                           const assets::AssetRegistry& registry);
