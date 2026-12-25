@@ -36,8 +36,8 @@
                 "cubePrefab": "Prefabs/StressDragon.prefab",
                 "secondPrefab": "Prefabs/StressCar.prefab",
                 "variedModels": 240,
-                "count": 1000,
                 "seed": 1,
+                "count": 1000,
                 "areaSize": [23, 24, 155]
               }
             }
@@ -245,8 +245,8 @@
             {
               "class": "CameraController",
               "fields": {
-                "moveSpeed": 12,
                 "mouseSensitivity": 0.12,
+                "moveSpeed": 12,
                 "fastMultiplier": 4,
                 "turnSpeedDegPerSecond": 55
               }

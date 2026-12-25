@@ -54,10 +54,6 @@
             "value": 1
           },
           {
-            "time": 0.25,
-            "value": 1.57143
-          },
-          {
             "time": 1,
             "value": 2.14286
           }
@@ -327,13 +323,13 @@
         "planeWidth": 1,
         "planeDepth": 1,
         "initialVelocity": [0, 0, 0],
-        "velocityRandom": [1.8515, 1.8515, 1.8515],
-        "gravity": [2, 2, 2],
+        "velocityRandom": [0, 0, 0],
+        "gravity": [0, 0, 0],
         "drag": 0,
-        "noiseStrength": 0.245,
-        "noiseFrequency": 2.3,
-        "noiseScroll": 2.3,
-        "startSize": 1.14583,
+        "noiseStrength": 0,
+        "noiseFrequency": 0,
+        "noiseScroll": 0,
+        "startSize": 1.5,
         "sizeOverLifetime": [
           {
             "time": 0,
@@ -341,7 +337,7 @@
           },
           {
             "time": 1,
-            "value": 2.45455
+            "value": 3
           }
         ],
         "colorOverLifetime": [
@@ -396,14 +392,14 @@
         ],
         "intensity": 6,
         "blendMode": "alpha",
-        "sizeRandom": 0.26,
+        "sizeRandom": 0.333333,
         "tint": [1, 1, 1],
         "colorVariation": [1, 1, 1],
         "alignment": "camera",
         "startRotation": 0,
-        "rotationRandom": 180,
+        "rotationRandom": 0,
         "rotationSpeed": 0,
-        "rotationSpeedRandom": 120,
+        "rotationSpeedRandom": 0,
         "velocityStretch": 0,
         "localSpace": false,
         "softDistance": 0.4,
@@ -412,7 +408,7 @@
         "models": [
         ],
         "tumble": false,
-        "startDelay": 0.1,
+        "startDelay": 0,
         "materialPath": "PartikelPruef/bildfolge.mat",
         "materialValues": [
         ],
@@ -433,7 +429,7 @@
         "floorFriction": 0.2,
         "dieOnFloor": false,
         "looping": false,
-        "duration": 0.1,
+        "duration": 0,
         "playing": true,
         "prewarm": false
       }
