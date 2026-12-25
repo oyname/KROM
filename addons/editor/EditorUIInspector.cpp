@@ -5030,94 +5030,62 @@ static bool IsModelOfFile(const ParticleModel& model, const std::string& file)
     return model.path == file || (model.path.size() > file.size() && model.path.starts_with(file) && model.path[file.size()] == '#');
 }
 
-// Adds a model file to the list, once.
-static void AddParticleModelFile(EditorFrameContext& ctx, ParticleEmitterComponent& emitter, const std::filesystem::path& path)
+} // namespace
+
+namespace detail {
+
+void AddParticleModelFiles(ParticleEmitterComponent& emitter, const std::vector<std::string>& files)
 {
-    const std::string file = ctx.assetPipeline->ToAssetRelative(path);
     std::erase_if(emitter.models, [](const ParticleModel& model) { return model.path.empty(); });
-    if (std::none_of(emitter.models.begin(), emitter.models.end(), [&](const ParticleModel& model) { return IsModelOfFile(model, file); }))
-        emitter.models.push_back({file});
+    // A part of a file ("Stone.glb#mesh/3") counts as the file.
+    std::unordered_set<std::string> known;
+    for (const ParticleModel& model : emitter.models)
+    {
+        known.insert(model.path);
+        for (size_t hash = model.path.find('#'); hash != std::string::npos; hash = model.path.find('#', hash + 1u))
+            known.insert(model.path.substr(0u, hash));
+    }
+    for (const std::string& file : files)
+        if (known.insert(file).second)
+            emitter.models.push_back({file});
 }
 
-// Popup of "+ Add model": the models of the project with a search field. A click
-// adds or removes a file, the popup stays open for the next one.
-static bool DrawParticleModelPicker(EditorFrameContext& ctx, ParticleEmitterComponent& emitter, bool open, float width)
+} // namespace detail
+
+namespace {
+
+// Popup of "+ Add model": the engine's own shapes. The project's models come by
+// drag and drop from the asset browser; a list of them all would be endless in a
+// large project. A click adds or removes a shape, the popup stays open.
+static bool DrawParticleModelPicker(ParticleEmitterComponent& emitter, bool open, float width)
 {
-    static std::vector<std::filesystem::path> files;
-    static std::array<char, 64> filter{};
     if (open)
-    {
-        files.clear();   // the engine's own shapes first
-        for (const assets::BuiltinMesh shape : assets::kBuiltinMeshes)
-            files.push_back(PathFromUtf8(assets::BuiltinMeshPath(shape)));
-        const auto found = FindModelFiles(ctx.assetPipeline->GetAssetRoot());
-        files.insert(files.end(), found.begin(), found.end());
-        filter.fill('\0');
         ImGui::OpenPopup("##pe_model_picker");
-    }
     if (!ImGui::BeginPopup("##pe_model_picker"))
         return false;
     bool edited = false;
     const float listWidth = std::max(260.f, width - 2.f * ImGui::GetStyle().WindowPadding.x);
-    if (open)
-        ImGui::SetKeyboardFocusHere();
-    ImGui::SetNextItemWidth(listWidth);
-    ImGui::InputTextWithHint("##filter", Translate("settings.search"), filter.data(), filter.size());
-    const std::string needle = value_ui::LowerAscii(filter.data());
-    std::vector<const std::filesystem::path*> shown;
-    for (const auto& file : files)
-        if (needle.empty() || value_ui::LowerAscii(ctx.assetPipeline->ToAssetRelative(file)).find(needle) != std::string::npos ||
-            value_ui::LowerAscii(ParticleModelName(PathToGenericUtf8(file))).find(needle) != std::string::npos)
-            shown.push_back(&file);
-
-    constexpr float kRows = 12.f;
-    if (shown.empty())
-        value_ui::TextDisabled(Translate("particles.model_no_files"));
-    else if (ImGui::BeginChild("##files", ImVec2(listWidth, std::min(kRows, static_cast<float>(shown.size())) *
-                                                                ImGui::GetFrameHeightWithSpacing())))
+    const float rowHeight = ImGui::GetFrameHeight();
+    for (const assets::BuiltinMesh shape : assets::kBuiltinMeshes)
     {
-        ImGuiListClipper clipper;
-        clipper.Begin(static_cast<int>(shown.size()), ImGui::GetFrameHeightWithSpacing());
-        while (clipper.Step())
-            for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i)
-            {
-                const std::filesystem::path& path = *shown[static_cast<size_t>(i)];
-                const std::string file = ctx.assetPipeline->ToAssetRelative(path);
-                const bool used = std::any_of(emitter.models.begin(), emitter.models.end(),
-                                              [&](const ParticleModel& model) { return IsModelOfFile(model, file); });
-                ImGui::PushID(i);
-                const ImVec2 at = ImGui::GetCursorScreenPos();
-                const float rowHeight = ImGui::GetFrameHeight();
-                if (ImGui::Selectable("##file", used, ImGuiSelectableFlags_NoAutoClosePopups, ImVec2(0.f, rowHeight)))
-                {
-                    if (used)
-                        std::erase_if(emitter.models, [&](const ParticleModel& model) { return IsModelOfFile(model, file); });
-                    else
-                        AddParticleModelFile(ctx, emitter, path);
-                    edited = true;
-                }
-                const float textY = at.y + (rowHeight - ImGui::GetTextLineHeight()) * 0.5f;
-                const ImU32 ink = ImGui::GetColorU32(ImGuiCol_Text);
-                if (used)
-                    ImGui::GetWindowDrawList()->AddText(ImVec2(at.x + 4.f, textY), ink, ICON_LC_CHECK);
-                ImGui::GetWindowDrawList()->AddText(ImVec2(at.x + 4.f + ImGui::GetFontSize() * 1.5f, textY), ink,
-                                                    ParticleModelName(file).c_str());
-                if (!assets::IsBuiltinMeshPath(file))
-                    ImGui::SetItemTooltip("%s", file.c_str());
-                ImGui::PopID();
-            }
-    }
-    if (!shown.empty())
-    {
-        ImGui::EndChild();
-        // For many models: narrow down by name or folder, then take them all.
-        // Not without a search, one click would load the whole project.
-        if (!needle.empty() && EditorSectionButton((TranslateWithValue("particles.model_add_all", std::to_string(shown.size())) + "###add_all").c_str(), listWidth))
+        const std::string file = assets::BuiltinMeshPath(shape);
+        const auto isShape = [&](const ParticleModel& model) { return IsModelOfFile(model, file); };
+        const bool used = std::any_of(emitter.models.begin(), emitter.models.end(), isShape);
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        if (ImGui::Selectable(("##" + file).c_str(), used, ImGuiSelectableFlags_NoAutoClosePopups, ImVec2(listWidth, rowHeight)))
         {
-            for (const auto* path : shown)
-                AddParticleModelFile(ctx, emitter, *path);
+            if (used)
+                std::erase_if(emitter.models, isShape);
+            else
+                detail::AddParticleModelFiles(emitter, {file});
             edited = true;
         }
+        const float textY = at.y + (rowHeight - ImGui::GetTextLineHeight()) * 0.5f;
+        const ImU32 ink = ImGui::GetColorU32(ImGuiCol_Text);
+        if (used)
+            ImGui::GetWindowDrawList()->AddText(ImVec2(at.x + 4.f, textY), ink, ICON_LC_CHECK);
+        ImGui::GetWindowDrawList()->AddText(ImVec2(at.x + 4.f + ImGui::GetFontSize() * 1.5f, textY), ink,
+                                            ParticleModelName(file).c_str());
     }
     ImGui::EndPopup();
     return edited;
@@ -5133,11 +5101,18 @@ static bool DrawParticleModelRows(EditorFrameContext& ctx, ParticleEmitterCompon
     constexpr size_t kNone = std::numeric_limits<size_t>::max();
     size_t remove = kNone;
     const auto addDropped = [&] {
+        std::vector<std::string> files;
         for (const auto& file : AcceptModelAssetsDrop(ctx))
         {
-            AddParticleModelFile(ctx, emitter, file);
-            edited = true;
+            // Without file access where possible: a dropped folder can hold thousands.
+            const auto relative = file.lexically_relative(ctx.assetPipeline->GetAssetRoot());
+            files.push_back(relative.empty() || *relative.begin() == ".." ? ctx.assetPipeline->ToAssetRelative(file)
+                                                                         : PathToGenericUtf8(relative));
         }
+        if (files.empty())
+            return;
+        detail::AddParticleModelFiles(emitter, files);
+        edited = true;
     };
     const auto broken = [&](const std::string& path) {
         return !path.empty() && ctx.particleMaterialError && !ctx.particleMaterialError(path).empty();
@@ -5251,7 +5226,7 @@ static bool DrawParticleModelRows(EditorFrameContext& ctx, ParticleEmitterCompon
     const bool open = EditorSectionButton(TranslateLabel("particles.model_add", "+ Add model##pe_model_add").c_str(), -1.f);
     ImGui::SetItemTooltip("%s", Translate("particles.model_add_tip"));
     addDropped();
-    edited |= DrawParticleModelPicker(ctx, emitter, open, width);
+    edited |= DrawParticleModelPicker(emitter, open, width);
     return edited;
 }
 

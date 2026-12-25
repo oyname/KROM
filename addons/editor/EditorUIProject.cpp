@@ -2291,6 +2291,13 @@ static void DrawSettingsPages(const char* id, const SettingsPage* pages, int cou
     ImGui::PopID();
 }
 
+// Buttons in the footer of a dialog (doc/EDITOR_UI_RULES.md, rule 4D).
+static ImVec2 DialogButtonSize()
+{
+    const float scale = ImGui::GetFontSize() / 13.f;
+    return {std::round(120.f * scale), std::round(30.f * scale)};
+}
+
 void DrawProjectSettingsDialog(EditorFrameContext& ctx)
 {
     // ── Edit Layers Fenster ───────────────────────────────────────────────────
@@ -2352,7 +2359,7 @@ void DrawProjectSettingsDialog(EditorFrameContext& ctx)
     // Footer (rule 4D): the one primary action and Close, at the right.
     ImGui::Separator();
     ImGui::Dummy(ImVec2(0.f, 2.f * scale));
-    const ImVec2 buttonSize(std::round(120.f * scale), std::round(30.f * scale));
+    const ImVec2 buttonSize = DialogButtonSize();
     const float spacing = ImGui::GetStyle().ItemSpacing.x;
     ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(),
                                   ImGui::GetWindowContentRegionMax().x - 2.f * buttonSize.x - spacing));
@@ -2397,7 +2404,7 @@ void DrawDeleteConfirmDialog(EditorFrameContext& ctx)
 
     const float scale = ImGui::GetFontSize() / 13.f;
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(.5f, .5f));
-    ImGui::SetNextWindowSizeConstraints(ImVec2(480.f * scale, 0.f), ImVec2(480.f * scale, FLT_MAX));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(360.f * scale, 0.f), ImVec2(360.f * scale, FLT_MAX));
     ImGui::SetNextWindowBgAlpha(1.f);
     ImGui::PushStyleVar(ImGuiStyleVar_Alpha, 1.f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(20.f * scale, 18.f * scale));
@@ -2431,7 +2438,7 @@ void DrawDeleteConfirmDialog(EditorFrameContext& ctx)
         ImGui::Separator();
         ImGui::Spacing();
 
-        const ImVec2 buttonSize(200.f * scale, 44.f * scale);
+        const ImVec2 buttonSize = DialogButtonSize();
         const float rowWidth = 2.f * buttonSize.x + ImGui::GetStyle().ItemSpacing.x;
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.f, ImGui::GetContentRegionAvail().x - rowWidth));
         if (EditorActionButton(TranslateLabel("common.cancel", "Abbrechen").c_str(), buttonSize) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))

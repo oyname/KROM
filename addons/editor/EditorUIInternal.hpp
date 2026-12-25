@@ -17,6 +17,7 @@
 #include "addons/debug_draw/DebugDraw.hpp"
 #include "addons/lighting/LightingFrameData.hpp"
 #include "addons/mesh_renderer/MeshSceneQueries.hpp"
+#include "addons/particles/ParticleComponents.hpp"
 #include "addons/mesh_renderer/MeshRendererSerialization.hpp"
 #include "addons/prefab/Prefab.hpp"
 #include "addons/prefab/PrefabInstanceComponent.hpp"
@@ -286,6 +287,8 @@ void DrawGridLines(const EditorFrameContext& ctx, engine::addons::debug_draw::De
 void DrawParticleEmitterGizmo(EditorFrameContext& ctx);
 // The inspector's emitter rows for any entity (the particle window shows them as a card).
 void DrawParticleEmitterComponent(EditorFrameContext& ctx, EntityID entity);
+// Adds model files to the emitter, each once.
+void AddParticleModelFiles(ParticleEmitterComponent& emitter, const std::vector<std::string>& files);
 void DrawEditorIcons(EditorFrameContext& ctx);
 void RenderPendingEditorIcons(EditorFrameContext& ctx, ImDrawList* dl);
 EntityID PickEditorIcon(EditorFrameContext& ctx, const ImVec2& mouse, bool cycleFromSelection = false);

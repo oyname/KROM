@@ -6170,6 +6170,15 @@ static void TestParticleAtlasDragAndUndo(test::TestContext& ctx)
     std::filesystem::remove(image, ec);
 }
 
+static void TestAddParticleModelFiles(test::TestContext& ctx)
+{
+    // Each file once; a part of a file counts as the file, an empty line goes away.
+    ParticleEmitterComponent emitter;
+    emitter.models = {{"", 1.f}, {"a.glb#mesh/2", 3.f}};
+    engine::renderer::addons::editor::detail::AddParticleModelFiles(emitter, {"a.glb", "b.glb", "b.glb", "a.gl"});
+    CHECK(ctx, (emitter.models == std::vector<ParticleModel>{{"a.glb#mesh/2", 3.f}, {"b.glb", 1.f}, {"a.gl", 1.f}}));
+}
+
 static void TestInspectorCameraDeleteConfirmation(test::TestContext& ctx)
 {
     auto meta = CreateEditorCommandsRegistry();
@@ -6216,6 +6225,7 @@ static void TestInspectorCameraDeleteConfirmation(test::TestContext& ctx)
         CHECK(ctx, world.IsAlive(camera));
         if (popup && popup->Active)
         {
+            CHECK(ctx, popup->Size.x <= 28.f * ImGui::GetFontSize());   // a small question, not a page
             ImGui::ActivateItemByID(popup->GetID("Abbrechen"));
             frame();
             frame();
@@ -7488,6 +7498,7 @@ int RunEditorCommandTests()
     suite.Add("Inspector reveals script asset in browser", TestInspectorRevealsScriptAsset);
     suite.Add("Inspector entity reference reveals target and preserves dropdown assignment", TestInspectorRevealsEntityReference);
     suite.Add("Inspector script text field takes a dropped scene as its name", TestInspectorScriptFieldAcceptsScene);
+    suite.Add("Particle models are added once per file", TestAddParticleModelFiles);
     suite.Add("Camera deletion requires confirmation", TestInspectorCameraDeleteConfirmation);
     suite.Add("Delete shortcut removes the whole selection in one undo step", TestDeleteSelectionShortcut);
     suite.Add("Component fields are set in one undo step (MCP entity_set)", TestSetComponentFields);
