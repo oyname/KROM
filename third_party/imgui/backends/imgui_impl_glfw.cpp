@@ -1192,6 +1192,8 @@ static void ImGui_ImplGlfw_GetWindowSizeAndFramebufferScale(GLFWwindow* window, 
         *out_framebuffer_scale = ImVec2(fb_scale_x, fb_scale_y);
 }
 
+static void ImGui_ImplGlfw_SyncViewportPositions(); // KROM, multi-viewport section
+
 void ImGui_ImplGlfw_NewFrame()
 {
     ImGuiIO& io = ImGui::GetIO();
@@ -1211,6 +1213,8 @@ void ImGui_ImplGlfw_NewFrame()
     bd->Time = current_time;
 
     bd->MouseIgnoreButtonUp = false;
+    if (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable)
+        ImGui_ImplGlfw_SyncViewportPositions();
     ImGui_ImplGlfw_UpdateMouseData();
     ImGui_ImplGlfw_UpdateMouseCursor();
 
@@ -1294,6 +1298,7 @@ struct ImGui_ImplGlfw_ViewportData
     bool        WindowOwned;
     int         IgnoreWindowPosEventFrame;
     int         IgnoreWindowSizeEventFrame;
+    int         PosMismatchFrames;          // KROM: frames the OS position differed from the viewport's
 #ifdef _WIN32
     WNDPROC     PrevWndProc;
 #endif
@@ -1301,6 +1306,37 @@ struct ImGui_ImplGlfw_ViewportData
     ImGui_ImplGlfw_ViewportData()  { memset((void*)this, 0, sizeof(*this)); IgnoreWindowSizeEventFrame = IgnoreWindowPosEventFrame = -1; }
     ~ImGui_ImplGlfw_ViewportData() { IM_ASSERT(Window == nullptr); }
 };
+
+// KROM: a window manager may place a viewport window elsewhere than requested (KWin keeps
+// it on a screen). The position event for that comes within the frames the backend ignores
+// after its own move, so Dear ImGui kept the requested position and every click in that
+// window missed it (no input, window could not be grabbed). Take over the OS position once
+// it has differed for a few frames.
+static void ImGui_ImplGlfw_SyncViewportPositions()
+{
+    ImGuiPlatformIO& pio = ImGui::GetPlatformIO();
+    for (int i = 1; i < pio.Viewports.Size; i++)
+    {
+        ImGuiViewport* v = pio.Viewports[i];
+        ImGui_ImplGlfw_ViewportData* vd = (ImGui_ImplGlfw_ViewportData*)v->PlatformUserData;
+        if (vd == nullptr || vd->Window == nullptr || v->PlatformRequestMove)
+            continue;
+        int x = 0, y = 0;
+        glfwGetWindowPos(vd->Window, &x, &y);
+        if ((float)x == v->Pos.x && (float)y == v->Pos.y)
+        {
+            vd->PosMismatchFrames = 0;
+            continue;
+        }
+        if (ImGui::GetFrameCount() <= vd->IgnoreWindowPosEventFrame + 2)
+            continue; // our own move may not have reached the window yet
+        if (++vd->PosMismatchFrames >= 3)
+        {
+            v->PlatformRequestMove = true; // Dear ImGui reads Platform_GetWindowPos and follows
+            vd->PosMismatchFrames = 0;
+        }
+    }
+}
 
 static void ImGui_ImplGlfw_WindowCloseCallback(GLFWwindow* window)
 {
