@@ -24,11 +24,15 @@ cbuffer SpritePass : register(b3)
     float4   spriteAmbient;
     float4   spriteLightPosition[16];   // xy position, z radius, w falloff
     float4   spriteLightColor[16];      // rgb colour * intensity, a height
+    float4   spriteLightShadow[16];     // x first edge, y edge count, z strength
+    float4   spriteShadowSegment[256];  // xy - zw: an edge facing its light
+    float4   spriteShadowCaster[64];    // caster of edge i in [i / 4][i % 4]
 };
 
 struct VSIn
 {
     VK_LOC(0) float3 position : POSITION;
+    VK_LOC(1) float  caster   : NORMAL;
     VK_LOC(2) float4 axes     : TANGENT;
     VK_LOC(4) float2 uv       : TEXCOORD0;
     VK_LOC(5) float4 uvClamp  : TEXCOORD1;
@@ -43,6 +47,7 @@ struct VSOut
     float2 world    : TEXCOORD1;
     float4 axes     : TEXCOORD2;
     nointerpolation float4 uvClamp : TEXCOORD3;
+    nointerpolation float  caster  : TEXCOORD4;
 };
 
 VSOut main(VSIn input)
@@ -54,6 +59,7 @@ VSOut main(VSIn input)
     output.world = input.position.xy;
     output.axes = input.axes;
     output.uvClamp = input.uvClamp;
+    output.caster = input.caster;
     return output;
 }
 )";
@@ -71,6 +77,9 @@ cbuffer SpritePass : register(b3)
     float4   spriteAmbient;
     float4   spriteLightPosition[16];
     float4   spriteLightColor[16];
+    float4   spriteLightShadow[16];
+    float4   spriteShadowSegment[256];
+    float4   spriteShadowCaster[64];
 };
 
 Texture2D    spriteTexture : register(t8);
@@ -85,7 +94,38 @@ struct PSIn
     float2 world    : TEXCOORD1;
     float4 axes     : TEXCOORD2;
     nointerpolation float4 uvClamp : TEXCOORD3;
+    nointerpolation float  caster  : TEXCOORD4;
 };
+
+float Cross2(float2 a, float2 b) { return a.x * b.y - a.y * b.x; }
+
+// 1 = lit, else 1 - strength: the line from the pixel to the light crosses an
+// edge of another caster (own edges count only with self shadow, caster 0).
+float ShadowFactor(int light, float2 world, float2 lightPosition, float caster)
+{
+    const float4 info = spriteLightShadow[light];
+    const int first = (int)info.x;
+    const int count = (int)info.y;
+    const float2 r = lightPosition - world;
+    [loop]
+    for (int k = 0; k < count; ++k)
+    {
+        const int i = first + k;
+        if (abs(spriteShadowCaster[i >> 2][i & 3] - caster) < 0.5)
+            continue;
+        const float4 e = spriteShadowSegment[i];
+        const float2 s = e.zw - e.xy;
+        const float denom = Cross2(r, s);
+        if (abs(denom) < 1e-12)
+            continue;
+        const float2 q = e.xy - world;
+        const float t = Cross2(q, s) / denom;
+        const float u = Cross2(q, r) / denom;
+        if (t > 1e-4 && t < 1.0 && u >= 0.0 && u <= 1.0)
+            return 1.0 - info.z;
+    }
+    return 1.0;
+}
 
 float4 main(PSIn input) : SV_TARGET
 {
@@ -115,7 +155,10 @@ float4 main(PSIn input) : SV_TARGET
             float facing = 1.0;
             if (useNormal)
                 facing = saturate(dot(n, normalize(float3(d, c.a))));
-            light += c.rgb * attenuation * facing;
+            float shadow = 1.0;
+            if (spriteLightShadow[i].y > 0.5 && attenuation > 0.0)
+                shadow = ShadowFactor(i, input.world, p.xy, input.caster);
+            light += c.rgb * attenuation * facing * shadow;
         }
         color.rgb *= light;
     }
@@ -132,8 +175,12 @@ struct SpritePassConstants
     math::Vec4 ambient;
     math::Vec4 lightPosition[kMaxSpriteLights];
     math::Vec4 lightColor[kMaxSpriteLights];
+    math::Vec4 lightShadow[kMaxSpriteLights];
+    math::Vec4 shadowSegment[kMaxShadowSegments];
+    math::Vec4 shadowCaster[kMaxShadowSegments / 4u];
 };
 static_assert(kMaxSpriteLights == 16u, "the sprite shader holds 16 lights");
+static_assert(kMaxShadowSegments == 256u, "the sprite shader holds 256 shadow edges");
 
 // One constant block per state: blend x lit x normal map.
 constexpr uint32_t kSpriteStateCount = kSpriteBlendCount * 4u;
@@ -306,6 +353,8 @@ bool SpriteRenderer::EnsurePipelines(renderer::IDevice& device)
                                                                         static_cast<uint32_t>(offsetof(SpriteVertex, axes))});
         pso.vertexLayout.attributes.push_back(renderer::VertexAttribute{renderer::VertexSemantic::TexCoord1, renderer::Format::RGBA32_FLOAT, 0u,
                                                                         static_cast<uint32_t>(offsetof(SpriteVertex, uvClamp))});
+        pso.vertexLayout.attributes.push_back(renderer::VertexAttribute{renderer::VertexSemantic::Normal, renderer::Format::R32_FLOAT, 0u,
+                                                                        static_cast<uint32_t>(offsetof(SpriteVertex, caster))});
         pso.rasterizer.cullMode = renderer::CullMode::None;   // flipped sprites face away
         // Against the depth of the 3D scene, never written (as particles).
         pso.depthStencil.depthEnable = true;
@@ -421,6 +470,26 @@ bool SpriteRenderer::Prepare(renderer::IDevice& device, const math::Mat4& viewPr
         const SpriteLight& light = list.lights[i];
         pass.lightPosition[i] = {light.position.x, light.position.y, std::max(light.radius, 1e-4f), light.falloff};
         pass.lightColor[i] = {light.color.x, light.color.y, light.color.z, light.height};
+        const bool shadows = light.shadows && light.shadowCount > 0u &&
+                             light.shadowFirst + light.shadowCount <= list.shadowSegments.size() &&
+                             light.shadowFirst + light.shadowCount <= kMaxShadowSegments;
+        pass.lightShadow[i] = {static_cast<float>(light.shadowFirst), shadows ? static_cast<float>(light.shadowCount) : 0.f,
+                               light.shadowStrength, 0.f};
+    }
+    const size_t segments = std::min<size_t>(list.shadowSegments.size(), kMaxShadowSegments);
+    for (size_t i = 0; i < segments; ++i)
+    {
+        const SpriteShadowSegment& e = list.shadowSegments[i];
+        pass.shadowSegment[i] = {e.a.x, e.a.y, e.b.x, e.b.y};
+        math::Vec4& caster = pass.shadowCaster[i / 4u];
+        const float id = static_cast<float>(e.caster);
+        switch (i % 4u)
+        {
+        case 0u: caster.x = id; break;
+        case 1u: caster.y = id; break;
+        case 2u: caster.z = id; break;
+        default: caster.w = id; break;
+        }
     }
     for (uint32_t state = 0u; state < kSpriteStateCount; ++state)
     {

@@ -211,9 +211,23 @@ struct Light2DComponent
     float falloff = 1.f;     // Point: 1 = soft towards the edge, higher = shorter core
     float height = 0.5f;     // Point: above the plane, for normal maps
     bool  enabled = true;
+    // Point: objects with a ShadowCaster2DComponent block it (hard shadows).
+    bool  shadows = false;
+    float shadowStrength = 0.85f;   // 0 = no darkening, 1 = black
     bool operator==(const Light2DComponent&) const = default;
 };
 inline constexpr uint32_t kMaxSpriteLights = 16u;   // point lights per view
+inline constexpr uint32_t kMaxShadowSegments = 256u;   // shadow edges per view, all lights together
+
+// Blocks point lights with shadows: its form is its Collider2D shapes, without
+// a collider the sprite's rectangle or the solid tiles of its tilemap. Without
+// selfShadow the object's own picture stays lit (only what lies behind darkens).
+struct ShadowCaster2DComponent
+{
+    bool enabled = true;
+    bool selfShadow = false;
+    bool operator==(const ShadowCaster2DComponent&) const = default;
+};
 
 inline void RegisterSprite2DComponents(ecs::ComponentMetaRegistry& registry)
 {
@@ -224,6 +238,7 @@ inline void RegisterSprite2DComponents(ecs::ComponentMetaRegistry& registry)
     ecs::RegisterComponent<Rigidbody2DComponent>(registry, "Rigidbody2DComponent");
     ecs::RegisterComponent<TilemapComponent>(registry, "TilemapComponent");
     ecs::RegisterComponent<Light2DComponent>(registry, "Light2DComponent");
+    ecs::RegisterComponent<ShadowCaster2DComponent>(registry, "ShadowCaster2DComponent");
 }
 
 } // namespace engine::sprite2d

@@ -852,6 +852,34 @@ bool MouseButtonDown(MouseButton button)
     return false;
 }
 
+bool MouseButtonHit(MouseButton button)
+{
+    if (const engine::platform::IInput* input = GameInput())
+        return input->MouseButtonHit(button);
+    return false;
+}
+
+bool MouseButtonReleased(MouseButton button)
+{
+    if (const engine::platform::IInput* input = GameInput())
+        return input->MouseButtonReleased(button);
+    return false;
+}
+
+int MouseX()
+{
+    if (const engine::platform::IInput* input = GameInput())
+        return input->MouseX();
+    return 0;
+}
+
+int MouseY()
+{
+    if (const engine::platform::IInput* input = GameInput())
+        return input->MouseY();
+    return 0;
+}
+
 int MouseDeltaX()
 {
     if (const engine::platform::IInput* input = GameInput())

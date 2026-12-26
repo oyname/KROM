@@ -22,6 +22,7 @@ class Sprite2DScriptService final : public script::ISprite2DService
 public:
     void SetWorld(ecs::World* world) noexcept { m_world = world; }
     void SetViewport(uint32_t width, uint32_t height) noexcept { m_width = width; m_height = height; }
+    void SetScreenSize(uint32_t width, uint32_t height) noexcept override { SetViewport(width, height); }
     // Events of this frame's animation update (UpdateSpriteAnimators), owned by the host.
     void SetAnimationEvents(const std::vector<SpriteAnimEvent>* events) noexcept { m_events = events; }
     // 2D collision of the host: its pair update (events, touching), how pictures
@@ -82,6 +83,11 @@ public:
     bool SetSpriteSize(EntityID sprite, const math::Vec2& pixels) override;
     bool SetLight2D(EntityID light, const math::Vec3& color, float intensity, float radiusPixels) override;
     bool SetLight2DEnabled(EntityID light, bool enabled) override;
+    bool FillTiles(EntityID map, uint32_t column0, uint32_t row0, uint32_t column1, uint32_t row1, int tile) override;
+    bool PaintTerrain(EntityID map, uint32_t column, uint32_t row, const char* terrain) override;
+    [[nodiscard]] bool IsTileSolid(EntityID map, uint32_t column, uint32_t row) const override;
+    bool SetLight2DShadows(EntityID light, bool enabled, float strength) override;
+    bool SetShadowCaster2D(EntityID entity, bool enabled, bool selfShadow) override;
 
 private:
     [[nodiscard]] float PixelsPerUnit() const;

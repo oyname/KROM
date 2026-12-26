@@ -466,6 +466,190 @@ void DrawClipList(EditorFrameContext& ctx, SheetDocument& doc)
 
 // The steps of the selected clip as thumbnails: click selects, drag reorders,
 // right click removes or duplicates; + adds the frame selected in the picture.
+// Frames typed as "5, 6, 7" (anything else separates); out of range ones are dropped.
+std::vector<uint32_t> ParseFrames(const std::string& text, uint32_t frames)
+{
+    std::vector<uint32_t> out;
+    long value = -1;
+    for (size_t i = 0; i <= text.size(); ++i)
+    {
+        const char c = i < text.size() ? text[i] : ' ';
+        if (c >= '0' && c <= '9')
+        {
+            value = (value < 0 ? 0 : value) * 10 + (c - '0');
+            if (value > 1000000)
+                value = 1000000;
+            continue;
+        }
+        if (value >= 0 && static_cast<uint32_t>(value) < frames)
+            out.push_back(static_cast<uint32_t>(value));
+        value = -1;
+    }
+    return out;
+}
+
+std::string FramesText(const std::vector<uint32_t>& frames)
+{
+    std::string text;
+    for (const uint32_t f : frames)
+        text += (text.empty() ? "" : ", ") + std::to_string(f);
+    return text;
+}
+
+// A neighbour pattern as a small cross: the middle and an arm per neighbour of the same terrain.
+void DrawTerrainPattern(ImDrawList* draw, const ImVec2& min, float size, uint32_t mask, ImU32 color)
+{
+    const float c = size * 0.5f, arm = size * 0.16f;
+    const ImVec2 mid(min.x + c, min.y + c);
+    draw->AddRectFilled(ImVec2(mid.x - arm, mid.y - arm), ImVec2(mid.x + arm, mid.y + arm), color);
+    if (mask & sprite2d::kTerrainNorth) draw->AddRectFilled(ImVec2(mid.x - arm, min.y + 2.f), ImVec2(mid.x + arm, mid.y - arm), color);
+    if (mask & sprite2d::kTerrainSouth) draw->AddRectFilled(ImVec2(mid.x - arm, mid.y + arm), ImVec2(mid.x + arm, min.y + size - 2.f), color);
+    if (mask & sprite2d::kTerrainWest) draw->AddRectFilled(ImVec2(min.x + 2.f, mid.y - arm), ImVec2(mid.x - arm, mid.y + arm), color);
+    if (mask & sprite2d::kTerrainEast) draw->AddRectFilled(ImVec2(mid.x + arm, mid.y - arm), ImVec2(min.x + size - 2.f, mid.y + arm), color);
+}
+
+// Tile set: what the selected frame does in a tilemap, and the auto-tile terrains.
+void DrawTileSection(EditorFrameContext& ctx, SheetDocument& doc)
+{
+    sprite2d::SpriteSheet& sheet = doc.sheet;
+    const uint32_t frames = SheetFrames(ctx, sheet);
+    if (frames == 0u)
+        return;
+    ImGui::SeparatorText(Translate("sprite2d.tile_section"));
+    const uint32_t frame = static_cast<uint32_t>(std::clamp(doc.selectedFrame, 0, static_cast<int>(frames) - 1));
+    {
+        value_ui::GridScope grid;
+        value_ui::RowLabel(Translate("tilemap.tile"));
+        ImGui::Text("%u", frame);
+        const sprite2d::SpriteTileInfo* info = sprite2d::FindTileInfo(sheet, frame);
+        bool solid = !info || info->solid;
+        if (value_ui::Checkbox(Label("sprite2d.tile_solid", "sheet_tile_solid").c_str(), &solid))
+        {
+            sprite2d::EditTileInfo(sheet, frame).solid = solid;
+            sprite2d::PruneTileInfos(sheet);
+        }
+        if (ImGui::IsItemHovered())
+            value_ui::HintTooltip(Translate("sprite2d.tile_solid_tip"));
+
+        // Animation: the frames it cycles through, typed as a list.
+        info = sprite2d::FindTileInfo(sheet, frame);
+        if (doc.animationTextFrame != static_cast<int>(frame))
+        {
+            doc.animationTextFrame = static_cast<int>(frame);
+            doc.animationText = info ? FramesText(info->animation) : std::string();
+        }
+        char buffer[256];
+        std::snprintf(buffer, sizeof(buffer), "%s", doc.animationText.c_str());
+        value_ui::RowLabel(Translate("sprite2d.tile_animation"));
+        ImGui::SetNextItemWidth(-1.f);
+        if (ImGui::InputTextWithHint("##sheet_tile_anim", Translate("sprite2d.tile_animation_hint"), buffer, sizeof(buffer)))
+        {
+            doc.animationText = buffer;
+            sprite2d::EditTileInfo(sheet, frame).animation = ParseFrames(doc.animationText, frames);
+            sprite2d::PruneTileInfos(sheet);
+        }
+        if (ImGui::IsItemHovered())
+            value_ui::HintTooltip(Translate("sprite2d.tile_animation_tip"));
+        if (info && !info->animation.empty())
+        {
+            float fps = info->fps;
+            if (value_ui::DragFloat(Label("sprite2d.tile_fps", "sheet_tile_fps").c_str(), &fps, 0.1f, 0.5f, 60.f, "%.1f fps"))
+                sprite2d::EditTileInfo(sheet, frame).fps = std::clamp(fps, 0.5f, 60.f);
+        }
+    }
+
+    // Auto-tiles.
+    ImGui::SeparatorText(Translate("sprite2d.terrains"));
+    auto& terrains = sheet.terrains;
+    doc.selectedTerrain = std::clamp(doc.selectedTerrain, 0, std::max(static_cast<int>(terrains.size()) - 1, 0));
+    if (terrains.empty())
+    {
+        ImGui::PushTextWrapPos(0.f);
+        ImGui::TextDisabled("%s", Translate("sprite2d.terrains_hint"));
+        ImGui::PopTextWrapPos();
+    }
+    else
+    {
+        value_ui::GridScope grid;
+        std::vector<const char*> names;
+        for (const sprite2d::SpriteTerrain& t : terrains)
+            names.push_back(t.name.c_str());
+        value_ui::Combo(Label("sprite2d.terrain", "sheet_terrain").c_str(), &doc.selectedTerrain, names.data(),
+                        static_cast<int>(names.size()));
+        sprite2d::SpriteTerrain& terrain = terrains[static_cast<size_t>(doc.selectedTerrain)];
+        char name[64];
+        std::snprintf(name, sizeof(name), "%s", terrain.name.c_str());
+        value_ui::RowLabel(Translate("sprite2d.terrain_name"));
+        ImGui::SetNextItemWidth(-1.f);
+        if (ImGui::InputText("##sheet_terrain_name", name, sizeof(name), ImGuiInputTextFlags_EnterReturnsTrue) ||
+            ImGui::IsItemDeactivatedAfterEdit())
+        {
+            const std::string wanted = name;
+            if (!wanted.empty() && !sprite2d::FindTerrain(sheet, wanted))
+                terrain.name = wanted;
+        }
+    }
+    if (!terrains.empty())
+    {
+        // 16 slots, one per neighbour pattern: click puts the selected frame in, right click empties.
+        sprite2d::SpriteTerrain& terrain = terrains[static_cast<size_t>(doc.selectedTerrain)];
+        constexpr float kSlot = 46.f;
+        const float spacing = ImGui::GetStyle().ItemSpacing.x * 0.5f;
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        for (uint32_t m = 0; m < 16u; ++m)
+        {
+            if (m % 4u != 0u)
+                ImGui::SameLine(0.f, spacing);
+            ImGui::PushID(static_cast<int>(m));
+            const ImVec2 min = ImGui::GetCursorScreenPos();
+            const ImVec2 max(min.x + kSlot, min.y + kSlot);
+            if (ImGui::InvisibleButton("##slot", ImVec2(kSlot, kSlot)))
+                terrain.tiles[m] = static_cast<int32_t>(frame);
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Right))
+                terrain.tiles[m] = -1;
+            const bool hovered = ImGui::IsItemHovered();
+            draw->AddRectFilled(min, max, ImGui::GetColorU32(hovered ? ImGuiCol_FrameBgHovered : ImGuiCol_FrameBg), 3.f);
+            if (terrain.tiles[m] >= 0)
+                (void)DrawSheetFrame(ctx, sheet, static_cast<uint32_t>(terrain.tiles[m]), {min.x + 2.f, min.y + 2.f},
+                                     {kSlot - 4.f, kSlot - 4.f});
+            DrawTerrainPattern(draw, ImVec2(max.x - 16.f, min.y + 2.f), 14.f, m,
+                               terrain.tiles[m] >= 0 ? IM_COL32(255, 200, 40, 230) : IM_COL32(170, 170, 180, 200));
+            if (hovered)
+                value_ui::HintTooltip(Translate("sprite2d.terrain_slot_tip"));
+            ImGui::PopID();
+        }
+        char fill[96];
+        std::snprintf(fill, sizeof(fill), "%s###terrain_fill16", TranslateWithValue("sprite2d.terrain_fill", std::to_string(frame)).c_str());
+        ImGui::BeginDisabled(frame + 16u > frames);
+        if (EditorSectionButton(fill, -1.f))
+            for (uint32_t m = 0; m < 16u; ++m)
+                terrain.tiles[m] = static_cast<int32_t>(frame + m);
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            value_ui::HintTooltip(Translate("sprite2d.terrain_fill_tip"));
+    }
+    const std::string add = std::string(ICON_LC_PLUS "  ") + Translate("sprite2d.add_terrain") + "###terrain_add";
+    if (EditorSectionButton(add.c_str(), -1.f))
+    {
+        std::string name = Translate("sprite2d.terrain_default");
+        for (int n = 2; sprite2d::FindTerrain(sheet, name); ++n)
+            name = std::string(Translate("sprite2d.terrain_default")) + " " + std::to_string(n);
+        sprite2d::SpriteTerrain terrain;
+        terrain.name = name;
+        terrains.push_back(terrain);
+        doc.selectedTerrain = static_cast<int>(terrains.size()) - 1;
+    }
+    if (!terrains.empty())
+    {
+        const std::string remove = std::string(ICON_LC_TRASH_2 "  ") + Translate("sprite2d.remove_terrain") + "###terrain_remove";
+        if (EditorSectionButton(remove.c_str(), -1.f))
+        {
+            terrains.erase(terrains.begin() + doc.selectedTerrain);
+            doc.selectedTerrain = std::max(doc.selectedTerrain - 1, 0);
+        }
+    }
+}
+
 void DrawClipTimeline(EditorFrameContext& ctx, SheetDocument& doc, sprite2d::SpriteClip& clip, uint32_t frames,
                       int playingStep)
 {
@@ -705,6 +889,15 @@ void DrawSheetPreview(EditorFrameContext& ctx, SheetDocument& doc)
             std::snprintf(number, sizeof(number), "%u", i);
             draw->AddText(ImVec2(a.x + 3.f, a.y + 2.f), IM_COL32(255, 255, 255, 170), number);
         }
+        // Tile set marks: passable (blue corner) and animated (yellow triangle) tiles.
+        if (const sprite2d::SpriteTileInfo* info = sprite2d::FindTileInfo(sheet, i))
+        {
+            if (!info->solid)
+                draw->AddRectFilled(ImVec2(b.x - 8.f, a.y + 2.f), ImVec2(b.x - 2.f, a.y + 8.f), IM_COL32(80, 170, 255, 230), 1.f);
+            if (!info->animation.empty())
+                draw->AddTriangleFilled(ImVec2(a.x + 2.f, b.y - 9.f), ImVec2(a.x + 2.f, b.y - 2.f), ImVec2(a.x + 8.f, b.y - 5.5f),
+                                        IM_COL32(255, 220, 80, 230));
+        }
         if (selected && (sheet.sliceLeft || sheet.sliceTop || sheet.sliceRight || sheet.sliceBottom))
         {
             // 9-slice borders of the frame.
@@ -796,6 +989,7 @@ void DrawSpriteEditorWindow(EditorFrameContext& ctx)
             ImGui::BeginChild("##sheet_settings", ImVec2(left, 0.f), ImGuiChildFlags_None);
             DrawSheetSettings(ctx, doc);
             DrawClipList(ctx, doc);
+            DrawTileSection(ctx, doc);
             ImGui::EndChild();
             ImGui::SameLine();
             ImGui::BeginChild("##sheet_preview", ImVec2(0.f, 0.f), ImGuiChildFlags_None);

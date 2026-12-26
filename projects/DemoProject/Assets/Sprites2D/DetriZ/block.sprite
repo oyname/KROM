@@ -1,0 +1,18 @@
+{
+  "type": "SpriteSheet",
+  "version": 1,
+  "image": "Sprites2D/DetriZ/block.bmp",
+  "pixelsPerUnit": 100,
+  "pivot": [
+    0,
+    0
+  ],
+  "filter": "point",
+  "frameWidth": 24,
+  "frameHeight": 24,
+  "colorKey": [
+    0,
+    255,
+    0
+  ]
+}

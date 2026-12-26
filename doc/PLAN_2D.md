@@ -454,3 +454,41 @@ später als eigenes Addon `light2d`. Damit es ohne Umbau passt, gilt schon jetzt
     jede gefüllte Zelle fest, auch Wasser); Kachel-Animation und Auto-Tiles; Rechteck-/Füll-
     Werkzeug beim Malen; Bedienung mit der Maus im Editor nicht von mir geprüft; DX11 nicht
     getestet; der Wrapper kennt keine absolute Mausposition.
+- **Schritt 9 (2026-12-26): offene Punkte aus Schritt 8, DetriZ im Editor**
+  - Kollision pro Kachel: im `.sprite` stehen Kachel-Angaben (`tiles`: `solid`, `animation`,
+    `fps`). Kacheln mit `solid = false` (Wasser) sind in der eigenen Kollision und in Jolt nicht fest.
+  - Kachel-Animation: eine Kachel zeigt der Reihe nach ihre Frames (`AnimatedTile`); die Zeit kommt
+    aus `SpriteView` (eigene Uhr), also läuft sie auch in der Editor-Ansicht.
+  - Auto-Tiles: Terrains im `.sprite` (`terrains`: Name und 16 Frames, Bitmaske N=1, O=2, S=4,
+    W=8). `PaintTerrain2D` setzt die Zellen und passt sie und ihre Nachbarn an; fehlt eine
+    Kombination, wird die ähnlichste genommen. Rechteck (`TileRectCells`) und Füllen
+    (`TileFloodCells`) in `Tilemap2D.cpp`.
+  - 2D-Schatten: `ShadowCaster2DComponent` (Form = Collider-Formen, ohne Collider die Standardform),
+    `Light2DComponent.shadows` und `shadowStrength`. Der Shader prüft für jedes Pixel die Strecke
+    zum Licht gegen die zum Licht zeigenden Kanten (höchstens 256 für alle Lichter, die nächsten
+    zuerst); ein Sprite wirft keinen Schatten auf sich selbst, außer mit `selfShadow`.
+  - Wrapper: `MouseX`, `MouseY`, `MouseButtonHit`, `MouseButtonReleased` (`krom.h`), `MouseX2D`,
+    `MouseY2D`, `FloodFillTiles`, `IsTileSolid`, `TileSolid`, `TileAnimation`, `TileTerrain`,
+    `PaintTerrain`, `Light2DShadows`, `ShadowCaster` (`krom2d.h`).
+  - Scripts: `FillTiles2D`, `PaintTerrain2D`, `IsTileSolid2D`, `SetLight2DShadows`,
+    `SetShadowCaster2D`, `DrawText2D` und `MeasureText2D` (Text in virtuellen Pixeln wie
+    `Krom::Text2D`). Der 2D-Dienst der Scripts kennt jetzt in jedem Frame die Größe des Game-Reiters.
+  - Editor: Tilemap-Karte mit Terrain-Chips, Werkzeug Pinsel / Rechteck / Füllen, Marken in der
+    Palette (blaue Ecke = durchlässig, gelbes Dreieck = animiert); Sprite-Editor mit „Kachel in
+    Tilemaps“ (Fest, Animation, Bilder/s) und Terrains (4x4-Raster, 16 Frames ab Frame zuordnen);
+    Karte „Shadow Caster 2D“, Licht-Karte mit Schatten und Stärke; Licht-Symbole im Viewport
+    (Sonne = global, Glühbirne = Punkt) zum Anklicken.
+  - MCP: `component_add` kennt die Komponenten der Erweiterungen (Typname); neues Werkzeug
+    `viewport_mouse` (Maus in der Szene oder im Fenster, Tasten, Mausrad; vor einem Klick an
+    neuer Stelle ein Frame Hover); `script_create` meldet den richtigen Klassennamen.
+  - DetriZ als Editor-Spiel: Szene „DetriZ“ im DemoProject (Camera2D 440 x 480, Bilder in
+    `Sprites2D/DetriZ`, Feld, Stein und Vorschau als Tilemaps aus `block.sprite`), Script
+    `Scripts/DetriZ/DetriZ` am Objekt „Spiel“; Feld `demo` lässt es selbst spielen.
+  - Tests: Sprite2D +5, Editor2D +1; ganze Suite 867 ok.
+  - Geprüft (Vulkan): `world_2d --demo` (Exit 0) und Bilder (Schatten, Terrain-Säule); im Editor per
+    `viewport_mouse` Rechteck, Füllen und Terrain-Pinsel; Sprite-Editor-Kachelbereich; UI-Layout
+    (`hud.kui`) über einer 2D-Szene in Play; DetriZ in Play (Menü, Demo-Spiel mit Reihen löschen).
+  - Offen: DX11 nicht getestet; Schatten nach AGENTS.md nur als Standbilder und kurze Folgen
+    geprüft, nicht als lange Kamerafahrt mit ausgeschalteten Fackeln; DetriZ mit der Tastatur
+    im Game-Reiter nicht von mir gespielt (die Logik ist die des Wrapper-DetriZ); der Wrapper hat
+    keinen Befehl, ein `.kui`-Layout direkt zu zeigen (Layouts einer geladenen Szene erscheinen).

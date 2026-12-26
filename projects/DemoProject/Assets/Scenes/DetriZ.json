@@ -1,0 +1,533 @@
+
+{
+  "scene": "EditorScene",
+  "entityCount": 10,
+  "entities": [
+    {
+      "entityId": 2,
+      "entityIndex": 0,
+      "entityGeneration": 2,
+      "components": [
+        {
+          "type": "Camera2DComponent",
+          "virtualWidth": 440,
+          "virtualHeight": 480,
+          "stretch": "fit",
+          "pixelsPerUnit": 100,
+          "pixelSnap": true
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        },
+        {
+          "type": "CameraComponent",
+          "projection": 1,
+          "fovYDeg": 60,
+          "nearPlane": 0.05,
+          "farPlane": 1000,
+          "orthoSize": 2.4,
+          "aspectRatio": 1.639,
+          "renderLayer": 0,
+          "cullingMask": 4294967037,
+          "isMain": true,
+          "backgroundMode": 0,
+          "clearColor": [
+            0.04519,
+            0.04519,
+            0.01161,
+            1
+          ]
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [2.2, -2.4, 10],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "9a44672f-f6c1-49ca-a9de-018dda92d7e4"
+        },
+        {
+          "type": "NameComponent",
+          "name": "Camera2D"
+        }
+      ]
+    },
+    {
+      "entityId": 257,
+      "entityIndex": 1,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 1
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0, -0, 0],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "730116e2-4991-4d5a-b064-05b3bc60a02d"
+        },
+        {
+          "type": "NameComponent",
+          "name": "Spiel"
+        },
+        {
+          "type": "ScriptList",
+          "scripts": [
+            {
+              "class": "DetriZ",
+              "fields": {
+                "demo": false
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "entityId": 513,
+      "entityIndex": 2,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "SpriteComponent",
+          "image": "Sprites2D/DetriZ/menue.sprite",
+          "frame": 0,
+          "color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "flipX": false,
+          "flipY": false,
+          "blend": "alpha",
+          "sortingLayer": "Default",
+          "order": 0,
+          "visible": true
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 2
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0.25, -0.1, 0],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "4b67ddc7-8677-4462-847b-a1a648e10fc5"
+        },
+        {
+          "type": "NameComponent",
+          "name": "Titel"
+        }
+      ]
+    },
+    {
+      "entityId": 769,
+      "entityIndex": 3,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "SpriteComponent",
+          "image": "Sprites2D/DetriZ/text.sprite",
+          "frame": 0,
+          "color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "flipX": false,
+          "flipY": false,
+          "blend": "alpha",
+          "sortingLayer": "Default",
+          "order": 0,
+          "visible": true
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 3
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0.25, -4.03, 0],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "683e2973-4c05-49eb-a28c-f1f56827f0b7"
+        },
+        {
+          "type": "NameComponent",
+          "name": "Blinktext"
+        }
+      ]
+    },
+    {
+      "entityId": 1025,
+      "entityIndex": 4,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "SpriteComponent",
+          "image": "Sprites2D/DetriZ/backgr.sprite",
+          "frame": 0,
+          "color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "flipX": false,
+          "flipY": false,
+          "blend": "alpha",
+          "sortingLayer": "Default",
+          "order": -10,
+          "visible": false
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 4
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0.2, -0.2, 0],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "2d0aa274-56e6-4fb0-ae82-5f29823ef26c"
+        },
+        {
+          "type": "NameComponent",
+          "name": "Hintergrund"
+        }
+      ]
+    },
+    {
+      "entityId": 1281,
+      "entityIndex": 5,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "SpriteComponent",
+          "image": "Sprites2D/DetriZ/backsml.sprite",
+          "frame": 0,
+          "color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "flipX": false,
+          "flipY": false,
+          "blend": "alpha",
+          "sortingLayer": "Default",
+          "order": -10,
+          "visible": false
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 5
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [3, -0.55, 0],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "24d1baef-ce34-49c9-8213-a38373a99f5d"
+        },
+        {
+          "type": "NameComponent",
+          "name": "Vorschaurahmen"
+        }
+      ]
+    },
+    {
+      "entityId": 1537,
+      "entityIndex": 6,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "SpriteComponent",
+          "image": "Sprites2D/DetriZ/backtext.sprite",
+          "frame": 0,
+          "color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "flipX": false,
+          "flipY": false,
+          "blend": "alpha",
+          "sortingLayer": "Default",
+          "order": -10,
+          "visible": false
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 6
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [3, -2.1, 0],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "14457fa2-b4b7-4fd9-8253-39c1eda3d699"
+        },
+        {
+          "type": "NameComponent",
+          "name": "Punktetafel"
+        }
+      ]
+    },
+    {
+      "entityId": 1793,
+      "entityIndex": 7,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "TilemapComponent",
+          "tileset": "Sprites2D/DetriZ/block.sprite",
+          "columns": 10,
+          "rows": 18,
+          "tiles": [
+            "-,-,-,-,-,-,-,-,-,-",
+            "-,-,-,-,-,-,-,-,-,-",
+            "-,-,-,-,-,-,-,-,-,-",
+            "-,-,-,-,-,-,-,-,-,-",
+            "-,-,-,-,-,-,-,-,-,-",
+            "-,-,-,-,-,-,-,-,-,-",
+            "-,-,-,-,-,-,-,-,-,-",
+            "-,-,-,-,-,-,-,-,-,-",
+            "-,-,-,-,-,-,-,-,-,-",
+            "-,-,-,-,-,-,-,-,-,-",
+            "-,-,-,-,-,-,-,-,-,-",
+            "-,-,-,-,-,-,-,-,-,-",
+            "-,-,-,-,-,-,-,-,-,-",
+            "-,-,-,-,-,-,-,-,-,-",
+            "-,-,-,-,-,-,-,-,-,-",
+            "-,-,-,-,-,-,-,-,-,-",
+            "-,-,-,-,-,-,-,-,-,-",
+            "-,-,-,-,-,-,-,-,-,-"
+          ],
+          "color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "sortingLayer": "Default",
+          "order": 0,
+          "visible": true
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 7
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0.24, -0.24, 0],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "f3d964c1-14de-4b50-8ab0-bdcc65835b6d"
+        },
+        {
+          "type": "NameComponent",
+          "name": "Feld"
+        }
+      ]
+    },
+    {
+      "entityId": 2049,
+      "entityIndex": 8,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "TilemapComponent",
+          "tileset": "Sprites2D/DetriZ/block.sprite",
+          "columns": 3,
+          "rows": 3,
+          "tiles": [
+            "-,-,-",
+            "-,-,-",
+            "-,-,-"
+          ],
+          "color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "sortingLayer": "Default",
+          "order": 5,
+          "visible": true
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 8
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0.24, -0.24, 0],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "18f3de07-f75c-494b-80b7-a12c44c5c6d4"
+        },
+        {
+          "type": "NameComponent",
+          "name": "Stein"
+        }
+      ]
+    },
+    {
+      "entityId": 2305,
+      "entityIndex": 9,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "TilemapComponent",
+          "tileset": "Sprites2D/DetriZ/block.sprite",
+          "columns": 3,
+          "rows": 3,
+          "tiles": [
+            "-,-,-",
+            "-,-,-",
+            "-,-,-"
+          ],
+          "color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "sortingLayer": "Default",
+          "order": 5,
+          "visible": true
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 9
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [3.24, -0.8, 0],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "e9b1f278-d4ca-4352-848d-e52d158ebe2c"
+        },
+        {
+          "type": "NameComponent",
+          "name": "Vorschau"
+        }
+      ]
+    }
+  ]
+,
+  "editorCamera":{
+    "position":[3.20000005, -2.4000001, 5],
+    "pitchDeg":0,
+    "yawDeg":360,
+    "moveSpeed":5,
+    "fovDeg":60,
+    "nearPlane":0.0500000007,
+    "farPlane":3000
+  },
+  "editorView2D":{"position":[2.20000005, -2.4000001], "distance":337.339874},
+  "environment":{
+    "texturePath":"Textures/puresky.hdr",
+    "enableIBL":false,
+    "removeSunFromLighting":true,
+    "showSkybox":false,
+    "iblIntensity":0.0500000007,
+    "backgroundColor":[0, 0, 0, 1],
+    "ambientColor":[0.615626991, 0.61562705, 0.812765956],
+    "ambientIntensity":1,
+    "exposureEv":0,
+    "exposureMode":"fixed",
+    "autoExposureMinEv":-4,
+    "autoExposureMaxEv":4,
+    "autoExposureToBright":3,
+    "autoExposureToDark":1,
+    "probeBakePasses":2
+  }
+}

@@ -54,6 +54,7 @@
 #include "app/editor/ScriptModuleHost.hpp"
 
 namespace engine::serialization { struct JsonValue; }
+namespace engine::script { class ISprite2DService; }
 
 namespace engine::app {
 
@@ -411,6 +412,10 @@ private:
     // Last export started by the MCP tool project_export (reported by editor_status).
     struct McpExportState { bool running = false; bool finished = false; bool ok = false; std::string folder; };
     McpExportState m_mcpExport;
+    // Mouse of the MCP tool viewport_mouse: while active it replaces the real
+    // mouse for ImGui (position in ImGui coordinates, buttons left/right/middle).
+    struct McpMouseState { bool active = false; float x = 0.f, y = 0.f, wheel = 0.f; bool buttons[3] = {false, false, false}; };
+    McpMouseState m_mcpMouse;
     // Set by PollRuntimeBuild right before a job's onFinished: true when the user
     // pressed Cancel, so the callback can say "cancelled" instead of "failed".
     bool m_buildJobCancelled = false;
@@ -513,6 +518,7 @@ private:
     bool                                        m_playActive = false;
     bool                                        m_playPaused = false;
     bool                                        m_playQuit = false;
+    engine::script::ISprite2DService*           m_playSprites2D = nullptr;   // 2D of the scripts in Play
     std::unique_ptr<engine::mcp::McpServer>     m_mcpServer;
     uint16_t                                    m_mcpPort = 0u;       // port of the running server
     bool                                        m_mcpStartFailed = false;

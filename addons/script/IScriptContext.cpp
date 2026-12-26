@@ -650,6 +650,52 @@ math::Vec2 IScriptContext::MeasureScreenText(std::string_view text, float size)
     return service ? service->Measure(text, size) : math::Vec2{0.f, 0.f};
 }
 
+namespace {
+
+// Virtual pixels of the 2D main camera to screen pixels: screen = (virtual - origin) * scale.
+// ScreenToVirtual is affine, so two of its points give the mapping.
+struct VirtualScreenMap
+{
+    math::Vec2 origin{0.f, 0.f};   // the virtual pixel at screen 0,0
+    float scale = 1.f;             // screen pixels per virtual pixel
+};
+
+VirtualScreenMap MapOfVirtual(ISprite2DService* service)
+{
+    VirtualScreenMap map;
+    if (!service)
+        return map;
+    const math::Vec2 a = service->ScreenToVirtual({0.f, 0.f});
+    const math::Vec2 b = service->ScreenToVirtual({100.f, 0.f});
+    const float virtualPer100 = b.x - a.x;
+    if (!(virtualPer100 > 1e-4f))
+        return map;   // no 2D camera
+    map.origin = a;
+    map.scale = 100.f / virtualPer100;
+    return map;
+}
+
+} // namespace
+
+void IScriptContext::DrawText2D(std::string_view text, float x, float y, float size, const math::Vec4& color)
+{
+    ITextService* service = GetText();
+    if (!service || size <= 0.f)
+        return;
+    const VirtualScreenMap map = MapOfVirtual(GetSprites2D());
+    service->Draw(text, (x - map.origin.x) * map.scale, (y - map.origin.y) * map.scale, size * map.scale, color);
+}
+
+math::Vec2 IScriptContext::MeasureText2D(std::string_view text, float size)
+{
+    ITextService* service = GetText();
+    if (!service || size <= 0.f)
+        return {0.f, 0.f};
+    const VirtualScreenMap map = MapOfVirtual(GetSprites2D());
+    const math::Vec2 measured = service->Measure(text, size * map.scale);
+    return {measured.x / map.scale, measured.y / map.scale};
+}
+
 math::Vec2 IScriptContext::GetScreenSize()
 {
     ITextService* service = GetText();
@@ -1285,6 +1331,36 @@ bool IScriptContext::SetLight2DEnabled(bool enabled, EntityID entity)
 {
     ISprite2DService* service = GetSprites2D();
     return service && service->SetLight2DEnabled(Resolve(entity), enabled);
+}
+
+bool IScriptContext::FillTiles2D(uint32_t column0, uint32_t row0, uint32_t column1, uint32_t row1, int tile, EntityID map)
+{
+    ISprite2DService* service = GetSprites2D();
+    return service && service->FillTiles(Resolve(map), column0, row0, column1, row1, tile);
+}
+
+bool IScriptContext::PaintTerrain2D(uint32_t column, uint32_t row, const char* terrain, EntityID map)
+{
+    ISprite2DService* service = GetSprites2D();
+    return service && service->PaintTerrain(Resolve(map), column, row, terrain);
+}
+
+bool IScriptContext::IsTileSolid2D(uint32_t column, uint32_t row, EntityID map)
+{
+    const ISprite2DService* service = GetSprites2D();
+    return service && service->IsTileSolid(Resolve(map), column, row);
+}
+
+bool IScriptContext::SetLight2DShadows(bool enabled, float strength, EntityID light)
+{
+    ISprite2DService* service = GetSprites2D();
+    return service && service->SetLight2DShadows(Resolve(light), enabled, strength);
+}
+
+bool IScriptContext::SetShadowCaster2D(bool enabled, bool selfShadow, EntityID entity)
+{
+    ISprite2DService* service = GetSprites2D();
+    return service && service->SetShadowCaster2D(Resolve(entity), enabled, selfShadow);
 }
 
 } // namespace engine::script

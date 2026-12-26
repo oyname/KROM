@@ -464,6 +464,50 @@ bool SpriteSlice(LPSPRITE sprite, int left, int top, int right, int bottom)
     return Redefine(*record);
 }
 
+bool TileSolid(LPSPRITE tileset, int tile, bool solid)
+{
+    SpriteRecord* record = Record(tileset);
+    if (!record || tile < 0)
+        return false;
+    engine::sprite2d::EditTileInfo(record->sheet, static_cast<uint32_t>(tile)).solid = solid;
+    engine::sprite2d::PruneTileInfos(record->sheet);
+    return Redefine(*record);
+}
+
+bool TileAnimation(LPSPRITE tileset, int tile, const int* frames, int count, float fps)
+{
+    SpriteRecord* record = Record(tileset);
+    if (!record || tile < 0 || count < 0 || (count > 0 && !frames) || !std::isfinite(fps))
+        return false;
+    engine::sprite2d::SpriteTileInfo& info = engine::sprite2d::EditTileInfo(record->sheet, static_cast<uint32_t>(tile));
+    info.animation.clear();
+    for (int i = 0; i < count; ++i)
+        if (frames[i] >= 0)
+            info.animation.push_back(static_cast<uint32_t>(frames[i]));
+    info.fps = fps > 0.f ? fps : 4.f;
+    engine::sprite2d::PruneTileInfos(record->sheet);
+    return Redefine(*record);
+}
+
+bool TileTerrain(LPSPRITE tileset, const char* terrain, int neighbours, int tile)
+{
+    SpriteRecord* record = Record(tileset);
+    if (!record || !terrain || !*terrain || neighbours < 0 || neighbours > 15)
+        return false;
+    auto& terrains = record->sheet.terrains;
+    auto it = std::find_if(terrains.begin(), terrains.end(),
+                           [&](const engine::sprite2d::SpriteTerrain& t) { return t.name == terrain; });
+    if (it == terrains.end())
+    {
+        engine::sprite2d::SpriteTerrain added;
+        added.name = terrain;
+        terrains.push_back(added);
+        it = terrains.end() - 1;
+    }
+    it->tiles[static_cast<size_t>(neighbours)] = tile < 0 ? -1 : tile;
+    return Redefine(*record);
+}
+
 bool SpriteNormalMap(LPSPRITE sprite, const char* path)
 {
     SpriteRecord* record = Record(sprite);

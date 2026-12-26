@@ -7,6 +7,7 @@
 #include "addons/sprite2d/Camera2D.hpp"
 #include "addons/sprite2d/Physics2D.hpp"
 #include "addons/sprite2d/SpriteComponents.hpp"
+#include "addons/sprite2d/Tilemap2D.hpp"
 #include "ecs/Components.hpp"
 #include "ecs/World.hpp"
 
@@ -344,6 +345,79 @@ bool Sprite2DScriptService::SetLight2DEnabled(EntityID entity, bool enabled)
     if (!light)
         return false;
     light->enabled = enabled;
+    return true;
+}
+
+bool Sprite2DScriptService::FillTiles(EntityID map, uint32_t column0, uint32_t row0, uint32_t column1, uint32_t row1,
+                                      int tile)
+{
+    auto* tilemap = m_world && m_world->IsAlive(map) ? m_world->Get<TilemapComponent>(map) : nullptr;
+    // At least one corner column and row inside the map; the rest is clipped.
+    if (!tilemap || std::min(column0, column1) >= tilemap->columns || std::min(row0, row1) >= tilemap->rows)
+        return false;
+    const std::vector<TileCell> cells = TileRectCells(*tilemap, {column0, row0}, {column1, row1});
+    SetTiles2D(*tilemap, cells, tile);
+    return !cells.empty();
+}
+
+bool Sprite2DScriptService::PaintTerrain(EntityID map, uint32_t column, uint32_t row, const char* terrain)
+{
+    auto* tilemap = m_world && m_world->IsAlive(map) ? m_world->Get<TilemapComponent>(map) : nullptr;
+    if (!tilemap || !m_lookup || column >= tilemap->columns || row >= tilemap->rows)
+        return false;
+    const auto tileset = m_lookup(tilemap->tileset);
+    if (!tileset)
+        return false;
+    int32_t index = -1;
+    if (terrain && *terrain)
+    {
+        for (size_t i = 0; i < tileset->sheet.terrains.size(); ++i)
+            if (tileset->sheet.terrains[i].name == terrain)
+                index = static_cast<int32_t>(i);
+        if (index < 0)
+            return false;
+    }
+    const TileCell cell{column, row};
+    PaintTerrain2D(*tilemap, tileset->sheet, index, std::span<const TileCell>(&cell, 1u));
+    return true;
+}
+
+bool Sprite2DScriptService::IsTileSolid(EntityID map, uint32_t column, uint32_t row) const
+{
+    const auto* tilemap = m_world && m_world->IsAlive(map) ? std::as_const(*m_world).Get<TilemapComponent>(map) : nullptr;
+    if (!tilemap)
+        return false;
+    const int32_t tile = tilemap->At(column, row);
+    if (tile < 0)
+        return false;
+    const auto tileset = m_lookup ? m_lookup(tilemap->tileset) : std::nullopt;
+    return !tileset || sprite2d::IsTileSolid(tileset->sheet, tile);
+}
+
+bool Sprite2DScriptService::SetLight2DShadows(EntityID entity, bool enabled, float strength)
+{
+    auto* light = m_world && m_world->IsAlive(entity) ? m_world->Get<Light2DComponent>(entity) : nullptr;
+    if (!light || !std::isfinite(strength))
+        return false;
+    light->shadows = enabled;
+    light->shadowStrength = std::clamp(strength, 0.f, 1.f);
+    return true;
+}
+
+bool Sprite2DScriptService::SetShadowCaster2D(EntityID entity, bool enabled, bool selfShadow)
+{
+    if (!m_world || !m_world->IsAlive(entity))
+        return false;
+    if (auto* caster = m_world->Get<ShadowCaster2DComponent>(entity))
+    {
+        caster->enabled = enabled;
+        caster->selfShadow = selfShadow;
+        return true;
+    }
+    ShadowCaster2DComponent caster;
+    caster.enabled = enabled;
+    caster.selfShadow = selfShadow;
+    m_world->Add<ShadowCaster2DComponent>(entity, caster);
     return true;
 }
 

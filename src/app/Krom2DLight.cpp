@@ -108,4 +108,27 @@ bool Light2DEnable(LPENTITY entity, bool enabled)
     return true;
 }
 
+bool Light2DShadows(LPENTITY light, bool enabled, float strength)
+{
+    engine::ecs::World* world = internal::Get2DContext().world;
+    auto* component = world && world->IsAlive(light) ? world->Get<engine::sprite2d::Light2DComponent>(light) : nullptr;
+    if (!component || !std::isfinite(strength))
+        return false;
+    component->shadows = enabled;
+    component->shadowStrength = std::clamp(strength, 0.f, 1.f);
+    return true;
+}
+
+bool ShadowCaster(LPENTITY entity, bool enabled, bool selfShadow)
+{
+    engine::ecs::World* world = internal::Get2DContext().world;
+    if (!world || !world->IsAlive(entity))
+        return false;
+    engine::sprite2d::ShadowCaster2DComponent caster;
+    caster.enabled = enabled;
+    caster.selfShadow = selfShadow;
+    world->SetComponent(entity, caster);
+    return true;
+}
+
 } // namespace Krom

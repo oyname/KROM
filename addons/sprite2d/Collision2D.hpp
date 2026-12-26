@@ -85,6 +85,10 @@ struct ColliderSpace2D
 bool BuildColliderSpace2D(const ecs::World& world, EntityID entity, const SpritePictureLookup& lookup,
                           ColliderSpace2D& out);
 
+// The shapes of an entity in the world as its collider has them (without a
+// collider or shapes: the tiles or the sprite rectangle). False when none.
+bool BuildWorldShapes2D(const ecs::World& world, EntityID entity, const SpritePictureLookup& lookup,
+                        std::vector<WorldShape2D>& outShapes);
 // The shapes of an entity's Collider2DComponent in the world; false without collider,
 // world transform or (for sprite shapes) a loaded picture. Inactive entities give false.
 bool BuildBody2D(const ecs::World& world, EntityID entity, const SpritePictureLookup& lookup, Body2D& out);
@@ -141,8 +145,11 @@ struct RayHit2D
 // the frame of a sprite. Empty when nothing is known (picture not loaded).
 [[nodiscard]] std::vector<Collider2DShape> DefaultCollider2DShapes(const ecs::World& world, EntityID entity,
                                                                    const SpritePictureLookup& lookup);
-// The rectangles of the filled cells of a tilemap, local units; a row's runs are merged.
-[[nodiscard]] std::vector<Collider2DShape> TilemapRects2D(const TilemapComponent& map, const math::Vec2& tileSize);
+// The rectangles of the solid cells of a tilemap, local units; a row's runs are
+// merged. With the tile set's sheet, tiles marked not solid (water ...) are left
+// out; without it every filled cell counts.
+[[nodiscard]] std::vector<Collider2DShape> TilemapRects2D(const TilemapComponent& map, const math::Vec2& tileSize,
+                                                          const SpriteSheet* sheet = nullptr);
 // Which cell of a tilemap is under a world point; false outside the grid.
 bool TilemapCellAt2D(const ecs::World& world, EntityID map, const math::Vec2& worldPoint,
                      const SpritePictureLookup& lookup, uint32_t& column, uint32_t& row);

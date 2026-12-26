@@ -2,10 +2,13 @@
 // KROM Engine - examples/world_2d.cpp
 // Tilemap, 9-slice and 2D light with the Krom:: wrapper (krom2d.h): a cave of
 // tiles lit by flickering torches and a lamp you move; the tiles have a normal
-// map, so the bricks show relief. Balls fall onto the tiles (physics), the
-// panel at the top is one 9-slice sprite.
-//   Arrows: move the lamp   Space: dig the tile under the lamp
-//   Enter: drop a ball       L: lamp on/off
+// map, so the bricks show relief. The lamp casts shadows behind the solid tiles,
+// the wall pillar and the balls. Water is animated and passable: balls sink to
+// the ground below it. The pillar is an auto-tile terrain ("Mauer"), the panel at
+// the top one 9-slice sprite.
+//   Mouse: move the lamp     Left button: dig   Right button: build wall
+//   Arrows: move the lamp    Space: dig the tile under the lamp
+//   Enter: drop a ball       L: lamp on/off     S: shadows on/off
 // --demo: moves the lamp, digs and drops by itself, checks the commands and
 // ends after 6 seconds (exit code 2 when a command failed).
 // =============================================================================
@@ -42,6 +45,8 @@ struct World
     std::vector<LPENTITY> balls_;
     float lampX = 160.f, lampY = 120.f;
     bool lampOn = true;
+    bool shadows = true;
+    int mouseX = -1, mouseY = -1;   // window pixels last frame: the lamp follows only a moving mouse
     float clock = 0.f;
     bool demo = false;
     int failures = 0;
@@ -110,6 +115,22 @@ struct World
         Check(Krom::SpriteBody(level, Krom::BODY_STATIC), "SpriteBody(tilemap)");
         Check(Krom::ResizeTilemap(back, kColumns, kRows), "ResizeTilemap");
 
+        // Tile set: water is passable and moves (the sheet says so too; the wrapper can set it).
+        const int waterFrames[] = {Water, 8, 9};
+        Check(Krom::TileSolid(tiles, Water, false), "TileSolid");
+        Check(Krom::TileAnimation(tiles, Water, waterFrames, 3, 3.f), "TileAnimation");
+        Check(!Krom::IsTileSolid(level, 9, kRows - 2) && Krom::IsTileSolid(level, 0, kRows - 2), "IsTileSolid");
+        // A wall pillar of the auto-tile terrain "Mauer" (tiles 12 + neighbour pattern).
+        Check(Krom::TileTerrain(tiles, "Mauer", 15, 27), "TileTerrain");
+        for (int row = 8; row < kRows - 2; ++row)
+            for (int column = 16; column < 18; ++column)
+                Check(Krom::PaintTerrain(level, column, row, "Mauer"), "PaintTerrain");
+        Check(Krom::GetTile(level, 16, 8) == 12 + Krom::TERRAIN_EAST + Krom::TERRAIN_SOUTH, "terrain corner");
+        Check(Krom::GetTile(level, 17, 10) == 12 + Krom::TERRAIN_NORTH + Krom::TERRAIN_SOUTH + Krom::TERRAIN_WEST,
+              "terrain edge");
+        // The level blocks light: shadows behind its solid tiles.
+        Check(Krom::ShadowCaster(level), "ShadowCaster");
+
         // Light: a dim blue ambient, torches and the lamp.
         Check(Krom::CreateLight2D(Krom::LIGHT_GLOBAL, 0.f, 0.f, 0.f, 70, 80, 130, 0.5f).IsValid(), "CreateLight2D global");
         Torch(48.f, 120.f);
@@ -117,6 +138,7 @@ struct World
         lamp = Krom::CreateLight2D(Krom::LIGHT_POINT, lampX, lampY, 110.f, 220, 235, 255, 1.2f);
         Check(Krom::Light2DRadius(lamp, 110.f, 1.5f), "Light2DRadius");
         Check(Krom::Light2DColor(lamp, 220, 235, 255, 1.2f), "Light2DColor");
+        Check(Krom::Light2DShadows(lamp, true, 0.8f), "Light2DShadows");
 
         // 9-slice panel behind the help text, on the unlit UI layer.
         box = Krom::CreateSprite(panel, 8.f, 20.f, "Panel");
@@ -135,14 +157,22 @@ struct World
         Krom::SpriteColliderCircle(e, 8.f + 2.f * static_cast<float>(frame));
         Krom::SpriteBody(e, Krom::BODY_DYNAMIC, 1.f);
         Krom::SpriteBodyMaterial(e, 0.4f, 0.5f);
+        Krom::ShadowCaster(e);   // its circle blocks the lamp
         balls_.push_back(e);
     }
 
-    void Dig()
+    void Dig(float x, float y)
     {
         int column = 0, row = 0;
-        if (Krom::TileAt(level, lampX, lampY, &column, &row))
-            Krom::SetTile(level, column, row, -1);
+        if (Krom::TileAt(level, x, y, &column, &row))
+            Krom::PaintTerrain(level, column, row, nullptr);   // clears and fits the wall around it
+    }
+
+    void Build(float x, float y)
+    {
+        int column = 0, row = 0;
+        if (Krom::TileAt(level, x, y, &column, &row) && Krom::GetTile(level, column, row) < 0)
+            Krom::PaintTerrain(level, column, row, "Mauer");
     }
 
     void Tick(float dt)
@@ -160,9 +190,27 @@ struct World
             lampX = 160.f + 120.f * std::sin(clock * 0.9f);
             lampY = 130.f + 60.f * std::cos(clock * 1.3f);
         }
+        // The mouse: the lamp follows it while it moves, buttons dig and build.
+        const int mx = Krom::MouseX(), my = Krom::MouseY();
+        if (!demo && (mx != mouseX || my != mouseY) && mouseX >= 0)
+        {
+            lampX = Krom::MouseX2D();
+            lampY = Krom::MouseY2D();
+        }
+        mouseX = mx;
+        mouseY = my;
+        if (Krom::MouseButtonDown(Krom::MouseButton::Left))
+            Dig(Krom::MouseX2D(), Krom::MouseY2D());
+        if (Krom::MouseButtonDown(Krom::MouseButton::Right))
+            Build(Krom::MouseX2D(), Krom::MouseY2D());
         Krom::PositionSprite(lamp, lampX, lampY);
         if (Krom::KeyHit(Krom::Key::Space))
-            Dig();
+            Dig(lampX, lampY);
+        if (Krom::KeyHit(Krom::Key::S))
+        {
+            shadows = !shadows;
+            Krom::Light2DShadows(lamp, shadows, 0.8f);
+        }
         if (Krom::KeyHit(Krom::Key::Enter))
             DropBall(40.f + static_cast<float>(std::rand() % 240));
         if (Krom::KeyHit(Krom::Key::L))
@@ -177,7 +225,7 @@ struct World
             const float flicker = 1.25f + 0.12f * std::sin(t) + 0.06f * std::sin(t * 2.3f);
             Krom::Light2DColor(torches[i], 255, 150, 60, flicker);
         }
-        Krom::Text2D(16.f, 26.f, "Arrows: lamp  Space: dig  Enter: ball  L: lamp", 12.f, 240, 220, 170);
+        Krom::Text2D(16.f, 26.f, "Mouse: lamp, dig, build  Enter: ball  L: lamp  S: shadows", 12.f, 240, 220, 170);
 
         if (demo)
         {
@@ -190,6 +238,17 @@ struct World
                 Check(Krom::TileAt(level, 4.f * kTile + 8.f, 8.f * kTile + 8.f, &column, &row) && column == 4 && row == 8,
                       "TileAt");
                 Check(Krom::SetTile(level, column, row, -1) && Krom::GetTile(level, 4, 8) == -1, "SetTile");
+            }
+            if (clock > 1.f && clock - dt <= 1.f)
+            {
+                Check(std::isfinite(Krom::MouseX2D()) && std::isfinite(Krom::MouseY2D()), "MouseX2D");
+                // Dig into the pillar: its neighbours fit again (the cell above loses its south side).
+                Krom::PaintTerrain(level, 16, 10, nullptr);
+                Check(Krom::GetTile(level, 16, 10) == -1 &&
+                          Krom::GetTile(level, 16, 9) == 12 + Krom::TERRAIN_NORTH + Krom::TERRAIN_EAST,
+                      "terrain refit");
+                Krom::PaintTerrain(level, 16, 10, "Mauer");
+                Check(Krom::FloodFillTiles(back, 0, 0, WallBrick) == 0, "FloodFillTiles");
             }
             if (clock > 6.f)
             {

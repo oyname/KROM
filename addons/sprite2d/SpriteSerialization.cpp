@@ -271,6 +271,20 @@ void WriteLight2DFields(serialization::JsonWriter& w, const Light2DComponent& c)
     w.WriteFloat("falloff", c.falloff);
     w.WriteFloat("height", c.height);
     w.WriteBool("enabled", c.enabled);
+    w.WriteBool("shadows", c.shadows);
+    w.WriteFloat("shadowStrength", c.shadowStrength);
+}
+
+void WriteShadowCaster2DFields(serialization::JsonWriter& w, const ShadowCaster2DComponent& c)
+{
+    w.WriteBool("enabled", c.enabled);
+    w.WriteBool("selfShadow", c.selfShadow);
+}
+
+void ReadShadowCaster2DFields(const serialization::JsonValue& v, ShadowCaster2DComponent& c)
+{
+    if (const auto* x = v.Get("enabled"); x && x->IsBool()) c.enabled = x->AsBool();
+    if (const auto* x = v.Get("selfShadow"); x && x->IsBool()) c.selfShadow = x->AsBool();
 }
 
 void ReadLight2DFields(const serialization::JsonValue& v, Light2DComponent& c)
@@ -284,6 +298,9 @@ void ReadLight2DFields(const serialization::JsonValue& v, Light2DComponent& c)
     if (const auto* x = v.Get("falloff"); x && x->IsNumber() && x->numVal > 0.0) c.falloff = x->AsFloat();
     if (const auto* x = v.Get("height"); x && x->IsNumber() && x->numVal >= 0.0) c.height = x->AsFloat();
     if (const auto* x = v.Get("enabled"); x && x->IsBool()) c.enabled = x->AsBool();
+    if (const auto* x = v.Get("shadows"); x && x->IsBool()) c.shadows = x->AsBool();
+    if (const auto* x = v.Get("shadowStrength"); x && x->IsNumber())
+        c.shadowStrength = std::clamp(x->AsFloat(), 0.f, 1.f);
 }
 
 void WriteCamera2DFields(serialization::JsonWriter& w, const Camera2DComponent& c)
@@ -364,6 +381,13 @@ void RegisterSprite2DSerializationHandlers(serialization::SceneSerializer& seria
         WriteLight2DFields(w, c);
         w.EndObject();
     });
+    serializer.RegisterSerializer<ShadowCaster2DComponent>(
+        [](serialization::JsonWriter& w, const ShadowCaster2DComponent& c) {
+            w.BeginObject();
+            w.WriteString("type", "ShadowCaster2DComponent");
+            WriteShadowCaster2DFields(w, c);
+            w.EndObject();
+        });
     serializer.RegisterSerializer<Rigidbody2DComponent>([](serialization::JsonWriter& w, const Rigidbody2DComponent& c) {
         w.BeginObject();
         w.WriteString("type", "Rigidbody2DComponent");
@@ -409,6 +433,12 @@ void RegisterSprite2DDeserializationHandlers(serialization::SceneDeserializer& d
         [](const serialization::JsonValue& v, ecs::World& w, EntityID id) {
             Light2DComponent c;
             ReadLight2DFields(v, c);
+            w.SetComponent(id, c);
+        });
+    deserializer.RegisterHandler<ShadowCaster2DComponent>(
+        [](const serialization::JsonValue& v, ecs::World& w, EntityID id) {
+            ShadowCaster2DComponent c;
+            ReadShadowCaster2DFields(v, c);
             w.SetComponent(id, c);
         });
     deserializer.RegisterHandler<Rigidbody2DComponent>(

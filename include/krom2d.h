@@ -146,6 +146,23 @@ bool TileAt(LPENTITY map, float x, float y, int* column, int* row);
 bool TilemapCollision(LPENTITY map, bool solid);
 bool TilemapOrder(LPENTITY map, const char* layer, int order);
 bool TilemapColor(LPENTITY map, float r, float g, float b, float a = 1.0f);   // 0..1, sRGB
+// Floods the joined cells that hold the same tile as column, row (like a paint bucket).
+int  FloodFillTiles(LPENTITY map, int column, int row, int tile);   // cells changed
+// Filled and not passable: what the tilemap collision counts.
+bool IsTileSolid(LPENTITY map, int column, int row);
+// Tile set (the sprite of the tilemaps): passable tiles (water, grass in front ...)
+// are left out of collision and shadows; animated tiles cycle frames at fps.
+bool TileSolid(LPSPRITE tileset, int tile, bool solid);
+bool TileAnimation(LPSPRITE tileset, int tile, const int* frames, int count, float fps = 4.0f);   // count 0 = still
+// Auto-tiles: the tile of a terrain for one pattern of neighbours of the same
+// terrain (sum of TERRAIN_NORTH ... ; 0 = alone, 15 = surrounded).
+inline constexpr int TERRAIN_NORTH = 1;
+inline constexpr int TERRAIN_EAST = 2;
+inline constexpr int TERRAIN_SOUTH = 4;
+inline constexpr int TERRAIN_WEST = 8;
+bool TileTerrain(LPSPRITE tileset, const char* terrain, int neighbours, int tile);
+// Paints the terrain into a cell and fits it and its neighbours; nullptr or "" clears.
+bool PaintTerrain(LPENTITY map, int column, int row, const char* terrain);
 
 // --- 2D light (Krom2DLight.cpp) ----------------------------------------------------
 // As soon as one light exists, sprites of lit layers are lit: global lights give
@@ -159,6 +176,11 @@ bool Light2DColor(LPENTITY light, int r, int g, int b, float intensity = 1.0f);
 bool Light2DRadius(LPENTITY light, float radius, float falloff = 1.0f);   // falloff > 1: shorter core
 bool Light2DHeight(LPENTITY light, float height);   // above the plane, for normal maps
 bool Light2DEnable(LPENTITY light, bool enabled);
+// Hard shadows of a point light behind shadow casters; strength 0..1 (1 = black).
+bool Light2DShadows(LPENTITY light, bool enabled, float strength = 0.85f);
+// The sprite or tilemap blocks light with shadows: its collider shapes, else its
+// rectangle or solid tiles. selfShadow: its own picture darkens too.
+bool ShadowCaster(LPENTITY entity, bool enabled = true, bool selfShadow = false);
 // Normal map of a sprite (same frame grid as its picture): point lights shade its relief.
 bool SpriteNormalMap(LPSPRITE sprite, const char* path);
 
@@ -175,6 +197,9 @@ bool Is2DMode(LPENTITY camera);
 bool Camera2DPosition(LPENTITY camera, float x, float y);
 // A window pixel (mouse) to virtual pixels of the world; 0,0 without a 2D camera.
 engine::math::Vec2 ScreenToVirtual(LPENTITY camera, float windowX, float windowY);
+// The mouse in virtual pixels of the world (main 2D camera, with its scrolling).
+float MouseX2D();
+float MouseY2D();
 
 // --- Physics (Krom2DPhysics.cpp, builds with physics: Jolt) ---------------------
 // The sprite becomes a body that stays in the screen plane: it falls, bounces and

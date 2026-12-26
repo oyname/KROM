@@ -111,6 +111,9 @@ struct SpriteVertex
     // The frame's uv (min u, min v, max u, max v) half a texel inside: the shader
     // clamps to it, so edge pixels never sample the neighbouring frame.
     math::Vec4 uvClamp{0.f, 0.f, 1.f, 1.f};
+    // 2D shadows: the shadow caster this picture belongs to (1 ...), whose own
+    // edges do not darken it; 0 = none (every shadow edge counts).
+    float caster = 0.f;
 };
 
 struct SpriteBatch
@@ -132,6 +135,17 @@ struct SpriteLight
     float falloff = 1.f;
     math::Vec3 color{1.f, 1.f, 1.f};   // linear, times intensity
     float height = 0.5f;
+    // Shadows: its edges in SpriteDrawList::shadowSegments (none = no shadow).
+    bool shadows = false;
+    float shadowStrength = 0.f;   // 0..1
+    uint32_t shadowFirst = 0u, shadowCount = 0u;
+};
+
+// One edge of a shadow caster that faces a light, in world units.
+struct SpriteShadowSegment
+{
+    math::Vec2 a{}, b{};
+    uint32_t caster = 0u;   // 1 ... (SpriteVertex::caster)
 };
 
 struct SpriteDrawList
@@ -144,10 +158,11 @@ struct SpriteDrawList
     bool lighting = false;
     math::Vec3 ambient{};        // sum of the global lights, linear
     std::vector<SpriteLight> lights;   // at most kMaxSpriteLights, strongest first
+    std::vector<SpriteShadowSegment> shadowSegments;   // at most kMaxShadowSegments
     void Clear()
     {
         vertices.clear(); batches.clear(); spriteCount = 0u; quadCount = 0u;
-        lighting = false; ambient = {}; lights.clear();
+        lighting = false; ambient = {}; lights.clear(); shadowSegments.clear();
     }
 };
 
@@ -156,6 +171,8 @@ struct SpriteBuildOptions
     // > 0: corners land on whole multiples of this (world units of one virtual
     // pixel) for sharp pixel art. 0 = off.
     float snapUnit = 0.f;
+    // Seconds for animated tiles (SpriteTileInfo::animation); 0 = first frame.
+    float time = 0.f;
 };
 
 // Size of a sprite in its local units: the frame (Simple) or "size" (Sliced).

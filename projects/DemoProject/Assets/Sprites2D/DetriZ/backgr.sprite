@@ -1,0 +1,11 @@
+{
+  "type": "SpriteSheet",
+  "version": 1,
+  "image": "Sprites2D/DetriZ/backgr.bmp",
+  "pixelsPerUnit": 100,
+  "pivot": [
+    0,
+    0
+  ],
+  "filter": "point"
+}

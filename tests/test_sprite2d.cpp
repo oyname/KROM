@@ -16,6 +16,8 @@
 #include "addons/sprite2d/SpriteSerialization.hpp"
 #include "addons/sprite2d/SpriteSheet.hpp"
 #include "addons/sprite2d/SpriteView.hpp"
+#include "addons/sprite2d/Shadow2D.hpp"
+#include "addons/sprite2d/Tilemap2D.hpp"
 #include "core/Debug.hpp"
 #include "ecs/Components.hpp"
 #include "ecs/World.hpp"
@@ -898,6 +900,253 @@ void TestStep8ScriptService(test::TestContext& ctx)
     CHECK(ctx, !service.SetLight2D(map, {1.f, 1.f, 1.f}, 1.f, 1.f) && !service.SetLight2DEnabled(map, true));
 }
 
+
+// "tiles.sprite": the frames of "sheet.sprite" as a tile set; tile 3 is water
+// (passable, animates 3 -> 4 at 2 fps), terrain "Wall" uses frame 100 + pattern.
+SpritePictureLookup TilesLookup()
+{
+    return [](const std::string& path) -> std::optional<SpritePicture> {
+        if (path != "tiles.sprite")
+            return TestLookup()(path);
+        auto picture = TestLookup()("sheet.sprite");
+        SpriteTileInfo& water = EditTileInfo(picture->sheet, 3u);
+        water.solid = false;
+        water.animation = {3u, 4u};
+        water.fps = 2.f;
+        SpriteTerrain wall;
+        wall.name = "Wall";
+        for (uint32_t m = 0; m < 16u; ++m)
+            wall.tiles[m] = static_cast<int32_t>(100u + m);
+        picture->sheet.terrains.push_back(wall);
+        return picture;
+    };
+}
+
+void TestTileInfos(test::TestContext& ctx)
+{
+    SpriteSheet sheet;
+    sheet.image = "atlas.png";
+    CHECK(ctx, IsTileSolid(sheet, 0) && !IsTileSolid(sheet, kTileEmpty));
+    EditTileInfo(sheet, 5u).solid = false;
+    SpriteTileInfo& anim = EditTileInfo(sheet, 2u);
+    anim.animation = {2u, 6u, 7u};
+    anim.fps = 4.f;
+    EditTileInfo(sheet, 9u);   // says nothing: pruned
+    PruneTileInfos(sheet);
+    CHECK_EQ(ctx, sheet.tiles.size(), size_t{2});
+    CHECK(ctx, sheet.tiles.size() == 2u && sheet.tiles[0].frame == 2u && sheet.tiles[1].frame == 5u);   // sorted
+    CHECK(ctx, !IsTileSolid(sheet, 5) && IsTileSolid(sheet, 2));
+    CHECK(ctx, AnimatedTile(sheet, 2, 0.f) == 2 && AnimatedTile(sheet, 2, 0.26f) == 6 && AnimatedTile(sheet, 2, 0.51f) == 7);
+    CHECK(ctx, AnimatedTile(sheet, 2, 0.76f) == 2 && AnimatedTile(sheet, 5, 3.f) == 5 && AnimatedTile(sheet, -1, 1.f) == -1);
+
+    // Terrains: the exact pattern, else the closest set one; -1 when none is set.
+    SpriteTerrain grass;
+    grass.name = "Grass";
+    CHECK(ctx, TerrainTile(grass, 15u) == -1);
+    grass.tiles[15] = 40;
+    grass.tiles[kTerrainEast | kTerrainWest] = 41;
+    CHECK(ctx, TerrainTile(grass, 15u) == 40 && TerrainTile(grass, 10u) == 41);
+    CHECK(ctx, TerrainTile(grass, kTerrainEast) == 41);   // 2 of 4 neighbours agree with 10, 1 with 15
+    CHECK(ctx, TerrainTile(grass, 14u) == 40);
+    sheet.terrains.push_back(grass);
+    CHECK(ctx, TerrainOf(sheet, 41) == 0 && TerrainOf(sheet, 3) == -1 && FindTerrain(sheet, "Grass"));
+
+    // JSON round trip; broken entries are dropped.
+    const std::optional<SpriteSheet> back = ReadSpriteSheet(WriteSpriteSheet(sheet));
+    CHECK(ctx, back && *back == sheet);
+    const std::optional<SpriteSheet> odd = ReadSpriteSheet(
+        R"({"image":"a.png","tiles":[{"frame":1},{"solid":false},{"frame":4,"solid":false}],)"
+        R"("terrains":[{"name":"A","tiles":[1,2]},{"tiles":[3]},{"name":"A"}]})");
+    CHECK(ctx, odd && odd->tiles.size() == 1u && odd->tiles[0].frame == 4u && !odd->tiles[0].solid);
+    CHECK(ctx, odd && odd->terrains.size() == 1u && odd->terrains[0].tiles[1] == 2 && odd->terrains[0].tiles[2] == -1);
+}
+
+void TestTileTools(test::TestContext& ctx)
+{
+    TilemapComponent map;
+    map.columns = 5u;
+    map.rows = 4u;
+    map.tiles.assign(20u, kTileEmpty);
+    // Rectangle: corners in any order, clipped to the map.
+    const auto rect = TileRectCells(map, {3u, 2u}, {1u, 1u});
+    CHECK_EQ(ctx, rect.size(), size_t{6});
+    CHECK_EQ(ctx, SetTiles2D(map, rect, 7), size_t{6});
+    CHECK_EQ(ctx, SetTiles2D(map, rect, 7), size_t{0});
+    CHECK_EQ(ctx, TileRectCells(map, {3u, 3u}, {9u, 9u}).size(), size_t{2});
+    // Flood: the joined cells of the same tile, not through other tiles.
+    CHECK_EQ(ctx, TileFloodCells(map, {2u, 1u}).size(), size_t{6});
+    CHECK_EQ(ctx, TileFloodCells(map, {0u, 0u}).size(), size_t{14});
+    CHECK(ctx, TileFloodCells(map, {5u, 0u}).empty());
+    map.Set(2u, 0u, 7);   // a wall through the empty cells? no: 0,0 still reaches around below
+    CHECK_EQ(ctx, TileFloodCells(map, {0u, 0u}).size(), size_t{13});
+
+    // Terrain: a row of three fits its ends, a block gets corners and edges.
+    const auto sheet = TilesLookup()("tiles.sprite")->sheet;
+    TilemapComponent ground;
+    ground.columns = 4u;
+    ground.rows = 3u;
+    ground.tiles.assign(12u, kTileEmpty);
+    const auto row = TileRectCells(ground, {0u, 1u}, {2u, 1u});
+    CHECK(ctx, PaintTerrain2D(ground, sheet, 0, row) > 0u);
+    CHECK(ctx, ground.At(0u, 1u) == 100 + int(kTerrainEast) && ground.At(1u, 1u) == 100 + int(kTerrainEast | kTerrainWest) &&
+                   ground.At(2u, 1u) == 100 + int(kTerrainWest));
+    const TileCell above{1u, 0u};
+    PaintTerrain2D(ground, sheet, 0, std::span<const TileCell>(&above, 1u));
+    CHECK(ctx, ground.At(1u, 0u) == 100 + int(kTerrainSouth) && ground.At(1u, 1u) == 100 + int(kTerrainEast | kTerrainWest | kTerrainNorth));
+    // Erasing fits the neighbours again; other tiles stay.
+    ground.Set(3u, 2u, 5);
+    const TileCell middle{1u, 1u};
+    PaintTerrain2D(ground, sheet, -1, std::span<const TileCell>(&middle, 1u));
+    CHECK(ctx, ground.At(1u, 1u) == kTileEmpty && ground.At(0u, 1u) == 100 && ground.At(2u, 1u) == 100 &&
+                   ground.At(1u, 0u) == 100 && ground.At(3u, 2u) == 5);
+    CHECK_EQ(ctx, TerrainMask2D(ground, sheet, 0, {1u, 1u}), kTerrainNorth | kTerrainEast | kTerrainWest);
+    // Unknown terrain or one without tiles: nothing changes.
+    CHECK_EQ(ctx, PaintTerrain2D(ground, sheet, 5, row), size_t{0});
+}
+
+void TestTileCollisionAndAnimation(test::TestContext& ctx)
+{
+    ecs::ComponentMetaRegistry registry = MakeRegistry();
+    ecs::World world(registry);
+    const EntityID id = AddTilemap(world);
+    world.Get<TilemapComponent>(id)->tileset = "tiles.sprite";
+    // Row 2 is 7, 8, 3, 3: the water tiles 3 are passable with the tile set's sheet.
+    const auto sheet = TilesLookup()("tiles.sprite")->sheet;
+    const auto rects = TilemapRects2D(*world.Get<TilemapComponent>(id), {0.16f, 0.16f}, &sheet);
+    CHECK_EQ(ctx, rects.size(), size_t{3});
+    if (rects.size() == 3u)
+        CHECK(ctx, Near(rects[2].size.x, 0.32f) && Near(rects[2].offset.x, 0.16f));
+    world.Add<Collider2DComponent>(id);
+    CHECK_EQ(ctx, QueryPoint2D(world, {0.08f, -0.40f}, TilesLookup()).size(), size_t{1});
+    CHECK(ctx, QueryPoint2D(world, {0.56f, -0.40f}, TilesLookup()).empty());   // water
+
+    // Animation: at 0.6 s (2 fps) the water shows frame 4 (second row of the atlas: v from 0.5).
+    SpriteDrawList list;
+    SpriteBuildOptions options;
+    BuildSpriteDrawList(world, SpriteLayers{}, TilesLookup(), options, list);
+    CHECK(ctx, list.vertices.size() == 36u && Near(list.vertices[35].v, 0.5f, 1e-3f) && Near(list.vertices[35].u, 1.f, 1e-3f));
+    options.time = 0.6f;
+    BuildSpriteDrawList(world, SpriteLayers{}, TilesLookup(), options, list);
+    CHECK(ctx, list.vertices.size() == 36u && Near(list.vertices[35].v, 1.f, 1e-3f) && Near(list.vertices[35].u, 0.25f, 1e-3f));
+}
+
+void TestShadows(test::TestContext& ctx)
+{
+    ecs::ComponentMetaRegistry registry = MakeRegistry();
+    ecs::World world(registry);
+    const EntityID lamp = AddLight(world, Light2DType::Point, {0.f, 0.f, 0.f}, 5.f);
+    // A box 0.64 x 0.32 at x = 2 between the light and the right side.
+    const EntityID box = AddSprite(world, "box.png", {2.f, 0.f, 0.f});
+    const EntityID floor = AddSprite(world, "floor.png", {4.f, 0.f, 0.f});
+    SpriteDrawList list;
+    BuildSpriteDrawList(world, SpriteLayers{}, TestLookup(), SpriteBuildOptions{}, list);
+    CHECK(ctx, list.shadowSegments.empty() && list.lights.size() == 1u && !list.lights[0].shadows);
+
+    world.Get<Light2DComponent>(lamp)->shadows = true;
+    world.Add<ShadowCaster2DComponent>(box);
+    BuildSpriteDrawList(world, SpriteLayers{}, TestLookup(), SpriteBuildOptions{}, list);
+    CHECK(ctx, list.lights.size() == 1u && list.lights[0].shadows && list.lights[0].shadowFirst == 0u);
+    // Only the edges facing the light: the left side of the box (plus none of the others).
+    CHECK_EQ(ctx, list.shadowSegments.size(), size_t{1});
+    CHECK(ctx, list.lights.size() == 1u && list.lights[0].shadowCount == list.shadowSegments.size());
+    CHECK(ctx, !list.shadowSegments.empty() && list.shadowSegments[0].caster == 1u &&
+                   Near(list.shadowSegments[0].a.x, 1.68f) && Near(list.shadowSegments[0].b.x, 1.68f));
+    CHECK(ctx, ShadowBlocked2D(list.shadowSegments, {4.f, 0.f}, {0.f, 0.f}));
+    CHECK(ctx, !ShadowBlocked2D(list.shadowSegments, {4.f, 1.f}, {0.f, 0.f}));
+    CHECK(ctx, !ShadowBlocked2D(list.shadowSegments, {1.f, 0.f}, {0.f, 0.f}));          // in front of it
+    CHECK(ctx, !ShadowBlocked2D(list.shadowSegments, {2.f, 0.f}, {0.f, 0.f}, 1u));      // its own picture
+    // The vertices of the box carry its caster id (own picture stays lit), the floor none.
+    bool boxMarked = false, floorClear = true;
+    for (const SpriteVertex& v : list.vertices)
+    {
+        if (Near(v.position.x, 2.32f) && Near(v.caster, 1.f)) boxMarked = true;
+        if (v.position.x > 3.5f && v.caster != 0.f) floorClear = false;
+    }
+    CHECK(ctx, boxMarked && floorClear);
+    // Self shadow: the box's own picture counts every edge.
+    world.Get<ShadowCaster2DComponent>(box)->selfShadow = true;
+    BuildSpriteDrawList(world, SpriteLayers{}, TestLookup(), SpriteBuildOptions{}, list);
+    CHECK(ctx, std::all_of(list.vertices.begin(), list.vertices.end(), [](const SpriteVertex& v) { return v.caster == 0.f; }));
+    // Out of reach, switched off or inactive: no edges.
+    world.Get<Light2DComponent>(lamp)->radius = 1.f;
+    BuildSpriteDrawList(world, SpriteLayers{}, TestLookup(), SpriteBuildOptions{}, list);
+    CHECK(ctx, list.shadowSegments.empty() && list.lights.size() == 1u && list.lights[0].shadowCount == 0u);
+    world.Get<Light2DComponent>(lamp)->radius = 5.f;
+    world.Get<ShadowCaster2DComponent>(box)->enabled = false;
+    BuildSpriteDrawList(world, SpriteLayers{}, TestLookup(), SpriteBuildOptions{}, list);
+    CHECK(ctx, list.shadowSegments.empty());
+    (void)floor;
+
+    // Many casters: the nearest edges first, never more than the shader holds.
+    std::vector<ShadowCaster2D> casters;
+    for (uint32_t i = 0; i < 400u; ++i)
+    {
+        ShadowCaster2D caster;
+        caster.id = i + 1u;
+        WorldShape2D shape;
+        const float x = 1.f + 0.01f * static_cast<float>(i);
+        shape.points = {{x, -0.1f}, {x + 0.005f, -0.1f}, {x + 0.005f, 0.1f}, {x, 0.1f}};
+        shape.bounds = {{x, -0.1f}, {x + 0.005f, 0.1f}};
+        caster.shapes.push_back(shape);
+        caster.bounds = shape.bounds;
+        casters.push_back(caster);
+    }
+    std::vector<SpriteShadowSegment> segments;
+    CHECK_EQ(ctx, AppendShadowSegments2D(casters, {0.f, 0.f}, 10.f, segments), kMaxShadowSegments);
+    CHECK(ctx, segments.size() == kMaxShadowSegments && segments.front().caster == 1u);
+}
+
+void TestShadowSerializationAndScripts(test::TestContext& ctx)
+{
+    ecs::ComponentMetaRegistry registry = MakeRegistry();
+    ecs::World first(registry);
+    const EntityID lamp = AddLight(first, Light2DType::Point, {}, 2.f);
+    Light2DComponent light = *first.Get<Light2DComponent>(lamp);
+    light.shadows = true;
+    light.shadowStrength = 0.4f;
+    *first.Get<Light2DComponent>(lamp) = light;
+    ShadowCaster2DComponent caster;
+    caster.selfShadow = true;
+    first.Add<ShadowCaster2DComponent>(lamp, caster);
+    serialization::SceneSerializer serializer(first);
+    RegisterSprite2DSerializationHandlers(serializer);
+    const std::string json = serializer.SerializeToJson("S");
+    ecs::World second(registry);
+    serialization::SceneDeserializer deserializer(second);
+    RegisterSprite2DDeserializationHandlers(deserializer);
+    CHECK(ctx, deserializer.DeserializeFromJson(json).success);
+    int found = 0;
+    second.View<Light2DComponent>([&](EntityID e, const Light2DComponent& c) {
+        const auto* loaded = second.Get<ShadowCaster2DComponent>(e);
+        CHECK(ctx, c == light && loaded && *loaded == caster);
+        ++found;
+    });
+    CHECK_EQ(ctx, found, 1);
+
+    // Scripts: tile tools, solid test, shadows.
+    ecs::World world(registry);
+    const EntityID map = AddTilemap(world);
+    world.Get<TilemapComponent>(map)->tileset = "tiles.sprite";
+    const EntityID box = AddSprite(world, "box.png", {1.f, 0.f, 0.f});
+    const EntityID lampB = AddLight(world, Light2DType::Point, {}, 3.f);
+    Sprite2DScriptService service;
+    service.SetWorld(&world);
+    service.SetCollision(nullptr, TilesLookup());
+    CHECK(ctx, service.FillTiles(map, 3u, 1u, 0u, 1u, 6));
+    CHECK(ctx, world.Get<TilemapComponent>(map)->At(0u, 1u) == 6 && world.Get<TilemapComponent>(map)->At(3u, 1u) == 6);
+    CHECK(ctx, !service.FillTiles(map, 9u, 0u, 7u, 0u, 1));
+    CHECK(ctx, service.IsTileSolid(map, 0u, 2u) && !service.IsTileSolid(map, 2u, 2u) && !service.IsTileSolid(map, 2u, 0u));
+    CHECK(ctx, service.PaintTerrain(map, 0u, 0u, "Wall") && world.Get<TilemapComponent>(map)->At(0u, 0u) == 100);
+    CHECK(ctx, !service.PaintTerrain(map, 0u, 0u, "Nope") && service.PaintTerrain(map, 0u, 0u, ""));
+    CHECK(ctx, world.Get<TilemapComponent>(map)->At(0u, 0u) == kTileEmpty);
+    CHECK(ctx, service.SetLight2DShadows(lampB, true, 2.f));
+    CHECK(ctx, world.Get<Light2DComponent>(lampB)->shadows && Near(world.Get<Light2DComponent>(lampB)->shadowStrength, 1.f));
+    CHECK(ctx, !service.SetLight2DShadows(box, true, 1.f));
+    CHECK(ctx, service.SetShadowCaster2D(box, true, false) && world.Get<ShadowCaster2DComponent>(box) != nullptr);
+    CHECK(ctx, service.SetShadowCaster2D(box, false, true) && !world.Get<ShadowCaster2DComponent>(box)->enabled &&
+                   world.Get<ShadowCaster2DComponent>(box)->selfShadow);
+}
+
 } // namespace
 
 int RunSprite2DTests()
@@ -920,6 +1169,11 @@ int RunSprite2DTests()
         .Add("Tilemaps draw their tiles and collide with filled cells", TestTilemap)
         .Add("2D light: ambient, strongest point lights, lit layers and normal maps", TestLights)
         .Add("Tilemap, 2D light and 9-slice serialization round trip", TestStep8Serialization)
-        .Add("Script service sets tiles, 9-slice size and 2D light", TestStep8ScriptService);
+        .Add("Script service sets tiles, 9-slice size and 2D light", TestStep8ScriptService)
+        .Add("Tile set: passable and animated tiles, terrains and their JSON", TestTileInfos)
+        .Add("Tile tools: rectangle, flood fill and auto-tile terrains", TestTileTools)
+        .Add("Passable tiles leave the collision, animated tiles change frames", TestTileCollisionAndAnimation)
+        .Add("2D shadows: light-facing edges, own picture, reach and limit", TestShadows)
+        .Add("Shadow fields round trip and script tile and shadow calls", TestShadowSerializationAndScripts);
     return suite.Run();
 }

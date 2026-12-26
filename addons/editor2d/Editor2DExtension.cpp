@@ -322,6 +322,11 @@ public:
             const sprite2d::Light2DComponent value = *light;
             ctx.world.Add<sprite2d::Light2DComponent>(copy, value);
         }
+        if (const auto* caster = std::as_const(ctx.world).Get<sprite2d::ShadowCaster2DComponent>(source))
+        {
+            const sprite2d::ShadowCaster2DComponent value = *caster;
+            ctx.world.Add<sprite2d::ShadowCaster2DComponent>(copy, value);
+        }
     }
 
     void AppendAddComponentEntries(std::vector<EditorAddComponentEntry>& entries) override
@@ -399,6 +404,15 @@ public:
                                    ctx.world.Add<sprite2d::Light2DComponent>(e);
                                });
                            }});
+        entries.push_back({"component.shadow_caster_2d", "Shadow Caster 2D", "shadow2d.add_tip",
+                           [](EditorFrameContext& ctx, EntityID e) {
+                               return std::as_const(ctx.world).Get<sprite2d::ShadowCaster2DComponent>(e) != nullptr;
+                           },
+                           [](EditorFrameContext& ctx, EntityID e) {
+                               EditComponents<sprite2d::ShadowCaster2DComponent>(ctx, "history.add_component", e, [&] {
+                                   ctx.world.Add<sprite2d::ShadowCaster2DComponent>(e);
+                               });
+                           }});
         entries.push_back({"component.sprite_animator", "Sprite Animator", "sprite2d.add_animator_tip",
                            [](EditorFrameContext& ctx, EntityID e) {
                                return std::as_const(ctx.world).Get<sprite2d::SpriteAnimatorComponent>(e) != nullptr;
@@ -416,6 +430,18 @@ public:
                                        ctx.world.Add<sprite2d::SpriteAnimatorComponent>(e, animator);
                                    });
                            }});
+        // Type names for MCP component_add.
+        static constexpr std::pair<const char*, const char*> kTypes[] = {
+            {"component.sprite", "SpriteComponent"},           {"component.camera_2d", "Camera2DComponent"},
+            {"component.collider_2d", "Collider2DComponent"},  {"component.rigidbody_2d", "Rigidbody2DComponent"},
+            {"component.tilemap", "TilemapComponent"},         {"component.light_2d", "Light2DComponent"},
+            {"component.sprite_animator", "SpriteAnimatorComponent"},
+            {"component.shadow_caster_2d", "ShadowCaster2DComponent"},
+        };
+        for (EditorAddComponentEntry& entry : entries)
+            for (const auto& [key, type] : kTypes)
+                if (entry.labelKey == key && entry.typeName.empty())
+                    entry.typeName = type;
     }
 
     void AppendWindowEntries(std::vector<EditorWindowEntry>& entries) override
@@ -437,6 +463,7 @@ public:
         DrawCollider2DSection(ctx, entity);
         DrawRigidbody2DSection(ctx, entity);
         DrawLight2DSection(ctx, entity);
+        DrawShadowCaster2DSection(ctx, entity);
         DrawCamera2DSection(ctx, entity);
     }
 

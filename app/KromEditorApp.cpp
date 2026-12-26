@@ -2289,6 +2289,18 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
                 ImGui_ImplGlfw_NewFrame();
 #endif
                 ImGui_ImplVulkan_NewFrame();
+                // MCP viewport_mouse: after the backend's events, so they win this frame.
+                if (m_mcpMouse.active)
+                {
+                    ImGuiIO& io = ImGui::GetIO();
+                    io.AddMouseViewportEvent(0);
+                    io.AddMousePosEvent(m_mcpMouse.x, m_mcpMouse.y);
+                    for (int b = 0; b < 3; ++b)
+                        io.AddMouseButtonEvent(b, m_mcpMouse.buttons[b]);
+                    if (m_mcpMouse.wheel != 0.f)
+                        io.AddMouseWheelEvent(0.f, m_mcpMouse.wheel);
+                    m_mcpMouse.wheel = 0.f;
+                }
                 renderer::addons::editor::theme::RefreshEditorTheme();
                 if (m_editorFrameCtx && !m_editorFrameCtx->state.pendingLayoutIni.empty())
                 {
@@ -5257,12 +5269,18 @@ void KromEditorApp::SyncCameraGizmoTransforms()
     if (!m_world) return;
 
     using namespace renderer::addons::editor;
+    // In the 2D view the camera model is hidden (seen from the front it is a flat
+    // box over the sprites); the viewport shows a camera symbol instead.
+    const uint32_t gizmoLayer =
+        m_editorFrameCtx && m_editorFrameCtx->state.viewport2D ? 0u : renderer::LAYER_EDITOR_GIZMO_DEPTH;
     // Reads through a const World; the transform is written only when the
     // camera moved (a write access stamps the change versions render caches compare).
     const ecs::World& readWorld = *m_world;
     m_world->ForEachAlive([&](EntityID id) {
         const auto* gizmo = readWorld.Get<EditorCameraGizmoComponent>(id);
         if (!gizmo || !readWorld.IsAlive(gizmo->cameraEntity)) return;
+        if (const auto* mesh = readWorld.Get<MeshComponent>(id); mesh && mesh->layerMask != gizmoLayer)
+            m_world->Get<MeshComponent>(id)->layerMask = gizmoLayer;
         const auto* camW = readWorld.Get<WorldTransformComponent>(gizmo->cameraEntity);
         if (!camW) return;
         const auto* current = readWorld.Get<TransformComponent>(id);
@@ -6853,6 +6871,7 @@ bool KromEditorApp::StopEditorPlay()
     if (!m_playActive)
         return true;
     m_game.Shutdown();
+    m_playSprites2D = nullptr;
     ResetIndirectLight();   // the edit scene comes back without the light of the game
     m_playActive = false;
     m_playPaused = false;
@@ -7111,6 +7130,7 @@ engine::gameplay::GameSimulationHooks KromEditorApp::MakeEditorPlayHooks()
         if ((hooks.sprites2d = extension->Sprites2DScriptService(*m_world, m_gameView.width, m_gameView.height,
                                                                  m_game.PhysicsService())))
             break;
+    m_playSprites2D = hooks.sprites2d;
     // Bodies of addons for the physics (2D rigidbodies).
     for (const auto& extension : renderer::addons::editor::EditorExtensions())
         if ((hooks.physicsShapes = extension->PhysicsShapeSource()))
@@ -7123,6 +7143,9 @@ void KromEditorApp::TickEditorPlay(float unscaledDeltaSeconds, const std::functi
     // Bildschirmtext in Pixeln des Spielbilds (GetScreenSize der Scripts).
     m_game.Text().SetViewport(m_gameView.width > 0u ? m_gameView.width : 1280u,
                               m_gameView.height > 0u ? m_gameView.height : 720u);
+    // The game tab may change its size during Play (mouse and text in virtual pixels).
+    if (m_playSprites2D)
+        m_playSprites2D->SetScreenSize(m_gameView.width, m_gameView.height);
     // Tastatur und Maus nur, solange der Game-Reiter den Fokus hat.
     const platform::IInput* input =
         (m_editorFrameCtx && m_editorFrameCtx->gameViewFocused) ? m_renderLoop.GetInput() : nullptr;

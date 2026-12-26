@@ -41,6 +41,9 @@ struct SheetDocument
     float fps = 8.f;
     float time = 0.f;
     float zoom = 0.f;                 // 0 = fit the preview
+    int   selectedTerrain = 0;        // auto-tile terrain shown in the tile section
+    std::string animationText;        // tile animation frames being typed ("5, 6, 7")
+    int   animationTextFrame = -1;    // frame animationText belongs to
     [[nodiscard]] bool Dirty() const { return !path.empty() && !(sheet == saved); }
 };
 
@@ -56,13 +59,17 @@ struct PolygonEdit
 };
 
 // Painting tiles of a tilemap in the scene view.
+enum class TileTool : uint8_t { Brush = 0, Rect = 1, Fill = 2 };
 struct TilePaint
 {
     EntityID entity;            // map being painted; invalid = not painting
     int tile = 0;               // chosen in the palette; -1 = eraser
+    int terrain = -1;           // auto-tile terrain chosen in the palette (instead of tile)
+    TileTool tool = TileTool::Brush;
     bool stroke = false;        // a button is held (one undo step)
     bool erase = false;         // the stroke erases (right button)
     int hoverColumn = -1, hoverRow = -1;
+    int startColumn = -1, startRow = -1;   // rectangle: where the drag began
 };
 
 // Columns and rows typed in the tilemap card, applied when the field is let go.
@@ -161,6 +168,7 @@ void DrawTilemapGizmos(EditorFrameContext& ctx);
 // 2D light (Editor2DLightInspector.cpp).
 void DrawLight2DSection(EditorFrameContext& ctx, EntityID entity);
 void DrawLight2DGizmos(EditorFrameContext& ctx);
+void DrawShadowCaster2DSection(EditorFrameContext& ctx, EntityID entity);
 void DrawSpriteEditorWindow(EditorFrameContext& ctx);
 void DrawSettingsWindow(EditorFrameContext& ctx);
 

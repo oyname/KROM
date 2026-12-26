@@ -182,6 +182,7 @@ bool SpriteView::Submit(const ecs::World& world, const renderer::RenderView& vie
 {
     SpriteBuildOptions options;
     options.snapUnit = snapUnit;
+    options.time = std::chrono::duration<float>(std::chrono::steady_clock::now() - m_start).count();
     BuildSpriteDrawList(world, Layers(), [this](const std::string& path) { return Picture(path); }, options, m_list);
     if (m_list.vertices.empty() || !device)
         return false;

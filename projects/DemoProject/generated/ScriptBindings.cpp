@@ -6,6 +6,7 @@
 #include "../Assets/Scripts/Helicopter/CockpitCamera.hpp"
 #include "../Assets/Scripts/Testraum/Collectible.hpp"
 #include "../Assets/Scripts/Wuerfel/CubeShuttle.hpp"
+#include "../Assets/Scripts/DetriZ/DetriZ.hpp"
 #include "../Assets/Scripts/Testraum/Door.hpp"
 #include "../Assets/Scripts/Testraum/ExitZone.hpp"
 #include "../Assets/Scripts/Player/FirstPersonController.hpp"
@@ -72,6 +73,8 @@ extern "C" void KromRegisterGameScripts(engine::script::ScriptRegistry& registry
     registry.RegisterField<CubeShuttle>("CubeShuttle", "startX", engine::script::ScriptFieldType::Float, &CubeShuttle::startX);
     registry.RegisterField<CubeShuttle>("CubeShuttle", "endX", engine::script::ScriptFieldType::Float, &CubeShuttle::endX);
     registry.RegisterField<CubeShuttle>("CubeShuttle", "speed", engine::script::ScriptFieldType::Float, &CubeShuttle::speed);
+    registry.Register<DetriZ>("DetriZ");
+    registry.RegisterField<DetriZ>("DetriZ", "demo", engine::script::ScriptFieldType::Bool, &DetriZ::demo);
     registry.Register<Door>("Door");
     registry.RegisterField<Door>("Door", "openHeight", engine::script::ScriptFieldType::Float, &Door::openHeight);
     registry.RegisterField<Door>("Door", "speed", engine::script::ScriptFieldType::Float, &Door::speed);

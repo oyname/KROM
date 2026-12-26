@@ -10,6 +10,7 @@
 #include "addons/sprite2d/Camera2D.hpp"
 #include "addons/sprite2d/Collision2D.hpp"
 #include "addons/sprite2d/SpriteComponents.hpp"
+#include "addons/sprite2d/Tilemap2D.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -148,6 +149,51 @@ bool TilemapColor(LPENTITY map, float r, float g, float b, float a)
     if (!component)
         return false;
     component->color = {std::clamp(r, 0.f, 1.f), std::clamp(g, 0.f, 1.f), std::clamp(b, 0.f, 1.f), std::clamp(a, 0.f, 1.f)};
+    return true;
+}
+
+int FloodFillTiles(LPENTITY map, int column, int row, int tile)
+{
+    TilemapComponent* component = MapOf(map);
+    if (!component || column < 0 || row < 0)
+        return 0;
+    const auto cells = engine::sprite2d::TileFloodCells(
+        *component, {static_cast<uint32_t>(column), static_cast<uint32_t>(row)});
+    return static_cast<int>(engine::sprite2d::SetTiles2D(*component, cells, tile));
+}
+
+bool IsTileSolid(LPENTITY map, int column, int row)
+{
+    const TilemapComponent* component = MapOf(map);
+    if (!component || column < 0 || row < 0)
+        return false;
+    const int32_t tile = component->At(static_cast<uint32_t>(column), static_cast<uint32_t>(row));
+    if (tile < 0)
+        return false;
+    const auto tileset = internal::PictureLookup2D()(component->tileset);
+    return !tileset || engine::sprite2d::IsTileSolid(tileset->sheet, tile);
+}
+
+bool PaintTerrain(LPENTITY map, int column, int row, const char* terrain)
+{
+    TilemapComponent* component = MapOf(map);
+    if (!component || column < 0 || row < 0 || static_cast<uint32_t>(column) >= component->columns ||
+        static_cast<uint32_t>(row) >= component->rows)
+        return false;
+    const auto tileset = internal::PictureLookup2D()(component->tileset);
+    if (!tileset)
+        return false;
+    int32_t index = -1;
+    if (terrain && *terrain)
+    {
+        for (size_t i = 0; i < tileset->sheet.terrains.size(); ++i)
+            if (tileset->sheet.terrains[i].name == terrain)
+                index = static_cast<int32_t>(i);
+        if (index < 0)
+            return false;
+    }
+    const engine::sprite2d::TileCell cell{static_cast<uint32_t>(column), static_cast<uint32_t>(row)};
+    engine::sprite2d::PaintTerrain2D(*component, tileset->sheet, index, std::span<const engine::sprite2d::TileCell>(&cell, 1u));
     return true;
 }
 
