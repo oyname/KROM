@@ -1,5 +1,6 @@
 #include "Scene.hpp"
 #include "Quality.hpp"
+#include <emscripten.h>
 #include "addons/ui/UiDrawList.hpp"
 #include "ecs/World.hpp"
 #include "ecs/HierarchyState.hpp"
@@ -164,6 +165,9 @@ bool DrawScene(IDevice &dev, ISwapchain &sc, ecs::World &world, assets::AssetPip
     if (!data.complete && !data.Initialize(dev, sc.GetBackbufferFormat()))
         return false;
     dev.EndFrame(); // deliver completions before applying back pressure
+    // The gallery harness advances one frame at a time after the warm-up.
+    if (EM_ASM_INT({return Module.galleryHold === true ? 1 : 0;}))
+        return true;
     if (data.submitted >= data.complete->GetValue() + 3)
         return true;
     if (!sc.AcquireForFrame())
@@ -399,6 +403,12 @@ bool DrawScene(IDevice &dev, ISwapchain &sc, ecs::World &world, assets::AssetPip
     cmd->EndRenderPass();
     cmd->End();
     cmd->Submit();
+    EM_ASM({
+        if (Module.galleryStep) {
+            Module.galleryHold = true;
+            Module.galleryStep(Module.galleryFrame,$0);
+        }
+    }, view.cameraPosition.x);
     data.complete->Signal(++data.submitted);
     sc.Present(true);
     dev.EndFrame();

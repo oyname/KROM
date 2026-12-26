@@ -4,6 +4,7 @@ struct Frame {
     vp: mat4x4f, inverseVP: mat4x4f, lightVP: array<mat4x4f,4>,
     eye: vec4f, forward: vec4f, light: vec4f, sun: vec4f, ambient: vec4f,
     splits: vec4f, texels: vec4f, bias: vec4f, shadow: vec4f, flags: vec4f,
+    previousVP: mat4x4f, previousEye: vec4f, previousForward: vec4f, gi: vec4f,
 }
 @group(0) @binding(0) var<uniform> f: Frame;
 @group(0) @binding(1) var depth: texture_depth_2d;
@@ -17,6 +18,40 @@ struct Frame {
 @group(0) @binding(9) var specWeight: texture_2d<f32>;
 @group(0) @binding(10) var specLight: texture_2d<f32>;
 @group(0) @binding(11) var reflection: texture_2d<f32>;
+@group(0) @binding(12) var irradiance: texture_cube<f32>;
+@group(0) @binding(13) var prefilter: texture_cube<f32>;
+@group(0) @binding(14) var brdf: texture_2d<f32>;
+@group(0) @binding(15) var linearClamp: sampler;
+@group(0) @binding(16) var giLight: texture_2d<f32>;
+@group(0) @binding(27) var giGeometry: texture_2d<f32>;
+
+// Hammersley GGX integration with the same sample count as EnvironmentSystem.
+fn smith(nv:f32,nl:f32,a2:f32)->f32 {
+    let gv=nl*sqrt(nv*nv*(1-a2)+a2);
+    let gl=nv*sqrt(nl*nl*(1-a2)+a2);
+    return .5/max(gv+gl,1e-6);
+}
+@fragment fn integrate(@builtin(position) pixel:vec4f) -> @location(0) vec4f {
+    let nv=pixel.x/256;
+    let r=pixel.y/256;
+    let a2=r*r*r*r;
+    let v=vec3f(sqrt(1-nv*nv),0,nv);
+    var sum=vec2f(0);
+    for(var i=0u;i<256u;i++){
+        let u=f32(i)/256.*6.2831853;
+        let y=f32(reverseBits(i))*2.3283064365386963e-10;
+        let ct=sqrt((1-y)/max(1+(a2-1)*y,1e-6));
+        let st=sqrt(max(0.,1-ct*ct));
+        let h=vec3f(sin(u)*st,-cos(u)*st,ct);
+        let nl=reflect(-v,h).z;
+        let hv=saturate(dot(h,v));
+        if(nl>0){
+            let fc=pow(1-hv,5);
+            sum+=vec2f(1-fc,fc)*(4*smith(nv,nl,a2)*nl*hv/max(ct,1e-4));
+        }
+    }
+    return vec4f(sum/256.,0,1);
+}
 
 @vertex fn fullscreen(@builtin(vertex_index) id:u32) -> @builtin(position) vec4f {
     return vec4f(f32(id & 1u)*4-1, f32(id & 2u)*2-1,0,1);
@@ -62,6 +97,26 @@ fn shadow(position:vec3f, n:vec3f, nl:f32) -> vec3f {
 struct Lit {
     @location(0) color:vec4f, @location(1) weight:vec4f, @location(2) spec:vec4f
 }
+fn indirectLight(p:vec2i,pos:vec3f,n:vec3f,fallback:vec3f)->vec3f {
+    // Interpolate on the receiver plane. This rejects foreground samples even
+    // when the gap in screen coordinates is just one pixel.
+    var radianceSum=vec3f(0);
+    var weights=0.;
+    for(var y=-3;y<=3;y++){
+        for(var x=-3;x<=3;x++){
+            let tile=p/8+vec2i(x,y);
+            if(any(tile<vec2i(0)) || any(tile>=vec2i(textureDimensions(giLight)))){continue;}
+            let q=min(tile*8+4,vec2i(f.flags.zw)-1);
+            let normal=textureLoad(giGeometry,tile,0).xyz;
+            let delta=world(q,textureLoad(depth,q,0))-pos;
+            let dist=vec2f(q-p)/8;
+            let w=exp(-dot(dist,dist)*.27-abs(dot(n,delta))*30.)*smoothstep(.75,.99,dot(normal,n));
+            radianceSum+=textureLoad(giLight,tile,0).rgb*w;
+            weights+=w;
+        }
+    }
+    return mix(fallback,radianceSum/max(.001,weights),smoothstep(.05,.4,weights));
+}
 @fragment fn lighting(@builtin(position) pixel:vec4f) -> Lit {
     let p=vec2i(pixel.xy);
     let z=textureLoad(depth,p,0);
@@ -91,16 +146,27 @@ struct Lit {
     let a2=r*r*r*r;
     let d=nh*nh*(a2-1)+1;
     let D=a2/max(3.14159265*d*d,1e-8);
-    let k=(r+1)*(r+1)/8;
-    let G=.25/((nv*(1-k)+k)*(nl*(1-k)+k));
+    let G=smith(nv,nl,a2);
     let f0=mix(vec3f(.08*flags.x),albedo.rgb,albedo.a);
     let fresnel=f0+(1-f0)*pow(1-vh,5);
     let diffuse=(1-fresnel)*(1-albedo.a)*albedo.rgb/3.14159265;
     let visibility=shadow(pos,n,nl);
     let direct=(diffuse+fresnel*D*G)*f.sun.rgb*nl*visibility.x;
-    let indirect=f.ambient.rgb*albedo.rgb*e.a;
-    let weight=(f0+(max(vec3f(1-r),f0)-f0)*pow(saturate(1-nv),5))*e.a;
-    let ibl=vec3f(0);
+    var indirect=f.ambient.rgb*albedo.rgb*e.a;
+    let lut=textureSampleLevel(brdf,linearClamp,vec2f(nv,r),0).xy;
+    let compensation=1+f0*(1/max(.001,lut.x+lut.y)-1);
+    let weight=(f0*lut.x+lut.y)*compensation*e.a;
+    var ibl=vec3f(0);
+    if(f.ambient.w>0){
+        let diffuseF=f0+(max(vec3f(1-r),f0)-f0)*pow(saturate(1-nv),5);
+        indirect=(1-diffuseF)*(1-albedo.a)*albedo.rgb*e.a*
+            textureSampleLevel(irradiance,linearClamp,n,0).rgb/3.14159265;
+        ibl=weight*textureSampleLevel(prefilter,linearClamp,reflect(-v,n),r*(f.ambient.w-1)).rgb;
+    }
+    if((u32(f.flags.x)&4u)!=0u){
+        let gi=indirectLight(p,pos,n,f.ambient.rgb);
+        indirect=gi*albedo.rgb*(1-albedo.a)*(1-f0)*e.a;
+    }
     result.weight=vec4f(weight,1);
     result.spec=vec4f(ibl,1);
     result.color=vec4f(direct+indirect+ibl+e.rgb,1);
@@ -113,6 +179,8 @@ struct Lit {
     if(debug==2u){result.color=vec4f(vec3f(visibility.x),1);}
     if(debug==3u){result.color=vec4f(visibility.yz,0,1);}
     if(debug==5u){result.color=vec4f(vec3f(distanceZ(p)/30.),1);}
+    if(debug==8u){result.color=vec4f(agx(indirect),1);}
+    if(debug==9u){result.color=vec4f(textureLoad(giLight,p/8,0).aaa/12.,1);}
     return result;
 }
 // Linear reference march. A hit must cross the visible surface from in front.
@@ -210,5 +278,192 @@ fn agx(c:vec3f)->vec3f {
     if(f.flags.y==7){return vec4f(agx(radiance),1);}
     if(f.flags.y!=0){return vec4f(color,1);}
     color+=reflectionHit.a*(radiance*textureLoad(specWeight,p,0).rgb-textureLoad(specLight,p,0).rgb);
-    return vec4f(agx(color),1);
+    return vec4f(agx(color*f.eye.w),1);
+}
+
+// Screen probes. The shared collision::SceneBvh arrays stay in their CPU layout.
+// Ray directions in object space remain unnormalized so hit t stays in world units.
+struct Node { lo:vec3f, first:u32, hi:vec3f, count:u32 }
+struct Triangle { a:vec3f, primitive:u32, b:vec3f, pad0:u32, c:vec3f, pad1:u32 }
+struct Instance {
+    ix:vec4f, iy:vec4f, iz:vec4f, x:vec4f, y:vec4f, z:vec4f,
+    nodes:u32, triangles:u32, material:u32, flags:u32, alpha0:vec4u, alpha1:vec4u
+}
+struct Paint { diffuse:vec4f, emission:vec4f }
+struct Hit { distance:f32, normal:vec3f, material:u32 }
+@group(0) @binding(17) var<storage,read> sceneNodes:array<Node>;
+@group(0) @binding(18) var<storage,read> instances:array<Instance>;
+@group(0) @binding(19) var<storage,read> meshNodes:array<Node>;
+@group(0) @binding(20) var<storage,read> triangles:array<Triangle>;
+@group(0) @binding(21) var<storage,read> paint:array<Paint>;
+@group(0) @binding(22) var probeOut:texture_storage_2d<rgba16float,write>;
+@group(0) @binding(23) var geometryOut:texture_storage_2d<rgba16float,write>;
+@group(0) @binding(24) var previousLight:texture_2d<f32>;
+@group(0) @binding(25) var previousGeo:texture_2d<f32>;
+@group(0) @binding(26) var farField:texture_2d<f32>;
+
+fn overlaps(node:Node,origin:vec3f,inv:vec3f,tMin:f32,tMax:f32)->bool {
+    let a=(node.lo-origin)*inv;
+    let b=(node.hi-origin)*inv;
+    let lo=min(a,b);
+    let hi=max(a,b);
+    return max(max(lo.x,lo.y),max(lo.z,tMin))<=min(min(hi.x,hi.y),min(hi.z,tMax));
+}
+fn inverseRay(d:vec3f)->vec3f {
+    return 1/select(d,vec3f(1e-12),abs(d)<vec3f(1e-12));
+}
+fn traceMesh(inst:Instance,o:vec3f,d:vec3f,near:f32,far:f32)->Hit {
+    let a=vec4f(o,1);
+    let origin=vec3f(dot(inst.ix,a),dot(inst.iy,a),dot(inst.iz,a));
+    let inverse=mat3x3f(inst.ix.xyz,inst.iy.xyz,inst.iz.xyz);
+    let ray=d*inverse;
+    let inv=inverseRay(ray);
+    var stack:array<u32,32>;
+    var count=1u;
+    var hit=Hit(far,vec3f(0),inst.material);
+    loop {
+        if(count==0u){break;}
+        count--;
+        let node=meshNodes[inst.nodes+stack[count]];
+        if(!overlaps(node,origin,inv,near,hit.distance)){continue;}
+        if(node.count==0u){
+            if(count+2u<=32u){
+                stack[count]=node.first+1u;
+                stack[count+1u]=node.first;
+                count+=2u;
+            }
+            continue;
+        }
+        for(var i=0u;i<node.count;i++){
+            let tri=triangles[inst.triangles+node.first+i];
+            let e1=tri.b-tri.a;
+            let e2=tri.c-tri.a;
+            let p=cross(ray,e2);
+            let det=dot(e1,p);
+            if(abs(det)<1e-9){continue;}
+            let delta=origin-tri.a;
+            let u=dot(delta,p)/det;
+            let q=cross(delta,e1);
+            let v=dot(ray,q)/det;
+            let t=dot(e2,q)/det;
+            if(u>=0 && v>=0 && u+v<=1 && t>=near && t<hit.distance){
+                hit.distance=t;
+                hit.normal=normalize(inverse*cross(e1,e2));
+            }
+        }
+    }
+    return hit;
+}
+fn sceneHit(o:vec3f,d:vec3f,near:f32,far:f32)->Hit {
+    var hit=Hit(far,vec3f(0),0u);
+    let inv=inverseRay(d);
+    var stack:array<u32,32>;
+    var count=1u;
+    loop {
+        if(count==0u){break;}
+        count--;
+        let node=sceneNodes[stack[count]];
+        if(!overlaps(node,o,inv,near,hit.distance)){continue;}
+        if(node.count==0u){
+            if(count+2u<=32u){
+                stack[count]=node.first+1u;
+                stack[count+1u]=node.first;
+                count+=2u;
+            }
+            continue;
+        }
+        for(var i=0u;i<node.count;i++){
+            let result=traceMesh(instances[node.first+i],o,d,near,hit.distance);
+            if(result.distance<hit.distance){hit=result;}
+        }
+    }
+    return hit;
+}
+
+// Lambertian outgoing radiance. A back-facing first hit still blocks a ray.
+fn radiance(o:vec3f,d:vec3f,near:f32,far:f32)->vec4f {
+    let h=sceneHit(o,d,near,far);
+    if(h.distance>=far){
+        if(far<10){return vec4f(0,0,0,1);}
+        var sky=f.ambient.rgb;
+        if(f.ambient.w>0){sky=textureSampleLevel(prefilter,linearClamp,d,0).rgb;}
+        return vec4f(sky,0);
+    }
+    if(dot(d,h.normal)>0){return vec4f(0);}
+    let material=paint[h.material];
+    let nl=saturate(dot(h.normal,f.light.xyz));
+    let visibility=shadow(o+d*h.distance,h.normal,nl).x;
+    let light=f.sun.rgb*nl*visibility/3.14159265;
+    return vec4f(material.diffuse.rgb*light+material.emission.rgb,0);
+}
+fn sampleDirection(index:u32,count:u32,n:vec3f)->vec3f {
+    let angle=f32(index)*2.39996323;
+    let radius=sqrt((f32(index)+.5)/f32(count));
+    let axis=select(vec3f(0,1,0),vec3f(0,0,1),abs(n.y)>.95);
+    let t=normalize(cross(axis,n));
+    return (cos(angle)*t+sin(angle)*cross(n,t))*radius+n*sqrt(1-radius*radius);
+}
+
+// One far probe per 16x16 tile. Four azimuths for each near direction.
+// Store the directional distribution rather than its average.
+@compute @workgroup_size(64)
+fn farCascade(@builtin(workgroup_id) tile:vec3u,@builtin(local_invocation_index) lane:u32) {
+    let p=min(vec2i(tile.xy)*16+8,vec2i(f.flags.zw)-1);
+    let z=textureLoad(depth,p,0);
+    let outPos=vec2i(tile.xy)*8+vec2i(i32(lane%8u),i32(lane/8u));
+    if(z>=1){textureStore(probeOut,outPos,vec4f(0));return;}
+    let n=normalize(textureLoad(normals,p,0).xyz);
+    let o=world(p,z)+n*.015;
+    let dir=sampleDirection(lane,64u,n);
+    textureStore(probeOut,outPos,radiance(o,dir,1.5,50));
+}
+
+var<workgroup> samples:array<vec3f,64>;
+@compute @workgroup_size(64)
+fn gather(@builtin(workgroup_id) tile:vec3u,@builtin(local_invocation_index) lane:u32) {
+    let p=min(vec2i(tile.xy)*8+4,vec2i(f.flags.zw)-1);
+    let z=textureLoad(depth,p,0);
+    let pos=world(p,z);
+    let n=textureLoad(normals,p,0).xyz;
+    let o=pos+n*.015;
+    var value=vec3f(0);
+    if(z<1){
+        let dir=sampleDirection(lane,64u,n);
+        let fp=min(vec2i(tile.xy/2u)*16+8,vec2i(f.flags.zw)-1);
+        let fnormal=textureLoad(normals,fp,0).xyz;
+        let delta=world(fp,textureLoad(depth,fp,0))-pos;
+        if(f.gi.y>0 && dot(fnormal,n)>.99 && abs(dot(n,delta))<.08){
+            // Interval merge: L_near + transmittance_near * L_far.
+            let close=radiance(o,dir,.002,1.5);
+            let coord=vec2i(tile.xy/2u)*8+vec2i(i32(lane%8u),i32(lane/8u));
+            value=close.rgb+close.a*textureLoad(farField,coord,0).rgb;
+        }else{
+            value=radiance(o,dir,.002,50).rgb;
+        }
+    }
+    samples[lane]=value;
+    workgroupBarrier();
+    for(var stride=32u;stride>0u;stride/=2u){
+        if(lane<stride){samples[lane]+=samples[lane+stride];}
+        workgroupBarrier();
+    }
+    if(lane==0u){
+        let coord=vec2i(tile.xy);
+        var light=samples[0]/64.;
+        var age=1.;
+        let previous=f.previousVP*vec4f(pos,1);
+        let uv=previous.xy/previous.w*vec2f(.5,-.5)+.5;
+        if(f.gi.x>0 && previous.w>0 && all(uv>=vec2f(0)) && all(uv<vec2f(1))){
+            let q=vec2i(uv*f.flags.zw/8);
+            let last=textureLoad(previousGeo,q,0);
+            let delta=abs(last.a-dot(pos-f.previousEye.xyz,f.previousForward.xyz));
+            if(dot(last.xyz,n)>.99 && delta<.03+.01*last.a){
+                let history=textureLoad(previousLight,q,0);
+                age=min(12.,history.a+1);
+                light=mix(history.rgb,light,1/age);
+            }
+        }
+        textureStore(probeOut,coord,vec4f(light,age));
+        textureStore(geometryOut,coord,vec4f(n,distanceZ(p)));
+    }
 }

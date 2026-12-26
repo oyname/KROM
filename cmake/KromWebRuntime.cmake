@@ -60,6 +60,13 @@ if(TARGET engine_ui)
 endif()
 krom_wrapper_add_2d(engine_krom_wrapper_web)
 
+# Offline conversion with the same CPU implementation as the Windows editor.
+add_executable(krom_web_ibl EXCLUDE_FROM_ALL tools/web_ibl.cpp)
+target_link_libraries(krom_web_ibl PRIVATE engine_environment_layer)
+target_link_options(krom_web_ibl PRIVATE -O1 -sENVIRONMENT=node -sNODERAWFS=1
+    -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=4194304 -sEXIT_RUNTIME=1)
+set_target_properties(krom_web_ibl PROPERTIES SUFFIX ".js" JOB_POOL_LINK wasm_link)
+
 target_sources(engine_krom_wrapper_web PRIVATE addons/webgpu/Scene.cpp
     addons/webgpu/Quality.cpp addons/shadow/ShadowViewBuilder.cpp)
 target_link_libraries(engine_krom_wrapper_web PRIVATE krom_webgpu_api)

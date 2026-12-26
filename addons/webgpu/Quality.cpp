@@ -1,5 +1,7 @@
 #include "Quality.hpp"
 #include "Context.hpp"
+#include "collision/SceneBvh.hpp"
+#include "renderer/IBLCacheSerializer.hpp"
 #include "addons/shadow/ShadowViewBuilder.hpp"
 #include "addons/animation/AnimationComponents.hpp"
 #include "addons/mesh_renderer/MeshRendererComponents.hpp"
@@ -19,6 +21,9 @@ wgpu::TextureView NativeView(IDevice &, TextureHandle);
 
 namespace
 {
+std::string environmentPath;
+float exposureEv{};
+uint64_t sceneRevision{};
 using F = wgpu::TextureFormat;
 using Entry = wgpu::BindGroupEntry;
 constexpr F hdr = F::RGBA16Float;
@@ -29,6 +34,8 @@ struct Frame
     Mat4 vp, inverseVP, lightVP[4];
     Vec4 eye, forward, light, sun, ambient;
     Vec4 splits, texels, bias, shadow, flags;
+    Mat4 previousVP;
+    Vec4 previousEye, previousForward, gi;
 };
 struct Object
 {
@@ -42,7 +49,7 @@ struct Vertex
     Vec2 uv;
     Vec4 tint;
 };
-static_assert(sizeof(Frame) == 544 && sizeof(Object) == 208 && sizeof(Vertex) == 64);
+static_assert(sizeof(Frame) == 656 && sizeof(Object) == 208 && sizeof(Vertex) == 64);
 
 wgpu::Buffer Buffer(wgpu::BufferUsage usage, size_t size, const void *data = nullptr)
 {
@@ -189,8 +196,39 @@ wgpu::RenderPassEncoder Begin(wgpu::CommandEncoder &encoder, const char *name,
     }
     return encoder.BeginRenderPass(&d);
 }
+wgpu::TextureView Cube(uint32_t size,uint32_t levels,const std::vector<uint8_t> &data)
+{
+    wgpu::TextureDescriptor d{};
+    d.size = {size,size,6};
+    d.mipLevelCount = levels;
+    d.format = hdr;
+    d.usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopyDst;
+    wgpu::TexelCopyTextureInfo dst{};
+    dst.texture = Get().device.CreateTexture(&d);
+    size_t offset = 0;
+    for (uint32_t mip=0; mip<levels; ++mip)
+    {
+        dst.mipLevel = mip;
+        wgpu::Extent3D extent{size,size,6};
+        wgpu::TexelCopyBufferLayout layout{};
+        layout.bytesPerRow = size*8;
+        layout.rowsPerImage = size;
+        size_t bytes = size_t(size)*size*48;
+        Get().device.GetQueue().WriteTexture(&dst,data.data()+offset,bytes,&layout,&extent);
+        offset += bytes;
+        size = std::max(1u,size/2);
+    }
+    wgpu::TextureViewDescriptor view{};
+    view.dimension = wgpu::TextureViewDimension::Cube;
+    view.arrayLayerCount = 6;
+    view.mipLevelCount = levels;
+    return dst.texture.CreateView(&view);
+}
+
 struct Geometry
 {
+    collision::AABB local;
+    std::shared_ptr<collision::MeshBvh> tree;
     wgpu::Buffer vertices, indices;
     std::vector<Vertex> cpu;
     std::vector<uint32_t> faces;
@@ -201,6 +239,7 @@ struct Geometry
         if (vertices && !skin) return;
         const size_t n = s.positions.size()/3;
         cpu.resize(n);
+        local={{1e20f,1e20f,1e20f},{-1e20f,-1e20f,-1e20f}};
         for (size_t i=0;i<n;++i)
         {
             auto &v = cpu[i];
@@ -232,11 +271,36 @@ struct Geometry
                     v.t = {t.Normalized(), v.t.w};
                 }
             }
+            local.min = {std::min(v.p.x,local.min.x),std::min(v.p.y,local.min.y),std::min(v.p.z,local.min.z)};
+            local.max = {std::max(v.p.x,local.max.x),std::max(v.p.y,local.max.y),std::max(v.p.z,local.max.z)};
         }
         if (!vertices)
         {
             faces = s.indices;
             if (faces.empty()) for (uint32_t i=0;i<n;++i) faces.push_back(i);
+            if (s.tangents.size() < 4*n && s.uvs.size() >= 2*n)
+            {
+                std::vector<Vec3> tangents(n),bitangents(n);
+                for (size_t j=0;j+2<faces.size();j+=3)
+                {
+                    if (faces[j]>=n || faces[j+1]>=n || faces[j+2]>=n) continue;
+                    auto &a=cpu[faces[j]], &b=cpu[faces[j+1]], &c=cpu[faces[j+2]];
+                    auto d1=b.uv-a.uv, d2=c.uv-a.uv;
+                    auto e1=b.p-a.p, e2=c.p-a.p;
+                    float det=d1.x*d2.y-d1.y*d2.x;
+                    if (std::abs(det)<1e-8f) continue;
+                    for (int k=0;k<3;++k)
+                    {
+                        tangents[faces[j+k]]+=(e1*d2.y-e2*d1.y)*(1.f/det);
+                        bitangents[faces[j+k]]+=(e2*d1.x-e1*d2.x)*(1.f/det);
+                    }
+                }
+                for (size_t j=0;j<n;++j)
+                {
+                    auto t=tangents[j].Normalized();
+                    cpu[j].t={t,Vec3::Dot(Vec3::Cross(cpu[j].n,t),bitangents[j])<0 ? -1.f : 1.f};
+                }
+            }
             vertices = Buffer(wgpu::BufferUsage::Vertex,n*sizeof(Vertex));
             indices = Buffer(wgpu::BufferUsage::Index,faces.size()*4,faces.data());
         }
@@ -245,6 +309,7 @@ struct Geometry
 };
 struct Draw
 {
+    uint64_t key{},version{};
     Geometry *mesh{};
     Object object{};
     wgpu::Buffer uniform;
@@ -252,15 +317,183 @@ struct Draw
     bool casts{};
 };
 
+
+// Reuse KROM's packed TLAS/BLAS and their own version counters. The browser
+// owns two probe sets, so no compute pass aliases a sampled subresource.
+struct Indirect
+{
+    struct Paint { Vec4 diffuse,emission; };
+    collision::SceneBvh bvh;
+    wgpu::ComputePipeline gather, farCascade;
+    wgpu::Buffer top,instances,nodes,triangles,materials;
+    wgpu::TextureView light[2], geo[2], farField;
+    uint64_t version{}, pool{};
+    uint32_t width{}, height{}, current{};
+    Frame previous{};
+    bool history{}, split{}, warned{}, reuse{};
+    std::vector<Paint> oldPaint;
+
+    void Init(const wgpu::ShaderModule &module,bool cascades)
+    {
+        split = cascades;
+        auto create = [&](const char *entry){
+            wgpu::ComputePipelineDescriptor d{};
+            d.compute.module = module;
+            d.compute.entryPoint = entry;
+            d.label = entry;
+            return Get().device.CreateComputePipeline(&d);
+        };
+        gather = create("gather");
+        farCascade = create("farCascade");
+    }
+    void Resize(uint32_t w,uint32_t h)
+    {
+        if (width==w && height==h) return;
+        width=w;
+        height=h;
+        history=false;
+        for (auto &t : light) t=Image(hdr,(w+7)/8,(h+7)/8,wgpu::TextureUsage::StorageBinding);
+        for (auto &t : geo) t=Image(hdr,(w+7)/8,(h+7)/8,wgpu::TextureUsage::StorageBinding);
+        farField=Image(hdr,((w+15)/16)*8,((h+15)/16)*8,wgpu::TextureUsage::StorageBinding);
+    }
+    template<class T>
+    static void Upload(wgpu::Buffer &b,const std::vector<T> &values)
+    {
+        size_t bytes = values.size()*sizeof(T);
+        if (!b || b.GetSize()!=bytes) b=Buffer(wgpu::BufferUsage::Storage,bytes);
+        Get().device.GetQueue().WriteBuffer(b,0,values.data(),bytes);
+    }
+    static bool WithinBudget(const std::vector<Draw> &draws)
+    {
+        // Conservative bound before allocating the CPU trees. Each input
+        // triangle needs at most two nodes and one packed triangle.
+        size_t total = draws.size()*(sizeof(Paint)+sizeof(collision::GpuBvhInstance)+64);
+        for (const auto &d : draws)
+            total += (d.mesh->faces.size()/3)*112;
+        return total <= 64u*1024u*1024u;
+    }
+    bool Prepare(std::vector<Draw> &draws,Frame &f)
+    {
+        if (!WithinBudget(draws))
+        {
+            if (!warned) printf("KROM quality: BVH budget exceeded, using environment lighting\n");
+            warned=true;
+            history=false;
+            return false;
+        }
+        std::vector<collision::SceneBvhInstanceDesc> descriptions;
+        std::vector<Paint> colors;
+        for (auto &d : draws)
+        {
+            auto &mesh=*d.mesh;
+            if (!mesh.tree)
+            {
+                std::vector<float> positions;
+                positions.reserve(mesh.cpu.size()*3);
+                for (auto &v : mesh.cpu)
+                    positions.insert(positions.end(),{v.p.x,v.p.y,v.p.z});
+                mesh.tree=std::make_shared<collision::MeshBvh>();
+                mesh.tree->Build(positions,mesh.faces);
+            }
+            if (mesh.tree->Nodes().empty()) continue;
+            const auto &o=d.object;
+            collision::SceneBvhInstanceDesc item{};
+            item.key=d.key;
+            item.entity=uint32_t(d.key>>32);
+            item.submesh=uint32_t(d.key);
+            item.materialId=uint32_t(colors.size());
+            item.blas=mesh.tree;
+            item.objectToWorld=o.model;
+            item.transformVersion=d.version;
+            descriptions.push_back(item);
+            colors.push_back({Vec4{o.color.xyz()*(1-o.params.y),1},o.emission});
+        }
+        bvh.Update(descriptions);
+        if (!bvh.InstanceCount())
+        {
+            history=false;
+            return false;
+        }
+        if (!top || version!=bvh.Version())
+        {
+            Upload(top,bvh.TlasNodes());
+            Upload(instances,bvh.Instances());
+            version=bvh.Version();
+        }
+        if (!nodes || pool!=bvh.BlasPoolVersion())
+        {
+            Upload(nodes,bvh.BlasNodes());
+            Upload(triangles,bvh.BlasTriangles());
+            pool=bvh.BlasPoolVersion();
+            history=false;
+        }
+        if (oldPaint.size()!=colors.size() || std::memcmp(oldPaint.data(),colors.data(),colors.size()*sizeof(Paint)))
+        {
+            Upload(materials,colors);
+            oldPaint=std::move(colors);
+            history=false;
+        }
+        // Invalidate both old and new occlusion on motion. No temporal reuse
+        // for changed scenes until their surface lighting has been recomputed.
+        if (!bvh.Changes().empty() || (f.eye.xyz()-previous.eye.xyz()).LengthSq()>.25f ||
+            std::memcmp(&previous.shadow,&f.shadow,sizeof(Vec4)) ||
+            std::memcmp(&previous.bias,&f.bias,sizeof(Vec4)) ||
+            Vec3::Dot(f.forward.xyz(),previous.forward.xyz())<.95f ||
+            std::memcmp(&previous.sun,&f.sun,sizeof(Vec4)) ||
+            std::memcmp(&previous.light,&f.light,sizeof(Vec4)) ||
+            std::memcmp(&previous.ambient,&f.ambient,sizeof(Vec4))) history=false;
+        // Fixed rays and no surface, light or camera change produce the same
+        // image. Reuse the converged probes without accumulating rounding error.
+        reuse=history && previous.gi.z>=12 && std::memcmp(&previous.vp,&f.vp,sizeof(Mat4))==0;
+        f.previousVP=previous.vp;
+        f.previousEye=previous.eye;
+        f.previousForward=previous.forward;
+        const bool stationary=history && std::memcmp(&previous.vp,&f.vp,sizeof(Mat4))==0;
+        f.gi={history?1.f:0.f,split?1.f:0.f,stationary ? std::min(previous.gi.z+1.f,12.f) : 1.f,0};
+        previous=f;
+        history=true;
+        if (!reuse) current=1-current;
+        return true;
+    }
+
+    void Record(wgpu::CommandEncoder &encoder,const wgpu::Buffer &frame,const wgpu::TextureView &depth,
+                const wgpu::TextureView &normals,const wgpu::TextureView &atlas,const wgpu::Sampler &compare,
+                const wgpu::TextureView &prefilter,const wgpu::Sampler &clamp)
+    {
+        if (reuse) return;
+        auto dispatch=[&](const wgpu::ComputePipeline &pipeline,wgpu::BindGroup group,uint32_t step) {
+            auto pass=encoder.BeginComputePass();
+            pass.SetPipeline(pipeline);
+            pass.SetBindGroup(0,group);
+            pass.DispatchWorkgroups((width+step-1)/step,(height+step-1)/step);
+            pass.End();
+        };
+        if (split)
+        {
+            dispatch(farCascade,Group(farCascade,{Bind(0,frame),Bind(1,depth),Bind(2,normals),
+                Bind(6,atlas),Bind(7,compare),Bind(13,prefilter),Bind(15,clamp),Bind(17,top),
+                Bind(18,instances),Bind(19,nodes),Bind(20,triangles),Bind(21,materials),Bind(22,farField)}),16);
+        }
+        dispatch(gather,Group(gather,{Bind(0,frame),Bind(1,depth),Bind(2,normals),
+            Bind(6,atlas),Bind(7,compare),Bind(13,prefilter),Bind(15,clamp),Bind(17,top),
+            Bind(18,instances),Bind(19,nodes),Bind(20,triangles),Bind(21,materials),Bind(22,light[current]),
+            Bind(23,geo[current]),Bind(24,light[1-current]),Bind(25,geo[1-current]),Bind(26,farField)}),8);
+    }
+};
+
 struct Quality
 {
+    uint64_t revision = ~uint64_t{};
+    Indirect indirect;
     wgpu::RenderPipeline surface, caster, lighting, trace, blur, composite;
     wgpu::Buffer frame;
-    wgpu::Sampler repeat, compare;
+    wgpu::Sampler repeat, compare, clamp;
+    wgpu::TextureView irradiance, prefilter, brdf;
+    uint32_t levels{};
     wgpu::TextureView atlas, depth, base, normals, emission, factors, color, weight, specular, hits, filtered;
     uint32_t width{}, height{}, tile{};
     std::unordered_map<std::string,wgpu::TextureView> textures;
-    std::unordered_map<const assets::SubMeshData *,Geometry> meshes;
+    std::unordered_map<uint64_t,Geometry> meshes;
     std::deque<Geometry> animated;
     std::vector<Draw> draws;
     int mask{}, debug{};
@@ -275,7 +508,7 @@ struct Quality
                 | (q.get('cascades') === '1' ? 256 : 0);
         });
         if (settings < 0) return;
-        mask = settings & 3;
+        mask = settings & 7;
         debug = (settings >> 3) & 31;
         wgpu::Limits limits{};
         Get().device.GetLimits(&limits);
@@ -292,17 +525,65 @@ struct Quality
         s.addressModeU = s.addressModeV = wgpu::AddressMode::Repeat;
         repeat = Get().device.CreateSampler(&s);
         s.addressModeU = s.addressModeV = wgpu::AddressMode::ClampToEdge;
+        s.mipmapFilter = wgpu::MipmapFilterMode::Linear;
+        clamp = Get().device.CreateSampler(&s);
         s.compare = wgpu::CompareFunction::LessEqual;
         compare = Get().device.CreateSampler(&s);
         surface = Pipeline(Shader("/web_surface.vs.wgsl"),Shader("/web_surface.ps.wgsl"),"main",
                            {hdr,hdr,hdr,F::RGBA8Unorm},true);
         caster = Pipeline(Shader("/web_shadow.vs.wgsl"),Shader("/web_shadow.ps.wgsl"),"main",{},true);
         auto post = Shader("/web_lighting.wgsl");
+        Integrate(post);
+        if (mask&4) indirect.Init(post,(settings&256)!=0);
         lighting = Pipeline(post,post,"lighting",{hdr,hdr,hdr});
         trace = Pipeline(post,post,"trace",{hdr});
         blur = Pipeline(post,post,"blur",{hdr});
         composite = Pipeline(post,post,"composite",{Get().format});
         printf("KROM quality: directional shadows %d, SSR %d, GI %d, debug %d\n",mask&1,(mask>>1)&1,(mask>>2)&1,debug);
+    }
+
+    void RefreshScene()
+    {
+        if (revision == sceneRevision) return;
+        revision = sceneRevision;
+        meshes.clear();
+        textures.clear();
+        draws.clear();
+        indirect.history = false;
+        indirect.bvh.Clear();
+        levels = 0;
+        const auto path = environmentPath.empty() ? "/project/Assets/Environment/web.iblcache" : environmentPath;
+        IBLBakedData data;
+        // Check the header before the shared loader allocates any cube storage.
+        std::ifstream input(path,std::ios::binary);
+        uint32_t h[8]{};
+        if (input.read(reinterpret_cast<char *>(h),sizeof(h)) &&
+            h[2]==IBLCacheSerializer::kBakeVersion && h[3] && h[3]<=1024 && h[4] && h[4]<=256 &&
+            h[5] && h[5]<=512 && h[6] && h[6]<=10 && (h[5]>>(h[6]-1)) &&
+            IBLCacheSerializer::Read(path,data) && data.IsValid())
+        {
+            levels = data.prefilterMipCount;
+            irradiance = Cube(data.irradianceSize,1,data.irradianceData);
+            prefilter = Cube(data.prefilterBaseSize,levels,data.prefilterData);
+            printf("KROM quality: baked IBL with %u levels\n",levels);
+        }
+        else
+        {
+            if (input.is_open()) fprintf(stderr,"KROM quality: invalid IBL cache, using ambient light\n");
+            irradiance = prefilter = Cube(1,1,std::vector<uint8_t>(48));
+        }
+    }
+
+    void Integrate(const wgpu::ShaderModule &post)
+    {
+        brdf = Image(hdr,256,256);
+        auto encoder = Get().device.CreateCommandEncoder();
+        auto pass = Begin(encoder,"Integrate split sum",{brdf});
+        pass.SetPipeline(Pipeline(post,post,"integrate",{hdr}));
+        pass.Draw(3);
+        pass.End();
+        auto commands = encoder.Finish();
+        Get().device.GetQueue().Submit(1,&commands);
     }
 
     void Resize(uint32_t w,uint32_t h,uint32_t resolution)
@@ -315,6 +596,7 @@ struct Quality
         if (w == width && h == height) return;
         width = w;
         height = h;
+        indirect.Resize(mask&4 ? w : 1,mask&4 ? h : 1);
         depth = Image(z32,w,h);
         base = Image(hdr,w,h);
         normals = Image(hdr,w,h);
@@ -368,7 +650,11 @@ struct Quality
                 auto *m = registry.materials.Get(mh);
                 if (count == draws.size()) draws.emplace_back();
                 auto &d = draws[count++];
-                auto &g = skin ? animated.emplace_back() : meshes[&s];
+                d.key = (uint64_t(id.value)<<32) | uint32_t(&s-mesh->submeshes.data());
+                const auto *local = world.Get<TransformComponent>(id);
+                d.version = local ? local->worldVersion : 0;
+                const uint64_t meshKey = (uint64_t(mc.mesh.value)<<32) | uint32_t(&s-mesh->submeshes.data());
+                auto &g = skin ? animated.emplace_back() : meshes[meshKey];
                 g.Update(s,skin);
                 d.mesh = &g;
                 d.casts = mc.castShadows && (!m || m->castShadows);
@@ -387,9 +673,11 @@ struct Quality
                 auto z = o.model.TransformDirection({0,0,1});
                 o.options = {m ? m->PbrOcclusion() : 1, m && m->templateName=="unlit" ? 1.f : 0.f,
                              Vec3::Dot(Vec3::Cross(x,y),z) < 0 ? -1.f : 1.f,0};
-                for (auto &v : g.cpu)
+                for (unsigned corner=0;corner<8;++corner)
                 {
-                    auto p = o.model.TransformPoint(v.p);
+                    auto p = o.model.TransformPoint({corner&1 ? g.local.max.x : g.local.min.x,
+                                                     corner&2 ? g.local.max.y : g.local.min.y,
+                                                     corner&4 ? g.local.max.z : g.local.min.z});
                     bounds.min = {std::min(p.x,bounds.min.x),std::min(p.y,bounds.min.y),std::min(p.z,bounds.min.z)};
                     bounds.max = {std::max(p.x,bounds.max.x),std::max(p.y,bounds.max.y),std::max(p.z,bounds.max.z)};
                 }
@@ -415,9 +703,9 @@ struct Quality
         Frame f{};
         f.vp = view.projection * view.view;
         f.inverseVP = f.vp.Inverse();
-        f.eye = {view.cameraPosition,1};
+        f.eye = {view.cameraPosition,std::exp2(std::clamp(exposureEv,-16.f,16.f))};
         f.forward = {view.view.Inverse().TransformDirection(Vec3::Forward()).Normalized(),0};
-        f.ambient = {view.ambientColor*view.ambientIntensity,0};
+        f.ambient = {view.ambientColor*view.ambientIntensity,float(levels)};
         LightComponent sun{};
         WorldTransformComponent transform{};
         float intensity = 0;
@@ -431,7 +719,7 @@ struct Quality
         f.light = {transform.matrix.TransformDirection({0,0,1}).Normalized(),0};
         f.sun = {sun.color*intensity,0};
         auto &s = sun.shadowSettings;
-        uint32_t cascades = (mask&1) && intensity && sun.castShadows && s.enabled ?
+        uint32_t cascades = (mask&1) && view.enableShadows && intensity && sun.castShadows && s.enabled ?
                             std::clamp(s.cascadeCount,1u,4u) : 0u;
         Resize(sc.GetWidth(),sc.GetHeight(),cascades ? std::clamp(s.resolution,128u,2048u) : 1u);
         f.flags = {float(mask),float(debug),float(width),float(height)};
@@ -465,6 +753,7 @@ struct Quality
         f.splits = {splits[0],splits[1],splits[2],splits[3]};
         f.texels = {texels[0],texels[1],texels[2],texels[3]};
         f.bias = {bias[0],bias[1],bias[2],bias[3]};
+        if ((mask&4) && !indirect.Prepare(draws,f)) f.flags.x = float(mask&3);
         auto &device = Get().device;
         device.GetQueue().WriteBuffer(frame,0,&f,sizeof(f));
         auto encoder = device.CreateCommandEncoder();
@@ -486,6 +775,8 @@ struct Quality
         };
         geometry(Begin(encoder,"Directional cascades",{},atlas),true);
         geometry(Begin(encoder,"Surface",{base,normals,emission,factors},depth),false);
+        if (int(f.flags.x)&4)
+            indirect.Record(encoder,frame,depth,normals,atlas,compare,prefilter,clamp);
         auto screen = [&](wgpu::RenderPassEncoder pass, const wgpu::RenderPipeline &pipeline,
                           std::initializer_list<Entry> bindings) {
             pass.SetPipeline(pipeline);
@@ -495,7 +786,9 @@ struct Quality
         };
         screen(Begin(encoder,"HDR lighting",{color,weight,specular}),lighting,
                {Bind(0,frame),Bind(1,depth),Bind(2,normals),Bind(3,base),Bind(4,emission),
-                Bind(5,factors),Bind(6,atlas),Bind(7,compare)});
+                Bind(5,factors),Bind(6,atlas),Bind(7,compare),Bind(12,irradiance),Bind(13,prefilter),
+                Bind(14,brdf),Bind(15,clamp),Bind(16,indirect.light[indirect.current]),
+                Bind(27,indirect.geo[indirect.current])});
         if (mask&2)
         {
             screen(Begin(encoder,"SSR trace",{hits}),trace,
@@ -511,11 +804,30 @@ struct Quality
 };
 } // namespace
 
+void SetWebEnvironment(const std::string &path,float exposure)
+{
+    environmentPath = path.starts_with("/project/ibl/") && path.ends_with(".iblcache") &&
+        path.find("..")==std::string::npos ? path : "";
+    exposureEv = exposure;
+    ++sceneRevision;
+}
+
 bool DrawQuality(IDevice &dev,ISwapchain &sc,ecs::World &world,assets::AssetPipeline &assets,
                  assets::AssetRegistry &registry,const RenderView &view)
 {
     static Quality quality;
     if (!quality.enabled) return false;
+    // Include all persistent G-buffer, lighting and reflection attachments.
+    // Leave the basic renderer available on high-DPI canvases over budget.
+    if (uint64_t(sc.GetWidth())*sc.GetHeight()*72 > 384ull*1024*1024)
+    {
+        static bool reported = false;
+        if (!reported) printf("KROM basic: quality attachments would exceed 384 MiB\n");
+        reported = true;
+        quality.indirect.history = false;
+        return false;
+    }
+    quality.RefreshScene();
     auto bounds = quality.Collect(world,assets,registry,view);
     if (quality.draws.empty()) return false;
     quality.Render(dev,sc,world,view,bounds);

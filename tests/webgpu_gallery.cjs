@@ -9,7 +9,18 @@ const dir = path.resolve(process.argv[2] || "projects/WebGallery/Build/Web");
 const out = path.resolve(process.argv[3] || "out/gallery/web");
 const masks = (process.argv[4] || "0,1,2,3,4,5,6,7").split(",").map(Number);
 const count = Number(process.argv[5] || 1);
+const token = require("node:crypto").randomUUID();
+let sink;
 const server = http.createServer((req, res) => {
+    if(req.method==="POST" && req.url==="/"+token && sink &&
+       req.headers.origin==="http://127.0.0.1:"+server.address().port &&
+       Number(req.headers["content-length"])>0 && Number(req.headers["content-length"])<=8*960*540*4 &&
+       Number(req.headers["content-length"])%(960*540*4)===0) {
+        const parts=[];
+        req.on("data",chunk=>parts.push(chunk));
+        req.on("end",()=>sink.write(Buffer.concat(parts),()=>res.writeHead(204).end()));
+        return;
+    }
     const file = path.basename(req.url.split("?")[0]);
     const src = path.join(dir, file);
     if (!/^[\w-]+\.(?:html|wasm|js|data)$/.test(file) || !fs.existsSync(src)) {
@@ -53,17 +64,57 @@ async function capture(browser, mask) {
     assert.deepEqual(info.slice(-2),[960,540]);
     fs.writeFileSync(path.join(output,"run.json"), JSON.stringify({info,mask,debug,count,url},null,2));
     const csv = ["frame,time_ms,camera_x,cube_x,submitted"];
-    for(let i=0;i<count;i++) {
-        const previous = await page.evaluate(frame=>{
-            Module.galleryFrame=frame;
-            return Module.galleryPresented;
-        },i);
-        await page.waitForFunction(before=>Module.galleryPresented>=before+2,previous);
-        const t = await page.evaluate(()=>[performance.now(),Module.galleryPresented]);
-        csv.push([i,t[0],.6*Math.min(1,Math.max(0,(i-119)/120)),-.75+1.5*Math.max(0,(i-359)/120),t[1]].join(","));
-        await page.screenshot({path:path.join(output,String(i).padStart(3,"0")+".png")});
-        if(errors.length) throw Error(errors[0]);
+    sink=fs.createWriteStream(path.join(output,"960x540.rgba"));
+    const records=await page.evaluate(async ({count,token})=>{
+        const ctx=new OffscreenCanvas(960,540).getContext("2d",{willReadFrequently:true});
+        const records=[];
+        const pending=[];
+        let next=0;
+        const start=Module.galleryPresented;
+        try {
+            await new Promise((resolve,reject)=>{
+                Module.galleryStep=async (frame,x)=>{
+                    try {
+                        if(frame!==next || Module.galleryPresented!==start+frame+1)
+                            throw Error("Unexpected submission at frame "+frame);
+                        const t=performance.now();
+                        ctx.drawImage(Module.canvas,0,0);
+                        const data=ctx.getImageData(0,0,960,540).data;
+                        if(frame===0 && data[4*(260*960+320)]===data[4*(260*960+660)])
+                            throw Error("Missing geometry in WebGPU readback");
+                        pending.push(data);
+                        if(pending.length===8 || frame+1===count) {
+                            const result=await fetch("/"+token,{method:"POST",body:new Blob(pending)});
+                            pending.length=0;
+                            if(!result.ok) throw Error("Readback failed");
+                        }
+                        records.push([frame,t,x,-.75+1.5*Math.max(0,(frame-359)/120),Module.galleryPresented]);
+                        if(++next===count) resolve();
+                        else {
+                            Module.galleryFrame=next;
+                            Module.galleryHold=false;
+                        }
+                    } catch(e) { reject(e); }
+                };
+                Module.galleryFrame=0;
+                Module.galleryHold=false;
+            });
+        } finally {
+            delete Module.galleryStep;
+            Module.galleryHold=false;
+        }
+        return records;
+    },{count,token}).finally(async()=>{
+        await new Promise(resolve=>sink.end(resolve));
+        sink=undefined;
+    });
+    for (const row of records) {
+        const expected=.6*Math.min(1,Math.max(0,(row[0]-119)/120));
+        assert.ok(Math.abs(row[2]-expected)<.0001,"Camera mismatch "+row);
+        csv.push(row.join(","));
     }
+    assert.equal(fs.statSync(path.join(output,"960x540.rgba")).size,960*540*4*count);
+    await page.screenshot({path:path.join(output,"sample.png")});
     fs.writeFileSync(path.join(output,"frames.csv"),csv.join("\n")+"\n");
     await page.setViewportSize({width:540,height:960});
     await page.waitForFunction(()=>Module.canvas.width===540 && Module.canvas.height===960);

@@ -1,4 +1,7 @@
 #include "KromSceneManager.hpp"
+#ifdef KROM_APP_USE_WEB_PLATFORM
+#include "addons/webgpu/Quality.hpp"
+#endif
 #ifdef KROM_WITH_2D
 #include "Krom2DSetup.hpp"
 #endif
@@ -439,6 +442,11 @@ static void ApplySceneEnvironment(const SceneContext& ctx, const KromSceneData& 
     if (data.hasAmbientColor)    ctx.cameraOptions.ambientColor    = data.ambientColor;
     if (data.hasAmbientIntensity) ctx.cameraOptions.ambientIntensity = data.ambientIntensity;
 
+#ifdef KROM_APP_USE_WEB_PLATFORM
+    // The exported scene carries the path of a CPU bake. No HDR decoder or
+    // blocking GPU work is needed here, including on asynchronous scene loads.
+    kromgpu::SetWebEnvironment(data.environmentEnableIBL ? data.environmentTexturePath : "", data.exposureEv);
+#else
     // ── IBL-Modus von der Game-Main-Kamera ableiten ───────────────────────────
     // Der Editor-IBL-Toggle ist unabhängig von der Game-Kamera.
     // Im Wrapper bestimmt ausschließlich backgroundMode der Main-Kamera ob IBL aktiv ist.
@@ -495,6 +503,7 @@ static void ApplySceneEnvironment(const SceneContext& ctx, const KromSceneData& 
         }
     }
 
+#endif
     // ── Kamera-Hintergrund ────────────────────────────────────────────────────
     // backgroundMode und clearColor kommen direkt aus der Entity-Deserialisierung —
     // kein Override nötig.

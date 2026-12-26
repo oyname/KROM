@@ -172,6 +172,47 @@ def stage(project, data, scene):
     return sorted(warnings)
 
 
+def bake_environments(project, data):
+    """Keep the original HDR outside the web bundle. Bind each bake to its scene."""
+    assets = (project/"Assets").resolve()
+    cache = BUILD/"ibl"
+    requested = []
+    for path in (data/"Assets/Scenes").glob("*.json"):
+        model = json.loads(path.read_text(encoding="utf-8-sig"))
+        env = model.get("environment") or {}
+        if not env.get("enableIBL") or not env.get("texturePath"):
+            continue
+        image = (assets/env["texturePath"].replace("\\","/")).resolve()
+        if not image.is_relative_to(assets) or not image.is_file():
+            raise ValueError(f"{path.name}: missing environment within Assets: {image.name}")
+        settings = [str(max(0.,float(env.get("iblIntensity",1)))),
+                    str(int(bool(env.get("removeSunFromLighting",True)))),
+                    str(float(env.get("skyRotationDeg",0)))]
+        key = hashlib.sha256(json.dumps([str(image),settings]).encode()).hexdigest()
+        requested.append((path,model,image,settings,key))
+    if not requested:
+        return []
+    cache.mkdir(exist_ok=True)
+    subprocess.run(["cmake","--build",str(BUILD),"--target","krom_web_ibl","-j2"],check=True)
+    names = []
+    for path, model, image, settings, key in requested:
+        name = key+".iblcache"
+        # Relative paths avoid drive-letter interpretation by NODERAWFS.
+        source = cache/(key+image.suffix)
+        shutil.copyfile(image,source)
+        try:
+            subprocess.run(["node","../bin/krom_web_ibl.js",source.name,name,*settings],cwd=cache,check=True)
+        finally:
+            source.unlink(missing_ok=True)
+        (data/"ibl").mkdir(exist_ok=True)
+        shutil.copyfile(cache/name,data/"ibl"/name)
+        model["environment"]["texturePath"] = "/project/ibl/"+name
+        path.write_text(json.dumps(model,ensure_ascii=False),encoding="utf-8")
+        names.append(path.stem)
+        print(f"WebGPU IBL: {path.name} <- {image.name}")
+    return names
+
+
 def export(project, scene):
     setup()
     # Do not place staging data in the game output or in the project source tree.
@@ -190,6 +231,7 @@ def export(project, scene):
                     "-DKROM_BUILD_WEBGPU=ON", "-DCMAKE_BUILD_TYPE=Release",
                     f"-DKROM_WEB_PROJECT={project.as_posix()}",
                     f"-DKROM_WEB_DATA={data.as_posix()}"], check=True)
+    baked = bake_environments(project,data)
     subprocess.run(["cmake", "--build", str(BUILD), "--target", "krom", "-j2"], check=True)
     base = project/"Build"
     base.mkdir(exist_ok=True)
@@ -210,7 +252,7 @@ def export(project, scene):
         info = {
             "profile": "WebGPU basic",
             "quality": {"experimental": True, "query": "?quality=1",
-                        "ibl": (data/"Assets/Environment/web.iblcache").is_file()},
+                        "bakedScenes": baked, "ibl": bool(baked) or (data/"Assets/Environment/web.iblcache").is_file()},
             "tools": {
                 "emscripten": (SDK/"upstream/emscripten/emscripten-version.txt").read_text().strip().strip('"'),
                 "dxcSHA256": hashlib.sha256(dxc.read_bytes()).hexdigest(),
