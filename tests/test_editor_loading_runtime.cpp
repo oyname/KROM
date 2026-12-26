@@ -2591,13 +2591,18 @@ struct EditorLoadingSmokeTest final : IAppScene
             if (galleryFrame == 1)
             {
                 galleryLog.open(galleryDir / "frames.csv");
-                galleryLog << "frame,time_ms,camera_x,cube_x,draws\n";
+                galleryLog << "frame,time_ms,camera_x,cube_x,draws,render_frame,shadow_views,shadow_cached,shadow_draws,shadow_static,shadow_culled,ssr,gi\n";
                 galleryPixels.open(galleryDir / "960x540.rgba", std::ios::binary);
             }
             const auto time = std::chrono::steady_clock::now() - shaderWaitStart;
+            const auto& stats = render.GetStats();
+            const auto& shadow = stats.shadowPass;
             galleryLog << galleryFrame - 1 << ',' << std::chrono::duration_cast<std::chrono::milliseconds>(time).count()
                        << ',' << camera->localPosition.x << ',' << cube->localPosition.x
-                       << ',' << render.GetStats().opaqueCpu.draws << '\n';
+                       << ',' << stats.opaqueCpu.draws << ',' << stats.frameIndex
+                       << ',' << shadow.views << ',' << shadow.cachedViews << ',' << shadow.drawn
+                       << ',' << shadow.staticDrawn << ',' << shadow.culled << ',' << ui.state.ssrEnabled
+                       << ',' << ui.state.surfaceCacheEnabled << '\n';
             galleryPixels.write(reinterpret_cast<const char*>(pixels.data()), pixels.size());
             if (!galleryLog || !galleryPixels) return fail("write gallery output");
             if (galleryFrame == gallery::frames)
