@@ -60,6 +60,11 @@ def measure(folder, room=None):
         positions = [float(row["camera_x"]) for row in csv.DictReader(stream)]
     if len(positions) != 480:
         raise ValueError("Expected 480 frames")
+    if room:
+        # Editor logs local X under the offset parent. Web logs world X.
+        positions = [x - positions[0] for x in positions]
+        if any(abs(x - .005 * min(120, max(0, i-119))) > 1e-5 for i, x in enumerate(positions)):
+            raise ValueError("Room camera did not follow GalleryPath")
     patches = list(regions())
     project = room_regions(room) if room else None
     previous = {}
