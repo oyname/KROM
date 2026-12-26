@@ -141,3 +141,22 @@ Vulkan von 60,28 in Bild 0 auf 71,76 in Bild 119. Die größte mittlere
 Vulkan und 0,052 auf DX11. Nach dem Anhalten waren es 0,079 und 0,021.
 Der Shaderstatus alleine garantiert also keine vollständig eingependelte
 indirekte Beleuchtung. Eine vollständige visuelle Abnahme steht aus.
+
+## Synchroner Bildvergleich
+
+`tests/gallery_review.py` liest eine Desktop- und eine Browserfolge, prüft
+ihre Bildnummern und Bewegungsdaten und bettet die Aufnahmen verlustfrei
+in eine lokale HTML-Datei ein. Pillow wird nur beim Erstellen benötigt.
+Der Browser braucht danach keinen Server. Der Vergleich spielt immer die
+beiden Bilder derselben Nummer ab. Er wartet auf das Laden beider Bilder,
+auch wenn die Wiedergabe dadurch langsamer wird.
+
+```powershell
+python tests/gallery_review.py out/gallery/base/vulkan-001 out/gallery/browser/001 out/gallery/WebGallery.html
+python tests/gallery_review.py out/room-results/room-vulkan out/gallery/room-multi/1111 out/gallery/Room2.html --title "Room 2 · Indirekte Beleuchtung (experimentell)"
+```
+
+In der Differenzansicht erscheint jeder absolute Kanalabstand vierfach
+verstärkt. Mit der Leertaste pausieren und mit den Pfeiltasten jeweils
+ein Bild weiterschalten. Die ersten Bilder nach der Shaderkompilierung
+und nach dem Anhalten der Kamera separat ansehen.
