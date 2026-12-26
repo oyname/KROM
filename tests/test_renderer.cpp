@@ -3810,7 +3810,7 @@ static void TestTonemapOperatorNames(test::TestContext& ctx)
 {
     using namespace engine::renderer::addons::forward;
     for (TonemapOperator op : { TonemapOperator::Reinhard, TonemapOperator::AcesFitted,
-                                TonemapOperator::AgX, TonemapOperator::KhronosPbrNeutral })
+                                TonemapOperator::AgX, TonemapOperator::KhronosPbrNeutral, TonemapOperator::None })
     {
         TonemapOperator parsed = TonemapOperator::Reinhard;
         CHECK(ctx, ParseTonemapOperator(TonemapOperatorName(op), parsed));

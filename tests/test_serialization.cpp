@@ -379,6 +379,82 @@ static void TestDeserializerParentRemap(test::TestContext& ctx)
 }
 
 // ==========================================================================
+// Components of addons this build lacks survive load and save unchanged
+// ==========================================================================
+static void TestUnknownComponentsKept(test::TestContext& ctx)
+{
+    const std::string scene = R"({"scene": "S", "entities": [
+        {"entityId": 7, "components": [
+            {"type": "NameComponent", "name": "Held"},
+            {"type": "SpriteComponent", "frame": 3, "color": [1, 0.5, 0.25, 1], "sheet": "a\"b.sprite"},
+            {"type": "SpriteAnimatorComponent", "clips": [{"name": "run", "fps": 12}]}
+        ]}]})";
+
+    const auto reload = [&](const std::string& json, ecs::World& world) {
+        SceneDeserializer deser(world);
+        RegisterSerializationHandlers(deser);
+        return deser.DeserializeFromJson(json);
+    };
+
+    ecs::ComponentMetaRegistry registryA = CreateSerializationRegistry();
+    ecs::World first(registryA);
+    const DeserializeResult loaded = reload(scene, first);
+    CHECK(ctx, loaded.success);
+    CHECK_EQ(ctx, loaded.componentsKept, 2u);
+
+    EntityID held = NULL_ENTITY;
+    first.View<NameComponent>([&](EntityID id, const NameComponent&) { held = id; });
+    const auto* kept = first.Get<UnknownComponentsComponent>(held);
+    CHECK(ctx, kept != nullptr);
+    if (!kept) return;
+    CHECK_EQ(ctx, kept->entries.size(), size_t{2});
+    CHECK(ctx, kept->entries[0].type == "SpriteComponent");
+
+    // Save and load again: the same two components, byte for byte.
+    SceneSerializer ser(first);
+    RegisterSerializationHandlers(ser);
+    const std::string saved = ser.SerializeToJson("S");
+    ecs::ComponentMetaRegistry registryB = CreateSerializationRegistry();
+    ecs::World second(registryB);
+    const DeserializeResult again = reload(saved, second);
+    CHECK(ctx, again.success);
+    CHECK_EQ(ctx, again.componentsKept, 2u);
+    const UnknownComponentsComponent* keptAgain = nullptr;
+    second.View<UnknownComponentsComponent>([&](EntityID, const UnknownComponentsComponent& c) { keptAgain = &c; });
+    CHECK(ctx, keptAgain != nullptr && *keptAgain == *kept);
+
+    // Single-component copy (editor undo) keeps them too.
+    const std::string block = ser.SerializeComponent(held, ComponentTypeID<UnknownComponentsComponent>::Get());
+    CHECK(ctx, !block.empty());
+    std::string err;
+    const JsonValue blockValue = JsonParser::Parse(block, err);
+    CHECK(ctx, err.empty());
+    ecs::ComponentMetaRegistry registryC = CreateSerializationRegistry();
+    ecs::World third(registryC);
+    const EntityID target = third.CreateEntity();
+    SceneDeserializer single(third);
+    RegisterSerializationHandlers(single);
+    CHECK(ctx, single.DeserializeComponent(target, blockValue));
+    const auto* restored = third.Get<UnknownComponentsComponent>(target);
+    CHECK(ctx, restored != nullptr && *restored == *kept);
+
+    // A build that has a handler for the type writes its own copy, not both.
+    SceneSerializer withSprite(first);
+    RegisterSerializationHandlers(withSprite);
+    withSprite.RegisterSerializer<TagComponent>([](JsonWriter& w, const TagComponent&) {
+        w.BeginObject(); w.WriteString("type", "TagComponent"); w.EndObject(); });
+    UnknownComponentsComponent tagged = *kept;
+    tagged.entries.push_back({"TagComponent", R"({"type":"TagComponent","tag":"old"})"});
+    first.SetComponent(held, tagged);
+    first.Add<TagComponent>(held, TagComponent{"new"});
+    const std::string both = withSprite.SerializeToJson("S");
+    size_t tagCount = 0;
+    for (size_t at = both.find("\"TagComponent\""); at != std::string::npos; at = both.find("\"TagComponent\"", at + 1))
+        ++tagCount;
+    CHECK_EQ(ctx, tagCount, size_t{1});
+}
+
+// ==========================================================================
 // Deserializer - fehlerhafte JSON-Eingabe
 // ==========================================================================
 static void TestDeserializerInvalidJson(test::TestContext& ctx)
@@ -915,6 +991,7 @@ int RunSerializationTests()
         .Add("Camera serialize/deserialize round-trip",  TestCameraSerializeDeserializeRoundTrip)
         .Add("Deserializer parent remap",     TestDeserializerParentRemap)
         .Add("Deserializer invalid JSON",     TestDeserializerInvalidJson)
+        .Add("Unknown addon components kept on load and save", TestUnknownComponentsKept)
         .Add("Project settings and legacy defaults", TestProjectSettingsRoundTrip)
         .Add("Render quality levels",         TestRenderQualityLevels)
         .Add("User game settings files",      TestUserGameSettingsFiles)

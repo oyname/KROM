@@ -540,7 +540,7 @@ void SetScriptRenderSettings(RenderSettingsState& render, const engine::script::
     if (render.tonemapSettings)
     {
         render.tonemapSettings->op = static_cast<TonemapOperator>(
-            std::min<uint8_t>(static_cast<uint8_t>(in.tonemap), 3u));
+            std::min<uint8_t>(static_cast<uint8_t>(in.tonemap), 4u));
         render.tonemapSettings->exposureEv = std::clamp(in.exposureEv, kMinExposureEv, kMaxExposureEv);
         render.tonemapSettings->exposureMode = in.autoExposure ? ExposureMode::Auto : ExposureMode::Fixed;
         render.tonemapSettings->grading = engine::script::FromScriptColorGrading(in.grading);

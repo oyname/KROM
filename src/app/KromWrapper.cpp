@@ -9,6 +9,9 @@
 #include "KromRuntimeMaterials.hpp"
 #include "KromSceneManager.hpp"
 #include "KromSurfaces.hpp"
+#ifdef KROM_WITH_2D
+#include "Krom2DSetup.hpp"
+#endif
 #include "core/AtomicTextFile.hpp"
 #include "core/PathUtf8.hpp"
 
@@ -247,6 +250,9 @@ struct State
 #ifdef KROM_WRAPPER_HAS_UI
     engine::addons::ui::UiRenderer                               uiRenderer;
 #endif
+    // Size of the last rendered frame (2D: window pixels to virtual pixels).
+    uint32_t                                                     lastViewportWidth = 0u;
+    uint32_t                                                     lastViewportHeight = 0u;
 };
 
 State& Get()
@@ -593,6 +599,22 @@ bool EnsureInitialized()
 }
 
 } // namespace
+
+#ifdef KROM_WITH_2D
+internal::Wrapper2DContext internal::Get2DContext()
+{
+    State& state = Get();
+    internal::Wrapper2DContext ctx;
+    ctx.world = state.world.get();
+    ctx.assetPipeline = &state.assetPipeline;
+    ctx.assetRegistry = &state.assetRegistry;
+    ctx.viewportWidth = state.lastViewportWidth > 0u ? state.lastViewportWidth : state.config.width;
+    ctx.viewportHeight = state.lastViewportHeight > 0u ? state.lastViewportHeight : state.config.height;
+    ctx.text = &state.game.Text();
+    ctx.physics = state.game.PhysicsService();
+    return ctx;
+}
+#endif
 
 engine::assets::AssetRegistry& internal::GetWrapperAssetRegistry()
 {
@@ -1455,6 +1477,10 @@ int Run()
         hooks.prefabInstantiated = &prefabInstantiated;
         hooks.materials = &state.materialSystem;
         hooks.jobs = &state.jobSystem;
+#ifdef KROM_WITH_2D
+        hooks.sprites2d = internal::ScriptService2D(internal::Get2DContext());
+        hooks.physicsShapes = internal::PhysicsShapes2D();
+#endif
         WrapperRenderSettingsService renderSettings(state);
         hooks.renderSettings = &renderSettings;
         hooks.destroyEntity = [&state](LPENTITY id)
@@ -1484,6 +1510,11 @@ int Run()
         steps.animation  = state.animationSystem.get();
         steps.beforeScripts = [&state](float deltaSeconds)
         {
+#ifdef KROM_WITH_2D
+            // Sprite clips before user code and scripts: both see this frame's events.
+            internal::Update2DAnimations(*state.world, deltaSeconds);
+            internal::Update2DCollisions(*state.world);
+#endif
             if (state.tickCallback)
                 state.tickCallback(deltaSeconds);
             for (auto& sys : state.userSystems)
@@ -1519,6 +1550,12 @@ int Run()
         const uint32_t viewportHeight = (swapchain && swapchain->GetHeight() > 0u)
             ? swapchain->GetHeight()
             : state.config.height;
+        state.lastViewportWidth = viewportWidth;
+        state.lastViewportHeight = viewportHeight;
+#ifdef KROM_WITH_2D
+        // Ortho size and aspect of the 2D cameras for this window size.
+        internal::Update2DCameras(*state.world, viewportWidth, viewportHeight);
+#endif
 
         engine::renderer::RenderView view{};
         if (!engine::addons::camera::BuildPrimaryRenderView(
@@ -1569,6 +1606,11 @@ int Run()
         }
         if (engine::renderer::IDevice* particleDevice = state.renderLoop.GetRenderSystem().GetDevice())
             state.particleView.Submit(game.Particles(), view, particleDevice, frameCallbacks);
+#endif
+#ifdef KROM_WITH_2D
+        // Sprites in the late scene pass, in front of the particle effects' callback.
+        if (engine::renderer::IDevice* spriteDevice = state.renderLoop.GetRenderSystem().GetDevice())
+            internal::Submit2D(internal::Get2DContext(), view, spriteDevice, frameCallbacks);
 #endif
 
         // Diagnostics without the editor: KROM_GPU_PASS_TIMING_LOG=1 measures the GPU
@@ -1688,7 +1730,15 @@ void Shutdown()
 #ifdef KROM_WRAPPER_HAS_UI
         state.uiRenderer.OnDeviceShutdown();
 #endif
+#ifdef KROM_WITH_2D
+        internal::Shutdown2DDevice();
+#endif
     }
+#ifdef KROM_WITH_2D
+    internal::Reset2D();
+#endif
+    state.lastViewportWidth = 0u;
+    state.lastViewportHeight = 0u;
     state.textConfigured = false;
     state.world.reset();
     state.renderLoop.Shutdown();

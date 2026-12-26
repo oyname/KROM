@@ -17,7 +17,9 @@ namespace engine::script {
 // 13: IAnimationService gained foot placement calls (vtable change), FootPlacementComponent.
 // 14: IScriptContext gained GetUi and RequestQuit (vtable change), UiLayoutComponent::menu.
 // 15: platform::IInput gained text input, key presses and the clipboard (vtable change), UiValue::Focus.
-inline constexpr uint32_t ScriptModuleAbiVersion = 15;
+// 16: IScriptContext gained GetSprites2D (vtable change), ISprite2DService (animation, collision,
+//     physics, tilemaps, 2D light, 9-slice).
+inline constexpr uint32_t ScriptModuleAbiVersion = 16;
 
 struct ScriptModuleAbi
 {

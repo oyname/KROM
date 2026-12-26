@@ -1,0 +1,15 @@
+{
+  "type": "SpriteSheet",
+  "version": 1,
+  "image": "PartikelPruef/flammen.png",
+  "frameWidth": 256,
+  "frameHeight": 256,
+  "frameCount": 16,
+  "columns": 0,
+  "pixelsPerUnit": 100,
+  "pivot": [0.5, 1.0],
+  "filter": "linear",
+  "clips": [
+    {"name": "brennen", "frames": [], "fps": 16, "loop": true}
+  ]
+}

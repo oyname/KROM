@@ -40,6 +40,8 @@ public:
     void WriteBool  (const std::string& key, bool val);
     void WriteVec3  (const std::string& key, const math::Vec3& v);
     void WriteQuat  (const std::string& key, const math::Quat& q);
+    // Writes already valid JSON text as the value.
+    void WriteRaw   (const std::string& key, const std::string& json);
 
     [[nodiscard]] std::string GetString() const;
 
@@ -194,6 +196,7 @@ struct DeserializeResult
     uint32_t    entitiesRead     = 0u;
     uint32_t    componentsRead   = 0u;
     uint32_t    entitiesSkipped  = 0u;
+    uint32_t    componentsKept   = 0u;   // no handler: kept as UnknownComponentsComponent
     std::unordered_map<uint32_t, EntityID> entityRemap;
 };
 
@@ -233,19 +236,29 @@ public:
 
     void RegisterDefaultHandlers();
 
+    // Components without a handler are kept as UnknownComponentsComponent so a
+    // later save writes them back (default). Off for loads that never save, or
+    // that leave out handlers on purpose (runtime, export build).
+    void SetKeepUnknownComponents(bool keep) { m_keepUnknown = keep; }
+
     // Parst JSON, erstellt neue Entities, fügt Komponenten ein.
     // Zweiter Pass für Parent-Referenzen (ID-Remapping).
     [[nodiscard]] DeserializeResult DeserializeFromJson(const std::string& json);
     // Bereits geparstes Dokument (z.B. Datei-I/O/Parsing im Hintergrund).
     // Die World wird ausschliesslich im aufrufenden Thread veraendert.
     [[nodiscard]] DeserializeResult DeserializeFromValue(const JsonValue& root);
-    [[nodiscard]] bool HasComponentHandler(const std::string& name) const { return m_handlers.contains(name); }
+    // Kept components of missing addons are always accepted (DeserializeComponent).
+    [[nodiscard]] bool HasComponentHandler(const std::string& name) const
+    {
+        return name == "UnknownComponentsComponent" || m_handlers.contains(name);
+    }
     [[nodiscard]] bool DeserializeComponent(EntityID entity, const JsonValue& component,
         const std::unordered_map<uint32_t, EntityID>& remap = {});
 
 private:
     ecs::World& m_world;
     std::unordered_map<std::string, HandlerFn> m_handlers;
+    bool m_keepUnknown = true;
 };
 
 // ColliderComponent fields in the currently open JSON object (shared by scenes

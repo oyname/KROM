@@ -12,6 +12,7 @@
 #include "addons/editor/EditorLocalization.hpp"
 #include "addons/editor/EditorUiWindow.hpp"
 #include "addons/editor/EditorParticleWindow.hpp"
+#include "addons/editor/EditorExtension.hpp"
 #include "core/AtomicTextFile.hpp"
 #include "renderer/RenderFrameConstants.hpp"
 
@@ -729,7 +730,7 @@ static void DrawCloseConfirmDialogImpl(EditorFrameContext& ctx)
 
 // ── Snap-Schalter in der Menueleiste (wie die Unreal-Viewport-Toolbar) ──────────
 // Je Art ein Umschalter (hervorgehoben = an) plus Auswahl der Schrittweite.
-enum class ToolbarGlyph { Save, Select, Deselect, Move, Rotate, Scale, Local, World, Magnet, Arrow, Play, Pause, Stop, Grid, Icons, Particles, CameraPreview, View };
+enum class ToolbarGlyph { Save, Select, Deselect, Move, Rotate, Scale, Local, World, Magnet, Arrow, Play, Pause, Stop, Grid, Icons, Particles, CameraPreview, View, View2D };
 
 // "View" menu of the toolbar (stacked-layers icon), as Unity's scene view and
 // Unreal's viewport menus: one diagnostic view of the renderer (not saved),
@@ -949,6 +950,7 @@ static bool ToolbarButton(const char* id, ToolbarGlyph glyph, bool selected,
     case ToolbarGlyph::Particles: icon = ICON_LC_SPARKLES; break;
     case ToolbarGlyph::View:      icon = ICON_LC_LAYERS; break;
     case ToolbarGlyph::CameraPreview: icon = ICON_LC_VIDEO; break;
+    case ToolbarGlyph::View2D:    icon = ICON_LC_SQUARE_DASHED; break;
     }
     DrawIcon(dl, icon, c, 18.f * scale, iconColor);
     if (label)
@@ -1164,7 +1166,22 @@ static void DrawEditorToolbar(EditorFrameContext& ctx)
     // View, overlays and particle preview: one menu (stacked-layers icon). The
     // icon lights up while a diagnostic view is on, so it is not forgotten.
     const float displayWidth = 28.f * uiScale + 12.f;
-    ImGui::SetCursorPos(ImVec2(width - rightReserve - displayWidth - (rightReserve > 0.f ? 0.f : 12.f), 6.f * uiScale));
+    const float viewX = width - rightReserve - displayWidth - (rightReserve > 0.f ? 0.f : 12.f);
+    // 2D view of the viewport (Unity's "2D" button): only the editor camera changes.
+    const float view2DWidth = ImGui::CalcTextSize("2D").x + 38.f * uiScale;
+    ImGui::SetCursorPos(ImVec2(viewX - view2DWidth - 6.f * uiScale, 6.f * uiScale));
+    if (ToolbarButton("##toolbarView2D", ToolbarGlyph::View2D, state.viewport2D, Translate("toolbar.view_2d_tip"), "2D"))
+    {
+        const math::Vec3* focus = nullptr;
+        math::Vec3 selected{};
+        if (const auto* transform = std::as_const(ctx.world).Get<WorldTransformComponent>(state.selectedEntity))
+        {
+            selected = transform->position;
+            focus = &selected;
+        }
+        SetViewport2D(state, !state.viewport2D, focus);
+    }
+    ImGui::SetCursorPos(ImVec2(viewX, 6.f * uiScale));
     if (ToolbarButton("##toolbarView", ToolbarGlyph::View, ViewportDebugViewActive(state), Translate("view.menu_tip")))
         ImGui::OpenPopup("##viewMenu");
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12, 10));
@@ -1844,8 +1861,8 @@ static void DrawProjectRenderSettings(EditorFrameContext& ctx)
 
     SettingsSection("##settings_tonemap", "tonemap.title", ICON_LC_CONTRAST, [&] {
         // Order of the list = TonemapOperator ids; the file stores the names.
-        const char* operatorNames[] = { "reinhard", "aces", "agx", "pbrNeutral" };
-        const char* operators[] = { "Reinhard", "ACES (Fitted)", "AgX", "Khronos PBR Neutral" };
+        const char* operatorNames[] = { "reinhard", "aces", "agx", "pbrNeutral", "none" };
+        const char* operators[] = { "Reinhard", "ACES (Fitted)", "AgX", "Khronos PBR Neutral", Translate("tonemap.none") };
         int op = 0;
         for (int i = 0; i < IM_ARRAYSIZE(operatorNames); ++i)
             if (rendering.tonemapOperator == operatorNames[i])
@@ -3464,6 +3481,16 @@ void DrawFileMenuBar(EditorFrameContext& ctx)
             ImGui::MenuItem(LocalizedLabel("menu.controller", ICON_LC_LIST_TREE "  ").c_str(), nullptr, &ctx.state.controllerWindowOpen);
             ImGui::MenuItem(LocalizedLabel("menu.ui_editor", ICON_LC_LAYOUT_TEMPLATE "  ").c_str(), nullptr, &ctx.state.uiWindowOpen);
             ImGui::MenuItem(LocalizedLabel("menu.particle_editor", ICON_LC_SPARKLES "  ").c_str(), nullptr, &ctx.state.particleWindowOpen);
+            {
+                std::vector<EditorWindowEntry> windows;
+                for (const auto& extension : EditorExtensions())
+                    extension->AppendWindowEntries(windows);
+                for (const EditorWindowEntry& window : windows)
+                    if (window.open)
+                        ImGui::MenuItem(LocalizedLabel(window.labelKey.c_str(),
+                                                       (std::string(window.icon ? window.icon : "") + "  ").c_str()).c_str(),
+                                        nullptr, window.open);
+            }
             ImGui::MenuItem(LocalizedLabel("profiler.title", ICON_LC_ACTIVITY "  ").c_str(), nullptr, &ctx.state.showProfiler);
             ImGui::MenuItem(LocalizedLabel("assistant.title", ICON_LC_SPARKLES "  ").c_str(), nullptr, &ctx.state.showAssistant);
             if (ImGui::MenuItem(LocalizedLabel("menu.reset_layout", ICON_LC_LAYOUT_TEMPLATE "  ").c_str()))

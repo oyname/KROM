@@ -3854,6 +3854,9 @@ void DrawViewportViewGizmo(EditorFrameContext& ctx, const ImVec2& origin, float 
     EditorState& state = ctx.state;
     state.gizmoScaleFactor = std::tan(state.editorCamera.fovDeg * 0.5f * math::DEG_TO_RAD) /
                              std::tan((state.viewportOrthographic ? state.viewportPerspectiveFov : state.editorCamera.fovDeg) * 0.5f * math::DEG_TO_RAD);
+    // The 2D view always looks from the front: no turning.
+    if (state.viewport2D)
+        return;
 
     const ImVec2 center(origin.x + width - 62.f, origin.y + 62.f);
     ImGui::SetCursorScreenPos(ImVec2(center.x - 52.f, center.y - 52.f));

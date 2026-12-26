@@ -1,0 +1,9 @@
+{
+  "type": "SpriteSheet",
+  "version": 1,
+  "image": "Sprites2D/panel.png",
+  "pixelsPerUnit": 50,
+  "pivot": [0, 0],
+  "filter": "point",
+  "slice": [8, 8, 8, 8]
+}

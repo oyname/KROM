@@ -16,6 +16,7 @@ enum class TonemapMode : uint8_t
     AcesFitted        = 1,
     AgX               = 2,
     KhronosPbrNeutral = 3,
+    None              = 4,   // colours as they are (2D)
 };
 
 // Low / Medium / High / Custom (= the options match no level). See

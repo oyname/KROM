@@ -1055,4 +1055,236 @@ float IScriptContext::Axis(platform::Key negative, platform::Key positive) const
     return value;
 }
 
+// ── 2D ──────────────────────────────────────────────────────────────────────
+
+bool IScriptContext::Set2DMode(EntityID camera, uint32_t virtualWidth, uint32_t virtualHeight, int stretch,
+                               float pixelsPerUnit)
+{
+    ISprite2DService* service = GetSprites2D();
+    return service && service->Set2DMode(Resolve(camera), virtualWidth, virtualHeight, stretch, pixelsPerUnit);
+}
+
+bool IScriptContext::Set3DMode(EntityID camera, float fovYDeg)
+{
+    ISprite2DService* service = GetSprites2D();
+    return service && service->Set3DMode(Resolve(camera), fovYDeg);
+}
+
+bool IScriptContext::Is2DMode(EntityID camera)
+{
+    const ISprite2DService* service = GetSprites2D();
+    return service && service->Is2DMode(Resolve(camera));
+}
+
+bool IScriptContext::SetCamera2DPosition(EntityID camera, const math::Vec2& topLeft)
+{
+    ISprite2DService* service = GetSprites2D();
+    return service && service->SetCamera2DPosition(Resolve(camera), topLeft);
+}
+
+math::Vec2 IScriptContext::ScreenToVirtual(const math::Vec2& windowPixel)
+{
+    const ISprite2DService* service = GetSprites2D();
+    return service ? service->ScreenToVirtual(windowPixel) : math::Vec2::Zero();
+}
+
+bool IScriptContext::SetSpriteFrame(uint32_t frame, EntityID entity)
+{
+    ISprite2DService* service = GetSprites2D();
+    return service && service->SetFrame(Resolve(entity), frame);
+}
+
+uint32_t IScriptContext::GetSpriteFrame(EntityID entity)
+{
+    const ISprite2DService* service = GetSprites2D();
+    return service ? service->GetFrame(Resolve(entity)) : 0u;
+}
+
+bool IScriptContext::SetSpriteImage(std::string_view path, EntityID entity)
+{
+    ISprite2DService* service = GetSprites2D();
+    return service && service->SetImage(Resolve(entity), path);
+}
+
+std::string IScriptContext::GetSpriteImage(EntityID entity)
+{
+    const ISprite2DService* service = GetSprites2D();
+    return service ? service->GetImage(Resolve(entity)) : std::string{};
+}
+
+bool IScriptContext::SetSpriteColor(const math::Vec4& srgb, EntityID entity)
+{
+    ISprite2DService* service = GetSprites2D();
+    return service && service->SetColor(Resolve(entity), srgb);
+}
+
+bool IScriptContext::SetSpriteFlip(bool flipX, bool flipY, EntityID entity)
+{
+    ISprite2DService* service = GetSprites2D();
+    return service && service->SetFlip(Resolve(entity), flipX, flipY);
+}
+
+bool IScriptContext::SetSpriteOrder(std::string_view layer, int order, EntityID entity)
+{
+    ISprite2DService* service = GetSprites2D();
+    return service && service->SetOrder(Resolve(entity), layer, order);
+}
+
+bool IScriptContext::SetSpriteVisible(bool visible, EntityID entity)
+{
+    ISprite2DService* service = GetSprites2D();
+    return service && service->SetVisible(Resolve(entity), visible);
+}
+
+bool IScriptContext::SetSpritePosition(const math::Vec2& pixels, EntityID entity)
+{
+    ISprite2DService* service = GetSprites2D();
+    return service && service->SetPosition(Resolve(entity), pixels);
+}
+
+math::Vec2 IScriptContext::GetSpritePosition(EntityID entity)
+{
+    const ISprite2DService* service = GetSprites2D();
+    return service ? service->GetPosition(Resolve(entity)) : math::Vec2::Zero();
+}
+
+bool IScriptContext::PlaySpriteAnimation(std::string_view clip, bool restart, EntityID entity)
+{
+    ISprite2DService* service = GetSprites2D();
+    return service && service->PlayAnimation(Resolve(entity), clip, restart);
+}
+
+bool IScriptContext::StopSpriteAnimation(EntityID entity)
+{
+    ISprite2DService* service = GetSprites2D();
+    return service && service->StopAnimation(Resolve(entity));
+}
+
+bool IScriptContext::IsSpriteAnimationPlaying(EntityID entity)
+{
+    const ISprite2DService* service = GetSprites2D();
+    return service && service->IsAnimationPlaying(Resolve(entity));
+}
+
+bool IScriptContext::SetSpriteAnimationSpeed(float speed, EntityID entity)
+{
+    ISprite2DService* service = GetSprites2D();
+    return service && service->SetAnimationSpeed(Resolve(entity), speed);
+}
+
+bool IScriptContext::SpriteAnimationEvent(std::string_view event, EntityID entity)
+{
+    const ISprite2DService* service = GetSprites2D();
+    return service && service->AnimationEvent(Resolve(entity), event);
+}
+
+bool IScriptContext::SpriteOverlaps(EntityID other, EntityID entity)
+{
+    const ISprite2DService* service = GetSprites2D();
+    return service && service->Overlaps(Resolve(entity), other);
+}
+
+bool IScriptContext::SpritePixelsTouch(EntityID other, EntityID entity)
+{
+    const ISprite2DService* service = GetSprites2D();
+    return service && service->PixelsTouch(Resolve(entity), other);
+}
+
+bool IScriptContext::CollisionEntered2D(EntityID other, EntityID entity)
+{
+    const ISprite2DService* service = GetSprites2D();
+    return service && service->CollisionEntered(Resolve(entity), other);
+}
+
+bool IScriptContext::CollisionExited2D(EntityID other, EntityID entity)
+{
+    const ISprite2DService* service = GetSprites2D();
+    return service && service->CollisionExited(Resolve(entity), other);
+}
+
+bool IScriptContext::IsTouching2D(EntityID other, EntityID entity)
+{
+    const ISprite2DService* service = GetSprites2D();
+    return service && service->IsTouching(Resolve(entity), other);
+}
+
+EntityID IScriptContext::ColliderAt2D(const math::Vec2& pixels)
+{
+    const ISprite2DService* service = GetSprites2D();
+    return service ? service->ColliderAt(pixels) : NULL_ENTITY;
+}
+
+EntityID IScriptContext::Raycast2D(const math::Vec2& from, const math::Vec2& direction, float maxPixels,
+                                   math::Vec2* hit, EntityID ignore)
+{
+    const ISprite2DService* service = GetSprites2D();
+    return service ? service->Raycast(from, direction, maxPixels, Resolve(ignore), hit) : NULL_ENTITY;
+}
+
+bool IScriptContext::SetVelocity2D(const math::Vec2& pixelsPerSecond, EntityID entity)
+{
+    ISprite2DService* service = GetSprites2D();
+    return service && service->SetVelocity2D(Resolve(entity), pixelsPerSecond);
+}
+
+math::Vec2 IScriptContext::GetVelocity2D(EntityID entity)
+{
+    const ISprite2DService* service = GetSprites2D();
+    return service ? service->GetVelocity2D(Resolve(entity)) : math::Vec2{};
+}
+
+bool IScriptContext::AddImpulse2D(const math::Vec2& impulse, EntityID entity)
+{
+    ISprite2DService* service = GetSprites2D();
+    return service && service->AddImpulse2D(Resolve(entity), impulse);
+}
+
+bool IScriptContext::AddForce2D(const math::Vec2& force, EntityID entity)
+{
+    ISprite2DService* service = GetSprites2D();
+    return service && service->AddForce2D(Resolve(entity), force);
+}
+
+bool IScriptContext::SetGravity2D(const math::Vec2& pixelsPerSecond2)
+{
+    ISprite2DService* service = GetSprites2D();
+    return service && service->SetGravity2D(pixelsPerSecond2);
+}
+
+bool IScriptContext::SetTile2D(uint32_t column, uint32_t row, int tile, EntityID map)
+{
+    ISprite2DService* service = GetSprites2D();
+    return service && service->SetTile(Resolve(map), column, row, tile);
+}
+
+int IScriptContext::GetTile2D(uint32_t column, uint32_t row, EntityID map)
+{
+    const ISprite2DService* service = GetSprites2D();
+    return service ? service->GetTile(Resolve(map), column, row) : -1;
+}
+
+bool IScriptContext::TileAt2D(const math::Vec2& pixels, uint32_t& column, uint32_t& row, EntityID map)
+{
+    const ISprite2DService* service = GetSprites2D();
+    return service && service->TileAt(Resolve(map), pixels, column, row);
+}
+
+bool IScriptContext::SetSpriteSize2D(const math::Vec2& pixels, EntityID entity)
+{
+    ISprite2DService* service = GetSprites2D();
+    return service && service->SetSpriteSize(Resolve(entity), pixels);
+}
+
+bool IScriptContext::SetLight2D(const math::Vec3& color, float intensity, float radiusPixels, EntityID entity)
+{
+    ISprite2DService* service = GetSprites2D();
+    return service && service->SetLight2D(Resolve(entity), color, intensity, radiusPixels);
+}
+
+bool IScriptContext::SetLight2DEnabled(bool enabled, EntityID entity)
+{
+    ISprite2DService* service = GetSprites2D();
+    return service && service->SetLight2DEnabled(Resolve(entity), enabled);
+}
+
 } // namespace engine::script

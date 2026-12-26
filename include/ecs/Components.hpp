@@ -199,6 +199,23 @@ struct FolderComponent
 {
 };
 
+// Components of an entity whose addon is not loaded (the scene was saved with
+// an addon this build lacks). Each entry is the component's JSON object as
+// text, written back unchanged when the scene is saved, so opening and saving
+// a scene never drops data. Entity ids inside these entries are not remapped.
+struct UnknownComponentEntry
+{
+    std::string type;   // the component's "type" in the file
+    std::string json;   // the whole component object
+    bool operator==(const UnknownComponentEntry&) const = default;
+};
+
+struct UnknownComponentsComponent
+{
+    std::vector<UnknownComponentEntry> entries;
+    bool operator==(const UnknownComponentsComponent&) const = default;
+};
+
 // =============================================================================
 // Registration
 // =============================================================================
@@ -219,6 +236,7 @@ inline void RegisterCoreComponents(ecs::ComponentMetaRegistry& registry)
     RegisterComponent<TagComponent>(registry, "TagComponent");
     RegisterComponent<FolderComponent>(registry, "FolderComponent");
     RegisterComponent<ColliderComponent>(registry, "ColliderComponent");
+    RegisterComponent<UnknownComponentsComponent>(registry, "UnknownComponentsComponent");
 }
 
 } // namespace engine

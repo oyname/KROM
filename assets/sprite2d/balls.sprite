@@ -1,0 +1,8 @@
+{
+  "image": "sprite2d/balls.png",
+  "frameWidth": 32,
+  "frameHeight": 32,
+  "frameCount": 4,
+  "pivot": [0.5, 0.5],
+  "filter": "point"
+}

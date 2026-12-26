@@ -9,6 +9,7 @@
 #include "addons/editor/EditorAnimationWindow.hpp"
 #include "addons/editor/EditorParticleWindow.hpp"
 #include "addons/editor/EditorUIInternal.hpp"
+#include "addons/editor/EditorExtension.hpp"
 #include "core/PathUtf8.hpp"
 #include "addons/animation/AnimationComponents.hpp"
 #include "addons/particles/ParticleComponents.hpp"
@@ -396,6 +397,18 @@ static uint32_t TransformGizmoLayer(const EditorFrameContext& ctx)
         : renderer::LAYER_EDITOR_GIZMO;
 }
 
+// 2D view (looking along -z at the sprites) and flat 2D objects: moving and
+// scaling along z and turning out of the plane have no meaning. Only z turns.
+static bool GizmoAxisHiddenIn2D(const EditorFrameContext& ctx, int axis, bool rotate, bool planarObjects = true)
+{
+    if (ctx.drawingAnimationPreviewGizmos)
+        return false;
+    // Also in the 3D view for flat 2D objects (sprites): they never leave their plane.
+    if (!ctx.state.viewport2D && !(planarObjects && IsPlanar2DEntity(ctx, ctx.state.selectedEntity)))
+        return false;
+    return rotate ? axis != 2 : axis == 2;
+}
+
 static bool GizmoInputInView(const EditorFrameContext& ctx)
 {
     // drawingAnimationPreviewGizmos: drawing into a preview (animation or particle window).
@@ -617,6 +630,12 @@ static bool UpdateDpadGizmo(EditorFrameContext& ctx,
         const EntityID entity = runtime.arrows[i];
         if (!IsLiveGizmoEntity<EditorDpadGizmoComponent>(ctx, entity))
             continue;
+        if (GizmoAxisHiddenIn2D(ctx, i, false, false))
+        {
+            if (auto* active = ctx.world.Get<ActiveComponent>(entity))
+                active->active = false;
+            continue;
+        }
         applyTransform(entity,
                        center + axes[i] * (offsets[i] * scale),
                        rotations[i],
@@ -817,6 +836,12 @@ static bool UpdateRotateGizmo(EditorFrameContext& ctx,
         const EntityID entity = runtime.rings[i];
         if (!IsLiveGizmoEntity<EditorRotateGizmoComponent>(ctx, entity))
             continue;
+        if (GizmoAxisHiddenIn2D(ctx, i, true))
+        {
+            if (auto* active = ctx.world.Get<ActiveComponent>(entity))
+                active->active = false;
+            continue;
+        }
 
         applyTransform(entity, rotations[i], {scale, scale, scale});
         const bool highlighted = handlesInput && (ctx.state.rotGizmoHoveredAxis == i || ctx.state.rotGizmoDragAxis == i);
@@ -1038,6 +1063,12 @@ static bool UpdateScaleGizmo(EditorFrameContext& ctx,
         const EntityID entity = runtime.arrows[i];
         if (!IsLiveGizmoEntity<EditorScaleGizmoComponent>(ctx, entity))
             continue;
+        if (GizmoAxisHiddenIn2D(ctx, i, false))
+        {
+            if (auto* active = ctx.world.Get<ActiveComponent>(entity))
+                active->active = false;
+            continue;
+        }
         applyTransform(entity,
                        center + axes[i] * (offsets[i] * scale),
                        rotations[i],
@@ -1097,6 +1128,17 @@ static bool IsSnapActive(bool enabled)
 static float SnapTo(float value, float step)
 {
     return step > 0.f ? std::round(value / step) * step : value;
+}
+
+// 2D view: moved objects land on whole virtual pixels of the 2D camera (x, y),
+// unless the move grid is on (it wins, Ctrl swaps it as everywhere).
+static math::Vec3 SnapToPixels2D(const EditorState& st, math::Vec3 position)
+{
+    if (!st.viewport2D || st.viewport2DPixelStep <= 0.f || IsSnapActive(st.snap.moveEnabled))
+        return position;
+    position.x = SnapTo(position.x, st.viewport2DPixelStep);
+    position.y = SnapTo(position.y, st.viewport2DPixelStep);
+    return position;
 }
 
 } // namespace
@@ -1691,6 +1733,50 @@ void DrawPhysicsColliderLines(EditorFrameContext& ctx)
     DrawColliderSubtree(ctx, root, selected);
 }
 
+} // namespace detail
+
+// Scene view helpers of the extensions (EditorExtension.hpp).
+bool EditorWorldToScreen(const EditorFrameContext& ctx, const math::Vec3& world, math::Vec2& screen)
+{
+    using namespace detail;
+    ImVec2 out;
+    if (!WorldToScreenPx(world, BuildEditorViewProjection(ctx), GetSceneScreenRect(ctx), out))
+        return false;
+    screen = {out.x, out.y};
+    return true;
+}
+
+bool EditorScreenRay(const EditorFrameContext& ctx, const math::Vec2& screen, math::Vec3& origin, math::Vec3& direction)
+{
+    using namespace detail;
+    const SceneScreenRect view = GetSceneScreenRect(ctx);
+    if (view.size.x <= 1.f || view.size.y <= 1.f)
+        return false;
+    // The same ray as the viewport click (PickViewportEntityAt).
+    const float ndcX = ((screen.x - view.min.x) / view.size.x) * 2.f - 1.f;
+    const float ndcY = 1.f - ((screen.y - view.min.y) / view.size.y) * 2.f;
+    const EditorCameraState& cam = ctx.state.editorCamera;
+    const float aspect = EditorProjectionAspect(ctx);
+    const float tanHalfFov = std::tan((cam.fovDeg * math::DEG_TO_RAD) * 0.5f);
+    const math::Quat rot = math::Quat::FromEulerDeg(cam.pitchDeg, cam.yawDeg, 0.f);
+    origin = cam.position;
+    direction = rot.Rotate({ndcX * aspect * tanHalfFov, ndcY * tanHalfFov, -1.f}).Normalized();
+    return true;
+}
+
+bool EditorMouseInSceneView(const EditorFrameContext& ctx)
+{
+    using namespace detail;
+    if (SceneMouseBlocked(ctx))
+        return false;
+    const SceneScreenRect view = GetSceneScreenRect(ctx);
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    return mouse.x >= view.min.x && mouse.y >= view.min.y && mouse.x < view.min.x + view.size.x &&
+           mouse.y < view.min.y + view.size.y;
+}
+
+namespace detail {
+
 void FinishViewportDragEdits(EditorFrameContext& ctx)
 {
     auto& state = ctx.state;
@@ -1976,7 +2062,7 @@ void DrawScaleGizmo(EditorFrameContext& ctx)
     if (SceneMouseBlocked(ctx)) { st.sclGizmoHoveredAxis = -1; return; }
     if (st.sclGizmoDragAxis < 0 && ForeignEditorIconUnderMouse(ctx)) { st.sclGizmoHoveredAxis = -1; return; }
     // Griff der Kollisionsbox unter der Maus hat Vorrang (liegt oft auf einer Achse).
-    if (st.sclGizmoDragAxis < 0 && (st.obbHoveredFace >= 0 || st.obbDragFaceIdx >= 0)) { st.sclGizmoHoveredAxis = -1; return; }
+    if (st.sclGizmoDragAxis < 0 && (st.obbHoveredFace >= 0 || st.obbDragFaceIdx >= 0 || st.extensionOwnsMouse)) { st.sclGizmoHoveredAxis = -1; return; }
 
     const math::Mat4 vp = BuildEditorViewProjection(ctx);
 
@@ -2010,6 +2096,8 @@ void DrawScaleGizmo(EditorFrameContext& ctx)
         {
             for (int i = 0; i < 3; ++i)
             {
+                if (GizmoAxisHiddenIn2D(ctx, i, false))
+                    continue;
                 ImVec2 screenTip;
                 if (!WorldToScreenPx(center + axes[i] * (sz * kVisualTipScale), vp, GetSceneScreenRect(ctx), screenTip))
                     continue;
@@ -2215,6 +2303,8 @@ void DrawTransformGizmo(EditorFrameContext& ctx)
     const bool handlesInput = GizmoInputInView(ctx);
     for (int i = 0; i < 3; ++i)
     {
+        if (GizmoAxisHiddenIn2D(ctx, i, false, false))
+            continue;
         const bool       hovered  = (ctx.state.gizmoHoveredAxis == i);
         const bool       dragging = (ctx.state.gizmoDragAxis    == i);
         const math::Vec4 col      = handlesInput && (hovered || dragging) ? kHover : kAxisCol[i];
@@ -2298,7 +2388,7 @@ void UpdateTransformGizmoInput(EditorFrameContext& ctx)
     if (SceneMouseBlocked(ctx)) { st.gizmoHoveredAxis = -1; return; }
     if (st.gizmoDragAxis < 0 && ForeignEditorIconUnderMouse(ctx)) { st.gizmoHoveredAxis = -1; return; }
     // Griff der Kollisionsbox unter der Maus hat Vorrang (liegt oft auf einer Achse).
-    if (st.gizmoDragAxis < 0 && (st.obbHoveredFace >= 0 || st.obbDragFaceIdx >= 0)) { st.gizmoHoveredAxis = -1; return; }
+    if (st.gizmoDragAxis < 0 && (st.obbHoveredFace >= 0 || st.obbDragFaceIdx >= 0 || st.extensionOwnsMouse)) { st.gizmoHoveredAxis = -1; return; }
 
     const float camDist = (center - st.editorCamera.position).Length();
     const float sz      = std::max(0.15f, camDist * 0.10f) * (GetEditorPreferences().gizmoScale * ctx.state.gizmoScaleFactor);
@@ -2339,6 +2429,8 @@ void UpdateTransformGizmoInput(EditorFrameContext& ctx)
             float bestDist = kPickDist;
             for (int i = 0; i < 3; ++i)
             {
+                if (GizmoAxisHiddenIn2D(ctx, i, false, false))
+                    continue;
                 ImVec2 screenTip;
                 if (!WorldToScreenPx(center + axes[i] * (sz * kVisualTipScale), vp, GetSceneScreenRect(ctx), screenTip))
                     continue;
@@ -2418,6 +2510,7 @@ void UpdateTransformGizmoInput(EditorFrameContext& ctx)
                 newPos.y = SnapTo(newPos.y, st.snap.moveStep);
                 newPos.z = SnapTo(newPos.z, st.snap.moveStep);
             }
+            newPos = SnapToPixels2D(st, newPos);
 
             if (isMulti)
             {
@@ -2476,16 +2569,16 @@ void UpdateTransformGizmoInput(EditorFrameContext& ctx)
                 const math::Vec3 startPos = (i < st.multiSelectionDragStartPositions.size())
                     ? st.multiSelectionDragStartPositions[i]
                     : math::Vec3{0.f, 0.f, 0.f};
-                SetWorldPosition(ctx, e, *tc, startPos + axisDir * displacement);
+                SetWorldPosition(ctx, e, *tc, startPos + (SnapToPixels2D(st, st.gizmoDragStartPos + axisDir * displacement) - st.gizmoDragStartPos));
             }
             // Pivot mitbewegen
-            st.multiSelectionPivot = st.gizmoDragStartPos + axisDir * displacement;
+            st.multiSelectionPivot = SnapToPixels2D(st, st.gizmoDragStartPos + axisDir * displacement);
         }
         else
         {
             const EntityID   selected     = st.selectedEntity;
             auto*            tc           = ctx.world.Get<TransformComponent>(selected);
-            const math::Vec3 newParentPos = st.gizmoDragStartPos + axisDir * displacement;
+            const math::Vec3 newParentPos = SnapToPixels2D(st, st.gizmoDragStartPos + axisDir * displacement);
             if (tc)
             {
                 SetWorldPosition(ctx, selected, *tc, newParentPos);
@@ -2568,6 +2661,8 @@ void DrawRotationGizmo(EditorFrameContext& ctx)
     const bool handlesInput = GizmoInputInView(ctx);
     for (int i = 0; i < 3; ++i)
     {
+        if (GizmoAxisHiddenIn2D(ctx, i, true))
+            continue;
         const bool hov = handlesInput && (ctx.state.rotGizmoHoveredAxis == i || ctx.state.rotGizmoDragAxis == i);
         dd.Circle(center, axes[i], radius, 48, hov ? kHover : kColors[i]);
     }
@@ -2602,7 +2697,7 @@ void UpdateRotationGizmoInput(EditorFrameContext& ctx)
     if (SceneMouseBlocked(ctx)) { st.rotGizmoHoveredAxis = -1; return; }
     if (st.rotGizmoDragAxis < 0 && ForeignEditorIconUnderMouse(ctx)) { st.rotGizmoHoveredAxis = -1; return; }
     // Griff der Kollisionsbox unter der Maus hat Vorrang (liegt oft auf einer Achse).
-    if (st.rotGizmoDragAxis < 0 && (st.obbHoveredFace >= 0 || st.obbDragFaceIdx >= 0)) { st.rotGizmoHoveredAxis = -1; return; }
+    if (st.rotGizmoDragAxis < 0 && (st.obbHoveredFace >= 0 || st.obbDragFaceIdx >= 0 || st.extensionOwnsMouse)) { st.rotGizmoHoveredAxis = -1; return; }
 
     // center bereits gesetzt oben
     const float      camDist = (center - st.editorCamera.position).Length();
@@ -2663,6 +2758,8 @@ void UpdateRotationGizmoInput(EditorFrameContext& ctx)
 
         for (int i = 0; i < 3; ++i)
         {
+            if (GizmoAxisHiddenIn2D(ctx, i, true))
+                continue;
             ImVec2 prev{};
             bool prevValid = false;
             for (int s = 0; s <= kSamples; ++s)
@@ -2686,6 +2783,9 @@ void UpdateRotationGizmoInput(EditorFrameContext& ctx)
             }
         }
         } // end if (rotGizmoHoveredAxis < 0)
+        // 2D: the centre turns around z as well (the trackball would tilt sprites out of the plane).
+        if (st.rotGizmoHoveredAxis == 3 && GizmoAxisHiddenIn2D(ctx, 0, true))
+            st.rotGizmoHoveredAxis = 2;
     }
     else
     {
@@ -2832,7 +2932,54 @@ void DrawSnapGrid(EditorFrameContext& ctx)
     if (!ctx.debugDraw || !snap.showGrid || ctx.currentProjectName.empty())
         return;
 
+    if (ctx.state.viewport2D)
+    {
+        DrawGridLines2D(ctx, *ctx.debugDraw);
+        return;
+    }
     DrawGridLines(ctx, *ctx.debugDraw, ctx.state.editorCamera.position, 0.f);
+}
+
+// 2D view: raster on z = 0 over the visible area; spacing grows with the zoom
+// (x10) so there are never more than about 60 lines across. Y axis green, X axis red.
+void DrawGridLines2D(const EditorFrameContext& ctx, engine::addons::debug_draw::DebugDrawRenderer& dd)
+{
+    const EditorState& state = ctx.state;
+    const math::Vec3& cam = state.editorCamera.position;
+    const SceneScreenRect rect = GetSceneScreenRect(ctx);
+    const float unitsPerPixel = Viewport2DUnitsPerPixel(state, rect.size.y);
+    const float halfW = 0.5f * rect.size.x * unitsPerPixel;
+    const float halfH = 0.5f * rect.size.y * unitsPerPixel;
+    float spacing = state.snap.moveStep > 0.f ? state.snap.moveStep : 1.f;
+    while (2.f * halfH / spacing > 60.f)
+        spacing *= 10.f;
+    const float majorSpacing = spacing * 10.f;
+    const auto isMajor = [&](float v) { return std::abs(v / majorSpacing - std::round(v / majorSpacing)) < 1e-3f; };
+
+    const math::Vec4 minorColor{0.08f, 0.08f, 0.08f, 0.45f};
+    const math::Vec4 majorColor{0.16f, 0.16f, 0.16f, 0.65f};
+    const math::Vec4 xAxisColor{0.45f, 0.06f, 0.06f, 0.90f};
+    const math::Vec4 yAxisColor{0.08f, 0.40f, 0.08f, 0.90f};
+    // Zoomed in far enough (a virtual pixel at least 8 screen pixels): the pixel grid.
+    const float pixel = state.viewport2DPixelStep;
+    if (pixel > 0.f && unitsPerPixel > 0.f && pixel / unitsPerPixel >= 8.f && 2.f * halfW / pixel <= 400.f)
+    {
+        const math::Vec4 pixelColor{0.06f, 0.06f, 0.06f, 0.30f};
+        const float px0 = std::floor((cam.x - halfW) / pixel) * pixel;
+        const float py0 = std::floor((cam.y - halfH) / pixel) * pixel;
+        for (float x = px0; x <= cam.x + halfW + pixel; x += pixel)
+            dd.LineDepthTested({x, cam.y - halfH - pixel, 0.f}, {x, cam.y + halfH + pixel, 0.f}, pixelColor);
+        for (float y = py0; y <= cam.y + halfH + pixel; y += pixel)
+            dd.LineDepthTested({cam.x - halfW - pixel, y, 0.f}, {cam.x + halfW + pixel, y, 0.f}, pixelColor);
+    }
+    const float x0 = std::floor((cam.x - halfW) / spacing) * spacing;
+    const float y0 = std::floor((cam.y - halfH) / spacing) * spacing;
+    for (float x = x0; x <= cam.x + halfW + spacing; x += spacing)
+        dd.LineDepthTested({x, cam.y - halfH - spacing, 0.f}, {x, cam.y + halfH + spacing, 0.f},
+                           std::abs(x) < spacing * 0.01f ? yAxisColor : (isMajor(x) ? majorColor : minorColor));
+    for (float y = y0; y <= cam.y + halfH + spacing; y += spacing)
+        dd.LineDepthTested({cam.x - halfW - spacing, y, 0.f}, {cam.x + halfW + spacing, y, 0.f},
+                           std::abs(y) < spacing * 0.01f ? xAxisColor : (isMajor(y) ? majorColor : minorColor));
 }
 
 void DrawGridLines(const EditorFrameContext& ctx, engine::addons::debug_draw::DebugDrawRenderer& dd,
@@ -2914,6 +3061,7 @@ struct EditorIcon
     EditorIconKind kind = EditorIconKind::PointLight;
     ImU32          tint = 0u;
     bool           dim  = false;   // z.B. Emitter nicht aktiv, Licht ohne Intensitaet
+    const char*    glyph = nullptr; // Symbol einer Erweiterung (sonst nach kind)
     ImVec2         screen{};
     float          depth = 0.f;
 };
@@ -2981,6 +3129,31 @@ static std::vector<EditorIcon> CollectEditorIcons(EditorFrameContext& ctx)
         icon.depth = (vp * math::Vec4{wt.position, 1.f}).w;
         icons.push_back(icon);
     });
+
+    // Symbole der Erweiterungen (z.B. 2D-Licht); ein Symbol pro Entity.
+    std::vector<EditorViewportIcon> extra;
+    for (const auto& extension : EditorExtensions())
+        extension->AppendViewportIcons(ctx, extra);
+    for (const EditorViewportIcon& e : extra)
+    {
+        if (!e.id.IsValid() || !e.glyph || !IsScenePickEntity(ctx.world, e.id) ||
+            !IsEntityVisibleInHierarchy(ctx.world, e.id))
+            continue;
+        if (std::any_of(icons.begin(), icons.end(), [&](const EditorIcon& i) { return i.id == e.id; }))
+            continue;
+        const auto* wt = std::as_const(ctx.world).Get<WorldTransformComponent>(e.id);
+        if (!wt)
+            continue;
+        EditorIcon icon{};
+        icon.id = e.id;
+        icon.glyph = e.glyph;
+        icon.tint = e.tint;
+        icon.dim = e.dim || !IsEntityActiveInHierarchy(ctx.world, e.id);
+        if (!WorldToScreenPx(wt->position, vp, GetSceneScreenRect(ctx), icon.screen))
+            continue;
+        icon.depth = (vp * math::Vec4{wt->position, 1.f}).w;
+        icons.push_back(icon);
+    }
     return icons;
 }
 
@@ -3084,7 +3257,10 @@ void RenderPendingEditorIcons(EditorFrameContext& ctx, ImDrawList* dl)
     {
         dl->AddCircleFilled(pending.icon.screen, r, IM_COL32(25, 25, 28, 180), 20);
         dl->AddCircle(pending.icon.screen, r, pending.ring, 20, pending.selected ? 2.f : 1.2f);
-        DrawIconGlyph(dl, pending.icon.screen, r, pending.icon.kind, pending.glyph);
+        if (pending.icon.glyph)
+            DrawIcon(dl, pending.icon.glyph, pending.icon.screen, r * 1.3f, pending.glyph);
+        else
+            DrawIconGlyph(dl, pending.icon.screen, r, pending.icon.kind, pending.glyph);
     }
     dl->PopClipRect();
 }

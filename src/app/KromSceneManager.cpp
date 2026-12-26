@@ -1,4 +1,7 @@
 #include "KromSceneManager.hpp"
+#ifdef KROM_WITH_2D
+#include "Krom2DSetup.hpp"
+#endif
 #include <utility>
 #include "KromEntityApi.hpp"
 
@@ -378,9 +381,14 @@ static bool LoadComponentSerializedScene(const SceneContext& ctx,
     engine::physics::RegisterPhysicsDeserializationHandlers(deserializer);
     engine::audio::RegisterAudioDeserializationHandlers(deserializer);
     engine::particles::RegisterParticleDeserializationHandlers(deserializer);
+#ifdef KROM_WITH_2D
+    Register2DDeserialization(deserializer);
+#endif
     engine::addons::probes::RegisterProbeDeserializationHandlers(deserializer);
     engine::addons::postprocess::RegisterPostProcessDeserializationHandlers(deserializer);
     engine::addons::ui::RegisterUiDeserializationHandlers(deserializer);
+    // The runtime never saves scenes: nothing to keep for a missing addon.
+    deserializer.SetKeepUnknownComponents(false);
 
     engine::serialization::DeserializeResult result =
         deserializer.DeserializeFromJson(data.sourceJson);

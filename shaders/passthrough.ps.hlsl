@@ -48,6 +48,7 @@ static const int KROM_TONEMAP_REINHARD     = 0;
 static const int KROM_TONEMAP_ACES_FITTED  = 1;
 static const int KROM_TONEMAP_AGX          = 2;
 static const int KROM_TONEMAP_PBR_NEUTRAL  = 3;
+static const int KROM_TONEMAP_NONE         = 4;   // clamp only (2D, pixel art)
 
 struct PSInput
 {
@@ -168,6 +169,8 @@ float4 main(PSInput IN) : SV_TARGET
         v = TonemapAgx(v);
     else if (op == KROM_TONEMAP_PBR_NEUTRAL)
         v = TonemapPbrNeutral(v);
+    else if (op == KROM_TONEMAP_NONE)
+        v = saturate(v);
     else
         v = TonemapReinhard(v);
 

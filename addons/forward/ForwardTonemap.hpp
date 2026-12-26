@@ -21,6 +21,8 @@ enum class TonemapOperator : uint8_t
     AcesFitted        = 1,
     AgX               = 2,
     KhronosPbrNeutral = 3,
+    // No curve: the colours as they are, clamped to 0..1 (2D games, pixel art, UI).
+    None              = 4,
 };
 
 inline constexpr TonemapOperator kDefaultTonemapOperator = TonemapOperator::AgX;
@@ -131,6 +133,7 @@ inline constexpr float kAutoExposureMiddleGrey = 0.18f;
     case TonemapOperator::AcesFitted:        return "aces";
     case TonemapOperator::AgX:               return "agx";
     case TonemapOperator::KhronosPbrNeutral: return "pbrNeutral";
+    case TonemapOperator::None:              return "none";
     case TonemapOperator::Reinhard:
     default:                                 return "reinhard";
     }
@@ -141,7 +144,7 @@ inline constexpr float kAutoExposureMiddleGrey = 0.18f;
     if (!name)
         return false;
     for (TonemapOperator op : { TonemapOperator::Reinhard, TonemapOperator::AcesFitted,
-                                TonemapOperator::AgX, TonemapOperator::KhronosPbrNeutral })
+                                TonemapOperator::AgX, TonemapOperator::KhronosPbrNeutral, TonemapOperator::None })
     {
         if (std::strcmp(name, TonemapOperatorName(op)) == 0)
         {

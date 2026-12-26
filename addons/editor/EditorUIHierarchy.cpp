@@ -2,6 +2,7 @@
 // KROM Engine - addons/editor/EditorUIHierarchy.cpp
 // Hierarchie-Panel (Entity-Liste, Drag & Drop, Kontextmenue).
 // =============================================================================
+#include "addons/editor/EditorExtension.hpp"
 #include "addons/editor/EditorUIInternal.hpp"
 #include <utility>
 #include "core/PathUtf8.hpp"
@@ -130,6 +131,62 @@ static HierarchyRowCache& GetHierarchyRowCache()
 static void HashCombine(uint64_t& h, uint64_t v) noexcept
 {
     h ^= v + 0x9e3779b97f4a7c15ull + (h << 6u) + (h >> 2u);
+}
+
+// Entries of addons (2D ...): group "camera" in the Camera submenu, "2d" in
+// "2D Objects", the rest below the built-in ones.
+static std::vector<EditorCreateEntry> ExtensionCreateEntries(std::string_view group)
+{
+    std::vector<EditorCreateEntry> all, entries;
+    for (const auto& extension : EditorExtensions())
+        extension->AppendCreateEntries(all);
+    for (EditorCreateEntry& entry : all)
+        if (entry.group == group)
+            entries.push_back(std::move(entry));
+    return entries;
+}
+
+static void DrawCreateEntryItems(EditorFrameContext& ctx, EntityID parent, const std::vector<EditorCreateEntry>& entries)
+{
+    for (const EditorCreateEntry& entry : entries)
+        if (ImGui::MenuItem(TranslateLabel(entry.labelKey.c_str(), entry.fallbackLabel.c_str()).c_str()) && entry.create)
+            (void)entry.create(ctx, parent);
+}
+
+static void DrawExtensionCreateEntries(EditorFrameContext& ctx, EntityID parent)
+{
+    const auto entries = ExtensionCreateEntries({});
+    if (entries.empty())
+        return;
+    ImGui::Separator();
+    DrawCreateEntryItems(ctx, parent, entries);
+}
+
+// "Camera", or a submenu "Camera" with 3D and the cameras of addons (2D).
+static void DrawCreateCameraItems(EditorFrameContext& ctx, EntityID parent)
+{
+    const auto entries = ExtensionCreateEntries("camera");
+    if (entries.empty())
+    {
+        if (ImGui::MenuItem(TranslateLabel("component.camera", "Camera").c_str()))
+            CreateCameraEntity(ctx, parent);
+        return;
+    }
+    if (!ImGui::BeginMenu(TranslateLabel("component.camera", "Camera").c_str()))
+        return;
+    if (ImGui::MenuItem(TranslateLabel("hierarchy.camera_3d", "3D Camera").c_str()))
+        CreateCameraEntity(ctx, parent);
+    DrawCreateEntryItems(ctx, parent, entries);
+    ImGui::EndMenu();
+}
+
+static void DrawCreate2DMenu(EditorFrameContext& ctx, EntityID parent)
+{
+    const auto entries = ExtensionCreateEntries("2d");
+    if (entries.empty() || !ImGui::BeginMenu(TranslateLabel("hierarchy.objects_2d", "2D Objects").c_str()))
+        return;
+    DrawCreateEntryItems(ctx, parent, entries);
+    ImGui::EndMenu();
 }
 
 static void DrawCreateMeshMenu(EditorFrameContext& ctx, EntityID parent)
@@ -771,9 +828,9 @@ void DrawEntityList(EditorFrameContext& ctx)
                 if (ImGui::MenuItem(TranslateLabel("hierarchy.folder", "Ordner").c_str()))
                     CreateFolderEntity(ctx, Translate("hierarchy.folder_name"), createParent);
                 DrawCreateMeshMenu(ctx, createParent);
+                DrawCreate2DMenu(ctx, createParent);
                 ImGui::Separator();
-                if (ImGui::MenuItem(TranslateLabel("component.camera", "Camera").c_str()))
-                    CreateCameraEntity(ctx, createParent);
+                DrawCreateCameraItems(ctx, createParent);
                 ImGui::Separator();
                 if (ImGui::MenuItem(TranslateLabel("component.directional_light", "Directional Light").c_str()))
                     CreateLightEntity(ctx, LightType::Directional, createParent);
@@ -784,6 +841,7 @@ void DrawEntityList(EditorFrameContext& ctx)
                 ImGui::Separator();
                 if (ImGui::MenuItem(TranslateLabel("hierarchy.post_process_volume", "Post-Process Volume").c_str()))
                     CreatePostProcessVolumeEntity(ctx, createParent);
+                DrawExtensionCreateEntries(ctx, createParent);
                 ImGui::EndMenu();
             }
 
@@ -1024,10 +1082,10 @@ void DrawEntityList(EditorFrameContext& ctx)
             if (ImGui::MenuItem(TranslateLabel("hierarchy.folder", "Ordner").c_str()))
                 CreateFolderEntity(ctx, Translate("hierarchy.folder_name"), createParent);
             DrawCreateMeshMenu(ctx, createParent);
+            DrawCreate2DMenu(ctx, createParent);
 
             ImGui::Separator();
-            if (ImGui::MenuItem(TranslateLabel("component.camera", "Camera").c_str()))
-                CreateCameraEntity(ctx, createParent);
+            DrawCreateCameraItems(ctx, createParent);
 
             ImGui::Separator();
             if (ImGui::MenuItem(TranslateLabel("component.directional_light", "Directional Light").c_str()))
@@ -1040,6 +1098,7 @@ void DrawEntityList(EditorFrameContext& ctx)
             ImGui::Separator();
             if (ImGui::MenuItem(TranslateLabel("hierarchy.post_process_volume", "Post-Process Volume").c_str()))
                 CreatePostProcessVolumeEntity(ctx, createParent);
+            DrawExtensionCreateEntries(ctx, createParent);
             ImGui::EndMenu();
         }
         ImGui::EndPopup();

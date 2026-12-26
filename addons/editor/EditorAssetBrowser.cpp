@@ -1,3 +1,4 @@
+#include "addons/editor/EditorExtension.hpp"
 #include "addons/editor/EditorAssetBrowser.hpp"
 #include <utility>
 #include "core/PathUtf8.hpp"
@@ -1123,6 +1124,14 @@ math::Vec3 AssetDropPosition(EditorFrameContext& ctx, const ImVec2& mousePos)
     const collision::Ray ray = BuildEditorMouseRay(ctx, mousePos);
     const float kMaxDist = EditorPickMaxDistance(ctx.state.editorCamera);
 
+    // 2D view: on the sprite plane z = 0 under the mouse.
+    if (ctx.state.viewport2D && std::abs(ray.direction.z) > 1e-6f)
+    {
+        const float t = -ray.origin.z / ray.direction.z;
+        if (t > 0.f)
+            return ray.origin + ray.direction * t;
+    }
+
     collision::RaycastHit hit{};
     if (mesh_renderer::MeshSceneQueries::RaycastTriangles(ctx.world, ctx.registry, ray, kMaxDist, hit))
         return ray.origin + ray.direction * hit.distance;
@@ -1404,7 +1413,12 @@ void DrawViewportAssetDropTarget(EditorFrameContext& ctx)
     const std::string_view type(activePayload->DataType);
     const bool acceptsPrefab = type == "KROM_ASSET_PREFAB";
     const bool acceptsModel = type == "KROM_MOVE_FILE";
-    if (!acceptsPrefab && !acceptsModel)
+    std::vector<std::string> extensionPayloads;
+    for (const auto& extension : EditorExtensions())
+        extension->AppendViewportDropPayloads(extensionPayloads);
+    const bool acceptsExtension =
+        std::find(extensionPayloads.begin(), extensionPayloads.end(), type) != extensionPayloads.end();
+    if (!acceptsPrefab && !acceptsModel && !acceptsExtension)
         return;
 
     ImGuiIO& io = ImGui::GetIO();
@@ -1445,6 +1459,19 @@ void DrawViewportAssetDropTarget(EditorFrameContext& ctx)
     {
         const math::Vec3 position = AssetDropPosition(ctx, io.MousePos);
         SpawnModel(ctx, path, &position);
+    }
+
+    if (acceptsExtension && ImGui::BeginDragDropTarget())
+    {
+        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(activePayload->DataType))
+        {
+            const std::filesystem::path path = ResolveAssetPayloadPath(ctx, static_cast<const char*>(payload->Data));
+            const math::Vec3 position = AssetDropPosition(ctx, io.MousePos);
+            for (const auto& extension : EditorExtensions())
+                if (extension->PlaceAsset(ctx, path, &position).IsValid())
+                    break;
+        }
+        ImGui::EndDragDropTarget();
     }
 
     ImGui::End();
@@ -1922,10 +1949,14 @@ void DrawTextureAssetTile(EditorFrameContext& ctx,
 
     if (ImGui::BeginPopupContextItem())
     {
-        DrawAssetCreateMenu(ctx, browser, browser.currentDir);
-        ImGui::Separator();
+        // What can be done with this picture first (addons: sprite sheet, sprite),
+        // then "Create" for the folder.
         if (ImGui::MenuItem(TranslateLabel("assets.assign_texture", "Textur zuweisen").c_str()))
             AssignTexture(ctx, path);
+        for (const auto& extension : EditorExtensions())
+            extension->DrawAssetContextMenuItems(ctx, path);
+        ImGui::Separator();
+        DrawAssetCreateMenu(ctx, browser, browser.currentDir);
         ImGui::Separator();
         if (ImGui::MenuItem(TranslateLabel("common.rename", "Umbenennen").c_str()))
             StartRename(browser, path);
@@ -2019,6 +2050,8 @@ static void DrawAssetCreateMenu(EditorFrameContext& ctx,
         if (!created.empty())
             StartRename(browser, ctx.assetPipeline->GetAssetRoot() / PathFromUtf8(created));
     }
+    for (const auto& extension : EditorExtensions())
+        extension->DrawAssetCreateMenuItems(ctx, directory);
     const bool canCreateScript = !ctx.currentProjectRoot.empty();
     if (!canCreateScript) ImGui::BeginDisabled();
     if (ImGui::MenuItem(TranslateLabel("assets.new_script", "C++ Script...").c_str()))
@@ -3294,6 +3327,77 @@ void DrawAssetBrowser(EditorFrameContext& ctx, AssetBrowserState& browser)
         ImGui::PopID();
     }
 
+    // ── File types of addons (EditorAssetType, e.g. .sprite) ──────────────────
+    {
+        std::vector<EditorAssetType> types;
+        for (const auto& extension : EditorExtensions())
+            extension->AppendAssetTypes(types);
+        float typeTileRowUsed = 0.f;
+        for (const auto& entry : types.empty() ? std::vector<std::filesystem::directory_entry>{} : CurrentDirEntries(browser))
+        {
+            const auto& p = entry.path();
+            if (entry.is_directory(ec))
+                continue;
+            std::string fileExtension = PathToUtf8(p.extension());
+            std::transform(fileExtension.begin(), fileExtension.end(), fileExtension.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            const auto type = std::find_if(types.begin(), types.end(),
+                                           [&](const EditorAssetType& t) { return t.extension == fileExtension; });
+            if (type == types.end())
+                continue;
+            const std::string relative = ToRelativeAssetPath(ctx, p);
+            ImGui::PushID(PathToUtf8(p).c_str());
+            if (!DrawRenameInputIfActive(ctx, browser, p))
+            {
+                BeginTileInRow(typeTileRowUsed, tileRowAvail);
+                const AssetBrowserState::Icon none{};
+                const auto thumbnail = [&](const ImVec2& min, float size) {
+                    if (!type->thumbnail || !type->thumbnail(ctx, relative, {min.x, min.y}, size))
+                    {
+                        ImDrawList* dl = ImGui::GetWindowDrawList();
+                        dl->AddRect(min, ImVec2(min.x + size, min.y + size), ImGui::GetColorU32(ImGuiCol_Border));
+                        const ImVec2 textSize = ImGui::CalcTextSize(type->fallbackText);
+                        dl->AddText(ImVec2(min.x + (size - textSize.x) * 0.5f, min.y + (size - textSize.y) * 0.5f),
+                                    ImGui::GetColorU32(ImGuiCol_TextDisabled), type->fallbackText);
+                    }
+                };
+                DrawIconTile(browser, p, none, PathToUtf8(p.filename()), type->fallbackText, thumbnail);
+                if (ImGui::IsItemHovered())
+                {
+                    if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && type->open)
+                        type->open(ctx, relative);
+                    ImGui::SetTooltip("%s%s%s", relative.c_str(), type->tooltipKey.empty() ? "" : "\n",
+                                      type->tooltipKey.empty() ? "" : Translate(type->tooltipKey.c_str()));
+                }
+                if (!type->payload.empty() && ImGui::BeginDragDropSource())
+                {
+                    ImGui::SetDragDropPayload(type->payload.c_str(), relative.c_str(), relative.size() + 1u);
+                    ImGui::TextUnformatted(PathToUtf8(p.filename()).c_str());
+                    ImGui::EndDragDropSource();
+                }
+                if (ImGui::BeginPopupContextItem("##addon_asset_popup"))
+                {
+                    DrawAssetCreateMenu(ctx, browser, browser.currentDir);
+                    ImGui::Separator();
+                    if (type->open && ImGui::MenuItem(TranslateLabel("common.open", "Open").c_str()))
+                        type->open(ctx, relative);
+                    for (const auto& extension : EditorExtensions())
+                        extension->DrawAssetContextMenuItems(ctx, p);
+                    ImGui::Separator();
+                    if (ImGui::MenuItem(TranslateLabel("common.rename", "Umbenennen").c_str()))
+                        StartRename(browser, p);
+                    ImGui::Separator();
+                    ImGui::PushStyleColor(ImGuiCol_Text, theme::kDanger);
+                    if (ImGui::MenuItem(TranslateLabel("common.delete", "Loeschen").c_str()))
+                        DeleteEditorAssetPath(ctx, p);
+                    ImGui::PopStyleColor();
+                    ImGui::EndPopup();
+                }
+            }
+            ImGui::PopID();
+        }
+    }
+
     // ── UI layouts (*.kui) and fonts (*.ttf, *.otf) ───────────────────────────
     float uiTileRowUsed = 0.f;
     for (const auto& entry : CurrentDirEntries(browser))
@@ -3850,6 +3954,9 @@ EntityID PlaceAssetInScene(EditorFrameContext& ctx, const std::filesystem::path&
         return SpawnModel(ctx, path, worldPosition);
     if (extension == ".prefab")
         return detail::SpawnPrefabAsset(ctx, path, worldPosition, NULL_ENTITY) ? ctx.state.selectedEntity : NULL_ENTITY;
+    for (const auto& addon : EditorExtensions())
+        if (const EntityID placed = addon->PlaceAsset(ctx, path, worldPosition); placed.IsValid())
+            return placed;
     return NULL_ENTITY;
 }
 

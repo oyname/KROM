@@ -318,7 +318,7 @@ std::string DebugViewNameOf(uint32_t flags)
     return "custom";
 }
 
-const char* const kTonemapNames[] = {"reinhard", "aces", "agx", "pbrNeutral"};
+const char* const kTonemapNames[] = {"reinhard", "aces", "agx", "pbrNeutral", "none"};
 const char* const kPostAANames[]  = {"off", "fxaa", "smaa", "taa"};
 const char* const kFilterNames[]  = {"none", "pcf3x3", "pcf5x5", "poisson", "pcss", "pcf7x7"};
 
@@ -347,7 +347,7 @@ std::string RenderSettingsJson(const engine::script::RenderSettings& r, bool giE
         return JsonQuote(index < count ? names[index] : "unknown");
     };
     std::string json = "{";
-    json += "\"tonemap\":" + pick(kTonemapNames, 4u, static_cast<size_t>(r.tonemap));
+    json += "\"tonemap\":" + pick(kTonemapNames, 5u, static_cast<size_t>(r.tonemap));
     json += ",\"msaaSamples\":" + std::to_string(r.msaaSamples);
     json += ",\"postAA\":" + pick(kPostAANames, 4u, static_cast<size_t>(r.postAA));
     json += ",\"gtao\":" + b(r.gtaoEnabled);
@@ -2261,7 +2261,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         R"j("shadowFilter":{"type":"string","enum":["none","pcf3x3","pcf5x5","poisson","pcss","pcf7x7"]},)j"
         R"j("msaaSamples":{"type":"integer","enum":[1,2,4]},)j"
         R"j("postAA":{"type":"string","enum":["off","fxaa","smaa","taa"]},)j"
-        R"j("tonemap":{"type":"string","enum":["reinhard","aces","agx","pbrNeutral"]},)j"
+        R"j("tonemap":{"type":"string","enum":["reinhard","aces","agx","pbrNeutral","none"]},)j"
         R"j("gtao":{"type":"boolean"},"ssr":{"type":"boolean"},"contactShadows":{"type":"boolean"},)j"
         R"j("specularOcclusion":{"type":"boolean"},"heightCorrelatedVisibility":{"type":"boolean"},)j"
         R"j("perLightDiffuseFresnel":{"type":"boolean"},"multiScatterCompensation":{"type":"boolean"},)j"

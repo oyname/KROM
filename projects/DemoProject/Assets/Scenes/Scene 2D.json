@@ -1,0 +1,408 @@
+
+{
+  "scene": "EditorScene",
+  "entityCount": 5,
+  "entities": [
+    {
+      "entityId": 11781,
+      "entityIndex": 46,
+      "entityGeneration": 5,
+      "components": [
+        {
+          "type": "SpriteComponent",
+          "image": "PartikelPruef/feuerball.sprite",
+          "frame": 0,
+          "color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "flipX": false,
+          "flipY": false,
+          "blend": "additive",
+          "sortingLayer": "Default",
+          "order": 1,
+          "visible": true
+        },
+        {
+          "type": "SpriteAnimatorComponent",
+          "clip": "explosion",
+          "playOnStart": true,
+          "speed": 1
+        },
+        {
+          "type": "Collider2DComponent",
+          "trigger": false,
+          "layer": 0,
+          "mask": 4294967295,
+          "shapes": [
+            {
+              "shape": "polygon",
+              "offset": [
+                0,
+                0
+              ],
+              "points": [
+                [
+                  -0.33,
+                  -0.2
+                ],
+                [
+                  -0.15,
+                  -0.46
+                ],
+                [
+                  0.21,
+                  -0.43
+                ],
+                [
+                  0.38,
+                  -0.09
+                ],
+                [
+                  0.28,
+                  0.15
+                ],
+                [
+                  0.14,
+                  0.25
+                ],
+                [
+                  -0.25,
+                  0.2
+                ],
+                [
+                  -0.34,
+                  -0.07
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 4
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [5, -2, 0],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "ac9d1f55-c4db-4ed0-8e20-bf1f8be9e326"
+        },
+        {
+          "type": "NameComponent",
+          "name": "Feuerball"
+        }
+      ]
+    },
+    {
+      "entityId": 12037,
+      "entityIndex": 47,
+      "entityGeneration": 5,
+      "components": [
+        {
+          "type": "SpriteComponent",
+          "image": "PartikelPruef/blitz_glow.png",
+          "frame": 0,
+          "color": [
+            0.753191,
+            0.121793,
+            0.121793,
+            1
+          ],
+          "flipX": false,
+          "flipY": false,
+          "blend": "alpha",
+          "sortingLayer": "Default",
+          "order": 0,
+          "visible": true
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 1
+        },
+        {
+          "type": "ColliderComponent",
+          "showInEditor": true,
+          "shapes": [
+            {
+              "shape": 0,
+              "centerOffset": [0, -0.00812864, 0],
+              "orientation": [0, 0, 0, 1],
+              "halfExtents": [0.886095, 0.911773, 0.5]
+            }
+          ]
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [3.32, -2.37, 0],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "82b7452b-4373-790c-eea4-e243cfe41087"
+        },
+        {
+          "type": "NameComponent",
+          "name": "blitz_glow"
+        }
+      ]
+    },
+    {
+      "entityId": 12293,
+      "entityIndex": 48,
+      "entityGeneration": 5,
+      "components": [
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        },
+        {
+          "type": "LightComponent",
+          "lightType": 0,
+          "color": [1, 0.98, 0.92],
+          "intensity": 3,
+          "range": 100,
+          "spotInnerDeg": 18,
+          "spotOuterDeg": 35,
+          "castShadows": true,
+          "layerMask": 4294967295,
+          "shadowEnabled": true,
+          "shadowFilter": 2,
+          "shadowResolution": 2048,
+          "shadowBias": 0.0015,
+          "shadowNormalBiasTexels": 1,
+          "shadowMaxDistance": 50,
+          "shadowStrength": 1,
+          "shadowCascadeCount": 4,
+          "shadowCascadeLambda": 0.5,
+          "shadowLightSize": 0.1,
+          "contactShadows": true,
+          "shadowMethod": 0
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0, 0, -50],
+          "localRotation": [0.999848, -8.89352e-08, -8.89352e-08, -0.0174524],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "c6a89342-9ad8-8f33-2364-68cdbe588e57"
+        },
+        {
+          "type": "NameComponent",
+          "name": "Directional Light"
+        }
+      ]
+    },
+    {
+      "entityId": 12549,
+      "entityIndex": 49,
+      "entityGeneration": 5,
+      "components": [
+        {
+          "type": "SpriteComponent",
+          "image": "PartikelPruef/flammen.sprite",
+          "frame": 0,
+          "color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "flipX": false,
+          "flipY": false,
+          "blend": "additive",
+          "sortingLayer": "Default",
+          "order": 1,
+          "visible": true
+        },
+        {
+          "type": "SpriteAnimatorComponent",
+          "clip": "brennen",
+          "playOnStart": true,
+          "speed": 1
+        },
+        {
+          "type": "Collider2DComponent",
+          "trigger": false,
+          "layer": 0,
+          "mask": 4294967295,
+          "shapes": [
+            {
+              "shape": "polygon",
+              "offset": [
+                0,
+                0
+              ],
+              "points": [
+                [
+                  -0.61,
+                  0.36
+                ],
+                [
+                  -0.44,
+                  0.15
+                ],
+                [
+                  0.44,
+                  0.14
+                ],
+                [
+                  0.61,
+                  0.3
+                ],
+                [
+                  0.69,
+                  0.57
+                ],
+                [
+                  0.27,
+                  1.46
+                ],
+                [
+                  -0.31,
+                  1.19
+                ],
+                [
+                  -0.6,
+                  0.81
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 3
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [1.6, -4.6, 0],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "a4b9af5c-865f-464b-b78e-f67b1d4ebff1"
+        },
+        {
+          "type": "NameComponent",
+          "name": "Flamme"
+        }
+      ]
+    },
+    {
+      "entityId": 12805,
+      "entityIndex": 50,
+      "entityGeneration": 5,
+      "components": [
+        {
+          "type": "Camera2DComponent",
+          "virtualWidth": 640,
+          "virtualHeight": 480,
+          "stretch": "fit",
+          "pixelsPerUnit": 100,
+          "pixelSnap": true
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 2
+        },
+        {
+          "type": "CameraComponent",
+          "projection": 1,
+          "fovYDeg": 60,
+          "nearPlane": 0.05,
+          "farPlane": 1000,
+          "orthoSize": 2.4,
+          "aspectRatio": 1.82138,
+          "renderLayer": 0,
+          "cullingMask": 4294967037,
+          "isMain": true,
+          "backgroundMode": 0,
+          "clearColor": [
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [3.2, -2.4, 10],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "f800428d-ac84-4a1d-592a-a5411b4e8b83"
+        },
+        {
+          "type": "NameComponent",
+          "name": "Camera2D"
+        }
+      ]
+    }
+  ]
+,
+  "editorCamera":{
+    "position":[3.83947968, 16.4397278, 8.01504612],
+    "pitchDeg":-59.4014053,
+    "yawDeg":388.322388,
+    "moveSpeed":5,
+    "fovDeg":60,
+    "nearPlane":0.0500000007,
+    "farPlane":3000
+  },
+  "editorView2D":{"position":[3.40783453, -2.9267838], "distance":341.705261},
+  "environment":{
+    "texturePath":"",
+    "enableIBL":false,
+    "removeSunFromLighting":true,
+    "showSkybox":false,
+    "iblIntensity":1,
+    "backgroundColor":[0, 0, 0, 1],
+    "ambientColor":[0.615626991, 0.61562705, 0.812765956],
+    "ambientIntensity":1,
+    "exposureEv":0,
+    "exposureMode":"fixed",
+    "autoExposureMinEv":-4,
+    "autoExposureMaxEv":4,
+    "autoExposureToBright":3,
+    "autoExposureToDark":1,
+    "probeBakePasses":2
+  }
+}

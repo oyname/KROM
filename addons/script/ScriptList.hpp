@@ -78,6 +78,8 @@ struct ScriptServices
     IRenderSettingsService*    renderSettings    = nullptr;
     // UI layouts (SetUiText/GetUiValue); null = not available.
     IUiService*                ui                = nullptr;
+    // Sprites and 2D cameras (Set2DMode/SetSpriteFrame); null = runtime without 2D.
+    ISprite2DService*          sprites2d         = nullptr;
     // Set by QuitGame; the runtime ends the game after the frame.
     bool*                      pendingQuit       = nullptr;
 };
@@ -138,6 +140,7 @@ public:
     jobs::JobSystem* GetJobSystem() noexcept override { return m_services.jobs; }
     IRenderSettingsService* GetRenderSettings() noexcept override { return m_services.renderSettings; }
     IUiService* GetUi() noexcept override { return m_services.ui; }
+    ISprite2DService* GetSprites2D() noexcept override { return m_services.sprites2d; }
     void RequestQuit() override
     {
         if (m_services.pendingQuit)

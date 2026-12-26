@@ -1,0 +1,11 @@
+{
+  "type": "SpriteSheet",
+  "version": 1,
+  "image": "sprite2d/tiles.png",
+  "normalMap": "sprite2d/tiles_n.png",
+  "frameWidth": 16,
+  "frameHeight": 16,
+  "pixelsPerUnit": 16,
+  "pivot": [0, 0],
+  "filter": "point"
+}

@@ -31,6 +31,7 @@
 
 #include "addons/editor/EditorComponentClipboard.hpp"
 #include "addons/editor/EditorCard.hpp"
+#include "addons/editor/EditorExtension.hpp"
 
 #include <cstring>
 #include <functional>
@@ -73,7 +74,7 @@ static ImU32 ComponentColor(ComponentIcon icon)
     }
 }
 
-static void DrawComponentIcon(ImDrawList& dl, ComponentIcon icon, const ImVec2& c, ImU32 color)
+static const char* ComponentGlyph(ComponentIcon icon)
 {
     const char* glyph = ICON_LC_BOX;
     switch (icon)
@@ -93,7 +94,7 @@ static void DrawComponentIcon(ImDrawList& dl, ComponentIcon icon, const ImVec2& 
     case ComponentIcon::UiLayout:    glyph = ICON_LC_LAYOUT_TEMPLATE; break;
     case ComponentIcon::Environment: glyph = ICON_LC_GLOBE; break;
     }
-    DrawIcon(&dl, glyph, c, 17.f, color);
+    return glyph;
 }
 
 // Ein gemeinsamer Header erhaelt die bestehenden IDs und Kontextmenues.
@@ -106,7 +107,9 @@ static constexpr float kSectionInset = 6.f;
 // Set by a click on the header's "..." button, consumed by BeginComponentContextMenu.
 static bool headerMenuRequested = false;
 
-static bool ComponentHeader(const char* label, ComponentIcon icon, ImGuiTreeNodeFlags flags = 0)
+// menuButton: the "..." button for the header menu (sections that have one).
+static bool ComponentHeaderBar(const char* label, const char* glyph, ImU32 iconColor, bool menuButton,
+                               ImGuiTreeNodeFlags flags)
 {
     headerMenuRequested = false;
     const bool inSectionLoop = currentInspectorSection >= 0;
@@ -159,7 +162,7 @@ static bool ComponentHeader(const char* label, ComponentIcon icon, ImGuiTreeNode
     else
         dl->AddTriangleFilled(ImVec2(min.x + 11, mid - 4), ImVec2(min.x + 11, mid + 4),
                               ImVec2(min.x + 17, mid), textColor);
-    DrawComponentIcon(*dl, icon, ImVec2(min.x + 33.f, mid), ComponentColor(icon));
+    DrawIcon(dl, glyph, ImVec2(min.x + 33.f, mid), 17.f, iconColor);
     std::string title(label);
     if (const auto suffix = title.find("##"); suffix != std::string::npos) title.resize(suffix);
     dl->PushClipRect(min, ImVec2(max.x - (currentInspectorSection >= 0 ? 28.f : 0.f), max.y), true);
@@ -191,8 +194,7 @@ static bool ComponentHeader(const char* label, ComponentIcon icon, ImGuiTreeNode
             ImGui::TextUnformatted(title.c_str());
             ImGui::EndDragDropSource();
         }
-        // The script section has no header menu, so it gets no "..." button.
-        if (icon != ComponentIcon::Script)
+        if (menuButton)
         {
             const ImVec2 cursor = ImGui::GetCursorScreenPos();
             ImGui::SetCursorScreenPos(ImVec2(max.x - 28.f, min.y));
@@ -209,6 +211,12 @@ static bool ComponentHeader(const char* label, ComponentIcon icon, ImGuiTreeNode
     }
     ImGui::GetCurrentContext()->LastItemData = headerItem;
     return open;
+}
+
+static bool ComponentHeader(const char* label, ComponentIcon icon, ImGuiTreeNodeFlags flags = 0)
+{
+    // The script section has no header menu, so it gets no "..." button.
+    return ComponentHeaderBar(label, ComponentGlyph(icon), ComponentColor(icon), icon != ComponentIcon::Script, flags);
 }
 
 // Reorder handles overlap the header. Explicitly allow this overlap when
@@ -1253,6 +1261,8 @@ static void DrawTransformSection(EditorFrameContext& ctx, EntityID entity)
     }
     if (!transformOpen)
         return;
+    // Sprites and 2D cameras: rotation only around z, scale only in x and y.
+    const bool planar = IsPlanar2DEntity(ctx, entity);
 
     // Coordinate space of the rows below and of the gizmo: one segmented switch.
     int space = ctx.state.transformSpace == EditorTransformSpace::World ? 1 : 0;
@@ -1283,6 +1293,13 @@ static void DrawTransformSection(EditorFrameContext& ctx, EntityID entity)
             ImGui::SetTooltip(Translate("transform.change_tool"));
         ImGui::SetNextItemWidth(-FLT_MIN);
         const ImGuiSliderFlags clampFlag = (vmin < vmax) ? ImGuiSliderFlags_AlwaysClamp : ImGuiSliderFlags_None;
+        // 2D objects lie on z = 0 (the 2D camera keeps its distance by itself): x and y only.
+        if (planar && clipboardPart == TransformClipboardPart::Position)
+            return { value_ui::DragFloat2(id, v, speed, vmin, vmax, "%.3f", clampFlag), labelClicked };
+        if (planar && clipboardPart == TransformClipboardPart::Rotation)
+            return { value_ui::DragFloat(id, &v[2], speed, vmin, vmax, "%.3f", clampFlag), labelClicked };
+        if (planar && clipboardPart == TransformClipboardPart::Scale)
+            return { value_ui::DragFloat2(id, v, speed, vmin, vmax, "%.3f", clampFlag), labelClicked };
         return { value_ui::DragFloat3(id, v, speed, vmin, vmax, "%.3f", clampFlag), labelClicked };
     };
 
@@ -1320,6 +1337,8 @@ static void DrawTransformSection(EditorFrameContext& ctx, EntityID entity)
         if (rotResult.changed)
         {
             BeginPendingComponentEdit<TransformComponent>(ctx, localRotationKey, "history.rotation", entity);
+            if (planar)
+                euler.x = euler.y = 0.f;   // a turned 2D object lies flat again
             localRotation = math::Quat::FromEulerDeg(euler.x, euler.y, euler.z);
             t->localRotation = localRotation;
             t->dirty = true;
@@ -1393,6 +1412,8 @@ static void DrawTransformSection(EditorFrameContext& ctx, EntityID entity)
         if (rotResult.changed && !worldRotationBlocked)
         {
             BeginPendingComponentEdit<TransformComponent>(ctx, worldRotationKey, "history.rotation", entity);
+            if (planar)
+                euler.x = euler.y = 0.f;
             worldRotation = math::Quat::FromEulerDeg(euler.x, euler.y, euler.z);
             SetWorldRotation(ctx, entity, *t, worldRotation);
         }
@@ -1585,6 +1606,10 @@ static void DrawCameraSection(EditorFrameContext& ctx, EntityID entity)
     auto* camera = ctx.world.Get<CameraComponent>(entity);
     if (!camera)
         return;
+    // A Camera 2D shows the camera fields that matter for it in its own section.
+    for (const auto& extension : EditorExtensions())
+        if (extension->HidesCameraSection(ctx, entity))
+            return;
 
     const bool camOpen = ComponentHeader(TranslateLabel("component.camera", "Camera").c_str(), ComponentIcon::Camera, ImGuiTreeNodeFlags_DefaultOpen);
     if (BeginComponentContextMenu("##cam_hdr_ctx"))
@@ -6267,6 +6292,67 @@ void DrawSceneSettingsPanel(EditorFrameContext& ctx)
 
 // Draws the component cards of one entity. shown (21 entries, indexed like the
 // drawers) limits which sections appear; null draws all of them.
+// Components of addons this build lacks (UnknownComponentsComponent): what is
+// kept, that saving keeps it, and how to drop it.
+static void DrawKeptComponentsSection(EditorFrameContext& ctx, EntityID entity)
+{
+    const auto* kept = std::as_const(ctx.world).Get<UnknownComponentsComponent>(entity);
+    if (!kept || kept->entries.empty())
+        return;
+    const bool open = ComponentHeaderBar(TranslateLabel("component.kept", "Nicht geladene Addons##kept_hdr").c_str(),
+                                         ICON_LC_PACKAGE, ImGui::GetColorU32(theme::kWarning), true, 0);
+    if (BeginComponentContextMenu("##kept_hdr_ctx"))
+    {
+        if (ImGui::MenuItem(TranslateLabel("kept.remove", "Aufbewahrte Daten entfernen").c_str()))
+        {
+            EditComponents<UnknownComponentsComponent>(ctx, "history.remove_component", entity,
+                [&] { ctx.world.Remove<UnknownComponentsComponent>(entity); });
+            ImGui::EndPopup();
+            return;
+        }
+        ImGui::EndPopup();
+    }
+    if (!open)
+        return;
+    value_ui::RowLabel(Translate("kept.status"), nullptr, false);
+    ImGui::AlignTextToFramePadding();
+    ImGui::PushStyleColor(ImGuiCol_Text, theme::kWarning);
+    ImGui::TextUnformatted(Translate("kept.state_missing"));
+    ImGui::PopStyleColor();
+    ImGui::SetItemTooltip("%s", Translate("kept.help"));
+    for (const UnknownComponentEntry& entry : kept->entries)
+    {
+        value_ui::RowLabel(Translate("kept.component"), nullptr, false);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(entry.type.c_str());
+    }
+    value_ui::TextDisabled(Translate("kept.help"));
+}
+
+// Sections of editor extensions and kept components, below the built-in ones.
+// They take part in neither reordering nor multi-selection editing.
+static void DrawExtensionSections(EditorFrameContext& ctx, EntityID selected)
+{
+    value_ui::GridScope grid;
+    int section = 1000;   // outside the built-in order: reordering ignores it
+    const auto drawOne = [&](const auto& draw) {
+        currentInspectorSection = section++;
+        sectionHeaderDrawn = false;
+        ImGui::Indent(kSectionInset);
+        draw();
+        ImGui::Unindent(kSectionInset);
+        if (sectionHeaderDrawn)
+            ImGui::Dummy(ImVec2(0.f, 2.f));
+    };
+    for (const auto& extension : EditorExtensions())
+    {
+        ImGui::PushID(extension->Name());
+        drawOne([&] { extension->DrawInspectorSections(ctx, selected); });
+        ImGui::PopID();
+    }
+    drawOne([&] { DrawKeptComponentsSection(ctx, selected); });
+}
+
 static void DrawComponentSections(EditorFrameContext& ctx, EntityID selected, const bool* shown = nullptr)
 {
     const bool isCamera = ctx.world.Has<CameraComponent>(selected);
@@ -6303,6 +6389,8 @@ static void DrawComponentSections(EditorFrameContext& ctx, EntityID selected, co
                 ImGui::Dummy(ImVec2(0.f, 2.f));
         }
     }
+    if (!shown)
+        DrawExtensionSections(ctx, selected);
     currentInspectorSection = -1;
     // Erst nach dem Zeichnen umordnen, damit keine Sektion doppelt erscheint.
     if (movedInspectorSection >= 0 && targetInspectorSection >= 0 &&
@@ -6650,6 +6738,30 @@ static void DrawAddComponentPopup(EditorFrameContext& ctx, std::span<const Entit
     {
         if (hasRigidBody) ImGui::SetTooltip(Translate("physics.rigidbody_exists"));
         else              ImGui::SetTooltip(Translate("physics.dynamic_help"));
+    }
+
+    // Entries of editor extensions (2D and others).
+    {
+        std::vector<EditorAddComponentEntry> entries;
+        for (const auto& extension : EditorExtensions())
+            extension->AppendAddComponentEntries(entries);
+        if (!entries.empty())
+            ImGui::Separator();
+        for (const EditorAddComponentEntry& entry : entries)
+        {
+            if (!entry.has || !entry.add)
+                continue;
+            const bool hasIt = std::all_of(targets.begin(), targets.end(),
+                                           [&](EntityID e) { return entry.has(ctx, e); });
+            if (hasIt) ImGui::BeginDisabled();
+            if (ImGui::MenuItem(TranslateLabel(entry.labelKey.c_str(), entry.fallbackLabel.c_str()).c_str()))
+                AddComponentToTargets(ctx, targets, addLabel,
+                    [&](EntityID e) { return !entry.has(ctx, e); },
+                    [&](EntityID e) { entry.add(ctx, e); });
+            if (hasIt) ImGui::EndDisabled();
+            if (!entry.tooltipKey.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("%s", Translate(entry.tooltipKey.c_str()));
+        }
     }
 
     ImGui::Separator();
@@ -7105,8 +7217,8 @@ void DrawInspector(EditorFrameContext& ctx)
         ImDrawList* headDrawList = ImGui::GetWindowDrawList();
         headDrawList->AddRectFilled(iconMin, ImVec2(iconMin.x + size, iconMin.y + size),
                                     ImGui::GetColorU32(theme::kPanel), ImGui::GetStyle().FrameRounding);
-        DrawComponentIcon(*headDrawList, headIcon, ImVec2(iconMin.x + size * 0.5f, iconMin.y + size * 0.5f),
-                          ComponentColor(headIcon));
+        DrawIcon(headDrawList, ComponentGlyph(headIcon), ImVec2(iconMin.x + size * 0.5f, iconMin.y + size * 0.5f),
+                 17.f, ComponentColor(headIcon));
         if (ImGui::BeginItemTooltip())
         {
             ImGui::PushTextWrapPos(ImGui::GetFontSize() * 28.f);
@@ -7596,6 +7708,36 @@ void ::engine::renderer::addons::editor::detail::DrawParticleEmitterComponent(Ed
 {
     DrawParticleObjectPlace(ctx, entity);
     DrawParticleEmitterSection(ctx, entity, false);
+}
+
+bool EditorComponentHeader(const char* label, const char* iconGlyph, uint32_t iconColor)
+{
+    return ComponentHeaderBar(label, iconGlyph ? iconGlyph : ICON_LC_BOX, static_cast<ImU32>(iconColor), true, 0);
+}
+
+bool BeginEditorComponentMenu(const char* id)
+{
+    return BeginComponentContextMenu(id);
+}
+
+EditorAssetFieldResult EditorAssetField(EditorFrameContext& ctx, const char* label, const std::string& shown,
+                                        const std::string& path, const EditorAssetFieldOptions& options)
+{
+    AssetFieldOptions inner;
+    inner.payload = options.payload;
+    inner.hint = options.hint;
+    inner.actionIcon = options.actionIcon;
+    inner.actionTip = options.actionTip;
+    inner.actionEnabled = options.actionEnabled;
+    inner.menu = options.menu;
+    inner.afterField = options.afterField;
+    const AssetFieldResult result = DrawAssetField(ctx, label, shown, path, inner);
+    return EditorAssetFieldResult{result.clicked, result.action, result.dropped};
+}
+
+bool RevealEditorAsset(EditorFrameContext& ctx, const std::string& relativePath)
+{
+    return RevealAssetInBrowser(ctx, relativePath);
 }
 
 } // namespace engine::renderer::addons::editor
