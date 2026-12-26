@@ -153,7 +153,7 @@ auch wenn die Wiedergabe dadurch langsamer wird.
 
 ```powershell
 python tests/gallery_review.py out/gallery/base/vulkan-001 out/gallery/browser/001 out/gallery/WebGallery.html
-python tests/gallery_review.py out/room-results/room-vulkan out/gallery/room-multi/1111 out/gallery/Room2.html --title "Room 2 · Indirekte Beleuchtung (experimentell)"
+python tests/gallery_review.py out/room-results/room-vulkan out/gallery/room-filter/1111 out/gallery/Room2-Filter.html --title "Room 2 · Indirekte Beleuchtung (experimentell)"
 ```
 
 In der Differenzansicht erscheint jeder absolute Kanalabstand vierfach
