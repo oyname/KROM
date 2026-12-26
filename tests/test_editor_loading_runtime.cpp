@@ -58,6 +58,8 @@ using renderer::addons::editor::Translate;
 struct EditorLoadingSmokeTest final : IAppScene
 {
     bool webExport = false;
+    std::string switchProject;
+    int switches = 0;
     bool webPreview = false;
     bool webStarted = false;
     bool sdkFlow = false;
@@ -3771,6 +3773,16 @@ struct EditorLoadingSmokeTest final : IAppScene
     bool Update(AppSceneContext& context, float) override
     {
         if (sdkFlow) return UpdateSdkFlow(context);
+        if (!switchProject.empty())
+        {
+            if (++frames > 12000) Check(false, "project switch timeout");
+            // Only opt in on scratch projects. Entering Play saves the scene.
+            if (readyFrames == 15 && switches < 10 && !app.m_playActive &&
+                std::getenv("KROM_TEST_SWITCH_PLAY"))
+                Check(app.BeginEditorPlay(), "enter play before switching project");
+            if (failures) context.renderLoop.GetWindow()->RequestClose();
+            return true;
+        }
         if (webExport)
         {
             if (app.m_runtimeBuildJob || app.m_editorFrameCtx->sceneLoadActive) return true;
@@ -4110,6 +4122,39 @@ struct EditorLoadingSmokeTest final : IAppScene
                 ImGui::LoadIniSettingsFromDisk(ini);
             app.m_renderLoop.SetPreRenderCallback([this](float) {
                 auto& ctx = *app.m_editorFrameCtx;
+                if (!switchProject.empty())
+                {
+                    if (ctx.sceneLoadActive || !ctx.state.pendingStartProjectFile.empty() ||
+                        app.m_renderLoop.GetRenderSystem().GetShaderRuntime().HasPendingShaderCompiles())
+                    {
+                        readyFrames = 0;
+                        return;
+                    }
+                    if (++readyFrames < 40) return;
+                    readyFrames = 0;
+                    const auto& expected = switches % 2 ? switchProject : perfProject;
+                    Check(std::filesystem::equivalent(app.m_projectRoot, PathFromUtf8(expected).parent_path()),
+                          "expected project active after rendered frames");
+                    Check(std::none_of(ctx.state.consoleLogs.begin(), ctx.state.consoleLogs.end(), [](const auto& entry) {
+                        return entry.level >= LogLevel::Error && entry.message.find("Vulkan") != std::string::npos;
+                    }), "no Vulkan errors while switching");
+                    std::printf("Switch %d: %s\n", switches, app.m_currentSceneName.c_str());
+                    std::fflush(stdout);
+                    if (switches == 10 || failures)
+                    {
+                        Check(!app.m_playActive, "project switch stopped play");
+                        app.m_renderLoop.GetWindow()->RequestClose();
+                    }
+                    else
+                    {
+                        const auto previousRoot = app.m_projectRoot;
+                        ++switches;
+                        Check(ctx.loadProject(switches % 2 ? switchProject : perfProject), "switch project through editor");
+                        Check(previousRoot == app.m_projectRoot && !ctx.state.pendingStartProjectFile.empty(),
+                              "project teardown deferred until frame submission");
+                    }
+                    return;
+                }
                 if (toolbarLogo && !ctx.sceneLoadActive && frames >= 2)
                 {
                     const auto* toolbar = ImGui::FindWindowByName("##editorToolbar");
@@ -4170,6 +4215,7 @@ struct EditorLoadingSmokeTest final : IAppScene
                 Check(app.SaveProjectFile(false), "save external project with test renderer");
             }
             if (failures == 0) Check(app.Run(*this) == 0, "editor loop completed without crash");
+            if (!switchProject.empty()) Check(switches == 10 && !readyFrames, "ten project switches completed");
         }
         app.Shutdown();
         bool selectionRestored = true;
@@ -4394,6 +4440,11 @@ int main(int argc, char** argv)
         test.webExport = true;
         test.webPreview = std::string_view(argv[1]) == "--web-preview";
         test.perfProject = argv[2];
+    }
+    if (argc == 4 && std::string_view(argv[1]) == "--switch-projects")
+    {
+        test.perfProject = argv[2];
+        test.switchProject = argv[3];
     }
     test.visualProgress = argc == 1 || std::string_view(argv[1]) == "--visual-progress";
     // The GI bench edits the scene (dragons, moved and removed meshes) and the

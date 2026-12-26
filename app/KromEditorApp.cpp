@@ -2491,9 +2491,13 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
         return m_editorFrameCtx && SaveEditorSettings(m_projectRoot, m_editorFrameCtx->state, m_currentSceneName);
     };
     m_editorFrameCtx->loadProject = [this](const std::string& path) {
-        if (!LeavePrefabMode())
+        // ImGui runs inside Tick. The current views still reference the old
+        // project's textures and pipelines until all windows have submitted.
+        if (path.empty() || m_sceneLoadJob || !m_editorState.pendingStartProjectFile.empty() ||
+            m_runtimeBuildJob || !m_pendingSceneSwitch.empty())
             return false;
-        return LoadProjectFile(path);
+        m_editorState.pendingStartProjectFile = path;
+        return true;
     };
     m_editorFrameCtx->createProject = [this](const std::string& projectName,
                                              const std::string& parentDirectory,
@@ -4209,9 +4213,10 @@ int KromEditorApp::Run(IAppScene& scene)
             m_editorFrameCtx->frameData =
                 m_renderLoop.GetRenderSystem().GetRenderSnapshot().GetFrameDataView();
 
-            // Present the launcher before starting to prepare the project.
+            // Both the launcher and File > Open Project arrive here after
+            // Tick and all detached windows. Never tear down a project in UI code.
             if (!m_sceneLoadJob && !m_editorState.pendingStartProjectFile.empty() &&
-                !LoadProjectFile(m_editorState.pendingStartProjectFile, true))
+                (!LeavePrefabMode() || !LoadProjectFile(m_editorState.pendingStartProjectFile, true)))
             {
                 m_editorState.pendingStartProjectFile.clear();
                 if (m_editorFrameCtx->lastFileMessage.empty())
