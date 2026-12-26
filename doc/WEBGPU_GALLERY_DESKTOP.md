@@ -74,3 +74,43 @@ die Bereiche am Pfosten und am Boden vor der Metallkugel. Dort ist ein
 Helligkeitswechsel zu erwarten. Die Messwerte helfen bei der Auswahl der
 zu kontrollierenden Bildfolgen. Für die visuelle Freigabe müssen insbesondere
 Schattenkanten, Reflexionen und gleichmäßige Flächen in Bewegung geprüft werden.
+
+## Erste Messung vom 26. Dezember 2026
+
+Windows, GTX 1660, Release, WebGallery mit Bounds wie in `e45f831`, Desktop-
+Aufnahmecode aus `8fe4e32`. Die 16 Folgen ohne Umgebungsbild enthielten jeweils
+480 fortlaufende Render-IDs, sieben opake Draws und je nach Maske null oder
+drei Schattenansichten. Die Daten lagen unter `out/gallery/gallery2`. Diese
+ersten Folgen benutzten noch die automatische VSync-Einstellung. Bei den
+späteren IBL-Versuchen mit SSR waren in zwei Vulkan-Läufen Bilder doppelt.
+Der Wechsel der Swapchain unter Last fiel mit einer Wiederholung und dem
+darauffolgenden doppelten Bewegungsschritt zusammen. Beide Folgen wurden
+verworfen. Die vier IBL-Aufnahmen unter `out/gallery/sky` bestanden mit
+festem Präsentationsmodus und fortlaufenden IDs.
+
+Die folgende Tabelle zeigt für jede Phase die größte mittlere absolute
+Änderung zwischen benachbarten Bildern. Pro Zelle stehen die Werte für
+Rückwand und Boden in 8-Bit-Kanalstufen. Das sind Messwerte der Testflächen,
+keine Aussage über die gesamte Szene oder die Framezeit.
+
+| Backend und Maske | Ruhe | Fahrt | Stopp | Würfel |
+|---|---:|---:|---:|---:|
+| Vulkan 001 | 0 / 0 | 0,001 / 0 | 0 / 0 | 0 / 0 |
+| DX11 001 | 0 / 0 | 0,001 / 0 | 0 / 0 | 0 / 0 |
+| Vulkan 111 | 0,019 / 0,018 | 0,007 / 0,022 | 0,010 / 0,011 | 0,020 / 0,050 |
+| DX11 111 | 0,147 / 0,052 | 0,004 / 0,011 | 0,006 / 0,011 | 0,027 / 0,122 |
+| Vulkan 011 mit IBL | 0 / 0 | 0,001 / 0,153 | 0 / 0 | 0 / 0,199 |
+| DX11 011 mit IBL | 0 / 0 | 0,001 / 0,152 | 0 / 0 | 0 / 0,199 |
+
+Bei DX11 mit Maske 100 änderte sich der Boden zwischen Bild 0 und 1 noch um
+0,413 Stufen im Mittel. Die GI konvergierte damit nach dem Shader-Warm-up
+weiter. Im letzten Schritt der Ruhephase betrug die Änderung 0,00022 Stufen.
+Die Aufnahmen zeigen bei IBL in Bild 0 einen sichtbaren SSR-Beitrag auf
+beiden Backends. Mit und ohne SSR unterschieden sich jeweils über 163.000
+Pixel um mehr als eine Kanalstufe. Ohne IBL blieben die Vergleichsbilder
+0, 239 und 479 bei 000 gegen 010 auf beiden Backends gleich.
+
+Die früheren Vergleichsprobleme aus [Room 2](WEBGPU_REGRESSION.md) sind
+damit allein nicht abschließend geklärt. Insbesondere fehlen eine erneute
+Kaltstartprüfung in genau dieser Szene und die visuelle Abnahme aller
+Bewegungsfolgen. Die Galerie verwendet andere Materialien und Geometrie.
