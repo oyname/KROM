@@ -600,6 +600,7 @@ struct EditorFrameContext
     // Exportiert alle nicht-ausgeschlossenen Szenen als .kscene — der eigentliche Build.
     std::function<bool()>                                            buildAllScenes;
     std::function<bool()>                                            exportProject;
+    std::function<bool(bool preview)>                                exportWeb;
     // Projekt-Runtime bauen und im eigenen Fenster starten (wie im Export).
     std::function<bool()>                                            playGame;
     // Play im Editor (Toolbar Start/Pause/Stop); playActive/playPaused setzt der Editor.

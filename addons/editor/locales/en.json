@@ -67,6 +67,8 @@
   "menu.project_settings": "Project Settings",
   "menu.run_window": "Run in Separate Window",
   "menu.run_window_hint": "Builds the project runtime and launches it the same way as the exported game.",
+  "menu.web_preview": "Test Scene in Browser (WebGPU Beta)",
+  "menu.web_export": "Export Web (WebGPU Beta)",
   "menu.export_project": "Export Project",
   "menu.hierarchy": "Hierarchy",
   "menu.reset_layout": "Reset Layout",

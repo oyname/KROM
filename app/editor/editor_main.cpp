@@ -1,4 +1,5 @@
 #include "app/KromEditorApp.hpp"
+#include "addons/editor/EditorScriptAssets.hpp"
 #include "app/editor/EditorScene.hpp"
 #include "core/Debug.hpp"
 #include "core/LogFile.hpp"
@@ -9,6 +10,14 @@
 int main(int argc, char** argv)
 {
     using namespace engine;
+
+    if (argc == 3 && std::string_view(argv[1]) == "--generate-bindings")
+    {
+        const auto project = std::filesystem::absolute(argv[2]);
+        if (!std::filesystem::is_regular_file(project / "krom-project.json"))
+            return 2;
+        return renderer::addons::editor::GenerateCppScriptBindings(project).ok ? 0 : 1;
+    }
 
     Debug::ResetMinLevelForBuild();
     // No console window: the log goes to logs/<exe name>.log next to the EXE.

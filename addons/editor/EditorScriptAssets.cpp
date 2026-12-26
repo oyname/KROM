@@ -583,10 +583,9 @@ bool& ScriptMarkersChanged()
     return changed;
 }
 
-std::vector<ScriptMarker> ScanScriptMarkers(const EditorFrameContext& ctx)
+std::vector<ScriptMarker> ScanScriptMarkers(const std::filesystem::path& root)
 {
     std::vector<ScriptMarker> markers;
-    const std::filesystem::path root = ProjectRoot(ctx);
     if (root.empty())
         return markers;
 
@@ -683,7 +682,7 @@ const std::vector<ScriptMarker>& FindScriptMarkers(const EditorFrameContext& ctx
     if (!cache.valid || cache.root != root ||
         std::chrono::steady_clock::now() - cache.scannedAt >= kRescanInterval)
     {
-        StoreScriptMarkers(root, ScanScriptMarkers(ctx));
+        StoreScriptMarkers(root, ScanScriptMarkers(root));
     }
     return cache.markers;
 }
@@ -843,8 +842,12 @@ EditorScriptAssetResult CreateCppScriptAsset(
 
 EditorScriptAssetResult GenerateCppScriptBindings(const EditorFrameContext& ctx)
 {
+    return GenerateCppScriptBindings(ProjectRoot(ctx));
+}
+
+EditorScriptAssetResult GenerateCppScriptBindings(const std::filesystem::path& root)
+{
     EditorScriptAssetResult result{};
-    const std::filesystem::path root = ProjectRoot(ctx);
     if (root.empty())
     {
         result.message = Translate("project.no_project");
@@ -854,7 +857,7 @@ EditorScriptAssetResult GenerateCppScriptBindings(const EditorFrameContext& ctx)
     const std::filesystem::path generatedDir = root / "generated";
     const std::filesystem::path outputPath = generatedDir / "ScriptBindings.cpp";
     // Immer frisch scannen: gerade angelegte Scripts muessen in die Bindings.
-    std::vector<ScriptMarker> markers = ScanScriptMarkers(ctx);
+    std::vector<ScriptMarker> markers = ScanScriptMarkers(root);
     StoreScriptMarkers(root, markers);
 
     std::ostringstream out;

@@ -57,6 +57,9 @@ using renderer::addons::editor::Translate;
 
 struct EditorLoadingSmokeTest final : IAppScene
 {
+    bool webExport = false;
+    bool webPreview = false;
+    bool webStarted = false;
     bool sdkFlow = false;
     int sdkStep = 0;
     int sdkPlayFrames = 0;
@@ -3768,6 +3771,24 @@ struct EditorLoadingSmokeTest final : IAppScene
     bool Update(AppSceneContext& context, float) override
     {
         if (sdkFlow) return UpdateSdkFlow(context);
+        if (webExport)
+        {
+            if (app.m_runtimeBuildJob || app.m_editorFrameCtx->sceneLoadActive) return true;
+            if (!webStarted)
+            {
+                webStarted = true;
+                Check(app.m_editorFrameCtx->exportWeb && app.m_editorFrameCtx->exportWeb(webPreview),
+                      "start WebGPU export through editor build job");
+                if (!failures) return true;
+            }
+            const auto dir = app.m_projectRoot / "Build" / (webPreview ? "WebPreview" : "Web");
+            std::printf("Web export status: %s\n", app.m_editorFrameCtx->lastFileMessage.c_str());
+            Check(PathFromUtf8(app.m_editorFrameCtx->lastFileMessage) == dir, "editor completed WebGPU build");
+            for (const char* file : {"index.html", "krom.js", "krom.wasm", "krom.data", "manifest.json"})
+                Check(std::filesystem::is_regular_file(dir / file), file);
+            context.renderLoop.GetWindow()->RequestClose();
+            return true;
+        }
         ++frames; // AppScene-Update ruht waehrend des Lade-Jobs.
         if (!autoExposureCaptures.empty())
             return UpdateAutoExposure(context);
@@ -4359,6 +4380,12 @@ int main(int argc, char** argv)
         test.externalScriptProject = std::string_view(argv[1]) != "--script-reload";
         test.externalExportOnly = std::string_view(argv[1]) == "--external-export-only";
         test.externalProjectExport = std::string_view(argv[1]) == "--external-project-export" || test.externalExportOnly;
+    }
+    if (argc == 3 && (std::string_view(argv[1]) == "--web-export" || std::string_view(argv[1]) == "--web-preview"))
+    {
+        test.webExport = true;
+        test.webPreview = std::string_view(argv[1]) == "--web-preview";
+        test.perfProject = argv[2];
     }
     test.visualProgress = argc == 1 || std::string_view(argv[1]) == "--visual-progress";
     // The GI bench edits the scene (dragons, moved and removed meshes) and the

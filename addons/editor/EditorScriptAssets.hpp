@@ -33,6 +33,8 @@ struct EditorScriptAssetResult
     const std::filesystem::path& directory,
     const std::string& className);
 
+[[nodiscard]] EditorScriptAssetResult GenerateCppScriptBindings(const std::filesystem::path& projectRoot);
+
 [[nodiscard]] EditorScriptAssetResult GenerateCppScriptBindings(
     const EditorFrameContext& ctx);
 

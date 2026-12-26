@@ -67,6 +67,8 @@
   "menu.project_settings": "Projekt-Einstellungen",
   "menu.run_window": "Im eigenen Fenster starten",
   "menu.run_window_hint": "Baut die Projekt-Runtime und startet sie wie im Export.",
+  "menu.web_preview": "Szene im Browser testen (WebGPU Beta)",
+  "menu.web_export": "Web exportieren (WebGPU Beta)",
   "menu.export_project": "Projekt exportieren",
   "menu.hierarchy": "Hierarchie",
   "menu.reset_layout": "Layout zurücksetzen",

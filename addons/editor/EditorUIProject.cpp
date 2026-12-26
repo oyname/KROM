@@ -3384,6 +3384,8 @@ void RunEditorHistoryShortcuts(EditorFrameContext& ctx)
 void DrawFileMenuBar(EditorFrameContext& ctx)
 {
     bool requestExport = false;
+    bool requestWebPreview = false;
+    bool requestWebExport = false;
     bool requestResetLayout = false;
     RunFileShortcutActions(ctx);
     const bool canUndo = CanUndoEditorHistory(ctx.state);
@@ -3428,6 +3430,12 @@ void DrawFileMenuBar(EditorFrameContext& ctx)
                                 !ctx.runtimeBuildActive))
             {
                 requestExport = true;
+            }
+            if (ctx.exportWeb)
+            {
+                const bool ready = !ctx.currentProjectName.empty() && !ctx.runtimeBuildActive && !ctx.sceneLoadActive;
+                requestWebPreview = ImGui::MenuItem(Translate("menu.web_preview"), nullptr, false, ready);
+                requestWebExport = ImGui::MenuItem(Translate("menu.web_export"), nullptr, false, ready);
             }
             ImGui::Separator();
             const bool inPrefab = IsInPrefabMode(ctx.state);
@@ -3569,6 +3577,8 @@ void DrawFileMenuBar(EditorFrameContext& ctx)
         ImGui::EndMainMenuBar();
     }
     ImGui::PopStyleVar();
+    if (requestWebPreview || requestWebExport)
+        ctx.exportWeb(requestWebPreview);
     if (requestExport)
         ImGui::OpenPopup(LocalizedLabel("export.title").c_str());
     DrawExportConfirmation(ctx);

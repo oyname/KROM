@@ -2619,6 +2619,47 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
             return false;
         return ExportProjectBuild();
     };
+#ifdef _WIN32
+    if (!GetEnginePaths().sdk)
+    {
+        m_editorFrameCtx->exportWeb = [this](bool preview) {
+            if (m_projectRoot.empty() || m_runtimeBuildJob || !LeavePrefabMode() || !SaveEditorScene())
+                return false;
+            const auto root = GetEnginePaths().engineSourceDir;
+            std::filesystem::path python;
+            std::error_code ec;
+            const auto sdkPython = root / "out/emsdk/python";
+            for (const auto& entry : std::filesystem::directory_iterator(sdkPython, ec))
+            {
+                const auto candidate = entry.path() / "python.exe";
+                if (std::filesystem::is_regular_file(candidate, ec) && candidate > python)
+                    python = candidate;
+            }
+            const auto script = root / "tools/web_export.py";
+            if (python.empty() || !std::filesystem::exists(script))
+            {
+                ReportScriptBuildError("WebGPU SDK: " + PathToUtf8(root / "doc/WEBGPU.md"));
+                return false;
+            }
+            const auto bindings = renderer::addons::editor::RefreshCppScriptProject(*m_editorFrameCtx);
+            if (!bindings.ok) { ReportScriptBuildError(bindings.message); return false; }
+            const auto project = m_projectRoot;
+            engine::app::build::ProcessCommand command{python, {"-u", PathToUtf8(script), PathToUtf8(project), "--bindings-refreshed"}, root};
+            if (preview)
+                command.arguments.insert(command.arguments.end(), {"--scene", m_currentSceneName});
+            return StartBuildJob("WebGPU", {command}, [this, preview, project, script, python, root](bool ok) {
+                if (!ok) return;
+                m_editorFrameCtx->lastFileMessage = PathToUtf8(project / "Build" / (preview ? "WebPreview" : "Web"));
+                if (preview)
+                {
+                    engine::app::build::ProcessCommand serve{python, {PathToUtf8(script), PathToUtf8(project), "--serve"}, root};
+                    if (!engine::app::build::LaunchProcess(serve).Succeeded())
+                        ReportScriptBuildError(Translate("status.run_failed"));
+                }
+            }, Translate("build.running"));
+        };
+    }
+#endif
     m_editorFrameCtx->playGame = [this]() {
         if (RejectUnavailableSdkBuild()) return false;
         if (GetEnginePaths().sdk && m_projectSettings.testBuild != 0 && m_projectSettings.testBuild != 3) { ReportScriptBuildError(Translate("build.sdk_release_only")); return false; }
