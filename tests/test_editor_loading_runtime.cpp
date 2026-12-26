@@ -2,6 +2,7 @@
 // ImGui-Anzeige fuer 40 s. Kein plattformspezifischer UI-Code.
 #include "addons/surface_cache/SurfaceCacheFeature.hpp"
 #include "app/KromEditorApp.hpp"
+#include "../projects/WebGallery/Assets/Scripts/GalleryPath.hpp"
 #include <map>
 #include <numeric>
 #include "app/editor/EnginePaths.hpp"
@@ -2554,6 +2555,64 @@ struct EditorLoadingSmokeTest final : IAppScene
         return true;
     }
 
+    std::filesystem::path galleryDir;
+    std::ofstream galleryLog, galleryPixels;
+    int galleryFrame = -30;
+    bool UpdateGallery(AppSceneContext& context)
+    {
+        auto& ui = *app.m_editorFrameCtx;
+        ui.gameViewVisible = true;
+        ui.gameViewRequestWidth = 960;
+        ui.gameViewRequestHeight = 540;
+        ui.sceneViewVisible = false;
+        ui.sceneViewRequestWidth = ui.sceneViewRequestHeight = 0;
+        auto& render = context.renderLoop.GetRenderSystem();
+        const auto fail = [&](const char* reason) {
+            Check(false, reason);
+            context.renderLoop.GetWindow()->RequestClose();
+            return true;
+        };
+        if (WaitForSceneShaders(context)) return true;
+        if (render.GetShaderRuntime().HasPendingShaderCompiles())
+            return fail("gallery shaders changed during recording");
+
+        auto* camera = app.m_world->Get<TransformComponent>(FindPlayUiEntity("Camera"));
+        auto* cube = app.m_world->Get<TransformComponent>(FindPlayUiEntity("Cube"));
+        if (!camera || !cube) return fail("gallery camera and cube available");
+        // Read the previous completed game view before advancing the path.
+        if (galleryFrame > 0)
+        {
+            auto* device = render.GetDevice();
+            std::vector<uint8_t> pixels;
+            uint32_t w = 0, h = 0;
+            if (!device->ReadTexturePixels(device->GetRenderTargetColorTexture(app.m_gameView.rt), pixels, w, h)
+                || w != 960 || h != 540 || pixels.size() != w * h * 4u)
+                return fail("gallery game view readback at 960x540");
+            if (galleryFrame == 1)
+            {
+                galleryLog.open(galleryDir / "frames.csv");
+                galleryLog << "frame,time_ms,camera_x,cube_x,draws\n";
+                galleryPixels.open(galleryDir / "960x540.rgba", std::ios::binary);
+            }
+            const auto time = std::chrono::steady_clock::now() - shaderWaitStart;
+            galleryLog << galleryFrame - 1 << ',' << std::chrono::duration_cast<std::chrono::milliseconds>(time).count()
+                       << ',' << camera->localPosition.x << ',' << cube->localPosition.x
+                       << ',' << render.GetStats().opaqueCpu.draws << '\n';
+            galleryPixels.write(reinterpret_cast<const char*>(pixels.data()), pixels.size());
+            if (!galleryLog || !galleryPixels) return fail("write gallery output");
+            if (galleryFrame == gallery::frames)
+            {
+                context.renderLoop.GetWindow()->RequestClose();
+                return true;
+            }
+        }
+        camera->localPosition.x = gallery::CameraX(galleryFrame);
+        cube->localPosition.x = gallery::CubeX(galleryFrame);
+        camera->dirty = cube->dirty = true;
+        ++galleryFrame;
+        return true;
+    }
+
     bool UpdateGtaoMotion(AppSceneContext& context)
     {
         auto& state = app.m_editorFrameCtx->state;
@@ -3995,6 +4054,7 @@ struct EditorLoadingSmokeTest final : IAppScene
             return UpdateGiBench(context);
         if (!perfProject.empty())
         {
+            if (!galleryDir.empty()) return UpdateGallery(context);
             const bool verifyScene = !gtaoCaptureDir.empty() || std::getenv("KROM_PERF_COMPARE_GTAO");
             if (verifyScene && WaitForSceneShaders(context))
                 return true;
@@ -4413,6 +4473,12 @@ int main(int argc, char** argv)
     {
         test.materialPreviewCaptures = engine::PathFromUtf8(argv[2]);
         std::filesystem::create_directories(test.materialPreviewCaptures);
+    }
+    if (argc > 3 && std::string_view(argv[1]) == "--gallery")
+    {
+        test.perfProject = argv[2];
+        test.galleryDir = engine::PathFromUtf8(argv[3]);
+        std::filesystem::create_directories(test.galleryDir);
     }
     if (argc > 3 && std::string_view(argv[1]) == "--gtao-motion")
     {
