@@ -213,7 +213,7 @@ def bake_environments(project, data):
     return names
 
 
-def export(project, scene):
+def export(project, scene, quality=False, effects=3):
     setup()
     # Do not place staging data in the game output or in the project source tree.
     BUILD.mkdir(exist_ok=True)
@@ -242,6 +242,14 @@ def export(project, scene):
     try:
         for ext in ["html","js","wasm","data"]:
             shutil.copyfile(BUILD/"bin"/("krom."+ext),folder/("index.html" if ext=="html" else "krom."+ext))
+        if quality:
+            html = folder/"index.html"
+            source = html.read_text(encoding="utf-8")
+            if source.count("kromWebProfile:-1,")!=1:
+                raise ValueError("Missing WebGPU profile slot in player template")
+            html.write_text(source.replace("kromWebProfile:-1,",f"kromWebProfile:{effects},"),encoding="utf-8")
+            print(f"WebGPU quality: shadows={bool(effects&1)}, SSR={bool(effects&2)}, "
+                  f"GI={bool(effects&4)}, radiance cascades={bool(effects&8)}")
         shutil.copytree(ROOT/"licenses",folder/"licenses")
         shutil.copyfile(ROOT/"LICENSE",folder/"licenses/KROM.txt")
         shutil.copyfile(SDK/"upstream/emscripten/LICENSE",folder/"licenses/Emscripten.txt")
@@ -250,7 +258,8 @@ def export(project, scene):
         dxc = Path(re.search(r"^dxc:FILEPATH=(.*)$", cache, re.M)[1])
         tint, = (OUT / "dawn").glob("Dawn-*/bin/tint.exe")
         info = {
-            "profile": "WebGPU basic",
+            "profile": "WebGPU quality" if quality else "WebGPU basic",
+            "effects": effects if quality else 0,
             "quality": {"experimental": True, "query": "?quality=1",
                         "bakedScenes": baked, "ibl": bool(baked) or (data/"Assets/Environment/web.iblcache").is_file()},
             "tools": {
@@ -346,6 +355,9 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("project",type=Path)
     parser.add_argument("--scene")
+    parser.add_argument("--quality",action="store_true",help="Use the experimental 3D profile on launch")
+    parser.add_argument("--effects",type=int,choices=range(16),default=3,
+                        help="Quality bit mask: shadows=1 SSR=2 GI=4 radiance cascades=8")
     parser.add_argument("--serve",action="store_true")
     parser.add_argument("--editor",type=Path)
     parser.add_argument("--bindings-refreshed",action="store_true",help=argparse.SUPPRESS)
@@ -360,7 +372,9 @@ def main():
         msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
         if not args.bindings_refreshed:
             refresh_bindings(project,args.editor)
-        export(project,args.scene)
+        if args.effects&8 and not args.effects&4:
+            parser.error("Radiance cascades require GI")
+        export(project,args.scene,args.quality,args.effects)
 
 
 if __name__=="__main__":

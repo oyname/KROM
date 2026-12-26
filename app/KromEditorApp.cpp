@@ -2649,6 +2649,8 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
             if (!bindings.ok) { ReportScriptBuildError(bindings.message); return false; }
             const auto project = m_projectRoot;
             engine::app::build::ProcessCommand command{python, {"-u", PathToUtf8(script), PathToUtf8(project), "--bindings-refreshed"}, root};
+            if (m_editorFrameCtx->webQuality)
+                command.arguments.insert(command.arguments.end(), {"--quality", "--effects", std::to_string(m_editorFrameCtx->webEffects)});
             if (preview)
                 command.arguments.insert(command.arguments.end(), {"--scene", m_currentSceneName});
             return StartBuildJob("WebGPU", {command}, [this, preview, project, script, python, root](bool ok) {

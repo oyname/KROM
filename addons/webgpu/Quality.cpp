@@ -503,9 +503,11 @@ struct Quality
     {
         int settings = EM_ASM_INT({
             const q = new URLSearchParams(location.search);
-            if(q.get('quality') !== '1') return -1;
-            return (Number(q.get('effects') ?? '3') & 7) | ((Number(q.get('debug')) & 31)<<3)
-                | (q.get('cascades') === '1' ? 256 : 0);
+            const profile=Module.kromWebProfile ?? -1;
+            if(q.has('quality') ? q.get('quality') !== '1' : profile<0) return -1;
+            const selected=Number(q.get('effects') ?? (profile<0 ? 3 : profile));
+            const split=q.has('cascades') ? q.get('cascades') === '1' : (selected & 8);
+            return (selected & 7) | ((Number(q.get('debug')) & 31)<<3) | (split ? 256 : 0);
         });
         if (settings < 0) return;
         mask = settings & 7;

@@ -3434,6 +3434,24 @@ void DrawFileMenuBar(EditorFrameContext& ctx)
             if (ctx.exportWeb)
             {
                 const bool ready = !ctx.currentProjectName.empty() && !ctx.runtimeBuildActive && !ctx.sceneLoadActive;
+                if (ImGui::BeginMenu(Translate("menu.web_profile"),ready))
+                {
+                    if (ImGui::MenuItem(Translate("menu.web_basic"),nullptr,!ctx.webQuality))
+                        ctx.webQuality = false;
+                    if (ImGui::MenuItem(Translate("menu.web_quality"),nullptr,ctx.webQuality))
+                        ctx.webQuality = true;
+                    ImGui::Separator();
+                    auto option = [&](const char* key,int bit,bool enabled=true) {
+                        if (ImGui::MenuItem(Translate(key),nullptr,(ctx.webEffects & bit)!=0,ctx.webQuality && enabled))
+                            ctx.webEffects ^= bit;
+                    };
+                    option("menu.web_shadows",1);
+                    option("menu.web_ssr",2);
+                    option("menu.web_gi",4);
+                    option("menu.web_cascades",8,(ctx.webEffects & 4)!=0);
+                    if (!(ctx.webEffects & 4)) ctx.webEffects &= ~8;
+                    ImGui::EndMenu();
+                }
                 requestWebPreview = ImGui::MenuItem(Translate("menu.web_preview"), nullptr, false, ready);
                 requestWebExport = ImGui::MenuItem(Translate("menu.web_export"), nullptr, false, ready);
             }

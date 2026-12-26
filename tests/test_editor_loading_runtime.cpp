@@ -62,6 +62,7 @@ struct EditorLoadingSmokeTest final : IAppScene
     std::string switchProject;
     int switches = 0;
     bool webPreview = false;
+    bool webQuality = false;
     bool webStarted = false;
     bool sdkFlow = false;
     int sdkStep = 0;
@@ -3861,6 +3862,8 @@ struct EditorLoadingSmokeTest final : IAppScene
                 }
                 if (++readyFrames < 5) return true;
                 webStarted = true;
+                app.m_editorFrameCtx->webQuality = webQuality;
+                if (webQuality) app.m_editorFrameCtx->webEffects = 15;
                 Check(app.m_editorFrameCtx->exportWeb && app.m_editorFrameCtx->exportWeb(webPreview),
                       "start WebGPU export through editor build job");
                 if (!failures) return true;
@@ -3870,6 +3873,16 @@ struct EditorLoadingSmokeTest final : IAppScene
             Check(PathFromUtf8(app.m_editorFrameCtx->lastFileMessage) == dir, "editor completed WebGPU build");
             for (const char* file : {"index.html", "krom.js", "krom.wasm", "krom.data", "manifest.json"})
                 Check(std::filesystem::is_regular_file(dir / file), file);
+            if (webQuality)
+            {
+                std::ifstream input(dir / "index.html");
+                std::string html{std::istreambuf_iterator<char>(input),{}};
+                Check(html.find("kromWebProfile:15,") != std::string::npos, "quality selection embedded in player");
+                std::ifstream manifest(dir / "manifest.json");
+                std::string json{std::istreambuf_iterator<char>(manifest),{}};
+                Check(json.find("\"profile\": \"WebGPU quality\"") != std::string::npos &&
+                      json.find("\"effects\": 15") != std::string::npos,"quality mask in manifest");
+            }
             context.renderLoop.GetWindow()->RequestClose();
             return true;
         }
@@ -4506,9 +4519,11 @@ int main(int argc, char** argv)
         test.externalExportOnly = std::string_view(argv[1]) == "--external-export-only";
         test.externalProjectExport = std::string_view(argv[1]) == "--external-project-export" || test.externalExportOnly;
     }
-    if (argc == 3 && (std::string_view(argv[1]) == "--web-export" || std::string_view(argv[1]) == "--web-preview"))
+    if ((argc == 3 || (argc == 4 && std::string_view(argv[3]) == "--quality")) &&
+        (std::string_view(argv[1]) == "--web-export" || std::string_view(argv[1]) == "--web-preview"))
     {
         test.webExport = true;
+        test.webQuality = argc == 4;
         test.webPreview = std::string_view(argv[1]) == "--web-preview";
         test.perfProject = argv[2];
     }
