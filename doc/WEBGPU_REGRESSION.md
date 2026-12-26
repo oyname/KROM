@@ -41,9 +41,31 @@ Start mit vorhandenem Shader-Cache waren die Flächen wieder da. Die
 Ursache ist nicht isoliert. Die Tabelle verwendet die wiederholten DX11-Läufe
 mit identischer Auflösung und gefülltem Cache.
 
-In den kurzen Vergleichsfolgen kein eindeutiger neuer Helligkeitssprung.
-Die Kennzahl allein schließt lokales Flimmern nicht aus. Offene Prüfungen
-umfassen längere Fahrten mit Halt ohne Rücksprung, einen durchgehend
-gleichmäßigen Boden statt des strukturierten Bodens in „Room 2“,
-spiegelnde Materialien und den DX11-Kaltstart. Keine Freigabe für
-Änderungen an GI oder anderen Desktop-Effekten aus diesem Test ableiten.
+## Kontrolllauf mit Shaderstatus und gleichmäßigen Flächen
+
+Für den aussagekräftigeren zweiten Vergleich in der Testkopie
+`Materials/Material_Boden.mat` durch `Materials/Weiss.mat` ersetzt. Vor der
+ersten Aufnahme dreimal über je zwölf Frames und danach nochmals über 80
+Frames mit `frame_stats` geprüft, dass `shadersCompiling` falsch ist.
+Diese Abfrage berücksichtigt die offenen Varianten des ShaderRuntime und
+die Schattenmaske. Bei weiteren Aufnahmen immer diesen Status abwarten.
+Eine feste Wartezeit kann insbesondere bei DX11 zu kurz sein.
+Für die Stillstandsfolge nach der Drehung den Endwinkel −542,572° gesetzt.
+
+| Folge | Vulkan vorher | Vulkan danach | DX11 vorher | DX11 danach |
+|---|---:|---:|---:|---:|
+| Ruhe | 0,057 | 0,057 | 0,038 | 0,037 |
+| Drehung | 1,678 | 0,961 | 0,957 | 0,966 |
+| Am Endwinkel | 0,122 | 0,106 | 0,043 | 0,049 |
+| Bewegter Würfel | 3,622 | 2,429 | 2,448 | 2,462 |
+
+Der zuvor fehlende Würfel und die Bodenflächen waren bei abgeschlossener
+Kompilierung vorhanden. Für den ersten DX11-Lauf liegt keine Statusprobe
+vor. Daraus lässt sich kein dauerhafter Darstellungsfehler ableiten.
+Die Bewegungsspitzen sind keine Qualitätsrangfolge. In der Vulkan-Referenz
+zeigt das Raster ungleichmäßige Schritte des Würfels. In den kurzen Folgen
+kein eindeutiger neuer Helligkeitssprung. Der Mittelwert allein schließt
+lokales Flimmern nicht aus. Längere unterbrechungsfreie Kamerafahrten,
+spiegelnde Materialien und ein erneuter DX11-Kaltstart mit protokolliertem
+Shaderstatus bleiben offen. Keine Freigabe für Änderungen an GI oder
+anderen Desktop-Effekten aus diesem Test ableiten.
