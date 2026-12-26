@@ -69,3 +69,9 @@ lokales Flimmern nicht aus. Längere unterbrechungsfreie Kamerafahrten,
 spiegelnde Materialien und ein erneuter DX11-Kaltstart mit protokolliertem
 Shaderstatus bleiben offen. Keine Freigabe für Änderungen an GI oder
 anderen Desktop-Effekten aus diesem Test ableiten.
+
+Der erneute Test beider Editor-Builds mit WebBounce ergab bei erneut
+bestätigtem Shaderstatus für Ruhe, Drehung, Endwinkel und Würfel dieselbe
+Größenordnung. Unter Vulkan lagen die Maxima bei 0,058 / 1,664 / 0,110 /
+3,631, unter DX11 bei 0,021 / 0,962 / 0,057 / 2,425. Die Referenz und die
+Auflösung blieben gleich. Die Bewegungsspitzen schwanken zwischen Läufen.

@@ -1,6 +1,9 @@
 # WebGPU in KROM
 
-Planungsstand 26.12.2026, Codebasis `f9f371c`. Alle Arbeitspakete sind offen.
+Planungsstand 26.12.2026, Codebasis `f9f371c`. Die Aufgaben unten beschreiben
+den ursprünglichen Zielumfang. Für die tatsächlich gebaute Beta gelten die
+[Testanleitung und Funktionsgrenzen](WEBGPU.md) sowie der
+[Bildvergleich der Desktop-Editoren](WEBGPU_REGRESSION.md).
 Neue Datei-, Options- und Targetnamen sind Vorschläge. Die Häkchen erst nach der
 jeweiligen Abnahme setzen und den getesteten Stand am Ende eintragen.
 
@@ -328,3 +331,5 @@ die dokumentierte Ersatzdarstellung oder der Export meldet die Voraussetzung.
 | Stand | Geprüft | Offen |
 |---|---|---|
 | `f9f371c` · Planung | Schnittstellen, Build, Export und Chrome-Bericht gesichtet | Pakete 1–7, alle Builds, Geräte- und Bildfolgenprüfungen. Vorhandene Bildartefakte noch nicht erhoben. |
+| `ca721e4` und `37bd179` · erste Integration | Native und Browser-Tests, texturierte Geometrie, Sprite-Animation, WebOrbit mit statischen C++-Skripten, Export über Editor und CLI | WebGPU hat ein eigenes reduziertes Profil. Allgemeine Materialkonvertierung und Test auf einem echten Telefon stehen aus. |
+| WebBounce · Ausbau | Jolt, UI, Text, Klickton, Spielstand nach Neuladen und Eingabe in Chrome geprüft. Wiederholung des Desktop-Vergleichs nach abgeschlossener Shaderkompilierung. | Fortgeschrittene Desktop-Pässe, komplexe Projekte, Gerätevergleich und Freigabe über die Windows-Testumgebung hinaus bleiben offen. |
