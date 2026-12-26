@@ -180,6 +180,23 @@ void TestQuad(test::TestContext& ctx)
     CHECK(ctx, Near(quad.frame.u0, 1.f) && Near(quad.frame.u1, 0.f));
 }
 
+void TestMirroredPlacement(test::TestContext& ctx)
+{
+    for (float angle : {0.f, 37.f, 180.f})
+        for (float sx : {-2.f, 2.f})
+            for (float sy : {-3.f, 3.f})
+            {
+                const auto matrix = math::Mat4::TRS({2.f, -1.f, 0.f},
+                    math::Quat::FromAxisAngleDeg({0.f, 0.f, 1.f}, angle), {sx, sy, 1.f});
+                const auto expected = matrix.TransformPoint({1.f, 0.5f, 0.f});
+                const auto placement = SpritePlacement(matrix);
+                const auto actual = placement.Apply({1.f, 0.5f});
+                CHECK(ctx, Near(actual.x, expected.x) && Near(actual.y, expected.y));
+                const auto local = placement.Inverse({expected.x, expected.y});
+                CHECK(ctx, Near(local.x, 1.f) && Near(local.y, 0.5f));
+            }
+}
+
 void TestSortAndBatch(test::TestContext& ctx)
 {
     ecs::ComponentMetaRegistry registry = MakeRegistry();
@@ -1030,6 +1047,134 @@ void TestTileCollisionAndAnimation(test::TestContext& ctx)
     CHECK(ctx, list.vertices.size() == 36u && Near(list.vertices[35].v, 1.f, 1e-3f) && Near(list.vertices[35].u, 0.25f, 1e-3f));
 }
 
+void TestInvalidTiles(test::TestContext& ctx)
+{
+    auto registry = MakeRegistry();
+    ecs::World world(registry);
+    const EntityID id = AddTilemap(world);
+    world.Add<Collider2DComponent>(id);
+    world.Add<ShadowCaster2DComponent>(id);
+    auto& map = *world.Get<TilemapComponent>(id);
+    map.tiles.assign(12u, kTileEmpty);
+    map.Set(0u, 0u, 8);
+    const SpritePictureLookup lookup = [](const std::string& path) {
+        auto picture = TestLookup()(path);
+        if (picture)
+        {
+            EditTileInfo(picture->sheet, 8u).animation = {0u};
+            EditTileInfo(picture->sheet, 1u).animation = {99u};
+        }
+        return picture;
+    };
+    Sprite2DScriptService service;
+    service.SetWorld(&world);
+    service.SetCollision(nullptr, lookup);
+    SpriteDrawList list;
+    SpriteBuildOptions options;
+    options.time = 1.f;
+    BuildSpriteDrawList(world, SpriteLayers{}, lookup, options, list);
+    CHECK(ctx, list.vertices.empty() && !service.IsTileSolid(id, 0u, 0u));
+    CHECK(ctx, QueryPoint2D(world, {0.08f, -0.08f}, lookup).empty());
+    CHECK(ctx, !HasShadowCaster2D(world, lookup));
+    map.Set(0u, 0u, 1);
+    BuildSpriteDrawList(world, SpriteLayers{}, lookup, options, list);
+    CHECK(ctx, list.vertices.size() == 6u && Near(list.vertices.front().u, 0.25f));
+    CHECK(ctx, service.IsTileSolid(id, 0u, 0u) && HasShadowCaster2D(world, lookup));
+    map.tileset = "missing.png";
+    CHECK(ctx, !service.IsTileSolid(id, 0u, 0u) && !HasShadowCaster2D(world, lookup));
+}
+
+void TestSnappedShadows(test::TestContext& ctx)
+{
+    auto registry = MakeRegistry();
+    ecs::World world(registry);
+    const auto box = AddSprite(world, "box.png", {2.004f, 0.003f, 0.f});
+    world.Add<ShadowCaster2DComponent>(box);
+    const auto lamp = AddLight(world, Light2DType::Point, {}, 5.f);
+    world.Get<Light2DComponent>(lamp)->shadows = true;
+    SpriteDrawList list;
+    SpriteBuildOptions options;
+    options.snapUnit = 0.01f;
+    BuildSpriteDrawList(world, SpriteLayers{}, TestLookup(), options, list);
+    CHECK(ctx, !list.vertices.empty() && list.shadowSegments.size() == 1u &&
+               Near(list.shadowSegments.front().a.x, list.vertices.front().position.x) &&
+               Near(list.shadowSegments.front().a.y, list.vertices.front().position.y));
+    std::vector<WorldShape2D> physics;
+    CHECK(ctx, BuildWorldShapes2D(world, box, TestLookup(), physics) && Near(physics.front().center.x, 2.004f));
+    Collider2DShape circle;
+    circle.type = Collider2DShapeType::Circle;
+    world.Add<Collider2DComponent>(box).shapes.push_back(circle);
+    BuildSpriteDrawList(world, SpriteLayers{}, TestLookup(), options, list);
+    const auto before = list.shadowSegments;
+    world.Get<WorldTransformComponent>(box)->matrix = math::Mat4::Translation({1.996f, -0.003f, 0.f});
+    BuildSpriteDrawList(world, SpriteLayers{}, TestLookup(), options, list);
+    CHECK(ctx, !before.empty() && before.size() == list.shadowSegments.size());
+    for (size_t i = 0; i < std::min(before.size(), list.shadowSegments.size()); ++i)
+        CHECK(ctx, (before[i].a - list.shadowSegments[i].a).LengthSq() == 0.f &&
+                   (before[i].b - list.shadowSegments[i].b).LengthSq() == 0.f);
+}
+
+void TestPixelShadows(test::TestContext& ctx)
+{
+    auto registry = MakeRegistry();
+    ecs::World world(registry);
+    const auto box = AddSprite(world, "alpha.sprite", {0.f, 0.f, 0.f});
+    world.Add<ShadowCaster2DComponent>(box);
+    Collider2DShape pixel;
+    pixel.type = Collider2DShapeType::Pixel;
+    world.Add<Collider2DComponent>(box).shapes.push_back(pixel);
+    // Two 4x4 frames. The first is empty. The second has a gap between two strips.
+    SpritePicture picture;
+    picture.width = 8u;
+    picture.height = picture.sheet.frameWidth = picture.sheet.frameHeight = 4u;
+    picture.sheet.pixelsPerUnit = 1.f;
+    picture.sheet.image = "alpha.png";
+    std::array<uint8_t, 8 * 4 * 4> rgba{};
+    for (int y : {0, 2, 3})
+        for (int x : {4, 5})
+            rgba[4 * (y * 8 + x) + 3] = 255u;
+    picture.mask = std::make_shared<SpriteAlphaMask>(BuildSpriteAlphaMask(8u, 4u, rgba.data()));
+    const SpritePictureLookup lookup = [&](const std::string&) { return picture; };
+    CHECK(ctx, !HasShadowCaster2D(world, lookup));
+    world.Get<SpriteComponent>(box)->frame = 1u;
+    const auto blocked = [&](math::Vec2 light, math::Vec2 point) {
+        auto casters = CollectShadowCasters2D(world, lookup);
+        std::vector<SpriteShadowSegment> edges;
+        AppendShadowSegments2D(casters, light, 20.f, edges);
+        return ShadowBlocked2D(edges, point, light);
+    };
+    CHECK(ctx, HasShadowCaster2D(world, lookup));
+    CHECK(ctx, !blocked({-4.f, 0.5f}, {4.f, 0.5f}));
+    CHECK(ctx, blocked({-4.f, 1.5f}, {4.f, 1.5f}));
+    CHECK(ctx, !blocked({1.f, 4.f}, {1.f, -4.f}));
+    world.Get<SpriteComponent>(box)->flipX = true;
+    world.Get<SpriteComponent>(box)->flipY = true;
+    CHECK(ctx, blocked({1.f, 4.f}, {1.f, -4.f}));
+    CHECK(ctx, !blocked({4.f, -0.5f}, {-4.f, -0.5f}));
+    world.Get<WorldTransformComponent>(box)->matrix = math::Mat4::Scaling({-1.f, 1.f, 1.f});
+    CHECK(ctx, blocked({-1.f, 4.f}, {-1.f, 1.f}));  // ray ends inside the mirrored strip
+    CHECK(ctx, !blocked({1.f, 4.f}, {1.f, -4.f}));
+}
+
+void TestCasterEligibility(test::TestContext& ctx)
+{
+    auto registry = MakeRegistry();
+    ecs::World world(registry);
+    const auto parent = world.CreateEntity();
+    const auto box = world.CreateEntity();
+    world.Add<WorldTransformComponent>(box).matrix = math::Mat4::Identity();
+    world.Add<ParentComponent>(box).parent = parent;
+    world.Add<ShadowCaster2DComponent>(box);
+    CHECK(ctx, !HasShadowCaster2D(world, TestLookup()));
+    world.Add<Collider2DComponent>(box).shapes.emplace_back();
+    CHECK(ctx, HasShadowCaster2D(world, TestLookup()));
+    world.Add<ActiveComponent>(parent).active = false;
+    CHECK(ctx, !HasShadowCaster2D(world, TestLookup()) && CollectShadowCasters2D(world, TestLookup()).empty());
+    world.Get<ActiveComponent>(parent)->active = true;
+    world.Get<ShadowCaster2DComponent>(box)->enabled = false;
+    CHECK(ctx, !HasShadowCaster2D(world, TestLookup()));
+}
+
 void TestShadows(test::TestContext& ctx)
 {
     ecs::ComponentMetaRegistry registry = MakeRegistry();
@@ -1083,12 +1228,9 @@ void TestShadows(test::TestContext& ctx)
     {
         ShadowCaster2D caster;
         caster.id = i + 1u;
-        WorldShape2D shape;
         const float x = 1.f + 0.01f * static_cast<float>(i);
-        shape.points = {{x, -0.1f}, {x + 0.005f, -0.1f}, {x + 0.005f, 0.1f}, {x, 0.1f}};
-        shape.bounds = {{x, -0.1f}, {x + 0.005f, 0.1f}};
-        caster.shapes.push_back(shape);
-        caster.bounds = shape.bounds;
+        caster.edges.push_back({{x, 0.1f}, {x, -0.1f}});
+        caster.bounds = {{x, -0.1f}, {x, 0.1f}};
         casters.push_back(caster);
     }
     std::vector<SpriteShadowSegment> segments;
@@ -1156,6 +1298,7 @@ int RunSprite2DTests()
         .Add("Sprite sheet frames", TestSheetFrames)
         .Add("Sprite sheet JSON round trip", TestSheetJson)
         .Add("Sprite quad, pivot, pixel snap and flip", TestQuad)
+        .Add("Mirrored placement and inverse follow both scale signs and rotation", TestMirroredPlacement)
         .Add("Sprites sort by layer, Y and order and batch by texture", TestSortAndBatch)
         .Add("2D camera stretch modes and coordinates", TestCameraMath)
         .Add("Sprite and 2D camera serialization round trip", TestSerialization)
@@ -1173,6 +1316,10 @@ int RunSprite2DTests()
         .Add("Tile set: passable and animated tiles, terrains and their JSON", TestTileInfos)
         .Add("Tile tools: rectangle, flood fill and auto-tile terrains", TestTileTools)
         .Add("Passable tiles leave the collision, animated tiles change frames", TestTileCollisionAndAnimation)
+        .Add("Invalid tiles cannot create invisible collisions or shadows", TestInvalidTiles)
+        .Add("Shadow edges snap with sprites while physics stays continuous", TestSnappedShadows)
+        .Add("Pixel shadows follow frame masks, gaps and flips", TestPixelShadows)
+        .Add("Inspector and renderer require active casters with usable shapes", TestCasterEligibility)
         .Add("2D shadows: light-facing edges, own picture, reach and limit", TestShadows)
         .Add("Shadow fields round trip and script tile and shadow calls", TestShadowSerializationAndScripts);
     return suite.Run();

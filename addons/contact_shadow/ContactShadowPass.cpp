@@ -127,6 +127,17 @@ struct GpuLightData
     float4 params;
 };
 
+// Keep local data separate from other feature slots. FXC can lower dynamic
+// float4 indexing to multiply-adds, flushing bit-cast small IDs to zero.
+struct LocalContact
+{
+    float4 positionRange;
+    float4 directionOuter;
+    uint indexPlusOne;
+    float weight;
+    float2 pad;
+};
+
 cbuffer PerFrame : register(b0)
 {
     float4x4     viewMatrix;
@@ -159,7 +170,8 @@ cbuffer PerFrame : register(b0)
     uint         shadowLightCount;
     uint         shadowViewCount;
     float2       _shadowArrayPad;
-    float4       featureParams[9]; // add-on parameter blocks (FrameConstants::featureParams)
+    float4       featureParams[9];
+    LocalContact localContacts[5]; // featureParams slots 9..23
 };
 
 // Contact shadow block (krom-contact-shadow, featureParams slots 3 and 4,
@@ -170,10 +182,23 @@ cbuffer PerFrame : register(b0)
 #define csThickness         (featureParams[4].y)
 #define csIntensity         (featureParams[4].z)
 #define csSteps             (asuint(featureParams[4].w))
+
+// Three UNORM8 values are an exactly representable integer in an FP32 channel.
+// Only point loads are valid. Unpack before the depth-aware filter.
+float PackContacts(float3 visibility)
+{
+    const uint3 q = uint3(saturate(visibility) * 255.f + 0.5f);
+    return float(q.x | (q.y << 8u) | (q.z << 16u));
+}
+float3 UnpackContacts(float encoded)
+{
+    const uint bits = uint(encoded);
+    return float3(uint3(bits, bits >> 8u, bits >> 16u) & 255u) / 255.f;
+}
 )";
 
-// Ray march from the visible surface towards the main light through the depth of
-// this frame's prepass. Output: x = visibility (1 = lit), y = linear depth for the blur.
+// Trace from each visible surface towards the selected lights. Raw output:
+// sun visibility, linear depth, three packed local masks, two packed local masks.
 // KROM_CONTACT_SHADOW_BVH adds the scene BVH ray (ContactShadowMode Hybrid / Ray).
 static const std::string kTracePsHlsl = std::string(kPerFramePrefixHlsl) + R"(
 #ifdef KROM_CONTACT_SHADOW_BVH
@@ -291,43 +316,15 @@ float InterleavedGradientNoise(float2 pixel)
     return frac(52.9829189f * frac(dot(pixel, float2(0.06711056f, 0.00583715f))));
 }
 
-float2 main(PSInput IN) : SV_TARGET
+float ContactVisibility(float3 P, float3 Ng, float3 L, float z, float rayLen,
+                        float distanceFade, int2 pixel)
 {
-#ifdef KROM_CONTACT_SHADOW_MSAA
-    uint w, h, samples;
-    uSceneDepth.GetDimensions(w, h, samples);
-#else
-    uint w, h;
-    uSceneDepth.GetDimensions(w, h);
-#endif
-    gSize = int2(w, h);
-
-    const int2   pixel = int2(IN.pos.xy);
-    const float  depth = LoadDepth(pixel);
-    const float2 size  = float2(gSize);
-    const float3 P = WorldPosition((float2(pixel) + 0.5f) / size, depth);
-    // Face normal from the depth, before any branch (derivatives need the whole quad).
-    float3 Ng = cross(ddy(P), ddx(P));
-    const float ngLen = length(Ng);
-    Ng = (ngLen > 1e-12f) ? Ng / ngLen : float3(0.0f, 1.0f, 0.0f);
-    if (dot(Ng, cameraPositionWS.xyz - P) < 0.0f)
-        Ng = -Ng;
-
-    if (depth <= 0.0f)   // sky (reversed depth: far = 0)
-        return float2(1.0f, farPlane);
-
-    const float  z = LinearDepth(P);
-    const float  distanceFade = saturate((kFadeEnd - z) / (kFadeEnd - kFadeStart));
-    if (csLightIndexPlusOne == 0u || distanceFade <= 0.0f || csIntensity <= 0.0f)
-        return float2(1.0f, z);
-
-    const float3 L        = normalize(csLightDirWS);
+    const float2 size = float2(gSize);
     // Surfaces facing away from the light get no direct light anyway (NoL); a ray from
     // them would run into their own object.
     if (dot(Ng, L) <= 0.02f)
-        return float2(1.0f, z);
+        return 1.0f;
     const uint   steps    = clamp(csSteps, 4u, 32u);
-    const float  rayLen   = max(csLength, 1e-3f);
     const float  stepLen  = rayLen / float(steps);
     const float  thickness = max(csThickness, 1e-4f);
     // Depth tolerance against self-shadowing from depth precision; grows with distance.
@@ -406,40 +403,119 @@ float2 main(PSInput IN) : SV_TARGET
     // Surfaces almost parallel to the light: fade out instead of a hard seam.
     occlusion *= saturate((dot(Ng, L) - 0.02f) * 8.0f);
 
-    return float2(1.0f - saturate(csIntensity) * occlusion * distanceFade, z);
+    return 1.0f - saturate(csIntensity) * occlusion * distanceFade;
+}
+
+float4 main(PSInput IN) : SV_TARGET
+{
+#ifdef KROM_CONTACT_SHADOW_MSAA
+    uint w, h, samples;
+    uSceneDepth.GetDimensions(w, h, samples);
+#else
+    uint w, h;
+    uSceneDepth.GetDimensions(w, h);
+#endif
+    gSize = int2(w, h);
+
+    const int2   pixel = int2(IN.pos.xy);
+    const float  depth = LoadDepth(pixel);
+    const float2 size  = float2(gSize);
+    const float3 P = WorldPosition((float2(pixel) + 0.5f) / size, depth);
+    // Face normal from the depth, before any branch (derivatives need the whole quad).
+    float3 Ng = cross(ddy(P), ddx(P));
+    const float ngLen = length(Ng);
+    Ng = (ngLen > 1e-12f) ? Ng / ngLen : float3(0.0f, 1.0f, 0.0f);
+    if (dot(Ng, cameraPositionWS.xyz - P) < 0.0f)
+        Ng = -Ng;
+
+    const float z = depth <= 0.0f ? farPlane : LinearDepth(P);
+    const float distanceFade = saturate((kFadeEnd - z) / (kFadeEnd - kFadeStart));
+    float sun = 1.0f;
+    float local[5] = {1.f, 1.f, 1.f, 1.f, 1.f};
+    if (depth > 0.0f && distanceFade > 0.0f && csIntensity > 0.0f)
+    {
+        const float rayLen = max(csLength, 1e-3f);
+        [loop] for (uint slot = 0u; slot < 6u; ++slot)
+        {
+            float3 L;
+            float weight = distanceFade;
+            float maxRay = rayLen;
+            if (slot == 0u)
+            {
+                if (csLightIndexPlusOne == 0u)
+                    continue;
+                L = normalize(csLightDirWS);
+            }
+            else
+            {
+                const LocalContact light = localContacts[slot - 1u];
+                if (light.weight <= 0.f)
+                    break;
+                const float4 pos = light.positionRange;
+                const float4 cone = light.directionOuter;
+                const float3 toLight = pos.xyz - P;
+                const float dist = length(toLight);
+                if (dist >= pos.w || dist <= 1e-4f)
+                    continue;
+                L = toLight / dist;
+                if (dot(-L, cone.xyz) < cone.w)
+                    continue;
+                maxRay = min(rayLen, dist);
+                weight *= light.weight;
+            }
+            const float visibility = ContactVisibility(P, Ng, L, z, maxRay, weight, pixel);
+            if (slot == 0u)
+                sun = visibility;
+            else
+                local[slot - 1u] = visibility;
+        }
+    }
+    return float4(sun, z, PackContacts(float3(local[0], local[1], local[2])),
+                          PackContacts(float3(local[3], local[4], 1.f)));
 }
 )";
 
 // 3x3 depth-aware blur against the step noise of the trace.
 static const std::string kBlurPsHlsl = std::string(kPerFramePrefixHlsl) + R"(
-Texture2D<float2> uRaw : register(t8);
+Texture2D<float4> uRaw : register(t8);
 
 struct PSInput { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 
-float main(PSInput IN) : SV_TARGET
+float2 main(PSInput IN) : SV_TARGET
 {
     uint w, h;
     uRaw.GetDimensions(w, h);
     const int2   size   = int2(w, h);
     const int2   pixel  = int2(IN.pos.xy);
-    const float2 center = uRaw.Load(int3(pixel, 0));
+    const float4 center = uRaw.Load(int3(pixel, 0));
     const float  sigma  = max(center.y * 0.03f, 0.02f);
 
     float sum = 0.0f;
+    float3 first = 0.f;
+    float3 last = 0.f;
+    const bool hasLocals = localContacts[0].weight > 0.f;
     float wsum = 0.0f;
     [unroll] for (int y = -1; y <= 1; ++y)
     {
         [unroll] for (int x = -1; x <= 1; ++x)
         {
             const int2   p = clamp(pixel + int2(x, y), int2(0, 0), size - 1);
-            const float2 s = uRaw.Load(int3(p, 0));
+            const float4 s = uRaw.Load(int3(p, 0));
             const float  d = (s.y - center.y) / sigma;
             const float  wgt = exp(-d * d) * ((x == 0 && y == 0) ? 2.0f : 1.0f);
             sum  += s.x * wgt;
+            if (hasLocals)
+            {
+                first += UnpackContacts(s.z) * wgt;
+                last += UnpackContacts(s.w) * wgt;
+            }
             wsum += wgt;
         }
     }
-    return (wsum > 1e-5f) ? sum / wsum : center.x;
+    // The centre always contributes weight 2. Store sun and locals 0..4 in order.
+    float3 a = hasLocals ? first / wsum : 1.f;
+    float3 b = hasLocals ? last / wsum : 1.f;
+    return float2(PackContacts(float3(sum / wsum, a.xy)), PackContacts(float3(a.z, b.xy)));
 }
 )";
 
@@ -528,9 +604,9 @@ bool InitializeContactShadowResources(IDevice& device, ContactShadowGpuResources
         return false;
     }
 
-    res.pipelineTrace   = MakeFullscreenPipeline(device, res.vsFullscreen, res.psTrace,   Format::RG16_FLOAT, "ContactShadowTrace");
-    res.pipelineTraceMS = MakeFullscreenPipeline(device, res.vsFullscreen, res.psTraceMS, Format::RG16_FLOAT, "ContactShadowTraceMS");
-    res.pipelineBlur    = MakeFullscreenPipeline(device, res.vsFullscreen, res.psBlur,    Format::R8_UNORM,   "ContactShadowBlur");
+    res.pipelineTrace   = MakeFullscreenPipeline(device, res.vsFullscreen, res.psTrace,   Format::RGBA32_FLOAT, "ContactShadowTrace");
+    res.pipelineTraceMS = MakeFullscreenPipeline(device, res.vsFullscreen, res.psTraceMS, Format::RGBA32_FLOAT, "ContactShadowTraceMS");
+    res.pipelineBlur    = MakeFullscreenPipeline(device, res.vsFullscreen, res.psBlur,    Format::RG32_FLOAT,   "ContactShadowBlur");
     if (!res.pipelineTrace.IsValid() || !res.pipelineTraceMS.IsValid() || !res.pipelineBlur.IsValid())
     {
         Debug::LogError("ContactShadowPass: pipeline creation failed");
@@ -551,7 +627,7 @@ bool InitializeContactShadowResources(IDevice& device, ContactShadowGpuResources
             res.psTraceBvh[i] = CompileShader(device, target, assets::ShaderStage::Fragment, sources[i].c_str(), kBvhNames[i]);
             if (res.psTraceBvh[i].IsValid())
                 res.pipelineTraceBvh[i] = MakeFullscreenPipeline(device, res.vsFullscreen, res.psTraceBvh[i],
-                                                                 Format::RG16_FLOAT, kBvhNames[i]);
+                                                                 Format::RGBA32_FLOAT, kBvhNames[i]);
             ok = res.pipelineTraceBvh[i].IsValid();
         }
         res.passConstants.resize(kPassConstantCopies);
@@ -630,8 +706,8 @@ void ContactShadowPass::BuildPass(const PassBuildContext& ctx) const
     const uint32_t w = ctx.frame.viewportWidth;
     const uint32_t h = ctx.frame.viewportHeight;
     const bool msaa = ctx.frame.msaaSamples > 1u;
-    ctx.recipe.resources.push_back(FrameRecipeResourceDesc{ std::string(kResContactShadowRaw),    false, w, h, Format::RG16_FLOAT, RGResourceKind::ColorTexture });
-    ctx.recipe.resources.push_back(FrameRecipeResourceDesc{ std::string(kResContactShadowOutput), false, w, h, Format::R8_UNORM,   RGResourceKind::ColorTexture });
+    ctx.recipe.resources.push_back(FrameRecipeResourceDesc{ std::string(kResContactShadowRaw),    false, w, h, Format::RGBA32_FLOAT, RGResourceKind::ColorTexture });
+    ctx.recipe.resources.push_back(FrameRecipeResourceDesc{ std::string(kResContactShadowOutput), false, w, h, Format::RG32_FLOAT,   RGResourceKind::ColorTexture });
 
     {
         FrameRecipePassDesc pass{};

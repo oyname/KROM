@@ -7,7 +7,7 @@ alphaMode mask
 alphaCutoff 0
 baseColorFactor 1 1 1 1
 emissiveFactor 0 0 0
-metallicFactor 0.400000006
+metallicFactor 0.100000001
 roughnessFactor 0.800000012
 specularFactor 0
 normalScale 0

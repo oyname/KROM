@@ -23,13 +23,16 @@ struct ShadowCaster2D
     EntityID entity;
     uint32_t id = 0u;              // 1 ..., in entity order
     bool selfShadow = false;
-    std::vector<WorldShape2D> shapes;
+    // Directed boundaries with solid material on the left, shared by all lights.
+    struct Edge { math::Vec2 a, b; };
+    std::vector<Edge> edges;
     Aabb2D bounds;
 };
 
-// The enabled casters of the world with their shapes in the world.
+// The inspector uses the same eligibility and geometry checks as drawing.
+[[nodiscard]] bool HasShadowCaster2D(const ecs::World& world, const SpritePictureLookup& lookup);
 [[nodiscard]] std::vector<ShadowCaster2D> CollectShadowCasters2D(const ecs::World& world,
-                                                                 const SpritePictureLookup& lookup);
+                                                               const SpritePictureLookup& lookup, float snapUnit = 0.f);
 // Appends the edges of the casters that face a light at position and lie in its
 // radius, nearest first, until out holds maxTotal. Returns how many were added.
 uint32_t AppendShadowSegments2D(std::span<const ShadowCaster2D> casters, const math::Vec2& light, float radius,

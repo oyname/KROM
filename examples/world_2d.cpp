@@ -28,6 +28,8 @@ constexpr int kHeight = 240;
 constexpr int kTile = 16;
 constexpr int kColumns = kWidth / kTile;
 constexpr int kRows = kHeight / kTile;
+constexpr float kBallScale = 0.5f;
+constexpr float BallRadius(int frame) { return 8.f + 2.f * static_cast<float>(frame); }
 
 enum Tile { Grass = 0, Dirt = 1, Stone = 2, WallBrick = 3, Wood = 4, Water = 5, Metal = 6, Crate = 7 };
 
@@ -152,9 +154,9 @@ struct World
         const LPENTITY e = Krom::CreateSprite(balls, x, 30.f, "Ball");
         const int frame = std::rand() % 4;
         Krom::SpriteFrame(e, frame);
-        Krom::ScaleSprite(e, 0.5f, 0.5f);
+        Krom::ScaleSprite(e, kBallScale, kBallScale);
         Krom::SpriteOrder(e, "World", 5);
-        Krom::SpriteColliderCircle(e, 8.f + 2.f * static_cast<float>(frame));
+        Krom::SpriteColliderCircle(e, BallRadius(frame));
         Krom::SpriteBody(e, Krom::BODY_DYNAMIC, 1.f);
         Krom::SpriteBodyMaterial(e, 0.4f, 0.5f);
         Krom::ShadowCaster(e);   // its circle blocks the lamp
@@ -253,10 +255,15 @@ struct World
             if (clock > 6.f)
             {
                 float vx = 0.f, vy = 0.f;
-                const bool resting = !balls_.empty() && Krom::SpriteGetVelocity(balls_.front(), &vx, &vy);
-                const float y = balls_.empty() ? 0.f : Krom::SpriteY(balls_.front());
-                // The first ball lies on the ground (row 13 starts at 208): not fallen through.
-                Check(resting && y > 150.f && y < 210.f, "ball on the tiles");
+                const LPENTITY ball = balls_.empty() ? NULL_LPENTITY : balls_.front();
+                const bool resting = ball.IsValid() && Krom::SpriteGetVelocity(ball, &vx, &vy) && std::abs(vy) < 1.f;
+                const float y = ball.IsValid() ? Krom::SpriteY(ball) : 0.f;
+                // Water is passable. Check the actual support just below the half-scale ball.
+                const float bottom = y + (ball.IsValid() ? kBallScale * BallRadius(Krom::GetSpriteFrame(ball)) : 0.f);
+                int column = 0, row = 0;
+                Check(resting && Krom::TileAt(level, Krom::SpriteX(ball), bottom + 1.f, &column, &row) &&
+                          Krom::IsTileSolid(level, column, row) && std::abs(bottom - row * kTile) <= 1.f,
+                      "ball on the tiles");
                 engine::Debug::Log("world_2d: demo over, %zu balls, first at y %.0f, %d failure(s)", balls_.size(), y,
                                    failures);
                 Krom::Quit();

@@ -55,6 +55,7 @@ void WriteLightingFields(serialization::JsonWriter& w, const LightComponent& c)
     w.WriteFloat("shadowCascadeLambda", c.shadowSettings.cascadeLambda);
     w.WriteFloat("shadowLightSize", c.shadowSettings.lightSize);
     w.WriteBool("contactShadows", c.shadowSettings.contactShadows);
+    w.WriteUint("contactPriority", c.shadowSettings.contactPriority);
     w.WriteUint("shadowMethod", static_cast<uint32_t>(c.shadowSettings.method));
 }
 
@@ -85,6 +86,8 @@ LightComponent ReadLightingFields(const serialization::JsonValue& v)
     if (const auto* sls = v.Get("shadowLightSize"))
         lc.shadowSettings.lightSize = std::clamp(sls->AsFloat(), kShadowLightSizeMin, kShadowLightSizeMax);
     if (const auto* cs = v.Get("contactShadows")) lc.shadowSettings.contactShadows = cs->AsBool();
+    if (const auto* cp = v.Get("contactPriority"); cp && cp->IsNumber())
+        lc.shadowSettings.contactPriority = static_cast<uint8_t>(std::min(cp->AsUint(), 3u));
     if (const auto* sm = v.Get("shadowMethod"); sm && sm->IsNumber())
         lc.shadowSettings.method = static_cast<ShadowMethod>(std::min<uint32_t>(sm->AsUint(), kShadowMethodMax));
     SanitizeShadowSettings(lc);

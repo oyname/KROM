@@ -56,6 +56,7 @@ public:
     bool Prepare(renderer::IDevice& device, const math::Mat4& viewProjection, const SpriteDrawList& list);
     // Inside the late scene pass.
     void Draw(const renderer::RGExecContext& execCtx);
+    void ClearTextures() noexcept;
     void OnDeviceShutdown() noexcept;
 
     // Texture of a picture once made (for tests and the editor); Invalid otherwise.
@@ -76,6 +77,8 @@ private:
     TextureHandle EnsureTexture(renderer::IDevice& device, const std::string& path, bool normalMap);
 
     renderer::IDevice* m_device = nullptr;
+    uint32_t m_pointSampler = 0u;
+    uint32_t m_linearSampler = 0u;
     SpriteImageLoader m_loader;
     struct ColorKey { bool use = false; uint8_t rgb[3] = {}; };
     std::unordered_map<std::string, ColorKey> m_colorKeys;

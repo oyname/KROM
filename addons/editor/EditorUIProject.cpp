@@ -1930,6 +1930,17 @@ static void DrawProjectRenderSettings(EditorFrameContext& ctx)
         if (value_ui::SliderInt(TranslateLabel("contact_shadow.steps", "Steps").c_str(), &contactSteps, 4, 32))
             rendering.contactShadowSteps = static_cast<uint32_t>(std::clamp(contactSteps, 4, 32));
         ImGui::SetItemTooltip("%s", Translate("contact_shadow.steps_tip"));
+        int localLimit = static_cast<int>(rendering.contactShadowLocalLimit);
+        if (value_ui::SliderInt(TranslateLabel("contact_shadow.local_limit", "Local lights").c_str(), &localLimit, 0, 5))
+            rendering.contactShadowLocalLimit = static_cast<uint32_t>(std::clamp(localLimit, 0, 5));
+        ImGui::SetItemTooltip("%s", Translate("contact_shadow.local_limit_tip"));
+        if (value_ui::SliderFloat(TranslateLabel("contact_shadow.local_distance", "Local distance").c_str(),
+                                  &rendering.contactShadowLocalDistance, 1.f, 200.f, "%.1f m", ImGuiSliderFlags_AlwaysClamp))
+            rendering.contactShadowLocalFadeStart = std::min(rendering.contactShadowLocalFadeStart,
+                                                             rendering.contactShadowLocalDistance);
+        value_ui::SliderFloat(TranslateLabel("contact_shadow.local_fade", "Fade start").c_str(),
+                              &rendering.contactShadowLocalFadeStart, 0.f, rendering.contactShadowLocalDistance,
+                              "%.1f m", ImGuiSliderFlags_AlwaysClamp);
         const char* contactModes[] = { Translate("contact_shadow.mode_screen"), Translate("contact_shadow.mode_hybrid"),
                                        Translate("contact_shadow.mode_ray") };
         int contactMode = static_cast<int>(std::min(rendering.contactShadowMode, 2u));

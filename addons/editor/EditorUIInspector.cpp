@@ -2263,9 +2263,7 @@ static void DrawLightSection(EditorFrameContext& ctx, EntityID entity)
 
     if (shadows)
     {
-        if (light->type == LightType::Directional)
         {
-            // Contact shadow add-on: the first directional light with this flag gets them.
             const LightComponent beforeContact = *light;
             const std::string contactKey = MakeEditHistoryKey(entity, "light.contactShadows");
             if (value_ui::Checkbox(TranslateLabel("light.contact_shadows", "Contact Shadows").c_str(),
@@ -2274,6 +2272,20 @@ static void DrawLightSection(EditorFrameContext& ctx, EntityID entity)
             if (ImGui::IsItemDeactivatedAfterEdit())
                 CommitPendingComponentEdit(ctx, contactKey);
             ImGui::SetItemTooltip("%s", Translate("light.contact_shadows_tip"));
+            if (light->type != LightType::Directional && light->shadowSettings.contactShadows)
+            {
+                const char* priorities[] = { Translate("light.contact_auto"), Translate("light.contact_low"),
+                                             Translate("light.contact_medium"), Translate("light.contact_high") };
+                int priority = light->shadowSettings.contactPriority;
+                if (value_ui::Segmented(TranslateLabel("light.contact_priority", "Contact priority").c_str(),
+                                        &priority, priorities, IM_ARRAYSIZE(priorities)))
+                {
+                    const auto key = MakeEditHistoryKey(entity, "light.contactPriority");
+                    BeginPendingComponentEdit<LightComponent>(ctx, key, "history.contact_shadows", entity);
+                    light->shadowSettings.contactPriority = static_cast<uint8_t>(priority);
+                    CommitPendingComponentEdit(ctx, key);
+                }
+            }
         }
 
         const LightComponent beforeStrength = *light;

@@ -1,16 +1,18 @@
 template pbr-lit
 doubleSided false
-castShadows false
+castShadows true
 instanced false
 transparent false
 alphaMode opaque
 alphaCutoff 0.5
-baseColorFactor 0.970588028 1 0 1
+baseColorFactor 0.902723789 1 0 1
 emissiveFactor 0 0 0
-metallicFactor 0
-roughnessFactor 0.649999976
+metallicFactor 0.5
+roughnessFactor 0.5
+specularFactor 0.5
 normalScale 1
 occlusionStrength 1
+emissiveStrength 0
 uvScale 1 1
 uvOffset 0 0
 uvProjection mesh

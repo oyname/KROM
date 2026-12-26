@@ -57,9 +57,10 @@ void PruneTileInfos(SpriteSheet& sheet)
     std::erase_if(sheet.tiles, [](const SpriteTileInfo& info) { return info.solid && info.animation.empty(); });
 }
 
-bool IsTileSolid(const SpriteSheet& sheet, int32_t tile) noexcept
+bool IsTileSolid(const SpriteSheet& sheet, int32_t tile, uint32_t available) noexcept
 {
-    if (tile < 0)
+    if (tile < 0 || static_cast<uint32_t>(tile) >= available ||
+        (sheet.frameCount && static_cast<uint32_t>(tile) >= sheet.frameCount))
         return false;
     const SpriteTileInfo* info = FindTileInfo(sheet, static_cast<uint32_t>(tile));
     return !info || info->solid;

@@ -850,7 +850,13 @@ float RcDepth(int2 pixel)
 
 float3 RcPositionFromDepth(int2 p, float depth)
 {
-    const float2 uv = (float2(p) + 0.5f) / float2(gDepthSize);
+    float2 samplePosition = float2(p) + 0.5f;
+#ifdef SC_APPLY_MSAA
+    // RcDepth reads sample 0. Using the pixel centre with that depth can
+    // put the ray origin across the adjoining surface at a room corner.
+    samplePosition += tDepth.GetSamplePosition(0);
+#endif
+    const float2 uv = samplePosition / float2(gDepthSize);
     const float4 h = mul(invViewProjMatrix, float4(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f, depth, 1.0f));
     return h.xyz / h.w;
 }

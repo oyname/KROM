@@ -68,9 +68,9 @@ struct ShadowSettings
     // world units; directional lights: tangent of the angular size. Larger =
     // softer shadows away from the contact.
     float        lightSize    = 0.1f;
-    // Screen-space contact shadows (contact shadow add-on). Only the first
-    // directional light with shadows and this flag gets them.
+    // Independent opt-out for directional, point and spot contact shadows.
     bool         contactShadows = true;
+    uint8_t      contactPriority = 0u; // local lights: auto, low, medium, high
     ShadowMethod method         = ShadowMethod::Map;   // point and spot lights only
 };
 

@@ -407,6 +407,13 @@ bool SpriteRenderer::Prepare(renderer::IDevice& device, const math::Mat4& viewPr
     {
         OnDeviceShutdown();
         m_device = &device;
+        // Sampler slots are shader registers. The device assigns the handles,
+        // and may already have allocated samplers for its command lists.
+        renderer::SamplerDesc clamp{};
+        clamp.addressU = clamp.addressV = clamp.addressW = renderer::WrapMode::Clamp;
+        m_linearSampler = device.CreateSampler(clamp);
+        clamp.minFilter = clamp.magFilter = clamp.mipFilter = renderer::FilterMode::Nearest;
+        m_pointSampler = device.CreateSampler(clamp);
     }
     m_ready = false;
     m_batches.clear();
@@ -545,8 +552,7 @@ void SpriteRenderer::Draw(const renderer::RGExecContext& execCtx)
         if (batch.filter != boundFilter)
         {
             cmd.SetSampler(renderer::SamplerSlots::LinearClamp,
-                           batch.filter == SpriteFilter::Linear ? renderer::SamplerSlots::LinearClamp
-                                                                : renderer::SamplerSlots::PointClamp,
+                           batch.filter == SpriteFilter::Linear ? m_linearSampler : m_pointSampler,
                            kFragment);
             boundFilter = batch.filter;
         }
@@ -555,31 +561,39 @@ void SpriteRenderer::Draw(const renderer::RGExecContext& execCtx)
     }
 }
 
-void SpriteRenderer::OnDeviceShutdown() noexcept
+void SpriteRenderer::ClearTextures() noexcept
 {
-    m_vertexBuffers.Release(m_device);
-    m_constantBuffers.Release(m_device);
+    m_batches.clear();
+    m_ready = false;
     if (m_device)
     {
         for (const auto& [path, texture] : m_textures)
             if (texture.IsValid()) m_device->DestroyTexture(texture);
         for (const auto& [path, texture] : m_normalTextures)
             if (texture.IsValid()) m_device->DestroyTexture(texture);
+    }
+    m_textures.clear();
+    m_normalTextures.clear();
+}
+
+void SpriteRenderer::OnDeviceShutdown() noexcept
+{
+    ClearTextures();
+    m_vertexBuffers.Release(m_device);
+    m_constantBuffers.Release(m_device);
+    if (m_device)
+    {
         if (m_white.IsValid()) m_device->DestroyTexture(m_white);
         for (const PipelineHandle pipeline : m_pipelines)
             if (pipeline.IsValid()) m_device->DestroyPipeline(pipeline);
         if (m_fragmentShader.IsValid()) m_device->DestroyShader(m_fragmentShader);
         if (m_vertexShader.IsValid()) m_device->DestroyShader(m_vertexShader);
     }
-    m_textures.clear();
-    m_normalTextures.clear();
     m_white = TextureHandle::Invalid();
     m_pipelines = {};
     m_fragmentShader = ShaderHandle::Invalid();
     m_vertexShader = ShaderHandle::Invalid();
     m_shadersFailed = false;
-    m_batches.clear();
-    m_ready = false;
     m_device = nullptr;
 }
 

@@ -2180,6 +2180,63 @@ static void TestContactShadowPassRecipe(test::TestContext& ctx)
     CHECK_EQ(ctx, cs::SelectContactShadowLight(lights), -1);
     CHECK_EQ(ctx, cs::SelectContactShadowLight({}), -1);
 
+    // The local budget is independent of the sun and uses the original light indices.
+    {
+        CHECK(ctx, IsFrameParameterBlockInRange(cs::kLocalContactBlock));
+        cs::ContactHistory history{};
+        cs::ContactShadowSettings settings{};
+        RenderView view{};
+        std::vector<ExtractedLight> scene(9);
+        for (uint32_t i = 0; i < scene.size(); ++i)
+        {
+            auto& light = scene[i];
+            light.entity = engine::EntityID{i + 1u};
+            light.castShadows = light.contactShadows = true;
+            light.positionWorld = {0.f, 0.f, 0.5f};
+            light.intensity = 10.f - float(i);
+        }
+        scene[0].type = ExtractedLightType::Directional;
+        scene[1].contactShadows = false;
+        scene[2].positionWorld.x = 31.f;
+        scene[2].range = 100.f;
+        scene[8].type = ExtractedLightType::Spot;
+        scene[8].contactPriority = 3u;
+        settings.localLimit = 99u;
+        const auto select = [&](float dt = 1.f) {
+            return cs::SelectLocalContacts(scene, view, settings, history, dt);
+        };
+        auto result = select();
+        CHECK_EQ(ctx, cs::SelectContactShadowLight(scene), 0);
+        CHECK_EQ(ctx, result[0].indexPlusOne, 9u);
+        CHECK_EQ(ctx, result[4].indexPlusOne, 7u);
+        scene[8].contactShadows = false;
+        result = select();
+        CHECK_EQ(ctx, result[0].indexPlusOne, 4u);
+        CHECK_EQ(ctx, result[4].indexPlusOne, 8u);
+        settings.localLimit = 1;
+        result = select();
+        CHECK_EQ(ctx, result[1].indexPlusOne, 0u);
+        scene[4].intensity = 7.1f;
+        CHECK_EQ(ctx, select()[0].indexPlusOne, 4u); // hysteresis
+        scene[4].contactPriority = 3u;
+        result = select(0.05f);
+        CHECK_EQ(ctx, result[0].indexPlusOne, 4u);
+        CHECK(ctx, result[0].weight > 0.f && result[0].weight < 1.f);
+        CHECK_EQ(ctx, select()[0].indexPlusOne, 5u);
+        scene[4].positionWorld = {27.5f, 0.f, 0.f};
+        scene[4].range = 30.f;
+        CHECK(ctx, std::fabs(select()[0].weight - 0.5f) < 1e-5f);
+        scene[4].type = ExtractedLightType::Spot;
+        scene[4].spotOuter = 0.95f;
+        scene[4].directionWorld = {1.f, 0.f, 0.f};
+        CHECK_EQ(ctx, select()[0].indexPlusOne, 4u); // cone facing away
+        scene[4].directionWorld.x = -1.f;
+        CHECK_EQ(ctx, select()[0].indexPlusOne, 5u);
+        settings.localLimit = 0;
+        CHECK_EQ(ctx, select()[0].indexPlusOne, 0u);
+        CHECK_EQ(ctx, cs::SelectContactShadowLight(scene), 0);
+    }
+
     // Slots 3 and 4 (pbr_lit/pbr_forward_plus read featureParams[3].w).
     CHECK(ctx, IsFrameParameterBlockInRange(cs::kContactShadowFrameParameterBlock));
     CHECK_EQ(ctx, cs::kContactShadowFrameParameterBlock.firstSlot, 3u);
@@ -2551,6 +2608,14 @@ static void TestShadowViewBuilderClampsSpotAndPointFarPlaneToMaxDistance(test::T
     {
         CHECK(ctx, NearlyEqual(view.nearPlane, 0.1f));
         CHECK(ctx, NearlyEqual(view.farPlane, 18.0f));
+        // A floor receiver chosen on the exact cube seam can shift towards
+        // the light by a texel. The entire filter must still fit this face.
+        const float halfSize = 0.5f * view.viewport.width;
+        const float scale = (view.proj * math::Vec4{1.f, 0.f, -1.f, 1.f}).x;
+        const float offset = pointRequest.settings.normalBias / (scale * halfSize);
+        const auto clip = view.proj * math::Vec4{1.f, 1.f, -1.f + offset, 1.f};
+        CHECK(ctx, (1.f - std::abs(clip.x / clip.w)) * halfSize >= 2.5f);
+        CHECK(ctx, (1.f - std::abs(clip.y / clip.w)) * halfSize >= 2.5f);
     }
 }
 

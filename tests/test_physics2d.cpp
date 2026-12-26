@@ -269,6 +269,7 @@ void TestTilemapFloor(test::TestContext& ctx)
     for (uint32_t c = 0; c < 10u; ++c)
         tiles.Set(c, 1u, 1);          // row 1: y -1 .. -2
     tiles.Set(0u, 0u, 0);             // row 0: one cell at x -5 .. -4, y 0 .. -1
+    tiles.Set(5u, 0u, 2);             // outside the two-frame sheet, still a gap
     world.Add<TilemapComponent>(map, tiles);
     world.Add<Collider2DComponent>(map);
     const EntityID onCell = Spawn(world, {-4.5f, 4.f}, Rect(0.5f, 0.5f));

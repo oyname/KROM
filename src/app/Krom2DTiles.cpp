@@ -171,7 +171,7 @@ bool IsTileSolid(LPENTITY map, int column, int row)
     if (tile < 0)
         return false;
     const auto tileset = internal::PictureLookup2D()(component->tileset);
-    return !tileset || engine::sprite2d::IsTileSolid(tileset->sheet, tile);
+    return tileset && engine::sprite2d::IsTileSolid(tileset->sheet, tile, tileset->FrameCount());
 }
 
 bool PaintTerrain(LPENTITY map, int column, int row, const char* terrain)

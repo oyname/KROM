@@ -84,6 +84,11 @@ struct SpritePicture
     uint32_t    width = 0u;
     uint32_t    height = 0u;
     std::shared_ptr<const SpriteAlphaMask> mask;   // null: not known (no pixel collision)
+
+    [[nodiscard]] uint32_t FrameCount() const noexcept
+    {
+        return width && height ? SpriteFrameCount(sheet, width, height) : 0u;
+    }
 };
 
 // Where a sprite stands on the 2D plane: position, turn around z and scale x/y
@@ -95,6 +100,8 @@ struct SpritePlacement2D
     float scaleX = 1.f, scaleY = 1.f;   // scaleY < 0: mirrored
     [[nodiscard]] math::Vec2 Apply(const math::Vec2& local) const noexcept;
     [[nodiscard]] math::Vec2 Inverse(const math::Vec2& world) const noexcept;
+    // Use the same local top left for the picture and its shadow geometry.
+    void Snap(const math::Vec2& localAnchor, float snapUnit) noexcept;
 };
 [[nodiscard]] SpritePlacement2D SpritePlacement(const math::Mat4& world) noexcept;
 // nullopt: not loaded (yet); the sprite is skipped this frame.

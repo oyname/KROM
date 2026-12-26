@@ -106,6 +106,9 @@ void ApplyProjectRenderSettings(RenderSettingsState& render,
         cs.thickness = rendering.contactShadowThickness;
         cs.intensity = rendering.contactShadowIntensity;
         cs.steps     = rendering.contactShadowSteps;
+        cs.localLimit = rendering.contactShadowLocalLimit;
+        cs.localDistance = rendering.contactShadowLocalDistance;
+        cs.localFadeStart = rendering.contactShadowLocalFadeStart;
         cs.mode      = static_cast<engine::renderer::addons::contact_shadow::ContactShadowMode>(
             std::min(rendering.contactShadowMode, engine::renderer::addons::contact_shadow::kContactShadowModeCount - 1u));
     }

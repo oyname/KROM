@@ -1,16 +1,18 @@
-template legacy-lit
+template pbr-lit
 doubleSided false
-castShadows false
+castShadows true
 instanced false
 transparent false
 alphaMode opaque
 alphaCutoff 0.5
 baseColorFactor 0 0.588235021 1 1
 emissiveFactor 0 0 0
-metallicFactor 0
-roughnessFactor 0.649999976
+metallicFactor 0.5
+roughnessFactor 0.5
+specularFactor 0.5
 normalScale 1
 occlusionStrength 1
+emissiveStrength 0
 uvScale 1 1
 uvOffset 0 0
 uvProjection mesh
@@ -20,5 +22,5 @@ metallicRoughnessTexture
 normalTexture 
 occlusionTexture 
 emissiveTexture 
-graphOutputs 1 0 0 0 0 0 0 0
-graphNode 1 2 0 0 0.0143684437 0.28329435 0.962686539 32 10 ""
+graphOutputs 1 0 0 0 0 0 0 0 0 1 0 0 0
+graphNode 1 2 0 0 0.0143684437 0.28329435 0.962686539 32 10 "" 0 1 1 0 0 0 0 0 0 0

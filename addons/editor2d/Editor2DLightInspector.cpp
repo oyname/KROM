@@ -14,6 +14,7 @@
 #include "addons/editor/EditorUIInternal.hpp"
 #include "addons/editor/EditorValueClipboard.hpp"
 #include "addons/editor2d/Editor2DUndo.hpp"
+#include "addons/sprite2d/Shadow2D.hpp"
 #include "ecs/HierarchyState.hpp"
 #include "ecs/World.hpp"
 
@@ -84,8 +85,8 @@ void DrawLight2DSection(EditorFrameContext& ctx, EntityID entity)
 
     // 1. What is going on: point lights alone leave the rest dark.
     bool anyGlobal = false;
-    std::as_const(ctx.world).View<sprite2d::Light2DComponent>([&](EntityID, const sprite2d::Light2DComponent& l) {
-        anyGlobal = anyGlobal || (l.enabled && l.type == sprite2d::Light2DType::Global);
+    std::as_const(ctx.world).View<sprite2d::Light2DComponent>([&](EntityID id, const sprite2d::Light2DComponent& l) {
+        anyGlobal = anyGlobal || (l.enabled && l.type == sprite2d::Light2DType::Global && IsEntityActiveInHierarchy(ctx.world, id));
     });
     if (!light->enabled)
         ImGui::TextColored(theme::kWarning, "%s", Translate("light2d.status_disabled"));
@@ -127,17 +128,12 @@ void DrawLight2DSection(EditorFrameContext& ctx, EntityID entity)
         }
     }
     // Shadows without anything that casts them: say what is missing.
-    if (light->type == sprite2d::Light2DType::Point && light->shadows)
+    if (light->type == sprite2d::Light2DType::Point && light->shadows && light->enabled &&
+        IsEntityActiveInHierarchy(ctx.world, entity) && !sprite2d::HasShadowCaster2D(ctx.world, PictureOf))
     {
-        bool anyCaster = false;
-        std::as_const(ctx.world).View<sprite2d::ShadowCaster2DComponent>(
-            [&](EntityID, const sprite2d::ShadowCaster2DComponent& c) { anyCaster = anyCaster || c.enabled; });
-        if (!anyCaster)
-        {
-            ImGui::PushTextWrapPos(0.f);
-            ImGui::TextColored(theme::kWarning, "%s", Translate("light2d.status_no_caster"));
-            ImGui::PopTextWrapPos();
-        }
+        ImGui::PushTextWrapPos(0.f);
+        ImGui::TextColored(theme::kWarning, "%s", Translate("light2d.status_no_caster"));
+        ImGui::PopTextWrapPos();
     }
     light->intensity = std::max(light->intensity, 0.f);
     light->falloff = std::max(light->falloff, 0.01f);
@@ -191,8 +187,9 @@ void DrawShadowCaster2DSection(EditorFrameContext& ctx, EntityID entity)
     // What is going on: the form it uses, and whether any light casts shadows.
     const bool hasCollider = std::as_const(ctx.world).Get<sprite2d::Collider2DComponent>(entity) != nullptr;
     bool anyShadowLight = false;
-    std::as_const(ctx.world).View<sprite2d::Light2DComponent>([&](EntityID, const sprite2d::Light2DComponent& l) {
-        anyShadowLight = anyShadowLight || (l.enabled && l.shadows && l.type == sprite2d::Light2DType::Point);
+    std::as_const(ctx.world).View<sprite2d::Light2DComponent>([&](EntityID id, const sprite2d::Light2DComponent& l) {
+        anyShadowLight = anyShadowLight || (l.enabled && l.shadows && l.type == sprite2d::Light2DType::Point &&
+            l.intensity > 0.f && l.radius > 0.f && l.shadowStrength > 0.f && IsEntityActiveInHierarchy(ctx.world, id));
     });
     ImGui::PushTextWrapPos(0.f);
     if (!anyShadowLight)

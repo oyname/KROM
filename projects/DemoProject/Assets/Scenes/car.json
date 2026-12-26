@@ -1,12 +1,519 @@
 
 {
   "scene": "EditorScene",
-  "entityCount": 66,
+  "entityCount": 75,
   "entities": [
     {
-      "entityId": 1282,
-      "entityIndex": 5,
+      "entityId": 2,
+      "entityIndex": 0,
       "entityGeneration": 2,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Cube 2"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "6820e981-dc3a-6b12-39bb-4de4bbb3bf4e"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 2049
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [161.622, 2.18006, -115.956],
+          "localRotation": [0, -0.233445, 0, 0.97237],
+          "localScale": [7.59012, 7.59011, 7.59441],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "@builtin/cube",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/MaterialWuerfel.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 7
+        }
+      ]
+    },
+    {
+      "entityId": 257,
+      "entityIndex": 1,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Sphere"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "181117a4-d4b6-e544-fb97-ea64bd1dc0a1"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 2049
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [136.76, 4.16824, -122.98],
+          "localRotation": [1, 0, 0, -4.37114e-08],
+          "localScale": [11.5665, 11.5665, 11.5665],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [0.5, 0.5, 0.5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "@builtin/sphere",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/Weiss.mat"
+            }
+          ]
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 6
+        }
+      ]
+    },
+    {
+      "entityId": 513,
+      "entityIndex": 2,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Point Light"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "c43bad51-2864-1f69-2aac-87a07a3134a8"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 2049
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [149.11, 10.26, -109.7],
+          "localRotation": [-0.707107, 0, 0, 0.707107],
+          "localScale": [1, 0.999853, 0.999853],
+          "inheritParentScale": true
+        },
+        {
+          "type": "LightComponent",
+          "lightType": 1,
+          "color": [0.938967, 0.817739, 0.454055],
+          "intensity": 500,
+          "range": 56.2,
+          "spotInnerDeg": 18,
+          "spotOuterDeg": 35,
+          "castShadows": true,
+          "layerMask": 4294967295,
+          "shadowEnabled": true,
+          "shadowFilter": 2,
+          "shadowResolution": 1024,
+          "shadowBias": 0.0001,
+          "shadowNormalBiasTexels": 0.13,
+          "shadowMaxDistance": 56.2,
+          "shadowStrength": 1,
+          "shadowCascadeCount": 1,
+          "shadowCascadeLambda": 0.75,
+          "shadowLightSize": 0.1,
+          "contactShadows": true,
+          "shadowMethod": 0
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 5
+        }
+      ]
+    },
+    {
+      "entityId": 769,
+      "entityIndex": 3,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Cube Kopie 2"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-90874942578200-165"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 2049
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [145.22, 16.4417, -99.67],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [6.53, 2.39, 9.31],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [5, 0.5, 5]
+        },
+        {
+          "type": "ColliderComponent",
+          "showInEditor": true,
+          "shapes": [
+            {
+              "shape": 0,
+              "centerOffset": [0, 0, 0],
+              "orientation": [0, 0, 0, 1],
+              "halfExtents": [5, 0.5, 5]
+            }
+          ]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/plate.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/Weiss.mat"
+            }
+          ]
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-1"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 4
+        }
+      ]
+    },
+    {
+      "entityId": 1025,
+      "entityIndex": 4,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Wand Hinten Kopie Kopie Kopie Kopie Kopie"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-90874942578200-164"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 2049
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [145.3, 7.16167, -55.93],
+          "localRotation": [0.707107, 0, 0, 0.707107],
+          "localScale": [4.93, 2.49913, 1.87975],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [5, 0.5, 5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/plate.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/Weiss.mat"
+            }
+          ]
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-1"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 3
+        }
+      ]
+    },
+    {
+      "entityId": 1281,
+      "entityIndex": 5,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Wand Hinten Kopie Kopie Kopie Kopie"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-90874942578200-163"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 2049
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [145.6, 7.78432, -144.97],
+          "localRotation": [0.707107, 0, 0, 0.707107],
+          "localScale": [4.93, 2.49934, 1.87986],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [5, 0.5, 5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/plate.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/dpad_gelb.mat"
+            }
+          ]
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-1"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 2
+        }
+      ]
+    },
+    {
+      "entityId": 1537,
+      "entityIndex": 6,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Wand Hinten Kopie Kopie Kopie"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-90874942578200-162"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 2049
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [169.17, 7.76035, -100.4],
+          "localRotation": [-0.5, -0.5, 0.5, -0.5],
+          "localScale": [9.15, 2.49959, 1.87507],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [5, 0.5, 5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/plate.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/dpad_gruen.mat"
+            }
+          ]
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-1"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 1
+        }
+      ]
+    },
+    {
+      "entityId": 1793,
+      "entityIndex": 7,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Wand Hinten Kopie Kopie"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "prefab-90874942578200-161"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 2049
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [125.33, 7.76035, -100.4],
+          "localRotation": [-0.5, -0.5, 0.5, -0.5],
+          "localScale": [9.15, 2.49959, 1.87507],
+          "inheritParentScale": true
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [0, 0, 0],
+          "extentsLocal": [5, 0.5, 5]
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/plate.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/dpad_blau.mat"
+            }
+          ]
+        },
+        {
+          "type": "PrefabSourceComponent",
+          "recordId": "legacy-1"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 2049,
+      "entityIndex": 8,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Folder"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "9ae22f34-db23-7a59-acf1-152ac4890f92"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "FolderComponent"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 11
+        }
+      ]
+    },
+    {
+      "entityId": 2305,
+      "entityIndex": 9,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -18,7 +525,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 10242
+          "parentId": 11265
         },
         {
           "type": "ActiveComponent",
@@ -64,9 +571,9 @@
       ]
     },
     {
-      "entityId": 1538,
-      "entityIndex": 6,
-      "entityGeneration": 2,
+      "entityId": 2561,
+      "entityIndex": 10,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -78,7 +585,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 14082
+          "parentId": 15105
         },
         {
           "type": "ActiveComponent",
@@ -136,9 +643,9 @@
       ]
     },
     {
-      "entityId": 1794,
-      "entityIndex": 7,
-      "entityGeneration": 2,
+      "entityId": 2817,
+      "entityIndex": 11,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -150,7 +657,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 2818
+          "parentId": 3841
         },
         {
           "type": "ActiveComponent",
@@ -184,9 +691,9 @@
       ]
     },
     {
-      "entityId": 2050,
-      "entityIndex": 8,
-      "entityGeneration": 2,
+      "entityId": 3073,
+      "entityIndex": 12,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -198,7 +705,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 10242
+          "parentId": 11265
         },
         {
           "type": "ActiveComponent",
@@ -244,9 +751,9 @@
       ]
     },
     {
-      "entityId": 2306,
-      "entityIndex": 9,
-      "entityGeneration": 2,
+      "entityId": 3329,
+      "entityIndex": 13,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -258,7 +765,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 3586
+          "parentId": 4609
         },
         {
           "type": "ActiveComponent",
@@ -303,9 +810,9 @@
       ]
     },
     {
-      "entityId": 2562,
-      "entityIndex": 10,
-      "entityGeneration": 2,
+      "entityId": 3585,
+      "entityIndex": 14,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -317,7 +824,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 3586
+          "parentId": 4609
         },
         {
           "type": "ActiveComponent",
@@ -362,9 +869,9 @@
       ]
     },
     {
-      "entityId": 2818,
-      "entityIndex": 11,
-      "entityGeneration": 2,
+      "entityId": 3841,
+      "entityIndex": 15,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -388,9 +895,9 @@
       ]
     },
     {
-      "entityId": 3074,
-      "entityIndex": 12,
-      "entityGeneration": 2,
+      "entityId": 4097,
+      "entityIndex": 16,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -402,7 +909,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 3586
+          "parentId": 4609
         },
         {
           "type": "ActiveComponent",
@@ -461,9 +968,9 @@
       ]
     },
     {
-      "entityId": 3330,
-      "entityIndex": 13,
-      "entityGeneration": 2,
+      "entityId": 4353,
+      "entityIndex": 17,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -495,9 +1002,9 @@
       ]
     },
     {
-      "entityId": 3586,
-      "entityIndex": 14,
-      "entityGeneration": 2,
+      "entityId": 4609,
+      "entityIndex": 18,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -607,9 +1114,9 @@
       ]
     },
     {
-      "entityId": 3842,
-      "entityIndex": 15,
-      "entityGeneration": 2,
+      "entityId": 4865,
+      "entityIndex": 19,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -621,7 +1128,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 3586
+          "parentId": 4609
         },
         {
           "type": "ActiveComponent",
@@ -666,9 +1173,9 @@
       ]
     },
     {
-      "entityId": 4098,
-      "entityIndex": 16,
-      "entityGeneration": 2,
+      "entityId": 5121,
+      "entityIndex": 20,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -724,9 +1231,9 @@
       ]
     },
     {
-      "entityId": 4354,
-      "entityIndex": 17,
-      "entityGeneration": 2,
+      "entityId": 5377,
+      "entityIndex": 21,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -738,7 +1245,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 3586
+          "parentId": 4609
         },
         {
           "type": "ActiveComponent",
@@ -783,9 +1290,9 @@
       ]
     },
     {
-      "entityId": 4610,
-      "entityIndex": 18,
-      "entityGeneration": 2,
+      "entityId": 5633,
+      "entityIndex": 22,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -797,7 +1304,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 10242
+          "parentId": 11265
         },
         {
           "type": "ActiveComponent",
@@ -843,9 +1350,9 @@
       ]
     },
     {
-      "entityId": 4866,
-      "entityIndex": 19,
-      "entityGeneration": 2,
+      "entityId": 5889,
+      "entityIndex": 23,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -857,7 +1364,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 3586
+          "parentId": 4609
         },
         {
           "type": "ActiveComponent",
@@ -902,9 +1409,9 @@
       ]
     },
     {
-      "entityId": 5122,
-      "entityIndex": 20,
-      "entityGeneration": 2,
+      "entityId": 6145,
+      "entityIndex": 24,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -916,7 +1423,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 15106
+          "parentId": 16129
         },
         {
           "type": "ActiveComponent",
@@ -963,9 +1470,9 @@
       ]
     },
     {
-      "entityId": 5378,
-      "entityIndex": 21,
-      "entityGeneration": 2,
+      "entityId": 6401,
+      "entityIndex": 25,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -977,7 +1484,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 3586
+          "parentId": 4609
         },
         {
           "type": "ActiveComponent",
@@ -1044,9 +1551,9 @@
       ]
     },
     {
-      "entityId": 5634,
-      "entityIndex": 22,
-      "entityGeneration": 2,
+      "entityId": 6657,
+      "entityIndex": 26,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -1058,7 +1565,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 3586
+          "parentId": 4609
         },
         {
           "type": "ActiveComponent",
@@ -1103,9 +1610,9 @@
       ]
     },
     {
-      "entityId": 5890,
-      "entityIndex": 23,
-      "entityGeneration": 2,
+      "entityId": 6913,
+      "entityIndex": 27,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -1117,7 +1624,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 3586
+          "parentId": 4609
         },
         {
           "type": "ActiveComponent",
@@ -1162,9 +1669,9 @@
       ]
     },
     {
-      "entityId": 6146,
-      "entityIndex": 24,
-      "entityGeneration": 2,
+      "entityId": 7169,
+      "entityIndex": 28,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -1176,7 +1683,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 10242
+          "parentId": 11265
         },
         {
           "type": "ActiveComponent",
@@ -1222,9 +1729,9 @@
       ]
     },
     {
-      "entityId": 6402,
-      "entityIndex": 25,
-      "entityGeneration": 2,
+      "entityId": 7425,
+      "entityIndex": 29,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -1236,7 +1743,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 3330
+          "parentId": 4353
         },
         {
           "type": "ActiveComponent",
@@ -1244,8 +1751,8 @@
         },
         {
           "type": "TransformComponent",
-          "localPosition": [50.9149, -2.42905, 17.8587],
-          "localRotation": [0, 0.0348991, 0, 0.999391],
+          "localPosition": [162.372, -2.47976, -133.179],
+          "localRotation": [0, -0.25038, 0, 0.968148],
           "localScale": [1.68758, 1.6875, 1.68758],
           "inheritParentScale": true
         },
@@ -1283,9 +1790,9 @@
       ]
     },
     {
-      "entityId": 6658,
-      "entityIndex": 26,
-      "entityGeneration": 2,
+      "entityId": 7681,
+      "entityIndex": 30,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -1297,7 +1804,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 10242
+          "parentId": 11265
         },
         {
           "type": "ActiveComponent",
@@ -1343,9 +1850,9 @@
       ]
     },
     {
-      "entityId": 6914,
-      "entityIndex": 27,
-      "entityGeneration": 2,
+      "entityId": 7937,
+      "entityIndex": 31,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -1357,7 +1864,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 3586
+          "parentId": 4609
         },
         {
           "type": "ActiveComponent",
@@ -1402,9 +1909,9 @@
       ]
     },
     {
-      "entityId": 7170,
-      "entityIndex": 28,
-      "entityGeneration": 2,
+      "entityId": 8193,
+      "entityIndex": 32,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -1416,7 +1923,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 3586
+          "parentId": 4609
         },
         {
           "type": "ActiveComponent",
@@ -1461,9 +1968,9 @@
       ]
     },
     {
-      "entityId": 7426,
-      "entityIndex": 29,
-      "entityGeneration": 2,
+      "entityId": 8449,
+      "entityIndex": 33,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -1475,7 +1982,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 3586
+          "parentId": 4609
         },
         {
           "type": "ActiveComponent",
@@ -1520,9 +2027,9 @@
       ]
     },
     {
-      "entityId": 7682,
-      "entityIndex": 30,
-      "entityGeneration": 2,
+      "entityId": 8705,
+      "entityIndex": 34,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -1534,7 +2041,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 3586
+          "parentId": 4609
         },
         {
           "type": "ActiveComponent",
@@ -1579,9 +2086,9 @@
       ]
     },
     {
-      "entityId": 7938,
-      "entityIndex": 31,
-      "entityGeneration": 2,
+      "entityId": 8961,
+      "entityIndex": 35,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -1593,7 +2100,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 10242
+          "parentId": 11265
         },
         {
           "type": "ActiveComponent",
@@ -1639,9 +2146,9 @@
       ]
     },
     {
-      "entityId": 8194,
-      "entityIndex": 32,
-      "entityGeneration": 2,
+      "entityId": 9217,
+      "entityIndex": 36,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -1653,7 +2160,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 3586
+          "parentId": 4609
         },
         {
           "type": "ActiveComponent",
@@ -1710,9 +2217,9 @@
       ]
     },
     {
-      "entityId": 8450,
-      "entityIndex": 33,
-      "entityGeneration": 2,
+      "entityId": 9473,
+      "entityIndex": 37,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -1724,7 +2231,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 10242
+          "parentId": 11265
         },
         {
           "type": "ActiveComponent",
@@ -1770,9 +2277,9 @@
       ]
     },
     {
-      "entityId": 8706,
-      "entityIndex": 34,
-      "entityGeneration": 2,
+      "entityId": 9729,
+      "entityIndex": 38,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -1784,7 +2291,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 3586
+          "parentId": 4609
         },
         {
           "type": "ActiveComponent",
@@ -1829,9 +2336,9 @@
       ]
     },
     {
-      "entityId": 8962,
-      "entityIndex": 35,
-      "entityGeneration": 2,
+      "entityId": 9985,
+      "entityIndex": 39,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -1843,7 +2350,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 16386
+          "parentId": 17409
         },
         {
           "type": "ActiveComponent",
@@ -1886,9 +2393,9 @@
       ]
     },
     {
-      "entityId": 9218,
-      "entityIndex": 36,
-      "entityGeneration": 2,
+      "entityId": 10241,
+      "entityIndex": 40,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -1900,7 +2407,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 3586
+          "parentId": 4609
         },
         {
           "type": "ActiveComponent",
@@ -1945,9 +2452,9 @@
       ]
     },
     {
-      "entityId": 9474,
-      "entityIndex": 37,
-      "entityGeneration": 2,
+      "entityId": 10497,
+      "entityIndex": 41,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -1979,9 +2486,9 @@
       ]
     },
     {
-      "entityId": 9730,
-      "entityIndex": 38,
-      "entityGeneration": 2,
+      "entityId": 10753,
+      "entityIndex": 42,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -1993,7 +2500,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 3586
+          "parentId": 4609
         },
         {
           "type": "ActiveComponent",
@@ -2038,9 +2545,9 @@
       ]
     },
     {
-      "entityId": 9986,
-      "entityIndex": 39,
-      "entityGeneration": 2,
+      "entityId": 11009,
+      "entityIndex": 43,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -2052,7 +2559,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 10242
+          "parentId": 11265
         },
         {
           "type": "ActiveComponent",
@@ -2098,9 +2605,9 @@
       ]
     },
     {
-      "entityId": 10242,
-      "entityIndex": 40,
-      "entityGeneration": 2,
+      "entityId": 11265,
+      "entityIndex": 44,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -2112,7 +2619,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 2818
+          "parentId": 3841
         },
         {
           "type": "ActiveComponent",
@@ -2161,9 +2668,9 @@
       ]
     },
     {
-      "entityId": 10498,
-      "entityIndex": 41,
-      "entityGeneration": 2,
+      "entityId": 11521,
+      "entityIndex": 45,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -2175,7 +2682,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 3586
+          "parentId": 4609
         },
         {
           "type": "ActiveComponent",
@@ -2220,9 +2727,9 @@
       ]
     },
     {
-      "entityId": 10754,
-      "entityIndex": 42,
-      "entityGeneration": 2,
+      "entityId": 11777,
+      "entityIndex": 46,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -2234,7 +2741,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 13570
+          "parentId": 14593
         },
         {
           "type": "ActiveComponent",
@@ -2286,9 +2793,9 @@
       ]
     },
     {
-      "entityId": 11010,
-      "entityIndex": 43,
-      "entityGeneration": 2,
+      "entityId": 12033,
+      "entityIndex": 47,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -2300,7 +2807,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 3586
+          "parentId": 4609
         },
         {
           "type": "ActiveComponent",
@@ -2345,9 +2852,9 @@
       ]
     },
     {
-      "entityId": 11266,
-      "entityIndex": 44,
-      "entityGeneration": 2,
+      "entityId": 12289,
+      "entityIndex": 48,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -2359,7 +2866,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 4098
+          "parentId": 5121
         },
         {
           "type": "ActiveComponent",
@@ -2411,9 +2918,9 @@
       ]
     },
     {
-      "entityId": 11522,
-      "entityIndex": 45,
-      "entityGeneration": 2,
+      "entityId": 12545,
+      "entityIndex": 49,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -2425,7 +2932,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 10242
+          "parentId": 11265
         },
         {
           "type": "ActiveComponent",
@@ -2471,9 +2978,9 @@
       ]
     },
     {
-      "entityId": 11778,
-      "entityIndex": 46,
-      "entityGeneration": 2,
+      "entityId": 12801,
+      "entityIndex": 50,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -2485,7 +2992,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 3586
+          "parentId": 4609
         },
         {
           "type": "ActiveComponent",
@@ -2530,9 +3037,9 @@
       ]
     },
     {
-      "entityId": 12034,
-      "entityIndex": 47,
-      "entityGeneration": 2,
+      "entityId": 13057,
+      "entityIndex": 51,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -2588,9 +3095,9 @@
       ]
     },
     {
-      "entityId": 12290,
-      "entityIndex": 48,
-      "entityGeneration": 2,
+      "entityId": 13313,
+      "entityIndex": 52,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -2602,7 +3109,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 3586
+          "parentId": 4609
         },
         {
           "type": "ActiveComponent",
@@ -2647,57 +3154,9 @@
       ]
     },
     {
-      "entityId": 12546,
-      "entityIndex": 49,
-      "entityGeneration": 2,
-      "components": [
-        {
-          "type": "NameComponent",
-          "name": "Entity 2"
-        },
-        {
-          "type": "GuidComponent",
-          "guid": "792befad-4d02-cf86-14ff-cb63c66f5b27"
-        },
-        {
-          "type": "ParentComponent",
-          "parentId": 3330
-        },
-        {
-          "type": "ActiveComponent",
-          "active": true
-        },
-        {
-          "type": "TransformComponent",
-          "localPosition": [0, 0, -23.6513],
-          "localRotation": [0, 0, 0, 1],
-          "localScale": [1, 1, 1],
-          "inheritParentScale": true
-        },
-        {
-          "type": "ReflectionProbeComponent",
-          "extents": [17.4412, 8.78003, 23.8258],
-          "boxOffset": [9.18373, 3.72598, 12.6951],
-          "intensity": 1,
-          "blendDistance": 1,
-          "priority": 0,
-          "boxProjection": true,
-          "bakeLocked": true,
-          "autoSizeLocked": false,
-          "resolution": 128,
-          "probeId": "2bf7c4a7075d8fa9",
-          "bakedData": "Baked/car/2bf7c4a7075d8fa9.kprobe"
-        },
-        {
-          "type": "EditorHierarchyComponent",
-          "order": 1
-        }
-      ]
-    },
-    {
-      "entityId": 12802,
-      "entityIndex": 50,
-      "entityGeneration": 2,
+      "entityId": 13825,
+      "entityIndex": 54,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -2722,7 +3181,7 @@
           "type": "LightComponent",
           "lightType": 0,
           "color": [0.921147, 0.734607, 0.174985],
-          "intensity": 50,
+          "intensity": 5,
           "range": 100,
           "spotInnerDeg": 18,
           "spotOuterDeg": 35,
@@ -2748,9 +3207,9 @@
       ]
     },
     {
-      "entityId": 13058,
-      "entityIndex": 51,
-      "entityGeneration": 2,
+      "entityId": 14081,
+      "entityIndex": 55,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -2762,7 +3221,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 3586
+          "parentId": 4609
         },
         {
           "type": "ActiveComponent",
@@ -2817,9 +3276,9 @@
       ]
     },
     {
-      "entityId": 13314,
-      "entityIndex": 52,
-      "entityGeneration": 2,
+      "entityId": 14337,
+      "entityIndex": 56,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -2831,7 +3290,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 10242
+          "parentId": 11265
         },
         {
           "type": "ActiveComponent",
@@ -2877,9 +3336,9 @@
       ]
     },
     {
-      "entityId": 13570,
-      "entityIndex": 53,
-      "entityGeneration": 2,
+      "entityId": 14593,
+      "entityIndex": 57,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -2938,9 +3397,9 @@
       ]
     },
     {
-      "entityId": 13826,
-      "entityIndex": 54,
-      "entityGeneration": 2,
+      "entityId": 14849,
+      "entityIndex": 58,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -2952,7 +3411,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 3586
+          "parentId": 4609
         },
         {
           "type": "ActiveComponent",
@@ -2997,9 +3456,9 @@
       ]
     },
     {
-      "entityId": 14082,
-      "entityIndex": 55,
-      "entityGeneration": 2,
+      "entityId": 15105,
+      "entityIndex": 59,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -3056,9 +3515,9 @@
       ]
     },
     {
-      "entityId": 14338,
-      "entityIndex": 56,
-      "entityGeneration": 2,
+      "entityId": 15361,
+      "entityIndex": 60,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -3124,9 +3583,9 @@
       ]
     },
     {
-      "entityId": 14594,
-      "entityIndex": 57,
-      "entityGeneration": 2,
+      "entityId": 15617,
+      "entityIndex": 61,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -3138,7 +3597,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 3586
+          "parentId": 4609
         },
         {
           "type": "ActiveComponent",
@@ -3183,9 +3642,9 @@
       ]
     },
     {
-      "entityId": 14850,
-      "entityIndex": 58,
-      "entityGeneration": 2,
+      "entityId": 15873,
+      "entityIndex": 62,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -3197,7 +3656,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 3586
+          "parentId": 4609
         },
         {
           "type": "ActiveComponent",
@@ -3242,9 +3701,9 @@
       ]
     },
     {
-      "entityId": 15106,
-      "entityIndex": 59,
-      "entityGeneration": 2,
+      "entityId": 16129,
+      "entityIndex": 63,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -3301,9 +3760,9 @@
       ]
     },
     {
-      "entityId": 15362,
-      "entityIndex": 60,
-      "entityGeneration": 2,
+      "entityId": 16385,
+      "entityIndex": 64,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -3315,7 +3774,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 10242
+          "parentId": 11265
         },
         {
           "type": "ActiveComponent",
@@ -3361,9 +3820,9 @@
       ]
     },
     {
-      "entityId": 15618,
-      "entityIndex": 61,
-      "entityGeneration": 2,
+      "entityId": 16641,
+      "entityIndex": 65,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -3375,7 +3834,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 10242
+          "parentId": 11265
         },
         {
           "type": "ActiveComponent",
@@ -3421,9 +3880,9 @@
       ]
     },
     {
-      "entityId": 15874,
-      "entityIndex": 62,
-      "entityGeneration": 2,
+      "entityId": 16897,
+      "entityIndex": 66,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -3435,7 +3894,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 3586
+          "parentId": 4609
         },
         {
           "type": "ActiveComponent",
@@ -3480,9 +3939,9 @@
       ]
     },
     {
-      "entityId": 16130,
-      "entityIndex": 63,
-      "entityGeneration": 2,
+      "entityId": 17153,
+      "entityIndex": 67,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -3494,7 +3953,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 3586
+          "parentId": 4609
         },
         {
           "type": "ActiveComponent",
@@ -3551,9 +4010,9 @@
       ]
     },
     {
-      "entityId": 16386,
-      "entityIndex": 64,
-      "entityGeneration": 2,
+      "entityId": 17409,
+      "entityIndex": 68,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -3565,7 +4024,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 12034
+          "parentId": 13057
         },
         {
           "type": "ActiveComponent",
@@ -3611,9 +4070,9 @@
       ]
     },
     {
-      "entityId": 16642,
-      "entityIndex": 65,
-      "entityGeneration": 2,
+      "entityId": 17665,
+      "entityIndex": 69,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -3625,7 +4084,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 3586
+          "parentId": 4609
         },
         {
           "type": "ActiveComponent",
@@ -3670,9 +4129,9 @@
       ]
     },
     {
-      "entityId": 16898,
-      "entityIndex": 66,
-      "entityGeneration": 2,
+      "entityId": 17921,
+      "entityIndex": 70,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -3684,7 +4143,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 3586
+          "parentId": 4609
         },
         {
           "type": "ActiveComponent",
@@ -3729,9 +4188,9 @@
       ]
     },
     {
-      "entityId": 17154,
-      "entityIndex": 67,
-      "entityGeneration": 2,
+      "entityId": 18177,
+      "entityIndex": 71,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -3743,7 +4202,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 3586
+          "parentId": 4609
         },
         {
           "type": "ActiveComponent",
@@ -3788,9 +4247,9 @@
       ]
     },
     {
-      "entityId": 17410,
-      "entityIndex": 68,
-      "entityGeneration": 2,
+      "entityId": 18433,
+      "entityIndex": 72,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -3802,7 +4261,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 10242
+          "parentId": 11265
         },
         {
           "type": "ActiveComponent",
@@ -3848,9 +4307,9 @@
       ]
     },
     {
-      "entityId": 17666,
-      "entityIndex": 69,
-      "entityGeneration": 2,
+      "entityId": 18689,
+      "entityIndex": 73,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -3862,7 +4321,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 3586
+          "parentId": 4609
         },
         {
           "type": "ActiveComponent",
@@ -3907,9 +4366,9 @@
       ]
     },
     {
-      "entityId": 17922,
-      "entityIndex": 70,
-      "entityGeneration": 2,
+      "entityId": 18945,
+      "entityIndex": 74,
+      "entityGeneration": 1,
       "components": [
         {
           "type": "NameComponent",
@@ -3921,7 +4380,7 @@
         },
         {
           "type": "ParentComponent",
-          "parentId": 3586
+          "parentId": 4609
         },
         {
           "type": "ActiveComponent",
@@ -3964,13 +4423,61 @@
           "order": 21
         }
       ]
+    },
+    {
+      "entityId": 20481,
+      "entityIndex": 80,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Probe Room"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "152895a2-d156-ee7d-9583-39687817b718"
+        },
+        {
+          "type": "ParentComponent",
+          "parentId": 769
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [0.386363, -6.46963, 0.259629],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [0.258435, 0.706067, 0.181265],
+          "inheritParentScale": true
+        },
+        {
+          "type": "ReflectionProbeComponent",
+          "extents": [20.6502, 8.41085, 43.2504],
+          "boxOffset": [-0.492954, 5.83656, -3.19709],
+          "intensity": 0.26,
+          "blendDistance": 0,
+          "priority": 0,
+          "boxProjection": true,
+          "bakeLocked": false,
+          "autoSizeLocked": false,
+          "resolution": 128,
+          "probeId": "f8bbef107820500e",
+          "bakedData": "Baked/car/f8bbef107820500e.kprobe"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
     }
   ]
 ,
   "editorCamera":{
-    "position":[-13.0220156, 11.1765938, 0.172539741],
-    "pitchDeg":-3.47491026,
-    "yawDeg":5438.2207,
+    "position":[144.945984, 9.85159779, -78.8028259],
+    "pitchDeg":-9.34991169,
+    "yawDeg":1081.65674,
     "moveSpeed":14,
     "fovDeg":60,
     "nearPlane":0.0500000007,

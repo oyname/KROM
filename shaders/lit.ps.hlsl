@@ -7,6 +7,7 @@
 Texture2D                 albedo      : register(t0);
 Texture2D                 normalMap   : register(t1);
 Texture2D                 emissive    : register(t3);
+Texture2D                 contactShadowTex : register(t20);
 Texture2D                 shadowMap   : register(t4);
 
 SamplerState             sLinear      : register(s0);
@@ -53,7 +54,7 @@ cbuffer PerFrame : register(b0)
     uint         shadowLightCount;
     uint         shadowViewCount;
     float2       _shadowArrayPad;
-    float4       featureParams[9]; // add-on parameter blocks (FrameConstants::featureParams)
+    float4       featureParams[24]; // add-on parameter blocks (FrameConstants::featureParams)
 };
 
 cbuffer PerMaterial : register(b2)
@@ -85,6 +86,8 @@ struct PSInput
 };
 
 static const uint DBG_DISABLE_SHADOWS = 1u << 2;
+static const uint DBG_VIEW_CONTACT_SHADOW    = 1u << 22;
+static const uint DBG_DISABLE_CONTACT_SHADOW = 1u << 23;
 static const uint DBG_VIEW_NORMALS    = 1u << 8;
 static const uint DBG_VIEW_NOL        = 1u << 9;
 static const uint DBG_VIEW_SHADOW     = 1u << 13;
@@ -95,6 +98,7 @@ float3 SafeNormalize(float3 v)
     return (len2 > 1e-12f) ? (v * rsqrt(len2)) : float3(0.0f, 0.0f, 1.0f);
 }
 
+#include "contact_visibility.hlsl"
 #include "normal_map.hlsl"
 #include "pbr_material_graph.hlsl"
 
@@ -185,30 +189,8 @@ float CalcSpotAttenuation(float3 L, float3 spotDir, float cosInner, float cosOut
     return KromSpotAttenuation(L, spotDir, cosInner, cosOuter);
 }
 
-uint ChooseCascadeIndexFromViewDepth(float3 positionWS, uint viewCount, float maxShadowDistance, float cascadeLambdaValue)
-{
-    const uint cascadeCount = min(viewCount, 4u);
-    if (cascadeCount <= 1u)
-        return 0u;
-
-    const float viewDepth = max(-mul(viewMatrix, float4(positionWS, 1.0f)).z, nearPlane);
-    const float camNear = max(nearPlane, 1e-4f);
-    const float camFar = min(farPlane, max(maxShadowDistance, camNear + 1.0f));
-    const float lambda = saturate(cascadeLambdaValue);
-    const float countF = (float)cascadeCount;
-
-    [loop]
-    for (uint splitIndex = 1u; splitIndex < cascadeCount; ++splitIndex)
-    {
-        const float fi = (float)splitIndex / countF;
-        const float splitLog = camNear * pow(camFar / camNear, fi);
-        const float splitUniform = camNear + (camFar - camNear) * fi;
-        const float splitDepth = lerp(splitUniform, splitLog, lambda);
-        if (viewDepth <= splitDepth)
-            return splitIndex - 1u;
-    }
-    return cascadeCount - 1u;
-}
+#include "shadow_csm_lookup.hlsl"
+#include "pbr_gi.hlsl"
 
 float CompareShadowManual(float2 uv, float cmpDepth)
 {
@@ -400,6 +382,7 @@ float4 main(PSInput IN) : SV_Target
 
     float3 lighting = albedo4.rgb * ambientColor.rgb * ambientColor.a;
 
+    const uint2 contacts = KromLoadContacts(uint2(IN.positionCS.xy));
     float firstNoL = 0.0f;
     float firstShadowVisibility = 1.0f;
 
@@ -437,6 +420,19 @@ float4 main(PSInput IN) : SV_Target
                     continue;
                 const uint firstViewIndex = (uint)(shadowLightExtra[shadowIndex].x + 0.5f);
                 const uint viewCount = (uint)(shadowLightExtra[shadowIndex].y + 0.5f);
+                // The last atlas rectangle can extend well past the shadow
+                // distance. Match PBR's transition in view depth, independent
+                // of where that rectangle intersects the receiver.
+                const float sunFade = type < 0.5f
+                    ? KromShadowDistanceFade(IN.positionWS, shadowLightExtra[shadowIndex].z) : 0.0f;
+                float farVisibility = 1.0f;
+                if (sunFade > 0.0f && i + 1u == KromFarShadowLightPlusOne())
+                    farVisibility = KromSampleFarShadow(IN.positionCS.xy);
+                if (sunFade >= 1.0f)
+                {
+                    shadowVisibility = farVisibility;
+                    break;
+                }
                 if (viewCount >= 6u)
                 {
                     const uint faceIndex = ChoosePointShadowFace(IN.positionWS - lights[i].positionWS.xyz);
@@ -453,10 +449,9 @@ float4 main(PSInput IN) : SV_Target
                 }
                 else if (type < 0.5f && viewCount > 1u)
                 {
-                    // Directional CSM: Cascades von der schärfsten (0) zur weitesten (N-1)
-                    // durchprobieren und die erste nehmen, in deren Frustum der Fragment liegt.
+                    float cascadeBlend;
                     const uint cascadeIndex = ChooseCascadeIndexFromViewDepth(
-                        IN.positionWS, viewCount, shadowLightExtra[shadowIndex].z, shadowLightExtra[shadowIndex].w);
+                        IN.positionWS, viewCount, shadowLightExtra[shadowIndex].z, shadowLightExtra[shadowIndex].w, cascadeBlend);
                     [unroll]
                     for (uint attempt = 0u; attempt < 3u; ++attempt)
                     {
@@ -485,6 +480,20 @@ float4 main(PSInput IN) : SV_Target
                                     shadowLightMeta[shadowIndex].y,
                                     shadowLightMeta[shadowIndex].w,
                                     shadowViewRect[viewIndex], shadowViewProjArray[viewIndex]);
+                                const uint nextView = viewIndex + 1u;
+                                if (cascadeBlend > 0.0f && candidate == cascadeIndex && candidate + 1u < viewCount &&
+                                    nextView < shadowViewCount && nextView < 16u)
+                                {
+                                    const float4 nextPos = ComputeShadowReceiverCS(IN.positionWS, geomN,
+                                        shadowViewProjArray[nextView], shadowLightMeta[shadowIndex].z, shadowViewRect[nextView]);
+                                    const float3 nextNdc = nextPos.xyz / nextPos.w;
+                                    if (all(abs(nextNdc.xy) < 1.0f) && nextNdc.z > 0.0f && nextNdc.z < 1.0f)
+                                    {
+                                        const float nextVisibility = SampleShadowAtlas(nextPos, shadowLightMeta[shadowIndex].y,
+                                            shadowLightMeta[shadowIndex].w, shadowViewRect[nextView], shadowViewProjArray[nextView]);
+                                        shadowVisibility = lerp(shadowVisibility, nextVisibility, cascadeBlend);
+                                    }
+                                }
                                 break;
                             }
                         }
@@ -499,9 +508,13 @@ float4 main(PSInput IN) : SV_Target
                         shadowLightMeta[shadowIndex].w,
                         shadowViewRect[firstViewIndex], shadowViewProjArray[firstViewIndex]);
                 }
+                if (sunFade > 0.0f)
+                    shadowVisibility = KromFadeSunShadow(shadowVisibility, farVisibility, sunFade);
                 break;
             }
         }
+        if (!(debugFlags & DBG_DISABLE_SHADOWS))
+            shadowVisibility *= KromContactVisibility(contacts, i);
 #endif
         attenuation *= shadowVisibility;
 
@@ -528,6 +541,7 @@ float4 main(PSInput IN) : SV_Target
         emissiveColor = graphEmission * emissiveFactor.rgb;
 #endif
 
+    if (debugFlags & DBG_VIEW_CONTACT_SHADOW) return float4(KromContactDebug(contacts).xxx, 1.0f);
     if (debugFlags & DBG_VIEW_NORMALS) return float4(N * 0.5f + 0.5f, 1.0f);
     if (debugFlags & DBG_VIEW_NOL)     return float4(firstNoL.xxx, 1.0f);
     if (debugFlags & DBG_VIEW_SHADOW)  return float4(firstShadowVisibility.xxx, 1.0f);
