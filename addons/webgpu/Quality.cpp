@@ -8,7 +8,7 @@
 #include "ecs/HierarchyState.hpp"
 #include <emscripten.h>
 #include <fstream>
-#include <deque>
+#include <array>
 #include <unordered_map>
 
 namespace kromgpu
@@ -23,6 +23,7 @@ namespace
 {
 std::string environmentPath;
 float exposureEv{};
+bool enableFarShadows{};
 uint64_t sceneRevision{};
 using F = wgpu::TextureFormat;
 using Entry = wgpu::BindGroupEntry;
@@ -239,11 +240,80 @@ struct Geometry
     wgpu::Buffer vertices, indices;
     std::vector<Vertex> cpu;
     std::vector<uint32_t> faces;
-    bool used = false;
-    void Update(const assets::SubMeshData &s, const SkinComponent *skin)
+    std::vector<Mat4> palette;
+    std::vector<Mat4> meshBones;
+    std::vector<collision::BvhTriangle> poseTriangles;
+    std::vector<collision::BvhNode> poseNodes;
+    Mat4 skeletonToMesh{};
+    uint64_t assetKey{};
+    bool posed{}, poseDirty{};
+    void UploadPose(const collision::GpuBvhInstance &instance,const wgpu::Buffer &nodes,
+                    const wgpu::Buffer &triangles)
     {
+        // The shared SceneBvh owns immutable topology. Refit this instance's
+        // binary BLAS bottom-up in its own portion of the GPU pool, preserving
+        // primitive order and the triangle IDs used by the lighting cache.
+        if (poseTriangles.empty())
+        {
+            poseTriangles=tree->Triangles();
+            poseNodes=tree->Nodes();
+        }
+        for (auto &tri : poseTriangles)
+        {
+            const auto *v=faces.data()+size_t(tri.primitive)*3;
+            auto store=[](float (&to)[3],const Vec3 &p){to[0]=p.x;to[1]=p.y;to[2]=p.z;};
+            store(tri.v0,cpu[v[0]].p);
+            store(tri.v1,cpu[v[1]].p);
+            store(tri.v2,cpu[v[2]].p);
+        }
+        for (auto it=poseNodes.rbegin();it!=poseNodes.rend();++it)
+        {
+            auto &box=*it;
+            for (int k=0;k<3;++k)
+            {
+                if (!box.count)
+                {
+                    box.min[k]=std::min(poseNodes[box.a].min[k],poseNodes[box.a+1].min[k]);
+                    box.max[k]=std::max(poseNodes[box.a].max[k],poseNodes[box.a+1].max[k]);
+                    continue;
+                }
+                float lo=1e30f,hi=-1e30f;
+                for (uint32_t j=0;j<box.count;++j)
+                {
+                    const auto &tri=poseTriangles[box.a+j];
+                    lo=std::min({lo,tri.v0[k],tri.v1[k],tri.v2[k]});
+                    hi=std::max({hi,tri.v0[k],tri.v1[k],tri.v2[k]});
+                }
+                box.min[k]=lo;
+                box.max[k]=hi;
+            }
+        }
+        auto queue=Get().device.GetQueue();
+        queue.WriteBuffer(nodes,size_t(instance.blasNodeOffset)*sizeof(collision::BvhNode),
+                          poseNodes.data(),poseNodes.size()*sizeof(collision::BvhNode));
+        queue.WriteBuffer(triangles,size_t(instance.blasTriangleOffset)*sizeof(collision::BvhTriangle),
+                          poseTriangles.data(),poseTriangles.size()*sizeof(collision::BvhTriangle));
+        poseDirty=false;
+    }
+    bool used = false;
+    void Update(const assets::SubMeshData &s, const SkinComponent *skin,uint64_t key)
+    {
+        if (vertices && key!=assetKey) *this=Geometry{};
+        assetKey=key;
         used = true;
         if (vertices && !skin) return;
+        if (skin)
+        {
+            if (vertices && palette.size()==skin->bonePalette.size() &&
+                std::memcmp(&skeletonToMesh,&skin->skeletonToMesh,sizeof(Mat4))==0 &&
+                (palette.empty() || !std::memcmp(palette.data(),skin->bonePalette.data(),palette.size()*sizeof(Mat4))))
+                return;
+            palette=skin->bonePalette;
+            skeletonToMesh=skin->skeletonToMesh;
+            meshBones.resize(palette.size());
+            for (size_t j=0;j<palette.size();++j) meshBones[j]=skeletonToMesh*palette[j];
+            posed=poseDirty=true;
+        }
         const size_t n = s.positions.size()/3;
         cpu.resize(n);
         local={{1e20f,1e20f,1e20f},{-1e20f,-1e20f,-1e20f}};
@@ -265,7 +335,7 @@ struct Geometry
                 {
                     float w = s.boneWeights[j];
                     if (w <= 0 || s.boneIndices[j] >= skin->bonePalette.size()) continue;
-                    auto bone = skin->skeletonToMesh * skin->bonePalette[s.boneIndices[j]];
+                    const auto &bone=meshBones[s.boneIndices[j]];
                     p += bone.TransformPoint(v.p)*w;
                     normal += bone.TransformDirection(v.n)*w;
                     t += bone.TransformDirection(v.t.xyz())*w;
@@ -285,29 +355,32 @@ struct Geometry
         {
             faces = s.indices;
             if (faces.empty()) for (uint32_t i=0;i<n;++i) faces.push_back(i);
-            if (s.tangents.size() < 4*n && s.uvs.size() >= 2*n)
+        }
+        if (s.tangents.size() < 4*n && s.uvs.size() >= 2*n)
+        {
+            std::vector<Vec3> tangents(n),bitangents(n);
+            for (size_t j=0;j+2<faces.size();j+=3)
             {
-                std::vector<Vec3> tangents(n),bitangents(n);
-                for (size_t j=0;j+2<faces.size();j+=3)
+                if (faces[j]>=n || faces[j+1]>=n || faces[j+2]>=n) continue;
+                auto &a=cpu[faces[j]], &b=cpu[faces[j+1]], &c=cpu[faces[j+2]];
+                auto d1=b.uv-a.uv, d2=c.uv-a.uv;
+                auto e1=b.p-a.p, e2=c.p-a.p;
+                float det=d1.x*d2.y-d1.y*d2.x;
+                if (std::abs(det)<1e-8f) continue;
+                for (int k=0;k<3;++k)
                 {
-                    if (faces[j]>=n || faces[j+1]>=n || faces[j+2]>=n) continue;
-                    auto &a=cpu[faces[j]], &b=cpu[faces[j+1]], &c=cpu[faces[j+2]];
-                    auto d1=b.uv-a.uv, d2=c.uv-a.uv;
-                    auto e1=b.p-a.p, e2=c.p-a.p;
-                    float det=d1.x*d2.y-d1.y*d2.x;
-                    if (std::abs(det)<1e-8f) continue;
-                    for (int k=0;k<3;++k)
-                    {
-                        tangents[faces[j+k]]+=(e1*d2.y-e2*d1.y)*(1.f/det);
-                        bitangents[faces[j+k]]+=(e2*d1.x-e1*d2.x)*(1.f/det);
-                    }
-                }
-                for (size_t j=0;j<n;++j)
-                {
-                    auto t=tangents[j].Normalized();
-                    cpu[j].t={t,Vec3::Dot(Vec3::Cross(cpu[j].n,t),bitangents[j])<0 ? -1.f : 1.f};
+                    tangents[faces[j+k]]+=(e1*d2.y-e2*d1.y)*(1.f/det);
+                    bitangents[faces[j+k]]+=(e2*d1.x-e1*d2.x)*(1.f/det);
                 }
             }
+            for (size_t j=0;j<n;++j)
+            {
+                auto t=tangents[j].Normalized();
+                cpu[j].t={t,Vec3::Dot(Vec3::Cross(cpu[j].n,t),bitangents[j])<0 ? -1.f : 1.f};
+            }
+        }
+        if (!vertices)
+        {
             vertices = Buffer(wgpu::BufferUsage::Vertex,n*sizeof(Vertex));
             indices = Buffer(wgpu::BufferUsage::Index,faces.size()*4,faces.data());
         }
@@ -319,8 +392,10 @@ struct Draw
     uint64_t key{},version{};
     Geometry *mesh{};
     Object object{};
+    Vec3 cacheColor{},cacheEmission{};
     wgpu::Buffer uniform;
     wgpu::BindGroup surface, shadow;
+    std::array<wgpu::TextureView,5> bound;
     bool casts{};
 };
 
@@ -329,10 +404,15 @@ struct Draw
 // owns two probe sets, so no compute pass aliases a sampled subresource.
 struct Indirect
 {
-    struct Paint { Vec4 diffuse,emission; uint32_t first,count,dirty,padding; };
+    // Do not truncate the path count to zero on detailed meshes. The very
+    // same count determines allocation, link offsets and both GPU dispatches.
+    struct Paint { Vec4 diffuse,emission; uint32_t first,count,taps,linkOffset; };
     static_assert(sizeof(Paint)==48);
-    wgpu::Buffer cache, previousCache;
-    wgpu::ComputePipeline update, rayTest;
+    wgpu::Buffer cache, previousCache, links, emitters;
+    static constexpr uint32_t pathCount=128, scatterDepth=6;
+    static constexpr size_t emitterBytes=pathCount*scatterDepth*3*sizeof(Vec4);
+    uint32_t localCount{};
+    wgpu::ComputePipeline update, propagate, rayTest, scatter;
     bool updateCache{}, verify{};
     std::vector<Mat4> models;
     collision::SceneBvh bvh;
@@ -358,6 +438,9 @@ struct Indirect
         gather = create("gather");
         farCascade = create("farCascade");
         update = create("updateSurfaces");
+        propagate = create("propagateLight");
+        scatter = create("scatterLight");
+        emitters=Buffer(wgpu::BufferUsage::Storage,emitterBytes);
         verify = EM_ASM_INT({return new URLSearchParams(location.search).get("checkRays")==="1";});
         if (verify) rayTest = create("checkRays");
     }
@@ -383,9 +466,12 @@ struct Indirect
         // Conservative bound before allocating the CPU trees. Each input
         // triangle needs at most two nodes and one packed triangle.
         if (draws.size()>65535) return false;
-        size_t total = draws.size()*(sizeof(Paint)+sizeof(collision::GpuBvhInstance)+64);
+        size_t total = emitterBytes + draws.size()*(sizeof(Paint)+sizeof(collision::GpuBvhInstance)+64);
         for (const auto &d : draws)
-            total += (d.mesh->faces.size()/3)*176;
+        {
+            size_t n=d.mesh->faces.size()/3;
+            total+=n*176+std::max(n,std::min<size_t>(4096,n*64))*sizeof(uint32_t);
+        }
         return total <= 64u*1024u*1024u;
     }
     bool Prepare(std::vector<Draw> &draws,Frame &f)
@@ -399,11 +485,13 @@ struct Indirect
         }
         std::vector<collision::SceneBvhInstanceDesc> descriptions;
         std::vector<Paint> colors;
-        uint32_t total=0;
-        bool lightChanged = std::memcmp(&previous.sun,&f.sun,sizeof(Vec4)) ||
+        uint32_t total=0,linkCount=0;
+        bool lightChanged = std::memcmp(&previous.lightInfo,&f.lightInfo,sizeof(Vec4)) ||
+                            std::memcmp(&previous.sun,&f.sun,sizeof(Vec4)) ||
                             std::memcmp(&previous.local,&f.local,sizeof(f.local)) ||
                             std::memcmp(&previous.ambient,&f.ambient,sizeof(Vec4)) ||
                             std::memcmp(&previous.light,&f.light,sizeof(Vec4));
+        localCount=uint32_t(f.lightInfo.x);
         updateCache=false;
         for (auto &d : draws)
         {
@@ -425,6 +513,8 @@ struct Indirect
             item.submesh=uint32_t(d.key);
             item.materialId=uint32_t(colors.size());
             item.blas=mesh.tree;
+            item.hasPoseBounds=mesh.posed;
+            if (mesh.posed) item.poseBounds=mesh.local;
             if (!d.casts) item.flags |= collision::kSceneBvhInstanceNoShadow;
             item.objectToWorld=o.model;
             item.transformVersion=d.version;
@@ -438,15 +528,18 @@ struct Indirect
                 float c=std::clamp(channel,0.f,1.f);
                 return std::min(.99f,c*(1-metal)+.45f*(dielectric*(1-metal)+metal*c));
             };
-            Paint p{Vec4{reflectance(o.color.x),reflectance(o.color.y),reflectance(o.color.z),1},
-                    o.emission,total,n,0,0};
+            const auto &rgb=d.cacheColor;
+            constexpr auto taps=[](uint32_t count){return std::clamp(4096u/count,1u,64u);};
+            static_assert(taps(1)==64 && taps(2048)==2 && taps(4096)==1 && taps(4097)==1);
+            Paint p{Vec4{reflectance(rgb.x),reflectance(rgb.y),reflectance(rgb.z),1},
+                    Vec4{d.cacheEmission,0},total,n,taps(n),linkCount};
+            linkCount+=n*p.taps;
             const auto idx=colors.size();
             if (idx>=models.size()) models.push_back(o.model);
             if (lightChanged || idx>=oldPaint.size() ||
-                std::memcmp(&p,&oldPaint[idx],offsetof(Paint,dirty)) ||
+                std::memcmp(&p,&oldPaint[idx],sizeof(Paint)) ||
                 std::memcmp(&models[idx],&o.model,sizeof(Mat4)))
             {
-                p.dirty=1;
                 models[idx]=o.model;
                 updateCache=true;
             }
@@ -465,14 +558,34 @@ struct Indirect
             Upload(instances,bvh.Instances());
             version=bvh.Version();
         }
-        if (!nodes || pool!=bvh.BlasPoolVersion())
+        const bool changedPool=!nodes || pool!=bvh.BlasPoolVersion();
+        if (changedPool)
         {
             Upload(nodes,bvh.BlasNodes());
             Upload(triangles,bvh.BlasTriangles());
             pool=bvh.BlasPoolVersion();
             history=false;
         }
+        for (auto &draw : draws)
+        {
+            auto &g=*draw.mesh;
+            if (!g.posed || (!g.poseDirty && !changedPool) || !g.tree || g.tree->Empty()) continue;
+            const auto index=bvh.FindInstance(draw.key);
+            if (index==UINT32_MAX) continue;
+            g.UploadPose(bvh.Instances()[index],nodes,triangles);
+            // Articulated motion can change the silhouette even when its box
+            // and world transform are identical. Never reuse stale illumination.
+            updateCache=true;
+            // Keep a short history only at unchanged receiver positions.
+            if (std::memcmp(&previous.vp,&f.vp,sizeof(Mat4))) history=false;
+        }
         const auto cacheBytes=size_t(total)*2*sizeof(Vec4);
+        const auto linkBytes=size_t(std::max(1u,linkCount))*sizeof(uint32_t);
+        if (!links || links.GetSize()!=linkBytes)
+        {
+            links=Buffer(wgpu::BufferUsage::Storage,linkBytes);
+            updateCache=true;
+        }
         // A changed blocker or emitter can affect a second bounce on another
         // surface. Refresh the coupled patches even if their own transform did not change.
         if (!cache || cache.GetSize()!=cacheBytes || !history || updateCache || !bvh.Changes().empty())
@@ -482,13 +595,12 @@ struct Indirect
                 cache=Buffer(wgpu::BufferUsage::Storage,cacheBytes);
                 previousCache=Buffer(wgpu::BufferUsage::Storage,cacheBytes);
             }
-            for (auto &p : colors) p.dirty=1;
             updateCache=true;
         }
         bool appearanceChanged=oldPaint.size()!=colors.size();
         if (!appearanceChanged)
             for (size_t i=0;i<colors.size();++i)
-                appearanceChanged |= std::memcmp(&oldPaint[i],&colors[i],offsetof(Paint,dirty))!=0;
+                appearanceChanged |= std::memcmp(&oldPaint[i],&colors[i],sizeof(Paint))!=0;
         if (updateCache || appearanceChanged)
         {
             Upload(materials,colors);
@@ -508,14 +620,10 @@ struct Indirect
                 f.dirtyHi={std::max(f.dirtyHi.x,b.max.x),std::max(f.dirtyHi.y,b.max.y),std::max(f.dirtyHi.z,b.max.z),1};
             }
         }
-        if ((f.eye.xyz()-previous.eye.xyz()).LengthSq()>.25f ||
-            std::memcmp(&previous.local,&f.local,sizeof(f.local)) ||
+        if (lightChanged || (f.eye.xyz()-previous.eye.xyz()).LengthSq()>.25f ||
             std::memcmp(&previous.shadow,&f.shadow,sizeof(Vec4)) ||
             std::memcmp(&previous.bias,&f.bias,sizeof(Vec4)) ||
-            Vec3::Dot(f.forward.xyz(),previous.forward.xyz())<.95f ||
-            std::memcmp(&previous.sun,&f.sun,sizeof(Vec4)) ||
-            std::memcmp(&previous.light,&f.light,sizeof(Vec4)) ||
-            std::memcmp(&previous.ambient,&f.ambient,sizeof(Vec4))) history=false;
+            Vec3::Dot(f.forward.xyz(),previous.forward.xyz())<.95f) history=false;
         // Fixed rays and no surface, light or camera change produce the same
         // image. Reuse the converged probes without accumulating rounding error.
         reuse=history && bvh.Changes().empty() && !updateCache &&
@@ -525,7 +633,7 @@ struct Indirect
         f.previousForward=previous.forward;
         const bool stationary=history && bvh.Changes().empty() && !updateCache &&
                               std::memcmp(&previous.vp,&f.vp,sizeof(Mat4))==0;
-        f.gi={history?1.f:0.f,split?1.f:0.f,stationary ? std::min(previous.gi.z+1.f,12.f) : 1.f,0};
+        f.gi={history?1.f:0.f,split?1.f:0.f,stationary ? std::min(previous.gi.z+1.f,12.f) : 1.f,updateCache ? 1.f : 0.f};
         previous=f;
         history=true;
         if (!reuse) current=1-current;
@@ -592,24 +700,41 @@ struct Indirect
     }
 
     void Record(wgpu::CommandEncoder &encoder,const wgpu::Buffer &frame,const wgpu::TextureView &depth,
-                const wgpu::TextureView &normals,const wgpu::TextureView &atlas,const wgpu::Sampler &compare,
+                const wgpu::TextureView &normals,
                 const wgpu::TextureView &prefilter,const wgpu::Sampler &clamp)
     {
         if (reuse) return;
         if (updateCache)
         {
-            // Deterministic Jacobi steps. Always restart on scene changes so
-            // removed lights or moving objects cannot leave a stale light field.
-            encoder.ClearBuffer(previousCache,0,previousCache.GetSize());
-            for (int step=0;step<3;++step)
+            if (localCount)
             {
-                if (step) std::swap(cache,previousCache);
+                auto pass=encoder.BeginComputePass();
+                pass.SetPipeline(scatter);
+                pass.SetBindGroup(0,Group(scatter,{Bind(0,frame),Bind(17,top),Bind(18,instances),
+                                                   Bind(19,nodes),Bind(20,triangles),Bind(21,materials),
+                                                   Bind(32,emitters)}));
+                pass.DispatchWorkgroups(pathCount/64);
+                pass.End();
+            }
+            // All bounces use identical deterministic rays. Trace the geometry
+            // once per change, then propagate radiance along those exact hits.
+            {
                 auto pass=encoder.BeginComputePass();
                 pass.SetPipeline(update);
                 pass.SetBindGroup(0,Group(update,{Bind(0,frame),Bind(13,prefilter),Bind(15,clamp),
                                                Bind(17,top),Bind(18,instances),Bind(19,nodes),Bind(20,triangles),
-                                               Bind(21,materials),Bind(28,cache),Bind(30,previousCache)}));
-                pass.DispatchWorkgroups(bvh.InstanceCount());
+                                               Bind(21,materials),Bind(28,cache),Bind(31,links)}));
+                pass.DispatchWorkgroups(bvh.InstanceCount(),64);
+                pass.End();
+            }
+            for (uint32_t step=1;step<6;++step)
+            {
+                std::swap(cache,previousCache);
+                auto pass=encoder.BeginComputePass();
+                pass.SetPipeline(propagate);
+                pass.SetBindGroup(0,Group(propagate,{Bind(21,materials),Bind(28,cache),
+                                                     Bind(30,previousCache),Bind(31,links)}));
+                pass.DispatchWorkgroups(bvh.InstanceCount(),64);
                 pass.End();
             }
         }
@@ -624,13 +749,14 @@ struct Indirect
         if (split)
         {
             dispatch(farCascade,Group(farCascade,{Bind(0,frame),Bind(1,depth),Bind(2,normals),
-                Bind(6,atlas),Bind(7,compare),Bind(13,prefilter),Bind(15,clamp),Bind(17,top),
+                Bind(13,prefilter),Bind(15,clamp),Bind(17,top),
                 Bind(18,instances),Bind(19,nodes),Bind(20,triangles),Bind(21,materials),Bind(22,farField),Bind(28,cache)}),16);
         }
         dispatch(gather,Group(gather,{Bind(0,frame),Bind(1,depth),Bind(2,normals),
-            Bind(6,atlas),Bind(7,compare),Bind(13,prefilter),Bind(15,clamp),Bind(17,top),
+            Bind(13,prefilter),Bind(15,clamp),Bind(17,top),
             Bind(18,instances),Bind(19,nodes),Bind(20,triangles),Bind(21,materials),Bind(22,light[current]),
-            Bind(23,geo[current]),Bind(24,light[1-current]),Bind(25,geo[1-current]),Bind(26,farField),Bind(28,cache)}),8);
+            Bind(23,geo[current]),Bind(24,light[1-current]),Bind(25,geo[1-current]),Bind(26,farField),Bind(28,cache),
+            Bind(32,emitters)}),8);
     }
 };
 
@@ -641,13 +767,15 @@ struct Quality
     wgpu::RenderPipeline surface, caster, lighting, trace, blur, composite;
     wgpu::Buffer frame;
     wgpu::Sampler repeat, compare, clamp;
+    wgpu::RenderPipeline colorMip, dataMip;
     wgpu::TextureView irradiance, prefilter, brdf, sky;
     uint32_t levels{};
     wgpu::TextureView atlas, depth, base, normals, emission, factors, color, weight, specular, hits, filtered;
     uint32_t width{}, height{}, tile{};
     std::unordered_map<std::string,wgpu::TextureView> textures;
+    std::unordered_map<std::string,Vec4> textureMeans;
     std::unordered_map<uint64_t,Geometry> meshes;
-    std::deque<Geometry> animated;
+    std::unordered_map<uint64_t,Geometry> animated;
     std::vector<Draw> draws;
     int mask{}, debug{};
     bool enabled{}, contacts{}, localLimitReported{};
@@ -690,9 +818,11 @@ struct Quality
         wgpu::SamplerDescriptor s{};
         s.magFilter = s.minFilter = wgpu::FilterMode::Linear;
         s.addressModeU = s.addressModeV = wgpu::AddressMode::Repeat;
-        repeat = Get().device.CreateSampler(&s);
-        s.addressModeU = s.addressModeV = wgpu::AddressMode::ClampToEdge;
         s.mipmapFilter = wgpu::MipmapFilterMode::Linear;
+        s.maxAnisotropy = 4;
+        repeat = Get().device.CreateSampler(&s);
+        s.maxAnisotropy = 1;
+        s.addressModeU = s.addressModeV = wgpu::AddressMode::ClampToEdge;
         clamp = Get().device.CreateSampler(&s);
         s.compare = wgpu::CompareFunction::LessEqual;
         compare = Get().device.CreateSampler(&s);
@@ -700,6 +830,8 @@ struct Quality
                            {hdr,hdr,hdr,F::RGBA8Unorm},true);
         caster = Pipeline(Shader("/web_shadow.vs.wgsl"),Shader("/web_shadow.ps.wgsl"),"main",{},true);
         auto post = Shader("/web_lighting.wgsl");
+        colorMip = Pipeline(post,post,"downsample",{F::RGBA8UnormSrgb});
+        dataMip = Pipeline(post,post,"downsample",{F::RGBA8Unorm});
         Integrate(post);
         if (mask&4) indirect.Init(post,(settings&256)!=0);
         lighting = Pipeline(post,post,"lighting",{hdr,hdr,hdr});
@@ -715,7 +847,9 @@ struct Quality
         if (revision == sceneRevision) return;
         revision = sceneRevision;
         meshes.clear();
+        animated.clear();
         textures.clear();
+        textureMeans.clear();
         draws.clear();
         indirect.history = false;
         indirect.bvh.Clear();
@@ -794,8 +928,59 @@ struct Quality
             image.width = image.height = 1;
             image.rgba = {255,255,255,255};
         }
-        return textures[key] = Image(srgb ? F::RGBA8UnormSrgb : F::RGBA8Unorm,image.width,image.height,
-                                      wgpu::TextureUsage::CopyDst,image.rgba.data());
+        // Approximate the smallest mip once, in linear space as in the
+        // desktop surface cache. Stratify large textures to bound load time.
+        Vec4 sum{};
+        const unsigned nx=std::min<unsigned>(64,image.width), ny=std::min<unsigned>(64,image.height);
+        auto linear=[&](uint8_t v){
+            float c=v/255.f;
+            return !srgb ? c : c<=.04045f ? c/12.92f : std::pow((c+.055f)/1.055f,2.4f);
+        };
+        for (unsigned y=0;y<ny;++y)
+            for (unsigned x=0;x<nx;++x)
+            {
+                unsigned i=(2*x+1)*image.width/(2*nx), j=(2*y+1)*image.height/(2*ny);
+                const auto *v=image.rgba.data()+4*(j*image.width+i);
+                sum.x+=linear(v[0]); sum.y+=linear(v[1]); sum.z+=linear(v[2]); sum.w+=v[3]/255.f;
+            }
+        float inv=1.f/float(nx*ny);
+        textureMeans[key]={sum.x*inv,sum.y*inv,sum.z*inv,sum.w*inv};
+        // Generate the complete mip chain once per material image. The sRGB
+        // view decodes before filtering and encodes on render target writes.
+        wgpu::TextureDescriptor d{};
+        d.format=srgb ? F::RGBA8UnormSrgb : F::RGBA8Unorm;
+        d.size={uint32_t(image.width),uint32_t(image.height),1};
+        d.usage=wgpu::TextureUsage::CopyDst|wgpu::TextureUsage::TextureBinding|wgpu::TextureUsage::RenderAttachment;
+        for (auto extent=std::max(d.size.width,d.size.height);extent>1;extent>>=1) ++d.mipLevelCount;
+        auto &device=Get().device;
+        auto texture=device.CreateTexture(&d);
+        wgpu::TexelCopyTextureInfo dst{};
+        dst.texture=texture;
+        wgpu::TexelCopyBufferLayout layout{};
+        layout.bytesPerRow=d.size.width*4;
+        auto queue=device.GetQueue();
+        queue.WriteTexture(&dst,image.rgba.data(),image.rgba.size(),&layout,&d.size);
+        if (d.mipLevelCount>1)
+        {
+            auto encoder=device.CreateCommandEncoder();
+            const auto &pipeline=srgb ? colorMip : dataMip;
+            wgpu::TextureViewDescriptor view{};
+            view.mipLevelCount=1;
+            auto source=texture.CreateView(&view);
+            for (view.baseMipLevel=1;view.baseMipLevel<d.mipLevelCount;++view.baseMipLevel)
+            {
+                auto target=texture.CreateView(&view);
+                auto pass=Begin(encoder,"Material mip",{target});
+                pass.SetPipeline(pipeline);
+                pass.SetBindGroup(0,Group(pipeline,{Bind(2,source),Bind(15,clamp)}));
+                pass.Draw(3);
+                pass.End();
+                source=target;
+            }
+            auto commands=encoder.Finish();
+            queue.Submit(1,&commands);
+        }
+        return textures[key]=texture.CreateView();
     }
 
     collision::AABB Collect(ecs::World &world, assets::AssetPipeline &assets, assets::AssetRegistry &registry,
@@ -804,7 +989,7 @@ struct Quality
         collision::AABB bounds{{1e20f,1e20f,1e20f},{-1e20f,-1e20f,-1e20f}};
         for (auto &[key,m] : meshes) m.used = false;
         size_t count = 0;
-        animated.clear();
+        for (auto &[key,m] : animated) m.used=false;
         world.View<MeshComponent,WorldTransformComponent>([&](EntityID id, MeshComponent &mc, WorldTransformComponent &wt) {
             if (!mc.visible || !(mc.layerMask & view.visibilityLayerMask) ||
                 !IsEntityActiveInHierarchy(world,id) || !IsEntityVisibleInHierarchy(world,id)) return;
@@ -827,11 +1012,12 @@ struct Quality
                 const auto *local = world.Get<TransformComponent>(id);
                 d.version = local ? local->worldVersion : 0;
                 const uint64_t meshKey = (uint64_t(mc.mesh.value)<<32) | uint32_t(&s-mesh->submeshes.data());
-                auto &g = skin ? animated.emplace_back() : meshes[meshKey];
-                g.Update(s,skin);
+                auto &g = skin ? animated[d.key] : meshes[meshKey];
+                g.Update(s,skin,meshKey);
                 d.mesh = &g;
                 d.casts = mc.castShadows && (!m || m->castShadows);
                 auto &o = d.object;
+                const Object previousObject=o;
                 o.model = wt.matrix;
                 o.inverse = wt.inverse;
                 o.color = m ? m->baseColorFactor : Vec4::One();
@@ -940,20 +1126,37 @@ struct Quality
                     bounds.min = {std::min(p.x,bounds.min.x),std::min(p.y,bounds.min.y),std::min(p.z,bounds.min.z)};
                     bounds.max = {std::max(p.x,bounds.max.x),std::max(p.y,bounds.max.y),std::max(p.z,bounds.max.z)};
                 }
-                if (!d.uniform) d.uniform = Buffer(wgpu::BufferUsage::Uniform,sizeof(Object));
-                Get().device.GetQueue().WriteBuffer(d.uniform,0,&o,sizeof(o));
+                if (!d.uniform) d.uniform = Buffer(wgpu::BufferUsage::Uniform,sizeof(Object),&o);
+                else if (std::memcmp(&previousObject,&o,sizeof(o)))
+                    Get().device.GetQueue().WriteBuffer(d.uniform,0,&o,sizeof(o));
                 auto texture = [&](const std::string &path, bool srgb=false){return Texture(assets,registry,path,srgb);};
                 auto albedo = texture(basePath,o.mixA.w==0 && o.mixB.w==0);
-                d.surface = Group(surface,{Bind(0,frame),Bind(1,d.uniform),Bind(16,albedo),Bind(40,repeat),
-                    Bind(17,texture(normalPath)),
-                    Bind(18,texture(m ? m->metallicRoughnessTexture.path : "")),
-                    Bind(19,texture(m ? m->occlusionTexture.path : "")),
-                    Bind(20,texture(m ? m->emissiveTexture.path : "",true))});
-                d.shadow = Group(caster,{Bind(0,frame),Bind(1,d.uniform),Bind(16,albedo),Bind(40,repeat)});
+                std::array<wgpu::TextureView,5> maps={albedo,texture(normalPath),
+                    texture(m ? m->metallicRoughnessTexture.path : ""),
+                    texture(m ? m->occlusionTexture.path : ""),
+                    texture(m ? m->emissiveTexture.path : "",true)};
+                const bool mixed=o.mixA.w!=0 || o.mixB.w!=0;
+                const auto mean=textureMeans.at((mixed?"data:":"color:")+basePath);
+                if (mixed)
+                    d.cacheColor=Vec3::Lerp(o.mixA.xyz(),o.mixB.xyz(),
+                        std::clamp(mean.x*o.mixA.w+o.mixB.w,0.f,1.f)*mean.w);
+                else d.cacheColor={o.color.x*mean.x,o.color.y*mean.y,o.color.z*mean.z};
+                const auto em=textureMeans.at(std::string("color:")+(m ? m->emissiveTexture.path : ""));
+                d.cacheEmission={o.emission.x*em.x,o.emission.y*em.y,o.emission.z*em.z};
+                bool rebind=!d.surface;
+                for (size_t j=0;j<maps.size();++j) rebind|=maps[j].Get()!=d.bound[j].Get();
+                if (rebind)
+                {
+                    d.surface=Group(surface,{Bind(0,frame),Bind(1,d.uniform),Bind(16,albedo),Bind(40,repeat),
+                        Bind(17,maps[1]),Bind(18,maps[2]),Bind(19,maps[3]),Bind(20,maps[4])});
+                    d.shadow=Group(caster,{Bind(0,frame),Bind(1,d.uniform),Bind(16,albedo),Bind(40,repeat)});
+                    d.bound=std::move(maps);
+                }
             }
         });
         draws.resize(count);
         std::erase_if(meshes,[](auto &item){return !item.second.used;});
+        std::erase_if(animated,[](auto &item){return !item.second.used;});
         return bounds;
     }
 
@@ -1010,6 +1213,7 @@ struct Quality
                             std::clamp(s.cascadeCount,1u,4u) : 0u;
         Resize(sc.GetWidth(),sc.GetHeight(),cascades ? std::clamp(s.resolution,128u,2048u) : 1u);
         f.flags = {float(mask),float(debug),float(width),float(height)};
+        f.lightInfo.w = enableFarShadows && (mask&4) ? 1.f : 0.f;
         f.shadow = {float(cascades),float(tile),s.strength,s.normalBias};
         const float near = std::max(view.nearPlane,.001f);
         const float far = std::max(near+.01f,std::min(s.maxDistance,view.farPlane));
@@ -1068,7 +1272,7 @@ struct Quality
         geometry(Begin(encoder,"Directional cascades",{},atlas),true);
         geometry(Begin(encoder,"Surface",{base,normals,emission,factors},depth),false);
         if (int(f.flags.x)&4)
-            indirect.Record(encoder,frame,depth,normals,atlas,compare,prefilter,clamp);
+            indirect.Record(encoder,frame,depth,normals,prefilter,clamp);
         auto screen = [&](wgpu::RenderPassEncoder pass, const wgpu::RenderPipeline &pipeline,
                           std::initializer_list<Entry> bindings) {
             pass.SetPipeline(pipeline);
@@ -1098,8 +1302,9 @@ struct Quality
 };
 } // namespace
 
-void SetWebEnvironment(const std::string &path,float exposure)
+void SetWebEnvironment(const std::string &path,float exposure,bool farShadows)
 {
+    enableFarShadows=farShadows;
     environmentPath = path.starts_with("/project/ibl/") && path.ends_with(".iblcache") &&
         path.find("..")==std::string::npos ? path : "";
     exposureEv = exposure;

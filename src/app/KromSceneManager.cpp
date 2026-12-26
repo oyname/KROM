@@ -449,7 +449,8 @@ static void ApplySceneEnvironment(const SceneContext& ctx, const KromSceneData& 
     // including after switching away from a scene with an explicit override.
     if (!data.hasAmbientColor) ctx.cameraOptions.ambientColor = Krom::GraphicsConfig{}.ambientColor;
     if (!data.hasAmbientIntensity) ctx.cameraOptions.ambientIntensity = Krom::GraphicsConfig{}.ambientIntensity;
-    kromgpu::SetWebEnvironment(data.environmentEnableIBL ? data.environmentTexturePath : "", data.exposureEv);
+    kromgpu::SetWebEnvironment(data.environmentEnableIBL ? data.environmentTexturePath : "", data.exposureEv,
+                               ctx.projectSettings.rendering.giFarShadows);
 #else
     // ── IBL-Modus von der Game-Main-Kamera ableiten ───────────────────────────
     // Der Editor-IBL-Toggle ist unabhängig von der Game-Kamera.
