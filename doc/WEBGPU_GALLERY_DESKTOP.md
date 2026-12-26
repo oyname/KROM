@@ -39,6 +39,28 @@ Streuung ist offen. Bei einer DX11-Kamerafahrt änderte sich der Mittelwert
 des Deckenausschnitts innerhalb eines Bildes um bis zu 1,29 Stufen.
 Der Kugeltest bewertet diese GI-Schwankungen nicht.
 
+## Lokale Sprünge in Room 2
+
+`python -B tests/gallery_room_tiles.py out/gallery/room-vulkan out/gallery/room-dx11 out/gallery/gi-smooth/1111`
+prüft zusätzlich die Bewegung des Würfels von Bild 359 bis 479. Die Kamera
+steht in dieser Phase still. Das Skript zerlegt zwei große Ausschnitte von
+Wand und Boden in 16 × 16 Pixel und meldet das 99. Perzentil sowie das
+Maximum der absoluten Änderung des mittleren RGB-Werts je Kachel und Bild.
+Die Koordinaten setzen den Testpfad aus Room 2 und 960 × 540 Pixel voraus.
+Mit `--limit 2` lässt sich ein sprunghafter Wechsel wie der an der Wand in
+Bild 410 der Zwischenfassung als Fehler melden.
+
+| Aufnahme | Maximum Wand | Maximum Boden |
+|---|---:|---:|
+| Vulkan-Referenz | 0,378 | 0,831 |
+| DX11-Referenz | 0,237 | 1,089 |
+| WebGPU vor der GI-Änderung | 0,663 | 0,647 |
+| WebGPU mit abrupter Ablehnung der Vorgeschichte | 3,251 | 1,518 |
+| WebGPU mit kontinuierlichem Übergang | 0,496 | 0,820 |
+
+Der Test schließt den Würfel, seinen direkten Schatten und die Tür aus.
+Er ergänzt die Prüfung von Kamerafahrt und Stillstand in `gallery_stability.py`.
+
 ## Ablauf
 
 Im konfigurierten Desktop-Build mit Vulkan, DX11 und Editor die Testziele
