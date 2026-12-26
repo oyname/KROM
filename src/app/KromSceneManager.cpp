@@ -447,8 +447,8 @@ static void ApplySceneEnvironment(const SceneContext& ctx, const KromSceneData& 
     // blocking GPU work is needed here, including on asynchronous scene loads.
     // Missing scene fields must resolve to the editor's ambient defaults,
     // including after switching away from a scene with an explicit override.
-    ctx.cameraOptions.ambientColor = data.ambientColor;
-    ctx.cameraOptions.ambientIntensity = data.ambientIntensity;
+    if (!data.hasAmbientColor) ctx.cameraOptions.ambientColor = Krom::GraphicsConfig{}.ambientColor;
+    if (!data.hasAmbientIntensity) ctx.cameraOptions.ambientIntensity = Krom::GraphicsConfig{}.ambientIntensity;
     kromgpu::SetWebEnvironment(data.environmentEnableIBL ? data.environmentTexturePath : "", data.exposureEv);
 #else
     // ── IBL-Modus von der Game-Main-Kamera ableiten ───────────────────────────

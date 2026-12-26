@@ -580,8 +580,11 @@ fn gather(@builtin(workgroup_id) tile:vec3u,@builtin(local_invocation_index) lan
         let fnormal=textureLoad(normals,fp,0).xyz;
         let delta=world(fp,textureLoad(depth,fp,0))-pos;
         if(f.gi.y>0 && dot(fnormal,n)>.99 && abs(dot(n,delta))<.08){
-            // Interval merge: L_near + transmittance_near * L_far.
-            let close=radiance(o,dir,.002,1.5);
+            // The adjacent far probe can start behind a thin wall that is
+            // just beyond our near interval. Cover the offset between origins
+            // before accepting its radiance. Opaque hits have zero transmission.
+            let overlap=min(1.,2.*length(delta));
+            let close=radiance(o,dir,.002,1.5+overlap);
             let coord=vec2i(tile.xy/2u)*8+vec2i(i32(lane%8u),i32(lane/8u));
             value=close.rgb+close.a*textureLoad(farField,coord,0).rgb;
         }else{
