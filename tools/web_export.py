@@ -5,6 +5,7 @@ import uuid
 import re
 import hashlib
 import http.server
+import http.client
 import json
 import os
 import shutil
@@ -26,6 +27,7 @@ ASSETS = {".json", ".png", ".jpg", ".jpeg", ".bmp", ".tga", ".sprite",
 
 def setup():
     paths = [SDK/"upstream/emscripten", Path(sys.executable).parent]
+    os.environ.update(EMSDK=str(SDK), EMSDK_QUIET="1", PYTHONUTF8="1")
     paths.extend((SDK/"node").glob("*_64bit/bin"))
     for vs in Path(os.environ["ProgramFiles"]).glob("Microsoft Visual Studio/*/*"):
         cm = vs/"Common7/IDE/CommonExtensions/Microsoft/CMake"
@@ -111,8 +113,13 @@ def stage(project, data, scene):
             for entity in model.get("entities", []):
                 for component in entity.get("components", []):
                     kind = component.get("type", "")
-                    if kind.startswith(("Audio", "Particle", "UI", "Canvas", "Text", "RigidBody", "Collider", "Skinned")):
+                    if kind.startswith(("Particle", "Canvas", "Skinned")):
                         warnings.add(f"{p.name}: {kind} unavailable in WebGPU basic")
+                    if kind == "UiLayoutComponent":
+                        layout = component.get("layoutPath")
+                        if layout and (not (assets/layout).is_file() or
+                                       not (assets/layout).resolve().is_relative_to(assets)):
+                            raise ValueError(f"{p.name}: missing layout {layout}")
                     if kind == "ScriptList":
                         for script in component.get("scripts", []):
                             name = script.get("class", "")
@@ -141,7 +148,7 @@ def stage(project, data, scene):
         config["sceneOrder"] = sorted(scenes)
     config["editorScene"] = f'Assets/Scenes/{config["sceneOrder"][0]}.json'
     (data/"krom-project.json").write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
-    print("WebGPU basic: sprites, static meshes and one directional light. See doc/WEBGPU.md for limits.")
+    print("WebGPU basic: sprites, UI, text, static meshes and one directional light. See doc/WEBGPU.md.")
     for warning in sorted(warnings):
         print("Warning:", warning)
     return sorted(warnings)
@@ -216,6 +223,21 @@ def export(project, scene):
 
 
 def preview(folder):
+    if not (folder / "manifest.json").is_file() or folder.resolve() != folder:
+        raise ValueError(f"No valid preview directory: {folder}")
+
+    # Reuse the origin so localStorage survives another preview of this project.
+    identity = hashlib.sha256(os.fsencode(folder)).hexdigest()
+    port = 24000 + int(identity[:6], 16) % 20000
+    test_file = os.environ.get("KROM_WEB_TEST_PREVIEW")
+
+    def launch(actual_port):
+        url = f"http://127.0.0.1:{actual_port}/"
+        if test_file:
+            Path(test_file).write_text(url)
+        else:
+            webbrowser.open(url)
+
     class Handler(http.server.SimpleHTTPRequestHandler):
         def __init__(self,*args,**kw):
             super().__init__(*args,directory=str(folder),**kw)
@@ -224,21 +246,37 @@ def preview(folder):
                           ".wasm": "application/wasm", ".js": "application/javascript"}
 
         def end_headers(self):
-            self.send_header("Cache-Control","no-store")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Krom-Preview", identity)
             super().end_headers()
-    with http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler) as server:
-        server.timeout=600
-        url = f"http://127.0.0.1:{server.server_port}/"
-        if os.environ.get("KROM_WEB_TEST_PREVIEW"):
-            # Let an integration test verify the actual loopback server without
-            # opening a default browser or triggering its first-run dialog.
-            Path(os.environ["KROM_WEB_TEST_PREVIEW"]).write_text(url)
-            server.timeout = 30
-        else:
-            webbrowser.open(url)
+
+        def send_head(self):
+            path = Path(self.translate_path(self.path)).resolve()
+            if not path.is_relative_to(folder) or (path.is_dir() and path != folder):
+                self.send_error(404)
+                return None
+            return super().send_head()
+
+    try:
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    except OSError:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
+        try:
+            conn.request("HEAD", "/manifest.json")
+            if conn.getresponse().getheader("X-Krom-Preview") == identity:
+                launch(port)
+                return
+        except (OSError, http.client.HTTPException):
+            pass
+        finally:
+            conn.close()
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    with server:
+        server.timeout = 30 if test_file else 600
+        launch(server.server_port)
         # Leave the loaded game running. Shut down the helper after inactivity.
-        server.handle_timeout=lambda: setattr(server,"expired",True)
-        while not getattr(server,"expired",False):
+        server.handle_timeout = lambda: setattr(server, "expired", True)
+        while not getattr(server, "expired", False):
             server.handle_request()
 
 

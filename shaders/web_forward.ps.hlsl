@@ -15,8 +15,19 @@ float3 safeNormalize(float3 v) {
 // A single directional light and diffuse ambient. A negative roughness
 // selects the unlit path for sprite batches and unlit mesh materials.
 float4 main(float2 uv:TEXCOORD0, float4 color:COLOR0, float3 world:TEXCOORD1,
-            float3 normal:TEXCOORD2, float2 material:TEXCOORD3) : SV_Target {
+            float3 normal:TEXCOORD2, float2 material:TEXCOORD3, float4 border:TEXCOORD4) : SV_Target {
     float4 c = image.Sample(imageSampler,uv)*color;
+    // UI colours and text come in display space, after scene tone mapping.
+    if (material.x < -1.5) {
+        if (material.x < -2.5) return c;
+        float2 q = abs(normal.xy) - world.xy + normal.z;
+        float edge = length(max(q,0.0)) + min(max(q.x,q.y),0.0) - normal.z;
+        float t = material.y > 0 ? saturate(edge + material.y + 0.5) : 0;
+        float alpha = lerp(c.a, border.a, t);
+        c.rgb = lerp(c.rgb*c.a, border.rgb*border.a,t) / max(alpha,1e-5);
+        c.a = alpha * saturate(0.5-edge);
+        return c;
+    }
     if (material.x >= 0) {
         float3 N = safeNormalize(normal);
         float3 V = safeNormalize(cameraPosition.xyz-world);

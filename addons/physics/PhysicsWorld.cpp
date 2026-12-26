@@ -12,7 +12,11 @@
 #include <Jolt/Jolt.h>
 #include <Jolt/RegisterTypes.h>
 #include <Jolt/Core/Factory.h>
+#ifdef __EMSCRIPTEN__
+#include <Jolt/Core/JobSystemSingleThreaded.h>
+#else
 #include <Jolt/Core/JobSystemThreadPool.h>
+#endif
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Body/BodyLock.h>
@@ -604,7 +608,11 @@ struct PhysicsWorld::Impl
     ContactCollector         contacts;      // muss das PhysicsSystem ueberleben
 
     std::unique_ptr<JPH::TempAllocatorImpl>    tempAllocator;
+#ifdef __EMSCRIPTEN__
+    std::unique_ptr<JPH::JobSystemSingleThreaded> jobSystem;
+#else
     std::unique_ptr<JPH::JobSystemThreadPool>  jobSystem;
+#endif
     std::unique_ptr<JPH::PhysicsSystem>        system;
 
     std::unordered_map<uint32_t, BodyRecord> bodies;        // Owner-Entity → Koerper
@@ -1372,6 +1380,9 @@ bool PhysicsWorld::Initialize(const PhysicsSettings& settings)
     impl.settings.fixedTimeStep = std::max(settings.fixedTimeStep, 1.f / 1000.f);
     impl.settings.maxSubSteps   = std::max(settings.maxSubSteps, 1u);
 
+#ifdef __EMSCRIPTEN__
+    constexpr uint32_t threads = 0;
+#else
     uint32_t threads = settings.workerThreads;
     if (threads == 0u)
     {
@@ -1379,9 +1390,14 @@ bool PhysicsWorld::Initialize(const PhysicsSettings& settings)
         threads = std::clamp(hw > 1u ? hw - 1u : 1u, 1u, 4u);
     }
 
+#endif
     impl.tempAllocator = std::make_unique<JPH::TempAllocatorImpl>(10u * 1024u * 1024u);
+#ifdef __EMSCRIPTEN__
+    impl.jobSystem = std::make_unique<JPH::JobSystemSingleThreaded>(JPH::cMaxPhysicsJobs);
+#else
     impl.jobSystem = std::make_unique<JPH::JobSystemThreadPool>(
         JPH::cMaxPhysicsJobs, JPH::cMaxPhysicsBarriers, static_cast<int>(threads));
+#endif
     impl.system = std::make_unique<JPH::PhysicsSystem>();
     impl.system->Init(impl.settings.maxBodies, 0u, 65536u, 10240u,
                       impl.broadPhaseLayers, impl.objectVsBroadPhase, impl.objectPairs);

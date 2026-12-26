@@ -1,0 +1,21 @@
+{
+  "name": "WebBounce",
+  "runtimeTarget": "WebBounce",
+  "backend": "vulkan",
+  "assetRoot": "Assets",
+  "shaderCache": "shader-bin",
+  "editorScene": "Assets/Scenes/Bounce.json",
+  "sceneOrder": [
+    "Bounce"
+  ],
+  "buildExclude": [],
+  "version": 1,
+  "settings": {
+    "windowTitle": "KROM Bounce",
+    "width": 960,
+    "height": 720,
+    "useSystemResolution": false,
+    "uiReferenceWidth": 640,
+    "uiReferenceHeight": 480
+  }
+}

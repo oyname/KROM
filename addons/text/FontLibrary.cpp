@@ -272,7 +272,9 @@ std::vector<std::filesystem::path> DefaultFontCandidates(const std::filesystem::
     for (const std::filesystem::path& root : {assetRoot, engineRoot})
         if (!root.empty())
             candidates.push_back(root / "fonts" / "default.ttf");
-#if defined(_WIN32)
+#if defined(__EMSCRIPTEN__)
+    candidates.push_back("/fonts/DejaVuSans.ttf");
+#elif defined(_WIN32)
     const wchar_t* windir = _wgetenv(L"WINDIR");
     const std::filesystem::path system = std::filesystem::path(windir && *windir ? windir : L"C:/Windows") / "Fonts";
     candidates.push_back(system / "segoeui.ttf");

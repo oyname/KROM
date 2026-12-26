@@ -1,0 +1,362 @@
+{
+  "scene": "EditorScene",
+  "entityCount": 4,
+  "entities": [
+    {
+      "entityId": 11781,
+      "entityIndex": 46,
+      "entityGeneration": 5,
+      "components": [
+        {
+          "type": "SpriteComponent",
+          "image": "Sprites/Court.png",
+          "frame": 0,
+          "color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "flipX": false,
+          "flipY": false,
+          "blend": "alpha",
+          "sortingLayer": "Default",
+          "order": 0,
+          "visible": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [
+            3.2,
+            -2.4,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
+          "inheritParentScale": true
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "NameComponent",
+          "name": "Court"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "72273b09-b33c-4c80-8baa-98ef6663a97d"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        }
+      ]
+    },
+    {
+      "entityId": 12037,
+      "entityIndex": 47,
+      "entityGeneration": 5,
+      "components": [
+        {
+          "type": "SpriteComponent",
+          "image": "Sprites/Ball.png",
+          "frame": 0,
+          "color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "flipX": false,
+          "flipY": false,
+          "blend": "alpha",
+          "sortingLayer": "Default",
+          "order": 1,
+          "visible": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [
+            3.2,
+            -3.85,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
+          "inheritParentScale": true
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "NameComponent",
+          "name": "Ball"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "4abe8cf3-7f68-4ddf-a577-01b96fcfcbf9"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 1
+        },
+        {
+          "type": "RigidBodyComponent",
+          "bodyType": 1,
+          "enabled": true,
+          "mass": 1.0,
+          "gravityScale": 1.0,
+          "restitution": 0.0,
+          "linearDamping": 0.0
+        },
+        {
+          "type": "ColliderComponent",
+          "showInEditor": false,
+          "shapes": [
+            {
+              "shape": 1,
+              "radius": 0.18
+            }
+          ]
+        },
+        {
+          "type": "ScriptList",
+          "scripts": [
+            {
+              "class": "Bounce",
+              "fields": {
+                "impulse": 6.8
+              }
+            }
+          ]
+        },
+        {
+          "type": "UiLayoutComponent",
+          "layoutPath": "UI/Game.kui",
+          "visible": true,
+          "order": 0,
+          "menu": false
+        }
+      ]
+    },
+    {
+      "entityId": 12293,
+      "entityIndex": 48,
+      "entityGeneration": 5,
+      "components": [
+        {
+          "type": "SpriteComponent",
+          "image": "Sprites/Floor.png",
+          "frame": 0,
+          "color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "flipX": false,
+          "flipY": false,
+          "blend": "alpha",
+          "sortingLayer": "Default",
+          "order": 2,
+          "visible": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [
+            3.2,
+            -4.18,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
+          "inheritParentScale": true
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "NameComponent",
+          "name": "Floor"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "4971487f-a56f-4cc1-a68e-78c649912eb3"
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 2
+        },
+        {
+          "type": "RigidBodyComponent",
+          "bodyType": 0,
+          "enabled": true,
+          "mass": 1.0,
+          "gravityScale": 1.0,
+          "restitution": 0.0,
+          "linearDamping": 0.0
+        },
+        {
+          "type": "ColliderComponent",
+          "showInEditor": false,
+          "shapes": [
+            {
+              "shape": 0,
+              "halfExtents": [
+                2.5,
+                0.15,
+                0.5
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "entityId": 12549,
+      "entityIndex": 49,
+      "entityGeneration": 5,
+      "components": [
+        {
+          "type": "Camera2DComponent",
+          "virtualWidth": 640,
+          "virtualHeight": 480,
+          "stretch": "fit",
+          "pixelsPerUnit": 100,
+          "pixelSnap": true
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 2
+        },
+        {
+          "type": "CameraComponent",
+          "projection": 1,
+          "fovYDeg": 60,
+          "nearPlane": 0.05,
+          "farPlane": 1000,
+          "orthoSize": 2.4,
+          "aspectRatio": 1.82138,
+          "renderLayer": 0,
+          "cullingMask": 4294967037,
+          "isMain": true,
+          "backgroundMode": 0,
+          "clearColor": [
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [
+            3.2,
+            -2.4,
+            10
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
+          "inheritParentScale": true
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "3c9ed358-3f02-4a9b-824a-6f9ef7d67ad8"
+        },
+        {
+          "type": "NameComponent",
+          "name": "Camera2D"
+        }
+      ]
+    }
+  ],
+  "editorCamera": {
+    "position": [
+      3.83947968,
+      16.4397278,
+      8.01504612
+    ],
+    "pitchDeg": -59.4014053,
+    "yawDeg": 388.322388,
+    "moveSpeed": 5,
+    "fovDeg": 60,
+    "nearPlane": 0.0500000007,
+    "farPlane": 3000
+  },
+  "editorView2D": {
+    "position": [
+      3.2,
+      -2.4
+    ],
+    "distance": 330
+  },
+  "environment": {
+    "texturePath": "",
+    "enableIBL": false,
+    "removeSunFromLighting": true,
+    "showSkybox": false,
+    "iblIntensity": 1,
+    "backgroundColor": [
+      0,
+      0,
+      0,
+      1
+    ],
+    "ambientColor": [
+      0.615626991,
+      0.61562705,
+      0.812765956
+    ],
+    "ambientIntensity": 1,
+    "exposureEv": 0,
+    "exposureMode": "fixed",
+    "autoExposureMinEv": -4,
+    "autoExposureMaxEv": 4,
+    "autoExposureToBright": 3,
+    "autoExposureToDark": 1,
+    "probeBakePasses": 2
+  }
+}

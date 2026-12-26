@@ -1,4 +1,5 @@
 #include "Scene.hpp"
+#include "addons/ui/UiDrawList.hpp"
 #include "ecs/World.hpp"
 #include "ecs/HierarchyState.hpp"
 #include "addons/mesh_renderer/MeshRendererComponents.hpp"
@@ -19,6 +20,7 @@ struct Vertex
     math::Vec4 color;
     math::Vec3 normal{0, 0, 1};
     math::Vec2 material{-1, 0};
+    math::Vec4 border{};
 };
 struct Camera
 {
@@ -40,6 +42,42 @@ struct FrameData
     std::unordered_map<std::string, TextureHandle> images;
     std::unique_ptr<IFence> complete;
     uint64_t submitted{};
+    addons::text::GlyphAtlas atlas;
+    TextureHandle textAtlas, uiAtlas;
+    uint64_t atlasRevision{};
+    std::unordered_map<const addons::ui::UiImage *, std::pair<uint64_t, TextureHandle>> pictures;
+    uint32_t pictureGeneration{};
+
+    TextureHandle UploadUiImage(IDevice &dev, uint32_t width, uint32_t height, const std::vector<uint8_t> &bytes)
+    {
+        TextureDesc d{};
+        d.width = width;
+        d.height = height;
+        d.format = Format::RGBA8_UNORM;
+        auto image = dev.CreateTexture(d);
+        if (image)
+            dev.UploadTextureData(image, bytes.data(), bytes.size());
+        return image;
+    }
+    TextureHandle Picture(IDevice &dev, const addons::ui::UiImage *image)
+    {
+        if (!image || image->mips.empty())
+            return {};
+        auto &[version, texture] = pictures[image];
+        if (!texture || version != image->version)
+        {
+            if (texture)
+                dev.DestroyTexture(texture);
+            auto rgba = image->mips.front();
+            for (size_t i = 0; i + 3 < rgba.size(); i += 4)
+                if (rgba[i + 3])
+                    for (int c = 0; c < 3; ++c)
+                        rgba[i + c] = uint8_t(std::min(255, rgba[i + c] * 255 / rgba[i + 3]));
+            texture = UploadUiImage(dev, image->width, image->height, rgba);
+            version = image->version;
+        }
+        return texture;
+    }
 
     bool Initialize(IDevice &dev, Format format)
     {
@@ -62,6 +100,7 @@ struct FrameData
                                      {VertexSemantic::TexCoord0, Format::RG32_FLOAT, 0, offsetof(Vertex, u)},
                                      {VertexSemantic::Normal, Format::RGB32_FLOAT, 0, offsetof(Vertex, normal)},
                                      {VertexSemantic::TexCoord1, Format::RG32_FLOAT, 0, offsetof(Vertex, material)},
+                                     {VertexSemantic::Tangent, Format::RGBA32_FLOAT, 0, offsetof(Vertex, border)},
                                      {VertexSemantic::Color0, Format::RGBA32_FLOAT, 0, offsetof(Vertex, color)}};
         for (int mode = 0; mode < 4; ++mode)
         {
@@ -117,7 +156,7 @@ struct FrameData
 } // namespace
 bool DrawScene(IDevice &dev, ISwapchain &sc, ecs::World &world, assets::AssetPipeline &assets,
                assets::AssetRegistry &registry, MaterialSystem &, const RenderView &view, sprite2d::SpriteView &sprites,
-               float time)
+               float time, addons::ui::UiSystem &ui, addons::text::TextRenderer &text)
 {
     // One WebAssembly module owns a single game and device until page reload.
     static FrameData data;
@@ -207,6 +246,96 @@ bool DrawScene(IDevice &dev, ISwapchain &sc, ecs::World &world, assets::AssetPip
                            b.filter == sprite2d::SpriteFilter::Point ? data.point : data.smooth});
         for (uint32_t i = 0; i < b.vertexCount; ++i)
             indices.push_back(offset + b.firstVertex + i);
+    }
+    // Overlays use drawable pixels. The sprite camera does not affect menu hit areas or text.
+    auto overlayVertex = [&](float x, float y, float u, float v, math::Vec4 color, TextureHandle image) -> Vertex & {
+        if (batches.empty() || batches.back().texture != image || batches.back().pipeline != 1 ||
+            batches.back().sampler != data.smooth)
+            batches.push_back({image, uint32_t(indices.size()), 0, 1, data.smooth});
+        ++batches.back().count;
+        indices.push_back(uint32_t(vertices.size()));
+        auto &vertex = vertices.emplace_back();
+        vertex.p = {x * 2 / sc.GetWidth() - 1, 1 - y * 2 / sc.GetHeight(), 0};
+        vertex.u = u;
+        vertex.v = v;
+        vertex.color = color;
+        vertex.material = {-3, 0};
+        return vertex;
+    };
+    const auto &frame = ui.Update(world, sc.GetWidth(), sc.GetHeight());
+    if (!frame.layouts.empty())
+    {
+        addons::ui::UiDrawList layout;
+        data.atlas.BeginFrame(ui.Fonts().Generation());
+        for (auto *item : frame.layouts)
+            addons::ui::AppendUiLayout(*item, ui.Fonts(), data.atlas, layout, &ui.Images());
+        if (data.pictureGeneration != ui.Images().Generation())
+        {
+            for (const auto &[image, entry] : data.pictures)
+                if (entry.second)
+                    dev.DestroyTexture(entry.second);
+            data.pictures.clear();
+            data.pictureGeneration = ui.Images().Generation();
+        }
+        if (data.atlasRevision != data.atlas.Revision() && !data.atlas.Pixels().empty())
+        {
+            std::vector<uint8_t> pixels(data.atlas.Pixels().size() * 4, 255);
+            for (size_t i = 0; i < data.atlas.Pixels().size(); ++i)
+                pixels[4 * i + 3] = data.atlas.Pixels()[i];
+            if (data.uiAtlas)
+                dev.DestroyTexture(data.uiAtlas);
+            data.uiAtlas = data.UploadUiImage(dev, data.atlas.Size(), data.atlas.Size(), pixels);
+            data.atlasRevision = data.atlas.Revision();
+        }
+        auto white = data.Image(dev, assets, registry, "");
+        size_t batch = 0;
+        for (size_t i = 0; i < layout.vertices.size(); ++i)
+        {
+            while (batch + 1 < layout.batches.size() && i >= layout.batches[batch + 1].firstVertex)
+                ++batch;
+            const auto &v = layout.vertices[i];
+            const auto &shape = layout.shapes[size_t(v.shape)];
+            const auto *r = shape.gradient;
+            float x = std::clamp((v.x - r[0]) / std::max(0.001f, r[2] - r[0]), 0.f, 1.f);
+            float y = std::clamp((v.y - r[1]) / std::max(0.001f, r[3] - r[1]), 0.f, 1.f);
+            const auto &c = shape.colors;
+            auto shade = [&](int k) {
+                return (c[0][k] * (1 - x) + c[1][k] * x) * (1 - y) + (c[2][k] * (1 - x) + c[3][k] * x) * y;
+            };
+            auto image = white;
+            float scale = 1;
+            if (shape.source == 1)
+            {
+                image = data.uiAtlas;
+                scale = 1.f / data.atlas.Size();
+            }
+            else if (shape.source == 2)
+            {
+                image = data.Picture(dev, layout.batches[batch].image);
+            }
+            auto &out =
+                overlayVertex(v.x, v.y, v.u * scale, v.v * scale, {shade(0), shade(1), shade(2), shade(3)}, image);
+            if (shape.source != 1)
+            {
+                const auto *rect = shape.rect;
+                out.normal = {v.x - (rect[0] + rect[2]) * .5f, v.y - (rect[1] + rect[3]) * .5f, shape.cornerRadius};
+                out.material = {-2, shape.borderWidth};
+                const auto *b = shape.borderColor;
+                out.border = {b[0], b[1], b[2], b[3]};
+            }
+        }
+    }
+    if (text.PendingVertexCount())
+    {
+        if (text.ConsumeAtlasChange() || !data.textAtlas)
+        {
+            if (data.textAtlas)
+                dev.DestroyTexture(data.textAtlas);
+            const auto &font = text.Font();
+            data.textAtlas = data.UploadUiImage(dev, font.Width(), font.Height(), font.Pixels());
+        }
+        for (const auto &v : text.PendingVertices())
+            overlayVertex(v.x, v.y, v.u, v.v, v.color, data.textAtlas);
     }
     auto upload = [&](BufferType type, BufferHandle &h, size_t &capacity, const auto &values) {
         size_t bytes = values.size() * sizeof(values.front());

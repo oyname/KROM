@@ -73,6 +73,7 @@ function(web_game target source)
     set(shell "${CMAKE_SOURCE_DIR}/templates/web/index.html")
     set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS ${web_shaders} "${shell}")
     target_link_options(${target} PRIVATE -O1 "--shell-file=${shell}" "-sEXIT_RUNTIME=0"
+      "--preload-file=${CMAKE_SOURCE_DIR}/templates/web/DejaVuSans.ttf@/fonts/DejaVuSans.ttf"
       "--preload-file=${CMAKE_BINARY_DIR}/web_forward.vs.wgsl@/web_forward.vs.wgsl"
       "--preload-file=${CMAKE_BINARY_DIR}/web_forward.ps.wgsl@/web_forward.ps.wgsl" ${ARGN})
 endfunction()

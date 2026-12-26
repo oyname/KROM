@@ -1623,7 +1623,7 @@ int Run()
         auto& rs = state.renderLoop.GetRenderSystem();
         if (!kromgpu::DrawScene(*rs.GetDevice(), *rs.GetSwapchain(), *state.world,
                 *state.assetPipeline, state.assetRegistry, state.materialSystem, view,
-                internal::SpriteView2D(), state.timing.GetTimeSecondsF())) return -4;
+                internal::SpriteView2D(), state.timing.GetTimeSecondsF(), game.Ui(), game.Text())) return -4;
         state.timing.EndFrame();
 #else
         // The prepass only runs when an add-on (GTAO) asks for an opaque input.
