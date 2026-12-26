@@ -23,7 +23,7 @@ namespace
 {
 std::string environmentPath;
 float exposureEv{};
-bool enableFarShadows{};
+WebLightingSettings lightingSettings{};
 uint64_t sceneRevision{};
 using F = wgpu::TextureFormat;
 using Entry = wgpu::BindGroupEntry;
@@ -44,11 +44,12 @@ struct Frame
     Vec4 dirtyLo, dirtyHi, background;
     Vec4 lightInfo;
     LocalLight local[8];
+    Vec4 ssr;
 };
 struct Object
 {
     Mat4 model, inverse;
-    Vec4 color, params, emission, uv, options, mixA, mixB;
+    Vec4 color, params, emission, uv, options, mixA, mixB, normalBlend, normalUV, detailUV;
 };
 struct Vertex
 {
@@ -57,7 +58,7 @@ struct Vertex
     Vec2 uv;
     Vec4 tint;
 };
-static_assert(sizeof(Frame) == 1232 && sizeof(Object) == 240 && sizeof(Vertex) == 64);
+static_assert(sizeof(Frame) == 1248 && sizeof(Object) == 288 && sizeof(Vertex) == 64);
 
 wgpu::Buffer Buffer(wgpu::BufferUsage usage, size_t size, const void *data = nullptr)
 {
@@ -395,7 +396,7 @@ struct Draw
     Vec3 cacheColor{},cacheEmission{};
     wgpu::Buffer uniform;
     wgpu::BindGroup surface, shadow;
-    std::array<wgpu::TextureView,5> bound;
+    std::array<wgpu::TextureView,6> bound;
     bool casts{};
 };
 
@@ -700,7 +701,7 @@ struct Indirect
     }
 
     void Record(wgpu::CommandEncoder &encoder,const wgpu::Buffer &frame,const wgpu::TextureView &depth,
-                const wgpu::TextureView &normals,
+                const wgpu::TextureView &factors,
                 const wgpu::TextureView &prefilter,const wgpu::Sampler &clamp)
     {
         if (reuse) return;
@@ -748,11 +749,11 @@ struct Indirect
         };
         if (split)
         {
-            dispatch(farCascade,Group(farCascade,{Bind(0,frame),Bind(1,depth),Bind(2,normals),
+            dispatch(farCascade,Group(farCascade,{Bind(0,frame),Bind(1,depth),Bind(5,factors),
                 Bind(13,prefilter),Bind(15,clamp),Bind(17,top),
                 Bind(18,instances),Bind(19,nodes),Bind(20,triangles),Bind(21,materials),Bind(22,farField),Bind(28,cache)}),16);
         }
-        dispatch(gather,Group(gather,{Bind(0,frame),Bind(1,depth),Bind(2,normals),
+        dispatch(gather,Group(gather,{Bind(0,frame),Bind(1,depth),Bind(5,factors),
             Bind(13,prefilter),Bind(15,clamp),Bind(17,top),
             Bind(18,instances),Bind(19,nodes),Bind(20,triangles),Bind(21,materials),Bind(22,light[current]),
             Bind(23,geo[current]),Bind(24,light[1-current]),Bind(25,geo[1-current]),Bind(26,farField),Bind(28,cache),
@@ -765,6 +766,9 @@ struct Quality
     uint64_t revision = ~uint64_t{};
     Indirect indirect;
     wgpu::RenderPipeline surface, caster, lighting, trace, blur, composite;
+    wgpu::ComputePipeline meter, adapt;
+    wgpu::Buffer histogram, exposure, meterParams;
+    double previousMeterMs{};
     wgpu::Buffer frame;
     wgpu::Sampler repeat, compare, clamp;
     wgpu::RenderPipeline colorMip, dataMip;
@@ -838,6 +842,15 @@ struct Quality
         trace = Pipeline(post,post,"trace",{hdr});
         blur = Pipeline(post,post,"blur",{hdr});
         composite = Pipeline(post,post,"composite",{Get().format});
+        wgpu::ComputePipelineDescriptor cd{};
+        cd.compute.module=post;
+        cd.compute.entryPoint="meterHdr";
+        meter=Get().device.CreateComputePipeline(&cd);
+        cd.compute.entryPoint="adaptExposure";
+        adapt=Get().device.CreateComputePipeline(&cd);
+        histogram=Buffer(wgpu::BufferUsage::Storage,64*sizeof(uint32_t));
+        meterParams=Buffer(wgpu::BufferUsage::Uniform,2*sizeof(Vec4));
+        exposure=Buffer(wgpu::BufferUsage::Storage,sizeof(Vec4));
         printf("KROM quality: directional shadows %d, SSR %d, GI %d, radiance cascades %d, debug %d\n",
                mask&1,(mask>>1)&1,(mask>>2)&1,int(indirect.split),debug);
     }
@@ -846,6 +859,9 @@ struct Quality
     {
         if (revision == sceneRevision) return;
         revision = sceneRevision;
+        previousMeterMs=0;
+        const Vec4 reset{};
+        Get().device.GetQueue().WriteBuffer(exposure,0,&reset,sizeof(reset));
         meshes.clear();
         animated.clear();
         textures.clear();
@@ -1034,11 +1050,12 @@ struct Quality
                              Vec3::Dot(Vec3::Cross(x,y),z) < 0 ? -1.f : 1.f,m ? m->BoxProjectionTileSize() : 0};
                 std::string basePath=m ? m->baseColorTexture.path : mat ? mat->baseColorTexturePath : "";
                 std::string normalPath=m ? m->normalTexture.path : "";
+                std::string detailPath;
+                o.normalBlend=o.normalUV=o.detailUV=Vec4{};
                 o.mixA=o.mixB=Vec4{};
                 if (m)
                 {
-                    // Resolve simple graph outputs over the authored defaults. The compact
-                    // shader supports one common UV transform for base and normal samples.
+                    // Resolve simple graph outputs over the authored defaults.
                     using Type=assets::MaterialNodeType;
                     const auto &graph=m->graph;
                     auto scalar=[&](uint32_t key,float fallback){
@@ -1061,10 +1078,41 @@ struct Quality
                         o.color=Vec4{1,1,1,o.color.w};
                         basePath=base->texturePath;
                     }
+                    auto textureUV=[&](const auto *node){
+                        auto scale=node->uvScale, offset=node->uvOffset;
+                        auto linked=[&](uint32_t link,Vec2 &v){
+                            auto *input=graph.Find(link);
+                            if (input && input->type==Type::Vector2) v={input->value.x,input->value.y};
+                        };
+                        linked(node->uvScaleLink,scale);
+                        linked(node->uvOffsetLink,offset);
+                        if (auto *input=graph.Find(node->a); input && input->type==Type::UV)
+                        {
+                            scale.x*=input->value.x;
+                            scale.y*=input->value.y;
+                        }
+                        return Vec4{scale.x,scale.y,offset.x,offset.y};
+                    };
                     if (normal && normal->type==Type::Texture)
                     {
                         normalPath=normal->texturePath;
                         o.emission.w=scalar(graph.normalStrength,m->PbrNormalStrength());
+                        o.normalUV=textureUV(normal);
+                        o.normalBlend.z=1;
+                    }
+                    else if (normal && normal->type==Type::NormalBlend)
+                    {
+                        auto *a=graph.Find(normal->a);
+                        auto *b=graph.Find(normal->b);
+                        if (a && b && a->type==Type::Texture && b->type==Type::Texture)
+                        {
+                            normalPath=a->texturePath;
+                            detailPath=b->texturePath;
+                            o.normalUV=textureUV(a);
+                            o.detailUV=textureUV(b);
+                            o.normalBlend={normal->value.x,normal->value.y,2,0};
+                            o.emission.w=scalar(graph.normalStrength,m->PbrNormalStrength());
+                        }
                     }
                     auto *uv=base && base->type==Type::Texture ? base : normal;
                     if (base && base->type==Type::Mix)
@@ -1102,21 +1150,7 @@ struct Quality
                         }
                     }
                     if (uv && uv->type==Type::Texture)
-                    {
-                        auto scale=uv->uvScale, offset=uv->uvOffset;
-                        auto linked=[&](uint32_t link,Vec2 &v){
-                            auto *input=graph.Find(link);
-                            if (input && input->type==Type::Vector2) v={input->value.x,input->value.y};
-                        };
-                        linked(uv->uvScaleLink,scale);
-                        linked(uv->uvOffsetLink,offset);
-                        if (auto *input=graph.Find(uv->a); input && input->type==Type::UV)
-                        {
-                            scale.x*=input->value.x;
-                            scale.y*=input->value.y;
-                        }
-                        o.uv={scale.x,scale.y,offset.x,offset.y};
-                    }
+                        o.uv=textureUV(uv);
                 }
                 for (unsigned corner=0;corner<8;++corner)
                 {
@@ -1131,10 +1165,10 @@ struct Quality
                     Get().device.GetQueue().WriteBuffer(d.uniform,0,&o,sizeof(o));
                 auto texture = [&](const std::string &path, bool srgb=false){return Texture(assets,registry,path,srgb);};
                 auto albedo = texture(basePath,o.mixA.w==0 && o.mixB.w==0);
-                std::array<wgpu::TextureView,5> maps={albedo,texture(normalPath),
+                std::array<wgpu::TextureView,6> maps={albedo,texture(normalPath),
                     texture(m ? m->metallicRoughnessTexture.path : ""),
                     texture(m ? m->occlusionTexture.path : ""),
-                    texture(m ? m->emissiveTexture.path : "",true)};
+                    texture(m ? m->emissiveTexture.path : "",true),texture(detailPath)};
                 const bool mixed=o.mixA.w!=0 || o.mixB.w!=0;
                 const auto mean=textureMeans.at((mixed?"data:":"color:")+basePath);
                 if (mixed)
@@ -1148,7 +1182,7 @@ struct Quality
                 if (rebind)
                 {
                     d.surface=Group(surface,{Bind(0,frame),Bind(1,d.uniform),Bind(16,albedo),Bind(40,repeat),
-                        Bind(17,maps[1]),Bind(18,maps[2]),Bind(19,maps[3]),Bind(20,maps[4])});
+                        Bind(17,maps[1]),Bind(18,maps[2]),Bind(19,maps[3]),Bind(20,maps[4]),Bind(21,maps[5])});
                     d.shadow=Group(caster,{Bind(0,frame),Bind(1,d.uniform),Bind(16,albedo),Bind(40,repeat)});
                     d.bound=std::move(maps);
                 }
@@ -1168,6 +1202,7 @@ struct Quality
         f.eye = {view.cameraPosition,std::exp2(std::clamp(exposureEv,-16.f,16.f))};
         f.forward = {view.view.Inverse().TransformDirection(Vec3::Forward()).Normalized(),0};
         f.ambient = {view.ambientColor*view.ambientIntensity,float(levels)};
+        f.ssr = lightingSettings.ssr;
         f.background={view.clearColor[0],view.clearColor[1],view.clearColor[2],view.clearColor[3]};
         LightComponent sun{};
         WorldTransformComponent transform{};
@@ -1213,7 +1248,7 @@ struct Quality
                             std::clamp(s.cascadeCount,1u,4u) : 0u;
         Resize(sc.GetWidth(),sc.GetHeight(),cascades ? std::clamp(s.resolution,128u,2048u) : 1u);
         f.flags = {float(mask),float(debug),float(width),float(height)};
-        f.lightInfo.w = enableFarShadows && (mask&4) ? 1.f : 0.f;
+        f.lightInfo.w = lightingSettings.farShadows && (mask&4) ? 1.f : 0.f;
         f.shadow = {float(cascades),float(tile),s.strength,s.normalBias};
         const float near = std::max(view.nearPlane,.001f);
         const float far = std::max(near+.01f,std::min(s.maxDistance,view.farPlane));
@@ -1272,7 +1307,7 @@ struct Quality
         geometry(Begin(encoder,"Directional cascades",{},atlas),true);
         geometry(Begin(encoder,"Surface",{base,normals,emission,factors},depth),false);
         if (int(f.flags.x)&4)
-            indirect.Record(encoder,frame,depth,normals,prefilter,clamp);
+            indirect.Record(encoder,frame,depth,factors,prefilter,clamp);
         auto screen = [&](wgpu::RenderPassEncoder pass, const wgpu::RenderPipeline &pipeline,
                           std::initializer_list<Entry> bindings) {
             pass.SetPipeline(pipeline);
@@ -1294,17 +1329,34 @@ struct Quality
             screen(Begin(encoder,"SSR horizontal",{filtered}),blur,
                    {Bind(0,frame),Bind(1,depth),Bind(2,normals),Bind(11,hits)});
         }
+        if (lightingSettings.autoExposure)
+        {
+            const double now=emscripten_get_now();
+            const float dt=float(std::clamp((now-previousMeterMs)*.001,0.,.25));
+            previousMeterMs=now;
+            const Vec4 params[]={lightingSettings.adaptation,{dt,0,0,0}};
+            device.GetQueue().WriteBuffer(meterParams,0,params,sizeof(params));
+            auto pass=encoder.BeginComputePass();
+            pass.SetPipeline(meter);
+            pass.SetBindGroup(0,Group(meter,{Bind(8,color),Bind(33,histogram)}));
+            pass.DispatchWorkgroups((width+15)/16,(height+15)/16);
+            pass.SetPipeline(adapt);
+            pass.SetBindGroup(0,Group(adapt,{Bind(33,histogram),Bind(34,exposure),Bind(36,meterParams)}));
+            pass.DispatchWorkgroups(1);
+            pass.End();
+        }
         screen(Begin(encoder,"SSR composite and AgX",{NativeView(dev,{})}),composite,
-               {Bind(0,frame),Bind(1,depth),Bind(2,normals),Bind(8,color),Bind(9,weight),Bind(10,specular),Bind(11,filtered)});
+               {Bind(0,frame),Bind(1,depth),Bind(2,normals),Bind(8,color),Bind(9,weight),Bind(10,specular),
+                Bind(11,filtered),Bind(35,exposure)});
         auto command = encoder.Finish();
         device.GetQueue().Submit(1,&command);
     }
 };
 } // namespace
 
-void SetWebEnvironment(const std::string &path,float exposure,bool farShadows)
+void SetWebEnvironment(const std::string &path,float exposure,const WebLightingSettings &settings)
 {
-    enableFarShadows=farShadows;
+    lightingSettings=settings;
     environmentPath = path.starts_with("/project/ibl/") && path.ends_with(".iblcache") &&
         path.find("..")==std::string::npos ? path : "";
     exposureEv = exposure;

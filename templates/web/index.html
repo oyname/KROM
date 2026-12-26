@@ -21,6 +21,8 @@ window.Module={
  onAbort(reason){statusText.textContent='Start fehlgeschlagen: '+reason},
  printErr(text){console.error(text)}
 };
+// Keep right-button camera drags in the game. Leave browser menus outside the canvas alone.
+Module.canvas.addEventListener('contextmenu', e => e.preventDefault());
 addEventListener('error',e=>{statusText.textContent=e.message||'Laden fehlgeschlagen '+(e.target?.src||'')},true);
 addEventListener('unhandledrejection',e=>{statusText.textContent=String(e.reason)});
 </script>

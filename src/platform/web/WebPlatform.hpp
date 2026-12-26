@@ -47,14 +47,30 @@ class WebPlatform final : public IPlatform, public IWindow
     {
         auto &self = *static_cast<WebPlatform *>(data);
         auto key = Translate(e->code);
-        if (key == Key::Unknown || e->metaKey || e->ctrlKey)
+        const bool down = type == EMSCRIPTEN_EVENT_KEYDOWN;
+        const bool shortcut = e->metaKey || e->ctrlKey || e->altKey;
+        // A modifier may be pressed between W down and W up. Always forward
+        // releases, even when the browser owns the shortcut. A repeat after
+        // focus loss must not restart movement without a fresh press.
+        if (key == Key::Unknown || (down && shortcut))
             return false;
-        InputKeyEvent ev{key, type == EMSCRIPTEN_EVENT_KEYDOWN, bool(e->repeat)};
-        self.pending.push_back([&self, ev] { self.input.OnKeyEvent(ev); });
-        return true;
+        InputKeyEvent ev{key, down, down && bool(e->repeat)};
+        self.pending.push_back([&self, ev] {
+            if (!ev.repeat || self.input.KeyDown(ev.key))
+                self.input.OnKeyEvent(ev);
+        });
+        return !shortcut;
     }
 
   public:
+    void ResetInput()
+    {
+        pending.clear();
+        input.ResetState();
+        input.contacts.clear();
+        primary = 0;
+        pointerKnown = false;
+    }
     void Pointer(int id, int phase, int x, int y, int button)
     {
         pending.push_back([=, this] {
@@ -78,7 +94,8 @@ class WebPlatform final : public IPlatform, public IWindow
                 if (phase == 0)
                     primary = 0;
             }
-            input.OnMouseMoveEvent({x, y, x - lastX, y - lastY});
+            input.OnMouseMoveEvent({x, y, pointerKnown ? x - lastX : 0, pointerKnown ? y - lastY : 0});
+            pointerKnown = true;
             lastX = x;
             lastY = y;
             if (phase != 2)
@@ -86,6 +103,7 @@ class WebPlatform final : public IPlatform, public IWindow
         });
     }
     int primary{}, lastX{}, lastY{};
+    bool pointerKnown{};
     bool Initialize() override
     {
         return true;
@@ -119,11 +137,7 @@ class WebPlatform final : public IPlatform, public IWindow
         emscripten_set_keyup_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, this, true, Keyboard);
         emscripten_set_blur_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, this, true,
                                      [](int, const EmscriptenFocusEvent *, void *data) {
-                                         auto &s = *static_cast<WebPlatform *>(data);
-                                         s.pending.clear();
-                                         s.input.ResetState();
-                                         s.input.contacts.clear();
-                                         s.primary = 0;
+                                         static_cast<WebPlatform *>(data)->ResetInput();
                                          return false;
                                      });
         // clang-format off
@@ -131,8 +145,14 @@ class WebPlatform final : public IPlatform, public IWindow
             const canvas=document.querySelector('#canvas');
             canvas.style.touchAction='none';
             const token=Module.kromPointerEvents=new AbortController();
+            const reset=()=>_kromResetInput($0);
+            document.addEventListener('visibilitychange',()=>{
+                if(document.hidden) reset();
+            },{signal:token.signal});
+            window.addEventListener('pagehide',reset,{signal:token.signal});
             for(const type of ['pointerdown','pointermove','pointerup','pointercancel']) {
                 canvas.addEventListener(type, e=>{
+                    if(type==='pointercancel' && e.pointerType==='mouse'){reset();return;}
                     if(type==='pointerdown') canvas.setPointerCapture(e.pointerId);
                     const r=canvas.getBoundingClientRect();
                     _kromPointer($0,e.pointerType==='mouse'?0:e.pointerId,
@@ -153,6 +173,7 @@ class WebPlatform final : public IPlatform, public IWindow
         emscripten_set_keydown_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, nullptr, true, nullptr);
         emscripten_set_keyup_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, nullptr, true, nullptr);
         emscripten_set_blur_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, nullptr, true, nullptr);
+        ResetInput();
         open = false;
     }
     WindowEventState PumpEvents(IInput &) override
@@ -201,6 +222,10 @@ class WebPlatform final : public IPlatform, public IWindow
         return "WebCanvas";
     }
 };
+extern "C" EMSCRIPTEN_KEEPALIVE inline void kromResetInput(WebPlatform *p)
+{
+    p->ResetInput();
+}
 extern "C" EMSCRIPTEN_KEEPALIVE inline void kromPointer(WebPlatform *p, int id, int phase, int x, int y, int button)
 {
     p->Pointer(id, phase, x, y, button);

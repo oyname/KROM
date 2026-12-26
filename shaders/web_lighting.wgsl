@@ -10,6 +10,7 @@ struct Frame {
     previousVP: mat4x4f, previousEye: vec4f, previousForward: vec4f, gi: vec4f,
     dirtyLo: vec4f, dirtyHi: vec4f, background: vec4f,
     lightInfo:vec4f, local:array<LocalLight,8>,
+    ssr:vec4f, // intensity, maximum roughness, ray length, thickness
 }
 @group(0) @binding(0) var<uniform> f: Frame;
 @group(0) @binding(1) var depth: texture_depth_2d;
@@ -141,6 +142,11 @@ fn indirectLight(p:vec2i,pos:vec3f,n:vec3f,fallback:vec3f)->vec3f {
     }
     return mix(fallback,radianceSum/max(.001,weights),smoothstep(.05,.4,weights));
 }
+fn geometryNormal(encoded:vec2f)->vec3f {
+    let oct=(round(encoded*255)-128)/127;
+    let gz=1-abs(oct.x)-abs(oct.y);
+    return normalize(vec3f(oct-sign(oct)*max(-gz,0.),gz));
+}
 fn localFalloff(light:LocalLight, pos:vec3f,n:vec3f)->vec3f {
     let delta=light.positionRange.xyz-pos;
     let d2=max(dot(delta,delta),1e-4);
@@ -204,7 +210,10 @@ fn localFalloff(light:LocalLight, pos:vec3f,n:vec3f)->vec3f {
     let l=f.light.xyz;
     let h=normalize(v+l);
     let nv=max(dot(n,v),.001);
-    let nl=saturate(dot(n,l));
+    // A normal map cannot expose the back of an opaque wall to the sun.
+    // In particular, distant shadow rays are skipped on back-facing geometry.
+    let geom=geometryNormal(flags.zw);
+    let nl=select(0.,saturate(dot(n,l)),dot(geom,l)>0.);
     let nh=saturate(dot(n,h));
     let vh=saturate(dot(v,h));
     let r=nr.a;
@@ -215,12 +224,12 @@ fn localFalloff(light:LocalLight, pos:vec3f,n:vec3f)->vec3f {
     let f0=mix(vec3f(.08*flags.x),albedo.rgb,albedo.a);
     let fresnel=f0+(1-f0)*pow(1-vh,5);
     let diffuse=(1-fresnel)*(1-albedo.a)*albedo.rgb/3.14159265;
-    let visibility=shadow(pos,n,nl);
+    let visibility=shadow(pos,geom,saturate(dot(geom,l)));
     var direct=(diffuse+fresnel*D*G)*f.sun.rgb*nl*visibility.x;
-    if(f.lightInfo.z>0 && nl>0 && sceneHit(pos+n*.005,l,.001,.2,true).distance<.2){direct=vec3f(0);}
+    if(f.lightInfo.z>0 && nl>0 && sceneHit(pos+geom*.005,l,.001,.2,true).distance<.2){direct=vec3f(0);}
     for(var i=0u;i<u32(f.lightInfo.x);i++){
         let source=f.local[i];
-        let energy=localFalloff(source,pos,n);
+        let energy=localFalloff(source,pos,geom);
         if(all(energy==vec3f(0))){continue;}
         let toLight=normalize(source.positionRange.xyz-pos);
         let halfVector=normalize(v+toLight);
@@ -248,7 +257,7 @@ fn localFalloff(light:LocalLight, pos:vec3f,n:vec3f)->vec3f {
         ibl=weight*textureSampleLevel(prefilter,linearClamp,reflect(-v,n),r*(f.ambient.w-1)).rgb;
     }
     if((u32(f.flags.x)&4u)!=0u){
-        let gi=indirectLight(p,pos,n,incoming);
+        let gi=indirectLight(p,pos,geom,incoming);
         indirect=gi*diffuseWeight;
         let luma=vec3f(.2126,.7152,.0722);
         let ratio=select(1.,saturate(dot(gi,luma)/max(1e-5,dot(incoming,luma))),dot(incoming,luma)>1e-5);
@@ -279,7 +288,7 @@ fn localFalloff(light:LocalLight, pos:vec3f,n:vec3f)->vec3f {
     let p=vec2i(pixel.xy);
     let z=textureLoad(depth,p,0);
     let nr=textureLoad(normals,p,0);
-    if(z>=1 || nr.a>=.6){return vec4f(0);}
+    if(z>=1 || nr.a>=f.ssr.y || f.ssr.x<=0){return vec4f(0);}
     let pos=world(p,z);
     let n=normalize(nr.xyz);
     let ray=reflect(normalize(pos-f.eye.xyz),n);
@@ -287,11 +296,11 @@ fn localFalloff(light:LocalLight, pos:vec3f,n:vec3f)->vec3f {
     var previous=0.;
     var t=.035;
     var front=false;
-    for(var i=0;i<48;i++){
+    for(var i=0;i<76;i++){
         let point=origin+ray*t;
         let h=f.vp*vec4f(point,1);
         let uv=h.xy/h.w*vec2f(.5,-.5)+.5;
-        if(h.w<=0 || any(uv<=vec2f(0)) || any(uv>=vec2f(1)) || t>30){break;}
+        if(h.w<=0 || any(uv<=vec2f(0)) || any(uv>=vec2f(1)) || t>f.ssr.z){break;}
         let q=vec2i(uv*f.flags.zw);
         let dz=dot(point-f.eye.xyz,f.forward.xyz)-distanceZ(q);
         if(front && dz>=0){
@@ -309,24 +318,25 @@ fn localFalloff(light:LocalLight, pos:vec3f,n:vec3f)->vec3f {
                 }else{lo=mid;}
             }
             let residual=dot(origin+ray*hi-f.eye.xyz,f.forward.xyz)-distanceZ(hit);
-            if(residual>.3+.02*hi){return vec4f(0);}
+            if(residual>f.ssr.w+.02*hi){return vec4f(0);}
             let hn=textureLoad(normals,hit,0).xyz;
             let hitUV=(vec2f(hit)+.5)/f.flags.zw;
             let edge=min(hitUV,1-hitUV);
-            let confidence=smoothstep(0.,.09,min(edge.x,edge.y))*(1-smoothstep(.35,.6,nr.a))
-                *smoothstep(0.,.2,-dot(hn,ray))*(1-smoothstep(23.,30.,hi));
+            let confidence=smoothstep(0.,.09,min(edge.x,edge.y))*(1-smoothstep(.6*f.ssr.y,f.ssr.y,nr.a))
+                *smoothstep(0.,.2,-dot(hn,ray))*(1-smoothstep(.7,1.,hi/f.ssr.z));
             let c=textureLoad(hdr,hit,0).rgb;
             return vec4f(c/(1+max(max(c.r,c.g),c.b)),1)*confidence;
         }
         front=dz<0;
         previous=t;
-        t=t*1.11+.024;
+        if(t>=f.ssr.z){break;}
+        t=min(f.ssr.z,t*1.11+.024);
     }
     return vec4f(0);
 }
 fn filterHits(p:vec2i,axis:vec2i)->vec4f {
     let n=textureLoad(normals,p,0);
-    if(n.a>=.6 || n.a==0){return vec4f(0);}
+    if(n.a>=f.ssr.y || n.a==0 || f.ssr.x<=0){return vec4f(0);}
     let z=distanceZ(p);
     var sum=vec4f(0);
     var weights=0.;
@@ -358,6 +368,57 @@ fn agx(c:vec3f)->vec3f {
     let linear=pow(saturate(y*outset),vec3f(2.2));
     return select(linear*12.92,1.055*pow(linear,vec3f(1/2.4))-.055,linear>vec3f(.0031308));
 }
+// Match ForwardAutoExposure's 64 log-luminance bins and clipped mean.
+// The histogram stays on the GPU and is cleared by the adaptation pass.
+@group(0) @binding(33) var<storage,read_write> histogram:array<atomic<u32>,64>;
+@group(0) @binding(34) var<storage,read_write> exposureState:vec4f;
+@group(0) @binding(35) var<storage,read> exposureRead:vec4f;
+struct MeterParams { limits:vec4f, timing:vec4f }
+@group(0) @binding(36) var<uniform> meterParams:MeterParams;
+var<workgroup> bins:array<atomic<u32>,64>;
+@compute @workgroup_size(16,16)
+fn meterHdr(@builtin(global_invocation_id) id:vec3u,@builtin(local_invocation_index) lane:u32){
+    if(all(id.xy<textureDimensions(hdr))){
+        let c=max(textureLoad(hdr,id.xy,0).rgb,vec3f(0));
+        let lum=dot(c,vec3f(.2126,.7152,.0722));
+        let level=log2(max(select(0.,lum,lum<1e30),1e-10));
+        let index=u32(saturate((level+14.)/22.)*63.+.5);
+        atomicAdd(&bins[index],1u);
+    }
+    workgroupBarrier();
+    if(lane<64u){
+        let count=atomicLoad(&bins[lane]);
+        if(count>0u){atomicAdd(&histogram[lane],count);}
+    }
+}
+@compute @workgroup_size(1)
+fn adaptExposure(){
+    var counts:array<f32,64>;
+    var total=0.;
+    for(var i=0u;i<64u;i++){
+        counts[i]=f32(atomicExchange(&histogram[i],0u));
+        total+=counts[i];
+    }
+    if(total==0.){return;}
+    var below=0.;
+    var sum=0.;
+    for(var i=0u;i<64u;i++){
+        let hi=below+counts[i];
+        let weight=max(0.,min(hi,total*.9)-max(below,total*.1));
+        sum+=weight*(-14.+22.*f32(i)/63.);
+        below=hi;
+    }
+    let average=sum/(total*.8);
+    let limits=meterParams.limits;
+    let goal=clamp(log2(.18)-average,limits.x,limits.y);
+    var ev=goal;
+    if(exposureState.y>0.){
+        let delta=goal-exposureState.x;
+        let change=meterParams.timing.x*select(limits.w,limits.z,delta<0.);
+        ev=exposureState.x+clamp(delta,-change,change);
+    }
+    exposureState=vec4f(ev,1,goal,average);
+}
 @fragment fn composite(@builtin(position) pixel:vec4f) -> @location(0) vec4f {
     let p=vec2i(pixel.xy);
     var color=textureLoad(hdr,p,0).rgb;
@@ -368,8 +429,8 @@ fn agx(c:vec3f)->vec3f {
     if(f.flags.y==6){return vec4f(vec3f(reflectionHit.a),1);}
     if(f.flags.y==7){return vec4f(agx(radiance),1);}
     if(f.flags.y!=0){return vec4f(color,1);}
-    color+=reflectionHit.a*(radiance*textureLoad(specWeight,p,0).rgb-textureLoad(specLight,p,0).rgb);
-    return vec4f(agx(color*f.eye.w),1);
+    color+=f.ssr.x*reflectionHit.a*(radiance*textureLoad(specWeight,p,0).rgb-textureLoad(specLight,p,0).rgb);
+    return vec4f(agx(color*f.eye.w*exp2(exposureRead.x)),1);
 }
 
 // Screen probes. The shared collision::SceneBvh arrays stay in their CPU layout.
@@ -690,7 +751,7 @@ fn farCascade(@builtin(workgroup_id) tile:vec3u,@builtin(local_invocation_index)
     let z=textureLoad(depth,p,0);
     let outPos=vec2i(tile.xy)*8+vec2i(i32(lane%8u),i32(lane/8u));
     if(z>=1){textureStore(probeOut,outPos,vec4f(0));return;}
-    let n=normalize(textureLoad(normals,p,0).xyz);
+    let n=geometryNormal(textureLoad(factors,p,0).zw);
     let o=world(p,z)+n*.015;
     let dir=sampleDirection(lane,64u,n);
     textureStore(probeOut,outPos,radiance(o,dir,1.5,50));
@@ -705,13 +766,13 @@ fn gather(@builtin(workgroup_id) tile:vec3u,@builtin(local_invocation_index) lan
     let p=min(vec2i(tile.xy)*8+4,vec2i(f.flags.zw)-1);
     let z=textureLoad(depth,p,0);
     let pos=world(p,z);
-    let n=textureLoad(normals,p,0).xyz;
+    let n=geometryNormal(textureLoad(factors,p,0).zw);
     let o=pos+n*.015;
     var value=vec3f(0);
     if(z<1){
         let dir=sampleDirection(lane,64u,n);
         let fp=min(vec2i(tile.xy/2u)*16+8,vec2i(f.flags.zw)-1);
-        let fnormal=textureLoad(normals,fp,0).xyz;
+        let fnormal=geometryNormal(textureLoad(factors,fp,0).zw);
         let delta=world(fp,textureLoad(depth,fp,0))-pos;
         if(f.gi.y>0 && dot(fnormal,n)>.99 && abs(dot(n,delta))<.08){
             // The adjacent far probe can start behind a thin wall that is

@@ -66,7 +66,7 @@ def shader_manifest():
             sourceHash=hashlib.sha256(source).hexdigest(),
             wgslHash=hashlib.sha256(wgsl).hexdigest())
     for variant, stage, expected in (("shadow","vs",[0,1]), ("shadow","ps",[1,16,40]),
-                                     ("surface","vs",[0,1]), ("surface","ps",[1,16,17,18,19,20,40])):
+                                     ("surface","vs",[0,1]), ("surface","ps",[1,16,17,18,19,20,21,40])):
         name = f"web_{variant}.{stage}"
         wgsl = (BUILD/(name+".wgsl")).read_bytes()
         slots = sorted(int(b) for b in re.findall(rb"@group\(0u?\)\s+@binding\((\d+)u?\)", wgsl))
