@@ -1,4 +1,5 @@
 #include "Scene.hpp"
+#include "Quality.hpp"
 #include "addons/ui/UiDrawList.hpp"
 #include "ecs/World.hpp"
 #include "ecs/HierarchyState.hpp"
@@ -171,7 +172,8 @@ bool DrawScene(IDevice &dev, ISwapchain &sc, ecs::World &world, assets::AssetPip
     std::vector<Vertex> vertices;
     std::vector<uint32_t> indices;
     std::vector<Batch> batches;
-    world.View<MeshComponent, WorldTransformComponent>(
+    const bool quality = DrawQuality(dev, sc, world, assets, registry, view);
+    if (!quality) world.View<MeshComponent, WorldTransformComponent>(
         [&](EntityID id, MeshComponent &mc, WorldTransformComponent &wt) {
             if (!mc.visible || !(mc.layerMask & view.visibilityLayerMask) || !IsEntityActiveInHierarchy(world, id) ||
                 !IsEntityVisibleInHierarchy(world, id))
@@ -377,6 +379,7 @@ bool DrawScene(IDevice &dev, ISwapchain &sc, ecs::World &world, assets::AssetPip
     auto cmd = dev.CreateCommandList();
     cmd->Begin();
     ICommandList::RenderPassBeginInfo pass{};
+    pass.clearColor = !quality;
     pass.colorClear.color[0] = .05f;
     pass.colorClear.color[1] = .07f;
     pass.colorClear.color[2] = .1f;

@@ -51,6 +51,16 @@ def main():
             files.append(filename)
         for src in files:
             report["shaders"][src.stem] = compile_shader(src,folder)
+        for variant in ("shadow", "surface"):
+            for stage in ("vs","ps"):
+                name = f"web_{variant}.{stage}"
+                flags = ("#define VERTEX\n" if stage=="vs" else "") + ("#define SHADOW\n" if variant=="shadow" else "")
+                src = folder/(name+".hlsl")
+                src.write_text(flags+(ROOT/"shaders/web_surface.hlsl").read_text())
+                report["shaders"][name] = compile_shader(src,folder)
+        post = ROOT/"shaders/web_lighting.wgsl"
+        subprocess.run([tint,post,"-o",folder/"lighting.wgsl"],check=True)
+        report["shaders"][post.stem] = {"wgsl": sha(post)}
     (OUT/"web/shader-tests.json").write_text(json.dumps(report,indent=2))
 
 

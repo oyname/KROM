@@ -22,7 +22,7 @@ BUILD = OUT / "web"
 ASSETS = {".json", ".png", ".jpg", ".jpeg", ".bmp", ".tga", ".sprite",
           ".glb", ".gltf", ".bin", ".kmesh", ".kmat", ".material", ".prefab",
           ".kanim", ".kclip", ".ttf", ".otf", ".tilemap", ".tileset", ".ui",
-          ".mat", ".anim", ".clips", ".animctrl", ".kui", ".wav", ".ogg"}
+          ".mat", ".anim", ".clips", ".animctrl", ".kui", ".wav", ".ogg", ".iblcache"}
 
 
 def setup():
@@ -65,6 +65,21 @@ def shader_manifest():
             layoutHash=hashlib.sha256(json.dumps(used).encode()).hexdigest(),
             sourceHash=hashlib.sha256(source).hexdigest(),
             wgslHash=hashlib.sha256(wgsl).hexdigest())
+    for variant, stage, expected in (("shadow","vs",[0,1]), ("shadow","ps",[1,16,40]),
+                                     ("surface","vs",[0,1]), ("surface","ps",[1,16,17,18,19,20,40])):
+        name = f"web_{variant}.{stage}"
+        wgsl = (BUILD/(name+".wgsl")).read_bytes()
+        slots = sorted(int(b) for b in re.findall(rb"@group\(0u?\)\s+@binding\((\d+)u?\)", wgsl))
+        if slots != expected:
+            raise ValueError(f"{name}: expected bindings {expected}, got {slots}")
+        source = (ROOT/"shaders/web_surface.hlsl").read_bytes()
+        shaders[name] = dict(stage=stage, entry="main", profile="WebGPU quality",
+            group0=slots, defines={"VERTEX": stage=="vs", "SHADOW": variant=="shadow"},
+            sourceHash=hashlib.sha256(source).hexdigest(), wgslHash=hashlib.sha256(wgsl).hexdigest())
+    code = (ROOT/"shaders/web_lighting.wgsl").read_bytes()
+    shaders["web_lighting"] = dict(profile="WebGPU quality",
+        entries=re.findall(r"@(?:fragment|vertex|compute)\s+(?:@workgroup_size\([^)]+\)\s*)?fn (\w+)", code.decode()),
+        wgslHash=hashlib.sha256(code).hexdigest())
     return shaders
 
 
@@ -103,6 +118,8 @@ def stage(project, data, scene):
         if any(s.lower() == "scripts" or s.startswith(".") for s in rel.parts):
             continue
         if not p.is_file() or p.suffix.lower() not in ASSETS or not p.resolve().is_relative_to(assets):
+            continue
+        if p.suffix.lower()==".iblcache" and rel.as_posix() != "Environment/web.iblcache":
             continue
         if rel.parts[0].lower()=="scenes" and (p.stem in config["buildExclude"] or
                 (config["sceneOrder"] and p.stem not in config["sceneOrder"])):
@@ -149,6 +166,7 @@ def stage(project, data, scene):
     config["editorScene"] = f'Assets/Scenes/{config["sceneOrder"][0]}.json'
     (data/"krom-project.json").write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
     print("WebGPU basic: sprites, UI, text, static meshes and one directional light. See doc/WEBGPU.md.")
+    print("Experimental ?quality=1: HDR, AgX, cascaded directional shadows, SSR, optional baked IBL.")
     for warning in sorted(warnings):
         print("Warning:", warning)
     return sorted(warnings)
@@ -191,6 +209,8 @@ def export(project, scene):
         tint, = (OUT / "dawn").glob("Dawn-*/bin/tint.exe")
         info = {
             "profile": "WebGPU basic",
+            "quality": {"experimental": True, "query": "?quality=1",
+                        "ibl": (data/"Assets/Environment/web.iblcache").is_file()},
             "tools": {
                 "emscripten": (SDK/"upstream/emscripten/emscripten-version.txt").read_text().strip().strip('"'),
                 "dxcSHA256": hashlib.sha256(dxc.read_bytes()).hexdigest(),

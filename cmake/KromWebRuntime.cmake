@@ -60,7 +60,9 @@ if(TARGET engine_ui)
 endif()
 krom_wrapper_add_2d(engine_krom_wrapper_web)
 
-target_sources(engine_krom_wrapper_web PRIVATE addons/webgpu/Scene.cpp)
+target_sources(engine_krom_wrapper_web PRIVATE addons/webgpu/Scene.cpp
+    addons/webgpu/Quality.cpp addons/shadow/ShadowViewBuilder.cpp)
+target_link_libraries(engine_krom_wrapper_web PRIVATE krom_webgpu_api)
 
 function(web_game target source)
     add_executable(${target} "${source}" addons/webgpu/Launcher.cpp)
@@ -74,8 +76,11 @@ function(web_game target source)
     set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS ${web_shaders} "${shell}")
     target_link_options(${target} PRIVATE -O1 "--shell-file=${shell}" "-sEXIT_RUNTIME=0"
       "--preload-file=${CMAKE_SOURCE_DIR}/templates/web/DejaVuSans.ttf@/fonts/DejaVuSans.ttf"
-      "--preload-file=${CMAKE_BINARY_DIR}/web_forward.vs.wgsl@/web_forward.vs.wgsl"
-      "--preload-file=${CMAKE_BINARY_DIR}/web_forward.ps.wgsl@/web_forward.ps.wgsl" ${ARGN})
+      ${ARGN})
+    foreach(file IN LISTS web_shaders)
+        get_filename_component(name "${file}" NAME)
+        target_link_options(${target} PRIVATE "--preload-file=${file}@/${name}")
+    endforeach()
 endfunction()
 web_game(sprite_2d_webgpu examples/sprite_2d.cpp "--preload-file=${CMAKE_SOURCE_DIR}/assets/sprite2d@/assets/sprite2d" "--preload-file=${CMAKE_SOURCE_DIR}/assets/krom.bmp@/assets/krom.bmp")
 web_game(textured_cube_webgpu examples/textured_cube.cpp "--preload-file=${CMAKE_SOURCE_DIR}/assets/krom.bmp@/assets/krom.bmp")

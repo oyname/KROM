@@ -119,8 +119,23 @@ struct Swapchain final : ISwapchain
     }
 };
 
+static wgpu::TextureFormat NativeFormat(Format f)
+{
+    switch (f)
+    {
+    case Format::RGBA16_FLOAT: return wgpu::TextureFormat::RGBA16Float;
+    case Format::RGBA8_UNORM: return wgpu::TextureFormat::RGBA8Unorm;
+    case Format::RGBA8_UNORM_SRGB: return wgpu::TextureFormat::RGBA8UnormSrgb;
+    case Format::BGRA8_UNORM: return wgpu::TextureFormat::BGRA8Unorm;
+    case Format::D32_FLOAT: return wgpu::TextureFormat::Depth32Float;
+    default: return wgpu::TextureFormat::Undefined;
+    }
+}
+
 struct Device final : IDevice
 {
+    struct Target { TextureHandle color, depth; };
+    std::unordered_map<uint32_t, Target> targets;
     Swapchain *surface{};
     uint32_t draws{}, serial{};
     std::unordered_map<uint32_t, wgpu::Buffer> buffers;
@@ -139,6 +154,7 @@ struct Device final : IDevice
         buffers.clear();
         mapped.clear();
         textures.clear();
+        targets.clear();
         shaders.clear();
         pipelines.clear();
         computePipelines.clear();
@@ -207,8 +223,9 @@ struct Device final : IDevice
     }
     bool SupportsTextureFormat(Format f, ResourceUsage usage) const override
     {
-        return (f == Format::RGBA16_FLOAT || f == Format::RGBA8_UNORM || f == Format::RGBA8_UNORM_SRGB) &&
-               !HasFlag(usage, ResourceUsage::RenderTarget);
+        return NativeFormat(f) != wgpu::TextureFormat::Undefined &&
+               !(f == Format::D32_FLOAT && HasFlag(usage, ResourceUsage::RenderTarget)) &&
+               !(f != Format::D32_FLOAT && HasFlag(usage, ResourceUsage::DepthStencil));
     }
     TextureHandle CreateTexture(const TextureDesc &d) override
     {
@@ -220,9 +237,9 @@ struct Device final : IDevice
         t.size = {d.width, d.height, 1};
         t.mipLevelCount = d.mipLevels;
         t.usage = wgpu::TextureUsage::CopyDst | wgpu::TextureUsage::CopySrc | wgpu::TextureUsage::TextureBinding;
-        t.format = d.format == Format::RGBA16_FLOAT  ? wgpu::TextureFormat::RGBA16Float
-                   : d.format == Format::RGBA8_UNORM ? wgpu::TextureFormat::RGBA8Unorm
-                                                     : wgpu::TextureFormat::RGBA8UnormSrgb;
+        if (HasFlag(d.usage, ResourceUsage::RenderTarget) || HasFlag(d.usage, ResourceUsage::DepthStencil))
+            t.usage |= wgpu::TextureUsage::RenderAttachment;
+        t.format = NativeFormat(d.format);
         textures[++serial] = Get().device.CreateTexture(&t);
         return TextureHandle(serial);
     }
@@ -243,22 +260,46 @@ struct Device final : IDevice
             return Unsupported("texture upload layout");
         Get().device.GetQueue().WriteTexture(&dst, p, bytes, &layout, &size);
     }
-    RenderTargetHandle CreateRenderTarget(const RenderTargetDesc &) override
+    RenderTargetHandle CreateRenderTarget(const RenderTargetDesc &d) override
     {
-        Unsupported("offscreen target");
-        return {};
+        if (!d.width || !d.height || d.sampleCount != 1 || (!d.hasDepth && !d.hasColor) ||
+            (d.hasColor && !SupportsTextureFormat(d.colorFormat, ResourceUsage::RenderTarget)) ||
+            (d.hasDepth && d.depthFormat != Format::D32_FLOAT))
+            return {};
+        Target result{};
+        TextureDesc t{};
+        t.width = d.width;
+        t.height = d.height;
+        if (d.hasColor)
+        {
+            t.format = d.colorFormat;
+            t.usage = ResourceUsage::RenderTarget;
+            result.color = CreateTexture(t);
+        }
+        if (d.hasDepth)
+        {
+            t.format = d.depthFormat;
+            t.usage = ResourceUsage::DepthStencil;
+            result.depth = CreateTexture(t);
+        }
+        targets[++serial] = result;
+        return RenderTargetHandle(serial);
     }
-    void DestroyRenderTarget(RenderTargetHandle) override
+    void DestroyRenderTarget(RenderTargetHandle h) override
     {
-        Unsupported("offscreen target");
+        if (auto t = targets.extract(h.value))
+        {
+            if (t.mapped().color) DestroyTexture(t.mapped().color);
+            if (t.mapped().depth) DestroyTexture(t.mapped().depth);
+        }
     }
-    TextureHandle GetRenderTargetColorTexture(RenderTargetHandle) const override
+    TextureHandle GetRenderTargetColorTexture(RenderTargetHandle h) const override
     {
-        return {};
+        return targets.contains(h.value) ? targets.at(h.value).color : TextureHandle{};
     }
-    TextureHandle GetRenderTargetDepthTexture(RenderTargetHandle) const override
+    TextureHandle GetRenderTargetDepthTexture(RenderTargetHandle h) const override
     {
-        return {};
+        return targets.contains(h.value) ? targets.at(h.value).depth : TextureHandle{};
     }
     ShaderHandle CreateShaderFromSource(const std::string &code, ShaderStageMask, const std::string &,
                                         const std::string &label) override
@@ -340,7 +381,7 @@ PipelineHandle Device::CreatePipeline(const PipelineDesc &d)
         computePipelines[++serial] = Get().device.CreateComputePipeline(&desc);
         return PipelineHandle(serial);
     }
-    if (d.extraColorCount || d.sampleCount != 1 || d.topology != PrimitiveTopology::TriangleList ||
+    if (d.extraColorCount > kMaxExtraColorTargets || d.sampleCount != 1 || d.topology != PrimitiveTopology::TriangleList ||
         d.vertexLayout.bindings.size() != 1)
     {
         Unsupported("pipeline layout");
@@ -396,8 +437,14 @@ PipelineHandle Device::CreatePipeline(const PipelineDesc &d)
     vb.attributeCount = attrs.size();
     pd.vertex.bufferCount = 1;
     pd.vertex.buffers = &vb;
-    wgpu::ColorTargetState target{};
-    target.format = Get().format;
+    std::array<wgpu::ColorTargetState, 1 + kMaxExtraColorTargets> output{};
+    auto &target = output[0];
+    target.format = NativeFormat(d.colorFormat);
+    for (uint32_t n = 0; n < d.extraColorCount; ++n)
+    {
+        output[n+1].format = NativeFormat(d.extraColorFormats[n]);
+        output[n+1].writeMask = wgpu::ColorWriteMask(d.extraColorWriteMask);
+    }
     wgpu::BlendState blend{};
     auto &b = d.blendStates[0];
     if (b.blendEnable)
@@ -411,9 +458,9 @@ PipelineHandle Device::CreatePipeline(const PipelineDesc &d)
         blend.alpha.dstFactor = wgpu::BlendFactor::OneMinusSrcAlpha;
         target.blend = &blend;
     }
-    fs.targetCount = 1;
-    fs.targets = &target;
-    pd.fragment = &fs;
+    fs.targetCount = d.colorFormat == Format::Unknown ? 0 : 1 + d.extraColorCount;
+    fs.targets = output.data();
+    pd.fragment = fs.module ? &fs : nullptr;
     wgpu::DepthStencilState depth{};
     depth.format = wgpu::TextureFormat::Depth32Float;
     depth.depthWriteEnabled = d.depthStencil.depthWrite;
@@ -423,7 +470,7 @@ PipelineHandle Device::CreatePipeline(const PipelineDesc &d)
         wgpu::CompareFunction::GreaterEqual, wgpu::CompareFunction::Always};
     depth.depthCompare = d.depthStencil.depthEnable ? comparisons[size_t(EffectiveDepthFunc(d.depthStencil))]
                                                     : wgpu::CompareFunction::Always;
-    pd.depthStencil = &depth;
+    pd.depthStencil = d.depthFormat == Format::Unknown ? nullptr : &depth;
     pipelines[++serial] = Get().device.CreateRenderPipeline(&pd);
     return PipelineHandle(serial);
 }
@@ -453,23 +500,37 @@ struct Commands final : ICommandList
     }
     void BeginRenderPass(const RenderPassBeginInfo &i) override
     {
-        if (i.renderTarget || i.depthOnly || i.extraColorTargetCount)
-            return Unsupported("offscreen pass");
-        wgpu::RenderPassColorAttachment color{};
-        color.view = gpu.surface->color;
+        if (i.extraColorTargetCount > kMaxExtraColorTargets)
+            return Unsupported("attachment count");
+        auto view = [&](TextureHandle h) {
+            return h ? gpu.textures.at(h.value).CreateView() : wgpu::TextureView{};
+        };
+        std::array<wgpu::RenderPassColorAttachment, 1 + kMaxExtraColorTargets> colors{};
+        auto &color = colors[0];
+        color.view = i.renderTarget ? view(gpu.GetRenderTargetColorTexture(i.renderTarget)) : gpu.surface->color;
+        for (uint32_t n = 0; n < i.extraColorTargetCount; ++n)
+        {
+            auto &extra = colors[1+n];
+            extra.view = view(gpu.GetRenderTargetColorTexture(i.extraColorTargets[n]));
+            extra.loadOp = i.clearExtraColors ? wgpu::LoadOp::Clear : wgpu::LoadOp::Load;
+            extra.storeOp = wgpu::StoreOp::Store;
+            auto &v = i.extraColorClears[n].color;
+            extra.clearValue = {v[0], v[1], v[2], v[3]};
+        }
         color.loadOp = i.clearColor ? wgpu::LoadOp::Clear : wgpu::LoadOp::Load;
         color.storeOp = wgpu::StoreOp::Store;
         auto &c = i.colorClear.color;
         color.clearValue = {c[0], c[1], c[2], c[3]};
         wgpu::RenderPassDepthStencilAttachment depth{};
-        depth.view = gpu.surface->depth;
+        auto z = i.depthTarget ? i.depthTarget : i.renderTarget;
+        depth.view = z ? view(gpu.GetRenderTargetDepthTexture(z)) : gpu.surface->depth;
         depth.depthClearValue = i.reversedZ ? 1.f - i.depthClear.depth : i.depthClear.depth;
         depth.depthLoadOp = i.clearDepth ? wgpu::LoadOp::Clear : wgpu::LoadOp::Load;
         depth.depthStoreOp = wgpu::StoreOp::Store;
         wgpu::RenderPassDescriptor desc{};
-        desc.colorAttachmentCount = 1;
-        desc.colorAttachments = &color;
-        desc.depthStencilAttachment = &depth;
+        desc.colorAttachmentCount = i.depthOnly ? 0 : 1 + i.extraColorTargetCount;
+        desc.colorAttachments = colors.data();
+        desc.depthStencilAttachment = depth.view ? &depth : nullptr;
         pass = encoder.BeginRenderPass(&desc);
     }
     void EndRenderPass() override
@@ -662,6 +723,12 @@ bool ReadBufferAsync(IDevice &device, BufferHandle h, std::function<void(std::sp
                      });
     return true;
 }
+wgpu::TextureView NativeView(IDevice &device, TextureHandle texture)
+{
+    auto &gpu = static_cast<Device &>(device);
+    return texture ? gpu.textures.at(texture.value).CreateView() : gpu.surface->color;
+}
+
 static DeviceFactory::Registrar registration{DeviceFactory::BackendType::WebGPU,
                                              []() -> std::unique_ptr<IDevice> { return std::make_unique<Device>(); },
                                              [] { return std::vector<AdapterInfo>{{0, "WebGPU"}}; }};

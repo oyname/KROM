@@ -196,6 +196,19 @@
               "materialAssetPath": "Materials/Floor.mat"
             }
           ]
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [
+            0,
+            0,
+            0
+          ],
+          "extentsLocal": [
+            0.5,
+            0.5,
+            0.5
+          ]
         }
       ]
     },
@@ -255,6 +268,19 @@
               "submeshIndex": 0,
               "materialAssetPath": "Materials/Wall.mat"
             }
+          ]
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [
+            0,
+            0,
+            0
+          ],
+          "extentsLocal": [
+            0.5,
+            0.5,
+            0.5
           ]
         }
       ]
@@ -316,6 +342,19 @@
               "materialAssetPath": "Materials/Red wall.mat"
             }
           ]
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [
+            0,
+            0,
+            0
+          ],
+          "extentsLocal": [
+            0.5,
+            0.5,
+            0.5
+          ]
         }
       ]
     },
@@ -375,6 +414,19 @@
               "submeshIndex": 0,
               "materialAssetPath": "Materials/Matte.mat"
             }
+          ]
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [
+            0,
+            0,
+            0
+          ],
+          "extentsLocal": [
+            1,
+            1,
+            1
           ]
         }
       ]
@@ -436,6 +488,19 @@
               "materialAssetPath": "Materials/Metal.mat"
             }
           ]
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [
+            0,
+            0,
+            0
+          ],
+          "extentsLocal": [
+            1,
+            1,
+            1
+          ]
         }
       ]
     },
@@ -495,6 +560,19 @@
               "submeshIndex": 0,
               "materialAssetPath": "Materials/Post.mat"
             }
+          ]
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [
+            0,
+            0,
+            0
+          ],
+          "extentsLocal": [
+            0.5,
+            0.5,
+            0.5
           ]
         }
       ]
@@ -566,6 +644,19 @@
                 "camera": false
               }
             }
+          ]
+        },
+        {
+          "type": "BoundsComponent",
+          "centerLocal": [
+            0,
+            0,
+            0
+          ],
+          "extentsLocal": [
+            0.5,
+            0.5,
+            0.5
           ]
         }
       ]
