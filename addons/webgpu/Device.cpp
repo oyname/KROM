@@ -1,4 +1,5 @@
 #include "Context.hpp"
+#include "Readback.hpp"
 #include "renderer/IDevice.hpp"
 #include <unordered_map>
 #include <algorithm>
@@ -128,6 +129,7 @@ struct Device final : IDevice
     std::unordered_map<uint32_t, wgpu::ShaderModule> shaders;
     std::unordered_map<uint32_t, wgpu::RenderPipeline> pipelines;
     std::vector<wgpu::Sampler> samplers;
+    std::unordered_map<uint32_t, wgpu::ComputePipeline> computePipelines;
     bool Initialize(const DeviceDesc &) override
     {
         return Get().ready;
@@ -139,6 +141,7 @@ struct Device final : IDevice
         textures.clear();
         shaders.clear();
         pipelines.clear();
+        computePipelines.clear();
         samplers.clear();
     }
     // WebGPU retains referenced GPU objects until work completes. No CPU work
@@ -281,6 +284,7 @@ struct Device final : IDevice
     void DestroyPipeline(PipelineHandle h) override
     {
         pipelines.erase(h.value);
+        computePipelines.erase(h.value);
     }
     uint32_t CreateSampler(const SamplerDesc &d) override
     {
@@ -321,6 +325,21 @@ struct Device final : IDevice
 
 PipelineHandle Device::CreatePipeline(const PipelineDesc &d)
 {
+    if (d.pipelineClass == PipelineClass::Compute)
+    {
+        if (d.shaderStages.size() != 1 || d.shaderStages.front().stage != ShaderStageMask::Compute)
+        {
+            Unsupported("expected one WGSL compute stage");
+            return {};
+        }
+        auto &stage = d.shaderStages.front();
+        wgpu::ComputePipelineDescriptor desc{};
+        desc.compute.module = shaders.at(stage.handle.value);
+        desc.compute.entryPoint = stage.entry.c_str();
+        desc.label = d.debugName.c_str();
+        computePipelines[++serial] = Get().device.CreateComputePipeline(&desc);
+        return PipelineHandle(serial);
+    }
     if (d.extraColorCount || d.sampleCount != 1 || d.topology != PrimitiveTopology::TriangleList ||
         d.vertexLayout.bindings.size() != 1)
     {
@@ -399,11 +418,11 @@ PipelineHandle Device::CreatePipeline(const PipelineDesc &d)
     depth.format = wgpu::TextureFormat::Depth32Float;
     depth.depthWriteEnabled = d.depthStencil.depthWrite;
     static constexpr wgpu::CompareFunction comparisons[]{
-        wgpu::CompareFunction::Never,   wgpu::CompareFunction::Less,     wgpu::CompareFunction::Equal,
-        wgpu::CompareFunction::LessEqual, wgpu::CompareFunction::Greater, wgpu::CompareFunction::NotEqual,
+        wgpu::CompareFunction::Never,        wgpu::CompareFunction::Less,    wgpu::CompareFunction::Equal,
+        wgpu::CompareFunction::LessEqual,    wgpu::CompareFunction::Greater, wgpu::CompareFunction::NotEqual,
         wgpu::CompareFunction::GreaterEqual, wgpu::CompareFunction::Always};
     depth.depthCompare = d.depthStencil.depthEnable ? comparisons[size_t(EffectiveDepthFunc(d.depthStencil))]
-                                                   : wgpu::CompareFunction::Always;
+                                                    : wgpu::CompareFunction::Always;
     pd.depthStencil = &depth;
     pipelines[++serial] = Get().device.CreateRenderPipeline(&pd);
     return PipelineHandle(serial);
@@ -416,6 +435,8 @@ struct Commands final : ICommandList
     wgpu::RenderPassEncoder pass;
     wgpu::CommandBuffer commands;
     wgpu::RenderPipeline pipeline;
+    wgpu::ComputePipeline compute;
+    BufferHandle storage;
     TextureHandle texture;
     uint32_t sampler{};
     BufferBinding constants{};
@@ -458,6 +479,14 @@ struct Commands final : ICommandList
     }
     void SetPipeline(PipelineHandle h) override
     {
+        if (auto i = gpu.computePipelines.find(h.value); i != gpu.computePipelines.end())
+        {
+            if (pass)
+                return Unsupported("compute pipeline inside render pass");
+            compute = i->second;
+            return;
+        }
+        compute = nullptr;
         pipeline = gpu.pipelines.at(h.value);
         pass.SetPipeline(pipeline);
     }
@@ -505,7 +534,8 @@ struct Commands final : ICommandList
         if (!pipeline || !gpu.buffers.contains(constants.buffer.value) || !gpu.textures.contains(texture.value) ||
             sampler >= gpu.samplers.size() || constants.size < 128 || constants.offset % 256)
         {
-            Unsupported("web_forward basic: expected camera b0 (128 bytes, 256-byte alignment), texture t0, sampler s0");
+            Unsupported(
+                "web_forward basic: expected camera b0 (128 bytes, 256-byte alignment), texture t0, sampler s0");
             return false;
         }
         // The small forward profile uses b0, t0 and s0 at bindings 0,16,40.
@@ -536,9 +566,37 @@ struct Commands final : ICommandList
         if (Bind())
             pass.DrawIndexed(n, instances, first, offset, start);
     }
-    void Dispatch(uint32_t, uint32_t, uint32_t) override
+    void SetUnorderedAccess(uint32_t slot, BufferHandle h, ShaderStageMask stages) override
     {
-        Unsupported("compute pass");
+        if (slot || stages != ShaderStageMask::Compute)
+            return Unsupported("compute supports one storage buffer u0");
+        storage = h;
+    }
+    void SetUnorderedAccess(uint32_t, TextureHandle, ShaderStageMask) override
+    {
+        Unsupported("storage texture");
+    }
+    void SetShaderResource(uint32_t, BufferHandle, ShaderStageMask) override
+    {
+        Unsupported("storage SRV");
+    }
+    void Dispatch(uint32_t x, uint32_t y, uint32_t z) override
+    {
+        if (pass || !compute || !gpu.buffers.contains(storage.value))
+            return Unsupported("compute requires storage buffer u0 outside a render pass");
+        wgpu::BindGroupEntry uav{};
+        uav.binding = 48;
+        uav.buffer = gpu.buffers.at(storage.value);
+        uav.size = uav.buffer.GetSize();
+        wgpu::BindGroupDescriptor desc{};
+        desc.layout = compute.GetBindGroupLayout(0);
+        desc.entries = &uav;
+        desc.entryCount = 1;
+        auto computePass = encoder.BeginComputePass();
+        computePass.SetPipeline(compute);
+        computePass.SetBindGroup(0, Get().device.CreateBindGroup(&desc));
+        computePass.DispatchWorkgroups(x, y, z);
+        computePass.End();
     }
     // WebGPU inserts transitions between its usage scopes.
     void TransitionResource(BufferHandle, ResourceState, ResourceState) override
@@ -575,6 +633,34 @@ std::unique_ptr<ICommandList> Device::CreateCommandList(QueueType q)
     if (q != QueueType::Graphics)
         return {};
     return std::make_unique<Commands>(*this);
+}
+bool ReadBufferAsync(IDevice &device, BufferHandle h, std::function<void(std::span<const uint32_t>)> consume)
+{
+    auto *gpu = dynamic_cast<Device *>(&device);
+    if (!gpu || !gpu->buffers.contains(h.value) || !consume)
+        return false;
+    auto &src = gpu->buffers.at(h.value);
+    wgpu::BufferDescriptor d{};
+    d.size = src.GetSize();
+    d.usage = wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::MapRead;
+    auto staging = Get().device.CreateBuffer(&d);
+    auto encoder = Get().device.CreateCommandEncoder();
+    encoder.CopyBufferToBuffer(src, 0, staging, 0, d.size);
+    auto buffer = encoder.Finish();
+    Get().device.GetQueue().Submit(1, &buffer);
+    staging.MapAsync(wgpu::MapMode::Read, 0, d.size, wgpu::CallbackMode::AllowProcessEvents,
+                     [staging, consume = std::move(consume)](wgpu::MapAsyncStatus status, wgpu::StringView reason) {
+                         if (status != wgpu::MapAsyncStatus::Success)
+                         {
+                             Get().Error("Map readback", reason);
+                             consume({});
+                             return;
+                         }
+                         auto values = static_cast<const uint32_t *>(staging.GetConstMappedRange());
+                         consume({values, size_t(staging.GetSize() / sizeof(uint32_t))});
+                         staging.Unmap();
+                     });
+    return true;
 }
 static DeviceFactory::Registrar registration{DeviceFactory::BackendType::WebGPU,
                                              []() -> std::unique_ptr<IDevice> { return std::make_unique<Device>(); },

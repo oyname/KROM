@@ -1,6 +1,7 @@
 // The same KROM draw path runs in a Win32 swapchain and a WebGPU canvas.
 // Run the native test from bin/ where the two generated WGSL files live.
 #include "addons/webgpu/Context.hpp"
+#include "addons/webgpu/Readback.hpp"
 #include "renderer/IDevice.hpp"
 #include <fstream>
 #include <cstdio>
@@ -22,6 +23,7 @@ struct Vertex
     float color[4];
     float normal[3] = {0, 0, 1};
     float material[2] = {-1, 0};
+    float border[4]{};
 };
 
 static constexpr Vertex vertices[] = {
@@ -47,6 +49,37 @@ struct Probe
         if (!device->UploadBufferData(h, &value, sizeof(value)))
             return {};
         return h;
+    }
+    bool verified = false;
+    bool TestCompute()
+    {
+        const uint32_t input[] = {1, 4, 9, 16};
+        auto data = Upload(input, BufferType::Structured);
+        const char *wgsl = R"(
+@group(0) @binding(48) var<storage, read_write> values:array<u32>;
+@compute @workgroup_size(4) fn main(@builtin(global_invocation_id) id:vec3u) {
+    values[id.x]=values[id.x]*2u+id.x;
+})";
+        PipelineDesc d{};
+        d.pipelineClass = PipelineClass::Compute;
+        d.shaderStages.push_back(
+            {device->CreateShaderFromSource(wgsl, ShaderStageMask::Compute), ShaderStageMask::Compute});
+        auto program = device->CreatePipeline(d);
+        if (!program || !data)
+            return false;
+        auto cmd = device->CreateCommandList();
+        cmd->Begin();
+        cmd->SetPipeline(program);
+        cmd->SetUnorderedAccess(0, data, ShaderStageMask::Compute);
+        cmd->Dispatch(1, 1, 1);
+        cmd->End();
+        cmd->Submit();
+        return kromgpu::ReadBufferAsync(*device, data, [this](auto result) {
+            if (result.size() != 4 || result[0] != 2 || result[1] != 9 || result[2] != 20 || result[3] != 35)
+                return kromgpu::Get().Error("Compute readback mismatch", {});
+            verified = true;
+            std::puts("KROM: verified compute result 2 9 20 35");
+        });
     }
     bool Start()
     {
@@ -84,13 +117,14 @@ struct Probe
                                       {VertexSemantic::TexCoord0, Format::RG32_FLOAT, 0, offsetof(Vertex, u)},
                                       {VertexSemantic::Normal, Format::RGB32_FLOAT, 0, offsetof(Vertex, normal)},
                                       {VertexSemantic::TexCoord1, Format::RG32_FLOAT, 0, offsetof(Vertex, material)},
+                                      {VertexSemantic::Tangent, Format::RGBA32_FLOAT, 0, offsetof(Vertex, border)},
                                       {VertexSemantic::Color0, Format::RGBA32_FLOAT, 0, offsetof(Vertex, color)}};
         pd.colorFormat = surface->GetBackbufferFormat();
         pd.blendStates[0].blendEnable = true;
         pd.blendStates[0].srcBlend = BlendFactor::SrcAlpha;
         pd.blendStates[0].dstBlend = BlendFactor::InvSrcAlpha;
         pipeline = device->CreatePipeline(pd);
-        return pipeline && uniforms && ib && vb;
+        return pipeline && uniforms && ib && vb && TestCompute();
     }
     bool Draw(uint32_t w, uint32_t h)
     {
@@ -171,7 +205,7 @@ int main(int argc, char **argv)
         GetClientRect(win, &r);
         if (!probe.Draw(test ? 640 + probe.frame % 21 : r.right, test ? 400 : r.bottom))
             return 2;
-        if (test && probe.fence && probe.fence->GetValue() >= 21)
+        if (test && probe.verified && probe.fence && probe.fence->GetValue() >= 21)
             return 0;
         if (test && GetTickCount64() - start > 30000)
             return 3;
