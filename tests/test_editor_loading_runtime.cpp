@@ -3776,6 +3776,14 @@ struct EditorLoadingSmokeTest final : IAppScene
             if (app.m_runtimeBuildJob || app.m_editorFrameCtx->sceneLoadActive) return true;
             if (!webStarted)
             {
+                // First DX11 launch can spend minutes populating the shader cache.
+                // A 2D project need not submit any opaque geometry.
+                if (context.renderLoop.GetRenderSystem().GetShaderRuntime().HasPendingShaderCompiles())
+                {
+                    readyFrames = 0;
+                    return true;
+                }
+                if (++readyFrames < 5) return true;
                 webStarted = true;
                 Check(app.m_editorFrameCtx->exportWeb && app.m_editorFrameCtx->exportWeb(webPreview),
                       "start WebGPU export through editor build job");

@@ -27,6 +27,26 @@ Zertifikat verwenden. Die Loopback-Vorschau ist nur auf dem PC erreichbar.
 Ein vorhandener Export wird vor dem Austausch mit Zeitstempel gesichert.
 Ältere Sicherungen belegen zusätzlichen Platz.
 
+## WebBounce spielen
+
+[WebBounce](../projects/WebBounce/krom-project.json) verbindet die Web-Laufzeit mit
+einem C++-Spielskript. Auf den Bildschirm tippen oder die Leertaste drücken.
+Der Ball springt hoch. Beim Fallen in der türkisen Zone erneut tippen. Jeder
+Treffer zählt einen Punkt. Nach dem Aufprall auf dem Boden beginnt beim
+nächsten Tippen eine neue Runde. Die Höhe lässt sich mit dem Feld
+`impulse` ändern. Die Anzeige oben stammt aus `Assets/UI/Game.kui`, der
+Hinweis unten aus `DrawScreenText`. Der Klickton kommt aus `Audio/click.wav`.
+
+Der Bestwert verwendet `engine::platform::web::Save` und `Load` aus
+`platform/WebStorage.hpp`. Diese Funktionen speichern kleine UTF-8-Texte in
+`localStorage`. Der Schlüssel umfasst Verzeichnis, Projekt und Slot. Die
+Daten sind auch an Browserprofil, Protokoll, Host und Port gebunden. Beim
+Wechsel zwischen Vorschau und Server entsteht daher ein eigener Spielstand.
+Die Vorschau verwendet bevorzugt denselben lokalen Port pro Projekt. Wenn
+ein anderer Dienst diesen Port belegt, weicht sie auf einen freien Port aus.
+Im privaten Modus oder bei deaktiviertem Speicher kann der Wert verloren
+gehen. Auf Desktop liefert die Web-Schnittstelle keinen gespeicherten Wert.
+
 ## Werkzeuge einrichten
 
 Vorausgesetzt werden Windows x64, Visual Studio 2022 mit C++ und
@@ -43,6 +63,7 @@ $env:BINARYEN_CORES = '2'
 ./tools/setup_webgpu.ps1
 cmake -G Ninja -S . -B out/desktop -DCMAKE_BUILD_TYPE=Release -DKROM_BUILD_WEBGPU=ON
 cmake --build out/desktop --target krom_editor_vulkan krom_editor_dx11 webgpu_smoke webgpu_contract_quad -j2
+cmake --build out/desktop --target krom_scripts_WebOrbit krom_scripts_WebBounce -j2
 python tools/web_export.py projects/WebOrbit
 python -m http.server 8080 --bind 127.0.0.1 --directory projects/WebOrbit/Build/Web
 ```
@@ -97,13 +118,26 @@ Assets können enthalten sein. Vor dem Veröffentlichen das Projekt prüfen.
   Der erste Touchkontakt wird als linke Maustaste angeboten. Weitere
   Kontakte liefert `engine::platform::ActiveTouches(ctx.GetInput())`
   aus `platform/ITouchInput.hpp` mit Pointer-ID und Pixelkoordinaten.
+* Die KROM-Menüsteuerung verarbeitet UI-Eingaben. Das Web zeichnet
+  `.kui`-Layouts, Verlaufsecken, Rahmen, Bilder und Glyphen sowie Text aus
+  der Skript-API. Als Standardschrift dient die mitgelieferte DejaVu Sans
+  2.37, falls `Assets/fonts/default.ttf` fehlt. Die Lizenz liegt bei.
+  Farbverläufe werden pro Dreieck interpoliert. Die Wiedergabe komplexer
+  UI-Layouts wurde nicht auf Gleichheit mit Desktop geprüft.
+* Jolt 5.5 läuft in der Web-Laufzeit ohne Worker. miniaudio 0.11.26
+  verwendet die Web-Audio-Ausgabe nach Benutzereingabe. Chrome meldet
+  die veraltete ScriptProcessorNode-API. Getestet ist eine WAV-Datei.
+  Für die Bibliotheken nutzt CMake dieselben FetchContent-Quellen wie der
+  Desktop. `KROM_WEB_PHYSICS=OFF` und `KROM_WEB_AUDIO=OFF` schalten sie
+  im Web-Build getrennt ab.
 * Die Web-Ausgabe überspringt die umfangreichen Desktop-Renderpässe.
   Keine allgemeine Shader- oder Materialgraph-Konvertierung, kein
   GPU-Skinning, keine vollständige glTF-Abnahme, keine Offscreen-Pässe,
   kein MSAA, keine Schatten, kein IBL, Bloom, GTAO, SSR, GI, Forward+,
-  Compute, Partikelsystem oder GPU-Readback. UI und Text werden in
-  diesem Pass nicht gezeichnet. Audio, Jolt, persistente Spielstände
-  und Hot Reload im laufenden Tab sind nicht implementiert.
+  Partikelsystem oder Hot Reload im laufenden Tab. Compute ist auf
+  den direkten Dispatch mit einem Schreibpuffer an Binding 48 beschränkt.
+  Einen Buffer kann das AddOn per Callback auslesen. Textur-Readback,
+  indirekte Befehle und eine dedizierte Compute-Queue fehlen.
   Der Export erkennt nur einen Teil inkompatibler Inhalte. Ein erfolgreicher
   Build garantiert daher keine Übereinstimmung mit dem Desktop-Bild.
 
@@ -111,6 +145,9 @@ Assets können enthalten sein. Vor dem Veröffentlichen das Projekt prüfen.
 
 ```powershell
 python tests/test_web_export.py
+python tools/web_export.py projects/WebBounce
+python tests/test_web_shaders.py
+node tests/webgpu_browser.cjs projects/WebBounce/Build/Web index.html bounce
 cmake --build out/desktop --target krom_editor_loading_tests krom_addon_tests krom_tests -j2
 ctest --test-dir out/desktop --output-on-failure -j1
 Push-Location out/desktop/bin
@@ -119,10 +156,13 @@ Push-Location out/desktop/bin
 Pop-Location
 # Frische Projektkopie verwenden, der Editor speichert beim Export.
 Copy-Item -Recurse projects/WebOrbit out/OrbitQA
-./out/desktop/bin/krom_editor_loading_tests.exe --web-export (Resolve-Path out/OrbitQA/krom-project.json)
+$project = (Resolve-Path out/OrbitQA/krom-project.json).Path
+$job = Start-Process out/desktop/bin/krom_editor_loading_tests.exe -ArgumentList @('--web-export', ('"' + $project + '"')) -WindowStyle Hidden -PassThru
+$job.WaitForExit()
+if ($job.ExitCode) { throw 'Editor export failed' }
 # Node, Playwright und installiertes Chrome erforderlich
 node tests/webgpu_browser.cjs out/OrbitQA/Build/Web
-cmake --build out/web --target webgpu_smoke webgpu_contract_quad sprite_2d_webgpu textured_cube_webgpu -j2
+cmake --build out/web --target webgpu_smoke webgpu_contract_quad sprite_2d_webgpu textured_cube_webgpu load_3d_model_webgpu -j2
 node tests/webgpu_browser.cjs out/web/bin webgpu_contract_quad.html
 ```
 
@@ -130,3 +170,60 @@ Für den echten Vorschaujob `--web-preview` statt `--web-export` verwenden.
 Der Browser-Test protokolliert den Adapter und prüft beim WebOrbit-Export
 das Verhältnis der Drehgeschwindigkeiten, Touch-Emulation, Tastatur, Maus
 und 20 Größenänderungen. Ein emulierter Kontakt ersetzt keinen Telefontest.
+
+## Prüfung vom 26.12.2026
+
+* Windows Release mit MSVC 2022, Ninja, jeweils höchstens zwei Build-Jobs
+  und einem Compilerprozess pro Job. Die drei CTest-Suiten, Build-Tools,
+  fünf Paketierungstests und acht HLSL-Quellen über DXC und Tint bestanden.
+  Nur das Web-Shaderpaar ist als Rendering-Pipeline integriert. Die weiteren
+  Quelltexte testen die Konvertierung. Die allgemeine ShaderRuntime und
+  ihr Desktop-Cache sind noch nicht um WGSL-Zielprofile erweitert.
+* Native Dawn-Proben für Dreieck und zwei Quads bestanden. Der Quad-Test
+  prüft 21 Einreichungen mit wechselnder Größe und liest nach einem
+  Compute-Dispatch die erwarteten vier Zahlen 2, 9, 20 und 35 zurück.
+  Derselbe Test im Browser bestand. Ein fehlendes WebGPU erzeugte eine
+  sichtbare Meldung. Die automatische Prüfung zählt keine GPU-Allokationen.
+* Versteckter DX11-Editor mit WebBounce-Export und Vulkan-Editor mit
+  WebOrbit-Vorschau bestanden. Vor dem Export wartet der Test fünf Frames
+  ohne ausstehende Shader-Kompilierungen ab. Im Wrapper liefert
+  `Krom::ShaderCompilesPending()` den Status, im Editor zusätzlich
+  `GetShaderRuntime().GetShaderCompileProgress()`. Für einen Test ohne
+  sichtbaren Browser `KROM_WEB_TEST_PREVIEW` auf den Pfad einer temporären
+  URL-Datei setzen. Im normalen Editor muss die Variable entfernt sein.
+  In der isolierten Testkopie ohne geladene Projekt-DLL protokolliert der
+  Editor beim Laden eine vorläufig unbekannte Skriptklasse. Die Werte
+  blieben beim Speichern erhalten und liefen in WebAssembly.
+* Für WebOrbit wurden auch die Änderung von 90 auf 45 Grad pro Sekunde
+  und ein umgekehrtes Vorzeichen im Skript getestet. Nur die Änderung des
+  Inspector-Felds erforderte keine Neukompilierung. Der Web-Build prüft
+  beim erneuten Konfigurieren die Skriptinhalte, damit das Wiederherstellen
+  einer Datei mit älterem Zeitstempel keine neuere Objektdatei übernimmt.
+* Chrome 159.0.8154.113, headless, Nvidia Turing, Softwareadapter false.
+  Die Browserproben liefen unter Loopback-HTTP aus einem Unterverzeichnis.
+  Geprüft wurden auch die Sprite-Demo, der texturierte Würfel und das
+  statische Drachenmodell aus einer GLB-Datei. Der WebBounce-Test prüft
+  Sprung und Bodenkollision, UI, Text, ein nicht stummes Web-Audio-Signal
+  und den angezeigten Bestwert nach einem Reload.
+
+Die folgenden Einzelmessungen bei 640 × 480 stammen aus dem Browser-Test
+mit `KROM_PERF_WEB=1`. Er wartet nach Ausblenden des Ladehinweises 1,8 s
+und misst 120 Abstände der Browser-Animationscallbacks. Die Werte enthalten
+keine GPU-Zeiten. Der JS-Heap enthält nicht den gesamten Wasm- oder GPU-Speicher.
+Die Ladedauer reicht vom Aufruf bis zum leeren Statustext. Die Bytezahl
+betrifft die decodierten Subressourcen ohne HTML und Lizenztexte.
+
+| Beispiel | Laden | Bytes | JS-Heap | Median | 95. Perzentil |
+|---|---:|---:|---:|---:|---:|
+| WebOrbit | 164 ms | 6.263.374 | 6,8 MB | 6,9 ms | 7,0 ms |
+| WebBounce | 166 ms | 6.233.347 | 6,0 MB | 6,9 ms | 7,1 ms |
+| Textured Cube | 587 ms | 6.162.053 | 4,3 MB | 6,9 ms | 7,0 ms |
+| Load 3D Model | 616 ms | 14.007.775 | 12,2 MB | 6,9 ms | 7,0 ms |
+
+Ausstehend bleiben Hardwaretests auf einem Telefon über HTTPS, weitere
+Browser, reproduzierbar erzwungener Geräteverlust, eine vollständige
+Shader- und Asset-Abhängigkeitsanalyse sowie automatisierte WebGPU-CI.
+Für die Web-Ausgabe liegt kein belastbarer Bildfolgenvergleich auf
+Gleichheit mit Vulkan und DX11 vor. Die anspruchsvollen Desktop-Pässe
+sind in diesem Profil abgeschaltet. Es gibt keine Freigabe für
+GI-Bildqualität oder eine allgemeine Leistungszusage.
