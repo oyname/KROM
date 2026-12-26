@@ -32,7 +32,8 @@ if(EMSCRIPTEN)
             add_custom_command(OUTPUT "${dst}.wgsl"
                 COMMAND "${dxc}" -spirv -T ${stage}_6_0 -E main ${flags} -fvk-t-shift 16 0 -fvk-s-shift 40 0 -Fo "${dst}.spv" "${src}"
                 COMMAND "${tint}" "${dst}.spv" -o "${dst}.wgsl"
-                DEPENDS "${src}" "${tint}" "${dxc}" VERBATIM)
+                DEPENDS "${src}" "${CMAKE_SOURCE_DIR}/shaders/pbr_box_projection.hlsl"
+                        "${tint}" "${dxc}" VERBATIM)
             list(APPEND web_shaders "${dst}.wgsl")
         endforeach()
     endforeach()

@@ -445,6 +445,10 @@ static void ApplySceneEnvironment(const SceneContext& ctx, const KromSceneData& 
 #ifdef KROM_APP_USE_WEB_PLATFORM
     // The exported scene carries the path of a CPU bake. No HDR decoder or
     // blocking GPU work is needed here, including on asynchronous scene loads.
+    // Missing scene fields must resolve to the editor's ambient defaults,
+    // including after switching away from a scene with an explicit override.
+    ctx.cameraOptions.ambientColor = data.ambientColor;
+    ctx.cameraOptions.ambientIntensity = data.ambientIntensity;
     kromgpu::SetWebEnvironment(data.environmentEnableIBL ? data.environmentTexturePath : "", data.exposureEv);
 #else
     // ── IBL-Modus von der Game-Main-Kamera ableiten ───────────────────────────
