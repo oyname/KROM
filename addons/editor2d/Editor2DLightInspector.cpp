@@ -114,6 +114,29 @@ void DrawLight2DSection(EditorFrameContext& ctx, EntityID entity)
             Tip("light2d.radius_tip");
             value_ui::SliderFloat(Label("light2d.falloff", "light2d_falloff").c_str(), &light->falloff, 0.25f, 8.f, "%.2f");
             Tip("light2d.falloff_tip");
+            if (value_ui::Checkbox(Label("light2d.shadows", "light2d_shadows").c_str(), &light->shadows))
+                commit = true;
+            Tip("light2d.shadows_tip");
+            if (light->shadows)
+            {
+                value_ui::SliderFloat(Label("light2d.shadow_strength", "light2d_shadow_strength").c_str(),
+                                      &light->shadowStrength, 0.f, 1.f, "%.2f");
+                Tip("light2d.shadow_strength_tip");
+                light->shadowStrength = std::clamp(light->shadowStrength, 0.f, 1.f);
+            }
+        }
+    }
+    // Shadows without anything that casts them: say what is missing.
+    if (light->type == sprite2d::Light2DType::Point && light->shadows)
+    {
+        bool anyCaster = false;
+        std::as_const(ctx.world).View<sprite2d::ShadowCaster2DComponent>(
+            [&](EntityID, const sprite2d::ShadowCaster2DComponent& c) { anyCaster = anyCaster || c.enabled; });
+        if (!anyCaster)
+        {
+            ImGui::PushTextWrapPos(0.f);
+            ImGui::TextColored(theme::kWarning, "%s", Translate("light2d.status_no_caster"));
+            ImGui::PopTextWrapPos();
         }
     }
     light->intensity = std::max(light->intensity, 0.f);
@@ -140,6 +163,56 @@ void DrawLight2DSection(EditorFrameContext& ctx, EntityID entity)
         undo.CommitOnExit();
 }
 
+void DrawShadowCaster2DSection(EditorFrameContext& ctx, EntityID entity)
+{
+    if (!std::as_const(ctx.world).Get<sprite2d::ShadowCaster2DComponent>(entity))
+        return;
+    const bool open = EditorComponentHeader(Label("component.shadow_caster_2d", "shadow2d_hdr").c_str(), ICON_LC_CONTRAST,
+                                            kLightColor);
+    if (BeginEditorComponentMenu("##shadow2d_hdr_ctx"))
+    {
+        DrawComponentClipboardMenuItems<sprite2d::ShadowCaster2DComponent>(ctx, entity, "component.shadow_caster_2d");
+        ImGui::Separator();
+        if (ImGui::MenuItem(Label("shadow2d.remove", "shadow2d_remove").c_str()))
+        {
+            EditComponents<sprite2d::ShadowCaster2DComponent>(ctx, "history.remove_component", entity, [&] {
+                ctx.world.Remove<sprite2d::ShadowCaster2DComponent>(entity);
+            });
+            ImGui::EndPopup();
+            return;
+        }
+        ImGui::EndPopup();
+    }
+    if (!open)
+        return;
+    UndoScope<sprite2d::ShadowCaster2DComponent> undo(ctx, entity, "shadow_caster_2d", "history.edit_shadow_caster_2d");
+    auto* caster = ctx.world.Get<sprite2d::ShadowCaster2DComponent>(entity);
+
+    // What is going on: the form it uses, and whether any light casts shadows.
+    const bool hasCollider = std::as_const(ctx.world).Get<sprite2d::Collider2DComponent>(entity) != nullptr;
+    bool anyShadowLight = false;
+    std::as_const(ctx.world).View<sprite2d::Light2DComponent>([&](EntityID, const sprite2d::Light2DComponent& l) {
+        anyShadowLight = anyShadowLight || (l.enabled && l.shadows && l.type == sprite2d::Light2DType::Point);
+    });
+    ImGui::PushTextWrapPos(0.f);
+    if (!anyShadowLight)
+        ImGui::TextColored(theme::kWarning, "%s", Translate("shadow2d.status_no_light"));
+    else
+        ImGui::TextDisabled("%s", Translate(hasCollider ? "shadow2d.form_collider" : "shadow2d.form_default"));
+    ImGui::PopTextWrapPos();
+    bool commit = false;
+    {
+        value_ui::GridScope grid;
+        if (value_ui::Checkbox(Label("light2d.enabled", "shadow2d_enabled").c_str(), &caster->enabled))
+            commit = true;
+        if (value_ui::Checkbox(Label("shadow2d.self", "shadow2d_self").c_str(), &caster->selfShadow))
+            commit = true;
+        Tip("shadow2d.self_tip");
+    }
+    if (commit)
+        undo.CommitOnExit();
+}
+
 void DrawLight2DGizmos(EditorFrameContext& ctx)
 {
     // The symbol comes from AppendViewportIcons; here only the reach of the
@@ -156,6 +229,30 @@ void DrawLight2DGizmos(EditorFrameContext& ctx)
             const math::Vec4 color = light.enabled ? math::Vec4{1.f, 0.85f, 0.2f, 0.7f} : math::Vec4{0.5f, 0.5f, 0.5f, 0.6f};
             Circle(dd, {placement.x, placement.y}, light.radius * (scale > 0.f ? scale : 1.f), color, 64);
         });
+    // Selected shadow casters: the form that blocks light.
+    const sprite2d::SpritePictureLookup lookup = [](const std::string& path) { return PictureOf(path); };
+    std::as_const(ctx.world).View<sprite2d::ShadowCaster2DComponent>(
+        [&](EntityID id, const sprite2d::ShadowCaster2DComponent& caster) {
+            if (!IsSelected2D(ctx, id))
+                return;
+            std::vector<sprite2d::WorldShape2D> shapes;
+            if (!sprite2d::BuildWorldShapes2D(ctx.world, id, lookup, shapes))
+                return;
+            const math::Vec4 color = caster.enabled ? math::Vec4{0.75f, 0.35f, 1.f, 1.f} : math::Vec4{0.5f, 0.5f, 0.5f, 0.7f};
+            for (const sprite2d::WorldShape2D& shape : shapes)
+            {
+                if (shape.kind == sprite2d::WorldShape2D::Kind::Circle)
+                {
+                    Circle(dd, shape.center, shape.radius, color, 32);
+                    continue;
+                }
+                for (size_t i = 0; i < shape.points.size(); ++i)
+                {
+                    const math::Vec2 a = shape.points[i], b = shape.points[(i + 1) % shape.points.size()];
+                    dd.Line({a.x, a.y, 0.f}, {b.x, b.y, 0.f}, color);
+                }
+            }
+        });
 }
 
 } // namespace engine::renderer::addons::editor::editor2d
@@ -165,6 +262,7 @@ void DrawLight2DGizmos(EditorFrameContext& ctx)
 namespace engine::renderer::addons::editor::editor2d {
 void DrawLight2DSection(EditorFrameContext&, EntityID) {}
 void DrawLight2DGizmos(EditorFrameContext&) {}
+void DrawShadowCaster2DSection(EditorFrameContext&, EntityID) {}
 } // namespace engine::renderer::addons::editor::editor2d
 
 #endif

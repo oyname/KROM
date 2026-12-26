@@ -184,8 +184,12 @@ bool BuildSpritePixelShape(const ecs::World& world, EntityID entity, const Sprit
     return picture && PixelShape(*sprite, *picture, matrix, out);
 }
 
-std::vector<Collider2DShape> TilemapRects2D(const TilemapComponent& map, const math::Vec2& tile)
+std::vector<Collider2DShape> TilemapRects2D(const TilemapComponent& map, const math::Vec2& tile, const SpriteSheet* sheet)
 {
+    const auto solid = [&](uint32_t column, uint32_t row) {
+        const int32_t t = map.At(column, row);
+        return sheet ? IsTileSolid(*sheet, t) : t >= 0;
+    };
     std::vector<Collider2DShape> out;
     if (tile.x <= 0.f || tile.y <= 0.f)
         return out;
@@ -194,13 +198,13 @@ std::vector<Collider2DShape> TilemapRects2D(const TilemapComponent& map, const m
         uint32_t column = 0;
         while (column < map.columns)
         {
-            if (map.At(column, row) < 0)
+            if (!solid(column, row))
             {
                 ++column;
                 continue;
             }
             const uint32_t first = column;
-            while (column < map.columns && map.At(column, row) >= 0)
+            while (column < map.columns && solid(column, row))
                 ++column;
             Collider2DShape rect;
             rect.type = Collider2DShapeType::Rect;
@@ -222,7 +226,7 @@ std::vector<Collider2DShape> DefaultCollider2DShapes(const ecs::World& world, En
     if (const auto* map = world.Get<TilemapComponent>(entity))
     {
         if (const auto tileset = lookup(map->tileset))
-            out = TilemapRects2D(*map, TileSize2D(*tileset));
+            out = TilemapRects2D(*map, TileSize2D(*tileset), &tileset->sheet);
         return out;
     }
     const auto* sprite = world.Get<SpriteComponent>(entity);
@@ -271,13 +275,15 @@ bool TilemapCellAt2D(const ecs::World& world, EntityID entity, const math::Vec2&
     return true;
 }
 
-bool BuildBody2D(const ecs::World& world, EntityID entity, const SpritePictureLookup& lookup, Body2D& out)
+bool BuildWorldShapes2D(const ecs::World& world, EntityID entity, const SpritePictureLookup& lookup,
+                        std::vector<WorldShape2D>& outShapes)
 {
+    outShapes.clear();
     if (!world.IsAlive(entity) || !IsEntityActiveInHierarchy(world, entity))
         return false;
     const auto* collider = world.Get<Collider2DComponent>(entity);
     math::Mat4 matrix;
-    if (!collider || !EntityMatrix(world, entity, matrix))
+    if (!EntityMatrix(world, entity, matrix))
         return false;
     const auto* sprite = world.Get<SpriteComponent>(entity);
     std::optional<SpritePicture> picture;
@@ -286,13 +292,7 @@ bool BuildBody2D(const ecs::World& world, EntityID entity, const SpritePictureLo
     const LocalFrame frame = FrameOf(sprite, picture);
     const SpritePlacement2D placement = SpritePlacement(matrix);
 
-    out = Body2D{};
-    out.entity = entity;
-    out.trigger = collider->trigger;
-    out.layerBit = 1u << std::min(collider->layer, kCollider2DLayerCount - 1u);
-    out.mask = collider->mask;
-
-    std::vector<Collider2DShape> shapes = collider->shapes;
+    std::vector<Collider2DShape> shapes = collider ? collider->shapes : std::vector<Collider2DShape>{};
     if (shapes.empty())
     {
         // No shapes: the tiles of a tilemap or the rectangle of the sprite.
@@ -300,6 +300,7 @@ bool BuildBody2D(const ecs::World& world, EntityID entity, const SpritePictureLo
         if (shapes.empty())
             return false;
     }
+    std::vector<WorldShape2D>& built = outShapes;
     for (const Collider2DShape& source : shapes)
     {
         WorldShape2D shape;
@@ -340,9 +341,22 @@ bool BuildBody2D(const ecs::World& world, EntityID entity, const SpritePictureLo
                 continue;
             break;
         }
-        out.shapes.push_back(std::move(shape));
+        built.push_back(std::move(shape));
     }
-    if (out.shapes.empty())
+    return !built.empty();
+}
+
+bool BuildBody2D(const ecs::World& world, EntityID entity, const SpritePictureLookup& lookup, Body2D& out)
+{
+    const auto* collider = world.IsAlive(entity) ? world.Get<Collider2DComponent>(entity) : nullptr;
+    if (!collider)
+        return false;
+    out = Body2D{};
+    out.entity = entity;
+    out.trigger = collider->trigger;
+    out.layerBit = 1u << std::min(collider->layer, kCollider2DLayerCount - 1u);
+    out.mask = collider->mask;
+    if (!BuildWorldShapes2D(world, entity, lookup, out.shapes))
         return false;
     out.bounds = out.shapes.front().bounds;
     for (const WorldShape2D& shape : out.shapes)

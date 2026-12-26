@@ -7600,6 +7600,13 @@ std::vector<std::string> AddableEditorComponents()
     std::vector<std::string> names{"ColliderComponent"};
     for (const auto& entry : kAddableComponents)
         names.emplace_back(entry.name);
+    // Components of editor extensions (2D ...), as far as they name their type.
+    std::vector<EditorAddComponentEntry> extra;
+    for (const auto& extension : EditorExtensions())
+        extension->AppendAddComponentEntries(extra);
+    for (const EditorAddComponentEntry& entry : extra)
+        if (!entry.typeName.empty() && std::find(names.begin(), names.end(), entry.typeName) == names.end())
+            names.push_back(entry.typeName);
     return names;
 }
 
@@ -7641,6 +7648,32 @@ bool AddEditorComponent(EditorFrameContext& ctx, EntityID entity, std::string_vi
         }
         entry.add(ctx, entity);
         if (ctx.world.Get(entity, entry.typeId()) == nullptr)
+        {
+            outError = "the editor could not add " + std::string(name);
+            return false;
+        }
+        return true;
+    }
+    std::vector<EditorAddComponentEntry> extra;
+    for (const auto& extension : EditorExtensions())
+        extension->AppendAddComponentEntries(extra);
+    for (const EditorAddComponentEntry& entry : extra)
+    {
+        if (entry.typeName.empty() || name != entry.typeName || !entry.add)
+            continue;
+        const uint32_t typeId = FindComponentTypeId(ctx.world, name);
+        if (typeId == UINT32_MAX)
+        {
+            outError = std::string(name) + " is not available in this editor build";
+            return false;
+        }
+        if ((entry.has && entry.has(ctx, entity)) || ctx.world.Get(entity, typeId) != nullptr)
+        {
+            outError = "the entity already has " + std::string(name);
+            return false;
+        }
+        entry.add(ctx, entity);
+        if (ctx.world.Get(entity, typeId) == nullptr)
         {
             outError = "the editor could not add " + std::string(name);
             return false;

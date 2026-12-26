@@ -783,7 +783,9 @@ EntityID PickViewportEntityAt(EditorFrameContext& ctx, const ImVec2 mouse, const
     };
     bool found = pickPipeline.Raycast(ctx.world, ctx.registry, ray, kMaxDist, hit, pickOptions);
 
-    // Kamera-Gizmo Picking: Kugeltest pro Gizmo (CPU-Mesh meist nicht verfügbar)
+    // Kamera-Gizmo Picking: Kugeltest pro Gizmo (CPU-Mesh meist nicht verfügbar).
+    // In der 2D-Ansicht ist das Modell versteckt; dort waehlt das Kamera-Symbol.
+    if (!ctx.state.viewport2D)
     {
         float bestDist = found ? hit.distance : kMaxDist;
         ctx.world.View<EditorCameraGizmoComponent, WorldTransformComponent>(

@@ -2816,6 +2816,138 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             return true;
         }});
 
+    // ---------------------------------------------------------- viewport_mouse
+    server.AddTool({"viewport_mouse",
+        "Moves the mouse in the scene view and presses buttons as a user does, one step after another "
+        "(u, v in 0..1 of the scene image, 0,0 = top left): for tools that need a real mouse, e.g. painting "
+        "tiles, dragging a rectangle, editing collider points or the gizmos. Each step holds its position "
+        "and buttons for 'frames' frames (default 2); after the last step every button is let go. "
+        "Instead of u, v a step may give x, y in pixels of the editor's main window (inspector, palette ...). "
+        "A step that presses a button somewhere new first hovers there for one frame, so widgets see the "
+        "mouse arrive before the click. 'wheel' scrolls once at the start of the step (+ up, - down). "
+        "While it runs the real mouse is ignored. Returns the selection afterwards. May change the scene "
+        "like the mouse would: needs 'Allow Scene Changes'.",
+        R"j({"type":"object","required":["steps"],"properties":{)j"
+        R"j("steps":{"type":"array","items":{"type":"object","properties":{)j"
+        R"j("u":{"type":"number"},"v":{"type":"number"},)j"
+        R"j("x":{"type":"number","description":"Pixels from the left of the editor window (instead of u)"},)j"
+        R"j("y":{"type":"number","description":"Pixels from the top of the editor window (instead of v)"},)j"
+        R"j("left":{"type":"boolean","description":"Left button held in this step"},)j"
+        R"j("right":{"type":"boolean","description":"Right button held in this step"},)j"
+        R"j("middle":{"type":"boolean"},)j"
+        R"j("wheel":{"type":"number","description":"Mouse wheel notches at the start of the step, + up, - down"},)j"
+        R"j("frames":{"type":"integer","description":"Frames to hold this step, 1..120, default 2"}}}}}})j",
+        [this, sceneEditBlocked, entitySummary](McpCall& call) {
+            struct Step { float u = 0.f, v = 0.f, wheel = 0.f; bool window = false; bool buttons[3] = {false, false, false}; uint32_t frames = 2u; };
+            struct Run { std::vector<Step> steps; size_t index = 0u; uint32_t held = 0u; uint32_t settle = 0u; };
+            auto& ctx = *m_editorFrameCtx;
+            if (!call.state)
+            {
+                if (const std::string blocked = sceneEditBlocked(); !blocked.empty())
+                {
+                    call.Fail(blocked);
+                    return true;
+                }
+                const auto* steps = call.Args().Get("steps");
+                if (!steps || !steps->IsArray() || steps->arrayVal.empty() || steps->arrayVal.size() > 512u)
+                {
+                    call.Fail("steps: 1 to 512 steps with u and v");
+                    return true;
+                }
+                if (ctx.renderViewWidth <= 1.f || ctx.renderViewHeight <= 1.f)
+                {
+                    call.Fail("the scene view is not shown");
+                    return true;
+                }
+                auto run = std::make_shared<Run>();
+                for (const auto& item : steps->arrayVal)
+                {
+                    const auto* u = item.IsObject() ? item.Get("u") : nullptr;
+                    const auto* v = item.IsObject() ? item.Get("v") : nullptr;
+                    const auto* x = item.IsObject() ? item.Get("x") : nullptr;
+                    const auto* y = item.IsObject() ? item.Get("y") : nullptr;
+                    Step step;
+                    if (x && y && x->IsNumber() && y->IsNumber())
+                    {
+                        step.window = true;
+                        step.u = static_cast<float>(x->numVal);
+                        step.v = static_cast<float>(y->numVal);
+                    }
+                    else if (u && v && u->IsNumber() && v->IsNumber())
+                    {
+                        step.u = static_cast<float>(std::clamp(u->numVal, 0.0, 1.0));
+                        step.v = static_cast<float>(std::clamp(v->numVal, 0.0, 1.0));
+                    }
+                    else
+                    {
+                        call.Fail("every step needs numbers u and v (scene view) or x and y (window pixels)");
+                        return true;
+                    }
+                    const char* names[3] = {"left", "right", "middle"};
+                    for (int b = 0; b < 3; ++b)
+                        if (const auto* x = item.Get(names[b]); x && x->IsBool())
+                            step.buttons[b] = x->boolVal;
+                    if (const auto* f = item.Get("frames"); f && f->IsNumber())
+                        step.frames = static_cast<uint32_t>(std::clamp(f->numVal, 1.0, 120.0));
+                    if (const auto* w = item.Get("wheel"); w && w->IsNumber())
+                        step.wheel = static_cast<float>(std::clamp(w->numVal, -50.0, 50.0));
+                    // A press somewhere new: hover there first, as a real mouse arrives before it clicks.
+                    const Step* prev = run->steps.empty() ? nullptr : &run->steps.back();
+                    bool newPress = false;
+                    for (int b = 0; b < 3; ++b)
+                        newPress |= step.buttons[b] && !(prev && prev->buttons[b]);
+                    const bool moved = !prev || prev->window != step.window || prev->u != step.u || prev->v != step.v;
+                    if (newPress && moved)
+                    {
+                        Step hover = step;
+                        hover.buttons[0] = hover.buttons[1] = hover.buttons[2] = false;
+                        hover.frames = 1u;
+                        step.wheel = 0.f;
+                        run->steps.push_back(hover);
+                    }
+                    run->steps.push_back(step);
+                }
+                call.state = run;
+            }
+            auto& run = *static_cast<Run*>(call.state.get());
+            if (run.index < run.steps.size())
+            {
+                const Step& step = run.steps[run.index];
+                m_mcpMouse.active = true;
+                if (step.window)
+                {
+                    const ImGuiViewport* main = ImGui::GetMainViewport();
+                    m_mcpMouse.x = main->Pos.x + step.u;
+                    m_mcpMouse.y = main->Pos.y + step.v;
+                }
+                else
+                {
+                    m_mcpMouse.x = ctx.renderViewX + step.u * ctx.renderViewWidth;
+                    m_mcpMouse.y = ctx.renderViewY + step.v * ctx.renderViewHeight;
+                }
+                for (int b = 0; b < 3; ++b)
+                    m_mcpMouse.buttons[b] = step.buttons[b];
+                if (run.held == 0u)
+                    m_mcpMouse.wheel = step.wheel;
+                if (++run.held >= step.frames)
+                {
+                    run.held = 0u;
+                    ++run.index;
+                }
+                return false;
+            }
+            // Let go, give the editor a few frames to finish the stroke, then hand the mouse back.
+            for (bool& b : m_mcpMouse.buttons)
+                b = false;
+            if (++run.settle < 4u)
+                return false;
+            m_mcpMouse.active = false;
+            const EntityID selected = ctx.state.selectedEntity;
+            call.Finish(JsonResult("{\"steps\":" + std::to_string(run.steps.size()) + ",\"selected\":" +
+                                   (selected.IsValid() ? entitySummary(selected) : std::string("null")) + "}"));
+            return true;
+        }});
+
     // ===================================================================
     // Scripts: read the script API, create a script from the editor's
     // template, attach it (undo step) and build the project's script module.
@@ -2905,7 +3037,10 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 call.Fail(result.message.empty() ? std::string("the script could not be created") : result.message);
                 return true;
             }
-            const std::string created = result.scriptClassNames.empty() ? className : result.scriptClassNames.front();
+            // scriptClassNames lists the classes of the folder after the scan; the new one is className.
+            const bool listed = std::find(result.scriptClassNames.begin(), result.scriptClassNames.end(), className) !=
+                                result.scriptClassNames.end();
+            const std::string created = listed || result.scriptClassNames.empty() ? className : result.scriptClassNames.front();
             const auto rel = [&](const char* extension) {
                 return JsonQuote(PathToGenericUtf8(std::filesystem::relative(directory / PathFromUtf8(created + extension),
                                                                             m_projectRoot, error)));
@@ -3210,15 +3345,14 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         "Adds a component to an entity the way the inspector's Add Component menu does, one undo step. "
         "Defaults are fitted to the object (collider and character capsule from the mesh bounds; "
         "RigidBodyComponent also adds a box collider when there is none). ColliderComponent adds one "
-        "more shape (colliderShape box/sphere/capsule). Change values afterwards with entity_set. "
-        "Needs 'Allow Scene Changes'.",
+        "more shape (colliderShape box/sphere/capsule). Editor extensions add their own components "
+        "(2D: SpriteComponent, SpriteAnimatorComponent, Camera2DComponent, Collider2DComponent, "
+        "Rigidbody2DComponent, TilemapComponent, Light2DComponent, ShadowCaster2DComponent). Change values "
+        "afterwards with entity_set. Needs 'Allow Scene Changes'.",
         R"j({"type":"object","required":["component"],"properties":{)j"
         R"j("id":{"type":"integer","description":"Stable id from scene_tree"},)j"
         R"j("name":{"type":"string","description":"Entity name, used when id is missing"},)j"
-        R"j("component":{"type":"string","enum":["ColliderComponent","MeshComponent","AnimationPlayerComponent","AimConstraintComponent","TwoBoneIkComponent","FootPlacementComponent",)j"
-        R"j("RigidBodyComponent","OBBComponent","CharacterControllerComponent","AudioSourceComponent",)j"
-        R"j("AudioListenerComponent","ParticleEmitterComponent","ReflectionProbeComponent",)j"
-        R"j("PostProcessVolumeComponent","UiLayoutComponent","MaterialComponent"]},)j"
+        R"j("component":{"type":"string","description":"Component type: ColliderComponent, MeshComponent, AnimationPlayerComponent, AimConstraintComponent, TwoBoneIkComponent, FootPlacementComponent, RigidBodyComponent, OBBComponent, CharacterControllerComponent, AudioSourceComponent, AudioListenerComponent, ParticleEmitterComponent, ReflectionProbeComponent, PostProcessVolumeComponent, UiLayoutComponent, MaterialComponent or one of an editor extension"},)j"
         R"j("colliderShape":{"type":"string","enum":["box","sphere","capsule"],"description":"For ColliderComponent, default box"}}})j",
         [this, sceneEditBlocked, resolveEntity, entitySummary](McpCall& call) {
             if (call.state)

@@ -33,6 +33,9 @@ public:
     virtual bool SetCamera2DPosition(EntityID camera, const math::Vec2& topLeft) = 0;
     // A window pixel (mouse) to virtual pixels of the 2D main camera.
     [[nodiscard]] virtual math::Vec2 ScreenToVirtual(const math::Vec2& windowPixel) const = 0;
+    // Size in pixels of the picture the game is shown in (window, game tab); the
+    // runtime sets it when it changes.
+    virtual void SetScreenSize(uint32_t width, uint32_t height) noexcept { (void)width; (void)height; }
 
     // Sprites (SpriteComponent). Frame 0 is the first.
     virtual bool SetFrame(EntityID sprite, uint32_t frame) = 0;
@@ -92,6 +95,17 @@ public:
     // 2D light (Light2DComponent): colour sRGB 0..1, radius in virtual pixels.
     virtual bool SetLight2D(EntityID light, const math::Vec3& color, float intensity, float radiusPixels) = 0;
     virtual bool SetLight2DEnabled(EntityID light, bool enabled) = 0;
+
+    // Tile tools like the editor's: a rectangle (corners in any order), auto-tile
+    // terrain of the tile set by name (empty = clear and fit the neighbours), and
+    // whether a cell is solid (filled and not marked passable in the tile set).
+    virtual bool FillTiles(EntityID map, uint32_t column0, uint32_t row0, uint32_t column1, uint32_t row1, int tile) = 0;
+    virtual bool PaintTerrain(EntityID map, uint32_t column, uint32_t row, const char* terrain) = 0;
+    [[nodiscard]] virtual bool IsTileSolid(EntityID map, uint32_t column, uint32_t row) const = 0;
+    // 2D shadows: a point light casts them (strength 0..1), objects with a shadow
+    // caster block it (added when missing; selfShadow darkens their own picture too).
+    virtual bool SetLight2DShadows(EntityID light, bool enabled, float strength) = 0;
+    virtual bool SetShadowCaster2D(EntityID entity, bool enabled, bool selfShadow) = 0;
 };
 
 } // namespace engine::script

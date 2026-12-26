@@ -3052,7 +3052,7 @@ static constexpr float kEditorIconRadiusPx = 11.f;
 
 enum class EditorIconKind : uint8_t
 {
-    DirectionalLight, PointLight, SpotLight, Particles, AudioSource, AudioListener,
+    DirectionalLight, PointLight, SpotLight, Particles, AudioSource, AudioListener, Camera,
 };
 
 struct EditorIcon
@@ -3093,6 +3093,12 @@ static std::vector<EditorIcon> CollectEditorIcons(EditorFrameContext& ctx)
                                                               : EditorIconKind::PointLight;
             icon.tint = IconTintFromColor(light->color);
             icon.dim  = light->intensity <= 0.f;
+        }
+        else if (ctx.state.viewport2D && ctx.world.Has<CameraComponent>(id))
+        {
+            // In 2D the camera model would be a flat box seen from the front: a symbol instead.
+            icon.kind = EditorIconKind::Camera;
+            icon.tint = IM_COL32(205, 215, 230, 255);
         }
         else if (const auto* emitter = std::as_const(ctx.world).Get<ParticleEmitterComponent>(id))
         {
@@ -3202,6 +3208,7 @@ static void DrawIconGlyph(ImDrawList* dl, const ImVec2& c, float r, EditorIconKi
     case EditorIconKind::Particles:        glyph = ICON_LC_SPARKLES; break;
     case EditorIconKind::AudioSource:      glyph = ICON_LC_VOLUME_2; break;
     case EditorIconKind::AudioListener:    glyph = ICON_LC_EAR; break;
+    case EditorIconKind::Camera:           glyph = ICON_LC_VIDEO; break;
     }
     DrawIcon(dl, glyph, c, r * 1.3f, col);
 }

@@ -5,6 +5,8 @@
 # animation, 2D collision and the 2D camera math, without GPU (tests, tools).
 add_library(engine_sprite2d_data STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/SpriteSheet.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/Tilemap2D.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/Shadow2D.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/SpriteSerialization.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/SpriteBatch.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/Camera2D.cpp

@@ -101,4 +101,20 @@ engine::math::Vec2 ScreenToVirtual(LPENTITY camera, float windowX, float windowY
                                              windowY);
 }
 
+namespace {
+engine::math::Vec2 MouseVirtual()
+{
+    const internal::Wrapper2DContext ctx = internal::Get2DContext();
+    if (!ctx.world)
+        return {};
+    engine::EntityID camera;
+    if (!internal::MainCamera2D(*ctx.world, &camera))
+        return {};
+    return ScreenToVirtual(camera, static_cast<float>(MouseX()), static_cast<float>(MouseY()));
+}
+} // namespace
+
+float MouseX2D() { return MouseVirtual().x; }
+float MouseY2D() { return MouseVirtual().y; }
+
 } // namespace Krom

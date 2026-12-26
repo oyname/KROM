@@ -1,9 +1,9 @@
 // =============================================================================
 // KROM Engine - addons/editor2d/Editor2DTilemap.cpp
 // Inspector section "Tilemap" (doc/EDITOR_UI_RULES.md) and painting tiles in
-// the scene view, like Godot's TileMap and Unity's Tile Palette: pick a tile in
-// the palette of the card, left button paints, right button erases, Esc ends.
-// One brush stroke is one undo step.
+// the scene view, like Godot's TileMap and Unity's Tile Palette: pick a tile or
+// an auto-tile terrain in the palette of the card, then brush, rectangle or fill;
+// left button paints, right button erases, Esc ends. One stroke is one undo step.
 // =============================================================================
 #include "addons/editor2d/Editor2DInternal.hpp"
 
@@ -15,6 +15,7 @@
 #include "addons/editor/EditorUIInternal.hpp"
 #include "addons/editor/EditorValueClipboard.hpp"
 #include "addons/editor2d/Editor2DUndo.hpp"
+#include "addons/sprite2d/Tilemap2D.hpp"
 #include "core/PathUtf8.hpp"
 #include "ecs/HierarchyState.hpp"
 #include "ecs/World.hpp"
@@ -22,6 +23,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <span>
 
 namespace engine::renderer::addons::editor::editor2d {
 
@@ -100,6 +102,28 @@ bool MouseCell(const EditorFrameContext& ctx, EntityID entity, uint32_t& column,
                                      column, row);
 }
 
+// Puts what the palette chose into the cells: the tile, the terrain (fitted to
+// its neighbours) or nothing (erase; terrain neighbours are fitted again).
+void ApplyToCells(sprite2d::TilemapComponent& map, const sprite2d::SpriteSheet* sheet, const TilePaint& paint,
+                  std::span<const sprite2d::TileCell> cells, bool erase)
+{
+    if (cells.empty())
+        return;
+    const bool hasTerrains = sheet && !sheet->terrains.empty();
+    if (!erase && paint.terrain >= 0 && hasTerrains)
+    {
+        sprite2d::PaintTerrain2D(map, *sheet, paint.terrain, cells);
+        return;
+    }
+    const bool clear = erase || paint.tile < 0;
+    if (clear && hasTerrains)
+    {
+        sprite2d::PaintTerrain2D(map, *sheet, -1, cells);
+        return;
+    }
+    sprite2d::SetTiles2D(map, cells, clear ? sprite2d::kTileEmpty : paint.tile);
+}
+
 // Corners of cells c0..c1 x r0..r1 (exclusive ends) in the world.
 void CellCorners(const sprite2d::SpritePlacement2D& placement, const math::Vec2& tile, float c0, float r0, float c1,
                  float r1, math::Vec3 (&out)[4])
@@ -154,8 +178,43 @@ bool LayerCombo(const char* label, std::string& layer)
     return true;
 }
 
+// Auto-tile terrains of the tile set: one chip each (its full tile and name).
+bool DrawTerrainPalette(EditorFrameContext& ctx, const sprite2d::SpritePicture& tileset, TilePaint& paint)
+{
+    bool chosen = false;
+    const auto& terrains = tileset.sheet.terrains;
+    for (size_t t = 0; t < terrains.size(); ++t)
+    {
+        ImGui::PushID(static_cast<int>(t) + 10000);
+        const ImVec2 min = ImGui::GetCursorScreenPos();
+        const float width = ImGui::GetContentRegionAvail().x;
+        const ImVec2 max(min.x + width, min.y + kPaletteCell);
+        if (ImGui::InvisibleButton("##terrain", ImVec2(width, kPaletteCell)))
+        {
+            paint.terrain = static_cast<int>(t);
+            chosen = true;
+        }
+        const bool hovered = ImGui::IsItemHovered();
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        draw->AddRectFilled(min, max, ImGui::GetColorU32(hovered ? ImGuiCol_FrameBgHovered : ImGuiCol_FrameBg), 3.f);
+        const int32_t full = sprite2d::TerrainTile(terrains[t], 15u);
+        if (full >= 0)
+            (void)DrawSheetFrame(ctx, tileset.sheet, static_cast<uint32_t>(full), {min.x + 3.f, min.y + 3.f},
+                                 {kPaletteCell - 6.f, kPaletteCell - 6.f});
+        const ImVec2 text = ImGui::CalcTextSize(terrains[t].name.c_str());
+        draw->AddText(ImVec2(min.x + kPaletteCell + 6.f, min.y + (kPaletteCell - text.y) * 0.5f),
+                      ImGui::GetColorU32(ImGuiCol_Text), terrains[t].name.c_str());
+        if (hovered)
+            value_ui::HintTooltip(Translate("tilemap.terrain_tip"));
+        if (paint.terrain == static_cast<int>(t))
+            draw->AddRect(min, max, IM_COL32(255, 200, 40, 255), 3.f, 0, 2.f);
+        ImGui::PopID();
+    }
+    return chosen;
+}
+
 // The palette: the frames of the tile set, the eraser first. Returns true when a tile was chosen.
-bool DrawPalette(EditorFrameContext& ctx, const sprite2d::SpritePicture& tileset, int& selected)
+bool DrawPalette(EditorFrameContext& ctx, const sprite2d::SpritePicture& tileset, int& selected, bool tileActive)
 {
     const uint32_t frames = sprite2d::SpriteFrameCount(tileset.sheet, tileset.width, tileset.height);
     const float avail = ImGui::GetContentRegionAvail().x;
@@ -199,8 +258,19 @@ bool DrawPalette(EditorFrameContext& ctx, const sprite2d::SpritePicture& tileset
                 value_ui::HintTooltip(text);
             }
         }
-        if (selected == i)
+        if (tileActive && selected == i)
             draw->AddRect(min, max, IM_COL32(255, 200, 40, 255), 3.f, 0, 2.f);
+        // Marks of the tile set: passable (no collision) and animated tiles.
+        if (i >= 0)
+            if (const sprite2d::SpriteTileInfo* info = sprite2d::FindTileInfo(tileset.sheet, static_cast<uint32_t>(i)))
+            {
+                if (!info->solid)
+                    draw->AddRectFilled(ImVec2(max.x - 9.f, min.y + 3.f), ImVec2(max.x - 3.f, min.y + 9.f),
+                                        IM_COL32(80, 170, 255, 230), 1.f);
+                if (!info->animation.empty())
+                    draw->AddTriangleFilled(ImVec2(min.x + 3.f, max.y - 10.f), ImVec2(min.x + 3.f, max.y - 3.f),
+                                            ImVec2(min.x + 9.f, max.y - 6.5f), IM_COL32(255, 220, 80, 230));
+            }
         ImGui::PopID();
     }
     return chosen;
@@ -223,9 +293,12 @@ void EndTilePaint(EditorFrameContext& ctx)
     TilePaint& paint = Get().tilePaint;
     if (paint.stroke)
         CommitPendingComponentEdit(ctx, kPaintKey);
-    const int tile = paint.tile;
+    const TilePaint keep = paint;
     paint = TilePaint{};
-    paint.tile = tile;   // the chosen tile stays for the next time
+    // What was chosen stays for the next time.
+    paint.tile = keep.tile;
+    paint.terrain = keep.terrain;
+    paint.tool = keep.tool;
 }
 
 bool IsTilePainting(EntityID entity)
@@ -247,34 +320,66 @@ bool UpdateTilePaint(EditorFrameContext& ctx)
     const bool inView = EditorMouseInSceneView(ctx);
     uint32_t column = 0u, row = 0u;
     const bool onCell = MouseCell(ctx, paint.entity, column, row);
-    paint.hoverColumn = onCell ? static_cast<int>(column) : -1;
-    paint.hoverRow = onCell ? static_cast<int>(row) : -1;
+    // While dragging a rectangle the last cell stays when the mouse leaves the map.
+    if (onCell || !(paint.stroke && paint.tool == TileTool::Rect))
+    {
+        paint.hoverColumn = onCell ? static_cast<int>(column) : -1;
+        paint.hoverRow = onCell ? static_cast<int>(row) : -1;
+    }
 
-    // A stroke: left paints the chosen tile, right erases; one undo step until release.
+    // A stroke: left paints, right erases; one undo step until release. The
+    // brush paints every cell it passes, the rectangle the cells between press
+    // and release, fill the joined cells that held the same tile.
     if (!paint.stroke && inView)
     {
         const bool left = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
         const bool right = ImGui::IsMouseClicked(ImGuiMouseButton_Right);
-        if (left || right)
+        if ((left || right) && (onCell || paint.tool == TileTool::Brush))
         {
             BeginPendingComponentEdit<sprite2d::TilemapComponent>(ctx, kPaintKey, "history.paint_tiles", paint.entity);
             paint.stroke = true;
             paint.erase = right;
+            paint.startColumn = onCell ? static_cast<int>(column) : -1;
+            paint.startRow = onCell ? static_cast<int>(row) : -1;
             map = ctx.world.Get<sprite2d::TilemapComponent>(paint.entity);
+            if (map && onCell && paint.tool == TileTool::Fill)
+            {
+                const auto tileset = PictureOf(map->tileset);
+                const auto cells = sprite2d::TileFloodCells(*map, {column, row});
+                ApplyToCells(*map, tileset ? &tileset->sheet : nullptr, paint, cells, paint.erase);
+            }
         }
     }
     if (paint.stroke)
     {
         const ImGuiMouseButton button = paint.erase ? ImGuiMouseButton_Right : ImGuiMouseButton_Left;
+        const auto tileset = map ? PictureOf(map->tileset) : std::nullopt;
+        const sprite2d::SpriteSheet* sheet = tileset ? &tileset->sheet : nullptr;
         if (ImGui::IsMouseDown(button))
         {
-            if (onCell && map)
-                map->Set(column, row, paint.erase ? sprite2d::kTileEmpty : paint.tile);
+            if (onCell && map && paint.tool == TileTool::Brush)
+            {
+                const sprite2d::TileCell cell{column, row};
+                ApplyToCells(*map, sheet, paint, std::span<const sprite2d::TileCell>(&cell, 1u), paint.erase);
+            }
         }
         else
         {
+            if (map && paint.tool == TileTool::Rect && paint.startColumn >= 0 && paint.startRow >= 0)
+            {
+                // The end: the cell under the mouse, else the last one it was on.
+                const sprite2d::TileCell a{static_cast<uint32_t>(paint.startColumn), static_cast<uint32_t>(paint.startRow)};
+                const sprite2d::TileCell b = onCell ? sprite2d::TileCell{column, row}
+                                           : paint.hoverColumn >= 0 && paint.hoverRow >= 0
+                                               ? sprite2d::TileCell{static_cast<uint32_t>(paint.hoverColumn),
+                                                                    static_cast<uint32_t>(paint.hoverRow)}
+                                               : a;
+                const auto cells = sprite2d::TileRectCells(*map, a, b);
+                ApplyToCells(*map, sheet, paint, cells, paint.erase);
+            }
             CommitPendingComponentEdit(ctx, kPaintKey);
             paint.stroke = false;
+            paint.startColumn = paint.startRow = -1;
         }
     }
     // While painting, clicks in the view belong to the brush (no selection, no gizmo).
@@ -321,9 +426,18 @@ void DrawTilemapGizmos(EditorFrameContext& ctx)
             if (paint.hoverColumn >= 0 && paint.hoverRow >= 0)
             {
                 math::Vec3 cell[4];
-                const float c = static_cast<float>(paint.hoverColumn), r = static_cast<float>(paint.hoverRow);
-                CellCorners(placement, tile, c, r, c + 1.f, r + 1.f, cell);
-                const bool erase = paint.stroke ? paint.erase : paint.tile < 0;
+                float c0 = static_cast<float>(paint.hoverColumn), r0 = static_cast<float>(paint.hoverRow);
+                float c1 = c0 + 1.f, r1 = r0 + 1.f;
+                if (paint.stroke && paint.tool == TileTool::Rect && paint.startColumn >= 0 && paint.startRow >= 0)
+                {
+                    const float sc = static_cast<float>(paint.startColumn), sr = static_cast<float>(paint.startRow);
+                    c1 = std::max(c0, sc) + 1.f;
+                    r1 = std::max(r0, sr) + 1.f;
+                    c0 = std::min(c0, sc);
+                    r0 = std::min(r0, sr);
+                }
+                CellCorners(placement, tile, c0, r0, c1, r1, cell);
+                const bool erase = paint.stroke ? paint.erase : (paint.tile < 0 && paint.terrain < 0);
                 Outline(dd, cell, erase ? math::Vec4{1.f, 0.2f, 0.1f, 1.f} : math::Vec4{1.f, 0.85f, 0.f, 1.f});
             }
         });
@@ -446,17 +560,40 @@ void DrawTilemapSection(EditorFrameContext& ctx, EntityID entity)
             }
         }
 
-        // 3. Palette and brush.
+        // 3. Palette, tool and brush.
         if (tileset)
         {
             ImGui::Spacing();
-            ImGui::TextDisabled("%s", Translate("tilemap.palette"));
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            ImGui::TextWrapped("%s", Translate("tilemap.palette"));
+            ImGui::PopStyleColor();
             const uint32_t frames = sprite2d::SpriteFrameCount(tileset->sheet, tileset->width, tileset->height);
             if (paint.tile >= static_cast<int>(frames))
                 paint.tile = 0;
-            if (DrawPalette(ctx, *tileset, paint.tile))
+            if (paint.terrain >= static_cast<int>(tileset->sheet.terrains.size()))
+                paint.terrain = -1;
+            if (!tileset->sheet.terrains.empty())
+            {
+                if (DrawTerrainPalette(ctx, *tileset, paint))
+                    BeginTilePaint(ctx, entity);
+                ImGui::Spacing();
+            }
+            if (DrawPalette(ctx, *tileset, paint.tile, paint.terrain < 0))
+            {
+                paint.terrain = -1;
                 BeginTilePaint(ctx, entity);   // choosing a tile starts painting
+            }
             ImGui::Spacing();
+            value_ui::GridScope grid;
+            const char* tools[] = {Translate("tilemap.tool_brush"), Translate("tilemap.tool_rect"), Translate("tilemap.tool_fill")};
+            const char* tips[] = {Translate("tilemap.tool_brush_tip"), Translate("tilemap.tool_rect_tip"),
+                                  Translate("tilemap.tool_fill_tip")};
+            int tool = static_cast<int>(paint.tool);
+            if (value_ui::Segmented(Label("tilemap.tool", "tilemap_tool").c_str(), &tool, tools, 3, tips))
+            {
+                paint.tool = static_cast<TileTool>(std::clamp(tool, 0, 2));
+                BeginTilePaint(ctx, entity);
+            }
         }
         const bool painting = IsTilePainting(entity);
         ImGui::BeginDisabled(!tileset);
@@ -476,7 +613,11 @@ void DrawTilemapSection(EditorFrameContext& ctx, EntityID entity)
         ImGui::EndDisabled();
         Tip("tilemap.paint_tip");
         if (painting)
-            ImGui::TextDisabled("%s", Translate("tilemap.paint_hint"));
+        {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            ImGui::TextWrapped("%s", Translate("tilemap.paint_hint"));
+            ImGui::PopStyleColor();
+        }
 
         // 4. Look and order.
         {

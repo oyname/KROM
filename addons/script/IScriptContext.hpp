@@ -434,6 +434,14 @@ public:
     bool SetCamera2DPosition(EntityID camera, const math::Vec2& topLeft);
     // A window pixel (mouse) to virtual pixels of the 2D main camera.
     [[nodiscard]] math::Vec2 ScreenToVirtual(const math::Vec2& windowPixel);
+    // Text in virtual pixels of the 2D main camera (as the sprites; size is the line
+    // height in virtual pixels), drawn for this frame like DrawScreenText:
+    //   ctx.DrawText2D("SCORE: " + std::to_string(score), 310.f, 218.f, 26.f);
+    // Without a 2D camera one virtual pixel is one screen pixel.
+    void DrawText2D(std::string_view text, float x, float y, float size = 24.f,
+                    const math::Vec4& color = math::Vec4{1.f, 1.f, 1.f, 1.f});
+    // Width and height of the text in virtual pixels.
+    [[nodiscard]] math::Vec2 MeasureText2D(std::string_view text, float size = 24.f);
     // Sprite of an object, default: this one. Frame 0 is the first of the sheet.
     bool SetSpriteFrame(uint32_t frame, EntityID entity = NULL_ENTITY);
     [[nodiscard]] uint32_t GetSpriteFrame(EntityID entity = NULL_ENTITY);
@@ -490,6 +498,14 @@ public:
     //   ctx.SetLight2D({1.f, 0.6f, 0.2f}, 1.f + 0.2f * flicker, 120.f);   // torch
     bool SetLight2D(const math::Vec3& color, float intensity, float radiusPixels = 0.f, EntityID entity = NULL_ENTITY);
     bool SetLight2DEnabled(bool enabled, EntityID entity = NULL_ENTITY);
+    // Tile tools: rectangle, auto-tile terrain by name ("" clears), solid test.
+    //   ctx.PaintTerrain2D(c, r, "Wall");
+    bool FillTiles2D(uint32_t column0, uint32_t row0, uint32_t column1, uint32_t row1, int tile, EntityID map = NULL_ENTITY);
+    bool PaintTerrain2D(uint32_t column, uint32_t row, const char* terrain, EntityID map = NULL_ENTITY);
+    [[nodiscard]] bool IsTileSolid2D(uint32_t column, uint32_t row, EntityID map = NULL_ENTITY);
+    // 2D shadows: the light casts them; the object blocks light (shadow caster).
+    bool SetLight2DShadows(bool enabled, float strength = 0.85f, EntityID light = NULL_ENTITY);
+    bool SetShadowCaster2D(bool enabled, bool selfShadow = false, EntityID entity = NULL_ENTITY);
     [[nodiscard]] bool IsUiShown(EntityID entity = NULL_ENTITY);
     // Chooses a button or text field of the menu, e.g. the name field right after
     // ShowUi, so the player can type at once. Works also before the menu is shown.

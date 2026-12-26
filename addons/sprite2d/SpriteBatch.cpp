@@ -2,6 +2,7 @@
 // KROM Engine - addons/sprite2d/SpriteBatch.cpp
 // =============================================================================
 #include "addons/sprite2d/SpriteBatch.hpp"
+#include "addons/sprite2d/Shadow2D.hpp"
 
 #include "ecs/HierarchyState.hpp"
 #include "ecs/World.hpp"
@@ -329,6 +330,7 @@ struct Item
     size_t   picture = 0u;     // index into the pictures of this build
     SpriteBlend blend = SpriteBlend::Alpha;
     bool     lit = false;
+    float    caster = 0.f;     // SpriteVertex::caster
 };
 
 math::Vec4 QuadAxes(const SpriteQuad& quad, bool flipX, bool flipY) noexcept
@@ -369,6 +371,8 @@ void CollectLights(const ecs::World& world, SpriteDrawList& out)
             candidate.light.falloff = std::max(light.falloff, 0.01f);
             candidate.light.color = color;
             candidate.light.height = std::max(light.height, 0.f);
+            candidate.light.shadows = light.shadows && light.shadowStrength > 0.f;
+            candidate.light.shadowStrength = std::clamp(light.shadowStrength, 0.f, 1.f);
             candidate.strength = candidate.light.radius * intensity;
             candidate.entity = id.value;
             points.push_back(candidate);
@@ -391,6 +395,28 @@ void BuildSpriteDrawList(const ecs::World& world, const SpriteLayers& layers, co
     if (!lookup)
         return;
     CollectLights(world, out);
+    // Shadows: the edges of the casters each shadow light needs (strongest light first).
+    std::vector<std::pair<uint32_t, float>> casterOf;   // entity id -> SpriteVertex::caster
+    if (std::any_of(out.lights.begin(), out.lights.end(), [](const SpriteLight& l) { return l.shadows; }))
+    {
+        const std::vector<ShadowCaster2D> casters = CollectShadowCasters2D(world, lookup);
+        for (SpriteLight& light : out.lights)
+        {
+            if (!light.shadows)
+                continue;
+            light.shadowFirst = static_cast<uint32_t>(out.shadowSegments.size());
+            light.shadowCount = AppendShadowSegments2D(casters, light.position, light.radius, out.shadowSegments);
+        }
+        for (const ShadowCaster2D& caster : casters)
+            if (!caster.selfShadow)
+                casterOf.emplace_back(caster.entity.value, static_cast<float>(caster.id));
+    }
+    const auto casterIdOf = [&](EntityID id) {
+        for (const auto& [entity, caster] : casterOf)
+            if (entity == id.value)
+                return caster;
+        return 0.f;
+    };
     std::vector<Item> items;
     std::vector<std::optional<SpritePicture>> pictures;
     std::vector<std::pair<std::string, size_t>> known;
@@ -424,6 +450,7 @@ void BuildSpriteDrawList(const ecs::World& world, const SpriteLayers& layers, co
             item.color = SpriteColorToLinear(sprite.color);
             item.picture = index;
             item.lit = layerLit(item.layer) && sprite.blend != SpriteBlend::Additive;
+            item.caster = casterOf.empty() ? 0.f : casterIdOf(id);
             if (item.layer < layers.layers.size() && layers.layers[item.layer].ySort)
                 item.yKey = -transform.position.y;   // higher up = further back = drawn first
             if (sprite.drawMode == SpriteDrawMode::Sliced)
@@ -471,6 +498,7 @@ void BuildSpriteDrawList(const ecs::World& world, const SpriteLayers& layers, co
             item.color = SpriteColorToLinear(map.color);
             item.picture = index;
             item.lit = layerLit(item.layer);
+            item.caster = casterOf.empty() ? 0.f : casterIdOf(id);
             const bool ySort = item.layer < layers.layers.size() && layers.layers[item.layer].ySort;
             // One shift for the whole map: tiles keep their seams closed.
             math::Vec3 shift{};
@@ -484,7 +512,7 @@ void BuildSpriteDrawList(const ecs::World& world, const SpriteLayers& layers, co
             for (uint32_t row = 0; row < map.rows; ++row)
                 for (uint32_t column = 0; column < map.columns; ++column)
                 {
-                    const int32_t t = map.At(column, row);
+                    const int32_t t = AnimatedTile(tileset.sheet, map.At(column, row), options.time);
                     if (t < 0 || static_cast<uint32_t>(t) >= frames)
                         continue;
                     if (!SpriteFrame(tileset.sheet, tileset.width, tileset.height, static_cast<uint32_t>(t), item.quad.frame))
@@ -543,7 +571,8 @@ void BuildSpriteDrawList(const ecs::World& world, const SpriteLayers& layers, co
                                std::max(u1 - hu, 0.5f * (u0 + u1)), std::max(v1 - hv, 0.5f * (v0 + v1))};
         const float uv[4][2] = {{f.u0, f.v0}, {f.u1, f.v0}, {f.u0, f.v1}, {f.u1, f.v1}};
         for (const int corner : {0, 2, 1, 1, 2, 3})
-            out.vertices.push_back({item.quad.corners[corner], uv[corner][0], uv[corner][1], item.color, item.axes, clamp});
+            out.vertices.push_back(
+                {item.quad.corners[corner], uv[corner][0], uv[corner][1], item.color, item.axes, clamp, item.caster});
         out.batches.back().vertexCount += 6u;
         ++out.quadCount;
     }

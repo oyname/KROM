@@ -39,6 +39,9 @@ struct EditorAddComponentEntry
     std::string tooltipKey;      // optional
     std::function<bool(EditorFrameContext&, EntityID)> has;
     std::function<void(EditorFrameContext&, EntityID)> add;
+    // Registered component name (e.g. "SpriteComponent"): MCP component_add and
+    // component_remove reach the entry by it. Empty = only the menu.
+    std::string typeName;
 };
 
 // A window the extension draws; listed in the View menu with a check mark.

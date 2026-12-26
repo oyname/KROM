@@ -6,7 +6,9 @@
 #include "serialization/SceneSerializer.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cctype>
+#include <cmath>
 
 namespace engine::sprite2d {
 
@@ -17,7 +19,8 @@ bool SpriteSheet::operator==(const SpriteSheet& o) const noexcept
            pixelsPerUnit == o.pixelsPerUnit && pivot.x == o.pivot.x && pivot.y == o.pivot.y &&
            filter == o.filter && useColorKey == o.useColorKey && colorKey[0] == o.colorKey[0] &&
            colorKey[1] == o.colorKey[1] && colorKey[2] == o.colorKey[2] && sliceLeft == o.sliceLeft && sliceTop == o.sliceTop &&
-           sliceRight == o.sliceRight && sliceBottom == o.sliceBottom && clips == o.clips;
+           sliceRight == o.sliceRight && sliceBottom == o.sliceBottom && clips == o.clips && tiles == o.tiles &&
+           terrains == o.terrains;
 }
 
 const SpriteClip* FindSpriteClip(const SpriteSheet& sheet, const std::string& name) noexcept
@@ -25,6 +28,93 @@ const SpriteClip* FindSpriteClip(const SpriteSheet& sheet, const std::string& na
     for (const SpriteClip& clip : sheet.clips)
         if (clip.name == name)
             return &clip;
+    return nullptr;
+}
+
+const SpriteTileInfo* FindTileInfo(const SpriteSheet& sheet, uint32_t frame) noexcept
+{
+    for (const SpriteTileInfo& info : sheet.tiles)
+        if (info.frame == frame)
+            return &info;
+    return nullptr;
+}
+
+SpriteTileInfo& EditTileInfo(SpriteSheet& sheet, uint32_t frame)
+{
+    for (SpriteTileInfo& info : sheet.tiles)
+        if (info.frame == frame)
+            return info;
+    SpriteTileInfo info;
+    info.frame = frame;
+    // Sorted by frame: the file stays the same for the same tiles.
+    const auto at = std::lower_bound(sheet.tiles.begin(), sheet.tiles.end(), frame,
+                                     [](const SpriteTileInfo& a, uint32_t f) { return a.frame < f; });
+    return *sheet.tiles.insert(at, std::move(info));
+}
+
+void PruneTileInfos(SpriteSheet& sheet)
+{
+    std::erase_if(sheet.tiles, [](const SpriteTileInfo& info) { return info.solid && info.animation.empty(); });
+}
+
+bool IsTileSolid(const SpriteSheet& sheet, int32_t tile) noexcept
+{
+    if (tile < 0)
+        return false;
+    const SpriteTileInfo* info = FindTileInfo(sheet, static_cast<uint32_t>(tile));
+    return !info || info->solid;
+}
+
+int32_t AnimatedTile(const SpriteSheet& sheet, int32_t tile, float time) noexcept
+{
+    if (tile < 0)
+        return tile;
+    const SpriteTileInfo* info = FindTileInfo(sheet, static_cast<uint32_t>(tile));
+    if (!info || info->animation.empty() || info->fps <= 0.f || time <= 0.f)
+        return tile;
+    const double steps = std::floor(static_cast<double>(time) * static_cast<double>(info->fps));
+    const size_t step = static_cast<size_t>(std::fmod(steps, static_cast<double>(info->animation.size())));
+    return static_cast<int32_t>(info->animation[std::min(step, info->animation.size() - 1u)]);
+}
+
+int32_t TerrainOf(const SpriteSheet& sheet, int32_t tile) noexcept
+{
+    if (tile < 0)
+        return -1;
+    for (size_t t = 0; t < sheet.terrains.size(); ++t)
+        for (const int32_t candidate : sheet.terrains[t].tiles)
+            if (candidate == tile)
+                return static_cast<int32_t>(t);
+    return -1;
+}
+
+int32_t TerrainTile(const SpriteTerrain& terrain, uint32_t mask) noexcept
+{
+    mask &= 15u;
+    if (terrain.tiles[mask] >= 0)
+        return terrain.tiles[mask];
+    int32_t best = -1;
+    int bestScore = -1;
+    for (uint32_t m = 0; m < 16u; ++m)
+    {
+        if (terrain.tiles[m] < 0)
+            continue;
+        // Neighbours that agree; ties go to the fuller pattern (fewer open sides).
+        const int score = 4 * (4 - std::popcount((m ^ mask) & 15u)) + std::popcount(m);
+        if (score > bestScore)
+        {
+            bestScore = score;
+            best = terrain.tiles[m];
+        }
+    }
+    return best;
+}
+
+const SpriteTerrain* FindTerrain(const SpriteSheet& sheet, const std::string& name) noexcept
+{
+    for (const SpriteTerrain& terrain : sheet.terrains)
+        if (terrain.name == name)
+            return &terrain;
     return nullptr;
 }
 
@@ -152,6 +242,44 @@ std::string WriteSpriteSheet(const SpriteSheet& sheet)
         }
         w.EndArray();
     }
+    if (!sheet.tiles.empty())
+    {
+        w.BeginArray("tiles");
+        for (const SpriteTileInfo& info : sheet.tiles)
+        {
+            if (info.solid && info.animation.empty())
+                continue;
+            w.BeginObject();
+            w.WriteUint("frame", info.frame);
+            if (!info.solid)
+                w.WriteBool("solid", false);
+            if (!info.animation.empty())
+            {
+                w.BeginArray("animation");
+                for (const uint32_t frame : info.animation)
+                    w.WriteUint("", frame);
+                w.EndArray();
+                w.WriteFloat("fps", info.fps);
+            }
+            w.EndObject();
+        }
+        w.EndArray();
+    }
+    if (!sheet.terrains.empty())
+    {
+        w.BeginArray("terrains");
+        for (const SpriteTerrain& terrain : sheet.terrains)
+        {
+            w.BeginObject();
+            w.WriteString("name", terrain.name);
+            w.BeginArray("tiles");   // by neighbour pattern: north 1, east 2, south 4, west 8
+            for (const int32_t tile : terrain.tiles)
+                w.WriteInt("", tile);
+            w.EndArray();
+            w.EndObject();
+        }
+        w.EndArray();
+    }
     w.EndObject();
     return w.GetString();
 }
@@ -224,6 +352,37 @@ std::optional<SpriteSheet> ReadSpriteSheet(const std::string& json, std::string*
                         clip.events.push_back({step->AsUint(), eventName->AsString()});
                 }
             sheet.clips.push_back(std::move(clip));
+        }
+    if (const auto* v = root.Get("tiles"); v && v->IsArray())
+        for (const serialization::JsonValue& item : v->arrayVal)
+        {
+            const auto* frame = item.IsObject() ? item.Get("frame") : nullptr;
+            if (!frame || !frame->IsNumber() || frame->numVal < 0.0)
+                continue;
+            SpriteTileInfo& info = EditTileInfo(sheet, frame->AsUint());
+            if (const auto* solid = item.Get("solid"); solid && solid->IsBool())
+                info.solid = solid->AsBool();
+            if (const auto* animation = item.Get("animation"); animation && animation->IsArray())
+                for (const serialization::JsonValue& f : animation->arrayVal)
+                    if (f.IsNumber() && f.numVal >= 0.0)
+                        info.animation.push_back(f.AsUint());
+            if (const auto* fps = item.Get("fps"); fps && fps->IsNumber() && fps->numVal > 0.0)
+                info.fps = fps->AsFloat();
+        }
+    PruneTileInfos(sheet);
+    if (const auto* v = root.Get("terrains"); v && v->IsArray())
+        for (const serialization::JsonValue& item : v->arrayVal)
+        {
+            const auto* name = item.IsObject() ? item.Get("name") : nullptr;
+            if (!name || !name->IsString() || name->AsString().empty() || FindTerrain(sheet, name->AsString()))
+                continue;
+            SpriteTerrain terrain;
+            terrain.name = name->AsString();
+            if (const auto* tiles = item.Get("tiles"); tiles && tiles->IsArray())
+                for (size_t i = 0; i < tiles->arrayVal.size() && i < terrain.tiles.size(); ++i)
+                    if (tiles->At(i).IsNumber())
+                        terrain.tiles[i] = std::max(tiles->At(i).AsInt(), -1);
+            sheet.terrains.push_back(std::move(terrain));
         }
     return sheet;
 }

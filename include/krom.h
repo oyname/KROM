@@ -218,6 +218,11 @@ void OnUpdate(TickFn fn);
 bool KeyDown(Key key);
 bool KeyHit(Key key);
 bool MouseButtonDown(MouseButton button);
+bool MouseButtonHit(MouseButton button);        // pressed this frame
+bool MouseButtonReleased(MouseButton button);   // let go this frame
+// Mouse position in window pixels (0,0 = top left of the window's picture).
+int MouseX();
+int MouseY();
 int MouseDeltaX();
 int MouseDeltaY();
 float MouseScrollDelta();

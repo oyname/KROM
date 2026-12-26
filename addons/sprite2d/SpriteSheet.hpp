@@ -7,6 +7,7 @@
 // =============================================================================
 #include "core/Math.hpp"
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -40,6 +41,28 @@ struct SpriteClip
     bool operator==(const SpriteClip&) const = default;
 };
 
+// What one tile of a tile set does in a tilemap (a frame of the sheet). Frames
+// without an entry are solid and still.
+struct SpriteTileInfo
+{
+    uint32_t frame = 0u;
+    bool     solid = true;               // tilemap collision and 2D shadows
+    std::vector<uint32_t> animation;     // frames it cycles through (empty = still)
+    float    fps = 4.f;
+    bool operator==(const SpriteTileInfo&) const = default;
+};
+
+// Auto-tiles: a terrain (grass, wall ...) has one tile for each pattern of its
+// four neighbours, chosen by which of them belong to the same terrain. The
+// index into tiles is the sum of the bits below (0 = alone, 15 = surrounded).
+inline constexpr uint32_t kTerrainNorth = 1u, kTerrainEast = 2u, kTerrainSouth = 4u, kTerrainWest = 8u;
+struct SpriteTerrain
+{
+    std::string name;
+    std::array<int32_t, 16> tiles{-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};   // -1 = not set
+    bool operator==(const SpriteTerrain&) const = default;
+};
+
 struct SpriteSheet
 {
     std::string image;               // picture, relative to the asset root
@@ -57,6 +80,8 @@ struct SpriteSheet
     // 9-slice borders in pixels of a frame (sprites with draw mode Sliced).
     uint32_t    sliceLeft = 0u, sliceTop = 0u, sliceRight = 0u, sliceBottom = 0u;
     std::vector<SpriteClip> clips;  // animations (giDX2D: drawanimimage with a frame counter)
+    std::vector<SpriteTileInfo> tiles;      // tile set: tiles that are not solid or animate
+    std::vector<SpriteTerrain>  terrains;   // tile set: auto-tile terrains
 
     bool operator==(const SpriteSheet& other) const noexcept;
 };
@@ -78,6 +103,22 @@ struct SpriteFrameRect
 
 // The clip of that name, null when the sheet has none.
 [[nodiscard]] const SpriteClip* FindSpriteClip(const SpriteSheet& sheet, const std::string& name) noexcept;
+
+// Tile set helpers. Negative tiles are empty cells.
+[[nodiscard]] const SpriteTileInfo* FindTileInfo(const SpriteSheet& sheet, uint32_t frame) noexcept;
+// The entry of a frame, made when there is none.
+SpriteTileInfo& EditTileInfo(SpriteSheet& sheet, uint32_t frame);
+// Drops entries that say nothing (solid, still).
+void PruneTileInfos(SpriteSheet& sheet);
+[[nodiscard]] bool IsTileSolid(const SpriteSheet& sheet, int32_t tile) noexcept;
+// The frame an animated tile shows at this time (seconds); a still tile is itself.
+[[nodiscard]] int32_t AnimatedTile(const SpriteSheet& sheet, int32_t tile, float time) noexcept;
+// Index of the terrain that has this tile, -1 = none.
+[[nodiscard]] int32_t TerrainOf(const SpriteSheet& sheet, int32_t tile) noexcept;
+// The tile of a terrain for a neighbour pattern; when that one is not set, the
+// set tile that matches the most neighbours. -1 when the terrain has none.
+[[nodiscard]] int32_t TerrainTile(const SpriteTerrain& terrain, uint32_t mask) noexcept;
+[[nodiscard]] const SpriteTerrain* FindTerrain(const SpriteSheet& sheet, const std::string& name) noexcept;
 
 // JSON text of a .sprite file and back. Reading fills defaults for missing fields;
 // nullopt and error when the text is no sheet.

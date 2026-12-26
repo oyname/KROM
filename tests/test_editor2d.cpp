@@ -402,6 +402,29 @@ void TestAddTilemapAndLight(test::TestContext& ctx)
     CHECK_EQ(ctx, found, 3);
 }
 
+// MCP component_add reaches the 2D components by their type names, one undo step each.
+void TestAddByTypeName(test::TestContext& ctx)
+{
+    Editor2DFixture f;
+    const std::vector<std::string> names = AddableEditorComponents();
+    for (const char* type : {"SpriteComponent", "TilemapComponent", "Light2DComponent", "ShadowCaster2DComponent",
+                             "Collider2DComponent", "Rigidbody2DComponent", "SpriteAnimatorComponent", "Camera2DComponent"})
+        CHECK(ctx, std::find(names.begin(), names.end(), type) != names.end());
+    const EntityID e = CreateEmptyEntity(*f.editor);
+    ClearEditorHistory(f.state);
+    std::string error;
+    CHECK(ctx, AddEditorComponent(*f.editor, e, "ShadowCaster2DComponent", "", error));
+    CHECK(ctx, std::as_const(*f.world).Get<sprite2d::ShadowCaster2DComponent>(e) != nullptr);
+    CHECK(ctx, !AddEditorComponent(*f.editor, e, "ShadowCaster2DComponent", "", error) && !error.empty());
+    CHECK(ctx, AddEditorComponent(*f.editor, e, "TilemapComponent", "", error));
+    const auto* map = std::as_const(*f.world).Get<sprite2d::TilemapComponent>(e);
+    CHECK(ctx, map && map->tiles.size() == static_cast<size_t>(map->columns) * map->rows);
+    CHECK(ctx, RemoveEditorComponent(*f.editor, e, "TilemapComponent", error));
+    CHECK(ctx, !std::as_const(*f.world).Get<sprite2d::TilemapComponent>(e));
+    CHECK(ctx, UndoEditorHistory(*f.editor) && std::as_const(*f.world).Get<sprite2d::TilemapComponent>(e) != nullptr);
+    CHECK(ctx, !AddEditorComponent(*f.editor, e, "NoSuchComponent", "", error));
+}
+
 // sorting_layers.json: round trip (with collision layer names), empty names and duplicates dropped.
 void TestSortingLayersFile(test::TestContext& ctx)
 {
@@ -474,6 +497,7 @@ int RunEditor2DTests()
         .Add("Collider 2D from Add Component, undo and duplicate", TestAddCollider2D)
         .Add("Rigidbody 2D from Add Component, undo and duplicate", TestAddRigidbody2D)
         .Add("Tilemap and Light 2D from Add Component and the Create menu", TestAddTilemapAndLight)
+        .Add("2D components by type name (MCP component_add)", TestAddByTypeName)
         .Add("Sorting layers file", TestSortingLayersFile)
         .Add("2D script service", TestScriptService);
     return suite.Run();

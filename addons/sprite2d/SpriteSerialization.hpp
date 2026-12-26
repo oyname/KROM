@@ -14,6 +14,7 @@ struct Collider2DComponent;
 struct Rigidbody2DComponent;
 struct TilemapComponent;
 struct Light2DComponent;
+struct ShadowCaster2DComponent;
 
 void RegisterSprite2DSerializationHandlers(serialization::SceneSerializer& serializer);
 void RegisterSprite2DDeserializationHandlers(serialization::SceneDeserializer& deserializer);
@@ -33,5 +34,7 @@ void WriteTilemapFields(serialization::JsonWriter& w, const TilemapComponent& c)
 void ReadTilemapFields(const serialization::JsonValue& v, TilemapComponent& c);
 void WriteLight2DFields(serialization::JsonWriter& w, const Light2DComponent& c);
 void ReadLight2DFields(const serialization::JsonValue& v, Light2DComponent& c);
+void WriteShadowCaster2DFields(serialization::JsonWriter& w, const ShadowCaster2DComponent& c);
+void ReadShadowCaster2DFields(const serialization::JsonValue& v, ShadowCaster2DComponent& c);
 
 } // namespace engine::sprite2d

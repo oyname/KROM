@@ -6,6 +6,44 @@
   "frameWidth": 16,
   "frameHeight": 16,
   "pixelsPerUnit": 50,
-  "pivot": [0, 0],
-  "filter": "point"
+  "pivot": [
+    0,
+    0
+  ],
+  "filter": "point",
+  "tiles": [
+    {
+      "frame": 5,
+      "solid": false,
+      "animation": [
+        5,
+        8,
+        9
+      ],
+      "fps": 3
+    }
+  ],
+  "terrains": [
+    {
+      "name": "Mauer",
+      "tiles": [
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27
+      ]
+    }
+  ]
 }
