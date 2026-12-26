@@ -409,13 +409,12 @@ float KromShadowNormalOffset(float3 positionWS, float4x4 shadowVP, float4 atlasR
 
 // Direction to the light being shaded; set before the shadow lookups.
 static float3 gKromShadowToLight = float3(0.0f, 1.0f, 0.0f);
+static float gMaskSunOffset = 0.0f;
 
 float4 ComputeShadowReceiverCS(float3 positionWS, float3 normalWS, float4x4 shadowVP, float normalBiasTexels,
                                float4 atlasRect)
 {
-    // As in Unity: less offset where the surface faces the light (1 - NdotL);
-    // a floor under a low sun keeps most of it, a wall facing the sun none.
-    const float facing = 1.0f - saturate(dot(normalWS, gKromShadowToLight));
+    const float facing = max(gMaskSunOffset, 1.0f - saturate(dot(normalWS, gKromShadowToLight)));
     const float offset = KromShadowNormalOffset(positionWS, shadowVP, atlasRect, normalBiasTexels) * facing;
     return mul(shadowVP, float4(positionWS + normalWS * offset, 1.0f));
 }
@@ -1495,6 +1494,11 @@ MaskOutput main(float4 positionCS : SV_POSITION)
                 continue;
         }
         gKromShadowToLight = L;
+        // The mask reconstructs its receiver plane from neighbouring depths.
+        // At near-normal incidence both raster slope bias and 1-N.L vanish,
+        // exposing self-shadowing on curved surfaces in coarse sun cascades.
+        // Retain the configured texel offset there, fading out at oblique angles.
+        gMaskSunOffset = type < 0.5f ? saturate(dot(geomN, L)) : 0.0f;
         uint dbgCascade;
         float4 dbgPosLCS;
         uint dbgViewIndex;

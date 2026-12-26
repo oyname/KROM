@@ -9,6 +9,36 @@ die Positionen aus diesem Header direkt. Er benötigt keine Projekt-DLL und
 prüft auch keinen DLL-Reload. Meldungen über Platzhalter für GalleryMotion
 sind bei diesen isolierten Projekten zu erwarten.
 
+## Dunkle Punkte auf der matten Kugel
+
+`python -B tests/gallery_sphere.py out/sphere-check` erstellt zwei isolierte
+Projektkopien und prüft je 480 Bilder auf Vulkan und DX11. Der Zielordner
+braucht etwa 2 GB freien Speicher. Die Testprogramme müssen bereits gebaut sein.
+`--check-only` liest einen einzelnen Aufnahmeordner mit Rohdaten oder ZIP.
+
+Die Kamera steht bei (−5,02961, 3,19573, 10,7802), mit −10° Neigung, −21,45°
+Gierwinkel und 60° vertikalem Sichtfeld. Die Punkte waren bei ausgeschalteter
+GI im Debugbild der Sonnenverschattung sichtbar. Das Abschalten der
+Kontaktschatten änderte sie nicht. Bei nahezu senkrechtem Lichteinfall gingen
+der neigungsabhängige Tiefenversatz und der Normalenversatz gleichzeitig
+gegen null. Die Forward+-Schattenmaske behält dort für die Sonne einen
+Anteil des eingestellten Normalenversatzes bei. Ein Wert von null bleibt null.
+
+Im mitbewegten Ausschnitt von 21 × 11 Pixeln auf der beleuchteten Kugel
+stieg das Minimum im Grünkanal auf beiden APIs von 45 auf 165. Der größte
+Schritt zwischen zwei Bildern fiel von 41 auf 2. Die Schwellwerte gelten
+für die unveränderte WebGallery mit dieser Kamera und Belichtung.
+
+Für Room 2 mit aktiver GI wurden zusätzlich je 480 Bilder pro Durchgang mit
+kaltem und vorgewärmtem Shader-Cache verglichen. Die Raumhelligkeit ist
+zwischen Starts nicht reproduzierbar. Am Ende der ersten 120 Bilder lagen
+die Mittelwerte der Wand je nach Lauf und API bei 72–81, am Boden bei
+81–89 und an der Decke bei 78–86. Die neueren Durchgänge waren heller.
+Auch mit unverändertem Shader gab es Unterschiede. Die Ursache dieser
+Streuung ist offen. Bei einer DX11-Kamerafahrt änderte sich der Mittelwert
+des Deckenausschnitts innerhalb eines Bildes um bis zu 1,29 Stufen.
+Der Kugeltest bewertet diese GI-Schwankungen nicht.
+
 ## Ablauf
 
 Im konfigurierten Desktop-Build mit Vulkan, DX11 und Editor die Testziele
