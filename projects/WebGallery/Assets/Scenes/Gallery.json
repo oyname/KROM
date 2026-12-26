@@ -1,0 +1,574 @@
+{
+  "scene": "EditorScene",
+  "entityCount": 9,
+  "entities": [
+    {
+      "entityId": 257,
+      "entityIndex": 1,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Camera"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "9f118783-7721-5fb5-8b87-ae46f9f87b19"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [
+            0,
+            2.4,
+            6
+          ],
+          "localRotation": [
+            -0.10452846326765346,
+            0,
+            0,
+            0.9945218953682733
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
+          "inheritParentScale": true
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        },
+        {
+          "type": "CameraComponent",
+          "projection": 0,
+          "fovYDeg": 50,
+          "nearPlane": 0.05,
+          "farPlane": 100,
+          "orthoSize": 10,
+          "aspectRatio": 1.7777777777777777,
+          "renderLayer": 0,
+          "cullingMask": 4294967295,
+          "isMain": true,
+          "backgroundMode": 1,
+          "clearColor": [
+            0.05,
+            0.07,
+            0.1,
+            1
+          ]
+        },
+        {
+          "type": "ScriptList",
+          "scripts": [
+            {
+              "class": "GalleryMotion",
+              "fields": {
+                "camera": true
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "entityId": 513,
+      "entityIndex": 2,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Sun"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "1c798589-2a87-5f56-964b-35ea4ace1986"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [
+            0,
+            6,
+            0
+          ],
+          "localRotation": [
+            -0.45,
+            -0.25,
+            0,
+            0.8573214099741123
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
+          "inheritParentScale": true
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 1
+        },
+        {
+          "type": "LightComponent",
+          "lightType": 0,
+          "color": [
+            1,
+            0.98,
+            0.92
+          ],
+          "intensity": 3,
+          "range": 100,
+          "castShadows": true,
+          "layerMask": 4294967295,
+          "shadowEnabled": true,
+          "shadowResolution": 2048,
+          "shadowBias": 0.0004,
+          "shadowNormalBiasTexels": 1,
+          "shadowMaxDistance": 24,
+          "shadowStrength": 1,
+          "shadowCascadeCount": 3,
+          "shadowCascadeLambda": 0.6
+        }
+      ]
+    },
+    {
+      "entityId": 769,
+      "entityIndex": 3,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Floor"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "bfccf967-9f7d-5edc-928b-2ce70f3f53f7"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [
+            0,
+            -0.1,
+            0.5
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            12,
+            0.2,
+            7
+          ],
+          "inheritParentScale": true
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 2
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/Box.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/Floor.mat"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "entityId": 1025,
+      "entityIndex": 4,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Wall"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "88d13d4a-0162-582f-afc9-c5293fd6e30c"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [
+            0,
+            2.5,
+            -3.1
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            12,
+            5,
+            0.2
+          ],
+          "inheritParentScale": true
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 3
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/Box.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/Wall.mat"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "entityId": 1281,
+      "entityIndex": 5,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Red wall"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "9309affc-abe8-567f-bf84-2f832fe5c19a"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [
+            -5,
+            2.5,
+            0.5
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            0.2,
+            5,
+            7
+          ],
+          "inheritParentScale": true
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 4
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/Box.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/Red wall.mat"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "entityId": 1537,
+      "entityIndex": 6,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Matte"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "ac0317df-9e4c-56f8-8e07-91a30c689426"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [
+            -2,
+            0.95,
+            -0.6
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            0.95,
+            0.95,
+            0.95
+          ],
+          "inheritParentScale": true
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 5
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/Ball.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/Matte.mat"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "entityId": 1793,
+      "entityIndex": 7,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Metal"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "52f40b81-49a9-5efd-9da2-ae83fb543bb3"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [
+            1.9,
+            1,
+            -0.5
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1,
+            1,
+            1
+          ],
+          "inheritParentScale": true
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 6
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/Ball.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/Metal.mat"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "entityId": 2049,
+      "entityIndex": 8,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Post"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "7941bf8e-d764-5a43-97d9-4d2d7dc15201"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [
+            0.25,
+            1.35,
+            -1.7
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            0.09,
+            2.7,
+            0.09
+          ],
+          "inheritParentScale": true
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 7
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/Box.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/Post.mat"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "entityId": 2305,
+      "entityIndex": 9,
+      "entityGeneration": 1,
+      "components": [
+        {
+          "type": "NameComponent",
+          "name": "Cube"
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "855dfc0a-16e9-5c5e-9d93-67e8d18a0025"
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [
+            -0.75,
+            0.55,
+            0.8
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "localScale": [
+            1.1,
+            1.1,
+            1.1
+          ],
+          "inheritParentScale": true
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 8
+        },
+        {
+          "type": "MeshComponent",
+          "meshAssetPath": "Models/Box.glb#mesh/0",
+          "visible": true,
+          "castShadows": true,
+          "layerMask": 1
+        },
+        {
+          "type": "MaterialComponent",
+          "submeshIndex": 0,
+          "slots": [
+            {
+              "submeshIndex": 0,
+              "materialAssetPath": "Materials/Cube.mat"
+            }
+          ]
+        },
+        {
+          "type": "ScriptList",
+          "scripts": [
+            {
+              "class": "GalleryMotion",
+              "fields": {
+                "camera": false
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

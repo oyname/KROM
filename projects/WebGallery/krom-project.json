@@ -1,0 +1,19 @@
+{
+  "name": "WebGallery",
+  "runtimeTarget": "WebGallery",
+  "backend": "vulkan",
+  "assetRoot": "Assets",
+  "shaderCache": "shader-bin",
+  "editorScene": "Assets/Scenes/Gallery.json",
+  "sceneOrder": [
+    "Gallery"
+  ],
+  "buildExclude": [],
+  "version": 1,
+  "settings": {
+    "windowTitle": "KROM Gallery",
+    "width": 960,
+    "height": 540,
+    "useSystemResolution": false
+  }
+}
