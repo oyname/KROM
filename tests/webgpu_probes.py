@@ -13,7 +13,7 @@ NAMES = ["Switch", "Sweep", "Skin", "Divider", "Chart", "Mirror", "Spot", "Point
 GREYS = [0, .018, .18, .5, 1, 2, 8]
 
 
-def skin_model(path):
+def skin_model(path, fixed=False):
     original=path.read_bytes()
     size=struct.unpack_from("<I",original,12)[0]
     model=json.loads(original[20:20+size])
@@ -23,6 +23,10 @@ def skin_model(path):
     start=model["bufferViews"][position["bufferView"]]["byteOffset"]
     count=position["count"]
     top=[struct.unpack_from("<f",buffer,start+i*12+4)[0]>0 for i in range(count)]
+    if fixed:
+        # Move only the upper-left edge inward. The bottom corners and
+        # stationary top-right edge keep all six AABB extrema unchanged.
+        top=[upper and struct.unpack_from("<f",buffer,start+i*12)[0]<0 for i,upper in enumerate(top)]
     for name,kind,values in (
             ("JOINTS_0",5121,b"".join(bytes((int(upper),0,0,0)) for upper in top)),
             ("WEIGHTS_0",5126,struct.pack("<4f",1,0,0,0)*count)):
@@ -38,8 +42,66 @@ def skin_model(path):
     model["skins"]=[dict(joints=[1,2],skeleton=1)]
     data=json.dumps(model).encode()
     data+=b" "*(-len(data)%4)
-    path.with_name("Skin.glb").write_bytes(struct.pack("<4sIII4s",b"glTF",2,28+len(data)+len(buffer),
+    path.with_name("Fixed.glb" if fixed else "Skin.glb").write_bytes(struct.pack("<4sIII4s",b"glTF",2,28+len(data)+len(buffer),
         len(data),b"JSON")+data+struct.pack("<I4s",len(buffer),b"BIN\0")+buffer)
+
+
+def dense_model(path, count):
+    """Split longest edges of the gallery box without changing its surface."""
+    from collections import deque
+    raw=path.read_bytes()
+    size=struct.unpack_from("<I",raw,12)[0]
+    model=json.loads(raw[20:20+size])
+    formats=("<3f","<3f","<2f","<I")
+    arrays=[]
+    for view,fmt in zip(model["bufferViews"],formats):
+        begin=28+size+view["byteOffset"]
+        arrays.append(list(struct.iter_unpack(fmt,raw[begin:begin+view["byteLength"]])))
+    tris=deque(zip(*[iter(v[0] for v in arrays.pop())]*3))
+    vertices=arrays[0]
+    while len(tris)<count:
+        t=tris.popleft()
+        def distance(i):
+            return sum((a-b)**2 for a,b in zip(vertices[t[i]],vertices[t[(i+1)%3]]))
+        i=max(range(3),key=distance)
+        a,b,c=t[i:]+t[:i]
+        mid=len(vertices)
+        for arr in arrays:
+            arr.append(tuple((p+q)*.5 for p,q in zip(arr[a],arr[b])))
+        tris.extend(((a,mid,c),(mid,b,c)))
+    arrays.append([(v,) for tri in tris for v in tri])
+    buffer=bytearray()
+    for arr,fmt,view,acc in zip(arrays,formats,model["bufferViews"],model["accessors"]):
+        view.update(byteOffset=len(buffer),byteLength=len(arr)*struct.calcsize(fmt))
+        acc["count"]=len(arr)
+        for item in arr:
+            buffer.extend(struct.pack(fmt,*item))
+    model["buffers"][0]["byteLength"]=len(buffer)
+    data=json.dumps(model).encode()
+    data+=b" "*(-len(data)%4)
+    path.with_name(f"Dense{count}.glb").write_bytes(struct.pack("<4sIII4s",b"glTF",2,28+len(data)+len(buffer),
+        len(data),b"JSON")+data+struct.pack("<I4s",len(buffer),b"BIN\0")+buffer)
+
+
+def extra_cases(folder):
+    assets=folder/"Assets"
+    box=assets/"Models/Box.glb"
+    skin_model(box,True)
+    config=json.loads((folder/"krom-project.json").read_text())
+    config["sceneOrder"]=NAMES+["Fixed","Dense4096","Dense4097"]
+    (folder/"krom-project.json").write_text(json.dumps(config,indent=2))
+    for i,name in enumerate(config["sceneOrder"][len(NAMES):],len(NAMES)):
+        base="Skin" if name=="Fixed" else "Switch"
+        data=json.loads((assets/f"Scenes/{base}.json").read_text())
+        objects={component(e,"Name")["name"]:e for e in data["entities"]}
+        script=next(c for c in objects["Camera"]["components"] if c["type"]=="ScriptList")
+        script["scripts"][0]["fields"]["scene"]=i
+        if name!="Fixed":
+            dense_model(box,int(name[5:]))
+        mesh=component(objects["Cube" if name=="Fixed" else "Floor"],"Mesh")
+        mesh["meshAssetPath"]=f"Models/{name}.glb#mesh/0"
+        data["scene"]=name
+        (assets/f"Scenes/{name}.json").write_text(json.dumps(data,indent=2))
 
 
 def prepare(folder):
@@ -107,6 +169,7 @@ def prepare(folder):
                                                       localRotation=[-.5,0,0,.866025404])
         data.update(scene=name,entityCount=len(data["entities"]))
         (assets/"Scenes"/(name+".json")).write_text(json.dumps(data,indent=2))
+    extra_cases(folder)
 
 
 def measure(folder):
@@ -117,6 +180,13 @@ def measure(folder):
         assert path.stat().st_size==count*960*540*4, name
         return np.memmap(path,"uint8","r",shape=(count,540,960,4))[:,:,:,:3]
 
+    fixed=frames("fixed",33)
+    assert np.count_nonzero(fixed[0]!=fixed[16])>1000, "Fixed-bounds pose did not change indirect lighting"
+    assert np.abs(fixed[0].astype(int)-fixed[-1]).mean()<1, "Fixed-bounds pose failed to return"
+    dense=frames("dense4096",2)[0]
+    error=np.abs(dense.astype(int)-frames("dense4097",2)[0]).mean()
+    print("4096 to 4097 triangle GI mean delta",error)
+    assert dense.mean()>1 and error<.5, "Losing secondary light on a detailed surface"
     switch=frames("switch",40)
     assert switch[0].mean()>10 and switch[4:12].max()==0, "Sun or GI history persisted"
     assert np.array_equal(switch[0],switch[12]), "Light restoration changed the scene"

@@ -35,6 +35,27 @@ const server = http.createServer((req, res) => {
 async function capture(browser, mask,probe=null) {
     const count=probe?.count ?? frameCount;
     const page = await browser.newPage({viewport: {width:960,height:540}});
+    const profile=process.env.GALLERY_PERF==="1";
+    if(process.env.GALLERY_GPU_TIMING==="1")
+        await page.addInitScript(require("./webgpu_timing.cjs"));
+    if(profile) await page.addInitScript(()=>{
+        const stats={buffers:0,allocated:0,uploaded:0,groups:0,compute:0};
+        window.profileStats=stats;
+        const intercept=(proto,key,before)=>{
+            const original=proto[key];
+            proto[key]=function(...args) {
+                before(...args);
+                return Reflect.apply(original,this,args);
+            };
+        };
+        intercept(GPUDevice.prototype,"createBuffer",desc=>{stats.buffers++;stats.allocated+=desc.size;});
+        intercept(GPUDevice.prototype,"createBindGroup",()=>stats.groups++);
+        intercept(GPUComputePassEncoder.prototype,"dispatchWorkgroups",()=>stats.compute++);
+        intercept(GPUQueue.prototype,"writeBuffer",(buffer,offset,data,start=0,size)=>{
+            const bytes=data.BYTES_PER_ELEMENT||1;
+            stats.uploaded+=size==null ? data.byteLength-start*bytes : size*bytes;
+        });
+    });
     const errors = [];
     let quality = false, verified = false;
     page.on("pageerror", e => errors.push(String(e)));
@@ -101,6 +122,10 @@ async function capture(browser, mask,probe=null) {
         format:"RGBA8",colorSpace:"sRGB",captureTime:new Date().toISOString()
     },null,2));
     const csv = ["frame,time_ms,camera_x,cube_x,submitted"];
+    if(process.env.GALLERY_GPU_TIMING==="1") {
+        const samples=await page.evaluate(()=>window.gpuTimings);
+        fs.writeFileSync(path.join(output,"passes.json"),JSON.stringify(samples,null,2));
+    }
     sink=fs.createWriteStream(path.join(output,"960x540.rgba"));
     if(checkRays) assert.ok(verified,"GPU BVH rays were not verified");
     const records=await page.evaluate(async ({count,token,debug,probe})=>{
@@ -112,9 +137,9 @@ async function capture(browser, mask,probe=null) {
         try {
             await new Promise((resolve,reject)=>{
                 let watchdog;
-                const watch=()=>{
+                const watch=(timeout=15000)=>{
                     clearTimeout(watchdog);
-                    watchdog=setTimeout(()=>reject(Error("Timed out waiting for frame "+next)),15000);
+                    watchdog=setTimeout(()=>reject(Error("Timed out waiting for frame "+next)),timeout);
                 };
                 watch();
                 Module.galleryStep=async (frame,x)=>{
@@ -131,6 +156,9 @@ async function capture(browser, mask,probe=null) {
                         }
                         pending.push(data);
                         if(pending.length===8 || frame+1===count) {
+                            // A 16 MB batch can block on local disk activity.
+                            // Keep the normal render timeout between uploads.
+                            watch(90000);
                             const result=await fetch("/"+token,{method:"POST",body:new Blob(pending)});
                             pending.length=0;
                             if(!result.ok) throw Error("Readback failed");
@@ -171,6 +199,46 @@ async function capture(browser, mask,probe=null) {
     assert.equal(fs.statSync(path.join(output,"960x540.rgba")).size,960*540*4*count);
     await page.screenshot({path:path.join(output,"sample.png")});
     fs.writeFileSync(path.join(output,"frames.csv"),csv.join("\n")+"\n");
+    if(profile) {
+        const rows=await page.evaluate(async ()=>{
+            // Repeat exactly the same motion without readback or filesystem traffic.
+            // First warm up the reset pose to avoid counting the camera cut.
+            Module.galleryFrame=0;
+            const records=[];
+            let id=Module.galleryPresented, t=performance.now(), step=-30;
+            const reset=()=>{ for(const k in window.profileStats) window.profileStats[k]=0; };
+            try {
+                await new Promise((resolve,reject)=>{
+                    const timeout=setTimeout(()=>reject(Error("Timing stalled at "+step)),180000);
+                    Module.galleryStep=(frame,x)=>{
+                        const now=performance.now();
+                        if(++id!==Module.galleryPresented || frame!==Math.max(0,step)){
+                            clearTimeout(timeout);
+                            reject(Error("Unexpected timed submission "+frame+" at "+step));
+                            return;
+                        }
+                        if(step>=0) records.push([step,now-t,x,id,...Object.values(window.profileStats)]);
+                        t=now;
+                        reset();
+                        if(++step===480){clearTimeout(timeout);resolve();return;}
+                        Module.galleryFrame=Math.max(0,step);
+                        Module.galleryHold=false;
+                    };
+                });
+            } finally {
+                delete Module.galleryStep;
+                Module.galleryHold=false;
+            }
+            return records;
+        });
+        for(const [i,ms,x] of rows){
+            const expected=Number(process.env.GALLERY_CAMERA_X||0)+.6*Math.min(1,Math.max(0,(i-119)/120));
+            assert.ok(ms>0 && Math.abs(x-expected)<.0001,"Timing camera mismatch "+i);
+        }
+        fs.writeFileSync(path.join(output,"motion.csv"),
+            "frame,ms,camera_x,submitted,buffers,allocated,uploaded,groups,compute\n"+
+            rows.map(row=>row.join(",")).join("\n")+"\n");
+    }
     await page.setViewportSize({width:540,height:960});
     await page.waitForFunction(()=>Module.canvas.width===540 && Module.canvas.height===960);
     await page.waitForTimeout(250);
@@ -197,6 +265,9 @@ server.listen(0,"127.0.0.1",async()=>{
                 ["dividerSingle",7,8,24,[3]],
                 ["pose",1,0,33,[2]],
                 ["silhouette",1,2,33,[2]],
+                ["fixed",15,8,33,[8]],
+                ["dense4096",15,8,2,[9]],
+                ["dense4097",15,8,2,[10]],
                 ["mirror",3,6,16,[5]],
                 ["reflected",3,0,16,[5]],
                 ["plain",1,0,16,[5]],

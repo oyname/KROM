@@ -32,7 +32,7 @@ void ProbeMotion::OnUpdate(engine::script::IScriptContext& ctx)
         if (EM_ASM_INT({return Number(!!Module.movingCaster);}) && cube!=NULL_ENTITY)
             ctx.SetPosition({-.75f+1.5f*t,.55f,.8f},cube);
     }
-    else if (scene == 2 && cube != NULL_ENTITY)
+    else if ((scene == 2 || scene == 8) && cube != NULL_ENTITY)
     {
         if (auto *skin = ctx.Add<SkinComponent>(cube))
         {

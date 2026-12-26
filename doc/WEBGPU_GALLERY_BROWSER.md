@@ -1,5 +1,7 @@
 # WebGallery in Chrome
 
+Für den aktuellen Stand der indirekten Beleuchtung und der Laufzeit in Room 2 siehe [GI-Messung mit Bewegungsfolge](WEBGPU_ROOM_GI.md). Die folgenden älteren Messreihen bleiben als Vergleich erhalten.
+
 ## Testen im Editor
 
 Projekt [WebGallery](../projects/WebGallery/krom-project.json) öffnen.
