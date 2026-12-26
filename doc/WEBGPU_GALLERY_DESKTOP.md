@@ -62,6 +62,7 @@ die angeforderten Effekte und lückenlose Render-Bildnummern.
 | 360–479 | Würfel bewegt sich um 0,0125 Einheiten je Bild nach rechts |
 
 `960x540.rgba` enthält 480 unkomprimierte RGBA8-Bilder ohne Header.
+Die Auswertung kann diese Datei auch direkt aus `960x540.rgba.zip` lesen.
 `frames.csv` protokolliert die Transformationswerte und Renderstatistik,
 `capture.json` die Revision und Laufdaten. Die Bildzeiten enthalten
 GPU-Auslesen und Dateizugriffe und sind für FPS-Vergleiche ungeeignet.
@@ -110,7 +111,33 @@ beiden Backends. Mit und ohne SSR unterschieden sich jeweils über 163.000
 Pixel um mehr als eine Kanalstufe. Ohne IBL blieben die Vergleichsbilder
 0, 239 und 479 bei 000 gegen 010 auf beiden Backends gleich.
 
-Die früheren Vergleichsprobleme aus [Room 2](WEBGPU_REGRESSION.md) sind
-damit allein nicht abschließend geklärt. Insbesondere fehlen eine erneute
-Kaltstartprüfung in genau dieser Szene und die visuelle Abnahme aller
-Bewegungsfolgen. Die Galerie verwendet andere Materialien und Geometrie.
+## Zusatzvergleich in Room 2
+
+Die Aufnahme vom selben Tag verwendete die DemoProject-Kopie der
+[früheren Regression](WEBGPU_REGRESSION.md) aus `out/reference/src/projects`.
+Mit der Projektversion im aktuellen Checkout lässt sich die Prüfung so wiederholen.
+
+```powershell
+python tests/prepare_room_gallery.py projects/DemoProject out/room-source
+python tests/capture_gallery.py out/room-results --room out/room-source
+python tests/gallery_stability.py --room out/room-source out/room-results/room-vulkan out/room-results/room-dx11
+```
+
+Die isolierte Kopie verwendet die ursprüngliche Editor-Kameraposition mit
+60° vertikalem Sichtfeld, Belichtung fest bei EV 0,5 und dieselben
+Lichtquellen. Zwei Elternobjekte versetzen die lokalen Bewegungen des
+GalleryPath an die Positionen von Kamera und Würfel. Projektskripte bleiben
+aus. Die Aufnahme verwendet ein Sample, SSR, GI und Radiance Cascades.
+GTAO, Bloom, Post-AA und Kontaktschatten bleiben aus. Deshalb ist dies
+kein direkter Bildvergleich mit dem früheren Editor-Vorschauraster.
+
+Mit leerem Projekt-Shadercache betrug die Zeit vom Beginn der Shaderprüfung
+bis zum ersten aufgenommenen Bild inklusive Aufwärmen 43,1 s unter Vulkan
+und 170,3 s unter DX11. Beide Folgen enthielten je 480 fortlaufende
+Render-IDs. Bei DX11 waren Würfel und Boden bereits in Bild 0 sichtbar.
+Die mittlere Kanalhelligkeit auf der untersuchten Wandfläche stieg bei
+Vulkan von 60,28 in Bild 0 auf 71,76 in Bild 119. Die größte mittlere
+Änderung auf dem Boden betrug in der ersten Ruhephase 1,631 Stufen auf
+Vulkan und 0,052 auf DX11. Nach dem Anhalten waren es 0,079 und 0,021.
+Der Shaderstatus alleine garantiert also keine vollständig eingependelte
+indirekte Beleuchtung. Eine vollständige visuelle Abnahme steht aus.
