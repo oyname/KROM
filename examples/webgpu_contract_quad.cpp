@@ -5,6 +5,7 @@
 #include "renderer/IDevice.hpp"
 #include <fstream>
 #include <cstdio>
+#include <bit>
 #ifdef __EMSCRIPTEN__
 #include <emscripten/html5.h>
 #include <emscripten.h>
@@ -37,6 +38,10 @@ struct Probe
     std::unique_ptr<ISwapchain> surface;
     std::unique_ptr<IFence> fence;
     PipelineHandle pipeline;
+    PipelineHandle offscreen;
+    RenderTargetHandle target;
+    uint32_t probeSize{};
+    uint32_t verifiedSurfaces{};
     BufferHandle vb, ib, uniforms;
     TextureHandle texture;
     uint32_t sampler{}, frame{};
@@ -124,7 +129,9 @@ struct Probe
         pd.blendStates[0].srcBlend = BlendFactor::SrcAlpha;
         pd.blendStates[0].dstBlend = BlendFactor::InvSrcAlpha;
         pipeline = device->CreatePipeline(pd);
-        return pipeline && uniforms && ib && vb && TestCompute();
+        pd.colorFormat = Format::RGBA8_UNORM;
+        offscreen = device->CreatePipeline(pd);
+        return pipeline && offscreen && uniforms && ib && vb && TestCompute();
     }
     bool Draw(uint32_t w, uint32_t h)
     {
@@ -141,15 +148,28 @@ struct Probe
         }
         if (!w || !h || frame >= fence->GetValue() + 2)
             return true;
-        if (w != surface->GetWidth() || h != surface->GetHeight())
+        bool changed = w != surface->GetWidth() || h != surface->GetHeight();
+        if (changed)
             surface->Resize(w, h);
+        if (changed || !target)
+        {
+            if (target) device->DestroyRenderTarget(target);
+            RenderTargetDesc d{};
+            d.colorFormat = Format::RGBA8_UNORM;
+            probeSize = probeSize == 64 ? 128 : 64;
+            d.width = d.height = probeSize;
+            target = device->CreateRenderTarget(d);
+            if (!target) return false;
+        }
         if (!surface->AcquireForFrame())
             return !surface->NeedsRecreate();
         device->BeginFrame();
         auto cmd = device->CreateCommandList();
         cmd->Begin();
-        cmd->BeginRenderPass({});
-        cmd->SetPipeline(pipeline);
+        ICommandList::RenderPassBeginInfo pass{};
+        pass.renderTarget = target;
+        cmd->BeginRenderPass(pass);
+        cmd->SetPipeline(offscreen);
         cmd->SetVertexBuffer(0, vb);
         cmd->SetIndexBuffer(ib);
         cmd->SetConstantBuffer(0, uniforms, ShaderStageMask::Vertex | ShaderStageMask::Fragment);
@@ -158,14 +178,42 @@ struct Probe
         cmd->DrawIndexed(6);
         cmd->DrawIndexed(6, 1, 6);
         cmd->EndRenderPass();
+        cmd->BeginRenderPass({});
+        cmd->SetPipeline(pipeline);
+        cmd->SetVertexBuffer(0,vb);
+        cmd->SetIndexBuffer(ib);
+        cmd->SetConstantBuffer(0,uniforms,ShaderStageMask::Vertex | ShaderStageMask::Fragment);
+        cmd->SetShaderResource(0,device->GetRenderTargetColorTexture(target),ShaderStageMask::Fragment);
+        cmd->SetSampler(0,sampler,ShaderStageMask::Fragment);
+        cmd->DrawIndexed(12);
+        cmd->EndRenderPass();
         cmd->End();
         cmd->Submit();
+        if (!frame || changed)
+        {
+            auto check = [this,n=probeSize](bool depth) {
+                return [this,n,depth](std::span<const uint32_t> data) {
+                    if (data.size()!=n*n) return kromgpu::Get().Error("Missing offscreen data",{});
+                    auto center = data[n/2*n+n/2];
+                    auto farPixel = data[3*n/4*n+3*n/4];
+                    if (depth ? std::abs(std::bit_cast<float>(center)-.8f)>1e-5f ||
+                                std::abs(std::bit_cast<float>(farPixel)-.3f)>1e-5f
+                              : center==data[0] || farPixel==data[0] || center==farPixel)
+                        return kromgpu::Get().Error("Incorrect offscreen color or depth",{});
+                    verifiedSurfaces |= 1u << ((n==128 ? 2 : 0) + int(depth));
+                    std::printf("KROM: verified offscreen %s %u\n",depth?"depth":"color",n);
+                };
+            };
+            if (!kromgpu::ReadTexture32Async(*device,device->GetRenderTargetColorTexture(target),check(false)) ||
+                !kromgpu::ReadTexture32Async(*device,device->GetRenderTargetDepthTexture(target),check(true)))
+                return false;
+        }
         fence->Signal(++frame);
         surface->Present(true);
         device->EndFrame();
         if (frame == 1)
             std::puts("KROM: submitted indexed WebGPU quads");
-        return device->GetDrawCallCount() == 2;
+        return device->GetDrawCallCount() == 3;
     }
 };
 } // namespace
@@ -205,7 +253,7 @@ int main(int argc, char **argv)
         GetClientRect(win, &r);
         if (!probe.Draw(test ? 640 + probe.frame % 21 : r.right, test ? 400 : r.bottom))
             return 2;
-        if (test && probe.verified && probe.fence && probe.fence->GetValue() >= 21)
+        if (test && probe.verified && probe.verifiedSurfaces==15 && probe.fence && probe.fence->GetValue() >= 21)
             return 0;
         if (test && GetTickCount64() - start > 30000)
             return 3;

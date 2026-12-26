@@ -57,9 +57,12 @@ async function test(browser) {
     const page = await browser.newPage({viewport:{width:640,height:480},hasTouch:true});
     const errors=[];
     let computeChecked=false;
+    const offscreen = new Set();
     page.on("pageerror", e=>errors.push(String(e)));
     page.on("console", m=>{
         if(m.text().includes("verified compute result 2 9 20 35")) computeChecked=true;
+        const probe = /verified offscreen (color|depth) (64|128)/.exec(m.text());
+        if(probe) offscreen.add(probe[1]+probe[2]);
         if(m.type()==="error") errors.push(m.text());
         else console.log(m.text().slice(0,200));
     });
@@ -182,6 +185,7 @@ async function test(browser) {
     assert.ok((await frame(page)).distinct>2500, "Resize failed");
     assert.deepEqual(errors,[]);
     if (entry === "webgpu_contract_quad.html") assert.ok(computeChecked,"Compute verification not received");
+    if (entry === "webgpu_contract_quad.html") assert.equal(offscreen.size,4,"Missing offscreen color/depth readback after resize");
     if (entry === "webgpu_smoke.html") {
         const noGpu = await browser.newPage();
         await noGpu.addInitScript(()=>Object.defineProperty(navigator, "gpu", {value:undefined}));

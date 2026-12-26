@@ -695,6 +695,29 @@ std::unique_ptr<ICommandList> Device::CreateCommandList(QueueType q)
         return {};
     return std::make_unique<Commands>(*this);
 }
+static bool MapResult(wgpu::CommandEncoder encoder, wgpu::Buffer staging,
+                      std::function<void(std::span<const uint32_t>)> consume);
+bool ReadTexture32Async(IDevice &device, TextureHandle h, std::function<void(std::span<const uint32_t>)> consume)
+{
+    auto *gpu = dynamic_cast<Device *>(&device);
+    if (!gpu || !gpu->textures.contains(h.value) || !consume) return false;
+    auto &src = gpu->textures.at(h.value);
+    if (src.GetWidth() % 64 || src.GetFormat() == wgpu::TextureFormat::RGBA16Float) return false;
+    wgpu::Extent3D size{src.GetWidth(),src.GetHeight(),1};
+    wgpu::TexelCopyTextureInfo from{};
+    from.texture = src;
+    if (src.GetFormat() == wgpu::TextureFormat::Depth32Float)
+        from.aspect = wgpu::TextureAspect::DepthOnly;
+    wgpu::BufferDescriptor d{};
+    d.size = size_t(size.width)*size.height*4;
+    d.usage = wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::MapRead;
+    wgpu::TexelCopyBufferInfo to{};
+    to.buffer = Get().device.CreateBuffer(&d);
+    to.layout.bytesPerRow = size.width*4;
+    auto encoder = Get().device.CreateCommandEncoder();
+    encoder.CopyTextureToBuffer(&from,&to,&size);
+    return MapResult(encoder,to.buffer,std::move(consume));
+}
 bool ReadBufferAsync(IDevice &device, BufferHandle h, std::function<void(std::span<const uint32_t>)> consume)
 {
     auto *gpu = dynamic_cast<Device *>(&device);
@@ -707,9 +730,14 @@ bool ReadBufferAsync(IDevice &device, BufferHandle h, std::function<void(std::sp
     auto staging = Get().device.CreateBuffer(&d);
     auto encoder = Get().device.CreateCommandEncoder();
     encoder.CopyBufferToBuffer(src, 0, staging, 0, d.size);
+    return MapResult(encoder,staging,std::move(consume));
+}
+static bool MapResult(wgpu::CommandEncoder encoder, wgpu::Buffer staging,
+                      std::function<void(std::span<const uint32_t>)> consume)
+{
     auto buffer = encoder.Finish();
     Get().device.GetQueue().Submit(1, &buffer);
-    staging.MapAsync(wgpu::MapMode::Read, 0, d.size, wgpu::CallbackMode::AllowProcessEvents,
+    staging.MapAsync(wgpu::MapMode::Read, 0, staging.GetSize(), wgpu::CallbackMode::AllowProcessEvents,
                      [staging, consume = std::move(consume)](wgpu::MapAsyncStatus status, wgpu::StringView reason) {
                          if (status != wgpu::MapAsyncStatus::Success)
                          {
