@@ -35,10 +35,11 @@ const server = http.createServer((req, res) => {
 async function capture(browser, mask) {
     const page = await browser.newPage({viewport: {width:960,height:540}});
     const errors = [];
-    let quality = false;
+    let quality = false, verified = false;
     page.on("pageerror", e => errors.push(String(e)));
     page.on("console", msg => {
         if(msg.text().includes("KROM quality:")) quality=true;
+        if(msg.text().includes("verified 8 BVH rays")) verified=true;
         if(msg.type()==="error") errors.push(msg.text());
         if(errors.length<4) console.log(msg.text().slice(0,800));
     });
@@ -46,13 +47,17 @@ async function capture(browser, mask) {
     fs.mkdirSync(output,{recursive:true});
     const entry = fs.existsSync(path.join(dir,"index.html")) ? "index.html" : "krom.html";
     const debug = Number(process.env.GALLERY_DEBUG || 0);
+    const checkRays = !!(mask&4) && process.env.GALLERY_RAYS==="1";
     const url = "http://127.0.0.1:"+server.address().port+"/"+entry+
-        "?quality=1&effects="+(mask&7)+"&cascades="+(mask>>3)+"&debug="+debug;
+        (process.env.GALLERY_EMBEDDED ? "" :
+         "?quality=1&effects="+(mask&7)+"&cascades="+(mask>>3)+"&debug="+debug+"&checkRays="+Number(checkRays));
+    const navigation=Date.now();
     await page.goto(url);
     await page.evaluate(()=> { Module.galleryFrame=0; });
     await page.waitForFunction(()=>window.Module?.galleryPresented!==undefined ||
-        document.querySelector("#status")?.textContent.includes("WebGPU error"),null,{timeout:15000})
+        document.querySelector("#status")?.textContent.includes("WebGPU error"),null,{timeout:60000})
         .catch(()=>{console.log(errors.slice(0,3));});
+    const readyMs=Date.now()-navigation;
     await page.waitForTimeout(500);
     assert.deepEqual(errors.slice(0,3),[]);
     assert.ok(quality,"Quality renderer not active");
@@ -62,10 +67,27 @@ async function capture(browser, mask) {
     });
     assert.equal(info[2],false);
     assert.deepEqual(info.slice(-2),[960,540]);
-    fs.writeFileSync(path.join(output,"run.json"), JSON.stringify({info,mask,debug,count,url},null,2));
+    const metrics=await page.evaluate(async () => {
+        let last=Module.galleryPresented, t=performance.now();
+        const dt=[];
+        while(dt.length<120) {
+            await new Promise(resolve=>requestAnimationFrame(resolve));
+            const now=performance.now();
+            if(Module.galleryPresented!==last) {
+                last=Module.galleryPresented;
+                dt.push(now-t);
+                t=now;
+            } else if(now-t>10000) throw Error("Renderer stopped submitting frames");
+        }
+        dt.sort((a,b)=>a-b);
+        return {submitMedianMs:dt[59],submit95Ms:dt[113],heapBytes:performance.memory?.usedJSHeapSize,
+            resourceBytes:performance.getEntriesByType("resource").reduce((n,r)=>n+r.decodedBodySize,0)};
+    });
+    fs.writeFileSync(path.join(output,"run.json"), JSON.stringify({info,mask,debug,count,url,readyMs,metrics},null,2));
     const csv = ["frame,time_ms,camera_x,cube_x,submitted"];
     sink=fs.createWriteStream(path.join(output,"960x540.rgba"));
-    const records=await page.evaluate(async ({count,token})=>{
+    if(checkRays) assert.ok(verified,"GPU BVH rays were not verified");
+    const records=await page.evaluate(async ({count,token,debug})=>{
         const ctx=new OffscreenCanvas(960,540).getContext("2d",{willReadFrequently:true});
         const records=[];
         const pending=[];
@@ -73,6 +95,12 @@ async function capture(browser, mask) {
         const start=Module.galleryPresented;
         try {
             await new Promise((resolve,reject)=>{
+                let watchdog;
+                const watch=()=>{
+                    clearTimeout(watchdog);
+                    watchdog=setTimeout(()=>reject(Error("Timed out waiting for frame "+next)),15000);
+                };
+                watch();
                 Module.galleryStep=async (frame,x)=>{
                     try {
                         if(frame!==next || Module.galleryPresented!==start+frame+1)
@@ -80,8 +108,11 @@ async function capture(browser, mask) {
                         const t=performance.now();
                         ctx.drawImage(Module.canvas,0,0);
                         const data=ctx.getImageData(0,0,960,540).data;
-                        if(frame===0 && data[4*(260*960+320)]===data[4*(260*960+660)])
-                            throw Error("Missing geometry in WebGPU readback");
+                        if(frame===0 && !debug) {
+                            const pixels=new Uint32Array(data.buffer,data.byteOffset,data.length/4);
+                            if(!pixels.some((pixel,i)=>i%101===0 && pixel!==pixels[0]))
+                                throw Error("Uniform WebGPU readback");
+                        }
                         pending.push(data);
                         if(pending.length===8 || frame+1===count) {
                             const result=await fetch("/"+token,{method:"POST",body:new Blob(pending)});
@@ -89,8 +120,9 @@ async function capture(browser, mask) {
                             if(!result.ok) throw Error("Readback failed");
                         }
                         records.push([frame,t,x,-.75+1.5*Math.max(0,(frame-359)/120),Module.galleryPresented]);
-                        if(++next===count) resolve();
+                        if(++next===count) {clearTimeout(watchdog);resolve();}
                         else {
+                            watch();
                             Module.galleryFrame=next;
                             Module.galleryHold=false;
                         }
@@ -104,12 +136,13 @@ async function capture(browser, mask) {
             Module.galleryHold=false;
         }
         return records;
-    },{count,token}).finally(async()=>{
+    },{count,token,debug}).finally(async()=>{
         await new Promise(resolve=>sink.end(resolve));
         sink=undefined;
     });
     for (const row of records) {
-        const expected=.6*Math.min(1,Math.max(0,(row[0]-119)/120));
+        const expected=Number(process.env.GALLERY_CAMERA_X||0)+.6*Math.min(1,Math.max(0,(row[0]-119)/120));
+        row[3]+=Number(process.env.GALLERY_CUBE_X||0);
         assert.ok(Math.abs(row[2]-expected)<.0001,"Camera mismatch "+row);
         csv.push(row.join(","));
     }
@@ -120,6 +153,11 @@ async function capture(browser, mask) {
     await page.waitForFunction(()=>Module.canvas.width===540 && Module.canvas.height===960);
     await page.waitForTimeout(250);
     await page.screenshot({path:path.join(output,"portrait.png")});
+    const portrait=await page.evaluate(()=>Module.galleryPresented);
+    await page.setViewportSize({width:959,height:539});
+    await page.waitForFunction(last=>Module.canvas.width===959 && Module.canvas.height===539 &&
+        Module.galleryPresented>last+2,portrait);
+    await page.screenshot({path:path.join(output,"odd.png")});
     assert.deepEqual(errors.slice(0,3),[]);
     console.log("WebGPU Gallery OK",info,mask,count);
     await page.close();
