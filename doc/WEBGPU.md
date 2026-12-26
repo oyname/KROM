@@ -1,5 +1,9 @@
 # WebGPU in KROM – Testversion für Windows und Chrome
 
+Für den **3D-Qualitätsmodus** mit Schatten, Reflexionen und experimenteller
+GI siehe [WebGallery in Chrome](WEBGPU_GALLERY_BROWSER.md). Die folgenden
+Beispiele und bisherigen Messungen beziehen sich auf das Basisprofil.
+
 ## WebOrbit testen
 
 Im Windows-Editor aus dem Quellbaum das Projekt

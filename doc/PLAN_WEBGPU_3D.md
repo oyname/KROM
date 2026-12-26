@@ -201,10 +201,11 @@ akzeptieren. Bei fehlender Unterstützung GI deaktivieren und IBL ausweisen.
 
 ### Offene Nachweise
 
-Die [bisherigen Desktop-Messungen](WEBGPU_REGRESSION.md) dokumentieren beim
-ersten DX11-Kaltstart zeitweise fehlende Geometrie trotz sichtbaren Schattens.
-Die Ursache ist offen. Die Vulkan-Referenz zeigt ungleichmäßige Schritte des
-bewegten Würfels. Den Kaltstart mit protokolliertem Shaderstatus sowie die
-Bewegung mit festen Bildnummern wiederholen. Die langen Bildfolgen, die
-spiegelnden Materialien, alle neuen WebGPU-Pässe, der Vergleich mit beiden
-Desktop-Backends und der Telefontest stehen noch aus.
+Der erste [Desktop-Vergleich](WEBGPU_REGRESSION.md) zeigte zeitweise
+fehlende Geometrie beim DX11-Kaltstart und ungleichmäßige Würfelschritte
+unter Vulkan. Die Wiederholungen mit Shaderstatus und festen Bildnummern
+stehen in [WebGallery unter Windows](WEBGPU_GALLERY_DESKTOP.md).
+Die [Browser-Messungen](WEBGPU_GALLERY_BROWSER.md) dokumentieren die
+implementierten Pässe, die Bildfolgen und die offenen Abnahmepunkte.
+Das Qualitätsprofil ist eine Beta. Die GI-Verfahren bleiben für normale
+Exporte deaktiviert. Der Telefontest steht aus.
