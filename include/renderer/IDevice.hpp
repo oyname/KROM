@@ -633,7 +633,7 @@ public:
 class DeviceFactory
 {
 public:
-    enum class BackendType { Null, DirectX11, DirectX12, Vulkan };
+    enum class BackendType { Null, DirectX11, DirectX12, Vulkan, WebGPU };
     using FactoryFn   = std::unique_ptr<IDevice>(*)();
     using EnumerateFn = std::vector<AdapterInfo>(*)();   // Kein Device nötig
 

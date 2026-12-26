@@ -1,0 +1,582 @@
+#include "Context.hpp"
+#include "renderer/IDevice.hpp"
+#include <unordered_map>
+#include <algorithm>
+#include <cstring>
+
+namespace kromgpu
+{
+using namespace engine;
+using namespace engine::renderer;
+
+static void Unsupported(const char *operation)
+{
+    Get().Error("Unsupported WebGPU operation", operation);
+}
+struct Fence final : IFence
+{
+    std::shared_ptr<uint64_t> done;
+    explicit Fence(uint64_t n) : done(std::make_shared<uint64_t>(n))
+    {
+    }
+    void Signal(uint64_t n) override
+    {
+        Get().device.GetQueue().OnSubmittedWorkDone(wgpu::CallbackMode::AllowProcessEvents,
+                                                    [value = done, n](wgpu::QueueWorkDoneStatus s, wgpu::StringView m) {
+                                                        if (s == wgpu::QueueWorkDoneStatus::Success)
+                                                            *value = std::max(n, *value);
+                                                        else
+                                                            Get().Error("Submission failed", m);
+                                                    });
+    }
+    void Wait(uint64_t n, uint64_t) override
+    {
+        if (*done < n)
+            Unsupported("blocking fence wait on animation thread");
+    }
+    uint64_t GetValue() const override
+    {
+        return *done;
+    }
+};
+
+struct Swapchain final : ISwapchain
+{
+    wgpu::TextureView color, depth;
+    SwapchainFrameStatus status{};
+    bool AcquireForFrame() override
+    {
+        color = Get().Acquire();
+        status.hasRenderableBackbuffer = bool(color);
+        status.phase = color ? SwapchainFramePhase::Acquired : SwapchainFramePhase::Idle;
+        return bool(color);
+    }
+    void Present(bool) override
+    {
+        color = nullptr;
+        Get().Present();
+        status.phase = SwapchainFramePhase::Presented;
+        status.hasRenderableBackbuffer = false;
+    }
+    void Resize(uint32_t w, uint32_t h) override
+    {
+        color = nullptr;
+        depth = nullptr;
+        Get().Resize(w, h);
+        status.bufferCount = 1;
+        if (!w || !h)
+            return;
+        wgpu::TextureDescriptor td{};
+        td.size = {w, h, 1};
+        td.format = wgpu::TextureFormat::Depth32Float;
+        td.usage = wgpu::TextureUsage::RenderAttachment;
+        depth = Get().device.CreateTexture(&td).CreateView();
+    }
+    uint32_t GetCurrentBackbufferIndex() const override
+    {
+        return 0;
+    }
+    TextureHandle GetBackbufferTexture(uint32_t) const override
+    {
+        return {};
+    }
+    RenderTargetHandle GetBackbufferRenderTarget(uint32_t) const override
+    {
+        return {};
+    }
+    uint32_t GetWidth() const override
+    {
+        return Get().width;
+    }
+    uint32_t GetHeight() const override
+    {
+        return Get().height;
+    }
+    bool CanRenderFrame() const override
+    {
+        return depth && !Get().failed;
+    }
+    bool NeedsRecreate() const override
+    {
+        return Get().failed;
+    }
+    SwapchainFrameStatus QueryFrameStatus() const override
+    {
+        return status;
+    }
+    SwapchainRuntimeDesc GetRuntimeDesc() const override
+    {
+        SwapchainRuntimeDesc d{};
+        d.explicitAcquire = true;
+        d.explicitPresentTransition = false;
+        d.tracksPerBufferOwnership = false;
+        return d;
+    }
+    Format GetBackbufferFormat() const override
+    {
+        return Get().format == wgpu::TextureFormat::BGRA8Unorm ? Format::BGRA8_UNORM : Format::RGBA8_UNORM;
+    }
+};
+
+struct Device final : IDevice
+{
+    Swapchain *surface{};
+    uint32_t draws{}, serial{};
+    std::unordered_map<uint32_t, wgpu::Buffer> buffers;
+    std::unordered_map<uint32_t, std::vector<uint8_t>> mapped;
+    std::unordered_map<uint32_t, wgpu::Texture> textures;
+    std::unordered_map<uint32_t, wgpu::ShaderModule> shaders;
+    std::unordered_map<uint32_t, wgpu::RenderPipeline> pipelines;
+    std::vector<wgpu::Sampler> samplers;
+    bool Initialize(const DeviceDesc &) override
+    {
+        return Get().ready;
+    }
+    void Shutdown() override
+    {
+        buffers.clear();
+        mapped.clear();
+        textures.clear();
+        shaders.clear();
+        pipelines.clear();
+        samplers.clear();
+    }
+    // WebGPU retains referenced GPU objects until work completes. No CPU work
+    // or mapped storage is owned by in-flight commands.
+    void WaitIdle() override
+    {
+        Get().instance.ProcessEvents();
+    }
+    std::unique_ptr<ISwapchain> CreateSwapchain(const SwapchainDesc &d) override
+    {
+        auto result = std::make_unique<Swapchain>();
+        surface = result.get();
+        surface->Resize(d.width, d.height);
+        return result;
+    }
+    BufferHandle CreateBuffer(const BufferDesc &d) override
+    {
+        wgpu::BufferDescriptor b{};
+        b.usage = wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::CopySrc;
+        switch (d.type)
+        {
+        case BufferType::Vertex:
+            b.usage |= wgpu::BufferUsage::Vertex;
+            break;
+        case BufferType::Index:
+            b.usage |= wgpu::BufferUsage::Index;
+            break;
+        case BufferType::Constant:
+            b.usage |= wgpu::BufferUsage::Uniform;
+            break;
+        default:
+            b.usage |= wgpu::BufferUsage::Storage;
+            break;
+        }
+        b.size = (d.byteSize + 3) & ~uint64_t(3);
+        buffers[++serial] = Get().device.CreateBuffer(&b);
+        return BufferHandle(serial);
+    }
+    void DestroyBuffer(BufferHandle h) override
+    {
+        buffers.erase(h.value);
+        mapped.erase(h.value);
+    }
+    void *MapBuffer(BufferHandle h) override
+    {
+        auto &copy = mapped[h.value];
+        copy.resize(buffers.at(h.value).GetSize());
+        return copy.data();
+    }
+    void UnmapBuffer(BufferHandle h) override
+    {
+        auto &copy = mapped.at(h.value);
+        UploadBufferData(h, copy.data(), copy.size(), 0);
+        mapped.erase(h.value);
+    }
+    bool UploadBufferData(BufferHandle h, const void *p, size_t size, size_t offset) override
+    {
+        auto &b = buffers.at(h.value);
+        if (!p || offset % 4 || size % 4 || offset + size > b.GetSize())
+            return false;
+        Get().device.GetQueue().WriteBuffer(b, offset, p, size);
+        return true;
+    }
+    bool SupportsTextureFormat(Format f, ResourceUsage usage) const override
+    {
+        return (f == Format::RGBA16_FLOAT || f == Format::RGBA8_UNORM || f == Format::RGBA8_UNORM_SRGB) &&
+               !HasFlag(usage, ResourceUsage::RenderTarget);
+    }
+    TextureHandle CreateTexture(const TextureDesc &d) override
+    {
+        if (d.dimension != TextureDimension::Tex2D || d.sampleCount != 1 || !SupportsTextureFormat(d.format, d.usage))
+        {
+            return {};
+        }
+        wgpu::TextureDescriptor t{};
+        t.size = {d.width, d.height, 1};
+        t.mipLevelCount = d.mipLevels;
+        t.usage = wgpu::TextureUsage::CopyDst | wgpu::TextureUsage::CopySrc | wgpu::TextureUsage::TextureBinding;
+        t.format = d.format == Format::RGBA16_FLOAT  ? wgpu::TextureFormat::RGBA16Float
+                   : d.format == Format::RGBA8_UNORM ? wgpu::TextureFormat::RGBA8Unorm
+                                                     : wgpu::TextureFormat::RGBA8UnormSrgb;
+        textures[++serial] = Get().device.CreateTexture(&t);
+        return TextureHandle(serial);
+    }
+    void DestroyTexture(TextureHandle h) override
+    {
+        textures.erase(h.value);
+    }
+    void UploadTextureData(TextureHandle h, const void *p, size_t bytes, uint32_t level, uint32_t slice) override
+    {
+        wgpu::TexelCopyTextureInfo dst{};
+        dst.texture = textures.at(h.value);
+        dst.mipLevel = level;
+        wgpu::Extent3D size{std::max(1u, dst.texture.GetWidth() >> level),
+                            std::max(1u, dst.texture.GetHeight() >> level), 1};
+        wgpu::TexelCopyBufferLayout layout{};
+        layout.bytesPerRow = size.width * (dst.texture.GetFormat() == wgpu::TextureFormat::RGBA16Float ? 8 : 4);
+        if (slice || bytes < size.height * layout.bytesPerRow)
+            return Unsupported("texture upload layout");
+        Get().device.GetQueue().WriteTexture(&dst, p, bytes, &layout, &size);
+    }
+    RenderTargetHandle CreateRenderTarget(const RenderTargetDesc &) override
+    {
+        Unsupported("offscreen target");
+        return {};
+    }
+    void DestroyRenderTarget(RenderTargetHandle) override
+    {
+        Unsupported("offscreen target");
+    }
+    TextureHandle GetRenderTargetColorTexture(RenderTargetHandle) const override
+    {
+        return {};
+    }
+    TextureHandle GetRenderTargetDepthTexture(RenderTargetHandle) const override
+    {
+        return {};
+    }
+    ShaderHandle CreateShaderFromSource(const std::string &code, ShaderStageMask, const std::string &,
+                                        const std::string &label) override
+    {
+        wgpu::ShaderSourceWGSL source{};
+        source.code = code.c_str();
+        wgpu::ShaderModuleDescriptor desc{};
+        desc.label = label.c_str();
+        desc.nextInChain = &source;
+        shaders[++serial] = Get().device.CreateShaderModule(&desc);
+        return ShaderHandle(serial);
+    }
+    ShaderHandle CreateShaderFromBytecode(const void *, size_t, ShaderStageMask, const std::string &) override
+    {
+        Unsupported("binary shader, expected WGSL");
+        return {};
+    }
+    void DestroyShader(ShaderHandle h) override
+    {
+        shaders.erase(h.value);
+    }
+    PipelineHandle CreatePipeline(const PipelineDesc &d) override;
+    void DestroyPipeline(PipelineHandle h) override
+    {
+        pipelines.erase(h.value);
+    }
+    uint32_t CreateSampler(const SamplerDesc &d) override
+    {
+        wgpu::SamplerDescriptor sd{};
+        if (d.minFilter == FilterMode::Linear)
+            sd.minFilter = wgpu::FilterMode::Linear;
+        if (d.magFilter == FilterMode::Linear)
+            sd.magFilter = wgpu::FilterMode::Linear;
+        if (d.addressU == WrapMode::Repeat)
+            sd.addressModeU = wgpu::AddressMode::Repeat;
+        if (d.addressV == WrapMode::Repeat)
+            sd.addressModeV = wgpu::AddressMode::Repeat;
+        samplers.push_back(Get().device.CreateSampler(&sd));
+        return static_cast<uint32_t>(samplers.size() - 1);
+    }
+    std::unique_ptr<ICommandList> CreateCommandList(QueueType) override;
+    std::unique_ptr<IFence> CreateFence(uint64_t n) override
+    {
+        return std::make_unique<Fence>(n);
+    }
+    void BeginFrame() override
+    {
+        draws = 0;
+    }
+    void EndFrame() override
+    {
+        Get().instance.ProcessEvents();
+    }
+    uint32_t GetDrawCallCount() const override
+    {
+        return draws;
+    }
+    const char *GetBackendName() const override
+    {
+        return "WebGPU";
+    }
+};
+
+PipelineHandle Device::CreatePipeline(const PipelineDesc &d)
+{
+    if (d.extraColorCount || d.sampleCount != 1 || d.topology != PrimitiveTopology::TriangleList ||
+        d.vertexLayout.bindings.size() != 1)
+    {
+        Unsupported("pipeline layout");
+        return {};
+    }
+    wgpu::RenderPipelineDescriptor pd{};
+    wgpu::FragmentState fs{};
+    for (auto &stage : d.shaderStages)
+    {
+        auto &module = shaders.at(stage.handle.value);
+        if (stage.stage == ShaderStageMask::Vertex)
+        {
+            pd.vertex.module = module;
+            pd.vertex.entryPoint = stage.entry.c_str();
+        }
+        else if (stage.stage == ShaderStageMask::Fragment)
+        {
+            fs.module = module;
+            fs.entryPoint = stage.entry.c_str();
+        }
+        else
+        {
+            Unsupported("shader stage");
+            return {};
+        }
+    }
+    std::vector<wgpu::VertexAttribute> attrs;
+    for (auto &a : d.vertexLayout.attributes)
+    {
+        wgpu::VertexAttribute attr{};
+        attr.offset = a.offset;
+        attr.shaderLocation = uint32_t(a.semantic);
+        switch (a.format)
+        {
+        case Format::RG32_FLOAT:
+            attr.format = wgpu::VertexFormat::Float32x2;
+            break;
+        case Format::RGB32_FLOAT:
+            attr.format = wgpu::VertexFormat::Float32x3;
+            break;
+        case Format::RGBA32_FLOAT:
+            attr.format = wgpu::VertexFormat::Float32x4;
+            break;
+        default:
+            Unsupported("vertex type");
+            return {};
+        }
+        attrs.push_back(attr);
+    }
+    wgpu::VertexBufferLayout vb{};
+    vb.arrayStride = d.vertexLayout.bindings[0].stride;
+    vb.attributes = attrs.data();
+    vb.attributeCount = attrs.size();
+    pd.vertex.bufferCount = 1;
+    pd.vertex.buffers = &vb;
+    wgpu::ColorTargetState target{};
+    target.format = Get().format;
+    wgpu::BlendState blend{};
+    auto &b = d.blendStates[0];
+    if (b.blendEnable)
+    {
+        blend.color.srcFactor =
+            b.srcBlend == BlendFactor::DstColor ? wgpu::BlendFactor::Dst : wgpu::BlendFactor::SrcAlpha;
+        blend.color.dstFactor =
+            b.dstBlend == BlendFactor::One ? wgpu::BlendFactor::One : wgpu::BlendFactor::OneMinusSrcAlpha;
+        blend.alpha.operation = wgpu::BlendOperation::Add;
+        blend.alpha.srcFactor = wgpu::BlendFactor::One;
+        blend.alpha.dstFactor = wgpu::BlendFactor::OneMinusSrcAlpha;
+        target.blend = &blend;
+    }
+    fs.targetCount = 1;
+    fs.targets = &target;
+    pd.fragment = &fs;
+    wgpu::DepthStencilState depth{};
+    depth.format = wgpu::TextureFormat::Depth32Float;
+    depth.depthWriteEnabled = d.depthStencil.depthWrite;
+    static constexpr wgpu::CompareFunction comparisons[]{
+        wgpu::CompareFunction::Never,   wgpu::CompareFunction::Less,     wgpu::CompareFunction::Equal,
+        wgpu::CompareFunction::LessEqual, wgpu::CompareFunction::Greater, wgpu::CompareFunction::NotEqual,
+        wgpu::CompareFunction::GreaterEqual, wgpu::CompareFunction::Always};
+    depth.depthCompare = d.depthStencil.depthEnable ? comparisons[size_t(EffectiveDepthFunc(d.depthStencil))]
+                                                   : wgpu::CompareFunction::Always;
+    pd.depthStencil = &depth;
+    pipelines[++serial] = Get().device.CreateRenderPipeline(&pd);
+    return PipelineHandle(serial);
+}
+
+struct Commands final : ICommandList
+{
+    Device &gpu;
+    wgpu::CommandEncoder encoder;
+    wgpu::RenderPassEncoder pass;
+    wgpu::CommandBuffer commands;
+    wgpu::RenderPipeline pipeline;
+    TextureHandle texture;
+    uint32_t sampler{};
+    BufferBinding constants{};
+    explicit Commands(Device &d) : gpu(d)
+    {
+    }
+    void Begin() override
+    {
+        encoder = Get().device.CreateCommandEncoder();
+    }
+    void End() override
+    {
+        commands = encoder.Finish();
+    }
+    void BeginRenderPass(const RenderPassBeginInfo &i) override
+    {
+        if (i.renderTarget || i.depthOnly || i.extraColorTargetCount)
+            return Unsupported("offscreen pass");
+        wgpu::RenderPassColorAttachment color{};
+        color.view = gpu.surface->color;
+        color.loadOp = i.clearColor ? wgpu::LoadOp::Clear : wgpu::LoadOp::Load;
+        color.storeOp = wgpu::StoreOp::Store;
+        auto &c = i.colorClear.color;
+        color.clearValue = {c[0], c[1], c[2], c[3]};
+        wgpu::RenderPassDepthStencilAttachment depth{};
+        depth.view = gpu.surface->depth;
+        depth.depthClearValue = i.reversedZ ? 1.f - i.depthClear.depth : i.depthClear.depth;
+        depth.depthLoadOp = i.clearDepth ? wgpu::LoadOp::Clear : wgpu::LoadOp::Load;
+        depth.depthStoreOp = wgpu::StoreOp::Store;
+        wgpu::RenderPassDescriptor desc{};
+        desc.colorAttachmentCount = 1;
+        desc.colorAttachments = &color;
+        desc.depthStencilAttachment = &depth;
+        pass = encoder.BeginRenderPass(&desc);
+    }
+    void EndRenderPass() override
+    {
+        pass.End();
+        pass = nullptr;
+    }
+    void SetPipeline(PipelineHandle h) override
+    {
+        pipeline = gpu.pipelines.at(h.value);
+        pass.SetPipeline(pipeline);
+    }
+    void SetVertexBuffer(uint32_t slot, BufferHandle h, uint32_t offset) override
+    {
+        pass.SetVertexBuffer(slot, gpu.buffers.at(h.value), offset);
+    }
+    void SetIndexBuffer(BufferHandle h, bool wide, uint32_t offset) override
+    {
+        pass.SetIndexBuffer(gpu.buffers.at(h.value), wide ? wgpu::IndexFormat::Uint32 : wgpu::IndexFormat::Uint16,
+                            offset);
+    }
+    void SetConstantBuffer(uint32_t slot, BufferHandle h, ShaderStageMask s) override
+    {
+        SetConstantBufferRange(slot, {h, 0, uint32_t(gpu.buffers.at(h.value).GetSize())}, s);
+    }
+    void SetConstantBufferRange(uint32_t slot, BufferBinding b, ShaderStageMask) override
+    {
+        if (slot)
+            return Unsupported("uniform slot");
+        constants = b;
+    }
+    void SetShaderResource(uint32_t slot, TextureHandle h, ShaderStageMask) override
+    {
+        if (slot)
+            return Unsupported("texture slot");
+        texture = h;
+    }
+    void SetSampler(uint32_t slot, uint32_t index, ShaderStageMask) override
+    {
+        if (slot)
+            return Unsupported("sampler slot");
+        sampler = index;
+    }
+    void SetViewport(float x, float y, float w, float h, float a, float b) override
+    {
+        pass.SetViewport(x, y, w, h, a, b);
+    }
+    void SetScissor(int32_t x, int32_t y, uint32_t w, uint32_t h) override
+    {
+        pass.SetScissorRect(x, y, w, h);
+    }
+    bool Bind()
+    {
+        if (!pipeline || !gpu.buffers.contains(constants.buffer.value) || !gpu.textures.contains(texture.value) ||
+            sampler >= gpu.samplers.size() || constants.size < 128 || constants.offset % 256)
+        {
+            Unsupported("web_forward basic: expected camera b0 (128 bytes, 256-byte alignment), texture t0, sampler s0");
+            return false;
+        }
+        // The small forward profile uses b0, t0 and s0 at bindings 0,16,40.
+        wgpu::BindGroupEntry entries[3]{};
+        entries[0].binding = 0;
+        entries[0].buffer = gpu.buffers.at(constants.buffer.value);
+        entries[0].offset = constants.offset;
+        entries[0].size = constants.size;
+        entries[1].binding = 16;
+        entries[1].textureView = gpu.textures.at(texture.value).CreateView();
+        entries[2].binding = 40;
+        entries[2].sampler = gpu.samplers.at(sampler);
+        wgpu::BindGroupDescriptor desc{};
+        desc.layout = pipeline.GetBindGroupLayout(0);
+        desc.entryCount = 3;
+        desc.entries = entries;
+        pass.SetBindGroup(0, Get().device.CreateBindGroup(&desc));
+        ++gpu.draws;
+        return true;
+    }
+    void Draw(uint32_t n, uint32_t instances, uint32_t first, uint32_t start) override
+    {
+        if (Bind())
+            pass.Draw(n, instances, first, start);
+    }
+    void DrawIndexed(uint32_t n, uint32_t instances, uint32_t first, int32_t offset, uint32_t start) override
+    {
+        if (Bind())
+            pass.DrawIndexed(n, instances, first, offset, start);
+    }
+    void Dispatch(uint32_t, uint32_t, uint32_t) override
+    {
+        Unsupported("compute pass");
+    }
+    // WebGPU inserts transitions between its usage scopes.
+    void TransitionResource(BufferHandle, ResourceState, ResourceState) override
+    {
+    }
+    void TransitionResource(TextureHandle, ResourceState, ResourceState) override
+    {
+    }
+    void TransitionRenderTarget(RenderTargetHandle, ResourceState, ResourceState) override
+    {
+    }
+    void CopyBuffer(BufferHandle dst, uint64_t d, BufferHandle src, uint64_t s, uint64_t n) override
+    {
+        encoder.CopyBufferToBuffer(gpu.buffers.at(src.value), s, gpu.buffers.at(dst.value), d, n);
+    }
+    void CopyTexture(TextureHandle dst, uint32_t d, TextureHandle src, uint32_t s) override
+    {
+        wgpu::TexelCopyTextureInfo in{}, out{};
+        in.texture = gpu.textures.at(src.value);
+        in.mipLevel = s;
+        out.texture = gpu.textures.at(dst.value);
+        out.mipLevel = d;
+        wgpu::Extent3D size{std::max(1u, in.texture.GetWidth() >> s), std::max(1u, in.texture.GetHeight() >> s), 1};
+        encoder.CopyTextureToTexture(&in, &out, &size);
+    }
+    void Submit(QueueType) override
+    {
+        Get().device.GetQueue().Submit(1, &commands);
+        commands = nullptr;
+    }
+};
+std::unique_ptr<ICommandList> Device::CreateCommandList(QueueType q)
+{
+    if (q != QueueType::Graphics)
+        return {};
+    return std::make_unique<Commands>(*this);
+}
+static DeviceFactory::Registrar registration{DeviceFactory::BackendType::WebGPU,
+                                             []() -> std::unique_ptr<IDevice> { return std::make_unique<Device>(); },
+                                             [] { return std::vector<AdapterInfo>{{0, "WebGPU"}}; }};
+} // namespace kromgpu

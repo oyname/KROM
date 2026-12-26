@@ -128,6 +128,7 @@ namespace Renderer {
 constexpr int DX11 = 0;
 constexpr int DX12 = 2;
 constexpr int Vulkan = 3;
+constexpr int WebGPU = 4;
 } // namespace Renderer
 
 [[nodiscard]] int DefaultRenderer() noexcept;

@@ -148,6 +148,13 @@ engine::MaterialHandle CreateRuntimeLitMaterialFromAssets(const RuntimeMaterialC
         return engine::MaterialHandle::Invalid();
     }
 
+#ifdef KROM_APP_USE_WEB_PLATFORM
+    auto webMaterial = asset ? std::make_unique<engine::assets::MaterialAsset>(*asset)
+                             : std::make_unique<engine::assets::MaterialAsset>();
+    if (name)
+        webMaterial->debugName = name;
+    return ctx.assetRegistry.materials.Add(std::move(webMaterial));
+#endif
     const bool skinned = mesh.HasSkinning();
     // The skinned lit layout requires tangents; models often ship without them.
     if (skinned && !EnsureTangentsForPbr(mesh))
@@ -703,6 +710,10 @@ void ResolveRuntimeMaterialBindings(const RuntimeMaterialContext& ctx, std::span
 
 LPMATERIAL RealizeMaterialForEntity(const RuntimeMaterialContext& ctx, LPENTITY entity, LPMATERIAL material)
 {
+#ifdef KROM_APP_USE_WEB_PLATFORM
+    // The WebGPU forward pass resolves the source asset directly.
+    return material;
+#endif
     if (!ctx.world || !material.IsValid())
         return material;
 
@@ -809,6 +820,9 @@ static engine::MaterialHandle CreateRuntimeMaterialFromImportedAsset(
                                                                      const engine::assets::MaterialAsset& asset,
                                                                      const char* name)
 {
+#ifdef KROM_APP_USE_WEB_PLATFORM
+    return ctx.assetRegistry.materials.Add(std::make_unique<engine::assets::MaterialAsset>(asset));
+#endif
     if (asset.templateName == "custom")
         return CreateRuntimeCustomMaterialFromAssets(ctx, mesh, asset, name);
     if (asset.templateName == "unlit")

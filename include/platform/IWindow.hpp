@@ -33,6 +33,7 @@ enum class NativeWindowBackend : uint8_t
     None,
     Win32,
     GLFW,
+    WebCanvas,
 };
 
 // Typed window interop contract. `native` is the operating-system handle

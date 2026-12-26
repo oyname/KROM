@@ -1,0 +1,182 @@
+// The same KROM draw path runs in a Win32 swapchain and a WebGPU canvas.
+// Run the native test from bin/ where the two generated WGSL files live.
+#include "addons/webgpu/Context.hpp"
+#include "renderer/IDevice.hpp"
+#include <fstream>
+#include <cstdio>
+#ifdef __EMSCRIPTEN__
+#include <emscripten/html5.h>
+#include <emscripten.h>
+#else
+#include <windows.h>
+#endif
+
+namespace
+{
+using namespace engine;
+using namespace engine::renderer;
+struct Vertex
+{
+    float x, y, z;
+    float u, v;
+    float color[4];
+    float normal[3] = {0, 0, 1};
+    float material[2] = {-1, 0};
+};
+
+static constexpr Vertex vertices[] = {
+    {-.9f, -.5f, .8f, 0, 1, {1, .5f, .3f, .85f}}, {.4f, -.5f, .8f, 1, 1, {1, .5f, .3f, .85f}},
+    {-.9f, .8f, .8f, 0, 0, {1, .5f, .3f, .85f}},  {.4f, .8f, .8f, 1, 0, {1, .5f, .3f, .85f}},
+    {-.4f, -.8f, .3f, 0, 1, {.3f, .8f, 1, 1}},    {.9f, -.8f, .3f, 1, 1, {.3f, .8f, 1, 1}},
+    {-.4f, .5f, .3f, 0, 0, {.3f, .8f, 1, 1}},     {.9f, .5f, .3f, 1, 0, {.3f, .8f, 1, 1}}};
+struct Probe
+{
+    std::unique_ptr<IDevice> device;
+    std::unique_ptr<ISwapchain> surface;
+    std::unique_ptr<IFence> fence;
+    PipelineHandle pipeline;
+    BufferHandle vb, ib, uniforms;
+    TextureHandle texture;
+    uint32_t sampler{}, frame{};
+    template <class T> BufferHandle Upload(const T &value, BufferType type)
+    {
+        BufferDesc d{};
+        d.byteSize = sizeof(value);
+        d.type = type;
+        auto h = device->CreateBuffer(d);
+        if (!device->UploadBufferData(h, &value, sizeof(value)))
+            return {};
+        return h;
+    }
+    bool Start()
+    {
+        DeviceFactory::Registry registry;
+        device = registry.Create(DeviceFactory::BackendType::WebGPU);
+        if (!device || !device->Initialize({}))
+            return false;
+        surface = device->CreateSwapchain({});
+        fence = device->CreateFence();
+        const uint32_t indices[] = {0, 1, 2, 2, 1, 3, 4, 5, 6, 6, 5, 7};
+        vb = Upload(vertices, BufferType::Vertex);
+        ib = Upload(indices, BufferType::Index);
+        const math::Mat4 identity[2] = {math::Mat4::Identity(), {}};
+        uniforms = Upload(identity, BufferType::Constant);
+        TextureDesc td{};
+        td.width = td.height = 2;
+        texture = device->CreateTexture(td);
+        uint32_t pixels[] = {0xffffffff, 0xff2070ff, 0xffffbf30, 0xff141414};
+        device->UploadTextureData(texture, pixels, sizeof(pixels));
+        SamplerDesc sd{};
+        sd.magFilter = sd.minFilter = FilterMode::Nearest;
+        sampler = device->CreateSampler(sd);
+        PipelineDesc pd{};
+        for (auto stage : {ShaderStageMask::Vertex, ShaderStageMask::Fragment})
+        {
+            const auto *path = stage == ShaderStageMask::Vertex ? "web_forward.vs.wgsl" : "web_forward.ps.wgsl";
+            std::ifstream in(path);
+            if (!in)
+                return false;
+            std::string source{std::istreambuf_iterator<char>(in), {}};
+            pd.shaderStages.push_back({device->CreateShaderFromSource(source, stage), stage});
+        }
+        pd.vertexLayout.bindings = {{0, sizeof(Vertex)}};
+        pd.vertexLayout.attributes = {{VertexSemantic::Position, Format::RGB32_FLOAT, 0, offsetof(Vertex, x)},
+                                      {VertexSemantic::TexCoord0, Format::RG32_FLOAT, 0, offsetof(Vertex, u)},
+                                      {VertexSemantic::Normal, Format::RGB32_FLOAT, 0, offsetof(Vertex, normal)},
+                                      {VertexSemantic::TexCoord1, Format::RG32_FLOAT, 0, offsetof(Vertex, material)},
+                                      {VertexSemantic::Color0, Format::RGBA32_FLOAT, 0, offsetof(Vertex, color)}};
+        pd.colorFormat = surface->GetBackbufferFormat();
+        pd.blendStates[0].blendEnable = true;
+        pd.blendStates[0].srcBlend = BlendFactor::SrcAlpha;
+        pd.blendStates[0].dstBlend = BlendFactor::InvSrcAlpha;
+        pipeline = device->CreatePipeline(pd);
+        return pipeline && uniforms && ib && vb;
+    }
+    bool Draw(uint32_t w, uint32_t h)
+    {
+        auto &ctx = kromgpu::Get();
+        ctx.instance.ProcessEvents();
+        if (ctx.failed)
+            return false;
+        if (!ctx.ready)
+            return true;
+        if (!device && !Start())
+        {
+            ctx.Error("KROM WebGPU startup failed", {});
+            return false;
+        }
+        if (!w || !h || frame >= fence->GetValue() + 2)
+            return true;
+        if (w != surface->GetWidth() || h != surface->GetHeight())
+            surface->Resize(w, h);
+        if (!surface->AcquireForFrame())
+            return !surface->NeedsRecreate();
+        device->BeginFrame();
+        auto cmd = device->CreateCommandList();
+        cmd->Begin();
+        cmd->BeginRenderPass({});
+        cmd->SetPipeline(pipeline);
+        cmd->SetVertexBuffer(0, vb);
+        cmd->SetIndexBuffer(ib);
+        cmd->SetConstantBuffer(0, uniforms, ShaderStageMask::Vertex | ShaderStageMask::Fragment);
+        cmd->SetShaderResource(0, texture, ShaderStageMask::Fragment);
+        cmd->SetSampler(0, sampler, ShaderStageMask::Fragment);
+        cmd->DrawIndexed(6);
+        cmd->DrawIndexed(6, 1, 6);
+        cmd->EndRenderPass();
+        cmd->End();
+        cmd->Submit();
+        fence->Signal(++frame);
+        surface->Present(true);
+        device->EndFrame();
+        if (frame == 1)
+            std::puts("KROM: submitted indexed WebGPU quads");
+        return device->GetDrawCallCount() == 2;
+    }
+};
+} // namespace
+int main(int argc, char **argv)
+{
+    static Probe probe;
+#ifdef __EMSCRIPTEN__
+    // clang-format off
+    EM_ASM({ document.querySelector("#status").textContent=String() });
+    // clang-format on
+    kromgpu::Get().Start(nullptr);
+    emscripten_request_animation_frame_loop(
+        [](double, void *) {
+            // clang-format off
+        int w=EM_ASM_INT({return innerWidth}),h=EM_ASM_INT({return innerHeight});
+            // clang-format on
+            if (w != int(kromgpu::Get().width) || h != int(kromgpu::Get().height))
+                emscripten_set_canvas_element_size("#canvas", w, h);
+            return probe.Draw(w, h);
+        },
+        nullptr);
+#else
+    bool test = argc > 1 && std::string_view(argv[1]) == "--test";
+    HWND win = CreateWindowW(L"STATIC", L"KROM WebGPU", WS_OVERLAPPEDWINDOW | (test ? 0 : WS_VISIBLE), CW_USEDEFAULT,
+                             CW_USEDEFAULT, 960, 540, nullptr, nullptr, GetModuleHandle(nullptr), nullptr);
+    if (!win)
+        return 1;
+    auto &ctx = kromgpu::Get();
+    ctx.Start(win);
+    const auto start = GetTickCount64();
+    while (IsWindow(win))
+    {
+        MSG msg{};
+        while (PeekMessage(&msg, nullptr, 0, 0, PM_REMOVE))
+            DispatchMessage(&msg);
+        RECT r{};
+        GetClientRect(win, &r);
+        if (!probe.Draw(test ? 640 + probe.frame % 21 : r.right, test ? 400 : r.bottom))
+            return 2;
+        if (test && probe.fence && probe.fence->GetValue() >= 21)
+            return 0;
+        if (test && GetTickCount64() - start > 30000)
+            return 3;
+        Sleep(5);
+    }
+#endif
+    return 0;
+}

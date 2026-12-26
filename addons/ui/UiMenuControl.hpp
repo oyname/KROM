@@ -8,6 +8,9 @@
 // =============================================================================
 #include "addons/ui/UiSystem.hpp"
 #include "platform/IInput.hpp"
+#ifdef __EMSCRIPTEN__
+#include "platform/ITouchInput.hpp"
+#endif
 
 #include <array>
 #include <cstdint>
@@ -94,9 +97,20 @@ private:
     static constexpr size_t kPadButtons = static_cast<size_t>(platform::GamepadButton::Count);
 
     class GameInputView final : public platform::IInput
+#ifdef __EMSCRIPTEN__
+                              , public platform::ITouchInput
+#endif
     {
     public:
         explicit GameInputView(const UiMenuControl& owner) : m_owner(owner) {}
+#ifdef __EMSCRIPTEN__
+        std::span<const platform::TouchPoint> Contacts() const override
+        {
+            if (!Passes(platform::MouseButton::Left))
+                return {};
+            return platform::ActiveTouches(m_owner.m_source);
+        }
+#endif
         // Events come in at the source.
         void BeginFrame() override {}
         void OnKeyEvent(const platform::InputKeyEvent&) override {}

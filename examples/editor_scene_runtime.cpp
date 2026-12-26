@@ -59,7 +59,9 @@ struct SceneLaunchConfig
 
 int SelectBackend() noexcept
 {
-#if defined(KROM_APP_BACKEND_DX11)
+#if defined(KROM_APP_BACKEND_WEBGPU)
+    return Krom::Renderer::WebGPU;
+#elif defined(KROM_APP_BACKEND_DX11)
     return Krom::Renderer::DX11;
 #elif defined(KROM_APP_BACKEND_VULKAN)
     return Krom::Renderer::Vulkan;
@@ -247,6 +249,8 @@ int main(int argc, char** argv)
         if (Krom::KeyHit(Krom::Key::Escape))
             Krom::Quit();
     });
+#ifndef KROM_APP_USE_WEB_PLATFORM
     Krom::Shutdown();
+#endif
     return result;
 }
