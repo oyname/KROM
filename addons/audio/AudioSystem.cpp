@@ -7,6 +7,9 @@
 #include "ecs/Components.hpp"
 
 #include "miniaudio.h"
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 
 #include <algorithm>
 #include <string>
@@ -130,6 +133,12 @@ bool AudioSystem::Initialize(const AudioSettings& settings)
     if (impl.initialized)
         return true;
 
+#ifdef __EMSCRIPTEN__
+    // GameSimulation retries on subsequent frames. Wait for a browser gesture
+    // before allocating an AudioContext or beginning playback of scene sources.
+    if (!settings.noDevice && !EM_ASM_INT({return !navigator.userActivation || navigator.userActivation.hasBeenActive;}))
+        return false;
+#endif
     ma_engine_config config = ma_engine_config_init();
     if (settings.noDevice)
     {

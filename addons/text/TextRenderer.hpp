@@ -103,6 +103,11 @@ public:
 
     void Clear() noexcept;
     [[nodiscard]] uint32_t PendingVertexCount() const noexcept;
+#ifdef __EMSCRIPTEN__
+    // On the single browser thread, submission follows the last Draw of the frame.
+    [[nodiscard]] const std::vector<TextVertex>& PendingVertices() const noexcept { return m_vertices; }
+    bool ConsumeAtlasChange() noexcept { const bool changed = m_atlasDirty; m_atlasDirty = false; return changed; }
+#endif
 
     // Vor dem Rendern aufrufen (ausserhalb eines Render-Passes): legt Atlas,
     // Pipeline und Vertexbuffer fuer den anstehenden Text an.

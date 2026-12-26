@@ -7622,6 +7622,44 @@ static void TestShadowExtractionSkipsDirectionalWithoutVisibleReceiver(test::Tes
 // ==========================================================================
 // RenderSystem + headless window - geschlossener Laufzeit-Loop
 // ==========================================================================
+static void TestRenderSystemStopsOnDeviceLoss(test::TestContext& ctx)
+{
+    class LostAtFrameEnd final : public renderer::null_backend::NullDevice
+    {
+    public:
+        void EndFrame() override { NullDevice::EndFrame(); ++ends; }
+        bool IsDeviceLost() const noexcept override { return ends != 0u; }
+        unsigned ends = 0u;
+    };
+
+    // RenderSystem copies the device catalog at construction. Keep the
+    // synthetic backend local to this instance and leave Null untouched.
+    constexpr auto backend = static_cast<DeviceFactory::BackendType>(-1);
+    DeviceFactory::RegisterBackend(backend, []() -> std::unique_ptr<IDevice> {
+        return std::make_unique<LostAtFrameEnd>();
+    });
+    renderer::RenderSystem system;
+    DeviceFactory::UnregisterBackend(backend);
+    RegisterRendererTestComponents();
+    auto components = CreateRendererTestRegistry();
+    ecs::World world(components);
+    MaterialSystem materials;
+    platform::FixedTiming timing(1.0 / 60.0);
+    auto window = platform::CreateHeadlessWindow();
+    CHECK(ctx, window->Create({.width=320u, .height=180u, .title="Device loss"}));
+    CHECK(ctx, system.RegisterFeature(engine::addons::mesh_renderer::CreateMeshRendererFeature()));
+    CHECK(ctx, system.RegisterFeature(engine::addons::lighting::CreateLightingFeature()));
+    CHECK(ctx, system.RegisterFeature(engine::renderer::addons::forward::CreateForwardFeature()));
+    CHECK(ctx, system.Initialize(backend, *window, {}, nullptr, {}));
+    timing.BeginFrame();
+    CHECK(ctx, !system.RenderFrame(world, materials, {}, timing));
+    CHECK(ctx, !system.RenderFrame(world, materials, {}, timing));
+    if (system.GetDevice())
+        CHECK_EQ(ctx, static_cast<LostAtFrameEnd*>(system.GetDevice())->ends, 1u);
+    system.Shutdown();
+    window->Destroy();
+}
+
 static void TestRenderSystemLoop(test::TestContext& ctx)
 {
     RegisterRendererTestComponents();
@@ -11693,6 +11731,7 @@ int RunRendererTests()
         .Add("GPU resource runtime uploads meshlets once per submesh", TestGpuResourceRuntimeUploadsMeshletsOncePerSubmesh)
         .Add("GPU resource runtime reuploads reimported mesh", TestGpuResourceRuntimeReuploadsReimportedMesh)
         .Add("RenderSystem closed loop",   TestRenderSystemLoop)
+        .Add("RenderSystem stops submitting on device loss", TestRenderSystemStopsOnDeviceLoss)
         .Add("DeviceFactory registration", TestDeviceFactoryRegistration)
         .Add("ShaderRuntime end-to-end", TestShaderRuntimeEndToEnd)
         .Add("ShaderRuntime validation", TestShaderRuntimeValidation)

@@ -2,6 +2,7 @@
 // ImGui-Anzeige fuer 40 s. Kein plattformspezifischer UI-Code.
 #include "addons/surface_cache/SurfaceCacheFeature.hpp"
 #include "app/KromEditorApp.hpp"
+#include "../projects/WebGallery/Assets/Scripts/GalleryPath.hpp"
 #include <map>
 #include <numeric>
 #include "app/editor/EnginePaths.hpp"
@@ -57,6 +58,12 @@ using renderer::addons::editor::Translate;
 
 struct EditorLoadingSmokeTest final : IAppScene
 {
+    bool webExport = false;
+    std::string switchProject;
+    int switches = 0;
+    bool webPreview = false;
+    bool webQuality = false;
+    bool webStarted = false;
     bool sdkFlow = false;
     int sdkStep = 0;
     int sdkPlayFrames = 0;
@@ -2549,6 +2556,69 @@ struct EditorLoadingSmokeTest final : IAppScene
         return true;
     }
 
+    std::filesystem::path galleryDir;
+    std::ofstream galleryLog, galleryPixels;
+    int galleryFrame = -30;
+    bool UpdateGallery(AppSceneContext& context)
+    {
+        auto& ui = *app.m_editorFrameCtx;
+        ui.gameViewVisible = true;
+        ui.gameViewRequestWidth = 960;
+        ui.gameViewRequestHeight = 540;
+        ui.sceneViewVisible = false;
+        ui.sceneViewRequestWidth = ui.sceneViewRequestHeight = 0;
+        auto& render = context.renderLoop.GetRenderSystem();
+        const auto fail = [&](const char* reason) {
+            Check(false, reason);
+            context.renderLoop.GetWindow()->RequestClose();
+            return true;
+        };
+        if (WaitForSceneShaders(context)) return true;
+        if (render.GetShaderRuntime().HasPendingShaderCompiles())
+            return fail("gallery shaders changed during recording");
+
+        auto* camera = app.m_world->Get<TransformComponent>(FindPlayUiEntity("Camera"));
+        auto* cube = app.m_world->Get<TransformComponent>(FindPlayUiEntity("Cube"));
+        if (!camera || !cube) return fail("gallery camera and cube available");
+        // Read the previous completed game view before advancing the path.
+        if (galleryFrame > 0)
+        {
+            auto* device = render.GetDevice();
+            std::vector<uint8_t> pixels;
+            uint32_t w = 0, h = 0;
+            if (!device->ReadTexturePixels(device->GetRenderTargetColorTexture(app.m_gameView.rt), pixels, w, h)
+                || w != 960 || h != 540 || pixels.size() != w * h * 4u)
+                return fail("gallery game view readback at 960x540");
+            if (galleryFrame == 1)
+            {
+                galleryLog.open(galleryDir / "frames.csv");
+                galleryLog << "frame,time_ms,camera_x,cube_x,draws,render_frame,shadow_views,shadow_cached,shadow_draws,shadow_static,shadow_culled,ssr,gi\n";
+                galleryPixels.open(galleryDir / "960x540.rgba", std::ios::binary);
+            }
+            const auto time = std::chrono::steady_clock::now() - shaderWaitStart;
+            const auto& stats = render.GetStats();
+            const auto& shadow = stats.shadowPass;
+            galleryLog << galleryFrame - 1 << ',' << std::chrono::duration_cast<std::chrono::milliseconds>(time).count()
+                       << ',' << camera->localPosition.x << ',' << cube->localPosition.x
+                       << ',' << stats.opaqueCpu.draws << ',' << stats.frameIndex
+                       << ',' << shadow.views << ',' << shadow.cachedViews << ',' << shadow.drawn
+                       << ',' << shadow.staticDrawn << ',' << shadow.culled << ',' << ui.state.ssrEnabled
+                       << ',' << ui.state.surfaceCacheEnabled << '\n';
+            galleryPixels.write(reinterpret_cast<const char*>(pixels.data()), pixels.size());
+            if (!galleryLog || !galleryPixels) return fail("write gallery output");
+            if (galleryFrame == gallery::frames)
+            {
+                context.renderLoop.GetWindow()->RequestClose();
+                return true;
+            }
+        }
+        camera->localPosition.x = gallery::CameraX(galleryFrame);
+        cube->localPosition.x = gallery::CubeX(galleryFrame);
+        camera->dirty = cube->dirty = true;
+        ++galleryFrame;
+        return true;
+    }
+
     bool UpdateGtaoMotion(AppSceneContext& context)
     {
         auto& state = app.m_editorFrameCtx->state;
@@ -3768,6 +3838,54 @@ struct EditorLoadingSmokeTest final : IAppScene
     bool Update(AppSceneContext& context, float) override
     {
         if (sdkFlow) return UpdateSdkFlow(context);
+        if (!switchProject.empty())
+        {
+            if (++frames > 12000) Check(false, "project switch timeout");
+            // Only opt in on scratch projects. Entering Play saves the scene.
+            if (readyFrames == 15 && switches < 10 && !app.m_playActive &&
+                std::getenv("KROM_TEST_SWITCH_PLAY"))
+                Check(app.BeginEditorPlay(), "enter play before switching project");
+            if (failures) context.renderLoop.GetWindow()->RequestClose();
+            return true;
+        }
+        if (webExport)
+        {
+            if (app.m_runtimeBuildJob || app.m_editorFrameCtx->sceneLoadActive) return true;
+            if (!webStarted)
+            {
+                // First DX11 launch can spend minutes populating the shader cache.
+                // A 2D project need not submit any opaque geometry.
+                if (context.renderLoop.GetRenderSystem().GetShaderRuntime().HasPendingShaderCompiles())
+                {
+                    readyFrames = 0;
+                    return true;
+                }
+                if (++readyFrames < 5) return true;
+                webStarted = true;
+                app.m_editorFrameCtx->webQuality = webQuality;
+                if (webQuality) app.m_editorFrameCtx->webEffects = 15;
+                Check(app.m_editorFrameCtx->exportWeb && app.m_editorFrameCtx->exportWeb(webPreview),
+                      "start WebGPU export through editor build job");
+                if (!failures) return true;
+            }
+            const auto dir = app.m_projectRoot / "Build" / (webPreview ? "WebPreview" : "Web");
+            std::printf("Web export status: %s\n", app.m_editorFrameCtx->lastFileMessage.c_str());
+            Check(PathFromUtf8(app.m_editorFrameCtx->lastFileMessage) == dir, "editor completed WebGPU build");
+            for (const char* file : {"index.html", "krom.js", "krom.wasm", "krom.data", "manifest.json"})
+                Check(std::filesystem::is_regular_file(dir / file), file);
+            if (webQuality)
+            {
+                std::ifstream input(dir / "index.html");
+                std::string html{std::istreambuf_iterator<char>(input),{}};
+                Check(html.find("kromWebProfile:15,") != std::string::npos, "quality selection embedded in player");
+                std::ifstream manifest(dir / "manifest.json");
+                std::string json{std::istreambuf_iterator<char>(manifest),{}};
+                Check(json.find("\"profile\": \"WebGPU quality\"") != std::string::npos &&
+                      json.find("\"effects\": 15") != std::string::npos,"quality mask in manifest");
+            }
+            context.renderLoop.GetWindow()->RequestClose();
+            return true;
+        }
         ++frames; // AppScene-Update ruht waehrend des Lade-Jobs.
         if (!autoExposureCaptures.empty())
             return UpdateAutoExposure(context);
@@ -3954,6 +4072,7 @@ struct EditorLoadingSmokeTest final : IAppScene
             return UpdateGiBench(context);
         if (!perfProject.empty())
         {
+            if (!galleryDir.empty()) return UpdateGallery(context);
             const bool verifyScene = !gtaoCaptureDir.empty() || std::getenv("KROM_PERF_COMPARE_GTAO");
             if (verifyScene && WaitForSceneShaders(context))
                 return true;
@@ -4081,6 +4200,39 @@ struct EditorLoadingSmokeTest final : IAppScene
                 ImGui::LoadIniSettingsFromDisk(ini);
             app.m_renderLoop.SetPreRenderCallback([this](float) {
                 auto& ctx = *app.m_editorFrameCtx;
+                if (!switchProject.empty())
+                {
+                    if (ctx.sceneLoadActive || !ctx.state.pendingStartProjectFile.empty() ||
+                        app.m_renderLoop.GetRenderSystem().GetShaderRuntime().HasPendingShaderCompiles())
+                    {
+                        readyFrames = 0;
+                        return;
+                    }
+                    if (++readyFrames < 40) return;
+                    readyFrames = 0;
+                    const auto& expected = switches % 2 ? switchProject : perfProject;
+                    Check(std::filesystem::equivalent(app.m_projectRoot, PathFromUtf8(expected).parent_path()),
+                          "expected project active after rendered frames");
+                    Check(std::none_of(ctx.state.consoleLogs.begin(), ctx.state.consoleLogs.end(), [](const auto& entry) {
+                        return entry.level >= LogLevel::Error && entry.message.find("Vulkan") != std::string::npos;
+                    }), "no Vulkan errors while switching");
+                    std::printf("Switch %d: %s\n", switches, app.m_currentSceneName.c_str());
+                    std::fflush(stdout);
+                    if (switches == 10 || failures)
+                    {
+                        Check(!app.m_playActive, "project switch stopped play");
+                        app.m_renderLoop.GetWindow()->RequestClose();
+                    }
+                    else
+                    {
+                        const auto previousRoot = app.m_projectRoot;
+                        ++switches;
+                        Check(ctx.loadProject(switches % 2 ? switchProject : perfProject), "switch project through editor");
+                        Check(previousRoot == app.m_projectRoot && !ctx.state.pendingStartProjectFile.empty(),
+                              "project teardown deferred until frame submission");
+                    }
+                    return;
+                }
                 if (toolbarLogo && !ctx.sceneLoadActive && frames >= 2)
                 {
                     const auto* toolbar = ImGui::FindWindowByName("##editorToolbar");
@@ -4141,6 +4293,7 @@ struct EditorLoadingSmokeTest final : IAppScene
                 Check(app.SaveProjectFile(false), "save external project with test renderer");
             }
             if (failures == 0) Check(app.Run(*this) == 0, "editor loop completed without crash");
+            if (!switchProject.empty()) Check(switches == 10 && !readyFrames, "ten project switches completed");
         }
         app.Shutdown();
         bool selectionRestored = true;
@@ -4339,6 +4492,12 @@ int main(int argc, char** argv)
         test.materialPreviewCaptures = engine::PathFromUtf8(argv[2]);
         std::filesystem::create_directories(test.materialPreviewCaptures);
     }
+    if (argc > 3 && std::string_view(argv[1]) == "--gallery")
+    {
+        test.perfProject = argv[2];
+        test.galleryDir = engine::PathFromUtf8(argv[3]);
+        std::filesystem::create_directories(test.galleryDir);
+    }
     if (argc > 3 && std::string_view(argv[1]) == "--gtao-motion")
     {
         test.perfProject = argv[2];
@@ -4359,6 +4518,19 @@ int main(int argc, char** argv)
         test.externalScriptProject = std::string_view(argv[1]) != "--script-reload";
         test.externalExportOnly = std::string_view(argv[1]) == "--external-export-only";
         test.externalProjectExport = std::string_view(argv[1]) == "--external-project-export" || test.externalExportOnly;
+    }
+    if ((argc == 3 || (argc == 4 && std::string_view(argv[3]) == "--quality")) &&
+        (std::string_view(argv[1]) == "--web-export" || std::string_view(argv[1]) == "--web-preview"))
+    {
+        test.webExport = true;
+        test.webQuality = argc == 4;
+        test.webPreview = std::string_view(argv[1]) == "--web-preview";
+        test.perfProject = argv[2];
+    }
+    if (argc == 4 && std::string_view(argv[1]) == "--switch-projects")
+    {
+        test.perfProject = argv[2];
+        test.switchProject = argv[3];
     }
     test.visualProgress = argc == 1 || std::string_view(argv[1]) == "--visual-progress";
     // The GI bench edits the scene (dragons, moved and removed meshes) and the

@@ -19,6 +19,7 @@ const char* BackendName(DeviceFactory::BackendType backend)
     case DeviceFactory::BackendType::DirectX11: return "DirectX11";
     case DeviceFactory::BackendType::DirectX12: return "DirectX12";
     case DeviceFactory::BackendType::Vulkan:    return "Vulkan";
+    case DeviceFactory::BackendType::WebGPU: return "WebGPU";
     default:                                    return "Unknown";
     }
 }

@@ -1,0 +1,101 @@
+"""Run WebGallery captures in isolated desktop editor profiles. One GB per capture."""
+import argparse
+import csv
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def capture(binary_dir, folder, backend, mask, cache=None, ibl=False):
+    target = folder / f"{backend}-{mask:03b}"
+    target.mkdir(parents=True, exist_ok=False)
+    project = target / "WebGallery"
+    shutil.copytree(ROOT / "projects/WebGallery", project,
+                    ignore=shutil.ignore_patterns("generated", "editor", "shader-bin"))
+    if cache:
+        shutil.copytree(cache / f"{backend}-111/WebGallery/shader-bin", project / "shader-bin")
+    scene = project / "Assets/Scenes/Gallery.json"
+    data = json.loads(scene.read_text(encoding="utf-8"))
+    if ibl:
+        sky = Path("Textures/sky2.hdr")
+        (project / "Assets/Textures").mkdir(exist_ok=True)
+        shutil.copy2(ROOT / "projects/DemoProject/Assets" / sky, project / "Assets" / sky)
+        data["environment"] = dict(texturePath=sky.as_posix(), enableIBL=True, showSkybox=False,
+                                   removeSunFromLighting=True, exposureEv=0, exposureMode="fixed",
+                                   iblIntensity=1, ambientIntensity=1, ambientColor=[.06, .06, .08])
+    sun, = [c for obj in data["entities"] for c in obj["components"] if c["type"] == "LightComponent"]
+    sun["castShadows"] = sun["shadowEnabled"] = bool(mask & 1)
+    scene.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    config = project / "krom-project.json"
+    settings = json.loads(config.read_text(encoding="utf-8"))
+    settings["settings"].setdefault("rendering", {}).update(
+        msaaSamples=1, postAA="off", gtaoEnabled=False, bloomEnabled=False,
+        contactShadowsEnabled=False, ssrEnabled=bool(mask & 2), ssrRayTraced=False,
+        giEnabled=bool(mask & 4), giGather="cascades", giFarShadows=False,
+        shadowSunResolution=2048)
+    config.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    record(binary_dir, target, backend, config, mask, bool(cache), ibl)
+
+
+def record(binary_dir, target, backend, config, mask, warm_cache, ibl, room=False):
+    exe = binary_dir / ("krom_editor_loading_tests" + ("_dx11" if backend == "dx11" else "") + ".exe")
+    env = dict(os.environ, LOCALAPPDATA=str(target / "local"))
+    # Adaptive VSync may recreate the Vulkan swapchain under readback load.
+    # That skips rendering for one update, duplicating the previous game texture.
+    profile = target / "local/KROM"
+    profile.mkdir(parents=True)
+    (profile / "editor-preferences.json").write_text('{"presentMode":2}', encoding="utf-8")
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    print(target, flush=True)
+    metadata = dict(revision=revision, backend=backend, mask=f"{mask:03b}", started=time.time(),
+                    warm_cache=warm_cache, ibl=ibl, room=room,
+                    executable_mtime=exe.stat().st_mtime, format="960x540 RGBA8")
+    with (target / "capture.log").open("wb") as log:
+        subprocess.run([exe, "--gallery", config, target], env=env, cwd=binary_dir,
+                       stdout=log, stderr=subprocess.STDOUT, check=True, timeout=600)
+    with (target / "frames.csv").open() as stream:
+        rows = list(csv.DictReader(stream))
+    if len(rows) != 480 or (target / "960x540.rgba").stat().st_size != 480*960*540*4:
+        raise ValueError(f"{target}: incomplete recording")
+    for i, row in enumerate(rows):
+        if (int(row["frame"]) != i or int(row["draws"]) <= 0
+                or (not room and int(row["draws"]) != 7)
+                or (not room and int(row["shadow_views"]) != (3 if mask & 1 else 0))
+                or (room and int(row["shadow_views"]) == 0)
+                or int(row["render_frame"]) != int(rows[0]["render_frame"]) + i
+                or int(row["ssr"]) != bool(mask & 2) or int(row["gi"]) != bool(mask & 4)
+                or abs(float(row["camera_x"]) - 0.005 * min(120, max(0, i-119))) > 1e-5
+                or abs(float(row["cube_x"]) + .75 - .0125 * max(0, i-359)) > 1e-5):
+            raise ValueError(f"{target}: unexpected frame {row}")
+    metadata["ended"] = time.time()
+    (target / "capture.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("folder", type=Path)
+    parser.add_argument("--bin", type=Path, default=ROOT / "out/desktop/bin")
+    parser.add_argument("--cache", type=Path, help="Reuse shader caches from a previous mask 7 run")
+    parser.add_argument("--room", type=Path, help="Capture an isolated prepare_room_gallery.py project")
+    parser.add_argument("--ibl", action="store_true", help="Enable DemoProject sky2 lighting for SSR tests")
+    parser.add_argument("--masks", nargs="+", type=int, choices=range(8), default=range(8),
+                        help="sum of shadows=1, SSR=2, GI=4")
+    args = parser.parse_args()
+    if args.room:
+        if args.ibl or args.cache or args.masks != range(8):
+            parser.error("--room uses the prepared project's lighting and a fresh shader cache")
+        for api in ("vulkan", "dx11"):
+            target = args.folder.resolve() / f"room-{api}"
+            target.mkdir(parents=True, exist_ok=False)
+            project = target / "RoomGallery"
+            shutil.copytree(args.room, project, ignore=shutil.ignore_patterns("editor", "shader-bin", "Build"))
+            record(args.bin.resolve(), target, api, project / "krom-project.json", 7, False, True, room=True)
+        raise SystemExit(0)
+    for value in args.masks:
+        for api in ("vulkan", "dx11"):
+            capture(args.bin.resolve(), args.folder.resolve(), api, value, args.cache, args.ibl)

@@ -2215,6 +2215,8 @@ void VulkanCommandList::Submit(const CommandSubmissionDesc& submission)
     m_lastSubmittedFenceValue = 0u;
     if (m_recording)
         End();
+    if (m_device->IsDeviceLost())
+        return;
 
     if (!m_device->CanSubmitQueueFrame(m_queueType, this))
     {
@@ -2323,7 +2325,9 @@ void VulkanCommandList::Submit(const CommandSubmissionDesc& submission)
     if (submitFence != VK_NULL_HANDLE)
         vkResetFences(m_device->GetVkDevice(), 1u, &submitFence);
 
-    const VkResult result = vkQueueSubmit(submitQueue, 1u, &submit, submitFence);
+    if (m_device->IsDeviceLost())
+        return;
+    const VkResult result = m_device->TrackResult(vkQueueSubmit(submitQueue, 1u, &submit, submitFence));
     if (result != VK_SUCCESS)
     {
         if (m_device)

@@ -80,7 +80,10 @@
 extern "C" void KromRegisterGameScripts(engine::script::ScriptRegistry& registry);
 #endif
 
-#if defined(KROM_APP_USE_WIN32_PLATFORM)
+#if defined(KROM_APP_USE_WEB_PLATFORM)
+#include "src/platform/web/WebPlatform.hpp"
+#include "addons/webgpu/Scene.hpp"
+#elif defined(KROM_APP_USE_WIN32_PLATFORM)
 #include "platform/Win32Platform.hpp"
 #elif defined(KROM_APP_USE_GLFW_PLATFORM)
 #include "platform/GLFWPlatform.hpp"
@@ -284,6 +287,7 @@ engine::renderer::DeviceFactory::BackendType ToBackend(int backend) noexcept
     using BackendType = engine::renderer::DeviceFactory::BackendType;
     switch (backend)
     {
+    case Renderer::WebGPU: return BackendType::WebGPU;
     case Renderer::DX11: return BackendType::DirectX11;
     case Renderer::DX12: return BackendType::DirectX12;
     case Renderer::Vulkan: return BackendType::Vulkan;
@@ -298,6 +302,7 @@ const char* BackendName(engine::renderer::DeviceFactory::BackendType backend) no
     {
     case BackendType::DirectX11: return "DirectX11";
     case BackendType::DirectX12: return "DirectX12";
+    case BackendType::WebGPU: return "WebGPU";
     case BackendType::Vulkan: return "Vulkan";
     default: return "Unknown";
     }
@@ -470,7 +475,9 @@ internal::WarmupContext MakeWarmupContext(State& state)
 
 bool InitializePlatform(State& state)
 {
-#if defined(KROM_APP_USE_WIN32_PLATFORM)
+#if defined(KROM_APP_USE_WEB_PLATFORM)
+    state.platform = std::make_unique<engine::platform::WebPlatform>();
+#elif defined(KROM_APP_USE_WIN32_PLATFORM)
     state.platform = std::make_unique<engine::platform::win32::Win32Platform>();
 #elif defined(KROM_APP_USE_GLFW_PLATFORM)
     state.platform = std::make_unique<engine::platform::GLFWPlatform>();
@@ -577,10 +584,12 @@ bool EnsureInitialized()
         engine::Debug::LogError("krom.h: platform initialization failed");
         return false;
     }
+#ifndef KROM_APP_USE_WEB_PLATFORM
     if (!internal::RegisterEngineFeatures(MakeEngineSetupContext(state)))
         return false;
     // The pool starts before its first user and is handed to the renderer.
     state.jobSystem.Initialize();
+#endif
     state.renderLoop.GetRenderSystem().SetJobSystem(&state.jobSystem);
     if (!InitializeRenderLoop(state))
     {
@@ -589,10 +598,12 @@ bool EnsureInitialized()
     }
     if (!InitializeAssetPipeline(state))
         return false;
+#ifndef KROM_APP_USE_WEB_PLATFORM
     if (!internal::InitializeTonemapMaterial(MakeMaterialContext(state), state.assetRoot,
                                              state.renderLoop.GetRenderSystem(), state.materialSystem))
         return false;
 
+#endif
     state.initialized = true;
     state.running = true;
     return true;
@@ -737,7 +748,9 @@ bool EditorLiveStateEnabled()
 
 int DefaultRenderer() noexcept
 {
-#if defined(KROM_APP_BACKEND_DX11)
+#if defined(KROM_APP_USE_WEB_PLATFORM)
+    return Renderer::WebGPU;
+#elif defined(KROM_APP_BACKEND_DX11)
     return Renderer::DX11;
 #elif defined(KROM_APP_BACKEND_VULKAN)
     return Renderer::Vulkan;
@@ -752,6 +765,7 @@ const char* RendererName(int backend) noexcept
     {
     case Renderer::DX11: return "DX11";
     case Renderer::DX12: return "DX12";
+    case Renderer::WebGPU: return "WebGPU";
     case Renderer::Vulkan: return "Vulkan";
     default: return "Unknown";
     }
@@ -1437,8 +1451,10 @@ int Run()
     // (they cost nothing without SkinComponent/AnimationPlayerComponent).
     EnsureAnimationSystems(state);
 
-    while (!state.renderLoop.ShouldExit())
+    auto step = []() -> int
     {
+        State& state = Get();
+        if (state.renderLoop.ShouldExit()) return 1;
         engine::platform::IWindow* window = state.renderLoop.GetWindow();
         engine::platform::IInput* input = state.renderLoop.GetInput();
         if (!state.platform || !window || !input)
@@ -1461,7 +1477,7 @@ int Run()
         if (windowState.quitRequested || window->ShouldClose())
         {
             state.timing.EndFrame();
-            break;
+            return 1;
         }
 
         // Spielzeit: alles Gameplay (Tick, Systeme, Scripts, Physik, Animation)
@@ -1469,7 +1485,12 @@ int Run()
         // BeginFrame leert auch den Bildschirmtext des letzten Frames.
         engine::gameplay::GameSimulation& game = state.game;
         game.SetAudioDevice(state.config.audioDevice);
-        const float unscaledDeltaSeconds = state.timing.GetDeltaSecondsF();
+        const float unscaledDeltaSeconds =
+#ifdef KROM_APP_USE_WEB_PLATFORM
+            std::min(state.timing.GetDeltaSecondsF(), 0.1f);
+#else
+            state.timing.GetDeltaSecondsF();
+#endif
 
         // Bildschirmtext auf den aktuellen Backbuffer einstellen.
         {
@@ -1598,6 +1619,13 @@ int Run()
             return -3;
         }
 
+#ifdef KROM_APP_USE_WEB_PLATFORM
+        auto& rs = state.renderLoop.GetRenderSystem();
+        if (!kromgpu::DrawScene(*rs.GetDevice(), *rs.GetSwapchain(), *state.world,
+                *state.assetPipeline, state.assetRegistry, state.materialSystem, view,
+                internal::SpriteView2D(), state.timing.GetTimeSecondsF(), game.Ui(), game.Text())) return -4;
+        state.timing.EndFrame();
+#else
         // The prepass only runs when an add-on (GTAO) asks for an opaque input.
         view.enableDepthPrepass = true;
         if (!state.projectSettings.rendering.automaticMeshLod)
@@ -1680,7 +1708,7 @@ int Run()
         {
             state.timing.EndFrame();
             if (state.renderLoop.ShouldExit())
-                break;
+                return 1;
             return -4;
         }
 
@@ -1707,10 +1735,26 @@ int Run()
                 static_cast<unsigned long long>(stats.uploadedBytes));
             ++s_debugFrameCounter;
         }
-    }
-
+#endif
+        return 0;
+    };
+#ifdef KROM_APP_USE_WEB_PLATFORM
+    static auto frame = step;
+    emscripten_set_main_loop([] {
+        const int result = frame();
+        if (!result) return;
+        emscripten_cancel_main_loop();
+        if (result < 0) engine::Debug::LogError("Web frame failed: %d", result);
+        Shutdown();
+    }, 0, 0);
+    return 0;
+#else
+    int result = 0;
+    while ((result = step()) == 0) {}
+    if (result < 0) return result;
     state.running = false;
     return 0;
+#endif
 }
 
 int Run(TickFn fn)

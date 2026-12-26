@@ -1,0 +1,11 @@
+template pbr-lit
+doubleSided false
+castShadows true
+baseColorFactor .37 .41 .46 1
+metallicFactor 0.38
+roughnessFactor 0.18
+specularFactor 1
+normalScale 1
+uvScale 1 1
+uvOffset 0 0
+baseColorTexture

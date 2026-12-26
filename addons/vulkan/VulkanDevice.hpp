@@ -18,6 +18,7 @@
 #include "renderer/FramePacer.hpp"
 #include "VulkanGpuTimeline.hpp"
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <functional>
@@ -557,6 +558,8 @@ namespace engine::renderer::vulkan {
         bool Initialize(const DeviceDesc& desc) override;
         void Shutdown() override;
         void WaitIdle() override;
+        [[nodiscard]] bool IsDeviceLost() const noexcept override { return m_deviceLost.load(); }
+        VkResult TrackResult(VkResult result) noexcept;
 
         std::unique_ptr<ISwapchain> CreateSwapchain(const SwapchainDesc& desc) override;
 
@@ -874,6 +877,7 @@ namespace engine::renderer::vulkan {
         uint32_t m_transferQueueFamily = 0u;
         bool m_initialized = false;
         bool m_debugEnabled = false;
+        std::atomic<bool> m_deviceLost{false};
         uint64_t m_frameIndex = 0u;
         uint32_t m_currentFrameSlot = 0u;
         static constexpr uint32_t kFramesInFlight = 2u;

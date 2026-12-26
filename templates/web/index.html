@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="de">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>KROM</title>
+<link rel="icon" href="data:,">
+<style>
+body{margin:0;background:#10131a;color:#ecf0f7;font:16px system-ui}
+canvas{display:block;width:100vw;height:100dvh;touch-action:none}
+#status,pre{position:fixed;inset:1rem auto auto 1rem;max-width:90vw;white-space:pre-wrap;background:#10131a}
+</style>
+<canvas id="canvas" tabindex="0"></canvas>
+<div id="status" role="status">KROM wird geladen …</div>
+<script>
+const statusText=document.querySelector('#status');
+window.Module={
+ kromWebProfile:-1,
+ canvas:document.querySelector('#canvas'),
+ setStatus(value){statusText.textContent=value},
+ monitorRunDependencies(count){statusText.textContent=count?'Spieldaten ('+count+') ...':''},
+ onAbort(reason){statusText.textContent='Start fehlgeschlagen: '+reason},
+ printErr(text){console.error(text)}
+};
+// Keep right-button camera drags in the game. Leave browser menus outside the canvas alone.
+Module.canvas.addEventListener('contextmenu', e => e.preventDefault());
+addEventListener('error',e=>{statusText.textContent=e.message||'Laden fehlgeschlagen '+(e.target?.src||'')},true);
+addEventListener('unhandledrejection',e=>{statusText.textContent=String(e.reason)});
+</script>
+{{{ SCRIPT }}}
+</html>

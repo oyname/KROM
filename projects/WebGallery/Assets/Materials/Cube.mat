@@ -1,0 +1,11 @@
+template pbr-lit
+doubleSided false
+castShadows true
+baseColorFactor 1 1 1 1
+metallicFactor 0
+roughnessFactor 0.32
+specularFactor 1
+normalScale 1
+uvScale 1 1
+uvOffset 0 0
+baseColorTexture Materials/Grid.png

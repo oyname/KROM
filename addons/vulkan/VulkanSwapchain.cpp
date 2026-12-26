@@ -460,7 +460,7 @@ void VulkanSwapchain::AcquireNextImage()
 {
     InvalidateCurrentImage();
 
-    if (m_width == 0u || m_height == 0u)
+    if (m_device->IsDeviceLost() || m_width == 0u || m_height == 0u)
         return;
 
     if (m_recreatePending)
@@ -489,17 +489,19 @@ void VulkanSwapchain::AcquireNextImage()
 
 void VulkanSwapchain::AcquireBackbuffer(bool tryOnly)
 {
+    if (m_device->IsDeviceLost())
+        return;
     m_currentAcquireSemaphoreIndex = m_device->GetCurrentFrameSlot() % static_cast<uint32_t>(m_imageAvailableSemaphores.size());
     const VkSemaphore imageAvailable = GetImageAvailableSemaphore();
     if (imageAvailable == VK_NULL_HANDLE)
         return;
 
-    const VkResult result = vkAcquireNextImageKHR(m_device->GetVkDevice(),
+    const VkResult result = m_device->TrackResult(vkAcquireNextImageKHR(m_device->GetVkDevice(),
                                                   m_swapchain,
                                                   tryOnly ? 0u : UINT64_MAX,
                                                   imageAvailable,
                                                   VK_NULL_HANDLE,
-                                                  &m_currentImageIndex);
+                                                  &m_currentImageIndex));
     if (tryOnly && (result == VK_NOT_READY || result == VK_TIMEOUT))
     {
         m_device->GetTimeline().Event("acquireDeferred");
@@ -640,7 +642,7 @@ void VulkanSwapchain::WaitForPresentPacing()
     {
         const uint64_t target = m_lastPresentId - (kPresentPacingLatency - 1u);
         m_device->GetTimeline().Event("presentWaitBegin");
-        const VkResult result = m_device->WaitForPresent(m_swapchain, target, 50ull * 1000ull * 1000ull);
+        const VkResult result = m_device->TrackResult(m_device->WaitForPresent(m_swapchain, target, 50ull * 1000ull * 1000ull));
         m_device->GetTimeline().Event(result == VK_TIMEOUT ? "presentWaitTimeout" : "presentWaitEnd");
         if (result == VK_TIMEOUT)
         {
@@ -828,6 +830,8 @@ void VulkanSwapchain::SetPresentPacing(bool enabled)
 
 void VulkanSwapchain::Present(bool vsync)
 {
+    if (m_device->IsDeviceLost())
+        return;
     const auto presentStart = std::chrono::steady_clock::now();
     if (m_desc.vsync != vsync)
     {
@@ -882,7 +886,7 @@ void VulkanSwapchain::Present(bool vsync)
         ? m_backbufferTextures[m_currentImageIndex]
         : TextureHandle::Invalid();
     m_device->GetTimeline().Event("presentCall");
-    const VkResult result = vkQueuePresentKHR(m_device->GetGraphicsQueue(), &present);
+    const VkResult result = m_device->TrackResult(vkQueuePresentKHR(m_device->GetGraphicsQueue(), &present));
     m_device->GetTimeline().Event("presentReturn");
     if (pacing && (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR))
         m_lastPresentId = presentId;
@@ -1139,7 +1143,7 @@ void VulkanSwapchain::PresentFromProxy()
     const VkSemaphore imageAvailable = m_imageAvailableSemaphores[m_currentAcquireSemaphoreIndex];
 
     uint32_t imageIndex = 0u;
-    const VkResult acquire = vkAcquireNextImageKHR(device, m_swapchain, UINT64_MAX, imageAvailable, VK_NULL_HANDLE, &imageIndex);
+    const VkResult acquire = m_device->TrackResult(vkAcquireNextImageKHR(device, m_swapchain, UINT64_MAX, imageAvailable, VK_NULL_HANDLE, &imageIndex));
     m_device->GetTimeline().Event("acquired");
     if (acquire == VK_ERROR_OUT_OF_DATE_KHR || (acquire != VK_SUCCESS && acquire != VK_SUBOPTIMAL_KHR) ||
         imageIndex >= m_images.size() || imageIndex >= m_blitCommands.size())
@@ -1149,7 +1153,8 @@ void VulkanSwapchain::PresentFromProxy()
     }
 
     // The copy of this image's last frame is finished (normally long ago).
-    vkWaitForFences(device, 1u, &m_blitFences[imageIndex], VK_TRUE, UINT64_MAX);
+    if (m_device->TrackResult(vkWaitForFences(device, 1u, &m_blitFences[imageIndex], VK_TRUE, UINT64_MAX)) != VK_SUCCESS)
+        return;
     vkResetFences(device, 1u, &m_blitFences[imageIndex]);
     uint32_t copySpan = VulkanGpuTimeline::kNoSpan;
     if (!RecordProxyCopy(imageIndex, copySpan))
@@ -1168,7 +1173,7 @@ void VulkanSwapchain::PresentFromProxy()
     submit.pCommandBuffers = &cmd;
     submit.signalSemaphoreCount = 1u;
     submit.pSignalSemaphores = &renderFinished;
-    if (vkQueueSubmit(m_device->GetGraphicsQueue(), 1u, &submit, m_blitFences[imageIndex]) != VK_SUCCESS)
+    if (m_device->TrackResult(vkQueueSubmit(m_device->GetGraphicsQueue(), 1u, &submit, m_blitFences[imageIndex])) != VK_SUCCESS)
     {
         Debug::LogError("VulkanSwapchain: stand-in copy submit failed");
         m_recreatePending = true;
@@ -1183,7 +1188,7 @@ void VulkanSwapchain::PresentFromProxy()
     present.pSwapchains = &m_swapchain;
     present.pImageIndices = &imageIndex;
     m_device->GetTimeline().Event("presentCall");
-    const VkResult result = vkQueuePresentKHR(m_device->GetGraphicsQueue(), &present);
+    const VkResult result = m_device->TrackResult(vkQueuePresentKHR(m_device->GetGraphicsQueue(), &present));
     m_device->GetTimeline().Event("presentReturn");
     m_device->SetBackendPresentTime(
         std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - presentStart).count());

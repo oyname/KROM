@@ -6,7 +6,9 @@
 // executable really runs on the backend its name says.
 static int ExampleRenderer() noexcept
 {
-#if defined(KROM_APP_BACKEND_DX11)
+#if defined(KROM_APP_BACKEND_WEBGPU)
+    return Krom::Renderer::WebGPU;
+#elif defined(KROM_APP_BACKEND_DX11)
     return Krom::Renderer::DX11;
 #elif defined(KROM_APP_BACKEND_VULKAN)
     return Krom::Renderer::Vulkan;

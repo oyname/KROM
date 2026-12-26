@@ -1,0 +1,131 @@
+{
+  "version": 1,
+  "limitAspect": false,
+  "elements": [
+    {
+      "name": "Scoreboard",
+      "type": "panel",
+      "visible": true,
+      "x": {
+        "anchor": "center",
+        "offset": 0,
+        "mode": "fixed",
+        "size": 320
+      },
+      "y": {
+        "anchor": "top",
+        "offset": 18,
+        "mode": "fixed",
+        "size": 42
+      },
+      "fill": {
+        "mode": "vertical",
+        "colors": [
+          "#162A44FF",
+          "#0D192EFF"
+        ]
+      },
+      "cornerRadius": 21,
+      "borderWidth": 1,
+      "borderColor": "#487C99FF",
+      "children": [
+        {
+          "name": "Title",
+          "type": "text",
+          "visible": true,
+          "x": {
+            "anchor": "left",
+            "offset": 6,
+            "mode": "fixed",
+            "size": 100
+          },
+          "y": {
+            "anchor": "top",
+            "offset": 0,
+            "mode": "fixed",
+            "size": 42
+          },
+          "fill": {
+            "mode": "solid",
+            "colors": [
+              "#DFF6FFFF"
+            ]
+          },
+          "text": {
+            "text": "BOUNCE",
+            "font": "",
+            "size": 19,
+            "alignX": "center",
+            "alignY": "center",
+            "wrap": false,
+            "fit": "overflow"
+          }
+        },
+        {
+          "name": "Score",
+          "type": "text",
+          "visible": true,
+          "x": {
+            "anchor": "left",
+            "offset": 108,
+            "mode": "fixed",
+            "size": 86
+          },
+          "y": {
+            "anchor": "top",
+            "offset": 0,
+            "mode": "fixed",
+            "size": 42
+          },
+          "fill": {
+            "mode": "solid",
+            "colors": [
+              "#64FBE6FF"
+            ]
+          },
+          "text": {
+            "text": "0",
+            "font": "",
+            "size": 19,
+            "alignX": "center",
+            "alignY": "center",
+            "wrap": false,
+            "fit": "overflow"
+          }
+        },
+        {
+          "name": "Best",
+          "type": "text",
+          "visible": true,
+          "x": {
+            "anchor": "left",
+            "offset": 200,
+            "mode": "fixed",
+            "size": 110
+          },
+          "y": {
+            "anchor": "top",
+            "offset": 0,
+            "mode": "fixed",
+            "size": 42
+          },
+          "fill": {
+            "mode": "solid",
+            "colors": [
+              "#FFBE79FF"
+            ]
+          },
+          "text": {
+            "text": "BEST  0",
+            "font": "",
+            "size": 19,
+            "alignX": "center",
+            "alignY": "center",
+            "wrap": false,
+            "fit": "overflow"
+          }
+        }
+      ]
+    }
+  ]
+}
