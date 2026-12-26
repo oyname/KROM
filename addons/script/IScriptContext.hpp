@@ -5,6 +5,7 @@
 #include "addons/script/IMaterialService.hpp"
 #include "addons/script/IPhysicsService.hpp"
 #include "addons/script/IRenderSettingsService.hpp"
+#include "addons/script/ISprite2DService.hpp"
 #include "addons/script/ITextService.hpp"
 #include "addons/script/IUiService.hpp"
 #include "addons/postprocess/PostProcessVolumeComponent.hpp"
@@ -418,6 +419,77 @@ public:
     // Shows or hides the whole layout, e.g. a pause menu. While a menu is shown it gets
     // all input: KeyHit, MouseDelta, ActionDown etc. tell scripts nothing.
     bool ShowUi(bool show = true, EntityID entity = NULL_ENTITY);
+
+    // ── 2D ───────────────────────────────────────────────────────────────────
+    // Switches a camera to 2D (orthographic, virtualWidth x virtualHeight pixels,
+    // stretch 0 pixel, 1 fit, 2 expand) and back to 3D, e.g.
+    //   ctx.Set2DMode(camera, 640, 480);   ...   ctx.Set3DMode(camera, 60.f);
+    // Positions of sprites are virtual pixels of the 2D main camera (y down).
+    // False / neutral values in a runtime without 2D.
+    bool Set2DMode(EntityID camera, uint32_t virtualWidth, uint32_t virtualHeight, int stretch = 1,
+                   float pixelsPerUnit = 100.f);
+    bool Set3DMode(EntityID camera, float fovYDeg = 60.f);
+    [[nodiscard]] bool Is2DMode(EntityID camera);
+    // Scrolling: the virtual pixel at the top left of the camera's virtual area.
+    bool SetCamera2DPosition(EntityID camera, const math::Vec2& topLeft);
+    // A window pixel (mouse) to virtual pixels of the 2D main camera.
+    [[nodiscard]] math::Vec2 ScreenToVirtual(const math::Vec2& windowPixel);
+    // Sprite of an object, default: this one. Frame 0 is the first of the sheet.
+    bool SetSpriteFrame(uint32_t frame, EntityID entity = NULL_ENTITY);
+    [[nodiscard]] uint32_t GetSpriteFrame(EntityID entity = NULL_ENTITY);
+    // Picture or .sprite sheet relative to the asset folder.
+    bool SetSpriteImage(std::string_view path, EntityID entity = NULL_ENTITY);
+    [[nodiscard]] std::string GetSpriteImage(EntityID entity = NULL_ENTITY);
+    bool SetSpriteColor(const math::Vec4& srgb, EntityID entity = NULL_ENTITY);
+    bool SetSpriteFlip(bool flipX, bool flipY, EntityID entity = NULL_ENTITY);
+    // Sorting layer by name and order within it; higher is in front.
+    bool SetSpriteOrder(std::string_view layer, int order, EntityID entity = NULL_ENTITY);
+    bool SetSpriteVisible(bool visible, EntityID entity = NULL_ENTITY);
+    // Local position in virtual pixels.
+    bool SetSpritePosition(const math::Vec2& pixels, EntityID entity = NULL_ENTITY);
+    [[nodiscard]] math::Vec2 GetSpritePosition(EntityID entity = NULL_ENTITY);
+    // Animation: a clip of the sprite's sheet.
+    //   ctx.PlaySpriteAnimation("walk", false);   // every frame while walking
+    //   if (ctx.SpriteAnimationEvent("step")) PlaySound(...);
+    bool PlaySpriteAnimation(std::string_view clip, bool restart = true, EntityID entity = NULL_ENTITY);
+    bool StopSpriteAnimation(EntityID entity = NULL_ENTITY);
+    [[nodiscard]] bool IsSpriteAnimationPlaying(EntityID entity = NULL_ENTITY);
+    bool SetSpriteAnimationSpeed(float speed, EntityID entity = NULL_ENTITY);
+    // An event of the clip, or "end" when a clip without loop finished, in this frame.
+    [[nodiscard]] bool SpriteAnimationEvent(std::string_view event, EntityID entity = NULL_ENTITY);
+    // 2D collision (component "Collider 2D"), default: this object.
+    //   if (ctx.CollisionEntered2D()) ...            // touched anyone this frame
+    //   if (ctx.IsTouching2D(coin)) ...              // touches the coin now
+    //   if (ctx.SpritePixelsTouch(enemy)) ...        // pixel-exact, without collider
+    //   EntityID wall = ctx.Raycast2D(pos, {1, 0}, 64.f);   // ignores this object
+    [[nodiscard]] bool SpriteOverlaps(EntityID other, EntityID entity = NULL_ENTITY);
+    [[nodiscard]] bool SpritePixelsTouch(EntityID other, EntityID entity = NULL_ENTITY);
+    [[nodiscard]] bool CollisionEntered2D(EntityID other = NULL_ENTITY, EntityID entity = NULL_ENTITY);
+    [[nodiscard]] bool CollisionExited2D(EntityID other = NULL_ENTITY, EntityID entity = NULL_ENTITY);
+    [[nodiscard]] bool IsTouching2D(EntityID other = NULL_ENTITY, EntityID entity = NULL_ENTITY);
+    [[nodiscard]] EntityID ColliderAt2D(const math::Vec2& pixels);
+    [[nodiscard]] EntityID Raycast2D(const math::Vec2& from, const math::Vec2& direction, float maxPixels,
+                                     math::Vec2* hit = nullptr, EntityID ignore = NULL_ENTITY);
+    // 2D physics (component "Rigidbody 2D"), pixels per second, y down; default: this object.
+    //   ctx.SetVelocity2D({120.f, ctx.GetVelocity2D().y});   // run, keep falling
+    //   ctx.AddImpulse2D({0.f, -400.f});                     // jump
+    bool SetVelocity2D(const math::Vec2& pixelsPerSecond, EntityID entity = NULL_ENTITY);
+    [[nodiscard]] math::Vec2 GetVelocity2D(EntityID entity = NULL_ENTITY);
+    bool AddImpulse2D(const math::Vec2& impulse, EntityID entity = NULL_ENTITY);
+    bool AddForce2D(const math::Vec2& force, EntityID entity = NULL_ENTITY);
+    bool SetGravity2D(const math::Vec2& pixelsPerSecond2);
+    // Tilemaps (component "Tilemap"): tile = frame of the tile set, -1 = empty; default: this object.
+    //   uint32_t c, r;
+    //   if (ctx.TileAt2D(mouse, c, r)) ctx.SetTile2D(c, r, -1);   // dig out
+    bool SetTile2D(uint32_t column, uint32_t row, int tile, EntityID map = NULL_ENTITY);
+    [[nodiscard]] int GetTile2D(uint32_t column, uint32_t row, EntityID map = NULL_ENTITY);
+    bool TileAt2D(const math::Vec2& pixels, uint32_t& column, uint32_t& row, EntityID map = NULL_ENTITY);
+    // 9-slice: draw the sprite sliced at this size in pixels; {0, 0} = normal again.
+    bool SetSpriteSize2D(const math::Vec2& pixels, EntityID entity = NULL_ENTITY);
+    // 2D light (component "Light 2D"): colour 0..1, radius in pixels (0 = keep).
+    //   ctx.SetLight2D({1.f, 0.6f, 0.2f}, 1.f + 0.2f * flicker, 120.f);   // torch
+    bool SetLight2D(const math::Vec3& color, float intensity, float radiusPixels = 0.f, EntityID entity = NULL_ENTITY);
+    bool SetLight2DEnabled(bool enabled, EntityID entity = NULL_ENTITY);
     [[nodiscard]] bool IsUiShown(EntityID entity = NULL_ENTITY);
     // Chooses a button or text field of the menu, e.g. the name field right after
     // ShowUi, so the player can type at once. Works also before the menu is shown.
@@ -577,6 +649,9 @@ public:
 
     // See QuitGame.
     virtual void RequestQuit() {}
+
+    // Sprites and 2D cameras (null, if the runtime has no 2D). See Set2DMode.
+    [[nodiscard]] virtual ISprite2DService* GetSprites2D() noexcept { return nullptr; }
 
 private:
     [[nodiscard]] EntityID Resolve(EntityID entity) const noexcept

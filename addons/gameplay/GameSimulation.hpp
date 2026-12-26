@@ -40,6 +40,8 @@
 namespace engine::platform { class IInput; }
 namespace engine { class TransformSystem; class BoundsSystem; }
 namespace engine::addons::animation { class AnimationSystem; }
+namespace engine::physics { class IPhysicsShapeSource; }
+namespace engine::script { class IPhysicsService; }
 
 namespace engine::gameplay {
 
@@ -77,6 +79,10 @@ struct GameSimulationHooks
     jobs::JobSystem* jobs = nullptr;
     // For IScriptContext::GetRenderSettings(); null = not available.
     script::IRenderSettingsService* renderSettings = nullptr;
+    // Sprites and 2D cameras for scripts, from the host (2D addon); null = no 2D.
+    script::ISprite2DService* sprites2d = nullptr;
+    // Bodies and shapes of another addon for the physics (2D rigidbodies); null = none.
+    const physics::IPhysicsShapeSource* physicsShapes = nullptr;
 };
 
 class GameSimulation
@@ -134,6 +140,9 @@ public:
     [[nodiscard]] addons::ui::UiSystem& Ui() noexcept { return m_ui; }
     [[nodiscard]] addons::ui::UiMenuControl& Menu() noexcept { return m_menu; }
     [[nodiscard]] float DeltaSeconds() const noexcept { return m_deltaSeconds; }
+    // The physics of the game for hosts (Krom:: 2D wrapper), started on first use;
+    // null in builds without physics.
+    [[nodiscard]] script::IPhysicsService* PhysicsService();
 
 private:
     struct Backends;   // Physik/Audio (optional gebaut, siehe CMake)

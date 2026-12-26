@@ -34,6 +34,8 @@
 
 namespace engine::physics {
 
+class IPhysicsShapeSource;   // PhysicsShapeSource.hpp
+
 // Beginn/Ende einer Beruehrung zweier Koerper. a/b sind die Koerper-Entities
 // (Rigidbody-Entity bzw. statische Collider-Entity). Pro Koerperpaar genau ein
 // Enter und ein Exit, auch wenn sich mehrere Collider eines Koerpers beruehren.
@@ -70,6 +72,10 @@ public:
     void Shutdown();
     [[nodiscard]] bool IsInitialized() const noexcept;
 
+    // Bodies and shapes of another addon (2D); null = none. Not owned, must
+    // outlive its use; read in every Sync.
+    void SetShapeSource(const IPhysicsShapeSource* source) noexcept;
+
     void Update(ecs::World& world, float dt);
     void Sync(ecs::World& world);
     // Sammelt dt im eigenen Akkumulator und fuehrt die faelligen festen
@@ -82,6 +88,10 @@ public:
     // alpha < 1 interpoliert zwischen der Pose vor und nach dem letzten festen
     // Schritt (Darstellung bei mehr Frames als Physikschritten); 1 = aktuelle Pose.
     void WriteBack(ecs::World& world, float alpha = 1.f);
+
+    // Gravity from now on (false before Initialize).
+    bool SetGravity(const math::Vec3& gravity);
+    [[nodiscard]] math::Vec3 Gravity() const;
 
     [[nodiscard]] float    FixedTimeStep() const noexcept;
     [[nodiscard]] uint32_t MaxSubSteps() const noexcept;

@@ -32,6 +32,10 @@
 #include "addons/editor/EditorControllerGraph.hpp"
 #include "addons/editor/EditorUiWindow.hpp"
 #include "addons/editor/EditorParticleWindow.hpp"
+#include "addons/editor/EditorExtension.hpp"
+#ifdef KROM_EDITOR_HAS_2D
+#include "addons/editor2d/Editor2D.hpp"
+#endif
 #include "addons/prefab/Prefab.hpp"
 #include "addons/prefab/PrefabInstanceComponent.hpp"
 #include "addons/prefab/PrefabSerialization.hpp"
@@ -1247,6 +1251,18 @@ math::Vec3 EditorCameraForward(const renderer::addons::editor::EditorCameraState
 // The orthographic view is a temporary long lens; only the normal camera is stored.
 renderer::addons::editor::EditorCameraState PersistentEditorCamera(const renderer::addons::editor::EditorState& state) noexcept
 {
+    if (state.viewport2D)
+    {
+        // The 3D camera from before the 2D view; the 2D view is stored beside it.
+        renderer::addons::editor::EditorState before;
+        before.editorCamera = state.viewport3DCamera;
+        before.viewportOrthographic = state.viewport3DOrthographic;
+        before.viewportOrthoDistance = state.viewport3DOrthoDistance;
+        before.viewportPerspectiveFov = state.viewportPerspectiveFov;
+        before.viewportPerspectiveNear = state.viewportPerspectiveNear;
+        before.viewportPerspectiveFar = state.viewportPerspectiveFar;
+        return PersistentEditorCamera(before);
+    }
     renderer::addons::editor::EditorCameraState camera = state.editorCamera;
     if (!state.viewportOrthographic)
         return camera;
@@ -1622,6 +1638,10 @@ void ApplyEditorCameraFromSceneJson(renderer::addons::editor::EditorFrameContext
     if (!cam || !cam->IsObject())
         return;
 
+    // Out of a 2D view of the scene before; the stored camera is a 3D camera.
+    auto& editorState = ctx->state;
+    if (editorState.viewport2D)
+        renderer::addons::editor::SetViewport2D(editorState, false);
     auto& dst = ctx->state.editorCamera;
     if (const serialization::JsonValue* pos = cam->Get("position"))
         dst.position = pos->AsVec3();
@@ -1647,6 +1667,22 @@ void ApplyEditorCameraFromSceneJson(renderer::addons::editor::EditorFrameContext
         dst.fovDeg = 60.f;
         dst.nearPlane = 0.05f;
         dst.farPlane = 2000.f;
+    }
+    if (const serialization::JsonValue* view2D = root.Get("editorView2D"); view2D && view2D->IsObject())
+    {
+        renderer::addons::editor::SetViewport2D(editorState, true);
+        if (const auto* pos = view2D->Get("position"); pos && pos->IsArray() && pos->arrayVal.size() >= 2u)
+        {
+            editorState.editorCamera.position.x = pos->At(0).AsFloat();
+            editorState.editorCamera.position.y = pos->At(1).AsFloat();
+        }
+        if (const auto* distance = view2D->Get("distance"); distance && distance->IsNumber())
+        {
+            editorState.viewportOrthoDistance = std::clamp(distance->AsFloat(), 2.f, 1.0e7f);
+            editorState.editorCamera.position.z = editorState.viewportOrthoDistance;
+            editorState.editorCamera.nearPlane = std::max(0.1f, editorState.viewportOrthoDistance * 0.2f);
+            editorState.editorCamera.farPlane = editorState.viewportOrthoDistance * 3.f + 2000.f;
+        }
     }
 }
 
@@ -1764,6 +1800,12 @@ std::string InjectEditorSceneMetadataJson(std::string json,
     std::string metadata;
     metadata += ",\n";
     metadata += BuildEditorCameraJson(PersistentEditorCamera(state));
+    if (state.viewport2D)
+    {
+        const auto& cam = state.editorCamera;
+        metadata += ",\n  \"editorView2D\":{\"position\":[" + FloatJson(cam.position.x) + ", " +
+                    FloatJson(cam.position.y) + "], \"distance\":" + FloatJson(state.viewportOrthoDistance) + "}";
+    }
     metadata += ",\n";
     metadata += BuildEditorEnvironmentJson(state);
     metadata += "\n";
@@ -2350,6 +2392,8 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
         m_animationPreviewDebugDraw.OnDeviceShutdown();
         m_particleView.OnDeviceShutdown();
         m_gameParticleView.OnDeviceShutdown();
+        for (const auto& extension : renderer::addons::editor::EditorExtensions())
+            extension->OnDeviceShutdown();
         m_gameUi.OnDeviceShutdown();
     m_uiWindowRenderer.OnDeviceShutdown();
         m_game.Text().OnDeviceShutdown();
@@ -2392,6 +2436,10 @@ bool KromEditorApp::Initialize(const KromEditorAppConfig& config)
 #ifdef KROM_EDITOR_HAS_IMGUI
         renderer::addons::editor::RegisterEditorComponents(m_componentRegistry);
         RegisterPrefabInstanceComponent(m_componentRegistry);
+#ifdef KROM_EDITOR_HAS_2D
+        renderer::addons::editor::RegisterEditor2D();
+#endif
+        renderer::addons::editor::RegisterEditorExtensionComponents(m_componentRegistry);
 #endif
         m_engineSchemaRegistered = true;
     }
@@ -3495,6 +3543,9 @@ int KromEditorApp::Run(IAppScene& scene)
             ui.uiWindowGameTexture = TextureHandle::Invalid();
         }
         renderer::RenderView gameView{};
+        if (gameInPanel)
+            for (const auto& extension : renderer::addons::editor::EditorExtensions())
+                extension->PrepareGameView(*m_world, m_gameView.width, m_gameView.height);
         if (gameInPanel &&
             engine::addons::camera::BuildPrimaryRenderView(*m_world, m_gameView.width, m_gameView.height,
                                                            gameView, m_cameraOptions))
@@ -3860,6 +3911,32 @@ int KromEditorApp::Run(IAppScene& scene)
                 m_particleView.Submit(particleSource, editorView, particleDevice, editorCallbacks);
             if (gameInPanel)
                 m_gameParticleView.Submit(particleSource, view, particleDevice, frameCallbacks);
+            // Addon drawing (sprites) in front of the particle effects of each view.
+            for (const auto& extension : renderer::addons::editor::EditorExtensions())
+            {
+                renderer::addons::editor::EditorViewSubmit submit;
+                submit.ctx = m_editorFrameCtx.get();
+                submit.world = m_world.get();
+                submit.device = particleDevice;
+                if (drawEditorView && !sceneLoading)
+                {
+                    submit.view = &editorView;
+                    submit.callbacks = &editorCallbacks;
+                    submit.kind = renderer::addons::editor::EditorViewKind::Scene;
+                    submit.width = editorRenderWidth;
+                    submit.height = editorRenderHeight;
+                    extension->SubmitView(submit);
+                }
+                if (gameInPanel)
+                {
+                    submit.view = &view;
+                    submit.callbacks = &frameCallbacks;
+                    submit.kind = renderer::addons::editor::EditorViewKind::Game;
+                    submit.width = m_gameView.width;
+                    submit.height = m_gameView.height;
+                    extension->SubmitView(submit);
+                }
+            }
             if (gameInPanel && particleDevice)
                 PrepareGameUi(*particleDevice, frameCallbacks);
             if (particleDevice)
@@ -6276,6 +6353,7 @@ std::string KromEditorApp::SerializeEditorSceneEntities()
     engine::addons::postprocess::RegisterPostProcessSerializationHandlers(serializer);
     engine::addons::ui::RegisterUiSerializationHandlers(serializer);
     renderer::addons::editor::RegisterEditorSerializationHandlers(serializer);
+    renderer::addons::editor::RegisterEditorExtensionSerialization(serializer);
 
     // Fix: Nur Entities der aktuellen Szene speichern.
     // Persistente Entities anderer Szenen (EditorSceneTagComponent.sceneName != m_currentSceneName)
@@ -6389,6 +6467,7 @@ bool KromEditorApp::LoadEditorScene(bool clearFirst, const std::string& sceneTag
     engine::addons::postprocess::RegisterPostProcessDeserializationHandlers(deserializer);
     engine::addons::ui::RegisterUiDeserializationHandlers(deserializer);
     renderer::addons::editor::RegisterEditorDeserializationHandlers(deserializer);
+    renderer::addons::editor::RegisterEditorExtensionDeserialization(deserializer);
 
     const serialization::DeserializeResult result = deserializer.DeserializeFromValue(*preparedRoot);
     if (!result.success)
@@ -6964,7 +7043,7 @@ public:
     void Set(const engine::script::RenderSettings& in) override
     {
         using namespace renderer::addons::forward;
-        m_state.tonemap.op = static_cast<TonemapOperator>(std::min<uint8_t>(static_cast<uint8_t>(in.tonemap), 3u));
+        m_state.tonemap.op = static_cast<TonemapOperator>(std::min<uint8_t>(static_cast<uint8_t>(in.tonemap), 4u));
         m_state.tonemap.exposureEv = std::clamp(in.exposureEv, kMinExposureEv, kMaxExposureEv);
         m_state.tonemap.exposureMode = in.autoExposure ? ExposureMode::Auto : ExposureMode::Fixed;
         m_state.msaaSamples = NormalizeMsaaSamples(in.msaaSamples);
@@ -7027,6 +7106,15 @@ engine::gameplay::GameSimulationHooks KromEditorApp::MakeEditorPlayHooks()
     hooks.destroyEntity = [this](EntityID id) { DestroyEntityTree(*m_world, id); };
     hooks.loadScene = [this](const engine::script::SceneLoadRequest& request) { LoadSceneForPlay(request); };
     hooks.quit = [this] { m_playQuit = true; };
+    // 2D for scripts (Set2DMode, SetSpriteFrame ...) from the first extension that has it.
+    for (const auto& extension : renderer::addons::editor::EditorExtensions())
+        if ((hooks.sprites2d = extension->Sprites2DScriptService(*m_world, m_gameView.width, m_gameView.height,
+                                                                 m_game.PhysicsService())))
+            break;
+    // Bodies of addons for the physics (2D rigidbodies).
+    for (const auto& extension : renderer::addons::editor::EditorExtensions())
+        if ((hooks.physicsShapes = extension->PhysicsShapeSource()))
+            break;
     return hooks;
 }
 
@@ -7052,6 +7140,11 @@ void KromEditorApp::TickEditorPlay(float unscaledDeltaSeconds, const std::functi
     steps.bounds           = &m_boundsSystem;
     steps.animation        = m_playAnimation.get();
     steps.beforeTransforms = editorSync;
+    // Addons (2D sprite animation ...) before the scripts, which see their events.
+    steps.beforeScripts = [this](float deltaSeconds) {
+        for (const auto& extension : renderer::addons::editor::EditorExtensions())
+            extension->UpdatePlay(*m_world, deltaSeconds);
+    };
     if (m_editorFrameCtx && ImGui::GetCurrentContext())
     {
         // The panel is in desktop coordinates, the mouse of the input in those of the window.
@@ -8009,6 +8102,10 @@ static std::string WorldToKsceneJson(const ecs::World& world,
     engine::addons::probes::RegisterProbeSerializationHandlers(serializer);
     engine::addons::postprocess::RegisterPostProcessSerializationHandlers(serializer);
     engine::addons::ui::RegisterUiSerializationHandlers(serializer);
+#ifdef KROM_EDITOR_HAS_IMGUI
+    // Addon components (2D …) belong to the game and go into the export.
+    renderer::addons::editor::RegisterEditorExtensionSerialization(serializer);
+#endif
     // Editor-Komponenten bewusst nicht registriert — die Runtime kennt sie nicht.
 
     if (entityFilter)
@@ -8107,7 +8204,12 @@ std::optional<std::string> KromEditorApp::MakeKsceneJson(const std::string& json
     engine::addons::probes::RegisterProbeDeserializationHandlers(deser);
     engine::addons::postprocess::RegisterPostProcessDeserializationHandlers(deser);
     engine::addons::ui::RegisterUiDeserializationHandlers(deser);
-    // Editor-Komponenten bewusst nicht registriert — wir brauchen sie nicht
+#ifdef KROM_EDITOR_HAS_IMGUI
+    renderer::addons::editor::RegisterEditorExtensionDeserialization(deser);
+#endif
+    // Editor-Komponenten bewusst nicht registriert — wir brauchen sie nicht,
+    // und sie sollen nicht als aufbewahrte Daten in den Export geraten.
+    deser.SetKeepUnknownComponents(false);
 
     const auto result = deser.DeserializeFromValue(root);
     if (!result.success)
@@ -9360,6 +9462,8 @@ void KromEditorApp::Shutdown()
         m_animationPreviewDebugDraw.OnDeviceShutdown();
     m_particleView.OnDeviceShutdown();
     m_gameParticleView.OnDeviceShutdown();
+    for (const auto& extension : renderer::addons::editor::EditorExtensions())
+        extension->OnDeviceShutdown();
     m_gameUi.OnDeviceShutdown();
     m_uiWindowRenderer.OnDeviceShutdown();
     m_game.Text().OnDeviceShutdown();

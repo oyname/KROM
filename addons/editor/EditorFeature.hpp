@@ -165,6 +165,15 @@ struct EditorState
     bool                   particlePreviewLight       = false;   // light gray instead of dark background
     float                  gizmoScaleFactor           = 1.f;
     bool                   viewportOrthographic       = false;
+    // 2D view: orthographic from the front (looking along -z), pan and zoom
+    // instead of flying. Changes only the editor view, never the scene.
+    bool                   viewport2D                 = false;
+    // World units of one virtual pixel of the 2D camera (set by the 2D addon each
+    // frame); in the 2D view moved objects snap to it. 0 = no 2D camera.
+    float                  viewport2DPixelStep = 0.f;
+    EditorCameraState      viewport3DCamera;           // restored when leaving 2D
+    bool                   viewport3DOrthographic     = false;
+    float                  viewport3DOrthoDistance    = 10.f;
     const char*            viewportViewName           = nullptr;
     float                  viewportOrthoDistance      = 10.f;
     float                  viewportPerspectiveFov     = 60.f;
@@ -265,6 +274,7 @@ struct EditorState
     // OBB-Handle-Drag & Hover (beide Phasen: DrawLightDebugLines + DrawEditorPanels)
     int          obbHoveredFace     = -1;   // vom letzten ImGui-Frame; DrawOBBDebugLines liest das
     int          obbDragFaceIdx     = -1;   // -1 = kein aktiver Drag
+    bool         extensionOwnsMouse = false; // an extension handle (IEditorExtension::UpdateViewportInput) has the mouse
     float        obbDragDepth       = 1.f;  // Welt-Tiefe des Face-Centers beim Drag-Start
     math::Vec2   obbDragStartMouse  = {};   // Mausposition beim Drag-Start (Screen-Pixel)
     float        obbDragStartExtent = 0.f;  // halfExtents[axis] beim Drag-Start
@@ -723,6 +733,13 @@ struct EditorBackendCallbacks
 };
 
 std::unique_ptr<IEngineFeature> CreateEditorFeature(EditorBackendCallbacks callbacks);
+
+// The viewport's 2D view (toolbar "2D"): orthographic from the front, pan and zoom.
+// Leaving it brings back the 3D camera of before. Only the editor view changes.
+inline constexpr float kViewport2DLensDeg = 1.f;   // long lens, nearly orthographic
+void SetViewport2D(EditorState& state, bool enable, const math::Vec3* focus = nullptr);
+// World units per screen pixel of the 2D view for a viewport this many pixels high.
+[[nodiscard]] float Viewport2DUnitsPerPixel(const EditorState& state, float viewportHeight) noexcept;
 
 [[nodiscard]] bool BuildEditorCameraRenderView(
     const EditorState& state,

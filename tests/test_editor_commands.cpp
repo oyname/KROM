@@ -61,6 +61,7 @@
 #include "core/PathUtf8.hpp"
 
 #include "addons/editor/EditorComponents.hpp"
+#include "addons/editor/EditorExtension.hpp"
 
 #include "addons/lighting/LightingComponents.hpp"
 
@@ -426,6 +427,110 @@ static void TestAddRemoveEditorComponents(test::TestContext& ctx)
     CHECK(ctx, world.Has<TransformComponent>(box));
     CHECK(ctx, UndoEditorHistory(editor));
     CHECK(ctx, world.Has<AudioSourceComponent>(box));
+}
+
+struct TestExtensionComponent
+{
+    int value = 0;
+};
+
+// An addon that the editor knows only through IEditorExtension.
+class TestEditorExtension final : public IEditorExtension
+{
+public:
+    const char* Name() const override { return "test"; }
+    void RegisterComponents(ComponentMetaRegistry& registry) override
+    {
+        engine::ecs::RegisterComponent<TestExtensionComponent>(registry, "TestExtensionComponent");
+    }
+    void RegisterSerialization(serialization::SceneSerializer& serializer) override
+    {
+        serializer.RegisterSerializer<TestExtensionComponent>(
+            [](serialization::JsonWriter& w, const TestExtensionComponent& c) {
+                w.BeginObject();
+                w.WriteString("type", "TestExtensionComponent");
+                w.WriteInt("value", c.value);
+                w.EndObject();
+            });
+    }
+    void RegisterDeserialization(serialization::SceneDeserializer& deserializer) override
+    {
+        deserializer.RegisterHandler<TestExtensionComponent>(
+            [](const serialization::JsonValue& v, World& w, EntityID id) {
+                TestExtensionComponent c{};
+                if (const auto* value = v.Get("value")) c.value = value->AsInt();
+                w.SetComponent(id, c);
+            });
+    }
+    void DuplicateComponents(EditorFrameContext& editor, EntityID source, EntityID copy) override
+    {
+        if (const auto* c = std::as_const(editor.world).Get<TestExtensionComponent>(source))
+            editor.world.Add<TestExtensionComponent>(copy, *c);
+    }
+    void AppendAddComponentEntries(std::vector<EditorAddComponentEntry>& entries) override
+    {
+        entries.push_back({"component.test", "Test", "",
+            [](EditorFrameContext& editor, EntityID e) { return editor.world.Has<TestExtensionComponent>(e); },
+            [](EditorFrameContext& editor, EntityID e) { editor.world.Add<TestExtensionComponent>(e); }});
+    }
+};
+
+// Extension components and kept components of missing addons take part in
+// undo of a delete, duplicate and play sessions, like the built-in ones.
+static void TestEditorExtensionComponents(test::TestContext& ctx)
+{
+    ClearEditorExtensions();
+    RegisterEditorExtension(std::make_unique<TestEditorExtension>());
+    RegisterEditorExtension(std::make_unique<TestEditorExtension>());   // same name: ignored
+    CHECK_EQ(ctx, EditorExtensions().size(), size_t{1});
+    std::vector<EditorAddComponentEntry> entries;
+    for (const auto& extension : EditorExtensions())
+        extension->AppendAddComponentEntries(entries);
+    CHECK_EQ(ctx, entries.size(), size_t{1});
+
+    auto meta = CreateEditorCommandsRegistry();
+    RegisterEditorExtensionComponents(meta);
+    World world(meta);
+    MaterialSystem materials;
+    assets::AssetRegistry assets;
+    EditorState state;
+    auto editor = CreateEditorContext(world, materials, assets, state);
+
+    const EntityID entity = CreateEmptyEntity(editor, "Sprite");
+    world.Add<TestExtensionComponent>(entity, TestExtensionComponent{42});
+    UnknownComponentsComponent kept;
+    kept.entries.push_back({"SpriteComponent", R"({"type":"SpriteComponent","frame":3})"});
+    world.Add<UnknownComponentsComponent>(entity, kept);
+    const auto stableId = GetStableEditorEntityId(editor, entity);
+    ClearEditorHistory(state);
+
+    // Duplicate copies both.
+    const EntityID copy = DuplicateEntity(editor, entity);
+    CHECK_VALID(ctx, copy);
+    CHECK(ctx, world.Get<TestExtensionComponent>(copy) && world.Get<TestExtensionComponent>(copy)->value == 42);
+    CHECK(ctx, world.Get<UnknownComponentsComponent>(copy) && *world.Get<UnknownComponentsComponent>(copy) == kept);
+
+    // Play session restores the scene from a snapshot.
+    CHECK(ctx, BeginPlaySession(editor));
+    CHECK(ctx, EndPlaySession(editor));
+    EntityID current = ResolveEditorEntity(editor, stableId);
+    CHECK_VALID(ctx, current);
+    CHECK(ctx, world.Get<TestExtensionComponent>(current) && world.Get<TestExtensionComponent>(current)->value == 42);
+    CHECK(ctx, world.Get<UnknownComponentsComponent>(current) && *world.Get<UnknownComponentsComponent>(current) == kept);
+
+    // Delete and undo.
+    ClearEditorHistory(state);
+    state.selectedEntity = current;
+    state.multiSelection.clear();
+    CHECK(ctx, DestroySelectedEntityHierarchies(editor));
+    CHECK_INVALID(ctx, ResolveEditorEntity(editor, stableId));
+    CHECK(ctx, UndoEditorHistory(editor));
+    current = ResolveEditorEntity(editor, stableId);
+    CHECK_VALID(ctx, current);
+    CHECK(ctx, world.Get<TestExtensionComponent>(current) && world.Get<TestExtensionComponent>(current)->value == 42);
+    CHECK(ctx, world.Get<UnknownComponentsComponent>(current) && *world.Get<UnknownComponentsComponent>(current) == kept);
+
+    ClearEditorExtensions();
 }
 
 // The assistant wraps one answer in a transaction: creating, editing and
@@ -7583,6 +7688,7 @@ int RunEditorCommandTests()
     suite.Add("Particle prefab live link survives snapshots", TestParticlePrefabLiveLink);
     suite.Add("Particle curve and gradient widgets: set, drag, remove", TestParticleCurveWidgets);
     suite.Add("Tooltips: always, only with Shift+A, off", TestTooltipModes);
+    suite.Add("Editor extensions: components take part in duplicate, play and undo", TestEditorExtensionComponents);
     suite.Add("Empty entity is placed upright in front of the camera", TestEmptyEntityPlacedUprightInFrontOfCamera);
 
     return suite.Run();

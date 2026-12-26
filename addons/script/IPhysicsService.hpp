@@ -27,6 +27,9 @@ public:
     virtual bool AddImpulse(EntityID entity, const math::Vec3& impulse) = 0;
     virtual bool SetLinearVelocity(EntityID entity, const math::Vec3& velocity) = 0;
     virtual bool GetLinearVelocity(EntityID entity, math::Vec3& outVelocity) const = 0;
+    // Gravity of the world (m/s^2, 2D: world units). Standard: not available.
+    virtual bool SetGravity(const math::Vec3& gravity) { (void)gravity; return false; }
+    [[nodiscard]] virtual math::Vec3 GetGravity() const { return {}; }
 
     // Character Controller (CharacterControllerComponent). Standard: keine Figuren.
     virtual bool SetCharacterMove(EntityID entity, const math::Vec3& horizontalVelocity)

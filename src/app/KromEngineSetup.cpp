@@ -1,4 +1,7 @@
 #include "KromEngineSetup.hpp"
+#ifdef KROM_WITH_2D
+#include "Krom2DSetup.hpp"
+#endif
 
 #include "addons/animation/AnimationComponents.hpp"
 #include "addons/audio/AudioComponents.hpp"
@@ -51,6 +54,9 @@ void RegisterEngineComponents(engine::ecs::ComponentMetaRegistry& componentRegis
     engine::RegisterPostProcessComponents(componentRegistry);
     engine::RegisterUiComponents(componentRegistry);
     engine::RegisterPrefabInstanceComponent(componentRegistry);
+#ifdef KROM_WITH_2D
+    Register2DComponents(componentRegistry);
+#endif
     componentsRegistered = true;
 }
 

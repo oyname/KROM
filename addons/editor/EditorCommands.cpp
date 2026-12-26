@@ -2,6 +2,7 @@
 #include "addons/editor/EditorLocalization.hpp"
 
 #include "addons/editor/EditorSerialization.hpp"
+#include "addons/editor/EditorExtension.hpp"
 #include "addons/camera/CameraComponents.hpp"
 #include "addons/camera/CameraSerialization.hpp"
 #include "addons/animation/AnimationComponents.hpp"
@@ -277,6 +278,7 @@ serialization::SceneSerializer MakeEditorSceneSerializer(EditorFrameContext& ctx
     engine::addons::ui::RegisterUiSerializationHandlers(serializer);
     engine::addons::prefab::RegisterPrefabSerializationHandlers(serializer);
     RegisterEditorSerializationHandlers(serializer);
+    RegisterEditorExtensionSerialization(serializer);
     return serializer;
 }
 
@@ -298,6 +300,7 @@ static serialization::SceneDeserializer MakeEditorSceneDeserializer(EditorFrameC
     engine::addons::ui::RegisterUiDeserializationHandlers(deserializer);
     engine::addons::prefab::RegisterPrefabDeserializationHandlers(deserializer);
     RegisterEditorDeserializationHandlers(deserializer);
+    RegisterEditorExtensionDeserialization(deserializer);
     return deserializer;
 }
 
@@ -881,6 +884,9 @@ static TransformComponent MakeEditorPlacedTransform(const EditorFrameContext& ct
         math::Quat::FromEulerDeg(cam.pitchDeg, cam.yawDeg, 0.f).Rotate({0.f, 0.f, -1.f});
     TransformComponent transform{};
     transform.localPosition = cam.position + forward * kPlaceDistance;
+    // 2D view: in the middle of the view on the sprite plane.
+    if (ctx.state.viewport2D)
+        transform.localPosition = {cam.position.x, cam.position.y, 0.f};
     transform.localRotation = math::Quat::Identity();
     transform.localScale = {1.f, 1.f, 1.f};
     transform.dirty = true;
@@ -1359,6 +1365,9 @@ static EntityID DuplicateEntitySelfRaw(EditorFrameContext& ctx, EntityID source)
     copyIf(std::type_identity<AudioSourceComponent>{});
     copyIf(std::type_identity<AudioListenerComponent>{});
     copyIf(std::type_identity<ParticleEmitterComponent>{});
+    copyIf(std::type_identity<UnknownComponentsComponent>{});
+    for (const auto& extension : EditorExtensions())
+        extension->DuplicateComponents(ctx, source, copy);
     if (ctx.world.Has<engine::script::ScriptList>(source))
     {
         engine::script::ScriptList list;
@@ -2603,6 +2612,27 @@ EntityID CreatePostProcessVolumeEntity(EditorFrameContext& ctx, EntityID parent)
 {
     return CreateEntityTree(ctx, "history.create_post_process_volume",
                             [&] { return CreatePostProcessVolumeEntityRaw(ctx, parent); });
+}
+
+EntityID CreateEditorEntity(EditorFrameContext& ctx, const char* historyLabel, const char* name, EntityID parent,
+                            const std::function<void(EntityID)>& addComponents, const math::Vec3* worldPosition)
+{
+    return CreateEntityTree(ctx, historyLabel ? historyLabel : "history.create_entity", [&] {
+        const EntityID entity = ctx.world.CreateEntity();
+        ctx.world.Add<NameComponent>(entity, NameComponent{MakeUniqueEntityName(ctx, name ? name : "Entity")});
+        TransformComponent transform = MakeEditorPlacedTransform(ctx);
+        if (worldPosition)
+            transform.localPosition = *worldPosition;
+        ctx.world.Add<TransformComponent>(entity, transform);
+        ctx.world.Add<WorldTransformComponent>(entity);
+        ctx.world.Add<ActiveComponent>(entity, ActiveComponent{true});
+        PlaceNewEntityInHierarchy(ctx, entity, parent);
+        if (addComponents)
+            addComponents(entity);
+        ClearMultiSelection(ctx);
+        ctx.state.selectedEntity = entity;
+        return entity;
+    });
 }
 
 EntityID DuplicateEntity(EditorFrameContext& ctx, EntityID source)

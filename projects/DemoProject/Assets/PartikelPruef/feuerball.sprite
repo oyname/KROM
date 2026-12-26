@@ -1,0 +1,15 @@
+{
+  "type": "SpriteSheet",
+  "version": 1,
+  "image": "PartikelPruef/feuerball_8x4.png",
+  "frameWidth": 256,
+  "frameHeight": 256,
+  "frameCount": 31,
+  "columns": 0,
+  "pixelsPerUnit": 100,
+  "pivot": [0.5, 0.5],
+  "filter": "linear",
+  "clips": [
+    {"name": "explosion", "frames": [], "fps": 24, "loop": false, "events": [{"step": 8, "name": "knall"}]}
+  ]
+}

@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <unordered_set>
 
 namespace engine::serialization {
 
@@ -78,6 +79,8 @@ void JsonWriter::WriteInt(const std::string& k,int32_t v)
 { Prefix(k); char b[16]; std::snprintf(b,sizeof(b),"%d",v); m_buf+=b; }
 void JsonWriter::WriteBool(const std::string& k,bool v)
 { Prefix(k); m_buf+=(v?"true":"false"); }
+void JsonWriter::WriteRaw(const std::string& k,const std::string& json)
+{ Prefix(k); m_buf+=json; }
 void JsonWriter::WriteVec3(const std::string& k,const math::Vec3& v)
 { Prefix(k); m_buf+='['; m_buf+=FormatFloat(v.x)+", "+FormatFloat(v.y)+", "+FormatFloat(v.z); m_buf+=']'; }
 void JsonWriter::WriteQuat(const std::string& k,const math::Quat& q)
@@ -526,6 +529,14 @@ std::string SceneSerializer::SerializeToJson(const std::string& sceneName) const
         m_rootMetadataWriter(w);
     w.BeginArray("entities");
 
+    // Kept components are written back unless this build now writes that type
+    // itself (a newer handler replaces the kept copy instead of doubling it).
+    std::unordered_set<std::string> writtenTypes;
+    const ecs::ComponentMetaRegistry& registry = m_world.GetComponentMetaRegistry();
+    for (const auto& [typeId, handler] : m_handlers)
+        if (const ecs::ComponentMeta* meta = registry.Get(typeId))
+            writtenTypes.insert(meta->name);
+
     m_world.ForEachAlive([&](EntityID id)
     {
         // Filter: Entity überspringen wenn nicht für diese Szene vorgesehen.
@@ -540,6 +551,10 @@ std::string SceneSerializer::SerializeToJson(const std::string& sceneName) const
         for (const auto& [typeId, handler] : m_handlers)
             if (const auto* component = m_world.Get(id, typeId))
                 handler(w, component);
+        if (const auto* unknown = m_world.Get<UnknownComponentsComponent>(id))
+            for (const UnknownComponentEntry& entry : unknown->entries)
+                if (!writtenTypes.contains(entry.type))
+                    w.WriteRaw("", entry.json);
         w.EndArray();
         w.EndObject();
     });
@@ -556,6 +571,23 @@ std::string SceneSerializer::SerializeComponent(EntityID entity, uint32_t typeId
 
 std::string SceneSerializer::SerializeComponentValue(uint32_t typeId, const void* component) const
 {
+    // Kept components of missing addons (editor undo of a deleted entity): one
+    // object holding the original component objects.
+    if (component && typeId == ComponentTypeID<UnknownComponentsComponent>::Get())
+    {
+        const auto& unknown = *static_cast<const UnknownComponentsComponent*>(component);
+        if (unknown.entries.empty())
+            return {};
+        JsonWriter writer(true);
+        writer.BeginObject();
+        writer.WriteString("type", "UnknownComponentsComponent");
+        writer.BeginArray("entries");
+        for (const UnknownComponentEntry& entry : unknown.entries)
+            writer.WriteRaw("", entry.json);
+        writer.EndArray();
+        writer.EndObject();
+        return writer.GetString();
+    }
     const auto handler = m_handlers.find(typeId);
     if (!component || handler == m_handlers.end())
         return {};
@@ -674,6 +706,16 @@ bool SceneDeserializer::DeserializeComponent(EntityID entity, const JsonValue& c
     const auto* type = component.Get("type");
     if (!m_world.IsAlive(entity) || !type || !type->IsString())
         return false;
+    if (type->AsString() == "UnknownComponentsComponent")
+    {
+        UnknownComponentsComponent kept;
+        if (const JsonValue* entries = component.Get("entries"); entries && entries->IsArray())
+            for (const JsonValue& entry : entries->arrayVal)
+                if (const JsonValue* entryType = entry.Get("type"); entryType && entryType->IsString())
+                    kept.entries.push_back({entryType->AsString(), JsonValueToString(entry)});
+        m_world.SetComponent(entity, std::move(kept));
+        return true;
+    }
     const auto handler = m_handlers.find(type->AsString());
     if (handler == m_handlers.end())
         return false;
@@ -730,7 +772,24 @@ DeserializeResult SceneDeserializer::DeserializeFromValue(const JsonValue& root)
                 continue;
             }
             auto it=m_handlers.find(typeName);
-            if (it==m_handlers.end()) continue;
+            if (it==m_handlers.end()) {
+                if (!m_keepUnknown) continue;
+                // No addon for this type: keep it so saving writes it back.
+                UnknownComponentsComponent kept;
+                if (const auto* existing=m_world.Get<UnknownComponentsComponent>(newId)) kept=*existing;
+                if (typeName=="UnknownComponentsComponent") {
+                    // Written as one block (single-component copy): keep its entries.
+                    if (const JsonValue* entries=cVal.Get("entries"); entries && entries->IsArray())
+                        for (const JsonValue& entry : entries->arrayVal)
+                            if (const JsonValue* t=entry.Get("type"); t && t->IsString())
+                                kept.entries.push_back({t->AsString(),JsonValueToString(entry)});
+                } else {
+                    kept.entries.push_back({typeName,JsonValueToString(cVal)});
+                }
+                m_world.SetComponent(newId,std::move(kept));
+                ++result.componentsKept;
+                continue;
+            }
             it->second(cVal,m_world,newId,remap);
             ++result.componentsRead;
         }

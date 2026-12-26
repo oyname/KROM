@@ -1,0 +1,16 @@
+
+{
+  "type": "SpriteSheet",
+  "version": 1,
+  "image": "PartikelPruef/blitz_glow.png",
+  "frameWidth": 0,
+  "frameHeight": 0,
+  "frameCount": 0,
+  "columns": 0,
+  "pixelsPerUnit": 100,
+  "pivot": [
+    0.5,
+    0.5
+  ],
+  "filter": "point"
+}

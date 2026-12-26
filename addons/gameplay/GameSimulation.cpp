@@ -17,6 +17,7 @@
 #include "ecs/World.hpp"
 
 #include <algorithm>
+#include <optional>
 #include <cmath>
 
 #ifndef KROM_GAMEPLAY_HAS_PHYSICS
@@ -260,6 +261,16 @@ private:
 #if KROM_GAMEPLAY_HAS_PHYSICS
 // Verbindet die Script-Schnittstelle mit der Simulation — engine_script kennt
 // das Physics-Addon nicht.
+void InitializePhysics(physics::PhysicsWorld& physicsWorld, const ProjectSettings& project)
+{
+    if (physicsWorld.IsInitialized())
+        return;
+    physics::PhysicsSettings settings;
+    settings.gravity = project.gravity;
+    settings.collisionMask = project.collisionMask;
+    physicsWorld.Initialize(settings);
+}
+
 class PhysicsScriptService final : public script::IPhysicsService
 {
 public:
@@ -273,6 +284,10 @@ public:
     { return m_physics.SetLinearVelocity(entity, velocity); }
     bool GetLinearVelocity(EntityID entity, math::Vec3& outVelocity) const override
     { return m_physics.GetLinearVelocity(entity, outVelocity); }
+    bool SetGravity(const math::Vec3& gravity) override
+    { return m_physics.SetGravity(gravity); }
+    [[nodiscard]] math::Vec3 GetGravity() const override
+    { return m_physics.Gravity(); }
     bool SetCharacterMove(EntityID entity, const math::Vec3& velocity) override
     { return m_physics.SetCharacterMove(entity, velocity); }
     bool CharacterJump(EntityID entity, float speed) override
@@ -345,6 +360,7 @@ struct GameSimulation::Backends
 {
 #if KROM_GAMEPLAY_HAS_PHYSICS
     physics::PhysicsWorld physics;
+    std::optional<PhysicsScriptService> service;   // PhysicsService() for hosts
     // Kollisions-Events des letzten Physikschritts; zugestellt in der naechsten
     // Script-Phase (dort wirken Destroy/LoadScene aus Callbacks).
     std::vector<physics::CollisionEvent> pendingCollisions;
@@ -353,6 +369,18 @@ struct GameSimulation::Backends
     audio::AudioSystem audio;
 #endif
 };
+
+script::IPhysicsService* GameSimulation::PhysicsService()
+{
+#if KROM_GAMEPLAY_HAS_PHYSICS
+    InitializePhysics(m_backends->physics, m_projectSettings);
+    if (!m_backends->service)
+        m_backends->service.emplace(m_backends->physics);
+    return &*m_backends->service;
+#else
+    return nullptr;
+#endif
+}
 
 GameSimulation::GameSimulation()
     : m_backends(std::make_unique<Backends>())
@@ -623,6 +651,7 @@ void GameSimulation::WithScriptServices(ecs::World& world, const platform::IInpu
     services.text               = &textService;
     UiScriptService uiService(m_ui, m_menu, world);
     services.ui                 = &uiService;
+    services.sprites2d          = hooks.sprites2d;
     particles::ParticleScriptService particleService(m_particles, world);
     services.particles          = &particleService;
     std::optional<addons::animation::AnimationScriptService> animationService;
@@ -640,13 +669,8 @@ void GameSimulation::WithScriptServices(ecs::World& world, const platform::IInpu
 #if KROM_GAMEPLAY_HAS_PHYSICS
     physics::PhysicsWorld& physicsWorld = m_backends->physics;
     // Vor den Scripts initialisieren, damit AddForce & Co. im ersten Frame greifen.
-    if (!physicsWorld.IsInitialized())
-    {
-        physics::PhysicsSettings settings;
-        settings.gravity = m_projectSettings.gravity;
-        settings.collisionMask = m_projectSettings.collisionMask;
-        physicsWorld.Initialize(settings);
-    }
+    InitializePhysics(physicsWorld, m_projectSettings);
+    physicsWorld.SetShapeSource(hooks.physicsShapes);
     PhysicsScriptService physicsService(physicsWorld);
     services.physics = &physicsService;
 #endif

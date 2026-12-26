@@ -8,6 +8,7 @@
 #include "addons/editor/EditorControllerGraph.hpp"
 #include "addons/editor/EditorUiWindow.hpp"
 #include "addons/editor/EditorParticleWindow.hpp"
+#include "addons/editor/EditorExtension.hpp"
 #include "addons/editor/EditorPreferences.hpp"
 #include "addons/editor/EditorTheme.hpp"
 #include "addons/editor/EditorUIInternal.hpp"
@@ -597,7 +598,7 @@ static bool IsEditorHandleActiveOrHovered(const EditorState& state) noexcept
     default:
         break;
     }
-    return gizmoActive ||
+    return gizmoActive || state.extensionOwnsMouse ||
            state.obbDragFaceIdx >= 0 || state.obbHoveredFace >= 0;
 }
 
@@ -818,6 +819,20 @@ EntityID PickViewportEntityAt(EditorFrameContext& ctx, const ImVec2 mouse, const
         }
     }
 
+    // Objects of addons without a mesh (sprites): the nearest wins.
+    for (const auto& extension : EditorExtensions())
+    {
+        EntityID addonEntity = NULL_ENTITY;
+        float addonT = 0.f;
+        if (extension->PickRay(ctx, ray.origin, ray.direction, found ? hit.distance : kMaxDist, addonEntity, addonT) &&
+            ctx.world.IsAlive(addonEntity))
+        {
+            hit.entity = addonEntity;
+            hit.distance = addonT;
+            found = true;
+        }
+    }
+
     if (found && hit.entity.IsValid() && ctx.world.IsAlive(hit.entity))
     {
         EntityID pickedEntity = hit.entity;
@@ -888,8 +903,67 @@ EntityID PickViewportEntityAt(EditorFrameContext& ctx, const ImVec2 mouse, const
     return selectedByPick;
 }
 
+static void Apply2DCameraDistance(EditorState& state)
+{
+    EditorCameraState& cam = state.editorCamera;
+    const float distance = state.viewportOrthoDistance;
+    cam.yawDeg = 0.f;
+    cam.pitchDeg = 0.f;
+    cam.fovDeg = kViewport2DLensDeg;
+    cam.position.z = distance;
+    cam.nearPlane = std::max(0.1f, distance * 0.2f);
+    cam.farPlane = distance * 3.f + 2000.f;
+}
+
+// 2D view: right or middle mouse button pans, the wheel zooms at the mouse,
+// WASD pans. No turning.
+static void Update2DEditorCamera(EditorFrameContext& ctx)
+{
+    ImGuiIO& io = ImGui::GetIO();
+    EditorState& state = ctx.state;
+    EditorCameraState& cam = state.editorCamera;
+    const bool mouseInRenderView = IsMouseInRenderView(ctx);
+    const bool sceneInput = mouseInRenderView && !SceneMouseBlocked(ctx);
+    const SceneScreenRect rect = GetSceneScreenRect(ctx);
+    float unitsPerPixel = Viewport2DUnitsPerPixel(state, rect.size.y);
+
+    const bool pan = sceneInput && !ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
+                     (ImGui::IsMouseDown(ImGuiMouseButton_Right) || ImGui::IsMouseDown(ImGuiMouseButton_Middle));
+    if (pan)
+    {
+        cam.position.x -= io.MouseDelta.x * unitsPerPixel;
+        cam.position.y += io.MouseDelta.y * unitsPerPixel;
+    }
+    if (sceneInput && io.MouseWheel != 0.f)
+    {
+        // The world point under the mouse stays where it is.
+        const float mx = io.MousePos.x - (rect.min.x + rect.size.x * 0.5f);
+        const float my = io.MousePos.y - (rect.min.y + rect.size.y * 0.5f);
+        const math::Vec3 before{cam.position.x + mx * unitsPerPixel, cam.position.y - my * unitsPerPixel, 0.f};
+        state.viewportOrthoDistance = std::clamp(state.viewportOrthoDistance * std::pow(0.85f, io.MouseWheel), 2.f, 1.0e7f);
+        unitsPerPixel = Viewport2DUnitsPerPixel(state, rect.size.y);
+        cam.position.x = before.x - mx * unitsPerPixel;
+        cam.position.y = before.y + my * unitsPerPixel;
+    }
+    if (mouseInRenderView && !io.WantTextInput && !io.KeyCtrl)
+    {
+        const float boost = ImGui::IsKeyDown(ImGuiKey_LeftShift) || ImGui::IsKeyDown(ImGuiKey_RightShift) ? 3.f : 1.f;
+        const float step = unitsPerPixel * rect.size.y * 0.6f * boost * ctx.deltaSeconds;
+        if (ImGui::IsKeyDown(ImGuiKey_W) || ImGui::IsKeyDown(ImGuiKey_UpArrow))    cam.position.y += step;
+        if (ImGui::IsKeyDown(ImGuiKey_S) || ImGui::IsKeyDown(ImGuiKey_DownArrow))  cam.position.y -= step;
+        if (ImGui::IsKeyDown(ImGuiKey_A) || ImGui::IsKeyDown(ImGuiKey_LeftArrow))  cam.position.x -= step;
+        if (ImGui::IsKeyDown(ImGuiKey_D) || ImGui::IsKeyDown(ImGuiKey_RightArrow)) cam.position.x += step;
+    }
+    Apply2DCameraDistance(state);
+}
+
 static void UpdateEditorCamera(EditorFrameContext& ctx)
 {
+    if (ctx.state.viewport2D)
+    {
+        Update2DEditorCamera(ctx);
+        return;
+    }
     ImGuiIO& io = ImGui::GetIO();
     const bool mouseInRenderView = IsMouseInRenderView(ctx);
     const bool sceneInput = mouseInRenderView && !SceneMouseBlocked(ctx);
@@ -1609,6 +1683,8 @@ void DrawLightDebugLines(EditorFrameContext& ctx)
     DrawAimConstraintLines(ctx);
     DrawTwoBoneIkLines(ctx);
     DrawFootPlacementLines(ctx);
+    for (const auto& extension : EditorExtensions())
+        extension->DrawViewport(ctx);
     DrawTransformGizmo(ctx);
     DrawRotationGizmo(ctx);
     DrawScaleGizmo(ctx);
@@ -1728,6 +1804,10 @@ void DrawEditorPanels(EditorFrameContext& ctx)
     // Griffe der Kollisionsbox zuerst: sie liegen oft auf einer Gizmo-Achse und sind
     // kleiner, daher gewinnen sie, wenn die Maus direkt auf ihnen ist.
     UpdateOBBHandles(ctx);
+    // Handles of extensions (2D polygon points ...) before the gizmos and the selection.
+    ctx.state.extensionOwnsMouse = false;
+    for (const auto& extension : EditorExtensions())
+        ctx.state.extensionOwnsMouse = extension->UpdateViewportInput(ctx) || ctx.state.extensionOwnsMouse;
     const auto updateGizmoInput = [&] {
         UpdateTransformGizmoInput(ctx);   // Position-Gizmo vor Selektion
         UpdateRotationGizmoInput(ctx);    // Rotations-Gizmo ebenfalls vor Selektion
@@ -1761,6 +1841,8 @@ void DrawEditorPanels(EditorFrameContext& ctx)
     DrawControllerGraphWindow(ctx);
     DrawUiWindow(ctx);
     DrawParticleWindow(ctx);
+    for (const auto& extension : EditorExtensions())
+        extension->DrawWindows(ctx);
     DrawSceneSavePrompt(ctx);
     measureUi(g_uiTimings.menus);
 

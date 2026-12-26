@@ -1,0 +1,703 @@
+
+{
+  "scene": "EditorScene",
+  "entityCount": 10,
+  "entities": [
+    {
+      "entityId": 10500,
+      "entityIndex": 41,
+      "entityGeneration": 4,
+      "components": [
+        {
+          "type": "SpriteComponent",
+          "image": "Textures/weisse_textur.png",
+          "frame": 0,
+          "color": [
+            0.9,
+            0.8,
+            0.2,
+            1
+          ],
+          "flipX": false,
+          "flipY": false,
+          "blend": "alpha",
+          "sortingLayer": "Default",
+          "order": 1,
+          "visible": true
+        },
+        {
+          "type": "Collider2DComponent",
+          "trigger": false,
+          "layer": 0,
+          "mask": 4294967295,
+          "shapes": [
+          ]
+        },
+        {
+          "type": "Rigidbody2DComponent",
+          "bodyType": "dynamic",
+          "enabled": true,
+          "mass": 1,
+          "friction": 0.5,
+          "restitution": 0,
+          "linearDamping": 0.05,
+          "angularDamping": 0.05,
+          "gravityScale": 1,
+          "fixedRotation": false
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 5
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [2.1, -1.6, 0],
+          "localRotation": [0, 0, 0.292372, 0.956305],
+          "localScale": [0.04, 0.04, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "19cf4150-de0a-4a83-9b82-2bdc410d5e3f"
+        },
+        {
+          "type": "NameComponent",
+          "name": "Kiste 3"
+        }
+      ]
+    },
+    {
+      "entityId": 10756,
+      "entityIndex": 42,
+      "entityGeneration": 4,
+      "components": [
+        {
+          "type": "SpriteComponent",
+          "image": "Textures/weisse_textur.png",
+          "frame": 0,
+          "color": [
+            0.2,
+            0.7,
+            0.9,
+            1
+          ],
+          "flipX": false,
+          "flipY": false,
+          "blend": "alpha",
+          "sortingLayer": "Default",
+          "order": 1,
+          "visible": true
+        },
+        {
+          "type": "Collider2DComponent",
+          "trigger": false,
+          "layer": 0,
+          "mask": 4294967295,
+          "shapes": [
+          ]
+        },
+        {
+          "type": "Rigidbody2DComponent",
+          "bodyType": "dynamic",
+          "enabled": true,
+          "mass": 1,
+          "friction": 0.5,
+          "restitution": 0.3,
+          "linearDamping": 0.05,
+          "angularDamping": 0.05,
+          "gravityScale": 1,
+          "fixedRotation": false
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 4
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [1.55, -1.1, 0],
+          "localRotation": [0, 0, 0.147809, 0.989016],
+          "localScale": [0.04, 0.04, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "1a82e423-d78e-4cf2-a47d-6a340b35c6a7"
+        },
+        {
+          "type": "NameComponent",
+          "name": "Kiste 2"
+        }
+      ]
+    },
+    {
+      "entityId": 11012,
+      "entityIndex": 43,
+      "entityGeneration": 4,
+      "components": [
+        {
+          "type": "SpriteComponent",
+          "image": "Textures/weisse_textur.png",
+          "frame": 0,
+          "color": [
+            0.9,
+            0.4,
+            0.2,
+            1
+          ],
+          "flipX": false,
+          "flipY": false,
+          "blend": "alpha",
+          "sortingLayer": "Default",
+          "order": 1,
+          "visible": true
+        },
+        {
+          "type": "Collider2DComponent",
+          "trigger": false,
+          "layer": 0,
+          "mask": 4294967295,
+          "shapes": [
+          ]
+        },
+        {
+          "type": "Rigidbody2DComponent",
+          "bodyType": "dynamic",
+          "enabled": true,
+          "mass": 1,
+          "friction": 0.5,
+          "restitution": 0,
+          "linearDamping": 0.05,
+          "angularDamping": 0.05,
+          "gravityScale": 1,
+          "fixedRotation": false
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 3
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [1, -0.6, 0],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [0.04, 0.04, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "c05469be-bde6-4900-8992-cf1e9cb5e05a"
+        },
+        {
+          "type": "NameComponent",
+          "name": "Kiste 1"
+        }
+      ]
+    },
+    {
+      "entityId": 11268,
+      "entityIndex": 44,
+      "entityGeneration": 4,
+      "components": [
+        {
+          "type": "SpriteComponent",
+          "image": "Textures/weisse_textur.png",
+          "frame": 0,
+          "color": [
+            0.35,
+            0.4,
+            0.5,
+            1
+          ],
+          "flipX": false,
+          "flipY": false,
+          "blend": "alpha",
+          "sortingLayer": "Default",
+          "order": 0,
+          "visible": true
+        },
+        {
+          "type": "Collider2DComponent",
+          "trigger": false,
+          "layer": 0,
+          "mask": 4294967295,
+          "shapes": [
+          ]
+        },
+        {
+          "type": "Rigidbody2DComponent",
+          "bodyType": "static",
+          "enabled": true,
+          "mass": 1,
+          "friction": 0.5,
+          "restitution": 0,
+          "linearDamping": 0.05,
+          "angularDamping": 0.05,
+          "gravityScale": 1,
+          "fixedRotation": false
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 2
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [2, -2.8, 0],
+          "localRotation": [0, 0, -0.130526, 0.991445],
+          "localScale": [0.25, 0.015, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "94297b35-fe8c-41da-ac2e-1853a0195ed1"
+        },
+        {
+          "type": "NameComponent",
+          "name": "Schraege"
+        }
+      ]
+    },
+    {
+      "entityId": 11524,
+      "entityIndex": 45,
+      "entityGeneration": 4,
+      "components": [
+        {
+          "type": "SpriteComponent",
+          "image": "Textures/weisse_textur.png",
+          "frame": 0,
+          "color": [
+            0.35,
+            0.4,
+            0.5,
+            1
+          ],
+          "flipX": false,
+          "flipY": false,
+          "blend": "alpha",
+          "sortingLayer": "Default",
+          "order": 0,
+          "visible": true
+        },
+        {
+          "type": "Collider2DComponent",
+          "trigger": false,
+          "layer": 0,
+          "mask": 4294967295,
+          "shapes": [
+          ]
+        },
+        {
+          "type": "Rigidbody2DComponent",
+          "bodyType": "static",
+          "enabled": true,
+          "mass": 1,
+          "friction": 0.5,
+          "restitution": 0,
+          "linearDamping": 0.05,
+          "angularDamping": 0.05,
+          "gravityScale": 1,
+          "fixedRotation": false
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 1
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [3.2, -4.6, 0],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [0.6, 0.03, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "ac20b212-443d-4fec-bef0-fb4eafe35e8d"
+        },
+        {
+          "type": "NameComponent",
+          "name": "Boden"
+        }
+      ]
+    },
+    {
+      "entityId": 11780,
+      "entityIndex": 46,
+      "entityGeneration": 4,
+      "components": [
+        {
+          "type": "Camera2DComponent",
+          "virtualWidth": 640,
+          "virtualHeight": 480,
+          "stretch": "fit",
+          "pixelsPerUnit": 100,
+          "pixelSnap": true
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 0
+        },
+        {
+          "type": "CameraComponent",
+          "projection": 1,
+          "fovYDeg": 60,
+          "nearPlane": 0.05,
+          "farPlane": 1000,
+          "orthoSize": 2.4,
+          "aspectRatio": 1.82138,
+          "renderLayer": 0,
+          "cullingMask": 4294967037,
+          "isMain": true,
+          "backgroundMode": 0,
+          "clearColor": [
+            0.02,
+            0.02,
+            0.03,
+            1
+          ]
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [3.2, -2.4, 10],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [1, 1, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "f800428d-ac84-4a1d-592a-a5411b4e8b83"
+        },
+        {
+          "type": "NameComponent",
+          "name": "Camera2D"
+        }
+      ]
+    },
+    {
+      "entityId": 12036,
+      "entityIndex": 47,
+      "entityGeneration": 4,
+      "components": [
+        {
+          "type": "SpriteComponent",
+          "image": "Textures/weisse_textur.png",
+          "frame": 0,
+          "color": [
+            0.5,
+            0.9,
+            0.4,
+            1
+          ],
+          "flipX": false,
+          "flipY": false,
+          "blend": "alpha",
+          "sortingLayer": "Default",
+          "order": 1,
+          "visible": true
+        },
+        {
+          "type": "Collider2DComponent",
+          "trigger": false,
+          "layer": 0,
+          "mask": 4294967295,
+          "shapes": [
+          ]
+        },
+        {
+          "type": "Rigidbody2DComponent",
+          "bodyType": "dynamic",
+          "enabled": true,
+          "mass": 1,
+          "friction": 0.5,
+          "restitution": 0.3,
+          "linearDamping": 0.05,
+          "angularDamping": 0.05,
+          "gravityScale": 1,
+          "fixedRotation": false
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 6
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [2.65, -0.6, 0],
+          "localRotation": [0, 0, 0.430511, 0.902585],
+          "localScale": [0.04, 0.04, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "0577b730-dd88-44dd-a5fe-48aa090f29d7"
+        },
+        {
+          "type": "NameComponent",
+          "name": "Kiste 4"
+        }
+      ]
+    },
+    {
+      "entityId": 12292,
+      "entityIndex": 48,
+      "entityGeneration": 4,
+      "components": [
+        {
+          "type": "SpriteComponent",
+          "image": "Textures/weisse_textur.png",
+          "frame": 0,
+          "color": [
+            0.8,
+            0.4,
+            0.9,
+            1
+          ],
+          "flipX": false,
+          "flipY": false,
+          "blend": "alpha",
+          "sortingLayer": "Default",
+          "order": 1,
+          "visible": true
+        },
+        {
+          "type": "Collider2DComponent",
+          "trigger": false,
+          "layer": 0,
+          "mask": 4294967295,
+          "shapes": [
+          ]
+        },
+        {
+          "type": "Rigidbody2DComponent",
+          "bodyType": "dynamic",
+          "enabled": true,
+          "mass": 1,
+          "friction": 0.5,
+          "restitution": 0,
+          "linearDamping": 0.05,
+          "angularDamping": 0.05,
+          "gravityScale": 1,
+          "fixedRotation": false
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 7
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [3.2, -1.1, 0],
+          "localRotation": [0, 0, 0.559193, 0.829038],
+          "localScale": [0.04, 0.04, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "6977ea12-17f0-4e2e-84de-fc22d9198d20"
+        },
+        {
+          "type": "NameComponent",
+          "name": "Kiste 5"
+        }
+      ]
+    },
+    {
+      "entityId": 12548,
+      "entityIndex": 49,
+      "entityGeneration": 4,
+      "components": [
+        {
+          "type": "SpriteComponent",
+          "image": "Textures/weisse_textur.png",
+          "frame": 0,
+          "color": [
+            0.95,
+            0.95,
+            0.95,
+            1
+          ],
+          "flipX": false,
+          "flipY": false,
+          "blend": "alpha",
+          "sortingLayer": "Default",
+          "order": 1,
+          "visible": true
+        },
+        {
+          "type": "Collider2DComponent",
+          "trigger": false,
+          "layer": 0,
+          "mask": 4294967295,
+          "shapes": [
+          ]
+        },
+        {
+          "type": "Rigidbody2DComponent",
+          "bodyType": "dynamic",
+          "enabled": true,
+          "mass": 1,
+          "friction": 0.5,
+          "restitution": 0.3,
+          "linearDamping": 0.05,
+          "angularDamping": 0.05,
+          "gravityScale": 1,
+          "fixedRotation": false
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 8
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [3.75, -1.6, 0],
+          "localRotation": [0, 0, 0.67559, 0.737277],
+          "localScale": [0.04, 0.04, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "3069803b-a1af-40c0-82c9-e314192ab929"
+        },
+        {
+          "type": "NameComponent",
+          "name": "Kiste 6"
+        }
+      ]
+    },
+    {
+      "entityId": 12804,
+      "entityIndex": 50,
+      "entityGeneration": 4,
+      "components": [
+        {
+          "type": "SpriteComponent",
+          "image": "Textures/weisse_textur.png",
+          "frame": 0,
+          "color": [
+            1,
+            0.3,
+            0.3,
+            1
+          ],
+          "flipX": false,
+          "flipY": false,
+          "blend": "alpha",
+          "sortingLayer": "Default",
+          "order": 1,
+          "visible": true
+        },
+        {
+          "type": "Collider2DComponent",
+          "trigger": false,
+          "layer": 0,
+          "mask": 4294967295,
+          "shapes": [
+            {
+              "shape": "circle",
+              "offset": [
+                0,
+                0
+              ],
+              "radius": 5.12
+            }
+          ]
+        },
+        {
+          "type": "Rigidbody2DComponent",
+          "bodyType": "dynamic",
+          "enabled": true,
+          "mass": 0.5,
+          "friction": 0.5,
+          "restitution": 0.7,
+          "linearDamping": 0.05,
+          "angularDamping": 0.05,
+          "gravityScale": 1,
+          "fixedRotation": false
+        },
+        {
+          "type": "EditorHierarchyComponent",
+          "order": 9
+        },
+        {
+          "type": "ActiveComponent",
+          "active": true
+        },
+        {
+          "type": "TransformComponent",
+          "localPosition": [5.4, -0.4, 0],
+          "localRotation": [0, 0, 0, 1],
+          "localScale": [0.035, 0.035, 1],
+          "inheritParentScale": true
+        },
+        {
+          "type": "GuidComponent",
+          "guid": "4075227d-0bad-4de5-afb1-4a9b4dfacbb5"
+        },
+        {
+          "type": "NameComponent",
+          "name": "Ball"
+        }
+      ]
+    }
+  ]
+,
+  "editorCamera":{
+    "position":[3.83947968, 16.4397278, 8.01504612],
+    "pitchDeg":-50.6514053,
+    "yawDeg":396.822388,
+    "moveSpeed":5,
+    "fovDeg":60,
+    "nearPlane":0.0500000007,
+    "farPlane":3000
+  },
+  "editorView2D":{"position":[2.91136169, -2.32560921], "distance":394.027191},
+  "environment":{
+    "texturePath":"",
+    "enableIBL":false,
+    "removeSunFromLighting":true,
+    "showSkybox":false,
+    "iblIntensity":1,
+    "backgroundColor":[0, 0, 0, 1],
+    "ambientColor":[0.615626991, 0.61562705, 0.812765956],
+    "ambientIntensity":1,
+    "exposureEv":0,
+    "exposureMode":"fixed",
+    "autoExposureMinEv":-4,
+    "autoExposureMaxEv":4,
+    "autoExposureToBright":3,
+    "autoExposureToDark":1,
+    "probeBakePasses":2
+  }
+}

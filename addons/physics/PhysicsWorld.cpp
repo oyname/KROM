@@ -3,6 +3,7 @@
 #include "addons/mesh_renderer/MeshRendererComponents.hpp"
 #include <bit>
 #include "addons/physics/PhysicsComponents.hpp"
+#include "addons/physics/PhysicsShapeSource.hpp"
 #include "core/Debug.hpp"
 #include "core/FixedTimestep.hpp"
 #include "ecs/Components.hpp"
@@ -21,6 +22,8 @@
 #include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
+#include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
+#include <Jolt/Physics/Collision/Shape/CylinderShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
@@ -317,7 +320,7 @@ Pose ComputePoseInOwner(const ecs::World& world, EntityID collider, EntityID own
 
 // ─── Beschreibung eines Koerpers, wie er aus dem ECS gelesen wird ────────────
 
-enum class ColliderKind : uint8_t { Box, Sphere, Capsule };
+enum class ColliderKind : uint8_t { Box, Sphere, Capsule, Cylinder, ConvexHull };
 
 struct ColliderDesc
 {
@@ -326,7 +329,8 @@ struct ColliderDesc
     math::Quat   rotation = math::Quat::Identity();
     math::Vec3   halfExtents{ 0.5f, 0.5f, 0.5f }; // Box
     float        radius     = 0.5f;               // Kugel/Kapsel
-    float        halfHeight = 0.f;                // Kapsel: halbe Zylinderhoehe
+    float        halfHeight = 0.f;                // Kapsel: halbe Zylinderhoehe; Zylinder: halbe Hoehe
+    std::vector<math::Vec3> points;               // ConvexHull, im Koerperraum
 };
 
 bool SameCollider(const ColliderDesc& a, const ColliderDesc& b) noexcept
@@ -336,7 +340,11 @@ bool SameCollider(const ColliderDesc& a, const ColliderDesc& b) noexcept
            a.rotation.x == b.rotation.x && a.rotation.y == b.rotation.y &&
            a.rotation.z == b.rotation.z && a.rotation.w == b.rotation.w &&
            a.halfExtents.x == b.halfExtents.x && a.halfExtents.y == b.halfExtents.y &&
-           a.halfExtents.z == b.halfExtents.z && a.radius == b.radius && a.halfHeight == b.halfHeight;
+           a.halfExtents.z == b.halfExtents.z && a.radius == b.radius && a.halfHeight == b.halfHeight &&
+           a.points.size() == b.points.size() &&
+           std::equal(a.points.begin(), a.points.end(), b.points.begin(), [](const math::Vec3& p, const math::Vec3& q) {
+               return p.x == q.x && p.y == q.y && p.z == q.z;
+           });
 }
 
 // Felder, die in ComputeShapeKey eingehen.
@@ -355,6 +363,7 @@ struct BodyDesc
     bool                      hasRigidBody = false;
     uint32_t                  collisionGroup = 0;
     RigidBodyComponent        rigidBody{};       // nur gueltig mit hasRigidBody
+    bool                      planar = false;    // Plane2D: nur X/Y und Drehung um Z (IPhysicsShapeSource)
     Pose                      pose{};            // Weltpose des Owners
     std::vector<ColliderDesc> colliders;
     std::vector<EntityID>     colliderEntities;
@@ -389,6 +398,8 @@ uint64_t ComputeShapeKey(const BodyDesc& desc)
                                                    (rb.lockRotationY ? 2 : 0) |
                                                    (rb.lockRotationZ ? 4 : 0));
         mixBytes(&locks, 1);
+        const uint8_t planar = desc.planar ? 1u : 0u;
+        mixBytes(&planar, 1);
     }
     for (const ColliderDesc& c : desc.colliders)
     {
@@ -399,6 +410,8 @@ uint64_t ComputeShapeKey(const BodyDesc& desc)
         mixVec3(c.halfExtents);
         mixFloat(c.radius);
         mixFloat(c.halfHeight);
+        for (const math::Vec3& point : c.points)
+            mixVec3(point);
     }
     return hash;
 }
@@ -423,6 +436,33 @@ JPH::RefConst<JPH::Shape> CreateColliderShape(const ColliderDesc& c)
                 ? JPH::CapsuleShapeSettings(c.halfHeight, c.radius).Create()
                 : JPH::SphereShapeSettings(c.radius).Create();
             break;
+        case ColliderKind::Cylinder:
+        {
+            const float convexRadius = std::min(JPH::cDefaultConvexRadius, std::min(c.radius, c.halfHeight) * 0.5f);
+            result = JPH::CylinderShapeSettings(std::max(c.halfHeight, 0.001f), std::max(c.radius, 0.001f), convexRadius).Create();
+            break;
+        }
+        case ColliderKind::ConvexHull:
+        {
+            JPH::Array<JPH::Vec3> points;
+            points.reserve(c.points.size());
+            for (const math::Vec3& point : c.points)
+                points.push_back(ToJolt(point));
+            // Small shapes (2D in pixels / 100): the convex radius must fit inside them.
+            float extent = 1e30f;
+            if (!c.points.empty())
+            {
+                math::Vec3 lo = c.points[0], hi = c.points[0];
+                for (const math::Vec3& point : c.points)
+                {
+                    lo = { std::min(lo.x, point.x), std::min(lo.y, point.y), std::min(lo.z, point.z) };
+                    hi = { std::max(hi.x, point.x), std::max(hi.y, point.y), std::max(hi.z, point.z) };
+                }
+                extent = std::min({ hi.x - lo.x, hi.y - lo.y, hi.z - lo.z });
+            }
+            result = JPH::ConvexHullShapeSettings(points, std::min(JPH::cDefaultConvexRadius, extent * 0.25f)).Create();
+            break;
+        }
     }
     if (result.HasError())
     {
@@ -588,6 +628,7 @@ struct PhysicsWorld::Impl
     bool     colliderSetChanged = true;   // colliderOwner neu aufbauen
     std::vector<EntityID> poseChain;      // Zwischenspeicher fuer ComputePoseInOwner
     std::unordered_set<uint32_t>             warnedNested;
+    const IPhysicsShapeSource*               shapeSource = nullptr;   // bodies/shapes of other addons
 
     // Kollisions-Events: Sub-Shape-Kontakte pro Koerperpaar; Enter, wenn das
     // Paar die erste Beruehrung bekommt, Exit, wenn die letzte endet.
@@ -1006,6 +1047,8 @@ struct PhysicsWorld::Impl
     {
         EntityID topRigidBody = NULL_ENTITY;
         uint32_t rigidBodyCount = 0u;
+        bool topExternal = false;
+        ExternalBody external{};
         EntityID cursor = collider;
         for (uint32_t depth = 0u; cursor.IsValid() && depth < 1024u; ++depth)
         {
@@ -1016,6 +1059,14 @@ struct PhysicsWorld::Impl
             if (world.Has<RigidBodyComponent>(cursor))
             {
                 topRigidBody = cursor;
+                topExternal = false;
+                ++rigidBodyCount;
+            }
+            else if (ExternalBody body; shapeSource && shapeSource->BodyOf(world, cursor, body))
+            {
+                topRigidBody = cursor;
+                topExternal = true;
+                external = body;
                 ++rigidBodyCount;
             }
             cursor = ParentOf(world, cursor);
@@ -1027,17 +1078,20 @@ struct PhysicsWorld::Impl
 
         if (topRigidBody.IsValid())
         {
-            const auto* rb = std::as_const(world).Get<RigidBodyComponent>(topRigidBody);
-            if (!rb->enabled)
+            const RigidBodyComponent& rb = topExternal ? external.params
+                                                       : *std::as_const(world).Get<RigidBodyComponent>(topRigidBody);
+            if (!rb.enabled)
                 return false;
             outDesc.owner        = topRigidBody;
             outDesc.hasRigidBody = true;
-            outDesc.rigidBody    = *rb;
+            outDesc.rigidBody    = rb;
+            outDesc.planar       = topExternal && external.planar;
         }
         else
         {
             outDesc.owner        = collider;
             outDesc.hasRigidBody = false;
+            outDesc.planar       = false;
         }
         return true;
     }
@@ -1061,13 +1115,14 @@ struct PhysicsWorld::Impl
                 const uint32_t group = CollisionGroup(world, probe.owner);
                 cached.shapeChanged = inserted || desc.owner != probe.owner ||
                                       desc.hasRigidBody != probe.hasRigidBody ||
-                                      desc.collisionGroup != group ||
+                                      desc.collisionGroup != group || desc.planar != probe.planar ||
                                       (probe.hasRigidBody && !SameRigidBodyParams(desc.rigidBody, probe.rigidBody));
                 if (inserted || desc.owner != probe.owner)
                     colliderSetChanged = true;
                 desc.owner          = probe.owner;
                 desc.hasRigidBody   = probe.hasRigidBody;
                 desc.rigidBody      = probe.rigidBody;
+                desc.planar         = probe.planar;
                 desc.collisionGroup = group;
                 desc.pose           = ComputeWorldPose(world, desc.owner);
                 cached.stamp = syncStamp;
@@ -1158,6 +1213,56 @@ struct PhysicsWorld::Impl
             }
         });
 
+        // Shapes of other addons (2D colliders), in the entity's space like ColliderComponent.
+        if (shapeSource)
+            shapeSource->ForEachShape(world, [&](EntityID id, const ExternalShape& shape) {
+                addCollider(id, [&](const Pose& local, ColliderDesc& c) {
+                    const math::Vec3 s = Abs(local.scale);
+                    c.position = local.position + local.rotation.Rotate(Mul(local.scale, shape.center));
+                    c.rotation = (local.rotation * shape.orientation).Normalized();
+                    switch (shape.kind)
+                    {
+                        case ExternalShape::Kind::Box:
+                        {
+                            c.kind = ColliderKind::Box;
+                            const math::Vec3 half = Abs(Mul(local.scale, shape.halfExtents));
+                            c.halfExtents = { std::max(half.x, 0.001f), std::max(half.y, 0.001f), std::max(half.z, 0.001f) };
+                            break;
+                        }
+                        case ExternalShape::Kind::Sphere:
+                            c.kind = ColliderKind::Sphere;
+                            c.radius = std::max(0.001f, shape.radius * MaxComponent(s));
+                            break;
+                        case ExternalShape::Kind::Capsule:
+                        case ExternalShape::Kind::Cylinder:
+                        {
+                            // Scale along the shape's own axes: its Y is the height, X/Z the radius
+                            // (a 2D circle turned onto Z scales with the sprite, not with the depth).
+                            const auto along = [&](const math::Vec3& axis) {
+                                return Mul(s, Abs(shape.orientation.Rotate(axis))).Length();
+                            };
+                            const float axial = along({ 0.f, 1.f, 0.f });
+                            const float radial = std::max(along({ 1.f, 0.f, 0.f }), along({ 0.f, 0.f, 1.f }));
+                            const bool capsule = shape.kind == ExternalShape::Kind::Capsule;
+                            c.kind = capsule ? ColliderKind::Capsule : ColliderKind::Cylinder;
+                            c.radius = std::max(0.001f, shape.radius * radial);
+                            c.halfHeight = std::max(capsule ? 0.f : 0.001f, shape.halfHeight * axial);
+                            break;
+                        }
+                        case ExternalShape::Kind::ConvexHull:
+                            // Points straight into the body's space.
+                            c.kind = ColliderKind::ConvexHull;
+                            c.points.clear();
+                            for (const math::Vec3& point : shape.points)
+                                c.points.push_back(local.position +
+                                                   local.rotation.Rotate(Mul(local.scale, shape.center + shape.orientation.Rotate(point))));
+                            c.position = { 0.f, 0.f, 0.f };
+                            c.rotation = math::Quat::Identity();
+                            break;
+                    }
+                });
+            });
+
         // Owner ohne Collider in diesem Sync entfernen, ueberzaehlige Collider kuerzen.
         for (auto it = descCache.begin(); it != descCache.end();)
         {
@@ -1211,6 +1316,13 @@ struct PhysicsWorld::Impl
                 if (rb.lockRotationX) dofs = dofs & ~JPH::EAllowedDOFs::RotationX;
                 if (rb.lockRotationY) dofs = dofs & ~JPH::EAllowedDOFs::RotationY;
                 if (rb.lockRotationZ) dofs = dofs & ~JPH::EAllowedDOFs::RotationZ;
+                if (desc.planar)
+                {
+                    // 2D: moves in X/Y and turns about Z only.
+                    dofs = JPH::EAllowedDOFs::Plane2D;
+                    if (rb.lockRotationZ)
+                        dofs = dofs & ~JPH::EAllowedDOFs::RotationZ;
+                }
                 bcs.mAllowedDOFs = dofs;
             }
         }
@@ -1308,6 +1420,31 @@ void PhysicsWorld::Update(ecs::World& world, float dt)
     Sync(world);
     Step(dt);
     WriteBack(world);
+}
+
+bool PhysicsWorld::SetGravity(const math::Vec3& gravity)
+{
+    if (!m_impl->initialized || !m_impl->system)
+        return false;
+    m_impl->settings.gravity = gravity;
+    m_impl->system->SetGravity(ToJolt(gravity));
+    // Sleeping bodies would not notice the new pull.
+    JPH::BodyIDVector ids;
+    m_impl->system->GetBodies(ids);
+    m_impl->Bodies().ActivateBodies(ids.data(), static_cast<int>(ids.size()));
+    return true;
+}
+
+math::Vec3 PhysicsWorld::Gravity() const
+{
+    return m_impl->settings.gravity;
+}
+
+void PhysicsWorld::SetShapeSource(const IPhysicsShapeSource* source) noexcept
+{
+    if (m_impl->shapeSource != source)
+        m_impl->colliderSetChanged = true;
+    m_impl->shapeSource = source;
 }
 
 void PhysicsWorld::Sync(ecs::World& world)

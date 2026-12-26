@@ -30,6 +30,12 @@ int RunAlphaCutoutTests();
 int RunScriptModuleTests();
 int RunTextTests();
 int RunParticleTests();
+int RunSprite2DTests();
+int RunCollision2DTests();
+#if defined(KROM_TESTS_HAVE_PHYSICS2D)
+int RunPhysics2DTests();
+#endif
+int RunEditor2DTests();
 int RunProbeTests();
 int RunPostProcessTests();
 int RunUiTests();
@@ -81,6 +87,20 @@ int main(int argc, char** argv)
     if (argc > 1 && std::strcmp(argv[1], "--particles") == 0)
         return RunParticleTests();
 #endif
+#if defined(KROM_TESTS_HAVE_SPRITE2D)
+    if (argc > 1 && std::strcmp(argv[1], "--2d") == 0)
+    {
+        int failed = RunSprite2DTests();
+        failed += RunCollision2DTests();
+#if defined(KROM_TESTS_HAVE_PHYSICS2D)
+        failed += RunPhysics2DTests();
+#endif
+#if defined(KROM_TESTS_HAVE_EDITOR2D)
+        failed += RunEditor2DTests();
+#endif
+        return failed;
+    }
+#endif
 #if defined(KROM_TESTS_HAVE_CUTOUT)
     if (argc > 1 && std::strcmp(argv[1], "--cutout") == 0)
         return RunAlphaCutoutTests();
@@ -121,6 +141,16 @@ int main(int argc, char** argv)
     failures += RunTextTests();
 #if defined(KROM_TESTS_HAVE_PARTICLES)
     failures += RunParticleTests();
+#endif
+#if defined(KROM_TESTS_HAVE_SPRITE2D)
+    failures += RunSprite2DTests();
+    failures += RunCollision2DTests();
+#endif
+#if defined(KROM_TESTS_HAVE_PHYSICS2D)
+    failures += RunPhysics2DTests();
+#endif
+#if defined(KROM_TESTS_HAVE_EDITOR2D)
+    failures += RunEditor2DTests();
 #endif
 #if defined(KROM_TESTS_HAVE_PROBES)
     failures += RunProbeTests();

@@ -284,6 +284,7 @@ void UpdateRotationGizmoInput(EditorFrameContext& ctx);
 void DrawSnapGrid(EditorFrameContext& ctx);
 void DrawGridLines(const EditorFrameContext& ctx, engine::addons::debug_draw::DebugDrawRenderer& dd,
                    const math::Vec3& cam, float groundY);
+void DrawGridLines2D(const EditorFrameContext& ctx, engine::addons::debug_draw::DebugDrawRenderer& dd);
 void DrawParticleEmitterGizmo(EditorFrameContext& ctx);
 // The inspector's emitter rows for any entity (the particle window shows them as a card).
 void DrawParticleEmitterComponent(EditorFrameContext& ctx, EntityID entity);
