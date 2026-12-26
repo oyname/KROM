@@ -25,7 +25,7 @@ namespace engine::renderer::addons::contact_shadow {
 enum class ContactShadowMode : uint32_t { ScreenSpace = 0u, Hybrid = 1u, Ray = 2u };
 inline constexpr uint32_t kContactShadowModeCount = 3u;
 
-// Screen-space contact shadows for the main directional light (doc/PLAN_KONTAKTSCHATTEN.md).
+inline constexpr uint32_t kMaxLocalContacts = 5u;
 struct ContactShadowSettings
 {
     bool     enabled   = true;
@@ -33,6 +33,9 @@ struct ContactShadowSettings
     float    length    = 0.30f;  // ray length towards the light, world units
     float    thickness = 0.05f;  // assumed depth of occluders, world units
     float    intensity = 1.0f;   // 0 = no contact shadow
+    uint32_t localLimit = kMaxLocalContacts;
+    float localDistance = 30.f;
+    float localFadeStart = 25.f;
     uint32_t steps     = 12u;    // ray steps (4..32)
 };
 
@@ -57,6 +60,19 @@ struct ContactShadowFrameParams
 };
 static_assert(sizeof(ContactShadowFrameParams) == 32u, "ContactShadowFrameParams must fill two slots");
 inline constexpr FrameParameterBlockDesc kContactShadowFrameParameterBlock{"krom-contact-shadow", 3u, 2u};
+
+// Each local occupies three float4 slots. Forward+ indices may exceed lights[7].
+struct LocalContact
+{
+    float positionRange[4]{};
+    float directionOuter[4]{}; // outer cosine, -2 for points
+    uint32_t indexPlusOne = 0;
+    float weight = 0.f;
+    float pad[2]{};
+};
+using LocalContactParams = std::array<LocalContact, kMaxLocalContacts>;
+inline constexpr FrameParameterBlockDesc kLocalContactBlock{"krom-contact-shadow-local", 9u, 15u};
+static_assert(sizeof(LocalContactParams) == 15u * 16u);
 
 // Hybrid: boxes (world space) of shadow casters the BVH lacks. A pixel whose
 // contact ray passes one of them also runs the depth march. More casters

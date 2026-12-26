@@ -5010,11 +5010,11 @@ void TestShadowDenoiseHistoryOnWarp(test::TestContext& ctx)
 #if defined(_WIN32) && defined(KROM_DX11_BACKEND)
 // Draws the contact shadow trace (ContactShadowPass.cpp) on WARP over a depth
 // buffer from the test, with the scene BVH bound as the pass binds it.
-// out2: per pixel the shader's float2 (visibility, linear depth).
+// out2: per pixel (visibility, linear depth). Optionally read the five packed local masks.
 bool RunWarpContactTrace(test::TestContext& ctx, const std::string& psSource, const FrameConstants& fc,
                          const renderer::addons::contact_shadow::ContactShadowPassConstants& pass,
                          const std::vector<float>& depth, uint32_t w, uint32_t h, const SceneBvh& scene,
-                         std::vector<float>& out2)
+                         std::vector<float>& out2, std::vector<uint8_t>* locals = nullptr)
 {
     namespace cs = engine::renderer::addons::contact_shadow;
     const auto compile = [&](const char* source, assets::ShaderStage stage, const char* name, assets::CompiledShaderArtifact& out) {
@@ -5105,7 +5105,7 @@ bool RunWarpContactTrace(test::TestContext& ctx, const std::string& psSource, co
     ComPtr<ID3D11RenderTargetView> rtv;
     ok = ok && SUCCEEDED(device->CreateTexture2D(&td, &depthInit, &depthTex)) &&
          SUCCEEDED(device->CreateShaderResourceView(depthTex.Get(), nullptr, &depthSrv));
-    td.Format = DXGI_FORMAT_R32G32_FLOAT;
+    td.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
     td.BindFlags = D3D11_BIND_RENDER_TARGET;
     ok = ok && SUCCEEDED(device->CreateTexture2D(&td, nullptr, &target)) &&
          SUCCEEDED(device->CreateRenderTargetView(target.Get(), nullptr, &rtv));
@@ -5145,9 +5145,25 @@ bool RunWarpContactTrace(test::TestContext& ctx, const std::string& psSource, co
     if (FAILED(hr))
         return false;
     out2.assign(static_cast<size_t>(w) * h * 2u, 0.f);
+    if (locals)
+        locals->resize(static_cast<size_t>(w) * h * cs::kMaxLocalContacts);
     for (uint32_t y = 0u; y < h; ++y)
-        std::memcpy(out2.data() + static_cast<size_t>(y) * w * 2u,
-                    static_cast<const uint8_t*>(mapped.pData) + static_cast<size_t>(y) * mapped.RowPitch, w * 2u * sizeof(float));
+    {
+        const auto* row = reinterpret_cast<const float*>(
+            static_cast<const uint8_t*>(mapped.pData) + static_cast<size_t>(y) * mapped.RowPitch);
+        for (uint32_t x = 0; x < w; ++x)
+        {
+            const size_t i = static_cast<size_t>(y) * w + x;
+            out2[2 * i] = row[4 * x];
+            out2[2 * i + 1] = row[4 * x + 1];
+            if (locals)
+                for (uint32_t k = 0; k < cs::kMaxLocalContacts; ++k)
+                {
+                    const uint32_t bits = static_cast<uint32_t>(row[4 * x + 2 + k / 3]);
+                    (*locals)[i * cs::kMaxLocalContacts + k] = static_cast<uint8_t>(bits >> (8 * (k % 3)));
+                }
+        }
+    }
     command->Unmap(staging.Get(), 0u);
     return true;
 }
@@ -5358,6 +5374,38 @@ void TestContactShadowModesOnWarp(test::TestContext& ctx)
                 depth2[y * W + x] = clip.z / clip.w;
                 onGround[y * W + x] = hitsGround;
             }
+
+        // Local-only frame. A tiny range and a cone pointing away must leave their
+        // own slots white, even with neighbouring point and spot contacts present.
+        FrameConstants fcLocal = fc2;
+        auto localSettings = params2;
+        localSettings.lightIndexPlusOne = 0u;
+        CHECK(ctx, WriteFrameParameterBlock(fcLocal, cs::kContactShadowFrameParameterBlock, localSettings));
+        cs::LocalContactParams lights{};
+        for (uint32_t k = 0; k < lights.size(); ++k)
+            lights[k] = {{0.f, 3.f, -10.f, 20.f}, {0.f, 0.f, 1.f, -2.f}, k + 1u, 1.f, {}};
+        lights[1].positionRange[3] = 0.1f;
+        lights[2].directionOuter[3] = 0.5f;
+        lights[3].directionOuter[2] = -1.f;
+        lights[3].directionOuter[3] = 0.5f;
+        CHECK(ctx, WriteFrameParameterBlock(fcLocal, cs::kLocalContactBlock, lights));
+        std::vector<uint8_t> localMasks;
+        std::vector<float> noSun;
+        if (RunWarpContactTrace(ctx, cs::ContactShadowTraceSource(false, false), fcLocal, {}, depth2,
+                                W, H, scene, noSun, &localMasks))
+        {
+            size_t hits[cs::kMaxLocalContacts]{};
+            size_t sunHits = 0;
+            for (size_t i = 0; i < W * H; ++i)
+            {
+                sunHits += noSun[2 * i] < 0.99f;
+                for (uint32_t k = 0; k < lights.size(); ++k)
+                    hits[k] += onGround[i] && localMasks[i * lights.size() + k] < 230;
+            }
+            CHECK_EQ(ctx, sunHits, size_t(0));
+            CHECK(ctx, hits[0] > 0 && hits[2] > 0 && hits[4] == hits[0]);
+            CHECK(ctx, hits[1] == 0 && hits[3] == 0);
+        }
 
         TestMesh groundOnly = plane;
         std::vector<SceneBvhInstanceDesc> descs2 = { MakeInstance(1u, BuildShared(groundOnly), Mat4::Identity()) };

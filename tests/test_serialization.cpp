@@ -221,6 +221,7 @@ static void TestSerializeDeserializeRoundTrip(test::TestContext& ctx)
     lc.type      = LightType::Directional;
     lc.intensity = 2.5f;
     lc.color     = math::Vec3(1.f, 0.9f, 0.8f);
+    lc.shadowSettings.contactPriority = 3u;
     lc.shadowSettings.contactShadows = false;   // default is on
     lc.shadowSettings.method = ShadowMethod::Ray;   // default is Map
     src.Add<LightComponent>(e2, lc);
@@ -274,7 +275,7 @@ static void TestSerializeDeserializeRoundTrip(test::TestContext& ctx)
     bool lightCorrect = false;
     dst.View<LightComponent>([&](EntityID, const LightComponent& l){
         lightCorrect = (l.type == LightType::Directional && l.intensity == 2.5f &&
-                        !l.shadowSettings.contactShadows &&
+                        !l.shadowSettings.contactShadows && l.shadowSettings.contactPriority == 3u &&
                         l.shadowSettings.method == ShadowMethod::Ray);
     });
     CHECK(ctx, lightCorrect);
@@ -538,6 +539,9 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
     settings.rendering.contactShadowThickness = 0.02f;
     settings.rendering.contactShadowIntensity = 0.5f;
     settings.rendering.contactShadowSteps = 20u;
+    settings.rendering.contactShadowLocalLimit = 3u;
+    settings.rendering.contactShadowLocalDistance = 22.f;
+    settings.rendering.contactShadowLocalFadeStart = 18.f;
     settings.rendering.contactShadowMode = 1u;
     settings.rendering.specularAntiAliasing = false;
     settings.rendering.shadowSunResolution = 4096u;
@@ -677,6 +681,9 @@ static void TestProjectSettingsRoundTrip(test::TestContext& ctx)
     CHECK_EQ(ctx, result.rendering.contactShadowThickness, 0.02f);
     CHECK_EQ(ctx, result.rendering.contactShadowIntensity, 0.5f);
     CHECK_EQ(ctx, result.rendering.contactShadowSteps, 20u);
+    CHECK_EQ(ctx, result.rendering.contactShadowLocalLimit, 3u);
+    CHECK_EQ(ctx, result.rendering.contactShadowLocalDistance, 22.f);
+    CHECK_EQ(ctx, result.rendering.contactShadowLocalFadeStart, 18.f);
     CHECK_EQ(ctx, result.rendering.contactShadowMode, 1u);
     CHECK(ctx, !result.rendering.specularAntiAliasing);
     CHECK(ctx, result.rendering.giStored);

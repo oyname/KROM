@@ -14,7 +14,7 @@ TextureCube               tIBLIrradiance  : register(t5);
 TextureCube               tIBLPrefiltered : register(t6);
 Texture2D                 tBRDFLut        : register(t7);
 Texture2D                 gtaoAO          : register(t8); // Screen-space AO for this frame
-Texture2D                 contactShadowTex : register(t20); // Contact shadow of the main light (opaque pass)
+Texture2D                 contactShadowTex : register(t20); // Per-light contact visibility (opaque pass)
 
 SamplerState             sLinear       : register(s0);
 SamplerState             sClamp        : register(s1);
@@ -61,7 +61,7 @@ cbuffer PerFrame : register(b0)
     uint         shadowLightCount;
     uint         shadowViewCount;
     float2       _shadowArrayPad;
-    float4       featureParams[9]; // add-on parameter blocks (FrameConstants::featureParams)
+    float4       featureParams[24]; // add-on parameter blocks (FrameConstants::featureParams)
 };
 
 // GTAO add-on block (krom-gtao, featureParams slot 0, see kGtaoFrameParameterBlock):
@@ -70,10 +70,6 @@ cbuffer PerFrame : register(b0)
 #define gtaoBias      (featureParams[0].y)
 #define gtaoIntensity (featureParams[0].z)
 #define gtaoEnabled   (asuint(featureParams[0].w))
-
-// Contact shadow add-on block (krom-contact-shadow, featureParams slots 3 and 4,
-// see kContactShadowFrameParameterBlock): w = index of the main light in lights[] + 1.
-#define contactShadowLightPlusOne (asuint(featureParams[3].w))
 
 cbuffer PerMaterial : register(b2)
 {
@@ -186,6 +182,7 @@ float SampleChannel(float4 v, int ch)
     return dot(v, mask);
 }
 
+#include "contact_visibility.hlsl"
 #include "normal_map.hlsl"
 #include "pbr_material_graph.hlsl"
 
@@ -769,17 +766,8 @@ LocalProbeIBL localProbes;
 #endif
     float3 ambientIBL = (iblDiffuse + iblSpecular) * ao;
 
-    float contactShadowFactor = 1.0f;
+    const uint2 contacts = KromLoadContacts(uint2(IN.positionCS.xy));
 #ifndef KROM_SHADOWS_NONE
-    // Contact shadow of the main light and far shadow of the sun.
-    if (contactShadowLightPlusOne != 0u && !(debugFlags & DBG_DISABLE_CONTACT_SHADOW))
-    {
-        uint csWidth, csHeight;
-        contactShadowTex.GetDimensions(csWidth, csHeight);
-        const uint2 csPixel = uint2(IN.positionCS.xy);
-        if (all(csPixel < uint2(csWidth, csHeight)))
-            contactShadowFactor = contactShadowTex.Load(int3(csPixel, 0)).r;
-    }
     // Far shadow of the sun beyond the cascades (pbr_gi.hlsl); 1 without one.
     const uint farShadowLightPlusOne = KromFarShadowLightPlusOne();
     float farShadowVisibility = 1.0f;
@@ -1028,9 +1016,9 @@ LocalProbeIBL localProbes;
         if (type < 0.5f)
             shadowVisibility = KromFadeSunShadow(shadowVisibility,
                 i + 1u == farShadowLightPlusOne ? farShadowVisibility : 1.0f, sunShadowFade);
-        // Contact shadows multiply onto the shadow map of the main light only.
-        if (i + 1u == contactShadowLightPlusOne && !(debugFlags & DBG_DISABLE_SHADOWS))
-            shadowVisibility *= contactShadowFactor;
+        // Only this light receives its own contact visibility.
+        if (!(debugFlags & DBG_DISABLE_SHADOWS))
+            shadowVisibility *= KromContactVisibility(contacts, i);
     #endif
         atten *= shadowVisibility;
 
@@ -1091,7 +1079,7 @@ LocalProbeIBL localProbes;
     if (debugFlags & DBG_VIEW_IBL_SPEC)    return float4(iblSpecular, 1.0f);
     if (debugFlags & DBG_VIEW_FRESNEL_F0)  return float4(F0, 1.0f);
     if (debugFlags & DBG_VIEW_GTAO)        return float4(gtaoFactor.xxx, 1.0f);
-    if (debugFlags & DBG_VIEW_CONTACT_SHADOW) return float4(contactShadowFactor.xxx, 1.0f);
+    if (debugFlags & DBG_VIEW_CONTACT_SHADOW) return float4(KromContactDebug(contacts).xxx, 1.0f);
 #if !defined(KROM_SHADOWS_NONE)
     if (debugFlags & DBG_VIEW_SHADOW_CASCADE)
         return float4(KromShadowCascadeDebugColor(dbgShadowCascade, dbgShadowPosLCS, dbgShadowRect, dbgShadowVisibility), 1.0f);

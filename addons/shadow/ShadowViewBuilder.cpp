@@ -330,8 +330,14 @@ void ShadowViewBuilder::BuildPoint(const LightComponent& light,
     const float maxShadowDistance = std::max(outRequest.settings.maxDistance, 0.1f);
     // Konsistent mit BuildSpot: farPlane = maxDistance, nicht range-limitiert.
     const float farPlane = std::max(1.0f, maxShadowDistance);
-    const math::Mat4 proj = math::Mat4::PerspectiveFovRH(math::HALF_PI, 1.0f, nearPlane, farPlane);
     const uint32_t resolution = ViewResolution(outRequest);
+    // The shader selects a cube face before applying the receiver's normal
+    // offset. At a seam that offset can move both the numerator and the
+    // denominator of x/w or y/w. Leave room for both and the 5x5 PCF taps.
+    const float size = static_cast<float>(resolution);
+    const float border = std::min(0.25f * size, 2.f * std::max(outRequest.settings.normalBias, 0.f) + 3.f);
+    const float halfExtent = size / (size - 2.f * border);
+    const math::Mat4 proj = math::Mat4::PerspectiveFovRH(2.f * std::atan(halfExtent), 1.0f, nearPlane, farPlane);
 
     static const std::array<math::Vec3, 6> kDirections = {
         math::Vec3{ 1.f,  0.f,  0.f},

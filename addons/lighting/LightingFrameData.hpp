@@ -31,6 +31,7 @@ struct ExtractedLight
     float spotOuter   = 0.f;
     bool castShadows  = false;
     bool contactShadows = false; // castShadows and ShadowSettings::contactShadows
+    uint8_t contactPriority = 0u;
     float shadowMaxDistance = 0.f; // ShadowSettings::maxDistance (0 without shadows)
     float shadowStrength = 0.f;    // ShadowSettings::strength (0 without shadows)
 };

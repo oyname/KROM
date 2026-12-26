@@ -3,7 +3,6 @@
 // =============================================================================
 #include "addons/sprite2d/Shadow2D.hpp"
 
-#include "ecs/HierarchyState.hpp"
 #include "ecs/World.hpp"
 
 #include <algorithm>
@@ -26,43 +25,123 @@ float DistanceToSegment(const Vec2& p, const Vec2& a, const Vec2& b) noexcept
     return std::sqrt(Dot(q, q));
 }
 
-// The outline of a shape, counter-clockwise (circles as 16 corners).
-void Outline(const WorldShape2D& shape, std::vector<Vec2>& out)
+// Scan each grid line for runs with solid pixels on just one side. Joining
+// adjacent edges preserves holes and gaps without spending an edge per pixel.
+void PixelEdges(const WorldShape2D& shape, std::vector<ShadowCaster2D::Edge>& edges)
 {
-    out.clear();
-    if (shape.kind == WorldShape2D::Kind::Circle)
-    {
-        constexpr int kCorners = 16;
-        for (int i = 0; i < kCorners; ++i)
+    if (!shape.mask || Cross(shape.stepX, shape.stepY) == 0.f)
+        return;
+    const auto scan = [&](bool horizontal) {
+        const Vec2 along = horizontal ? shape.stepX : shape.stepY;
+        const Vec2 across = horizontal ? shape.stepY : shape.stepX;
+        const uint32_t length = horizontal ? shape.frameWidth : shape.frameHeight;
+        const uint32_t lines = horizontal ? shape.frameHeight : shape.frameWidth;
+        const auto solid = [&](uint32_t i, uint32_t j) {
+            return horizontal ? shape.SolidFramePixel(i, j) : shape.SolidFramePixel(j, i);
+        };
+        for (uint32_t line = 0; line <= lines; ++line)
         {
-            const float a = 6.2831853f * static_cast<float>(i) / kCorners;
-            out.push_back({shape.center.x + std::cos(a) * shape.radius, shape.center.y + std::sin(a) * shape.radius});
+            int side = 0;
+            uint32_t start = 0;
+            for (uint32_t i = 0; i <= length; ++i)
+            {
+                const bool positive = i < length && line < lines && solid(i, line);
+                const bool negative = i < length && line > 0 && solid(i, line - 1u);
+                const int next = int(positive) - int(negative);
+                if (next == side)
+                    continue;
+                if (side != 0)
+                {
+                    const Vec2 base = shape.origin + across * static_cast<float>(line);
+                    Vec2 a = base + along * static_cast<float>(start);
+                    Vec2 b = base + along * static_cast<float>(i);
+                    if ((side > 0) != (Cross(along, across) > 0.f))
+                        std::swap(a, b);
+                    edges.push_back({a, b});
+                }
+                start = i;
+                side = next;
+            }
         }
+    };
+    scan(true);
+    scan(false);
+}
+
+void ShapeEdges(const WorldShape2D& shape, std::vector<ShadowCaster2D::Edge>& edges)
+{
+    if (shape.kind == WorldShape2D::Kind::Pixel)
+    {
+        PixelEdges(shape, edges);
         return;
     }
-    out = shape.points;
+    if (shape.kind == WorldShape2D::Kind::Circle)
+    {
+        if (shape.radius <= 0.f)
+            return;
+        constexpr int kCorners = 16;
+        const Vec2 first{shape.center.x + shape.radius, shape.center.y};
+        Vec2 previous = first;
+        for (int i = 1; i < kCorners; ++i)
+        {
+            const float a = 6.2831853f * static_cast<float>(i) / kCorners;
+            const Vec2 next{shape.center.x + std::cos(a) * shape.radius, shape.center.y + std::sin(a) * shape.radius};
+            edges.push_back({previous, next});
+            previous = next;
+        }
+        edges.push_back({previous, first});
+        return;
+    }
+    const auto& points = shape.points;
+    float area = 0.f;
+    for (size_t i = 2; i < points.size(); ++i)
+        area += Cross(points[i - 1u] - points[0], points[i] - points[0]);
+    if (area == 0.f)
+        return;
+    for (size_t i = 0; i < points.size(); ++i)
+        edges.push_back({points[i], points[(i + 1u) % points.size()]});
+}
+
+bool BuildCaster(const ecs::World& world, EntityID id, const ShadowCaster2DComponent& caster,
+                 const SpritePictureLookup& lookup, float snapUnit, ShadowCaster2D& entry)
+{
+    std::vector<WorldShape2D> shapes;
+    if (!caster.enabled || !BuildWorldShapes2D(world, id, lookup, shapes, snapUnit))
+        return false;
+    entry.entity = id;
+    entry.selfShadow = caster.selfShadow;
+    entry.bounds = shapes.front().bounds;
+    for (const WorldShape2D& shape : shapes)
+    {
+        ShapeEdges(shape, entry.edges);
+        entry.bounds.min = {std::min(entry.bounds.min.x, shape.bounds.min.x), std::min(entry.bounds.min.y, shape.bounds.min.y)};
+        entry.bounds.max = {std::max(entry.bounds.max.x, shape.bounds.max.x), std::max(entry.bounds.max.y, shape.bounds.max.y)};
+    }
+    return !entry.edges.empty();
 }
 
 } // namespace
 
-std::vector<ShadowCaster2D> CollectShadowCasters2D(const ecs::World& world, const SpritePictureLookup& lookup)
+bool HasShadowCaster2D(const ecs::World& world, const SpritePictureLookup& lookup)
+{
+    bool found = false;
+    world.View<ShadowCaster2DComponent>([&](EntityID id, const ShadowCaster2DComponent& caster) {
+        if (found)
+            return;
+        ShadowCaster2D entry;
+        found = BuildCaster(world, id, caster, lookup, 0.f, entry);
+    });
+    return found;
+}
+
+std::vector<ShadowCaster2D> CollectShadowCasters2D(const ecs::World& world, const SpritePictureLookup& lookup,
+                                                   float snapUnit)
 {
     std::vector<ShadowCaster2D> casters;
     world.View<ShadowCaster2DComponent>([&](EntityID id, const ShadowCaster2DComponent& caster) {
-        if (!caster.enabled || !IsEntityActiveInHierarchy(world, id))
-            return;
         ShadowCaster2D entry;
-        entry.entity = id;
-        entry.selfShadow = caster.selfShadow;
-        if (!BuildWorldShapes2D(world, id, lookup, entry.shapes))
-            return;
-        entry.bounds = entry.shapes.front().bounds;
-        for (const WorldShape2D& shape : entry.shapes)
-        {
-            entry.bounds.min = {std::min(entry.bounds.min.x, shape.bounds.min.x), std::min(entry.bounds.min.y, shape.bounds.min.y)};
-            entry.bounds.max = {std::max(entry.bounds.max.x, shape.bounds.max.x), std::max(entry.bounds.max.y, shape.bounds.max.y)};
-        }
-        casters.push_back(std::move(entry));
+        if (BuildCaster(world, id, caster, lookup, snapUnit, entry))
+            casters.push_back(std::move(entry));
     });
     // Entity order: the same ids and edges every frame.
     std::sort(casters.begin(), casters.end(),
@@ -79,7 +158,6 @@ uint32_t AppendShadowSegments2D(std::span<const ShadowCaster2D> casters, const V
         return 0u;
     struct Candidate { SpriteShadowSegment segment; float distance; uint32_t order; };
     std::vector<Candidate> candidates;
-    std::vector<Vec2> outline;
     uint32_t order = 0u;
     for (const ShadowCaster2D& caster : casters)
     {
@@ -88,25 +166,14 @@ uint32_t AppendShadowSegments2D(std::span<const ShadowCaster2D> casters, const V
                            std::clamp(light.y, caster.bounds.min.y, caster.bounds.max.y)};
         if (Dot({nearest.x - light.x, nearest.y - light.y}, {nearest.x - light.x, nearest.y - light.y}) > radius * radius)
             continue;
-        for (const WorldShape2D& shape : caster.shapes)
+        for (const auto& [a, b] : caster.edges)
         {
-            Outline(shape, outline);
-            if (outline.size() < 2u)
+            // With solid material on the left, a light on the right sees the edge.
+            if (Cross(b - a, light - a) >= 0.f)
                 continue;
-            for (size_t i = 0; i < outline.size(); ++i)
-            {
-                const Vec2 a = outline[i], b = outline[(i + 1u) % outline.size()];
-                // Outward normal of a counter-clockwise edge; only edges facing the light
-                // can block it (a line into the shape crosses one of them first).
-                const Vec2 normal{b.y - a.y, a.x - b.x};
-                const Vec2 toLight{light.x - (a.x + b.x) * 0.5f, light.y - (a.y + b.y) * 0.5f};
-                if (Dot(normal, toLight) <= 0.f)
-                    continue;
-                const float distance = DistanceToSegment(light, a, b);
-                if (distance > radius)
-                    continue;
+            const float distance = DistanceToSegment(light, a, b);
+            if (distance <= radius)
                 candidates.push_back({{a, b, caster.id}, distance, order++});
-            }
         }
     }
     std::sort(candidates.begin(), candidates.end(), [](const Candidate& x, const Candidate& y) {

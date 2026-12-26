@@ -98,6 +98,13 @@ Texture2D<float>   tGatherDepth : register(t8);
 
 static int2 gDepthSize;
 
+bool ScGatherCameraRests()
+{
+    return scPrevCamera.w > 0.5f &&
+        all(abs(cameraPositionWS.xyz - scPrevCamera.xyz) < 1e-4f) &&
+        all(abs(normalize(cameraForwardWS.xyz) - scPrevForward.xyz) < 1e-4f);
+}
+
 void ScGatherInit()
 {
 #ifdef SC_APPLY_MSAA
@@ -128,26 +135,36 @@ float3 ScGatherWorldPosition(int2 pixel, float depth)
     return h.xyz / h.w;
 }
 
-float3 ScGatherPositionAt(int2 pixel)
+// Hardware depth is affine across a projected plane. At a floor/wall
+// junction the closest depth may belong to the other plane. Prefer the
+// side whose two depths extrapolate back to this pixel. With only one
+// valid neighbour per side (thin surfaces / screen edges), use its step.
+float3 ScGatherTangent(int2 pixel, int2 axis, float depth, float3 P)
 {
-    const int2 p = clamp(pixel, int2(0, 0), gDepthSize - 1);
-    return ScGatherWorldPosition(p, ScGatherLoadDepth(p));
+    const float l = ScGatherLoadDepth(pixel - axis);
+    const float r = ScGatherLoadDepth(pixel + axis);
+    const float ll = ScGatherLoadDepth(pixel - 2 * axis);
+    const float rr = ScGatherLoadDepth(pixel + 2 * axis);
+    const bool left = all(pixel >= axis) && l > 0.0f;
+    const bool right = all(pixel + axis < gDepthSize) && r > 0.0f;
+    if (!left && !right)
+        return float3(0.0f, 0.0f, 0.0f);
+    const float dl = abs(l - depth);
+    const float dr = abs(r - depth);
+    const float el = ll > 0.0f && all(pixel >= 2 * axis) ? min(dl, abs((l - ll) + (l - depth))) : dl;
+    const float er = rr > 0.0f && all(pixel + 2 * axis < gDepthSize) ? min(dr, abs((r - rr) + (r - depth))) : dr;
+    const bool forward = !left || (right && er < el);
+    const int2 tap = forward ? pixel + axis : pixel - axis;
+    const float3 offset = ScGatherWorldPosition(tap, forward ? r : l) - P;
+    return forward ? offset : -offset;
 }
 
-// Normal from the depth: per axis the neighbour with the smaller depth step
-// (keeps silhouettes from bending the normal), facing the camera.
-float3 ScGatherNormal(int2 pixel, float3 P)
+float3 ScGatherNormal(int2 pixel, float depth, float3 P)
 {
     const float3 toCamera = cameraPositionWS.xyz - P;
-    const float3 pl = ScGatherPositionAt(pixel + int2(-1,  0));
-    const float3 pr = ScGatherPositionAt(pixel + int2( 1,  0));
-    const float3 pu = ScGatherPositionAt(pixel + int2( 0, -1));
-    const float3 pd = ScGatherPositionAt(pixel + int2( 0,  1));
     const float3 viewDir = normalize(toCamera);
-    const bool hasL = pixel.x > 0, hasR = pixel.x + 1 < gDepthSize.x;
-    const bool hasU = pixel.y > 0, hasD = pixel.y + 1 < gDepthSize.y;
-    const float3 dx = (!hasL || (hasR && abs(dot(pr - P, viewDir)) < abs(dot(P - pl, viewDir)))) ? (pr - P) : (P - pl);
-    const float3 dy = (!hasU || (hasD && abs(dot(pd - P, viewDir)) < abs(dot(P - pu, viewDir)))) ? (pd - P) : (P - pu);
+    const float3 dx = ScGatherTangent(pixel, int2(1, 0), depth, P);
+    const float3 dy = ScGatherTangent(pixel, int2(0, 1), depth, P);
     float3 n = cross(dx, dy);
     const float len = length(n);
     n = len > 1e-12f ? n / len : viewDir;
@@ -212,7 +229,8 @@ uint ScGatherReverse3(uint v)
 int2 ScProbeOffsetOf(uint frame)
 {
     const uint k = frame & 7u;
-    return int2(k * (uint)(SC_PROBE_SPACING / 8), ScGatherReverse3(k) * (uint)(SC_PROBE_SPACING / 8));
+    const uint step = (uint)SC_PROBE_SPACING / 8u;
+    return int2(k * step, ScGatherReverse3(k) * step);
 }
 
 int2 ScProbeOffset()
@@ -220,18 +238,25 @@ int2 ScProbeOffset()
     return ScProbeOffsetOf(scGatherFrame);
 }
 
+// The jitter can put the first pixel just before probe zero. Clamp before
+// unsigned division so this still selects the first tile.
+int2 ScProbeTile(int2 fromProbes)
+{
+    return int2(uint2(max(fromProbes, int2(0, 0))) / (uint)SC_PROBE_SPACING);
+}
+
 // Uniform probes of the image (one per tile) and the rows of adaptive probes
 // below them in every probe target: at most half as many adaptive probes as
 // uniform ones (r.Lumen.ScreenProbeGather.AdaptiveProbeAllocationFraction 0.5).
 int2 ScUniformProbes()
 {
-    return (gDepthSize + SC_PROBE_SPACING - 1) / SC_PROBE_SPACING;
+    return ScProbeTile(gDepthSize + SC_PROBE_SPACING - 1);
 }
 
 uint ScAdaptiveCapacity()
 {
     const int2 uniformProbes = ScUniformProbes();
-    return (uint)(uniformProbes.x * ((uniformProbes.y + 1) / 2));
+    return (uint)uniformProbes.x * (((uint)uniformProbes.y + 1u) / 2u);
 }
 
 // Adaptive probes per tile at most (r.Lumen.ScreenProbeGather.AdaptiveProbeMinDownsampleFactor 4:
@@ -388,7 +413,7 @@ bool ScProbeSurface(int2 probe, out int2 pixel, out float3 P, out float3 n, out 
     if (depth <= 0.0f)   // sky (reversed depth: far = 0)
         return false;
     P = ScGatherWorldPosition(pixel, depth);
-    n = ScGatherNormal(pixel, P);
+    n = ScGatherNormal(pixel, depth, P);
     viewDepth = ScGatherViewDepth(P);
     // The position comes from the depth buffer: lifted further than a cache
     // ray, which starts from an exact hit.
@@ -406,8 +431,9 @@ void ScUpsampleWeights(int2 pixel, float3 P, float3 n, float viewDepth, out int2
     const int2 uniformProbes = ScUniformProbes();
     const int2 offset = ScProbeOffset();
     const int2 fromProbes = clamp(pixel - offset, int2(0, 0), gDepthSize - 1);
-    const int2 tile00 = min(fromProbes / SC_PROBE_SPACING, max(uniformProbes - 2, int2(0, 0)));
-    const float2 bilinear = (float2(fromProbes - tile00 * SC_PROBE_SPACING) + 1.0f) / (float)(SC_PROBE_SPACING + 2);
+    const int2 tile00 = min(ScProbeTile(fromProbes), max(uniformProbes - 2, int2(0, 0)));
+    // Beyond the last probe, extrapolation would give negative corner weights.
+    const float2 bilinear = saturate((float2(fromProbes - tile00 * SC_PROBE_SPACING) + 1.0f) / (float)(SC_PROBE_SPACING + 2));
     float w4[4] = { (1.0f - bilinear.y) * (1.0f - bilinear.x), (1.0f - bilinear.y) * bilinear.x,
                     bilinear.y * (1.0f - bilinear.x), bilinear.y * bilinear.x };
     const uint tiles = (uint)(uniformProbes.x * uniformProbes.y);
@@ -471,7 +497,7 @@ static const uint SC_PROBE_IS_RESOLUTION = 16u;   // MaxImportanceSamplingOctahe
 // Rays of a row of the trace target (probesX * SC_PROBE_RAYS_SIDE).
 uint ScProbeTraceWidth()
 {
-    return (uint)((gDepthSize.x + SC_PROBE_SPACING - 1) / SC_PROBE_SPACING) * (uint)SC_PROBE_RAYS_SIDE;
+    return (uint)ScUniformProbes().x * (uint)SC_PROBE_RAYS_SIDE;
 }
 
 void ScUnpackRayInfo(uint info, out uint2 coord, out uint level)
@@ -552,10 +578,7 @@ static const uint SC_PROBE_REST_CYCLE = 8u;   // a power of two
 
 uint ScProbeSequenceIndex()
 {
-    const bool cameraRests = scPrevCamera.w > 0.5f &&
-        all(abs(cameraPositionWS.xyz - scPrevCamera.xyz) < 1e-4f) &&
-        all(abs(normalize(cameraForwardWS.xyz) - scPrevForward.xyz) < 1e-4f);
-    return scGatherFrame & (cameraRests ? SC_PROBE_REST_CYCLE - 1u : 4095u);
+    return scGatherFrame & (ScGatherCameraRests() ? SC_PROBE_REST_CYCLE - 1u : 4095u);
 }
 
 #endif
@@ -588,7 +611,7 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
 {
     ScGatherInit();
     const int2 texel = int2(pos.xy);
-    const int2 probe = texel / SC_PROBE_RAYS_SIDE;
+    const int2 probe = int2(uint2(texel) / (uint)SC_PROBE_RAYS_SIDE);
     int2 pixel;
     float3 P, n, o;
     float viewDepth;
@@ -677,7 +700,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
     if (depth <= 0.0f)   // sky (reversed depth: far = 0)
         return;
     const float3 P = ScGatherWorldPosition(pixel, depth);
-    const float3 n = ScGatherNormal(pixel, P);
+    const float3 n = ScGatherNormal(pixel, depth, P);
     int2 atlas[4];
     float4 weights;
     ScUpsampleWeights(pixel, P, n, ScGatherViewDepth(P), atlas, weights);
@@ -689,7 +712,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
     if (index >= ScAdaptiveCapacity())
         return;
     gGatherAdaptiveRW[1u + index] = (uint)pixel.x | ((uint)pixel.y << 16u);
-    const int2 tile = min((pixel - ScProbeOffset()) / SC_PROBE_SPACING, uniformProbes - 1);
+    const int2 tile = min(ScProbeTile(pixel - ScProbeOffset()), uniformProbes - 1);
     const uint tileIndex = (uint)(tile.y * uniformProbes.x + tile.x);
     uint k;
     InterlockedAdd(gGatherTileListsRW[tileIndex], 1u, k);
@@ -875,7 +898,7 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
 {
     ScGatherInit();
     const int2 texel = int2(pos.xy);
-    const int2 probe = texel / SC_PROBE_RAYS_SIDE;
+    const int2 probe = int2(uint2(texel) / (uint)SC_PROBE_RAYS_SIDE);
     const uint2 direction = uint2(texel - probe * SC_PROBE_RAYS_SIDE);
     const uint width = ScProbeTraceWidth();
     float3 sum = float3(0.0f, 0.0f, 0.0f);
@@ -922,7 +945,7 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
 {
     ScGatherInit();
     const int2 texel = int2(pos.xy);
-    const int2 probe = texel / SC_PROBE_RAYS_SIDE;
+    const int2 probe = int2(uint2(texel) / (uint)SC_PROBE_RAYS_SIDE);
     const int2 direction = texel - probe * SC_PROBE_RAYS_SIDE;
     const float4 centre = tGatherRays.Load(int3(texel, 0));
     if (centre.a < 0.0f)
@@ -940,7 +963,7 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
     // filters with them too; Lumen's GatherNeighborRadiance without
     // FILTER_SEARCH_ADAPTIVE_PROBES).
     const int2 probeSize = ScUniformProbes();
-    const int2 tile = (pixel - ScProbeOffset()) / SC_PROBE_SPACING;
+    const int2 tile = ScProbeTile(pixel - ScProbeOffset());
     float3 sum = centre.rgb;
     float weight = 1.0f;
     [unroll] for (int i = 0; i < 9; ++i)
@@ -982,7 +1005,7 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
 {
     ScGatherInit();
     const int2 texel = int2(pos.xy);
-    const int2 probe = texel / SC_PROBE_SH_SIDE;
+    const int2 probe = int2(uint2(texel) / (uint)SC_PROBE_SH_SIDE);
     const int2 within = texel - probe * SC_PROBE_SH_SIDE;
     const uint k = (uint)(within.x + within.y * SC_PROBE_SH_SIDE);
     int2 pixel;
@@ -1006,7 +1029,7 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
         sum += r.rgb * b[k];
     }
     const float3 P = ScGatherWorldPosition(pixel, depth);
-    const float3 n = ScGatherNormal(pixel, P);
+    const float3 n = ScGatherNormal(pixel, depth, P);
     float alpha = ScProbeEncode(ScGatherViewDepth(P), n);
     if (k == 1u)
     {
@@ -1147,7 +1170,7 @@ GatherTemporalOutput main(float4 pos : SV_POSITION)
         return result;
 
     const float3 P = ScGatherWorldPosition(pixel, depth);
-    const float3 n = ScGatherNormal(pixel, P);
+    const float3 n = ScGatherNormal(pixel, depth, P);
     const float viewDepth = ScGatherViewDepth(P);
     const float tolerance = ScGatherPlaneTolerance(viewDepth);
 
@@ -1182,7 +1205,7 @@ GatherTemporalOutput main(float4 pos : SV_POSITION)
     if (weight <= 1e-3f)
     {
         const int2 probeSize = ScUniformProbes();
-        const int2 tile = (pixel - ScProbeOffset()) / SC_PROBE_SPACING;
+        const int2 tile = ScProbeTile(pixel - ScProbeOffset());
         int2 nearest = int2(-1, -1);
         float nearestFit = 1e30f;
         [unroll] for (int i = 0; i < 9; ++i)
@@ -1244,8 +1267,16 @@ GatherTemporalOutput main(float4 pos : SV_POSITION)
         float fast = saturate(lightingMoving / weight / 0.1f);
         fast = saturate(min((fast - 0.2f) / 0.8f, 0.5f));
         newLength = min(newLength, max((1.0f - fast) * (float)max(scGatherMaxHistory, 1u), 1.0f));
-        irradiance = lerp(history, sum / weight, 1.0f / newLength);
         fastIrradiance = lerp(fastHistory, float4(sum, lightingMoving) / weight, 1.0f / min(newLength, SC_GATHER_FAST_FRAMES));
+        // At rest use the short history to suppress the probe cycle, except
+        // while the light changes or the history is still filling.
+        float3 target = sum / weight;
+        if (ScGatherCameraRests() && scDirtyBoxCount == 0u && newLength > SC_GATHER_FAST_FRAMES)
+        {
+            const float delta = length(fastIrradiance.rgb - history) / max(length(history), 1e-5f);
+            target = lerp(fastIrradiance.rgb, target, smoothstep(0.05f, 0.2f, delta));
+        }
+        irradiance = lerp(history, target, 1.0f / newLength);
     }
     else if (historyLength < 0.5f)
     {
@@ -1301,10 +1332,20 @@ float3 ScGatherClampToFast(float3 slow, int2 pixel, float3 P, float3 n, float to
         return slow;
     mean /= count;
     m1 /= count;
-    const float moving = saturate(tGatherFast.Load(int3(pixel, 0)).a / SC_GATHER_CLAMP_MOVING);
+    const float4 centreFast = tGatherFast.Load(int3(pixel, 0));
+    const float moving = saturate(centreFast.a / SC_GATHER_CLAMP_MOVING);
     const float range = lerp(SC_GATHER_CLAMP_SIGMA_STILL, SC_GATHER_CLAMP_SIGMA, moving) * sqrt(max(m2 / count - m1 * m1, 0.0f));
     const float off = abs(ScGatherLuma(slow) - m1);
-    return off > range ? lerp(mean, slow, range / off) : slow;
+    if (off <= range)
+        return slow;
+    // At a plane boundary the set of valid taps can be small. A fast mean
+    // driven by one phase of the jittered probe grid must not immediately
+    // replace a converged pixel. Spread small corrections over two probe cycles.
+    // Movers and large changes of illumination still get the full clamp.
+    const float local = ScGatherLuma(centreFast.rgb);
+    const float relative = abs(local - ScGatherLuma(slow)) / max(max(local, ScGatherLuma(slow)), 1e-5f);
+    const float response = max(moving, smoothstep(0.2f, 0.5f, relative));
+    return lerp(slow, mean, (1.0f - range / max(off, 1e-8f)) * lerp(0.0625f, 1.0f, response));
 }
 
 float4 main(float4 pos : SV_POSITION) : SV_Target
@@ -1319,12 +1360,15 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
 
     const float depth = ScGatherLoadDepth(pixel);
     const float3 P = ScGatherWorldPosition(pixel, depth);
-    const float3 n = ScGatherNormal(pixel, P);
+    const float3 n = ScGatherNormal(pixel, depth, P);
     const float tolerance = ScGatherPlaneTolerance(centreDepth);
 
-    // A pixel with little history reaches further: its own value is a mean of
-    // a few rays only.
+    // Keep adjacent rows connected even when the diagonal taps reach
+    // farther. A stride of two on both axes leaves alternating bright rows.
     const int step = centreLength < 4.0f ? 4 : (centreLength < 16.0f ? 3 : 2);
+    // The reprojection tolerance spans corners. For spatial filtering, fade
+    // out after a few steps of the encoded view depth instead.
+    const float planeLimit = 0.0008f * centreDepth;
     float3 sum = centre.rgb;
     float weight = 1.0f;
     [unroll] for (int i = 0; i < 9; ++i)
@@ -1332,7 +1376,7 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
         if (i == 4)
             continue;
         const int2 o = int2(i % 3 - 1, i / 3 - 1);
-        const int2 tap = pixel + o * step;
+        const int2 tap = pixel + o * ((o.x == 0 || o.y == 0) ? 1 : step);
         if (any(tap < 0) || any(tap >= gDepthSize))
             continue;
         const float4 t = tGatherTemporal.Load(int3(tap, 0));
@@ -1345,7 +1389,8 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
             continue;
         // A neighbour with a longer history counts more.
         const float w = ((o.x != 0 && o.y != 0) ? 0.5f : 0.75f) * (1.0f - plane / tolerance) *
-                        clamp((tapLength + 1.0f) / (centreLength + 1.0f), 0.25f, 4.0f);
+                        clamp((tapLength + 1.0f) / (centreLength + 1.0f), 0.25f, 4.0f) *
+                        (1.0f - smoothstep(0.5f * planeLimit, planeLimit, plane));
         sum += t.rgb * w;
         weight += w;
     }
@@ -1369,7 +1414,7 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
     if (result.a <= 0.0f)
         return float4(0.0f, 0.0f, 0.0f, 0.0f);
     const float3 P = ScGatherWorldPosition(pixel, depth);
-    const float3 n = ScGatherNormal(pixel, P);
+    const float3 n = ScGatherNormal(pixel, depth, P);
     return float4(max(result.rgb, 0.0f), GiTexelEncode(ScGatherViewDepth(P), n));
 }
 

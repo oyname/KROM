@@ -341,7 +341,7 @@ Verified feature factories and their namespaces:
 | `CreateForwardFeature(config = {})` | `engine::renderer::addons::forward` | forward render pipeline (Forward+ via config) |
 | `CreateShadowFeature(config = {})` | `engine::addons::shadow` | cached shadow maps / CSM (`ShadowFeatureConfig`: `maxShadowLights`, `maxShadowViews`, `maxShadowAtlasResolution`, `quality`) |
 | `CreateGtaoFeature(outResources = nullptr)` | `engine::renderer::addons::gtao` | GTAO ambient occlusion |
-| `CreateContactShadowFeature(outResources = nullptr, sceneBvh = nullptr)` | `engine::renderer::addons::contact_shadow` | contact shadows for one directional light: screen space, or hybrid / ray with the shared scene BVH (`ContactShadowSettings::mode`) |
+| `CreateContactShadowFeature(outResources = nullptr, sceneBvh = nullptr)` | `engine::renderer::addons::contact_shadow` | contact shadows for one directional light and up to five point or spot lights in screen space or via the shared scene BVH (`ContactShadowSettings::mode`) |
 | `CreateSsrFeature(outResources = nullptr)` | `engine::renderer::addons::ssr` | screen-space reflections |
 | `CreateProbeFeature(outRuntime = nullptr)` | `engine::addons::probes` | local reflection probes |
 | `CreateSceneBvhFeature(resources)` | `engine::renderer::addons::scene_bvh` | shared BVH4 buffers and material indices for scene queries |
@@ -354,7 +354,19 @@ Register features before `Initialize`. For a shared BVH, create one
 `CreateSceneBvhFeature(resources)` before its consumers. Pass the same pointer
 to `CreateSurfaceCacheFeature` and `CreateContactShadowFeature`. Omitting that
 argument gives the surface cache its own BVH for compatibility with standalone
-hosts; contact shadows then stay screen space.
+hosts. Contact shadows then stay in screen space.
+
+Each shadow-casting light can opt out with `shadowSettings.contactShadows = false`.
+This leaves regular shadows enabled. The first eligible directional light has a
+separate slot. Local lights share `ContactShadowSettings::localLimit` (0–5, default 5).
+By default their contribution fades from 25 to 30 metres between camera and light
+(`localFadeStart`, `localDistance`). The existing surface depth fade still applies
+from 40 to 50 metres. The selector checks whether the light volume intersects the
+view, then ranks candidates by `contactPriority` (0 automatic, 1 low, 2 medium,
+3 high). Automatic and medium use the same rank. Within a rank, intensity, distance,
+estimated coverage and previous selection determine the order. The contact debug
+view shows the darkest selected mask at each pixel. Lit and PBR shading apply each
+mask only to the corresponding direct light.
 
 Each consumer calls `RegisterUser(user, predicate)` on the shared resources
 during initialization and `UnregisterUser(user)` on shutdown. Use a distinct

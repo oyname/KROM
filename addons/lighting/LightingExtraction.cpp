@@ -82,6 +82,7 @@ void ExtractLights(const ecs::World& world, renderer::RenderExtractionView extra
             light.spotOuter = std::cos(lc.spotOuterDeg * math::DEG_TO_RAD);
             light.castShadows = lc.castShadows && lc.shadowSettings.enabled;
             light.contactShadows = light.castShadows && lc.shadowSettings.contactShadows;
+            light.contactPriority = lc.shadowSettings.contactPriority;
             light.shadowMaxDistance = light.castShadows ? lc.shadowSettings.maxDistance : 0.f;
             light.shadowStrength = light.castShadows ? lc.shadowSettings.strength : 0.f;
             lighting.lights.push_back(light);
@@ -142,6 +143,7 @@ void ExtractLights(const renderer::SceneExtractionContext& context)
             light.spotOuter = std::cos(lc.spotOuterDeg * math::DEG_TO_RAD);
             light.castShadows = lc.castShadows && lc.shadowSettings.enabled;
             light.contactShadows = light.castShadows && lc.shadowSettings.contactShadows;
+            light.contactPriority = lc.shadowSettings.contactPriority;
             light.shadowMaxDistance = light.castShadows ? lc.shadowSettings.maxDistance : 0.f;
             light.shadowStrength = light.castShadows ? lc.shadowSettings.strength : 0.f;
             lighting.lights.push_back(light);

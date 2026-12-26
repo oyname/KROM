@@ -89,7 +89,7 @@ void SpriteView::ReloadAll()
     m_layersRead = false;
     m_pictures.clear();
     m_images.clear();
-    m_renderer.OnDeviceShutdown();
+    m_renderer.ClearTextures();
 }
 
 const SpriteLayers& SpriteView::Layers()

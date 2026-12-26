@@ -61,6 +61,9 @@ struct ProjectRenderSettings
     float    contactShadowThickness = 0.05f;  // world-space metres
     float    contactShadowIntensity = 1.0f;   // 0 = none
     uint32_t contactShadowSteps = 12u;
+    uint32_t contactShadowLocalLimit = 5u;
+    float contactShadowLocalDistance = 30.f;
+    float contactShadowLocalFadeStart = 25.f;
     // ContactShadowMode: 0 screen space, 1 hybrid (depth march + scene BVH ray
     // where it cannot decide), 2 ray (scene BVH only, for comparisons).
     uint32_t contactShadowMode = 0u;
@@ -281,6 +284,11 @@ inline void ReadRenderSettingKeys(const serialization::JsonValue& object, Projec
     number("contactShadowIntensity", out.contactShadowIntensity, 0.0f, 1.0f);
     if (const auto* v = object.Get("contactShadowSteps"); v && v->IsNumber() && std::isfinite(v->numVal))
         out.contactShadowSteps = static_cast<uint32_t>(std::clamp(v->numVal, 4.0, 32.0));
+    if (const auto* v = object.Get("contactShadowLocalLimit"); v && v->IsNumber() && std::isfinite(v->numVal))
+        out.contactShadowLocalLimit = static_cast<uint32_t>(std::clamp(v->numVal, 0.0, 5.0));
+    number("contactShadowLocalDistance", out.contactShadowLocalDistance, 1.f, 200.f);
+    number("contactShadowLocalFadeStart", out.contactShadowLocalFadeStart, 0.f, out.contactShadowLocalDistance);
+    out.contactShadowLocalFadeStart = std::min(out.contactShadowLocalFadeStart, out.contactShadowLocalDistance);
     if (const auto* v = object.Get("contactShadowMode"); v && v->IsNumber() && std::isfinite(v->numVal))
         out.contactShadowMode = static_cast<uint32_t>(std::clamp(v->numVal, 0.0, 2.0));
     flag("bloomEnabled", out.bloomEnabled);
@@ -496,6 +504,9 @@ inline void WriteProjectSettings(serialization::JsonWriter& out, const ProjectSe
     out.WriteFloat("contactShadowThickness", settings.rendering.contactShadowThickness);
     out.WriteFloat("contactShadowIntensity", settings.rendering.contactShadowIntensity);
     out.WriteUint("contactShadowSteps", settings.rendering.contactShadowSteps);
+    out.WriteUint("contactShadowLocalLimit", settings.rendering.contactShadowLocalLimit);
+    out.WriteFloat("contactShadowLocalDistance", settings.rendering.contactShadowLocalDistance);
+    out.WriteFloat("contactShadowLocalFadeStart", settings.rendering.contactShadowLocalFadeStart);
     out.WriteUint("contactShadowMode", settings.rendering.contactShadowMode);
     out.WriteBool("bloomEnabled", settings.rendering.bloomEnabled);
     out.WriteFloat("bloomIntensity", settings.rendering.bloomIntensity);

@@ -104,6 +104,10 @@ bool RegisterEngineFeatures(const EngineSetupContext& ctx)
     // GTAO and the probes exist only now; LoadProject may have run before.
     if (ctx.projectSettings.renderingStored)
         ApplyProjectRenderSettings(ctx.render, ctx.projectSettings.rendering, ctx.editorLiveStateEnabled);
+    else if (r.surfaceCacheResources)
+        // Standalone games can enable GI without loading a project. The add-on
+        // defaults to a full-screen normal preview, which hides the lit scene.
+        r.surfaceCacheResources->settings.debugView = renderer::addons::surface_cache::SurfaceCacheDebugView::None;
     Debug::Log("krom.h: render quality '%s' (MSAA %u, post-AA %u, GTAO %d, SSR %d, contact shadows %d, GI %d)%s",
                engine::RenderQualityLevelName(Krom::GetQualityLevel()), Krom::GetMsaa(), static_cast<unsigned>(Krom::GetPostAA()),
                Krom::GetGtaoEnabled() ? 1 : 0, Krom::GetSsrEnabled() ? 1 : 0, Krom::GetContactShadowsEnabled() ? 1 : 0,

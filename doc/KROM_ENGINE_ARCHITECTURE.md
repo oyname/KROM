@@ -576,7 +576,7 @@ A shader runtime accepts one variant contributor at a time.
 
 An AddOn that needs a few per-frame values in its shaders does not add named fields to
 `FrameConstants`. The core reserves a generic area at the end of the PerFrame buffer
-(`b0`): `featureParams`, `kFrameParameterSlotCount` (9) slots of 16 bytes, starting at
+(`b0`): `featureParams`, `kFrameParameterSlotCount` (24) slots of 16 bytes, starting at
 offset 2320 (`packoffset(c145)`). The core only zeroes it each frame.
 
 - **Claim:** in `Register`, the feature calls
@@ -588,17 +588,15 @@ offset 2320 (`packoffset(c145)`). The core only zeroes it each frame.
   than the claimed slots.
 - **Bind:** nothing extra; the block travels in `b0`, so DX11 and Vulkan bind it
   the same way as the rest of the frame constants.
-- **Shaders:** every PerFrame declaration that reaches the end of the buffer ends with
-  `float4 featureParams[9];`. Shaders that use a block name its fields with `#define`s on
-  `featureParams[firstSlot]`; the slot number in the AddOn and in its shaders must match.
-  Shaders that declare a shorter PerFrame block, including custom shaders, never see the
-  area and keep working.
+- Shaders that need the full parameter area declare `float4 featureParams[24]` or an
+  equivalent layout. The contact trace uses nine slots followed by five typed local
+  lights. Shaders that use only the original nine slots keep their existing offsets.
 - **Slots in use:** 0 GTAO (`kGtaoFrameParameterBlock` in `addons/gtao/GtaoPass.hpp`:
   radius, bias, intensity, enabled), 1 probes, 2 forward shading (BRDF options), 3–4
-  contact shadows, 5–6 shadow filter (PCSS light sizes), 7 SSR, 8 surface cache. All
-  slots are taken; a new block needs a larger area (and an update of every PerFrame
-  declaration).
-- **Limits:** 144 bytes in total. Larger data (for example per-probe arrays) belongs in a
+  contact shadows, 5–6 shadow filter (PCSS light sizes), 7 SSR, 8 surface cache and
+  9–23 local contact shadows (position and range, spot direction and cone, light
+  index and fade weight per light).
+- The parameter area holds 384 bytes. Larger data (for example per-probe arrays) belongs in a
   buffer of its own. GTAO's debug bits `DBG_VIEW_GTAO`/`DBG_DISABLE_GTAO` are still core
   `DebugFlags`; moving them needs a registration for debug views, not this mechanism.
 

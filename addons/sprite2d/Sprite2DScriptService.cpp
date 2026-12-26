@@ -391,7 +391,7 @@ bool Sprite2DScriptService::IsTileSolid(EntityID map, uint32_t column, uint32_t 
     if (tile < 0)
         return false;
     const auto tileset = m_lookup ? m_lookup(tilemap->tileset) : std::nullopt;
-    return !tileset || sprite2d::IsTileSolid(tileset->sheet, tile);
+    return tileset && sprite2d::IsTileSolid(tileset->sheet, tile, tileset->FrameCount());
 }
 
 bool Sprite2DScriptService::SetLight2DShadows(EntityID entity, bool enabled, float strength)

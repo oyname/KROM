@@ -53,6 +53,7 @@ struct WorldShape2D
     math::Vec2 origin{}, stepX{}, stepY{};
     uint32_t frameX = 0u, frameY = 0u, frameWidth = 0u, frameHeight = 0u;   // in the picture
     bool flipX = false, flipY = false;
+    [[nodiscard]] bool SolidFramePixel(uint32_t i, uint32_t j) const noexcept;
     // Pixel: whether the frame pixel under a world point is solid.
     [[nodiscard]] bool PixelAt(const math::Vec2& world) const noexcept;
 };
@@ -87,8 +88,9 @@ bool BuildColliderSpace2D(const ecs::World& world, EntityID entity, const Sprite
 
 // The shapes of an entity in the world as its collider has them (without a
 // collider or shapes: the tiles or the sprite rectangle). False when none.
+// Only rendering supplies a snap unit. Physics stays in continuous world space.
 bool BuildWorldShapes2D(const ecs::World& world, EntityID entity, const SpritePictureLookup& lookup,
-                        std::vector<WorldShape2D>& outShapes);
+                        std::vector<WorldShape2D>& outShapes, float snapUnit = 0.f);
 // The shapes of an entity's Collider2DComponent in the world; false without collider,
 // world transform or (for sprite shapes) a loaded picture. Inactive entities give false.
 bool BuildBody2D(const ecs::World& world, EntityID entity, const SpritePictureLookup& lookup, Body2D& out);
@@ -149,7 +151,8 @@ struct RayHit2D
 // merged. With the tile set's sheet, tiles marked not solid (water ...) are left
 // out; without it every filled cell counts.
 [[nodiscard]] std::vector<Collider2DShape> TilemapRects2D(const TilemapComponent& map, const math::Vec2& tileSize,
-                                                          const SpriteSheet* sheet = nullptr);
+                                                          const SpriteSheet* sheet = nullptr,
+                                                          uint32_t available = UINT32_MAX);
 // Which cell of a tilemap is under a world point; false outside the grid.
 bool TilemapCellAt2D(const ecs::World& world, EntityID map, const math::Vec2& worldPoint,
                      const SpritePictureLookup& lookup, uint32_t& column, uint32_t& row);

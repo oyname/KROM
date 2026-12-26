@@ -110,7 +110,8 @@ struct SpriteFrameRect
 SpriteTileInfo& EditTileInfo(SpriteSheet& sheet, uint32_t frame);
 // Drops entries that say nothing (solid, still).
 void PruneTileInfos(SpriteSheet& sheet);
-[[nodiscard]] bool IsTileSolid(const SpriteSheet& sheet, int32_t tile) noexcept;
+// Pass the resolved grid size when a picture is loaded (frameCount in the sheet can be 0).
+[[nodiscard]] bool IsTileSolid(const SpriteSheet& sheet, int32_t tile, uint32_t available = UINT32_MAX) noexcept;
 // The frame an animated tile shows at this time (seconds); a still tile is itself.
 [[nodiscard]] int32_t AnimatedTile(const SpriteSheet& sheet, int32_t tile, float time) noexcept;
 // Index of the terrain that has this tile, -1 = none.

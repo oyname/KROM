@@ -70,6 +70,7 @@ struct LocalFrame
 {
     bool valid = false;
     Vec2 center{};
+    Vec2 topLeft{};
     bool flipX = false, flipY = false;
 };
 
@@ -82,6 +83,7 @@ LocalFrame FrameOf(const SpriteComponent* sprite, const std::optional<SpritePict
     const math::Vec2 size = SpriteLocalSize(*sprite, *picture, rect);
     const float w = size.x, h = size.y;
     frame.valid = true;
+    frame.topLeft = {-picture->sheet.pivot.x * w, picture->sheet.pivot.y * h};
     frame.center = {(0.5f - picture->sheet.pivot.x) * w, (picture->sheet.pivot.y - 0.5f) * h};
     frame.flipX = sprite->flipX;
     frame.flipY = sprite->flipY;
@@ -98,10 +100,11 @@ Vec2 Flip(const LocalFrame& frame, Vec2 p) noexcept
     return p;
 }
 
-bool PixelShape(const SpriteComponent& sprite, const SpritePicture& picture, const math::Mat4& matrix, WorldShape2D& out)
+bool PixelShape(const SpriteComponent& sprite, const SpritePicture& picture, const math::Mat4& matrix,
+                WorldShape2D& out, float snapUnit = 0.f)
 {
     SpriteQuad quad;
-    if (!picture.mask || !BuildSpriteQuad(sprite, picture, matrix, 0.f, quad) || quad.frame.width == 0u ||
+    if (!picture.mask || !BuildSpriteQuad(sprite, picture, matrix, snapUnit, quad) || quad.frame.width == 0u ||
         quad.frame.height == 0u)
         return false;
     out = WorldShape2D{};
@@ -184,11 +187,12 @@ bool BuildSpritePixelShape(const ecs::World& world, EntityID entity, const Sprit
     return picture && PixelShape(*sprite, *picture, matrix, out);
 }
 
-std::vector<Collider2DShape> TilemapRects2D(const TilemapComponent& map, const math::Vec2& tile, const SpriteSheet* sheet)
+std::vector<Collider2DShape> TilemapRects2D(const TilemapComponent& map, const math::Vec2& tile,
+                                           const SpriteSheet* sheet, uint32_t available)
 {
     const auto solid = [&](uint32_t column, uint32_t row) {
         const int32_t t = map.At(column, row);
-        return sheet ? IsTileSolid(*sheet, t) : t >= 0;
+        return sheet ? IsTileSolid(*sheet, t, available) : t >= 0 && static_cast<uint32_t>(t) < available;
     };
     std::vector<Collider2DShape> out;
     if (tile.x <= 0.f || tile.y <= 0.f)
@@ -226,7 +230,7 @@ std::vector<Collider2DShape> DefaultCollider2DShapes(const ecs::World& world, En
     if (const auto* map = world.Get<TilemapComponent>(entity))
     {
         if (const auto tileset = lookup(map->tileset))
-            out = TilemapRects2D(*map, TileSize2D(*tileset), &tileset->sheet);
+            out = TilemapRects2D(*map, TileSize2D(*tileset), &tileset->sheet, tileset->FrameCount());
         return out;
     }
     const auto* sprite = world.Get<SpriteComponent>(entity);
@@ -276,7 +280,7 @@ bool TilemapCellAt2D(const ecs::World& world, EntityID entity, const math::Vec2&
 }
 
 bool BuildWorldShapes2D(const ecs::World& world, EntityID entity, const SpritePictureLookup& lookup,
-                        std::vector<WorldShape2D>& outShapes)
+                        std::vector<WorldShape2D>& outShapes, float snapUnit)
 {
     outShapes.clear();
     if (!world.IsAlive(entity) || !IsEntityActiveInHierarchy(world, entity))
@@ -290,7 +294,9 @@ bool BuildWorldShapes2D(const ecs::World& world, EntityID entity, const SpritePi
     if (sprite && lookup)
         picture = lookup(sprite->image);
     const LocalFrame frame = FrameOf(sprite, picture);
-    const SpritePlacement2D placement = SpritePlacement(matrix);
+    SpritePlacement2D placement = SpritePlacement(matrix);
+    if (frame.valid || world.Get<TilemapComponent>(entity))
+        placement.Snap(frame.topLeft, snapUnit);
 
     std::vector<Collider2DShape> shapes = collider ? collider->shapes : std::vector<Collider2DShape>{};
     if (shapes.empty())
@@ -337,7 +343,7 @@ bool BuildWorldShapes2D(const ecs::World& world, EntityID entity, const SpritePi
         }
         case Collider2DShapeType::Pixel:
             if (!sprite || !picture || sprite->drawMode == SpriteDrawMode::Sliced ||
-                !PixelShape(*sprite, *picture, matrix, shape))
+                !PixelShape(*sprite, *picture, matrix, shape, snapUnit))
                 continue;
             break;
         }

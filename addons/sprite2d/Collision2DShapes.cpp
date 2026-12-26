@@ -98,13 +98,6 @@ bool SatOverlap(const WorldShape2D& a, const WorldShape2D& b, Contact2D* contact
     return true;
 }
 
-bool SolidFramePixel(const WorldShape2D& s, uint32_t i, uint32_t j) noexcept
-{
-    const uint32_t x = s.frameX + (s.flipX ? s.frameWidth - 1u - i : i);
-    const uint32_t y = s.frameY + (s.flipY ? s.frameHeight - 1u - j : j);
-    return s.mask && s.mask->Test(x, y);
-}
-
 // Frame pixel coordinates (continuous) of a world point.
 bool FrameCoords(const WorldShape2D& s, const Vec2& world, float& a, float& b) noexcept
 {
@@ -139,7 +132,7 @@ bool AnySolidPixel(const WorldShape2D& s, const Aabb2D& region, Test&& test)
     for (int j = j0; j <= j1; ++j)
         for (int i = i0; i <= i1; ++i)
         {
-            if (!SolidFramePixel(s, static_cast<uint32_t>(i), static_cast<uint32_t>(j)))
+            if (!s.SolidFramePixel(static_cast<uint32_t>(i), static_cast<uint32_t>(j)))
                 continue;
             const Vec2 centre = s.origin + s.stepX * (static_cast<float>(i) + 0.5f) + s.stepY * (static_cast<float>(j) + 0.5f);
             if (test(centre))
@@ -193,13 +186,22 @@ bool ClipRayPolygon(const std::vector<Vec2>& points, const Vec2& origin, const V
 
 } // namespace
 
+bool WorldShape2D::SolidFramePixel(uint32_t i, uint32_t j) const noexcept
+{
+    if (!mask || i >= frameWidth || j >= frameHeight)
+        return false;
+    const uint32_t x = frameX + (flipX ? frameWidth - 1u - i : i);
+    const uint32_t y = frameY + (flipY ? frameHeight - 1u - j : j);
+    return mask->Test(x, y);
+}
+
 bool WorldShape2D::PixelAt(const math::Vec2& world) const noexcept
 {
     float a, b;
     if (!FrameCoords(*this, world, a, b) || a < 0.f || b < 0.f)
         return false;
     const auto i = static_cast<uint32_t>(a), j = static_cast<uint32_t>(b);
-    return i < frameWidth && j < frameHeight && SolidFramePixel(*this, i, j);
+    return SolidFramePixel(i, j);
 }
 
 bool ShapesOverlap2D(const WorldShape2D& a, const WorldShape2D& b, Contact2D* contact)

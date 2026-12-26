@@ -12,6 +12,10 @@
 #include "addons/editor/EditorComponents.hpp"
 #include "addons/editor/EditorExtension.hpp"
 #include "addons/editor/EditorFeature.hpp"
+#ifdef KROM_EDITOR_HAS_IMGUI
+#include "addons/editor/EditorUIInternal.hpp"
+#include "addons/editor/EditorValueClipboard.hpp"
+#endif
 #include "addons/editor2d/Editor2D.hpp"
 #include "addons/editor2d/Editor2DInternal.hpp"
 #include "addons/lighting/LightingComponents.hpp"
@@ -402,6 +406,82 @@ void TestAddTilemapAndLight(test::TestContext& ctx)
     CHECK_EQ(ctx, found, 3);
 }
 
+#ifdef KROM_EDITOR_HAS_IMGUI
+void TestShadowInspector(test::TestContext& ctx)
+{
+    Editor2DFixture f;
+    const EntityID lamp = CreateEmptyEntity(*f.editor, "Lamp");
+    const EntityID box = CreateEmptyEntity(*f.editor, "Caster");
+    std::string error;
+    CHECK(ctx, AddEditorComponent(*f.editor, lamp, "Light2DComponent", "", error));
+    auto* previous = ImGui::GetCurrentContext();
+    auto* gui = ImGui::CreateContext();
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = {1280.f, 1080.f};
+    io.DeltaTime = 1.f / 60.f;
+    unsigned char* pixels = nullptr;
+    int width = 0, height = 0;
+    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    auto draw = [&](EntityID selected) {
+        f.state.selectedEntity = selected;
+        f.state.selectionSource = SelectionSource::Viewport;
+        ImGui::NewFrame();
+        ImGui::LogToBuffer(0);
+        ImGui::SetNextWindowPos({0.f, 0.f});
+        ImGui::SetNextWindowSize({580.f, 1040.f});
+        engine::renderer::addons::editor::detail::DrawInspector(*f.editor);
+        const std::string text = gui->LogBuffer.c_str();
+        ImGui::LogFinish();
+        ImGui::Render();
+        return text;
+    };
+    const std::string warning = Translate("light2d.status_no_caster");
+    draw(lamp);
+    // Extension sections start collapsed. Expand both in the inspector's
+    // storage, using the same ID scope as DrawExtensionSections.
+    auto* window = ImGui::FindWindowByName(TranslateLabel("panel.inspector", "Inspector##editor").c_str());
+    CHECK(ctx, window != nullptr);
+    if (!window)
+    {
+        ImGui::DestroyContext(gui);
+        ImGui::SetCurrentContext(previous);
+        return;
+    }
+    const auto expand = [&](EntityID entity, const char* key, const char* id) {
+        const int stable = static_cast<int>(GetStableEditorEntityId(*f.editor, entity));
+        const ImGuiID scope = ImHashStr("2d", 0, ImHashData(&stable, sizeof(stable), window->ID));
+        window->StateStorage.SetInt(ImHashStr(TranslateLabel(key, id).c_str(), 0, scope), 1);
+    };
+    expand(lamp, "component.light_2d", "light2d_hdr");
+    expand(box, "component.shadow_caster_2d", "shadow2d_hdr");
+    CHECK(ctx, draw(lamp).find(warning) == std::string::npos);
+    // Shadows is the last grid row until its strength control appears.
+    const auto row = value_ui::LastRow();
+    CHECK(ctx, row.frame == ImGui::GetFrameCount());
+    io.AddMousePosEvent(row.max.x + ImGui::GetStyle().ItemSpacing.x + 5.f, (row.min.y + row.max.y) * 0.5f);
+    draw(lamp);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    draw(lamp);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    draw(lamp);
+    CHECK(ctx, f.world->Get<sprite2d::Light2DComponent>(lamp)->shadows);
+    CHECK(ctx, draw(lamp).find(warning) != std::string::npos);
+    CHECK(ctx, AddEditorComponent(*f.editor, box, "ShadowCaster2DComponent", "", error));
+    CHECK(ctx, draw(lamp).find(warning) != std::string::npos);
+    f.world->Add<sprite2d::Collider2DComponent>(box).shapes.emplace_back();
+    CHECK(ctx, draw(lamp).find(warning) == std::string::npos);
+    CHECK(ctx, draw(box).find(Translate("shadow2d.form_collider")) != std::string::npos);
+    f.world->Get<sprite2d::ShadowCaster2DComponent>(box)->enabled = false;
+    CHECK(ctx, draw(lamp).find(warning) != std::string::npos);
+    f.world->Get<sprite2d::Light2DComponent>(lamp)->enabled = false;
+    CHECK(ctx, draw(lamp).find(warning) == std::string::npos);
+    CHECK(ctx, draw(box).find(Translate("shadow2d.status_no_light")) != std::string::npos);
+    ImGui::DestroyContext(gui);
+    ImGui::SetCurrentContext(previous);
+}
+#endif
+
 // MCP component_add reaches the 2D components by their type names, one undo step each.
 void TestAddByTypeName(test::TestContext& ctx)
 {
@@ -497,6 +577,9 @@ int RunEditor2DTests()
         .Add("Collider 2D from Add Component, undo and duplicate", TestAddCollider2D)
         .Add("Rigidbody 2D from Add Component, undo and duplicate", TestAddRigidbody2D)
         .Add("Tilemap and Light 2D from Add Component and the Create menu", TestAddTilemapAndLight)
+#ifdef KROM_EDITOR_HAS_IMGUI
+        .Add("Inspector: toggle shadows and validate light and caster warnings", TestShadowInspector)
+#endif
         .Add("2D components by type name (MCP component_add)", TestAddByTypeName)
         .Add("Sorting layers file", TestSortingLayersFile)
         .Add("2D script service", TestScriptService);

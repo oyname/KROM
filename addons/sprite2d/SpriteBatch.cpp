@@ -143,6 +143,18 @@ math::Vec2 SpritePlacement2D::Inverse(const math::Vec2& world) const noexcept
     return {std::abs(scaleX) > 1e-12f ? lx / scaleX : 0.f, std::abs(scaleY) > 1e-12f ? ly / scaleY : 0.f};
 }
 
+void SpritePlacement2D::Snap(const math::Vec2& localAnchor, float snapUnit) noexcept
+{
+    if (snapUnit <= 0.f)
+        return;
+    // Reconstruct from the rounded anchor to avoid residual subpixel motion.
+    SpritePlacement2D basis = *this;
+    basis.x = basis.y = 0.f;
+    const math::Vec2 offset = basis.Apply(localAnchor);
+    x = std::round((x + offset.x) / snapUnit) * snapUnit - offset.x;
+    y = std::round((y + offset.y) / snapUnit) * snapUnit - offset.y;
+}
+
 SpritePlacement2D SpritePlacement(const math::Mat4& world) noexcept
 {
     // A sprite is flat on the 2D plane (z = 0) whatever its transform says: only
@@ -160,7 +172,8 @@ SpritePlacement2D SpritePlacement(const math::Mat4& world) noexcept
     if (out.scaleX > 1e-12f && std::abs(out.scaleY) > 1e-12f)
     {
         const math::Vec3 x = axisX * (1.f / out.scaleX);
-        const math::Vec3 y = axisY * (1.f / std::abs(out.scaleY));
+        // The reflection is already in scaleY. Remove it before extracting rotation.
+        const math::Vec3 y = axisY * (1.f / out.scaleY);
         const math::Vec3 z = math::Vec3::Cross(x, y);
         // Quaternion of the rotation matrix [x y z]; only w and z are needed.
         const float trace = x.x + y.y + z.z;
@@ -228,14 +241,6 @@ void PlaceQuad(const SpritePlacement2D& placement, float left, float top, float 
     }
 }
 
-// Moves corners so that anchor lands on a whole multiple of snapUnit: size and turn stay.
-math::Vec3 SnapShift(const math::Vec3& anchor, float snapUnit) noexcept
-{
-    if (snapUnit <= 0.f)
-        return {};
-    return {std::round(anchor.x / snapUnit) * snapUnit - anchor.x, std::round(anchor.y / snapUnit) * snapUnit - anchor.y, 0.f};
-}
-
 } // namespace
 
 bool BuildSpriteQuad(const SpriteComponent& sprite, const SpritePicture& picture,
@@ -245,11 +250,10 @@ bool BuildSpriteQuad(const SpriteComponent& sprite, const SpritePicture& picture
         return false;
     const math::Vec2 size = SpriteLocalSize(sprite, picture, out.frame);
     // Pivot: 0,0 top left of the frame, y of the world points up.
-    PlaceQuad(SpritePlacement(world), -picture.sheet.pivot.x * size.x, picture.sheet.pivot.y * size.y, size.x, size.y,
-              out.corners);
-    const math::Vec3 shift = SnapShift(out.corners[0], snapUnit);
-    for (auto& corner : out.corners)
-        corner = corner + shift;
+    const math::Vec2 topLeft{-picture.sheet.pivot.x * size.x, picture.sheet.pivot.y * size.y};
+    SpritePlacement2D placement = SpritePlacement(world);
+    placement.Snap(topLeft, snapUnit);
+    PlaceQuad(placement, topLeft.x, topLeft.y, size.x, size.y, out.corners);
     if (sprite.flipX)
         std::swap(out.frame.u0, out.frame.u1);
     if (sprite.flipY)
@@ -295,17 +299,13 @@ bool BuildSlicedQuads(const SpriteComponent& sprite, const SpritePicture& pictur
     const float left = -sheet.pivot.x * size.x, top = sheet.pivot.y * size.y;
     const float xs[4] = {left, left + lx, left + size.x - rx, left + size.x};
     const float ys[4] = {top, top - ty, top - size.y + by, top - size.y};
-    const SpritePlacement2D placement = SpritePlacement(world);
-    math::Vec3 outer[4];
-    PlaceQuad(placement, left, top, size.x, size.y, outer);
-    const math::Vec3 shift = SnapShift(outer[0], snapUnit);
+    SpritePlacement2D placement = SpritePlacement(world);
+    placement.Snap({left, top}, snapUnit);
     for (int row = 0; row < 3; ++row)
         for (int column = 0; column < 3; ++column)
         {
             SpriteQuad& quad = out[static_cast<size_t>(row * 3 + column)];
             PlaceQuad(placement, xs[column], ys[row], xs[column + 1] - xs[column], ys[row] - ys[row + 1], quad.corners);
-            for (auto& corner : quad.corners)
-                corner = corner + shift;
             quad.frame = frame;
             quad.frame.u0 = u[column];
             quad.frame.u1 = u[column + 1];
@@ -399,7 +399,7 @@ void BuildSpriteDrawList(const ecs::World& world, const SpriteLayers& layers, co
     std::vector<std::pair<uint32_t, float>> casterOf;   // entity id -> SpriteVertex::caster
     if (std::any_of(out.lights.begin(), out.lights.end(), [](const SpriteLight& l) { return l.shadows; }))
     {
-        const std::vector<ShadowCaster2D> casters = CollectShadowCasters2D(world, lookup);
+        const std::vector<ShadowCaster2D> casters = CollectShadowCasters2D(world, lookup, options.snapUnit);
         for (SpriteLight& light : out.lights)
         {
             if (!light.shadows)
@@ -489,8 +489,9 @@ void BuildSpriteDrawList(const ecs::World& world, const SpriteLayers& layers, co
             const math::Vec2 tile = TileSize2D(tileset);
             if (tile.x <= 0.f || tile.y <= 0.f)
                 return;
-            const uint32_t frames = SpriteFrameCount(tileset.sheet, tileset.width, tileset.height);
-            const SpritePlacement2D placement = SpritePlacement(transform.matrix);
+            const uint32_t frames = tileset.FrameCount();
+            SpritePlacement2D placement = SpritePlacement(transform.matrix);
+            placement.Snap({}, options.snapUnit);
             Item item;
             item.layer = layers.IndexOf(map.sortingLayer);
             item.order = map.order;
@@ -500,27 +501,20 @@ void BuildSpriteDrawList(const ecs::World& world, const SpriteLayers& layers, co
             item.lit = layerLit(item.layer);
             item.caster = casterOf.empty() ? 0.f : casterIdOf(id);
             const bool ySort = item.layer < layers.layers.size() && layers.layers[item.layer].ySort;
-            // One shift for the whole map: tiles keep their seams closed.
-            math::Vec3 shift{};
-            if (options.snapUnit > 0.f)
-            {
-                math::Vec3 origin[4];
-                PlaceQuad(placement, 0.f, 0.f, tile.x, tile.y, origin);
-                shift = SnapShift(origin[0], options.snapUnit);
-            }
             bool any = false;
             for (uint32_t row = 0; row < map.rows; ++row)
                 for (uint32_t column = 0; column < map.columns; ++column)
                 {
-                    const int32_t t = AnimatedTile(tileset.sheet, map.At(column, row), options.time);
-                    if (t < 0 || static_cast<uint32_t>(t) >= frames)
+                    const int32_t base = map.At(column, row);
+                    if (base < 0 || static_cast<uint32_t>(base) >= frames)
                         continue;
+                    int32_t t = AnimatedTile(tileset.sheet, base, options.time);
+                    if (t < 0 || static_cast<uint32_t>(t) >= frames)
+                        t = base;   // keep a valid solid tile visible even with a broken animation
                     if (!SpriteFrame(tileset.sheet, tileset.width, tileset.height, static_cast<uint32_t>(t), item.quad.frame))
                         continue;
                     PlaceQuad(placement, static_cast<float>(column) * tile.x, -static_cast<float>(row) * tile.y, tile.x,
                               tile.y, item.quad.corners);
-                    for (auto& corner : item.quad.corners)
-                        corner = corner + shift;
                     item.part = row * map.columns + column;
                     item.axes = QuadAxes(item.quad, false, false);
                     if (ySort)
