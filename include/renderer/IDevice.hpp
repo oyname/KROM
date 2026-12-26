@@ -121,6 +121,8 @@ public:
     virtual bool Initialize(const DeviceDesc& desc) = 0;
     virtual void Shutdown() = 0;
     virtual void WaitIdle() = 0;
+    // Terminal for this device. The owner must stop submitting and tear it down.
+    [[nodiscard]] virtual bool IsDeviceLost() const noexcept { return false; }
 
     // --- Swapchain -----------------------------------------------------------
     struct SwapchainDesc

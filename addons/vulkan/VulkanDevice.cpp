@@ -1034,16 +1034,24 @@ namespace engine::renderer::vulkan {
         m_globalSetLayout = VK_NULL_HANDLE;
     }
 
+    VkResult VulkanDevice::TrackResult(VkResult result) noexcept
+    {
+        if (result == VK_ERROR_DEVICE_LOST && !m_deviceLost.exchange(true))
+            Debug::LogError("VulkanDevice: VK_ERROR_DEVICE_LOST, stopping rendering. Restart the application.");
+        return result;
+    }
+
     bool VulkanDevice::Initialize(const DeviceDesc& desc)
     {
         if (m_initialized)
-            return true;
+            return !IsDeviceLost();
         if (m_abandoned)
         {
             Debug::LogError("VulkanDevice: cannot start again, GPU work of the last device never ended");
             return false;
         }
 
+        m_deviceLost = false;
         if (!CreateInstance(desc))
             return false;
         if (!PickPhysicalDevice(desc.adapterIndex))
@@ -1176,7 +1184,7 @@ namespace engine::renderer::vulkan {
         if (desiredFrames == m_framesInFlight && !m_frameContexts.empty())
             return;
 
-        if (!TryWaitIdle())
+        if (!TryWaitIdle() || IsDeviceLost())
             return;  // the GPU may still use the old ones: they stay
         if (!InitializeFrameContexts(desiredFrames))
             Debug::LogError("VulkanDevice: failed to rebuild frame contexts for %u swapchain images", swapchainImageCount);
@@ -1701,7 +1709,7 @@ namespace engine::renderer::vulkan {
 
     void VulkanDevice::SavePipelineCache()
     {
-        if (m_pipelineCache == VK_NULL_HANDLE || m_pipelineCacheFile.empty() || !m_pipelineCacheDirty)
+        if (IsDeviceLost() || m_pipelineCache == VK_NULL_HANDLE || m_pipelineCacheFile.empty() || !m_pipelineCacheDirty)
             return;
 
         size_t size = 0u;
@@ -1788,9 +1796,9 @@ namespace engine::renderer::vulkan {
     {
         if (!m_device)
             return true;
-        const int32_t result = WaitForGpuWork(attempts, [this] { return vkDeviceWaitIdle(m_device); },
+        const int32_t result = WaitForGpuWork(attempts, [this] { return TrackResult(vkDeviceWaitIdle(m_device)); },
                                               [] { std::this_thread::sleep_for(std::chrono::milliseconds(10)); });
-        if (result != VK_SUCCESS)
+        if (!IsGpuWorkFinished(result))
             Debug::LogError("VulkanDevice: vkDeviceWaitIdle failed (%d)", result);
         return IsGpuWorkFinished(result);
     }
@@ -1811,6 +1819,18 @@ namespace engine::renderer::vulkan {
         }
 
         (void)ReleaseUnfinishedSubmits(true);
+        if (IsDeviceLost())
+        {
+            // After the idle wait these objects can be destroyed, but the
+            // submitted work did not necessarily execute. Keep fence values intact.
+            for (auto& pending : m_pendingBufferDestroys) pending.retireAfterFence = 0u;
+            for (auto& pending : m_pendingTextureDestroys) pending.retireAfterFence = 0u;
+            for (auto& pending : m_pendingObjectDestroys) pending.retireAfterFence = 0u;
+            ProcessPendingBufferDestroys();
+            ProcessPendingTextureDestroys();
+            ProcessPendingObjectDestroys();
+            return true;
+        }
         m_completedFenceValue = std::max(m_completedFenceValue, m_lastSubmittedFenceValue);
         for (FrameContext& frame : m_frameContexts)
         {
@@ -1991,7 +2011,7 @@ namespace engine::renderer::vulkan {
     {
         // Only on the graphics queue: its submissions run in order, so the
         // barriers below are enough. Another queue would need a semaphore.
-        if (!m_device || byteSize > kMaxQueuedUploadBytes ||
+        if (!m_device || IsDeviceLost() || byteSize > kMaxQueuedUploadBytes ||
             (dst.owningQueueFamily != VK_QUEUE_FAMILY_IGNORED && dst.owningQueueFamily != m_graphicsQueueFamily))
             return false;
 
@@ -2030,10 +2050,11 @@ namespace engine::renderer::vulkan {
         }
         if (slot.inFlight)
         {
-            if (vkGetFenceStatus(m_device, slot.fence) != VK_SUCCESS)
+            if (TrackResult(vkGetFenceStatus(m_device, slot.fence)) != VK_SUCCESS)
             {
                 const auto waitStart = std::chrono::steady_clock::now();
-                vkWaitForFences(m_device, 1u, &slot.fence, VK_TRUE, UINT64_MAX);
+                if (IsDeviceLost() || TrackResult(vkWaitForFences(m_device, 1u, &slot.fence, VK_TRUE, UINT64_MAX)) != VK_SUCCESS)
+                    return false;
                 AddBackendCpuStall(std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - waitStart).count());
             }
             slot.inFlight = false;
@@ -2082,7 +2103,7 @@ namespace engine::renderer::vulkan {
         VkSubmitInfo submit{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
         submit.commandBufferCount = 1u;
         submit.pCommandBuffers = &slot.cmd;
-        const VkResult result = vkQueueSubmit(m_graphicsQueue, 1u, &submit, slot.fence);
+        const VkResult result = TrackResult(vkQueueSubmit(m_graphicsQueue, 1u, &submit, slot.fence));
         m_timeline.Event("uploadSlotSubmit");
         if (result != VK_SUCCESS)
         {
@@ -2101,7 +2122,8 @@ namespace engine::renderer::vulkan {
         {
             if (!slot.inFlight || slot.dst != dst)
                 continue;
-            vkWaitForFences(m_device, 1u, &slot.fence, VK_TRUE, UINT64_MAX);
+            if (TrackResult(vkWaitForFences(m_device, 1u, &slot.fence, VK_TRUE, UINT64_MAX)) != VK_SUCCESS)
+                return;
             slot.inFlight = false;
             slot.dst = VK_NULL_HANDLE;
         }
@@ -3031,7 +3053,7 @@ namespace engine::renderer::vulkan {
         while (!m_unfinishedSubmits.empty())
         {
             UnfinishedSubmit& submit = m_unfinishedSubmits.front();
-            if (!deviceIdle && !IsGpuWorkFinished(vkQueueWaitIdle(submit.queue)))
+            if (!deviceIdle && !IsGpuWorkFinished(TrackResult(vkQueueWaitIdle(submit.queue))))
                 return false;
             vkDestroyCommandPool(m_device, submit.pool, nullptr);
             for (VkFence fence : submit.fences)
@@ -3053,15 +3075,17 @@ namespace engine::renderer::vulkan {
     {
         const VkQueue queueHandle = GetQueueHandle(queueType);
         (void)ReleaseUnfinishedSubmits();
+        if (IsDeviceLost())
+            return false;
 
         VkCommandPoolCreateInfo poolInfo{ VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
         poolInfo.queueFamilyIndex = GetQueueFamilyIndex(queueType);
         poolInfo.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
 
         VkCommandPool pool = VK_NULL_HANDLE;
-        const auto succeeded = [](VkResult result, const char* what)
+        const auto succeeded = [this](VkResult result, const char* what)
         {
-            if (result != VK_SUCCESS)
+            if (TrackResult(result) != VK_SUCCESS)
                 Debug::LogError("VulkanDevice: ImmediateSubmit %s failed (%d)", what, static_cast<int>(result));
             return result == VK_SUCCESS;
         };
@@ -3144,6 +3168,8 @@ namespace engine::renderer::vulkan {
                 AddBackendCpuStall(std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - waitStart).count());
             }
 
+            if (IsDeviceLost())
+                return false;
             void* mapped = MapBuffer(handle);
             if (!mapped)
                 return false;
@@ -3155,6 +3181,8 @@ namespace engine::renderer::vulkan {
         // soon as anything moved (the surface cache uploads its TLAS then).
         if (QueueBufferUpload(*dstBuffer, data, static_cast<VkDeviceSize>(byteSize), static_cast<VkDeviceSize>(dstOffset)))
             return true;
+        if (IsDeviceLost())
+            return false;
 
         if (!EnsureImmediateUploadBuffer(static_cast<VkDeviceSize>(byteSize)))
         {
@@ -3577,7 +3605,7 @@ namespace engine::renderer::vulkan {
 
     void VulkanDevice::RefreshCompletedFrameFences() noexcept
     {
-        if (!m_device)
+        if (!m_device || IsDeviceLost())
             return;
 
         for (FrameContext& frame : m_frameContexts)
@@ -3587,7 +3615,7 @@ namespace engine::renderer::vulkan {
                 QueueFrameContext& queueFrame = frame.queues[queueIndex];
                 if (!queueFrame.inFlight || queueFrame.submitFence == VK_NULL_HANDLE)
                     continue;
-                if (vkGetFenceStatus(m_device, queueFrame.submitFence) != VK_SUCCESS)
+                if (TrackResult(vkGetFenceStatus(m_device, queueFrame.submitFence)) != VK_SUCCESS)
                     continue;
 
                 queueFrame.inFlight = false;
@@ -3617,7 +3645,7 @@ namespace engine::renderer::vulkan {
             return;
 
         RefreshCompletedFrameFences();
-        if (m_completedFenceValue >= value)
+        if (IsDeviceLost() || m_completedFenceValue >= value)
             return;
         if (value >= m_externalFenceTimeline.size())
             return;
@@ -3633,7 +3661,7 @@ namespace engine::renderer::vulkan {
             if (queueFrame.submittedQueueFenceValue < point.queueFenceValue)
                 continue;
 
-            vkWaitForFences(m_device, 1u, &queueFrame.submitFence, VK_TRUE, timeoutNs);
+            TrackResult(vkWaitForFences(m_device, 1u, &queueFrame.submitFence, VK_TRUE, timeoutNs));
             RefreshCompletedFrameFences();
             return;
         }
@@ -3660,7 +3688,8 @@ namespace engine::renderer::vulkan {
                 if (!queueFrame.inFlight || queueFrame.submitFence == VK_NULL_HANDLE)
                     continue;
 
-                vkWaitForFences(m_device, 1u, &queueFrame.submitFence, VK_TRUE, UINT64_MAX);
+                if (TrackResult(vkWaitForFences(m_device, 1u, &queueFrame.submitFence, VK_TRUE, UINT64_MAX)) != VK_SUCCESS)
+                    return;
                 queueFrame.inFlight = false;
                 queueFrame.completedQueueFenceValue = queueFrame.submittedQueueFenceValue;
                 queueFrame.lifecycleState = QueueFrameLifecycleState::Idle;

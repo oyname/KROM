@@ -121,7 +121,7 @@ bool RenderSystem::RenderFrame(const ecs::World& world,
                                const FramePipelineCallbacks& callbacks,
                                std::span<const OffscreenRenderRequest> offscreenRequests)
 {
-    if (!m_initialized || !m_device || !m_swapchain || !m_graphicsCommandList)
+    if (!m_initialized || !m_device || !m_swapchain || !m_graphicsCommandList || m_device->IsDeviceLost())
         return false;
 
     if (m_swapchain->GetWidth() == 0u || m_swapchain->GetHeight() == 0u)
@@ -188,7 +188,7 @@ bool RenderSystem::RenderFrame(const ecs::World& world,
             &m_gpuPassProfiler
         };
 
-        const bool ok = m_frameOrchestrator.Execute(offscreenContext, offscreenState);
+        const bool ok = m_frameOrchestrator.Execute(offscreenContext, offscreenState) && !m_device->IsDeviceLost();
         extractAllViewsMs += offscreenState.execution.stats.extractMs;
         ++extractViews;
         frameBegun = true;
@@ -199,6 +199,8 @@ bool RenderSystem::RenderFrame(const ecs::World& world,
             request.result->shadersPending = m_shaderRuntime.HasPendingShaderCompiles();
             request.result->draws = offscreenState.execution.stats.sceneDraws;
         }
+        if (m_device->IsDeviceLost())
+            return false;
     }
 
     RenderFrameExecutionState frameState{};
@@ -238,7 +240,7 @@ bool RenderSystem::RenderFrame(const ecs::World& world,
         &m_gpuPassProfiler
     };
 
-    const bool ok = m_frameOrchestrator.Execute(context, frameState);
+    const bool ok = m_frameOrchestrator.Execute(context, frameState) && !m_device->IsDeviceLost();
     m_stats.extractAllViewsMs = extractAllViewsMs + frameState.execution.stats.extractMs;
     m_stats.extractViews = extractViews + 1u;
     if (ok)
