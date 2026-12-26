@@ -8,7 +8,7 @@ const { chromium } = require("playwright");
 const dir = path.resolve(process.argv[2] || "projects/WebGallery/Build/Web");
 const out = path.resolve(process.argv[3] || "out/gallery/web");
 const masks = (process.argv[4] || "0,1,2,3,4,5,6,7").split(",").map(Number);
-const count = Number(process.argv[5] || 1);
+const frameCount = Number(process.argv[5] || 1);
 const token = require("node:crypto").randomUUID();
 let sink;
 const server = http.createServer((req, res) => {
@@ -32,7 +32,8 @@ const server = http.createServer((req, res) => {
     fs.createReadStream(src).pipe(res);
 });
 
-async function capture(browser, mask) {
+async function capture(browser, mask,probe=null) {
+    const count=probe?.count ?? frameCount;
     const page = await browser.newPage({viewport: {width:960,height:540}});
     const errors = [];
     let quality = false, verified = false;
@@ -43,10 +44,10 @@ async function capture(browser, mask) {
         if(msg.type()==="error") errors.push(msg.text());
         if(errors.length<4) console.log(msg.text().slice(0,800));
     });
-    const output = path.join(out,mask.toString(2).padStart(3,"0"));
+    const output = path.join(out,probe?.key ?? mask.toString(2).padStart(3,"0"));
     fs.mkdirSync(output,{recursive:true});
     const entry = fs.existsSync(path.join(dir,"index.html")) ? "index.html" : "krom.html";
-    const debug = Number(process.env.GALLERY_DEBUG || 0);
+    const debug = probe?.debug ?? Number(process.env.GALLERY_DEBUG || 0);
     const checkRays = !!(mask&4) && process.env.GALLERY_RAYS==="1";
     const url = "http://127.0.0.1:"+server.address().port+"/"+entry+
         (process.env.GALLERY_EMBEDDED ? "" :
@@ -58,6 +59,18 @@ async function capture(browser, mask) {
         document.querySelector("#status")?.textContent.includes("WebGPU error"),null,{timeout:60000})
         .catch(()=>{console.log(errors.slice(0,3));});
     const readyMs=Date.now()-navigation;
+    if(probe) {
+        for(const target of probe.route) {
+            const first=await page.evaluate(({scene,moving})=>{
+                Module.movingCaster=moving;
+                Module.probeScene=scene;
+                return Module.galleryPresented;
+            },{scene:target,moving:probe.key.startsWith("moving")});
+            await page.waitForFunction(({target,first})=>Module.probeReady===target &&
+                Module.galleryPresented>first+5,{target,first},{timeout:20000})
+                .catch(e=>{ console.log("Scene",target,errors); throw e; });
+        }
+    }
     await page.waitForTimeout(500);
     assert.deepEqual(errors.slice(0,3),[]);
     assert.ok(quality,"Quality renderer not active");
@@ -83,11 +96,14 @@ async function capture(browser, mask) {
         return {submitMedianMs:dt[59],submit95Ms:dt[113],heapBytes:performance.memory?.usedJSHeapSize,
             resourceBytes:performance.getEntriesByType("resource").reduce((n,r)=>n+r.decodedBodySize,0)};
     });
-    fs.writeFileSync(path.join(output,"run.json"), JSON.stringify({info,mask,debug,count,url,readyMs,metrics},null,2));
+    fs.writeFileSync(path.join(output,"run.json"), JSON.stringify({
+        info,mask,debug,count,url,readyMs,metrics,probe,
+        format:"RGBA8",colorSpace:"sRGB",captureTime:new Date().toISOString()
+    },null,2));
     const csv = ["frame,time_ms,camera_x,cube_x,submitted"];
     sink=fs.createWriteStream(path.join(output,"960x540.rgba"));
     if(checkRays) assert.ok(verified,"GPU BVH rays were not verified");
-    const records=await page.evaluate(async ({count,token,debug})=>{
+    const records=await page.evaluate(async ({count,token,debug,probe})=>{
         const ctx=new OffscreenCanvas(960,540).getContext("2d",{willReadFrequently:true});
         const records=[];
         const pending=[];
@@ -108,7 +124,7 @@ async function capture(browser, mask) {
                         const t=performance.now();
                         ctx.drawImage(Module.canvas,0,0);
                         const data=ctx.getImageData(0,0,960,540).data;
-                        if(frame===0 && !debug) {
+                        if(frame===0 && !debug && !probe) {
                             const pixels=new Uint32Array(data.buffer,data.byteOffset,data.length/4);
                             if(!pixels.some((pixel,i)=>i%101===0 && pixel!==pixels[0]))
                                 throw Error("Uniform WebGPU readback");
@@ -136,13 +152,19 @@ async function capture(browser, mask) {
             Module.galleryHold=false;
         }
         return records;
-    },{count,token,debug}).finally(async()=>{
+    },{count,token,debug,probe}).finally(async()=>{
         await new Promise(resolve=>sink.end(resolve));
         sink=undefined;
     });
     for (const row of records) {
-        const expected=Number(process.env.GALLERY_CAMERA_X||0)+.6*Math.min(1,Math.max(0,(row[0]-119)/120));
+        const expected=probe ? 0 : Number(process.env.GALLERY_CAMERA_X||0)+.6*Math.min(1,Math.max(0,(row[0]-119)/120));
         row[3]+=Number(process.env.GALLERY_CUBE_X||0);
+        if(probe) {
+            const scene=probe.route.at(-1), frame=row[0];
+            if(scene===0 && frame>=20 || scene===3 || scene===4 || scene===5 && frame>=8) row[3]="";
+            else if(scene===5) row[3]=1.25;
+            else if(probe.key.startsWith("moving")) row[3]=-.75+1.5*Math.min(frame,240-frame)/120;
+        }
         assert.ok(Math.abs(row[2]-expected)<.0001,"Camera mismatch "+row);
         csv.push(row.join(","));
     }
@@ -166,7 +188,31 @@ server.listen(0,"127.0.0.1",async()=>{
     let browser;
     try {
         browser = await chromium.launch({channel:"chrome",headless:true,args:["--enable-gpu"]});
-        for (const mask of masks) await capture(browser,mask);
+        if(process.env.GALLERY_PROBES) {
+            const cases=[
+                ["switch",15,0,40,[0]],
+                ["chart",1,0,3,[4]],
+                ["reload",15,0,3,[5,4,0]],
+                ["divider",15,8,24,[3]],
+                ["dividerSingle",7,8,24,[3]],
+                ["pose",1,0,33,[2]],
+                ["silhouette",1,2,33,[2]],
+                ["mirror",3,6,16,[5]],
+                ["reflected",3,0,16,[5]],
+                ["plain",1,0,16,[5]],
+                ["splits",1,3,241,[1]],
+                ["crossing",1,2,241,[1]],
+                ["movingSplits",1,3,241,[1]],
+                ["movingShadows",1,2,241,[1]],
+                ["point",1,0,4,[7]],
+                ["pointUnshadowed",0,0,4,[7]],
+                ["spot",1,0,4,[6]],
+                ["spotUnshadowed",0,0,4,[6]],
+            ];
+            for(const [key,mask,debug,count,route] of cases)
+                if(process.env.GALLERY_PROBES==="all" || process.env.GALLERY_PROBES.split(",").includes(key))
+                    await capture(browser,mask,{key,debug,count,route});
+        } else for (const mask of masks) await capture(browser,mask);
     } catch (e) {
         console.error(e);
         process.exitCode = 1;
