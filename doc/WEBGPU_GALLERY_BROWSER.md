@@ -202,8 +202,8 @@ Korrekturen an Umgebungslicht und GI. Die vollständige Desktop-Matrix
 liegt in `gallery2`. Die folgenden Werte für WebGallery vergleichen
 spätere Durchläufe. MAE und p95 beziehen sich auf die absoluten
 RGB-Kanalabweichungen im **ersten Bild** auf einer Skala von 0 bis 255.
-Die Einträge wurden im Verlauf der Entwicklung aufgenommen. Sie sind
-keine Wiederholung der vollständigen Matrix auf der letzten Revision.
+Die Einträge zeigen den Verlauf der Entwicklung. Die abschließende
+Matrix aus dem echten Editor-Export folgt unten.
 
 | Szene und Browser-Aufnahme | Referenz | MAE | p95 |
 |---|---|---:|---:|
@@ -234,15 +234,17 @@ Messwert um bis zu 10,219 Stufen, gegenüber 6,863 auf Vulkan und
 Die gemeinsame Vorlage stammt aus der Kopie des Desktop-Regressionsprojekts.
 Die Wände und der Boden verwenden einfarbiges Material. Die Kamera
 verwendet 60° vertikales Sichtfeld und feste Belichtung EV 0,5.
-Der Durchlauf `room-filter/1111` entspricht dem Renderer in `d7ede0a`.
+Der Durchlauf `room-overlap/1111` enthält den korrigierten
+Intervallübergang aus `1826460`. Die später explizit gesetzten
+Umgebungswerte in WebGallery ändern diese Raumaufnahme nicht.
 Die Tabelle zeigt Bild 119 sowie je Phase die größte mittlere absolute
 Änderung von einem Bild zum nächsten für die verfolgten Oberflächen.
 
 | Fläche | Web | Vulkan | DX11 | Web Ruhe | Fahrt | Stopp | Objektbewegung |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Wand | 69,54 | 71,76 | 74,03 | 0 | 0,062 | 0 | 0,109 |
-| Boden | 78,42 | 80,82 | 82,68 | 0 | 0,051 | 0 | 0,052 |
-| Decke | 69,13 | 78,43 | 80,39 | 0,001 | 0,142 | 0 | 0,149 |
+| Wand | 69,68 | 71,76 | 74,03 | 0 | 0,056 | 0 | 0,114 |
+| Boden | 78,45 | 80,82 | 82,68 | 0 | 0,053 | 0 | 0,051 |
+| Decke | 69,05 | 78,43 | 80,39 | 0 | 0,110 | 0 | 0,136 |
 
 Einzelstrahlen nahe der Punktlichtquelle erzeugten zuvor helle Flecken
 auf dem Boden. Nach der Flächenintegration waren diese in der Folge
@@ -252,8 +254,8 @@ bei Vulkan. Der Schatten des Würfels ist in Bild 479 trotz Filter noch
 kantiger. Die Projektion der Bodentextur und die maskierte Farbmischung
 am Durchgang wurden in der Browser-Kopie geprüft.
 
-Im Raum war die erste Ausgabe nach 3,37 s bereit. Der Abstand zwischen
-Einreichungen betrug im Median 81,5 ms und am 95. Perzentil 87,9 ms.
+Im Raum war die erste Ausgabe nach 4,14 s bereit. Der Abstand zwischen
+Einreichungen betrug im Median 82,5 ms und am 95. Perzentil 87,2 ms.
 Für WebGallery mit GI waren es 1,66 s sowie 6,9 und 7,3 ms. Der Renderer
 meldete jeweils 105 739 264 Byte für Bildtexturen. Hinzu kommen Geometrie,
 Materialien, BVH, Cache, Wasm und der Speicher des Browsers.
@@ -267,10 +269,9 @@ vereinfachte Variante der Radiance Cascades. Die SSR-Suche ist linear.
 Der direkte Shader für Beleuchtung und Reflexionen ist in WGSL geschrieben.
 Die Material- und Schattenvarianten laufen über DXC und Tint.
 
-Eine systematische Freigabe sämtlicher Kaskadengrenzen in beiden
-Fahrtrichtungen, animierter Silhouetten, dünner Trennwände,
-Spotlicht- und Kontaktschatten, sämtlicher Materialgraphen sowie
-der HDR-Farbtafel mit UI steht noch aus. Partikel, vollständige
+Die folgenden Tests decken konkrete Szenen und Kamerawege ab. Die
+vollständige Freigabe aller Materialgraphen sowie zusätzliche
+Kontaktschatten stehen noch aus. Partikel, vollständige
 Desktop-Nachbearbeitung und komplexe Materialeffekte sind ausgenommen.
 Ein echter HTTPS-Test auf einem Telefon steht aus. Aus dem
 Hochformatwechsel in Chrome lässt sich keine mobile Freigabe ableiten.
@@ -284,3 +285,79 @@ WebOrbit liefen erneut in getrennten Kopien mit dem Basisprofil.
 WebBounce registrierte einen Sprung über 217 Pixel und einen Ton mit
 Spitzenpegel 0,413. Die Wertung blieb nach dem Neuladen erhalten.
 WebOrbit bestätigte die beiden Drehrichtungen und die Touch-Umkehr.
+
+### Gezielte Bewegungs- und Beleuchtungsprüfungen
+
+Die Testvorlage erzeugt acht isolierte Szenen mit festem Skript. Sie
+verwendet die Geometrie aus WebGallery und die HDR-Umgebung aus dem
+DemoProject. Die beiden Gelenke des Testkörpers sind in einer generierten
+glTF-Datei gewichtet. Die Vorlage gehört ausschließlich zu den Tests.
+
+```powershell
+python tests/webgpu_probes.py prepare out/gallery/checkmotion
+python tools/web_export.py out/gallery/checkmotion --quality --effects 15
+$env:GALLERY_PROBES = "all"
+node tests/webgpu_gallery.cjs out/gallery/checkmotion/Build/Web out/gallery/motion
+Remove-Item Env:GALLERY_PROBES
+python tests/webgpu_probes.py measure out/gallery/motion
+```
+
+Der Durchlauf `motion` umfasste 18 Folgen. Mit `GALLERY_PROBES` lässt
+sich auch eine kommagetrennte Auswahl der Namen anfordern.
+
+| Folgen | Beobachtung |
+|---|---|
+| `switch`, `reload` | Nach dem Ausschalten der Sonne waren acht Bilder vollständig schwarz. Das erneute Einschalten stellte das Ausgangsbild pixelgenau wieder her. Nach Entfernen des Würfels blieb die Ausgabe konstant. Der Weg über Mirror und Chart zurück zu Switch ergab keine abweichenden Farbkanäle. |
+| `chart` | Sieben Felder mit linearer Strahldichte von 0 bis 8 ergaben 0, 33, 128, 174, 202, 224 und 248. Das entspricht der AgX-Referenz. Der darüber gezeichnete türkise Text behielt seine Farbe. |
+| `divider`, `dividerSingle` | Geschlossene Trennwand vor einer leuchtenden Fläche. Die zwei Intervalle ließen vor der Korrektur bis zu 20 Stufen Licht durch. Das nahe Intervall überlappt jetzt den Abstand der Probenursprünge. Beide Varianten blieben geschlossen bei 0. Nach Entfernen der Wand betrug der Mittelwert des GI-Diagnosebilds 45,04 und 44,86. |
+| `pose`, `silhouette` | Der obere Teil des Körpers bewegt sich über das zweite Gelenk. Über alle 33 Bilder lag die Kante des Schattens in der Messzeile weniger als 1,6 Pixel von der geometrischen Projektion entfernt. Rückweg und Hinweg waren pixelgleich. |
+| `mirror`, `plain`, `reflected` | Beim Entfernen eines verdeckenden Würfels stieg das mittlere SSR-Treffergewicht im Messfenster von 119 auf 233 von 255. Am oberen Rand blieb die Ausgabe mit SSR identisch zur IBL-Referenz ohne SSR. |
+| `splits`, `crossing`, `movingSplits`, `movingShadows` | Die Kamera durchquerte alle vier Kaskaden und den Übergang in die unbeschattete Ferne, einmal mit ruhendem, einmal mit bewegtem Würfel. Alle vier Folgen mit je 241 Bildern ergaben auf dem Rückweg dieselben Pixel in Sichtbarkeits- und Kaskadenbild. |
+| `point`, `pointUnshadowed`, `spot`, `spotUnshadowed` | Der aktivierte Punktlichtschatten verdunkelte 17 464 Pixel um mehr als zehn Stufen im Rotkanal. Beim Spotlicht waren es 6151 Pixel. Die ruhenden Bilder blieben unverändert. |
+
+Zusätzlich zum Rückwärtsvergleich folgen drei Messpunkte auf dem Boden
+dem Kernschatten des Würfels. Sie blieben an allen inneren Übergängen
+vollständig beschattet. Die Sichtbarkeit stieg im äußeren Übergang über
+mindestens zehn Zwischenwerte bis zur vollen Beleuchtung.
+
+### Abschlussprüfung des Editor-Exports
+
+Der Vulkan-Editor exportierte WebGallery mit dem Renderer aus `1826460`
+nach `out/gallery/job-vulkan-export-final/WebGallery/Build/Web`.
+Chrome auf der GTX 1660 lud zuerst die unveränderte Startseite ohne
+URL-Optionen. Die Konsole bestätigte alle vier ausgewählten Funktionen.
+Die acht weiteren Folgen verwendeten denselben Export mit den Masken
+0 bis 7. Alle neun Durchläufe in `out/gallery/editor-final` haben 480
+aufeinanderfolgende Bilder und beide Größenwechsel bestanden. Für die
+vier GI-Masken mit URL-Optionen bestand auch die Prüfung der acht
+Referenzstrahlen. Das ergibt 4320 Bilder und 21 600 Messzeilen für die
+fünf verfolgten Flächen.
+
+```powershell
+$web = "out/gallery/job-vulkan-export-final/WebGallery/Build/Web"
+$dest = "out/gallery/editor-final"
+$env:GALLERY_EMBEDDED = "1"
+node tests/webgpu_gallery.cjs $web $dest 15 480
+Remove-Item Env:GALLERY_EMBEDDED
+$env:GALLERY_RAYS = "1"
+node tests/webgpu_gallery.cjs $web $dest 0,1,2,3,4,5,6,7 480
+Remove-Item Env:GALLERY_RAYS
+Get-ChildItem $dest -Directory | ForEach-Object { python tests/gallery_stability.py $_.FullName }
+```
+
+Der direkte Start mit Profil 15 benötigte 1,92 s bis zur ersten Ausgabe.
+Der Median der Abstände zwischen Einreichungen war 6,9 ms, das 95.
+Perzentil 7,3 ms. In Bild 0 betrug die MAE gegenüber Vulkan 111
+1,466 Stufen, p95 war 5. Für 001 betrug die MAE zu Vulkan 001
+0,569 und p95 war 2. Während der Kamerafahrt im Profil 15 lagen die
+maximalen mittleren Schritte auf Wand, Boden, Wandschatten und
+Reflexionsfläche bei 0,047, 0,037, 0,310 und 0,051.
+
+In der Ruhephase blieben alle fünf Flächen in allen neun Folgen
+unverändert. Nach dem Anhalten zeigten die Masken 100 und 110 mit GI
+ohne Sonnenschatten bis Bild 250 eine geringe Änderung durch die
+GI-Historie. Ihr Maximum betrug im Flächenmittel 0,008 Stufen und
+am einzelnen Messpunkt weniger als eine Stufe. Danach sowie bei den
+sieben anderen Masken war der gemessene Unterschied null. Der
+Profilvergleich mit WebGallery ohne IBL wird durch die separate
+SSR-Prüfung mit IBL ergänzt.
