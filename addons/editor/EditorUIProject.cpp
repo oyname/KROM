@@ -875,6 +875,11 @@ static void DrawViewportViewMenu(EditorFrameContext& ctx)
     ImGui::MenuItem(Translate("toolbar.icons"), nullptr, &state.showEditorIcons);
     ImGui::SetItemTooltip("%s", Translate("toolbar.icons_tip"));
     ImGui::MenuItem(Translate("settings.show_selection_outline"), nullptr, &state.showSelectionOutline);
+    ImGui::MenuItem(Translate("view.demand"), nullptr, &state.viewSchedule.enabled);
+    ImGui::SetItemTooltip("%s", Translate("view.tip"));
+    if (state.viewSchedule.enabled)
+        ImGui::TextDisabled("%s", Translate(state.viewSchedule.activity == ViewActivity::Idle ? "view.idle" :
+            state.viewSchedule.activity == ViewActivity::Interactive ? "view.interactive" : "view.realtime"));
     ImGui::MenuItem(Translate("toolbar.preview"), nullptr, &state.showCameraPreview);
     ImGui::SetItemTooltip("%s", Translate("toolbar.preview_tip"));
     ImGui::MenuItem(Translate("settings.show_performance"), nullptr, &state.showPerfOverlay);

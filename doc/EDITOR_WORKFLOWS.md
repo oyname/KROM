@@ -42,3 +42,17 @@ Ein Stern markiert die Felder des ausgewählten Objekts. Übernehmen schreibt di
 Vorlage, Zurücksetzen die Instanz. Platzierung, abgetrennte Kinder und verschachtelte
 Instanzen bleiben geschützt. Konflikte sperren betroffene Felder und die Sammelaktion.
 Andere Instanzen erben die Änderung bei der nächsten Synchronisierung.
+
+## Optional rendering / Optionales Rendering
+
+Enable Render on demand in the viewport settings for a static Scene panel.
+Realtime keeps drawing while the scene is dynamic or temporal effects are enabled.
+Interactive redraws through a 350 ms settling interval. Idle retains the scene target,
+runs UI and presentation and refreshes at least twice per second. CPU extraction
+still runs. This session-only experiment defaults to off pending motion tests.
+
+Bei Bedarf rendern ist eine experimentelle Sitzungseinstellung im Ansichtsmenü.
+Echtzeit bleibt bei dynamischen Szenen und temporalen Verfahren aktiv. Interaktiv
+zeichnet nach Eingaben noch 350 ms weiter. In Ruhe bleiben UI und Bildausgabe aktiv,
+die Szene wird mindestens zweimal pro Sekunde aktualisiert. Die CPU bereitet die
+Szene weiter vor. Bis zur Bildfolgenprüfung bleibt die Option standardmäßig aus.

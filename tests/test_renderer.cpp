@@ -1356,6 +1356,16 @@ static void TestPostAARecipe(test::TestContext& ctx)
             params.backbufferHeight = 768u;
         }
         const FrameRecipe plain = StandardFrameRecipeBuilder::BuildRecipe(params);
+        params.reuseSceneTarget = true;
+        params.presentEnabled = true;
+        auto idle = StandardFrameRecipeBuilder::BuildRecipe(params);
+        if (sceneOutput)
+        {
+            CHECK_EQ(ctx, idle.passes.size(), 2u);
+            CHECK_EQ(ctx, idle.passes.front().accesses.front().resourceName, std::string("EditorSceneView"));
+        }
+        else CHECK(ctx, idle.passes.size() > 2u);
+        params.reuseSceneTarget = false;
         params.postAAEnabled = true;
         params.postAAFormat = Format::BGRA8_UNORM_SRGB;
         const FrameRecipe recipe = StandardFrameRecipeBuilder::BuildRecipe(params);

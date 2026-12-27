@@ -167,6 +167,7 @@ namespace engine::renderer {
 
             // Editor-Viewport: Tonemap schreibt in dieses Ziel (viewportWidth x viewportHeight),
             // der UI-Pass loescht den Backbuffer (backbufferWidth x backbufferHeight) und liest es.
+            bool reuseSceneTarget = false;
             RenderTargetHandle sceneOutputRT;
             TextureHandle      sceneOutputTex;
             uint32_t backbufferWidth  = 0u;
@@ -210,6 +211,11 @@ namespace engine::renderer {
         {
             FrameRecipe recipe{};
             AppendCoreResources(recipe, p);
+            if (p.reuseSceneTarget && p.HasSceneOutput() && p.presentEnabled)
+            {
+                AppendUiAndPresent(recipe, p);
+                return recipe;
+            }
             AppendOptionalResources(recipe, p);
 
             for (const FrameRecipe* contributor : {prePasses, afterDepthPasses, postPasses, overlayPasses})
@@ -264,7 +270,7 @@ namespace engine::renderer {
             const FrameRecipeCompileParams params{ p.backbufferRT, p.backbufferTex };
             const auto materialized = FrameRecipeCompiler::Build(rg, params, recipe, executors);
             StandardFrameBuildResult result = AssembleResources(materialized);
-            if (p.depthPrepassEnabled && afterDepthPasses)
+            if (!p.reuseSceneTarget && p.depthPrepassEnabled && afterDepthPasses)
             {
                 for (const FrameRecipeOpaqueInput& input : afterDepthPasses->opaqueInputs)
                 {
@@ -775,6 +781,11 @@ namespace engine::renderer {
             if (overlayPasses)
                 recipe.passes.insert(recipe.passes.end(), overlayPasses->passes.begin(), overlayPasses->passes.end());
 
+            AppendUiAndPresent(recipe, p);
+        }
+
+        static void AppendUiAndPresent(FrameRecipe& recipe, const BuildParams& p)
+        {
             if (p.uiEnabled)
             {
                 FrameRecipePassDesc ui = MakePass(StandardFramePassID::UI, StandardFrameExecutorID::UI);

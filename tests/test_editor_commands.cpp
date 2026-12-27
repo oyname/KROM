@@ -1334,6 +1334,19 @@ static void TestInspectorMultiEditCopiesChangedFields(test::TestContext& ctx)
     CHECK(ctx, state.multiSelection.size() == 3u && state.multiSelection[0] == third);
 }
 
+static void TestEditorRenderSchedule(test::TestContext& ctx)
+{
+    ViewSchedule schedule;
+    CHECK(ctx, !schedule.Reuse(1, 0, false, false));
+    schedule.enabled = true;
+    CHECK(ctx, !schedule.Reuse(2, 1, false, false));
+    CHECK(ctx, schedule.Reuse(2.4, 1, false, false));
+    CHECK(ctx, !schedule.Reuse(2.5, 2, false, false));
+    CHECK(ctx, !schedule.Reuse(3, 2, true, false));
+    CHECK(ctx, !schedule.Reuse(4, 2, false, true));
+    CHECK(ctx, schedule.activity == ViewActivity::Realtime);
+}
+
 static void TestMaterialDropReplacesSlotMaterials(test::TestContext& ctx)
 {
     auto meta = CreateEditorCommandsRegistry();
@@ -7737,6 +7750,7 @@ int RunEditorCommandTests()
     suite.Add("Component add and field edit undoable", TestComponentAddAndFieldEditAreUndoable);
     suite.Add("Component undo keeps a large scene intact", TestComponentHistoryPreservesOtherEntities);
     suite.Add("Mixed structural history restores subtree IDs, hierarchy and references", TestStructureHistoryRestoresSubtreeAndReferences);
+    suite.Add("Static viewport settles and invalidates on change", TestEditorRenderSchedule);
     suite.Add("Prefab spawn and reset replay without replacing surviving entities", TestPrefabStructureHistory);
     suite.Add("Component history groups selection edits and component add or remove", TestComponentHistoryGroupsAddRemoveAndSelection);
 
