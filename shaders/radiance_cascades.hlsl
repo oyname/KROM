@@ -1745,6 +1745,13 @@ void main(uint3 id : SV_DispatchThreadID)
         bool passed = true;
         [unroll] for (uint c = 0u; c < RC_CASCADES; ++c)
         {
+#ifdef KROM_OPT_CASCADES
+            // Only the inner cascades store depth. A ray that has already
+            // ended contributes nothing to the outermost bin, so do not
+            // look up its probe or append an empty record to its list.
+            [branch] if (c == RC_CASCADES - 1u && !passed)
+                continue;
+#endif
             const bool ends = c == RC_CASCADES - 1u || m <= RcEnd(c);
             const uint s = gState[RcTableIndex(g >> c, c, l)];
             if (s != 0u && s != RC_NONE)
@@ -1831,7 +1838,15 @@ void main(uint3 id : SV_DispatchThreadID)
             const uint info = gBins[record + 3u];
             const uint kind = RcContributionKind(info, index);
             head = gBins[record + 4u + index];
+#ifdef KROM_OPT_CASCADES
+            // Only the ending cascade needs radiance. Guided rays still
+            // need the high bytes of the first two words for their weight.
+            uint3 add = 0u;
+            [branch] if (kind == 1u)
+                add = uint3(gBins[record], gBins[record + 1u], gBins[record + 2u]) & 0xFFFFFFu;
+#else
             const uint3 add = uint3(gBins[record], gBins[record + 1u], gBins[record + 2u]) & 0xFFFFFFu;
+#endif
             if (rcGuideRays != 0u)
             {
                 const float w = RcRayWeight(gBins[record], gBins[record + 1u]);

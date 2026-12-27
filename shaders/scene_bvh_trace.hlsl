@@ -292,10 +292,44 @@ float3 BvhRowsDirection(float4 r[3], float3 d)
     return float3(dot(r[0].xyz, d), dot(r[1].xyz, d), dot(r[2].xyz, d));
 }
 
+#ifdef KROM_OPT_BVH_ACCESS
+// A BLAS of at most 11 wide levels has at most (4^11 - 1) / 3 nodes.
+// Its node << 2 | slot fits in 23 bits, leaving bits 26..30 zero.
+// Store small ranges directly in a stack entry. A zero count selects
+// the original node/slot reference for large leaves or triangle offsets.
+static const uint BVH4_FIRST_BITS = 26u;
+static const uint BVH4_FIRST_MASK = (1u << BVH4_FIRST_BITS) - 1u;
+static const uint BVH4_COUNT_MASK = (BVH4_LEAF_REF - 1u) >> BVH4_FIRST_BITS;
+
+uint2 Bvh4BlasRange(uint entry, uint nodeOffset)
+{
+    const uint count = (entry >> BVH4_FIRST_BITS) & BVH4_COUNT_MASK;
+    [branch] if (count != 0u)
+        return uint2(entry & BVH4_FIRST_MASK, count);
+    const Bvh4Node leaf = gBlasNodes[nodeOffset + ((entry & ~BVH4_LEAF_REF) >> 2u)];
+    const uint slot = entry & 3u;
+    return uint2(leaf.child[slot], leaf.count[slot]);
+}
+
+#define BVH4_READ_RANGE                                                                \
+    const uint2 range = Bvh4BlasRange(entry, inst.blasNodeOffset);                      \
+    const uint first = inst.blasTriangleOffset + range.x;                               \
+    const uint count = range.y;
+#define BVH4_LOCAL_FIRST range.x
+#else
+#define BVH4_READ_RANGE                                                                \
+    const uint nodeOffset = inst.blasNodeOffset;                                        \
+    const Bvh4Node leaf = gBlasNodes[nodeOffset + ((entry & ~BVH4_LEAF_REF) >> 2u)];     \
+    const uint slot = entry & 3u;                                                       \
+    const uint first = inst.blasTriangleOffset + leaf.child[slot];                      \
+    const uint count = leaf.count[slot];
+#define BVH4_LOCAL_FIRST leaf.child[slot]
+#endif
+
 // The hit slots of a wide node, farthest first (the nearest is pushed last and
 // popped first). Inner slots give their node index, leaves set BVH4_LEAF_REF. In the TLAS
 // the payload is the instance itself (at most 4^10 instances). A BLAS
-// leaf needs both first and count, so its payload is node << 2 | slot.
+// leaf carries either its range or a reference to the parent slot.
 // Returns the number of hit slots.
 uint Bvh4HitOrder(Bvh4Node n, uint nodeIndex, bool tlas, float3 o, float3 inv, float tMin, float tMax, out uint4 refs)
 {
@@ -311,7 +345,13 @@ uint Bvh4HitOrder(Bvh4Node n, uint nodeIndex, bool tlas, float3 o, float3 inv, f
     [unroll] for (uint i = 0u; i < 4u; ++i)
     {
         key[i] = hit[i] != 0u ? t0[i] : -3.0e38f;
+#ifdef KROM_OPT_BVH_ACCESS
+        uint leaf = tlas ? (BVH4_LEAF_REF | n.child[i]) : (leafBase | i);
+        if (!tlas && n.count[i] <= BVH4_COUNT_MASK && n.child[i] <= BVH4_FIRST_MASK)
+            leaf = BVH4_LEAF_REF | (n.count[i] << BVH4_FIRST_BITS) | n.child[i];
+#else
         const uint leaf = tlas ? (BVH4_LEAF_REF | n.child[i]) : (leafBase | i);
+#endif
         refs[i] = n.count[i] > 0u ? leaf : n.child[i];
     }
     // Sorting network, keys descending.
@@ -414,11 +454,7 @@ static const uint BVH_SHADOW_ONLY = 1u << 6u;   // skinned meshes: not for GI
         }                                                                               \
         else                                                                            \
         {                                                                               \
-            const uint nodeOffset = inst.blasNodeOffset;                                \
-            const Bvh4Node leaf = gBlasNodes[nodeOffset + ((entry & ~BVH4_LEAF_REF) >> 2u)];\
-            const uint slot = entry & 3u;                                               \
-            const uint first = inst.blasTriangleOffset + leaf.child[slot];              \
-            const uint count = leaf.count[slot];                                        \
+            BVH4_READ_RANGE                                                             \
             for (uint i = 0u; i < count; ++i)                                           \
             {                                                                           \
                 float t, u, v;                                                          \
@@ -427,7 +463,7 @@ static const uint BVH_SHADOW_ONLY = 1u << 6u;   // skinned meshes: not for GI
                 {                                                                       \
                     bool bvhCounts = true;                                              \
                     [branch] if (alphaMode != BVH_ALPHA_OPAQUE)                         \
-                        bvhCounts = BVH_ALPHA_TEST(inst, bvhTri, leaf.child[slot] + i, lo + ld * t, u, v);\
+                        bvhCounts = BVH_ALPHA_TEST(inst, bvhTri, BVH4_LOCAL_FIRST + i, lo + ld * t, u, v);\
                     if (bvhCounts)                                                      \
                     {                                                                   \
                         CLOSEST                                                         \

@@ -1126,7 +1126,7 @@ static bool CompileBackendArtifact(const assets::ShaderAsset& asset,
 // -----------------------------------------------------------------------------
 bool CacheFirstCompile(const assets::ShaderAsset& asset,
                        assets::ShaderTargetProfile target,
-                       const std::vector<std::string>& defines,
+                       std::vector<std::string> defines,
                        assets::CompiledShaderArtifact& outCompiled,
                        std::string* outError,
                        bool cacheOnly)
@@ -1144,6 +1144,20 @@ bool CacheFirstCompile(const assets::ShaderAsset& asset,
     {
         SetError(outError, "shader asset has neither source nor bytecode");
         return false;
+    }
+    // Keep diagnostic shader variants separate in both cache keys. Only
+    // invalidate shaders that include the relevant opt-in code.
+    if (target == assets::ShaderTargetProfile::Vulkan_SPIRV ||
+        target == assets::ShaderTargetProfile::DirectX11_SM5)
+    {
+        for (const char* name : { "KROM_OPT_GI_TRACE", "KROM_OPT_CASCADES",
+                                  "KROM_OPT_BVH_ACCESS", "KROM_OPT_SURFACE_CACHE" })
+        {
+            const char* value = std::getenv(name);
+            if (value && std::string_view(value) == "1" &&
+                bundle.preprocessedSource.find(name) != std::string::npos)
+                defines.emplace_back(name);
+        }
     }
     outCompiled = {};
     outCompiled.target             = target;

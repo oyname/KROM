@@ -54,6 +54,12 @@ float3 ScLocalLightsSampled(float3 p, float3 n, inout uint seed, inout TraceStat
 {
     const float3 luma = float3(0.2126f, 0.7152f, 0.0722f);
     const uint count = min(lightCount, 7u);
+#ifdef KROM_OPT_GI_TRACE
+    // A lone sun has no local candidates. Do not consume a random value.
+    // Keep both scans for local lights to preserve shader rounding.
+    [branch] if (count == 1u && lights[0].params.w < 0.5f)
+        return float3(0.0f, 0.0f, 0.0f);
+#endif
     float total = 0.0f;
     [loop] for (uint i = 0u; i < count; ++i)
     {

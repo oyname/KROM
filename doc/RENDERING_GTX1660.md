@@ -219,6 +219,118 @@ sichtbares Flimmern noch dessen Abwesenheit. Die Prüfung unter DX11,
 synchronisierte Level-3-Bildfolgen und ein großer gleichmäßiger Boden
 stehen aus. Das Refit bleibt standardmäßig deaktiviert.
 
+## Vier Shader-Versuche für Level 3
+
+Basis 79743f3. Jeder Versuch ist standardmäßig aus. Die Umgebungsvariable
+vor dem Start auf `1` setzen. Die Shader-Kompilierung berücksichtigt die
+gewählten Schalter im Cache-Schlüssel der betroffenen Quellen. Das gilt
+für Vulkan und DX11. Die Messwerte stammen ausschließlich von Vulkan.
+
+| Variable | Änderung |
+|---|---|
+| `KROM_OPT_GI_TRACE` | Bei einer einzelnen gerichteten Lichtquelle überspringt die GI-Trefferbeleuchtung die Suche nach lokalen Lichtern. Zufallsfolge und Schattenabfragen bleiben erhalten. |
+| `KROM_OPT_CASCADES` | Bereits beendete Strahlen benötigen in der äußersten Radiance Cascade keinen leeren Listeneintrag. Der Akkumulationsschritt lädt RGB nur für Lichtbeiträge. Gewichte und innere Tiefenwerte bleiben erhalten. |
+| `KROM_OPT_BVH_ACCESS` | Ein 32-Bit-Stackeintrag trägt bei 1 bis 31 Dreiecken und lokalem Startindex unter 2²⁶ direkt den Bereich. Größere Blätter und Indizes verwenden den bisherigen Knotenverweis. |
+| `KROM_OPT_SURFACE_CACHE` | Resolve vergleicht den gepackten direkten Lichtwert und die Verdeckungshistorie mit den vorhandenen Daten. Es schreibt nur geänderte Werte und lässt die Position unberührt. |
+
+Die Optimierung des BVH4-Stacks setzt die bisherige BLAS-Tiefengrenze
+von 11 voraus. Bei einer Änderung dieser Grenze die Referenzkodierung prüfen.
+Die Anzahl von Strahlen, die GI-Qualitätsstufe, Auflösung und MSAA blieben
+für alle Varianten gleich.
+
+### Funktionstests
+
+`python tests/gi_shader_variants.py` erfordert DXC, spirv-val und wgpu-py.
+Die Produktionsfunktionen wurden auf der GTX 1660 SUPER mit 160 Blattbereichen
+einschließlich der Grenzwerte sowie 768 Lichtabfragen mit 0, 1 oder 4 Lichtquellen
+verglichen. Die Ausgabe einschließlich Zufallszustand und Schattenabfragen war
+bitgleich. Eine frühere Abkürzung für einzelne Punkt- und Spotlichter veränderte
+die Rundung auf der NVIDIA-Karte und wurde vor der Abschlussmessung entfernt.
+
+Bei 13 separat mit DXC kompilierten Varianten der Trace-, Accumulate- und
+Resolve-Kernel war der SPIR-V-Code mit ausgeschalteten Schaltern bytegleich
+mit 79743f3. Mit allen Schaltern und ohne sie bestanden jeweils die vier
+CTest-Suiten. Die Windows-spezifischen WARP-Tests liefen auf Linux nicht.
+
+### Level 3
+
+Release, GTX 1660 SUPER, 1.000 rotierende Modelle im Modus SingleLoop,
+2.006 Entitäten, 2.002 Render-Proxies. Die fünf früheren Experimente und das
+BVH4-Refit waren in der Referenz und allen Versuchen aktiv. Das isoliert den
+Effekt der vier neuen Schalter. Je 60 Aufwärmbilder und 300 Messbilder im
+Editor mit `--perf` und `KROM_PERF_PLAY=1`. Für die GPU-Zeitmessungen wurde
+`KROM_PERF_GPU_PASSES=1` gesetzt. Die GPU-Zeiten sind geglättete Endwerte
+des Profilers in Millisekunden. Einzelne Diagnosewerte schwanken und erlauben
+keine Aussage über garantierte Gewinne oder die tatsächlich übertragenen Bytes.
+
+| Schalter | Gesamt | GI-Trace | Resolve | Cascades gesamt | SSR-Trace |
+|---|---:|---:|---:|---:|---:|
+| Referenz 1 | 12,829 | 1,604 | 0,398 | 3,520 | 0,864 |
+| Lichtauswahl | 12,962 | 1,530 | 0,402 | 3,430 | 0,835 |
+| Cascades | 13,164 | 1,616 | 0,401 | 3,593 | 0,877 |
+| BVH | 13,168 | 1,646 | 0,408 | 3,618 | 0,881 |
+| Surface Cache | 13,695 | 1,648 | 0,409 | 3,628 | 0,905 |
+| Alle vier | 13,464 | 1,622 | 0,399 | 3,629 | 0,884 |
+| Referenz 2 | 13,557 | 1,623 | 0,411 | 3,590 | 0,901 |
+| Referenz 3 | 13,321 | 1,590 | 0,396 | 3,524 | 0,881 |
+
+Auf Referenz 1 folgten Cascades, BVH, Surface Cache und Referenz 2.
+Nach der Korrektur der Lichtauswahl wurden die beiden betroffenen Varianten
+(Lichtauswahl und Kombination) sowie Referenz 3 gemessen.
+
+Ohne Profiler ergaben Referenz, alle vier, alle vier und Referenz jeweils 76,7 / 76,5 / 76,5 / 76,1 FPS. Die Mittelwerte lagen bei 76,40 FPS für die Referenz und 76,50 FPS für die Kombination.
+
+In einer zweiten Serie ohne Profiler liefen die Varianten zuerst in
+Tabellenreihenfolge und dann rückwärts. Die Referenz erreichte vor, zwischen
+und nach den beiden Durchgängen 76,3, 76,0 und 77,0 FPS.
+
+| Variante | Hinlauf FPS | Rücklauf FPS | Mittel FPS |
+|---|---:|---:|---:|
+| Lichtauswahl | 77,0 | 76,7 | 76,85 |
+| Cascades | 77,2 | 76,7 | 76,95 |
+| BVH | 74,1 | 76,5 | 75,3 |
+| Surface Cache | 76,9 | 76,9 | 76,9 |
+
+Der erste BVH-Lauf fiel auf 74,1 FPS. Die zwei Stichproben je Variante reichen
+für eine Freigabe ohne FPS-Verlust nicht aus. Der Effekt der Kombination
+von +0,1 FPS liegt innerhalb der Schwankung der Referenzläufe.
+
+### Vulkan-Bildfolgen
+
+Room 2 mit heller Belichtung (EV 3,5), GI hoch, Radiance Cascades, TAA,
+2× MSAA und Raytracing-Spiegelungen bei 960 × 540. Die ersten, asynchron
+gestarteten Aufnahmen wurden verworfen. Alle folgenden Reihen beginnen
+nach 360 Aufwärmbildern bei Simulationsbild 379. Jede der vier Phasen
+umfasst 120 Bilder. Die ersten vier Spalten messen den mittleren absoluten
+RGB-Abstand zum ersten Referenzlauf auf der Skala 0 bis 255. Die letzten
+beiden zeigen den maximalen Helligkeitsschritt in einem 16×16-Testfeld
+bei bewegtem Würfel, abseits des direkten Schattens.
+
+| Variante | Ruhe | Fahrt | Stopp | Bewegung | Wand | Boden |
+|---|---:|---:|---:|---:|---:|---:|
+| Referenz 1 | – | – | – | – | 0,685 | 1,822 |
+| Lichtauswahl | 0,339 | 0,316 | 0,283 | 0,325 | 0,624 | 1,764 |
+| Cascades | 0,257 | 0,219 | 0,230 | 0,261 | 0,634 | 1,723 |
+| BVH | 0,231 | 0,201 | 0,203 | 0,211 | 0,604 | 1,749 |
+| Surface Cache | 0,221 | 0,224 | 0,243 | 0,238 | 0,674 | 1,757 |
+| Alle vier | 0,421 | 0,383 | 0,410 | 0,462 | 0,565 | 1,695 |
+| Referenz 2 | 0,342 | 0,322 | 0,381 | 0,439 | 0,589 | 1,772 |
+
+Bei der Kombination liegt der mittlere RGB-Abstand in allen vier Phasen
+über dem Abstand zwischen den Referenzen. Der größte Unterschied eines
+einzelnen Kanals beträgt 50 Stufen gegenüber 52 zwischen den Referenzen.
+Die maximalen Helligkeitsschritte an Wand und Boden bleiben unter denen
+der ersten Referenz. Auch die Referenzen unterscheiden sich an der roten
+Seitenwand und im Bereich des bewegten Würfels. Die Ursache des höheren
+mittleren Abstands der Kombination ist offen.
+
+Die Auswertung der 3.360 Bilder und die visuellen Stichproben liefern
+keinen eindeutigen Hinweis auf erneutes Wandflimmern oder schwarze
+Nachzieher. Beide Fehler waren laut Nutzer bereits behoben. Der Boden
+in Room 2 ist strukturiert. Eine große gleichmäßige Bodenfläche, gezielte
+Spiegelungstests, synchronisierte Level-3-Bildfolgen und der Vergleich
+unter DX11 stehen aus. Alle vier Schalter bleiben standardmäßig aus.
+
 ## Wiederholen
 
 1. `krom_editor_loading_tests` für Vulkan und auf Windows zusätzlich

@@ -9,6 +9,8 @@ import subprocess
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
+SHADER_EXPERIMENTS = ("KROM_OPT_GI_TRACE", "KROM_OPT_CASCADES",
+                      "KROM_OPT_BVH_ACCESS", "KROM_OPT_SURFACE_CACHE")
 
 
 def capture(binary_dir, folder, backend, mask, cache=None, ibl=False, asset_export=None, fixed_60hz=False):
@@ -57,6 +59,8 @@ def record(binary_dir, target, backend, config, mask, warm_cache, ibl, room=Fals
     metadata = dict(revision=revision, backend=backend, mask=f"{mask:03b}", started=time.time(),
                     warm_cache=warm_cache, ibl=ibl, room=room,
                     executable_mtime=exe.stat().st_mtime, format="960x540 RGBA8")
+    metadata["shaderExperiments"] = [flag for flag in SHADER_EXPERIMENTS if env.get(flag) == "1"]
+    metadata["bvh4Refit"] = env.get("KROM_EXPERIMENT_BVH4_REFIT") == "1"
     command=[exe,"--gallery",config,target]
     if timing_only:
         command.append("--timing-only")

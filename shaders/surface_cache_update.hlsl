@@ -1161,13 +1161,26 @@ void main(uint3 dtid : SV_DispatchThreadID)
         const float3 direct = cell.w != 0u && stored != 0u
             ? lerp(ScUnpackRgb9e5(stored), now, (float)points / (float)(SC_DIRECT_FRAMES * SC_DIRECT_POINTS)) : now;
         // Never 0: that means "not known yet" (exponent 1 with no mantissa is black).
-        gAccum[a + SC_ACCUM_DIRECT] = max(ScPackRgb9e5(min(direct, SC_MAX_DIRECT)), 1u << 27u);
+        const uint nextDirect = max(ScPackRgb9e5(min(direct, SC_MAX_DIRECT)), 1u << 27u);
+#ifdef KROM_OPT_SURFACE_CACHE
+        // Compare the stored representation, including the known-black sentinel.
+        [branch] if (nextDirect != stored)
+#endif
+            gAccum[a + SC_ACCUM_DIRECT] = nextDirect;
     }
 
 #endif
     if ((scFlags & SC_FLAG_FINAL_GATHER) != 0u)
         walls = ScOcclusionHistory(cellB.w, blockedDirections);
+#ifdef KROM_OPT_SURFACE_CACHE
+    // Resolve owns one slot per thread. The position never changes here.
+    // Preserve all normal bits and only store a changed occlusion history.
+    const uint nextPacked = (cellB.w & SC_NORMAL_MASK) | walls;
+    [branch] if (nextPacked != cellB.w)
+        gCellB[slot].w = nextPacked;
+#else
     gCellB[slot] = uint4(cellB.xyz, (cellB.w & SC_NORMAL_MASK) | walls);
+#endif
     const float lumNew = dot(e, luma);
     const float change = abs(lumNew - lumOld) / max(max(lumOld, lumNew), 1e-3f);
     uint previous;
