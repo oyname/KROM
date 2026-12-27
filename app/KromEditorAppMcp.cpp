@@ -1721,7 +1721,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                     out = value->AsVec3();
                     return std::isfinite(out.x) && std::isfinite(out.y) && std::isfinite(out.z);
                 };
-                auto& cam = m_editorState.editorCamera;
+                auto cam = m_editorState.editorCamera;
                 auto previous = std::make_shared<std::string>(CameraJson(cam));
                 math::Vec3 position{};
                 if (vec3Arg("position", position)) cam.position = position;
@@ -1763,6 +1763,11 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                                 cam.yawDeg = y;
                             }
                         }
+                }
+                if (!renderer::addons::editor::EditorActions(*m_editorFrameCtx).Navigate(cam))
+                {
+                    call.Fail("camera_set needs a perspective view and valid clipping planes");
+                    return true;
                 }
                 call.state = previous;
                 return false;
@@ -2580,7 +2585,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 const auto fields = serialization::JsonParser::Parse(json, parseError);
                 const uint32_t typeId = renderer::addons::editor::FindComponentTypeId(ctx.world, component);
                 if (typeId == UINT32_MAX ||
-                    !renderer::addons::editor::SetEditorComponentFields(ctx, created, typeId, fields, error, ignored))
+                    !renderer::addons::editor::EditorActions(ctx).Patch(created, typeId, fields, error, ignored))
                     notes += std::string(component) + ": " + error + "; ";
             };
             if (const std::string name = call.ArgString("name"); !name.empty())
@@ -2636,7 +2641,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             const auto* fields = call.Args().Get("fields");
             std::string error;
             std::vector<std::string> ignored;
-            if (!fields || !renderer::addons::editor::SetEditorComponentFields(ctx, entity, typeId, *fields, error, ignored))
+            if (!fields || !renderer::addons::editor::EditorActions(ctx).Patch(entity, typeId, *fields, error, ignored))
             {
                 call.Fail(error.empty() ? std::string("fields must be an object") : error);
                 return true;
@@ -3505,7 +3510,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 }
                 slot = static_cast<uint32_t>(arg->numVal);
             }
-            if (!renderer::addons::editor::AssignMaterialAssetToEntities(ctx, entities, canonical, slot))
+            if (!renderer::addons::editor::EditorActions(ctx).Material(entities, canonical, slot))
             {
                 call.Fail("the material could not be assigned (see log_tail)");
                 return true;

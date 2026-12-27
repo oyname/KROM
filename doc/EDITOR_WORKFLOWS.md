@@ -60,3 +60,19 @@ Szene weiter vor. Bis zur Bildfolgenprüfung bleibt die Option standardmäßig a
 MCP render_settings_set / render_settings_get use onDemand. editor_status reports
 viewActivity, reuseSceneTarget and realtimeReason. Reset disables the experiment.
 MCP meldet den Zustand und den Grund für Echtzeit über editor_status. Reset schaltet die Option aus.
+
+## Camera and commands / Kamera und Befehle
+
+Pin a preview, switch cameras from the list and enable thirds. Go to camera copies
+a perspective pose and lens to the editor without roll. Store three session views
+in the viewport menu and return to the previous view. Scene alignment and main
+camera changes enter the undo stack. Navigation has its own Back action.
+
+Die Kameravorschau lässt sich anheften und mit einem Drittelraster versehen.
+Zur Kamera übernimmt die Perspektive ohne Rollwinkel. Im Ansichtsmenü lassen
+sich drei Positionen für die Sitzung merken. Vorherige Ansicht springt zurück.
+Ausrichten und Hauptkamera ändern sind rückgängig zu machen.
+
+Add-ons can include addons/editor/EditorCommands.hpp and use EditorActions(ctx)
+for Material, Patch, MainCamera, LookThrough, AlignToView, Navigate, Back, Undo,
+Redo, Id and Resolve. Construct it per frame. Use Id/Resolve across history replay.

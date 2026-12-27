@@ -3753,7 +3753,7 @@ int KromEditorApp::Run(IAppScene& scene)
         const bool navigatingEditorCamera =
             ImGui::GetCurrentContext() && ImGui::GetIO().MouseDown[1];
         const EntityID previewEntity = m_editorFrameCtx
-            ? m_editorFrameCtx->state.selectedEntity
+            ? (m_editorState.pinnedCamera.IsValid() ? m_editorState.pinnedCamera : m_editorState.selectedEntity)
             : NULL_ENTITY;
         const bool hasCameraPreviewSelection = previewEntity.IsValid() &&
             m_world &&

@@ -1584,18 +1584,7 @@ static void DrawAlignToEditorViewButton(EditorFrameContext& ctx, EntityID entity
         + Translate("camera.align_to_view") + idSuffix;
     if (EditorSectionButton(label.c_str(), -1.f))
     {
-        EditComponents<TransformComponent>(ctx, "history.align_to_view", entity, [&] {
-            auto* transform = ctx.world.Get<TransformComponent>(entity);
-            if (!transform)
-                return;
-            const EditorCameraState& view = ctx.state.editorCamera;
-            const auto* world = std::as_const(ctx.world).Get<WorldTransformComponent>(entity);
-            const math::Vec3 worldScale = world ? world->scale : transform->localScale;
-            SetWorldTransform(ctx, entity, *transform,
-                math::Mat4::TRS(view.position,
-                                math::Quat::FromEulerDeg(view.pitchDeg, view.yawDeg, 0.f),
-                                worldScale));
-        });
+        EditorActions(ctx).AlignToView(entity);
     }
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("%s", Translate(tooltipKey));
@@ -1628,6 +1617,9 @@ static void DrawCameraSection(EditorFrameContext& ctx, EntityID entity)
         return;
 
     DrawAlignToEditorViewButton(ctx, entity, "##cam_align_view", "camera.align_to_view_tip");
+
+    if (!ctx.state.viewport2D && !ctx.state.viewportOrthographic && camera->projection == ProjectionType::Perspective &&
+        EditorSectionButton(Translate("cam.look"), -1.f)) EditorActions(ctx).LookThrough(entity);
 
     int projection = camera->projection == ProjectionType::Orthographic ? 1 : 0;
     const std::string projectionKey = MakeEditHistoryKey(entity, "camera.projection");
@@ -1676,20 +1668,7 @@ static void DrawCameraSection(EditorFrameContext& ctx, EntityID entity)
     bool activeCamera = camera->isMainCamera;
     if (value_ui::Checkbox(TranslateLabel("camera.active", "Active Camera").c_str(), &activeCamera))
     {
-        std::vector<EditorComponentTarget> targets{{entity, ComponentTypeID<CameraComponent>::Get()}};
-        if (activeCamera)
-        {
-            ctx.world.View<CameraComponent>([&](EntityID other, const CameraComponent& candidate) {
-                if (other != entity && candidate.isMainCamera)
-                    targets.push_back({other, ComponentTypeID<CameraComponent>::Get()});
-            });
-        }
-        EditComponents(ctx, "history.active_camera", targets, [&] {
-            if (activeCamera)
-                SetExclusiveMainCamera(ctx, entity);
-            else
-                camera->isMainCamera = false;
-        });
+        EditorActions(ctx).MainCamera(entity, activeCamera);
     }
 
     {
@@ -2562,7 +2541,7 @@ static void DrawMaterialSlotsSection(EditorFrameContext& ctx, EntityID entity)
     std::function<void()> deferredAction;
     const auto queueAssign = [&](int scope, const std::string& path) {
         deferredAction = [&ctx, entity, scope, path] {
-            AssignMaterialAssetToEntities(ctx, {&entity, 1}, PathFromUtf8(path),
+            EditorActions(ctx).Material({&entity, 1}, PathFromUtf8(path),
                 scope >= 0 ? std::optional<uint32_t>(scope) : std::nullopt);
         };
     };
@@ -3116,7 +3095,7 @@ static void DrawMaterialSection(EditorFrameContext& ctx, EntityID entity)
     }
     else if (!row.droppedPath.empty())
     {
-        AssignMaterialAssetToEntities(ctx, {&entity, 1}, PathFromUtf8(row.droppedPath));
+        EditorActions(ctx).Material({&entity, 1}, PathFromUtf8(row.droppedPath));
     }
 }
 
@@ -7176,7 +7155,7 @@ void DrawInspector(EditorFrameContext& ctx)
                     {
                         const char* materialPath = static_cast<const char*>(payload->Data);
                         if (materialPath && materialPath[0] != '\0')
-                            AssignMaterialAssetToEntities(ctx, group, PathFromUtf8(materialPath));
+                            EditorActions(ctx).Material(group, PathFromUtf8(materialPath));
                     }
                     ImGui::EndDragDropTarget();
                 }
@@ -7512,7 +7491,7 @@ void DrawInspector(EditorFrameContext& ctx)
                 {
                     const char* matPath = static_cast<const char*>(payload->Data);
                     if (matPath && matPath[0] != '\0')
-                        AssignMaterialAssetToEntities(ctx, {&selected, 1}, PathFromUtf8(matPath));
+                        EditorActions(ctx).Material({&selected, 1}, PathFromUtf8(matPath));
                 }
                 ImGui::EndDragDropTarget();
             }

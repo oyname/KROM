@@ -1376,6 +1376,13 @@ static void TestMaterialDropReplacesSlotMaterials(test::TestContext& ctx)
     assets::AssetRegistry assets;
     EditorState state;
     auto editor = CreateEditorContext(world, materials, assets, state);
+    EditorActions actions(editor);
+    const auto oldView = state.editorCamera;
+    auto view = oldView;
+    view.position.x = 14.f;
+    CHECK(ctx, actions.Navigate(view) && actions.Back());
+    CHECK_EQ(ctx, state.editorCamera.position.x, oldView.position.x);
+    CHECK(ctx, !CanUndoEditorHistory(state));
     const EntityID first = world.CreateEntity();
     const EntityID second = world.CreateEntity();
     for (const EntityID entity : {first, second})

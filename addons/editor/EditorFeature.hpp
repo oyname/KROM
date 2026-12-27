@@ -220,6 +220,10 @@ struct EditorState
     float                  materialPreviewPitchDeg    = 2.5f;
     float                  materialPreviewYawDeg      = 25.f;
     float                  materialPreviewDistance    = 4.05f;
+    EntityID pinnedCamera = NULL_ENTITY;
+    bool cameraGuides = false;
+    std::optional<EditorCameraState> previousView;
+    std::array<std::optional<EditorCameraState>, 3> bookmarks;
     bool                   cameraPreviewWindowOpen    = false;
     EntityID               cameraPreviewLastAutoOpenSelection = NULL_ENTITY;
     AssetBrowserState*     assetBrowser                = nullptr;

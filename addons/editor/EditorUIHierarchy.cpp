@@ -964,7 +964,7 @@ void DrawEntityList(EditorFrameContext& ctx)
                     // Dropped on a row of the multi-selection: the whole selection gets it.
                     const std::vector<EntityID> targets = IsEntityInMultiSelection(ctx.state, id)
                         ? GetSelectedEntities(ctx) : std::vector<EntityID>{id};
-                    AssignMaterialAssetToEntities(ctx, targets, PathFromUtf8(materialPath));
+                    EditorActions(ctx).Material(targets, PathFromUtf8(materialPath));
                 }
             }
             AcceptScriptFileDrop(ctx, id);

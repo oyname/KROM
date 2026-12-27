@@ -1567,7 +1567,7 @@ void DrawViewportAssetDropTarget(EditorFrameContext& ctx)
                 const auto path = ResolveAssetPayloadPath(ctx, static_cast<const char*>(payload->Data));
                 const auto slot = io.KeyShift ? std::nullopt : std::optional<uint32_t>(hit.submeshIndex);
                 if (payload->IsDelivery())
-                    AssignMaterialAssetToEntities(ctx, {&hit.entity, 1}, path, slot);
+                    EditorActions(ctx).Material({&hit.entity, 1}, path, slot);
                 else
                 {
                     ctx.state.hoverMaterial = {hit.entity, slot.value_or(UINT32_MAX), PreviewMaterial(ctx, hit.entity, path)};
