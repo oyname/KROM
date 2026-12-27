@@ -1151,7 +1151,9 @@ bool CacheFirstCompile(const assets::ShaderAsset& asset,
         target == assets::ShaderTargetProfile::DirectX11_SM5)
     {
         for (const char* name : { "KROM_OPT_GI_TRACE", "KROM_OPT_CASCADES",
-                                  "KROM_OPT_BVH_ACCESS", "KROM_OPT_SURFACE_CACHE" })
+                                  "KROM_OPT_BVH_ACCESS", "KROM_OPT_SURFACE_CACHE",
+                                  "KROM_OPT_REUSE_DIRECT", "KROM_OPT_SUN_BLOCKER",
+                                  "KROM_OPT_SKIP_SKY" })
         {
             const char* value = std::getenv(name);
             if (value && std::string_view(value) == "1" &&

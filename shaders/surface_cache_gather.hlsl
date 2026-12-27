@@ -656,10 +656,27 @@ float4 main(float4 pos : SV_POSITION) : SV_Target
     else
     {
         // Only a ray that is free all the way sees the sky.
+#ifdef KROM_OPT_SKIP_SKY
+        // A nonzero residual, however small, still needs exact visibility.
+        float remaining;
+        const float3 probes = ScLocalProbeIrradiance(o + dir * min(tMax, 1e4f), dir, remaining);
+        float3 sky = 0.0f;
+        [branch] if (remaining > 0.0f)
+        {
+            sky = ScGlobalIrradiance(dir);
+            [branch] if (scRayLength > 0.0f && any(sky != 0.0f))
+            {
+                if (TraceAny(o, dir, tMax, 1e30f, scTlasNodeCount, stats))
+                    sky = 0.0f;
+            }
+        }
+        radiance = min((probes + sky * remaining) * (1.0f / SC_PI), SC_MAX_RADIANCE);
+#else
         bool seesSky = true;
         if (scRayLength > 0.0f)
             seesSky = !TraceAny(o, dir, tMax, 1e30f, scTlasNodeCount, stats);
         radiance = min(ScFarFieldIrradiance(o + dir * min(tMax, 1e4f), dir, seesSky) * (1.0f / SC_PI), SC_MAX_RADIANCE);
+#endif
     }
     // Bounded like Lumen bounds its screen probe rays (LumenScreenProbeFiltering.usf,
     // MaxRayIntensity 40 in pre-exposed units): the brightest component of the

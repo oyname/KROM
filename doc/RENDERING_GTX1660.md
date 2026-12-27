@@ -331,6 +331,121 @@ in Room 2 ist strukturiert. Eine große gleichmäßige Bodenfläche, gezielte
 Spiegelungstests, synchronisierte Level-3-Bildfolgen und der Vergleich
 unter DX11 stehen aus. Alle vier Schalter bleiben standardmäßig aus.
 
+## Drei Versuche mit Sichtbarkeitsstrahlen
+
+Basis 19b51af. Alle drei Varianten sind standardmäßig aus. Jeweils die
+Umgebungsvariable vor dem Editorstart auf `1` setzen. Es gibt keine neuen
+Puffer und keine Übernahme von Lichtwerten aus vorigen Bildern.
+
+| Schalter | Was eingespart wird | Wann der volle Test nötig bleibt |
+|---|---|---|
+| `KROM_OPT_REUSE_DIRECT` | Bei mehreren blockierten Versatzpunkten derselben Zelle wird das direkte Licht am gemeinsamen Ausgangspunkt nur einmal berechnet. | Die Sichtbarkeit jedes Versatzes wird immer getestet. Freie Punkte erhalten weiterhin eigene Lichtabfragen. |
+| `KROM_OPT_SUN_BLOCKER` | Ein Sonnenstrahl testet zuerst das letzte undurchsichtige Trefferdreieck derselben Zelle. Ein Treffer spart den BVH-Durchlauf. | Bei einem Fehltreffer folgt die normale Suche. Die Kurzstreckentests zur Wandprüfung befüllen den Zwischenspeicher nie. |
+| `KROM_OPT_SKIP_SKY` | Screen Probes überspringen nach einem Nahbereichsfehltreffer die weitere Himmelsabfrage, wenn lokale Proben vollständig abdecken oder alle globalen Lichtkanäle null sind. | Auch ein kleiner positiver Restanteil benötigt bei vorhandener Himmelsbeleuchtung die bisherige Abfrage. Radiance Cascades verwenden diesen Pfad nicht. |
+
+### Kontrollierte GPU-Tests
+
+`python tests/gi_ray_queries.py` benötigt DXC, spirv-val und wgpu-py.
+Der Test vergleicht die Shader mit und ohne Schalter. Für die Zelle und den
+Himmel werden gezielt vorgegebene Eingaben mit gezählten Aufrufen verwendet.
+Der Schattentest durchläuft einen echten zweistufigen BVH mit einem Dreieck.
+Die Verteilungen sind synthetisch und erlauben keine Hochrechnung auf eine Szene.
+
+| Test | Fälle | Zähler | Aus | Ein |
+|---|---:|---|---:|---:|
+| Versatzpunkte | 20 | Berechnungen des direkten Lichts | 72 | 54 |
+| Sonnenstrahlen | 16 | Besuchte BVH-Knoten | 128 | 94 |
+| Himmel | 32 | Zusätzliche Sichtbarkeitsstrahlen | 16 | 4 |
+
+### Level 3 mit Radiance Cascades
+
+GTX 1660 SUPER, Vulkan Release, 1.000 rotierende Modelle, 2.006 Entitäten.
+Wie im vorigen Versuch waren die fünf Desktop-Experimente und BVH4-Refit
+aktiv. Die vier vorherigen Shader-Versuche waren aus. Der Editor lief in
+Play mit jeweils 60 Aufwärm- und 300 Messbildern. Reihenfolge von oben
+nach unten und zurück, zusätzliche Referenz in der Mitte. Die FPS stammen
+aus Läufen ohne GPU-Profiler. Die letzte Spalte enthält den geglätteten
+Endwert eines separaten Profilerlaufs für SurfaceCacheResolve.
+
+| Schalter | FPS je Lauf | Ø FPS | Resolve in ms |
+|---|---|---:|---:|
+| Referenz | 73,4 / 76,7 / 77,1 | 75,73 | 0,404 |
+| Direktes Licht | 74,4 / 76,8 | 75,60 | 0,384 |
+| Schattenwerfer | 72,8 / 73,7 | 73,25 | 0,394 |
+| Himmel (inaktiv) | 73,8 / 73,8 | 73,80 | – |
+| Alle drei | 77,1 / 74,6 | 75,85 | 0,393 |
+
+### Level 3 mit Screen Probes
+
+Die separate Testkopie verwendet 3 m GI-Reichweite, ausgeschaltetes IBL
+und schwarzes Umgebungslicht. Damit lassen sich zusätzliche Himmelsstrahlen
+gezielt vermeiden. Beide Seiten der Messung verwenden diese Einstellungen.
+Die Szene ist ausschließlich mit ihrer eigenen Referenz vergleichbar.
+
+| Schalter | FPS je Lauf | Ø FPS | Gather Trace in ms |
+|---|---|---:|---:|
+| Referenz | 81,0 / 83,8 | 82,40 | 1,093 |
+| Himmel | 85,6 / 88,6 | 87,10 | 0,625 |
+
+### Bildfolgen mit aktiver GI
+
+Room 2, 960 × 540, 2× MSAA, TAA, hohe GI-Qualität und Raytracing-Reflexionen.
+Je 120 Bilder mit ruhender Kamera, langsamer Fahrt, nach dem Stopp und mit
+bewegtem Würfel. Pro Szene beziehen sich alle mittleren absoluten RGB-Abstände
+auf die erste Referenz (Skala 0 bis 255). Wand und Boden geben den größten
+Helligkeitsschritt in den 16×16-Testfeldern bei Würfelbewegung an.
+
+| Szene und Variante | Ruhe | Fahrt | Stopp | Bewegung | Wand | Boden |
+|---|---:|---:|---:|---:|---:|---:|
+| Cascades · Referenz 1 | – | – | – | – | 0,650 | 1,822 |
+| Cascades · Direktes Licht | 0,272 | 0,299 | 0,234 | 0,252 | 0,721 | 1,770 |
+| Cascades · Schattenwerfer | 0,203 | 0,183 | 0,219 | 0,277 | 0,697 | 1,780 |
+| Cascades · Alle drei | 0,289 | 0,350 | 0,289 | 0,289 | 0,613 | 1,809 |
+| Cascades · Referenz 2 | 0,346 | 0,372 | 0,313 | 0,344 | 0,642 | 1,729 |
+| Screen Probes · Referenz 1 | – | – | – | – | 0,085 | 1,186 |
+| Screen Probes · Himmel | 0,453 | 0,414 | 0,330 | 0,316 | 0,085 | 1,199 |
+| Screen Probes · Referenz 2 | 0,164 | 0,160 | 0,165 | 0,164 | 0,100 | 1,198 |
+| Screen Probes · Himmel 2 | 0,185 | 0,180 | 0,153 | 0,148 | 0,121 | 1,193 |
+| Weißer Boden · Referenz 1 | – | – | – | – | 0,655 | 3,008 |
+| Weißer Boden · Alle drei | 0,346 | 0,287 | 0,241 | 0,349 | 0,633 | 3,008 |
+| Weißer Boden · Referenz 2 | 0,382 | 0,334 | 0,320 | 0,356 | 0,529 | 3,212 |
+
+### Bewertung
+
+Die zwölf synchronisierten Reihen umfassen 5.760 Bilder ab Simulationsbild
+379. Vorläufe mit abweichendem Start wurden verworfen. In der Variante
+mit einfarbigem Boden erhielt die Fläche „Steine Boden Aussen“ dasselbe
+weiße Material wie die Wand. Sonst entsprechen die Einstellungen der
+Cascades-Reihe. Bei beiden Bodenmaterialien waren die mittleren Abstände
+der Kombination kleiner als zwischen den Referenzen. Bei den Einzeltests
+stiegen die maximalen Helligkeitsschritte an der Wand leicht an.
+Die Bildfolgen und Stichproben zeigen keine eindeutige Rückkehr des laut
+Nutzer behobenen Wandflimmerns oder der schwarzen Nachzieher.
+
+Die Screen-Probes-Messung mit schwarzem Umgebungslicht ergab +4,7 FPS
+(+5,7 %). Die GPU-Zeit des Trace-Passes sank im separaten Profilervergleich
+um 0,468 ms. Die erste Referenz hatte ein einzelnes Bild mit 77,2 ms.
+Beide optimierten Läufe waren schneller als beide Referenzen. In Room 2
+blieb der rechte rote Wandbereich allerdings dunkler. Im Ausschnitt
+x = 860 bis 913, y = 170 bis 259 lag der mittlere Rotwert der ersten
+120 Bilder bei 63,74 und 64,33 in den Referenzen sowie 49,50 und 59,54
+mit dem Schalter. Der Unterschied variiert zwischen Läufen. Die Ursache
+bleibt offen. Die dunklen Schattenflächen sind in dieser Szene ohne
+Umgebungslicht schon in der Referenz vorhanden.
+
+In Level 3 mit Cascades liegt der Unterschied von +0,12 FPS für die
+Kombination innerhalb der Messschwankung. Der Schattenwerfer allein
+lag unter dem Referenzmittel. Alle drei Varianten bleiben aus. Die
+DX11-Vergleiche, gezielte Spiegelungstests und Bildfolgen in Level 3
+stehen aus. Es gibt keine Messung der tatsächlichen Speicherbandbreite.
+
+Auf der GTX 1660 SUPER und unter Software-Vulkan stimmten die Ausgaben
+aller 68 kontrollierten Fälle bitweise überein. Mit allen drei Schaltern
+und ohne sie bestanden jeweils vier CTest-Suiten. Windows-WARP-Tests
+waren unter Linux nicht verfügbar. Zwölf mit DXC kompilierte und mit
+spirv-val geprüfte Shader-Varianten waren bei deaktivierten Schaltern
+bytegleich zur Basis.
+
 ## Wiederholen
 
 1. `krom_editor_loading_tests` für Vulkan und auf Windows zusätzlich

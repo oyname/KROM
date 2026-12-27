@@ -121,6 +121,36 @@ float3 ScLocalLightsAll(float3 p, float3 n, inout TraceStats stats)
     return e;
 }
 
+#if defined(KROM_OPT_SUN_BLOCKER) && defined(SC_KERNEL_RESOLVE)
+// Private to one invocation. Only remember opaque hits of this visibility
+// query, never hits from the alpha-ignoring offset checks. Instance buffers
+// and flags cannot change between these samples of the same cell.
+static uint2 scSunBlocker = uint2(0xffffffffu, 0u);
+
+bool ScSunBlocked(float3 origin, float3 direction, inout TraceStats stats)
+{
+    if (scTlasNodeCount == 0u)
+        return false;
+    const float tMin = 0.0f;
+    const float closest = 1e30f;
+    [branch] if (scSunBlocker.x != 0xffffffffu)
+    {
+        const BvhInstance candidate = gInstances[scSunBlocker.x];
+        float t, u, v;
+        if (BvhRayTriangle(gBlasTriangles[scSunBlocker.y],
+                           BvhRowsPoint(candidate.worldToObject, origin),
+                           BvhRowsDirection(candidate.worldToObject, direction),
+                           tMin, closest, gBvhIgnoreFrontFaces, t, u, v))
+            return true;
+    }
+    const float3 invDir = BvhSafeInverse(direction);
+    BVH4_TRAVERSE(BVH_QUERY_VISIBILITY,
+        if (alphaMode == BVH_ALPHA_OPAQUE) scSunBlocker = uint2(instanceIndex, first + i);
+        return true;)
+    return false;
+}
+#endif
+
 // The directional lights, each with an occlusion ray.
 float3 ScSunIrradiance(float3 p, float3 n, inout TraceStats stats)
 {
@@ -134,7 +164,11 @@ float3 ScSunIrradiance(float3 p, float3 n, inout TraceStats stats)
         const float NoL = dot(n, L);
         if (NoL <= 0.0f)
             continue;
+#if defined(KROM_OPT_SUN_BLOCKER) && defined(SC_KERNEL_RESOLVE)
+        if (!ScSunBlocked(p, L, stats))
+#else
         if (!TraceAny(p, L, 0.0f, 1e30f, scTlasNodeCount, stats))
+#endif
             e += lights[i].colorIntensity.rgb * (lights[i].colorIntensity.w * NoL);
     }
     return e;

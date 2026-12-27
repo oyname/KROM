@@ -505,6 +505,22 @@ float3 ScProbeIrradianceSH(uint probe, float3 n)
 // with geometry still ahead of it: it has not left the scene, so the sky (IBL,
 // ambient colour) must not count (an enclosed room larger than the ray length
 // would fill with sky light).
+#if defined(KROM_OPT_SKIP_SKY) && defined(SC_GATHER_RAYS)
+// Gather needs the two terms separately before deciding on sky visibility.
+float3 ScGlobalIrradiance(float3 n)
+{
+    if ((scFlags & SC_FLAG_IBL) != 0u)
+        return tIBLIrradiance.SampleLevel(sClamp, n, 0.0f).rgb;
+    return ambientColor.rgb * ambientColor.a * SC_PI;
+}
+
+float3 ScLocalProbeIrradiance(float3 p, float3 n, out float remaining)
+{
+    remaining = 1.0f;
+    if ((scFlags & SC_FLAG_PROBES) == 0u)
+        return 0.0f;
+    float3 probes = 0.0f;
+#else
 float3 ScFarFieldIrradiance(float3 p, float3 n, bool withGlobal)
 {
     float3 global = float3(0.0f, 0.0f, 0.0f);
@@ -518,6 +534,7 @@ float3 ScFarFieldIrradiance(float3 p, float3 n, bool withGlobal)
         return global;
     float3 probes = float3(0.0f, 0.0f, 0.0f);
     float remaining = 1.0f;
+#endif
     uint used = 0u;
     [loop] for (uint i = 0u; i < scProbeCount && i < 64u; ++i)
     {
@@ -538,6 +555,10 @@ float3 ScFarFieldIrradiance(float3 p, float3 n, bool withGlobal)
         if (++used >= 2u || remaining < 0.01f)
             break;
     }
+#if defined(KROM_OPT_SKIP_SKY) && defined(SC_GATHER_RAYS)
+    return probes;
+}
+#else
     return probes + global * remaining;
 }
 
@@ -545,6 +566,7 @@ float3 ScFarFieldIrradiance(float3 p, float3 n)
 {
     return ScFarFieldIrradiance(p, n, true);
 }
+#endif
 
 #endif // SC_WITH_ENVIRONMENT
 

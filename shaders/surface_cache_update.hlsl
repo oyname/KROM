@@ -1132,6 +1132,10 @@ void main(uint3 dtid : SV_DispatchThreadID)
                               dot(n, -lights[0].positionWS.xyz) <= 0.0f;
         const uint points = ScDirectPointCount(ScProbeDistance(p - cameraPositionWS.xyz), scProbeReach,
                                                 cell.w, samples, max(sumAbove, sumBelow));
+#ifdef KROM_OPT_REUSE_DIRECT
+        bool haveAnchor = false;
+        float3 anchorLight = 0.0f;
+#endif
         [loop] for (uint k = 0u; k < (darkSide ? 0u : points); ++k)
         {
             const float index = (float)((scFrame * points + k) & 65535u);
@@ -1152,7 +1156,24 @@ void main(uint3 dtid : SV_DispatchThreadID)
                 blockedDirections |= 1u << ScQuadrant(way, bucket);
             }
             gBvhIgnoreAlpha = false;
-            sum += ScSunIrradiance(at, n, stats) + ScLocalLightsAll(at, n, stats);
+#ifdef KROM_OPT_REUSE_DIRECT
+            // Only blocked offsets snap to the exact same anchor. Keep the
+            // visibility tests, quadrant updates and order of additions intact.
+            [branch] if (blocked && haveAnchor)
+            {
+                sum += anchorLight;
+                continue;
+            }
+#endif
+            const float3 contribution = ScSunIrradiance(at, n, stats) + ScLocalLightsAll(at, n, stats);
+#ifdef KROM_OPT_REUSE_DIRECT
+            if (blocked)
+            {
+                anchorLight = contribution;
+                haveAnchor = true;
+            }
+#endif
+            sum += contribution;
         }
         const float3 now = sum * (1.0f / (float)points);
         const uint stored = gAccum[a + SC_ACCUM_DIRECT];
