@@ -231,7 +231,10 @@ public:
     // binary arrays when they changed and kept until they change again.
     // WideInstances() is Instances() with blasNodeOffset pointing into WideBlasNodes();
     // triangles stay BlasTriangles(). Version() / BlasPoolVersion() tell when to upload.
-    [[nodiscard]] const std::vector<Bvh4Node>& WideTlasNodes() const;
+    // The policy only applies when refreshing stale bounds. A current tree
+    // stays valid for all readers, including those sharing a GPU upload.
+    enum class WideUpdate { Rebuild, AllowRefit };
+    [[nodiscard]] const std::vector<Bvh4Node>& WideTlasNodes(WideUpdate policy = WideUpdate::Rebuild) const;
     // Same instance indices and BLAS as the full tree. Newly loaded geometry participates
     // immediately. A mover rejoins after kRestingFrames consecutive stationary updates.
     [[nodiscard]] std::vector<Bvh4Node> BuildStationaryTlas() const;

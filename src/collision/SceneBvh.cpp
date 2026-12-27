@@ -5,7 +5,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
-#include <cstdlib>
 #include <numeric>
 #include <unordered_set>
 
@@ -898,15 +897,11 @@ void SceneBvh::RefitTlas()
 // -----------------------------------------------------------------------------
 // Wide form for the GPU.
 // -----------------------------------------------------------------------------
-const std::vector<Bvh4Node>& SceneBvh::WideTlasNodes() const
+const std::vector<Bvh4Node>& SceneBvh::WideTlasNodes(WideUpdate policy) const
 {
     if (m_wideTlasVersion != m_geometryVersion)
     {
-        static const bool refit = [] {
-            const char* value = std::getenv("KROM_EXPERIMENT_BVH4_REFIT");
-            return value && std::strcmp(value, "1") == 0;
-        }();
-        if (refit && !m_wideTlas.empty())
+        if (policy == WideUpdate::AllowRefit && !m_wideTlas.empty())
         {
             // Both Collapse and PackItems emit parents before children.
             // TLAS leaves always reference exactly one instance. Only the

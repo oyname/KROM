@@ -2328,8 +2328,9 @@ void TestWideTlasRotation(test::TestContext& ctx)
         if (frame >= 240 && frame <= 242)
             continue;
         const auto start = std::chrono::steady_clock::now();
-        const auto& wide = scene.WideTlasNodes();
+        const auto& wide = scene.WideTlasNodes(SceneBvh::WideUpdate::AllowRefit);
         const auto end = std::chrono::steady_clock::now();
+        CHECK(ctx, wide.data() == scene.WideTlasNodes().data());
         if (scene.LastUpdate().kind == SceneBvhUpdateKind::Refit)
         {
             ++refits;
@@ -2362,9 +2363,9 @@ void TestWideTlasRotation(test::TestContext& ctx)
     objects[0] = MakeInstance(1u, mesh, Mat4::Translation({ 0.01f, 0.f, 0.f }), 261u);
     scene.Update(objects);
     CHECK(ctx, scene.LastUpdate().kind == SceneBvhUpdateKind::Refit);
-    CheckWideTreeCoversLeaves(ctx, scene.TlasNodes(), scene.WideTlasNodes(), 0u);
+    CheckWideTreeCoversLeaves(ctx, scene.TlasNodes(), scene.WideTlasNodes(SceneBvh::WideUpdate::AllowRefit), 0u);
     scene.Clear();
-    CHECK(ctx, scene.WideTlasNodes().empty());
+    CHECK(ctx, scene.WideTlasNodes(SceneBvh::WideUpdate::AllowRefit).empty());
 }
 
 void TestWideBvhMatchesBinary(test::TestContext& ctx)
