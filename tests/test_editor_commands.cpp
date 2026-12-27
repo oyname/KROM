@@ -1,3 +1,4 @@
+#include <iostream>
 #include "addons/animation/AnimationComponents.hpp"
 #include "addons/animation/SkinningSystem.hpp"
 #include "TestFramework.hpp"
@@ -5,6 +6,8 @@
 
 
 
+#include "addons/editor/EditorGraphCanvas.hpp"
+#include "addons/editor/EditorExchange.hpp"
 #include "addons/editor/EditorCommands.hpp"
 #include "addons/editor/EditorFileHistory.hpp"
 #include "addons/editor/EditorPreferences.hpp"
@@ -1096,6 +1099,8 @@ static void TestStructureHistoryRestoresSubtreeAndReferences(test::TestContext& 
     CHECK(ctx, retainedProbeIds.empty());
 }
 
+static std::string ReadWholeFile(const std::filesystem::path& path);
+
 static void TestPrefabStructureHistory(test::TestContext& ctx)
 {
     using namespace engine::addons::prefab;
@@ -1136,6 +1141,66 @@ static void TestPrefabStructureHistory(test::TestContext& ctx)
     CHECK_VALID(ctx, child);
     CHECK_EQ(ctx, GetEntityParent(editor, root), outside);
     CHECK_EQ(ctx, GetEntityParent(editor, child), root);
+
+    {
+        using namespace engine::addons::editor;
+        auto* instance = world.Get<PrefabInstanceComponent>(root);
+        instance->bindings.at(1).overriddenProperties.push_back("/name");
+        OverridePreview equal;
+        CHECK(ctx, InspectOverrides(editor, root, equal));
+        auto retained = std::find_if(equal.fields.begin(), equal.fields.end(), [&](const auto& field) {
+            return field.path == "/name" && field.entity == child;
+        });
+        CHECK(ctx, retained != equal.fields.end());
+        if (retained != equal.fields.end())
+        {
+            CHECK(ctx, EditOverrides(editor, root, equal, int(retained - equal.fields.begin()), false));
+            CHECK(ctx, UndoEditorHistory(editor));
+            CHECK(ctx, !world.Get<PrefabInstanceComponent>(root)->bindings.at(1).overriddenProperties.empty());
+            CHECK(ctx, RedoEditorHistory(editor));
+            auto newer = prefab;
+            newer.records[1].name = "Inherited";
+            CHECK(ctx, SynchronizePrefabInstance(world, root, newer, assets));
+            CHECK_EQ(ctx, world.Get<NameComponent>(child)->name, std::string("Inherited"));
+            CHECK(ctx, SynchronizePrefabInstance(world, root, prefab, assets));
+        }
+        world.Get<NameComponent>(child)->name = "Edited";
+        world.Get<TransformComponent>(root)->localPosition.x = 33.f;
+        world.Get<TransformComponent>(child)->localScale.x = 3.f;
+        OverridePreview preview;
+        CHECK(ctx, InspectOverrides(editor, root, preview));
+        auto row = std::find_if(preview.fields.begin(), preview.fields.end(), [&](const auto& field) {
+            return field.path == "/name" && field.entity == child;
+        });
+        CHECK(ctx, row != preview.fields.end());
+        if (row != preview.fields.end())
+        {
+            auto concurrent = prefab;
+            concurrent.records[1].name = "Concurrent";
+            CHECK(ctx, SavePrefabToFile(concurrent, path));
+            CHECK(ctx, !EditOverrides(editor, root, preview, -1, true));
+            OverridePreview stale;
+            CHECK(ctx, InspectOverrides(editor, root, stale));
+            CHECK(ctx, std::any_of(stale.fields.begin(), stale.fields.end(), [&](const auto& field) {
+                return field.entity == child && field.path == "/name" && field.conflict;
+            }));
+            CHECK(ctx, !EditOverrides(editor, root, stale, -1, false));
+            CHECK_EQ(ctx, world.Get<NameComponent>(child)->name, std::string("Edited"));
+            CHECK(ctx, SavePrefabToFile(prefab, path));
+            CHECK(ctx, EditOverrides(editor, root, preview, int(row - preview.fields.begin()), true));
+            CHECK(ctx, ReadWholeFile(path).find("Edited") != std::string::npos);
+            CHECK(ctx, UndoEditorHistory(editor));
+            CHECK(ctx, ReadWholeFile(path).find("Edited") == std::string::npos);
+            CHECK(ctx, RedoEditorHistory(editor) && UndoEditorHistory(editor));
+            CHECK(ctx, InspectOverrides(editor, root, preview));
+            CHECK(ctx, EditOverrides(editor, root, preview, -1, false));
+            CHECK_EQ(ctx, world.Get<NameComponent>(child)->name, std::string("Old node"));
+            CHECK_EQ(ctx, world.Get<TransformComponent>(root)->localPosition.x, 33.f);
+            CHECK(ctx, UndoEditorHistory(editor));
+            CHECK_EQ(ctx, world.Get<NameComponent>(child)->name, std::string("Edited"));
+            CHECK(ctx, RedoEditorHistory(editor));
+        }
+    }
 
     CHECK(ctx, ReparentEntity(editor, child, outside));
     const auto local = CreateEmptyEntity(editor, "Local node", child);
@@ -1303,6 +1368,98 @@ static void TestInspectorMultiEditCopiesChangedFields(test::TestContext& ctx)
     CHECK(ctx, state.multiSelection.size() == 3u && state.multiSelection[0] == third);
 }
 
+static void TestSceneExchange(test::TestContext& ctx)
+{
+    auto meta = CreateEditorCommandsRegistry();
+    World world(meta);
+    MaterialSystem materials;
+    assets::AssetRegistry registry;
+    EditorState state;
+    auto editor = CreateEditorContext(world, materials, registry, state);
+    editor.currentEditorSceneName = "Room";
+    auto id = CreateEmptyEntity(editor, "Desk");
+    world.SetComponent(id, GuidComponent{"shared-desk"});
+    auto base = exchange::Capture(editor);
+    world.Get<NameComponent>(id)->name = "Oak";
+    world.Get<TransformComponent>(id)->localPosition.x += 3.f;
+    auto patch = exchange::Export(base, exchange::Capture(editor));
+    CHECK(ctx, !patch.empty());
+    world.Get<NameComponent>(id)->name = "Desk";
+    world.Get<TransformComponent>(id)->localPosition.x -= 3.f;
+    world.Get<TransformComponent>(id)->localScale.y = 2.f;
+    ClearEditorHistory(state);
+    std::vector<exchange::Change> preview;
+    CHECK(ctx, exchange::Preview(exchange::Capture(editor), patch, preview));
+    CHECK_EQ(ctx, preview.size(), 2u);
+    world.Get<NameComponent>(id)->name = "Cherry";
+    CHECK(ctx, !exchange::Apply(editor, patch, preview));
+    world.Get<NameComponent>(id)->name = "Desk";
+    CHECK(ctx, exchange::Apply(editor, patch, preview));
+    CHECK_EQ(ctx, world.Get<NameComponent>(id)->name, std::string("Oak"));
+    CHECK_EQ(ctx, world.Get<TransformComponent>(id)->localScale.y, 2.f);
+    CHECK(ctx, UndoEditorHistory(editor) && !CanUndoEditorHistory(state));
+    CHECK_EQ(ctx, world.Get<NameComponent>(id)->name, std::string("Desk"));
+    CHECK(ctx, RedoEditorHistory(editor));
+    CHECK(ctx, exchange::Preview(exchange::Capture(editor), patch, preview) && preview.empty());
+    editor.currentEditorSceneName = "Other";
+    CHECK(ctx, !exchange::Preview(exchange::Capture(editor), patch, preview));
+}
+
+static void TestSharedNodeFraming(test::TestContext& ctx)
+{
+    graph_canvas::NodeBounds bounds;
+    bounds.Include({-200,-100}, {100, 50});
+    bounds.Include({300, 100}, {100, 100});
+    ImVec2 pan;
+    float zoom = 1.f;
+    bounds.Fit({600, 400}, pan, zoom, .35f, 2.f);
+    graph_canvas::View view{{}, {600,400}, pan, zoom};
+    CHECK(ctx, std::abs(view.ToScreen({100,50}).x - 300.f) < .001f);
+    CHECK(ctx, view.ToScreen(bounds.min).x > 0 && view.ToScreen(bounds.max).y < 400);
+}
+
+static void TestCameraActions(test::TestContext& ctx)
+{
+    auto meta = CreateEditorCommandsRegistry();
+    RegisterCameraComponents(meta);
+    World world(meta);
+    MaterialSystem materials;
+    assets::AssetRegistry registry;
+    EditorState state;
+    auto editor = CreateEditorContext(world, materials, registry, state);
+    const auto one = CreateCameraEntity(editor);
+    const auto two = CreateCameraEntity(editor);
+    auto actions = EditorActions(editor);
+    ClearEditorHistory(state);
+    world.Get<CameraComponent>(one)->isMainCamera = true;
+    world.Get<CameraComponent>(two)->isMainCamera = false;
+    CHECK(ctx, actions.MainCamera(two, true));
+    CHECK(ctx, !world.Get<CameraComponent>(one)->isMainCamera && world.Get<CameraComponent>(two)->isMainCamera);
+    CHECK(ctx, actions.Undo());
+    CHECK(ctx, world.Get<CameraComponent>(one)->isMainCamera && !world.Get<CameraComponent>(two)->isMainCamera);
+    CHECK(ctx, actions.Redo());
+    state.editorCamera.position = {7.f, 8.f, 13.f};
+    CHECK(ctx, actions.AlignToView(two));
+    state.editorCamera.position = {};
+    CHECK(ctx, actions.LookThrough(two));
+    CHECK_EQ(ctx, state.editorCamera.position.x, 7.f);
+    CHECK(ctx, actions.Back());
+    CHECK_EQ(ctx, state.editorCamera.position.x, 0.f);
+}
+
+static void TestEditorRenderSchedule(test::TestContext& ctx)
+{
+    ViewSchedule schedule;
+    CHECK(ctx, !schedule.Reuse(1, 0, false, false));
+    schedule.enabled = true;
+    CHECK(ctx, !schedule.Reuse(2, 1, false, false));
+    CHECK(ctx, schedule.Reuse(2.4, 1, false, false));
+    CHECK(ctx, !schedule.Reuse(2.5, 2, false, false));
+    CHECK(ctx, !schedule.Reuse(3, 2, true, false));
+    CHECK(ctx, !schedule.Reuse(4, 2, false, true));
+    CHECK(ctx, schedule.activity == ViewActivity::Realtime);
+}
+
 static void TestMaterialDropReplacesSlotMaterials(test::TestContext& ctx)
 {
     auto meta = CreateEditorCommandsRegistry();
@@ -1312,6 +1469,13 @@ static void TestMaterialDropReplacesSlotMaterials(test::TestContext& ctx)
     assets::AssetRegistry assets;
     EditorState state;
     auto editor = CreateEditorContext(world, materials, assets, state);
+    EditorActions actions(editor);
+    const auto oldView = state.editorCamera;
+    auto view = oldView;
+    view.position.x = 14.f;
+    CHECK(ctx, actions.Navigate(view) && actions.Back());
+    CHECK_EQ(ctx, state.editorCamera.position.x, oldView.position.x);
+    CHECK(ctx, !CanUndoEditorHistory(state));
     const EntityID first = world.CreateEntity();
     const EntityID second = world.CreateEntity();
     for (const EntityID entity : {first, second})
@@ -1327,6 +1491,18 @@ static void TestMaterialDropReplacesSlotMaterials(test::TestContext& ctx)
     world.Get<MaterialComponent>(first)->slotOverrides.push_back(slot);
 
     const EntityID targets[] = {first, second};
+    auto mesh = std::make_unique<assets::MeshAsset>();
+    mesh->submeshes.resize(2);
+    world.Get<MeshComponent>(first)->mesh = assets.GetOrAddMesh("two.mesh", std::move(mesh));
+    CHECK(ctx, !AssignMaterialAssetToEntities(editor, targets, "Materials/other.mat", 1u));
+    CHECK(ctx, !CanUndoEditorHistory(state));
+    CHECK(ctx, AssignMaterialAssetToEntities(editor, {&first, 1}, "Materials/other.mat", 1u));
+    CHECK_EQ(ctx, world.Get<MaterialComponent>(first)->slotOverrides.size(), 2u);
+    CHECK(ctx, UndoEditorHistory(editor));
+    CHECK_EQ(ctx, world.Get<MaterialComponent>(first)->slotOverrides.size(), 1u);
+    CHECK(ctx, RedoEditorHistory(editor));
+    CHECK(ctx, world.Get<MaterialComponent>(first)->FindSlotOverride(1u) != nullptr);
+    CHECK(ctx, UndoEditorHistory(editor));
     CHECK(ctx, AssignMaterialAssetToEntities(editor, targets, "Materials/new.mat"));
     for (const EntityID entity : targets)
     {
@@ -1855,6 +2031,7 @@ static void TestAssetFileHistory(test::TestContext& ctx)
     write("Prefabs/Teil.prefab", prefab);
 
     auto meta = CreateEditorCommandsRegistry();
+    RegisterMeshRendererComponents(meta);
     RegisterAudioComponents(meta);
     World world(meta);
     MaterialSystem materials;
@@ -1873,6 +2050,76 @@ static void TestAssetFileHistory(test::TestContext& ctx)
     AudioSourceComponent audio{};
     audio.clipPath = tone;
     world.Add<AudioSourceComponent>(speaker, audio);
+
+    write("Scenes/Other.kscene", R"({"prefab":"Prefabs/Teil.prefab","clip":"Audio/Missing.wav"})");
+    write("Audio/Second.wav", "sound");
+    write("Audio/Test.json", R"({"clip":"Audio/Second.wav","other":")" + tone + R"("})");
+    const auto usage = InspectReferences(editor, at(green));
+    CHECK(ctx, usage.references.contains("Scenes/Other.kscene"));
+    CHECK(ctx, !usage.missing.empty());
+    const auto preview = InspectReferences(editor, at(tone), "Audio/Second.wav");
+    CHECK_EQ(ctx, preview.live.size(), 1u);
+    CHECK(ctx, ReplaceReferences(editor, preview));
+    CHECK_EQ(ctx, world.Get<AudioSourceComponent>(speaker)->clipPath, std::string("Audio/Second.wav"));
+    CHECK(ctx, !has(read("Audio/Test.json"), tone));
+    CHECK(ctx, UndoEditorHistory(editor));
+    CHECK_EQ(ctx, world.Get<AudioSourceComponent>(speaker)->clipPath, tone);
+    CHECK(ctx, has(read("Audio/Test.json"), tone) && has(read("Audio/Test.json"), "Second.wav"));
+    CHECK(ctx, RedoEditorHistory(editor) && UndoEditorHistory(editor));
+    ClearEditorHistory(state);
+    write("Audio/Test.json", "{}");
+    CHECK(ctx, !ReplaceReferences(editor, preview));
+    CHECK_EQ(ctx, read("Audio/Test.json"), std::string("{}"));
+
+    write("Textures/old mask.png", "a");
+    write("Textures/new mask.png", "b");
+    const std::string originalMaterial =
+        "# original\r\ntemplate custom\r\nbaseColorTexture Textures/old mask.png  \r\n"
+        "texture sample Textures/old mask.png\r\n"
+        "graphNode 7 0 0 0 1 1 1 0 0 \"Textures/old mask.png\" 0 1 1\r\n";
+    write("Materials/Live.mat", originalMaterial);
+    state.selectedMaterialAssetPath = "Materials/Live.mat";
+    state.selectedMaterialAssetLoaded = state.selectedMaterialAssetDirty = true;
+    state.selectedMaterialAssetData.normalTexture.path = "Textures/old mask.png";
+    state.selectedMaterialAssetData.roughnessFactor = 0.37f;
+    const auto unbound = world.CreateEntity();
+    world.Add<MeshComponent>(unbound, MeshComponent{});
+    state.environmentTexturePath = "Textures/old mask.png";
+    auto replace = InspectReferences(editor, at("Textures/old mask.png"), "Textures/new mask.png");
+    CHECK(ctx, ReplaceReferences(editor, replace));
+    CHECK(ctx, !world.Has<MaterialComponent>(unbound));
+    CHECK_EQ(ctx, state.environmentTexturePath, std::string("Textures/new mask.png"));
+    state.environmentTexturePath = "Textures/other.png";
+    CHECK(ctx, !UndoEditorHistory(editor));
+    CHECK_EQ(ctx, state.environmentTexturePath, std::string("Textures/other.png"));
+    state.environmentTexturePath = "Textures/new mask.png";
+    const auto replacedBytes = read("Materials/Live.mat");
+    write("Materials/Live.mat", replacedBytes + "# other editor");
+    CHECK(ctx, !UndoEditorHistory(editor));
+    CHECK_EQ(ctx, read("Materials/Live.mat"), replacedBytes + "# other editor");
+    CHECK_EQ(ctx, state.environmentTexturePath, std::string("Textures/new mask.png"));
+    write("Materials/Live.mat", replacedBytes);
+    CHECK(ctx, !has(read("Materials/Live.mat"), "old mask"));
+    CHECK_EQ(ctx, state.selectedMaterialAssetData.normalTexture.path, std::string("Textures/new mask.png"));
+    CHECK(ctx, UndoEditorHistory(editor));
+    CHECK_EQ(ctx, state.environmentTexturePath, std::string("Textures/old mask.png"));
+    state.environmentTexturePath.clear();
+    CHECK_EQ(ctx, read("Materials/Live.mat"), originalMaterial);
+    CHECK(ctx, state.selectedMaterialAssetDirty && state.selectedMaterialAssetData.roughnessFactor == 0.37f);
+    CHECK_EQ(ctx, state.selectedMaterialAssetData.normalTexture.path, std::string("Textures/old mask.png"));
+    state.selectedMaterialAssetLoaded = state.selectedMaterialAssetDirty = false;
+    state.selectedMaterialAssetPath = green;
+    ClearEditorHistory(state);
+    const auto demo = fs::path(__FILE__).parent_path().parent_path() / "projects/DemoProject/Assets";
+    if (fs::exists(demo / "Materials/AlphaCut.mat"))
+    {
+        pipeline.SetAssetRoot(demo);
+        auto sample = InspectReferences(editor, "Textures/alpha_mask.png");
+        CHECK(ctx, sample.references.contains("Materials/AlphaCut.mat"));
+        for (const auto& failed : sample.unreadable) std::cerr << failed << "\n";
+        CHECK(ctx, sample.unreadable.empty());
+        pipeline.SetAssetRoot(assets);
+    }
 
     // Invalid preparation cannot move files or leave a partial history entry.
     const fs::path outside = project / "outside.mat";
@@ -7641,6 +7888,10 @@ int RunEditorCommandTests()
     suite.Add("Component add and field edit undoable", TestComponentAddAndFieldEditAreUndoable);
     suite.Add("Component undo keeps a large scene intact", TestComponentHistoryPreservesOtherEntities);
     suite.Add("Mixed structural history restores subtree IDs, hierarchy and references", TestStructureHistoryRestoresSubtreeAndReferences);
+    suite.Add("Scene exchange merges independent fields and rejects stale previews", TestSceneExchange);
+    suite.Add("Material and controller nodes fit around their common center", TestSharedNodeFraming);
+    suite.Add("Main camera changes, alignment and view navigation share commands", TestCameraActions);
+    suite.Add("Static viewport settles and invalidates on change", TestEditorRenderSchedule);
     suite.Add("Prefab spawn and reset replay without replacing surviving entities", TestPrefabStructureHistory);
     suite.Add("Component history groups selection edits and component add or remove", TestComponentHistoryGroupsAddRemoveAndSelection);
 

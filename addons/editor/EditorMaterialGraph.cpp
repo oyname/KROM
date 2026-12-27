@@ -603,6 +603,15 @@ bool DrawMaterialGraph(EditorFrameContext& ctx, MaterialAsset& asset,
         ImVec2 pan(viewStorage->GetFloat(panXId, 0.f), viewStorage->GetFloat(panYId, 0.f));
         float zoom = viewStorage->GetFloat(zoomId, 1.f);
         const bool canvasHovered = ImGui::IsWindowHovered() && !ImGui::IsAnyItemActive();
+        if (graph_canvas::WantsFrame(canvasHovered))
+        {
+            graph_canvas::NodeBounds bounds;
+            for (const auto& node : graph.nodes)
+                bounds.Include({node.position.x, node.position.y}, {kNodeWidthBase, 6.f * ImGui::GetFrameHeightWithSpacing()});
+            bounds.Include({viewStorage->GetFloat(ImGui::GetID("##card_x")), viewStorage->GetFloat(ImGui::GetID("##card_y"))},
+                           {kMaterialWidth, 16.f * ImGui::GetFrameHeightWithSpacing()});
+            bounds.Fit(available, pan, zoom, .5f, 2.f);
+        }
         const graph_canvas::View view = graph_canvas::Update(*draw, origin, available, pan, zoom, canvasHovered, 0.5f, 2.f);
         viewStorage->SetFloat(panXId, pan.x);
         viewStorage->SetFloat(panYId, pan.y);
@@ -741,8 +750,8 @@ bool DrawMaterialGraph(EditorFrameContext& ctx, MaterialAsset& asset,
             {
                 const ImVec2 drag = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left);
                 constexpr float limit = assets::kMaterialGraphCoordinateLimit;
-                const float x = std::clamp(graph_canvas::Snap(viewStorage->GetFloat(dragX) + drag.x / zoom), -limit, limit);
-                const float y = std::clamp(graph_canvas::Snap(viewStorage->GetFloat(dragY) + drag.y / zoom), -limit, limit);
+                const auto [x, y] = graph_canvas::DragPosition(
+                    {viewStorage->GetFloat(dragX) + drag.x / zoom, viewStorage->GetFloat(dragY) + drag.y / zoom}, {}, limit);
                 if (x != node.position.x || y != node.position.y)
                 {
                     node.position.x = x;

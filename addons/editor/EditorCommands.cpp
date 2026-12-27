@@ -1844,19 +1844,32 @@ void BeginInspectorMultiEdit(EditorFrameContext& ctx, EntityID primary, std::spa
 }
 
 bool AssignMaterialAssetToEntities(EditorFrameContext& ctx, std::span<const EntityID> entities,
-                                   const std::filesystem::path& material)
+                                   const std::filesystem::path& material, std::optional<uint32_t> slot)
 {
     std::vector<EditorComponentTarget> targets;
     for (const EntityID entity : entities)
-        if (ctx.world.IsAlive(entity))
-            targets.push_back({entity, ComponentTypeID<MaterialComponent>::Get()});
+    {
+        if (!ctx.world.IsAlive(entity)) continue;
+        const auto* mesh = std::as_const(ctx.world).Get<MeshComponent>(entity);
+        if (slot)
+        {
+            const auto* asset = mesh ? ctx.registry.meshes.Get(mesh->mesh) : nullptr;
+            if (!asset || *slot >= asset->submeshes.size()) return false;
+        }
+        if (mesh) targets.push_back({entity, ComponentTypeID<MaterialComponent>::Get()});
+    }
     if (targets.empty() || material.empty())
         return false;
     bool assigned = false;
-    EditComponents(ctx, "history.assign_material", targets, [&] {
+    EditComponents(ctx, slot ? "history.assign_material_slot" : "history.assign_material", targets, [&] {
         SelectMaterialAsset(ctx, material);
         for (const auto& target : targets)
         {
+            if (slot)
+            {
+                assigned = ApplyMaterialAssetToEntitySlot(ctx, target.entity, *slot, material) || assigned;
+                continue;
+            }
             // A material dropped on an object replaces all its materials; slot
             // materials would otherwise keep covering their submeshes.
             if (auto* component = ctx.world.Get<MaterialComponent>(target.entity))
@@ -2474,6 +2487,39 @@ bool MoveEntityInSiblingOrder(EditorFrameContext& ctx, EntityID entity, int dire
         std::swap(selfHierarchy->order, otherHierarchy->order);
         return true;
     });
+}
+
+bool EditorActions::MainCamera(EntityID entity, bool active) const
+{
+    if (!ctx.world.IsAlive(entity) || !ctx.world.Has<CameraComponent>(entity)) return false;
+    std::vector<EditorComponentTarget> targets{{entity, ComponentTypeID<CameraComponent>::Get()}};
+    if (active)
+        std::as_const(ctx.world).View<CameraComponent>([&](EntityID other, const CameraComponent& camera) {
+            if (other != entity && camera.isMainCamera)
+                targets.push_back({other, ComponentTypeID<CameraComponent>::Get()});
+        });
+    return EditComponents(ctx, "history.active_camera", targets, [&] {
+        if (active) SetExclusiveMainCamera(ctx, entity);
+        else ctx.world.Get<CameraComponent>(entity)->isMainCamera = false;
+    });
+}
+
+bool EditorActions::Navigate(EditorCameraState view) const
+{
+    auto& state = ctx.state;
+    if (state.viewport2D || state.viewportOrthographic ||
+        !std::isfinite(view.position.x) || !std::isfinite(view.position.y) || !std::isfinite(view.position.z) ||
+        !std::isfinite(view.pitchDeg) || !std::isfinite(view.yawDeg) || !std::isfinite(view.farPlane) ||
+        !(view.nearPlane > 0 && view.farPlane > view.nearPlane && view.fovDeg > 0 && view.fovDeg < 180)) return false;
+    state.previousView = state.editorCamera;
+    state.editorCamera = view;
+    state.viewportViewName = nullptr;
+    return true;
+}
+
+bool EditorActions::Back() const
+{
+    return ctx.state.previousView && Navigate(*ctx.state.previousView);
 }
 
 void SetExclusiveMainCamera(EditorFrameContext& ctx, EntityID entity)

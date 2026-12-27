@@ -1,4 +1,5 @@
 #include "addons/mesh_renderer/MeshRendererExtraction.hpp"
+#include "renderer/RenderFrameTypes.hpp"
 #include <utility>
 
 #include "addons/animation/AnimationComponents.hpp"
@@ -152,6 +153,17 @@ void ExtractCachedToContext(const renderer::SceneExtractionContext& context)
 {
     ::engine::mesh_renderer::MeshSceneCache& cache = ::engine::mesh_renderer::MeshSceneCache::For(context.world);
     cache.Update(context.world, context.assetRegistry);
+    if (context.view && context.view->materialOverride.material.IsValid())
+    {
+        const auto& preview = context.view->materialOverride;
+        auto proxies = cache.Proxies();
+        for (auto& proxy : proxies)
+            if (proxy.entity == preview.entity &&
+                (preview.submesh == UINT32_MAX || preview.submesh == proxy.submeshIndex))
+                proxy.material = preview.material;
+        context.SubmitRenderables(std::move(proxies));
+        return;
+    }
     context.SubmitRenderablesCopy(cache.Proxies());
 }
 

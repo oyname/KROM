@@ -1337,6 +1337,7 @@ float4 main(PSInput IN) : SV_TARGET
                 params.backbufferRT = context.backbufferRT;
                 params.backbufferTex = context.backbufferTex;
                 params.presentEnabled = context.presentOutput;
+                params.reuseSceneTarget = context.externalCallbacks.reuseSceneTarget;
                 params.sceneOutputRT = context.sceneOutputRT;
                 params.sceneOutputTex = context.sceneOutputTex;
                 params.backbufferWidth = context.backbufferWidth;

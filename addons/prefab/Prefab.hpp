@@ -192,6 +192,29 @@ void ResetPrefabInstance(
     const PrefabInstantiateOptions& options = {});
 
 // Attach a persistent source link, then merge later source changes in place.
+struct OverrideField
+{
+    EntityID entity;
+    std::string record, path, source, instance;
+    bool conflict;
+    bool operator==(const OverrideField&) const = default;
+};
+
+struct OverridePlan
+{
+    std::vector<OverrideField> fields;
+    PrefabAsset baseline, source;
+    struct Edit { EntityID entity; PrefabEntityRecord before, after; };
+    std::vector<Edit> edits;
+};
+
+// A negative index selects all properties. Inspection and preparation never mutate the world.
+bool PlanOverrides(ecs::World& world, EntityID root, assets::AssetRegistry& registry,
+                   script::ScriptRegistry* scripts, const PrefabAsset& source, OverridePlan& plan,
+                   int index = -1, bool apply = false);
+void CommitOverrides(ecs::World& world, EntityID root, assets::AssetRegistry& registry,
+                     script::ScriptRegistry* scripts, const OverridePlan& plan, int index);
+
 void LinkPrefabInstance(ecs::World& world, const PrefabAsset& prefab,
                         const PrefabInstance& instance, const std::string& assetPath,
                         bool overrideTransform = true);

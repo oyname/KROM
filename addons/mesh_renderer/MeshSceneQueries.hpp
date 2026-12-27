@@ -106,8 +106,9 @@ public:
             (skin && !skin->bonePalette.empty()) ? &skin->bonePalette : nullptr;
         std::vector<math::Vec3> drawn;
 
-        for (const auto& submesh : asset->submeshes)
+        for (uint32_t index = 0; index < asset->submeshes.size(); ++index)
         {
+            const auto& submesh = asset->submeshes[index];
             const size_t vertexCount = submesh.positions.size() / 3u;
             const bool skinned = palette &&
                 submesh.boneWeights.size() >= vertexCount * 4u &&
@@ -141,6 +142,7 @@ public:
 
                 best = triT;
                 outHit.entity = entity;
+                outHit.submeshIndex = index;
                 outHit.distance = triT;
                 outHit.position = ray.origin + ray.direction * triT;
                 outHit.normal = triNormal;
@@ -251,6 +253,7 @@ public:
             {
                 // Ohne CPU-Mesh sind die Bounds die eigentliche Form.
                 best = candidate.boundsDistance;
+                outHit = {};
                 outHit.entity = candidate.entity;
                 outHit.distance = candidate.boundsDistance;
                 outHit.position = ray.origin + ray.direction * candidate.boundsDistance;

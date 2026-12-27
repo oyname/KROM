@@ -786,7 +786,7 @@ bool ParseEditorMaterialAssetSource(const std::string& source,
         }
         else if (parts[0] == "texture" && parts.size() >= 3)
         {
-            assets::MaterialParam p{}; p.name = parts[1]; p.type = assets::MaterialParam::Type::Texture; p.texturePath = parts[2]; loaded.params.push_back(p);
+            assets::MaterialParam p{}; p.name = parts[1]; p.type = assets::MaterialParam::Type::Texture; p.texturePath = Trim(line.substr(line.find(parts[1], parts[0].size()) + parts[1].size())); loaded.params.push_back(p);
         }
     }
     // Older PBR graphs saw the material-transformed mesh UV (not with box projection).
@@ -1825,6 +1825,8 @@ bool ApplyMaterialAssetToMeshEntity(EditorFrameContext& ctx,
     }
 
     // Runtime-Material nur erstellen wenn Mesh und Asset-Datei verfuegbar sind.
+    // Adding a component above can move the entity to another archetype.
+    meshComp = ctx.world.Get<MeshComponent>(entity);
     assets::MeshAsset* mesh = ctx.registry.meshes.Get(meshComp->mesh);
     if (!mesh)
         return true;  // Pfad gespeichert; Material wird nach Mesh-Bindung angewandt
@@ -3191,6 +3193,27 @@ bool SaveSelectedMaterialAsset(EditorFrameContext& ctx)
     return true;
 }
 
+void RefreshMaterialFiles(EditorFrameContext& ctx, const std::set<std::string>& paths)
+{
+    if (paths.contains(ctx.state.selectedMaterialAssetPath) && !ctx.state.selectedMaterialAssetDirty)
+        ReloadSelectedMaterialAsset(ctx);
+    if (!ctx.assetPipeline) return;
+    const auto& world = std::as_const(ctx.world);
+    const auto affected = [&](const std::string& path) {
+        return !path.empty() && (paths.contains(path) ||
+            paths.contains(NormalizeMaterialAssetPath(ctx, PathFromUtf8(path))));
+    };
+    world.ForEachAlive([&](EntityID id) {
+        const auto* material = world.Get<MaterialComponent>(id);
+        if (!material || !world.Get<MeshComponent>(id)) return;
+        if (affected(material->materialAssetPath))
+            ApplyMaterialAssetToMeshEntity(ctx, id, NormalizeMaterialAssetPath(ctx, PathFromUtf8(material->materialAssetPath)));
+        for (const auto& slot : material->slotOverrides)
+            if (affected(slot.materialAssetPath))
+                ApplyMaterialAssetToMeshEntity(ctx, id, NormalizeMaterialAssetPath(ctx, PathFromUtf8(slot.materialAssetPath)), &slot.submeshIndex);
+    });
+}
+
 void SelectMaterialAsset(EditorFrameContext& ctx, const std::filesystem::path& path)
 {
     const std::string normalizedPath = NormalizeMaterialAssetPath(ctx, path);
@@ -3416,6 +3439,19 @@ bool ApplySelectedMaterialToEntity(EditorFrameContext& ctx, EntityID entity)
     if (ctx.state.selectedMaterialAssetPath.empty())
         return false;
     return ApplyMaterialAssetToMeshEntity(ctx, entity, ctx.state.selectedMaterialAssetPath);
+}
+
+MaterialHandle PreviewMaterial(EditorFrameContext& ctx, EntityID entity, const std::filesystem::path& path)
+{
+    const auto* component = std::as_const(ctx.world).Get<MeshComponent>(entity);
+    auto* mesh = component ? ctx.registry.meshes.Get(component->mesh) : nullptr;
+    if (!mesh) return MaterialHandle::Invalid();
+    const auto key = NormalizeMaterialAssetPath(ctx, path);
+    const auto& state = ctx.state;
+    const auto* data = state.selectedMaterialAssetLoaded && state.selectedMaterialAssetDirty &&
+        NormalizeMaterialAssetPath(ctx, PathFromUtf8(state.selectedMaterialAssetPath)) == key
+        ? &state.selectedMaterialAssetData : LoadMaterialAsset(ctx, key);
+    return data ? AcquireSharedRuntimeMaterial(ctx, component->mesh, key, *mesh, *data) : MaterialHandle::Invalid();
 }
 
 bool ApplyMaterialAssetToEntity(EditorFrameContext& ctx,
@@ -3695,6 +3731,8 @@ void ClearSharedMaterialBindings()
 
 namespace engine::renderer::addons::editor {
 
+void RefreshMaterialFiles(EditorFrameContext&, const std::set<std::string>&) {}
+MaterialHandle PreviewMaterial(EditorFrameContext&, EntityID, const std::filesystem::path&) { return MaterialHandle::Invalid(); }
 void SelectMaterialAsset(EditorFrameContext&, const std::filesystem::path&) {}
 void OpenMaterialAsset(EditorFrameContext&, const std::filesystem::path&) {}
 void QueueOpenMaterialAsset(EditorFrameContext&, const std::filesystem::path&) {}

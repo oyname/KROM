@@ -601,6 +601,13 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             json += ",\"build\":" + JsonQuote(build);
             json += ",\"playing\":" + std::string(m_playActive ? "true" : "false");
             json += ",\"paused\":" + std::string(m_playPaused ? "true" : "false");
+            const auto& schedule = m_editorState.viewSchedule;
+            using renderer::addons::editor::ViewActivity;
+            json += ",\"onDemand\":" + std::string(schedule.enabled ? "true" : "false");
+            json += ",\"viewActivity\":" + JsonQuote(schedule.activity == ViewActivity::Idle ? "Idle" :
+                schedule.activity == ViewActivity::Interactive ? "Interactive" : "Realtime");
+            json += ",\"reuseSceneTarget\":" + std::string(schedule.reused ? "true" : "false");
+            json += ",\"realtimeReason\":" + JsonQuote(schedule.reason);
             json += ",\"sceneEntities\":" + std::to_string(entities);
             json += ",\"sceneView\":{\"width\":" + std::to_string(m_sceneView.width) +
                     ",\"height\":" + std::to_string(m_sceneView.height) + "}";
@@ -1714,7 +1721,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                     out = value->AsVec3();
                     return std::isfinite(out.x) && std::isfinite(out.y) && std::isfinite(out.z);
                 };
-                auto& cam = m_editorState.editorCamera;
+                auto cam = m_editorState.editorCamera;
                 auto previous = std::make_shared<std::string>(CameraJson(cam));
                 math::Vec3 position{};
                 if (vec3Arg("position", position)) cam.position = position;
@@ -1756,6 +1763,11 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                                 cam.yawDeg = y;
                             }
                         }
+                }
+                if (!renderer::addons::editor::EditorActions(*m_editorFrameCtx).Navigate(cam))
+                {
+                    call.Fail("camera_set needs a perspective view and valid clipping planes");
+                    return true;
                 }
                 call.state = previous;
                 return false;
@@ -2235,6 +2247,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                                    ",\"contactShadowMode\":" + ContactShadowModeJson(m_contactShadowResources) +
                                    ",\"contactShadowBvhAvailable\":" +
                                    (m_contactShadowResources && m_contactShadowResources->bvhReady ? "true" : "false") +
+                                   ",\"onDemand\":" + (m_editorState.viewSchedule.enabled ? "true" : "false") +
                                    ",\"occlusionCulling\":" + (m_editorState.gpuOcclusion ? "true" : "false") +
                                    ",\"meshletCulling\":" + (m_editorState.gpuMeshletCulling ? "true" : "false") +
                                    ",\"automaticMeshLod\":" + (EffectiveMeshLodPixels() > 0.f ? "true" : "false") +
@@ -2256,6 +2269,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
         "two rendered frames.",
         R"j({"type":"object","properties":{)j"
         R"j("reset":{"type":"boolean","description":"Back to the project's values (other arguments are ignored)"},)j"
+        R"j("onDemand":{"type":"boolean","description":"Experimental static viewport reuse, session only, default false"},)j"
         R"j("sunShadowResolution":{"type":"integer","enum":[256,512,1024,2048,4096]},)j"
         R"j("localShadowResolution":{"type":"integer","enum":[256,512,1024,2048,4096]},)j"
         R"j("shadowFilter":{"type":"string","enum":["none","pcf3x3","pcf5x5","poisson","pcss","pcf7x7"]},)j"
@@ -2277,6 +2291,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 auto& live = LiveRenderSettings();
                 if (call.ArgBool("reset", false))
                 {
+                    m_editorState.viewSchedule = {};
                     ApplyProjectRenderSettings();
                     engine::addons::shadow::SetShadowMaskEnabled(engine::addons::shadow::ShadowMaskEnabledByDefault());
                 }
@@ -2353,6 +2368,8 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                     }
                     engine::addons::shadow::SetShadowMaskEnabled(
                         call.ArgBool("shadowMask", engine::addons::shadow::IsShadowMaskEnabled()));
+                    m_editorState.viewSchedule.enabled = call.ArgBool("onDemand", m_editorState.viewSchedule.enabled);
+                    m_editorState.viewSchedule.activity = renderer::addons::editor::ViewActivity::Realtime;
                     m_editorState.gpuOcclusion = call.ArgBool("occlusionCulling", m_editorState.gpuOcclusion);
                     m_editorState.gpuMeshletCulling = call.ArgBool("meshletCulling", m_editorState.gpuMeshletCulling);
                     if (m_editorState.gpuMeshletCulling && call.ArgBool("meshletCulling", false))
@@ -2367,6 +2384,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                                    ",\"shadowMask\":" + (engine::addons::shadow::IsShadowMaskEnabled() ? "true" : "false") +
                                    ",\"ssrTrace\":" + (m_editorState.ssrRayTraced ? "\"raytraced\"" : m_editorState.ssrHiZTrace ? "\"hiz\"" : "\"linear\"") +
                                    ",\"contactShadowMode\":" + ContactShadowModeJson(m_contactShadowResources) +
+                                   ",\"onDemand\":" + (m_editorState.viewSchedule.enabled ? "true" : "false") +
                                    ",\"occlusionCulling\":" + (m_editorState.gpuOcclusion ? "true" : "false") +
                                    ",\"meshletCulling\":" + (m_editorState.gpuMeshletCulling ? "true" : "false") + "}"));
             return true;
@@ -2567,7 +2585,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 const auto fields = serialization::JsonParser::Parse(json, parseError);
                 const uint32_t typeId = renderer::addons::editor::FindComponentTypeId(ctx.world, component);
                 if (typeId == UINT32_MAX ||
-                    !renderer::addons::editor::SetEditorComponentFields(ctx, created, typeId, fields, error, ignored))
+                    !renderer::addons::editor::EditorActions(ctx).Patch(created, typeId, fields, error, ignored))
                     notes += std::string(component) + ": " + error + "; ";
             };
             if (const std::string name = call.ArgString("name"); !name.empty())
@@ -2623,7 +2641,7 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
             const auto* fields = call.Args().Get("fields");
             std::string error;
             std::vector<std::string> ignored;
-            if (!fields || !renderer::addons::editor::SetEditorComponentFields(ctx, entity, typeId, *fields, error, ignored))
+            if (!fields || !renderer::addons::editor::EditorActions(ctx).Patch(entity, typeId, *fields, error, ignored))
             {
                 call.Fail(error.empty() ? std::string("fields must be an object") : error);
                 return true;
@@ -3433,12 +3451,13 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
     // ---------------------------------------------------------- material_assign
     server.AddTool({"material_assign",
         "Gives entities a material asset (.mat from asset_list), like dropping the material on them in "
-        "the editor: replaces all their materials, one undo step. Materials themselves are edited only "
+        "the editor: replaces all materials unless a zero-based submesh slot is specified, one undo step. Materials themselves are edited only "
         "in the material editor; to get a variant, the user copies the material there. Needs 'Allow "
         "Scene Changes'.",
         R"j({"type":"object","required":["path"],"properties":{)j"
         R"j("ids":{"type":"array","items":{"type":"integer"},"description":"Stable ids of the entities"},)j"
         R"j("name":{"type":"string","description":"One entity by name, used when ids is missing"},)j"
+        R"j("slot":{"type":"integer","minimum":0,"description":"Zero-based submesh index"},)j"
         R"j("path":{"type":"string","description":"Material path relative to Assets, e.g. Materials/Rot.mat"}}})j",
         [this, sceneEditBlocked, resolveEntity, entitySummary](McpCall& call) {
             if (call.state)
@@ -3480,7 +3499,18 @@ void KromEditorApp::RegisterMcpTools(engine::mcp::McpServer& server)
                 call.Fail("material not found in the project's Assets folder (a .mat file): " + relative);
                 return true;
             }
-            if (!renderer::addons::editor::AssignMaterialAssetToEntities(ctx, entities, canonical))
+            std::optional<uint32_t> slot;
+            if (const auto* arg = call.Args().Get("slot"))
+            {
+                if (!arg->IsNumber() || !(arg->numVal >= 0 && arg->numVal < UINT32_MAX) ||
+                    static_cast<uint32_t>(arg->numVal) != arg->numVal)
+                {
+                    call.Fail("slot must be a non-negative integer");
+                    return true;
+                }
+                slot = static_cast<uint32_t>(arg->numVal);
+            }
+            if (!renderer::addons::editor::EditorActions(ctx).Material(entities, canonical, slot))
             {
                 call.Fail("the material could not be assigned (see log_tail)");
                 return true;

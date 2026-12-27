@@ -1076,7 +1076,9 @@ static void UpdateEditorCamera(EditorFrameContext& ctx)
 
 static void DrawCameraPreviewWindow(EditorFrameContext& ctx)
 {
-    const EntityID selected = ctx.state.selectedEntity;
+    auto& pinned = ctx.state.pinnedCamera;
+    if (!ctx.world.IsAlive(pinned) || !ctx.world.Has<CameraComponent>(pinned)) pinned = NULL_ENTITY;
+    const EntityID selected = pinned.IsValid() ? pinned : ctx.state.selectedEntity;
     if (!ctx.state.showCameraPreview)
     {
         ctx.state.cameraPreviewWindowOpen = false;
@@ -1120,8 +1122,33 @@ static void DrawCameraPreviewWindow(EditorFrameContext& ctx)
         return;
     }
     if (wasOpen && !ctx.state.cameraPreviewWindowOpen)
+    {
+        pinned = NULL_ENTITY;
         ctx.state.cameraPreviewLastAutoOpenSelection = ctx.state.selectedEntity;
+    }
 
+    bool pin = pinned.IsValid();
+    if (ImGui::Checkbox(Translate("cam.pin"), &pin)) pinned = pin ? selected : NULL_ENTITY;
+    ImGui::SameLine();
+    ImGui::Checkbox(Translate("cam.guides"), &ctx.state.cameraGuides);
+    ImGui::SameLine();
+    ImGui::BeginDisabled(ctx.state.viewport2D || ctx.state.viewportOrthographic ||
+                         camera->projection != ProjectionType::Perspective);
+    if (ImGui::SmallButton(Translate("cam.look"))) EditorActions(ctx).LookThrough(selected);
+    ImGui::EndDisabled();
+    const auto* name = std::as_const(ctx.world).Get<NameComponent>(selected);
+    ImGui::SetNextItemWidth(-1);
+    if (ImGui::BeginCombo("##preview_choice", name ? name->name.c_str() : "Camera"))
+    {
+        std::as_const(ctx.world).View<CameraComponent>([&](EntityID id, const CameraComponent&) {
+            if (IsEditorRuntimeEntity(ctx, id)) return;
+            const auto* label = std::as_const(ctx.world).Get<NameComponent>(id);
+            ImGui::PushID(int(id.value));
+            if (ImGui::Selectable(label ? label->name.c_str() : "Camera", selected == id)) pinned = id;
+            ImGui::PopID();
+        });
+        ImGui::EndCombo();
+    }
     ImGui::Separator();
 
     if (ctx.cameraPreviewTexture)
@@ -1131,9 +1158,18 @@ static void DrawCameraPreviewWindow(EditorFrameContext& ctx)
         {
             const ImVec2 avail  = ImGui::GetContentRegionAvail();
             const float  aspect = camera->aspectRatio > 1e-6f ? camera->aspectRatio : (16.f / 9.f);
-            const float  w      = avail.x;
-            const float  h      = w / aspect;
+            const float w = std::max(1.f, std::min(avail.x, avail.y * aspect));
+            const float h = w / aspect;
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail.x - w) * .5f);
+            const auto p = ImGui::GetCursorScreenPos();
             ImGui::Image(reinterpret_cast<ImTextureID>(texId), ImVec2(w, h));
+            if (ctx.state.cameraGuides)
+                for (float t : {1.f/3, 2.f/3})
+                {
+                    auto* draw = ImGui::GetWindowDrawList();
+                    draw->AddLine({p.x + w*t, p.y}, {p.x + w*t, p.y+h}, IM_COL32(255,255,255,130));
+                    draw->AddLine({p.x, p.y + h*t}, {p.x+w, p.y+h*t}, IM_COL32(255,255,255,130));
+                }
         }
         else
         {
@@ -1149,6 +1185,33 @@ static void DrawCameraPreviewWindow(EditorFrameContext& ctx)
 }
 
 } // namespace
+
+bool EditorActions::LookThrough(EntityID entity) const
+{
+    if (!ctx.world.IsAlive(entity) || !ctx.world.Has<TransformComponent>(entity)) return false;
+    const auto* camera = std::as_const(ctx.world).Get<CameraComponent>(entity);
+    if (!camera || camera->projection != ProjectionType::Perspective) return false;
+    auto view = ctx.state.editorCamera;
+    view.position = WorldPosition(ctx, entity);
+    const auto angles = QuatToEulerDeg(WorldRotation(ctx, entity));
+    view.pitchDeg = angles.x;
+    view.yawDeg = angles.y;
+    view.fovDeg = camera->fovYDeg;
+    view.nearPlane = camera->nearPlane;
+    view.farPlane = camera->farPlane;
+    return Navigate(view);
+}
+
+bool EditorActions::AlignToView(EntityID entity) const
+{
+    if (!ctx.world.IsAlive(entity) || !ctx.world.Has<TransformComponent>(entity)) return false;
+    return EditComponents<TransformComponent>(ctx, "history.align_to_view", entity, [&] {
+        const auto& view = ctx.state.editorCamera;
+        SetWorldTransform(ctx, entity, *ctx.world.Get<TransformComponent>(entity),
+            math::Mat4::TRS(view.position, math::Quat::FromEulerDeg(view.pitchDeg, view.yawDeg, 0.f),
+                            WorldScale(ctx, entity)));
+    });
+}
 
 EntityID PickViewportEntityAtUv(EditorFrameContext& ctx, float u, float v, bool additive)
 {

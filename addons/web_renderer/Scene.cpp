@@ -1,5 +1,7 @@
 #include "Scene.hpp"
 #include "Quality.hpp"
+#include "renderer/RenderExtractionContext.hpp"
+#include "renderer/RenderPipelineInterfaces.hpp"
 #include <emscripten.h>
 #include "addons/ui/UiDrawList.hpp"
 #include "ecs/World.hpp"
@@ -42,12 +44,38 @@ struct FrameData
     BufferHandle camera, vertices, indices;
     size_t vsize{}, isize{};
     std::unordered_map<std::string, TextureHandle> images;
-    std::unique_ptr<IFence> complete;
-    uint64_t submitted{};
-    addons::text::GlyphAtlas atlas;
+    std::vector<Batch> batches;
+    std::vector<Vertex> verticesCpu;
+    std::vector<uint32_t> indicesCpu;
+    std::unique_ptr<QualityPipeline> effects;
+    bool quality{}, valid{};
+    size_t opaque{};
+    uint64_t scene = UINT64_MAX;
+    uint32_t uploadRevision{};
+    std::array<std::vector<uint32_t>, 2> sampled, scratch;
+
+    // Batch order can change every frame. Rebuild only when the set of
+    // imported resources changes, never for a new pose or a new draw count.
+    void UpdateInputs()
+    {
+        for (auto &set : scratch) set.clear();
+        for (size_t i=0; i<batches.size(); ++i)
+            scratch[i>=opaque].push_back(batches[i].texture.value);
+        for (auto &set : scratch)
+        {
+            std::sort(set.begin(), set.end());
+            set.erase(std::unique(set.begin(), set.end()), set.end());
+        }
+        if (sampled != scratch)
+        {
+            ++uploadRevision;
+            sampled.swap(scratch);
+        }
+    }
+    engine::addons::text::GlyphAtlas atlas;
     TextureHandle textAtlas, uiAtlas;
     uint64_t atlasRevision{};
-    std::unordered_map<const addons::ui::UiImage *, std::pair<uint64_t, TextureHandle>> pictures;
+    std::unordered_map<const engine::addons::ui::UiImage *, std::pair<uint64_t, TextureHandle>> pictures;
     uint32_t pictureGeneration{};
 
     TextureHandle UploadUiImage(IDevice &dev, uint32_t width, uint32_t height, const std::vector<uint8_t> &bytes)
@@ -61,7 +89,7 @@ struct FrameData
             dev.UploadTextureData(image, bytes.data(), bytes.size());
         return image;
     }
-    TextureHandle Picture(IDevice &dev, const addons::ui::UiImage *image)
+    TextureHandle Picture(IDevice &dev, const engine::addons::ui::UiImage *image)
     {
         if (!image || image->mips.empty())
             return {};
@@ -117,6 +145,8 @@ struct FrameData
                 return false;
         }
         SamplerDesc s{};
+        // Keep the original single-level sampler for forward and UI images.
+        s.mipFilter = FilterMode::Nearest;
         smooth = dev.CreateSampler(s);
         s.minFilter = s.magFilter = FilterMode::Nearest;
         s.addressU = s.addressV = WrapMode::Clamp;
@@ -125,7 +155,7 @@ struct FrameData
         b.byteSize = sizeof(Camera);
         b.type = BufferType::Constant;
         camera = dev.CreateBuffer(b);
-        complete = dev.CreateFence(0);
+        effects = CreateQuality(dev);
         return camera.IsValid();
     }
     TextureHandle Image(IDevice &dev, assets::AssetPipeline &assets, assets::AssetRegistry &registry,
@@ -155,28 +185,24 @@ struct FrameData
         return images[path] = t;
     }
 };
-} // namespace
-bool DrawScene(IDevice &dev, ISwapchain &sc, ecs::World &world, assets::AssetPipeline &assets,
-               assets::AssetRegistry &registry, MaterialSystem &, const RenderView &view, sprite2d::SpriteView &sprites,
-               float time, addons::ui::UiSystem &ui, addons::text::TextRenderer &text)
+
+bool Prepare(FrameData &data, const SceneInputs &inputs, const RenderView &view, float time)
 {
-    // One WebAssembly module owns a single game and device until page reload.
-    static FrameData data;
-    if (!data.complete && !data.Initialize(dev, sc.GetBackbufferFormat()))
-        return false;
-    dev.EndFrame(); // deliver completions before applying back pressure
-    // The gallery harness advances one frame at a time after the warm-up.
-    if (EM_ASM_INT({return Module.galleryHold === true ? 1 : 0;}))
-        return true;
-    if (data.submitted >= data.complete->GetValue() + 3)
-        return true;
-    if (!sc.AcquireForFrame())
-        return !sc.NeedsRecreate();
-    dev.BeginFrame();
-    std::vector<Vertex> vertices;
-    std::vector<uint32_t> indices;
-    std::vector<Batch> batches;
-    const bool quality = DrawQuality(dev, sc, world, assets, registry, view);
+    auto &[dev, sc, world, assets, registry, sprites, ui, text, environment, revision, tonemap, settings] = inputs;
+    if (!data.effects && !data.Initialize(dev, sc.GetBackbufferFormat())) return false;
+    if (revision != data.scene)
+    {
+        for (auto &[path, image] : data.images) dev.DestroyTexture(image);
+        data.images.clear();
+        data.scene = revision;
+    }
+    auto &vertices = data.verticesCpu;
+    auto &indices = data.indicesCpu;
+    auto &batches = data.batches;
+    vertices.clear();
+    indices.clear();
+    batches.clear();
+    const bool quality = data.quality = data.effects->Prepare(inputs, view);
     if (!quality) world.View<MeshComponent, WorldTransformComponent>(
         [&](EntityID id, MeshComponent &mc, WorldTransformComponent &wt) {
             if (!mc.visible || !(mc.layerMask & view.visibilityLayerMask) || !IsEntityActiveInHierarchy(world, id) ||
@@ -239,6 +265,7 @@ bool DrawScene(IDevice &dev, ISwapchain &sc, ecs::World &world, assets::AssetPip
                 batches.push_back({image, first, uint32_t(indices.size() - first), 0, data.smooth});
             }
         });
+    data.opaque = batches.size();
     sprite2d::SpriteDrawList list;
     sprite2d::BuildSpriteDrawList(
         world, sprites.Layers(), [&](auto &p) { return sprites.Picture(p); }, {0, time}, list);
@@ -271,10 +298,10 @@ bool DrawScene(IDevice &dev, ISwapchain &sc, ecs::World &world, assets::AssetPip
     const auto &frame = ui.Update(world, sc.GetWidth(), sc.GetHeight());
     if (!frame.layouts.empty())
     {
-        addons::ui::UiDrawList layout;
+        engine::addons::ui::UiDrawList layout;
         data.atlas.BeginFrame(ui.Fonts().Generation());
         for (auto *item : frame.layouts)
-            addons::ui::AppendUiLayout(*item, ui.Fonts(), data.atlas, layout, &ui.Images());
+            engine::addons::ui::AppendUiLayout(*item, ui.Fonts(), data.atlas, layout, &ui.Images());
         if (data.pictureGeneration != ui.Images().Generation())
         {
             for (const auto &[image, entry] : data.pictures)
@@ -347,14 +374,16 @@ bool DrawScene(IDevice &dev, ISwapchain &sc, ecs::World &world, assets::AssetPip
         size_t bytes = values.size() * sizeof(values.front());
         if (!bytes)
             return true;
-        if (capacity < bytes)
+        if (!h || capacity < bytes)
         {
             if (h)
                 dev.DestroyBuffer(h);
             BufferDesc d{};
-            d.byteSize = capacity = bytes;
+            d.byteSize = capacity = std::max(bytes, capacity + capacity / 2);
             d.type = type;
             h = dev.CreateBuffer(d);
+            if (!h) return false;
+            ++data.uploadRevision;
         }
         return dev.UploadBufferData(h, values.data(), bytes);
     };
@@ -379,19 +408,23 @@ bool DrawScene(IDevice &dev, ISwapchain &sc, ecs::World &world, assets::AssetPip
             auto rgb = light.color * light.intensity;
             camera.lightColor = {rgb.x, rgb.y, rgb.z, 0};
         });
-    dev.UploadBufferData(data.camera, &camera, sizeof(camera));
-    auto cmd = dev.CreateCommandList();
-    cmd->Begin();
+    for (auto &batch : batches) if (!batch.texture) return false;
+    data.UpdateInputs();
+    return dev.UploadBufferData(data.camera, &camera, sizeof(camera));
+}
+
+void Record(const FrameData &data, ICommandList *cmd, bool overlay)
+{
     ICommandList::RenderPassBeginInfo pass{};
-    pass.clearColor = !quality;
+    pass.clearColor = !overlay;
+    pass.clearDepth = !overlay || data.quality;
     pass.colorClear.color[0] = .05f;
     pass.colorClear.color[1] = .07f;
     pass.colorClear.color[2] = .1f;
     cmd->BeginRenderPass(pass);
-    for (auto b : batches)
+    for (size_t i = overlay ? data.opaque : 0; i < (overlay ? data.batches.size() : data.opaque); ++i)
     {
-        if (!b.texture)
-            return false;
+        const auto &b = data.batches[i];
         cmd->SetPipeline(data.pipelines[b.pipeline]);
         cmd->SetVertexBuffer(0, data.vertices);
         cmd->SetIndexBuffer(data.indices);
@@ -401,18 +434,81 @@ bool DrawScene(IDevice &dev, ISwapchain &sc, ecs::World &world, assets::AssetPip
         cmd->DrawIndexed(b.count, 1, b.first);
     }
     cmd->EndRenderPass();
-    cmd->End();
-    cmd->Submit();
-    EM_ASM({
-        if (globalThis.kromMeasure) globalThis.kromMeasure.frame();
-        if (Module.galleryStep) {
-            Module.galleryHold = true;
-            Module.galleryStep(Module.galleryFrame,$0);
-        }
-    }, view.cameraPosition.x);
-    data.complete->Signal(++data.submitted);
-    sc.Present(true);
-    dev.EndFrame();
-    return true;
+}
+
+struct WebPipeline final : IRenderPipeline, ISceneExtractionStep
+{
+    std::function<SceneInputs()> inputs;
+    mutable FrameData data;
+    std::string_view GetName() const noexcept override { return "web-renderer"; }
+    void Extract(const SceneExtractionContext &ctx) const override
+    {
+        data.valid = ctx.view && Prepare(data, inputs(), *ctx.view, ctx.timeSeconds);
+    }
+    uint64_t GetStructureRevision() const noexcept override
+    {
+        if (!data.valid) return UINT64_MAX;
+        return (uint64_t(data.uploadRevision) << 32) | (data.quality ? data.effects->Structure() : 0);
+    }
+    bool Build(const RenderPipelineBuildContext &ctx, RenderPipelineBuildResult &result) const override
+    {
+        if (!data.valid) return false;
+        auto &graph = ctx.renderGraph;
+        auto output = result.backbuffer = graph.ImportBackbuffer(ctx.backbufferRT, ctx.backbufferTex,
+            ctx.viewportWidth, ctx.viewportHeight);
+        auto buffer = [&](const char *name, BufferHandle h) {
+            auto id = graph.ImportRenderTarget({}, {}, name, 0, 0, Format::Unknown, false,
+                                                rendergraph::RGResourceKind::Buffer);
+            graph.SetResourceBinding(id, {}, {}, h);
+            return id;
+        };
+        auto camera = buffer("Camera",data.camera);
+        auto vertices = buffer("Vertices",data.vertices);
+        auto indices = buffer("Indices",data.indices);
+        std::unordered_map<uint32_t,uint32_t> images;
+        auto batches = [&](bool overlay) {
+            auto pass = graph.AddPass(overlay ? "Web.SpritesUI" : "Web.Basic");
+            if (!data.sampled[overlay].empty())
+            {
+                pass.ReadTexture(camera).ReadTexture(vertices).ReadTexture(indices);
+                for (auto handle : data.sampled[overlay])
+                {
+                    auto [it, inserted] = images.try_emplace(handle);
+                    if (inserted) it->second = graph.ImportTexture(TextureHandle(handle),"Batch texture");
+                    pass.ReadTexture(it->second);
+                }
+            }
+            // Write-after-write orders the attachment load after scene color.
+            pass.WriteRenderTarget(output).Execute(
+                [this,overlay](const auto &ec) { Record(data, ec.cmd, overlay); });
+        };
+        if (data.quality) data.effects->Build(graph, output);
+        else batches(false);
+        batches(true);
+        graph.AddPass("Web.Present").Present(output);
+        return true;
+    }
+};
+
+struct WebFeature final : IEngineFeature
+{
+    std::shared_ptr<WebPipeline> pipeline = std::make_shared<WebPipeline>();
+    std::string_view GetName() const noexcept override { return pipeline->GetName(); }
+    FeatureID GetID() const noexcept override { return FeatureID::FromString("web-renderer"); }
+    void Register(FeatureRegistrationContext &ctx) override
+    {
+        ctx.RegisterSceneExtractionStep(pipeline);
+        ctx.RegisterRenderPipeline(pipeline, true);
+    }
+    bool Initialize(const FeatureInitializationContext &) override { return true; }
+    void Shutdown(const FeatureShutdownContext &) override { pipeline->data = {}; }
+};
+} // namespace
+
+std::unique_ptr<IEngineFeature> CreateWebRenderer(std::function<SceneInputs()> inputs)
+{
+    auto feature = std::make_unique<WebFeature>();
+    feature->pipeline->inputs = std::move(inputs);
+    return feature;
 }
 } // namespace kromgpu
