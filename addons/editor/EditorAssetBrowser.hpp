@@ -97,9 +97,6 @@ struct AssetBrowserState
     // markiert die Datei beim nächsten Draw-Aufruf.
     std::filesystem::path highlightPath;
 
-    // Ordner der auf Löschen-Bestätigung wartet
-    std::filesystem::path deleteDirPending;
-
     // C++ Script-Asset Erstellung
     bool                  createScriptDialogOpen = false;
     std::filesystem::path createScriptDirectory;

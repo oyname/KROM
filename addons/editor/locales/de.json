@@ -1287,6 +1287,7 @@
   "exchange.apply": "Szenenänderungen übernehmen",
   "exchange.done": "Szene aktualisiert",
   "exchange.conflict": "Konflikt · lokaler Wert",
+  "refs.live": "Offene Szene",
   "history.assign_material": "Material zugewiesen",
   "history.assign_mesh": "Mesh zugewiesen",
   "history.position": "Position geändert",

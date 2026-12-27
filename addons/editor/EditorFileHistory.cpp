@@ -8,6 +8,8 @@
 #include "addons/editor/EditorParticleWindow.hpp"
 #include "addons/editor/EditorMaterialLibrary.hpp"
 #include "addons/editor/EditorControllerGraph.hpp"
+#include "addons/ui/UiLayout.hpp"
+#include "addons/prefab/Prefab.hpp"
 #include "assets/MaterialProperties.hpp"
 #include "assets/AssetPipeline.hpp"
 #include "core/AtomicTextFile.hpp"
@@ -150,7 +152,8 @@ void CollectReferenceEdits(const serialization::JsonValue& value, const AssetPat
     for (const auto& item : value.arrayVal)
         CollectReferenceEdits(item, relocation, edits);
     for (const auto& [key, item] : value.objectVal)
-        CollectReferenceEdits(item, relocation, edits);
+        if (key != "name" && key != "guid" && key != "tag" && key != "text" && key != "id")
+            CollectReferenceEdits(item, relocation, edits);
 }
 
 fs::path EditorAssetRoot(const EditorFrameContext& ctx)
@@ -560,7 +563,9 @@ void ReadLinks(const serialization::JsonValue& value, Paths& links, const Paths&
             links.insert(path);
     }
     for (const auto& item : value.arrayVal) ReadLinks(item, links, files);
-    for (const auto& [key, item] : value.objectVal) ReadLinks(item, links, files);
+    for (const auto& [key, item] : value.objectVal)
+        if (key != "name" && key != "guid" && key != "tag" && key != "text" && key != "id")
+            ReadLinks(item, links, files);
 }
 
 Paths Reach(const Links& graph, Paths seeds)
@@ -584,7 +589,7 @@ bool LockedReferenceFile(EditorFrameContext& ctx, const fs::path& root, const st
     return (s.selectedMaterialAssetPath == path && s.materialAssetLoadInFlight) ||
         (s.prefabEditorOpen && absolute == PathFromUtf8(s.prefabEditorAssetPath)) ||
         absolute == PathFromUtf8(s.prefabModePath) || ControllerGraphPath() == path ||
-        OpenUiLayoutCopy(path) || ParticleEffectDirty(path);
+        OpenUiLayoutCopy(path) || (path.ends_with(".prefab") && ParticleEffectWorkingCopy(ctx, path));
 }
 
 bool ReplayReferences(EditorFrameContext& ctx, const ReferenceReport& report, bool forward)
@@ -690,6 +695,15 @@ ReferenceReport InspectReferences(EditorFrameContext& ctx, const fs::path& sourc
             }
         }
         else scan(path, json, true);
+        // Keep disk edges as well: closing a document without saving can restore them.
+        if (path == ControllerGraphPath() && ControllerGraphDirty() && ControllerGraphAsset())
+            scan(path, engine::addons::animation::SerializeAnimationController(*ControllerGraphAsset()), false);
+        if (path.ends_with(".kui") && UiLayoutDirty(path))
+            if (const auto* layout = OpenUiLayoutCopy(path))
+                scan(path, engine::addons::ui::WriteUiLayout(*layout), false);
+        if (path.ends_with(".prefab") && ParticleEffectDirty(path))
+            if (const auto* effect = ParticleEffectWorkingCopy(ctx, path))
+                scan(path, engine::addons::prefab::SerializePrefabToJson(*effect), false);
     }
     const auto serializer = MakeEditorSceneSerializer(ctx);
     ctx.world.ForEachAlive([&](EntityID entity) {
@@ -728,6 +742,9 @@ ReferenceReport InspectReferences(EditorFrameContext& ctx, const fs::path& sourc
     if (!ctx.state.environmentTexturePath.empty())
         outgoing["<live>"].insert(ctx.state.environmentTexturePath);
     Paths selected{report.source};
+    if (report.directory)
+        for (const auto& path : report.files)
+            if (path.starts_with(report.source + "/")) selected.insert(path);
     for (const auto& [owner, links] : outgoing)
         for (const auto& link : links)
         {

@@ -1287,6 +1287,7 @@
   "exchange.apply": "Apply scene changes",
   "exchange.done": "Scene updated",
   "exchange.conflict": "Conflict · local value",
+  "refs.live": "Open scene",
   "history.assign_material": "Assigned material",
   "history.assign_mesh": "Assigned mesh",
   "history.position": "Changed position",

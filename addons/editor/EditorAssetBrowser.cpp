@@ -140,10 +140,22 @@ void DrawReferences(EditorFrameContext& ctx, AssetBrowserState& browser)
         if (report->environment) ImGui::BulletText("%s", Translate("refs.environment"));
         for (const auto& [owner, change] : report->changes) ImGui::BulletText("%s", owner.c_str());
     }
-    auto list = [](const char* key, const auto& items, bool open = false) {
+    auto list = [&](const char* key, const auto& items, bool open = false) {
         const auto label = std::string(Translate(key)) + " (" + std::to_string(items.size()) + ")";
         if (ImGui::CollapsingHeader(label.c_str(), open ? ImGuiTreeNodeFlags_DefaultOpen : 0))
-            for (const auto& name : items) ImGui::BulletText("%s", name.c_str());
+            for (const auto& name : items)
+            {
+                if (browser.confirmRemoval || std::string_view(key) == "refs.failed" || name == "<live>")
+                    ImGui::BulletText("%s", name == "<live>" ? Translate("refs.live") : name.c_str());
+                else if (ImGui::Selectable(name.c_str()))
+                {
+                    const auto split = name.find(" -> ");
+                    const auto asset = split == std::string::npos ? name : name.substr(split + 4);
+                    const auto target = PathFromUtf8(asset);
+                    if (target.is_relative() && !target.empty() && *target.lexically_normal().begin() != "..")
+                        ShowReferences(ctx, browser, report->root / target);
+                }
+            }
     };
     list("refs.users", report->references, true);
     list("refs.deps", report->dependencies, true);
@@ -158,10 +170,17 @@ void DrawReferences(EditorFrameContext& ctx, AssetBrowserState& browser)
     ImGui::SameLine();
     if (browser.confirmRemoval && ImGui::Button(Translate("common.delete")))
     {
-        if (path.extension() == ".kscene" || (path.extension() == ".json" && ctx.deleteEditorSceneByPath))
-            close = ctx.deleteEditorSceneByPath && ctx.deleteEditorSceneByPath(PathToUtf8(path));
+        if (path.extension() == ".json" && !report->directory && ctx.deleteEditorSceneByPath)
+            close = ctx.deleteEditorSceneByPath(PathToUtf8(path));
+        else if (path.extension() == ".json" && !report->directory && ctx.deleteEditorScene)
+            close = ctx.deleteEditorScene(PathToUtf8(path.stem()));
         else
             close = DeleteEditorAssetPath(ctx, path);
+        if (close && report->directory)
+        {
+            browser.currentDir = path.parent_path();
+            browser.expandedDirs.erase(PathToUtf8(path));
+        }
         browser.referenceConflict = !close;
     }
     else if (!browser.confirmRemoval && !report->replacement.empty() && !report->blocked &&
@@ -2957,43 +2976,6 @@ void DrawAssetBrowser(EditorFrameContext& ctx, AssetBrowserState& browser)
             ImGui::IsKeyPressed(ImGuiKey_Escape, false))
             ImGui::CloseCurrentPopup();
 
-        ImGui::EndPopup();
-    }
-
-    if (!browser.deleteDirPending.empty())
-    {
-        ImGui::OpenPopup(TranslateLabel("assets.delete_folder_title", "OrdnerLoeschenBestaetigung##delbrowser").c_str());
-    }
-    if (ImGui::BeginPopupModal(TranslateLabel("assets.delete_folder_title", "OrdnerLoeschenBestaetigung##delbrowser").c_str(),
-                               nullptr, ImGuiWindowFlags_AlwaysAutoResize))
-    {
-        ImGui::TextUnformatted(Translate("assets.delete_folder_prompt"));
-        ImGui::TextColored(theme::kWarning, "%s",
-                           PathToUtf8(browser.deleteDirPending.filename()).c_str());
-        ImGui::TextDisabled(Translate("assets.delete_permanent"));
-        ImGui::Spacing();
-        ImGui::PushStyleColor(ImGuiCol_Button,        theme::kDanger);
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::Hex(0xE2707A));
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive,  theme::Hex(0xB8424D));
-        if (ImGui::Button(TranslateLabel("common.delete", "Loeschen").c_str(), ImVec2(120.f, 0.f)))
-        {
-            const std::filesystem::path dir = browser.deleteDirPending;
-            browser.deleteDirPending.clear();
-            if (DeleteEditorAssetPath(ctx, dir))
-            {
-                browser.currentDir = dir.parent_path();
-                browser.expandedDirs.erase(PathToUtf8(dir));
-            }
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::PopStyleColor(3);
-        ImGui::SameLine();
-        if (ImGui::Button(TranslateLabel("common.cancel", "Abbrechen").c_str(), ImVec2(120.f, 0.f)) ||
-            ImGui::IsKeyPressed(ImGuiKey_Escape, false))
-        {
-            browser.deleteDirPending.clear();
-            ImGui::CloseCurrentPopup();
-        }
         ImGui::EndPopup();
     }
 
