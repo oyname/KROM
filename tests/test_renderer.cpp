@@ -6535,6 +6535,44 @@ static void TestShadowExtractionCullsLocalShadowOutsideReceiverBounds(test::Test
         }
     }
 
+    // Moving the camera beyond both lights' shadow ranges must not drop
+    // either map while the illuminated receiver is still in the view.
+    const EntityID point = world.CreateEntity();
+    world.Add<TransformComponent>(point).localPosition = { 1.f, 3.f, -1.f };
+    world.Add<WorldTransformComponent>(point);
+    LightComponent bulb{};
+    bulb.type = LightType::Point;
+    bulb.range = 20.f;
+    bulb.castShadows = true;
+    bulb.shadowSettings.enabled = true;
+    bulb.shadowSettings.maxDistance = 20.f;
+    bulb.shadowSettings.resolution = 256u;
+    world.Add<LightComponent>(point, bulb);
+    transformSystem.Update(world);
+    world.Get<WorldTransformComponent>(nearLight)->matrix =
+        math::Mat4::LookAtRH({ 0.f, 4.f, -2.f }, math::Vec3::Zero(), math::Vec3::Up()).InverseAffine();
+
+    for (float distance : { 150.f, 45.f, 8.f, 45.f, 150.f })
+    {
+        view.cameraPosition = { 0.f, 0.f, -distance };
+        view.view = math::Mat4::LookAtRH(view.cameraPosition, math::Vec3::Zero(), math::Vec3::Up());
+        view.farPlane = 300.f;
+        view.projection = math::Mat4::PerspectiveFovRH(60.f * math::DEG_TO_RAD, 16.f / 9.f, view.nearPlane, view.farPlane);
+        RenderSceneSnapshot moving;
+        FrameExtractionStageResult result{};
+        CHECK(ctx, extractionStage.Execute({world, registry.GetSceneExtractionSteps(), moving, &view}, result));
+        const auto* data = moving.GetFrameDataView().GetFrameData<engine::addons::shadow::ShadowFrameData>();
+        CHECK(ctx, data != nullptr);
+        if (!data) continue;
+        CHECK_EQ(ctx, data->currentRenderPath.requestIndices.size(), size_t(2));
+        for (const auto index : data->currentRenderPath.requestIndices)
+        {
+            const auto& request = data->requests[index];
+            CHECK(ctx, request.lightEntity == point || request.lightEntity == nearLight);
+            CHECK_EQ(ctx, request.views.size(), request.lightEntity == point ? size_t(6) : size_t(1));
+        }
+    }
+
     registry.ShutdownAll(FeatureShutdownContext{});
     shaderRuntime.Shutdown();
     device.Shutdown();

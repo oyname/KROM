@@ -436,8 +436,7 @@ void BuildFrustumCorners(const math::Mat4& viewProj,
            FrustumCornersInsidePlanes(bCorners, aPlanes);
 }
 
-[[nodiscard]] ViewFrustumCull BuildViewFrustumCull(const renderer::RenderView* renderView,
-                                                   float maxShadowDistance) noexcept
+[[nodiscard]] ViewFrustumCull BuildViewFrustumCull(const renderer::RenderView* renderView) noexcept
 {
     ViewFrustumCull result{};
     if (!renderView)
@@ -451,9 +450,7 @@ void BuildFrustumCorners(const math::Mat4& viewProj,
     result.projX = std::max(std::fabs(renderView->projection.m[0][0]), 1e-4f);
     result.projY = std::max(std::fabs(renderView->projection.m[1][1]), 1e-4f);
     result.nearPlane = std::max(renderView->nearPlane, 1e-4f);
-    result.farPlane = std::max(result.nearPlane + 0.1f,
-                               std::min(renderView->farPlane,
-                                        std::max(maxShadowDistance, result.nearPlane + 0.1f)));
+    result.farPlane = std::max(result.nearPlane + 0.1f, renderView->farPlane);
     return result;
 }
 
@@ -672,17 +669,14 @@ void DecayUnusedRetentions(ShadowExtractionTemporalState* state)
 [[nodiscard]] bool ShadowRequestCanAffectReceivers(const ShadowRequest& request,
                                                    const collision::AABB& receiverBoundsWorld,
                                                    const ViewFrustumCull& viewFrustum,
-                                                   bool hasVisibleShadowReceiver,
+                                                   bool hasDirectionalReceiver,
                                                    const LightComponent& light,
                                                    const WorldTransformComponent& worldTransform) noexcept
 {
-    // No shadow receiver inside the camera frustum (within the shadow distance):
-    // nothing can show a shadow, also not for the directional light.
-    if (viewFrustum.valid && !hasVisibleShadowReceiver)
-        return false;
-
+    // Only the sun uses a camera-relative shadow distance. Local requests
+    // already passed the light-volume test against individual visible meshes.
     if (request.lightType == LightType::Directional)
-        return true;
+        return !viewFrustum.valid || hasDirectionalReceiver;
 
     const math::Vec3 lightPosition = worldTransform.matrix.TransformPoint(math::Vec3(0.f, 0.f, 0.f));
     const float shadowRange = std::max(request.settings.maxDistance, 0.1f);
@@ -953,10 +947,14 @@ void ExtractShadow(const renderer::SceneExtractionContext& context,
         shadowDistance = 100.0f;
 
     const collision::AABB receiverBoundsWorld = ComputePrimaryCameraFrustumBounds(world, context.view, shadowDistance);
-    const ViewFrustumCull viewFrustum = BuildViewFrustumCull(context.view, shadowDistance);
-    const bool hasVisibleShadowReceiver = HasShadowReceiverInViewFrustum(
+    // A point or spot shadow range starts at the light. The light and its
+    // receivers can be much farther from the eye than that range.
+    const ViewFrustumCull viewFrustum = BuildViewFrustumCull(context.view);
+    ViewFrustumCull directionalFrustum = viewFrustum;
+    directionalFrustum.farPlane = std::clamp(shadowDistance, viewFrustum.nearPlane + 0.1f, viewFrustum.farPlane);
+    const bool hasDirectionalReceiver = HasShadowReceiverInViewFrustum(
         world,
-        viewFrustum,
+        directionalFrustum,
         context.view ? context.view->visibilityLayerMask : 0xFFFFFFFFu);
     for (auto& req : shadowData.requests)
     {
@@ -996,7 +994,7 @@ void ExtractShadow(const renderer::SceneExtractionContext& context,
         const bool affectsReceivers =
             !context.view ||
             (affectsVisibleReceiver &&
-             ShadowRequestCanAffectReceivers(req, receiverBoundsWorld, viewFrustum, hasVisibleShadowReceiver, *lightComponent, *worldTransform));
+             ShadowRequestCanAffectReceivers(req, receiverBoundsWorld, viewFrustum, hasDirectionalReceiver, *lightComponent, *worldTransform));
         const uint32_t existingRetention = GetRetentionFrames(temporalState, req.lightEntity);
         const bool allowRetention = !viewFrustum.valid || affectsVisibleReceiver || existingRetention > 0u;
         const uint32_t retainedFrames = allowRetention ? existingRetention : 0u;
