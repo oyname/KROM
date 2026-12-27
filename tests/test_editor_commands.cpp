@@ -1,3 +1,4 @@
+#include <iostream>
 #include "addons/animation/AnimationComponents.hpp"
 #include "addons/animation/SkinningSystem.hpp"
 #include "TestFramework.hpp"
@@ -1885,6 +1886,59 @@ static void TestAssetFileHistory(test::TestContext& ctx)
     AudioSourceComponent audio{};
     audio.clipPath = tone;
     world.Add<AudioSourceComponent>(speaker, audio);
+
+    write("Scenes/Other.kscene", R"({"prefab":"Prefabs/Teil.prefab","clip":"Audio/Missing.wav"})");
+    write("Audio/Second.wav", "sound");
+    write("Audio/Test.json", R"({"clip":"Audio/Second.wav","other":")" + tone + R"("})");
+    const auto usage = InspectReferences(editor, at(green));
+    CHECK(ctx, usage.references.contains("Scenes/Other.kscene"));
+    CHECK(ctx, !usage.missing.empty());
+    const auto preview = InspectReferences(editor, at(tone), "Audio/Second.wav");
+    CHECK_EQ(ctx, preview.live.size(), 1u);
+    CHECK(ctx, ReplaceReferences(editor, preview));
+    CHECK_EQ(ctx, world.Get<AudioSourceComponent>(speaker)->clipPath, std::string("Audio/Second.wav"));
+    CHECK(ctx, !has(read("Audio/Test.json"), tone));
+    CHECK(ctx, UndoEditorHistory(editor));
+    CHECK_EQ(ctx, world.Get<AudioSourceComponent>(speaker)->clipPath, tone);
+    CHECK(ctx, has(read("Audio/Test.json"), tone) && has(read("Audio/Test.json"), "Second.wav"));
+    CHECK(ctx, RedoEditorHistory(editor) && UndoEditorHistory(editor));
+    ClearEditorHistory(state);
+    write("Audio/Test.json", "{}");
+    CHECK(ctx, !ReplaceReferences(editor, preview));
+    CHECK_EQ(ctx, read("Audio/Test.json"), std::string("{}"));
+
+    write("Textures/old mask.png", "a");
+    write("Textures/new mask.png", "b");
+    const std::string originalMaterial =
+        "# original\r\ntemplate custom\r\nbaseColorTexture Textures/old mask.png  \r\n"
+        "texture sample Textures/old mask.png\r\n"
+        "graphNode 7 0 0 0 1 1 1 0 0 \"Textures/old mask.png\" 0 1 1\r\n";
+    write("Materials/Live.mat", originalMaterial);
+    state.selectedMaterialAssetPath = "Materials/Live.mat";
+    state.selectedMaterialAssetLoaded = state.selectedMaterialAssetDirty = true;
+    state.selectedMaterialAssetData.normalTexture.path = "Textures/old mask.png";
+    state.selectedMaterialAssetData.roughnessFactor = 0.37f;
+    auto replace = InspectReferences(editor, at("Textures/old mask.png"), "Textures/new mask.png");
+    CHECK(ctx, ReplaceReferences(editor, replace));
+    CHECK(ctx, !has(read("Materials/Live.mat"), "old mask"));
+    CHECK_EQ(ctx, state.selectedMaterialAssetData.normalTexture.path, std::string("Textures/new mask.png"));
+    CHECK(ctx, UndoEditorHistory(editor));
+    CHECK_EQ(ctx, read("Materials/Live.mat"), originalMaterial);
+    CHECK(ctx, state.selectedMaterialAssetDirty && state.selectedMaterialAssetData.roughnessFactor == 0.37f);
+    CHECK_EQ(ctx, state.selectedMaterialAssetData.normalTexture.path, std::string("Textures/old mask.png"));
+    state.selectedMaterialAssetLoaded = state.selectedMaterialAssetDirty = false;
+    state.selectedMaterialAssetPath = green;
+    ClearEditorHistory(state);
+    const auto demo = fs::path(__FILE__).parent_path().parent_path() / "projects/DemoProject/Assets";
+    if (fs::exists(demo / "Materials/AlphaCut.mat"))
+    {
+        pipeline.SetAssetRoot(demo);
+        auto sample = InspectReferences(editor, "Textures/alpha_mask.png");
+        CHECK(ctx, sample.references.contains("Materials/AlphaCut.mat"));
+        for (const auto& failed : sample.unreadable) std::cerr << failed << "\n";
+        CHECK(ctx, sample.unreadable.empty());
+        pipeline.SetAssetRoot(assets);
+    }
 
     // Invalid preparation cannot move files or leave a partial history entry.
     const fs::path outside = project / "outside.mat";

@@ -786,7 +786,7 @@ bool ParseEditorMaterialAssetSource(const std::string& source,
         }
         else if (parts[0] == "texture" && parts.size() >= 3)
         {
-            assets::MaterialParam p{}; p.name = parts[1]; p.type = assets::MaterialParam::Type::Texture; p.texturePath = parts[2]; loaded.params.push_back(p);
+            assets::MaterialParam p{}; p.name = parts[1]; p.type = assets::MaterialParam::Type::Texture; p.texturePath = Trim(line.substr(line.find(parts[1], parts[0].size()) + parts[1].size())); loaded.params.push_back(p);
         }
     }
     // Older PBR graphs saw the material-transformed mesh UV (not with box projection).
@@ -3193,6 +3193,13 @@ bool SaveSelectedMaterialAsset(EditorFrameContext& ctx)
     return true;
 }
 
+void RefreshMaterialFiles(EditorFrameContext& ctx, bool reloadSelection)
+{
+    if (reloadSelection && !ctx.state.selectedMaterialAssetDirty)
+        ReloadSelectedMaterialAsset(ctx);
+    ResolveMaterialAssetBindings(ctx);
+}
+
 void SelectMaterialAsset(EditorFrameContext& ctx, const std::filesystem::path& path)
 {
     const std::string normalizedPath = NormalizeMaterialAssetPath(ctx, path);
@@ -3710,6 +3717,7 @@ void ClearSharedMaterialBindings()
 
 namespace engine::renderer::addons::editor {
 
+void RefreshMaterialFiles(EditorFrameContext&, bool) {}
 void SelectMaterialAsset(EditorFrameContext&, const std::filesystem::path&) {}
 void OpenMaterialAsset(EditorFrameContext&, const std::filesystem::path&) {}
 void QueueOpenMaterialAsset(EditorFrameContext&, const std::filesystem::path&) {}

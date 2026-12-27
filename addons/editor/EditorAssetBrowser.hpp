@@ -3,6 +3,7 @@
 #include "core/Math.hpp"
 #include "core/Types.hpp"
 
+#include <memory>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -13,12 +14,16 @@
 
 namespace engine::renderer::addons::editor {
 
+struct ReferenceReport;
 struct EditorFrameContext;
 
 // Persistenter Zustand des Asset-Browsers.
 // Wird zusammen mit EditorState als App-Member gehalten.
 struct AssetBrowserState
 {
+    std::shared_ptr<ReferenceReport> references;
+    bool confirmRemoval = false;
+    bool referenceConflict = false;
     std::filesystem::path currentDir;
     std::filesystem::path selectedPath;
     // C++ script files picked with Ctrl+click, to drag several onto an object at once.

@@ -33,6 +33,7 @@ void TickMaterialTextureSync(EditorFrameContext& ctx);
 // Muss vor dem Laden eines neuen Projekts aufgerufen werden, damit
 // veraltete (materialPath, meshHandle)-Einträge aus der alten Session
 // nicht wieder verwendet werden.
+void RefreshMaterialFiles(EditorFrameContext& ctx, bool reloadSelection);
 void ClearSharedMaterialBindings();
 bool ApplySelectedMaterialToEntity(EditorFrameContext& ctx, EntityID entity);
 // updateSharedMesh: also writes the default into the shared MeshAsset's
