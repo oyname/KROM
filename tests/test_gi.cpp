@@ -30,6 +30,7 @@
 #include "renderer/FeatureRegistry.hpp"
 #include "renderer/ShaderRuntime.hpp"
 #include "addons/surface_cache/SurfaceCacheFeature.hpp"
+#include "addons/surface_cache/SurfaceCacheGather.hpp"
 #include "renderer/RenderExtractionContext.hpp"
 #include "renderer/RenderFrameTypes.hpp"
 #include "renderer/RenderSceneSnapshot.hpp"
@@ -693,6 +694,45 @@ void TestRadianceCascadesCalm(test::TestContext& ctx)
     calm = {};
     for (uint32_t i = 0; i < 200u; ++i)
         CHECK(ctx, calm.Decay(7u, dt, fast, 0.f) == quick);
+}
+
+void TestGatherRegistration(test::TestContext& ctx)
+{
+    namespace sc = engine::renderer::addons::surface_cache;
+    struct Provider final : sc::ISurfaceCacheGather
+    {
+        bool ready = true;
+        bool IsActive() const noexcept override { return ready; }
+        void BuildGather(const PassBuildContext&, const std::string&) const override {}
+    };
+    sc::SurfaceCacheGpuResources cache;
+    auto first = std::make_shared<Provider>();
+    auto second = std::make_shared<Provider>();
+    auto view = std::make_shared<sc::SurfaceCacheViewState>();
+    cache.views[{}] = view;
+    CHECK(ctx, !cache.RegisterGather("", first));
+    CHECK(ctx, !cache.RegisterGather("screen_probes", first));
+    CHECK(ctx, !cache.RegisterGather("first", nullptr));
+    CHECK(ctx, cache.RegisterGather("first", first, true));
+    CHECK(ctx, !cache.RegisterGather("first", second));
+    CHECK(ctx, !cache.RegisterGather("alias", first));
+    CHECK(ctx, cache.RegisterGather("second", second));
+    CHECK(ctx, cache.SelectedGather() == first.get() && sc::ExternalGatherActive(cache));
+    view->historyValid = true;
+    CHECK(ctx, !cache.SelectGather("missing"));
+    CHECK(ctx, cache.SelectGather("first") && view->historyValid);
+    CHECK(ctx, cache.SelectGather("second") && !view->historyValid);
+    second->ready = false;
+    CHECK(ctx, !sc::ExternalGatherActive(cache));
+    CHECK(ctx, !cache.UnregisterGather("second", *first));
+    CHECK(ctx, cache.UnregisterGather("first", *first));
+    CHECK(ctx, cache.SelectedGather() == second.get());
+    CHECK(ctx, cache.UnregisterGather("second", *second));
+    CHECK(ctx, !cache.SelectedGather());
+    CHECK(ctx, cache.SelectGather("screen_probes"));
+    CHECK(ctx, cache.RegisterGather("first", first, true));
+    CHECK(ctx, !cache.SelectedGather());
+    CHECK(ctx, cache.SelectGather("first") && cache.SelectedGather() == first.get());
 }
 
 void TestSurfaceCacheReuse(test::TestContext& ctx)
@@ -3100,9 +3140,11 @@ void TestSharedSceneBvh(test::TestContext& ctx)
     // Register the consumer first. Its declared dependency must order extraction.
     CHECK(ctx, features.AddFeature(engine::renderer::addons::surface_cache::CreateSurfaceCacheFeature(&cache, shared)));
     CHECK(ctx, features.AddFeature(sb::CreateSceneBvhFeature(shared)));
+    CHECK(ctx, features.AddFeature(engine::renderer::addons::radiance_cascades::CreateRadianceCascadesFeature(cache, nullptr)));
     CHECK(ctx, features.GetFeatures().front()->GetDependencies() ==
                std::vector<FeatureID>{FeatureID::FromString("krom-scene-bvh")});
     CHECK(ctx, features.InitializeAll(FeatureInitializationContext{device, runtime}));
+    CHECK(ctx, cache->SelectedGather() != nullptr);
     cache->settings.enabled = false;
     shared->RegisterUser(sb::User::Debug, [] { return true; });
     const auto extract = [&] {
@@ -3161,6 +3203,7 @@ void TestSharedSceneBvh(test::TestContext& ctx)
         CHECK(ctx, editor.world->resetRequested);
     }
     features.ShutdownAll(FeatureShutdownContext{});
+    CHECK(ctx, !cache->SelectedGather());
     CHECK_EQ(ctx, shared->WorldCount(), 0u);
     device.Shutdown();
 }
@@ -7858,6 +7901,7 @@ int RunGiTests()
          .Add("Contact shadows: screen, hybrid and ray on WARP", TestContactShadowModesOnWarp)
          .Add("Scene BVH timings (1000 / 10000 instances)", TestSceneBvhTimings)
          .Add("Surface cache shaders compile for DX11 and Vulkan", TestSurfaceCacheShadersCompile)
+         .Add("Surface cache: gather registration and ownership", TestGatherRegistration)
          .Add("Surface cache: world-space reuse and invalidation", TestSurfaceCacheReuse)
          .Add("Radiance cascades: longer average while the scene rests", TestRadianceCascadesCalm)
          .Add("Surface cache: light changes and packed prefix", TestCacheLightChanges)

@@ -878,8 +878,7 @@ public:
         : m_resources(std::make_shared<Res>())
     {
         m_resources->surfaceCache = surfaceCache;
-        if (surfaceCache)
-            surfaceCache->externalGather = std::make_shared<RadianceCascadesGather>(m_resources);
+        m_gather = std::make_shared<RadianceCascadesGather>(m_resources);
     }
 
     std::string_view GetName() const noexcept override { return "krom-radiance-cascades"; }
@@ -893,6 +892,9 @@ public:
 
     bool Initialize(const FeatureInitializationContext& context) override
     {
+        const auto cache = m_resources->surfaceCache.lock();
+        if (!cache || !cache->RegisterGather("cascades", m_gather, /*asDefault=*/true))
+            return false;
         m_resources->device = &context.device;
         return true;
     }
@@ -902,13 +904,14 @@ public:
         Release(*m_resources);
         m_resources->device = nullptr;
         if (const auto cache = m_resources->surfaceCache.lock())
-            cache->externalGather.reset();
+            (void)cache->UnregisterGather("cascades", *m_gather);
     }
 
     [[nodiscard]] std::shared_ptr<Res> GetResources() const noexcept { return m_resources; }
 
 private:
     std::shared_ptr<Res> m_resources;
+    std::shared_ptr<RadianceCascadesGather> m_gather;
 };
 
 } // namespace

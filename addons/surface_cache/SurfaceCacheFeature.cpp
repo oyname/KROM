@@ -579,6 +579,58 @@ void StartSurfaceCacheBench(SurfaceCacheGpuResources& res, std::string backend, 
                static_cast<uint32_t>(bench.passes.size()), SurfaceCacheBench::kWarmupFrames, SurfaceCacheBench::kFrames);
 }
 
+bool SurfaceCacheGpuResources::RegisterGather(std::string id, std::shared_ptr<ISurfaceCacheGather> provider,
+                                              bool asDefault)
+{
+    if (id.empty() || id == "screen_probes" || !provider)
+        return false;
+    for (const auto& entry : m_gathers)
+        if (entry.second == provider)
+            return false;
+    if (!m_gathers.emplace(std::move(id), provider).second)
+        return false;
+    if (asDefault && !m_explicitSelection && !m_selectedGather)
+    {
+        m_selectedGather = std::move(provider);
+        RequestSurfaceCacheReset(*this);
+    }
+    return true;
+}
+
+bool SurfaceCacheGpuResources::SelectGather(const std::string& id)
+{
+    std::shared_ptr<ISurfaceCacheGather> next;
+    if (id != "screen_probes")
+    {
+        const auto it = m_gathers.find(id);
+        if (it == m_gathers.end())
+            return false;
+        next = it->second;
+    }
+    m_explicitSelection = true;
+    if (next != m_selectedGather)
+    {
+        m_selectedGather = std::move(next);
+        RequestSurfaceCacheReset(*this);
+    }
+    return true;
+}
+
+bool SurfaceCacheGpuResources::UnregisterGather(const std::string& id, const ISurfaceCacheGather& owner)
+{
+    const auto it = m_gathers.find(id);
+    if (it == m_gathers.end() || it->second.get() != &owner)
+        return false;
+    if (m_selectedGather == it->second)
+    {
+        m_selectedGather.reset();
+        m_explicitSelection = false;
+        RequestSurfaceCacheReset(*this);
+    }
+    m_gathers.erase(it);
+    return true;
+}
+
 void RequestSurfaceCacheReset(SurfaceCacheGpuResources& res)
 {
     // A hidden output consumes its own reset when it renders again.

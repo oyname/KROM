@@ -492,9 +492,13 @@ struct SurfaceCacheGpuResources
     IDevice*             device = nullptr;
     SurfaceCacheSettings settings;
     bool                 supported = false;   // compute available on this backend
-    // Another add-on that delivers the GI texture instead of the final gather
-    // (SurfaceCacheGather.hpp); it clears this in its Shutdown.
-    std::shared_ptr<ISurfaceCacheGather> externalGather;
+    // Register, select and remove providers only between frames. Screen
+    // probes are built in. A missing provider leaves the current choice intact.
+    [[nodiscard]] bool RegisterGather(std::string id, std::shared_ptr<ISurfaceCacheGather> provider,
+                                      bool asDefault = false);
+    [[nodiscard]] bool SelectGather(const std::string& id);
+    [[nodiscard]] bool UnregisterGather(const std::string& id, const ISurfaceCacheGather& owner);
+    [[nodiscard]] const ISurfaceCacheGather* SelectedGather() const noexcept { return m_selectedGather.get(); }
 
     // Programs, created on first use while enabled.
     bool           programsReady = false;
@@ -577,6 +581,11 @@ struct SurfaceCacheGpuResources
     uint32_t lastPendingBlas = 0u;
     uint64_t lastVersion = 0u;
     uint32_t lastUploads = 0u;
+
+private:
+    std::unordered_map<std::string, std::shared_ptr<ISurfaceCacheGather>> m_gathers;
+    std::shared_ptr<ISurfaceCacheGather> m_selectedGather;
+    bool m_explicitSelection = false;
 };
 
 } // namespace engine::renderer::addons::surface_cache

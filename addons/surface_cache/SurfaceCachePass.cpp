@@ -747,7 +747,7 @@ SurfaceCacheConstants MakeCacheConstants(const SurfaceCacheGpuResources& res, co
     c.levelDistance = std::max(s.levelDistance, 0.1f);
     c.rayLength = std::max(s.rayLength, 0.0f);
     if (s.apply && ExternalGatherActive(res))
-        c.probeReach = res.externalGather->ProbeReach();
+        c.probeReach = res.SelectedGather()->ProbeReach();
     c.maxRaysPerCell = std::max(s.maxRaysPerCell, 1u);
     c.viewportWidth = width;
     c.viewportHeight = height;
@@ -917,7 +917,7 @@ void PlanCacheUpdate(const SurfaceCacheGpuResources& res, const FrameGraphRuntim
     const auto& g = world.grid;
     const auto& scene = *world.scene;
     const auto* fc = bindings.scene.perFrameConstantsData;
-    const float smoothing = ExternalGatherActive(res) ? res.externalGather->ReuseSmoothing() : 0.f;
+    const float smoothing = ExternalGatherActive(res) ? res.SelectedGather()->ReuseSmoothing() : 0.f;
     // Wait for measured convergence. Local probes (scProbeCount in
     // surface_cache_common.hlsl) can be rebaked in place, without a new handle.
     if (!fc || !frame || !frame->view || !frame->view->currentKnown || !frame->view->historyValid ||
@@ -942,7 +942,7 @@ void PlanCacheUpdate(const SurfaceCacheGpuResources& res, const FrameGraphRuntim
     inputs.geometry = scene.gpu.uploadedGeometryVersion;
     inputs.instances = scene.gpu.uploadedVersion;
     inputs.materials = res.materials.revision;
-    inputs.reach = res.externalGather->ProbeReach();
+    inputs.reach = res.SelectedGather()->ProbeReach();
     inputs.smoothing = smoothing;
     if (bindings.material.shaderRuntime)
     {
@@ -968,7 +968,7 @@ void PlanCacheUpdate(const SurfaceCacheGpuResources& res, const FrameGraphRuntim
     inputs.shadowNormalBias = fc->shadowNormalBias;
     inputs.debug = fc->debugFlags;
     const float* eye = frame->view->current.camera;
-    const float radius = std::min(res.settings.cellSize * 0.25f, res.externalGather->ReuseRadius());
+    const float radius = std::min(res.settings.cellSize * 0.25f, res.SelectedGather()->ReuseRadius());
     world.reuse.Plan(inputs, res.frameCounter, radius > 0.f, { eye[0], eye[1], eye[2] }, radius);
 }
 
@@ -1093,7 +1093,8 @@ void ExecuteCacheStep(const rendergraph::RGExecContext& ec, SurfaceCacheGpuResou
 
 bool ExternalGatherActive(const SurfaceCacheGpuResources& res) noexcept
 {
-    return res.externalGather && res.externalGather->IsActive();
+    const auto* gather = res.SelectedGather();
+    return gather && gather->IsActive();
 }
 
 bool PrepareTraceMaterials(const rendergraph::RGExecContext& ec, SurfaceCacheGpuResources& res,
@@ -1585,7 +1586,7 @@ void SurfaceCacheComputePass::BuildPass(const PassBuildContext& ctx) const
     {
         const std::string resolveToken = jobs.size() == 3u ? std::string(kDoneResource) : std::string(kTokenPrefix) + "2";
         if (ExternalGatherActive(*m_resources))
-            m_resources->externalGather->BuildGather(ctx, resolveToken);
+            m_resources->SelectedGather()->BuildGather(ctx, resolveToken);
         else if (m_resources->settings.finalGather)
             BuildGatherPass(ctx, resolveToken);
         else

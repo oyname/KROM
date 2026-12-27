@@ -3,7 +3,7 @@
 // KROM Engine - addons/surface_cache/SurfaceCacheGather.hpp
 //
 // Lets another add-on deliver the GI texture of the PBR shaders in place of the
-// final gather of this one. It sets SurfaceCacheGpuResources::externalGather;
+// final gather of this one. It registers with SurfaceCacheGpuResources::RegisterGather;
 // while that is active, the surface cache still keeps the scene BVH and the
 // radiance cache and calls BuildGather where its own gather would be built.
 // =============================================================================
