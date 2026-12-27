@@ -2307,6 +2307,66 @@ void TestWideBvhReaches(test::TestContext& ctx)
                                                Vec3{}, Vec3{ 0.f, 0.f, 1.f }, 0u));
 }
 
+void TestWideTlasRotation(test::TestContext& ctx)
+{
+    const auto mesh = BuildShared(MakeCube(0.5f));
+    std::vector<SceneBvhInstanceDesc> objects(1000);
+    SceneBvh scene;
+    size_t errors = 0, hits = 0, refits = 0;
+    double elapsedUs = 0;
+    for (unsigned frame = 0; frame < 260; ++frame)
+    {
+        for (unsigned i = 0; i < objects.size(); ++i)
+        {
+            const Vec3 position{ 2.f * (i % 40), 0.f, 2.f * (i / 40) };
+            const auto rotation = Quat::FromEulerDeg(0.f, float(frame + i), 0.f);
+            objects[i] = MakeInstance(i + 1u, mesh, Mat4::TRS(position, rotation, { 1.f, 1.f, 0.6f }), frame + 1u);
+        }
+        scene.Update(objects);
+        // Skip uploads across the periodic rebuild, including the first
+        // subsequent refit. The next upload must use the new topology.
+        if (frame >= 240 && frame <= 242)
+            continue;
+        const auto start = std::chrono::steady_clock::now();
+        const auto& wide = scene.WideTlasNodes();
+        const auto end = std::chrono::steady_clock::now();
+        if (scene.LastUpdate().kind == SceneBvhUpdateKind::Refit)
+        {
+            ++refits;
+            elapsedUs += std::chrono::duration<double, std::micro>(end - start).count();
+        }
+        for (unsigned i = 0; i < 64; ++i)
+        {
+            const unsigned id = (i * 73 + frame * 11) % objects.size();
+            const Vec3 origin{ 2.f * (id % 40) + 0.42f, 4.f, 2.f * (id / 40) + 0.15f };
+            const Vec3 direction{ 0.f, -1.f, 0.f };
+            SceneRayHit a{};
+            collision::WideBvhHit b{};
+            const bool binary = scene.TraceClosest(origin, direction, 0.f, 10.f, a);
+            const bool gpuReference = collision::WideBvhTraceClosest(wide.data(), static_cast<uint32_t>(wide.size()),
+                scene.WideBlasNodes().data(), scene.BlasTriangles().data(), scene.WideInstances().data(),
+                origin, direction, 0.f, 10.f, b);
+            hits += binary;
+            errors += binary != gpuReference || (binary && (a.instance != b.instance || std::fabs(a.distance - b.t) > 1e-5f));
+        }
+    }
+    CHECK(ctx, hits > 0 && hits < 257u * 64u);
+    CHECK(ctx, refits > 240);
+    CHECK_EQ(ctx, errors, size_t(0));
+    std::fprintf(stdout, "  # Wide TLAS: %zu refits, %.2f us per wide update, %zu hits, %zu mismatches\n",
+                 refits, elapsedUs / std::max<size_t>(1, refits), hits, errors);
+
+    // Remove most instances without requesting the intermediate wide tree.
+    objects.resize(2);
+    scene.Update(objects);
+    objects[0] = MakeInstance(1u, mesh, Mat4::Translation({ 0.01f, 0.f, 0.f }), 261u);
+    scene.Update(objects);
+    CHECK(ctx, scene.LastUpdate().kind == SceneBvhUpdateKind::Refit);
+    CheckWideTreeCoversLeaves(ctx, scene.TlasNodes(), scene.WideTlasNodes(), 0u);
+    scene.Clear();
+    CHECK(ctx, scene.WideTlasNodes().empty());
+}
+
 void TestWideBvhMatchesBinary(test::TestContext& ctx)
 {
     using collision::Bvh4Node;
@@ -7780,6 +7840,7 @@ int RunGiTests()
          .Add("Scene BVH: stationary GI preserves reflection instances", TestSceneBvhStationaryTlas)
          .Add("Scene BVH: change list for move, add, remove", TestSceneBvhChangeList)
          .Add("Scene BVH: empty scene", TestSceneBvhEmpty)
+         .Add("Wide TLAS: rotating instances and skipped uploads", TestWideTlasRotation)
          .Add("Wide BVH: same hits as the binary BVH, fewer nodes", TestWideBvhMatchesBinary)
          .Add("Wide BVH: ray at an instance, same answer as the closest hit", TestWideBvhReaches)
          .Add("Wide BVH: deep trees stay within the stack, no hit lost", TestWideBvhDeepTreesKeepHits)

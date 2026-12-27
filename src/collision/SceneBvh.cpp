@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <cstdlib>
 #include <numeric>
 #include <unordered_set>
 
@@ -195,6 +196,7 @@ void SceneBvh::Clear()
     m_indexByKey.clear();
     m_gpuInstances.clear();
     m_tlasNodes.clear();
+    m_wideTlas.clear();
     m_leafOfInstance.clear();
     m_blasPool.clear();
     m_blasNodes.clear();
@@ -685,6 +687,9 @@ void SceneBvh::Update(const std::vector<SceneBvhInstanceDesc>& descs)
 void SceneBvh::RebuildTlas()
 {
     m_refitsSinceRebuild = 0u;
+    // A rebuild can change leaf indices even when the instance count stays
+    // constant. Invalidate here so skipped uploads cannot hide a rebuild.
+    m_wideTlas.clear();
     BuildTlas(m_tlasNodes, &m_leafOfInstance, false);
     m_sahCostAtRebuild = m_tlasNodes.empty() ? 0.f : BvhSahCost(m_tlasNodes);
 }
@@ -897,8 +902,39 @@ const std::vector<Bvh4Node>& SceneBvh::WideTlasNodes() const
 {
     if (m_wideTlasVersion != m_geometryVersion)
     {
-        m_wideTlas.clear();
-        AppendWideBvh(m_tlasNodes, m_wideTlas, kWideTlasOptions);
+        static const bool refit = [] {
+            const char* value = std::getenv("KROM_EXPERIMENT_BVH4_REFIT");
+            return value && std::strcmp(value, "1") == 0;
+        }();
+        if (refit && !m_wideTlas.empty())
+        {
+            // Both Collapse and PackItems emit parents before children.
+            // TLAS leaves always reference exactly one instance. Only the
+            // boxes change, so the existing traversal stack bound holds.
+            for (size_t n = m_wideTlas.size(); n-- > 0u;)
+            {
+                auto& node = m_wideTlas[n];
+                for (uint32_t slot = 0; slot < 4u; ++slot)
+                {
+                    const uint32_t child = node.child[slot];
+                    if (child == kBvh4EmptyChild)
+                        continue;
+                    const AABB box = node.count[slot] ? m_instances[child].worldBounds
+                                                      : WideBvhNodeBounds(m_wideTlas[child]);
+                    node.minX[slot] = box.min.x;
+                    node.minY[slot] = box.min.y;
+                    node.minZ[slot] = box.min.z;
+                    node.maxX[slot] = box.max.x;
+                    node.maxY[slot] = box.max.y;
+                    node.maxZ[slot] = box.max.z;
+                }
+            }
+        }
+        else
+        {
+            m_wideTlas.clear();
+            AppendWideBvh(m_tlasNodes, m_wideTlas, kWideTlasOptions);
+        }
         m_wideTlasVersion = m_geometryVersion;
     }
     return m_wideTlas;

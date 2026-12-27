@@ -151,6 +151,74 @@ Im Mittel lagen die Versuche mit 191,85 FPS rund 2,7 % unter den 197,26 FPS
 der Referenz. Die Anforderung an die Bildrate ist damit nicht belegt.
 Alle Schalter bleiben aus.
 
+## BVH4-Refit für bewegte Instanzen
+
+Die Umgebungsvariable `KROM_EXPERIMENT_BVH4_REFIT=1` vor dem Programmstart
+setzen. Ohne sie bleibt die bisherige Konvertierung des binären Szenenbaums
+in BVH4 aktiv. Die Option wird beim ersten Zugriff gelesen. Die übrigen
+Rendering-Experimente sind dafür nicht erforderlich.
+
+Nach einem Refit des binären Baums aktualisiert die CPU die Begrenzungen
+der bestehenden BVH4-Knoten von den Blättern zur Wurzel. Ein Neuaufbau des
+binären Baums verwirft die gespeicherte Struktur sofort, auch wenn in diesem
+Bild kein GPU-Upload erfolgt. Die Grenzen für Verschiebungen, Baumkosten
+und Anzahl der Refits sind unverändert. Der Upload umfasst weiter den ganzen
+Szenenbaum. Der Shader und die Geometrie einzelner Modelle bleiben unverändert.
+Eine andere Gruppierung kann die Reihenfolge der Tests und damit die Auswahl
+bei exakt gleich weit entfernten Treffern beeinflussen.
+
+### Messungen
+
+Linux, Release, GTX 1660 SUPER. Die vier CTest-Suiten bestanden mit und ohne
+Refit. Der Test `Wide TLAS: rotating instances and skipped uploads` in
+`krom_tests --gi` prüft 1.000 rotierende, nicht gleichmäßig skalierte
+Würfel über 260 Updates. Bei 16.448 Strahlen gab es jeweils 7.582 Treffer
+und keine Abweichung vom binären Baum bei Trefferstatus, Instanz oder
+Entfernung innerhalb der Testtoleranz. Der CPU-Aufruf `WideTlasNodes()`
+dauerte über 256 Aktualisierungen im Mittel 42,83 µs ohne und 7,48 µs mit
+Refit. Diese Zeiten umfassen weder den binären Baum noch den GPU-Upload.
+
+Für Level 3 lief der Vulkan-Editor über `krom_editor_loading_tests --perf`
+mit `KROM_PERF_PLAY=1`, 60 Aufwärmbildern und 300 Messbildern pro Durchgang.
+In der isolierten DemoProject-Kopie startete StressSpawner für das Modellpaar
+direkt im Modus SingleLoop (Taste 2). Jeder Lauf bestätigte 1.000 Objekte,
+2.006 Entitäten und 2.002 Render-Proxies. Die fünf früheren Experimente waren
+in allen Läufen aktiv. Nur der BVH4-Schalter wechselte.
+
+| Reihenfolge | BVH4-Refit | FPS | Mittel in ms | Maximum in ms |
+|---|---|---:|---:|---:|
+| A1 | aus | 73,7 | 13,56 | 26,9 |
+| B1 | an | 74,9 | 13,35 | 27,6 |
+| B2 | an | 75,6 | 13,22 | 27,2 |
+| A2 | aus | 75,2 | 13,30 | 29,3 |
+
+Das Mittel der beiden FPS-Werte stieg von 74,45 auf 75,25. Die Bereiche
+überschneiden sich. Die vier Läufe belegen keinen dauerhaften FPS-Gewinn.
+Läufe mit fehlendem Skriptmodul und nur sechs Entitäten wurden verworfen.
+
+Zwei zusätzliche Diagnose-Läufe mit Zeitmessung direkt in `WideTlasNodes()`
+bestätigten bei 2.001 Instanzen die Wiederverwendung des Baums bei 290 von
+300 Aktualisierungen. Der CPU-Aufwand sank von 109,69 auf 29,91 µs je Aufruf.
+Diese Läufe mit zusätzlicher Instrumentierung sind von der FPS-Tabelle getrennt.
+
+### Bildkontrolle
+
+In Room 2 wurden je 480 Vulkan-Bilder ab Simulationsbild 379 bei EV 3,5 mit
+GI, TAA, 2× MSAA und Raytracing-Spiegelungen ausgewertet. Der mittlere absolute
+RGB-Abstand auf der Skala von 0 bis 255 lag bei 0,386 in Ruhe, 0,313 während
+der Fahrt, 0,308 nach dem Stopp und 0,310 bei Würfelbewegung. Der maximale
+Helligkeitsschritt in den 16×16-Testfeldern stieg an der Wand von 0,704 auf
+0,707 und sank am Boden von 1,738 auf 1,706. Einzelne Farbkanäle wichen
+zwischen den Läufen um bis zu 49 Stufen ab.
+
+Die zweite Referenz ohne Refit erreichte 0,793 an der Wand und 1,823 am
+Boden. Zwischen beiden Referenzen betrugen die mittleren RGB-Abstände
+0,278 / 0,243 / 0,271 / 0,282 mit einem Spitzenwert von 50. Die höheren
+mittleren Abstände beim Refit sind ungeklärt. Die Messung belegt weder
+sichtbares Flimmern noch dessen Abwesenheit. Die Prüfung unter DX11,
+synchronisierte Level-3-Bildfolgen und ein großer gleichmäßiger Boden
+stehen aus. Das Refit bleibt standardmäßig deaktiviert.
+
 ## Wiederholen
 
 1. `krom_editor_loading_tests` für Vulkan und auf Windows zusätzlich
